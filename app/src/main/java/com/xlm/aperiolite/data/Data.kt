@@ -106,10 +106,26 @@ class Store(ctx: Context) {
         get() = sp.getString("city", "") ?: ""
         set(v) { sp.edit().putString("city", v.trim()).apply() }
 
-    /** 第二层模型工具调用开关：纯聊天模型保持关，直达路由不受影响。 */
-    var modelTools: Boolean
-        get() = sp.getBoolean("model_tools", false)
-        set(v) { sp.edit().putBoolean("model_tools", v).apply() }
+    /**
+     * 模型工具调用自动判断，没有手动开关：
+     * 已知纯聊天模型自动关、已知支持自动开、未知模型先带工具试，
+     * 接口报错说不支持就自动关并记住（按接口地址+模型记），下次不再试错。
+     */
+    fun modelToolsAuto(): Boolean {
+        // 清掉旧版手动开关残留，避免以后误读
+        if (sp.contains("model_tools")) sp.edit().remove("model_tools").apply()
+        return ModelToolSupport.shouldSendTools(baseUrl, model, learnedToolSupport())
+    }
+
+    private fun toolSupportKey(): String = "tool_support_" + (baseUrl.trim().lowercase() + "|" + model.trim().lowercase()).hashCode()
+
+    /** 学到的结果：true=支持，false=不支持，null=还没学到。 */
+    fun learnedToolSupport(): Boolean? =
+        if (sp.contains(toolSupportKey())) sp.getBoolean(toolSupportKey(), false) else null
+
+    fun learnToolSupport(supported: Boolean) {
+        sp.edit().putBoolean(toolSupportKey(), supported).apply()
+    }
 
     fun saveHistory(list: List<Msg>) {
         try {
@@ -171,4 +187,63 @@ fun historyForModel(list: List<Msg>, maxMsgs: Int = 30, maxChars: Int = 12000): 
         recent.removeAt(0)
     }
     return recent
+}
+
+/** 模型是否支持工具调用的自动判断。直达路由（第一层）永远不受影响。 */
+object ModelToolSupport {
+    enum class Verdict { SUPPORTED, UNSUPPORTED, UNKNOWN }
+
+    // 已知纯聊天/非对话模型：不带工具，免得接口直接报错
+    private val unsupportedExact = setOf(
+        "glm-4-flash", "glm-4v-flash"
+    )
+    private val unsupportedHints = listOf(
+        "embedding", "rerank", "whisper", "tts", "text-embedding",
+        "cogview", "cogvideo", "stable-diffusion", "dall-e"
+    )
+    // 已知支持工具调用的模型族
+    private val supportedHints = listOf(
+        "glm-4.7", "glm-5", "glm-4-plus", "glm-4-long", "glm-4.5", "glm-4.6",
+        "doubao-seed", "doubao-1.5", "doubao-pro", "doubao-lite",
+        "qwen3", "qwen2.5", "qwen-plus", "qwen-max", "qwen-turbo", "qwq",
+        "deepseek-chat", "deepseek-v3", "deepseek-v4", "deepseek-r1",
+        "gpt-4", "gpt-5", "o1", "o3", "o4",
+        "claude", "gemini", "kimi", "moonshot", "minimax", "abab",
+        "ernie", "hunyuan", "spark", "step-", "yi-", "llama-3", "llama-4",
+        "mistral", "grok", "command-r"
+    )
+
+    fun verdict(model: String, learned: Boolean?): Verdict {
+        val m = model.trim().lowercase()
+        if (m.isEmpty()) return Verdict.UNKNOWN
+        if (m in unsupportedExact || unsupportedHints.any { it in m }) return Verdict.UNSUPPORTED
+        if (supportedHints.any { it in m }) return Verdict.SUPPORTED
+        // 名字看不出来时用学到的结果；还没学到就先试（失败会自动关并记住）
+        return when (learned) {
+            true -> Verdict.SUPPORTED
+            false -> Verdict.UNSUPPORTED
+            null -> Verdict.UNKNOWN
+        }
+    }
+
+    /** 是否在请求里带 tools：支持和未知都带（未知靠失败自动关兜底），纯聊天不带。 */
+    fun shouldSendTools(baseUrl: String, model: String, learned: Boolean?): Boolean =
+        verdict(model, learned) != Verdict.UNSUPPORTED
+
+    /** 设置页一行说明，让用户知道当前是自动开还是自动关，不用自己拨开关。 */
+    fun statusText(model: String, learned: Boolean?): String = when (verdict(model, learned)) {
+        Verdict.SUPPORTED -> "工具调用：自动开（当前模型支持）"
+        Verdict.UNSUPPORTED -> "工具调用：自动关（当前模型纯聊天，直达工具照常用）"
+        Verdict.UNKNOWN -> "工具调用：自动判断（先试，不支持会自动关）"
+    }
+
+    /** 接口报错是不是在说工具不支持：是的话自动关掉重试一次，不盲重试其他错误。 */
+    fun looksLikeToolsUnsupported(code: Int, detail: String?): Boolean {
+        if (code !in listOf(400, 404, 422)) return false
+        val d = (detail ?: "").lowercase()
+        return listOf(
+            "tool", "function", "tool_choice", "unsupported", "not support",
+            "does not support", "invalid parameter", "unknown parameter"
+        ).any { it in d }
+    }
 }

@@ -83,6 +83,7 @@ class MainActivity : ComponentActivity() {
         var zone by remember { mutableStateOf("chat") } // 只有聊天/工作两区
         var busy by remember { mutableStateOf(false) }
         var pending by remember { mutableStateOf<Pair<Tool, String>?>(null) }
+        var pendingWorkId by remember { mutableStateOf<Long?>(null) }
         var workPages by remember { mutableStateOf(store.loadWorkPages()) }
         var openWorkId by remember { mutableStateOf<Long?>(null) }
         var transferIndex by remember { mutableStateOf<Int?>(null) }
@@ -90,7 +91,6 @@ class MainActivity : ComponentActivity() {
         var key by remember { mutableStateOf(store.apiKey) }
         var model by remember { mutableStateOf(store.model) }
         var city by remember { mutableStateOf(store.city) }
-        var modelTools by remember { mutableStateOf(store.modelTools) }
         val listState = rememberLazyListState()
 
         DisposableEffect(Unit) {
@@ -103,16 +103,43 @@ class MainActivity : ComponentActivity() {
         fun send() {
             val text = input.trim()
             if (text.isEmpty() || busy) return
+            // 聊天区全能力日常用；工作区发出的算重任务长任务，先建工作页跟踪
+            val isWork = zone == "work"
             input = ""; Stop.reset(); zone = "chat"
             msgs = msgs + Msg("user", text); store.saveHistory(msgs)
+            var workId: Long? = null
+            if (isWork) {
+                val page = WorkPage(
+                    id = System.currentTimeMillis(),
+                    title = text.take(18),
+                    createdAt = java.text.SimpleDateFormat(
+                        "M月d日 HH:mm", java.util.Locale.CHINA
+                    ).format(java.util.Date()),
+                    context = msgs.filter { it.text.isNotBlank() }.takeLast(30)
+                )
+                workId = page.id
+                workPages = listOf(page) + workPages
+                store.saveWorkPages(workPages)
+                openWorkId = page.id
+            }
+            fun syncWorkPage() {
+                val id = workId ?: return
+                workPages = workPages.map {
+                    if (it.id == id) it.copy(
+                        context = msgs.filter { m -> m.text.isNotBlank() }.takeLast(30)
+                    ) else it
+                }
+                store.saveWorkPages(workPages)
+            }
             val tool = DirectRouter.route(text, tools)
             if (tool != null) {
+                pendingWorkId = workId
                 pending = tool to text
             } else {
                 busy = true
                 var reply = ""
                 msgs = msgs + Msg("assistant", "")
-                streamChat(store, tools, msgs.dropLast(1),
+                streamChat(store, tools, msgs.dropLast(1), heavy = isWork,
                     onChunk = { chunk ->
                         // 流式片段只更新界面，不逐片存盘（去抖：结束才存）
                         reply += chunk; speaker.feed(chunk)
@@ -124,12 +151,12 @@ class MainActivity : ComponentActivity() {
                             msgs = msgs.dropLast(1) +
                                 Msg("assistant", "模型没返回内容，换个说法或检查模型配置")
                         }
-                        store.saveHistory(msgs)
+                        store.saveHistory(msgs); syncWorkPage()
                     },
                     onErr = { err ->
                         busy = false; speaker.stop()
                         msgs = msgs.dropLast(1) + Msg("assistant", err)
-                        store.saveHistory(msgs)
+                        store.saveHistory(msgs); syncWorkPage()
                     },
                     onToolCall = { nameEn, args ->
                         // 第二层：模型挑的工具同样走确认闸门
@@ -143,7 +170,7 @@ class MainActivity : ComponentActivity() {
                             msgs = msgs.dropLast(1) +
                                 Msg("assistant", "模型想调用不认识的工具（$nameEn），未执行")
                         }
-                        store.saveHistory(msgs)
+                        store.saveHistory(msgs); syncWorkPage()
                     })
             }
         }
@@ -198,7 +225,13 @@ class MainActivity : ComponentActivity() {
                         }
                     }
                 }
-                Spacer(Modifier.height(14.dp))
+                Spacer(Modifier.height(6.dp))
+                Text(
+                    if (zone == "work") "重任务、长任务放这里，多步骤跟踪到底"
+                    else "普通聊天全能力都在这，日常直接说",
+                    color = SubInk, fontSize = 12.sp
+                )
+                Spacer(Modifier.height(10.dp))
                 // 台面卡：聊天/工作两区共用，设置原地替换
                 Box(
                     Modifier.weight(1f).fillMaxWidth()
@@ -221,20 +254,17 @@ class MainActivity : ComponentActivity() {
                                 modifier = Modifier.fillMaxWidth(), shape = RoundedCornerShape(16.dp))
                             OutlinedTextField(city, { city = it }, label = { Text("常用城市（查天气用）") },
                                 modifier = Modifier.fillMaxWidth(), shape = RoundedCornerShape(16.dp))
-                            Row(verticalAlignment = Alignment.CenterVertically) {
-                                Column(Modifier.weight(1f)) {
-                                    Text("模型挑工具", color = Ink, fontSize = 15.sp)
-                                    Text("直达没命中时让模型选工具；纯聊天模型请关",
-                                        color = SubInk, fontSize = 12.sp)
-                                }
-                                Switch(checked = modelTools, onCheckedChange = { modelTools = it })
-                            }
-                            Text("纯聊天模型只能聊天，工具任务请选支持工具调用的模型",
+                            // 没有手动开关：模型支持工具就自动开，纯聊天自动关
+                            Text(
+                                ModelToolSupport.statusText(model, store.learnedToolSupport()),
+                                color = SubInk, fontSize = 13.sp
+                            )
+                            Text("直达工具不靠模型，任何模型都能开应用、设闹钟、查天气",
                                 color = SubInk, fontSize = 13.sp)
                             Button(
                                 onClick = {
                                     store.baseUrl = base; store.apiKey = key; store.model = model
-                                    store.city = city; store.modelTools = modelTools
+                                    store.city = city
                                     showSettings = false
                                 },
                                 colors = ButtonDefaults.buttonColors(containerColor = Accent),
@@ -261,7 +291,7 @@ class MainActivity : ComponentActivity() {
                         )
                     } else if (msgs.isEmpty()) {
                         Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                            Text("点一张卡，或直接说一句话。长按一条对话可转到工作区新建工作页。", color = SubInk, fontSize = 14.sp)
+                            Text("普通聊天全能力都在这。点一张卡或直接说；强度大的长按对话转工作区。", color = SubInk, fontSize = 14.sp)
                             Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                                 QuickCard("查天气", "直达，不绕路", ChipColors[2], Modifier.weight(1f)) {
                                     input = "今天天气怎么样"
@@ -274,7 +304,7 @@ class MainActivity : ComponentActivity() {
                                 QuickCard("打开应用", "说名字就行", ChipColors[0], Modifier.weight(1f)) {
                                     input = "打开"
                                 }
-                                QuickCard("纯聊天", "不办事就聊聊", ChipColors[3], Modifier.weight(1f)) {
+                                QuickCard("日常聊天", "全能力都在这", ChipColors[3], Modifier.weight(1f)) {
                                     input = "你好"
                                 }
                             }
@@ -404,6 +434,15 @@ class MainActivity : ComponentActivity() {
                                                 )
                                                 msgs = msgs + Msg("assistant", r.text)
                                                 store.saveHistory(msgs)
+                                                pendingWorkId?.let { id ->
+                                                    workPages = workPages.map {
+                                                        if (it.id == id) it.copy(
+                                                            context = msgs.filter { m -> m.text.isNotBlank() }.takeLast(30)
+                                                        ) else it
+                                                    }
+                                                    store.saveWorkPages(workPages)
+                                                }
+                                                pendingWorkId = null
                                             }
                                         }.start()
                                     },
@@ -463,7 +502,9 @@ class MainActivity : ComponentActivity() {
                 }
                 return@Column
             }
-            Text("工作页", color = Ink, fontSize = 16.sp, fontWeight = FontWeight.Bold)
+            Text("工作页（重任务 / 长任务）", color = Ink, fontSize = 16.sp, fontWeight = FontWeight.Bold)
+            Text("在工作区底部发一句话就新建一个重任务页；聊天里强度大的也可长按转进来。普通聊天不用进这里。",
+                color = SubInk, fontSize = 13.sp)
             if (workPages.isEmpty()) {
                 Text("还没有工作页。在聊天区长按一条对话，选「转工作」，就会带上下文在这里新建一页。",
                     color = SubInk, fontSize = 14.sp)
@@ -637,19 +678,24 @@ class MainActivity : ComponentActivity() {
     }
 
     fun streamChat(
-        store: Store, tools: List<Tool>, history: List<Msg>,
+        store: Store, tools: List<Tool>, history: List<Msg>, heavy: Boolean = false,
         onChunk: (String) -> Unit, onDone: () -> Unit, onErr: (String) -> Unit,
         onToolCall: (String, String) -> Unit
     ) {
         if (store.apiKey.isBlank()) { onErr("请先在设置填 API 密钥"); return }
         if (!store.baseUrl.startsWith("http")) { onErr("接口地址不对，请在设置检查"); return }
+        // 自动判断：支持/未知带工具，纯聊天不带；未知模型报错说不支持就自动关重试一次并记住
+        fun attempt(withTools: Boolean) {
         val arr = JSONArray()
+        arr.put(JSONObject().put("role", "system").put("content",
+            if (heavy) "你是 AP2，现在是工作区的重任务/长任务模式：先拆步骤，多步推进，每步验证结果，没完成就明说卡在哪，不要假装完成。危险操作等用户确认。"
+            else "你是 AP2，普通聊天全能力：能聊也能办事，能直达的工具直接用，失败明说，不要假装成功。"))
         historyForModel(history).forEach {
             arr.put(JSONObject().put("role", it.role).put("content", it.text))
         }
         val bodyObj = JSONObject().put("model", store.model).put("messages", arr)
             .put("stream", true)
-        if (store.modelTools) bodyObj.put("tools", toolsJson(tools))
+        if (withTools) bodyObj.put("tools", toolsJson(tools))
         val req = Request.Builder()
             .url(store.baseUrl.trimEnd('/') + "/chat/completions")
             .header("Authorization", "Bearer " + store.apiKey)
@@ -664,12 +710,21 @@ class MainActivity : ComponentActivity() {
 
             override fun onResponse(c: Call, r: Response) {
                 if (!r.isSuccessful) {
-                    val detail = try { r.body?.string()?.take(200) } catch (_: Exception) { null }
+                    val detail = try { r.body?.string()?.take(500) } catch (_: Exception) { null }
+                    // 模型不支持工具：自动关掉、记住、不用工具重试一次，用户无感
+                    if (withTools && !Stop.stopped &&
+                        ModelToolSupport.looksLikeToolsUnsupported(r.code, detail)
+                    ) {
+                        store.learnToolSupport(false)
+                        attempt(false)
+                        return
+                    }
                     runOnUiThread {
-                        onErr("请求失败 " + r.code + if (detail.isNullOrBlank()) "" else "：$detail")
+                        onErr("请求失败 " + r.code + if (detail.isNullOrBlank()) "" else "：" + detail.take(200))
                     }
                     return
                 }
+                if (withTools) store.learnToolSupport(true)
                 var toolName = ""
                 val toolArgs = StringBuilder()
                 try {
@@ -711,5 +766,7 @@ class MainActivity : ComponentActivity() {
                 }
             }
         })
+        }
+        attempt(store.modelToolsAuto())
     }
 }

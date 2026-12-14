@@ -19,7 +19,7 @@ object DirectRouter {
 
 /**
  * 第二层预留：直达没命中时让模型挑工具，与第一层共用 Tool 接口和确认闸门。
- * 当前实现见 ui 层 streamChat 的 tools 参数与 tool_calls 解析（设置里开关，默认关）。
+ * 当前实现见 ui 层 streamChat 的 tools 参数与 tool_calls 解析（自动判断模型是否支持，无手动开关）。
  */
 interface ModelToolLayer {
     fun enabled(): Boolean
