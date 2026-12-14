@@ -44,7 +44,7 @@ object Stop {
     fun reset() { stopped = false }
 }
 
-/** 后面加东西的预留接口：都以 Tool 形式接入，不改核心、不加分组。 */
+/** 后面加东西的预留接口：都以 Tool 形式接入，不改核心、不加分组。口腔录入以后走 Plugin 插件接，不进核心。 */
 interface Plugin { val name: String; fun tools(): List<Tool> }
 interface PcLink { fun send(task: String): ToolResult }
 interface WakeEngine { fun start(); fun stop() }

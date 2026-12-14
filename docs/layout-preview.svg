@@ -16,7 +16,7 @@
 <rect x="24" y="168" width="78" height="34" rx="17" fill="#FFD9E2"/><text x="63" y="190">开应用</text>
 <rect x="112" y="168" width="66" height="34" rx="17" fill="#FFE9B8"/><text x="145" y="190">闹钟</text>
 <rect x="188" y="168" width="66" height="34" rx="17" fill="#D6EBFF"/><text x="221" y="190">天气</text>
-<rect x="264" y="168" width="90" height="34" rx="17" fill="#CDEEDD"/><text x="309" y="190">口腔录入</text>
+<rect x="264" y="168" width="90" height="34" rx="17" fill="#CDEEDD"/><text x="309" y="190">纯聊天</text>
 </g>
 <rect x="16" y="220" width="358" height="452" rx="28" fill="#FFFFFF" opacity="0.72"/>
 <line x1="48" y1="252" x2="48" y2="640" stroke="#BFD9F2" stroke-width="3" stroke-linecap="round"/>

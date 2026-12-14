@@ -59,7 +59,7 @@ private val ChipColors = listOf(
 )
 private val ToolTemplates = mapOf(
     "开应用" to "打开", "闹钟" to "明天早上7点闹钟",
-    "天气" to "今天天气怎么样", "口腔录入" to "口腔录入 "
+    "天气" to "今天天气怎么样"
 )
 
 class MainActivity : ComponentActivity() {
@@ -274,8 +274,8 @@ class MainActivity : ComponentActivity() {
                                 QuickCard("打开应用", "说名字就行", ChipColors[0], Modifier.weight(1f)) {
                                     input = "打开"
                                 }
-                                QuickCard("录入口腔", "一步写入", ChipColors[3], Modifier.weight(1f)) {
-                                    input = "口腔录入 "
+                                QuickCard("纯聊天", "不办事就聊聊", ChipColors[3], Modifier.weight(1f)) {
+                                    input = "你好"
                                 }
                             }
                         }

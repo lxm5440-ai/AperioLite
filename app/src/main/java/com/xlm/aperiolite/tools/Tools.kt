@@ -14,7 +14,6 @@ import okhttp3.OkHttpClient
 import okhttp3.Request
 import org.json.JSONArray
 import org.json.JSONObject
-import java.io.File
 import java.net.URLEncoder
 import java.text.SimpleDateFormat
 import java.util.Calendar
@@ -71,10 +70,9 @@ fun toolFromModelCall(tools: List<Tool>, nameEn: String, argsJson: String): Pair
             "$day${a.optInt("hour")}点${a.optInt("minute")}分闹钟"
         }
         "weather" -> a.optString("city") + "今天天气怎么样"
-        "oral_record" -> "口腔录入 " + a.optString("text")
         else -> return null
     }
-    if (text.isBlank() || text == "打开" || text == "口腔录入 ") return null
+    if (text.isBlank() || text == "打开") return null
     return tool to text
 }
 
@@ -378,57 +376,11 @@ class WeatherTool(private val defaultCity: () -> String = { "" }) : Tool {
     }
 }
 
-/**
- * 口腔录入：写入应用私有目录收件箱（追加 JSONL，org.json 正确转义，不覆盖旧记录）。
- * 与口腔登记的交接方式待用户确认，确认前不假装已录入登记。
- */
-class OralTool : Tool {
-    override val name = "口腔录入"
-    override val nameEn = "oral_record"
-    override val description = "把一句话口腔就诊记录写入收件箱"
-    override val paramsSchema =
-        """{"type":"object","properties":{"text":{"type":"string","description":"记录原文"}},"required":["text"]}"""
-
-    override fun match(t: String): Boolean {
-        val s = t.trim()
-        return s.startsWith("口腔录入") || s.startsWith("录入口腔") || s.startsWith("口腔登记") ||
-            ("口腔" in s && "录入" in s)
-    }
-
-    private fun content(t: String) = t.trim()
-        .removePrefix("口腔录入").removePrefix("录入口腔").removePrefix("口腔登记").trim()
-
-    override fun describe(t: String) =
-        "写入腔收件箱（私有目录，等待与口腔登记交接确认）：${content(t)}"
-
-    override fun run(ctx: Context, t: String): ToolResult {
-        val text = content(t)
-        if (text.isEmpty()) return ToolResult(false, "没听清录入内容，请把姓名、牙位、项目说全")
-        return try {
-            val file = File(ctx.filesDir, "oral-inbox.jsonl")
-            val line = JSONObject()
-                .put("id", System.currentTimeMillis())
-                .put(
-                    "time",
-                    SimpleDateFormat("yyyy-MM-dd HH:mm:ss", Locale.CHINA)
-                        .format(Calendar.getInstance().time)
-                )
-                .put("text", text)
-                .put("source", "AP2")
-                .toString()
-            file.appendText(line + "\n", Charsets.UTF_8)
-            val count = file.readLines(Charsets.UTF_8).count { it.isNotBlank() }
-            ToolResult(true, "已写入腔收件箱（共 $count 条待交接），与口腔登记的交接方式确认后自动导入")
-        } catch (e: Exception) {
-            ToolResult(false, "写入收件箱失败：${e.message}")
-        }
-    }
-}
-
 interface AccountTool : Tool
 
+/** 核心工具只有开应用/闹钟/天气（Open-Meteo 免费接口保留）；口腔录入已从核心拿掉，以后走 Plugin 接口接插件，不进核心。 */
 fun defaultTools(defaultCity: () -> String = { "" }): List<Tool> =
-    listOf(OpenAppTool(), AlarmTool(), WeatherTool(defaultCity), OralTool())
+    listOf(OpenAppTool(), AlarmTool(), WeatherTool(defaultCity))
 
 /** 工具执行统一套 try/catch：任何工具抛异常都变成明说的失败，不闪退。 */
 fun runToolSafely(tool: Tool, ctx: Context, text: String): ToolResult =
