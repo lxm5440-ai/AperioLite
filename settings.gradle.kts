@@ -1,4 +1,4 @@
 pluginManagement{repositories{google();mavenCentral();gradlePluginPortal()}}
 dependencyResolutionManagement{repositories{google();mavenCentral()}}
-rootProject.name="AperioLite"
+rootProject.name="AP2"
 include(":app")
