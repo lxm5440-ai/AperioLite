@@ -5,10 +5,13 @@ import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
@@ -80,6 +83,9 @@ class MainActivity : ComponentActivity() {
         var zone by remember { mutableStateOf("chat") } // 只有聊天/工作两区
         var busy by remember { mutableStateOf(false) }
         var pending by remember { mutableStateOf<Pair<Tool, String>?>(null) }
+        var workPages by remember { mutableStateOf(store.loadWorkPages()) }
+        var openWorkId by remember { mutableStateOf<Long?>(null) }
+        var transferIndex by remember { mutableStateOf<Int?>(null) }
         var base by remember { mutableStateOf(store.baseUrl) }
         var key by remember { mutableStateOf(store.apiKey) }
         var model by remember { mutableStateOf(store.model) }
@@ -237,10 +243,25 @@ class MainActivity : ComponentActivity() {
                             ) { Text("保存", fontSize = 16.sp) }
                         }
                     } else if (zone == "work") {
-                        WorkZone(tools) { template -> input = template; zone = "chat" }
+                        WorkZone(
+                            tools, workPages, openWorkId,
+                            onPick = { template -> input = template; zone = "chat" },
+                            onOpen = { openWorkId = it },
+                            onBack = { openWorkId = null },
+                            onDelete = { id ->
+                                workPages = workPages.filter { it.id != id }
+                                store.saveWorkPages(workPages)
+                                openWorkId = null
+                            },
+                            onResume = { page ->
+                                msgs = page.context
+                                store.saveHistory(msgs)
+                                zone = "chat"; openWorkId = null
+                            }
+                        )
                     } else if (msgs.isEmpty()) {
                         Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                            Text("点一张卡，或直接说一句话", color = SubInk, fontSize = 14.sp)
+                            Text("点一张卡，或直接说一句话。长按一条对话可转到工作区新建工作页。", color = SubInk, fontSize = 14.sp)
                             Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                                 QuickCard("查天气", "直达，不绕路", ChipColors[2], Modifier.weight(1f)) {
                                     input = "今天天气怎么样"
@@ -261,7 +282,7 @@ class MainActivity : ComponentActivity() {
                     } else {
                         // 光轨时间轴
                         LazyColumn(state = listState, modifier = Modifier.fillMaxSize()) {
-                            items(msgs) { m -> TimelineMsg(m) }
+                            itemsIndexed(msgs) { i, m -> TimelineMsg(m) { transferIndex = i } }
                         }
                     }
                 }
@@ -299,6 +320,58 @@ class MainActivity : ComponentActivity() {
                     ) { Text("↑", color = Color.White, fontSize = 20.sp, fontWeight = FontWeight.Bold) }
                 }
                 Spacer(Modifier.height(16.dp))
+            }
+
+
+            // 长按对话菜单：转工作，带上下文新建工作页
+            transferIndex?.let { idx ->
+                val contextMsgs = msgs.take(idx + 1).filter { it.text.isNotBlank() }.takeLast(30)
+                Dialog(onDismissRequest = { transferIndex = null }) {
+                    Surface(shape = RoundedCornerShape(28.dp), color = Color.White) {
+                        Column(
+                            Modifier.padding(22.dp),
+                            verticalArrangement = Arrangement.spacedBy(14.dp)
+                        ) {
+                            Text("转到工作区", color = Ink,
+                                fontSize = 18.sp, fontWeight = FontWeight.Bold)
+                            Text(
+                                "带上最近 ${contextMsgs.size} 条上下文，在工作区新建一个工作页，" +
+                                    "聊天区原对话不动。",
+                                color = SubInk, fontSize = 15.sp
+                            )
+                            Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                                OutlinedButton(
+                                    onClick = { transferIndex = null },
+                                    shape = RoundedCornerShape(16.dp),
+                                    modifier = Modifier.weight(1f).height(50.dp)
+                                ) { Text("取消", color = Ink) }
+                                Button(
+                                    onClick = {
+                                        val title = (contextMsgs.lastOrNull { it.role == "user" }
+                                            ?.text ?: contextMsgs.lastOrNull()?.text ?: "工作页")
+                                            .take(18)
+                                        val page = WorkPage(
+                                            id = System.currentTimeMillis(),
+                                            title = title,
+                                            createdAt = java.text.SimpleDateFormat(
+                                                "M月d日 HH:mm", java.util.Locale.CHINA
+                                            ).format(java.util.Date()),
+                                            context = contextMsgs
+                                        )
+                                        workPages = listOf(page) + workPages
+                                        store.saveWorkPages(workPages)
+                                        transferIndex = null
+                                        openWorkId = page.id
+                                        zone = "work"
+                                    },
+                                    colors = ButtonDefaults.buttonColors(containerColor = Accent),
+                                    shape = RoundedCornerShape(16.dp),
+                                    modifier = Modifier.weight(1f).height(50.dp)
+                                ) { Text("转工作") }
+                            }
+                        }
+                    }
+                }
             }
 
             // 确认卡：写清将执行什么，取消零副作用
@@ -347,13 +420,69 @@ class MainActivity : ComponentActivity() {
     }
 
 
-    /** 工作区：工具卡 + 任务日志。和聊天区并列，就这两区。 */
+    /** 工作区：工作页（聊天长按转入）+ 工具卡 + 任务日志。和聊天区并列，就这两区。 */
     @Composable
-    private fun WorkZone(tools: List<Tool>, onPick: (String) -> Unit) {
+    private fun WorkZone(
+        tools: List<Tool>,
+        workPages: List<WorkPage>,
+        openWorkId: Long?,
+        onPick: (String) -> Unit,
+        onOpen: (Long) -> Unit,
+        onBack: () -> Unit,
+        onDelete: (Long) -> Unit,
+        onResume: (WorkPage) -> Unit
+    ) {
+        val openPage = workPages.firstOrNull { it.id == openWorkId }
         Column(
             Modifier.fillMaxSize().verticalScroll(rememberScrollState()),
             verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
+            if (openPage != null) {
+                // 工作页详情：带入的上下文原样在页里
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text("‹ 工作区", color = Accent, fontSize = 15.sp,
+                        modifier = Modifier.clickable { onBack() }.padding(4.dp))
+                    Spacer(Modifier.weight(1f))
+                    Text(openPage.createdAt, color = SubInk, fontSize = 12.sp)
+                }
+                Text(openPage.title, color = Ink, fontSize = 20.sp, fontWeight = FontWeight.Bold)
+                Text("上下文 ${openPage.context.size} 条", color = SubInk, fontSize = 13.sp)
+                openPage.context.forEach { m -> TimelineMsg(m) { } }
+                Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                    OutlinedButton(
+                        onClick = { onDelete(openPage.id) },
+                        shape = RoundedCornerShape(16.dp),
+                        modifier = Modifier.weight(1f).height(50.dp)
+                    ) { Text("删除工作页", color = Coral) }
+                    Button(
+                        onClick = { onResume(openPage) },
+                        colors = ButtonDefaults.buttonColors(containerColor = Accent),
+                        shape = RoundedCornerShape(16.dp),
+                        modifier = Modifier.weight(1f).height(50.dp)
+                    ) { Text("带上下文回聊天") }
+                }
+                return@Column
+            }
+            Text("工作页", color = Ink, fontSize = 16.sp, fontWeight = FontWeight.Bold)
+            if (workPages.isEmpty()) {
+                Text("还没有工作页。在聊天区长按一条对话，选「转工作」，就会带上下文在这里新建一页。",
+                    color = SubInk, fontSize = 14.sp)
+            } else {
+                workPages.forEach { page ->
+                    Column(
+                        Modifier.fillMaxWidth().clip(RoundedCornerShape(20.dp))
+                            .background(Color(0xFFD6EBFF))
+                            .clickable { onOpen(page.id) }.padding(16.dp)
+                    ) {
+                        Text(page.title, color = Ink, fontSize = 16.sp,
+                            fontWeight = FontWeight.Bold)
+                        Spacer(Modifier.height(4.dp))
+                        Text("${page.createdAt} · 上下文 ${page.context.size} 条",
+                            color = SubInk, fontSize = 13.sp)
+                    }
+                }
+            }
+            Spacer(Modifier.height(4.dp))
             Text("直达工具（确认后执行）", color = Ink, fontSize = 16.sp, fontWeight = FontWeight.Bold)
             tools.chunked(2).forEachIndexed { row, pair ->
                 Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
@@ -413,8 +542,9 @@ class MainActivity : ComponentActivity() {
         }
     }
 
+    @OptIn(ExperimentalFoundationApi::class)
     @Composable
-    private fun TimelineMsg(m: Msg) {
+    private fun TimelineMsg(m: Msg, onLongPress: () -> Unit = {}) {
         val isUser = m.role == "user"
         Row(Modifier.fillMaxWidth().padding(vertical = 6.dp)) {
             // 光轨节点
@@ -435,6 +565,7 @@ class MainActivity : ComponentActivity() {
             Column(
                 Modifier.weight(1f).clip(RoundedCornerShape(18.dp))
                     .background(if (isUser) PinkCard else Color.White)
+                    .combinedClickable(onClick = {}, onLongClick = onLongPress)
                     .padding(horizontal = 14.dp, vertical = 10.dp)
             ) {
                 Text(

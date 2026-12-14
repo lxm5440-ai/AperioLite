@@ -14,6 +14,14 @@ import javax.crypto.spec.GCMParameterSpec
 
 data class Msg(val role: String, val text: String)
 
+/** 工作页：聊天长按转工作时带上下文新建，只住在工作区里，不是分组。 */
+data class WorkPage(
+    val id: Long,
+    val title: String,
+    val createdAt: String,
+    val context: List<Msg>
+)
+
 /** API 密钥用 Android Keystore（系统保险柜）AES-GCM 加密存放，从第一天就不明文。 */
 object SecretStore {
     private const val ALIAS = "ap2_api_key"
@@ -110,6 +118,37 @@ class Store(ctx: Context) {
             capped.forEach { a.put(JSONObject().put("r", it.role).put("t", it.text)) }
             sp.edit().putString("history", a.toString()).apply()
         } catch (_: Exception) { }
+    }
+
+    fun saveWorkPages(list: List<WorkPage>) {
+        try {
+            val a = JSONArray()
+            list.take(20).forEach { p ->
+                val ctx = JSONArray()
+                p.context.forEach { ctx.put(JSONObject().put("r", it.role).put("t", it.text)) }
+                a.put(JSONObject().put("id", p.id).put("title", p.title)
+                    .put("created", p.createdAt).put("context", ctx))
+            }
+            sp.edit().putString("work_pages", a.toString()).apply()
+        } catch (_: Exception) { }
+    }
+
+    fun loadWorkPages(): List<WorkPage> = try {
+        val a = JSONArray(sp.getString("work_pages", "[]") ?: "[]")
+        List(a.length()) {
+            val o = a.getJSONObject(it)
+            val ctx = o.optJSONArray("context") ?: JSONArray()
+            WorkPage(
+                o.optLong("id"), o.optString("title", "工作页"),
+                o.optString("created", ""),
+                List(ctx.length()) { i ->
+                    val m = ctx.getJSONObject(i)
+                    Msg(m.optString("r", "assistant"), m.optString("t", ""))
+                }
+            )
+        }
+    } catch (_: Exception) {
+        emptyList()
     }
 
     fun loadHistory(): List<Msg> = try {
