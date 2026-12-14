@@ -290,24 +290,10 @@ class MainActivity : ComponentActivity() {
                             }
                         )
                     } else if (msgs.isEmpty()) {
-                        Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                            Text("普通聊天全能力都在这。点一张卡或直接说；强度大的长按对话转工作区。", color = SubInk, fontSize = 14.sp)
-                            Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                                QuickCard("查天气", "直达，不绕路", ChipColors[2], Modifier.weight(1f)) {
-                                    input = "今天天气怎么样"
-                                }
-                                QuickCard("设闹钟", "确认后执行", ChipColors[1], Modifier.weight(1f)) {
-                                    input = "明天早上7点闹钟"
-                                }
-                            }
-                            Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                                QuickCard("打开应用", "说名字就行", ChipColors[0], Modifier.weight(1f)) {
-                                    input = "打开"
-                                }
-                                QuickCard("日常聊天", "全能力都在这", ChipColors[3], Modifier.weight(1f)) {
-                                    input = "你好"
-                                }
-                            }
+                        // 空状态简洁：一句话，不放方框快捷卡
+                        Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                            Text("直接说一句话就行。\n聊天、办事都在这，强度大的长按对话转工作区。",
+                                color = SubInk, fontSize = 15.sp)
                         }
                     } else {
                         // 光轨时间轴
