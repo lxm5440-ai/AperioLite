@@ -6,7 +6,6 @@ import androidx.activity.compose.setContent
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
@@ -24,6 +23,7 @@ import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
@@ -37,9 +37,10 @@ import okhttp3.RequestBody.Companion.toRequestBody
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.IOException
+import java.util.concurrent.TimeUnit
 
-// AP2 独有布局「光轨台面」：无侧边栏、无顶部胶囊、无悬浮光点。
-// 大标题台面 + 左侧光轨时间轴 + 能力胶囊横滑 + 底部悬浮浮岛。
+// AP2 独有布局「光轨台面」：只有聊天、工作两区，不做多余分组；无侧边栏、无悬浮光点。
+// 大标题台面 + 聊天/工作两区 + 光轨时间轴 + 底部悬浮浮岛。
 private val Cream = Color(0xFFFFF6EA)
 private val SkyBg = Color(0xFFE3F0FF)
 private val Ink = Color(0xFF243447)
@@ -61,6 +62,10 @@ private val ToolTemplates = mapOf(
 class MainActivity : ComponentActivity() {
     override fun onCreate(b: Bundle?) {
         super.onCreate(b)
+        // 闹钟到点提醒要通知权限（Android 13+），没给也不崩，只是提醒可能不弹
+        if (android.os.Build.VERSION.SDK_INT >= 33) {
+            requestPermissions(arrayOf(android.Manifest.permission.POST_NOTIFICATIONS), 1)
+        }
         setContent { App() }
     }
 
@@ -68,17 +73,23 @@ class MainActivity : ComponentActivity() {
     fun App() {
         val store = remember { Store(this) }
         val speaker = remember { SentenceSpeaker(this) }
-        val tools = remember { defaultTools() }
+        val tools = remember { defaultTools { store.city } }
         var msgs by remember { mutableStateOf(store.loadHistory()) }
         var input by remember { mutableStateOf("") }
         var showSettings by remember { mutableStateOf(false) }
+        var zone by remember { mutableStateOf("chat") } // 只有聊天/工作两区
         var busy by remember { mutableStateOf(false) }
         var pending by remember { mutableStateOf<Pair<Tool, String>?>(null) }
         var base by remember { mutableStateOf(store.baseUrl) }
         var key by remember { mutableStateOf(store.apiKey) }
         var model by remember { mutableStateOf(store.model) }
+        var city by remember { mutableStateOf(store.city) }
+        var modelTools by remember { mutableStateOf(store.modelTools) }
         val listState = rememberLazyListState()
 
+        DisposableEffect(Unit) {
+            onDispose { speaker.shutdown(); cancelStream() }
+        }
         LaunchedEffect(msgs.size, msgs.lastOrNull()?.text?.length) {
             if (msgs.isNotEmpty()) listState.animateScrollToItem(msgs.lastIndex)
         }
@@ -86,7 +97,7 @@ class MainActivity : ComponentActivity() {
         fun send() {
             val text = input.trim()
             if (text.isEmpty() || busy) return
-            input = ""; Stop.reset()
+            input = ""; Stop.reset(); zone = "chat"
             msgs = msgs + Msg("user", text); store.saveHistory(msgs)
             val tool = DirectRouter.route(text, tools)
             if (tool != null) {
@@ -95,16 +106,37 @@ class MainActivity : ComponentActivity() {
                 busy = true
                 var reply = ""
                 msgs = msgs + Msg("assistant", "")
-                streamChat(store, msgs.dropLast(1),
+                streamChat(store, tools, msgs.dropLast(1),
                     onChunk = { chunk ->
+                        // 流式片段只更新界面，不逐片存盘（去抖：结束才存）
                         reply += chunk; speaker.feed(chunk)
                         msgs = msgs.dropLast(1) + Msg("assistant", reply)
+                    },
+                    onDone = {
+                        busy = false; speaker.flush()
+                        if (reply.isBlank()) {
+                            msgs = msgs.dropLast(1) +
+                                Msg("assistant", "模型没返回内容，换个说法或检查模型配置")
+                        }
                         store.saveHistory(msgs)
                     },
-                    onDone = { busy = false },
                     onErr = { err ->
-                        busy = false
+                        busy = false; speaker.stop()
                         msgs = msgs.dropLast(1) + Msg("assistant", err)
+                        store.saveHistory(msgs)
+                    },
+                    onToolCall = { nameEn, args ->
+                        // 第二层：模型挑的工具同样走确认闸门
+                        busy = false; speaker.stop()
+                        val hit = toolFromModelCall(tools, nameEn, args)
+                        if (hit != null) {
+                            msgs = if (reply.isBlank()) msgs.dropLast(1)
+                                else msgs.dropLast(1) + Msg("assistant", reply)
+                            pending = hit
+                        } else {
+                            msgs = msgs.dropLast(1) +
+                                Msg("assistant", "模型想调用不认识的工具（$nameEn），未执行")
+                        }
                         store.saveHistory(msgs)
                     })
             }
@@ -135,28 +167,33 @@ class MainActivity : ComponentActivity() {
                 // 大标题 + 光球
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Column(Modifier.weight(1f)) {
-                        Text("今天想", color = Ink, fontSize = 32.sp, fontWeight = FontWeight.Bold)
-                        Text("办什么？", color = Ink, fontSize = 32.sp, fontWeight = FontWeight.Bold)
+                        Text(if (zone == "work") "办到" else "今天想", color = Ink, fontSize = 32.sp, fontWeight = FontWeight.Bold)
+                        Text(if (zone == "work") "哪了？" else "办什么？", color = Ink, fontSize = 32.sp, fontWeight = FontWeight.Bold)
                     }
                     Orb(busy)
                 }
                 Spacer(Modifier.height(14.dp))
-                // 能力胶囊横滑
+                // 聊天 / 工作 两区切换（就两区，不再分组）
                 Row(
-                    Modifier.horizontalScroll(rememberScrollState()),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    Modifier.fillMaxWidth().clip(RoundedCornerShape(20.dp))
+                        .background(Color.White.copy(alpha = 0.65f)).padding(4.dp),
+                    horizontalArrangement = Arrangement.spacedBy(4.dp)
                 ) {
-                    CapabilityScanner.scan(tools).forEachIndexed { i, name ->
+                    listOf("chat" to "聊天", "work" to "工作").forEach { (id, label) ->
                         Box(
-                            Modifier.clip(RoundedCornerShape(17.dp))
-                                .background(ChipColors[i % ChipColors.size])
-                                .clickable { input = ToolTemplates[name] ?: name }
-                                .padding(horizontal = 18.dp, vertical = 8.dp)
-                        ) { Text(name, color = Ink, fontSize = 14.sp) }
+                            Modifier.weight(1f).clip(RoundedCornerShape(16.dp))
+                                .background(if (zone == id) Accent else Color.Transparent)
+                                .clickable { zone = id; showSettings = false }
+                                .padding(vertical = 10.dp),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Text(label, fontSize = 16.sp, fontWeight = FontWeight.Bold,
+                                color = if (zone == id) Color.White else Ink)
+                        }
                     }
                 }
                 Spacer(Modifier.height(14.dp))
-                // 台面卡：唯一内容区，设置抽屉原地替换
+                // 台面卡：聊天/工作两区共用，设置原地替换
                 Box(
                     Modifier.weight(1f).fillMaxWidth()
                         .clip(RoundedCornerShape(28.dp))
@@ -171,15 +208,27 @@ class MainActivity : ComponentActivity() {
                             Text("设置", color = Ink, fontSize = 20.sp, fontWeight = FontWeight.Bold)
                             OutlinedTextField(base, { base = it }, label = { Text("接口地址（OpenAI 兼容）") },
                                 modifier = Modifier.fillMaxWidth(), shape = RoundedCornerShape(16.dp))
-                            OutlinedTextField(key, { key = it }, label = { Text("API 密钥") },
+                            OutlinedTextField(key, { key = it }, label = { Text("API 密钥（系统保险柜加密存）") },
+                                visualTransformation = PasswordVisualTransformation(),
                                 modifier = Modifier.fillMaxWidth(), shape = RoundedCornerShape(16.dp))
                             OutlinedTextField(model, { model = it }, label = { Text("模型") },
                                 modifier = Modifier.fillMaxWidth(), shape = RoundedCornerShape(16.dp))
+                            OutlinedTextField(city, { city = it }, label = { Text("常用城市（查天气用）") },
+                                modifier = Modifier.fillMaxWidth(), shape = RoundedCornerShape(16.dp))
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                Column(Modifier.weight(1f)) {
+                                    Text("模型挑工具", color = Ink, fontSize = 15.sp)
+                                    Text("直达没命中时让模型选工具；纯聊天模型请关",
+                                        color = SubInk, fontSize = 12.sp)
+                                }
+                                Switch(checked = modelTools, onCheckedChange = { modelTools = it })
+                            }
                             Text("纯聊天模型只能聊天，工具任务请选支持工具调用的模型",
                                 color = SubInk, fontSize = 13.sp)
                             Button(
                                 onClick = {
                                     store.baseUrl = base; store.apiKey = key; store.model = model
+                                    store.city = city; store.modelTools = modelTools
                                     showSettings = false
                                 },
                                 colors = ButtonDefaults.buttonColors(containerColor = Accent),
@@ -187,6 +236,8 @@ class MainActivity : ComponentActivity() {
                                 modifier = Modifier.fillMaxWidth().height(50.dp)
                             ) { Text("保存", fontSize = 16.sp) }
                         }
+                    } else if (zone == "work") {
+                        WorkZone(tools) { template -> input = template; zone = "chat" }
                     } else if (msgs.isEmpty()) {
                         Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
                             Text("点一张卡，或直接说一句话", color = SubInk, fontSize = 14.sp)
@@ -228,7 +279,7 @@ class MainActivity : ComponentActivity() {
                     Box(
                         Modifier.size(44.dp).clip(CircleShape)
                             .background(if (busy) Coral else Coral.copy(alpha = 0.35f))
-                            .clickable { Stop.stop(); speaker.stop(); busy = false },
+                            .clickable { Stop.stop(); speaker.stop(); cancelStream(); busy = false },
                         contentAlignment = Alignment.Center
                     ) {
                         Box(Modifier.size(13.dp).clip(RoundedCornerShape(3.dp)).background(Color.White))
@@ -269,11 +320,19 @@ class MainActivity : ComponentActivity() {
                                 ) { Text("取消", color = Ink) }
                                 Button(
                                     onClick = {
-                                        val r = tool.run(this@MainActivity, text)
-                                        TaskLog.log("$text -> $r")
-                                        msgs = msgs + Msg("assistant", r)
-                                        store.saveHistory(msgs)
-                                        pending = null
+                                        val t = tool; val txt = text
+                                        pending = null; busy = true
+                                        Thread {
+                                            val r = runToolSafely(t, this@MainActivity, txt)
+                                            runOnUiThread {
+                                                busy = false
+                                                TaskLog.log(
+                                                    "$txt -> " + if (r.ok) "成功" else "失败"
+                                                )
+                                                msgs = msgs + Msg("assistant", r.text)
+                                                store.saveHistory(msgs)
+                                            }
+                                        }.start()
                                     },
                                     colors = ButtonDefaults.buttonColors(containerColor = Accent),
                                     shape = RoundedCornerShape(16.dp),
@@ -282,6 +341,40 @@ class MainActivity : ComponentActivity() {
                             }
                         }
                     }
+                }
+            }
+        }
+    }
+
+
+    /** 工作区：工具卡 + 任务日志。和聊天区并列，就这两区。 */
+    @Composable
+    private fun WorkZone(tools: List<Tool>, onPick: (String) -> Unit) {
+        Column(
+            Modifier.fillMaxSize().verticalScroll(rememberScrollState()),
+            verticalArrangement = Arrangement.spacedBy(12.dp)
+        ) {
+            Text("直达工具（确认后执行）", color = Ink, fontSize = 16.sp, fontWeight = FontWeight.Bold)
+            tools.chunked(2).forEachIndexed { row, pair ->
+                Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                    pair.forEachIndexed { col, tool ->
+                        QuickCard(
+                            tool.name, tool.description,
+                            ChipColors[(row * 2 + col) % ChipColors.size],
+                            Modifier.weight(1f)
+                        ) { onPick(ToolTemplates[tool.name] ?: tool.name) }
+                    }
+                    if (pair.size == 1) Spacer(Modifier.weight(1f))
+                }
+            }
+            Spacer(Modifier.height(4.dp))
+            Text("任务日志", color = Ink, fontSize = 16.sp, fontWeight = FontWeight.Bold)
+            if (TaskLog.entries.isEmpty()) {
+                Text("还没办过事。在聊天区说一句话，或点上面的工具卡。",
+                    color = SubInk, fontSize = 14.sp)
+            } else {
+                TaskLog.entries.asReversed().forEach { e ->
+                    Text(e, color = SubInk, fontSize = 14.sp)
                 }
             }
         }
@@ -354,39 +447,93 @@ class MainActivity : ComponentActivity() {
         }
     }
 
+    @Volatile private var currentCall: Call? = null
+
+    fun cancelStream() {
+        try { currentCall?.cancel() } catch (_: Exception) { }
+        currentCall = null
+    }
+
+    private val httpClient: OkHttpClient by lazy {
+        OkHttpClient.Builder()
+            .connectTimeout(15, TimeUnit.SECONDS)
+            .readTimeout(120, TimeUnit.SECONDS) // 慢模型首字慢也不断
+            .writeTimeout(30, TimeUnit.SECONDS)
+            .build()
+    }
+
     fun streamChat(
-        store: Store, history: List<Msg>,
-        onChunk: (String) -> Unit, onDone: () -> Unit, onErr: (String) -> Unit
+        store: Store, tools: List<Tool>, history: List<Msg>,
+        onChunk: (String) -> Unit, onDone: () -> Unit, onErr: (String) -> Unit,
+        onToolCall: (String, String) -> Unit
     ) {
         if (store.apiKey.isBlank()) { onErr("请先在设置填 API 密钥"); return }
+        if (!store.baseUrl.startsWith("http")) { onErr("接口地址不对，请在设置检查"); return }
         val arr = JSONArray()
-        history.forEach { arr.put(JSONObject().put("role", it.role).put("content", it.text)) }
-        val body = JSONObject().put("model", store.model).put("messages", arr)
-            .put("stream", true).toString()
+        historyForModel(history).forEach {
+            arr.put(JSONObject().put("role", it.role).put("content", it.text))
+        }
+        val bodyObj = JSONObject().put("model", store.model).put("messages", arr)
+            .put("stream", true)
+        if (store.modelTools) bodyObj.put("tools", toolsJson(tools))
         val req = Request.Builder()
             .url(store.baseUrl.trimEnd('/') + "/chat/completions")
             .header("Authorization", "Bearer " + store.apiKey)
-            .post(body.toRequestBody("application/json".toMediaType())).build()
-        OkHttpClient().newCall(req).enqueue(object : Callback {
+            .post(bodyObj.toString().toRequestBody("application/json".toMediaType())).build()
+        val call = httpClient.newCall(req)
+        currentCall = call
+        call.enqueue(object : Callback {
             override fun onFailure(c: Call, e: IOException) {
-                runOnUiThread { onErr("网络失败：" + e.message) }
+                if (Stop.stopped || c.isCanceled()) return
+                runOnUiThread { onErr("网络失败：" + (e.message ?: "连不上")) }
             }
+
             override fun onResponse(c: Call, r: Response) {
-                r.body?.source()?.let { src ->
-                    while (!src.exhausted() && !Stop.stopped) {
-                        val line = src.readUtf8Line() ?: break
-                        if (line.startsWith("data:") && !line.contains("[DONE]")) {
+                if (!r.isSuccessful) {
+                    val detail = try { r.body?.string()?.take(200) } catch (_: Exception) { null }
+                    runOnUiThread {
+                        onErr("请求失败 " + r.code + if (detail.isNullOrBlank()) "" else "：$detail")
+                    }
+                    return
+                }
+                var toolName = ""
+                val toolArgs = StringBuilder()
+                try {
+                    r.body?.source()?.let { src ->
+                        while (!src.exhausted() && !Stop.stopped) {
+                            val line = src.readUtf8Line() ?: break
+                            if (!line.startsWith("data:")) continue
+                            val data = line.removePrefix("data:").trim()
+                            if (data == "[DONE]") break
                             try {
-                                val d = JSONObject(line.removePrefix("data:").trim())
-                                    .getJSONArray("choices").getJSONObject(0)
-                                    .getJSONObject("delta").optString("content")
-                                if (d.isNotEmpty()) runOnUiThread { onChunk(d) }
+                                val delta = JSONObject(data).getJSONArray("choices")
+                                    .getJSONObject(0).getJSONObject("delta")
+                                val content = delta.optString("content")
+                                if (content.isNotEmpty()) runOnUiThread { onChunk(content) }
+                                val calls = delta.optJSONArray("tool_calls")
+                                if (calls != null && calls.length() > 0) {
+                                    val fn = calls.getJSONObject(0).optJSONObject("function")
+                                    if (fn != null) {
+                                        val n = fn.optString("name")
+                                        if (n.isNotEmpty()) toolName = n
+                                        toolArgs.append(fn.optString("arguments"))
+                                    }
+                                }
                             } catch (_: Exception) { }
                         }
                     }
+                } catch (e: Exception) {
+                    if (!Stop.stopped && !c.isCanceled()) {
+                        runOnUiThread { onErr("读取回复失败：" + (e.message ?: "")) }
+                    }
+                    return
                 }
                 runOnUiThread {
-                    if (!r.isSuccessful) onErr("请求失败 " + r.code) else onDone()
+                    when {
+                        Stop.stopped || c.isCanceled() -> onDone()
+                        toolName.isNotEmpty() -> onToolCall(toolName, toolArgs.toString())
+                        else -> onDone()
+                    }
                 }
             }
         })
