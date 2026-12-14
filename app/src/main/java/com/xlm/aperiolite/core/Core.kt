@@ -48,5 +48,5 @@ object Stop {
 interface Plugin { val name: String; fun tools(): List<Tool> }
 interface PcLink { fun send(task: String): ToolResult }
 interface WakeEngine { fun start(); fun stop() }
-interface ShizukuChannel { fun available(): Boolean }
+/** 通道不写死只 Shizuku：直达/Shizuku/无障碍独立应用/根，优先已有，见 ChannelPolicy。 */
 interface ScreenReader { fun read(): ToolResult }

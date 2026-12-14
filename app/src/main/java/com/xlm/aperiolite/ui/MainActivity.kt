@@ -497,6 +497,49 @@ class MainActivity : ComponentActivity() {
                 }
             }
             Spacer(Modifier.height(4.dp))
+            // 通道策略：面向所有人，优先已有通道；办不了才中文引导开启，不写死只 Shizuku。
+            Text("办事通道（优先已有）", color = Ink, fontSize = 16.sp, fontWeight = FontWeight.Bold)
+            val channelStatuses = remember { ChannelPolicy.probe(this@MainActivity) }
+            channelStatuses.forEach { st ->
+                Column(
+                    Modifier.fillMaxWidth().clip(RoundedCornerShape(20.dp))
+                        .background(Color.White.copy(alpha = 0.65f)).padding(16.dp)
+                ) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Text(st.channel.label, color = Ink, fontSize = 15.sp,
+                            fontWeight = FontWeight.Bold)
+                        Spacer(Modifier.weight(1f))
+                        Text(
+                            when (st.state) {
+                                ChannelState.READY -> "可用"
+                                ChannelState.INSTALLED_NEED_ENABLE -> "待开启"
+                                ChannelState.NOT_INSTALLED -> "未装"
+                            },
+                            color = if (st.ready) Accent else Coral, fontSize = 13.sp
+                        )
+                    }
+                    Spacer(Modifier.height(4.dp))
+                    Text(st.note, color = SubInk, fontSize = 13.sp)
+                    if (!st.ready && st.channel != Channel.DIRECT) {
+                        Spacer(Modifier.height(6.dp))
+                        ChannelPolicy.guideSteps(st.channel, st.state).forEachIndexed { i, step ->
+                            Text("${i + 1}. $step", color = SubInk, fontSize = 13.sp)
+                        }
+                        Spacer(Modifier.height(8.dp))
+                        OutlinedButton(
+                            onClick = {
+                                runCatching {
+                                    startActivity(
+                                        ChannelPolicy.guideIntent(this@MainActivity, st.channel)
+                                    )
+                                }
+                            },
+                            shape = RoundedCornerShape(16.dp)
+                        ) { Text("去开启", color = Accent) }
+                    }
+                }
+            }
+            Spacer(Modifier.height(4.dp))
             Text("任务日志", color = Ink, fontSize = 16.sp, fontWeight = FontWeight.Bold)
             if (TaskLog.entries.isEmpty()) {
                 Text("还没办过事。在聊天区说一句话，或点上面的工具卡。",
