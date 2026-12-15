@@ -1,13 +1,11 @@
 package com.xlm.aperiolite.tools
 
-import android.content.ContentValues
 import android.content.Context
 import android.content.Intent
 import android.net.Uri
 import android.os.BatteryManager
 import android.os.Environment
 import android.os.StatFs
-import android.provider.MediaStore
 import com.xlm.aperiolite.core.Plugin
 import com.xlm.aperiolite.core.PluginManifest
 import com.xlm.aperiolite.core.PluginRegistry
@@ -53,11 +51,23 @@ object BuiltinPlugins {
             override val name = name; override fun tools() = tools
         }
 
-    /** 用户自加插件：说触发词就回设定好的话，声明式不跑任意代码，安全。 */
-    fun customPack(id: String, name: String, keyword: String, reply: String) =
-        pack(id, name, listOf(SimpleTool(name, "custom_" + id.removePrefix("custom_"),
-            "自加插件：" + keyword, listOf(keyword), Risk.SAFE) { _, _ ->
-            ToolResult(true, reply) }), description = "自加插件 · 触发词「" + keyword + "」")
+    /** 用户代码插件：真 JS 代码，注册成工具走同一确认闸门。 */
+    fun codePack(plugin: CodePlugin) =
+        PluginManifest(plugin.id, plugin.name, plugin.version, 1, 1,
+            permissions = listOf("代码执行（确认后）"),
+            essential = false,
+            description = plugin.description.ifEmpty { "代码插件" },
+            source = plugin.source) to object : Plugin {
+            override val name = plugin.name
+            override fun tools() = listOf(CodePluginTool(plugin))
+        }
+
+    fun codePlugins(store: Store): List<CodePlugin> =
+        CodePluginStore.parse(store.codePluginsJson())
+
+    fun saveCodePlugins(store: Store, list: List<CodePlugin>) {
+        store.saveCodePluginsJson(CodePluginStore.toJson(list))
+    }
 
     fun registerAll(ctx: Context, hostVersionCode: Int) {
         val store = Store(ctx)
@@ -139,24 +149,6 @@ object BuiltinPlugins {
                         ToolResult(true, q + "：公开仓库 " + j.optInt("public_repos") +
                             " 个，关注者 " + j.optInt("followers") + " 人") }
                 } catch (_: Exception) { ToolResult(false, "GitHub 查询失败，检查网络") } })),
-            pack("oral", "口腔登记插件", listOf(SimpleTool("口腔录入", "oral_record",
-                "写入口腔登记收件箱", listOf("口腔录入", "录入口腔")) { ctx, t ->
-                try {
-                    val values = ContentValues().apply {
-                        put(MediaStore.Downloads.DISPLAY_NAME,
-                            "oral-inbox-" + System.currentTimeMillis() + ".json")
-                        put(MediaStore.Downloads.MIME_TYPE, "application/json")
-                    }
-                    val uri = ctx.contentResolver.insert(
-                        MediaStore.Downloads.EXTERNAL_CONTENT_URI, values)
-                        ?: return@SimpleTool ToolResult(false, "写不进口腔收件箱，未录入")
-                    ctx.contentResolver.openOutputStream(uri)?.use {
-                        it.write(JSONObject().put("text", t)
-                            .put("requestId", System.currentTimeMillis().toString())
-                            .toString().toByteArray())
-                    } ?: return@SimpleTool ToolResult(false, "写不进口腔收件箱，未录入")
-                    ToolResult(true, "已写入口腔登记收件箱，打开口腔登记即可消费；未确认前不算已录入")
-                } catch (_: Exception) { ToolResult(false, "口腔录入写入失败，未录入") } })),
             pack("devkit", "插件开发与协作", listOf(SimpleTool("插件清单", "plugin_list",
                 "查看已装插件", listOf("插件清单", "多节点协作"), Risk.SAFE) { _, _ ->
                 ToolResult(true, "已装插件：" +
@@ -174,18 +166,38 @@ object BuiltinPlugins {
             PluginRegistry.register(m, plugin, hostVersionCode)
             PluginRegistry.setEnabled(m.id, m.id !in disabled)
         }
-        // 用户自加插件恢复注册（删掉的已从清单移除，不会复活）
+        // 旧版自加插件一次性转成真实 JS 代码（内容不丢，可看可改可删），
+        // 转完清空旧存储；开关状态沿用原来的，不擅自改用户开关
         runCatching {
-            val arr = JSONArray(store.customPluginsJson())
-            for (i in 0 until arr.length()) {
-                val o = arr.optJSONObject(i) ?: continue
-                val id = o.optString("id"); val name = o.optString("name")
-                val keyword = o.optString("keyword"); val reply = o.optString("reply")
-                if (id.isBlank() || name.isBlank() || keyword.isBlank()) continue
-                val (m, plugin) = customPack(id, name, keyword, reply)
-                PluginRegistry.register(m, plugin, hostVersionCode)
-                PluginRegistry.setEnabled(id, id !in disabled)
+            val legacy = JSONArray(store.legacyPluginsJson())
+            if (legacy.length() > 0) {
+                val current = codePlugins(store).toMutableList()
+                var converted = 0
+                for (i in 0 until legacy.length()) {
+                    val o = legacy.optJSONObject(i) ?: continue
+                    val id = o.optString("id"); val name = o.optString("name")
+                    val keyword = o.optString("keyword")
+                    val reply = o.optString("reply")
+                    if (id.isBlank() || name.isBlank() || keyword.isBlank()) continue
+                    if (current.any { it.id == id }) continue
+                    current += CodePluginStore.legacyToCode(id, name, keyword, reply)
+                    converted++
+                }
+                if (converted > 0) {
+                    saveCodePlugins(store, current)
+                    store.scriptMigrationNotice =
+                        "旧插件已转成代码插件 " + converted +
+                            " 个，在下面可查看/编辑/删除"
+                }
+                store.clearLegacyPlugins()
             }
+        }
+        // 用户代码插件恢复注册（删掉的已从清单移除，不会复活）
+        codePlugins(store).forEach { cp ->
+            if (cp.id in removed) return@forEach
+            val (m, plugin) = codePack(cp)
+            PluginRegistry.register(m, plugin, hostVersionCode)
+            PluginRegistry.setEnabled(cp.id, cp.id !in disabled)
         }
     }
 }

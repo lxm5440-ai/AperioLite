@@ -11,12 +11,8 @@ import android.os.Build
 import android.provider.AlarmClock
 import androidx.core.app.NotificationCompat
 import com.xlm.aperiolite.core.Stop
-import okhttp3.Call
-import okhttp3.OkHttpClient
-import okhttp3.Request
 import org.json.JSONArray
 import org.json.JSONObject
-import java.net.URLEncoder
 import java.text.SimpleDateFormat
 import java.util.Calendar
 import java.util.Locale
@@ -134,7 +130,6 @@ fun toolFromModelCall(tools: List<Tool>, nameEn: String, argsJson: String): Pair
             val day = when (offset) { 1 -> "明天"; 2 -> "后天"; else -> "" }
             "$day${hour}点${minute}分闹钟"
         }
-        "weather" -> clean(a.optString("city"), 30) + "今天天气怎么样"
         // 插件工具走通用形状：优先取 text/query/input 字段，没有就把参数原文交给插件自己解析
         else -> listOf("text", "query", "input")
             .firstNotNullOfOrNull { clean(a.optString(it), 2000).takeIf { s -> s.isNotEmpty() } }
@@ -457,180 +452,8 @@ class AlarmReceiver : BroadcastReceiver() {
     }
 }
 
-private val http = OkHttpClient.Builder()
-    .connectTimeout(10, TimeUnit.SECONDS)
-    .readTimeout(15, TimeUnit.SECONDS)
-    .build()
-
-/**
- * 天气联网可真停止：请求登记在册，用户点停止立刻取消在飞的请求，
- * 不等 15 秒超时；两次请求之间也自查停止令牌。
- * 响应封顶 256KB，接口返回异常大内容不撑爆内存。
- */
-private object WeatherHttp {
-    private val inFlight = java.util.concurrent.CopyOnWriteArraySet<Call>()
-    init { Stop.addListener { inFlight.forEach { try { it.cancel() } catch (_: Exception) { } } } }
-
-    fun getJson(url: String): JSONObject {
-        if (Stop.shouldAbort()) throw IllegalStateException("已停止")
-        val call = http.newCall(
-            Request.Builder().url(url).header("User-Agent", "AperioLite").build()
-        )
-        inFlight += call
-        try {
-            if (Stop.shouldAbort()) { call.cancel(); throw IllegalStateException("已停止") }
-            call.execute().use { r ->
-                if (!r.isSuccessful) throw IllegalStateException("接口返回 " + r.code)
-                val body = r.peekBody(256L * 1024).string()
-                if (body.isBlank()) throw IllegalStateException("接口没返回内容")
-                return JSONObject(body)
-            }
-        } finally {
-            inFlight -= call
-        }
-    }
-}
-
-private fun getJson(url: String): JSONObject = WeatherHttp.getJson(url)
-
-private fun wmoText(code: Int): String = when (code) {
-    0 -> "晴"
-    1, 2 -> "多云"
-    3 -> "阴"
-    45, 48 -> "雾"
-    51, 53, 55 -> "毛毛雨"
-    61, 63, 65 -> "雨"
-    66, 67 -> "冻雨"
-    71, 73, 75, 77 -> "雪"
-    80, 81, 82 -> "阵雨"
-    85, 86 -> "阵雪"
-    95 -> "雷阵雨"
-    96, 99 -> "雷阵雨伴冰雹"
-    else -> "天气代码 $code"
-}
-
-/** 天气实接 Open-Meteo 免费接口（免密钥）：城市名查坐标再查天气。 */
-class WeatherTool(private val defaultCity: () -> String = { "" }) : Tool {
-    override val name = "天气"
-    override val nameEn = "weather"
-    override val description = "查某城市今天/明天天气"
-    override val paramsSchema =
-        """{"type":"object","properties":{"city":{"type":"string","description":"城市名"}},"required":["city"]}"""
-    override val risk: Risk = Risk.SAFE
-
-    override fun match(t: String): Boolean {
-        val s = t.trim()
-        if (s.length > 30) return false
-        // 天气专用概念词表：不能含「怎么/如何」，「天气怎么样/如何」正是查天气
-        if (listOf(
-                "为什么", "为何", "是什么", "原理", "历史", "形成",
-                "不要", "别查", "不用", "无需", "故事", "小说", "电影", "游戏"
-            ).any { it in s }) return false
-        if (listOf(
-                "天气怎么样", "天气如何", "天气怎样", "查天气", "查一下天气",
-                "看天气", "天气情况", "天气预报", "会下雨吗", "下雨吗", "会不会下雨"
-            ).any { it in s }) return true
-        // 「今天天气」这类短句单独说也算查；「今天天气不错啊」是感叹不查
-        val bare = s.trimEnd('？', '?', '。', '！', '!', '呢', '吗')
-        if (bare.endsWith("天气") && bare.length <= 12) return true
-        // 「多少度」太容易误伤（空调/体温/水温）：要有天气语境，
-        // 或短句且不带电器/身体词（如「罗甸多少度」「外面多少度」）
-        if ("多少度" in s) {
-            if (listOf(
-                    "空调", "体温", "发烧", "水温", "手机", "电脑", "烤箱",
-                    "冰箱", "热水器", "油温", "合适", "应该", "最好"
-                ).any { it in s }) return false
-            if (listOf("天气", "气温", "外面", "室外", "今天", "明天", "后天", "现在")
-                    .any { it in s }) return true
-            if (s.length <= 10) return true
-        }
-        return false
-    }
-
-    private fun cityOf(t: String): String {
-        // 只剥头尾的说法，不删中间的字，免得把城市名本身删坏
-        var s = t.trim().trimEnd('？', '?', '。', '，', ',', '！', '!')
-        var changed = true
-        while (changed) {
-            changed = false
-            listOf("请帮我", "帮我", "请", "查一下", "查询", "查", "看看",
-                "今天", "明天", "后天", "现在", "当地", "外面", "室外").forEach {
-                if (s.startsWith(it)) { s = s.removePrefix(it).trim(); changed = true }
-            }
-            // 「罗甸县今天天气怎么样」：时间词在城市后面也要剥掉
-            listOf("天气怎么样", "天气如何", "天气怎样", "会不会下雨", "会下雨吗",
-                "下雨吗", "多少度", "天气预报", "天气情况", "天气",
-                "今天", "明天", "后天", "现在", "当地", "外面", "室外", "那边", "这里",
-                "的", "了").forEach {
-                if (s.endsWith(it)) { s = s.removeSuffix(it).trim(); changed = true }
-            }
-        }
-        return if (s.length in 2..10) s else defaultCity().trim()
-    }
-
-    override fun describe(t: String): String {
-        val city = cityOf(t)
-        return if (city.isEmpty()) "查天气（还没定城市）" else "查 $city 天气"
-    }
-
-    override fun run(ctx: Context, t: String): ToolResult {
-        val city = cityOf(t)
-        if (city.isEmpty()) {
-            return ToolResult(false, "不知道查哪个城市：说「罗甸县天气怎么样」，或在设置里填常用城市")
-        }
-        val dayIdx = when { "后天" in t -> 2; "明天" in t -> 1; else -> 0 }
-        val dayName = listOf("今天", "明天", "后天")[dayIdx]
-        return try {
-            val enc = URLEncoder.encode(city, "UTF-8")
-            val geo = getJson(
-                "https://geocoding-api.open-meteo.com/v1/search?name=$enc&count=1&language=zh&format=json"
-            )
-            val results = geo.optJSONArray("results")
-            if (results == null || results.length() == 0) {
-                return ToolResult(false, "没查到城市「$city」，换个说法试试")
-            }
-            val place = results.getJSONObject(0)
-            val lat = place.getDouble("latitude")
-            val lon = place.getDouble("longitude")
-            // 同名城市只取第一个结果：把所属地区报出来，查错地方用户能看出来
-            val admin = place.optString("admin1").trim()
-            val baseName = place.optString("name", city)
-            val placeName = if (admin.isNotEmpty() && admin != baseName)
-                "$baseName（$admin）" else baseName
-            val fc = getJson(
-                "https://api.open-meteo.com/v1/forecast?latitude=$lat&longitude=$lon" +
-                    "&current=temperature_2m,relative_humidity_2m,apparent_temperature,weather_code,wind_speed_10m" +
-                    "&daily=weather_code,temperature_2m_max,temperature_2m_min,precipitation_probability_max" +
-                    "&forecast_days=3&timezone=auto"
-            )
-            val daily = fc.getJSONObject("daily")
-            val dCode = daily.getJSONArray("weather_code").getInt(dayIdx)
-            val tMax = daily.getJSONArray("temperature_2m_max").getDouble(dayIdx)
-            val tMin = daily.getJSONArray("temperature_2m_min").getDouble(dayIdx)
-            val rain = daily.optJSONArray("precipitation_probability_max")?.optInt(dayIdx, -1) ?: -1
-            fun deg(v: Double) = kotlin.math.round(v).toInt()
-            val sb = StringBuilder()
-            sb.append("$placeName$dayName：${wmoText(dCode)}，${deg(tMin)}~${deg(tMax)}℃")
-            if (rain >= 0) sb.append("，下雨概率 $rain%")
-            if (dayIdx == 0) {
-                val cur = fc.getJSONObject("current")
-                sb.append(
-                    "。现在 ${wmoText(cur.getInt("weather_code"))} ${deg(cur.getDouble("temperature_2m"))}℃" +
-                        "，体感 ${deg(cur.getDouble("apparent_temperature"))}℃" +
-                        "，湿度 ${cur.getInt("relative_humidity_2m")}%"
-                )
-            }
-            ToolResult(true, sb.toString())
-        } catch (_: Exception) {
-            if (Stop.shouldAbort()) ToolResult(false, "已停止，天气没查完")
-            else ToolResult(false, "查天气失败：网络连不上或天气接口暂时不可用，稍后再试")
-        }
-    }
-}
-
-/** 核心工具只有开应用/闹钟/天气（Open-Meteo 免费接口保留）；口腔录入已从核心拿掉，以后走 Plugin 接口接插件，不进核心。 */
-fun defaultTools(defaultCity: () -> String = { "" }): List<Tool> =
-    listOf(OpenAppTool(), AlarmTool(), WeatherTool(defaultCity))
+/** 核心工具只有开应用和闹钟；其余能力走脚本/包接入，不进核心。 */
+fun defaultTools(): List<Tool> = listOf(OpenAppTool(), AlarmTool())
 
 /**
  * 工具执行统一入口（最后一道闸，界面漏判也不真执行）：

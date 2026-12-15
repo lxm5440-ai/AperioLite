@@ -289,17 +289,19 @@ object Stop {
     }
 }
 
-/** 后面加东西的预留接口：都以 Tool 形式接入，不改核心、不加分组。口腔录入以后走 Plugin 插件接，不进核心。 */
+/** 后面加东西的预留接口：都以 Tool 形式接入，不改核心、不加分组。扩展能力走 Plugin 接口接，不进核心。 */
 interface Plugin { val name: String; fun tools(): List<Tool> }
 
-/** 插件清单：所有插件统一声明，口腔只是第一个例子，不进核心。 */
+/** 插件清单：所有脚本/包统一声明，不进核心。 */
 data class PluginManifest(
     val id: String, val name: String, val version: String,
     val apiVersion: Int, val minHostVersionCode: Int,
     val permissions: List<String> = emptyList(),
     /** 必要插件：核心日常能力，只可开关、不可删除，免得删了助手残废。 */
     val essential: Boolean = false,
-    val description: String = ""
+    val description: String = "",
+    /** 来源：内置 / 粘贴代码 / 导入文件 / 导入包 / 旧插件转代码，界面明示。 */
+    val source: String = "内置"
 )
 
 /**
@@ -358,6 +360,9 @@ object PluginRegistry {
         plugins.filter { it.manifest.id in enabled }.flatMap { it.tools }
 
     @Synchronized fun manifests(): List<PluginManifest> = plugins.map { it.manifest }
+
+    /** 备份恢复后整表重建用：先清空再按存储重新注册，开关状态由存储决定。 */
+    @Synchronized fun clearAll() { plugins.clear(); enabled.clear() }
 
     /** 删除插件：必要插件拒绝删除并明说；删掉的由界面层持久化，重启不复活。 */
     @Synchronized fun unregister(id: String): ToolResult {

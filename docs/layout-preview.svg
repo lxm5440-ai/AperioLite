@@ -15,7 +15,7 @@
 <g font-size="14" fill="#243447" text-anchor="middle">
 <rect x="24" y="168" width="78" height="34" rx="17" fill="#FFD9E2"/><text x="63" y="190">开应用</text>
 <rect x="112" y="168" width="66" height="34" rx="17" fill="#FFE9B8"/><text x="145" y="190">闹钟</text>
-<rect x="188" y="168" width="66" height="34" rx="17" fill="#D6EBFF"/><text x="221" y="190">天气</text>
+<rect x="188" y="168" width="66" height="34" rx="17" fill="#D6EBFF"/><text x="221" y="190">闹钟</text>
 <rect x="264" y="168" width="90" height="34" rx="17" fill="#CDEEDD"/><text x="309" y="190">纯聊天</text>
 </g>
 <rect x="16" y="220" width="358" height="452" rx="28" fill="#FFFFFF" opacity="0.72"/>
@@ -31,11 +31,11 @@
 <circle cx="48" cy="462" r="7" fill="#F49AC1"/><circle cx="48" cy="462" r="12" fill="none" stroke="#FFD9E2" stroke-width="3"/>
 <rect x="72" y="438" width="240" height="56" rx="18" fill="#FFE3EC"/>
 <text x="88" y="462" font-size="12" fill="#B05A7E">我</text>
-<text x="88" y="484" font-size="15" fill="#243447">今天天气怎么样</text>
+<text x="88" y="484" font-size="15" fill="#243447">明早七点闹钟</text>
 <circle cx="48" cy="548" r="7" fill="#FFC46B"/><circle cx="48" cy="548" r="12" fill="none" stroke="#FFE9B8" stroke-width="3"/>
 <rect x="72" y="522" width="276" height="76" rx="18" fill="#FFFFFF"/>
 <text x="88" y="546" font-size="12" fill="#D99A2B">AP2 · 执行中</text>
-<text x="88" y="570" font-size="15" fill="#243447">正在直达查天气…</text>
+<text x="88" y="570" font-size="15" fill="#243447">正在直达设闹钟…</text>
 <rect x="16" y="690" width="358" height="64" rx="32" fill="#FFFFFF" opacity="0.92"/>
 <circle cx="52" cy="722" r="20" fill="#FF7A6B"/>
 <rect x="46" y="716" width="12" height="12" rx="2" fill="#FFFFFF"/>

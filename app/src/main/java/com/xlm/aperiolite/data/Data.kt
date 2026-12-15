@@ -24,6 +24,111 @@ data class WorkPage(
     val context: List<Msg>
 )
 
+/** 一个模型接口配置（像 AP1 多配置）：密钥不在这里，只在 Store 内部加密串里。 */
+data class ModelProfile(
+    val id: String, val name: String, val baseUrl: String,
+    val model: String, val voiceModel: String, val thinking: String
+)
+
+/** 常用预设：只填地址和模型建议，绝不填密钥，密钥用户自己填。 */
+data class ModelPreset(val name: String, val baseUrl: String, val model: String)
+
+object ModelPresets {
+    val all = listOf(
+        ModelPreset("智谱", "https://open.bigmodel.cn/api/paas/v4/", "glm-4.7-flash"),
+        ModelPreset("豆包", "https://ark.cn-beijing.volces.com/api/v3",
+            "doubao-seed-2-1-turbo-260628"),
+        ModelPreset("硅基流动", "https://api.siliconflow.cn/v1", "Qwen/Qwen3-8B"),
+        ModelPreset("DeepSeek", "https://api.deepseek.com/v1", "deepseek-chat"),
+        ModelPreset("自定义", "", "")
+    )
+}
+
+/** 思考程度：自动/快速/标准/深入，按模型配置保存。 */
+object ThinkingLevel {
+    const val AUTO = "auto"; const val FAST = "fast"
+    const val STANDARD = "standard"; const val DEEP = "deep"
+    val all = listOf(AUTO to "自动", FAST to "快速", STANDARD to "标准", DEEP to "深入")
+    fun normalize(v: String): String =
+        if (all.any { it.first == v }) v else AUTO
+    fun label(v: String): String = all.firstOrNull { it.first == v }?.second ?: "自动"
+}
+
+/**
+ * 思考程度真实落到请求：只给已知支持的模型族传对应参数，不乱传。
+ * 智谱 GLM-4.5+/豆包 Ark 用 thinking.type；Qwen3 用 enable_thinking+thinking_budget；
+ * GPT-5/o 系列用 reasoning_effort。纯聊天/未知模型不传原生参数，
+ * 只用系统提示差异（快速求简洁、深入先拆解核对）。
+ */
+object ThinkingSupport {
+    enum class Kind { EFFORT, THINKING_TYPE, ENABLE_BUDGET, NONE, UNKNOWN }
+
+    fun kind(baseUrl: String, model: String): Kind {
+        val m = model.trim().lowercase(); val b = baseUrl.trim().lowercase()
+        if (m.isEmpty()) return Kind.UNKNOWN
+        if (m in setOf("glm-4-flash", "glm-4v-flash", "glm-4.6v-flash") ||
+            m.startsWith("glm-4v") || m.startsWith("glm-4.6v") ||
+            listOf("embedding", "rerank", "whisper", "tts", "cogview", "cogvideo")
+                .any { it in m }) return Kind.NONE
+        if ("volces.com" in b || m.startsWith("doubao")) return Kind.THINKING_TYPE
+        if (listOf("glm-4.5", "glm-4.6", "glm-4.7", "glm-5").any { it in m })
+            return Kind.THINKING_TYPE
+        if ("qwen3" in m || "qwq" in m) return Kind.ENABLE_BUDGET
+        if ("gpt-5" in m ||
+            Regex("(^|[-_/])(o1|o3|o4)([-_]|$)").containsMatchIn(m)) return Kind.EFFORT
+        return Kind.UNKNOWN
+    }
+
+    /** 给请求体加原生思考参数；返回要拼进系统提示的差异句（不支持时才有）。 */
+    fun apply(body: JSONObject, baseUrl: String, model: String,
+              level: String, learnedOff: Boolean): String {
+        val lv = ThinkingLevel.normalize(level)
+        if (lv == ThinkingLevel.AUTO) return ""
+        if (!learnedOff) {
+            when (kind(baseUrl, model)) {
+                Kind.EFFORT -> {
+                    body.put("reasoning_effort", when (lv) {
+                        ThinkingLevel.FAST -> "low"
+                        ThinkingLevel.DEEP -> "high"
+                        else -> "medium"
+                    }); return ""
+                }
+                Kind.THINKING_TYPE -> {
+                    body.put("thinking", JSONObject().put("type",
+                        if (lv == ThinkingLevel.FAST) "disabled" else "enabled"))
+                    return ""
+                }
+                Kind.ENABLE_BUDGET -> {
+                    if (lv == ThinkingLevel.FAST) body.put("enable_thinking", false)
+                    else {
+                        body.put("enable_thinking", true)
+                        body.put("thinking_budget",
+                            if (lv == ThinkingLevel.DEEP) 16384 else 4096)
+                    }
+                    return ""
+                }
+                else -> Unit
+            }
+        }
+        return when (lv) {
+            ThinkingLevel.FAST -> "回答尽量简洁直接，先给结论，不展开无关细节。"
+            ThinkingLevel.DEEP -> "回答前先拆解问题、核对关键事实和边界，再给完整结论；不确定就明说。"
+            else -> ""
+        }
+    }
+
+    /** 接口报错是不是在明确说思考参数不支持：是就自动停传重试一次，不盲重试。 */
+    fun looksLikeThinkingUnsupported(code: Int, detail: String?): Boolean {
+        if (code !in listOf(400, 404, 422)) return false
+        val d = (detail ?: "").lowercase()
+        if (d.isEmpty()) return false
+        val keys = listOf("thinking", "reasoning_effort", "enable_thinking", "thinking_budget")
+        if (keys.none { it in d }) return false
+        return listOf("not supported", "unsupported", "unknown", "unrecognized",
+            "unexpected", "invalid", "not allowed", "不支持").any { it in d }
+    }
+}
+
 /** 恢复时解析出的一类账号（密钥仍是加密串）。 */
 private data class ParsedAccount(val id: String, val server: String, val secretEnc: String)
 
@@ -213,6 +318,8 @@ class Store(ctx: Context) {
                 }
             }
         }
+        // 单配置无损迁移成第一个多配置并设为当前（覆盖安装不丢地址/模型/密钥）
+        ensureProfiles()
     }
 
     private fun cleanBaseUrl(raw: String): String {
@@ -224,48 +331,211 @@ class Store(ctx: Context) {
         return clean
     }
 
-    var baseUrl: String
-        get() = cleanBaseUrl(str("base", "https://open.bigmodel.cn/api/paas/v4/"))
-            .ifEmpty { "https://open.bigmodel.cn/api/paas/v4/" }
-        set(v) {
-            val clean = cleanBaseUrl(v)
-            // 存空地址等于没填，删掉回默认，不留一个必然报错的空值
-            if (clean.isEmpty()) sp.edit().remove("base").apply()
-            else sp.edit().putString("base", clean).apply()
-        }
+    // ---- 多模型配置（像 AP1）：每份独立名称/地址/密钥/模型/语音模型/思考程度 ----
+    private data class RawProfile(
+        val id: String, val name: String, val baseUrl: String, val model: String,
+        val voiceModel: String, val thinking: String, val keyEnc: String
+    ) {
+        fun pub() = ModelProfile(id, name, baseUrl, model, voiceModel, thinking)
+    }
 
-    /** 密钥加密存；Keystore 不可用时不落明文、也不动旧密钥，界面读回核对后明说失败。 */
+    private fun inferProfileName(base: String): String = when {
+        "bigmodel.cn" in base -> "智谱"
+        "volces.com" in base -> "豆包"
+        "siliconflow" in base -> "硅基流动"
+        "deepseek" in base -> "DeepSeek"
+        else -> "我的模型"
+    }
+
+    private fun parseProfiles(): List<RawProfile> = try {
+        val a = JSONArray(str("model_profiles", "[]"))
+        val out = mutableListOf<RawProfile>()
+        for (i in 0 until a.length()) {
+            val o = a.optJSONObject(i) ?: continue
+            val id = (o.opt("id") as? String)?.trim().orEmpty()
+            if (id.isEmpty()) continue
+            out += RawProfile(
+                id,
+                (o.opt("name") as? String)?.trim()?.take(40)?.ifEmpty { "模型配置" }
+                    ?: "模型配置",
+                cleanBaseUrl((o.opt("base") as? String) ?: ""),
+                (o.opt("model") as? String)?.trim()?.take(100) ?: "",
+                (o.opt("voice") as? String)?.trim()?.take(100) ?: "",
+                ThinkingLevel.normalize((o.opt("thinking") as? String) ?: ""),
+                (o.opt("keyEnc") as? String) ?: ""
+            )
+        }
+        out.distinctBy { it.id }.take(20)
+    } catch (_: Exception) { emptyList() }
+
+    /** 写全部配置+当前，并把当前一份镜像回旧单配置键（旧版覆盖/旧备份仍读得到）。 */
+    private fun saveProfiles(list: List<RawProfile>, currentId: String) {
+        val clean = list.distinctBy { it.id }.take(20)
+        val cur = clean.firstOrNull { it.id == currentId } ?: clean.firstOrNull()
+            ?: return
+        val a = JSONArray()
+        clean.forEach { r ->
+            a.put(JSONObject().put("id", r.id).put("name", r.name)
+                .put("base", r.baseUrl).put("model", r.model)
+                .put("voice", r.voiceModel).put("thinking", r.thinking)
+                .put("keyEnc", r.keyEnc))
+        }
+        val e = sp.edit().putString("model_profiles", a.toString())
+            .putString("model_profile_current", cur.id)
+            .putString("base", cur.baseUrl).putString("model", cur.model)
+            .putString("voice_model", cur.voiceModel)
+        if (cur.keyEnc.isNotEmpty()) e.putString("key_enc", cur.keyEnc)
+        else e.remove("key_enc")
+        e.remove("key").commit()
+    }
+
+    private fun ensureProfiles() {
+        val list = parseProfiles()
+        if (list.isNotEmpty()) {
+            val curId = str("model_profile_current", "")
+            if (list.none { it.id == curId }) saveProfiles(list, list.first().id)
+            return
+        }
+        // 旧单配置（或全新安装默认值）迁移成第一份，密钥加密串原样带过来
+        val base = cleanBaseUrl(str("base", "https://open.bigmodel.cn/api/paas/v4/"))
+            .ifEmpty { "https://open.bigmodel.cn/api/paas/v4/" }
+        val first = RawProfile(
+            "p" + System.currentTimeMillis().toString(),
+            inferProfileName(base), base,
+            str("model", "glm-4-flash").trim().ifEmpty { "glm-4-flash" },
+            str("voice_model", "").trim(),
+            ThinkingLevel.AUTO, str("key_enc", "")
+        )
+        saveProfiles(listOf(first), first.id)
+    }
+
+    private fun rawProfiles(): List<RawProfile> {
+        val list = parseProfiles()
+        if (list.isNotEmpty()) return list
+        ensureProfiles(); return parseProfiles()
+    }
+
+    private fun currentRaw(): RawProfile {
+        val list = rawProfiles()
+        return list.firstOrNull { it.id == str("model_profile_current", "") }
+            ?: list.first()
+    }
+
+    private fun updateCurrent(transform: (RawProfile) -> RawProfile) {
+        val list = rawProfiles(); val cur = currentRaw()
+        saveProfiles(list.map { if (it.id == cur.id) transform(it) else it }, cur.id)
+    }
+
+    fun profiles(): List<ModelProfile> = rawProfiles().map { it.pub() }
+    fun currentProfile(): ModelProfile = currentRaw().pub()
+
+    private fun newProfileId(): String =
+        "p" + System.currentTimeMillis().toString() + "_" +
+            (rawProfiles().size + 1).toString()
+
+    /** 按预设添加并切换过去（只填地址/模型建议，密钥留空用户自己填）。 */
+    fun addProfile(preset: ModelPreset): ModelProfile {
+        val list = rawProfiles()
+        val baseName = preset.name
+        val name = if (list.none { it.name == baseName }) baseName
+            else baseName + " " + (list.count { it.name.startsWith(baseName) } + 1)
+        val r = RawProfile(newProfileId(), name, cleanBaseUrl(preset.baseUrl),
+            preset.model, "", ThinkingLevel.AUTO, "")
+        saveProfiles(list + r, r.id)
+        return r.pub()
+    }
+
+    /** 复制一份（含已填密钥的加密串）并切换到副本，方便改地址/模型。 */
+    fun duplicateProfile(id: String): ModelProfile? {
+        val list = rawProfiles()
+        val src = list.firstOrNull { it.id == id } ?: return null
+        val copy = src.copy(id = newProfileId(), name = (src.name + " 副本").take(40))
+        saveProfiles(list + copy, copy.id)
+        return copy.pub()
+    }
+
+    fun switchProfile(id: String): Boolean {
+        val list = rawProfiles()
+        if (list.none { it.id == id }) return false
+        saveProfiles(list, id); return true
+    }
+
+    /**
+     * 删除一份配置：至少保留一个（删到只剩一个返回 null 不删）。
+     * 删的是当前就自动切到剩下第一份，返回被删名和现在当前名，界面明说。
+     */
+    fun deleteProfile(id: String): Pair<String, String>? {
+        val list = rawProfiles()
+        if (list.size <= 1) return null
+        val target = list.firstOrNull { it.id == id } ?: return null
+        val rest = list.filter { it.id != id }
+        val curId = str("model_profile_current", "")
+        val nextId = if (curId == id) rest.first().id else curId
+        saveProfiles(rest, nextId)
+        return target.name to currentRaw().name
+    }
+
+    /** 保存当前配置的名称/地址/模型/语音模型（密钥单独走 apiKey 加密）。 */
+    fun updateCurrentProfile(name: String, base: String, modelName: String, voice: String) {
+        updateCurrent {
+            it.copy(
+                name = name.trim().take(40).ifEmpty { it.name },
+                baseUrl = cleanBaseUrl(base),
+                model = modelName.trim().take(100),
+                voiceModel = voice.trim().take(100)
+            )
+        }
+    }
+
+    var profileName: String
+        get() = currentRaw().name
+        set(v) { updateCurrent { it.copy(name = v.trim().take(40).ifEmpty { it.name }) } }
+
+    /** 思考程度按当前模型配置保存，切换配置各记各的。 */
+    var thinkingLevel: String
+        get() = currentRaw().thinking
+        set(v) { updateCurrent { it.copy(thinking = ThinkingLevel.normalize(v)) } }
+
+    var baseUrl: String
+        get() = currentRaw().baseUrl
+        set(v) { updateCurrent { it.copy(baseUrl = cleanBaseUrl(v)) } }
+
+    /** 当前配置的密钥，加密存；Keystore 不可用时不落明文、不动旧密钥，界面读回核对。 */
     var apiKey: String
-        get() = str("key_enc", "").takeIf { it.isNotEmpty() }
+        get() = currentRaw().keyEnc.takeIf { it.isNotEmpty() }
             ?.let { SecretStore.decrypt(it) } ?: ""
         set(v) {
             val value = v.trim()
             if (value.isEmpty()) {
-                sp.edit().remove("key_enc").remove("key").commit()
+                updateCurrent { it.copy(keyEnc = "") }
             } else {
                 val enc = SecretStore.encrypt(value)
-                if (enc != null) {
-                    sp.edit().putString("key_enc", enc).remove("key").commit()
-                }
+                if (enc != null) updateCurrent { it.copy(keyEnc = enc) }
             }
         }
 
     var model: String
-        get() = str("model", "glm-4-flash").trim().ifEmpty { "glm-4-flash" }
-        set(v) {
-            val clean = v.trim().take(100)
-            if (clean.isEmpty()) sp.edit().remove("model").apply()
-            else sp.edit().putString("model", clean).apply()
-        }
+        get() = currentRaw().model
+        set(v) { updateCurrent { it.copy(model = v.trim().take(100)) } }
 
-    /** 实时通话语音模型：用户自选，空=没配，走简易循环兜底并提示。 */
+    /** 当前配置的实时通话语音模型：用户自选，空=没配，走简易循环兜底并提示。 */
     var voiceModel: String
-        get() = str("voice_model", "").trim()
-        set(v) {
-            val clean = v.trim().take(100)
-            if (clean.isEmpty()) sp.edit().remove("voice_model").apply()
-            else sp.edit().putString("voice_model", clean).apply()
-        }
+        get() = currentRaw().voiceModel
+        set(v) { updateCurrent { it.copy(voiceModel = v.trim().take(100)) } }
+
+    // 思考参数被接口拒绝过就记住（按地址+模型），下次不再乱传
+    private fun thinkingSupportKey(): String {
+        val raw = baseUrl.trim().lowercase() + "|" + model.trim().lowercase()
+        val digest = java.security.MessageDigest.getInstance("SHA-256")
+            .digest(raw.toByteArray(Charsets.UTF_8))
+        return "thinking_off_" + digest.joinToString("") { "%02x".format(it) }.take(32)
+    }
+    fun thinkingLearnedOff(): Boolean =
+        sp.contains(thinkingSupportKey()) &&
+            runCatching { sp.getBoolean(thinkingSupportKey(), false) }.getOrDefault(false)
+    fun learnThinkingOff() {
+        sp.edit().putBoolean(thinkingSupportKey(), true).apply()
+    }
 
     /** 自动播报开关：默认开，关了只看文字。 */
     var autoRead: Boolean
@@ -277,11 +547,7 @@ class Store(ctx: Context) {
         get() = str("theme", "sky").ifEmpty { "sky" }
         set(v) { sp.edit().putString("theme", v.trim().take(20)).apply() }
 
-    var city: String
-        get() = str("city", "")
-        set(v) { sp.edit().putString("city", v.trim().take(50)).apply() }
-
-    /** 电脑连接地址（局域网 IP:端口），只存本机。 */
+    /** 设备空间电脑端地址（局域网 IP:端口），只存本机。 */
     var pcAddress: String
         get() = str("pc_address", "")
         set(v) { sp.edit().putString("pc_address", v.trim().take(80)).apply() }
@@ -304,11 +570,22 @@ class Store(ctx: Context) {
         sp.edit().putString("plugins_disabled", s.joinToString(",")).apply()
     }
 
-    /** 用户自加的声明式插件（名字/触发词/回复），JSON 存本机。 */
-    fun customPluginsJson(): String = str("plugins_custom", "[]")
-    fun saveCustomPluginsJson(json: String) {
-        sp.edit().putString("plugins_custom", json).apply()
+    /** 旧版自加插件原始 JSON，只用于一次性转成代码插件，之后清空不再读。 */
+    fun legacyPluginsJson(): String = str("plugins_custom", "[]")
+    fun clearLegacyPlugins() {
+        sp.edit().remove("plugins_custom").apply()
     }
+
+    /** 用户代码插件（真 JS 代码），JSON 存本机；开关/删除状态另存，不复活。 */
+    fun codePluginsJson(): String = str("plugins_code", "[]")
+    fun saveCodePluginsJson(json: String) {
+        sp.edit().putString("plugins_code", json).apply()
+    }
+
+    /** 旧插件转代码的一次性提示，界面显示后清掉。 */
+    var scriptMigrationNotice: String
+        get() = str("plugins_migration_notice", "")
+        set(v) { sp.edit().putString("plugins_migration_notice", v.take(200)).apply() }
 
     /**
      * 模型工具调用自动判断，没有手动开关：
@@ -668,13 +945,28 @@ class Store(ctx: Context) {
         val backupObj = JSONObject()
         .put("app", "AP2").put("version", 1)
         .put("exportedAt", System.currentTimeMillis())
-        .put("base", baseUrl).put("model", model).put("city", city)
+        .put("base", baseUrl).put("model", model)
+        .put("voiceModel", voiceModel)
         .put("autoRead", autoRead)
         .put("keyEnc", str("key_enc", ""))
+        // 多模型配置整套带走：密钥只带加密串，绝不带明文
+        .put("modelProfiles", JSONArray().apply {
+            rawProfiles().forEach { r ->
+                put(JSONObject().put("id", r.id).put("name", r.name)
+                    .put("base", r.baseUrl).put("model", r.model)
+                    .put("voice", r.voiceModel).put("thinking", r.thinking)
+                    .put("keyEnc", r.keyEnc))
+            }
+        })
+        .put("currentProfileId", currentRaw().id)
         .put("history", str("history", "[]"))
         .put("workPages", str("work_pages", "[]"))
         .put("taskLog", str("task_log", "[]"))
         .put("taskLearning", loadLearning())
+        // 用户代码插件整套带走（代码本身，不含任何密钥）；开关/删除状态一并带
+        .put("codePlugins", codePluginsJson())
+        .put("pluginDisabled", JSONArray(pluginDisabled().toList()).toString())
+        .put("pluginRemoved", JSONArray(removedPlugins().toList()).toString())
         .put("memories", str("memories", "[]"))
         .put("memoryDeleted", str("memory_deleted", "[]"))
         .put("autoMemory", autoMemory)
@@ -788,6 +1080,93 @@ class Store(ctx: Context) {
                     throw IllegalArgumentException("keyEnc")
                 }
 
+                // 多模型配置：新备份整套换；旧备份只有单配置，迁移成第一份
+                fun baseSafe(b: String): Boolean = b.isEmpty() ||
+                    (b.startsWith("https://") &&
+                        b.removePrefix("https://").substringBefore("/").isNotEmpty() &&
+                        b.none { it.isWhitespace() })
+                val importedProfiles: List<RawProfile>
+                val importedCurrentId: String
+                if (o.has("modelProfiles")) {
+                    val arr = o.optJSONArray("modelProfiles")
+                        ?: throw IllegalArgumentException("modelProfiles")
+                    if (arr.length() == 0 || arr.length() > 20) {
+                        throw IllegalArgumentException("modelProfiles")
+                    }
+                    val parsed = mutableListOf<RawProfile>()
+                    for (i in 0 until arr.length()) {
+                        val po = arr.optJSONObject(i)
+                            ?: throw IllegalArgumentException("modelProfiles")
+                        val pid = (po.opt("id") as? String)?.trim().orEmpty()
+                        val pbase = cleanBaseUrl((po.opt("base") as? String) ?: "")
+                        val pkey = (po.opt("keyEnc") as? String) ?: ""
+                        if (pid.isEmpty() || !baseSafe(pbase) ||
+                            (pkey.isNotEmpty() && !SecretStore.isValidFormat(pkey))) {
+                            throw IllegalArgumentException("modelProfiles")
+                        }
+                        parsed += RawProfile(
+                            pid,
+                            (po.opt("name") as? String)?.trim()?.take(40)
+                                ?.ifEmpty { "模型配置" } ?: "模型配置",
+                            pbase,
+                            (po.opt("model") as? String)?.trim()?.take(100) ?: "",
+                            (po.opt("voice") as? String)?.trim()?.take(100) ?: "",
+                            ThinkingLevel.normalize((po.opt("thinking") as? String) ?: ""),
+                            pkey
+                        )
+                    }
+                    importedProfiles = parsed.distinctBy { it.id }
+                    val want = o.optString("currentProfileId", "")
+                    importedCurrentId =
+                        if (importedProfiles.any { it.id == want }) want
+                        else importedProfiles.first().id
+                } else {
+                    val only = RawProfile(
+                        "p" + System.currentTimeMillis().toString(),
+                        inferProfileName(newBase.ifEmpty { baseUrl }),
+                        newBase.ifEmpty { baseUrl },
+                        newModel.ifEmpty { model },
+                        o.optString("voiceModel", "").trim().take(100),
+                        ThinkingLevel.AUTO, keyEnc
+                    )
+                    importedProfiles = listOf(only)
+                    importedCurrentId = only.id
+                }
+
+                // 代码插件：新备份整套换（逐条校验，坏包整包拒绝）；
+                // 旧备份没有这一段，保留本机代码插件不丢
+                val importedCodePlugins = if (!o.has("codePlugins")) null else {
+                    val arr = JSONArray(o.optString("codePlugins", "[]"))
+                    if (arr.length() > 50) throw IllegalArgumentException("codePlugins")
+                    val parsed = mutableListOf<String>()
+                    for (i in 0 until arr.length()) {
+                        val po = arr.optJSONObject(i)
+                            ?: throw IllegalArgumentException("codePlugins")
+                        val pid = po.optString("id").trim()
+                        val pname = po.optString("name").trim()
+                        val pcode = po.optString("code")
+                        if (pid.isEmpty() || pname.isEmpty() || pcode.isBlank() ||
+                            pcode.length > 200_000) {
+                            throw IllegalArgumentException("codePlugins")
+                        }
+                        parsed += po.toString()
+                    }
+                    "[" + parsed.joinToString(",") + "]"
+                }
+                fun importedIdSet(key: String): String? {
+                    if (!o.has(key)) return null
+                    val arr = JSONArray(o.optString(key, "[]"))
+                    val ids = mutableListOf<String>()
+                    for (i in 0 until arr.length()) {
+                        val id = arr.opt(i) as? String
+                            ?: throw IllegalArgumentException(key)
+                        if (id.isNotBlank()) ids += id.take(80)
+                    }
+                    return ids.distinct().joinToString(",")
+                }
+                val importedPluginDisabled = importedIdSet("pluginDisabled")
+                val importedPluginRemoved = importedIdSet("pluginRemoved")
+
                 // 账号：整段缺失或某类缺失都按覆盖语义清掉，不留旧账号配新数据
                 val accts = when {
                     !o.has("accounts") -> null
@@ -827,6 +1206,15 @@ class Store(ctx: Context) {
                     else -> o.optJSONObject("toolSupport")
                         ?: throw IllegalArgumentException("toolSupport")
                 }
+                if (importedCodePlugins != null) {
+                    editor.putString("plugins_code", importedCodePlugins)
+                }
+                if (importedPluginDisabled != null) {
+                    editor.putString("plugins_disabled", importedPluginDisabled)
+                }
+                if (importedPluginRemoved != null) {
+                    editor.putString("plugins_removed", importedPluginRemoved)
+                }
                 if (toolSupport != null) {
                     val keys = toolSupport.keys()
                     while (keys.hasNext()) {
@@ -865,10 +1253,22 @@ class Store(ctx: Context) {
                     throw IllegalArgumentException("autoMemory")
                 }
 
+                val importedCurrent = importedProfiles
+                    .first { it.id == importedCurrentId }
                 val editor = sp.edit()
-                    .putString("base", newBase.ifEmpty { baseUrl })
-                    .putString("model", newModel.ifEmpty { model })
-                    .putString("city", o.optString("city", "").trim().take(50))
+                    .putString("model_profiles", JSONArray().apply {
+                        importedProfiles.forEach { r ->
+                            put(JSONObject().put("id", r.id).put("name", r.name)
+                                .put("base", r.baseUrl).put("model", r.model)
+                                .put("voice", r.voiceModel)
+                                .put("thinking", r.thinking)
+                                .put("keyEnc", r.keyEnc))
+                        }
+                    }.toString())
+                    .putString("model_profile_current", importedCurrentId)
+                    .putString("base", importedCurrent.baseUrl)
+                    .putString("model", importedCurrent.model)
+                    .putString("voice_model", importedCurrent.voiceModel)
                     .putBoolean("auto_read", o.optBoolean("autoRead", true))
                     .putString("history", msgsToJson(history).toString())
                     .putString("work_pages", JSONArray().apply {
@@ -889,8 +1289,9 @@ class Store(ctx: Context) {
                         o.optInt("cloudAutoDays", 7)
                             .takeIf { it in CLOUD_AUTO_CHOICES } ?: 7
                     )
-                if (keyEnc.isNotEmpty()) editor.putString("key_enc", keyEnc)
-                else editor.remove("key_enc")
+                if (importedCurrent.keyEnc.isNotEmpty()) {
+                    editor.putString("key_enc", importedCurrent.keyEnc)
+                } else editor.remove("key_enc")
                 editor.remove("key")
                 parsedAccts.forEach { (t, a) ->
                     editor.putString("acct_${t}_id", a.id)
@@ -914,6 +1315,15 @@ class Store(ctx: Context) {
                 }
                 if (o.has("autoMemory")) {
                     editor.putBoolean("auto_memory", o.optBoolean("autoMemory", true))
+                }
+                if (importedCodePlugins != null) {
+                    editor.putString("plugins_code", importedCodePlugins)
+                }
+                if (importedPluginDisabled != null) {
+                    editor.putString("plugins_disabled", importedPluginDisabled)
+                }
+                if (importedPluginRemoved != null) {
+                    editor.putString("plugins_removed", importedPluginRemoved)
                 }
                 if (toolSupport != null) {
                     sp.all.keys.filter { it.startsWith("tool_support_") }

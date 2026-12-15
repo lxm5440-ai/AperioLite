@@ -50,7 +50,7 @@ object ChannelPolicy {
         ctx: Context,
         userConfirmedReady: Set<Channel> = emptySet()
     ): List<ChannelStatus> = listOf(
-        ChannelStatus(Channel.DIRECT, ChannelState.READY, "系统直达接口，开应用/闹钟/天气不用额外权限"),
+        ChannelStatus(Channel.DIRECT, ChannelState.READY, "系统直达接口，开应用/闹钟不用额外权限"),
         shizukuStatus(ctx, Channel.SHIZUKU in userConfirmedReady),
         accessibilityStatus(ctx),
         rootStatus(Channel.ROOT in userConfirmedReady)
