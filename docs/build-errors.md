@@ -56,3 +56,5 @@
 - 第一报错：`BuiltinPlugins.kt:190:41 Unresolved reference DIRECTORY_DOWNLOAD`。Android 常量正确拼写是 `Environment.DIRECTORY_DOWNLOADS`（复数）。
 - 修复（v0.53.2+77）：BuiltinPlugins.kt 与 MainActivity.kt 两处同类一并改复数；全仓 grep DIRECTORY_/Environment. 无其他错误常量。
 - 教训：写 Android 系统常量先核对官方拼写（DOWNLOADS/DOCUMENTS/PICTURES 多为复数），推送前 grep DIRECTORY_ 复查。
+
+- v0.53.19 CI 失败（run 49505385129，公开标注无源码行）：本地函数前向引用（parseExpr 调未声明的 parseTerm）+ 构造器尾随 lambda 隐式标签 return@SimpleTool 不可靠。修复：局部函数按被调用顺序声明（factor→term→expr），lambda 显式标签 action@{ } + return@action。以后新代码禁用局部函数前向引用和隐式构造器标签。

@@ -304,7 +304,7 @@ object BuiltinPlugins {
                 })),
             pack("devicectl", "设备控制", listOf(
                 SimpleTool("手电筒", "flashlight", "开关手电筒",
-                    listOf("打开手电筒", "关闭手电筒", "手电筒")) { ctx, t ->
+                    listOf("打开手电筒", "关闭手电筒", "手电筒")) action@{ ctx, t ->
                     try {
                         val cm = ctx.getSystemService(Context.CAMERA_SERVICE)
                             as android.hardware.camera2.CameraManager
@@ -312,7 +312,7 @@ object BuiltinPlugins {
                             cm.getCameraCharacteristics(cid).get(
                                 android.hardware.camera2.CameraCharacteristics
                                     .FLASH_INFO_AVAILABLE) == true
-                        } ?: return@SimpleTool ToolResult(false, "这台手机没闪光灯")
+                        } ?: return@action ToolResult(false, "这台手机没闪光灯")
                         val on = "关" !in t
                         cm.setTorchMode(id, on)
                         ToolResult(true, if (on) "手电筒已打开" else "手电筒已关闭")
@@ -321,7 +321,7 @@ object BuiltinPlugins {
                     }
                 },
                 SimpleTool("音量", "volume", "调媒体音量大小/静音",
-                    listOf("音量调到", "音量最大", "静音", "取消静音")) { ctx, t ->
+                    listOf("音量调到", "音量最大", "静音", "取消静音")) action@{ ctx, t ->
                     val am = ctx.getSystemService(Context.AUDIO_SERVICE)
                         as android.media.AudioManager
                     val stream = android.media.AudioManager.STREAM_MUSIC
@@ -333,7 +333,7 @@ object BuiltinPlugins {
                         "静音" in t -> 0
                         "最大" in t -> max
                         pct != null -> (max * pct.coerceIn(0, 100) / 100)
-                        else -> return@SimpleTool ToolResult(false,
+                        else -> return@action ToolResult(false,
                             "说清音量，如「音量调到50」")
                     }
                     am.setStreamVolume(stream, target, 0)
@@ -342,7 +342,7 @@ object BuiltinPlugins {
                 })),
             pack("calc", "计算换算", listOf(SimpleTool("计算", "calculator",
                 "四则运算和常用单位换算", listOf("计算", "等于多少", "换算"),
-                Risk.SAFE) { _, t ->
+                Risk.SAFE) action@{ _, t ->
                 val expr = t.replace("计算", "").replace("等于多少", "")
                     .replace("换算", "").trim().trim('：', ':', ' ', '？', '?')
                 // 单位换算：公里/米、斤/公斤、摄氏/华氏、MB/GB
@@ -361,24 +361,27 @@ object BuiltinPlugins {
                             "MB" -> "$v MB = ${v / 1024} GB"
                             else -> "$v GB = ${v * 1024} MB"
                         }
-                        return@SimpleTool ToolResult(true, out)
+                        return@action ToolResult(true, out)
                     }
                 }
                 // 安全四则：只允许数字和 + - * / ( ) .，递归下降求值
                 val clean = expr.replace("×", "*").replace("÷", "/")
                     .replace("＋", "+").replace("－", "-").replace(" ", "")
                 if (clean.isEmpty() || !clean.all { it in "0123456789+-*/()." })
-                    return@SimpleTool ToolResult(false,
+                    return@action ToolResult(false,
                         "说清算式，如「计算 12*8+5」或「换算 3公里」")
                 var pos = 0
                 fun peek(): Char? = clean.getOrNull(pos)
-                fun parseExpr(): Double {
-                    var v = parseTerm()
-                    while (peek() == '+' || peek() == '-') {
-                        val op = clean[pos++]; val r = parseTerm()
-                        v = if (op == '+') v + r else v - r
+                fun parseFactor(): Double {
+                    if (peek() == '(') {
+                        pos++; val v = parseExpr()
+                        if (peek() == ')') pos++
+                        return v
                     }
-                    return v
+                    if (peek() == '-') { pos++; return -parseFactor() }
+                    val start = pos
+                    while (peek()?.let { it.isDigit() || it == '.' } == true) pos++
+                    return clean.substring(start, pos).toDouble()
                 }
                 fun parseTerm(): Double {
                     var v = parseFactor()
@@ -390,16 +393,13 @@ object BuiltinPlugins {
                     }
                     return v
                 }
-                fun parseFactor(): Double {
-                    if (peek() == '(') {
-                        pos++; val v = parseExpr()
-                        if (peek() == ')') pos++
-                        return v
+                fun parseExpr(): Double {
+                    var v = parseTerm()
+                    while (peek() == '+' || peek() == '-') {
+                        val op = clean[pos++]; val r = parseTerm()
+                        v = if (op == '+') v + r else v - r
                     }
-                    if (peek() == '-') { pos++; return -parseFactor() }
-                    val start = pos
-                    while (peek()?.let { it.isDigit() || it == '.' } == true) pos++
-                    return clean.substring(start, pos).toDouble()
+                    return v
                 }
                 try {
                     val v = parseExpr()
