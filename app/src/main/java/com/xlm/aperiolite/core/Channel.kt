@@ -3,6 +3,9 @@ package com.xlm.aperiolite.core
 import android.content.Context
 import android.content.Intent
 import android.net.Uri
+import android.app.ActivityOptions
+import android.content.pm.PackageManager
+import android.graphics.Rect
 import android.provider.Settings
 import java.io.File
 
@@ -51,12 +54,101 @@ object ChannelPolicy {
         userConfirmedReady: Set<Channel> = emptySet()
     ): List<ChannelStatus> = listOf(
         ChannelStatus(Channel.DIRECT, ChannelState.READY, "系统直达接口，开应用/闹钟不用额外权限"),
-        rootStatus(Channel.ROOT in userConfirmedReady)
+        rootStatus(ctx, Channel.ROOT in userConfirmedReady)
     )
+
+    // AP1 根探测：不看 su 文件在不在，直接 su -c id -u 验 uid=0（KernelSU 授权后才过）
+    @Volatile private var rootGranted = false
+    @Volatile private var rootSu: String? = null
+    private val managerPackages = listOf(
+        "me.weishu.kernelsu", "com.rifsxd.ksunext", "com.topjohnwu.magisk")
+
+    fun requestRootAccess(timeoutSec: Long = 25): Boolean {
+        val candidates = (listOfNotNull(rootSu) + listOf("su") +
+            rootPaths.filter { runCatching { File(it).canExecute() }.getOrDefault(false) })
+            .distinct()
+        for (su in candidates) {
+            val ok = try {
+                val proc = ProcessBuilder(su, "-c", "id -u")
+                    .redirectErrorStream(true).start()
+                val finished = proc.waitFor(timeoutSec,
+                    java.util.concurrent.TimeUnit.SECONDS)
+                if (!finished) { proc.destroy(); false }
+                else proc.exitValue() == 0 &&
+                    proc.inputStream.bufferedReader().readText().trim() == "0"
+            } catch (_: Exception) { false }
+            if (ok) { rootGranted = true; rootSu = su; return true }
+        }
+        rootGranted = false
+        return false
+    }
+
+    fun rootManagerIntent(ctx: Context): Intent? =
+        managerPackages.firstNotNullOfOrNull {
+            ctx.packageManager.getLaunchIntentForPackage(it)
+        }?.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+
+    fun isRootGranted(): Boolean = rootGranted
+
+    /**
+     * 应用小窗打开（抖音等浮在 AP2 上滑动观看）：
+     * 已授权根优先 am --windowingMode 5（自由窗口）；否则系统开放自由窗口时
+     * 用启动边界请求小窗；都不行明说并普通打开，不假装窗口化。
+     * Shizuku 无接口库时无法真调 shell，不拿它冒充已窗口化。
+     * 返回 (是否已请求小窗, 给用户看的结果)。
+     */
+    fun openAppWindowed(ctx: Context, pkg: String, label: String): Pair<Boolean, String> {
+        val pm = ctx.packageManager
+        val launch = pm.getLaunchIntentForPackage(pkg)
+            ?: return false to "「$label」打不开，可能已卸载或被停用"
+        val comp = launch.component?.flattenToString()
+        if (rootGranted && comp != null) {
+            val safe = comp.replace("'", "")
+            val (ok, _) = runRoot(
+                "am start --windowingMode 5 --activity-multiple-task -n '$safe'")
+            if (ok) return true to "已用小窗打开 $label，可滑动观看；系统若不支持会全屏"
+        }
+        val freeform = pm.hasSystemFeature(
+            PackageManager.FEATURE_FREEFORM_WINDOW_MANAGEMENT)
+        if (freeform) {
+            return try {
+                val dm = ctx.resources.displayMetrics
+                val w = (dm.widthPixels * 0.86f).toInt()
+                val h = (dm.heightPixels * 0.68f).toInt()
+                val left = dm.widthPixels - w
+                val top = (dm.heightPixels * 0.16f).toInt()
+                val opts = ActivityOptions.makeBasic()
+                    .setLaunchBounds(Rect(left, top, left + w, top + h))
+                // 反射补自由窗口模式：系统开放才走到这里，失败也不影响启动边界
+                runCatching {
+                    ActivityOptions::class.java
+                        .getMethod("setLaunchWindowingMode", Int::class.javaPrimitiveType)
+                        .invoke(opts, 5)
+                }
+                launch.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or
+                    Intent.FLAG_ACTIVITY_MULTIPLE_TASK)
+                ctx.startActivity(launch, opts.toBundle())
+                true to "已请求系统小窗打开 $label，可滑动观看"
+            } catch (_: Exception) {
+                runCatching {
+                    launch.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                    ctx.startActivity(launch)
+                }
+                false to "小窗打开失败，已普通打开 $label"
+            }
+        }
+        return try {
+            launch.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            ctx.startActivity(launch)
+            false to "这台手机没开放自由窗口，已普通打开 $label"
+        } catch (_: Exception) {
+            false to "打开「$label」失败，这个应用可能被停用了"
+        }
+    }
 
     /** 根通道真执行：su -c，调用方必须先走确认闸门。 */
     fun runRoot(cmd: String): Pair<Boolean, String> = try {
-        val proc = ProcessBuilder("su", "-c", cmd)
+        val proc = ProcessBuilder(rootSu ?: "su", "-c", cmd)
             .redirectErrorStream(true).start()
         val out = proc.inputStream.bufferedReader().readText().take(2000)
         val finished = proc.waitFor(15, java.util.concurrent.TimeUnit.SECONDS)
@@ -103,20 +195,19 @@ object ChannelPolicy {
         }
     }
 
-    private fun rootStatus(userConfirmed: Boolean): ChannelStatus {
-        // su 文件探测不可靠（权限/SELinux 挡住时查不到），查不到不等于没根，明说
+    private fun rootStatus(ctx: Context, userConfirmed: Boolean): ChannelStatus {
+        val manager = managerPackages.any { installed(ctx, it) }
         val found = rootPaths.any {
             try { File(it).exists() } catch (_: Exception) { false }
         }
         return when {
-            userConfirmed ->
-                ChannelStatus(Channel.ROOT, ChannelState.READY,
-                    "你已确认根权限可用，首次使用时在管理器里给 AP2 授权")
-            found ->
+            rootGranted ->
+                ChannelStatus(Channel.ROOT, ChannelState.READY, "已授权，可用")
+            manager || found || userConfirmed ->
                 ChannelStatus(Channel.ROOT, ChannelState.INSTALLED_NEED_ENABLE,
-                    "检测到根环境，首次使用时在管理器里给 AP2 授权")
+                    "点「请求授权」，在 KernelSU 弹窗里允许 AP2")
             else -> ChannelStatus(Channel.ROOT, ChannelState.NOT_INSTALLED,
-                "未检测到根环境（探测不到不等于一定没有）")
+                "未检测到根环境，可点「请求授权」试一次")
         }
     }
 
@@ -161,9 +252,9 @@ object ChannelPolicy {
             add("回到 AP2 再说一次刚才的话。想停用随时回这里关掉。")
         }
         Channel.ROOT -> listOf(
-            "根权限需要手机已解锁并刷入 KernelSU 或 Magisk，普通用户不建议为此刷机。",
-            "已有的：再说一次刚才的话，在管理器弹窗里给 AP2 授权。",
-            "没有根也不影响：直达、Shizuku、无障碍都能办大多数事。"
+            "点「请求授权」，在 KernelSU 弹窗里允许 AP2。",
+            "没弹窗就打开 KernelSU，在超级用户里给 AP2 打开授权。",
+            "没有根也不影响：直达等通道能办大多数事。"
         )
     }
 
@@ -172,6 +263,9 @@ object ChannelPolicy {
         Channel.ACCESSIBILITY -> Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS)
         Channel.SHIZUKU -> ctx.packageManager.getLaunchIntentForPackage(SHIZUKU_PACKAGE)
             ?: Intent(Intent.ACTION_VIEW, Uri.parse("https://shizuku.rikka.app/zh-hans/download/"))
-        Channel.ROOT, Channel.DIRECT -> Intent(Settings.ACTION_SETTINGS)
+        // 根权限打开 KernelSU 管理器，不跳系统设置
+        Channel.ROOT -> rootManagerIntent(ctx)
+            ?: Intent(Intent.ACTION_VIEW, Uri.parse("https://kernelsu.org/zh_CN/"))
+        Channel.DIRECT -> Intent(Settings.ACTION_SETTINGS)
     }.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
 }

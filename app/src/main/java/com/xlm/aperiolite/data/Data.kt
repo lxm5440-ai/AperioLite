@@ -7,6 +7,7 @@ import android.security.keystore.KeyProperties
 import android.util.Base64
 import org.json.JSONArray
 import org.json.JSONObject
+import java.io.File
 import java.security.KeyStore
 import java.security.UnrecoverableKeyException
 import javax.crypto.Cipher
@@ -27,6 +28,16 @@ fun normalizeModelBaseUrl(raw: String): String {
 
 fun chatCompletionsUrl(raw: String): String =
     normalizeModelBaseUrl(raw) + "/chat/completions"
+
+/** 侧边栏自定义快捷模块：应用小窗 / 脚本工具 / 一句命令，用户自己加删排序。 */
+data class SidebarShortcut(
+    val id: String, val title: String, val kind: String,
+    val target: String, val arg: String = ""
+)
+
+/** 应用接入（AP1 式）：用户自选接入哪些应用，未接入 AP2 不操作。
+ * level: open 只打开 / window 可小窗 / operate 可按授权操作（滑动点击返回）。 */
+data class ConnectedApp(val pkg: String, val label: String, val level: String)
 
 /** 工作页：聊天长按转工作时带上下文新建，只住在工作区里，不是分组。 */
 data class WorkPage(
@@ -309,6 +320,7 @@ object SecretStore {
 }
 
 class Store(ctx: Context) {
+    private val appCtx = ctx.applicationContext
     private val sp = ctx.getSharedPreferences("lite", Context.MODE_PRIVATE)
 
     // 存储里类型对不上（旧版残留/坏数据）时给默认值，不让读设置就崩
@@ -584,6 +596,87 @@ class Store(ctx: Context) {
         get() = str("theme", "sky").ifEmpty { "sky" }
         set(v) { sp.edit().putString("theme", v.trim().take(20)).apply() }
 
+    // ---- 外观自定义：壁纸式背景 + 头像，图片复制到应用目录，不依赖相册权限 ----
+    /** unified 一张图统一用；separate 对话/侧边栏/设置分别用。 */
+    var wallpaperMode: String
+        get() = str("wallpaper_mode", "unified").takeIf { it in setOf("unified", "separate") }
+            ?: "unified"
+        set(v) { sp.edit().putString("wallpaper_mode",
+            if (v == "separate") "separate" else "unified").apply() }
+    var wallpaperBlur: Float
+        get() = runCatching { sp.getFloat("wallpaper_blur", 0f) }
+            .getOrDefault(0f).coerceIn(0f, 24f)
+        set(v) { sp.edit().putFloat("wallpaper_blur", v.coerceIn(0f, 24f)).apply() }
+    var wallpaperDim: Float
+        get() = runCatching { sp.getFloat("wallpaper_dim", 0.12f) }
+            .getOrDefault(0.12f).coerceIn(0f, 0.65f)
+        set(v) { sp.edit().putFloat("wallpaper_dim", v.coerceIn(0f, 0.65f)).apply() }
+    var appearanceInBackup: Boolean
+        get() = bool("appearance_in_backup", true)
+        set(v) { sp.edit().putBoolean("appearance_in_backup", v).apply() }
+
+    private fun appearanceDir(): File =
+        File(appCtx.filesDir, "appearance").apply { mkdirs() }
+    private fun appearanceKey(target: String): String? = when (target) {
+        "all", "chat", "sidebar", "settings", "avatar", "userAvatar" -> "appearance_$target"
+        else -> null
+    }
+    fun appearanceFile(target: String): File? {
+        val key = appearanceKey(target) ?: return null
+        val name = str(key, "").substringAfterLast('/').substringAfterLast('\')
+        if (name.isBlank() || name.contains("..")) return null
+        return File(appearanceDir(), name).takeIf { it.isFile && it.length() > 0 }
+    }
+    /** 写入已裁剪压缩的图片；先写临时文件再换名，失败保留旧图。 */
+    fun saveAppearanceImage(target: String, bytes: ByteArray): Boolean {
+        val key = appearanceKey(target) ?: return false
+        if (bytes.isEmpty() || bytes.size > 3_000_000) return false
+        return try {
+            val dir = appearanceDir()
+            val name = target + "_" + System.currentTimeMillis() + ".jpg"
+            val tmp = File(dir, name + ".tmp")
+            tmp.writeBytes(bytes)
+            val dest = File(dir, name)
+            if (!tmp.renameTo(dest)) { tmp.delete(); return false }
+            val old = appearanceFile(target)
+            if (!sp.edit().putString(key, name).commit()) {
+                dest.delete(); return false
+            }
+            if (old != null && old.absolutePath != dest.absolutePath) old.delete()
+            true
+        } catch (_: Exception) { false }
+    }
+    fun clearAppearanceImage(target: String) {
+        val key = appearanceKey(target) ?: return
+        appearanceFile(target)?.delete()
+        sp.edit().remove(key).apply()
+    }
+    fun clearAllAppearanceImages() {
+        listOf("all", "chat", "sidebar", "settings", "avatar", "userAvatar")
+            .forEach { clearAppearanceImage(it) }
+    }
+    private fun appearanceBackupJson(): JSONObject {
+        val images = JSONObject()
+        if (appearanceInBackup) {
+            listOf("all", "chat", "sidebar", "settings", "avatar", "userAvatar").forEach { target ->
+                appearanceFile(target)?.let { f ->
+                    if (f.length() in 1..3_000_000) {
+                        runCatching {
+                            images.put(target, Base64.encodeToString(
+                                f.readBytes(), Base64.NO_WRAP))
+                        }
+                    }
+                }
+            }
+        }
+        return JSONObject()
+            .put("mode", wallpaperMode)
+            .put("blur", wallpaperBlur.toDouble())
+            .put("dim", wallpaperDim.toDouble())
+            .put("includeImages", appearanceInBackup)
+            .put("images", images)
+    }
+
     /** 设备空间电脑端地址（局域网 IP:端口），只存本机。 */
     var pcAddress: String
         get() = str("pc_address", "")
@@ -593,6 +686,43 @@ class Store(ctx: Context) {
     var pcPairCode: String
         get() = str("pc_pair_code", "")
         set(v) { sp.edit().putString("pc_pair_code", v.trim().take(32)).apply() }
+
+    /** Muse 连接方式：cloud 云端中转（默认免 VPN）/ lan 局域网直连 / tailscale。 */
+    var museLinkMode: String
+        get() = str("muse_link_mode", "cloud")
+            .takeIf { it in setOf("cloud", "lan", "tailscale") } ?: "cloud"
+        set(v) { sp.edit().putString("muse_link_mode", v).apply() }
+
+    /** 云端中转存哪：jianguoyun 坚果云（默认）/ github。走用户自己的账号。 */
+    var museRelayProvider: String
+        get() = str("muse_relay_provider", "jianguoyun")
+            .takeIf { it in setOf("jianguoyun", "github") } ?: "jianguoyun"
+        set(v) { sp.edit().putString("muse_relay_provider", v).apply() }
+
+    /** GitHub 中转仓库：仓库名或 用户/仓库。 */
+    var museRelayRepo: String
+        get() = str("muse_relay_repo", "")
+        set(v) { sp.edit().putString("muse_relay_repo", v.trim().take(120)).apply() }
+
+    /** 云端中转配对密钥：Keystore 加密存本机，复制给 Muse 一次；云端只有密文。 */
+    var museRelaySecret: String
+        get() = str("muse_relay_secret", "")
+            .takeIf { it.isNotEmpty() }?.let { SecretStore.decrypt(it) } ?: ""
+        set(v) {
+            if (v.isEmpty()) sp.edit().remove("muse_relay_secret").apply()
+            else SecretStore.encrypt(v)?.let {
+                sp.edit().putString("muse_relay_secret", it).apply()
+            }
+        }
+
+    var museRelayLastSync: Long
+        get() = runCatching { sp.getLong("muse_relay_last_sync", 0L) }
+            .getOrNull() ?: 0L
+        set(v) { sp.edit().putLong("muse_relay_last_sync", v).apply() }
+
+    var museRelayStatus: String
+        get() = str("muse_relay_status", "")
+        set(v) { sp.edit().putString("muse_relay_status", v.take(80)).apply() }
 
     /** 已删除的内置插件编号：删了重启不复活（必要插件不在此列，根本删不掉）。 */
     fun removedPlugins(): Set<String> =
@@ -688,6 +818,56 @@ class Store(ctx: Context) {
         sp.edit().putString("favorites",
             JSONArray(list.takeLast(200)).toString()).apply()
     }
+
+    fun loadShortcuts(): List<SidebarShortcut> = try {
+        val a = JSONArray(str("sidebar_shortcuts", "[]"))
+        val out = mutableListOf<SidebarShortcut>()
+        for (i in 0 until a.length()) {
+            val o = a.optJSONObject(i) ?: continue
+            val id = o.optString("id").trim(); val title = o.optString("title").trim()
+            val kind = o.optString("kind").trim(); val target = o.optString("target").trim()
+            if (id.isEmpty() || title.isEmpty() || target.isEmpty() ||
+                kind !in setOf("app", "script", "command")) continue
+            out += SidebarShortcut(id.take(80), title.take(24), kind,
+                target.take(300), o.optString("arg").trim().take(500))
+        }
+        out.distinctBy { it.id }.take(24)
+    } catch (_: Exception) { emptyList() }
+
+    fun saveShortcuts(list: List<SidebarShortcut>) {
+        val a = JSONArray()
+        list.distinctBy { it.id }.take(24).forEach { x ->
+            a.put(JSONObject().put("id", x.id).put("title", x.title)
+                .put("kind", x.kind).put("target", x.target).put("arg", x.arg))
+        }
+        sp.edit().putString("sidebar_shortcuts", a.toString()).apply()
+    }
+
+    fun loadConnectedApps(): List<ConnectedApp> = try {
+        val a = JSONArray(str("connected_apps", "[]"))
+        val out = mutableListOf<ConnectedApp>()
+        for (i in 0 until a.length()) {
+            val o = a.optJSONObject(i) ?: continue
+            val pkg = o.optString("pkg").trim(); val label = o.optString("label").trim()
+            val level = o.optString("level").trim()
+            if (pkg.isEmpty() || label.isEmpty() ||
+                level !in setOf("open", "window", "operate")) continue
+            out += ConnectedApp(pkg.take(160), label.take(40), level)
+        }
+        out.distinctBy { it.pkg }.take(60)
+    } catch (_: Exception) { emptyList() }
+
+    fun saveConnectedApps(list: List<ConnectedApp>) {
+        val a = JSONArray()
+        list.distinctBy { it.pkg }.take(60).forEach { x ->
+            a.put(JSONObject().put("pkg", x.pkg).put("label", x.label)
+                .put("level", x.level))
+        }
+        sp.edit().putString("connected_apps", a.toString()).apply()
+    }
+
+    fun connectedApp(pkg: String): ConnectedApp? =
+        loadConnectedApps().firstOrNull { it.pkg == pkg }
 
     fun saveHistory(list: List<Msg>) {
         try {
@@ -1047,10 +1227,13 @@ class Store(ctx: Context) {
         .put("pluginDisabled", JSONArray(pluginDisabled().toList()).toString())
         .put("pluginRemoved", JSONArray(removedPlugins().toList()).toString())
         .put("memories", str("memories", "[]"))
+        .put("sidebarShortcuts", str("sidebar_shortcuts", "[]"))
+        .put("connectedApps", str("connected_apps", "[]"))
         .put("memoryDeleted", str("memory_deleted", "[]"))
         .put("autoMemory", autoMemory)
         .put("cloudAutoDays", cloudAutoDays)
-        .put("theme", theme).put("pcAddress", pcAddress)
+        .put("theme", theme).put("appearance", appearanceBackupJson())
+        .put("pcAddress", pcAddress)
         .put("useLocalModel", useLocalModel)
         .put("localModelName", localModelName)
         .put("goalPlan", sp.getString("goal", "") ?: "")
@@ -1251,6 +1434,47 @@ class Store(ctx: Context) {
                 val importedPluginDisabled = importedIdSet("pluginDisabled")
                 val importedPluginRemoved = importedIdSet("pluginRemoved")
 
+                // 侧边栏快捷模块：有就整套换并校验，旧备份没有就保留本机
+                val importedShortcuts = if (!o.has("sidebarShortcuts")) null else {
+                    val arr = JSONArray(o.optString("sidebarShortcuts", "[]"))
+                    if (arr.length() > 24) throw IllegalArgumentException("sidebarShortcuts")
+                    val parsed = mutableListOf<SidebarShortcut>()
+                    for (i in 0 until arr.length()) {
+                        val so = arr.optJSONObject(i)
+                            ?: throw IllegalArgumentException("sidebarShortcuts")
+                        val sid = so.optString("id").trim()
+                        val stitle = so.optString("title").trim()
+                        val skind = so.optString("kind").trim()
+                        val starget = so.optString("target").trim()
+                        if (sid.isEmpty() || stitle.isEmpty() || starget.isEmpty() ||
+                            skind !in setOf("app", "script", "command")) {
+                            throw IllegalArgumentException("sidebarShortcuts")
+                        }
+                        parsed += SidebarShortcut(sid.take(80), stitle.take(24), skind,
+                            starget.take(300), so.optString("arg").trim().take(500))
+                    }
+                    parsed.distinctBy { it.id }
+                }
+
+                val importedConnected = if (!o.has("connectedApps")) null else {
+                    val arr = JSONArray(o.optString("connectedApps", "[]"))
+                    if (arr.length() > 60) throw IllegalArgumentException("connectedApps")
+                    val parsed = mutableListOf<ConnectedApp>()
+                    for (i in 0 until arr.length()) {
+                        val co = arr.optJSONObject(i)
+                            ?: throw IllegalArgumentException("connectedApps")
+                        val cpkg = co.optString("pkg").trim()
+                        val clabel = co.optString("label").trim()
+                        val clevel = co.optString("level").trim()
+                        if (cpkg.isEmpty() || clabel.isEmpty() ||
+                            clevel !in setOf("open", "window", "operate")) {
+                            throw IllegalArgumentException("connectedApps")
+                        }
+                        parsed += ConnectedApp(cpkg.take(160), clabel.take(40), clevel)
+                    }
+                    parsed.distinctBy { it.pkg }
+                }
+
                 // 账号：整段缺失或某类缺失都按覆盖语义清掉，不留旧账号配新数据
                 val accts = when {
                     !o.has("accounts") -> null
@@ -1326,6 +1550,44 @@ class Store(ctx: Context) {
                 }
                 if (o.has("autoMemory") && o.opt("autoMemory") !is Boolean) {
                     throw IllegalArgumentException("autoMemory")
+                }
+
+                // 外观：旧备份没有就保留本机；新备份校验图片后才换，坏图整包拒绝
+                val importedAppearance = if (!o.has("appearance")) null else {
+                    val ao = o.optJSONObject("appearance")
+                        ?: throw IllegalArgumentException("appearance")
+                    val include = ao.optBoolean("includeImages", true)
+                    val imageObj = ao.optJSONObject("images") ?: JSONObject()
+                    val parsedImages = mutableMapOf<String, ByteArray>()
+                    if (include) {
+                        listOf("all", "chat", "sidebar", "settings", "avatar", "userAvatar")
+                            .forEach { target ->
+                                if (imageObj.has(target)) {
+                                    val raw = imageObj.opt(target) as? String
+                                        ?: throw IllegalArgumentException("appearance")
+                                    if (raw.length > 4_200_000) {
+                                        throw IllegalArgumentException("appearance")
+                                    }
+                                    val bytes = try {
+                                        Base64.decode(raw, Base64.NO_WRAP)
+                                    } catch (_: Exception) {
+                                        throw IllegalArgumentException("appearance")
+                                    }
+                                    val jpeg = bytes.size >= 3 &&
+                                        bytes[0] == 0xFF.toByte() &&
+                                        bytes[1] == 0xD8.toByte()
+                                    val png = bytes.size >= 4 &&
+                                        bytes[0] == 0x89.toByte() &&
+                                        bytes[1] == 0x50.toByte()
+                                    if (bytes.isEmpty() || bytes.size > 3_000_000 ||
+                                        (!jpeg && !png)) {
+                                        throw IllegalArgumentException("appearance")
+                                    }
+                                    parsedImages[target] = bytes
+                                }
+                            }
+                    }
+                    Triple(ao, include, parsedImages)
                 }
 
                 val importedCurrent = importedProfiles
@@ -1409,6 +1671,23 @@ class Store(ctx: Context) {
                 if (o.has("autoMemory")) {
                     editor.putBoolean("auto_memory", o.optBoolean("autoMemory", true))
                 }
+                if (importedShortcuts != null) {
+                    editor.putString("sidebar_shortcuts", JSONArray().apply {
+                        importedShortcuts.forEach { x ->
+                            put(JSONObject().put("id", x.id).put("title", x.title)
+                                .put("kind", x.kind).put("target", x.target)
+                                .put("arg", x.arg))
+                        }
+                    }.toString())
+                }
+                if (importedConnected != null) {
+                    editor.putString("connected_apps", JSONArray().apply {
+                        importedConnected.forEach { x ->
+                            put(JSONObject().put("pkg", x.pkg).put("label", x.label)
+                                .put("level", x.level))
+                        }
+                    }.toString())
+                }
                 if (importedCodePlugins != null) {
                     editor.putString("plugins_code", importedCodePlugins)
                 }
@@ -1425,6 +1704,27 @@ class Store(ctx: Context) {
                     while (keys.hasNext()) {
                         val k = keys.next()
                         editor.putBoolean(k, toolSupport.optBoolean(k))
+                    }
+                }
+                if (importedAppearance != null) {
+                    val (ao, include, images) = importedAppearance
+                    editor.putString("wallpaper_mode",
+                        if (ao.optString("mode") == "separate") "separate" else "unified")
+                        .putFloat("wallpaper_blur",
+                            ao.optDouble("blur", 0.0).toFloat().coerceIn(0f, 24f))
+                        .putFloat("wallpaper_dim",
+                            ao.optDouble("dim", 0.12).toFloat().coerceIn(0f, 0.65f))
+                        .putBoolean("appearance_in_backup", include)
+                    if (include) {
+                        // 备份明确包含图片时按备份状态整套换；缺哪张就清哪张
+                        listOf("all", "chat", "sidebar", "settings", "avatar", "userAvatar")
+                            .forEach { target ->
+                                val bytes = images[target]
+                                if (bytes == null) clearAppearanceImage(target)
+                                else if (!saveAppearanceImage(target, bytes)) {
+                                    throw IllegalArgumentException("appearance")
+                                }
+                            }
                     }
                 }
                 editor.commit()

@@ -17,6 +17,8 @@
     <queries>
         <package android:name="com.termux"/>
         <package android:name="com.tailscale.ipn"/>
+        <package android:name="moe.shizuku.privileged.api"/>
+        <package android:name="me.weishu.kernelsu"/>
         <intent>
             <action android:name="android.intent.action.MAIN"/>
             <category android:name="android.intent.category.LAUNCHER"/>

@@ -10,7 +10,9 @@ import android.content.Intent
 import android.os.Build
 import android.provider.AlarmClock
 import androidx.core.app.NotificationCompat
+import com.xlm.aperiolite.core.ChannelPolicy
 import com.xlm.aperiolite.core.Stop
+import com.xlm.aperiolite.data.Store
 import org.json.JSONArray
 import org.json.JSONObject
 import java.text.SimpleDateFormat
@@ -149,7 +151,7 @@ private val CONCEPT_WORDS = listOf(
 class OpenAppTool : Tool {
     override val name = "开应用"
     override val nameEn = "open_app"
-    override val description = "按应用名字打开手机上已安装的应用"
+    override val description = "打开用户已在应用接入里授权的应用，未接入不操作"
     override val paramsSchema =
         """{"type":"object","properties":{"app":{"type":"string","description":"应用名字"}},"required":["app"]}"""
 
@@ -228,6 +230,15 @@ class OpenAppTool : Tool {
             else -> return ToolResult(false, "没找到应用「$name」，确认装了且名字没说错")
         }
         val app = hit.first; val label = hit.second
+        // 应用接入：未接入不操作，接入了按授权等级打开/小窗
+        val conn = Store(ctx).connectedApp(app.packageName)
+            ?: return ToolResult(false,
+                "「$label」还没接入，先去设置→应用接入打开它，AP2 不操作未接入应用")
+        if (conn.level == "window" || conn.level == "operate") {
+            val (windowed, msg) = ChannelPolicy.openAppWindowed(ctx, app.packageName, label)
+            return ToolResult(windowed || msg.startsWith("这台手机") ||
+                msg.startsWith("小窗打开失败"), msg)
+        }
         val intent = pm.getLaunchIntentForPackage(app.packageName)
             ?: return ToolResult(false, "应用「$label」打不开")
         intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
@@ -237,6 +248,62 @@ class OpenAppTool : Tool {
         } catch (_: Exception) {
             ToolResult(false, "打开「$label」失败，这个应用可能被停用了")
         }
+    }
+}
+
+/** 接入应用操作：只操作用户授权 operate 的应用，根通道真滑动/点击/返回。 */
+class AppOperateTool : Tool {
+    override val name = "操作接入应用"
+    override val nameEn = "app_operate"
+    override val description =
+        "在用户已接入并授权操作的应用里上滑/下滑/左滑/右滑/点中间/返回，如抖音刷下一个"
+    override val paramsSchema =
+        """{"type":"object","properties":{"text":{"type":"string","description":"如：在抖音里上滑"}},"required":["text"]}"""
+
+    private fun parse(t: String): Pair<String, String>? {
+        val m = Regex("在(.{1,20}?)里(上滑|下滑|左滑|右滑|点中间|返回|刷下一个|刷上一个)")
+            .find(t.trim()) ?: return null
+        return m.groupValues[1].trim() to m.groupValues[2]
+    }
+
+    override fun match(t: String): Boolean =
+        t.trim().length <= 40 && CONCEPT_WORDS.none { it in t } && parse(t) != null
+
+    override fun describe(t: String): String {
+        val p = parse(t)
+        return if (p == null) "操作接入应用" else "在「${p.first}」里${p.second}"
+    }
+
+    override fun run(ctx: Context, t: String): ToolResult {
+        val (appName, action) = parse(t)
+            ?: return ToolResult(false, "没听清在哪个应用里做什么")
+        val store = Store(ctx)
+        val conn = store.loadConnectedApps().firstOrNull {
+            it.label == appName || (appName.length >= 2 && appName in it.label)
+        } ?: return ToolResult(false,
+            "「$appName」还没接入，先去设置→应用接入打开它，AP2 不操作未接入应用")
+        if (conn.level != "operate") return ToolResult(false,
+            "「${conn.label}」只授权了打开/小窗，没授权操作，去应用接入改成可操作")
+        if (!ChannelPolicy.isRootGranted()) return ToolResult(false,
+            "操作应用需要根通道，先去设置→权限请求根授权，未执行")
+        // 先把应用带到前台（小窗优先），等它起来再操作
+        ChannelPolicy.openAppWindowed(ctx, conn.pkg, conn.label)
+        Thread.sleep(900)
+        if (Stop.stopped) return ToolResult(false, "已停止，未操作")
+        val dm = ctx.resources.displayMetrics
+        val cx = dm.widthPixels / 2; val cy = dm.heightPixels / 2
+        val dx = (dm.widthPixels * 0.32f).toInt(); val dy = (dm.heightPixels * 0.30f).toInt()
+        val cmd = when (action) {
+            "上滑", "刷下一个" -> "input swipe $cx ${cy + dy} $cx ${cy - dy} 260"
+            "下滑", "刷上一个" -> "input swipe $cx ${cy - dy} $cx ${cy + dy} 260"
+            "左滑" -> "input swipe ${cx + dx} $cy ${cx - dx} $cy 260"
+            "右滑" -> "input swipe ${cx - dx} $cy ${cx + dx} $cy 260"
+            "点中间" -> "input tap $cx $cy"
+            else -> "input keyevent 4"
+        }
+        val (ok, out) = ChannelPolicy.runRoot(cmd)
+        return if (ok) ToolResult(true, "已在「${conn.label}」里$action")
+        else ToolResult(false, "在「${conn.label}」里${action}失败：$out")
     }
 }
 
@@ -453,7 +520,7 @@ class AlarmReceiver : BroadcastReceiver() {
 }
 
 /** 核心工具只有开应用和闹钟；其余能力走脚本/包接入，不进核心。 */
-fun defaultTools(): List<Tool> = listOf(OpenAppTool(), AlarmTool())
+fun defaultTools(): List<Tool> = listOf(OpenAppTool(), AppOperateTool(), AlarmTool())
 
 /**
  * 工具执行统一入口（最后一道闸，界面漏判也不真执行）：

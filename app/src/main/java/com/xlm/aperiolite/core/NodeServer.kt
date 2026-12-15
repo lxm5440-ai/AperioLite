@@ -29,6 +29,20 @@ object NodeServer {
         }.distinct()
     } catch (_: Exception) { emptyList() }
 
+    /** 局域网地址（不含 Tailscale 100.64/10）。 */
+    fun lanAddresses(): List<String> = addresses().filterNot {
+        val ip = it.substringBefore(":").split(".")
+            .mapNotNull { n -> n.toIntOrNull() }
+        ip.size == 4 && ip[0] == 100 && ip[1] in 64..127
+    }
+
+    /** Tailscale 地址（100.64/10）。 */
+    fun tailscaleAddresses(): List<String> = addresses().filter {
+        val ip = it.substringBefore(":").split(".")
+            .mapNotNull { n -> n.toIntOrNull() }
+        ip.size == 4 && ip[0] == 100 && ip[1] in 64..127
+    }
+
     fun start(ctx: Context): String {
         if (running) return "节点服务已开启"
         val store = Store(ctx)

@@ -6,7 +6,9 @@ import android.graphics.Color
 import android.graphics.PixelFormat
 import android.graphics.drawable.GradientDrawable
 import android.os.IBinder
+import android.content.Context
 import android.view.Gravity
+import android.view.View
 import android.view.MotionEvent
 import android.view.WindowManager
 import android.widget.TextView
@@ -20,6 +22,12 @@ class FloatingDotService : Service() {
     override fun onBind(intent: Intent?): IBinder? = null
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        if (intent?.action == ACTION_FOREGROUND) {
+            // AP2 在前台时藏起光点，不挡内容；切后台再出现
+            dot?.visibility = if (intent.getBooleanExtra(EXTRA_FOREGROUND, false))
+                View.GONE else View.VISIBLE
+            return START_STICKY
+        }
         if (dot != null) return START_STICKY
         val manager = getSystemService(WindowManager::class.java)
         wm = manager
@@ -85,5 +93,19 @@ class FloatingDotService : Service() {
         super.onDestroy()
     }
 
-    companion object { @Volatile var running = false }
+    companion object {
+        @Volatile var running = false
+        private const val ACTION_FOREGROUND = "com.xlm.aperiolite.DOT_FOREGROUND"
+        private const val EXTRA_FOREGROUND = "foreground"
+
+        fun setAppForeground(ctx: Context, foreground: Boolean) {
+            if (!running) return
+            runCatching {
+                ctx.startService(Intent(ctx, FloatingDotService::class.java).apply {
+                    action = ACTION_FOREGROUND
+                    putExtra(EXTRA_FOREGROUND, foreground)
+                })
+            }
+        }
+    }
 }
