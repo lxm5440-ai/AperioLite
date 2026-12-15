@@ -46,3 +46,4 @@
 - 核查：无 Material 2、无旧 BasicTextField；FlowRow/PasswordVisualTransformation 在当前 BOM 仍可用，升级 1.13 前再迁 FlexBox/TextFieldState；实验性 OptIn 仅 ExperimentalLayout/Foundation；lambda 内无 break/continue。
 - kotlinOptions 改 compilerOptions（新 DSL）。
 - 检查清单追加：升级先查 Kotlin↔Gradle↔AGP↔compileSdk↔BOM 匹配表；compileSdk 与 targetSdk 分开；弃用 API 先 grep 再升级；实验性语法不用。
+- 截字核查：按钮默认内边距过大+固定高度导致「注册入口」等被截；全界面按钮改小内边距、height 改 heightIn(min)，长文案改短。

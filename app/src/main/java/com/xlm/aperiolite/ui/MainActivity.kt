@@ -1804,7 +1804,7 @@ class MainActivity : ComponentActivity() {
                                                 .newPlainText("termux",
                                                     "allow-external-apps=true"))
                                             notice = "已复制配置行，去 Termux 粘贴"
-                                        }, shape = RoundedCornerShape(999.dp)) {
+                                        }, shape = RoundedCornerShape(999.dp), contentPadding = PaddingValues(horizontal = 8.dp, vertical = 6.dp)) {
                                             Text("复制配置行", color = Accent)
                                         }
                                         OutlinedButton(onClick = {
@@ -1817,7 +1817,7 @@ class MainActivity : ComponentActivity() {
                                             }.onFailure {
                                                 termuxStatus = "打不开 Termux，检查它是否被停用"
                                             }
-                                        }, shape = RoundedCornerShape(999.dp)) {
+                                        }, shape = RoundedCornerShape(999.dp), contentPadding = PaddingValues(horizontal = 8.dp, vertical = 6.dp)) {
                                             Text("打开 Termux", color = Accent)
                                         }
                                     }
@@ -1957,7 +1957,7 @@ class MainActivity : ComponentActivity() {
                                     shape = RoundedCornerShape(999.dp),
                                     modifier = Modifier.fillMaxWidth()
                                         .heightIn(min = 52.dp)
-                                ) {
+                                , contentPadding = PaddingValues(horizontal = 8.dp, vertical = 6.dp)) {
                                     Text(if (terminalTestBusy) "测试中…"
                                         else "测试「" + terminalTestCmd + "」",
                                         fontSize = 16.sp,
@@ -2289,7 +2289,7 @@ class MainActivity : ComponentActivity() {
                             // 关于：版本写清，方便对版
                             SectionCard("关于", "") {
                             Row(verticalAlignment = Alignment.CenterVertically) {
-                            Text("AP2 v0.51.0", color = Ink, fontSize = 15.sp,
+                            Text("AP2 v0.51.1", color = Ink, fontSize = 15.sp,
                                 modifier = Modifier.weight(1f))
                             Text("检查更新", color = Accent, fontSize = 14.sp,
                                 modifier = Modifier.clickable {
@@ -2334,7 +2334,7 @@ class MainActivity : ComponentActivity() {
                                             notice = when {
                                                 latest == null ->
                                                     "检查更新失败：连不上 GitHub"
-                                                !newer -> "已是最新版 v0.51.0"
+                                                !newer -> "已是最新版 v0.51.1"
                                                 else -> "有新版 v" + latest +
                                                     "，已打开构建页"
                                             }
@@ -2382,8 +2382,8 @@ class MainActivity : ComponentActivity() {
                                     colors = ButtonDefaults.buttonColors(
                                         containerColor = Accent),
                                     shape = RoundedCornerShape(16.dp),
-                                    modifier = Modifier.fillMaxWidth().height(44.dp)
-                                ) {
+                                    modifier = Modifier.fillMaxWidth().heightIn(min = 44.dp)
+                                , contentPadding = PaddingValues(horizontal = 8.dp, vertical = 6.dp)) {
                                     Text("GitHub 网页登录 / 生成令牌",
                                         fontSize = 16.sp)
                                 }
@@ -2393,8 +2393,8 @@ class MainActivity : ComponentActivity() {
                                             "https://github.com/settings/tokens/new?description=AP2&scopes=repo"
                                     },
                                     shape = RoundedCornerShape(16.dp),
-                                    modifier = Modifier.fillMaxWidth().height(44.dp)
-                                ) { Text("内置浏览器打开", color = Accent) }
+                                    modifier = Modifier.fillMaxWidth().heightIn(min = 44.dp)
+                                , contentPadding = PaddingValues(horizontal = 8.dp, vertical = 6.dp)) { Text("内置浏览器打开", color = Accent) }
                             }
                             OutlinedTextField(acctId, { acctId = it },
                                 label = { Text(when (acctType) {
@@ -2433,8 +2433,8 @@ class MainActivity : ComponentActivity() {
                                     if (url.isEmpty()) notice = "自定义接口没有统一注册入口"
                                     else if (!openCustomTab(url)) browserUrl = url
                                 }, shape = RoundedCornerShape(16.dp),
-                                    modifier = Modifier.weight(1f).height(46.dp)) {
-                                    Text("注册入口", color = Accent)
+                                    modifier = Modifier.weight(1f).heightIn(min = 46.dp), contentPadding = PaddingValues(horizontal = 8.dp, vertical = 6.dp)) {
+                                    Text("注册", color = Accent)
                                 }
                                 }
                                 OutlinedButton(onClick = {
@@ -2484,7 +2484,7 @@ class MainActivity : ComponentActivity() {
                                         notice = "已保存账号（密钥加密存）"
                                     }
                                 }, shape = RoundedCornerShape(16.dp),
-                                    modifier = Modifier.weight(1f).height(46.dp)) {
+                                    modifier = Modifier.weight(1f).heightIn(min = 46.dp), contentPadding = PaddingValues(horizontal = 8.dp, vertical = 6.dp)) {
                                     Text("保存", color = Accent)
                                 }
                                 if (acctType == "github" || acctType == "custom" || acctType == "email") {
@@ -2503,7 +2503,7 @@ class MainActivity : ComponentActivity() {
                                         }
                                     }, enabled = !acctBusy,
                                         shape = RoundedCornerShape(16.dp),
-                                        modifier = Modifier.weight(1f).height(46.dp)) {
+                                        modifier = Modifier.weight(1f).heightIn(min = 46.dp), contentPadding = PaddingValues(horizontal = 8.dp, vertical = 6.dp)) {
                                         Text(if (acctBusy) "验证中…" else "验证",
                                             color = Accent)
                                     }
@@ -2512,7 +2512,7 @@ class MainActivity : ComponentActivity() {
                                     if (cloudBusy) notice = "云备份处理中，办完再改账号"
                                     else showClearAcctConfirm = true
                                 }, shape = RoundedCornerShape(16.dp),
-                                    modifier = Modifier.weight(1f).height(46.dp)) {
+                                    modifier = Modifier.weight(1f).heightIn(min = 46.dp), contentPadding = PaddingValues(horizontal = 8.dp, vertical = 6.dp)) {
                                     Text("清除", color = Coral)
                                 }
                             }
@@ -2532,7 +2532,7 @@ class MainActivity : ComponentActivity() {
                                         notice = "已用作当前模型接口，去模型配置填模型名后测试"
                                     }
                                 }, shape = RoundedCornerShape(16.dp),
-                                    modifier = Modifier.fillMaxWidth().height(46.dp)) {
+                                    modifier = Modifier.fillMaxWidth().heightIn(min = 46.dp), contentPadding = PaddingValues(horizontal = 8.dp, vertical = 6.dp)) {
                                     Text("用作模型接口", color = Accent)
                                 }
                             }
@@ -2588,7 +2588,7 @@ class MainActivity : ComponentActivity() {
                                     runOnUiThread { cloudBusy = false; cloudStatus = r.text }
                                 }.start()
                             }, enabled = !cloudBusy, shape = RoundedCornerShape(16.dp),
-                                modifier = Modifier.fillMaxWidth().height(44.dp)) {
+                                modifier = Modifier.fillMaxWidth().heightIn(min = 44.dp), contentPadding = PaddingValues(horizontal = 8.dp, vertical = 6.dp)) {
                                 Text("验证账号", color = Accent)
                             }
                             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -2627,8 +2627,8 @@ class MainActivity : ComponentActivity() {
                                     enabled = !cloudBusy,
                                     colors = ButtonDefaults.buttonColors(containerColor = Accent),
                                     shape = RoundedCornerShape(16.dp),
-                                    modifier = Modifier.weight(1f).height(44.dp)
-                                ) { Text(if (cloudBusy) "处理中…" else "备份") }
+                                    modifier = Modifier.weight(1f).heightIn(min = 44.dp)
+                                , contentPadding = PaddingValues(horizontal = 8.dp, vertical = 6.dp)) { Text(if (cloudBusy) "处理中…" else "备份") }
                                 OutlinedButton(
                                     onClick = {
                                         if (cloudBusy) return@OutlinedButton
@@ -2646,8 +2646,8 @@ class MainActivity : ComponentActivity() {
                                     },
                                     enabled = !cloudBusy,
                                     shape = RoundedCornerShape(16.dp),
-                                    modifier = Modifier.weight(1f).height(44.dp)
-                                ) { Text("恢复", color = Accent) }
+                                    modifier = Modifier.weight(1f).heightIn(min = 44.dp)
+                                , contentPadding = PaddingValues(horizontal = 8.dp, vertical = 6.dp)) { Text("恢复", color = Accent) }
                             }
                             }
                             }
@@ -2759,8 +2759,8 @@ class MainActivity : ComponentActivity() {
                                         colors = ButtonDefaults.buttonColors(
                                             containerColor = Accent),
                                         shape = RoundedCornerShape(16.dp),
-                                        modifier = Modifier.fillMaxWidth().height(44.dp)
-                                    ) { Text("导入脚本 / 插件包文件") }
+                                        modifier = Modifier.fillMaxWidth().heightIn(min = 44.dp)
+                                    , contentPadding = PaddingValues(horizontal = 8.dp, vertical = 6.dp)) { Text("导入脚本 / 插件包文件") }
                                     Text("支持 .js 脚本、.json 代码包、.toolpkg 包" +
                                         "（manifest.json + main.js）；AP1 高级包接口暂不兼容会明说",
                                         color = SubInk, fontSize = 12.sp)
@@ -2768,8 +2768,8 @@ class MainActivity : ComponentActivity() {
                                         OutlinedButton(
                                             onClick = { openScriptEditor(null) },
                                             shape = RoundedCornerShape(16.dp),
-                                            modifier = Modifier.weight(1f).height(44.dp)
-                                        ) { Text("粘贴代码", color = Ink) }
+                                            modifier = Modifier.weight(1f).heightIn(min = 44.dp)
+                                        , contentPadding = PaddingValues(horizontal = 8.dp, vertical = 6.dp)) { Text("粘贴代码", color = Ink) }
                                         OutlinedButton(
                                             onClick = {
                                                 openScriptEditor(null)
@@ -2779,8 +2779,8 @@ class MainActivity : ComponentActivity() {
                                                 scriptCode = CodePluginStore.TEMPLATE
                                             },
                                             shape = RoundedCornerShape(16.dp),
-                                            modifier = Modifier.weight(1f).height(44.dp)
-                                        ) { Text("新建脚本模板", color = Ink) }
+                                            modifier = Modifier.weight(1f).heightIn(min = 44.dp)
+                                        , contentPadding = PaddingValues(horizontal = 8.dp, vertical = 6.dp)) { Text("新建脚本模板", color = Ink) }
                                     }
                                 }
                             }
@@ -2899,7 +2899,7 @@ class MainActivity : ComponentActivity() {
                                                                 999.dp),
                                                         modifier = Modifier
                                                             .weight(1f)
-                                                            .heightIn(min = 44.dp)) {
+                                                            .heightIn(min = 44.dp), contentPadding = PaddingValues(horizontal = 8.dp, vertical = 6.dp)) {
                                                         Text(label)
                                                     }
                                                 } else {
@@ -2911,7 +2911,7 @@ class MainActivity : ComponentActivity() {
                                                             999.dp),
                                                     modifier = Modifier
                                                         .weight(1f)
-                                                        .heightIn(min = 44.dp)) {
+                                                        .heightIn(min = 44.dp), contentPadding = PaddingValues(horizontal = 8.dp, vertical = 6.dp)) {
                                                         Text(label,
                                                             color = Accent)
                                                     }
@@ -2931,7 +2931,7 @@ class MainActivity : ComponentActivity() {
                                             containerColor = Accent),
                                         shape = RoundedCornerShape(999.dp),
                                         modifier = Modifier.fillMaxWidth().heightIn(min = 52.dp)
-                                    ) { Text("扫码连接电脑") }
+                                    , contentPadding = PaddingValues(horizontal = 8.dp, vertical = 6.dp)) { Text("扫码连接电脑") }
                                     Text("或手填（兜底）", color = SubInk, fontSize = 13.sp)
                                     OutlinedTextField(pcAddress, { pcAddress = it; pcStatus = "" },
                                         label = { Text("电脑端地址，如 192.168.1.10:8765") },
@@ -2952,7 +2952,7 @@ class MainActivity : ComponentActivity() {
                                                 containerColor = Accent),
                                             shape = RoundedCornerShape(999.dp),
                                             modifier = Modifier.weight(1f).heightIn(min = 52.dp)
-                                        ) { Text(if (pcBusy) "连接中…" else "连接 / 测试") }
+                                        , contentPadding = PaddingValues(horizontal = 8.dp, vertical = 6.dp)) { Text(if (pcBusy) "连接中…" else "连接 / 测试") }
                                         OutlinedButton(
                                             onClick = {
                                                 if (pcAddress.isBlank()) {
@@ -2968,7 +2968,7 @@ class MainActivity : ComponentActivity() {
                                             },
                                             shape = RoundedCornerShape(999.dp),
                                             modifier = Modifier.weight(1f).heightIn(min = 52.dp)
-                                        ) { Text("传文件到电脑端", color = Accent) }
+                                        , contentPadding = PaddingValues(horizontal = 8.dp, vertical = 6.dp)) { Text("传文件到电脑端", color = Accent) }
                                     }
 
                                     }
@@ -3001,7 +3001,7 @@ class MainActivity : ComponentActivity() {
                                                     16.dp),
                                                 modifier = Modifier
                                                     .weight(1f)
-                                                    .heightIn(min = 48.dp)) {
+                                                    .heightIn(min = 48.dp), contentPadding = PaddingValues(horizontal = 8.dp, vertical = 6.dp)) {
                                                 Text("连接电脑")
                                             }
                                             OutlinedButton(onClick = {
@@ -3013,7 +3013,7 @@ class MainActivity : ComponentActivity() {
                                                 16.dp),
                                                 modifier = Modifier
                                                     .weight(1f)
-                                                    .heightIn(min = 48.dp)) {
+                                                    .heightIn(min = 48.dp), contentPadding = PaddingValues(horizontal = 8.dp, vertical = 6.dp)) {
                                                 Text("扫码配对", color = Accent)
                                             }
                                         }
@@ -3056,8 +3056,8 @@ class MainActivity : ComponentActivity() {
                                                 16.dp),
                                                 modifier = Modifier
                                                     .fillMaxWidth()
-                                                    .heightIn(min = 48.dp)) {
-                                                Text("复制配对信息",
+                                                    .heightIn(min = 48.dp), contentPadding = PaddingValues(horizontal = 8.dp, vertical = 6.dp)) {
+                                                Text("复制配对",
                                                     color = Accent)
                                             }
                                         }
@@ -3076,7 +3076,7 @@ class MainActivity : ComponentActivity() {
                                             }
                                         }, shape = RoundedCornerShape(999.dp),
                                             modifier = Modifier.fillMaxWidth()
-                                                .heightIn(min = 48.dp)) {
+                                                .heightIn(min = 48.dp), contentPadding = PaddingValues(horizontal = 8.dp, vertical = 6.dp)) {
                                             Text("立即同步", color = Accent)
                                         }
                                     }
@@ -3108,7 +3108,7 @@ class MainActivity : ComponentActivity() {
                                                     containerColor = Accent),
                                             shape = RoundedCornerShape(999.dp),
                                             modifier = Modifier.weight(1f)
-                                                .heightIn(min = 48.dp)) {
+                                                .heightIn(min = 48.dp), contentPadding = PaddingValues(horizontal = 8.dp, vertical = 6.dp)) {
                                             Text(if (pcRemoteBusy)
                                                 "执行中…" else "发送命令")
                                         }
@@ -3118,7 +3118,7 @@ class MainActivity : ComponentActivity() {
                                         }, enabled = !pcRemoteBusy,
                                             shape = RoundedCornerShape(999.dp),
                                             modifier = Modifier.weight(1f)
-                                                .heightIn(min = 48.dp)) {
+                                                .heightIn(min = 48.dp), contentPadding = PaddingValues(horizontal = 8.dp, vertical = 6.dp)) {
                                             Text("电脑状态", color = Accent)
                                         }
                                         OutlinedButton(onClick = {
@@ -3126,7 +3126,7 @@ class MainActivity : ComponentActivity() {
                                         }, enabled = !pcRemoteBusy,
                                             shape = RoundedCornerShape(999.dp),
                                             modifier = Modifier.weight(1f)
-                                                .heightIn(min = 48.dp)) {
+                                                .heightIn(min = 48.dp), contentPadding = PaddingValues(horizontal = 8.dp, vertical = 6.dp)) {
                                             Text("列文件", color = Accent)
                                         }
                                     }
@@ -3144,12 +3144,12 @@ class MainActivity : ComponentActivity() {
                                                     pcDangerConfirm = false
                                                     sendPcCommand("shell",
                                                         pcCmdText, true)
-                                                }) { Text("确认执行") }
+                                                }, contentPadding = PaddingValues(horizontal = 8.dp, vertical = 6.dp)) { Text("确认执行") }
                                             },
                                             dismissButton = {
                                                 OutlinedButton(onClick = {
                                                     pcDangerConfirm = false
-                                                }) { Text("取消") }
+                                                }, contentPadding = PaddingValues(horizontal = 8.dp, vertical = 6.dp)) { Text("取消") }
                                             })
                                     }
                                 }
@@ -3179,7 +3179,7 @@ class MainActivity : ComponentActivity() {
                                                                 999.dp),
                                                         modifier = Modifier
                                                             .weight(1f)
-                                                            .heightIn(min = 44.dp)) {
+                                                            .heightIn(min = 44.dp), contentPadding = PaddingValues(horizontal = 8.dp, vertical = 6.dp)) {
                                                         Text(label)
                                                     }
                                                 } else {
@@ -3191,7 +3191,7 @@ class MainActivity : ComponentActivity() {
                                                             999.dp),
                                                     modifier = Modifier
                                                         .weight(1f)
-                                                        .heightIn(min = 44.dp)) {
+                                                        .heightIn(min = 44.dp), contentPadding = PaddingValues(horizontal = 8.dp, vertical = 6.dp)) {
                                                         Text(label,
                                                             color = Accent)
                                                     }
@@ -3227,7 +3227,7 @@ class MainActivity : ComponentActivity() {
                                                                     999.dp),
                                                             modifier = Modifier
                                                                 .weight(1f)
-                                                                .heightIn(min = 44.dp)) {
+                                                                .heightIn(min = 44.dp), contentPadding = PaddingValues(horizontal = 8.dp, vertical = 6.dp)) {
                                                             Text(provLabel)
                                                         }
                                                     } else {
@@ -3243,7 +3243,7 @@ class MainActivity : ComponentActivity() {
                                                                     999.dp),
                                                             modifier = Modifier
                                                                 .weight(1f)
-                                                                .heightIn(min = 44.dp)) {
+                                                                .heightIn(min = 44.dp), contentPadding = PaddingValues(horizontal = 8.dp, vertical = 6.dp)) {
                                                             Text(provLabel,
                                                                 color = Accent)
                                                         }
@@ -3268,13 +3268,13 @@ class MainActivity : ComponentActivity() {
                                                     else "坚果云"
                                             else if (store.museRelayLastSync > 0)
                                                 "已配对 · 自动同步中"
-                                            else "已登录 · 复制配对信息给 Muse 一次",
+                                            else "已登录 · 复制配对给 Muse 一次",
                                             color = SubInk, fontSize = 13.sp)
                                         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                                             Button(onClick = { showPairQr = !showPairQr },
                                                 colors = ButtonDefaults.buttonColors(containerColor = Accent),
                                                 shape = RoundedCornerShape(999.dp),
-                                                modifier = Modifier.weight(1f).heightIn(min = 48.dp)) {
+                                                modifier = Modifier.weight(1f).heightIn(min = 48.dp), contentPadding = PaddingValues(horizontal = 8.dp, vertical = 6.dp)) {
                                                 Text("连接 Muse")
                                             }
                                             OutlinedButton(onClick = {
@@ -3283,7 +3283,7 @@ class MainActivity : ComponentActivity() {
                                                     .setPrompt("扫对方配对码").setBeepEnabled(false).createScanIntent()
                                                 pairScanLauncher.launch(intent)
                                             }, shape = RoundedCornerShape(999.dp),
-                                                modifier = Modifier.weight(1f).heightIn(min = 48.dp)) {
+                                                modifier = Modifier.weight(1f).heightIn(min = 48.dp), contentPadding = PaddingValues(horizontal = 8.dp, vertical = 6.dp)) {
                                                 Text("扫码配对", color = Accent)
                                             }
                                         }
@@ -3331,11 +3331,11 @@ class MainActivity : ComponentActivity() {
                                                         .newPlainText(
                                                             "AP2", text))
                                                 notice =
-                                                    "已复制配对信息，发给 Muse 一次即可"
+                                                    "已复制配对，发给 Muse 一次即可"
                                             }, shape = RoundedCornerShape(999.dp),
                                                 modifier = Modifier.weight(1f)
-                                                    .heightIn(min = 48.dp)) {
-                                                Text("复制配对信息",
+                                                    .heightIn(min = 48.dp), contentPadding = PaddingValues(horizontal = 8.dp, vertical = 6.dp)) {
+                                                Text("复制配对",
                                                     color = Accent)
                                             }
                                             Button(onClick = {
@@ -3359,7 +3359,7 @@ class MainActivity : ComponentActivity() {
                                                     containerColor = Accent),
                                                 shape = RoundedCornerShape(999.dp),
                                                 modifier = Modifier.weight(1f)
-                                                    .heightIn(min = 48.dp)) {
+                                                    .heightIn(min = 48.dp), contentPadding = PaddingValues(horizontal = 8.dp, vertical = 6.dp)) {
                                                 Text(if (museRelayBusy)
                                                     "同步中…" else "立即同步")
                                             }
@@ -3416,7 +3416,7 @@ class MainActivity : ComponentActivity() {
                                             notice = "已复制地址和配对码，发给 Muse 即可连接"
                                         }, shape = RoundedCornerShape(999.dp),
                                             modifier = Modifier.fillMaxWidth()
-                                                .heightIn(min = 48.dp)) {
+                                                .heightIn(min = 48.dp), contentPadding = PaddingValues(horizontal = 8.dp, vertical = 6.dp)) {
                                             Text("复制给 Muse 的连接信息",
                                                 color = Accent)
                                         }
@@ -3493,7 +3493,7 @@ class MainActivity : ComponentActivity() {
                                             containerColor = Accent),
                                             shape = RoundedCornerShape(999.dp),
                                             modifier = Modifier.weight(1f)
-                                                .heightIn(min = 48.dp)) {
+                                                .heightIn(min = 48.dp), contentPadding = PaddingValues(horizontal = 8.dp, vertical = 6.dp)) {
                                             Text("发给 Muse")
                                         }
                                         OutlinedButton(onClick = {
@@ -3515,7 +3515,7 @@ class MainActivity : ComponentActivity() {
                                             }
                                         }, shape = RoundedCornerShape(999.dp),
                                             modifier = Modifier.weight(1f)
-                                                .heightIn(min = 48.dp)) {
+                                                .heightIn(min = 48.dp), contentPadding = PaddingValues(horizontal = 8.dp, vertical = 6.dp)) {
                                             Text("刷新结果", color = Accent)
                                         }
                                     }
@@ -3706,8 +3706,8 @@ class MainActivity : ComponentActivity() {
                                 colors = ButtonDefaults.buttonColors(
                                     containerColor = Accent),
                                 shape = RoundedCornerShape(16.dp),
-                                modifier = Modifier.fillMaxWidth().height(44.dp)
-                            ) { Text("＋ 新建工作", fontSize = 16.sp) }
+                                modifier = Modifier.fillMaxWidth().heightIn(min = 44.dp)
+                            , contentPadding = PaddingValues(horizontal = 8.dp, vertical = 6.dp)) { Text("＋ 新建工作", fontSize = 16.sp) }
                             Text("取消", color = SubInk, fontSize = 14.sp,
                                 modifier = Modifier.align(Alignment.CenterHorizontally)
                                     .clickable { showWorkList = false }
@@ -3760,7 +3760,7 @@ class MainActivity : ComponentActivity() {
                                         showShortcutAdd = false; showSidebar = false
                                         settingsSection = "appaccess"; showSettings = true
                                     }, shape = RoundedCornerShape(16.dp),
-                                        modifier = Modifier.fillMaxWidth()) {
+                                        modifier = Modifier.fillMaxWidth(), contentPadding = PaddingValues(horizontal = 8.dp, vertical = 6.dp)) {
                                         Text("去应用接入", color = Ink)
                                     }
                                 } else {
@@ -3834,8 +3834,8 @@ class MainActivity : ComponentActivity() {
                                 OutlinedButton(
                                     onClick = { showShortcutAdd = false },
                                     shape = RoundedCornerShape(16.dp),
-                                    modifier = Modifier.weight(1f).height(44.dp)
-                                ) { Text("取消", color = Ink) }
+                                    modifier = Modifier.weight(1f).heightIn(min = 44.dp)
+                                , contentPadding = PaddingValues(horizontal = 8.dp, vertical = 6.dp)) { Text("取消", color = Ink) }
                                 Button(
                                     onClick = {
                                         val title = shortcutTitle.trim().take(24)
@@ -3868,8 +3868,8 @@ class MainActivity : ComponentActivity() {
                                     colors = ButtonDefaults.buttonColors(
                                         containerColor = Accent),
                                     shape = RoundedCornerShape(16.dp),
-                                    modifier = Modifier.weight(1f).height(44.dp)
-                                ) { Text("保存") }
+                                    modifier = Modifier.weight(1f).heightIn(min = 44.dp)
+                                , contentPadding = PaddingValues(horizontal = 8.dp, vertical = 6.dp)) { Text("保存") }
                             }
                             shortcutEdit?.let { editing ->
                                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -3901,7 +3901,7 @@ class MainActivity : ComponentActivity() {
                                             },
                                             shape = RoundedCornerShape(14.dp),
                                             modifier = Modifier.weight(1f)
-                                        ) {
+                                        , contentPadding = PaddingValues(horizontal = 8.dp, vertical = 6.dp)) {
                                             Text(label,
                                                 color = if (label == "删除") Coral else Ink)
                                         }
@@ -3953,16 +3953,16 @@ class MainActivity : ComponentActivity() {
                                     onClick = { testScriptDraft() },
                                     enabled = !scriptBusy,
                                     shape = RoundedCornerShape(16.dp),
-                                    modifier = Modifier.weight(1f).height(44.dp)
-                                ) { Text("测试运行", color = Ink) }
+                                    modifier = Modifier.weight(1f).heightIn(min = 44.dp)
+                                , contentPadding = PaddingValues(horizontal = 8.dp, vertical = 6.dp)) { Text("测试运行", color = Ink) }
                                 Button(
                                     onClick = { saveScriptDraft() },
                                     enabled = !scriptBusy,
                                     colors = ButtonDefaults.buttonColors(
                                         containerColor = Accent),
                                     shape = RoundedCornerShape(16.dp),
-                                    modifier = Modifier.weight(1f).height(44.dp)
-                                ) { Text(if (scriptBusy) "处理中…" else "保存") }
+                                    modifier = Modifier.weight(1f).heightIn(min = 44.dp)
+                                , contentPadding = PaddingValues(horizontal = 8.dp, vertical = 6.dp)) { Text(if (scriptBusy) "处理中…" else "保存") }
                             }
                             Text("取消", color = SubInk, fontSize = 14.sp,
                                 modifier = Modifier.clickable {
@@ -3991,8 +3991,8 @@ class MainActivity : ComponentActivity() {
                                 OutlinedButton(
                                     onClick = { pluginToDelete = null },
                                     shape = RoundedCornerShape(16.dp),
-                                    modifier = Modifier.weight(1f).height(44.dp)
-                                ) { Text("取消", color = Ink) }
+                                    modifier = Modifier.weight(1f).heightIn(min = 44.dp)
+                                , contentPadding = PaddingValues(horizontal = 8.dp, vertical = 6.dp)) { Text("取消", color = Ink) }
                                 Button(
                                     onClick = {
                                         val r = PluginRegistry.unregister(m.id)
@@ -4012,8 +4012,8 @@ class MainActivity : ComponentActivity() {
                                     colors = ButtonDefaults.buttonColors(
                                         containerColor = Coral),
                                     shape = RoundedCornerShape(16.dp),
-                                    modifier = Modifier.weight(1f).height(44.dp)
-                                ) { Text("删除") }
+                                    modifier = Modifier.weight(1f).heightIn(min = 44.dp)
+                                , contentPadding = PaddingValues(horizontal = 8.dp, vertical = 6.dp)) { Text("删除") }
                             }
                         }
                     }
@@ -4037,8 +4037,8 @@ class MainActivity : ComponentActivity() {
                                 OutlinedButton(
                                     onClick = { showClearAcctConfirm = false },
                                     shape = RoundedCornerShape(16.dp),
-                                    modifier = Modifier.weight(1f).height(44.dp)
-                                ) { Text("取消", color = Ink) }
+                                    modifier = Modifier.weight(1f).heightIn(min = 44.dp)
+                                , contentPadding = PaddingValues(horizontal = 8.dp, vertical = 6.dp)) { Text("取消", color = Ink) }
                                 Button(
                                     onClick = {
                                         showClearAcctConfirm = false
@@ -4049,8 +4049,8 @@ class MainActivity : ComponentActivity() {
                                     },
                                     colors = ButtonDefaults.buttonColors(containerColor = Coral),
                                     shape = RoundedCornerShape(16.dp),
-                                    modifier = Modifier.weight(1f).height(44.dp)
-                                ) { Text("清除") }
+                                    modifier = Modifier.weight(1f).heightIn(min = 44.dp)
+                                , contentPadding = PaddingValues(horizontal = 8.dp, vertical = 6.dp)) { Text("清除") }
                             }
                         }
                     }
@@ -4075,8 +4075,8 @@ class MainActivity : ComponentActivity() {
                                 OutlinedButton(
                                     onClick = { memoryToDelete = null },
                                     shape = RoundedCornerShape(16.dp),
-                                    modifier = Modifier.weight(1f).height(44.dp)
-                                ) { Text("取消", color = Ink) }
+                                    modifier = Modifier.weight(1f).heightIn(min = 44.dp)
+                                , contentPadding = PaddingValues(horizontal = 8.dp, vertical = 6.dp)) { Text("取消", color = Ink) }
                                 Button(
                                     onClick = {
                                         memories = store.deleteMemory(m.id)
@@ -4086,8 +4086,8 @@ class MainActivity : ComponentActivity() {
                                     colors = ButtonDefaults.buttonColors(
                                         containerColor = Coral),
                                     shape = RoundedCornerShape(16.dp),
-                                    modifier = Modifier.weight(1f).height(44.dp)
-                                ) { Text("删除") }
+                                    modifier = Modifier.weight(1f).heightIn(min = 44.dp)
+                                , contentPadding = PaddingValues(horizontal = 8.dp, vertical = 6.dp)) { Text("删除") }
                             }
                         }
                     }
@@ -4112,8 +4112,8 @@ class MainActivity : ComponentActivity() {
                                 OutlinedButton(
                                     onClick = { showClearMemories = false },
                                     shape = RoundedCornerShape(16.dp),
-                                    modifier = Modifier.weight(1f).height(44.dp)
-                                ) { Text("取消", color = Ink) }
+                                    modifier = Modifier.weight(1f).heightIn(min = 44.dp)
+                                , contentPadding = PaddingValues(horizontal = 8.dp, vertical = 6.dp)) { Text("取消", color = Ink) }
                                 Button(
                                     onClick = {
                                         memories = store.clearMemories()
@@ -4123,8 +4123,8 @@ class MainActivity : ComponentActivity() {
                                     colors = ButtonDefaults.buttonColors(
                                         containerColor = Coral),
                                     shape = RoundedCornerShape(16.dp),
-                                    modifier = Modifier.weight(1f).height(44.dp)
-                                ) { Text("清空") }
+                                    modifier = Modifier.weight(1f).heightIn(min = 44.dp)
+                                , contentPadding = PaddingValues(horizontal = 8.dp, vertical = 6.dp)) { Text("清空") }
                             }
                         }
                     }
@@ -4612,7 +4612,7 @@ class MainActivity : ComponentActivity() {
                                     fontWeight = FontWeight.Bold,
                                     modifier = Modifier.weight(1f))
                                 if (preset.keyUrl.isNotEmpty()) {
-                                    Text("网页登录 / 拿密钥", color = Accent,
+                                    Text("网页拿密钥", color = Accent,
                                         fontSize = 14.sp,
                                         modifier = Modifier.clickable {
                                             if (!openCustomTab(preset.keyUrl)) {
@@ -4668,8 +4668,8 @@ class MainActivity : ComponentActivity() {
                                 OutlinedButton(
                                     onClick = { draftPreset = null },
                                     shape = RoundedCornerShape(16.dp),
-                                    modifier = Modifier.height(46.dp)
-                                ) { Text("取消", color = Ink) }
+                                    modifier = Modifier.heightIn(min = 46.dp)
+                                , contentPadding = PaddingValues(horizontal = 8.dp, vertical = 6.dp)) { Text("取消", color = Ink) }
                                 Button(
                                     onClick = {
                                         val b = draftBase.trim()
@@ -4739,8 +4739,8 @@ class MainActivity : ComponentActivity() {
                                     colors = ButtonDefaults.buttonColors(
                                         containerColor = Color(0xFF1E9E57)),
                                     shape = RoundedCornerShape(16.dp),
-                                    modifier = Modifier.weight(1f).height(46.dp)
-                                ) {
+                                    modifier = Modifier.weight(1f).heightIn(min = 46.dp)
+                                , contentPadding = PaddingValues(horizontal = 8.dp, vertical = 6.dp)) {
                                     Text(if (draftTestBusy) "测试中…" else "测试",
                                         fontSize = 16.sp,
                                         fontWeight = FontWeight.Bold)
@@ -4786,8 +4786,8 @@ class MainActivity : ComponentActivity() {
                                     colors = ButtonDefaults.buttonColors(
                                         containerColor = Accent),
                                     shape = RoundedCornerShape(16.dp),
-                                    modifier = Modifier.weight(1f).height(46.dp)
-                                ) {
+                                    modifier = Modifier.weight(1f).heightIn(min = 46.dp)
+                                , contentPadding = PaddingValues(horizontal = 8.dp, vertical = 6.dp)) {
                                     Text("保存", fontSize = 16.sp,
                                         fontWeight = FontWeight.Bold)
                                 }
@@ -4818,8 +4818,8 @@ class MainActivity : ComponentActivity() {
                                 OutlinedButton(
                                     onClick = { profileToDelete = null },
                                     shape = RoundedCornerShape(16.dp),
-                                    modifier = Modifier.weight(1f).height(44.dp)
-                                ) { Text("取消", color = Ink) }
+                                    modifier = Modifier.weight(1f).heightIn(min = 44.dp)
+                                , contentPadding = PaddingValues(horizontal = 8.dp, vertical = 6.dp)) { Text("取消", color = Ink) }
                                 Button(
                                     onClick = {
                                         profileToDelete = null
@@ -4839,8 +4839,8 @@ class MainActivity : ComponentActivity() {
                                     colors = ButtonDefaults.buttonColors(
                                         containerColor = Coral),
                                     shape = RoundedCornerShape(16.dp),
-                                    modifier = Modifier.weight(1f).height(44.dp)
-                                ) { Text("删除") }
+                                    modifier = Modifier.weight(1f).heightIn(min = 44.dp)
+                                , contentPadding = PaddingValues(horizontal = 8.dp, vertical = 6.dp)) { Text("删除") }
                             }
                         }
                     }
@@ -4865,8 +4865,8 @@ class MainActivity : ComponentActivity() {
                                 OutlinedButton(
                                     onClick = { showRestoreConfirm = false },
                                     shape = RoundedCornerShape(16.dp),
-                                    modifier = Modifier.weight(1f).height(44.dp)
-                                ) { Text("取消", color = Ink) }
+                                    modifier = Modifier.weight(1f).heightIn(min = 44.dp)
+                                , contentPadding = PaddingValues(horizontal = 8.dp, vertical = 6.dp)) { Text("取消", color = Ink) }
                                 Button(
                                     onClick = {
                                         showRestoreConfirm = false
@@ -4923,8 +4923,8 @@ class MainActivity : ComponentActivity() {
                                     },
                                     colors = ButtonDefaults.buttonColors(containerColor = Accent),
                                     shape = RoundedCornerShape(16.dp),
-                                    modifier = Modifier.weight(1f).height(44.dp)
-                                ) { Text("恢复") }
+                                    modifier = Modifier.weight(1f).heightIn(min = 44.dp)
+                                , contentPadding = PaddingValues(horizontal = 8.dp, vertical = 6.dp)) { Text("恢复") }
                             }
                         }
                     }
@@ -4961,8 +4961,8 @@ class MainActivity : ComponentActivity() {
                             OutlinedButton(
                                 onClick = { showFavorites = false },
                                 shape = RoundedCornerShape(16.dp),
-                                modifier = Modifier.fillMaxWidth().height(48.dp)
-                            ) { Text("关闭", color = Ink) }
+                                modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)
+                            , contentPadding = PaddingValues(horizontal = 8.dp, vertical = 6.dp)) { Text("关闭", color = Ink) }
                         }
                     }
                 }
@@ -5334,8 +5334,8 @@ class MainActivity : ComponentActivity() {
                                             },
                                             shape = RoundedCornerShape(16.dp),
                                             modifier = Modifier.weight(1f)
-                                                .height(48.dp)
-                                        ) {
+                                                .heightIn(min = 48.dp)
+                                        , contentPadding = PaddingValues(horizontal = 8.dp, vertical = 6.dp)) {
                                             Text(label,
                                                 color = if (label == "删除")
                                                     Coral else Ink)
@@ -5377,15 +5377,15 @@ class MainActivity : ComponentActivity() {
                                         busy = false; Stop.reset(); callListen()
                                     },
                                     shape = RoundedCornerShape(16.dp),
-                                    modifier = Modifier.weight(1f).height(44.dp)
-                                ) { Text("打断 / 继续听", color = Ink) }
+                                    modifier = Modifier.weight(1f).heightIn(min = 44.dp)
+                                , contentPadding = PaddingValues(horizontal = 8.dp, vertical = 6.dp)) { Text("打断 / 继续听", color = Ink) }
                                 Button(
                                     onClick = { endCall() },
                                     colors = ButtonDefaults.buttonColors(
                                         containerColor = Coral),
                                     shape = RoundedCornerShape(16.dp),
-                                    modifier = Modifier.weight(1f).height(44.dp)
-                                ) { Text("挂断") }
+                                    modifier = Modifier.weight(1f).heightIn(min = 44.dp)
+                                , contentPadding = PaddingValues(horizontal = 8.dp, vertical = 6.dp)) { Text("挂断") }
                             }
                         }
                     }
@@ -5453,14 +5453,14 @@ class MainActivity : ComponentActivity() {
                                 OutlinedButton(onClick = {
                                     cropTarget = null; cropBitmap = null
                                 }, shape = RoundedCornerShape(16.dp),
-                                    modifier = Modifier.weight(1f).height(44.dp)) {
+                                    modifier = Modifier.weight(1f).heightIn(min = 44.dp), contentPadding = PaddingValues(horizontal = 8.dp, vertical = 6.dp)) {
                                     Text("取消", color = Ink)
                                 }
                                 Button(onClick = { saveAppearanceCrop() },
                                     colors = ButtonDefaults.buttonColors(
                                         containerColor = Accent),
                                     shape = RoundedCornerShape(16.dp),
-                                    modifier = Modifier.weight(1f).height(44.dp)) {
+                                    modifier = Modifier.weight(1f).heightIn(min = 44.dp), contentPadding = PaddingValues(horizontal = 8.dp, vertical = 6.dp)) {
                                     Text("保存")
                                 }
                             }
@@ -5552,8 +5552,8 @@ class MainActivity : ComponentActivity() {
                                 },
                                 colors = ButtonDefaults.buttonColors(containerColor = Accent),
                                 shape = RoundedCornerShape(16.dp),
-                                modifier = Modifier.fillMaxWidth().height(54.dp)
-                            ) { Text("核心导入工作区，引用为前导") }
+                                modifier = Modifier.fillMaxWidth().heightIn(min = 54.dp)
+                            , contentPadding = PaddingValues(horizontal = 8.dp, vertical = 6.dp)) { Text("核心导入工作区，引用为前导") }
                             OutlinedButton(
                                 onClick = {
                                     msgs = emptyList(); store.saveHistory(msgs)
@@ -5565,8 +5565,8 @@ class MainActivity : ComponentActivity() {
                                     notice = "已开新对话（自动记忆保留）"
                                 },
                                 shape = RoundedCornerShape(16.dp),
-                                modifier = Modifier.fillMaxWidth().height(54.dp)
-                            ) { Text("重新一个新对话", color = Ink) }
+                                modifier = Modifier.fillMaxWidth().heightIn(min = 54.dp)
+                            , contentPadding = PaddingValues(horizontal = 8.dp, vertical = 6.dp)) { Text("重新一个新对话", color = Ink) }
                             OutlinedButton(
                                 onClick = {
                                     contextBypassChars =
@@ -5577,8 +5577,8 @@ class MainActivity : ComponentActivity() {
                                     send()
                                 },
                                 shape = RoundedCornerShape(16.dp),
-                                modifier = Modifier.fillMaxWidth().height(54.dp)
-                            ) { Text("继续本对话（自动截断旧内容）", color = Ink) }
+                                modifier = Modifier.fillMaxWidth().heightIn(min = 54.dp)
+                            , contentPadding = PaddingValues(horizontal = 8.dp, vertical = 6.dp)) { Text("继续本对话（自动截断旧内容）", color = Ink) }
                             Text("取消", color = SubInk, fontSize = 14.sp,
                                 modifier = Modifier.clickable { showContextLimit = false }
                                     .padding(vertical = 4.dp))
@@ -5603,8 +5603,8 @@ class MainActivity : ComponentActivity() {
                                 OutlinedButton(
                                     onClick = { cancelPending() },
                                     shape = RoundedCornerShape(16.dp),
-                                    modifier = Modifier.weight(1f).height(44.dp)
-                                ) { Text("取消", color = Ink) }
+                                    modifier = Modifier.weight(1f).heightIn(min = 44.dp)
+                                , contentPadding = PaddingValues(horizontal = 8.dp, vertical = 6.dp)) { Text("取消", color = Ink) }
                                 Button(
                                     onClick = {
                                         val t = tool; val txt = text
@@ -5672,8 +5672,8 @@ class MainActivity : ComponentActivity() {
                                     },
                                     colors = ButtonDefaults.buttonColors(containerColor = Accent),
                                     shape = RoundedCornerShape(16.dp),
-                                    modifier = Modifier.weight(1f).height(44.dp)
-                                ) { Text("执行") }
+                                    modifier = Modifier.weight(1f).heightIn(min = 44.dp)
+                                , contentPadding = PaddingValues(horizontal = 8.dp, vertical = 6.dp)) { Text("执行") }
                             }
                         }
                     }
@@ -5733,7 +5733,7 @@ class MainActivity : ComponentActivity() {
                                     ),
                                     "其他" to listOf(
                                         Triple("log", "日志", ""),
-                                        Triple("about", "关于", "v0.51.0")
+                                        Triple("about", "关于", "v0.51.1")
                                     )
                                 ).forEach { (group, rows) ->
                                   key(group) {
@@ -5923,8 +5923,8 @@ class MainActivity : ComponentActivity() {
                                 colors = ButtonDefaults.buttonColors(
                                     containerColor = Accent),
                                 shape = RoundedCornerShape(16.dp),
-                                modifier = Modifier.fillMaxWidth().height(46.dp)
-                            ) {
+                                modifier = Modifier.fillMaxWidth().heightIn(min = 46.dp)
+                            , contentPadding = PaddingValues(horizontal = 8.dp, vertical = 6.dp)) {
                                 Text("＋ 添加供应商", fontSize = 16.sp,
                                     fontWeight = FontWeight.Bold)
                             }
@@ -5946,8 +5946,8 @@ class MainActivity : ComponentActivity() {
                                 enabled = modelTestBusyId.isEmpty(),
                                 colors = ButtonDefaults.buttonColors(containerColor = Accent),
                                 shape = RoundedCornerShape(16.dp),
-                                modifier = Modifier.fillMaxWidth().height(54.dp)
-                            ) {
+                                modifier = Modifier.fillMaxWidth().heightIn(min = 54.dp)
+                            , contentPadding = PaddingValues(horizontal = 8.dp, vertical = 6.dp)) {
                                 Text(if (modelTestBusyId == currentProfileId)
                                     "测试中…正在真发请求" else "测试当前配置",
                                     fontSize = 17.sp, fontWeight = FontWeight.Bold)
@@ -6065,8 +6065,8 @@ class MainActivity : ComponentActivity() {
                                         browserUrl = url
                                     }
                                 }, shape = RoundedCornerShape(16.dp),
-                                    modifier = Modifier.weight(1f).height(46.dp)) {
-                                    Text("网页登录 / 拿密钥", color = Accent)
+                                    modifier = Modifier.weight(1f).heightIn(min = 46.dp), contentPadding = PaddingValues(horizontal = 8.dp, vertical = 6.dp)) {
+                                    Text("网页拿密钥", color = Accent)
                                 }
                                 OutlinedButton(onClick = {
                                     val url = ModelPresets.all.firstOrNull {
@@ -6078,7 +6078,7 @@ class MainActivity : ComponentActivity() {
                                         notice = "这个接口没有官方密钥页，手动填密钥"
                                     } else browserUrl = url
                                 }, shape = RoundedCornerShape(16.dp),
-                                    modifier = Modifier.weight(1f).height(46.dp)) {
+                                    modifier = Modifier.weight(1f).heightIn(min = 46.dp), contentPadding = PaddingValues(horizontal = 8.dp, vertical = 6.dp)) {
                                     Text("内置浏览器", color = Accent)
                                 }
                             }
@@ -6248,8 +6248,8 @@ class MainActivity : ComponentActivity() {
                                     }.onFailure { notice = "打不开文件选择器" }
                                 },
                                 shape = RoundedCornerShape(16.dp),
-                                modifier = Modifier.fillMaxWidth().height(46.dp)
-                            ) { Text("导入本地模型文件（GGUF）", color = Ink) }
+                                modifier = Modifier.fillMaxWidth().heightIn(min = 46.dp)
+                            , contentPadding = PaddingValues(horizontal = 8.dp, vertical = 6.dp)) { Text("导入本地模型文件（GGUF）", color = Ink) }
                             }
                             }
                             if (settingsSection == "appearance") {
@@ -6362,7 +6362,7 @@ class MainActivity : ComponentActivity() {
                                 wallpaperDim = 0.12f; store.wallpaperDim = 0.12f
                                 appearanceTick++; notice = "外观已恢复默认"
                             }, shape = RoundedCornerShape(16.dp),
-                                modifier = Modifier.fillMaxWidth().height(46.dp)) {
+                                modifier = Modifier.fillMaxWidth().heightIn(min = 46.dp), contentPadding = PaddingValues(horizontal = 8.dp, vertical = 6.dp)) {
                                 Text("恢复默认外观", color = Ink)
                             }
                             }
@@ -6467,7 +6467,7 @@ class MainActivity : ComponentActivity() {
                                 OutlinedButton(
                                     onClick = { showClearMemories = true },
                                     shape = RoundedCornerShape(16.dp)
-                                ) { Text("清空", color = Coral) }
+                                , contentPadding = PaddingValues(horizontal = 8.dp, vertical = 6.dp)) { Text("清空", color = Coral) }
                             }
                             }
                             }
@@ -6613,8 +6613,8 @@ class MainActivity : ComponentActivity() {
                                 colors = ButtonDefaults.buttonColors(
                                     containerColor = Color(0xFF1E9E57)),
                                 shape = RoundedCornerShape(16.dp),
-                                modifier = Modifier.weight(1f).height(44.dp)
-                            ) {
+                                modifier = Modifier.weight(1f).heightIn(min = 44.dp)
+                            , contentPadding = PaddingValues(horizontal = 8.dp, vertical = 6.dp)) {
                                 Text(if (modelTestBusyId.isNotEmpty())
                                     "测试中…" else "测试",
                                     fontSize = 16.sp, fontWeight = FontWeight.Bold)
@@ -6648,8 +6648,8 @@ class MainActivity : ComponentActivity() {
                                 },
                                 colors = ButtonDefaults.buttonColors(containerColor = Accent),
                                 shape = RoundedCornerShape(16.dp),
-                                modifier = Modifier.weight(1f).height(44.dp)
-                            ) { Text("保存模型配置", fontSize = 16.sp) }
+                                modifier = Modifier.weight(1f).heightIn(min = 44.dp)
+                            , contentPadding = PaddingValues(horizontal = 8.dp, vertical = 6.dp)) { Text("保存模型配置", fontSize = 16.sp) }
                             }
                             }
                         }
@@ -7457,14 +7457,14 @@ class MainActivity : ComponentActivity() {
                     OutlinedButton(
                         onClick = { confirmDelete = true },
                         shape = RoundedCornerShape(16.dp),
-                        modifier = Modifier.weight(1f).height(44.dp)
-                    ) { Text("删除工作页", color = Coral) }
+                        modifier = Modifier.weight(1f).heightIn(min = 44.dp)
+                    , contentPadding = PaddingValues(horizontal = 8.dp, vertical = 6.dp)) { Text("删除工作页", color = Coral) }
                     Button(
                         onClick = { onResume(openPage) },
                         colors = ButtonDefaults.buttonColors(containerColor = Accent),
                         shape = RoundedCornerShape(16.dp),
-                        modifier = Modifier.weight(1f).height(44.dp)
-                    ) { Text("带上下文回聊天") }
+                        modifier = Modifier.weight(1f).heightIn(min = 44.dp)
+                    , contentPadding = PaddingValues(horizontal = 8.dp, vertical = 6.dp)) { Text("带上下文回聊天") }
                 }
                 if (confirmDelete) {
                     Dialog(onDismissRequest = { confirmDelete = false }) {
@@ -7482,8 +7482,8 @@ class MainActivity : ComponentActivity() {
                                     OutlinedButton(
                                         onClick = { confirmDelete = false },
                                         shape = RoundedCornerShape(16.dp),
-                                        modifier = Modifier.weight(1f).height(44.dp)
-                                    ) { Text("取消", color = Ink) }
+                                        modifier = Modifier.weight(1f).heightIn(min = 44.dp)
+                                    , contentPadding = PaddingValues(horizontal = 8.dp, vertical = 6.dp)) { Text("取消", color = Ink) }
                                     Button(
                                         onClick = {
                                             confirmDelete = false
@@ -7492,8 +7492,8 @@ class MainActivity : ComponentActivity() {
                                         colors = ButtonDefaults.buttonColors(
                                             containerColor = Coral),
                                         shape = RoundedCornerShape(16.dp),
-                                        modifier = Modifier.weight(1f).height(44.dp)
-                                    ) { Text("删除") }
+                                        modifier = Modifier.weight(1f).heightIn(min = 44.dp)
+                                    , contentPadding = PaddingValues(horizontal = 8.dp, vertical = 6.dp)) { Text("删除") }
                                 }
                             }
                         }
