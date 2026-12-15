@@ -103,7 +103,7 @@ class MainActivity : ComponentActivity() {
 
     override fun onCreate(b: Bundle?) {
         super.onCreate(b)
-        BuiltinPlugins.registerAll(this, 46)
+        BuiltinPlugins.registerAll(this, 47)
         // 通知权限不在打开应用时就讨：设闹钟那一刻才按需申请（见确认执行处）
         setContent { App() }
     }
@@ -161,6 +161,9 @@ class MainActivity : ComponentActivity() {
         var nodeTaskCmd by remember { mutableStateOf("") }
         var nodeTaskTime by remember { mutableStateOf("08:00") }
         var nodeFiles by remember { mutableStateOf("") }
+        var nodeServerOn by remember { mutableStateOf(NodeServer.running) }
+        var nodeInboxTick by remember { mutableStateOf(0) }
+        var museTaskText by remember { mutableStateOf("") }
         // 代码插件编辑器（侧边栏→脚本与包）：导入/粘贴/模板都先进编辑器，
         // 看过代码点保存才添加，默认不自动执行、不自动启用
         var pluginToDelete by remember { mutableStateOf<PluginManifest?>(null) }
@@ -290,10 +293,10 @@ class MainActivity : ComponentActivity() {
                     val wasEnabled = PluginRegistry.isEnabled(draft.id)
                     PluginRegistry.unregister(draft.id)
                     val (m, plugin) = BuiltinPlugins.codePack(draft)
-                    val r = PluginRegistry.register(m, plugin, 46)
+                    val r = PluginRegistry.register(m, plugin, 47)
                     if (!r.ok) {
                         val (om, oplugin) = BuiltinPlugins.codePack(existing)
-                        PluginRegistry.register(om, oplugin, 46)
+                        PluginRegistry.register(om, oplugin, 47)
                         PluginRegistry.setEnabled(draft.id, wasEnabled)
                         notice = r.text + "，旧代码保留未改"
                         return@validate
@@ -308,7 +311,7 @@ class MainActivity : ComponentActivity() {
                     return@validate
                 } else {
                     val (m, plugin) = BuiltinPlugins.codePack(draft)
-                    val r = PluginRegistry.register(m, plugin, 46)
+                    val r = PluginRegistry.register(m, plugin, 47)
                     if (!r.ok) { notice = r.text; return@validate }
                     BuiltinPlugins.saveCodePlugins(store,
                         BuiltinPlugins.codePlugins(store) + draft)
@@ -2042,7 +2045,7 @@ class MainActivity : ComponentActivity() {
                             // 关于：版本写清，方便对版
                             SectionCard("关于", "") {
                             Row(verticalAlignment = Alignment.CenterVertically) {
-                            Text("AP2 v0.34.5", color = Ink, fontSize = 15.sp,
+                            Text("AP2 v0.35.0", color = Ink, fontSize = 15.sp,
                                 modifier = Modifier.weight(1f))
                             Text("检查更新", color = Accent, fontSize = 14.sp,
                                 modifier = Modifier.clickable {
@@ -2078,7 +2081,7 @@ class MainActivity : ComponentActivity() {
                                             notice = when {
                                                 latest == null ->
                                                     "检查更新失败：连不上 GitHub"
-                                                !newer -> "已是最新版 v0.34.5"
+                                                !newer -> "已是最新版 v0.35.0"
                                                 else -> "有新版 v" + latest +
                                                     "，已打开构建页"
                                             }
@@ -2872,6 +2875,216 @@ class MainActivity : ComponentActivity() {
                                                     nodeTasks = nodeTasks - task
                                                     store.saveNodeTasks(nodeTasks)
                                                 }.padding(8.dp))
+                                        }
+                                    }
+                                }
+                            }
+                            if (settingsSection == "device") {
+                                SectionCard("Muse 通道 / 本机节点服务",
+                                    "默认关，用户开启才监听。Muse 拿到地址+配对码后可下任务、回结果、传文件；危险操作在 AP2 内确认") {
+                                    Row(verticalAlignment =
+                                        Alignment.CenterVertically) {
+                                        Column(Modifier.weight(1f)) {
+                                            Text(if (nodeServerOn)
+                                                "节点服务已开启" else "节点服务已关闭",
+                                                color = Ink, fontSize = 15.sp,
+                                                fontWeight = FontWeight.Bold)
+                                            Text(
+                                                if (nodeServerOn)
+                                                    NodeServer.addresses()
+                                                        .joinToString("、")
+                                                        .ifEmpty { "没找到局域网/Tailscale 地址" } +
+                                                        " · 配对码 " +
+                                                        store.pcPairCode
+                                                else "开启后显示局域网/Tailscale 地址和配对码",
+                                                color = SubInk, fontSize = 13.sp)
+                                        }
+                                        Switch(checked = nodeServerOn,
+                                            onCheckedChange = { on ->
+                                                if (on) {
+                                                    notice = NodeServer.start(
+                                                        this@MainActivity)
+                                                    nodeServerOn =
+                                                        NodeServer.running
+                                                    pcPairCode = store.pcPairCode
+                                                } else {
+                                                    NodeServer.stop()
+                                                    nodeServerOn = false
+                                                    notice = "节点服务已关闭"
+                                                }
+                                            })
+                                    }
+                                    if (nodeServerOn) {
+                                        OutlinedButton(onClick = {
+                                            val text = "AP2 节点地址：" +
+                                                NodeServer.addresses()
+                                                    .joinToString("、") +
+                                                " 配对码：" + store.pcPairCode +
+                                                " 接口：GET /status，POST /task {text}，POST /result {id,text}，POST /upload?filename=，请求头 X-AP2-Pair-Code"
+                                            val cm = getSystemService(
+                                                android.content.Context
+                                                    .CLIPBOARD_SERVICE)
+                                                as android.content
+                                                    .ClipboardManager
+                                            cm.setPrimaryClip(
+                                                android.content.ClipData
+                                                    .newPlainText("AP2", text))
+                                            notice = "已复制地址和配对码，发给 Muse 即可连接"
+                                        }, shape = RoundedCornerShape(16.dp),
+                                            modifier = Modifier.fillMaxWidth()
+                                                .height(46.dp)) {
+                                            Text("复制给 Muse 的连接信息",
+                                                color = Accent)
+                                        }
+                                    }
+                                    OutlinedTextField(museTaskText,
+                                        { museTaskText = it },
+                                        label = { Text("发给 Muse 的任务（空=发当前对话）") },
+                                        modifier = Modifier.fillMaxWidth(),
+                                        shape = RoundedCornerShape(16.dp))
+                                    Row(horizontalArrangement =
+                                        Arrangement.spacedBy(8.dp)) {
+                                        Button(onClick = {
+                                            val text = museTaskText.trim()
+                                                .ifEmpty {
+                                                    msgs.takeLast(20)
+                                                        .joinToString("\n") {
+                                                            it.role + "：" + it.text
+                                                        }
+                                                }
+                                            if (text.isBlank()) {
+                                                notice = "先写任务或先聊几句"
+                                            } else {
+                                                val arr = store.loadNodeInbox()
+                                                arr.put(JSONObject()
+                                                    .put("id", System
+                                                        .currentTimeMillis()
+                                                        .toString())
+                                                    .put("type", "muse")
+                                                    .put("text", text.take(4000))
+                                                    .put("status", "待 Muse 处理")
+                                                    .put("at", System
+                                                        .currentTimeMillis()))
+                                                store.saveNodeInbox(arr)
+                                                museTaskText = ""
+                                                nodeInboxTick++
+                                                notice = if (nodeServerOn)
+                                                    "已进任务队列，Muse 连接后可取"
+                                                else "已进任务队列，开启节点服务后 Muse 可取"
+                                            }
+                                        }, colors = ButtonDefaults.buttonColors(
+                                            containerColor = Accent),
+                                            shape = RoundedCornerShape(16.dp),
+                                            modifier = Modifier.weight(1f)
+                                                .height(46.dp)) {
+                                            Text("发给 Muse")
+                                        }
+                                        OutlinedButton(onClick = {
+                                            nodeInboxTick++
+                                            notice = "已刷新回传结果"
+                                        }, shape = RoundedCornerShape(16.dp),
+                                            modifier = Modifier.weight(1f)
+                                                .height(46.dp)) {
+                                            Text("刷新结果", color = Accent)
+                                        }
+                                    }
+                                    val inbox = remember(nodeInboxTick) {
+                                        store.loadNodeInbox()
+                                    }
+                                    if (inbox.length() == 0) {
+                                        Text("任务队列是空的",
+                                            color = SubInk, fontSize = 13.sp)
+                                    }
+                                    for (i in inbox.length() - 1 downTo 0) {
+                                        val t = inbox.optJSONObject(i)
+                                            ?: continue
+                                        Column(
+                                            Modifier.fillMaxWidth()
+                                                .clip(RoundedCornerShape(16.dp))
+                                                .background(Color.White
+                                                    .copy(alpha = 0.75f))
+                                                .padding(12.dp)
+                                        ) {
+                                            Text(t.optString("status") + " · " +
+                                                t.optString("type"),
+                                                color = SubInk, fontSize = 12.sp)
+                                            Text(t.optString("text"),
+                                                color = Ink, fontSize = 14.sp)
+                                            if (t.optString("result")
+                                                    .isNotEmpty()) {
+                                                Text("回传：" +
+                                                    t.optString("result"),
+                                                    color = Ink, fontSize = 14.sp)
+                                            }
+                                            Row(horizontalArrangement =
+                                                Arrangement.spacedBy(12.dp)) {
+                                                if (t.optString("type") == "cmd" &&
+                                                    t.optString("status") ==
+                                                    "待处理") {
+                                                    Text("确认执行",
+                                                        color = Accent,
+                                                        fontSize = 13.sp,
+                                                        modifier = Modifier
+                                                            .clickable {
+                                                                val cmd =
+                                                                    t.optString(
+                                                                        "text")
+                                                                Thread {
+                                                                    val (ok, out) =
+                                                                        ChannelPolicy
+                                                                            .runRoot(cmd)
+                                                                    val arr = store
+                                                                        .loadNodeInbox()
+                                                                    for (j in 0 until
+                                                                        arr.length()) {
+                                                                        val item = arr
+                                                                            .optJSONObject(j)
+                                                                            ?: continue
+                                                                        if (item.optString(
+                                                                                "id") ==
+                                                                            t.optString(
+                                                                                "id")) {
+                                                                            item.put(
+                                                                                "result",
+                                                                                out)
+                                                                            item.put(
+                                                                                "status",
+                                                                                if (ok)
+                                                                                    "已执行"
+                                                                                else
+                                                                                    "执行失败")
+                                                                        }
+                                                                    }
+                                                                    store
+                                                                        .saveNodeInbox(
+                                                                            arr)
+                                                                    runOnUiThread {
+                                                                        nodeInboxTick++
+                                                                    }
+                                                                }.start()
+                                                            }.padding(6.dp))
+                                                }
+                                                Text("删除", color = Coral,
+                                                    fontSize = 13.sp,
+                                                    modifier = Modifier.clickable {
+                                                        val arr = store
+                                                            .loadNodeInbox()
+                                                        val kept = JSONArray()
+                                                        for (j in 0 until
+                                                            arr.length()) {
+                                                            val item = arr
+                                                                .optJSONObject(j)
+                                                                ?: continue
+                                                            if (item.optString(
+                                                                    "id") !=
+                                                                t.optString("id")) {
+                                                                kept.put(item)
+                                                            }
+                                                        }
+                                                        store.saveNodeInbox(kept)
+                                                        nodeInboxTick++
+                                                    }.padding(6.dp))
+                                            }
                                         }
                                     }
                                 }
@@ -4002,7 +4215,7 @@ class MainActivity : ComponentActivity() {
                                                         store.cloudLastAt =
                                                             System.currentTimeMillis()
                                                         PluginRegistry.clearAll()
-                                                        BuiltinPlugins.registerAll(this@MainActivity, 46)
+                                                        BuiltinPlugins.registerAll(this@MainActivity, 47)
                                                         CapabilityScanner.invalidate()
                                                         capabilityTick++
                                                         "已一键恢复，密钥如失效请重填"

@@ -659,6 +659,16 @@ class Store(ctx: Context) {
         sp.edit().putBoolean(toolSupportKey(), supported).apply()
     }
 
+    fun loadNodeInbox(): JSONArray = try {
+        JSONArray(str("node_inbox", "[]"))
+    } catch (_: Exception) { JSONArray() }
+    fun saveNodeInbox(arr: JSONArray) {
+        val trimmed = JSONArray()
+        val start = maxOf(0, arr.length() - 100)
+        for (i in start until arr.length()) trimmed.put(arr.opt(i))
+        sp.edit().putString("node_inbox", trimmed.toString()).apply()
+    }
+
     fun loadNodeTasks(): List<String> = try {
         val a = JSONArray(str("node_tasks", "[]"))
         (0 until a.length()).mapNotNull { a.opt(it) as? String }
