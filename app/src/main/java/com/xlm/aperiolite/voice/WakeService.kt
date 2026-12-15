@@ -15,8 +15,8 @@ import com.xlm.aperiolite.ui.MainActivity
 
 /** 唤醒「小欧小欧」：前台服务循环听，听到拉起 AP2。用户在设置里自己开/关。 */
 class WakeService : Service() {
+    companion object { @Volatile var running = false }
     private var recognizer: SpeechRecognizer? = null
-    private var running = false
 
     override fun onBind(intent: Intent?): IBinder? = null
 
@@ -33,13 +33,14 @@ class WakeService : Service() {
             .setContentText("说「小欧小欧」唤醒")
             .setContentIntent(open).setOngoing(true).build()
         startForeground(7, notice)
-        running = true
+        Companion.running = true
         listen()
         return START_STICKY
     }
 
     private fun listen() {
-        if (!running || !SpeechRecognizer.isRecognitionAvailable(this)) return
+        if (!Companion.running) return
+        if (!SpeechRecognizer.isRecognitionAvailable(this)) { stopSelf(); return }
         recognizer?.destroy()
         recognizer = SpeechRecognizer.createSpeechRecognizer(this).apply {
             setRecognitionListener(object : RecognitionListener {
@@ -53,7 +54,12 @@ class WakeService : Service() {
                     }
                     listen()
                 }
-                override fun onError(error: Int) { if (running) listen() }
+                override fun onError(error: Int) {
+                    if (Companion.running) {
+                        android.os.Handler(android.os.Looper.getMainLooper())
+                            .postDelayed({ listen() }, 1500L)
+                    }
+                }
                 override fun onReadyForSpeech(params: Bundle?) {}
                 override fun onBeginningOfSpeech() {}
                 override fun onRmsChanged(rmsdB: Float) {}
@@ -71,7 +77,7 @@ class WakeService : Service() {
     }
 
     override fun onDestroy() {
-        running = false
+        Companion.running = false
         recognizer?.destroy(); recognizer = null
         super.onDestroy()
     }

@@ -120,8 +120,12 @@ object DirectRouter {
     fun route(text: String, tools: List<Tool>): Tool? {
         val t = text.trim()
         if (t.isEmpty() || t.length > 2000) return null
+        if (listOf("不要", "别", "不用", "不喜欢", "不想").any { t.startsWith(it) }) {
+            return null
+        }
         val hits = tools.map { it.safe() }.filter { it.available() && it.match(t) }
-        return hits.firstOrNull { it.risk != Risk.BLOCK } ?: hits.firstOrNull()
+        val sorted = hits.sortedBy { if (it.risk == Risk.SAFE) 0 else 1 }
+        return sorted.firstOrNull { it.risk != Risk.BLOCK } ?: sorted.firstOrNull()
     }
 }
 
@@ -138,11 +142,15 @@ object TaskLog {
     fun restore(saved: List<String>) {
         entries.clear(); entries += saved.takeLast(MAX)
     }
+    fun clear() {
+        synchronized(this) { entries.clear() }
+        try { onChange?.invoke(emptyList()) } catch (_: Exception) { }
+    }
     fun log(s: String) {
         val snap: List<String>
         synchronized(this) {
             // 用户原话可能带换行：日志一行一条，压成空格并封顶
-            entries += s.replace(Regex("[\\r\\n]+"), " ").take(200)
+            entries += java.text.SimpleDateFormat("M月d日 HH:mm", java.util.Locale.CHINA).format(java.util.Date()) + " " + s.replace(Regex("[\\r\\n]+"), " ").take(200)
             while (entries.size > MAX) entries.removeAt(0)
             snap = entries.toList()
         }

@@ -49,13 +49,20 @@ object LocalModels {
 
     fun dir(ctx: Context): File = File(ctx.filesDir, "models").apply { mkdirs() }
     fun file(ctx: Context, info: LocalModelInfo): File = File(dir(ctx), info.fileName)
+    fun isGguf(f: java.io.File): Boolean = try {
+        f.isFile && f.length() > 1024 * 1024 && f.inputStream().use {
+            val head = ByteArray(4); it.read(head) == 4 &&
+                head.contentEquals("GGUF".toByteArray())
+        }
+    } catch (_: Exception) { false }
+
     fun downloaded(ctx: Context, info: LocalModelInfo): Boolean {
         val f = file(ctx, info)
-        return f.isFile && f.length() > info.sizeBytes * 9 / 10
+        return f.isFile && f.length() == info.sizeBytes && isGguf(f)
     }
     fun imported(ctx: Context): List<File> =
         dir(ctx).listFiles { f ->
-            f.isFile && f.name.lowercase().endsWith(".gguf") &&
+            isGguf(f) && f.name.lowercase().endsWith(".gguf") &&
                 catalog.none { it.fileName == f.name }
         }?.sortedBy { it.name } ?: emptyList()
 
@@ -95,7 +102,7 @@ object LocalModels {
                             }
                         }
                     }
-                    if (done < info.sizeBytes * 9 / 10) {
+                    if (done != info.sizeBytes || !isGguf(part)) {
                         part.delete(); "失败：文件不完整，再下一次"
                     } else {
                         if (dest.exists()) dest.delete()

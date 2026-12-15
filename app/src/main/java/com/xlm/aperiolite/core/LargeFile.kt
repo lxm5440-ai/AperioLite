@@ -25,6 +25,7 @@ object LargeFileSegmenter {
 const val DIRECT_LIMIT = 6000
 const val SEGMENT_LIMIT = 6000
 const val MAX_SEGMENTS = 40
+const val SEGMENT_MAX = 30000
 const val MAX_FILE_BYTES = 20L * 1024 * 1024
 
 private val textExts = setOf(
@@ -60,7 +61,7 @@ append("\n结尾：").append(lines.lastOrNull()?.take(80)?: "（空）")
 */
 fun plan(name: String, text: String): LargeFilePlan {
 val lines = text.split("\n")
-val segLimit = maxOf(SEGMENT_LIMIT, (text.length + MAX_SEGMENTS - 1) / MAX_SEGMENTS)
+val segLimit = minOf(SEGMENT_MAX, maxOf(SEGMENT_LIMIT, (text.length + MAX_SEGMENTS - 1) / MAX_SEGMENTS))
 val raw = mutableListOf<String>()
 val cur = StringBuilder()
 for (line in lines) {

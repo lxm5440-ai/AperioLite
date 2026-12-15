@@ -100,7 +100,7 @@ class MainActivity : ComponentActivity() {
 
     override fun onCreate(b: Bundle?) {
         super.onCreate(b)
-        BuiltinPlugins.registerAll(this, 40)
+        BuiltinPlugins.registerAll(this, 41)
         // 通知权限不在打开应用时就讨：设闹钟那一刻才按需申请（见确认执行处）
         setContent { App() }
     }
@@ -160,6 +160,7 @@ class MainActivity : ComponentActivity() {
         var scriptBusy by remember { mutableStateOf(false) }
         var callActive by remember { mutableStateOf(false) }
         var callStatus by remember { mutableStateOf("") }
+        var callGen by remember { mutableStateOf(0) }
         var contextBypassChars by remember { mutableStateOf(0) }
         var base by remember { mutableStateOf(store.baseUrl) }
         var key by remember { mutableStateOf(store.apiKey) }
@@ -274,10 +275,10 @@ class MainActivity : ComponentActivity() {
                     val wasEnabled = PluginRegistry.isEnabled(draft.id)
                     PluginRegistry.unregister(draft.id)
                     val (m, plugin) = BuiltinPlugins.codePack(draft)
-                    val r = PluginRegistry.register(m, plugin, 34)
+                    val r = PluginRegistry.register(m, plugin, 41)
                     if (!r.ok) {
                         val (om, oplugin) = BuiltinPlugins.codePack(existing)
-                        PluginRegistry.register(om, oplugin, 34)
+                        PluginRegistry.register(om, oplugin, 41)
                         PluginRegistry.setEnabled(draft.id, wasEnabled)
                         notice = r.text + "，旧代码保留未改"
                         return@validate
@@ -287,9 +288,12 @@ class MainActivity : ComponentActivity() {
                             .map { if (it.id == draft.id) draft else it })
                     PluginRegistry.setEnabled(draft.id, wasEnabled)
                     notice = "已保存代码插件「" + draft.name + "」"
+                } else if (BuiltinPlugins.codePlugins(store).size >= 50) {
+                    notice = "代码插件已满 50 个，先删一个再添加，未添加"
+                    return@validate
                 } else {
                     val (m, plugin) = BuiltinPlugins.codePack(draft)
-                    val r = PluginRegistry.register(m, plugin, 34)
+                    val r = PluginRegistry.register(m, plugin, 41)
                     if (!r.ok) { notice = r.text; return@validate }
                     BuiltinPlugins.saveCodePlugins(store,
                         BuiltinPlugins.codePlugins(store) + draft)
@@ -395,8 +399,9 @@ class MainActivity : ComponentActivity() {
                     Msg("assistant", "分析没返回内容" +
                         if (summaries.isEmpty()) "，换个模型再试"
                         else "，各段要点：\n" + summaries.joinToString("\n"))
-                TaskLog.log("分析文件「${plan.name}」 -> 成功")
-                TaskLearning.record("大文件分析", plan.name, true, plan.coverageText())
+                val ok = reply.isNotBlank()
+                TaskLog.log("分析文件「${plan.name}」 -> " + if (ok) "成功" else "失败")
+                TaskLearning.record("大文件分析", plan.name, ok, plan.coverageText())
                 store.saveHistory(msgs); syncWorkPageById(wid)
             }
             fun merge() {
@@ -425,7 +430,11 @@ class MainActivity : ComponentActivity() {
                     onChunk = { reply += it },
                     onDone = {
                         if (Stop.stopped) fail("已停止") else {
-                            summaries += reply.ifBlank { "（本段模型没返回）" }
+                            if (reply.isBlank()) {
+                                fail("第 " + (i + 1) + " 段模型没返回，分析未完成")
+                                return@streamChat
+                            }
+                            summaries += reply
                             msgs = msgs.dropLast(1) + Msg(
                                 "assistant",
                                 "正在分析：已完成 ${summaries.size}/${plan.segments.size} 段…"
@@ -626,16 +635,25 @@ class MainActivity : ComponentActivity() {
         }
         fun startCall() {
             if (busy || pending != null) { notice = "正忙着，办完再通话"; return }
+            if (checkSelfPermission(android.Manifest.permission.RECORD_AUDIO) !=
+                android.content.pm.PackageManager.PERMISSION_GRANTED) {
+                notice = "先去权限页开启麦克风，再通话"; return
+            }
+            if (!VoiceInput.available(this@MainActivity)) {
+                notice = VoiceInput.unavailableText(); return
+            }
+            callGen++
             callActive = true
             callStatus = if (store.voiceModel.isBlank())
-                "没配语音模型：先用简易循环（系统识别+当前聊天模型+播报），" +
-                    "想换语音模型去设置填"
-            else "语音模型：" + store.voiceModel
+                "没配通话模型：先用简易循环（系统识别+当前聊天模型+播报），" +
+                    "想换通话模型去模型配置填"
+            else "通话模型：" + store.voiceModel
             // 先让用户看清提示，再开始听
             android.os.Handler(android.os.Looper.getMainLooper())
                 .postDelayed({ if (callActive) callListen() }, 900L)
         }
         fun endCall() {
+            callGen++
             callActive = false; callStatus = ""
             Stop.stop(); speaker.stop(); cancelStream(); toolGen++
             busy = false
@@ -673,16 +691,21 @@ class MainActivity : ComponentActivity() {
                 val safe = name.replace(Regex("[^A-Za-z0-9._-]"), "_")
                     .let { if (it.lowercase().endsWith(".gguf")) it else "$it.gguf" }
                 val dest = java.io.File(LocalModels.dir(this@MainActivity), safe)
+                val part = java.io.File(dest.parentFile, safe + ".part")
                 val ok = try {
                     contentResolver.openInputStream(uri)?.use { input ->
-                        dest.outputStream().use { input.copyTo(it) }
-                    } != null && dest.length() > 1024 * 1024
+                        part.outputStream().use { input.copyTo(it) }
+                    } != null && LocalModels.isGguf(part) &&
+                        run {
+                            if (dest.exists()) dest.delete()
+                            part.renameTo(dest)
+                        }
                 } catch (_: Exception) { false }
-                if (!ok) dest.delete()
+                if (!ok) part.delete()
                 runOnUiThread {
                     localTick++
                     notice = if (ok) "已导入本地模型：" + safe
-                        else "导入失败：文件读不了或太小"
+                        else "导入失败：不是 GGUF 模型文件或读不了"
                 }
             }.start()
         }
@@ -703,11 +726,19 @@ class MainActivity : ComponentActivity() {
                             if (ni >= 0) name = c.getString(ni) ?: name
                         }
                     }
-                    val bytes = contentResolver.openInputStream(uri)?.use {
-                        it.readBytes()
+                    val bytes = contentResolver.openInputStream(uri)?.use { input ->
+                        val out = java.io.ByteArrayOutputStream()
+                        val buf = ByteArray(256 * 1024)
+                        while (true) {
+                            val n = input.read(buf)
+                            if (n < 0) break
+                            if (out.size() + n > 50 * 1024 * 1024) {
+                                throw IllegalStateException("too large")
+                            }
+                            out.write(buf, 0, n)
+                        }
+                        out.toByteArray()
                     } ?: throw IllegalStateException("read fail")
-                    if (bytes.size > 50 * 1024 * 1024)
-                        throw IllegalStateException("too large")
                     val client = OkHttpClient.Builder()
                         .connectTimeout(10, TimeUnit.SECONDS)
                         .writeTimeout(60, TimeUnit.SECONDS).build()
@@ -745,11 +776,24 @@ class MainActivity : ComponentActivity() {
                     }
                 } catch (_: Exception) { }
                 val bytes = try {
-                    contentResolver.openInputStream(uri)?.use { it.readBytes() }
+                    contentResolver.openInputStream(uri)?.use { input ->
+                        val out = java.io.ByteArrayOutputStream()
+                        val buf = ByteArray(64 * 1024)
+                        var tooBig = false
+                        while (true) {
+                            val n = input.read(buf)
+                            if (n < 0) break
+                            if (out.size() + n > 4 * 1024 * 1024) {
+                                tooBig = true; break
+                            }
+                            out.write(buf, 0, n)
+                        }
+                        if (tooBig) null else out.toByteArray()
+                    }
                 } catch (_: Exception) { null }
                 runOnUiThread {
                     if (bytes == null) {
-                        notice = "这个文件读不了，未添加"
+                        notice = "这个文件读不了或超过 4MB，未添加"
                     } else {
                         val (cp, err) = CodePluginStore.parseImported(name, bytes)
                         if (cp == null) notice = err
@@ -854,11 +898,13 @@ class MainActivity : ComponentActivity() {
             if (JianguoyunBackup.isDue(store.cloudLastAt, store.cloudAutoDays) &&
                 store.accountConfigured("jianguoyun") && store.backupPassword.length >= 10
             ) {
+                cloudBusy = true
                 Thread {
                     val r = JianguoyunBackup(
                         { store.accountId("jianguoyun") }, { store.accountSecret("jianguoyun") }
                     ).backupNow(store.exportBackup(), store.backupPassword)
                     runOnUiThread {
+                        cloudBusy = false
                         if (r.ok) store.cloudLastAt = System.currentTimeMillis()
                         store.cloudLastStatus = "自动备份：" + r.text
                         cloudStatus = store.cloudLastStatus
@@ -869,13 +915,6 @@ class MainActivity : ComponentActivity() {
 
         DisposableEffect(Unit) {
             onDispose { speaker.shutdown(); cancelStream() }
-        }
-        LaunchedEffect(Unit) {
-            if (store.autoMemory) {
-                memories = store.addMemories(
-                    AutoMemory.extractFromHistory(msgs), respectDeleted = true
-                )
-            }
         }
         LaunchedEffect(busy) {
             if (!busy) deferredMsg?.let {
@@ -948,14 +987,22 @@ class MainActivity : ComponentActivity() {
             }
             // 聊天区全能力日常用；工作区发出的算重任务长任务，先建工作页跟踪
             val isWork = zone == "work"
-            input = ""; Stop.reset(); zone = "chat"
+            input = ""; Stop.reset(); zone = if (isWork) "work" else "chat"
             val imageData = pendingImageData
             val shownText = if (imageData.isEmpty()) text
                 else text + "\n[附照片：" + pendingImageName + "]"
             pendingImageData = ""; pendingImageName = ""
             msgs = msgs + Msg("user", shownText); store.saveHistory(msgs)
             var workId: Long? = null
-            if (isWork) {
+            if (isWork && openWorkId != null &&
+                workPages.any { it.id == openWorkId }) {
+                workId = openWorkId; activeWorkId = openWorkId
+                workPages = workPages.map {
+                    if (it.id == openWorkId && it.title == "新工作")
+                        it.copy(title = cleanTitle(text)) else it
+                }
+                store.saveWorkPages(workPages)
+            } else if (isWork) {
                 val page = WorkPage(
                     id = nextWorkId(),
                     title = cleanTitle(text),
@@ -984,6 +1031,18 @@ class MainActivity : ComponentActivity() {
                 // 禁止级工具直接拒绝并明说，不弹确认也不执行
                 msgs = msgs + Msg("assistant", "「${tool.name}」属于禁止操作，AP2 不执行")
                 store.saveHistory(msgs); syncWorkPage()
+            } else if (tool != null && gateDecision(tool) == GateDecision.RUN_DIRECT) {
+                busy = true; activity = "正在做：" + tool.name + "…"
+                Thread {
+                    val r = runToolSafely(tool, this@MainActivity, text)
+                    runOnUiThread {
+                        busy = false
+                        TaskLog.log("$text -> " + if (r.ok) "成功" else "失败")
+                        TaskLearning.record(tool.name, text, r.ok, r.text)
+                        msgs = msgs + Msg("assistant", r.text)
+                        store.saveHistory(msgs); syncWorkPage()
+                    }
+                }.start()
             } else if (tool != null) {
                 pendingWorkId = workId
                 pending = tool to text; activity = "等你确认：" + tool.name
@@ -1329,7 +1388,11 @@ class MainActivity : ComponentActivity() {
                                             if (busy) {
                                                 notice = "正忙着，先点停止再复制模型配置"
                                             } else {
-                                                store.duplicateProfile(prof.id)?.let { copy ->
+                                                val dup = store.duplicateProfile(prof.id)
+                                                if (dup == null) {
+                                                    notice = "模型配置已满 20 份，先删一份再复制"
+                                                }
+                                                dup?.let { copy ->
                                                     store.useLocalModel = false
                                                     refreshModelState()
                                                     notice = "已复制为「" + copy.name +
@@ -1362,10 +1425,14 @@ class MainActivity : ComponentActivity() {
                                                     notice = "正忙着，先点停止再添加模型配置"
                                                 } else {
                                                     val added = store.addProfile(preset)
-                                                    store.useLocalModel = false
-                                                    refreshModelState()
-                                                    notice = "已添加「" + added.name +
-                                                        "」并切换过去，请填 API 密钥后保存"
+                                                    if (added == null) {
+                                                        notice = "模型配置已满 20 份，先删一份再添加"
+                                                    } else {
+                                                        store.useLocalModel = false
+                                                        refreshModelState()
+                                                        notice = "已添加「" + added.name +
+                                                            "」并切换过去，请填 API 密钥后保存"
+                                                    }
                                                 }
                                             }
                                             .padding(horizontal = 14.dp, vertical = 7.dp)
@@ -1389,7 +1456,7 @@ class MainActivity : ComponentActivity() {
                             OutlinedTextField(model, { model = it }, label = { Text("模型") },
                                 modifier = Modifier.fillMaxWidth(), shape = RoundedCornerShape(16.dp))
                             OutlinedTextField(voiceModel, { voiceModel = it },
-                                label = { Text("语音模型（实时通话自选，可空）") },
+                                label = { Text("通话模型（实时通话自选，可空）") },
                                 modifier = Modifier.fillMaxWidth(),
                                 shape = RoundedCornerShape(16.dp))
                             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -1723,7 +1790,7 @@ class MainActivity : ComponentActivity() {
                                         }.onFailure { notice = "打不开提醒设置页" }
                                     }.padding(horizontal = 12.dp, vertical = 8.dp))
                             }
-                            var wakeOn by remember { mutableStateOf(false) }
+                            var wakeOn by remember { mutableStateOf(com.xlm.aperiolite.voice.WakeService.running) }
                             Row(verticalAlignment = Alignment.CenterVertically) {
                                 Column(Modifier.weight(1f)) {
                                     Text("唤醒「小欧小欧」", color = Ink, fontSize = 15.sp)
@@ -1836,7 +1903,7 @@ class MainActivity : ComponentActivity() {
                             // 关于：版本写清，方便对版
                             SectionCard("关于", "") {
                             Row(verticalAlignment = Alignment.CenterVertically) {
-                            Text("AP2 v0.33.0", color = Ink, fontSize = 15.sp,
+                            Text("AP2 v0.34.0", color = Ink, fontSize = 15.sp,
                                 modifier = Modifier.weight(1f))
                             Text("检查更新", color = Accent, fontSize = 14.sp,
                                 modifier = Modifier.clickable {
@@ -1844,19 +1911,17 @@ class MainActivity : ComponentActivity() {
                                     Thread {
                                         val msg = runCatching {
                                             val req = Request.Builder()
-                                                .url("https://api.github.com/repos/lxm5440-ai/AperioLite/commits/main")
+                                                .url("https://raw.githubusercontent.com/lxm5440-ai/AperioLite/main/app/build.gradle.kts")
                                                 .header("Accept",
                                                     "application/vnd.github+json")
                                                 .build()
                                             httpClient.newCall(req).execute().use { r ->
                                                 if (!r.isSuccessful) null
-                                                else JSONObject(r.body?.string() ?: "")
-                                                    .optJSONObject("commit")
-                                                    ?.optString("message")
+                                                else r.body?.string()
                                             }
                                         }.getOrNull()
                                         val latest = msg?.let {
-                                            Regex("AP2 v(\\d+\\.\\d+\\.\\d+)")
+                                            Regex("versionName=\\"(\\d+\\.\\d+\\.\\d+)\\"")
                                                 .find(it)?.groupValues?.get(1)
                                         }
                                         runOnUiThread {
@@ -1864,7 +1929,7 @@ class MainActivity : ComponentActivity() {
                                                 latest.split(".").map {
                                                     it.toIntOrNull() ?: 0
                                                 }.let { a ->
-                                                    val b = listOf(0, 33, 0)
+                                                    val b = listOf(0, 34, 0)
                                                     a.indices.any { i ->
                                                         a[i] != b.getOrElse(i) { 0 } &&
                                                             a.take(i) == b.take(i) &&
@@ -1874,7 +1939,7 @@ class MainActivity : ComponentActivity() {
                                             notice = when {
                                                 latest == null ->
                                                     "检查更新失败：连不上 GitHub"
-                                                !newer -> "已是最新版 v0.33.0"
+                                                !newer -> "已是最新版 v0.34.0"
                                                 else -> "有新版 v" + latest +
                                                     "，已打开构建页"
                                             }
@@ -2008,8 +2073,12 @@ class MainActivity : ComponentActivity() {
                                         notice = problem; return@OutlinedButton
                                     }
                                     // 密钥留空（含只打空格）= 不改已保存的，绝不误删
-                                    store.saveAccount(acctType, id, acctServer,
+                                    val saved = store.saveAccount(acctType, id, acctServer,
                                         acctSecret.takeIf { it.isNotBlank() })
+                                    if (!saved) {
+                                        notice = "账号格式不对，未保存"
+                                        return@OutlinedButton
+                                    }
                                     if (acctSecret.isNotBlank() &&
                                         store.accountSecret(acctType) != acctSecret.trim()
                                     ) {
@@ -2326,7 +2395,7 @@ class MainActivity : ComponentActivity() {
                                         Spacer(Modifier.width(14.dp))
                                         Column(Modifier.weight(1f)) {
                                             Text(
-                                                if (pcStatus.contains("已连通")) "电脑端已连通"
+                                                if (pcStatus.contains("端口通了")) "电脑端端口已通"
                                                 else "未连接 · 待电脑端开启",
                                                 color = Ink, fontSize = 16.sp,
                                                 fontWeight = FontWeight.Bold)
@@ -2338,11 +2407,11 @@ class MainActivity : ComponentActivity() {
                                         }
                                         Box(
                                             Modifier.clip(RoundedCornerShape(999.dp))
-                                                .background(if (pcStatus.contains("已连通"))
+                                                .background(if (pcStatus.contains("端口通了"))
                                                     Color(0xFFCDEEDD) else Color(0xFFFFE9B8))
                                                 .padding(horizontal = 10.dp, vertical = 4.dp)
                                         ) {
-                                            Text(if (pcStatus.contains("已连通")) "已连接" else "未连接",
+                                            Text(if (pcStatus.contains("端口通了")) "已连接" else "未连接",
                                                 color = Ink, fontSize = 12.sp,
                                                 fontWeight = FontWeight.Bold)
                                         }
@@ -2350,7 +2419,7 @@ class MainActivity : ComponentActivity() {
                                 }
                                 SectionCard("连接电脑端",
                                     "同一局域网填电脑端地址（IP:端口），先测连通再传文件") {
-                                    OutlinedTextField(pcAddress, { pcAddress = it },
+                                    OutlinedTextField(pcAddress, { pcAddress = it; pcStatus = "" },
                                         label = { Text("电脑端地址，如 192.168.1.10:8765") },
                                         modifier = Modifier.fillMaxWidth(),
                                         shape = RoundedCornerShape(16.dp))
@@ -2381,7 +2450,7 @@ class MainActivity : ComponentActivity() {
                                                     runOnUiThread {
                                                         pcBusy = false
                                                         pcStatus = if (ok)
-                                                            "已连通 " + addr + "，可以传文件"
+                                                            "端口通了 " + addr + "，传文件试试（接收服务没开会明说）"
                                                         else "连不上 " + addr +
                                                             "：检查同一 WiFi、电脑端服务开没开、端口对不对"
                                                     }
@@ -2423,6 +2492,10 @@ class MainActivity : ComponentActivity() {
                                     }
                                 }
                                 SectionCard("任务日志", "") {
+                                Text("清空日志", color = Coral, fontSize = 13.sp,
+                                    modifier = Modifier.clickable {
+                                        TaskLog.clear(); capabilityTick++
+                                    }.padding(vertical = 4.dp))
                                 val entries = TaskLog.snapshot()
                                 if (entries.isEmpty()) {
                                     Text("暂无日志",
@@ -2619,6 +2692,22 @@ class MainActivity : ComponentActivity() {
                     }
                 }
                 Spacer(Modifier.height(8.dp))
+                if (pendingImageData.isNotEmpty()) {
+                    Row(
+                        Modifier.fillMaxWidth().clip(RoundedCornerShape(16.dp))
+                            .background(Color.White.copy(alpha = 0.9f))
+                            .padding(horizontal = 14.dp, vertical = 8.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text("已附照片：" + pendingImageName, color = Ink,
+                            fontSize = 13.sp, modifier = Modifier.weight(1f))
+                        Text("移除", color = Coral, fontSize = 13.sp,
+                            modifier = Modifier.clickable {
+                                pendingImageData = ""; pendingImageName = ""
+                            }.padding(6.dp))
+                    }
+                    Spacer(Modifier.height(8.dp))
+                }
                 // 底部悬浮浮岛：停止圆钮+输入+语音/发送圆钮
                 Row(
                     Modifier.fillMaxWidth()
@@ -2795,7 +2884,7 @@ class MainActivity : ComponentActivity() {
                         Modifier.weight(1f).verticalScroll(rememberScrollState()),
                         verticalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
-                        Text("历史", color = Ink, fontSize = 16.sp,
+                        Text("最近说过", color = Ink, fontSize = 16.sp,
                             fontWeight = FontWeight.Bold)
                         val history = msgs.filter {
                             it.role == "user" && it.text.isNotBlank()
@@ -3195,6 +3284,15 @@ class MainActivity : ComponentActivity() {
                                                 canForward =
                                                     view?.canGoForward() == true
                                             }
+                                            override fun onReceivedError(
+                                                view: WebView?,
+                                                request: android.webkit.WebResourceRequest?,
+                                                error: android.webkit.WebResourceError?
+                                            ) {
+                                                if (request?.isForMainFrame == true) {
+                                                    notice = "网页打不开，检查网络或用系统浏览器"
+                                                }
+                                            }
                                             override fun onPageFinished(
                                                 view: WebView?, url: String?
                                             ) {
@@ -3204,6 +3302,11 @@ class MainActivity : ComponentActivity() {
                                                 canBack = view?.canGoBack() == true
                                                 canForward =
                                                     view?.canGoForward() == true
+                                            }
+                                        }
+                                        setDownloadListener { url, _, _, _, _ ->
+                                            if (!openCustomTab(url)) {
+                                                notice = "下载打不开，换系统浏览器试试"
                                             }
                                         }
                                         webRef = this
@@ -3388,7 +3491,6 @@ class MainActivity : ComponentActivity() {
                                 Button(
                                     onClick = {
                                         showRestoreConfirm = false
-                                        store.backupPassword = backupPw
                                         cloudBusy = true; cloudStatus = "正在恢复…"
                                         Thread {
                                             val (r, plain) = JianguoyunBackup(
@@ -3399,6 +3501,9 @@ class MainActivity : ComponentActivity() {
                                                 cloudBusy = false
                                                 cloudStatus = if (r.ok && plain != null) {
                                                     if (store.importBackup(plain)) {
+                                                        store.backupPassword = backupPw
+                                                        theme = store.theme
+                                                        pcAddress = store.pcAddress
                                                         msgs = store.loadHistory()
                                                         workPages = store.loadWorkPages()
                                                         TaskLog.restore(store.loadTaskLog())
@@ -3417,8 +3522,7 @@ class MainActivity : ComponentActivity() {
                                                         store.cloudLastAt =
                                                             System.currentTimeMillis()
                                                         PluginRegistry.clearAll()
-                                                        BuiltinPlugins.registerAll(
-                                                            this@MainActivity, 35)
+                                                        BuiltinPlugins.registerAll(this@MainActivity, 41)
                                                         CapabilityScanner.invalidate()
                                                         capabilityTick++
                                                         "已一键恢复，密钥如失效请重填"

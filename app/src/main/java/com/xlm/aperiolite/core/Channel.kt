@@ -51,10 +51,23 @@ object ChannelPolicy {
         userConfirmedReady: Set<Channel> = emptySet()
     ): List<ChannelStatus> = listOf(
         ChannelStatus(Channel.DIRECT, ChannelState.READY, "系统直达接口，开应用/闹钟不用额外权限"),
-        shizukuStatus(ctx, Channel.SHIZUKU in userConfirmedReady),
-        accessibilityStatus(ctx),
         rootStatus(Channel.ROOT in userConfirmedReady)
     )
+
+    /** 根通道真执行：su -c，调用方必须先走确认闸门。 */
+    fun runRoot(cmd: String): Pair<Boolean, String> = try {
+        val proc = ProcessBuilder("su", "-c", cmd)
+            .redirectErrorStream(true).start()
+        val out = proc.inputStream.bufferedReader().readText().take(2000)
+        val finished = proc.waitFor(15, java.util.concurrent.TimeUnit.SECONDS)
+        if (!finished) { proc.destroy(); false to "根命令超时，已停" }
+        else (proc.exitValue() == 0) to out.ifBlank {
+            if (proc.exitValue() == 0) "已执行，无输出"
+            else "执行失败，退出码 " + proc.exitValue()
+        }
+    } catch (_: Exception) {
+        false to "根执行失败：没授权或没有根"
+    }
 
     private fun installed(ctx: Context, pkg: String): Boolean = try {
         ctx.packageManager.getPackageInfo(pkg, 0); true

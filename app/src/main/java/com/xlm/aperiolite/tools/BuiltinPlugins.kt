@@ -40,7 +40,21 @@ private fun openUrl(ctx: Context, url: String, ok: String): ToolResult = try {
         .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)); ToolResult(true, ok)
 } catch (_: Exception) { ToolResult(false, "打不开浏览器，未执行") }
 
-private fun prefs(ctx: Context) = ctx.getSharedPreferences("ap2_plugins", Context.MODE_PRIVATE)
+private fun shareFile(ctx: Context, f: File, title: String): ToolResult = try {
+    val uri = androidx.core.content.FileProvider.getUriForFile(
+        ctx, ctx.packageName + ".fileprovider", f)
+    val intent = Intent(Intent.ACTION_SEND).apply {
+        type = "text/plain"
+        putExtra(Intent.EXTRA_STREAM, uri)
+        addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or
+            Intent.FLAG_ACTIVITY_NEW_TASK)
+    }
+    ctx.startActivity(Intent.createChooser(intent, title)
+        .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+    ToolResult(true, "已生成「" + f.name + "」，分享面板已打开，可存到文件/发给别人")
+} catch (_: Exception) { ToolResult(false, "文件已生成但分享打不开：" + f.name) }
+
+private fun prefs(ctx: Context) = ctx.getSharedPreferences("lite", Context.MODE_PRIVATE)
 
 object BuiltinPlugins {
     private fun pack(
@@ -77,13 +91,16 @@ object BuiltinPlugins {
                 ToolResult(true, SimpleDateFormat("yyyy年M月d日 EEEE HH:mm", Locale.CHINA)
                     .format(Date())) })),
             pack("translate", "消息翻译", listOf(SimpleTool("翻译", "translate",
-                "打开翻译查询", listOf("翻译")) { ctx, t ->
-                openUrl(ctx, "https://fanyi.baidu.com/#zh/en/" +
-                    URLEncoder.encode(t.removePrefix("翻译").trim(), "UTF-8"), "已打开翻译") })),
-            pack("web", "网页自动化", listOf(SimpleTool("网页搜索", "web_search",
+                "打开翻译页查", listOf("翻译")) { ctx, t ->
+                val q = t.removePrefix("翻译").trim()
+                if (q.isEmpty()) ToolResult(false, "说清要翻译什么，如「翻译你好」")
+                else openUrl(ctx, "https://fanyi.baidu.com/#zh/en/" +
+                    URLEncoder.encode(q, "UTF-8"), "已打开翻译页") })),
+            pack("web", "网页搜索", listOf(SimpleTool("网页搜索", "web_search",
                 "浏览器搜索或打开网址", listOf("搜索", "打开网页", "查一下")) { ctx, t ->
                 val q = t.replace("搜索", "").replace("打开网页", "").replace("查一下", "").trim()
-                if (q.startsWith("http")) openUrl(ctx, q, "已打开网页")
+                if (q.isEmpty()) ToolResult(false, "说清搜什么，如「搜索天气」")
+                else if (q.startsWith("http")) openUrl(ctx, q, "已打开网页")
                 else openUrl(ctx, "https://www.bing.com/search?q=" +
                     URLEncoder.encode(q, "UTF-8"), "已打开搜索：" + q) })),
             pack("system", "系统工具", listOf(SimpleTool("系统状态", "system_status",
@@ -95,34 +112,54 @@ object BuiltinPlugins {
                 ToolResult(true, "电量 " + level + "%，可用存储约 " + freeGb + "GB") })),
             pack("file", "增强文件", listOf(SimpleTool("文件统计", "file_stats",
                 "统计应用文件", listOf("文件统计"), Risk.SAFE) { ctx, _ ->
-                val files = ctx.filesDir.listFiles()?.toList().orEmpty()
+                val files = ctx.filesDir.walkTopDown().filter { it.isFile }.toList()
                 ToolResult(true, "应用内文件 " + files.size + " 个，共约 " +
-                    (files.sumOf { it.length() } / 1024) + "KB") })),
+                    (files.sumOf { it.length() } / 1024 / 1024) + "MB") })),
             pack("office", "Office文档", listOf(SimpleTool("生成文档", "make_doc",
                 "把内容存成文本文件", listOf("生成文档", "存成文件")) { ctx, t ->
-                val f = File(ctx.filesDir, "ap2-doc-" + System.currentTimeMillis() + ".txt")
-                f.writeText(t); ToolResult(true, "已生成文档：" + f.name) })),
+                val body = t.replace("生成文档", "").replace("存成文件", "").trim()
+                if (body.isEmpty()) ToolResult(false, "说清文档内容，如「生成文档：……」")
+                else {
+                    val f = File(ctx.filesDir, "ap2-doc-" + System.currentTimeMillis() + ".txt")
+                    f.writeText(body); shareFile(ctx, f, "分享文档")
+                } })),
             pack("goal", "目标与计划", listOf(SimpleTool("目标计划", "goal_plan",
                 "记录或查看目标计划", listOf("我的目标", "记下目标", "计划模式", "目标模式")) { ctx, t ->
                 val p = prefs(ctx)
-                if ("我的目标" in t) ToolResult(true, p.getString("goal", "还没记目标，说「记下目标…」")!!)
-                else { p.edit().putString("goal", t).apply(); ToolResult(true, "已记下目标计划") } })),
+                val body = t.replace("记下目标", "").replace("目标模式", "")
+                    .replace("计划模式", "").trim()
+                if ("我的目标" in t || body.isEmpty())
+                    ToolResult(true, p.getString("goal", "还没记目标，说「记下目标…」")!!)
+                else { p.edit().putString("goal", body).apply()
+                    ToolResult(true, "已记下目标：" + body.take(60)) } })),
             pack("workflow", "工作流", listOf(SimpleTool("工作流", "workflow",
-                "记录或查看工作流", listOf("工作流")) { ctx, t ->
+                "记录或查看工作流", listOf("工作流", "记下工作流")) { ctx, t ->
                 val p = prefs(ctx)
-                if (t.trim() == "工作流") ToolResult(true, p.getString("workflow", "还没记工作流")!!)
-                else { p.edit().putString("workflow", t).apply(); ToolResult(true, "已记下工作流") } })),
+                val body = t.replace("记下工作流", "").replace("工作流是", "").trim()
+                if (body.isEmpty() || body.startsWith("查看") || body == "工作流")
+                    ToolResult(true, p.getString("workflow", "还没记工作流，说「记下工作流…」")!!)
+                else { p.edit().putString("workflow", body).apply()
+                    ToolResult(true, "已记下工作流：" + body.take(60)) } })),
             pack("coding", "编程套装", listOf(SimpleTool("编程助手", "coding",
                 "保存代码片段", listOf("保存代码", "编程套装")) { ctx, t ->
-                val f = File(ctx.filesDir, "ap2-code-" + System.currentTimeMillis() + ".txt")
-                f.writeText(t); ToolResult(true, "代码已保存：" + f.name + "，可在工作区继续改") })),
+                val body = t.replace("保存代码", "").replace("编程套装", "").trim()
+                if (body.isEmpty()) ToolResult(false, "把代码发给我再说保存代码")
+                else {
+                    val f = File(ctx.filesDir, "ap2-code-" + System.currentTimeMillis() + ".txt")
+                    f.writeText(body); shareFile(ctx, f, "分享代码")
+                } })),
             pack("review", "变更审阅", listOf(SimpleTool("变更审阅", "change_review",
                 "对比两段文本差异", listOf("变更审阅", "对比文本"), Risk.SAFE) { _, t ->
                 val parts = t.split("|||")
                 if (parts.size < 2) ToolResult(false, "用 ||| 分开改前和改后两段再审阅")
-                else ToolResult(true, "改前 " + parts[0].length + " 字，改后 " +
-                    parts[1].length + " 字，" +
-                    if (parts[0].trim() == parts[1].trim()) "无变化" else "有变化，请在工作区细看") })),
+                else {
+                    val a = parts[0].trim().lines(); val b = parts[1].trim().lines()
+                    val removed = a.filter { it !in b }.take(5)
+                    val added = b.filter { it !in a }.take(5)
+                    ToolResult(true, if (removed.isEmpty() && added.isEmpty()) "无变化"
+                    else "删掉：" + removed.joinToString(" / ").ifEmpty { "无" } +
+                        "\n新增：" + added.joinToString(" / ").ifEmpty { "无" })
+                } })),
             pack("terminal", "终端", listOf(SimpleTool("终端", "terminal",
                 "白名单命令", listOf("终端执行", "运行命令")) { _, t ->
                 val cmd = t.replace("终端执行", "").replace("运行命令", "").trim()
@@ -141,8 +178,11 @@ object BuiltinPlugins {
                     val client = OkHttpClient.Builder()
                         .connectTimeout(10, TimeUnit.SECONDS).readTimeout(15, TimeUnit.SECONDS).build()
                     val token = Store(ctx).accountSecret("github")
+                    val path = if ("/" in q) "repos/" + q.split("/").joinToString("/") {
+                        URLEncoder.encode(it, "UTF-8") }
+                    else "users/" + URLEncoder.encode(q, "UTF-8")
                     val req = Request.Builder()
-                        .url("https://api.github.com/users/" + URLEncoder.encode(q, "UTF-8"))
+                        .url("https://api.github.com/" + path)
                         .header("User-Agent", "AP2")
                     if (token.isNotEmpty()) {
                         req.header("Authorization", "Bearer " + token)
@@ -151,11 +191,23 @@ object BuiltinPlugins {
                     val body = resp.body?.string().orEmpty()
                     if (!resp.isSuccessful) ToolResult(false, "GitHub 没查到「$q」")
                     else { val j = JSONObject(body)
-                        ToolResult(true, q + "：公开仓库 " + j.optInt("public_repos") +
+                        if ("/" in q) ToolResult(true, q + "：" +
+                            j.optString("description").ifEmpty { "无简介" } +
+                            "，星 " + j.optInt("stargazers_count") +
+                            "，语言 " + j.optString("language").ifEmpty { "未标" })
+                        else ToolResult(true, q + "：公开仓库 " + j.optInt("public_repos") +
                             " 个，关注者 " + j.optInt("followers") + " 人") }
                 } catch (_: Exception) { ToolResult(false, "GitHub 查询失败，检查网络") } })),
-            pack("devkit", "插件开发与协作", listOf(SimpleTool("插件清单", "plugin_list",
-                "查看已装插件", listOf("插件清单", "多节点协作"), Risk.SAFE) { _, _ ->
+            pack("root", "根通道", listOf(SimpleTool("根命令", "root_cmd",
+                "用根权限执行命令（确认后）", listOf("根执行", "用根执行")) { _, t ->
+                val cmd = t.replace("根执行", "").replace("用根执行", "").trim()
+                if (cmd.isEmpty()) ToolResult(false, "说清命令，如「根执行 id」")
+                else {
+                    val (ok, out) = com.xlm.aperiolite.core.ChannelPolicy.runRoot(cmd)
+                    ToolResult(ok, out)
+                } })),
+            pack("devkit", "插件清单", listOf(SimpleTool("插件清单", "plugin_list",
+                "查看已装插件", listOf("插件清单"), Risk.SAFE) { _, _ ->
                 ToolResult(true, "已装插件：" +
                     PluginRegistry.manifests().joinToString("、") { it.name }) }))
         )

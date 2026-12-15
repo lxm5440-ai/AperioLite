@@ -113,7 +113,10 @@ object ThinkingSupport {
                 Kind.THINKING_TYPE -> {
                     body.put("thinking", JSONObject().put("type",
                         if (lv == ThinkingLevel.FAST) "disabled" else "enabled"))
-                    return ""
+                    // 标准/深入再叠提示差异，两档真有区别
+                    return if (lv == ThinkingLevel.DEEP)
+                        "回答前先拆解问题、核对关键事实和边界，再给完整结论；不确定就明说。"
+                    else ""
                 }
                 Kind.ENABLE_BUDGET -> {
                     if (lv == ThinkingLevel.FAST) body.put("enable_thinking", false)
@@ -444,8 +447,9 @@ class Store(ctx: Context) {
             (rawProfiles().size + 1).toString()
 
     /** 按预设添加并切换过去（只填地址/模型建议，密钥留空用户自己填）。 */
-    fun addProfile(preset: ModelPreset): ModelProfile {
+    fun addProfile(preset: ModelPreset): ModelProfile? {
         val list = rawProfiles()
+        if (list.size >= 20) return null
         val baseName = preset.name
         val name = if (list.none { it.name == baseName }) baseName
             else baseName + " " + (list.count { it.name.startsWith(baseName) } + 1)
@@ -458,6 +462,7 @@ class Store(ctx: Context) {
     /** 复制一份（含已填密钥的加密串）并切换到副本，方便改地址/模型。 */
     fun duplicateProfile(id: String): ModelProfile? {
         val list = rawProfiles()
+        if (list.size >= 20) return null
         val src = list.firstOrNull { it.id == id } ?: return null
         val copy = src.copy(id = newProfileId(), name = (src.name + " 副本").take(40))
         saveProfiles(list + copy, copy.id)
@@ -766,7 +771,7 @@ class Store(ctx: Context) {
     private fun saveDeletedMemoryHashes(hashes: Set<String>) {
         try {
             val a = JSONArray()
-            hashes.take(300).forEach { a.put(it) }
+            hashes.takeLast(300).forEach { a.put(it) }
             sp.edit().putString("memory_deleted", a.toString()).apply()
         } catch (_: Exception) { }
     }
@@ -786,6 +791,13 @@ class Store(ctx: Context) {
         for (candidate in candidates) {
             val text = AutoMemory.cleanText(candidate) ?: continue
             val norm = AutoMemory.normalize(text)
+            // 同槽位冲突（住址/名字/称呼）新替旧，不并存喂模型
+            val slot = listOf("住在", "住址", "名字是", "叫我", "称呼")
+                .firstOrNull { it in text }
+            if (slot != null) {
+                val old = current.filter { slot in it.text && it.text != text }
+                if (old.isNotEmpty()) { current.removeAll(old); changed = true }
+            }
             if (current.any { AutoMemory.normalize(it.text).contains(norm) }) continue
             val fp = AutoMemory.fingerprint(text)
             if (fp in deleted) {
@@ -992,10 +1004,15 @@ class Store(ctx: Context) {
         .put("memoryDeleted", str("memory_deleted", "[]"))
         .put("autoMemory", autoMemory)
         .put("cloudAutoDays", cloudAutoDays)
+        .put("theme", theme).put("pcAddress", pcAddress)
+        .put("useLocalModel", useLocalModel)
+        .put("localModelName", localModelName)
+        .put("goalPlan", sp.getString("goal", "") ?: "")
+        .put("workflowPlan", sp.getString("workflow", "") ?: "")
         .put("toolSupport", JSONObject().apply {
             // 模型工具支持的学习结果也带走，恢复后不用再试错一次；键是摘要，不含密钥
             sp.all.forEach { (k, v) ->
-                if (k.startsWith("tool_support_") && v is Boolean) put(k, v)
+                if ((k.startsWith("tool_support_") || k.startsWith("thinking_off_")) && v is Boolean) put(k, v)
             }
         })
         .put("accounts", JSONObject().apply {
@@ -1259,7 +1276,7 @@ class Store(ctx: Context) {
                             ?: throw IllegalArgumentException("memoryDeleted")
                         if (h.isNotBlank()) delOut += h.take(64)
                     }
-                    delOut.take(300)
+                    delOut.takeLast(300)
                 }
                 if (o.has("autoMemory") && o.opt("autoMemory") !is Boolean) {
                     throw IllegalArgumentException("autoMemory")
@@ -1305,12 +1322,30 @@ class Store(ctx: Context) {
                     editor.putString("key_enc", importedCurrent.keyEnc)
                 } else editor.remove("key_enc")
                 editor.remove("key")
+                if (o.has("theme")) editor.putString("theme",
+                    o.optString("theme", "sky").take(20).ifEmpty { "sky" })
+                if (o.has("pcAddress")) editor.putString("pc_address",
+                    o.optString("pcAddress", "").take(80))
+                if (o.has("localModelName")) editor.putString("local_model_name",
+                    o.optString("localModelName", "").take(80))
+                // 本地模型文件不进备份包：换机没有文件就别假装已选用
+                editor.putBoolean("use_local_model", false)
+                if (o.has("goalPlan")) editor.putString("goal",
+                    o.optString("goalPlan", "").take(2000))
+                if (o.has("workflowPlan")) editor.putString("workflow",
+                    o.optString("workflowPlan", "").take(2000))
                 parsedAccts.forEach { (t, a) ->
                     editor.putString("acct_${t}_id", a.id)
                         .putString("acct_${t}_server", a.server)
-                    if (a.secretEnc.isNotEmpty()) {
-                        editor.putString("acct_${t}_secret_enc", a.secretEnc)
-                    } else editor.remove("acct_${t}_secret_enc")
+                    val importedUsable = a.secretEnc.isNotEmpty() &&
+                        SecretStore.decrypt(a.secretEnc) != null
+                    when {
+                        importedUsable ->
+                            editor.putString("acct_${t}_secret_enc", a.secretEnc)
+                        // 跨机备份的加密串本机解不开：本机已有可用凭据就保留，不冲掉
+                        accountConfigured(t) -> Unit
+                        else -> editor.remove("acct_${t}_secret_enc")
+                    }
                 }
                 if (importedMemories != null) {
                     editor.putString("memories", JSONArray().apply {
