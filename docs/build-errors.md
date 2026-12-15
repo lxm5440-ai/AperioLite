@@ -49,3 +49,4 @@
 - 检查清单追加：升级先查 Kotlin↔Gradle↔AGP↔compileSdk↔BOM 匹配表；compileSdk 与 targetSdk 分开；弃用 API 先 grep 再升级；实验性语法不用。
 - 截字核查：按钮默认内边距过大+固定高度导致「注册入口」等被截；全界面按钮改小内边距、height 改 heightIn(min)，长文案改短。
 - v0.51.0/0.51.1 CI 失败根因：MainActivity sendPcCommand 先用后声明 nodeInboxTick（局部变量不提升）。修复 v0.51.2 声明上移；教训：局部函数引用的状态先声明。
+- v0.52.0 CI 失败：状态变量 key 遮蔽 Compose key()。修复全限定名；教训：状态变量不用 key/value 等框架名。
