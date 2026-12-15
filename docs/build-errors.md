@@ -58,3 +58,11 @@
 - 教训：写 Android 系统常量先核对官方拼写（DOWNLOADS/DOCUMENTS/PICTURES 多为复数），推送前 grep DIRECTORY_ 复查。
 
 - v0.53.19 CI 失败（run 49505385129，公开标注无源码行）：本地函数前向引用（parseExpr 调未声明的 parseTerm）+ 构造器尾随 lambda 隐式标签 return@SimpleTool 不可靠。修复：局部函数按被调用顺序声明（factor→term→expr），lambda 显式标签 action@{ } + return@action。以后新代码禁用局部函数前向引用和隐式构造器标签。
+
+## v0.53.20 CI assembleDebug 失败（公开日志无源码行）审计修复 v0.53.21+96
+- 方法：本地无网络拉不到依赖，改用 Gradle 自带 Kotlin 编译器 + android.jar + okhttp/zxing/llama/NotificationCompat 桩实编：除 MainActivity/LocalModel 外全仓子集、再全仓含 MainActivity 过滤桩噪声。重点新文件 VirtualScreen/ShizukuChannel（反射调官方 API，13.1.5 签名变化不影响编译）/AccessServices/TerminalEngine/PortraitCaptureActivity/PcRelay 本身零错误，MainActivity 对它们的引用签名逐项核对无误；return@ 标签、when 穷尽（ChannelState/TerminalEngine.Danger/Channel/Need）、实验性 OptIn（FlowRow/combinedClickable 均在已 OptIn 函数内）无误。
+- 真错误 1：BuiltinPlugins.codePack 公开函数推断返回 Pair<PluginManifest, 匿名 Plugin>，报 public function exposes local return type。修复：codePack 与 pack 都显式声明返回 Pair<PluginManifest, Plugin>。教训：返回匿名 object 的函数必须显式声明返回类型。
+- 真错误 2：计算器 parseFactor 前向引用后声明的局部函数 parseExpr（互递归），Unresolved reference。修复：parseExpr 改先占位 var lambda 再赋值。教训：局部函数互递归不能靠声明顺序，必须占位 lambda 或抽类。
+- 真错误 3（主因）：MainActivity 括号错位三处——settingsTerminal、settingsAccount 末尾各多一个 `}`，dialogMessageActions 末尾少一个 `}`。后果：MainActivity 类在 settingsMid 处提前关闭，dialogContent 变顶层函数、其后全部成员函数变 local function（private 不适用、AppState/streamChat/mainRoot 等未解析连锁）。修复：删两处多余闭合、补一处缺失闭合；全文件括号深度复查：成员函数 depth=1、分区 val depth=3、final=0。
+- 教训：拆大函数/搬 lambda 后必须跑括号深度检查（成员函数与分区 val 深度对齐），不能只看总括号平衡——错位时总数仍平衡。检查清单追加此项。
+- 验证：修复后子集实编 exit=0；全仓桩编译中 private-local/AppState/streamChat 等连锁错误清零（剩余为 Compose/androidx 桩缺失噪声）。未推送、未 CI 构建，真机/CI 验收待用户放行。

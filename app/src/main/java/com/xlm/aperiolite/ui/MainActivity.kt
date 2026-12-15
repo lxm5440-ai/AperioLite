@@ -2708,7 +2708,6 @@ class MainActivity : ComponentActivity() {
                                 }
                             }
                             }
-                            }
             }
             // 权限分区
             val settingsPermissions: @Composable ColumnScope.() -> Unit = {
@@ -3116,7 +3115,7 @@ class MainActivity : ComponentActivity() {
                                 Column(Modifier.weight(1f)) {
                                     Text("Aperio", color = Ink, fontSize = 20.sp,
                                         fontWeight = FontWeight.Bold)
-                                    Text("v0.53.20 · 浅蓝水彩 · 本机优先的语音 AI 助手",
+                                    Text("v0.53.21 · 浅蓝水彩 · 本机优先的语音 AI 助手",
                                         color = SubInk, fontSize = 12.sp)
                                 }
                             }
@@ -3147,7 +3146,7 @@ class MainActivity : ComponentActivity() {
                             }
                             SectionCard("版本与更新", "") {
                             Row(verticalAlignment = Alignment.CenterVertically) {
-                            Text("Aperio v0.53.20（95）", color = Ink, fontSize = 15.sp,
+                            Text("Aperio v0.53.21（96）", color = Ink, fontSize = 15.sp,
                                 modifier = Modifier.weight(1f))
                             Text("检查更新", color = Accent, fontSize = 14.sp,
                                 modifier = Modifier.clickable {
@@ -3192,7 +3191,7 @@ class MainActivity : ComponentActivity() {
                                             notice = when {
                                                 latest == null ->
                                                     "检查更新失败：连不上 GitHub"
-                                                !newer -> "已是最新版 v0.53.20"
+                                                !newer -> "已是最新版 v0.53.21"
                                                 else -> "有新版 v" + latest +
                                                     "，已打开构建页"
                                             }
@@ -3338,7 +3337,6 @@ class MainActivity : ComponentActivity() {
                                     modifier = Modifier.weight(1f).heightIn(min = 46.dp), contentPadding = PaddingValues(horizontal = 8.dp, vertical = 6.dp)) {
                                     Text("清除", color = Coral)
                                 }
-                            }
                             }
                             }
                             }
@@ -6552,6 +6550,7 @@ class MainActivity : ComponentActivity() {
                 }
             }
             }
+            }
 
 
 
@@ -6943,7 +6942,7 @@ class MainActivity : ComponentActivity() {
                                     ),
                                     "其他" to listOf(
                                         Triple("log", "日志", ""),
-                                        Triple("about", "关于", "v0.53.20")
+                                        Triple("about", "关于", "v0.53.21")
                                     )
                                 ).forEach { (group, rows) ->
                                   androidx.compose.runtime.key(group) {

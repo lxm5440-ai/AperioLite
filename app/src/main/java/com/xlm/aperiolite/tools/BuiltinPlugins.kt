@@ -52,13 +52,13 @@ object BuiltinPlugins {
     private fun pack(
         id: String, name: String, tools: List<Tool>,
         essential: Boolean = false, description: String = ""
-    ) = PluginManifest(id, name, "1.0.0", 1, 1,
+    ): Pair<PluginManifest, Plugin> = PluginManifest(id, name, "1.0.0", 1, 1,
             essential = essential, description = description) to object : Plugin {
             override val name = name; override fun tools() = tools
         }
 
     /** 用户代码插件：真 JS 代码，注册成工具走同一确认闸门。 */
-    fun codePack(plugin: CodePlugin) =
+    fun codePack(plugin: CodePlugin): Pair<PluginManifest, Plugin> =
         PluginManifest(plugin.id, plugin.name, plugin.version, 1, 1,
             permissions = listOf("代码执行（确认后）"),
             essential = false,
@@ -371,6 +371,8 @@ object BuiltinPlugins {
                     return@action ToolResult(false,
                         "说清算式，如「计算 12*8+5」或「换算 3公里」")
                 var pos = 0
+                // 局部函数不提升、互递归不能前向引用：parseExpr 先占位后赋值
+                var parseExpr: () -> Double = { 0.0 }
                 fun peek(): Char? = clean.getOrNull(pos)
                 fun parseFactor(): Double {
                     if (peek() == '(') {
@@ -393,13 +395,13 @@ object BuiltinPlugins {
                     }
                     return v
                 }
-                fun parseExpr(): Double {
+                parseExpr = {
                     var v = parseTerm()
                     while (peek() == '+' || peek() == '-') {
                         val op = clean[pos++]; val r = parseTerm()
                         v = if (op == '+') v + r else v - r
                     }
-                    return v
+                    v
                 }
                 try {
                     val v = parseExpr()
