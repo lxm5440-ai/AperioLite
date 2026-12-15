@@ -73,7 +73,8 @@ object MuseRelay {
         fun addAll(arr: JSONArray) {
             for (i in 0 until arr.length()) {
                 val item = arr.optJSONObject(i) ?: continue
-                val id = item.optString("id").ifEmpty { continue }
+                val id = item.optString("id")
+                if (id.isEmpty()) continue
                 val old = byId[id]
                 // 有结果/已确认的版本优先，避免旧状态盖掉回传
                 val score = { o: JSONObject ->

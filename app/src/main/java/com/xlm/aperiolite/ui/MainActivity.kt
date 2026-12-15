@@ -1179,11 +1179,27 @@ class MainActivity : ComponentActivity() {
             }
         }
 
-        // Muse 云端中转自动同步：配对一次后每 30 秒同步加密任务队列，免 VPN
+        // Muse 云端中转自动同步：有待回任务时秒级轮询，空闲降频省电
         LaunchedEffect(Unit) {
             Thread {
                 while (true) {
-                    Thread.sleep(30_000)
+                    val inbox = store.loadNodeInbox()
+                    var pendingAt = 0L
+                    for (i in 0 until inbox.length()) {
+                        val t = inbox.optJSONObject(i) ?: continue
+                        if (t.optString("result").isEmpty() &&
+                            t.optString("status") !in
+                            listOf("已回传", "已执行", "执行失败")) {
+                            pendingAt = maxOf(pendingAt, t.optLong("at"))
+                        }
+                    }
+                    val age = System.currentTimeMillis() - pendingAt
+                    Thread.sleep(when {
+                        pendingAt == 0L -> 30_000
+                        age < 5 * 60_000 -> 2_000
+                        age < 30 * 60_000 -> 5_000
+                        else -> 30_000
+                    })
                     if (store.museLinkMode == "cloud" &&
                         store.accountConfigured(store.museRelayProvider)) {
                         val (ok, _) = MuseRelay.sync(store)
@@ -1930,7 +1946,7 @@ class MainActivity : ComponentActivity() {
                             // 关于：版本写清，方便对版
                             SectionCard("关于", "") {
                             Row(verticalAlignment = Alignment.CenterVertically) {
-                            Text("AP2 v0.41.3", color = Ink, fontSize = 15.sp,
+                            Text("AP2 v0.41.4", color = Ink, fontSize = 15.sp,
                                 modifier = Modifier.weight(1f))
                             Text("检查更新", color = Accent, fontSize = 14.sp,
                                 modifier = Modifier.clickable {
@@ -1975,7 +1991,7 @@ class MainActivity : ComponentActivity() {
                                             notice = when {
                                                 latest == null ->
                                                     "检查更新失败：连不上 GitHub"
-                                                !newer -> "已是最新版 v0.41.3"
+                                                !newer -> "已是最新版 v0.41.4"
                                                 else -> "有新版 v" + latest +
                                                     "，已打开构建页"
                                             }
@@ -4871,7 +4887,7 @@ class MainActivity : ComponentActivity() {
                                     ),
                                     "其他" to listOf(
                                         Triple("log", "日志", ""),
-                                        Triple("about", "关于", "v0.41.3")
+                                        Triple("about", "关于", "v0.41.4")
                                     )
                                 ).forEach { (group, rows) ->
                                     Text(group, color = SubInk, fontSize = 13.sp,

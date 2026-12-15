@@ -30,3 +30,9 @@
 - assembleDebug exit code 1，公开日志不可见。审查无未解析引用/重复声明；最可能 App() 单函数过大（约6200行）触发方法体积上限。
 - 修复（v0.41.1+55）：设置区、侧边栏拆成独立 @Composable lambda；同时加扫码配对（连接 Muse 二维码、扫对方码、电脑/旧手机节点二维码，zxing）。
 - 教训：App() 不再堆 UI，新界面拆独立组合函数/lambda；失败先看 CI 任务名区分编译/dex/资源阶段。
+- v0.41.1 run 49472154407、v0.41.2 run 49475874120、v0.41.4 run 49476223776 均 assembleDebug 失败，公开 annotations 无源码行。需登录浏览器读 CI 日志第一处报错再修，不要盲目继续拆分。
+
+## v0.41.3 Build 失败根因（run 49476223776）
+- 第一报错：`core/MuseRelay.kt:76:57 break/continue in inline lambdas experimental`，`ifEmpty { continue }` 在 inline lambda 里用 continue。
+- 修复（v0.41.4+58）：改普通 if 判断；全仓排查同类 lambda 内 break/continue，仅此一处。教训：循环控制不用在 ifEmpty/ifBlank/let/forEach 等 lambda 里，改 if 或 return@label。
+- 同步优化：云端中转有待回任务时 2 秒轮询，5 分钟后 5 秒，30 分钟后/空闲 30 秒省电；发送后立即同步。
