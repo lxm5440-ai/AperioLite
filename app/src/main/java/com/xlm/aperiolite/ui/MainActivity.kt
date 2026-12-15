@@ -121,6 +121,7 @@ class MainActivity : ComponentActivity() {
         var showContextLimit by remember { mutableStateOf(false) }
         var showAttach by remember { mutableStateOf(false) }
         var voiceModel by remember { mutableStateOf(store.voiceModel) }
+        var theme by remember { mutableStateOf(store.theme) }
         var callActive by remember { mutableStateOf(false) }
         var callStatus by remember { mutableStateOf("") }
         var contextBypassChars by remember { mutableStateOf(0) }
@@ -768,7 +769,12 @@ class MainActivity : ComponentActivity() {
           // 平板铺满整宽（不缩成手机窄栏），只加边距和列数；横屏矮屏收起大标题不挤台面
           BoxWithConstraints(
               Modifier.fillMaxSize()
-                  .background(Brush.verticalGradient(listOf(Cream, SkyBg)))
+                  .background(Brush.verticalGradient(when (theme) {
+                        "cream" -> listOf(Color(0xFFFFF6EA), Color(0xFFFFE9B8))
+                        "mint" -> listOf(Color(0xFFF2FFF7), Color(0xFFCDEEDD))
+                        "pink" -> listOf(Color(0xFFFFF5F8), Color(0xFFFFD9E2))
+                        else -> listOf(Cream, SkyBg)
+                    }))
                   // 左右滑动：右滑开侧边栏；左滑关侧边栏/从设置返回/工作区回聊天
                   .pointerInput(showSidebar, showSettings, zone) {
                       var total = 0f
@@ -921,6 +927,28 @@ class MainActivity : ComponentActivity() {
                             )
                             Text("直达工具不靠模型，任何模型都能开应用、设闹钟、查天气",
                                 color = SubInk, fontSize = 13.sp)
+                            Text("主题", color = Ink, fontSize = 16.sp,
+                                fontWeight = FontWeight.Bold)
+                            FlowRow(
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                verticalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                listOf("sky" to "浅蓝", "cream" to "奶油",
+                                    "mint" to "薄荷", "pink" to "粉").forEach { (id, label) ->
+                                    Box(
+                                        Modifier.clip(RoundedCornerShape(999.dp))
+                                            .background(if (theme == id) Accent
+                                                else Color.White.copy(alpha = 0.85f))
+                                            .clickable { theme = id; store.theme = id }
+                                            .padding(horizontal = 16.dp, vertical = 7.dp)
+                                    ) {
+                                        Text(label, fontSize = 13.sp,
+                                            color = if (theme == id) Color.White else Ink)
+                                    }
+                                }
+                            }
+                            Text("通用", color = Ink, fontSize = 16.sp,
+                                fontWeight = FontWeight.Bold)
                             Row(verticalAlignment = Alignment.CenterVertically) {
                                 Column(Modifier.weight(1f)) {
                                     Text("自动播报", color = Ink, fontSize = 15.sp)
@@ -1124,7 +1152,7 @@ class MainActivity : ComponentActivity() {
                             // 关于：版本写清，方便对版
                             Text("关于", color = Ink, fontSize = 16.sp,
                                 fontWeight = FontWeight.Bold)
-                            Text("AP2 v0.21.0 · 原生 Kotlin · 聊天/工作两区 · " +
+                            Text("AP2 v0.22.0 · 原生 Kotlin · 聊天/工作两区 · " +
                                 "右滑开侧边栏，左滑返回",
                                 color = SubInk, fontSize = 13.sp)
                             }
@@ -1690,15 +1718,43 @@ class MainActivity : ComponentActivity() {
                 Column(
                     Modifier.fillMaxHeight().fillMaxWidth(0.84f)
                         .widthIn(max = 340.dp)
-                        .background(Brush.verticalGradient(listOf(Cream, SkyBg)))
+                        .background(Brush.verticalGradient(when (theme) {
+                        "cream" -> listOf(Color(0xFFFFF6EA), Color(0xFFFFE9B8))
+                        "mint" -> listOf(Color(0xFFF2FFF7), Color(0xFFCDEEDD))
+                        "pink" -> listOf(Color(0xFFFFF5F8), Color(0xFFFFD9E2))
+                        else -> listOf(Cream, SkyBg)
+                    }))
                         .pointerInput(Unit) { detectTapGestures { } }
                         .verticalScroll(rememberScrollState())
                         .padding(20.dp),
                     verticalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Text("AP2", color = Ink, fontSize = 22.sp,
-                            fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f))
+                    // 顶部头像卡保留：头像+名称+模型，点开进设置
+                    Row(
+                        Modifier.fillMaxWidth().clip(RoundedCornerShape(20.dp))
+                            .background(Color.White.copy(alpha = 0.85f))
+                            .clickable {
+                                settingsSection = "settings"; showSettings = true
+                                showSidebar = false
+                            }.padding(14.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Box(
+                            Modifier.size(48.dp).clip(CircleShape)
+                                .background(Brush.linearGradient(
+                                    listOf(AccentLight, Accent))),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Text("AP2", color = Color.White, fontSize = 13.sp,
+                                fontWeight = FontWeight.Bold)
+                        }
+                        Spacer(Modifier.width(12.dp))
+                        Column(Modifier.weight(1f)) {
+                            Text("AP2", color = Ink, fontSize = 18.sp,
+                                fontWeight = FontWeight.Bold)
+                            Text(model + " · 本机待命", color = SubInk,
+                                fontSize = 12.sp, maxLines = 1)
+                        }
                         Text("✕", color = Ink, fontSize = 18.sp,
                             modifier = Modifier.clickable { showSidebar = false }
                                 .padding(horizontal = 10.dp, vertical = 4.dp))

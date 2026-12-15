@@ -272,6 +272,11 @@ class Store(ctx: Context) {
         get() = bool("auto_read", true)
         set(v) { sp.edit().putBoolean("auto_read", v).apply() }
 
+    /** 主题：sky 浅蓝 / cream 奶油 / mint 薄荷 / pink 粉。 */
+    var theme: String
+        get() = str("theme", "sky").ifEmpty { "sky" }
+        set(v) { sp.edit().putString("theme", v.trim().take(20)).apply() }
+
     var city: String
         get() = str("city", "")
         set(v) { sp.edit().putString("city", v.trim().take(50)).apply() }
