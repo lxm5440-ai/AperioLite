@@ -39,3 +39,10 @@
 
 - v0.41.4 run 49476657307 仍失败，本地 Kotlin 实编第一报错：`data/Data.kt:626 incorrect character literal`，反斜杠字符只写了一个。修复 v0.41.5+59 改双反斜杠；教训：python 写 Kotlin 转义后必须本地实编。
 - 本地实编继续定位：MainActivity App() 后多一个 `}` 把类提前关闭，后面成员函数全变 local function 连锁未解析。修复 v0.41.6+60 删多余闭合括号。
+
+## 2026-12-15 最新知识核查（v0.51.0+70）
+- 官方现状：Kotlin 2.5.0（2026-12-02）；Compose 1.13.1 / BOM 2026.12.00，需 Kotlin 2.2+、compileSdk 37.1、AGP 9.2+；Material 2 已弃用，FlowRow 后续由 FlexBox 替代，旧 BasicTextField/VisualTransformation 在 1.13 弃用。
+- 本版不硬跳 AGP9/compile37（单独迁移）：匹配升级 AGP 8.7.2 + Gradle 8.9 + Kotlin/Compose 编译器 2.1.21 + compileSdk 35（targetSdk 仍 34，避免 edge-to-edge 行为突变）+ Compose BOM 2025.02.00 + activity-compose 1.10.1 + core-ktx 1.15.0。
+- 核查：无 Material 2、无旧 BasicTextField；FlowRow/PasswordVisualTransformation 在当前 BOM 仍可用，升级 1.13 前再迁 FlexBox/TextFieldState；实验性 OptIn 仅 ExperimentalLayout/Foundation；lambda 内无 break/continue。
+- kotlinOptions 改 compilerOptions（新 DSL）。
+- 检查清单追加：升级先查 Kotlin↔Gradle↔AGP↔compileSdk↔BOM 匹配表；compileSdk 与 targetSdk 分开；弃用 API 先 grep 再升级；实验性语法不用。

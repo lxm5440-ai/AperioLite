@@ -19,6 +19,11 @@ import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.unit.Density
 import androidx.compose.animation.core.*
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.expandVertically
+import androidx.compose.animation.shrinkVertically
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
 import androidx.compose.ui.unit.IntOffset
 import kotlin.math.roundToInt
 import androidx.compose.ui.input.pointer.pointerInput
@@ -55,6 +60,7 @@ import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -172,9 +178,28 @@ class MainActivity : ComponentActivity() {
 
     override fun onCreate(b: Bundle?) {
         super.onCreate(b)
+        reopenFloatingDotIfAsked(intent)
         BuiltinPlugins.registerAll(this, 57)
         // 通知权限不在打开应用时就讨：设闹钟那一刻才按需申请（见确认执行处）
         setContent { App() }
+    }
+
+    override fun onNewIntent(intent: android.content.Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        reopenFloatingDotIfAsked(intent)
+    }
+
+    /** 拖到取消区隐藏后，点通知回来重新开启光点。 */
+    private fun reopenFloatingDotIfAsked(intent: android.content.Intent?) {
+        if (intent?.getBooleanExtra(
+                FloatingDotService.EXTRA_REOPEN_DOT, false) == true) {
+            intent.removeExtra(FloatingDotService.EXTRA_REOPEN_DOT)
+            runCatching {
+                startService(android.content.Intent(
+                    this, FloatingDotService::class.java))
+            }
+        }
     }
 
     override fun onResume() {
@@ -250,7 +275,84 @@ class MainActivity : ComponentActivity() {
         var pcStatus by remember { mutableStateOf("") }
         var pcBusy by remember { mutableStateOf(false) }
         var pcPairCode by remember { mutableStateOf(store.pcPairCode) }
+        var pcLinkMode by remember { mutableStateOf(store.pcLinkMode) }
+        var pcCmdText by remember { mutableStateOf("") }
+        var pcRemoteBusy by remember { mutableStateOf(false) }
+        var showPcQr by remember { mutableStateOf(false) }
+        var pcDangerConfirm by remember { mutableStateOf(false) }
+        // 发命令给电脑：局域网直连→点对点打洞→云端中转，实测选路线
+        fun sendPcCommand(kind: String, text: String, confirmed: Boolean) {
+            if (pcRemoteBusy) return
+            pcRemoteBusy = true
+            pcStatus = "正在连接电脑（先试直连，不通切云端）…"
+            Thread {
+                val (ok, msg) = PcRelay.sendCommand(store, kind, text,
+                    confirmed)
+                runOnUiThread {
+                    pcRemoteBusy = false
+                    nodeInboxTick++
+                    pcStatus = (if (ok) "" else "失败：") + msg
+                }
+            }.start()
+        }
+        // 电脑连接测试：扫码和手填共用；只动电脑连接，不影响 Muse 云端中转
+        fun testPcConnection(addrRaw: String, codeRaw: String) {
+            val addr = addrRaw.trim()
+            val host = addr.substringBefore(":")
+            val port = addr.substringAfter(":", "").toIntOrNull()
+            if (host.isEmpty() || port == null) {
+                pcStatus = "地址不对：填 地址:端口，如 192.168.1.10:8765"
+                return
+            }
+            pcAddress = addr
+            store.pcAddress = addr
+            pcPairCode = codeRaw.trim()
+            store.pcPairCode = pcPairCode
+            pcBusy = true; pcStatus = "正在连接 " + addr + "…"
+            Thread {
+                val ok = runCatching {
+                    val client = OkHttpClient.Builder()
+                        .connectTimeout(4, TimeUnit.SECONDS)
+                        .readTimeout(4, TimeUnit.SECONDS)
+                        .build()
+                    val rb = Request.Builder().url("http://" + addr + "/ping")
+                    if (store.pcPairCode.isNotEmpty()) {
+                        rb.header("X-AP2-Pair-Code", store.pcPairCode)
+                    }
+                    client.newCall(rb.build()).execute().use { it.isSuccessful }
+                }.getOrDefault(false)
+                runOnUiThread {
+                    pcBusy = false
+                    pcStatus = if (ok) "已连通电脑端 " + addr + "，可以传文件"
+                        else "连不上 " + addr + "：检查电脑端服务开没开、地址端口对不对、手机和电脑在不在同一网络"
+                }
+            }.start()
+        }
         var termuxStatus by remember { mutableStateOf("") }
+        // 手机终端配置（设置列表独立子页）：方式/超时/工作目录/测试
+        var terminalMode by remember { mutableStateOf(store.terminalMode) }
+        var terminalTimeout by remember { mutableStateOf(store.terminalTimeoutSec) }
+        var terminalWorkDir by remember { mutableStateOf(store.terminalWorkDir) }
+        var terminalTestCmd by remember { mutableStateOf("pwd") }
+        var terminalTestResult by remember { mutableStateOf("") }
+        var terminalTestBusy by remember { mutableStateOf(false) }
+        val optionChip: @Composable (String, Boolean, () -> Unit) -> Unit =
+            { label, selected, onClick ->
+                Box(
+                    Modifier.clip(RoundedCornerShape(999.dp))
+                        .background(if (selected) Accent
+                            else Color.White.copy(alpha = 0.9f))
+                        .border(1.dp, if (selected) Accent else AccentLight,
+                            RoundedCornerShape(999.dp))
+                        .clickable { onClick() }
+                        .padding(horizontal = 16.dp, vertical = 9.dp)
+                ) {
+                    Text(label, fontSize = 14.sp,
+                        color = if (selected) Color.White else Ink,
+                        fontWeight = if (selected) FontWeight.Bold
+                            else FontWeight.Normal)
+                }
+            }
         var chatFontScale by remember { mutableStateOf(store.chatFontScale) }
         var uiScale by remember { mutableStateOf(store.uiScale) }
         var favorites by remember { mutableStateOf(store.loadFavorites()) }
@@ -268,10 +370,6 @@ class MainActivity : ComponentActivity() {
         var appAccessQuery by remember { mutableStateOf("") }
         var multiSelect by remember { mutableStateOf(false) }
         var selectedMsgs by remember { mutableStateOf<Set<Int>>(emptySet()) }
-        var nodeTasks by remember { mutableStateOf(store.loadNodeTasks()) }
-        var nodeTaskCmd by remember { mutableStateOf("") }
-        var nodeTaskTime by remember { mutableStateOf("08:00") }
-        var nodeFiles by remember { mutableStateOf("") }
         var nodeServerOn by remember { mutableStateOf(NodeServer.running) }
         var nodeInboxTick by remember { mutableStateOf(0) }
         var museTaskText by remember { mutableStateOf("") }
@@ -307,16 +405,29 @@ class MainActivity : ComponentActivity() {
         var thinking by remember { mutableStateOf(store.thinkingLevel) }
         var showTopMenu by remember { mutableStateOf(false) }
         var useLocal by remember { mutableStateOf(store.useLocalModel) }
+        var useMuse by remember { mutableStateOf(store.useMuseModel) }
         var localName by remember { mutableStateOf(store.localModelName) }
         var localTick by remember { mutableStateOf(0) }
         var localBusyId by remember { mutableStateOf("") }
         var localProgress by remember { mutableStateOf(0) }
-        var modelTestBusy by remember { mutableStateOf(false) }
+        var modelTestBusyId by remember { mutableStateOf("") }
         var modelTestResult by remember { mutableStateOf("") }
         // 服务商模型列表（AP1 同步模型）：拉真实 ID 点选，不手填展示名
         var modelListBusy by remember { mutableStateOf(false) }
         var modelList by remember { mutableStateOf<List<Pair<String, String>>>(emptyList()) }
         var modelListQuery by remember { mutableStateOf("") }
+        // AP1 式模型选择：顶部供应商胶囊过滤；添加供应商图标网格+一页表单
+        var topProvider by remember { mutableStateOf("") }
+        var showProviderPicker by remember { mutableStateOf(false) }
+        var draftPreset by remember { mutableStateOf<ModelPreset?>(null) }
+        var draftName by remember { mutableStateOf("") }
+        var draftBase by remember { mutableStateOf("") }
+        var draftKey by remember { mutableStateOf("") }
+        var draftModel by remember { mutableStateOf("") }
+        var draftVoice by remember { mutableStateOf("") }
+        var draftAdvanced by remember { mutableStateOf(false) }
+        var draftTestBusy by remember { mutableStateOf(false) }
+        var draftTestResult by remember { mutableStateOf("") }
         var channelTick by remember { mutableStateOf(0) }
         var rootBusy by remember { mutableStateOf(false) }
         var voiceAutoSendText by remember { mutableStateOf<String?>(null) }
@@ -370,7 +481,8 @@ class MainActivity : ComponentActivity() {
             base = store.baseUrl; key = store.apiKey
             model = store.model; voiceModel = store.voiceModel
             thinking = store.thinkingLevel
-            useLocal = store.useLocalModel; localName = store.localModelName
+            useLocal = store.useLocalModel; useMuse = store.useMuseModel
+            localName = store.localModelName
             modelTestResult = ""; modelList = emptyList(); modelListQuery = ""
             CapabilityScanner.invalidate(); capabilityTick++
         }
@@ -851,7 +963,7 @@ class MainActivity : ComponentActivity() {
             }.start()
         }
 
-        // 扫码配对：扫对方（Muse/电脑/旧手机）二维码，自动填好配对信息，不手填
+        // 扫码配对：扫 Muse 或电脑端二维码，自动填好并连接，不手填
         val pairScanLauncher = rememberLauncherForActivityResult(
             ActivityResultContracts.StartActivityForResult()
         ) { result ->
@@ -878,13 +990,34 @@ class MainActivity : ComponentActivity() {
                             runOnUiThread { nodeInboxTick++; notice = msg }
                         }.start()
                     }
-                    "node" -> {
-                        pcAddress = o.optString("address")
-                        store.pcAddress = pcAddress
-                        pcPairCode = o.optString("code")
-                        store.pcPairCode = pcPairCode
-                        pcStatus = "扫码配对完成：" + pcAddress
-                        notice = pcStatus
+                    "pc-relay" -> {
+                        museRelayProvider = o.optString("provider", "github")
+                        store.museRelayProvider = museRelayProvider
+                        museRelayRepo = o.optString("repo")
+                        store.museRelayRepo = museRelayRepo
+                        store.pcRelaySecret = o.optString("secret")
+                        pcLinkMode = "remote"; store.pcLinkMode = "remote"
+                        notice = "电脑远程配对完成，同步中…"
+                        Thread {
+                            val (ok, msg) = PcRelay.sync(store)
+                            runOnUiThread { nodeInboxTick++; notice = msg }
+                        }.start()
+                    }
+                    "node", "pc", "computer" -> {
+                        // 电脑扫码优先：自动填地址和连接码，马上测试连接
+                        val addr = o.optString("address").ifBlank {
+                            val h = o.optString("host")
+                            val pt = o.optInt("port", 8765)
+                            if (h.isBlank()) "" else h + ":" + pt
+                        }
+                        val code = o.optString("code")
+                            .ifBlank { o.optString("pairCode") }
+                        if (addr.isBlank()) {
+                            notice = "二维码里没有电脑地址"
+                        } else {
+                            notice = "已扫到电脑端，正在连接…"
+                            testPcConnection(addr, code)
+                        }
                     }
                     else -> notice = "这不是 AP2 配对码"
                 }
@@ -1255,10 +1388,18 @@ class MainActivity : ComponentActivity() {
             // 忙/等确认时发送不许悄悄没反应、也不许覆盖掉正在等确认的工具
             if (busy) { notice = "正忙着，等这一件办完再发（已输入的内容不会丢）"; return }
             if (pending != null) { notice = "先确认或取消当前工具，再发下一句"; return }
+            if (useMuse && !MuseRelay.isPaired(store)) {
+                notice = "Muse 还没配对好，先去设备空间连接 Muse（输入不会丢）"
+                return
+            }
+            if (useMuse && pendingImageData.isNotEmpty()) {
+                notice = "Muse 中转看不了照片，换图片模型再发（输入不会丢）"
+                return
+            }
             // 超长上下文到上限：先让用户选，不静默截断；直达工具不靠上下文，不拦
             val directHit = if (pendingImageData.isEmpty())
                 DirectRouter.route(text, tools) else null
-            if (!useLocal && directHit == null && ContextBudget.atLimit(msgs, model) &&
+            if (!useLocal && !useMuse && directHit == null && ContextBudget.atLimit(msgs, model) &&
                 ContextBudget.usageChars(msgs) > contextBypassChars
             ) {
                 showContextLimit = true
@@ -1319,7 +1460,8 @@ class MainActivity : ComponentActivity() {
                 store.saveWorkPages(workPages)
             }
             // 附照片走图片模型，不走直达工具（免得一句话被路由截走、照片白附）
-            val tool = if (imageData.isEmpty()) DirectRouter.route(text, tools) else null
+            val tool = if (imageData.isEmpty() && !useMuse)
+                DirectRouter.route(text, tools) else null
             // 直达工具走 pendingWorkId 跟踪；模型路径用 activeWorkId，停止时回写
             if (tool != null) activeWorkId = null
             if (tool != null && tool.risk == Risk.BLOCK) {
@@ -1341,6 +1483,32 @@ class MainActivity : ComponentActivity() {
             } else if (tool != null) {
                 pendingWorkId = workId
                 pending = tool to text; activity = "等你确认：" + tool.name
+            } else if (useMuse) {
+                busy = true; activity = "已发给 Muse，等回复…"
+                msgs = msgs + Msg("assistant", "已发给 Muse，等回复…")
+                store.saveHistory(msgs); syncWorkPage()
+                val gen = Stop.generation
+                val payload = (if (isWork)
+                    "这是 AP2 工作区的任务，请直接处理并回结果。\n"
+                    else "这是 AP2 对话，请直接回复用户。\n") +
+                    msgs.dropLast(1).takeLast(20).joinToString("\n") {
+                        it.role + "：" + it.text
+                    }
+                Thread {
+                    val (ok, result) = MuseRelay.ask(store, payload) {
+                        Stop.stopped
+                    }
+                    runOnUiThread {
+                        if (gen != Stop.generation) return@runOnUiThread
+                        busy = false; activeWorkId = null
+                        msgs = msgs.dropLast(1) + Msg("assistant", result)
+                        store.saveHistory(msgs); syncWorkPage()
+                        nodeInboxTick++
+                        if (ok && autoRead && !Stop.stopped) {
+                            speaker.feed(result); speaker.flush()
+                        }
+                    }
+                }.start()
             } else {
                 busy = true; activity = "正在想…"
                 var reply = ""
@@ -1408,37 +1576,53 @@ class MainActivity : ComponentActivity() {
             if (!busy && pending == null && input.trim() == t.trim()) send()
         }
 
-        // 测试当前配置：和聊天同一请求通路，只显示成功/失败+简短原因
-        fun testModelConfig() {
-            if (modelTestBusy) return
-            val b = base.trim(); val k = key.trim(); val m = model.trim()
-            modelTestResult = when {
-                !b.startsWith("https://") -> "失败：地址要以 https:// 开头"
-                k.isEmpty() -> "失败：没填密钥"
-                m.isEmpty() -> "失败：没填模型"
+        // 测试一份模型配置：每张配置卡都有按钮，真发请求验证地址/密钥/模型名。
+        // 当前配置测界面里正在填的值（未保存也测得出）；其它配置测它自己存的值，不切换。
+        fun testModelConfig(prof: ModelProfile? = null) {
+            if (modelTestBusyId.isNotEmpty()) return
+            val targetId = prof?.id ?: currentProfileId
+            val useDraft = prof == null || prof.id == currentProfileId
+            val b = (if (useDraft) base else prof!!.baseUrl).trim()
+            val k = (if (useDraft) key else store.profileApiKey(prof!!.id)).trim()
+            val m = (if (useDraft) model else prof!!.model).trim()
+            fun stamp() = java.text.SimpleDateFormat("HH:mm:ss",
+                java.util.Locale.CHINA).format(java.util.Date())
+            fun finish(ok: Boolean, msg: String) {
+                store.recordProfileTest(targetId, ok, msg)
+                profiles = store.profiles()
+                modelTestResult = (if (ok) "✓ 成功 · " else "✕ 失败 · ") +
+                    stamp() + if (msg.isNotEmpty()) "：" + msg else ""
+            }
+            val invalid = when {
+                b.isEmpty() -> "没填接口地址"
+                !b.startsWith("https://") -> "地址要以 https:// 开头"
+                k.isEmpty() -> "没填密钥"
+                m.isEmpty() -> "没填模型"
                 else -> ""
             }
-            if (modelTestResult.isNotEmpty()) return
-            modelTestBusy = true; modelTestResult = "测试中…"
+            if (invalid.isNotEmpty()) { finish(false, invalid); return }
+            modelTestBusyId = targetId; modelTestResult = "测试中…"
             Thread {
                 val body = JSONObject().put("model", m)
                     .put("messages", JSONArray().put(
                         JSONObject().put("role", "user").put("content", "hi")))
                     .put("stream", false).put("max_tokens", 16)
+                var ok = false
                 val result = try {
                     httpClient.newBuilder()
                         .connectTimeout(15, TimeUnit.SECONDS)
                         .readTimeout(30, TimeUnit.SECONDS).build()
                         .newCall(modelRequest(b, k, body)).execute().use { r ->
-                            if (r.isSuccessful) "成功"
+                            if (r.isSuccessful) { ok = true; "地址、密钥、模型都可用" }
                             else httpErrorText(r.code, r.body?.string()?.take(500))
+                                .removePrefix("失败：").removePrefix("失败")
                         }
                 } catch (e: java.net.SocketTimeoutException) {
-                    "失败：超时"
+                    "超时，检查网络或地址"
                 } catch (_: Exception) {
-                    "失败：网络不通或地址不对"
+                    "网络不通或地址不对"
                 }
-                runOnUiThread { modelTestBusy = false; modelTestResult = result }
+                runOnUiThread { modelTestBusyId = ""; finish(ok, result) }
             }.start()
         }
 
@@ -1569,6 +1753,229 @@ class MainActivity : ComponentActivity() {
                 baseDensity.density * uiScale, baseDensity.fontScale)
         ) {
         val settingsMid: @Composable ColumnScope.() -> Unit = {
+                            if (settingsSection == "terminal") {
+                            // 手机终端配置：内置做满不依赖 Termux；已装 Termux 可选
+                            val termuxInstalled = remember(resumeTick) {
+                                runCatching {
+                                    packageManager.getPackageInfo("com.termux", 0); true
+                                }.getOrDefault(false)
+                            }
+                            SectionCard("终端方式", "内置直接能用；Termux 已装才可选，不强制") {
+                                Row(verticalAlignment = Alignment.CenterVertically) {
+                                    Box(
+                                        Modifier.size(9.dp).clip(CircleShape)
+                                            .background(Color(0xFF58C98B))
+                                            .border(1.5.dp, Color.White, CircleShape))
+                                    Spacer(Modifier.width(8.dp))
+                                    Text("内置终端已就绪，不用装别的",
+                                        color = Ink, fontSize = 14.sp,
+                                        fontWeight = FontWeight.Bold)
+                                }
+                                FlowRow(
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                                ) {
+                                    optionChip("内置终端", terminalMode == "builtin") {
+                                        terminalMode = "builtin"
+                                        store.terminalMode = "builtin"
+                                        terminalTestResult = ""
+                                    }
+                                    if (termuxInstalled) {
+                                        optionChip("Termux（可选）",
+                                            terminalMode == "termux") {
+                                            terminalMode = "termux"
+                                            store.terminalMode = "termux"
+                                            terminalTestResult = ""
+                                        }
+                                    }
+                                }
+                                if (termuxInstalled && terminalMode == "termux") {
+                                    Text("走 Termux 需要它允许外部应用：" +
+                                        "在 Termux 的 ~/.termux/termux.properties " +
+                                        "加 allow-external-apps=true 后重启 Termux。",
+                                        color = SubInk, fontSize = 13.sp)
+                                    Row(horizontalArrangement =
+                                        Arrangement.spacedBy(8.dp)) {
+                                        OutlinedButton(onClick = {
+                                            val cm = getSystemService(
+                                                android.content.Context.CLIPBOARD_SERVICE)
+                                                as android.content.ClipboardManager
+                                            cm.setPrimaryClip(android.content.ClipData
+                                                .newPlainText("termux",
+                                                    "allow-external-apps=true"))
+                                            notice = "已复制配置行，去 Termux 粘贴"
+                                        }, shape = RoundedCornerShape(999.dp)) {
+                                            Text("复制配置行", color = Accent)
+                                        }
+                                        OutlinedButton(onClick = {
+                                            val intent = packageManager
+                                                .getLaunchIntentForPackage("com.termux")
+                                            if (intent == null) {
+                                                termuxStatus = "打不开 Termux，检查它是否被停用"
+                                            } else runCatching {
+                                                startActivity(intent)
+                                            }.onFailure {
+                                                termuxStatus = "打不开 Termux，检查它是否被停用"
+                                            }
+                                        }, shape = RoundedCornerShape(999.dp)) {
+                                            Text("打开 Termux", color = Accent)
+                                        }
+                                    }
+                                    if (termuxStatus.isNotEmpty()) {
+                                        Text(termuxStatus, color = SubInk,
+                                            fontSize = 13.sp)
+                                    }
+                                }
+                            }
+                            SectionCard("运行设置", "超时和工作目录，保存后终端工具和测试都按这个走") {
+                                Text("超时", color = Ink, fontSize = 14.sp,
+                                    fontWeight = FontWeight.Bold)
+                                FlowRow(
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                                ) {
+                                    listOf(5, 15, 30, 60).forEach { sec ->
+                                        optionChip(sec.toString() + " 秒",
+                                            terminalTimeout == sec) {
+                                            terminalTimeout = sec
+                                            store.terminalTimeoutSec = sec
+                                        }
+                                    }
+                                }
+                                Text("工作目录", color = Ink, fontSize = 14.sp,
+                                    fontWeight = FontWeight.Bold)
+                                FlowRow(
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                                ) {
+                                    listOf(
+                                        "app" to "应用目录",
+                                        "download" to "下载目录",
+                                        "termux_home" to "Termux 主目录"
+                                    ).forEach { (id, label) ->
+                                        optionChip(label, terminalWorkDir == id) {
+                                            terminalWorkDir = id
+                                            store.terminalWorkDir = id
+                                        }
+                                    }
+                                }
+                                Text("可用命令：date、pwd、whoami、id、uname、" +
+                                    "echo 文字、ls、cat 文件、df。删除/改系统不走终端。",
+                                    color = SubInk, fontSize = 13.sp)
+                            }
+                            SectionCard("测试终端", "真跑一条，成功失败当场看") {
+                                FlowRow(
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                                ) {
+                                    listOf("pwd", "date", "whoami", "ls", "uname")
+                                        .forEach { cmd ->
+                                            optionChip(cmd, terminalTestCmd == cmd) {
+                                                terminalTestCmd = cmd
+                                            }
+                                        }
+                                }
+                                Button(
+                                    onClick = {
+                                        if (terminalTestBusy) return@Button
+                                        terminalTestBusy = true
+                                        terminalTestResult = "正在跑「" +
+                                            terminalTestCmd + "」…"
+                                        val cmd = terminalTestCmd
+                                        val mode = terminalMode
+                                        val timeout = terminalTimeout
+                                        val workDir = terminalWorkDir
+                                        Thread {
+                                            val result = if (mode == "termux") {
+                                                try {
+                                                    val intent = android.content.Intent(
+                                                        "com.termux.RUN_COMMAND").apply {
+                                                        setClassName("com.termux",
+                                                            "com.termux.app.RunCommandService")
+                                                        putExtra(
+                                                            "com.termux.RUN_COMMAND_PATH",
+                                                            "/data/data/com.termux/files/usr/bin/" +
+                                                                cmd.substringBefore(" "))
+                                                        putExtra(
+                                                            "com.termux.RUN_COMMAND_ARGUMENTS",
+                                                            cmd.split(" ").drop(1)
+                                                                .toTypedArray())
+                                                        putExtra(
+                                                            "com.termux.RUN_COMMAND_BACKGROUND",
+                                                            true)
+                                                    }
+                                                    startService(intent)
+                                                    "✓ 已发给 Termux 执行「" + cmd + "」"
+                                                } catch (_: Exception) {
+                                                    "✕ Termux 没授权外部应用，" +
+                                                        "按上面步骤改配置后重启 Termux"
+                                                }
+                                            } else try {
+                                                val dir = when (workDir) {
+                                                    "download" -> android.os.Environment
+                                                        .getExternalStoragePublicDirectory(
+                                                            android.os.Environment
+                                                                .DIRECTORY_DOWNLOAD)
+                                                    "termux_home" -> java.io.File(
+                                                        "/data/data/com.termux/files/home")
+                                                    else -> filesDir
+                                                }.takeIf { it.isDirectory } ?: filesDir
+                                                val proc = ProcessBuilder(
+                                                    cmd.split(" "))
+                                                    .directory(dir)
+                                                    .redirectErrorStream(true).start()
+                                                val finished = proc.waitFor(
+                                                    timeout.toLong(),
+                                                    java.util.concurrent.TimeUnit.SECONDS)
+                                                if (!finished) {
+                                                    proc.destroyForcibly()
+                                                    "✕ 超时（" + timeout + " 秒）已停"
+                                                } else {
+                                                    val out = proc.inputStream
+                                                        .bufferedReader().readText()
+                                                        .take(800)
+                                                    if (proc.exitValue() == 0) {
+                                                        "✓ 成功\n" + out.ifBlank {
+                                                            "已执行，无输出" }
+                                                    } else {
+                                                        "✕ 失败（退出码 " +
+                                                            proc.exitValue() + "）\n" + out
+                                                    }
+                                                }
+                                            } catch (_: Exception) {
+                                                "✕ 内置终端启动失败，可重试"
+                                            }
+                                            runOnUiThread {
+                                                terminalTestBusy = false
+                                                terminalTestResult = result
+                                            }
+                                        }.start()
+                                    },
+                                    enabled = !terminalTestBusy,
+                                    colors = ButtonDefaults.buttonColors(
+                                        containerColor = Accent),
+                                    shape = RoundedCornerShape(999.dp),
+                                    modifier = Modifier.fillMaxWidth()
+                                        .heightIn(min = 52.dp)
+                                ) {
+                                    Text(if (terminalTestBusy) "测试中…"
+                                        else "测试「" + terminalTestCmd + "」",
+                                        fontSize = 16.sp,
+                                        fontWeight = FontWeight.Bold)
+                                }
+                                if (terminalTestResult.isNotEmpty()) {
+                                    Text(terminalTestResult, fontSize = 14.sp,
+                                        fontWeight = FontWeight.Bold,
+                                        color = when {
+                                            terminalTestResult.startsWith("✓") ->
+                                                Color(0xFF1E9E57)
+                                            terminalTestResult.startsWith("✕") ->
+                                                Color(0xFFD93A2B)
+                                            else -> SubInk
+                                        })
+                                }
+                            }
+                            }
                             if (settingsSection == "permissions") {
                             // 权限就是权限：独立页，只管权限与办事通道，不混模型/通用
                             SectionCard("权限与通道", "只在用到时才需要，不开也能聊天",
@@ -1629,7 +2036,7 @@ class MainActivity : ComponentActivity() {
                                     Text("唤醒「小欧小欧」", color = Ink, fontSize = 15.sp)
                                     Text("前台服务待命听唤醒词，耗电会增加", color = SubInk, fontSize = 13.sp)
                                 }
-                                Switch(checked = wakeOn, onCheckedChange = { on ->
+                                CompactSwitch(checked = wakeOn, onCheckedChange = { on ->
                                     if (on && checkSelfPermission(
                                             android.Manifest.permission.RECORD_AUDIO) !=
                                         android.content.pm.PackageManager.PERMISSION_GRANTED) {
@@ -1658,7 +2065,7 @@ class MainActivity : ComponentActivity() {
                                     var dotOn by remember {
                                         mutableStateOf(FloatingDotService.running)
                                     }
-                                    Switch(checked = dotOn, onCheckedChange = { on ->
+                                    CompactSwitch(checked = dotOn, onCheckedChange = { on ->
                                         val intent = android.content.Intent(
                                             this@MainActivity,
                                             FloatingDotService::class.java)
@@ -1690,93 +2097,29 @@ class MainActivity : ComponentActivity() {
                                     }.onFailure { notice = "打不开应用设置页" }
                                 }.padding(vertical = 6.dp))
                             Spacer(Modifier.height(4.dp))
-                            // 通道策略：面向所有人，优先已有通道；办不了才中文引导开启，不写死只 Shizuku。
+                            // 内置终端：不依赖 Termux，状态和配置在这里看、点进改
                             Spacer(Modifier.height(8.dp))
-                            Text("终端 / Termux", color = Ink, fontSize = 15.sp,
-                                fontWeight = FontWeight.Bold)
-                            val termuxInstalled = remember(resumeTick) {
-                                runCatching {
-                                    packageManager.getPackageInfo("com.termux", 0); true
-                                }.getOrDefault(false)
-                            }
-                            Text(
-                                if (termuxInstalled) "已装 Termux"
-                                else "未装 Termux（内置终端白名单命令仍可用）",
-                                color = SubInk, fontSize = 13.sp)
-                            Text("授权步骤：在 Termux 里编辑 ~/.termux/termux.properties，" +
-                                "加一行 allow-external-apps=true，保存后重启 Termux。" +
-                                "这一步在 Termux 自己的配置文件里，不在安卓系统设置里找。",
-                                color = SubInk, fontSize = 13.sp)
-                            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                                OutlinedButton(onClick = {
-                                    val cm = getSystemService(
-                                        android.content.Context.CLIPBOARD_SERVICE)
-                                        as android.content.ClipboardManager
-                                    cm.setPrimaryClip(android.content.ClipData
-                                        .newPlainText("termux",
-                                            "allow-external-apps=true"))
-                                    notice = "已复制配置行，去 Termux 粘贴"
-                                }, shape = RoundedCornerShape(16.dp),
-                                    modifier = Modifier.fillMaxWidth().heightIn(min = 52.dp),
-                                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 12.dp)) {
-                                    Text("复制配置行", color = Accent, maxLines = 1)
+                            Row(
+                                Modifier.fillMaxWidth()
+                                    .clip(RoundedCornerShape(16.dp))
+                                    .background(Color.White.copy(alpha = 0.72f))
+                                    .border(1.dp, Color.White.copy(alpha = 0.95f),
+                                        RoundedCornerShape(16.dp))
+                                    .clickable { settingsSection = "terminal" }
+                                    .padding(horizontal = 10.dp, vertical = 8.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Column(Modifier.weight(1f)) {
+                                    Text("内置终端", color = Ink, fontSize = 15.sp,
+                                        fontWeight = FontWeight.Bold)
+                                    Text("已就绪 · " +
+                                        if (terminalMode == "termux")
+                                            "当前走 Termux（可选通道）"
+                                        else "当前走内置，不用装别的",
+                                        color = SubInk, fontSize = 13.sp)
                                 }
-                                OutlinedButton(onClick = {
-                                    val intent = packageManager
-                                        .getLaunchIntentForPackage("com.termux")
-                                    if (intent == null) {
-                                        // 没装就引导官方下载，装完回 AP2 自动重检
-                                        termuxStatus = "未装 Termux，去官方下载，装完回来自动检测"
-                                        if (!openCustomTab(
-                                                "https://f-droid.org/packages/com.termux/")) {
-                                            browserUrl =
-                                                "https://f-droid.org/packages/com.termux/"
-                                        }
-                                    } else runCatching { startActivity(intent) }
-                                        .onFailure {
-                                            termuxStatus = "打不开 Termux，检查它是否被停用"
-                                        }
-                                }, shape = RoundedCornerShape(16.dp),
-                                    modifier = Modifier.fillMaxWidth().heightIn(min = 52.dp),
-                                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 12.dp)) {
-                                    Text(if (termuxInstalled) "打开 Termux" else "装 Termux",
-                                        color = Accent, maxLines = 1)
-                                }
-                                OutlinedButton(onClick = {
-                                    termuxStatus = if (!termuxInstalled) {
-                                        if (!openCustomTab(
-                                                "https://f-droid.org/packages/com.termux/")) {
-                                            browserUrl =
-                                                "https://f-droid.org/packages/com.termux/"
-                                        }
-                                        "未装 Termux，已打开官方下载，装完回来自动检测"
-                                    } else try {
-                                        val intent = android.content.Intent(
-                                            "com.termux.RUN_COMMAND").apply {
-                                            setClassName("com.termux",
-                                                "com.termux.app.RunCommandService")
-                                            putExtra("com.termux.RUN_COMMAND_PATH",
-                                                "/data/data/com.termux/files/usr/bin/echo")
-                                            putExtra("com.termux.RUN_COMMAND_ARGUMENTS",
-                                                arrayOf("AP2"))
-                                            putExtra("com.termux.RUN_COMMAND_BACKGROUND",
-                                                true)
-                                        }
-                                        startService(intent)
-                                        "检测已发出：没报错说明外部应用权限已开；" +
-                                            "若 Termux 弹拒绝，按上面步骤改配置文件后重启 Termux 再试"
-                                    } catch (_: Exception) {
-                                        "检测失败：Termux 没授权外部应用，按上面步骤改 " +
-                                            "~/.termux/termux.properties 后重启 Termux 再重试"
-                                    }
-                                }, shape = RoundedCornerShape(16.dp),
-                                    modifier = Modifier.fillMaxWidth().heightIn(min = 52.dp),
-                                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 12.dp)) {
-                                    Text("检测授权", color = Accent, maxLines = 1)
-                                }
-                            }
-                            if (termuxStatus.isNotEmpty()) {
-                                Text(termuxStatus, color = SubInk, fontSize = 13.sp)
+                                Text("配置 ›", color = Accent, fontSize = 14.sp,
+                                    fontWeight = FontWeight.Bold)
                             }
                             Spacer(Modifier.height(8.dp))
                             // Shizuku / Tailscale：装了直达应用开启，没装引导官方下载，
@@ -1946,7 +2289,7 @@ class MainActivity : ComponentActivity() {
                             // 关于：版本写清，方便对版
                             SectionCard("关于", "") {
                             Row(verticalAlignment = Alignment.CenterVertically) {
-                            Text("AP2 v0.41.6", color = Ink, fontSize = 15.sp,
+                            Text("AP2 v0.51.0", color = Ink, fontSize = 15.sp,
                                 modifier = Modifier.weight(1f))
                             Text("检查更新", color = Accent, fontSize = 14.sp,
                                 modifier = Modifier.clickable {
@@ -1991,7 +2334,7 @@ class MainActivity : ComponentActivity() {
                                             notice = when {
                                                 latest == null ->
                                                     "检查更新失败：连不上 GitHub"
-                                                !newer -> "已是最新版 v0.41.6"
+                                                !newer -> "已是最新版 v0.51.0"
                                                 else -> "有新版 v" + latest +
                                                     "，已打开构建页"
                                             }
@@ -2039,7 +2382,7 @@ class MainActivity : ComponentActivity() {
                                     colors = ButtonDefaults.buttonColors(
                                         containerColor = Accent),
                                     shape = RoundedCornerShape(16.dp),
-                                    modifier = Modifier.fillMaxWidth().height(50.dp)
+                                    modifier = Modifier.fillMaxWidth().height(44.dp)
                                 ) {
                                     Text("GitHub 网页登录 / 生成令牌",
                                         fontSize = 16.sp)
@@ -2184,7 +2527,7 @@ class MainActivity : ComponentActivity() {
                                     } else {
                                         store.baseUrl = acctId.trim()
                                         store.apiKey = secret
-                                        store.useLocalModel = false
+                                        store.useLocalModel = false; store.useMuseModel = false
                                         refreshModelState()
                                         notice = "已用作当前模型接口，去模型配置填模型名后测试"
                                     }
@@ -2245,10 +2588,10 @@ class MainActivity : ComponentActivity() {
                                     runOnUiThread { cloudBusy = false; cloudStatus = r.text }
                                 }.start()
                             }, enabled = !cloudBusy, shape = RoundedCornerShape(16.dp),
-                                modifier = Modifier.fillMaxWidth().height(50.dp)) {
+                                modifier = Modifier.fillMaxWidth().height(44.dp)) {
                                 Text("验证账号", color = Accent)
                             }
-                            Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                                 Button(
                                     onClick = {
                                         if (cloudBusy) return@Button
@@ -2284,7 +2627,7 @@ class MainActivity : ComponentActivity() {
                                     enabled = !cloudBusy,
                                     colors = ButtonDefaults.buttonColors(containerColor = Accent),
                                     shape = RoundedCornerShape(16.dp),
-                                    modifier = Modifier.weight(1f).height(50.dp)
+                                    modifier = Modifier.weight(1f).height(44.dp)
                                 ) { Text(if (cloudBusy) "处理中…" else "备份") }
                                 OutlinedButton(
                                     onClick = {
@@ -2303,7 +2646,7 @@ class MainActivity : ComponentActivity() {
                                     },
                                     enabled = !cloudBusy,
                                     shape = RoundedCornerShape(16.dp),
-                                    modifier = Modifier.weight(1f).height(50.dp)
+                                    modifier = Modifier.weight(1f).height(44.dp)
                                 ) { Text("恢复", color = Accent) }
                             }
                             }
@@ -2340,7 +2683,7 @@ class MainActivity : ComponentActivity() {
                                                 .background(Color.White.copy(alpha = 0.75f))
                                                 .border(1.dp, Color.White.copy(alpha = 0.9f),
                                                     RoundedCornerShape(18.dp))
-                                                .padding(horizontal = 14.dp, vertical = 10.dp)
+                                                .padding(horizontal = 10.dp, vertical = 6.dp)
                                         ) {
                                             Row(verticalAlignment = Alignment.CenterVertically) {
                                                 Column(Modifier.weight(1f)) {
@@ -2363,7 +2706,9 @@ class MainActivity : ComponentActivity() {
                                                         (if (m.description.isNotEmpty())
                                                             m.description + " · " else "") +
                                                             "版本 " + m.version + " · 来源 " + m.source,
-                                                        color = SubInk, fontSize = 12.sp)
+                                                        color = SubInk, fontSize = 11.sp,
+                                                        maxLines = 1,
+                                                        overflow = TextOverflow.Ellipsis)
                                                 }
                                                 if (!m.essential) {
                                                     Text("删除", color = Coral, fontSize = 14.sp,
@@ -2371,7 +2716,7 @@ class MainActivity : ComponentActivity() {
                                                             .clickable { pluginToDelete = m }
                                                             .padding(horizontal = 10.dp, vertical = 8.dp))
                                                 }
-                                                Switch(
+                                                CompactSwitch(
                                                     checked = PluginRegistry.isEnabled(m.id),
                                                     onCheckedChange = { on ->
                                                         PluginRegistry.setEnabled(m.id, on)
@@ -2414,16 +2759,16 @@ class MainActivity : ComponentActivity() {
                                         colors = ButtonDefaults.buttonColors(
                                             containerColor = Accent),
                                         shape = RoundedCornerShape(16.dp),
-                                        modifier = Modifier.fillMaxWidth().height(50.dp)
+                                        modifier = Modifier.fillMaxWidth().height(44.dp)
                                     ) { Text("导入脚本 / 插件包文件") }
                                     Text("支持 .js 脚本、.json 代码包、.toolpkg 包" +
                                         "（manifest.json + main.js）；AP1 高级包接口暂不兼容会明说",
                                         color = SubInk, fontSize = 12.sp)
-                                    Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                                         OutlinedButton(
                                             onClick = { openScriptEditor(null) },
                                             shape = RoundedCornerShape(16.dp),
-                                            modifier = Modifier.weight(1f).height(50.dp)
+                                            modifier = Modifier.weight(1f).height(44.dp)
                                         ) { Text("粘贴代码", color = Ink) }
                                         OutlinedButton(
                                             onClick = {
@@ -2434,30 +2779,75 @@ class MainActivity : ComponentActivity() {
                                                 scriptCode = CodePluginStore.TEMPLATE
                                             },
                                             shape = RoundedCornerShape(16.dp),
-                                            modifier = Modifier.weight(1f).height(50.dp)
+                                            modifier = Modifier.weight(1f).height(44.dp)
                                         ) { Text("新建脚本模板", color = Ink) }
                                     }
                                 }
                             }
                             if (settingsSection == "device") {
                                 // 设备空间独立页：手机连接电脑端传文件，不进设置
-                                SectionCard("设备状态",
-                                    "连接电脑端传文件；电脑端没开接收服务时如实显示未连接",
-                                    listOf(Color.White.copy(alpha = 0.92f), Color(0xFFD6EBFF))) {
+                                DeviceCard("设备状态",
+                                    listOf(Color(0xFFF4FAFF), Color(0xFFD6EBFF),
+                                        Color(0xFFFFE3EC))) {
                                     Row(verticalAlignment = Alignment.CenterVertically) {
                                         DeviceSpaceIcon(56.dp)
                                         Spacer(Modifier.width(14.dp))
-                                        Column(Modifier.weight(1f)) {
+                                        Column(Modifier.weight(1f),
+                                            verticalArrangement =
+                                                Arrangement.spacedBy(6.dp)) {
                                             Text(
                                                 if (pcStatus.contains("已连通电脑端")) "电脑端已连通"
                                                 else "未连接 · 待电脑端开启",
                                                 color = Ink, fontSize = 16.sp,
                                                 fontWeight = FontWeight.Bold)
-                                            Text(
-                                                if (pcAddress.isBlank())
-                                                    "还没填电脑端地址，填好先测连通"
-                                                else "电脑端：" + pcAddress,
-                                                color = SubInk, fontSize = 13.sp)
+                                            val routeTick = nodeInboxTick
+                                            DeviceStatusLine(
+                                                "电脑局域网：" +
+                                                    if (pcAddress.isBlank())
+                                                        "未填地址"
+                                                    else pcAddress,
+                                                pcAddress.isNotBlank())
+                                            DeviceStatusLine(
+                                                "电脑远程：" + when {
+                                                    !PcRelay.isPaired(store) ->
+                                                        "未配对"
+                                                    System.currentTimeMillis() -
+                                                        store.pcRemoteOnlineAt <
+                                                        90_000 ->
+                                                        "在线"
+                                                    store.pcRelayLastSync > 0 ->
+                                                        "已配对，电脑未在线"
+                                                    else -> "已配对，待同步"
+                                                } + " · 当前路线：" + when (
+                                                    store.pcRoute) {
+                                                    "lan" -> "局域网直连"
+                                                    "p2p" -> "点对点直连"
+                                                    "cloud" -> "云端中转"
+                                                    else -> "未连接"
+                                                } + if (store
+                                                        .pcRouteLatencyMs >= 0)
+                                                    " " + store
+                                                        .pcRouteLatencyMs +
+                                                        "ms" else "",
+                                                PcRelay.isPaired(store) &&
+                                                    System.currentTimeMillis() -
+                                                        store.pcRemoteOnlineAt <
+                                                        90_000)
+                                            // Muse 状态单独显示，与电脑连接互不影响
+                                            val museTick = nodeInboxTick
+                                            DeviceStatusLine(
+                                                "Muse：" + when {
+                                                    !store.accountConfigured(
+                                                        store.museRelayProvider) ->
+                                                        "未登录中转账号"
+                                                    store.museRelayLastSync > 0 ->
+                                                        "云端中转已同步"
+                                                    store.museRelaySecret
+                                                        .isNotEmpty() ->
+                                                        "已配对，待同步"
+                                                    else -> "未配对"
+                                                },
+                                                store.museRelayLastSync > 0)
                                         }
                                         Box(
                                             Modifier.clip(RoundedCornerShape(999.dp))
@@ -2465,70 +2855,103 @@ class MainActivity : ComponentActivity() {
                                                     Color(0xFFCDEEDD) else Color(0xFFFFE9B8))
                                                 .padding(horizontal = 10.dp, vertical = 4.dp)
                                         ) {
-                                            Text(if (pcStatus.contains("已连通电脑端")) "已连接" else "未连接",
-                                                color = Ink, fontSize = 12.sp,
-                                                fontWeight = FontWeight.Bold)
+                                            Row(verticalAlignment =
+                                                Alignment.CenterVertically) {
+                                                Box(Modifier.size(8.dp)
+                                                    .clip(CircleShape)
+                                                    .background(
+                                                        if (pcStatus.contains(
+                                                                "已连通电脑端"))
+                                                            Color(0xFF58C98B)
+                                                        else BusyAmber)
+                                                    .border(1.5.dp,
+                                                        Color.White,
+                                                        CircleShape))
+                                                Spacer(Modifier.width(6.dp))
+                                                Text(if (pcStatus.contains("已连通电脑端")) "已连接" else "未连接",
+                                                    color = Ink, fontSize = 12.sp,
+                                                    fontWeight = FontWeight.Bold,
+                                                    maxLines = 1)
+                                            }
                                         }
                                     }
                                 }
-                                SectionCard("连接电脑端",
-                                    "同局域网填局域网地址；不在同一网络时两边都开 Tailscale，填电脑的 Tailscale 地址（100 开头或 .ts.net 结尾）") {
+                                DeviceCard("连接电脑端",
+                                    listOf(Color(0xFFF4FAFF), Color(0xFFE3F0FF),
+                                        Color(0xFFCDEEDD))) {
+                                    Row(horizontalArrangement =
+                                        Arrangement.spacedBy(6.dp),
+                                        modifier = Modifier.fillMaxWidth()
+                                            .clip(RoundedCornerShape(999.dp))
+                                            .background(Color(0xFFE3F0FF))
+                                            .padding(4.dp)) {
+                                        listOf("lan" to "局域网直连",
+                                            "remote" to "云端远程")
+                                            .forEach { (mode, label) ->
+                                                if (pcLinkMode == mode) {
+                                                    Button(onClick = {},
+                                                        colors = ButtonDefaults
+                                                            .buttonColors(
+                                                                containerColor =
+                                                                    Accent),
+                                                        shape =
+                                                            RoundedCornerShape(
+                                                                999.dp),
+                                                        modifier = Modifier
+                                                            .weight(1f)
+                                                            .heightIn(min = 44.dp)) {
+                                                        Text(label)
+                                                    }
+                                                } else {
+                                                    OutlinedButton(onClick = {
+                                                        pcLinkMode = mode
+                                                        store.pcLinkMode = mode
+                                                    }, shape =
+                                                        RoundedCornerShape(
+                                                            999.dp),
+                                                    modifier = Modifier
+                                                        .weight(1f)
+                                                        .heightIn(min = 44.dp)) {
+                                                        Text(label,
+                                                            color = Accent)
+                                                    }
+                                                }
+                                            }
+                                    }
+                                    if (pcLinkMode == "lan") {
+                                    Button(
+                                        onClick = {
+                                            val intent = com.google.zxing.integration.android.IntentIntegrator(this@MainActivity)
+                                                .setDesiredBarcodeFormats(com.google.zxing.integration.android.IntentIntegrator.QR_CODE)
+                                                .setPrompt("扫电脑端二维码").setBeepEnabled(false).createScanIntent()
+                                            pairScanLauncher.launch(intent)
+                                        },
+                                        enabled = !pcBusy,
+                                        colors = ButtonDefaults.buttonColors(
+                                            containerColor = Accent),
+                                        shape = RoundedCornerShape(999.dp),
+                                        modifier = Modifier.fillMaxWidth().heightIn(min = 52.dp)
+                                    ) { Text("扫码连接电脑") }
+                                    Text("或手填（兜底）", color = SubInk, fontSize = 13.sp)
                                     OutlinedTextField(pcAddress, { pcAddress = it; pcStatus = "" },
-                                        label = { Text("电脑端地址，如 192.168.1.10:8765 或 100.x.x.x:8765") },
+                                        label = { Text("电脑端地址，如 192.168.1.10:8765") },
                                         modifier = Modifier.fillMaxWidth(),
-                                        shape = RoundedCornerShape(16.dp))
+                                        shape = RoundedCornerShape(999.dp))
                                     OutlinedTextField(pcPairCode,
                                         { pcPairCode = it; store.pcPairCode = it },
-                                        label = { Text("跨网连接码（电脑端显示的码，可空）") },
+                                        label = { Text("连接码（电脑端显示的码，可空）") },
                                         modifier = Modifier.fillMaxWidth(),
-                                        shape = RoundedCornerShape(16.dp))
-                                    Text("电脑端没开接收服务时连不上，会明说，不假装已连接。",
-                                        color = SubInk, fontSize = 13.sp)
-                                    if (pcStatus.isNotEmpty())
-                                        Text(pcStatus, color = SubInk, fontSize = 13.sp)
-                                    Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                                        shape = RoundedCornerShape(999.dp))
+                                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                                         Button(
                                             onClick = {
-                                                val addr = pcAddress.trim()
-                                                val host = addr.substringBefore(":")
-                                                val port = addr.substringAfter(":", "")
-                                                    .toIntOrNull()
-                                                if (host.isEmpty() || port == null) {
-                                                    pcStatus = "地址不对：填 地址:端口，如 192.168.1.10:8765 或 Tailscale 的 100.x.x.x:8765"
-                                                    return@Button
-                                                }
-                                                store.pcAddress = addr
-                                                pcBusy = true; pcStatus = "正在连接 " + addr + "…"
-                                                store.pcPairCode = pcPairCode.trim()
-                                                Thread {
-                                                    val ok = runCatching {
-                                                        val client = OkHttpClient.Builder()
-                                                            .connectTimeout(4, TimeUnit.SECONDS)
-                                                            .readTimeout(4, TimeUnit.SECONDS)
-                                                            .build()
-                                                        val rb = Request.Builder()
-                                                            .url("http://" + addr + "/ping")
-                                                        if (store.pcPairCode.isNotEmpty()) {
-                                                            rb.header("X-AP2-Pair-Code",
-                                                                store.pcPairCode)
-                                                        }
-                                                        client.newCall(rb.build()).execute()
-                                                            .use { it.isSuccessful }
-                                                    }.getOrDefault(false)
-                                                    runOnUiThread {
-                                                        pcBusy = false
-                                                        pcStatus = if (ok)
-                                                            "已连通电脑端 " + addr + "，可以传文件"
-                                                        else "连不上 " + addr +
-                                                            "：检查电脑端服务开没开、端口对不对；跨网先确认两边 Tailscale 都在线"
-                                                    }
-                                                }.start()
+                                                testPcConnection(pcAddress, pcPairCode)
                                             },
                                             enabled = !pcBusy,
                                             colors = ButtonDefaults.buttonColors(
                                                 containerColor = Accent),
-                                            shape = RoundedCornerShape(16.dp),
-                                            modifier = Modifier.weight(1f).height(50.dp)
+                                            shape = RoundedCornerShape(999.dp),
+                                            modifier = Modifier.weight(1f).heightIn(min = 52.dp)
                                         ) { Text(if (pcBusy) "连接中…" else "连接 / 测试") }
                                         OutlinedButton(
                                             onClick = {
@@ -2543,261 +2966,204 @@ class MainActivity : ComponentActivity() {
                                                     }
                                                 }
                                             },
-                                            shape = RoundedCornerShape(16.dp),
-                                            modifier = Modifier.weight(1f).height(50.dp)
+                                            shape = RoundedCornerShape(999.dp),
+                                            modifier = Modifier.weight(1f).heightIn(min = 52.dp)
                                         ) { Text("传文件到电脑端", color = Accent) }
                                     }
-                                    Text("电脑端没开接收服务时这里会明说连不上。",
-                                        color = SubInk, fontSize = 13.sp)
-                                }
-                            }
-                            if (settingsSection == "device") {
-                                SectionCard("旧手机节点",
-                                    "旧安卓装 Termux+Tailscale 当私人服务器：上面填它的 Tailscale 地址和连接码，/ping 在线、/upload 传文件、/files 共享列表、/task 定时命令") {
-                                    val tailscaleInstalled = remember(resumeTick) {
-                                        runCatching {
-                                            packageManager.getPackageInfo(
-                                                "com.tailscale.ipn", 0); true
-                                        }.getOrDefault(false)
+
                                     }
-                                    val termuxInstalled2 = remember(resumeTick) {
-                                        runCatching {
-                                            packageManager.getPackageInfo(
-                                                "com.termux", 0); true
-                                        }.getOrDefault(false)
-                                    }
-                                    Text("本机 Tailscale：" +
-                                        if (tailscaleInstalled) "已装" else "未装" +
-                                        " · Termux：" +
-                                        if (termuxInstalled2) "已装" else "未装" +
-                                        " · 节点：" +
-                                        if (pcStatus.contains("已连通")) "在线"
-                                        else "未连接/服务没开",
-                                        color = SubInk, fontSize = 13.sp)
-                                    Row(horizontalArrangement =
-                                        Arrangement.spacedBy(8.dp)) {
-                                        OutlinedButton(onClick = {
-                                            val intent = packageManager
-                                                .getLaunchIntentForPackage(
-                                                    "com.tailscale.ipn")
-                                            if (intent != null) {
-                                                runCatching {
-                                                    startActivity(intent)
-                                                }.onFailure {
-                                                    notice = "打不开 Tailscale"
-                                                }
-                                            } else if (!openCustomTab(
-                                                    "https://tailscale.com/download/android")) {
-                                                browserUrl =
-                                                    "https://tailscale.com/download/android"
+                                    if (pcLinkMode == "remote") {
+                                        Text("出门在外也能操控家里电脑，不用 VPN",
+                                            color = SubInk, fontSize = 13.sp)
+                                        Text("远程状态：" + when {
+                                            !store.accountConfigured(
+                                                museRelayProvider) ->
+                                                "先在下面 Muse 接入登录中转账号"
+                                            !PcRelay.isPaired(store) ->
+                                                "未配对"
+                                            System.currentTimeMillis() -
+                                                store.pcRemoteOnlineAt <
+                                                90_000 -> "电脑在线"
+                                            else -> "已配对，电脑未在线（确认电脑开着、程序在运行）"
+                                        }, color = SubInk, fontSize = 13.sp)
+                                        Row(horizontalArrangement =
+                                            Arrangement.spacedBy(6.dp),
+                                            modifier = Modifier.fillMaxWidth()
+                                                .clip(RoundedCornerShape(999.dp))
+                                                .background(Color(0xFFE3F0FF))
+                                                .padding(4.dp)) {
+                                            Button(onClick = {
+                                                showPcQr = !showPcQr
+                                            }, colors = ButtonDefaults
+                                                .buttonColors(
+                                                    containerColor = Accent),
+                                                shape = RoundedCornerShape(
+                                                    16.dp),
+                                                modifier = Modifier
+                                                    .weight(1f)
+                                                    .heightIn(min = 48.dp)) {
+                                                Text("连接电脑")
                                             }
-                                        }, shape = RoundedCornerShape(16.dp),
-                                            modifier = Modifier.weight(1f)
-                                                .height(46.dp)) {
-                                            Text(if (tailscaleInstalled)
-                                                "打开 Tailscale" else "装 Tailscale",
-                                                color = Accent)
+                                            OutlinedButton(onClick = {
+                                                val intent = com.google.zxing.integration.android.IntentIntegrator(this@MainActivity)
+                                                    .setDesiredBarcodeFormats(com.google.zxing.integration.android.IntentIntegrator.QR_CODE)
+                                                    .setPrompt("扫电脑端配对码").setBeepEnabled(false).createScanIntent()
+                                                pairScanLauncher.launch(intent)
+                                            }, shape = RoundedCornerShape(
+                                                16.dp),
+                                                modifier = Modifier
+                                                    .weight(1f)
+                                                    .heightIn(min = 48.dp)) {
+                                                Text("扫码配对", color = Accent)
+                                            }
+                                        }
+                                        if (showPcQr) {
+                                            val payload = JSONObject()
+                                                .put("app", "AP2")
+                                                .put("kind", "pc-relay")
+                                                .put("provider",
+                                                    museRelayProvider)
+                                                .put("repo", museRelayRepo)
+                                                .put("secret", PcRelay
+                                                    .ensureSecret(store))
+                                                .toString()
+                                            val qr = remember(payload) {
+                                                pairQrBitmap(payload) }
+                                            if (qr != null) {
+                                                Image(qr.asImageBitmap(),
+                                                    contentDescription =
+                                                        "电脑配对二维码",
+                                                    modifier = Modifier
+                                                        .fillMaxWidth()
+                                                        .height(260.dp))
+                                            }
+                                            Text("粘贴到电脑端，或扫电脑端二维码",
+                                                color = SubInk,
+                                                fontSize = 13.sp)
+                                            OutlinedButton(onClick = {
+                                                val cm = getSystemService(
+                                                    android.content.Context
+                                                        .CLIPBOARD_SERVICE)
+                                                    as android.content
+                                                        .ClipboardManager
+                                                cm.setPrimaryClip(
+                                                    android.content.ClipData
+                                                        .newPlainText("AP2",
+                                                            payload))
+                                                notice =
+                                                    "已复制电脑配对信息，粘贴到电脑端一次即可"
+                                            }, shape = RoundedCornerShape(
+                                                16.dp),
+                                                modifier = Modifier
+                                                    .fillMaxWidth()
+                                                    .heightIn(min = 48.dp)) {
+                                                Text("复制配对信息",
+                                                    color = Accent)
+                                            }
                                         }
                                         OutlinedButton(onClick = {
-                                            val intent = packageManager
-                                                .getLaunchIntentForPackage(
-                                                    "com.termux")
-                                            if (intent != null) {
-                                                runCatching {
-                                                    startActivity(intent)
-                                                }.onFailure {
-                                                    notice = "打不开 Termux"
-                                                }
-                                            } else if (!openCustomTab(
-                                                    "https://f-droid.org/packages/com.termux/")) {
-                                                browserUrl =
-                                                    "https://f-droid.org/packages/com.termux/"
-                                            }
-                                        }, shape = RoundedCornerShape(16.dp),
-                                            modifier = Modifier.weight(1f)
-                                                .height(46.dp)) {
-                                            Text(if (termuxInstalled2)
-                                                "打开 Termux" else "装 Termux",
-                                                color = Accent)
-                                        }
-                                        OutlinedButton(onClick = {
-                                            val addr = pcAddress.trim()
-                                            if (addr.isEmpty()) {
-                                                pcStatus = "先填节点地址再看共享文件"
-                                            } else {
-                                                pcBusy = true
+                                            if (!pcRemoteBusy) {
+                                                pcRemoteBusy = true
                                                 Thread {
-                                                    val text = runCatching {
-                                                        val client =
-                                                            OkHttpClient.Builder()
-                                                                .connectTimeout(
-                                                                    5, TimeUnit.SECONDS)
-                                                                .readTimeout(
-                                                                    10, TimeUnit.SECONDS)
-                                                                .build()
-                                                        val rb = Request.Builder()
-                                                            .url("http://" + addr +
-                                                                "/files")
-                                                        if (store.pcPairCode
-                                                                .isNotEmpty()) {
-                                                            rb.header(
-                                                                "X-AP2-Pair-Code",
-                                                                store.pcPairCode)
-                                                        }
-                                                        client.newCall(rb.build())
-                                                            .execute().use { r ->
-                                                                if (r.isSuccessful)
-                                                                    r.body?.string()
-                                                                        ?.take(2000)
-                                                                        ?: "共享目录是空的"
-                                                                else "节点拒收（" +
-                                                                    r.code +
-                                                                    "），检查连接码"
-                                                            }
-                                                    }.getOrDefault(
-                                                        "连不上节点：服务没开或 Tailscale 没在线")
+                                                    val (ok, msg) =
+                                                        PcRelay.sync(store)
                                                     runOnUiThread {
-                                                        pcBusy = false
-                                                        nodeFiles = text
+                                                        pcRemoteBusy = false
+                                                        nodeInboxTick++
+                                                        pcStatus = msg
                                                     }
                                                 }.start()
                                             }
-                                        }, shape = RoundedCornerShape(16.dp),
-                                            modifier = Modifier.weight(1f)
-                                                .height(46.dp)) {
-                                            Text("共享文件", color = Accent)
+                                        }, shape = RoundedCornerShape(999.dp),
+                                            modifier = Modifier.fillMaxWidth()
+                                                .heightIn(min = 48.dp)) {
+                                            Text("立即同步", color = Accent)
                                         }
                                     }
-                                    if (nodeFiles.isNotEmpty()) {
-                                        Text(nodeFiles, color = SubInk,
-                                            fontSize = 13.sp)
-                                    }
-                                    Text("定时任务（每天到点发命令给节点）",
-                                        color = Ink, fontSize = 14.sp,
-                                        fontWeight = FontWeight.Bold)
+                                    // 发命令：两种模式共用，自动按速度分级选路线
+                                    OutlinedTextField(pcCmdText,
+                                        { pcCmdText = it },
+                                        label = { Text("给电脑的命令，如 dir 或 ipconfig") },
+                                        modifier = Modifier.fillMaxWidth(),
+                                        shape = RoundedCornerShape(999.dp))
                                     Row(horizontalArrangement =
-                                        Arrangement.spacedBy(8.dp)) {
-                                        OutlinedTextField(nodeTaskTime,
-                                            { nodeTaskTime = it },
-                                            label = { Text("时间 如 08:00") },
-                                            modifier = Modifier.weight(1f),
-                                            shape = RoundedCornerShape(16.dp))
-                                        OutlinedTextField(nodeTaskCmd,
-                                            { nodeTaskCmd = it },
-                                            label = { Text("命令") },
-                                            modifier = Modifier.weight(2f),
-                                            shape = RoundedCornerShape(16.dp))
-                                    }
-                                    OutlinedButton(onClick = {
-                                        val parts = nodeTaskTime.trim()
-                                            .split(":")
-                                        val hour = parts.getOrNull(0)
-                                            ?.toIntOrNull()
-                                        val minute = parts.getOrNull(1)
-                                            ?.toIntOrNull()
-                                        if (hour == null || minute == null ||
-                                            hour !in 0..23 || minute !in 0..59 ||
-                                            nodeTaskCmd.isBlank()) {
-                                            notice = "时间填 HH:mm，命令不能为空"
-                                        } else {
-                                            val label = nodeTaskTime.trim() +
-                                                " " + nodeTaskCmd.trim()
-                                            nodeTasks = nodeTasks + label
-                                            store.saveNodeTasks(nodeTasks)
-                                            val cal = java.util.Calendar
-                                                .getInstance().apply {
-                                                    set(java.util.Calendar
-                                                        .HOUR_OF_DAY, hour)
-                                                    set(java.util.Calendar
-                                                        .MINUTE, minute)
-                                                    set(java.util.Calendar
-                                                        .SECOND, 0)
-                                                    if (timeInMillis <=
-                                                        System.currentTimeMillis()) {
-                                                        add(java.util.Calendar
-                                                            .DAY_OF_YEAR, 1)
-                                                    }
-                                                }
-                                            val pi = android.app.PendingIntent
-                                                .getBroadcast(
-                                                    this@MainActivity,
-                                                    label.hashCode(),
-                                                    android.content.Intent(
-                                                        this@MainActivity,
-                                                        com.xlm.aperiolite.tools
-                                                            .NodeTaskReceiver::class.java)
-                                                        .putExtra("cmd",
-                                                            nodeTaskCmd.trim()),
-                                                    android.app.PendingIntent
-                                                        .FLAG_UPDATE_CURRENT or
-                                                        android.app.PendingIntent
-                                                            .FLAG_IMMUTABLE)
-                                            val am = getSystemService(
-                                                android.content.Context
-                                                    .ALARM_SERVICE)
-                                                as android.app.AlarmManager
-                                            runCatching {
-                                                am.setRepeating(
-                                                    android.app.AlarmManager
-                                                        .RTC_WAKEUP,
-                                                    cal.timeInMillis,
-                                                    android.app.AlarmManager
-                                                        .INTERVAL_DAY, pi)
-                                            }.onSuccess {
-                                                notice = "已设定时任务：" + label
-                                                nodeTaskCmd = ""
-                                            }.onFailure {
-                                                notice =
-                                                    "定时任务设定失败，检查提醒权限"
-                                            }
-                                        }
-                                    }, shape = RoundedCornerShape(16.dp),
+                                        Arrangement.spacedBy(6.dp),
                                         modifier = Modifier.fillMaxWidth()
-                                            .height(46.dp)) {
-                                        Text("添加定时任务", color = Accent)
-                                    }
-                                    nodeTasks.forEach { task ->
-                                        Row(verticalAlignment =
-                                            Alignment.CenterVertically) {
-                                            Text(task, color = Ink,
-                                                fontSize = 13.sp,
-                                                modifier = Modifier.weight(1f))
-                                            Text("删除", color = Coral,
-                                                fontSize = 13.sp,
-                                                modifier = Modifier.clickable {
-                                                    val pi = android.app
-                                                        .PendingIntent
-                                                        .getBroadcast(
-                                                            this@MainActivity,
-                                                            task.hashCode(),
-                                                            android.content.Intent(
-                                                                this@MainActivity,
-                                                                com.xlm.aperiolite
-                                                                    .tools
-                                                                    .NodeTaskReceiver
-                                                                    ::class.java),
-                                                            android.app.PendingIntent
-                                                                .FLAG_UPDATE_CURRENT or
-                                                                android.app
-                                                                    .PendingIntent
-                                                                    .FLAG_IMMUTABLE)
-                                                    val am = getSystemService(
-                                                        android.content.Context
-                                                            .ALARM_SERVICE)
-                                                        as android.app.AlarmManager
-                                                    am.cancel(pi)
-                                                    nodeTasks = nodeTasks - task
-                                                    store.saveNodeTasks(nodeTasks)
-                                                }.padding(8.dp))
+                                            .clip(RoundedCornerShape(999.dp))
+                                            .background(Color(0xFFE3F0FF))
+                                            .padding(4.dp)) {
+                                        Button(onClick = {
+                                            if (pcCmdText.isBlank()) {
+                                                pcStatus = "先填命令"
+                                            } else if (PcRelay.isDangerous(
+                                                    pcCmdText)) {
+                                                pcDangerConfirm = true
+                                            } else {
+                                                sendPcCommand("shell",
+                                                    pcCmdText, false)
+                                            }
+                                        }, enabled = !pcRemoteBusy,
+                                            colors = ButtonDefaults
+                                                .buttonColors(
+                                                    containerColor = Accent),
+                                            shape = RoundedCornerShape(999.dp),
+                                            modifier = Modifier.weight(1f)
+                                                .heightIn(min = 48.dp)) {
+                                            Text(if (pcRemoteBusy)
+                                                "执行中…" else "发送命令")
                                         }
+                                        OutlinedButton(onClick = {
+                                            sendPcCommand("status", "",
+                                                false)
+                                        }, enabled = !pcRemoteBusy,
+                                            shape = RoundedCornerShape(999.dp),
+                                            modifier = Modifier.weight(1f)
+                                                .heightIn(min = 48.dp)) {
+                                            Text("电脑状态", color = Accent)
+                                        }
+                                        OutlinedButton(onClick = {
+                                            sendPcCommand("list", "", false)
+                                        }, enabled = !pcRemoteBusy,
+                                            shape = RoundedCornerShape(999.dp),
+                                            modifier = Modifier.weight(1f)
+                                                .heightIn(min = 48.dp)) {
+                                            Text("列文件", color = Accent)
+                                        }
+                                    }
+                                    if (pcStatus.isNotEmpty())
+                                        Text(pcStatus, color = SubInk,
+                                            fontSize = 13.sp)
+                                    if (pcDangerConfirm) {
+                                        AlertDialog(
+                                            onDismissRequest = {
+                                                pcDangerConfirm = false },
+                                            title = { Text("危险命令") },
+                                            text = { Text("这条命令可能删除文件或关机重启，确认在电脑上执行？\n" + pcCmdText) },
+                                            confirmButton = {
+                                                Button(onClick = {
+                                                    pcDangerConfirm = false
+                                                    sendPcCommand("shell",
+                                                        pcCmdText, true)
+                                                }) { Text("确认执行") }
+                                            },
+                                            dismissButton = {
+                                                OutlinedButton(onClick = {
+                                                    pcDangerConfirm = false
+                                                }) { Text("取消") }
+                                            })
                                     }
                                 }
                             }
                             if (settingsSection == "device") {
-                                SectionCard("Muse 接入",
-                                    "默认云端中转免 VPN；也可局域网直连或 Tailscale。危险操作在 AP2 内确认") {
+                                DeviceCard("Muse 接入",
+                                    listOf(Color(0xFFFFF7FB), Color(0xFFFFE3EC),
+                                        Color(0xFFD6EBFF))) {
                                     Row(horizontalArrangement =
-                                        Arrangement.spacedBy(8.dp)) {
+                                        Arrangement.spacedBy(6.dp),
+                                        modifier = Modifier.fillMaxWidth()
+                                            .clip(RoundedCornerShape(999.dp))
+                                            .background(Color(0xFFE3F0FF))
+                                            .padding(4.dp)) {
                                         listOf("cloud" to "云端中转",
                                             "lan" to "局域网直连",
                                             "tailscale" to "Tailscale")
@@ -2810,7 +3176,10 @@ class MainActivity : ComponentActivity() {
                                                                     Accent),
                                                         shape =
                                                             RoundedCornerShape(
-                                                                16.dp)) {
+                                                                999.dp),
+                                                        modifier = Modifier
+                                                            .weight(1f)
+                                                            .heightIn(min = 44.dp)) {
                                                         Text(label)
                                                     }
                                                 } else {
@@ -2819,7 +3188,10 @@ class MainActivity : ComponentActivity() {
                                                         store.museLinkMode = mode
                                                     }, shape =
                                                         RoundedCornerShape(
-                                                            16.dp)) {
+                                                            999.dp),
+                                                    modifier = Modifier
+                                                        .weight(1f)
+                                                        .heightIn(min = 44.dp)) {
                                                         Text(label,
                                                             color = Accent)
                                                     }
@@ -2828,7 +3200,11 @@ class MainActivity : ComponentActivity() {
                                     }
                                     if (museLinkMode == "cloud") {
                                         Row(horizontalArrangement =
-                                            Arrangement.spacedBy(8.dp)) {
+                                            Arrangement.spacedBy(6.dp),
+                                            modifier = Modifier.fillMaxWidth()
+                                                .clip(RoundedCornerShape(999.dp))
+                                                .background(Color(0xFFE3F0FF))
+                                                .padding(4.dp)) {
                                             listOf("jianguoyun" to "坚果云",
                                                 "github" to "GitHub")
                                                 .forEach { (prov, label) ->
@@ -2848,7 +3224,10 @@ class MainActivity : ComponentActivity() {
                                                                             Accent),
                                                             shape =
                                                                 RoundedCornerShape(
-                                                                    16.dp)) {
+                                                                    999.dp),
+                                                            modifier = Modifier
+                                                                .weight(1f)
+                                                                .heightIn(min = 44.dp)) {
                                                             Text(provLabel)
                                                         }
                                                     } else {
@@ -2861,7 +3240,10 @@ class MainActivity : ComponentActivity() {
                                                                     prov
                                                             }, shape =
                                                                 RoundedCornerShape(
-                                                                    16.dp)) {
+                                                                    999.dp),
+                                                            modifier = Modifier
+                                                                .weight(1f)
+                                                                .heightIn(min = 44.dp)) {
                                                             Text(provLabel,
                                                                 color = Accent)
                                                         }
@@ -2875,7 +3257,7 @@ class MainActivity : ComponentActivity() {
                                                 label = { Text(
                                                     "中转仓库名（建议私有仓库）") },
                                                 modifier = Modifier.fillMaxWidth(),
-                                                shape = RoundedCornerShape(16.dp))
+                                                shape = RoundedCornerShape(999.dp))
                                         }
                                         Text(
                                             if (!store.accountConfigured(
@@ -2891,8 +3273,8 @@ class MainActivity : ComponentActivity() {
                                         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                                             Button(onClick = { showPairQr = !showPairQr },
                                                 colors = ButtonDefaults.buttonColors(containerColor = Accent),
-                                                shape = RoundedCornerShape(16.dp),
-                                                modifier = Modifier.weight(1f).height(46.dp)) {
+                                                shape = RoundedCornerShape(999.dp),
+                                                modifier = Modifier.weight(1f).heightIn(min = 48.dp)) {
                                                 Text("连接 Muse")
                                             }
                                             OutlinedButton(onClick = {
@@ -2900,8 +3282,8 @@ class MainActivity : ComponentActivity() {
                                                     .setDesiredBarcodeFormats(com.google.zxing.integration.android.IntentIntegrator.QR_CODE)
                                                     .setPrompt("扫对方配对码").setBeepEnabled(false).createScanIntent()
                                                 pairScanLauncher.launch(intent)
-                                            }, shape = RoundedCornerShape(16.dp),
-                                                modifier = Modifier.weight(1f).height(46.dp)) {
+                                            }, shape = RoundedCornerShape(999.dp),
+                                                modifier = Modifier.weight(1f).heightIn(min = 48.dp)) {
                                                 Text("扫码配对", color = Accent)
                                             }
                                         }
@@ -2916,11 +3298,15 @@ class MainActivity : ComponentActivity() {
                                                 Image(qr.asImageBitmap(), contentDescription = "Muse 配对二维码",
                                                     modifier = Modifier.fillMaxWidth().height(260.dp))
                                             }
-                                            Text("把二维码截图发给 Muse，批准即完成配对，之后自动同步",
+                                            Text("截图发给 Muse 配对",
                                                 color = SubInk, fontSize = 13.sp)
                                         }
                                         Row(horizontalArrangement =
-                                            Arrangement.spacedBy(8.dp)) {
+                                            Arrangement.spacedBy(6.dp),
+                                            modifier = Modifier.fillMaxWidth()
+                                                .clip(RoundedCornerShape(999.dp))
+                                                .background(Color(0xFFE3F0FF))
+                                                .padding(4.dp)) {
                                             OutlinedButton(onClick = {
                                                 val secret = MuseRelay
                                                     .ensureSecret(store)
@@ -2946,9 +3332,9 @@ class MainActivity : ComponentActivity() {
                                                             "AP2", text))
                                                 notice =
                                                     "已复制配对信息，发给 Muse 一次即可"
-                                            }, shape = RoundedCornerShape(16.dp),
+                                            }, shape = RoundedCornerShape(999.dp),
                                                 modifier = Modifier.weight(1f)
-                                                    .height(46.dp)) {
+                                                    .heightIn(min = 48.dp)) {
                                                 Text("复制配对信息",
                                                     color = Accent)
                                             }
@@ -2971,9 +3357,9 @@ class MainActivity : ComponentActivity() {
                                             }, colors = ButtonDefaults
                                                 .buttonColors(
                                                     containerColor = Accent),
-                                                shape = RoundedCornerShape(16.dp),
+                                                shape = RoundedCornerShape(999.dp),
                                                 modifier = Modifier.weight(1f)
-                                                    .height(46.dp)) {
+                                                    .heightIn(min = 48.dp)) {
                                                 Text(if (museRelayBusy)
                                                     "同步中…" else "立即同步")
                                             }
@@ -2997,7 +3383,7 @@ class MainActivity : ComponentActivity() {
                                                 else if (museLinkMode == "tailscale") "开启后显示 Tailscale 地址和配对码" else "开启后显示局域网地址和配对码",
                                                 color = SubInk, fontSize = 13.sp)
                                         }
-                                        Switch(checked = nodeServerOn,
+                                        CompactSwitch(checked = nodeServerOn,
                                             onCheckedChange = { on ->
                                                 if (on) {
                                                     notice = NodeServer.start(
@@ -3028,9 +3414,9 @@ class MainActivity : ComponentActivity() {
                                                 android.content.ClipData
                                                     .newPlainText("AP2", text))
                                             notice = "已复制地址和配对码，发给 Muse 即可连接"
-                                        }, shape = RoundedCornerShape(16.dp),
+                                        }, shape = RoundedCornerShape(999.dp),
                                             modifier = Modifier.fillMaxWidth()
-                                                .height(46.dp)) {
+                                                .heightIn(min = 48.dp)) {
                                             Text("复制给 Muse 的连接信息",
                                                 color = Accent)
                                         }
@@ -3046,7 +3432,7 @@ class MainActivity : ComponentActivity() {
                                                 Image(qr.asImageBitmap(), contentDescription = "节点配对二维码",
                                                     modifier = Modifier.fillMaxWidth().height(220.dp))
                                             }
-                                            Text("电脑/旧手机扫码即可配对，不用手填地址",
+                                            Text("电脑扫码即可配对，不用手填地址",
                                                 color = SubInk, fontSize = 13.sp)
                                         }
                                     }
@@ -3054,9 +3440,13 @@ class MainActivity : ComponentActivity() {
                                         { museTaskText = it },
                                         label = { Text("发给 Muse 的任务（空=发当前对话）") },
                                         modifier = Modifier.fillMaxWidth(),
-                                        shape = RoundedCornerShape(16.dp))
+                                        shape = RoundedCornerShape(999.dp))
                                     Row(horizontalArrangement =
-                                        Arrangement.spacedBy(8.dp)) {
+                                        Arrangement.spacedBy(6.dp),
+                                        modifier = Modifier.fillMaxWidth()
+                                            .clip(RoundedCornerShape(999.dp))
+                                            .background(Color(0xFFE3F0FF))
+                                            .padding(4.dp)) {
                                         Button(onClick = {
                                             val text = museTaskText.trim()
                                                 .ifEmpty {
@@ -3101,9 +3491,9 @@ class MainActivity : ComponentActivity() {
                                             }
                                         }, colors = ButtonDefaults.buttonColors(
                                             containerColor = Accent),
-                                            shape = RoundedCornerShape(16.dp),
+                                            shape = RoundedCornerShape(999.dp),
                                             modifier = Modifier.weight(1f)
-                                                .height(46.dp)) {
+                                                .heightIn(min = 48.dp)) {
                                             Text("发给 Muse")
                                         }
                                         OutlinedButton(onClick = {
@@ -3123,9 +3513,9 @@ class MainActivity : ComponentActivity() {
                                                 nodeInboxTick++
                                                 notice = "已刷新回传结果"
                                             }
-                                        }, shape = RoundedCornerShape(16.dp),
+                                        }, shape = RoundedCornerShape(999.dp),
                                             modifier = Modifier.weight(1f)
-                                                .height(46.dp)) {
+                                                .heightIn(min = 48.dp)) {
                                             Text("刷新结果", color = Accent)
                                         }
                                     }
@@ -3158,7 +3548,7 @@ class MainActivity : ComponentActivity() {
                                                     color = Ink, fontSize = 14.sp)
                                             }
                                             Row(horizontalArrangement =
-                                                Arrangement.spacedBy(12.dp)) {
+                                                Arrangement.spacedBy(8.dp)) {
                                                 if (t.optString("type") == "cmd" &&
                                                     t.optString("status") ==
                                                     "待处理") {
@@ -3237,7 +3627,7 @@ class MainActivity : ComponentActivity() {
                     Surface(shape = RoundedCornerShape(28.dp), color = Color.White,
                         modifier = Modifier.widthIn(max = 420.dp)) {
                         Column(Modifier.padding(22.dp),
-                            verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                            verticalArrangement = Arrangement.spacedBy(8.dp)) {
                             Text("新建窗口", color = Ink, fontSize = 18.sp,
                                 fontWeight = FontWeight.Bold)
                             Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -3316,7 +3706,7 @@ class MainActivity : ComponentActivity() {
                                 colors = ButtonDefaults.buttonColors(
                                     containerColor = Accent),
                                 shape = RoundedCornerShape(16.dp),
-                                modifier = Modifier.fillMaxWidth().height(50.dp)
+                                modifier = Modifier.fillMaxWidth().height(44.dp)
                             ) { Text("＋ 新建工作", fontSize = 16.sp) }
                             Text("取消", color = SubInk, fontSize = 14.sp,
                                 modifier = Modifier.align(Alignment.CenterHorizontally)
@@ -3334,7 +3724,7 @@ class MainActivity : ComponentActivity() {
                         modifier = Modifier.widthIn(max = 560.dp)) {
                         Column(
                             Modifier.verticalScroll(rememberScrollState()).padding(22.dp),
-                            verticalArrangement = Arrangement.spacedBy(12.dp)
+                            verticalArrangement = Arrangement.spacedBy(8.dp)
                         ) {
                             Text(if (shortcutEdit == null) "添加快捷" else "编辑快捷",
                                 color = Ink, fontSize = 18.sp,
@@ -3444,7 +3834,7 @@ class MainActivity : ComponentActivity() {
                                 OutlinedButton(
                                     onClick = { showShortcutAdd = false },
                                     shape = RoundedCornerShape(16.dp),
-                                    modifier = Modifier.weight(1f).height(50.dp)
+                                    modifier = Modifier.weight(1f).height(44.dp)
                                 ) { Text("取消", color = Ink) }
                                 Button(
                                     onClick = {
@@ -3478,7 +3868,7 @@ class MainActivity : ComponentActivity() {
                                     colors = ButtonDefaults.buttonColors(
                                         containerColor = Accent),
                                     shape = RoundedCornerShape(16.dp),
-                                    modifier = Modifier.weight(1f).height(50.dp)
+                                    modifier = Modifier.weight(1f).height(44.dp)
                                 ) { Text("保存") }
                             }
                             shortcutEdit?.let { editing ->
@@ -3530,7 +3920,7 @@ class MainActivity : ComponentActivity() {
                         modifier = Modifier.widthIn(max = 640.dp)) {
                         Column(
                             Modifier.verticalScroll(rememberScrollState()).padding(22.dp),
-                            verticalArrangement = Arrangement.spacedBy(12.dp)
+                            verticalArrangement = Arrangement.spacedBy(8.dp)
                         ) {
                             Text("代码插件", color = Ink, fontSize = 18.sp,
                                 fontWeight = FontWeight.Bold)
@@ -3558,12 +3948,12 @@ class MainActivity : ComponentActivity() {
                             if (scriptTestResult.isNotEmpty()) {
                                 Text(scriptTestResult, color = Ink, fontSize = 13.sp)
                             }
-                            Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                                 OutlinedButton(
                                     onClick = { testScriptDraft() },
                                     enabled = !scriptBusy,
                                     shape = RoundedCornerShape(16.dp),
-                                    modifier = Modifier.weight(1f).height(50.dp)
+                                    modifier = Modifier.weight(1f).height(44.dp)
                                 ) { Text("测试运行", color = Ink) }
                                 Button(
                                     onClick = { saveScriptDraft() },
@@ -3571,7 +3961,7 @@ class MainActivity : ComponentActivity() {
                                     colors = ButtonDefaults.buttonColors(
                                         containerColor = Accent),
                                     shape = RoundedCornerShape(16.dp),
-                                    modifier = Modifier.weight(1f).height(50.dp)
+                                    modifier = Modifier.weight(1f).height(44.dp)
                                 ) { Text(if (scriptBusy) "处理中…" else "保存") }
                             }
                             Text("取消", color = SubInk, fontSize = 14.sp,
@@ -3590,18 +3980,18 @@ class MainActivity : ComponentActivity() {
                         modifier = Modifier.widthIn(max = 560.dp)) {
                         Column(
                             Modifier.verticalScroll(rememberScrollState()).padding(22.dp),
-                            verticalArrangement = Arrangement.spacedBy(14.dp)
+                            verticalArrangement = Arrangement.spacedBy(9.dp)
                         ) {
                             Text("删除脚本 / 包", color = Ink, fontSize = 18.sp,
                                 fontWeight = FontWeight.Bold)
                             Text("删除「" + m.name + "」？删了重启也不会回来，" +
                                 "它的工具立刻不能用。",
                                 color = SubInk, fontSize = 15.sp)
-                            Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                                 OutlinedButton(
                                     onClick = { pluginToDelete = null },
                                     shape = RoundedCornerShape(16.dp),
-                                    modifier = Modifier.weight(1f).height(50.dp)
+                                    modifier = Modifier.weight(1f).height(44.dp)
                                 ) { Text("取消", color = Ink) }
                                 Button(
                                     onClick = {
@@ -3622,7 +4012,7 @@ class MainActivity : ComponentActivity() {
                                     colors = ButtonDefaults.buttonColors(
                                         containerColor = Coral),
                                     shape = RoundedCornerShape(16.dp),
-                                    modifier = Modifier.weight(1f).height(50.dp)
+                                    modifier = Modifier.weight(1f).height(44.dp)
                                 ) { Text("删除") }
                             }
                         }
@@ -3637,17 +4027,17 @@ class MainActivity : ComponentActivity() {
                         modifier = Modifier.widthIn(max = 560.dp)) {
                         Column(
                             Modifier.verticalScroll(rememberScrollState()).padding(22.dp),
-                            verticalArrangement = Arrangement.spacedBy(14.dp)
+                            verticalArrangement = Arrangement.spacedBy(9.dp)
                         ) {
                             Text("清除账号", color = Ink, fontSize = 18.sp,
                                 fontWeight = FontWeight.Bold)
                             Text("清除当前账号的登录信息和密钥？清了要重新填。",
                                 color = SubInk, fontSize = 15.sp)
-                            Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                                 OutlinedButton(
                                     onClick = { showClearAcctConfirm = false },
                                     shape = RoundedCornerShape(16.dp),
-                                    modifier = Modifier.weight(1f).height(50.dp)
+                                    modifier = Modifier.weight(1f).height(44.dp)
                                 ) { Text("取消", color = Ink) }
                                 Button(
                                     onClick = {
@@ -3659,7 +4049,7 @@ class MainActivity : ComponentActivity() {
                                     },
                                     colors = ButtonDefaults.buttonColors(containerColor = Coral),
                                     shape = RoundedCornerShape(16.dp),
-                                    modifier = Modifier.weight(1f).height(50.dp)
+                                    modifier = Modifier.weight(1f).height(44.dp)
                                 ) { Text("清除") }
                             }
                         }
@@ -3674,18 +4064,18 @@ class MainActivity : ComponentActivity() {
                         modifier = Modifier.widthIn(max = 560.dp)) {
                         Column(
                             Modifier.verticalScroll(rememberScrollState()).padding(22.dp),
-                            verticalArrangement = Arrangement.spacedBy(14.dp)
+                            verticalArrangement = Arrangement.spacedBy(9.dp)
                         ) {
                             Text("删除这条记忆", color = Ink, fontSize = 18.sp,
                                 fontWeight = FontWeight.Bold)
                             Text("「${m.text}」\n删了以后模型就不再知道这件事；" +
                                 "聊天记录不动，旧对话也不会把它自动记回来。",
                                 color = SubInk, fontSize = 15.sp)
-                            Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                                 OutlinedButton(
                                     onClick = { memoryToDelete = null },
                                     shape = RoundedCornerShape(16.dp),
-                                    modifier = Modifier.weight(1f).height(50.dp)
+                                    modifier = Modifier.weight(1f).height(44.dp)
                                 ) { Text("取消", color = Ink) }
                                 Button(
                                     onClick = {
@@ -3696,7 +4086,7 @@ class MainActivity : ComponentActivity() {
                                     colors = ButtonDefaults.buttonColors(
                                         containerColor = Coral),
                                     shape = RoundedCornerShape(16.dp),
-                                    modifier = Modifier.weight(1f).height(50.dp)
+                                    modifier = Modifier.weight(1f).height(44.dp)
                                 ) { Text("删除") }
                             }
                         }
@@ -3711,18 +4101,18 @@ class MainActivity : ComponentActivity() {
                         modifier = Modifier.widthIn(max = 560.dp)) {
                         Column(
                             Modifier.verticalScroll(rememberScrollState()).padding(22.dp),
-                            verticalArrangement = Arrangement.spacedBy(14.dp)
+                            verticalArrangement = Arrangement.spacedBy(9.dp)
                         ) {
                             Text("清空全部记忆", color = Ink, fontSize = 18.sp,
                                 fontWeight = FontWeight.Bold)
                             Text("清空已记住的 ${memories.size} 条？聊天记录不动，" +
                                 "旧对话不会把它们自动记回来；以后新说的还会重新记。",
                                 color = SubInk, fontSize = 15.sp)
-                            Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                                 OutlinedButton(
                                     onClick = { showClearMemories = false },
                                     shape = RoundedCornerShape(16.dp),
-                                    modifier = Modifier.weight(1f).height(50.dp)
+                                    modifier = Modifier.weight(1f).height(44.dp)
                                 ) { Text("取消", color = Ink) }
                                 Button(
                                     onClick = {
@@ -3733,7 +4123,7 @@ class MainActivity : ComponentActivity() {
                                     colors = ButtonDefaults.buttonColors(
                                         containerColor = Coral),
                                     shape = RoundedCornerShape(16.dp),
-                                    modifier = Modifier.weight(1f).height(50.dp)
+                                    modifier = Modifier.weight(1f).height(44.dp)
                                 ) { Text("清空") }
                             }
                         }
@@ -3857,99 +4247,551 @@ class MainActivity : ComponentActivity() {
                 }
             }
 
-            // 顶部胶囊点开：选思考程度、快速切换模型配置、进模型配置管理
+            // 顶部胶囊点开（AP1 式选择模型）：供应商胶囊、模型卡片点选、思考滑杆
             if (showTopMenu) {
+                val providers = profiles
+                    .groupBy { ModelPresets.providerOf(it.name, it.baseUrl) }
+                val providerNames = providers.keys.toList()
+                val selProvider = when {
+                    useMuse && topProvider in listOf("", "Muse") -> "Muse"
+                    topProvider in providerNames -> topProvider
+                    else -> ModelPresets.providerOf(profileName, base)
+                        .takeIf { it in providerNames }
+                        ?: providerNames.firstOrNull() ?: ""
+                }
                 Dialog(onDismissRequest = { showTopMenu = false }) {
                     Surface(shape = RoundedCornerShape(28.dp), color = Color.White,
                         modifier = Modifier.widthIn(max = 560.dp)) {
                         Column(
                             Modifier.verticalScroll(rememberScrollState()).padding(22.dp),
-                            verticalArrangement = Arrangement.spacedBy(14.dp)
+                            verticalArrangement = Arrangement.spacedBy(9.dp)
                         ) {
-                            Text("模型与思考程度", color = Ink, fontSize = 18.sp,
-                                fontWeight = FontWeight.Bold)
-                            Text("当前：" + profileName + " · " +
-                                model.ifBlank { "未填模型" },
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                Text("选择模型", color = Ink, fontSize = 22.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    modifier = Modifier.weight(1f))
+                                Text("配置管理", color = Accent, fontSize = 15.sp,
+                                    modifier = Modifier.clickable {
+                                        showTopMenu = false
+                                        settingsSection = "model"
+                                        showSettings = true
+                                    }.padding(8.dp))
+                            }
+                            Text("当前：" + if (useMuse) "Muse · 云端中转"
+                                else model.ifBlank { "未填模型" } + " · " +
+                                    ModelPresets.providerOf(profileName, base),
                                 color = SubInk, fontSize = 14.sp)
-                            Text("思考程度", color = Ink, fontSize = 15.sp,
-                                fontWeight = FontWeight.Bold)
-                            FlowRow(
-                                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                verticalArrangement = Arrangement.spacedBy(8.dp)
+                            // 供应商横向胶囊
+                            Row(
+                                Modifier.horizontalScroll(rememberScrollState()),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
                             ) {
-                                ThinkingLevel.all.forEach { (id, label) ->
+                                val museSel = selProvider == "Muse"
+                                Box(
+                                    Modifier.clip(RoundedCornerShape(14.dp))
+                                        .background(if (museSel) Color(0xFFEAF3FF)
+                                            else Color.White)
+                                        .border(1.dp, if (museSel) Accent
+                                            else AccentLight, RoundedCornerShape(14.dp))
+                                        .clickable { topProvider = "Muse" }
+                                        .padding(horizontal = 10.dp, vertical = 7.dp)
+                                ) { Text("Muse", color = Ink, fontSize = 15.sp) }
+                                providerNames.forEach { prov ->
+                                    val sel = prov == selProvider
                                     Box(
-                                        Modifier.clip(RoundedCornerShape(999.dp))
-                                            .background(if (thinking == id) Accent
-                                                else Color(0xFFEAF3FF))
-                                            .clickable {
-                                                thinking = id; store.thinkingLevel = id
-                                                profiles = store.profiles()
-                                                if (busy) {
-                                                    notice = "思考程度已改，下一次请求生效"
-                                                }
-                                            }
-                                            .padding(horizontal = 18.dp, vertical = 8.dp)
+                                        Modifier.clip(RoundedCornerShape(14.dp))
+                                            .background(if (sel) Color(0xFFEAF3FF)
+                                                else Color.White)
+                                            .border(1.dp, if (sel) Accent
+                                                else AccentLight,
+                                                RoundedCornerShape(14.dp))
+                                            .clickable { topProvider = prov }
+                                            .padding(horizontal = 14.dp,
+                                                vertical = 10.dp)
                                     ) {
-                                        Text(label, fontSize = 14.sp,
-                                            color = if (thinking == id)
-                                                Color.White else Ink)
+                                        Text(ModelPresets.iconOf(prov) + " " + prov +
+                                            " · " + (providers[prov]?.size ?: 0),
+                                            color = Ink, fontSize = 15.sp,
+                                            maxLines = 1)
                                     }
                                 }
                             }
-                            Text("切换模型配置", color = Ink, fontSize = 15.sp,
-                                fontWeight = FontWeight.Bold)
-                            profiles.forEach { prof ->
-                                Row(
+                            // 模型卡片：点选立即切换
+                            if (selProvider == "Muse") {
+                                Column(
                                     Modifier.fillMaxWidth()
-                                        .clip(RoundedCornerShape(16.dp))
-                                        .background(
-                                            if (prof.id == currentProfileId)
-                                                Color(0xFFEAF3FF)
-                                            else Color.White)
+                                        .clip(RoundedCornerShape(18.dp))
+                                        .background(Color(0xFFEAF3FF))
+                                        .border(if (useMuse) 2.dp else 1.dp,
+                                            Accent, RoundedCornerShape(18.dp))
                                         .clickable {
-                                            if (prof.id == currentProfileId) {
+                                            if (busy) {
+                                                notice = "正忙着，先点停止再切换模型"
+                                            } else if (MuseRelay.isPaired(store)) {
+                                                store.useMuseModel = true
+                                                store.useLocalModel = false
+                                                useMuse = true; useLocal = false
                                                 showTopMenu = false
-                                            } else if (busy) {
-                                                notice = "正忙着，先点停止再切换模型配置"
-                                            } else if (store.switchProfile(prof.id)) {
-                                                    store.useLocalModel = false
-                                                refreshModelState()
+                                                notice = "已切换到 Muse，直接在对话页发就行"
+                                            } else {
                                                 showTopMenu = false
-                                                notice = "已切换到「" + prof.name + "」"
+                                                settingsSection = "device"
+                                                showSettings = true
+                                                notice = "先在这里连接 Muse，配对好再选"
                                             }
-                                        }
-                                        .padding(horizontal = 14.dp, vertical = 10.dp),
-                                    verticalAlignment = Alignment.CenterVertically
+                                        }.padding(16.dp),
+                                    verticalArrangement = Arrangement.spacedBy(6.dp)
                                 ) {
-                                    Column(Modifier.weight(1f)) {
-                                        Text(prof.name +
-                                            if (prof.id == currentProfileId) " · 当前" else "",
-                                            color = Ink, fontSize = 15.sp)
-                                        Text(prof.model.ifBlank { "未填模型" } +
-                                            " · 思考" + ThinkingLevel.label(prof.thinking),
-                                            color = SubInk, fontSize = 12.sp)
-                                    }
-                                    if (prof.id == currentProfileId) {
-                                        Text("✓", color = Accent, fontSize = 16.sp,
+                                    Row(verticalAlignment =
+                                        Alignment.CenterVertically) {
+                                        Text("Muse", color = Ink, fontSize = 17.sp,
+                                            fontWeight = FontWeight.Bold,
+                                            modifier = Modifier.weight(1f))
+                                        if (useMuse) Text("✓", color = Accent,
+                                            fontSize = 18.sp,
                                             fontWeight = FontWeight.Bold)
                                     }
+                                    Text(if (MuseRelay.isPaired(store))
+                                        "云端中转 · 不用填 API"
+                                        else "未配对 · 点这里去设备空间连接",
+                                        color = SubInk, fontSize = 13.sp)
+                                }
+                            } else {
+                                FlowRow(
+                                    horizontalArrangement =
+                                        Arrangement.spacedBy(10.dp),
+                                    verticalArrangement =
+                                        Arrangement.spacedBy(10.dp)
+                                ) {
+                                    (providers[selProvider] ?: emptyList())
+                                        .forEach { prof ->
+                                        val cur = !useMuse && !useLocal &&
+                                            prof.id == currentProfileId
+                                        Column(
+                                            Modifier.width(168.dp)
+                                                .clip(RoundedCornerShape(18.dp))
+                                                .background(if (cur)
+                                                    Color(0xFFEAF3FF)
+                                                    else Color.White)
+                                                .border(if (cur) 2.dp else 1.dp,
+                                                    if (cur) Accent
+                                                    else AccentLight,
+                                                    RoundedCornerShape(18.dp))
+                                                .clickable {
+                                                    if (cur) {
+                                                        showTopMenu = false
+                                                    } else if (busy) {
+                                                        notice = "正忙着，先点停止再切换模型"
+                                                    } else if (store.switchProfile(
+                                                            prof.id)) {
+                                                        store.useLocalModel = false
+                                                        store.useMuseModel = false
+                                                        refreshModelState()
+                                                        showTopMenu = false
+                                                        notice = "已切换到 " +
+                                                            prof.model.ifBlank {
+                                                                prof.name }
+                                                    }
+                                                }.padding(10.dp),
+                                            verticalArrangement =
+                                                Arrangement.spacedBy(8.dp)
+                                        ) {
+                                            Row(verticalAlignment =
+                                                Alignment.CenterVertically) {
+                                                Text(prof.model.ifBlank {
+                                                        prof.name },
+                                                    color = Ink, fontSize = 16.sp,
+                                                    fontWeight = FontWeight.Bold,
+                                                    modifier = Modifier.weight(1f))
+                                                if (cur) Text("✓", color = Accent,
+                                                    fontSize = 18.sp,
+                                                    fontWeight = FontWeight.Bold)
+                                            }
+                                            Row(horizontalArrangement =
+                                                Arrangement.spacedBy(6.dp)) {
+                                                val m = prof.model.lowercase()
+                                                if ("vl" in m || "-v" in m ||
+                                                    "vision" in m) {
+                                                    Text("视觉", color = SubInk,
+                                                        fontSize = 12.sp,
+                                                        modifier = Modifier
+                                                            .border(1.dp, AccentLight,
+                                                                RoundedCornerShape(8.dp))
+                                                            .padding(horizontal = 7.dp,
+                                                                vertical = 2.dp))
+                                                }
+                                                Text("思考" + ThinkingLevel.label(
+                                                        prof.thinking),
+                                                    color = SubInk, fontSize = 12.sp,
+                                                    modifier = Modifier
+                                                        .border(1.dp, AccentLight,
+                                                            RoundedCornerShape(8.dp))
+                                                        .padding(horizontal = 7.dp,
+                                                            vertical = 2.dp))
+                                            }
+                                        }
+                                    }
+                                }
+                                Text("点卡片立即切换到这个模型。",
+                                    color = SubInk, fontSize = 13.sp)
+                            }
+                            // 思考深度滑杆
+                            Column(
+                                Modifier.fillMaxWidth()
+                                    .clip(RoundedCornerShape(18.dp))
+                                    .border(1.dp, AccentLight,
+                                        RoundedCornerShape(18.dp))
+                                    .padding(16.dp),
+                                verticalArrangement = Arrangement.spacedBy(4.dp)
+                            ) {
+                                Text("思考深度", color = Ink, fontSize = 16.sp,
+                                    fontWeight = FontWeight.Bold)
+                                val levels = listOf(
+                                    ThinkingLevel.FAST to "快速",
+                                    ThinkingLevel.AUTO to "自动",
+                                    ThinkingLevel.STANDARD to "标准",
+                                    ThinkingLevel.DEEP to "深入")
+                                val idx = levels.indexOfFirst {
+                                    it.first == thinking }.coerceAtLeast(1)
+                                Row(verticalAlignment =
+                                    Alignment.CenterVertically) {
+                                    Text("思考程度：", color = SubInk,
+                                        fontSize = 14.sp)
+                                    Text(levels[idx].second, color = Ink,
+                                        fontSize = 14.sp,
+                                        modifier = Modifier.width(52.dp))
+                                    Slider(
+                                        value = idx.toFloat(),
+                                        onValueChange = { v ->
+                                            val id = levels[v.roundToInt()
+                                                .coerceIn(0, 3)].first
+                                            if (id != thinking) {
+                                                thinking = id
+                                                store.thinkingLevel = id
+                                                profiles = store.profiles()
+                                                if (busy) notice =
+                                                    "思考程度已改，下一次请求生效"
+                                            }
+                                        },
+                                        valueRange = 0f..3f, steps = 2,
+                                        modifier = Modifier.weight(1f)
+                                    )
                                 }
                             }
-                            Button(
-                                onClick = {
-                                    showTopMenu = false
-                                    settingsSection = "model"; showSettings = true
-                                },
-                                colors = ButtonDefaults.buttonColors(containerColor = Accent),
+                        }
+                    }
+                }
+            }
+
+            // 添加供应商（AP1 式图标网格）：常用 + 中转，点选进一页表单
+            if (showProviderPicker) {
+                Dialog(onDismissRequest = { showProviderPicker = false }) {
+                    Surface(shape = RoundedCornerShape(28.dp),
+                        color = Color(0xFFEAF4FF),
+                        modifier = Modifier.widthIn(max = 560.dp)) {
+                        Column(
+                            Modifier.verticalScroll(rememberScrollState())
+                                .padding(22.dp),
+                            verticalArrangement = Arrangement.spacedBy(9.dp)
+                        ) {
+                            Text("创建供应商", color = Ink, fontSize = 22.sp,
+                                fontWeight = FontWeight.Bold)
+                            listOf("common" to "常用", "relay" to "中转")
+                                .forEach { (group, label) ->
+                                Text(label, color = SubInk, fontSize = 14.sp,
+                                    fontWeight = FontWeight.Bold)
+                                ModelPresets.all.filter { it.group == group }
+                                    .chunked(2).forEach { rowPresets ->
+                                    Row(Modifier.fillMaxWidth(),
+                                        horizontalArrangement =
+                                            Arrangement.spacedBy(10.dp)) {
+                                        rowPresets.forEach { preset ->
+                                            Row(
+                                                Modifier.weight(1f)
+                                                    .clip(RoundedCornerShape(14.dp))
+                                                    .clickable {
+                                                        draftPreset = preset
+                                                        draftName = preset.name
+                                                        draftBase = preset.baseUrl
+                                                        draftKey = ""
+                                                        draftModel = preset.model
+                                                        draftVoice = ""
+                                                        draftAdvanced =
+                                                            preset.model.isBlank()
+                                                        draftTestResult = ""
+                                                        showProviderPicker = false
+                                                    }.padding(horizontal = 8.dp,
+                                                        vertical = 10.dp),
+                                                verticalAlignment =
+                                                    Alignment.CenterVertically
+                                            ) {
+                                                Box(
+                                                    Modifier.size(34.dp)
+                                                        .clip(CircleShape)
+                                                        .background(Color.White),
+                                                    contentAlignment =
+                                                        Alignment.Center
+                                                ) {
+                                                    Text(preset.icon.ifBlank {
+                                                            preset.name.take(1) },
+                                                        color = Ink, fontSize = 15.sp,
+                                                        fontWeight =
+                                                            FontWeight.Bold)
+                                                }
+                                                Spacer(Modifier.width(10.dp))
+                                                Text(preset.name, color = Ink,
+                                                    fontSize = 15.sp, maxLines = 1)
+                                            }
+                                        }
+                                        if (rowPresets.size == 1) {
+                                            Spacer(Modifier.weight(1f))
+                                        }
+                                    }
+                                }
+                            }
+                            Row(Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.End) {
+                                Text("取消", color = Accent, fontSize = 15.sp,
+                                    modifier = Modifier.clickable {
+                                        showProviderPicker = false
+                                    }.padding(10.dp))
+                            }
+                        }
+                    }
+                }
+            }
+
+            // 创建供应商表单：一页填完，保存/测试明显，高级设置可收缩
+            draftPreset?.let { preset ->
+                Dialog(onDismissRequest = { draftPreset = null }) {
+                    Surface(shape = RoundedCornerShape(28.dp),
+                        color = Color(0xFFEAF4FF),
+                        modifier = Modifier.widthIn(max = 560.dp)) {
+                        Column(
+                            Modifier.verticalScroll(rememberScrollState())
+                                .padding(22.dp),
+                            verticalArrangement = Arrangement.spacedBy(9.dp)
+                        ) {
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                Text("‹", color = Ink, fontSize = 26.sp,
+                                    modifier = Modifier.clickable {
+                                        draftPreset = null
+                                        showProviderPicker = true
+                                    }.padding(end = 12.dp))
+                                Text("创建供应商", color = Ink, fontSize = 22.sp,
+                                    fontWeight = FontWeight.Bold)
+                            }
+                            OutlinedTextField(draftName, { draftName = it },
+                                label = { Text("档案名称") },
+                                modifier = Modifier.fillMaxWidth(),
                                 shape = RoundedCornerShape(16.dp),
-                                modifier = Modifier.fillMaxWidth().height(50.dp)
-                            ) { Text("模型配置管理（添加/复制/删除）") }
-                            OutlinedButton(
-                                onClick = { showTopMenu = false },
-                                shape = RoundedCornerShape(16.dp),
-                                modifier = Modifier.fillMaxWidth().height(50.dp)
-                            ) { Text("关闭", color = Ink) }
+                                singleLine = true)
+                            Row(
+                                Modifier.fillMaxWidth()
+                                    .clip(RoundedCornerShape(16.dp))
+                                    .border(1.dp, AccentLight,
+                                        RoundedCornerShape(16.dp))
+                                    .padding(horizontal = 12.dp, vertical = 8.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Column(Modifier.weight(1f)) {
+                                    Text("供应商类型", color = SubInk,
+                                        fontSize = 12.sp)
+                                    Text(preset.icon + "  " + preset.name,
+                                        color = Ink, fontSize = 16.sp)
+                                }
+                                Text("⌄", color = SubInk, fontSize = 18.sp)
+                            }
+                            OutlinedTextField(draftBase,
+                                { draftBase = it; draftTestResult = "" },
+                                label = { Text("API 地址") },
+                                modifier = Modifier.fillMaxWidth(),
+                                shape = RoundedCornerShape(16.dp))
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                Text("账号", color = Ink, fontSize = 16.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    modifier = Modifier.weight(1f))
+                                if (preset.keyUrl.isNotEmpty()) {
+                                    Text("网页登录 / 拿密钥", color = Accent,
+                                        fontSize = 14.sp,
+                                        modifier = Modifier.clickable {
+                                            if (!openCustomTab(preset.keyUrl)) {
+                                                browserUrl = preset.keyUrl
+                                            }
+                                        }.padding(8.dp))
+                                }
+                            }
+                            OutlinedTextField(draftKey,
+                                { draftKey = it; draftTestResult = "" },
+                                label = { Text("API 密钥（加密存本机）") },
+                                visualTransformation =
+                                    PasswordVisualTransformation(),
+                                modifier = Modifier.fillMaxWidth(),
+                                shape = RoundedCornerShape(16.dp))
+                            Row(
+                                Modifier.fillMaxWidth().clickable {
+                                    draftAdvanced = !draftAdvanced
+                                }.padding(vertical = 6.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Text("高级设置", color = Ink, fontSize = 16.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    modifier = Modifier.weight(1f))
+                                Text(if (draftAdvanced) "⌃" else "⌄",
+                                    color = SubInk, fontSize = 18.sp)
+                            }
+                            if (draftAdvanced) {
+                                OutlinedTextField(draftModel,
+                                    { draftModel = it; draftTestResult = "" },
+                                    label = { Text("模型（真实 ID）") },
+                                    modifier = Modifier.fillMaxWidth(),
+                                    shape = RoundedCornerShape(16.dp))
+                                OutlinedTextField(draftVoice,
+                                    { draftVoice = it },
+                                    label = { Text("通话模型（可空）") },
+                                    modifier = Modifier.fillMaxWidth(),
+                                    shape = RoundedCornerShape(16.dp))
+                            }
+                            if (draftTestResult.isNotEmpty()) {
+                                Text(draftTestResult, fontSize = 15.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    color = when {
+                                        draftTestResult.startsWith("✓") ->
+                                            Color(0xFF1E9E57)
+                                        draftTestResult.startsWith("✕") ->
+                                            Color(0xFFD93A2B)
+                                        else -> SubInk
+                                    })
+                            }
+                            Row(horizontalArrangement =
+                                Arrangement.spacedBy(8.dp)) {
+                                OutlinedButton(
+                                    onClick = { draftPreset = null },
+                                    shape = RoundedCornerShape(16.dp),
+                                    modifier = Modifier.height(46.dp)
+                                ) { Text("取消", color = Ink) }
+                                Button(
+                                    onClick = {
+                                        val b = draftBase.trim()
+                                        val k = draftKey.trim()
+                                        val m = draftModel.trim()
+                                        val invalid = when {
+                                            !b.startsWith("https://") ->
+                                                "✕ 失败：地址要以 https:// 开头"
+                                            k.isEmpty() -> "✕ 失败：没填密钥"
+                                            m.isEmpty() -> {
+                                                draftAdvanced = true
+                                                "✕ 失败：没填模型，在高级设置里填"
+                                            }
+                                            else -> ""
+                                        }
+                                        if (invalid.isNotEmpty()) {
+                                            draftTestResult = invalid
+                                        } else if (!draftTestBusy) {
+                                            draftTestBusy = true
+                                            draftTestResult = "测试中…正在真发请求"
+                                            Thread {
+                                                val body = JSONObject()
+                                                    .put("model", m)
+                                                    .put("messages", JSONArray()
+                                                        .put(JSONObject()
+                                                            .put("role", "user")
+                                                            .put("content", "hi")))
+                                                    .put("stream", false)
+                                                    .put("max_tokens", 16)
+                                                var ok = false
+                                                val result = try {
+                                                    httpClient.newBuilder()
+                                                        .connectTimeout(15,
+                                                            TimeUnit.SECONDS)
+                                                        .readTimeout(30,
+                                                            TimeUnit.SECONDS)
+                                                        .build()
+                                                        .newCall(modelRequest(
+                                                            b, k, body))
+                                                        .execute().use { r ->
+                                                            if (r.isSuccessful) {
+                                                                ok = true
+                                                                "地址、密钥、模型都可用"
+                                                            } else httpErrorText(
+                                                                r.code,
+                                                                r.body?.string()
+                                                                    ?.take(500))
+                                                                .removePrefix("失败：")
+                                                                .removePrefix("失败")
+                                                        }
+                                                } catch (_: java.net
+                                                        .SocketTimeoutException) {
+                                                    "超时，检查网络或地址"
+                                                } catch (_: Exception) {
+                                                    "网络不通或地址不对"
+                                                }
+                                                runOnUiThread {
+                                                    draftTestBusy = false
+                                                    draftTestResult =
+                                                        (if (ok) "✓ 成功："
+                                                         else "✕ 失败：") + result
+                                                }
+                                            }.start()
+                                        }
+                                    },
+                                    enabled = !draftTestBusy,
+                                    colors = ButtonDefaults.buttonColors(
+                                        containerColor = Color(0xFF1E9E57)),
+                                    shape = RoundedCornerShape(16.dp),
+                                    modifier = Modifier.weight(1f).height(46.dp)
+                                ) {
+                                    Text(if (draftTestBusy) "测试中…" else "测试",
+                                        fontSize = 16.sp,
+                                        fontWeight = FontWeight.Bold)
+                                }
+                                Button(
+                                    onClick = {
+                                        if (busy) {
+                                            notice = "正忙着，先点停止再添加供应商"
+                                            return@Button
+                                        }
+                                        if (!draftBase.trim()
+                                                .startsWith("https://")) {
+                                            draftTestResult =
+                                                "✕ 失败：地址要以 https:// 开头，未保存"
+                                            return@Button
+                                        }
+                                        if (draftModel.isBlank()) {
+                                            draftAdvanced = true
+                                            draftTestResult =
+                                                "✕ 失败：模型不能为空，在高级设置里填"
+                                            return@Button
+                                        }
+                                        val added = store.addProfile(preset)
+                                        if (added == null) {
+                                            draftTestResult =
+                                                "✕ 失败：配置已满 20 份，先删一份"
+                                            return@Button
+                                        }
+                                        store.updateCurrentProfile(
+                                            draftName.ifBlank { preset.name },
+                                            draftBase, draftModel, draftVoice)
+                                        store.apiKey = draftKey
+                                        store.useLocalModel = false
+                                        store.useMuseModel = false
+                                        draftPreset = null
+                                        refreshModelState()
+                                        notice = if (draftKey.isNotBlank() &&
+                                            store.apiKey != draftKey.trim())
+                                            "密钥加密保存失败，其余已保存，稍后再填密钥"
+                                        else "已保存「" + profileName +
+                                            "」并切换过去"
+                                    },
+                                    colors = ButtonDefaults.buttonColors(
+                                        containerColor = Accent),
+                                    shape = RoundedCornerShape(16.dp),
+                                    modifier = Modifier.weight(1f).height(46.dp)
+                                ) {
+                                    Text("保存", fontSize = 16.sp,
+                                        fontWeight = FontWeight.Bold)
+                                }
+                            }
                         }
                     }
                 }
@@ -3962,7 +4804,7 @@ class MainActivity : ComponentActivity() {
                         modifier = Modifier.widthIn(max = 560.dp)) {
                         Column(
                             Modifier.padding(22.dp),
-                            verticalArrangement = Arrangement.spacedBy(14.dp)
+                            verticalArrangement = Arrangement.spacedBy(9.dp)
                         ) {
                             Text("删除模型配置", color = Ink, fontSize = 18.sp,
                                 fontWeight = FontWeight.Bold)
@@ -3972,11 +4814,11 @@ class MainActivity : ComponentActivity() {
                                     "这是当前配置，删后自动切到剩下第一份。"
                                 else "",
                                 color = SubInk, fontSize = 15.sp)
-                            Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                                 OutlinedButton(
                                     onClick = { profileToDelete = null },
                                     shape = RoundedCornerShape(16.dp),
-                                    modifier = Modifier.weight(1f).height(50.dp)
+                                    modifier = Modifier.weight(1f).height(44.dp)
                                 ) { Text("取消", color = Ink) }
                                 Button(
                                     onClick = {
@@ -3997,7 +4839,7 @@ class MainActivity : ComponentActivity() {
                                     colors = ButtonDefaults.buttonColors(
                                         containerColor = Coral),
                                     shape = RoundedCornerShape(16.dp),
-                                    modifier = Modifier.weight(1f).height(50.dp)
+                                    modifier = Modifier.weight(1f).height(44.dp)
                                 ) { Text("删除") }
                             }
                         }
@@ -4012,18 +4854,18 @@ class MainActivity : ComponentActivity() {
                         modifier = Modifier.widthIn(max = 560.dp)) {
                         Column(
                             Modifier.verticalScroll(rememberScrollState()).padding(22.dp),
-                            verticalArrangement = Arrangement.spacedBy(14.dp)
+                            verticalArrangement = Arrangement.spacedBy(9.dp)
                         ) {
                             Text("一键恢复", color = Ink, fontSize = 18.sp,
                                 fontWeight = FontWeight.Bold)
                             Text("从坚果云下载备份并覆盖本地聊天、设置和工作页。" +
                                 "密钥换机后需重填。确定恢复？",
                                 color = SubInk, fontSize = 15.sp)
-                            Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                                 OutlinedButton(
                                     onClick = { showRestoreConfirm = false },
                                     shape = RoundedCornerShape(16.dp),
-                                    modifier = Modifier.weight(1f).height(50.dp)
+                                    modifier = Modifier.weight(1f).height(44.dp)
                                 ) { Text("取消", color = Ink) }
                                 Button(
                                     onClick = {
@@ -4081,7 +4923,7 @@ class MainActivity : ComponentActivity() {
                                     },
                                     colors = ButtonDefaults.buttonColors(containerColor = Accent),
                                     shape = RoundedCornerShape(16.dp),
-                                    modifier = Modifier.weight(1f).height(50.dp)
+                                    modifier = Modifier.weight(1f).height(44.dp)
                                 ) { Text("恢复") }
                             }
                         }
@@ -4517,7 +5359,7 @@ class MainActivity : ComponentActivity() {
                         Column(
                             Modifier.padding(24.dp),
                             horizontalAlignment = Alignment.CenterHorizontally,
-                            verticalArrangement = Arrangement.spacedBy(14.dp)
+                            verticalArrangement = Arrangement.spacedBy(9.dp)
                         ) {
                             Orb(busy, size = 72.dp, avatarBitmap = appearanceBitmaps["avatar"])
                             Text("实时通话", color = Ink, fontSize = 18.sp,
@@ -4528,21 +5370,21 @@ class MainActivity : ComponentActivity() {
                                 Text(it.text.take(200), color = Ink, fontSize = 14.sp,
                                     textAlign = TextAlign.Center)
                             }
-                            Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                                 OutlinedButton(
                                     onClick = {
                                         Stop.stop(); speaker.stop(); cancelStream()
                                         busy = false; Stop.reset(); callListen()
                                     },
                                     shape = RoundedCornerShape(16.dp),
-                                    modifier = Modifier.weight(1f).height(50.dp)
+                                    modifier = Modifier.weight(1f).height(44.dp)
                                 ) { Text("打断 / 继续听", color = Ink) }
                                 Button(
                                     onClick = { endCall() },
                                     colors = ButtonDefaults.buttonColors(
                                         containerColor = Coral),
                                     shape = RoundedCornerShape(16.dp),
-                                    modifier = Modifier.weight(1f).height(50.dp)
+                                    modifier = Modifier.weight(1f).height(44.dp)
                                 ) { Text("挂断") }
                             }
                         }
@@ -4559,7 +5401,7 @@ class MainActivity : ComponentActivity() {
                         modifier = Modifier.widthIn(max = 560.dp)) {
                         Column(
                             Modifier.verticalScroll(rememberScrollState()).padding(22.dp),
-                            verticalArrangement = Arrangement.spacedBy(12.dp)
+                            verticalArrangement = Arrangement.spacedBy(8.dp)
                         ) {
                             Text(if ((target == "avatar" || target == "userAvatar")) "裁剪头像" else "裁剪背景",
                                 color = Ink, fontSize = 18.sp,
@@ -4607,18 +5449,18 @@ class MainActivity : ComponentActivity() {
                                     valueRange = -1f..1f,
                                     modifier = Modifier.weight(1f))
                             }
-                            Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                                 OutlinedButton(onClick = {
                                     cropTarget = null; cropBitmap = null
                                 }, shape = RoundedCornerShape(16.dp),
-                                    modifier = Modifier.weight(1f).height(50.dp)) {
+                                    modifier = Modifier.weight(1f).height(44.dp)) {
                                     Text("取消", color = Ink)
                                 }
                                 Button(onClick = { saveAppearanceCrop() },
                                     colors = ButtonDefaults.buttonColors(
                                         containerColor = Accent),
                                     shape = RoundedCornerShape(16.dp),
-                                    modifier = Modifier.weight(1f).height(50.dp)) {
+                                    modifier = Modifier.weight(1f).height(44.dp)) {
                                     Text("保存")
                                 }
                             }
@@ -4668,7 +5510,7 @@ class MainActivity : ComponentActivity() {
                         modifier = Modifier.widthIn(max = 560.dp)) {
                         Column(
                             Modifier.verticalScroll(rememberScrollState()).padding(22.dp),
-                            verticalArrangement = Arrangement.spacedBy(14.dp)
+                            verticalArrangement = Arrangement.spacedBy(9.dp)
                         ) {
                             Text("上下文到上限了", color = Ink,
                                 fontSize = 18.sp, fontWeight = FontWeight.Bold)
@@ -4752,16 +5594,16 @@ class MainActivity : ComponentActivity() {
                         modifier = Modifier.widthIn(max = 560.dp)) {
                         Column(
                             Modifier.verticalScroll(rememberScrollState()).padding(22.dp),
-                            verticalArrangement = Arrangement.spacedBy(14.dp)
+                            verticalArrangement = Arrangement.spacedBy(9.dp)
                         ) {
                             Text("确认执行 · ${tool.name}", color = Ink,
                                 fontSize = 18.sp, fontWeight = FontWeight.Bold)
                             Text(tool.describe(text), color = SubInk, fontSize = 15.sp)
-                            Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                                 OutlinedButton(
                                     onClick = { cancelPending() },
                                     shape = RoundedCornerShape(16.dp),
-                                    modifier = Modifier.weight(1f).height(50.dp)
+                                    modifier = Modifier.weight(1f).height(44.dp)
                                 ) { Text("取消", color = Ink) }
                                 Button(
                                     onClick = {
@@ -4830,7 +5672,7 @@ class MainActivity : ComponentActivity() {
                                     },
                                     colors = ButtonDefaults.buttonColors(containerColor = Accent),
                                     shape = RoundedCornerShape(16.dp),
-                                    modifier = Modifier.weight(1f).height(50.dp)
+                                    modifier = Modifier.weight(1f).height(44.dp)
                                 ) { Text("执行") }
                             }
                         }
@@ -4841,12 +5683,13 @@ class MainActivity : ComponentActivity() {
         val settingsContent: @Composable () -> Unit = {
                         Column(
                             Modifier.fillMaxSize().verticalScroll(rememberScrollState()),
-                            verticalArrangement = Arrangement.spacedBy(12.dp)
+                            verticalArrangement = Arrangement.spacedBy(8.dp)
                         ) {
                             Text(
                                 when (settingsSection) {
                                     "model" -> "模型配置"
                                     "permissions" -> "权限"
+                                    "terminal" -> "手机终端"
                                     "device" -> "设备空间"
                                     "scripts" -> "脚本与包"
                                     "appaccess" -> "应用接入"
@@ -4880,6 +5723,8 @@ class MainActivity : ComponentActivity() {
                                         Triple("appaccess", "应用接入",
                                             connectedApps.size.toString() + " 个"),
                                         Triple("permissions", "权限", ""),
+                                        Triple("terminal", "手机终端",
+                                            if (terminalMode == "termux") "Termux" else "内置"),
                                         Triple("scripts", "脚本与包", "")
                                     ),
                                     "账号与备份" to listOf(
@@ -4888,12 +5733,39 @@ class MainActivity : ComponentActivity() {
                                     ),
                                     "其他" to listOf(
                                         Triple("log", "日志", ""),
-                                        Triple("about", "关于", "v0.41.6")
+                                        Triple("about", "关于", "v0.51.0")
                                     )
                                 ).forEach { (group, rows) ->
-                                    Text(group, color = SubInk, fontSize = 13.sp,
-                                        fontWeight = FontWeight.Bold,
-                                        modifier = Modifier.padding(top = 6.dp))
+                                  key(group) {
+                                    // 分组可收缩：常用/账号默认展开，其他默认收起，状态记住
+                                    var groupExpanded by remember(group) {
+                                        mutableStateOf(store.sectionExpanded(
+                                            "settings_group_" + group, group != "其他"))
+                                    }
+                                    Row(
+                                        Modifier.fillMaxWidth()
+                                            .clip(RoundedCornerShape(999.dp))
+                                            .clickable {
+                                                groupExpanded = !groupExpanded
+                                                store.setSectionExpanded(
+                                                    "settings_group_" + group,
+                                                    groupExpanded)
+                                            }
+                                            .padding(horizontal = 6.dp, vertical = 8.dp),
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        Text(group, color = SubInk, fontSize = 13.sp,
+                                            fontWeight = FontWeight.Bold,
+                                            modifier = Modifier.weight(1f))
+                                        Text(if (groupExpanded) "收起 ⌄" else "展开 ›",
+                                            color = Accent, fontSize = 13.sp,
+                                            fontWeight = FontWeight.Bold)
+                                    }
+                                    AnimatedVisibility(
+                                        visible = groupExpanded,
+                                        enter = expandVertically() + fadeIn(),
+                                        exit = shrinkVertically() + fadeOut()
+                                    ) {
                                     Column(
                                         Modifier.fillMaxWidth()
                                             .clip(RoundedCornerShape(18.dp))
@@ -4929,91 +5801,132 @@ class MainActivity : ComponentActivity() {
                                             }
                                         }
                                     }
+                                    }
+                                  }
                                 }
                             }
                             if (settingsSection == "model") {
                             SectionCard("模型配置", "像 AP1 一样多份接口配置，各存各的密钥和思考程度") {
                             profiles.forEach { prof ->
-                                Row(verticalAlignment = Alignment.CenterVertically) {
-                                    Column(Modifier.weight(1f)) {
-                                        Text(prof.name +
-                                            if (prof.id == currentProfileId) " · 当前" else "",
-                                            color = Ink, fontSize = 15.sp,
-                                            fontWeight = FontWeight.Bold)
-                                        Text(prof.model.ifBlank { "未填模型" } +
-                                            " · 思考" + ThinkingLevel.label(prof.thinking),
-                                            color = SubInk, fontSize = 12.sp)
+                                Column(
+                                    Modifier.fillMaxWidth()
+                                        .clip(RoundedCornerShape(18.dp))
+                                        .background(Color.White.copy(alpha = 0.78f))
+                                        .border(1.dp, when {
+                                            modelTestBusyId == prof.id -> Accent
+                                            prof.testState == "ok" -> Color(0xFF1E9E57)
+                                            prof.testState == "fail" -> Color(0xFFD93A2B)
+                                            else -> AccentLight
+                                        }, RoundedCornerShape(18.dp))
+                                        .padding(horizontal = 10.dp, vertical = 8.dp),
+                                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                                ) {
+                                    Row(verticalAlignment = Alignment.CenterVertically) {
+                                        Column(Modifier.weight(1f)) {
+                                            Text(prof.name +
+                                                if (prof.id == currentProfileId) " · 当前" else "",
+                                                color = Ink, fontSize = 16.sp,
+                                                fontWeight = FontWeight.Bold)
+                                            Text(prof.model.ifBlank { "未填模型" } +
+                                                " · 思考" + ThinkingLevel.label(prof.thinking),
+                                                color = SubInk, fontSize = 12.sp)
+                                        }
+                                        Button(
+                                            onClick = { testModelConfig(prof) },
+                                            enabled = modelTestBusyId.isEmpty(),
+                                            colors = ButtonDefaults.buttonColors(
+                                                containerColor = Accent),
+                                            shape = RoundedCornerShape(999.dp),
+                                            contentPadding = PaddingValues(
+                                                horizontal = 22.dp, vertical = 10.dp)
+                                        ) {
+                                            Text(if (modelTestBusyId == prof.id)
+                                                "测试中…" else "测试",
+                                                fontSize = 16.sp,
+                                                fontWeight = FontWeight.Bold)
+                                        }
                                     }
-                                    if (prof.id != currentProfileId) {
-                                        Text("切换", color = Accent, fontSize = 13.sp,
+                                    // 测试状态一眼看清：成功绿、失败红，带时间和原因
+                                    val testTime = if (prof.testAt > 0)
+                                        java.text.SimpleDateFormat("M月d日 HH:mm:ss",
+                                            java.util.Locale.CHINA)
+                                            .format(java.util.Date(prof.testAt)) else ""
+                                    Text(
+                                        when {
+                                            modelTestBusyId == prof.id ->
+                                                "● 测试中…正在真发请求验证"
+                                            prof.testState == "ok" ->
+                                                "✓ 成功 · " + testTime +
+                                                    if (prof.testMsg.isNotEmpty())
+                                                        "：" + prof.testMsg else ""
+                                            prof.testState == "fail" ->
+                                                "✕ 失败 · " + testTime +
+                                                    if (prof.testMsg.isNotEmpty())
+                                                        "：" + prof.testMsg else ""
+                                            else -> "○ 还没测试，点右边「测试」确认能不能用"
+                                        },
+                                        color = when {
+                                            modelTestBusyId == prof.id -> Accent
+                                            prof.testState == "ok" -> Color(0xFF1E9E57)
+                                            prof.testState == "fail" -> Color(0xFFD93A2B)
+                                            else -> SubInk
+                                        },
+                                        fontSize = 14.sp,
+                                        fontWeight = if (prof.testState.isNotEmpty())
+                                            FontWeight.Bold else FontWeight.Normal
+                                    )
+                                    Row(horizontalArrangement = Arrangement.End,
+                                        modifier = Modifier.fillMaxWidth()) {
+                                        if (prof.id != currentProfileId) {
+                                            Text("切换", color = Accent, fontSize = 14.sp,
+                                                modifier = Modifier.clickable {
+                                                    if (busy) {
+                                                        notice = "正忙着，先点停止再切换模型配置"
+                                                    } else if (store.switchProfile(prof.id)) {
+                                                        store.useLocalModel = false; store.useMuseModel = false
+                                                        refreshModelState()
+                                                        notice = "已切换到「" + prof.name + "」"
+                                                    }
+                                                }.padding(horizontal = 10.dp, vertical = 6.dp))
+                                        }
+                                        Text("复制", color = Accent, fontSize = 14.sp,
                                             modifier = Modifier.clickable {
                                                 if (busy) {
-                                                    notice = "正忙着，先点停止再切换模型配置"
-                                                } else if (store.switchProfile(prof.id)) {
-                                                    store.useLocalModel = false
-                                                    refreshModelState()
-                                                    notice = "已切换到「" + prof.name + "」"
-                                                }
-                                            }.padding(6.dp))
-                                    }
-                                    Text("复制", color = Accent, fontSize = 13.sp,
-                                        modifier = Modifier.clickable {
-                                            if (busy) {
-                                                notice = "正忙着，先点停止再复制模型配置"
-                                            } else {
-                                                val dup = store.duplicateProfile(prof.id)
-                                                if (dup == null) {
-                                                    notice = "模型配置已满 20 份，先删一份再复制"
-                                                }
-                                                dup?.let { copy ->
-                                                    store.useLocalModel = false
-                                                    refreshModelState()
-                                                    notice = "已复制为「" + copy.name +
-                                                        "」并切换过去，改完记得保存"
-                                                }
-                                            }
-                                        }.padding(6.dp))
-                                    Text("删除", color = Coral, fontSize = 13.sp,
-                                        modifier = Modifier.clickable {
-                                            if (profiles.size <= 1) {
-                                                notice = "至少保留一个模型配置，不能删"
-                                            } else profileToDelete = prof
-                                        }.padding(6.dp))
-                                }
-                            }
-                            Text("添加预设（只填地址和模型建议，密钥自己填）",
-                                color = SubInk, fontSize = 13.sp)
-                            FlowRow(
-                                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                verticalArrangement = Arrangement.spacedBy(8.dp)
-                            ) {
-                                ModelPresets.all.forEach { preset ->
-                                    Box(
-                                        Modifier.clip(RoundedCornerShape(999.dp))
-                                            .background(Color.White.copy(alpha = 0.9f))
-                                            .border(1.dp, AccentLight,
-                                                RoundedCornerShape(999.dp))
-                                            .clickable {
-                                                if (busy) {
-                                                    notice = "正忙着，先点停止再添加模型配置"
+                                                    notice = "正忙着，先点停止再复制模型配置"
                                                 } else {
-                                                    val added = store.addProfile(preset)
-                                                    if (added == null) {
-                                                        notice = "模型配置已满 20 份，先删一份再添加"
-                                                    } else {
-                                                        store.useLocalModel = false
+                                                    val dup = store.duplicateProfile(prof.id)
+                                                    if (dup == null) {
+                                                        notice = "模型配置已满 20 份，先删一份再复制"
+                                                    }
+                                                    dup?.let { copy ->
+                                                        store.useLocalModel = false; store.useMuseModel = false
                                                         refreshModelState()
-                                                        notice = "已添加「" + added.name +
-                                                            "」并切换过去，请填 API 密钥后保存"
+                                                        notice = "已复制为「" + copy.name +
+                                                            "」并切换过去，改完记得保存"
                                                     }
                                                 }
-                                            }
-                                            .padding(horizontal = 14.dp, vertical = 7.dp)
-                                    ) {
-                                        Text("＋ " + preset.name, fontSize = 13.sp,
-                                            color = Ink)
+                                            }.padding(horizontal = 10.dp, vertical = 6.dp))
+                                        Text("删除", color = Coral, fontSize = 14.sp,
+                                            modifier = Modifier.clickable {
+                                                if (profiles.size <= 1) {
+                                                    notice = "至少保留一个模型配置，不能删"
+                                                } else profileToDelete = prof
+                                            }.padding(horizontal = 10.dp, vertical = 6.dp))
                                     }
                                 }
+                            }
+                            Button(
+                                onClick = {
+                                    if (busy) notice = "正忙着，先点停止再添加供应商"
+                                    else showProviderPicker = true
+                                },
+                                colors = ButtonDefaults.buttonColors(
+                                    containerColor = Accent),
+                                shape = RoundedCornerShape(16.dp),
+                                modifier = Modifier.fillMaxWidth().height(46.dp)
+                            ) {
+                                Text("＋ 添加供应商", fontSize = 16.sp,
+                                    fontWeight = FontWeight.Bold)
                             }
                             }
                             SectionCard("当前配置", "名称、接口、模型、实时通话语音模型") {
@@ -5021,13 +5934,73 @@ class MainActivity : ComponentActivity() {
                                 label = { Text("配置名称") },
                                 modifier = Modifier.fillMaxWidth(),
                                 shape = RoundedCornerShape(16.dp))
-                            OutlinedTextField(base, { base = it; modelList = emptyList() }, label = { Text("接口地址（OpenAI 兼容）") },
+                            OutlinedTextField(base, { base = it; modelList = emptyList(); modelTestResult = "" }, label = { Text("接口地址（OpenAI 兼容）") },
                                 modifier = Modifier.fillMaxWidth(), shape = RoundedCornerShape(16.dp))
-                            OutlinedTextField(key, { key = it; modelList = emptyList() }, label = { Text("API 密钥（系统保险柜加密存）") },
+                            OutlinedTextField(key, { key = it; modelList = emptyList(); modelTestResult = "" }, label = { Text("API 密钥（系统保险柜加密存）") },
                                 visualTransformation = PasswordVisualTransformation(),
                                 modifier = Modifier.fillMaxWidth(), shape = RoundedCornerShape(16.dp))
-                            OutlinedTextField(model, { model = it }, label = { Text("模型（真实 ID）") },
+                            OutlinedTextField(model, { model = it; modelTestResult = "" }, label = { Text("模型（真实 ID）") },
                                 modifier = Modifier.fillMaxWidth(), shape = RoundedCornerShape(16.dp))
+                            Button(
+                                onClick = { testModelConfig() },
+                                enabled = modelTestBusyId.isEmpty(),
+                                colors = ButtonDefaults.buttonColors(containerColor = Accent),
+                                shape = RoundedCornerShape(16.dp),
+                                modifier = Modifier.fillMaxWidth().height(54.dp)
+                            ) {
+                                Text(if (modelTestBusyId == currentProfileId)
+                                    "测试中…正在真发请求" else "测试当前配置",
+                                    fontSize = 17.sp, fontWeight = FontWeight.Bold)
+                            }
+                            run {
+                                val cur = profiles.firstOrNull {
+                                    it.id == currentProfileId }
+                                val testing = modelTestBusyId == currentProfileId
+                                val state = if (testing) "testing"
+                                    else cur?.testState ?: ""
+                                val bannerText = when {
+                                    testing -> "● 测试中…"
+                                    modelTestResult.startsWith("✓") ||
+                                        modelTestResult.startsWith("✕") ->
+                                        modelTestResult
+                                    state == "ok" -> "✓ 成功 · " +
+                                        java.text.SimpleDateFormat("M月d日 HH:mm:ss",
+                                            java.util.Locale.CHINA).format(
+                                            java.util.Date(cur!!.testAt)) +
+                                        if (cur.testMsg.isNotEmpty())
+                                            "：" + cur.testMsg else ""
+                                    state == "fail" -> "✕ 失败 · " +
+                                        java.text.SimpleDateFormat("M月d日 HH:mm:ss",
+                                            java.util.Locale.CHINA).format(
+                                            java.util.Date(cur!!.testAt)) +
+                                        if (cur.testMsg.isNotEmpty())
+                                            "：" + cur.testMsg else ""
+                                    modelTestResult.isNotEmpty() -> modelTestResult
+                                    else -> "○ 还没测试，填好点上面「测试当前配置」"
+                                }
+                                val bannerColor = when {
+                                    state == "ok" ||
+                                        modelTestResult.startsWith("✓") ->
+                                        Color(0xFF1E9E57)
+                                    state == "fail" ||
+                                        modelTestResult.startsWith("✕") ->
+                                        Color(0xFFD93A2B)
+                                    testing -> Accent
+                                    else -> SubInk
+                                }
+                                Box(
+                                    Modifier.fillMaxWidth()
+                                        .clip(RoundedCornerShape(14.dp))
+                                        .background(bannerColor.copy(alpha = 0.12f))
+                                        .border(1.dp, bannerColor.copy(alpha = 0.55f),
+                                            RoundedCornerShape(14.dp))
+                                        .padding(horizontal = 14.dp, vertical = 11.dp)
+                                ) {
+                                    Text(bannerText, color = bannerColor,
+                                        fontSize = 15.sp,
+                                        fontWeight = FontWeight.Bold)
+                                }
+                            }
                             OutlinedButton(onClick = { fetchModelList() },
                                 shape = RoundedCornerShape(16.dp),
                                 modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
@@ -5195,11 +6168,11 @@ class MainActivity : ComponentActivity() {
                                                     if (busy) {
                                                         notice = "正忙着，先点停止再换模型"
                                                     } else {
-                                                        store.useLocalModel = true
+                                                        store.useLocalModel = true; store.useMuseModel = false
                                                         store.localModelPath =
                                                             f.absolutePath
                                                         store.localModelName = info.name
-                                                        useLocal = true
+                                                        useLocal = true; useMuse = false
                                                         localName = info.name
                                                         notice = "已选用本地模型「" +
                                                             info.name + "」"
@@ -5212,8 +6185,8 @@ class MainActivity : ComponentActivity() {
                                                     notice = "正忙着，先点停止再删模型"
                                                 } else {
                                                     if (selected) {
-                                                        store.useLocalModel = false
-                                                        useLocal = false
+                                                        store.useLocalModel = false; store.useMuseModel = false
+                                                        useLocal = false; useMuse = false
                                                         LocalEngine.unload()
                                                     }
                                                     f.delete(); localTick++
@@ -5242,11 +6215,11 @@ class MainActivity : ComponentActivity() {
                                                 if (busy) {
                                                     notice = "正忙着，先点停止再换模型"
                                                 } else {
-                                                    store.useLocalModel = true
+                                                    store.useLocalModel = true; store.useMuseModel = false
                                                     store.localModelPath =
                                                         f.absolutePath
                                                     store.localModelName = f.name
-                                                    useLocal = true
+                                                    useLocal = true; useMuse = false
                                                     localName = f.name
                                                     notice = "已选用本地模型"
                                                 }
@@ -5258,8 +6231,8 @@ class MainActivity : ComponentActivity() {
                                                 notice = "正忙着，先点停止再删模型"
                                             } else {
                                                 if (selected) {
-                                                    store.useLocalModel = false
-                                                    useLocal = false
+                                                    store.useLocalModel = false; store.useMuseModel = false
+                                                    useLocal = false; useMuse = false
                                                     LocalEngine.unload()
                                                 }
                                                 f.delete(); localTick++
@@ -5377,7 +6350,7 @@ class MainActivity : ComponentActivity() {
                             Row(verticalAlignment = Alignment.CenterVertically) {
                                 Text("备份包含图片", color = Ink, fontSize = 15.sp,
                                     modifier = Modifier.weight(1f))
-                                Switch(checked = appearanceInBackup,
+                                CompactSwitch(checked = appearanceInBackup,
                                     onCheckedChange = {
                                         appearanceInBackup = it
                                         store.appearanceInBackup = it
@@ -5443,7 +6416,7 @@ class MainActivity : ComponentActivity() {
                             Row(verticalAlignment = Alignment.CenterVertically) {
                                 Text("自动播报", color = Ink, fontSize = 15.sp,
                                     modifier = Modifier.weight(1f))
-                                Switch(checked = autoRead, onCheckedChange = {
+                                CompactSwitch(checked = autoRead, onCheckedChange = {
                                     autoRead = it; store.autoRead = it
                                     if (!it) speaker.stop()
                                 })
@@ -5457,7 +6430,7 @@ class MainActivity : ComponentActivity() {
                             Row(verticalAlignment = Alignment.CenterVertically) {
                                 Text("自动记忆", color = Ink, fontSize = 15.sp,
                                     modifier = Modifier.weight(1f))
-                                Switch(checked = autoMemoryOn, onCheckedChange = {
+                                CompactSwitch(checked = autoMemoryOn, onCheckedChange = {
                                     autoMemoryOn = it; store.autoMemory = it
                                     if (it) {
                                         memories = store.addMemories(
@@ -5555,7 +6528,7 @@ class MainActivity : ComponentActivity() {
                                             Text(pkg, color = SubInk, fontSize = 11.sp,
                                                 maxLines = 1)
                                         }
-                                        Switch(checked = conn != null, onCheckedChange = { on ->
+                                        CompactSwitch(checked = conn != null, onCheckedChange = { on ->
                                             connectedApps = if (on) {
                                                 if (connectedApps.size >= 60) {
                                                     notice = "接入已满 60 个，先关掉一个"
@@ -5623,19 +6596,28 @@ class MainActivity : ComponentActivity() {
                             }
                             if (settingsSection == "model") {
                             if (modelTestResult.isNotEmpty()) {
-                                Text(modelTestResult, fontSize = 14.sp,
-                                    color = if (modelTestResult == "成功") Accent
-                                        else if (modelTestResult == "测试中…") SubInk
-                                        else Coral)
+                                Text(modelTestResult, fontSize = 15.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    color = when {
+                                        modelTestResult.startsWith("✓") ->
+                                            Color(0xFF1E9E57)
+                                        modelTestResult.startsWith("✕") ->
+                                            Color(0xFFD93A2B)
+                                        else -> SubInk
+                                    })
                             }
                             Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                            OutlinedButton(
+                            Button(
                                 onClick = { testModelConfig() },
+                                enabled = modelTestBusyId.isEmpty(),
+                                colors = ButtonDefaults.buttonColors(
+                                    containerColor = Color(0xFF1E9E57)),
                                 shape = RoundedCornerShape(16.dp),
-                                modifier = Modifier.weight(1f).height(50.dp)
+                                modifier = Modifier.weight(1f).height(44.dp)
                             ) {
-                                Text(if (modelTestBusy) "测试中…" else "测试",
-                                    color = Ink, fontSize = 16.sp)
+                                Text(if (modelTestBusyId.isNotEmpty())
+                                    "测试中…" else "测试",
+                                    fontSize = 16.sp, fontWeight = FontWeight.Bold)
                             }
                             Button(
                                 onClick = {
@@ -5654,7 +6636,7 @@ class MainActivity : ComponentActivity() {
                                     store.updateCurrentProfile(
                                         profileName, base, model, voiceModel)
                                     store.apiKey = key
-                                    store.useLocalModel = false
+                                    store.useLocalModel = false; store.useMuseModel = false
                                     refreshModelState()
                                     if (key.isNotBlank() && store.apiKey != key.trim()) {
                                         notice = "密钥加密保存失败，其余已保存，稍后再填密钥"
@@ -5666,7 +6648,7 @@ class MainActivity : ComponentActivity() {
                                 },
                                 colors = ButtonDefaults.buttonColors(containerColor = Accent),
                                 shape = RoundedCornerShape(16.dp),
-                                modifier = Modifier.weight(1f).height(50.dp)
+                                modifier = Modifier.weight(1f).height(44.dp)
                             ) { Text("保存模型配置", fontSize = 16.sp) }
                             }
                             }
@@ -5710,7 +6692,7 @@ class MainActivity : ComponentActivity() {
                             .clickable {
                                 settingsSection = "device"; showSettings = true
                                 showSidebar = false
-                            }.padding(14.dp),
+                            }.padding(10.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         DeviceSpaceIcon(52.dp)
@@ -5887,7 +6869,7 @@ class MainActivity : ComponentActivity() {
                             .clickable {
                                 settingsSection = "settings"; showSettings = true
                                 showSidebar = false
-                            }.padding(horizontal = 14.dp, vertical = 12.dp),
+                            }.padding(horizontal = 10.dp, vertical = 8.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         NavBadge("settings")
@@ -5990,7 +6972,9 @@ class MainActivity : ComponentActivity() {
                                     BusyAmber else Accent))
                         }
                         Spacer(Modifier.width(8.dp))
-                        Text(if (useLocal)
+                        Text(if (useMuse)
+                            "AP2 · Muse · 云端中转 · " + statusText
+                            else if (useLocal)
                             "AP2 · 本地 " + localName.ifBlank { "模型" } +
                                 " · " + statusText
                             else "AP2 · " + profileName + " " +
@@ -6194,7 +7178,7 @@ class MainActivity : ComponentActivity() {
                             .background(Color.White.copy(alpha = 0.95f))
                             .padding(horizontal = 12.dp, vertical = 8.dp),
                         verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(14.dp)
+                        horizontalArrangement = Arrangement.spacedBy(9.dp)
                     ) {
                         Text("已选 " + selectedMsgs.size + " 条", color = Ink,
                             fontSize = 13.sp, modifier = Modifier.weight(1f))
@@ -6453,7 +7437,7 @@ class MainActivity : ComponentActivity() {
         }
         Column(
             Modifier.fillMaxSize().verticalScroll(scroll),
-            verticalArrangement = Arrangement.spacedBy(12.dp)
+            verticalArrangement = Arrangement.spacedBy(8.dp)
         ) {
             if (openPage != null) {
                 // 工作页详情：带入的上下文原样在页里
@@ -6469,17 +7453,17 @@ class MainActivity : ComponentActivity() {
                     TimelineMsg(m, avatarBitmap = avatarBitmap,
                         userAvatarBitmap = userAvatarBitmap)
                 }
-                Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     OutlinedButton(
                         onClick = { confirmDelete = true },
                         shape = RoundedCornerShape(16.dp),
-                        modifier = Modifier.weight(1f).height(50.dp)
+                        modifier = Modifier.weight(1f).height(44.dp)
                     ) { Text("删除工作页", color = Coral) }
                     Button(
                         onClick = { onResume(openPage) },
                         colors = ButtonDefaults.buttonColors(containerColor = Accent),
                         shape = RoundedCornerShape(16.dp),
-                        modifier = Modifier.weight(1f).height(50.dp)
+                        modifier = Modifier.weight(1f).height(44.dp)
                     ) { Text("带上下文回聊天") }
                 }
                 if (confirmDelete) {
@@ -6488,17 +7472,17 @@ class MainActivity : ComponentActivity() {
                             modifier = Modifier.widthIn(max = 560.dp)) {
                             Column(
                                 Modifier.verticalScroll(rememberScrollState()).padding(22.dp),
-                                verticalArrangement = Arrangement.spacedBy(14.dp)
+                                verticalArrangement = Arrangement.spacedBy(9.dp)
                             ) {
                                 Text("删除工作页", color = Ink, fontSize = 18.sp,
                                     fontWeight = FontWeight.Bold)
                                 Text("删除「${openPage.title}」？页里的上下文一起删，聊天区原对话不动。",
                                     color = SubInk, fontSize = 15.sp)
-                                Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                                     OutlinedButton(
                                         onClick = { confirmDelete = false },
                                         shape = RoundedCornerShape(16.dp),
-                                        modifier = Modifier.weight(1f).height(50.dp)
+                                        modifier = Modifier.weight(1f).height(44.dp)
                                     ) { Text("取消", color = Ink) }
                                     Button(
                                         onClick = {
@@ -6508,7 +7492,7 @@ class MainActivity : ComponentActivity() {
                                         colors = ButtonDefaults.buttonColors(
                                             containerColor = Coral),
                                         shape = RoundedCornerShape(16.dp),
-                                        modifier = Modifier.weight(1f).height(50.dp)
+                                        modifier = Modifier.weight(1f).height(44.dp)
                                     ) { Text("删除") }
                                 }
                             }
@@ -6537,14 +7521,14 @@ class MainActivity : ComponentActivity() {
                 workPages.chunked(columns).forEach { rowPages ->
                     Row(
                         Modifier.height(IntrinsicSize.Max),
-                        horizontalArrangement = Arrangement.spacedBy(12.dp)
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
                         rowPages.forEach { page ->
                             Column(
                                 Modifier.weight(1f).fillMaxHeight()
                                     .clip(RoundedCornerShape(20.dp))
                                     .background(Color(0xFFD6EBFF))
-                                    .clickable { onOpen(page.id) }.padding(16.dp)
+                                    .clickable { onOpen(page.id) }.padding(12.dp)
                             ) {
                                 Text(page.title, color = Ink, fontSize = 16.sp,
                                     fontWeight = FontWeight.Bold, maxLines = 2)
@@ -6630,6 +7614,7 @@ class MainActivity : ComponentActivity() {
         val (symbol, colors) = when (id) {
             "model" -> "◎" to listOf(Color(0xFFD6EBFF), AccentLight)
             "permissions" -> "⬡" to listOf(Color(0xFFFFE3EC), Color(0xFFF49AC1))
+            "terminal" -> "⌘" to listOf(Color(0xFFD6EBFF), AccentLight)
             "scripts" -> "▦" to listOf(Color(0xFFCDEEDD), Color(0xFF9ADBB8))
             "appaccess" -> "▣" to listOf(Color(0xFFD6EBFF), AccentLight)
             "appearance" -> "◐" to listOf(Color(0xFFFFF0C9), Color(0xFFFFD98A))
@@ -6651,25 +7636,176 @@ class MainActivity : ComponentActivity() {
         }
     }
 
-    /** 分组卡：标题 + 内容；设置页不传说明，只留选项本身。 */
+
+    /**
+     * 设备空间卡（借 AP1 视觉感觉，不照抄）：浅蓝水彩渐变底 + 白边 +
+     * 轻阴影 + 大圆角，标题行带渐变状态点和光轨小弧，保留光轨台面。
+     */
+    @Composable
+    private fun DeviceCard(
+        title: String,
+        tint: List<Color>,
+        content: @Composable ColumnScope.() -> Unit
+    ) {
+        Column(
+            Modifier.fillMaxWidth()
+                .shadow(6.dp, RoundedCornerShape(26.dp))
+                .clip(RoundedCornerShape(26.dp))
+                .background(Brush.linearGradient(tint))
+                .border(1.5.dp, Color.White.copy(alpha = 0.95f),
+                    RoundedCornerShape(26.dp))
+                .padding(horizontal = 18.dp, vertical = 16.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            val devicePrefs = remember {
+                getSharedPreferences("lite", android.content.Context.MODE_PRIVATE) }
+            var deviceExpanded by remember(title) {
+                mutableStateOf(devicePrefs.getBoolean(
+                    "section_expanded_device_" + title, true)) }
+            Row(
+                Modifier.fillMaxWidth().clip(RoundedCornerShape(999.dp))
+                    .clickable {
+                        deviceExpanded = !deviceExpanded
+                        devicePrefs.edit().putBoolean(
+                            "section_expanded_device_" + title,
+                            deviceExpanded).apply()
+                    }
+                    .padding(vertical = 4.dp),
+                verticalAlignment = Alignment.CenterVertically) {
+                Box(
+                    Modifier.size(12.dp).clip(CircleShape)
+                        .background(Brush.linearGradient(
+                            listOf(AccentLight, Accent)))
+                        .border(1.5.dp, Color.White, CircleShape)
+                )
+                Spacer(Modifier.width(9.dp))
+                Text(title, color = Ink, fontSize = 16.sp,
+                    fontWeight = FontWeight.Bold)
+                Spacer(Modifier.weight(1f))
+                // 光轨小弧：和台面/图标同语言，只做点缀
+                Canvas(Modifier.size(width = 44.dp, height = 14.dp)) {
+                    drawArc(
+                        color = Accent.copy(alpha = 0.55f),
+                        startAngle = 180f, sweepAngle = 180f,
+                        useCenter = false,
+                        topLeft = Offset(2f, size.height * 0.15f),
+                        size = Size(size.width - 4f, size.height * 1.5f),
+                        style = Stroke(width = 3f))
+                    drawCircle(Color(0xFFF49AC1), radius = 4f,
+                        center = Offset(size.width - 5f, size.height * 0.9f))
+                }
+                Spacer(Modifier.width(8.dp))
+                Text(if (deviceExpanded) "收起 ⌄" else "展开 ›",
+                    color = Accent, fontSize = 13.sp,
+                    fontWeight = FontWeight.Bold)
+            }
+            AnimatedVisibility(
+                visible = deviceExpanded,
+                enter = expandVertically() + fadeIn(),
+                exit = shrinkVertically() + fadeOut()
+            ) {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    content()
+                }
+            }
+        }
+    }
+
+    /** 设备状态行：彩色状态点 + 白色半透明胶囊底，文字不截断可换行。 */
+    @Composable
+    private fun DeviceStatusLine(text: String, ok: Boolean) {
+        Row(
+            Modifier.fillMaxWidth().clip(RoundedCornerShape(999.dp))
+                .background(Color.White.copy(alpha = 0.66f))
+                .border(1.dp, Color.White.copy(alpha = 0.9f),
+                    RoundedCornerShape(999.dp))
+                .padding(horizontal = 12.dp, vertical = 7.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Box(
+                Modifier.size(9.dp).clip(CircleShape)
+                    .background(if (ok) Color(0xFF58C98B) else BusyAmber)
+                    .border(1.5.dp, Color.White, CircleShape)
+            )
+            Spacer(Modifier.width(8.dp))
+            Text(text, color = Ink, fontSize = 13.sp)
+        }
+    }
+
+    /** 紧凑开关：视觉缩小，保留可点面积。 */
+    @Composable
+    private fun CompactSwitch(checked: Boolean,
+        onCheckedChange: (Boolean) -> Unit) {
+        Box(Modifier.size(width = 46.dp, height = 38.dp),
+            contentAlignment = Alignment.Center) {
+            Switch(checked = checked, onCheckedChange = onCheckedChange,
+                modifier = Modifier.graphicsLayer {
+                    scaleX = 0.82f; scaleY = 0.82f })
+        }
+    }
+
+    /** 分组卡：可收缩/展开，常用默认展开、次要默认收起，状态记住。 */
     @Composable
     private fun SectionCard(
         title: String, subtitle: String,
         colors: List<Color> = listOf(Color.White.copy(alpha = 0.92f), Color(0xFFEAF3FF)),
         content: @Composable ColumnScope.() -> Unit
     ) {
-        // 列表式分组：无大卡片堆叠、无多余说明，只留组名和行内容
+        val sectionPrefs = remember {
+            getSharedPreferences("lite", android.content.Context.MODE_PRIVATE) }
+        val defaultExpanded = title !in listOf(
+            "本地模型", "添加代码插件", "旧插件已转代码",
+            "任务学习", "任务日志")
+        var expanded by remember(title) {
+            mutableStateOf(sectionPrefs.getBoolean(
+                "section_expanded_" + title, defaultExpanded)) }
         Column(
             Modifier.fillMaxWidth()
-                .clip(RoundedCornerShape(18.dp))
-                .background(Color.White.copy(alpha = 0.88f))
-                .border(1.dp, Color.White.copy(alpha = 0.95f), RoundedCornerShape(18.dp))
-                .padding(horizontal = 16.dp, vertical = 14.dp),
-            verticalArrangement = Arrangement.spacedBy(12.dp)
+                .shadow(3.dp, RoundedCornerShape(20.dp))
+                .clip(RoundedCornerShape(20.dp))
+                .background(Brush.linearGradient(colors))
+                .border(1.dp, Color(0xFFD6EBFF), RoundedCornerShape(20.dp))
+                .padding(horizontal = 12.dp, vertical = 10.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp)
         ) {
-            Text(title, color = SubInk, fontSize = 13.sp,
-                fontWeight = FontWeight.Bold)
-            content()
+            Row(
+                Modifier.fillMaxWidth().clip(RoundedCornerShape(999.dp))
+                    .clickable {
+                        expanded = !expanded
+                        sectionPrefs.edit().putBoolean(
+                            "section_expanded_" + title, expanded).apply()
+                    }
+                    .padding(vertical = 4.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Column(Modifier.weight(1f)) {
+                    Text(title, color = Ink, fontSize = 15.sp,
+                        fontWeight = FontWeight.Bold)
+                    if (expanded && subtitle.isNotEmpty()) {
+                        Text(subtitle, color = SubInk, fontSize = 12.sp)
+                    }
+                }
+                Box(
+                    Modifier.clip(RoundedCornerShape(999.dp))
+                        .background(Color.White.copy(alpha = 0.75f))
+                        .border(1.dp, Color.White.copy(alpha = 0.95f),
+                            RoundedCornerShape(999.dp))
+                        .padding(horizontal = 12.dp, vertical = 6.dp)
+                ) {
+                    Text(if (expanded) "收起 ⌄" else "展开 ›",
+                        color = Accent, fontSize = 13.sp,
+                        fontWeight = FontWeight.Bold)
+                }
+            }
+            AnimatedVisibility(
+                visible = expanded,
+                enter = expandVertically() + fadeIn(),
+                exit = shrinkVertically() + fadeOut()
+            ) {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    content()
+                }
+            }
         }
     }
 

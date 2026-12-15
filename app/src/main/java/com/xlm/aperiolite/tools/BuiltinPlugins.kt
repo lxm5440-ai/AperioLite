@@ -161,24 +161,87 @@ object BuiltinPlugins {
                         "\n新增：" + added.joinToString(" / ").ifEmpty { "无" })
                 } })),
             pack("terminal", "终端", listOf(SimpleTool("终端", "terminal",
-                "白名单命令", listOf("终端执行", "运行命令")) { _, t ->
+                "白名单命令（方式/超时/工作目录在设置→手机终端配置）",
+                listOf("终端执行", "运行命令")) { ctx, t ->
                 val cmd = t.replace("终端执行", "").replace("运行命令", "").trim()
-                if (cmd !in listOf("date", "pwd", "echo AP2", "whoami"))
-                    ToolResult(false, "只允许白名单命令 date/pwd/echo AP2/whoami，未执行")
-                else try {
-                    val proc = ProcessBuilder(cmd.split(" ")).redirectErrorStream(true).start()
-                    val out = proc.inputStream.bufferedReader().readText().take(500)
-                    val finished = proc.waitFor(5, TimeUnit.SECONDS)
-                    if (!finished) {
-                        proc.destroyForcibly()
-                        ToolResult(false, "终端超时已停，可重试；还不行去权限页切 Termux 或修复")
-                    } else if (proc.exitValue() != 0) {
-                        ToolResult(false, "终端没跑通（退出码 " + proc.exitValue() +
-                            "），可重试或去权限页切 Termux")
-                    } else ToolResult(true, out.ifBlank { "已执行，无输出" })
-                } catch (_: Exception) {
-                    ToolResult(false, "终端启动失败：本机终端不可用，可重试，或去权限页切 Termux/修复")
-                } })),
+                // 内置终端做满常用只读命令，不依赖 Termux；不给删除/改系统
+                val cmdHead = cmd.substringBefore(" ")
+                val cmdOk = cmd in listOf("date", "pwd", "whoami", "id",
+                    "uname", "uname -a", "df", "ls") ||
+                    (cmdHead == "echo" && cmd.length in 6..120 &&
+                        cmd.none { it in ";|&><`$\\" }) ||
+                    (cmdHead in listOf("ls", "cat") &&
+                        cmd.substringAfter(" ", "").trim().let { path ->
+                            path.isNotEmpty() && ".." !in path &&
+                                path.none { c -> c in ";|&><`$" } &&
+                                (!path.startsWith("/") ||
+                                    path.startsWith(ctx.filesDir.absolutePath) ||
+                                    path.startsWith("/storage/emulated/0/Download") ||
+                                    path.startsWith("/data/data/com.termux/files/home"))
+                        })
+                if (!cmdOk) {
+                    ToolResult(false, "只允许 date/pwd/whoami/id/uname/df/ls/" +
+                        "cat 文件/echo 文字，未执行")
+                } else {
+                    val store = Store(ctx)
+                    val workDirPath = when (store.terminalWorkDir) {
+                        "termux_home" -> "/data/data/com.termux/files/home"
+                        "download" -> Environment.getExternalStoragePublicDirectory(
+                            Environment.DIRECTORY_DOWNLOAD).absolutePath
+                        else -> ctx.filesDir.absolutePath
+                    }
+                    if (store.terminalMode == "termux") {
+                        val installed = runCatching {
+                            ctx.packageManager.getPackageInfo("com.termux", 0); true
+                        }.getOrDefault(false)
+                        if (!installed) {
+                            ToolResult(false, "已选 Termux 但没装：去设置→手机终端" +
+                                "切回内置终端，未执行")
+                        } else try {
+                            val parts = cmd.split(" ")
+                            val intent = Intent("com.termux.RUN_COMMAND").apply {
+                                setClassName("com.termux",
+                                    "com.termux.app.RunCommandService")
+                                putExtra("com.termux.RUN_COMMAND_PATH",
+                                    "/data/data/com.termux/files/usr/bin/" + parts[0])
+                                putExtra("com.termux.RUN_COMMAND_ARGUMENTS",
+                                    parts.drop(1).toTypedArray())
+                                putExtra("com.termux.RUN_COMMAND_WORKDIR", workDirPath)
+                                putExtra("com.termux.RUN_COMMAND_BACKGROUND", true)
+                            }
+                            ctx.startService(intent)
+                            ToolResult(true, "已发给 Termux 执行「" + cmd +
+                                "」（工作目录 " + workDirPath + "）")
+                        } catch (_: Exception) {
+                            ToolResult(false, "Termux 没授权外部应用：去设置→手机终端配置" +
+                                "按步骤改配置文件后重启 Termux，未执行")
+                        }
+                    } else try {
+                        val dir = File(workDirPath).takeIf { it.isDirectory }
+                            ?: ctx.filesDir
+                        val proc = ProcessBuilder(cmd.split(" "))
+                            .directory(dir).redirectErrorStream(true).start()
+                        val finished = proc.waitFor(
+                            store.terminalTimeoutSec.toLong(), TimeUnit.SECONDS)
+                        if (!finished) {
+                            proc.destroyForcibly()
+                            ToolResult(false, "终端超时（" +
+                                store.terminalTimeoutSec + " 秒）已停，可重试；" +
+                                "可在设置→手机终端调大超时")
+                        } else {
+                            val out = proc.inputStream.bufferedReader()
+                                .readText().take(500)
+                            if (proc.exitValue() != 0) {
+                                ToolResult(false, "终端没跑通（退出码 " +
+                                    proc.exitValue() + "），可重试或去设置→手机终端测试")
+                            } else ToolResult(true, out.ifBlank { "已执行，无输出" })
+                        }
+                    } catch (_: Exception) {
+                        ToolResult(false, "终端启动失败：本机终端不可用，可重试，" +
+                            "或去设置→手机终端测试")
+                    }
+                }
+            })),
             pack("account", "账号查询", listOf(SimpleTool("GitHub查询", "github_query",
                 "查询 GitHub 用户/仓库（填了令牌就带令牌查）", listOf("GitHub查", "github查"), Risk.SAFE) { ctx, t ->
                 val q = t.replace("GitHub查", "").replace("github查", "").trim()

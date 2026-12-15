@@ -1,0 +1,336 @@
+package com.xlm.aperiolite.core
+
+import android.util.Base64
+import com.xlm.aperiolite.data.Store
+import okhttp3.MediaType.Companion.toMediaType
+import okhttp3.OkHttpClient
+import okhttp3.Request
+import okhttp3.RequestBody.Companion.toRequestBody
+import org.json.JSONArray
+import org.json.JSONObject
+import java.net.DatagramPacket
+import java.net.DatagramSocket
+import java.net.InetAddress
+import java.security.SecureRandom
+import java.util.concurrent.TimeUnit
+import javax.crypto.Mac
+import javax.crypto.spec.SecretKeySpec
+
+/**
+ * 电脑远程连接，速度分级、实测为准，不假装直连：
+ * 1 同一网络局域网直连（HTTP，最快）
+ * 2 不同网络先点对点打洞（STUN 找公网地址、经云端队列交换、UDP 探活，
+ *   收到带密钥校验的回包才算通）
+ * 3 打洞失败自动切云端中转加密队列（免 VPN、免端口映射）
+ * 电脑端程序在仓库 pc/，常驻轮询队列并回心跳。
+ */
+object PcRelay {
+    @Volatile private var p2pEndpoint: String = ""
+    @Volatile private var p2pAt: Long = 0
+
+    fun ensureSecret(store: Store): String {
+        if (store.pcRelaySecret.isNotEmpty()) return store.pcRelaySecret
+        val bytes = ByteArray(24).also { SecureRandom().nextBytes(it) }
+        val secret = Base64.encodeToString(bytes,
+            Base64.URL_SAFE or Base64.NO_WRAP or Base64.NO_PADDING)
+        store.pcRelaySecret = secret
+        return secret
+    }
+
+    /** 云端中转已配对：中转账号、仓库、电脑配对密钥齐全。 */
+    fun isPaired(store: Store): Boolean =
+        store.accountConfigured(store.museRelayProvider) &&
+            store.pcRelaySecret.isNotEmpty() &&
+            (store.museRelayProvider != "github" ||
+                store.museRelayRepo.isNotBlank())
+
+    fun isDangerous(text: String): Boolean {
+        val t = text.lowercase()
+        return listOf("del ", "rm ", "rmdir", "format", "shutdown",
+            "restart", "reg delete", "net user", "taskkill",
+            "remove-item", "删除", "关机", "重启").any { it in t }
+    }
+
+    /** 同步电脑队列一次，返回是否成功和说明。后台线程调用。 */
+    fun sync(store: Store): Pair<Boolean, String> {
+        val secret = ensureSecret(store)
+        val t0 = System.currentTimeMillis()
+        return try {
+            val (remoteText, upload) = MuseRelay.transport(store,
+                if (store.museRelayProvider == "github")
+                    "ap2-pc-queue.enc" else "pc-queue.enc")
+            val remote = if (remoteText.isNullOrBlank()) JSONArray() else {
+                val plain = MuseRelay.decrypt(secret, remoteText)
+                    ?: return false to "电脑队列解不开：配对密钥不一致，先重新配对"
+                runCatching { JSONArray(plain) }.getOrElse { JSONArray() }
+            }
+            val merged = MuseRelay.merge(store.loadPcQueue(), remote)
+            val err = upload(MuseRelay.encrypt(secret, merged.toString()))
+            if (err != null) return false to err
+            store.savePcQueue(merged)
+            store.pcRelayLastSync = System.currentTimeMillis()
+            for (i in 0 until merged.length()) {
+                val o = merged.optJSONObject(i) ?: continue
+                if (o.optString("type") == "heartbeat") {
+                    store.pcRemoteOnlineAt = o.optLong("at")
+                }
+            }
+            store.pcRelayStatus = "已同步"
+            if (store.pcRoute == "cloud") {
+                store.pcRouteLatencyMs =
+                    System.currentTimeMillis() - t0
+            }
+            true to "电脑云端中转已同步"
+        } catch (_: Exception) {
+            false to "电脑中转同步失败：检查网络和中转账号后重试"
+        }
+    }
+
+    private fun enqueue(store: Store, kind: String, text: String,
+                        confirmed: Boolean): String {
+        val id = System.currentTimeMillis().toString()
+        val arr = store.loadPcQueue()
+        arr.put(JSONObject().put("id", id).put("type", "pc")
+            .put("kind", kind).put("text", text.take(4000))
+            .put("confirmed", confirmed)
+            .put("status", "待电脑处理")
+            .put("at", System.currentTimeMillis()))
+        store.savePcQueue(arr)
+        return id
+    }
+
+    private fun resultOf(store: Store, id: String): String? {
+        val arr = store.loadPcQueue()
+        for (i in 0 until arr.length()) {
+            val o = arr.optJSONObject(i) ?: continue
+            if (o.optString("id") == id &&
+                o.optString("result").isNotEmpty()) {
+                return o.optString("result")
+            }
+        }
+        return null
+    }
+
+    /**
+     * 发命令给电脑，按速度分级选路线。后台线程调用。
+     * 返回 是否成功 to 结果或失败原因；路线和延迟写进 store 供界面显示。
+     */
+    fun sendCommand(store: Store, kind: String, text: String,
+                    confirmed: Boolean): Pair<Boolean, String> {
+        // 1 局域网直连：同网最快，ping 通才走
+        if (store.pcAddress.isNotBlank()) {
+            val lan = lanCommand(store, kind, text, confirmed)
+            if (lan != null) return lan
+        }
+        if (!isPaired(store)) {
+            store.pcRoute = "none"; store.pcRouteLatencyMs = -1
+            return false to "局域网连不上，云端远程也没配对：先在设备空间扫码配对电脑"
+        }
+        // 2 点对点打洞：探活收到校验回包才算通
+        val p2p = tryP2p(store)
+        if (p2p != null) {
+            val r = udpCommand(store, p2p, kind, text, confirmed)
+            if (r != null) return r
+            p2pEndpoint = ""
+        }
+        // 3 云端中转兜底
+        store.pcRoute = "cloud"
+        val id = enqueue(store, kind, text, confirmed)
+        val (ok, msg) = sync(store)
+        if (!ok) return false to msg
+        val deadline = System.currentTimeMillis() + 120_000L
+        while (System.currentTimeMillis() < deadline) {
+            Thread.sleep(2_000)
+            if (!sync(store).first) continue
+            resultOf(store, id)?.let { return true to it }
+        }
+        return false to "命令已发到云端队列，电脑还没回：确认家里电脑开着、电脑端程序在运行"
+    }
+
+    private fun lanCommand(store: Store, kind: String, text: String,
+                           confirmed: Boolean): Pair<Boolean, String>? {
+        val addr = store.pcAddress.trim()
+        if (!addr.contains(":")) return null
+        val client = OkHttpClient.Builder()
+            .connectTimeout(2, TimeUnit.SECONDS)
+            .readTimeout(30, TimeUnit.SECONDS).build()
+        fun req(path: String) = Request.Builder()
+            .url("http://$addr$path").apply {
+                if (store.pcPairCode.isNotEmpty()) {
+                    header("X-AP2-Pair-Code", store.pcPairCode)
+                }
+            }
+        val t0 = System.currentTimeMillis()
+        val pingOk = runCatching {
+            client.newCall(req("/ping").build()).execute()
+                .use { it.isSuccessful }
+        }.getOrDefault(false)
+        if (!pingOk) return null
+        val latency = System.currentTimeMillis() - t0
+        val body = JSONObject().put("kind", kind).put("text", text)
+            .put("confirmed", confirmed).toString()
+        return runCatching {
+            client.newCall(req("/command")
+                .post(body.toRequestBody(
+                    "application/json".toMediaType())).build())
+                .execute().use { resp ->
+                    val out = resp.body?.string().orEmpty()
+                    if (!resp.isSuccessful) return@use null
+                    store.pcRoute = "lan"
+                    store.pcRouteLatencyMs = latency
+                    true to out.ifBlank { "电脑已执行" }
+                }
+        }.getOrNull()
+    }
+
+    private fun hmac(secret: String, data: String): String {
+        val mac = Mac.getInstance("HmacSHA256")
+        mac.init(SecretKeySpec(secret.toByteArray(), "HmacSHA256"))
+        return Base64.encodeToString(mac.doFinal(data.toByteArray()),
+            Base64.URL_SAFE or Base64.NO_WRAP or Base64.NO_PADDING)
+    }
+
+    /** STUN 找本机公网地址，失败返回空。 */
+    private fun stunEndpoint(): String {
+        return try {
+            DatagramSocket().use { sock ->
+                sock.soTimeout = 3000
+                val tx = ByteArray(12).also { SecureRandom().nextBytes(it) }
+                val req = ByteArray(20)
+                req[1] = 1 // binding request
+                System.arraycopy(byteArrayOf(0x21, 0x12, 0xA4.toByte(),
+                    0x42), 0, req, 4, 4)
+                System.arraycopy(tx, 0, req, 8, 12)
+                val addr = InetAddress.getByName("stun.l.google.com")
+                sock.send(DatagramPacket(req, req.size, addr, 19302))
+                val buf = ByteArray(512)
+                val resp = DatagramPacket(buf, buf.size)
+                sock.receive(resp)
+                var i = 20
+                while (i + 4 <= resp.length) {
+                    val type = ((buf[i].toInt() and 0xFF) shl 8) or
+                        (buf[i + 1].toInt() and 0xFF)
+                    val len = ((buf[i + 2].toInt() and 0xFF) shl 8) or
+                        (buf[i + 3].toInt() and 0xFF)
+                    if (type == 0x0020 && len >= 8) { // XOR-MAPPED-ADDRESS
+                        val port = (((buf[i + 6].toInt() and 0xFF) shl 8) or
+                            (buf[i + 7].toInt() and 0xFF)) xor 0x2112
+                        val ip = (0..3).joinToString(".") { k ->
+                            ((buf[i + 8 + k].toInt() and 0xFF) xor
+                                intArrayOf(0x21, 0x12, 0xA4, 0x42)[k])
+                                .toString()
+                        }
+                        return "$ip:$port"
+                    }
+                    i += 4 + ((len + 3) / 4) * 4
+                }
+                ""
+            }
+        } catch (_: Exception) { "" }
+    }
+
+    /**
+     * 打洞：经云端队列交换公网地址，UDP 探活。
+     * 收到带密钥校验的回包才返回电脑地址，否则返回 null 走云端。
+     */
+    private fun tryP2p(store: Store): String? {
+        val cached = p2pEndpoint
+        if (cached.isNotEmpty() &&
+            System.currentTimeMillis() - p2pAt < 10 * 60_000L &&
+            udpProbe(store, cached) != null) {
+            return cached
+        }
+        val mine = stunEndpoint()
+        if (mine.isEmpty()) return null
+        val offerAt = System.currentTimeMillis()
+        enqueue(store, "p2p-offer", mine, true)
+        if (!sync(store).first) return null
+        val deadline = System.currentTimeMillis() + 25_000L
+        while (System.currentTimeMillis() < deadline) {
+            Thread.sleep(2_000)
+            if (!sync(store).first) continue
+            val arr = store.loadPcQueue()
+            for (i in 0 until arr.length()) {
+                val o = arr.optJSONObject(i) ?: continue
+                if (o.optString("type") == "p2p" &&
+                    o.optLong("at") >= offerAt &&
+                    o.optString("text").contains(":")) {
+                    val ep = o.optString("text").trim()
+                    // 两边同时发包打洞，多试几次
+                    repeat(5) {
+                        udpProbe(store, ep)?.let { ms ->
+                            p2pEndpoint = ep
+                            p2pAt = System.currentTimeMillis()
+                            store.pcRoute = "p2p"
+                            store.pcRouteLatencyMs = ms
+                            return ep
+                        }
+                        Thread.sleep(500)
+                    }
+                    return null
+                }
+            }
+        }
+        return null
+    }
+
+    /** UDP 探活，通了返回延迟毫秒。 */
+    private fun udpProbe(store: Store, endpoint: String): Long? {
+        val host = endpoint.substringBefore(":")
+        val port = endpoint.substringAfter(":").toIntOrNull() ?: return null
+        val nonce = System.currentTimeMillis().toString()
+        val secret = store.pcRelaySecret
+        val msg = "AP2PING $nonce ${hmac(secret, nonce)}"
+        return try {
+            DatagramSocket().use { sock ->
+                sock.soTimeout = 2000
+                val t0 = System.currentTimeMillis()
+                val data = msg.toByteArray()
+                sock.send(DatagramPacket(data, data.size,
+                    InetAddress.getByName(host), port))
+                val buf = ByteArray(512)
+                val resp = DatagramPacket(buf, buf.size)
+                sock.receive(resp)
+                val text = String(buf, 0, resp.length)
+                val parts = text.split(" ")
+                if (parts.size == 3 && parts[0] == "AP2PONG" &&
+                    parts[1] == nonce &&
+                    parts[2] == hmac(secret, nonce + "pong")) {
+                    System.currentTimeMillis() - t0
+                } else null
+            }
+        } catch (_: Exception) { null }
+    }
+
+    private fun udpCommand(store: Store, endpoint: String, kind: String,
+                           text: String,
+                           confirmed: Boolean): Pair<Boolean, String>? {
+        val host = endpoint.substringBefore(":")
+        val port = endpoint.substringAfter(":").toIntOrNull() ?: return null
+        val nonce = System.currentTimeMillis().toString()
+        val secret = store.pcRelaySecret
+        val payload = JSONObject().put("kind", kind).put("text", text)
+            .put("confirmed", confirmed).put("nonce", nonce)
+            .put("auth", hmac(secret, nonce + kind + text)).toString()
+        if (payload.length > 60000) return null
+        return try {
+            DatagramSocket().use { sock ->
+                sock.soTimeout = 30_000
+                val t0 = System.currentTimeMillis()
+                val data = payload.toByteArray()
+                sock.send(DatagramPacket(data, data.size,
+                    InetAddress.getByName(host), port))
+                val buf = ByteArray(65535)
+                val resp = DatagramPacket(buf, buf.size)
+                sock.receive(resp)
+                val o = JSONObject(String(buf, 0, resp.length))
+                val result = o.optString("result")
+                if (o.optString("auth") !=
+                    hmac(secret, nonce + result)) return null
+                store.pcRoute = "p2p"
+                store.pcRouteLatencyMs = System.currentTimeMillis() - t0
+                o.optBoolean("ok", true) to result
+            }
+        } catch (_: Exception) { null }
+    }
+}

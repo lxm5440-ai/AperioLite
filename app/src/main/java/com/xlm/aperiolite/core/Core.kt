@@ -105,7 +105,7 @@ object OverlayReserve {
         ).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
 
     fun statusText(ctx: Context): String =
-        if (canDraw(ctx)) "悬浮窗：已授权，可开启光点（点开 AP2，长按关闭）"
+        if (canDraw(ctx)) "悬浮窗：已授权，可开启流光光点（贴边半隐藏，点开小窗，长按说话，拖到底部隐藏）"
         else "悬浮窗：未授权，点「去开启」在系统设置里允许 AP2 显示在其他应用上层"
 }
 

@@ -46,7 +46,7 @@ object MuseRelay {
         return SecretKeySpec(raw, "AES")
     }
 
-    private fun encrypt(secret: String, plain: String): String {
+    internal fun encrypt(secret: String, plain: String): String {
         val salt = ByteArray(16).also { SecureRandom().nextBytes(it) }
         val cipher = Cipher.getInstance("AES/GCM/NoPadding")
         cipher.init(Cipher.ENCRYPT_MODE, key(secret, salt))
@@ -57,7 +57,7 @@ object MuseRelay {
             .put("data", Base64.encodeToString(ct, Base64.NO_WRAP)).toString()
     }
 
-    private fun decrypt(secret: String, envelope: String): String? = try {
+    internal fun decrypt(secret: String, envelope: String): String? = try {
         val o = JSONObject(envelope)
         val salt = Base64.decode(o.getString("salt"), Base64.NO_WRAP)
         val iv = Base64.decode(o.getString("iv"), Base64.NO_WRAP)
@@ -68,7 +68,7 @@ object MuseRelay {
         String(cipher.doFinal(data), Charsets.UTF_8)
     } catch (_: Exception) { null }
 
-    private fun merge(local: JSONArray, remote: JSONArray): JSONArray {
+    internal fun merge(local: JSONArray, remote: JSONArray): JSONArray {
         val byId = linkedMapOf<String, JSONObject>()
         fun addAll(arr: JSONArray) {
             for (i in 0 until arr.length()) {
@@ -82,7 +82,10 @@ object MuseRelay {
                         (if (o.optString("status") in
                             listOf("已回传", "已执行", "执行失败")) 1 else 0)
                 }
-                if (old == null || score(item) >= score(old)) byId[id] = item
+                if (old == null || score(item) > score(old) ||
+                        (score(item) == score(old) &&
+                            item.optLong("at") >= old.optLong("at")))
+                        byId[id] = item
             }
         }
         addAll(remote); addAll(local)
@@ -92,14 +95,60 @@ object MuseRelay {
         return out
     }
 
+    /** 已配对：账号、仓库、配对密钥齐全且成功同步过一次。 */
+    fun isPaired(store: Store): Boolean =
+        store.museLinkMode == "cloud" &&
+            store.accountConfigured(store.museRelayProvider) &&
+            store.museRelaySecret.isNotEmpty() &&
+            (store.museRelayProvider != "github" ||
+                store.museRelayRepo.isNotBlank()) &&
+            store.museRelayLastSync > 0
+
+    /**
+     * 对话页发给 Muse：进同一任务队列，同步后轮询结果。
+     * 后台线程调用；停止只停等待，任务留在队列，回复后设备空间可看。
+     */
+    fun ask(store: Store, text: String,
+            isStopped: () -> Boolean): Pair<Boolean, String> {
+        if (!isPaired(store)) {
+            return false to "Muse 还没配对好，先去设备空间连接 Muse"
+        }
+        val id = System.currentTimeMillis().toString()
+        val arr = store.loadNodeInbox()
+        arr.put(JSONObject().put("id", id).put("type", "muse")
+            .put("text", text.take(8000))
+            .put("status", "待 Muse 处理")
+            .put("at", System.currentTimeMillis()))
+        store.saveNodeInbox(arr)
+        val (ok, msg) = sync(store)
+        if (!ok) return false to msg
+        val deadline = System.currentTimeMillis() + 10 * 60_000L
+        while (System.currentTimeMillis() < deadline) {
+            if (isStopped()) {
+                return false to "已停止等待，Muse 回复后可在设备空间看结果"
+            }
+            Thread.sleep(2_000)
+            val (synced, _) = sync(store)
+            if (!synced) continue
+            val inbox = store.loadNodeInbox()
+            for (i in 0 until inbox.length()) {
+                val t = inbox.optJSONObject(i) ?: continue
+                if (t.optString("id") == id &&
+                    t.optString("result").isNotEmpty()) {
+                    return true to t.optString("result")
+                }
+            }
+        }
+        return false to "等了 10 分钟 Muse 还没回，任务还在队列，稍后在设备空间看结果"
+    }
+
     /** 同步一次：拉云端队列、合并、写回。后台线程调用。 */
     fun sync(store: Store): Pair<Boolean, String> {
         val secret = ensureSecret(store)
         return try {
-            val (remoteText, upload) = when (store.museRelayProvider) {
-                "github" -> github(store)
-                else -> jianguoyun(store)
-            }
+            val (remoteText, upload) = transport(store,
+                if (store.museRelayProvider == "github")
+                    "ap2-muse-queue.enc" else "muse-queue.enc")
             val remote = if (remoteText.isNullOrBlank()) JSONArray() else {
                 val plain = decrypt(secret, remoteText)
                     ?: return false to "云端队列解不开：配对密钥不一致，先重新配对"
@@ -117,7 +166,13 @@ object MuseRelay {
         }
     }
 
-    private fun jianguoyun(store: Store):
+    /** 中转文件通道：Muse 与电脑共用账号/仓库，文件和密钥分开。 */
+    internal fun transport(store: Store, fileName: String):
+        Pair<String?, (String) -> String?> =
+        if (store.museRelayProvider == "github") github(store, fileName)
+        else jianguoyun(store, fileName)
+
+    private fun jianguoyun(store: Store, fileName: String):
         Pair<String?, (String) -> String?> {
         val email = store.accountId("jianguoyun")
         val pass = store.accountSecret("jianguoyun")
@@ -126,7 +181,7 @@ object MuseRelay {
         }
         val auth = Credentials.basic(email, pass)
         val base = "https://dav.jianguoyun.com/dav/AP2/"
-        val fileUrl = base + "muse-queue.enc"
+        val fileUrl = base + fileName
         val get = http.newCall(Request.Builder().url(fileUrl)
             .header("Authorization", auth).build()).execute()
         val remote = get.use {
@@ -153,7 +208,7 @@ object MuseRelay {
         }
     }
 
-    private fun github(store: Store): Pair<String?, (String) -> String?> {
+    private fun github(store: Store, fileName: String): Pair<String?, (String) -> String?> {
         val user = store.accountId("github")
         val token = store.accountSecret("github")
         val repoRaw = store.museRelayRepo.trim().trim('/')
@@ -166,7 +221,7 @@ object MuseRelay {
             throw IllegalStateException("no account")
         }
         val url = "https://api.github.com/repos/$repo/contents/" +
-            "ap2-muse-queue.enc"
+            fileName
         fun req() = Request.Builder().url(url)
             .header("Authorization", "Bearer $token")
             .header("Accept", "application/vnd.github+json")
@@ -189,7 +244,7 @@ object MuseRelay {
         }
         return remote to { body ->
             val payload = JSONObject()
-                .put("message", "AP2 Muse queue")
+                .put("message", "AP2 relay queue")
                 .put("content", Base64.encodeToString(
                     body.toByteArray(Charsets.UTF_8), Base64.NO_WRAP))
             sha?.let { payload.put("sha", it) }

@@ -50,26 +50,60 @@ data class WorkPage(
 /** 一个模型接口配置（像 AP1 多配置）：密钥不在这里，只在 Store 内部加密串里。 */
 data class ModelProfile(
     val id: String, val name: String, val baseUrl: String,
-    val model: String, val voiceModel: String, val thinking: String
+    val model: String, val voiceModel: String, val thinking: String,
+    val testState: String = "", val testAt: Long = 0L, val testMsg: String = ""
 )
 
-/** 常用预设：只填地址和模型建议，绝不填密钥，密钥用户自己填。 */
+/** 供应商预设（AP1 式图标网格）：只填地址和模型建议，绝不填密钥。
+ * group: common 常用 / relay 中转；icon 是网格里的简字标记。 */
 data class ModelPreset(val name: String, val baseUrl: String, val model: String,
-    val keyUrl: String = "")
+    val keyUrl: String = "", val group: String = "common", val icon: String = "")
 
 object ModelPresets {
     val all = listOf(
-        ModelPreset("智谱", "https://open.bigmodel.cn/api/paas/v4/", "glm-4.7-flash",
-            "https://open.bigmodel.cn/usercenter/proj-mgmt/apikeys"),
-        ModelPreset("豆包", "https://ark.cn-beijing.volces.com/api/v3",
-            "doubao-seed-2-1-turbo-260628",
-            "https://console.volcengine.com/ark/region:ark+cn-beijing/apiKey"),
-        ModelPreset("硅基流动", "https://api.siliconflow.cn/v1", "Qwen/Qwen3-8B",
-            "https://cloud.siliconflow.cn/me/account/ak"),
+        ModelPreset("智谱 GLM", "https://open.bigmodel.cn/api/paas/v4/", "glm-4.7-flash",
+            "https://open.bigmodel.cn/usercenter/proj-mgmt/apikeys", icon = "智"),
         ModelPreset("DeepSeek", "https://api.deepseek.com/v1", "deepseek-chat",
-            "https://platform.deepseek.com/api_keys"),
-        ModelPreset("自定义", "", "")
+            "https://platform.deepseek.com/api_keys", icon = "D"),
+        ModelPreset("豆包 · 火山方舟", "https://ark.cn-beijing.volces.com/api/v3",
+            "doubao-seed-2-1-turbo-260628",
+            "https://console.volcengine.com/ark/region:ark+cn-beijing/apiKey", icon = "火"),
+        ModelPreset("OpenAI", "https://api.openai.com/v1", "", icon = "◎"),
+        ModelPreset("通义千问", "https://dashscope.aliyuncs.com/compatible-mode/v1",
+            "qwen-plus", icon = "通"),
+        ModelPreset("腾讯混元", "https://api.hunyuan.cloud.tencent.com/v1", "", icon = "腾"),
+        ModelPreset("MiniMax", "https://api.minimaxi.com/v1", "", icon = "M"),
+        ModelPreset("阶跃星辰", "https://api.stepfun.com/v1", "", icon = "阶"),
+        ModelPreset("Mistral", "https://api.mistral.ai/v1", "", icon = "M"),
+        ModelPreset("Groq", "https://api.groq.com/openai/v1", "", icon = "G"),
+        ModelPreset("LongCat", "https://api.longcat.chat/openai/v1", "", icon = "L"),
+        ModelPreset("Ollama Cloud", "https://ollama.com/v1", "", icon = "O"),
+        ModelPreset("硅基流动", "https://api.siliconflow.cn/v1", "Qwen/Qwen3-8B",
+            "https://cloud.siliconflow.cn/me/account/ak", group = "relay", icon = "硅"),
+        ModelPreset("OpenRouter", "https://openrouter.ai/api/v1", "",
+            group = "relay", icon = "⇄"),
+        ModelPreset("NVIDIA", "https://integrate.api.nvidia.com/v1", "",
+            group = "relay", icon = "N"),
+        ModelPreset("无问芯穹", "", "", group = "relay", icon = "无"),
+        ModelPreset("PPInfra", "https://api.ppinfra.com/v3/openai", "",
+            group = "relay", icon = "P"),
+        ModelPreset("Novita AI", "https://api.novita.ai/v3/openai", "",
+            group = "relay", icon = "N"),
+        ModelPreset("自定义", "", "", group = "relay", icon = "＋")
     )
+    /** 已有配置归到哪个供应商（顶部胶囊分组）：先按地址，再按名称。 */
+    fun providerOf(name: String, baseUrl: String): String {
+        val b = normalizeModelBaseUrl(baseUrl)
+        all.firstOrNull { it.baseUrl.isNotEmpty() &&
+            normalizeModelBaseUrl(it.baseUrl) == b }?.let { return it.name }
+        all.firstOrNull { it.name != "自定义" &&
+            (name.contains(it.name.substringBefore(" ·")) ||
+             it.name.substringBefore(" ·").contains(name)) }?.let { return it.name }
+        return name.ifBlank { "自定义" }
+    }
+    fun iconOf(provider: String): String =
+        all.firstOrNull { it.name == provider }?.icon
+            ?: provider.take(1).ifBlank { "＋" }
 }
 
 /** 思考程度：自动/快速/标准/深入，按模型配置保存。 */
@@ -336,6 +370,33 @@ class Store(ctx: Context) {
     private fun long(key: String, def: Long): Long =
         runCatching { sp.getLong(key, def) }.getOrDefault(def)
 
+    /** 界面区块收缩/展开状态：按区块记，重启还在。 */
+    fun sectionExpanded(key: String, default: Boolean): Boolean =
+        bool("section_expanded_" + key, default)
+
+    fun setSectionExpanded(key: String, expanded: Boolean) {
+        sp.edit().putBoolean("section_expanded_" + key, expanded).apply()
+    }
+
+    /** 手机终端配置：方式 builtin 内置 / termux，超时秒，工作目录。 */
+    var terminalMode: String
+        get() = str("terminal_mode", "builtin").let {
+            if (it == "termux") "termux" else "builtin" }
+        set(v) { sp.edit().putString("terminal_mode",
+            if (v == "termux") "termux" else "builtin").apply() }
+
+    var terminalTimeoutSec: Int
+        get() = int("terminal_timeout_sec", 15).coerceIn(3, 60)
+        set(v) { sp.edit().putInt("terminal_timeout_sec",
+            v.coerceIn(3, 60)).apply() }
+
+    var terminalWorkDir: String
+        get() = str("terminal_work_dir", "app").let {
+            if (it in listOf("app", "termux_home", "download")) it else "app" }
+        set(v) { sp.edit().putString("terminal_work_dir",
+            if (v in listOf("app", "termux_home", "download")) v else "app")
+            .apply() }
+
     init {
         // 旧版明文密钥迁移进 Keystore 后删除明文
         val plain = runCatching { sp.getString("key", null) }.getOrNull()
@@ -359,9 +420,11 @@ class Store(ctx: Context) {
     // ---- 多模型配置（像 AP1）：每份独立名称/地址/密钥/模型/语音模型/思考程度 ----
     private data class RawProfile(
         val id: String, val name: String, val baseUrl: String, val model: String,
-        val voiceModel: String, val thinking: String, val keyEnc: String
+        val voiceModel: String, val thinking: String, val keyEnc: String,
+        val testState: String = "", val testAt: Long = 0L, val testMsg: String = ""
     ) {
-        fun pub() = ModelProfile(id, name, baseUrl, model, voiceModel, thinking)
+        fun pub() = ModelProfile(id, name, baseUrl, model, voiceModel, thinking,
+            testState, testAt, testMsg)
     }
 
     private fun inferProfileName(base: String): String = when {
@@ -387,7 +450,10 @@ class Store(ctx: Context) {
                 (o.opt("model") as? String)?.trim()?.take(100) ?: "",
                 (o.opt("voice") as? String)?.trim()?.take(100) ?: "",
                 ThinkingLevel.normalize((o.opt("thinking") as? String) ?: ""),
-                (o.opt("keyEnc") as? String) ?: ""
+                (o.opt("keyEnc") as? String) ?: "",
+                (o.opt("testState") as? String)?.takeIf { it == "ok" || it == "fail" } ?: "",
+                o.optLong("testAt", 0L),
+                (o.opt("testMsg") as? String)?.take(160) ?: ""
             )
         }
         out.distinctBy { it.id }.take(20)
@@ -403,7 +469,8 @@ class Store(ctx: Context) {
             a.put(JSONObject().put("id", r.id).put("name", r.name)
                 .put("base", r.baseUrl).put("model", r.model)
                 .put("voice", r.voiceModel).put("thinking", r.thinking)
-                .put("keyEnc", r.keyEnc))
+                .put("keyEnc", r.keyEnc).put("testState", r.testState)
+                .put("testAt", r.testAt).put("testMsg", r.testMsg))
         }
         val e = sp.edit().putString("model_profiles", a.toString())
             .putString("model_profile_current", cur.id)
@@ -452,6 +519,23 @@ class Store(ctx: Context) {
     }
 
     fun profiles(): List<ModelProfile> = rawProfiles().map { it.pub() }
+
+    /** 某份配置自己的密钥（测试非当前配置时用，不切换当前配置）。 */
+    fun profileApiKey(id: String): String =
+        rawProfiles().firstOrNull { it.id == id }?.keyEnc
+            ?.takeIf { it.isNotEmpty() }?.let { SecretStore.decrypt(it) } ?: ""
+
+    /** 记录某份配置的测试结果，配置卡上显示成功/失败、时间和原因。 */
+    fun recordProfileTest(id: String, ok: Boolean, msg: String) {
+        val list = rawProfiles()
+        if (list.none { it.id == id }) return
+        saveProfiles(list.map {
+            if (it.id == id) it.copy(
+                testState = if (ok) "ok" else "fail",
+                testAt = System.currentTimeMillis(), testMsg = msg.take(160)
+            ) else it
+        }, str("model_profile_current", ""))
+    }
     fun currentProfile(): ModelProfile = currentRaw().pub()
 
     private fun newProfileId(): String =
@@ -476,7 +560,8 @@ class Store(ctx: Context) {
         val list = rawProfiles()
         if (list.size >= 20) return null
         val src = list.firstOrNull { it.id == id } ?: return null
-        val copy = src.copy(id = newProfileId(), name = (src.name + " 副本").take(40))
+        val copy = src.copy(id = newProfileId(), name = (src.name + " 副本").take(40),
+            testState = "", testAt = 0L, testMsg = "")
         saveProfiles(list + copy, copy.id)
         return copy.pub()
     }
@@ -505,11 +590,17 @@ class Store(ctx: Context) {
     /** 保存当前配置的名称/地址/模型/语音模型（密钥单独走 apiKey 加密）。 */
     fun updateCurrentProfile(name: String, base: String, modelName: String, voice: String) {
         updateCurrent {
+            val newBase = cleanBaseUrl(base)
+            val newModel = modelName.trim().take(100)
+            val changed = newBase != it.baseUrl || newModel != it.model
             it.copy(
                 name = name.trim().take(40).ifEmpty { it.name },
-                baseUrl = cleanBaseUrl(base),
-                model = modelName.trim().take(100),
-                voiceModel = voice.trim().take(100)
+                baseUrl = newBase,
+                model = newModel,
+                voiceModel = voice.trim().take(100),
+                testState = if (changed) "" else it.testState,
+                testAt = if (changed) 0L else it.testAt,
+                testMsg = if (changed) "" else it.testMsg
             )
         }
     }
@@ -533,11 +624,22 @@ class Store(ctx: Context) {
             ?.let { SecretStore.decrypt(it) } ?: ""
         set(v) {
             val value = v.trim()
+            val changed = value != apiKey
             if (value.isEmpty()) {
-                updateCurrent { it.copy(keyEnc = "") }
+                updateCurrent {
+                    it.copy(keyEnc = "",
+                        testState = if (changed) "" else it.testState,
+                        testAt = if (changed) 0L else it.testAt,
+                        testMsg = if (changed) "" else it.testMsg)
+                }
             } else {
                 val enc = SecretStore.encrypt(value)
-                if (enc != null) updateCurrent { it.copy(keyEnc = enc) }
+                if (enc != null) updateCurrent {
+                    it.copy(keyEnc = enc,
+                        testState = if (changed) "" else it.testState,
+                        testAt = if (changed) 0L else it.testAt,
+                        testMsg = if (changed) "" else it.testMsg)
+                }
             }
         }
 
@@ -554,6 +656,11 @@ class Store(ctx: Context) {
     var useLocalModel: Boolean
         get() = bool("use_local_model", false)
         set(v) { sp.edit().putBoolean("use_local_model", v).apply() }
+
+    /** Muse 模型：选中后对话走云端中转给 Muse，不用填 API。 */
+    var useMuseModel: Boolean
+        get() = bool("use_muse_model", false)
+        set(v) { sp.edit().putBoolean("use_muse_model", v).apply() }
     var localModelPath: String
         get() = str("local_model_path", "")
         set(v) { sp.edit().putString("local_model_path", v.trim()).apply() }
@@ -687,6 +794,49 @@ class Store(ctx: Context) {
         get() = str("pc_pair_code", "")
         set(v) { sp.edit().putString("pc_pair_code", v.trim().take(32)).apply() }
 
+    /** 电脑连接方式：lan 局域网直连（同网最快）/ remote 不同网：先点对点打洞，失败切云端中转。 */
+    var pcLinkMode: String
+        get() = str("pc_link_mode", "lan")
+            .takeIf { it in setOf("lan", "remote") } ?: "lan"
+        set(v) { sp.edit().putString("pc_link_mode", v).apply() }
+
+    /** 电脑云端中转配对密钥：与 Muse 分开，Keystore 加密存本机。 */
+    var pcRelaySecret: String
+        get() = str("pc_relay_secret", "")
+            .takeIf { it.isNotEmpty() }?.let { SecretStore.decrypt(it) } ?: ""
+        set(v) {
+            if (v.isEmpty()) sp.edit().remove("pc_relay_secret").apply()
+            else SecretStore.encrypt(v)?.let {
+                sp.edit().putString("pc_relay_secret", it).apply()
+            }
+        }
+
+    var pcRelayLastSync: Long
+        get() = runCatching { sp.getLong("pc_relay_last_sync", 0L) }
+            .getOrNull() ?: 0L
+        set(v) { sp.edit().putLong("pc_relay_last_sync", v).apply() }
+
+    var pcRelayStatus: String
+        get() = str("pc_relay_status", "")
+        set(v) { sp.edit().putString("pc_relay_status", v.take(80)).apply() }
+
+    /** 电脑端最近心跳（云端队列里电脑写的），判断远程在线。 */
+    var pcRemoteOnlineAt: Long
+        get() = runCatching { sp.getLong("pc_remote_online_at", 0L) }
+            .getOrNull() ?: 0L
+        set(v) { sp.edit().putLong("pc_remote_online_at", v).apply() }
+
+    /** 当前实际路线：lan 局域网直连 / p2p 点对点直连 / cloud 云端中转 / none 未连。只记实测结果。 */
+    var pcRoute: String
+        get() = str("pc_route", "none")
+            .takeIf { it in setOf("lan", "p2p", "cloud", "none") } ?: "none"
+        set(v) { sp.edit().putString("pc_route", v).apply() }
+
+    var pcRouteLatencyMs: Long
+        get() = runCatching { sp.getLong("pc_route_latency", -1L) }
+            .getOrNull() ?: -1L
+        set(v) { sp.edit().putLong("pc_route_latency", v).apply() }
+
     /** Muse 连接方式：cloud 云端中转（默认免 VPN）/ lan 局域网直连 / tailscale。 */
     var museLinkMode: String
         get() = str("muse_link_mode", "cloud")
@@ -797,6 +947,16 @@ class Store(ctx: Context) {
         val start = maxOf(0, arr.length() - 100)
         for (i in start until arr.length()) trimmed.put(arr.opt(i))
         sp.edit().putString("node_inbox", trimmed.toString()).apply()
+    }
+
+    fun loadPcQueue(): JSONArray = try {
+        JSONArray(str("pc_queue", "[]"))
+    } catch (_: Exception) { JSONArray() }
+    fun savePcQueue(arr: JSONArray) {
+        val trimmed = JSONArray()
+        val start = maxOf(0, arr.length() - 100)
+        for (i in start until arr.length()) trimmed.put(arr.opt(i))
+        sp.edit().putString("pc_queue", trimmed.toString()).apply()
     }
 
     fun loadNodeTasks(): List<String> = try {
