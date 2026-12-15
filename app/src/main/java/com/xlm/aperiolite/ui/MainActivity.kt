@@ -55,6 +55,7 @@ import com.xlm.aperiolite.core.*
 import com.xlm.aperiolite.data.*
 import com.xlm.aperiolite.tools.*
 import com.xlm.aperiolite.backup.JianguoyunBackup
+import com.xlm.aperiolite.local.*
 import com.xlm.aperiolite.voice.SentenceSpeaker
 import com.xlm.aperiolite.voice.VoiceInput
 import okhttp3.*
@@ -94,7 +95,7 @@ class MainActivity : ComponentActivity() {
 
     override fun onCreate(b: Bundle?) {
         super.onCreate(b)
-        BuiltinPlugins.registerAll(this, 36)
+        BuiltinPlugins.registerAll(this, 37)
         // 通知权限不在打开应用时就讨：设闹钟那一刻才按需申请（见确认执行处）
         setContent { App() }
     }
@@ -164,6 +165,14 @@ class MainActivity : ComponentActivity() {
         var profileName by remember { mutableStateOf(store.profileName) }
         var thinking by remember { mutableStateOf(store.thinkingLevel) }
         var showTopMenu by remember { mutableStateOf(false) }
+        var useLocal by remember { mutableStateOf(store.useLocalModel) }
+        var localName by remember { mutableStateOf(store.localModelName) }
+        var localTick by remember { mutableStateOf(0) }
+        var localBusyId by remember { mutableStateOf("") }
+        var localProgress by remember { mutableStateOf(0) }
+        var modelTestBusy by remember { mutableStateOf(false) }
+        var modelTestResult by remember { mutableStateOf("") }
+        var voiceAutoSendText by remember { mutableStateOf<String?>(null) }
         var profileToDelete by remember { mutableStateOf<ModelProfile?>(null) }
         var autoRead by remember { mutableStateOf(store.autoRead) }
         // 自动记忆：本机清单，用户可看可删
@@ -213,6 +222,8 @@ class MainActivity : ComponentActivity() {
             base = store.baseUrl; key = store.apiKey
             model = store.model; voiceModel = store.voiceModel
             thinking = store.thinkingLevel
+            useLocal = store.useLocalModel; localName = store.localModelName
+            modelTestResult = ""
             CapabilityScanner.invalidate(); capabilityTick++
         }
 
@@ -492,13 +503,17 @@ class MainActivity : ComponentActivity() {
             }.start()
         }
 
-        // 语音输入：系统识别，说完填回输入框，用户确认再发
+        // 语音输入：说完自动发出；忙/等确认不误发，失败不发
         val voiceLauncher = rememberLauncherForActivityResult(
             ActivityResultContracts.StartActivityForResult()
         ) { result ->
             val heard = VoiceInput.parseResult(result.data)
-            if (heard != null) { input = heard; notice = "" }
-            else if (result.resultCode == RESULT_OK) notice = "没听清，再说一次"
+            if (!heard.isNullOrBlank()) {
+                input = heard; notice = ""
+                if (busy || pending != null) {
+                    notice = "正忙着，这句先放输入框，没发"
+                } else voiceAutoSendText = heard
+            } else if (result.resultCode == RESULT_OK) notice = "没听清，再说一次"
         }
         val micPermission = rememberLauncherForActivityResult(
             ActivityResultContracts.RequestPermission()
@@ -634,6 +649,37 @@ class MainActivity : ComponentActivity() {
         val fileLauncher = rememberLauncherForActivityResult(
             ActivityResultContracts.OpenDocument()
         ) { uri -> if (uri != null) analyzeFile(uri) }
+        // 导入本地模型文件（GGUF）：复制进应用目录
+        val localModelImportLauncher = rememberLauncherForActivityResult(
+            ActivityResultContracts.OpenDocument()
+        ) { uri ->
+            if (uri == null) return@rememberLauncherForActivityResult
+            Thread {
+                var name = "imported-model.gguf"
+                try {
+                    contentResolver.query(uri, null, null, null, null)?.use { c ->
+                        if (c.moveToFirst()) {
+                            val ni = c.getColumnIndex(OpenableColumns.DISPLAY_NAME)
+                            if (ni >= 0) name = c.getString(ni) ?: name
+                        }
+                    }
+                } catch (_: Exception) { }
+                val safe = name.replace(Regex("[^A-Za-z0-9._-]"), "_")
+                    .let { if (it.lowercase().endsWith(".gguf")) it else "$it.gguf" }
+                val dest = java.io.File(LocalModels.dir(this@MainActivity), safe)
+                val ok = try {
+                    contentResolver.openInputStream(uri)?.use { input ->
+                        dest.outputStream().use { input.copyTo(it) }
+                    } != null && dest.length() > 1024 * 1024
+                } catch (_: Exception) { false }
+                if (!ok) dest.delete()
+                runOnUiThread {
+                    localTick++
+                    notice = if (ok) "已导入本地模型：" + safe
+                        else "导入失败：文件读不了或太小"
+                }
+            }.start()
+        }
         // 设备空间传文件到电脑端：真上传到 http://电脑地址/upload?filename=，失败明说不假装
         val pcFileLauncher = rememberLauncherForActivityResult(
             ActivityResultContracts.OpenDocument()
@@ -872,7 +918,7 @@ class MainActivity : ComponentActivity() {
             // 超长上下文到上限：先让用户选，不静默截断；直达工具不靠上下文，不拦
             val directHit = if (pendingImageData.isEmpty())
                 DirectRouter.route(text, tools) else null
-            if (directHit == null && ContextBudget.atLimit(msgs, model) &&
+            if (!useLocal && directHit == null && ContextBudget.atLimit(msgs, model) &&
                 ContextBudget.usageChars(msgs) > contextBypassChars
             ) {
                 showContextLimit = true
@@ -995,6 +1041,46 @@ class MainActivity : ComponentActivity() {
             }
         }
 
+        // 语音说完自动发（打字仍手动）
+        LaunchedEffect(voiceAutoSendText) {
+            val t = voiceAutoSendText ?: return@LaunchedEffect
+            voiceAutoSendText = null
+            if (!busy && pending == null && input.trim() == t.trim()) send()
+        }
+
+        // 测试当前配置：和聊天同一请求通路，只显示成功/失败+简短原因
+        fun testModelConfig() {
+            if (modelTestBusy) return
+            val b = base.trim(); val k = key.trim(); val m = model.trim()
+            modelTestResult = when {
+                !b.startsWith("https://") -> "失败：地址要以 https:// 开头"
+                k.isEmpty() -> "失败：没填密钥"
+                m.isEmpty() -> "失败：没填模型"
+                else -> ""
+            }
+            if (modelTestResult.isNotEmpty()) return
+            modelTestBusy = true; modelTestResult = "测试中…"
+            Thread {
+                val body = JSONObject().put("model", m)
+                    .put("messages", JSONArray().put(
+                        JSONObject().put("role", "user").put("content", "hi")))
+                    .put("stream", false).put("max_tokens", 16)
+                val result = try {
+                    httpClient.newBuilder()
+                        .connectTimeout(15, TimeUnit.SECONDS)
+                        .readTimeout(30, TimeUnit.SECONDS).build()
+                        .newCall(modelRequest(b, k, body)).execute().use { r ->
+                            if (r.isSuccessful) "成功" else httpErrorText(r.code)
+                        }
+                } catch (e: java.net.SocketTimeoutException) {
+                    "失败：超时"
+                } catch (_: Exception) {
+                    "失败：网络不通或地址不对"
+                }
+                runOnUiThread { modelTestBusy = false; modelTestResult = result }
+            }.start()
+        }
+
         // 取消确认也要留痕并回写工作页，不然工作页只剩一句没下文、状态对不上
         fun cancelPending() {
             val p = pending ?: return
@@ -1089,7 +1175,10 @@ class MainActivity : ComponentActivity() {
                         Box(Modifier.size(9.dp).clip(CircleShape)
                             .background(if (busy || pending != null) BusyAmber else Accent))
                         Spacer(Modifier.width(8.dp))
-                        Text("AP2 · " + profileName + " " +
+                        Text(if (useLocal)
+                            "AP2 · 本地 " + localName.ifBlank { "模型" } +
+                                " · " + statusText
+                            else "AP2 · " + profileName + " " +
                             model.ifBlank { "未填模型" } + " · 思考" +
                             ThinkingLevel.label(thinking) + " · " + statusText,
                             color = Ink,
@@ -1223,6 +1312,7 @@ class MainActivity : ComponentActivity() {
                                                 if (busy) {
                                                     notice = "正忙着，先点停止再切换模型配置"
                                                 } else if (store.switchProfile(prof.id)) {
+                                                    store.useLocalModel = false
                                                     refreshModelState()
                                                     notice = "已切换到「" + prof.name + "」"
                                                 }
@@ -1234,6 +1324,7 @@ class MainActivity : ComponentActivity() {
                                                 notice = "正忙着，先点停止再复制模型配置"
                                             } else {
                                                 store.duplicateProfile(prof.id)?.let { copy ->
+                                                    store.useLocalModel = false
                                                     refreshModelState()
                                                     notice = "已复制为「" + copy.name +
                                                         "」并切换过去，改完记得保存"
@@ -1265,6 +1356,7 @@ class MainActivity : ComponentActivity() {
                                                     notice = "正忙着，先点停止再添加模型配置"
                                                 } else {
                                                     val added = store.addProfile(preset)
+                                                    store.useLocalModel = false
                                                     refreshModelState()
                                                     notice = "已添加「" + added.name +
                                                         "」并切换过去，请填 API 密钥后保存"
@@ -1322,6 +1414,146 @@ class MainActivity : ComponentActivity() {
                                 ModelToolSupport.statusText(model, store.learnedToolSupport()),
                                 color = SubInk, fontSize = 13.sp
                             )
+                            }
+                            SectionCard("本地模型", "下载后断网可用 · 不支持工具调用") {
+                            val tick = localTick
+                            LocalModels.catalog.forEach { info ->
+                                val f = LocalModels.file(this@MainActivity, info)
+                                val has = tick >= 0 && LocalModels.downloaded(
+                                    this@MainActivity, info)
+                                val selected = useLocal &&
+                                    store.localModelPath == f.absolutePath
+                                Row(verticalAlignment = Alignment.CenterVertically) {
+                                    Column(Modifier.weight(1f)) {
+                                        Text(info.name +
+                                            if (selected) " · 已选用" else "",
+                                            color = Ink, fontSize = 15.sp,
+                                            fontWeight = FontWeight.Bold)
+                                        Text(info.note + " · " +
+                                            LocalModels.sizeText(info.sizeBytes) +
+                                            if (has) " · 已下载" else "",
+                                            color = SubInk, fontSize = 12.sp)
+                                    }
+                                    if (localBusyId == info.id) {
+                                        Text("下载中 " + localProgress + "%",
+                                            color = Accent, fontSize = 13.sp)
+                                    } else if (!has) {
+                                        Text("下载", color = Accent, fontSize = 14.sp,
+                                            modifier = Modifier.clickable {
+                                                if (localBusyId.isNotEmpty()) {
+                                                    notice = "正下载着，等下完"
+                                                } else {
+                                                    localBusyId = info.id
+                                                    localProgress = 0
+                                                    LocalModels.download(
+                                                        this@MainActivity, info,
+                                                        onProgress = { pct ->
+                                                            runOnUiThread {
+                                                                localProgress = pct
+                                                            }
+                                                        },
+                                                        onDone = { r ->
+                                                            runOnUiThread {
+                                                                localBusyId = ""
+                                                                localTick++
+                                                                notice = if (r == "成功")
+                                                                    "已下载「" + info.name +
+                                                                        "」，点选用就能用"
+                                                                else r
+                                                            }
+                                                        })
+                                                }
+                                            }.padding(8.dp))
+                                    } else {
+                                        if (!selected) {
+                                            Text("选用", color = Accent,
+                                                fontSize = 14.sp,
+                                                modifier = Modifier.clickable {
+                                                    if (busy) {
+                                                        notice = "正忙着，先点停止再换模型"
+                                                    } else {
+                                                        store.useLocalModel = true
+                                                        store.localModelPath =
+                                                            f.absolutePath
+                                                        store.localModelName = info.name
+                                                        useLocal = true
+                                                        localName = info.name
+                                                        notice = "已选用本地模型「" +
+                                                            info.name + "」"
+                                                    }
+                                                }.padding(8.dp))
+                                        }
+                                        Text("删除", color = Coral, fontSize = 14.sp,
+                                            modifier = Modifier.clickable {
+                                                if (busy) {
+                                                    notice = "正忙着，先点停止再删模型"
+                                                } else {
+                                                    if (selected) {
+                                                        store.useLocalModel = false
+                                                        useLocal = false
+                                                        LocalEngine.unload()
+                                                    }
+                                                    f.delete(); localTick++
+                                                    notice = "已删除「" + info.name + "」"
+                                                }
+                                            }.padding(8.dp))
+                                    }
+                                }
+                            }
+                            LocalModels.imported(this@MainActivity).forEach { f ->
+                                val selected = useLocal &&
+                                    store.localModelPath == f.absolutePath
+                                Row(verticalAlignment = Alignment.CenterVertically) {
+                                    Column(Modifier.weight(1f)) {
+                                        Text(f.name +
+                                            if (selected) " · 已选用" else "",
+                                            color = Ink, fontSize = 15.sp,
+                                            fontWeight = FontWeight.Bold)
+                                        Text("导入 · " +
+                                            LocalModels.sizeText(f.length()),
+                                            color = SubInk, fontSize = 12.sp)
+                                    }
+                                    if (!selected) {
+                                        Text("选用", color = Accent, fontSize = 14.sp,
+                                            modifier = Modifier.clickable {
+                                                if (busy) {
+                                                    notice = "正忙着，先点停止再换模型"
+                                                } else {
+                                                    store.useLocalModel = true
+                                                    store.localModelPath =
+                                                        f.absolutePath
+                                                    store.localModelName = f.name
+                                                    useLocal = true
+                                                    localName = f.name
+                                                    notice = "已选用本地模型"
+                                                }
+                                            }.padding(8.dp))
+                                    }
+                                    Text("删除", color = Coral, fontSize = 14.sp,
+                                        modifier = Modifier.clickable {
+                                            if (busy) {
+                                                notice = "正忙着，先点停止再删模型"
+                                            } else {
+                                                if (selected) {
+                                                    store.useLocalModel = false
+                                                    useLocal = false
+                                                    LocalEngine.unload()
+                                                }
+                                                f.delete(); localTick++
+                                                notice = "已删除导入模型"
+                                            }
+                                        }.padding(8.dp))
+                                }
+                            }
+                            OutlinedButton(
+                                onClick = {
+                                    runCatching {
+                                        localModelImportLauncher.launch(arrayOf("*/*"))
+                                    }.onFailure { notice = "打不开文件选择器" }
+                                },
+                                shape = RoundedCornerShape(16.dp),
+                                modifier = Modifier.fillMaxWidth().height(46.dp)
+                            ) { Text("导入本地模型文件（GGUF）", color = Ink) }
                             }
                             }
                             if (settingsSection == "settings") {
@@ -1546,7 +1778,7 @@ class MainActivity : ComponentActivity() {
                             // 关于：版本写清，方便对版
                             SectionCard("关于", "") {
                             Row(verticalAlignment = Alignment.CenterVertically) {
-                            Text("AP2 v0.31.2", color = Ink, fontSize = 15.sp,
+                            Text("AP2 v0.32.0", color = Ink, fontSize = 15.sp,
                                 modifier = Modifier.weight(1f))
                             Text("检查更新", color = Accent, fontSize = 14.sp,
                                 modifier = Modifier.clickable {
@@ -2067,6 +2299,21 @@ class MainActivity : ComponentActivity() {
                                 }
                             }
                             if (settingsSection == "model") {
+                            if (modelTestResult.isNotEmpty()) {
+                                Text(modelTestResult, fontSize = 14.sp,
+                                    color = if (modelTestResult == "成功") Accent
+                                        else if (modelTestResult == "测试中…") SubInk
+                                        else Coral)
+                            }
+                            Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                            OutlinedButton(
+                                onClick = { testModelConfig() },
+                                shape = RoundedCornerShape(16.dp),
+                                modifier = Modifier.weight(1f).height(50.dp)
+                            ) {
+                                Text(if (modelTestBusy) "测试中…" else "测试",
+                                    color = Ink, fontSize = 16.sp)
+                            }
                             Button(
                                 onClick = {
                                     if (busy) {
@@ -2084,6 +2331,7 @@ class MainActivity : ComponentActivity() {
                                     store.updateCurrentProfile(
                                         profileName, base, model, voiceModel)
                                     store.apiKey = key
+                                    store.useLocalModel = false
                                     refreshModelState()
                                     if (key.isNotBlank() && store.apiKey != key.trim()) {
                                         notice = "密钥加密保存失败，其余已保存，稍后再填密钥"
@@ -2095,8 +2343,9 @@ class MainActivity : ComponentActivity() {
                                 },
                                 colors = ButtonDefaults.buttonColors(containerColor = Accent),
                                 shape = RoundedCornerShape(16.dp),
-                                modifier = Modifier.fillMaxWidth().height(50.dp)
+                                modifier = Modifier.weight(1f).height(50.dp)
                             ) { Text("保存模型配置", fontSize = 16.sp) }
+                            }
                             }
                         }
                     } else if (zone == "work") {
@@ -2786,6 +3035,7 @@ class MainActivity : ComponentActivity() {
                                             } else if (busy) {
                                                 notice = "正忙着，先点停止再切换模型配置"
                                             } else if (store.switchProfile(prof.id)) {
+                                                    store.useLocalModel = false
                                                 refreshModelState()
                                                 showTopMenu = false
                                                 notice = "已切换到「" + prof.name + "」"
@@ -3596,17 +3846,26 @@ class MainActivity : ComponentActivity() {
         streamGen++
         try { currentCall?.cancel() } catch (_: Exception) { }
         currentCall = null
+        LocalEngine.stop()
     }
 
+    /** 聊天和测试同一请求通路：地址归一、鉴权头一致。 */
+    private fun modelRequest(base: String, key: String, body: JSONObject): Request =
+        Request.Builder()
+            .url(chatCompletionsUrl(base))
+            .header("Authorization", "Bearer " + key.trim())
+            .post(body.toString().toRequestBody("application/json".toMediaType()))
+            .build()
+
     /** 接口错误翻成中文白话，不把英文原文倒给用户。 */
-    private fun httpErrorText(code: Int): String = when {
-        code == 400 -> "请求不对：检查模型名和设置，再试一次"
-        code == 401 || code == 403 -> "密钥不对或这个密钥没权限：去设置检查 API 密钥"
-        code == 404 -> "接口地址或模型不存在：去设置检查接口地址和模型名"
-        code == 408 -> "请求超时：网络慢，稍后再试"
-        code == 429 -> "请求太频繁或额度用完了：等一会儿再试，或检查账号额度"
-        code >= 500 -> "模型服务暂时出问题：稍后再试"
-        else -> "请求失败（代码 $code）：稍后再试"
+    private fun httpErrorText(code: Int): String = "失败（" + code + "）：" + when {
+        code == 400 -> "模型或请求不对"
+        code == 401 || code == 403 -> "密钥不对或没权限"
+        code == 404 -> "地址或模型不对"
+        code == 408 -> "超时"
+        code == 429 -> "额度用完或太频繁"
+        code >= 500 -> "服务暂时出问题"
+        else -> "请求失败"
     }
 
     /** 验证 GitHub 令牌 / 自定义接口密钥能不能用，只读查询不改任何数据。 */
@@ -3622,7 +3881,7 @@ class MainActivity : ComponentActivity() {
                         .header("Accept", "application/vnd.github+json")
                         .header("User-Agent", "AP2").build()
                     else -> Request.Builder()
-                        .url(id.trim().trimEnd('/').removeSuffix("/chat/completions") + "/models")
+                        .url(normalizeModelBaseUrl(id) + "/models")
                         .header("Authorization", "Bearer " + secret).build()
                 }
                 httpClient.newCall(req).execute().use { r ->
@@ -3695,6 +3954,28 @@ class MainActivity : ComponentActivity() {
         onChunk: (String) -> Unit, onDone: () -> Unit, onErr: (String) -> Unit,
         onToolCall: (String, String, Int) -> Unit
     ) {
+        // 本地模型：真走本机推理，断网可用，不支持工具/图片就明说
+        if (store.useLocalModel && modelOverride.isBlank()) {
+            if (imageDataUri.isNotEmpty()) {
+                onErr("本地模型看不了照片，换云端图片模型再发"); return
+            }
+            val gen = ++streamGen
+            val system = (if (heavy)
+                "你是 AP2，在本机运行。回答简洁，先拆步骤，没完成就明说。"
+                else "你是 AP2，在本机运行。用中文简洁回答，失败明说。") +
+                (if (contextHint.isEmpty()) "" else " " + contextHint)
+            LocalEngine.chat(store.localModelPath, history, system,
+                onChunk = { chunk ->
+                    runOnUiThread { if (gen == streamGen) onChunk(chunk) }
+                },
+                onDone = {
+                    runOnUiThread { if (gen == streamGen) onDone() }
+                },
+                onErr = { err ->
+                    runOnUiThread { if (gen == streamGen) onErr(err) }
+                })
+            return
+        }
         if (store.apiKey.isBlank()) {
             onErr("请先在模型配置填 API 密钥（当前配置：" + store.profileName + "）"); return
         }
@@ -3740,10 +4021,7 @@ class MainActivity : ComponentActivity() {
             val k = thinkingKeys.next(); bodyObj.put(k, thinkingBody.opt(k))
         }
         if (withTools) bodyObj.put("tools", toolsJson(tools))
-        val req = Request.Builder()
-            .url(store.baseUrl.trimEnd('/') + "/chat/completions")
-            .header("Authorization", "Bearer " + store.apiKey)
-            .post(bodyObj.toString().toRequestBody("application/json".toMediaType())).build()
+        val req = modelRequest(store.baseUrl, store.apiKey, bodyObj)
         val call = httpClient.newCall(req)
         currentCall = call
         call.enqueue(object : Callback {

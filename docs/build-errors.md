@@ -14,3 +14,10 @@
 - [ ] Gradle 固定 8.9；不加 org.json 依赖（系统自带）。
 - [ ] 先快速检查/小构建验证，再交付；失败先全仓排查同类再修，不只改报错处。
 - [ ] 固定签名 CN=Operit2 Fork，apksigner verify 通过再交付，覆盖安装不卸载。
+- [ ] 备份导入：校验段不提前用 editor 写入，新增字段只加正式写入区，查重复块。
+
+## 2026-12-15 v0.31.2 Build 失败
+- 运行：https://github.com/lxm5440-ai/AperioLite/actions/runs/49456500266 （commit d0b04b4，assembleDebug 失败）
+- 报错：`data/Data.kt:1210,1213,1216 Unresolved reference: editor`。备份导入里代码插件写入块被重复插入到 `editor` 声明之前，正式写入区已有一份相同代码。
+- 修复（v0.32.0+37）：删掉声明前重复块，保留校验后一次性写入；全仓排查同类先用后声明/重复写入块。
+- 教训：备份导入只在全部校验后写一次；新增字段只加在正式写入区，不在校验段提前写。

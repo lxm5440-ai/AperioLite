@@ -1,0 +1,200 @@
+package com.xlm.aperiolite.local
+
+import android.content.Context
+import com.xlm.aperiolite.core.Stop
+import com.xlm.aperiolite.data.Msg
+import net.ladenthin.llama.LlamaIterable
+import net.ladenthin.llama.LlamaModel
+import net.ladenthin.llama.parameters.InferenceParameters
+import net.ladenthin.llama.parameters.ModelParameters
+import net.ladenthin.llama.value.ChatMessage
+import okhttp3.OkHttpClient
+import okhttp3.Request
+import java.io.File
+import java.util.concurrent.TimeUnit
+
+/** 本地模型目录：GGUF 格式，llama.cpp 本机推理，不打包进 APK，按需下载。 */
+data class LocalModelInfo(
+    val id: String, val name: String, val note: String,
+    val sizeBytes: Long, val url: String, val fileName: String
+)
+
+object LocalModels {
+    val catalog = listOf(
+        LocalModelInfo(
+            "qwen25-15b", "Qwen2.5 1.5B", "中文好 · 推荐",
+            1117320736L,
+            "https://huggingface.co/Qwen/Qwen2.5-1.5B-Instruct-GGUF/resolve/main/qwen2.5-1.5b-instruct-q4_k_m.gguf",
+            "qwen2.5-1.5b-instruct-q4_k_m.gguf"
+        ),
+        LocalModelInfo(
+            "qwen25-05b", "Qwen2.5 0.5B", "中文好 · 快 · 省电",
+            491400032L,
+            "https://huggingface.co/Qwen/Qwen2.5-0.5B-Instruct-GGUF/resolve/main/qwen2.5-0.5b-instruct-q4_k_m.gguf",
+            "qwen2.5-0.5b-instruct-q4_k_m.gguf"
+        ),
+        LocalModelInfo(
+            "deepseek-r1-15b", "DeepSeek R1 蒸馏 1.5B", "推理强 · 中文好",
+            1117321312L,
+            "https://huggingface.co/unsloth/DeepSeek-R1-Distill-Qwen-1.5B-GGUF/resolve/main/DeepSeek-R1-Distill-Qwen-1.5B-Q4_K_M.gguf",
+            "DeepSeek-R1-Distill-Qwen-1.5B-Q4_K_M.gguf"
+        ),
+        LocalModelInfo(
+            "gemma3-1b", "Gemma 3 1B", "体积适中 · 多语言",
+            806058240L,
+            "https://huggingface.co/ggml-org/gemma-3-1b-it-GGUF/resolve/main/gemma-3-1b-it-Q4_K_M.gguf",
+            "gemma-3-1b-it-Q4_K_M.gguf"
+        )
+    )
+
+    fun dir(ctx: Context): File = File(ctx.filesDir, "models").apply { mkdirs() }
+    fun file(ctx: Context, info: LocalModelInfo): File = File(dir(ctx), info.fileName)
+    fun downloaded(ctx: Context, info: LocalModelInfo): Boolean {
+        val f = file(ctx, info)
+        return f.isFile && f.length() > info.sizeBytes * 9 / 10
+    }
+    fun imported(ctx: Context): List<File> =
+        dir(ctx).listFiles { f ->
+            f.isFile && f.name.lowercase().endsWith(".gguf") &&
+                catalog.none { it.fileName == f.name }
+        }?.sortedBy { it.name } ?: emptyList()
+
+    fun sizeText(bytes: Long): String = when {
+        bytes >= 1024L * 1024 * 1024 ->
+            String.format(java.util.Locale.US, "%.1f GB", bytes / 1073741824.0)
+        else -> String.format(java.util.Locale.US, "%.0f MB", bytes / 1048576.0)
+    }
+
+    /** 下载到应用目录，进度回调百分比；失败明说，不留半截文件冒充完成。 */
+    fun download(
+        ctx: Context, info: LocalModelInfo,
+        onProgress: (Int) -> Unit, onDone: (String) -> Unit
+    ) {
+        Thread {
+            val dest = file(ctx, info)
+            val part = File(dest.parentFile, dest.name + ".part")
+            val result = try {
+                val client = OkHttpClient.Builder()
+                    .connectTimeout(20, TimeUnit.SECONDS)
+                    .readTimeout(60, TimeUnit.SECONDS).build()
+                val req = Request.Builder().url(info.url).build()
+                client.newCall(req).execute().use { r ->
+                    if (!r.isSuccessful) return@use "失败：下载源返回 " + r.code
+                    val body = r.body ?: return@use "失败：下载源没给文件"
+                    val total = body.contentLength().takeIf { it > 0 } ?: info.sizeBytes
+                    var done = 0L; var lastPct = -1
+                    part.outputStream().use { out ->
+                        body.byteStream().use { input ->
+                            val buf = ByteArray(256 * 1024)
+                            while (true) {
+                                val n = input.read(buf)
+                                if (n < 0) break
+                                out.write(buf, 0, n); done += n
+                                val pct = (done * 100 / total).toInt().coerceIn(0, 100)
+                                if (pct != lastPct) { lastPct = pct; onProgress(pct) }
+                            }
+                        }
+                    }
+                    if (done < info.sizeBytes * 9 / 10) {
+                        part.delete(); "失败：文件不完整，再下一次"
+                    } else {
+                        if (dest.exists()) dest.delete()
+                        if (part.renameTo(dest)) "成功" else "失败：存不进应用目录"
+                    }
+                }
+            } catch (e: Exception) {
+                part.delete()
+                "失败：网络不通或下载中断"
+            }
+            onDone(result)
+        }.start()
+    }
+}
+
+/** 本机推理：llama.cpp 加载 GGUF，流式出字，停止立即关迭代器。 */
+object LocalEngine {
+    @Volatile private var model: LlamaModel? = null
+    @Volatile private var loadedPath: String = ""
+    @Volatile private var running: LlamaIterable? = null
+
+    fun stop() {
+        try { running?.close() } catch (_: Throwable) { }
+        running = null
+    }
+
+    fun unload() {
+        stop()
+        synchronized(this) {
+            try { model?.close() } catch (_: Throwable) { }
+            model = null; loadedPath = ""
+        }
+    }
+
+    private fun load(path: String): LlamaModel = synchronized(this) {
+        val cur = model
+        if (cur != null && loadedPath == path) return cur
+        try { cur?.close() } catch (_: Throwable) { }
+        val params = ModelParameters()
+            .setModel(path)
+            .setCtxSize(4096)
+            .setThreads(4)
+            .setThreadsBatch(4)
+            .setGpuLayers(0)
+            .enableJinja()
+            .setOffline(true)
+            .disableLog()
+        val m = LlamaModel(params)
+        model = m; loadedPath = path
+        m
+    }
+
+    fun chat(
+        path: String, history: List<Msg>, system: String,
+        onChunk: (String) -> Unit, onDone: () -> Unit, onErr: (String) -> Unit
+    ) {
+        Thread {
+            try {
+                val f = File(path)
+                if (!f.isFile || f.length() < 1024 * 1024) {
+                    onErr("本地模型文件不在了，去模型配置重新下载或导入"); return@Thread
+                }
+                val m = load(path)
+                // 本地上下文小：只带最近几轮，总字数封顶
+                val recent = mutableListOf<Msg>()
+                var chars = 0
+                for (msg in history.asReversed()) {
+                    if (recent.size >= 12 || chars + msg.text.length > 6000) break
+                    recent += msg; chars += msg.text.length
+                }
+                val messages = mutableListOf(ChatMessage("system", system))
+                recent.asReversed().forEach {
+                    messages += ChatMessage(
+                        if (it.role == "assistant") "assistant" else "user", it.text)
+                }
+                val params = InferenceParameters.empty()
+                    .withMessages(messages)
+                    .withNPredict(768)
+                    .withTemperature(0.7f)
+                    .withTopP(0.9f)
+                val iterable = m.generateChat(params)
+                running = iterable
+                try {
+                    for (out in iterable) {
+                        if (Stop.stopped) break
+                        if (out.text.isNotEmpty()) onChunk(out.text)
+                    }
+                } finally {
+                    try { iterable.close() } catch (_: Throwable) { }
+                    if (running === iterable) running = null
+                }
+                onDone()
+            } catch (e: OutOfMemoryError) {
+                unload()
+                onErr("本地模型内存不够，换小一点的模型")
+            } catch (e: Throwable) {
+                if (Stop.stopped) onDone()
+                else onErr("本地模型失败：文件可能不对或内存不够")
+            }
+        }.start()
+    }
+}

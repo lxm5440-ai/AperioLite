@@ -16,6 +16,18 @@ import javax.crypto.spec.GCMParameterSpec
 
 data class Msg(val role: String, val text: String)
 
+/** 接口地址归一：基础地址或完整 /chat/completions 都只拼一次。 */
+fun normalizeModelBaseUrl(raw: String): String {
+    var clean = raw.trim().trimEnd('/')
+    while (clean.endsWith("/chat/completions")) {
+        clean = clean.removeSuffix("/chat/completions").trimEnd('/')
+    }
+    return clean
+}
+
+fun chatCompletionsUrl(raw: String): String =
+    normalizeModelBaseUrl(raw) + "/chat/completions"
+
 /** 工作页：聊天长按转工作时带上下文新建，只住在工作区里，不是分组。 */
 data class WorkPage(
     val id: Long,
@@ -322,14 +334,7 @@ class Store(ctx: Context) {
         ensureProfiles()
     }
 
-    private fun cleanBaseUrl(raw: String): String {
-        var clean = raw.trim().trimEnd('/')
-        // 用户可能粘了完整请求地址：去掉末尾 /chat/completions，免得拼成双份路径
-        while (clean.endsWith("/chat/completions")) {
-            clean = clean.removeSuffix("/chat/completions").trimEnd('/')
-        }
-        return clean
-    }
+    private fun cleanBaseUrl(raw: String): String = normalizeModelBaseUrl(raw)
 
     // ---- 多模型配置（像 AP1）：每份独立名称/地址/密钥/模型/语音模型/思考程度 ----
     private data class RawProfile(
@@ -522,6 +527,17 @@ class Store(ctx: Context) {
     var voiceModel: String
         get() = currentRaw().voiceModel
         set(v) { updateCurrent { it.copy(voiceModel = v.trim().take(100)) } }
+
+    /** 本地模型：选用后聊天走本机推理，不走云端接口。 */
+    var useLocalModel: Boolean
+        get() = bool("use_local_model", false)
+        set(v) { sp.edit().putBoolean("use_local_model", v).apply() }
+    var localModelPath: String
+        get() = str("local_model_path", "")
+        set(v) { sp.edit().putString("local_model_path", v.trim()).apply() }
+    var localModelName: String
+        get() = str("local_model_name", "")
+        set(v) { sp.edit().putString("local_model_name", v.trim().take(80)).apply() }
 
     // 思考参数被接口拒绝过就记住（按地址+模型），下次不再乱传
     private fun thinkingSupportKey(): String {
@@ -1205,15 +1221,6 @@ class Store(ctx: Context) {
                     !o.has("toolSupport") -> null
                     else -> o.optJSONObject("toolSupport")
                         ?: throw IllegalArgumentException("toolSupport")
-                }
-                if (importedCodePlugins != null) {
-                    editor.putString("plugins_code", importedCodePlugins)
-                }
-                if (importedPluginDisabled != null) {
-                    editor.putString("plugins_disabled", importedPluginDisabled)
-                }
-                if (importedPluginRemoved != null) {
-                    editor.putString("plugins_removed", importedPluginRemoved)
                 }
                 if (toolSupport != null) {
                     val keys = toolSupport.keys()
