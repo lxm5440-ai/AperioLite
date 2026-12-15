@@ -95,7 +95,7 @@ class MainActivity : ComponentActivity() {
 
     override fun onCreate(b: Bundle?) {
         super.onCreate(b)
-        BuiltinPlugins.registerAll(this, 37)
+        BuiltinPlugins.registerAll(this, 38)
         // 通知权限不在打开应用时就讨：设闹钟那一刻才按需申请（见确认执行处）
         setContent { App() }
     }
@@ -1778,7 +1778,7 @@ class MainActivity : ComponentActivity() {
                             // 关于：版本写清，方便对版
                             SectionCard("关于", "") {
                             Row(verticalAlignment = Alignment.CenterVertically) {
-                            Text("AP2 v0.32.0", color = Ink, fontSize = 15.sp,
+                            Text("AP2 v0.32.1", color = Ink, fontSize = 15.sp,
                                 modifier = Modifier.weight(1f))
                             Text("检查更新", color = Accent, fontSize = 14.sp,
                                 modifier = Modifier.clickable {
@@ -1815,9 +1815,27 @@ class MainActivity : ComponentActivity() {
                                     }
                                 }
                             }
+                            if (acctType == "github") {
+                                Button(
+                                    onClick = {
+                                        runCatching {
+                                            startActivity(android.content.Intent(
+                                                android.content.Intent.ACTION_VIEW,
+                                                Uri.parse("https://github.com/settings/tokens/new?description=AP2&scopes=repo")))
+                                        }.onFailure { notice = "打不开浏览器" }
+                                    },
+                                    colors = ButtonDefaults.buttonColors(
+                                        containerColor = Accent),
+                                    shape = RoundedCornerShape(16.dp),
+                                    modifier = Modifier.fillMaxWidth().height(50.dp)
+                                ) {
+                                    Text("GitHub 网页登录 / 生成令牌",
+                                        fontSize = 16.sp)
+                                }
+                            }
                             OutlinedTextField(acctId, { acctId = it },
                                 label = { Text(when (acctType) {
-                                    "github" -> "GitHub 用户名"
+                                    "github" -> "GitHub 用户名（不是邮箱）"
                                     "custom" -> "接口地址"
                                     else -> "邮箱"
                                 }) },
@@ -1829,16 +1847,19 @@ class MainActivity : ComponentActivity() {
                                     shape = RoundedCornerShape(16.dp))
                             }
                             OutlinedTextField(acctSecret, { acctSecret = it },
-                                label = { Text(
-                                    if (store.accountConfigured(acctType))
+                                label = { Text(when {
+                                    acctType == "github" &&
+                                        store.accountConfigured(acctType) ->
+                                        "令牌（已保存）"
+                                    acctType == "github" -> "令牌（粘贴回来）"
+                                    store.accountConfigured(acctType) ->
                                         "密钥/授权码（已保存）"
-                                    else "密钥/授权码") },
+                                    else -> "密钥/授权码"
+                                }) },
                                 visualTransformation = PasswordVisualTransformation(),
                                 modifier = Modifier.fillMaxWidth(), shape = RoundedCornerShape(16.dp))
-                            FlowRow(
-                                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                verticalArrangement = Arrangement.spacedBy(8.dp)
-                            ) {
+                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                if (acctType != "github") {
                                 OutlinedButton(onClick = {
                                     val url = when (acctType) {
                                         "github" -> "https://github.com/settings/tokens"
@@ -1851,8 +1872,10 @@ class MainActivity : ComponentActivity() {
                                         startActivity(android.content.Intent(
                                             android.content.Intent.ACTION_VIEW, Uri.parse(url)))
                                     }.onFailure { notice = "打不开浏览器：$url" }
-                                }, shape = RoundedCornerShape(16.dp)) {
+                                }, shape = RoundedCornerShape(16.dp),
+                                    modifier = Modifier.weight(1f).height(46.dp)) {
                                     Text("注册入口", color = Accent)
+                                }
                                 }
                                 OutlinedButton(onClick = {
                                     if (cloudBusy) {
@@ -1866,6 +1889,8 @@ class MainActivity : ComponentActivity() {
                                             "custom" -> "接口地址"
                                             else -> "邮箱"
                                         }
+                                        acctType == "github" && "@" in id ->
+                                            "填 GitHub 用户名，不是邮箱"
                                         acctType == "github" &&
                                             !id.matches(Regex("[A-Za-z0-9-]+")) ->
                                             "GitHub 用户名不对：只能是字母、数字和横线"
@@ -1894,32 +1919,37 @@ class MainActivity : ComponentActivity() {
                                         CapabilityScanner.invalidate(); capabilityTick++
                                         notice = "已保存账号（密钥加密存）"
                                     }
-                                }, shape = RoundedCornerShape(16.dp)) {
+                                }, shape = RoundedCornerShape(16.dp),
+                                    modifier = Modifier.weight(1f).height(46.dp)) {
                                     Text("保存", color = Accent)
+                                }
+                                if (acctType == "github" || acctType == "custom") {
+                                    OutlinedButton(onClick = {
+                                        if (acctBusy) return@OutlinedButton
+                                        val secret = acctSecret.trim().ifEmpty {
+                                            store.accountSecret(acctType)
+                                        }
+                                        if (acctId.isBlank() || secret.isBlank()) {
+                                            notice = "先填用户名和令牌，再验证"
+                                            return@OutlinedButton
+                                        }
+                                        acctBusy = true; notice = "正在验证…"
+                                        verifyAccount(acctType, acctId, secret) {
+                                            acctBusy = false; notice = it
+                                        }
+                                    }, enabled = !acctBusy,
+                                        shape = RoundedCornerShape(16.dp),
+                                        modifier = Modifier.weight(1f).height(46.dp)) {
+                                        Text(if (acctBusy) "验证中…" else "验证",
+                                            color = Accent)
+                                    }
                                 }
                                 OutlinedButton(onClick = {
                                     if (cloudBusy) notice = "云备份处理中，办完再改账号"
                                     else showClearAcctConfirm = true
-                                }, shape = RoundedCornerShape(16.dp)) {
+                                }, shape = RoundedCornerShape(16.dp),
+                                    modifier = Modifier.weight(1f).height(46.dp)) {
                                     Text("清除", color = Coral)
-                                }
-                            }
-                            if (acctType == "github" || acctType == "custom") {
-                                OutlinedButton(onClick = {
-                                    if (acctBusy) return@OutlinedButton
-                                    val secret = acctSecret.trim().ifEmpty {
-                                        store.accountSecret(acctType)
-                                    }
-                                    if (acctId.isBlank() || secret.isBlank()) {
-                                        notice = "先填好并保存账号，再验证登录"
-                                        return@OutlinedButton
-                                    }
-                                    acctBusy = true; notice = "正在验证登录…"
-                                    verifyAccount(acctType, acctId, secret) {
-                                        acctBusy = false; notice = it
-                                    }
-                                }, enabled = !acctBusy, shape = RoundedCornerShape(16.dp)) {
-                                    Text(if (acctBusy) "验证中…" else "验证登录", color = Accent)
                                 }
                             }
                             }
