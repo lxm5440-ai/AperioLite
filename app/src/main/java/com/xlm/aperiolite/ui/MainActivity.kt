@@ -280,6 +280,7 @@ class MainActivity : ComponentActivity() {
         var pcRemoteBusy by remember { mutableStateOf(false) }
         var showPcQr by remember { mutableStateOf(false) }
         var pcDangerConfirm by remember { mutableStateOf(false) }
+        var nodeInboxTick by remember { mutableStateOf(0) }
         // 发命令给电脑：局域网直连→点对点打洞→云端中转，实测选路线
         fun sendPcCommand(kind: String, text: String, confirmed: Boolean) {
             if (pcRemoteBusy) return
@@ -371,7 +372,6 @@ class MainActivity : ComponentActivity() {
         var multiSelect by remember { mutableStateOf(false) }
         var selectedMsgs by remember { mutableStateOf<Set<Int>>(emptySet()) }
         var nodeServerOn by remember { mutableStateOf(NodeServer.running) }
-        var nodeInboxTick by remember { mutableStateOf(0) }
         var museTaskText by remember { mutableStateOf("") }
         var museLinkMode by remember { mutableStateOf(store.museLinkMode) }
         var museRelayProvider by remember {
@@ -2289,7 +2289,7 @@ class MainActivity : ComponentActivity() {
                             // 关于：版本写清，方便对版
                             SectionCard("关于", "") {
                             Row(verticalAlignment = Alignment.CenterVertically) {
-                            Text("AP2 v0.51.1", color = Ink, fontSize = 15.sp,
+                            Text("AP2 v0.51.2", color = Ink, fontSize = 15.sp,
                                 modifier = Modifier.weight(1f))
                             Text("检查更新", color = Accent, fontSize = 14.sp,
                                 modifier = Modifier.clickable {
@@ -2334,7 +2334,7 @@ class MainActivity : ComponentActivity() {
                                             notice = when {
                                                 latest == null ->
                                                     "检查更新失败：连不上 GitHub"
-                                                !newer -> "已是最新版 v0.51.1"
+                                                !newer -> "已是最新版 v0.51.2"
                                                 else -> "有新版 v" + latest +
                                                     "，已打开构建页"
                                             }
@@ -5733,7 +5733,7 @@ class MainActivity : ComponentActivity() {
                                     ),
                                     "其他" to listOf(
                                         Triple("log", "日志", ""),
-                                        Triple("about", "关于", "v0.51.1")
+                                        Triple("about", "关于", "v0.51.2")
                                     )
                                 ).forEach { (group, rows) ->
                                   key(group) {
