@@ -53,7 +53,7 @@ object ChannelPolicy {
         ctx: Context,
         userConfirmedReady: Set<Channel> = emptySet()
     ): List<ChannelStatus> = listOf(
-        ChannelStatus(Channel.DIRECT, ChannelState.READY, "系统直达接口，开应用/闹钟不用额外权限"),
+        ChannelStatus(Channel.DIRECT, ChannelState.READY, "系统直达接口，开应用/系统时钟闹钟不用额外授权"),
         rootStatus(ctx, Channel.ROOT in userConfirmedReady)
     )
 

@@ -2,6 +2,7 @@ package com.xlm.aperiolite.ui
 
 import android.os.Bundle
 import androidx.activity.ComponentActivity
+import androidx.activity.compose.ManagedActivityResultLauncher
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.result.contract.ActivityResultContracts
@@ -33,7 +34,7 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
-import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -185,7 +186,7 @@ class MainActivity : ComponentActivity() {
         super.onCreate(b)
         reopenFloatingDotIfAsked(intent)
         BuiltinPlugins.registerAll(this, 57)
-        // 通知权限不在打开应用时就讨：设闹钟那一刻才按需申请（见确认执行处）
+        // 通知权限不在打开应用时就讨：设内部提醒那一刻才按需申请（见确认执行处）
         setContent { App() }
     }
 
@@ -220,54 +221,77 @@ class MainActivity : ComponentActivity() {
         super.onPause()
     }
 
-    @OptIn(ExperimentalLayoutApi::class, ExperimentalFoundationApi::class)
     @Composable
     fun App() {
-        var capabilityTick by remember { mutableStateOf(0) }
-        val store = remember { Store(this) }
-        val speaker = remember { SentenceSpeaker(this) }
+        // 状态/辅助函数全在 AppState（remember 住同一实例，语义同原 remember 状态），
+        // launcher/effect 在 initLaunchersAndEffects 注册，五大区块与主界面都是
+        // 接收 AppState 的成员函数；App 本体只剩调用，避开 Method too large。
+        // 调用顺序与原 App 一致：先注册 launcher/effect，再套密度缩放进主界面。
+        val s = remember { AppState() }
+        initLaunchersAndEffects(s)
+        val baseDensity = LocalDensity.current
+        CompositionLocalProvider(
+            LocalDensity provides Density(
+                baseDensity.density * s.uiScale, baseDensity.fontScale)
+        ) {
+            mainRoot(s)
+        }
+    }
+
+    /**
+     * App 的全部状态与辅助函数（原 App() 序言整体搬入，声明顺序不变）。
+     * var x by remember { mutableStateOf(..) } 改为属性委托 by mutableStateOf(..)：
+     * AppState 本身被 remember 住，状态对象只建一次，与原语义一致。
+     * 原 remember(键) 派生值（tools/appearanceBitmaps/capabilities）改 derivedStateOf，
+     * 计算里读原键，键变才重算；launcher 是 lateinit，由 initLaunchersAndEffects 赋值。
+     * 成员函数可先用后声明，原先靠占位回调绕开的顺序问题不再需要，但接线时机不变。
+     */
+    private inner class AppState {
+        var capabilityTick by mutableStateOf(0)
+        val store = Store(this@MainActivity)
+        val speaker = SentenceSpeaker(this@MainActivity)
         // 核心工具 + 已启用插件工具一起进路由/模型清单，能力扫描报的和真能用的保持一致
         // 流式每片都会重组界面，工具清单只在能力变化/回前台时重建，不逐片重造
-        val tools = remember(capabilityTick, resumeTick) {
+        val tools by derivedStateOf {
+            capabilityTick; resumeTick
             defaultTools() + PluginRegistry.activeTools()
         }
-        var msgs by remember { mutableStateOf(store.loadHistory()) }
-        var input by remember { mutableStateOf("") }
-        var showSettings by remember { mutableStateOf(false) }
+        var msgs by mutableStateOf(store.loadHistory())
+        var input by mutableStateOf("")
+        var showSettings by mutableStateOf(false)
         // 侧边栏：一界面放不完的都进侧边栏，一区一类
-        var showSidebar by remember { mutableStateOf(false) }
-        var settingsSection by remember { mutableStateOf("settings") }
+        var showSidebar by mutableStateOf(false)
+        var settingsSection by mutableStateOf("settings")
         // 开新对话先选聊天/工作，选完选择区隐藏，界面只剩当前区
-        var showZoneChooser by remember { mutableStateOf(false) }
-        var showWorkList by remember { mutableStateOf(false) }
-        var zone by remember { mutableStateOf("chat") } // 只有聊天/工作两区
-        var busy by remember { mutableStateOf(false) }
-        var activity by remember { mutableStateOf("待命") }
-        var pending by remember { mutableStateOf<Pair<Tool, String>?>(null) }
-        var pendingWorkId by remember { mutableStateOf<Long?>(null) }
-        var workPages by remember { mutableStateOf(store.loadWorkPages()) }
-        var openWorkId by remember { mutableStateOf<Long?>(null) }
-        var transferIndex by remember { mutableStateOf<Int?>(null) }
+        var showZoneChooser by mutableStateOf(false)
+        var showWorkList by mutableStateOf(false)
+        var zone by mutableStateOf("chat") // 只有聊天/工作两区
+        var busy by mutableStateOf(false)
+        var activity by mutableStateOf("待命")
+        var pending by mutableStateOf<Pair<Tool, String>?>(null)
+        var pendingWorkId by mutableStateOf<Long?>(null)
+        var workPages by mutableStateOf(store.loadWorkPages())
+        var openWorkId by mutableStateOf<Long?>(null)
+        var transferIndex by mutableStateOf<Int?>(null)
         // 超长上下文到上限：弹选择（核心导入工作区作前导 / 重新新对话 / 继续截断）
-        var showContextLimit by remember { mutableStateOf(false) }
-        var showAttach by remember { mutableStateOf(false) }
-        var voiceModel by remember { mutableStateOf(store.voiceModel) }
-        var theme by remember { mutableStateOf(store.theme) }
+        var showContextLimit by mutableStateOf(false)
+        var showAttach by mutableStateOf(false)
+        var voiceModel by mutableStateOf(store.voiceModel)
+        var theme by mutableStateOf(store.theme)
         // 外观自定义：壁纸背景（统一/分别）+ 头像，图片已复制到应用目录
-        var appearanceTick by remember { mutableStateOf(0) }
-        var wallpaperMode by remember { mutableStateOf(store.wallpaperMode) }
-        var wallpaperBlur by remember { mutableStateOf(store.wallpaperBlur) }
-        var wallpaperDim by remember { mutableStateOf(store.wallpaperDim) }
-        var appearanceInBackup by remember {
-            mutableStateOf(store.appearanceInBackup) }
-        var appearanceTarget by remember { mutableStateOf("all") }
-        var cropTarget by remember { mutableStateOf<String?>(null) }
-        var cropBitmap by remember {
-            mutableStateOf<android.graphics.Bitmap?>(null) }
-        var cropZoom by remember { mutableStateOf(1f) }
-        var cropOffsetX by remember { mutableStateOf(0f) }
-        var cropOffsetY by remember { mutableStateOf(0f) }
-        val appearanceBitmaps = remember(appearanceTick) {
+        var appearanceTick by mutableStateOf(0)
+        var wallpaperMode by mutableStateOf(store.wallpaperMode)
+        var wallpaperBlur by mutableStateOf(store.wallpaperBlur)
+        var wallpaperDim by mutableStateOf(store.wallpaperDim)
+        var appearanceInBackup by mutableStateOf(store.appearanceInBackup)
+        var appearanceTarget by mutableStateOf("all")
+        var cropTarget by mutableStateOf<String?>(null)
+        var cropBitmap by mutableStateOf<android.graphics.Bitmap?>(null)
+        var cropZoom by mutableStateOf(1f)
+        var cropOffsetX by mutableStateOf(0f)
+        var cropOffsetY by mutableStateOf(0f)
+        val appearanceBitmaps by derivedStateOf {
+            appearanceTick
             listOf("all", "chat", "sidebar", "settings", "avatar", "userAvatar")
                 .associateWith { target ->
                     store.appearanceFile(target)?.let { decodeAppearanceBitmap(it) }
@@ -276,16 +300,16 @@ class MainActivity : ComponentActivity() {
         fun wallpaperFor(target: String): android.graphics.Bitmap? =
             if (wallpaperMode == "unified") appearanceBitmaps["all"]
             else appearanceBitmaps[target] ?: appearanceBitmaps["all"]
-        var pcAddress by remember { mutableStateOf(store.pcAddress) }
-        var pcStatus by remember { mutableStateOf("") }
-        var pcBusy by remember { mutableStateOf(false) }
-        var pcPairCode by remember { mutableStateOf(store.pcPairCode) }
-        var pcLinkMode by remember { mutableStateOf(store.pcLinkMode) }
-        var pcCmdText by remember { mutableStateOf("") }
-        var pcRemoteBusy by remember { mutableStateOf(false) }
-        var showPcQr by remember { mutableStateOf(false) }
-        var pcDangerConfirm by remember { mutableStateOf(false) }
-        var nodeInboxTick by remember { mutableStateOf(0) }
+        var pcAddress by mutableStateOf(store.pcAddress)
+        var pcStatus by mutableStateOf("")
+        var pcBusy by mutableStateOf(false)
+        var pcPairCode by mutableStateOf(store.pcPairCode)
+        var pcLinkMode by mutableStateOf(store.pcLinkMode)
+        var pcCmdText by mutableStateOf("")
+        var pcRemoteBusy by mutableStateOf(false)
+        var showPcQr by mutableStateOf(false)
+        var pcDangerConfirm by mutableStateOf(false)
+        var nodeInboxTick by mutableStateOf(0)
         // 发命令给电脑：局域网直连→点对点打洞→云端中转，实测选路线
         fun sendPcCommand(kind: String, text: String, confirmed: Boolean) {
             if (pcRemoteBusy) return
@@ -334,14 +358,14 @@ class MainActivity : ComponentActivity() {
                 }
             }.start()
         }
-        var termuxStatus by remember { mutableStateOf("") }
+        var termuxStatus by mutableStateOf("")
         // 手机终端配置（设置列表独立子页）：方式/超时/工作目录/测试
-        var terminalMode by remember { mutableStateOf(store.terminalMode) }
-        var terminalTimeout by remember { mutableStateOf(store.terminalTimeoutSec) }
-        var terminalWorkDir by remember { mutableStateOf(store.terminalWorkDir) }
-        var terminalTestCmd by remember { mutableStateOf("pwd") }
-        var terminalTestResult by remember { mutableStateOf("") }
-        var terminalTestBusy by remember { mutableStateOf(false) }
+        var terminalMode by mutableStateOf(store.terminalMode)
+        var terminalTimeout by mutableStateOf(store.terminalTimeoutSec)
+        var terminalWorkDir by mutableStateOf(store.terminalWorkDir)
+        var terminalTestCmd by mutableStateOf("pwd")
+        var terminalTestResult by mutableStateOf("")
+        var terminalTestBusy by mutableStateOf(false)
         val optionChip: @Composable (String, Boolean, () -> Unit) -> Unit =
             { label, selected, onClick ->
                 Box(
@@ -359,155 +383,151 @@ class MainActivity : ComponentActivity() {
                             else FontWeight.Normal)
                 }
             }
-        var chatFontScale by remember { mutableStateOf(store.chatFontScale) }
-        var uiScale by remember { mutableStateOf(store.uiScale) }
-        var favorites by remember { mutableStateOf(store.loadFavorites()) }
-        var showFavorites by remember { mutableStateOf(false) }
+        var chatFontScale by mutableStateOf(store.chatFontScale)
+        var uiScale by mutableStateOf(store.uiScale)
+        var favorites by mutableStateOf(store.loadFavorites())
+        var showFavorites by mutableStateOf(false)
         // 侧边栏自定义快捷区：用户自己加应用/脚本/命令，长按编辑删除排序
-        var shortcuts by remember { mutableStateOf(store.loadShortcuts()) }
-        var shortcutEdit by remember { mutableStateOf<SidebarShortcut?>(null) }
-        var showShortcutAdd by remember { mutableStateOf(false) }
-        var shortcutKind by remember { mutableStateOf("app") }
-        var shortcutTitle by remember { mutableStateOf("") }
-        var shortcutTarget by remember { mutableStateOf("") }
-        var shortcutArg by remember { mutableStateOf("") }
-        var shortcutQuery by remember { mutableStateOf("") }
-        var connectedApps by remember { mutableStateOf(store.loadConnectedApps()) }
-        var appAccessQuery by remember { mutableStateOf("") }
-        var multiSelect by remember { mutableStateOf(false) }
-        var selectedMsgs by remember { mutableStateOf<Set<Int>>(emptySet()) }
-        var nodeServerOn by remember { mutableStateOf(NodeServer.running) }
-        var museTaskText by remember { mutableStateOf("") }
-        var museLinkMode by remember { mutableStateOf(store.museLinkMode) }
-        var museRelayRepo by remember { mutableStateOf(store.museRelayRepo) }
-        var museRelayBusy by remember { mutableStateOf(false) }
-        var showPairQr by remember { mutableStateOf(false) }
+        var shortcuts by mutableStateOf(store.loadShortcuts())
+        var shortcutEdit by mutableStateOf<SidebarShortcut?>(null)
+        var showShortcutAdd by mutableStateOf(false)
+        var shortcutKind by mutableStateOf("app")
+        var shortcutTitle by mutableStateOf("")
+        var shortcutTarget by mutableStateOf("")
+        var shortcutArg by mutableStateOf("")
+        var shortcutQuery by mutableStateOf("")
+        var connectedApps by mutableStateOf(store.loadConnectedApps())
+        var appAccessQuery by mutableStateOf("")
+        var multiSelect by mutableStateOf(false)
+        var selectedMsgs by mutableStateOf<Set<Int>>(emptySet())
+        var nodeServerOn by mutableStateOf(NodeServer.running)
+        var museTaskText by mutableStateOf("")
+        var museLinkMode by mutableStateOf(store.museLinkMode)
+        var museRelayRepo by mutableStateOf(store.museRelayRepo)
+        var museRelayBusy by mutableStateOf(false)
+        var showPairQr by mutableStateOf(false)
         // 代码插件编辑器（侧边栏→脚本与包）：导入/粘贴/模板都先进编辑器，
         // 看过代码点保存才添加，默认不自动执行、不自动启用
-        var pluginToDelete by remember { mutableStateOf<PluginManifest?>(null) }
-        var scriptDraftId by remember { mutableStateOf<String?>(null) }
-        var scriptName by remember { mutableStateOf("") }
-        var scriptVersion by remember { mutableStateOf("1.0.0") }
-        var scriptSource by remember { mutableStateOf("粘贴代码") }
-        var scriptDesc by remember { mutableStateOf("") }
-        var scriptMatch by remember { mutableStateOf("") }
-        var scriptCode by remember { mutableStateOf("") }
-        var scriptTestResult by remember { mutableStateOf("") }
-        var scriptBusy by remember { mutableStateOf(false) }
-        var callActive by remember { mutableStateOf(false) }
-        var callStatus by remember { mutableStateOf("") }
-        var callGen by remember { mutableStateOf(0) }
+        var pluginToDelete by mutableStateOf<PluginManifest?>(null)
+        var scriptDraftId by mutableStateOf<String?>(null)
+        var scriptName by mutableStateOf("")
+        var scriptVersion by mutableStateOf("1.0.0")
+        var scriptSource by mutableStateOf("粘贴代码")
+        var scriptDesc by mutableStateOf("")
+        var scriptMatch by mutableStateOf("")
+        var scriptCode by mutableStateOf("")
+        var scriptTestResult by mutableStateOf("")
+        var scriptBusy by mutableStateOf(false)
+        var callActive by mutableStateOf(false)
+        var callStatus by mutableStateOf("")
+        var callGen by mutableStateOf(0)
         // 语音胶囊：应用内识别，识别文字实时进临时气泡，不弹大框
-        var voiceListening by remember { mutableStateOf(false) }
-        var voicePartial by remember { mutableStateOf("") }
-        var voiceForCall by remember { mutableStateOf(false) }
-        var voiceDraftActive by remember { mutableStateOf(false) }
+        var voiceListening by mutableStateOf(false)
+        var voicePartial by mutableStateOf("")
+        var voiceForCall by mutableStateOf(false)
+        var voiceDraftActive by mutableStateOf(false)
         // 对话页：侧边栏一页一条，点进对应对话，长按删除/重命名
-        var chatPages by remember { mutableStateOf(store.loadChatPages()) }
-        var currentChatId by remember { mutableStateOf(store.currentChatId) }
-        var chatPageMenu by remember { mutableStateOf<ChatPage?>(null) }
-        var chatRenameTarget by remember { mutableStateOf<ChatPage?>(null) }
-        var chatRenameText by remember { mutableStateOf("") }
-        var chatDeleteTarget by remember { mutableStateOf<ChatPage?>(null) }
+        var chatPages by mutableStateOf(store.loadChatPages())
+        var currentChatId by mutableStateOf(store.currentChatId)
+        var chatPageMenu by mutableStateOf<ChatPage?>(null)
+        var chatRenameTarget by mutableStateOf<ChatPage?>(null)
+        var chatRenameText by mutableStateOf("")
+        var chatDeleteTarget by mutableStateOf<ChatPage?>(null)
         // 识别回调先占位、函数声明完再赋值（先用后声明编译不过）
         var onVoicePartial: (String) -> Unit = {}
         var onVoiceFinal: (String) -> Unit = {}
         var onVoiceError: (String) -> Unit = {}
-        val voiceRecognizer = remember {
-            InAppRecognizer(this@MainActivity,
+        val voiceRecognizer = InAppRecognizer(this@MainActivity,
                 onPartial = { onVoicePartial(it) },
                 onFinal = { onVoiceFinal(it) },
                 onError = { onVoiceError(it) })
-        }
-        var contextBypassChars by remember { mutableStateOf(0) }
-        var base by remember { mutableStateOf(store.baseUrl) }
-        var key by remember { mutableStateOf(store.apiKey) }
-        var model by remember { mutableStateOf(store.model) }
+        var contextBypassChars by mutableStateOf(0)
+        var base by mutableStateOf(store.baseUrl)
+        var key by mutableStateOf(store.apiKey)
+        var model by mutableStateOf(store.model)
         // 多模型配置：列表/当前/名称/思考程度，切换后整套刷新，不串配置
-        var profiles by remember { mutableStateOf(store.profiles()) }
-        var currentProfileId by remember { mutableStateOf(store.currentProfile().id) }
-        var profileName by remember { mutableStateOf(store.profileName) }
-        var thinking by remember { mutableStateOf(store.thinkingLevel) }
-        var showTopMenu by remember { mutableStateOf(false) }
-        var useLocal by remember { mutableStateOf(store.useLocalModel) }
-        var useMuse by remember { mutableStateOf(store.useMuseModel) }
-        var localName by remember { mutableStateOf(store.localModelName) }
-        var localTick by remember { mutableStateOf(0) }
-        var localBusyId by remember { mutableStateOf("") }
-        var localProgress by remember { mutableStateOf(0) }
-        var modelTestBusyId by remember { mutableStateOf("") }
-        var modelTestResult by remember { mutableStateOf("") }
+        var profiles by mutableStateOf(store.profiles())
+        var currentProfileId by mutableStateOf(store.currentProfile().id)
+        var profileName by mutableStateOf(store.profileName)
+        var thinking by mutableStateOf(store.thinkingLevel)
+        var showTopMenu by mutableStateOf(false)
+        var useLocal by mutableStateOf(store.useLocalModel)
+        var useMuse by mutableStateOf(store.useMuseModel)
+        var localName by mutableStateOf(store.localModelName)
+        var localTick by mutableStateOf(0)
+        var localBusyId by mutableStateOf("")
+        var localProgress by mutableStateOf(0)
+        var modelTestBusyId by mutableStateOf("")
+        var modelTestResult by mutableStateOf("")
         // 服务商模型列表（AP1 同步模型）：拉真实 ID 点选，不手填展示名
-        var modelListBusy by remember { mutableStateOf(false) }
-        var modelList by remember { mutableStateOf<List<Pair<String, String>>>(emptyList()) }
-        var modelListQuery by remember { mutableStateOf("") }
+        var modelListBusy by mutableStateOf(false)
+        var modelList by mutableStateOf<List<Pair<String, String>>>(emptyList())
+        var modelListQuery by mutableStateOf("")
         // AP1 式模型选择：顶部供应商胶囊过滤；添加供应商图标网格+一页表单
-        var topProvider by remember { mutableStateOf("") }
-        var showProviderPicker by remember { mutableStateOf(false) }
-        var draftPreset by remember { mutableStateOf<ModelPreset?>(null) }
-        var draftName by remember { mutableStateOf("") }
-        var draftBase by remember { mutableStateOf("") }
-        var draftKey by remember { mutableStateOf("") }
-        var draftModel by remember { mutableStateOf("") }
-        var draftVoice by remember { mutableStateOf("") }
-        var draftAdvanced by remember { mutableStateOf(false) }
-        var draftTestBusy by remember { mutableStateOf(false) }
-        var draftTestResult by remember { mutableStateOf("") }
-        var channelTick by remember { mutableStateOf(0) }
-        var rootBusy by remember { mutableStateOf(false) }
-        var voiceAutoSendText by remember { mutableStateOf<String?>(null) }
-        var browserUrl by remember { mutableStateOf<String?>(null) }
-        var profileToDelete by remember { mutableStateOf<ModelProfile?>(null) }
-        var autoRead by remember { mutableStateOf(store.autoRead) }
+        var topProvider by mutableStateOf("")
+        var showProviderPicker by mutableStateOf(false)
+        var draftPreset by mutableStateOf<ModelPreset?>(null)
+        var draftName by mutableStateOf("")
+        var draftBase by mutableStateOf("")
+        var draftKey by mutableStateOf("")
+        var draftModel by mutableStateOf("")
+        var draftVoice by mutableStateOf("")
+        var draftAdvanced by mutableStateOf(false)
+        var draftTestBusy by mutableStateOf(false)
+        var draftTestResult by mutableStateOf("")
+        var channelTick by mutableStateOf(0)
+        var rootBusy by mutableStateOf(false)
+        var voiceAutoSendText by mutableStateOf<String?>(null)
+        var browserUrl by mutableStateOf<String?>(null)
+        var profileToDelete by mutableStateOf<ModelProfile?>(null)
+        var autoRead by mutableStateOf(store.autoRead)
         // 自动记忆：本机清单，用户可看可删
-        var memories by remember { mutableStateOf(store.loadMemories()) }
-        var autoMemoryOn by remember { mutableStateOf(store.autoMemory) }
-        var memoryToDelete by remember { mutableStateOf<MemoryItem?>(null) }
-        var showClearMemories by remember { mutableStateOf(false) }
-        var notice by remember { mutableStateOf("") }
+        var memories by mutableStateOf(store.loadMemories())
+        var autoMemoryOn by mutableStateOf(store.autoMemory)
+        var memoryToDelete by mutableStateOf<MemoryItem?>(null)
+        var showClearMemories by mutableStateOf(false)
+        var notice by mutableStateOf("")
         // 待发照片：相机/相册选好先附上，发送时随这句话一起给图片模型；只存内存不落历史
-        var pendingImageName by remember { mutableStateOf("") }
-        var pendingImageData by remember { mutableStateOf("") }
+        var pendingImageName by mutableStateOf("")
+        var pendingImageData by mutableStateOf("")
         // 账号两类：每类一个应用内登录入口，密钥加密存
-        var acctType by remember { mutableStateOf("github") }
-        var acctId by remember { mutableStateOf(store.accountId("github")) }
-        var acctServer by remember { mutableStateOf(store.accountServer("github")) }
-        var acctSecret by remember { mutableStateOf("") }
+        var acctType by mutableStateOf("github")
+        var acctId by mutableStateOf(store.accountId("github"))
+        var acctServer by mutableStateOf(store.accountServer("github"))
+        var acctSecret by mutableStateOf("")
         // 备份到/恢复自三选一分别记；没选过按现状默认：已配对 Muse 优先，
         // 已填令牌走 GitHub 兜底，都没有默认 Muse 中转引导扫码（新用户不填令牌）
         val defaultBackupRoute =
             if (MuseRelay.hasPairing(store) ||
                 !store.accountConfigured("github")) "muse" else "github"
-        var backupTarget by remember {
-            mutableStateOf(store.backupTarget.ifEmpty { defaultBackupRoute }) }
-        var restoreSource by remember {
-            mutableStateOf(store.restoreSource.ifEmpty { defaultBackupRoute }) }
+        var backupTarget by mutableStateOf(store.backupTarget.ifEmpty { defaultBackupRoute })
+        var restoreSource by mutableStateOf(store.restoreSource.ifEmpty { defaultBackupRoute })
         // 本地文件备份：先打包加密，再让用户选保存位置，取消就明说未备份
-        var pendingLocalEnvelope by remember { mutableStateOf("") }
-        var backupPw by remember { mutableStateOf(store.backupPassword) }
-        var cloudAutoDays by remember { mutableStateOf(store.cloudAutoDays) }
-        var cloudStatus by remember { mutableStateOf(store.cloudLastStatus) }
-        var cloudBusy by remember { mutableStateOf(false) }
-        var showRestoreConfirm by remember { mutableStateOf(false) }
-        var acctBusy by remember { mutableStateOf(false) }
-        var showClearAcctConfirm by remember { mutableStateOf(false) }
+        var pendingLocalEnvelope by mutableStateOf("")
+        var backupPw by mutableStateOf(store.backupPassword)
+        var cloudAutoDays by mutableStateOf(store.cloudAutoDays)
+        var cloudStatus by mutableStateOf(store.cloudLastStatus)
+        var cloudBusy by mutableStateOf(false)
+        var showRestoreConfirm by mutableStateOf(false)
+        var acctBusy by mutableStateOf(false)
+        var showClearAcctConfirm by mutableStateOf(false)
         // 停止后才回来的工具结果先寄存，等当前任务结束再贴出来，不打乱正在流式的回复
-        var deferredMsg by remember { mutableStateOf<String?>(null) }
-        var deferredWorkId by remember { mutableStateOf<Long?>(null) }
+        var deferredMsg by mutableStateOf<String?>(null)
+        var deferredWorkId by mutableStateOf<Long?>(null)
         // 正在跑的重任务对应的工作页：停止/取消/迟到结果都要回写这一页，状态才一致
-        var activeWorkId by remember { mutableStateOf<Long?>(null) }
-        val capabilities = remember(capabilityTick, resumeTick) {
-            CapabilityScanner.scan(this, tools, accountCapabilityNotes(store))
+        var activeWorkId by mutableStateOf<Long?>(null)
+        val capabilities by derivedStateOf {
+            capabilityTick; resumeTick
+            CapabilityScanner.scan(this@MainActivity, tools, accountCapabilityNotes(store))
         }
         // 任务日志重启不丢：恢复 + 变更即存本地
-        remember {
+        init {
             TaskLog.restore(store.loadTaskLog())
             TaskLog.onChange = { store.saveTaskLog(it) }
             TaskLearning.restore(parseLearning(store.loadLearning()))
             TaskLearning.onChange = { store.saveLearning(learningJson(it)) }
-            true
         }
-        val listState = rememberLazyListState()
+        val listState = LazyListState()
 
         // 切换/添加/复制/删除/恢复配置后，把界面字段整套换成当前配置
         fun refreshModelState() {
@@ -878,23 +898,10 @@ class MainActivity : ComponentActivity() {
             voiceListening = false
             clearVoiceDraft()
         }
-        val micPermission = rememberLauncherForActivityResult(
-            ActivityResultContracts.RequestPermission()
-        ) { granted ->
-            if (granted) beginListening(false)
-            else notice = "没给麦克风权限，语音输入用不了。想用去系统设置→应用→Aperio→权限里打开麦克风"
-        }
+        lateinit var micPermission: ManagedActivityResultLauncher<String, Boolean>
         // 权限引导专用：只申请不顺带干活，申请完明说结果
-        val micGuidePermission = rememberLauncherForActivityResult(
-            ActivityResultContracts.RequestPermission()
-        ) { granted ->
-            notice = if (granted) "已开启麦克风权限" else "没给麦克风权限，语音输入用不了"
-        }
-        val notifPermission = rememberLauncherForActivityResult(
-            ActivityResultContracts.RequestPermission()
-        ) { granted ->
-            notice = if (granted) "已开启通知权限" else "没给通知权限，闹钟提醒可能不弹"
-        }
+        lateinit var micGuidePermission: ManagedActivityResultLauncher<String, Boolean>
+        lateinit var notifPermission: ManagedActivityResultLauncher<String, Boolean>
         // 语音输入入口在输入框右键：空输入时是麦克风，听的时候再点取消
         fun startVoice() {
             if (voiceListening && !callActive) cancelListening()
@@ -1004,34 +1011,36 @@ class MainActivity : ComponentActivity() {
             busy = false
         }
         // 识别回调接线：上面函数都声明完了再赋值，胶囊和气泡共用
-        onVoicePartial = { text ->
-            voicePartial = text
-            if (voiceDraftActive && msgs.lastOrNull()?.role == "user") {
-                msgs = msgs.dropLast(1) + Msg("user", text)
+        init {
+            onVoicePartial = { text ->
+                voicePartial = text
+                if (voiceDraftActive && msgs.lastOrNull()?.role == "user") {
+                    msgs = msgs.dropLast(1) + Msg("user", text)
+                }
             }
-        }
-        onVoiceFinal = { heard ->
-            val forCall = voiceForCall
-            voiceListening = false
-            clearVoiceDraft()
-            if (forCall) {
-                if (callActive) callSend(heard)
-            } else {
-                input = heard; notice = ""
-                if (busy || pending != null) {
-                    notice = "正忙着，这句先放输入框，没发"
-                } else voiceAutoSendText = heard
+            onVoiceFinal = { heard ->
+                val forCall = voiceForCall
+                voiceListening = false
+                clearVoiceDraft()
+                if (forCall) {
+                    if (callActive) callSend(heard)
+                } else {
+                    input = heard; notice = ""
+                    if (busy || pending != null) {
+                        notice = "正忙着，这句先放输入框，没发"
+                    } else voiceAutoSendText = heard
+                }
             }
-        }
-        onVoiceError = { err ->
-            val forCall = voiceForCall
-            voiceListening = false
-            clearVoiceDraft()
-            if (forCall) {
-                if (callActive) callStatus = err + "（点继续听重试，或挂断）"
-            } else notice = err
-        }
+            onVoiceError = { err ->
+                val forCall = voiceForCall
+                voiceListening = false
+                clearVoiceDraft()
+                if (forCall) {
+                    if (callActive) callStatus = err + "（点继续听重试，或挂断）"
+                } else notice = err
+            }
 
+        }
         // 对话页：新建/切换/删除，侧边栏一页一条；当前页先存再切
         fun refreshChatPages() {
             chatPages = store.loadChatPages()
@@ -1097,121 +1106,11 @@ class MainActivity : ComponentActivity() {
             notice = "已删除对话「" + page.displayTitle() + "」"
         }
         // 大文件：选文件直接自动分段分析，不问目标
-        val fileLauncher = rememberLauncherForActivityResult(
-            ActivityResultContracts.OpenDocument()
-        ) { uri -> if (uri != null) analyzeFile(uri) }
+        lateinit var fileLauncher: ManagedActivityResultLauncher<Array<String>, Uri?>
         // 导入本地模型文件（GGUF）：复制进应用目录
-        val localModelImportLauncher = rememberLauncherForActivityResult(
-            ActivityResultContracts.OpenDocument()
-        ) { uri ->
-            if (uri == null) return@rememberLauncherForActivityResult
-            Thread {
-                var name = "imported-model.gguf"
-                try {
-                    contentResolver.query(uri, null, null, null, null)?.use { c ->
-                        if (c.moveToFirst()) {
-                            val ni = c.getColumnIndex(OpenableColumns.DISPLAY_NAME)
-                            if (ni >= 0) name = c.getString(ni) ?: name
-                        }
-                    }
-                } catch (_: Exception) { }
-                val safe = name.replace(Regex("[^A-Za-z0-9._-]"), "_")
-                    .let { if (it.lowercase().endsWith(".gguf")) it else "$it.gguf" }
-                val dest = java.io.File(LocalModels.dir(this@MainActivity), safe)
-                val part = java.io.File(dest.parentFile, safe + ".part")
-                val ok = try {
-                    contentResolver.openInputStream(uri)?.use { input ->
-                        part.outputStream().use { input.copyTo(it) }
-                    } != null && LocalModels.isGguf(part) &&
-                        run {
-                            if (dest.exists()) dest.delete()
-                            part.renameTo(dest)
-                        }
-                } catch (_: Exception) { false }
-                if (!ok) part.delete()
-                runOnUiThread {
-                    localTick++
-                    notice = if (ok) "已导入本地模型：" + safe
-                        else "导入失败：不是 GGUF 模型文件或读不了"
-                }
-            }.start()
-        }
-
+        lateinit var localModelImportLauncher: ManagedActivityResultLauncher<Array<String>, Uri?>
         // 扫码配对：扫 Muse 或电脑端二维码，自动填好并连接，不手填
-        val pairScanLauncher = rememberLauncherForActivityResult(
-            ActivityResultContracts.StartActivityForResult()
-        ) { result ->
-            val parsed = com.google.zxing.integration.android.IntentIntegrator
-                .parseActivityResult(result.resultCode, result.data)
-            val content = parsed?.contents
-            if (content.isNullOrBlank()) {
-                notice = "没扫到配对码"
-                return@rememberLauncherForActivityResult
-            }
-            try {
-                val o = JSONObject(content)
-                when (o.optString("kind")) {
-                    "muse-connect", "muse-relay" -> {
-                        // 扫码配对一次完成：连接码带齐中转信息，不填令牌；
-                        // 已填令牌不覆盖，保留作 GitHub 兜底
-                        val (paired, pairMsg) = MuseRelay.applyPairing(store, o)
-                        if (!paired) {
-                            notice = pairMsg
-                            cloudStatus = pairMsg
-                        } else {
-                            museRelayRepo = store.museRelayRepo
-                            museLinkMode = "cloud"
-                            // 扫码连接后备份/恢复默认走 Muse 中转
-                            backupTarget = "muse"; store.backupTarget = "muse"
-                            restoreSource = "muse"; store.restoreSource = "muse"
-                            notice = pairMsg
-                            cloudStatus = pairMsg
-                            Thread {
-                                val (ok, msg) = MuseRelay.sync(store)
-                                runOnUiThread {
-                                    nodeInboxTick++
-                                    notice = msg
-                                    cloudStatus = if (ok) {
-                                        "Muse 已连接，可一键备份/恢复"
-                                    } else msg
-                                }
-                            }.start()
-                        }
-                    }
-                    "pc-relay" -> {
-                        store.museRelayProvider = "github"
-                        museRelayRepo = o.optString("repo")
-                        store.museRelayRepo = museRelayRepo
-                        store.pcRelaySecret = o.optString("secret")
-                        pcLinkMode = "remote"; store.pcLinkMode = "remote"
-                        notice = "电脑远程配对完成，同步中…"
-                        Thread {
-                            val (ok, msg) = PcRelay.sync(store)
-                            runOnUiThread { nodeInboxTick++; notice = msg }
-                        }.start()
-                    }
-                    "node", "pc", "computer" -> {
-                        // 电脑扫码优先：自动填地址和连接码，马上测试连接
-                        val addr = o.optString("address").ifBlank {
-                            val h = o.optString("host")
-                            val pt = o.optInt("port", 8765)
-                            if (h.isBlank()) "" else h + ":" + pt
-                        }
-                        val code = o.optString("code")
-                            .ifBlank { o.optString("pairCode") }
-                        if (addr.isBlank()) {
-                            notice = "二维码里没有电脑地址"
-                        } else {
-                            notice = "已扫到电脑端，正在连接…"
-                            testPcConnection(addr, code)
-                        }
-                    }
-                    else -> notice = "这不是 Aperio 配对码"
-                }
-            } catch (_: Exception) {
-                notice = "这不是 Aperio 配对码"
-            }
-        }
+        lateinit var pairScanLauncher: ManagedActivityResultLauncher<android.content.Intent, androidx.activity.result.ActivityResult>
         // 扫码统一入口：备份页/设备空间共用，打不开扫码明说
         fun launchPairScan(prompt: String) {
             runCatching {
@@ -1226,184 +1125,13 @@ class MainActivity : ComponentActivity() {
             }.onFailure { notice = "打不开扫码，检查相机权限" }
         }
         // 本地文件备份：用户选保存位置，加密包写进去；取消明说未备份
-        val localBackupLauncher = rememberLauncherForActivityResult(
-            ActivityResultContracts.CreateDocument("application/json")
-        ) { uri ->
-            val envelope = pendingLocalEnvelope
-            pendingLocalEnvelope = ""
-            if (uri == null || envelope.isEmpty()) {
-                cloudBusy = false
-                cloudStatus = "已取消，未备份到本地文件"
-                return@rememberLauncherForActivityResult
-            }
-            Thread {
-                val ok = try {
-                    contentResolver.openOutputStream(uri)?.use { out ->
-                        out.write(envelope.toByteArray(Charsets.UTF_8))
-                    } != null
-                } catch (_: Exception) { false }
-                runOnUiThread {
-                    cloudBusy = false
-                    if (ok) store.cloudLastAt = System.currentTimeMillis()
-                    cloudStatus = if (ok) {
-                        "已备份到本地文件（加密包，记住备份密码）"
-                    } else {
-                        "写本地文件失败，未备份，换个位置再试"
-                    }
-                    store.cloudLastStatus = cloudStatus
-                }
-            }.start()
-        }
+        lateinit var localBackupLauncher: ManagedActivityResultLauncher<String, Uri?>
         // 本地文件恢复：选加密包，本地解密校验后才覆盖
-        val localRestoreLauncher = rememberLauncherForActivityResult(
-            ActivityResultContracts.OpenDocument()
-        ) { uri ->
-            if (uri == null) {
-                cloudBusy = false
-                cloudStatus = "已取消，未恢复"
-                return@rememberLauncherForActivityResult
-            }
-            cloudBusy = true; cloudStatus = "正在读本地备份文件…"
-            Thread {
-                val envelope = try {
-                    contentResolver.openInputStream(uri)?.use { input ->
-                        val out = java.io.ByteArrayOutputStream()
-                        val buf = ByteArray(256 * 1024)
-                        var tooBig = false
-                        while (true) {
-                            val n = input.read(buf)
-                            if (n < 0) break
-                            if (out.size() + n > 20 * 1024 * 1024) {
-                                tooBig = true; break
-                            }
-                            out.write(buf, 0, n)
-                        }
-                        if (tooBig) null
-                        else String(out.toByteArray(), Charsets.UTF_8)
-                    }
-                } catch (_: Exception) { null }
-                if (envelope.isNullOrBlank()) {
-                    runOnUiThread {
-                        cloudBusy = false
-                        cloudStatus = "这个文件读不了或太大了，未恢复"
-                        store.cloudLastStatus = cloudStatus
-                    }
-                } else {
-                    val (plain, openError) = LocalBackup.open(envelope, backupPw)
-                    runOnUiThread {
-                        cloudBusy = false
-                        cloudStatus = if (plain != null) {
-                            applyRestoredBackup(plain)
-                        } else openError
-                        store.cloudLastStatus = cloudStatus
-                    }
-                }
-            }.start()
-        }
+        lateinit var localRestoreLauncher: ManagedActivityResultLauncher<Array<String>, Uri?>
         // 设备空间传文件到电脑端：真上传到 http://电脑地址/upload?filename=，失败明说不假装
-        val pcFileLauncher = rememberLauncherForActivityResult(
-            ActivityResultContracts.OpenDocument()
-        ) { uri ->
-            if (uri == null) return@rememberLauncherForActivityResult
-            val addr = pcAddress.trim()
-            if (addr.isEmpty()) { pcStatus = "先填电脑端地址，再传文件"; return@rememberLauncherForActivityResult }
-            pcBusy = true; pcStatus = "正在传文件到 " + addr + "…"
-            Thread {
-                val result = runCatching {
-                    var name = "ap2-file"
-                    contentResolver.query(uri, null, null, null, null)?.use { c ->
-                        if (c.moveToFirst()) {
-                            val ni = c.getColumnIndex(OpenableColumns.DISPLAY_NAME)
-                            if (ni >= 0) name = c.getString(ni) ?: name
-                        }
-                    }
-                    val bytes = contentResolver.openInputStream(uri)?.use { input ->
-                        val out = java.io.ByteArrayOutputStream()
-                        val buf = ByteArray(256 * 1024)
-                        while (true) {
-                            val n = input.read(buf)
-                            if (n < 0) break
-                            if (out.size() + n > 50 * 1024 * 1024) {
-                                throw IllegalStateException("too large")
-                            }
-                            out.write(buf, 0, n)
-                        }
-                        out.toByteArray()
-                    } ?: throw IllegalStateException("read fail")
-                    val client = OkHttpClient.Builder()
-                        .connectTimeout(10, TimeUnit.SECONDS)
-                        .writeTimeout(60, TimeUnit.SECONDS).build()
-                    val body = bytes.toRequestBody(
-                        "application/octet-stream".toMediaType())
-                    val reqBuilder = Request.Builder()
-                        .url("http://" + addr + "/upload?filename=" +
-                            java.net.URLEncoder.encode(name, "UTF-8"))
-                        .post(body)
-                    if (store.pcPairCode.isNotEmpty()) {
-                        reqBuilder.header("X-AP2-Pair-Code", store.pcPairCode)
-                    }
-                    val req = reqBuilder.build()
-                    client.newCall(req).execute().use { resp ->
-                        if (resp.isSuccessful) "已传到电脑端：" + name
-                        else "电脑端拒收（" + resp.code + "），文件未传到"
-                    }
-                }.getOrElse {
-                    if (it.message == "too large") "文件超过 50MB，未传"
-                    else "传文件失败：连不上电脑端或接收服务没开，文件未传到"
-                }
-                runOnUiThread { pcBusy = false; pcStatus = result }
-            }.start()
-        }
-
+        lateinit var pcFileLauncher: ManagedActivityResultLauncher<Array<String>, Uri?>
         // 导入代码插件文件：只读解析不执行，进编辑器看过代码再保存
-        val scriptImportLauncher = rememberLauncherForActivityResult(
-            ActivityResultContracts.OpenDocument()
-        ) { uri ->
-            if (uri == null) return@rememberLauncherForActivityResult
-            Thread {
-                var name = "script.js"
-                try {
-                    contentResolver.query(uri, null, null, null, null)?.use { c ->
-                        if (c.moveToFirst()) {
-                            val ni = c.getColumnIndex(OpenableColumns.DISPLAY_NAME)
-                            if (ni >= 0) name = c.getString(ni) ?: name
-                        }
-                    }
-                } catch (_: Exception) { }
-                val bytes = try {
-                    contentResolver.openInputStream(uri)?.use { input ->
-                        val out = java.io.ByteArrayOutputStream()
-                        val buf = ByteArray(64 * 1024)
-                        var tooBig = false
-                        while (true) {
-                            val n = input.read(buf)
-                            if (n < 0) break
-                            if (out.size() + n > 4 * 1024 * 1024) {
-                                tooBig = true; break
-                            }
-                            out.write(buf, 0, n)
-                        }
-                        if (tooBig) null else out.toByteArray()
-                    }
-                } catch (_: Exception) { null }
-                runOnUiThread {
-                    if (bytes == null) {
-                        notice = "这个文件读不了或超过 4MB，未添加"
-                    } else {
-                        val (cp, err) = CodePluginStore.parseImported(name, bytes)
-                        if (cp == null) notice = err
-                        else {
-                            openScriptEditor(cp.copy(id = ""))
-                            // 保留包里原编号，方便同包更新识别；编辑器保存时用它
-                            scriptDraftId = cp.id
-                            notice = "已读入「" + cp.name +
-                                "」，看过代码点保存才添加，未自动运行"
-                        }
-                    }
-                }
-            }.start()
-        }
-
+        lateinit var scriptImportLauncher: ManagedActivityResultLauncher<Array<String>, Uri?>
         // 相机/照片：缩小压缩后附到下一句话，发送时走图片模型（如 glm-4v-flash）
         fun attachImage(uri: Uri, fallbackName: String) {
             Thread {
@@ -1465,17 +1193,9 @@ class MainActivity : ComponentActivity() {
                 }
             }.start()
         }
-        val photoLauncher = rememberLauncherForActivityResult(
-            ActivityResultContracts.GetContent()
-        ) { uri -> if (uri != null) attachImage(uri, "相册照片") }
-        var cameraUri by remember { mutableStateOf<Uri?>(null) }
-        val cameraLauncher = rememberLauncherForActivityResult(
-            ActivityResultContracts.TakePicture()
-        ) { ok ->
-            val uri = cameraUri
-            if (ok && uri != null) attachImage(uri, "刚拍的照片")
-            else if (!ok) notice = "没拍照，已取消"
-        }
+        lateinit var photoLauncher: ManagedActivityResultLauncher<String, Uri?>
+        var cameraUri by mutableStateOf<Uri?>(null)
+        lateinit var cameraLauncher: ManagedActivityResultLauncher<Uri, Boolean>
         // 外观选图走系统相册，不用额外权限；选完先裁剪预览，保存才复制进应用目录
         fun openAppearanceCrop(uri: Uri, target: String) {
             Thread {
@@ -1521,11 +1241,7 @@ class MainActivity : ComponentActivity() {
                 }
             }.start()
         }
-        val appearanceLauncher = rememberLauncherForActivityResult(
-            ActivityResultContracts.GetContent()
-        ) { uri ->
-            if (uri != null) openAppearanceCrop(uri, appearanceTarget)
-        }
+        lateinit var appearanceLauncher: ManagedActivityResultLauncher<String, Uri?>
         fun pickAppearance(target: String) {
             appearanceTarget = target
             runCatching { appearanceLauncher.launch("image/*") }
@@ -1565,99 +1281,6 @@ class MainActivity : ComponentActivity() {
                 cameraUri = uri
                 cameraLauncher.launch(uri)
             }.onFailure { notice = "打不开相机，检查有没有相机应用" }
-        }
-
-        // 自动备份周期：打开应用时检查到期就按所选路线覆盖备份，
-        // 本地文件不能自动写（要用户选位置），选本地时不自动备份
-        LaunchedEffect(Unit) {
-            val autoRoute = store.backupTarget.ifEmpty { defaultBackupRoute }
-            val autoReady = when (autoRoute) {
-                "muse" -> MuseRelay.isPaired(store)
-                "github" -> store.accountConfigured("github")
-                else -> false
-            }
-            if (GithubBackup.isDue(store.cloudLastAt, store.cloudAutoDays) &&
-                autoReady && store.backupPassword.length >= 10
-            ) {
-                cloudBusy = true
-                Thread {
-                    val r = if (autoRoute == "muse") {
-                        MuseRelayBackup(store).backupNow(
-                            store.exportBackup(), store.backupPassword)
-                    } else {
-                        GithubBackup(
-                            { store.accountId("github") },
-                            { store.accountSecret("github") },
-                            { store.museRelayRepo }
-                        ).backupNow(store.exportBackup(), store.backupPassword)
-                    }
-                    runOnUiThread {
-                        cloudBusy = false
-                        if (r.ok) store.cloudLastAt = System.currentTimeMillis()
-                        store.cloudLastStatus = "自动备份：" + r.text
-                        cloudStatus = store.cloudLastStatus
-                    }
-                }.start()
-            }
-        }
-
-        // Muse 云端中转自动同步：有待回任务时秒级轮询，空闲降频省电
-        LaunchedEffect(Unit) {
-            Thread {
-                while (true) {
-                    val inbox = store.loadNodeInbox()
-                    var pendingAt = 0L
-                    for (i in 0 until inbox.length()) {
-                        val t = inbox.optJSONObject(i) ?: continue
-                        if (t.optString("result").isEmpty() &&
-                            t.optString("status") !in
-                            listOf("已回传", "已执行", "执行失败")) {
-                            pendingAt = maxOf(pendingAt, t.optLong("at"))
-                        }
-                    }
-                    val age = System.currentTimeMillis() - pendingAt
-                    Thread.sleep(when {
-                        pendingAt == 0L -> 30_000
-                        age < 5 * 60_000 -> 2_000
-                        age < 30 * 60_000 -> 5_000
-                        else -> 30_000
-                    })
-                    if (MuseRelay.hasPairing(store)) {
-                        val (ok, _) = MuseRelay.sync(store)
-                        if (ok) runOnUiThread { nodeInboxTick++ }
-                    }
-                }
-            }.start()
-        }
-        DisposableEffect(Unit) {
-            onDispose {
-                voiceRecognizer.destroy()
-                speaker.shutdown(); cancelStream()
-            }
-        }
-        // 打开侧边栏先刷新对话页列表，标题/首句/时间才是最新
-        LaunchedEffect(showSidebar) {
-            if (showSidebar) refreshChatPages()
-        }
-        LaunchedEffect(busy) {
-            if (!busy) deferredMsg?.let {
-                deferredMsg = null
-                msgs = msgs + Msg("assistant", it)
-                store.saveHistory(msgs)
-                syncWorkPageById(deferredWorkId); deferredWorkId = null
-            }
-        }
-        LaunchedEffect(Unit) {
-            if (msgs.isNotEmpty()) listState.scrollToItem(msgs.lastIndex)
-        }
-        LaunchedEffect(msgs.size, msgs.lastOrNull()?.text?.length) {
-            if (msgs.isEmpty()) return@LaunchedEffect
-            // 用户上翻看历史时不被流式回复拽回底部；刚发送或本来就在底部才跟随
-            val visibleLast =
-                listState.layoutInfo.visibleItemsInfo.lastOrNull()?.index ?: -1
-            if (msgs.last().role == "user" || visibleLast >= msgs.lastIndex - 1) {
-                listState.animateScrollToItem(msgs.lastIndex)
-            }
         }
 
         // 直接新建工作页（侧边栏/工作区按钮），不用先聊天再长按转
@@ -1864,13 +1487,6 @@ class MainActivity : ComponentActivity() {
             }
         }
 
-        // 语音说完自动发（打字仍手动）
-        LaunchedEffect(voiceAutoSendText) {
-            val t = voiceAutoSendText ?: return@LaunchedEffect
-            voiceAutoSendText = null
-            if (!busy && pending == null && input.trim() == t.trim()) send()
-        }
-
         // 测试一份模型配置：每张配置卡都有按钮，真发请求验证地址/密钥/模型名。
         // 当前配置测界面里正在填的值（未保存也测得出）；其它配置测它自己存的值，不切换。
         fun testModelConfig(prof: ModelProfile? = null) {
@@ -2035,21 +1651,452 @@ class MainActivity : ComponentActivity() {
             syncWorkPageById(pendingWorkId); pendingWorkId = null
         }
 
-        val statusText = when {
+        // 原 App 里每轮重组现算；改 getter 后由读取处订阅状态，值不变
+        val statusText: String get() = when {
             pending != null -> activity
             busy -> activity
             cloudBusy -> "正在备份/恢复…"
             acctBusy -> "正在验证账号…"
             else -> "就绪"
         }
-        val baseDensity = LocalDensity.current
-        CompositionLocalProvider(
-            LocalDensity provides Density(
-                baseDensity.density * uiScale, baseDensity.fontScale)
-        ) {
-        // 设置中段按分区拆小 lambda：每区独立方法，避免单个 lambda 过大（Method too large）。
-        // 状态仍靠闭包捕获同一批 remember 状态，调用顺序与原 if 顺序一致，功能不变。
-        val settingsMid: @Composable ColumnScope.() -> Unit = {
+    }
+
+    /**
+     * launcher 注册与 effect（原 App() 里与状态声明交错的部分抽出）。
+     * 相对顺序与原来一致且全部无条件调用，remember 槽位顺序不变；
+     * 在密度缩放的 CompositionLocalProvider 之外调用，与原来位置一致。
+     */
+    @Composable
+    private fun initLaunchersAndEffects(s: AppState) {
+        with(s) {
+            micPermission = rememberLauncherForActivityResult(
+                ActivityResultContracts.RequestPermission()
+            ) { granted ->
+                if (granted) beginListening(false)
+                else notice = "没给麦克风权限，语音输入用不了。想用去系统设置→应用→Aperio→权限里打开麦克风"
+            }
+            micGuidePermission = rememberLauncherForActivityResult(
+                ActivityResultContracts.RequestPermission()
+            ) { granted ->
+                notice = if (granted) "已开启麦克风权限" else "没给麦克风权限，语音输入用不了"
+            }
+            notifPermission = rememberLauncherForActivityResult(
+                ActivityResultContracts.RequestPermission()
+            ) { granted ->
+                notice = if (granted) "已开启通知权限" else "没给通知权限，内部提醒可能不弹（系统时钟闹钟不受影响）"
+            }
+            fileLauncher = rememberLauncherForActivityResult(
+                ActivityResultContracts.OpenDocument()
+            ) { uri -> if (uri != null) analyzeFile(uri) }
+            localModelImportLauncher = rememberLauncherForActivityResult(
+                ActivityResultContracts.OpenDocument()
+            ) { uri ->
+                if (uri == null) return@rememberLauncherForActivityResult
+                Thread {
+                    var name = "imported-model.gguf"
+                    try {
+                        contentResolver.query(uri, null, null, null, null)?.use { c ->
+                            if (c.moveToFirst()) {
+                                val ni = c.getColumnIndex(OpenableColumns.DISPLAY_NAME)
+                                if (ni >= 0) name = c.getString(ni) ?: name
+                            }
+                        }
+                    } catch (_: Exception) { }
+                    val safe = name.replace(Regex("[^A-Za-z0-9._-]"), "_")
+                        .let { if (it.lowercase().endsWith(".gguf")) it else "$it.gguf" }
+                    val dest = java.io.File(LocalModels.dir(this@MainActivity), safe)
+                    val part = java.io.File(dest.parentFile, safe + ".part")
+                    val ok = try {
+                        contentResolver.openInputStream(uri)?.use { input ->
+                            part.outputStream().use { input.copyTo(it) }
+                        } != null && LocalModels.isGguf(part) &&
+                            run {
+                                if (dest.exists()) dest.delete()
+                                part.renameTo(dest)
+                            }
+                    } catch (_: Exception) { false }
+                    if (!ok) part.delete()
+                    runOnUiThread {
+                        localTick++
+                        notice = if (ok) "已导入本地模型：" + safe
+                            else "导入失败：不是 GGUF 模型文件或读不了"
+                    }
+                }.start()
+            }
+
+            pairScanLauncher = rememberLauncherForActivityResult(
+                ActivityResultContracts.StartActivityForResult()
+            ) { result ->
+                val parsed = com.google.zxing.integration.android.IntentIntegrator
+                    .parseActivityResult(result.resultCode, result.data)
+                val content = parsed?.contents
+                if (content.isNullOrBlank()) {
+                    notice = "没扫到配对码"
+                    return@rememberLauncherForActivityResult
+                }
+                try {
+                    val o = JSONObject(content)
+                    when (o.optString("kind")) {
+                        "muse-connect", "muse-relay" -> {
+                            // 扫码配对一次完成：连接码带齐中转信息，不填令牌；
+                            // 已填令牌不覆盖，保留作 GitHub 兜底
+                            val (paired, pairMsg) = MuseRelay.applyPairing(store, o)
+                            if (!paired) {
+                                notice = pairMsg
+                                cloudStatus = pairMsg
+                            } else {
+                                museRelayRepo = store.museRelayRepo
+                                museLinkMode = "cloud"
+                                // 扫码连接后备份/恢复默认走 Muse 中转
+                                backupTarget = "muse"; store.backupTarget = "muse"
+                                restoreSource = "muse"; store.restoreSource = "muse"
+                                notice = pairMsg
+                                cloudStatus = pairMsg
+                                Thread {
+                                    val (ok, msg) = MuseRelay.sync(store)
+                                    runOnUiThread {
+                                        nodeInboxTick++
+                                        notice = msg
+                                        cloudStatus = if (ok) {
+                                            "Muse 已连接，可一键备份/恢复"
+                                        } else msg
+                                    }
+                                }.start()
+                            }
+                        }
+                        "pc-relay" -> {
+                            store.museRelayProvider = "github"
+                            museRelayRepo = o.optString("repo")
+                            store.museRelayRepo = museRelayRepo
+                            store.pcRelaySecret = o.optString("secret")
+                            pcLinkMode = "remote"; store.pcLinkMode = "remote"
+                            notice = "电脑远程配对完成，同步中…"
+                            Thread {
+                                val (ok, msg) = PcRelay.sync(store)
+                                runOnUiThread { nodeInboxTick++; notice = msg }
+                            }.start()
+                        }
+                        "node", "pc", "computer" -> {
+                            // 电脑扫码优先：自动填地址和连接码，马上测试连接
+                            val addr = o.optString("address").ifBlank {
+                                val h = o.optString("host")
+                                val pt = o.optInt("port", 8765)
+                                if (h.isBlank()) "" else h + ":" + pt
+                            }
+                            val code = o.optString("code")
+                                .ifBlank { o.optString("pairCode") }
+                            if (addr.isBlank()) {
+                                notice = "二维码里没有电脑地址"
+                            } else {
+                                notice = "已扫到电脑端，正在连接…"
+                                testPcConnection(addr, code)
+                            }
+                        }
+                        else -> notice = "这不是 Aperio 配对码"
+                    }
+                } catch (_: Exception) {
+                    notice = "这不是 Aperio 配对码"
+                }
+            }
+            localBackupLauncher = rememberLauncherForActivityResult(
+                ActivityResultContracts.CreateDocument("application/json")
+            ) { uri ->
+                val envelope = pendingLocalEnvelope
+                pendingLocalEnvelope = ""
+                if (uri == null || envelope.isEmpty()) {
+                    cloudBusy = false
+                    cloudStatus = "已取消，未备份到本地文件"
+                    return@rememberLauncherForActivityResult
+                }
+                Thread {
+                    val ok = try {
+                        contentResolver.openOutputStream(uri)?.use { out ->
+                            out.write(envelope.toByteArray(Charsets.UTF_8))
+                        } != null
+                    } catch (_: Exception) { false }
+                    runOnUiThread {
+                        cloudBusy = false
+                        if (ok) store.cloudLastAt = System.currentTimeMillis()
+                        cloudStatus = if (ok) {
+                            "已备份到本地文件（加密包，记住备份密码）"
+                        } else {
+                            "写本地文件失败，未备份，换个位置再试"
+                        }
+                        store.cloudLastStatus = cloudStatus
+                    }
+                }.start()
+            }
+            localRestoreLauncher = rememberLauncherForActivityResult(
+                ActivityResultContracts.OpenDocument()
+            ) { uri ->
+                if (uri == null) {
+                    cloudBusy = false
+                    cloudStatus = "已取消，未恢复"
+                    return@rememberLauncherForActivityResult
+                }
+                cloudBusy = true; cloudStatus = "正在读本地备份文件…"
+                Thread {
+                    val envelope = try {
+                        contentResolver.openInputStream(uri)?.use { input ->
+                            val out = java.io.ByteArrayOutputStream()
+                            val buf = ByteArray(256 * 1024)
+                            var tooBig = false
+                            while (true) {
+                                val n = input.read(buf)
+                                if (n < 0) break
+                                if (out.size() + n > 20 * 1024 * 1024) {
+                                    tooBig = true; break
+                                }
+                                out.write(buf, 0, n)
+                            }
+                            if (tooBig) null
+                            else String(out.toByteArray(), Charsets.UTF_8)
+                        }
+                    } catch (_: Exception) { null }
+                    if (envelope.isNullOrBlank()) {
+                        runOnUiThread {
+                            cloudBusy = false
+                            cloudStatus = "这个文件读不了或太大了，未恢复"
+                            store.cloudLastStatus = cloudStatus
+                        }
+                    } else {
+                        val (plain, openError) = LocalBackup.open(envelope, backupPw)
+                        runOnUiThread {
+                            cloudBusy = false
+                            cloudStatus = if (plain != null) {
+                                applyRestoredBackup(plain)
+                            } else openError
+                            store.cloudLastStatus = cloudStatus
+                        }
+                    }
+                }.start()
+            }
+            pcFileLauncher = rememberLauncherForActivityResult(
+                ActivityResultContracts.OpenDocument()
+            ) { uri ->
+                if (uri == null) return@rememberLauncherForActivityResult
+                val addr = pcAddress.trim()
+                if (addr.isEmpty()) { pcStatus = "先填电脑端地址，再传文件"; return@rememberLauncherForActivityResult }
+                pcBusy = true; pcStatus = "正在传文件到 " + addr + "…"
+                Thread {
+                    val result = runCatching {
+                        var name = "ap2-file"
+                        contentResolver.query(uri, null, null, null, null)?.use { c ->
+                            if (c.moveToFirst()) {
+                                val ni = c.getColumnIndex(OpenableColumns.DISPLAY_NAME)
+                                if (ni >= 0) name = c.getString(ni) ?: name
+                            }
+                        }
+                        val bytes = contentResolver.openInputStream(uri)?.use { input ->
+                            val out = java.io.ByteArrayOutputStream()
+                            val buf = ByteArray(256 * 1024)
+                            while (true) {
+                                val n = input.read(buf)
+                                if (n < 0) break
+                                if (out.size() + n > 50 * 1024 * 1024) {
+                                    throw IllegalStateException("too large")
+                                }
+                                out.write(buf, 0, n)
+                            }
+                            out.toByteArray()
+                        } ?: throw IllegalStateException("read fail")
+                        val client = OkHttpClient.Builder()
+                            .connectTimeout(10, TimeUnit.SECONDS)
+                            .writeTimeout(60, TimeUnit.SECONDS).build()
+                        val body = bytes.toRequestBody(
+                            "application/octet-stream".toMediaType())
+                        val reqBuilder = Request.Builder()
+                            .url("http://" + addr + "/upload?filename=" +
+                                java.net.URLEncoder.encode(name, "UTF-8"))
+                            .post(body)
+                        if (store.pcPairCode.isNotEmpty()) {
+                            reqBuilder.header("X-AP2-Pair-Code", store.pcPairCode)
+                        }
+                        val req = reqBuilder.build()
+                        client.newCall(req).execute().use { resp ->
+                            if (resp.isSuccessful) "已传到电脑端：" + name
+                            else "电脑端拒收（" + resp.code + "），文件未传到"
+                        }
+                    }.getOrElse {
+                        if (it.message == "too large") "文件超过 50MB，未传"
+                        else "传文件失败：连不上电脑端或接收服务没开，文件未传到"
+                    }
+                    runOnUiThread { pcBusy = false; pcStatus = result }
+                }.start()
+            }
+
+            scriptImportLauncher = rememberLauncherForActivityResult(
+                ActivityResultContracts.OpenDocument()
+            ) { uri ->
+                if (uri == null) return@rememberLauncherForActivityResult
+                Thread {
+                    var name = "script.js"
+                    try {
+                        contentResolver.query(uri, null, null, null, null)?.use { c ->
+                            if (c.moveToFirst()) {
+                                val ni = c.getColumnIndex(OpenableColumns.DISPLAY_NAME)
+                                if (ni >= 0) name = c.getString(ni) ?: name
+                            }
+                        }
+                    } catch (_: Exception) { }
+                    val bytes = try {
+                        contentResolver.openInputStream(uri)?.use { input ->
+                            val out = java.io.ByteArrayOutputStream()
+                            val buf = ByteArray(64 * 1024)
+                            var tooBig = false
+                            while (true) {
+                                val n = input.read(buf)
+                                if (n < 0) break
+                                if (out.size() + n > 4 * 1024 * 1024) {
+                                    tooBig = true; break
+                                }
+                                out.write(buf, 0, n)
+                            }
+                            if (tooBig) null else out.toByteArray()
+                        }
+                    } catch (_: Exception) { null }
+                    runOnUiThread {
+                        if (bytes == null) {
+                            notice = "这个文件读不了或超过 4MB，未添加"
+                        } else {
+                            val (cp, err) = CodePluginStore.parseImported(name, bytes)
+                            if (cp == null) notice = err
+                            else {
+                                openScriptEditor(cp.copy(id = ""))
+                                // 保留包里原编号，方便同包更新识别；编辑器保存时用它
+                                scriptDraftId = cp.id
+                                notice = "已读入「" + cp.name +
+                                    "」，看过代码点保存才添加，未自动运行"
+                            }
+                        }
+                    }
+                }.start()
+            }
+
+            photoLauncher = rememberLauncherForActivityResult(
+                ActivityResultContracts.GetContent()
+            ) { uri -> if (uri != null) attachImage(uri, "相册照片") }
+            cameraLauncher = rememberLauncherForActivityResult(
+                ActivityResultContracts.TakePicture()
+            ) { ok ->
+                val uri = cameraUri
+                if (ok && uri != null) attachImage(uri, "刚拍的照片")
+                else if (!ok) notice = "没拍照，已取消"
+            }
+            appearanceLauncher = rememberLauncherForActivityResult(
+                ActivityResultContracts.GetContent()
+            ) { uri ->
+                if (uri != null) openAppearanceCrop(uri, appearanceTarget)
+            }
+            // 自动备份周期：打开应用时检查到期就按所选路线覆盖备份，
+            // 本地文件不能自动写（要用户选位置），选本地时不自动备份
+            LaunchedEffect(Unit) {
+                val autoRoute = store.backupTarget.ifEmpty { defaultBackupRoute }
+                val autoReady = when (autoRoute) {
+                    "muse" -> MuseRelay.isPaired(store)
+                    "github" -> store.accountConfigured("github")
+                    else -> false
+                }
+                if (GithubBackup.isDue(store.cloudLastAt, store.cloudAutoDays) &&
+                    autoReady && store.backupPassword.length >= 10
+                ) {
+                    cloudBusy = true
+                    Thread {
+                        val r = if (autoRoute == "muse") {
+                            MuseRelayBackup(store).backupNow(
+                                store.exportBackup(), store.backupPassword)
+                        } else {
+                            GithubBackup(
+                                { store.accountId("github") },
+                                { store.accountSecret("github") },
+                                { store.museRelayRepo }
+                            ).backupNow(store.exportBackup(), store.backupPassword)
+                        }
+                        runOnUiThread {
+                            cloudBusy = false
+                            if (r.ok) store.cloudLastAt = System.currentTimeMillis()
+                            store.cloudLastStatus = "自动备份：" + r.text
+                            cloudStatus = store.cloudLastStatus
+                        }
+                    }.start()
+                }
+            }
+
+            // Muse 云端中转自动同步：有待回任务时秒级轮询，空闲降频省电
+            LaunchedEffect(Unit) {
+                Thread {
+                    while (true) {
+                        val inbox = store.loadNodeInbox()
+                        var pendingAt = 0L
+                        for (i in 0 until inbox.length()) {
+                            val t = inbox.optJSONObject(i) ?: continue
+                            if (t.optString("result").isEmpty() &&
+                                t.optString("status") !in
+                                listOf("已回传", "已执行", "执行失败")) {
+                                pendingAt = maxOf(pendingAt, t.optLong("at"))
+                            }
+                        }
+                        val age = System.currentTimeMillis() - pendingAt
+                        Thread.sleep(when {
+                            pendingAt == 0L -> 30_000
+                            age < 5 * 60_000 -> 2_000
+                            age < 30 * 60_000 -> 5_000
+                            else -> 30_000
+                        })
+                        if (MuseRelay.hasPairing(store)) {
+                            val (ok, _) = MuseRelay.sync(store)
+                            if (ok) runOnUiThread { nodeInboxTick++ }
+                        }
+                    }
+                }.start()
+            }
+            DisposableEffect(Unit) {
+                onDispose {
+                    voiceRecognizer.destroy()
+                    speaker.shutdown(); cancelStream()
+                }
+            }
+            // 打开侧边栏先刷新对话页列表，标题/首句/时间才是最新
+            LaunchedEffect(showSidebar) {
+                if (showSidebar) refreshChatPages()
+            }
+            LaunchedEffect(busy) {
+                if (!busy) deferredMsg?.let {
+                    deferredMsg = null
+                    msgs = msgs + Msg("assistant", it)
+                    store.saveHistory(msgs)
+                    syncWorkPageById(deferredWorkId); deferredWorkId = null
+                }
+            }
+            LaunchedEffect(Unit) {
+                if (msgs.isNotEmpty()) listState.scrollToItem(msgs.lastIndex)
+            }
+            LaunchedEffect(msgs.size, msgs.lastOrNull()?.text?.length) {
+                if (msgs.isEmpty()) return@LaunchedEffect
+                // 用户上翻看历史时不被流式回复拽回底部；刚发送或本来就在底部才跟随
+                val visibleLast =
+                    listState.layoutInfo.visibleItemsInfo.lastOrNull()?.index ?: -1
+                if (msgs.last().role == "user" || visibleLast >= msgs.lastIndex - 1) {
+                    listState.animateScrollToItem(msgs.lastIndex)
+                }
+            }
+
+            // 语音说完自动发（打字仍手动）
+            LaunchedEffect(voiceAutoSendText) {
+                val t = voiceAutoSendText ?: return@LaunchedEffect
+                voiceAutoSendText = null
+                if (!busy && pending == null && input.trim() == t.trim()) send()
+            }
+
+        }
+    }
+
+    // 设置中段按分区拆小函数：每区独立方法，避免单个方法过大（Method too large）。
+    // 状态经 with(s) 读同一批 AppState 状态，调用顺序与原 if 顺序一致，功能不变。
+    @OptIn(ExperimentalLayoutApi::class, ExperimentalFoundationApi::class)
+    @Composable
+    private fun ColumnScope.settingsMid(s: AppState) {
+        with(s) {
             // 终端分区
             val settingsTerminal: @Composable ColumnScope.() -> Unit = {
                             if (settingsSection == "terminal") {
@@ -2624,7 +2671,7 @@ class MainActivity : ComponentActivity() {
                                 Column(Modifier.weight(1f)) {
                                     Text("Aperio", color = Ink, fontSize = 20.sp,
                                         fontWeight = FontWeight.Bold)
-                                    Text("v0.53.0 · 浅蓝水彩 · 本机优先的语音 AI 助手",
+                                    Text("v0.53.1 · 浅蓝水彩 · 本机优先的语音 AI 助手",
                                         color = SubInk, fontSize = 12.sp)
                                 }
                             }
@@ -2656,7 +2703,7 @@ class MainActivity : ComponentActivity() {
                             }
                             SectionCard("版本与更新", "") {
                             Row(verticalAlignment = Alignment.CenterVertically) {
-                            Text("Aperio v0.53.0（73）", color = Ink, fontSize = 15.sp,
+                            Text("Aperio v0.53.1（73）", color = Ink, fontSize = 15.sp,
                                 modifier = Modifier.weight(1f))
                             Text("检查更新", color = Accent, fontSize = 14.sp,
                                 modifier = Modifier.clickable {
@@ -2701,7 +2748,7 @@ class MainActivity : ComponentActivity() {
                                             notice = when {
                                                 latest == null ->
                                                     "检查更新失败：连不上 GitHub"
-                                                !newer -> "已是最新版 v0.53.0"
+                                                !newer -> "已是最新版 v0.53.1"
                                                 else -> "有新版 v" + latest +
                                                     "，已打开构建页"
                                             }
@@ -4205,8 +4252,13 @@ class MainActivity : ComponentActivity() {
             settingsDevicePc()
             settingsDeviceMuse()
         }
-        // 弹窗按类型拆小 lambda：每个弹窗独立方法，顺序与原 if/let 顺序一致。
-        val dialogContent: @Composable () -> Unit = {
+    }
+
+    // 弹窗按类型拆小函数：每个弹窗独立方法，顺序与原 if/let 顺序一致。
+    @OptIn(ExperimentalLayoutApi::class, ExperimentalFoundationApi::class)
+    @Composable
+    private fun dialogContent(s: AppState) {
+        with(s) {
             // 新建窗口选聊天/工作
             val dialogZoneChooser: @Composable () -> Unit = {
             if (showZoneChooser) {
@@ -6413,8 +6465,10 @@ class MainActivity : ComponentActivity() {
                                         }
                                         Stop.reset(); busy = true; activity = "正在做：" + t.name + "…"
                                         val gen = toolGen
-                                        // 通知权限按需申请：设闹钟这一刻才讨，不打开应用就弹
+                                        // 通知权限按需申请：只有内部提醒才需要，
+                                        // 系统时钟闹钟不用，不打开应用就弹
                                         if (t.nameEn == "set_alarm" &&
+                                            isInternalReminder(txt) &&
                                             android.os.Build.VERSION.SDK_INT >= 33 &&
                                             checkSelfPermission(
                                                 android.Manifest.permission.POST_NOTIFICATIONS
@@ -6497,9 +6551,14 @@ class MainActivity : ComponentActivity() {
             dialogContextLimit()
             dialogPendingConfirm()
         }
-        // 设置页按分区拆小 lambda（ColumnScope），模型区再按卡拆；
-        // settingsMid() 仍在原位置调用（应用接入之后、日志之前）。
-        val settingsContent: @Composable () -> Unit = {
+    }
+
+    // 设置页按分区拆小函数（ColumnScope），模型区再按卡拆；
+    // settingsMid(s) 仍在原位置调用（应用接入之后、日志之前）。
+    @OptIn(ExperimentalLayoutApi::class, ExperimentalFoundationApi::class)
+    @Composable
+    private fun settingsContent(s: AppState) {
+        with(s) {
             // 设置标题与返回
             val settingsHeader: @Composable ColumnScope.() -> Unit = {
                             Text(
@@ -6553,7 +6612,7 @@ class MainActivity : ComponentActivity() {
                                     ),
                                     "其他" to listOf(
                                         Triple("log", "日志", ""),
-                                        Triple("about", "关于", "v0.53.0")
+                                        Triple("about", "关于", "v0.53.1")
                                     )
                                 ).forEach { (group, rows) ->
                                   androidx.compose.runtime.key(group) {
@@ -7524,13 +7583,18 @@ class MainActivity : ComponentActivity() {
                             settingsGeneral()
                             settingsMemory()
                             settingsAppAccess()
-                            settingsMid()
+                            settingsMid(s)
                             settingsLog()
                             settingsModelSave()
                         }
         }
-        // 侧边栏 Column 内容拆三段小 lambda，顺序不变。
-        val sidebarContent: @Composable () -> Unit = {
+    }
+
+    // 侧边栏 Column 内容拆三段小函数，顺序不变。
+    @OptIn(ExperimentalLayoutApi::class, ExperimentalFoundationApi::class)
+    @Composable
+    private fun sidebarContent(s: AppState) {
+        with(s) {
             // 侧边栏：设备空间入口与新建窗口
             val sidebarTop: @Composable ColumnScope.() -> Unit = {
                     // 设备空间：独立入口，手机连电脑端/控制/传文件/远端界面，不进设置
@@ -7793,10 +7857,15 @@ class MainActivity : ComponentActivity() {
                     sidebarSettingsRow()
                 }
         }
-        // 语音/通话流光玻璃小长条胶囊：浮在对话页底部浮岛上方。
-        // 识别文字实时进临时气泡、回复流式进气泡，胶囊只报状态和
-        // 回复尾巴，不再大弹窗挡对话，也没有系统识别大白框
-        val voiceCapsule: @Composable () -> Unit = {
+    }
+
+    // 语音/通话流光玻璃小长条胶囊：浮在对话页底部浮岛上方。
+    // 识别文字实时进临时气泡、回复流式进气泡，胶囊只报状态和
+    // 回复尾巴，不再大弹窗挡对话，也没有系统识别大白框
+    @OptIn(ExperimentalLayoutApi::class, ExperimentalFoundationApi::class)
+    @Composable
+    private fun voiceCapsule(s: AppState) {
+        with(s) {
             val flow = rememberInfiniteTransition(label = "voiceGlass")
             val pos by flow.animateFloat(
                 initialValue = 0f, targetValue = 1f,
@@ -7870,566 +7939,574 @@ class MainActivity : ComponentActivity() {
                 }
             }
         }
-        MaterialTheme {
-          // 平板铺满整宽（不缩成手机窄栏），只加边距和列数；横屏矮屏收起大标题不挤台面
-          BoxWithConstraints(
-              Modifier.fillMaxSize()
-                  .background(Brush.verticalGradient(when (theme) {
-                        "cream" -> listOf(Color(0xFFFFF6EA), Color(0xFFFFE9B8))
-                        "mint" -> listOf(Color(0xFFF2FFF7), Color(0xFFCDEEDD))
-                        "pink" -> listOf(Color(0xFFFFF5F8), Color(0xFFFFD9E2))
-                        else -> listOf(Cream, SkyBg)
-                    }))
-                  // 左右滑动：右滑开侧边栏；左滑关侧边栏/从设置返回/工作区回聊天
-                  .pointerInput(showSidebar, showSettings, zone) {
-                      var total = 0f
-                      detectHorizontalDragGestures(
-                          onDragStart = { total = 0f },
-                          onHorizontalDrag = { change, drag ->
-                              total += drag; change.consume()
-                          },
-                          onDragEnd = {
-                              when {
-                                  total > 140f -> showSidebar = true
-                                  total < -140f -> when {
-                                      showSidebar -> showSidebar = false
-                                      showSettings -> showSettings = false
-                                      zone == "work" -> {
-                                          zone = "chat"; openWorkId = null
+    }
+
+    // 主界面：MaterialTheme + 台面布局（顶部栏/台面卡/输入浮岛仍为内部小 lambda，
+    // 定义在 BoxWithConstraints 内捕获 isTablet/compactHeight，顺序不变）；
+    // 语音胶囊、侧边栏、弹窗在原位置调用。
+    @OptIn(ExperimentalLayoutApi::class, ExperimentalFoundationApi::class)
+    @Composable
+    private fun mainRoot(s: AppState) {
+        with(s) {
+            MaterialTheme {
+              // 平板铺满整宽（不缩成手机窄栏），只加边距和列数；横屏矮屏收起大标题不挤台面
+              BoxWithConstraints(
+                  Modifier.fillMaxSize()
+                      .background(Brush.verticalGradient(when (theme) {
+                            "cream" -> listOf(Color(0xFFFFF6EA), Color(0xFFFFE9B8))
+                            "mint" -> listOf(Color(0xFFF2FFF7), Color(0xFFCDEEDD))
+                            "pink" -> listOf(Color(0xFFFFF5F8), Color(0xFFFFD9E2))
+                            else -> listOf(Cream, SkyBg)
+                        }))
+                      // 左右滑动：右滑开侧边栏；左滑关侧边栏/从设置返回/工作区回聊天
+                      .pointerInput(showSidebar, showSettings, zone) {
+                          var total = 0f
+                          detectHorizontalDragGestures(
+                              onDragStart = { total = 0f },
+                              onHorizontalDrag = { change, drag ->
+                                  total += drag; change.consume()
+                              },
+                              onDragEnd = {
+                                  when {
+                                      total > 140f -> showSidebar = true
+                                      total < -140f -> when {
+                                          showSidebar -> showSidebar = false
+                                          showSettings -> showSettings = false
+                                          zone == "work" -> {
+                                              zone = "chat"; openWorkId = null
+                                          }
                                       }
                                   }
                               }
-                          }
-                      )
-                  }
-          ) {
-            val currentWallpaper = wallpaperFor(
-                if (showSettings) "settings" else "chat")
-            WallpaperLayer(currentWallpaper, wallpaperBlur, wallpaperDim,
-                Modifier.fillMaxSize())
-            val isTablet = maxWidth >= 600.dp
-            val compactHeight = maxHeight < 520.dp
-            // 主界面 Column 内容拆三段小 lambda，顺序不变；
-            // 定义在 BoxWithConstraints 内，才能捕获 isTablet/compactHeight。
-            // 主界面：顶部栏与聊天/工作胶囊
-            val mainTopBar: @Composable ColumnScope.() -> Unit = {
-                Spacer(Modifier.height(if (compactHeight) 4.dp else 8.dp))
-                // 顶部一行：左 ☰ 侧边栏（设置唯一入口在侧边栏），中间玻璃胶囊管模型，
-                // 右通话/回台面。不再有右上角 Aperio 头像，避免和侧边栏设置重复。
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Box(
-                        Modifier.clip(RoundedCornerShape(14.dp))
-                            .background(Color.White.copy(alpha = 0.8f))
-                            .semantics { contentDescription = "打开侧边栏" }
-                            .clickable { showSidebar = true }
-                            .padding(horizontal = 14.dp, vertical = 6.dp)
-                    ) { Text("☰", color = Ink, fontSize = 16.sp, fontWeight = FontWeight.Bold) }
-                    Spacer(Modifier.width(10.dp))
-                    // 原底部玻璃 Aperio 搬到顶部中间：胶囊显示模型+状态，点开模型配置/管理
-                    val glassFlow = rememberInfiniteTransition(label = "topGlass")
-                    val glassPos by glassFlow.animateFloat(
-                        initialValue = 0f, targetValue = 1f,
-                        animationSpec = infiniteRepeatable(
-                            animation = tween(2400, easing = LinearEasing),
-                            repeatMode = RepeatMode.Reverse), label = "topGlassPos")
-                    Row(
-                        Modifier.weight(1f)
-                            .shadow(6.dp, RoundedCornerShape(999.dp))
-                            .clip(RoundedCornerShape(999.dp))
-                            .background(Brush.horizontalGradient(listOf(
-                                AccentLight.copy(alpha = 0.55f + glassPos * 0.3f),
-                                Color.White.copy(alpha = 0.55f),
-                                Color(0xFFFFD9E2).copy(alpha = 0.55f),
-                                Accent.copy(alpha = 0.55f + (1f - glassPos) * 0.3f))))
-                            .border(1.5.dp, Color.White.copy(alpha = 0.95f),
-                                RoundedCornerShape(999.dp))
-                            .semantics { contentDescription = "模型与思考程度" }
-                            .clickable { showTopMenu = true }
-                            .padding(horizontal = 14.dp, vertical = 7.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.Center
-                    ) {
-                        val avatarBmp = appearanceBitmaps["avatar"]
-                        if (avatarBmp != null) {
-                            Image(avatarBmp.asImageBitmap(), contentDescription = "头像",
-                                contentScale = ContentScale.Crop,
-                                modifier = Modifier.size(24.dp).clip(CircleShape)
-                                    .border(1.dp, Color.White, CircleShape))
-                        } else {
-                            Box(Modifier.size(9.dp).clip(CircleShape)
-                                .background(if (busy || pending != null)
-                                    BusyAmber else Accent))
-                        }
-                        Spacer(Modifier.width(8.dp))
-                        Text(if (useMuse)
-                            "Aperio · Muse · 云端中转 · " + statusText
-                            else if (useLocal)
-                            "Aperio · 本地 " + localName.ifBlank { "模型" } +
-                                " · " + statusText
-                            else "Aperio · " + profileName + " " +
-                            model.ifBlank { "未填模型" } + " · 思考" +
-                            ThinkingLevel.label(thinking) + " · " + statusText,
-                            color = Ink,
-                            fontSize = 12.sp, fontWeight = FontWeight.Bold, maxLines = 1,
-                            overflow = TextOverflow.Ellipsis)
-                    }
-                    Spacer(Modifier.width(10.dp))
-                    if (showSettings) {
+                          )
+                      }
+              ) {
+                val currentWallpaper = wallpaperFor(
+                    if (showSettings) "settings" else "chat")
+                WallpaperLayer(currentWallpaper, wallpaperBlur, wallpaperDim,
+                    Modifier.fillMaxSize())
+                val isTablet = maxWidth >= 600.dp
+                val compactHeight = maxHeight < 520.dp
+                // 主界面 Column 内容拆三段小 lambda，顺序不变；
+                // 定义在 BoxWithConstraints 内，才能捕获 isTablet/compactHeight。
+                // 主界面：顶部栏与聊天/工作胶囊
+                val mainTopBar: @Composable ColumnScope.() -> Unit = {
+                    Spacer(Modifier.height(if (compactHeight) 4.dp else 8.dp))
+                    // 顶部一行：左 ☰ 侧边栏（设置唯一入口在侧边栏），中间玻璃胶囊管模型，
+                    // 右通话/回台面。不再有右上角 Aperio 头像，避免和侧边栏设置重复。
+                    Row(verticalAlignment = Alignment.CenterVertically) {
                         Box(
                             Modifier.clip(RoundedCornerShape(14.dp))
                                 .background(Color.White.copy(alpha = 0.8f))
-                                .clickable { showSettings = false }
-                                .padding(horizontal = 16.dp, vertical = 6.dp)
-                        ) { Text("回台面", color = Ink, fontSize = 13.sp) }
-                    } else {
-                        Box(
-                            Modifier.clip(RoundedCornerShape(999.dp))
-                                .background(Color.White.copy(alpha = 0.85f))
-                                .semantics { contentDescription = "实时通话" }
-                                .clickable { startCall() }
+                                .semantics { contentDescription = "打开侧边栏" }
+                                .clickable { showSidebar = true }
                                 .padding(horizontal = 14.dp, vertical = 6.dp)
-                        ) { Text("📞 通话", color = Ink, fontSize = 13.sp) }
-                    }
-                }
-                if (!showSettings) {
-                    Spacer(Modifier.height(4.dp))
-                    // 聊天/工作合成一个小胶囊：聊天时显示「工作」点开工作列表，
-                    // 工作时显示「聊天」点回；台面尽量留给聊天面
-                    Row(Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.End) {
-                        Box(
-                            Modifier.shadow(4.dp, RoundedCornerShape(999.dp))
-                                .clip(RoundedCornerShape(999.dp))
-                                .background(Brush.horizontalGradient(
-                                    listOf(AccentLight, Accent)))
-                                .border(1.dp, Color.White.copy(alpha = 0.9f),
-                                    RoundedCornerShape(999.dp))
-                                .semantics {
-                                    contentDescription =
-                                        if (zone == "chat") "打开工作列表" else "回聊天"
-                                }
-                                .clickable {
-                                    if (zone == "chat") showWorkList = true
-                                    else { zone = "chat"; openWorkId = null }
-                                }.padding(horizontal = 18.dp, vertical = 6.dp),
-                            contentAlignment = Alignment.Center
-                        ) {
-                            Text(if (zone == "chat") "工作" else "聊天",
-                                color = Color.White, fontSize = 13.sp,
-                                fontWeight = FontWeight.Bold)
-                        }
-                    }
-                }
-            }
-            // 主界面：台面卡与上下文/多选/提示
-            val mainStage: @Composable ColumnScope.() -> Unit = {
-                Spacer(Modifier.height(4.dp))
-                // 台面卡：聊天/工作/设置都在大圆角半透明白卡里，光轨时间轴贴卡内
-                Box(
-                    Modifier.weight(1f).fillMaxWidth()
-                        .shadow(8.dp, RoundedCornerShape(28.dp))
-                        .clip(RoundedCornerShape(28.dp))
-                        .background(Brush.verticalGradient(listOf(
-                            Color.White.copy(alpha = when {
-                                currentWallpaper != null && showSettings -> 0.84f
-                                currentWallpaper != null -> 0.68f
-                                showSettings -> 0.92f
-                                else -> 0.80f
-                            }),
-                            Color.White.copy(alpha = when {
-                                currentWallpaper != null && showSettings -> 0.76f
-                                currentWallpaper != null -> 0.54f
-                                showSettings -> 0.84f
-                                else -> 0.66f
-                            }))))
-                        .border(1.dp, Color.White.copy(alpha = 0.9f),
-                            RoundedCornerShape(28.dp))
-                        .padding(8.dp)
-                ) {
-                    if (showSettings) { settingsContent() }
-                    else if (zone == "work") {
-                        WorkZone(
-                            workPages, openWorkId,
-                            avatarBitmap = appearanceBitmaps["avatar"],
-                            userAvatarBitmap = appearanceBitmaps["userAvatar"],
-                            onOpen = { openWorkId = it },
-                            onNew = { newWorkPage() },
-                            onBack = { openWorkId = null },
-                            onDelete = { id ->
-                                workPages = workPages.filter { it.id != id }
-                                store.saveWorkPages(workPages)
-                                openWorkId = null
-                            },
-                            onResume = { page ->
-                                when {
-                                    busy -> notice = "正忙着，办完再带上下文回聊天"
-                                    pending != null ->
-                                        notice = "先确认或取消当前工具，再带上下文回聊天"
-                                    // 不覆盖现有聊天：空聊天直接接上，有内容就把工作页上下文接在后面
-                                    msgs.isEmpty() || msgs == page.context -> {
-                                        msgs = page.context
-                                        store.saveHistory(msgs)
-                                        zone = "chat"; openWorkId = null
-                                        notice = "已带入工作页「${page.title}」的上下文"
-                                    }
-                                    else -> {
-                                        msgs = msgs +
-                                            Msg("assistant",
-                                                "—— 已带入工作页「${page.title}」的上下文 ——") +
-                                            page.context
-                                        store.saveHistory(msgs)
-                                        zone = "chat"; openWorkId = null
-                                        notice = "已带入工作页上下文，原聊天保留在上面"
-                                    }
-                                }
-                            }
-                        )
-                    } else if (msgs.isEmpty()) {
-                        // 空状态大留白：一句话
-                        Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                            Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                                Text("直接说一句话就行",
-                                    color = SubInk, fontSize = 14.sp,
-                                    textAlign = TextAlign.Center)
-                            }
-                        }
-                    } else {
-                        // 光轨时间轴
-                        LazyColumn(
-                            state = listState,
-                            modifier = Modifier.fillMaxSize().pointerInput(Unit) {
-                                // 只认双指缩放：单指不消费，滚动和边缘右滑不受影响
-                                awaitPointerEventScope {
-                                    var prevDist = 0f
-                                    while (true) {
-                                        val event = awaitPointerEvent(PointerEventPass.Initial)
-                                        val pressed = event.changes.filter { it.pressed }
-                                        if (pressed.size >= 2) {
-                                            val dist = (pressed[0].position -
-                                                pressed[1].position).getDistance()
-                                            if (prevDist > 0f && dist > 0f) {
-                                                val zoom = dist / prevDist
-                                                if (zoom != 1f) {
-                                                    chatFontScale = (chatFontScale * zoom)
-                                                        .coerceIn(0.8f, 1.6f)
-                                                    store.chatFontScale = chatFontScale
-                                                }
-                                                pressed.forEach { it.consume() }
-                                            }
-                                            prevDist = dist
-                                        } else prevDist = 0f
-                                    }
-                                }
-                            }
-                        ) {
-                            itemsIndexed(msgs) { i, m ->
-                                TimelineMsg(m, chatFontScale,
-                                    avatarBitmap = appearanceBitmaps["avatar"],
-                                    userAvatarBitmap = appearanceBitmaps["userAvatar"],
-                                    selected = multiSelect && i in selectedMsgs,
-                                    onClick = {
-                                        if (multiSelect) {
-                                            selectedMsgs =
-                                                if (i in selectedMsgs)
-                                                    selectedMsgs - i
-                                                else selectedMsgs + i
-                                        }
-                                    }) {
-                                    if (m.text.isBlank()) {
-                                        notice = "这条还没内容"
-                                    } else transferIndex = i
-                                }
-                            }
-                        }
-                    }
-                }
-                if (!showSettings && ContextBudget.nearLimit(msgs, model)) {
-                    Spacer(Modifier.height(8.dp))
-                    Row(
-                        Modifier.fillMaxWidth().clip(RoundedCornerShape(14.dp))
-                            .background(Color(0xFFFFE9B8).copy(alpha = 0.85f))
-                            .padding(horizontal = 14.dp, vertical = 8.dp),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Text(ContextBudget.usageText(msgs, model) +
-                            "，到上限可把核心导入工作区作前导，或重新新对话",
-                            color = Ink, fontSize = 13.sp,
-                            modifier = Modifier.weight(1f))
-                        Text("选择处理", color = Accent, fontSize = 13.sp,
-                            fontWeight = FontWeight.Bold,
-                            modifier = Modifier.clickable {
-                                if (busy || pending != null)
-                                    notice = "正忙着，办完再处理上下文"
-                                else showContextLimit = true
-                            }.padding(horizontal = 8.dp, vertical = 2.dp))
-                    }
-                }
-                if (multiSelect) {
-                    Spacer(Modifier.height(8.dp))
-                    Row(
-                        Modifier.fillMaxWidth().clip(RoundedCornerShape(16.dp))
-                            .background(Color.White.copy(alpha = 0.95f))
-                            .padding(horizontal = 12.dp, vertical = 8.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(9.dp)
-                    ) {
-                        Text("已选 " + selectedMsgs.size + " 条", color = Ink,
-                            fontSize = 13.sp, modifier = Modifier.weight(1f))
-                        Text("复制", color = Accent, fontSize = 13.sp,
-                            modifier = Modifier.clickable {
-                                val text = selectedMsgs.sorted()
-                                    .mapNotNull { msgs.getOrNull(it)?.text }
-                                    .joinToString("\n\n")
-                                val cm = getSystemService(
-                                    android.content.Context.CLIPBOARD_SERVICE)
-                                    as android.content.ClipboardManager
-                                cm.setPrimaryClip(android.content.ClipData
-                                    .newPlainText("Aperio", text))
-                                notice = "已复制所选"
-                            }.padding(4.dp))
-                        Text("转工作区", color = Accent, fontSize = 13.sp,
-                            modifier = Modifier.clickable {
-                                if (busy || pending != null) {
-                                    notice = "正忙着，办完再转工作区"
-                                } else if (selectedMsgs.isEmpty()) {
-                                    notice = "先点选消息"
-                                } else {
-                                    val ctxMsgs = selectedMsgs.sorted()
-                                        .mapNotNull { msgs.getOrNull(it) }
-                                    val page = WorkPage(
-                                        id = nextWorkId(), title = "多选转入",
-                                        createdAt = java.text.SimpleDateFormat(
-                                            "M月d日 HH:mm", java.util.Locale.CHINA)
-                                            .format(java.util.Date()),
-                                        context = ctxMsgs)
-                                    workPages = (listOf(page) + workPages).take(20)
-                                    store.saveWorkPages(workPages)
-                                    multiSelect = false; selectedMsgs = emptySet()
-                                    openWorkId = page.id; zone = "work"
-                                }
-                            }.padding(4.dp))
-                        Text("删除", color = Coral, fontSize = 13.sp,
-                            modifier = Modifier.clickable {
-                                if (busy || pending != null) {
-                                    notice = "正忙着，办完再删除"
-                                } else {
-                                    msgs = msgs.filterIndexed { i, _ ->
-                                        i !in selectedMsgs }
-                                    store.saveHistory(msgs)
-                                    multiSelect = false; selectedMsgs = emptySet()
-                                    notice = "已删除所选"
-                                }
-                            }.padding(4.dp))
-                        Text("退出", color = Ink, fontSize = 13.sp,
-                            modifier = Modifier.clickable {
-                                multiSelect = false; selectedMsgs = emptySet()
-                            }.padding(4.dp))
-                    }
-                }
-                if (notice.isNotEmpty()) {
-                    Spacer(Modifier.height(8.dp))
-                    Text(notice, fontSize = 13.sp,
-                        color = if (notice.startsWith("已") || notice.startsWith("账号已"))
-                            Accent else Coral)
-                }
-            }
-            // 主界面：底部输入浮岛
-            val mainInputIsland: @Composable ColumnScope.() -> Unit = {
-                // 设置里收起输入浮岛腾地方，但忙碌时必须留着：停止钮任何时候都要够得着
-                if (!showSettings || busy) {
-                Spacer(Modifier.height(8.dp))
-                // 相机/照片/文件三格等宽铺满：同一套浅蓝玻璃+同色图标圆，协调不花
-                Row(Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    listOf("◎" to "相机", "▣" to "照片", "▤" to "文件")
-                        .forEach { (icon, label) ->
+                        ) { Text("☰", color = Ink, fontSize = 16.sp, fontWeight = FontWeight.Bold) }
+                        Spacer(Modifier.width(10.dp))
+                        // 原底部玻璃 Aperio 搬到顶部中间：胶囊显示模型+状态，点开模型配置/管理
+                        val glassFlow = rememberInfiniteTransition(label = "topGlass")
+                        val glassPos by glassFlow.animateFloat(
+                            initialValue = 0f, targetValue = 1f,
+                            animationSpec = infiniteRepeatable(
+                                animation = tween(2400, easing = LinearEasing),
+                                repeatMode = RepeatMode.Reverse), label = "topGlassPos")
                         Row(
                             Modifier.weight(1f)
-                                .shadow(4.dp, RoundedCornerShape(18.dp))
-                                .clip(RoundedCornerShape(18.dp))
+                                .shadow(6.dp, RoundedCornerShape(999.dp))
+                                .clip(RoundedCornerShape(999.dp))
                                 .background(Brush.horizontalGradient(listOf(
-                                    Color.White.copy(alpha = 0.92f), Color(0xFFD6EBFF))))
-                                .border(1.dp, Color.White.copy(alpha = 0.95f),
-                                    RoundedCornerShape(18.dp))
-                                .clickable {
-                                    if (busy) notice = "正忙着，等这一件办完再添加"
-                                    else if (pending != null)
-                                        notice = "先确认或取消当前工具，再添加"
-                                    else when (label) {
-                                        "相机" -> launchCamera()
-                                        "照片" -> runCatching {
-                                            photoLauncher.launch("image/*")
-                                        }.onFailure { notice = "打不开相册选择器" }
-                                        else -> runCatching {
-                                            fileLauncher.launch(arrayOf("*/*"))
-                                        }.onFailure { notice = "打不开文件选择器" }
-                                    }
-                                }.padding(vertical = 9.dp),
-                            horizontalArrangement = Arrangement.Center,
-                            verticalAlignment = Alignment.CenterVertically
+                                    AccentLight.copy(alpha = 0.55f + glassPos * 0.3f),
+                                    Color.White.copy(alpha = 0.55f),
+                                    Color(0xFFFFD9E2).copy(alpha = 0.55f),
+                                    Accent.copy(alpha = 0.55f + (1f - glassPos) * 0.3f))))
+                                .border(1.5.dp, Color.White.copy(alpha = 0.95f),
+                                    RoundedCornerShape(999.dp))
+                                .semantics { contentDescription = "模型与思考程度" }
+                                .clickable { showTopMenu = true }
+                                .padding(horizontal = 14.dp, vertical = 7.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.Center
                         ) {
+                            val avatarBmp = appearanceBitmaps["avatar"]
+                            if (avatarBmp != null) {
+                                Image(avatarBmp.asImageBitmap(), contentDescription = "头像",
+                                    contentScale = ContentScale.Crop,
+                                    modifier = Modifier.size(24.dp).clip(CircleShape)
+                                        .border(1.dp, Color.White, CircleShape))
+                            } else {
+                                Box(Modifier.size(9.dp).clip(CircleShape)
+                                    .background(if (busy || pending != null)
+                                        BusyAmber else Accent))
+                            }
+                            Spacer(Modifier.width(8.dp))
+                            Text(if (useMuse)
+                                "Aperio · Muse · 云端中转 · " + statusText
+                                else if (useLocal)
+                                "Aperio · 本地 " + localName.ifBlank { "模型" } +
+                                    " · " + statusText
+                                else "Aperio · " + profileName + " " +
+                                model.ifBlank { "未填模型" } + " · 思考" +
+                                ThinkingLevel.label(thinking) + " · " + statusText,
+                                color = Ink,
+                                fontSize = 12.sp, fontWeight = FontWeight.Bold, maxLines = 1,
+                                overflow = TextOverflow.Ellipsis)
+                        }
+                        Spacer(Modifier.width(10.dp))
+                        if (showSettings) {
                             Box(
-                                Modifier.size(26.dp).clip(CircleShape)
-                                    .background(Brush.linearGradient(
-                                        listOf(AccentLight, Accent))),
+                                Modifier.clip(RoundedCornerShape(14.dp))
+                                    .background(Color.White.copy(alpha = 0.8f))
+                                    .clickable { showSettings = false }
+                                    .padding(horizontal = 16.dp, vertical = 6.dp)
+                            ) { Text("回台面", color = Ink, fontSize = 13.sp) }
+                        } else {
+                            Box(
+                                Modifier.clip(RoundedCornerShape(999.dp))
+                                    .background(Color.White.copy(alpha = 0.85f))
+                                    .semantics { contentDescription = "实时通话" }
+                                    .clickable { startCall() }
+                                    .padding(horizontal = 14.dp, vertical = 6.dp)
+                            ) { Text("📞 通话", color = Ink, fontSize = 13.sp) }
+                        }
+                    }
+                    if (!showSettings) {
+                        Spacer(Modifier.height(4.dp))
+                        // 聊天/工作合成一个小胶囊：聊天时显示「工作」点开工作列表，
+                        // 工作时显示「聊天」点回；台面尽量留给聊天面
+                        Row(Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.End) {
+                            Box(
+                                Modifier.shadow(4.dp, RoundedCornerShape(999.dp))
+                                    .clip(RoundedCornerShape(999.dp))
+                                    .background(Brush.horizontalGradient(
+                                        listOf(AccentLight, Accent)))
+                                    .border(1.dp, Color.White.copy(alpha = 0.9f),
+                                        RoundedCornerShape(999.dp))
+                                    .semantics {
+                                        contentDescription =
+                                            if (zone == "chat") "打开工作列表" else "回聊天"
+                                    }
+                                    .clickable {
+                                        if (zone == "chat") showWorkList = true
+                                        else { zone = "chat"; openWorkId = null }
+                                    }.padding(horizontal = 18.dp, vertical = 6.dp),
                                 contentAlignment = Alignment.Center
-                            ) { Text(icon, color = Color.White, fontSize = 14.sp,
-                                fontWeight = FontWeight.Bold) }
-                            Spacer(Modifier.width(7.dp))
-                            Text(label, color = Ink, fontSize = 13.sp,
-                                fontWeight = FontWeight.Bold)
+                            ) {
+                                Text(if (zone == "chat") "工作" else "聊天",
+                                    color = Color.White, fontSize = 13.sp,
+                                    fontWeight = FontWeight.Bold)
+                            }
                         }
                     }
                 }
-                Spacer(Modifier.height(8.dp))
-                if (pendingImageData.isNotEmpty()) {
-                    Row(
-                        Modifier.fillMaxWidth().clip(RoundedCornerShape(16.dp))
-                            .background(Color.White.copy(alpha = 0.9f))
-                            .padding(horizontal = 14.dp, vertical = 8.dp),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Text("已附照片：" + pendingImageName, color = Ink,
-                            fontSize = 13.sp, modifier = Modifier.weight(1f))
-                        Text("移除", color = Coral, fontSize = 13.sp,
-                            modifier = Modifier.clickable {
-                                pendingImageData = ""; pendingImageName = ""
-                            }.padding(6.dp))
-                    }
-                    Spacer(Modifier.height(8.dp))
-                }
-                // 底部悬浮浮岛：停止圆钮+输入+语音/发送圆钮
-                Row(
-                    Modifier.fillMaxWidth()
-                        .shadow(10.dp, RoundedCornerShape(32.dp))
-                        .clip(RoundedCornerShape(32.dp))
-                        .background(Color.White.copy(alpha = 0.95f))
-                        .padding(8.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    if (busy) Box(
-                        Modifier.size(44.dp).clip(CircleShape)
-                            .background(Coral)
-                            .semantics { contentDescription = "停止" }
-                            .clickable {
-                                // 没在忙时点停止什么都不做，免得把停止标记留给下一件事
-                                if (!busy) return@clickable
-                                Stop.stop(); speaker.stop(); cancelStream(); toolGen++
-                                busy = false
-                                // 把正在生成的那条就地收尾，旧回调已被代次作废不会再改它
-                                if (msgs.lastOrNull()?.role == "assistant") {
-                                    val last = msgs.last().text
-                                    msgs = msgs.dropLast(1) + Msg(
-                                        "assistant",
-                                        if (last.isBlank()) "已停止"
-                                        else last + "\n（已停止）"
-                                    )
-                                    store.saveHistory(msgs)
-                                }
-                                syncWorkPageById(activeWorkId); activeWorkId = null
-                            },
-                        contentAlignment = Alignment.Center
-                    ) {
-                        Box(Modifier.size(13.dp).clip(RoundedCornerShape(3.dp)).background(Color.White))
-                    }
-                    OutlinedTextField(
-                        input, { input = it },
-                        modifier = Modifier.weight(1f),
-                        placeholder = { Text(if (zone == "work") "说个任务…" else "问问 Aperio", color = SubInk) },
-                        shape = RoundedCornerShape(24.dp),
-                        singleLine = false, maxLines = 3
-                    )
-                    // 输入框右键：没字没照片是语音麦克风，填了字（打字或语音转的）自动变发送键
-                    val showMic = input.isBlank() && pendingImageData.isEmpty() &&
-                        !busy && pending == null
+                // 主界面：台面卡与上下文/多选/提示
+                val mainStage: @Composable ColumnScope.() -> Unit = {
+                    Spacer(Modifier.height(4.dp))
+                    // 台面卡：聊天/工作/设置都在大圆角半透明白卡里，光轨时间轴贴卡内
                     Box(
-                        Modifier.size(48.dp).clip(CircleShape)
-                            .background(
-                                if (showMic) Brush.linearGradient(
-                                    listOf(Color(0xFFD6EBFF), Color(0xFFBFE0FA)))
-                                else Brush.linearGradient(
-                                    if (busy || pending != null)
-                                        listOf(AccentLight.copy(alpha = 0.45f),
-                                            Accent.copy(alpha = 0.45f))
-                                    else listOf(AccentLight, Accent)
-                                )
+                        Modifier.weight(1f).fillMaxWidth()
+                            .shadow(8.dp, RoundedCornerShape(28.dp))
+                            .clip(RoundedCornerShape(28.dp))
+                            .background(Brush.verticalGradient(listOf(
+                                Color.White.copy(alpha = when {
+                                    currentWallpaper != null && showSettings -> 0.84f
+                                    currentWallpaper != null -> 0.68f
+                                    showSettings -> 0.92f
+                                    else -> 0.80f
+                                }),
+                                Color.White.copy(alpha = when {
+                                    currentWallpaper != null && showSettings -> 0.76f
+                                    currentWallpaper != null -> 0.54f
+                                    showSettings -> 0.84f
+                                    else -> 0.66f
+                                }))))
+                            .border(1.dp, Color.White.copy(alpha = 0.9f),
+                                RoundedCornerShape(28.dp))
+                            .padding(8.dp)
+                    ) {
+                        if (showSettings) { settingsContent(s) }
+                        else if (zone == "work") {
+                            WorkZone(
+                                workPages, openWorkId,
+                                avatarBitmap = appearanceBitmaps["avatar"],
+                                userAvatarBitmap = appearanceBitmaps["userAvatar"],
+                                onOpen = { openWorkId = it },
+                                onNew = { newWorkPage() },
+                                onBack = { openWorkId = null },
+                                onDelete = { id ->
+                                    workPages = workPages.filter { it.id != id }
+                                    store.saveWorkPages(workPages)
+                                    openWorkId = null
+                                },
+                                onResume = { page ->
+                                    when {
+                                        busy -> notice = "正忙着，办完再带上下文回聊天"
+                                        pending != null ->
+                                            notice = "先确认或取消当前工具，再带上下文回聊天"
+                                        // 不覆盖现有聊天：空聊天直接接上，有内容就把工作页上下文接在后面
+                                        msgs.isEmpty() || msgs == page.context -> {
+                                            msgs = page.context
+                                            store.saveHistory(msgs)
+                                            zone = "chat"; openWorkId = null
+                                            notice = "已带入工作页「${page.title}」的上下文"
+                                        }
+                                        else -> {
+                                            msgs = msgs +
+                                                Msg("assistant",
+                                                    "—— 已带入工作页「${page.title}」的上下文 ——") +
+                                                page.context
+                                            store.saveHistory(msgs)
+                                            zone = "chat"; openWorkId = null
+                                            notice = "已带入工作页上下文，原聊天保留在上面"
+                                        }
+                                    }
+                                }
                             )
-                            .semantics {
-                                contentDescription = when {
-                                    voiceListening && !callActive ->
-                                        "取消语音输入"
-                                    showMic -> "语音输入"
-                                    else -> "发送"
+                        } else if (msgs.isEmpty()) {
+                            // 空状态大留白：一句话
+                            Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                                Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                                    Text("直接说一句话就行",
+                                        color = SubInk, fontSize = 14.sp,
+                                        textAlign = TextAlign.Center)
                                 }
                             }
-                            .clickable { if (showMic) startVoice() else send() },
-                        contentAlignment = Alignment.Center
-                    ) {
-                        Text(when {
-                                voiceListening && !callActive -> "✕"
-                                showMic -> "🎤"
-                                else -> "↑"
-                            },
-                            color = if (showMic) Ink else Color.White,
-                            fontSize = 20.sp, fontWeight = FontWeight.Bold)
+                        } else {
+                            // 光轨时间轴
+                            LazyColumn(
+                                state = listState,
+                                modifier = Modifier.fillMaxSize().pointerInput(Unit) {
+                                    // 只认双指缩放：单指不消费，滚动和边缘右滑不受影响
+                                    awaitPointerEventScope {
+                                        var prevDist = 0f
+                                        while (true) {
+                                            val event = awaitPointerEvent(PointerEventPass.Initial)
+                                            val pressed = event.changes.filter { it.pressed }
+                                            if (pressed.size >= 2) {
+                                                val dist = (pressed[0].position -
+                                                    pressed[1].position).getDistance()
+                                                if (prevDist > 0f && dist > 0f) {
+                                                    val zoom = dist / prevDist
+                                                    if (zoom != 1f) {
+                                                        chatFontScale = (chatFontScale * zoom)
+                                                            .coerceIn(0.8f, 1.6f)
+                                                        store.chatFontScale = chatFontScale
+                                                    }
+                                                    pressed.forEach { it.consume() }
+                                                }
+                                                prevDist = dist
+                                            } else prevDist = 0f
+                                        }
+                                    }
+                                }
+                            ) {
+                                itemsIndexed(msgs) { i, m ->
+                                    TimelineMsg(m, chatFontScale,
+                                        avatarBitmap = appearanceBitmaps["avatar"],
+                                        userAvatarBitmap = appearanceBitmaps["userAvatar"],
+                                        selected = multiSelect && i in selectedMsgs,
+                                        onClick = {
+                                            if (multiSelect) {
+                                                selectedMsgs =
+                                                    if (i in selectedMsgs)
+                                                        selectedMsgs - i
+                                                    else selectedMsgs + i
+                                            }
+                                        }) {
+                                        if (m.text.isBlank()) {
+                                            notice = "这条还没内容"
+                                        } else transferIndex = i
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    if (!showSettings && ContextBudget.nearLimit(msgs, model)) {
+                        Spacer(Modifier.height(8.dp))
+                        Row(
+                            Modifier.fillMaxWidth().clip(RoundedCornerShape(14.dp))
+                                .background(Color(0xFFFFE9B8).copy(alpha = 0.85f))
+                                .padding(horizontal = 14.dp, vertical = 8.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(ContextBudget.usageText(msgs, model) +
+                                "，到上限可把核心导入工作区作前导，或重新新对话",
+                                color = Ink, fontSize = 13.sp,
+                                modifier = Modifier.weight(1f))
+                            Text("选择处理", color = Accent, fontSize = 13.sp,
+                                fontWeight = FontWeight.Bold,
+                                modifier = Modifier.clickable {
+                                    if (busy || pending != null)
+                                        notice = "正忙着，办完再处理上下文"
+                                    else showContextLimit = true
+                                }.padding(horizontal = 8.dp, vertical = 2.dp))
+                        }
+                    }
+                    if (multiSelect) {
+                        Spacer(Modifier.height(8.dp))
+                        Row(
+                            Modifier.fillMaxWidth().clip(RoundedCornerShape(16.dp))
+                                .background(Color.White.copy(alpha = 0.95f))
+                                .padding(horizontal = 12.dp, vertical = 8.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(9.dp)
+                        ) {
+                            Text("已选 " + selectedMsgs.size + " 条", color = Ink,
+                                fontSize = 13.sp, modifier = Modifier.weight(1f))
+                            Text("复制", color = Accent, fontSize = 13.sp,
+                                modifier = Modifier.clickable {
+                                    val text = selectedMsgs.sorted()
+                                        .mapNotNull { msgs.getOrNull(it)?.text }
+                                        .joinToString("\n\n")
+                                    val cm = getSystemService(
+                                        android.content.Context.CLIPBOARD_SERVICE)
+                                        as android.content.ClipboardManager
+                                    cm.setPrimaryClip(android.content.ClipData
+                                        .newPlainText("Aperio", text))
+                                    notice = "已复制所选"
+                                }.padding(4.dp))
+                            Text("转工作区", color = Accent, fontSize = 13.sp,
+                                modifier = Modifier.clickable {
+                                    if (busy || pending != null) {
+                                        notice = "正忙着，办完再转工作区"
+                                    } else if (selectedMsgs.isEmpty()) {
+                                        notice = "先点选消息"
+                                    } else {
+                                        val ctxMsgs = selectedMsgs.sorted()
+                                            .mapNotNull { msgs.getOrNull(it) }
+                                        val page = WorkPage(
+                                            id = nextWorkId(), title = "多选转入",
+                                            createdAt = java.text.SimpleDateFormat(
+                                                "M月d日 HH:mm", java.util.Locale.CHINA)
+                                                .format(java.util.Date()),
+                                            context = ctxMsgs)
+                                        workPages = (listOf(page) + workPages).take(20)
+                                        store.saveWorkPages(workPages)
+                                        multiSelect = false; selectedMsgs = emptySet()
+                                        openWorkId = page.id; zone = "work"
+                                    }
+                                }.padding(4.dp))
+                            Text("删除", color = Coral, fontSize = 13.sp,
+                                modifier = Modifier.clickable {
+                                    if (busy || pending != null) {
+                                        notice = "正忙着，办完再删除"
+                                    } else {
+                                        msgs = msgs.filterIndexed { i, _ ->
+                                            i !in selectedMsgs }
+                                        store.saveHistory(msgs)
+                                        multiSelect = false; selectedMsgs = emptySet()
+                                        notice = "已删除所选"
+                                    }
+                                }.padding(4.dp))
+                            Text("退出", color = Ink, fontSize = 13.sp,
+                                modifier = Modifier.clickable {
+                                    multiSelect = false; selectedMsgs = emptySet()
+                                }.padding(4.dp))
+                        }
+                    }
+                    if (notice.isNotEmpty()) {
+                        Spacer(Modifier.height(8.dp))
+                        Text(notice, fontSize = 13.sp,
+                            color = if (notice.startsWith("已") || notice.startsWith("账号已"))
+                                Accent else Coral)
                     }
                 }
-                Spacer(Modifier.height(8.dp))
-                } else {
+                // 主界面：底部输入浮岛
+                val mainInputIsland: @Composable ColumnScope.() -> Unit = {
+                    // 设置里收起输入浮岛腾地方，但忙碌时必须留着：停止钮任何时候都要够得着
+                    if (!showSettings || busy) {
                     Spacer(Modifier.height(8.dp))
-                }
-            }
-            Column(
-                Modifier.fillMaxSize()
-                    .padding(horizontal = if (isTablet) 32.dp else 16.dp)
-            ) {
-                mainTopBar()
-                mainStage()
-                mainInputIsland()
-            }
-
-
-            // 语音/通话胶囊浮在对话页底部浮岛上方，不挡气泡流
-            if ((voiceListening || callActive) && !showSettings) {
-                Box(
-                    Modifier.align(Alignment.BottomCenter).fillMaxWidth()
-                        .padding(horizontal = 16.dp)
-                        .padding(bottom = 142.dp)
-                ) { voiceCapsule() }
-            }
-            // 对话页左边缘右滑开侧边栏：只占边缘一条，不抢滚动/缩放/点击
-            if (!showSidebar && !showSettings && zone == "chat") {
-                Box(
-                    Modifier.align(Alignment.CenterStart)
-                        .fillMaxHeight().width(28.dp)
-                        .padding(top = 84.dp, bottom = 140.dp)
-                        .pointerInput(Unit) {
-                            var total = 0f
-                            detectHorizontalDragGestures(
-                                onDragStart = { total = 0f },
-                                onHorizontalDrag = { change, drag ->
-                                    total += drag
-                                    if (total > 24f) change.consume()
-                                },
-                                onDragEnd = { if (total > 72f) showSidebar = true }
-                            )
+                    // 相机/照片/文件三格等宽铺满：同一套浅蓝玻璃+同色图标圆，协调不花
+                    Row(Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        listOf("◎" to "相机", "▣" to "照片", "▤" to "文件")
+                            .forEach { (icon, label) ->
+                            Row(
+                                Modifier.weight(1f)
+                                    .shadow(4.dp, RoundedCornerShape(18.dp))
+                                    .clip(RoundedCornerShape(18.dp))
+                                    .background(Brush.horizontalGradient(listOf(
+                                        Color.White.copy(alpha = 0.92f), Color(0xFFD6EBFF))))
+                                    .border(1.dp, Color.White.copy(alpha = 0.95f),
+                                        RoundedCornerShape(18.dp))
+                                    .clickable {
+                                        if (busy) notice = "正忙着，等这一件办完再添加"
+                                        else if (pending != null)
+                                            notice = "先确认或取消当前工具，再添加"
+                                        else when (label) {
+                                            "相机" -> launchCamera()
+                                            "照片" -> runCatching {
+                                                photoLauncher.launch("image/*")
+                                            }.onFailure { notice = "打不开相册选择器" }
+                                            else -> runCatching {
+                                                fileLauncher.launch(arrayOf("*/*"))
+                                            }.onFailure { notice = "打不开文件选择器" }
+                                        }
+                                    }.padding(vertical = 9.dp),
+                                horizontalArrangement = Arrangement.Center,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Box(
+                                    Modifier.size(26.dp).clip(CircleShape)
+                                        .background(Brush.linearGradient(
+                                            listOf(AccentLight, Accent))),
+                                    contentAlignment = Alignment.Center
+                                ) { Text(icon, color = Color.White, fontSize = 14.sp,
+                                    fontWeight = FontWeight.Bold) }
+                                Spacer(Modifier.width(7.dp))
+                                Text(label, color = Ink, fontSize = 13.sp,
+                                    fontWeight = FontWeight.Bold)
+                            }
                         }
-                )
+                    }
+                    Spacer(Modifier.height(8.dp))
+                    if (pendingImageData.isNotEmpty()) {
+                        Row(
+                            Modifier.fillMaxWidth().clip(RoundedCornerShape(16.dp))
+                                .background(Color.White.copy(alpha = 0.9f))
+                                .padding(horizontal = 14.dp, vertical = 8.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text("已附照片：" + pendingImageName, color = Ink,
+                                fontSize = 13.sp, modifier = Modifier.weight(1f))
+                            Text("移除", color = Coral, fontSize = 13.sp,
+                                modifier = Modifier.clickable {
+                                    pendingImageData = ""; pendingImageName = ""
+                                }.padding(6.dp))
+                        }
+                        Spacer(Modifier.height(8.dp))
+                    }
+                    // 底部悬浮浮岛：停止圆钮+输入+语音/发送圆钮
+                    Row(
+                        Modifier.fillMaxWidth()
+                            .shadow(10.dp, RoundedCornerShape(32.dp))
+                            .clip(RoundedCornerShape(32.dp))
+                            .background(Color.White.copy(alpha = 0.95f))
+                            .padding(8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        if (busy) Box(
+                            Modifier.size(44.dp).clip(CircleShape)
+                                .background(Coral)
+                                .semantics { contentDescription = "停止" }
+                                .clickable {
+                                    // 没在忙时点停止什么都不做，免得把停止标记留给下一件事
+                                    if (!busy) return@clickable
+                                    Stop.stop(); speaker.stop(); cancelStream(); toolGen++
+                                    busy = false
+                                    // 把正在生成的那条就地收尾，旧回调已被代次作废不会再改它
+                                    if (msgs.lastOrNull()?.role == "assistant") {
+                                        val last = msgs.last().text
+                                        msgs = msgs.dropLast(1) + Msg(
+                                            "assistant",
+                                            if (last.isBlank()) "已停止"
+                                            else last + "\n（已停止）"
+                                        )
+                                        store.saveHistory(msgs)
+                                    }
+                                    syncWorkPageById(activeWorkId); activeWorkId = null
+                                },
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Box(Modifier.size(13.dp).clip(RoundedCornerShape(3.dp)).background(Color.White))
+                        }
+                        OutlinedTextField(
+                            input, { input = it },
+                            modifier = Modifier.weight(1f),
+                            placeholder = { Text(if (zone == "work") "说个任务…" else "问问 Aperio", color = SubInk) },
+                            shape = RoundedCornerShape(24.dp),
+                            singleLine = false, maxLines = 3
+                        )
+                        // 输入框右键：没字没照片是语音麦克风，填了字（打字或语音转的）自动变发送键
+                        val showMic = input.isBlank() && pendingImageData.isEmpty() &&
+                            !busy && pending == null
+                        Box(
+                            Modifier.size(48.dp).clip(CircleShape)
+                                .background(
+                                    if (showMic) Brush.linearGradient(
+                                        listOf(Color(0xFFD6EBFF), Color(0xFFBFE0FA)))
+                                    else Brush.linearGradient(
+                                        if (busy || pending != null)
+                                            listOf(AccentLight.copy(alpha = 0.45f),
+                                                Accent.copy(alpha = 0.45f))
+                                        else listOf(AccentLight, Accent)
+                                    )
+                                )
+                                .semantics {
+                                    contentDescription = when {
+                                        voiceListening && !callActive ->
+                                            "取消语音输入"
+                                        showMic -> "语音输入"
+                                        else -> "发送"
+                                    }
+                                }
+                                .clickable { if (showMic) startVoice() else send() },
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Text(when {
+                                    voiceListening && !callActive -> "✕"
+                                    showMic -> "🎤"
+                                    else -> "↑"
+                                },
+                                color = if (showMic) Ink else Color.White,
+                                fontSize = 20.sp, fontWeight = FontWeight.Bold)
+                        }
+                    }
+                    Spacer(Modifier.height(8.dp))
+                    } else {
+                        Spacer(Modifier.height(8.dp))
+                    }
+                }
+                Column(
+                    Modifier.fillMaxSize()
+                        .padding(horizontal = if (isTablet) 32.dp else 16.dp)
+                ) {
+                    mainTopBar()
+                    mainStage()
+                    mainInputIsland()
+                }
+
+
+                // 语音/通话胶囊浮在对话页底部浮岛上方，不挡气泡流
+                if ((voiceListening || callActive) && !showSettings) {
+                    Box(
+                        Modifier.align(Alignment.BottomCenter).fillMaxWidth()
+                            .padding(horizontal = 16.dp)
+                            .padding(bottom = 142.dp)
+                    ) { voiceCapsule(s) }
+                }
+                // 对话页左边缘右滑开侧边栏：只占边缘一条，不抢滚动/缩放/点击
+                if (!showSidebar && !showSettings && zone == "chat") {
+                    Box(
+                        Modifier.align(Alignment.CenterStart)
+                            .fillMaxHeight().width(28.dp)
+                            .padding(top = 84.dp, bottom = 140.dp)
+                            .pointerInput(Unit) {
+                                var total = 0f
+                                detectHorizontalDragGestures(
+                                    onDragStart = { total = 0f },
+                                    onHorizontalDrag = { change, drag ->
+                                        total += drag
+                                        if (total > 24f) change.consume()
+                                    },
+                                    onDragEnd = { if (total > 72f) showSidebar = true }
+                                )
+                            }
+                    )
+                }
+                // 侧边栏参考 AP1：设置固定最底部；系统入口收进设置，侧边栏放自定义快捷区
+                // 模型配置只从顶部胶囊进，侧边栏不重复入口
+                if (showSidebar) { sidebarContent(s) }
+                dialogContent(s)
+
+
+                // 新建窗口：侧边栏单按钮点开选聊天/工作，选完弹窗隐藏
             }
-            // 侧边栏参考 AP1：设置固定最底部；系统入口收进设置，侧边栏放自定义快捷区
-            // 模型配置只从顶部胶囊进，侧边栏不重复入口
-            if (showSidebar) { sidebarContent() }
-            dialogContent()
-
-
-            // 新建窗口：侧边栏单按钮点开选聊天/工作，选完弹窗隐藏
+            }
         }
     }
 
-
-    }
-    }
     /** 工作区：只放工作页和任务记录；工具卡不显示，通道/能力/权限/账号都在设置里，不占台面。 */
     @Composable
     private fun WorkZone(

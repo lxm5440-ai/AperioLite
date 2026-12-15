@@ -2,7 +2,9 @@
     xmlns:tools="http://schemas.android.com/tools">
     <uses-permission android:name="android.permission.INTERNET"/>
     <uses-permission android:name="com.termux.permission.RUN_COMMAND"/>
+    <!-- 闹钟走系统时钟应用 ACTION_SET_ALARM，要这个权限 -->
     <uses-permission android:name="android.permission.SET_ALARM"/>
+    <!-- 提醒才用 AP2 内部精确定时，要这个权限 -->
     <uses-permission android:name="android.permission.SCHEDULE_EXACT_ALARM"/>
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS"/>
     <!-- 语音输入：系统语音识别要用麦克风，用户点麦克风时才申请 -->
@@ -25,6 +27,10 @@
         </intent>
         <intent>
             <action android:name="android.speech.action.RECOGNIZE_SPEECH"/>
+        </intent>
+        <!-- 查有没有系统时钟应用能接设闹钟（resolveActivity 可见性） -->
+        <intent>
+            <action android:name="android.intent.action.SET_ALARM"/>
         </intent>
         <intent>
             <action android:name="android.media.action.IMAGE_CAPTURE"/>

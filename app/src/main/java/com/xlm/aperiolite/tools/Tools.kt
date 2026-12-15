@@ -129,8 +129,19 @@ fun toolFromModelCall(tools: List<Tool>, nameEn: String, argsJson: String): Pair
             val offset = a.optInt("day_offset", 0)
             // 日期偏移超范围不默默当今天，识别不了就明说未执行
             if (hour !in 0..23 || minute !in 0..59 || offset !in 0..2) return null
+            // 重复规律识别不了同样不默默当只响一次
+            val repeatWord = when (a.optString("repeat", "none")) {
+                "none", "" -> ""
+                "daily" -> "每天"
+                "weekdays" -> "工作日"
+                "weekend" -> "周末"
+                else -> return null
+            }
             val day = when (offset) { 1 -> "明天"; 2 -> "后天"; else -> "" }
-            "$day${hour}点${minute}分闹钟"
+            // reminder=true 走 AP2 内部提醒；否则是闹钟，走系统时钟应用
+            if (a.optBoolean("reminder", false))
+                "$repeatWord$day${hour}点${minute}分提醒我"
+            else "$repeatWord$day${hour}点${minute}分闹钟"
         }
         // 插件工具走通用形状：优先取 text/query/input 字段，没有就把参数原文交给插件自己解析
         else -> listOf("text", "query", "input")
@@ -373,12 +384,102 @@ fun alarmTarget(spec: AlarmSpec): Calendar {
 private fun fmtTime(c: Calendar): String =
     SimpleDateFormat("M月d日 HH:mm", Locale.CHINA).format(c.time)
 
+private fun fmtClock(spec: AlarmSpec): String =
+    "%02d:%02d".format(spec.hour, spec.minute)
+
+/**
+ * 是不是内部提醒：说了「提醒我/叫我」又没说「闹钟」的走 AP2 内部定时；
+ * 说了「闹钟」的（包括「提醒我定个闹钟」）一律走系统时钟应用，
+ * 不拿内部定时冒充闹钟。界面层讨通知权限也用这个判定。
+ */
+fun isInternalReminder(t: String): Boolean =
+    "闹钟" !in t &&
+        listOf("提醒我", "叫我", "喊我", "叫醒我").any { it in t }
+
+/**
+ * 重复规律转星期表（Calendar 星期常量，给系统时钟 EXTRA_DAYS）：
+ * null = 只响一次；空表 = 说了每周重复但没听清周几，调用方必须明说失败，
+ * 不许默默当只响一次。「每天」= 周日到周六全选。
+ */
+fun alarmRepeatDays(t: String): List<Int>? {
+    if (listOf("每天", "每日", "天天").any { it in t }) return listOf(
+        Calendar.SUNDAY, Calendar.MONDAY, Calendar.TUESDAY, Calendar.WEDNESDAY,
+        Calendar.THURSDAY, Calendar.FRIDAY, Calendar.SATURDAY
+    )
+    if ("工作日" in t) return listOf(
+        Calendar.MONDAY, Calendar.TUESDAY, Calendar.WEDNESDAY,
+        Calendar.THURSDAY, Calendar.FRIDAY
+    )
+    if ("周末" in t) return listOf(Calendar.SATURDAY, Calendar.SUNDAY)
+    val m = Regex("每(?:周|星期|礼拜)([日天一二三四五六])").find(t)
+    if (m != null) return listOf(
+        when (m.groupValues[1]) {
+            "日", "天" -> Calendar.SUNDAY
+            "一" -> Calendar.MONDAY
+            "二" -> Calendar.TUESDAY
+            "三" -> Calendar.WEDNESDAY
+            "四" -> Calendar.THURSDAY
+            "五" -> Calendar.FRIDAY
+            else -> Calendar.SATURDAY
+        }
+    )
+    if (listOf("每周", "每星期", "每礼拜").any { it in t }) return emptyList()
+    return null
+}
+
+private fun repeatLabel(days: List<Int>): String = when (days.toSet()) {
+    setOf(
+        Calendar.SUNDAY, Calendar.MONDAY, Calendar.TUESDAY, Calendar.WEDNESDAY,
+        Calendar.THURSDAY, Calendar.FRIDAY, Calendar.SATURDAY
+    ) -> "每天"
+    setOf(
+        Calendar.MONDAY, Calendar.TUESDAY, Calendar.WEDNESDAY,
+        Calendar.THURSDAY, Calendar.FRIDAY
+    ) -> "工作日"
+    setOf(Calendar.SATURDAY, Calendar.SUNDAY) -> "周末"
+    else -> "每" + when (days.firstOrNull()) {
+        Calendar.SUNDAY -> "周日"
+        Calendar.MONDAY -> "周一"
+        Calendar.TUESDAY -> "周二"
+        Calendar.WEDNESDAY -> "周三"
+        Calendar.THURSDAY -> "周四"
+        Calendar.FRIDAY -> "周五"
+        else -> "周六"
+    }
+}
+
+/** 系统时钟不带重复时实际会响的那一次：今天还没过就今天，过了就明天。 */
+private fun nextOccurrence(spec: AlarmSpec): Calendar {
+    val c = Calendar.getInstance()
+    c.set(Calendar.HOUR_OF_DAY, spec.hour)
+    c.set(Calendar.MINUTE, spec.minute)
+    c.set(Calendar.SECOND, 0)
+    c.set(Calendar.MILLISECOND, 0)
+    if (c.timeInMillis <= System.currentTimeMillis())
+        c.add(Calendar.DAY_OF_YEAR, 1)
+    return c
+}
+
+private fun sameDay(a: Calendar, b: Calendar): Boolean =
+    a.get(Calendar.YEAR) == b.get(Calendar.YEAR) &&
+        a.get(Calendar.DAY_OF_YEAR) == b.get(Calendar.DAY_OF_YEAR)
+
+/**
+ * 闹钟与提醒分两条真通路，不混：
+ * 闹钟交给手机系统时钟应用（AlarmClock.ACTION_SET_ALARM，重复走 EXTRA_DAYS），
+ * 在时钟应用里能查看/修改/关闭，AP2 内部定时不冒充闹钟；
+ * 提醒（「提醒我/叫我」且没说闹钟）才用 AP2 内部定时 + 通知。
+ */
 class AlarmTool : Tool {
     override val name = "闹钟"
     override val nameEn = "set_alarm"
-    override val description = "设置闹钟，hour 为 24 小时制，day_offset 0 今天 1 明天 2 后天"
+    override val description =
+        "用系统时钟应用设置闹钟（不是 AP2 内部定时），hour 为 24 小时制，" +
+            "day_offset 0 今天 1 明天 2 后天，" +
+            "repeat: none 只响一次/daily 每天/weekdays 工作日/weekend 周末，" +
+            "reminder=true 表示 AP2 内部提醒而非系统闹钟"
     override val paramsSchema =
-        """{"type":"object","properties":{"hour":{"type":"integer"},"minute":{"type":"integer"},"day_offset":{"type":"integer"}},"required":["hour","minute"]}"""
+        """{"type":"object","properties":{"hour":{"type":"integer"},"minute":{"type":"integer"},"day_offset":{"type":"integer"},"repeat":{"type":"string","enum":["none","daily","weekdays","weekend"]},"reminder":{"type":"boolean"}},"required":["hour","minute"]}"""
 
     override fun match(t: String): Boolean {
         val s = t.trim()
@@ -393,85 +494,135 @@ class AlarmTool : Tool {
                 "昨天", "昨晚", "刚才", "已经"
             ).any { it in s }) return false
         if ("闹钟" in s) return true
-        // 没说「闹钟」二字但明确要叫醒/提醒的，也走闹钟（确认卡明说时间）
+        // 没说「闹钟」二字但明确要提醒/叫醒的，走内部提醒（确认卡明说）
         return listOf("提醒我", "叫我", "喊我", "叫醒我").any { it in s }
     }
 
     override fun describe(t: String): String {
         val spec = parseAlarm(t) ?: return "设置闹钟：$t（时间没听清）"
-        val once = if (listOf("每天", "每日", "每周", "工作日").any { it in t })
-            "（只设这一次，重复闹钟请在系统时钟里设）" else ""
-        return "设置闹钟：${fmtTime(alarmTarget(spec))}$once"
+        if (isInternalReminder(t)) {
+            val once = if (alarmRepeatDays(t) != null)
+                "（内部提醒只设这一次，重复请说闹钟走系统时钟）" else ""
+            return "设置提醒：${fmtTime(alarmTarget(spec))}$once"
+        }
+        val days = alarmRepeatDays(t)
+        return when {
+            days != null && days.isEmpty() ->
+                "设置闹钟：${fmtClock(spec)}（没听清每周几，确认后不会设置）"
+            days != null ->
+                "用系统时钟设置闹钟：${repeatLabel(days)} ${fmtClock(spec)}，从最近一次开始响"
+            sameDay(alarmTarget(spec), nextOccurrence(spec)) ->
+                "用系统时钟设置闹钟：${fmtTime(alarmTarget(spec))}（只响一次）"
+            else ->
+                "用系统时钟设置闹钟：${fmtTime(alarmTarget(spec))}" +
+                    "（系统时钟设不了指定日期，确认后会明说没设上）"
+        }
     }
 
     override fun run(ctx: Context, t: String): ToolResult {
-        val spec = parseAlarm(t) ?: return ToolResult(false, "没听清闹钟时间，请说清几点几分")
+        val spec = parseAlarm(t) ?: return ToolResult(false, "没听清时间，请说清几点几分")
+        return if (isInternalReminder(t)) runInternalReminder(ctx, t, spec)
+        else runSystemAlarm(ctx, t, spec)
+    }
+
+    /**
+     * 闹钟真通路：ACTION_SET_ALARM 交给系统时钟应用。
+     * 重复把星期表放 EXTRA_DAYS（每天=七天全选）；
+     * 不重复时系统时钟只认最近一次，指定日期对不上就明说没设上，
+     * 不偷偷设成今天/明天，也不退回内部定时冒充。
+     */
+    private fun runSystemAlarm(ctx: Context, t: String, spec: AlarmSpec): ToolResult {
+        val days = alarmRepeatDays(t)
+        if (days != null && days.isEmpty())
+            return ToolResult(false, "没听清每周几重复，闹钟没设上，请说清如「每周一早上7点闹钟」")
+        val target = alarmTarget(spec)
+        if (days == null && !sameDay(target, nextOccurrence(spec)))
+            return ToolResult(
+                false,
+                "系统时钟接口只能设最近一次或按星期重复，设不了指定日期的" +
+                    "${fmtTime(target)}闹钟，没设上。可以到临近时再说、" +
+                    "去系统时钟手动设，或改说「${fmtTime(target)}提醒我」走 AP2 内部提醒"
+            )
+        val intent = Intent(AlarmClock.ACTION_SET_ALARM)
+            .putExtra(AlarmClock.EXTRA_HOUR, spec.hour)
+            .putExtra(AlarmClock.EXTRA_MINUTES, spec.minute)
+            .putExtra(AlarmClock.EXTRA_MESSAGE, "Aperio")
+            .putExtra(AlarmClock.EXTRA_VIBRATE, true)
+            .putExtra(AlarmClock.EXTRA_SKIP_UI, true)
+            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        if (days != null)
+            intent.putIntegerArrayListExtra(AlarmClock.EXTRA_DAYS, ArrayList(days))
+        // 先确认真有时钟应用能接，找不到就明说，不假装已设
+        if (intent.resolveActivity(ctx.packageManager) == null)
+            return ToolResult(false, "找不到能设置闹钟的系统时钟应用，闹钟没设上")
+        return try {
+            ctx.startActivity(intent)
+            val holidayWarn = if ("工作日" in t)
+                "（按周一到周五，法定节假日不自动跳过）" else ""
+            val what = if (days != null)
+                "${repeatLabel(days)} ${fmtClock(spec)}，从最近一次开始响$holidayWarn"
+            else "${fmtTime(target)}，只响一次"
+            ToolResult(true, "已交给系统时钟设置闹钟：$what，可在时钟应用里查看/修改")
+        } catch (_: Exception) {
+            ToolResult(false, "打开系统时钟设置闹钟失败，闹钟没设上")
+        }
+    }
+
+    /**
+     * 提醒真通路：AP2 内部精确定时，到点发通知。
+     * 没授权精确提醒就明说没设上，不偷偷改成系统时钟闹钟。
+     */
+    private fun runInternalReminder(ctx: Context, t: String, spec: AlarmSpec): ToolResult {
         val target = alarmTarget(spec)
         val am = ctx.getSystemService(Context.ALARM_SERVICE) as? AlarmManager
-            ?: return ToolResult(false, "系统闹钟服务不可用，闹钟没设上")
-        val exactAllowed = Build.VERSION.SDK_INT < 31 || am.canScheduleExactAlarms()
-        if (exactAllowed) {
-            return try {
-                val fire = PendingIntent.getBroadcast(
-                    ctx, (target.timeInMillis % Int.MAX_VALUE).toInt(),
-                    Intent(ctx, AlarmReceiver::class.java)
-                        .putExtra("label", fmtTime(target) + " 闹钟"),
-                    PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
-                )
-                // 打开 Aperio 的入口用系统启动意图，不写死界面类名，类改名也不崩
-                val launch = ctx.packageManager.getLaunchIntentForPackage(ctx.packageName)
-                    ?.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                    ?: Intent(Intent.ACTION_MAIN).setPackage(ctx.packageName)
-                        .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                val show = PendingIntent.getActivity(
-                    ctx, 0, launch,
-                    PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
-                )
-                am.setAlarmClock(AlarmManager.AlarmClockInfo(target.timeInMillis, show), fire)
-                // 通知权限没给时到点可能一声不响，设置成功也要明说这个风险
-                val notifyWarn = if (Build.VERSION.SDK_INT >= 33 &&
-                    ctx.checkSelfPermission(android.Manifest.permission.POST_NOTIFICATIONS) !=
-                    android.content.pm.PackageManager.PERMISSION_GRANTED
-                ) "。但通知权限还没给，到点可能不响，请在系统设置→应用→Aperio→通知里打开"
-                else ""
-                ToolResult(true, "闹钟已设置：${fmtTime(target)}，到点 Aperio 会响铃提醒$notifyWarn")
-            } catch (_: Exception) {
-                ToolResult(false, "设置闹钟失败，请检查系统设置里 Aperio 的「闹钟和提醒」权限")
-            }
-        }
-        // 没授权精确闹钟：交给系统时钟，并明说日期以时钟为准
-        return try {
-            val i = Intent(AlarmClock.ACTION_SET_ALARM)
-                .putExtra(AlarmClock.EXTRA_HOUR, spec.hour)
-                .putExtra(AlarmClock.EXTRA_MINUTES, spec.minute)
-                .putExtra(AlarmClock.EXTRA_SKIP_UI, true)
-                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-            ctx.startActivity(i)
-            val wantDay = when (spec.dayOffset) {
-                0 -> "今天"; 1 -> "明天"; 2 -> "后天"; else -> "${spec.dayOffset} 天后"
-            }
-            ToolResult(
-                true,
-                "未授权精确闹钟，已交给系统时钟设 ${spec.hour}:${"%02d".format(spec.minute)}，" +
-                    "但系统时钟只认最近一次，你要的「$wantDay」日期不保证" +
-                    "（想按日期设，请在系统设置里给 Aperio 开「闹钟和提醒」权限）"
+            ?: return ToolResult(false, "系统提醒服务不可用，提醒没设上")
+        if (Build.VERSION.SDK_INT >= 31 && !am.canScheduleExactAlarms())
+            return ToolResult(
+                false,
+                "准时提醒权限没开，提醒没设上。请在系统设置→应用→Aperio→" +
+                    "闹钟和提醒里打开，或改说闹钟走系统时钟（不用这个权限）"
             )
+        return try {
+            val fire = PendingIntent.getBroadcast(
+                ctx, (target.timeInMillis % Int.MAX_VALUE).toInt(),
+                Intent(ctx, AlarmReceiver::class.java)
+                    .putExtra("title", "Aperio 提醒")
+                    .putExtra("label", fmtTime(target) + " 提醒"),
+                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+            )
+            am.setExactAndAllowWhileIdle(
+                AlarmManager.RTC_WAKEUP, target.timeInMillis, fire
+            )
+            // 通知权限没给时到点可能一声不响，设置成功也要明说这个风险
+            val notifyWarn = if (Build.VERSION.SDK_INT >= 33 &&
+                ctx.checkSelfPermission(android.Manifest.permission.POST_NOTIFICATIONS) !=
+                android.content.pm.PackageManager.PERMISSION_GRANTED
+            ) "。但通知权限还没给，到点可能不弹，请在系统设置→应用→Aperio→通知里打开"
+            else ""
+            val onceWarn = if (alarmRepeatDays(t) != null)
+                "。内部提醒只设这一次，重复请说闹钟走系统时钟" else ""
+            ToolResult(true, "提醒已设置：${fmtTime(target)}，到点 Aperio 会提醒$onceWarn$notifyWarn")
         } catch (_: Exception) {
-            ToolResult(false, "找不到时钟应用，闹钟没设上")
+            ToolResult(false, "设置提醒失败，提醒没设上，请检查系统设置里 Aperio 的「闹钟和提醒」权限")
         }
     }
 }
 
+/**
+ * 内部提醒到点接收器（类名沿用旧名，清单/已排定的旧提醒不用迁移）。
+ * 闹钟不在这里响——闹钟归系统时钟应用。
+ */
 class AlarmReceiver : BroadcastReceiver() {
     override fun onReceive(ctx: Context, intent: Intent) {
-        val label = (intent.getStringExtra("label") ?: "闹钟").take(60)
+        val title = (intent.getStringExtra("title") ?: "Aperio 提醒").take(30)
+        val label = (intent.getStringExtra("label") ?: "提醒").take(60)
         val nm = ctx.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager
             ?: return
         if (Build.VERSION.SDK_INT >= 26) {
             // 新通道编号：旧通道若已被建成无声，改不了设置，只能换新通道
             // 明确给闹钟铃声+震动，不能指望默认通知声叫醒人
             val channel = NotificationChannel(
-                "ap2_alarm_v2", "Aperio 闹钟", NotificationManager.IMPORTANCE_HIGH
+                "ap2_alarm_v2", "Aperio 提醒", NotificationManager.IMPORTANCE_HIGH
             ).apply {
                 val alarmUri = android.media.RingtoneManager.getDefaultUri(
                     android.media.RingtoneManager.TYPE_ALARM
@@ -500,7 +651,7 @@ class AlarmReceiver : BroadcastReceiver() {
         )
         fun build(fullScreen: Boolean) = NotificationCompat.Builder(ctx, "ap2_alarm_v2")
             .setSmallIcon(android.R.drawable.ic_lock_idle_alarm)
-            .setContentTitle("Aperio 闹钟")
+            .setContentTitle(title)
             .setContentText(label)
             .setPriority(NotificationCompat.PRIORITY_HIGH)
             .setCategory(NotificationCompat.CATEGORY_ALARM)
@@ -511,7 +662,7 @@ class AlarmReceiver : BroadcastReceiver() {
             .setAutoCancel(true)
             .build()
         val id = (System.currentTimeMillis() % 100000).toInt()
-        // 新系统没给全屏提醒权限时退回普通高优先通知，闹钟不能一声不响
+        // 新系统没给全屏提醒权限时退回普通高优先通知，提醒不能一声不响
         try { nm.notify(id, build(true)) }
         catch (_: Exception) {
             try { nm.notify(id, build(false)) } catch (_: Exception) { }
