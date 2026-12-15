@@ -187,7 +187,7 @@ object BuiltinPlugins {
                     val workDirPath = when (store.terminalWorkDir) {
                         "termux_home" -> "/data/data/com.termux/files/home"
                         "download" -> Environment.getExternalStoragePublicDirectory(
-                            Environment.DIRECTORY_DOWNLOAD).absolutePath
+                            Environment.DIRECTORY_DOWNLOADS).absolutePath
                         else -> ctx.filesDir.absolutePath
                     }
                     if (store.terminalMode == "termux") {

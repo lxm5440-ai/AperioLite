@@ -51,3 +51,8 @@
 - v0.51.0/0.51.1 CI 失败根因：MainActivity sendPcCommand 先用后声明 nodeInboxTick（局部变量不提升）。修复 v0.51.2 声明上移；教训：局部函数引用的状态先声明。
 - v0.52.0 CI 失败：状态变量 key 遮蔽 Compose key()。修复全限定名；教训：状态变量不用 key/value 等框架名。
 - Method too large：dialogContent/settingsContent 超大 lambda 拆小；语音胶囊、侧边栏对话列表进 v0.53.0。
+
+## v0.53.1 Build 失败（run 49497564153）
+- 第一报错：`BuiltinPlugins.kt:190:41 Unresolved reference DIRECTORY_DOWNLOAD`。Android 常量正确拼写是 `Environment.DIRECTORY_DOWNLOADS`（复数）。
+- 修复（v0.53.2+77）：BuiltinPlugins.kt 与 MainActivity.kt 两处同类一并改复数；全仓 grep DIRECTORY_/Environment. 无其他错误常量。
+- 教训：写 Android 系统常量先核对官方拼写（DOWNLOADS/DOCUMENTS/PICTURES 多为复数），推送前 grep DIRECTORY_ 复查。
