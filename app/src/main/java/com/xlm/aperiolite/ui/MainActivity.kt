@@ -997,10 +997,67 @@ class MainActivity : ComponentActivity() {
                                             Uri.parse("package:" + packageName)))
                                     }.onFailure { notice = "打不开应用设置页" }
                                 }.padding(vertical = 6.dp))
+                            Spacer(Modifier.height(4.dp))
+                            // 通道策略：面向所有人，优先已有通道；办不了才中文引导开启，不写死只 Shizuku。
+                            Text("办事通道（优先已有）", color = Ink, fontSize = 16.sp, fontWeight = FontWeight.Bold)
+                            val channelStatuses = remember(capabilities) {
+                                ChannelPolicy.probe(this@MainActivity)
+                            }
+                            channelStatuses.forEach { st ->
+                                Column(
+                                    Modifier.fillMaxWidth().clip(RoundedCornerShape(20.dp))
+                                        .background(Color.White.copy(alpha = 0.65f)).padding(16.dp)
+                                ) {
+                                    Row(verticalAlignment = Alignment.CenterVertically) {
+                                        Text(st.channel.label, color = Ink, fontSize = 15.sp,
+                                            fontWeight = FontWeight.Bold)
+                                        Spacer(Modifier.weight(1f))
+                                        Text(
+                                            when (st.state) {
+                                                ChannelState.READY -> "可用"
+                                                ChannelState.INSTALLED_NEED_ENABLE -> "待开启"
+                                                ChannelState.NOT_INSTALLED -> "未装"
+                                            },
+                                            color = if (st.ready) Accent else Coral, fontSize = 13.sp
+                                        )
+                                    }
+                                    Spacer(Modifier.height(4.dp))
+                                    Text(st.note, color = SubInk, fontSize = 13.sp)
+                                    if (!st.ready && st.channel != Channel.DIRECT) {
+                                        Spacer(Modifier.height(6.dp))
+                                        ChannelPolicy.guideSteps(st.channel, st.state).forEachIndexed { i, step ->
+                                            Text("${i + 1}. $step", color = SubInk, fontSize = 13.sp)
+                                        }
+                                        Spacer(Modifier.height(8.dp))
+                                        OutlinedButton(
+                                            onClick = {
+                                                runCatching {
+                                                    startActivity(
+                                                        ChannelPolicy.guideIntent(this@MainActivity, st.channel)
+                                                    )
+                                                }
+                                            },
+                                            shape = RoundedCornerShape(16.dp)
+                                        ) { Text("去开启", color = Accent) }
+                                    }
+                                }
+                            }
+                            Spacer(Modifier.height(4.dp))
+                            // 能力扫描：任务开始扫已有能力，缓存 5 分钟
+                            Text("本机能力（已扫描）", color = Ink, fontSize = 16.sp, fontWeight = FontWeight.Bold)
+                            capabilities.forEach { cap ->
+                                Row(verticalAlignment = Alignment.CenterVertically) {
+                                    Text(cap.name, color = Ink, fontSize = 14.sp,
+                                        modifier = Modifier.weight(1f))
+                                    Text(if (cap.ready) "可用" else "暂不可用",
+                                        color = if (cap.ready) Accent else Coral, fontSize = 13.sp)
+                                }
+                                Text(cap.note, color = SubInk, fontSize = 12.sp)
+                            }
                             // 关于：版本写清，方便对版
                             Text("关于", color = Ink, fontSize = 16.sp,
                                 fontWeight = FontWeight.Bold)
-                            Text("AP2 v0.17.0 · 原生 Kotlin · 聊天/工作两区 · " +
+                            Text("AP2 v0.19.0 · 原生 Kotlin · 聊天/工作两区 · " +
                                 "右滑开侧边栏，左滑返回",
                                 color = SubInk, fontSize = 13.sp)
                             }
@@ -1351,12 +1408,7 @@ class MainActivity : ComponentActivity() {
                         }
                     } else if (zone == "work") {
                         WorkZone(
-                            tools, workPages, openWorkId, capabilities,
-                            onPick = { template ->
-                                if (input.isNotBlank()) {
-                                    notice = "输入框里已有内容，先发掉或清空，再点工具卡"
-                                } else { input = template; zone = "chat"; notice = "" }
-                            },
+                            workPages, openWorkId,
                             onOpen = { openWorkId = it },
                             onBack = { openWorkId = null },
                             onDelete = { id ->
@@ -2080,14 +2132,11 @@ class MainActivity : ComponentActivity() {
     }
 
 
-    /** 工作区：工作页（聊天长按转入）+ 工具卡 + 任务日志。和聊天区并列，就这两区。 */
+    /** 工作区：只放工作页和任务记录；工具卡不显示，通道/能力/权限/账号都在设置里，不占台面。 */
     @Composable
     private fun WorkZone(
-        tools: List<Tool>,
         workPages: List<WorkPage>,
         openWorkId: Long?,
-        capabilities: List<CapabilityItem>,
-        onPick: (String) -> Unit,
         onOpen: (Long) -> Unit,
         onBack: () -> Unit,
         onDelete: (Long) -> Unit,
@@ -2200,80 +2249,6 @@ class MainActivity : ComponentActivity() {
                 }
             }
             Spacer(Modifier.height(4.dp))
-            Text("直达工具（确认后执行）", color = Ink, fontSize = 16.sp, fontWeight = FontWeight.Bold)
-            tools.chunked(columns).forEachIndexed { row, pair ->
-                Row(
-                    Modifier.height(IntrinsicSize.Max),
-                    horizontalArrangement = Arrangement.spacedBy(12.dp)
-                ) {
-                    pair.forEachIndexed { col, tool ->
-                        QuickCard(
-                            tool.name, tool.description,
-                            ChipColors[(row * columns + col) % ChipColors.size],
-                            Modifier.weight(1f)
-                        ) { onPick(ToolTemplates[tool.name] ?: tool.name) }
-                    }
-                    repeat(columns - pair.size) { Spacer(Modifier.weight(1f)) }
-                }
-            }
-            Spacer(Modifier.height(4.dp))
-            // 通道策略：面向所有人，优先已有通道；办不了才中文引导开启，不写死只 Shizuku。
-            Text("办事通道（优先已有）", color = Ink, fontSize = 16.sp, fontWeight = FontWeight.Bold)
-            val channelStatuses = remember(capabilities) {
-                ChannelPolicy.probe(this@MainActivity)
-            }
-            channelStatuses.forEach { st ->
-                Column(
-                    Modifier.fillMaxWidth().clip(RoundedCornerShape(20.dp))
-                        .background(Color.White.copy(alpha = 0.65f)).padding(16.dp)
-                ) {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Text(st.channel.label, color = Ink, fontSize = 15.sp,
-                            fontWeight = FontWeight.Bold)
-                        Spacer(Modifier.weight(1f))
-                        Text(
-                            when (st.state) {
-                                ChannelState.READY -> "可用"
-                                ChannelState.INSTALLED_NEED_ENABLE -> "待开启"
-                                ChannelState.NOT_INSTALLED -> "未装"
-                            },
-                            color = if (st.ready) Accent else Coral, fontSize = 13.sp
-                        )
-                    }
-                    Spacer(Modifier.height(4.dp))
-                    Text(st.note, color = SubInk, fontSize = 13.sp)
-                    if (!st.ready && st.channel != Channel.DIRECT) {
-                        Spacer(Modifier.height(6.dp))
-                        ChannelPolicy.guideSteps(st.channel, st.state).forEachIndexed { i, step ->
-                            Text("${i + 1}. $step", color = SubInk, fontSize = 13.sp)
-                        }
-                        Spacer(Modifier.height(8.dp))
-                        OutlinedButton(
-                            onClick = {
-                                runCatching {
-                                    startActivity(
-                                        ChannelPolicy.guideIntent(this@MainActivity, st.channel)
-                                    )
-                                }
-                            },
-                            shape = RoundedCornerShape(16.dp)
-                        ) { Text("去开启", color = Accent) }
-                    }
-                }
-            }
-            Spacer(Modifier.height(4.dp))
-            // 能力扫描：任务开始扫已有能力，缓存 5 分钟
-            Text("本机能力（已扫描）", color = Ink, fontSize = 16.sp, fontWeight = FontWeight.Bold)
-            capabilities.forEach { cap ->
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Text(cap.name, color = Ink, fontSize = 14.sp,
-                        modifier = Modifier.weight(1f))
-                    Text(if (cap.ready) "可用" else "暂不可用",
-                        color = if (cap.ready) Accent else Coral, fontSize = 13.sp)
-                }
-                Text(cap.note, color = SubInk, fontSize = 12.sp)
-            }
-            Spacer(Modifier.height(4.dp))
             Text("任务学习", color = Ink, fontSize = 16.sp, fontWeight = FontWeight.Bold)
             Text(TaskLearning.statsText(), color = SubInk, fontSize = 13.sp)
             TaskLearning.hintFor("").takeIf { it.isNotEmpty() }?.let {
@@ -2283,7 +2258,7 @@ class MainActivity : ComponentActivity() {
             Text("任务日志", color = Ink, fontSize = 16.sp, fontWeight = FontWeight.Bold)
             val logEntries = TaskLog.snapshot()
             if (logEntries.isEmpty()) {
-                Text("还没办过事。在聊天区说一句话，或点上面的工具卡。",
+                Text("还没办过事。在聊天区或工作区底部说一句话就行。",
                     color = SubInk, fontSize = 14.sp)
             } else {
                 logEntries.asReversed().forEach { e ->
