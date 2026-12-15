@@ -659,6 +659,17 @@ class Store(ctx: Context) {
         sp.edit().putBoolean(toolSupportKey(), supported).apply()
     }
 
+    fun loadFavorites(): List<String> = try {
+        val a = JSONArray(str("favorites", "[]"))
+        (0 until a.length()).mapNotNull { a.opt(it) as? String }
+            .filter { it.isNotBlank() }
+    } catch (_: Exception) { emptyList() }
+
+    fun saveFavorites(list: List<String>) {
+        sp.edit().putString("favorites",
+            JSONArray(list.takeLast(200)).toString()).apply()
+    }
+
     fun saveHistory(list: List<Msg>) {
         try {
             sp.edit().putString("history", msgsToJson(cleanMsgs(list)).toString()).apply()

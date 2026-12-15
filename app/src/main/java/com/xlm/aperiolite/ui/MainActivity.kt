@@ -103,7 +103,7 @@ class MainActivity : ComponentActivity() {
 
     override fun onCreate(b: Bundle?) {
         super.onCreate(b)
-        BuiltinPlugins.registerAll(this, 43)
+        BuiltinPlugins.registerAll(this, 45)
         // 通知权限不在打开应用时就讨：设闹钟那一刻才按需申请（见确认执行处）
         setContent { App() }
     }
@@ -153,6 +153,10 @@ class MainActivity : ComponentActivity() {
         var termuxStatus by remember { mutableStateOf("") }
         var chatFontScale by remember { mutableStateOf(store.chatFontScale) }
         var uiScale by remember { mutableStateOf(store.uiScale) }
+        var favorites by remember { mutableStateOf(store.loadFavorites()) }
+        var showFavorites by remember { mutableStateOf(false) }
+        var multiSelect by remember { mutableStateOf(false) }
+        var selectedMsgs by remember { mutableStateOf<Set<Int>>(emptySet()) }
         // 代码插件编辑器（侧边栏→脚本与包）：导入/粘贴/模板都先进编辑器，
         // 看过代码点保存才添加，默认不自动执行、不自动启用
         var pluginToDelete by remember { mutableStateOf<PluginManifest?>(null) }
@@ -282,10 +286,10 @@ class MainActivity : ComponentActivity() {
                     val wasEnabled = PluginRegistry.isEnabled(draft.id)
                     PluginRegistry.unregister(draft.id)
                     val (m, plugin) = BuiltinPlugins.codePack(draft)
-                    val r = PluginRegistry.register(m, plugin, 43)
+                    val r = PluginRegistry.register(m, plugin, 45)
                     if (!r.ok) {
                         val (om, oplugin) = BuiltinPlugins.codePack(existing)
-                        PluginRegistry.register(om, oplugin, 43)
+                        PluginRegistry.register(om, oplugin, 45)
                         PluginRegistry.setEnabled(draft.id, wasEnabled)
                         notice = r.text + "，旧代码保留未改"
                         return@validate
@@ -300,7 +304,7 @@ class MainActivity : ComponentActivity() {
                     return@validate
                 } else {
                     val (m, plugin) = BuiltinPlugins.codePack(draft)
-                    val r = PluginRegistry.register(m, plugin, 43)
+                    val r = PluginRegistry.register(m, plugin, 45)
                     if (!r.ok) { notice = r.text; return@validate }
                     BuiltinPlugins.saveCodePlugins(store,
                         BuiltinPlugins.codePlugins(store) + draft)
@@ -2034,7 +2038,7 @@ class MainActivity : ComponentActivity() {
                             // 关于：版本写清，方便对版
                             SectionCard("关于", "") {
                             Row(verticalAlignment = Alignment.CenterVertically) {
-                            Text("AP2 v0.34.2", color = Ink, fontSize = 15.sp,
+                            Text("AP2 v0.34.4", color = Ink, fontSize = 15.sp,
                                 modifier = Modifier.weight(1f))
                             Text("检查更新", color = Accent, fontSize = 14.sp,
                                 modifier = Modifier.clickable {
@@ -2070,7 +2074,7 @@ class MainActivity : ComponentActivity() {
                                             notice = when {
                                                 latest == null ->
                                                     "检查更新失败：连不上 GitHub"
-                                                !newer -> "已是最新版 v0.34.2"
+                                                !newer -> "已是最新版 v0.34.4"
                                                 else -> "有新版 v" + latest +
                                                     "，已打开构建页"
                                             }
@@ -2763,14 +2767,19 @@ class MainActivity : ComponentActivity() {
                             }
                         ) {
                             itemsIndexed(msgs) { i, m ->
-                                TimelineMsg(m, chatFontScale) {
-                                    when {
-                                        busy -> notice = "正忙着，办完再转工作区"
-                                        pending != null ->
-                                            notice = "先确认或取消当前工具，再转工作区"
-                                        m.text.isBlank() -> notice = "这条还没内容，转不了"
-                                        else -> transferIndex = i
-                                    }
+                                TimelineMsg(m, chatFontScale,
+                                    selected = multiSelect && i in selectedMsgs,
+                                    onClick = {
+                                        if (multiSelect) {
+                                            selectedMsgs =
+                                                if (i in selectedMsgs)
+                                                    selectedMsgs - i
+                                                else selectedMsgs + i
+                                        }
+                                    }) {
+                                    if (m.text.isBlank()) {
+                                        notice = "这条还没内容"
+                                    } else transferIndex = i
                                 }
                             }
                         }
@@ -2795,6 +2804,68 @@ class MainActivity : ComponentActivity() {
                                     notice = "正忙着，办完再处理上下文"
                                 else showContextLimit = true
                             }.padding(horizontal = 8.dp, vertical = 2.dp))
+                    }
+                }
+                if (multiSelect) {
+                    Spacer(Modifier.height(8.dp))
+                    Row(
+                        Modifier.fillMaxWidth().clip(RoundedCornerShape(16.dp))
+                            .background(Color.White.copy(alpha = 0.95f))
+                            .padding(horizontal = 12.dp, vertical = 8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(14.dp)
+                    ) {
+                        Text("已选 " + selectedMsgs.size + " 条", color = Ink,
+                            fontSize = 13.sp, modifier = Modifier.weight(1f))
+                        Text("复制", color = Accent, fontSize = 13.sp,
+                            modifier = Modifier.clickable {
+                                val text = selectedMsgs.sorted()
+                                    .mapNotNull { msgs.getOrNull(it)?.text }
+                                    .joinToString("\n\n")
+                                val cm = getSystemService(
+                                    android.content.Context.CLIPBOARD_SERVICE)
+                                    as android.content.ClipboardManager
+                                cm.setPrimaryClip(android.content.ClipData
+                                    .newPlainText("AP2", text))
+                                notice = "已复制所选"
+                            }.padding(4.dp))
+                        Text("转工作区", color = Accent, fontSize = 13.sp,
+                            modifier = Modifier.clickable {
+                                if (busy || pending != null) {
+                                    notice = "正忙着，办完再转工作区"
+                                } else if (selectedMsgs.isEmpty()) {
+                                    notice = "先点选消息"
+                                } else {
+                                    val ctxMsgs = selectedMsgs.sorted()
+                                        .mapNotNull { msgs.getOrNull(it) }
+                                    val page = WorkPage(
+                                        id = nextWorkId(), title = "多选转入",
+                                        createdAt = java.text.SimpleDateFormat(
+                                            "M月d日 HH:mm", java.util.Locale.CHINA)
+                                            .format(java.util.Date()),
+                                        context = ctxMsgs)
+                                    workPages = (listOf(page) + workPages).take(20)
+                                    store.saveWorkPages(workPages)
+                                    multiSelect = false; selectedMsgs = emptySet()
+                                    openWorkId = page.id; zone = "work"
+                                }
+                            }.padding(4.dp))
+                        Text("删除", color = Coral, fontSize = 13.sp,
+                            modifier = Modifier.clickable {
+                                if (busy || pending != null) {
+                                    notice = "正忙着，办完再删除"
+                                } else {
+                                    msgs = msgs.filterIndexed { i, _ ->
+                                        i !in selectedMsgs }
+                                    store.saveHistory(msgs)
+                                    multiSelect = false; selectedMsgs = emptySet()
+                                    notice = "已删除所选"
+                                }
+                            }.padding(4.dp))
+                        Text("退出", color = Ink, fontSize = 13.sp,
+                            modifier = Modifier.clickable {
+                                multiSelect = false; selectedMsgs = emptySet()
+                            }.padding(4.dp))
                     }
                 }
                 if (notice.isNotEmpty()) {
@@ -3042,6 +3113,15 @@ class MainActivity : ComponentActivity() {
                         Modifier.weight(1f).verticalScroll(rememberScrollState()),
                         verticalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
+                        Text("收藏消息（" + favorites.size + "）", color = Ink,
+                            fontSize = 16.sp, fontWeight = FontWeight.Bold,
+                            modifier = Modifier.fillMaxWidth()
+                                .clip(RoundedCornerShape(14.dp))
+                                .background(Color.White.copy(alpha = 0.55f))
+                                .clickable {
+                                    showSidebar = false; showFavorites = true
+                                }.padding(horizontal = 12.dp, vertical = 10.dp))
+                        Spacer(Modifier.height(6.dp))
                         Text("最近说过", color = Ink, fontSize = 16.sp,
                             fontWeight = FontWeight.Bold)
                         val history = msgs.filter {
@@ -3680,7 +3760,7 @@ class MainActivity : ComponentActivity() {
                                                         store.cloudLastAt =
                                                             System.currentTimeMillis()
                                                         PluginRegistry.clearAll()
-                                                        BuiltinPlugins.registerAll(this@MainActivity, 43)
+                                                        BuiltinPlugins.registerAll(this@MainActivity, 45)
                                                         CapabilityScanner.invalidate()
                                                         capabilityTick++
                                                         "已一键恢复，密钥如失效请重填"
@@ -3700,58 +3780,423 @@ class MainActivity : ComponentActivity() {
                 }
             }
 
-            // 长按对话菜单：转工作，带上下文新建工作页
-            transferIndex?.let { idx ->
-                val contextMsgs = msgs.take(idx + 1).filter { it.text.isNotBlank() }.takeLast(30)
-                Dialog(onDismissRequest = { transferIndex = null }) {
+            if (showFavorites) {
+                Dialog(onDismissRequest = { showFavorites = false }) {
                     Surface(shape = RoundedCornerShape(28.dp), color = Color.White,
                         modifier = Modifier.widthIn(max = 560.dp)) {
                         Column(
-                            Modifier.verticalScroll(rememberScrollState()).padding(22.dp),
-                            verticalArrangement = Arrangement.spacedBy(14.dp)
+                            Modifier.verticalScroll(rememberScrollState())
+                                .padding(20.dp),
+                            verticalArrangement = Arrangement.spacedBy(10.dp)
                         ) {
-                            Text("转到工作区", color = Ink,
-                                fontSize = 18.sp, fontWeight = FontWeight.Bold)
-                            Text(
-                                "带上最近 ${contextMsgs.size} 条上下文，在工作区新建一个工作页，" +
-                                    "聊天区原对话不动。",
-                                color = SubInk, fontSize = 15.sp
-                            )
-                            Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                                OutlinedButton(
-                                    onClick = { transferIndex = null },
-                                    shape = RoundedCornerShape(16.dp),
-                                    modifier = Modifier.weight(1f).height(50.dp)
-                                ) { Text("取消", color = Ink) }
-                                Button(
-                                    onClick = {
-                                        val title = cleanTitle(
-                                            contextMsgs.lastOrNull { it.role == "user" }?.text
-                                                ?: contextMsgs.lastOrNull()?.text ?: "工作页")
-                                        val page = WorkPage(
-                                            id = nextWorkId(),
-                                            title = title,
-                                            createdAt = java.text.SimpleDateFormat(
-                                                "M月d日 HH:mm", java.util.Locale.CHINA
-                                            ).format(java.util.Date()),
-                                            context = contextMsgs
-                                        )
-                                        workPages = (listOf(page) + workPages).take(20)
-                                        store.saveWorkPages(workPages)
-                                        transferIndex = null
-                                        openWorkId = page.id
-                                        zone = "work"
-                                    },
-                                    colors = ButtonDefaults.buttonColors(containerColor = Accent),
-                                    shape = RoundedCornerShape(16.dp),
-                                    modifier = Modifier.weight(1f).height(50.dp)
-                                ) { Text("转工作") }
+                            Text("收藏消息", color = Ink, fontSize = 18.sp,
+                                fontWeight = FontWeight.Bold)
+                            if (favorites.isEmpty()) {
+                                Text("还没有收藏，长按消息点收藏",
+                                    color = SubInk, fontSize = 14.sp)
                             }
+                            favorites.asReversed().forEach { fav ->
+                                Row(verticalAlignment = Alignment.CenterVertically) {
+                                    Text(fav, color = Ink, fontSize = 14.sp,
+                                        modifier = Modifier.weight(1f)
+                                            .clickable { input = fav })
+                                    Text("删除", color = Coral, fontSize = 13.sp,
+                                        modifier = Modifier.clickable {
+                                            favorites = favorites - fav
+                                            store.saveFavorites(favorites)
+                                        }.padding(8.dp))
+                                }
+                            }
+                            OutlinedButton(
+                                onClick = { showFavorites = false },
+                                shape = RoundedCornerShape(16.dp),
+                                modifier = Modifier.fillMaxWidth().height(48.dp)
+                            ) { Text("关闭", color = Ink) }
                         }
                     }
                 }
             }
 
+            // 长按菜单：转工作/复制/重写/删除/引用/朗读，忙时重写删除不串请求
+            transferIndex?.let { idx ->
+                val msg = msgs.getOrNull(idx)
+                if (msg == null) {
+                    transferIndex = null
+                } else {
+                val contextMsgs = msgs.take(idx + 1)
+                    .filter { it.text.isNotBlank() }.takeLast(30)
+                Dialog(onDismissRequest = { transferIndex = null }) {
+                    Surface(shape = RoundedCornerShape(28.dp), color = Color.White,
+                        modifier = Modifier.widthIn(max = 560.dp)) {
+                        Column(
+                            Modifier.padding(20.dp),
+                            verticalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            Text(msg.text.take(80), color = SubInk,
+                                fontSize = 13.sp, maxLines = 2)
+                            val actions = listOf(
+                                "转到工作区", "复制消息", "收藏消息",
+                                if (msg.role == "user") "重写" else "重新生成",
+                                "修改记忆", "播放语音",
+                                "回复", "插入总结", "创建分支",
+                                "消息信息", "多选", "翻译",
+                                "删除")
+                            actions.chunked(3).forEach { row ->
+                                Row(horizontalArrangement =
+                                    Arrangement.spacedBy(10.dp)) {
+                                    row.forEach { label ->
+                                        OutlinedButton(
+                                            onClick = {
+                                                transferIndex = null
+                                                when (label) {
+                                                    "转到工作区" -> {
+                                                        if (busy || pending != null) {
+                                                            notice =
+                                                                "正忙着，办完再转工作区"
+                                                        } else {
+                                                            val title = cleanTitle(
+                                                                contextMsgs.lastOrNull {
+                                                                    it.role == "user"
+                                                                }?.text ?: msg.text)
+                                                            val page = WorkPage(
+                                                                id = nextWorkId(),
+                                                                title = title,
+                                                                createdAt =
+                                                                    java.text
+                                                                        .SimpleDateFormat(
+                                                                            "M月d日 HH:mm",
+                                                                            java.util.Locale
+                                                                                .CHINA)
+                                                                        .format(
+                                                                            java.util.Date()),
+                                                                context = contextMsgs)
+                                                            workPages =
+                                                                (listOf(page) +
+                                                                    workPages).take(20)
+                                                            store.saveWorkPages(
+                                                                workPages)
+                                                            openWorkId = page.id
+                                                            zone = "work"
+                                                        }
+                                                    }
+                                                    "复制消息" -> {
+                                                        val cm = getSystemService(
+                                                            android.content.Context
+                                                                .CLIPBOARD_SERVICE)
+                                                            as android.content
+                                                                .ClipboardManager
+                                                        cm.setPrimaryClip(
+                                                            android.content.ClipData
+                                                                .newPlainText(
+                                                                    "AP2", msg.text))
+                                                        notice = "已复制"
+                                                    }
+                                                    "重写", "重新生成" -> {
+                                                        if (busy || pending != null) {
+                                                            notice =
+                                                                "正忙着，办完再重写"
+                                                        } else if (msg.role ==
+                                                            "user") {
+                                                            input = msg.text
+                                                                .substringBefore(
+                                                                    "\n[附照片")
+                                                            msgs = msgs
+                                                                .filterIndexed {
+                                                                    i, _ -> i != idx }
+                                                            store.saveHistory(msgs)
+                                                            notice =
+                                                                "已填回输入框，改完发送"
+                                                        } else {
+                                                            val userIdx = msgs
+                                                                .take(idx)
+                                                                .indexOfLast {
+                                                                    it.role == "user" }
+                                                            if (userIdx < 0) {
+                                                                notice =
+                                                                    "找不到上一句，重新生成不了"
+                                                            } else {
+                                                                val history =
+                                                                    msgs.take(
+                                                                        userIdx + 1)
+                                                                msgs = history +
+                                                                    Msg("assistant", "")
+                                                                store.saveHistory(
+                                                                    msgs)
+                                                                Stop.reset()
+                                                                busy = true
+                                                                activity =
+                                                                    "正在重新生成…"
+                                                                var reply = ""
+                                                                streamChat(
+                                                                    store, tools,
+                                                                    history,
+                                                                    onChunk = { c ->
+                                                                        reply += c
+                                                                        msgs = msgs
+                                                                            .dropLast(1) +
+                                                                            Msg(
+                                                                                "assistant",
+                                                                                reply)
+                                                                    },
+                                                                    onDone = {
+                                                                        busy = false
+                                                                        if (reply
+                                                                                .isBlank()) {
+                                                                            msgs = msgs
+                                                                                .dropLast(1) +
+                                                                                Msg(
+                                                                                    "assistant",
+                                                                                    "模型没返回内容，再试一次")
+                                                                        }
+                                                                        store
+                                                                            .saveHistory(
+                                                                                msgs)
+                                                                    },
+                                                                    onErr = { err ->
+                                                                        busy = false
+                                                                        msgs = msgs
+                                                                            .dropLast(1) +
+                                                                            Msg(
+                                                                                "assistant",
+                                                                                err)
+                                                                        store
+                                                                            .saveHistory(
+                                                                                msgs)
+                                                                    },
+                                                                    onToolCall =
+                                                                        { nameEn, args,
+                                                                          _ ->
+                                                                            busy = false
+                                                                            val hit =
+                                                                                toolFromModelCall(
+                                                                                    tools,
+                                                                                    nameEn,
+                                                                                    args)
+                                                                            if (hit != null &&
+                                                                                hit.first
+                                                                                    .risk !=
+                                                                                Risk.BLOCK) {
+                                                                                msgs = msgs
+                                                                                    .dropLast(1)
+                                                                                pending = hit
+                                                                                activity =
+                                                                                    "等你确认：" +
+                                                                                        hit.first
+                                                                                            .name
+                                                                            } else {
+                                                                                msgs = msgs
+                                                                                    .dropLast(1) +
+                                                                                    Msg(
+                                                                                        "assistant",
+                                                                                        "重新生成想调用工具，未执行")
+                                                                            }
+                                                                            store
+                                                                                .saveHistory(
+                                                                                    msgs)
+                                                                        })
+                                                            }
+                                                        }
+                                                    }
+                                                    "回复" -> {
+                                                        input = "> " +
+                                                            msg.text.take(120)
+                                                                .replace("\n", " ") +
+                                                            "\n" + input
+                                                        notice = "已引用，写回复后发送"
+                                                    }
+                                                    "播放语音" -> {
+                                                        if (speaker.isFailed()) {
+                                                            notice =
+                                                                speaker.statusText()
+                                                        } else {
+                                                            Stop.reset()
+                                                            speaker.stop()
+                                                            speaker.feed(msg.text)
+                                                            speaker.flush()
+                                                            notice = "正在朗读"
+                                                        }
+                                                    }
+                                                    "收藏消息" -> {
+                                                        if (msg.text in favorites) {
+                                                            notice = "已经收藏过了"
+                                                        } else {
+                                                            favorites =
+                                                                favorites + msg.text
+                                                            store.saveFavorites(
+                                                                favorites)
+                                                            notice =
+                                                                "已收藏，侧边栏可看"
+                                                        }
+                                                    }
+                                                    "修改记忆" -> {
+                                                        memories = store.addMemories(
+                                                            AutoMemory.extract(
+                                                                msg.text),
+                                                            respectDeleted = false)
+                                                        settingsSection = "settings"
+                                                        showSettings = true
+                                                        notice =
+                                                            "在设置记忆里查看/删除"
+                                                    }
+                                                    "插入总结", "翻译" -> {
+                                                        if (busy ||
+                                                            pending != null) {
+                                                            notice =
+                                                                "正忙着，办完再" + label
+                                                        } else if (!useLocal &&
+                                                            (store.apiKey.isBlank() ||
+                                                                store.model
+                                                                    .isBlank())) {
+                                                            notice =
+                                                                "没可用模型，先填模型配置或选本地模型"
+                                                        } else {
+                                                            val prompt =
+                                                                if (label == "翻译")
+                                                                    "把下面这段翻译成中文（已是中文就译成英文），只给译文：\n" +
+                                                                        msg.text
+                                                                else
+                                                                    "总结下面对话到这条为止的要点，简洁列出：\n" +
+                                                                        contextMsgs
+                                                                            .joinToString(
+                                                                                "\n") {
+                                                                                it.role +
+                                                                                    "：" +
+                                                                                    it.text
+                                                                            }
+                                                            msgs = msgs + Msg(
+                                                                "assistant", "")
+                                                            store.saveHistory(msgs)
+                                                            Stop.reset()
+                                                            busy = true
+                                                            activity =
+                                                                "正在" + label + "…"
+                                                            var reply = ""
+                                                            streamChat(
+                                                                store, tools,
+                                                                listOf(Msg(
+                                                                    "user", prompt)),
+                                                                onChunk = { c ->
+                                                                    reply += c
+                                                                    msgs = msgs
+                                                                        .dropLast(1) +
+                                                                        Msg(
+                                                                            "assistant",
+                                                                            reply)
+                                                                },
+                                                                onDone = {
+                                                                    busy = false
+                                                                    if (reply
+                                                                            .isBlank()) {
+                                                                        msgs = msgs
+                                                                            .dropLast(1) +
+                                                                            Msg(
+                                                                                "assistant",
+                                                                                label +
+                                                                                    "没返回，再试一次")
+                                                                    }
+                                                                    store
+                                                                        .saveHistory(
+                                                                            msgs)
+                                                                },
+                                                                onErr = { err ->
+                                                                    busy = false
+                                                                    msgs = msgs
+                                                                        .dropLast(1) +
+                                                                        Msg(
+                                                                            "assistant",
+                                                                            err)
+                                                                    store
+                                                                        .saveHistory(
+                                                                            msgs)
+                                                                },
+                                                                onToolCall =
+                                                                    { _, _, _ ->
+                                                                        busy = false
+                                                                        msgs = msgs
+                                                                            .dropLast(1) +
+                                                                            Msg(
+                                                                                "assistant",
+                                                                                label +
+                                                                                    "时模型想调用工具，未执行")
+                                                                        store
+                                                                            .saveHistory(
+                                                                                msgs)
+                                                                    })
+                                                        }
+                                                    }
+                                                    "创建分支" -> {
+                                                        if (busy ||
+                                                            pending != null) {
+                                                            notice =
+                                                                "正忙着，办完再创建分支"
+                                                        } else {
+                                                            val page = WorkPage(
+                                                                id = nextWorkId(),
+                                                                title = "分支前原对话",
+                                                                createdAt =
+                                                                    java.text
+                                                                        .SimpleDateFormat(
+                                                                            "M月d日 HH:mm",
+                                                                            java.util.Locale
+                                                                                .CHINA)
+                                                                        .format(
+                                                                            java.util.Date()),
+                                                                context = msgs)
+                                                            workPages =
+                                                                (listOf(page) +
+                                                                    workPages).take(20)
+                                                            store.saveWorkPages(
+                                                                workPages)
+                                                            msgs = msgs.take(idx + 1)
+                                                            store.saveHistory(msgs)
+                                                            zone = "chat"
+                                                            notice =
+                                                                "已从这条创建分支，原对话存工作页"
+                                                        }
+                                                    }
+                                                    "消息信息" -> {
+                                                        notice = (if (msg.role ==
+                                                                "user") "我的消息"
+                                                            else "AP2 回复") +
+                                                            " · 第 " + (idx + 1) +
+                                                            " 条 · " +
+                                                            msg.text.length + " 字"
+                                                    }
+                                                    "多选" -> {
+                                                        multiSelect = true
+                                                        selectedMsgs = setOf(idx)
+                                                        notice = "点选消息，下方复制/删除/转工作区"
+                                                    }
+                                                    "删除" -> {
+                                                        if (busy || pending != null) {
+                                                            notice =
+                                                                "正忙着，办完再删除"
+                                                        } else {
+                                                            msgs = msgs
+                                                                .filterIndexed {
+                                                                    i, _ -> i != idx }
+                                                            store.saveHistory(msgs)
+                                                            notice = "已删除这条"
+                                                        }
+                                                    }
+                                                }
+                                            },
+                                            shape = RoundedCornerShape(16.dp),
+                                            modifier = Modifier.weight(1f)
+                                                .height(48.dp)
+                                        ) {
+                                            Text(label,
+                                                color = if (label == "删除")
+                                                    Coral else Ink)
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+                }
+            }
 
 
 
@@ -4295,6 +4740,8 @@ class MainActivity : ComponentActivity() {
     @OptIn(ExperimentalFoundationApi::class)
     @Composable
     private fun TimelineMsg(m: Msg, fontScale: Float = 1f,
+        selected: Boolean = false,
+        onClick: (() -> Unit)? = null,
         onLongPress: (() -> Unit)? = null) {
         val isUser = m.role == "user"
         Row(
@@ -4320,11 +4767,13 @@ class MainActivity : ComponentActivity() {
             Spacer(Modifier.width(10.dp))
             Column(
                 Modifier.weight(1f).clip(RoundedCornerShape(18.dp))
-                    .background(if (isUser) PinkCard else Color.White)
+                    .background(if (selected) Color(0xFFD6EBFF)
+                        else if (isUser) PinkCard else Color.White)
                     .then(
-                        if (onLongPress != null)
+                        if (onLongPress != null || onClick != null)
                             Modifier.combinedClickable(
-                                onClick = {}, onLongClick = onLongPress)
+                                onClick = { onClick?.invoke() },
+                                onLongClick = onLongPress)
                         else Modifier
                     )
                     .padding(horizontal = 14.dp, vertical = 10.dp)
