@@ -339,6 +339,23 @@ class MainActivity : ComponentActivity() {
                     .onFailure { notice = VoiceInput.unavailableText() }
 } else notice = "没给麦克风权限，语音输入用不了。想用去系统设置→应用→AP2→权限里打开麦克风"
         }
+        // 语音输入入口在输入框右键：空输入时是麦克风，说完填字自动变发送键
+        fun startVoice() {
+            if (busy) notice = "正忙着，办完再用语音（免得掐掉正在播报的回复）"
+            else if (pending != null) notice = "先确认或取消当前工具，再用语音"
+            else if (!VoiceInput.available(this@MainActivity)) {
+                notice = VoiceInput.unavailableText()
+            } else if (checkSelfPermission(
+                    android.Manifest.permission.RECORD_AUDIO
+                ) == android.content.pm.PackageManager.PERMISSION_GRANTED
+            ) {
+                speaker.stop()
+                runCatching { voiceLauncher.launch(VoiceInput.intent()) }
+                    .onFailure { notice = VoiceInput.unavailableText() }
+            } else {
+                micPermission.launch(android.Manifest.permission.RECORD_AUDIO)
+            }
+        }
         // 大文件：选文件直接自动分段分析，不问目标
         val fileLauncher = rememberLauncherForActivityResult(
             ActivityResultContracts.OpenDocument()
@@ -1189,7 +1206,7 @@ class MainActivity : ComponentActivity() {
                 // 设置里收起输入浮岛腾地方，但忙碌时必须留着：停止钮任何时候都要够得着
                 if (!showSettings || busy) {
                 Spacer(Modifier.height(8.dp))
-                // 底部工具行：语音/相机/照片/文件四格等宽，均匀铺满整行，简洁不挤
+                // 底部工具行：相机/照片/文件三格等宽，均匀铺满整行，简洁不挤
                 if (pendingImageData.isNotEmpty()) {
                     Row(
                         Modifier.fillMaxWidth().clip(RoundedCornerShape(14.dp))
@@ -1211,29 +1228,6 @@ class MainActivity : ComponentActivity() {
                     Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
-                    Box(
-                        Modifier.weight(1f).clip(RoundedCornerShape(14.dp))
-                            .background(Color.White.copy(alpha = 0.85f))
-                            .semantics { contentDescription = "语音输入" }
-                            .clickable {
-                                if (busy) notice = "正忙着，办完再用语音（免得掐掉正在播报的回复）"
-                                else if (pending != null) notice = "先确认或取消当前工具，再用语音"
-                                else if (!VoiceInput.available(this@MainActivity)) {
-                                    notice = VoiceInput.unavailableText()
-                                } else if (checkSelfPermission(
-                                        android.Manifest.permission.RECORD_AUDIO
-                                    ) == android.content.pm.PackageManager.PERMISSION_GRANTED
-                                ) {
-                                    speaker.stop()
-                                    runCatching { voiceLauncher.launch(VoiceInput.intent()) }
-                                        .onFailure { notice = VoiceInput.unavailableText() }
-                                } else {
-                                    micPermission.launch(android.Manifest.permission.RECORD_AUDIO)
-                                }
-                            }
-                            .padding(horizontal = 4.dp, vertical = 8.dp),
-                        contentAlignment = Alignment.Center
-                    ) { Text("🎤 语音", color = Ink, fontSize = 13.sp, maxLines = 1) }
                     Box(
                         Modifier.weight(1f).clip(RoundedCornerShape(14.dp))
                             .background(Color.White.copy(alpha = 0.85f))
@@ -1318,21 +1312,31 @@ class MainActivity : ComponentActivity() {
                         shape = RoundedCornerShape(24.dp),
                         singleLine = false, maxLines = 3
                     )
+                    // 输入框右键：没字没照片是语音麦克风，填了字（打字或语音转的）自动变发送键
+                    val showMic = input.isBlank() && pendingImageData.isEmpty() &&
+                        !busy && pending == null
                     Box(
                         Modifier.size(48.dp).clip(CircleShape)
                             .background(
-                                Brush.linearGradient(
-                                    if ((input.isBlank() && pendingImageData.isEmpty()) ||
-                                        busy || pending != null)
+                                if (showMic) Brush.linearGradient(
+                                    listOf(Color(0xFFD6EBFF), Color(0xFFBFE0FA)))
+                                else Brush.linearGradient(
+                                    if (busy || pending != null)
                                         listOf(AccentLight.copy(alpha = 0.45f),
                                             Accent.copy(alpha = 0.45f))
                                     else listOf(AccentLight, Accent)
                                 )
                             )
-                            .semantics { contentDescription = "发送" }
-                            .clickable { send() },
+                            .semantics {
+                                contentDescription = if (showMic) "语音输入" else "发送"
+                            }
+                            .clickable { if (showMic) startVoice() else send() },
                         contentAlignment = Alignment.Center
-                    ) { Text("↑", color = Color.White, fontSize = 20.sp, fontWeight = FontWeight.Bold) }
+                    ) {
+                        Text(if (showMic) "🎤" else "↑",
+                            color = if (showMic) Ink else Color.White,
+                            fontSize = 20.sp, fontWeight = FontWeight.Bold)
+                    }
                 }
                 Spacer(Modifier.height(16.dp))
                 } else {
