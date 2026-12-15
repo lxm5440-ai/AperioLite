@@ -172,7 +172,7 @@ class MainActivity : ComponentActivity() {
 
     override fun onCreate(b: Bundle?) {
         super.onCreate(b)
-        BuiltinPlugins.registerAll(this, 56)
+        BuiltinPlugins.registerAll(this, 57)
         // 通知权限不在打开应用时就讨：设闹钟那一刻才按需申请（见确认执行处）
         setContent { App() }
     }
@@ -1930,7 +1930,7 @@ class MainActivity : ComponentActivity() {
                             // 关于：版本写清，方便对版
                             SectionCard("关于", "") {
                             Row(verticalAlignment = Alignment.CenterVertically) {
-                            Text("AP2 v0.41.2", color = Ink, fontSize = 15.sp,
+                            Text("AP2 v0.41.3", color = Ink, fontSize = 15.sp,
                                 modifier = Modifier.weight(1f))
                             Text("检查更新", color = Accent, fontSize = 14.sp,
                                 modifier = Modifier.clickable {
@@ -1975,7 +1975,7 @@ class MainActivity : ComponentActivity() {
                                             notice = when {
                                                 latest == null ->
                                                     "检查更新失败：连不上 GitHub"
-                                                !newer -> "已是最新版 v0.41.2"
+                                                !newer -> "已是最新版 v0.41.3"
                                                 else -> "有新版 v" + latest +
                                                     "，已打开构建页"
                                             }
@@ -4820,9 +4820,6 @@ class MainActivity : ComponentActivity() {
                         }
                     }
                 }
-            }
-        }
-          }
         }
         val settingsContent: @Composable () -> Unit = {
                         Column(
@@ -4874,7 +4871,7 @@ class MainActivity : ComponentActivity() {
                                     ),
                                     "其他" to listOf(
                                         Triple("log", "日志", ""),
-                                        Triple("about", "关于", "v0.41.2")
+                                        Triple("about", "关于", "v0.41.3")
                                     )
                                 ).forEach { (group, rows) ->
                                     Text(group, color = SubInk, fontSize = 13.sp,
@@ -6406,6 +6403,7 @@ class MainActivity : ComponentActivity() {
             // 新建窗口：侧边栏单按钮点开选聊天/工作，选完弹窗隐藏
             dialogContent()
         }
+    }
     }
 
 
