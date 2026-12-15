@@ -92,6 +92,7 @@ class MainActivity : ComponentActivity() {
 
     override fun onCreate(b: Bundle?) {
         super.onCreate(b)
+        BuiltinPlugins.registerAll(29)
         // 通知权限不在打开应用时就讨：设闹钟那一刻才按需申请（见确认执行处）
         setContent { App() }
     }
@@ -1176,6 +1177,23 @@ class MainActivity : ComponentActivity() {
                                         }.onFailure { notice = "打不开提醒设置页" }
                                     }.padding(horizontal = 12.dp, vertical = 8.dp))
                             }
+                            var wakeOn by remember { mutableStateOf(false) }
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                Column(Modifier.weight(1f)) {
+                                    Text("唤醒「小欧小欧」", color = Ink, fontSize = 15.sp)
+                                    Text("前台服务待命听唤醒词，耗电会增加", color = SubInk, fontSize = 13.sp)
+                                }
+                                Switch(checked = wakeOn, onCheckedChange = { on ->
+                                    wakeOn = on
+                                    val intent = android.content.Intent(
+                                        this@MainActivity,
+                                        com.xlm.aperiolite.voice.WakeService::class.java)
+                                    if (on) {
+                                        runCatching { startForegroundService(intent) }
+                                            .onFailure { wakeOn = false; notice = "唤醒服务启动失败" }
+                                    } else stopService(intent)
+                                })
+                            }
                             Row(verticalAlignment = Alignment.CenterVertically) {
                                 Column(Modifier.weight(1f)) {
                                     Text("悬浮窗", color = Ink, fontSize = 15.sp)
@@ -1247,9 +1265,17 @@ class MainActivity : ComponentActivity() {
                             // 关于：版本写清，方便对版
                             Text("关于", color = Ink, fontSize = 16.sp,
                                 fontWeight = FontWeight.Bold)
-                            Text("AP2 v0.26.0 · 原生 Kotlin · 聊天/工作两区 · " +
+                            Text("AP2 v0.27.0 · 原生 Kotlin · 聊天/工作两区 · " +
                                 "右滑开侧边栏，左滑返回",
                                 color = SubInk, fontSize = 13.sp)
+                            Text("检查更新", color = Accent, fontSize = 14.sp,
+                                modifier = Modifier.clickable {
+                                    runCatching {
+                                        startActivity(android.content.Intent(
+                                            android.content.Intent.ACTION_VIEW,
+                                            Uri.parse("https://github.com/lxm5440-ai/AperioLite/actions")))
+                                    }.onFailure { notice = "打不开更新页" }
+                                }.padding(vertical = 6.dp))
                             }
                             if (settingsSection == "account") {
                             // 账号四类：只留应用内能登录的，每类一个入口
