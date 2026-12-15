@@ -11,6 +11,8 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
@@ -102,6 +104,9 @@ class MainActivity : ComponentActivity() {
         var msgs by remember { mutableStateOf(store.loadHistory()) }
         var input by remember { mutableStateOf("") }
         var showSettings by remember { mutableStateOf(false) }
+        // 侧边栏：一界面放不完的都进侧边栏，一区一类
+        var showSidebar by remember { mutableStateOf(false) }
+        var settingsSection by remember { mutableStateOf("settings") }
         var zone by remember { mutableStateOf("chat") } // 只有聊天/工作两区
         var busy by remember { mutableStateOf(false) }
         var pending by remember { mutableStateOf<Pair<Tool, String>?>(null) }
@@ -641,8 +646,16 @@ class MainActivity : ComponentActivity() {
                     .padding(horizontal = if (isTablet) 32.dp else 16.dp)
             ) {
                 Spacer(Modifier.height(if (compactHeight) 8.dp else 18.dp))
-                // 状态行
+                // 状态行：左上角侧边栏入口，历史/工作页/插件/设置/账号/备份/日志都在里面
                 Row(verticalAlignment = Alignment.CenterVertically) {
+                    Box(
+                        Modifier.clip(RoundedCornerShape(14.dp))
+                            .background(Color.White.copy(alpha = 0.8f))
+                            .semantics { contentDescription = "打开侧边栏" }
+                            .clickable { showSidebar = true }
+                            .padding(horizontal = 14.dp, vertical = 6.dp)
+                    ) { Text("☰", color = Ink, fontSize = 16.sp, fontWeight = FontWeight.Bold) }
+                    Spacer(Modifier.width(10.dp))
                     Text(
                         when {
                             pending != null -> "AP2 · 等你确认"
@@ -654,26 +667,14 @@ class MainActivity : ComponentActivity() {
                         color = SubInk, fontSize = 13.sp
                     )
                     Spacer(Modifier.weight(1f))
-                    if (zone == "chat" && !showSettings && msgs.isNotEmpty() && !busy && pending == null) {
+                    if (showSettings) {
                         Box(
                             Modifier.clip(RoundedCornerShape(14.dp))
                                 .background(Color.White.copy(alpha = 0.8f))
-                                .clickable {
-                                    // 新对话只清聊天历史，工作页和任务日志保留
-                                    msgs = emptyList(); store.saveHistory(msgs)
-                                    transferIndex = null; activeWorkId = null
-                                    showSettings = false
-                                }
+                                .clickable { showSettings = false }
                                 .padding(horizontal = 16.dp, vertical = 6.dp)
-                        ) { Text("新对话", color = Ink, fontSize = 13.sp) }
-                        Spacer(Modifier.width(8.dp))
+                        ) { Text("回台面", color = Ink, fontSize = 13.sp) }
                     }
-                    Box(
-                        Modifier.clip(RoundedCornerShape(14.dp))
-                            .background(Color.White.copy(alpha = 0.8f))
-                            .clickable { showSettings = !showSettings }
-                            .padding(horizontal = 16.dp, vertical = 6.dp)
-                    ) { Text(if (showSettings) "回台面" else "设置", color = Ink, fontSize = 13.sp) }
                 }
                 Spacer(Modifier.height(if (compactHeight) 6.dp else 10.dp))
                 // 大标题 + 光球（设置时标题跟着变，不再顶着聊天标题改设置）
@@ -755,7 +756,14 @@ class MainActivity : ComponentActivity() {
                             Modifier.fillMaxSize().verticalScroll(rememberScrollState()),
                             verticalArrangement = Arrangement.spacedBy(12.dp)
                         ) {
-                            Text("设置", color = Ink, fontSize = 20.sp, fontWeight = FontWeight.Bold)
+                            Text(
+                                when (settingsSection) {
+                                    "account" -> "账号"; "backup" -> "备份"
+                                    "plugins" -> "插件"; "log" -> "日志"
+                                    else -> "设置"
+                                },
+                                color = Ink, fontSize = 20.sp, fontWeight = FontWeight.Bold)
+                            if (settingsSection == "settings") {
                             OutlinedTextField(base, { base = it }, label = { Text("接口地址（OpenAI 兼容）") },
                                 modifier = Modifier.fillMaxWidth(), shape = RoundedCornerShape(16.dp))
                             OutlinedTextField(key, { key = it }, label = { Text("API 密钥（系统保险柜加密存）") },
@@ -833,6 +841,8 @@ class MainActivity : ComponentActivity() {
                                     shape = RoundedCornerShape(16.dp)
                                 ) { Text("清空全部记忆", color = Coral) }
                             }
+                            }
+                            if (settingsSection == "account") {
                             // 账号四类：只留应用内能登录的，每类一个入口
                             Text("账号（应用内登录）", color = Ink, fontSize = 16.sp,
                                 fontWeight = FontWeight.Bold)
@@ -977,6 +987,8 @@ class MainActivity : ComponentActivity() {
                                     Text(if (acctBusy) "验证中…" else "验证登录", color = Accent)
                                 }
                             }
+                            }
+                            if (settingsSection == "backup") {
                             // 云备份：登录后一键备份/恢复，自动周期覆盖旧包
                             Text("云备份（坚果云）", color = Ink, fontSize = 16.sp,
                                 fontWeight = FontWeight.Bold)
@@ -1103,6 +1115,47 @@ class MainActivity : ComponentActivity() {
                                     Text("去开启悬浮窗", color = Accent)
                                 }
                             }
+                            }
+                            if (settingsSection == "plugins") {
+                                val manifests = PluginRegistry.manifests()
+                                if (manifests.isEmpty()) {
+                                    Text("还没有插件。口腔录入等以后走插件接，不进核心；" +
+                                        "插件装好后在这里开关，开关你自己管。",
+                                        color = SubInk, fontSize = 14.sp)
+                                } else {
+                                    manifests.forEach { m ->
+                                        Row(verticalAlignment = Alignment.CenterVertically) {
+                                            Column(Modifier.weight(1f)) {
+                                                Text(m.name, color = Ink, fontSize = 15.sp)
+                                                Text("版本 " + m.version, color = SubInk,
+                                                    fontSize = 12.sp)
+                                            }
+                                            Switch(
+                                                checked = PluginRegistry.isEnabled(m.id),
+                                                onCheckedChange = { on ->
+                                                    PluginRegistry.setEnabled(m.id, on)
+                                                    CapabilityScanner.invalidate()
+                                                    capabilityTick++
+                                                })
+                                        }
+                                    }
+                                }
+                                Text("已启用插件工具 " + PluginRegistry.activeTools().size +
+                                    " 个，和核心工具走同一确认闸门。",
+                                    color = SubInk, fontSize = 13.sp)
+                            }
+                            if (settingsSection == "log") {
+                                val entries = TaskLog.snapshot()
+                                if (entries.isEmpty()) {
+                                    Text("还没办过事，日志是空的。",
+                                        color = SubInk, fontSize = 14.sp)
+                                } else {
+                                    entries.asReversed().forEach { e ->
+                                        Text(e, color = SubInk, fontSize = 14.sp)
+                                    }
+                                }
+                            }
+                            if (settingsSection == "settings") {
                             Button(
                                 onClick = {
                                     if (busy) {
@@ -1132,6 +1185,7 @@ class MainActivity : ComponentActivity() {
                                 shape = RoundedCornerShape(16.dp),
                                 modifier = Modifier.fillMaxWidth().height(50.dp)
                             ) { Text("保存", fontSize = 16.sp) }
+                            }
                         }
                     } else if (zone == "work") {
                         WorkZone(
@@ -1344,6 +1398,83 @@ class MainActivity : ComponentActivity() {
                 }
             }
 
+
+            // 侧边栏：一区一类——历史/工作页/插件/设置/账号/备份/日志
+            if (showSidebar) {
+                Box(
+                    Modifier.fillMaxSize()
+                        .background(Color.Black.copy(alpha = 0.35f))
+                        .clickable { showSidebar = false }
+                )
+                Column(
+                    Modifier.fillMaxHeight().fillMaxWidth(0.84f)
+                        .widthIn(max = 340.dp)
+                        .background(Brush.verticalGradient(listOf(Cream, SkyBg)))
+                        .pointerInput(Unit) { detectTapGestures { } }
+                        .verticalScroll(rememberScrollState())
+                        .padding(20.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Text("AP2", color = Ink, fontSize = 22.sp,
+                            fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f))
+                        Text("✕", color = Ink, fontSize = 18.sp,
+                            modifier = Modifier.clickable { showSidebar = false }
+                                .padding(horizontal = 10.dp, vertical = 4.dp))
+                    }
+                    Text("🕘 历史", color = Ink, fontSize = 16.sp, fontWeight = FontWeight.Bold)
+                    Text("＋ 新对话", color = Accent, fontSize = 15.sp,
+                        modifier = Modifier.fillMaxWidth().clickable {
+                            if (busy || pending != null) {
+                                notice = "正忙着，办完再开新对话"
+                            } else {
+                                msgs = emptyList(); store.saveHistory(msgs)
+                                transferIndex = null; activeWorkId = null
+                                zone = "chat"; showSettings = false
+                            }
+                            showSidebar = false
+                        }.padding(vertical = 6.dp))
+                    val history = msgs.filter { it.role == "user" && it.text.isNotBlank() }
+                        .takeLast(8).asReversed()
+                    if (history.isEmpty()) {
+                        Text("还没有对话", color = SubInk, fontSize = 13.sp)
+                    } else {
+                        history.forEach { m ->
+                            Text(m.text.replace("\n", " "), color = Ink, fontSize = 14.sp,
+                                maxLines = 1,
+                                modifier = Modifier.fillMaxWidth().clickable {
+                                    input = m.text.substringBefore("\n[附照片")
+                                    zone = "chat"; showSettings = false
+                                    showSidebar = false
+                                }.padding(vertical = 6.dp))
+                        }
+                    }
+                    Text("📄 工作页", color = Ink, fontSize = 16.sp, fontWeight = FontWeight.Bold)
+                    if (workPages.isEmpty()) {
+                        Text("还没有工作页，聊天长按一条可转进来",
+                            color = SubInk, fontSize = 13.sp)
+                    } else {
+                        workPages.take(8).forEach { page ->
+                            Text(page.title, color = Ink, fontSize = 14.sp, maxLines = 1,
+                                modifier = Modifier.fillMaxWidth().clickable {
+                                    zone = "work"; openWorkId = page.id
+                                    showSettings = false; showSidebar = false
+                                }.padding(vertical = 6.dp))
+                        }
+                    }
+                    listOf(
+                        "plugins" to "🧩 插件", "settings" to "⚙️ 设置",
+                        "account" to "👤 账号", "backup" to "☁️ 备份", "log" to "📋 日志"
+                    ).forEach { (section, label) ->
+                        Text(label, color = Ink, fontSize = 16.sp,
+                            fontWeight = FontWeight.Bold,
+                            modifier = Modifier.fillMaxWidth().clickable {
+                                settingsSection = section; showSettings = true
+                                showSidebar = false
+                            }.padding(vertical = 8.dp))
+                    }
+                }
+            }
 
             // 清除账号确认：密钥清了要重填，先问清
             if (showClearAcctConfirm) {

@@ -349,6 +349,8 @@ object PluginRegistry {
         if (on) enabled += id else enabled -= id
     }
 
+    @Synchronized fun isEnabled(id: String): Boolean = id in enabled
+
     @Synchronized fun activeTools(): List<Tool> =
         plugins.filter { it.manifest.id in enabled }.flatMap { it.tools }
 
