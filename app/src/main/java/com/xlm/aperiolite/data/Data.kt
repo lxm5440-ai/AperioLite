@@ -623,7 +623,7 @@ class Store(ctx: Context) {
     }
     fun appearanceFile(target: String): File? {
         val key = appearanceKey(target) ?: return null
-        val name = str(key, "").substringAfterLast('/').substringAfterLast('\')
+        val name = str(key, "").substringAfterLast('/').substringAfterLast('\\')
         if (name.isBlank() || name.contains("..")) return null
         return File(appearanceDir(), name).takeIf { it.isFile && it.length() > 0 }
     }

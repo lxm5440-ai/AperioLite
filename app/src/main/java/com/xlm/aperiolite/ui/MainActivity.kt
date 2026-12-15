@@ -1946,7 +1946,7 @@ class MainActivity : ComponentActivity() {
                             // 关于：版本写清，方便对版
                             SectionCard("关于", "") {
                             Row(verticalAlignment = Alignment.CenterVertically) {
-                            Text("AP2 v0.41.4", color = Ink, fontSize = 15.sp,
+                            Text("AP2 v0.41.6", color = Ink, fontSize = 15.sp,
                                 modifier = Modifier.weight(1f))
                             Text("检查更新", color = Accent, fontSize = 14.sp,
                                 modifier = Modifier.clickable {
@@ -1991,7 +1991,7 @@ class MainActivity : ComponentActivity() {
                                             notice = when {
                                                 latest == null ->
                                                     "检查更新失败：连不上 GitHub"
-                                                !newer -> "已是最新版 v0.41.4"
+                                                !newer -> "已是最新版 v0.41.6"
                                                 else -> "有新版 v" + latest +
                                                     "，已打开构建页"
                                             }
@@ -4837,6 +4837,7 @@ class MainActivity : ComponentActivity() {
                     }
                 }
         }
+        }
         val settingsContent: @Composable () -> Unit = {
                         Column(
                             Modifier.fillMaxSize().verticalScroll(rememberScrollState()),
@@ -4887,7 +4888,7 @@ class MainActivity : ComponentActivity() {
                                     ),
                                     "其他" to listOf(
                                         Triple("log", "日志", ""),
-                                        Triple("about", "关于", "v0.41.4")
+                                        Triple("about", "关于", "v0.41.6")
                                     )
                                 ).forEach { (group, rows) ->
                                     Text(group, color = SubInk, fontSize = 13.sp,
@@ -6414,15 +6415,16 @@ class MainActivity : ComponentActivity() {
             // 侧边栏参考 AP1：设置固定最底部；系统入口收进设置，侧边栏放自定义快捷区
             // 模型配置只从顶部胶囊进，侧边栏不重复入口
             if (showSidebar) { sidebarContent() }
+            dialogContent()
 
 
             // 新建窗口：侧边栏单按钮点开选聊天/工作，选完弹窗隐藏
-            dialogContent()
         }
     }
+
+
     }
-
-
+    }
     /** 工作区：只放工作页和任务记录；工具卡不显示，通道/能力/权限/账号都在设置里，不占台面。 */
     @Composable
     private fun WorkZone(

@@ -36,3 +36,6 @@
 - 第一报错：`core/MuseRelay.kt:76:57 break/continue in inline lambdas experimental`，`ifEmpty { continue }` 在 inline lambda 里用 continue。
 - 修复（v0.41.4+58）：改普通 if 判断；全仓排查同类 lambda 内 break/continue，仅此一处。教训：循环控制不用在 ifEmpty/ifBlank/let/forEach 等 lambda 里，改 if 或 return@label。
 - 同步优化：云端中转有待回任务时 2 秒轮询，5 分钟后 5 秒，30 分钟后/空闲 30 秒省电；发送后立即同步。
+
+- v0.41.4 run 49476657307 仍失败，本地 Kotlin 实编第一报错：`data/Data.kt:626 incorrect character literal`，反斜杠字符只写了一个。修复 v0.41.5+59 改双反斜杠；教训：python 写 Kotlin 转义后必须本地实编。
+- 本地实编继续定位：MainActivity App() 后多一个 `}` 把类提前关闭，后面成员函数全变 local function 连锁未解析。修复 v0.41.6+60 删多余闭合括号。
