@@ -1683,7 +1683,7 @@ class MainActivity : ComponentActivity() {
             notifPermission = rememberLauncherForActivityResult(
                 ActivityResultContracts.RequestPermission()
             ) { granted ->
-                notice = if (granted) "已开启通知权限" else "没给通知权限，内部提醒可能不弹（系统时钟闹钟不受影响）"
+                notice = if (granted) "已开启通知权限" else "没给通知权限，提醒可能不弹"
             }
             fileLauncher = rememberLauncherForActivityResult(
                 ActivityResultContracts.OpenDocument()
@@ -2357,7 +2357,7 @@ class MainActivity : ComponentActivity() {
                                 as android.app.AlarmManager
                             val exactOk = android.os.Build.VERSION.SDK_INT < 31 ||
                                 alarmMgr.canScheduleExactAlarms()
-                            // 提醒基础功能合并一处，不单独拆通知/精确闹钟
+                            // 提醒基础功能合并一处
                             Row(verticalAlignment = Alignment.CenterVertically) {
                                 Column(Modifier.weight(1f)) {
                                     Text("提醒", color = Ink, fontSize = 15.sp)
@@ -2671,7 +2671,7 @@ class MainActivity : ComponentActivity() {
                                 Column(Modifier.weight(1f)) {
                                     Text("Aperio", color = Ink, fontSize = 20.sp,
                                         fontWeight = FontWeight.Bold)
-                                    Text("v0.53.2 · 浅蓝水彩 · 本机优先的语音 AI 助手",
+                                    Text("v0.53.3 · 浅蓝水彩 · 本机优先的语音 AI 助手",
                                         color = SubInk, fontSize = 12.sp)
                                 }
                             }
@@ -2703,7 +2703,7 @@ class MainActivity : ComponentActivity() {
                             }
                             SectionCard("版本与更新", "") {
                             Row(verticalAlignment = Alignment.CenterVertically) {
-                            Text("Aperio v0.53.2（77）", color = Ink, fontSize = 15.sp,
+                            Text("Aperio v0.53.3（78）", color = Ink, fontSize = 15.sp,
                                 modifier = Modifier.weight(1f))
                             Text("检查更新", color = Accent, fontSize = 14.sp,
                                 modifier = Modifier.clickable {
@@ -2748,7 +2748,7 @@ class MainActivity : ComponentActivity() {
                                             notice = when {
                                                 latest == null ->
                                                     "检查更新失败：连不上 GitHub"
-                                                !newer -> "已是最新版 v0.53.2"
+                                                !newer -> "已是最新版 v0.53.3"
                                                 else -> "有新版 v" + latest +
                                                     "，已打开构建页"
                                             }
@@ -4726,7 +4726,7 @@ class MainActivity : ComponentActivity() {
                                 fontWeight = FontWeight.Bold)
                             Text("来源：" + scriptSource + " · 版本 " + scriptVersion +
                                 "。代码在本机 JS 引擎运行，聊天调用前会先确认；" +
-                                "host 可用 log/now/openApp/setAlarm/httpGet/readFile/writeFile，" +
+                                "host 可用 log/now/openApp/setReminder/httpGet/readFile/writeFile，" +
                                 "删除/发送/付款/终端不提供。",
                                 color = SubInk, fontSize = 13.sp)
                             OutlinedTextField(scriptName, { scriptName = it },
@@ -6466,8 +6466,8 @@ class MainActivity : ComponentActivity() {
                                         Stop.reset(); busy = true; activity = "正在做：" + t.name + "…"
                                         val gen = toolGen
                                         // 通知权限按需申请：只有内部提醒才需要，
-                                        // 系统时钟闹钟不用，不打开应用就弹
-                                        if (t.nameEn == "set_alarm" &&
+                                        // 通知权限按需申请
+                                        if (t.nameEn == "set_reminder" &&
                                             isInternalReminder(txt) &&
                                             android.os.Build.VERSION.SDK_INT >= 33 &&
                                             checkSelfPermission(
@@ -6612,7 +6612,7 @@ class MainActivity : ComponentActivity() {
                                     ),
                                     "其他" to listOf(
                                         Triple("log", "日志", ""),
-                                        Triple("about", "关于", "v0.53.2")
+                                        Triple("about", "关于", "v0.53.3")
                                     )
                                 ).forEach { (group, rows) ->
                                   androidx.compose.runtime.key(group) {

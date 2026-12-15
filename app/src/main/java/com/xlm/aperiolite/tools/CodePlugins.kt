@@ -271,7 +271,7 @@ class CodePluginTool(private val plugin: CodePlugin) : Tool {
 /**
  * 隐藏 WebView JS 引擎。run 在后台线程调用并等结果；
  * 超时 8 秒、用户停止都会销毁页面并明说未完成。
- * host 只给受限能力：日志、时间、开应用、设闹钟、https 读取、
+ * host 只给受限能力：日志、时间、开应用、设提醒、https 读取、
  * 脚本自己目录读写。删除/发送/付款/终端命令不提供，脚本调了明说不支持。
  */
 object ScriptEngine {
@@ -352,10 +352,10 @@ object ScriptEngine {
             if (app.isEmpty()) ToolResult(false, "没说清打开哪个应用，未执行")
             else OpenAppTool().run(ctx, "打开" + app)
         }
-        "set_alarm" -> {
+        "set_reminder" -> {
             val text = args.optString("text").trim().take(60)
-            if (text.isEmpty()) ToolResult(false, "没说清闹钟时间，未执行")
-            else AlarmTool().run(ctx, text)
+            if (text.isEmpty()) ToolResult(false, "没说清提醒时间，未执行")
+            else ReminderTool().run(ctx, text)
         }
         "http_get" -> httpGet(args.optString("url").trim())
         "read_file", "write_file" -> scriptFile(ctx, plugin, action, args)
@@ -420,8 +420,8 @@ object ScriptEngine {
                     return JSON.parse(AP2Host.call('open_app',
                       JSON.stringify({ app: String(n) })));
                   },
-                  setAlarm: function (t) {
-                    return JSON.parse(AP2Host.call('set_alarm',
+                  setReminder: function (t) {
+                    return JSON.parse(AP2Host.call('set_reminder',
                       JSON.stringify({ text: String(t) })));
                   },
                   httpGet: function (u) {
