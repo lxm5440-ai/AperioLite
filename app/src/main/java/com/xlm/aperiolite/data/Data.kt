@@ -28,11 +28,11 @@ data class WorkPage(
 private data class ParsedAccount(val id: String, val server: String, val secretEnc: String)
 
 private val VALID_ROLES = setOf("user", "assistant", "system")
-private const val MAX_HISTORY_MSGS = 200
+private const val MAX_HISTORY_MSGS = 1000
 private const val MAX_MSG_CHARS = 20_000
-private const val MAX_HISTORY_CHARS = 400_000
+private const val MAX_HISTORY_CHARS = 900_000
 private const val MAX_WORK_PAGES = 20
-private const val MAX_WORK_CONTEXT = 30
+private const val MAX_WORK_CONTEXT = 60
 
 /** 不切碎表情等双字字符地取头。 */
 private fun safeTake(text: String, count: Int): String {
@@ -892,8 +892,13 @@ class Store(ctx: Context) {
  * 保留最近的连续一段（不跳段拼凑），最新一条单独超长就截头尾明说，
  * 同角色连发合并、开头不留没头没尾的助手回复，严格接口也不容易报错。
  */
-fun historyForModel(list: List<Msg>, maxMsgs: Int = 30, maxChars: Int = 12000): List<Msg> {
+fun historyForModel(list: List<Msg>, maxMsgs: Int = 400, maxChars: Int = 120_000): List<Msg> {
     if (maxMsgs <= 0 || maxChars <= 0) return emptyList()
+    // 前导（上一段对话核心）永远优先保留，转换成用户引用发给模型，不被截断挤掉
+    val preamble = list.filter {
+        it.role == "system" && it.text.startsWith(ContextBudget.PREAMBLE_PREFIX)
+    }.takeLast(1).map { Msg("user", it.text) }
+    val preambleChars = preamble.sumOf { it.text.length }
     val filtered = list.filter {
         it.text.isNotBlank() && it.role in listOf("user", "assistant")
     }.takeLast(maxMsgs)
@@ -907,15 +912,16 @@ fun historyForModel(list: List<Msg>, maxMsgs: Int = 30, maxChars: Int = 12000): 
     }
     // 从最新往前装，装不下的旧消息整段舍掉，不跳过中间去捡更旧的
     val picked = mutableListOf<Msg>()
-    var remaining = maxChars
+    // 前导占的额度先扣掉，装不下时宁可少带旧消息也不丢前导
+    var remaining = (maxChars - preambleChars).coerceAtLeast(0)
     for (m in merged.asReversed()) {
         when {
             m.text.length <= remaining -> {
                 picked.add(0, m)
                 remaining -= m.text.length
             }
-            picked.isEmpty() -> {
-                picked += m.copy(text = capText(m.text, maxChars))
+            picked.isEmpty() && remaining > 0 -> {
+                picked += m.copy(text = capText(m.text, remaining))
                 remaining = 0
             }
             else -> break
@@ -924,7 +930,91 @@ fun historyForModel(list: List<Msg>, maxMsgs: Int = 30, maxChars: Int = 12000): 
     // 开头是助手回复、后面还有用户消息时舍掉开头，免得严格接口拒收；
     // 只剩助手消息（续写场景）就保留
     while (picked.size > 1 && picked.first().role == "assistant") picked.removeAt(0)
-    return picked
+    return preamble + picked
+}
+
+
+/**
+ * 超长上下文预算：按模型上下文规模给发送额度（字数近似，中文一字约一 token 从严估，
+ * 预留系统提示/工具/回复空间）。未知模型保守给小额度，免得接口直接拒收。
+ * 到上限不静默截断了事：界面弹选择——核心导入工作区作前导，或重新新对话。
+ */
+object ContextBudget {
+    const val PREAMBLE_PREFIX = "【前导·上一段对话核心】"
+
+    fun limitChars(model: String): Int {
+        val m = model.trim().lowercase()
+        return when {
+            m.isEmpty() -> 48_000
+            "glm-5" in m || "1m" in m || "1000k" in m -> 500_000
+            "doubao-seed" in m || "qwen3" in m || "kimi-k2" in m -> 160_000
+            "glm-4.7" in m || "glm-4-long" in m || "moonshot-v1-128k" in m -> 120_000
+            "glm-4" in m || "deepseek" in m || "qwen" in m ||
+                "gpt-4" in m || "claude" in m || "gemini" in m -> 80_000
+            else -> 48_000
+        }
+    }
+
+    fun usageChars(msgs: List<Msg>): Int =
+        msgs.filter { it.text.isNotBlank() && it.role in listOf("user", "assistant", "system") }
+            .sumOf { it.text.length }
+
+    fun ratio(msgs: List<Msg>, model: String): Float =
+        usageChars(msgs).toFloat() / limitChars(model).toFloat()
+
+    fun nearLimit(msgs: List<Msg>, model: String): Boolean = ratio(msgs, model) >= 0.85f
+    fun atLimit(msgs: List<Msg>, model: String): Boolean = ratio(msgs, model) >= 1.0f
+
+    fun usageText(msgs: List<Msg>, model: String): String {
+        val pct = (ratio(msgs, model) * 100).toInt()
+        return "上下文已用约 $pct%（超长上下文，上限按当前模型估算）"
+    }
+
+    /**
+     * 本机自动提取当前对话核心作前导：不靠模型、不联网、立刻完成。
+     * 只摘用户目标/要求、最近结论、未完成事项和自动记忆，敏感串不进前导。
+     */
+    fun corePreamble(msgs: List<Msg>, memories: List<String> = emptyList()): Msg {
+        fun clip(t: String, n: Int): String {
+            val one = t.replace(Regex("\\s+"), " ").trim()
+            return if (one.length <= n) one else one.take(n) + "…"
+        }
+        val clean = msgs.filter {
+            it.text.isNotBlank() && it.role in listOf("user", "assistant") &&
+                !it.text.startsWith(PREAMBLE_PREFIX)
+        }
+        val users = clean.filter { it.role == "user" }
+        val assistants = clean.filter { it.role == "assistant" }
+        val sb = StringBuilder()
+        sb.append(PREAMBLE_PREFIX).append("\n")
+        sb.append("这是上一段超长对话自动提取的核心，作为本工作区对话的前导引用；")
+        sb.append("后续接着办，不要假装记得前导之外的细节。\n")
+        users.firstOrNull()?.let { sb.append("最初目标：").append(clip(it.text, 300)).append("\n") }
+        val recentUsers = users.takeLast(6)
+        if (recentUsers.isNotEmpty()) {
+            sb.append("最近要求：\n")
+            recentUsers.forEach { sb.append("- ").append(clip(it.text, 220)).append("\n") }
+        }
+        assistants.lastOrNull()?.let {
+            sb.append("最近结论：").append(clip(it.text, 600)).append("\n")
+        }
+        val openHints = clean.takeLast(40).filter { m ->
+            listOf("还没", "未完成", "下一步", "待", "继续", "不要", "必须")
+                .any { m.text.contains(it) }
+        }.takeLast(5)
+        if (openHints.isNotEmpty()) {
+            sb.append("未完成/约束：\n")
+            openHints.forEach { sb.append("- ").append(clip(it.text, 200)).append("\n") }
+        }
+        val mem = memories.filter { it.isNotBlank() }.takeLast(10)
+        if (mem.isNotEmpty()) {
+            sb.append("已记住：\n")
+            mem.forEach { sb.append("- ").append(clip(it, 160)).append("\n") }
+        }
+        sb.append("原对话共 ").append(clean.size).append(" 条，核心已导入工作区。")
+        val text = sb.toString()
+        return Msg("system", if (text.length <= 6000) text else text.take(6000) + "…")
+    }
 }
 
 /** 模型是否支持工具调用的自动判断。直达路由（第一层）永远不受影响。 */

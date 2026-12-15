@@ -117,6 +117,9 @@ class MainActivity : ComponentActivity() {
         var workPages by remember { mutableStateOf(store.loadWorkPages()) }
         var openWorkId by remember { mutableStateOf<Long?>(null) }
         var transferIndex by remember { mutableStateOf<Int?>(null) }
+        // 超长上下文到上限：弹选择（核心导入工作区作前导 / 重新新对话 / 继续截断）
+        var showContextLimit by remember { mutableStateOf(false) }
+        var contextBypassChars by remember { mutableStateOf(0) }
         var base by remember { mutableStateOf(store.baseUrl) }
         var key by remember { mutableStateOf(store.apiKey) }
         var model by remember { mutableStateOf(store.model) }
@@ -161,12 +164,21 @@ class MainActivity : ComponentActivity() {
         }
         val listState = rememberLazyListState()
 
+        // 工作页上下文同步时保住前导：前导是工作区对话的引用头，不能被最近消息冲掉
+        fun workContext(old: List<Msg>): List<Msg> {
+            val recent = msgs.filter { m -> m.text.isNotBlank() }.takeLast(59)
+            val preamble = old.firstOrNull {
+                it.role == "system" && it.text.startsWith(ContextBudget.PREAMBLE_PREFIX)
+            } ?: msgs.firstOrNull {
+                it.role == "system" && it.text.startsWith(ContextBudget.PREAMBLE_PREFIX)
+            }
+            return if (preamble == null || recent.any { it.text == preamble.text }) recent
+            else listOf(preamble) + recent
+        }
         fun syncWorkPageById(id: Long?) {
             if (id == null) return
             workPages = workPages.map {
-                if (it.id == id) it.copy(
-                    context = msgs.filter { m -> m.text.isNotBlank() }.takeLast(30)
-                ) else it
+                if (it.id == id) it.copy(context = workContext(it.context)) else it
             }
             store.saveWorkPages(workPages)
         }
@@ -190,7 +202,7 @@ class MainActivity : ComponentActivity() {
                     createdAt = java.text.SimpleDateFormat(
                         "M月d日 HH:mm", java.util.Locale.CHINA
                     ).format(java.util.Date()),
-                    context = msgs.filter { it.text.isNotBlank() }.takeLast(30)
+                    context = workContext(emptyList())
                 )
                 activeWorkId = page.id
                 workPages = (listOf(page) + workPages).take(20)
@@ -520,6 +532,16 @@ class MainActivity : ComponentActivity() {
             // 忙/等确认时发送不许悄悄没反应、也不许覆盖掉正在等确认的工具
             if (busy) { notice = "正忙着，等这一件办完再发（已输入的内容不会丢）"; return }
             if (pending != null) { notice = "先确认或取消当前工具，再发下一句"; return }
+            // 超长上下文到上限：先让用户选，不静默截断；直达工具不靠上下文，不拦
+            val directHit = if (pendingImageData.isEmpty())
+                DirectRouter.route(text, tools) else null
+            if (directHit == null && ContextBudget.atLimit(msgs, model) &&
+                ContextBudget.usageChars(msgs) > contextBypassChars
+            ) {
+                showContextLimit = true
+                notice = "上下文到上限了，先选怎么接着聊（输入不会丢）"
+                return
+            }
             notice = ""; showSettings = false; showZoneChooser = false
             if (pendingImageData.isNotEmpty() &&
                 text.length > LargeFileSegmenter.DIRECT_LIMIT) {
@@ -551,7 +573,7 @@ class MainActivity : ComponentActivity() {
                     createdAt = java.text.SimpleDateFormat(
                         "M月d日 HH:mm", java.util.Locale.CHINA
                     ).format(java.util.Date()),
-                    context = msgs.filter { it.text.isNotBlank() }.takeLast(30)
+                    context = workContext(emptyList())
                 )
                 workId = page.id; activeWorkId = page.id
                 workPages = (listOf(page) + workPages).take(20)
@@ -561,9 +583,7 @@ class MainActivity : ComponentActivity() {
             fun syncWorkPage() {
                 val id = workId ?: return
                 workPages = workPages.map {
-                    if (it.id == id) it.copy(
-                        context = msgs.filter { m -> m.text.isNotBlank() }.takeLast(30)
-                    ) else it
+                    if (it.id == id) it.copy(context = workContext(it.context)) else it
                 }
                 store.saveWorkPages(workPages)
             }
@@ -1393,6 +1413,27 @@ class MainActivity : ComponentActivity() {
                         }
                     }
                 }
+                if (!showSettings && ContextBudget.nearLimit(msgs, model)) {
+                    Spacer(Modifier.height(8.dp))
+                    Row(
+                        Modifier.fillMaxWidth().clip(RoundedCornerShape(14.dp))
+                            .background(Color(0xFFFFE9B8).copy(alpha = 0.85f))
+                            .padding(horizontal = 14.dp, vertical = 8.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(ContextBudget.usageText(msgs, model) +
+                            "，到上限可把核心导入工作区作前导，或重新新对话",
+                            color = Ink, fontSize = 13.sp,
+                            modifier = Modifier.weight(1f))
+                        Text("选择处理", color = Accent, fontSize = 13.sp,
+                            fontWeight = FontWeight.Bold,
+                            modifier = Modifier.clickable {
+                                if (busy || pending != null)
+                                    notice = "正忙着，办完再处理上下文"
+                                else showContextLimit = true
+                            }.padding(horizontal = 8.dp, vertical = 2.dp))
+                    }
+                }
                 if (notice.isNotEmpty()) {
                     Spacer(Modifier.height(8.dp))
                     Text(notice, fontSize = 13.sp,
@@ -1857,6 +1898,91 @@ class MainActivity : ComponentActivity() {
                 }
             }
 
+
+            // 超长上下文到上限的选择：核心导入工作区作前导 / 重新新对话 / 继续截断
+            if (showContextLimit) {
+                Dialog(onDismissRequest = { showContextLimit = false }) {
+                    Surface(shape = RoundedCornerShape(28.dp), color = Color.White,
+                        modifier = Modifier.widthIn(max = 560.dp)) {
+                        Column(
+                            Modifier.verticalScroll(rememberScrollState()).padding(22.dp),
+                            verticalArrangement = Arrangement.spacedBy(14.dp)
+                        ) {
+                            Text("上下文到上限了", color = Ink,
+                                fontSize = 18.sp, fontWeight = FontWeight.Bold)
+                            Text(
+                                ContextBudget.usageText(msgs, model) +
+                                    "。再聊下去旧内容会被截断。选一种接着办，输入框里的内容不会丢：",
+                                color = SubInk, fontSize = 15.sp
+                            )
+                            Button(
+                                onClick = {
+                                    val preamble = ContextBudget.corePreamble(
+                                        msgs, memories.map { it.text })
+                                    val recent = msgs.filter {
+                                        it.text.isNotBlank() &&
+                                            it.role in listOf("user", "assistant")
+                                    }.takeLast(12)
+                                    val title = cleanTitle(
+                                        msgs.lastOrNull { it.role == "user" }?.text
+                                            ?: "超长对话核心")
+                                    val page = WorkPage(
+                                        id = nextWorkId(), title = title,
+                                        createdAt = java.text.SimpleDateFormat(
+                                            "M月d日 HH:mm", java.util.Locale.CHINA
+                                        ).format(java.util.Date()),
+                                        context = listOf(preamble) + recent
+                                    )
+                                    workPages = (listOf(page) + workPages).take(20)
+                                    store.saveWorkPages(workPages)
+                                    // 新的工作区对话只带前导引用，不带整段旧对话
+                                    msgs = listOf(preamble, Msg("assistant",
+                                        "已把上一段对话核心导入工作区「" + title +
+                                            "」，并引用为本对话前导。直接接着说就行。"))
+                                    store.saveHistory(msgs)
+                                    contextBypassChars = 0
+                                    showContextLimit = false
+                                    showSettings = false; showZoneChooser = false
+                                    openWorkId = page.id; zone = "work"
+                                    notice = "已导入工作区，前导已引用"
+                                },
+                                colors = ButtonDefaults.buttonColors(containerColor = Accent),
+                                shape = RoundedCornerShape(16.dp),
+                                modifier = Modifier.fillMaxWidth().height(54.dp)
+                            ) { Text("核心导入工作区，引用为前导") }
+                            OutlinedButton(
+                                onClick = {
+                                    msgs = emptyList(); store.saveHistory(msgs)
+                                    contextBypassChars = 0
+                                    showContextLimit = false
+                                    transferIndex = null; activeWorkId = null
+                                    openWorkId = null; showSettings = false
+                                    zone = "chat"; showZoneChooser = true
+                                    notice = "已开新对话（自动记忆保留）"
+                                },
+                                shape = RoundedCornerShape(16.dp),
+                                modifier = Modifier.fillMaxWidth().height(54.dp)
+                            ) { Text("重新一个新对话", color = Ink) }
+                            OutlinedButton(
+                                onClick = {
+                                    contextBypassChars =
+                                        ContextBudget.usageChars(msgs) +
+                                            ContextBudget.limitChars(model) / 4
+                                    showContextLimit = false
+                                    notice = "继续本对话，超限的旧内容自动截断"
+                                    send()
+                                },
+                                shape = RoundedCornerShape(16.dp),
+                                modifier = Modifier.fillMaxWidth().height(54.dp)
+                            ) { Text("继续本对话（自动截断旧内容）", color = Ink) }
+                            Text("取消", color = SubInk, fontSize = 14.sp,
+                                modifier = Modifier.clickable { showContextLimit = false }
+                                    .padding(vertical = 4.dp))
+                        }
+                    }
+                }
+            }
+
             // 确认卡：写清将执行什么，取消零副作用
             pending?.let { (tool, text) ->
                 Dialog(onDismissRequest = { cancelPending() }) {
@@ -1930,7 +2056,7 @@ class MainActivity : ComponentActivity() {
                                                 pendingWorkId?.let { id ->
                                                     workPages = workPages.map {
                                                         if (it.id == id) it.copy(
-                                                            context = msgs.filter { m -> m.text.isNotBlank() }.takeLast(30)
+                                                            context = workContext(it.context)
                                                         ) else it
                                                     }
                                                     store.saveWorkPages(workPages)
@@ -2238,7 +2364,7 @@ class MainActivity : ComponentActivity() {
                     .padding(horizontal = 14.dp, vertical = 10.dp)
             ) {
                 Text(
-                    if (isUser) "我" else "AP2",
+                    if (m.role == "system") "前导" else if (isUser) "我" else "AP2",
                     color = if (isUser) Color(0xFFB05A7E) else Accent, fontSize = 12.sp
                 )
                 Spacer(Modifier.height(2.dp))
@@ -2368,7 +2494,8 @@ class MainActivity : ComponentActivity() {
             (if (heavy) "你是 AP2，现在是工作区的重任务/长任务模式：先拆步骤，多步推进，每步验证结果，没完成就明说卡在哪，不要假装完成。危险操作等用户确认。"
             else "你是 AP2，普通聊天全能力：能聊也能办事，能直达的工具直接用，失败明说，不要假装成功。") +
                 if (contextHint.isEmpty()) "" else " $contextHint"))
-        val hist = historyForModel(history)
+        val hist = historyForModel(history, maxMsgs = 400,
+            maxChars = ContextBudget.limitChars(store.model))
         hist.forEachIndexed { i, it ->
             if (imageDataUri.isNotEmpty() && i == hist.lastIndex && it.role == "user") {
                 // 附照片：文字+图片一起给图片模型（OpenAI 兼容 image_url 格式）
