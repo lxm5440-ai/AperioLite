@@ -119,6 +119,7 @@ class MainActivity : ComponentActivity() {
         var transferIndex by remember { mutableStateOf<Int?>(null) }
         // 超长上下文到上限：弹选择（核心导入工作区作前导 / 重新新对话 / 继续截断）
         var showContextLimit by remember { mutableStateOf(false) }
+        var showAttach by remember { mutableStateOf(false) }
         var contextBypassChars by remember { mutableStateOf(0) }
         var base by remember { mutableStateOf(store.baseUrl) }
         var key by remember { mutableStateOf(store.apiKey) }
@@ -732,98 +733,14 @@ class MainActivity : ComponentActivity() {
                         ) { Text("回台面", color = Ink, fontSize = 13.sp) }
                     }
                 }
-                Spacer(Modifier.height(if (compactHeight) 6.dp else 10.dp))
-                // 大标题 + 光球（设置时标题跟着变，不再顶着聊天标题改设置）
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    val titleSize = when {
-                        compactHeight -> 22.sp; isTablet -> 40.sp; else -> 32.sp
-                    }
-                    Column(Modifier.weight(1f)) {
-                        if (compactHeight) {
-                            Text(
-                                when {
-                                    showSettings -> "设置"
-                                    zone == "work" -> "办到哪了？"
-                                    else -> "今天想办什么？"
-                                },
-                                color = Ink, fontSize = titleSize,
-                                fontWeight = FontWeight.Bold, maxLines = 1
-                            )
-                        } else {
-                            Text(
-                                when {
-                                    showSettings -> "设置"
-                                    zone == "work" -> "办到"
-                                    else -> "今天想"
-                                },
-                                color = Ink, fontSize = titleSize, fontWeight = FontWeight.Bold
-                            )
-                            Text(
-                                when {
-                                    showSettings -> "在这里改"
-                                    zone == "work" -> "哪了？"
-                                    else -> "办什么？"
-                                },
-                                color = Ink, fontSize = titleSize, fontWeight = FontWeight.Bold
-                            )
-                        }
-                    }
-                    Orb(busy || pending != null,
-                        size = when {
-                            compactHeight -> 48.dp; isTablet -> 96.dp; else -> 84.dp
-                        })
-                }
-                Spacer(Modifier.height(if (compactHeight) 8.dp else 14.dp))
-                // 新对话选择区：选聊天或工作，选完立刻隐藏，不常驻占地方
-                if (showZoneChooser && !showSettings) {
-                    Row(
-                        Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(10.dp)
-                    ) {
-                        Box(
-                            Modifier.weight(1f).clip(RoundedCornerShape(20.dp))
-                                .background(Accent)
-                                .clickable {
-                                    zone = "chat"; showSettings = false
-                                    showZoneChooser = false
-                                }
-                                .padding(horizontal = 16.dp, vertical = 18.dp)
-                        ) {
-                            Column {
-                                Text("💬 聊天", color = Color.White, fontSize = 18.sp,
-                                    fontWeight = FontWeight.Bold)
-                                Text("普通聊天全能力，日常直接说",
-                                    color = Color.White.copy(alpha = 0.85f), fontSize = 13.sp)
-                            }
-                        }
-                        Box(
-                            Modifier.weight(1f).clip(RoundedCornerShape(20.dp))
-                                .background(Color.White.copy(alpha = 0.8f))
-                                .clickable {
-                                    zone = "work"; openWorkId = null
-                                    showSettings = false; showZoneChooser = false
-                                }
-                                .padding(horizontal = 16.dp, vertical = 18.dp)
-                        ) {
-                            Column {
-                                Text("🛠 工作", color = Ink, fontSize = 18.sp,
-                                    fontWeight = FontWeight.Bold)
-                                Text("重任务长任务，建工作页跟踪",
-                                    color = SubInk, fontSize = 13.sp)
-                            }
-                        }
-                    }
-                    Spacer(Modifier.height(6.dp))
-                    Text("选一个开始，选完这里就收起；再开新对话去侧边栏",
-                        color = SubInk, fontSize = 12.sp)
-                }
+                Spacer(Modifier.height(6.dp))
                 Spacer(Modifier.height(10.dp))
-                // 台面卡：聊天/工作两区共用，设置原地替换
+                // 大留白：聊天/工作直接铺在背景上，设置原地替换（设置自带白底区）
                 Box(
                     Modifier.weight(1f).fillMaxWidth()
-                        .clip(RoundedCornerShape(28.dp))
-                        .background(Color.White.copy(alpha = 0.72f))
-                        .padding(16.dp)
+                        .then(if (showSettings) Modifier.clip(RoundedCornerShape(28.dp))
+                            .background(Color.White.copy(alpha = 0.85f))
+                            .padding(16.dp) else Modifier)
                 ) {
                     if (showSettings) {
                         Column(
@@ -837,6 +754,27 @@ class MainActivity : ComponentActivity() {
                                     else -> "设置"
                                 },
                                 color = Ink, fontSize = 20.sp, fontWeight = FontWeight.Bold)
+                            // 设置内分区：账号/备份/插件/日志都放设置，侧边栏不堆
+                            FlowRow(
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                verticalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                listOf("settings" to "设置", "account" to "账号",
+                                    "backup" to "备份", "plugins" to "插件",
+                                    "log" to "日志").forEach { (id, label) ->
+                                    Box(
+                                        Modifier.clip(RoundedCornerShape(999.dp))
+                                            .background(if (settingsSection == id) Accent
+                                                else Color.White.copy(alpha = 0.85f))
+                                            .clickable { settingsSection = id }
+                                            .padding(horizontal = 14.dp, vertical = 6.dp)
+                                    ) {
+                                        Text(label, fontSize = 13.sp,
+                                            color = if (settingsSection == id)
+                                                Color.White else Ink)
+                                    }
+                                }
+                            }
                             if (settingsSection == "settings") {
                             OutlinedTextField(base, { base = it }, label = { Text("接口地址（OpenAI 兼容）") },
                                 modifier = Modifier.fillMaxWidth(), shape = RoundedCornerShape(16.dp))
@@ -1057,7 +995,7 @@ class MainActivity : ComponentActivity() {
                             // 关于：版本写清，方便对版
                             Text("关于", color = Ink, fontSize = 16.sp,
                                 fontWeight = FontWeight.Bold)
-                            Text("AP2 v0.19.0 · 原生 Kotlin · 聊天/工作两区 · " +
+                            Text("AP2 v0.20.0 · 原生 Kotlin · 聊天/工作两区 · " +
                                 "右滑开侧边栏，左滑返回",
                                 color = SubInk, fontSize = 13.sp)
                             }
@@ -1441,12 +1379,17 @@ class MainActivity : ComponentActivity() {
                             }
                         )
                     } else if (msgs.isEmpty()) {
-                        // 空状态简洁：一句话，不放方框快捷卡
+                        // 空状态大留白：一句话
                         Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                            Text("直接说一句话就行。\n聊天、办事都在这，强度大的长按对话转工作区。",
-                                color = SubInk, fontSize = 15.sp,
-                                textAlign = TextAlign.Center,
-                                modifier = Modifier.padding(horizontal = 24.dp))
+                            Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                                Text("今天想办什么？", color = Ink, fontSize = 30.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    textAlign = TextAlign.Center)
+                                Spacer(Modifier.height(10.dp))
+                                Text("直接说一句话就行",
+                                    color = SubInk, fontSize = 14.sp,
+                                    textAlign = TextAlign.Center)
+                            }
                         }
                     } else {
                         // 光轨时间轴
@@ -1495,68 +1438,27 @@ class MainActivity : ComponentActivity() {
                 // 设置里收起输入浮岛腾地方，但忙碌时必须留着：停止钮任何时候都要够得着
                 if (!showSettings || busy) {
                 Spacer(Modifier.height(8.dp))
-                // 底部工具行：相机/照片/文件三格等宽，均匀铺满整行，简洁不挤
-                if (pendingImageData.isNotEmpty()) {
-                    Row(
-                        Modifier.fillMaxWidth().clip(RoundedCornerShape(14.dp))
-                            .background(Color.White.copy(alpha = 0.85f))
-                            .padding(horizontal = 14.dp, vertical = 8.dp),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Text("🖼 已附：" + pendingImageName, color = Ink, fontSize = 13.sp,
-                            maxLines = 1, modifier = Modifier.weight(1f))
-                        Text("取消", color = Coral, fontSize = 13.sp,
-                            modifier = Modifier.clickable {
-                                pendingImageData = ""; pendingImageName = ""
-                                notice = "已取消附照片"
-                            }.padding(horizontal = 8.dp, vertical = 2.dp))
-                    }
-                    Spacer(Modifier.height(8.dp))
-                }
+                // 底部小胶囊：聊天 / 任务
                 Row(
                     Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    horizontalArrangement = Arrangement.Center
                 ) {
-                    Box(
-                        Modifier.weight(1f).clip(RoundedCornerShape(14.dp))
-                            .background(Color.White.copy(alpha = 0.85f))
-                            .semantics { contentDescription = "拍照附图" }
-                            .clickable {
-                                if (busy) notice = "正忙着，等这一件办完再拍照"
-                                else if (pending != null) notice = "先确认或取消当前工具，再拍照"
-                                else launchCamera()
-                            }
-                            .padding(horizontal = 4.dp, vertical = 8.dp),
-                        contentAlignment = Alignment.Center
-                    ) { Text("📷 相机", color = Ink, fontSize = 13.sp, maxLines = 1) }
-                    Box(
-                        Modifier.weight(1f).clip(RoundedCornerShape(14.dp))
-                            .background(Color.White.copy(alpha = 0.85f))
-                            .semantics { contentDescription = "选照片附图" }
-                            .clickable {
-                                if (busy) notice = "正忙着，等这一件办完再选照片"
-                                else if (pending != null) notice = "先确认或取消当前工具，再选照片"
-                                else runCatching { photoLauncher.launch("image/*") }
-                                    .onFailure { notice = "打不开相册选择器" }
-                            }
-                            .padding(horizontal = 4.dp, vertical = 8.dp),
-                        contentAlignment = Alignment.Center
-                    ) { Text("🖼 照片", color = Ink, fontSize = 13.sp, maxLines = 1) }
-                    Box(
-                        Modifier.weight(1f).clip(RoundedCornerShape(14.dp))
-                            .background(Color.White.copy(alpha = 0.85f))
-                            .semantics { contentDescription = "选文件分析" }
-                            .clickable {
-                                if (busy) notice = "正忙着，等这一件办完再分析文件"
-                                else if (pending != null) notice = "先确认或取消当前工具，再分析文件"
-                                else runCatching {
-                                    // 什么文件都能选，选完由分析器判断是不是文本并明说
-                                    fileLauncher.launch(arrayOf("*/*"))
-                                }.onFailure { notice = "打不开文件选择器" }
-                            }
-                            .padding(horizontal = 4.dp, vertical = 8.dp),
-                        contentAlignment = Alignment.Center
-                    ) { Text("📄 文件", color = Ink, fontSize = 13.sp, maxLines = 1) }
+                    listOf("chat" to "💬 聊天", "work" to "🛠 任务").forEach { (id, label) ->
+                        Box(
+                            Modifier.clip(RoundedCornerShape(999.dp))
+                                .background(if (zone == id) Accent
+                                    else Color.White.copy(alpha = 0.85f))
+                                .clickable {
+                                    zone = id; showZoneChooser = false
+                                    if (id == "work") openWorkId = null
+                                }
+                                .padding(horizontal = 18.dp, vertical = 7.dp)
+                        ) {
+                            Text(label, fontSize = 13.sp,
+                                color = if (zone == id) Color.White else Ink)
+                        }
+                        Spacer(Modifier.width(8.dp))
+                    }
                 }
                 Spacer(Modifier.height(10.dp))
                 // 底部悬浮浮岛
@@ -1569,9 +1471,23 @@ class MainActivity : ComponentActivity() {
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
+                    // 加号：相机/照片/文件收进这里，不占台面
                     Box(
                         Modifier.size(44.dp).clip(CircleShape)
-                            .background(if (busy) Coral else Coral.copy(alpha = 0.35f))
+                            .background(Color(0xFFD6EBFF))
+                            .semantics { contentDescription = "添加相机照片文件" }
+                            .clickable {
+                                if (busy) notice = "正忙着，等这一件办完再添加"
+                                else if (pending != null)
+                                    notice = "先确认或取消当前工具，再添加"
+                                else showAttach = true
+                            },
+                        contentAlignment = Alignment.Center
+                    ) { Text("＋", color = Ink, fontSize = 20.sp,
+                        fontWeight = FontWeight.Bold) }
+                    if (busy) Box(
+                        Modifier.size(44.dp).clip(CircleShape)
+                            .background(Coral)
                             .semantics { contentDescription = "停止" }
                             .clickable {
                                 // 没在忙时点停止什么都不做，免得把停止标记留给下一件事
@@ -1597,7 +1513,7 @@ class MainActivity : ComponentActivity() {
                     OutlinedTextField(
                         input, { input = it },
                         modifier = Modifier.weight(1f),
-                        placeholder = { Text(if (zone == "work") "说重任务，发送后新建工作页跟踪…" else "跟 AP2 说一句话…", color = SubInk) },
+                        placeholder = { Text(if (zone == "work") "说个任务…" else "问问 AP2", color = SubInk) },
                         shape = RoundedCornerShape(24.dp),
                         singleLine = false, maxLines = 3
                     )
@@ -1700,17 +1616,12 @@ class MainActivity : ComponentActivity() {
                                 }.padding(vertical = 6.dp))
                         }
                     }
-                    listOf(
-                        "plugins" to "🧩 插件", "settings" to "⚙️ 设置",
-                        "account" to "👤 账号", "backup" to "☁️ 备份", "log" to "📋 日志"
-                    ).forEach { (section, label) ->
-                        Text(label, color = Ink, fontSize = 16.sp,
-                            fontWeight = FontWeight.Bold,
-                            modifier = Modifier.fillMaxWidth().clickable {
-                                settingsSection = section; showSettings = true
-                                showSidebar = false
-                            }.padding(vertical = 8.dp))
-                    }
+                    Text("⚙️ 设置", color = Ink, fontSize = 16.sp,
+                        fontWeight = FontWeight.Bold,
+                        modifier = Modifier.fillMaxWidth().clickable {
+                            settingsSection = "settings"; showSettings = true
+                            showSidebar = false
+                        }.padding(vertical = 8.dp))
                 }
             }
 
@@ -1950,6 +1861,41 @@ class MainActivity : ComponentActivity() {
                 }
             }
 
+
+
+            // 加号菜单：相机/照片/文件
+            if (showAttach) {
+                Dialog(onDismissRequest = { showAttach = false }) {
+                    Surface(shape = RoundedCornerShape(28.dp), color = Color.White,
+                        modifier = Modifier.widthIn(max = 560.dp)) {
+                        Column(
+                            Modifier.padding(22.dp),
+                            verticalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            Text("添加", color = Ink, fontSize = 18.sp,
+                                fontWeight = FontWeight.Bold)
+                            listOf("📷 相机", "🖼 照片", "📄 文件").forEach { label ->
+                                Text(label, color = Ink, fontSize = 16.sp,
+                                    modifier = Modifier.fillMaxWidth().clickable {
+                                        showAttach = false
+                                        when (label) {
+                                            "📷 相机" -> launchCamera()
+                                            "🖼 照片" -> runCatching {
+                                                photoLauncher.launch("image/*")
+                                            }.onFailure { notice = "打不开相册选择器" }
+                                            else -> runCatching {
+                                                fileLauncher.launch(arrayOf("*/*"))
+                                            }.onFailure { notice = "打不开文件选择器" }
+                                        }
+                                    }.padding(vertical = 10.dp))
+                            }
+                            Text("取消", color = SubInk, fontSize = 14.sp,
+                                modifier = Modifier.clickable { showAttach = false }
+                                    .padding(vertical = 4.dp))
+                        }
+                    }
+                }
+            }
 
             // 超长上下文到上限的选择：核心导入工作区作前导 / 重新新对话 / 继续截断
             if (showContextLimit) {
