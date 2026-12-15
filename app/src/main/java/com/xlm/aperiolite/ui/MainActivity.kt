@@ -79,6 +79,7 @@ import com.xlm.aperiolite.backup.GithubBackup
 import com.xlm.aperiolite.backup.LocalBackup
 import com.xlm.aperiolite.backup.MuseRelayBackup
 import com.xlm.aperiolite.local.*
+import com.xlm.aperiolite.voice.InAppRecognizer
 import com.xlm.aperiolite.voice.SentenceSpeaker
 import com.xlm.aperiolite.voice.VoiceInput
 import okhttp3.*
@@ -396,6 +397,28 @@ class MainActivity : ComponentActivity() {
         var callActive by remember { mutableStateOf(false) }
         var callStatus by remember { mutableStateOf("") }
         var callGen by remember { mutableStateOf(0) }
+        // 语音胶囊：应用内识别，识别文字实时进临时气泡，不弹大框
+        var voiceListening by remember { mutableStateOf(false) }
+        var voicePartial by remember { mutableStateOf("") }
+        var voiceForCall by remember { mutableStateOf(false) }
+        var voiceDraftActive by remember { mutableStateOf(false) }
+        // 对话页：侧边栏一页一条，点进对应对话，长按删除/重命名
+        var chatPages by remember { mutableStateOf(store.loadChatPages()) }
+        var currentChatId by remember { mutableStateOf(store.currentChatId) }
+        var chatPageMenu by remember { mutableStateOf<ChatPage?>(null) }
+        var chatRenameTarget by remember { mutableStateOf<ChatPage?>(null) }
+        var chatRenameText by remember { mutableStateOf("") }
+        var chatDeleteTarget by remember { mutableStateOf<ChatPage?>(null) }
+        // 识别回调先占位、函数声明完再赋值（先用后声明编译不过）
+        var onVoicePartial: (String) -> Unit = {}
+        var onVoiceFinal: (String) -> Unit = {}
+        var onVoiceError: (String) -> Unit = {}
+        val voiceRecognizer = remember {
+            InAppRecognizer(this@MainActivity,
+                onPartial = { onVoicePartial(it) },
+                onFinal = { onVoiceFinal(it) },
+                onError = { onVoiceError(it) })
+        }
         var contextBypassChars by remember { mutableStateOf(0) }
         var base by remember { mutableStateOf(store.baseUrl) }
         var key by remember { mutableStateOf(store.apiKey) }
@@ -515,6 +538,8 @@ class MainActivity : ComponentActivity() {
             appearanceTick++
             pcAddress = store.pcAddress
             msgs = store.loadHistory()
+            chatPages = store.loadChatPages()
+            currentChatId = store.currentChatId
             workPages = store.loadWorkPages()
             TaskLog.restore(store.loadTaskLog())
             TaskLearning.restore(parseLearning(store.loadLearning()))
@@ -828,26 +853,36 @@ class MainActivity : ComponentActivity() {
             }.start()
         }
 
-        // 语音输入：说完自动发出；忙/等确认不误发，失败不发
-        val voiceLauncher = rememberLauncherForActivityResult(
-            ActivityResultContracts.StartActivityForResult()
-        ) { result ->
-            val heard = VoiceInput.parseResult(result.data)
-            if (!heard.isNullOrBlank()) {
-                input = heard; notice = ""
-                if (busy || pending != null) {
-                    notice = "正忙着，这句先放输入框，没发"
-                } else voiceAutoSendText = heard
-            } else if (result.resultCode == RESULT_OK) notice = "没听清，再说一次"
+        // 语音输入/通话共用应用内识别：不拉起系统识别大白框，
+        // 识别文字实时进临时气泡，胶囊浮在对话页报状态；说完自动
+        // 发出，忙/等确认不误发，失败不发
+        fun clearVoiceDraft() {
+            if (voiceDraftActive && msgs.lastOrNull()?.role == "user") {
+                msgs = msgs.dropLast(1)
+            }
+            voiceDraftActive = false
+            voicePartial = ""
+        }
+        fun beginListening(forCall: Boolean) {
+            clearVoiceDraft()
+            voiceForCall = forCall
+            voicePartial = ""
+            voiceListening = true
+            msgs = msgs + Msg("user", "🎤 正在听…")
+            voiceDraftActive = true
+            speaker.stop()
+            voiceRecognizer.start()
+        }
+        fun cancelListening() {
+            voiceRecognizer.cancel()
+            voiceListening = false
+            clearVoiceDraft()
         }
         val micPermission = rememberLauncherForActivityResult(
             ActivityResultContracts.RequestPermission()
         ) { granted ->
-            if (granted) {
-                speaker.stop()
-                runCatching { voiceLauncher.launch(VoiceInput.intent()) }
-                    .onFailure { notice = VoiceInput.unavailableText() }
-} else notice = "没给麦克风权限，语音输入用不了。想用去系统设置→应用→Aperio→权限里打开麦克风"
+            if (granted) beginListening(false)
+            else notice = "没给麦克风权限，语音输入用不了。想用去系统设置→应用→Aperio→权限里打开麦克风"
         }
         // 权限引导专用：只申请不顺带干活，申请完明说结果
         val micGuidePermission = rememberLauncherForActivityResult(
@@ -860,9 +895,10 @@ class MainActivity : ComponentActivity() {
         ) { granted ->
             notice = if (granted) "已开启通知权限" else "没给通知权限，闹钟提醒可能不弹"
         }
-        // 语音输入入口在输入框右键：空输入时是麦克风，说完填字自动变发送键
+        // 语音输入入口在输入框右键：空输入时是麦克风，听的时候再点取消
         fun startVoice() {
-            if (busy) notice = "正忙着，办完再用语音（免得掐掉正在播报的回复）"
+            if (voiceListening && !callActive) cancelListening()
+            else if (busy) notice = "正忙着，办完再用语音（免得掐掉正在播报的回复）"
             else if (pending != null) notice = "先确认或取消当前工具，再用语音"
             else if (!VoiceInput.available(this@MainActivity)) {
                 notice = VoiceInput.unavailableText()
@@ -870,14 +906,11 @@ class MainActivity : ComponentActivity() {
                     android.Manifest.permission.RECORD_AUDIO
                 ) == android.content.pm.PackageManager.PERMISSION_GRANTED
             ) {
-                speaker.stop()
-                runCatching { voiceLauncher.launch(VoiceInput.intent()) }
-                    .onFailure { notice = VoiceInput.unavailableText() }
+                beginListening(false)
             } else {
                 micPermission.launch(android.Manifest.permission.RECORD_AUDIO)
             }
         }
-        var callLaunch: () -> Unit = {}
 
         // 实时通话简易循环兜底：听一句→模型回→按句播报→再听；挂断/打断立即停
         fun callListen() {
@@ -892,9 +925,7 @@ class MainActivity : ComponentActivity() {
                 return
             }
             callStatus = "听你说…"
-            speaker.stop()
-            runCatching { callLaunch() }
-                .onFailure { callStatus = VoiceInput.unavailableText() }
+            beginListening(true)
         }
         fun callSend(heard: String) {
             if (!callActive) return
@@ -952,33 +983,119 @@ class MainActivity : ComponentActivity() {
             if (!VoiceInput.available(this@MainActivity)) {
                 notice = VoiceInput.unavailableText(); return
             }
+            // 通话胶囊浮在对话页：先回对话页再开始，不弹大窗
+            zone = "chat"; showSettings = false
+            showSidebar = false; showZoneChooser = false
             callGen++
             callActive = true
             callStatus = if (store.voiceModel.isBlank())
-                "没配通话模型：先用简易循环（系统识别+当前聊天模型+播报），" +
+                "没配通话模型：先用简易循环（应用内识别+当前聊天模型+播报），" +
                     "想换通话模型去模型配置填"
             else "通话模型：" + store.voiceModel
-            // 先让用户看清提示，再开始听
+            // 先让用户看清胶囊提示，再开始听
             android.os.Handler(android.os.Looper.getMainLooper())
                 .postDelayed({ if (callActive) callListen() }, 900L)
         }
         fun endCall() {
             callGen++
             callActive = false; callStatus = ""
+            cancelListening()
             Stop.stop(); speaker.stop(); cancelStream(); toolGen++
             busy = false
         }
-
-
-        val callVoiceLauncher = rememberLauncherForActivityResult(
-            ActivityResultContracts.StartActivityForResult()
-        ) { result ->
-            if (!callActive) return@rememberLauncherForActivityResult
-            val heard = VoiceInput.parseResult(result.data)
-            if (heard != null) callSend(heard)
-            else callStatus = "没听清，点继续听再说"
+        // 识别回调接线：上面函数都声明完了再赋值，胶囊和气泡共用
+        onVoicePartial = { text ->
+            voicePartial = text
+            if (voiceDraftActive && msgs.lastOrNull()?.role == "user") {
+                msgs = msgs.dropLast(1) + Msg("user", text)
+            }
         }
-        callLaunch = { callVoiceLauncher.launch(VoiceInput.intent()) }
+        onVoiceFinal = { heard ->
+            val forCall = voiceForCall
+            voiceListening = false
+            clearVoiceDraft()
+            if (forCall) {
+                if (callActive) callSend(heard)
+            } else {
+                input = heard; notice = ""
+                if (busy || pending != null) {
+                    notice = "正忙着，这句先放输入框，没发"
+                } else voiceAutoSendText = heard
+            }
+        }
+        onVoiceError = { err ->
+            val forCall = voiceForCall
+            voiceListening = false
+            clearVoiceDraft()
+            if (forCall) {
+                if (callActive) callStatus = err + "（点继续听重试，或挂断）"
+            } else notice = err
+        }
+
+        // 对话页：新建/切换/删除，侧边栏一页一条；当前页先存再切
+        fun refreshChatPages() {
+            chatPages = store.loadChatPages()
+            currentChatId = store.currentChatId
+        }
+        fun chatTimeText(ts: Long): String {
+            if (ts <= 0L) return ""
+            val now = java.util.Calendar.getInstance()
+            val cal = java.util.Calendar.getInstance()
+                .apply { timeInMillis = ts }
+            val sameDay =
+                now.get(java.util.Calendar.YEAR) ==
+                    cal.get(java.util.Calendar.YEAR) &&
+                now.get(java.util.Calendar.DAY_OF_YEAR) ==
+                    cal.get(java.util.Calendar.DAY_OF_YEAR)
+            return java.text.SimpleDateFormat(
+                if (sameDay) "HH:mm" else "M月d日 HH:mm",
+                java.util.Locale.CHINA).format(java.util.Date(ts))
+        }
+        fun openChatPage(page: ChatPage) {
+            if (busy || pending != null) {
+                notice = "正忙着，办完再换对话"; return
+            }
+            if (callActive) { notice = "通话中，先挂断再换对话"; return }
+            cancelListening()
+            store.saveHistory(msgs)
+            val loaded = store.switchChatPage(page.id)
+            if (loaded == null) {
+                notice = "这页对话找不到了"; refreshChatPages(); return
+            }
+            msgs = loaded; input = ""
+            transferIndex = null; activeWorkId = null; openWorkId = null
+            zone = "chat"; showSettings = false
+            showZoneChooser = false; showSidebar = false
+            refreshChatPages()
+        }
+        fun newChatPage() {
+            if (busy || pending != null) {
+                notice = "正忙着，办完再开新对话"; return
+            }
+            if (callActive) { notice = "通话中，先挂断再开新对话"; return }
+            cancelListening()
+            store.saveHistory(msgs)
+            store.newChatPage()
+            msgs = emptyList(); input = ""
+            transferIndex = null; activeWorkId = null; openWorkId = null
+            zone = "chat"; showSettings = false
+            showZoneChooser = false; showSidebar = false
+            refreshChatPages()
+        }
+        fun deleteChatPage(page: ChatPage) {
+            if (busy || pending != null) {
+                notice = "正忙着，办完再删除对话"; return
+            }
+            if (callActive) { notice = "通话中，先挂断再删除对话"; return }
+            cancelListening()
+            val wasCurrent = page.id == currentChatId
+            if (!wasCurrent) store.saveHistory(msgs)
+            val (pages, current) = store.deleteChatPage(page.id)
+            chatPages = pages; currentChatId = current.id
+            if (wasCurrent) { msgs = current.msgs; input = "" }
+            chatDeleteTarget = null; chatPageMenu = null
+            notice = "已删除对话「" + page.displayTitle() + "」"
+        }
         // 大文件：选文件直接自动分段分析，不问目标
         val fileLauncher = rememberLauncherForActivityResult(
             ActivityResultContracts.OpenDocument()
@@ -1513,7 +1630,14 @@ class MainActivity : ComponentActivity() {
             }.start()
         }
         DisposableEffect(Unit) {
-            onDispose { speaker.shutdown(); cancelStream() }
+            onDispose {
+                voiceRecognizer.destroy()
+                speaker.shutdown(); cancelStream()
+            }
+        }
+        // 打开侧边栏先刷新对话页列表，标题/首句/时间才是最新
+        LaunchedEffect(showSidebar) {
+            if (showSidebar) refreshChatPages()
         }
         LaunchedEffect(busy) {
             if (!busy) deferredMsg?.let {
@@ -1923,7 +2047,11 @@ class MainActivity : ComponentActivity() {
             LocalDensity provides Density(
                 baseDensity.density * uiScale, baseDensity.fontScale)
         ) {
+        // 设置中段按分区拆小 lambda：每区独立方法，避免单个 lambda 过大（Method too large）。
+        // 状态仍靠闭包捕获同一批 remember 状态，调用顺序与原 if 顺序一致，功能不变。
         val settingsMid: @Composable ColumnScope.() -> Unit = {
+            // 终端分区
+            val settingsTerminal: @Composable ColumnScope.() -> Unit = {
                             if (settingsSection == "terminal") {
                             // 手机终端配置：内置做满不依赖 Termux；已装 Termux 可选
                             val termuxInstalled = remember(resumeTick) {
@@ -2147,10 +2275,15 @@ class MainActivity : ComponentActivity() {
                                 }
                             }
                             }
+            }
+            // 权限分区
+            val settingsPermissions: @Composable ColumnScope.() -> Unit = {
                             if (settingsSection == "permissions") {
                             // 权限就是权限：独立页，只管权限与办事通道，不混模型/通用
                             SectionCard("权限与通道", "只在用到时才需要，不开也能聊天",
                                 listOf(Color.White.copy(alpha = 0.92f), Color(0xFFFFE3EC))) {
+                            // 权限卡：麦克风/通知/唤醒
+                            val permissionsBasic: @Composable ColumnScope.() -> Unit = {
                             Text("只在用到时才需要。相机/照片/文件不用给权限。",
                                 color = SubInk, fontSize = 13.sp)
                             val micOk = checkSelfPermission(
@@ -2226,6 +2359,9 @@ class MainActivity : ComponentActivity() {
                                     } else stopService(intent)
                                 })
                             }
+                            }
+                            // 权限卡：悬浮窗/应用权限/Shizuku/Tailscale
+                            val permissionsOverlay: @Composable ColumnScope.() -> Unit = {
                             Row(verticalAlignment = Alignment.CenterVertically) {
                                 Column(Modifier.weight(1f)) {
                                     Text("悬浮窗", color = Ink, fontSize = 15.sp)
@@ -2344,6 +2480,9 @@ class MainActivity : ComponentActivity() {
                                 }
                             }
                             Spacer(Modifier.height(8.dp))
+                            }
+                            // 权限卡：办事通道
+                            val permissionsChannels: @Composable ColumnScope.() -> Unit = {
                             Text("办事通道（优先用已有的）", color = SubInk, fontSize = 13.sp)
                             val channelStatuses = remember(capabilities, channelTick) {
                                 ChannelPolicy.probe(this@MainActivity)
@@ -2455,7 +2594,14 @@ class MainActivity : ComponentActivity() {
                             }
                             Spacer(Modifier.height(4.dp))
                             }
+                            permissionsBasic()
+                            permissionsOverlay()
+                            permissionsChannels()
                             }
+                            }
+            }
+            // 关于分区
+            val settingsAbout: @Composable ColumnScope.() -> Unit = {
                             if (settingsSection == "about") {
                             // 关于：静态说明放满一屏，介绍/用法/版本/许可都在这
                             SectionCard("关于 Aperio", "") {
@@ -2478,7 +2624,7 @@ class MainActivity : ComponentActivity() {
                                 Column(Modifier.weight(1f)) {
                                     Text("Aperio", color = Ink, fontSize = 20.sp,
                                         fontWeight = FontWeight.Bold)
-                                    Text("v0.52.1 · 浅蓝水彩 · 本机优先的语音 AI 助手",
+                                    Text("v0.53.0 · 浅蓝水彩 · 本机优先的语音 AI 助手",
                                         color = SubInk, fontSize = 12.sp)
                                 }
                             }
@@ -2510,7 +2656,7 @@ class MainActivity : ComponentActivity() {
                             }
                             SectionCard("版本与更新", "") {
                             Row(verticalAlignment = Alignment.CenterVertically) {
-                            Text("Aperio v0.52.1（73）", color = Ink, fontSize = 15.sp,
+                            Text("Aperio v0.53.0（73）", color = Ink, fontSize = 15.sp,
                                 modifier = Modifier.weight(1f))
                             Text("检查更新", color = Accent, fontSize = 14.sp,
                                 modifier = Modifier.clickable {
@@ -2555,7 +2701,7 @@ class MainActivity : ComponentActivity() {
                                             notice = when {
                                                 latest == null ->
                                                     "检查更新失败：连不上 GitHub"
-                                                !newer -> "已是最新版 v0.52.1"
+                                                !newer -> "已是最新版 v0.53.0"
                                                 else -> "有新版 v" + latest +
                                                     "，已打开构建页"
                                             }
@@ -2582,6 +2728,9 @@ class MainActivity : ComponentActivity() {
                                 color = Ink, fontSize = 12.sp, lineHeight = 18.sp)
                             }
                             }
+            }
+            // 账号分区
+            val settingsAccount: @Composable ColumnScope.() -> Unit = {
                             if (settingsSection == "account") {
                             // 账号两类：只留应用内能登录的，每类一个入口
                             SectionCard("账号", "") {
@@ -2751,6 +2900,9 @@ class MainActivity : ComponentActivity() {
                             }
                             }
                             }
+            }
+            // 备份分区（含 startBackup/startRestoreCheck 局部函数）
+            val settingsBackup: @Composable ColumnScope.() -> Unit = {
                             if (settingsSection == "backup") {
                             // 备份/恢复分别三选一：Muse 中转（默认，扫码配对一次）、
                             // GitHub（已填令牌兜底）、本地文件
@@ -2863,6 +3015,8 @@ class MainActivity : ComponentActivity() {
                             }
                             SectionCard("备份与恢复", "") {
                             val museTick = nodeInboxTick
+                            // 备份卡：连接状态与备份/恢复路线选择
+                            val backupRoute: @Composable ColumnScope.() -> Unit = {
                             if (MuseRelay.isPaired(store)) {
                                 Text("Muse 已连接：备份/恢复一键完成，" +
                                     "加密包经中转队列交给 Muse 保存/回传",
@@ -2974,6 +3128,9 @@ class MainActivity : ComponentActivity() {
                                         }
                                     }
                             }
+                            }
+                            // 备份卡：密码与执行按钮
+                            val backupExecute: @Composable ColumnScope.() -> Unit = {
                             Text(when (backupTarget) {
                                 "muse" -> "备份：加密包经 Muse 中转队列保存，覆盖旧备份"
                                 "github" -> "备份：加密包存 GitHub 私有仓库" +
@@ -3082,7 +3239,13 @@ class MainActivity : ComponentActivity() {
                                 }
                             }
                             }
+                            backupRoute()
+                            backupExecute()
                             }
+                            }
+            }
+            // 脚本与包分区
+            val settingsScripts: @Composable ColumnScope.() -> Unit = {
                             if (settingsSection == "scripts") {
                                 // 脚本与包只在这里管：内置包 + 用户真代码插件
                                 val migrationNotice = store.scriptMigrationNotice
@@ -3216,6 +3379,9 @@ class MainActivity : ComponentActivity() {
                                     }
                                 }
                             }
+            }
+            // 设备空间：设备状态卡
+            val settingsDeviceStatus: @Composable ColumnScope.() -> Unit = {
                             if (settingsSection == "device") {
                                 // 设备空间独立页：手机连接电脑端传文件，不进设置
                                 DeviceCard("设备状态",
@@ -3304,9 +3470,16 @@ class MainActivity : ComponentActivity() {
                                         }
                                     }
                                 }
+                            }
+            }
+            // 设备空间：连接电脑端卡
+            val settingsDevicePc: @Composable ColumnScope.() -> Unit = {
+                            if (settingsSection == "device") {
                                 DeviceCard("连接电脑端",
                                     listOf(Color(0xFFF4FAFF), Color(0xFFE3F0FF),
                                         Color(0xFFCDEEDD))) {
+                                    // 连接电脑端卡：模式选择与局域网直连
+                                    val devicePcMode: @Composable ColumnScope.() -> Unit = {
                                     Row(horizontalArrangement =
                                         Arrangement.spacedBy(6.dp),
                                         modifier = Modifier.fillMaxWidth()
@@ -3397,6 +3570,9 @@ class MainActivity : ComponentActivity() {
                                     }
 
                                     }
+                                    }
+                                    // 连接电脑端卡：云端远程状态与扫码
+                                    val devicePcRemoteStatus: @Composable ColumnScope.() -> Unit = {
                                     if (pcLinkMode == "remote") {
                                         Text("出门在外也能操控家里电脑，不用 VPN",
                                             color = SubInk, fontSize = 13.sp)
@@ -3439,6 +3615,11 @@ class MainActivity : ComponentActivity() {
                                                 Text("扫码配对", color = Accent)
                                             }
                                         }
+                                    }
+                                    }
+                                    // 连接电脑端卡：云端远程配对码与同步
+                                    val devicePcRemoteSync: @Composable ColumnScope.() -> Unit = {
+                                    if (pcLinkMode == "remote") {
                                         if (showPcQr) {
                                             val payload = JSONObject()
                                                 .put("app", "AP2")
@@ -3501,6 +3682,9 @@ class MainActivity : ComponentActivity() {
                                             Text("立即同步", color = Accent)
                                         }
                                     }
+                                    }
+                                    // 连接电脑端卡：发命令与状态
+                                    val devicePcCommand: @Composable ColumnScope.() -> Unit = {
                                     // 发命令：两种模式共用，自动按速度分级选路线
                                     OutlinedTextField(pcCmdText,
                                         { pcCmdText = it },
@@ -3573,12 +3757,22 @@ class MainActivity : ComponentActivity() {
                                                 }, contentPadding = PaddingValues(horizontal = 8.dp, vertical = 6.dp)) { Text("取消") }
                                             })
                                     }
+                                    }
+                                    devicePcMode()
+                                    devicePcRemoteStatus()
+                                    devicePcRemoteSync()
+                                    devicePcCommand()
                                 }
                             }
+            }
+            // 设备空间：Muse 接入卡
+            val settingsDeviceMuse: @Composable ColumnScope.() -> Unit = {
                             if (settingsSection == "device") {
                                 DeviceCard("Muse 接入",
                                     listOf(Color(0xFFFFF7FB), Color(0xFFFFE3EC),
                                         Color(0xFFD6EBFF))) {
+                                    // Muse 接入卡：模式选择
+                                    val museModeRow: @Composable ColumnScope.() -> Unit = {
                                     Row(horizontalArrangement =
                                         Arrangement.spacedBy(6.dp),
                                         modifier = Modifier.fillMaxWidth()
@@ -3619,6 +3813,9 @@ class MainActivity : ComponentActivity() {
                                                 }
                                             }
                                     }
+                                    }
+                                    // Muse 接入卡：云端中转
+                                    val museCloud: @Composable ColumnScope.() -> Unit = {
                                     if (museLinkMode == "cloud") {
                                         // 扫码配对一次完成：连接码带齐中转信息，
                                         // 不填令牌；已填令牌保留作 GitHub 兜底
@@ -3731,6 +3928,9 @@ class MainActivity : ComponentActivity() {
                                                 shape = RoundedCornerShape(999.dp))
                                         }
                                     }
+                                    }
+                                    // Muse 接入卡：局域网/Tailscale 与发任务
+                                    val museLanTask: @Composable ColumnScope.() -> Unit = {
                                     if (museLinkMode != "cloud") {
                                     Row(verticalAlignment =
                                         Alignment.CenterVertically) {
@@ -3885,6 +4085,9 @@ class MainActivity : ComponentActivity() {
                                             Text("刷新结果", color = Accent)
                                         }
                                     }
+                                    }
+                                    // Muse 接入卡：任务队列结果
+                                    val museInbox: @Composable ColumnScope.() -> Unit = {
                                     val inbox = remember(nodeInboxTick) {
                                         store.loadNodeInbox()
                                     }
@@ -3984,10 +4187,28 @@ class MainActivity : ComponentActivity() {
                                             }
                                         }
                                     }
+                                    }
+                                    museModeRow()
+                                    museCloud()
+                                    museLanTask()
+                                    museInbox()
                                 }
                             }
+            }
+            settingsTerminal()
+            settingsPermissions()
+            settingsAbout()
+            settingsAccount()
+            settingsBackup()
+            settingsScripts()
+            settingsDeviceStatus()
+            settingsDevicePc()
+            settingsDeviceMuse()
         }
+        // 弹窗按类型拆小 lambda：每个弹窗独立方法，顺序与原 if/let 顺序一致。
         val dialogContent: @Composable () -> Unit = {
+            // 新建窗口选聊天/工作
+            val dialogZoneChooser: @Composable () -> Unit = {
             if (showZoneChooser) {
                 Dialog(onDismissRequest = { showZoneChooser = false }) {
                     Surface(shape = RoundedCornerShape(28.dp), color = Color.White,
@@ -4001,13 +4222,8 @@ class MainActivity : ComponentActivity() {
                                     Modifier.weight(1f).clip(RoundedCornerShape(18.dp))
                                         .background(Brush.horizontalGradient(
                                             listOf(AccentLight, Accent)))
-                                        .clickable {
-                                            msgs = emptyList(); store.saveHistory(msgs)
-                                            transferIndex = null; activeWorkId = null
-                                            openWorkId = null; showSettings = false
-                                            zone = "chat"; showZoneChooser = false
-                                            showSidebar = false
-                                        }.padding(vertical = 14.dp),
+                                        .clickable { newChatPage() }
+                                        .padding(vertical = 14.dp),
                                     contentAlignment = Alignment.Center
                                 ) { Text("聊天", color = Color.White, fontSize = 16.sp,
                                     fontWeight = FontWeight.Bold) }
@@ -4030,6 +4246,158 @@ class MainActivity : ComponentActivity() {
                     }
                 }
             }
+            }
+            // 对话页长按菜单
+            val dialogChatPageMenu: @Composable () -> Unit = {
+            // 对话页长按菜单：重命名/删除
+            chatPageMenu?.let { page ->
+                Dialog(onDismissRequest = { chatPageMenu = null }) {
+                    Surface(shape = RoundedCornerShape(28.dp),
+                        color = Color.White,
+                        modifier = Modifier.widthIn(max = 420.dp)) {
+                        Column(Modifier.padding(22.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Text(page.displayTitle(), color = Ink,
+                                fontSize = 17.sp, fontWeight = FontWeight.Bold,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis)
+                            Text(page.firstLine().ifBlank { "还没有内容" },
+                                color = SubInk, fontSize = 13.sp, maxLines = 2)
+                            OutlinedButton(
+                                onClick = {
+                                    chatRenameText = page.displayTitle()
+                                    chatRenameTarget = page
+                                    chatPageMenu = null
+                                },
+                                shape = RoundedCornerShape(16.dp),
+                                modifier = Modifier.fillMaxWidth()
+                                    .heightIn(min = 48.dp)
+                            , contentPadding = PaddingValues(
+                                horizontal = 8.dp, vertical = 6.dp)) {
+                                Text("重命名", color = Ink)
+                            }
+                            OutlinedButton(
+                                onClick = {
+                                    chatDeleteTarget = page
+                                    chatPageMenu = null
+                                },
+                                shape = RoundedCornerShape(16.dp),
+                                modifier = Modifier.fillMaxWidth()
+                                    .heightIn(min = 48.dp)
+                            , contentPadding = PaddingValues(
+                                horizontal = 8.dp, vertical = 6.dp)) {
+                                Text("删除这页对话", color = Coral)
+                            }
+                            Text("取消", color = SubInk, fontSize = 14.sp,
+                                modifier = Modifier
+                                    .align(Alignment.CenterHorizontally)
+                                    .clickable { chatPageMenu = null }
+                                    .padding(6.dp))
+                        }
+                    }
+                }
+            }
+            }
+            // 对话重命名
+            val dialogChatRename: @Composable () -> Unit = {
+            chatRenameTarget?.let { page ->
+                Dialog(onDismissRequest = { chatRenameTarget = null }) {
+                    Surface(shape = RoundedCornerShape(28.dp),
+                        color = Color.White,
+                        modifier = Modifier.widthIn(max = 420.dp)) {
+                        Column(Modifier.padding(22.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Text("重命名对话", color = Ink, fontSize = 17.sp,
+                                fontWeight = FontWeight.Bold)
+                            OutlinedTextField(
+                                chatRenameText, { chatRenameText = it },
+                                label = { Text("标题") },
+                                singleLine = true,
+                                modifier = Modifier.fillMaxWidth())
+                            Row(horizontalArrangement =
+                                Arrangement.spacedBy(8.dp)) {
+                                OutlinedButton(
+                                    onClick = { chatRenameTarget = null },
+                                    shape = RoundedCornerShape(16.dp),
+                                    modifier = Modifier.weight(1f)
+                                        .heightIn(min = 48.dp)
+                                , contentPadding = PaddingValues(
+                                    horizontal = 8.dp, vertical = 6.dp)) {
+                                    Text("取消", color = Ink)
+                                }
+                                Button(
+                                    onClick = {
+                                        if (chatRenameText.isBlank()) {
+                                            notice = "标题不能为空"
+                                            return@Button
+                                        }
+                                        chatPages = store.renameChatPage(
+                                            page.id, chatRenameText)
+                                        chatRenameTarget = null
+                                        notice = "已重命名"
+                                    },
+                                    colors = ButtonDefaults.buttonColors(
+                                        containerColor = Accent),
+                                    shape = RoundedCornerShape(16.dp),
+                                    modifier = Modifier.weight(1f)
+                                        .heightIn(min = 48.dp)
+                                , contentPadding = PaddingValues(
+                                    horizontal = 8.dp, vertical = 6.dp)) {
+                                    Text("保存")
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            }
+            // 对话删除确认
+            val dialogChatDelete: @Composable () -> Unit = {
+            chatDeleteTarget?.let { page ->
+                Dialog(onDismissRequest = { chatDeleteTarget = null }) {
+                    Surface(shape = RoundedCornerShape(28.dp),
+                        color = Color.White,
+                        modifier = Modifier.widthIn(max = 420.dp)) {
+                        Column(Modifier.padding(22.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Text("删除「" + page.displayTitle() + "」？",
+                                color = Ink, fontSize = 17.sp,
+                                fontWeight = FontWeight.Bold)
+                            Text("这页对话的记录一起删，删了找不回。" +
+                                if (page.id == currentChatId)
+                                    "删的是当前页，会切到最近的另一页。"
+                                else "",
+                                color = SubInk, fontSize = 14.sp)
+                            Row(horizontalArrangement =
+                                Arrangement.spacedBy(8.dp)) {
+                                OutlinedButton(
+                                    onClick = { chatDeleteTarget = null },
+                                    shape = RoundedCornerShape(16.dp),
+                                    modifier = Modifier.weight(1f)
+                                        .heightIn(min = 48.dp)
+                                , contentPadding = PaddingValues(
+                                    horizontal = 8.dp, vertical = 6.dp)) {
+                                    Text("取消", color = Ink)
+                                }
+                                Button(
+                                    onClick = { deleteChatPage(page) },
+                                    colors = ButtonDefaults.buttonColors(
+                                        containerColor = Coral),
+                                    shape = RoundedCornerShape(16.dp),
+                                    modifier = Modifier.weight(1f)
+                                        .heightIn(min = 48.dp)
+                                , contentPadding = PaddingValues(
+                                    horizontal = 8.dp, vertical = 6.dp)) {
+                                    Text("删除")
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            }
+            // 工作列表
+            val dialogWorkList: @Composable () -> Unit = {
             // 工作列表：聊天页小胶囊点开，选已有工作页或新建
             if (showWorkList) {
                 Dialog(onDismissRequest = { showWorkList = false }) {
@@ -4083,6 +4451,9 @@ class MainActivity : ComponentActivity() {
                 }
             }
             // 玻璃 Aperio 已搬到顶部中间胶囊（模型配置），底部不再悬浮重复
+            }
+            // 添加/编辑快捷
+            val dialogShortcutAdd: @Composable () -> Unit = {
             // 快捷模块添加/编辑：应用只选已接入的，脚本选已启用工具，命令填一句话
             if (showShortcutAdd) {
                 Dialog(onDismissRequest = { showShortcutAdd = false }) {
@@ -4092,6 +4463,8 @@ class MainActivity : ComponentActivity() {
                             Modifier.verticalScroll(rememberScrollState()).padding(22.dp),
                             verticalArrangement = Arrangement.spacedBy(8.dp)
                         ) {
+                            // 快捷弹窗：表单
+                            val shortcutForm: @Composable ColumnScope.() -> Unit = {
                             Text(if (shortcutEdit == null) "添加快捷" else "编辑快捷",
                                 color = Ink, fontSize = 18.sp,
                                 fontWeight = FontWeight.Bold)
@@ -4196,6 +4569,9 @@ class MainActivity : ComponentActivity() {
                                     modifier = Modifier.fillMaxWidth(),
                                     shape = RoundedCornerShape(16.dp))
                             }
+                            }
+                            // 快捷弹窗：保存与编辑操作
+                            val shortcutActions: @Composable ColumnScope.() -> Unit = {
                             Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                                 OutlinedButton(
                                     onClick = { showShortcutAdd = false },
@@ -4274,10 +4650,16 @@ class MainActivity : ComponentActivity() {
                                     }
                                 }
                             }
+                            }
+                            shortcutForm()
+                            shortcutActions()
                         }
                     }
                 }
             }
+            }
+            // 代码插件编辑器
+            val dialogScriptEditor: @Composable () -> Unit = {
 
             // 代码插件编辑器：看代码、改代码、测试运行、保存
             if (scriptDraftId != null) {
@@ -4339,6 +4721,9 @@ class MainActivity : ComponentActivity() {
                 }
             }
 
+            }
+            // 删除插件确认
+            val dialogPluginDelete: @Composable () -> Unit = {
             // 删除脚本/包确认：必要项根本没有删除按钮，这里只处理可选/自加
             pluginToDelete?.let { m ->
                 Dialog(onDismissRequest = { pluginToDelete = null }) {
@@ -4386,6 +4771,9 @@ class MainActivity : ComponentActivity() {
                 }
             }
 
+            }
+            // 清除账号确认
+            val dialogClearAccount: @Composable () -> Unit = {
             // 清除账号确认：密钥清了要重填，先问清
             if (showClearAcctConfirm) {
                 Dialog(onDismissRequest = { showClearAcctConfirm = false }) {
@@ -4423,6 +4811,9 @@ class MainActivity : ComponentActivity() {
                 }
             }
 
+            }
+            // 删除记忆确认
+            val dialogMemoryDelete: @Composable () -> Unit = {
             // 删除一条记忆确认：只删记忆，聊天历史不动，删过的不自动复活
             memoryToDelete?.let { m ->
                 Dialog(onDismissRequest = { memoryToDelete = null }) {
@@ -4460,6 +4851,9 @@ class MainActivity : ComponentActivity() {
                 }
             }
 
+            }
+            // 清空记忆确认
+            val dialogClearMemories: @Composable () -> Unit = {
             // 清空全部记忆确认
             if (showClearMemories) {
                 Dialog(onDismissRequest = { showClearMemories = false }) {
@@ -4498,6 +4892,9 @@ class MainActivity : ComponentActivity() {
             }
 
 
+            }
+            // 内置浏览器
+            val dialogBrowser: @Composable () -> Unit = {
             // 内置浏览器：不截取、不记录密码/令牌，用户自己复制回填
             browserUrl?.let { startUrl ->
                 var currentUrl by remember(startUrl) { mutableStateOf(startUrl) }
@@ -4612,6 +5009,9 @@ class MainActivity : ComponentActivity() {
                     }
                 }
             }
+            }
+            // 顶部胶囊选模型
+            val dialogModelMenu: @Composable () -> Unit = {
 
             // 顶部胶囊点开（AP1 式选择模型）：供应商胶囊、模型卡片点选、思考滑杆
             if (showTopMenu) {
@@ -4632,6 +5032,8 @@ class MainActivity : ComponentActivity() {
                             Modifier.verticalScroll(rememberScrollState()).padding(22.dp),
                             verticalArrangement = Arrangement.spacedBy(9.dp)
                         ) {
+                            // 选模型弹窗：标题与供应商胶囊
+                            val modelMenuHeader: @Composable ColumnScope.() -> Unit = {
                             Row(verticalAlignment = Alignment.CenterVertically) {
                                 Text("选择模型", color = Ink, fontSize = 22.sp,
                                     fontWeight = FontWeight.Bold,
@@ -4683,6 +5085,9 @@ class MainActivity : ComponentActivity() {
                                 }
                             }
                             // 模型卡片：点选立即切换
+                            }
+                            // 选模型弹窗：模型卡片
+                            val modelMenuCards: @Composable ColumnScope.() -> Unit = {
                             if (selProvider == "Muse") {
                                 Column(
                                     Modifier.fillMaxWidth()
@@ -4801,6 +5206,9 @@ class MainActivity : ComponentActivity() {
                                 Text("点卡片立即切换到这个模型。",
                                     color = SubInk, fontSize = 13.sp)
                             }
+                            }
+                            // 选模型弹窗：思考深度
+                            val modelMenuThinking: @Composable ColumnScope.() -> Unit = {
                             // 思考深度滑杆
                             Column(
                                 Modifier.fillMaxWidth()
@@ -4844,10 +5252,17 @@ class MainActivity : ComponentActivity() {
                                     )
                                 }
                             }
+                            }
+                            modelMenuHeader()
+                            modelMenuCards()
+                            modelMenuThinking()
                         }
                     }
                 }
             }
+            }
+            // 添加供应商网格
+            val dialogProviderPicker: @Composable () -> Unit = {
 
             // 添加供应商（AP1 式图标网格）：常用 + 中转，点选进一页表单
             if (showProviderPicker) {
@@ -4927,6 +5342,9 @@ class MainActivity : ComponentActivity() {
                 }
             }
 
+            }
+            // 创建供应商表单
+            val dialogProviderCreate: @Composable () -> Unit = {
             // 创建供应商表单：一页填完，保存/测试明显，高级设置可收缩
             draftPreset?.let { preset ->
                 Dialog(onDismissRequest = { draftPreset = null }) {
@@ -4938,6 +5356,8 @@ class MainActivity : ComponentActivity() {
                                 .padding(22.dp),
                             verticalArrangement = Arrangement.spacedBy(9.dp)
                         ) {
+                            // 创建供应商：表单与高级设置
+                            val providerCreateForm: @Composable ColumnScope.() -> Unit = {
                             Row(verticalAlignment = Alignment.CenterVertically) {
                                 Text("‹", color = Ink, fontSize = 26.sp,
                                     modifier = Modifier.clickable {
@@ -5029,6 +5449,9 @@ class MainActivity : ComponentActivity() {
                                         else -> SubInk
                                     })
                             }
+                            }
+                            // 创建供应商：测试/保存按钮
+                            val providerCreateActions: @Composable ColumnScope.() -> Unit = {
                             Row(horizontalArrangement =
                                 Arrangement.spacedBy(8.dp)) {
                                 OutlinedButton(
@@ -5158,10 +5581,16 @@ class MainActivity : ComponentActivity() {
                                         fontWeight = FontWeight.Bold)
                                 }
                             }
+                            }
+                            providerCreateForm()
+                            providerCreateActions()
                         }
                     }
                 }
             }
+            }
+            // 删除模型配置确认
+            val dialogProfileDelete: @Composable () -> Unit = {
 
             // 删除模型配置确认：删当前会自动切换，界面明说切到哪份
             profileToDelete?.let { prof ->
@@ -5213,6 +5642,9 @@ class MainActivity : ComponentActivity() {
                 }
             }
 
+            }
+            // 恢复确认
+            val dialogRestoreConfirm: @Composable () -> Unit = {
             // 一键恢复确认：覆盖本地数据，先问清；来源按恢复自选择走
             if (showRestoreConfirm) {
                 Dialog(onDismissRequest = { showRestoreConfirm = false }) {
@@ -5294,6 +5726,9 @@ class MainActivity : ComponentActivity() {
                     }
                 }
             }
+            }
+            // 收藏消息
+            val dialogFavorites: @Composable () -> Unit = {
 
             if (showFavorites) {
                 Dialog(onDismissRequest = { showFavorites = false }) {
@@ -5332,6 +5767,9 @@ class MainActivity : ComponentActivity() {
                 }
             }
 
+            }
+            // 长按消息动作
+            val dialogMessageActions: @Composable () -> Unit = {
             // 长按菜单：转工作/复制/重写/删除/引用/朗读，忙时重写删除不串请求
             transferIndex?.let { idx ->
                 val msg = msgs.getOrNull(idx)
@@ -5340,30 +5778,11 @@ class MainActivity : ComponentActivity() {
                 } else {
                 val contextMsgs = msgs.take(idx + 1)
                     .filter { it.text.isNotBlank() }.takeLast(30)
-                Dialog(onDismissRequest = { transferIndex = null }) {
-                    Surface(shape = RoundedCornerShape(28.dp), color = Color.White,
-                        modifier = Modifier.widthIn(max = 560.dp)) {
-                        Column(
-                            Modifier.padding(20.dp),
-                            verticalArrangement = Arrangement.spacedBy(10.dp)
-                        ) {
-                            Text(msg.text.take(80), color = SubInk,
-                                fontSize = 13.sp, maxLines = 2)
-                            val actions = listOf(
-                                "转到工作区", "复制消息", "收藏消息",
-                                if (msg.role == "user") "重写" else "重新生成",
-                                "修改记忆", "播放语音",
-                                "回复", "插入总结", "创建分支",
-                                "消息信息", "多选", "翻译",
-                                "删除")
-                            actions.chunked(3).forEach { row ->
-                                Row(horizontalArrangement =
-                                    Arrangement.spacedBy(10.dp)) {
-                                    row.forEach { label ->
-                                        OutlinedButton(
-                                            onClick = {
-                                                transferIndex = null
-                                                when (label) {
+                // 长按动作按组拆局部函数，避免 onClick 的 when 过大；
+                // 三组依次调用，只有命中的那组真正执行，行为与原单个 when 一致。
+                // 转工作区/复制/重写
+                fun messageActionWork(label: String) {
+                    when (label) {
                                                     "转到工作区" -> {
                                                         if (busy || pending != null) {
                                                             notice =
@@ -5512,6 +5931,11 @@ class MainActivity : ComponentActivity() {
                                                             }
                                                         }
                                                     }
+                    }
+                }
+                // 回复/播放/收藏/记忆/总结翻译
+                fun messageActionReply(label: String) {
+                    when (label) {
                                                     "回复" -> {
                                                         input = "> " +
                                                             msg.text.take(120)
@@ -5639,6 +6063,11 @@ class MainActivity : ComponentActivity() {
                                                                     })
                                                         }
                                                     }
+                    }
+                }
+                // 分支/信息/多选/删除
+                fun messageActionBranch(label: String) {
+                    when (label) {
                                                     "创建分支" -> {
                                                         if (busy ||
                                                             pending != null) {
@@ -5694,7 +6123,34 @@ class MainActivity : ComponentActivity() {
                                                             notice = "已删除这条"
                                                         }
                                                     }
-                                                }
+                    }
+                }
+                Dialog(onDismissRequest = { transferIndex = null }) {
+                    Surface(shape = RoundedCornerShape(28.dp), color = Color.White,
+                        modifier = Modifier.widthIn(max = 560.dp)) {
+                        Column(
+                            Modifier.padding(20.dp),
+                            verticalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            Text(msg.text.take(80), color = SubInk,
+                                fontSize = 13.sp, maxLines = 2)
+                            val actions = listOf(
+                                "转到工作区", "复制消息", "收藏消息",
+                                if (msg.role == "user") "重写" else "重新生成",
+                                "修改记忆", "播放语音",
+                                "回复", "插入总结", "创建分支",
+                                "消息信息", "多选", "翻译",
+                                "删除")
+                            actions.chunked(3).forEach { row ->
+                                Row(horizontalArrangement =
+                                    Arrangement.spacedBy(10.dp)) {
+                                    row.forEach { label ->
+                                        OutlinedButton(
+                                            onClick = {
+                                                transferIndex = null
+                                                messageActionWork(label)
+                                                messageActionReply(label)
+                                                messageActionBranch(label)
                                             },
                                             shape = RoundedCornerShape(16.dp),
                                             modifier = Modifier.weight(1f)
@@ -5712,50 +6168,14 @@ class MainActivity : ComponentActivity() {
                 }
                 }
             }
-
-
-
-            // 实时通话界面：大圆状态 + 打断/继续听/挂断
-            if (callActive) {
-                Dialog(onDismissRequest = { endCall() }) {
-                    Surface(shape = RoundedCornerShape(28.dp), color = Color.White,
-                        modifier = Modifier.widthIn(max = 560.dp)) {
-                        Column(
-                            Modifier.padding(24.dp),
-                            horizontalAlignment = Alignment.CenterHorizontally,
-                            verticalArrangement = Arrangement.spacedBy(9.dp)
-                        ) {
-                            Orb(busy, size = 72.dp, avatarBitmap = appearanceBitmaps["avatar"])
-                            Text("实时通话", color = Ink, fontSize = 18.sp,
-                                fontWeight = FontWeight.Bold)
-                            Text(callStatus, color = SubInk, fontSize = 14.sp,
-                                textAlign = TextAlign.Center)
-                            msgs.lastOrNull { it.text.isNotBlank() }?.let {
-                                Text(it.text.take(200), color = Ink, fontSize = 14.sp,
-                                    textAlign = TextAlign.Center)
-                            }
-                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                OutlinedButton(
-                                    onClick = {
-                                        Stop.stop(); speaker.stop(); cancelStream()
-                                        busy = false; Stop.reset(); callListen()
-                                    },
-                                    shape = RoundedCornerShape(16.dp),
-                                    modifier = Modifier.weight(1f).heightIn(min = 44.dp)
-                                , contentPadding = PaddingValues(horizontal = 8.dp, vertical = 6.dp)) { Text("打断 / 继续听", color = Ink) }
-                                Button(
-                                    onClick = { endCall() },
-                                    colors = ButtonDefaults.buttonColors(
-                                        containerColor = Coral),
-                                    shape = RoundedCornerShape(16.dp),
-                                    modifier = Modifier.weight(1f).heightIn(min = 44.dp)
-                                , contentPadding = PaddingValues(horizontal = 8.dp, vertical = 6.dp)) { Text("挂断") }
-                            }
-                        }
-                    }
-                }
             }
 
+
+
+            // 实时通话不再大弹窗：流光玻璃胶囊浮在对话页（见 voiceCapsule）
+
+            // 外观裁剪预览
+            val dialogAppearanceCrop: @Composable () -> Unit = {
             // 外观裁剪预览：拖动滑杆调缩放/位置，保存才写入应用目录
             if (cropTarget != null && cropBitmap != null) {
                 val target = cropTarget!!
@@ -5832,6 +6252,9 @@ class MainActivity : ComponentActivity() {
                     }
                 }
             }
+            }
+            // 加号菜单
+            val dialogAttach: @Composable () -> Unit = {
 
             // 加号菜单：相机/照片/文件
             if (showAttach) {
@@ -5866,6 +6289,9 @@ class MainActivity : ComponentActivity() {
                     }
                 }
             }
+            }
+            // 超长上下文处理选择
+            val dialogContextLimit: @Composable () -> Unit = {
 
             // 超长上下文到上限的选择：核心导入工作区作前导 / 重新新对话 / 继续截断
             if (showContextLimit) {
@@ -5920,7 +6346,7 @@ class MainActivity : ComponentActivity() {
                             , contentPadding = PaddingValues(horizontal = 8.dp, vertical = 6.dp)) { Text("核心导入工作区，引用为前导") }
                             OutlinedButton(
                                 onClick = {
-                                    msgs = emptyList(); store.saveHistory(msgs)
+                                    newChatPage()
                                     contextBypassChars = 0
                                     showContextLimit = false
                                     transferIndex = null; activeWorkId = null
@@ -5950,6 +6376,9 @@ class MainActivity : ComponentActivity() {
                     }
                 }
             }
+            }
+            // 工具执行确认卡
+            val dialogPendingConfirm: @Composable () -> Unit = {
 
             // 确认卡：写清将执行什么，取消零副作用
             pending?.let { (tool, text) ->
@@ -6043,12 +6472,36 @@ class MainActivity : ComponentActivity() {
                     }
                 }
         }
+            }
+            dialogZoneChooser()
+            dialogChatPageMenu()
+            dialogChatRename()
+            dialogChatDelete()
+            dialogWorkList()
+            dialogShortcutAdd()
+            dialogScriptEditor()
+            dialogPluginDelete()
+            dialogClearAccount()
+            dialogMemoryDelete()
+            dialogClearMemories()
+            dialogBrowser()
+            dialogModelMenu()
+            dialogProviderPicker()
+            dialogProviderCreate()
+            dialogProfileDelete()
+            dialogRestoreConfirm()
+            dialogFavorites()
+            dialogMessageActions()
+            dialogAppearanceCrop()
+            dialogAttach()
+            dialogContextLimit()
+            dialogPendingConfirm()
         }
+        // 设置页按分区拆小 lambda（ColumnScope），模型区再按卡拆；
+        // settingsMid() 仍在原位置调用（应用接入之后、日志之前）。
         val settingsContent: @Composable () -> Unit = {
-                        Column(
-                            Modifier.fillMaxSize().verticalScroll(rememberScrollState()),
-                            verticalArrangement = Arrangement.spacedBy(8.dp)
-                        ) {
+            // 设置标题与返回
+            val settingsHeader: @Composable ColumnScope.() -> Unit = {
                             Text(
                                 when (settingsSection) {
                                     "model" -> "模型配置"
@@ -6077,6 +6530,9 @@ class MainActivity : ComponentActivity() {
                                         settingsSection = "settings"
                                     }.padding(vertical = 4.dp))
                             }
+            }
+            // 设置列表
+            val settingsList: @Composable ColumnScope.() -> Unit = {
                             if (settingsSection == "settings") {
                                 listOf(
                                     "常用" to listOf(
@@ -6097,7 +6553,7 @@ class MainActivity : ComponentActivity() {
                                     ),
                                     "其他" to listOf(
                                         Triple("log", "日志", ""),
-                                        Triple("about", "关于", "v0.52.1")
+                                        Triple("about", "关于", "v0.53.0")
                                     )
                                 ).forEach { (group, rows) ->
                                   androidx.compose.runtime.key(group) {
@@ -6169,6 +6625,9 @@ class MainActivity : ComponentActivity() {
                                   }
                                 }
                             }
+            }
+            // 模型区：配置列表卡
+            val settingsModelProfiles: @Composable ColumnScope.() -> Unit = {
                             if (settingsSection == "model") {
                             SectionCard("模型配置", "像 AP1 一样多份接口配置，各存各的密钥和思考程度") {
                             profiles.forEach { prof ->
@@ -6293,7 +6752,14 @@ class MainActivity : ComponentActivity() {
                                     fontWeight = FontWeight.Bold)
                             }
                             }
+                            }
+            }
+            // 模型区：当前配置卡
+            val settingsModelCurrent: @Composable ColumnScope.() -> Unit = {
+                            if (settingsSection == "model") {
                             SectionCard("当前配置", "名称、接口、模型、实时通话语音模型") {
+                            // 当前配置卡：字段与测试/拉模型列表
+                            val modelCurrentFields: @Composable ColumnScope.() -> Unit = {
                             OutlinedTextField(profileName, { profileName = it },
                                 label = { Text("配置名称") },
                                 modifier = Modifier.fillMaxWidth(),
@@ -6372,6 +6838,9 @@ class MainActivity : ComponentActivity() {
                                 Text(if (modelListBusy) "拉取中…" else "拉取模型列表点选",
                                     color = Accent, maxLines = 1)
                             }
+                            }
+                            // 当前配置卡：模型列表/语音/思考程度
+                            val modelCurrentVoiceThinking: @Composable ColumnScope.() -> Unit = {
                             if (modelList.isNotEmpty()) {
                                 OutlinedTextField(modelListQuery,
                                     { modelListQuery = it },
@@ -6475,6 +6944,14 @@ class MainActivity : ComponentActivity() {
                                 color = SubInk, fontSize = 13.sp
                             )
                             }
+                            modelCurrentFields()
+                            modelCurrentVoiceThinking()
+                            }
+                            }
+            }
+            // 模型区：本地模型卡
+            val settingsModelLocal: @Composable ColumnScope.() -> Unit = {
+                            if (settingsSection == "model") {
                             SectionCard("本地模型", "下载后断网可用 · 不支持工具调用") {
                             val tick = localTick
                             LocalModels.catalog.forEach { info ->
@@ -6616,6 +7093,9 @@ class MainActivity : ComponentActivity() {
                             , contentPadding = PaddingValues(horizontal = 8.dp, vertical = 6.dp)) { Text("导入本地模型文件（GGUF）", color = Ink) }
                             }
                             }
+            }
+            // 外观分区
+            val settingsAppearance: @Composable ColumnScope.() -> Unit = {
                             if (settingsSection == "appearance") {
                             SectionCard("外观", "",
                                 listOf(Color.White.copy(alpha = 0.92f), Color(0xFFFFF0C9))) {
@@ -6731,6 +7211,9 @@ class MainActivity : ComponentActivity() {
                             }
                             }
                             }
+            }
+            // 通用分区
+            val settingsGeneral: @Composable ColumnScope.() -> Unit = {
                             if (settingsSection == "general") {
                             SectionCard("通用", "") {
                             Text("聊天字号（聊天区双指缩放也能调）",
@@ -6788,6 +7271,9 @@ class MainActivity : ComponentActivity() {
                             }
                             // 自动记忆：对话自动提取、本机存、相关时喂回，可看可删
                             }
+            }
+            // 记忆分区
+            val settingsMemory: @Composable ColumnScope.() -> Unit = {
                             if (settingsSection == "memory") {
                             SectionCard("记忆", "",
                                 listOf(Color.White.copy(alpha = 0.92f), Color(0xFFCDEEDD))) {
@@ -6835,6 +7321,9 @@ class MainActivity : ComponentActivity() {
                             }
                             }
                             }
+            }
+            // 应用接入分区
+            val settingsAppAccess: @Composable ColumnScope.() -> Unit = {
                             if (settingsSection == "appaccess") {
                             SectionCard("应用接入", "自选接入哪些应用，未接入不操作",
                                 listOf(Color.White.copy(alpha = 0.92f), Color(0xFFD6EBFF))) {
@@ -6933,7 +7422,9 @@ class MainActivity : ComponentActivity() {
                             }
                             }
                             }
-                            settingsMid()
+            }
+            // 日志分区
+            val settingsLog: @Composable ColumnScope.() -> Unit = {
                             if (settingsSection == "log") {
                                 // 任务学习/日志只放这里，不占对话和工作台面
                                 SectionCard("任务学习", "") {
@@ -6958,6 +7449,9 @@ class MainActivity : ComponentActivity() {
                                 }
                                 }
                             }
+            }
+            // 模型区：保存栏
+            val settingsModelSave: @Composable ColumnScope.() -> Unit = {
                             if (settingsSection == "model") {
                             if (modelTestResult.isNotEmpty()) {
                                 Text(modelTestResult, fontSize = 15.sp,
@@ -7016,33 +7510,29 @@ class MainActivity : ComponentActivity() {
                             , contentPadding = PaddingValues(horizontal = 8.dp, vertical = 6.dp)) { Text("保存模型配置", fontSize = 16.sp) }
                             }
                             }
+            }
+                        Column(
+                            Modifier.fillMaxSize().verticalScroll(rememberScrollState()),
+                            verticalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            settingsHeader()
+                            settingsList()
+                            settingsModelProfiles()
+                            settingsModelCurrent()
+                            settingsModelLocal()
+                            settingsAppearance()
+                            settingsGeneral()
+                            settingsMemory()
+                            settingsAppAccess()
+                            settingsMid()
+                            settingsLog()
+                            settingsModelSave()
                         }
         }
+        // 侧边栏 Column 内容拆三段小 lambda，顺序不变。
         val sidebarContent: @Composable () -> Unit = {
-                Box(
-                    Modifier.fillMaxSize()
-                        .background(Color.Black.copy(alpha = 0.35f))
-                        .clickable { showSidebar = false }
-                )
-                Box(
-                    Modifier.fillMaxHeight().fillMaxWidth(0.84f)
-                        .widthIn(max = 340.dp)
-                        .background(Brush.verticalGradient(when (theme) {
-                        "cream" -> listOf(Color(0xFFFFF6EA), Color(0xFFFFE9B8))
-                        "mint" -> listOf(Color(0xFFF2FFF7), Color(0xFFCDEEDD))
-                        "pink" -> listOf(Color(0xFFFFF5F8), Color(0xFFFFD9E2))
-                        else -> listOf(Cream, SkyBg)
-                    }))
-                ) {
-                    WallpaperLayer(wallpaperFor("sidebar"), wallpaperBlur,
-                        wallpaperDim, Modifier.fillMaxSize())
-                }
-                Column(
-                    Modifier.fillMaxHeight().fillMaxWidth(0.84f)
-                        .widthIn(max = 340.dp)
-                        .pointerInput(Unit) { detectTapGestures { } }
-                        .padding(horizontal = 20.dp, vertical = 18.dp)
-                ) {
+            // 侧边栏：设备空间入口与新建窗口
+            val sidebarTop: @Composable ColumnScope.() -> Unit = {
                     // 设备空间：独立入口，手机连电脑端/控制/传文件/远端界面，不进设置
                     Row(
                         Modifier.fillMaxWidth()
@@ -7094,6 +7584,9 @@ class MainActivity : ComponentActivity() {
                             fontWeight = FontWeight.Bold)
                     }
                     Spacer(Modifier.height(14.dp))
+            }
+            // 侧边栏：收藏/对话/工作/快捷列表
+            val sidebarList: @Composable ColumnScope.() -> Unit = {
                     Column(
                         Modifier.weight(1f).verticalScroll(rememberScrollState()),
                         verticalArrangement = Arrangement.spacedBy(8.dp)
@@ -7107,26 +7600,50 @@ class MainActivity : ComponentActivity() {
                                     showSidebar = false; showFavorites = true
                                 }.padding(horizontal = 12.dp, vertical = 10.dp))
                         Spacer(Modifier.height(6.dp))
-                        Text("最近说过", color = Ink, fontSize = 16.sp,
+                        Text("对话", color = Ink, fontSize = 16.sp,
                             fontWeight = FontWeight.Bold)
-                        val history = msgs.filter {
-                            it.role == "user" && it.text.isNotBlank()
-                        }.takeLast(8).asReversed()
-                        if (history.isEmpty()) {
+                        if (chatPages.isEmpty()) {
                             Text("还没有对话", color = SubInk, fontSize = 13.sp)
                         } else {
-                            history.forEach { m ->
-                                Text(m.text.replace("\n", " "), color = Ink,
-                                    fontSize = 14.sp, maxLines = 1,
-                                    modifier = Modifier.fillMaxWidth()
+                            chatPages.forEach { page ->
+                                val isCurrent = page.id == currentChatId
+                                Column(
+                                    Modifier.fillMaxWidth()
                                         .clip(RoundedCornerShape(14.dp))
-                                        .background(Color.White.copy(alpha = 0.55f))
-                                        .clickable {
-                                            input = m.text.substringBefore("\n[附照片")
-                                            zone = "chat"; showSettings = false
-                                            showZoneChooser = false
-                                            showSidebar = false
-                                        }.padding(horizontal = 12.dp, vertical = 8.dp))
+                                        .background(
+                                            if (isCurrent)
+                                                AccentLight.copy(alpha = 0.55f)
+                                            else Color.White.copy(alpha = 0.55f))
+                                        .combinedClickable(
+                                            onClick = { openChatPage(page) },
+                                            onLongClick = { chatPageMenu = page }
+                                        ).padding(horizontal = 12.dp,
+                                            vertical = 8.dp),
+                                    verticalArrangement =
+                                        Arrangement.spacedBy(2.dp)
+                                ) {
+                                    Row(
+                                        verticalAlignment =
+                                            Alignment.CenterVertically
+                                    ) {
+                                        Text(page.displayTitle(), color = Ink,
+                                            fontSize = 14.sp, maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                            fontWeight = FontWeight.Bold,
+                                            modifier = Modifier.weight(1f))
+                                        if (isCurrent) Text("当前",
+                                            color = Accent, fontSize = 11.sp,
+                                            fontWeight = FontWeight.Bold)
+                                    }
+                                    Text(page.firstLine()
+                                        .ifBlank { "还没有内容" },
+                                        color = SubInk, fontSize = 12.sp,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis)
+                                    Text(chatTimeText(page.updatedAt),
+                                        color = SubInk, fontSize = 11.sp,
+                                        maxLines = 1)
+                                }
                             }
                         }
                         Spacer(Modifier.height(6.dp))
@@ -7219,6 +7736,9 @@ class MainActivity : ComponentActivity() {
                             }
                         }
                     }
+            }
+            // 侧边栏：底部设置行
+            val sidebarSettingsRow: @Composable ColumnScope.() -> Unit = {
                     Spacer(Modifier.height(12.dp))
                     // 设置固定最底部（AP1 式），不随列表滚动
                     Row(
@@ -7243,7 +7763,112 @@ class MainActivity : ComponentActivity() {
                             modifier = Modifier.weight(1f))
                         Text("›", color = SubInk, fontSize = 20.sp)
                     }
+            }
+                Box(
+                    Modifier.fillMaxSize()
+                        .background(Color.Black.copy(alpha = 0.35f))
+                        .clickable { showSidebar = false }
+                )
+                Box(
+                    Modifier.fillMaxHeight().fillMaxWidth(0.84f)
+                        .widthIn(max = 340.dp)
+                        .background(Brush.verticalGradient(when (theme) {
+                        "cream" -> listOf(Color(0xFFFFF6EA), Color(0xFFFFE9B8))
+                        "mint" -> listOf(Color(0xFFF2FFF7), Color(0xFFCDEEDD))
+                        "pink" -> listOf(Color(0xFFFFF5F8), Color(0xFFFFD9E2))
+                        else -> listOf(Cream, SkyBg)
+                    }))
+                ) {
+                    WallpaperLayer(wallpaperFor("sidebar"), wallpaperBlur,
+                        wallpaperDim, Modifier.fillMaxSize())
                 }
+                Column(
+                    Modifier.fillMaxHeight().fillMaxWidth(0.84f)
+                        .widthIn(max = 340.dp)
+                        .pointerInput(Unit) { detectTapGestures { } }
+                        .padding(horizontal = 20.dp, vertical = 18.dp)
+                ) {
+                    sidebarTop()
+                    sidebarList()
+                    sidebarSettingsRow()
+                }
+        }
+        // 语音/通话流光玻璃小长条胶囊：浮在对话页底部浮岛上方。
+        // 识别文字实时进临时气泡、回复流式进气泡，胶囊只报状态和
+        // 回复尾巴，不再大弹窗挡对话，也没有系统识别大白框
+        val voiceCapsule: @Composable () -> Unit = {
+            val flow = rememberInfiniteTransition(label = "voiceGlass")
+            val pos by flow.animateFloat(
+                initialValue = 0f, targetValue = 1f,
+                animationSpec = infiniteRepeatable(
+                    animation = tween(1600, easing = LinearEasing),
+                    repeatMode = RepeatMode.Reverse), label = "voiceGlassPos")
+            val replyTail = msgs.lastOrNull {
+                it.role == "assistant" && it.text.isNotBlank()
+            }?.text.orEmpty()
+            val status = when {
+                voiceListening && callActive -> "通话中 · 听你说…"
+                voiceListening -> "正在听…说完自动发"
+                busy -> "通话中 · 想一想…"
+                else -> "通话中"
+            }
+            val mainText = when {
+                voiceListening -> voicePartial.ifBlank { "说吧，我听着" }
+                // 报错/没配模型这类提示优先于旧回复尾巴显示
+                callStatus.isNotBlank() && (replyTail.isBlank() ||
+                    "点继续听" in callStatus || "没" in callStatus) ->
+                    callStatus
+                replyTail.isNotBlank() -> replyTail.takeLast(90)
+                else -> callStatus
+            }
+            val pill: @Composable (String, Color, () -> Unit) -> Unit =
+                { label, bg, onClick ->
+                    Box(
+                        Modifier.clip(RoundedCornerShape(999.dp))
+                            .background(bg)
+                            .clickable { onClick() }
+                            .padding(horizontal = 12.dp, vertical = 7.dp)
+                    ) {
+                        Text(label, color = Color.White, fontSize = 13.sp,
+                            fontWeight = FontWeight.Bold, maxLines = 1)
+                    }
+                }
+            Row(
+                Modifier.fillMaxWidth()
+                    .shadow(10.dp, RoundedCornerShape(999.dp))
+                    .clip(RoundedCornerShape(999.dp))
+                    .background(Brush.horizontalGradient(listOf(
+                        AccentLight.copy(alpha = 0.65f + pos * 0.3f),
+                        Color.White.copy(alpha = 0.72f),
+                        Color(0xFFFFD9E2).copy(alpha = 0.65f),
+                        Accent.copy(alpha = 0.65f + (1f - pos) * 0.3f))))
+                    .border(1.5.dp, Color.White.copy(alpha = 0.95f),
+                        RoundedCornerShape(999.dp))
+                    .padding(horizontal = 14.dp, vertical = 9.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(9.dp)
+            ) {
+                Box(Modifier.size(10.dp).clip(CircleShape)
+                    .background(
+                        if (voiceListening) Coral else Accent))
+                Column(Modifier.weight(1f)) {
+                    Text(status, color = SubInk, fontSize = 11.sp,
+                        maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    if (mainText.isNotBlank()) Text(mainText, color = Ink,
+                        fontSize = 14.sp, maxLines = 2,
+                        overflow = TextOverflow.Ellipsis)
+                }
+                if (voiceListening && !callActive) {
+                    pill("取消", SubInk) { cancelListening() }
+                    pill("说完了", Accent) { voiceRecognizer.finish() }
+                } else if (callActive) {
+                    pill("打断/继续听", Accent) {
+                        Stop.stop(); speaker.stop(); cancelStream()
+                        busy = false; Stop.reset(); callListen()
+                    }
+                    pill("挂断", Coral) { endCall() }
+                }
+            }
         }
         MaterialTheme {
           // 平板铺满整宽（不缩成手机窄栏），只加边距和列数；横屏矮屏收起大标题不挤台面
@@ -7284,10 +7909,10 @@ class MainActivity : ComponentActivity() {
                 Modifier.fillMaxSize())
             val isTablet = maxWidth >= 600.dp
             val compactHeight = maxHeight < 520.dp
-            Column(
-                Modifier.fillMaxSize()
-                    .padding(horizontal = if (isTablet) 32.dp else 16.dp)
-            ) {
+            // 主界面 Column 内容拆三段小 lambda，顺序不变；
+            // 定义在 BoxWithConstraints 内，才能捕获 isTablet/compactHeight。
+            // 主界面：顶部栏与聊天/工作胶囊
+            val mainTopBar: @Composable ColumnScope.() -> Unit = {
                 Spacer(Modifier.height(if (compactHeight) 4.dp else 8.dp))
                 // 顶部一行：左 ☰ 侧边栏（设置唯一入口在侧边栏），中间玻璃胶囊管模型，
                 // 右通话/回台面。不再有右上角 Aperio 头像，避免和侧边栏设置重复。
@@ -7395,6 +8020,9 @@ class MainActivity : ComponentActivity() {
                         }
                     }
                 }
+            }
+            // 主界面：台面卡与上下文/多选/提示
+            val mainStage: @Composable ColumnScope.() -> Unit = {
                 Spacer(Modifier.height(4.dp))
                 // 台面卡：聊天/工作/设置都在大圆角半透明白卡里，光轨时间轴贴卡内
                 Box(
@@ -7604,6 +8232,9 @@ class MainActivity : ComponentActivity() {
                         color = if (notice.startsWith("已") || notice.startsWith("账号已"))
                             Accent else Coral)
                 }
+            }
+            // 主界面：底部输入浮岛
+            val mainInputIsland: @Composable ColumnScope.() -> Unit = {
                 // 设置里收起输入浮岛腾地方，但忙碌时必须留着：停止钮任何时候都要够得着
                 if (!showSettings || busy) {
                 Spacer(Modifier.height(8.dp))
@@ -7725,12 +8356,21 @@ class MainActivity : ComponentActivity() {
                                 )
                             )
                             .semantics {
-                                contentDescription = if (showMic) "语音输入" else "发送"
+                                contentDescription = when {
+                                    voiceListening && !callActive ->
+                                        "取消语音输入"
+                                    showMic -> "语音输入"
+                                    else -> "发送"
+                                }
                             }
                             .clickable { if (showMic) startVoice() else send() },
                         contentAlignment = Alignment.Center
                     ) {
-                        Text(if (showMic) "🎤" else "↑",
+                        Text(when {
+                                voiceListening && !callActive -> "✕"
+                                showMic -> "🎤"
+                                else -> "↑"
+                            },
                             color = if (showMic) Ink else Color.White,
                             fontSize = 20.sp, fontWeight = FontWeight.Bold)
                     }
@@ -7740,8 +8380,24 @@ class MainActivity : ComponentActivity() {
                     Spacer(Modifier.height(8.dp))
                 }
             }
+            Column(
+                Modifier.fillMaxSize()
+                    .padding(horizontal = if (isTablet) 32.dp else 16.dp)
+            ) {
+                mainTopBar()
+                mainStage()
+                mainInputIsland()
+            }
 
 
+            // 语音/通话胶囊浮在对话页底部浮岛上方，不挡气泡流
+            if ((voiceListening || callActive) && !showSettings) {
+                Box(
+                    Modifier.align(Alignment.BottomCenter).fillMaxWidth()
+                        .padding(horizontal = 16.dp)
+                        .padding(bottom = 142.dp)
+                ) { voiceCapsule() }
+            }
             // 对话页左边缘右滑开侧边栏：只占边缘一条，不抢滚动/缩放/点击
             if (!showSidebar && !showSettings && zone == "chat") {
                 Box(

@@ -47,6 +47,30 @@ data class WorkPage(
     val context: List<Msg>
 )
 
+/**
+ * 对话页：一页一段对话，侧边栏一页一条（标题/首句/时间）。
+ * title 空或 renamed=false 时标题按首句自动生成；用户重命名后
+ * renamed=true，之后再聊也不覆盖。updatedAt 是最近一次保存时间。
+ * 当前页的消息同时镜像在旧的 history 里，旧代码路径不用改。
+ */
+data class ChatPage(
+    val id: Long,
+    val title: String,
+    val updatedAt: Long,
+    val msgs: List<Msg>,
+    val renamed: Boolean = false
+) {
+    /** 首句：第一条我说的，没有就第一条有内容的。 */
+    fun firstLine(): String =
+        (msgs.firstOrNull { it.role == "user" && it.text.isNotBlank() }
+            ?: msgs.firstOrNull { it.text.isNotBlank() })
+            ?.text?.replace(Regex("\\s+"), " ")?.trim()
+            ?.substringBefore("[附照片")?.trim().orEmpty()
+
+    fun displayTitle(): String =
+        title.trim().ifEmpty { firstLine().take(18) }.ifEmpty { "新对话" }
+}
+
 /** 一个模型接口配置（像 AP1 多配置）：密钥不在这里，只在 Store 内部加密串里。 */
 data class ModelProfile(
     val id: String, val name: String, val baseUrl: String,
@@ -202,6 +226,9 @@ private const val MAX_HISTORY_MSGS = 1000
 private const val MAX_MSG_CHARS = 20_000
 private const val MAX_HISTORY_CHARS = 900_000
 private const val MAX_WORK_PAGES = 20
+private const val MAX_CHAT_PAGES = 50
+// 单页封顶：当前页 history 仍按旧上限存，切走再切回只保留最近这些条
+private const val MAX_CHAT_PAGE_MSGS = 500
 private const val MAX_WORK_CONTEXT = 60
 
 /** 不切碎表情等双字字符地取头。 */
@@ -1071,8 +1098,154 @@ class Store(ctx: Context) {
 
     fun saveHistory(list: List<Msg>) {
         try {
-            sp.edit().putString("history", msgsToJson(cleanMsgs(list)).toString()).apply()
+            val clean = cleanMsgs(list)
+            sp.edit().putString("history", msgsToJson(clean).toString()).apply()
+            syncCurrentChatPage(clean)
         } catch (_: Exception) { }
+    }
+
+    // ---- 对话页：侧边栏一页一条；当前页镜像 history，旧路径零改动 ----
+
+    var currentChatId: Long
+        get() = long("chat_current", 0L)
+        set(v) { sp.edit().putLong("chat_current", v).apply() }
+
+    private fun chatPagesToJson(list: List<ChatPage>): JSONArray {
+        val a = JSONArray()
+        list.forEach { pg ->
+            a.put(JSONObject().put("id", pg.id).put("title", pg.title.take(100))
+                .put("updated", pg.updatedAt).put("renamed", pg.renamed)
+                .put("msgs", msgsToJson(
+                    cleanMsgs(pg.msgs).takeLast(MAX_CHAT_PAGE_MSGS))))
+        }
+        return a
+    }
+
+    private fun parseChatPages(raw: String): List<ChatPage> = try {
+        val a = JSONArray(raw)
+        val out = mutableListOf<ChatPage>()
+        for (i in 0 until a.length()) {
+            val o = a.optJSONObject(i) ?: continue
+            val arr = o.optJSONArray("msgs") ?: JSONArray()
+            val ms = mutableListOf<Msg>()
+            for (j in 0 until arr.length()) {
+                val m = arr.optJSONObject(j) ?: continue
+                val role = m.opt("r") as? String ?: continue
+                val text = m.opt("t") as? String ?: continue
+                if (role in VALID_ROLES && text.isNotBlank()) ms += Msg(role, text)
+            }
+            out += ChatPage(
+                o.optLong("id"),
+                (o.opt("title") as? String)?.trim()?.take(100) ?: "",
+                o.optLong("updated"),
+                cleanMsgs(ms).takeLast(MAX_CHAT_PAGE_MSGS),
+                o.optBoolean("renamed", false)
+            )
+        }
+        out.filter { it.id != 0L }.distinctBy { it.id }
+            .sortedByDescending { it.updatedAt }.take(MAX_CHAT_PAGES)
+    } catch (_: Exception) { emptyList() }
+
+    /** 落盘对话页：去重、按最近排序封顶；空页只留当前页，不堆空壳。 */
+    private fun persistChatPages(list: List<ChatPage>): List<ChatPage> {
+        val cur = currentChatId
+        val kept = list.distinctBy { it.id }
+            .filter { it.msgs.isNotEmpty() || it.id == cur }
+            .sortedByDescending { it.updatedAt }.take(MAX_CHAT_PAGES)
+        sp.edit().putString("chat_pages", chatPagesToJson(kept).toString())
+            .apply()
+        return kept
+    }
+
+    /**
+     * 读对话页列表（最近在前）。第一次读（旧版只有一份 history）把
+     * 旧历史整段迁成第一页，不丢；当前页 id 无效就落到最近一页。
+     */
+    fun loadChatPages(): List<ChatPage> {
+        val raw = str("chat_pages", "")
+        var pages = if (raw.isBlank()) emptyList() else parseChatPages(raw)
+        if (pages.isEmpty()) {
+            val hist = loadHistory()
+            val page = ChatPage(
+                id = maxOf(System.currentTimeMillis(), 1L),
+                title = "", updatedAt = System.currentTimeMillis(),
+                msgs = hist)
+            currentChatId = page.id
+            pages = persistChatPages(listOf(page))
+            return pages
+        }
+        if (pages.none { it.id == currentChatId }) {
+            currentChatId = pages.first().id
+            sp.edit().putString("history",
+                msgsToJson(pages.first().msgs).toString()).apply()
+        }
+        return pages
+    }
+
+    /** history 保存时同步当前页：消息/时间/自动标题一起更新。 */
+    private fun syncCurrentChatPage(clean: List<Msg>) {
+        val pages = loadChatPages()
+        val curId = currentChatId
+        val now = System.currentTimeMillis()
+        val updated = pages.map { pg ->
+            if (pg.id != curId) pg else pg.copy(
+                msgs = clean.takeLast(MAX_CHAT_PAGE_MSGS),
+                updatedAt = now,
+                title = if (pg.renamed) pg.title else "")
+        }
+        persistChatPages(updated)
+    }
+
+    /** 开新对话页：旧页留在列表里，新页成为当前页，history 清空。 */
+    fun newChatPage(): ChatPage {
+        val pages = loadChatPages()
+        val page = ChatPage(
+            id = maxOf(System.currentTimeMillis(),
+                (pages.maxOfOrNull { it.id } ?: 0L) + 1L),
+            title = "", updatedAt = System.currentTimeMillis(),
+            msgs = emptyList())
+        currentChatId = page.id
+        sp.edit().putString("history", "[]").apply()
+        persistChatPages(listOf(page) + pages)
+        return page
+    }
+
+    /** 切到某页：当前页 id 和 history 一起换，返回该页消息；页不存在返回 null。 */
+    fun switchChatPage(id: Long): List<Msg>? {
+        val page = loadChatPages().firstOrNull { it.id == id } ?: return null
+        currentChatId = page.id
+        sp.edit().putString("history",
+            msgsToJson(page.msgs).toString()).apply()
+        return page.msgs
+    }
+
+    /**
+     * 删一页，返回（剩余列表，当前页）。删的是当前页就切到最近的
+     * 另一页；一页不剩就开一页空的，界面永远有当前页。
+     */
+    fun deleteChatPage(id: Long): Pair<List<ChatPage>, ChatPage> {
+        val pages = loadChatPages().filter { it.id != id }
+        if (id != currentChatId && pages.isNotEmpty()) {
+            return persistChatPages(pages) to
+                pages.first { it.id == currentChatId }
+        }
+        val next = pages.firstOrNull() ?: ChatPage(
+            id = maxOf(System.currentTimeMillis(), 1L), title = "",
+            updatedAt = System.currentTimeMillis(), msgs = emptyList())
+        currentChatId = next.id
+        sp.edit().putString("history",
+            msgsToJson(next.msgs).toString()).apply()
+        return persistChatPages(listOf(next) + pages) to next
+    }
+
+    /** 重命名一页（空名当没改）；改完标题不再被首句自动覆盖。 */
+    fun renameChatPage(id: Long, title: String): List<ChatPage> {
+        val clean = title.replace(Regex("\\s+"), " ").trim().take(40)
+        val pages = loadChatPages()
+        if (clean.isEmpty()) return pages
+        return persistChatPages(pages.map { pg ->
+            if (pg.id == id) pg.copy(title = clean, renamed = true) else pg
+        })
     }
 
     fun loadHistory(): List<Msg> = try {
@@ -1410,6 +1583,7 @@ class Store(ctx: Context) {
 
     /** 本地备份导出：设置（不含明文密钥，只带加密串）+ 历史 + 工作页 + 任务日志。 */
     fun exportBackup(): String {
+        loadChatPages() // 先迁移旧历史，备份里对话页和 history 才对得上
         val backupObj = JSONObject()
         .put("app", "AP2").put("version", 1)
         .put("exportedAt", System.currentTimeMillis())
@@ -1428,6 +1602,8 @@ class Store(ctx: Context) {
         })
         .put("currentProfileId", currentRaw().id)
         .put("history", str("history", "[]"))
+        .put("chatPages", str("chat_pages", "[]"))
+        .put("currentChatId", currentChatId)
         .put("workPages", str("work_pages", "[]"))
         .put("taskLog", str("task_log", "[]"))
         .put("taskLearning", loadLearning())
@@ -1522,6 +1698,61 @@ class Store(ctx: Context) {
                     )
                 }
                 val cleanPages = pages.distinctBy { it.id }.take(MAX_WORK_PAGES)
+
+                // 对话页：新备份整套换；旧备份没有这一段，把 history
+                // 迁成一页，恢复后侧边栏照样一页一条
+                val importedChatPages: List<ChatPage>
+                val importedChatId: Long
+                if (o.has("chatPages")) {
+                    val arr = JSONArray(o.optString("chatPages", "[]"))
+                    if (arr.length() > MAX_CHAT_PAGES) {
+                        throw IllegalArgumentException("chatPages")
+                    }
+                    val parsed = mutableListOf<ChatPage>()
+                    for (i in 0 until arr.length()) {
+                        val pg = arr.getJSONObject(i)
+                        val msArr = pg.optJSONArray("msgs") ?: JSONArray()
+                        val ms = mutableListOf<Msg>()
+                        for (j in 0 until msArr.length()) {
+                            val m = msArr.getJSONObject(j)
+                            val role = m.opt("r") as? String
+                                ?: throw IllegalArgumentException("chatPages")
+                            val text = m.opt("t") as? String
+                                ?: throw IllegalArgumentException("chatPages")
+                            if (role !in VALID_ROLES) {
+                                throw IllegalArgumentException("chatPages")
+                            }
+                            if (text.isNotBlank()) ms += Msg(role, text)
+                        }
+                        parsed += ChatPage(
+                            pg.optLong("id"),
+                            (pg.opt("title") as? String)?.trim()?.take(100)
+                                ?: "",
+                            pg.optLong("updated"),
+                            cleanMsgs(ms).takeLast(MAX_CHAT_PAGE_MSGS),
+                            pg.optBoolean("renamed", false))
+                    }
+                    val cleaned = parsed.filter { it.id != 0L }
+                        .distinctBy { it.id }
+                        .sortedByDescending { it.updatedAt }
+                    importedChatPages = cleaned.ifEmpty {
+                        listOf(ChatPage(1L, "", System.currentTimeMillis(),
+                            history))
+                    }
+                    val want = o.optLong("currentChatId", 0L)
+                    importedChatId =
+                        if (importedChatPages.any { it.id == want }) want
+                        else importedChatPages.first().id
+                } else {
+                    val only = ChatPage(
+                        maxOf(System.currentTimeMillis(), 1L), "",
+                        System.currentTimeMillis(), history)
+                    importedChatPages = listOf(only)
+                    importedChatId = only.id
+                }
+                // history 镜像当前页，两边永远一致
+                val importedHistory = importedChatPages
+                    .first { it.id == importedChatId }.msgs
 
                 val logArr = JSONArray(o.optString("taskLog", "[]"))
                 val logs = mutableListOf<String>()
@@ -1817,7 +2048,11 @@ class Store(ctx: Context) {
                     .putString("model", importedCurrent.model)
                     .putString("voice_model", importedCurrent.voiceModel)
                     .putBoolean("auto_read", o.optBoolean("autoRead", true))
-                    .putString("history", msgsToJson(history).toString())
+                    .putString("history",
+                        msgsToJson(importedHistory).toString())
+                    .putString("chat_pages",
+                        chatPagesToJson(importedChatPages).toString())
+                    .putLong("chat_current", importedChatId)
                     .putString("work_pages", JSONArray().apply {
                         cleanPages.forEach { p ->
                             put(

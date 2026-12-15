@@ -2,6 +2,8 @@ package com.xlm.aperiolite.voice
 
 import android.content.Context
 import android.content.Intent
+import android.os.Bundle
+import android.speech.RecognitionListener
 import android.speech.RecognizerIntent
 import android.speech.SpeechRecognizer
 import android.speech.tts.TextToSpeech
@@ -139,57 +141,178 @@ class SentenceSpeaker(ctx: Context) {
 }
 
 /**
- * 语音输入：走系统语音识别（不走 API、不下本地数据），
- * 说完把文字填回输入框，用户确认再发，不直接执行。
+ * 语音输入可用性：走系统语音识别服务（不走 API、不下本地数据），
+ * 但不再拉起系统识别界面（大白框），听写走下面的 InAppRecognizer，
+ * 界面只用小胶囊浮层显示识别文字。
  */
 object VoiceInput {
     fun available(ctx: Context): Boolean = try {
         SpeechRecognizer.isRecognitionAvailable(ctx)
     } catch (_: Exception) { false }
 
-    fun intent(): Intent = buildIntent(null)
+    fun unavailableText(): String =
+        "本机没有可用的语音识别服务（系统语音组件缺失或被禁用），先打字吧"
+}
 
-    /** 带调用方包名的版本，系统识别服务兼容性更好，界面层可换用。 */
-    fun intent(ctx: Context): Intent = buildIntent(ctx.packageName)
+/**
+ * 应用内语音识别：直接用 SpeechRecognizer（系统识别服务）听，
+ * 不拉起系统识别界面（那个 Google 大白框），识别过程只回文字给
+ * 界面层，界面自己用小胶囊浮层显示。必须在主线程创建和调用。
+ * - onPartial：边说边出的临时文字，实时显示用；
+ * - onFinal：一句说完的最终文字；
+ * - onError：中文原因（没听清/没权限/识别忙等），不抛英文码。
+ * 取消/重开后旧一轮的迟到回调按代次丢弃，不会串话。
+ */
+class InAppRecognizer(
+    private val ctx: Context,
+    private val onPartial: (String) -> Unit,
+    private val onFinal: (String) -> Unit,
+    private val onError: (String) -> Unit
+) {
+    private var recognizer: SpeechRecognizer? = null
+    private var gen = 0
+    private var lastPartial = ""
+    @Volatile var listening = false
+        private set
 
-    private fun buildIntent(callingPackage: String?): Intent =
-        Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
-            putExtra(
-                RecognizerIntent.EXTRA_LANGUAGE_MODEL,
-                RecognizerIntent.LANGUAGE_MODEL_FREE_FORM
-            )
-            putExtra(RecognizerIntent.EXTRA_LANGUAGE, "zh-CN")
-            putExtra(RecognizerIntent.EXTRA_PROMPT, "说一句话，Aperio 听着")
-            putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, true)
-            putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 3)
-            if (!callingPackage.isNullOrBlank()) {
-                putExtra(RecognizerIntent.EXTRA_CALLING_PACKAGE, callingPackage)
-            }
+    /** 开始听一句；上一轮还没结束就先作废它再开新的。 */
+    fun start() {
+        val myGen = ++gen
+        lastPartial = ""
+        destroyRecognizer()
+        val sr = try {
+            SpeechRecognizer.createSpeechRecognizer(ctx)
+        } catch (_: Exception) {
+            onError(VoiceInput.unavailableText()); return
         }
+        recognizer = sr
+        sr.setRecognitionListener(object : RecognitionListener {
+            override fun onReadyForSpeech(params: Bundle?) {}
+            override fun onBeginningOfSpeech() {}
+            override fun onRmsChanged(rmsdB: Float) {}
+            override fun onBufferReceived(buffer: ByteArray?) {}
+            override fun onEndOfSpeech() {}
+            override fun onPartialResults(partialResults: Bundle?) {
+                if (myGen != gen) return
+                val text = bestText(partialResults)
+                if (text.isNotEmpty()) {
+                    lastPartial = text
+                    onPartial(text)
+                }
+            }
+            override fun onResults(results: Bundle?) {
+                if (myGen != gen) return
+                listening = false
+                // 最终结果为空但临时文字已有，就用临时文字，不白说
+                val text = bestText(results).ifEmpty { lastPartial }
+                if (text.isEmpty()) onError("没听清，再说一次")
+                else onFinal(text)
+            }
+            override fun onError(error: Int) {
+                if (myGen != gen) return
+                listening = false
+                // 有些机型说完报没匹配/被打断，但临时文字已经有了，
+                // 直接当结果交回，不让用户重说一遍
+                if (lastPartial.isNotEmpty() && error in setOf(
+                        SpeechRecognizer.ERROR_NO_MATCH,
+                        SpeechRecognizer.ERROR_SPEECH_TIMEOUT,
+                        SpeechRecognizer.ERROR_CLIENT)) {
+                    onFinal(lastPartial)
+                } else onError(errorText(error))
+            }
+            override fun onEvent(eventType: Int, params: Bundle?) {}
+        })
+        listening = true
+        try {
+            sr.startListening(
+                Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
+                    putExtra(
+                        RecognizerIntent.EXTRA_LANGUAGE_MODEL,
+                        RecognizerIntent.LANGUAGE_MODEL_FREE_FORM
+                    )
+                    putExtra(RecognizerIntent.EXTRA_LANGUAGE, "zh-CN")
+                    putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, true)
+                    putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 3)
+                    putExtra(
+                        RecognizerIntent.EXTRA_CALLING_PACKAGE, ctx.packageName
+                    )
+                }
+            )
+        } catch (_: Exception) {
+            listening = false
+            if (myGen == gen) onError(VoiceInput.unavailableText())
+        }
+    }
 
-    /**
-     * 取识别结果：有置信度（可信程度）分数时选最高的那条，
-     * 不盲取第一条；没有分数才取第一条非空。
-     */
-    fun parseResult(data: Intent?): String? {
-        val results = data?.getStringArrayListExtra(RecognizerIntent.EXTRA_RESULTS)
-            ?: return null
-        val candidates = results.map { it.trim() }.filter { it.isNotEmpty() }
-        if (candidates.isEmpty()) return null
-        val scores = data.getFloatArrayExtra(RecognizerIntent.EXTRA_CONFIDENCE_SCORES)
+    /** 说完了：停听并把最终结果交回来（走 onFinal/onError）。 */
+    fun finish() {
+        if (!listening) return
+        val myGen = gen
+        try { recognizer?.stopListening() } catch (_: Exception) { }
+        // 个别机型停听后不回结果：超时用临时文字收尾，不卡在听状态
+        android.os.Handler(android.os.Looper.getMainLooper())
+            .postDelayed({
+                if (myGen == gen && listening) {
+                    listening = false
+                    destroyRecognizer()
+                    if (lastPartial.isNotEmpty()) onFinal(lastPartial)
+                    else onError("没听清，再说一次")
+                }
+            }, 4000L)
+    }
+
+    /** 取消这一轮：不交结果，迟到回调一律丢弃。 */
+    fun cancel() {
+        gen++
+        listening = false
+        try { recognizer?.cancel() } catch (_: Exception) { }
+        destroyRecognizer()
+    }
+
+    fun destroy() {
+        gen++
+        listening = false
+        destroyRecognizer()
+    }
+
+    private fun destroyRecognizer() {
+        try { recognizer?.destroy() } catch (_: Exception) { }
+        recognizer = null
+    }
+
+    /** 有置信度分数选最高的，没有就取第一条非空，和 VoiceInput 一致。 */
+    private fun bestText(bundle: Bundle?): String {
+        val results = bundle
+            ?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)
+            ?: return ""
+        val scores = bundle
+            .getFloatArray(SpeechRecognizer.CONFIDENCE_SCORES)
         if (scores != null && scores.isNotEmpty()) {
             var bestIdx = -1
             var bestScore = -1f
             results.forEachIndexed { i, raw ->
-                if (raw.isNotBlank() && i < scores.size && scores[i] > bestScore) {
+                if (raw.isNotBlank() && i < scores.size &&
+                    scores[i] > bestScore) {
                     bestScore = scores[i]; bestIdx = i
                 }
             }
             if (bestIdx >= 0) return results[bestIdx].trim()
         }
-        return candidates.first()
+        return results.firstOrNull { it.isNotBlank() }?.trim().orEmpty()
     }
 
-    fun unavailableText(): String =
-        "本机没有可用的语音识别服务（系统语音组件缺失或被禁用），先打字吧"
+    private fun errorText(error: Int): String = when (error) {
+        SpeechRecognizer.ERROR_NO_MATCH,
+        SpeechRecognizer.ERROR_SPEECH_TIMEOUT -> "没听清，再说一次"
+        SpeechRecognizer.ERROR_INSUFFICIENT_PERMISSIONS ->
+            "没给麦克风权限，语音用不了，去设置→权限引导开启"
+        SpeechRecognizer.ERROR_RECOGNIZER_BUSY ->
+            "语音识别正忙，等一下再说"
+        SpeechRecognizer.ERROR_NETWORK,
+        SpeechRecognizer.ERROR_NETWORK_TIMEOUT ->
+            "语音识别要联网，这会儿连不上，先打字吧"
+        SpeechRecognizer.ERROR_AUDIO -> "麦克风没声音，检查一下再说"
+        SpeechRecognizer.ERROR_CLIENT -> "语音识别被打断了，再说一次"
+        else -> "语音识别没成功，再说一次"
+    }
 }
