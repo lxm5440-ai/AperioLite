@@ -296,7 +296,10 @@ interface Plugin { val name: String; fun tools(): List<Tool> }
 data class PluginManifest(
     val id: String, val name: String, val version: String,
     val apiVersion: Int, val minHostVersionCode: Int,
-    val permissions: List<String> = emptyList()
+    val permissions: List<String> = emptyList(),
+    /** 必要插件：核心日常能力，只可开关、不可删除，免得删了助手残废。 */
+    val essential: Boolean = false,
+    val description: String = ""
 )
 
 /**
@@ -355,6 +358,16 @@ object PluginRegistry {
         plugins.filter { it.manifest.id in enabled }.flatMap { it.tools }
 
     @Synchronized fun manifests(): List<PluginManifest> = plugins.map { it.manifest }
+
+    /** 删除插件：必要插件拒绝删除并明说；删掉的由界面层持久化，重启不复活。 */
+    @Synchronized fun unregister(id: String): ToolResult {
+        val entry = plugins.firstOrNull { it.manifest.id == id }
+            ?: return ToolResult(false, "没有这个插件，未删除")
+        if (entry.manifest.essential)
+            return ToolResult(false, "「" + entry.manifest.name + "」是必要插件，不能删除，只能关闭")
+        plugins.remove(entry); enabled -= id
+        return ToolResult(true, "已删除插件「" + entry.manifest.name + "」")
+    }
 }
 // 通道不写死只 Shizuku：直达/Shizuku/无障碍独立应用/根，优先已有，见 ChannelPolicy。
 // 电脑互联、唤醒词、读界面等没有真实实现前不留空接口，免得假装已接通。

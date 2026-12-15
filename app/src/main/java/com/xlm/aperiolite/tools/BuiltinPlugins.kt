@@ -11,6 +11,8 @@ import android.provider.MediaStore
 import com.xlm.aperiolite.core.Plugin
 import com.xlm.aperiolite.core.PluginManifest
 import com.xlm.aperiolite.core.PluginRegistry
+import com.xlm.aperiolite.data.Store
+import org.json.JSONArray
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import org.json.JSONObject
@@ -43,12 +45,22 @@ private fun openUrl(ctx: Context, url: String, ok: String): ToolResult = try {
 private fun prefs(ctx: Context) = ctx.getSharedPreferences("ap2_plugins", Context.MODE_PRIVATE)
 
 object BuiltinPlugins {
-    private fun pack(id: String, name: String, tools: List<Tool>) =
-        PluginManifest(id, name, "1.0.0", 1, 1) to object : Plugin {
+    private fun pack(
+        id: String, name: String, tools: List<Tool>,
+        essential: Boolean = false, description: String = ""
+    ) = PluginManifest(id, name, "1.0.0", 1, 1,
+            essential = essential, description = description) to object : Plugin {
             override val name = name; override fun tools() = tools
         }
 
-    fun registerAll(hostVersionCode: Int) {
+    /** 用户自加插件：说触发词就回设定好的话，声明式不跑任意代码，安全。 */
+    fun customPack(id: String, name: String, keyword: String, reply: String) =
+        pack(id, name, listOf(SimpleTool(name, "custom_" + id.removePrefix("custom_"),
+            "自加插件：" + keyword, listOf(keyword), Risk.SAFE) { _, _ ->
+            ToolResult(true, reply) }), description = "自加插件 · 触发词「" + keyword + "」")
+
+    fun registerAll(ctx: Context, hostVersionCode: Int) {
+        val store = Store(ctx)
         val packs = listOf(
             pack("daily", "日常生活", listOf(SimpleTool("时间日期", "datetime",
                 "查当前时间和日期", listOf("现在几点", "今天几号", "星期几"), Risk.SAFE) { _, _ ->
@@ -150,9 +162,30 @@ object BuiltinPlugins {
                 ToolResult(true, "已装插件：" +
                     PluginRegistry.manifests().joinToString("、") { it.name }) }))
         )
+        val essentialIds = setOf("daily", "system", "file", "devkit")
+        val removed = store.removedPlugins()
+        val disabled = store.pluginDisabled()
         packs.forEach { (manifest, plugin) ->
-            PluginRegistry.register(manifest, plugin, hostVersionCode)
-            PluginRegistry.setEnabled(manifest.id, true)
+            if (manifest.id in removed) return@forEach
+            val m = if (manifest.id in essentialIds)
+                manifest.copy(essential = true,
+                    description = manifest.description.ifEmpty { "必要插件 · 只能开关，不能删除" })
+            else manifest
+            PluginRegistry.register(m, plugin, hostVersionCode)
+            PluginRegistry.setEnabled(m.id, m.id !in disabled)
+        }
+        // 用户自加插件恢复注册（删掉的已从清单移除，不会复活）
+        runCatching {
+            val arr = JSONArray(store.customPluginsJson())
+            for (i in 0 until arr.length()) {
+                val o = arr.optJSONObject(i) ?: continue
+                val id = o.optString("id"); val name = o.optString("name")
+                val keyword = o.optString("keyword"); val reply = o.optString("reply")
+                if (id.isBlank() || name.isBlank() || keyword.isBlank()) continue
+                val (m, plugin) = customPack(id, name, keyword, reply)
+                PluginRegistry.register(m, plugin, hostVersionCode)
+                PluginRegistry.setEnabled(id, id !in disabled)
+            }
         }
     }
 }

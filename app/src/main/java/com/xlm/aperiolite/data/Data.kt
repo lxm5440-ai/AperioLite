@@ -281,6 +281,35 @@ class Store(ctx: Context) {
         get() = str("city", "")
         set(v) { sp.edit().putString("city", v.trim().take(50)).apply() }
 
+    /** 电脑连接地址（局域网 IP:端口），只存本机。 */
+    var pcAddress: String
+        get() = str("pc_address", "")
+        set(v) { sp.edit().putString("pc_address", v.trim().take(80)).apply() }
+
+    /** 已删除的内置插件编号：删了重启不复活（必要插件不在此列，根本删不掉）。 */
+    fun removedPlugins(): Set<String> =
+        str("plugins_removed", "").split(",").filter { it.isNotBlank() }.toSet()
+    fun setPluginRemoved(id: String, removed: Boolean) {
+        val s = removedPlugins().toMutableSet()
+        if (removed) s += id else s -= id
+        sp.edit().putString("plugins_removed", s.joinToString(",")).apply()
+    }
+
+    /** 插件开关持久化：用户关掉的重启仍关，不被默认启用冲掉。 */
+    fun pluginDisabled(): Set<String> =
+        str("plugins_disabled", "").split(",").filter { it.isNotBlank() }.toSet()
+    fun setPluginDisabled(id: String, disabled: Boolean) {
+        val s = pluginDisabled().toMutableSet()
+        if (disabled) s += id else s -= id
+        sp.edit().putString("plugins_disabled", s.joinToString(",")).apply()
+    }
+
+    /** 用户自加的声明式插件（名字/触发词/回复），JSON 存本机。 */
+    fun customPluginsJson(): String = str("plugins_custom", "[]")
+    fun saveCustomPluginsJson(json: String) {
+        sp.edit().putString("plugins_custom", json).apply()
+    }
+
     /**
      * 模型工具调用自动判断，没有手动开关：
      * 已知纯聊天模型自动关、已知支持自动开、未知模型先带工具试，
