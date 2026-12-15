@@ -163,7 +163,14 @@ object LocalEngine {
                 val recent = mutableListOf<Msg>()
                 var chars = 0
                 for (msg in history.asReversed()) {
-                    if (recent.size >= 12 || chars + msg.text.length > 6000) break
+                    if (recent.size >= 12) break
+                    if (chars + msg.text.length > 6000) {
+                        // 最新一条再长也要带上（截尾保留），不能只发系统词假装分析
+                        if (recent.isEmpty()) {
+                            recent += Msg(msg.role, msg.text.takeLast(6000))
+                        }
+                        break
+                    }
                     recent += msg; chars += msg.text.length
                 }
                 val messages = mutableListOf(ChatMessage("system", system))

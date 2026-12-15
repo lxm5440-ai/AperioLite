@@ -55,6 +55,7 @@ import androidx.compose.ui.window.DialogProperties
 import androidx.compose.ui.viewinterop.AndroidView
 import android.webkit.WebView
 import android.webkit.WebViewClient
+import androidx.browser.customtabs.CustomTabsIntent
 import com.xlm.aperiolite.core.*
 import com.xlm.aperiolite.data.*
 import com.xlm.aperiolite.tools.*
@@ -99,7 +100,7 @@ class MainActivity : ComponentActivity() {
 
     override fun onCreate(b: Bundle?) {
         super.onCreate(b)
-        BuiltinPlugins.registerAll(this, 39)
+        BuiltinPlugins.registerAll(this, 40)
         // 通知权限不在打开应用时就讨：设闹钟那一刻才按需申请（见确认执行处）
         setContent { App() }
     }
@@ -468,7 +469,7 @@ class MainActivity : ComponentActivity() {
                             notice = "文件超过 20MB，先拆小一点再分析"
                         }
                         !LargeFileSegmenter.looksLikeText(name, mime) -> runOnUiThread {
-                            notice = "「$name」不是文本文件，暂时分析不了（图片/PDF 后续接）"
+                            notice = "「$name」不是文本文件，分析不了；图片走照片入口"
                         }
                         else -> {
                             // 边读边限流：文件大小报不准时也不会把内存撑爆
@@ -1391,6 +1392,36 @@ class MainActivity : ComponentActivity() {
                                 label = { Text("语音模型（实时通话自选，可空）") },
                                 modifier = Modifier.fillMaxWidth(),
                                 shape = RoundedCornerShape(16.dp))
+                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                OutlinedButton(onClick = {
+                                    val url = ModelPresets.all.firstOrNull {
+                                        it.keyUrl.isNotEmpty() &&
+                                            normalizeModelBaseUrl(base) ==
+                                                normalizeModelBaseUrl(it.baseUrl)
+                                    }?.keyUrl ?: ""
+                                    if (url.isEmpty()) {
+                                        notice = "这个接口没有官方密钥页，手动填密钥"
+                                    } else if (!openCustomTab(url)) {
+                                        browserUrl = url
+                                    }
+                                }, shape = RoundedCornerShape(16.dp),
+                                    modifier = Modifier.weight(1f).height(46.dp)) {
+                                    Text("网页登录 / 拿密钥", color = Accent)
+                                }
+                                OutlinedButton(onClick = {
+                                    val url = ModelPresets.all.firstOrNull {
+                                        it.keyUrl.isNotEmpty() &&
+                                            normalizeModelBaseUrl(base) ==
+                                                normalizeModelBaseUrl(it.baseUrl)
+                                    }?.keyUrl ?: ""
+                                    if (url.isEmpty()) {
+                                        notice = "这个接口没有官方密钥页，手动填密钥"
+                                    } else browserUrl = url
+                                }, shape = RoundedCornerShape(16.dp),
+                                    modifier = Modifier.weight(1f).height(46.dp)) {
+                                    Text("内置浏览器", color = Accent)
+                                }
+                            }
                             Text("思考程度（按这份配置保存，顶部胶囊也能改）",
                                 color = SubInk, fontSize = 13.sp)
                             FlowRow(
@@ -1699,6 +1730,12 @@ class MainActivity : ComponentActivity() {
                                     Text("前台服务待命听唤醒词，耗电会增加", color = SubInk, fontSize = 13.sp)
                                 }
                                 Switch(checked = wakeOn, onCheckedChange = { on ->
+                                    if (on && checkSelfPermission(
+                                            android.Manifest.permission.RECORD_AUDIO) !=
+                                        android.content.pm.PackageManager.PERMISSION_GRANTED) {
+                                        notice = "先开启上面的麦克风，再开唤醒"
+                                        return@Switch
+                                    }
                                     wakeOn = on
                                     val intent = android.content.Intent(
                                         this@MainActivity,
@@ -1715,9 +1752,25 @@ class MainActivity : ComponentActivity() {
                                     Text(OverlayReserve.statusText(this@MainActivity),
                                         color = SubInk, fontSize = 13.sp)
                                 }
-                                if (OverlayReserve.canDraw(this@MainActivity))
-                                    Text("已开启", color = Accent, fontSize = 14.sp)
-                                else Text("去开启", color = Accent, fontSize = 14.sp,
+                                if (OverlayReserve.canDraw(this@MainActivity)) {
+                                    var dotOn by remember {
+                                        mutableStateOf(FloatingDotService.running)
+                                    }
+                                    Switch(checked = dotOn, onCheckedChange = { on ->
+                                        val intent = android.content.Intent(
+                                            this@MainActivity,
+                                            FloatingDotService::class.java)
+                                        if (on) {
+                                            runCatching { startService(intent) }
+                                                .onSuccess { dotOn = true }
+                                                .onFailure {
+                                                    notice = "光点启动失败"
+                                                }
+                                        } else {
+                                            stopService(intent); dotOn = false
+                                        }
+                                    })
+                                } else Text("去开启", color = Accent, fontSize = 14.sp,
                                     modifier = Modifier.clickable {
                                         runCatching {
                                             startActivity(
@@ -1783,12 +1836,54 @@ class MainActivity : ComponentActivity() {
                             // 关于：版本写清，方便对版
                             SectionCard("关于", "") {
                             Row(verticalAlignment = Alignment.CenterVertically) {
-                            Text("AP2 v0.32.2", color = Ink, fontSize = 15.sp,
+                            Text("AP2 v0.33.0", color = Ink, fontSize = 15.sp,
                                 modifier = Modifier.weight(1f))
                             Text("检查更新", color = Accent, fontSize = 14.sp,
                                 modifier = Modifier.clickable {
-                                    browserUrl =
-                                        "https://github.com/lxm5440-ai/AperioLite/actions"
+                                    notice = "正在检查更新…"
+                                    Thread {
+                                        val msg = runCatching {
+                                            val req = Request.Builder()
+                                                .url("https://api.github.com/repos/lxm5440-ai/AperioLite/commits/main")
+                                                .header("Accept",
+                                                    "application/vnd.github+json")
+                                                .build()
+                                            httpClient.newCall(req).execute().use { r ->
+                                                if (!r.isSuccessful) null
+                                                else JSONObject(r.body?.string() ?: "")
+                                                    .optJSONObject("commit")
+                                                    ?.optString("message")
+                                            }
+                                        }.getOrNull()
+                                        val latest = msg?.let {
+                                            Regex("AP2 v(\\d+\\.\\d+\\.\\d+)")
+                                                .find(it)?.groupValues?.get(1)
+                                        }
+                                        runOnUiThread {
+                                            val newer = latest != null &&
+                                                latest.split(".").map {
+                                                    it.toIntOrNull() ?: 0
+                                                }.let { a ->
+                                                    val b = listOf(0, 33, 0)
+                                                    a.indices.any { i ->
+                                                        a[i] != b.getOrElse(i) { 0 } &&
+                                                            a.take(i) == b.take(i) &&
+                                                            a[i] > b.getOrElse(i) { 0 }
+                                                    }
+                                                }
+                                            notice = when {
+                                                latest == null ->
+                                                    "检查更新失败：连不上 GitHub"
+                                                !newer -> "已是最新版 v0.33.0"
+                                                else -> "有新版 v" + latest +
+                                                    "，已打开构建页"
+                                            }
+                                            if (newer) {
+                                                browserUrl =
+                                                    "https://github.com/lxm5440-ai/AperioLite/actions"
+                                            }
+                                        }
+                                    }.start()
                                 }.padding(horizontal = 8.dp, vertical = 6.dp))
                             }
                             }
@@ -1820,8 +1915,9 @@ class MainActivity : ComponentActivity() {
                             if (acctType == "github") {
                                 Button(
                                     onClick = {
-                                        browserUrl =
+                                        val url =
                                             "https://github.com/settings/tokens/new?description=AP2&scopes=repo"
+                                        if (!openCustomTab(url)) browserUrl = url
                                     },
                                     colors = ButtonDefaults.buttonColors(
                                         containerColor = Accent),
@@ -1831,6 +1927,14 @@ class MainActivity : ComponentActivity() {
                                     Text("GitHub 网页登录 / 生成令牌",
                                         fontSize = 16.sp)
                                 }
+                                OutlinedButton(
+                                    onClick = {
+                                        browserUrl =
+                                            "https://github.com/settings/tokens/new?description=AP2&scopes=repo"
+                                    },
+                                    shape = RoundedCornerShape(16.dp),
+                                    modifier = Modifier.fillMaxWidth().height(44.dp)
+                                ) { Text("内置浏览器打开", color = Accent) }
                             }
                             OutlinedTextField(acctId, { acctId = it },
                                 label = { Text(when (acctType) {
@@ -1867,7 +1971,7 @@ class MainActivity : ComponentActivity() {
                                         else -> ""
                                     }
                                     if (url.isEmpty()) notice = "自定义接口没有统一注册入口"
-                                    else browserUrl = url
+                                    else if (!openCustomTab(url)) browserUrl = url
                                 }, shape = RoundedCornerShape(16.dp),
                                     modifier = Modifier.weight(1f).height(46.dp)) {
                                     Text("注册入口", color = Accent)
@@ -1919,7 +2023,7 @@ class MainActivity : ComponentActivity() {
                                     modifier = Modifier.weight(1f).height(46.dp)) {
                                     Text("保存", color = Accent)
                                 }
-                                if (acctType == "github" || acctType == "custom") {
+                                if (acctType == "github" || acctType == "custom" || acctType == "email") {
                                     OutlinedButton(onClick = {
                                         if (acctBusy) return@OutlinedButton
                                         val secret = acctSecret.trim().ifEmpty {
@@ -1930,7 +2034,7 @@ class MainActivity : ComponentActivity() {
                                             return@OutlinedButton
                                         }
                                         acctBusy = true; notice = "正在验证…"
-                                        verifyAccount(acctType, acctId, secret) {
+                                        verifyAccount(acctType, acctId, secret, acctServer) {
                                             acctBusy = false; notice = it
                                         }
                                     }, enabled = !acctBusy,
@@ -1946,6 +2050,26 @@ class MainActivity : ComponentActivity() {
                                 }, shape = RoundedCornerShape(16.dp),
                                     modifier = Modifier.weight(1f).height(46.dp)) {
                                     Text("清除", color = Coral)
+                                }
+                            }
+                            if (acctType == "custom") {
+                                OutlinedButton(onClick = {
+                                    val secret = acctSecret.trim().ifEmpty {
+                                        store.accountSecret("custom")
+                                    }
+                                    if (!acctId.trim().startsWith("https://") ||
+                                        secret.isBlank()) {
+                                        notice = "先填接口地址和密钥，再用作模型接口"
+                                    } else {
+                                        store.baseUrl = acctId.trim()
+                                        store.apiKey = secret
+                                        store.useLocalModel = false
+                                        refreshModelState()
+                                        notice = "已用作当前模型接口，去模型配置填模型名后测试"
+                                    }
+                                }, shape = RoundedCornerShape(16.dp),
+                                    modifier = Modifier.fillMaxWidth().height(46.dp)) {
+                                    Text("用作模型接口", color = Accent)
                                 }
                             }
                             }
@@ -2193,9 +2317,9 @@ class MainActivity : ComponentActivity() {
                                 }
                             }
                             if (settingsSection == "device") {
-                                // 设备空间独立页：手机连接电脑端、控制、传文件、远端界面都在这一处，不进设置
+                                // 设备空间独立页：手机连接电脑端传文件，不进设置
                                 SectionCard("设备状态",
-                                    "通过手机使用电脑配置；电脑端没开服务时如实显示未连接",
+                                    "连接电脑端传文件；电脑端没开接收服务时如实显示未连接",
                                     listOf(Color.White.copy(alpha = 0.92f), Color(0xFFD6EBFF))) {
                                     Row(verticalAlignment = Alignment.CenterVertically) {
                                         DeviceSpaceIcon(56.dp)
@@ -2257,7 +2381,7 @@ class MainActivity : ComponentActivity() {
                                                     runOnUiThread {
                                                         pcBusy = false
                                                         pcStatus = if (ok)
-                                                            "已连通 " + addr + "，可以传文件/发控制指令"
+                                                            "已连通 " + addr + "，可以传文件"
                                                         else "连不上 " + addr +
                                                             "：检查同一 WiFi、电脑端服务开没开、端口对不对"
                                                     }
@@ -2286,21 +2410,7 @@ class MainActivity : ComponentActivity() {
                                             modifier = Modifier.weight(1f).height(50.dp)
                                         ) { Text("传文件到电脑端", color = Accent) }
                                     }
-                                    Text("控制电脑端：在聊天里说指令，危险操作先确认；" +
-                                        "电脑端没开服务时这里会明说连不上，不假装已连接。",
-                                        color = SubInk, fontSize = 13.sp)
-                                }
-                                SectionCard("远端界面与控制",
-                                    "电脑端服务开启并连通后，这里承接远端画面与控制",
-                                    listOf(Color.White.copy(alpha = 0.92f), Color(0xFFCDEEDD))) {
-                                    Text(
-                                        if (pcStatus.contains("已连通"))
-                                            "已连通电脑端。远端画面/控制以电脑端实际提供的服务为准，" +
-                                                "危险操作仍先在手机上确认，随时可停。"
-                                        else "远端界面未连接：先在电脑端开启 AP2 服务，" +
-                                                "再回到这里填地址测连通。没连通前不会假装能看电脑画面或已控制。",
-                                        color = SubInk, fontSize = 13.sp)
-                                    Text("传文件走上面的真实上传；连不上、拒收、超限都会明说未传到。",
+                                    Text("电脑端没开接收服务时这里会明说连不上。",
                                         color = SubInk, fontSize = 13.sp)
                                 }
                             }
@@ -2626,7 +2736,7 @@ class MainActivity : ComponentActivity() {
                                 fontWeight = FontWeight.Bold)
                             Text(
                                 if (pcAddress.isBlank()) "未连接 · 待电脑端开启"
-                                else pcAddress + " · 控制 / 传文件",
+                                else pcAddress + " · 传文件",
                                 color = SubInk, fontSize = 12.sp, maxLines = 1)
                         }
                         Text("✕", color = Ink, fontSize = 18.sp,
@@ -3059,11 +3169,9 @@ class MainActivity : ComponentActivity() {
                                 Text("用系统浏览器打开", color = Accent,
                                     fontSize = 13.sp,
                                     modifier = Modifier.clickable {
-                                        runCatching {
-                                            startActivity(android.content.Intent(
-                                                android.content.Intent.ACTION_VIEW,
-                                                Uri.parse(currentUrl)))
-                                        }.onFailure { notice = "打不开系统浏览器" }
+                                        if (!openCustomTab(currentUrl)) {
+                                            notice = "打不开系统浏览器"
+                                        }
                                     }.padding(6.dp))
                             }
                             AndroidView(
@@ -3980,6 +4088,13 @@ class MainActivity : ComponentActivity() {
     }
 
     /** 聊天和测试同一请求通路：地址归一、鉴权头一致。 */
+    /** 系统浏览器授权页（Custom Tabs）：复用谷歌/GitHub 已登录状态；打不开返回 false 走内置兜底。 */
+    private fun openCustomTab(url: String): Boolean = runCatching {
+        CustomTabsIntent.Builder().setShowTitle(true).build()
+            .launchUrl(this, Uri.parse(url))
+        true
+    }.getOrDefault(false)
+
     private fun modelRequest(base: String, key: String, body: JSONObject): Request =
         Request.Builder()
             .url(chatCompletionsUrl(base))
@@ -4000,10 +4115,12 @@ class MainActivity : ComponentActivity() {
 
     /** 验证 GitHub 令牌 / 自定义接口密钥能不能用，只读查询不改任何数据。 */
     private fun verifyAccount(
-        type: String, id: String, secret: String, done: (String) -> Unit
+        type: String, id: String, secret: String, server: String = "",
+        done: (String) -> Unit
     ) {
         Thread {
-            val result = try {
+            val result = if (type == "email") verifyEmailImap(id, secret, server)
+            else try {
                 val req = when (type) {
                     "github" -> Request.Builder()
                         .url("https://api.github.com/user")
@@ -4040,6 +4157,48 @@ class MainActivity : ComponentActivity() {
             }
             runOnUiThread { done(result) }
         }.start()
+    }
+
+    /** 邮箱真验证：IMAP 加密连接登录一次再退出，不读邮件。 */
+    private fun verifyEmailImap(id: String, secret: String, server: String): String {
+        val email = id.trim()
+        val host = server.trim().ifEmpty {
+            when (email.substringAfter("@", "").lowercase()) {
+                "qq.com" -> "imap.qq.com"
+                "163.com" -> "imap.163.com"
+                "126.com" -> "imap.126.com"
+                "gmail.com" -> "imap.gmail.com"
+                "outlook.com", "hotmail.com" -> "outlook.office365.com"
+                else -> "imap." + email.substringAfter("@", "")
+            }
+        }
+        if (host.isBlank() || host.endsWith(".")) return "邮箱服务器不对，填邮件服务器再验证"
+        return try {
+            val socket = javax.net.ssl.SSLSocketFactory.getDefault()
+                .createSocket() as javax.net.ssl.SSLSocket
+            socket.connect(java.net.InetSocketAddress(host, 993), 10000)
+            socket.soTimeout = 10000
+            socket.use { s ->
+                val reader = s.inputStream.bufferedReader()
+                val writer = s.outputStream.bufferedWriter()
+                reader.readLine()
+                fun esc(v: String) = v.replace("\\", "\\\\").replace("\"", "\\\"")
+                writer.write("a001 LOGIN \"" + esc(email) + "\" \"" +
+                    esc(secret.trim()) + "\"\r\n")
+                writer.flush()
+                var line = reader.readLine() ?: ""
+                while (!line.startsWith("a001")) {
+                    line = reader.readLine() ?: break
+                }
+                runCatching {
+                    writer.write("a002 LOGOUT\r\n"); writer.flush()
+                }
+                if (line.startsWith("a001 OK")) "邮箱账号可用"
+                else "邮箱登录失败：检查授权码（不是登录密码）和服务器"
+            }
+        } catch (_: Exception) {
+            "连不上邮箱服务器：检查服务器地址和网络"
+        }
     }
 
     private fun accountCapabilityNotes(store: Store): List<CapabilityItem> =

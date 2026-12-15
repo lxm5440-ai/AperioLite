@@ -43,15 +43,20 @@ data class ModelProfile(
 )
 
 /** 常用预设：只填地址和模型建议，绝不填密钥，密钥用户自己填。 */
-data class ModelPreset(val name: String, val baseUrl: String, val model: String)
+data class ModelPreset(val name: String, val baseUrl: String, val model: String,
+    val keyUrl: String = "")
 
 object ModelPresets {
     val all = listOf(
-        ModelPreset("智谱", "https://open.bigmodel.cn/api/paas/v4/", "glm-4.7-flash"),
+        ModelPreset("智谱", "https://open.bigmodel.cn/api/paas/v4/", "glm-4.7-flash",
+            "https://open.bigmodel.cn/usercenter/proj-mgmt/apikeys"),
         ModelPreset("豆包", "https://ark.cn-beijing.volces.com/api/v3",
-            "doubao-seed-2-1-turbo-260628"),
-        ModelPreset("硅基流动", "https://api.siliconflow.cn/v1", "Qwen/Qwen3-8B"),
-        ModelPreset("DeepSeek", "https://api.deepseek.com/v1", "deepseek-chat"),
+            "doubao-seed-2-1-turbo-260628",
+            "https://console.volcengine.com/ark/region:ark+cn-beijing/apiKey"),
+        ModelPreset("硅基流动", "https://api.siliconflow.cn/v1", "Qwen/Qwen3-8B",
+            "https://cloud.siliconflow.cn/me/account/ak"),
+        ModelPreset("DeepSeek", "https://api.deepseek.com/v1", "deepseek-chat",
+            "https://platform.deepseek.com/api_keys"),
         ModelPreset("自定义", "", "")
     )
 }

@@ -66,7 +66,7 @@ object CapabilityScanner {
             if (voiceOk) "系统语音识别可用，点麦克风说话" else "本机没有可用的语音识别服务")
         val overlayOk = OverlayReserve.canDraw(ctx)
         items += CapabilityItem("悬浮窗", overlayOk,
-            if (overlayOk) "已授权，后续光点/小窗可用" else "未授权，需要时在设置里开启")
+            if (overlayOk) "已授权，可在权限页开启光点" else "未授权，需要时在设置里开启")
         val pluginTools = PluginRegistry.activeTools()
         items += CapabilityItem("插件", pluginTools.isNotEmpty(),
             if (pluginTools.isEmpty()) "暂无已启用插件"
@@ -105,7 +105,7 @@ object OverlayReserve {
         ).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
 
     fun statusText(ctx: Context): String =
-        if (canDraw(ctx)) "悬浮窗：已授权（光点/小窗本体后续接入）"
+        if (canDraw(ctx)) "悬浮窗：已授权，可开启光点（点开 AP2，长按关闭）"
         else "悬浮窗：未授权，点「去开启」在系统设置里允许 AP2 显示在其他应用上层"
 }
 

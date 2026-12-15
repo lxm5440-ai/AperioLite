@@ -134,15 +134,20 @@ object BuiltinPlugins {
                     proc.waitFor(5, TimeUnit.SECONDS); ToolResult(true, out.ifBlank { "已执行，无输出" })
                 } catch (_: Exception) { ToolResult(false, "终端执行失败") } })),
             pack("account", "账号查询", listOf(SimpleTool("GitHub查询", "github_query",
-                "公开查询 GitHub 用户/仓库", listOf("GitHub查", "github查"), Risk.SAFE) { _, t ->
+                "查询 GitHub 用户/仓库（填了令牌就带令牌查）", listOf("GitHub查", "github查"), Risk.SAFE) { ctx, t ->
                 val q = t.replace("GitHub查", "").replace("github查", "").trim()
                 if (q.isBlank()) ToolResult(false, "说清查谁，如「GitHub查 lxm5440-ai」")
                 else try {
                     val client = OkHttpClient.Builder()
                         .connectTimeout(10, TimeUnit.SECONDS).readTimeout(15, TimeUnit.SECONDS).build()
-                    val resp = client.newCall(Request.Builder()
+                    val token = Store(ctx).accountSecret("github")
+                    val req = Request.Builder()
                         .url("https://api.github.com/users/" + URLEncoder.encode(q, "UTF-8"))
-                        .header("User-Agent", "AP2").build()).execute()
+                        .header("User-Agent", "AP2")
+                    if (token.isNotEmpty()) {
+                        req.header("Authorization", "Bearer " + token)
+                    }
+                    val resp = client.newCall(req.build()).execute()
                     val body = resp.body?.string().orEmpty()
                     if (!resp.isSuccessful) ToolResult(false, "GitHub 没查到「$q」")
                     else { val j = JSONObject(body)

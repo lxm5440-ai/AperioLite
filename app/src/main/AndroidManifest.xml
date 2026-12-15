@@ -6,7 +6,7 @@
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS"/>
     <!-- 语音输入：系统语音识别要用麦克风，用户点麦克风时才申请 -->
     <uses-permission android:name="android.permission.RECORD_AUDIO"/>
-    <!-- 悬浮窗预留：光点/小窗后续接入，用户在系统设置里自己开 -->
+    <!-- 悬浮光点：用户在系统设置里自己开 -->
     <uses-permission android:name="android.permission.SYSTEM_ALERT_WINDOW"/>
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE"/>
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MICROPHONE"/>
@@ -29,7 +29,7 @@
         android:icon="@mipmap/ic_launcher"
         android:roundIcon="@mipmap/ic_launcher"
         android:theme="@android:style/Theme.Material.Light.NoActionBar"
-        android:usesCleartextTraffic="false"
+        android:usesCleartextTraffic="true"
         android:allowBackup="false"
         android:extractNativeLibs="true">
         <activity android:name=".ui.MainActivity" android:exported="true"
@@ -43,6 +43,7 @@
         <receiver android:name=".tools.AlarmReceiver" android:exported="false"/>
         <service android:name=".voice.WakeService" android:exported="false"
             android:foregroundServiceType="microphone"/>
+        <service android:name=".ui.FloatingDotService" android:exported="false"/>
         <!-- 相机拍照：把临时文件地址安全地给相机应用写，不用存储权限 -->
         <provider android:name="androidx.core.content.FileProvider"
             android:authorities="${applicationId}.fileprovider"
