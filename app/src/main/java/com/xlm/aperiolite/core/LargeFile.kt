@@ -1,0 +1,103 @@
+package com.xlm.aperiolite.core
+
+/**
+* 大文件分段（核心逻辑，不走插件）：
+* 丢入文件直接自动分析，不问目标；先看结构，再分段汇总，最后合并，
+* 并明说覆盖范围。不把整份大文件塞进一次请求（会超长/超贵/被截断还不自知）。
+*/
+data class FileSegment(val index: Int, val total: Int, val text: String)
+
+data class LargeFilePlan(
+val name: String,
+val totalChars: Int,
+val totalLines: Int,
+val structure: String,
+val segments: List<FileSegment>
+) {
+val isLarge: Boolean get() = segments.size > 1
+fun coverageText(): String =
+if (segments.size <= 1) "共 $totalLines 行、$totalChars 字，一遍直接分析"
+else "共 $totalLines 行、$totalChars 字，分 ${segments.size} 段逐段汇总后合并"
+}
+
+object LargeFileSegmenter {
+/** 超过这个字数就分段；单段上限按普通模型上下文保守取。 */
+const val DIRECT_LIMIT = 6000
+const val SEGMENT_LIMIT = 6000
+const val MAX_SEGMENTS = 40
+const val MAX_FILE_BYTES = 20L * 1024 * 1024
+
+private val textExts = setOf(
+"txt", "md", "markdown", "log", "csv", "json", "xml", "html", "htm",
+"kt", "java", "py", "js", "ts", "dart", "rs", "c", "cpp", "h",
+"sh", "yml", "yaml", "toml", "ini", "srt", "ass"
+)
+
+fun looksLikeText(name: String, mime: String?): Boolean {
+if (mime!= null && mime.startsWith("text/")) return true
+if (mime == "application/json" || mime == "application/xml") return true
+val ext = name.substringAfterLast('.', "").lowercase()
+return ext in textExts
+}
+
+/** 结构速览：标题行/章节行优先，帮模型先知道全貌再读段。 */
+fun structureOf(text: String): String {
+val lines = text.lineSequence().map { it.trim()}.filter { it.isNotEmpty()}.toList()
+val heads = lines.filter {
+it.startsWith("#") || Regex("^第[0-9零一二三四五六七八九十百千]+[章节卷回]").containsMatchIn(it) ||
+(it.length in 2..30 && (it.endsWith("：") || it.endsWith(":")))
+}.take(20)
+return buildString {
+append("开头：").append(lines.firstOrNull()?.take(80)?: "（空）")
+if (heads.isNotEmpty()) append("\n章节/标题：").append(heads.joinToString("；") { it.take(40)})
+append("\n结尾：").append(lines.lastOrNull()?.take(80)?: "（空）")
+}
+}
+
+/**
+* 按行切段（不切碎一行），段间不重叠；超 MAX_SEGMENTS 时放大单段，
+* 保证整份都被覆盖而不是悄悄丢尾巴。
+*/
+fun plan(name: String, text: String): LargeFilePlan {
+val lines = text.split("\n")
+val segLimit = maxOf(SEGMENT_LIMIT, (text.length + MAX_SEGMENTS - 1) / MAX_SEGMENTS)
+val raw = mutableListOf<String>()
+val cur = StringBuilder()
+for (line in lines) {
+if (cur.isNotEmpty() && cur.length + line.length + 1 > segLimit) {
+raw += cur.toString(); cur.setLength(0)
+}
+// 单行本身超长（压缩 JSON 等）：硬切，保证不丢
+var rest = line
+while (rest.length > segLimit) {
+if (cur.isNotEmpty()) { raw += cur.toString(); cur.setLength(0)}
+raw += rest.substring(0, segLimit)
+rest = rest.substring(segLimit)
+}
+if (cur.isNotEmpty()) cur.append('\n')
+cur.append(rest)
+}
+if (cur.isNotEmpty()) raw += cur.toString()
+if (raw.isEmpty()) raw += ""
+val segments = raw.mapIndexed { i, t -> FileSegment(i + 1, raw.size, t)}
+return LargeFilePlan(name, text.length, lines.size, structureOf(text), segments)
+}
+
+/** 每段给模型的指令：只汇总本段，注明段号，方便最后合并对齐。 */
+fun segmentPrompt(plan: LargeFilePlan, seg: FileSegment): String =
+"文件「${plan.name}」${plan.coverageText()}。\n结构速览：\n${plan.structure}\n\n" +
+"下面是第 ${seg.index}/${seg.total} 段。请只汇总这一段的要点（人物/情节/关键数据/结论），" +
+"不要编造段外内容，控制在 300 字内：\n\n${seg.text}"
+
+fun mergePrompt(plan: LargeFilePlan, summaries: List<String>): String =
+"文件「${plan.name}」${plan.coverageText()}。结构速览：\n${plan.structure}\n\n" +
+"各段汇总如下，请合并成一份完整分析：先一句话说清这是什么，" +
+"再按顺序讲主要内容，最后给结论。覆盖范围要如实说明，不要编造：\n\n" +
+summaries.mapIndexed { i, s -> "第 ${i + 1} 段汇总：$s"}.joinToString("\n\n")
+
+/** 短文件不用分段：一遍直接分析，省一次模型调用、快一截。 */
+fun directPrompt(plan: LargeFilePlan): String =
+"文件「${plan.name}」${plan.coverageText()}。\n结构速览：\n${plan.structure}\n\n" +
+"请直接分析这份文件：先一句话说清这是什么，再讲主要内容，最后给结论。" +
+"不要编造文件外内容：\n\n${plan.segments.firstOrNull()?.text ?: ""}"
+}

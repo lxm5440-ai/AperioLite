@@ -34,33 +34,53 @@ object ChannelPolicy {
     const val ACCESSIBILITY_PACKAGE = "com.xlm.aperiolite.accessibility"
 
     private val rootPaths = listOf(
-        "/system/bin/su", "/system/xbin/su", "/sbin/su", "/data/adb/ksu/bin/su", "/data/adb/magisk/su"
+        "/system/bin/su", "/system/xbin/su", "/sbin/su", "/su/bin/su",
+        "/data/adb/ksu/bin/su", "/data/adb/magisk/su", "/data/local/xbin/su"
     )
 
-    /** 探测已有通道，只读不弹窗、不申请权限。 */
-    fun probe(ctx: Context): List<ChannelStatus> = listOf(
+    /**
+     * 探测已有通道，只读不弹窗、不申请权限。
+     * Shizuku/根在没有对应接口库时，AP2 无法自动确认「已启动且已授权」，
+     * 只能探测到装没装/有没有 su 文件。用户自己确认已授权的通道可通过
+     * userConfirmedReady 传入（界面层持久化开关），探测结果才报可用，
+     * 免得用户明明授权了还被反复引导开启。无障碍以系统设置记录为准，
+     * 不接受用户自报（设置里没开就是没开）。
+     */
+    fun probe(
+        ctx: Context,
+        userConfirmedReady: Set<Channel> = emptySet()
+    ): List<ChannelStatus> = listOf(
         ChannelStatus(Channel.DIRECT, ChannelState.READY, "系统直达接口，开应用/闹钟/天气不用额外权限"),
-        shizukuStatus(ctx),
+        shizukuStatus(ctx, Channel.SHIZUKU in userConfirmedReady),
         accessibilityStatus(ctx),
-        rootStatus()
+        rootStatus(Channel.ROOT in userConfirmedReady)
     )
 
     private fun installed(ctx: Context, pkg: String): Boolean = try {
         ctx.packageManager.getPackageInfo(pkg, 0); true
     } catch (e: Exception) { false }
 
-    private fun shizukuStatus(ctx: Context) =
-        if (installed(ctx, SHIZUKU_PACKAGE))
+    private fun shizukuStatus(ctx: Context, userConfirmed: Boolean): ChannelStatus = when {
+        !installed(ctx, SHIZUKU_PACKAGE) ->
+            ChannelStatus(Channel.SHIZUKU, ChannelState.NOT_INSTALLED, "未装 Shizuku")
+        userConfirmed ->
+            ChannelStatus(Channel.SHIZUKU, ChannelState.READY,
+                "已装 Shizuku，你已确认启动并授权（重启手机后需重新启动 Shizuku）")
+        else ->
             ChannelStatus(Channel.SHIZUKU, ChannelState.INSTALLED_NEED_ENABLE,
-                "已装 Shizuku，启动它并给 AP2 授权后可用")
-        else ChannelStatus(Channel.SHIZUKU, ChannelState.NOT_INSTALLED, "未装 Shizuku")
+                "已装 Shizuku；AP2 还不能自动确认它是否已启动授权，启动并给 AP2 授权后可用")
+    }
 
     private fun accessibilityStatus(ctx: Context): ChannelStatus {
-        val enabled = Settings.Secure.getString(
-            ctx.contentResolver, Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES
-        ).orEmpty()
+        // 系统记录是冒号分隔的「包名/服务名」列表，必须按包名精确比，
+        // 子串包含会把包名相近的别的应用误认成 AP2 的
+        val enabledPkgs = try {
+            Settings.Secure.getString(
+                ctx.contentResolver, Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES
+            ).orEmpty().split(':').map { it.substringBefore('/').trim() }.toSet()
+        } catch (_: Exception) { emptySet() }
         return when {
-            enabled.contains(ACCESSIBILITY_PACKAGE) ->
+            ACCESSIBILITY_PACKAGE in enabledPkgs ->
                 ChannelStatus(Channel.ACCESSIBILITY, ChannelState.READY, "无障碍独立应用已开启")
             installed(ctx, ACCESSIBILITY_PACKAGE) ->
                 ChannelStatus(Channel.ACCESSIBILITY, ChannelState.INSTALLED_NEED_ENABLE,
@@ -70,11 +90,22 @@ object ChannelPolicy {
         }
     }
 
-    private fun rootStatus() =
-        if (rootPaths.any { File(it).exists() })
-            ChannelStatus(Channel.ROOT, ChannelState.INSTALLED_NEED_ENABLE,
-                "检测到根环境，首次使用时在管理器里给 AP2 授权")
-        else ChannelStatus(Channel.ROOT, ChannelState.NOT_INSTALLED, "未检测到根环境")
+    private fun rootStatus(userConfirmed: Boolean): ChannelStatus {
+        // su 文件探测不可靠（权限/SELinux 挡住时查不到），查不到不等于没根，明说
+        val found = rootPaths.any {
+            try { File(it).exists() } catch (_: Exception) { false }
+        }
+        return when {
+            userConfirmed ->
+                ChannelStatus(Channel.ROOT, ChannelState.READY,
+                    "你已确认根权限可用，首次使用时在管理器里给 AP2 授权")
+            found ->
+                ChannelStatus(Channel.ROOT, ChannelState.INSTALLED_NEED_ENABLE,
+                    "检测到根环境，首次使用时在管理器里给 AP2 授权")
+            else -> ChannelStatus(Channel.ROOT, ChannelState.NOT_INSTALLED,
+                "未检测到根环境（探测不到不等于一定没有）")
+        }
+    }
 
     /** 每种需要的优先顺序：能直达绝不绕路；读界面/点界面优先无障碍；命令优先 Shizuku。 */
     fun order(need: Need): List<Channel> = when (need) {
