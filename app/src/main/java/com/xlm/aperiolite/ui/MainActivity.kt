@@ -108,6 +108,8 @@ class MainActivity : ComponentActivity() {
         // 侧边栏：一界面放不完的都进侧边栏，一区一类
         var showSidebar by remember { mutableStateOf(false) }
         var settingsSection by remember { mutableStateOf("settings") }
+        // 开新对话先选聊天/工作，选完选择区隐藏，界面只剩当前区
+        var showZoneChooser by remember { mutableStateOf(msgs.isEmpty()) }
         var zone by remember { mutableStateOf("chat") } // 只有聊天/工作两区
         var busy by remember { mutableStateOf(false) }
         var pending by remember { mutableStateOf<Pair<Tool, String>?>(null) }
@@ -518,7 +520,7 @@ class MainActivity : ComponentActivity() {
             // 忙/等确认时发送不许悄悄没反应、也不许覆盖掉正在等确认的工具
             if (busy) { notice = "正忙着，等这一件办完再发（已输入的内容不会丢）"; return }
             if (pending != null) { notice = "先确认或取消当前工具，再发下一句"; return }
-            notice = ""; showSettings = false
+            notice = ""; showSettings = false; showZoneChooser = false
             if (pendingImageData.isNotEmpty() &&
                 text.length > LargeFileSegmenter.DIRECT_LIMIT) {
                 notice = "附照片时先把话说短一点，长文本去掉照片再发"; return
@@ -752,31 +754,49 @@ class MainActivity : ComponentActivity() {
                         })
                 }
                 Spacer(Modifier.height(if (compactHeight) 8.dp else 14.dp))
-                // 聊天 / 工作 两区切换（就两区，不再分组）
-                Row(
-                    Modifier.fillMaxWidth().clip(RoundedCornerShape(20.dp))
-                        .background(Color.White.copy(alpha = 0.65f)).padding(4.dp),
-                    horizontalArrangement = Arrangement.spacedBy(4.dp)
-                ) {
-                    listOf("chat" to "聊天", "work" to "工作").forEach { (id, label) ->
+                // 新对话选择区：选聊天或工作，选完立刻隐藏，不常驻占地方
+                if (showZoneChooser && !showSettings) {
+                    Row(
+                        Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
                         Box(
-                            Modifier.weight(1f).clip(RoundedCornerShape(16.dp))
-                                .background(if (zone == id) Accent else Color.Transparent)
-                                .clickable { zone = id; showSettings = false }
-                                .padding(vertical = 10.dp),
-                            contentAlignment = Alignment.Center
+                            Modifier.weight(1f).clip(RoundedCornerShape(20.dp))
+                                .background(Accent)
+                                .clickable {
+                                    zone = "chat"; showSettings = false
+                                    showZoneChooser = false
+                                }
+                                .padding(horizontal = 16.dp, vertical = 18.dp)
                         ) {
-                            Text(label, fontSize = 16.sp, fontWeight = FontWeight.Bold,
-                                color = if (zone == id) Color.White else Ink)
+                            Column {
+                                Text("💬 聊天", color = Color.White, fontSize = 18.sp,
+                                    fontWeight = FontWeight.Bold)
+                                Text("普通聊天全能力，日常直接说",
+                                    color = Color.White.copy(alpha = 0.85f), fontSize = 13.sp)
+                            }
+                        }
+                        Box(
+                            Modifier.weight(1f).clip(RoundedCornerShape(20.dp))
+                                .background(Color.White.copy(alpha = 0.8f))
+                                .clickable {
+                                    zone = "work"; openWorkId = null
+                                    showSettings = false; showZoneChooser = false
+                                }
+                                .padding(horizontal = 16.dp, vertical = 18.dp)
+                        ) {
+                            Column {
+                                Text("🛠 工作", color = Ink, fontSize = 18.sp,
+                                    fontWeight = FontWeight.Bold)
+                                Text("重任务长任务，建工作页跟踪",
+                                    color = SubInk, fontSize = 13.sp)
+                            }
                         }
                     }
+                    Spacer(Modifier.height(6.dp))
+                    Text("选一个开始，选完这里就收起；再开新对话去侧边栏",
+                        color = SubInk, fontSize = 12.sp)
                 }
-                Spacer(Modifier.height(6.dp))
-                Text(
-                    if (zone == "work") "重任务、长任务放这里，底部发一句新建工作页跟踪到底"
-                    else "普通聊天全能力都在这，日常直接说；长按一条对话转工作区",
-                    color = SubInk, fontSize = 12.sp
-                )
                 Spacer(Modifier.height(10.dp))
                 // 台面卡：聊天/工作两区共用，设置原地替换
                 Box(
@@ -960,7 +980,7 @@ class MainActivity : ComponentActivity() {
                             // 关于：版本写清，方便对版
                             Text("关于", color = Ink, fontSize = 16.sp,
                                 fontWeight = FontWeight.Bold)
-                            Text("AP2 v0.16.0 · 原生 Kotlin · 聊天/工作两区 · " +
+                            Text("AP2 v0.17.0 · 原生 Kotlin · 聊天/工作两区 · " +
                                 "右滑开侧边栏，左滑返回",
                                 color = SubInk, fontSize = 13.sp)
                             }
@@ -1552,7 +1572,8 @@ class MainActivity : ComponentActivity() {
                             } else {
                                 msgs = emptyList(); store.saveHistory(msgs)
                                 transferIndex = null; activeWorkId = null
-                                zone = "chat"; showSettings = false
+                                openWorkId = null; showSettings = false
+                                showZoneChooser = true
                             }
                             showSidebar = false
                         }.padding(vertical = 6.dp))
@@ -1567,6 +1588,7 @@ class MainActivity : ComponentActivity() {
                                 modifier = Modifier.fillMaxWidth().clickable {
                                     input = m.text.substringBefore("\n[附照片")
                                     zone = "chat"; showSettings = false
+                                    showZoneChooser = false
                                     showSidebar = false
                                 }.padding(vertical = 6.dp))
                         }
@@ -1581,6 +1603,7 @@ class MainActivity : ComponentActivity() {
                                 modifier = Modifier.fillMaxWidth().clickable {
                                     zone = "work"; openWorkId = page.id
                                     showSettings = false; showSidebar = false
+                                    showZoneChooser = false
                                 }.padding(vertical = 6.dp))
                         }
                     }
