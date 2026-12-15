@@ -72,8 +72,7 @@ private val ChipColors = listOf(
     Color(0xFFFFD9E2), Color(0xFFFFE9B8), Color(0xFFD6EBFF), Color(0xFFCDEEDD)
 )
 private val ToolTemplates = mapOf(
-    "开应用" to "打开", "闹钟" to "明天早上7点闹钟",
-    "天气" to "今天天气怎么样"
+    "开应用" to "打开", "天气" to "今天天气怎么样"
 )
 
 class MainActivity : ComponentActivity() {
@@ -886,7 +885,7 @@ class MainActivity : ComponentActivity() {
                             .horizontalScroll(rememberScrollState()),
                         horizontalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
-                        listOf("开应用", "闹钟", "天气", "纯聊天").forEachIndexed { i, label ->
+                        listOf("开应用", "天气", "纯聊天").forEachIndexed { i, label ->
                             Box(
                                 Modifier.clip(RoundedCornerShape(999.dp))
                                     .background(ChipColors[i % ChipColors.size])
@@ -939,7 +938,7 @@ class MainActivity : ComponentActivity() {
                                 when (settingsSection) {
                                     "account" -> "账号"; "backup" -> "备份"
                                     "plugins" -> "插件"; "log" -> "日志"
-                                    else -> "设置"
+                                    else -> "常用"
                                 },
                                 color = Ink, fontSize = 20.sp, fontWeight = FontWeight.Bold)
                             // 设置内分区：账号/备份/插件/日志都放设置，侧边栏不堆
@@ -947,7 +946,7 @@ class MainActivity : ComponentActivity() {
                                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                                 verticalArrangement = Arrangement.spacedBy(8.dp)
                             ) {
-                                listOf("settings" to "设置", "account" to "账号",
+                                listOf("settings" to "常用", "account" to "账号",
                                     "backup" to "备份", "plugins" to "插件",
                                     "log" to "日志").forEach { (id, label) ->
                                     Box(
@@ -964,6 +963,7 @@ class MainActivity : ComponentActivity() {
                                 }
                             }
                             if (settingsSection == "settings") {
+                            Text("模型与语音", color = Ink, fontSize = 16.sp, fontWeight = FontWeight.Bold)
                             OutlinedTextField(base, { base = it }, label = { Text("接口地址（OpenAI 兼容）") },
                                 modifier = Modifier.fillMaxWidth(), shape = RoundedCornerShape(16.dp))
                             OutlinedTextField(key, { key = it }, label = { Text("API 密钥（系统保险柜加密存）") },
@@ -975,21 +975,18 @@ class MainActivity : ComponentActivity() {
                                 label = { Text("语音模型（实时通话自选，可空）") },
                                 modifier = Modifier.fillMaxWidth(),
                                 shape = RoundedCornerShape(16.dp))
-                            Text(
-                                if (voiceModel.isBlank())
-                                    "没配语音模型：通话走简易循环兜底（系统识别+当前聊天模型+按句播报）"
-                                else "通话将用语音模型：" + voiceModel.trim(),
-                                color = SubInk, fontSize = 13.sp)
-                            OutlinedTextField(city, { city = it }, label = { Text("常用城市（查天气用）") },
-                                modifier = Modifier.fillMaxWidth(), shape = RoundedCornerShape(16.dp))
                             // 没有手动开关：模型支持工具就自动开，纯聊天自动关
                             Text(
                                 ModelToolSupport.statusText(model, store.learnedToolSupport()),
                                 color = SubInk, fontSize = 13.sp
                             )
-                            Text("直达工具不靠模型，任何模型都能开应用、设闹钟、查天气",
-                                color = SubInk, fontSize = 13.sp)
-                            Text("主题", color = Ink, fontSize = 16.sp,
+                            Text("外观与通用", color = Ink, fontSize = 16.sp,
+                                fontWeight = FontWeight.Bold)
+                            OutlinedTextField(city, { city = it }, label = { Text("常用城市（查天气用）") },
+                                modifier = Modifier.fillMaxWidth(), shape = RoundedCornerShape(16.dp))
+                            Text("主题", color = SubInk, fontSize = 13.sp)
+                            // 主题色
+                            if (false) Text("主题", color = Ink, fontSize = 16.sp,
                                 fontWeight = FontWeight.Bold)
                             FlowRow(
                                 horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -1009,8 +1006,6 @@ class MainActivity : ComponentActivity() {
                                     }
                                 }
                             }
-                            Text("通用", color = Ink, fontSize = 16.sp,
-                                fontWeight = FontWeight.Bold)
                             Row(verticalAlignment = Alignment.CenterVertically) {
                                 Column(Modifier.weight(1f)) {
                                     Text("自动播报", color = Ink, fontSize = 15.sp)
@@ -1022,7 +1017,7 @@ class MainActivity : ComponentActivity() {
                                 })
                             }
                             // 自动记忆：对话自动提取、本机存、相关时喂回，可看可删
-                            Text("自动记忆", color = Ink, fontSize = 16.sp,
+                            Text("记忆", color = Ink, fontSize = 16.sp,
                                 fontWeight = FontWeight.Bold)
                             Row(verticalAlignment = Alignment.CenterVertically) {
                                 Column(Modifier.weight(1f)) {
@@ -1073,9 +1068,9 @@ class MainActivity : ComponentActivity() {
                                 ) { Text("清空全部记忆", color = Coral) }
                             }
                             // 权限引导：为什么要、开没开、去哪开，一屏说清；不用的不用开
-                            Text("权限引导", color = Ink, fontSize = 16.sp,
+                            Text("权限与通道", color = Ink, fontSize = 16.sp,
                                 fontWeight = FontWeight.Bold)
-                            Text("只在用到时才需要，不开也能聊天。相机/照片/文件走系统选择器，不用给权限。",
+                            Text("只在用到时才需要。相机/照片/文件不用给权限。",
                                 color = SubInk, fontSize = 13.sp)
                             val micOk = checkSelfPermission(
                                 android.Manifest.permission.RECORD_AUDIO) ==
@@ -1096,37 +1091,33 @@ class MainActivity : ComponentActivity() {
                                 checkSelfPermission(
                                     android.Manifest.permission.POST_NOTIFICATIONS) ==
                                 android.content.pm.PackageManager.PERMISSION_GRANTED
-                            Row(verticalAlignment = Alignment.CenterVertically) {
-                                Column(Modifier.weight(1f)) {
-                                    Text("通知", color = Ink, fontSize = 15.sp)
-                                    Text("闹钟到点提醒要用", color = SubInk, fontSize = 13.sp)
-                                }
-                                if (notifOk) Text("已开启", color = Accent, fontSize = 14.sp)
-                                else Text("去开启", color = Accent, fontSize = 14.sp,
-                                    modifier = Modifier.clickable {
-                                        notifPermission.launch(
-                                            android.Manifest.permission.POST_NOTIFICATIONS)
-                                    }.padding(horizontal = 12.dp, vertical = 8.dp))
-                            }
                             val alarmMgr = getSystemService(
                                 android.content.Context.ALARM_SERVICE)
                                 as android.app.AlarmManager
                             val exactOk = android.os.Build.VERSION.SDK_INT < 31 ||
                                 alarmMgr.canScheduleExactAlarms()
+                            // 提醒基础功能合并一处，不单独拆通知/精确闹钟
                             Row(verticalAlignment = Alignment.CenterVertically) {
                                 Column(Modifier.weight(1f)) {
-                                    Text("精确闹钟", color = Ink, fontSize = 15.sp)
-                                    Text("闹钟准时响要用", color = SubInk, fontSize = 13.sp)
+                                    Text("提醒", color = Ink, fontSize = 15.sp)
+                                    Text(when {
+                                        !notifOk -> "通知未开"
+                                        !exactOk -> "准时提醒未开"
+                                        else -> "已就绪"
+                                    }, color = SubInk, fontSize = 13.sp)
                                 }
-                                if (exactOk) Text("已开启", color = Accent, fontSize = 14.sp)
+                                if (notifOk && exactOk)
+                                    Text("已开启", color = Accent, fontSize = 14.sp)
                                 else Text("去开启", color = Accent, fontSize = 14.sp,
                                     modifier = Modifier.clickable {
-                                        runCatching {
+                                        if (!notifOk) notifPermission.launch(
+                                            android.Manifest.permission.POST_NOTIFICATIONS)
+                                        else runCatching {
                                             startActivity(android.content.Intent(
                                                 android.provider.Settings
                                                     .ACTION_REQUEST_SCHEDULE_EXACT_ALARM,
                                                 Uri.parse("package:" + packageName)))
-                                        }.onFailure { notice = "打不开精确闹钟设置页" }
+                                        }.onFailure { notice = "打不开提醒设置页" }
                                     }.padding(horizontal = 12.dp, vertical = 8.dp))
                             }
                             Row(verticalAlignment = Alignment.CenterVertically) {
@@ -1156,11 +1147,11 @@ class MainActivity : ComponentActivity() {
                                 }.padding(vertical = 6.dp))
                             Spacer(Modifier.height(4.dp))
                             // 通道策略：面向所有人，优先已有通道；办不了才中文引导开启，不写死只 Shizuku。
-                            Text("办事通道（优先已有）", color = Ink, fontSize = 16.sp, fontWeight = FontWeight.Bold)
+                            Text("办事通道（优先用已有的）", color = SubInk, fontSize = 13.sp)
                             val channelStatuses = remember(capabilities) {
                                 ChannelPolicy.probe(this@MainActivity)
                             }
-                            channelStatuses.forEach { st ->
+                            channelStatuses.filter { it.channel != Channel.DIRECT }.forEach { st ->
                                 Column(
                                     Modifier.fillMaxWidth().clip(RoundedCornerShape(20.dp))
                                         .background(Color.White.copy(alpha = 0.65f)).padding(16.dp)
@@ -1182,9 +1173,6 @@ class MainActivity : ComponentActivity() {
                                     Text(st.note, color = SubInk, fontSize = 13.sp)
                                     if (!st.ready && st.channel != Channel.DIRECT) {
                                         Spacer(Modifier.height(6.dp))
-                                        ChannelPolicy.guideSteps(st.channel, st.state).forEachIndexed { i, step ->
-                                            Text("${i + 1}. $step", color = SubInk, fontSize = 13.sp)
-                                        }
                                         Spacer(Modifier.height(8.dp))
                                         OutlinedButton(
                                             onClick = {
@@ -1200,21 +1188,10 @@ class MainActivity : ComponentActivity() {
                                 }
                             }
                             Spacer(Modifier.height(4.dp))
-                            // 能力扫描：任务开始扫已有能力，缓存 5 分钟
-                            Text("本机能力（已扫描）", color = Ink, fontSize = 16.sp, fontWeight = FontWeight.Bold)
-                            capabilities.forEach { cap ->
-                                Row(verticalAlignment = Alignment.CenterVertically) {
-                                    Text(cap.name, color = Ink, fontSize = 14.sp,
-                                        modifier = Modifier.weight(1f))
-                                    Text(if (cap.ready) "可用" else "暂不可用",
-                                        color = if (cap.ready) Accent else Coral, fontSize = 13.sp)
-                                }
-                                Text(cap.note, color = SubInk, fontSize = 12.sp)
-                            }
                             // 关于：版本写清，方便对版
                             Text("关于", color = Ink, fontSize = 16.sp,
                                 fontWeight = FontWeight.Bold)
-                            Text("AP2 v0.23.0 · 原生 Kotlin · 聊天/工作两区 · " +
+                            Text("AP2 v0.24.0 · 原生 Kotlin · 聊天/工作两区 · " +
                                 "右滑开侧边栏，左滑返回",
                                 color = SubInk, fontSize = 13.sp)
                             }
@@ -1476,20 +1453,6 @@ class MainActivity : ComponentActivity() {
                                     shape = RoundedCornerShape(16.dp),
                                     modifier = Modifier.weight(1f).height(50.dp)
                                 ) { Text("一键恢复", color = Accent) }
-                            }
-                            // 悬浮窗预留：权限引导先做好
-                            Text("悬浮窗", color = Ink, fontSize = 16.sp,
-                                fontWeight = FontWeight.Bold)
-                            Text(OverlayReserve.statusText(this@MainActivity),
-                                color = SubInk, fontSize = 13.sp)
-                            if (!OverlayReserve.canDraw(this@MainActivity)) {
-                                OutlinedButton(onClick = {
-                                    runCatching {
-                                        startActivity(OverlayReserve.guideIntent(this@MainActivity))
-                                    }.onFailure { notice = "打不开悬浮窗设置页" }
-                                }, shape = RoundedCornerShape(16.dp)) {
-                                    Text("去开启悬浮窗", color = Accent)
-                                }
                             }
                             }
                             if (settingsSection == "plugins") {
