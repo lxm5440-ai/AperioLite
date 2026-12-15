@@ -171,6 +171,106 @@ def execute(kind, text, confirmed):
                 return True, base64.b64encode(f.read()).decode()
         except Exception as e:
             return False, "读不了文件：" + str(e)
+    if kind == "open":
+        target = text.strip()
+        if not target:
+            return False, "说清打开什么（文件/文件夹/网址/程序）"
+        try:
+            if target.startswith(("http://", "https://")):
+                import webbrowser; webbrowser.open(target)
+            elif os.name == "nt":
+                os.startfile(target)
+            else:
+                subprocess.Popen(["xdg-open", target])
+            return True, "电脑已打开：" + target
+        except Exception as e:
+            return False, "打开失败：" + str(e)
+    if kind == "clipboard-get":
+        try:
+            if os.name == "nt":
+                r = subprocess.run(["powershell", "-NoProfile", "-Command",
+                                    "Get-Clipboard"], capture_output=True,
+                                   text=True, timeout=15)
+                return True, (r.stdout.strip() or "电脑剪贴板是空的")[:4000]
+            return False, "这台电脑系统不支持读剪贴板"
+        except Exception as e:
+            return False, "读剪贴板失败：" + str(e)
+    if kind == "clipboard-set":
+        try:
+            if os.name == "nt":
+                subprocess.run(["powershell", "-NoProfile", "-Command",
+                                "Set-Clipboard -Value $input"],
+                               input=text, text=True, timeout=15, check=True)
+                return True, "已写入电脑剪贴板"
+            return False, "这台电脑系统不支持写剪贴板"
+        except Exception as e:
+            return False, "写剪贴板失败：" + str(e)
+    if kind == "processes":
+        try:
+            cmd = (["tasklist"] if os.name == "nt" else ["ps", "aux"])
+            r = subprocess.run(cmd, capture_output=True, text=True, timeout=20)
+            lines = r.stdout.splitlines()
+            return True, "\n".join(lines[:60])[:6000]
+        except Exception as e:
+            return False, "看不了进程：" + str(e)
+    if kind == "screenshot":
+        try:
+            from PIL import ImageGrab
+            dest = os.path.join(os.path.expanduser("~"), "AP2接收")
+            os.makedirs(dest, exist_ok=True)
+            path = os.path.join(dest, "电脑截屏-%s.jpg" %
+                                time.strftime("%m%d-%H%M%S"))
+            img = ImageGrab.grab().convert("RGB")
+            img.thumbnail((1280, 1280))
+            img.save(path, quality=70)
+            return True, "电脑截屏已存：" + path + "（%dKB）" % (
+                os.path.getsize(path) // 1024)
+        except ImportError:
+            return False, "电脑没装 Pillow，截不了屏：pip install Pillow"
+        except Exception as e:
+            return False, "截屏失败：" + str(e)
+    if kind == "download":
+        url = text.strip()
+        if not url.startswith(("http://", "https://")):
+            return False, "给电脑一个 http/https 下载地址"
+        try:
+            dest = os.path.join(os.path.expanduser("~"), "AP2接收")
+            os.makedirs(dest, exist_ok=True)
+            name = os.path.basename(urlparse(url).path) or "ap2-download"
+            path = os.path.join(dest, name)
+            urllib.request.urlretrieve(url, path)
+            return True, "电脑已下载到 " + path + "（%dKB）" % (
+                os.path.getsize(path) // 1024)
+        except Exception as e:
+            return False, "电脑下载失败：" + str(e)
+    if kind == "file-put":
+        # text = 文件名|base64（小文件）
+        try:
+            name, b64 = text.split("|", 1)
+            data = base64.b64decode(b64)
+            if len(data) > 2_000_000:
+                return False, "文件太大，远程只传 2MB 内小文件"
+            dest = os.path.join(os.path.expanduser("~"), "AP2接收")
+            os.makedirs(dest, exist_ok=True)
+            path = os.path.join(dest, os.path.basename(name))
+            with open(path, "wb") as f:
+                f.write(data)
+            return True, "电脑已收到 " + path
+        except Exception as e:
+            return False, "传文件到电脑失败：" + str(e)
+    if kind in ("lock", "sleep"):
+        if not confirmed:
+            return False, "锁屏/睡眠未在 AP2 确认，已拒绝"
+        try:
+            if os.name == "nt":
+                cmd = ("rundll32.exe user32.dll,LockWorkStation"
+                       if kind == "lock" else
+                       "rundll32.exe powrprof.dll,SetSuspendState 0,1,0")
+                subprocess.Popen(cmd, shell=True)
+                return True, "电脑已" + ("锁屏" if kind == "lock" else "睡眠")
+            return False, "这台电脑系统不支持远程锁屏/睡眠"
+        except Exception as e:
+            return False, "执行失败：" + str(e)
     if kind == "shell":
         if any(d in text.lower() for d in DANGEROUS) and not confirmed:
             return False, "危险命令未在 AP2 确认，已拒绝执行"

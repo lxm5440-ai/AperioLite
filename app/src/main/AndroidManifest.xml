@@ -13,12 +13,22 @@
     <uses-permission android:name="android.permission.SYSTEM_ALERT_WINDOW"/>
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE"/>
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MICROPHONE"/>
+    <uses-permission android:name="android.permission.WAKE_LOCK"/>
+    <uses-permission android:name="android.permission.DISABLE_KEYGUARD"/>
+    <uses-permission android:name="moe.shizuku.manager.permission.API_V23"/>
     <!-- 自用：Android 11+ 查全部已安装应用靠它，否则「打开微信」找不到 -->
     <uses-permission android:name="android.permission.QUERY_ALL_PACKAGES"
         tools:ignore="QueryAllPackagesPermission"/>
+    <!-- 使用情况：系统设置里开，查应用使用时长 -->
+    <uses-permission android:name="android.permission.PACKAGE_USAGE_STATS"
+        tools:ignore="ProtectedPermissions"/>
+    <!-- 文件访问：系统设置里开，读写全部文件 -->
+    <uses-permission android:name="android.permission.MANAGE_EXTERNAL_STORAGE"
+        tools:ignore="ScopedStorage"/>
+    <!-- 安装应用：系统设置里开，装下载的 APK -->
+    <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES"/>
     <queries>
         <package android:name="com.termux"/>
-        <package android:name="com.tailscale.ipn"/>
         <package android:name="moe.shizuku.privileged.api"/>
         <package android:name="me.weishu.kernelsu"/>
         <intent>
@@ -45,17 +55,51 @@
         android:extractNativeLibs="true">
         <activity android:name=".ui.MainActivity" android:exported="true"
             android:configChanges="orientation|screenSize|keyboardHidden"
-            android:windowSoftInputMode="adjustResize">
+            android:windowSoftInputMode="adjustResize"
+            android:showWhenLocked="true" android:turnScreenOn="true">
             <intent-filter>
                 <action android:name="android.intent.action.MAIN"/>
                 <category android:name="android.intent.category.LAUNCHER"/>
             </intent-filter>
         </activity>
+        <!-- 扫码竖屏：覆盖 ZXing 默认横屏 -->
+        <activity android:name=".ui.PortraitCaptureActivity" android:exported="false"
+            android:screenOrientation="portrait"
+            android:stateNotNeeded="true"
+            android:theme="@style/zxing_CaptureTheme"
+            android:windowSoftInputMode="stateAlwaysHidden"/>
         <receiver android:name=".tools.AlarmReceiver" android:exported="false"/>
         <receiver android:name=".tools.NodeTaskReceiver" android:exported="false"/>
         <service android:name=".voice.WakeService" android:exported="false"
             android:foregroundServiceType="microphone"/>
         <service android:name=".ui.FloatingDotService" android:exported="false"/>
+        <service android:name=".ui.VirtualScreenService" android:exported="false"/>
+        <!-- Shizuku 官方 provider：交付 binder 才能真授权/真执行 -->
+        <provider android:name="rikka.shizuku.ShizukuProvider"
+            android:authorities="${applicationId}.shizuku"
+            android:multiprocess="false" android:enabled="true"
+            android:exported="true"
+            android:permission="android.permission.INTERACT_ACROSS_USERS_FULL"/>
+        <!-- 无障碍：用户在系统设置开启后读屏/代点 -->
+        <service android:name=".tools.ApAccessibilityService"
+            android:exported="true"
+            android:label="Aperio 无障碍"
+            android:permission="android.permission.BIND_ACCESSIBILITY_SERVICE">
+            <intent-filter>
+                <action android:name="android.accessibilityservice.AccessibilityService"/>
+            </intent-filter>
+            <meta-data android:name="android.accessibilityservice"
+                android:resource="@xml/accessibility_service"/>
+        </service>
+        <!-- 通知读取：用户在系统设置开启后读通知 -->
+        <service android:name=".tools.ApNotificationListener"
+            android:exported="false"
+            android:label="Aperio 通知读取"
+            android:permission="android.permission.BIND_NOTIFICATION_LISTENER_SERVICE">
+            <intent-filter>
+                <action android:name="android.service.notification.NotificationListenerService"/>
+            </intent-filter>
+        </service>
         <!-- 相机拍照：把临时文件地址安全地给相机应用写，不用存储权限 -->
         <provider android:name="androidx.core.content.FileProvider"
             android:authorities="${applicationId}.fileprovider"

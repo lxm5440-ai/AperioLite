@@ -1,6 +1,6 @@
 plugins{id("com.android.application");id("org.jetbrains.kotlin.android");id("org.jetbrains.kotlin.plugin.compose")}
 android{namespace="com.xlm.aperiolite";compileSdk=35
- defaultConfig{applicationId="com.xlm.aperiolite";minSdk=28;targetSdk=34;versionCode=78;versionName="0.53.3"
+ defaultConfig{applicationId="com.xlm.aperiolite";minSdk=28;targetSdk=34;versionCode=94;versionName="0.53.19"
   ndk{abiFilters+="arm64-v8a"}}
  buildTypes{release{isMinifyEnabled=false}}
  compileOptions{sourceCompatibility=JavaVersion.VERSION_17;targetCompatibility=JavaVersion.VERSION_17}
@@ -18,4 +18,6 @@ dependencies{
  implementation("androidx.browser:browser:1.8.0")
  implementation("com.google.zxing:core:3.5.3")
  implementation("com.journeyapps:zxing-android-embedded:4.3.0")
+ implementation("dev.rikka.shizuku:api:13.1.5")
+ implementation("dev.rikka.shizuku:provider:13.1.5")
 }

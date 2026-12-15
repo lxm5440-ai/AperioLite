@@ -1,6 +1,12 @@
 package com.xlm.aperiolite.tools
 
+import android.app.ActivityManager
+import android.content.ContentValues
 import android.content.Context
+import android.net.ConnectivityManager
+import android.net.NetworkCapabilities
+import android.os.Build
+import android.provider.MediaStore
 import android.content.Intent
 import android.net.Uri
 import android.os.BatteryManager
@@ -26,12 +32,14 @@ private class SimpleTool(
     override val name: String, override val nameEn: String,
     override val description: String, private val keys: List<String>,
     override val risk: Risk = Risk.CONFIRM,
+    private val describeFn: ((String) -> String)? = null,
     private val action: (Context, String) -> ToolResult
 ) : Tool {
     override val paramsSchema =
         """{"type":"object","properties":{"text":{"type":"string"}},"required":["text"]}"""
     override fun match(text: String) = keys.any { it in text }
-    override fun describe(text: String) = "执行「$name」：" + text.take(60)
+    override fun describe(text: String) =
+        describeFn?.invoke(text) ?: ("执行「$name」：" + text.take(60))
     override fun run(ctx: Context, text: String) = action(ctx, text)
 }
 
@@ -39,22 +47,6 @@ private fun openUrl(ctx: Context, url: String, ok: String): ToolResult = try {
     ctx.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url))
         .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)); ToolResult(true, ok)
 } catch (_: Exception) { ToolResult(false, "打不开浏览器，未执行") }
-
-private fun shareFile(ctx: Context, f: File, title: String): ToolResult = try {
-    val uri = androidx.core.content.FileProvider.getUriForFile(
-        ctx, ctx.packageName + ".fileprovider", f)
-    val intent = Intent(Intent.ACTION_SEND).apply {
-        type = "text/plain"
-        putExtra(Intent.EXTRA_STREAM, uri)
-        addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or
-            Intent.FLAG_ACTIVITY_NEW_TASK)
-    }
-    ctx.startActivity(Intent.createChooser(intent, title)
-        .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
-    ToolResult(true, "已生成「" + f.name + "」，分享面板已打开，可存到文件/发给别人")
-} catch (_: Exception) { ToolResult(false, "文件已生成但分享打不开：" + f.name) }
-
-private fun prefs(ctx: Context) = ctx.getSharedPreferences("lite", Context.MODE_PRIVATE)
 
 object BuiltinPlugins {
     private fun pack(
@@ -90,107 +82,141 @@ object BuiltinPlugins {
                 "查当前时间和日期", listOf("现在几点", "今天几号", "星期几"), Risk.SAFE) { _, _ ->
                 ToolResult(true, SimpleDateFormat("yyyy年M月d日 EEEE HH:mm", Locale.CHINA)
                     .format(Date())) })),
-            pack("translate", "消息翻译", listOf(SimpleTool("翻译", "translate",
-                "打开翻译页查", listOf("翻译")) { ctx, t ->
-                val q = t.removePrefix("翻译").trim()
-                if (q.isEmpty()) ToolResult(false, "说清要翻译什么，如「翻译你好」")
-                else openUrl(ctx, "https://fanyi.baidu.com/#zh/en/" +
-                    URLEncoder.encode(q, "UTF-8"), "已打开翻译页") })),
             pack("web", "网页搜索", listOf(SimpleTool("网页搜索", "web_search",
-                "浏览器搜索或打开网址", listOf("搜索", "打开网页", "查一下")) { ctx, t ->
-                val q = t.replace("搜索", "").replace("打开网页", "").replace("查一下", "").trim()
+                "联网搜索并返回结果摘要", listOf("搜索", "查一下"), Risk.SAFE) { _, t ->
+                val q = t.replace("搜索", "").replace("查一下", "").trim()
+                    .trim('：', ':', ' ')
                 if (q.isEmpty()) ToolResult(false, "说清搜什么，如「搜索天气」")
-                else if (q.startsWith("http")) openUrl(ctx, q, "已打开网页")
-                else openUrl(ctx, "https://www.bing.com/search?q=" +
-                    URLEncoder.encode(q, "UTF-8"), "已打开搜索：" + q) })),
+                else try {
+                    val client = OkHttpClient.Builder()
+                        .connectTimeout(10, TimeUnit.SECONDS)
+                        .readTimeout(15, TimeUnit.SECONDS).build()
+                    val req = Request.Builder()
+                        .url("https://www.bing.com/search?format=rss&q=" +
+                            URLEncoder.encode(q, "UTF-8"))
+                        .header("User-Agent", "Mozilla/5.0 Aperio").build()
+                    val body = client.newCall(req).execute().use {
+                        if (!it.isSuccessful) "" else it.body?.string().orEmpty() }
+                    fun clean(x: String) = x.replace(Regex("<[^>]+>"), "")
+                        .replace("&amp;", "&").replace("&lt;", "<")
+                        .replace("&gt;", ">").replace("&quot;", "\"")
+                        .replace("&#39;", "'").trim()
+                    val items = Regex(
+                        "<item>.*?<title>(.*?)</title>.*?<link>(.*?)</link>" +
+                            "(?:.*?<description>(.*?)</description>)?",
+                        setOf(RegexOption.DOT_MATCHES_ALL))
+                        .findAll(body).take(5).map { m ->
+                            clean(m.groupValues[1]) + "\n" +
+                                clean(m.groupValues[3]).take(160) + "\n" +
+                                clean(m.groupValues[2])
+                        }.toList()
+                    if (items.isEmpty())
+                        ToolResult(false, "没搜到「$q」，换个说法再试")
+                    else ToolResult(true, "搜索「$q」：\n" +
+                        items.joinToString("\n\n"))
+                } catch (_: Exception) {
+                    ToolResult(false, "搜索失败，检查网络")
+                } })),
             pack("system", "系统工具", listOf(SimpleTool("系统状态", "system_status",
-                "电量和存储", listOf("电量", "存储空间", "系统状态"), Risk.SAFE) { ctx, _ ->
+                "电量、充电、存储、内存和网络", listOf("电量", "存储空间", "系统状态"),
+                Risk.SAFE) { ctx, _ ->
                 val bm = ctx.getSystemService(Context.BATTERY_SERVICE) as BatteryManager
                 val level = bm.getIntProperty(BatteryManager.BATTERY_PROPERTY_CAPACITY)
+                val charging = bm.isCharging
                 val stat = StatFs(Environment.getDataDirectory().path)
                 val freeGb = stat.availableBytes / 1024 / 1024 / 1024
-                ToolResult(true, "电量 " + level + "%，可用存储约 " + freeGb + "GB") })),
-            pack("file", "增强文件", listOf(SimpleTool("文件统计", "file_stats",
-                "统计应用文件", listOf("文件统计"), Risk.SAFE) { ctx, _ ->
-                val files = ctx.filesDir.walkTopDown().filter { it.isFile }.toList()
-                ToolResult(true, "应用内文件 " + files.size + " 个，共约 " +
-                    (files.sumOf { it.length() } / 1024 / 1024) + "MB") })),
-            pack("office", "Office文档", listOf(SimpleTool("生成文档", "make_doc",
-                "把内容存成文本文件", listOf("生成文档", "存成文件")) { ctx, t ->
-                val body = t.replace("生成文档", "").replace("存成文件", "").trim()
+                val am = ctx.getSystemService(Context.ACTIVITY_SERVICE) as ActivityManager
+                val mi = ActivityManager.MemoryInfo().also { am.getMemoryInfo(it) }
+                val freeMem = mi.availMem / 1024 / 1024
+                val cm = ctx.getSystemService(Context.CONNECTIVITY_SERVICE)
+                    as ConnectivityManager
+                val caps = cm.getNetworkCapabilities(cm.activeNetwork)
+                val net = when {
+                    caps == null -> "无网络"
+                    caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) -> "WiFi"
+                    caps.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR) -> "移动数据"
+                    caps.hasTransport(NetworkCapabilities.TRANSPORT_VPN) -> "VPN"
+                    else -> "已联网"
+                }
+                ToolResult(true, "电量 " + level + "%" +
+                    (if (charging) "（充电中）" else "") +
+                    "，可用存储约 " + freeGb + "GB，可用内存约 " + freeMem +
+                    "MB，网络 " + net) })),
+            pack("document", "文档", listOf(SimpleTool("生成文档", "make_doc",
+                "把内容存成文档到下载目录", listOf("生成文档", "存成文件")) { ctx, t ->
+                val body = t.replace("生成文档", "").replace("存成文件", "")
+                    .trim().trim('：', ':', ' ')
                 if (body.isEmpty()) ToolResult(false, "说清文档内容，如「生成文档：……」")
-                else {
-                    val f = File(ctx.filesDir, "ap2-doc-" + System.currentTimeMillis() + ".txt")
-                    f.writeText(body); shareFile(ctx, f, "分享文档")
+                else try {
+                    val title = body.lineSequence().firstOrNull().orEmpty()
+                        .replace(Regex("[\\\\/:*?\"<>|\\s]+"), "-").take(24)
+                        .ifBlank { "文档" }
+                    val name = title + "-" +
+                        SimpleDateFormat("MMdd-HHmm", Locale.CHINA).format(Date()) + ".txt"
+                    if (Build.VERSION.SDK_INT >= 29) {
+                        val values = ContentValues().apply {
+                            put(MediaStore.Downloads.DISPLAY_NAME, name)
+                            put(MediaStore.Downloads.MIME_TYPE, "text/plain")
+                            put(MediaStore.Downloads.RELATIVE_PATH,
+                                Environment.DIRECTORY_DOWNLOADS)
+                        }
+                        val uri = ctx.contentResolver.insert(
+                            MediaStore.Downloads.EXTERNAL_CONTENT_URI, values)
+                            ?: throw IllegalStateException("insert")
+                        ctx.contentResolver.openOutputStream(uri)?.use {
+                            it.write(body.toByteArray(Charsets.UTF_8)) }
+                            ?: throw IllegalStateException("write")
+                    } else {
+                        val dir = Environment.getExternalStoragePublicDirectory(
+                            Environment.DIRECTORY_DOWNLOADS).apply { mkdirs() }
+                        File(dir, name).writeText(body)
+                    }
+                    ToolResult(true, "已存到下载目录：" + name)
+                } catch (_: Exception) {
+                    ToolResult(false, "文档没存上，检查存储权限")
                 } })),
-            pack("goal", "目标与计划", listOf(SimpleTool("目标计划", "goal_plan",
-                "记录或查看目标计划", listOf("我的目标", "记下目标", "计划模式", "目标模式")) { ctx, t ->
-                val p = prefs(ctx)
-                val body = t.replace("记下目标", "").replace("目标模式", "")
-                    .replace("计划模式", "").trim()
-                if ("我的目标" in t || body.isEmpty())
-                    ToolResult(true, p.getString("goal", "还没记目标，说「记下目标…」")!!)
-                else { p.edit().putString("goal", body).apply()
-                    ToolResult(true, "已记下目标：" + body.take(60)) } })),
-            pack("workflow", "工作流", listOf(SimpleTool("工作流", "workflow",
-                "记录或查看工作流", listOf("工作流", "记下工作流")) { ctx, t ->
-                val p = prefs(ctx)
-                val body = t.replace("记下工作流", "").replace("工作流是", "").trim()
-                if (body.isEmpty() || body.startsWith("查看") || body == "工作流")
-                    ToolResult(true, p.getString("workflow", "还没记工作流，说「记下工作流…」")!!)
-                else { p.edit().putString("workflow", body).apply()
-                    ToolResult(true, "已记下工作流：" + body.take(60)) } })),
-            pack("coding", "编程套装", listOf(SimpleTool("编程助手", "coding",
-                "保存代码片段", listOf("保存代码", "编程套装")) { ctx, t ->
-                val body = t.replace("保存代码", "").replace("编程套装", "").trim()
-                if (body.isEmpty()) ToolResult(false, "把代码发给我再说保存代码")
+            pack("notifications", "通知", listOf(SimpleTool("最近通知",
+                "recent_notifications", "查看最近收到的通知",
+                listOf("最近通知", "有什么通知", "查看通知"), Risk.SAFE) { ctx, _ ->
+                if (!ApNotificationListener.running)
+                    ToolResult(false,
+                        "通知读取没开，先去设置→权限开启，未读取")
                 else {
-                    val f = File(ctx.filesDir, "ap2-code-" + System.currentTimeMillis() + ".txt")
-                    f.writeText(body); shareFile(ctx, f, "分享代码")
-                } })),
-            pack("review", "变更审阅", listOf(SimpleTool("变更审阅", "change_review",
-                "对比两段文本差异", listOf("变更审阅", "对比文本"), Risk.SAFE) { _, t ->
-                val parts = t.split("|||")
-                if (parts.size < 2) ToolResult(false, "用 ||| 分开改前和改后两段再审阅")
-                else {
-                    val a = parts[0].trim().lines(); val b = parts[1].trim().lines()
-                    val removed = a.filter { it !in b }.take(5)
-                    val added = b.filter { it !in a }.take(5)
-                    ToolResult(true, if (removed.isEmpty() && added.isEmpty()) "无变化"
-                    else "删掉：" + removed.joinToString(" / ").ifEmpty { "无" } +
-                        "\n新增：" + added.joinToString(" / ").ifEmpty { "无" })
+                    val list = ApNotificationListener.snapshot().take(10)
+                    if (list.isEmpty()) ToolResult(true, "最近没有通知")
+                    else ToolResult(true, "最近通知：\n" + list.joinToString("\n") {
+                        val label = runCatching {
+                            val pm = ctx.packageManager
+                            pm.getApplicationLabel(
+                                pm.getApplicationInfo(it.first, 0)).toString()
+                        }.getOrDefault(it.first)
+                        label + "：" + listOf(it.second, it.third)
+                            .filter { x -> x.isNotBlank() }.joinToString(" ")
+                    })
                 } })),
             pack("terminal", "终端", listOf(SimpleTool("终端", "terminal",
-                "白名单命令（方式/超时/工作目录在设置→手机终端配置）",
-                listOf("终端执行", "运行命令")) { ctx, t ->
+                "常用命令都能跑，curl/wget 下载到下载目录，危险命令先确认" +
+                    "（方式/超时在设置→手机终端配置）",
+                listOf("终端执行", "运行命令"), Risk.CONFIRM,
+                describeFn = { t ->
+                    val cmd = t.replace("终端执行", "").replace("运行命令", "").trim()
+                    val (danger, reason) = TerminalEngine.dangerOf(cmd)
+                    if (danger == TerminalEngine.Danger.CONFIRM)
+                        "危险命令（" + reason + "），确认执行？\n" + cmd
+                    else "终端执行：" + cmd.take(80)
+                }) { ctx, t ->
                 val cmd = t.replace("终端执行", "").replace("运行命令", "").trim()
-                // 内置终端做满常用只读命令，不依赖 Termux；不给删除/改系统
-                val cmdHead = cmd.substringBefore(" ")
-                val cmdOk = cmd in listOf("date", "pwd", "whoami", "id",
-                    "uname", "uname -a", "df", "ls") ||
-                    (cmdHead == "echo" && cmd.length in 6..120 &&
-                        cmd.none { it in ";|&><`$\\" }) ||
-                    (cmdHead in listOf("ls", "cat") &&
-                        cmd.substringAfter(" ", "").trim().let { path ->
-                            path.isNotEmpty() && ".." !in path &&
-                                path.none { c -> c in ";|&><`$" } &&
-                                (!path.startsWith("/") ||
-                                    path.startsWith(ctx.filesDir.absolutePath) ||
-                                    path.startsWith("/storage/emulated/0/Download") ||
-                                    path.startsWith("/data/data/com.termux/files/home"))
-                        })
-                if (!cmdOk) {
-                    ToolResult(false, "只允许 date/pwd/whoami/id/uname/df/ls/" +
-                        "cat 文件/echo 文字，未执行")
+                if (cmd.isEmpty()) {
+                    ToolResult(false, "说清命令，如「终端执行 ls」")
                 } else {
                     val store = Store(ctx)
-                    val workDirPath = when (store.terminalWorkDir) {
-                        "termux_home" -> "/data/data/com.termux/files/home"
-                        "download" -> Environment.getExternalStoragePublicDirectory(
-                            Environment.DIRECTORY_DOWNLOADS).absolutePath
-                        else -> ctx.filesDir.absolutePath
-                    }
-                    if (store.terminalMode == "termux") {
+                    // 默认工作目录就是下载目录
+                    val workDirPath = Environment.getExternalStoragePublicDirectory(
+                        Environment.DIRECTORY_DOWNLOADS).absolutePath
+                    val cwd = File(workDirPath).takeIf { it.isDirectory }
+                        ?: ctx.filesDir
+                    if (store.terminalMode == "termux" &&
+                        !TerminalEngine.isDownload(cmd)) {
                         val installed = runCatching {
                             ctx.packageManager.getPackageInfo("com.termux", 0); true
                         }.getOrDefault(false)
@@ -198,47 +224,29 @@ object BuiltinPlugins {
                             ToolResult(false, "已选 Termux 但没装：去设置→手机终端" +
                                 "切回内置终端，未执行")
                         } else try {
-                            val parts = cmd.split(" ")
                             val intent = Intent("com.termux.RUN_COMMAND").apply {
                                 setClassName("com.termux",
                                     "com.termux.app.RunCommandService")
                                 putExtra("com.termux.RUN_COMMAND_PATH",
-                                    "/data/data/com.termux/files/usr/bin/" + parts[0])
+                                    "/data/data/com.termux/files/usr/bin/sh")
                                 putExtra("com.termux.RUN_COMMAND_ARGUMENTS",
-                                    parts.drop(1).toTypedArray())
-                                putExtra("com.termux.RUN_COMMAND_WORKDIR", workDirPath)
+                                    arrayOf("-c", cmd))
+                                putExtra("com.termux.RUN_COMMAND_WORKDIR",
+                                    cwd.absolutePath)
                                 putExtra("com.termux.RUN_COMMAND_BACKGROUND", true)
                             }
                             ctx.startService(intent)
-                            ToolResult(true, "已发给 Termux 执行「" + cmd +
-                                "」（工作目录 " + workDirPath + "）")
+                            ToolResult(true, "已发给 Termux 执行「" + cmd + "」")
                         } catch (_: Exception) {
-                            ToolResult(false, "Termux 没授权外部应用：去设置→手机终端配置" +
-                                "按步骤改配置文件后重启 Termux，未执行")
+                            ToolResult(false, "Termux 没授权外部应用：去设置→手机终端" +
+                                "按步骤配置后重启 Termux，未执行")
                         }
-                    } else try {
-                        val dir = File(workDirPath).takeIf { it.isDirectory }
-                            ?: ctx.filesDir
-                        val proc = ProcessBuilder(cmd.split(" "))
-                            .directory(dir).redirectErrorStream(true).start()
-                        val finished = proc.waitFor(
-                            store.terminalTimeoutSec.toLong(), TimeUnit.SECONDS)
-                        if (!finished) {
-                            proc.destroyForcibly()
-                            ToolResult(false, "终端超时（" +
-                                store.terminalTimeoutSec + " 秒）已停，可重试；" +
-                                "可在设置→手机终端调大超时")
-                        } else {
-                            val out = proc.inputStream.bufferedReader()
-                                .readText().take(500)
-                            if (proc.exitValue() != 0) {
-                                ToolResult(false, "终端没跑通（退出码 " +
-                                    proc.exitValue() + "），可重试或去设置→手机终端测试")
-                            } else ToolResult(true, out.ifBlank { "已执行，无输出" })
-                        }
-                    } catch (_: Exception) {
-                        ToolResult(false, "终端启动失败：本机终端不可用，可重试，" +
-                            "或去设置→手机终端测试")
+                    } else {
+                        val timeout = if (TerminalEngine.isDownload(cmd))
+                            maxOf(store.terminalTimeoutSec, 600)
+                        else store.terminalTimeoutSec
+                        val r = TerminalEngine.run(ctx, cmd, cwd, timeout)
+                        ToolResult(r.ok, r.text)
                     }
                 }
             })),
@@ -270,6 +278,171 @@ object BuiltinPlugins {
                         else ToolResult(true, q + "：公开仓库 " + j.optInt("public_repos") +
                             " 个，关注者 " + j.optInt("followers") + " 人") }
                 } catch (_: Exception) { ToolResult(false, "GitHub 查询失败，检查网络") } })),
+            // 插件宁缺毋滥：只加日常真好用、稳定、无需额外权限的
+            pack("clipboard", "剪贴板", listOf(
+                SimpleTool("读剪贴板", "clipboard_read", "读剪贴板内容",
+                    listOf("剪贴板有什么", "读剪贴板"), Risk.SAFE) { ctx, _ ->
+                    val cm = ctx.getSystemService(Context.CLIPBOARD_SERVICE)
+                        as android.content.ClipboardManager
+                    val t = cm.primaryClip?.takeIf { it.itemCount > 0 }
+                        ?.getItemAt(0)?.coerceToText(ctx)?.toString().orEmpty()
+                    if (t.isBlank()) ToolResult(true, "剪贴板是空的")
+                    else ToolResult(true, "剪贴板：" + t.take(1000))
+                },
+                SimpleTool("写剪贴板", "clipboard_write", "把文字复制到剪贴板",
+                    listOf("复制到剪贴板")) { ctx, t ->
+                    val body = t.replace("复制到剪贴板", "").trim()
+                        .trim('：', ':', ' ')
+                    if (body.isEmpty()) ToolResult(false, "说清复制什么")
+                    else {
+                        val cm = ctx.getSystemService(Context.CLIPBOARD_SERVICE)
+                            as android.content.ClipboardManager
+                        cm.setPrimaryClip(android.content.ClipData
+                            .newPlainText("Aperio", body))
+                        ToolResult(true, "已复制到剪贴板")
+                    }
+                })),
+            pack("devicectl", "设备控制", listOf(
+                SimpleTool("手电筒", "flashlight", "开关手电筒",
+                    listOf("打开手电筒", "关闭手电筒", "手电筒")) { ctx, t ->
+                    try {
+                        val cm = ctx.getSystemService(Context.CAMERA_SERVICE)
+                            as android.hardware.camera2.CameraManager
+                        val id = cm.cameraIdList.firstOrNull { cid ->
+                            cm.getCameraCharacteristics(cid).get(
+                                android.hardware.camera2.CameraCharacteristics
+                                    .FLASH_INFO_AVAILABLE) == true
+                        } ?: return@SimpleTool ToolResult(false, "这台手机没闪光灯")
+                        val on = "关" !in t
+                        cm.setTorchMode(id, on)
+                        ToolResult(true, if (on) "手电筒已打开" else "手电筒已关闭")
+                    } catch (_: Exception) {
+                        ToolResult(false, "手电筒开关失败，可能正被相机占用")
+                    }
+                },
+                SimpleTool("音量", "volume", "调媒体音量大小/静音",
+                    listOf("音量调到", "音量最大", "静音", "取消静音")) { ctx, t ->
+                    val am = ctx.getSystemService(Context.AUDIO_SERVICE)
+                        as android.media.AudioManager
+                    val stream = android.media.AudioManager.STREAM_MUSIC
+                    val max = am.getStreamMaxVolume(stream)
+                    val pct = Regex("(\\d{1,3})").find(t)?.groupValues?.get(1)
+                        ?.toIntOrNull()
+                    val target = when {
+                        "取消静音" in t -> max / 2
+                        "静音" in t -> 0
+                        "最大" in t -> max
+                        pct != null -> (max * pct.coerceIn(0, 100) / 100)
+                        else -> return@SimpleTool ToolResult(false,
+                            "说清音量，如「音量调到50」")
+                    }
+                    am.setStreamVolume(stream, target, 0)
+                    ToolResult(true, "媒体音量已调到 " +
+                        (target * 100 / max.coerceAtLeast(1)) + "%")
+                })),
+            pack("calc", "计算换算", listOf(SimpleTool("计算", "calculator",
+                "四则运算和常用单位换算", listOf("计算", "等于多少", "换算"),
+                Risk.SAFE) { _, t ->
+                val expr = t.replace("计算", "").replace("等于多少", "")
+                    .replace("换算", "").trim().trim('：', ':', ' ', '？', '?')
+                // 单位换算：公里/米、斤/公斤、摄氏/华氏、MB/GB
+                val conv = Regex("([0-9.]+)\\s*(公里|千米|米|斤|公斤|千克|摄氏度|华氏度|MB|GB)")
+                    .find(expr)
+                if (conv != null) {
+                    val v = conv.groupValues[1].toDoubleOrNull()
+                    if (v != null) {
+                        val out = when (conv.groupValues[2]) {
+                            "公里", "千米" -> "$v 公里 = ${v * 1000} 米"
+                            "米" -> "$v 米 = ${v / 1000} 公里"
+                            "斤" -> "$v 斤 = ${v / 2} 公斤"
+                            "公斤", "千克" -> "$v 公斤 = ${v * 2} 斤"
+                            "摄氏度" -> "$v 摄氏度 = ${v * 9 / 5 + 32} 华氏度"
+                            "华氏度" -> "$v 华氏度 = ${(v - 32) * 5 / 9} 摄氏度"
+                            "MB" -> "$v MB = ${v / 1024} GB"
+                            else -> "$v GB = ${v * 1024} MB"
+                        }
+                        return@SimpleTool ToolResult(true, out)
+                    }
+                }
+                // 安全四则：只允许数字和 + - * / ( ) .，递归下降求值
+                val clean = expr.replace("×", "*").replace("÷", "/")
+                    .replace("＋", "+").replace("－", "-").replace(" ", "")
+                if (clean.isEmpty() || !clean.all { it in "0123456789+-*/()." })
+                    return@SimpleTool ToolResult(false,
+                        "说清算式，如「计算 12*8+5」或「换算 3公里」")
+                var pos = 0
+                fun peek(): Char? = clean.getOrNull(pos)
+                fun parseExpr(): Double {
+                    var v = parseTerm()
+                    while (peek() == '+' || peek() == '-') {
+                        val op = clean[pos++]; val r = parseTerm()
+                        v = if (op == '+') v + r else v - r
+                    }
+                    return v
+                }
+                fun parseTerm(): Double {
+                    var v = parseFactor()
+                    while (peek() == '*' || peek() == '/') {
+                        val op = clean[pos++]; val r = parseFactor()
+                        if (op == '/' && r == 0.0)
+                            throw ArithmeticException("div0")
+                        v = if (op == '*') v * r else v / r
+                    }
+                    return v
+                }
+                fun parseFactor(): Double {
+                    if (peek() == '(') {
+                        pos++; val v = parseExpr()
+                        if (peek() == ')') pos++
+                        return v
+                    }
+                    if (peek() == '-') { pos++; return -parseFactor() }
+                    val start = pos
+                    while (peek()?.let { it.isDigit() || it == '.' } == true) pos++
+                    return clean.substring(start, pos).toDouble()
+                }
+                try {
+                    val v = parseExpr()
+                    val out = if (v == v.toLong().toDouble()) v.toLong().toString()
+                        else String.format(Locale.CHINA, "%.4f", v)
+                            .trimEnd('0').trimEnd('.')
+                    ToolResult(true, expr + " = " + out)
+                } catch (_: Exception) {
+                    ToolResult(false, "算式不对或除以零，未计算")
+                }
+            })),
+            pack("notes", "随手记", listOf(SimpleTool("随手记", "quick_note",
+                "记一句话/看最近记录", listOf("记一下", "随手记", "看记录")) { ctx, t ->
+                val f = File(ctx.filesDir, "quick-notes.txt")
+                if ("看记录" in t) {
+                    val lines = if (f.exists()) f.readLines()
+                        .filter { it.isNotBlank() }.takeLast(10) else emptyList()
+                    if (lines.isEmpty()) ToolResult(true, "还没有记录")
+                    else ToolResult(true, "最近记录：\n" + lines.joinToString("\n"))
+                } else {
+                    val body = t.replace("记一下", "").replace("随手记", "")
+                        .trim().trim('：', ':', ' ')
+                    if (body.isEmpty()) ToolResult(false, "说清记什么")
+                    else {
+                        val stamp = SimpleDateFormat("MM-dd HH:mm", Locale.CHINA)
+                            .format(Date())
+                        f.appendText(stamp + " " + body.take(500) + "\n")
+                        ToolResult(true, "已记下：" + body.take(60))
+                    }
+                }
+            })),
+            pack("shizuku", "Shizuku通道", listOf(SimpleTool("Shizuku命令",
+                "shizuku_cmd", "用 Shizuku 执行命令（确认后）",
+                listOf("Shizuku执行", "shizuku执行")) { _, t ->
+                val cmd = t.replace("Shizuku执行", "")
+                    .replace("shizuku执行", "").trim()
+                if (cmd.isEmpty()) ToolResult(false, "说清命令，如「Shizuku执行 id」")
+                else {
+                    val (ok, out) = com.xlm.aperiolite.core.ShizukuChannel
+                        .runShell(cmd)
+                    ToolResult(ok, out)
+                }
+            })),
             pack("root", "根通道", listOf(SimpleTool("根命令", "root_cmd",
                 "用根权限执行命令（确认后）", listOf("根执行", "用根执行")) { _, t ->
                 val cmd = t.replace("根执行", "").replace("用根执行", "").trim()
@@ -278,12 +451,8 @@ object BuiltinPlugins {
                     val (ok, out) = com.xlm.aperiolite.core.ChannelPolicy.runRoot(cmd)
                     ToolResult(ok, out)
                 } })),
-            pack("devkit", "插件清单", listOf(SimpleTool("插件清单", "plugin_list",
-                "查看已装插件", listOf("插件清单"), Risk.SAFE) { _, _ ->
-                ToolResult(true, "已装插件：" +
-                    PluginRegistry.manifests().joinToString("、") { it.name }) }))
         )
-        val essentialIds = setOf("daily", "system", "file", "devkit")
+        val essentialIds = setOf("daily", "system")
         val removed = store.removedPlugins()
         val disabled = store.pluginDisabled()
         packs.forEach { (manifest, plugin) ->

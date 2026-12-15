@@ -218,7 +218,8 @@ object MuseRelay {
      * 后台线程调用；停止只停等待，任务留在队列，回复后设备空间可看。
      */
     fun ask(store: Store, text: String,
-            isStopped: () -> Boolean): Pair<Boolean, String> {
+            isStopped: () -> Boolean,
+            onProgress: () -> Unit = {}): Pair<Boolean, String> {
         if (!isPaired(store)) {
             return false to "Muse 还没连接好，先扫码配对一次（设备空间→连接 Muse）"
         }
@@ -229,7 +230,9 @@ object MuseRelay {
             .put("status", "待 Muse 处理")
             .put("at", System.currentTimeMillis()))
         store.saveNodeInbox(arr)
+        onProgress()
         val (ok, msg) = sync(store)
+        onProgress()
         if (!ok) return false to msg
         val deadline = System.currentTimeMillis() + 10 * 60_000L
         while (System.currentTimeMillis() < deadline) {
@@ -238,6 +241,7 @@ object MuseRelay {
             }
             Thread.sleep(2_000)
             val (synced, _) = sync(store)
+            onProgress()
             if (!synced) continue
             val inbox = store.loadNodeInbox()
             for (i in 0 until inbox.length()) {

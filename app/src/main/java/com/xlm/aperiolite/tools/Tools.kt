@@ -291,8 +291,10 @@ class AppOperateTool : Tool {
             "「$appName」还没接入，先去设置→应用接入打开它，Aperio 不操作未接入应用")
         if (conn.level != "operate") return ToolResult(false,
             "「${conn.label}」只授权了打开/小窗，没授权操作，去应用接入改成可操作")
-        if (!ChannelPolicy.isRootGranted()) return ToolResult(false,
-            "操作应用需要根通道，先去设置→权限请求根授权，未执行")
+        val useRoot = ChannelPolicy.isRootGranted()
+        val a11y = ApAccessibilityService.instance
+        if (!useRoot && a11y == null) return ToolResult(false,
+            "操作应用需要根通道或无障碍，先去设置→权限开启一个，未执行")
         // 先把应用带到前台（小窗优先），等它起来再操作
         ChannelPolicy.openAppWindowed(ctx, conn.pkg, conn.label)
         Thread.sleep(900)
@@ -308,9 +310,26 @@ class AppOperateTool : Tool {
             "点中间" -> "input tap $cx $cy"
             else -> "input keyevent 4"
         }
-        val (ok, out) = ChannelPolicy.runRoot(cmd)
+        if (useRoot) {
+            val (ok, out) = ChannelPolicy.runRoot(cmd)
+            return if (ok) ToolResult(true, "已在「${conn.label}」里$action")
+            else ToolResult(false, "在「${conn.label}」里${action}失败：$out")
+        }
+        val ok = when (action) {
+            "上滑", "刷下一个" -> a11y!!.swipe(cx.toFloat(), (cy + dy).toFloat(),
+                cx.toFloat(), (cy - dy).toFloat())
+            "下滑", "刷上一个" -> a11y!!.swipe(cx.toFloat(), (cy - dy).toFloat(),
+                cx.toFloat(), (cy + dy).toFloat())
+            "左滑" -> a11y!!.swipe((cx + dx).toFloat(), cy.toFloat(),
+                (cx - dx).toFloat(), cy.toFloat())
+            "右滑" -> a11y!!.swipe((cx - dx).toFloat(), cy.toFloat(),
+                (cx + dx).toFloat(), cy.toFloat())
+            "点中间" -> a11y!!.tap(cx.toFloat(), cy.toFloat())
+            else -> a11y!!.global(
+                android.accessibilityservice.AccessibilityService.GLOBAL_ACTION_BACK)
+        }
         return if (ok) ToolResult(true, "已在「${conn.label}」里$action")
-        else ToolResult(false, "在「${conn.label}」里${action}失败：$out")
+        else ToolResult(false, "在「${conn.label}」里${action}失败，无障碍没执行成功")
     }
 }
 
@@ -424,6 +443,8 @@ class ReminderTool : Tool {
 
     override fun match(t: String): Boolean {
         val s = t.trim()
+        if (s in listOf("查看提醒", "我的提醒", "有哪些提醒", "提醒列表",
+                "取消提醒", "删除提醒", "取消全部提醒")) return true
         if (s.length > 40 || parseAlarm(s) == null) return false
         if ("闹钟" in s) return false
         if (listOf(
@@ -436,12 +457,29 @@ class ReminderTool : Tool {
     }
 
     override fun describe(t: String): String {
+        if (t.trim().startsWith("取消") || t.trim().startsWith("删除"))
+            return "取消全部未到提醒"
+        if (t.trim() in listOf("查看提醒", "我的提醒", "有哪些提醒", "提醒列表"))
+            return "查看提醒"
         val spec = parseAlarm(t) ?: return "设置提醒：$t（时间没听清）"
         val once = if (alarmRepeatDays(t) != null) "（提醒只设这一次，不重复）" else ""
         return "设置提醒：${fmtTime(alarmTarget(spec))}$once"
     }
 
     override fun run(ctx: Context, t: String): ToolResult {
+        val s = t.trim()
+        if (s in listOf("查看提醒", "我的提醒", "有哪些提醒", "提醒列表")) {
+            val list = ReminderStore.list(ctx)
+            return if (list.isEmpty()) ToolResult(true, "没有未到的提醒")
+            else ToolResult(true, "未到提醒 " + list.size + " 个：\n" +
+                list.joinToString("\n") { fmtTime(
+                    Calendar.getInstance().apply { timeInMillis = it.first }) })
+        }
+        if (s.startsWith("取消") || s.startsWith("删除")) {
+            val n = ReminderStore.cancelAll(ctx)
+            return ToolResult(true, if (n == 0) "没有可取消的提醒"
+                else "已取消 " + n + " 个提醒")
+        }
         val spec = parseAlarm(t) ?: return ToolResult(false, "没听清时间，请说清几点几分")
         return runInternalReminder(ctx, t, spec)
     }
@@ -465,12 +503,14 @@ class ReminderTool : Tool {
                 ctx, (target.timeInMillis % Int.MAX_VALUE).toInt(),
                 Intent(ctx, AlarmReceiver::class.java)
                     .putExtra("title", "Aperio 提醒")
+                    .putExtra("at", target.timeInMillis)
                     .putExtra("label", fmtTime(target) + " 提醒"),
                 PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
             )
             am.setExactAndAllowWhileIdle(
                 AlarmManager.RTC_WAKEUP, target.timeInMillis, fire
             )
+            ReminderStore.add(ctx, target.timeInMillis)
             // 通知权限没给时到点可能一声不响，设置成功也要明说这个风险
             val notifyWarn = if (Build.VERSION.SDK_INT >= 33 &&
                 ctx.checkSelfPermission(android.Manifest.permission.POST_NOTIFICATIONS) !=
@@ -489,6 +529,7 @@ class ReminderTool : Tool {
 /** 提醒到点接收器（类名沿用旧名，已排定的旧提醒不用迁移）。 */
 class AlarmReceiver : BroadcastReceiver() {
     override fun onReceive(ctx: Context, intent: Intent) {
+        ReminderStore.remove(ctx, intent.getLongExtra("at", 0L))
         val title = (intent.getStringExtra("title") ?: "Aperio 提醒").take(30)
         val label = (intent.getStringExtra("label") ?: "提醒").take(60)
         val nm = ctx.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager
@@ -545,8 +586,106 @@ class AlarmReceiver : BroadcastReceiver() {
     }
 }
 
-/** 核心工具只有开应用和提醒；其余能力走脚本/包接入，不进核心。 */
-fun defaultTools(): List<Tool> = listOf(OpenAppTool(), AppOperateTool(), ReminderTool())
+/** 未到提醒清单：本机保存，查看/取消都以它为准，过期自动清。 */
+object ReminderStore {
+    private fun prefs(ctx: Context) =
+        ctx.getSharedPreferences("lite", Context.MODE_PRIVATE)
+    fun list(ctx: Context): List<Pair<Long, Int>> {
+        val now = System.currentTimeMillis()
+        val arr = runCatching { JSONArray(prefs(ctx).getString("reminders", "[]")) }
+            .getOrDefault(JSONArray())
+        val out = mutableListOf<Pair<Long, Int>>()
+        for (i in 0 until arr.length()) {
+            val o = arr.optJSONObject(i) ?: continue
+            val at = o.optLong("at")
+            if (at > now) out += at to o.optInt("code")
+        }
+        save(ctx, out)
+        return out.sortedBy { it.first }
+    }
+    private fun save(ctx: Context, list: List<Pair<Long, Int>>) {
+        val arr = JSONArray()
+        list.forEach { arr.put(JSONObject().put("at", it.first).put("code", it.second)) }
+        prefs(ctx).edit().putString("reminders", arr.toString()).apply()
+    }
+    fun add(ctx: Context, at: Long) {
+        val code = (at % Int.MAX_VALUE).toInt()
+        save(ctx, list(ctx).filter { it.first != at } + (at to code))
+    }
+    fun remove(ctx: Context, at: Long) {
+        if (at > 0) save(ctx, list(ctx).filter { it.first != at })
+    }
+    fun cancelAll(ctx: Context): Int {
+        val list = list(ctx)
+        val am = ctx.getSystemService(Context.ALARM_SERVICE) as? AlarmManager
+        list.forEach { (_, code) ->
+            val pi = PendingIntent.getBroadcast(ctx, code,
+                Intent(ctx, AlarmReceiver::class.java),
+                PendingIntent.FLAG_NO_CREATE or PendingIntent.FLAG_IMMUTABLE)
+            if (pi != null) { am?.cancel(pi); pi.cancel() }
+        }
+        save(ctx, emptyList())
+        return list.size
+    }
+}
+
+/** 当前屏幕：无障碍真读屏、按文字点击、返回/回桌面。没开无障碍明说。 */
+class ScreenTool : Tool {
+    override val name = "当前屏幕"
+    override val nameEn = "screen"
+    override val description =
+        "读当前屏幕、点击文字、打开/关闭虚拟屏接管、返回或回桌面（需开无障碍）"
+    override val paramsSchema =
+        "{\"type\":\"object\",\"properties\":{\"text\":{\"type\":\"string\"}},\"required\":[\"text\"]}"
+    override val risk: Risk get() = Risk.CONFIRM
+    private fun clickTarget(t: String): String? =
+        Regex("^(?:点击|点一下|点)(.{1,30})$").find(t.trim())
+            ?.groupValues?.get(1)?.trim()?.trim('「', '」', '"')
+    override fun match(t: String): Boolean {
+        val s = t.trim()
+        return s in listOf("读当前屏幕", "当前屏幕有什么", "屏幕上有什么",
+            "返回上一页", "回桌面", "回到桌面", "打开虚拟屏", "虚拟屏",
+            "关闭虚拟屏") || clickTarget(s) != null
+    }
+    override fun describe(t: String): String {
+        val c = clickTarget(t)
+        return if (c != null) "点击屏幕上的「$c」" else t.trim()
+    }
+    override fun run(ctx: Context, t: String): ToolResult {
+        val svc = ApAccessibilityService.instance
+            ?: return ToolResult(false,
+                "无障碍没开，先去设置→权限开启 Aperio 无障碍，未执行")
+        val s = t.trim()
+        val c = clickTarget(s)
+        return when {
+            s in listOf("打开虚拟屏", "虚拟屏") -> {
+                val (ok, msg) =
+                    com.xlm.aperiolite.ui.VirtualScreenService.start(ctx)
+                ToolResult(ok, msg)
+            }
+            s == "关闭虚拟屏" -> {
+                com.xlm.aperiolite.ui.VirtualScreenService.stop(ctx)
+                ToolResult(true, "虚拟屏已关闭，你接管")
+            }
+            c != null -> if (svc.clickText(c)) ToolResult(true, "已点击「$c」")
+                else ToolResult(false, "当前屏幕没找到「$c」，未点击")
+            s == "返回上一页" -> if (svc.global(
+                android.accessibilityservice.AccessibilityService.GLOBAL_ACTION_BACK))
+                ToolResult(true, "已返回上一页") else ToolResult(false, "返回失败")
+            s in listOf("回桌面", "回到桌面") -> if (svc.global(
+                android.accessibilityservice.AccessibilityService.GLOBAL_ACTION_HOME))
+                ToolResult(true, "已回桌面") else ToolResult(false, "回桌面失败")
+            else -> {
+                val lines = svc.screenText()
+                if (lines.isEmpty()) ToolResult(false, "当前屏幕读不到文字")
+                else ToolResult(true, "当前屏幕：\n" + lines.joinToString("\n"))
+            }
+        }
+    }
+}
+
+fun defaultTools(): List<Tool> =
+    listOf(OpenAppTool(), AppOperateTool(), ReminderTool(), ScreenTool())
 
 /**
  * 工具执行统一入口（最后一道闸，界面漏判也不真执行）：

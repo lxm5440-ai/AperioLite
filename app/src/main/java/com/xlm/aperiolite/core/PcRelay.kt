@@ -47,7 +47,7 @@ object PcRelay {
         val t = text.lowercase()
         return listOf("del ", "rm ", "rmdir", "format", "shutdown",
             "restart", "reg delete", "net user", "taskkill",
-            "remove-item", "删除", "关机", "重启").any { it in t }
+            "remove-item", "删除", "关机", "重启", "锁屏", "睡眠").any { it in t }
     }
 
     /** 同步电脑队列一次，返回是否成功和说明。后台线程调用。 */
@@ -97,6 +97,20 @@ object PcRelay {
         return id
     }
 
+    /** 直连结果记进队列，电脑对话页才有完整记录；云端走 enqueue 本身。 */
+    private fun record(store: Store, kind: String, text: String,
+                       result: String, ok: Boolean) {
+        val arr = store.loadPcQueue()
+        arr.put(JSONObject()
+            .put("id", System.currentTimeMillis().toString())
+            .put("type", "pc").put("kind", kind)
+            .put("text", text.take(4000)).put("confirmed", true)
+            .put("status", if (ok) "已执行" else "执行失败")
+            .put("result", result.take(8000))
+            .put("at", System.currentTimeMillis()))
+        store.savePcQueue(arr)
+    }
+
     private fun resultOf(store: Store, id: String): String? {
         val arr = store.loadPcQueue()
         for (i in 0 until arr.length()) {
@@ -114,11 +128,16 @@ object PcRelay {
      * 返回 是否成功 to 结果或失败原因；路线和延迟写进 store 供界面显示。
      */
     fun sendCommand(store: Store, kind: String, text: String,
-                    confirmed: Boolean): Pair<Boolean, String> {
+                    confirmed: Boolean,
+                    onProgress: () -> Unit = {}): Pair<Boolean, String> {
         // 1 局域网直连：同网最快，ping 通才走
         if (store.pcAddress.isNotBlank()) {
             val lan = lanCommand(store, kind, text, confirmed)
-            if (lan != null) return lan
+            if (lan != null) {
+                record(store, kind, text, lan.second, lan.first)
+                onProgress()
+                return lan
+            }
         }
         if (!isPaired(store)) {
             store.pcRoute = "none"; store.pcRouteLatencyMs = -1
@@ -128,18 +147,25 @@ object PcRelay {
         val p2p = tryP2p(store)
         if (p2p != null) {
             val r = udpCommand(store, p2p, kind, text, confirmed)
-            if (r != null) return r
+            if (r != null) {
+                record(store, kind, text, r.second, r.first)
+                onProgress()
+                return r
+            }
             p2pEndpoint = ""
         }
         // 3 云端中转兜底
         store.pcRoute = "cloud"
         val id = enqueue(store, kind, text, confirmed)
+        onProgress()
         val (ok, msg) = sync(store)
+        onProgress()
         if (!ok) return false to msg
         val deadline = System.currentTimeMillis() + 120_000L
         while (System.currentTimeMillis() < deadline) {
             Thread.sleep(2_000)
             if (!sync(store).first) continue
+            onProgress()
             resultOf(store, id)?.let { return true to it }
         }
         return false to "命令已发到云端队列，电脑还没回：确认家里电脑开着、电脑端程序在运行"

@@ -671,7 +671,7 @@ class FloatingDotService : Service() {
         setBody("你：" + text)
         inputView?.setText("")
         Thread {
-            val (ok, result) = MuseRelay.ask(store, text) { destroyed }
+            val (ok, result) = MuseRelay.ask(store, text, isStopped = { destroyed })
             handler.post {
                 sending = false
                 if (destroyed) return@post

@@ -13,6 +13,7 @@ import android.os.Bundle
 import android.os.Handler
 import android.os.IBinder
 import android.os.Looper
+import android.os.PowerManager
 import android.speech.RecognitionListener
 import android.speech.RecognizerIntent
 import android.speech.SpeechRecognizer
@@ -142,10 +143,7 @@ class WakeService : Service() {
                         ?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)
                         ?.joinToString(" ").orEmpty()
                     finishCheck()
-                    if ("小欧" in heard) {
-                        startActivity(Intent(this@WakeService, MainActivity::class.java)
-                            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
-                    }
+                    if ("小欧" in heard) wakeUp()
                 }
                 override fun onError(error: Int) { finishCheck() }
                 override fun onReadyForSpeech(params: Bundle?) {}
@@ -168,6 +166,23 @@ class WakeService : Service() {
         // 识别卡住也释放，不长期占耳机
         val gen = ++checkGen
         main.postDelayed({ if (checking && gen == checkGen) finishCheck() }, 6000L)
+    }
+
+    /** 锁屏唤醒：亮屏 + 锁屏上显示 Aperio 并直接进语音听一句。
+     *  有锁屏密码时系统仍要解锁，这是系统规则，不绕过。 */
+    private fun wakeUp() {
+        runCatching {
+            val pm = getSystemService(PowerManager::class.java)
+            @Suppress("DEPRECATION")
+            pm.newWakeLock(
+                PowerManager.SCREEN_BRIGHT_WAKE_LOCK or
+                    PowerManager.ACQUIRE_CAUSES_WAKEUP, "aperio:wake")
+                .acquire(8000L)
+        }
+        startActivity(Intent(this, MainActivity::class.java)
+            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or
+                Intent.FLAG_ACTIVITY_SINGLE_TOP)
+            .putExtra(MainActivity.EXTRA_WAKE_LISTEN, true))
     }
 
     private fun finishCheck() {

@@ -18,7 +18,7 @@ import java.io.File
 enum class Channel(val label: String) {
     DIRECT("直达"),
     SHIZUKU("Shizuku"),
-    ACCESSIBILITY("无障碍独立应用"),
+    ACCESSIBILITY("无障碍"),
     ROOT("根权限")
 }
 
@@ -54,8 +54,17 @@ object ChannelPolicy {
         userConfirmedReady: Set<Channel> = emptySet()
     ): List<ChannelStatus> = listOf(
         ChannelStatus(Channel.DIRECT, ChannelState.READY, "系统直达接口，开应用不用额外授权"),
+        ShizukuChannel.status(ctx),
+        accessibilityStatus(ctx),
         rootStatus(ctx, Channel.ROOT in userConfirmedReady)
     )
+
+    /** 命令通道真执行：Shizuku 已授权优先，其次根；都没有明说。确认闸门在调用方。 */
+    fun runShell(cmd: String): Pair<Boolean, String> = when {
+        ShizukuChannel.authorized() -> ShizukuChannel.runShell(cmd)
+        rootGranted -> runRoot(cmd)
+        else -> false to "Shizuku 和根都没授权，未执行：去设置→权限开启一条"
+    }
 
     // AP1 根探测：不看 su 文件在不在，直接 su -c id -u 验 uid=0（KernelSU 授权后才过）
     @Volatile private var rootGranted = false
@@ -185,13 +194,12 @@ object ChannelPolicy {
             ).orEmpty().split(':').map { it.substringBefore('/').trim() }.toSet()
         } catch (_: Exception) { emptySet() }
         return when {
-            ACCESSIBILITY_PACKAGE in enabledPkgs ->
-                ChannelStatus(Channel.ACCESSIBILITY, ChannelState.READY, "无障碍独立应用已开启")
-            installed(ctx, ACCESSIBILITY_PACKAGE) ->
-                ChannelStatus(Channel.ACCESSIBILITY, ChannelState.INSTALLED_NEED_ENABLE,
-                    "已装无障碍独立应用，去系统设置里开启它")
-            else -> ChannelStatus(Channel.ACCESSIBILITY, ChannelState.NOT_INSTALLED,
-                "未装无障碍独立应用")
+            ctx.packageName in enabledPkgs ->
+                ChannelStatus(Channel.ACCESSIBILITY, ChannelState.READY,
+                    "已开启，可读屏/代点/虚拟屏截图")
+            else -> ChannelStatus(Channel.ACCESSIBILITY,
+                ChannelState.INSTALLED_NEED_ENABLE,
+                "未开启：去系统无障碍设置打开 Aperio 无障碍")
         }
     }
 

@@ -746,7 +746,7 @@ class Store(ctx: Context) {
             .getOrDefault(0.12f).coerceIn(0f, 0.65f)
         set(v) { sp.edit().putFloat("wallpaper_dim", v.coerceIn(0f, 0.65f)).apply() }
     var appearanceInBackup: Boolean
-        get() = bool("appearance_in_backup", true)
+        get() = true
         set(v) { sp.edit().putBoolean("appearance_in_backup", v).apply() }
 
     private fun appearanceDir(): File =
@@ -1447,7 +1447,7 @@ class Store(ctx: Context) {
     // 密钥一律 Keystore 加密存，不明文、不进日志。
 
     companion object {
-        val ACCOUNT_TYPES = listOf("github", "custom")
+        val ACCOUNT_TYPES = listOf("github")
         val CLOUD_AUTO_CHOICES = listOf(0, 1, 7, 30)
     }
 
