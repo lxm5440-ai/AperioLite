@@ -1,0 +1,42 @@
+package com.xlm.aperiolite.tools
+
+import android.content.BroadcastReceiver
+import android.content.Context
+import android.content.Intent
+import com.xlm.aperiolite.data.Store
+import okhttp3.OkHttpClient
+import okhttp3.Request
+import okhttp3.RequestBody.Companion.toRequestBody
+import okhttp3.MediaType.Companion.toMediaType
+import org.json.JSONObject
+import java.util.concurrent.TimeUnit
+
+/** 旧手机节点定时任务：到点把命令发给节点 /task，失败只记日志不假装。 */
+class NodeTaskReceiver : BroadcastReceiver() {
+    override fun onReceive(ctx: Context, intent: Intent) {
+        val cmd = intent.getStringExtra("cmd")?.take(500) ?: return
+        val pending = goAsync()
+        Thread {
+            try {
+                val store = Store(ctx)
+                val addr = store.pcAddress.trim()
+                if (addr.isNotEmpty()) {
+                    val client = OkHttpClient.Builder()
+                        .connectTimeout(10, TimeUnit.SECONDS)
+                        .readTimeout(20, TimeUnit.SECONDS).build()
+                    val body = JSONObject().put("cmd", cmd).toString()
+                        .toRequestBody("application/json".toMediaType())
+                    val rb = Request.Builder()
+                        .url("http://$addr/task").post(body)
+                    if (store.pcPairCode.isNotEmpty()) {
+                        rb.header("X-AP2-Pair-Code", store.pcPairCode)
+                    }
+                    client.newCall(rb.build()).execute().use { }
+                }
+            } catch (_: Exception) {
+            } finally {
+                pending.finish()
+            }
+        }.start()
+    }
+}

@@ -103,7 +103,7 @@ class MainActivity : ComponentActivity() {
 
     override fun onCreate(b: Bundle?) {
         super.onCreate(b)
-        BuiltinPlugins.registerAll(this, 45)
+        BuiltinPlugins.registerAll(this, 46)
         // 通知权限不在打开应用时就讨：设闹钟那一刻才按需申请（见确认执行处）
         setContent { App() }
     }
@@ -157,6 +157,10 @@ class MainActivity : ComponentActivity() {
         var showFavorites by remember { mutableStateOf(false) }
         var multiSelect by remember { mutableStateOf(false) }
         var selectedMsgs by remember { mutableStateOf<Set<Int>>(emptySet()) }
+        var nodeTasks by remember { mutableStateOf(store.loadNodeTasks()) }
+        var nodeTaskCmd by remember { mutableStateOf("") }
+        var nodeTaskTime by remember { mutableStateOf("08:00") }
+        var nodeFiles by remember { mutableStateOf("") }
         // 代码插件编辑器（侧边栏→脚本与包）：导入/粘贴/模板都先进编辑器，
         // 看过代码点保存才添加，默认不自动执行、不自动启用
         var pluginToDelete by remember { mutableStateOf<PluginManifest?>(null) }
@@ -286,10 +290,10 @@ class MainActivity : ComponentActivity() {
                     val wasEnabled = PluginRegistry.isEnabled(draft.id)
                     PluginRegistry.unregister(draft.id)
                     val (m, plugin) = BuiltinPlugins.codePack(draft)
-                    val r = PluginRegistry.register(m, plugin, 45)
+                    val r = PluginRegistry.register(m, plugin, 46)
                     if (!r.ok) {
                         val (om, oplugin) = BuiltinPlugins.codePack(existing)
-                        PluginRegistry.register(om, oplugin, 45)
+                        PluginRegistry.register(om, oplugin, 46)
                         PluginRegistry.setEnabled(draft.id, wasEnabled)
                         notice = r.text + "，旧代码保留未改"
                         return@validate
@@ -304,7 +308,7 @@ class MainActivity : ComponentActivity() {
                     return@validate
                 } else {
                     val (m, plugin) = BuiltinPlugins.codePack(draft)
-                    val r = PluginRegistry.register(m, plugin, 45)
+                    val r = PluginRegistry.register(m, plugin, 46)
                     if (!r.ok) { notice = r.text; return@validate }
                     BuiltinPlugins.saveCodePlugins(store,
                         BuiltinPlugins.codePlugins(store) + draft)
@@ -2038,7 +2042,7 @@ class MainActivity : ComponentActivity() {
                             // 关于：版本写清，方便对版
                             SectionCard("关于", "") {
                             Row(verticalAlignment = Alignment.CenterVertically) {
-                            Text("AP2 v0.34.4", color = Ink, fontSize = 15.sp,
+                            Text("AP2 v0.34.5", color = Ink, fontSize = 15.sp,
                                 modifier = Modifier.weight(1f))
                             Text("检查更新", color = Accent, fontSize = 14.sp,
                                 modifier = Modifier.clickable {
@@ -2056,7 +2060,7 @@ class MainActivity : ComponentActivity() {
                                             }
                                         }.getOrNull()
                                         val latest = msg?.let {
-                                            Regex("versionName=\\"(\\d+\\.\\d+\\.\\d+)\\"")
+                                            Regex("versionName=.(\\d+\\.\\d+\\.\\d+).")
                                                 .find(it)?.groupValues?.get(1)
                                         }
                                         runOnUiThread {
@@ -2074,7 +2078,7 @@ class MainActivity : ComponentActivity() {
                                             notice = when {
                                                 latest == null ->
                                                     "检查更新失败：连不上 GitHub"
-                                                !newer -> "已是最新版 v0.34.4"
+                                                !newer -> "已是最新版 v0.34.5"
                                                 else -> "有新版 v" + latest +
                                                     "，已打开构建页"
                                             }
@@ -2632,6 +2636,244 @@ class MainActivity : ComponentActivity() {
                                     }
                                     Text("电脑端没开接收服务时这里会明说连不上。",
                                         color = SubInk, fontSize = 13.sp)
+                                }
+                            }
+                            if (settingsSection == "device") {
+                                SectionCard("旧手机节点",
+                                    "旧安卓装 Termux+Tailscale 当私人服务器：上面填它的 Tailscale 地址和连接码，/ping 在线、/upload 传文件、/files 共享列表、/task 定时命令") {
+                                    val tailscaleInstalled = runCatching {
+                                        packageManager.getPackageInfo(
+                                            "com.tailscale.ipn", 0); true
+                                    }.getOrDefault(false)
+                                    val termuxInstalled2 = runCatching {
+                                        packageManager.getPackageInfo(
+                                            "com.termux", 0); true
+                                    }.getOrDefault(false)
+                                    Text("本机 Tailscale：" +
+                                        if (tailscaleInstalled) "已装" else "未装" +
+                                        " · Termux：" +
+                                        if (termuxInstalled2) "已装" else "未装" +
+                                        " · 节点：" +
+                                        if (pcStatus.contains("已连通")) "在线"
+                                        else "未连接/服务没开",
+                                        color = SubInk, fontSize = 13.sp)
+                                    Row(horizontalArrangement =
+                                        Arrangement.spacedBy(8.dp)) {
+                                        OutlinedButton(onClick = {
+                                            val intent = packageManager
+                                                .getLaunchIntentForPackage(
+                                                    "com.tailscale.ipn")
+                                            if (intent != null) {
+                                                runCatching {
+                                                    startActivity(intent)
+                                                }.onFailure {
+                                                    notice = "打不开 Tailscale"
+                                                }
+                                            } else if (!openCustomTab(
+                                                    "https://tailscale.com/download/android")) {
+                                                browserUrl =
+                                                    "https://tailscale.com/download/android"
+                                            }
+                                        }, shape = RoundedCornerShape(16.dp),
+                                            modifier = Modifier.weight(1f)
+                                                .height(46.dp)) {
+                                            Text(if (tailscaleInstalled)
+                                                "打开 Tailscale" else "装 Tailscale",
+                                                color = Accent)
+                                        }
+                                        OutlinedButton(onClick = {
+                                            val intent = packageManager
+                                                .getLaunchIntentForPackage(
+                                                    "com.termux")
+                                            if (intent != null) {
+                                                runCatching {
+                                                    startActivity(intent)
+                                                }.onFailure {
+                                                    notice = "打不开 Termux"
+                                                }
+                                            } else if (!openCustomTab(
+                                                    "https://f-droid.org/packages/com.termux/")) {
+                                                browserUrl =
+                                                    "https://f-droid.org/packages/com.termux/"
+                                            }
+                                        }, shape = RoundedCornerShape(16.dp),
+                                            modifier = Modifier.weight(1f)
+                                                .height(46.dp)) {
+                                            Text(if (termuxInstalled2)
+                                                "打开 Termux" else "装 Termux",
+                                                color = Accent)
+                                        }
+                                        OutlinedButton(onClick = {
+                                            val addr = pcAddress.trim()
+                                            if (addr.isEmpty()) {
+                                                pcStatus = "先填节点地址再看共享文件"
+                                            } else {
+                                                pcBusy = true
+                                                Thread {
+                                                    val text = runCatching {
+                                                        val client =
+                                                            OkHttpClient.Builder()
+                                                                .connectTimeout(
+                                                                    5, TimeUnit.SECONDS)
+                                                                .readTimeout(
+                                                                    10, TimeUnit.SECONDS)
+                                                                .build()
+                                                        val rb = Request.Builder()
+                                                            .url("http://" + addr +
+                                                                "/files")
+                                                        if (store.pcPairCode
+                                                                .isNotEmpty()) {
+                                                            rb.header(
+                                                                "X-AP2-Pair-Code",
+                                                                store.pcPairCode)
+                                                        }
+                                                        client.newCall(rb.build())
+                                                            .execute().use { r ->
+                                                                if (r.isSuccessful)
+                                                                    r.body?.string()
+                                                                        ?.take(2000)
+                                                                        ?: "共享目录是空的"
+                                                                else "节点拒收（" +
+                                                                    r.code +
+                                                                    "），检查连接码"
+                                                            }
+                                                    }.getOrDefault(
+                                                        "连不上节点：服务没开或 Tailscale 没在线")
+                                                    runOnUiThread {
+                                                        pcBusy = false
+                                                        nodeFiles = text
+                                                    }
+                                                }.start()
+                                            }
+                                        }, shape = RoundedCornerShape(16.dp),
+                                            modifier = Modifier.weight(1f)
+                                                .height(46.dp)) {
+                                            Text("共享文件", color = Accent)
+                                        }
+                                    }
+                                    if (nodeFiles.isNotEmpty()) {
+                                        Text(nodeFiles, color = SubInk,
+                                            fontSize = 13.sp)
+                                    }
+                                    Text("定时任务（每天到点发命令给节点）",
+                                        color = Ink, fontSize = 14.sp,
+                                        fontWeight = FontWeight.Bold)
+                                    Row(horizontalArrangement =
+                                        Arrangement.spacedBy(8.dp)) {
+                                        OutlinedTextField(nodeTaskTime,
+                                            { nodeTaskTime = it },
+                                            label = { Text("时间 如 08:00") },
+                                            modifier = Modifier.weight(1f),
+                                            shape = RoundedCornerShape(16.dp))
+                                        OutlinedTextField(nodeTaskCmd,
+                                            { nodeTaskCmd = it },
+                                            label = { Text("命令") },
+                                            modifier = Modifier.weight(2f),
+                                            shape = RoundedCornerShape(16.dp))
+                                    }
+                                    OutlinedButton(onClick = {
+                                        val parts = nodeTaskTime.trim()
+                                            .split(":")
+                                        val hour = parts.getOrNull(0)
+                                            ?.toIntOrNull()
+                                        val minute = parts.getOrNull(1)
+                                            ?.toIntOrNull()
+                                        if (hour == null || minute == null ||
+                                            hour !in 0..23 || minute !in 0..59 ||
+                                            nodeTaskCmd.isBlank()) {
+                                            notice = "时间填 HH:mm，命令不能为空"
+                                        } else {
+                                            val label = nodeTaskTime.trim() +
+                                                " " + nodeTaskCmd.trim()
+                                            nodeTasks = nodeTasks + label
+                                            store.saveNodeTasks(nodeTasks)
+                                            val cal = java.util.Calendar
+                                                .getInstance().apply {
+                                                    set(java.util.Calendar
+                                                        .HOUR_OF_DAY, hour)
+                                                    set(java.util.Calendar
+                                                        .MINUTE, minute)
+                                                    set(java.util.Calendar
+                                                        .SECOND, 0)
+                                                    if (timeInMillis <=
+                                                        System.currentTimeMillis()) {
+                                                        add(java.util.Calendar
+                                                            .DAY_OF_YEAR, 1)
+                                                    }
+                                                }
+                                            val pi = android.app.PendingIntent
+                                                .getBroadcast(
+                                                    this@MainActivity,
+                                                    label.hashCode(),
+                                                    android.content.Intent(
+                                                        this@MainActivity,
+                                                        com.xlm.aperiolite.tools
+                                                            .NodeTaskReceiver::class.java)
+                                                        .putExtra("cmd",
+                                                            nodeTaskCmd.trim()),
+                                                    android.app.PendingIntent
+                                                        .FLAG_UPDATE_CURRENT or
+                                                        android.app.PendingIntent
+                                                            .FLAG_IMMUTABLE)
+                                            val am = getSystemService(
+                                                android.content.Context
+                                                    .ALARM_SERVICE)
+                                                as android.app.AlarmManager
+                                            runCatching {
+                                                am.setRepeating(
+                                                    android.app.AlarmManager
+                                                        .RTC_WAKEUP,
+                                                    cal.timeInMillis,
+                                                    android.app.AlarmManager
+                                                        .INTERVAL_DAY, pi)
+                                            }.onSuccess {
+                                                notice = "已设定时任务：" + label
+                                                nodeTaskCmd = ""
+                                            }.onFailure {
+                                                notice =
+                                                    "定时任务设定失败，检查提醒权限"
+                                            }
+                                        }
+                                    }, shape = RoundedCornerShape(16.dp),
+                                        modifier = Modifier.fillMaxWidth()
+                                            .height(46.dp)) {
+                                        Text("添加定时任务", color = Accent)
+                                    }
+                                    nodeTasks.forEach { task ->
+                                        Row(verticalAlignment =
+                                            Alignment.CenterVertically) {
+                                            Text(task, color = Ink,
+                                                fontSize = 13.sp,
+                                                modifier = Modifier.weight(1f))
+                                            Text("删除", color = Coral,
+                                                fontSize = 13.sp,
+                                                modifier = Modifier.clickable {
+                                                    val pi = android.app
+                                                        .PendingIntent
+                                                        .getBroadcast(
+                                                            this@MainActivity,
+                                                            task.hashCode(),
+                                                            android.content.Intent(
+                                                                this@MainActivity,
+                                                                com.xlm.aperiolite
+                                                                    .tools
+                                                                    .NodeTaskReceiver
+                                                                    ::class.java),
+                                                            android.app.PendingIntent
+                                                                .FLAG_UPDATE_CURRENT or
+                                                                android.app
+                                                                    .PendingIntent
+                                                                    .FLAG_IMMUTABLE)
+                                                    val am = getSystemService(
+                                                        android.content.Context
+                                                            .ALARM_SERVICE)
+                                                        as android.app.AlarmManager
+                                                    am.cancel(pi)
+                                                    nodeTasks = nodeTasks - task
+                                                    store.saveNodeTasks(nodeTasks)
+                                                }.padding(8.dp))
+                                        }
+                                    }
                                 }
                             }
                             if (settingsSection == "log") {
@@ -3760,7 +4002,7 @@ class MainActivity : ComponentActivity() {
                                                         store.cloudLastAt =
                                                             System.currentTimeMillis()
                                                         PluginRegistry.clearAll()
-                                                        BuiltinPlugins.registerAll(this@MainActivity, 45)
+                                                        BuiltinPlugins.registerAll(this@MainActivity, 46)
                                                         CapabilityScanner.invalidate()
                                                         capabilityTick++
                                                         "已一键恢复，密钥如失效请重填"

@@ -659,6 +659,15 @@ class Store(ctx: Context) {
         sp.edit().putBoolean(toolSupportKey(), supported).apply()
     }
 
+    fun loadNodeTasks(): List<String> = try {
+        val a = JSONArray(str("node_tasks", "[]"))
+        (0 until a.length()).mapNotNull { a.opt(it) as? String }
+    } catch (_: Exception) { emptyList() }
+    fun saveNodeTasks(list: List<String>) {
+        sp.edit().putString("node_tasks",
+            JSONArray(list.takeLast(50)).toString()).apply()
+    }
+
     fun loadFavorites(): List<String> = try {
         val a = JSONArray(str("favorites", "[]"))
         (0 until a.length()).mapNotNull { a.opt(it) as? String }
@@ -798,7 +807,7 @@ class Store(ctx: Context) {
     private fun saveDeletedMemoryHashes(hashes: Set<String>) {
         try {
             val a = JSONArray()
-            hashes.takeLast(300).forEach { a.put(it) }
+            hashes.toList().takeLast(300).forEach { a.put(it) }
             sp.edit().putString("memory_deleted", a.toString()).apply()
         } catch (_: Exception) { }
     }
