@@ -13,6 +13,10 @@ import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
+import androidx.compose.foundation.gestures.detectDragGestures
+import androidx.compose.animation.core.*
+import androidx.compose.ui.unit.IntOffset
+import kotlin.math.roundToInt
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.*
@@ -119,6 +123,10 @@ class MainActivity : ComponentActivity() {
         var showZoneChooser by remember { mutableStateOf(msgs.isEmpty()) }
         var zone by remember { mutableStateOf("chat") } // 只有聊天/工作两区
         var busy by remember { mutableStateOf(false) }
+        var activity by remember { mutableStateOf("待命") }
+        var glassExpanded by remember { mutableStateOf(false) }
+        var glassX by remember { mutableStateOf(0f) }
+        var glassY by remember { mutableStateOf(0f) }
         var pending by remember { mutableStateOf<Pair<Tool, String>?>(null) }
         var pendingWorkId by remember { mutableStateOf<Long?>(null) }
         var workPages by remember { mutableStateOf(store.loadWorkPages()) }
@@ -203,7 +211,7 @@ class MainActivity : ComponentActivity() {
         // 大文件分段：逐段汇总再合并，明说覆盖范围；停止立即停
         fun summarizePlan(plan: LargeFilePlan, fromWork: Boolean = false) {
             if (busy) { notice = "正忙着，等这一件办完再分析文件"; return }
-            Stop.reset(); busy = true; zone = "chat"; showSettings = false
+            Stop.reset(); busy = true; activity = "正在分析文件…"; zone = "chat"; showSettings = false
             msgs = msgs + Msg("user", "分析文件「${plan.name}」") +
                 Msg("assistant", "正在分析：${plan.coverageText()}…")
             store.saveHistory(msgs)
@@ -252,7 +260,7 @@ class MainActivity : ComponentActivity() {
                 ) else LargeFileSegmenter.directPrompt(plan)
                 streamChat(store, tools, listOf(Msg("user", prompt)), heavy = true,
                     onChunk = { chunk ->
-                        reply += chunk; if (autoRead && !Stop.stopped) speaker.feed(chunk)
+                        reply += chunk; activity = "正在回复…"; if (autoRead && !Stop.stopped) speaker.feed(chunk)
                         msgs = msgs.dropLast(1) + Msg("assistant", reply)
                     },
                     onDone = { finishAnalysis(reply) },
@@ -421,7 +429,7 @@ class MainActivity : ComponentActivity() {
         fun callSend(heard: String) {
             if (!callActive) return
             callStatus = "想一想…"
-            Stop.reset(); busy = true
+            Stop.reset(); busy = true; activity = "通话中，正在想…"
             msgs = msgs + Msg("user", heard) + Msg("assistant", "")
             store.saveHistory(msgs)
             var reply = ""
@@ -702,9 +710,9 @@ class MainActivity : ComponentActivity() {
                 store.saveHistory(msgs); syncWorkPage()
             } else if (tool != null) {
                 pendingWorkId = workId
-                pending = tool to text
+                pending = tool to text; activity = "等你确认：" + tool.name
             } else {
-                busy = true
+                busy = true; activity = "正在想…"
                 var reply = ""
                 msgs = msgs + Msg("assistant", "")
                 streamChat(store, tools, msgs.dropLast(1), heavy = isWork,
@@ -753,7 +761,7 @@ class MainActivity : ComponentActivity() {
                                 "模型还想再调用 $extraCount 个工具，AP2 一次只执行一个，其余未执行"
                             )
                             pendingWorkId = workId
-                            pending = hit
+                            pending = hit; activity = "等你确认：" + hit.first.name
                         } else {
                             msgs = msgs.dropLast(1) +
                                 Msg("assistant", "模型想调用不认识的工具（$nameEn），未执行")
@@ -772,6 +780,13 @@ class MainActivity : ComponentActivity() {
             syncWorkPageById(pendingWorkId); pendingWorkId = null
         }
 
+        val statusText = when {
+            pending != null -> activity
+            busy -> activity
+            cloudBusy -> "正在云备份…"
+            acctBusy -> "正在验证账号…"
+            else -> "本机待命"
+        }
         MaterialTheme {
           // 平板铺满整宽（不缩成手机窄栏），只加边距和列数；横屏矮屏收起大标题不挤台面
           BoxWithConstraints(
@@ -822,16 +837,7 @@ class MainActivity : ComponentActivity() {
                             .padding(horizontal = 14.dp, vertical = 6.dp)
                     ) { Text("☰", color = Ink, fontSize = 16.sp, fontWeight = FontWeight.Bold) }
                     Spacer(Modifier.width(10.dp))
-                    Text(
-                        when {
-                            pending != null -> "AP2 · 等你确认"
-                            busy -> "AP2 · 执行中"
-                            cloudBusy -> "AP2 · 云备份处理中"
-                            acctBusy -> "AP2 · 验证账号中"
-                            else -> "AP2 · 本机待命"
-                        },
-                        color = SubInk, fontSize = 13.sp
-                    )
+                    Text("AP2 · " + statusText, color = SubInk, fontSize = 13.sp)
                     Spacer(Modifier.weight(1f))
                     // 实时通话入口
                     Box(
@@ -873,6 +879,7 @@ class MainActivity : ComponentActivity() {
                         Text(if (zone == "work") "办到\n哪了？" else "今天想\n办什么？",
                             color = Ink, fontSize = 34.sp, lineHeight = 40.sp,
                             fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f))
+                        Column(horizontalAlignment = Alignment.CenterHorizontally) {
                         Box(
                             Modifier.size(76.dp).clip(CircleShape)
                                 .background(Brush.linearGradient(
@@ -882,8 +889,20 @@ class MainActivity : ComponentActivity() {
                                 .border(5.dp, Color.White.copy(alpha = 0.75f), CircleShape)
                                 .semantics { contentDescription = "AP2 光球状态" },
                             contentAlignment = Alignment.Center
-                        ) { Text("AP2", color = Color.White, fontSize = 16.sp,
+                        ) { Text(if (busy || pending != null) "•••" else "AP2",
+                            color = Color.White, fontSize = 16.sp,
                             fontWeight = FontWeight.Bold) }
+                        Spacer(Modifier.height(6.dp))
+                        Box(
+                            Modifier.shadow(3.dp, RoundedCornerShape(999.dp))
+                                .clip(RoundedCornerShape(999.dp))
+                                .background(Color.White.copy(alpha = 0.88f))
+                                .border(1.dp, Color.White.copy(alpha = 0.9f),
+                                    RoundedCornerShape(999.dp))
+                                .padding(horizontal = 10.dp, vertical = 4.dp)
+                        ) { Text(statusText, color = Ink, fontSize = 11.sp,
+                            fontWeight = FontWeight.Bold, maxLines = 1) }
+                        }
                     }
                     Spacer(Modifier.height(12.dp))
                     // 能力胶囊横滑：点按填模板句，不占台面、不做方框卡
@@ -1228,7 +1247,7 @@ class MainActivity : ComponentActivity() {
                             // 关于：版本写清，方便对版
                             Text("关于", color = Ink, fontSize = 16.sp,
                                 fontWeight = FontWeight.Bold)
-                            Text("AP2 v0.25.0 · 原生 Kotlin · 聊天/工作两区 · " +
+                            Text("AP2 v0.26.0 · 原生 Kotlin · 聊天/工作两区 · " +
                                 "右滑开侧边栏，左滑返回",
                                 color = SubInk, fontSize = 13.sp)
                             }
@@ -1863,6 +1882,80 @@ class MainActivity : ComponentActivity() {
                 }
             }
 
+
+            // 虚拟玻璃画面：流光玻璃光点，可拖动，点开是玻璃小窗看状态/结果
+            if (!showSettings) {
+                val flow = rememberInfiniteTransition(label = "glassFlow")
+                val flowPos by flow.animateFloat(
+                    initialValue = 0f, targetValue = 1f,
+                    animationSpec = infiniteRepeatable(
+                        animation = tween(2400, easing = LinearEasing),
+                        repeatMode = RepeatMode.Reverse), label = "flowPos")
+                val glassBrush = Brush.linearGradient(
+                    listOf(AccentLight.copy(alpha = 0.55f + flowPos * 0.3f),
+                        Color.White.copy(alpha = 0.45f),
+                        Color(0xFFFFD9E2).copy(alpha = 0.55f),
+                        Accent.copy(alpha = 0.55f + (1f - flowPos) * 0.3f)))
+                Box(
+                    Modifier.align(Alignment.BottomEnd)
+                        .offset { IntOffset(glassX.roundToInt(), glassY.roundToInt()) }
+                        .padding(end = 14.dp, bottom = 118.dp)
+                        .pointerInput(Unit) {
+                            detectDragGestures { change, drag ->
+                                change.consume(); glassX += drag.x; glassY += drag.y
+                            }
+                        }
+                ) {
+                    if (!glassExpanded) {
+                        Box(
+                            Modifier.size(54.dp)
+                                .shadow(10.dp, CircleShape)
+                                .clip(CircleShape).background(glassBrush)
+                                .border(1.5.dp, Color.White.copy(alpha = 0.95f), CircleShape)
+                                .semantics { contentDescription = "流光玻璃光点" }
+                                .clickable { glassExpanded = true },
+                            contentAlignment = Alignment.Center
+                        ) { Text(if (busy || pending != null) "•••" else "AP2",
+                            color = Color.White, fontSize = 11.sp,
+                            fontWeight = FontWeight.Bold) }
+                    } else {
+                        Column(
+                            Modifier.width(264.dp)
+                                .shadow(14.dp, RoundedCornerShape(26.dp))
+                                .clip(RoundedCornerShape(26.dp))
+                                .background(glassBrush)
+                                .border(1.5.dp, Color.White.copy(alpha = 0.95f),
+                                    RoundedCornerShape(26.dp))
+                                .padding(16.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                Box(Modifier.size(12.dp).clip(CircleShape)
+                                    .background(if (busy || pending != null) BusyAmber else Accent))
+                                Spacer(Modifier.width(8.dp))
+                                Text(statusText, color = Ink, fontSize = 14.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    modifier = Modifier.weight(1f))
+                                Text("✕", color = Ink, fontSize = 16.sp,
+                                    modifier = Modifier.clickable { glassExpanded = false }
+                                        .padding(horizontal = 8.dp, vertical = 2.dp))
+                            }
+                            Text(
+                                msgs.lastOrNull { it.role == "assistant" && it.text.isNotBlank() }
+                                    ?.text?.take(140) ?: "虚拟玻璃画面：任务状态和结果在这里看，拖动可挪位置。",
+                                color = Ink.copy(alpha = 0.82f), fontSize = 13.sp,
+                                maxLines = 5)
+                            if (busy) Text("停止", color = Coral, fontSize = 13.sp,
+                                fontWeight = FontWeight.Bold,
+                                modifier = Modifier.clickable {
+                                    Stop.stop(); speaker.stop(); cancelStream(); toolGen++
+                                    busy = false; activity = "已停止"
+                                }.padding(vertical = 4.dp))
+                        }
+                    }
+                }
+            }
+
             // 清除账号确认：密钥清了要重填，先问清
             if (showClearAcctConfirm) {
                 Dialog(onDismissRequest = { showClearAcctConfirm = false }) {
@@ -2292,7 +2385,7 @@ class MainActivity : ComponentActivity() {
                                             store.saveHistory(msgs)
                                             return@Button
                                         }
-                                        Stop.reset(); busy = true
+                                        Stop.reset(); busy = true; activity = "正在做：" + t.name + "…"
                                         val gen = toolGen
                                         // 通知权限按需申请：设闹钟这一刻才讨，不打开应用就弹
                                         if (t.nameEn == "set_alarm" &&
