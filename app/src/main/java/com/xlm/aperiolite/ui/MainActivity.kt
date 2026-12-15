@@ -120,6 +120,9 @@ class MainActivity : ComponentActivity() {
         // 超长上下文到上限：弹选择（核心导入工作区作前导 / 重新新对话 / 继续截断）
         var showContextLimit by remember { mutableStateOf(false) }
         var showAttach by remember { mutableStateOf(false) }
+        var voiceModel by remember { mutableStateOf(store.voiceModel) }
+        var callActive by remember { mutableStateOf(false) }
+        var callStatus by remember { mutableStateOf("") }
         var contextBypassChars by remember { mutableStateOf(0) }
         var base by remember { mutableStateOf(store.baseUrl) }
         var key by remember { mutableStateOf(store.apiKey) }
@@ -388,6 +391,99 @@ class MainActivity : ComponentActivity() {
                 micPermission.launch(android.Manifest.permission.RECORD_AUDIO)
             }
         }
+        var callLaunch: () -> Unit = {}
+
+        // 实时通话简易循环兜底：听一句→模型回→按句播报→再听；挂断/打断立即停
+        fun callListen() {
+            if (!callActive) return
+            if (!VoiceInput.available(this@MainActivity)) {
+                callStatus = VoiceInput.unavailableText(); return
+            }
+            if (checkSelfPermission(android.Manifest.permission.RECORD_AUDIO) !=
+                android.content.pm.PackageManager.PERMISSION_GRANTED
+            ) {
+                callStatus = "没给麦克风权限，通话用不了，去设置→权限引导开启"
+                return
+            }
+            callStatus = "听你说…"
+            speaker.stop()
+            runCatching { callLaunch() }
+                .onFailure { callStatus = VoiceInput.unavailableText() }
+        }
+        fun callSend(heard: String) {
+            if (!callActive) return
+            callStatus = "想一想…"
+            Stop.reset(); busy = true
+            msgs = msgs + Msg("user", heard) + Msg("assistant", "")
+            store.saveHistory(msgs)
+            var reply = ""
+            streamChat(store, tools, msgs.dropLast(1),
+                contextHint = "现在是实时通话：回复短、口语化，一两句说清，不要列表和符号。",
+                modelOverride = store.voiceModel,
+                onChunk = { chunk ->
+                    reply += chunk
+                    if (!Stop.stopped) speaker.feed(chunk)
+                    msgs = msgs.dropLast(1) + Msg("assistant", reply)
+                },
+                onDone = {
+                    busy = false
+                    if (!callActive) return@streamChat
+                    if (Stop.stopped) { callStatus = "已打断，点继续听"; return@streamChat }
+                    speaker.flush()
+                    if (reply.isBlank()) {
+                        msgs = msgs.dropLast(1) +
+                            Msg("assistant", "没听清或模型没返回，再说一次")
+                    }
+                    store.saveHistory(msgs)
+                    callStatus = "说完了，接着听…"
+                    // 按回复长度估播报时长再开听，免得把自己的声音录进去
+                    val waitMs = (1200L + reply.length * 180L).coerceAtMost(20000L)
+                    android.os.Handler(android.os.Looper.getMainLooper())
+                        .postDelayed({ if (callActive && !busy) callListen() }, waitMs)
+                },
+                onErr = { err ->
+                    busy = false
+                    if (!callActive) return@streamChat
+                    msgs = msgs.dropLast(1) + Msg("assistant", err)
+                    store.saveHistory(msgs)
+                    callStatus = err + "（点继续听重试，或挂断）"
+                },
+                onToolCall = { nameEn, _, _ ->
+                    busy = false
+                    if (!callActive) return@streamChat
+                    msgs = msgs.dropLast(1) + Msg(
+                        "assistant", "通话里先不执行工具（$nameEn），挂断后在聊天里说")
+                    store.saveHistory(msgs)
+                    callStatus = "点继续听"
+                })
+        }
+        fun startCall() {
+            if (busy || pending != null) { notice = "正忙着，办完再通话"; return }
+            callActive = true
+            callStatus = if (store.voiceModel.isBlank())
+                "没配语音模型：先用简易循环（系统识别+当前聊天模型+播报），" +
+                    "想换语音模型去设置填"
+            else "语音模型：" + store.voiceModel
+            // 先让用户看清提示，再开始听
+            android.os.Handler(android.os.Looper.getMainLooper())
+                .postDelayed({ if (callActive) callListen() }, 900L)
+        }
+        fun endCall() {
+            callActive = false; callStatus = ""
+            Stop.stop(); speaker.stop(); cancelStream(); toolGen++
+            busy = false
+        }
+
+
+        val callVoiceLauncher = rememberLauncherForActivityResult(
+            ActivityResultContracts.StartActivityForResult()
+        ) { result ->
+            if (!callActive) return@rememberLauncherForActivityResult
+            val heard = VoiceInput.parseResult(result.data)
+            if (heard != null) callSend(heard)
+            else callStatus = "没听清，点继续听再说"
+        }
+        callLaunch = { callVoiceLauncher.launch(VoiceInput.intent()) }
         // 大文件：选文件直接自动分段分析，不问目标
         val fileLauncher = rememberLauncherForActivityResult(
             ActivityResultContracts.OpenDocument()
@@ -724,6 +820,15 @@ class MainActivity : ComponentActivity() {
                         color = SubInk, fontSize = 13.sp
                     )
                     Spacer(Modifier.weight(1f))
+                    // 实时通话入口
+                    Box(
+                        Modifier.clip(RoundedCornerShape(999.dp))
+                            .background(Color.White.copy(alpha = 0.85f))
+                            .semantics { contentDescription = "实时通话" }
+                            .clickable { startCall() }
+                            .padding(horizontal = 14.dp, vertical = 6.dp)
+                    ) { Text("📞 通话", color = Ink, fontSize = 13.sp) }
+                    Spacer(Modifier.width(8.dp))
                     if (showSettings) {
                         Box(
                             Modifier.clip(RoundedCornerShape(14.dp))
@@ -731,6 +836,21 @@ class MainActivity : ComponentActivity() {
                                 .clickable { showSettings = false }
                                 .padding(horizontal = 16.dp, vertical = 6.dp)
                         ) { Text("回台面", color = Ink, fontSize = 13.sp) }
+                    } else {
+                        // 顶部头像保留：点开进设置
+                        Box(
+                            Modifier.size(38.dp).clip(CircleShape)
+                                .background(Brush.linearGradient(
+                                    listOf(AccentLight, Accent)))
+                                .semantics { contentDescription = "头像设置" }
+                                .clickable {
+                                    settingsSection = "settings"; showSettings = true
+                                },
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Text("AP2", color = Color.White, fontSize = 11.sp,
+                                fontWeight = FontWeight.Bold)
+                        }
                     }
                 }
                 Spacer(Modifier.height(6.dp))
@@ -783,6 +903,15 @@ class MainActivity : ComponentActivity() {
                                 modifier = Modifier.fillMaxWidth(), shape = RoundedCornerShape(16.dp))
                             OutlinedTextField(model, { model = it }, label = { Text("模型") },
                                 modifier = Modifier.fillMaxWidth(), shape = RoundedCornerShape(16.dp))
+                            OutlinedTextField(voiceModel, { voiceModel = it },
+                                label = { Text("语音模型（实时通话自选，可空）") },
+                                modifier = Modifier.fillMaxWidth(),
+                                shape = RoundedCornerShape(16.dp))
+                            Text(
+                                if (voiceModel.isBlank())
+                                    "没配语音模型：通话走简易循环兜底（系统识别+当前聊天模型+按句播报）"
+                                else "通话将用语音模型：" + voiceModel.trim(),
+                                color = SubInk, fontSize = 13.sp)
                             OutlinedTextField(city, { city = it }, label = { Text("常用城市（查天气用）") },
                                 modifier = Modifier.fillMaxWidth(), shape = RoundedCornerShape(16.dp))
                             // 没有手动开关：模型支持工具就自动开，纯聊天自动关
@@ -995,7 +1124,7 @@ class MainActivity : ComponentActivity() {
                             // 关于：版本写清，方便对版
                             Text("关于", color = Ink, fontSize = 16.sp,
                                 fontWeight = FontWeight.Bold)
-                            Text("AP2 v0.20.0 · 原生 Kotlin · 聊天/工作两区 · " +
+                            Text("AP2 v0.21.0 · 原生 Kotlin · 聊天/工作两区 · " +
                                 "右滑开侧边栏，左滑返回",
                                 color = SubInk, fontSize = 13.sp)
                             }
@@ -1329,6 +1458,7 @@ class MainActivity : ComponentActivity() {
                                     }
                                     store.baseUrl = base; store.apiKey = key
                                     store.model = model; store.city = city
+                                    store.voiceModel = voiceModel
                                     base = store.baseUrl
                                     if (key.isNotBlank() && store.apiKey != key.trim()) {
                                         notice = "密钥加密保存失败，其余已保存，稍后再填密钥"
@@ -1862,6 +1992,48 @@ class MainActivity : ComponentActivity() {
             }
 
 
+
+
+            // 实时通话界面：大圆状态 + 打断/继续听/挂断
+            if (callActive) {
+                Dialog(onDismissRequest = { endCall() }) {
+                    Surface(shape = RoundedCornerShape(28.dp), color = Color.White,
+                        modifier = Modifier.widthIn(max = 560.dp)) {
+                        Column(
+                            Modifier.padding(24.dp),
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.spacedBy(14.dp)
+                        ) {
+                            Orb(busy, size = 110.dp)
+                            Text("实时通话", color = Ink, fontSize = 18.sp,
+                                fontWeight = FontWeight.Bold)
+                            Text(callStatus, color = SubInk, fontSize = 14.sp,
+                                textAlign = TextAlign.Center)
+                            msgs.lastOrNull { it.text.isNotBlank() }?.let {
+                                Text(it.text.take(200), color = Ink, fontSize = 14.sp,
+                                    textAlign = TextAlign.Center)
+                            }
+                            Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                                OutlinedButton(
+                                    onClick = {
+                                        Stop.stop(); speaker.stop(); cancelStream()
+                                        busy = false; Stop.reset(); callListen()
+                                    },
+                                    shape = RoundedCornerShape(16.dp),
+                                    modifier = Modifier.weight(1f).height(50.dp)
+                                ) { Text("打断 / 继续听", color = Ink) }
+                                Button(
+                                    onClick = { endCall() },
+                                    colors = ButtonDefaults.buttonColors(
+                                        containerColor = Coral),
+                                    shape = RoundedCornerShape(16.dp),
+                                    modifier = Modifier.weight(1f).height(50.dp)
+                                ) { Text("挂断") }
+                            }
+                        }
+                    }
+                }
+            }
 
             // 加号菜单：相机/照片/文件
             if (showAttach) {
@@ -2398,7 +2570,7 @@ class MainActivity : ComponentActivity() {
 
     fun streamChat(
         store: Store, tools: List<Tool>, history: List<Msg>, heavy: Boolean = false,
-        contextHint: String = "", imageDataUri: String = "",
+        contextHint: String = "", imageDataUri: String = "", modelOverride: String = "",
         onChunk: (String) -> Unit, onDone: () -> Unit, onErr: (String) -> Unit,
         onToolCall: (String, String, Int) -> Unit
     ) {
@@ -2416,7 +2588,7 @@ class MainActivity : ComponentActivity() {
             else "你是 AP2，普通聊天全能力：能聊也能办事，能直达的工具直接用，失败明说，不要假装成功。") +
                 if (contextHint.isEmpty()) "" else " $contextHint"))
         val hist = historyForModel(history, maxMsgs = 400,
-            maxChars = ContextBudget.limitChars(store.model))
+            maxChars = ContextBudget.limitChars(modelOverride.ifBlank { store.model }))
         hist.forEachIndexed { i, it ->
             if (imageDataUri.isNotEmpty() && i == hist.lastIndex && it.role == "user") {
                 // 附照片：文字+图片一起给图片模型（OpenAI 兼容 image_url 格式）
@@ -2429,7 +2601,7 @@ class MainActivity : ComponentActivity() {
                 arr.put(JSONObject().put("role", it.role).put("content", it.text))
             }
         }
-        val bodyObj = JSONObject().put("model", store.model).put("messages", arr)
+        val bodyObj = JSONObject().put("model", modelOverride.ifBlank { store.model }).put("messages", arr)
             .put("stream", true)
         if (withTools) bodyObj.put("tools", toolsJson(tools))
         val req = Request.Builder()
@@ -2526,6 +2698,6 @@ class MainActivity : ComponentActivity() {
         })
         }
         // 附照片时不带工具：图片模型多半不支持工具调用，带了只会报错
-        attempt(store.modelToolsAuto() && imageDataUri.isEmpty())
+        attempt(modelOverride.isBlank() && store.modelToolsAuto() && imageDataUri.isEmpty())
     }
 }

@@ -258,6 +258,15 @@ class Store(ctx: Context) {
             else sp.edit().putString("model", clean).apply()
         }
 
+    /** 实时通话语音模型：用户自选，空=没配，走简易循环兜底并提示。 */
+    var voiceModel: String
+        get() = str("voice_model", "").trim()
+        set(v) {
+            val clean = v.trim().take(100)
+            if (clean.isEmpty()) sp.edit().remove("voice_model").apply()
+            else sp.edit().putString("voice_model", clean).apply()
+        }
+
     /** 自动播报开关：默认开，关了只看文字。 */
     var autoRead: Boolean
         get() = bool("auto_read", true)
