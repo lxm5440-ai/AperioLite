@@ -120,6 +120,9 @@ class MainActivity : ComponentActivity() {
         var memoryToDelete by remember { mutableStateOf<MemoryItem?>(null) }
         var showClearMemories by remember { mutableStateOf(false) }
         var notice by remember { mutableStateOf("") }
+        // 待发照片：相机/相册选好先附上，发送时随这句话一起给图片模型；只存内存不落历史
+        var pendingImageName by remember { mutableStateOf("") }
+        var pendingImageData by remember { mutableStateOf("") }
         // 账号四类：每类一个应用内登录入口，密钥加密存
         var acctType by remember { mutableStateOf("jianguoyun") }
         var acctId by remember { mutableStateOf(store.accountId("jianguoyun")) }
@@ -341,6 +344,90 @@ class MainActivity : ComponentActivity() {
             ActivityResultContracts.OpenDocument()
         ) { uri -> if (uri != null) analyzeFile(uri) }
 
+        // 相机/照片：缩小压缩后附到下一句话，发送时走图片模型（如 glm-4v-flash）
+        fun attachImage(uri: Uri, fallbackName: String) {
+            Thread {
+                try {
+                    var name = fallbackName
+                    contentResolver.query(uri, null, null, null, null)?.use { c ->
+                        if (c.moveToFirst()) {
+                            val ni = c.getColumnIndex(OpenableColumns.DISPLAY_NAME)
+                            if (ni >= 0) name = c.getString(ni) ?: name
+                        }
+                    }
+                    val bounds = android.graphics.BitmapFactory.Options()
+                        .apply { inJustDecodeBounds = true }
+                    contentResolver.openInputStream(uri)?.use {
+                        android.graphics.BitmapFactory.decodeStream(it, null, bounds)
+                    }
+                    if (bounds.outWidth <= 0 || bounds.outHeight <= 0)
+                        throw IllegalStateException("not image")
+                    var sample = 1
+                    while (bounds.outWidth / (sample * 2) >= 1280 ||
+                        bounds.outHeight / (sample * 2) >= 1280) sample *= 2
+                    var bmp = contentResolver.openInputStream(uri)?.use {
+                        android.graphics.BitmapFactory.decodeStream(it, null,
+                            android.graphics.BitmapFactory.Options()
+                                .apply { inSampleSize = sample })
+                    } ?: throw IllegalStateException("not image")
+                    // 相机照片常带方向标记，不转正模型看到的是躺着的图
+                    val degrees = try {
+                        contentResolver.openInputStream(uri)?.use { stream ->
+                            when (android.media.ExifInterface(stream).getAttributeInt(
+                                android.media.ExifInterface.TAG_ORIENTATION,
+                                android.media.ExifInterface.ORIENTATION_NORMAL)) {
+                                android.media.ExifInterface.ORIENTATION_ROTATE_90 -> 90f
+                                android.media.ExifInterface.ORIENTATION_ROTATE_180 -> 180f
+                                android.media.ExifInterface.ORIENTATION_ROTATE_270 -> 270f
+                                else -> 0f
+                            }
+                        } ?: 0f
+                    } catch (_: Exception) { 0f }
+                    if (degrees != 0f) {
+                        val m = android.graphics.Matrix().apply { postRotate(degrees) }
+                        bmp = android.graphics.Bitmap.createBitmap(
+                            bmp, 0, 0, bmp.width, bmp.height, m, true)
+                    }
+                    val scale = minOf(1f, 1280f / maxOf(bmp.width, bmp.height))
+                    if (scale < 1f) bmp = android.graphics.Bitmap.createScaledBitmap(
+                        bmp, (bmp.width * scale).toInt().coerceAtLeast(1),
+                        (bmp.height * scale).toInt().coerceAtLeast(1), true)
+                    val out = java.io.ByteArrayOutputStream()
+                    bmp.compress(android.graphics.Bitmap.CompressFormat.JPEG, 80, out)
+                    val data = "data:image/jpeg;base64," + android.util.Base64.encodeToString(
+                        out.toByteArray(), android.util.Base64.NO_WRAP)
+                    runOnUiThread {
+                        pendingImageName = name; pendingImageData = data
+                        notice = "已附照片，写一句一起发送（需图片模型，如 glm-4v-flash）"
+                    }
+                } catch (_: Exception) {
+                    runOnUiThread { notice = "这张照片读不了，换一张试试" }
+                }
+            }.start()
+        }
+        val photoLauncher = rememberLauncherForActivityResult(
+            ActivityResultContracts.GetContent()
+        ) { uri -> if (uri != null) attachImage(uri, "相册照片") }
+        var cameraUri by remember { mutableStateOf<Uri?>(null) }
+        val cameraLauncher = rememberLauncherForActivityResult(
+            ActivityResultContracts.TakePicture()
+        ) { ok ->
+            val uri = cameraUri
+            if (ok && uri != null) attachImage(uri, "刚拍的照片")
+            else if (!ok) notice = "没拍照，已取消"
+        }
+        fun launchCamera() {
+            runCatching {
+                val dir = java.io.File(cacheDir, "camera").apply { mkdirs() }
+                val file = java.io.File(dir,
+                    "ap2-" + System.currentTimeMillis() + ".jpg")
+                val uri = androidx.core.content.FileProvider.getUriForFile(
+                    this@MainActivity, packageName + ".fileprovider", file)
+                cameraUri = uri
+                cameraLauncher.launch(uri)
+            }.onFailure { notice = "打不开相机，检查有没有相机应用" }
+        }
+
         // 云备份自动周期：打开应用时检查到期就覆盖备份，成败写状态不打扰聊天
         LaunchedEffect(Unit) {
             if (JianguoyunBackup.isDue(store.cloudLastAt, store.cloudAutoDays) &&
@@ -391,12 +478,17 @@ class MainActivity : ComponentActivity() {
         }
 
         fun send() {
-            val text = input.trim()
-            if (text.isEmpty()) return
+            val typed = input.trim()
+            if (typed.isEmpty() && pendingImageData.isEmpty()) return
+            val text = typed.ifEmpty { "看看这张照片" }
             // 忙/等确认时发送不许悄悄没反应、也不许覆盖掉正在等确认的工具
             if (busy) { notice = "正忙着，等这一件办完再发（已输入的内容不会丢）"; return }
             if (pending != null) { notice = "先确认或取消当前工具，再发下一句"; return }
             notice = ""; showSettings = false
+            if (pendingImageData.isNotEmpty() &&
+                text.length > LargeFileSegmenter.DIRECT_LIMIT) {
+                notice = "附照片时先把话说短一点，长文本去掉照片再发"; return
+            }
             // 粘贴的长文本也走大文件分段，不整段塞给模型
             if (text.length > LargeFileSegmenter.DIRECT_LIMIT) {
                 input = ""; analyzeText("粘贴的长文本", text); return
@@ -410,7 +502,11 @@ class MainActivity : ComponentActivity() {
             // 聊天区全能力日常用；工作区发出的算重任务长任务，先建工作页跟踪
             val isWork = zone == "work"
             input = ""; Stop.reset(); zone = "chat"
-            msgs = msgs + Msg("user", text); store.saveHistory(msgs)
+            val imageData = pendingImageData
+            val shownText = if (imageData.isEmpty()) text
+                else text + "\n[附照片：" + pendingImageName + "]"
+            pendingImageData = ""; pendingImageName = ""
+            msgs = msgs + Msg("user", shownText); store.saveHistory(msgs)
             var workId: Long? = null
             if (isWork) {
                 val page = WorkPage(
@@ -435,7 +531,8 @@ class MainActivity : ComponentActivity() {
                 }
                 store.saveWorkPages(workPages)
             }
-            val tool = DirectRouter.route(text, tools)
+            // 附照片走图片模型，不走直达工具（免得一句话被路由截走、照片白附）
+            val tool = if (imageData.isEmpty()) DirectRouter.route(text, tools) else null
             // 直达工具走 pendingWorkId 跟踪；模型路径用 activeWorkId，停止时回写
             if (tool != null) activeWorkId = null
             if (tool != null && tool.risk == Risk.BLOCK) {
@@ -450,6 +547,7 @@ class MainActivity : ComponentActivity() {
                 var reply = ""
                 msgs = msgs + Msg("assistant", "")
                 streamChat(store, tools, msgs.dropLast(1), heavy = isWork,
+                    imageDataUri = imageData,
                     contextHint = listOf(
                         CapabilityScanner.summaryForModel(capabilities),
                         TaskLearning.hintFor(text).let {
@@ -1091,7 +1189,24 @@ class MainActivity : ComponentActivity() {
                 // 设置里收起输入浮岛腾地方，但忙碌时必须留着：停止钮任何时候都要够得着
                 if (!showSettings || busy) {
                 Spacer(Modifier.height(8.dp))
-                // 底部工具行：语音/文件各占一半，均匀铺满整行宽度，不挤一侧
+                // 底部工具行：语音/相机/照片/文件四格等宽，均匀铺满整行，简洁不挤
+                if (pendingImageData.isNotEmpty()) {
+                    Row(
+                        Modifier.fillMaxWidth().clip(RoundedCornerShape(14.dp))
+                            .background(Color.White.copy(alpha = 0.85f))
+                            .padding(horizontal = 14.dp, vertical = 8.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text("🖼 已附：" + pendingImageName, color = Ink, fontSize = 13.sp,
+                            maxLines = 1, modifier = Modifier.weight(1f))
+                        Text("取消", color = Coral, fontSize = 13.sp,
+                            modifier = Modifier.clickable {
+                                pendingImageData = ""; pendingImageName = ""
+                                notice = "已取消附照片"
+                            }.padding(horizontal = 8.dp, vertical = 2.dp))
+                    }
+                    Spacer(Modifier.height(8.dp))
+                }
                 Row(
                     Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.spacedBy(8.dp)
@@ -1099,6 +1214,7 @@ class MainActivity : ComponentActivity() {
                     Box(
                         Modifier.weight(1f).clip(RoundedCornerShape(14.dp))
                             .background(Color.White.copy(alpha = 0.85f))
+                            .semantics { contentDescription = "语音输入" }
                             .clickable {
                                 if (busy) notice = "正忙着，办完再用语音（免得掐掉正在播报的回复）"
                                 else if (pending != null) notice = "先确认或取消当前工具，再用语音"
@@ -1115,12 +1231,38 @@ class MainActivity : ComponentActivity() {
                                     micPermission.launch(android.Manifest.permission.RECORD_AUDIO)
                                 }
                             }
-                            .padding(horizontal = 14.dp, vertical = 8.dp),
+                            .padding(horizontal = 4.dp, vertical = 8.dp),
                         contentAlignment = Alignment.Center
-                    ) { Text("🎤 语音", color = Ink, fontSize = 13.sp) }
+                    ) { Text("🎤 语音", color = Ink, fontSize = 13.sp, maxLines = 1) }
                     Box(
                         Modifier.weight(1f).clip(RoundedCornerShape(14.dp))
                             .background(Color.White.copy(alpha = 0.85f))
+                            .semantics { contentDescription = "拍照附图" }
+                            .clickable {
+                                if (busy) notice = "正忙着，等这一件办完再拍照"
+                                else if (pending != null) notice = "先确认或取消当前工具，再拍照"
+                                else launchCamera()
+                            }
+                            .padding(horizontal = 4.dp, vertical = 8.dp),
+                        contentAlignment = Alignment.Center
+                    ) { Text("📷 相机", color = Ink, fontSize = 13.sp, maxLines = 1) }
+                    Box(
+                        Modifier.weight(1f).clip(RoundedCornerShape(14.dp))
+                            .background(Color.White.copy(alpha = 0.85f))
+                            .semantics { contentDescription = "选照片附图" }
+                            .clickable {
+                                if (busy) notice = "正忙着，等这一件办完再选照片"
+                                else if (pending != null) notice = "先确认或取消当前工具，再选照片"
+                                else runCatching { photoLauncher.launch("image/*") }
+                                    .onFailure { notice = "打不开相册选择器" }
+                            }
+                            .padding(horizontal = 4.dp, vertical = 8.dp),
+                        contentAlignment = Alignment.Center
+                    ) { Text("🖼 照片", color = Ink, fontSize = 13.sp, maxLines = 1) }
+                    Box(
+                        Modifier.weight(1f).clip(RoundedCornerShape(14.dp))
+                            .background(Color.White.copy(alpha = 0.85f))
+                            .semantics { contentDescription = "选文件分析" }
                             .clickable {
                                 if (busy) notice = "正忙着，等这一件办完再分析文件"
                                 else if (pending != null) notice = "先确认或取消当前工具，再分析文件"
@@ -1129,9 +1271,9 @@ class MainActivity : ComponentActivity() {
                                     fileLauncher.launch(arrayOf("*/*"))
                                 }.onFailure { notice = "打不开文件选择器" }
                             }
-                            .padding(horizontal = 14.dp, vertical = 8.dp),
+                            .padding(horizontal = 4.dp, vertical = 8.dp),
                         contentAlignment = Alignment.Center
-                    ) { Text("📄 文件分析", color = Ink, fontSize = 13.sp) }
+                    ) { Text("📄 文件", color = Ink, fontSize = 13.sp, maxLines = 1) }
                 }
                 Spacer(Modifier.height(10.dp))
                 // 底部悬浮浮岛
@@ -1180,7 +1322,8 @@ class MainActivity : ComponentActivity() {
                         Modifier.size(48.dp).clip(CircleShape)
                             .background(
                                 Brush.linearGradient(
-                                    if (input.isBlank() || busy || pending != null)
+                                    if ((input.isBlank() && pendingImageData.isEmpty()) ||
+                                        busy || pending != null)
                                         listOf(AccentLight.copy(alpha = 0.45f),
                                             Accent.copy(alpha = 0.45f))
                                     else listOf(AccentLight, Accent)
@@ -1928,7 +2071,7 @@ class MainActivity : ComponentActivity() {
 
     fun streamChat(
         store: Store, tools: List<Tool>, history: List<Msg>, heavy: Boolean = false,
-        contextHint: String = "",
+        contextHint: String = "", imageDataUri: String = "",
         onChunk: (String) -> Unit, onDone: () -> Unit, onErr: (String) -> Unit,
         onToolCall: (String, String, Int) -> Unit
     ) {
@@ -1945,8 +2088,18 @@ class MainActivity : ComponentActivity() {
             (if (heavy) "你是 AP2，现在是工作区的重任务/长任务模式：先拆步骤，多步推进，每步验证结果，没完成就明说卡在哪，不要假装完成。危险操作等用户确认。"
             else "你是 AP2，普通聊天全能力：能聊也能办事，能直达的工具直接用，失败明说，不要假装成功。") +
                 if (contextHint.isEmpty()) "" else " $contextHint"))
-        historyForModel(history).forEach {
-            arr.put(JSONObject().put("role", it.role).put("content", it.text))
+        val hist = historyForModel(history)
+        hist.forEachIndexed { i, it ->
+            if (imageDataUri.isNotEmpty() && i == hist.lastIndex && it.role == "user") {
+                // 附照片：文字+图片一起给图片模型（OpenAI 兼容 image_url 格式）
+                val parts = JSONArray()
+                parts.put(JSONObject().put("type", "text").put("text", it.text))
+                val img = JSONObject().put("url", imageDataUri)
+                parts.put(JSONObject().put("type", "image_url").put("image_url", img))
+                arr.put(JSONObject().put("role", it.role).put("content", parts))
+            } else {
+                arr.put(JSONObject().put("role", it.role).put("content", it.text))
+            }
         }
         val bodyObj = JSONObject().put("model", store.model).put("messages", arr)
             .put("stream", true)
@@ -1977,7 +2130,12 @@ class MainActivity : ComponentActivity() {
                         attempt(false)
                         return
                     }
-                    runOnUiThread { if (gen == streamGen) onErr(httpErrorText(r.code)) }
+                    runOnUiThread {
+                        if (gen == streamGen) onErr(httpErrorText(r.code) +
+                            if (imageDataUri.isNotEmpty())
+                                "。附了照片要用图片模型（如 glm-4v-flash），纯聊天/工具模型看不了图"
+                            else "")
+                    }
                     return
                 }
                 if (withTools) store.learnToolSupport(true)
@@ -2039,6 +2197,7 @@ class MainActivity : ComponentActivity() {
             }
         })
         }
-        attempt(store.modelToolsAuto())
+        // 附照片时不带工具：图片模型多半不支持工具调用，带了只会报错
+        attempt(store.modelToolsAuto() && imageDataUri.isEmpty())
     }
 }

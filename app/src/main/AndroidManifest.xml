@@ -19,6 +19,9 @@
         <intent>
             <action android:name="android.speech.action.RECOGNIZE_SPEECH"/>
         </intent>
+        <intent>
+            <action android:name="android.media.action.IMAGE_CAPTURE"/>
+        </intent>
     </queries>
     <application android:label="AP2"
         android:icon="@mipmap/ic_launcher"
@@ -35,5 +38,12 @@
             </intent-filter>
         </activity>
         <receiver android:name=".tools.AlarmReceiver" android:exported="false"/>
+        <!-- 相机拍照：把临时文件地址安全地给相机应用写，不用存储权限 -->
+        <provider android:name="androidx.core.content.FileProvider"
+            android:authorities="${applicationId}.fileprovider"
+            android:exported="false" android:grantUriPermissions="true">
+            <meta-data android:name="android.support.FILE_PROVIDER_PATHS"
+                android:resource="@xml/file_paths"/>
+        </provider>
     </application>
 </manifest>
