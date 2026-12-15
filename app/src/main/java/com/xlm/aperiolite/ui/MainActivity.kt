@@ -71,6 +71,13 @@ private val PinkNode = Color(0xFFF49AC1)
 private val ChipColors = listOf(
     Color(0xFFFFD9E2), Color(0xFFFFE9B8), Color(0xFFD6EBFF), Color(0xFFCDEEDD)
 )
+// AP1 式卡片胶囊层次：浅色渐变 + 白边 + 轻阴影，整体协调不花
+private val ChipGradients = listOf(
+    listOf(Color(0xFFFFE3EC), Color(0xFFFFC9D6)),
+    listOf(Color(0xFFD6EBFF), Color(0xFFBFE0FA)),
+    listOf(Color(0xFFCDEEDD), Color(0xFFAEE6C8)),
+    listOf(Color(0xFFFFF0C9), Color(0xFFFFE0A3))
+)
 private val ToolTemplates = mapOf(
     "开应用" to "打开", "天气" to "今天天气怎么样"
 )
@@ -886,29 +893,47 @@ class MainActivity : ComponentActivity() {
                         horizontalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
                         listOf("开应用", "天气", "纯聊天").forEachIndexed { i, label ->
-                            Box(
-                                Modifier.clip(RoundedCornerShape(999.dp))
-                                    .background(ChipColors[i % ChipColors.size])
+                            Row(
+                                Modifier.shadow(4.dp, RoundedCornerShape(999.dp))
+                                    .clip(RoundedCornerShape(999.dp))
+                                    .background(Brush.horizontalGradient(
+                                        ChipGradients[i % ChipGradients.size]))
+                                    .border(1.dp, Color.White.copy(alpha = 0.9f),
+                                        RoundedCornerShape(999.dp))
                                     .clickable {
                                         input = ToolTemplates[label] ?: ""
                                         zone = "chat"; showZoneChooser = false
                                     }
-                                    .padding(horizontal = 16.dp, vertical = 8.dp)
-                            ) { Text(label, color = Ink, fontSize = 13.sp,
-                                fontWeight = FontWeight.Bold) }
+                                    .padding(horizontal = 16.dp, vertical = 9.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Box(Modifier.size(7.dp).clip(CircleShape)
+                                    .background(Color.White.copy(alpha = 0.95f)))
+                                Spacer(Modifier.width(7.dp))
+                                Text(label, color = Ink, fontSize = 13.sp,
+                                    fontWeight = FontWeight.Bold)
+                            }
                         }
                     }
                     Spacer(Modifier.height(12.dp))
                     // 聊天/工作两区切换条（台面上方，不放底部小胶囊）
                     Row(
-                        Modifier.fillMaxWidth().clip(RoundedCornerShape(999.dp))
-                            .background(Color.White.copy(alpha = 0.75f)).padding(4.dp),
+                        Modifier.fillMaxWidth()
+                            .shadow(5.dp, RoundedCornerShape(999.dp))
+                            .clip(RoundedCornerShape(999.dp))
+                            .background(Color.White.copy(alpha = 0.82f))
+                            .border(1.dp, Color.White.copy(alpha = 0.9f),
+                                RoundedCornerShape(999.dp)).padding(4.dp),
                         horizontalArrangement = Arrangement.spacedBy(4.dp)
                     ) {
                         listOf("chat" to "聊天", "work" to "工作").forEach { (id, label) ->
                             Box(
                                 Modifier.weight(1f).clip(RoundedCornerShape(999.dp))
-                                    .background(if (zone == id) Accent else Color.Transparent)
+                                    .background(if (zone == id)
+                                        Brush.horizontalGradient(
+                                            listOf(AccentLight, Accent))
+                                        else Brush.horizontalGradient(
+                                            listOf(Color.Transparent, Color.Transparent)))
                                     .clickable {
                                         zone = id; showZoneChooser = false
                                         if (id == "work") openWorkId = null
@@ -924,9 +949,13 @@ class MainActivity : ComponentActivity() {
                 // 台面卡：聊天/工作/设置都在大圆角半透明白卡里，光轨时间轴贴卡内
                 Box(
                     Modifier.weight(1f).fillMaxWidth()
+                        .shadow(8.dp, RoundedCornerShape(28.dp))
                         .clip(RoundedCornerShape(28.dp))
-                        .background(Color.White.copy(
-                            alpha = if (showSettings) 0.88f else 0.72f))
+                        .background(Brush.verticalGradient(listOf(
+                            Color.White.copy(alpha = if (showSettings) 0.92f else 0.80f),
+                            Color.White.copy(alpha = if (showSettings) 0.84f else 0.66f))))
+                        .border(1.dp, Color.White.copy(alpha = 0.9f),
+                            RoundedCornerShape(28.dp))
                         .padding(16.dp)
                 ) {
                     if (showSettings) {
@@ -950,11 +979,19 @@ class MainActivity : ComponentActivity() {
                                     "backup" to "备份", "plugins" to "插件",
                                     "log" to "日志").forEach { (id, label) ->
                                     Box(
-                                        Modifier.clip(RoundedCornerShape(999.dp))
-                                            .background(if (settingsSection == id) Accent
-                                                else Color.White.copy(alpha = 0.85f))
+                                        Modifier.shadow(3.dp, RoundedCornerShape(999.dp))
+                                            .clip(RoundedCornerShape(999.dp))
+                                            .background(if (settingsSection == id)
+                                                Brush.horizontalGradient(
+                                                    listOf(AccentLight, Accent))
+                                                else Brush.horizontalGradient(listOf(
+                                                    Color.White.copy(alpha = 0.92f),
+                                                    Color(0xFFEAF3FF))))
+                                            .border(1.dp,
+                                                Color.White.copy(alpha = 0.9f),
+                                                RoundedCornerShape(999.dp))
                                             .clickable { settingsSection = id }
-                                            .padding(horizontal = 14.dp, vertical = 6.dp)
+                                            .padding(horizontal = 15.dp, vertical = 7.dp)
                                     ) {
                                         Text(label, fontSize = 13.sp,
                                             color = if (settingsSection == id)
@@ -1191,7 +1228,7 @@ class MainActivity : ComponentActivity() {
                             // 关于：版本写清，方便对版
                             Text("关于", color = Ink, fontSize = 16.sp,
                                 fontWeight = FontWeight.Bold)
-                            Text("AP2 v0.24.0 · 原生 Kotlin · 聊天/工作两区 · " +
+                            Text("AP2 v0.25.0 · 原生 Kotlin · 聊天/工作两区 · " +
                                 "右滑开侧边栏，左滑返回",
                                 color = SubInk, fontSize = 13.sp)
                             }
@@ -1620,10 +1657,15 @@ class MainActivity : ComponentActivity() {
                 // 相机/照片/文件三格等宽铺满整行（不收进加号菜单）
                 Row(Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    listOf("📷 相机", "🖼 照片", "📄 文件").forEach { label ->
+                    listOf("📷 相机", "🖼 照片", "📄 文件").forEachIndexed { i, label ->
                         Box(
-                            Modifier.weight(1f).clip(RoundedCornerShape(16.dp))
-                                .background(Color.White.copy(alpha = 0.85f))
+                            Modifier.weight(1f)
+                                .shadow(4.dp, RoundedCornerShape(18.dp))
+                                .clip(RoundedCornerShape(18.dp))
+                                .background(Brush.horizontalGradient(
+                                    ChipGradients[(i + 1) % ChipGradients.size]))
+                                .border(1.dp, Color.White.copy(alpha = 0.9f),
+                                    RoundedCornerShape(18.dp))
                                 .clickable {
                                     if (busy) notice = "正忙着，等这一件办完再添加"
                                     else if (pending != null)
