@@ -103,7 +103,7 @@ class MainActivity : ComponentActivity() {
 
     override fun onCreate(b: Bundle?) {
         super.onCreate(b)
-        BuiltinPlugins.registerAll(this, 47)
+        BuiltinPlugins.registerAll(this, 48)
         // 通知权限不在打开应用时就讨：设闹钟那一刻才按需申请（见确认执行处）
         setContent { App() }
     }
@@ -293,10 +293,10 @@ class MainActivity : ComponentActivity() {
                     val wasEnabled = PluginRegistry.isEnabled(draft.id)
                     PluginRegistry.unregister(draft.id)
                     val (m, plugin) = BuiltinPlugins.codePack(draft)
-                    val r = PluginRegistry.register(m, plugin, 47)
+                    val r = PluginRegistry.register(m, plugin, 48)
                     if (!r.ok) {
                         val (om, oplugin) = BuiltinPlugins.codePack(existing)
-                        PluginRegistry.register(om, oplugin, 47)
+                        PluginRegistry.register(om, oplugin, 48)
                         PluginRegistry.setEnabled(draft.id, wasEnabled)
                         notice = r.text + "，旧代码保留未改"
                         return@validate
@@ -311,7 +311,7 @@ class MainActivity : ComponentActivity() {
                     return@validate
                 } else {
                     val (m, plugin) = BuiltinPlugins.codePack(draft)
-                    val r = PluginRegistry.register(m, plugin, 47)
+                    val r = PluginRegistry.register(m, plugin, 48)
                     if (!r.ok) { notice = r.text; return@validate }
                     BuiltinPlugins.saveCodePlugins(store,
                         BuiltinPlugins.codePlugins(store) + draft)
@@ -2045,7 +2045,7 @@ class MainActivity : ComponentActivity() {
                             // 关于：版本写清，方便对版
                             SectionCard("关于", "") {
                             Row(verticalAlignment = Alignment.CenterVertically) {
-                            Text("AP2 v0.35.0", color = Ink, fontSize = 15.sp,
+                            Text("AP2 v0.35.1", color = Ink, fontSize = 15.sp,
                                 modifier = Modifier.weight(1f))
                             Text("检查更新", color = Accent, fontSize = 14.sp,
                                 modifier = Modifier.clickable {
@@ -2071,7 +2071,16 @@ class MainActivity : ComponentActivity() {
                                                 latest.split(".").map {
                                                     it.toIntOrNull() ?: 0
                                                 }.let { a ->
-                                                    val b = listOf(0, 34, 0)
+                                                    val b = runCatching {
+                                                        packageManager
+                                                            .getPackageInfo(
+                                                                packageName, 0)
+                                                            .versionName
+                                                    }.getOrNull()
+                                                        ?.split(".")
+                                                        ?.map {
+                                                            it.toIntOrNull() ?: 0
+                                                        } ?: listOf(0, 35, 1)
                                                     a.indices.any { i ->
                                                         a[i] != b.getOrElse(i) { 0 } &&
                                                             a.take(i) == b.take(i) &&
@@ -2081,7 +2090,7 @@ class MainActivity : ComponentActivity() {
                                             notice = when {
                                                 latest == null ->
                                                     "检查更新失败：连不上 GitHub"
-                                                !newer -> "已是最新版 v0.35.0"
+                                                !newer -> "已是最新版 v0.35.1"
                                                 else -> "有新版 v" + latest +
                                                     "，已打开构建页"
                                             }
@@ -4215,7 +4224,7 @@ class MainActivity : ComponentActivity() {
                                                         store.cloudLastAt =
                                                             System.currentTimeMillis()
                                                         PluginRegistry.clearAll()
-                                                        BuiltinPlugins.registerAll(this@MainActivity, 47)
+                                                        BuiltinPlugins.registerAll(this@MainActivity, 48)
                                                         CapabilityScanner.invalidate()
                                                         capabilityTick++
                                                         "已一键恢复，密钥如失效请重填"
