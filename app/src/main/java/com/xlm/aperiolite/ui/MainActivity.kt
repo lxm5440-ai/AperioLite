@@ -12,6 +12,7 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.*
@@ -344,6 +345,17 @@ class MainActivity : ComponentActivity() {
                     .onFailure { notice = VoiceInput.unavailableText() }
 } else notice = "没给麦克风权限，语音输入用不了。想用去系统设置→应用→AP2→权限里打开麦克风"
         }
+        // 权限引导专用：只申请不顺带干活，申请完明说结果
+        val micGuidePermission = rememberLauncherForActivityResult(
+            ActivityResultContracts.RequestPermission()
+        ) { granted ->
+            notice = if (granted) "已开启麦克风权限" else "没给麦克风权限，语音输入用不了"
+        }
+        val notifPermission = rememberLauncherForActivityResult(
+            ActivityResultContracts.RequestPermission()
+        ) { granted ->
+            notice = if (granted) "已开启通知权限" else "没给通知权限，闹钟提醒可能不弹"
+        }
         // 语音输入入口在输入框右键：空输入时是麦克风，说完填字自动变发送键
         fun startVoice() {
             if (busy) notice = "正忙着，办完再用语音（免得掐掉正在播报的回复）"
@@ -638,6 +650,28 @@ class MainActivity : ComponentActivity() {
           BoxWithConstraints(
               Modifier.fillMaxSize()
                   .background(Brush.verticalGradient(listOf(Cream, SkyBg)))
+                  // 左右滑动：右滑开侧边栏；左滑关侧边栏/从设置返回/工作区回聊天
+                  .pointerInput(showSidebar, showSettings, zone) {
+                      var total = 0f
+                      detectHorizontalDragGestures(
+                          onDragStart = { total = 0f },
+                          onHorizontalDrag = { change, drag ->
+                              total += drag; change.consume()
+                          },
+                          onDragEnd = {
+                              when {
+                                  total > 140f -> showSidebar = true
+                                  total < -140f -> when {
+                                      showSidebar -> showSidebar = false
+                                      showSettings -> showSettings = false
+                                      zone == "work" -> {
+                                          zone = "chat"; openWorkId = null
+                                      }
+                                  }
+                              }
+                          }
+                      )
+                  }
           ) {
             val isTablet = maxWidth >= 600.dp
             val compactHeight = maxHeight < 520.dp
@@ -841,6 +875,94 @@ class MainActivity : ComponentActivity() {
                                     shape = RoundedCornerShape(16.dp)
                                 ) { Text("清空全部记忆", color = Coral) }
                             }
+                            // 权限引导：为什么要、开没开、去哪开，一屏说清；不用的不用开
+                            Text("权限引导", color = Ink, fontSize = 16.sp,
+                                fontWeight = FontWeight.Bold)
+                            Text("只在用到时才需要，不开也能聊天。相机/照片/文件走系统选择器，不用给权限。",
+                                color = SubInk, fontSize = 13.sp)
+                            val micOk = checkSelfPermission(
+                                android.Manifest.permission.RECORD_AUDIO) ==
+                                android.content.pm.PackageManager.PERMISSION_GRANTED
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                Column(Modifier.weight(1f)) {
+                                    Text("麦克风", color = Ink, fontSize = 15.sp)
+                                    Text("语音输入要用", color = SubInk, fontSize = 13.sp)
+                                }
+                                if (micOk) Text("已开启", color = Accent, fontSize = 14.sp)
+                                else Text("去开启", color = Accent, fontSize = 14.sp,
+                                    modifier = Modifier.clickable {
+                                        micGuidePermission.launch(
+                                            android.Manifest.permission.RECORD_AUDIO)
+                                    }.padding(horizontal = 12.dp, vertical = 8.dp))
+                            }
+                            val notifOk = android.os.Build.VERSION.SDK_INT < 33 ||
+                                checkSelfPermission(
+                                    android.Manifest.permission.POST_NOTIFICATIONS) ==
+                                android.content.pm.PackageManager.PERMISSION_GRANTED
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                Column(Modifier.weight(1f)) {
+                                    Text("通知", color = Ink, fontSize = 15.sp)
+                                    Text("闹钟到点提醒要用", color = SubInk, fontSize = 13.sp)
+                                }
+                                if (notifOk) Text("已开启", color = Accent, fontSize = 14.sp)
+                                else Text("去开启", color = Accent, fontSize = 14.sp,
+                                    modifier = Modifier.clickable {
+                                        notifPermission.launch(
+                                            android.Manifest.permission.POST_NOTIFICATIONS)
+                                    }.padding(horizontal = 12.dp, vertical = 8.dp))
+                            }
+                            val alarmMgr = getSystemService(
+                                android.content.Context.ALARM_SERVICE)
+                                as android.app.AlarmManager
+                            val exactOk = android.os.Build.VERSION.SDK_INT < 31 ||
+                                alarmMgr.canScheduleExactAlarms()
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                Column(Modifier.weight(1f)) {
+                                    Text("精确闹钟", color = Ink, fontSize = 15.sp)
+                                    Text("闹钟准时响要用", color = SubInk, fontSize = 13.sp)
+                                }
+                                if (exactOk) Text("已开启", color = Accent, fontSize = 14.sp)
+                                else Text("去开启", color = Accent, fontSize = 14.sp,
+                                    modifier = Modifier.clickable {
+                                        runCatching {
+                                            startActivity(android.content.Intent(
+                                                android.provider.Settings
+                                                    .ACTION_REQUEST_SCHEDULE_EXACT_ALARM,
+                                                Uri.parse("package:" + packageName)))
+                                        }.onFailure { notice = "打不开精确闹钟设置页" }
+                                    }.padding(horizontal = 12.dp, vertical = 8.dp))
+                            }
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                Column(Modifier.weight(1f)) {
+                                    Text("悬浮窗", color = Ink, fontSize = 15.sp)
+                                    Text(OverlayReserve.statusText(this@MainActivity),
+                                        color = SubInk, fontSize = 13.sp)
+                                }
+                                if (OverlayReserve.canDraw(this@MainActivity))
+                                    Text("已开启", color = Accent, fontSize = 14.sp)
+                                else Text("去开启", color = Accent, fontSize = 14.sp,
+                                    modifier = Modifier.clickable {
+                                        runCatching {
+                                            startActivity(
+                                                OverlayReserve.guideIntent(this@MainActivity))
+                                        }.onFailure { notice = "打不开悬浮窗设置页" }
+                                    }.padding(horizontal = 12.dp, vertical = 8.dp))
+                            }
+                            Text("应用权限总页", color = Accent, fontSize = 14.sp,
+                                modifier = Modifier.clickable {
+                                    runCatching {
+                                        startActivity(android.content.Intent(
+                                            android.provider.Settings
+                                                .ACTION_APPLICATION_DETAILS_SETTINGS,
+                                            Uri.parse("package:" + packageName)))
+                                    }.onFailure { notice = "打不开应用设置页" }
+                                }.padding(vertical = 6.dp))
+                            // 关于：版本写清，方便对版
+                            Text("关于", color = Ink, fontSize = 16.sp,
+                                fontWeight = FontWeight.Bold)
+                            Text("AP2 v0.16.0 · 原生 Kotlin · 聊天/工作两区 · " +
+                                "右滑开侧边栏，左滑返回",
+                                color = SubInk, fontSize = 13.sp)
                             }
                             if (settingsSection == "account") {
                             // 账号四类：只留应用内能登录的，每类一个入口
