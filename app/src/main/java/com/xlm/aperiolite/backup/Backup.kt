@@ -92,9 +92,9 @@ class JianguoyunBackup(
             429 -> "请求太频繁，稍后再试"
             507 -> "坚果云空间满了，先清理云端空间"
             in 500..599 -> "坚果云服务器忙，稍后再试"
-            else -> "坚果云返回 $code，稍后再试"
+            else -> "坚果云返回 " + code + "，稍后再试"
         }
-        return ToolResult(false, "$what失败：$reason$suffix")
+        return ToolResult(false, what + "失败：" + reason + suffix)
     }
 
     /** 网络异常翻中文，不把英文异常原文倒给用户。 */
@@ -106,7 +106,7 @@ class JianguoyunBackup(
             is IOException -> "网络连不上坚果云"
             else -> "处理出错"
         }
-        return ToolResult(false, "$what失败：$reason$suffix，稍后再试")
+        return ToolResult(false, what + "失败：" + reason + suffix + "，稍后再试")
     }
 
     private fun put(url: String, auth: String, body: String): Int =
@@ -137,7 +137,7 @@ class JianguoyunBackup(
     override fun backupNow(payloadJson: String, password: String): ToolResult {
         val pw = password.trim()
         if (pw.length < MIN_PASSWORD)
-            return ToolResult(false, "备份密码至少 $MIN_PASSWORD 位，未备份")
+            return ToolResult(false, "备份密码至少 " + MIN_PASSWORD + " 位，未备份")
         val (auth, authError) = authOrError()
         if (auth == null) return authError ?: ToolResult(false, "坚果云账号没填好，未备份")
         // 包本身不对就别上传覆盖旧备份
@@ -162,8 +162,8 @@ class JianguoyunBackup(
                 if (r.code != 201 && r.code != 405)
                     return httpFail(r.code, "备份", "，未备份，旧备份还在")
             }
-            val tempUrl = "$SERVER$DIR/$TEMP_FILE"
-            val destUrl = "$SERVER$DIR/$FILE"
+            val tempUrl = SERVER + DIR + "/" + TEMP_FILE
+            val destUrl = SERVER + DIR + "/" + FILE
             // 先传临时文件：传一半断网也只坏临时文件，旧备份完好
             val putCode = put(tempUrl, auth, envelope)
             if (putCode !in 200..299) {
@@ -216,12 +216,12 @@ class JianguoyunBackup(
     override fun restore(password: String): Pair<ToolResult, String?> {
         val pw = password.trim()
         if (pw.length < MIN_PASSWORD)
-            return ToolResult(false, "备份密码至少 $MIN_PASSWORD 位，未恢复") to null
+            return ToolResult(false, "备份密码至少 " + MIN_PASSWORD + " 位，未恢复") to null
         val (auth, authError) = authOrError()
         if (auth == null)
             return (authError ?: ToolResult(false, "坚果云账号没填好，未恢复")) to null
         return try {
-            http.newCall(request("$SERVER$DIR/$FILE", auth).get().build()).execute().use { r ->
+            http.newCall(request(SERVER + DIR + "/" + FILE, auth).get().build()).execute().use { r ->
                 when {
                     r.code == 404 ->
                         ToolResult(false, "坚果云里还没有 AP2 备份，先备份一次") to null
@@ -246,7 +246,7 @@ class JianguoyunBackup(
                                 out.write(buf, 0, n)
                             }
                         }
-                        val envelope = out.toString(Charsets.UTF_8.name())
+                        val envelope = String(out.toByteArray(), Charsets.UTF_8)
                         if (envelope.isBlank())
                             return ToolResult(false, "备份包是空的，未恢复") to null
                         val (plain, error) = BackupCrypto.decryptResult(envelope, pw)
@@ -324,7 +324,7 @@ object BackupCrypto {
             val salt = ByteArray(16).also { SecureRandom().nextBytes(it) }
             val cipher = Cipher.getInstance("AES/GCM/NoPadding")
             cipher.init(Cipher.ENCRYPT_MODE, key(password, salt, ITERATIONS))
-            JSONObject()
+            val envelopeObj = JSONObject()
                 .put("app", "AP2").put("kind", "cloud-backup").put("version", 1)
                 .put("createdAt", System.currentTimeMillis())
                 .put("iterations", ITERATIONS)
@@ -335,7 +335,8 @@ object BackupCrypto {
                     Base64.encodeToString(
                         cipher.doFinal(plain.toByteArray(Charsets.UTF_8)), Base64.NO_WRAP
                     )
-                ).toString()
+                )
+            envelopeObj.toString()
         } catch (_: Exception) { null }
     }
 

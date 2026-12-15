@@ -621,7 +621,8 @@ class Store(ctx: Context) {
     }
 
     /** 本地备份导出：设置（不含明文密钥，只带加密串）+ 历史 + 工作页 + 任务日志。 */
-    fun exportBackup(): String = JSONObject()
+    fun exportBackup(): String {
+        val backupObj = JSONObject()
         .put("app", "AP2").put("version", 1)
         .put("exportedAt", System.currentTimeMillis())
         .put("base", baseUrl).put("model", model).put("city", city)
@@ -648,7 +649,8 @@ class Store(ctx: Context) {
                     .put("secretEnc", str("acct_${t}_secret_enc", "")))
             }
         })
-        .toString()
+        return backupObj.toString()
+    }
 
     /**
      * 导入本地备份：先把每段校验、清洗、封顶，全部过关才一次性写入；
