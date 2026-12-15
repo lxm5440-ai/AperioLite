@@ -152,13 +152,27 @@ private fun cropAppearanceBitmap(src: android.graphics.Bitmap, aspect: Float,
     return out
 }
 
+
+/** 配对二维码：内容是 AP2 配对 JSON，扫码/截图给对方即可配对，不手填地址令牌。 */
+private fun pairQrBitmap(text: String): android.graphics.Bitmap? = try {
+    val matrix = com.google.zxing.qrcode.QRCodeWriter().encode(
+        text, com.google.zxing.BarcodeFormat.QR_CODE, 720, 720)
+    val bmp = android.graphics.Bitmap.createBitmap(
+        720, 720, android.graphics.Bitmap.Config.ARGB_8888)
+    for (x in 0 until 720) for (y in 0 until 720) {
+        bmp.setPixel(x, y, if (matrix[x, y])
+            android.graphics.Color.BLACK else android.graphics.Color.WHITE)
+    }
+    bmp
+} catch (_: Exception) { null }
+
 class MainActivity : ComponentActivity() {
     // 回到前台就让能力扫描失效重扫：用户刚在系统设置里开完悬浮窗/权限，状态要立刻对
     private var resumeTick by mutableStateOf(0)
 
     override fun onCreate(b: Bundle?) {
         super.onCreate(b)
-        BuiltinPlugins.registerAll(this, 52)
+        BuiltinPlugins.registerAll(this, 55)
         // 通知权限不在打开应用时就讨：设闹钟那一刻才按需申请（见确认执行处）
         setContent { App() }
     }
@@ -266,6 +280,7 @@ class MainActivity : ComponentActivity() {
             mutableStateOf(store.museRelayProvider) }
         var museRelayRepo by remember { mutableStateOf(store.museRelayRepo) }
         var museRelayBusy by remember { mutableStateOf(false) }
+        var showPairQr by remember { mutableStateOf(false) }
         // 代码插件编辑器（侧边栏→脚本与包）：导入/粘贴/模板都先进编辑器，
         // 看过代码点保存才添加，默认不自动执行、不自动启用
         var pluginToDelete by remember { mutableStateOf<PluginManifest?>(null) }
@@ -834,6 +849,48 @@ class MainActivity : ComponentActivity() {
                         else "导入失败：不是 GGUF 模型文件或读不了"
                 }
             }.start()
+        }
+
+        // 扫码配对：扫对方（Muse/电脑/旧手机）二维码，自动填好配对信息，不手填
+        val pairScanLauncher = rememberLauncherForActivityResult(
+            ActivityResultContracts.StartActivityForResult()
+        ) { result ->
+            val parsed = com.google.zxing.integration.android.IntentIntegrator
+                .parseActivityResult(result.resultCode, result.data)
+            val content = parsed?.contents
+            if (content.isNullOrBlank()) {
+                notice = "没扫到配对码"
+                return@rememberLauncherForActivityResult
+            }
+            try {
+                val o = JSONObject(content)
+                when (o.optString("kind")) {
+                    "muse-relay" -> {
+                        museRelayProvider = o.optString("provider", "github")
+                        store.museRelayProvider = museRelayProvider
+                        museRelayRepo = o.optString("repo")
+                        store.museRelayRepo = museRelayRepo
+                        store.museRelaySecret = o.optString("secret")
+                        museLinkMode = "cloud"; store.museLinkMode = "cloud"
+                        notice = "扫码配对完成，同步中…"
+                        Thread {
+                            val (ok, msg) = MuseRelay.sync(store)
+                            runOnUiThread { nodeInboxTick++; notice = msg }
+                        }.start()
+                    }
+                    "node" -> {
+                        pcAddress = o.optString("address")
+                        store.pcAddress = pcAddress
+                        pcPairCode = o.optString("code")
+                        store.pcPairCode = pcPairCode
+                        pcStatus = "扫码配对完成：" + pcAddress
+                        notice = pcStatus
+                    }
+                    else -> notice = "这不是 AP2 配对码"
+                }
+            } catch (_: Exception) {
+                notice = "这不是 AP2 配对码"
+            }
         }
         // 设备空间传文件到电脑端：真上传到 http://电脑地址/upload?filename=，失败明说不假装
         val pcFileLauncher = rememberLauncherForActivityResult(
@@ -1495,177 +1552,7 @@ class MainActivity : ComponentActivity() {
             LocalDensity provides Density(
                 baseDensity.density * uiScale, baseDensity.fontScale)
         ) {
-        MaterialTheme {
-          // 平板铺满整宽（不缩成手机窄栏），只加边距和列数；横屏矮屏收起大标题不挤台面
-          BoxWithConstraints(
-              Modifier.fillMaxSize()
-                  .background(Brush.verticalGradient(when (theme) {
-                        "cream" -> listOf(Color(0xFFFFF6EA), Color(0xFFFFE9B8))
-                        "mint" -> listOf(Color(0xFFF2FFF7), Color(0xFFCDEEDD))
-                        "pink" -> listOf(Color(0xFFFFF5F8), Color(0xFFFFD9E2))
-                        else -> listOf(Cream, SkyBg)
-                    }))
-                  // 左右滑动：右滑开侧边栏；左滑关侧边栏/从设置返回/工作区回聊天
-                  .pointerInput(showSidebar, showSettings, zone) {
-                      var total = 0f
-                      detectHorizontalDragGestures(
-                          onDragStart = { total = 0f },
-                          onHorizontalDrag = { change, drag ->
-                              total += drag; change.consume()
-                          },
-                          onDragEnd = {
-                              when {
-                                  total > 140f -> showSidebar = true
-                                  total < -140f -> when {
-                                      showSidebar -> showSidebar = false
-                                      showSettings -> showSettings = false
-                                      zone == "work" -> {
-                                          zone = "chat"; openWorkId = null
-                                      }
-                                  }
-                              }
-                          }
-                      )
-                  }
-          ) {
-            val currentWallpaper = wallpaperFor(
-                if (showSettings) "settings" else "chat")
-            WallpaperLayer(currentWallpaper, wallpaperBlur, wallpaperDim,
-                Modifier.fillMaxSize())
-            val isTablet = maxWidth >= 600.dp
-            val compactHeight = maxHeight < 520.dp
-            Column(
-                Modifier.fillMaxSize()
-                    .padding(horizontal = if (isTablet) 32.dp else 16.dp)
-            ) {
-                Spacer(Modifier.height(if (compactHeight) 4.dp else 8.dp))
-                // 顶部一行：左 ☰ 侧边栏（设置唯一入口在侧边栏），中间玻璃胶囊管模型，
-                // 右通话/回台面。不再有右上角 AP2 头像，避免和侧边栏设置重复。
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Box(
-                        Modifier.clip(RoundedCornerShape(14.dp))
-                            .background(Color.White.copy(alpha = 0.8f))
-                            .semantics { contentDescription = "打开侧边栏" }
-                            .clickable { showSidebar = true }
-                            .padding(horizontal = 14.dp, vertical = 6.dp)
-                    ) { Text("☰", color = Ink, fontSize = 16.sp, fontWeight = FontWeight.Bold) }
-                    Spacer(Modifier.width(10.dp))
-                    // 原底部玻璃 AP2 搬到顶部中间：胶囊显示模型+状态，点开模型配置/管理
-                    val glassFlow = rememberInfiniteTransition(label = "topGlass")
-                    val glassPos by glassFlow.animateFloat(
-                        initialValue = 0f, targetValue = 1f,
-                        animationSpec = infiniteRepeatable(
-                            animation = tween(2400, easing = LinearEasing),
-                            repeatMode = RepeatMode.Reverse), label = "topGlassPos")
-                    Row(
-                        Modifier.weight(1f)
-                            .shadow(6.dp, RoundedCornerShape(999.dp))
-                            .clip(RoundedCornerShape(999.dp))
-                            .background(Brush.horizontalGradient(listOf(
-                                AccentLight.copy(alpha = 0.55f + glassPos * 0.3f),
-                                Color.White.copy(alpha = 0.55f),
-                                Color(0xFFFFD9E2).copy(alpha = 0.55f),
-                                Accent.copy(alpha = 0.55f + (1f - glassPos) * 0.3f))))
-                            .border(1.5.dp, Color.White.copy(alpha = 0.95f),
-                                RoundedCornerShape(999.dp))
-                            .semantics { contentDescription = "模型与思考程度" }
-                            .clickable { showTopMenu = true }
-                            .padding(horizontal = 14.dp, vertical = 7.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.Center
-                    ) {
-                        val avatarBmp = appearanceBitmaps["avatar"]
-                        if (avatarBmp != null) {
-                            Image(avatarBmp.asImageBitmap(), contentDescription = "头像",
-                                contentScale = ContentScale.Crop,
-                                modifier = Modifier.size(24.dp).clip(CircleShape)
-                                    .border(1.dp, Color.White, CircleShape))
-                        } else {
-                            Box(Modifier.size(9.dp).clip(CircleShape)
-                                .background(if (busy || pending != null)
-                                    BusyAmber else Accent))
-                        }
-                        Spacer(Modifier.width(8.dp))
-                        Text(if (useLocal)
-                            "AP2 · 本地 " + localName.ifBlank { "模型" } +
-                                " · " + statusText
-                            else "AP2 · " + profileName + " " +
-                            model.ifBlank { "未填模型" } + " · 思考" +
-                            ThinkingLevel.label(thinking) + " · " + statusText,
-                            color = Ink,
-                            fontSize = 13.sp, fontWeight = FontWeight.Bold, maxLines = 1)
-                    }
-                    Spacer(Modifier.width(10.dp))
-                    if (showSettings) {
-                        Box(
-                            Modifier.clip(RoundedCornerShape(14.dp))
-                                .background(Color.White.copy(alpha = 0.8f))
-                                .clickable { showSettings = false }
-                                .padding(horizontal = 16.dp, vertical = 6.dp)
-                        ) { Text("回台面", color = Ink, fontSize = 13.sp) }
-                    } else {
-                        Box(
-                            Modifier.clip(RoundedCornerShape(999.dp))
-                                .background(Color.White.copy(alpha = 0.85f))
-                                .semantics { contentDescription = "实时通话" }
-                                .clickable { startCall() }
-                                .padding(horizontal = 14.dp, vertical = 6.dp)
-                        ) { Text("📞 通话", color = Ink, fontSize = 13.sp) }
-                    }
-                }
-                if (!showSettings) {
-                    Spacer(Modifier.height(4.dp))
-                    // 聊天/工作合成一个小胶囊：聊天时显示「工作」点开工作列表，
-                    // 工作时显示「聊天」点回；台面尽量留给聊天面
-                    Row(Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.End) {
-                        Box(
-                            Modifier.shadow(4.dp, RoundedCornerShape(999.dp))
-                                .clip(RoundedCornerShape(999.dp))
-                                .background(Brush.horizontalGradient(
-                                    listOf(AccentLight, Accent)))
-                                .border(1.dp, Color.White.copy(alpha = 0.9f),
-                                    RoundedCornerShape(999.dp))
-                                .semantics {
-                                    contentDescription =
-                                        if (zone == "chat") "打开工作列表" else "回聊天"
-                                }
-                                .clickable {
-                                    if (zone == "chat") showWorkList = true
-                                    else { zone = "chat"; openWorkId = null }
-                                }.padding(horizontal = 18.dp, vertical = 6.dp),
-                            contentAlignment = Alignment.Center
-                        ) {
-                            Text(if (zone == "chat") "工作" else "聊天",
-                                color = Color.White, fontSize = 13.sp,
-                                fontWeight = FontWeight.Bold)
-                        }
-                    }
-                }
-                Spacer(Modifier.height(4.dp))
-                // 台面卡：聊天/工作/设置都在大圆角半透明白卡里，光轨时间轴贴卡内
-                Box(
-                    Modifier.weight(1f).fillMaxWidth()
-                        .shadow(8.dp, RoundedCornerShape(28.dp))
-                        .clip(RoundedCornerShape(28.dp))
-                        .background(Brush.verticalGradient(listOf(
-                            Color.White.copy(alpha = when {
-                                currentWallpaper != null && showSettings -> 0.84f
-                                currentWallpaper != null -> 0.68f
-                                showSettings -> 0.92f
-                                else -> 0.80f
-                            }),
-                            Color.White.copy(alpha = when {
-                                currentWallpaper != null && showSettings -> 0.76f
-                                currentWallpaper != null -> 0.54f
-                                showSettings -> 0.84f
-                                else -> 0.66f
-                            }))))
-                        .border(1.dp, Color.White.copy(alpha = 0.9f),
-                            RoundedCornerShape(28.dp))
-                        .padding(8.dp)
-                ) {
-                    if (showSettings) {
+        val settingsContent: @Composable () -> Unit = {
                         Column(
                             Modifier.fillMaxSize().verticalScroll(rememberScrollState()),
                             verticalArrangement = Arrangement.spacedBy(12.dp)
@@ -1715,7 +1602,7 @@ class MainActivity : ComponentActivity() {
                                     ),
                                     "其他" to listOf(
                                         Triple("log", "日志", ""),
-                                        Triple("about", "关于", "v0.41.0")
+                                        Triple("about", "关于", "v0.41.1")
                                     )
                                 ).forEach { (group, rows) ->
                                     Text(group, color = SubInk, fontSize = 13.sp,
@@ -2800,7 +2687,7 @@ class MainActivity : ComponentActivity() {
                             // 关于：版本写清，方便对版
                             SectionCard("关于", "") {
                             Row(verticalAlignment = Alignment.CenterVertically) {
-                            Text("AP2 v0.41.0", color = Ink, fontSize = 15.sp,
+                            Text("AP2 v0.41.1", color = Ink, fontSize = 15.sp,
                                 modifier = Modifier.weight(1f))
                             Text("检查更新", color = Accent, fontSize = 14.sp,
                                 modifier = Modifier.clickable {
@@ -2845,7 +2732,7 @@ class MainActivity : ComponentActivity() {
                                             notice = when {
                                                 latest == null ->
                                                     "检查更新失败：连不上 GitHub"
-                                                !newer -> "已是最新版 v0.41.0"
+                                                !newer -> "已是最新版 v0.41.1"
                                                 else -> "有新版 v" + latest +
                                                     "，已打开构建页"
                                             }
@@ -3742,6 +3629,37 @@ class MainActivity : ComponentActivity() {
                                                 "已配对 · 自动同步中"
                                             else "已登录 · 复制配对信息给 Muse 一次",
                                             color = SubInk, fontSize = 13.sp)
+                                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                            Button(onClick = { showPairQr = !showPairQr },
+                                                colors = ButtonDefaults.buttonColors(containerColor = Accent),
+                                                shape = RoundedCornerShape(16.dp),
+                                                modifier = Modifier.weight(1f).height(46.dp)) {
+                                                Text("连接 Muse")
+                                            }
+                                            OutlinedButton(onClick = {
+                                                val intent = com.google.zxing.integration.android.IntentIntegrator(this@MainActivity)
+                                                    .setDesiredBarcodeFormats(com.google.zxing.integration.android.IntentIntegrator.QR_CODE)
+                                                    .setPrompt("扫对方配对码").setBeepEnabled(false).createScanIntent()
+                                                pairScanLauncher.launch(intent)
+                                            }, shape = RoundedCornerShape(16.dp),
+                                                modifier = Modifier.weight(1f).height(46.dp)) {
+                                                Text("扫码配对", color = Accent)
+                                            }
+                                        }
+                                        if (showPairQr) {
+                                            val payload = JSONObject().put("app", "AP2")
+                                                .put("kind", "muse-relay")
+                                                .put("provider", museRelayProvider)
+                                                .put("repo", museRelayRepo)
+                                                .put("secret", MuseRelay.ensureSecret(store)).toString()
+                                            val qr = remember(payload) { pairQrBitmap(payload) }
+                                            if (qr != null) {
+                                                Image(qr.asImageBitmap(), contentDescription = "Muse 配对二维码",
+                                                    modifier = Modifier.fillMaxWidth().height(260.dp))
+                                            }
+                                            Text("把二维码截图发给 Muse，批准即完成配对，之后自动同步",
+                                                color = SubInk, fontSize = 13.sp)
+                                        }
                                         Row(horizontalArrangement =
                                             Arrangement.spacedBy(8.dp)) {
                                             OutlinedButton(onClick = {
@@ -3858,6 +3776,20 @@ class MainActivity : ComponentActivity() {
                                                 color = Accent)
                                         }
                                     }
+                                        val nodeAddr = (if (museLinkMode == "tailscale")
+                                            NodeServer.tailscaleAddresses() else NodeServer.lanAddresses()).firstOrNull()
+                                        if (nodeAddr != null) {
+                                            val payload = JSONObject().put("app", "AP2")
+                                                .put("kind", "node").put("address", nodeAddr)
+                                                .put("code", store.pcPairCode).toString()
+                                            val qr = remember(payload) { pairQrBitmap(payload) }
+                                            if (qr != null) {
+                                                Image(qr.asImageBitmap(), contentDescription = "节点配对二维码",
+                                                    modifier = Modifier.fillMaxWidth().height(220.dp))
+                                            }
+                                            Text("电脑/旧手机扫码即可配对，不用手填地址",
+                                                color = SubInk, fontSize = 13.sp)
+                                        }
                                     }
                                     OutlinedTextField(museTaskText,
                                         { museTaskText = it },
@@ -4113,7 +4045,406 @@ class MainActivity : ComponentActivity() {
                             }
                             }
                         }
-                    } else if (zone == "work") {
+        }
+        val sidebarContent: @Composable () -> Unit = {
+                Box(
+                    Modifier.fillMaxSize()
+                        .background(Color.Black.copy(alpha = 0.35f))
+                        .clickable { showSidebar = false }
+                )
+                Box(
+                    Modifier.fillMaxHeight().fillMaxWidth(0.84f)
+                        .widthIn(max = 340.dp)
+                        .background(Brush.verticalGradient(when (theme) {
+                        "cream" -> listOf(Color(0xFFFFF6EA), Color(0xFFFFE9B8))
+                        "mint" -> listOf(Color(0xFFF2FFF7), Color(0xFFCDEEDD))
+                        "pink" -> listOf(Color(0xFFFFF5F8), Color(0xFFFFD9E2))
+                        else -> listOf(Cream, SkyBg)
+                    }))
+                ) {
+                    WallpaperLayer(wallpaperFor("sidebar"), wallpaperBlur,
+                        wallpaperDim, Modifier.fillMaxSize())
+                }
+                Column(
+                    Modifier.fillMaxHeight().fillMaxWidth(0.84f)
+                        .widthIn(max = 340.dp)
+                        .pointerInput(Unit) { detectTapGestures { } }
+                        .padding(horizontal = 20.dp, vertical = 18.dp)
+                ) {
+                    // 设备空间：独立入口，手机连电脑端/控制/传文件/远端界面，不进设置
+                    Row(
+                        Modifier.fillMaxWidth()
+                            .shadow(5.dp, RoundedCornerShape(24.dp))
+                            .clip(RoundedCornerShape(24.dp))
+                            .background(Brush.horizontalGradient(
+                                listOf(Color(0xFFD6EBFF), Color(0xFFCDEEDD))))
+                            .border(1.dp, Color.White.copy(alpha = 0.95f),
+                                RoundedCornerShape(24.dp))
+                            .semantics { contentDescription = "设备空间" }
+                            .clickable {
+                                settingsSection = "device"; showSettings = true
+                                showSidebar = false
+                            }.padding(14.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        DeviceSpaceIcon(52.dp)
+                        Spacer(Modifier.width(12.dp))
+                        Column(Modifier.weight(1f)) {
+                            Text("设备空间", color = Ink, fontSize = 17.sp,
+                                fontWeight = FontWeight.Bold)
+                            Text(
+                                if (pcAddress.isBlank()) "未连接 · 待电脑端开启"
+                                else pcAddress + " · 传文件",
+                                color = SubInk, fontSize = 12.sp, maxLines = 1)
+                        }
+                        Text("✕", color = Ink, fontSize = 18.sp,
+                            modifier = Modifier.clickable { showSidebar = false }
+                                .padding(horizontal = 10.dp, vertical = 4.dp))
+                    }
+                    Spacer(Modifier.height(14.dp))
+                    // 侧边栏只留一个「新建窗口」：点开再选聊天/工作
+                    Box(
+                        Modifier.fillMaxWidth()
+                            .shadow(3.dp, RoundedCornerShape(18.dp))
+                            .clip(RoundedCornerShape(18.dp))
+                            .background(Brush.horizontalGradient(
+                                listOf(AccentLight, Accent)))
+                            .border(1.dp, Color.White.copy(alpha = 0.9f),
+                                RoundedCornerShape(18.dp))
+                            .clickable {
+                                if (busy || pending != null) {
+                                    notice = "正忙着，办完再开新窗口"
+                                } else showZoneChooser = true
+                            }.padding(vertical = 12.dp),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Text("＋ 新建窗口", color = Color.White, fontSize = 15.sp,
+                            fontWeight = FontWeight.Bold)
+                    }
+                    Spacer(Modifier.height(14.dp))
+                    Column(
+                        Modifier.weight(1f).verticalScroll(rememberScrollState()),
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Text("收藏消息（" + favorites.size + "）", color = Ink,
+                            fontSize = 16.sp, fontWeight = FontWeight.Bold,
+                            modifier = Modifier.fillMaxWidth()
+                                .clip(RoundedCornerShape(14.dp))
+                                .background(Color.White.copy(alpha = 0.55f))
+                                .clickable {
+                                    showSidebar = false; showFavorites = true
+                                }.padding(horizontal = 12.dp, vertical = 10.dp))
+                        Spacer(Modifier.height(6.dp))
+                        Text("最近说过", color = Ink, fontSize = 16.sp,
+                            fontWeight = FontWeight.Bold)
+                        val history = msgs.filter {
+                            it.role == "user" && it.text.isNotBlank()
+                        }.takeLast(8).asReversed()
+                        if (history.isEmpty()) {
+                            Text("还没有对话", color = SubInk, fontSize = 13.sp)
+                        } else {
+                            history.forEach { m ->
+                                Text(m.text.replace("\n", " "), color = Ink,
+                                    fontSize = 14.sp, maxLines = 1,
+                                    modifier = Modifier.fillMaxWidth()
+                                        .clip(RoundedCornerShape(14.dp))
+                                        .background(Color.White.copy(alpha = 0.55f))
+                                        .clickable {
+                                            input = m.text.substringBefore("\n[附照片")
+                                            zone = "chat"; showSettings = false
+                                            showZoneChooser = false
+                                            showSidebar = false
+                                        }.padding(horizontal = 12.dp, vertical = 8.dp))
+                            }
+                        }
+                        Spacer(Modifier.height(6.dp))
+                        Text("工作页", color = Ink, fontSize = 16.sp,
+                            fontWeight = FontWeight.Bold)
+                        if (workPages.isEmpty()) {
+                            Text("还没有工作页，点上面「＋ 新建窗口」选工作",
+                                color = SubInk, fontSize = 13.sp)
+                        } else {
+                            workPages.take(8).forEach { page ->
+                                Text(page.title, color = Ink, fontSize = 14.sp,
+                                    maxLines = 1,
+                                    modifier = Modifier.fillMaxWidth()
+                                        .clip(RoundedCornerShape(14.dp))
+                                        .background(Color.White.copy(alpha = 0.55f))
+                                        .clickable {
+                                            zone = "work"; openWorkId = page.id
+                                            showSettings = false; showSidebar = false
+                                            showZoneChooser = false
+                                        }.padding(horizontal = 12.dp, vertical = 8.dp))
+                            }
+                        }
+                        Spacer(Modifier.height(6.dp))
+                        // 自定义快捷区（AP1 式）：系统入口不放这里，用户自己加
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Text("快捷", color = Ink, fontSize = 16.sp,
+                                fontWeight = FontWeight.Bold,
+                                modifier = Modifier.weight(1f))
+                            Text("＋", color = Color.White, fontSize = 18.sp,
+                                fontWeight = FontWeight.Bold,
+                                modifier = Modifier.size(32.dp).clip(CircleShape)
+                                    .background(Accent)
+                                    .clickable {
+                                        shortcutEdit = null; shortcutKind = "app"
+                                        shortcutTitle = ""; shortcutTarget = ""
+                                        shortcutArg = ""; shortcutQuery = ""
+                                        showShortcutAdd = true
+                                    }.padding(top = 3.dp),
+                                textAlign = TextAlign.Center)
+                        }
+                        if (shortcuts.isEmpty()) {
+                            Text("点 ＋ 添加应用、脚本或命令", color = SubInk,
+                                fontSize = 13.sp)
+                        }
+                        shortcuts.chunked(4).forEach { rowItems ->
+                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                rowItems.forEach { sc ->
+                                    Column(
+                                        Modifier.weight(1f)
+                                            .clip(RoundedCornerShape(16.dp))
+                                            .background(Color.White.copy(alpha = 0.78f))
+                                            .border(1.dp, Color.White.copy(alpha = 0.95f),
+                                                RoundedCornerShape(16.dp))
+                                            .combinedClickable(
+                                                onClick = { runShortcut(sc) },
+                                                onLongClick = {
+                                                    shortcutEdit = sc
+                                                    shortcutKind = sc.kind
+                                                    shortcutTitle = sc.title
+                                                    shortcutTarget = sc.target
+                                                    shortcutArg = sc.arg
+                                                    shortcutQuery = ""
+                                                    showShortcutAdd = true
+                                                }
+                                            ).padding(vertical = 9.dp),
+                                        horizontalAlignment = Alignment.CenterHorizontally,
+                                        verticalArrangement = Arrangement.spacedBy(5.dp)
+                                    ) {
+                                        Text(
+                                            when (sc.kind) {
+                                                "app" -> sc.title.take(1)
+                                                "script" -> "▦"
+                                                else -> "⌘"
+                                            },
+                                            color = Ink, fontSize = 15.sp,
+                                            fontWeight = FontWeight.Bold,
+                                            modifier = Modifier.size(36.dp)
+                                                .clip(CircleShape)
+                                                .background(ChipColors[
+                                                    (sc.id.hashCode() and 3).coerceIn(0, 3)])
+                                                .padding(top = 7.dp),
+                                            textAlign = TextAlign.Center)
+                                        Text(sc.title, color = Ink, fontSize = 11.sp,
+                                            maxLines = 1, textAlign = TextAlign.Center)
+                                    }
+                                }
+                                repeat(4 - rowItems.size) {
+                                    Spacer(Modifier.weight(1f))
+                                }
+                            }
+                        }
+                    }
+                    Spacer(Modifier.height(12.dp))
+                    // 设置固定最底部（AP1 式），不随列表滚动
+                    Row(
+                        Modifier.fillMaxWidth()
+                            .shadow(3.dp, RoundedCornerShape(18.dp))
+                            .clip(RoundedCornerShape(18.dp))
+                            .background(Brush.horizontalGradient(
+                                listOf(Color.White.copy(alpha = 0.95f),
+                                    Color(0xFFEAF3FF))))
+                            .border(1.dp, Color.White.copy(alpha = 0.95f),
+                                RoundedCornerShape(18.dp))
+                            .clickable {
+                                settingsSection = "settings"; showSettings = true
+                                showSidebar = false
+                            }.padding(horizontal = 14.dp, vertical = 12.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        NavBadge("settings")
+                        Spacer(Modifier.width(12.dp))
+                        Text("设置", color = Ink, fontSize = 16.sp,
+                            fontWeight = FontWeight.Bold,
+                            modifier = Modifier.weight(1f))
+                        Text("›", color = SubInk, fontSize = 20.sp)
+                    }
+                }
+        }
+        MaterialTheme {
+          // 平板铺满整宽（不缩成手机窄栏），只加边距和列数；横屏矮屏收起大标题不挤台面
+          BoxWithConstraints(
+              Modifier.fillMaxSize()
+                  .background(Brush.verticalGradient(when (theme) {
+                        "cream" -> listOf(Color(0xFFFFF6EA), Color(0xFFFFE9B8))
+                        "mint" -> listOf(Color(0xFFF2FFF7), Color(0xFFCDEEDD))
+                        "pink" -> listOf(Color(0xFFFFF5F8), Color(0xFFFFD9E2))
+                        else -> listOf(Cream, SkyBg)
+                    }))
+                  // 左右滑动：右滑开侧边栏；左滑关侧边栏/从设置返回/工作区回聊天
+                  .pointerInput(showSidebar, showSettings, zone) {
+                      var total = 0f
+                      detectHorizontalDragGestures(
+                          onDragStart = { total = 0f },
+                          onHorizontalDrag = { change, drag ->
+                              total += drag; change.consume()
+                          },
+                          onDragEnd = {
+                              when {
+                                  total > 140f -> showSidebar = true
+                                  total < -140f -> when {
+                                      showSidebar -> showSidebar = false
+                                      showSettings -> showSettings = false
+                                      zone == "work" -> {
+                                          zone = "chat"; openWorkId = null
+                                      }
+                                  }
+                              }
+                          }
+                      )
+                  }
+          ) {
+            val currentWallpaper = wallpaperFor(
+                if (showSettings) "settings" else "chat")
+            WallpaperLayer(currentWallpaper, wallpaperBlur, wallpaperDim,
+                Modifier.fillMaxSize())
+            val isTablet = maxWidth >= 600.dp
+            val compactHeight = maxHeight < 520.dp
+            Column(
+                Modifier.fillMaxSize()
+                    .padding(horizontal = if (isTablet) 32.dp else 16.dp)
+            ) {
+                Spacer(Modifier.height(if (compactHeight) 4.dp else 8.dp))
+                // 顶部一行：左 ☰ 侧边栏（设置唯一入口在侧边栏），中间玻璃胶囊管模型，
+                // 右通话/回台面。不再有右上角 AP2 头像，避免和侧边栏设置重复。
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Box(
+                        Modifier.clip(RoundedCornerShape(14.dp))
+                            .background(Color.White.copy(alpha = 0.8f))
+                            .semantics { contentDescription = "打开侧边栏" }
+                            .clickable { showSidebar = true }
+                            .padding(horizontal = 14.dp, vertical = 6.dp)
+                    ) { Text("☰", color = Ink, fontSize = 16.sp, fontWeight = FontWeight.Bold) }
+                    Spacer(Modifier.width(10.dp))
+                    // 原底部玻璃 AP2 搬到顶部中间：胶囊显示模型+状态，点开模型配置/管理
+                    val glassFlow = rememberInfiniteTransition(label = "topGlass")
+                    val glassPos by glassFlow.animateFloat(
+                        initialValue = 0f, targetValue = 1f,
+                        animationSpec = infiniteRepeatable(
+                            animation = tween(2400, easing = LinearEasing),
+                            repeatMode = RepeatMode.Reverse), label = "topGlassPos")
+                    Row(
+                        Modifier.weight(1f)
+                            .shadow(6.dp, RoundedCornerShape(999.dp))
+                            .clip(RoundedCornerShape(999.dp))
+                            .background(Brush.horizontalGradient(listOf(
+                                AccentLight.copy(alpha = 0.55f + glassPos * 0.3f),
+                                Color.White.copy(alpha = 0.55f),
+                                Color(0xFFFFD9E2).copy(alpha = 0.55f),
+                                Accent.copy(alpha = 0.55f + (1f - glassPos) * 0.3f))))
+                            .border(1.5.dp, Color.White.copy(alpha = 0.95f),
+                                RoundedCornerShape(999.dp))
+                            .semantics { contentDescription = "模型与思考程度" }
+                            .clickable { showTopMenu = true }
+                            .padding(horizontal = 14.dp, vertical = 7.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.Center
+                    ) {
+                        val avatarBmp = appearanceBitmaps["avatar"]
+                        if (avatarBmp != null) {
+                            Image(avatarBmp.asImageBitmap(), contentDescription = "头像",
+                                contentScale = ContentScale.Crop,
+                                modifier = Modifier.size(24.dp).clip(CircleShape)
+                                    .border(1.dp, Color.White, CircleShape))
+                        } else {
+                            Box(Modifier.size(9.dp).clip(CircleShape)
+                                .background(if (busy || pending != null)
+                                    BusyAmber else Accent))
+                        }
+                        Spacer(Modifier.width(8.dp))
+                        Text(if (useLocal)
+                            "AP2 · 本地 " + localName.ifBlank { "模型" } +
+                                " · " + statusText
+                            else "AP2 · " + profileName + " " +
+                            model.ifBlank { "未填模型" } + " · 思考" +
+                            ThinkingLevel.label(thinking) + " · " + statusText,
+                            color = Ink,
+                            fontSize = 13.sp, fontWeight = FontWeight.Bold, maxLines = 1)
+                    }
+                    Spacer(Modifier.width(10.dp))
+                    if (showSettings) {
+                        Box(
+                            Modifier.clip(RoundedCornerShape(14.dp))
+                                .background(Color.White.copy(alpha = 0.8f))
+                                .clickable { showSettings = false }
+                                .padding(horizontal = 16.dp, vertical = 6.dp)
+                        ) { Text("回台面", color = Ink, fontSize = 13.sp) }
+                    } else {
+                        Box(
+                            Modifier.clip(RoundedCornerShape(999.dp))
+                                .background(Color.White.copy(alpha = 0.85f))
+                                .semantics { contentDescription = "实时通话" }
+                                .clickable { startCall() }
+                                .padding(horizontal = 14.dp, vertical = 6.dp)
+                        ) { Text("📞 通话", color = Ink, fontSize = 13.sp) }
+                    }
+                }
+                if (!showSettings) {
+                    Spacer(Modifier.height(4.dp))
+                    // 聊天/工作合成一个小胶囊：聊天时显示「工作」点开工作列表，
+                    // 工作时显示「聊天」点回；台面尽量留给聊天面
+                    Row(Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.End) {
+                        Box(
+                            Modifier.shadow(4.dp, RoundedCornerShape(999.dp))
+                                .clip(RoundedCornerShape(999.dp))
+                                .background(Brush.horizontalGradient(
+                                    listOf(AccentLight, Accent)))
+                                .border(1.dp, Color.White.copy(alpha = 0.9f),
+                                    RoundedCornerShape(999.dp))
+                                .semantics {
+                                    contentDescription =
+                                        if (zone == "chat") "打开工作列表" else "回聊天"
+                                }
+                                .clickable {
+                                    if (zone == "chat") showWorkList = true
+                                    else { zone = "chat"; openWorkId = null }
+                                }.padding(horizontal = 18.dp, vertical = 6.dp),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Text(if (zone == "chat") "工作" else "聊天",
+                                color = Color.White, fontSize = 13.sp,
+                                fontWeight = FontWeight.Bold)
+                        }
+                    }
+                }
+                Spacer(Modifier.height(4.dp))
+                // 台面卡：聊天/工作/设置都在大圆角半透明白卡里，光轨时间轴贴卡内
+                Box(
+                    Modifier.weight(1f).fillMaxWidth()
+                        .shadow(8.dp, RoundedCornerShape(28.dp))
+                        .clip(RoundedCornerShape(28.dp))
+                        .background(Brush.verticalGradient(listOf(
+                            Color.White.copy(alpha = when {
+                                currentWallpaper != null && showSettings -> 0.84f
+                                currentWallpaper != null -> 0.68f
+                                showSettings -> 0.92f
+                                else -> 0.80f
+                            }),
+                            Color.White.copy(alpha = when {
+                                currentWallpaper != null && showSettings -> 0.76f
+                                currentWallpaper != null -> 0.54f
+                                showSettings -> 0.84f
+                                else -> 0.66f
+                            }))))
+                        .border(1.dp, Color.White.copy(alpha = 0.9f),
+                            RoundedCornerShape(28.dp))
+                        .padding(8.dp)
+                ) {
+                    if (showSettings) { settingsContent() }
+                    else if (zone == "work") {
                         WorkZone(
                             workPages, openWorkId,
                             avatarBitmap = appearanceBitmaps["avatar"],
@@ -4457,233 +4788,7 @@ class MainActivity : ComponentActivity() {
             }
             // 侧边栏参考 AP1：设置固定最底部；系统入口收进设置，侧边栏放自定义快捷区
             // 模型配置只从顶部胶囊进，侧边栏不重复入口
-            if (showSidebar) {
-                Box(
-                    Modifier.fillMaxSize()
-                        .background(Color.Black.copy(alpha = 0.35f))
-                        .clickable { showSidebar = false }
-                )
-                Box(
-                    Modifier.fillMaxHeight().fillMaxWidth(0.84f)
-                        .widthIn(max = 340.dp)
-                        .background(Brush.verticalGradient(when (theme) {
-                        "cream" -> listOf(Color(0xFFFFF6EA), Color(0xFFFFE9B8))
-                        "mint" -> listOf(Color(0xFFF2FFF7), Color(0xFFCDEEDD))
-                        "pink" -> listOf(Color(0xFFFFF5F8), Color(0xFFFFD9E2))
-                        else -> listOf(Cream, SkyBg)
-                    }))
-                ) {
-                    WallpaperLayer(wallpaperFor("sidebar"), wallpaperBlur,
-                        wallpaperDim, Modifier.fillMaxSize())
-                }
-                Column(
-                    Modifier.fillMaxHeight().fillMaxWidth(0.84f)
-                        .widthIn(max = 340.dp)
-                        .pointerInput(Unit) { detectTapGestures { } }
-                        .padding(horizontal = 20.dp, vertical = 18.dp)
-                ) {
-                    // 设备空间：独立入口，手机连电脑端/控制/传文件/远端界面，不进设置
-                    Row(
-                        Modifier.fillMaxWidth()
-                            .shadow(5.dp, RoundedCornerShape(24.dp))
-                            .clip(RoundedCornerShape(24.dp))
-                            .background(Brush.horizontalGradient(
-                                listOf(Color(0xFFD6EBFF), Color(0xFFCDEEDD))))
-                            .border(1.dp, Color.White.copy(alpha = 0.95f),
-                                RoundedCornerShape(24.dp))
-                            .semantics { contentDescription = "设备空间" }
-                            .clickable {
-                                settingsSection = "device"; showSettings = true
-                                showSidebar = false
-                            }.padding(14.dp),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        DeviceSpaceIcon(52.dp)
-                        Spacer(Modifier.width(12.dp))
-                        Column(Modifier.weight(1f)) {
-                            Text("设备空间", color = Ink, fontSize = 17.sp,
-                                fontWeight = FontWeight.Bold)
-                            Text(
-                                if (pcAddress.isBlank()) "未连接 · 待电脑端开启"
-                                else pcAddress + " · 传文件",
-                                color = SubInk, fontSize = 12.sp, maxLines = 1)
-                        }
-                        Text("✕", color = Ink, fontSize = 18.sp,
-                            modifier = Modifier.clickable { showSidebar = false }
-                                .padding(horizontal = 10.dp, vertical = 4.dp))
-                    }
-                    Spacer(Modifier.height(14.dp))
-                    // 侧边栏只留一个「新建窗口」：点开再选聊天/工作
-                    Box(
-                        Modifier.fillMaxWidth()
-                            .shadow(3.dp, RoundedCornerShape(18.dp))
-                            .clip(RoundedCornerShape(18.dp))
-                            .background(Brush.horizontalGradient(
-                                listOf(AccentLight, Accent)))
-                            .border(1.dp, Color.White.copy(alpha = 0.9f),
-                                RoundedCornerShape(18.dp))
-                            .clickable {
-                                if (busy || pending != null) {
-                                    notice = "正忙着，办完再开新窗口"
-                                } else showZoneChooser = true
-                            }.padding(vertical = 12.dp),
-                        contentAlignment = Alignment.Center
-                    ) {
-                        Text("＋ 新建窗口", color = Color.White, fontSize = 15.sp,
-                            fontWeight = FontWeight.Bold)
-                    }
-                    Spacer(Modifier.height(14.dp))
-                    Column(
-                        Modifier.weight(1f).verticalScroll(rememberScrollState()),
-                        verticalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
-                        Text("收藏消息（" + favorites.size + "）", color = Ink,
-                            fontSize = 16.sp, fontWeight = FontWeight.Bold,
-                            modifier = Modifier.fillMaxWidth()
-                                .clip(RoundedCornerShape(14.dp))
-                                .background(Color.White.copy(alpha = 0.55f))
-                                .clickable {
-                                    showSidebar = false; showFavorites = true
-                                }.padding(horizontal = 12.dp, vertical = 10.dp))
-                        Spacer(Modifier.height(6.dp))
-                        Text("最近说过", color = Ink, fontSize = 16.sp,
-                            fontWeight = FontWeight.Bold)
-                        val history = msgs.filter {
-                            it.role == "user" && it.text.isNotBlank()
-                        }.takeLast(8).asReversed()
-                        if (history.isEmpty()) {
-                            Text("还没有对话", color = SubInk, fontSize = 13.sp)
-                        } else {
-                            history.forEach { m ->
-                                Text(m.text.replace("\n", " "), color = Ink,
-                                    fontSize = 14.sp, maxLines = 1,
-                                    modifier = Modifier.fillMaxWidth()
-                                        .clip(RoundedCornerShape(14.dp))
-                                        .background(Color.White.copy(alpha = 0.55f))
-                                        .clickable {
-                                            input = m.text.substringBefore("\n[附照片")
-                                            zone = "chat"; showSettings = false
-                                            showZoneChooser = false
-                                            showSidebar = false
-                                        }.padding(horizontal = 12.dp, vertical = 8.dp))
-                            }
-                        }
-                        Spacer(Modifier.height(6.dp))
-                        Text("工作页", color = Ink, fontSize = 16.sp,
-                            fontWeight = FontWeight.Bold)
-                        if (workPages.isEmpty()) {
-                            Text("还没有工作页，点上面「＋ 新建窗口」选工作",
-                                color = SubInk, fontSize = 13.sp)
-                        } else {
-                            workPages.take(8).forEach { page ->
-                                Text(page.title, color = Ink, fontSize = 14.sp,
-                                    maxLines = 1,
-                                    modifier = Modifier.fillMaxWidth()
-                                        .clip(RoundedCornerShape(14.dp))
-                                        .background(Color.White.copy(alpha = 0.55f))
-                                        .clickable {
-                                            zone = "work"; openWorkId = page.id
-                                            showSettings = false; showSidebar = false
-                                            showZoneChooser = false
-                                        }.padding(horizontal = 12.dp, vertical = 8.dp))
-                            }
-                        }
-                        Spacer(Modifier.height(6.dp))
-                        // 自定义快捷区（AP1 式）：系统入口不放这里，用户自己加
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            Text("快捷", color = Ink, fontSize = 16.sp,
-                                fontWeight = FontWeight.Bold,
-                                modifier = Modifier.weight(1f))
-                            Text("＋", color = Color.White, fontSize = 18.sp,
-                                fontWeight = FontWeight.Bold,
-                                modifier = Modifier.size(32.dp).clip(CircleShape)
-                                    .background(Accent)
-                                    .clickable {
-                                        shortcutEdit = null; shortcutKind = "app"
-                                        shortcutTitle = ""; shortcutTarget = ""
-                                        shortcutArg = ""; shortcutQuery = ""
-                                        showShortcutAdd = true
-                                    }.padding(top = 3.dp),
-                                textAlign = TextAlign.Center)
-                        }
-                        if (shortcuts.isEmpty()) {
-                            Text("点 ＋ 添加应用、脚本或命令", color = SubInk,
-                                fontSize = 13.sp)
-                        }
-                        shortcuts.chunked(4).forEach { rowItems ->
-                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                rowItems.forEach { sc ->
-                                    Column(
-                                        Modifier.weight(1f)
-                                            .clip(RoundedCornerShape(16.dp))
-                                            .background(Color.White.copy(alpha = 0.78f))
-                                            .border(1.dp, Color.White.copy(alpha = 0.95f),
-                                                RoundedCornerShape(16.dp))
-                                            .combinedClickable(
-                                                onClick = { runShortcut(sc) },
-                                                onLongClick = {
-                                                    shortcutEdit = sc
-                                                    shortcutKind = sc.kind
-                                                    shortcutTitle = sc.title
-                                                    shortcutTarget = sc.target
-                                                    shortcutArg = sc.arg
-                                                    shortcutQuery = ""
-                                                    showShortcutAdd = true
-                                                }
-                                            ).padding(vertical = 9.dp),
-                                        horizontalAlignment = Alignment.CenterHorizontally,
-                                        verticalArrangement = Arrangement.spacedBy(5.dp)
-                                    ) {
-                                        Text(
-                                            when (sc.kind) {
-                                                "app" -> sc.title.take(1)
-                                                "script" -> "▦"
-                                                else -> "⌘"
-                                            },
-                                            color = Ink, fontSize = 15.sp,
-                                            fontWeight = FontWeight.Bold,
-                                            modifier = Modifier.size(36.dp)
-                                                .clip(CircleShape)
-                                                .background(ChipColors[
-                                                    (sc.id.hashCode() and 3).coerceIn(0, 3)])
-                                                .padding(top = 7.dp),
-                                            textAlign = TextAlign.Center)
-                                        Text(sc.title, color = Ink, fontSize = 11.sp,
-                                            maxLines = 1, textAlign = TextAlign.Center)
-                                    }
-                                }
-                                repeat(4 - rowItems.size) {
-                                    Spacer(Modifier.weight(1f))
-                                }
-                            }
-                        }
-                    }
-                    Spacer(Modifier.height(12.dp))
-                    // 设置固定最底部（AP1 式），不随列表滚动
-                    Row(
-                        Modifier.fillMaxWidth()
-                            .shadow(3.dp, RoundedCornerShape(18.dp))
-                            .clip(RoundedCornerShape(18.dp))
-                            .background(Brush.horizontalGradient(
-                                listOf(Color.White.copy(alpha = 0.95f),
-                                    Color(0xFFEAF3FF))))
-                            .border(1.dp, Color.White.copy(alpha = 0.95f),
-                                RoundedCornerShape(18.dp))
-                            .clickable {
-                                settingsSection = "settings"; showSettings = true
-                                showSidebar = false
-                            }.padding(horizontal = 14.dp, vertical = 12.dp),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        NavBadge("settings")
-                        Spacer(Modifier.width(12.dp))
-                        Text("设置", color = Ink, fontSize = 16.sp,
-                            fontWeight = FontWeight.Bold,
-                            modifier = Modifier.weight(1f))
-                        Text("›", color = SubInk, fontSize = 20.sp)
-                    }
-                }
-            }
+            if (showSidebar) { sidebarContent() }
 
 
             // 新建窗口：侧边栏单按钮点开选聊天/工作，选完弹窗隐藏

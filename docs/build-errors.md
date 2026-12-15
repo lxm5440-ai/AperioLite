@@ -25,3 +25,8 @@
 ## v0.34.0 Build 失败（run 49459721896，commit 874c194）
 - assembleDebug exit code 1，公开日志不可见。审计大批修复后首编失败，正在定位第一处报错；修复进 v0.34.1，定位后补记根因。
 - 根因定位（本地同版本实编）：Data.kt 墓碑 Set 用 takeLast（Set 无此扩展）+ MainActivity 检查更新 Regex 引号双重转义语法错误，其余为连锁报错。修：toList().takeLast、Regex 改单转义。教训：Set/Collection 区分 takeLast；python 写 Kotlin 转义后必须实编或 grep 复查。
+
+## v0.41.0 Build 失败（run 49470991626，commit de2aea4）
+- assembleDebug exit code 1，公开日志不可见。审查无未解析引用/重复声明；最可能 App() 单函数过大（约6200行）触发方法体积上限。
+- 修复（v0.41.1+55）：设置区、侧边栏拆成独立 @Composable lambda；同时加扫码配对（连接 Muse 二维码、扫对方码、电脑/旧手机节点二维码，zxing）。
+- 教训：App() 不再堆 UI，新界面拆独立组合函数/lambda；失败先看 CI 任务名区分编译/dex/资源阶段。
