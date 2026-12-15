@@ -15,6 +15,9 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.gestures.detectDragGestures
+import androidx.compose.foundation.gestures.detectTransformGestures
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.unit.Density
 import androidx.compose.animation.core.*
 import androidx.compose.ui.unit.IntOffset
 import kotlin.math.roundToInt
@@ -100,7 +103,7 @@ class MainActivity : ComponentActivity() {
 
     override fun onCreate(b: Bundle?) {
         super.onCreate(b)
-        BuiltinPlugins.registerAll(this, 42)
+        BuiltinPlugins.registerAll(this, 43)
         // 通知权限不在打开应用时就讨：设闹钟那一刻才按需申请（见确认执行处）
         setContent { App() }
     }
@@ -148,6 +151,8 @@ class MainActivity : ComponentActivity() {
         var pcBusy by remember { mutableStateOf(false) }
         var pcPairCode by remember { mutableStateOf(store.pcPairCode) }
         var termuxStatus by remember { mutableStateOf("") }
+        var chatFontScale by remember { mutableStateOf(store.chatFontScale) }
+        var uiScale by remember { mutableStateOf(store.uiScale) }
         // 代码插件编辑器（侧边栏→脚本与包）：导入/粘贴/模板都先进编辑器，
         // 看过代码点保存才添加，默认不自动执行、不自动启用
         var pluginToDelete by remember { mutableStateOf<PluginManifest?>(null) }
@@ -277,10 +282,10 @@ class MainActivity : ComponentActivity() {
                     val wasEnabled = PluginRegistry.isEnabled(draft.id)
                     PluginRegistry.unregister(draft.id)
                     val (m, plugin) = BuiltinPlugins.codePack(draft)
-                    val r = PluginRegistry.register(m, plugin, 42)
+                    val r = PluginRegistry.register(m, plugin, 43)
                     if (!r.ok) {
                         val (om, oplugin) = BuiltinPlugins.codePack(existing)
-                        PluginRegistry.register(om, oplugin, 42)
+                        PluginRegistry.register(om, oplugin, 43)
                         PluginRegistry.setEnabled(draft.id, wasEnabled)
                         notice = r.text + "，旧代码保留未改"
                         return@validate
@@ -295,7 +300,7 @@ class MainActivity : ComponentActivity() {
                     return@validate
                 } else {
                     val (m, plugin) = BuiltinPlugins.codePack(draft)
-                    val r = PluginRegistry.register(m, plugin, 42)
+                    val r = PluginRegistry.register(m, plugin, 43)
                     if (!r.ok) { notice = r.text; return@validate }
                     BuiltinPlugins.saveCodePlugins(store,
                         BuiltinPlugins.codePlugins(store) + draft)
@@ -1166,8 +1171,13 @@ class MainActivity : ComponentActivity() {
             busy -> activity
             cloudBusy -> "正在云备份…"
             acctBusy -> "正在验证账号…"
-            else -> "本机待命"
+            else -> "就绪"
         }
+        val baseDensity = LocalDensity.current
+        CompositionLocalProvider(
+            LocalDensity provides Density(
+                baseDensity.density * uiScale, baseDensity.fontScale)
+        ) {
         MaterialTheme {
           // 平板铺满整宽（不缩成手机窄栏），只加边距和列数；横屏矮屏收起大标题不挤台面
           BoxWithConstraints(
@@ -1207,7 +1217,7 @@ class MainActivity : ComponentActivity() {
                 Modifier.fillMaxSize()
                     .padding(horizontal = if (isTablet) 32.dp else 16.dp)
             ) {
-                Spacer(Modifier.height(if (compactHeight) 8.dp else 18.dp))
+                Spacer(Modifier.height(if (compactHeight) 4.dp else 8.dp))
                 // 顶部一行：左 ☰ 侧边栏（设置唯一入口在侧边栏），中间玻璃胶囊管模型，
                 // 右通话/回台面。不再有右上角 AP2 头像，避免和侧边栏设置重复。
                 Row(verticalAlignment = Alignment.CenterVertically) {
@@ -1274,7 +1284,7 @@ class MainActivity : ComponentActivity() {
                     }
                 }
                 if (!showSettings) {
-                    Spacer(Modifier.height(12.dp))
+                    Spacer(Modifier.height(6.dp))
                     // 大标题与右侧光球/状态胶囊已删：顶部中间胶囊已显示 AP2·模型·状态，不重复
                     // 默认功能不摆能力胶囊占地方
                     // 聊天/工作两区切换条（台面上方，不放底部小胶囊）
@@ -1306,7 +1316,7 @@ class MainActivity : ComponentActivity() {
                         }
                     }
                 }
-                Spacer(Modifier.height(12.dp))
+                Spacer(Modifier.height(6.dp))
                 // 台面卡：聊天/工作/设置都在大圆角半透明白卡里，光轨时间轴贴卡内
                 Box(
                     Modifier.weight(1f).fillMaxWidth()
@@ -1317,7 +1327,7 @@ class MainActivity : ComponentActivity() {
                             Color.White.copy(alpha = if (showSettings) 0.84f else 0.66f))))
                         .border(1.dp, Color.White.copy(alpha = 0.9f),
                             RoundedCornerShape(28.dp))
-                        .padding(16.dp)
+                        .padding(10.dp)
                 ) {
                     if (showSettings) {
                         Column(
@@ -1686,6 +1696,50 @@ class MainActivity : ComponentActivity() {
                             }
                             }
                             SectionCard("通用", "") {
+                            Text("聊天字号（聊天区双指缩放也能调）",
+                                color = SubInk, fontSize = 13.sp)
+                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                listOf(0.85f to "小", 1f to "标准",
+                                    1.15f to "大", 1.3f to "特大").forEach { (v, label) ->
+                                    Box(
+                                        Modifier.weight(1f)
+                                            .clip(RoundedCornerShape(999.dp))
+                                            .background(if (chatFontScale == v) Accent
+                                                else Color.White.copy(alpha = 0.85f))
+                                            .clickable {
+                                                chatFontScale = v
+                                                store.chatFontScale = v
+                                            }
+                                            .padding(vertical = 8.dp),
+                                        contentAlignment = Alignment.Center
+                                    ) {
+                                        Text(label, fontSize = 13.sp,
+                                            color = if (chatFontScale == v)
+                                                Color.White else Ink)
+                                    }
+                                }
+                            }
+                            Text("界面缩放", color = SubInk, fontSize = 13.sp)
+                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                listOf(0.9f to "小", 1f to "标准",
+                                    1.1f to "大", 1.2f to "特大").forEach { (v, label) ->
+                                    Box(
+                                        Modifier.weight(1f)
+                                            .clip(RoundedCornerShape(999.dp))
+                                            .background(if (uiScale == v) Accent
+                                                else Color.White.copy(alpha = 0.85f))
+                                            .clickable {
+                                                uiScale = v; store.uiScale = v
+                                            }
+                                            .padding(vertical = 8.dp),
+                                        contentAlignment = Alignment.Center
+                                    ) {
+                                        Text(label, fontSize = 13.sp,
+                                            color = if (uiScale == v)
+                                                Color.White else Ink)
+                                    }
+                                }
+                            }
                             Row(verticalAlignment = Alignment.CenterVertically) {
                                 Text("自动播报", color = Ink, fontSize = 15.sp,
                                     modifier = Modifier.weight(1f))
@@ -1980,7 +2034,7 @@ class MainActivity : ComponentActivity() {
                             // 关于：版本写清，方便对版
                             SectionCard("关于", "") {
                             Row(verticalAlignment = Alignment.CenterVertically) {
-                            Text("AP2 v0.34.1", color = Ink, fontSize = 15.sp,
+                            Text("AP2 v0.34.2", color = Ink, fontSize = 15.sp,
                                 modifier = Modifier.weight(1f))
                             Text("检查更新", color = Accent, fontSize = 14.sp,
                                 modifier = Modifier.clickable {
@@ -2016,7 +2070,7 @@ class MainActivity : ComponentActivity() {
                                             notice = when {
                                                 latest == null ->
                                                     "检查更新失败：连不上 GitHub"
-                                                !newer -> "已是最新版 v0.34.1"
+                                                !newer -> "已是最新版 v0.34.2"
                                                 else -> "有新版 v" + latest +
                                                     "，已打开构建页"
                                             }
@@ -2696,9 +2750,20 @@ class MainActivity : ComponentActivity() {
                         }
                     } else {
                         // 光轨时间轴
-                        LazyColumn(state = listState, modifier = Modifier.fillMaxSize()) {
+                        LazyColumn(
+                            state = listState,
+                            modifier = Modifier.fillMaxSize().pointerInput(Unit) {
+                                detectTransformGestures { _, _, zoom, _ ->
+                                    if (zoom != 1f) {
+                                        chatFontScale = (chatFontScale * zoom)
+                                            .coerceIn(0.8f, 1.6f)
+                                        store.chatFontScale = chatFontScale
+                                    }
+                                }
+                            }
+                        ) {
                             itemsIndexed(msgs) { i, m ->
-                                TimelineMsg(m) {
+                                TimelineMsg(m, chatFontScale) {
                                     when {
                                         busy -> notice = "正忙着，办完再转工作区"
                                         pending != null ->
@@ -3615,7 +3680,7 @@ class MainActivity : ComponentActivity() {
                                                         store.cloudLastAt =
                                                             System.currentTimeMillis()
                                                         PluginRegistry.clearAll()
-                                                        BuiltinPlugins.registerAll(this@MainActivity, 42)
+                                                        BuiltinPlugins.registerAll(this@MainActivity, 43)
                                                         CapabilityScanner.invalidate()
                                                         capabilityTick++
                                                         "已一键恢复，密钥如失效请重填"
@@ -3700,7 +3765,7 @@ class MainActivity : ComponentActivity() {
                             horizontalAlignment = Alignment.CenterHorizontally,
                             verticalArrangement = Arrangement.spacedBy(14.dp)
                         ) {
-                            Orb(busy, size = 110.dp)
+                            Orb(busy, size = 72.dp)
                             Text("实时通话", color = Ink, fontSize = 18.sp,
                                 fontWeight = FontWeight.Bold)
                             Text(callStatus, color = SubInk, fontSize = 14.sp,
@@ -3943,6 +4008,7 @@ class MainActivity : ComponentActivity() {
             }
         }
           }
+        }
     }
 
 
@@ -4228,7 +4294,8 @@ class MainActivity : ComponentActivity() {
 
     @OptIn(ExperimentalFoundationApi::class)
     @Composable
-    private fun TimelineMsg(m: Msg, onLongPress: (() -> Unit)? = null) {
+    private fun TimelineMsg(m: Msg, fontScale: Float = 1f,
+        onLongPress: (() -> Unit)? = null) {
         val isUser = m.role == "user"
         Row(
             Modifier.fillMaxWidth().height(IntrinsicSize.Min).padding(vertical = 6.dp)
@@ -4267,7 +4334,9 @@ class MainActivity : ComponentActivity() {
                     color = if (isUser) Color(0xFFB05A7E) else Accent, fontSize = 12.sp
                 )
                 Spacer(Modifier.height(2.dp))
-                Text(m.text.ifEmpty { "…" }, color = Ink, fontSize = 15.sp)
+                Text(m.text.ifEmpty { "…" }, color = Ink,
+                    fontSize = (15 * fontScale).sp,
+                    lineHeight = (21 * fontScale).sp)
             }
         }
     }

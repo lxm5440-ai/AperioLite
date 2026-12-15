@@ -569,6 +569,17 @@ class Store(ctx: Context) {
         set(v) { sp.edit().putBoolean("auto_read", v).apply() }
 
     /** 主题：sky 浅蓝 / cream 奶油 / mint 薄荷 / pink 粉。 */
+    var chatFontScale: Float
+        get() = runCatching { sp.getFloat("chat_font_scale", 1f) }
+            .getOrDefault(1f).coerceIn(0.8f, 1.6f)
+        set(v) { sp.edit().putFloat("chat_font_scale",
+            v.coerceIn(0.8f, 1.6f)).apply() }
+    var uiScale: Float
+        get() = runCatching { sp.getFloat("ui_scale", 1f) }
+            .getOrDefault(1f).coerceIn(0.85f, 1.3f)
+        set(v) { sp.edit().putFloat("ui_scale",
+            v.coerceIn(0.85f, 1.3f)).apply() }
+
     var theme: String
         get() = str("theme", "sky").ifEmpty { "sky" }
         set(v) { sp.edit().putString("theme", v.trim().take(20)).apply() }
