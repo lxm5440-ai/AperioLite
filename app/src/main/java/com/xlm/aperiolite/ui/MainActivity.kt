@@ -89,7 +89,7 @@ class MainActivity : ComponentActivity() {
 
     override fun onCreate(b: Bundle?) {
         super.onCreate(b)
-        BuiltinPlugins.registerAll(this, 30)
+        BuiltinPlugins.registerAll(this, 31)
         // 通知权限不在打开应用时就讨：设闹钟那一刻才按需申请（见确认执行处）
         setContent { App() }
     }
@@ -507,6 +507,48 @@ class MainActivity : ComponentActivity() {
         val fileLauncher = rememberLauncherForActivityResult(
             ActivityResultContracts.OpenDocument()
         ) { uri -> if (uri != null) analyzeFile(uri) }
+        // 传文件到电脑：真上传到 http://电脑地址/upload?filename=，失败明说不假装
+        val pcFileLauncher = rememberLauncherForActivityResult(
+            ActivityResultContracts.OpenDocument()
+        ) { uri ->
+            if (uri == null) return@rememberLauncherForActivityResult
+            val addr = pcAddress.trim()
+            if (addr.isEmpty()) { pcStatus = "先填电脑地址，再传文件"; return@rememberLauncherForActivityResult }
+            pcBusy = true; pcStatus = "正在传文件到 " + addr + "…"
+            Thread {
+                val result = runCatching {
+                    var name = "ap2-file"
+                    contentResolver.query(uri, null, null, null, null)?.use { c ->
+                        if (c.moveToFirst()) {
+                            val ni = c.getColumnIndex(OpenableColumns.DISPLAY_NAME)
+                            if (ni >= 0) name = c.getString(ni) ?: name
+                        }
+                    }
+                    val bytes = contentResolver.openInputStream(uri)?.use {
+                        it.readBytes()
+                    } ?: throw IllegalStateException("read fail")
+                    if (bytes.size > 50 * 1024 * 1024)
+                        throw IllegalStateException("too large")
+                    val client = OkHttpClient.Builder()
+                        .connectTimeout(10, TimeUnit.SECONDS)
+                        .writeTimeout(60, TimeUnit.SECONDS).build()
+                    val body = bytes.toRequestBody(
+                        "application/octet-stream".toMediaType())
+                    val req = Request.Builder()
+                        .url("http://" + addr + "/upload?filename=" +
+                            java.net.URLEncoder.encode(name, "UTF-8"))
+                        .post(body).build()
+                    client.newCall(req).execute().use { resp ->
+                        if (resp.isSuccessful) "已传到电脑：" + name
+                        else "电脑拒收（" + resp.code + "），文件未传到"
+                    }
+                }.getOrElse {
+                    if (it.message == "too large") "文件超过 50MB，未传"
+                    else "传文件失败：连不上电脑或电脑端没开接收服务，文件未传到"
+                }
+                runOnUiThread { pcBusy = false; pcStatus = result }
+            }.start()
+        }
 
         // 相机/照片：缩小压缩后附到下一句话，发送时走图片模型（如 glm-4v-flash）
         fun attachImage(uri: Uri, fallbackName: String) {
@@ -1274,7 +1316,7 @@ class MainActivity : ComponentActivity() {
                             }
                             // 关于：版本写清，方便对版
                             SectionCard("关于", "版本与更新") {
-                            Text("AP2 v0.28.0 · 原生 Kotlin · 聊天/工作两区 · " +
+                            Text("AP2 v0.28.1 · 原生 Kotlin · 聊天/工作两区 · " +
                                 "右滑开侧边栏，左滑返回",
                                 color = SubInk, fontSize = 13.sp)
                             Text("检查更新", color = Accent, fontSize = 14.sp,
@@ -1637,7 +1679,7 @@ class MainActivity : ComponentActivity() {
                                                     val (m, plugin) = BuiltinPlugins.customPack(
                                                         id, name, keyword, reply)
                                                     val r = PluginRegistry.register(
-                                                        m, plugin, 30)
+                                                        m, plugin, 31)
                                                     if (!r.ok) {
                                                         notice = r.text
                                                     } else {
@@ -1719,12 +1761,11 @@ class MainActivity : ComponentActivity() {
                                                 if (pcAddress.isBlank()) {
                                                     pcStatus = "先填电脑地址并测连通，再传文件"
                                                 } else {
-                                                    showSettings = false; zone = "chat"
-                                                    notice = "选文件发给电脑（地址已记下）"
+                                                    store.pcAddress = pcAddress.trim()
                                                     runCatching {
-                                                        fileLauncher.launch(arrayOf("*/*"))
+                                                        pcFileLauncher.launch(arrayOf("*/*"))
                                                     }.onFailure {
-                                                        notice = "打不开文件选择器"
+                                                        pcStatus = "打不开文件选择器"
                                                     }
                                                 }
                                             },
