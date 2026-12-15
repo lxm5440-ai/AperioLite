@@ -46,6 +46,8 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.blur
 import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.res.painterResource
+import com.xlm.aperiolite.R
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.draw.shadow
@@ -73,7 +75,9 @@ import androidx.browser.customtabs.CustomTabsIntent
 import com.xlm.aperiolite.core.*
 import com.xlm.aperiolite.data.*
 import com.xlm.aperiolite.tools.*
-import com.xlm.aperiolite.backup.JianguoyunBackup
+import com.xlm.aperiolite.backup.GithubBackup
+import com.xlm.aperiolite.backup.LocalBackup
+import com.xlm.aperiolite.backup.MuseRelayBackup
 import com.xlm.aperiolite.local.*
 import com.xlm.aperiolite.voice.SentenceSpeaker
 import com.xlm.aperiolite.voice.VoiceInput
@@ -85,7 +89,7 @@ import org.json.JSONObject
 import java.io.IOException
 import java.util.concurrent.TimeUnit
 
-// AP2 独有布局「光轨台面」：顶部玻璃胶囊+聊天/工作切换+台面卡+光轨时间轴+底部浮岛。
+// Aperio 独有布局「光轨台面」：顶部玻璃胶囊+聊天/工作切换+台面卡+光轨时间轴+底部浮岛。
 // 只借简洁，不照搬 Gemini；侧边栏/设置/头像保留，只有聊天、工作两区。
 private val Cream = Color(0xFFFFF6EA)
 private val SkyBg = Color(0xFFE3F0FF)
@@ -159,7 +163,7 @@ private fun cropAppearanceBitmap(src: android.graphics.Bitmap, aspect: Float,
 }
 
 
-/** 配对二维码：内容是 AP2 配对 JSON，扫码/截图给对方即可配对，不手填地址令牌。 */
+/** 配对二维码：内容是 Aperio 配对 JSON，扫码/截图给对方即可配对，不手填地址令牌。 */
 private fun pairQrBitmap(text: String): android.graphics.Bitmap? = try {
     val matrix = com.google.zxing.qrcode.QRCodeWriter().encode(
         text, com.google.zxing.BarcodeFormat.QR_CODE, 720, 720)
@@ -374,8 +378,6 @@ class MainActivity : ComponentActivity() {
         var nodeServerOn by remember { mutableStateOf(NodeServer.running) }
         var museTaskText by remember { mutableStateOf("") }
         var museLinkMode by remember { mutableStateOf(store.museLinkMode) }
-        var museRelayProvider by remember {
-            mutableStateOf(store.museRelayProvider) }
         var museRelayRepo by remember { mutableStateOf(store.museRelayRepo) }
         var museRelayBusy by remember { mutableStateOf(false) }
         var showPairQr by remember { mutableStateOf(false) }
@@ -443,11 +445,22 @@ class MainActivity : ComponentActivity() {
         // 待发照片：相机/相册选好先附上，发送时随这句话一起给图片模型；只存内存不落历史
         var pendingImageName by remember { mutableStateOf("") }
         var pendingImageData by remember { mutableStateOf("") }
-        // 账号四类：每类一个应用内登录入口，密钥加密存
-        var acctType by remember { mutableStateOf("jianguoyun") }
-        var acctId by remember { mutableStateOf(store.accountId("jianguoyun")) }
-        var acctServer by remember { mutableStateOf(store.accountServer("jianguoyun")) }
+        // 账号两类：每类一个应用内登录入口，密钥加密存
+        var acctType by remember { mutableStateOf("github") }
+        var acctId by remember { mutableStateOf(store.accountId("github")) }
+        var acctServer by remember { mutableStateOf(store.accountServer("github")) }
         var acctSecret by remember { mutableStateOf("") }
+        // 备份到/恢复自三选一分别记；没选过按现状默认：已配对 Muse 优先，
+        // 已填令牌走 GitHub 兜底，都没有默认 Muse 中转引导扫码（新用户不填令牌）
+        val defaultBackupRoute =
+            if (MuseRelay.hasPairing(store) ||
+                !store.accountConfigured("github")) "muse" else "github"
+        var backupTarget by remember {
+            mutableStateOf(store.backupTarget.ifEmpty { defaultBackupRoute }) }
+        var restoreSource by remember {
+            mutableStateOf(store.restoreSource.ifEmpty { defaultBackupRoute }) }
+        // 本地文件备份：先打包加密，再让用户选保存位置，取消就明说未备份
+        var pendingLocalEnvelope by remember { mutableStateOf("") }
         var backupPw by remember { mutableStateOf(store.backupPassword) }
         var cloudAutoDays by remember { mutableStateOf(store.cloudAutoDays) }
         var cloudStatus by remember { mutableStateOf(store.cloudLastStatus) }
@@ -485,6 +498,50 @@ class MainActivity : ComponentActivity() {
             localName = store.localModelName
             modelTestResult = ""; modelList = emptyList(); modelListQuery = ""
             CapabilityScanner.invalidate(); capabilityTick++
+        }
+
+        // 恢复成功后整套刷新界面状态；三条恢复路线共用，不各写一份。
+        // 必须在主线程调用（改 Compose 状态）。
+        fun applyRestoredBackup(plain: String): String {
+            if (!store.importBackup(plain)) {
+                return "备份包校验失败，未覆盖本地数据"
+            }
+            store.backupPassword = backupPw
+            theme = store.theme
+            wallpaperMode = store.wallpaperMode
+            wallpaperBlur = store.wallpaperBlur
+            wallpaperDim = store.wallpaperDim
+            appearanceInBackup = store.appearanceInBackup
+            appearanceTick++
+            pcAddress = store.pcAddress
+            msgs = store.loadHistory()
+            workPages = store.loadWorkPages()
+            TaskLog.restore(store.loadTaskLog())
+            TaskLearning.restore(parseLearning(store.loadLearning()))
+            refreshModelState()
+            autoRead = store.autoRead
+            memories = store.loadMemories()
+            shortcuts = store.loadShortcuts()
+            connectedApps = store.loadConnectedApps()
+            favorites = store.loadFavorites()
+            autoMemoryOn = store.autoMemory
+            cloudAutoDays = store.cloudAutoDays
+            if (store.backupTarget.isNotEmpty()) {
+                backupTarget = store.backupTarget
+            }
+            if (store.restoreSource.isNotEmpty()) {
+                restoreSource = store.restoreSource
+            }
+            acctId = store.accountId(acctType)
+            acctServer = store.accountServer(acctType)
+            acctSecret = ""
+            // 刚恢复完别让自动备份立刻拿旧数据覆盖云端
+            store.cloudLastAt = System.currentTimeMillis()
+            PluginRegistry.clearAll()
+            BuiltinPlugins.registerAll(this@MainActivity, 52)
+            CapabilityScanner.invalidate()
+            capabilityTick++
+            return "已一键恢复，密钥如失效请重填"
         }
 
         fun openScriptEditor(cp: CodePlugin?) {
@@ -790,7 +847,7 @@ class MainActivity : ComponentActivity() {
                 speaker.stop()
                 runCatching { voiceLauncher.launch(VoiceInput.intent()) }
                     .onFailure { notice = VoiceInput.unavailableText() }
-} else notice = "没给麦克风权限，语音输入用不了。想用去系统设置→应用→AP2→权限里打开麦克风"
+} else notice = "没给麦克风权限，语音输入用不了。想用去系统设置→应用→Aperio→权限里打开麦克风"
         }
         // 权限引导专用：只申请不顺带干活，申请完明说结果
         val micGuidePermission = rememberLauncherForActivityResult(
@@ -977,22 +1034,35 @@ class MainActivity : ComponentActivity() {
             try {
                 val o = JSONObject(content)
                 when (o.optString("kind")) {
-                    "muse-relay" -> {
-                        museRelayProvider = o.optString("provider", "github")
-                        store.museRelayProvider = museRelayProvider
-                        museRelayRepo = o.optString("repo")
-                        store.museRelayRepo = museRelayRepo
-                        store.museRelaySecret = o.optString("secret")
-                        museLinkMode = "cloud"; store.museLinkMode = "cloud"
-                        notice = "扫码配对完成，同步中…"
-                        Thread {
-                            val (ok, msg) = MuseRelay.sync(store)
-                            runOnUiThread { nodeInboxTick++; notice = msg }
-                        }.start()
+                    "muse-connect", "muse-relay" -> {
+                        // 扫码配对一次完成：连接码带齐中转信息，不填令牌；
+                        // 已填令牌不覆盖，保留作 GitHub 兜底
+                        val (paired, pairMsg) = MuseRelay.applyPairing(store, o)
+                        if (!paired) {
+                            notice = pairMsg
+                            cloudStatus = pairMsg
+                        } else {
+                            museRelayRepo = store.museRelayRepo
+                            museLinkMode = "cloud"
+                            // 扫码连接后备份/恢复默认走 Muse 中转
+                            backupTarget = "muse"; store.backupTarget = "muse"
+                            restoreSource = "muse"; store.restoreSource = "muse"
+                            notice = pairMsg
+                            cloudStatus = pairMsg
+                            Thread {
+                                val (ok, msg) = MuseRelay.sync(store)
+                                runOnUiThread {
+                                    nodeInboxTick++
+                                    notice = msg
+                                    cloudStatus = if (ok) {
+                                        "Muse 已连接，可一键备份/恢复"
+                                    } else msg
+                                }
+                            }.start()
+                        }
                     }
                     "pc-relay" -> {
-                        museRelayProvider = o.optString("provider", "github")
-                        store.museRelayProvider = museRelayProvider
+                        store.museRelayProvider = "github"
                         museRelayRepo = o.optString("repo")
                         store.museRelayRepo = museRelayRepo
                         store.pcRelaySecret = o.optString("secret")
@@ -1019,11 +1089,99 @@ class MainActivity : ComponentActivity() {
                             testPcConnection(addr, code)
                         }
                     }
-                    else -> notice = "这不是 AP2 配对码"
+                    else -> notice = "这不是 Aperio 配对码"
                 }
             } catch (_: Exception) {
-                notice = "这不是 AP2 配对码"
+                notice = "这不是 Aperio 配对码"
             }
+        }
+        // 扫码统一入口：备份页/设备空间共用，打不开扫码明说
+        fun launchPairScan(prompt: String) {
+            runCatching {
+                val intent = com.google.zxing.integration.android
+                    .IntentIntegrator(this@MainActivity)
+                    .setDesiredBarcodeFormats(
+                        com.google.zxing.integration.android
+                            .IntentIntegrator.QR_CODE)
+                    .setPrompt(prompt).setBeepEnabled(false)
+                    .createScanIntent()
+                pairScanLauncher.launch(intent)
+            }.onFailure { notice = "打不开扫码，检查相机权限" }
+        }
+        // 本地文件备份：用户选保存位置，加密包写进去；取消明说未备份
+        val localBackupLauncher = rememberLauncherForActivityResult(
+            ActivityResultContracts.CreateDocument("application/json")
+        ) { uri ->
+            val envelope = pendingLocalEnvelope
+            pendingLocalEnvelope = ""
+            if (uri == null || envelope.isEmpty()) {
+                cloudBusy = false
+                cloudStatus = "已取消，未备份到本地文件"
+                return@rememberLauncherForActivityResult
+            }
+            Thread {
+                val ok = try {
+                    contentResolver.openOutputStream(uri)?.use { out ->
+                        out.write(envelope.toByteArray(Charsets.UTF_8))
+                    } != null
+                } catch (_: Exception) { false }
+                runOnUiThread {
+                    cloudBusy = false
+                    if (ok) store.cloudLastAt = System.currentTimeMillis()
+                    cloudStatus = if (ok) {
+                        "已备份到本地文件（加密包，记住备份密码）"
+                    } else {
+                        "写本地文件失败，未备份，换个位置再试"
+                    }
+                    store.cloudLastStatus = cloudStatus
+                }
+            }.start()
+        }
+        // 本地文件恢复：选加密包，本地解密校验后才覆盖
+        val localRestoreLauncher = rememberLauncherForActivityResult(
+            ActivityResultContracts.OpenDocument()
+        ) { uri ->
+            if (uri == null) {
+                cloudBusy = false
+                cloudStatus = "已取消，未恢复"
+                return@rememberLauncherForActivityResult
+            }
+            cloudBusy = true; cloudStatus = "正在读本地备份文件…"
+            Thread {
+                val envelope = try {
+                    contentResolver.openInputStream(uri)?.use { input ->
+                        val out = java.io.ByteArrayOutputStream()
+                        val buf = ByteArray(256 * 1024)
+                        var tooBig = false
+                        while (true) {
+                            val n = input.read(buf)
+                            if (n < 0) break
+                            if (out.size() + n > 20 * 1024 * 1024) {
+                                tooBig = true; break
+                            }
+                            out.write(buf, 0, n)
+                        }
+                        if (tooBig) null
+                        else String(out.toByteArray(), Charsets.UTF_8)
+                    }
+                } catch (_: Exception) { null }
+                if (envelope.isNullOrBlank()) {
+                    runOnUiThread {
+                        cloudBusy = false
+                        cloudStatus = "这个文件读不了或太大了，未恢复"
+                        store.cloudLastStatus = cloudStatus
+                    }
+                } else {
+                    val (plain, openError) = LocalBackup.open(envelope, backupPw)
+                    runOnUiThread {
+                        cloudBusy = false
+                        cloudStatus = if (plain != null) {
+                            applyRestoredBackup(plain)
+                        } else openError
+                        store.cloudLastStatus = cloudStatus
+                    }
+                }
+            }.start()
         }
         // 设备空间传文件到电脑端：真上传到 http://电脑地址/upload?filename=，失败明说不假装
         val pcFileLauncher = rememberLauncherForActivityResult(
@@ -1292,16 +1450,30 @@ class MainActivity : ComponentActivity() {
             }.onFailure { notice = "打不开相机，检查有没有相机应用" }
         }
 
-        // 云备份自动周期：打开应用时检查到期就覆盖备份，成败写状态不打扰聊天
+        // 自动备份周期：打开应用时检查到期就按所选路线覆盖备份，
+        // 本地文件不能自动写（要用户选位置），选本地时不自动备份
         LaunchedEffect(Unit) {
-            if (JianguoyunBackup.isDue(store.cloudLastAt, store.cloudAutoDays) &&
-                store.accountConfigured("jianguoyun") && store.backupPassword.length >= 10
+            val autoRoute = store.backupTarget.ifEmpty { defaultBackupRoute }
+            val autoReady = when (autoRoute) {
+                "muse" -> MuseRelay.isPaired(store)
+                "github" -> store.accountConfigured("github")
+                else -> false
+            }
+            if (GithubBackup.isDue(store.cloudLastAt, store.cloudAutoDays) &&
+                autoReady && store.backupPassword.length >= 10
             ) {
                 cloudBusy = true
                 Thread {
-                    val r = JianguoyunBackup(
-                        { store.accountId("jianguoyun") }, { store.accountSecret("jianguoyun") }
-                    ).backupNow(store.exportBackup(), store.backupPassword)
+                    val r = if (autoRoute == "muse") {
+                        MuseRelayBackup(store).backupNow(
+                            store.exportBackup(), store.backupPassword)
+                    } else {
+                        GithubBackup(
+                            { store.accountId("github") },
+                            { store.accountSecret("github") },
+                            { store.museRelayRepo }
+                        ).backupNow(store.exportBackup(), store.backupPassword)
+                    }
                     runOnUiThread {
                         cloudBusy = false
                         if (r.ok) store.cloudLastAt = System.currentTimeMillis()
@@ -1333,8 +1505,7 @@ class MainActivity : ComponentActivity() {
                         age < 30 * 60_000 -> 5_000
                         else -> 30_000
                     })
-                    if (store.museLinkMode == "cloud" &&
-                        store.accountConfigured(store.museRelayProvider)) {
+                    if (MuseRelay.hasPairing(store)) {
                         val (ok, _) = MuseRelay.sync(store)
                         if (ok) runOnUiThread { nodeInboxTick++ }
                     }
@@ -1466,7 +1637,7 @@ class MainActivity : ComponentActivity() {
             if (tool != null) activeWorkId = null
             if (tool != null && tool.risk == Risk.BLOCK) {
                 // 禁止级工具直接拒绝并明说，不弹确认也不执行
-                msgs = msgs + Msg("assistant", "「${tool.name}」属于禁止操作，AP2 不执行")
+                msgs = msgs + Msg("assistant", "「${tool.name}」属于禁止操作，Aperio 不执行")
                 store.saveHistory(msgs); syncWorkPage()
             } else if (tool != null && gateDecision(tool) == GateDecision.RUN_DIRECT) {
                 busy = true; activity = "正在做：" + tool.name + "…"
@@ -1489,8 +1660,8 @@ class MainActivity : ComponentActivity() {
                 store.saveHistory(msgs); syncWorkPage()
                 val gen = Stop.generation
                 val payload = (if (isWork)
-                    "这是 AP2 工作区的任务，请直接处理并回结果。\n"
-                    else "这是 AP2 对话，请直接回复用户。\n") +
+                    "这是 Aperio 工作区的任务，请直接处理并回结果。\n"
+                    else "这是 Aperio 对话，请直接回复用户。\n") +
                     msgs.dropLast(1).takeLast(20).joinToString("\n") {
                         it.role + "：" + it.text
                     }
@@ -1556,7 +1727,7 @@ class MainActivity : ComponentActivity() {
                                 else msgs.dropLast(1) + Msg("assistant", reply)
                             if (extraCount > 0) msgs = msgs + Msg(
                                 "assistant",
-                                "模型还想再调用 $extraCount 个工具，AP2 一次只执行一个，其余未执行"
+                                "模型还想再调用 $extraCount 个工具，Aperio 一次只执行一个，其余未执行"
                             )
                             pendingWorkId = workId
                             pending = hit; activity = "等你确认：" + hit.first.name
@@ -1743,7 +1914,7 @@ class MainActivity : ComponentActivity() {
         val statusText = when {
             pending != null -> activity
             busy -> activity
-            cloudBusy -> "正在云备份…"
+            cloudBusy -> "正在备份/恢复…"
             acctBusy -> "正在验证账号…"
             else -> "就绪"
         }
@@ -2043,7 +2214,7 @@ class MainActivity : ComponentActivity() {
                                         notice = "先开启麦克风，再开唤醒"
                                         micGuidePermission.launch(
                                             android.Manifest.permission.RECORD_AUDIO)
-                                        return@Switch
+                                        return@CompactSwitch
                                     }
                                     wakeOn = on
                                     val intent = android.content.Intent(
@@ -2123,7 +2294,7 @@ class MainActivity : ComponentActivity() {
                             }
                             Spacer(Modifier.height(8.dp))
                             // Shizuku / Tailscale：装了直达应用开启，没装引导官方下载，
-                            // 回 AP2 前台按 resumeTick 自动重检装没装
+                            // 回 Aperio 前台按 resumeTick 自动重检装没装
                             val shizukuInstalled = remember(resumeTick) {
                                 runCatching {
                                     packageManager.getPackageInfo(
@@ -2214,7 +2385,7 @@ class MainActivity : ComponentActivity() {
                                                             capabilityTick++
                                                             notice = if (ok)
                                                                 "根权限已授权，可用"
-                                                            else "根权限没授权：在 KernelSU 超级用户里给 AP2 打开，再点请求授权"
+                                                            else "根权限没授权：在 KernelSU 超级用户里给 Aperio 打开，再点请求授权"
                                                         }
                                                     }.start()
                                                 },
@@ -2286,10 +2457,60 @@ class MainActivity : ComponentActivity() {
                             }
                             }
                             if (settingsSection == "about") {
-                            // 关于：版本写清，方便对版
-                            SectionCard("关于", "") {
+                            // 关于：静态说明放满一屏，介绍/用法/版本/许可都在这
+                            SectionCard("关于 Aperio", "") {
                             Row(verticalAlignment = Alignment.CenterVertically) {
-                            Text("AP2 v0.51.2", color = Ink, fontSize = 15.sp,
+                                Box(
+                                    Modifier.size(56.dp)
+                                        .clip(RoundedCornerShape(16.dp))
+                                        .background(Brush.linearGradient(
+                                            listOf(Color(0xFFCEE6F2),
+                                                Color(0xFF8FC3DF))))
+                                ) {
+                                    Image(
+                                        painterResource(
+                                            R.drawable
+                                                .ic_launcher_simple_foreground),
+                                        contentDescription = "Aperio 图标",
+                                        modifier = Modifier.fillMaxSize())
+                                }
+                                Spacer(Modifier.width(12.dp))
+                                Column(Modifier.weight(1f)) {
+                                    Text("Aperio", color = Ink, fontSize = 20.sp,
+                                        fontWeight = FontWeight.Bold)
+                                    Text("v0.52.0 · 浅蓝水彩 · 本机优先的语音 AI 助手",
+                                        color = SubInk, fontSize = 12.sp)
+                                }
+                            }
+                            Text("Aperio 是装在手机上的 AI 助手：能听、能聊、能办事、" +
+                                "能记住。聊天区直接说话办事，重任务进工作区；" +
+                                "直达优先、危险操作先确认、随时可停。模型走云端接口" +
+                                "（免费优先）或本地小模型，密钥只加密存在本机。",
+                                color = Ink, fontSize = 13.sp, lineHeight = 19.sp)
+                            Text("名字与图标同步 AP1：浅蓝水彩云朵 + 水彩渐变底。" +
+                                "包名不变，覆盖安装不丢数据，不要先卸载。",
+                                color = SubInk, fontSize = 12.sp, lineHeight = 17.sp)
+                            }
+                            SectionCard("使用说明", "") {
+                            Text("· 聊天：打字、语音、拍照都能发，能聊也能直接办事；" +
+                                "长按消息可转工作区、复制、引用、朗读。\n" +
+                                "· 工作区：重任务单独一页跑，进度和结果都留在这页。\n" +
+                                "· 模型：顶部胶囊切换模型与思考程度；设置→模型配置" +
+                                "填接口和密钥，点测试确认能聊再用。\n" +
+                                "· 连接 Muse：设备空间或备份页扫码配对一次即可，" +
+                                "不用填令牌；之后发任务、备份、恢复都走中转。\n" +
+                                "· 备份：设置→备份，备份到/恢复自可选 Muse 中转、" +
+                                "GitHub（已填令牌兜底）、本地文件；记住备份密码。\n" +
+                                "· 设备空间：连电脑传文件、发命令，连旧手机当节点。\n" +
+                                "· 脚本与包：导入真代码插件，看过代码再启用；" +
+                                "必要项只能开关不能删。\n" +
+                                "· 权限：用到才申请；转账、删除、发消息、付款" +
+                                "都会先问你，点停止立刻停。",
+                                color = Ink, fontSize = 13.sp, lineHeight = 19.sp)
+                            }
+                            SectionCard("版本与更新", "") {
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                            Text("Aperio v0.52.0（73）", color = Ink, fontSize = 15.sp,
                                 modifier = Modifier.weight(1f))
                             Text("检查更新", color = Accent, fontSize = 14.sp,
                                 modifier = Modifier.clickable {
@@ -2324,7 +2545,7 @@ class MainActivity : ComponentActivity() {
                                                         ?.split(".")
                                                         ?.map {
                                                             it.toIntOrNull() ?: 0
-                                                        } ?: listOf(0, 35, 1)
+                                                        } ?: listOf(0, 52, 0)
                                                     a.indices.any { i ->
                                                         a[i] != b.getOrElse(i) { 0 } &&
                                                             a.take(i) == b.take(i) &&
@@ -2334,7 +2555,7 @@ class MainActivity : ComponentActivity() {
                                             notice = when {
                                                 latest == null ->
                                                     "检查更新失败：连不上 GitHub"
-                                                !newer -> "已是最新版 v0.51.2"
+                                                !newer -> "已是最新版 v0.52.0"
                                                 else -> "有新版 v" + latest +
                                                     "，已打开构建页"
                                             }
@@ -2346,14 +2567,27 @@ class MainActivity : ComponentActivity() {
                                     }.start()
                                 }.padding(horizontal = 8.dp, vertical = 6.dp))
                             }
+                            Text("包名 com.xlm.aperiolite（不变）· 固定签名覆盖安装，" +
+                                "本地模型、设置和接口配置都保留。更新前建议先备份一次。",
+                                color = SubInk, fontSize = 12.sp, lineHeight = 17.sp)
+                            }
+                            SectionCard("开源许可", "") {
+                            Text("Aperio 名称与浅蓝水彩图标同步自 AP1；AP1 是 Operit2 " +
+                                "的分支，原作者 AAswordman，按 AGPL-3.0 开源，" +
+                                "署名与许可信息保留不删。\n" +
+                                "第三方组件：AndroidX / Jetpack Compose、OkHttp、" +
+                                "ZXing 为 Apache-2.0；本地模型引擎等组件以各自" +
+                                "仓库的许可为准。\n" +
+                                "源码仓库：github.com/lxm5440-ai/AperioLite",
+                                color = Ink, fontSize = 12.sp, lineHeight = 18.sp)
                             }
                             }
                             if (settingsSection == "account") {
-                            // 账号四类：只留应用内能登录的，每类一个入口
+                            // 账号两类：只留应用内能登录的，每类一个入口
                             SectionCard("账号", "") {
                             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                listOf("github" to "GitHub", "jianguoyun" to "坚果云",
-                                    "email" to "邮箱", "custom" to "自定义").forEach { (id, label) ->
+                                listOf("github" to "GitHub",
+                                    "custom" to "自定义").forEach { (id, label) ->
                                     Box(
                                         Modifier.weight(1f).clip(RoundedCornerShape(999.dp))
                                             .background(if (acctType == id) Accent
@@ -2373,10 +2607,13 @@ class MainActivity : ComponentActivity() {
                                 }
                             }
                             if (acctType == "github") {
+                                Text("可选兜底：新用户不用填，扫码连接 Muse 即可；" +
+                                    "已填的保留可用（GitHub 备份/电脑远程走它）",
+                                    color = SubInk, fontSize = 13.sp)
                                 Button(
                                     onClick = {
                                         val url =
-                                            "https://github.com/settings/tokens/new?description=AP2&scopes=repo"
+                                            "https://github.com/settings/tokens/new?description=Aperio&scopes=repo"
                                         if (!openCustomTab(url)) browserUrl = url
                                     },
                                     colors = ButtonDefaults.buttonColors(
@@ -2390,7 +2627,7 @@ class MainActivity : ComponentActivity() {
                                 OutlinedButton(
                                     onClick = {
                                         browserUrl =
-                                            "https://github.com/settings/tokens/new?description=AP2&scopes=repo"
+                                            "https://github.com/settings/tokens/new?description=Aperio&scopes=repo"
                                     },
                                     shape = RoundedCornerShape(16.dp),
                                     modifier = Modifier.fillMaxWidth().heightIn(min = 44.dp)
@@ -2399,16 +2636,9 @@ class MainActivity : ComponentActivity() {
                             OutlinedTextField(acctId, { acctId = it },
                                 label = { Text(when (acctType) {
                                     "github" -> "GitHub 用户名（不是邮箱）"
-                                    "custom" -> "接口地址"
-                                    else -> "邮箱"
+                                    else -> "接口地址"
                                 }) },
                                 modifier = Modifier.fillMaxWidth(), shape = RoundedCornerShape(16.dp))
-                            if (acctType == "email") {
-                                OutlinedTextField(acctServer, { acctServer = it },
-                                    label = { Text("邮件服务器（可空）") },
-                                    modifier = Modifier.fillMaxWidth(),
-                                    shape = RoundedCornerShape(16.dp))
-                            }
                             OutlinedTextField(acctSecret, { acctSecret = it },
                                 label = { Text(when {
                                     acctType == "github" &&
@@ -2416,52 +2646,33 @@ class MainActivity : ComponentActivity() {
                                         "令牌（已保存）"
                                     acctType == "github" -> "令牌（粘贴回来）"
                                     store.accountConfigured(acctType) ->
-                                        "密钥/授权码（已保存）"
-                                    else -> "密钥/授权码"
+                                        "密钥（已保存）"
+                                    else -> "密钥"
                                 }) },
                                 visualTransformation = PasswordVisualTransformation(),
                                 modifier = Modifier.fillMaxWidth(), shape = RoundedCornerShape(16.dp))
                             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                if (acctType != "github") {
-                                OutlinedButton(onClick = {
-                                    val url = when (acctType) {
-                                        "github" -> "https://github.com/settings/tokens"
-                                        "jianguoyun" -> "https://www.jianguoyun.com/"
-                                        "email" -> "https://mail.qq.com/"
-                                        else -> ""
-                                    }
-                                    if (url.isEmpty()) notice = "自定义接口没有统一注册入口"
-                                    else if (!openCustomTab(url)) browserUrl = url
-                                }, shape = RoundedCornerShape(16.dp),
-                                    modifier = Modifier.weight(1f).heightIn(min = 46.dp), contentPadding = PaddingValues(horizontal = 8.dp, vertical = 6.dp)) {
-                                    Text("注册", color = Accent)
-                                }
-                                }
                                 OutlinedButton(onClick = {
                                     if (cloudBusy) {
-                                        notice = "云备份处理中，办完再改账号"
+                                        notice = "备份处理中，办完再改账号"
                                         return@OutlinedButton
                                     }
                                     val id = acctId.trim()
                                     val problem = when {
                                         id.isEmpty() -> "先填" + when (acctType) {
                                             "github" -> " GitHub 用户名"
-                                            "custom" -> "接口地址"
-                                            else -> "邮箱"
+                                            else -> "接口地址"
                                         }
                                         acctType == "github" && "@" in id ->
                                             "填 GitHub 用户名，不是邮箱"
                                         acctType == "github" &&
                                             !id.matches(Regex("[A-Za-z0-9-]+")) ->
                                             "GitHub 用户名不对：只能是字母、数字和横线"
-                                        (acctType == "jianguoyun" || acctType == "email") &&
-                                            ("@" !in id || "." !in id.substringAfter("@")) ->
-                                            "邮箱格式不对，检查一下"
                                         acctType == "custom" && !id.startsWith("https://") ->
                                             "接口地址要以 https:// 开头（加密连接）"
                                         acctSecret.isBlank() &&
                                             !store.accountConfigured(acctType) ->
-                                            "先填密钥/授权码"
+                                            "先填密钥"
                                         else -> ""
                                     }
                                     if (problem.isNotEmpty()) {
@@ -2487,18 +2698,20 @@ class MainActivity : ComponentActivity() {
                                     modifier = Modifier.weight(1f).heightIn(min = 46.dp), contentPadding = PaddingValues(horizontal = 8.dp, vertical = 6.dp)) {
                                     Text("保存", color = Accent)
                                 }
-                                if (acctType == "github" || acctType == "custom" || acctType == "email") {
+                                if (acctType == "github" || acctType == "custom") {
                                     OutlinedButton(onClick = {
                                         if (acctBusy) return@OutlinedButton
                                         val secret = acctSecret.trim().ifEmpty {
                                             store.accountSecret(acctType)
                                         }
                                         if (acctId.isBlank() || secret.isBlank()) {
-                                            notice = "先填用户名和令牌，再验证"
+                                            notice = if (acctType == "github")
+                                                "先填用户名和令牌，再验证"
+                                                else "先填接口地址和密钥，再验证"
                                             return@OutlinedButton
                                         }
                                         acctBusy = true; notice = "正在验证…"
-                                        verifyAccount(acctType, acctId, secret, acctServer) {
+                                        verifyAccount(acctType, acctId, secret) {
                                             acctBusy = false; notice = it
                                         }
                                     }, enabled = !acctBusy,
@@ -2509,7 +2722,7 @@ class MainActivity : ComponentActivity() {
                                     }
                                 }
                                 OutlinedButton(onClick = {
-                                    if (cloudBusy) notice = "云备份处理中，办完再改账号"
+                                    if (cloudBusy) notice = "备份处理中，办完再改账号"
                                     else showClearAcctConfirm = true
                                 }, shape = RoundedCornerShape(16.dp),
                                     modifier = Modifier.weight(1f).heightIn(min = 46.dp), contentPadding = PaddingValues(horizontal = 8.dp, vertical = 6.dp)) {
@@ -2539,12 +2752,243 @@ class MainActivity : ComponentActivity() {
                             }
                             }
                             if (settingsSection == "backup") {
-                            // 云备份：登录后一键备份/恢复，自动周期覆盖旧包
-                            SectionCard("备份", "") {
+                            // 备份/恢复分别三选一：Muse 中转（默认，扫码配对一次）、
+                            // GitHub（已填令牌兜底）、本地文件
+                            fun startBackup() {
+                                if (cloudBusy) return
+                                backupPw = backupPw.trim()
+                                if (backupPw.length < 10) {
+                                    cloudStatus = "备份密码至少 10 位，未备份"
+                                    return
+                                }
+                                if (backupTarget == "muse" &&
+                                    !MuseRelay.hasPairing(store)) {
+                                    cloudStatus =
+                                        "还没连接 Muse：扫码配对一次即可，不用填令牌"
+                                    launchPairScan("扫 Muse 连接码")
+                                    return
+                                }
+                                if (backupTarget == "github" &&
+                                    !store.accountConfigured("github")) {
+                                    cloudStatus = "GitHub 还没填令牌：" +
+                                        "可选 Muse 中转或本地文件；" +
+                                        "要用 GitHub 再去设置→账号填一次"
+                                    return
+                                }
+                                store.backupPassword = backupPw
+                                if (store.backupPassword != backupPw) {
+                                    cloudStatus =
+                                        "备份密码加密保存失败，未备份，稍后再试"
+                                    return
+                                }
+                                cloudBusy = true
+                                cloudStatus = when (backupTarget) {
+                                    "muse" -> "正在经 Muse 中转备份…"
+                                    "github" -> "正在备份到 GitHub…"
+                                    else -> "正在打包加密备份…"
+                                }
+                                val route = backupTarget
+                                Thread {
+                                    if (route == "local") {
+                                        val (envelope, sealError) =
+                                            LocalBackup.seal(
+                                                store.exportBackup(), backupPw)
+                                        runOnUiThread {
+                                            if (envelope == null) {
+                                                cloudBusy = false
+                                                cloudStatus = sealError
+                                                store.cloudLastStatus =
+                                                    cloudStatus
+                                            } else {
+                                                pendingLocalEnvelope = envelope
+                                                cloudStatus =
+                                                    "选个位置保存备份文件"
+                                                runCatching {
+                                                    localBackupLauncher.launch(
+                                                        LocalBackup.FILE_NAME)
+                                                }.onFailure {
+                                                    cloudBusy = false
+                                                    pendingLocalEnvelope = ""
+                                                    cloudStatus =
+                                                        "打不开文件选择器，未备份"
+                                                    store.cloudLastStatus =
+                                                        cloudStatus
+                                                }
+                                            }
+                                        }
+                                    } else {
+                                        val r = if (route == "muse") {
+                                            MuseRelayBackup(store).backupNow(
+                                                store.exportBackup(), backupPw)
+                                        } else {
+                                            GithubBackup(
+                                                { store.accountId("github") },
+                                                { store.accountSecret("github") },
+                                                { store.museRelayRepo }
+                                            ).backupNow(
+                                                store.exportBackup(), backupPw)
+                                        }
+                                        runOnUiThread {
+                                            cloudBusy = false
+                                            if (r.ok) store.cloudLastAt =
+                                                System.currentTimeMillis()
+                                            store.cloudLastStatus = r.text
+                                            cloudStatus = r.text
+                                            nodeInboxTick++
+                                        }
+                                    }
+                                }.start()
+                            }
+                            fun startRestoreCheck() {
+                                if (cloudBusy) return
+                                backupPw = backupPw.trim()
+                                when {
+                                    busy -> cloudStatus =
+                                        "正忙着，等当前任务办完再恢复"
+                                    backupPw.length < 10 -> cloudStatus =
+                                        "备份密码至少 10 位，未恢复"
+                                    restoreSource == "muse" &&
+                                        !MuseRelay.hasPairing(store) -> {
+                                        cloudStatus =
+                                            "还没连接 Muse：扫码配对一次即可，不用填令牌"
+                                        launchPairScan("扫 Muse 连接码")
+                                    }
+                                    restoreSource == "github" &&
+                                        !store.accountConfigured("github") ->
+                                        cloudStatus = "GitHub 还没填令牌：" +
+                                            "可选 Muse 中转或本地文件；" +
+                                            "要用 GitHub 再去设置→账号填一次"
+                                    else -> showRestoreConfirm = true
+                                }
+                            }
+                            SectionCard("备份与恢复", "") {
+                            val museTick = nodeInboxTick
+                            if (MuseRelay.isPaired(store)) {
+                                Text("Muse 已连接：备份/恢复一键完成，" +
+                                    "加密包经中转队列交给 Muse 保存/回传",
+                                    color = SubInk, fontSize = 13.sp)
+                            } else if (MuseRelay.hasPairing(store)) {
+                                Text("已扫码连接 Muse，还没同步成功：" +
+                                    "点立即同步，通了就能一键备份/恢复",
+                                    color = SubInk, fontSize = 13.sp)
+                                OutlinedButton(onClick = {
+                                    if (!cloudBusy) {
+                                        cloudBusy = true
+                                        cloudStatus = "正在同步 Muse 中转…"
+                                        Thread {
+                                            val (ok, msg) =
+                                                MuseRelay.sync(store)
+                                            runOnUiThread {
+                                                cloudBusy = false
+                                                nodeInboxTick++
+                                                cloudStatus = if (ok) {
+                                                    "Muse 已连接，可一键备份/恢复"
+                                                } else msg
+                                            }
+                                        }.start()
+                                    }
+                                }, enabled = !cloudBusy,
+                                    shape = RoundedCornerShape(16.dp),
+                                    modifier = Modifier.fillMaxWidth()
+                                        .heightIn(min = 44.dp),
+                                    contentPadding = PaddingValues(
+                                        horizontal = 8.dp, vertical = 6.dp)) {
+                                    Text("立即同步", color = Accent)
+                                }
+                            } else {
+                                Text("还没连接 Muse：扫码配对一次，之后备份/恢复" +
+                                    "一键完成，不用填 GitHub 令牌。" +
+                                    "也可以选 GitHub（已填令牌）或本地文件",
+                                    color = SubInk, fontSize = 13.sp)
+                                Button(onClick = {
+                                    launchPairScan("扫 Muse 连接码")
+                                }, colors = ButtonDefaults.buttonColors(
+                                    containerColor = Accent),
+                                    shape = RoundedCornerShape(16.dp),
+                                    modifier = Modifier.fillMaxWidth()
+                                        .heightIn(min = 48.dp),
+                                    contentPadding = PaddingValues(
+                                        horizontal = 8.dp, vertical = 6.dp)) {
+                                    Text("扫码连接 Muse", fontSize = 16.sp)
+                                }
+                            }
+                            Row(
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Text("备份到", color = Ink, fontSize = 14.sp,
+                                    modifier = Modifier.width(52.dp))
+                                listOf("muse" to "Muse 中转",
+                                    "github" to "GitHub",
+                                    "local" to "本地文件")
+                                    .forEach { (route, label) ->
+                                        Box(
+                                            Modifier.weight(1f)
+                                                .clip(RoundedCornerShape(999.dp))
+                                                .background(
+                                                    if (backupTarget == route)
+                                                        Accent
+                                                    else Color.White
+                                                        .copy(alpha = 0.8f))
+                                                .clickable {
+                                                    backupTarget = route
+                                                    store.backupTarget = route
+                                                }
+                                                .padding(vertical = 7.dp),
+                                            contentAlignment = Alignment.Center
+                                        ) {
+                                            Text(label, fontSize = 13.sp,
+                                                color = if (backupTarget == route)
+                                                    Color.White else Ink)
+                                        }
+                                    }
+                            }
+                            Row(
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Text("恢复自", color = Ink, fontSize = 14.sp,
+                                    modifier = Modifier.width(52.dp))
+                                listOf("muse" to "Muse 中转",
+                                    "github" to "GitHub",
+                                    "local" to "本地文件")
+                                    .forEach { (route, label) ->
+                                        Box(
+                                            Modifier.weight(1f)
+                                                .clip(RoundedCornerShape(999.dp))
+                                                .background(
+                                                    if (restoreSource == route)
+                                                        Accent
+                                                    else Color.White
+                                                        .copy(alpha = 0.8f))
+                                                .clickable {
+                                                    restoreSource = route
+                                                    store.restoreSource = route
+                                                }
+                                                .padding(vertical = 7.dp),
+                                            contentAlignment = Alignment.Center
+                                        ) {
+                                            Text(label, fontSize = 13.sp,
+                                                color = if (restoreSource == route)
+                                                    Color.White else Ink)
+                                        }
+                                    }
+                            }
+                            Text(when (backupTarget) {
+                                "muse" -> "备份：加密包经 Muse 中转队列保存，覆盖旧备份"
+                                "github" -> "备份：加密包存 GitHub 私有仓库" +
+                                    "（中转仓库私有就复用，没有自动创建 ap2-backup）"
+                                else -> "备份：加密包存到你选的本地文件，自己保管"
+                            } + "；" + when (restoreSource) {
+                                "muse" -> "恢复：请 Muse 把备份包回传回来"
+                                "github" -> "恢复：从 GitHub 私有仓库下载"
+                                else -> "恢复：选之前保存的备份文件"
+                            }, color = SubInk, fontSize = 12.sp)
                             OutlinedTextField(backupPw, { backupPw = it },
-                                label = { Text("备份密码") },
+                                label = { Text("备份密码（至少 10 位，记住它）") },
                                 visualTransformation = PasswordVisualTransformation(),
-                                modifier = Modifier.fillMaxWidth(), shape = RoundedCornerShape(16.dp))
+                                modifier = Modifier.fillMaxWidth(),
+                                shape = RoundedCornerShape(16.dp))
                             Row(
                                 horizontalArrangement = Arrangement.spacedBy(6.dp),
                                 verticalAlignment = Alignment.CenterVertically
@@ -2571,83 +3015,71 @@ class MainActivity : ComponentActivity() {
                                         }
                                     }
                             }
+                            if (backupTarget == "local") {
+                                Text("本地文件要手动选位置，不能自动备份；" +
+                                    "自动备份只对 Muse 中转/GitHub 生效",
+                                    color = SubInk, fontSize = 12.sp)
+                            }
                             if (cloudStatus.isNotEmpty())
                                 Text(cloudStatus, color = SubInk, fontSize = 13.sp)
-                            OutlinedButton(onClick = {
-                                if (cloudBusy) return@OutlinedButton
-                                if (!store.accountConfigured("jianguoyun")) {
-                                    cloudStatus = "未填坚果云账号"
-                                    return@OutlinedButton
+                            if (backupTarget == "github" ||
+                                restoreSource == "github") {
+                                OutlinedButton(onClick = {
+                                    if (cloudBusy) return@OutlinedButton
+                                    if (!store.accountConfigured("github")) {
+                                        cloudStatus = "GitHub 还没填令牌：" +
+                                            "可选 Muse 中转或本地文件；" +
+                                            "要用 GitHub 再去设置→账号填一次"
+                                        return@OutlinedButton
+                                    }
+                                    cloudBusy = true
+                                    cloudStatus = "正在验证 GitHub 账号…"
+                                    Thread {
+                                        val r = GithubBackup(
+                                            { store.accountId("github") },
+                                            { store.accountSecret("github") },
+                                            { store.museRelayRepo }
+                                        ).testLogin()
+                                        runOnUiThread {
+                                            cloudBusy = false
+                                            cloudStatus = r.text
+                                        }
+                                    }.start()
+                                }, enabled = !cloudBusy,
+                                    shape = RoundedCornerShape(16.dp),
+                                    modifier = Modifier.fillMaxWidth()
+                                        .heightIn(min = 44.dp),
+                                    contentPadding = PaddingValues(
+                                        horizontal = 8.dp, vertical = 6.dp)) {
+                                    Text("验证 GitHub 账号", color = Accent)
                                 }
-                                cloudBusy = true; cloudStatus = "正在验证坚果云账号…"
-                                Thread {
-                                    val r = JianguoyunBackup(
-                                        { store.accountId("jianguoyun") },
-                                        { store.accountSecret("jianguoyun") }
-                                    ).testLogin()
-                                    runOnUiThread { cloudBusy = false; cloudStatus = r.text }
-                                }.start()
-                            }, enabled = !cloudBusy, shape = RoundedCornerShape(16.dp),
-                                modifier = Modifier.fillMaxWidth().heightIn(min = 44.dp), contentPadding = PaddingValues(horizontal = 8.dp, vertical = 6.dp)) {
-                                Text("验证账号", color = Accent)
                             }
                             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                                 Button(
-                                    onClick = {
-                                        if (cloudBusy) return@Button
-                                        backupPw = backupPw.trim()
-                                        if (backupPw.length < 10) {
-                                            cloudStatus = "备份密码至少 10 位，未备份"
-                                            return@Button
-                                        }
-                                        if (!store.accountConfigured("jianguoyun")) {
-                                            cloudStatus = "未填坚果云账号"
-                                            return@Button
-                                        }
-                                        store.backupPassword = backupPw
-                                        if (store.backupPassword != backupPw) {
-                                            cloudStatus = "备份密码加密保存失败，未备份，稍后再试"
-                                            return@Button
-                                        }
-                                        cloudBusy = true; cloudStatus = "正在备份…"
-                                        Thread {
-                                            val r = JianguoyunBackup(
-                                                { store.accountId("jianguoyun") },
-                                                { store.accountSecret("jianguoyun") }
-                                            ).backupNow(store.exportBackup(), backupPw)
-                                            runOnUiThread {
-                                                cloudBusy = false
-                                                if (r.ok) store.cloudLastAt =
-                                                    System.currentTimeMillis()
-                                                store.cloudLastStatus = r.text
-                                                cloudStatus = r.text
-                                            }
-                                        }.start()
-                                    },
+                                    onClick = { startBackup() },
                                     enabled = !cloudBusy,
-                                    colors = ButtonDefaults.buttonColors(containerColor = Accent),
+                                    colors = ButtonDefaults.buttonColors(
+                                        containerColor = Accent),
                                     shape = RoundedCornerShape(16.dp),
-                                    modifier = Modifier.weight(1f).heightIn(min = 44.dp)
-                                , contentPadding = PaddingValues(horizontal = 8.dp, vertical = 6.dp)) { Text(if (cloudBusy) "处理中…" else "备份") }
+                                    modifier = Modifier.weight(1f)
+                                        .heightIn(min = 48.dp),
+                                    contentPadding = PaddingValues(
+                                        horizontal = 8.dp, vertical = 6.dp)) {
+                                    Text(if (cloudBusy) "处理中…"
+                                        else if (backupTarget == "muse")
+                                            "一键备份" else "备份")
+                                }
                                 OutlinedButton(
-                                    onClick = {
-                                        if (cloudBusy) return@OutlinedButton
-                                        backupPw = backupPw.trim()
-                                        when {
-                                            busy -> cloudStatus =
-                                                "正忙着，等当前任务办完再恢复"
-                                            backupPw.length < 10 -> cloudStatus =
-                                                "备份密码至少 10 位，未恢复"
-                                            !store.accountConfigured("jianguoyun") ->
-                                                cloudStatus =
-                                                    "未填坚果云账号"
-                                            else -> showRestoreConfirm = true
-                                        }
-                                    },
+                                    onClick = { startRestoreCheck() },
                                     enabled = !cloudBusy,
                                     shape = RoundedCornerShape(16.dp),
-                                    modifier = Modifier.weight(1f).heightIn(min = 44.dp)
-                                , contentPadding = PaddingValues(horizontal = 8.dp, vertical = 6.dp)) { Text("恢复", color = Accent) }
+                                    modifier = Modifier.weight(1f)
+                                        .heightIn(min = 48.dp),
+                                    contentPadding = PaddingValues(
+                                        horizontal = 8.dp, vertical = 6.dp)) {
+                                    Text(if (restoreSource == "muse")
+                                        "一键恢复" else "恢复", color = Accent)
+                                }
                             }
                             }
                             }
@@ -2746,7 +3178,7 @@ class MainActivity : ComponentActivity() {
                                         " 个，和核心工具走同一确认闸门。",
                                         color = SubInk, fontSize = 13.sp)
                                 }
-                                Text("AP2 是安卓版：鸿蒙/苹果的插件不支持，这里不摆入口。",
+                                Text("Aperio 是安卓版：鸿蒙/苹果的插件不支持，这里不摆入口。",
                                     color = SubInk, fontSize = 13.sp)
                                 SectionCard("添加代码插件",
                                     "真 JS 代码：exports.run(params, host) 返回结果；" +
@@ -2837,17 +3269,13 @@ class MainActivity : ComponentActivity() {
                                             val museTick = nodeInboxTick
                                             DeviceStatusLine(
                                                 "Muse：" + when {
-                                                    !store.accountConfigured(
-                                                        store.museRelayProvider) ->
-                                                        "未登录中转账号"
-                                                    store.museRelayLastSync > 0 ->
-                                                        "云端中转已同步"
-                                                    store.museRelaySecret
-                                                        .isNotEmpty() ->
-                                                        "已配对，待同步"
-                                                    else -> "未配对"
+                                                    MuseRelay.isPaired(store) ->
+                                                        "已连接 · 自动同步中"
+                                                    MuseRelay.hasPairing(store) ->
+                                                        "已扫码，待同步"
+                                                    else -> "未连接 · 扫码配对"
                                                 },
-                                                store.museRelayLastSync > 0)
+                                                MuseRelay.isPaired(store))
                                         }
                                         Box(
                                             Modifier.clip(RoundedCornerShape(999.dp))
@@ -2921,10 +3349,7 @@ class MainActivity : ComponentActivity() {
                                     if (pcLinkMode == "lan") {
                                     Button(
                                         onClick = {
-                                            val intent = com.google.zxing.integration.android.IntentIntegrator(this@MainActivity)
-                                                .setDesiredBarcodeFormats(com.google.zxing.integration.android.IntentIntegrator.QR_CODE)
-                                                .setPrompt("扫电脑端二维码").setBeepEnabled(false).createScanIntent()
-                                            pairScanLauncher.launch(intent)
+                                            launchPairScan("扫电脑端二维码")
                                         },
                                         enabled = !pcBusy,
                                         colors = ButtonDefaults.buttonColors(
@@ -2977,8 +3402,8 @@ class MainActivity : ComponentActivity() {
                                             color = SubInk, fontSize = 13.sp)
                                         Text("远程状态：" + when {
                                             !store.accountConfigured(
-                                                museRelayProvider) ->
-                                                "先在下面 Muse 接入登录中转账号"
+                                                "github") ->
+                                                "电脑云端远程需已填 GitHub 令牌兜底，或用局域网直连"
                                             !PcRelay.isPaired(store) ->
                                                 "未配对"
                                             System.currentTimeMillis() -
@@ -3005,10 +3430,7 @@ class MainActivity : ComponentActivity() {
                                                 Text("连接电脑")
                                             }
                                             OutlinedButton(onClick = {
-                                                val intent = com.google.zxing.integration.android.IntentIntegrator(this@MainActivity)
-                                                    .setDesiredBarcodeFormats(com.google.zxing.integration.android.IntentIntegrator.QR_CODE)
-                                                    .setPrompt("扫电脑端配对码").setBeepEnabled(false).createScanIntent()
-                                                pairScanLauncher.launch(intent)
+                                                launchPairScan("扫电脑端配对码")
                                             }, shape = RoundedCornerShape(
                                                 16.dp),
                                                 modifier = Modifier
@@ -3021,8 +3443,7 @@ class MainActivity : ComponentActivity() {
                                             val payload = JSONObject()
                                                 .put("app", "AP2")
                                                 .put("kind", "pc-relay")
-                                                .put("provider",
-                                                    museRelayProvider)
+                                                .put("provider", "github")
                                                 .put("repo", museRelayRepo)
                                                 .put("secret", PcRelay
                                                     .ensureSecret(store))
@@ -3048,7 +3469,7 @@ class MainActivity : ComponentActivity() {
                                                         .ClipboardManager
                                                 cm.setPrimaryClip(
                                                     android.content.ClipData
-                                                        .newPlainText("AP2",
+                                                        .newPlainText("Aperio",
                                                             payload))
                                                 notice =
                                                     "已复制电脑配对信息，粘贴到电脑端一次即可"
@@ -3199,107 +3620,29 @@ class MainActivity : ComponentActivity() {
                                             }
                                     }
                                     if (museLinkMode == "cloud") {
-                                        Row(horizontalArrangement =
-                                            Arrangement.spacedBy(6.dp),
+                                        // 扫码配对一次完成：连接码带齐中转信息，
+                                        // 不填令牌；已填令牌保留作 GitHub 兜底
+                                        val museCardTick = nodeInboxTick
+                                        Text(when {
+                                            MuseRelay.isPaired(store) ->
+                                                "Muse 已连接 · 自动同步中，备份/恢复一键完成"
+                                            MuseRelay.hasPairing(store) ->
+                                                "已扫码连接，点立即同步确认"
+                                            else ->
+                                                "扫 Muse 给的连接码一次即可，不用填任何东西"
+                                        }, color = SubInk, fontSize = 13.sp)
+                                        Button(onClick = {
+                                            launchPairScan("扫 Muse 连接码")
+                                        }, colors = ButtonDefaults.buttonColors(
+                                            containerColor = Accent),
+                                            shape = RoundedCornerShape(999.dp),
                                             modifier = Modifier.fillMaxWidth()
-                                                .clip(RoundedCornerShape(999.dp))
-                                                .background(Color(0xFFE3F0FF))
-                                                .padding(4.dp)) {
-                                            listOf("jianguoyun" to "坚果云",
-                                                "github" to "GitHub")
-                                                .forEach { (prov, label) ->
-                                                    val provLabel = label +
-                                                        if (store
-                                                            .accountConfigured(
-                                                                prov))
-                                                            " · 已登录"
-                                                        else " · 未登录"
-                                                    if (museRelayProvider ==
-                                                        prov) {
-                                                        Button(onClick = {},
-                                                            colors =
-                                                                ButtonDefaults
-                                                                    .buttonColors(
-                                                                        containerColor =
-                                                                            Accent),
-                                                            shape =
-                                                                RoundedCornerShape(
-                                                                    999.dp),
-                                                            modifier = Modifier
-                                                                .weight(1f)
-                                                                .heightIn(min = 44.dp), contentPadding = PaddingValues(horizontal = 8.dp, vertical = 6.dp)) {
-                                                            Text(provLabel)
-                                                        }
-                                                    } else {
-                                                        OutlinedButton(
-                                                            onClick = {
-                                                                museRelayProvider =
-                                                                    prov
-                                                                store
-                                                                    .museRelayProvider =
-                                                                    prov
-                                                            }, shape =
-                                                                RoundedCornerShape(
-                                                                    999.dp),
-                                                            modifier = Modifier
-                                                                .weight(1f)
-                                                                .heightIn(min = 44.dp), contentPadding = PaddingValues(horizontal = 8.dp, vertical = 6.dp)) {
-                                                            Text(provLabel,
-                                                                color = Accent)
-                                                        }
-                                                    }
-                                                }
-                                        }
-                                        if (museRelayProvider == "github") {
-                                            OutlinedTextField(museRelayRepo,
-                                                { museRelayRepo = it
-                                                  store.museRelayRepo = it },
-                                                label = { Text(
-                                                    "中转仓库名（建议私有仓库）") },
-                                                modifier = Modifier.fillMaxWidth(),
-                                                shape = RoundedCornerShape(999.dp))
-                                        }
-                                        Text(
-                                            if (!store.accountConfigured(
-                                                    museRelayProvider))
-                                                "先在设置→账号登录" +
-                                                    if (museRelayProvider ==
-                                                        "github") " GitHub"
-                                                    else "坚果云"
-                                            else if (store.museRelayLastSync > 0)
-                                                "已配对 · 自动同步中"
-                                            else "已登录 · 复制配对给 Muse 一次",
-                                            color = SubInk, fontSize = 13.sp)
-                                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                            Button(onClick = { showPairQr = !showPairQr },
-                                                colors = ButtonDefaults.buttonColors(containerColor = Accent),
-                                                shape = RoundedCornerShape(999.dp),
-                                                modifier = Modifier.weight(1f).heightIn(min = 48.dp), contentPadding = PaddingValues(horizontal = 8.dp, vertical = 6.dp)) {
-                                                Text("连接 Muse")
-                                            }
-                                            OutlinedButton(onClick = {
-                                                val intent = com.google.zxing.integration.android.IntentIntegrator(this@MainActivity)
-                                                    .setDesiredBarcodeFormats(com.google.zxing.integration.android.IntentIntegrator.QR_CODE)
-                                                    .setPrompt("扫对方配对码").setBeepEnabled(false).createScanIntent()
-                                                pairScanLauncher.launch(intent)
-                                            }, shape = RoundedCornerShape(999.dp),
-                                                modifier = Modifier.weight(1f).heightIn(min = 48.dp), contentPadding = PaddingValues(horizontal = 8.dp, vertical = 6.dp)) {
-                                                Text("扫码配对", color = Accent)
-                                            }
-                                        }
-                                        if (showPairQr) {
-                                            val payload = JSONObject().put("app", "AP2")
-                                                .put("kind", "muse-relay")
-                                                .put("provider", museRelayProvider)
-                                                .put("repo", museRelayRepo)
-                                                .put("secret", MuseRelay.ensureSecret(store)).toString()
-                                            val qr = remember(payload) { pairQrBitmap(payload) }
-                                            if (qr != null) {
-                                                Image(qr.asImageBitmap(), contentDescription = "Muse 配对二维码",
-                                                    modifier = Modifier.fillMaxWidth().height(260.dp))
-                                            }
-                                            Text("截图发给 Muse 配对",
-                                                color = SubInk, fontSize = 13.sp)
+                                                .heightIn(min = 52.dp),
+                                            contentPadding = PaddingValues(
+                                                horizontal = 8.dp, vertical = 6.dp)) {
+                                            Text(if (MuseRelay.hasPairing(store))
+                                                "重新扫码连接 Muse"
+                                                else "扫码连接 Muse", fontSize = 16.sp)
                                         }
                                         Row(horizontalArrangement =
                                             Arrangement.spacedBy(6.dp),
@@ -3308,40 +3651,19 @@ class MainActivity : ComponentActivity() {
                                                 .background(Color(0xFFE3F0FF))
                                                 .padding(4.dp)) {
                                             OutlinedButton(onClick = {
-                                                val secret = MuseRelay
-                                                    .ensureSecret(store)
-                                                val where =
-                                                    if (museRelayProvider ==
-                                                        "github")
-                                                        "GitHub 仓库 " +
-                                                            museRelayRepo +
-                                                            " 的 ap2-muse-queue.enc"
-                                                    else "坚果云 AP2/muse-queue.enc"
-                                                val text = "AP2 Muse 云端中转：" +
-                                                    where + " 配对密钥：" +
-                                                    secret +
-                                                    " 队列为 AES-GCM 加密 JSON，解密后取 type=muse 任务，处理完写回 result/status"
-                                                val cm = getSystemService(
-                                                    android.content.Context
-                                                        .CLIPBOARD_SERVICE)
-                                                    as android.content
-                                                        .ClipboardManager
-                                                cm.setPrimaryClip(
-                                                    android.content.ClipData
-                                                        .newPlainText(
-                                                            "AP2", text))
-                                                notice =
-                                                    "已复制配对，发给 Muse 一次即可"
+                                                showPairQr = !showPairQr
                                             }, shape = RoundedCornerShape(999.dp),
                                                 modifier = Modifier.weight(1f)
-                                                    .heightIn(min = 48.dp), contentPadding = PaddingValues(horizontal = 8.dp, vertical = 6.dp)) {
-                                                Text("复制配对",
-                                                    color = Accent)
+                                                    .heightIn(min = 48.dp),
+                                                contentPadding = PaddingValues(
+                                                    horizontal = 8.dp,
+                                                    vertical = 6.dp)) {
+                                                Text("我的配对码", color = Accent)
                                             }
                                             Button(onClick = {
-                                                if (!store.accountConfigured(
-                                                        museRelayProvider)) {
-                                                    notice = "先登录账号再同步"
+                                                if (!MuseRelay.hasPairing(store)) {
+                                                    notice =
+                                                        "先扫码连接 Muse，再同步"
                                                 } else if (!museRelayBusy) {
                                                     museRelayBusy = true
                                                     Thread {
@@ -3359,10 +3681,54 @@ class MainActivity : ComponentActivity() {
                                                     containerColor = Accent),
                                                 shape = RoundedCornerShape(999.dp),
                                                 modifier = Modifier.weight(1f)
-                                                    .heightIn(min = 48.dp), contentPadding = PaddingValues(horizontal = 8.dp, vertical = 6.dp)) {
+                                                    .heightIn(min = 48.dp),
+                                                contentPadding = PaddingValues(
+                                                    horizontal = 8.dp,
+                                                    vertical = 6.dp)) {
                                                 Text(if (museRelayBusy)
                                                     "同步中…" else "立即同步")
                                             }
+                                        }
+                                        if (showPairQr) {
+                                            if (store.accountConfigured("github")) {
+                                                // 已填令牌兜底：截图给 Muse，
+                                                // Muse 用你的私有仓库中转
+                                                val payload = JSONObject()
+                                                    .put("app", "AP2")
+                                                    .put("kind", "muse-relay")
+                                                    .put("repo", museRelayRepo)
+                                                    .put("secret", MuseRelay
+                                                        .ensureSecret(store))
+                                                    .toString()
+                                                val qr = remember(payload) {
+                                                    pairQrBitmap(payload) }
+                                                if (qr != null) {
+                                                    Image(qr.asImageBitmap(),
+                                                        contentDescription =
+                                                            "Muse 配对二维码",
+                                                        modifier = Modifier
+                                                            .fillMaxWidth()
+                                                            .height(260.dp))
+                                                }
+                                                Text("已填令牌兜底：截图发给 Muse 配对",
+                                                    color = SubInk,
+                                                    fontSize = 13.sp)
+                                            } else {
+                                                Text("不用在这里填任何东西：" +
+                                                    "让 Muse 发连接码，扫一次就连好",
+                                                    color = SubInk,
+                                                    fontSize = 13.sp)
+                                            }
+                                        }
+                                        if (store.accountConfigured("github") ||
+                                            museRelayRepo.isNotBlank()) {
+                                            OutlinedTextField(museRelayRepo,
+                                                { museRelayRepo = it
+                                                  store.museRelayRepo = it },
+                                                label = { Text(
+                                                    "GitHub 中转仓库（已填令牌兜底，可空）") },
+                                                modifier = Modifier.fillMaxWidth(),
+                                                shape = RoundedCornerShape(999.dp))
                                         }
                                     }
                                     if (museLinkMode != "cloud") {
@@ -3400,7 +3766,7 @@ class MainActivity : ComponentActivity() {
                                     }
                                     if (nodeServerOn) {
                                         OutlinedButton(onClick = {
-                                            val text = "AP2 节点地址：" +
+                                            val text = "Aperio 节点地址：" +
                                                 (if (museLinkMode == "tailscale") NodeServer.tailscaleAddresses() else NodeServer.lanAddresses())
                                                     .joinToString("、") +
                                                 " 配对码：" + store.pcPairCode +
@@ -3412,7 +3778,7 @@ class MainActivity : ComponentActivity() {
                                                     .ClipboardManager
                                             cm.setPrimaryClip(
                                                 android.content.ClipData
-                                                    .newPlainText("AP2", text))
+                                                    .newPlainText("Aperio", text))
                                             notice = "已复制地址和配对码，发给 Muse 即可连接"
                                         }, shape = RoundedCornerShape(999.dp),
                                             modifier = Modifier.fillMaxWidth()
@@ -3499,7 +3865,7 @@ class MainActivity : ComponentActivity() {
                                         OutlinedButton(onClick = {
                                             if (museLinkMode == "cloud" &&
                                                 store.accountConfigured(
-                                                    museRelayProvider)) {
+                                                    "github")) {
                                                 notice = "同步中…"
                                                 Thread {
                                                     val (ok, msg) =
@@ -3716,7 +4082,7 @@ class MainActivity : ComponentActivity() {
                     }
                 }
             }
-            // 玻璃 AP2 已搬到顶部中间胶囊（模型配置），底部不再悬浮重复
+            // 玻璃 Aperio 已搬到顶部中间胶囊（模型配置），底部不再悬浮重复
             // 快捷模块添加/编辑：应用只选已接入的，脚本选已启用工具，命令填一句话
             if (showShortcutAdd) {
                 Dialog(onDismissRequest = { showShortcutAdd = false }) {
@@ -4847,7 +5213,7 @@ class MainActivity : ComponentActivity() {
                 }
             }
 
-            // 一键恢复确认：覆盖本地数据，先问清
+            // 一键恢复确认：覆盖本地数据，先问清；来源按恢复自选择走
             if (showRestoreConfirm) {
                 Dialog(onDismissRequest = { showRestoreConfirm = false }) {
                     Surface(shape = RoundedCornerShape(28.dp), color = Color.White,
@@ -4858,8 +5224,14 @@ class MainActivity : ComponentActivity() {
                         ) {
                             Text("一键恢复", color = Ink, fontSize = 18.sp,
                                 fontWeight = FontWeight.Bold)
-                            Text("从坚果云下载备份并覆盖本地聊天、设置和工作页。" +
-                                "密钥换机后需重填。确定恢复？",
+                            Text(when (restoreSource) {
+                                "muse" -> "请 Muse 经中转队列回传备份包，" +
+                                    "解密后覆盖本地聊天、设置和工作页。"
+                                "github" -> "从 GitHub 私有仓库下载备份，" +
+                                    "解密后覆盖本地聊天、设置和工作页。"
+                                else -> "选本地备份文件，解密后覆盖本地" +
+                                    "聊天、设置和工作页。"
+                            } + "密钥换机后需重填。确定恢复？",
                                 color = SubInk, fontSize = 15.sp)
                             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                                 OutlinedButton(
@@ -4870,56 +5242,48 @@ class MainActivity : ComponentActivity() {
                                 Button(
                                     onClick = {
                                         showRestoreConfirm = false
-                                        cloudBusy = true; cloudStatus = "正在恢复…"
-                                        Thread {
-                                            val (r, plain) = JianguoyunBackup(
-                                                { store.accountId("jianguoyun") },
-                                                { store.accountSecret("jianguoyun") }
-                                            ).restore(backupPw)
-                                            runOnUiThread {
-                                                cloudBusy = false
-                                                cloudStatus = if (r.ok && plain != null) {
-                                                    if (store.importBackup(plain)) {
-                                                        store.backupPassword = backupPw
-                                                        theme = store.theme
-                                                        wallpaperMode = store.wallpaperMode
-                                                        wallpaperBlur = store.wallpaperBlur
-                                                        wallpaperDim = store.wallpaperDim
-                                                        appearanceInBackup =
-                                                            store.appearanceInBackup
-                                                        appearanceTick++
-                                                        pcAddress = store.pcAddress
-                                                        msgs = store.loadHistory()
-                                                        workPages = store.loadWorkPages()
-                                                        TaskLog.restore(store.loadTaskLog())
-                                                        TaskLearning.restore(
-                                                            parseLearning(store.loadLearning()))
-                                                        refreshModelState()
-                                                        autoRead = store.autoRead
-                                                        memories = store.loadMemories()
-                                                        shortcuts = store.loadShortcuts()
-                                                        connectedApps =
-                                                            store.loadConnectedApps()
-                                                        favorites = store.loadFavorites()
-                                                        autoMemoryOn = store.autoMemory
-                                                        cloudAutoDays = store.cloudAutoDays
-                                                        acctId = store.accountId(acctType)
-                                                        acctServer =
-                                                            store.accountServer(acctType)
-                                                        acctSecret = ""
-                                                        // 刚恢复完别让自动备份立刻拿旧数据覆盖云端
-                                                        store.cloudLastAt =
-                                                            System.currentTimeMillis()
-                                                        PluginRegistry.clearAll()
-                                                        BuiltinPlugins.registerAll(this@MainActivity, 52)
-                                                        CapabilityScanner.invalidate()
-                                                        capabilityTick++
-                                                        "已一键恢复，密钥如失效请重填"
-                                                    } else "备份包校验失败，未覆盖本地数据"
-                                                } else r.text
-                                                store.cloudLastStatus = cloudStatus
+                                        if (restoreSource == "local") {
+                                            cloudStatus = "选本地备份文件"
+                                            runCatching {
+                                                localRestoreLauncher.launch(
+                                                    arrayOf("*/*"))
+                                            }.onFailure {
+                                                cloudStatus =
+                                                    "打不开文件选择器，未恢复"
                                             }
-                                        }.start()
+                                        } else {
+                                            cloudBusy = true
+                                            cloudStatus =
+                                                if (restoreSource == "muse") {
+                                                    "正在请 Muse 回传备份…"
+                                                } else {
+                                                    "正在从 GitHub 恢复…"
+                                                }
+                                            val route = restoreSource
+                                            Thread {
+                                                val (r, plain) =
+                                                    if (route == "muse") {
+                                                        MuseRelayBackup(store)
+                                                            .restore(backupPw)
+                                                    } else {
+                                                        GithubBackup(
+                                                            { store.accountId("github") },
+                                                            { store.accountSecret("github") },
+                                                            { store.museRelayRepo }
+                                                        ).restore(backupPw)
+                                                    }
+                                                runOnUiThread {
+                                                    cloudBusy = false
+                                                    nodeInboxTick++
+                                                    cloudStatus =
+                                                        if (r.ok && plain != null) {
+                                                            applyRestoredBackup(plain)
+                                                        } else r.text
+                                                    store.cloudLastStatus =
+                                                        cloudStatus
+                                                }
+                                            }.start()
+                                        }
                                     },
                                     colors = ButtonDefaults.buttonColors(containerColor = Accent),
                                     shape = RoundedCornerShape(16.dp),
@@ -5039,7 +5403,7 @@ class MainActivity : ComponentActivity() {
                                                         cm.setPrimaryClip(
                                                             android.content.ClipData
                                                                 .newPlainText(
-                                                                    "AP2", msg.text))
+                                                                    "Aperio", msg.text))
                                                         notice = "已复制"
                                                     }
                                                     "重写", "重新生成" -> {
@@ -5308,7 +5672,7 @@ class MainActivity : ComponentActivity() {
                                                     "消息信息" -> {
                                                         notice = (if (msg.role ==
                                                                 "user") "我的消息"
-                                                            else "AP2 回复") +
+                                                            else "Aperio 回复") +
                                                             " · 第 " + (idx + 1) +
                                                             " 条 · " +
                                                             msg.text.length + " 字"
@@ -5613,7 +5977,7 @@ class MainActivity : ComponentActivity() {
                                             pendingWorkId = null
                                             msgs = msgs + Msg(
                                                 "assistant",
-                                                "「${t.name}」属于禁止操作，AP2 不执行"
+                                                "「${t.name}」属于禁止操作，Aperio 不执行"
                                             )
                                             store.saveHistory(msgs)
                                             return@Button
@@ -5729,11 +6093,11 @@ class MainActivity : ComponentActivity() {
                                     ),
                                     "账号与备份" to listOf(
                                         Triple("account", "账号", ""),
-                                        Triple("backup", "备份", "")
+                                        Triple("backup", "备份", "中转/GitHub/本地")
                                     ),
                                     "其他" to listOf(
                                         Triple("log", "日志", ""),
-                                        Triple("about", "关于", "v0.51.2")
+                                        Triple("about", "关于", "v0.52.0")
                                     )
                                 ).forEach { (group, rows) ->
                                   key(group) {
@@ -6926,7 +7290,7 @@ class MainActivity : ComponentActivity() {
             ) {
                 Spacer(Modifier.height(if (compactHeight) 4.dp else 8.dp))
                 // 顶部一行：左 ☰ 侧边栏（设置唯一入口在侧边栏），中间玻璃胶囊管模型，
-                // 右通话/回台面。不再有右上角 AP2 头像，避免和侧边栏设置重复。
+                // 右通话/回台面。不再有右上角 Aperio 头像，避免和侧边栏设置重复。
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Box(
                         Modifier.clip(RoundedCornerShape(14.dp))
@@ -6936,7 +7300,7 @@ class MainActivity : ComponentActivity() {
                             .padding(horizontal = 14.dp, vertical = 6.dp)
                     ) { Text("☰", color = Ink, fontSize = 16.sp, fontWeight = FontWeight.Bold) }
                     Spacer(Modifier.width(10.dp))
-                    // 原底部玻璃 AP2 搬到顶部中间：胶囊显示模型+状态，点开模型配置/管理
+                    // 原底部玻璃 Aperio 搬到顶部中间：胶囊显示模型+状态，点开模型配置/管理
                     val glassFlow = rememberInfiniteTransition(label = "topGlass")
                     val glassPos by glassFlow.animateFloat(
                         initialValue = 0f, targetValue = 1f,
@@ -6973,15 +7337,16 @@ class MainActivity : ComponentActivity() {
                         }
                         Spacer(Modifier.width(8.dp))
                         Text(if (useMuse)
-                            "AP2 · Muse · 云端中转 · " + statusText
+                            "Aperio · Muse · 云端中转 · " + statusText
                             else if (useLocal)
-                            "AP2 · 本地 " + localName.ifBlank { "模型" } +
+                            "Aperio · 本地 " + localName.ifBlank { "模型" } +
                                 " · " + statusText
-                            else "AP2 · " + profileName + " " +
+                            else "Aperio · " + profileName + " " +
                             model.ifBlank { "未填模型" } + " · 思考" +
                             ThinkingLevel.label(thinking) + " · " + statusText,
                             color = Ink,
-                            fontSize = 13.sp, fontWeight = FontWeight.Bold, maxLines = 1)
+                            fontSize = 12.sp, fontWeight = FontWeight.Bold, maxLines = 1,
+                            overflow = TextOverflow.Ellipsis)
                     }
                     Spacer(Modifier.width(10.dp))
                     if (showSettings) {
@@ -7191,7 +7556,7 @@ class MainActivity : ComponentActivity() {
                                     android.content.Context.CLIPBOARD_SERVICE)
                                     as android.content.ClipboardManager
                                 cm.setPrimaryClip(android.content.ClipData
-                                    .newPlainText("AP2", text))
+                                    .newPlainText("Aperio", text))
                                 notice = "已复制所选"
                             }.padding(4.dp))
                         Text("转工作区", color = Accent, fontSize = 13.sp,
@@ -7340,7 +7705,7 @@ class MainActivity : ComponentActivity() {
                     OutlinedTextField(
                         input, { input = it },
                         modifier = Modifier.weight(1f),
-                        placeholder = { Text(if (zone == "work") "说个任务…" else "问问 AP2", color = SubInk) },
+                        placeholder = { Text(if (zone == "work") "说个任务…" else "问问 Aperio", color = SubInk) },
                         shape = RoundedCornerShape(24.dp),
                         singleLine = false, maxLines = 3
                     )
@@ -7907,7 +8272,7 @@ class MainActivity : ComponentActivity() {
                         contentScale = ContentScale.Crop,
                         modifier = Modifier.fillMaxSize())
                 } else {
-                    Text("AP2", color = Color.White,
+                    Text("A", color = Color.White,
                         fontSize = if (size < 60.dp) 12.sp else 16.sp,
                         fontWeight = FontWeight.Bold)
                 }
@@ -7945,11 +8310,11 @@ class MainActivity : ComponentActivity() {
         ) {
             if (bitmap != null) {
                 Image(bitmap.asImageBitmap(),
-                    contentDescription = if (isUser) "我的头像" else "AP2 头像",
+                    contentDescription = if (isUser) "我的头像" else "Aperio 头像",
                     contentScale = ContentScale.Crop,
                     modifier = Modifier.fillMaxSize())
             } else {
-                Text(if (isUser) "我" else "AP2", color = Color.White,
+                Text(if (isUser) "我" else "A", color = Color.White,
                     fontSize = if (isUser) 15.sp else 10.sp,
                     fontWeight = FontWeight.Bold)
             }
@@ -8117,18 +8482,17 @@ class MainActivity : ComponentActivity() {
 
     /** 验证 GitHub 令牌 / 自定义接口密钥能不能用，只读查询不改任何数据。 */
     private fun verifyAccount(
-        type: String, id: String, secret: String, server: String = "",
+        type: String, id: String, secret: String,
         done: (String) -> Unit
     ) {
         Thread {
-            val result = if (type == "email") verifyEmailImap(id, secret, server)
-            else try {
+            val result = try {
                 val req = when (type) {
                     "github" -> Request.Builder()
                         .url("https://api.github.com/user")
                         .header("Authorization", "Bearer " + secret)
                         .header("Accept", "application/vnd.github+json")
-                        .header("User-Agent", "AP2").build()
+                        .header("User-Agent", "Aperio").build()
                     else -> Request.Builder()
                         .url(normalizeModelBaseUrl(id) + "/models")
                         .header("Authorization", "Bearer " + secret).build()
@@ -8161,52 +8525,10 @@ class MainActivity : ComponentActivity() {
         }.start()
     }
 
-    /** 邮箱真验证：IMAP 加密连接登录一次再退出，不读邮件。 */
-    private fun verifyEmailImap(id: String, secret: String, server: String): String {
-        val email = id.trim()
-        val host = server.trim().ifEmpty {
-            when (email.substringAfter("@", "").lowercase()) {
-                "qq.com" -> "imap.qq.com"
-                "163.com" -> "imap.163.com"
-                "126.com" -> "imap.126.com"
-                "gmail.com" -> "imap.gmail.com"
-                "outlook.com", "hotmail.com" -> "outlook.office365.com"
-                else -> "imap." + email.substringAfter("@", "")
-            }
-        }
-        if (host.isBlank() || host.endsWith(".")) return "邮箱服务器不对，填邮件服务器再验证"
-        return try {
-            val socket = javax.net.ssl.SSLSocketFactory.getDefault()
-                .createSocket() as javax.net.ssl.SSLSocket
-            socket.connect(java.net.InetSocketAddress(host, 993), 10000)
-            socket.soTimeout = 10000
-            socket.use { s ->
-                val reader = s.inputStream.bufferedReader()
-                val writer = s.outputStream.bufferedWriter()
-                reader.readLine()
-                fun esc(v: String) = v.replace("\\", "\\\\").replace("\"", "\\\"")
-                writer.write("a001 LOGIN \"" + esc(email) + "\" \"" +
-                    esc(secret.trim()) + "\"\r\n")
-                writer.flush()
-                var line = reader.readLine() ?: ""
-                while (!line.startsWith("a001")) {
-                    line = reader.readLine() ?: break
-                }
-                runCatching {
-                    writer.write("a002 LOGOUT\r\n"); writer.flush()
-                }
-                if (line.startsWith("a001 OK")) "邮箱账号可用"
-                else "邮箱登录失败：检查授权码（不是登录密码）和服务器"
-            }
-        } catch (_: Exception) {
-            "连不上邮箱服务器：检查服务器地址和网络"
-        }
-    }
-
     private fun accountCapabilityNotes(store: Store): List<CapabilityItem> =
         listOf(
-            "github" to "账号·GitHub", "jianguoyun" to "账号·坚果云",
-            "email" to "账号·邮箱", "custom" to "账号·自定义接口"
+            "github" to "账号·GitHub",
+            "custom" to "账号·自定义接口"
         ).map { (type, label) ->
             val ok = store.accountConfigured(type)
             CapabilityItem(label, ok,
@@ -8252,8 +8574,8 @@ class MainActivity : ComponentActivity() {
             }
             val gen = ++streamGen
             val system = (if (heavy)
-                "你是 AP2，在本机运行。回答简洁，先拆步骤，没完成就明说。"
-                else "你是 AP2，在本机运行。用中文简洁回答，失败明说。") +
+                "你是 Aperio，在本机运行。回答简洁，先拆步骤，没完成就明说。"
+                else "你是 Aperio，在本机运行。用中文简洁回答，失败明说。") +
                 (if (contextHint.isEmpty()) "" else " " + contextHint)
             LocalEngine.chat(store.localModelPath, history, system,
                 onChunk = { chunk ->
@@ -8286,8 +8608,8 @@ class MainActivity : ComponentActivity() {
         else ""
         val arr = JSONArray()
         arr.put(JSONObject().put("role", "system").put("content",
-            (if (heavy) "你是 AP2，现在是工作区的重任务/长任务模式：先拆步骤，多步推进，每步验证结果，没完成就明说卡在哪，不要假装完成。危险操作等用户确认。"
-            else "你是 AP2，普通聊天全能力：能聊也能办事，能直达的工具直接用，失败明说，不要假装成功。") +
+            (if (heavy) "你是 Aperio，现在是工作区的重任务/长任务模式：先拆步骤，多步推进，每步验证结果，没完成就明说卡在哪，不要假装完成。危险操作等用户确认。"
+            else "你是 Aperio，普通聊天全能力：能聊也能办事，能直达的工具直接用，失败明说，不要假装成功。") +
                 (if (contextHint.isEmpty()) "" else " $contextHint") +
                 (if (thinkingHint.isEmpty()) "" else " $thinkingHint")))
         val hist = historyForModel(history, maxMsgs = 400,

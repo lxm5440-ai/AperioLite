@@ -1,0 +1,76 @@
+# Muse 中转：扫码配对 + 备份/恢复协议
+
+给 Muse 侧实现用。目标：用户扫码配对一次完成，不填 GitHub 令牌；
+已填令牌保留作 GitHub 兜底（直连备份/电脑远程），扫码不覆盖它。
+
+## 连接码（二维码 JSON）
+
+Muse 生成二维码，用户在 Aperio 备份页或设备空间扫一次：
+
+```json
+{"app":"AP2","kind":"muse-connect","secret":"<队列加密密钥,≥12位>",
+ "endpoint":"https://…/relay","queue":"<队列名,可空>"}
+```
+
+或走 GitHub 私有仓库中转（凭据由连接码带回、加密存本机）：
+
+```json
+{"app":"AP2","kind":"muse-connect","secret":"…",
+ "repo":"owner/repo","user":"owner","token":"<仓库读写凭据>"}
+```
+
+- `secret` 是队列 AES-GCM 加密密钥，只在手机和 Muse 手里，不随请求发出。
+- 旧码 `kind=muse-relay` 只有 `repo+secret` 时，只有手机已填令牌才配得上；
+  没填会提示重新发连接码，不会赶用户去填令牌。
+- 扫码成功后手机立即同步一次确认，备份/恢复默认切到 Muse 中转。
+
+## 中转文件通道
+
+- endpoint 形式：`GET {endpoint}?file=<文件名>` 取文件（404/空 = 还没有），
+  `PUT {endpoint}?file=<文件名>` 写文件覆盖；有队列名时带请求头
+  `X-AP2-Queue: <队列名>`。endpoint 本身是访问凭据，不要公开。
+- 仓库形式：GitHub Contents 接口读写仓库里的同名文件（大文件用 raw 接口取）。
+
+文件：
+
+- `ap2-muse-queue.enc`：任务队列，AES-GCM 加密 JSON 数组（信封
+  `{v,app,salt,iv,data}`，PBKDF2-HMAC-SHA256 120000 次派生密钥）。
+  两边轮询：拉取、按 id 合并（有 result/resultFile/终局 status 的版本优先）、写回。
+- `ap2-backup.json`：加密备份包（备份密码 PBKDF2+AES-GCM 信封），
+  Muse 只原样保存/回传，不要改内容，也解不开。
+- `ap2-backup-return-<时间>.json`：恢复时 Muse 写回的备份包副本，名字由任务指定。
+
+## 备份任务 backup-store
+
+手机先上传 `ap2-backup.json`，再在队列发：
+
+```json
+{"id":"backup-<ms>","type":"backup-store","status":"待 Muse 处理","at":<ms>,
+ "text":"保存说明…","file":{"name":"ap2-backup.json","sha256":"…","size":123}}
+```
+
+Muse 保存好（覆盖旧备份）后把该任务 `status` 改为 `已回传`、
+`result` 写明已保存；失败改 `执行失败` 并在 `result` 写原因。
+手机等确认 90 秒：等到才报备份成功，超时明说已发队列、旧备份还在。
+
+## 恢复任务 backup-restore
+
+手机在队列发：
+
+```json
+{"id":"restore-<ms>","type":"backup-restore","status":"待 Muse 处理","at":<ms>,
+ "text":"回传说明…","file":{"name":"ap2-backup-return-<ms>.json"}}
+```
+
+Muse 把最近的备份包原样写到 `file.name` 那个中转文件，再把任务
+`status` 改为 `已回传`、`result` 写明已回传（可选
+`resultFile:{"name":"…","sha256":"…"}`，手机会校验 sha256）。
+也可以直接内联回传 `resultFile:{"content":"<备份包全文>"}`。
+没有备份就改 `执行失败`，`result` 写明还没有备份。
+手机等回传 5 分钟，取回后本地用备份密码解密恢复。
+
+## 备份三选一（手机侧）
+
+备份页分别选「备份到 / 恢复自」：Muse 中转（默认）/ GitHub（已填令牌兜底，
+私有仓库直连）/ 本地文件（系统文件选择器）。三条路线用同一备份密码加密包，
+互通：任一路线备份的包，另两条都能恢复。自动备份只对中转/GitHub 生效。

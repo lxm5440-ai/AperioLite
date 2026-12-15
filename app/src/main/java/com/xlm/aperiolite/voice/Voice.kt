@@ -159,7 +159,7 @@ object VoiceInput {
                 RecognizerIntent.LANGUAGE_MODEL_FREE_FORM
             )
             putExtra(RecognizerIntent.EXTRA_LANGUAGE, "zh-CN")
-            putExtra(RecognizerIntent.EXTRA_PROMPT, "说一句话，AP2 听着")
+            putExtra(RecognizerIntent.EXTRA_PROMPT, "说一句话，Aperio 听着")
             putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, true)
             putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 3)
             if (!callingPackage.isNullOrBlank()) {

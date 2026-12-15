@@ -21,7 +21,7 @@ import java.util.Date
 import java.util.Locale
 import java.util.concurrent.TimeUnit
 
-/** AP1 能力逐项补回 AP2：以插件包形式接入，开关在设置→插件，用户自己管。 */
+/** AP1 能力逐项补回 Aperio：以插件包形式接入，开关在设置→插件，用户自己管。 */
 private class SimpleTool(
     override val name: String, override val nameEn: String,
     override val description: String, private val keys: List<String>,
@@ -255,7 +255,7 @@ object BuiltinPlugins {
                     else "users/" + URLEncoder.encode(q, "UTF-8")
                     val req = Request.Builder()
                         .url("https://api.github.com/" + path)
-                        .header("User-Agent", "AP2")
+                        .header("User-Agent", "Aperio")
                     if (token.isNotEmpty()) {
                         req.header("Authorization", "Bearer " + token)
                     }

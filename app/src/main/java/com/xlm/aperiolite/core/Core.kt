@@ -14,7 +14,7 @@ import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.atomic.AtomicLong
 
 /**
- * AP2 只有聊天、工作两区，不做多余分组（工作区分组不吸收）。
+ * Aperio 只有聊天、工作两区，不做多余分组（工作区分组不吸收）。
  * 核心四条硬规矩：能直达就直达、先确认后执行、失败明说、一键停止。
  */
 data class CapabilityItem(val name: String, val ready: Boolean, val note: String)
@@ -106,7 +106,7 @@ object OverlayReserve {
 
     fun statusText(ctx: Context): String =
         if (canDraw(ctx)) "悬浮窗：已授权，可开启流光光点（贴边半隐藏，点开小窗，长按说话，拖到底部隐藏）"
-        else "悬浮窗：未授权，点「去开启」在系统设置里允许 AP2 显示在其他应用上层"
+        else "悬浮窗：未授权，点「去开启」在系统设置里允许 Aperio 显示在其他应用上层"
 }
 
 /**
@@ -337,7 +337,7 @@ object PluginRegistry {
         if (manifest.apiVersion !in (HOST_API - 1)..HOST_API)
             return ToolResult(false, "插件「${manifest.name}」接口版本不兼容，未加载")
         if (hostVersionCode < manifest.minHostVersionCode)
-            return ToolResult(false, "插件「${manifest.name}」需要更新的 AP2，未加载")
+            return ToolResult(false, "插件「${manifest.name}」需要更新的 Aperio，未加载")
         if (plugins.any { it.manifest.id == manifest.id })
             return ToolResult(false, "插件「${manifest.name}」已注册，未重复加载")
         // 单个插件坏不拖垮全应用：tools() 抛异常只拒这个插件

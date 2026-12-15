@@ -15,6 +15,7 @@
 - [ ] 先快速检查/小构建验证，再交付；失败先全仓排查同类再修，不只改报错处。
 - [ ] 固定签名 CN=Operit2 Fork，apksigner verify 通过再交付，覆盖安装不卸载。
 - [ ] 备份导入：校验段不提前用 editor 写入，新增字段只加正式写入区，查重复块。
+- [ ] 先声明后用：局部函数/启动器引用的状态与函数必须先声明（局部变量不提升）；return@标签与实际函数名一致（如 return@rememberLauncherForActivityResult、return@OutlinedButton），改名/搬移后全仓 grep 复查。
 
 ## 2026-12-15 v0.31.2 Build 失败
 - 运行：https://github.com/lxm5440-ai/AperioLite/actions/runs/49456500266 （commit d0b04b4，assembleDebug 失败）

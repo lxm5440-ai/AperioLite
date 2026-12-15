@@ -2,13 +2,14 @@ package com.xlm.aperiolite.core
 
 import android.util.Base64
 import com.xlm.aperiolite.data.Store
-import okhttp3.Credentials
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
 import org.json.JSONArray
 import org.json.JSONObject
+import java.net.URLEncoder
+import java.security.MessageDigest
 import java.security.SecureRandom
 import java.util.concurrent.TimeUnit
 import javax.crypto.Cipher
@@ -18,16 +19,30 @@ import javax.crypto.spec.PBEKeySpec
 import javax.crypto.spec.SecretKeySpec
 
 /**
- * Muse 云端中转（默认，免 VPN）：任务队列加密后存用户自己的坚果云/GitHub，
- * AP2 发任务、Muse 取任务回结果，两边轮询同一加密文件。
- * 不是官方 Muse API；账号密钥只在本机用，不上传；云端只有密文。
- * 配对密钥由 AP2 生成，用户复制给 Muse 一次，之后自动同步。
+ * Muse 中转：扫码配对一次完成，之后任务队列、备份、恢复都走同一条中转。
+ *
+ * 连接码（Muse 给的二维码，kind=muse-connect 或旧 kind=muse-relay）一次带齐：
+ * - secret：队列加密密钥（必填，只在本机和 Muse 手里，不随请求发出）；
+ * - endpoint：https 中转地址（有它就走它，GET/PUT 带 ?file=文件名），或
+ * - repo + token（+user）：走 GitHub 私有仓库中转，凭据扫码带回、加密存本机，
+ *   不要求用户手填令牌，也不覆盖用户自己已填的 GitHub 账号（已填的保留兜底）。
+ * 旧连接码只有 repo+secret 时，只有本机已填令牌才配得上；没填就明说码不完整、
+ * 让 Muse 重新发连接码，不再把用户赶去填令牌。
+ *
+ * 队列文件 ap2-muse-queue.enc 是 AES-GCM 加密 JSON 数组，Aperio 与 Muse 轮询合并。
+ * 备份：加密备份包作为中转文件 ap2-backup.json 上传，队列里发 backup-store
+ * 任务请 Muse 保存并回确认；恢复：发 backup-restore 任务，Muse 把备份包写回
+ * 任务指定的回传文件并回确认，Aperio 取回后本地解密。协议细节见
+ * docs/muse-relay-backup.md。所有方法在后台线程调用。
  */
 object MuseRelay {
+    const val QUEUE_FILE = "ap2-muse-queue.enc"
+    const val BACKUP_FILE = "ap2-backup.json"
+
     private val http = OkHttpClient.Builder()
         .connectTimeout(15, TimeUnit.SECONDS)
-        .readTimeout(30, TimeUnit.SECONDS)
-        .writeTimeout(30, TimeUnit.SECONDS)
+        .readTimeout(60, TimeUnit.SECONDS)
+        .writeTimeout(60, TimeUnit.SECONDS)
         .build()
 
     fun ensureSecret(store: Store): String {
@@ -41,9 +56,17 @@ object MuseRelay {
 
     private fun key(secret: String, salt: ByteArray): SecretKeySpec {
         val spec = PBEKeySpec(secret.toCharArray(), salt, 120_000, 256)
-        val raw = SecretKeyFactory.getInstance("PBKDF2WithHmacSHA256")
-            .generateSecret(spec).encoded
-        return SecretKeySpec(raw, "AES")
+        try {
+            val raw = SecretKeyFactory.getInstance("PBKDF2WithHmacSHA256")
+                .generateSecret(spec).encoded
+            try {
+                return SecretKeySpec(raw, "AES")
+            } finally {
+                raw.fill(0)
+            }
+        } finally {
+            spec.clearPassword()
+        }
     }
 
     internal fun encrypt(secret: String, plain: String): String {
@@ -51,10 +74,11 @@ object MuseRelay {
         val cipher = Cipher.getInstance("AES/GCM/NoPadding")
         cipher.init(Cipher.ENCRYPT_MODE, key(secret, salt))
         val ct = cipher.doFinal(plain.toByteArray(Charsets.UTF_8))
-        return JSONObject().put("v", 1).put("app", "AP2-Muse")
+        val envelopeObj = JSONObject().put("v", 1).put("app", "AP2-Muse")
             .put("salt", Base64.encodeToString(salt, Base64.NO_WRAP))
             .put("iv", Base64.encodeToString(cipher.iv, Base64.NO_WRAP))
-            .put("data", Base64.encodeToString(ct, Base64.NO_WRAP)).toString()
+            .put("data", Base64.encodeToString(ct, Base64.NO_WRAP))
+        return envelopeObj.toString()
     }
 
     internal fun decrypt(secret: String, envelope: String): String? = try {
@@ -76,9 +100,11 @@ object MuseRelay {
                 val id = item.optString("id")
                 if (id.isEmpty()) continue
                 val old = byId[id]
-                // 有结果/已确认的版本优先，避免旧状态盖掉回传
+                // 有结果/回传文件/已确认的版本优先，避免旧状态盖掉回传
                 val score = { o: JSONObject ->
                     (if (o.optString("result").isNotEmpty()) 2 else 0) +
+                        (if (o.optJSONObject("resultFile")
+                                ?.optString("content").isNullOrEmpty()) 0 else 2) +
                         (if (o.optString("status") in
                             listOf("已回传", "已执行", "执行失败")) 1 else 0)
                 }
@@ -95,14 +121,97 @@ object MuseRelay {
         return out
     }
 
-    /** 已配对：账号、仓库、配对密钥齐全且成功同步过一次。 */
-    fun isPaired(store: Store): Boolean =
+    /** 中转通道齐不齐：扫码带回的地址，或仓库+凭据（扫码带回/已填令牌兜底）。 */
+    fun hasTransport(store: Store): Boolean =
+        store.museRelayEndpoint.startsWith("https://") ||
+            (store.museRelayRepo.isNotBlank() &&
+                (store.museRelayToken.isNotEmpty() ||
+                    store.accountConfigured("github")))
+
+    /** 已扫码配对（密钥+通道齐全），可能还没同步成功过。 */
+    fun hasPairing(store: Store): Boolean =
         store.museLinkMode == "cloud" &&
-            store.accountConfigured(store.museRelayProvider) &&
-            store.museRelaySecret.isNotEmpty() &&
-            (store.museRelayProvider != "github" ||
-                store.museRelayRepo.isNotBlank()) &&
-            store.museRelayLastSync > 0
+            store.museRelaySecret.isNotEmpty() && hasTransport(store)
+
+    /** 已配对且成功同步过一次，备份/恢复/发任务可直接一键走。 */
+    fun isPaired(store: Store): Boolean =
+        hasPairing(store) && store.museRelayLastSync > 0
+
+    /**
+     * 扫码配对一次完成：校验连接码全部字段后才写入，坏码不半写入、
+     * 不冲掉已有配对。返回 是否成功 to 中文说明。调用方随后 sync 一次确认。
+     */
+    fun applyPairing(store: Store, o: JSONObject): Pair<Boolean, String> {
+        val kind = o.optString("kind")
+        if (kind != "muse-connect" && kind != "muse-relay") {
+            return false to "这不是 Muse 连接码"
+        }
+        val secret = o.optString("secret").trim()
+        if (secret.length < 12) {
+            return false to "连接码不完整：让 Muse 重新发一张连接码再扫"
+        }
+        val endpoint = o.optString("endpoint").trim()
+        val queue = o.optString("queue").trim().take(80)
+        val repo = o.optString("repo").trim().trim('/')
+        val token = o.optString("token").trim()
+        var user = o.optString("user").trim()
+        if (endpoint.isNotEmpty()) {
+            val host = endpoint.removePrefix("https://").substringBefore("/")
+            if (!endpoint.startsWith("https://") || host.isEmpty() ||
+                endpoint.any { it.isWhitespace() }) {
+                return false to "连接码里的中转地址不对：让 Muse 重新发一张连接码再扫"
+            }
+        } else {
+            // 走仓库中转：仓库名只认字母数字和 . _ -，不拼坏网址
+            val repoOk = repo.isNotEmpty() &&
+                repo.substringBefore("/").matches(Regex("[A-Za-z0-9-]+")) &&
+                (!repo.contains("/") ||
+                    (repo.substringAfter("/").matches(Regex("[A-Za-z0-9._-]+")) &&
+                        repo.substringAfter("/") !in listOf(".", "..")))
+            if (!repoOk) {
+                return false to "连接码不完整：让 Muse 重新发一张连接码再扫"
+            }
+            if (user.isEmpty() && repo.contains("/")) {
+                user = repo.substringBefore("/")
+            }
+            if (token.isEmpty() && store.museRelayToken.isEmpty() &&
+                !store.accountConfigured("github")) {
+                // 旧码只有仓库+密钥、本机又没填令牌：不赶用户去填令牌，
+                // 让 Muse 发带齐信息的新连接码，扫一次就完
+                return false to "这张连接码不完整：让 Muse 重新发一张连接码，扫一次即可，不用填令牌"
+            }
+            if (token.isNotEmpty() && user.isEmpty()) {
+                return false to "连接码不完整：让 Muse 重新发一张连接码再扫"
+            }
+        }
+        // 全部校验过才写；密钥/地址/凭据加密存，写完读回核对，不假装配好
+        store.museRelaySecret = secret
+        if (store.museRelaySecret != secret) {
+            return false to "配对信息加密保存失败，稍后再扫一次"
+        }
+        if (endpoint.isNotEmpty()) {
+            store.museRelayEndpoint = endpoint
+            if (store.museRelayEndpoint != endpoint) {
+                return false to "配对信息加密保存失败，稍后再扫一次"
+            }
+        } else {
+            // 切回仓库中转：清掉旧中转地址，免得还往旧地址同步
+            store.museRelayEndpoint = ""
+            store.museRelayRepo = repo
+            if (token.isNotEmpty()) {
+                store.museRelayToken = token
+                store.museRelayUser = user
+                if (store.museRelayToken != token) {
+                    return false to "配对信息加密保存失败，稍后再扫一次"
+                }
+            }
+        }
+        store.museRelayQueue = queue
+        store.museLinkMode = "cloud"
+        store.museRelayLastSync = 0
+        store.museRelayStatus = "已扫码，待同步"
+        return true to "扫码配对完成，同步中…"
+    }
 
     /**
      * 对话页发给 Muse：进同一任务队列，同步后轮询结果。
@@ -111,7 +220,7 @@ object MuseRelay {
     fun ask(store: Store, text: String,
             isStopped: () -> Boolean): Pair<Boolean, String> {
         if (!isPaired(store)) {
-            return false to "Muse 还没配对好，先去设备空间连接 Muse"
+            return false to "Muse 还没连接好，先扫码配对一次（设备空间→连接 Muse）"
         }
         val id = System.currentTimeMillis().toString()
         val arr = store.loadNodeInbox()
@@ -144,14 +253,15 @@ object MuseRelay {
 
     /** 同步一次：拉云端队列、合并、写回。后台线程调用。 */
     fun sync(store: Store): Pair<Boolean, String> {
-        val secret = ensureSecret(store)
+        if (!hasPairing(store)) {
+            return false to "还没连接 Muse：扫码配对一次即可，不用填令牌"
+        }
+        val secret = store.museRelaySecret
         return try {
-            val (remoteText, upload) = transport(store,
-                if (store.museRelayProvider == "github")
-                    "ap2-muse-queue.enc" else "muse-queue.enc")
+            val (remoteText, upload) = museTransport(store, QUEUE_FILE)
             val remote = if (remoteText.isNullOrBlank()) JSONArray() else {
                 val plain = decrypt(secret, remoteText)
-                    ?: return false to "云端队列解不开：配对密钥不一致，先重新配对"
+                    ?: return false to "中转队列解不开：配对对不上，重新扫码连接一次"
                 runCatching { JSONArray(plain) }.getOrElse { JSONArray() }
             }
             val merged = merge(store.loadNodeInbox(), remote)
@@ -160,70 +270,240 @@ object MuseRelay {
             store.saveNodeInbox(merged)
             store.museRelayLastSync = System.currentTimeMillis()
             store.museRelayStatus = "已同步"
-            true to "云端中转已同步，Muse 可取任务"
+            true to "Muse 已连接，同步完成"
         } catch (e: Exception) {
-            false to "云端中转同步失败：检查网络和账号后重试"
+            false to "中转同步失败：检查网络后重试，还不行就重新扫码连接"
         }
     }
 
-    /** 中转文件通道：Muse 与电脑共用账号/仓库，文件和密钥分开。 */
+    private fun sha256Hex(text: String): String =
+        MessageDigest.getInstance("SHA-256")
+            .digest(text.toByteArray(Charsets.UTF_8))
+            .joinToString("") { "%02x".format(it) }
+
+    private fun enqueue(store: Store, task: JSONObject) {
+        val arr = store.loadNodeInbox()
+        arr.put(task)
+        store.saveNodeInbox(arr)
+    }
+
+    private fun taskOf(store: Store, id: String): JSONObject? {
+        val arr = store.loadNodeInbox()
+        for (i in 0 until arr.length()) {
+            val t = arr.optJSONObject(i) ?: continue
+            if (t.optString("id") == id) return t
+        }
+        return null
+    }
+
+    /** 任务是否已有终局回传：返回任务本身，未回传返回 null。 */
+    private fun finishedTask(store: Store, id: String): JSONObject? {
+        val t = taskOf(store, id) ?: return null
+        val done = t.optString("status") in
+            listOf("已回传", "已执行", "执行失败") ||
+            t.optString("result").isNotEmpty() ||
+            !t.optJSONObject("resultFile")?.optString("content").isNullOrEmpty()
+        return if (done) t else null
+    }
+
+    private fun taskFailed(t: JSONObject): Boolean =
+        t.optString("status") == "执行失败" ||
+            t.optString("result").startsWith("失败")
+
+    /**
+     * 备份走中转队列：加密备份包作为中转文件上传，再发 backup-store 任务
+     * 请 Muse 保存并回确认。等到确认才算备份成功；超时明说已发队列、
+     * 旧备份还在，不假装成功。后台线程调用。
+     */
+    fun storeBackupFile(store: Store, envelope: String): Pair<Boolean, String> {
+        if (!hasPairing(store)) {
+            return false to "还没连接 Muse：先扫码配对一次，再一键备份"
+        }
+        return try {
+            val (_, upload) = museTransport(store, BACKUP_FILE)
+            val err = upload(envelope)
+            if (err != null) return false to err + "，未备份，旧备份还在"
+            val id = "backup-" + System.currentTimeMillis()
+            enqueue(store, JSONObject()
+                .put("id", id).put("type", "backup-store")
+                .put("text", "保存 Aperio 加密备份包：中转文件 " + BACKUP_FILE +
+                    " 是备份密码加密的密文，原样保存覆盖旧备份，不要改内容；" +
+                    "保存好把 status 改为已回传并在 result 写明已保存，" +
+                    "失败把 status 改为执行失败并在 result 写原因")
+                .put("status", "待 Muse 处理")
+                .put("at", System.currentTimeMillis())
+                .put("file", JSONObject()
+                    .put("name", BACKUP_FILE)
+                    .put("sha256", sha256Hex(envelope))
+                    .put("size", envelope.toByteArray(Charsets.UTF_8).size)))
+            val (synced, syncMsg) = sync(store)
+            if (!synced) {
+                return false to "备份包已上传中转，但任务没同步成功：" +
+                    syncMsg + "，旧备份还在"
+            }
+            val deadline = System.currentTimeMillis() + 90_000L
+            while (System.currentTimeMillis() < deadline) {
+                finishedTask(store, id)?.let { t ->
+                    return if (taskFailed(t)) {
+                        false to "Muse 保存备份失败：" +
+                            t.optString("result").ifBlank { "原因不明" } +
+                            "，旧备份还在"
+                    } else {
+                        true to "已一键备份到 Muse 中转（Muse 已确认保存，覆盖旧备份）"
+                    }
+                }
+                Thread.sleep(3_000)
+                sync(store)
+            }
+            false to "备份包已发到 Muse 中转队列，等 Muse 确认保存；" +
+                "确认前旧备份还在，稍后再看备份状态"
+        } catch (e: Exception) {
+            false to "备份失败：中转连不上，检查网络后重试，旧备份还在"
+        }
+    }
+
+    /**
+     * 恢复走中转队列：发 backup-restore 任务，Muse 把最近的加密备份包
+     * 原样写回任务指定的回传文件（或 resultFile.content 内联回传）并回确认，
+     * 这里取回密文，解密在本地做。后台线程调用，最多等 5 分钟。
+     */
+    fun fetchBackupFile(store: Store): Pair<String?, String> {
+        if (!hasPairing(store)) {
+            return null to "还没连接 Muse：先扫码配对一次，再一键恢复"
+        }
+        return try {
+            val id = "restore-" + System.currentTimeMillis()
+            val returnFile = "ap2-backup-return-" +
+                System.currentTimeMillis() + ".json"
+            enqueue(store, JSONObject()
+                .put("id", id).put("type", "backup-restore")
+                .put("text", "回传 Aperio 加密备份包：把最近保存的备份包原样写到" +
+                    "中转文件 " + returnFile + "（不要改内容），写好把 status" +
+                    "改为已回传并在 result 写明已回传；没有备份就把 status" +
+                    "改为执行失败并在 result 写明还没有备份")
+                .put("status", "待 Muse 处理")
+                .put("at", System.currentTimeMillis())
+                .put("file", JSONObject().put("name", returnFile)))
+            val (synced, syncMsg) = sync(store)
+            if (!synced) {
+                return null to "恢复请求没同步成功：" + syncMsg + "，未恢复"
+            }
+            val deadline = System.currentTimeMillis() + 5 * 60_000L
+            while (System.currentTimeMillis() < deadline) {
+                finishedTask(store, id)?.let { t ->
+                    if (taskFailed(t)) {
+                        return null to "Muse 回传备份失败：" +
+                            t.optString("result").ifBlank { "原因不明" } +
+                            "，未恢复"
+                    }
+                    val inline = t.optJSONObject("resultFile")
+                        ?.optString("content").orEmpty()
+                        .ifBlank {
+                            t.optJSONObject("file")
+                                ?.optString("content").orEmpty()
+                        }
+                    val envelope = if (inline.isNotBlank()) inline else {
+                        val name = t.optJSONObject("resultFile")
+                            ?.optString("name").orEmpty()
+                            .ifBlank { returnFile }
+                        museTransport(store, name).first.orEmpty()
+                    }
+                    if (envelope.isBlank()) {
+                        return null to "Muse 已确认，但备份文件没回传到，未恢复；稍后再试"
+                    }
+                    val wantSha = t.optJSONObject("resultFile")
+                        ?.optString("sha256").orEmpty()
+                    if (wantSha.isNotEmpty() &&
+                        wantSha != sha256Hex(envelope)) {
+                        return null to "回传的备份包校验对不上，未恢复；再恢复一次"
+                    }
+                    return envelope to "已从 Muse 中转取回备份包"
+                }
+                Thread.sleep(3_000)
+                sync(store)
+            }
+            null to "恢复请求已发到 Muse 中转队列，等 Muse 回传备份包；" +
+                "稍后再点恢复，未恢复"
+        } catch (e: Exception) {
+            null to "恢复失败：中转连不上，检查网络后重试，未恢复"
+        }
+    }
+
+    /** Muse 中转文件通道：扫码带回的地址优先，其次仓库中转（扫码凭据/已填令牌）。 */
+    private fun museTransport(store: Store, fileName: String):
+        Pair<String?, (String) -> String?> =
+        if (store.museRelayEndpoint.startsWith("https://")) {
+            endpointTransport(store, fileName)
+        } else {
+            githubTransport(store, fileName, useScannedCreds = true)
+        }
+
+    /**
+     * 电脑中转文件通道：仍走用户自己填的 GitHub 账号/仓库（电脑端程序在那边
+     * 轮询），与 Muse 扫码连接互不影响。已填令牌保留可用就是指这条兜底。
+     */
     internal fun transport(store: Store, fileName: String):
         Pair<String?, (String) -> String?> =
-        if (store.museRelayProvider == "github") github(store, fileName)
-        else jianguoyun(store, fileName)
+        githubTransport(store, fileName, useScannedCreds = false)
 
-    private fun jianguoyun(store: Store, fileName: String):
+    /**
+     * 中转地址通道：GET 取文件（404/空 = 还没有），PUT 写文件覆盖。
+     * 地址本身是连接码带回的访问凭据；队列加密密钥不随请求发出。
+     */
+    private fun endpointTransport(store: Store, fileName: String):
         Pair<String?, (String) -> String?> {
-        val email = store.accountId("jianguoyun")
-        val pass = store.accountSecret("jianguoyun")
-        if (email.isEmpty() || pass.isEmpty()) {
-            throw IllegalStateException("no account")
+        val base = store.museRelayEndpoint.trim()
+        val sep = if (base.contains("?")) "&" else "?"
+        val url = base + sep + "file=" + URLEncoder.encode(fileName, "UTF-8")
+        fun req(): Request.Builder {
+            val b = Request.Builder().url(url)
+                .header("Accept", "text/plain")
+            if (store.museRelayQueue.isNotBlank()) {
+                b.header("X-AP2-Queue", store.museRelayQueue)
+            }
+            return b
         }
-        val auth = Credentials.basic(email, pass)
-        val base = "https://dav.jianguoyun.com/dav/AP2/"
-        val fileUrl = base + fileName
-        val get = http.newCall(Request.Builder().url(fileUrl)
-            .header("Authorization", auth).build()).execute()
-        val remote = get.use {
+        val remote = http.newCall(req().get().build()).execute().use { r ->
             when {
-                it.isSuccessful -> it.body?.string()
-                it.code == 404 -> null
-                it.code == 401 || it.code == 403 ->
-                    throw IllegalStateException("auth")
+                r.isSuccessful -> r.body?.string()?.takeIf { it.isNotBlank() }
+                r.code == 404 -> null
                 else -> throw IllegalStateException("http")
             }
         }
         return remote to { body ->
-            http.newCall(Request.Builder().url(base)
-                .header("Authorization", auth)
-                .method("MKCOL", null).build()).execute().close()
-            val put = http.newCall(Request.Builder().url(fileUrl)
-                .header("Authorization", auth)
-                .put(body.toRequestBody("text/plain".toMediaType()))
-                .build()).execute()
+            val put = http.newCall(
+                req().put(body.toRequestBody(
+                    "text/plain; charset=utf-8".toMediaType())).build()
+            ).execute()
             put.use {
                 if (it.isSuccessful) null
-                else "坚果云上传失败（" + it.code + "），稍后再试"
+                else "Muse 中转上传失败（" + it.code +
+                    "），重新扫码连接一次再试"
             }
         }
     }
 
-    private fun github(store: Store, fileName: String): Pair<String?, (String) -> String?> {
-        val user = store.accountId("github")
-        val token = store.accountSecret("github")
+    private fun githubTransport(
+        store: Store, fileName: String, useScannedCreds: Boolean
+    ): Pair<String?, (String) -> String?> {
+        // Muse 通道优先用扫码带回的凭据；没有才用用户已填令牌兜底
+        val scannedToken = if (useScannedCreds) store.museRelayToken else ""
+        val user = if (scannedToken.isNotEmpty()) store.museRelayUser
+            else store.accountId("github")
+        val token = scannedToken.ifEmpty { store.accountSecret("github") }
         val repoRaw = store.museRelayRepo.trim().trim('/')
         val repo = when {
             repoRaw.contains("/") -> repoRaw
-            user.isNotEmpty() && repoRaw.isNotEmpty() -> "$user/$repoRaw"
+            user.isNotEmpty() && repoRaw.isNotEmpty() -> user + "/" + repoRaw
             else -> ""
         }
         if (token.isEmpty() || repo.isEmpty()) {
-            throw IllegalStateException("no account")
+            throw IllegalStateException("no transport")
         }
-        val url = "https://api.github.com/repos/$repo/contents/" +
+        val url = "https://api.github.com/repos/" + repo + "/contents/" +
             fileName
         fun req() = Request.Builder().url(url)
-            .header("Authorization", "Bearer $token")
+            .header("Authorization", "Bearer " + token)
             .header("Accept", "application/vnd.github+json")
         var sha: String? = null
         val get = http.newCall(req().build()).execute()
@@ -234,7 +514,17 @@ object MuseRelay {
                     sha = o.optString("sha").ifEmpty { null }
                     val content = o.optString("content")
                         .replace("\n", "")
-                    if (content.isEmpty()) null else String(
+                    if (content.isEmpty()) {
+                        // 文件超过 1MB 时普通接口不给内容，改原始内容接口取
+                        val raw = http.newCall(
+                            req().header("Accept",
+                                "application/vnd.github.raw+json")
+                                .get().build()
+                        ).execute().use { r ->
+                            if (r.isSuccessful) r.body?.string() else null
+                        }
+                        raw?.takeIf { text -> text.isNotBlank() }
+                    } else String(
                         Base64.decode(content, Base64.DEFAULT),
                         Charsets.UTF_8)
                 }
@@ -243,19 +533,24 @@ object MuseRelay {
             }
         }
         return remote to { body ->
-            val payload = JSONObject()
-                .put("message", "AP2 relay queue")
+            val payloadObj = JSONObject()
+                .put("message", "Aperio relay")
                 .put("content", Base64.encodeToString(
                     body.toByteArray(Charsets.UTF_8), Base64.NO_WRAP))
-            sha?.let { payload.put("sha", it) }
+            sha?.let { payloadObj.put("sha", it) }
+            val payload = payloadObj.toString()
             val put = http.newCall(req()
-                .put(payload.toString()
-                    .toRequestBody("application/json".toMediaType()))
+                .put(payload.toRequestBody("application/json".toMediaType()))
                 .build()).execute()
             put.use {
                 if (it.isSuccessful) null
-                else "GitHub 上传失败（" + it.code +
-                    "），检查令牌权限和仓库名"
+                else if (scannedToken.isNotEmpty()) {
+                    "Muse 中转上传失败（" + it.code +
+                        "），重新扫码连接一次再试"
+                } else {
+                    "GitHub 上传失败（" + it.code +
+                        "），检查已填令牌权限和仓库名"
+                }
             }
         }
     }

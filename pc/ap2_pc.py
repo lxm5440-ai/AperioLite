@@ -23,21 +23,24 @@ DANGEROUS = ["del ", "rm ", "rmdir", "format", "shutdown", "restart",
 def load_config():
     if os.path.exists(CONFIG):
         with open(CONFIG, encoding="utf-8") as f:
-            return json.load(f)
+            cfg = json.load(f)
+        # 中转统一 GitHub：旧配置里的其它 provider 直接忽略
+        cfg["provider"] = "github"
+        return cfg
     print("首次配对，两种方式选一：")
     print("1 粘贴 AP2 设备空间复制的电脑配对信息（JSON）")
-    print("2 本机生成配对二维码，AP2 扫码（需先填中转账号）")
+    print("2 本机生成配对二维码，AP2 扫码（需先填 GitHub 中转仓库）")
     choice = input("选 1 或 2：").strip()
     cfg = {}
     if choice == "1":
         raw = input("粘贴配对 JSON：").strip()
         o = json.loads(raw)
-        cfg = {"provider": o.get("provider", "github"),
+        # 旧配对信息里的 provider 直接忽略，中转统一 GitHub
+        cfg = {"provider": "github",
                "repo": o.get("repo", ""), "secret": o["secret"]}
     else:
-        cfg["provider"] = input("中转用 github 还是 jianguoyun：").strip() or "github"
-        if cfg["provider"] == "github":
-            cfg["repo"] = input("中转仓库（用户名/仓库名）：").strip()
+        cfg["provider"] = "github"
+        cfg["repo"] = input("GitHub 中转仓库（用户名/仓库名，私有仓库）：").strip()
         cfg["secret"] = base64.urlsafe_b64encode(
             secrets.token_bytes(24)).decode().rstrip("=")
         payload = json.dumps({"app": "AP2", "kind": "pc-relay",
@@ -53,15 +56,11 @@ def load_config():
             print("已生成 配对二维码.png，用 AP2 设备空间扫码配对")
         except ImportError:
             print("没装 qrcode 库，配对信息在 配对信息.txt")
-    if cfg["provider"] == "github":
-        if "/" not in cfg.get("repo", ""):
-            user = input("GitHub 用户名：").strip()
-            cfg["repo"] = user + "/" + cfg.get("repo", "")
-        cfg["account"] = cfg["repo"].split("/")[0]
-        cfg["token"] = input("GitHub 令牌（只存本机）：").strip()
-    else:
-        cfg["account"] = input("坚果云邮箱：").strip()
-        cfg["token"] = input("坚果云应用密码（只存本机）：").strip()
+    if "/" not in cfg.get("repo", ""):
+        user = input("GitHub 用户名：").strip()
+        cfg["repo"] = user + "/" + cfg.get("repo", "")
+    cfg["account"] = cfg["repo"].split("/")[0]
+    cfg["token"] = input("GitHub 令牌（只存本机）：").strip()
     cfg["pair_code"] = input("局域网连接码（可空，AP2 填同一个）：").strip()
     with open(CONFIG, "w", encoding="utf-8") as f:
         json.dump(cfg, f, ensure_ascii=False)
@@ -71,7 +70,7 @@ def load_config():
 
 CFG = load_config()
 SECRET = CFG["secret"]
-QUEUE_FILE = "ap2-pc-queue.enc" if CFG["provider"] == "github" else "pc-queue.enc"
+QUEUE_FILE = "ap2-pc-queue.enc"
 
 
 def encrypt(plain):
@@ -103,56 +102,35 @@ def http(method, url, body=None, headers=None):
 
 
 def fetch_queue():
-    if CFG["provider"] == "github":
-        url = ("https://api.github.com/repos/%s/contents/%s"
-               % (CFG["repo"], QUEUE_FILE))
-        code, text = http("GET", url, headers={
-            "Authorization": "Bearer " + CFG["token"],
-            "Accept": "application/vnd.github+json"})
-        if code == 404:
-            return [], None
-        if code != 200:
-            raise RuntimeError("GitHub 读取失败 %s" % code)
-        o = json.loads(text)
-        raw = base64.b64decode(o["content"]).decode()
-        return json.loads(decrypt(raw)), o["sha"]
-    auth = base64.b64encode(
-        (CFG["account"] + ":" + CFG["token"]).encode()).decode()
-    code, text = http("GET", "https://dav.jianguoyun.com/dav/AP2/" +
-                      QUEUE_FILE, headers={"Authorization": "Basic " + auth})
+    url = ("https://api.github.com/repos/%s/contents/%s"
+           % (CFG["repo"], QUEUE_FILE))
+    code, text = http("GET", url, headers={
+        "Authorization": "Bearer " + CFG["token"],
+        "Accept": "application/vnd.github+json"})
     if code == 404:
         return [], None
     if code != 200:
-        raise RuntimeError("坚果云读取失败 %s" % code)
-    return json.loads(decrypt(text)), None
+        raise RuntimeError("GitHub 读取失败 %s" % code)
+    o = json.loads(text)
+    raw = base64.b64decode(o["content"]).decode()
+    return json.loads(decrypt(raw)), o["sha"]
 
 
 def push_queue(queue, sha):
     body = encrypt(json.dumps(queue, ensure_ascii=False))
-    if CFG["provider"] == "github":
-        payload = {"message": "AP2 pc queue",
-                   "content": base64.b64encode(body.encode()).decode()}
-        if sha:
-            payload["sha"] = sha
-        code, _ = http("PUT",
-                       "https://api.github.com/repos/%s/contents/%s"
-                       % (CFG["repo"], QUEUE_FILE),
-                       json.dumps(payload).encode(),
-                       {"Authorization": "Bearer " + CFG["token"],
-                        "Accept": "application/vnd.github+json",
-                        "Content-Type": "application/json"})
-        if code not in (200, 201):
-            raise RuntimeError("GitHub 上传失败 %s" % code)
-        return
-    auth = base64.b64encode(
-        (CFG["account"] + ":" + CFG["token"]).encode()).decode()
-    http("MKCOL", "https://dav.jianguoyun.com/dav/AP2/",
-         headers={"Authorization": "Basic " + auth})
-    code, _ = http("PUT", "https://dav.jianguoyun.com/dav/AP2/" +
-                   QUEUE_FILE, body.encode(),
-                   {"Authorization": "Basic " + auth})
-    if code not in (200, 201, 204):
-        raise RuntimeError("坚果云上传失败 %s" % code)
+    payload = {"message": "AP2 pc queue",
+               "content": base64.b64encode(body.encode()).decode()}
+    if sha:
+        payload["sha"] = sha
+    code, _ = http("PUT",
+                   "https://api.github.com/repos/%s/contents/%s"
+                   % (CFG["repo"], QUEUE_FILE),
+                   json.dumps(payload).encode(),
+                   {"Authorization": "Bearer " + CFG["token"],
+                    "Accept": "application/vnd.github+json",
+                    "Content-Type": "application/json"})
+    if code not in (200, 201):
+        raise RuntimeError("GitHub 上传失败 %s" % code)
 
 
 def merge(local, remote):

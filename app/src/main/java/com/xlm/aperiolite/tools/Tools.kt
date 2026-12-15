@@ -221,7 +221,7 @@ class OpenAppTool : Tool {
         val hit = when {
             exact.size == 1 -> exact[0]
             exact.size > 1 -> return ToolResult(false,
-                "有 ${exact.size} 个应用都叫「$name」，AP2 分不清，没打开")
+                "有 ${exact.size} 个应用都叫「$name」，Aperio 分不清，没打开")
             partial.size == 1 -> partial[0]
             partial.size > 1 -> return ToolResult(false,
                 "「$name」对上多个应用：" +
@@ -233,7 +233,7 @@ class OpenAppTool : Tool {
         // 应用接入：未接入不操作，接入了按授权等级打开/小窗
         val conn = Store(ctx).connectedApp(app.packageName)
             ?: return ToolResult(false,
-                "「$label」还没接入，先去设置→应用接入打开它，AP2 不操作未接入应用")
+                "「$label」还没接入，先去设置→应用接入打开它，Aperio 不操作未接入应用")
         if (conn.level == "window" || conn.level == "operate") {
             val (windowed, msg) = ChannelPolicy.openAppWindowed(ctx, app.packageName, label)
             return ToolResult(windowed || msg.startsWith("这台手机") ||
@@ -281,7 +281,7 @@ class AppOperateTool : Tool {
         val conn = store.loadConnectedApps().firstOrNull {
             it.label == appName || (appName.length >= 2 && appName in it.label)
         } ?: return ToolResult(false,
-            "「$appName」还没接入，先去设置→应用接入打开它，AP2 不操作未接入应用")
+            "「$appName」还没接入，先去设置→应用接入打开它，Aperio 不操作未接入应用")
         if (conn.level != "operate") return ToolResult(false,
             "「${conn.label}」只授权了打开/小窗，没授权操作，去应用接入改成可操作")
         if (!ChannelPolicy.isRootGranted()) return ToolResult(false,
@@ -418,7 +418,7 @@ class AlarmTool : Tool {
                         .putExtra("label", fmtTime(target) + " 闹钟"),
                     PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
                 )
-                // 打开 AP2 的入口用系统启动意图，不写死界面类名，类改名也不崩
+                // 打开 Aperio 的入口用系统启动意图，不写死界面类名，类改名也不崩
                 val launch = ctx.packageManager.getLaunchIntentForPackage(ctx.packageName)
                     ?.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
                     ?: Intent(Intent.ACTION_MAIN).setPackage(ctx.packageName)
@@ -432,11 +432,11 @@ class AlarmTool : Tool {
                 val notifyWarn = if (Build.VERSION.SDK_INT >= 33 &&
                     ctx.checkSelfPermission(android.Manifest.permission.POST_NOTIFICATIONS) !=
                     android.content.pm.PackageManager.PERMISSION_GRANTED
-                ) "。但通知权限还没给，到点可能不响，请在系统设置→应用→AP2→通知里打开"
+                ) "。但通知权限还没给，到点可能不响，请在系统设置→应用→Aperio→通知里打开"
                 else ""
-                ToolResult(true, "闹钟已设置：${fmtTime(target)}，到点 AP2 会响铃提醒$notifyWarn")
+                ToolResult(true, "闹钟已设置：${fmtTime(target)}，到点 Aperio 会响铃提醒$notifyWarn")
             } catch (_: Exception) {
-                ToolResult(false, "设置闹钟失败，请检查系统设置里 AP2 的「闹钟和提醒」权限")
+                ToolResult(false, "设置闹钟失败，请检查系统设置里 Aperio 的「闹钟和提醒」权限")
             }
         }
         // 没授权精确闹钟：交给系统时钟，并明说日期以时钟为准
@@ -454,7 +454,7 @@ class AlarmTool : Tool {
                 true,
                 "未授权精确闹钟，已交给系统时钟设 ${spec.hour}:${"%02d".format(spec.minute)}，" +
                     "但系统时钟只认最近一次，你要的「$wantDay」日期不保证" +
-                    "（想按日期设，请在系统设置里给 AP2 开「闹钟和提醒」权限）"
+                    "（想按日期设，请在系统设置里给 Aperio 开「闹钟和提醒」权限）"
             )
         } catch (_: Exception) {
             ToolResult(false, "找不到时钟应用，闹钟没设上")
@@ -471,7 +471,7 @@ class AlarmReceiver : BroadcastReceiver() {
             // 新通道编号：旧通道若已被建成无声，改不了设置，只能换新通道
             // 明确给闹钟铃声+震动，不能指望默认通知声叫醒人
             val channel = NotificationChannel(
-                "ap2_alarm_v2", "AP2 闹钟", NotificationManager.IMPORTANCE_HIGH
+                "ap2_alarm_v2", "Aperio 闹钟", NotificationManager.IMPORTANCE_HIGH
             ).apply {
                 val alarmUri = android.media.RingtoneManager.getDefaultUri(
                     android.media.RingtoneManager.TYPE_ALARM
@@ -500,7 +500,7 @@ class AlarmReceiver : BroadcastReceiver() {
         )
         fun build(fullScreen: Boolean) = NotificationCompat.Builder(ctx, "ap2_alarm_v2")
             .setSmallIcon(android.R.drawable.ic_lock_idle_alarm)
-            .setContentTitle("AP2 闹钟")
+            .setContentTitle("Aperio 闹钟")
             .setContentText(label)
             .setPriority(NotificationCompat.PRIORITY_HIGH)
             .setCategory(NotificationCompat.CATEGORY_ALARM)
@@ -531,7 +531,7 @@ fun defaultTools(): List<Tool> = listOf(OpenAppTool(), AppOperateTool(), AlarmTo
 fun runToolSafely(tool: Tool, ctx: Context, text: String): ToolResult {
     val t = tool.safe()
     if (t.risk == Risk.BLOCK)
-        return ToolResult(false, "「${t.name}」属于禁止操作，AP2 不执行")
+        return ToolResult(false, "「${t.name}」属于禁止操作，Aperio 不执行")
     if (!t.available())
         return ToolResult(false, "「${t.name}」当前不可用，未执行")
     if (Stop.stopped)

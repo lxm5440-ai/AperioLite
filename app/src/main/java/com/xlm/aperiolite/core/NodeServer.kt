@@ -12,7 +12,7 @@ import java.net.Socket
 import java.net.URLDecoder
 import java.util.concurrent.Executors
 
-/** AP2 本机节点服务：用户手动开才监听，配对码授权。给 Muse/电脑/旧手机下任务、回结果、传文件。 */
+/** Aperio 本机节点服务：用户手动开才监听，配对码授权。给 Muse/电脑/旧手机下任务、回结果、传文件。 */
 object NodeServer {
     const val PORT = 8765
     @Volatile var running = false

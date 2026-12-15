@@ -198,7 +198,7 @@ object CodePluginStore {
             null to "代码为空或超过 20 万字，未添加"
         looksAdvancedToolPkg(p.code) ->
             null to "这是 AP1 高级 ToolPkg 包（注册子包/UI/WASM 接口），" +
-                "AP2 暂不兼容，未添加；exports.run 形式的脚本可以导入"
+                "Aperio 暂不兼容，未添加；exports.run 形式的脚本可以导入"
         !hasRunEntry(p.code) ->
             null to "代码里没有 exports.run 入口，未添加；" +
                 "请写 exports.run = function (params, host) { return \"结果\"; }"
@@ -372,7 +372,7 @@ object ScriptEngine {
                 .connectTimeout(5, TimeUnit.SECONDS)
                 .readTimeout(5, TimeUnit.SECONDS).build()
             client.newCall(Request.Builder().url(url)
-                .header("User-Agent", "AP2-script").build()).execute().use { resp ->
+                .header("User-Agent", "Aperio-script").build()).execute().use { resp ->
                     val body = resp.body?.string().orEmpty().take(20_000)
                     if (resp.isSuccessful) ToolResult(true, body)
                     else ToolResult(false, "请求失败（代码 " + resp.code + "）")

@@ -43,13 +43,13 @@ class WakeService : Service() {
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         val nm = getSystemService(NotificationManager::class.java)
         nm.createNotificationChannel(NotificationChannel(
-            "ap2_wake", "AP2 唤醒", NotificationManager.IMPORTANCE_LOW))
+            "ap2_wake", "Aperio 唤醒", NotificationManager.IMPORTANCE_LOW))
         val open = PendingIntent.getActivity(this, 0,
             Intent(this, MainActivity::class.java),
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)
         val notice = NotificationCompat.Builder(this, "ap2_wake")
             .setSmallIcon(android.R.drawable.ic_btn_speak_now)
-            .setContentTitle("AP2 待命")
+            .setContentTitle("Aperio 待命")
             .setContentText("说「小欧小欧」唤醒")
             .setContentIntent(open).setOngoing(true).build()
         startForeground(7, notice)

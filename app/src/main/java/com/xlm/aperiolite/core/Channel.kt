@@ -10,7 +10,7 @@ import android.provider.Settings
 import java.io.File
 
 /**
- * AP2 面向所有人的通道策略（不写死只 Shizuku）：
+ * Aperio 面向所有人的通道策略（不写死只 Shizuku）：
  * 优先用用户手机上已有的通道；现有通道办不了时，才中文引导开启新权限。
  * 普通用户：直达；装了 Shizuku 的：Shizuku；无障碍走独立小应用；有根的：根。
  * 任何通道都只是 Tool 的执行后端，共用确认闸门与停止开关。
@@ -43,7 +43,7 @@ object ChannelPolicy {
 
     /**
      * 探测已有通道，只读不弹窗、不申请权限。
-     * Shizuku/根在没有对应接口库时，AP2 无法自动确认「已启动且已授权」，
+     * Shizuku/根在没有对应接口库时，Aperio 无法自动确认「已启动且已授权」，
      * 只能探测到装没装/有没有 su 文件。用户自己确认已授权的通道可通过
      * userConfirmedReady 传入（界面层持久化开关），探测结果才报可用，
      * 免得用户明明授权了还被反复引导开启。无障碍以系统设置记录为准，
@@ -91,7 +91,7 @@ object ChannelPolicy {
     fun isRootGranted(): Boolean = rootGranted
 
     /**
-     * 应用小窗打开（抖音等浮在 AP2 上滑动观看）：
+     * 应用小窗打开（抖音等浮在 Aperio 上滑动观看）：
      * 已授权根优先 am --windowingMode 5（自由窗口）；否则系统开放自由窗口时
      * 用启动边界请求小窗；都不行明说并普通打开，不假装窗口化。
      * Shizuku 无接口库时无法真调 shell，不拿它冒充已窗口化。
@@ -173,12 +173,12 @@ object ChannelPolicy {
                 "已装 Shizuku，你已确认启动并授权（重启手机后需重新启动 Shizuku）")
         else ->
             ChannelStatus(Channel.SHIZUKU, ChannelState.INSTALLED_NEED_ENABLE,
-                "已装 Shizuku；AP2 还不能自动确认它是否已启动授权，启动并给 AP2 授权后可用")
+                "已装 Shizuku；Aperio 还不能自动确认它是否已启动授权，启动并给 Aperio 授权后可用")
     }
 
     private fun accessibilityStatus(ctx: Context): ChannelStatus {
         // 系统记录是冒号分隔的「包名/服务名」列表，必须按包名精确比，
-        // 子串包含会把包名相近的别的应用误认成 AP2 的
+        // 子串包含会把包名相近的别的应用误认成 Aperio 的
         val enabledPkgs = try {
             Settings.Secure.getString(
                 ctx.contentResolver, Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES
@@ -205,7 +205,7 @@ object ChannelPolicy {
                 ChannelStatus(Channel.ROOT, ChannelState.READY, "已授权，可用")
             manager || found || userConfirmed ->
                 ChannelStatus(Channel.ROOT, ChannelState.INSTALLED_NEED_ENABLE,
-                    "点「请求授权」，在 KernelSU 弹窗里允许 AP2")
+                    "点「请求授权」，在 KernelSU 弹窗里允许 Aperio")
             else -> ChannelStatus(Channel.ROOT, ChannelState.NOT_INSTALLED,
                 "未检测到根环境，可点「请求授权」试一次")
         }
@@ -242,18 +242,18 @@ object ChannelPolicy {
         Channel.SHIZUKU -> buildList {
             if (state == ChannelState.NOT_INSTALLED) add("先安装 Shizuku 应用（官方渠道下载）。")
             add("打开 Shizuku，按它里面的提示启动（无线调试配对或电脑连接，二选一）。")
-            add("回到 AP2，再说一次刚才的话，弹出授权时点「允许」。")
+            add("回到 Aperio，再说一次刚才的话，弹出授权时点「允许」。")
             add("授权一次即可，重启手机后需要重新启动 Shizuku。")
         }
         Channel.ACCESSIBILITY -> buildList {
-            if (state == ChannelState.NOT_INSTALLED) add("先安装 AP2 无障碍独立小应用。")
+            if (state == ChannelState.NOT_INSTALLED) add("先安装 Aperio 无障碍独立小应用。")
             add("点下面「去开启」，进入系统无障碍设置。")
-            add("找到 AP2 无障碍，点进去打开开关，系统弹窗点「允许」。")
-            add("回到 AP2 再说一次刚才的话。想停用随时回这里关掉。")
+            add("找到 Aperio 无障碍，点进去打开开关，系统弹窗点「允许」。")
+            add("回到 Aperio 再说一次刚才的话。想停用随时回这里关掉。")
         }
         Channel.ROOT -> listOf(
-            "点「请求授权」，在 KernelSU 弹窗里允许 AP2。",
-            "没弹窗就打开 KernelSU，在超级用户里给 AP2 打开授权。",
+            "点「请求授权」，在 KernelSU 弹窗里允许 Aperio。",
+            "没弹窗就打开 KernelSU，在超级用户里给 Aperio 打开授权。",
             "没有根也不影响：直达等通道能办大多数事。"
         )
     }

@@ -139,7 +139,7 @@ class FloatingDotService : Service() {
         wm = manager
         val frame = FrameLayout(this)
         val glass = GlassOrbView(this).apply {
-            contentDescription = "AP2 悬浮光点"
+            contentDescription = "Aperio 悬浮光点"
             isClickable = true
         }
         val mini = buildPanel()
@@ -196,7 +196,7 @@ class FloatingDotService : Service() {
             gravity = Gravity.CENTER_VERTICAL
         }
         val title = TextView(this).apply {
-            text = "AP2"
+            text = "Aperio"
             setTextColor(Color.rgb(36, 52, 71))
             textSize = 16f
             typeface = Typeface.DEFAULT_BOLD
@@ -268,7 +268,7 @@ class FloatingDotService : Service() {
             LinearLayout.LayoutParams(0, dp(38), 1f).apply {
                 leftMargin = dp(8)
             })
-        actions.addView(actionButton("打开 AP2") {
+        actions.addView(actionButton("打开 Aperio") {
             startActivity(Intent(this, MainActivity::class.java)
                 .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
         }, LinearLayout.LayoutParams(0, dp(38), 1.15f).apply {
@@ -560,7 +560,7 @@ class FloatingDotService : Service() {
         val manager = getSystemService(NotificationManager::class.java) ?: return
         if (Build.VERSION.SDK_INT >= 26) {
             manager.createNotificationChannel(NotificationChannel(
-                CHANNEL_ID, "AP2 悬浮光点",
+                CHANNEL_ID, "Aperio 悬浮光点",
                 NotificationManager.IMPORTANCE_LOW))
         }
         val openIntent = PendingIntent.getActivity(
@@ -577,7 +577,7 @@ class FloatingDotService : Service() {
         }
         val notification = builder
             .setSmallIcon(android.R.drawable.ic_dialog_info)
-            .setContentTitle("AP2 光点已隐藏")
+            .setContentTitle("Aperio 光点已隐藏")
             .setContentText("点这里重新开启悬浮光点")
             .setContentIntent(openIntent)
             .setAutoCancel(true)
@@ -591,7 +591,7 @@ class FloatingDotService : Service() {
         if (checkSelfPermission(Manifest.permission.RECORD_AUDIO) !=
             PackageManager.PERMISSION_GRANTED) {
             showPanel()
-            setBody("还没给麦克风权限。打开 AP2，在权限页允许麦克风后再长按说话。")
+            setBody("还没给麦克风权限。打开 Aperio，在权限页允许麦克风后再长按说话。")
             return
         }
         if (!SpeechRecognizer.isRecognitionAvailable(this)) {
@@ -661,7 +661,7 @@ class FloatingDotService : Service() {
         if (text.isEmpty() || sending) return
         val store = Store(this)
         if (!MuseRelay.isPaired(store)) {
-            setBody("Muse 还没配对好。打开 AP2 到设备空间连接 Muse，配对后小窗就能直接发。")
+            setBody("Muse 还没配对好。打开 Aperio 到设备空间连接 Muse，配对后小窗就能直接发。")
             scheduleIdle()
             return
         }
@@ -860,9 +860,9 @@ private class GlassOrbView(ctx: Context) : View(ctx) {
                 -130f + phase * 360f, 95f, false, stroke)
             stroke.color = Color.argb(225, 255, 255, 255)
             canvas.drawCircle(cx, cy, radius, stroke)
-            textPaint.textSize = w * 0.30f
+            textPaint.textSize = w * 0.42f
             val baseline = cy - (textPaint.descent() + textPaint.ascent()) / 2f
-            canvas.drawText("AP2", cx, baseline, textPaint)
+            canvas.drawText("A", cx, baseline, textPaint)
             if (busy) drawBusyDot(canvas, cx + radius * 0.62f,
                 cy - radius * 0.62f, radius * 0.20f)
         }

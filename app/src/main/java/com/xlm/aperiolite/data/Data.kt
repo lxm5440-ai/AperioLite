@@ -35,7 +35,7 @@ data class SidebarShortcut(
     val target: String, val arg: String = ""
 )
 
-/** 应用接入（AP1 式）：用户自选接入哪些应用，未接入 AP2 不操作。
+/** 应用接入（AP1 式）：用户自选接入哪些应用，未接入 Aperio 不操作。
  * level: open 只打开 / window 可小窗 / operate 可按授权操作（滑动点击返回）。 */
 data class ConnectedApp(val pkg: String, val label: String, val level: String)
 
@@ -843,11 +843,13 @@ class Store(ctx: Context) {
             .takeIf { it in setOf("cloud", "lan", "tailscale") } ?: "cloud"
         set(v) { sp.edit().putString("muse_link_mode", v).apply() }
 
-    /** 云端中转存哪：jianguoyun 坚果云（默认）/ github。走用户自己的账号。 */
+    /**
+     * 云端中转统一走 GitHub。旧版本存的其它 provider 读到直接忽略，
+     * 不迁移、不报错；写入也一律落成 github，旧配对码扫进来不会跑偏。
+     */
     var museRelayProvider: String
-        get() = str("muse_relay_provider", "jianguoyun")
-            .takeIf { it in setOf("jianguoyun", "github") } ?: "jianguoyun"
-        set(v) { sp.edit().putString("muse_relay_provider", v).apply() }
+        get() = "github"
+        set(v) { sp.edit().putString("muse_relay_provider", "github").apply() }
 
     /** GitHub 中转仓库：仓库名或 用户/仓库。 */
     var museRelayRepo: String
@@ -862,6 +864,44 @@ class Store(ctx: Context) {
             if (v.isEmpty()) sp.edit().remove("muse_relay_secret").apply()
             else SecretStore.encrypt(v)?.let {
                 sp.edit().putString("muse_relay_secret", it).apply()
+            }
+        }
+
+    /**
+     * 扫码连接带回的中转地址（https）：连接码里有就存这里，之后不用再填任何东西。
+     * 地址本身可能带访问凭据，按密钥一样 Keystore 加密存本机，不进备份包。
+     */
+    var museRelayEndpoint: String
+        get() = str("muse_relay_endpoint_enc", "")
+            .takeIf { it.isNotEmpty() }?.let { SecretStore.decrypt(it) } ?: ""
+        set(v) {
+            val value = v.trim()
+            if (value.isEmpty()) sp.edit().remove("muse_relay_endpoint_enc").apply()
+            else SecretStore.encrypt(value)?.let {
+                sp.edit().putString("muse_relay_endpoint_enc", it).apply()
+            }
+        }
+
+    /** 扫码连接带回的队列名：中转地址下区分不同队列，可空。 */
+    var museRelayQueue: String
+        get() = str("muse_relay_queue", "")
+        set(v) { sp.edit().putString("muse_relay_queue", v.trim().take(80)).apply() }
+
+    /**
+     * 扫码连接带回的 GitHub 凭据（连接码走仓库中转时才有）：与用户自己填的
+     * GitHub 账号分开存，扫码不覆盖已填令牌，已填的继续作兜底。加密存，不进备份包。
+     */
+    var museRelayUser: String
+        get() = str("muse_relay_user", "")
+        set(v) { sp.edit().putString("muse_relay_user", v.trim().take(80)).apply() }
+    var museRelayToken: String
+        get() = str("muse_relay_token_enc", "")
+            .takeIf { it.isNotEmpty() }?.let { SecretStore.decrypt(it) } ?: ""
+        set(v) {
+            val value = v.trim()
+            if (value.isEmpty()) sp.edit().remove("muse_relay_token_enc").apply()
+            else SecretStore.encrypt(value)?.let {
+                sp.edit().putString("muse_relay_token_enc", it).apply()
             }
         }
 
@@ -1227,13 +1267,14 @@ class Store(ctx: Context) {
         return emptyList()
     }
 
-    // ---- 账号四类：只留应用内能登录的，每类一个入口 ----
-    // GitHub（令牌）/ 坚果云（邮箱+第三方应用密码，云备份）/
-    // 邮箱（邮箱+授权码）/ 自定义接口（地址+密钥）。公开查询内置，不进账号列表。
+    // ---- 账号两类：只留应用内能登录的，每类一个入口 ----
+    // GitHub（令牌，中转+云备份）/ 自定义接口（地址+密钥）。
+    // 公开查询内置，不进账号列表。
+    // 旧版本存的其它账号类型不在列表里：读不到、导不出、恢复时忽略，不报错。
     // 密钥一律 Keystore 加密存，不明文、不进日志。
 
     companion object {
-        val ACCOUNT_TYPES = listOf("github", "jianguoyun", "email", "custom")
+        val ACCOUNT_TYPES = listOf("github", "custom")
         val CLOUD_AUTO_CHOICES = listOf(0, 1, 7, 30)
     }
 
@@ -1243,11 +1284,6 @@ class Store(ctx: Context) {
         if (id.any { it.isWhitespace() }) return false
         return when (type) {
             "github" -> id.matches(Regex("[A-Za-z0-9-]+"))
-            "jianguoyun", "email" ->
-                "@" in id && "." in id.substringAfter("@") &&
-                    id.substringBefore("@").isNotEmpty() &&
-                    id.substringAfter("@").substringBefore(".").isNotEmpty() &&
-                    id.substringAfterLast(".").isNotEmpty()
             "custom" -> id.startsWith("https://") &&
                 id.removePrefix("https://").substringBefore("/").isNotEmpty()
             else -> false
@@ -1260,7 +1296,7 @@ class Store(ctx: Context) {
 
     /**
      * 保存账号。返回 false = 没保存（类型/格式不对或密钥加密失败），
-     * 且不半写入：绝不出现新邮箱配旧密钥。密钥传空 = 不改已保存的，
+     * 且不半写入：绝不出现新账号配旧密钥。密钥传空 = 不改已保存的，
      * 但标识换了人还留空，旧密钥不属于新账号，必须清掉逼重填。
      */
     fun saveAccount(type: String, identifier: String, server: String, secret: String?): Boolean {
@@ -1317,6 +1353,19 @@ class Store(ctx: Context) {
     var cloudLastStatus: String
         get() = str("cloud_last_status", "")
         set(v) { sp.edit().putString("cloud_last_status", v.take(200)).apply() }
+    /**
+     * 备份到 / 恢复自：muse 中转 / github / local 本地文件，分别记。
+     * 空 = 还没选过，界面按现状给默认（已配对 Muse 优先，已填令牌走 GitHub，
+     * 都没有默认 Muse 引导扫码）。
+     */
+    var backupTarget: String
+        get() = str("backup_target", "")
+            .takeIf { it in setOf("muse", "github", "local") } ?: ""
+        set(v) { sp.edit().putString("backup_target", v).apply() }
+    var restoreSource: String
+        get() = str("restore_source", "")
+            .takeIf { it in setOf("muse", "github", "local") } ?: ""
+        set(v) { sp.edit().putString("restore_source", v).apply() }
     var backupPassword: String
         get() = str("backup_pw_enc", "").takeIf { it.isNotEmpty() }
             ?.let { SecretStore.decrypt(it) } ?: ""
@@ -1392,6 +1441,7 @@ class Store(ctx: Context) {
         .put("memoryDeleted", str("memory_deleted", "[]"))
         .put("autoMemory", autoMemory)
         .put("cloudAutoDays", cloudAutoDays)
+        .put("backupTarget", backupTarget).put("restoreSource", restoreSource)
         .put("theme", theme).put("appearance", appearanceBackupJson())
         .put("pcAddress", pcAddress)
         .put("useLocalModel", useLocalModel)
@@ -1790,6 +1840,12 @@ class Store(ctx: Context) {
                     editor.putString("key_enc", importedCurrent.keyEnc)
                 } else editor.remove("key_enc")
                 editor.remove("key")
+                if (o.has("backupTarget")) editor.putString("backup_target",
+                    o.optString("backupTarget", "")
+                        .takeIf { it in setOf("muse", "github", "local") } ?: "")
+                if (o.has("restoreSource")) editor.putString("restore_source",
+                    o.optString("restoreSource", "")
+                        .takeIf { it in setOf("muse", "github", "local") } ?: "")
                 if (o.has("theme")) editor.putString("theme",
                     o.optString("theme", "sky").take(20).ifEmpty { "sky" })
                 if (o.has("pcAddress")) editor.putString("pc_address",

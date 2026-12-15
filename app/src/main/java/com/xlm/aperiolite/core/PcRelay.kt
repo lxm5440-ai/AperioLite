@@ -37,12 +37,11 @@ object PcRelay {
         return secret
     }
 
-    /** 云端中转已配对：中转账号、仓库、电脑配对密钥齐全。 */
+    /** 云端中转已配对：GitHub 账号、中转仓库、电脑配对密钥齐全。 */
     fun isPaired(store: Store): Boolean =
-        store.accountConfigured(store.museRelayProvider) &&
+        store.accountConfigured("github") &&
             store.pcRelaySecret.isNotEmpty() &&
-            (store.museRelayProvider != "github" ||
-                store.museRelayRepo.isNotBlank())
+            store.museRelayRepo.isNotBlank()
 
     fun isDangerous(text: String): Boolean {
         val t = text.lowercase()
@@ -56,9 +55,8 @@ object PcRelay {
         val secret = ensureSecret(store)
         val t0 = System.currentTimeMillis()
         return try {
-            val (remoteText, upload) = MuseRelay.transport(store,
-                if (store.museRelayProvider == "github")
-                    "ap2-pc-queue.enc" else "pc-queue.enc")
+            val (remoteText, upload) =
+                MuseRelay.transport(store, "ap2-pc-queue.enc")
             val remote = if (remoteText.isNullOrBlank()) JSONArray() else {
                 val plain = MuseRelay.decrypt(secret, remoteText)
                     ?: return false to "电脑队列解不开：配对密钥不一致，先重新配对"
@@ -82,7 +80,7 @@ object PcRelay {
             }
             true to "电脑云端中转已同步"
         } catch (_: Exception) {
-            false to "电脑中转同步失败：检查网络和中转账号后重试"
+            false to "电脑中转同步失败：检查网络和 GitHub 账号后重试"
         }
     }
 
