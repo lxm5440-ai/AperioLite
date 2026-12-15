@@ -576,7 +576,12 @@ class Store(ctx: Context) {
     /** 设备空间电脑端地址（局域网 IP:端口），只存本机。 */
     var pcAddress: String
         get() = str("pc_address", "")
-        set(v) { sp.edit().putString("pc_address", v.trim().take(80)).apply() }
+        set(v) { sp.edit().putString("pc_address", v.trim().take(120)).apply() }
+
+    /** 跨网连接码：电脑端显示、手机填入，请求带头校验；只存本机。 */
+    var pcPairCode: String
+        get() = str("pc_pair_code", "")
+        set(v) { sp.edit().putString("pc_pair_code", v.trim().take(32)).apply() }
 
     /** 已删除的内置插件编号：删了重启不复活（必要插件不在此列，根本删不掉）。 */
     fun removedPlugins(): Set<String> =

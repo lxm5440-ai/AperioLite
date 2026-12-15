@@ -168,8 +168,17 @@ object BuiltinPlugins {
                 else try {
                     val proc = ProcessBuilder(cmd.split(" ")).redirectErrorStream(true).start()
                     val out = proc.inputStream.bufferedReader().readText().take(500)
-                    proc.waitFor(5, TimeUnit.SECONDS); ToolResult(true, out.ifBlank { "已执行，无输出" })
-                } catch (_: Exception) { ToolResult(false, "终端执行失败") } })),
+                    val finished = proc.waitFor(5, TimeUnit.SECONDS)
+                    if (!finished) {
+                        proc.destroyForcibly()
+                        ToolResult(false, "终端超时已停，可重试；还不行去权限页切 Termux 或修复")
+                    } else if (proc.exitValue() != 0) {
+                        ToolResult(false, "终端没跑通（退出码 " + proc.exitValue() +
+                            "），可重试或去权限页切 Termux")
+                    } else ToolResult(true, out.ifBlank { "已执行，无输出" })
+                } catch (_: Exception) {
+                    ToolResult(false, "终端启动失败：本机终端不可用，可重试，或去权限页切 Termux/修复")
+                } })),
             pack("account", "账号查询", listOf(SimpleTool("GitHub查询", "github_query",
                 "查询 GitHub 用户/仓库（填了令牌就带令牌查）", listOf("GitHub查", "github查"), Risk.SAFE) { ctx, t ->
                 val q = t.replace("GitHub查", "").replace("github查", "").trim()

@@ -100,7 +100,7 @@ class MainActivity : ComponentActivity() {
 
     override fun onCreate(b: Bundle?) {
         super.onCreate(b)
-        BuiltinPlugins.registerAll(this, 41)
+        BuiltinPlugins.registerAll(this, 42)
         // 通知权限不在打开应用时就讨：设闹钟那一刻才按需申请（见确认执行处）
         setContent { App() }
     }
@@ -146,6 +146,8 @@ class MainActivity : ComponentActivity() {
         var pcAddress by remember { mutableStateOf(store.pcAddress) }
         var pcStatus by remember { mutableStateOf("") }
         var pcBusy by remember { mutableStateOf(false) }
+        var pcPairCode by remember { mutableStateOf(store.pcPairCode) }
+        var termuxStatus by remember { mutableStateOf("") }
         // 代码插件编辑器（侧边栏→脚本与包）：导入/粘贴/模板都先进编辑器，
         // 看过代码点保存才添加，默认不自动执行、不自动启用
         var pluginToDelete by remember { mutableStateOf<PluginManifest?>(null) }
@@ -275,10 +277,10 @@ class MainActivity : ComponentActivity() {
                     val wasEnabled = PluginRegistry.isEnabled(draft.id)
                     PluginRegistry.unregister(draft.id)
                     val (m, plugin) = BuiltinPlugins.codePack(draft)
-                    val r = PluginRegistry.register(m, plugin, 41)
+                    val r = PluginRegistry.register(m, plugin, 42)
                     if (!r.ok) {
                         val (om, oplugin) = BuiltinPlugins.codePack(existing)
-                        PluginRegistry.register(om, oplugin, 41)
+                        PluginRegistry.register(om, oplugin, 42)
                         PluginRegistry.setEnabled(draft.id, wasEnabled)
                         notice = r.text + "，旧代码保留未改"
                         return@validate
@@ -293,7 +295,7 @@ class MainActivity : ComponentActivity() {
                     return@validate
                 } else {
                     val (m, plugin) = BuiltinPlugins.codePack(draft)
-                    val r = PluginRegistry.register(m, plugin, 41)
+                    val r = PluginRegistry.register(m, plugin, 42)
                     if (!r.ok) { notice = r.text; return@validate }
                     BuiltinPlugins.saveCodePlugins(store,
                         BuiltinPlugins.codePlugins(store) + draft)
@@ -744,10 +746,14 @@ class MainActivity : ComponentActivity() {
                         .writeTimeout(60, TimeUnit.SECONDS).build()
                     val body = bytes.toRequestBody(
                         "application/octet-stream".toMediaType())
-                    val req = Request.Builder()
+                    val reqBuilder = Request.Builder()
                         .url("http://" + addr + "/upload?filename=" +
                             java.net.URLEncoder.encode(name, "UTF-8"))
-                        .post(body).build()
+                        .post(body)
+                    if (store.pcPairCode.isNotEmpty()) {
+                        reqBuilder.header("X-AP2-Pair-Code", store.pcPairCode)
+                    }
+                    val req = reqBuilder.build()
                     client.newCall(req).execute().use { resp ->
                         if (resp.isSuccessful) "已传到电脑端：" + name
                         else "电脑端拒收（" + resp.code + "），文件未传到"
@@ -1856,6 +1862,77 @@ class MainActivity : ComponentActivity() {
                                 }.padding(vertical = 6.dp))
                             Spacer(Modifier.height(4.dp))
                             // 通道策略：面向所有人，优先已有通道；办不了才中文引导开启，不写死只 Shizuku。
+                            Spacer(Modifier.height(8.dp))
+                            Text("终端 / Termux", color = Ink, fontSize = 15.sp,
+                                fontWeight = FontWeight.Bold)
+                            val termuxInstalled = runCatching {
+                                packageManager.getPackageInfo("com.termux", 0); true
+                            }.getOrDefault(false)
+                            Text(
+                                if (termuxInstalled) "已装 Termux"
+                                else "未装 Termux（内置终端白名单命令仍可用）",
+                                color = SubInk, fontSize = 13.sp)
+                            Text("授权步骤：在 Termux 里编辑 ~/.termux/termux.properties，" +
+                                "加一行 allow-external-apps=true，保存后重启 Termux。" +
+                                "这一步在 Termux 自己的配置文件里，不在安卓系统设置里找。",
+                                color = SubInk, fontSize = 13.sp)
+                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                OutlinedButton(onClick = {
+                                    val cm = getSystemService(
+                                        android.content.Context.CLIPBOARD_SERVICE)
+                                        as android.content.ClipboardManager
+                                    cm.setPrimaryClip(android.content.ClipData
+                                        .newPlainText("termux",
+                                            "allow-external-apps=true"))
+                                    notice = "已复制配置行，去 Termux 粘贴"
+                                }, shape = RoundedCornerShape(16.dp),
+                                    modifier = Modifier.weight(1f).height(46.dp)) {
+                                    Text("复制配置行", color = Accent)
+                                }
+                                OutlinedButton(onClick = {
+                                    val intent = packageManager
+                                        .getLaunchIntentForPackage("com.termux")
+                                    if (intent == null) {
+                                        termuxStatus = "未装 Termux，先装再检测"
+                                    } else runCatching { startActivity(intent) }
+                                        .onFailure {
+                                            termuxStatus = "打不开 Termux，检查它是否被停用"
+                                        }
+                                }, shape = RoundedCornerShape(16.dp),
+                                    modifier = Modifier.weight(1f).height(46.dp)) {
+                                    Text("打开 Termux", color = Accent)
+                                }
+                                OutlinedButton(onClick = {
+                                    termuxStatus = if (!termuxInstalled) {
+                                        "检测结果：未装 Termux"
+                                    } else try {
+                                        val intent = android.content.Intent(
+                                            "com.termux.RUN_COMMAND").apply {
+                                            setClassName("com.termux",
+                                                "com.termux.app.RunCommandService")
+                                            putExtra("com.termux.RUN_COMMAND_PATH",
+                                                "/data/data/com.termux/files/usr/bin/echo")
+                                            putExtra("com.termux.RUN_COMMAND_ARGUMENTS",
+                                                arrayOf("AP2"))
+                                            putExtra("com.termux.RUN_COMMAND_BACKGROUND",
+                                                true)
+                                        }
+                                        startService(intent)
+                                        "检测已发出：没报错说明外部应用权限已开；" +
+                                            "若 Termux 弹拒绝，按上面步骤改配置文件后重启 Termux 再试"
+                                    } catch (_: Exception) {
+                                        "检测失败：Termux 没授权外部应用，按上面步骤改 " +
+                                            "~/.termux/termux.properties 后重启 Termux 再重试"
+                                    }
+                                }, shape = RoundedCornerShape(16.dp),
+                                    modifier = Modifier.weight(1f).height(46.dp)) {
+                                    Text("检测授权", color = Accent)
+                                }
+                            }
+                            if (termuxStatus.isNotEmpty()) {
+                                Text(termuxStatus, color = SubInk, fontSize = 13.sp)
+                            }
+                            Spacer(Modifier.height(8.dp))
                             Text("办事通道（优先用已有的）", color = SubInk, fontSize = 13.sp)
                             val channelStatuses = remember(capabilities) {
                                 ChannelPolicy.probe(this@MainActivity)
@@ -1903,7 +1980,7 @@ class MainActivity : ComponentActivity() {
                             // 关于：版本写清，方便对版
                             SectionCard("关于", "") {
                             Row(verticalAlignment = Alignment.CenterVertically) {
-                            Text("AP2 v0.34.0", color = Ink, fontSize = 15.sp,
+                            Text("AP2 v0.34.1", color = Ink, fontSize = 15.sp,
                                 modifier = Modifier.weight(1f))
                             Text("检查更新", color = Accent, fontSize = 14.sp,
                                 modifier = Modifier.clickable {
@@ -1939,7 +2016,7 @@ class MainActivity : ComponentActivity() {
                                             notice = when {
                                                 latest == null ->
                                                     "检查更新失败：连不上 GitHub"
-                                                !newer -> "已是最新版 v0.34.0"
+                                                !newer -> "已是最新版 v0.34.1"
                                                 else -> "有新版 v" + latest +
                                                     "，已打开构建页"
                                             }
@@ -2349,6 +2426,8 @@ class MainActivity : ComponentActivity() {
                                         " 个，和核心工具走同一确认闸门。",
                                         color = SubInk, fontSize = 13.sp)
                                 }
+                                Text("AP2 是安卓版：鸿蒙/苹果的插件不支持，这里不摆入口。",
+                                    color = SubInk, fontSize = 13.sp)
                                 SectionCard("添加代码插件",
                                     "真 JS 代码：exports.run(params, host) 返回结果；" +
                                         "导入不自动运行，保存后默认未启用",
@@ -2395,7 +2474,7 @@ class MainActivity : ComponentActivity() {
                                         Spacer(Modifier.width(14.dp))
                                         Column(Modifier.weight(1f)) {
                                             Text(
-                                                if (pcStatus.contains("端口通了")) "电脑端端口已通"
+                                                if (pcStatus.contains("已连通电脑端")) "电脑端已连通"
                                                 else "未连接 · 待电脑端开启",
                                                 color = Ink, fontSize = 16.sp,
                                                 fontWeight = FontWeight.Bold)
@@ -2407,22 +2486,29 @@ class MainActivity : ComponentActivity() {
                                         }
                                         Box(
                                             Modifier.clip(RoundedCornerShape(999.dp))
-                                                .background(if (pcStatus.contains("端口通了"))
+                                                .background(if (pcStatus.contains("已连通电脑端"))
                                                     Color(0xFFCDEEDD) else Color(0xFFFFE9B8))
                                                 .padding(horizontal = 10.dp, vertical = 4.dp)
                                         ) {
-                                            Text(if (pcStatus.contains("端口通了")) "已连接" else "未连接",
+                                            Text(if (pcStatus.contains("已连通电脑端")) "已连接" else "未连接",
                                                 color = Ink, fontSize = 12.sp,
                                                 fontWeight = FontWeight.Bold)
                                         }
                                     }
                                 }
                                 SectionCard("连接电脑端",
-                                    "同一局域网填电脑端地址（IP:端口），先测连通再传文件") {
+                                    "同局域网填局域网地址；不在同一网络时两边都开 Tailscale，填电脑的 Tailscale 地址（100 开头或 .ts.net 结尾）") {
                                     OutlinedTextField(pcAddress, { pcAddress = it; pcStatus = "" },
-                                        label = { Text("电脑端地址，如 192.168.1.10:8765") },
+                                        label = { Text("电脑端地址，如 192.168.1.10:8765 或 100.x.x.x:8765") },
                                         modifier = Modifier.fillMaxWidth(),
                                         shape = RoundedCornerShape(16.dp))
+                                    OutlinedTextField(pcPairCode,
+                                        { pcPairCode = it; store.pcPairCode = it },
+                                        label = { Text("跨网连接码（电脑端显示的码，可空）") },
+                                        modifier = Modifier.fillMaxWidth(),
+                                        shape = RoundedCornerShape(16.dp))
+                                    Text("电脑端没开接收服务时连不上，会明说，不假装已连接。",
+                                        color = SubInk, fontSize = 13.sp)
                                     if (pcStatus.isNotEmpty())
                                         Text(pcStatus, color = SubInk, fontSize = 13.sp)
                                     Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
@@ -2433,26 +2519,33 @@ class MainActivity : ComponentActivity() {
                                                 val port = addr.substringAfter(":", "")
                                                     .toIntOrNull()
                                                 if (host.isEmpty() || port == null) {
-                                                    pcStatus = "地址不对：填 IP:端口，如 192.168.1.10:8765"
+                                                    pcStatus = "地址不对：填 地址:端口，如 192.168.1.10:8765 或 Tailscale 的 100.x.x.x:8765"
                                                     return@Button
                                                 }
                                                 store.pcAddress = addr
                                                 pcBusy = true; pcStatus = "正在连接 " + addr + "…"
+                                                store.pcPairCode = pcPairCode.trim()
                                                 Thread {
                                                     val ok = runCatching {
-                                                        java.net.Socket().use { s ->
-                                                            s.connect(
-                                                                java.net.InetSocketAddress(host, port),
-                                                                4000)
-                                                            true
+                                                        val client = OkHttpClient.Builder()
+                                                            .connectTimeout(4, TimeUnit.SECONDS)
+                                                            .readTimeout(4, TimeUnit.SECONDS)
+                                                            .build()
+                                                        val rb = Request.Builder()
+                                                            .url("http://" + addr + "/ping")
+                                                        if (store.pcPairCode.isNotEmpty()) {
+                                                            rb.header("X-AP2-Pair-Code",
+                                                                store.pcPairCode)
                                                         }
+                                                        client.newCall(rb.build()).execute()
+                                                            .use { it.isSuccessful }
                                                     }.getOrDefault(false)
                                                     runOnUiThread {
                                                         pcBusy = false
                                                         pcStatus = if (ok)
-                                                            "端口通了 " + addr + "，传文件试试（接收服务没开会明说）"
+                                                            "已连通电脑端 " + addr + "，可以传文件"
                                                         else "连不上 " + addr +
-                                                            "：检查同一 WiFi、电脑端服务开没开、端口对不对"
+                                                            "：检查电脑端服务开没开、端口对不对；跨网先确认两边 Tailscale 都在线"
                                                     }
                                                 }.start()
                                             },
@@ -3522,7 +3615,7 @@ class MainActivity : ComponentActivity() {
                                                         store.cloudLastAt =
                                                             System.currentTimeMillis()
                                                         PluginRegistry.clearAll()
-                                                        BuiltinPlugins.registerAll(this@MainActivity, 41)
+                                                        BuiltinPlugins.registerAll(this@MainActivity, 42)
                                                         CapabilityScanner.invalidate()
                                                         capabilityTick++
                                                         "已一键恢复，密钥如失效请重填"
