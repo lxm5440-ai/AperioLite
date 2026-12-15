@@ -51,6 +51,10 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
+import androidx.compose.ui.viewinterop.AndroidView
+import android.webkit.WebView
+import android.webkit.WebViewClient
 import com.xlm.aperiolite.core.*
 import com.xlm.aperiolite.data.*
 import com.xlm.aperiolite.tools.*
@@ -95,7 +99,7 @@ class MainActivity : ComponentActivity() {
 
     override fun onCreate(b: Bundle?) {
         super.onCreate(b)
-        BuiltinPlugins.registerAll(this, 38)
+        BuiltinPlugins.registerAll(this, 39)
         // 通知权限不在打开应用时就讨：设闹钟那一刻才按需申请（见确认执行处）
         setContent { App() }
     }
@@ -173,6 +177,7 @@ class MainActivity : ComponentActivity() {
         var modelTestBusy by remember { mutableStateOf(false) }
         var modelTestResult by remember { mutableStateOf("") }
         var voiceAutoSendText by remember { mutableStateOf<String?>(null) }
+        var browserUrl by remember { mutableStateOf<String?>(null) }
         var profileToDelete by remember { mutableStateOf<ModelProfile?>(null) }
         var autoRead by remember { mutableStateOf(store.autoRead) }
         // 自动记忆：本机清单，用户可看可删
@@ -1778,15 +1783,12 @@ class MainActivity : ComponentActivity() {
                             // 关于：版本写清，方便对版
                             SectionCard("关于", "") {
                             Row(verticalAlignment = Alignment.CenterVertically) {
-                            Text("AP2 v0.32.1", color = Ink, fontSize = 15.sp,
+                            Text("AP2 v0.32.2", color = Ink, fontSize = 15.sp,
                                 modifier = Modifier.weight(1f))
                             Text("检查更新", color = Accent, fontSize = 14.sp,
                                 modifier = Modifier.clickable {
-                                    runCatching {
-                                        startActivity(android.content.Intent(
-                                            android.content.Intent.ACTION_VIEW,
-                                            Uri.parse("https://github.com/lxm5440-ai/AperioLite/actions")))
-                                    }.onFailure { notice = "打不开更新页" }
+                                    browserUrl =
+                                        "https://github.com/lxm5440-ai/AperioLite/actions"
                                 }.padding(horizontal = 8.dp, vertical = 6.dp))
                             }
                             }
@@ -1818,11 +1820,8 @@ class MainActivity : ComponentActivity() {
                             if (acctType == "github") {
                                 Button(
                                     onClick = {
-                                        runCatching {
-                                            startActivity(android.content.Intent(
-                                                android.content.Intent.ACTION_VIEW,
-                                                Uri.parse("https://github.com/settings/tokens/new?description=AP2&scopes=repo")))
-                                        }.onFailure { notice = "打不开浏览器" }
+                                        browserUrl =
+                                            "https://github.com/settings/tokens/new?description=AP2&scopes=repo"
                                     },
                                     colors = ButtonDefaults.buttonColors(
                                         containerColor = Accent),
@@ -1868,10 +1867,7 @@ class MainActivity : ComponentActivity() {
                                         else -> ""
                                     }
                                     if (url.isEmpty()) notice = "自定义接口没有统一注册入口"
-                                    else runCatching {
-                                        startActivity(android.content.Intent(
-                                            android.content.Intent.ACTION_VIEW, Uri.parse(url)))
-                                    }.onFailure { notice = "打不开浏览器：$url" }
+                                    else browserUrl = url
                                 }, shape = RoundedCornerShape(16.dp),
                                     modifier = Modifier.weight(1f).height(46.dp)) {
                                     Text("注册入口", color = Accent)
@@ -3004,6 +3000,110 @@ class MainActivity : ComponentActivity() {
                                     modifier = Modifier.weight(1f).height(50.dp)
                                 ) { Text("清空") }
                             }
+                        }
+                    }
+                }
+            }
+
+
+            // 内置浏览器：不截取、不记录密码/令牌，用户自己复制回填
+            browserUrl?.let { startUrl ->
+                var currentUrl by remember(startUrl) { mutableStateOf(startUrl) }
+                var canBack by remember(startUrl) { mutableStateOf(false) }
+                var canForward by remember(startUrl) { mutableStateOf(false) }
+                var webRef by remember(startUrl) { mutableStateOf<WebView?>(null) }
+                Dialog(
+                    onDismissRequest = { browserUrl = null },
+                    properties = DialogProperties(usePlatformDefaultWidth = false)
+                ) {
+                    Surface(
+                        shape = RoundedCornerShape(0.dp), color = Color.White,
+                        modifier = Modifier.fillMaxSize()
+                    ) {
+                        Column(Modifier.fillMaxSize()) {
+                            Row(
+                                Modifier.fillMaxWidth().padding(
+                                    horizontal = 8.dp, vertical = 6.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(2.dp)
+                            ) {
+                                Text("←", fontSize = 20.sp,
+                                    color = if (canBack) Ink else SubInk,
+                                    modifier = Modifier.clickable {
+                                        if (canBack) webRef?.goBack()
+                                    }.padding(8.dp))
+                                Text("→", fontSize = 20.sp,
+                                    color = if (canForward) Ink else SubInk,
+                                    modifier = Modifier.clickable {
+                                        if (canForward) webRef?.goForward()
+                                    }.padding(8.dp))
+                                Text("↻", fontSize = 18.sp, color = Ink,
+                                    modifier = Modifier.clickable {
+                                        webRef?.reload()
+                                    }.padding(8.dp))
+                                Text(currentUrl, color = SubInk, fontSize = 12.sp,
+                                    maxLines = 1, modifier = Modifier.weight(1f))
+                                Text("✕", fontSize = 18.sp, color = Ink,
+                                    modifier = Modifier.clickable {
+                                        browserUrl = null
+                                    }.padding(8.dp))
+                            }
+                            Row(
+                                Modifier.fillMaxWidth().padding(
+                                    horizontal = 12.dp, vertical = 2.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Text("谷歌登录被拦时用系统浏览器",
+                                    color = SubInk, fontSize = 12.sp,
+                                    modifier = Modifier.weight(1f))
+                                Text("用系统浏览器打开", color = Accent,
+                                    fontSize = 13.sp,
+                                    modifier = Modifier.clickable {
+                                        runCatching {
+                                            startActivity(android.content.Intent(
+                                                android.content.Intent.ACTION_VIEW,
+                                                Uri.parse(currentUrl)))
+                                        }.onFailure { notice = "打不开系统浏览器" }
+                                    }.padding(6.dp))
+                            }
+                            AndroidView(
+                                factory = { ctx ->
+                                    WebView(ctx).apply {
+                                        settings.javaScriptEnabled = true
+                                        settings.domStorageEnabled = true
+                                        settings.loadWithOverviewMode = true
+                                        settings.useWideViewPort = true
+                                        @Suppress("DEPRECATION")
+                                        settings.saveFormData = false
+                                        webViewClient = object : WebViewClient() {
+                                            override fun onPageStarted(
+                                                view: WebView?, url: String?,
+                                                favicon: android.graphics.Bitmap?
+                                            ) {
+                                                if (!url.isNullOrEmpty()) {
+                                                    currentUrl = url
+                                                }
+                                                canBack = view?.canGoBack() == true
+                                                canForward =
+                                                    view?.canGoForward() == true
+                                            }
+                                            override fun onPageFinished(
+                                                view: WebView?, url: String?
+                                            ) {
+                                                if (!url.isNullOrEmpty()) {
+                                                    currentUrl = url
+                                                }
+                                                canBack = view?.canGoBack() == true
+                                                canForward =
+                                                    view?.canGoForward() == true
+                                            }
+                                        }
+                                        webRef = this
+                                        loadUrl(startUrl)
+                                    }
+                                },
+                                modifier = Modifier.weight(1f).fillMaxWidth()
+                            )
                         }
                     }
                 }
