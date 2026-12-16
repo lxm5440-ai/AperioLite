@@ -54,12 +54,14 @@ import org.json.JSONObject
 import java.util.concurrent.TimeUnit
 import kotlin.math.max
 import kotlin.math.min
+import java.net.URLEncoder
 
 /**
  * 圈选翻译：长按底部横条（把 Aperio 设为默认助手后）或悬浮球小窗触发。
  * 通道择优截当前屏（根 → Shizuku → 无障碍，不强制无障碍）→ 手指圈选 →
  * 本机 OCR 识别文字（图片不上传）→ 只把文字发给已配好的智谱免费模型
- * glm-4-flash 在线翻译（不走谷歌）→ 底部中文卡片显示原文+译文。
+ * glm-4-flash 在线翻译（不走谷歌）→ 底部中文卡片显示原文+译文，
+ * 卡片里还能搜原文、整页翻译。识别器/网络连接复用、译文流式出字，反应更快。
  * 没通道/没悬浮窗、没配智谱密钥都明说。
  */
 class CircleTranslateService : Service() {
@@ -71,7 +73,7 @@ class CircleTranslateService : Service() {
             val hasChannel = ChannelPolicy.bestShellChannel() != null ||
                 ApAccessibilityService.instance != null
             if (!hasChannel && !ChannelPolicy.rootEnvironmentPresent(ctx))
-                return false to "圈选翻译需要一条已授权通道截屏：根、Shizuku、" +
+                return false to "圈选需要一条已授权通道截屏：根、Shizuku、" +
                     "无障碍任一去设置→权限开启一条，不用全开"
             if (Build.VERSION.SDK_INT < 30 &&
                 ChannelPolicy.bestShellChannel() == null &&
@@ -79,7 +81,7 @@ class CircleTranslateService : Service() {
                 return false to "这台系统太旧且根/Shizuku 没授权，截不了屏"
             return runCatching {
                 ctx.startService(Intent(ctx, CircleTranslateService::class.java))
-                true to "圈住要翻译的文字"
+                true to "圈住文字，翻译或搜索"
             }.getOrElse { false to "圈选翻译启动失败，未打开" }
         }
     }
@@ -94,6 +96,20 @@ class CircleTranslateService : Service() {
     private var lastOriginal = ""
     private var lastTranslated = ""
     private var busy = false
+    // 识别器和网络客户端全程复用：每次新建要重新加载模型/建连接，是圈选慢的主因
+    private val recognizer by lazy {
+        TextRecognition.getClient(ChineseTextRecognizerOptions.Builder().build())
+    }
+    private val http by lazy {
+        OkHttpClient.Builder()
+            .connectTimeout(10, TimeUnit.SECONDS)
+            .readTimeout(60, TimeUnit.SECONDS)
+            .writeTimeout(30, TimeUnit.SECONDS).build()
+    }
+    // 同一段文字再圈直接出译文，不重复等网络
+    private val translateCache = object : LinkedHashMap<String, String>(16, 0.75f, true) {
+        override fun removeEldestEntry(e: MutableMap.MutableEntry<String, String>) = size > 24
+    }
 
     private val density get() = resources.displayMetrics.density
     private fun dp(v: Int): Int = (v * density).toInt()
@@ -104,8 +120,11 @@ class CircleTranslateService : Service() {
         if (running) return START_STICKY
         running = true
         wm = getSystemService(WindowManager::class.java)
-        // 稍等触发界面（悬浮小窗/助手层）退下再截，免得把自己截进去
-        main.postDelayed({ capture() }, 380)
+        // 预热识别器（后台加载模型），圈完不用再等它启动
+        Thread { runCatching { recognizer } }.start()
+        // 稍等触发界面（悬浮小窗/助手层）退下再截，免得把自己截进去；
+        // 180ms 足够小窗收起，比原来 380ms 快一截
+        main.postDelayed({ capture() }, 180)
         return START_STICKY
     }
 
@@ -173,7 +192,7 @@ class CircleTranslateService : Service() {
         }, FrameLayout.LayoutParams(
             FrameLayout.LayoutParams.MATCH_PARENT,
             FrameLayout.LayoutParams.MATCH_PARENT))
-        val draw = CircleDrawView(this) { rect -> onCircled(rect) }
+        val draw = CircleDrawView(this) { rect, vw, vh -> onCircled(rect, vw, vh) }
         frame.addView(draw, FrameLayout.LayoutParams(
             FrameLayout.LayoutParams.MATCH_PARENT,
             FrameLayout.LayoutParams.MATCH_PARENT))
@@ -185,14 +204,19 @@ class CircleTranslateService : Service() {
             background = glassBg()
         }
         val h = TextView(this).apply {
-            text = "圈住要翻译的文字"
+            text = "圈住文字，翻译或搜索"
             setTextColor(Color.rgb(36, 52, 71)); textSize = 15f
             typeface = Typeface.DEFAULT_BOLD
         }
         hint = h
         top.addView(h, LinearLayout.LayoutParams(
             0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
-        top.addView(chip("取消") { stopSelf() })
+        top.addView(chip("整页翻译") { wholePage() })
+        top.addView(chip("取消") { stopSelf() }.apply {
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.WRAP_CONTENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT).apply { leftMargin = dp(8) }
+        })
         frame.addView(top, FrameLayout.LayoutParams(
             FrameLayout.LayoutParams.MATCH_PARENT,
             FrameLayout.LayoutParams.WRAP_CONTENT).apply {
@@ -276,8 +300,13 @@ class CircleTranslateService : Service() {
         })
         row.addView(chip("再圈一次") {
             card?.visibility = View.GONE
-            hint?.text = "圈住要翻译的文字"
+            hint?.text = "圈住文字，翻译或搜索"
         }.apply {
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.WRAP_CONTENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT).apply { leftMargin = dp(8) }
+        })
+        row.addView(chip("搜索原文") { searchOriginal() }.apply {
             layoutParams = LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.WRAP_CONTENT,
                 LinearLayout.LayoutParams.WRAP_CONTENT).apply { leftMargin = dp(8) }
@@ -296,13 +325,16 @@ class CircleTranslateService : Service() {
         card?.visibility = View.VISIBLE
     }
 
-    private fun onCircled(viewRect: RectF) {
+    private fun onCircled(viewRect: RectF, viewW: Int, viewH: Int) {
         if (busy) return
         val bmp = shot ?: return
         val dm = resources.displayMetrics
-        // 圈选层是全屏，坐标按比例映射回截图
-        val sx = bmp.width.toFloat() / dm.widthPixels
-        val sy = bmp.height.toFloat() / dm.heightPixels
+        // 按圈选层实际尺寸映射回截图（截图含导航栏时 displayMetrics
+        // 可能不含，用层尺寸才不偏）；层尺寸拿不到才退回 displayMetrics
+        val baseW = if (viewW > 0) viewW else dm.widthPixels
+        val baseH = if (viewH > 0) viewH else dm.heightPixels
+        val sx = bmp.width.toFloat() / baseW
+        val sy = bmp.height.toFloat() / baseH
         var left = (viewRect.left * sx).toInt()
         var top = (viewRect.top * sy).toInt()
         var right = (viewRect.right * sx).toInt()
@@ -323,9 +355,14 @@ class CircleTranslateService : Service() {
         busy = true
         hint?.text = "正在识别…"
         showCard("正在本机识别文字…")
-        val recognizer = TextRecognition.getClient(
-            ChineseTextRecognizerOptions.Builder().build())
-        recognizer.process(InputImage.fromBitmap(crop, 0))
+        // 圈得很大时缩小再识别，文字够清又快；小圈保持原图保小字
+        val ocrBmp = if (crop.width > 1600) {
+            val scale = 1600f / crop.width
+            runCatching { Bitmap.createScaledBitmap(crop, 1600,
+                (crop.height * scale).toInt().coerceAtLeast(1), true) }
+                .getOrDefault(crop)
+        } else crop
+        recognizer.process(InputImage.fromBitmap(ocrBmp, 0))
             .addOnSuccessListener { result ->
                 val lines = result.textBlocks.flatMap { it.lines }
                     .sortedWith(compareBy({ it.boundingBox?.top ?: 0 },
@@ -338,17 +375,15 @@ class CircleTranslateService : Service() {
                         ?.textInBounds(Rect(left, top, right, bottom))
                         .orEmpty().joinToString("\n").trim()
                 }
-                recognizer.close()
                 if (text.isEmpty()) {
                     busy = false
-                    hint?.text = "圈住要翻译的文字"
+                    hint?.text = "圈住文字，翻译或搜索"
                     showCard("没识别到文字。圈大一点，或圈文字本身再试。")
                 } else translate(text)
             }
             .addOnFailureListener {
-                recognizer.close()
                 busy = false
-                hint?.text = "圈住要翻译的文字"
+                hint?.text = "圈住文字，翻译或搜索"
                 showCard("本机识别失败，再圈一次试试。")
             }
     }
@@ -357,11 +392,24 @@ class CircleTranslateService : Service() {
     private fun translate(original: String) {
         lastOriginal = original
         lastTranslated = ""
+        translateCache[original]?.let { cached ->
+            busy = false; lastTranslated = cached
+            hint?.text = "圈选翻译"
+            showCard("原文：\n" + original + "\n\n译文：\n" + cached)
+            return
+        }
         hint?.text = "正在翻译…"
         showCard("原文：\n" + original + "\n\n翻译中…")
         Thread {
-            val result = runCatching { translateSync(original) }
-                .getOrElse { e -> "翻译失败：" + (e.message ?: "网络不通") }
+            // 流式出字：译文边生成边显示，不等整段回来
+            val result = runCatching {
+                translateSync(original) { partial ->
+                    main.post {
+                        if (running) showCard(
+                            "原文：\n" + original + "\n\n译文：\n" + partial)
+                    }
+                }
+            }.getOrElse { e -> "翻译失败：" + (e.message ?: "网络不通") }
             main.post {
                 busy = false
                 if (!running) return@post
@@ -371,13 +419,15 @@ class CircleTranslateService : Service() {
                     showCard("原文：\n" + original + "\n\n" + result)
                 } else {
                     lastTranslated = result
+                    translateCache[original] = result
                     showCard("原文：\n" + original + "\n\n译文：\n" + result)
                 }
             }
         }.start()
     }
 
-    private fun translateSync(original: String): String {
+    private fun translateSync(original: String,
+        onPartial: (String) -> Unit = {}): String {
         val store = Store(this)
         // 优先用已配好的智谱配置（哪怕当前选的是别的模型），密钥不外泄
         val zhipu = store.profiles().firstOrNull {
@@ -395,27 +445,23 @@ class CircleTranslateService : Service() {
         }
         val body = JSONObject()
             .put("model", "glm-4-flash")
-            .put("stream", false)
+            .put("stream", true)
             .put("temperature", 0.2)
-            .put("max_tokens", 1024)
+            .put("max_tokens", 2048)
             .put("messages", JSONArray()
                 .put(JSONObject().put("role", "system").put("content",
                     "你是翻译。把用户给的文字译成简体中文，只输出译文，不要解释、不要加引号。原文已是中文就原样输出。"))
                 .put(JSONObject().put("role", "user")
-                    .put("content", original.take(4000))))
-        val client = OkHttpClient.Builder()
-            .connectTimeout(15, TimeUnit.SECONDS)
-            .readTimeout(60, TimeUnit.SECONDS)
-            .writeTimeout(30, TimeUnit.SECONDS).build()
+                    .put("content", original.take(6000))))
         val req = Request.Builder()
             .url(chatCompletionsUrl(base))
             .header("Authorization", "Bearer " + key.trim())
             .post(body.toString()
                 .toRequestBody("application/json".toMediaType()))
             .build()
-        client.newCall(req).execute().use { r ->
-            val raw = r.body?.string().orEmpty()
+        http.newCall(req).execute().use { r ->
             if (!r.isSuccessful) {
+                runCatching { r.body?.string() }
                 return "翻译失败（" + r.code + "）：" + when (r.code) {
                     401, 403 -> "智谱密钥不对或没权限，去模型配置检查"
                     429 -> "免费额度太频繁，稍后再试"
@@ -423,12 +469,115 @@ class CircleTranslateService : Service() {
                     else -> "智谱服务暂时出问题，稍后再试"
                 }
             }
-            val content = runCatching {
-                JSONObject(raw).getJSONArray("choices").getJSONObject(0)
-                    .getJSONObject("message").opt("content") as? String
-            }.getOrNull()?.trim().orEmpty()
+            // 流式返回：逐行读增量，攒出译文并实时回调显示；
+            // 服务端若没走流式（整段 JSON），同样能解析出译文
+            val sb = StringBuilder()
+            var lastShown = 0L
+            val source = r.body?.source()
+                ?: return "翻译失败：模型没返回译文，再圈一次"
+            while (!source.exhausted()) {
+                val line = source.readUtf8Line() ?: break
+                val data = line.trim().removePrefix("data:").trim()
+                if (data.isEmpty() || data == "[DONE]") continue
+                val delta = runCatching {
+                    val choice = JSONObject(data).getJSONArray("choices")
+                        .getJSONObject(0)
+                    choice.optJSONObject("delta")?.optString("content")
+                        ?.takeIf { it.isNotEmpty() }
+                        ?: choice.optJSONObject("message")
+                            ?.optString("content").orEmpty()
+                }.getOrDefault("")
+                if (delta.isEmpty()) continue
+                sb.append(delta)
+                val now = System.currentTimeMillis()
+                if (now - lastShown > 120) {
+                    lastShown = now
+                    onPartial(sb.toString())
+                }
+            }
+            val content = sb.toString().trim()
             return content.ifEmpty { "翻译失败：模型没返回译文，再圈一次" }
         }
+    }
+
+    /** 搜圈住的文字：必应结果直接显示在卡片里，不跳浏览器、不走谷歌。 */
+    private fun searchOriginal() {
+        val q = lastOriginal.replace("\n", " ").trim().take(120)
+        if (q.isEmpty()) { showCard("先圈住文字，再点搜索原文"); return }
+        if (busy) return
+        busy = true
+        hint?.text = "正在搜索…"
+        showCard("搜索「" + q + "」中…")
+        Thread {
+            val result = runCatching {
+                val req = Request.Builder()
+                    .url("https://www.bing.com/search?format=rss&q=" +
+                        URLEncoder.encode(q, "UTF-8"))
+                    .header("User-Agent", "Mozilla/5.0 Aperio").build()
+                val body = http.newCall(req).execute().use {
+                    if (!it.isSuccessful) "" else it.body?.string().orEmpty()
+                }
+                fun clean(x: String) = x.replace(Regex("<[^>]+>"), "")
+                    .replace("&amp;", "&").replace("&lt;", "<")
+                    .replace("&gt;", ">").replace("&quot;", "\"")
+                    .replace("&#39;", "'").trim()
+                val items = Regex(
+                    "<item>.*?<title>(.*?)</title>.*?<link>(.*?)</link>" +
+                        "(?:.*?<description>(.*?)</description>)?",
+                    setOf(RegexOption.DOT_MATCHES_ALL))
+                    .findAll(body).take(5).map { m ->
+                        clean(m.groupValues[1]) + "\n" +
+                            clean(m.groupValues[3]).take(160) + "\n" +
+                            clean(m.groupValues[2])
+                    }.toList()
+                if (items.isEmpty()) "没搜到「" + q + "」，换个圈法再试"
+                else "搜索「" + q + "」：\n\n" + items.joinToString("\n\n")
+            }.getOrElse { "搜索失败，检查网络再试" }
+            main.post {
+                busy = false
+                if (!running) return@post
+                hint?.text = "圈选搜索"
+                showCard(result)
+            }
+        }.start()
+    }
+
+    /** 整页翻译：不圈选，直接识别当前整屏文字并翻译。 */
+    private fun wholePage() {
+        if (busy) return
+        val bmp = shot ?: return
+        busy = true
+        hint?.text = "整页识别中…"
+        showCard("正在识别整页文字…")
+        // 整屏缩小到宽 1400 识别，速度和清晰度平衡；识别不到再用无障碍读屏兜底
+        val ocrBmp = if (bmp.width > 1400) {
+            val scale = 1400f / bmp.width
+            runCatching { Bitmap.createScaledBitmap(bmp, 1400,
+                (bmp.height * scale).toInt().coerceAtLeast(1), true) }
+                .getOrDefault(bmp)
+        } else bmp
+        recognizer.process(InputImage.fromBitmap(ocrBmp, 0))
+            .addOnSuccessListener { result ->
+                val lines = result.textBlocks.flatMap { it.lines }
+                    .sortedWith(compareBy({ it.boundingBox?.top ?: 0 },
+                        { it.boundingBox?.left ?: 0 }))
+                    .map { it.text.trim() }.filter { it.isNotEmpty() }
+                var text = lines.joinToString("\n").trim()
+                if (text.isEmpty()) {
+                    text = ApAccessibilityService.instance?.screenText()
+                        .orEmpty().joinToString("\n").trim()
+                }
+                if (text.isEmpty()) {
+                    busy = false
+                    hint?.text = "圈住文字，翻译或搜索"
+                    showCard("整页没识别到文字，圈选局部再试。")
+                } else translate(text.take(6000))
+            }
+            .addOnFailureListener {
+                busy = false
+                hint?.text = "圈住文字，翻译或搜索"
+                showCard("整页识别失败，再试一次。")
+            }
     }
 
     private fun toast(text: String) {
@@ -442,13 +591,14 @@ class CircleTranslateService : Service() {
         root?.let { runCatching { wm?.removeView(it) } }
         root = null; card = null; cardBody = null; hint = null
         shot?.recycle(); shot = null
+        runCatching { recognizer.close() }
         super.onDestroy()
     }
 }
 
 /** 手指圈选层：画轨迹，松手把轨迹外框交出去。 */
 private class CircleDrawView(
-    ctx: Context, private val onCircled: (RectF) -> Unit
+    ctx: Context, private val onCircled: (RectF, Int, Int) -> Unit
 ) : View(ctx) {
     private val path = Path()
     private val bounds = RectF()
@@ -487,7 +637,7 @@ private class CircleDrawView(
                 drawing = false
                 val rect = RectF(bounds)
                 // 轨迹留着当选中框，翻译完再圈时重画
-                if (e.actionMasked == MotionEvent.ACTION_UP) onCircled(rect)
+                if (e.actionMasked == MotionEvent.ACTION_UP) onCircled(rect, width, height)
             }
         }
         return true

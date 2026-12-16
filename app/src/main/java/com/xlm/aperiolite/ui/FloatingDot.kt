@@ -46,6 +46,7 @@ import android.widget.TextView
 import com.xlm.aperiolite.core.MuseRelay
 import com.xlm.aperiolite.core.Stop
 import com.xlm.aperiolite.data.Store
+import com.xlm.aperiolite.voice.WakeService
 import kotlin.math.abs
 import kotlin.math.max
 import kotlin.math.min
@@ -67,6 +68,7 @@ class FloatingDotService : Service() {
     private var statusView: TextView? = null
     private var bodyView: TextView? = null
     private var userBubble: TextView? = null
+    private var chatScroll: ScrollView? = null
     private var inputView: EditText? = null
     private var cancelZone: TextView? = null
     private var params: WindowManager.LayoutParams? = null
@@ -78,6 +80,11 @@ class FloatingDotService : Service() {
     private var animator: ValueAnimator? = null
     private var recognizer: SpeechRecognizer? = null
     private var listening = false
+    private var listenGen = 0
+    private var lastListenPartial = ""
+    // 唤醒进来的这一轮：云朵窗实时显示说话文字，听完按原模型去向发送
+    private var wakeMode = false
+    private var wakeRetryLeft = 0
     private var sending = false
     private var destroyed = false
     private var imeBottomInset = 0
@@ -100,14 +107,15 @@ class FloatingDotService : Service() {
     }
     private val statusRunnable = object : Runnable {
         override fun run() {
-            refreshStatus()
-            if (!destroyed) handler.postDelayed(this, 2_000)
+            if (!appForeground && mode != Mode.EDGE) refreshStatus()
+            if (!destroyed) handler.postDelayed(this, 4_000)
         }
     }
 
     override fun onBind(intent: Intent?): IBinder? = null
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        instance = this
         if (intent?.action == ACTION_FOREGROUND) {
             appForeground = intent.getBooleanExtra(EXTRA_FOREGROUND, false)
             if (appForeground) {
@@ -118,30 +126,65 @@ class FloatingDotService : Service() {
             } else {
                 root?.visibility = View.VISIBLE
                 // 回后台先贴边半隐藏，不挡当前应用
-                if (root != null) showEdge(animated = false)
+                if (root != null && !wakeMode) showEdge(animated = false)
             }
             return START_STICKY
         }
-        if (root != null) {
-            root?.visibility = if (appForeground) View.GONE else View.VISIBLE
+        val wakeAction = intent?.action == ACTION_WAKE_PANEL ||
+            intent?.action == ACTION_WAKE_LISTEN ||
+            intent?.action == ACTION_WAKE_FINAL
+        if (root == null) {
+            val prefs = getSharedPreferences("lite", MODE_PRIVATE)
+            sideRight = prefs.getBoolean(KEY_SIDE_RIGHT, true)
+            anchorY = prefs.getInt(KEY_ANCHOR_Y, dp(300))
+            if (!createOverlay()) {
+                // 云朵窗起不来（没悬浮窗权限等）：唤醒指令不静默丢，
+                // 带文字进主界面直接发，没指令就让主界面听一句
+                if (wakeAction) runCatching {
+                    val cmd = intent?.getStringExtra(EXTRA_WAKE_TEXT)
+                        .orEmpty().ifBlank { pendingWakePartial }
+                    startActivity(Intent(this, MainActivity::class.java)
+                        .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or
+                            Intent.FLAG_ACTIVITY_CLEAR_TOP or
+                            Intent.FLAG_ACTIVITY_SINGLE_TOP)
+                        .apply {
+                            if (cmd.isNotBlank()) putExtra(
+                                MainActivity.EXTRA_WAKE_TEXT, cmd)
+                            else putExtra(
+                                MainActivity.EXTRA_WAKE_LISTEN, true)
+                        })
+                }
+                stopSelf()
+                return START_NOT_STICKY
+            }
+            running = true
+            handler.post(statusRunnable)
+        }
+        if (wakeAction) {
+            appForeground = false
+            root?.visibility = View.VISIBLE
+            when (intent?.action) {
+                ACTION_WAKE_PANEL -> showWakePanelInternal(pendingWakePartial)
+                ACTION_WAKE_LISTEN -> startListening(wake = true, retry = 1)
+                ACTION_WAKE_FINAL -> {
+                    showWakePanelInternal(pendingWakePartial)
+                    dispatchWakeFinalInternal(
+                        intent.getStringExtra(EXTRA_WAKE_TEXT).orEmpty())
+                }
+            }
             return START_STICKY
         }
-        val prefs = getSharedPreferences("lite", MODE_PRIVATE)
-        sideRight = prefs.getBoolean(KEY_SIDE_RIGHT, true)
-        anchorY = prefs.getInt(KEY_ANCHOR_Y, dp(300))
-        if (!createOverlay()) {
-            stopSelf()
-            return START_NOT_STICKY
-        }
-        running = true
-        handler.post(statusRunnable)
+        root?.visibility = if (appForeground) View.GONE else View.VISIBLE
         return START_STICKY
     }
 
     private fun createOverlay(): Boolean {
         val manager = getSystemService(WindowManager::class.java) ?: return false
         wm = manager
-        val frame = FrameLayout(this)
+        val frame = FrameLayout(this).apply {
+            // 窗口底必须全透明，不然云朵后面衬一块方框
+            setBackgroundColor(Color.TRANSPARENT)
+        }
         // 点小窗/光点外面自动收回贴边：窗外点击以 ACTION_OUTSIDE 送到根视图
         frame.setOnTouchListener { _, e ->
             if (e.actionMasked == MotionEvent.ACTION_OUTSIDE) {
@@ -159,6 +202,7 @@ class FloatingDotService : Service() {
         val glass = GlassOrbView(this).apply {
             contentDescription = "Aperio 悬浮云朵"
             isClickable = true
+            setBackgroundColor(Color.TRANSPARENT)
         }
         val mini = buildPanel()
         frame.addView(mini, FrameLayout.LayoutParams(
@@ -281,10 +325,12 @@ class FloatingDotService : Service() {
             leftMargin = dp(36)
             topMargin = dp(8)
         })
-        box.addView(ScrollView(this).apply {
+        val scroll = ScrollView(this).apply {
             isVerticalScrollBarEnabled = false
             addView(chatCol)
-        }, LinearLayout.LayoutParams(
+        }
+        chatScroll = scroll
+        box.addView(scroll, LinearLayout.LayoutParams(
             LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f))
 
         // 快捷小胶囊（预览图同款），点一下直接发
@@ -351,7 +397,7 @@ class FloatingDotService : Service() {
             orientation = LinearLayout.HORIZONTAL
             setPadding(0, dp(8), 0, 0)
         }
-        circleRow.addView(actionButton("◎ 圈选翻译") {
+        circleRow.addView(actionButton("◎ 圈选翻译/搜索") {
             // 先收回贴边，免得小窗被截进圈选画面
             showEdge(animated = true)
             handler.postDelayed({
@@ -502,6 +548,8 @@ class FloatingDotService : Service() {
     /** 点在小窗/完整光点外面：自动收回贴边。点键盘打字不收。 */
     private fun onOutsideTouch(e: MotionEvent) {
         if (appForeground || mode == Mode.EDGE) return
+        // 正在听时点外面：停听并恢复唤醒待命，不让麦克风悬着
+        if (listening) stopListening()
         if (mode == Mode.PANEL) {
             // 键盘弹着时，落在键盘区域的点击是打字，不是点外面
             val imeTop = when {
@@ -711,74 +759,248 @@ class FloatingDotService : Service() {
         runCatching { manager.notify(NOTIFICATION_ID, notification) }
     }
 
-    // ---------- 长按说话 ----------
-    private fun startListening() {
-        if (listening || sending) return
+    // ---------- 长按说话 / 唤醒听一句 ----------
+    /** 唤醒命中先弹云朵窗：实时文字进右气泡，不等主界面拉起来。 */
+    private fun showWakePanelInternal(partial: String) {
+        wakeMode = true
+        handler.removeCallbacks(idleRunnable)
+        showPanel()
+        handler.removeCallbacks(idleRunnable)
+        setStatus("小欧在听…")
+        setBody("说吧，文字会实时显示，听完自动发。")
+        userBubble?.apply {
+            text = partial.ifBlank { "小欧小欧 ✓" }
+            visibility = View.VISIBLE
+        }
+        if (partial.isNotBlank()) inputView?.setText(partial)
+        scrollChatToBottom()
+    }
+
+    private fun updateWakePartialInternal(text: String) {
+        if (!wakeMode) return
+        if (text.isNotBlank()) {
+            userBubble?.apply { this.text = text; visibility = View.VISIBLE }
+            inputView?.setText(text)
+            inputView?.setSelection(text.length)
+            scrollChatToBottom()
+        }
+    }
+
+    private fun scrollChatToBottom() {
+        chatScroll?.post { chatScroll?.fullScroll(View.FOCUS_DOWN) }
+    }
+
+    /** 唤醒听完的去向不变：当前选 Muse 就在小窗发，否则交主界面
+     *  按当前模型/工具发送，不因为换了窗口就改道。 */
+    private fun dispatchWakeFinalInternal(text: String) {
+        val clean = text.trim()
+        wakeMode = false
+        if (clean.isEmpty()) {
+            setBody("没听清，再喊「小欧小欧」试一次。")
+            WakeService.resumeStandby()
+            scheduleIdle()
+            return
+        }
+        userBubble?.apply { this.text = clean; visibility = View.VISIBLE }
+        inputView?.setText(clean)
+        val store = Store(this)
+        if (store.useMuseModel && MuseRelay.isPaired(store)) {
+            sendFromPanel()
+        } else {
+            setStatus("听到了")
+            setBody("正在发给 Aperio…")
+            runCatching {
+                startActivity(Intent(this, MainActivity::class.java)
+                    .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or
+                        Intent.FLAG_ACTIVITY_CLEAR_TOP or
+                        Intent.FLAG_ACTIVITY_SINGLE_TOP)
+                    .putExtra(MainActivity.EXTRA_WAKE_TEXT, clean))
+            }.onFailure {
+                setBody("打开 Aperio 失败，这句还在输入框里，点发送发给 Muse 或打开 Aperio 再说。")
+                WakeService.resumeStandby()
+            }
+            handler.postDelayed({
+                if (!appForeground && !listening && !sending)
+                    showEdge(animated = true)
+            }, 900L)
+        }
+    }
+
+    private fun startListening(wake: Boolean = false, retry: Int = 0) {
+        if (sending) return
+        wakeMode = wake
+        wakeRetryLeft = retry
         if (checkSelfPermission(Manifest.permission.RECORD_AUDIO) !=
             PackageManager.PERMISSION_GRANTED) {
             showPanel()
-            setBody("还没给麦克风权限。打开 Aperio，在权限页允许麦克风后再长按说话。")
+            setBody("还没给麦克风权限。打开 Aperio，在权限页允许麦克风后再说话。")
+            if (wake) { wakeMode = false; WakeService.resumeStandby() }
             return
         }
         if (!SpeechRecognizer.isRecognitionAvailable(this)) {
             showPanel()
             setBody("本机没有可用的语音识别服务，先打字吧。")
+            if (wake) { wakeMode = false; WakeService.resumeStandby() }
             return
         }
         showPanel()
         handler.removeCallbacks(idleRunnable)
+        if (listening) {
+            listenGen++
+            runCatching { recognizer?.cancel() }
+        }
         listening = true
-        setStatus("正在听…")
-        setBody("说吧，听完自动发给 Muse。")
-        recognizer?.destroy()
-        recognizer = SpeechRecognizer.createSpeechRecognizer(this).apply {
-            setRecognitionListener(object : RecognitionListener {
-                override fun onReadyForSpeech(params: Bundle?) {}
-                override fun onBeginningOfSpeech() {}
-                override fun onRmsChanged(rmsdB: Float) {}
-                override fun onBufferReceived(buffer: ByteArray?) {}
-                override fun onEndOfSpeech() {}
-                override fun onError(error: Int) {
+        lastListenPartial = ""
+        setStatus(if (wake) "小欧在听…" else "正在听…")
+        setBody(if (wake) "说吧，文字会实时显示，听完自动发。"
+            else "说吧，听完自动发给 Muse。")
+        userBubble?.apply { text = "🎤 正在听…"; visibility = View.VISIBLE }
+        scrollChatToBottom()
+        val myGen = ++listenGen
+        // 复用识别器实例：每轮销毁重建要重新绑定，点说话后迟迟没反应；
+        // 只有识别忙才销毁。唤醒确认刚取消的识别也留 250ms 让麦克风释放
+        val sr = recognizer ?: try {
+            SpeechRecognizer.createSpeechRecognizer(this)
+                .also { recognizer = it }
+        } catch (_: Exception) {
+            listening = false
+            setBody("语音识别启动失败，先打字吧。")
+            if (wake) { wakeMode = false; WakeService.resumeStandby() }
+            scheduleIdle()
+            return
+        }
+        sr.setRecognitionListener(object : RecognitionListener {
+            override fun onReadyForSpeech(params: Bundle?) {}
+            override fun onBeginningOfSpeech() {}
+            override fun onRmsChanged(rmsdB: Float) {}
+            override fun onBufferReceived(buffer: ByteArray?) {}
+            override fun onEndOfSpeech() {}
+            override fun onError(error: Int) {
+                if (myGen != listenGen) return
+                listening = false
+                if (error == SpeechRecognizer.ERROR_RECOGNIZER_BUSY) {
+                    runCatching { recognizer?.destroy() }; recognizer = null
+                }
+                // 临时文字已有了就当结果，不让用户重说
+                val partial = lastListenPartial.trim()
+                if (partial.isNotEmpty()) {
+                    onListenFinal(partial)
+                    return
+                }
+                setStatus("待命")
+                setBody(when (error) {
+                    SpeechRecognizer.ERROR_NETWORK,
+                    SpeechRecognizer.ERROR_NETWORK_TIMEOUT ->
+                        "识别要联网，这会儿连不上，先打字吧。"
+                    SpeechRecognizer.ERROR_INSUFFICIENT_PERMISSIONS ->
+                        "没给麦克风权限，去权限页开启后再说。"
+                    else -> "没听清，再点说话试一次。"
+                })
+                if (wakeMode) { wakeMode = false; WakeService.resumeStandby() }
+                scheduleIdle()
+            }
+            override fun onResults(results: Bundle?) {
+                if (myGen != listenGen) return
+                listening = false
+                val text = results
+                    ?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)
+                    ?.firstOrNull { it.isNotBlank() }?.trim().orEmpty()
+                    .ifEmpty { lastListenPartial.trim() }
+                onListenFinal(text)
+            }
+            override fun onPartialResults(partialResults: Bundle?) {
+                if (myGen != listenGen) return
+                val text = partialResults
+                    ?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)
+                    ?.firstOrNull { it.isNotBlank() }?.trim().orEmpty()
+                if (text.isNotEmpty() && text != lastListenPartial) {
+                    lastListenPartial = text
+                    // 实时文字进右气泡，看得见自己说了什么
+                    userBubble?.apply {
+                        this.text = text; visibility = View.VISIBLE
+                    }
+                    inputView?.setText(text)
+                    inputView?.setSelection(text.length)
+                    scrollChatToBottom()
+                }
+            }
+            override fun onEvent(eventType: Int, params: Bundle?) {}
+        })
+        val start = Runnable {
+            if (myGen != listenGen || destroyed) return@Runnable
+            runCatching {
+                sr.startListening(
+                    Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
+                        putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL,
+                            RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
+                        putExtra(RecognizerIntent.EXTRA_LANGUAGE, "zh-CN")
+                        putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, true)
+                        putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 3)
+                        // 说完停顿约 0.9 秒收尾，不等系统长静默（迟钝感来源）
+                        putExtra(RecognizerIntent
+                            .EXTRA_SPEECH_INPUT_COMPLETE_SILENCE_LENGTH_MILLIS,
+                            900L)
+                        putExtra(RecognizerIntent
+                            .EXTRA_SPEECH_INPUT_POSSIBLY_COMPLETE_SILENCE_LENGTH_MILLIS,
+                            600L)
+                        putExtra(RecognizerIntent.EXTRA_CALLING_PACKAGE,
+                            packageName)
+                    })
+            }.onFailure {
+                if (myGen == listenGen) {
                     listening = false
-                    setStatus("待命")
-                    setBody("没听清，再点说话试一次。")
+                    setBody("语音识别启动失败，先打字吧。")
+                    if (wakeMode) {
+                        wakeMode = false; WakeService.resumeStandby()
+                    }
                     scheduleIdle()
                 }
-                override fun onResults(results: Bundle?) {
-                    listening = false
-                    val text = results
-                        ?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)
-                        ?.firstOrNull()?.trim().orEmpty()
-                    if (text.isEmpty()) {
-                        setBody("没听清，再点说话试一次。")
-                        scheduleIdle()
-                    } else {
-                        inputView?.setText(text)
-                        sendFromPanel()
-                    }
+            }
+        }
+        if (wake) handler.postDelayed(start, 250L) else start.run()
+    }
+
+    private fun onListenFinal(raw: String) {
+        var text = raw.trim()
+        if (wakeMode) {
+            // 用户连着唤醒词一起说时，去掉开头唤醒词只留指令
+            text = text.replace(
+                Regex("^(小欧|小鸥|小偶|小哦|小喔|晓欧|小欧儿|小欧欧)+" +
+                    "[，。！？、,.!? ]*"), "").trim()
+            if (text.isEmpty()) {
+                if (wakeRetryLeft > 0) {
+                    setStatus("小欧在听…")
+                    setBody("我在，说吧。")
+                    handler.postDelayed(
+                        { startListening(wake = true, retry = wakeRetryLeft - 1) },
+                        250L)
+                } else {
+                    wakeMode = false
+                    setBody("没听到要办的事，再喊「小欧小欧」试一次。")
+                    WakeService.resumeStandby()
+                    scheduleIdle()
                 }
-                override fun onPartialResults(partialResults: Bundle?) {
-                    val text = partialResults
-                        ?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)
-                        ?.firstOrNull()?.trim().orEmpty()
-                    if (text.isNotEmpty()) inputView?.setText(text)
-                }
-                override fun onEvent(eventType: Int, params: Bundle?) {}
-            })
-            startListening(Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
-                putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL,
-                    RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
-                putExtra(RecognizerIntent.EXTRA_LANGUAGE, "zh-CN")
-                putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, true)
-                putExtra(RecognizerIntent.EXTRA_CALLING_PACKAGE, packageName)
-            })
+                return
+            }
+            dispatchWakeFinalInternal(text)
+        } else if (text.isEmpty()) {
+            setBody("没听清，再点说话试一次。")
+            scheduleIdle()
+        } else {
+            inputView?.setText(text)
+            sendFromPanel()
         }
     }
 
     private fun stopListening() {
-        if (!listening) return
+        if (!listening && !wakeMode) return
+        listenGen++
         listening = false
         runCatching { recognizer?.cancel() }
+        if (wakeMode) {
+            wakeMode = false
+            WakeService.resumeStandby()
+        }
     }
 
     // ---------- 小窗发送 / 任务状态 ----------
@@ -788,6 +1010,7 @@ class FloatingDotService : Service() {
         val store = Store(this)
         if (!MuseRelay.isPaired(store)) {
             setBody("Muse 还没配对好。打开 Aperio 到设备空间连接 Muse，配对后小窗就能直接发。")
+            WakeService.resumeStandby()
             scheduleIdle()
             return
         }
@@ -804,6 +1027,7 @@ class FloatingDotService : Service() {
                 if (destroyed) return@post
                 setStatus(if (ok) "已回复" else "待命")
                 setBody(result)
+                WakeService.resumeStandby()
                 if (mode != Mode.PANEL && !appForeground) showDot()
                 scheduleIdle()
             }
@@ -854,6 +1078,7 @@ class FloatingDotService : Service() {
 
     override fun onDestroy() {
         destroyed = true
+        if (instance === this) instance = null
         handler.removeCallbacksAndMessages(null)
         animator?.cancel()
         stopListening()
@@ -870,13 +1095,90 @@ class FloatingDotService : Service() {
 
     companion object {
         @Volatile var running = false
+        @Volatile private var instance: FloatingDotService? = null
+        @Volatile private var pendingWakePartial = ""
         private const val ACTION_FOREGROUND = "com.xlm.aperiolite.DOT_FOREGROUND"
+        private const val ACTION_WAKE_PANEL = "com.xlm.aperiolite.DOT_WAKE_PANEL"
+        private const val ACTION_WAKE_LISTEN = "com.xlm.aperiolite.DOT_WAKE_LISTEN"
+        private const val ACTION_WAKE_FINAL = "com.xlm.aperiolite.DOT_WAKE_FINAL"
+        private const val EXTRA_WAKE_TEXT = "wake_text"
         private const val EXTRA_FOREGROUND = "foreground"
         const val EXTRA_REOPEN_DOT = "reopen_floating_dot"
         private const val KEY_SIDE_RIGHT = "floating_side_right"
         private const val KEY_ANCHOR_Y = "floating_anchor_y"
         private const val CHANNEL_ID = "ap2_floating_dot"
         private const val NOTIFICATION_ID = 4101
+
+        /** 唤醒命中弹云朵窗。没悬浮窗权限/起不来返回 false，
+         *  唤醒服务走原来的全屏通知+主界面兜底，不假装弹了。 */
+        fun showWakePanel(ctx: Context, partial: String): Boolean {
+            if (android.os.Build.VERSION.SDK_INT >= 23 &&
+                !android.provider.Settings.canDrawOverlays(ctx)) return false
+            pendingWakePartial = partial
+            val inst = instance
+            if (inst != null && inst.root != null) {
+                if (inst.appForeground) return false
+                inst.handler.post {
+                    inst.appForeground = false
+                    inst.root?.visibility = View.VISIBLE
+                    inst.showWakePanelInternal(partial)
+                }
+                return true
+            }
+            return runCatching {
+                ctx.startService(Intent(ctx, FloatingDotService::class.java)
+                    .setAction(ACTION_WAKE_PANEL))
+                true
+            }.getOrDefault(false)
+        }
+
+        /** 唤醒同一轮识别的实时文字刷进云朵窗右气泡。 */
+        fun updateWakePartial(ctx: Context, text: String) {
+            pendingWakePartial = text
+            val inst = instance ?: return
+            inst.handler.post { inst.updateWakePartialInternal(text) }
+        }
+
+        /** 唤醒只喊了词、没带指令：云朵窗接着听一句。 */
+        fun startWakeListening(ctx: Context): Boolean {
+            val inst = instance
+            if (inst != null && inst.root != null) {
+                if (inst.appForeground) return false
+                inst.handler.post {
+                    inst.appForeground = false
+                    inst.root?.visibility = View.VISIBLE
+                    inst.startListening(wake = true, retry = 1)
+                }
+                return true
+            }
+            return runCatching {
+                ctx.startService(Intent(ctx, FloatingDotService::class.java)
+                    .setAction(ACTION_WAKE_LISTEN))
+                true
+            }.getOrDefault(false)
+        }
+
+        /** 唤醒同一轮已听完指令：交云朵窗按原去向发送。 */
+        fun wakeCommandFinal(ctx: Context, text: String): Boolean {
+            pendingWakePartial = text
+            val inst = instance
+            if (inst != null && inst.root != null) {
+                if (inst.appForeground) return false
+                inst.handler.post {
+                    inst.appForeground = false
+                    inst.root?.visibility = View.VISIBLE
+                    inst.showWakePanelInternal(text)
+                    inst.dispatchWakeFinalInternal(text)
+                }
+                return true
+            }
+            return runCatching {
+                ctx.startService(Intent(ctx, FloatingDotService::class.java)
+                    .setAction(ACTION_WAKE_FINAL)
+                    .putExtra(EXTRA_WAKE_TEXT, text))
+                true
+            }.getOrDefault(false)
+        }
 
         fun setAppForeground(ctx: Context, foreground: Boolean) {
             if (!running) return
@@ -927,7 +1229,7 @@ private class GlassOrbView(ctx: Context) : View(ctx) {
         val w = width.toFloat()
         val h = height.toFloat()
         if (w <= 0 || h <= 0) return
-        phase = (phase + 0.012f) % 1f
+        if (!edgeMode) phase = (phase + 0.012f) % 1f
         // 贴边：把整朵云按完整尺寸画、往屏幕外推，只露云边一截
         val cloudW = if (edgeMode) h * 1.55f else w - 3f
         val cloudH = if (edgeMode) h - 4f else h - 3f
@@ -956,15 +1258,22 @@ private class GlassOrbView(ctx: Context) : View(ctx) {
         stroke.color = Color.argb(225, 255, 255, 255)
         stroke.strokeWidth = max(1f, cloudH * 0.045f)
         val cloud = cloudPath(cx0, cy0, cloudW, cloudH)
-        // 柔光晕：云后一圈蓝粉光，桌宠陪伴感
-        shine.shader = RadialGradient(
-            cx0 + cloudW * 0.5f, cy0 + cloudH * 0.55f, cloudW * 0.72f,
-            intArrayOf(Color.argb(90, 150, 210, 255),
-                Color.argb(45, 255, 180, 220),
-                Color.argb(0, 255, 180, 220)),
-            floatArrayOf(0f, 0.65f, 1f), Shader.TileMode.CLAMP)
-        canvas.drawCircle(cx0 + cloudW * 0.5f, cy0 + cloudH * 0.55f,
-            cloudW * 0.72f, shine)
+        // 柔光晕：云后一圈蓝粉光，桌宠陪伴感。半径必须在视图边界内
+        // 淡到全透明：以前光晕比窗口大、被窗口矩形硬切，云朵后面
+        // 衬出一块半透明方框（2026-12-16 用户截图）。贴边时云心
+        // 靠近窗口边，光晕自动收小到看不见，宁可没光晕不要方框
+        val glowCx = cx0 + cloudW * 0.5f
+        val glowCy = cy0 + cloudH * 0.55f
+        val glowR = minOf(glowCx, w - glowCx, glowCy, h - glowCy)
+        if (glowR > 2f) {
+            shine.shader = RadialGradient(
+                glowCx, glowCy, glowR,
+                intArrayOf(Color.argb(80, 150, 210, 255),
+                    Color.argb(36, 255, 180, 220),
+                    Color.argb(0, 255, 180, 220)),
+                floatArrayOf(0f, 0.6f, 1f), Shader.TileMode.CLAMP)
+            canvas.drawCircle(glowCx, glowCy, glowR, shine)
+        }
         canvas.drawPath(cloud, fill)
         // 玻璃高光：云顶一团柔光，裁在云形里
         canvas.save()
@@ -995,8 +1304,9 @@ private class GlassOrbView(ctx: Context) : View(ctx) {
             canvas.drawCircle(bx, cy0 + cloudH * 0.24f,
                 max(2f, cloudH * 0.11f), p)
         }
-        // 流光动画只在可见时低频刷新
-        if (isShown) postInvalidateDelayed(90)
+        // 流光动画只在完整云朵可见时低频刷新；贴边静止，
+        // 不为一截云边每 90ms 重绘渐变抢帧耗电
+        if (isShown && !edgeMode) postInvalidateDelayed(140)
     }
 
     /** 桌宠脸：闭眼弯弯 + 粉腮红 + 小嘴 + 星光点缀（预览图同款）。 */

@@ -86,13 +86,7 @@ object CapabilityScanner {
     }
 }
 
-/** 悬浮窗预留：先把权限探测和引导做好，光点/小窗本体后接，不塞核心。 */
-interface FloatingWindow {
-    fun show(): ToolResult
-    fun hide()
-    fun isShowing(): Boolean
-}
-
+/** 悬浮窗权限探测与引导（云朵窗本体在 ui/FloatingDot.kt）。 */
 object OverlayReserve {
     fun canDraw(ctx: Context): Boolean = try {
         Settings.canDrawOverlays(ctx)
@@ -354,6 +348,13 @@ object PluginRegistry {
         val clash = newTools.firstOrNull { it.nameEn in names }
         if (clash != null)
             return ToolResult(false, "插件「${manifest.name}」工具 ${clash.nameEn} 与已有冲突，整包未加载")
+        // 中文名也查重:确认卡/学习记录按中文名,同名会混淆抢路由
+        val cnNames = defaultTools().map { it.name } +
+            plugins.flatMap { it.tools }.map { it.name }
+        val cnClash = newTools.firstOrNull { it.name in cnNames }
+        if (cnClash != null)
+            return ToolResult(false,
+                "插件「${manifest.name}」工具名「${cnClash.name}」与已有工具重名，整包未加载，改个名字再导入")
         plugins += Entry(manifest, plugin, newTools)
         return ToolResult(true, "插件「${manifest.name}」已注册，启用后可用")
     }

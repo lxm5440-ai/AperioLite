@@ -76,3 +76,70 @@
 - 本地真实依赖实编定位 3 处 error：Data.kt importBackup 表达式函数末尾加 invalidateProfileCache() 顶掉返回值（return type mismatch Boolean/Any）；Tools.kt dumpNodes attr() 空安全链中途退回普通 `.replace` 两处（nullable receiver）。
 - 修复（v0.53.32+107）：invalidateProfileCache() 后加 true；两处补 `?.`。修后全仓实编 EXIT 0。
 - 教训：表达式函数末尾加副作用语句要保留返回值；`?.` 链每一步都保持 `?.` 或先 orEmpty()。
+
+## v0.53.41+116 构建前全面核查（2026-12-16，未构建未推送）
+- 方法：除 MainActivity（Compose 依赖本机没有）/LocalModel 外 25 个文件
+  用 Gradle 自带 Kotlin 1.9.23 + android-34 android.jar + okhttp/MLKit/
+  FileProvider/NotificationCompat/zxing/R 桩实编，修前修后均 EXIT 0；
+  LocalModel 对已编子集+llama 桩实编 EXIT 0（llama 真 API 签名未核）；
+  MainActivity 过滤式编译：4091 条全是 Compose/zxing/browser/okhttp
+  回调桩缺失噪声，无语法错误/return@ 标签错误/重声明，自有符号引用
+  均解析（MuseRelay.locked internal 同模块可用，分开编才报）；
+  aapt2 资源 compile+link 通过（临时补 zxing 样式桩+package 注入，
+  产物已删）；清单 16 个组件类名全对上，R 引用全存在。
+- 查出并修（同类全仓扫）：清单闹钟死权限 SET_ALARM+死 queries 删；
+  说「闹钟」模型转提醒/脚本直调两条绕行硬拦（toolFromModelCall 带
+  用户原话、ReminderTool.run 拦）；天气例子文案换新闻；Tailscale 死
+  函数删、museLinkMode 收窄（旧值迁移只留 Data 一处）；账号 custom
+  死分支清（Data+界面+verifyAccount）；权限页无障碍/Shizuku 双份去重
+  （通道卡只留根权限）；思考程度设置页重复行删、胶囊滑杆快速档修好；
+  唤醒灵敏度此前只有说法没有设置——补三档（Store+权限页+门限系数，
+  改完约 2 秒生效）；唤醒兜底丢已听指令修（带 EXTRA_WAKE_TEXT）、
+  云朵窗 overlay 起不来带指令进主界面、返回值失败走兜底；小组件
+  minHeight 110→170dp/targetCellHeight 3 防裁切、备份恢复后刷新；
+  增量更新防连点（AtomicBoolean）、清单失败原因分开明说、下载地址
+  限 https、verifyApk 加签名证书比对、make_update.py assert 改显式
+  raise+输入校验、例子更新 116→117（这版仍整包）；浏览器麦克风只给
+  音频资源、清登录等回调再 reload；圈选坐标按层实际尺寸映射；
+  默认助手已持有不乱跳设置；插件诚实性：音乐没在放不假装、找文件
+  没权限不说空目录、倒数日假日期不记、记账金额取最后一个数字、
+  网速查 HTTP 状态、GitHub 查询关响应、计算器尾巴没吃完报错；
+  registerAll 宿主版本号改读已装包（调用方硬编码 52/101 已过期）；
+  README/ARCHITECTURE/layout-design 已删功能旧文案更新，旧预览图
+  layout-preview.svg（含已删大标题/光球/闹钟）删除。
+- 教训追加：①构造器尾随 lambda 隐式标签 return@SimpleTool 不可靠
+  （v0.53.19 旧教训，这次差点再犯），新代码用显式 action@ 或普通 if；
+  ②说有某设置（如灵敏度）先 grep 存储字段+UI+生效点三处齐了才算有；
+  ③版本号硬编码进调用参数必过期，读已装包；④工具返回成功前问一句
+  「真做了吗」：没在放/没权限/假日期都不能报成功。
+- 仍未实编：MainActivity Compose 部分、LocalModel llama 真签名、
+  整包 Gradle/CI、真机。构建时重点盯 MainActivity 方法体积与
+  Compose API 签名。验收清单见
+  workspace/proactivity/ap2-prebuild-audit-2026-12-16/AP2下一版验收清单.md。
+
+### 补记：插件审计（任务B）追加修复（同日，未构建）
+- P0 毁灭性命令拦截只在内置终端：根/Shizuku/Termux 三入口统一先过
+  TerminalEngine.dangerOf，BLOCKED 直接拒绝；确认卡展示完整命令不截断。
+- P0 直达抢占：开应用排除相机/相册/日历/设置/下载目录等系统入口名，
+  让给对应插件；提醒不抢「新建日程」；网页搜索去掉「查一下」触发词，
+  问句词（怎么/为什么…）不直达插件。
+- 清单补 ACCESS_NETWORK_STATE，否则系统状态整体失败。
+- 倒数日写入改确认闸门+真日期校验；随机密码改确认且明文不回显
+  （不进聊天历史/备份，只进剪贴板）。
+- 枚举型工具（音乐/手电筒/设置页）未知动作明说未执行，不反向默认；
+  短信正文带过去；日历解析点半/晚上/具体日期/非法分钟；
+  读链接限读 512KB、挡内网地址、文案改「摘录」；
+  查应用大小写不敏感、异常明说；音量回读；电量未知不明说 -1%。
+- 注册表中文工具名查重；registerAll 检查注册结果、失败在插件页明说，
+  不再静默吞掉/误开关同名包；代码插件 id 加随机后缀；
+  脚本 writeFile 超限明说不静默截断。
+- 根命令超时真生效（读线程+waitFor+destroy，输出封顶）；
+  Shizuku stderr 独立读线程防管道塞满死等。
+- 插件清单每包加「这样说：…」示例；本地模型提示明说不能执行工具；
+  SAFE 直达停止后结果标「已停止（工具已执行完）」。
+- 复编：非 MainActivity 子集 kotlinc+桩 EXIT 0、0 error；
+  LocalModel 对桩 EXIT 0；MainActivity 过滤编译无语法/重定义错误，
+  其余为缺 Compose 依赖的级联噪音。整包仍未构建。
+- 教训：危险拦截必须在所有执行入口统一过，不能只守一条路径；
+  直达路由要给具体工具让路，通用工具（开应用/搜索）触发词不能过宽；
+  SAFE 工具不许写文件/落明文。

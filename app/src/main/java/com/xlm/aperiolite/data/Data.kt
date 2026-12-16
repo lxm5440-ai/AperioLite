@@ -899,11 +899,22 @@ class Store(ctx: Context) {
             .getOrNull() ?: -1L
         set(v) { sp.edit().putLong("pc_route_latency", v).apply() }
 
-    /** Muse 连接方式：cloud 云端中转（默认免 VPN）/ lan 局域网直连 / tailscale。 */
+    /** Muse 连接方式：cloud 云端中转（默认免 VPN）/ lan 局域网直连。
+     *  旧版本存的其它值读到按 lan 处理，不报错。 */
     var museLinkMode: String
-        get() = str("muse_link_mode", "cloud")
-            .takeIf { it in setOf("cloud", "lan", "tailscale") } ?: "cloud"
-        set(v) { sp.edit().putString("muse_link_mode", v).apply() }
+        get() = when (str("muse_link_mode", "cloud")) {
+            "lan", "tailscale" -> "lan"
+            else -> "cloud"
+        }
+        set(v) {
+            sp.edit().putString("muse_link_mode",
+                if (v == "lan") "lan" else "cloud").apply()
+        }
+
+    /** 唤醒灵敏度：0 低（少误触发）/ 1 中 / 2 高（小声也能喊）。 */
+    var wakeSensitivity: Int
+        get() = int("wake_sensitivity", 1).coerceIn(0, 2)
+        set(v) { sp.edit().putInt("wake_sensitivity", v.coerceIn(0, 2)).apply() }
 
     /**
      * 云端中转统一走 GitHub。旧版本存的其它 provider 读到直接忽略，
@@ -1475,8 +1486,8 @@ class Store(ctx: Context) {
         return emptyList()
     }
 
-    // ---- 账号两类：只留应用内能登录的，每类一个入口 ----
-    // GitHub（令牌，中转+云备份）/ 自定义接口（地址+密钥）。
+    // ---- 账号只留 GitHub：应用内能登录的就这一类 ----
+    // GitHub（令牌，中转+云备份）。
     // 公开查询内置，不进账号列表。
     // 旧版本存的其它账号类型不在列表里：读不到、导不出、恢复时忽略，不报错。
     // 密钥一律 Keystore 加密存，不明文、不进日志。
@@ -1488,15 +1499,12 @@ class Store(ctx: Context) {
         if (id.any { it.isWhitespace() }) return false
         return when (type) {
             "github" -> id.matches(Regex("[A-Za-z0-9-]+"))
-            "custom" -> id.startsWith("https://") &&
-                id.removePrefix("https://").substringBefore("/").isNotEmpty()
             else -> false
         }
     }
 
     private fun sameAccountId(type: String, a: String, b: String): Boolean =
-        if (type == "custom") a.trimEnd('/') == b.trimEnd('/')
-        else a.equals(b, ignoreCase = true)
+        a.equals(b, ignoreCase = true)
 
     /**
      * 保存账号。返回 false = 没保存（类型/格式不对或密钥加密失败），

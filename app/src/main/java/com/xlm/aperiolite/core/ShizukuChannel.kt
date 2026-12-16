@@ -126,18 +126,18 @@ object ShizukuChannel {
                     as? InputStream
             }.getOrNull()
             val out = StringBuilder()
-            val reader = Thread {
+            // stdout/stderr 各一线程:stderr 塞满管道时不死等超时
+            fun drain(stream: InputStream?) = Thread {
                 runCatching {
-                    input?.bufferedReader()?.forEachLine {
-                        if (out.length < 4000) out.append(it).append('\n')
-                    }
-                }
-                runCatching {
-                    err?.bufferedReader()?.forEachLine {
-                        if (out.length < 4000) out.append(it).append('\n')
+                    stream?.bufferedReader()?.forEachLine {
+                        synchronized(out) {
+                            if (out.length < 4000) out.append(it).append('\n')
+                        }
                     }
                 }
             }.apply { isDaemon = true; start() }
+            val reader = drain(input)
+            val errReader = drain(err)
             val waitFor = proc.javaClass.methods.firstOrNull {
                 it.name == "waitFor" && it.parameterCount == 2
             }
@@ -152,7 +152,7 @@ object ShizukuChannel {
                 runCatching { proc.javaClass.getMethod("destroy").invoke(proc) }
                 return false to "Shizuku 命令超时，已停"
             }
-            reader.join(1500)
+            reader.join(1500); errReader.join(500)
             val code = runCatching {
                 proc.javaClass.getMethod("exitValue").invoke(proc) as? Int ?: -1
             }.getOrDefault(-1)

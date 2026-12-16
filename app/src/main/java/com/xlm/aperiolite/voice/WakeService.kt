@@ -26,6 +26,8 @@ import android.speech.RecognitionListener
 import android.speech.RecognizerIntent
 import android.speech.SpeechRecognizer
 import androidx.core.app.NotificationCompat
+import com.xlm.aperiolite.data.Store
+import com.xlm.aperiolite.ui.FloatingDotService
 import com.xlm.aperiolite.ui.MainActivity
 import kotlin.math.sqrt
 
@@ -38,7 +40,19 @@ import kotlin.math.sqrt
  * 识别完立刻释放并恢复待命。
  */
 class WakeService : Service() {
-    companion object { @Volatile var running = false }
+    companion object {
+        @Volatile var running = false
+        @Volatile private var instance: WakeService? = null
+
+        /** 云朵窗听完/出错后叫待命回来，不等抑制期自然过期（迟钝感来源）。 */
+        fun resumeStandby() {
+            val inst = instance ?: return
+            inst.main.post {
+                inst.standbySuppressUntil = 0L
+                if (running && !inst.checking) inst.startStandby()
+            }
+        }
+    }
 
     private val main = Handler(Looper.getMainLooper())
     private var recognizer: SpeechRecognizer? = null
@@ -53,10 +67,19 @@ class WakeService : Service() {
     @Volatile private var lastWakeAt = 0L
     private var lastPartialHeard = ""
     private var checkRetried = false
+    private var speechBegan = false
+    private var wakePanelShown = false
+    // 误触发惩罚：识别提示音连环响多半是环境声反复触发确认识别。
+    // 失败后短时间抬高门限（喊大声仍能触发），不装聋、也不连环响
+    @Volatile private var falseStreak = 0
+    @Volatile private var lastFalseAt = 0L
+    @Volatile private var penaltyUntil = 0L
+    @Volatile private var penaltyFactor = 1.0
 
     override fun onBind(intent: Intent?): IBinder? = null
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        instance = this
         val nm = getSystemService(NotificationManager::class.java)
         nm.createNotificationChannel(NotificationChannel(
             "ap2_wake", "Aperio 唤醒", NotificationManager.IMPORTANCE_LOW))
@@ -122,29 +145,68 @@ class WakeService : Service() {
             var triggered = false
             try {
                 rec.startRecording()
-                val buf = ShortArray(800) // 50ms 一帧，触发要快
-                var loudFrames = 0
-                var noiseFloor = 300.0
+                val buf = ShortArray(320) // 20ms 一帧，触发反应快一截
+                var noiseFloor = 110.0
+                var score = 0.0
+                // 灵敏度三档：低=门限抬高少误触发，高=门限降低小声也能喊。
+                // 每约 2 秒重读一次，设置里改完不用重启唤醒
+                var sensFactor = 1.0
+                var sensTick = 0
                 while (running && !checking) {
                     val n = rec.read(buf, 0, buf.size)
                     if (n <= 0) break
                     var sum = 0.0
-                    for (i in 0 until n) sum += buf[i].toDouble() * buf[i]
-                    val rms = sqrt(sum / n)
-                    // 环境噪声自适应：歌声/环境声慢慢抬高门限，人声突发才触发
-                    if (rms < noiseFloor * 2) {
-                        noiseFloor = noiseFloor * 0.95 + rms * 0.05
+                    var peak = 0
+                    var crossings = 0
+                    var prev = 0
+                    for (i in 0 until n) {
+                        val v = buf[i].toInt()
+                        sum += v.toDouble() * v
+                        val av = if (v < 0) -v else v
+                        if (av > peak) peak = av
+                        if (i > 0 && ((prev < 0 && v >= 0) ||
+                                (prev >= 0 && v < 0))) crossings++
+                        prev = v
                     }
-                    val threshold = maxOf(750.0, noiseFloor * 3.2)
-                    if (rms > threshold) {
-                        // 100ms 就触发：再慢，「小欧小欧」喊完了
-                        // 确认识别才启动，什么都听不到
-                        if (++loudFrames >= 2) {
-                            checking = true
-                            triggered = true
-                            break
+                    val rms = sqrt(sum / n)
+                    val zcr = crossings.toDouble() / n
+                    // 门限比以前低一截（750→320 起）：正常说话不用喊。
+                    // 环境噪声自适应：安静时快降、嘈杂时慢升，不被歌声带跑
+                    if (sensTick++ % 100 == 0) {
+                        sensFactor = when (runCatching {
+                            Store(this@WakeService).wakeSensitivity
+                        }.getOrDefault(1)) {
+                            0 -> 1.45
+                            2 -> 0.68
+                            else -> 1.0
                         }
-                    } else loudFrames = 0
+                    }
+                    val baseThreshold = (maxOf(320.0, noiseFloor * 2.3)
+                        .coerceAtMost(1600.0)) * sensFactor
+                    if (rms < baseThreshold * 0.7) {
+                        noiseFloor = if (rms < noiseFloor)
+                            noiseFloor * 0.90 + rms * 0.10
+                        else noiseFloor * 0.98 + rms * 0.02
+                    }
+                    val now = System.currentTimeMillis()
+                    val threshold = if (now < penaltyUntil)
+                        baseThreshold * penaltyFactor else baseThreshold
+                    // 人声像：够响 + 峰值够 + 过零率在人声范围。
+                    // 单个敲击/电流声峰值高但不持续，攒不够分不触发，
+                    // 少启动确认识别就少响提示音
+                    val speechLike = rms > threshold &&
+                        peak > threshold * 2.0 && zcr in 0.015..0.45
+                    score = when {
+                        speechLike && rms > threshold * 1.7 -> score + 2.0
+                        speechLike -> score + 1.0
+                        else -> maxOf(0.0, score - 0.6)
+                    }
+                    // 约 60ms 人声就触发（很响时 40ms），不等整句喊完
+                    if (score >= 3.0) {
+                        checking = true
+                        triggered = true
+                        break
+                    }
                 }
             } catch (_: Exception) {
             } finally {
@@ -160,15 +222,42 @@ class WakeService : Service() {
 
     /** 有人说话才短暂识别一次，完事释放、恢复音乐路由和待命。 */
     /** 唤醒词容错：识别常把「小欧」写成同音字，只认原字会喊了没反应。 */
+    private val wakeVariants = listOf(
+        "小欧", "小鸥", "小偶", "小哦", "小喔", "晓欧", "晓鸥",
+        "小欧儿", "小欧欧", "小优", "小由")
+
     private fun isWakeWord(heard: String): Boolean {
         val clean = heard.replace(Regex("[\\s，。！？、,.!?]"), "")
-        return listOf("小欧", "小鸥", "小偶", "小哦", "小喔", "晓欧", "小欧儿")
-            .any { it in clean }
+        return wakeVariants.any { it in clean }
     }
 
-    private fun heardText(bundle: Bundle?): String =
+    /** 连着唤醒词一起说（「小欧小欧打开抖音」）时去掉开头唤醒词，只留指令。 */
+    private fun stripWakePrefix(heard: String): String {
+        var text = heard.trim()
+        var changed = true
+        while (changed) {
+            changed = false
+            for (v in wakeVariants) {
+                if (text.startsWith(v)) {
+                    text = text.removePrefix(v)
+                        .trimStart(' ', '，', '。', '！', '？', '、', ',', '.', '!', '?')
+                    changed = true
+                    break
+                }
+            }
+        }
+        return text.trim()
+    }
+
+    private fun heardCandidates(bundle: Bundle?): List<String> =
         bundle?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)
-            ?.joinToString(" ").orEmpty()
+            ?.filter { it.isNotBlank() } ?: emptyList()
+
+    private fun heardText(bundle: Bundle?): String =
+        heardCandidates(bundle).firstOrNull()?.trim().orEmpty()
+
+    private fun anyWake(bundle: Bundle?): Boolean =
+        heardCandidates(bundle).any { isWakeWord(it) }
 
     /** 待命通知上留一句上次听到什么：喊了没反应时能看出卡在哪，不靠猜。 */
     private fun updateStandbyNotice(text: String) {
@@ -188,6 +277,8 @@ class WakeService : Service() {
     private fun checkWakeWord() {
         if (!running) { checking = false; return }
         wokeThisCheck = false
+        wakePanelShown = false
+        speechBegan = false
         lastPartialHeard = ""
         checkRetried = false
         if (!SpeechRecognizer.isRecognitionAvailable(this)) {
@@ -197,15 +288,25 @@ class WakeService : Service() {
             return
         }
         startCheckRound()
-        // 识别卡住也释放，不长期占耳机
         val gen = ++checkGen
+        // 误触发多半没人说话：1.8 秒还没开始说话就收，不占着麦克风
+        // 等系统长静默（提示音/麦克风图标一直挂着就是这个）
+        main.postDelayed({
+            if (checking && gen == checkGen && !wokeThisCheck &&
+                !speechBegan && lastPartialHeard.isBlank()) {
+                finishCheck(falseTrigger = true)
+            }
+        }, 1800L)
+        // 识别卡住也释放，不长期占耳机
         main.postDelayed({
             if (checking && gen == checkGen && !wokeThisCheck) {
                 if (isWakeWord(lastPartialHeard)) {
-                    wokeThisCheck = true; finishCheck(); wakeUp()
-                } else finishCheck()
+                    wokeThisCheck = true
+                    finishCheck()
+                    wakeUpFinal(lastPartialHeard)
+                } else finishCheck(falseTrigger = true)
             }
-        }, 7000L)
+        }, 5000L)
     }
 
     private fun startCheckRound() {
@@ -219,21 +320,39 @@ class WakeService : Service() {
         }
         sr.setRecognitionListener(object : RecognitionListener {
             override fun onResults(results: Bundle?) {
-                if (wokeThisCheck) return // 已唤醒，迟到回调别覆盖状态
                 val heard = heardText(results).ifEmpty { lastPartialHeard }
-                val hit = isWakeWord(heard)
+                if (wokeThisCheck) {
+                    // 唤醒后同一轮继续听的指令听完了：交云朵窗发送，
+                    // 不再另起一轮识别（少一次提示音、少等一截）
+                    if (!checking) return
+                    finishCheck()
+                    val cmd = stripWakePrefix(heard)
+                    if (cmd.isNotBlank())
+                        FloatingDotService.wakeCommandFinal(this@WakeService, cmd)
+                    else FloatingDotService.startWakeListening(this@WakeService)
+                    return
+                }
+                val hit = anyWake(results) || isWakeWord(heard)
                 if (hit) wokeThisCheck = true
-                finishCheck()
-                if (hit) wakeUp()
+                finishCheck(falseTrigger = !hit)
+                if (hit) wakeUpFinal(heard)
                 else if (heard.isNotBlank())
                     updateStandbyNotice("听到「$heard」，不是唤醒词")
             }
             override fun onError(error: Int) {
-                if (wokeThisCheck) return
+                if (wokeThisCheck) {
+                    if (!checking) return
+                    finishCheck()
+                    val cmd = stripWakePrefix(lastPartialHeard)
+                    if (cmd.isNotBlank())
+                        FloatingDotService.wakeCommandFinal(this@WakeService, cmd)
+                    else FloatingDotService.startWakeListening(this@WakeService)
+                    return
+                }
                 // 临时文字里已有唤醒词就直接唤醒，不因收尾报错白喊
-                if (isWakeWord(lastPartialHeard) && !wokeThisCheck) {
+                if (isWakeWord(lastPartialHeard)) {
                     wokeThisCheck = true
-                    finishCheck(); wakeUp(); return
+                    finishCheck(); wakeUpFinal(lastPartialHeard); return
                 }
                 // 麦克风刚释放/识别忙这类是时序问题，立刻再听一轮，
                 // 用户不用重喊；只重试一次，防连环报错占耳机
@@ -247,10 +366,10 @@ class WakeService : Service() {
                     }
                     main.postDelayed({
                         if (running && checking && !wokeThisCheck) startCheckRound()
-                    }, 350L)
+                    }, 250L)
                     return
                 }
-                finishCheck()
+                finishCheck(falseTrigger = true)
                 updateStandbyNotice(when (error) {
                     SpeechRecognizer.ERROR_NO_MATCH,
                     SpeechRecognizer.ERROR_SPEECH_TIMEOUT ->
@@ -264,19 +383,25 @@ class WakeService : Service() {
                 })
             }
             override fun onReadyForSpeech(params: Bundle?) {}
-            override fun onBeginningOfSpeech() {}
+            override fun onBeginningOfSpeech() { speechBegan = true }
             override fun onRmsChanged(rmsdB: Float) {}
             override fun onBufferReceived(buffer: ByteArray?) {}
             override fun onEndOfSpeech() {}
             override fun onPartialResults(partialResults: Bundle?) {
-                // 不等整句识别完：中途听到「小欧」立刻弹画面，
-                // 免得只有识别提示音、半天没画面
+                // 不等整句识别完：中途听到「小欧」立刻弹云朵窗，
+                // 同一轮识别不掐断，接着听指令并实时刷文字进窗口
                 val heard = heardText(partialResults)
-                if (heard.isNotBlank()) lastPartialHeard = heard
-                if (isWakeWord(heard) && !wokeThisCheck) {
+                if (heard.isNotBlank()) {
+                    lastPartialHeard = heard
+                    speechBegan = true
+                }
+                if (!wokeThisCheck && anyWake(partialResults)) {
                     wokeThisCheck = true
-                    finishCheck()
-                    wakeUp()
+                    wakeUpLive()
+                } else if (wokeThisCheck && wakePanelShown) {
+                    FloatingDotService.updateWakePartial(
+                        this@WakeService,
+                        stripWakePrefix(heard).ifBlank { "小欧小欧 ✓" })
                 }
             }
             override fun onEvent(eventType: Int, params: Bundle?) {}
@@ -294,26 +419,22 @@ class WakeService : Service() {
                 // 和主界面语音输入走同一条在线识别路。
                 // 静默收尾放宽：等第二个「小欧」说完再判定
                 putExtra(RecognizerIntent
-                    .EXTRA_SPEECH_INPUT_COMPLETE_SILENCE_LENGTH_MILLIS, 1500L)
+                    .EXTRA_SPEECH_INPUT_COMPLETE_SILENCE_LENGTH_MILLIS, 1000L)
                 putExtra(RecognizerIntent
                     .EXTRA_SPEECH_INPUT_POSSIBLY_COMPLETE_SILENCE_LENGTH_MILLIS,
-                    900L)
+                    700L)
                 putExtra(RecognizerIntent.EXTRA_CALLING_PACKAGE, packageName)
             })
         }.onFailure { finishCheck() }
     }
 
-    /** 锁屏唤醒：亮屏 + 先弹悬浮唤醒卡（保证有画面），再拉起主界面听一句。
-     *  后台服务直接 startActivity 在新系统上常被拦（只有响动没画面就是这个），
-     *  所以三路一起上：悬浮卡（有悬浮窗权限时必显）+ 全屏通知 + 拉起界面。
-     *  有锁屏密码时系统仍要解锁，这是系统规则，不绕过。 */
-    private fun wakeUp() {
-        val now = System.currentTimeMillis()
-        if (now - lastWakeAt < 3000L) return // 同一次唤醒别重复弹/重复听
-        lastWakeAt = now
-        // 主界面马上要听一句：20 秒内待命录音不回来抢麦克风，
-        // 否则界面刚开始听就被待命顶掉，又是没反应
-        standbySuppressUntil = now + 20000L
+    private fun wakePrepare() {
+        lastWakeAt = System.currentTimeMillis()
+        falseStreak = 0
+        penaltyUntil = 0L
+        // 云朵窗/主界面马上要听：待命录音先不回来抢麦克风，
+        // 听完由云朵窗叫 resumeStandby 提前恢复，不傻等
+        standbySuppressUntil = lastWakeAt + 15000L
         updateStandbyNotice("小欧在听…说吧")
         runCatching {
             val pm = getSystemService(PowerManager::class.java)
@@ -323,28 +444,80 @@ class WakeService : Service() {
                     PowerManager.ACQUIRE_CAUSES_WAKEUP, "aperio:wake")
                 .acquire(10000L)
         }
+    }
+
+    /** 唤醒词中途命中：先弹云朵光点窗口，同一轮识别接着听指令，
+     *  实时文字刷进窗口。云朵窗弹不出来才走旧兜底（卡+通知+主界面）。 */
+    private fun wakeUpLive() {
+        if (wakePanelShown) return
+        wakePrepare()
+        val cmd = stripWakePrefix(lastPartialHeard)
+        wakePanelShown = FloatingDotService.showWakePanel(this, cmd)
+        if (!wakePanelShown) {
+            finishCheck()
+            wakeFallback(cmd)
+            return
+        }
+        // 这一轮最多再听 8 秒：超时把已听到的指令交出去，
+        // 没指令就让云朵窗另听一句，不无限占麦克风
+        val gen = ++checkGen
+        main.postDelayed({
+            if (checking && gen == checkGen && wokeThisCheck) {
+                finishCheck()
+                val heardCmd = stripWakePrefix(lastPartialHeard)
+                if (heardCmd.isNotBlank())
+                    FloatingDotService.wakeCommandFinal(this, heardCmd)
+                else FloatingDotService.startWakeListening(this)
+            }
+        }, 8000L)
+    }
+
+    /** 一轮识别已结束才确认唤醒：弹云朵窗，带指令直接交，
+     *  只喊了词就让云朵窗接着听一句。 */
+    private fun wakeUpFinal(heard: String) {
+        wakePrepare()
+        val cmd = stripWakePrefix(heard)
+        wakePanelShown = FloatingDotService.showWakePanel(this, cmd)
+        if (!wakePanelShown) {
+            wakeFallback(cmd)
+            return
+        }
+        val handed = if (cmd.isNotBlank())
+            FloatingDotService.wakeCommandFinal(this, cmd)
+        else FloatingDotService.startWakeListening(this)
+        if (!handed) wakeFallback(cmd)
+    }
+
+    /** 云朵窗弹不出来（没悬浮窗权限等）：悬浮卡 + 全屏通知 + 主界面听一句。
+     *  有锁屏密码时系统仍要解锁，这是系统规则，不绕过。 */
+    private fun wakeFallback(cmd: String = "") {
+        // 已听到的指令不丢：带文字进主界面直接发，没指令才让主界面听一句
         showWakeCard()
-        postWakeNotification()
+        postWakeNotification(cmd)
         runCatching {
-            startActivity(Intent(this, MainActivity::class.java)
-                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or
-                    Intent.FLAG_ACTIVITY_CLEAR_TOP or
-                    Intent.FLAG_ACTIVITY_SINGLE_TOP)
-                .putExtra(MainActivity.EXTRA_WAKE_LISTEN, true))
+            startActivity(wakeMainIntent(cmd))
         }
     }
 
-    private fun wakeIntent(): PendingIntent = PendingIntent.getActivity(
-        this, 71,
+    private fun wakeMainIntent(cmd: String): Intent =
         Intent(this, MainActivity::class.java)
             .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or
                 Intent.FLAG_ACTIVITY_CLEAR_TOP or
                 Intent.FLAG_ACTIVITY_SINGLE_TOP)
-            .putExtra(MainActivity.EXTRA_WAKE_LISTEN, true),
-        PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)
+            .apply {
+                if (cmd.isNotBlank())
+                    putExtra(MainActivity.EXTRA_WAKE_TEXT, cmd)
+                else putExtra(MainActivity.EXTRA_WAKE_LISTEN, true)
+            }
+
+    private fun wakeIntent(cmd: String = ""): PendingIntent =
+        PendingIntent.getActivity(
+            this, 71, wakeMainIntent(cmd),
+            PendingIntent.FLAG_UPDATE_CURRENT or
+                PendingIntent.FLAG_IMMUTABLE)
 
     /** 全屏通知：锁屏/后台拉不起界面时，系统靠它把界面顶到前面。 */
-    private fun postWakeNotification() {
+    private fun postWakeNotification(cmd: String = "") {
         runCatching {
             val nm = getSystemService(NotificationManager::class.java)
             nm.createNotificationChannel(NotificationChannel(
@@ -355,11 +528,13 @@ class WakeService : Service() {
             val notice = NotificationCompat.Builder(this, "ap2_wake_call")
                 .setSmallIcon(android.R.drawable.ic_btn_speak_now)
                 .setContentTitle("小欧在听…")
-                .setContentText("说吧，听完自动发")
+                .setContentText(if (cmd.isNotBlank())
+                    "听到了「" + cmd.take(30) + "」，点开发送"
+                    else "说吧，听完自动发")
                 .setCategory(NotificationCompat.CATEGORY_CALL)
                 .setPriority(NotificationCompat.PRIORITY_HIGH)
-                .setContentIntent(wakeIntent())
-                .setFullScreenIntent(wakeIntent(), true)
+                .setContentIntent(wakeIntent(cmd))
+                .setFullScreenIntent(wakeIntent(cmd), true)
                 .setAutoCancel(true)
                 .setTimeoutAfter(15000L)
                 .build()
@@ -434,17 +609,26 @@ class WakeService : Service() {
         wakeCard = null
     }
 
-    private fun finishCheck() {
+    private fun finishCheck(falseTrigger: Boolean = false) {
         if (!checking) return
         checking = false
+        checkGen++
         // 只取消、不销毁：实例留着下轮复用，启动快一截（见 startCheckRound）
         runCatching { recognizer?.cancel() }
         keepMusicRoute()
-        // 唤醒成功时 startStandby 会自己等抑制期过（主界面听完）再恢复
-        if (running) main.postDelayed({ startStandby() }, 800L)
+        if (falseTrigger) {
+            val now = System.currentTimeMillis()
+            falseStreak = if (now - lastFalseAt < 20000L) falseStreak + 1 else 1
+            lastFalseAt = now
+            penaltyFactor = minOf(2.25, 1.45 + falseStreak * 0.25)
+            penaltyUntil = now + 3500L
+        }
+        // 唤醒成功时 startStandby 会自己等抑制期过（云朵窗听完）再恢复
+        if (running) main.postDelayed({ startStandby() }, 250L)
     }
 
     override fun onDestroy() {
+        if (instance === this) instance = null
         hideWakeCard()
         running = false
         checking = false

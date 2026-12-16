@@ -25,19 +25,12 @@ object NodeServer {
             ni.inetAddresses.toList()
                 .filterIsInstance<Inet4Address>()
                 .filter { !it.isLoopbackAddress }
-                .map { it.hostAddress + ":" + PORT }
+                .mapNotNull { it.hostAddress?.let { h -> h + ":" + PORT } }
         }.distinct()
     } catch (_: Exception) { emptyList() }
 
-    /** 局域网地址（不含 Tailscale 100.64/10）。 */
+    /** 局域网地址（不含 100.64/10 段）。 */
     fun lanAddresses(): List<String> = addresses().filterNot {
-        val ip = it.substringBefore(":").split(".")
-            .mapNotNull { n -> n.toIntOrNull() }
-        ip.size == 4 && ip[0] == 100 && ip[1] in 64..127
-    }
-
-    /** Tailscale 地址（100.64/10）。 */
-    fun tailscaleAddresses(): List<String> = addresses().filter {
         val ip = it.substringBefore(":").split(".")
             .mapNotNull { n -> n.toIntOrNull() }
         ip.size == 4 && ip[0] == 100 && ip[1] in 64..127

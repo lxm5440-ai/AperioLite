@@ -1,9 +1,8 @@
 <manifest xmlns:android="http://schemas.android.com/apk/res/android"
     xmlns:tools="http://schemas.android.com/tools">
     <uses-permission android:name="android.permission.INTERNET"/>
+    <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE"/>
     <uses-permission android:name="com.termux.permission.RUN_COMMAND"/>
-    <!-- 闹钟走系统时钟应用 ACTION_SET_ALARM，要这个权限 -->
-    <uses-permission android:name="android.permission.SET_ALARM"/>
     <!-- 提醒才用 AP2 内部精确定时，要这个权限 -->
     <uses-permission android:name="android.permission.SCHEDULE_EXACT_ALARM"/>
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS"/>
@@ -40,10 +39,6 @@
         <intent>
             <action android:name="android.speech.action.RECOGNIZE_SPEECH"/>
         </intent>
-        <!-- 查有没有系统时钟应用能接设闹钟（resolveActivity 可见性） -->
-        <intent>
-            <action android:name="android.intent.action.SET_ALARM"/>
-        </intent>
         <intent>
             <action android:name="android.media.action.IMAGE_CAPTURE"/>
         </intent>
@@ -56,6 +51,7 @@
         android:allowBackup="false"
         android:extractNativeLibs="true">
         <activity android:name=".ui.MainActivity" android:exported="true"
+            android:launchMode="singleTop"
             android:configChanges="orientation|screenSize|keyboardHidden"
             android:windowSoftInputMode="adjustResize"
             android:showWhenLocked="true" android:turnScreenOn="true">
@@ -64,6 +60,18 @@
                 <category android:name="android.intent.category.LAUNCHER"/>
             </intent-filter>
         </activity>
+        <!-- 两个独立内置浏览器：各一个进程+各自数据目录，登录状态互不相通、
+             落盘记住不用每次重登。通用一个，Muse 网页一个 -->
+        <activity android:name=".ui.GeneralBrowserActivity" android:exported="false"
+            android:label="通用浏览器"
+            android:process=":browser_general"
+            android:configChanges="orientation|screenSize|keyboardHidden"
+            android:windowSoftInputMode="adjustResize"/>
+        <activity android:name=".ui.MuseBrowserActivity" android:exported="false"
+            android:label="Muse 网页"
+            android:process=":browser_muse"
+            android:configChanges="orientation|screenSize|keyboardHidden"
+            android:windowSoftInputMode="adjustResize"/>
         <!-- 扫码竖屏：覆盖 ZXing 默认横屏 -->
         <activity android:name=".ui.PortraitCaptureActivity" android:exported="false"
             android:screenOrientation="portrait"
@@ -71,6 +79,15 @@
             android:theme="@style/zxing_CaptureTheme"
             android:windowSoftInputMode="stateAlwaysHidden"/>
         <receiver android:name=".tools.AlarmReceiver" android:exported="false"/>
+        <!-- 桌面小组件：说话/圈选/Muse + 可编辑快捷（侧边栏快捷前 4 个） -->
+        <receiver android:name=".ui.DesktopWidget" android:exported="false"
+            android:label="Aperio">
+            <intent-filter>
+                <action android:name="android.appwidget.action.APPWIDGET_UPDATE"/>
+            </intent-filter>
+            <meta-data android:name="android.appwidget.provider"
+                android:resource="@xml/aperio_widget_info"/>
+        </receiver>
         <receiver android:name=".tools.NodeTaskReceiver" android:exported="false"/>
         <service android:name=".voice.WakeService" android:exported="false"
             android:foregroundServiceType="microphone"/>
@@ -93,7 +110,8 @@
             android:exported="true"
             android:permission="android.permission.BIND_VOICE_INTERACTION"/>
         <service android:name=".ui.CircleRecognitionService"
-            android:exported="true">
+            android:exported="true"
+            android:permission="android.permission.BIND_SPEECH_RECOGNITION">
             <intent-filter>
                 <action android:name="android.speech.RecognitionService"/>
             </intent-filter>

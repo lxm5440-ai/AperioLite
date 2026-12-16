@@ -16,7 +16,6 @@ import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
-import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.unit.Density
 import androidx.compose.animation.core.*
@@ -27,7 +26,6 @@ import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.slideInHorizontally
 import androidx.compose.animation.slideOutHorizontally
-import androidx.compose.ui.unit.IntOffset
 import kotlin.math.roundToInt
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.input.pointer.PointerEventPass
@@ -206,8 +204,16 @@ private fun pairQrBitmap(text: String): android.graphics.Bitmap? = try {
 } catch (_: Exception) { null }
 
 class MainActivity : ComponentActivity() {
-    companion object { const val EXTRA_WAKE_LISTEN = "wake_listen" }
+    companion object {
+        const val EXTRA_WAKE_LISTEN = "wake_listen"
+        const val EXTRA_WAKE_TEXT = "wake_text"
+        const val EXTRA_SHORTCUT_ID = "shortcut_id"
+        const val EXTRA_EDIT_SHORTCUTS = "edit_shortcuts"
+    }
     private var wakeListenTick by mutableStateOf(0)
+    private var wakeText by mutableStateOf<String?>(null)
+    private var shortcutRunId by mutableStateOf<String?>(null)
+    private var shortcutEditorTick by mutableStateOf(0)
     // 回到前台就让能力扫描失效重扫：用户刚在系统设置里开完悬浮窗/权限，状态要立刻对
     private var resumeTick by mutableStateOf(0)
 
@@ -220,6 +226,16 @@ class MainActivity : ComponentActivity() {
         if (intent?.getBooleanExtra(EXTRA_WAKE_LISTEN, false) == true) {
             intent.removeExtra(EXTRA_WAKE_LISTEN); wakeListenTick++
             dismissSwipeLock()
+        }
+        intent?.getStringExtra(EXTRA_WAKE_TEXT)?.let {
+            intent.removeExtra(EXTRA_WAKE_TEXT); wakeText = it
+            dismissSwipeLock()
+        }
+        intent?.getStringExtra(EXTRA_SHORTCUT_ID)?.let {
+            intent.removeExtra(EXTRA_SHORTCUT_ID); shortcutRunId = it
+        }
+        if (intent?.getBooleanExtra(EXTRA_EDIT_SHORTCUTS, false) == true) {
+            intent.removeExtra(EXTRA_EDIT_SHORTCUTS); shortcutEditorTick++
         }
         reopenFloatingDotIfAsked(intent)
         // 内置插件注册挪到首帧之后（initLaunchersAndEffects 的 LaunchedEffect），
@@ -234,6 +250,16 @@ class MainActivity : ComponentActivity() {
         if (intent.getBooleanExtra(EXTRA_WAKE_LISTEN, false)) {
             intent.removeExtra(EXTRA_WAKE_LISTEN); wakeListenTick++
             dismissSwipeLock()
+        }
+        intent.getStringExtra(EXTRA_WAKE_TEXT)?.let {
+            intent.removeExtra(EXTRA_WAKE_TEXT); wakeText = it
+            dismissSwipeLock()
+        }
+        intent.getStringExtra(EXTRA_SHORTCUT_ID)?.let {
+            intent.removeExtra(EXTRA_SHORTCUT_ID); shortcutRunId = it
+        }
+        if (intent.getBooleanExtra(EXTRA_EDIT_SHORTCUTS, false)) {
+            intent.removeExtra(EXTRA_EDIT_SHORTCUTS); shortcutEditorTick++
         }
         reopenFloatingDotIfAsked(intent)
     }
@@ -474,8 +500,7 @@ class MainActivity : ComponentActivity() {
         var multiSelect by mutableStateOf(false)
         var selectedMsgs by mutableStateOf<Set<Int>>(emptySet())
         var nodeServerOn by mutableStateOf(NodeServer.running)
-        var museLinkMode by mutableStateOf(
-            if (store.museLinkMode == "tailscale") "lan" else store.museLinkMode)
+        var museLinkMode by mutableStateOf(store.museLinkMode)
         var museRelayRepo by mutableStateOf(store.museRelayRepo)
         var museRelayBusy by mutableStateOf(false)
         var showPairQr by mutableStateOf(false)
@@ -875,6 +900,7 @@ class MainActivity : ComponentActivity() {
             autoRead = store.autoRead
             memories = store.loadMemories()
             shortcuts = store.loadShortcuts()
+            DesktopWidget.refresh(this@MainActivity)
             connectedApps = store.loadConnectedApps()
             favorites = store.loadFavorites()
             autoMemoryOn = store.autoMemory
@@ -1804,13 +1830,17 @@ class MainActivity : ComponentActivity() {
                 store.saveHistory(msgs); syncWorkPage()
             } else if (tool != null && gateDecision(tool) == GateDecision.RUN_DIRECT) {
                 busy = true; activity = "正在做：" + tool.name + "…"
+                val gen = Stop.generation
                 Thread {
                     val r = runToolSafely(tool, this@MainActivity, text)
                     runOnUiThread {
                         busy = false
                         TaskLog.log("$text -> " + if (r.ok) "成功" else "失败")
                         TaskLearning.record(tool.name, text, r.ok, r.text)
-                        msgs = msgs + Msg("assistant", r.text)
+                        msgs = msgs + Msg("assistant",
+                            if (gen != Stop.generation)
+                                "已停止（工具已执行完）：\n" + r.text
+                            else r.text)
                         store.saveHistory(msgs); syncWorkPage()
                     }
                 }.start()
@@ -1893,7 +1923,7 @@ class MainActivity : ComponentActivity() {
                     onToolCall = { nameEn, args, extraCount ->
                         // 第二层：模型挑的工具同样走确认闸门
                         busy = false; activeWorkId = null; speaker.stop()
-                        val hit = toolFromModelCall(tools, nameEn, args)
+                        val hit = toolFromModelCall(tools, nameEn, args, text)
                         if (hit != null && hit.first.risk == Risk.BLOCK) {
                             msgs = msgs.dropLast(1) + Msg(
                                 "assistant", "模型想调用的「${hit.first.name}」属于禁止操作，未执行"
@@ -2142,6 +2172,8 @@ class MainActivity : ComponentActivity() {
         fun persistShortcuts(list: List<SidebarShortcut>) {
             shortcuts = list.distinctBy { it.id }.take(24)
             store.saveShortcuts(shortcuts)
+            // 桌面小组件显示前 4 个快捷，保存后立刻刷新桌面
+            DesktopWidget.refresh(this@MainActivity)
         }
 
         fun runShortcut(sc: SidebarShortcut) {
@@ -2660,6 +2692,38 @@ class MainActivity : ComponentActivity() {
             LaunchedEffect(wakeListenTick) {
                 if (wakeListenTick > 0) startVoice()
             }
+            // 云朵窗唤醒听完交过来的指令：按当前模型自动发，忙时留输入框
+            LaunchedEffect(wakeText) {
+                val t = wakeText?.trim().orEmpty()
+                if (t.isEmpty()) return@LaunchedEffect
+                wakeText = null
+                zone = "chat"; showSettings = false; showSidebar = false
+                input = t
+                if (busy || pending != null) notice = "正忙着，这句先放输入框，没发"
+                else voiceAutoSendText = t
+            }
+            // 桌面小组件快捷：等插件注册完再跑，脚本快捷才找得到工具
+            LaunchedEffect(shortcutRunId) {
+                val id = shortcutRunId ?: return@LaunchedEffect
+                shortcutRunId = null
+                android.os.Handler(android.os.Looper.getMainLooper())
+                    .postDelayed({
+                        val sc = store.loadShortcuts()
+                            .firstOrNull { it.id == id }
+                        if (sc != null) runShortcut(sc)
+                        else notice = "这个快捷已删除，去侧边栏重新添加"
+                    }, 700L)
+            }
+            // 桌面小组件空位/设置页：直接打开快捷编辑
+            LaunchedEffect(shortcutEditorTick) {
+                if (shortcutEditorTick > 0) {
+                    shortcutEdit = null; shortcutKind = "command"
+                    shortcutTitle = ""; shortcutTarget = ""
+                    shortcutArg = ""; shortcutQuery = ""
+                    showSettings = false; showSidebar = false
+                    showShortcutAdd = true
+                }
+            }
             // 点开键盘窗口变矮（adjustResize），聊天区随之上移；
             // 视口明显变矮就滚到最新消息，不被键盘挡住，收键盘自动恢复
             LaunchedEffect(Unit) {
@@ -2681,8 +2745,11 @@ class MainActivity : ComponentActivity() {
                 // 用户上翻看历史时不被流式回复拽回底部；刚发送或本来就在底部才跟随
                 val visibleLast =
                     listState.layoutInfo.visibleItemsInfo.lastOrNull()?.index ?: -1
-                if (msgs.last().role == "user" || visibleLast >= msgs.lastIndex - 1) {
+                if (msgs.last().role == "user") {
                     listState.animateScrollToItem(msgs.lastIndex)
+                } else if (visibleLast >= msgs.lastIndex - 1) {
+                    // 流式回复逐段变长：直接贴底，不反复起滚动动画抢帧
+                    listState.scrollToItem(msgs.lastIndex, 100_000)
                 }
             }
 
@@ -3108,6 +3175,35 @@ class MainActivity : ComponentActivity() {
                                     } else stopService(intent)
                                 })
                             }
+                            // 唤醒灵敏度三档：改完约 2 秒内生效，不用重启唤醒
+                            var wakeSens by remember {
+                                mutableStateOf(store.wakeSensitivity)
+                            }
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                Text("唤醒灵敏度", color = Ink, fontSize = 15.sp,
+                                    modifier = Modifier.weight(1f))
+                                listOf(0 to "低", 1 to "中", 2 to "高")
+                                    .forEach { (v, label) ->
+                                        Box(
+                                            Modifier.clip(
+                                                RoundedCornerShape(999.dp))
+                                                .background(if (wakeSens == v)
+                                                    Accent else Color.White
+                                                    .copy(alpha = 0.85f))
+                                                .clickable {
+                                                    wakeSens = v
+                                                    store.wakeSensitivity = v
+                                                }
+                                                .padding(horizontal = 14.dp,
+                                                    vertical = 6.dp)
+                                        ) {
+                                            Text(label, fontSize = 13.sp,
+                                                color = if (wakeSens == v)
+                                                    Color.White else Ink)
+                                        }
+                                        Spacer(Modifier.width(6.dp))
+                                    }
+                            }
                             }
                             // 权限卡：悬浮窗/应用权限/Shizuku
                             val permissionsOverlay: @Composable ColumnScope.() -> Unit = {
@@ -3157,10 +3253,14 @@ class MainActivity : ComponentActivity() {
                                                 val rm = getSystemService(
                                                     android.app.role.RoleManager::class.java)
                                                 if (rm != null &&
-                                                    rm.isRoleAvailable(
+                                                    rm.isRoleHeld(
                                                         android.app.role.RoleManager
-                                                            .ROLE_ASSISTANT) &&
-                                                    !rm.isRoleHeld(
+                                                            .ROLE_ASSISTANT)) {
+                                                    notice =
+                                                        "已是默认助手，长按底部横条就能圈选"
+                                                    true
+                                                } else if (rm != null &&
+                                                    rm.isRoleAvailable(
                                                         android.app.role.RoleManager
                                                             .ROLE_ASSISTANT)) {
                                                     startActivity(
@@ -3226,8 +3326,8 @@ class MainActivity : ComponentActivity() {
                                 listOf(a11y, notifListen, usage, install, files)
                             }
                             val permRow: @Composable (
-                                String, String, Boolean, () -> Unit) -> Unit =
-                                { title, desc, ok, open ->
+                                String, Boolean, () -> Unit) -> Unit =
+                                { title, ok, open ->
                                     Row(verticalAlignment =
                                         Alignment.CenterVertically) {
                                         Text(title, color = Ink, fontSize = 15.sp,
@@ -3249,27 +3349,27 @@ class MainActivity : ComponentActivity() {
                                     })
                                 }.onFailure { notice = "打不开系统设置页" }
                             }
-                            permRow("无障碍", "读屏和代点应用界面要用",
+                            permRow("无障碍",
                                 specialPerms[0]) {
                                 openSettings(android.provider.Settings
                                     .ACTION_ACCESSIBILITY_SETTINGS, false)
                             }
-                            permRow("通知读取", "读通知内容要用",
+                            permRow("通知读取",
                                 specialPerms[1]) {
                                 openSettings("android.settings" +
                                     ".ACTION_NOTIFICATION_LISTENER_SETTINGS", false)
                             }
-                            permRow("使用情况", "看应用使用时长要用",
+                            permRow("使用情况",
                                 specialPerms[2]) {
                                 openSettings(android.provider.Settings
                                     .ACTION_USAGE_ACCESS_SETTINGS, false)
                             }
-                            permRow("安装应用", "装下载的 APK 要用",
+                            permRow("安装应用",
                                 specialPerms[3]) {
                                 openSettings(android.provider.Settings
                                     .ACTION_MANAGE_UNKNOWN_APP_SOURCES, true)
                             }
-                            permRow("文件访问", "读写全部文件要用",
+                            permRow("文件访问",
                                 specialPerms[4]) {
                                 if (android.os.Build.VERSION.SDK_INT >= 30)
                                     openSettings(android.provider.Settings
@@ -3340,7 +3440,10 @@ class MainActivity : ComponentActivity() {
                             val channelStatuses = remember(capabilities, channelTick) {
                                 ChannelPolicy.probe(this@MainActivity)
                             }
-                            channelStatuses.filter { it.channel != Channel.DIRECT }.forEach { st ->
+                            // 无障碍/Shizuku 上面已有专用行，这里只留根权限卡，不重复
+                            channelStatuses.filter {
+                                it.channel == Channel.ROOT
+                            }.forEach { st ->
                                 Column(
                                     Modifier.fillMaxWidth().clip(RoundedCornerShape(20.dp))
                                         .background(Color.White.copy(alpha = 0.65f)).padding(horizontal = 12.dp, vertical = 10.dp)
@@ -3477,7 +3580,7 @@ class MainActivity : ComponentActivity() {
                                 Column(Modifier.weight(1f)) {
                                     Text("Aperio", color = Ink, fontSize = 20.sp,
                                         fontWeight = FontWeight.Bold)
-                                    Text("v0.53.35 · 浅蓝水彩 · 本机优先的语音 AI 助手",
+                                    Text("浅蓝水彩 · 本机优先的语音 AI 助手",
                                         color = SubInk, fontSize = 12.sp)
                                 }
                             }
@@ -3508,58 +3611,46 @@ class MainActivity : ComponentActivity() {
                             }
                             SectionCard("版本与更新", "") {
                             Row(verticalAlignment = Alignment.CenterVertically) {
-                            Text("Aperio v0.53.35（110）", color = Ink, fontSize = 15.sp,
+                            Text("Aperio v0.53.41（116）", color = Ink, fontSize = 15.sp,
                                 modifier = Modifier.weight(1f))
                             Text("检查更新", color = Accent, fontSize = 14.sp,
                                 modifier = Modifier.clickable {
+                                    // 增量更新：清单对得上只下差分包合成本地装，
+                                    // 对不上自动整包；进度和结果都走 notice
                                     notice = "正在检查更新…"
                                     Thread {
-                                        val msg = runCatching {
-                                            val req = Request.Builder()
-                                                .url("https://raw.githubusercontent.com/lxm5440-ai/AperioLite/main/app/build.gradle.kts")
-                                                .header("Accept",
-                                                    "application/vnd.github+json")
-                                                .build()
-                                            httpClient.newCall(req).execute().use { r ->
-                                                if (!r.isSuccessful) null
-                                                else r.body?.string()
-                                            }
-                                        }.getOrNull()
-                                        val latest = msg?.let {
-                                            Regex("versionName=.(\\d+\\.\\d+\\.\\d+).")
-                                                .find(it)?.groupValues?.get(1)
+                                        val result = Updater.checkAndDownload(
+                                            this@MainActivity) { msg ->
+                                            runOnUiThread { notice = msg }
                                         }
                                         runOnUiThread {
-                                            val newer = latest != null &&
-                                                latest.split(".").map {
-                                                    it.toIntOrNull() ?: 0
-                                                }.let { a ->
-                                                    val b = runCatching {
-                                                        packageManager
-                                                            .getPackageInfo(
-                                                                packageName, 0)
-                                                            .versionName
-                                                    }.getOrNull()
-                                                        ?.split(".")
-                                                        ?.map {
-                                                            it.toIntOrNull() ?: 0
-                                                        } ?: listOf(0, 52, 0)
-                                                    a.indices.any { i ->
-                                                        a[i] != b.getOrElse(i) { 0 } &&
-                                                            a.take(i) == b.take(i) &&
-                                                            a[i] > b.getOrElse(i) { 0 }
+                                            when (result) {
+                                                is Updater.Result.Latest ->
+                                                    notice = "已是最新版 v" +
+                                                        result.versionName
+                                                is Updater.Result.Ready -> {
+                                                    notice = "新版 v" +
+                                                        result.versionName +
+                                                        (if (result.viaPatch)
+                                                            " 已增量下载合成，"
+                                                        else " 已下载，") +
+                                                        "点安装覆盖即可"
+                                                    Updater.install(
+                                                        this@MainActivity,
+                                                        result.apk)?.let {
+                                                        notice = it
                                                     }
                                                 }
-                                            notice = when {
-                                                latest == null ->
-                                                    "检查更新失败：连不上 GitHub"
-                                                !newer -> "已是最新版 v0.53.35"
-                                                else -> "有新版 v" + latest +
-                                                    "，已打开构建页"
-                                            }
-                                            if (newer) {
-                                                browserUrl =
-                                                    "https://github.com/lxm5440-ai/AperioLite/actions"
+                                                is Updater.Result
+                                                    .NewerNoManifest -> {
+                                                    notice = "有新版 v" +
+                                                        result.versionName +
+                                                        "，已打开构建页"
+                                                    browserUrl =
+                                                        "https://github.com/lxm5440-ai/AperioLite/actions"
+                                                }
+                                                is Updater.Result.Failed ->
+                                                    notice = result.message
                                             }
                                         }
                                     }.start()
@@ -3605,21 +3696,13 @@ class MainActivity : ComponentActivity() {
                                 , contentPadding = PaddingValues(horizontal = 8.dp, vertical = 6.dp)) { Text("内置浏览器打开", color = Accent) }
                             }
                             OutlinedTextField(acctId, { acctId = it },
-                                label = { Text(when (acctType) {
-                                    "github" -> "GitHub 用户名（不是邮箱）"
-                                    else -> "接口地址"
-                                }) },
+                                label = { Text("GitHub 用户名（不是邮箱）") },
                                 modifier = Modifier.fillMaxWidth(), shape = RoundedCornerShape(16.dp))
                             OutlinedTextField(acctSecret, { acctSecret = it },
-                                label = { Text(when {
-                                    acctType == "github" &&
-                                        store.accountConfigured(acctType) ->
-                                        "令牌（已保存）"
-                                    acctType == "github" -> "令牌（粘贴回来）"
-                                    store.accountConfigured(acctType) ->
-                                        "密钥（已保存）"
-                                    else -> "密钥"
-                                }) },
+                                label = { Text(
+                                    if (store.accountConfigured(acctType))
+                                        "令牌（已保存）" else "令牌（粘贴回来）"
+                                ) },
                                 visualTransformation = PasswordVisualTransformation(),
                                 modifier = Modifier.fillMaxWidth(), shape = RoundedCornerShape(16.dp))
                             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -3630,17 +3713,11 @@ class MainActivity : ComponentActivity() {
                                     }
                                     val id = acctId.trim()
                                     val problem = when {
-                                        id.isEmpty() -> "先填" + when (acctType) {
-                                            "github" -> " GitHub 用户名"
-                                            else -> "接口地址"
-                                        }
-                                        acctType == "github" && "@" in id ->
+                                        id.isEmpty() -> "先填 GitHub 用户名"
+                                        "@" in id ->
                                             "填 GitHub 用户名，不是邮箱"
-                                        acctType == "github" &&
-                                            !id.matches(Regex("[A-Za-z0-9-]+")) ->
+                                        !id.matches(Regex("[A-Za-z0-9-]+")) ->
                                             "GitHub 用户名不对：只能是字母、数字和横线"
-                                        acctType == "custom" && !id.startsWith("https://") ->
-                                            "接口地址要以 https:// 开头（加密连接）"
                                         acctSecret.isBlank() &&
                                             !store.accountConfigured(acctType) ->
                                             "先填密钥"
@@ -3669,16 +3746,14 @@ class MainActivity : ComponentActivity() {
                                     modifier = Modifier.weight(1f).heightIn(min = 46.dp), contentPadding = PaddingValues(horizontal = 8.dp, vertical = 6.dp)) {
                                     Text("保存", color = Accent)
                                 }
-                                if (acctType == "github" || acctType == "custom") {
+                                run {
                                     OutlinedButton(onClick = {
                                         if (acctBusy) return@OutlinedButton
                                         val secret = acctSecret.trim().ifEmpty {
                                             store.accountSecret(acctType)
                                         }
                                         if (acctId.isBlank() || secret.isBlank()) {
-                                            notice = if (acctType == "github")
-                                                "先填用户名和令牌，再验证"
-                                                else "先填接口地址和密钥，再验证"
+                                            notice = "先填用户名和令牌，再验证"
                                             return@OutlinedButton
                                         }
                                         acctBusy = true; notice = "正在验证…"
@@ -4010,7 +4085,7 @@ class MainActivity : ComponentActivity() {
                                         .heightIn(min = 44.dp),
                                     contentPadding = PaddingValues(
                                         horizontal = 8.dp, vertical = 6.dp)) {
-                                    Text("验证 GitHub 账号", color = Accent)
+                                    Text("验证备份仓库", color = Accent)
                                 }
                             }
                             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -4878,7 +4953,19 @@ class MainActivity : ComponentActivity() {
                                         }
                                     }
                                     }
-                                    Button(onClick = { openPeerChat("muse") },
+                                    // 设备空间 Muse 入口改走 Muse 网页浏览器
+                                    // （独立登录状态，登一次记住）；中转配对/
+                                    // 同步/局域网/任务队列保持不变
+                                    Button(onClick = {
+                                        runCatching {
+                                            startActivity(
+                                                android.content.Intent(
+                                                    this@MainActivity,
+                                                    MuseBrowserActivity::class.java))
+                                        }.onFailure {
+                                            notice = "Muse 网页打不开"
+                                        }
+                                    },
                                         colors = ButtonDefaults.buttonColors(
                                             containerColor = Accent),
                                         shape = RoundedCornerShape(999.dp),
@@ -4886,7 +4973,7 @@ class MainActivity : ComponentActivity() {
                                             .heightIn(min = 48.dp),
                                         contentPadding = PaddingValues(
                                             horizontal = 8.dp, vertical = 6.dp)) {
-                                        Text("打开 Muse 对话 ›", fontSize = 15.sp,
+                                        Text("打开 Muse 网页 ›", fontSize = 15.sp,
                                             fontWeight = FontWeight.Bold)
                                     }
                                     museModeRow()
@@ -5648,7 +5735,7 @@ class MainActivity : ComponentActivity() {
                                     horizontal = 12.dp, vertical = 2.dp),
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
-                                Text("谷歌登录被拦时用系统浏览器",
+                                Text("临时登录窗，与通用/Muse 浏览器登录不相通；被拦时用系统浏览器",
                                     color = SubInk, fontSize = 12.sp,
                                     modifier = Modifier.weight(1f))
                                 Text("用系统浏览器打开", color = Accent,
@@ -5959,7 +6046,8 @@ class MainActivity : ComponentActivity() {
                                     ThinkingLevel.STANDARD to "标准",
                                     ThinkingLevel.DEEP to "深入")
                                 val idx = levels.indexOfFirst {
-                                    it.first == thinking }.coerceAtLeast(1)
+                                    it.first == thinking }
+                                    .let { if (it < 0) 1 else it }
                                 Row(verticalAlignment =
                                     Alignment.CenterVertically) {
                                     Text("思考程度：", color = SubInk,
@@ -6638,7 +6726,10 @@ class MainActivity : ComponentActivity() {
                                                                                 toolFromModelCall(
                                                                                     tools,
                                                                                     nameEn,
-                                                                                    args)
+                                                                                    args,
+                                                                                    history.lastOrNull {
+                                                                                        it.role == "user"
+                                                                                    }?.text.orEmpty())
                                                                             if (hit != null &&
                                                                                 hit.first
                                                                                     .risk !=
@@ -7277,6 +7368,7 @@ class MainActivity : ComponentActivity() {
                                     "terminal" -> "手机终端"
                                     "device" -> "设备空间"
                                     "scripts" -> "脚本与包"
+                                    "widget" -> "桌面小组件"
                                     "appaccess" -> "应用接入"
                                     "appearance" -> "外观"
                                     "general" -> "通用"
@@ -7314,7 +7406,9 @@ class MainActivity : ComponentActivity() {
                                         Triple("permissions", "权限", ""),
                                         Triple("terminal", "手机终端",
                                             if (terminalMode == "termux") "Termux" else "内置"),
-                                        Triple("scripts", "脚本与包", "")
+                                        Triple("scripts", "脚本与包", ""),
+                                        Triple("widget", "桌面小组件",
+                                            shortcuts.size.toString() + " 个快捷")
                                     ),
                                     "账号与备份" to listOf(
                                         Triple("account", "账号", ""),
@@ -7322,7 +7416,7 @@ class MainActivity : ComponentActivity() {
                                     ),
                                     "其他" to listOf(
                                         Triple("log", "日志", ""),
-                                        Triple("about", "关于", "v0.53.35")
+                                        Triple("about", "关于", "v0.53.41")
                                     )
                                 ).forEach { (group, rows) ->
                                   androidx.compose.runtime.key(group) {
@@ -7802,29 +7896,6 @@ class MainActivity : ComponentActivity() {
                                     Text("内置浏览器", color = Accent)
                                 }
                             }
-                            Text("思考程度（按这份配置保存，顶部胶囊也能改）",
-                                color = SubInk, fontSize = 13.sp)
-                            FlowRow(
-                                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                verticalArrangement = Arrangement.spacedBy(8.dp)
-                            ) {
-                                ThinkingLevel.all.forEach { (id, label) ->
-                                    Box(
-                                        Modifier.clip(RoundedCornerShape(999.dp))
-                                            .background(if (thinking == id) Accent
-                                                else Color.White.copy(alpha = 0.85f))
-                                            .clickable {
-                                                thinking = id; store.thinkingLevel = id
-                                                profiles = store.profiles()
-                                            }
-                                            .padding(horizontal = 16.dp, vertical = 7.dp)
-                                    ) {
-                                        Text(label, fontSize = 13.sp,
-                                            color = if (thinking == id)
-                                                Color.White else Ink)
-                                    }
-                                }
-                            }
                             // 没有手动开关：模型支持工具就自动开，纯聊天自动关
                             Text(
                                 ModelToolSupport.statusText(model, store.learnedToolSupport()),
@@ -8129,6 +8200,77 @@ class MainActivity : ComponentActivity() {
                             // 自动记忆：对话自动提取、本机存、相关时喂回，可看可删
                             }
             }
+            // 桌面小组件分区：说明添加方式，快捷可编辑（前 4 个上桌面）
+            val settingsWidget: @Composable ColumnScope.() -> Unit = {
+                            if (settingsSection == "widget") {
+                            SectionCard("桌面小组件", "",
+                                listOf(Color.White.copy(alpha = 0.92f), Color(0xFFD6EBFF))) {
+                            Text("长按桌面空白处 → 小组件 → 找到 Aperio 添加。" +
+                                "小组件上有说话、圈选翻译、Muse 网页，",
+                                color = SubInk, fontSize = 13.sp)
+                            Text("下面一排是快捷指令，可编辑：应用、脚本或一句命令，" +
+                                "前 4 个显示在桌面，改完自动刷新。",
+                                color = SubInk, fontSize = 13.sp)
+                            if (shortcuts.isEmpty()) {
+                                Text("暂无快捷，点下面添加第一个",
+                                    color = SubInk, fontSize = 13.sp)
+                            } else {
+                                shortcuts.take(4).forEachIndexed { i, sc ->
+                                    Row(verticalAlignment =
+                                        Alignment.CenterVertically) {
+                                        Text((i + 1).toString() + ". " + sc.title,
+                                            color = Ink, fontSize = 14.sp,
+                                            modifier = Modifier.weight(1f))
+                                        Text(when (sc.kind) {
+                                            "app" -> "应用"
+                                            "script" -> "脚本"
+                                            else -> "命令"
+                                        }, color = SubInk, fontSize = 12.sp)
+                                        Text("编辑", color = Accent,
+                                            fontSize = 14.sp,
+                                            modifier = Modifier.clickable {
+                                                shortcutEdit = sc
+                                                shortcutKind = sc.kind
+                                                shortcutTitle = sc.title
+                                                shortcutTarget = sc.target
+                                                shortcutArg = sc.arg
+                                                shortcutQuery = ""
+                                                showShortcutAdd = true
+                                            }.padding(horizontal = 12.dp,
+                                                vertical = 8.dp))
+                                    }
+                                }
+                                if (shortcuts.size > 4) {
+                                    Text("还有 " + (shortcuts.size - 4) +
+                                        " 个在侧边栏，排序靠前的上桌面",
+                                        color = SubInk, fontSize = 12.sp)
+                                }
+                            }
+                            Row(horizontalArrangement =
+                                Arrangement.spacedBy(8.dp)) {
+                                OutlinedButton(onClick = {
+                                    shortcutEdit = null
+                                    shortcutKind = "command"
+                                    shortcutTitle = ""; shortcutTarget = ""
+                                    shortcutArg = ""; shortcutQuery = ""
+                                    showShortcutAdd = true
+                                }, shape = RoundedCornerShape(16.dp),
+                                    modifier = Modifier.weight(1f)
+                                , contentPadding = PaddingValues(horizontal = 8.dp, vertical = 6.dp)) {
+                                    Text("＋ 添加快捷", color = Ink)
+                                }
+                                OutlinedButton(onClick = {
+                                    DesktopWidget.refresh(this@MainActivity)
+                                    notice = "已刷新桌面小组件（没添加时先长按桌面添加）"
+                                }, shape = RoundedCornerShape(16.dp),
+                                    modifier = Modifier.weight(1f)
+                                , contentPadding = PaddingValues(horizontal = 8.dp, vertical = 6.dp)) {
+                                    Text("刷新小组件", color = Ink)
+                                }
+                            }
+                            }
+                            }
+            }
             // 记忆分区
             val settingsMemory: @Composable ColumnScope.() -> Unit = {
                             if (settingsSection == "memory") {
@@ -8379,6 +8521,7 @@ class MainActivity : ComponentActivity() {
                             settingsModelLocal()
                             settingsAppearance()
                             settingsGeneral()
+                            settingsWidget()
                             settingsMemory()
                             settingsAppAccess()
                             settingsMid(s)
@@ -8719,6 +8862,54 @@ class MainActivity : ComponentActivity() {
                         Text("✕", color = Ink, fontSize = 18.sp,
                             modifier = Modifier.clickable { showSidebar = false }
                                 .padding(horizontal = 10.dp, vertical = 4.dp))
+                    }
+                    Spacer(Modifier.height(10.dp))
+                    // 两个独立内置浏览器：通用一个、Muse 网页一个，
+                    // 登录状态各自记住、互不相通（见 Browsers.kt）
+                    Row(
+                        Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        listOf(
+                            Triple("🌐 通用浏览器", "网址/搜索",
+                                GeneralBrowserActivity::class.java),
+                            Triple("☁ Muse 网页", "登录一次记住",
+                                MuseBrowserActivity::class.java)
+                        ).forEach { (label, sub, cls) ->
+                            Column(
+                                Modifier.weight(1f)
+                                    .shadow(3.dp, RoundedCornerShape(18.dp))
+                                    .clip(RoundedCornerShape(18.dp))
+                                    .background(Brush.horizontalGradient(
+                                        listOf(Color(0xFFD6EBFF),
+                                            Color(0xFFFFE3F0))))
+                                    .border(1.dp,
+                                        Color.White.copy(alpha = 0.95f),
+                                        RoundedCornerShape(18.dp))
+                                    .semantics {
+                                        contentDescription = label
+                                    }
+                                    .clickable {
+                                        showSidebar = false
+                                        runCatching {
+                                            startActivity(
+                                                android.content.Intent(
+                                                    this@MainActivity, cls))
+                                        }.onFailure {
+                                            notice = "浏览器打不开"
+                                        }
+                                    }.padding(horizontal = 12.dp,
+                                        vertical = 9.dp),
+                                verticalArrangement =
+                                    Arrangement.spacedBy(2.dp)
+                            ) {
+                                Text(label, color = Ink, fontSize = 14.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    maxLines = 1)
+                                Text(sub, color = SubInk, fontSize = 11.sp,
+                                    maxLines = 1)
+                            }
+                        }
                     }
                     Spacer(Modifier.height(14.dp))
                     // 侧边栏只留一个「新建窗口」：点开再选聊天/工作
@@ -9931,6 +10122,7 @@ class MainActivity : ComponentActivity() {
             "permissions" -> "⬡" to listOf(Color(0xFFFFE3EC), Color(0xFFF49AC1))
             "terminal" -> "⌘" to listOf(Color(0xFFD6EBFF), AccentLight)
             "scripts" -> "▦" to listOf(Color(0xFFCDEEDD), Color(0xFF9ADBB8))
+            "widget" -> "☁" to listOf(Color(0xFFD6EBFF), Color(0xFFFFD3E6))
             "appaccess" -> "▣" to listOf(Color(0xFFD6EBFF), AccentLight)
             "appearance" -> "◐" to listOf(Color(0xFFFFF0C9), Color(0xFFFFD98A))
             "general" -> "☰" to listOf(Color(0xFFD6EBFF), AccentLight)
@@ -10436,39 +10628,32 @@ class MainActivity : ComponentActivity() {
     ) {
         Thread {
             val result = try {
-                val req = when (type) {
-                    "github" -> Request.Builder()
-                        .url("https://api.github.com/user")
-                        .header("Authorization", "Bearer " + secret)
-                        .header("Accept", "application/vnd.github+json")
-                        .header("User-Agent", "Aperio").build()
-                    else -> Request.Builder()
-                        .url(normalizeModelBaseUrl(id) + "/models")
-                        .header("Authorization", "Bearer " + secret).build()
-                }
+                val req = Request.Builder()
+                    .url("https://api.github.com/user")
+                    .header("Authorization", "Bearer " + secret)
+                    .header("Accept", "application/vnd.github+json")
+                    .header("User-Agent", "Aperio").build()
                 httpClient.newCall(req).execute().use { r ->
                     when {
-                        r.isSuccessful && type == "github" -> {
+                        r.isSuccessful -> {
                             val login = try {
-                                JSONObject(r.body?.string() ?: "").optString("login")
+                                JSONObject(r.body?.string() ?: "")
+                                    .optString("login")
                             } catch (_: Exception) { "" }
                             if (login.isEmpty()) "GitHub 令牌可用"
-                            else if (id.isNotBlank() && !login.equals(id.trim(), true))
+                            else if (id.isNotBlank() &&
+                                !login.equals(id.trim(), true))
                                 "令牌可用，但对应账号是 $login，和填的用户名对不上"
                             else "GitHub 账号可用（$login）"
                         }
-                        r.isSuccessful -> "自定义接口可用，密钥有效"
                         r.code == 401 || r.code == 403 ->
-                            if (type == "github") "GitHub 令牌无效或已过期，重新生成一个"
-                            else "自定义接口密钥无效，检查密钥"
-                        r.code == 404 ->
-                            if (type == "github") "GitHub 接口没找到，稍后再试"
-                            else "自定义接口地址不对：查不到模型列表，检查地址"
+                            "GitHub 令牌无效或已过期，重新生成一个"
+                        r.code == 404 -> "GitHub 接口没找到，稍后再试"
                         else -> "验证失败（代码 ${r.code}），稍后再试"
                     }
                 }
             } catch (_: Exception) {
-                "连不上服务器验证：检查网络和地址"
+                "连不上服务器验证：检查网络"
             }
             runOnUiThread { done(result) }
         }.start()
@@ -10522,6 +10707,9 @@ class MainActivity : ComponentActivity() {
             val system = (if (heavy)
                 "你是 Aperio，在本机运行。回答简洁，先拆步骤，没完成就明说。"
                 else "你是 Aperio，在本机运行。用中文简洁回答，失败明说。") +
+                "你不能执行工具、不能打开应用、不能设提醒；用户要办事时" +
+                "告诉他直接说触发词（如「打开微信」「明天7点提醒我」），" +
+                "不要假装已经办了。" +
                 (if (contextHint.isEmpty()) "" else " " + contextHint)
             LocalEngine.chat(store.localModelPath, history, system,
                 onChunk = { chunk ->

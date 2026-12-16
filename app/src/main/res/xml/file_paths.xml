@@ -2,4 +2,6 @@
 <paths>
     <!-- 相机拍照临时文件：只共享 cache/camera 这一处 -->
     <cache-path name="camera" path="camera/"/>
+    <!-- 增量更新下载/合成好的新版包：交给系统安装器覆盖安装 -->
+    <cache-path name="update" path="update/"/>
 </paths>

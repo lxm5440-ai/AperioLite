@@ -233,15 +233,34 @@ object ChannelPolicy {
     fun runRoot(cmd: String): Pair<Boolean, String> = try {
         val proc = ProcessBuilder(rootSu ?: "su", "-c", cmd)
             .redirectErrorStream(true).start()
-        val out = proc.inputStream.bufferedReader().readText().take(2000)
+        // 读输出放线程:无输出长命令(sleep)也要能超时杀掉,
+        // 输出无限大也不全量进内存,只留前 4000 字
+        val sb = StringBuilder()
+        val reader = Thread {
+            runCatching {
+                proc.inputStream.bufferedReader().forEachLine {
+                    synchronized(sb) {
+                        if (sb.length < 4000) sb.append(it).append('\n')
+                    }
+                }
+            }
+        }.apply { isDaemon = true; start() }
         val finished = proc.waitFor(15, java.util.concurrent.TimeUnit.SECONDS)
-        if (!finished) { proc.destroy(); false to "根命令超时，已停" }
-        else (proc.exitValue() == 0) to out.ifBlank {
-            if (proc.exitValue() == 0) "已执行，无输出"
-            else "执行失败，退出码 " + proc.exitValue()
+        if (!finished) {
+            proc.destroy()
+            runCatching { proc.destroyForcibly() }
+            false to "根命令超时，已停"
+        } else {
+            reader.join(1500)
+            val out = synchronized(sb) { sb.toString() }.trim().take(2000)
+            (proc.exitValue() == 0) to out.ifBlank {
+                if (proc.exitValue() == 0) "已执行，无输出"
+                else "执行失败，退出码 " + proc.exitValue() +
+                    "（没授权就去设置→权限请求根授权）"
+            }
         }
     } catch (_: Exception) {
-        false to "根执行失败：没授权或没有根"
+        false to "根执行失败：没授权或没有根，去设置→权限请求授权"
     }
 
     private fun installed(ctx: Context, pkg: String): Boolean = try {

@@ -17,7 +17,6 @@ import org.json.JSONObject
 import java.text.SimpleDateFormat
 import java.util.Calendar
 import java.util.Locale
-import java.util.concurrent.TimeUnit
 
 /** 工具结果带成败：失败必须明说，不许假装成功。 */
 data class ToolResult(val ok: Boolean, val text: String)
@@ -111,7 +110,10 @@ fun toolsJson(tools: List<Tool>): JSONArray {
 }
 
 /** 模型工具调用转回直达文本，走同一道确认闸门。识别不了返回 null。 */
-fun toolFromModelCall(tools: List<Tool>, nameEn: String, argsJson: String): Pair<Tool, String>? {
+fun toolFromModelCall(tools: List<Tool>, nameEn: String, argsJson: String,
+                      userText: String = ""): Pair<Tool, String>? {
+    // 说「闹钟」不触发任何东西：模型想转成内部提醒也硬拦，不靠描述软约束
+    if (nameEn == "set_reminder" && "闹钟" in userText) return null
     val tool = tools.map { it.safe() }.firstOrNull { it.nameEn == nameEn } ?: return null
     val a = try { JSONObject(argsJson) } catch (_: Exception) { JSONObject() }
     fun clean(s: String, max: Int) =
@@ -193,6 +195,11 @@ class OpenAppTool : Tool {
         // 名字里带分句/从属说法，多半是「打开微信的通知」这类整句，不是应用名。
         // 不禁「里」字：「阿里云盘」这类真应用名带里，禁了会漏触发。
         if (s.isEmpty() || s.length > 20) return ""
+        // 系统入口名让给对应插件工具(相机/相册/日历/设置/下载目录),
+        // 不抢去找已接入应用报"还没接入"
+        if (s in listOf("相机", "相册", "日历", "下载目录", "文件管理器",
+                "设置", "系统设置", "WiFi设置", "wifi设置", "WIFI设置",
+                "蓝牙设置", "显示设置", "声音设置", "电池设置")) return ""
         if (s.any { it in "，。；：、？?！!" }) return ""
         if (listOf("的", "打开", "开启", "启动").any { it in s }) return ""
         return s
@@ -442,12 +449,14 @@ class ReminderTool : Tool {
     override val nameEn = "set_reminder"
     override val description =
         "设置 AP2 内部提醒，hour 为 24 小时制，day_offset 0 今天 1 明天 2 后天；" +
-            "只设一次，不支持重复，也不能设置闹钟"
+            "只设一次，带重复规律也只设这一次并明说，不能设置闹钟"
     override val paramsSchema =
-        """{"type":"object","properties":{"hour":{"type":"integer"},"minute":{"type":"integer"},"day_offset":{"type":"integer"}},"required":["hour","minute"]}"""
+        """{"type":"object","properties":{"hour":{"type":"integer"},"minute":{"type":"integer"},"day_offset":{"type":"integer"},"repeat":{"type":"string","enum":["none","daily","weekdays","weekend"]}},"required":["hour","minute"]}"""
 
     override fun match(t: String): Boolean {
         val s = t.trim()
+        // 新建日程让给日程插件,不抢成内部提醒
+        if (s.startsWith("新建日程") || s.startsWith("加日程")) return false
         if (s in listOf("查看提醒", "我的提醒", "有哪些提醒", "提醒列表",
                 "取消提醒", "删除提醒", "取消全部提醒")) return true
         if (s.length > 40 || parseAlarm(s) == null) return false
@@ -473,6 +482,9 @@ class ReminderTool : Tool {
 
     override fun run(ctx: Context, t: String): ToolResult {
         val s = t.trim()
+        // 说「闹钟」不触发：脚本宿主直调也拦，不只靠 match
+        if ("闹钟" in s) return ToolResult(false,
+            "闹钟功能已去掉，未设置。需要提醒请说「几点提醒我」")
         if (s in listOf("查看提醒", "我的提醒", "有哪些提醒", "提醒列表")) {
             val list = ReminderStore.list(ctx)
             return if (list.isEmpty()) ToolResult(true, "没有未到的提醒")

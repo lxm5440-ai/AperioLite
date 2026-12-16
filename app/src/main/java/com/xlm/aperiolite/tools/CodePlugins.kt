@@ -89,7 +89,10 @@ object CodePluginStore {
         return arr.toString()
     }
 
-    fun newId(): String = "script_" + System.currentTimeMillis().toString(36)
+    fun newId(): String = "script_" +
+        System.currentTimeMillis().toString(36) + "_" +
+        (0..5).map { "abcdefghijklmnopqrstuvwxyz0123456789"[
+            java.security.SecureRandom().nextInt(36)] }.joinToString("")
 
     /** 工具英文名：由编号摘要生成，稳定且不与核心/内置重名。 */
     fun toolNameEn(id: String): String {
@@ -394,12 +397,19 @@ object ScriptEngine {
         val file = File(dir, safeName)
         return try {
             if (action == "write_file") {
-                val content = args.optString("content").take(100_000)
-                dir.mkdirs(); file.writeText(content)
+                val raw = args.optString("content")
+                if (raw.length > 100_000) return ToolResult(false,
+                    "内容太长（超 10 万字），未写入")
+                dir.mkdirs(); file.writeText(raw)
                 ToolResult(true, "已写入脚本文件 " + safeName)
             } else {
                 if (!file.exists()) ToolResult(false, "脚本文件 " + safeName + " 不存在")
-                else ToolResult(true, file.readText().take(20_000))
+                else {
+                    val text = file.readText()
+                    ToolResult(true, text.take(20_000) +
+                        if (text.length > 20_000)
+                            "\n（只显示前 2 万字）" else "")
+                }
             }
         } catch (_: Exception) {
             ToolResult(false, "脚本文件读写失败，未完成")
