@@ -48,25 +48,26 @@ interface Tool {
  */
 class SafeTool(private val delegate: Tool) : Tool {
     override val name: String
-        get() = try { delegate.name.ifBlank { "未知工具" } } catch (_: Exception) { "未知工具" }
+        get() = try { delegate.name.ifBlank { "未知工具" } } catch (_: Throwable) { "未知工具" }
     override val nameEn: String
-        get() = try { delegate.nameEn } catch (_: Exception) { "" }
+        get() = try { delegate.nameEn } catch (_: Throwable) { "" }
     override val description: String
-        get() = try { delegate.description } catch (_: Exception) { "" }
+        get() = try { delegate.description } catch (_: Throwable) { "" }
     override val paramsSchema: String
-        get() = try { delegate.paramsSchema } catch (_: Exception) { "{}" }
+        get() = try { delegate.paramsSchema } catch (_: Throwable) { "{}" }
     override val risk: Risk
-        get() = try { delegate.risk } catch (_: Exception) { Risk.CONFIRM }
+        get() = try { delegate.risk } catch (_: Throwable) { Risk.CONFIRM }
     override fun available(): Boolean =
-        try { delegate.available() } catch (_: Exception) { false }
+        try { delegate.available() } catch (_: Throwable) { false }
     override fun match(text: String): Boolean =
-        try { delegate.match(text) } catch (_: Exception) { false }
+        try { delegate.match(text) } catch (_: Throwable) { false }
     override fun describe(text: String): String =
         try { delegate.describe(text).ifBlank { "执行「$name」" } }
-        catch (_: Exception) { "执行「$name」" }
+        catch (_: Throwable) { "执行「$name」" }
     override fun run(ctx: Context, text: String): ToolResult =
         try { delegate.run(ctx, text) }
-        catch (_: Exception) { ToolResult(false, "「$name」执行失败，未完成，稍后再试") }
+        catch (e: OutOfMemoryError) { throw e }
+        catch (_: Throwable) { ToolResult(false, "「$name」执行失败，未完成，稍后再试") }
 }
 
 fun Tool.safe(): Tool = if (this is SafeTool) this else SafeTool(this)
@@ -91,6 +92,30 @@ fun gateDecision(tool: Tool): GateDecision = when {
     tool.safe().risk == Risk.BLOCK -> GateDecision.REFUSED
     needsPaymentConfirm(tool) -> GateDecision.NEED_CONFIRM
     else -> GateDecision.RUN_DIRECT
+}
+
+
+/**
+ * 模型工具调用字段清洗。部分接口（AMD/vLLM 等）流式后续片会把
+ * function.name / arguments 发成 JSON null，org.json 的 optString
+ * 会把它读成字符串 "null"，覆盖掉第一片的真工具名，界面就报
+ * 「不认识的工具（null）」。这里统一：缺失/JSON null/字符串 "null"
+ * 都当空；arguments 直接给对象时转回 JSON 字符串。
+ */
+fun JSONObject?.cleanToolString(key: String): String {
+    if (this == null || isNull(key)) return ""
+    return when (val v = opt(key)) {
+        is String -> if (v.trim() == "null") "" else v
+        is JSONObject, is JSONArray -> v.toString()
+        else -> ""
+    }
+}
+
+/** 一个 tool_calls 元素 → (工具名, 参数JSON)。兼容 function 包裹和直给 name/arguments 两种形状。 */
+fun JSONObject?.toolCallParts(): Pair<String, String> {
+    if (this == null) return "" to ""
+    val fn = optJSONObject("function") ?: this
+    return fn.cleanToolString("name").trim() to fn.cleanToolString("arguments")
 }
 
 /** 给模型看的工具清单（OpenAI 兼容 tools 格式）。 */
@@ -118,8 +143,10 @@ fun toolsJson(tools: List<Tool>): JSONArray {
 }
 
 /** 模型工具调用转回直达文本，走同一道执行闸门。识别不了返回 null。 */
-fun toolFromModelCall(tools: List<Tool>, nameEn: String, argsJson: String,
+fun toolFromModelCall(tools: List<Tool>, rawNameEn: String, argsJson: String,
                       userText: String = ""): Pair<Tool, String>? {
+    val nameEn = rawNameEn.trim().takeUnless { it == "null" }.orEmpty()
+    if (nameEn.isEmpty()) return null
     // 说「闹钟」不触发任何东西：模型想转成内部提醒也硬拦，不靠描述软约束
     if (nameEn == "set_reminder" && "闹钟" in userText) return null
     val tool = tools.map { it.safe() }.firstOrNull { it.nameEn == nameEn } ?: return null
@@ -128,7 +155,7 @@ fun toolFromModelCall(tools: List<Tool>, nameEn: String, argsJson: String,
         s.replace(Regex("[\\r\\n]+"), " ").trim().take(max)
     val text = when (nameEn) {
         "open_app" -> {
-            val app = clean(a.optString("app"), 30)
+            val app = clean(a.cleanToolString("app"), 30)
             if (app.isEmpty()) return null
             "打开$app"
         }
@@ -139,7 +166,7 @@ fun toolFromModelCall(tools: List<Tool>, nameEn: String, argsJson: String,
             // 日期偏移超范围不默默当今天，识别不了就明说未执行
             if (hour !in 0..23 || minute !in 0..59 || offset !in 0..2) return null
             // 重复规律识别不了同样不默默当只响一次
-            val repeatWord = when (a.optString("repeat", "none")) {
+            val repeatWord = when (a.cleanToolString("repeat").ifEmpty { "none" }) {
                 "none", "" -> ""
                 "daily" -> "每天"
                 "weekdays" -> "工作日"
@@ -151,7 +178,7 @@ fun toolFromModelCall(tools: List<Tool>, nameEn: String, argsJson: String,
         }
         // 插件工具走通用形状：优先取 text/query/input 字段，没有就把参数原文交给插件自己解析
         else -> listOf("text", "query", "input")
-            .firstNotNullOfOrNull { clean(a.optString(it), 2000).takeIf { s -> s.isNotEmpty() } }
+            .firstNotNullOfOrNull { clean(a.cleanToolString(it), 2000).takeIf { s -> s.isNotEmpty() } }
             ?: argsJson.trim().take(2000)
     }
     if (text.isBlank() || text == "打开") return null
@@ -258,8 +285,8 @@ class OpenAppTool : Tool {
                 "「$label」还没接入，先去设置→应用接入打开它，Aperio 不操作未接入应用")
         if (conn.level == "window" || conn.level == "operate") {
             val (windowed, msg) = ChannelPolicy.openAppWindowed(ctx, app.packageName, label)
-            return ToolResult(windowed || msg.startsWith("这台手机") ||
-                msg.startsWith("小窗打开失败"), msg)
+            return ToolResult(windowed || msg.contains("已普通打开") ||
+                msg.contains("已打开"), msg)
         }
         val intent = pm.getLaunchIntentForPackage(app.packageName)
             ?: return ToolResult(false, "应用「$label」打不开")
@@ -316,7 +343,9 @@ class AppOperateTool : Tool {
             "操作应用需要一条已授权通道：根、Shizuku、无障碍任一" +
                 "去设置→权限开启一条，未执行")
         // 先把应用带到前台（小窗优先），等它起来再操作
-        ChannelPolicy.openAppWindowed(ctx, conn.pkg, conn.label)
+        val (opened, openMsg) = ChannelPolicy.openAppWindowed(ctx, conn.pkg, conn.label)
+        if (!opened && !openMsg.contains("已普通打开") && !openMsg.contains("已打开"))
+            return ToolResult(false, "「${conn.label}」没打开，未操作：$openMsg")
         Thread.sleep(900)
         if (Stop.stopped) return ToolResult(false, "已停止，未操作")
         val dm = ctx.resources.displayMetrics
@@ -336,16 +365,16 @@ class AppOperateTool : Tool {
             else ToolResult(false, "在「${conn.label}」里${action}失败：$out")
         }
         val ok = when (action) {
-            "上滑", "刷下一个" -> a11y!!.swipe(cx.toFloat(), (cy + dy).toFloat(),
+            "上滑", "刷下一个" -> (ApAccessibilityService.instance ?: return ToolResult(false, "无障碍已断开，未操作")).swipe(cx.toFloat(), (cy + dy).toFloat(),
                 cx.toFloat(), (cy - dy).toFloat())
-            "下滑", "刷上一个" -> a11y!!.swipe(cx.toFloat(), (cy - dy).toFloat(),
+            "下滑", "刷上一个" -> (ApAccessibilityService.instance ?: return ToolResult(false, "无障碍已断开，未操作")).swipe(cx.toFloat(), (cy - dy).toFloat(),
                 cx.toFloat(), (cy + dy).toFloat())
-            "左滑" -> a11y!!.swipe((cx + dx).toFloat(), cy.toFloat(),
+            "左滑" -> (ApAccessibilityService.instance ?: return ToolResult(false, "无障碍已断开，未操作")).swipe((cx + dx).toFloat(), cy.toFloat(),
                 (cx - dx).toFloat(), cy.toFloat())
-            "右滑" -> a11y!!.swipe((cx - dx).toFloat(), cy.toFloat(),
+            "右滑" -> (ApAccessibilityService.instance ?: return ToolResult(false, "无障碍已断开，未操作")).swipe((cx - dx).toFloat(), cy.toFloat(),
                 (cx + dx).toFloat(), cy.toFloat())
-            "点中间" -> a11y!!.tap(cx.toFloat(), cy.toFloat())
-            else -> a11y!!.global(
+            "点中间" -> (ApAccessibilityService.instance ?: return ToolResult(false, "无障碍已断开，未操作")).tap(cx.toFloat(), cy.toFloat())
+            else -> (ApAccessibilityService.instance ?: return ToolResult(false, "无障碍已断开，未操作")).global(
                 android.accessibilityservice.AccessibilityService.GLOBAL_ACTION_BACK)
         }
         return if (ok) ToolResult(true, "已在「${conn.label}」里$action")
@@ -807,7 +836,8 @@ fun runToolSafely(tool: Tool, ctx: Context, text: String): ToolResult {
     Stop.bindCurrent()
     return try {
         t.run(ctx, text)
-    } catch (_: Exception) {
+    } catch (e: OutOfMemoryError) { throw e
+    } catch (_: Throwable) {
         if (Stop.shouldAbort()) ToolResult(false, "已停止，「${t.name}」未完成")
         else ToolResult(false, "「${t.name}」执行失败，未完成，稍后再试")
     } finally {

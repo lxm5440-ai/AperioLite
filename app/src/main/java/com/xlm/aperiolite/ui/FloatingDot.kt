@@ -2257,7 +2257,6 @@ class FloatingDotService : Service() {
             latestStatus.contains("待") || latestStatus.contains("处理") ->
                 "任务处理中…"
             latestResult.isNotEmpty() -> "有回复"
-            MuseRelay.isPaired(store) -> "在线 · 陪你一起 ☁"
             else -> "在线 · 陪你一起 ☁"
         }
         setStatus(text)

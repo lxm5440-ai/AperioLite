@@ -7,6 +7,7 @@ import com.xlm.aperiolite.data.Msg
 import com.xlm.aperiolite.data.Store
 import com.xlm.aperiolite.data.chatCompletionsUrl
 import com.xlm.aperiolite.tools.Tool
+import com.xlm.aperiolite.tools.toolCallParts
 import com.xlm.aperiolite.tools.toolsJson
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.Request
@@ -127,21 +128,25 @@ object AutoToolRouter {
      */
     fun pick(store: Store, route: Route, tools: List<Tool>,
              history: List<Msg>, userText: String): Pick {
-        val key = route.router.apiKey(store).trim()
+        val key = runCatching { route.router.apiKey(store).trim() }
+            .getOrDefault("")
         if (key.isEmpty()) return Pick.Failed("选工具模型没填密钥")
-        val body = buildRequestBody(route.router.profile.model, tools,
-            history, userText)
+        val body = runCatching { buildRequestBody(route.router.profile.model, tools,
+            history, userText) }.getOrElse {
+            return Pick.Failed("选工具请求组装失败，已直接聊天") }
         val client = SharedHttp.base.newBuilder()
             .connectTimeout(10, TimeUnit.SECONDS)
             .readTimeout(30, TimeUnit.SECONDS)
             .writeTimeout(15, TimeUnit.SECONDS)
+            .callTimeout(25, TimeUnit.SECONDS)
             .build()
-        val req = Request.Builder()
+        val req = runCatching { Request.Builder()
             .url(chatCompletionsUrl(route.router.profile.baseUrl))
             .header("Authorization", "Bearer " + key)
             .post(body.toString()
                 .toRequestBody("application/json".toMediaType()))
-            .build()
+            .build() }.getOrElse {
+            return Pick.Failed("选工具地址不对，已直接聊天") }
         return try {
             client.newCall(req).execute().use { r ->
                 if (!r.isSuccessful) {
@@ -255,15 +260,9 @@ object AutoToolRouter {
                 .getJSONObject(0).getJSONObject("message")
         }.getOrNull() ?: return Pick.Failed("选工具模型返回看不懂，已直接聊天")
         val first = message.optJSONArray("tool_calls")?.optJSONObject(0)
-        val fn = first?.optJSONObject("function")
-        val name = fn?.optString("name").orEmpty().trim()
+        val (name, argsRaw) = first.toolCallParts()
         if (name.isEmpty() || name == NO_TOOL) return Pick.NoTool
-        val argsRaw = fn?.opt("arguments")
-        val args = when (argsRaw) {
-            is String -> argsRaw.ifBlank { "{}" }
-            is JSONObject -> argsRaw.toString()
-            else -> "{}"
-        }
+        val args = argsRaw.ifBlank { "{}" }
         return Pick.Tool(name, args)
     }
 }

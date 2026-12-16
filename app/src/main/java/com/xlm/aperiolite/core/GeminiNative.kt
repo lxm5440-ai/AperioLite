@@ -205,7 +205,7 @@ object GeminiNative {
                 val part = parts.optJSONObject(i) ?: continue
                 val call = part.optJSONObject("functionCall")
                 if (call != null) {
-                    val name = call.optString("name").trim()
+                    val name = if (call.isNull("name")) "" else call.optString("name").trim().takeUnless { it == "null" }.orEmpty()
                     if (name.isNotEmpty()) {
                         val args = call.optJSONObject("args")
                             ?: call.optJSONObject("arguments")

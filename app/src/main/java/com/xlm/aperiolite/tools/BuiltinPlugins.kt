@@ -48,6 +48,9 @@ private class SimpleTool(
         val naturalDirect = when (nameEn) {
             "navigate" -> isNearbyPlaceRequest(s)
             "check_app" -> appPossessionName(s).isNotEmpty()
+            // 「找出手机里的 apk 文件包」这类没说「找文件」也直达，不绕模型
+            "find_file" -> listOf("apk", "安装包").any { it in s.lowercase() } &&
+                listOf("找", "列", "有哪些", "文件包", "看看").any { it in s }
             else -> false
         }
         if (!naturalDirect && keys.none { it in s }) return false
@@ -821,26 +824,85 @@ object BuiltinPlugins {
                 } catch (_: Exception) { ToolResult(false, "读链接失败，检查网络") }
             })),
             pack("files", "文件查找", listOf(
-                SimpleTool("找文件", "find_file", "在下载目录按名字找文件",
+                SimpleTool("找文件", "find_file",
+                    "在手机存储里按名字或类型找文件，如找 apk 安装包、找文件 名字、最近下载",
                     listOf("找文件", "下载目录有什么", "最近下载"), Risk.SAFE) { _, t ->
-                    val dir = Environment.getExternalStoragePublicDirectory(
+                    // 类型词：说 apk/安装包就按扩展名找全机，不只下载目录顶层
+                    val lower = t.lowercase()
+                    val ext = when {
+                        "apk" in lower || "安装包" in t -> "apk"
+                        "zip" in lower || "压缩包" in t -> "zip"
+                        "pdf" in lower -> "pdf"
+                        else -> ""
+                    }
+                    var kw = t.replace("找文件", "").replace("下载目录有什么", "")
+                        .replace("最近下载", "")
+                    if (ext.isNotEmpty()) kw = ""
+                    else kw = kw.trim().trim('：', ':', ' ')
+                    val root = Environment.getExternalStorageDirectory()
+                    val download = Environment.getExternalStoragePublicDirectory(
                         Environment.DIRECTORY_DOWNLOADS)
-                    val listed = dir.listFiles()
-                    val files = listed?.filter { it.isFile }
-                        ?.sortedByDescending { it.lastModified() }
-                        .orEmpty()
-                    val kw = t.replace("找文件", "").replace("下载目录有什么", "")
-                        .replace("最近下载", "").trim().trim('：', ':', ' ')
-                    val hits = if (kw.isEmpty()) files.take(15)
-                        else files.filter { kw.lowercase() in it.name.lowercase() }
-                            .take(15)
-                    if (listed == null) ToolResult(false,
-                        "读不了下载目录：去设置→权限开「文件访问」再试")
-                    else if (hits.isEmpty()) ToolResult(true,
-                        if (kw.isEmpty()) "下载目录是空的"
-                        else "下载目录没找到带「" + kw + "」的文件")
-                    else ToolResult(true, "下载目录文件：\n" + hits.joinToString("\n") {
-                        it.name + "（" + (it.length() / 1024) + "KB）" })
+                    if (root == null || !root.canRead()) {
+                        ToolResult(false,
+                            "读不了手机存储：去设置→权限开「文件访问」再试")
+                    } else {
+                        // 有限深度+限时遍历，跳过应用私有目录，防扫太久
+                        val hits = mutableListOf<File>()
+                        val deadline = System.currentTimeMillis() + 8000
+                        val stack = ArrayDeque<Pair<File, Int>>()
+                        stack.addLast(root to 0)
+                        var scanned = 0
+                        while (stack.isNotEmpty() &&
+                            System.currentTimeMillis() < deadline &&
+                            hits.size < 300) {
+                            val (dir, depth) = stack.removeLast()
+                            val children = try { dir.listFiles() }
+                                catch (_: Exception) { null } ?: continue
+                            for (f in children) {
+                                if (++scanned > 60000) break
+                                if (f.isDirectory) {
+                                    val rel = f.absolutePath
+                                        .removePrefix(root.absolutePath)
+                                    if (depth < 6 && !f.name.startsWith(".") &&
+                                        !rel.startsWith("/Android/data") &&
+                                        !rel.startsWith("/Android/obb"))
+                                        stack.addLast(f to depth + 1)
+                                } else if (when {
+                                        ext.isNotEmpty() ->
+                                            f.name.lowercase()
+                                                .endsWith("." + ext)
+                                        kw.isNotEmpty() ->
+                                            kw.lowercase() in
+                                                f.name.lowercase()
+                                        else -> f.parentFile == download
+                                    }) hits += f
+                            }
+                        }
+                        val sorted = hits.sortedByDescending {
+                            it.lastModified() }
+                        val label = when {
+                            ext.isNotEmpty() -> ext.uppercase() + " 文件"
+                            kw.isNotEmpty() -> "带「" + kw + "」的文件"
+                            else -> "最近下载"
+                        }
+                        if (sorted.isEmpty()) ToolResult(true,
+                            "手机存储里没找到" + label +
+                                "（已扫下载、文档等常用目录）")
+                        else ToolResult(true,
+                            "找到 " + sorted.size + " 个" + label +
+                                "，最近的在前：\n" +
+                                sorted.take(30).joinToString("\n") { f ->
+                                    val mb = f.length() / 1048576.0
+                                    val size = if (mb >= 1)
+                                        String.format("%.1fMB", mb)
+                                    else (f.length() / 1024).toString() + "KB"
+                                    f.name + "（" + size + "）\n  " +
+                                        f.absolutePath
+                                            .removePrefix(root.absolutePath)
+                                } + if (sorted.size > 30)
+                                    "\n…还有 " + (sorted.size - 30) +
+                                        " 个没列" else "")
+                    }
                 },
                 SimpleTool("查应用", "check_app", "查某个应用装没装",
                     listOf("装了没", "有没有装"), Risk.SAFE) { ctx, t ->
@@ -2885,6 +2947,448 @@ object BuiltinPlugins {
                     SimpleDateFormat("yyyy-MM-dd HH:mm", Locale.CHINA)
                         .format(Date(src.lastModified())) + exifText)
             })),
+            // 生态再补一批（v0.53.83）：编码/时间/文本/颜色/图片格式/
+            // 传感器/公网IP/域名解析，全部真实现，不新增权限/依赖；
+            // 只读类 SAFE，写相册走默认闸门，失败明说不冒充
+            pack("encode", "编码工具", listOf(SimpleTool("编码解码",
+                "encode_decode", "Base64/URL 编解码、JSON 格式化校验",
+                listOf("Base64编码", "Base64解码", "base64编码", "base64解码",
+                    "URL编码", "URL解码", "url编码", "url解码",
+                    "JSON格式化", "json格式化", "格式化JSON", "格式化json"),
+                Risk.SAFE) action@{ _, t ->
+                val lower = t.lowercase()
+                var body = t
+                listOf("Base64编码", "Base64解码", "base64编码", "base64解码",
+                    "URL编码", "URL解码", "url编码", "url解码",
+                    "JSON格式化", "json格式化", "格式化JSON", "格式化json")
+                    .forEach { body = body.replace(it, "") }
+                body = body.trim().trim('：', ':', ' ')
+                if (body.isEmpty()) return@action ToolResult(false,
+                    "这样说：「Base64编码 你好」「JSON格式化 {\"a\":1}」")
+                try {
+                    when {
+                        "json" in lower -> {
+                            val out = if (body.startsWith("["))
+                                JSONArray(body).toString(2)
+                            else JSONObject(body).toString(2)
+                            ToolResult(true, "JSON 校验通过，格式化后：\n" +
+                                out.take(4000) +
+                                if (out.length > 4000) "\n…（太长只显示前4000字）" else "")
+                        }
+                        "base64" in lower && "解码" in t -> ToolResult(true,
+                            "Base64 解码结果：\n" + String(
+                                java.util.Base64.getMimeDecoder()
+                                    .decode(body.replace(Regex("\\s"), "")),
+                                Charsets.UTF_8).take(4000))
+                        "base64" in lower -> ToolResult(true,
+                            "Base64 编码结果：\n" + java.util.Base64.getEncoder()
+                                .encodeToString(body.toByteArray(Charsets.UTF_8)))
+                        "url" in lower && "解码" in t -> ToolResult(true,
+                            "URL 解码结果：\n" +
+                                java.net.URLDecoder.decode(body, "UTF-8"))
+                        else -> ToolResult(true, "URL 编码结果：\n" +
+                            URLEncoder.encode(body, "UTF-8"))
+                    }
+                } catch (_: Exception) {
+                    ToolResult(false, "没处理成：内容格式不对，未输出")
+                }
+            })),
+            pack("timestamp", "时间戳时区", listOf(SimpleTool("时间戳时区",
+                "timestamp_tz", "时间戳与日期互转、世界主要城市时间",
+                listOf("时间戳转换", "转换时间戳", "现在时间戳",
+                    "世界时间", "时区时间"), Risk.SAFE) action@{ _, t ->
+                val fmt = SimpleDateFormat("yyyy-MM-dd HH:mm:ss", Locale.CHINA)
+                when {
+                    "世界时间" in t || "时区时间" in t -> {
+                        val cities = listOf(
+                            "北京" to "Asia/Shanghai", "东京" to "Asia/Tokyo",
+                            "新加坡" to "Asia/Singapore", "伦敦" to "Europe/London",
+                            "巴黎" to "Europe/Paris", "纽约" to "America/New_York",
+                            "洛杉矶" to "America/Los_Angeles",
+                            "悉尼" to "Australia/Sydney")
+                        val now = Date()
+                        ToolResult(true, "现在各地时间：\n" + cities.joinToString("\n") {
+                            val f = SimpleDateFormat("MM-dd HH:mm", Locale.CHINA)
+                            f.timeZone = java.util.TimeZone.getTimeZone(it.second)
+                            it.first + " " + f.format(now)
+                        })
+                    }
+                    "现在时间戳" in t -> {
+                        val ms = System.currentTimeMillis()
+                        ToolResult(true, "现在时间戳：秒 " + (ms / 1000) +
+                            "，毫秒 " + ms + "（" + fmt.format(Date(ms)) + "）")
+                    }
+                    else -> {
+                        val num = Regex("\\d{10,13}").find(t)?.value
+                        val dateText = Regex(
+                            "\\d{4}-\\d{1,2}-\\d{1,2}(?:\\s+\\d{1,2}:\\d{2}(?::\\d{2})?)?")
+                            .find(t)?.value
+                        when {
+                            num != null -> {
+                                val ms = if (num.length == 10)
+                                    num.toLong() * 1000 else num.toLong()
+                                val utc = SimpleDateFormat(
+                                    "yyyy-MM-dd HH:mm:ss", Locale.CHINA)
+                                utc.timeZone =
+                                    java.util.TimeZone.getTimeZone("UTC")
+                                ToolResult(true, "时间戳 " + num + " = 本地 " +
+                                    fmt.format(Date(ms)) + "，UTC " +
+                                    utc.format(Date(ms)))
+                            }
+                            dateText != null -> {
+                                val pattern = when {
+                                    dateText.count { it == ':' } == 2 ->
+                                        "yyyy-MM-dd HH:mm:ss"
+                                    ':' in dateText -> "yyyy-MM-dd HH:mm"
+                                    else -> "yyyy-MM-dd"
+                                }
+                                val d = runCatching {
+                                    SimpleDateFormat(pattern, Locale.CHINA)
+                                        .apply { isLenient = false }
+                                        .parse(dateText)
+                                }.getOrNull()
+                                if (d == null) ToolResult(false,
+                                    "日期不对，如「时间戳转换 2026-12-16 20:00」")
+                                else ToolResult(true, dateText +
+                                    " 的时间戳：秒 " + (d.time / 1000) +
+                                    "，毫秒 " + d.time)
+                            }
+                            else -> ToolResult(false,
+                                "这样说：「时间戳转换 1730000000」" +
+                                    "「时间戳转换 2026-12-16 20:00」" +
+                                    "「世界时间」")
+                        }
+                    }
+                }
+            })),
+            pack("textclean", "文本整理", listOf(SimpleTool("文本整理",
+                "text_clean", "行去重/排序/清理空行、提取链接邮箱手机号",
+                listOf("文本去重", "行去重", "文本排序", "提取链接",
+                    "提取邮箱", "提取手机号", "清理文本"),
+                Risk.SAFE) action@{ _, t ->
+                var body = t
+                listOf("文本去重", "行去重", "文本排序", "提取链接",
+                    "提取邮箱", "提取手机号", "清理文本")
+                    .forEach { body = body.replace(it, "") }
+                body = body.trim().trim('：', ':', ' ')
+                if (body.isEmpty()) return@action ToolResult(false,
+                    "把文字发我，如「文本去重：第一行\\n第二行」")
+                when {
+                    "提取链接" in t -> {
+                        val hits = Regex("https?://[^\\s，。；、）)]+")
+                            .findAll(body).map { it.value }.distinct().toList()
+                        if (hits.isEmpty()) ToolResult(false, "没找到链接")
+                        else ToolResult(true, "找到 " + hits.size + " 个链接：\n" +
+                            hits.take(30).joinToString("\n"))
+                    }
+                    "提取邮箱" in t -> {
+                        val hits = Regex(
+                            "[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\\.[A-Za-z]{2,}")
+                            .findAll(body).map { it.value }.distinct().toList()
+                        if (hits.isEmpty()) ToolResult(false, "没找到邮箱")
+                        else ToolResult(true, "找到 " + hits.size + " 个邮箱：\n" +
+                            hits.take(30).joinToString("\n"))
+                    }
+                    "提取手机号" in t -> {
+                        val hits = Regex("(?<!\\d)1[3-9]\\d{9}(?!\\d)")
+                            .findAll(body).map { it.value }.distinct().toList()
+                        if (hits.isEmpty()) ToolResult(false, "没找到手机号")
+                        else ToolResult(true, "找到 " + hits.size + " 个手机号：\n" +
+                            hits.take(30).joinToString("\n"))
+                    }
+                    "排序" in t -> {
+                        val lines = body.lines().map { it.trim() }
+                            .filter { it.isNotEmpty() }.sorted()
+                        ToolResult(true, "排序后 " + lines.size + " 行：\n" +
+                            lines.joinToString("\n").take(4000))
+                    }
+                    "去重" in t -> {
+                        val lines = body.lines().map { it.trim() }
+                            .filter { it.isNotEmpty() }
+                        val dedup = lines.distinct()
+                        ToolResult(true, "去重后 " + dedup.size + " 行（去掉 " +
+                            (lines.size - dedup.size) + " 行重复）：\n" +
+                            dedup.joinToString("\n").take(4000))
+                    }
+                    else -> {
+                        val lines = body.lines().map { it.trim() }
+                            .filter { it.isNotEmpty() }
+                        ToolResult(true, "清理后 " + lines.size + " 行：\n" +
+                            lines.joinToString("\n").take(4000))
+                    }
+                }
+            })),
+            pack("colorconv", "颜色换算", listOf(SimpleTool("颜色换算",
+                "color_convert", "HEX/RGB/HSL 颜色值互转",
+                listOf("颜色换算", "色值转换", "RGB转HEX", "HEX转RGB"),
+                Risk.SAFE) action@{ _, t ->
+                val hex = Regex("#?([0-9a-fA-F]{6})\\b").find(t)
+                    ?.groupValues?.get(1)
+                val rgb = Regex("(\\d{1,3})\\s*[,，]\\s*(\\d{1,3})\\s*[,，]\\s*(\\d{1,3})")
+                    .find(t)
+                val (r, g, b) = when {
+                    hex != null -> Triple(
+                        hex.substring(0, 2).toInt(16),
+                        hex.substring(2, 4).toInt(16),
+                        hex.substring(4, 6).toInt(16))
+                    rgb != null -> Triple(
+                        rgb.groupValues[1].toInt(),
+                        rgb.groupValues[2].toInt(),
+                        rgb.groupValues[3].toInt())
+                    else -> return@action ToolResult(false,
+                        "这样说：「颜色换算 #3A7BD5」或「颜色换算 58,123,213」")
+                }
+                if (listOf(r, g, b).any { it !in 0..255 })
+                    return@action ToolResult(false, "RGB 每项要在 0 到 255")
+                val rf = r / 255.0; val gf = g / 255.0; val bf = b / 255.0
+                val max = maxOf(rf, gf, bf); val min = minOf(rf, gf, bf)
+                val l = (max + min) / 2
+                val d = max - min
+                val s = if (d == 0.0) 0.0
+                    else if (l > 0.5) d / (2 - max - min) else d / (max + min)
+                var h = when {
+                    d == 0.0 -> 0.0
+                    max == rf -> 60 * (((gf - bf) / d) % 6)
+                    max == gf -> 60 * ((bf - rf) / d + 2)
+                    else -> 60 * ((rf - gf) / d + 4)
+                }
+                if (h < 0) h += 360
+                ToolResult(true, String.format(Locale.CHINA,
+                    "HEX #%02X%02X%02X，RGB %d,%d,%d，HSL %.0f°,%.0f%%,%.0f%%",
+                    r, g, b, r, g, b, h, s * 100, l * 100))
+            })),
+            pack("imageconvert", "图片转格式", listOf(SimpleTool("图片转格式",
+                "image_convert", "把最近一张图片转成 PNG/WebP 存到相册 Aperio 文件夹",
+                listOf("图片转png", "图片转PNG", "图片转webp", "图片转WEBP",
+                    "转成png图片", "转成webp图片")) action@{ ctx, t ->
+                val toWebp = "webp" in t.lowercase()
+                var kw = t
+                listOf("图片转png", "图片转PNG", "图片转webp", "图片转WEBP",
+                    "转成png图片", "转成webp图片")
+                    .forEach { kw = kw.replace(it, "") }
+                kw = kw.trim().trim('：', ':', ' ')
+                val roots = listOf(
+                    Environment.getExternalStoragePublicDirectory(
+                        Environment.DIRECTORY_DCIM),
+                    Environment.getExternalStoragePublicDirectory(
+                        Environment.DIRECTORY_PICTURES),
+                    Environment.getExternalStoragePublicDirectory(
+                        Environment.DIRECTORY_DOWNLOADS))
+                var readable = false
+                val candidates = mutableListOf<File>()
+                fun scan(dir: File, depth: Int) {
+                    val kids = dir.listFiles() ?: return
+                    readable = true
+                    kids.forEach { f ->
+                        if (f.isFile && f.extension.lowercase() in
+                            listOf("jpg", "jpeg", "png", "webp", "bmp") &&
+                            (kw.isEmpty() || kw.lowercase() in f.name.lowercase()))
+                            candidates += f
+                        else if (f.isDirectory && depth < 2 &&
+                            f.name != "Aperio") scan(f, depth + 1)
+                    }
+                }
+                roots.forEach { scan(it, 0) }
+                val src = candidates.maxByOrNull { it.lastModified() }
+                    ?: return@action ToolResult(false, if (!readable)
+                        "读不了图片目录：去设置→权限开「文件访问」再试，未转换"
+                    else "没找到图片" +
+                        if (kw.isNotEmpty()) "（带「" + kw + "」）" else "")
+                var bmp: android.graphics.Bitmap? = null
+                try {
+                    val bounds = android.graphics.BitmapFactory.Options()
+                        .apply { inJustDecodeBounds = true }
+                    android.graphics.BitmapFactory.decodeFile(src.path, bounds)
+                    if (bounds.outWidth <= 0) return@action ToolResult(false,
+                        "这张图片读不出来：" + src.name)
+                    var sample = 1
+                    while (bounds.outWidth / sample > 4096 ||
+                        bounds.outHeight / sample > 4096) sample *= 2
+                    bmp = android.graphics.BitmapFactory.decodeFile(src.path,
+                        android.graphics.BitmapFactory.Options()
+                            .apply { inSampleSize = sample })
+                        ?: return@action ToolResult(false,
+                            "这张图片解码失败：" + src.name)
+                    val out = java.io.ByteArrayOutputStream()
+                    val format = if (toWebp) {
+                        if (Build.VERSION.SDK_INT >= 30)
+                            android.graphics.Bitmap.CompressFormat.WEBP_LOSSY
+                        else @Suppress("DEPRECATION")
+                            android.graphics.Bitmap.CompressFormat.WEBP
+                    } else android.graphics.Bitmap.CompressFormat.PNG
+                    val bitmap = bmp ?: return@action ToolResult(false,
+                        "这张图片解码失败：" + src.name)
+                    if (!bitmap.compress(format, 90, out))
+                        return@action ToolResult(false, "转换失败，未保存")
+                    val ext = if (toWebp) "webp" else "png"
+                    val mime = if (toWebp) "image/webp" else "image/png"
+                    val name = "转换-" + SimpleDateFormat("MMdd-HHmmss",
+                        Locale.CHINA).format(Date()) + "." + ext
+                    if (Build.VERSION.SDK_INT >= 29) {
+                        val values = ContentValues().apply {
+                            put(MediaStore.Images.Media.DISPLAY_NAME, name)
+                            put(MediaStore.Images.Media.MIME_TYPE, mime)
+                            put(MediaStore.Images.Media.RELATIVE_PATH,
+                                Environment.DIRECTORY_PICTURES + "/Aperio")
+                            put(MediaStore.Images.Media.IS_PENDING, 1)
+                        }
+                        val uri = ctx.contentResolver.insert(
+                            MediaStore.Images.Media.EXTERNAL_CONTENT_URI, values)
+                            ?: throw IllegalStateException("insert")
+                        try {
+                            ctx.contentResolver.openOutputStream(uri)?.use {
+                                it.write(out.toByteArray())
+                            } ?: throw IllegalStateException("write")
+                            values.clear()
+                            values.put(MediaStore.Images.Media.IS_PENDING, 0)
+                            ctx.contentResolver.update(uri, values, null, null)
+                        } catch (e: Exception) {
+                            runCatching { ctx.contentResolver.delete(uri, null, null) }
+                            throw e
+                        }
+                    } else {
+                        val dir = File(Environment
+                            .getExternalStoragePublicDirectory(
+                                Environment.DIRECTORY_PICTURES), "Aperio")
+                            .apply { mkdirs() }
+                        File(dir, name).writeBytes(out.toByteArray())
+                    }
+                    ToolResult(true, "已把 " + src.name + " 转成 " +
+                        ext.uppercase() + "：" + name + "（" +
+                        (out.size() / 1024) + "KB），在相册 Aperio 文件夹")
+                } catch (_: Exception) {
+                    ToolResult(false, "图片转格式失败，未保存")
+                } finally {
+                    bmp?.recycle()
+                }
+            })),
+            pack("sensor", "传感器", listOf(SimpleTool("传感器数据",
+                "sensor_read", "指南针方向、气压、光线强度（本机传感器实测）",
+                listOf("指南针", "气压多少", "光线强度", "传感器数据"),
+                Risk.SAFE) action@{ ctx, _ ->
+                val sm = ctx.getSystemService(Context.SENSOR_SERVICE)
+                    as android.hardware.SensorManager
+                val wanted = listOf(
+                    android.hardware.Sensor.TYPE_ROTATION_VECTOR,
+                    android.hardware.Sensor.TYPE_ACCELEROMETER,
+                    android.hardware.Sensor.TYPE_MAGNETIC_FIELD,
+                    android.hardware.Sensor.TYPE_PRESSURE,
+                    android.hardware.Sensor.TYPE_LIGHT)
+                    .mapNotNull { sm.getDefaultSensor(it) }
+                if (wanted.isEmpty()) return@action ToolResult(false,
+                    "这台手机没读到可用传感器")
+                val values = java.util.concurrent.ConcurrentHashMap<Int, FloatArray>()
+                val latch = java.util.concurrent.CountDownLatch(wanted.size)
+                val thread = android.os.HandlerThread("aperio-sensor")
+                    .apply { start() }
+                val listener = object : android.hardware.SensorEventListener {
+                    override fun onSensorChanged(
+                        e: android.hardware.SensorEvent) {
+                        if (values.putIfAbsent(e.sensor.type,
+                                e.values.copyOf()) == null) latch.countDown()
+                    }
+                    override fun onAccuracyChanged(
+                        s: android.hardware.Sensor?, a: Int) {}
+                }
+                try {
+                    wanted.forEach {
+                        sm.registerListener(listener, it,
+                            android.hardware.SensorManager.SENSOR_DELAY_UI,
+                            android.os.Handler(thread.looper))
+                    }
+                    latch.await(1800, TimeUnit.MILLISECONDS)
+                } finally {
+                    sm.unregisterListener(listener)
+                    thread.quitSafely()
+                }
+                if (values.isEmpty()) return@action ToolResult(false,
+                    "传感器没返回数据，稍后再试")
+                val parts = mutableListOf<String>()
+                val rot = values[android.hardware.Sensor.TYPE_ROTATION_VECTOR]
+                val acc = values[android.hardware.Sensor.TYPE_ACCELEROMETER]
+                val mag = values[android.hardware.Sensor.TYPE_MAGNETIC_FIELD]
+                var azimuth: Double? = null
+                if (rot != null) {
+                    val matrix = FloatArray(9)
+                    android.hardware.SensorManager
+                        .getRotationMatrixFromVector(matrix, rot)
+                    val orient = FloatArray(3)
+                    android.hardware.SensorManager
+                        .getOrientation(matrix, orient)
+                    azimuth = Math.toDegrees(orient[0].toDouble())
+                } else if (acc != null && mag != null) {
+                    val matrix = FloatArray(9)
+                    if (android.hardware.SensorManager.getRotationMatrix(
+                            matrix, null, acc, mag)) {
+                        val orient = FloatArray(3)
+                        android.hardware.SensorManager
+                            .getOrientation(matrix, orient)
+                        azimuth = Math.toDegrees(orient[0].toDouble())
+                    }
+                }
+                if (azimuth != null) {
+                    var deg = azimuth % 360
+                    if (deg < 0) deg += 360
+                    val dirs = listOf("北", "东北", "东", "东南",
+                        "南", "西南", "西", "西北")
+                    val dir = dirs[((deg + 22.5) / 45).toInt() % 8]
+                    parts += String.format(Locale.CHINA,
+                        "方向 %.0f°（%s，手机顶部朝向）", deg, dir)
+                }
+                values[android.hardware.Sensor.TYPE_PRESSURE]
+                    ?.firstOrNull()?.let {
+                        parts += String.format(Locale.CHINA, "气压 %.1f hPa", it)
+                    }
+                values[android.hardware.Sensor.TYPE_LIGHT]
+                    ?.firstOrNull()?.let {
+                        parts += String.format(Locale.CHINA, "光线 %.0f lux", it)
+                    }
+                if (parts.isEmpty()) ToolResult(false,
+                    "传感器数据不完整，没测出方向/气压/光线")
+                else ToolResult(true, parts.joinToString("，"))
+            })),
+            pack("publicip", "公网IP", listOf(SimpleTool("公网IP",
+                "public_ip", "查当前网络的公网 IP 地址",
+                listOf("公网IP", "公网ip", "我的IP", "我的ip", "外网IP", "外网ip"),
+                Risk.SAFE) action@{ _, _ ->
+                for (url in listOf("https://api.ipify.org",
+                        "https://ifconfig.me/ip")) {
+                    val ip = runCatching {
+                        val req = Request.Builder().url(url)
+                            .header("User-Agent", "Mozilla/5.0 Aperio").build()
+                        sharedHttp.newCall(req).execute().use { resp ->
+                            if (!resp.isSuccessful) ""
+                            else SharedHttp.limitedTruncate(resp, 1024).trim()
+                        }
+                    }.getOrDefault("")
+                    if (Regex("^[0-9a-fA-F:.]+$").matches(ip) &&
+                        ("." in ip || ":" in ip))
+                        return@action ToolResult(true, "当前公网 IP：" + ip +
+                            "（走代理时这是代理出口地址）")
+                }
+                ToolResult(false, "公网 IP 没查到，检查网络再试")
+            })),
+            pack("dns", "域名解析", listOf(SimpleTool("域名解析",
+                "dns_lookup", "解析域名对应的 IP 地址",
+                listOf("域名解析", "DNS解析", "dns解析", "解析域名"),
+                Risk.SAFE) action@{ _, t ->
+                val domain = Regex(
+                    "([a-zA-Z0-9-]+(?:\\.[a-zA-Z0-9-]+)+)")
+                    .find(t)?.groupValues?.get(1)?.lowercase()
+                    ?: return@action ToolResult(false,
+                        "这样说：「域名解析 example.com」")
+                try {
+                    val addrs = java.net.InetAddress.getAllByName(domain)
+                        .mapNotNull { it.hostAddress }.distinct()
+                    if (addrs.isEmpty()) ToolResult(false,
+                        domain + " 没解析出地址")
+                    else ToolResult(true, domain + " 解析到 " +
+                        addrs.size + " 个地址：\n" +
+                        addrs.take(10).joinToString("\n"))
+                } catch (_: Exception) {
+                    ToolResult(false, domain + " 解析失败，域名可能不存在或没网")
+                }
+            })),
             pack("shizuku", "Shizuku通道", listOf(SimpleTool("Shizuku命令",
                 "shizuku_cmd", "用 Shizuku 执行命令（直接执行，仅用户明确要求时）",
                 listOf("Shizuku执行", "shizuku执行"),
@@ -2970,7 +3474,15 @@ object BuiltinPlugins {
             "dateinterval" to "这样说：日期间隔 2026-01-01 到 2026-12-16 / 30天后是几号",
             "randomdecide" to "这样说：帮我选一个：火锅还是烧烤 / 抛硬币",
             "filehash" to "这样说：校验文件 报告.pdf",
-            "imageinfo" to "这样说：图片信息")
+            "imageinfo" to "这样说：图片信息",
+            "encode" to "这样说：Base64编码 你好 / JSON格式化 {\"a\":1}",
+            "timestamp" to "这样说：现在时间戳 / 世界时间",
+            "textclean" to "这样说：文本去重：… / 提取链接 …",
+            "colorconv" to "这样说：颜色换算 #3A7BD5",
+            "imageconvert" to "这样说：图片转png / 图片转webp",
+            "sensor" to "这样说：指南针 / 传感器数据",
+            "publicip" to "这样说：公网IP",
+            "dns" to "这样说：域名解析 example.com")
         val essentialIds = setOf("daily", "system")
         val removed = store.removedPlugins()
         val disabled = store.pluginDisabled()
@@ -2986,7 +3498,7 @@ object BuiltinPlugins {
             else withExample
             val r = PluginRegistry.register(m, plugin, hostCode)
             // 注册失败不假装成功:不去开关同名包,原因留到插件页明说
-            if (r.ok) PluginRegistry.setEnabled(m.id, m.id !in disabled)
+            if (r.ok || "已注册" in r.text) PluginRegistry.setEnabled(m.id, m.id !in disabled)
             else store.scriptMigrationNotice = r.text
         }
         // 旧版自加插件一次性转成真实 JS 代码（内容不丢，可看可改可删），
@@ -3020,7 +3532,7 @@ object BuiltinPlugins {
             if (cp.id in removed) return@forEach
             val (m, plugin) = codePack(cp)
             val r = PluginRegistry.register(m, plugin, hostCode)
-            if (r.ok) PluginRegistry.setEnabled(cp.id, cp.id !in disabled)
+            if (r.ok || "已注册" in r.text) PluginRegistry.setEnabled(cp.id, cp.id !in disabled)
             else store.scriptMigrationNotice = r.text +
                 "（在脚本与包里改名或删除这个插件）"
         }

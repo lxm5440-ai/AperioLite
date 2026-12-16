@@ -107,7 +107,15 @@ class SentenceSpeaker(ctx: Context) {
         val id = "ap2-" + utteranceSeq.incrementAndGet()
         synchronized(speakingIds) { speakingIds += id }
         try {
-            val r = tts?.speak(s, TextToSpeech.QUEUE_ADD, null, id)
+            val engine = tts
+            if (engine == null || closed) {
+                synchronized(speakingIds) { speakingIds.remove(id) }; return
+            }
+            val r = engine.speak(s, TextToSpeech.QUEUE_ADD, null, id)
+            // 引擎死掉不回 onDone 时看门狗回收，通话不会永久不开听
+            android.os.Handler(android.os.Looper.getMainLooper()).postDelayed({
+                synchronized(speakingIds) { speakingIds.remove(id) }
+            }, (s.length * 350L + 30_000L).coerceAtMost(180_000L))
             if (r == TextToSpeech.ERROR) {
                 synchronized(speakingIds) { speakingIds.remove(id) }
             }

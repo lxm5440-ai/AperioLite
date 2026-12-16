@@ -271,11 +271,12 @@ object ChannelPolicy {
                 ctx.startActivity(launch, opts.toBundle())
                 true to "已请求系统小窗打开 $label，可滑动观看"
             } catch (_: Exception) {
-                runCatching {
+                val plain = runCatching {
                     launch.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                    ctx.startActivity(launch)
-                }
-                false to "小窗打开失败，已普通打开 $label"
+                    ctx.startActivity(launch); true
+                }.getOrDefault(false)
+                if (plain) false to "小窗打开失败，已普通打开 $label"
+                else false to "小窗和普通打开都失败，$label 没打开"
             }
         }
         return try {

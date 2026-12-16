@@ -189,8 +189,11 @@ class WakeService : Service() {
             PermissionGuard.setWakeDesired(this, false)
             running = false
             checking = false
+            checkGen++; recognizerRoundGen++
+            wokeThisCheck = false
             runCatching { record?.stop() }
             runCatching { recognizer?.cancel() }
+            runCatching { recognizer?.destroy() }; recognizer = null
             unmuteEarcon()
             runCatching { stopForeground(STOP_FOREGROUND_REMOVE) }
             foregroundStarted = false

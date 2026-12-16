@@ -633,7 +633,7 @@ object MediaGen {
             val unregister = Stop.addListener { runCatching { call.cancel() } }
             return try {
                 call.execute().use {
-                    it.code to SharedHttp.limitedTruncate(it, 512 * 1024)
+                    it.code to SharedHttp.limitedTruncate(it, 8 * 1024 * 1024)
                 }
             } catch (_: Exception) {
                 if (aborted()) 0 to "" else throw RuntimeException("network")

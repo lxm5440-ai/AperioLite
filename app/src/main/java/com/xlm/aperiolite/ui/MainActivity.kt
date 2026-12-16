@@ -4009,7 +4009,7 @@ class MainActivity : ComponentActivity() {
                 }
             }
             // 流式跟随单独节流：以前每片都重启 effect+scrollToItem 强行
-            // 测量长气泡；现在最多约 150ms 贴一次底，上翻看历史不拽
+            // 测量长气泡；现在最多约 260ms 贴一次底，上翻/手指滑动不拽
             LaunchedEffect(Unit) {
                 var lastScrollAt = 0L
                 var lastScrolledLen = -1
@@ -4019,9 +4019,15 @@ class MainActivity : ComponentActivity() {
                     val visibleLast = listState.layoutInfo
                         .visibleItemsInfo.lastOrNull()?.index ?: -1
                     val now = System.currentTimeMillis()
-                    if (visibleLast >= total - 2 &&
-                        (lastScrolledLen < 0 || now - lastScrollAt >= 150L ||
-                            len - lastScrolledLen >= 240)) {
+                    // 用户手指正在滑时绝不抢滚（抢滚是流式时
+                    // 滑动发涩的主因之一）；贴底也降到约 260ms
+                    // 一次，scrollToItem 要强行测量长气泡
+                    if (!listState.isScrollInProgress &&
+                        visibleLast >= total - 2 &&
+                        (lastScrolledLen < 0 ||
+                            (now - lastScrollAt >= 260L &&
+                                len - lastScrolledLen >= 60) ||
+                            len - lastScrolledLen >= 480)) {
                         listState.scrollToItem(total - 1, 100_000)
                         lastScrollAt = now; lastScrolledLen = len
                     }
@@ -4539,7 +4545,7 @@ class MainActivity : ComponentActivity() {
         with(s) {
             SectionCard("版本与更新", "") {
             Row(verticalAlignment = Alignment.CenterVertically) {
-            Text("Aperio v0.53.80（155）", color = Ink, fontSize = 15.sp,
+            Text("Aperio v0.53.84（159）", color = Ink, fontSize = 15.sp,
                 modifier = Modifier.weight(1f))
             Text("检查更新", color = Accent, fontSize = 14.sp,
                 modifier = Modifier.clickable {
@@ -10097,7 +10103,7 @@ class MainActivity : ComponentActivity() {
                                     ),
                                     "其他" to listOf(
                                         Triple("log", "日志", ""),
-                                        Triple("about", "关于", "v0.53.80")
+                                        Triple("about", "关于", "v0.53.84")
                                     )
                                 ).forEach { (group, rows) ->
                                   androidx.compose.runtime.key(group) {
@@ -13426,6 +13432,30 @@ class MainActivity : ComponentActivity() {
         }
     }
 
+    // 长回复分段渲染：整段一个 Text 时每来一片都要把全文重新排版，
+    // 回复越长越卡。按换行切成约 360 字一段（边界只由前文决定，
+    // 追加时已完成段落文字不变，Compose 直接跳过不重排），
+    // 只有最后一段跟着流式更新。换行保留在段尾，版式和整段一致。
+    private fun replyChunks(text: String): List<String> {
+        if (text.length <= 720) return listOf(text)
+        val out = ArrayList<String>()
+        var start = 0
+        while (text.length - start > 720) {
+            // 只在 360~720 窗口内找换行：窗口内容齐了边界就定死，
+            // 后面再追加也不会让已完成段落改边界重排
+            var cut = text.indexOf('\n', start + 360)
+            if (cut < 0 || cut > start + 720) cut = start + 720
+            else cut += 1
+            // 不劈开代理对（表情符号），免得段尾出乱码
+            if (cut in 1 until text.length &&
+                text[cut - 1].isHighSurrogate()) cut -= 1
+            out += text.substring(start, cut)
+            start = cut
+        }
+        out += text.substring(start)
+        return out
+    }
+
     @OptIn(ExperimentalFoundationApi::class)
     @Composable
     private fun TimelineMsg(m: Msg, fontScale: Float = 1f,
@@ -13508,10 +13538,13 @@ class MainActivity : ComponentActivity() {
                         GeneratedMediaRegex.find(m.text) else null
                     val shownText = if (mediaMatch == null) m.text
                         else m.text.replace(GeneratedMediaStripRegex, "")
-                    Text(shownText.ifEmpty { "…" },
-                        color = if (isUser && !selected) Color.White else Ink,
-                        fontSize = (15 * fontScale).sp,
-                        lineHeight = (21 * fontScale).sp)
+                    for (chunk in replyChunks(shownText.ifEmpty { "…" })) {
+                        Text(chunk,
+                            color = if (isUser && !selected) Color.White
+                                else Ink,
+                            fontSize = (15 * fontScale).sp,
+                            lineHeight = (21 * fontScale).sp)
+                    }
                     if (mediaMatch != null) {
                         val isVideo = mediaMatch.groupValues[1] == "视频"
                         val mediaUri = mediaMatch.groupValues[2]
@@ -13774,9 +13807,9 @@ class MainActivity : ComponentActivity() {
                     localPending.append(chunk)
                     localTotalLen += chunk.length
                     val interval = when {
-                        localTotalLen < 1500 -> 50L
-                        localTotalLen < 6000 -> 90L
-                        else -> 140L
+                        localTotalLen < 1500 -> 66L
+                        localTotalLen < 6000 -> 120L
+                        else -> 200L
                     }
                     if (System.currentTimeMillis() - localLastFlushMs >=
                         interval) flushLocal()
@@ -13962,11 +13995,9 @@ class MainActivity : ComponentActivity() {
                     val calls = message?.optJSONArray("tool_calls")
                     val first = calls?.optJSONObject(0)
                     val name = nativeParsed?.calls?.firstOrNull()?.name
-                        ?: first?.optJSONObject("function")
-                            ?.optString("name").orEmpty()
+                        ?: first.toolCallParts().first
                     val args = nativeParsed?.calls?.firstOrNull()?.argsJson
-                        ?: first?.optJSONObject("function")
-                            ?.optString("arguments").orEmpty()
+                        ?: first.toolCallParts().second
                     val callCount = nativeParsed?.calls?.size
                         ?: calls?.length() ?: 0
                     if (name.isNotEmpty() && chatProfile == null) store.learnToolSupport(true)
@@ -14084,10 +14115,14 @@ class MainActivity : ComponentActivity() {
                                         // 合并间隔随回复变长放宽：
                                         // 短回复 50ms 跟手，长回复
                                         // 90/140ms，少刷整段文本布局
+                                        // 间隔对齐帧节奏并随长度放宽：
+                                        // 50ms 一刷长文排版跟不上帧，
+                                        // 66/120/200ms 肉眼仍是流式，
+                                        // 主线程少一半排版+滚动测量
                                         val flushInterval = when {
-                                            fullReply.length < 1500 -> 50L
-                                            fullReply.length < 6000 -> 90L
-                                            else -> 140L
+                                            fullReply.length < 1500 -> 66L
+                                            fullReply.length < 6000 -> 120L
+                                            else -> 200L
                                         }
                                         if (!holdInitialChunk &&
                                             System.currentTimeMillis() -
@@ -14121,12 +14156,18 @@ class MainActivity : ComponentActivity() {
                                         toolIndexes += idx
                                         // 一次只执行第一个工具，其余计数后明说未执行
                                         if (idx != 0) continue
-                                        val fn = callObj.optJSONObject("function")
-                                        if (fn != null) {
-                                            val n = fn.optString("name")
-                                            if (n.isNotEmpty()) toolName = n
-                                            toolArgs.append(fn.optString("arguments"))
+                                        // 后续片 name 常是 JSON null，清洗后为空，
+                                        // 不覆盖第一片真名；名字被拆片发时拼回去
+                                        val (n, a) = callObj.toolCallParts()
+                                        if (n.isNotEmpty()) toolName = when {
+                                            toolName.isEmpty() || n == toolName -> n
+                                            n.startsWith(toolName) -> n
+                                            toolName.startsWith(n) -> toolName
+                                            else -> toolName + n
                                         }
+                                        if (a.isNotEmpty() &&
+                                            toolArgs.toString() != a)
+                                            toolArgs.append(a)
                                     }
                                 }
                             } catch (_: Exception) { }
@@ -14179,11 +14220,9 @@ class MainActivity : ComponentActivity() {
                         val callObj = calls.optJSONObject(ci) ?: continue
                         toolIndexes += ci
                         if (ci != 0) continue
-                        val fn = callObj.optJSONObject("function")
-                        if (fn != null) {
-                            toolName = fn.optString("name")
-                            toolArgs.append(fn.optString("arguments"))
-                        }
+                        val (n, a) = callObj.toolCallParts()
+                        if (n.isNotEmpty()) toolName = n
+                        if (a.isNotEmpty()) toolArgs.append(a)
                     }
                 }
                 // 结束全查一次假调用（流中是抽查，尾巴不能漏）

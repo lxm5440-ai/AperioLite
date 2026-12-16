@@ -6,6 +6,7 @@ import com.xlm.aperiolite.data.ModelToolSupport
 import com.xlm.aperiolite.data.ThinkingSupport
 import com.xlm.aperiolite.data.chatCompletionsUrl
 import com.xlm.aperiolite.data.normalizeModelBaseUrl
+import com.xlm.aperiolite.tools.toolCallParts
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
@@ -197,8 +198,8 @@ object ModelCapabilityProbe {
         val genOnly = imageGen == ModelCapabilities.YES ||
             videoGen == ModelCapabilities.YES
         val caps = ModelCapabilities(
-            chat = if (resp.code == 429) ModelCapabilities.UNKNOWN
-                else ModelCapabilities.NO,
+            chat = if (resp.code == 429 || resp.code >= 500 || resp.code == 0)
+                ModelCapabilities.UNKNOWN else ModelCapabilities.NO,
             stream = stream,
             checkedAt = System.currentTimeMillis(),
             note = (notes + reason).joinToString("；").take(220),
@@ -271,8 +272,7 @@ object ModelCapabilityProbe {
             ?.optJSONObject("message") ?: return false
         val calls = message.optJSONArray("tool_calls") ?: return false
         for (i in 0 until calls.length()) {
-            val name = calls.optJSONObject(i)?.optJSONObject("function")
-                ?.optString("name").orEmpty()
+            val name = calls.optJSONObject(i).toolCallParts().first
             if (name == "capability_probe") return true
         }
         return false

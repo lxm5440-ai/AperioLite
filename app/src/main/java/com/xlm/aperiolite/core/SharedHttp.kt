@@ -24,6 +24,9 @@ object SharedHttp {
         })
         // 长流式回复时定期探活，死连接早发现早断，不傻等 readTimeout
         .pingInterval(30, TimeUnit.SECONDS)
+        .connectTimeout(15, TimeUnit.SECONDS)
+        .readTimeout(60, TimeUnit.SECONDS)
+        .writeTimeout(30, TimeUnit.SECONDS)
         .build()
 
     /**
@@ -35,9 +38,9 @@ object SharedHttp {
     fun limited(resp: Response, maxBytes: Long): String? {
         val body = resp.body ?: return null
         if (body.contentLength() > maxBytes) return null
-        val text = resp.peekBody(maxBytes + 1).string()
-        return if (text.toByteArray(Charsets.UTF_8).size > maxBytes) null
-            else text
+        val bytes = resp.peekBody(maxBytes + 1).bytes()
+        return if (bytes.size > maxBytes) null
+            else String(bytes, Charsets.UTF_8)
     }
 
     /** 限长读并截断（脚本/搜索这类只要前一段的场景）。 */
