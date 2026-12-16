@@ -23,10 +23,10 @@
 
 ```bash
 python3 tools/make_update.py 上一版签名.apk 新版签名.apk \
-    --from-version-name 0.53.41 --from-version-code 116 \
-    --version-name 0.53.42 --version-code 117 \
-    --apk-url https://github.com/lxm5440-ai/AperioLite/releases/download/v0.53.42/AP2-v0.53.42-signed.apk \
-    --patch-url https://github.com/lxm5440-ai/AperioLite/releases/download/v0.53.42/ap2-116-to-117.patch \
+    --from-version-name 0.53.42 --from-version-code 117 \
+    --version-name 0.53.43 --version-code 118 \
+    --apk-url https://github.com/lxm5440-ai/AperioLite/releases/download/v0.53.43/AP2-v0.53.43-signed.apk \
+    --patch-url https://github.com/lxm5440-ai/AperioLite/releases/download/v0.53.43/ap2-117-to-118.patch \
     --out-dir /tmp/ap2-update
 ```
 
@@ -35,8 +35,8 @@ python3 tools/make_update.py 上一版签名.apk 新版签名.apk \
 新版整包、`.patch` 差分包、`update.json`。
 
 注意：
-- 第一版带增量更新功能的包是 v0.53.41（116），这一版仍整包交付；
-  从下一版（117）起、且 Release 按上面发（整包+.patch+update.json
+- 第一版带增量更新功能的包是 v0.53.42（117），这一版仍整包交付；
+  从下一版（118）起、且 Release 按上面发（整包+.patch+update.json
   三件套设为 latest，缺一不可），检查更新才走增量。漏传清单时
   手机会明说「更新清单还没发布」，不会假装能增量。
 - 差分大小看改动：平时改界面/逻辑几百 KB；换本地模型引擎、OCR

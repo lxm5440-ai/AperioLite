@@ -15,6 +15,7 @@
 - [ ] 先快速检查/小构建验证，再交付；失败先全仓排查同类再修，不只改报错处。
 - [ ] 固定签名 CN=Operit2 Fork，apksigner verify 通过再交付，覆盖安装不卸载。
 - [ ] 备份导入：校验段不提前用 editor 写入，新增字段只加正式写入区，查重复块。
+- [ ] 大型 @Composable 方法（settingsContent/sidebarContent/settingsMid 等）净增前先抽独立成员函数再加内容，不往大方法里继续堆；forEach/forEachIndexed 内 Compose（尤其 RowScope.weight）优先改普通 for 循环。
 - [ ] 先声明后用：局部函数/启动器引用的状态与函数必须先声明（局部变量不提升）；return@标签与实际函数名一致（如 return@rememberLauncherForActivityResult、return@OutlinedButton），改名/搬移后全仓 grep 复查。
 
 ## 2026-12-15 v0.31.2 Build 失败
@@ -143,3 +144,10 @@
 - 教训：危险拦截必须在所有执行入口统一过，不能只守一条路径；
   直达路由要给具体工具让路，通用工具（开应用/搜索）触发词不能过宽；
   SAFE 工具不许写文件/落明文。
+
+## v0.53.41+116 CI 失败（Build #65，run 49743683847）
+- 现象：assembleDebug exit 1，公开 annotations 无源码行，拿不到第一处报错原文。
+- 静态排查：非 MainActivity 25 文件实编通过、资源链接通过、MainActivity 无语法/未解析引用；最可能 MainActivity 大型 @Composable 方法 Method too large（本轮净增集中 settingsContent/sidebarContent/settingsMid），次选 forEach 内 Compose/RowScope.weight 类型推断。嫌疑未证实，待 CI 日志/重建结果确认。
+- 修复（v0.53.42+117，本地改，未推送未构建）：抽 4 个独立 @Composable 成员函数（均 ColumnScope 接收者 + with(s) 读同一批 AppState 状态，原处只留调用）——wakeSensitivityRow（唤醒灵敏度）、settingsVersionUpdate（版本与更新卡含增量检查）、settingsWidgetSection（桌面小组件分区，原 val lambda）、sidebarBrowserRow（侧边栏两个浏览器行）；三处 forEach/forEachIndexed 内 Compose 改普通 for 循环（唤醒灵敏度、settingsWidgetSection shortcuts 用 withIndex()、侧边栏浏览器 Triple 列表），RowScope.weight 作用域不变。版本号四处同步 0.53.42+117，增量更新例子同步为 117→118。
+- 教训：大方法增量前先抽函数——往 settingsContent/sidebarContent/settingsMid 这类大方法加净增内容之前，先把可独立的区块抽成成员函数腾出方法体积，不要等 CI 报 Method too large（且公开 annotations 无源码行时定位成本极高）；forEach 内 Compose 改 for 循环顺手做，少一类类型推断嫌疑。
+- 未验：本地未构建（无 Compose 依赖实编 MainActivity）、未推送、未 CI、未真机；括号深度与引用完整性本地静态检查通过（见当次汇报），真因以重建 CI 结果为准。

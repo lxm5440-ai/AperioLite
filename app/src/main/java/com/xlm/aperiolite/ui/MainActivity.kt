@@ -2763,6 +2763,100 @@ class MainActivity : ComponentActivity() {
         }
     }
 
+    // 唤醒灵敏度三档：原在 settingsMid 权限卡内，抽独立成员函数减小方法体积，
+    // 状态经 with(s) 读同一批 AppState 状态，语义不变。
+    @OptIn(ExperimentalLayoutApi::class, ExperimentalFoundationApi::class)
+    @Composable
+    private fun ColumnScope.wakeSensitivityRow(s: AppState) {
+        with(s) {
+            // 唤醒灵敏度三档：改完约 2 秒内生效，不用重启唤醒
+            var wakeSens by remember {
+                mutableStateOf(store.wakeSensitivity)
+            }
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text("唤醒灵敏度", color = Ink, fontSize = 15.sp,
+                    modifier = Modifier.weight(1f))
+                for ((v, label) in listOf(0 to "低", 1 to "中", 2 to "高")) {
+                        Box(
+                            Modifier.clip(
+                                RoundedCornerShape(999.dp))
+                                .background(if (wakeSens == v)
+                                    Accent else Color.White
+                                    .copy(alpha = 0.85f))
+                                .clickable {
+                                    wakeSens = v
+                                    store.wakeSensitivity = v
+                                }
+                                .padding(horizontal = 14.dp,
+                                    vertical = 6.dp)
+                        ) {
+                            Text(label, fontSize = 13.sp,
+                                color = if (wakeSens == v)
+                                    Color.White else Ink)
+                        }
+                        Spacer(Modifier.width(6.dp))
+                    }
+            }
+        }
+    }
+
+    // 版本与更新卡（含增量更新检查）：原在 settingsMid 关于分区内，抽独立成员函数
+    // 减小方法体积；notice/browserUrl 经 with(s) 写同一批 AppState 状态。
+    @OptIn(ExperimentalLayoutApi::class, ExperimentalFoundationApi::class)
+    @Composable
+    private fun ColumnScope.settingsVersionUpdate(s: AppState) {
+        with(s) {
+            SectionCard("版本与更新", "") {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+            Text("Aperio v0.53.42（117）", color = Ink, fontSize = 15.sp,
+                modifier = Modifier.weight(1f))
+            Text("检查更新", color = Accent, fontSize = 14.sp,
+                modifier = Modifier.clickable {
+                    // 增量更新：清单对得上只下差分包合成本地装，
+                    // 对不上自动整包；进度和结果都走 notice
+                    notice = "正在检查更新…"
+                    Thread {
+                        val result = Updater.checkAndDownload(
+                            this@MainActivity) { msg ->
+                            runOnUiThread { notice = msg }
+                        }
+                        runOnUiThread {
+                            when (result) {
+                                is Updater.Result.Latest ->
+                                    notice = "已是最新版 v" +
+                                        result.versionName
+                                is Updater.Result.Ready -> {
+                                    notice = "新版 v" +
+                                        result.versionName +
+                                        (if (result.viaPatch)
+                                            " 已增量下载合成，"
+                                        else " 已下载，") +
+                                        "点安装覆盖即可"
+                                    Updater.install(
+                                        this@MainActivity,
+                                        result.apk)?.let {
+                                        notice = it
+                                    }
+                                }
+                                is Updater.Result
+                                    .NewerNoManifest -> {
+                                    notice = "有新版 v" +
+                                        result.versionName +
+                                        "，已打开构建页"
+                                    browserUrl =
+                                        "https://github.com/lxm5440-ai/AperioLite/actions"
+                                }
+                                is Updater.Result.Failed ->
+                                    notice = result.message
+                            }
+                        }
+                    }.start()
+                }.padding(horizontal = 8.dp, vertical = 6.dp))
+            }
+            }
+        }
+    }
+
     // 设置中段按分区拆小函数：每区独立方法，避免单个方法过大（Method too large）。
     // 状态经 with(s) 读同一批 AppState 状态，调用顺序与原 if 顺序一致，功能不变。
     @OptIn(ExperimentalLayoutApi::class, ExperimentalFoundationApi::class)
@@ -3175,35 +3269,7 @@ class MainActivity : ComponentActivity() {
                                     } else stopService(intent)
                                 })
                             }
-                            // 唤醒灵敏度三档：改完约 2 秒内生效，不用重启唤醒
-                            var wakeSens by remember {
-                                mutableStateOf(store.wakeSensitivity)
-                            }
-                            Row(verticalAlignment = Alignment.CenterVertically) {
-                                Text("唤醒灵敏度", color = Ink, fontSize = 15.sp,
-                                    modifier = Modifier.weight(1f))
-                                listOf(0 to "低", 1 to "中", 2 to "高")
-                                    .forEach { (v, label) ->
-                                        Box(
-                                            Modifier.clip(
-                                                RoundedCornerShape(999.dp))
-                                                .background(if (wakeSens == v)
-                                                    Accent else Color.White
-                                                    .copy(alpha = 0.85f))
-                                                .clickable {
-                                                    wakeSens = v
-                                                    store.wakeSensitivity = v
-                                                }
-                                                .padding(horizontal = 14.dp,
-                                                    vertical = 6.dp)
-                                        ) {
-                                            Text(label, fontSize = 13.sp,
-                                                color = if (wakeSens == v)
-                                                    Color.White else Ink)
-                                        }
-                                        Spacer(Modifier.width(6.dp))
-                                    }
-                            }
+                            wakeSensitivityRow(s)
                             }
                             // 权限卡：悬浮窗/应用权限/Shizuku
                             val permissionsOverlay: @Composable ColumnScope.() -> Unit = {
@@ -3609,54 +3675,7 @@ class MainActivity : ComponentActivity() {
                                 "都会先问你，点停止立刻停。",
                                 color = Ink, fontSize = 13.sp, lineHeight = 19.sp)
                             }
-                            SectionCard("版本与更新", "") {
-                            Row(verticalAlignment = Alignment.CenterVertically) {
-                            Text("Aperio v0.53.41（116）", color = Ink, fontSize = 15.sp,
-                                modifier = Modifier.weight(1f))
-                            Text("检查更新", color = Accent, fontSize = 14.sp,
-                                modifier = Modifier.clickable {
-                                    // 增量更新：清单对得上只下差分包合成本地装，
-                                    // 对不上自动整包；进度和结果都走 notice
-                                    notice = "正在检查更新…"
-                                    Thread {
-                                        val result = Updater.checkAndDownload(
-                                            this@MainActivity) { msg ->
-                                            runOnUiThread { notice = msg }
-                                        }
-                                        runOnUiThread {
-                                            when (result) {
-                                                is Updater.Result.Latest ->
-                                                    notice = "已是最新版 v" +
-                                                        result.versionName
-                                                is Updater.Result.Ready -> {
-                                                    notice = "新版 v" +
-                                                        result.versionName +
-                                                        (if (result.viaPatch)
-                                                            " 已增量下载合成，"
-                                                        else " 已下载，") +
-                                                        "点安装覆盖即可"
-                                                    Updater.install(
-                                                        this@MainActivity,
-                                                        result.apk)?.let {
-                                                        notice = it
-                                                    }
-                                                }
-                                                is Updater.Result
-                                                    .NewerNoManifest -> {
-                                                    notice = "有新版 v" +
-                                                        result.versionName +
-                                                        "，已打开构建页"
-                                                    browserUrl =
-                                                        "https://github.com/lxm5440-ai/AperioLite/actions"
-                                                }
-                                                is Updater.Result.Failed ->
-                                                    notice = result.message
-                                            }
-                                        }
-                                    }.start()
-                                }.padding(horizontal = 8.dp, vertical = 6.dp))
-                            }
-                            }
+                            settingsVersionUpdate(s)
                             SectionCard("开源许可", "") {
                             Text("第三方组件：AndroidX / Jetpack Compose、OkHttp、" +
                                 "ZXing 为 Apache-2.0；本地模型引擎等组件以各自" +
@@ -7353,6 +7372,83 @@ class MainActivity : ComponentActivity() {
         }
     }
 
+    // 桌面小组件分区：原 settingsContent 内 val lambda，抽独立成员函数减小方法体积；
+    // 快捷编辑状态经 with(s) 写同一批 AppState 状态，语义不变。
+    @OptIn(ExperimentalLayoutApi::class, ExperimentalFoundationApi::class)
+    @Composable
+    private fun ColumnScope.settingsWidgetSection(s: AppState) {
+        with(s) {
+            if (settingsSection == "widget") {
+            SectionCard("桌面小组件", "",
+                listOf(Color.White.copy(alpha = 0.92f), Color(0xFFD6EBFF))) {
+            Text("长按桌面空白处 → 小组件 → 找到 Aperio 添加。" +
+                "小组件上有说话、圈选翻译、Muse 网页，",
+                color = SubInk, fontSize = 13.sp)
+            Text("下面一排是快捷指令，可编辑：应用、脚本或一句命令，" +
+                "前 4 个显示在桌面，改完自动刷新。",
+                color = SubInk, fontSize = 13.sp)
+            if (shortcuts.isEmpty()) {
+                Text("暂无快捷，点下面添加第一个",
+                    color = SubInk, fontSize = 13.sp)
+            } else {
+                for ((i, sc) in shortcuts.take(4).withIndex()) {
+                    Row(verticalAlignment =
+                        Alignment.CenterVertically) {
+                        Text((i + 1).toString() + ". " + sc.title,
+                            color = Ink, fontSize = 14.sp,
+                            modifier = Modifier.weight(1f))
+                        Text(when (sc.kind) {
+                            "app" -> "应用"
+                            "script" -> "脚本"
+                            else -> "命令"
+                        }, color = SubInk, fontSize = 12.sp)
+                        Text("编辑", color = Accent,
+                            fontSize = 14.sp,
+                            modifier = Modifier.clickable {
+                                shortcutEdit = sc
+                                shortcutKind = sc.kind
+                                shortcutTitle = sc.title
+                                shortcutTarget = sc.target
+                                shortcutArg = sc.arg
+                                shortcutQuery = ""
+                                showShortcutAdd = true
+                            }.padding(horizontal = 12.dp,
+                                vertical = 8.dp))
+                    }
+                }
+                if (shortcuts.size > 4) {
+                    Text("还有 " + (shortcuts.size - 4) +
+                        " 个在侧边栏，排序靠前的上桌面",
+                        color = SubInk, fontSize = 12.sp)
+                }
+            }
+            Row(horizontalArrangement =
+                Arrangement.spacedBy(8.dp)) {
+                OutlinedButton(onClick = {
+                    shortcutEdit = null
+                    shortcutKind = "command"
+                    shortcutTitle = ""; shortcutTarget = ""
+                    shortcutArg = ""; shortcutQuery = ""
+                    showShortcutAdd = true
+                }, shape = RoundedCornerShape(16.dp),
+                    modifier = Modifier.weight(1f)
+                , contentPadding = PaddingValues(horizontal = 8.dp, vertical = 6.dp)) {
+                    Text("＋ 添加快捷", color = Ink)
+                }
+                OutlinedButton(onClick = {
+                    DesktopWidget.refresh(this@MainActivity)
+                    notice = "已刷新桌面小组件（没添加时先长按桌面添加）"
+                }, shape = RoundedCornerShape(16.dp),
+                    modifier = Modifier.weight(1f)
+                , contentPadding = PaddingValues(horizontal = 8.dp, vertical = 6.dp)) {
+                    Text("刷新小组件", color = Ink)
+                }
+            }
+            }
+            }
+        }
+    }
+
     // 设置页按分区拆小函数（ColumnScope），模型区再按卡拆；
     // settingsMid(s) 仍在原位置调用（应用接入之后、日志之前）。
     @OptIn(ExperimentalLayoutApi::class, ExperimentalFoundationApi::class)
@@ -7416,7 +7512,7 @@ class MainActivity : ComponentActivity() {
                                     ),
                                     "其他" to listOf(
                                         Triple("log", "日志", ""),
-                                        Triple("about", "关于", "v0.53.41")
+                                        Triple("about", "关于", "v0.53.42")
                                     )
                                 ).forEach { (group, rows) ->
                                   androidx.compose.runtime.key(group) {
@@ -8200,77 +8296,6 @@ class MainActivity : ComponentActivity() {
                             // 自动记忆：对话自动提取、本机存、相关时喂回，可看可删
                             }
             }
-            // 桌面小组件分区：说明添加方式，快捷可编辑（前 4 个上桌面）
-            val settingsWidget: @Composable ColumnScope.() -> Unit = {
-                            if (settingsSection == "widget") {
-                            SectionCard("桌面小组件", "",
-                                listOf(Color.White.copy(alpha = 0.92f), Color(0xFFD6EBFF))) {
-                            Text("长按桌面空白处 → 小组件 → 找到 Aperio 添加。" +
-                                "小组件上有说话、圈选翻译、Muse 网页，",
-                                color = SubInk, fontSize = 13.sp)
-                            Text("下面一排是快捷指令，可编辑：应用、脚本或一句命令，" +
-                                "前 4 个显示在桌面，改完自动刷新。",
-                                color = SubInk, fontSize = 13.sp)
-                            if (shortcuts.isEmpty()) {
-                                Text("暂无快捷，点下面添加第一个",
-                                    color = SubInk, fontSize = 13.sp)
-                            } else {
-                                shortcuts.take(4).forEachIndexed { i, sc ->
-                                    Row(verticalAlignment =
-                                        Alignment.CenterVertically) {
-                                        Text((i + 1).toString() + ". " + sc.title,
-                                            color = Ink, fontSize = 14.sp,
-                                            modifier = Modifier.weight(1f))
-                                        Text(when (sc.kind) {
-                                            "app" -> "应用"
-                                            "script" -> "脚本"
-                                            else -> "命令"
-                                        }, color = SubInk, fontSize = 12.sp)
-                                        Text("编辑", color = Accent,
-                                            fontSize = 14.sp,
-                                            modifier = Modifier.clickable {
-                                                shortcutEdit = sc
-                                                shortcutKind = sc.kind
-                                                shortcutTitle = sc.title
-                                                shortcutTarget = sc.target
-                                                shortcutArg = sc.arg
-                                                shortcutQuery = ""
-                                                showShortcutAdd = true
-                                            }.padding(horizontal = 12.dp,
-                                                vertical = 8.dp))
-                                    }
-                                }
-                                if (shortcuts.size > 4) {
-                                    Text("还有 " + (shortcuts.size - 4) +
-                                        " 个在侧边栏，排序靠前的上桌面",
-                                        color = SubInk, fontSize = 12.sp)
-                                }
-                            }
-                            Row(horizontalArrangement =
-                                Arrangement.spacedBy(8.dp)) {
-                                OutlinedButton(onClick = {
-                                    shortcutEdit = null
-                                    shortcutKind = "command"
-                                    shortcutTitle = ""; shortcutTarget = ""
-                                    shortcutArg = ""; shortcutQuery = ""
-                                    showShortcutAdd = true
-                                }, shape = RoundedCornerShape(16.dp),
-                                    modifier = Modifier.weight(1f)
-                                , contentPadding = PaddingValues(horizontal = 8.dp, vertical = 6.dp)) {
-                                    Text("＋ 添加快捷", color = Ink)
-                                }
-                                OutlinedButton(onClick = {
-                                    DesktopWidget.refresh(this@MainActivity)
-                                    notice = "已刷新桌面小组件（没添加时先长按桌面添加）"
-                                }, shape = RoundedCornerShape(16.dp),
-                                    modifier = Modifier.weight(1f)
-                                , contentPadding = PaddingValues(horizontal = 8.dp, vertical = 6.dp)) {
-                                    Text("刷新小组件", color = Ink)
-                                }
-                            }
-                            }
-                            }
-            }
             // 记忆分区
             val settingsMemory: @Composable ColumnScope.() -> Unit = {
                             if (settingsSection == "memory") {
@@ -8521,7 +8546,7 @@ class MainActivity : ComponentActivity() {
                             settingsModelLocal()
                             settingsAppearance()
                             settingsGeneral()
-                            settingsWidget()
+                            settingsWidgetSection(s)
                             settingsMemory()
                             settingsAppAccess()
                             settingsMid(s)
@@ -8826,6 +8851,63 @@ class MainActivity : ComponentActivity() {
         }
     }
 
+    // 侧边栏两个内置浏览器行：原在 sidebarContent 的 sidebarTop 内，抽独立成员函数
+    // 减小方法体积；showSidebar/notice 经 with(s) 写同一批 AppState 状态。
+    @OptIn(ExperimentalLayoutApi::class, ExperimentalFoundationApi::class)
+    @Composable
+    private fun ColumnScope.sidebarBrowserRow(s: AppState) {
+        with(s) {
+            Spacer(Modifier.height(10.dp))
+            // 两个独立内置浏览器：通用一个、Muse 网页一个，
+            // 登录状态各自记住、互不相通（见 Browsers.kt）
+            Row(
+                Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                for ((label, sub, cls) in listOf(
+                    Triple("🌐 通用浏览器", "网址/搜索",
+                        GeneralBrowserActivity::class.java),
+                    Triple("☁ Muse 网页", "登录一次记住",
+                        MuseBrowserActivity::class.java)
+                )) {
+                    Column(
+                        Modifier.weight(1f)
+                            .shadow(3.dp, RoundedCornerShape(18.dp))
+                            .clip(RoundedCornerShape(18.dp))
+                            .background(Brush.horizontalGradient(
+                                listOf(Color(0xFFD6EBFF),
+                                    Color(0xFFFFE3F0))))
+                            .border(1.dp,
+                                Color.White.copy(alpha = 0.95f),
+                                RoundedCornerShape(18.dp))
+                            .semantics {
+                                contentDescription = label
+                            }
+                            .clickable {
+                                showSidebar = false
+                                runCatching {
+                                    startActivity(
+                                        android.content.Intent(
+                                            this@MainActivity, cls))
+                                }.onFailure {
+                                    notice = "浏览器打不开"
+                                }
+                            }.padding(horizontal = 12.dp,
+                                vertical = 9.dp),
+                        verticalArrangement =
+                            Arrangement.spacedBy(2.dp)
+                    ) {
+                        Text(label, color = Ink, fontSize = 14.sp,
+                            fontWeight = FontWeight.Bold,
+                            maxLines = 1)
+                        Text(sub, color = SubInk, fontSize = 11.sp,
+                            maxLines = 1)
+                    }
+                }
+            }
+        }
+    }
+
     // 侧边栏 Column 内容拆三段小函数，顺序不变。
     @OptIn(ExperimentalLayoutApi::class, ExperimentalFoundationApi::class)
     @Composable
@@ -8863,54 +8945,7 @@ class MainActivity : ComponentActivity() {
                             modifier = Modifier.clickable { showSidebar = false }
                                 .padding(horizontal = 10.dp, vertical = 4.dp))
                     }
-                    Spacer(Modifier.height(10.dp))
-                    // 两个独立内置浏览器：通用一个、Muse 网页一个，
-                    // 登录状态各自记住、互不相通（见 Browsers.kt）
-                    Row(
-                        Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(10.dp)
-                    ) {
-                        listOf(
-                            Triple("🌐 通用浏览器", "网址/搜索",
-                                GeneralBrowserActivity::class.java),
-                            Triple("☁ Muse 网页", "登录一次记住",
-                                MuseBrowserActivity::class.java)
-                        ).forEach { (label, sub, cls) ->
-                            Column(
-                                Modifier.weight(1f)
-                                    .shadow(3.dp, RoundedCornerShape(18.dp))
-                                    .clip(RoundedCornerShape(18.dp))
-                                    .background(Brush.horizontalGradient(
-                                        listOf(Color(0xFFD6EBFF),
-                                            Color(0xFFFFE3F0))))
-                                    .border(1.dp,
-                                        Color.White.copy(alpha = 0.95f),
-                                        RoundedCornerShape(18.dp))
-                                    .semantics {
-                                        contentDescription = label
-                                    }
-                                    .clickable {
-                                        showSidebar = false
-                                        runCatching {
-                                            startActivity(
-                                                android.content.Intent(
-                                                    this@MainActivity, cls))
-                                        }.onFailure {
-                                            notice = "浏览器打不开"
-                                        }
-                                    }.padding(horizontal = 12.dp,
-                                        vertical = 9.dp),
-                                verticalArrangement =
-                                    Arrangement.spacedBy(2.dp)
-                            ) {
-                                Text(label, color = Ink, fontSize = 14.sp,
-                                    fontWeight = FontWeight.Bold,
-                                    maxLines = 1)
-                                Text(sub, color = SubInk, fontSize = 11.sp,
-                                    maxLines = 1)
-                            }
-                        }
-                    }
+                    sidebarBrowserRow(s)
                     Spacer(Modifier.height(14.dp))
                     // 侧边栏只留一个「新建窗口」：点开再选聊天/工作
                     Box(
