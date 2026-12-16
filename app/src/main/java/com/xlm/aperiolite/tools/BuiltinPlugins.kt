@@ -1,5 +1,7 @@
 package com.xlm.aperiolite.tools
 
+import com.xlm.aperiolite.core.SharedHttp
+
 import android.app.ActivityManager
 import android.content.ContentValues
 import android.content.Context
@@ -61,7 +63,7 @@ private fun openUrl(ctx: Context, url: String, ok: String,
 
 // 全插件共用一个 OkHttp：连接池复用，搜索/读链接/GitHub 不再每次新建连接
 private val sharedHttp: OkHttpClient by lazy {
-    OkHttpClient.Builder().connectTimeout(10, TimeUnit.SECONDS)
+    SharedHttp.base.newBuilder().connectTimeout(10, TimeUnit.SECONDS)
         .readTimeout(20, TimeUnit.SECONDS).build()
 }
 private var searchCache: Pair<String, Pair<Long, String>>? = null
@@ -122,7 +124,7 @@ object BuiltinPlugins {
                             URLEncoder.encode(q, "UTF-8"))
                         .header("User-Agent", "Mozilla/5.0 Aperio").build()
                     val body = client.newCall(req).execute().use {
-                        if (!it.isSuccessful) "" else it.body?.string().orEmpty() }
+                        if (!it.isSuccessful) "" else SharedHttp.limitedTruncate(it, 512 * 1024) }
                     fun clean(x: String) = x.replace(Regex("<[^>]+>"), "")
                         .replace("&amp;", "&").replace("&lt;", "<")
                         .replace("&gt;", ">").replace("&quot;", "\"")
@@ -308,7 +310,7 @@ object BuiltinPlugins {
                     }
                     val (respOk, body) = client.newCall(req.build())
                         .execute().use { it.isSuccessful to
-                            it.body?.string().orEmpty() }
+                            SharedHttp.limitedTruncate(it, 2 * 1024 * 1024) }
                     if (!respOk) ToolResult(false, "GitHub 没查到「$q」")
                     else { val j = JSONObject(body)
                         if ("/" in q) ToolResult(true, q + "：" +

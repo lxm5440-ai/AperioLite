@@ -1,5 +1,7 @@
 package com.xlm.aperiolite.ui
 
+import com.xlm.aperiolite.core.SharedHttp
+
 import android.accessibilityservice.AccessibilityService
 import android.app.Service
 import android.content.ClipData
@@ -101,7 +103,7 @@ class CircleTranslateService : Service() {
         TextRecognition.getClient(ChineseTextRecognizerOptions.Builder().build())
     }
     private val http by lazy {
-        OkHttpClient.Builder()
+        SharedHttp.base.newBuilder()
             .connectTimeout(10, TimeUnit.SECONDS)
             .readTimeout(60, TimeUnit.SECONDS)
             .writeTimeout(30, TimeUnit.SECONDS).build()
@@ -349,19 +351,38 @@ class CircleTranslateService : Service() {
         top = top.coerceIn(0, bmp.height - 1)
         right = right.coerceIn(left + 1, bmp.width)
         bottom = bottom.coerceIn(top + 1, bmp.height)
-        val crop = runCatching {
-            Bitmap.createBitmap(bmp, left, top, right - left, bottom - top)
-        }.getOrNull() ?: run { showCard("圈选区域不对，再圈一次"); return }
         busy = true
         hint?.text = "正在识别…"
         showCard("正在本机识别文字…")
-        // 圈得很大时缩小再识别，文字够清又快；小圈保持原图保小字
-        val ocrBmp = if (crop.width > 1600) {
-            val scale = 1600f / crop.width
-            runCatching { Bitmap.createScaledBitmap(crop, 1600,
-                (crop.height * scale).toInt().coerceAtLeast(1), true) }
-                .getOrDefault(crop)
-        } else crop
+        // 裁剪+缩放挪后台：整屏大图在触摸回调里处理会卡住松手那一帧
+        Thread {
+            val crop = runCatching {
+                Bitmap.createBitmap(bmp, left, top, right - left, bottom - top)
+            }.getOrNull()
+            if (crop == null) {
+                main.post {
+                    busy = false
+                    if (running) showCard("圈选区域不对，再圈一次")
+                }
+                return@Thread
+            }
+            // 圈得很大时缩小再识别，文字够清又快；小圈保持原图保小字
+            val ocrBmp = if (crop.width > 1600) {
+                val scale = 1600f / crop.width
+                runCatching { Bitmap.createScaledBitmap(crop, 1600,
+                    (crop.height * scale).toInt().coerceAtLeast(1), true) }
+                    .getOrDefault(crop)
+            } else crop
+            main.post {
+                if (!running) { busy = false; return@post }
+                recognizeCircled(ocrBmp, left, top, right, bottom)
+            }
+        }.start()
+    }
+
+    private fun recognizeCircled(ocrBmp: Bitmap,
+                                 left: Int, top: Int,
+                                 right: Int, bottom: Int) {
         recognizer.process(InputImage.fromBitmap(ocrBmp, 0))
             .addOnSuccessListener { result ->
                 val lines = result.textBlocks.flatMap { it.lines }
@@ -461,7 +482,7 @@ class CircleTranslateService : Service() {
             .build()
         http.newCall(req).execute().use { r ->
             if (!r.isSuccessful) {
-                runCatching { r.body?.string() }
+                runCatching { SharedHttp.limitedTruncate(r, 8192) }
                 return "翻译失败（" + r.code + "）：" + when (r.code) {
                     401, 403 -> "智谱密钥不对或没权限，去模型配置检查"
                     429 -> "免费额度太频繁，稍后再试"
@@ -515,7 +536,7 @@ class CircleTranslateService : Service() {
                         URLEncoder.encode(q, "UTF-8"))
                     .header("User-Agent", "Mozilla/5.0 Aperio").build()
                 val body = http.newCall(req).execute().use {
-                    if (!it.isSuccessful) "" else it.body?.string().orEmpty()
+                    if (!it.isSuccessful) "" else SharedHttp.limitedTruncate(it, 512 * 1024)
                 }
                 fun clean(x: String) = x.replace(Regex("<[^>]+>"), "")
                     .replace("&amp;", "&").replace("&lt;", "<")
@@ -549,13 +570,23 @@ class CircleTranslateService : Service() {
         busy = true
         hint?.text = "整页识别中…"
         showCard("正在识别整页文字…")
-        // 整屏缩小到宽 1400 识别，速度和清晰度平衡；识别不到再用无障碍读屏兜底
-        val ocrBmp = if (bmp.width > 1400) {
-            val scale = 1400f / bmp.width
-            runCatching { Bitmap.createScaledBitmap(bmp, 1400,
-                (bmp.height * scale).toInt().coerceAtLeast(1), true) }
-                .getOrDefault(bmp)
-        } else bmp
+        // 整屏缩小到宽 1400 识别（后台缩放），速度和清晰度平衡；
+        // 识别不到再用无障碍读屏兜底
+        Thread {
+            val ocrBmp = if (bmp.width > 1400) {
+                val scale = 1400f / bmp.width
+                runCatching { Bitmap.createScaledBitmap(bmp, 1400,
+                    (bmp.height * scale).toInt().coerceAtLeast(1), true) }
+                    .getOrDefault(bmp)
+            } else bmp
+            main.post {
+                if (!running) { busy = false; return@post }
+                recognizeWholePage(ocrBmp)
+            }
+        }.start()
+    }
+
+    private fun recognizeWholePage(ocrBmp: Bitmap) {
         recognizer.process(InputImage.fromBitmap(ocrBmp, 0))
             .addOnSuccessListener { result ->
                 val lines = result.textBlocks.flatMap { it.lines }

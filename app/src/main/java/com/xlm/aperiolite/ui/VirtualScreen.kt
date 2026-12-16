@@ -246,14 +246,30 @@ class VirtualScreenService : Service() {
                 val shot = ChannelPolicy.captureScreenPng()
                 if (shot != null) {
                     val (channel, bytes) = shot
-                    val bmp = runCatching {
-                        BitmapFactory.decodeByteArray(bytes, 0, bytes.size)
+                    // 先读尺寸再采样解码到约 720 宽：不整屏全分辨率
+                    // 解码占内存，缩放也在后台做完，主线程只贴图
+                    val decoded = runCatching {
+                        val bounds = BitmapFactory.Options()
+                            .apply { inJustDecodeBounds = true }
+                        BitmapFactory.decodeByteArray(
+                            bytes, 0, bytes.size, bounds)
+                        var sample = 1
+                        while (bounds.outWidth / (sample * 2) >= 720) {
+                            sample *= 2
+                        }
+                        val opts = BitmapFactory.Options()
+                            .apply { inSampleSize = sample }
+                        val raw = BitmapFactory.decodeByteArray(
+                            bytes, 0, bytes.size, opts)
+                        if (raw == null) null else Triple(
+                            scaleTo720(raw), bounds.outWidth, bounds.outHeight)
                     }.getOrNull()
                     main.post {
                         capturing = false
-                        if (bmp == null) {
+                        if (decoded == null) {
                             showPanel(); setStatus("截图解不开，点画面重试")
-                        } else showShot(bmp, channel.label)
+                        } else showShot(decoded.first, channel.label,
+                            decoded.second, decoded.third)
                     }
                 } else {
                     main.post { captureByAccessibility() }
@@ -284,10 +300,21 @@ class VirtualScreenService : Service() {
                             ?.copy(Bitmap.Config.ARGB_8888, false)
                     }.getOrNull()
                     runCatching { result.hardwareBuffer.close() }
-                    capturing = false
                     if (bmp == null) {
+                        capturing = false
                         showPanel(); setStatus("截图失败，点画面重试")
-                    } else showShot(bmp, Channel.ACCESSIBILITY.label)
+                    } else {
+                        // 缩放挪后台，主线程不做整屏图处理
+                        val ow = bmp.width; val oh = bmp.height
+                        Thread {
+                            val shown = scaleTo720(bmp)
+                            main.post {
+                                capturing = false
+                                showShot(shown,
+                                    Channel.ACCESSIBILITY.label, ow, oh)
+                            }
+                        }.start()
+                    }
                 }
                 override fun onFailure(errorCode: Int) {
                     capturing = false; showPanel()
@@ -296,14 +323,28 @@ class VirtualScreenService : Service() {
             })
     }
 
-    /** 显示截图：原图尺寸留作点按坐标换算，显示图压到 720 宽省内存。 */
-    private fun showShot(bmp: Bitmap, channelLabel: String) {
-        shotW = bmp.width; shotH = bmp.height
-        val shown = if (bmp.width > 720) {
-            val h = (bmp.height * 720f / bmp.width).roundToInt().coerceAtLeast(1)
-            Bitmap.createScaledBitmap(bmp, 720, h, true)
-        } else bmp
-        image?.setImageBitmap(shown)
+    private var shownBmp: Bitmap? = null
+
+    /** 后台把显示图压到 720 宽，原图随手回收。 */
+    private fun scaleTo720(bmp: Bitmap): Bitmap {
+        if (bmp.width <= 720) return bmp
+        val h = (bmp.height * 720f / bmp.width).roundToInt()
+            .coerceAtLeast(1)
+        val scaled = Bitmap.createScaledBitmap(bmp, 720, h, true)
+        if (scaled !== bmp) runCatching { bmp.recycle() }
+        return scaled
+    }
+
+    /** 显示截图：原图尺寸留作点按坐标换算，显示图已在后台压好。 */
+    private fun showShot(bmp: Bitmap, channelLabel: String,
+                         origW: Int = bmp.width, origH: Int = bmp.height) {
+        shotW = origW; shotH = origH
+        val old = shownBmp
+        shownBmp = bmp
+        image?.setImageBitmap(bmp)
+        if (old != null && old !== bmp && !old.isRecycled) {
+            runCatching { old.recycle() }
+        }
         showPanel()
         val pkg = ApAccessibilityService.lastPackage
         setStatus((if (pkg.isNotEmpty()) "当前：$pkg · " else "") +

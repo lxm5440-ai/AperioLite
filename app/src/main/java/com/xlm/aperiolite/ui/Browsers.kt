@@ -40,12 +40,13 @@ import androidx.activity.result.contract.ActivityResultContracts
 import java.net.URLEncoder
 
 /**
- * 两个互相独立的内置浏览器（2026-12-16 用户要求：通用一个、Muse 一个）。
+ * 两个内置浏览器（2026-12-16 用户要求：通用一个、Muse 一个）。
  *
- * 独立靠的是两个进程 + WebView 数据目录后缀：各自的登录 Cookie、网页存储、
- * 缓存、历史互不相通，通用浏览器里登的账号不会串到 Muse 浏览器，反之亦然。
- * 登录状态落盘保存（CookieManager.flush），关掉重开还在，不用每次重登；
- * 重开还会回到上次停留的页面。想清掉时菜单里「清除登录与缓存」只清当前这一个。
+ * 通用浏览器独立进程 + 自己的 WebView 数据目录，登录不串。
+ * Muse 网页与对话界面内嵌的 Muse 网页共用主进程和同一数据目录
+ * （后缀 muse）：对话页登一次，设备空间/侧边栏打开 Muse 网页也是
+ * 已登录，反之亦然。登录 Cookie 落盘保存，关掉重开还在，
+ * 不用每次重登；重开回到上次停留的页面。
  */
 class GeneralBrowserActivity : BaseBrowserActivity() {
     override val dataSuffix = "general"
@@ -56,12 +57,185 @@ class GeneralBrowserActivity : BaseBrowserActivity() {
 }
 
 class MuseBrowserActivity : BaseBrowserActivity() {
-    override val dataSuffix = "muse"
-    override val prefsName = "browser_muse"
-    override val homeUrl = "https://muse.ai"
+    override val dataSuffix = MuseWeb.DATA_SUFFIX
+    override val prefsName = MuseWeb.PREFS_NAME
+    override val homeUrl = MuseWeb.HOME_URL
     override val titleText = "Muse 网页"
     // Muse 网页语音要用麦克风：只给 muse.ai 域名放行，其他站点一律拒绝
     override val trustedMicHost = "muse.ai"
+}
+
+
+/**
+ * Muse 网页的共用配置：对话界面内嵌和独立 Muse 网页入口同一份，
+ * 同一数据目录、同一登录状态。对话页不再走 GitHub 中转，
+ * 直接显示网页端，回复秒回、附件走网页自带上传。
+ */
+object MuseWeb {
+    const val HOME_URL = "https://muse.ai"
+    const val PREFS_NAME = "browser_muse"
+    const val DATA_SUFFIX = "muse"
+    private const val KEY_LAST_URL = "last_url"
+
+    /**
+     * 必须在本进程创建任何 WebView 之前调用（MainActivity.onCreate
+     * 第一件事、MuseBrowserActivity.onCreate）。已设过/已建过 WebView
+     * 时系统会抛异常，吞掉即可——那种情况沿用已有目录，登录仍落盘。
+     */
+    fun prepareProcess() {
+        runCatching { WebView.setDataDirectorySuffix(DATA_SUFFIX) }
+    }
+
+    /**
+     * 建一个可直接嵌进对话界面的 Muse 网页 WebView：
+     * 记住登录（Cookie 含第三方、页面完成即落盘）、回到上次页面、
+     * 文件上传/麦克风/下载都接好，失败明说不假装。
+     * onFileChooser 返回 false 表示没能打开选择器；
+     * onMicPermissionNeeded 由宿主申请 RECORD_AUDIO 后回调 pending 请求。
+     */
+    fun create(
+        context: Context,
+        onFileChooser: (Intent) -> Boolean,
+        onMicPermissionNeeded: (PermissionRequest) -> Unit,
+        onNotice: (String) -> Unit,
+        onNavChanged: (Boolean) -> Unit = {}
+    ): WebView {
+        prepareProcess()
+        val prefs = context.getSharedPreferences(
+            PREFS_NAME, Context.MODE_PRIVATE)
+        val web = WebView(context)
+        // 干净全屏：无白底边框、无滚动条/边缘拉伸光晕，像应用内页面不像浏览器
+        web.setBackgroundColor(Color.TRANSPARENT)
+        web.isVerticalScrollBarEnabled = false
+        web.isHorizontalScrollBarEnabled = false
+        web.overScrollMode = View.OVER_SCROLL_NEVER
+        web.settings.apply {
+            javaScriptEnabled = true
+            domStorageEnabled = true
+            databaseEnabled = true
+            loadWithOverviewMode = true
+            useWideViewPort = true
+            builtInZoomControls = true
+            displayZoomControls = false
+            mediaPlaybackRequiresUserGesture = false
+            mixedContentMode = WebSettings.MIXED_CONTENT_COMPATIBILITY_MODE
+            @Suppress("DEPRECATION")
+            saveFormData = false
+            // 去掉 WebView 标识，免得登录页把内置网页拦下来
+            userAgentString = userAgentString.replace("; wv", "")
+        }
+        CookieManager.getInstance().setAcceptCookie(true)
+        CookieManager.getInstance().setAcceptThirdPartyCookies(web, true)
+        web.webViewClient = object : WebViewClient() {
+            override fun shouldOverrideUrlLoading(
+                view: WebView?, request: WebResourceRequest?
+            ): Boolean {
+                val url = request?.url?.toString().orEmpty()
+                if (url.startsWith("http://") ||
+                    url.startsWith("https://")) return false
+                val intent = if (url.startsWith("intent://")) {
+                    runCatching {
+                        Intent.parseUri(url, Intent.URI_INTENT_SCHEME)
+                    }.getOrNull()
+                } else Intent(Intent.ACTION_VIEW, Uri.parse(url))
+                if (intent != null &&
+                    !runCatching { context.startActivity(intent) }.isSuccess) {
+                    onNotice("这个链接打不开")
+                }
+                return true
+            }
+
+            override fun onPageFinished(view: WebView?, url: String?) {
+                if (!url.isNullOrEmpty()) {
+                    prefs.edit().putString(KEY_LAST_URL, url).apply()
+                }
+                // 登录 Cookie 立刻落盘，杀进程/重启也不丢
+                CookieManager.getInstance().flush()
+                onNavChanged(view?.canGoBack() == true)
+            }
+
+            override fun onReceivedError(
+                view: WebView?, request: WebResourceRequest?,
+                error: WebResourceError?
+            ) {
+                if (request?.isForMainFrame == true) {
+                    onNotice("Muse 网页打不开，检查网络（要开代理）后切回再切进来重试")
+                }
+            }
+
+            override fun onReceivedSslError(
+                view: WebView?, handler: SslErrorHandler?,
+                error: SslError?
+            ) {
+                handler?.cancel()
+                onNotice("证书有问题，已拦下")
+            }
+        }
+        web.webChromeClient = object : WebChromeClient() {
+            override fun onShowFileChooser(
+                webView: WebView?,
+                filePathCallback: ValueCallback<Array<Uri>>?,
+                fileChooserParams: FileChooserParams?
+            ): Boolean {
+                val intent = fileChooserParams?.createIntent()
+                val ok = intent != null && onFileChooser(intent)
+                if (!ok) {
+                    filePathCallback?.onReceiveValue(null)
+                    onNotice("打不开文件选择")
+                } else {
+                    // 宿主保存回调，选完/取消都要回填，见 MainActivity
+                    pendingFileCallback = filePathCallback
+                }
+                return true
+            }
+
+            override fun onPermissionRequest(request: PermissionRequest?) {
+                val req = request ?: return
+                val host = req.origin?.host.orEmpty()
+                val trusted = host == "muse.ai" ||
+                    host.endsWith(".muse.ai")
+                val wantsMic = req.resources.contains(
+                    PermissionRequest.RESOURCE_AUDIO_CAPTURE)
+                if (!trusted || !wantsMic) {
+                    req.deny(); return
+                }
+                if (context.checkSelfPermission(
+                        Manifest.permission.RECORD_AUDIO) ==
+                    PackageManager.PERMISSION_GRANTED) {
+                    req.grant(arrayOf(
+                        PermissionRequest.RESOURCE_AUDIO_CAPTURE))
+                } else onMicPermissionNeeded(req)
+            }
+        }
+        web.setDownloadListener { url, userAgent, disposition, mime, _ ->
+            val name = URLUtil.guessFileName(url, disposition, mime)
+            val request = DownloadManager.Request(Uri.parse(url)).apply {
+                setTitle(name)
+                setNotificationVisibility(DownloadManager.Request
+                    .VISIBILITY_VISIBLE_NOTIFY_COMPLETED)
+                setDestinationInExternalPublicDir(
+                    Environment.DIRECTORY_DOWNLOADS, name)
+                if (!userAgent.isNullOrEmpty()) {
+                    addRequestHeader("User-Agent", userAgent)
+                }
+                CookieManager.getInstance().getCookie(url)?.let {
+                    addRequestHeader("Cookie", it)
+                }
+            }
+            val dm = context.getSystemService(Context.DOWNLOAD_SERVICE)
+                as? DownloadManager
+            val ok = dm != null &&
+                runCatching { dm.enqueue(request) }.isSuccess
+            onNotice(if (ok) "开始下载到「下载」文件夹"
+                else "下载打不开")
+        }
+        val last = prefs.getString(KEY_LAST_URL, "").orEmpty()
+        web.loadUrl(if (last.startsWith("http")) last else HOME_URL)
+        return web
+    }
+
+    /** 网页文件上传的待回填回调，宿主选完文件后取走回填。 */
+    var pendingFileCallback: ValueCallback<Array<Uri>>? = null
 }
 
 abstract class BaseBrowserActivity : ComponentActivity() {

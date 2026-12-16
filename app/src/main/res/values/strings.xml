@@ -1,5 +1,5 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <string name="accessibility_desc">Aperio 无障碍：读屏和代点应用界面，办事时用</string>
-    <string name="widget_description">Aperio 云朵小组件：说话、圈选翻译、Muse 和可编辑快捷指令</string>
+    <string name="widget_description">Aperio 云朵小组件：输入文字、打开 AP、说话、圈选翻译和可编辑快捷指令</string>
 </resources>

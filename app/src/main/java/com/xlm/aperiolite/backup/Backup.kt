@@ -1,5 +1,7 @@
 package com.xlm.aperiolite.backup
 
+import com.xlm.aperiolite.core.SharedHttp
+
 import android.util.Base64
 import com.xlm.aperiolite.core.MuseRelay
 import com.xlm.aperiolite.data.Store
@@ -60,10 +62,11 @@ class GithubBackup(
         }
     }
 
-    private val http = OkHttpClient.Builder()
+    private val http = SharedHttp.base.newBuilder()
         .connectTimeout(15, TimeUnit.SECONDS)
         .readTimeout(60, TimeUnit.SECONDS)
         .writeTimeout(60, TimeUnit.SECONDS)
+        .callTimeout(180, TimeUnit.SECONDS)
         .build()
 
     private fun request(url: String, tok: String): Request.Builder =
@@ -120,7 +123,7 @@ class GithubBackup(
                 return null
             }
             val login = try {
-                JSONObject(r.body?.string() ?: "{}").optString("login").trim()
+                JSONObject(SharedHttp.limitedTruncate(r, 256 * 1024).ifEmpty { "{}" }).optString("login").trim()
             } catch (_: Exception) { "" }
             if (login.isEmpty()) {
                 error[0] = ToolResult(false, "GitHub 验证失败：读不到登录名，稍后再试")
@@ -170,7 +173,7 @@ class GithubBackup(
                 when {
                     r.isSuccessful -> {
                         val isPrivate = try {
-                            JSONObject(r.body?.string() ?: "{}")
+                            JSONObject(SharedHttp.limitedTruncate(r, 256 * 1024).ifEmpty { "{}" })
                                 .optBoolean("private", false)
                         } catch (_: Exception) { false }
                         // 公开仓库不放备份（哪怕是密文），换 ap2-backup 私有仓
@@ -204,7 +207,7 @@ class GithubBackup(
                         .get().build()).execute().use { again ->
                         if (again.isSuccessful) {
                             val isPrivate = try {
-                                JSONObject(again.body?.string() ?: "{}")
+                                JSONObject(SharedHttp.limitedTruncate(again, 256 * 1024).ifEmpty { "{}" })
                                     .optBoolean("private", false)
                             } catch (_: Exception) { false }
                             return isPrivate
@@ -247,7 +250,7 @@ class GithubBackup(
                 r.code == 404 -> "" to -1L
                 r.isSuccessful -> {
                     val o = try {
-                        JSONObject(r.body?.string() ?: "{}")
+                        JSONObject(SharedHttp.limitedTruncate(r, 256 * 1024).ifEmpty { "{}" })
                     } catch (_: Exception) { return null }
                     o.optString("sha") to o.optLong("size", -1L)
                 }
@@ -352,7 +355,7 @@ class GithubBackup(
                         .header("Accept", "application/vnd.github.raw+json")
                         .get().build()
                 ).execute().use { r ->
-                    if (r.isSuccessful) r.body?.string() else null
+                    if (r.isSuccessful) SharedHttp.limited(r, MAX_ENVELOPE_BYTES + 1024) else null
                 }
                 if (!raw.isNullOrBlank()) {
                     envelope = raw

@@ -710,15 +710,28 @@ class FloatingDotService : Service() {
         return abs(rawX - cx) < r && abs(rawY - cy) < r
     }
 
+    private var cancelBgNormal: GradientDrawable? = null
+    private var cancelBgActive: GradientDrawable? = null
+    private var lastCancelActive: Boolean? = null
+
     private fun updateCancelZone(active: Boolean) {
+        if (lastCancelActive == active && cancelZone?.background != null) {
+            return
+        }
+        lastCancelActive = active
         cancelZone?.apply {
-            background = cancelBg(active)
+            background = if (active) {
+                cancelBgActive ?: cancelBg(true).also { cancelBgActive = it }
+            } else {
+                cancelBgNormal ?: cancelBg(false).also { cancelBgNormal = it }
+            }
             val s = if (active) 1.14f else 1f
             scaleX = s; scaleY = s
         }
     }
 
     private fun hideCancelZone() {
+        lastCancelActive = null
         cancelZone?.let { runCatching { wm?.removeView(it) } }
         cancelZone = null
         cancelParams = null
@@ -1034,9 +1047,11 @@ class FloatingDotService : Service() {
         }.start()
     }
 
+    private val statusStore by lazy { runCatching { Store(this) }.getOrNull() }
+
     private fun refreshStatus() {
         if (listening || sending) return
-        val store = runCatching { Store(this) }.getOrNull() ?: return
+        val store = statusStore ?: return
         val inbox = runCatching { store.loadNodeInbox() }.getOrNull()
         var latestStatus = ""
         var latestResult = ""
@@ -1054,12 +1069,15 @@ class FloatingDotService : Service() {
             else -> "在线 · 陪你一起 ☁"
         }
         setStatus(text)
-        orb?.busy = text.contains("处理中")
-        orb?.invalidate()
+        val nowBusy = text.contains("处理中")
+        if (orb?.busy != nowBusy) {
+            orb?.busy = nowBusy
+            orb?.invalidate()
+        }
     }
 
     private fun setStatus(text: String) {
-        statusView?.text = text
+        if (statusView?.text?.toString() != text) statusView?.text = text
     }
 
     private fun setBody(text: String) {
@@ -1206,6 +1224,36 @@ private class GlassOrbView(ctx: Context) : View(ctx) {
     }
     private val shine = Paint(Paint.ANTI_ALIAS_FLAG)
     private val path = Path()
+    // 每帧复用，不在 onDraw 里新建 Paint/Path/RectF/颜色数组造 GC 压力
+    private val tmpRect = RectF()
+    private val sparklePath = Path()
+    private val inkPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        color = Color.argb(200, 70, 90, 120)
+        style = Paint.Style.STROKE
+        strokeCap = Paint.Cap.ROUND
+    }
+    private val cheekPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        color = Color.argb(110, 255, 150, 190)
+    }
+    private val starPaint = Paint(Paint.ANTI_ALIAS_FLAG)
+    private val busyPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        color = Color.argb(240, 255, 196, 107)
+    }
+    private val fillColors = intArrayOf(
+        Color.argb(165, 205, 238, 255), Color.argb(205, 110, 185, 242),
+        Color.argb(180, 255, 195, 225), Color.argb(215, 140, 215, 255))
+    private val fillStops = floatArrayOf(0f, 0.42f, 0.72f, 1f)
+    private val glowColors = intArrayOf(
+        Color.argb(80, 150, 210, 255), Color.argb(36, 255, 180, 220),
+        Color.argb(0, 255, 180, 220))
+    private val shineColors = intArrayOf(
+        Color.argb(220, 255, 255, 255), Color.argb(70, 255, 255, 255),
+        Color.argb(0, 255, 255, 255))
+    private val flowColors = intArrayOf(
+        Color.argb(0, 255, 180, 220), Color.argb(120, 255, 180, 220),
+        Color.argb(0, 255, 180, 220))
+    private val glowStops = floatArrayOf(0f, 0.6f, 1f)
+    private val shineStops = floatArrayOf(0f, 0.45f, 1f)
 
     /** 云形路径：在 (x,y,w,h) 盒子里用大小圆团+平底拼一朵云。 */
     private fun cloudPath(x: Float, y: Float, w: Float, h: Float): Path {
@@ -1213,12 +1261,12 @@ private class GlassOrbView(ctx: Context) : View(ctx) {
         val base = y + h * 0.92f
         // 从左下平底起，逆时针绕云团：左小团→中大团→右团→右下
         path.moveTo(x + w * 0.18f, base)
-        path.arcTo(RectF(x, y + h * 0.38f, x + w * 0.42f, base),
-            90f, 180f, false)                                   // 左团
-        path.arcTo(RectF(x + w * 0.24f, y, x + w * 0.76f, y + h * 0.88f),
-            180f, 180f, false)                                  // 中大团
-        path.arcTo(RectF(x + w * 0.58f, y + h * 0.30f, x + w, base),
-            180f, 270f, false)                                  // 右团绕到底，平底收口
+        tmpRect.set(x, y + h * 0.38f, x + w * 0.42f, base)
+        path.arcTo(tmpRect, 90f, 180f, false)                   // 左团
+        tmpRect.set(x + w * 0.24f, y, x + w * 0.76f, y + h * 0.88f)
+        path.arcTo(tmpRect, 180f, 180f, false)                  // 中大团
+        tmpRect.set(x + w * 0.58f, y + h * 0.30f, x + w, base)
+        path.arcTo(tmpRect, 180f, 270f, false)                  // 右团绕到底，平底收口
         path.lineTo(x + w * 0.18f, base)
         path.close()
         return path
@@ -1246,13 +1294,7 @@ private class GlassOrbView(ctx: Context) : View(ctx) {
         fill.shader = LinearGradient(
             cx0 - cloudW * 0.3f + shift, cy0,
             cx0 + cloudW * 1.3f + shift, cy0 + cloudH,
-            intArrayOf(
-                Color.argb(165, 205, 238, 255),
-                Color.argb(205, 110, 185, 242),
-                Color.argb(180, 255, 195, 225),
-                Color.argb(215, 140, 215, 255)
-            ),
-            floatArrayOf(0f, 0.42f, 0.72f, 1f),
+            fillColors, fillStops,
             Shader.TileMode.CLAMP
         )
         stroke.color = Color.argb(225, 255, 255, 255)
@@ -1268,10 +1310,7 @@ private class GlassOrbView(ctx: Context) : View(ctx) {
         if (glowR > 2f) {
             shine.shader = RadialGradient(
                 glowCx, glowCy, glowR,
-                intArrayOf(Color.argb(80, 150, 210, 255),
-                    Color.argb(36, 255, 180, 220),
-                    Color.argb(0, 255, 180, 220)),
-                floatArrayOf(0f, 0.6f, 1f), Shader.TileMode.CLAMP)
+                glowColors, glowStops, Shader.TileMode.CLAMP)
             canvas.drawCircle(glowCx, glowCy, glowR, shine)
         }
         canvas.drawPath(cloud, fill)
@@ -1280,29 +1319,20 @@ private class GlassOrbView(ctx: Context) : View(ctx) {
         canvas.clipPath(cloud)
         shine.shader = RadialGradient(
             cx0 + cloudW * 0.38f, cy0 + cloudH * 0.22f, cloudW * 0.55f,
-            intArrayOf(Color.argb(220, 255, 255, 255),
-                Color.argb(70, 255, 255, 255),
-                Color.argb(0, 255, 255, 255)),
-            floatArrayOf(0f, 0.45f, 1f), Shader.TileMode.CLAMP)
+            shineColors, shineStops, Shader.TileMode.CLAMP)
         canvas.drawRect(cx0, cy0, cx0 + cloudW, cy0 + cloudH, shine)
         // 底部一抹粉色流光，随 phase 慢慢流动
         shine.shader = LinearGradient(
             cx0 + shift, cy0 + cloudH, cx0 + cloudW + shift, cy0 + cloudH * 0.4f,
-            intArrayOf(Color.argb(0, 255, 180, 220),
-                Color.argb(120, 255, 180, 220),
-                Color.argb(0, 255, 180, 220)),
-            null, Shader.TileMode.CLAMP)
+            flowColors, null, Shader.TileMode.CLAMP)
         canvas.drawRect(cx0, cy0, cx0 + cloudW, cy0 + cloudH, shine)
         canvas.restore()
         canvas.drawPath(cloud, stroke)
         if (!edgeMode) drawFace(canvas, cx0, cy0, cloudW, cloudH)
         if (busy) {
             val bx = if (edgeMode) w / 2f else cx0 + cloudW * 0.78f
-            val p = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-                color = Color.argb(240, 255, 196, 107)
-            }
             canvas.drawCircle(bx, cy0 + cloudH * 0.24f,
-                max(2f, cloudH * 0.11f), p)
+                max(2f, cloudH * 0.11f), busyPaint)
         }
         // 流光动画只在完整云朵可见时低频刷新；贴边静止，
         // 不为一截云边每 90ms 重绘渐变抢帧耗电
@@ -1311,37 +1341,34 @@ private class GlassOrbView(ctx: Context) : View(ctx) {
 
     /** 桌宠脸：闭眼弯弯 + 粉腮红 + 小嘴 + 星光点缀（预览图同款）。 */
     private fun drawFace(canvas: Canvas, x: Float, y: Float, w: Float, h: Float) {
-        val ink = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            color = Color.argb(200, 70, 90, 120)
-            style = Paint.Style.STROKE
-            strokeWidth = max(1.2f, h * 0.05f)
-            strokeCap = Paint.Cap.ROUND
-        }
+        val ink = inkPaint.apply { strokeWidth = max(1.2f, h * 0.05f) }
         val eyeY = y + h * 0.58f
         val eyeR = w * 0.055f
         // 两只闭眼：向下弯的小弧
-        canvas.drawArc(RectF(x + w * 0.34f - eyeR, eyeY - eyeR,
-            x + w * 0.34f + eyeR, eyeY + eyeR), 15f, 150f, false, ink)
-        canvas.drawArc(RectF(x + w * 0.62f - eyeR, eyeY - eyeR,
-            x + w * 0.62f + eyeR, eyeY + eyeR), 15f, 150f, false, ink)
+        tmpRect.set(x + w * 0.34f - eyeR, eyeY - eyeR,
+            x + w * 0.34f + eyeR, eyeY + eyeR)
+        canvas.drawArc(tmpRect, 15f, 150f, false, ink)
+        tmpRect.set(x + w * 0.62f - eyeR, eyeY - eyeR,
+            x + w * 0.62f + eyeR, eyeY + eyeR)
+        canvas.drawArc(tmpRect, 15f, 150f, false, ink)
         // 小嘴
-        canvas.drawArc(RectF(x + w * 0.455f, y + h * 0.60f,
-            x + w * 0.505f, y + h * 0.68f), 20f, 140f, false, ink)
+        tmpRect.set(x + w * 0.455f, y + h * 0.60f,
+            x + w * 0.505f, y + h * 0.68f)
+        canvas.drawArc(tmpRect, 20f, 140f, false, ink)
         // 粉腮红
-        val cheek = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            color = Color.argb(110, 255, 150, 190)
-        }
-        canvas.drawOval(RectF(x + w * 0.20f, y + h * 0.60f,
-            x + w * 0.32f, y + h * 0.72f), cheek)
-        canvas.drawOval(RectF(x + w * 0.64f, y + h * 0.60f,
-            x + w * 0.76f, y + h * 0.72f), cheek)
+        tmpRect.set(x + w * 0.20f, y + h * 0.60f,
+            x + w * 0.32f, y + h * 0.72f)
+        canvas.drawOval(tmpRect, cheekPaint)
+        tmpRect.set(x + w * 0.64f, y + h * 0.60f,
+            x + w * 0.76f, y + h * 0.72f)
+        canvas.drawOval(tmpRect, cheekPaint)
         // 星光：右上和左上各一颗四角星，随流光闪
         val tw = 0.55f + 0.45f * Math.sin(phase * Math.PI * 2).toFloat()
-        val star = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        val star = starPaint.apply {
             color = Color.argb((200 * tw).toInt(), 255, 255, 255)
         }
         fun sparkle(cx: Float, cy: Float, r: Float) {
-            val sp = Path()
+            val sp = sparklePath.apply { reset() }
             sp.moveTo(cx, cy - r); sp.lineTo(cx + r * 0.28f, cy - r * 0.28f)
             sp.lineTo(cx + r, cy); sp.lineTo(cx + r * 0.28f, cy + r * 0.28f)
             sp.lineTo(cx, cy + r); sp.lineTo(cx - r * 0.28f, cy + r * 0.28f)

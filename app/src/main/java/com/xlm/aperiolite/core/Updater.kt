@@ -38,7 +38,7 @@ object Updater {
     private val MAGIC = "AP2PATCH1".toByteArray(Charsets.US_ASCII)
 
     private val http: OkHttpClient by lazy {
-        OkHttpClient.Builder()
+        SharedHttp.base.newBuilder()
             .connectTimeout(15, TimeUnit.SECONDS)
             .readTimeout(120, TimeUnit.SECONDS)
             .build()
@@ -125,7 +125,8 @@ object Updater {
                     }
                 }
             }.getOrDefault(false)
-            patchFile.delete()
+            // 半截增量包留着续传，下完/校验坏的才删
+            if (patchFile.length() >= manifest.patchSize) patchFile.delete()
             if (viaPatch && verifyApk(ctx, outApk, manifest)) {
                 return Result.Ready(manifest.versionName, outApk,
                     viaPatch = true, downloadedBytes = manifest.patchSize)
@@ -143,7 +144,8 @@ object Updater {
             sha256Hex(outApk) == manifest.apkSha256
         }.getOrDefault(false)
         if (!ok || !verifyApk(ctx, outApk, manifest)) {
-            outApk.delete()
+            // 没下完的整包留着续传；下完但校验不对的删掉防拼坏
+            if (outApk.length() >= manifest.apkSize) outApk.delete()
             return Result.Failed("更新包下载失败或校验不对，稍后再试")
         }
         return Result.Ready(manifest.versionName, outApk,
@@ -187,7 +189,7 @@ object Updater {
                         "更新清单还没发布（发版时要把 update.json 传到 Release）"
                     else "读更新清单失败（HTTP " + r.code + "）"
                 }
-                val body = r.body?.string()
+                val body = SharedHttp.limited(r, 256 * 1024)
                     ?: return null to "更新清单是空的"
                 val o = try { JSONObject(body) } catch (_: Exception) {
                     return null to "更新清单格式不对"
@@ -223,7 +225,7 @@ object Updater {
         val req = Request.Builder().url(FALLBACK_GRADLE_URL).build()
         http.newCall(req).execute().use { r ->
             if (!r.isSuccessful) null
-            else r.body?.string()?.let {
+            else SharedHttp.limited(r, 256 * 1024)?.let {
                 Regex("""versionName="(\d+\.\d+\.\d+)"""")
                     .find(it)?.groupValues?.get(1)
             }
@@ -232,16 +234,22 @@ object Updater {
 
     private fun download(url: String, dest: File, expectedSize: Long,
                          onPct: (Int) -> Unit) {
-        val req = Request.Builder().url(url).build()
-        http.newCall(req).execute().use { r ->
+        // 断点续传：已有半截且小于预期就带 Range，206 才 append，
+        // 200 截断重下；最终大小+SHA-256 校验兜底，拼坏不安装
+        val existing = if (expectedSize > 0 && dest.exists() &&
+            dest.length() in 1 until expectedSize) dest.length() else 0L
+        val reqBuilder = Request.Builder().url(url)
+        if (existing > 0) reqBuilder.header("Range", "bytes=$existing-")
+        http.newCall(reqBuilder.build()).execute().use { r ->
             check(r.isSuccessful) { "HTTP ${r.code}" }
             val body = r.body ?: error("空响应")
+            val resume = existing > 0 && r.code == 206
             val total = if (expectedSize > 0) expectedSize
                 else body.contentLength()
             body.byteStream().use { input ->
-                FileOutputStream(dest).use { out ->
+                FileOutputStream(dest, resume).use { out ->
                     val buf = ByteArray(64 * 1024)
-                    var done = 0L
+                    var done = if (resume) existing else 0L
                     var lastPct = -1
                     while (true) {
                         val n = input.read(buf)

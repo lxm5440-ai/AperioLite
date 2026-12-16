@@ -60,8 +60,9 @@
                 <category android:name="android.intent.category.LAUNCHER"/>
             </intent-filter>
         </activity>
-        <!-- 两个独立内置浏览器：各一个进程+各自数据目录，登录状态互不相通、
-             落盘记住不用每次重登。通用一个，Muse 网页一个 -->
+        <!-- 通用浏览器独立进程+自己数据目录；Muse 网页在主进程，
+             与对话界面内嵌的 Muse 网页共用数据目录和登录状态，
+             登一次记住不用每次重登 -->
         <activity android:name=".ui.GeneralBrowserActivity" android:exported="false"
             android:label="通用浏览器"
             android:process=":browser_general"
@@ -69,7 +70,6 @@
             android:windowSoftInputMode="adjustResize"/>
         <activity android:name=".ui.MuseBrowserActivity" android:exported="false"
             android:label="Muse 网页"
-            android:process=":browser_muse"
             android:configChanges="orientation|screenSize|keyboardHidden"
             android:windowSoftInputMode="adjustResize"/>
         <!-- 扫码竖屏：覆盖 ZXing 默认横屏 -->
@@ -79,7 +79,14 @@
             android:theme="@style/zxing_CaptureTheme"
             android:windowSoftInputMode="stateAlwaysHidden"/>
         <receiver android:name=".tools.AlarmReceiver" android:exported="false"/>
-        <!-- 桌面小组件：说话/圈选/Muse + 可编辑快捷（侧边栏快捷前 4 个） -->
+        <!-- 小组件输入小窗：点桌面输入条弹出打字，发送进 AP 自动发 -->
+        <activity android:name=".ui.WidgetInputActivity" android:exported="false"
+            android:label="发给 Aperio"
+            android:excludeFromRecents="true"
+            android:configChanges="orientation|screenSize|keyboardHidden"
+            android:theme="@android:style/Theme.Translucent.NoTitleBar"
+            android:windowSoftInputMode="stateVisible|adjustResize"/>
+        <!-- 桌面小组件：输入/打开AP/说话/圈选 + 可编辑快捷（侧边栏快捷前 4 个） -->
         <receiver android:name=".ui.DesktopWidget" android:exported="false"
             android:label="Aperio">
             <intent-filter>

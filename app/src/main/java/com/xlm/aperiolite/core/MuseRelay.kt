@@ -49,10 +49,13 @@ object MuseRelay {
         val size: Long, val base64: String
     )
 
-    private val http = OkHttpClient.Builder()
+    private val http = SharedHttp.base.newBuilder()
         .connectTimeout(15, TimeUnit.SECONDS)
         .readTimeout(60, TimeUnit.SECONDS)
         .writeTimeout(120, TimeUnit.SECONDS)
+        // 整请求上限：慢滴响应以前能长期占住中转锁，后面的发送/
+        // 同步全排队。附件上传也在这个客户端，放宽到 180 秒
+        .callTimeout(180, TimeUnit.SECONDS)
         .build()
 
     /**
@@ -139,13 +142,24 @@ object MuseRelay {
         return secret
     }
 
+    // 派生密钥缓存：PBKDF2 12 万轮很贵，轮询每秒解密同一份队列
+    // 以前每轮都重派生。只缓存最近一份（密钥指纹+盐 -> 派生键），
+    // 不存明文密钥；换配对/换盐自动失效重派生。
+    @Volatile private var cachedKeyId: String = ""
+    @Volatile private var cachedKey: SecretKeySpec? = null
+
     private fun key(secret: String, salt: ByteArray): SecretKeySpec {
+        val id = sha256Hex(secret) + ":" +
+            Base64.encodeToString(salt, Base64.NO_WRAP)
+        cachedKey?.let { if (id == cachedKeyId) return it }
         val spec = PBEKeySpec(secret.toCharArray(), salt, 120_000, 256)
         try {
             val raw = SecretKeyFactory.getInstance("PBKDF2WithHmacSHA256")
                 .generateSecret(spec).encoded
             try {
-                return SecretKeySpec(raw, "AES")
+                val k = SecretKeySpec(raw, "AES")
+                cachedKeyId = id; cachedKey = k
+                return k
             } finally {
                 raw.fill(0)
             }
@@ -387,18 +401,38 @@ object MuseRelay {
      */
     fun pullOnly(store: Store): Boolean = locked { pullOnlyLocked(store) }
 
+    @Volatile private var lastPullFingerprint: String = ""
+    @Volatile private var lastSyncFingerprint: String = ""
+    @Volatile private var lastPcFingerprint: String = ""
+    internal fun pcFingerprint(): String = lastPcFingerprint
+    internal fun setPcFingerprint(v: String) { lastPcFingerprint = v }
+
     private fun pullOnlyLocked(store: Store): Boolean {
         if (!hasPairing(store)) return false
         val secret = store.museRelaySecret
         return try {
             val remoteText = museTransport(store, QUEUE_FILE).remote
+            // 云端队列没变：跳过解密/合并/写盘（以前 1 秒一轮全做，
+            // PBKDF2+JSON+SharedPreferences 写盘把电和帧都吃掉）。
+            // 本地新任务本来就在本地队列里，不靠这次合并保留。
+            val fp = sha256Hex(secret) + ":" +
+                sha256Hex(remoteText ?: "")
+            if (fp == lastPullFingerprint) {
+                if (System.currentTimeMillis() - store.museRelayLastSync > 30_000) {
+                    store.museRelayLastSync = System.currentTimeMillis()
+                }
+                return true
+            }
             val remote = if (remoteText.isNullOrBlank()) JSONArray() else {
                 val plain = decrypt(secret, remoteText) ?: return false
                 runCatching { JSONArray(plain) }.getOrElse { JSONArray() }
             }
             store.saveNodeInbox(merge(store.loadNodeInbox(), remote))
+            lastPullFingerprint = fp
             store.museRelayLastSync = System.currentTimeMillis()
-            store.museRelayStatus = "已同步"
+            if (store.museRelayStatus != "已同步") {
+                store.museRelayStatus = "已同步"
+            }
             true
         } catch (e: Exception) {
             false
@@ -425,6 +459,13 @@ object MuseRelay {
             try {
                 val transport = museTransport(store, QUEUE_FILE)
                 val remoteText = transport.remote
+                val localNow = store.loadNodeInbox()
+                val syncFp = sha256Hex(secret) + ":" +
+                    sha256Hex(remoteText ?: "") + ":" +
+                    sha256Hex(localNow.toString())
+                if (syncFp == lastSyncFingerprint) {
+                    return true to "Muse 已连接，同步完成"
+                }
                 val remote = if (remoteText.isNullOrBlank()) JSONArray() else {
                     val plain = decrypt(secret, remoteText)
                         ?: return false to
@@ -432,20 +473,34 @@ object MuseRelay {
                     runCatching { JSONArray(plain) }
                         .getOrElse { JSONArray() }
                 }
-                val merged = merge(store.loadNodeInbox(), remote)
+                val merged = merge(localNow, remote)
                 if (!remoteText.isNullOrBlank() &&
                         sameQueue(merged, remote)) {
                     store.saveNodeInbox(merged)
+                    lastSyncFingerprint = sha256Hex(secret) + ":" +
+                        sha256Hex(remoteText ?: "") + ":" +
+                        sha256Hex(store.loadNodeInbox().toString())
+                    lastPullFingerprint = sha256Hex(secret) + ":" +
+                        sha256Hex(remoteText ?: "")
                     store.museRelayLastSync = System.currentTimeMillis()
-                    store.museRelayStatus = "已同步"
+                    if (store.museRelayStatus != "已同步") {
+                        store.museRelayStatus = "已同步"
+                    }
                     return true to "Muse 已连接，同步完成"
                 }
                 val outcome =
                     transport.upload(encrypt(secret, merged.toString()))
                 if (outcome.error == null) {
                     store.saveNodeInbox(merged)
+                    lastSyncFingerprint = sha256Hex(secret) + ":" +
+                        sha256Hex(remoteText ?: "") + ":" +
+                        sha256Hex(store.loadNodeInbox().toString())
+                    lastPullFingerprint = sha256Hex(secret) + ":" +
+                        sha256Hex(remoteText ?: "")
                     store.museRelayLastSync = System.currentTimeMillis()
-                    store.museRelayStatus = "已同步"
+                    if (store.museRelayStatus != "已同步") {
+                        store.museRelayStatus = "已同步"
+                    }
                     return true to "Muse 已连接，同步完成"
                 }
                 if (!outcome.conflict) return false to outcome.error
@@ -461,7 +516,7 @@ object MuseRelay {
         return false to lastErr
     }
 
-    private fun sha256Hex(text: String): String =
+    internal fun sha256Hex(text: String): String =
         MessageDigest.getInstance("SHA-256")
             .digest(text.toByteArray(Charsets.UTF_8))
             .joinToString("") { "%02x".format(it) }
@@ -649,7 +704,7 @@ object MuseRelay {
         }
         val remote = http.newCall(req().get().build()).execute().use { r ->
             when {
-                r.isSuccessful -> r.body?.string()?.takeIf { it.isNotBlank() }
+                r.isSuccessful -> SharedHttp.limited(r, 48L * 1024 * 1024)?.takeIf { it.isNotBlank() }
                 r.code == 404 -> null
                 else -> throw IllegalStateException("http")
             }
@@ -698,7 +753,7 @@ object MuseRelay {
         val remote = get.use {
             when {
                 it.isSuccessful -> {
-                    val o = JSONObject(it.body?.string() ?: "{}")
+                    val o = JSONObject(SharedHttp.limited(it, 48L * 1024 * 1024) ?: "{}")
                     sha = o.optString("sha").ifEmpty { null }
                     val content = o.optString("content")
                         .replace("\n", "")
@@ -709,7 +764,7 @@ object MuseRelay {
                                 "application/vnd.github.raw+json")
                                 .get().build()
                         ).execute().use { r ->
-                            if (r.isSuccessful) r.body?.string() else null
+                            if (r.isSuccessful) SharedHttp.limited(r, 48L * 1024 * 1024) else null
                         }
                         raw?.takeIf { text -> text.isNotBlank() }
                     } else String(

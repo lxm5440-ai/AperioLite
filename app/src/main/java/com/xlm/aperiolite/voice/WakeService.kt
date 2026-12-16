@@ -217,6 +217,12 @@ class WakeService : Service() {
             // 必须先释放待命录音、再启动确认识别：
             // 两边同时占麦克风，识别会直接报错/听不到（麦有反应、AP 没反应）
             if (triggered && running) main.post { checkWakeWord() }
+            else if (running && !checking) {
+                // 录音出错（麦被占/路由切换）以前静默死亡：通知还显示
+                // 待命、实际喊破喉咙没反应。退避 5 秒自恢复
+                thread = null
+                main.postDelayed({ startStandby() }, 5000L)
+            }
         }.apply { isDaemon = true; start() }
     }
 

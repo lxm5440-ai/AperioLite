@@ -68,6 +68,14 @@ object PcRelay {
                 val transport =
                     MuseRelay.transport(store, "ap2-pc-queue.enc")
                 val remoteText = transport.remote
+                // 云端+本地都没变就跳过解密/合并/写盘（心跳在线时刻
+                // 上次已记）；本地有新命令指纹就变，不会漏发
+                val fp = MuseRelay.sha256Hex(secret) + ":" +
+                    MuseRelay.sha256Hex(remoteText ?: "") + ":" +
+                    MuseRelay.sha256Hex(store.loadPcQueue().toString())
+                if (fp == MuseRelay.pcFingerprint()) {
+                    return true to "电脑云端中转已同步"
+                }
                 val remote = if (remoteText.isNullOrBlank()) JSONArray() else {
                     val plain = MuseRelay.decrypt(secret, remoteText)
                         ?: return false to
@@ -85,6 +93,10 @@ object PcRelay {
                 }
                 if (outcome.error == null) {
                     store.savePcQueue(merged)
+                    MuseRelay.setPcFingerprint(
+                        MuseRelay.sha256Hex(secret) + ":" +
+                            MuseRelay.sha256Hex(remoteText ?: "") + ":" +
+                            MuseRelay.sha256Hex(store.loadPcQueue().toString()))
                     store.pcRelayLastSync = System.currentTimeMillis()
                     for (i in 0 until merged.length()) {
                         val o = merged.optJSONObject(i) ?: continue
@@ -210,9 +222,10 @@ object PcRelay {
                            confirmed: Boolean): Pair<Boolean, String>? {
         val addr = store.pcAddress.trim()
         if (!addr.contains(":")) return null
-        val client = OkHttpClient.Builder()
+        val client = SharedHttp.base.newBuilder()
             .connectTimeout(2, TimeUnit.SECONDS)
-            .readTimeout(30, TimeUnit.SECONDS).build()
+            .readTimeout(30, TimeUnit.SECONDS)
+            .callTimeout(45, TimeUnit.SECONDS).build()
         fun req(path: String) = Request.Builder()
             .url("http://$addr$path").apply {
                 if (store.pcPairCode.isNotEmpty()) {
@@ -233,7 +246,7 @@ object PcRelay {
                 .post(body.toRequestBody(
                     "application/json".toMediaType())).build())
                 .execute().use { resp ->
-                    val out = resp.body?.string().orEmpty()
+                    val out = SharedHttp.limitedTruncate(resp, 2 * 1024 * 1024)
                     if (!resp.isSuccessful) return@use null
                     store.pcRoute = "lan"
                     store.pcRouteLatencyMs = latency

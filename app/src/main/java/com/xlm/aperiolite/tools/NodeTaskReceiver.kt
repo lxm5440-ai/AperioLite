@@ -1,5 +1,7 @@
 package com.xlm.aperiolite.tools
 
+import com.xlm.aperiolite.core.SharedHttp
+
 import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
@@ -21,7 +23,7 @@ class NodeTaskReceiver : BroadcastReceiver() {
                 val store = Store(ctx)
                 val addr = store.pcAddress.trim()
                 if (addr.isNotEmpty()) {
-                    val client = OkHttpClient.Builder()
+                    val client = SharedHttp.base.newBuilder()
                         .connectTimeout(10, TimeUnit.SECONDS)
                         .readTimeout(20, TimeUnit.SECONDS).build()
                     val body = JSONObject().put("cmd", cmd).toString()

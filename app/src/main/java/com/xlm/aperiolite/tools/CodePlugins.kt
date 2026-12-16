@@ -1,5 +1,7 @@
 package com.xlm.aperiolite.tools
 
+import com.xlm.aperiolite.core.SharedHttp
+
 import android.content.Context
 import android.os.Handler
 import android.os.Looper
@@ -210,16 +212,27 @@ object CodePluginStore {
 
     private fun parseZip(fileName: String, bytes: ByteArray): Pair<CodePlugin?, String> {
         val entries = mutableMapOf<String, ByteArray>()
-        var total = 0
+        var total = 0L
+        var count = 0
         ZipInputStream(ByteArrayInputStream(bytes)).use { zip ->
             var e = zip.nextEntry
             while (e != null) {
                 if (!e.isDirectory) {
-                    val data = zip.readBytes()
-                    total += data.size
-                    if (total > 4 * 1024 * 1024)
-                        return null to "插件包解压后超过 4MB，未添加"
-                    entries[e.name.trimStart('/')] = data
+                    if (++count > 200)
+                        return null to "插件包文件太多，未添加"
+                    // 流式累计：以前 readBytes() 先把整个条目读进内存
+                    // 才查 4MB，高压缩比条目能直接 OOM 闪退（Error 兜不住）
+                    val out = java.io.ByteArrayOutputStream()
+                    val buf = ByteArray(8192)
+                    while (true) {
+                        val n = zip.read(buf)
+                        if (n < 0) break
+                        total += n
+                        if (total > 4 * 1024 * 1024)
+                            return null to "插件包解压后超过 4MB，未添加"
+                        out.write(buf, 0, n)
+                    }
+                    entries[e.name.trimStart('/')] = out.toByteArray()
                 }
                 e = zip.nextEntry
             }
@@ -371,12 +384,12 @@ object ScriptEngine {
         if (!url.startsWith("https://"))
             return ToolResult(false, "脚本联网只允许 https 地址，未请求")
         return try {
-            val client = OkHttpClient.Builder()
+            val client = SharedHttp.base.newBuilder()
                 .connectTimeout(5, TimeUnit.SECONDS)
                 .readTimeout(5, TimeUnit.SECONDS).build()
             client.newCall(Request.Builder().url(url)
                 .header("User-Agent", "Aperio-script").build()).execute().use { resp ->
-                    val body = resp.body?.string().orEmpty().take(20_000)
+                    val body = SharedHttp.limitedTruncate(resp, 64 * 1024).take(20_000)
                     if (resp.isSuccessful) ToolResult(true, body)
                     else ToolResult(false, "请求失败（代码 " + resp.code + "）")
                 }

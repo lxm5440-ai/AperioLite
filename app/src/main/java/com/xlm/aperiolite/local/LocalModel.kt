@@ -1,5 +1,7 @@
 package com.xlm.aperiolite.local
 
+import com.xlm.aperiolite.core.SharedHttp
+
 import android.content.Context
 import com.xlm.aperiolite.core.Stop
 import com.xlm.aperiolite.data.Msg
@@ -77,20 +79,34 @@ object LocalModels {
         ctx: Context, info: LocalModelInfo,
         onProgress: (Int) -> Unit, onDone: (String) -> Unit
     ) {
+        synchronized(downloading) {
+            if (!downloading.add(info.fileName)) {
+                onDone("正在下载这个模型，等它下完"); return
+            }
+        }
         Thread {
+          try {
             val dest = file(ctx, info)
             val part = File(dest.parentFile, dest.name + ".part")
             val result = try {
-                val client = OkHttpClient.Builder()
+                val client = SharedHttp.base.newBuilder()
                     .connectTimeout(20, TimeUnit.SECONDS)
                     .readTimeout(60, TimeUnit.SECONDS).build()
-                val req = Request.Builder().url(info.url).build()
-                client.newCall(req).execute().use { r ->
+                // 断点续传：弱网断在 90% 不再从头下数百 MB。
+                // 带 Range，服务器回 206 才 append，回 200 就截断重下，
+                // 最终仍验大小+GGUF 头，拼坏了绝不改名成正式文件
+                val existing = if (part.exists() &&
+                    part.length() in 1 until info.sizeBytes) part.length() else 0L
+                val reqBuilder = Request.Builder().url(info.url)
+                if (existing > 0) reqBuilder.header("Range", "bytes=$existing-")
+                client.newCall(reqBuilder.build()).execute().use { r ->
                     if (!r.isSuccessful) return@use "失败：下载源返回 " + r.code
                     val body = r.body ?: return@use "失败：下载源没给文件"
-                    val total = body.contentLength().takeIf { it > 0 } ?: info.sizeBytes
-                    var done = 0L; var lastPct = -1
-                    part.outputStream().use { out ->
+                    val resume = existing > 0 && r.code == 206
+                    val total = info.sizeBytes
+                    var done = if (resume) existing else 0L
+                    var lastPct = -1
+                    java.io.FileOutputStream(part, resume).use { out ->
                         body.byteStream().use { input ->
                             val buf = ByteArray(256 * 1024)
                             while (true) {
@@ -102,7 +118,11 @@ object LocalModels {
                             }
                         }
                     }
-                    if (done != info.sizeBytes || !isGguf(part)) {
+                    if (done != info.sizeBytes) {
+                        // 没下完保留 .part，下次续传；超了/拼坏才删
+                        if (done > info.sizeBytes) part.delete()
+                        "失败：下载中断，再点一次会接着下"
+                    } else if (!isGguf(part)) {
                         part.delete(); "失败：文件不完整，再下一次"
                     } else {
                         if (dest.exists()) dest.delete()
@@ -110,16 +130,25 @@ object LocalModels {
                     }
                 }
             } catch (e: Exception) {
-                part.delete()
-                "失败：网络不通或下载中断"
+                // 保留半截 .part 供续传，不删
+                "失败：网络中断，再点一次会接着下"
             }
             onDone(result)
+          } finally {
+            synchronized(downloading) { downloading.remove(info.fileName) }
+          }
         }.start()
     }
+
+    private val downloading = mutableSetOf<String>()
 }
 
 /** 本机推理：llama.cpp 加载 GGUF，流式出字，停止立即关迭代器。 */
 object LocalEngine {
+    // 推理单飞锁：同一 LlamaModel 不许并发 generate/close，
+    // 停止后立刻重发、切模型、删模型都排队等旧迭代真退出，
+    // 防原生层 use-after-close 崩溃（Java 层 catch 救不回来）
+    private val inferenceLock = java.util.concurrent.locks.ReentrantLock()
     @Volatile private var model: LlamaModel? = null
     @Volatile private var loadedPath: String = ""
     @Volatile private var running: LlamaIterable? = null
@@ -131,10 +160,13 @@ object LocalEngine {
 
     fun unload() {
         stop()
-        synchronized(this) {
-            try { model?.close() } catch (_: Throwable) { }
-            model = null; loadedPath = ""
-        }
+        inferenceLock.lock()
+        try {
+            synchronized(this) {
+                try { model?.close() } catch (_: Throwable) { }
+                model = null; loadedPath = ""
+            }
+        } finally { inferenceLock.unlock() }
     }
 
     private fun load(path: String): LlamaModel = synchronized(this) {
@@ -144,7 +176,8 @@ object LocalEngine {
         val params = ModelParameters()
             .setModel(path)
             .setCtxSize(4096)
-            .setThreads(4)
+            .setThreads((Runtime.getRuntime().availableProcessors() - 2)
+                .coerceIn(2, 6))
             .setThreadsBatch(4)
             .setGpuLayers(0)
             .enableJinja()
@@ -160,6 +193,8 @@ object LocalEngine {
         onChunk: (String) -> Unit, onDone: () -> Unit, onErr: (String) -> Unit
     ) {
         Thread {
+          inferenceLock.lock()
+          try {
             try {
                 val f = File(path)
                 if (!f.isFile || f.length() < 1024 * 1024) {
@@ -209,6 +244,7 @@ object LocalEngine {
                 if (Stop.stopped) onDone()
                 else onErr("本地模型失败：文件可能不对或内存不够")
             }
+          } finally { inferenceLock.unlock() }
         }.start()
     }
 }

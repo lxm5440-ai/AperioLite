@@ -10,7 +10,9 @@ import java.net.NetworkInterface
 import java.net.ServerSocket
 import java.net.Socket
 import java.net.URLDecoder
-import java.util.concurrent.Executors
+import java.util.concurrent.ArrayBlockingQueue
+import java.util.concurrent.ThreadPoolExecutor
+import java.util.concurrent.TimeUnit
 
 /** Aperio 本机节点服务：用户手动开才监听，配对码授权。给 Muse/电脑/旧手机下任务、回结果、传文件。 */
 object NodeServer {
@@ -18,7 +20,11 @@ object NodeServer {
     @Volatile var running = false
         private set
     private var socket: ServerSocket? = null
-    private val pool = Executors.newCachedThreadPool()
+    // 有界线程池：以前无界缓存池，局域网慢连接每 14 秒滴一字节
+    // 就能长期占线程，开多条即线程爆炸。满了直接关连接
+    private val pool = ThreadPoolExecutor(
+        4, 4, 60, TimeUnit.SECONDS, ArrayBlockingQueue(16),
+        ThreadPoolExecutor.AbortPolicy())
 
     fun addresses(): List<String> = try {
         NetworkInterface.getNetworkInterfaces().toList().flatMap { ni ->
@@ -49,7 +55,11 @@ object NodeServer {
                 while (running) {
                     try {
                         val client = ss.accept()
-                        pool.execute { handle(ctx, client) }
+                        try {
+                            pool.execute { handle(ctx, client) }
+                        } catch (_: Exception) {
+                            runCatching { client.close() }
+                        }
                     } catch (_: Exception) {
                         if (running) Thread.sleep(200)
                     }
@@ -81,7 +91,10 @@ object NodeServer {
             val input = java.io.BufferedInputStream(client.getInputStream())
             val headerBytes = java.io.ByteArrayOutputStream()
             var matched = 0
+            val headerDeadline = System.currentTimeMillis() + 15_000
             while (true) {
+                // 总截止时间：单次 read 超时挡不住慢滴连接长期占线程
+                if (System.currentTimeMillis() > headerDeadline) return
                 val b = input.read()
                 if (b < 0) break
                 headerBytes.write(b)
@@ -128,18 +141,46 @@ object NodeServer {
                 reply(out, 401, JSONObject().put("ok", false)
                     .put("error", "配对码不对").toString()); return
             }
-            val bodyBytes = if (contentLength > 0) {
-                val size = contentLength.coerceAtMost(50 * 1024 * 1024)
-                val buf = ByteArray(size)
+            val isUpload = method == "POST" && path == "/upload"
+            val bodyLimit = if (isUpload) 50 * 1024 * 1024 else 1024 * 1024
+            if (contentLength > bodyLimit) {
+                reply(out, 413, JSONObject().put("ok", false)
+                    .put("error", "内容太大").toString()); return
+            }
+            // 上传边读边写文件，不整包进内存、更不转 UTF-8 字符串；
+            // 其余接口限 1MB 才读成字符串
+            var uploadFile: File? = null
+            val bodyBytes = if (isUpload && contentLength > 0) {
+                val name = (query["filename"] ?: "file")
+                    .replace(Regex("[^A-Za-z0-9._-]"), "_").take(80)
+                val dir = File(ctx.filesDir, "node-files").apply { mkdirs() }
+                val f = File(dir, name)
+                uploadFile = f
+                f.outputStream().use { sink ->
+                    val buf = ByteArray(64 * 1024)
+                    var left = contentLength
+                    val deadline = System.currentTimeMillis() + 120_000
+                    while (left > 0) {
+                        if (System.currentTimeMillis() > deadline) break
+                        val n = input.read(buf, 0, minOf(buf.size, left))
+                        if (n < 0) break
+                        sink.write(buf, 0, n); left -= n
+                    }
+                }
+                ByteArray(0)
+            } else if (contentLength > 0) {
+                val buf = ByteArray(contentLength)
                 var read = 0
-                while (read < size) {
-                    val n = input.read(buf, read, size - read)
+                val deadline = System.currentTimeMillis() + 30_000
+                while (read < contentLength) {
+                    if (System.currentTimeMillis() > deadline) break
+                    val n = input.read(buf, read, contentLength - read)
                     if (n < 0) break
                     read += n
                 }
                 buf.copyOf(read)
             } else ByteArray(0)
-            val body = String(bodyBytes, Charsets.UTF_8)
+            val body = if (isUpload) "" else String(bodyBytes, Charsets.UTF_8)
             when {
                 method == "GET" && path == "/status" -> reply(out, 200,
                     JSONObject().put("ok", true).put("app", "AP2")
@@ -204,12 +245,12 @@ object NodeServer {
                         .put("files", JSONArray(names)).toString())
                 }
                 method == "POST" && path == "/upload" -> {
-                    val name = (query["filename"] ?: "file")
-                        .replace(Regex("[^A-Za-z0-9._-]"), "_").take(80)
-                    val dir = File(ctx.filesDir, "node-files").apply { mkdirs() }
-                    File(dir, name).writeBytes(bodyBytes)
-                    reply(out, 200, JSONObject().put("ok", true)
-                        .put("name", name).toString())
+                    val f = uploadFile
+                    if (f == null || f.length() == 0L) {
+                        reply(out, 400, JSONObject().put("ok", false)
+                            .put("error", "没收到文件内容").toString())
+                    } else reply(out, 200, JSONObject().put("ok", true)
+                        .put("name", f.name).toString())
                 }
                 else -> reply(out, 404, JSONObject().put("ok", false)
                     .put("error", "没有这个接口").toString())

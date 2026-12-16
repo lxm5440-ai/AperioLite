@@ -1,5 +1,7 @@
 package com.xlm.aperiolite.tools
 
+import com.xlm.aperiolite.core.SharedHttp
+
 import android.content.ContentValues
 import android.content.Context
 import android.net.Uri
@@ -78,14 +80,22 @@ object TerminalEngine {
         "ssh" to "远程登录", "scp" to "远程传文件", "rsync" to "同步文件"
     )
 
-    @Volatile private var cancelFlag = false
-    @Volatile private var currentProc: Process? = null
-    @Volatile private var currentCall: okhttp3.Call? = null
+    // 每次运行一个独立 session：以前 cancel/proc/call 是全局单例，
+    // 终端窗口与聊天终端并发时互相覆盖，停止可能杀错或杀不到，
+    // 新一轮还会把已取消的另一轮“复活”
+    private class Session {
+        @Volatile var cancelled = false
+        @Volatile var proc: Process? = null
+        @Volatile var call: okhttp3.Call? = null
+    }
+    private val sessions =
+        java.util.Collections.newSetFromMap(
+            java.util.concurrent.ConcurrentHashMap<Session, Boolean>())
 
     fun cancel() {
-        cancelFlag = true
-        runCatching { currentCall?.cancel() }
-        runCatching { currentProc?.destroyForcibly() }
+        sessions.forEach { it.cancelled = true
+            runCatching { it.call?.cancel() }
+            runCatching { it.proc?.destroyForcibly() } }
     }
 
     /** 按引号切词，够 curl/wget 参数用。 */
@@ -205,12 +215,24 @@ object TerminalEngine {
         ctx: Context, cmd: String, cwd: File, timeoutSec: Int,
         onProgress: (String) -> Unit = {}
     ): Result {
-        cancelFlag = false
+        val session = Session()
+        sessions += session
+        try {
+            return runSession(ctx, cmd, cwd, timeoutSec, onProgress, session)
+        } finally {
+            sessions -= session
+        }
+    }
+
+    private fun runSession(
+        ctx: Context, cmd: String, cwd: File, timeoutSec: Int,
+        onProgress: (String) -> Unit, session: Session
+    ): Result {
         val trimmed = cmd.trim()
         if (trimmed.isEmpty()) return Result(false, "没输入命令")
         val (danger, reason) = dangerOf(trimmed)
         if (danger == Danger.BLOCKED) return Result(false, reason)
-        if (isDownload(trimmed)) return download(ctx, trimmed, cwd, onProgress)
+        if (isDownload(trimmed)) return download(ctx, trimmed, cwd, onProgress, session)
         unknownHead(trimmed)?.let {
             return Result(false, "不认识命令「" + it +
                 "」。输入 help 看常用命令，更多命令装 Termux 后在终端方式里选它")
@@ -243,7 +265,7 @@ object TerminalEngine {
                         "/system/bin:/system/xbin:/vendor/bin:" +
                             (environment()["PATH"] ?: "")
                 }.start()
-            currentProc = proc
+            session.proc = proc
             // 边跑边读，输出再多也不堵死
             val buf = StringBuilder()
             val reader = Thread {
@@ -253,7 +275,9 @@ object TerminalEngine {
                         while (true) {
                             val n = r.read(chunk)
                             if (n < 0) break
-                            if (buf.length < 60000) buf.append(chunk, 0, n)
+                            synchronized(buf) {
+                                if (buf.length < 60000) buf.append(chunk, 0, n)
+                            }
                         }
                     }
                 }
@@ -263,14 +287,15 @@ object TerminalEngine {
             if (!done) {
                 proc.destroyForcibly()
                 reader.join(500)
-                currentProc = null
-                return Result(false, buf.toString().take(4000) +
+                session.proc = null
+                return Result(false, synchronized(buf) { buf.toString() }
+                    .take(4000) +
                     "\n超时（" + timeoutSec + " 秒）已停，可调大超时再跑")
             }
             reader.join(1000)
-            currentProc = null
-            if (cancelFlag) return Result(false, "已停止")
-            val out = buf.toString().take(6000)
+            session.proc = null
+            if (session.cancelled) return Result(false, "已停止")
+            val out = synchronized(buf) { buf.toString() }.take(6000)
             val code = proc.exitValue()
             when {
                 code == 0 -> Result(true, out.ifBlank { "(无输出)" })
@@ -281,7 +306,7 @@ object TerminalEngine {
                     "\n[退出码 " + code + "]")
             }
         } catch (e: Exception) {
-            currentProc = null
+            session.proc = null
             Result(false, "启动失败：" + (e.message ?: "本机终端不可用"))
         }
     }
@@ -304,7 +329,7 @@ object TerminalEngine {
     /** curl/wget/download 内置下载：默认存系统下载目录，报进度和结果。 */
     private fun download(
         ctx: Context, cmd: String, cwd: File,
-        onProgress: (String) -> Unit
+        onProgress: (String) -> Unit, session: Session
     ): Result {
         val tokens = tokenize(cmd)
         val head = tokens.firstOrNull() ?: return Result(false, "没输入命令")
@@ -351,7 +376,7 @@ object TerminalEngine {
             "说清网址，如 curl https://example.com/a.zip -O")
         if (!url.startsWith("http://") && !url.startsWith("https://"))
             return Result(false, "只支持 http/https 网址，未下载")
-        val client = OkHttpClient.Builder()
+        val client = SharedHttp.base.newBuilder()
             .connectTimeout(15, TimeUnit.SECONDS)
             .readTimeout(60, TimeUnit.SECONDS)
             .build()
@@ -360,7 +385,7 @@ object TerminalEngine {
         headers.forEach { (k, v) -> reqBuilder.header(k, v) }
         if (headOnly) reqBuilder.head()
         val call = client.newCall(reqBuilder.build())
-        currentCall = call
+        session.call = call
         return try {
             call.execute().use { resp ->
                 if (!resp.isSuccessful)
@@ -389,7 +414,7 @@ object TerminalEngine {
                     }
                     val text = String(bytes, Charsets.UTF_8)
                     val binary = text.count { it.code < 9 || it.code in 14..31 }
-                    currentCall = null
+                    session.call = null
                     return if (binary > text.length / 20 + 10)
                         Result(true, "这是二进制文件（" + fmtSize(total) +
                             "），加 -O 存到下载目录")
@@ -439,7 +464,7 @@ object TerminalEngine {
                     body.byteStream().use { input ->
                         val chunk = ByteArray(65536)
                         while (true) {
-                            if (cancelFlag) throw InterruptedException("已停止")
+                            if (session.cancelled) throw InterruptedException("已停止")
                             val n = input.read(chunk)
                             if (n < 0) break
                             out.write(chunk, 0, n)
@@ -466,7 +491,7 @@ object TerminalEngine {
                     }
                     runCatching { ctx.contentResolver.update(uri, done, null, null) }
                 }
-                currentCall = null
+                session.call = null
                 val where = when {
                     explicitPath -> targetFile?.absolutePath ?: saveName
                     mediaUri != null -> "下载/" + saveName
@@ -475,11 +500,11 @@ object TerminalEngine {
                 Result(true, "已下载到 " + where + "（" + fmtSize(written) + "）")
             }
         } catch (e: InterruptedException) {
-            currentCall = null
+            session.call = null
             Result(false, "已停止下载")
         } catch (e: Exception) {
-            currentCall = null
-            if (cancelFlag) Result(false, "已停止下载")
+            session.call = null
+            if (session.cancelled) Result(false, "已停止下载")
             else Result(false, "下载失败：" + (e.message ?: "检查网络和网址"))
         }
     }

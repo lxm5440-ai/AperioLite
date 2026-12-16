@@ -227,6 +227,9 @@ private const val MAX_MSG_CHARS = 20_000
 private const val MAX_HISTORY_CHARS = 900_000
 private const val MAX_WORK_PAGES = 20
 private const val MAX_CHAT_PAGES = 50
+// 全部对话页总字数预算：以前 50 页 × 单页 90 万字理论 4500 万字
+// 全塞一个 SP 字符串，每次存盘整串序列化、启动整串解析
+private const val MAX_CHAT_TOTAL_CHARS = 6_000_000
 // 单页封顶：当前页 history 仍按旧上限存，切走再切回只保留最近这些条
 private const val MAX_CHAT_PAGE_MSGS = 500
 private const val MAX_WORK_CONTEXT = 60
@@ -303,6 +306,9 @@ object SecretStore {
         return gen.generateKey()
     }
 
+    // 同步：首次并发调用可能重复生成同 alias 钥匙互相覆盖，
+    // 已存密文就永久解不开了
+    @Synchronized
     private fun key(): SecretKey {
         val ks = keyStore()
         val existing = try {
@@ -386,11 +392,30 @@ class Store(ctx: Context) {
     // 缓存只存内存；saveProfiles/备份导入时同步更新或失效，不落盘、不外传。
     companion object {
         @Volatile private var cachedProfiles: List<RawProfile>? = null
-        @Volatile private var cachedKeyEnc: String? = null
-        @Volatile private var cachedKeyPlain: String = ""
+        // 密钥缓存对合成单个不可变对象原子替换：以前 enc/plain 两个
+        // 独立字段，多线程交错能拼出“enc 是 B、plain 是 A”，把 A 的
+        // 密钥发到 B 地址
+        @Volatile private var cachedKeyPair: Pair<String, String>? = null
+        private val profileLock = Any()
         fun invalidateProfileCache() {
-            cachedProfiles = null; cachedKeyEnc = null; cachedKeyPlain = ""
+            cachedProfiles = null; cachedKeyPair = null
+            synchronized(dataLock) {
+                cachedChatRaw = null; cachedChatPages = null
+                cachedHistoryRaw = null; cachedHistory = null
+                cachedWorkRaw = null; cachedWorkPages = null
+            }
         }
+        // 对话页/历史/工作页解析缓存：以前每次 saveHistory 都把全部对话页
+        // JSON 重新解析一遍再整串序列化写回，页越多越卡（且多在主线程）。
+        // 按存储原文做指纹：原文没变直接用上次解析结果；写回时同步更新
+        // 缓存。备份导入直写存储时 invalidateProfileCache 一并清掉。
+        private val dataLock = Any()
+        @Volatile private var cachedChatRaw: String? = null
+        @Volatile private var cachedChatPages: List<ChatPage>? = null
+        @Volatile private var cachedHistoryRaw: String? = null
+        @Volatile private var cachedHistory: List<Msg>? = null
+        @Volatile private var cachedWorkRaw: String? = null
+        @Volatile private var cachedWorkPages: List<WorkPage>? = null
         val ACCOUNT_TYPES = listOf("github")
         val CLOUD_AUTO_CHOICES = listOf(0, 1, 7, 30)
     }
@@ -475,12 +500,13 @@ class Store(ctx: Context) {
         else -> "我的模型"
     }
 
-    private fun parseProfiles(): List<RawProfile> {
-        cachedProfiles?.let { return it }
-        val parsed = parseProfilesUncached()
-        if (parsed.isNotEmpty()) cachedProfiles = parsed
-        return parsed
-    }
+    private fun parseProfiles(): List<RawProfile> =
+        synchronized(profileLock) {
+            cachedProfiles?.let { return@synchronized it }
+            val parsed = parseProfilesUncached()
+            if (parsed.isNotEmpty()) cachedProfiles = parsed
+            parsed
+        }
 
     private fun parseProfilesUncached(): List<RawProfile> = try {
         val a = JSONArray(str("model_profiles", "[]"))
@@ -507,7 +533,10 @@ class Store(ctx: Context) {
     } catch (_: Exception) { emptyList() }
 
     /** 写全部配置+当前，并把当前一份镜像回旧单配置键（旧版覆盖/旧备份仍读得到）。 */
-    private fun saveProfiles(list: List<RawProfile>, currentId: String) {
+    private fun saveProfiles(list: List<RawProfile>, currentId: String) =
+        synchronized(profileLock) { saveProfilesLocked(list, currentId) }
+
+    private fun saveProfilesLocked(list: List<RawProfile>, currentId: String) {
         val clean = list.distinctBy { it.id }.take(20)
         val cur = clean.firstOrNull { it.id == currentId } ?: clean.firstOrNull()
             ?: return
@@ -539,9 +568,9 @@ class Store(ctx: Context) {
     /** 密钥解密缓存：同一份加密串只走一次 Keystore，切换来回不再重复解密。 */
     private fun decryptKey(enc: String): String {
         if (enc.isEmpty()) return ""
-        if (enc == cachedKeyEnc) return cachedKeyPlain
+        cachedKeyPair?.takeIf { it.first == enc }?.let { return it.second }
         val plain = SecretStore.decrypt(enc) ?: ""
-        cachedKeyEnc = enc; cachedKeyPlain = plain
+        cachedKeyPair = enc to plain
         return plain
     }
 
@@ -1049,6 +1078,9 @@ class Store(ctx: Context) {
     }
 
     fun learnToolSupport(supported: Boolean) {
+        // 值没变不写盘：流式每成功一次都 apply() 是白写整个 SP 文件
+        if (runCatching { sp.getBoolean(toolSupportKey(), !supported) }
+                .getOrDefault(!supported) == supported) return
         sp.edit().putBoolean(toolSupportKey(), supported).apply()
     }
 
@@ -1059,7 +1091,10 @@ class Store(ctx: Context) {
         val trimmed = JSONArray()
         val start = maxOf(0, arr.length() - 100)
         for (i in start until arr.length()) trimmed.put(arr.opt(i))
-        sp.edit().putString("node_inbox", trimmed.toString()).apply()
+        val raw = trimmed.toString()
+        if (raw != str("node_inbox", "[]")) {
+            sp.edit().putString("node_inbox", raw).apply()
+        }
     }
 
     fun loadPcQueue(): JSONArray = try {
@@ -1069,7 +1104,10 @@ class Store(ctx: Context) {
         val trimmed = JSONArray()
         val start = maxOf(0, arr.length() - 100)
         for (i in start until arr.length()) trimmed.put(arr.opt(i))
-        sp.edit().putString("pc_queue", trimmed.toString()).apply()
+        val raw = trimmed.toString()
+        if (raw != str("pc_queue", "[]")) {
+            sp.edit().putString("pc_queue", raw).apply()
+        }
     }
 
     fun loadNodeTasks(): List<String> = try {
@@ -1145,9 +1183,27 @@ class Store(ctx: Context) {
     fun saveHistory(list: List<Msg>) {
         try {
             val clean = cleanMsgs(list)
-            sp.edit().putString("history", msgsToJson(clean).toString()).apply()
+            // 界面多处重复保存同一份消息：没变就不再整串序列化+同步对话页
+            synchronized(dataLock) {
+                if (cachedHistory == clean && cachedChatPages != null) return
+            }
+            val raw = msgsToJson(clean).toString()
+            sp.edit().putString("history", raw).apply()
+            synchronized(dataLock) {
+                cachedHistoryRaw = raw; cachedHistory = clean
+            }
             syncCurrentChatPage(clean)
         } catch (_: Exception) { }
+    }
+
+    /** 写 history 镜像并同步缓存，切页后缓存不许还停在上一页。 */
+    private fun writeHistoryMirror(msgs: List<Msg>) {
+        val clean = cleanMsgs(msgs)
+        val raw = msgsToJson(clean).toString()
+        sp.edit().putString("history", raw).apply()
+        synchronized(dataLock) {
+            cachedHistoryRaw = raw; cachedHistory = clean
+        }
     }
 
     // ---- 对话页：侧边栏一页一条；当前页镜像 history，旧路径零改动 ----
@@ -1195,11 +1251,30 @@ class Store(ctx: Context) {
     /** 落盘对话页：去重、按最近排序封顶；空页只留当前页，不堆空壳。 */
     private fun persistChatPages(list: List<ChatPage>): List<ChatPage> {
         val cur = currentChatId
-        val kept = list.distinctBy { it.id }
+        var kept = list.distinctBy { it.id }
             .filter { it.msgs.isNotEmpty() || it.id == cur }
             .sortedByDescending { it.updatedAt }.take(MAX_CHAT_PAGES)
-        sp.edit().putString("chat_pages", chatPagesToJson(kept).toString())
-            .apply()
+        // 总量超预算：从最旧的非当前页开始裁最旧消息，当前页不动
+        var totalChars = kept.sumOf { pg -> pg.msgs.sumOf { it.text.length } }
+        if (totalChars > MAX_CHAT_TOTAL_CHARS) {
+            kept = kept.map { pg ->
+                if (pg.id == cur || totalChars <= MAX_CHAT_TOTAL_CHARS) pg
+                else {
+                    var msgs = pg.msgs
+                    while (msgs.isNotEmpty() &&
+                        totalChars > MAX_CHAT_TOTAL_CHARS) {
+                        totalChars -= msgs.first().text.length
+                        msgs = msgs.drop(1)
+                    }
+                    pg.copy(msgs = msgs)
+                }
+            }.filter { it.msgs.isNotEmpty() || it.id == cur }
+        }
+        val raw = chatPagesToJson(kept).toString()
+        sp.edit().putString("chat_pages", raw).apply()
+        synchronized(dataLock) {
+            cachedChatRaw = raw; cachedChatPages = kept
+        }
         return kept
     }
 
@@ -1209,7 +1284,16 @@ class Store(ctx: Context) {
      */
     fun loadChatPages(): List<ChatPage> {
         val raw = str("chat_pages", "")
+        synchronized(dataLock) {
+            val hit = cachedChatPages
+            if (hit != null && raw.isNotBlank() && raw == cachedChatRaw) {
+                if (hit.any { it.id == currentChatId }) return hit
+            }
+        }
         var pages = if (raw.isBlank()) emptyList() else parseChatPages(raw)
+        if (pages.isNotEmpty()) synchronized(dataLock) {
+            cachedChatRaw = raw; cachedChatPages = pages
+        }
         if (pages.isEmpty()) {
             val hist = loadHistory()
             val page = ChatPage(
@@ -1222,8 +1306,7 @@ class Store(ctx: Context) {
         }
         if (pages.none { it.id == currentChatId }) {
             currentChatId = pages.first().id
-            sp.edit().putString("history",
-                msgsToJson(pages.first().msgs).toString()).apply()
+            writeHistoryMirror(pages.first().msgs)
         }
         return pages
     }
@@ -1232,6 +1315,9 @@ class Store(ctx: Context) {
     private fun syncCurrentChatPage(clean: List<Msg>) {
         val pages = loadChatPages()
         val curId = currentChatId
+        // 当前页消息没变就不重写全部对话页（只差 updatedAt 不值得整串落盘）
+        val cur = pages.firstOrNull { it.id == curId }
+        if (cur != null && cur.msgs == clean.takeLast(MAX_CHAT_PAGE_MSGS)) return
         val now = System.currentTimeMillis()
         val updated = pages.map { pg ->
             if (pg.id != curId) pg else pg.copy(
@@ -1251,7 +1337,7 @@ class Store(ctx: Context) {
             title = "", updatedAt = System.currentTimeMillis(),
             msgs = emptyList())
         currentChatId = page.id
-        sp.edit().putString("history", "[]").apply()
+        writeHistoryMirror(emptyList())
         persistChatPages(listOf(page) + pages)
         return page
     }
@@ -1260,8 +1346,7 @@ class Store(ctx: Context) {
     fun switchChatPage(id: Long): List<Msg>? {
         val page = loadChatPages().firstOrNull { it.id == id } ?: return null
         currentChatId = page.id
-        sp.edit().putString("history",
-            msgsToJson(page.msgs).toString()).apply()
+        writeHistoryMirror(page.msgs)
         return page.msgs
     }
 
@@ -1279,8 +1364,7 @@ class Store(ctx: Context) {
             id = maxOf(System.currentTimeMillis(), 1L), title = "",
             updatedAt = System.currentTimeMillis(), msgs = emptyList())
         currentChatId = next.id
-        sp.edit().putString("history",
-            msgsToJson(next.msgs).toString()).apply()
+        writeHistoryMirror(next.msgs)
         return persistChatPages(listOf(next) + pages) to next
     }
 
@@ -1294,8 +1378,21 @@ class Store(ctx: Context) {
         })
     }
 
-    fun loadHistory(): List<Msg> = try {
-        val a = JSONArray(str("history", "[]"))
+    fun loadHistory(): List<Msg> {
+        val raw = str("history", "[]")
+        synchronized(dataLock) {
+            val hit = cachedHistory
+            if (hit != null && raw == cachedHistoryRaw) return hit
+        }
+        val parsed = parseHistory(raw)
+        synchronized(dataLock) {
+            cachedHistoryRaw = raw; cachedHistory = parsed
+        }
+        return parsed
+    }
+
+    private fun parseHistory(raw: String): List<Msg> = try {
+        val a = JSONArray(raw)
         val out = mutableListOf<Msg>()
         // 一条坏了只跳过一条，不让整段历史陪葬（下次保存还会把空列表写回去永久丢）
         for (i in 0 until a.length()) {
@@ -1311,6 +1408,9 @@ class Store(ctx: Context) {
 
     fun saveWorkPages(list: List<WorkPage>) {
         try {
+            synchronized(dataLock) {
+                if (cachedWorkPages == list) return
+            }
             val a = JSONArray()
             // 工作页最新在前，封顶取前 20；同 id 只留一份
             list.distinctBy { it.id }.take(MAX_WORK_PAGES).forEach { p ->
@@ -1324,12 +1424,30 @@ class Store(ctx: Context) {
                         )
                 )
             }
-            sp.edit().putString("work_pages", a.toString()).apply()
+            val raw = a.toString()
+            sp.edit().putString("work_pages", raw).apply()
+            synchronized(dataLock) {
+                cachedWorkRaw = raw
+                cachedWorkPages = list.distinctBy { it.id }.take(MAX_WORK_PAGES)
+            }
         } catch (_: Exception) { }
     }
 
-    fun loadWorkPages(): List<WorkPage> = try {
-        val a = JSONArray(str("work_pages", "[]"))
+    fun loadWorkPages(): List<WorkPage> {
+        val raw = str("work_pages", "[]")
+        synchronized(dataLock) {
+            val hit = cachedWorkPages
+            if (hit != null && raw == cachedWorkRaw) return hit
+        }
+        val parsed = parseWorkPages(raw)
+        synchronized(dataLock) {
+            cachedWorkRaw = raw; cachedWorkPages = parsed
+        }
+        return parsed
+    }
+
+    private fun parseWorkPages(raw: String): List<WorkPage> = try {
+        val a = JSONArray(raw)
         val out = mutableListOf<WorkPage>()
         for (i in 0 until a.length()) {
             val o = a.optJSONObject(i) ?: continue
