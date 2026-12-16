@@ -5,6 +5,7 @@ import android.app.Service
 import android.content.Context
 import android.content.Intent
 import android.graphics.Bitmap
+import android.graphics.BitmapFactory
 import android.graphics.Color
 import android.graphics.PixelFormat
 import android.graphics.drawable.GradientDrawable
@@ -21,23 +22,36 @@ import android.widget.Button
 import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.TextView
+import com.xlm.aperiolite.core.Channel
+import com.xlm.aperiolite.core.ChannelPolicy
 import com.xlm.aperiolite.tools.ApAccessibilityService
 import kotlin.math.abs
+import kotlin.math.roundToInt
 
 /**
- * 虚拟屏：流光玻璃小窗里显示当前屏幕真截图（无障碍 takeScreenshot），
- * 点截图任意位置 = 真点那个位置；上滑/下滑/返回/桌面真执行；
- * 「接管」关掉虚拟屏，用户自己操作原应用；「停止」立刻关。
- * 没开无障碍或没悬浮窗权限时明说，不显示假画面。
+ * 虚拟屏：流光玻璃小窗里显示当前屏幕真截图，点截图任意位置 = 真点那个位置。
+ * 通道按已授权自动择优：根 → Shizuku（screencap + input 注入）→ 无障碍
+ * （takeScreenshot + 手势），不强制开无障碍；一条都没有明说，不显示假画面。
+ * 截屏/点按/滑动/返回前先把小窗藏起来，免得截到自己、点到自己，完了再显示。
+ * 按钮只留「返回 / 接管 / 停止」：接管和停止都关掉虚拟屏，用户自己操作。
  */
 class VirtualScreenService : Service() {
     companion object {
         @Volatile var running = false
+
+        /** 现在有没有一条能用的已授权通道（只看现成的，不弹窗）。 */
+        fun channelReady(): Boolean =
+            ChannelPolicy.bestShellChannel() != null ||
+                ApAccessibilityService.instance != null
+
         fun start(ctx: Context): Pair<Boolean, String> {
-            if (ApAccessibilityService.instance == null) return false to
-                "无障碍没开，虚拟屏看不到真画面：先去设置→权限开启 Aperio 无障碍"
             if (Build.VERSION.SDK_INT >= 23 && !Settings.canDrawOverlays(ctx))
                 return false to "悬浮窗没开，虚拟屏浮不出来：先去设置→权限开启悬浮窗"
+            // 没现成通道但有根环境也先打开：截屏线程会后台验一次 su，
+            // 以前授权过就静默恢复；真没有通道时小窗里明说卡在哪。
+            if (!channelReady() && !ChannelPolicy.rootEnvironmentPresent(ctx))
+                return false to "虚拟屏需要一条已授权通道：根、Shizuku、无障碍任一" +
+                    "去设置→权限开启一条，不用全开"
             return runCatching {
                 ctx.startService(Intent(ctx, VirtualScreenService::class.java))
                 true to "虚拟屏已打开：点画面真点按，接管就关掉它自己操作"
@@ -57,6 +71,8 @@ class VirtualScreenService : Service() {
     private var shotH = 0
     private var downX = 0f
     private var downY = 0f
+    @Volatile private var capturing = false
+    @Volatile private var acting = false
 
     override fun onBind(intent: Intent?): IBinder? = null
 
@@ -90,19 +106,16 @@ class VirtualScreenService : Service() {
                 when (e.actionMasked) {
                     MotionEvent.ACTION_DOWN -> { downX = e.x; downY = e.y; true }
                     MotionEvent.ACTION_UP -> {
-                        val svc = ApAccessibilityService.instance
-                        if (svc == null || shotW == 0) {
-                            setStatus("无障碍已关，操作不了")
-                        } else if (abs(e.x - downX) > 60 || abs(e.y - downY) > 60) {
-                            val sx = shotW.toFloat() / v.width
-                            val sy = shotH.toFloat() / v.height
-                            svc.swipe(downX * sx, downY * sy, e.x * sx, e.y * sy)
-                            setStatus("已滑动"); refreshDelayed()
+                        if (shotW == 0 || shotH == 0) {
+                            refresh() // 还没截到图时点画面 = 重试截屏
                         } else {
                             val sx = shotW.toFloat() / v.width
                             val sy = shotH.toFloat() / v.height
-                            svc.tap(e.x * sx, e.y * sy)
-                            setStatus("已点按"); refreshDelayed()
+                            if (abs(e.x - downX) > 60 || abs(e.y - downY) > 60) {
+                                performSwipe(downX * sx, downY * sy, e.x * sx, e.y * sy)
+                            } else {
+                                performTap(e.x * sx, e.y * sy)
+                            }
                         }
                         true
                     }
@@ -120,27 +133,13 @@ class VirtualScreenService : Service() {
                 0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
             setOnClickListener { action() }
         }
-        val row1 = LinearLayout(this).apply {
-            addView(btn("刷新") { refresh() })
-            addView(btn("上滑") { swipeScreen(up = true) })
-            addView(btn("下滑") { swipeScreen(up = false) })
-            addView(btn("返回") {
-                ApAccessibilityService.instance?.global(
-                    AccessibilityService.GLOBAL_ACTION_BACK)
-                setStatus("已返回"); refreshDelayed()
-            })
-        }
-        val row2 = LinearLayout(this).apply {
-            addView(btn("桌面") {
-                ApAccessibilityService.instance?.global(
-                    AccessibilityService.GLOBAL_ACTION_HOME)
-                setStatus("已回桌面"); refreshDelayed()
-            })
+        val row = LinearLayout(this).apply {
+            addView(btn("返回") { performBack() })
             addView(btn("接管") { stopSelf() })
             addView(btn("停止") { stopSelf() })
         }
         panel.addView(title); panel.addView(img); panel.addView(st)
-        panel.addView(row1); panel.addView(row2)
+        panel.addView(row)
         // 拖标题移动小窗
         val params = WindowManager.LayoutParams(
             w, WindowManager.LayoutParams.WRAP_CONTENT,
@@ -177,30 +176,102 @@ class VirtualScreenService : Service() {
     }
 
     private fun setStatus(t: String) { status?.text = t }
-    private fun refreshDelayed() { main.postDelayed({ refresh() }, 700) }
+    private fun showPanel() { root?.visibility = View.VISIBLE }
+    private fun hidePanel() { root?.visibility = View.INVISIBLE }
 
-    private fun swipeScreen(up: Boolean) {
-        val svc = ApAccessibilityService.instance ?: run {
-            setStatus("无障碍已关，操作不了"); return
-        }
-        val dm = resources.displayMetrics
-        val cx = dm.widthPixels / 2f
-        val y1 = dm.heightPixels * if (up) 0.72f else 0.30f
-        val y2 = dm.heightPixels * if (up) 0.30f else 0.72f
-        svc.swipe(cx, y1, cx, y2)
-        setStatus(if (up) "已上滑" else "已下滑")
-        refreshDelayed()
+    /**
+     * 真操作统一走这里：先藏小窗（不然注入的点按会打在小窗自己身上），
+     * 通道择优根 → Shizuku 用 input 注入，都没有才用无障碍手势；
+     * 做完刷新截图（截的时候小窗仍藏着，画面干净）。
+     */
+    private fun perform(shellCmd: String, label: String,
+                        a11yAction: (ApAccessibilityService) -> Boolean) {
+        if (acting || capturing) return
+        acting = true
+        hidePanel()
+        main.postDelayed({
+            Thread {
+                if (ChannelPolicy.bestShellChannel() == null &&
+                    ApAccessibilityService.instance == null)
+                    ChannelPolicy.tryRestoreRoot(this)
+                val ok = if (ChannelPolicy.bestShellChannel() != null) {
+                    ChannelPolicy.runShell(shellCmd).first
+                } else {
+                    val svc = ApAccessibilityService.instance
+                    var done = false
+                    if (svc != null) {
+                        val latch = java.util.concurrent.CountDownLatch(1)
+                        main.post { done = runCatching { a11yAction(svc) }
+                            .getOrDefault(false); latch.countDown() }
+                        latch.await(3, java.util.concurrent.TimeUnit.SECONDS)
+                    }
+                    done
+                }
+                acting = false
+                main.post {
+                    setStatus(if (ok) "已$label" else
+                        "${label}失败：根/Shizuku/无障碍都没授权或没执行成功")
+                    main.postDelayed({ refresh() }, 450)
+                }
+            }.start()
+        }, 160)
     }
 
-    /** 真截图：无障碍 takeScreenshot（Android 11+），旧系统明说不支持。 */
+    private fun performTap(x: Float, y: Float) = perform(
+        "input tap ${x.roundToInt()} ${y.roundToInt()}", "点按") { it.tap(x, y) }
+
+    private fun performSwipe(x1: Float, y1: Float, x2: Float, y2: Float) = perform(
+        "input swipe ${x1.roundToInt()} ${y1.roundToInt()} " +
+            "${x2.roundToInt()} ${y2.roundToInt()} 260", "滑动"
+    ) { it.swipe(x1, y1, x2, y2) }
+
+    private fun performBack() = perform(
+        "input keyevent 4", "返回"
+    ) { it.global(AccessibilityService.GLOBAL_ACTION_BACK) }
+
+    /**
+     * 真截屏：先藏小窗，通道择优根 → Shizuku（screencap），
+     * 都没有/失败才用无障碍 takeScreenshot（Android 11+）。
+     * 截完把小窗显示回来；失败明说，点画面可重试。
+     */
     fun refresh() {
-        val svc = ApAccessibilityService.instance ?: run {
-            setStatus("无障碍没开，看不到真画面"); return
+        if (capturing || acting) return
+        capturing = true
+        hidePanel()
+        main.postDelayed({
+            Thread {
+                if (ChannelPolicy.bestShellChannel() == null &&
+                    ApAccessibilityService.instance == null)
+                    ChannelPolicy.tryRestoreRoot(this)
+                val shot = ChannelPolicy.captureScreenPng()
+                if (shot != null) {
+                    val (channel, bytes) = shot
+                    val bmp = runCatching {
+                        BitmapFactory.decodeByteArray(bytes, 0, bytes.size)
+                    }.getOrNull()
+                    main.post {
+                        capturing = false
+                        if (bmp == null) {
+                            showPanel(); setStatus("截图解不开，点画面重试")
+                        } else showShot(bmp, channel.label)
+                    }
+                } else {
+                    main.post { captureByAccessibility() }
+                }
+            }.start()
+        }, 160)
+    }
+
+    private fun captureByAccessibility() {
+        val svc = ApAccessibilityService.instance
+        if (svc == null) {
+            capturing = false; showPanel()
+            setStatus("没有已授权通道：根/Shizuku/无障碍任一去设置→权限开启，点画面重试")
+            return
         }
         if (Build.VERSION.SDK_INT < 30) {
-            setStatus("这台系统太旧，虚拟屏截不了图")
-            // 退而显示读屏文字，不假装是画面
-            setStatus("当前屏幕：" + svc.screenText().take(8).joinToString(" / "))
+            capturing = false; showPanel()
+            setStatus("这台系统太旧且根/Shizuku 没授权，截不了图")
             return
         }
         svc.takeScreenshot(0, mainExecutor,
@@ -213,16 +284,30 @@ class VirtualScreenService : Service() {
                             ?.copy(Bitmap.Config.ARGB_8888, false)
                     }.getOrNull()
                     runCatching { result.hardwareBuffer.close() }
-                    if (bmp == null) { setStatus("截图失败，点刷新重试"); return }
-                    shotW = bmp.width; shotH = bmp.height
-                    image?.setImageBitmap(bmp)
-                    setStatus("当前：" + ApAccessibilityService.lastPackage
-                        .ifEmpty { "屏幕" } + " · 点画面操作")
+                    capturing = false
+                    if (bmp == null) {
+                        showPanel(); setStatus("截图失败，点画面重试")
+                    } else showShot(bmp, Channel.ACCESSIBILITY.label)
                 }
                 override fun onFailure(errorCode: Int) {
-                    setStatus("截图失败（系统拒绝），点刷新重试")
+                    capturing = false; showPanel()
+                    setStatus("截图失败（系统拒绝），点画面重试")
                 }
             })
+    }
+
+    /** 显示截图：原图尺寸留作点按坐标换算，显示图压到 720 宽省内存。 */
+    private fun showShot(bmp: Bitmap, channelLabel: String) {
+        shotW = bmp.width; shotH = bmp.height
+        val shown = if (bmp.width > 720) {
+            val h = (bmp.height * 720f / bmp.width).roundToInt().coerceAtLeast(1)
+            Bitmap.createScaledBitmap(bmp, 720, h, true)
+        } else bmp
+        image?.setImageBitmap(shown)
+        showPanel()
+        val pkg = ApAccessibilityService.lastPackage
+        setStatus((if (pkg.isNotEmpty()) "当前：$pkg · " else "") +
+            "$channelLabel 通道 · 点画面操作")
     }
 
     override fun onDestroy() {

@@ -35,6 +35,7 @@ import android.text.TextWatcher
 import android.view.Gravity
 import android.view.MotionEvent
 import android.view.View
+import android.view.WindowInsets
 import android.view.WindowManager
 import android.view.animation.DecelerateInterpolator
 import android.widget.EditText
@@ -65,6 +66,7 @@ class FloatingDotService : Service() {
     private var panel: LinearLayout? = null
     private var statusView: TextView? = null
     private var bodyView: TextView? = null
+    private var userBubble: TextView? = null
     private var inputView: EditText? = null
     private var cancelZone: TextView? = null
     private var params: WindowManager.LayoutParams? = null
@@ -78,18 +80,20 @@ class FloatingDotService : Service() {
     private var listening = false
     private var sending = false
     private var destroyed = false
+    private var imeBottomInset = 0
 
     private val density get() = resources.displayMetrics.density
     private fun dp(v: Int): Int = (v * density).toInt()
     private val screenW: Int get() = resources.displayMetrics.widthPixels
     private val screenH: Int get() = resources.displayMetrics.heightPixels
 
-    // 光点做小：完整 40dp；贴边只露约 10dp 宽、44dp 高的一小条，不挡屏幕
-    private val dotSize get() = dp(40)
-    private val edgeW get() = dp(12)
-    private val edgeH get() = dp(46)
-    private val panelW get() = min(dp(292), screenW - dp(24))
-    private val panelH get() = min(dp(318), screenH - dp(120))
+    // 云朵光点做小：完整云 54x38dp；贴边只露一截云边（16x34dp），不挡屏幕
+    private val dotW get() = dp(54)
+    private val dotH get() = dp(38)
+    private val edgeW get() = dp(16)
+    private val edgeH get() = dp(34)
+    private val panelW get() = min(dp(308), screenW - dp(24))
+    private val panelH get() = min(dp(372), screenH - dp(110))
 
     private val idleRunnable = Runnable {
         if (!appForeground && !listening && !sending) showEdge(animated = true)
@@ -138,15 +142,29 @@ class FloatingDotService : Service() {
         val manager = getSystemService(WindowManager::class.java) ?: return false
         wm = manager
         val frame = FrameLayout(this)
+        // 点小窗/光点外面自动收回贴边：窗外点击以 ACTION_OUTSIDE 送到根视图
+        frame.setOnTouchListener { _, e ->
+            if (e.actionMasked == MotionEvent.ACTION_OUTSIDE) {
+                onOutsideTouch(e)
+                true
+            } else false
+        }
+        // 记键盘高度，点键盘打字不算“点外面”，免得误收小窗
+        if (Build.VERSION.SDK_INT >= 30) {
+            frame.setOnApplyWindowInsetsListener { _, insets ->
+                imeBottomInset = insets.getInsets(WindowInsets.Type.ime()).bottom
+                insets
+            }
+        }
         val glass = GlassOrbView(this).apply {
-            contentDescription = "Aperio 悬浮光点"
+            contentDescription = "Aperio 悬浮云朵"
             isClickable = true
         }
         val mini = buildPanel()
         frame.addView(mini, FrameLayout.LayoutParams(
             FrameLayout.LayoutParams.MATCH_PARENT,
             FrameLayout.LayoutParams.MATCH_PARENT))
-        frame.addView(glass, FrameLayout.LayoutParams(dotSize, dotSize))
+        frame.addView(glass, FrameLayout.LayoutParams(dotW, dotH))
         root = frame
         orb = glass
         panel = mini
@@ -180,66 +198,120 @@ class FloatingDotService : Service() {
             background = GradientDrawable(
                 GradientDrawable.Orientation.TL_BR,
                 intArrayOf(
-                    Color.argb(232, 244, 250, 255),
-                    Color.argb(218, 214, 235, 255),
-                    Color.argb(224, 255, 227, 236)
+                    Color.argb(238, 248, 252, 255),
+                    Color.argb(224, 205, 232, 255),
+                    Color.argb(232, 255, 214, 233)
                 )
             ).apply {
-                cornerRadius = dp(24).toFloat()
+                cornerRadius = dp(28).toFloat()
                 setStroke(max(1, dp(1)), Color.argb(190, 255, 255, 255))
             }
             elevation = dp(10).toFloat()
             visibility = View.GONE
+            // 窗内空白处点击自己吃掉，不穿透到下面的应用
+            isClickable = true
         }
         val header = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
         }
-        val title = TextView(this).apply {
-            text = "Aperio"
+        // 预览图式页眉：小云朵头像 + 名字 + 在线状态
+        header.addView(GlassOrbView(this).apply {
+            edgeMode = false
+            contentDescription = "小云朵"
+        }, LinearLayout.LayoutParams(dp(48), dp(34)))
+        val titleBox = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(8), 0, dp(4), 0)
+        }
+        titleBox.addView(TextView(this).apply {
+            text = "小云朵"
             setTextColor(Color.rgb(36, 52, 71))
             textSize = 16f
             typeface = Typeface.DEFAULT_BOLD
-        }
+        })
         val status = TextView(this).apply {
-            text = "待命"
-            setTextColor(Color.rgb(90, 120, 150))
-            textSize = 12f
-            setPadding(dp(8), 0, dp(6), 0)
+            text = "在线 · 陪你一起 ☁"
+            setTextColor(Color.rgb(90, 140, 110))
+            textSize = 11f
             maxLines = 1
         }
         statusView = status
-        header.addView(title)
-        header.addView(status, LinearLayout.LayoutParams(
+        titleBox.addView(status)
+        header.addView(titleBox, LinearLayout.LayoutParams(
             0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
         header.addView(smallButton("收起") { showEdge(animated = true) })
         header.addView(smallButton("×") { stopSelf() })
         attachDrag(header, fromPanel = true)
         box.addView(header)
 
+        // 气泡对话：左白气泡（小云朵）+ 右蓝粉气泡（你），像预览图
+        val chatCol = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(0, dp(8), 0, dp(4))
+        }
         val body = TextView(this).apply {
-            text = "点说话，或打字发给 Muse。"
+            text = "嗨~ 我是小云朵 ☁\n点说话，或打字发给我。"
             setTextColor(Color.rgb(52, 70, 92))
             textSize = 14f
             setLineSpacing(0f, 1.18f)
-            setPadding(dp(2), dp(10), dp(2), dp(10))
+            setPadding(dp(12), dp(9), dp(12), dp(9))
+            background = bubbleBg(mine = false)
         }
         bodyView = body
+        chatCol.addView(body, LinearLayout.LayoutParams(
+            LinearLayout.LayoutParams.WRAP_CONTENT,
+            LinearLayout.LayoutParams.WRAP_CONTENT).apply {
+            gravity = Gravity.START
+            rightMargin = dp(36)
+        })
+        val mine = TextView(this).apply {
+            setTextColor(Color.rgb(40, 58, 84))
+            textSize = 14f
+            setLineSpacing(0f, 1.18f)
+            setPadding(dp(12), dp(9), dp(12), dp(9))
+            background = bubbleBg(mine = true)
+            visibility = View.GONE
+        }
+        userBubble = mine
+        chatCol.addView(mine, LinearLayout.LayoutParams(
+            LinearLayout.LayoutParams.WRAP_CONTENT,
+            LinearLayout.LayoutParams.WRAP_CONTENT).apply {
+            gravity = Gravity.END
+            leftMargin = dp(36)
+            topMargin = dp(8)
+        })
         box.addView(ScrollView(this).apply {
             isVerticalScrollBarEnabled = false
-            addView(body)
+            addView(chatCol)
         }, LinearLayout.LayoutParams(
             LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f))
 
+        // 快捷小胶囊（预览图同款），点一下直接发
+        val chips = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            setPadding(0, dp(2), 0, dp(8))
+        }
+        listOf("陪我聊会天", "讲个故事吧", "今天有点累").forEachIndexed { i, t ->
+            chips.addView(smallButton(t) {
+                inputView?.setText(t)
+                sendFromPanel()
+            }, LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.WRAP_CONTENT, dp(30)).apply {
+                if (i > 0) leftMargin = dp(6)
+            })
+        }
+        box.addView(chips)
+
         val input = EditText(this).apply {
-            hint = "说一句或打字…"
+            hint = "跟小云朵说点什么…"
             setTextColor(Color.rgb(36, 52, 71))
             setHintTextColor(Color.argb(150, 90, 120, 150))
             textSize = 14f
             maxLines = 2
             setPadding(dp(12), dp(8), dp(12), dp(8))
             background = GradientDrawable().apply {
-                cornerRadius = dp(18).toFloat()
+                cornerRadius = dp(22).toFloat()
                 setColor(Color.argb(190, 255, 255, 255))
                 setStroke(max(1, dp(1)), Color.argb(150, 145, 199, 242))
             }
@@ -275,7 +347,38 @@ class FloatingDotService : Service() {
             leftMargin = dp(8)
         })
         box.addView(actions)
+        val circleRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            setPadding(0, dp(8), 0, 0)
+        }
+        circleRow.addView(actionButton("◎ 圈选翻译") {
+            // 先收回贴边，免得小窗被截进圈选画面
+            showEdge(animated = true)
+            handler.postDelayed({
+                val (ok, msg) = CircleTranslateService.start(this)
+                if (!ok) { showPanel(); setBody(msg) }
+            }, 450)
+        }, LinearLayout.LayoutParams(
+            LinearLayout.LayoutParams.MATCH_PARENT, dp(38)))
+        box.addView(circleRow)
         return box
+    }
+
+    /** 对话气泡底：左白右蓝粉，一角小圆角当气泡尾。 */
+    private fun bubbleBg(mine: Boolean) = GradientDrawable(
+        GradientDrawable.Orientation.LEFT_RIGHT,
+        if (mine) intArrayOf(Color.argb(235, 190, 226, 255),
+            Color.argb(235, 255, 205, 228))
+        else intArrayOf(Color.argb(242, 255, 255, 255),
+            Color.argb(228, 240, 248, 255))
+    ).apply {
+        val r = dp(18).toFloat()
+        val tail = dp(5).toFloat()
+        cornerRadii = if (mine)
+            floatArrayOf(r, r, r, r, tail, tail, r, r)
+        else
+            floatArrayOf(r, r, r, r, r, r, tail, tail)
+        setStroke(max(1, dp(1)), Color.argb(170, 255, 255, 255))
     }
 
     private fun smallButton(text: String, onClick: () -> Unit): TextView =
@@ -302,8 +405,9 @@ class FloatingDotService : Service() {
             typeface = Typeface.DEFAULT_BOLD
             background = GradientDrawable(
                 GradientDrawable.Orientation.LEFT_RIGHT,
-                intArrayOf(Color.argb(225, 91, 168, 230),
-                    Color.argb(225, 143, 199, 242))
+                intArrayOf(Color.argb(235, 91, 168, 230),
+                    Color.argb(235, 190, 170, 245),
+                    Color.argb(235, 255, 170, 205))
             ).apply {
                 cornerRadius = dp(19).toFloat()
                 setStroke(max(1, dp(1)), Color.argb(180, 255, 255, 255))
@@ -313,7 +417,7 @@ class FloatingDotService : Service() {
 
     // ---------- 三段状态 ----------
     private fun edgeX(): Int = if (sideRight) screenW - edgeW else 0
-    private fun dotX(): Int = if (sideRight) screenW - dotSize - dp(6) else dp(6)
+    private fun dotX(): Int = if (sideRight) screenW - dotW - dp(4) else dp(4)
     private fun panelX(): Int = if (sideRight) screenW - panelW - dp(8) else dp(8)
     private fun clampY(y: Int, h: Int): Int =
         y.coerceIn(dp(36), max(dp(36), screenH - h - dp(36)))
@@ -327,7 +431,7 @@ class FloatingDotService : Service() {
 
     private fun showDot() {
         mode = Mode.DOT
-        moveTo(dotX(), clampY(anchorY, dotSize), dotSize, dotSize, true)
+        moveTo(dotX(), clampY(anchorY, dotH), dotW, dotH, true)
         applyModeVisuals()
         scheduleIdle()
     }
@@ -343,11 +447,17 @@ class FloatingDotService : Service() {
 
     private fun applyModeVisuals() {
         val lp = params ?: return
-        // 只有小窗需要键盘焦点；光点/贴边不抢焦点
-        lp.flags = if (mode == Mode.PANEL) {
-            WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS
-        } else {
-            WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
+        // 只有小窗需要键盘焦点；光点/贴边不抢焦点。
+        // 小窗/完整光点时监听窗外点击（点外面收回贴边），贴边时不监听。
+        lp.flags = when (mode) {
+            Mode.PANEL -> WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS or
+                WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL or
+                WindowManager.LayoutParams.FLAG_WATCH_OUTSIDE_TOUCH
+            Mode.DOT -> WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
+                WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS or
+                WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL or
+                WindowManager.LayoutParams.FLAG_WATCH_OUTSIDE_TOUCH
+            Mode.EDGE -> WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
                 WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS
         }
         panel?.visibility = if (mode == Mode.PANEL) View.VISIBLE else View.GONE
@@ -356,8 +466,8 @@ class FloatingDotService : Service() {
             edgeMode = mode == Mode.EDGE
             sideRight = this@FloatingDotService.sideRight
             layoutParams = FrameLayout.LayoutParams(
-                if (mode == Mode.EDGE) edgeW else dotSize,
-                if (mode == Mode.EDGE) edgeH else dotSize
+                if (mode == Mode.EDGE) edgeW else dotW,
+                if (mode == Mode.EDGE) edgeH else dotH
             )
             invalidate()
         }
@@ -387,6 +497,22 @@ class FloatingDotService : Service() {
             }
             start()
         }
+    }
+
+    /** 点在小窗/完整光点外面：自动收回贴边。点键盘打字不收。 */
+    private fun onOutsideTouch(e: MotionEvent) {
+        if (appForeground || mode == Mode.EDGE) return
+        if (mode == Mode.PANEL) {
+            // 键盘弹着时，落在键盘区域的点击是打字，不是点外面
+            val imeTop = when {
+                imeBottomInset > 0 -> screenH - imeBottomInset
+                inputView?.hasFocus() == true -> screenH - dp(320)
+                else -> screenH
+            }
+            if (e.rawY >= imeTop) return
+        }
+        handler.removeCallbacks(idleRunnable)
+        showEdge(animated = true)
     }
 
     private fun scheduleIdle() {
@@ -443,9 +569,9 @@ class FloatingDotService : Service() {
                         if (!fromPanel && mode == Mode.EDGE) {
                             // 贴边时先拉出来变完整光点，再跟手拖
                             mode = Mode.DOT
-                            lp.width = dotSize; lp.height = dotSize
-                            lp.x = (e.rawX - dotSize / 2).toInt()
-                            lp.y = (e.rawY - dotSize / 2).toInt()
+                            lp.width = dotW; lp.height = dotH
+                            lp.x = (e.rawX - dotW / 2).toInt()
+                            lp.y = (e.rawY - dotH / 2).toInt()
                             applyModeVisuals()
                         } else {
                             lp.x = startX + dx.toInt()
@@ -668,7 +794,8 @@ class FloatingDotService : Service() {
         sending = true
         handler.removeCallbacks(idleRunnable)
         setStatus("已发给 Muse，等回复…")
-        setBody("你：" + text)
+        userBubble?.apply { this.text = text; visibility = View.VISIBLE }
+        setBody("小云朵在想…")
         inputView?.setText("")
         Thread {
             val (ok, result) = MuseRelay.ask(store, text, isStopped = { destroyed })
@@ -699,8 +826,8 @@ class FloatingDotService : Service() {
             latestStatus.contains("待") || latestStatus.contains("处理") ->
                 "任务处理中…"
             latestResult.isNotEmpty() -> "有回复"
-            MuseRelay.isPaired(store) -> "待命 · Muse 已连"
-            else -> "待命"
+            MuseRelay.isPaired(store) -> "在线 · 陪你一起 ☁"
+            else -> "在线 · 陪你一起 ☁"
         }
         setStatus(text)
         orb?.busy = text.contains("处理中")
@@ -763,7 +890,8 @@ class FloatingDotService : Service() {
     }
 }
 
-/** 流光玻璃光点：半透明渐变 + 高光 + 细白边，贴边时只画一小条玻璃。 */
+/** 云朵流光玻璃：几团圆弧拼成云形，半透明蓝粉渐变+高光+细白边；
+ *  贴边时整朵云往屏幕外移，只露一截云边，点一下整朵弹出。 */
 private class GlassOrbView(ctx: Context) : View(ctx) {
     var edgeMode = true
     var sideRight = true
@@ -772,14 +900,27 @@ private class GlassOrbView(ctx: Context) : View(ctx) {
     private val fill = Paint(Paint.ANTI_ALIAS_FLAG)
     private val stroke = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         style = Paint.Style.STROKE
+        strokeJoin = Paint.Join.ROUND
     }
     private val shine = Paint(Paint.ANTI_ALIAS_FLAG)
-    private val textPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        color = Color.argb(235, 255, 255, 255)
-        textAlign = Paint.Align.CENTER
-        typeface = Typeface.DEFAULT_BOLD
-    }
     private val path = Path()
+
+    /** 云形路径：在 (x,y,w,h) 盒子里用大小圆团+平底拼一朵云。 */
+    private fun cloudPath(x: Float, y: Float, w: Float, h: Float): Path {
+        path.reset()
+        val base = y + h * 0.92f
+        // 从左下平底起，逆时针绕云团：左小团→中大团→右团→右下
+        path.moveTo(x + w * 0.18f, base)
+        path.arcTo(RectF(x, y + h * 0.38f, x + w * 0.42f, base),
+            90f, 180f, false)                                   // 左团
+        path.arcTo(RectF(x + w * 0.24f, y, x + w * 0.76f, y + h * 0.88f),
+            180f, 180f, false)                                  // 中大团
+        path.arcTo(RectF(x + w * 0.58f, y + h * 0.30f, x + w, base),
+            180f, 270f, false)                                  // 右团绕到底，平底收口
+        path.lineTo(x + w * 0.18f, base)
+        path.close()
+        return path
+    }
 
     override fun onDraw(canvas: Canvas) {
         super.onDraw(canvas)
@@ -787,93 +928,118 @@ private class GlassOrbView(ctx: Context) : View(ctx) {
         val h = height.toFloat()
         if (w <= 0 || h <= 0) return
         phase = (phase + 0.012f) % 1f
-        val shift = (phase - 0.5f) * w * 1.6f
+        // 贴边：把整朵云按完整尺寸画、往屏幕外推，只露云边一截
+        val cloudW = if (edgeMode) h * 1.55f else w - 3f
+        val cloudH = if (edgeMode) h - 4f else h - 3f
+        val cx0 = when {
+            !edgeMode -> 1.5f
+            sideRight -> w - cloudW * 0.30f   // 云身在屏外，左云边露出来
+            else -> -cloudW * 0.70f           // 云身在屏外，右云边露出来
+        }
+        // 桌宠式轻轻上下浮动
+        val bob = if (edgeMode) 0f
+            else (Math.sin(phase * Math.PI * 2) * cloudH * 0.045).toFloat()
+        val cy0 = (h - cloudH) / 2f + bob
+        val shift = (phase - 0.5f) * cloudW * 1.4f
         fill.shader = LinearGradient(
-            -w * 0.4f + shift, 0f, w * 1.4f + shift, h,
+            cx0 - cloudW * 0.3f + shift, cy0,
+            cx0 + cloudW * 1.3f + shift, cy0 + cloudH,
             intArrayOf(
-                Color.argb(150, 170, 225, 255),
-                Color.argb(205, 91, 168, 230),
-                Color.argb(175, 255, 190, 220),
-                Color.argb(215, 120, 205, 255)
+                Color.argb(165, 205, 238, 255),
+                Color.argb(205, 110, 185, 242),
+                Color.argb(180, 255, 195, 225),
+                Color.argb(215, 140, 215, 255)
             ),
             floatArrayOf(0f, 0.42f, 0.72f, 1f),
             Shader.TileMode.CLAMP
         )
-        stroke.color = Color.argb(220, 255, 255, 255)
-        stroke.strokeWidth = max(1f, w * 0.035f)
-
-        if (edgeMode) {
-            // 贴边小条：靠屏幕外侧圆角小、内侧圆角大，只露一截玻璃
-            val r = h / 2f
-            val rect = RectF(1f, 2f, w - 1f, h - 2f)
-            path.reset()
-            if (sideRight) {
-                path.moveTo(rect.right, rect.top)
-                path.lineTo(rect.left + r * 0.55f, rect.top)
-                path.quadTo(rect.left, rect.top, rect.left, rect.top + r * 0.55f)
-                path.lineTo(rect.left, rect.bottom - r * 0.55f)
-                path.quadTo(rect.left, rect.bottom,
-                    rect.left + r * 0.55f, rect.bottom)
-                path.lineTo(rect.right, rect.bottom)
-            } else {
-                path.moveTo(rect.left, rect.top)
-                path.lineTo(rect.right - r * 0.55f, rect.top)
-                path.quadTo(rect.right, rect.top, rect.right, rect.top + r * 0.55f)
-                path.lineTo(rect.right, rect.bottom - r * 0.55f)
-                path.quadTo(rect.right, rect.bottom,
-                    rect.right - r * 0.55f, rect.bottom)
-                path.lineTo(rect.left, rect.bottom)
+        stroke.color = Color.argb(225, 255, 255, 255)
+        stroke.strokeWidth = max(1f, cloudH * 0.045f)
+        val cloud = cloudPath(cx0, cy0, cloudW, cloudH)
+        // 柔光晕：云后一圈蓝粉光，桌宠陪伴感
+        shine.shader = RadialGradient(
+            cx0 + cloudW * 0.5f, cy0 + cloudH * 0.55f, cloudW * 0.72f,
+            intArrayOf(Color.argb(90, 150, 210, 255),
+                Color.argb(45, 255, 180, 220),
+                Color.argb(0, 255, 180, 220)),
+            floatArrayOf(0f, 0.65f, 1f), Shader.TileMode.CLAMP)
+        canvas.drawCircle(cx0 + cloudW * 0.5f, cy0 + cloudH * 0.55f,
+            cloudW * 0.72f, shine)
+        canvas.drawPath(cloud, fill)
+        // 玻璃高光：云顶一团柔光，裁在云形里
+        canvas.save()
+        canvas.clipPath(cloud)
+        shine.shader = RadialGradient(
+            cx0 + cloudW * 0.38f, cy0 + cloudH * 0.22f, cloudW * 0.55f,
+            intArrayOf(Color.argb(220, 255, 255, 255),
+                Color.argb(70, 255, 255, 255),
+                Color.argb(0, 255, 255, 255)),
+            floatArrayOf(0f, 0.45f, 1f), Shader.TileMode.CLAMP)
+        canvas.drawRect(cx0, cy0, cx0 + cloudW, cy0 + cloudH, shine)
+        // 底部一抹粉色流光，随 phase 慢慢流动
+        shine.shader = LinearGradient(
+            cx0 + shift, cy0 + cloudH, cx0 + cloudW + shift, cy0 + cloudH * 0.4f,
+            intArrayOf(Color.argb(0, 255, 180, 220),
+                Color.argb(120, 255, 180, 220),
+                Color.argb(0, 255, 180, 220)),
+            null, Shader.TileMode.CLAMP)
+        canvas.drawRect(cx0, cy0, cx0 + cloudW, cy0 + cloudH, shine)
+        canvas.restore()
+        canvas.drawPath(cloud, stroke)
+        if (!edgeMode) drawFace(canvas, cx0, cy0, cloudW, cloudH)
+        if (busy) {
+            val bx = if (edgeMode) w / 2f else cx0 + cloudW * 0.78f
+            val p = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                color = Color.argb(240, 255, 196, 107)
             }
-            path.close()
-            canvas.drawPath(path, fill)
-            canvas.drawPath(path, stroke)
-            // 一道竖向流光
-            shine.shader = LinearGradient(
-                0f, 0f, 0f, h,
-                intArrayOf(Color.argb(0, 255, 255, 255),
-                    Color.argb(190, 255, 255, 255),
-                    Color.argb(0, 255, 255, 255)),
-                null, Shader.TileMode.CLAMP)
-            val sx = if (sideRight) w * 0.34f else w * 0.66f
-            canvas.drawRoundRect(
-                RectF(sx - w * 0.10f, h * 0.16f, sx + w * 0.10f, h * 0.84f),
-                w * 0.12f, w * 0.12f, shine)
-            if (busy) drawBusyDot(canvas, w / 2f, h * 0.20f, w * 0.16f)
-        } else {
-            val cx = w / 2f
-            val cy = h / 2f
-            val radius = min(w, h) / 2f - stroke.strokeWidth
-            canvas.drawCircle(cx, cy, radius, fill)
-            // 玻璃高光
-            shine.shader = RadialGradient(
-                cx - radius * 0.38f, cy - radius * 0.45f, radius * 0.85f,
-                intArrayOf(Color.argb(215, 255, 255, 255),
-                    Color.argb(70, 255, 255, 255),
-                    Color.argb(0, 255, 255, 255)),
-                floatArrayOf(0f, 0.45f, 1f), Shader.TileMode.CLAMP)
-            canvas.drawCircle(cx, cy, radius, shine)
-            // 流光弧
-            stroke.color = Color.argb(190, 255, 255, 255)
-            canvas.drawArc(
-                RectF(cx - radius * 0.78f, cy - radius * 0.78f,
-                    cx + radius * 0.78f, cy + radius * 0.78f),
-                -130f + phase * 360f, 95f, false, stroke)
-            stroke.color = Color.argb(225, 255, 255, 255)
-            canvas.drawCircle(cx, cy, radius, stroke)
-            textPaint.textSize = w * 0.42f
-            val baseline = cy - (textPaint.descent() + textPaint.ascent()) / 2f
-            canvas.drawText("A", cx, baseline, textPaint)
-            if (busy) drawBusyDot(canvas, cx + radius * 0.62f,
-                cy - radius * 0.62f, radius * 0.20f)
+            canvas.drawCircle(bx, cy0 + cloudH * 0.24f,
+                max(2f, cloudH * 0.11f), p)
         }
         // 流光动画只在可见时低频刷新
-        if (visibility == VISIBLE) postInvalidateDelayed(90)
+        if (isShown) postInvalidateDelayed(90)
     }
 
-    private fun drawBusyDot(canvas: Canvas, cx: Float, cy: Float, r: Float) {
-        val p = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            color = Color.argb(240, 255, 196, 107)
+    /** 桌宠脸：闭眼弯弯 + 粉腮红 + 小嘴 + 星光点缀（预览图同款）。 */
+    private fun drawFace(canvas: Canvas, x: Float, y: Float, w: Float, h: Float) {
+        val ink = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = Color.argb(200, 70, 90, 120)
+            style = Paint.Style.STROKE
+            strokeWidth = max(1.2f, h * 0.05f)
+            strokeCap = Paint.Cap.ROUND
         }
-        canvas.drawCircle(cx, cy, max(2f, r), p)
+        val eyeY = y + h * 0.58f
+        val eyeR = w * 0.055f
+        // 两只闭眼：向下弯的小弧
+        canvas.drawArc(RectF(x + w * 0.34f - eyeR, eyeY - eyeR,
+            x + w * 0.34f + eyeR, eyeY + eyeR), 15f, 150f, false, ink)
+        canvas.drawArc(RectF(x + w * 0.62f - eyeR, eyeY - eyeR,
+            x + w * 0.62f + eyeR, eyeY + eyeR), 15f, 150f, false, ink)
+        // 小嘴
+        canvas.drawArc(RectF(x + w * 0.455f, y + h * 0.60f,
+            x + w * 0.505f, y + h * 0.68f), 20f, 140f, false, ink)
+        // 粉腮红
+        val cheek = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = Color.argb(110, 255, 150, 190)
+        }
+        canvas.drawOval(RectF(x + w * 0.20f, y + h * 0.60f,
+            x + w * 0.32f, y + h * 0.72f), cheek)
+        canvas.drawOval(RectF(x + w * 0.64f, y + h * 0.60f,
+            x + w * 0.76f, y + h * 0.72f), cheek)
+        // 星光：右上和左上各一颗四角星，随流光闪
+        val tw = 0.55f + 0.45f * Math.sin(phase * Math.PI * 2).toFloat()
+        val star = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = Color.argb((200 * tw).toInt(), 255, 255, 255)
+        }
+        fun sparkle(cx: Float, cy: Float, r: Float) {
+            val sp = Path()
+            sp.moveTo(cx, cy - r); sp.lineTo(cx + r * 0.28f, cy - r * 0.28f)
+            sp.lineTo(cx + r, cy); sp.lineTo(cx + r * 0.28f, cy + r * 0.28f)
+            sp.lineTo(cx, cy + r); sp.lineTo(cx - r * 0.28f, cy + r * 0.28f)
+            sp.lineTo(cx - r, cy); sp.lineTo(cx - r * 0.28f, cy - r * 0.28f)
+            sp.close()
+            canvas.drawPath(sp, star)
+        }
+        sparkle(x + w * 0.86f, y + h * 0.20f, h * 0.13f)
+        sparkle(x + w * 0.12f, y + h * 0.30f, h * 0.09f)
     }
 }

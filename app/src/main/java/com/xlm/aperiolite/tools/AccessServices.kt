@@ -98,6 +98,26 @@ class ApAccessibilityService : AccessibilityService() {
 
     fun global(action: Int): Boolean = performGlobalAction(action)
 
+    /** 圈选翻译兜底：读圈选框内界面文字（按位置排序、去重），只在本机用。 */
+    fun textInBounds(area: Rect): List<String> {
+        val root = rootInActiveWindow ?: return emptyList()
+        val hits = mutableListOf<Triple<Int, Int, String>>()
+        fun walk(n: AccessibilityNodeInfo?, depth: Int) {
+            if (n == null || depth > 40 || hits.size >= 60) return
+            val r = Rect(); n.getBoundsInScreen(r)
+            if (!r.isEmpty && Rect.intersects(r, area)) {
+                listOf(n.text, n.contentDescription).forEach { v ->
+                    val t = v?.toString()?.trim().orEmpty()
+                    if (t.isNotEmpty()) hits += Triple(r.top, r.left, t.take(300))
+                }
+            }
+            for (i in 0 until n.childCount) walk(n.getChild(i), depth + 1)
+        }
+        walk(root, 0)
+        return hits.sortedWith(compareBy({ it.first }, { it.second }))
+            .map { it.third }.distinct()
+    }
+
     companion object {
         @Volatile var running = false
         @Volatile var lastPackage = ""

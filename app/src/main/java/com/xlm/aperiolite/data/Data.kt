@@ -381,6 +381,17 @@ object SecretStore {
 }
 
 class Store(ctx: Context) {
+    // 模型配置进程内缓存：Store 到处新建、配置读得频繁（切换/刷新/发消息都读），
+    // 以前每次读都把 JSON 重新解析一遍、密钥重新走 Keystore 解密，切换明显顿。
+    // 缓存只存内存；saveProfiles/备份导入时同步更新或失效，不落盘、不外传。
+    companion object {
+        @Volatile private var cachedProfiles: List<RawProfile>? = null
+        @Volatile private var cachedKeyEnc: String? = null
+        @Volatile private var cachedKeyPlain: String = ""
+        fun invalidateProfileCache() {
+            cachedProfiles = null; cachedKeyEnc = null; cachedKeyPlain = ""
+        }
+    }
     private val appCtx = ctx.applicationContext
     private val sp = ctx.getSharedPreferences("lite", Context.MODE_PRIVATE)
 
@@ -462,7 +473,14 @@ class Store(ctx: Context) {
         else -> "我的模型"
     }
 
-    private fun parseProfiles(): List<RawProfile> = try {
+    private fun parseProfiles(): List<RawProfile> {
+        cachedProfiles?.let { return it }
+        val parsed = parseProfilesUncached()
+        if (parsed.isNotEmpty()) cachedProfiles = parsed
+        return parsed
+    }
+
+    private fun parseProfilesUncached(): List<RawProfile> = try {
         val a = JSONArray(str("model_profiles", "[]"))
         val out = mutableListOf<RawProfile>()
         for (i in 0 until a.length()) {
@@ -505,7 +523,24 @@ class Store(ctx: Context) {
             .putString("voice_model", cur.voiceModel)
         if (cur.keyEnc.isNotEmpty()) e.putString("key_enc", cur.keyEnc)
         else e.remove("key_enc")
-        e.remove("key").commit()
+        e.remove("key")
+        // 切换/改名/改模型这类非密钥变更走 apply 异步落盘，界面立刻响应；
+        // 已有配置的密钥被改/删才同步 commit，防进程被杀丢密钥或明文残留。
+        val oldKeys = cachedProfiles?.associate { it.id to it.keyEnc }
+        val secretChanged = oldKeys != null && clean.any {
+            val old = oldKeys[it.id]; old != null && old != it.keyEnc
+        }
+        if (secretChanged) e.commit() else e.apply()
+        cachedProfiles = clean
+    }
+
+    /** 密钥解密缓存：同一份加密串只走一次 Keystore，切换来回不再重复解密。 */
+    private fun decryptKey(enc: String): String {
+        if (enc.isEmpty()) return ""
+        if (enc == cachedKeyEnc) return cachedKeyPlain
+        val plain = SecretStore.decrypt(enc) ?: ""
+        cachedKeyEnc = enc; cachedKeyPlain = plain
+        return plain
     }
 
     private fun ensureProfiles() {
@@ -549,8 +584,7 @@ class Store(ctx: Context) {
 
     /** 某份配置自己的密钥（测试非当前配置时用，不切换当前配置）。 */
     fun profileApiKey(id: String): String =
-        rawProfiles().firstOrNull { it.id == id }?.keyEnc
-            ?.takeIf { it.isNotEmpty() }?.let { SecretStore.decrypt(it) } ?: ""
+        decryptKey(rawProfiles().firstOrNull { it.id == id }?.keyEnc ?: "")
 
     /** 记录某份配置的测试结果，配置卡上显示成功/失败、时间和原因。 */
     fun recordProfileTest(id: String, ok: Boolean, msg: String) {
@@ -647,8 +681,7 @@ class Store(ctx: Context) {
 
     /** 当前配置的密钥，加密存；Keystore 不可用时不落明文、不动旧密钥，界面读回核对。 */
     var apiKey: String
-        get() = currentRaw().keyEnc.takeIf { it.isNotEmpty() }
-            ?.let { SecretStore.decrypt(it) } ?: ""
+        get() = decryptKey(currentRaw().keyEnc)
         set(v) {
             val value = v.trim()
             val changed = value != apiKey
@@ -2179,6 +2212,8 @@ class Store(ctx: Context) {
                     }
                 }
                 editor.commit()
+                // 备份导入直写了配置键，进程内缓存必须失效，下次读重新解析
+                invalidateProfileCache()
             }
         }
     } catch (_: Exception) { false }

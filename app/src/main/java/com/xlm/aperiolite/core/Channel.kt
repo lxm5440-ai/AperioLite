@@ -12,7 +12,7 @@ import java.io.File
 /**
  * Aperio 面向所有人的通道策略（不写死只 Shizuku）：
  * 优先用用户手机上已有的通道；现有通道办不了时，才中文引导开启新权限。
- * 普通用户：直达；装了 Shizuku 的：Shizuku；无障碍走独立小应用；有根的：根。
+ * 普通用户：直达；其余按需在已授权的根/Shizuku/无障碍里自动择优，不强制某一条。
  * 任何通道都只是 Tool 的执行后端，共用确认闸门与停止开关。
  */
 enum class Channel(val label: String) {
@@ -29,12 +29,10 @@ data class ChannelStatus(val channel: Channel, val state: ChannelState, val note
 }
 
 /** 任务需要的能力等级，决定通道优先顺序。 */
-enum class Need { BASIC, READ_SCREEN, UI_ACTION, SHELL }
+enum class Need { BASIC, READ_SCREEN, UI_ACTION, VIRTUAL_SCREEN, SHELL }
 
 object ChannelPolicy {
     const val SHIZUKU_PACKAGE = "moe.shizuku.privileged.api"
-    /** 无障碍独立小应用包名（核心不塞无障碍服务，用户自己装自己开）。 */
-    const val ACCESSIBILITY_PACKAGE = "com.xlm.aperiolite.accessibility"
 
     private val rootPaths = listOf(
         "/system/bin/su", "/system/xbin/su", "/sbin/su", "/su/bin/su",
@@ -59,12 +57,88 @@ object ChannelPolicy {
         rootStatus(ctx, Channel.ROOT in userConfirmedReady)
     )
 
-    /** 命令通道真执行：Shizuku 已授权优先，其次根；都没有明说。确认闸门在调用方。 */
-    fun runShell(cmd: String): Pair<Boolean, String> = when {
-        ShizukuChannel.authorized() -> ShizukuChannel.runShell(cmd)
-        rootGranted -> runRoot(cmd)
-        else -> false to "Shizuku 和根都没授权，未执行：去设置→权限开启一条"
+    /** 已授权的命令通道择优：根 → Shizuku；都没授权返回 null，不弹窗。 */
+    fun bestShellChannel(): Channel? = when {
+        rootGranted -> Channel.ROOT
+        ShizukuChannel.authorized() -> Channel.SHIZUKU
+        else -> null
     }
+
+    /**
+     * 命令通道真执行：只选已授权里最优的一条（根 → Shizuku）。
+     * 任意命令不失败重试换通道，避免命令已部分执行又跑第二遍；确认闸门在调用方。
+     */
+    fun runShell(cmd: String): Pair<Boolean, String> = when (bestShellChannel()) {
+        Channel.ROOT -> runRoot(cmd)
+        Channel.SHIZUKU -> ShizukuChannel.runShell(cmd)
+        else -> false to "根和 Shizuku 都没授权，未执行：去设置→权限开启一条"
+    }
+
+    /**
+     * 用户明确发起的操作才走这里：没有现成已授权通道、但本机有根环境时，
+     * 后台验一次 su（以前授权过就静默恢复；没授权会弹 KernelSU 框）。
+     * 调用方必须在后台线程，且先走确认闸门。
+     */
+    fun runShellAuto(ctx: Context, cmd: String): Pair<Boolean, String> {
+        if (bestShellChannel() == null) tryRestoreRoot(ctx)
+        return runShell(cmd)
+    }
+
+    /** 本机像不像有根环境（管理器或 su 文件在），只读探测不弹窗。 */
+    fun rootEnvironmentPresent(ctx: Context): Boolean =
+        managerPackages.any { installed(ctx, it) } ||
+            rootPaths.any { runCatching { File(it).exists() }.getOrDefault(false) }
+
+    @Volatile private var lastRootRestoreFailAt = 0L
+
+    /**
+     * 后台恢复根授权状态；没有根环境直接 false，不乱弹框。
+     * 刚验失败 30 秒内不重复验，免得一次操作连弹两次授权框。
+     */
+    fun tryRestoreRoot(ctx: Context): Boolean {
+        if (rootGranted) return true
+        if (!rootEnvironmentPresent(ctx)) return false
+        val now = System.currentTimeMillis()
+        if (now - lastRootRestoreFailAt < 30_000) return false
+        val ok = requestRootAccess(12)
+        if (!ok) lastRootRestoreFailAt = System.currentTimeMillis()
+        return ok
+    }
+
+    /**
+     * 二进制命令输出（截屏 PNG、界面树 XML）：根 → Shizuku。
+     * 截屏/读界面是只读操作，首选通道拿不到有效数据时可安全换下一条。
+     * 返回实际用的通道和原始字节；都没有/都失败返回 null。
+     */
+    fun runShellBytes(cmd: String, timeoutSec: Long = 20): Pair<Channel, ByteArray>? {
+        if (rootGranted) runRootBytes(cmd, timeoutSec)
+            ?.takeIf { it.isNotEmpty() }?.let { return Channel.ROOT to it }
+        if (ShizukuChannel.authorized()) ShizukuChannel.runShellBytes(cmd, timeoutSec)
+            ?.takeIf { it.isNotEmpty() }?.let { return Channel.SHIZUKU to it }
+        return null
+    }
+
+    /** 真截屏：screencap 输出 PNG 字节，校验 PNG 头，假数据不算成功。 */
+    fun captureScreenPng(): Pair<Channel, ByteArray>? {
+        val (channel, bytes) = runShellBytes("screencap -p", 15) ?: return null
+        val pngHead = byteArrayOf(0x89.toByte(), 0x50, 0x4E, 0x47)
+        return if (bytes.size > 8 && pngHead.indices.all { bytes[it] == pngHead[it] })
+            channel to bytes else null
+    }
+
+    private fun runRootBytes(cmd: String, timeoutSec: Long): ByteArray? = try {
+        val proc = ProcessBuilder(rootSu ?: "su", "-c", cmd).start()
+        var bytes: ByteArray? = null
+        val reader = Thread {
+            bytes = runCatching { proc.inputStream.readBytes() }.getOrNull()
+        }.apply { isDaemon = true; start() }
+        // stderr 单独排空，免得管道塞满把截屏堵死
+        Thread { runCatching { proc.errorStream.readBytes() } }
+            .apply { isDaemon = true; start() }
+        val finished = proc.waitFor(timeoutSec, java.util.concurrent.TimeUnit.SECONDS)
+        if (!finished) { proc.destroy(); null }
+        else { reader.join(2000); if (proc.exitValue() == 0) bytes else null }
+    } catch (_: Exception) { null }
 
     // AP1 根探测：不看 su 文件在不在，直接 su -c id -u 验 uid=0（KernelSU 授权后才过）
     @Volatile private var rootGranted = false
@@ -101,9 +175,9 @@ object ChannelPolicy {
 
     /**
      * 应用小窗打开（抖音等浮在 Aperio 上滑动观看）：
-     * 已授权根优先 am --windowingMode 5（自由窗口）；否则系统开放自由窗口时
-     * 用启动边界请求小窗；都不行明说并普通打开，不假装窗口化。
-     * Shizuku 无接口库时无法真调 shell，不拿它冒充已窗口化。
+     * 已授权通道择优（根 → Shizuku）am --windowingMode 5（自由窗口）；
+     * 否则系统开放自由窗口时用启动边界请求小窗；都不行明说并普通打开，
+     * 不假装窗口化。直达普通打开是最后兜底。
      * 返回 (是否已请求小窗, 给用户看的结果)。
      */
     fun openAppWindowed(ctx: Context, pkg: String, label: String): Pair<Boolean, String> {
@@ -111,9 +185,9 @@ object ChannelPolicy {
         val launch = pm.getLaunchIntentForPackage(pkg)
             ?: return false to "「$label」打不开，可能已卸载或被停用"
         val comp = launch.component?.flattenToString()
-        if (rootGranted && comp != null) {
+        if (bestShellChannel() != null && comp != null) {
             val safe = comp.replace("'", "")
-            val (ok, _) = runRoot(
+            val (ok, _) = runShell(
                 "am start --windowingMode 5 --activity-multiple-task -n '$safe'")
             if (ok) return true to "已用小窗打开 $label，可滑动观看；系统若不支持会全屏"
         }
@@ -219,12 +293,18 @@ object ChannelPolicy {
         }
     }
 
-    /** 每种需要的优先顺序：能直达绝不绕路；读界面/点界面优先无障碍；命令优先 Shizuku。 */
+    /**
+     * 按需择优：能直达绝不绕路；其余只在已授权通道里选。
+     * 读文字无障碍最准（根/Shizuku 读界面树兜底）；点按/滑动/虚拟屏/命令
+     * 根 → Shizuku → 无障碍，不强制开无障碍。
+     */
     fun order(need: Need): List<Channel> = when (need) {
         Need.BASIC -> listOf(Channel.DIRECT)
-        Need.READ_SCREEN, Need.UI_ACTION ->
-            listOf(Channel.ACCESSIBILITY, Channel.SHIZUKU, Channel.ROOT)
-        Need.SHELL -> listOf(Channel.SHIZUKU, Channel.ROOT)
+        Need.READ_SCREEN ->
+            listOf(Channel.ACCESSIBILITY, Channel.ROOT, Channel.SHIZUKU)
+        Need.UI_ACTION, Need.VIRTUAL_SCREEN ->
+            listOf(Channel.ROOT, Channel.SHIZUKU, Channel.ACCESSIBILITY)
+        Need.SHELL -> listOf(Channel.ROOT, Channel.SHIZUKU)
     }
 
     sealed interface Pick {
@@ -254,9 +334,8 @@ object ChannelPolicy {
             add("授权一次即可，重启手机后需要重新启动 Shizuku。")
         }
         Channel.ACCESSIBILITY -> buildList {
-            if (state == ChannelState.NOT_INSTALLED) add("先安装 Aperio 无障碍独立小应用。")
             add("点下面「去开启」，进入系统无障碍设置。")
-            add("找到 Aperio 无障碍，点进去打开开关，系统弹窗点「允许」。")
+            add("找到 Aperio，点进去打开无障碍开关，系统弹窗点「允许」。")
             add("回到 Aperio 再说一次刚才的话。想停用随时回这里关掉。")
         }
         Channel.ROOT -> listOf(

@@ -258,7 +258,7 @@ class OpenAppTool : Tool {
     }
 }
 
-/** 接入应用操作：只操作用户授权 operate 的应用，根通道真滑动/点击/返回。 */
+/** 接入应用操作：只操作用户授权 operate 的应用，通道择优根→Shizuku→无障碍真滑动/点击/返回。 */
 class AppOperateTool : Tool {
     override val name = "操作接入应用"
     override val nameEn = "app_operate"
@@ -291,10 +291,15 @@ class AppOperateTool : Tool {
             "「$appName」还没接入，先去设置→应用接入打开它，Aperio 不操作未接入应用")
         if (conn.level != "operate") return ToolResult(false,
             "「${conn.label}」只授权了打开/小窗，没授权操作，去应用接入改成可操作")
-        val useRoot = ChannelPolicy.isRootGranted()
+        // 通道按已授权择优：根 → Shizuku → 无障碍；一条都没有才后台验一次根
+        if (ChannelPolicy.bestShellChannel() == null &&
+            ApAccessibilityService.instance == null)
+            ChannelPolicy.tryRestoreRoot(ctx)
+        val shellChannel = ChannelPolicy.bestShellChannel()
         val a11y = ApAccessibilityService.instance
-        if (!useRoot && a11y == null) return ToolResult(false,
-            "操作应用需要根通道或无障碍，先去设置→权限开启一个，未执行")
+        if (shellChannel == null && a11y == null) return ToolResult(false,
+            "操作应用需要一条已授权通道：根、Shizuku、无障碍任一" +
+                "去设置→权限开启一条，未执行")
         // 先把应用带到前台（小窗优先），等它起来再操作
         ChannelPolicy.openAppWindowed(ctx, conn.pkg, conn.label)
         Thread.sleep(900)
@@ -310,8 +315,8 @@ class AppOperateTool : Tool {
             "点中间" -> "input tap $cx $cy"
             else -> "input keyevent 4"
         }
-        if (useRoot) {
-            val (ok, out) = ChannelPolicy.runRoot(cmd)
+        if (shellChannel != null) {
+            val (ok, out) = ChannelPolicy.runShell(cmd)
             return if (ok) ToolResult(true, "已在「${conn.label}」里$action")
             else ToolResult(false, "在「${conn.label}」里${action}失败：$out")
         }
@@ -629,12 +634,18 @@ object ReminderStore {
     }
 }
 
-/** 当前屏幕：无障碍真读屏、按文字点击、返回/回桌面。没开无障碍明说。 */
+/**
+ * 当前屏幕：通道按需择优，不强制无障碍。
+ * 虚拟屏/返回/回桌面：根 → Shizuku → 无障碍；
+ * 读文字/按文字点击：无障碍最准，没开时根/Shizuku 读界面树兜底。
+ * 一条已授权通道都没有时明说，未执行。
+ */
 class ScreenTool : Tool {
     override val name = "当前屏幕"
     override val nameEn = "screen"
     override val description =
-        "读当前屏幕、点击文字、打开/关闭虚拟屏接管、返回或回桌面（需开无障碍）"
+        "读当前屏幕、点击文字、打开/关闭虚拟屏接管、返回或回桌面" +
+            "（通道自动择优：根/Shizuku/无障碍任一已授权即可）"
     override val paramsSchema =
         "{\"type\":\"object\",\"properties\":{\"text\":{\"type\":\"string\"}},\"required\":[\"text\"]}"
     override val risk: Risk get() = Risk.CONFIRM
@@ -651,12 +662,53 @@ class ScreenTool : Tool {
         val c = clickTarget(t)
         return if (c != null) "点击屏幕上的「$c」" else t.trim()
     }
+
+    /** 没现成通道时后台验一次根（以前授权过静默恢复），其余情况不弹窗。 */
+    private fun ensureChannel(ctx: Context) {
+        if (ChannelPolicy.bestShellChannel() == null &&
+            ApAccessibilityService.instance == null)
+            ChannelPolicy.tryRestoreRoot(ctx)
+    }
+
+    private fun noChannel(): ToolResult = ToolResult(false,
+        "没有已授权通道：根、Shizuku、无障碍任一去设置→权限开启一条，未执行")
+
+    /** 返回/回桌面：根 → Shizuku 注入按键，都没有/失败才无障碍全局动作。 */
+    private fun keyAction(ctx: Context, keyCode: Int, a11yAction: Int): Boolean {
+        ensureChannel(ctx)
+        if (ChannelPolicy.bestShellChannel() != null &&
+            ChannelPolicy.runShell("input keyevent $keyCode").first) return true
+        return ApAccessibilityService.instance?.global(a11yAction) == true
+    }
+
+    /** 根/Shizuku 读界面树兜底：返回 (文字, 是否可点, 中心x, 中心y) 列表。 */
+    private fun dumpNodes(ctx: Context): List<Triple<String, Boolean, Pair<Int, Int>>> {
+        ensureChannel(ctx)
+        val (_, bytes) = ChannelPolicy.runShellBytes(
+            "uiautomator dump /data/local/tmp/aperio_ui.xml >/dev/null 2>&1; " +
+                "cat /data/local/tmp/aperio_ui.xml", 25) ?: return emptyList()
+        val xml = runCatching { String(bytes, Charsets.UTF_8) }.getOrDefault("")
+        fun attr(node: String, name: String): String =
+            Regex(name + "=\"([^\"]*)\"").find(node)?.groupValues?.get(1)
+                ?.replace("&quot;", "\"").replace("&lt;", "<")
+                ?.replace("&gt;", ">").replace("&apos;", "'")
+                ?.replace("&amp;", "&")?.trim().orEmpty()
+        val boundsRe = Regex("bounds=\"\\[(\\d+),(\\d+)\\]\\[(\\d+),(\\d+)\\]\"")
+        return Regex("<node\\b[^>]*>").findAll(xml).mapNotNull { m ->
+            val node = m.value
+            val text = attr(node, "text").ifEmpty { attr(node, "content-desc") }
+            if (text.isEmpty()) return@mapNotNull null
+            val b = boundsRe.find(node)?.groupValues ?: return@mapNotNull null
+            val cx = (b[1].toInt() + b[3].toInt()) / 2
+            val cy = (b[2].toInt() + b[4].toInt()) / 2
+            Triple(text.take(120), attr(node, "clickable") == "true", cx to cy)
+        }.toList()
+    }
+
     override fun run(ctx: Context, t: String): ToolResult {
-        val svc = ApAccessibilityService.instance
-            ?: return ToolResult(false,
-                "无障碍没开，先去设置→权限开启 Aperio 无障碍，未执行")
         val s = t.trim()
         val c = clickTarget(s)
+        val svc = ApAccessibilityService.instance
         return when {
             s in listOf("打开虚拟屏", "虚拟屏") -> {
                 val (ok, msg) =
@@ -667,18 +719,49 @@ class ScreenTool : Tool {
                 com.xlm.aperiolite.ui.VirtualScreenService.stop(ctx)
                 ToolResult(true, "虚拟屏已关闭，你接管")
             }
-            c != null -> if (svc.clickText(c)) ToolResult(true, "已点击「$c」")
-                else ToolResult(false, "当前屏幕没找到「$c」，未点击")
-            s == "返回上一页" -> if (svc.global(
-                android.accessibilityservice.AccessibilityService.GLOBAL_ACTION_BACK))
-                ToolResult(true, "已返回上一页") else ToolResult(false, "返回失败")
-            s in listOf("回桌面", "回到桌面") -> if (svc.global(
-                android.accessibilityservice.AccessibilityService.GLOBAL_ACTION_HOME))
-                ToolResult(true, "已回桌面") else ToolResult(false, "回桌面失败")
+            c != null -> when {
+                svc != null -> if (svc.clickText(c)) ToolResult(true, "已点击「$c」")
+                    else ToolResult(false, "当前屏幕没找到「$c」，未点击")
+                else -> {
+                    val hit = dumpNodes(ctx)
+                        .filter { c in it.first }
+                        .sortedByDescending { it.second }.firstOrNull()
+                    when {
+                        hit == null && ChannelPolicy.bestShellChannel() == null ->
+                            noChannel()
+                        hit == null ->
+                            ToolResult(false, "当前屏幕没找到「$c」，未点击")
+                        ChannelPolicy.runShell(
+                            "input tap ${hit.third.first} ${hit.third.second}").first ->
+                            ToolResult(true, "已点击「$c」")
+                        else -> ToolResult(false, "点击「$c」失败，未执行成功")
+                    }
+                }
+            }
+            s == "返回上一页" ->
+                if (keyAction(ctx, 4,
+                        android.accessibilityservice.AccessibilityService
+                            .GLOBAL_ACTION_BACK))
+                    ToolResult(true, "已返回上一页")
+                else if (ChannelPolicy.bestShellChannel() == null && svc == null)
+                    noChannel() else ToolResult(false, "返回失败")
+            s in listOf("回桌面", "回到桌面") ->
+                if (keyAction(ctx, 3,
+                        android.accessibilityservice.AccessibilityService
+                            .GLOBAL_ACTION_HOME))
+                    ToolResult(true, "已回桌面")
+                else if (ChannelPolicy.bestShellChannel() == null && svc == null)
+                    noChannel() else ToolResult(false, "回桌面失败")
             else -> {
-                val lines = svc.screenText()
-                if (lines.isEmpty()) ToolResult(false, "当前屏幕读不到文字")
-                else ToolResult(true, "当前屏幕：\n" + lines.joinToString("\n"))
+                val lines = svc?.screenText()
+                    ?: dumpNodes(ctx).map { it.first }.distinct().take(80)
+                when {
+                    lines.isNotEmpty() ->
+                        ToolResult(true, "当前屏幕：\n" + lines.joinToString("\n"))
+                    ChannelPolicy.bestShellChannel() == null && svc == null ->
+                        noChannel()
+                    else -> ToolResult(false, "当前屏幕读不到文字")
+                }
             }
         }
     }

@@ -22,7 +22,9 @@ import java.util.concurrent.atomic.AtomicInteger
  *   切开才能读完；Markdown（标记语法）符号和链接不念出来。
  */
 class SentenceSpeaker(ctx: Context) {
+    private val appCtx = ctx.applicationContext
     private var tts: TextToSpeech? = null
+    @Volatile private var ttsStarted = false
     private var buf = ""
     // 播报引擎还没就绪时先排队，别把开头几句吞掉；封顶防无限堆
     private val pending = mutableListOf<String>()
@@ -31,8 +33,15 @@ class SentenceSpeaker(ctx: Context) {
     @Volatile private var closed = false
     private val utteranceSeq = AtomicInteger(0)
 
-    init {
-        tts = TextToSpeech(ctx) { status ->
+    // 引擎懒初始化：打开应用不绑定 TTS（启动少一截等待），
+    // 第一次真要播报/查状态时才建；stop() 不触发初始化。
+    private fun ensureTts() {
+        if (ttsStarted || closed) return
+        synchronized(this) {
+            if (ttsStarted || closed) return
+            ttsStarted = true
+        }
+        tts = TextToSpeech(appCtx) { status ->
             if (!closed && status == TextToSpeech.SUCCESS) {
                 val lang = try {
                     tts?.setLanguage(Locale.CHINA)
@@ -59,12 +68,12 @@ class SentenceSpeaker(ctx: Context) {
     /** 界面层可据此明说播报状态，不让用户对着哑巴开关猜。 */
     fun isReady(): Boolean = ready && !closed
     fun isFailed(): Boolean = failed || closed
-    fun statusText(): String = when {
+    fun statusText(): String { ensureTts(); return when {
         closed -> "语音播报已关闭"
         failed -> "本机语音播报不可用（缺中文语音包或引擎失败），只看文字"
         ready -> "语音播报可用"
         else -> "语音播报准备中"
-    }
+    } }
 
     private fun speakNow(s: String) {
         // 每句给唯一编号，重复句子也不会互相顶掉
@@ -77,6 +86,7 @@ class SentenceSpeaker(ctx: Context) {
     }
 
     private fun speak(s: String) {
+        ensureTts()
         val clean = cleanForSpeech(s)
         if (clean.isEmpty() || closed || failed) return
         if (ready) speakNow(clean)
@@ -175,17 +185,23 @@ class InAppRecognizer(
     @Volatile var listening = false
         private set
 
-    /** 开始听一句；上一轮还没结束就先作废它再开新的。 */
+    /**
+     * 开始听一句。识别器实例复用（每轮销毁重建是点麦克风后迟迟没反应的
+     * 主要等待）；上一轮还没结束先 cancel 作废，迟到回调按代次丢弃。
+     * 只有 destroy()/识别忙报错才真销毁，下轮重建。
+     */
     fun start() {
         val myGen = ++gen
         lastPartial = ""
-        destroyRecognizer()
-        val sr = try {
+        // 上一轮还在听就销毁重建（cancel 后立刻复用个别机型报识别忙）；
+        // 上一轮正常结束/已取消的实例直接复用，省重建等待
+        if (listening) destroyRecognizer()
+        val sr = recognizer ?: try {
             SpeechRecognizer.createSpeechRecognizer(ctx)
+                .also { recognizer = it }
         } catch (_: Exception) {
             onError(VoiceInput.unavailableText()); return
         }
-        recognizer = sr
         sr.setRecognitionListener(object : RecognitionListener {
             override fun onReadyForSpeech(params: Bundle?) {}
             override fun onBeginningOfSpeech() {}
@@ -195,7 +211,8 @@ class InAppRecognizer(
             override fun onPartialResults(partialResults: Bundle?) {
                 if (myGen != gen) return
                 val text = bestText(partialResults)
-                if (text.isNotEmpty()) {
+                // 临时文字没变不重复回调，免得界面无谓重组
+                if (text.isNotEmpty() && text != lastPartial) {
                     lastPartial = text
                     onPartial(text)
                 }
@@ -211,6 +228,10 @@ class InAppRecognizer(
             override fun onError(error: Int) {
                 if (myGen != gen) return
                 listening = false
+                // 识别忙说明实例状态卡住，销毁重建，下一轮不带着病复用
+                if (error == SpeechRecognizer.ERROR_RECOGNIZER_BUSY) {
+                    destroyRecognizer()
+                }
                 // 有些机型说完报没匹配/被打断，但临时文字已经有了，
                 // 直接当结果交回，不让用户重说一遍
                 if (lastPartial.isNotEmpty() && error in setOf(
@@ -233,6 +254,16 @@ class InAppRecognizer(
                     putExtra(RecognizerIntent.EXTRA_LANGUAGE, "zh-CN")
                     putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, true)
                     putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 3)
+                    // 说完停顿约0.9秒就收尾出结果，不等系统默认的长静默；
+                    // 个别引擎不认这几个参数会自动忽略，不影响识别
+                    putExtra(
+                        RecognizerIntent
+                            .EXTRA_SPEECH_INPUT_COMPLETE_SILENCE_LENGTH_MILLIS,
+                        900L)
+                    putExtra(
+                        RecognizerIntent
+                            .EXTRA_SPEECH_INPUT_POSSIBLY_COMPLETE_SILENCE_LENGTH_MILLIS,
+                        600L)
                     putExtra(
                         RecognizerIntent.EXTRA_CALLING_PACKAGE, ctx.packageName
                     )
@@ -254,19 +285,18 @@ class InAppRecognizer(
             .postDelayed({
                 if (myGen == gen && listening) {
                     listening = false
-                    destroyRecognizer()
+                    runCatching { recognizer?.cancel() }
                     if (lastPartial.isNotEmpty()) onFinal(lastPartial)
                     else onError("没听清，再说一次")
                 }
-            }, 4000L)
+            }, 1800L)
     }
 
-    /** 取消这一轮：不交结果，迟到回调一律丢弃。 */
+    /** 取消这一轮：不交结果，迟到回调一律丢弃；实例留着下轮复用。 */
     fun cancel() {
         gen++
         listening = false
         try { recognizer?.cancel() } catch (_: Exception) { }
-        destroyRecognizer()
     }
 
     fun destroy() {

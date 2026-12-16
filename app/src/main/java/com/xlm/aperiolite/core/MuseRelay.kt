@@ -39,10 +39,19 @@ object MuseRelay {
     const val QUEUE_FILE = "ap2-muse-queue.enc"
     const val BACKUP_FILE = "ap2-backup.json"
 
+    /** 附件上限：图片已压缩远小于此；视频/文件超过就明说拆小，不硬传。 */
+    const val MAX_ATTACHMENT_BYTES = 20L * 1024 * 1024
+
+    /** 发给 Muse 的附件：原始字节的 base64，上传时再加密成中转文件。 */
+    data class Attachment(
+        val name: String, val mime: String,
+        val size: Long, val base64: String
+    )
+
     private val http = OkHttpClient.Builder()
         .connectTimeout(15, TimeUnit.SECONDS)
         .readTimeout(60, TimeUnit.SECONDS)
-        .writeTimeout(60, TimeUnit.SECONDS)
+        .writeTimeout(120, TimeUnit.SECONDS)
         .build()
 
     fun ensureSecret(store: Store): String {
@@ -215,20 +224,59 @@ object MuseRelay {
 
     /**
      * 对话页发给 Muse：进同一任务队列，同步后轮询结果。
-     * 后台线程调用；停止只停等待，任务留在队列，回复后设备空间可看。
+     * 带附件（图片/视频/文件）时附件不塞进队列：先加密成单独中转文件
+     * ap2-attach-<id>.enc 上传（明文是附件字节的 base64，队列密钥加密，
+     * 与队列同一信封格式），队列任务只放附件引用（文件名/类型/大小/
+     * 中转文件名/密文 sha256），Muse 取回解密查看。附件没传上去就不
+     * 入队，明说失败，不假装发了。后台线程调用；停止只停等待，任务
+     * 留在队列，回复后同步回来。
      */
     fun ask(store: Store, text: String,
             isStopped: () -> Boolean,
-            onProgress: () -> Unit = {}): Pair<Boolean, String> {
+            onProgress: () -> Unit = {},
+            attachment: Attachment? = null): Pair<Boolean, String> {
         if (!isPaired(store)) {
-            return false to "Muse 还没连接好，先扫码配对一次（设备空间→连接 Muse）"
+            return false to "Muse 还没连接好，先扫码配对一次（对话页顶部 Muse 胶囊）"
+        }
+        if (attachment != null &&
+                (attachment.size > MAX_ATTACHMENT_BYTES ||
+                    attachment.base64.isEmpty())) {
+            return false to "附件「" + attachment.name +
+                "」太大了（上限 20MB），拆小一点再发，消息未发送"
         }
         val id = System.currentTimeMillis().toString()
+        var attachRef: JSONObject? = null
+        var fullText = text
+        if (attachment != null) {
+            val fileName = "ap2-attach-$id.enc"
+            val body = encrypt(store.museRelaySecret, attachment.base64)
+            val err = try {
+                museTransport(store, fileName).second(body)
+            } catch (_: Exception) { "中转连不上" }
+            if (err != null) {
+                return false to "附件「" + attachment.name +
+                    "」没传上去：" + err + "，消息未发送，重新添加附件再发"
+            }
+            attachRef = JSONObject()
+                .put("name", attachment.name)
+                .put("mime", attachment.mime)
+                .put("size", attachment.size)
+                .put("file", fileName)
+                .put("sha256", sha256Hex(body))
+            // 附件说明放最前：正文超长截断时也不会把附件引用截掉
+            fullText = "[附件：「" + attachment.name + "」（" +
+                attachment.mime + "，" +
+                (attachment.size / 1024).coerceAtLeast(1) +
+                "KB）已加密上传中转文件 " + fileName +
+                "，取回用队列密钥解密、base64 还原后查看再回复]\n" + text
+        }
         val arr = store.loadNodeInbox()
-        arr.put(JSONObject().put("id", id).put("type", "muse")
-            .put("text", text.take(8000))
+        val task = JSONObject().put("id", id).put("type", "muse")
+            .put("text", fullText.take(8000))
             .put("status", "待 Muse 处理")
-            .put("at", System.currentTimeMillis()))
+            .put("at", System.currentTimeMillis())
+        if (attachRef != null) task.put("attachment", attachRef)
+        arr.put(task)
         store.saveNodeInbox(arr)
         onProgress()
         val (ok, msg) = sync(store)
@@ -237,10 +285,10 @@ object MuseRelay {
         val deadline = System.currentTimeMillis() + 10 * 60_000L
         while (System.currentTimeMillis() < deadline) {
             if (isStopped()) {
-                return false to "已停止等待，Muse 回复后可在设备空间看结果"
+                return false to "已停止等待，Muse 回复后会同步回来"
             }
-            Thread.sleep(2_000)
-            val (synced, _) = sync(store)
+            Thread.sleep(1_000)
+            val synced = pullOnly(store)
             onProgress()
             if (!synced) continue
             val inbox = store.loadNodeInbox()
@@ -252,7 +300,30 @@ object MuseRelay {
                 }
             }
         }
-        return false to "等了 10 分钟 Muse 还没回，任务还在队列，稍后在设备空间看结果"
+        return false to "等了 10 分钟 Muse 还没回，任务还在队列，回复后会同步回来"
+    }
+
+    /**
+     * 只拉不推：等待回复时 1 秒轮询用。任务发送时已同步上传，
+     * 等待期间本地无新内容，只下载合并即可，请求减半、不刷提交。
+     * 后台线程调用，成功返回 true。
+     */
+    fun pullOnly(store: Store): Boolean {
+        if (!hasPairing(store)) return false
+        val secret = store.museRelaySecret
+        return try {
+            val (remoteText, _) = museTransport(store, QUEUE_FILE)
+            val remote = if (remoteText.isNullOrBlank()) JSONArray() else {
+                val plain = decrypt(secret, remoteText) ?: return false
+                runCatching { JSONArray(plain) }.getOrElse { JSONArray() }
+            }
+            store.saveNodeInbox(merge(store.loadNodeInbox(), remote))
+            store.museRelayLastSync = System.currentTimeMillis()
+            store.museRelayStatus = "已同步"
+            true
+        } catch (e: Exception) {
+            false
+        }
     }
 
     /** 同步一次：拉云端队列、合并、写回。后台线程调用。 */

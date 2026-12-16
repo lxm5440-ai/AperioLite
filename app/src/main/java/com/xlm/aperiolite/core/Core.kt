@@ -382,5 +382,5 @@ object PluginRegistry {
         return ToolResult(true, "已删除插件「" + entry.manifest.name + "」")
     }
 }
-// 通道不写死只 Shizuku：直达/Shizuku/无障碍独立应用/根，优先已有，见 ChannelPolicy。
+// 通道不写死只 Shizuku：直达优先，根/Shizuku/无障碍按已授权择优，见 ChannelPolicy。
 // 电脑互联、唤醒词、读界面等没有真实实现前不留空接口，免得假装已接通。

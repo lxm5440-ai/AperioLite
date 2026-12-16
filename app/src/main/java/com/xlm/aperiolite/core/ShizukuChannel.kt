@@ -61,6 +61,48 @@ object ShizukuChannel {
             "已启动未授权：点「请求授权」，在 Shizuku 弹窗里允许 Aperio")
     }
 
+    /** 二进制输出版（截屏 PNG / 界面树 XML），失败返回 null 不假装。 */
+    fun runShellBytes(cmd: String, timeoutSec: Long = 20): ByteArray? {
+        if (!authorized()) return null
+        val c = cls() ?: return null
+        val proc = runCatching {
+            val m = c.methods.firstOrNull { it.name == "newProcess" } ?: return null
+            m.invoke(null, arrayOf("sh", "-c", cmd), null, null)
+        }.getOrNull() ?: return null
+        return try {
+            val input = proc.javaClass.getMethod("getInputStream")
+                .invoke(proc) as? InputStream ?: return null
+            var bytes: ByteArray? = null
+            val reader = Thread {
+                bytes = runCatching { input.readBytes() }.getOrNull()
+            }.apply { isDaemon = true; start() }
+            Thread {
+                runCatching {
+                    (proc.javaClass.getMethod("getErrorStream").invoke(proc)
+                        as? InputStream)?.readBytes()
+                }
+            }.apply { isDaemon = true; start() }
+            val waitFor = proc.javaClass.methods.firstOrNull {
+                it.name == "waitFor" && it.parameterCount == 2
+            }
+            val finished = if (waitFor != null) {
+                waitFor.invoke(proc, timeoutSec, TimeUnit.SECONDS) as? Boolean ?: false
+            } else {
+                reader.join(timeoutSec * 1000); !reader.isAlive
+            }
+            if (!finished) {
+                runCatching { proc.javaClass.getMethod("destroy").invoke(proc) }
+                null
+            } else {
+                reader.join(2000)
+                val code = runCatching {
+                    proc.javaClass.getMethod("exitValue").invoke(proc) as? Int ?: -1
+                }.getOrDefault(-1)
+                if (code == 0) bytes else null
+            }
+        } catch (_: Exception) { null }
+    }
+
     /**
      * 真执行 shell（shell 身份）：优先官方 newProcess，
      * 该版本没有此方法就明说失败，不拿别的通道冒充。

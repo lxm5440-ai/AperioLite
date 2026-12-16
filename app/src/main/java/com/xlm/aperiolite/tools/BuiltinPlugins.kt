@@ -446,10 +446,12 @@ object BuiltinPlugins {
                 }
             })),
             pack("root", "根通道", listOf(SimpleTool("根命令", "root_cmd",
-                "用根权限执行命令（确认后）", listOf("根执行", "用根执行")) { _, t ->
+                "用根权限执行命令（确认后）", listOf("根执行", "用根执行")) { ctx, t ->
                 val cmd = t.replace("根执行", "").replace("用根执行", "").trim()
                 if (cmd.isEmpty()) ToolResult(false, "说清命令，如「根执行 id」")
                 else {
+                    // 进程重启后 rootGranted 会丢：明确说根执行时后台验一次恢复
+                    com.xlm.aperiolite.core.ChannelPolicy.tryRestoreRoot(ctx)
                     val (ok, out) = com.xlm.aperiolite.core.ChannelPolicy.runRoot(cmd)
                     ToolResult(ok, out)
                 } })),
