@@ -100,7 +100,7 @@ object ChannelPolicy {
         if (!rootEnvironmentPresent(ctx)) return false
         val now = System.currentTimeMillis()
         if (now - lastRootRestoreFailAt < 30_000) return false
-        val ok = requestRootAccess(12)
+        val ok = requestRootAccess(ctx, 12)
         if (!ok) lastRootRestoreFailAt = System.currentTimeMillis()
         return ok
     }
@@ -111,16 +111,27 @@ object ChannelPolicy {
      * 返回实际用的通道和原始字节；都没有/都失败返回 null。
      */
     fun runShellBytes(cmd: String, timeoutSec: Long = 20): Pair<Channel, ByteArray>? {
-        if (rootGranted) runRootBytes(cmd, timeoutSec)
-            ?.takeIf { it.isNotEmpty() }?.let { return Channel.ROOT to it }
-        if (ShizukuChannel.authorized()) ShizukuChannel.runShellBytes(cmd, timeoutSec)
-            ?.takeIf { it.isNotEmpty() }?.let { return Channel.SHIZUKU to it }
+        // timeoutSec 是总预算：根卡满了不许再让 Shizuku 从头等一遍，
+        // 通话看屏等不起两轮超时叠加
+        val deadline = System.currentTimeMillis() + timeoutSec * 1000
+        fun remaining(): Long =
+            ((deadline - System.currentTimeMillis()) / 1000).coerceAtLeast(0)
+        if (rootGranted && remaining() > 0) {
+            // 根最多占总预算的六成，给 Shizuku 留换通道的机会
+            val rootBudget = (timeoutSec * 3 / 5).coerceAtLeast(2)
+            runRootBytes(cmd, minOf(rootBudget, remaining()))
+                ?.takeIf { it.isNotEmpty() }?.let { return Channel.ROOT to it }
+        }
+        if (ShizukuChannel.authorized() && remaining() > 0)
+            ShizukuChannel.runShellBytes(cmd, remaining())
+                ?.takeIf { it.isNotEmpty() }?.let { return Channel.SHIZUKU to it }
         return null
     }
 
     /** 真截屏：screencap 输出 PNG 字节，校验 PNG 头，假数据不算成功。 */
-    fun captureScreenPng(): Pair<Channel, ByteArray>? {
-        val (channel, bytes) = runShellBytes("screencap -p", 15) ?: return null
+    fun captureScreenPng(timeoutSec: Long = 15): Pair<Channel, ByteArray>? {
+        val (channel, bytes) = runShellBytes("screencap -p", timeoutSec)
+            ?: return null
         val pngHead = byteArrayOf(0x89.toByte(), 0x50, 0x4E, 0x47)
         return if (bytes.size > 8 && pngHead.indices.all { bytes[it] == pngHead[it] })
             channel to bytes else null
@@ -143,11 +154,27 @@ object ChannelPolicy {
     // AP1 根探测：不看 su 文件在不在，直接 su -c id -u 验 uid=0（KernelSU 授权后才过）
     @Volatile private var rootGranted = false
     @Volatile private var rootSu: String? = null
+    @Volatile private var rootVerifiedAt = 0L
     private val managerPackages = listOf(
         "me.weishu.kernelsu", "com.rifsxd.ksunext", "com.topjohnwu.magisk")
 
-    fun requestRootAccess(timeoutSec: Long = 25): Boolean {
-        val candidates = (listOfNotNull(rootSu) + listOf("su") +
+    fun requestRootAccess(timeoutSec: Long = 25): Boolean =
+        requestRootAccess(null, timeoutSec)
+
+    /**
+     * 真验 su。以前 rootGranted 只存在内存，进程一被杀就显示「待开启」，
+     * 像权限掉了；现在成功过的 su 路径和授权事实都持久化，
+     * 守护回来先用记住的 su 静默复验，KernelSU 记住了就直接恢复。
+     */
+    fun requestRootAccess(ctx: Context?, timeoutSec: Long = 25): Boolean {
+        val savedSu = ctx?.let {
+            runCatching {
+                it.applicationContext
+                    .getSharedPreferences("lite", Context.MODE_PRIVATE)
+                    .getString("perm_guard_root_su", null)
+            }.getOrNull()
+        }
+        val candidates = (listOfNotNull(rootSu, savedSu) + listOf("su") +
             rootPaths.filter { runCatching { File(it).canExecute() }.getOrDefault(false) })
             .distinct()
         for (su in candidates) {
@@ -160,10 +187,37 @@ object ChannelPolicy {
                 else proc.exitValue() == 0 &&
                     proc.inputStream.bufferedReader().readText().trim() == "0"
             } catch (_: Exception) { false }
-            if (ok) { rootGranted = true; rootSu = su; return true }
+            if (ok) {
+                rootGranted = true; rootSu = su
+                rootVerifiedAt = System.currentTimeMillis()
+                if (ctx != null) {
+                    runCatching {
+                        ctx.applicationContext
+                            .getSharedPreferences("lite", Context.MODE_PRIVATE)
+                            .edit()
+                            .putString("perm_guard_root_su", su)
+                            .putBoolean("perm_guard_want_root", true)
+                            .apply()
+                    }
+                }
+                return true
+            }
         }
         rootGranted = false
         return false
+    }
+
+    /** root 实测是不是已经过期（守护定期复验用）。 */
+    fun rootStale(maxAgeMs: Long = 30 * 60_000L): Boolean =
+        rootGranted && System.currentTimeMillis() - rootVerifiedAt > maxAgeMs
+
+    /** 命令明确因没授权失败时清掉内存状态，不再假装可用。 */
+    private fun noteRootDenied(out: String) {
+        val low = out.lowercase()
+        if ("permission denied" in low || "not allowed" in low ||
+            "su: " in low && "denied" in low) {
+            rootGranted = false
+        }
     }
 
     fun rootManagerIntent(ctx: Context): Intent? =
@@ -185,6 +239,10 @@ object ChannelPolicy {
         val launch = pm.getLaunchIntentForPackage(pkg)
             ?: return false to "「$label」打不开，可能已卸载或被停用"
         val comp = launch.component?.flattenToString()
+        // 开小窗前先恢复：进程重启后 rootGranted 已丢、自由窗口开关
+        // 可能被系统重置，不先恢复就会悄悄全屏，像窗口化权限掉了。
+        // 调用方都在后台线程（工具/快捷），这里同步恢复没问题。
+        PermissionGuard.ensureWindowedReady(ctx)
         if (bestShellChannel() != null && comp != null) {
             val safe = comp.replace("'", "")
             val (ok, _) = runShell(
@@ -253,6 +311,7 @@ object ChannelPolicy {
         } else {
             reader.join(1500)
             val out = synchronized(sb) { sb.toString() }.trim().take(2000)
+            if (proc.exitValue() != 0) noteRootDenied(out)
             (proc.exitValue() == 0) to out.ifBlank {
                 if (proc.exitValue() == 0) "已执行，无输出"
                 else "执行失败，退出码 " + proc.exitValue() +

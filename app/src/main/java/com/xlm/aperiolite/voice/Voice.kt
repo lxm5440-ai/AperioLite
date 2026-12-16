@@ -32,6 +32,13 @@ class SentenceSpeaker(ctx: Context) {
     @Volatile private var failed = false
     @Volatile private var closed = false
     private val utteranceSeq = AtomicInteger(0)
+    // 还没念完的句子编号：通话靠它判断真念完了再开听，
+    // 不再按字数猜时长（猜短了录进自己的声音，猜长了像停了）
+    private val speakingIds = mutableSetOf<String>()
+
+    fun isSpeaking(): Boolean = synchronized(speakingIds) {
+        speakingIds.isNotEmpty()
+    } || synchronized(pending) { pending.isNotEmpty() }
 
     // 引擎懒初始化：打开应用不绑定 TTS（启动少一截等待），
     // 第一次真要播报/查状态时才建；stop() 不触发初始化。
@@ -50,6 +57,26 @@ class SentenceSpeaker(ctx: Context) {
                 ready = lang != TextToSpeech.LANG_MISSING_DATA &&
                     lang != TextToSpeech.LANG_NOT_SUPPORTED && lang != null
                 if (ready) {
+                    tts?.setOnUtteranceProgressListener(
+                        object : android.speech.tts.UtteranceProgressListener() {
+                            override fun onStart(id: String?) {}
+                            override fun onDone(id: String?) {
+                                synchronized(speakingIds) {
+                                    speakingIds.remove(id)
+                                }
+                            }
+                            @Deprecated("旧回调")
+                            override fun onError(id: String?) {
+                                synchronized(speakingIds) {
+                                    speakingIds.remove(id)
+                                }
+                            }
+                            override fun onError(id: String?, code: Int) {
+                                synchronized(speakingIds) {
+                                    speakingIds.remove(id)
+                                }
+                            }
+                        })
                     synchronized(pending) {
                         pending.forEach { s -> speakNow(s) }
                         pending.clear()
@@ -77,12 +104,16 @@ class SentenceSpeaker(ctx: Context) {
 
     private fun speakNow(s: String) {
         // 每句给唯一编号，重复句子也不会互相顶掉
+        val id = "ap2-" + utteranceSeq.incrementAndGet()
+        synchronized(speakingIds) { speakingIds += id }
         try {
-            tts?.speak(
-                s, TextToSpeech.QUEUE_ADD, null,
-                "ap2-" + utteranceSeq.incrementAndGet()
-            )
-        } catch (_: Exception) { }
+            val r = tts?.speak(s, TextToSpeech.QUEUE_ADD, null, id)
+            if (r == TextToSpeech.ERROR) {
+                synchronized(speakingIds) { speakingIds.remove(id) }
+            }
+        } catch (_: Exception) {
+            synchronized(speakingIds) { speakingIds.remove(id) }
+        }
     }
 
     private fun speak(s: String) {
@@ -95,6 +126,8 @@ class SentenceSpeaker(ctx: Context) {
 
     /** 念之前洗一遍：链接念成「链接」，标记符号不念，多余空白压掉。 */
     private fun cleanForSpeech(s: String): String = s
+        // 生成结果的相册 URI 标记不念出来
+        .replace(Regex("\\[生成(图片|视频)：[^\\]]+\\]"), "")
         .replace(Regex("\\[([^\\]]+)\\]\\([^)]*\\)"), "$1")
         .replace(Regex("https?://\\S+"), "链接")
         .replace(Regex("[*#`~]"), "")
@@ -137,6 +170,7 @@ class SentenceSpeaker(ctx: Context) {
         try { tts?.stop() } catch (_: Exception) { }
         buf = ""
         synchronized(pending) { pending.clear() }
+        synchronized(speakingIds) { speakingIds.clear() }
     }
 
     fun shutdown() {
@@ -177,11 +211,15 @@ class InAppRecognizer(
     private val ctx: Context,
     private val onPartial: (String) -> Unit,
     private val onFinal: (String) -> Unit,
-    private val onError: (String) -> Unit
+    private val onError: (String) -> Unit,
+    // 通话静默计时用：真听到声音/开始说话就回调（节流），
+    // 长时间没声音才自动挂断，不靠识别报错次数猜。
+    private val onSound: () -> Unit = {}
 ) {
     private var recognizer: SpeechRecognizer? = null
     private var gen = 0
     private var lastPartial = ""
+    private var lastSoundAt = 0L
     @Volatile var listening = false
         private set
 
@@ -204,8 +242,14 @@ class InAppRecognizer(
         }
         sr.setRecognitionListener(object : RecognitionListener {
             override fun onReadyForSpeech(params: Bundle?) {}
-            override fun onBeginningOfSpeech() {}
-            override fun onRmsChanged(rmsdB: Float) {}
+            override fun onBeginningOfSpeech() {
+                if (myGen == gen) noteSound()
+            }
+            override fun onRmsChanged(rmsdB: Float) {
+                // RMS 各引擎标尺不一，只把明显有声当活动；
+                // 临时文字回调还会再兜底刷新静默计时。
+                if (myGen == gen && rmsdB > 4f) noteSound()
+            }
             override fun onBufferReceived(buffer: ByteArray?) {}
             override fun onEndOfSpeech() {}
             override fun onPartialResults(partialResults: Bundle?) {
@@ -273,6 +317,13 @@ class InAppRecognizer(
             listening = false
             if (myGen == gen) onError(VoiceInput.unavailableText())
         }
+    }
+
+    private fun noteSound() {
+        val now = System.currentTimeMillis()
+        if (now - lastSoundAt < 1000L) return
+        lastSoundAt = now
+        runCatching { onSound() }
     }
 
     /** 说完了：停听并把最终结果交回来（走 onFinal/onError）。 */

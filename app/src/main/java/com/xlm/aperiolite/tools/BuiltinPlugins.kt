@@ -123,12 +123,39 @@ private fun navigationDest(text: String): String {
         .trimEnd('。', '！', '？', '.', '!', '?')
 }
 
+/** 生成图片/视频的描述词：剥掉触发说法，剩下真描述。
+ *  「帮我画只猫」「生成一张猫的图片」「拍个视频海边日落」都要剥得对，
+ *  量词留给描述（画一只猫→一只猫），版式词（竖版壁纸）保留给参数解析。 */
+private fun mediaGenPrompt(text: String, video: Boolean): String {
+    var s = text.trim()
+    for (p in listOf("请帮我", "帮我", "麻烦你", "麻烦", "请")) {
+        if (s.startsWith(p)) { s = s.removePrefix(p).trim(); break }
+    }
+    val noun = if (video) "(?:短视频|视频|影片|片子)"
+        else "(?:图片|图画|画|图)"
+    val verb = if (video) "(?:生成|做|拍|来|生)"
+        else "(?:生成|做|画|来|生)"
+    // 动词 + 可选量词 + 可选名词：生成一张图片/画一张/做个视频/拍一段
+    val head = Regex("^" + verb +
+        "(?:一[张幅个条段]|个|张|幅|条|段)?" + noun + "?")
+    val m = head.find(s)
+    if (m != null && m.value.isNotEmpty()) {
+        val rest = s.removePrefix(m.value).trim()
+        // 只剥触发词时剩下的就是描述；剥完为空说明用户没说画什么
+        s = rest
+    }
+    return s.trim('：', ':', '，', ',', ' ')
+        .trimEnd('。', '！', '？', '.', '!', '?').take(1000)
+}
+
 // 全插件共用一个 OkHttp：连接池复用，搜索/读链接/GitHub 不再每次新建连接
 private val sharedHttp: OkHttpClient by lazy {
     SharedHttp.base.newBuilder().connectTimeout(10, TimeUnit.SECONDS)
         .readTimeout(20, TimeUnit.SECONDS).build()
 }
 private var searchCache: Pair<String, Pair<Long, String>>? = null
+// 朗读工具的 TTS 引擎引用：不留住会被回收，念一半就没声；念完自关
+private var readAloudTts: android.speech.tts.TextToSpeech? = null
 private var appLabelCache: Pair<Long, List<String>>? = null
 
 object BuiltinPlugins {
@@ -1367,6 +1394,79 @@ object BuiltinPlugins {
                     ToolResult(false, "翻译失败，检查网络")
                 }
             })),
+            pack("mediagen", "生成图片视频", listOf(
+                SimpleTool("生成图片", "generate_image",
+                    "按已配模型能力生成图片，显示在对话里并存相册（确认后，可能扣额度）",
+                    listOf("生成图片", "生成一张图", "生成图", "画一张", "画一幅",
+                        "画一个", "画一只", "画只", "画个", "帮我画", "生图",
+                        "做一张图", "做张图", "来一张图", "生成壁纸", "画壁纸"),
+                    describeFn = { t ->
+                        val prompt = mediaGenPrompt(t, false)
+                        val route = com.xlm.aperiolite.core.MediaGen
+                            .pickRoute(store, false)
+                        when {
+                            prompt.isEmpty() ->
+                                "还没说清画什么，未生成。说「生成图片 一只猫在窗边」" +
+                                    "（可带竖版/横版/壁纸）"
+                            route == null ->
+                                com.xlm.aperiolite.core.MediaGen.noRouteText(false)
+                            else -> com.xlm.aperiolite.core.MediaGen
+                                .describe(route, false, prompt)
+                        }
+                    }) { ctx, t ->
+                    val prompt = mediaGenPrompt(t, false)
+                    if (prompt.isEmpty()) ToolResult(false,
+                        "说清画什么，如「生成图片 一只猫在窗边」")
+                    else com.xlm.aperiolite.core.MediaGen
+                        .generate(ctx, false, prompt)
+                        .let { ToolResult(it.ok, it.text) }
+                },
+                SimpleTool("生成视频", "generate_video",
+                    "按已配模型能力生成视频存相册（确认后，可能扣额度；可停可续）",
+                    listOf("生成视频", "生成一段视频", "生成短视频", "做个视频",
+                        "做一段视频", "做条视频", "拍个视频", "拍一段视频",
+                        "生视频"),
+                    describeFn = { t ->
+                        val prompt = mediaGenPrompt(t, true)
+                        val pending = com.xlm.aperiolite.core.MediaGen
+                            .pendingText(store.appContext())
+                        val route = com.xlm.aperiolite.core.MediaGen
+                            .pickRoute(store, true)
+                        when {
+                            pending.isNotEmpty() -> pending +
+                                "\n确认后接着等这条，不新建、不重复扣费。"
+                            prompt.isEmpty() ->
+                                "还没说清拍什么，未生成。说「生成视频 海边日落」" +
+                                    "（可带竖版/横版/几秒）"
+                            route == null ->
+                                com.xlm.aperiolite.core.MediaGen.noRouteText(true)
+                            else -> com.xlm.aperiolite.core.MediaGen
+                                .describe(route, true, prompt)
+                        }
+                    }) { ctx, t ->
+                    val prompt = mediaGenPrompt(t, true)
+                    if (prompt.isEmpty() &&
+                        com.xlm.aperiolite.core.MediaGen
+                            .pendingText(ctx).isEmpty())
+                        ToolResult(false,
+                            "说清拍什么，如「生成视频 海边日落，海浪拍岸」")
+                    else com.xlm.aperiolite.core.MediaGen
+                        .generate(ctx, true, prompt)
+                        .let { ToolResult(it.ok, it.text) }
+                },
+                SimpleTool("继续生成视频", "resume_video",
+                    "接着等上次没等完的视频任务，不重复提交扣费",
+                    listOf("继续生成视频", "查看生成视频", "视频生成好了吗",
+                        "视频好了吗", "接着生成视频"),
+                    Risk.SAFE,
+                    describeFn = {
+                        com.xlm.aperiolite.core.MediaGen
+                            .pendingText(store.appContext())
+                            .ifEmpty { "没有正在生成的视频" }
+                    }) { ctx, _ ->
+                    com.xlm.aperiolite.core.MediaGen.resumePending(ctx)
+                        .let { ToolResult(it.ok, it.text) }
+                })),
             pack("currency", "汇率换算", listOf(SimpleTool("汇率换算",
                 "currency_convert", "实时汇率换算（公开免密钥接口）",
                 listOf("汇率", "美元换", "人民币换", "日元换", "欧元换",
@@ -2225,6 +2325,566 @@ object BuiltinPlugins {
                     }
                 }
             })),
+            // 生态再补一批：只读分析/本地处理为主，不新增权限/依赖，
+            // 写操作（朗读出声）走确认；失败明说，不拿空结果冒充
+            pack("notifdigest", "通知摘要", listOf(SimpleTool("通知摘要",
+                "notification_digest", "按应用汇总最近通知条数和最新一条",
+                listOf("通知摘要", "通知汇总", "谁发了通知"),
+                Risk.SAFE) { ctx, t ->
+                if (!ApNotificationListener.running)
+                    ToolResult(false,
+                        "通知读取没开，先去设置→权限开启，未读取")
+                else {
+                    var kw = t
+                    listOf("通知摘要", "通知汇总", "谁发了通知")
+                        .forEach { kw = kw.replace(it, "") }
+                    kw = kw.trim().trim('：', ':', ' ')
+                    if (kw in listOf("一下", "看看", "看一下")) kw = ""
+                    val pm = ctx.packageManager
+                    fun label(pkg: String) = runCatching {
+                        pm.getApplicationLabel(
+                            pm.getApplicationInfo(pkg, 0)).toString()
+                    }.getOrDefault(pkg)
+                    val all = ApNotificationListener.snapshot()
+                    val groups = all.groupBy { it.first }
+                        .map { (pkg, list) -> Triple(label(pkg), list.size,
+                            list.first()) }
+                        .filter { kw.isEmpty() || kw in it.first }
+                        .sortedByDescending { it.second }
+                    when {
+                        all.isEmpty() -> ToolResult(true,
+                            "最近没有通知，没什么可汇总的")
+                        groups.isEmpty() -> ToolResult(true,
+                            "最近通知里没有「" + kw + "」的")
+                        else -> ToolResult(true, "通知摘要（最近 " +
+                            all.size + " 条，" + groups.size + " 个应用）：\n" +
+                            groups.joinToString("\n") { g ->
+                                g.first + " " + g.second + " 条，最新：" +
+                                    listOf(g.third.second, g.third.third)
+                                        .filter { it.isNotBlank() }
+                                        .joinToString(" ").take(80)
+                            } + "\n看原文说「最近通知」")
+                    }
+                }
+            })),
+            pack("storageadvice", "存储清理建议", listOf(SimpleTool(
+                "存储清理建议", "storage_advice",
+                "分析大文件/安装包/久未动文件占多少，只分析不删",
+                listOf("存储清理建议", "清理建议", "哪些文件占空间",
+                    "大文件排行"), Risk.SAFE) { _, _ ->
+                val stat = StatFs(Environment.getDataDirectory().path)
+                fun fmt(bytes: Long): String = when {
+                    bytes >= 1024L * 1024 * 1024 -> String.format(
+                        Locale.CHINA, "%.2fGB", bytes / 1073741824.0)
+                    bytes >= 1024L * 1024 -> String.format(
+                        Locale.CHINA, "%.0fMB", bytes / 1048576.0)
+                    else -> (bytes / 1024).toString() + "KB"
+                }
+                val roots = listOf(
+                    Environment.DIRECTORY_DOWNLOADS,
+                    Environment.DIRECTORY_DCIM,
+                    Environment.DIRECTORY_PICTURES,
+                    Environment.DIRECTORY_MOVIES,
+                    Environment.DIRECTORY_DOCUMENTS).map {
+                    Environment.getExternalStoragePublicDirectory(it) }
+                var readable = false
+                var scanned = 0
+                var capped = false
+                val big = mutableListOf<File>()
+                var archiveCount = 0; var archiveBytes = 0L
+                var oldCount = 0; var oldBytes = 0L
+                val oldBefore = System.currentTimeMillis() -
+                    180L * 24 * 3600 * 1000
+                fun scan(dir: File, depth: Int) {
+                    if (capped) return
+                    val kids = dir.listFiles() ?: return
+                    readable = true
+                    for (f in kids) {
+                        if (capped) return
+                        if (f.isFile) {
+                            if (++scanned > 4000) { capped = true; return }
+                            val size = f.length()
+                            if (size >= 10L * 1024 * 1024) {
+                                big += f
+                                if (f.lastModified() < oldBefore) {
+                                    oldCount++; oldBytes += size
+                                }
+                            }
+                            if (f.extension.lowercase() in listOf(
+                                    "apk", "zip", "rar", "7z")) {
+                                archiveCount++; archiveBytes += size
+                            }
+                        } else if (f.isDirectory && depth < 3 &&
+                            !f.name.startsWith(".")) scan(f, depth + 1)
+                    }
+                }
+                roots.forEach { scan(it, 0) }
+                if (!readable) ToolResult(false,
+                    "读不了存储目录：去设置→权限开「文件访问」再试，未分析")
+                else {
+                    val top = big.sortedByDescending { it.length() }
+                        .take(8)
+                    ToolResult(true, "存储共 " + fmt(stat.totalBytes) +
+                        "，可用 " + fmt(stat.availableBytes) + "。扫了 " +
+                        scanned + " 个文件" +
+                        (if (capped) "（太多，只扫前4000个）" else "") +
+                        "：\n" +
+                        (if (top.isEmpty()) "没找到 10MB 以上的大文件"
+                        else "大文件排行：\n" + top.joinToString("\n") {
+                            it.name + "（" + fmt(it.length()) + "，在 " +
+                                (it.parentFile?.name ?: "?") + "）" }) +
+                        "\n安装包/压缩包 " + archiveCount + " 个，占 " +
+                        fmt(archiveBytes) + "；半年没动的大文件 " +
+                        oldCount + " 个，占 " + fmt(oldBytes) +
+                        "。\n建议先清用完的安装包和压缩包，" +
+                        "大视频挪走或删。只分析，没删任何文件")
+                }
+            })),
+            pack("qrdecode", "二维码识别", listOf(SimpleTool("识别二维码",
+                "qr_decode", "识别最近一张图片（或带关键词）里的二维码/条形码",
+                listOf("识别二维码", "图片里的二维码", "扫图片二维码",
+                    "识别条形码"), Risk.SAFE) action@{ _, t ->
+                var kw = t
+                listOf("识别二维码", "图片里的二维码", "扫图片二维码",
+                    "识别条形码").forEach { kw = kw.replace(it, "") }
+                kw = kw.trim().trim('：', ':', ' ')
+                val roots = listOf(
+                    Environment.getExternalStoragePublicDirectory(
+                        Environment.DIRECTORY_PICTURES),
+                    Environment.getExternalStoragePublicDirectory(
+                        Environment.DIRECTORY_DCIM),
+                    Environment.getExternalStoragePublicDirectory(
+                        Environment.DIRECTORY_DOWNLOADS))
+                var readable = false
+                val candidates = mutableListOf<File>()
+                fun scan(dir: File, depth: Int) {
+                    val kids = dir.listFiles() ?: return
+                    readable = true
+                    kids.forEach { f ->
+                        if (f.isFile && f.extension.lowercase() in
+                            listOf("jpg", "jpeg", "png", "webp", "bmp") &&
+                            (kw.isEmpty() ||
+                                kw.lowercase() in f.name.lowercase()))
+                            candidates += f
+                        else if (f.isDirectory && depth < 2) scan(f, depth + 1)
+                    }
+                }
+                roots.forEach { scan(it, 0) }
+                val src = candidates.maxByOrNull { it.lastModified() }
+                    ?: return@action ToolResult(false, if (!readable)
+                        "读不了图片目录：去设置→权限开「文件访问」再试"
+                    else "没找到图片" +
+                        if (kw.isNotEmpty()) "（带「" + kw + "」）" else "")
+                var bmp: android.graphics.Bitmap? = null
+                try {
+                    val bounds = android.graphics.BitmapFactory.Options()
+                        .apply { inJustDecodeBounds = true }
+                    android.graphics.BitmapFactory.decodeFile(src.path, bounds)
+                    if (bounds.outWidth <= 0) return@action ToolResult(false,
+                        "这张图片读不出来：" + src.name)
+                    var sample = 1
+                    while (bounds.outWidth / sample > 1600 ||
+                        bounds.outHeight / sample > 1600) sample *= 2
+                    bmp = android.graphics.BitmapFactory.decodeFile(src.path,
+                        android.graphics.BitmapFactory.Options()
+                            .apply { inSampleSize = sample })
+                        ?: return@action ToolResult(false,
+                            "这张图片解码失败：" + src.name)
+                    val pixels = IntArray(bmp.width * bmp.height)
+                    bmp.getPixels(pixels, 0, bmp.width, 0, 0,
+                        bmp.width, bmp.height)
+                    val source = com.google.zxing.RGBLuminanceSource(
+                        bmp.width, bmp.height, pixels)
+                    val hints = mapOf(
+                        com.google.zxing.DecodeHintType.TRY_HARDER to true,
+                        com.google.zxing.DecodeHintType.POSSIBLE_FORMATS to
+                            listOf(com.google.zxing.BarcodeFormat.QR_CODE,
+                                com.google.zxing.BarcodeFormat.DATA_MATRIX,
+                                com.google.zxing.BarcodeFormat.AZTEC,
+                                com.google.zxing.BarcodeFormat.CODE_128,
+                                com.google.zxing.BarcodeFormat.EAN_13,
+                                com.google.zxing.BarcodeFormat.EAN_8))
+                    val reader = com.google.zxing.MultiFormatReader()
+                    fun tryDecode(
+                        s: com.google.zxing.LuminanceSource) = try {
+                        reader.decode(com.google.zxing.BinaryBitmap(
+                            com.google.zxing.common.HybridBinarizer(s)),
+                            hints)
+                    } catch (_: Exception) { null }
+                    val result = tryDecode(source)
+                        ?: tryDecode(source.invert())
+                    if (result == null) ToolResult(false,
+                        "「" + src.name + "」里没识别到二维码/条形码，" +
+                            "换张清楚点的图或带关键词指定图片")
+                    else ToolResult(true, "「" + src.name + "」识别到" +
+                        result.barcodeFormat.name + "：\n" +
+                        result.text.take(2000) +
+                        (if (result.text.startsWith("http"))
+                            "\n要打开就说「读链接 " + result.text.take(200) +
+                                "」，没自动打开" else ""))
+                } catch (_: Exception) {
+                    ToolResult(false, "二维码识别失败：" + src.name)
+                } finally {
+                    bmp?.recycle()
+                }
+            })),
+            pack("textdigest", "文本摘要朗读", listOf(
+                SimpleTool("本地摘要", "local_summary",
+                    "本地抽句摘要，不联网不走模型",
+                    listOf("本地摘要", "摘要这段", "总结这段文字"),
+                    Risk.SAFE) { _, t ->
+                    var body = t
+                    listOf("本地摘要", "摘要这段", "总结这段文字")
+                        .forEach { body = body.replace(it, "") }
+                    body = body.trim().trim('：', ':', ' ')
+                    if (body.length < 120) ToolResult(false,
+                        "文字太短不用摘要（" + body.length +
+                            " 字），把长文发我，如「本地摘要：……」")
+                    else {
+                        val sentences = body.replace("\r", "")
+                            .split(Regex("(?<=[。！？!?；;])|\\n+"))
+                            .map { it.trim() }.filter { it.length >= 4 }
+                        if (sentences.size <= 3) ToolResult(true,
+                            "只有 " + sentences.size + " 句，不用摘要：\n" +
+                                sentences.joinToString("\n"))
+                        else {
+                            // 抽句：双字词频越高的句子越像主题句
+                            val freq = mutableMapOf<String, Int>()
+                            sentences.forEach { s ->
+                                s.filter { it.isLetterOrDigit() }
+                                    .windowed(2).forEach { bg ->
+                                        freq[bg] = (freq[bg] ?: 0) + 1 }
+                            }
+                            val scored = sentences.mapIndexed { i, s ->
+                                val score = s.filter {
+                                    it.isLetterOrDigit() }.windowed(2)
+                                    .sumOf { (freq[it] ?: 1) - 1 } /
+                                    Math.sqrt(s.length.toDouble())
+                                i to score
+                            }
+                            val keep = minOf(6, maxOf(2,
+                                sentences.size / 3))
+                            val picked = scored
+                                .sortedByDescending { it.second }
+                                .take(keep).map { it.first }.sorted()
+                            val out = picked.joinToString("\n") {
+                                sentences[it] }
+                            ToolResult(true, "本地抽句摘要（原文 " +
+                                body.length + " 字→" + out.length +
+                                " 字，不联网；是抽原句不是改写）：\n" + out)
+                        }
+                    }
+                },
+                SimpleTool("朗读文字", "read_aloud",
+                    "用系统语音朗读一段文字（前600字）",
+                    listOf("朗读这段", "念一下这段", "读出这段文字"))
+                action@{ ctx, t ->
+                    var body = t
+                    listOf("朗读这段", "念一下这段", "读出这段文字")
+                        .forEach { body = body.replace(it, "") }
+                    body = body.trim().trim('：', ':', ' ')
+                    if (body.isEmpty()) return@action ToolResult(false,
+                        "把要朗读的文字发我，如「朗读这段：……」")
+                    val speakText = body.take(600)
+                    val latch = java.util.concurrent.CountDownLatch(1)
+                    val okRef = java.util.concurrent.atomic.AtomicBoolean(false)
+                    val errRef = java.util.concurrent.atomic
+                        .AtomicReference("")
+                    try {
+                        readAloudTts?.shutdown()
+                        var engine: android.speech.tts.TextToSpeech? = null
+                        engine = android.speech.tts.TextToSpeech(
+                            ctx.applicationContext) { status ->
+                            if (status !=
+                                android.speech.tts.TextToSpeech.SUCCESS) {
+                                errRef.set("系统语音引擎没起来")
+                                latch.countDown()
+                            } else {
+                                val lang = runCatching {
+                                    engine?.setLanguage(Locale.CHINA)
+                                }.getOrNull()
+                                if (lang == null || lang ==
+                                    android.speech.tts.TextToSpeech
+                                        .LANG_MISSING_DATA || lang ==
+                                    android.speech.tts.TextToSpeech
+                                        .LANG_NOT_SUPPORTED) {
+                                    errRef.set("本机缺中文语音包，朗读不了")
+                                    latch.countDown()
+                                } else {
+                                    engine?.setOnUtteranceProgressListener(
+                                        object : android.speech.tts
+                                            .UtteranceProgressListener() {
+                                            override fun onStart(id: String?) {}
+                                            override fun onDone(id: String?) {
+                                                engine?.shutdown()
+                                                if (readAloudTts === engine)
+                                                    readAloudTts = null
+                                            }
+                                            @Deprecated("旧回调")
+                                            override fun onError(id: String?) {
+                                                engine?.shutdown()
+                                                if (readAloudTts === engine)
+                                                    readAloudTts = null
+                                            }
+                                        })
+                                    val r = engine?.speak(speakText,
+                                        android.speech.tts.TextToSpeech
+                                            .QUEUE_FLUSH, null, "ap2-read")
+                                    if (r == android.speech.tts.TextToSpeech
+                                            .SUCCESS) okRef.set(true)
+                                    else errRef.set("语音引擎拒绝朗读")
+                                    latch.countDown()
+                                }
+                            }
+                        }
+                        readAloudTts = engine
+                    } catch (_: Exception) {
+                        return@action ToolResult(false,
+                            "朗读启动失败，未朗读")
+                    }
+                    val finished = latch.await(4,
+                        java.util.concurrent.TimeUnit.SECONDS)
+                    when {
+                        !finished -> {
+                            readAloudTts?.shutdown(); readAloudTts = null
+                            ToolResult(false,
+                                "朗读引擎没响应，未朗读，稍后再试")
+                        }
+                        okRef.get() -> ToolResult(true, "正在朗读（" +
+                            speakText.length + " 字" +
+                            (if (body.length > 600) "，只读前600字" else "") +
+                            "）")
+                        else -> {
+                            readAloudTts?.shutdown(); readAloudTts = null
+                            ToolResult(false, errRef.get()
+                                .ifEmpty { "朗读失败" } + "，未朗读")
+                        }
+                    }
+                })),
+            pack("dateinterval", "日期间隔", listOf(SimpleTool("日期间隔",
+                "date_interval", "两个日期相隔几天/N天后或前是几号",
+                listOf("日期间隔", "相隔几天", "相隔多少天", "天后是几号",
+                    "天前是几号"), Risk.SAFE) { _, t ->
+                val weekNames = listOf("一", "二", "三", "四", "五", "六", "日")
+                fun show(d: java.time.LocalDate) = d.toString() + "（星期" +
+                    weekNames[d.dayOfWeek.value - 1] + "）"
+                try {
+                    val dates = mutableListOf<java.time.LocalDate>()
+                    var rest = t
+                    Regex("(\\d{4})[-年/.](\\d{1,2})[-月/.](\\d{1,2})日?")
+                        .findAll(t).forEach { m ->
+                            dates += java.time.LocalDate.of(
+                                m.groupValues[1].toInt(),
+                                m.groupValues[2].toInt(),
+                                m.groupValues[3].toInt())
+                            rest = rest.replace(m.value, " ")
+                        }
+                    if (dates.size < 2) {
+                        val year = java.time.LocalDate.now().year
+                        Regex("(\\d{1,2})月(\\d{1,2})日").findAll(rest)
+                            .forEach { m ->
+                                dates += java.time.LocalDate.of(year,
+                                    m.groupValues[1].toInt(),
+                                    m.groupValues[2].toInt())
+                            }
+                    }
+                    val offset = Regex("(\\d{1,4})\\s*天(后|前)").find(t)
+                    when {
+                        dates.size >= 2 -> {
+                            val days = java.time.temporal.ChronoUnit.DAYS
+                                .between(dates[0], dates[1])
+                            ToolResult(true, show(dates[0]) + " 到 " +
+                                show(dates[1]) + " 相隔 " +
+                                Math.abs(days) + " 天（约 " +
+                                (Math.abs(days) / 7) + " 周余 " +
+                                (Math.abs(days) % 7) + " 天）")
+                        }
+                        offset != null -> {
+                            val n = offset.groupValues[1].toLong()
+                            val base = dates.firstOrNull()
+                                ?: java.time.LocalDate.now()
+                            val target = if (offset.groupValues[2] == "后")
+                                base.plusDays(n) else base.minusDays(n)
+                            ToolResult(true, show(base) + " " + n + " 天" +
+                                offset.groupValues[2] + "是 " + show(target))
+                        }
+                        else -> ToolResult(false,
+                            "这样说：「日期间隔 2026-01-01 到 2026-12-16」" +
+                                "或「30天后是几号」")
+                    }
+                } catch (_: Exception) {
+                    ToolResult(false, "日期不对，如「日期间隔 2026-01-01 到 2026-12-16」")
+                }
+            })),
+            pack("randomdecide", "随机决定", listOf(SimpleTool("随机决定",
+                "random_decide", "在几个选项里随机选一个/抛硬币",
+                listOf("帮我选一个", "随机选一个", "替我决定", "抛硬币",
+                    "扔硬币"), Risk.SAFE) { _, t ->
+                if ("硬币" in t) {
+                    val side = if (java.security.SecureRandom()
+                            .nextBoolean()) "正面" else "反面"
+                    ToolResult(true, "抛硬币结果：" + side)
+                } else {
+                    var rest = t
+                    listOf("帮我选一个", "随机选一个", "替我决定")
+                        .forEach { rest = rest.replace(it, "") }
+                    rest = rest.trim().trim('：', ':', ' ')
+                    if ("：" in rest || ":" in rest)
+                        rest = rest.substringAfterLast("：")
+                            .substringAfterLast(":")
+                    val options = rest.split(Regex(
+                        "还是|或者|或|、|，|,|/|；|;|\\s+"))
+                        .map { it.trim().trim('。', '？', '?', '！', '!') }
+                        .filter { it.isNotEmpty() }.distinct()
+                    if (options.size < 2) ToolResult(false,
+                        "给至少两个选项，如「帮我选一个：火锅还是烧烤」")
+                    else {
+                        val pick = options[java.security.SecureRandom()
+                            .nextInt(options.size)]
+                        ToolResult(true, "在「" +
+                            options.joinToString(" / ") +
+                            "」里随机选了：" + pick)
+                    }
+                }
+            })),
+            pack("filehash", "文件校验", listOf(SimpleTool("文件校验",
+                "file_hash", "算下载目录里文件的 MD5/SHA-256，可比对校验值",
+                listOf("文件哈希", "校验文件", "算文件指纹", "文件校验值"),
+                Risk.SAFE) action@{ _, t ->
+                val expected = Regex("\\b[0-9a-fA-F]{64}\\b|\\b[0-9a-fA-F]{32}\\b")
+                    .find(t)?.value?.lowercase().orEmpty()
+                var kw = t.replace(expected, "")
+                listOf("文件哈希", "校验文件", "算文件指纹", "文件校验值",
+                    "SHA-256", "sha-256", "SHA256", "sha256", "MD5", "md5")
+                    .forEach { kw = kw.replace(it, "") }
+                kw = kw.trim().trim('：', ':', ' ')
+                if (kw.isEmpty()) return@action ToolResult(false,
+                    "说清哪个文件，如「校验文件 报告.pdf」" +
+                        "（可把官方校验值一起发我比对）")
+                val dir = Environment.getExternalStoragePublicDirectory(
+                    Environment.DIRECTORY_DOWNLOADS)
+                val listed = dir.listFiles()
+                    ?: return@action ToolResult(false,
+                        "读不了下载目录：去设置→权限开「文件访问」再试")
+                val matches = listed.filter {
+                    it.isFile && kw.lowercase() in it.name.lowercase() }
+                val src = matches.maxByOrNull { it.lastModified() }
+                    ?: return@action ToolResult(false,
+                        "下载目录没找到带「" + kw + "」的文件")
+                try {
+                    val md5 = java.security.MessageDigest.getInstance("MD5")
+                    val sha = java.security.MessageDigest
+                        .getInstance("SHA-256")
+                    java.io.FileInputStream(src).use { input ->
+                        val buf = ByteArray(65536)
+                        while (true) {
+                            val n = input.read(buf)
+                            if (n < 0) break
+                            md5.update(buf, 0, n); sha.update(buf, 0, n)
+                        }
+                    }
+                    fun hex(bytes: ByteArray) = bytes.joinToString("") {
+                        String.format(Locale.CHINA, "%02x", it) }
+                    val md5Hex = hex(md5.digest())
+                    val shaHex = hex(sha.digest())
+                    val verdict = when {
+                        expected.isEmpty() -> ""
+                        expected == md5Hex || expected == shaHex ->
+                            "\n和你给的校验值一致，文件没损坏"
+                        else -> "\n和你给的校验值不一致，文件可能损坏或不是同一个版本"
+                    }
+                    ToolResult(true, src.name + "（" +
+                        (src.length() / 1024) + "KB" +
+                        (if (matches.size > 1) "，同名匹配 " + matches.size +
+                            " 个，算的最新一个" else "") +
+                        "）\nMD5：" + md5Hex + "\nSHA-256：" + shaHex +
+                        verdict)
+                } catch (_: Exception) {
+                    ToolResult(false, "文件校验没算完：" + src.name)
+                }
+            })),
+            pack("imageinfo", "图片信息", listOf(SimpleTool("图片信息",
+                "image_info", "最近一张图片（或带关键词）的尺寸/大小/拍摄信息",
+                listOf("图片信息", "照片信息"), Risk.SAFE) action@{ _, t ->
+                var kw = t
+                listOf("图片信息", "照片信息")
+                    .forEach { kw = kw.replace(it, "") }
+                kw = kw.trim().trim('：', ':', ' ')
+                val roots = listOf(
+                    Environment.getExternalStoragePublicDirectory(
+                        Environment.DIRECTORY_DCIM),
+                    Environment.getExternalStoragePublicDirectory(
+                        Environment.DIRECTORY_PICTURES),
+                    Environment.getExternalStoragePublicDirectory(
+                        Environment.DIRECTORY_DOWNLOADS))
+                var readable = false
+                val candidates = mutableListOf<File>()
+                fun scan(dir: File, depth: Int) {
+                    val kids = dir.listFiles() ?: return
+                    readable = true
+                    kids.forEach { f ->
+                        if (f.isFile && f.extension.lowercase() in
+                            listOf("jpg", "jpeg", "png", "webp", "bmp",
+                                "gif") &&
+                            (kw.isEmpty() ||
+                                kw.lowercase() in f.name.lowercase()))
+                            candidates += f
+                        else if (f.isDirectory && depth < 2 &&
+                            f.name != "Aperio") scan(f, depth + 1)
+                    }
+                }
+                roots.forEach { scan(it, 0) }
+                val src = candidates.maxByOrNull { it.lastModified() }
+                    ?: return@action ToolResult(false, if (!readable)
+                        "读不了图片目录：去设置→权限开「文件访问」再试"
+                    else "没找到图片" +
+                        if (kw.isNotEmpty()) "（带「" + kw + "」）" else "")
+                val bounds = android.graphics.BitmapFactory.Options()
+                    .apply { inJustDecodeBounds = true }
+                android.graphics.BitmapFactory.decodeFile(src.path, bounds)
+                if (bounds.outWidth <= 0) return@action ToolResult(false,
+                    "这张图片读不出来：" + src.name)
+                var w = bounds.outWidth; var h = bounds.outHeight
+                var exifText = ""
+                if (src.extension.lowercase() in listOf("jpg", "jpeg")) {
+                    runCatching {
+                        val exif = android.media.ExifInterface(src.path)
+                        val orient = exif.getAttributeInt(
+                            android.media.ExifInterface.TAG_ORIENTATION, 1)
+                        if (orient == 6 || orient == 8) {
+                            val tmp = w; w = h; h = tmp
+                        }
+                        val shot = exif.getAttribute(
+                            android.media.ExifInterface
+                                .TAG_DATETIME_ORIGINAL).orEmpty()
+                        val make = exif.getAttribute(
+                            android.media.ExifInterface.TAG_MAKE).orEmpty()
+                        val model = exif.getAttribute(
+                            android.media.ExifInterface.TAG_MODEL).orEmpty()
+                        if (shot.isNotEmpty())
+                            exifText += "，拍摄于 " + shot
+                        val device = listOf(make, model)
+                            .filter { it.isNotBlank() }
+                            .joinToString(" ").trim()
+                        if (device.isNotEmpty())
+                            exifText += "，设备 " + device
+                    }
+                }
+                fun gcd(a: Int, b: Int): Int =
+                    if (b == 0) a else gcd(b, a % b)
+                val g = gcd(w, h).coerceAtLeast(1)
+                val sizeText = if (src.length() >= 1024 * 1024)
+                    String.format(Locale.CHINA, "%.2fMB",
+                        src.length() / 1048576.0)
+                else (src.length() / 1024).toString() + "KB"
+                ToolResult(true, src.name + "：" + w + "×" + h + "（" +
+                    String.format(Locale.CHINA, "%.1f",
+                        w.toLong() * h / 1_000_000.0) + " 百万像素，比例 " +
+                    (w / g) + ":" + (h / g) + "），" + sizeText + "，" +
+                    (bounds.outMimeType ?: "格式未知") + "，修改于 " +
+                    SimpleDateFormat("yyyy-MM-dd HH:mm", Locale.CHINA)
+                        .format(Date(src.lastModified())) + exifText)
+            })),
             pack("shizuku", "Shizuku通道", listOf(SimpleTool("Shizuku命令",
                 "shizuku_cmd", "用 Shizuku 执行命令（确认后，仅用户明确要求时）",
                 listOf("Shizuku执行", "shizuku执行"),
@@ -2290,6 +2950,7 @@ object BuiltinPlugins {
             "todo" to "这样说：加待办 明天交电费 / 待办清单",
             "habit" to "这样说：打卡 跑步 / 看打卡记录",
             "translate" to "这样说：翻译一下 hello / 翻译成英文 你好",
+            "mediagen" to "这样说：生成图片 一只猫在窗边 / 生成竖版壁纸 山水 / 生成视频 海边日落 / 继续生成视频",
             "currency" to "这样说：100美元换人民币 / 美元汇率",
             "calendarinfo" to "这样说：今天农历 / 下个假期",
             "imagezip" to "这样说：压缩图片",
@@ -2301,7 +2962,15 @@ object BuiltinPlugins {
             "filezip" to "这样说：压缩文件 报告 / 解压文件 报告",
             "displayctl" to "这样说：亮度调到50 / 打开勿扰",
             "pomodoro" to "这样说：番茄钟25分钟 / 开始计时10分钟",
-            "lifecalc" to "这样说：算BMI 身高170体重65 / 房贷月供 100万30年利率3.1%")
+            "lifecalc" to "这样说：算BMI 身高170体重65 / 房贷月供 100万30年利率3.1%",
+            "notifdigest" to "这样说：通知摘要",
+            "storageadvice" to "这样说：存储清理建议 / 大文件排行",
+            "qrdecode" to "这样说：识别二维码",
+            "textdigest" to "这样说：本地摘要：长文… / 朗读这段：…",
+            "dateinterval" to "这样说：日期间隔 2026-01-01 到 2026-12-16 / 30天后是几号",
+            "randomdecide" to "这样说：帮我选一个：火锅还是烧烤 / 抛硬币",
+            "filehash" to "这样说：校验文件 报告.pdf",
+            "imageinfo" to "这样说：图片信息")
         val essentialIds = setOf("daily", "system")
         val removed = store.removedPlugins()
         val disabled = store.pluginDisabled()

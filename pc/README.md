@@ -1,6 +1,7 @@
 # AP2 电脑端（v1.1）
 
-家里电脑开着这个程序，出门在外也能用 AP2 操控：发命令、看状态、管文件、调音量、弹通知。
+家里电脑开着这个程序，出门在外也能用 AP2 操控：发命令、看状态、管文件、调音量/亮度、弹通知、
+查进程/服务/WiFi、算文件哈希、看哪个文件夹占地方。
 不用 VPN、不用端口映射、不用 Tailscale，全免费。
 
 ## 速度分级（自动选，界面显示当前路线和延迟）
@@ -46,12 +47,16 @@
 | list | 目录（空=用户目录） | | 最多 200 项，文件夹带 `/` |
 | file-get | 文件路径 | | ≤200KB，返回 base64 |
 | open | 文件/文件夹/网址/程序名 | | 找不到明说 |
-| clipboard-get / clipboard-set | 空 / 文本 | | Windows/macOS；Linux 需 xclip/xsel/wl-clipboard |
-| processes | 空 | | 前 60 行 |
+| reveal | 文件/文件夹路径 | | 在资源管理器/访达里定位选中；Linux 打开所在文件夹（需 xdg-open） |
+| clipboard-get / clipboard-set | 空 / 文本（`clear`=清空） | | 超 4000 字截断并明说总数；Windows/macOS；Linux 需 xclip/xsel/wl-clipboard |
+| clipboard-image | 空=取 / 图片路径=设 | | 取：剪贴板图片存 `~/AP2接收/`，没图片明说；设：只限用户目录内图片（Linux/macOS 只收 PNG）；Linux 需 xclip/wl-clipboard |
+| processes | 空 / 关键词 | | 按内存从大到小前 60（Windows 解析 tasklist）；给关键词只列匹配的 |
+| process-info | 进程名或 PID | | 内存/CPU/线程/启动时间/路径/命令行；没找到明说 |
 | screenshot | 空 | | 需 Pillow，存到 `~/AP2接收/` |
-| download | http(s) 地址 | | 流式下载限 200MB，存 `~/AP2接收/`，失败删半截文件 |
-| file-put | `文件名\|base64` | | ≤2MB，存 `~/AP2接收/` |
+| download | http(s) 地址 | | 流式下载限 200MB，存 `~/AP2接收/`，同名自动改名不覆盖，失败删半截文件 |
+| file-put | `文件名\|base64` | | ≤2MB，存 `~/AP2接收/`，同名自动改名不覆盖（局域网 upload 同理） |
 | volume | 空=查 / `0-100` / `up` `down` `mute` `unmute` | | Windows 精确调（Core Audio）；macOS osascript；Linux 需 pactl/amixer |
+| brightness | 空=查 / `0-100` | | 笔记本内屏（Windows WMI、Linux brightnessctl/背光）；台式机外接屏/macOS 明说调不了 |
 | media | `play-pause`/`next`/`prev`/`stop` | | Windows 媒体键；Linux 需 playerctl；macOS 不支持明说 |
 | notify | `标题\|内容` | | Windows 右下角气泡；macOS 通知中心；Linux 需 notify-send |
 | type-text | 文本（≤2000 字） | **确认** | 向当前窗口打字；Windows SendInput（中文可）；Linux 需 xdotool；macOS 需辅助功能权限 |
@@ -59,18 +64,28 @@
 | mouse | `move x y` / `click [left\|right\|middle]` / `move-click x y` / `scroll n` | **确认** | Windows；Linux 需 xdotool；macOS 不支持明说 |
 | window-list | 空 | | Windows 列窗口标题；Linux 需 wmctrl/xdotool |
 | kill-process | 进程名或 PID | **确认** | 系统关键进程和电脑端自己拒绝结束 |
+| sysinfo | 空 | | 汇总：系统/CPU 型号核数/内存/CPU 占用或负载/磁盘/IP/开机时长 |
 | disk | 空 | | 各盘总/已用/剩余 |
 | battery | 空 | | 笔记本电量+充放电；台式机明说无电池 |
 | network | 空 | | 主机名/本机 IP/1 秒实测网速（macOS 只给 IP） |
+| wifi | 空 | | 当前 SSID/信号/信道；没连/无无线网卡明说；Linux 需 nmcli/iwgetid |
+| net-ping | 主机或 IP（可加 `\|次数` 1-10） | | 测通不通+延迟；Windows「无法访问」不假装通；无 ping 权限明说。不做下载测速（耗流量、受服务器影响），实时网速看 network |
 | uptime | 空 | | 已开机时长 |
 | shutdown / restart | 空 | **确认** | Windows 延迟 15 秒、Linux 延迟 1 分钟，可取消 |
 | shutdown-cancel | 空 | | 取消倒计时中的关机/重启 |
 | lock / sleep | 空 | **确认** | Windows/macOS；Linux 需 loginctl/systemctl |
 | file-search | `关键词` 或 `目录\|关键词` | | 只搜用户目录内，深度≤6，最多 50 个，15 秒超时明说 |
+| file-hash | `路径`（可加 `\|md5`/`sha1`/`sha512`） | | 默认 SHA256，流式算限 1GB；验下载文件对不对 |
+| dir-size | 目录（空=用户目录） | | 总大小/文件数 + 最占地方子项 + 最大 5 个文件；超 20 万文件/20 秒明说只算一部分 |
+| recent-files | `[目录][\|天数]`（默认用户目录/7 天） | | 只查用户目录内、深度≤6，最新 50 个带时间大小 |
 | zip | 文件/文件夹路径 | | 只限用户目录内，源≤50MB、≤1000 文件，产物进 `~/AP2接收/` |
 | unzip | zip 路径 | | 只限用户目录内，解压后≤200MB，防路径越界（zip-slip） |
 | mkdir | 目录路径 | | 只限用户目录内 |
 | rename | `旧路径\|新路径` | | 只限用户目录内，目标已存在不覆盖 |
+| copy-file | `源路径\|目标路径` | | 只限用户目录内单个文件 ≤200MB，目标是文件夹则放进去，不覆盖 |
+| trash-file | 文件/文件夹路径 | **确认** | 移到回收站可恢复，只限用户目录内；Linux 需 gio/trash-cli |
+| services | 空 / 关键词 | | 空=只列运行中前 60；Windows Get-Service、Linux systemctl、macOS launchctl |
+| service-control | `start\|服务名`（或 stop/restart） | **确认** | 系统关键服务拒绝停/重启；要管理员权限时明说；macOS 不支持明说 |
 | delete-file | 文件路径 | **确认** | 只删用户目录内单个文件；文件夹/系统目录/电脑端自身目录拒绝 |
 | wake | `MAC地址`（可加 `\|广播地址`） | | 同网唤醒别的设备（WoL 魔术包）；对方需开网络唤醒 |
 | shell | 命令 | 危险词需确认 | 60 秒超时，输出截 8000 字，Windows 中文输出自动按 GBK 解码防乱码 |
@@ -79,7 +94,8 @@
 
 - 队列 AES-GCM 加密，云端只有密文；配对密钥和 GitHub 令牌只存电脑本机
   （`ap2_pc_config.json` 已进 `.gitignore`，别手动提交）
-- 危险操作（打字/快捷键/鼠标/杀进程/关机/重启/删文件/锁屏/睡眠 + shell 危险词）
+- 危险操作（打字/快捷键/鼠标/杀进程/关机/重启/删文件/移回收站/启停服务/锁屏/睡眠
+  + shell 危险词，含 net stop/systemctl stop/sc delete 等）
   必须在 AP2 确认，电脑端二次把关
 - 写文件类操作只限用户目录内，防误删系统文件
 - 局域网连接码建议设置（配置 `pair_code`，AP2 填同一个）；没设时启动会提醒，
@@ -103,6 +119,19 @@
 - [ ] 断网/拔网线：窗口显示退避重试，恢复后自动同步，不用重启
 - [ ] 设置开机自启后重启电脑，电脑端自动打开；取消后不再自启
 - [ ] shell 跑中文输出命令（如 `dir`、`echo 中文`）不乱码
+- [ ] sysinfo 的 CPU/内存/磁盘和任务管理器一致；wifi 显示当前 SSID 和信号
+- [ ] brightness：笔记本查/设 50 真变；台式机明说调不了（不算失败）
+- [ ] 电脑复制一张图片后 clipboard-image 能存到 AP2接收；复制文字时明说没有图片；
+      clipboard-image=图片路径 后能在电脑粘贴出来
+- [ ] processes 关键词过滤对；process-info 查某个 PID 的路径/命令行对
+- [ ] services 列运行中服务；service-control 未确认被拒，确认后重启一个普通服务
+      （如 Spooler 打印服务）真生效，停 rpcss 被拒
+- [ ] net-ping 路由器 IP 通并有延迟；ping 一个不存在的 IP 明说不通
+- [ ] file-hash 和电脑上 certutil -hashfile 结果一致；dir-size 找大文件夹合理；
+      recent-files 能看到刚改的文件
+- [ ] copy-file 不覆盖已有文件；trash-file 未确认被拒，确认后文件进回收站能还原；
+      reveal 在资源管理器里选中文件
+- [ ] download/file-put 同名文件第二次自动改名，旧文件还在
 
-自测（不联网）：`python3 test_execute.py`，16 项，危险分支只测未确认被拒，
-文件操作在临时目录里跑。
+自测（不联网）：`python3 test_execute.py`，29 项，危险分支只测未确认被拒，
+文件操作在临时目录里跑；Windows 分支用 mock 验解析逻辑，真机仍按上面清单验收。

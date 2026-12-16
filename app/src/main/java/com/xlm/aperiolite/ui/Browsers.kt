@@ -31,6 +31,7 @@ import android.webkit.WebSettings
 import android.webkit.WebStorage
 import android.webkit.WebView
 import android.webkit.WebViewClient
+import android.webkit.RenderProcessGoneDetail
 import android.widget.EditText
 import android.widget.LinearLayout
 import android.widget.ProgressBar
@@ -99,7 +100,10 @@ object MuseWeb {
         onFileChooser: (Intent) -> Boolean,
         onMicPermissionNeeded: (PermissionRequest) -> Unit,
         onNotice: (String) -> Unit,
-        onNavChanged: (Boolean) -> Unit = {}
+        onNavChanged: (Boolean) -> Unit = {},
+        onLoadState: (Boolean) -> Unit = {},
+        onLoadError: (String) -> Unit = {},
+        onRenderGone: () -> Unit = {}
     ): WebView {
         prepareProcess()
         val prefs = context.getSharedPreferences(
@@ -113,6 +117,7 @@ object MuseWeb {
         web.isVerticalScrollBarEnabled = false
         web.isHorizontalScrollBarEnabled = false
         web.overScrollMode = View.OVER_SCROLL_NEVER
+        web.setLayerType(View.LAYER_TYPE_HARDWARE, null)
         web.settings.apply {
             javaScriptEnabled = true
             domStorageEnabled = true
@@ -146,6 +151,17 @@ object MuseWeb {
         CookieManager.getInstance().setAcceptCookie(true)
         CookieManager.getInstance().setAcceptThirdPartyCookies(web, true)
         web.webViewClient = object : WebViewClient() {
+            // 空白自愈只自动重试一次，防坏页面/断网时无限刷新
+            var blankRetried = false
+            var homeReloadAt = 0L
+
+            override fun onPageStarted(
+                view: WebView?, url: String?,
+                favicon: android.graphics.Bitmap?
+            ) {
+                onLoadState(true)
+            }
+
             override fun shouldOverrideUrlLoading(
                 view: WebView?, request: WebResourceRequest?
             ): Boolean {
@@ -177,6 +193,43 @@ object MuseWeb {
                 view?.resumeTimers()
                 view?.invalidate()
                 onNavChanged(view?.canGoBack() == true)
+                onLoadState(false)
+                // 整页空白自愈（2026-12-16 真机：连对话框都消失、
+                // 只剩白屏）：页面报完成 6 秒后正文仍为空，说明
+                // 网页脚本没跑起来，清缓存自动重载一次；再空白就
+                // 交给宿主显示「重新加载」，不无限刷、不假装在加载
+                val v = view ?: return
+                if (!blankRetried && isMusePage(url)) {
+                    v.postDelayed({
+                        if (!v.isAttachedToWindow || blankRetried) {
+                            return@postDelayed
+                        }
+                        v.evaluateJavascript(
+                            "(document.body?document.body.innerText" +
+                                ".trim().length:0)") { r ->
+                            val len = r?.trim()?.toIntOrNull() ?: -1
+                            if (len == 0 && v.isAttachedToWindow) {
+                                blankRetried = true
+                                onNotice("Muse 页空白，正在自动重载")
+                                onLoadState(true)
+                                v.clearCache(true)
+                                v.reload()
+                            }
+                        }
+                    }, 6000)
+                }
+            }
+
+            override fun onRenderProcessGone(
+                view: WebView?, detail: RenderProcessGoneDetail?
+            ): Boolean {
+                // 网页渲染进程崩了（内存紧/脚本崩）：旧 WebView
+                // 只剩白屏且永远恢复不了。返回 true 不让应用跟着崩，
+                // 通知宿主销毁旧实例、建新的重新加载（登录在 Cookie
+                // 里，不丢）。没这个处理时切走切回还是同一块白屏
+                onLoadState(false)
+                onRenderGone()
+                return true
             }
 
             override fun onReceivedError(
@@ -184,7 +237,9 @@ object MuseWeb {
                 error: WebResourceError?
             ) {
                 if (request?.isForMainFrame == true) {
-                    onNotice("Muse 网页打不开，检查网络（要开代理）后切回再切进来重试")
+                    onLoadState(false)
+                    onLoadError("Muse 网页打不开，检查网络（要开代理）")
+                    onNotice("Muse 网页打不开，检查网络（要开代理）")
                 }
             }
 
@@ -194,9 +249,16 @@ object MuseWeb {
             ) {
                 // 记下的旧页面失效（404/410 等）：回主页一次，
                 // 不停在只剩头像和输入框的空壳页；主页本身报错不循环
+                val code = errorResponse?.statusCode ?: 0
+                val now = System.currentTimeMillis()
+                // 只对真失效的旧页面（404/410）回主页；401/403 多半
+                // 是登录流程，硬跳主页会和登录互相打架、页面闪白。
+                // 30 秒内只跳一次，防主页也报错时来回循环白屏
                 if (request?.isForMainFrame == true &&
-                    (errorResponse?.statusCode ?: 0) >= 400 &&
-                    request.url?.toString() != HOME_URL) {
+                    (code == 404 || code == 410) &&
+                    request.url?.toString() != HOME_URL &&
+                    now - homeReloadAt > 30_000) {
+                    homeReloadAt = now
                     prefs.edit().remove(KEY_LAST_URL).apply()
                     view?.loadUrl(HOME_URL)
                     onNotice("刚才的页面失效了，已回 Muse 主页")
@@ -464,6 +526,32 @@ abstract class BaseBrowserActivity : ComponentActivity() {
     }
 
     private inner class BrowserClient : WebViewClient() {
+        var blankRetried = false
+        var homeReloadAt = 0L
+
+        override fun onRenderProcessGone(
+            view: WebView?, detail: RenderProcessGoneDetail?
+        ): Boolean {
+            // 渲染进程崩了旧 WebView 只剩白屏：销毁重建整个页面，
+            // 登录 Cookie 还在，不让应用跟着崩
+            runOnUiThread {
+                val old = web
+                web = null
+                runCatching {
+                    old?.stopLoading()
+                    (old?.parent as? LinearLayout)?.removeView(old)
+                    old?.destroy()
+                }
+                setContentView(buildUi())
+                val last = prefs.getString(KEY_LAST_URL, "").orEmpty()
+                val restore = last.startsWith("http") &&
+                    (trustedMicHost == null || MuseWeb.isMusePage(last))
+                web?.loadUrl(if (restore) last else homeUrl)
+                toast("网页刚才崩了，已自动重开")
+            }
+            return true
+        }
+
         override fun shouldOverrideUrlLoading(
             view: WebView?, request: WebResourceRequest?
         ): Boolean {
@@ -507,6 +595,27 @@ abstract class BaseBrowserActivity : ComponentActivity() {
                 view?.onResume()
                 view?.resumeTimers()
                 view?.invalidate()
+                // 整页空白自愈：完成 6 秒正文仍空，清缓存重载一次
+                val v = view
+                if (v != null && !blankRetried &&
+                    MuseWeb.isMusePage(url)) {
+                    v.postDelayed({
+                        if (!v.isAttachedToWindow || blankRetried) {
+                            return@postDelayed
+                        }
+                        v.evaluateJavascript(
+                            "(document.body?document.body.innerText" +
+                                ".trim().length:0)") { r ->
+                            if ((r?.trim()?.toIntOrNull() ?: -1) == 0 &&
+                                v.isAttachedToWindow) {
+                                blankRetried = true
+                                toast("Muse 页空白，正在自动重载")
+                                v.clearCache(true)
+                                v.reload()
+                            }
+                        }
+                    }, 6000)
+                }
             }
             refreshNav()
         }
@@ -523,10 +632,14 @@ abstract class BaseBrowserActivity : ComponentActivity() {
             errorResponse: WebResourceResponse?) {
             // Muse 记下的旧页面失效（404/410 等）：回主页一次，
             // 不停在只剩头像和输入框的空壳页；主页本身报错不循环
+            val code = errorResponse?.statusCode ?: 0
+            val now = System.currentTimeMillis()
             if (trustedMicHost != null &&
                 request?.isForMainFrame == true &&
-                (errorResponse?.statusCode ?: 0) >= 400 &&
-                request.url?.toString() != homeUrl) {
+                (code == 404 || code == 410) &&
+                request.url?.toString() != homeUrl &&
+                now - homeReloadAt > 30_000) {
+                homeReloadAt = now
                 prefs.edit().remove(KEY_LAST_URL).apply()
                 view?.loadUrl(homeUrl)
                 toast("刚才的页面失效了，已回 Muse 主页")
@@ -702,7 +815,12 @@ abstract class BaseBrowserActivity : ComponentActivity() {
 
     override fun onPause() {
         web?.onPause()
-        web?.url?.let { prefs.edit().putString(KEY_LAST_URL, it).apply() }
+        // Muse 只记自己的页面：登录中间页记下来会让内嵌页打开空壳
+        web?.url?.let {
+            if (trustedMicHost == null || MuseWeb.isMusePage(it)) {
+                prefs.edit().putString(KEY_LAST_URL, it).apply()
+            }
+        }
         CookieManager.getInstance().flush()
         super.onPause()
     }

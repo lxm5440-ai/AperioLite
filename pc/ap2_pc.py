@@ -3,7 +3,7 @@
 # 不用 VPN、不用端口映射。速度分级：局域网直连 > 点对点打洞 > 云端中转。
 # 首次运行按提示配对（粘贴 AP2 复制的配对信息，或本机生成二维码给 AP2 扫）。
 # 全部 kind、text 格式、确认要求见同目录 README.md 的能力表。
-import base64, hashlib, hmac, json, os, platform, re, secrets, shutil
+import base64, csv, hashlib, hmac, json, os, platform, re, secrets, shutil
 import socket, subprocess, sys, threading, time, urllib.request, urllib.error
 import zipfile
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -25,7 +25,11 @@ HOME = os.path.expanduser("~")  # 仅作默认值；运行时用 home_dir() 取�
 DANGEROUS = ["del ", "erase ", "rm ", "rmdir", "rd /s", "format", "diskpart",
              "shutdown", "restart-computer", "stop-computer", "reg delete",
              "net user", "taskkill", "remove-item", "cipher /w", "mkfs",
-             "dd if=", "bcdedit", "删除", "关机", "重启", "格式化"]
+             "dd if=", "bcdedit", "删除", "关机", "重启", "格式化",
+             "stop-service", "net stop", "sc stop", "sc delete",
+             "systemctl stop", "systemctl disable", "pkill", "killall",
+             "vssadmin delete", "wbadmin delete", "takeown", "icacls",
+             "schtasks /create", "netsh advfirewall set", "reg add"]
 
 # 这些 kind 无条件要 confirmed=True，手机端必须先弹确认
 CONFIRM_REQUIRED = {
@@ -38,6 +42,8 @@ CONFIRM_REQUIRED = {
     "delete-file": "删除电脑文件",
     "lock": "锁屏",
     "sleep": "让电脑睡眠",
+    "service-control": "启停电脑系统服务",
+    "trash-file": "把电脑文件移到回收站",
 }
 
 # 上限（防大文件/长输出拖死队列与手机端）
@@ -52,6 +58,10 @@ SEARCH_TIME_LIMIT = 15          # 秒
 TYPE_TEXT_MAX = 2000
 SHELL_TIMEOUT = 60
 OUTPUT_MAX = 8000
+HASH_MAX = 1_000_000_000        # file-hash 单文件
+COPY_MAX = 200_000_000          # copy-file 单文件
+SCAN_MAX_FILES = 200_000        # dir-size 扫描上限，超了明说只算一部分
+SCAN_TIME_LIMIT = 20            # dir-size / recent-files 秒
 
 CFG = {}
 SECRET = ""
@@ -94,6 +104,18 @@ def recv_dir():
     return dest
 
 
+def unique_path(path):
+    """同名不覆盖：a.txt -> a-1.txt -> a-2.txt（下载/接收/压缩产物共用）。"""
+    if not os.path.exists(path):
+        return path
+    stem, ext = os.path.splitext(path)
+    for i in range(1, 1000):
+        cand = "%s-%d%s" % (stem, i, ext)
+        if not os.path.exists(cand):
+            return cand
+    return path
+
+
 def human_size(n):
     for unit in ("B", "KB", "MB", "GB", "TB"):
         if n < 1024 or unit == "TB":
@@ -123,11 +145,15 @@ def run_cmd(cmd, timeout=20, input_text=None, shell=False, cwd=None):
     return r.returncode, (decode_bytes(r.stdout) + decode_bytes(r.stderr))
 
 
-def run_ps(script, timeout=20, input_text=None):
-    """Windows PowerShell，强制 UTF-8 输出防中文乱码。"""
+def run_ps(script, timeout=20, input_text=None, sta=False):
+    """Windows PowerShell，强制 UTF-8 输出防中文乱码。
+    sta=True 给剪贴板/窗体类 COM 用（单线程套间，否则 Clipboard 报错）。"""
     full = "[Console]::OutputEncoding=[Text.Encoding]::UTF8; " + script
-    return run_cmd(["powershell", "-NoProfile", "-Command", full],
-                   timeout=timeout, input_text=input_text)
+    cmd = ["powershell", "-NoProfile"]
+    if sta:
+        cmd.append("-STA")
+    cmd += ["-Command", full]
+    return run_cmd(cmd, timeout=timeout, input_text=input_text)
 
 
 def ps_quote(s):
@@ -336,17 +362,24 @@ def capabilities():
             "open", "processes", "download", "file-put", "shell",
             "disk", "network", "uptime", "file-search", "zip", "unzip",
             "mkdir", "rename", "delete-file", "wake", "kill-process",
-            "shutdown", "restart", "shutdown-cancel", "battery"]
+            "shutdown", "restart", "shutdown-cancel", "battery",
+            "sysinfo", "file-hash", "dir-size", "recent-files",
+            "process-info", "copy-file"]
+    if shutil.which("ping") or IS_WIN or IS_MAC:
+        caps.append("net-ping")
     if _has_pillow():
         caps.append("screenshot")
     if IS_WIN:
-        caps += ["clipboard-get", "clipboard-set", "lock", "sleep",
-                 "volume", "media", "notify", "type-text", "key", "mouse",
-                 "window-list"]
+        caps += ["clipboard-get", "clipboard-set", "clipboard-image",
+                 "lock", "sleep", "volume", "media", "notify", "type-text",
+                 "key", "mouse", "window-list", "services",
+                 "service-control", "wifi", "brightness", "trash-file",
+                 "reveal"]
     elif IS_MAC:
-        caps += ["clipboard-get", "clipboard-set", "lock", "sleep",
-                 "volume", "notify", "type-text", "key", "window-list"]
-        # macOS 鼠标/媒体键无系统命令可走，不假装支持
+        caps += ["clipboard-get", "clipboard-set", "clipboard-image",
+                 "lock", "sleep", "volume", "notify", "type-text", "key",
+                 "window-list", "services", "wifi", "trash-file", "reveal"]
+        # macOS 鼠标/媒体键/亮度/服务控制无系统命令可走，不假装支持
     else:
         if shutil.which("pactl") or shutil.which("amixer"):
             caps.append("volume")
@@ -361,24 +394,47 @@ def capabilities():
         if (shutil.which("xclip") or shutil.which("xsel")
                 or shutil.which("wl-paste")):
             caps += ["clipboard-get", "clipboard-set"]
+        if shutil.which("xclip") or shutil.which("wl-paste"):
+            caps.append("clipboard-image")
         if shutil.which("loginctl") or shutil.which("systemctl"):
             caps += ["lock", "sleep"]
+        if shutil.which("systemctl"):
+            caps += ["services", "service-control"]
+        if shutil.which("nmcli") or shutil.which("iwgetid"):
+            caps.append("wifi")
+        if shutil.which("brightnessctl") or (
+                os.path.isdir("/sys/class/backlight")
+                and os.listdir("/sys/class/backlight")):
+            caps.append("brightness")
+        if shutil.which("gio") or shutil.which("trash-put"):
+            caps.append("trash-file")
+        if shutil.which("xdg-open"):
+            caps.append("reveal")
     return sorted(set(caps))
 
 
 HELP_TEXT = """可用命令（kind=text格式，*需在AP2确认）：
 ping / status / capabilities / help
 list=[目录]  file-get=文件路径(≤200KB)  open=文件/文件夹/网址/程序
-clipboard-get / clipboard-set=文本  processes  screenshot
+reveal=路径（在资源管理器里定位）
+clipboard-get / clipboard-set=文本(或clear清空)
+clipboard-image=空(剪贴板图片存到AP2接收)/图片路径(设为剪贴板图片)
+processes=[关键词过滤]  process-info=进程名或PID  screenshot
 download=网址  file-put=文件名|base64(≤2MB)
 volume=空(查)/0-100/up/down/mute/unmute
+brightness=空(查)/0-100（笔记本内屏）
 media=play-pause/next/prev/stop  notify=标题|内容
 *type-text=文本  *key=ctrl+c 这类组合  *mouse=move x y/click/move-click x y/scroll n
 window-list  *kill-process=进程名或PID
-disk / battery / network / uptime
+services=[关键词]  *service-control=动作|服务名（动作 start/stop/restart）
+sysinfo / disk / battery / network / uptime / wifi
+net-ping=主机或IP（可加|次数）
 *shutdown / *restart / shutdown-cancel  *lock / *sleep
 file-search=关键词 或 目录|关键词  zip=路径  unzip=zip路径
-mkdir=目录  rename=旧路径|新路径  *delete-file=文件路径
+file-hash=路径（可加|md5/sha1/sha512，默认sha256）
+dir-size=[目录]  recent-files=[目录][|天数]
+mkdir=目录  rename=旧路径|新路径  copy-file=源|目标
+*trash-file=路径（进回收站可恢复）  *delete-file=文件路径（永久删）
 wake=MAC地址（同网唤醒别的设备）
 shell=命令（危险词需确认）"""
 
@@ -1131,8 +1187,8 @@ def _do_zip(text):
             human_size(total), human_size(ZIP_SRC_MAX))
     if len(files) > 1000:
         return False, "文件太多（超过 1000 个），分批压缩"
-    out = os.path.join(recv_dir(),
-                       os.path.basename(src.rstrip(os.sep)) + ".zip")
+    out = unique_path(os.path.join(
+        recv_dir(), os.path.basename(src.rstrip(os.sep)) + ".zip"))
     with zipfile.ZipFile(out, "w", zipfile.ZIP_DEFLATED) as z:
         for p, arc in files:
             z.write(p, arc)
@@ -1239,6 +1295,834 @@ def _do_wake(text):
                   "「网络唤醒 WoL」且和这台电脑同一网络才有效" % mac)
 
 
+# ---------- 生态补全：系统信息/文件分析/网络诊断/进程详情 ----------
+def _do_sysinfo():
+    lines = ["主机：%s（%s）" % (platform.node(), platform.platform())]
+    cpu_name, cores = "", os.cpu_count()
+    mem_total = mem_free = None
+    load_note = ""
+    try:
+        if IS_WIN:
+            rc, out = run_ps(
+                "$cpu=Get-CimInstance Win32_Processor|Select-Object -First 1;"
+                "$cs=Get-CimInstance Win32_ComputerSystem;"
+                "$os=Get-CimInstance Win32_OperatingSystem;"
+                "$load=(Get-CimInstance "
+                "Win32_PerfFormattedData_PerfOS_Processor "
+                "-Filter \"Name='_Total'\").PercentProcessorTime;"
+                "[pscustomobject]@{cpu=$cpu.Name;"
+                "cores=$cpu.NumberOfCores;"
+                "threads=$cpu.NumberOfLogicalProcessors;"
+                "mem_total=$cs.TotalPhysicalMemory;"
+                "mem_free_kb=$os.FreePhysicalMemory;load=$load;"
+                "os=$os.Caption}|ConvertTo-Json -Compress", timeout=25)
+            d = json.loads(out.strip().splitlines()[-1])
+            cpu_name = (d.get("cpu") or "").strip()
+            cores = d.get("threads") or cores
+            if d.get("cores"):
+                cpu_name += "（%s 核 %s 线程）" % (d["cores"], cores)
+            mem_total = d.get("mem_total")
+            if d.get("mem_free_kb"):
+                mem_free = int(d["mem_free_kb"]) * 1024
+            if d.get("load") is not None:
+                load_note = "CPU 当前占用 %s%%" % d["load"]
+            if d.get("os"):
+                lines[0] = "主机：%s（%s）" % (platform.node(), d["os"])
+        elif IS_MAC:
+            _, cpu_name = run_cmd(
+                ["sysctl", "-n", "machdep.cpu.brand_string"])
+            cpu_name = cpu_name.strip()
+            _, out = run_cmd(["sysctl", "-n", "hw.memsize"])
+            mem_total = int(out.strip()) if out.strip().isdigit() else None
+        else:
+            try:
+                with open("/proc/cpuinfo") as f:
+                    for line in f:
+                        if line.startswith("model name"):
+                            cpu_name = line.split(":", 1)[1].strip()
+                            break
+            except Exception:
+                pass
+            try:
+                info = {}
+                with open("/proc/meminfo") as f:
+                    for line in f:
+                        k, _, v = line.partition(":")
+                        info[k.strip()] = int(v.split()[0]) * 1024
+                mem_total = info.get("MemTotal")
+                mem_free = info.get("MemAvailable")
+            except Exception:
+                pass
+    except Exception as e:
+        lines.append("（部分硬件信息没读到：%s）" % str(e)[:100])
+    lines.append("CPU：%s%s" % (cpu_name or platform.machine(),
+                                "" if cpu_name else "（%s 线程）" % cores))
+    if mem_total:
+        note = ("，可用 %s" % human_size(mem_free)) if mem_free else ""
+        lines.append("内存：共 %s%s" % (human_size(mem_total), note))
+    if load_note:
+        lines.append(load_note)
+    elif hasattr(os, "getloadavg"):
+        try:
+            lines.append("负载（1/5/15 分钟）：%.2f / %.2f / %.2f"
+                         % os.getloadavg())
+        except Exception:
+            pass
+    try:
+        u = shutil.disk_usage(home_dir())
+        lines.append("磁盘（用户目录所在盘）：共 %s，剩 %s"
+                     % (human_size(u.total), human_size(u.free)))
+    except Exception:
+        pass
+    lines.append("本机 IP：" + ("、".join(_local_ips()) or "没连上网络"))
+    try:
+        lines.append(_do_uptime()[1])
+    except Exception:
+        pass  # 开机时长读不到不拖垮整个汇总
+    lines.append("电脑端 v%s，用户目录 %s" % (PC_VERSION, home_dir()))
+    return True, "\n".join(lines)
+
+
+def _do_file_hash(text):
+    path_raw, _, algo = text.partition("|")
+    algo = (algo.strip().lower() or "sha256")
+    if algo not in ("md5", "sha1", "sha256", "sha512"):
+        return False, "哈希算法只能 md5/sha1/sha256/sha512，发法：路径|算法"
+    path = os.path.expanduser(path_raw.strip())
+    if not path:
+        return False, "说清算哪个文件的哈希：路径（可加 |md5 等）"
+    if os.path.isdir(path):
+        return False, "这是文件夹，哈希只算单个文件（文件夹先 zip）"
+    if not os.path.isfile(path):
+        return False, "文件不存在：" + path
+    size = os.path.getsize(path)
+    if size > HASH_MAX:
+        return False, "文件太大（%s），远程哈希限 %s" % (
+            human_size(size), human_size(HASH_MAX))
+    h = hashlib.new(algo)
+    with open(path, "rb") as f:
+        while True:
+            chunk = f.read(1024 * 1024)
+            if not chunk:
+                break
+            h.update(chunk)
+    return True, "%s（%s）\n%s：%s" % (path, human_size(size),
+                                       algo.upper(), h.hexdigest())
+
+
+def _scan_dir(root, want_recent_days=None):
+    """遍历目录统计。返回 dict；超上限/超时置 partial 并明说。"""
+    total, files, dirs, errors = 0, 0, 0, 0
+    biggest, by_child, recent = [], {}, []
+    deadline = time.time() + SCAN_TIME_LIMIT
+    cutoff = (time.time() - want_recent_days * 86400
+              if want_recent_days else None)
+    root_depth = root.rstrip(os.sep).count(os.sep)
+    partial = False
+
+    def on_err(_e):
+        nonlocal errors
+        errors += 1
+
+    for dirpath, dirnames, filenames in os.walk(root, onerror=on_err):
+        if time.time() > deadline or files > SCAN_MAX_FILES:
+            partial = True
+            break
+        dirnames[:] = [d for d in dirnames
+                       if d.lower() not in _SKIP_DIRS
+                       and not os.path.islink(os.path.join(dirpath, d))]
+        if cutoff is not None:  # recent 只看深度≤6，和 file-search 一致
+            depth = dirpath.rstrip(os.sep).count(os.sep) - root_depth
+            if depth >= SEARCH_MAX_DEPTH:
+                dirnames[:] = []
+        dirs += len(dirnames)
+        for name in filenames:
+            p = os.path.join(dirpath, name)
+            try:
+                st = os.lstat(p)
+            except Exception:
+                errors += 1
+                continue
+            files += 1
+            total += st.st_size
+            if cutoff is None:
+                rel = os.path.relpath(p, root)
+                child = (rel.split(os.sep)[0] if os.sep in rel
+                         else "（根目录文件）")
+                by_child[child] = by_child.get(child, 0) + st.st_size
+                biggest.append((st.st_size, p))
+            elif st.st_mtime >= cutoff:
+                recent.append((st.st_mtime, st.st_size, p))
+    return {"total": total, "files": files, "dirs": dirs,
+            "errors": errors, "partial": partial, "biggest": biggest,
+            "by_child": by_child, "recent": recent}
+
+
+def _do_dir_size(text):
+    root = os.path.expanduser(text.strip()) if text.strip() else home_dir()
+    if not os.path.exists(root):
+        return False, "目录不存在：" + root
+    if os.path.isfile(root):
+        return True, "%s 是文件，大小 %s" % (
+            root, human_size(os.path.getsize(root)))
+    r = _scan_dir(root)
+    lines = ["%s\n共 %s，%d 个文件、%d 个文件夹%s" % (
+        root, human_size(r["total"]), r["files"], r["dirs"],
+        "（没权限读 %d 处，未计入）" % r["errors"] if r["errors"] else "")]
+    top_child = sorted(r["by_child"].items(), key=lambda kv: -kv[1])[:8]
+    if len(top_child) > 1:
+        lines.append("占地方的子项：")
+        lines += ["  %s  %s" % (human_size(s), n) for n, s in top_child]
+    biggest = sorted(r["biggest"], reverse=True)[:5]
+    if biggest and biggest[0][0] > 0:
+        lines.append("最大的文件：")
+        lines += ["  %s  %s" % (human_size(s), p) for s, p in biggest]
+    if r["partial"]:
+        lines.append("（文件太多/超时，只统计了一部分，实际更大）")
+    return True, "\n".join(lines)
+
+
+def _do_recent_files(text):
+    parts = [p.strip() for p in text.split("|")]
+    root_raw = parts[0] if parts and parts[0] else home_dir()
+    root = safe_home_path(root_raw)
+    if root is None:
+        return False, "最近文件只查用户目录内：%s" % root_raw
+    days = 7
+    if len(parts) > 1 and parts[1]:
+        if not parts[1].isdigit() or not (1 <= int(parts[1]) <= 90):
+            return False, "天数在 1-90，发法：目录|天数（目录可空=用户目录）"
+        days = int(parts[1])
+    if not os.path.isdir(root):
+        return False, "目录不存在：" + root
+    r = _scan_dir(root, want_recent_days=days)
+    recent = sorted(r["recent"], reverse=True)[:50]
+    if not recent:
+        return True, "%s 里最近 %d 天没有改动过的文件%s" % (
+            root, days, "（扫描超时，只查了一部分）" if r["partial"] else "")
+    lines = ["%s 最近 %d 天改动（最新在前，最多 50 个）：" % (root, days)]
+    for mtime, size, p in recent:
+        lines.append("%s  %s  %s" % (
+            time.strftime("%m-%d %H:%M", time.localtime(mtime)),
+            human_size(size), p))
+    if len(r["recent"]) > 50:
+        lines.append("（共 %d 个，只列最新 50 个）" % len(r["recent"]))
+    if r["partial"]:
+        lines.append("（扫描超时，结果可能不全）")
+    return True, "\n".join(lines)
+
+
+def _do_net_ping(text):
+    parts = [p.strip() for p in text.split("|")]
+    host = parts[0] if parts else ""
+    count = 4
+    if len(parts) > 1 and parts[1]:
+        if not parts[1].isdigit() or not (1 <= int(parts[1]) <= 10):
+            return False, "次数在 1-10，发法：主机|次数"
+        count = int(parts[1])
+    if (not host or host.startswith("-")
+            or not re.fullmatch(r"[A-Za-z0-9._:\-]+", host)):
+        return False, "主机格式不对，给域名或 IP，如 192.168.1.1 / example.com"
+    if IS_WIN:
+        cmd = ["ping", "-n", str(count), "-w", "2000", host]
+    elif IS_MAC:
+        cmd = ["ping", "-c", str(count), "-W", "2000", host]
+    else:
+        cmd = ["ping", "-c", str(count), "-W", "2", host]
+    try:
+        rc, out = run_cmd(cmd, timeout=count * 3 + 5)
+    except FileNotFoundError:
+        return False, "这台电脑没装 ping 命令，测不了"
+    out = out.strip()[:3000]
+    low = out.lower()
+    if "operation not permitted" in low or "permission denied" in low:
+        return False, ("这台电脑没权限发 ping（系统限制），测不了 %s：\n%s"
+                       % (host, out))
+    # Windows ping 收到「无法访问目标主机」也返回 0，要看有没有真回复
+    if rc == 0 and "ttl=" in low:
+        return True, "ping %s 通：\n%s" % (host, out)
+    if rc == 0 and not IS_WIN:
+        return True, "ping %s 通：\n%s" % (host, out)
+    return False, "ping %s 不通（对方关机/不在同网/禁 ping 都可能）：\n%s" % (
+        host, out or "无输出")
+
+
+def _do_processes(text):
+    keyword = text.strip().lower()
+    if IS_WIN:
+        rc, out = run_cmd(["tasklist", "/FO", "CSV", "/NH"])
+        rows = []
+        for row in csv.reader(out.splitlines()):
+            if len(row) < 5:
+                continue
+            mem_kb = int(re.sub(r"[^0-9]", "", row[4]) or 0)
+            rows.append((mem_kb, row[0], row[1]))
+        if keyword:
+            rows = [r for r in rows
+                    if keyword in r[1].lower() or keyword == r[2]]
+        if not rows:
+            return True, ("没找到名字带「%s」的进程" % keyword
+                          if keyword else "列不出进程")
+        rows.sort(reverse=True)
+        lines = ["进程（按内存从大到小，前 60）："]
+        lines += ["%s  PID %s  内存 %s" % (name, pid, human_size(kb * 1024))
+                  for kb, name, pid in rows[:60]]
+        return True, "\n".join(lines)[:6000]
+    cmd = ["ps", "aux", "-r"] if IS_MAC else ["ps", "aux", "--sort=-%mem"]
+    rc, out = run_cmd(cmd)
+    if rc != 0:  # 精简版 ps 不支持排序参数，退回普通列法
+        rc, out = run_cmd(["ps", "aux"])
+    lines = out.splitlines()
+    if keyword and lines:
+        head, body = lines[0], [l for l in lines[1:]
+                                if keyword in l.lower()]
+        if not body:
+            return True, "没找到名字带「%s」的进程" % keyword
+        lines = [head] + body
+    return True, "\n".join(lines[:61])[:6000]
+
+
+def _do_process_info(text):
+    target = text.strip()
+    if not target:
+        return False, "说清看哪个进程（名字或 PID）"
+    if IS_WIN:
+        if target.isdigit():
+            script = (
+                "$p=Get-Process -Id %s -ErrorAction SilentlyContinue;"
+                "if(-not $p){'NONE'}else{"
+                "$w=Get-CimInstance Win32_Process "
+                "-Filter 'ProcessId=%s';"
+                "$start=try{$p.StartTime.ToString('yyyy-MM-dd HH:mm:ss')}"
+                "catch{'读不到（权限）'};"
+                "[pscustomobject]@{name=$p.ProcessName;pid=$p.Id;"
+                "mem_mb=[math]::Round($p.WorkingSet64/1MB,1);"
+                "cpu_s=if($p.CPU){[math]::Round($p.CPU,1)}else{0};"
+                "threads=$p.Threads.Count;start=$start;"
+                "path=$w.ExecutablePath;cmd=$w.CommandLine}"
+                "|ConvertTo-Json -Compress}" % (target, target))
+        else:
+            name = target[:-4] if target.lower().endswith(".exe") else target
+            if not re.fullmatch(r"[\w.\- ]+", name):
+                return False, "进程名只能字母数字和 ._- 空格"
+            script = (
+                "Get-Process | Where-Object {$_.ProcessName -like %s} | "
+                "Select-Object -First 15 | ForEach-Object {"
+                "[pscustomobject]@{name=$_.ProcessName;pid=$_.Id;"
+                "mem_mb=[math]::Round($_.WorkingSet64/1MB,1);"
+                "cpu_s=if($_.CPU){[math]::Round($_.CPU,1)}else{0};"
+                "threads=$_.Threads.Count}} | ConvertTo-Json -Compress"
+                % ps_quote("*" + name + "*"))
+        rc, out = run_ps(script, timeout=25)
+        out = out.strip()
+        if not out or out == "NONE":
+            return False, "没找到进程 %s（可能已退出）" % target
+        try:
+            data = json.loads(out.splitlines()[-1])
+        except Exception:
+            return False, "进程信息没读出来：" + out[:200]
+        rows = data if isinstance(data, list) else [data]
+        lines = []
+        for d in rows:
+            lines.append("%s  PID %s  内存 %sMB  累计CPU %s秒  线程 %s" % (
+                d.get("name"), d.get("pid"), d.get("mem_mb"),
+                d.get("cpu_s"), d.get("threads")))
+            if d.get("start"):
+                lines.append("  启动：%s" % d["start"])
+            if d.get("path"):
+                lines.append("  路径：%s" % d["path"])
+            if d.get("cmd"):
+                lines.append("  命令行：%s" % str(d["cmd"])[:300])
+        return True, "\n".join(lines)
+    if IS_MAC:
+        rc, out = run_cmd(["ps", "-axo", "pid=,rss=,%cpu=,etime=,command="])
+        hits = []
+        for line in out.splitlines():
+            m = re.match(r"\s*(\d+)\s+(\d+)\s+([\d.]+)\s+(\S+)\s+(.*)", line)
+            if not m:
+                continue
+            pid, rss, cpu, etime, command = m.groups()
+            if (target == pid if target.isdigit()
+                    else target.lower() in command.lower()):
+                hits.append("PID %s  内存 %s  CPU %s%%  已运行 %s\n  %s" % (
+                    pid, human_size(int(rss) * 1024), cpu, etime,
+                    command[:300]))
+        if not hits:
+            return False, "没找到进程 %s（可能已退出）" % target
+        return True, "\n".join(hits[:15])
+    # Linux：读 /proc，不依赖 ps
+    def one(pid):
+        base = "/proc/%s" % pid
+        try:
+            with open(base + "/status") as f:
+                status = dict(line.split(":", 1) for line in f
+                              if ":" in line)
+            with open(base + "/cmdline", "rb") as f:
+                cmdline = f.read().replace(b"\0", b" ").decode(
+                    errors="replace").strip()
+            try:
+                exe = os.readlink(base + "/exe")
+            except Exception:
+                exe = ""
+        except Exception:
+            return None
+        return ("PID %s  %s  状态 %s  内存 %s  线程 %s\n  %s%s" % (
+            pid, status.get("Name", "").strip(),
+            status.get("State", "").strip(),
+            status.get("VmRSS", "?").strip(),
+            status.get("Threads", "?").strip(),
+            cmdline[:300] or "（无命令行，内核线程）",
+            ("\n  路径：" + exe) if exe else ""))
+    if target.isdigit():
+        info = one(target)
+        return (True, info) if info else (
+            False, "没找到进程 PID %s（可能已退出）" % target)
+    hits = []
+    for pid in os.listdir("/proc"):
+        if not pid.isdigit():
+            continue
+        try:
+            with open("/proc/%s/comm" % pid) as f:
+                comm = f.read().strip()
+        except Exception:
+            continue
+        if target.lower() in comm.lower():
+            info = one(pid)
+            if info:
+                hits.append(info)
+        if len(hits) >= 15:
+            break
+    if not hits:
+        return False, "没找到名字带「%s」的进程" % target
+    return True, "\n".join(hits)
+
+
+# ---------- 生态补全：服务/剪贴板图片/WiFi/亮度/文件操作 ----------
+_CRITICAL_SERVICES = {"rpcss", "plugplay", "power", "profsvc", "schedule",
+                      "windefend", "mpssvc", "dhcp", "dnscache", "eventlog",
+                      "samss", "lsm", "dcomlaunch", "rpcendpointmapper"}
+
+
+def _do_services(text):
+    keyword = text.strip().lower()
+    if IS_WIN:
+        rc, out = run_ps(
+            "Get-Service | Select-Object Name,DisplayName,"
+            "@{n='Status';e={$_.Status.ToString()}},"
+            "@{n='StartType';e={$_.StartType.ToString()}} "
+            "| ConvertTo-Json -Compress", timeout=25)
+        try:
+            rows = json.loads(out.strip().splitlines()[-1])
+        except Exception:
+            return False, "服务列表没读出来：" + out.strip()[:200]
+        if isinstance(rows, dict):
+            rows = [rows]
+        if keyword:
+            rows = [r for r in rows if keyword in (
+                (r.get("Name") or "") + (r.get("DisplayName") or "")
+            ).lower()]
+        else:
+            rows = [r for r in rows if r.get("Status") == "Running"]
+        if not rows:
+            return True, ("没找到名字带「%s」的服务" % keyword if keyword
+                          else "没有正在运行的服务（异常）")
+        rows.sort(key=lambda r: (r.get("Status") != "Running",
+                                 r.get("Name") or ""))
+        lines = ["服务（%s，前 60；启停用 service-control，填 Name 列）"
+                 % ("关键词「%s」" % keyword if keyword else "只列运行中")]
+        lines += ["%s  %s  %s（%s）" % (
+            "运行中" if r.get("Status") == "Running" else r.get("Status"),
+            r.get("Name"), r.get("DisplayName"), r.get("StartType"))
+            for r in rows[:60]]
+        if len(rows) > 60:
+            lines.append("（共 %d 个，只列前 60，关键词再具体点）" % len(rows))
+        return True, "\n".join(lines)[:6000]
+    if IS_MAC:
+        rc, out = run_cmd(["launchctl", "list"])
+        lines = []
+        for line in out.splitlines()[1:]:
+            parts = line.split(None, 2)
+            if len(parts) < 3:
+                continue
+            pid, _status, label = parts
+            if keyword and keyword not in label.lower():
+                continue
+            if not keyword and pid == "-":
+                continue
+            lines.append("%s  %s" % (
+                "运行中 PID " + pid if pid != "-" else "未运行", label))
+        if not lines:
+            return True, ("没找到名字带「%s」的服务" % keyword if keyword
+                          else "列不出服务")
+        return True, "\n".join(
+            ["服务（%s，前 60）" % ("关键词过滤" if keyword else "只列运行中")]
+            + lines[:60])[:6000]
+    if not shutil.which("systemctl"):
+        return False, "这台 Linux 没装 systemctl，列不了服务"
+    rc, out = run_cmd(["systemctl", "list-units", "--type=service",
+                       "--all", "--no-legend", "--no-pager", "--plain"],
+                      timeout=25)
+    if rc != 0:
+        return False, ("systemctl 读不了服务（这台可能不是 systemd 系统）："
+                       + out.strip()[:300])
+    lines = []
+    for line in out.splitlines():
+        parts = line.split(None, 4)
+        if len(parts) < 4:
+            continue
+        unit, _load, active, sub = parts[:4]
+        desc = parts[4] if len(parts) > 4 else ""
+        if keyword and keyword not in (unit + desc).lower():
+            continue
+        if not keyword and sub != "running":
+            continue
+        lines.append("%s/%s  %s  %s" % (active, sub, unit, desc))
+    if not lines:
+        return True, ("没找到名字带「%s」的服务" % keyword if keyword
+                      else "没有正在运行的服务")
+    return True, "\n".join(
+        ["服务（%s，前 60）" % ("关键词过滤" if keyword else "只列运行中")]
+        + lines[:60])[:6000]
+
+
+def _do_service_control(text):
+    action, _, name = text.partition("|")
+    action, name = action.strip().lower(), name.strip()
+    if action not in ("start", "stop", "restart") or not name:
+        return False, "发法：start|服务名（或 stop/restart，服务名先用 services 查）"
+    if not re.fullmatch(r"[A-Za-z0-9_.\- ]{1,80}", name):
+        return False, "服务名只能字母数字和 _.- 空格"
+    if action in ("stop", "restart") and \
+            name.lower() in _CRITICAL_SERVICES:
+        return False, "%s 是系统关键服务，拒绝%s（停了电脑可能出问题）" % (
+            name, "停止" if action == "stop" else "重启")
+    verb = {"start": "启动", "stop": "停止", "restart": "重启"}[action]
+    if IS_WIN:
+        cmd = {"start": "Start-Service", "stop": "Stop-Service",
+               "restart": "Restart-Service"}[action]
+        rc, out = run_ps(
+            "try{%s -Name %s -ErrorAction Stop;'OK'}"
+            "catch{'ERR:'+$_.Exception.Message}" % (cmd, ps_quote(name)),
+            timeout=40)
+        out = out.strip()
+        if out.endswith("OK"):
+            return True, "服务 %s 已%s" % (name, verb)
+        return False, ("服务%s失败：%s（服务名要填 services 里的 Name 列，"
+                       "不是中文显示名；有些服务要管理员权限，电脑端普通"
+                       "权限动不了）" % (verb, out.replace("ERR:", "")[:300]))
+    if IS_MAC:
+        return False, "macOS 不支持远程启停服务（services 只能看）"
+    if not shutil.which("systemctl"):
+        return False, "这台 Linux 没装 systemctl，启停不了服务"
+    if " " in name:
+        return False, "Linux 服务名没有空格，如 ssh / docker"
+    rc, out = run_cmd(["systemctl", action, name], timeout=40)
+    if rc == 0:
+        return True, "服务 %s 已%s" % (name, verb)
+    return False, ("服务%s失败：%s（多半是要管理员权限，或服务名不对，"
+                   "先用 services 查）" % (verb, out.strip()[:300]))
+
+
+def _clip_text(out):
+    """剪贴板文本回传：超长截断要明说，不让手机端以为就这么多。"""
+    text = out.strip()
+    if not text:
+        return "电脑剪贴板是空的（或里面是图片，用 clipboard-image 取）"
+    if len(text) > 4000:
+        return text[:4000] + "\n（剪贴板共 %d 字，只回传前 4000 字）" % len(text)
+    return text
+
+
+def _do_clipboard_image(text):
+    target = text.strip()
+    if not target:  # 取：剪贴板图片存到 AP2接收
+        dest = unique_path(os.path.join(
+            recv_dir(), "剪贴板图片-%s.png" % time.strftime("%m%d-%H%M%S")))
+        if IS_WIN:
+            rc, out = run_ps(
+                "Add-Type -AssemblyName System.Windows.Forms;"
+                "Add-Type -AssemblyName System.Drawing;"
+                "$img=[System.Windows.Forms.Clipboard]::GetImage();"
+                "if($null -eq $img){'NONE'}else{"
+                "$img.Save(%s,[System.Drawing.Imaging.ImageFormat]::Png);"
+                "$img.Dispose();'OK'}" % ps_quote(dest), sta=True)
+            if "NONE" in out:
+                return False, "电脑剪贴板里没有图片（可能复制的是文字/文件）"
+            if "OK" not in out or not os.path.exists(dest):
+                return False, "读剪贴板图片失败：" + out.strip()[:200]
+        elif IS_MAC:
+            script = (
+                "set f to POSIX file %s\n"
+                "try\n set d to the clipboard as «class PNGF»\n"
+                " set fh to open for access f with write permission\n"
+                " set eof fh to 0\n write d to fh\n close access fh\n"
+                " return \"OK\"\non error\n return \"NONE\"\nend try"
+                % json.dumps(dest))
+            rc, out = run_cmd(["osascript", "-e", script])
+            if "OK" not in out or not os.path.exists(dest):
+                if os.path.exists(dest):
+                    os.remove(dest)
+                return False, "电脑剪贴板里没有图片（或系统不让读）"
+        else:
+            data = None
+            for cmd in (["wl-paste", "--type", "image/png"],
+                        ["xclip", "-selection", "clipboard",
+                         "-t", "image/png", "-o"]):
+                if shutil.which(cmd[0]):
+                    r = subprocess.run(cmd, capture_output=True, timeout=10)
+                    if r.returncode == 0 and r.stdout[:4] == b"\x89PNG":
+                        data = r.stdout
+                    break
+            if data is None:
+                if not (shutil.which("wl-paste") or shutil.which("xclip")):
+                    return False, ("这台 Linux 没装 xclip/wl-clipboard，"
+                                   "读不了剪贴板图片")
+                return False, "电脑剪贴板里没有图片（可能复制的是文字/文件）"
+            with open(dest, "wb") as f:
+                f.write(data)
+        return True, "剪贴板图片已存：%s（%s）" % (
+            dest, human_size(os.path.getsize(dest)))
+    # 设：把用户目录里的图片放进剪贴板
+    path = safe_home_path(target)
+    if path is None:
+        return False, "只把用户目录内的图片设为剪贴板图片"
+    if not os.path.isfile(path):
+        return False, "图片不存在：" + path
+    ext = os.path.splitext(path)[1].lower()
+    if ext not in (".png", ".jpg", ".jpeg", ".bmp", ".gif"):
+        return False, "只支持 png/jpg/bmp/gif 图片"
+    if IS_WIN:
+        rc, out = run_ps(
+            "Add-Type -AssemblyName System.Windows.Forms;"
+            "Add-Type -AssemblyName System.Drawing;"
+            "$img=[System.Drawing.Image]::FromFile(%s);"
+            "[System.Windows.Forms.Clipboard]::SetDataObject($img,$true);"
+            "'OK'" % ps_quote(path), sta=True)
+        if "OK" not in out:
+            return False, "设剪贴板图片失败：" + out.strip()[:200]
+        return True, "已把图片放进电脑剪贴板，在电脑上粘贴即可"
+    if ext != ".png":
+        return False, "这台系统剪贴板图片只支持 PNG，先把图片转成 png"
+    if IS_MAC:
+        rc, out = run_cmd(["osascript", "-e",
+                           "set the clipboard to (read (POSIX file %s) "
+                           "as «class PNGF»)" % json.dumps(path)])
+        return rc == 0, ("已把图片放进电脑剪贴板" if rc == 0
+                         else "设剪贴板图片失败：" + out.strip()[:200])
+    if shutil.which("wl-copy"):
+        with open(path, "rb") as f:
+            r = subprocess.run(["wl-copy", "--type", "image/png"],
+                               input=f.read(), capture_output=True,
+                               timeout=10)
+        return r.returncode == 0, "已把图片放进电脑剪贴板"
+    if shutil.which("xclip"):
+        r = subprocess.run(["xclip", "-selection", "clipboard",
+                            "-t", "image/png", "-i", path],
+                           capture_output=True, timeout=10)
+        return r.returncode == 0, "已把图片放进电脑剪贴板"
+    return False, "这台 Linux 没装 xclip/wl-clipboard，设不了剪贴板图片"
+
+
+def _do_wifi():
+    if IS_WIN:
+        rc, out = run_cmd(["netsh", "wlan", "show", "interfaces"])
+        fields = {}
+        for line in out.splitlines():
+            if ":" not in line:
+                continue
+            key, _, value = line.partition(":")
+            fields[key.strip().lower()] = value.strip()
+        ssid = fields.get("ssid", "")
+        if not ssid:
+            return False, ("没连 WiFi，或这台电脑没有无线网卡："
+                           + out.strip().splitlines()[0][:120]
+                           if out.strip() else "读不到 WiFi 信息")
+        lines = ["WiFi：%s" % ssid]
+        for label, keys in (("信号", ("signal", "信号")),
+                            ("状态", ("state", "状态")),
+                            ("信道", ("channel", "信道")),
+                            ("频段/制式", ("radio type", "无线电类型"))):
+            for k in keys:
+                if fields.get(k):
+                    lines.append("%s：%s" % (label, fields[k]))
+                    break
+        return True, "\n".join(lines)
+    if IS_MAC:
+        for iface in ("en0", "en1"):
+            rc, out = run_cmd(["networksetup", "-getairportnetwork", iface])
+            if "Current Wi-Fi Network:" in out:
+                return True, "WiFi：" + out.split(":", 1)[1].strip()
+        return False, "没连 WiFi（或无线网卡不是 en0/en1）"
+    if shutil.which("nmcli"):
+        rc, out = run_cmd(["nmcli", "-t", "-f",
+                           "ACTIVE,SSID,SIGNAL,SECURITY", "dev", "wifi"])
+        for line in out.splitlines():
+            parts = re.split(r"(?<!\\):", line)
+            if len(parts) >= 4 and parts[0] == "yes":
+                return True, "WiFi：%s，信号 %s%%，加密 %s" % (
+                    parts[1].replace("\\:", ":"), parts[2], parts[3])
+        return False, "没连 WiFi（nmcli 没看到已连接的无线网络）"
+    if shutil.which("iwgetid"):
+        rc, out = run_cmd(["iwgetid", "-r"])
+        if rc == 0 and out.strip():
+            return True, "WiFi：" + out.strip()
+        return False, "没连 WiFi"
+    return False, "这台 Linux 没装 nmcli/iwgetid，看不了 WiFi"
+
+
+def _do_brightness(text):
+    arg = text.strip()
+    value = None
+    if arg:
+        if not arg.isdigit() or not (0 <= int(arg) <= 100):
+            return False, "亮度这样发：空=查，0-100=设定（笔记本内屏）"
+        value = int(arg)
+    if IS_WIN:
+        if value is None:
+            rc, out = run_ps(
+                "try{$b=Get-CimInstance -Namespace root/WMI "
+                "-ClassName WmiMonitorBrightness -ErrorAction Stop|"
+                "Select-Object -First 1;"
+                "if($b){$b.CurrentBrightness}else{'NONE'}}"
+                "catch{'NONE'}")
+            out = out.strip().splitlines()[-1] if out.strip() else "NONE"
+            if out == "NONE" or not out.isdigit():
+                return False, ("这台电脑调不了亮度（台式机外接显示器一般"
+                               "不支持，要在显示器按键上调）")
+            return True, "电脑屏幕亮度 %s%%" % out
+        rc, out = run_ps(
+            "try{$m=Get-CimInstance -Namespace root/WMI "
+            "-ClassName WmiMonitorBrightnessMethods -ErrorAction Stop|"
+            "Select-Object -First 1;if(-not $m){'NONE'}else{"
+            "Invoke-CimMethod -InputObject $m "
+            "-MethodName WmiSetBrightness "
+            "-Arguments @{Timeout=1;Brightness=[byte]%d}|Out-Null;'OK'}}"
+            "catch{'ERR:'+$_.Exception.Message}" % value)
+        if "OK" in out:
+            return True, "电脑屏幕亮度已设为 %d%%" % value
+        return False, ("调亮度失败（台式机外接显示器一般不支持）："
+                       + out.strip()[:200])
+    if IS_MAC:
+        return False, "macOS 没装第三方工具调不了亮度（系统没给命令）"
+    if shutil.which("brightnessctl"):
+        if value is None:
+            _, cur = run_cmd(["brightnessctl", "get"])
+            _, mx = run_cmd(["brightnessctl", "max"])
+            try:
+                pct = int(cur.strip()) * 100 // max(int(mx.strip()), 1)
+            except Exception:
+                return False, "亮度没读出来：" + cur.strip()[:120]
+            return True, "电脑屏幕亮度 %d%%" % pct
+        rc, out = run_cmd(["brightnessctl", "set", "%d%%" % value])
+        return rc == 0, ("电脑屏幕亮度已设为 %d%%" % value if rc == 0
+                         else "调亮度失败：" + out.strip()[:200])
+    base = "/sys/class/backlight"
+    try:
+        names = sorted(os.listdir(base)) if os.path.isdir(base) else []
+    except Exception:
+        names = []
+    if names:
+        dev = os.path.join(base, names[0])
+        with open(os.path.join(dev, "max_brightness")) as f:
+            mx = int(f.read().strip())
+        if value is None:
+            with open(os.path.join(dev, "brightness")) as f:
+                cur = int(f.read().strip())
+            return True, "电脑屏幕亮度 %d%%" % (cur * 100 // max(mx, 1))
+        try:
+            with open(os.path.join(dev, "brightness"), "w") as f:
+                f.write(str(mx * value // 100))
+        except PermissionError:
+            return False, ("调亮度没权限（装 brightnessctl 并把自己加进 "
+                           "video 组，或用系统设置调）")
+        return True, "电脑屏幕亮度已设为 %d%%" % value
+    return False, "这台 Linux 没有内屏背光可调（台式机/虚拟机常见）"
+
+
+def _do_copy_file(text):
+    if "|" not in text:
+        return False, "发法：源路径|目标路径（都在用户目录内，不覆盖）"
+    src_raw, dst_raw = text.split("|", 1)
+    src, dst = safe_home_path(src_raw), safe_home_path(dst_raw)
+    if src is None or dst is None:
+        return False, "只复制用户目录内的文件"
+    if not os.path.exists(src):
+        return False, "源文件不存在：" + src
+    if os.path.isdir(src):
+        return False, "这是文件夹，远程只复制单个文件（文件夹先 zip）"
+    size = os.path.getsize(src)
+    if size > COPY_MAX:
+        return False, "文件太大（%s），远程复制限 %s" % (
+            human_size(size), human_size(COPY_MAX))
+    if os.path.isdir(dst):
+        dst = os.path.join(dst, os.path.basename(src))
+    if os.path.exists(dst):
+        return False, "目标已存在，不覆盖：" + dst
+    os.makedirs(os.path.dirname(dst), exist_ok=True)
+    shutil.copy2(src, dst)
+    return True, "已复制到 %s（%s）" % (dst, human_size(size))
+
+
+def _do_trash_file(text):
+    path = safe_home_path(text)
+    if path is None:
+        return False, "只把用户目录内的文件/文件夹移到回收站"
+    if path == os.path.realpath(home_dir()):
+        return False, "不能把用户目录本身移到回收站"
+    if path == os.path.realpath(HERE) or path.startswith(
+            os.path.realpath(HERE) + os.sep):
+        return False, "不能动电脑端自己的目录/配置"
+    if not os.path.exists(path):
+        return False, "不存在：" + path
+    if IS_WIN:
+        fn = "DeleteDirectory" if os.path.isdir(path) else "DeleteFile"
+        rc, out = run_ps(
+            "try{Add-Type -AssemblyName Microsoft.VisualBasic;"
+            "[Microsoft.VisualBasic.FileIO.FileSystem]::%s(%s,"
+            "'OnlyErrorDialogs','SendToRecycleBin');'OK'}"
+            "catch{'ERR:'+$_.Exception.Message}" % (fn, ps_quote(path)),
+            sta=True)
+        if "OK" in out and not os.path.exists(path):
+            return True, "已移到回收站（可恢复）：" + path
+        return False, "移回收站失败：" + out.strip()[:250]
+    if IS_MAC:
+        rc, out = run_cmd(["osascript", "-e",
+                           "tell application \"Finder\" to delete "
+                           "POSIX file %s" % json.dumps(path)])
+        if rc == 0 and not os.path.exists(path):
+            return True, "已移到废纸篓（可恢复）：" + path
+        return False, "移废纸篓失败：" + out.strip()[:250]
+    for cmd in (["gio", "trash", path], ["trash-put", path]):
+        if shutil.which(cmd[0]):
+            rc, out = run_cmd(cmd)
+            if rc == 0 and not os.path.exists(path):
+                return True, "已移到回收站（可恢复）：" + path
+            return False, "移回收站失败：" + out.strip()[:250]
+    return False, ("这台 Linux 没装 gio/trash-cli，进不了回收站"
+                   "（delete-file 是永久删除，要确认）")
+
+
+def _do_reveal(text):
+    path = os.path.expanduser(text.strip())
+    if not path:
+        return False, "说清定位哪个文件/文件夹"
+    if not os.path.exists(path):
+        return False, "电脑上不存在：" + path
+    path = os.path.abspath(path)
+    if IS_WIN:
+        # explorer /select 成功也常返回非 0，不等它退出
+        subprocess.Popen(["explorer.exe", "/select," + path])
+        return True, "已在资源管理器里定位：" + path
+    if IS_MAC:
+        subprocess.Popen(["open", "-R", path])
+        return True, "已在访达里定位：" + path
+    if shutil.which("xdg-open"):
+        folder = path if os.path.isdir(path) else os.path.dirname(path)
+        subprocess.Popen(["xdg-open", folder])
+        return True, "已打开所在文件夹：" + folder
+    return False, "这台 Linux 没装 xdg-open，打不开文件管理器"
+
+
 # ---------- execute：统一入口，确认门 + 异常兜底 + 日志 ----------
 def execute(kind, text, confirmed=False):
     kind = (kind or "").strip()
@@ -1287,6 +2171,8 @@ def _execute_inner(kind, text, confirmed):
             return False, "列不了文件：" + str(e)
     if kind == "file-get":
         path = text.strip()
+        if os.path.isdir(path):
+            return False, "这是文件夹，file-get 只传单个文件（文件夹先 zip）"
         if not os.path.isfile(path):
             return False, "文件不存在：" + path
         if os.path.getsize(path) > FILE_GET_MAX:
@@ -1317,40 +2203,53 @@ def _execute_inner(kind, text, confirmed):
     if kind == "clipboard-get":
         if IS_WIN:
             rc, out = run_ps("Get-Clipboard")
-            return True, (out.strip() or "电脑剪贴板是空的")[:4000]
+            return True, _clip_text(out)
         if IS_MAC:
             rc, out = run_cmd(["pbpaste"])
-            return True, (out.strip() or "电脑剪贴板是空的")[:4000]
+            return True, _clip_text(out)
         for cmd in (["wl-paste"], ["xclip", "-selection", "clipboard", "-o"],
                     ["xsel", "--clipboard", "--output"]):
             if shutil.which(cmd[0]):
                 rc, out = run_cmd(cmd)
-                return rc == 0, (out.strip() or "电脑剪贴板是空的")[:4000]
+                if rc != 0:
+                    return False, ("读剪贴板失败（里面可能是图片，"
+                                   "用 clipboard-image 取）")
+                return True, _clip_text(out)
         return False, "这台 Linux 没装 xclip/xsel/wl-clipboard，读不了剪贴板"
     if kind == "clipboard-set":
+        clear = text.strip().lower() == "clear"
+        if not text:
+            return False, "剪贴板文本是空的（想清空发 clear）"
+        payload = "" if clear else text
+        done = "已清空电脑剪贴板" if clear else "已写入电脑剪贴板"
         if IS_WIN:
-            run_ps("Set-Clipboard -Value $input", input_text=text)
-            return True, "已写入电脑剪贴板"
+            if clear:
+                run_ps("Add-Type -AssemblyName System.Windows.Forms;"
+                       "[System.Windows.Forms.Clipboard]::Clear()",
+                       sta=True)
+            else:
+                run_ps("Set-Clipboard -Value $input", input_text=payload)
+            return True, done
         if IS_MAC:
-            run_cmd(["pbcopy"], input_text=text)
-            return True, "已写入电脑剪贴板"
+            rc, out = run_cmd(["pbcopy"], input_text=payload)
+            return rc == 0, (done if rc == 0
+                             else "写剪贴板失败：" + out.strip()[:200])
         for cmd in (["wl-copy"], ["xclip", "-selection", "clipboard"],
                     ["xsel", "--clipboard", "--input"]):
             if shutil.which(cmd[0]):
-                run_cmd(cmd, input_text=text)
-                return True, "已写入电脑剪贴板"
+                rc, out = run_cmd(cmd, input_text=payload)
+                return rc == 0, (done if rc == 0
+                                 else "写剪贴板失败：" + out.strip()[:200])
         return False, "这台 Linux 没装 xclip/xsel/wl-clipboard，写不了剪贴板"
     if kind == "processes":
-        cmd = ["tasklist"] if IS_WIN else ["ps", "aux"]
-        rc, out = run_cmd(cmd)
-        return True, "\n".join(out.splitlines()[:60])[:6000]
+        return _do_processes(text)
     if kind == "screenshot":
         try:
             from PIL import ImageGrab
         except ImportError:
             return False, "电脑没装 Pillow，截不了屏：pip install Pillow"
-        path = os.path.join(recv_dir(), "电脑截屏-%s.jpg"
-                            % time.strftime("%m%d-%H%M%S"))
+        path = unique_path(os.path.join(
+            recv_dir(), "电脑截屏-%s.jpg" % time.strftime("%m%d-%H%M%S")))
         try:
             img = ImageGrab.grab().convert("RGB")
         except Exception as e:
@@ -1364,7 +2263,7 @@ def _execute_inner(kind, text, confirmed):
         if not url.startswith(("http://", "https://")):
             return False, "给电脑一个 http/https 下载地址"
         name = os.path.basename(urlparse(url).path) or "ap2-download"
-        path = os.path.join(recv_dir(), name)
+        path = unique_path(os.path.join(recv_dir(), name))
         req = urllib.request.Request(url, headers={"User-Agent": "AP2-PC"})
         total = 0
         try:
@@ -1397,7 +2296,8 @@ def _execute_inner(kind, text, confirmed):
             return False, "base64 内容不对"
         if len(data) > FILE_PUT_MAX:
             return False, "文件太大，远程只传 %s 内小文件" % human_size(FILE_PUT_MAX)
-        path = os.path.join(recv_dir(), os.path.basename(name) or "ap2-file")
+        path = unique_path(os.path.join(
+            recv_dir(), os.path.basename(name) or "ap2-file"))
         with open(path, "wb") as f:
             f.write(data)
         return True, "电脑已收到 " + path
@@ -1465,6 +2365,34 @@ def _execute_inner(kind, text, confirmed):
         return _do_delete_file(text)
     if kind == "wake":
         return _do_wake(text)
+    if kind == "sysinfo":
+        return _do_sysinfo()
+    if kind == "file-hash":
+        return _do_file_hash(text)
+    if kind == "dir-size":
+        return _do_dir_size(text)
+    if kind == "recent-files":
+        return _do_recent_files(text)
+    if kind == "net-ping":
+        return _do_net_ping(text)
+    if kind == "process-info":
+        return _do_process_info(text)
+    if kind == "services":
+        return _do_services(text)
+    if kind == "service-control":
+        return _do_service_control(text)
+    if kind == "clipboard-image":
+        return _do_clipboard_image(text)
+    if kind == "wifi":
+        return _do_wifi()
+    if kind == "brightness":
+        return _do_brightness(text)
+    if kind == "copy-file":
+        return _do_copy_file(text)
+    if kind == "trash-file":
+        return _do_trash_file(text)
+    if kind == "reveal":
+        return _do_reveal(text)
     if kind == "shell":
         if not text.strip():
             return False, "命令是空的"
@@ -1601,10 +2529,11 @@ class LanHandler(BaseHTTPRequestHandler):
                 name = parse_qs(urlparse(self.path).query).get(
                     "filename", ["ap2-file"])[0]
                 name = os.path.basename(name) or "ap2-file"
-                dest = os.path.join(recv_dir(), name)
+                dest = unique_path(os.path.join(recv_dir(), name))
                 with open(dest, "wb") as f:
                     f.write(raw)
-                self._send(200, "已收到 %s（%s）" % (name, human_size(len(raw))))
+                self._send(200, "已收到 %s（%s）" % (
+                    os.path.basename(dest), human_size(len(raw))))
             else:
                 self._send(404, "没有这个地址")
         except Exception as e:

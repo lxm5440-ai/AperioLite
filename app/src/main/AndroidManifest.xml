@@ -14,6 +14,8 @@
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE"/>
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MICROPHONE"/>
     <uses-permission android:name="android.permission.WAKE_LOCK"/>
+    <!-- 权限守护：开机/覆盖安装后检测恢复掉掉的 root/悬浮窗/小窗等 -->
+    <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED"/>
     <!-- 唤醒弹界面：后台拉不起界面时靠全屏通知顶到前面 -->
     <uses-permission android:name="android.permission.USE_FULL_SCREEN_INTENT"/>
     <uses-permission android:name="android.permission.DISABLE_KEYGUARD"/>
@@ -80,6 +82,13 @@
             android:theme="@style/zxing_CaptureTheme"
             android:windowSoftInputMode="stateAlwaysHidden"/>
         <receiver android:name=".tools.AlarmReceiver" android:exported="false"/>
+        <receiver android:name=".core.PermissionBootReceiver" android:exported="true">
+            <intent-filter>
+                <action android:name="android.intent.action.BOOT_COMPLETED"/>
+                <action android:name="android.intent.action.QUICKBOOT_POWERON"/>
+                <action android:name="android.intent.action.MY_PACKAGE_REPLACED"/>
+            </intent-filter>
+        </receiver>
         <!-- 小组件输入小窗：点桌面输入条弹出打字，发送进 AP 自动发 -->
         <activity android:name=".ui.WidgetInputActivity" android:exported="false"
             android:label="发给 Aperio"
@@ -98,6 +107,10 @@
         </receiver>
         <receiver android:name=".tools.NodeTaskReceiver" android:exported="false"/>
         <service android:name=".voice.WakeService" android:exported="false"
+            android:foregroundServiceType="microphone"/>
+        <!-- 通话保活：切到别的应用边找边问时保住麦克风/播报/看屏，
+             通知栏可挂断；只在通话期间运行 -->
+        <service android:name=".voice.CallKeepAliveService" android:exported="false"
             android:foregroundServiceType="microphone"/>
         <service android:name=".ui.FloatingDotService" android:exported="false"/>
         <service android:name=".ui.VirtualScreenService" android:exported="false"/>

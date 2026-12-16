@@ -14,15 +14,22 @@ import okhttp3.Request
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.ByteArrayInputStream
+import java.io.ByteArrayOutputStream
 import java.io.File
+import java.net.URI
+import java.nio.ByteBuffer
+import java.nio.charset.CodingErrorAction
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicReference
+import java.util.zip.ZipEntry
 import java.util.zip.ZipInputStream
+import java.util.zip.ZipOutputStream
 
 /**
  * 用户代码插件（真代码，不是固定回复）：
@@ -33,6 +40,10 @@ import java.util.zip.ZipInputStream
  * 导入时明说未添加，不假装能跑。
  * 执行引擎：系统自带 WebView 的 JS 引擎（隐藏页面），不加依赖、不增包体积；
  * 页面禁文件/内容访问、禁页面自身联网，脚本只能走受限 host 接口。
+ * 生态闭环：模板库 TEMPLATES、权限声明 @permissions 与风险分级
+ * riskReport、自检 selfCheck、导出 exportJson/exportJs/
+ * exportToolPkgBytes/exportAllJson（均可导回）、查重导入
+ * parseImportedChecked/parseImportedMany。
  */
 data class CodePlugin(
     val id: String,
@@ -44,9 +55,192 @@ data class CodePlugin(
     val code: String
 )
 
+/** 示例模板：真 JS，可直接新建后测试运行，不是固定回复。 */
+data class PluginTemplate(
+    val id: String,
+    val title: String,
+    val description: String,
+    val matchWords: List<String>,
+    val code: String
+)
+
+/**
+ * 权限风险分级：declared 是代码头 @permissions / 清单声明的，
+ * detected 是代码里实际调用 host.* 扫出来的。两者对不上会明说。
+ */
+data class PluginRiskReport(
+    val level: String,
+    val declared: List<String>,
+    val detected: List<String>,
+    val undeclared: List<String>,
+    val unusedDeclared: List<String>,
+    val warnings: List<String>,
+    val summary: String
+)
+
+/** 插件自检：errors 非空即不该保存/导入；warnings 是风险提示。 */
+data class PluginSelfCheck(
+    val ok: Boolean,
+    val errors: List<String>,
+    val warnings: List<String>,
+    val risk: PluginRiskReport,
+    val summary: String
+)
+
+/** 带查重/版本/风险信息的导入结果；旧 parseImported 仍可用。 */
+data class PluginImportOutcome(
+    val plugin: CodePlugin?,
+    val error: String,
+    val warnings: List<String> = emptyList(),
+    val risk: PluginRiskReport? = null,
+    val isUpdate: Boolean = false,
+    val versionNote: String = ""
+)
+
+/** 批量导入（如导出的全部插件 JSON 数组）结果：逐个明说成败。 */
+data class PluginImportManyOutcome(
+    val plugins: List<CodePlugin>,
+    val errors: List<String>,
+    val warnings: List<String> = emptyList()
+)
+
 object CodePluginStore {
     const val MAX_CODE_CHARS = 200_000
     const val MAX_PLUGINS = 50
+    const val EXPORT_FORMAT = "aperio-code-plugin"
+    const val EXPORT_FORMAT_VERSION = 1
+
+    /** 脚本能声明/用到的全部宿主权限（编号 -> 中文名），别的一律未知。 */
+    val KNOWN_PERMISSIONS: Map<String, String> = linkedMapOf(
+        "log" to "写日志",
+        "now" to "读当前时间",
+        "read_file" to "读脚本自己的文件",
+        "open_app" to "打开应用",
+        "set_reminder" to "设提醒",
+        "write_file" to "写脚本自己的文件",
+        "http_get" to "联网读取 https 网页"
+    )
+    private val PERMISSION_ALIASES = mapOf(
+        "openapp" to "open_app", "open" to "open_app",
+        "setreminder" to "set_reminder", "reminder" to "set_reminder",
+        "httpget" to "http_get", "http" to "http_get",
+        "network" to "http_get", "internet" to "http_get",
+        "readfile" to "read_file", "file_read" to "read_file",
+        "writefile" to "write_file", "file_write" to "write_file",
+        "time" to "now", "date" to "now"
+    )
+    private val HOST_METHOD_TO_PERMISSION = mapOf(
+        "log" to "log", "now" to "now", "openApp" to "open_app",
+        "setReminder" to "set_reminder", "httpGet" to "http_get",
+        "readFile" to "read_file", "writeFile" to "write_file"
+    )
+    /** 中高风险权限：没声明就用，导入/自检必须明说。 */
+    private val SENSITIVE_PERMISSIONS = setOf(
+        "read_file", "open_app", "set_reminder", "write_file", "http_get")
+    private val GENERIC_MATCH_WORDS = setOf(
+        "打开", "运行", "执行", "你好", "帮我", "时间", "提醒", "看看", "一下")
+
+    fun permissionLabel(id: String): String = KNOWN_PERMISSIONS[id] ?: id
+
+    /** 归一化一个权限名；未知返回 null（调用方明说，不默默丢）。 */
+    fun normalizePermission(raw: String): String? {
+        val k = raw.trim().lowercase().replace("-", "_").replace(" ", "_")
+        if (k in KNOWN_PERMISSIONS) return k
+        return PERMISSION_ALIASES[k] ?: PERMISSION_ALIASES[k.replace("_", "")]
+    }
+
+    private fun sortPermissions(ids: Collection<String>): List<String> =
+        KNOWN_PERMISSIONS.keys.filter { it in ids }
+
+    /** 代码里实际调用的 host.* 权限（静态扫描，只读不执行）。 */
+    fun detectedPermissions(code: String): List<String> {
+        val found = mutableSetOf<String>()
+        Regex("""host\s*\.\s*(log|now|openApp|setReminder|httpGet|readFile|writeFile)\b""")
+            .findAll(code).forEach {
+                HOST_METHOD_TO_PERMISSION[it.groupValues[1]]?.let(found::add)
+            }
+        Regex("""host\s*\[\s*['"](log|now|openApp|setReminder|httpGet|readFile|writeFile)['"]\s*]""")
+            .findAll(code).forEach {
+                HOST_METHOD_TO_PERMISSION[it.groupValues[1]]?.let(found::add)
+            }
+        return sortPermissions(found)
+    }
+
+    /** 代码头 // @permissions 声明的权限（已归一化，未知的单独报）。 */
+    fun declaredPermissions(code: String): List<String> =
+        sortPermissions(parsePermissionList(meta(code, "permissions")).first)
+
+    fun unknownDeclaredPermissions(code: String): List<String> =
+        parsePermissionList(meta(code, "permissions")).second
+
+    fun hasPermissionDeclaration(code: String): Boolean =
+        meta(code, "permissions").isNotEmpty()
+
+    /** 解析权限列表文本/数组元素，返回 (已知, 未知原文)。 */
+    fun parsePermissionList(raw: String): Pair<List<String>, List<String>> {
+        val known = mutableSetOf<String>()
+        val unknown = mutableListOf<String>()
+        raw.split(",", "，", "、", ";", "；", " ", "\t")
+            .map { it.trim() }.filter { it.isNotEmpty() }
+            .forEach { item ->
+                if (item == "none" || item == "无" || item == "不需要") {
+                    return@forEach
+                }
+                val n = normalizePermission(item)
+                if (n == null) unknown += item.take(30) else known += n
+            }
+        return sortPermissions(known) to unknown.distinct()
+    }
+
+    fun isValidVersion(raw: String): Boolean =
+        Regex("""^\d+(\.\d+){0,3}([+-][0-9A-Za-z.-]+)?$""")
+            .matches(raw.trim().removePrefix("v").removePrefix("V"))
+
+    fun normalizeVersion(raw: String): String {
+        val v = raw.trim().removePrefix("v").removePrefix("V").take(20)
+        return if (isValidVersion(v)) v else "1.0.0"
+    }
+
+    /** 版本比较：正数 a 更新，负数 a 更旧，0 相同。 */
+    fun compareVersions(a: String, b: String): Int {
+        fun parts(v: String): List<Int> = normalizeVersion(v)
+            .substringBefore("-").substringBefore("+")
+            .split(".").map { it.toIntOrNull() ?: 0 }
+        val pa = parts(a); val pb = parts(b)
+        for (i in 0 until maxOf(pa.size, pb.size)) {
+            val d = (pa.getOrElse(i) { 0 }) - (pb.getOrElse(i) { 0 })
+            if (d != 0) return d
+        }
+        return 0
+    }
+
+    fun sha256Hex(text: String): String =
+        java.security.MessageDigest.getInstance("SHA-256")
+            .digest(text.toByteArray(Charsets.UTF_8))
+            .joinToString("") { "%02x".format(it) }
+
+    /** 触发词清洗：去重、限长限量；单字词保留但运行时不直达（防误触发）。 */
+    fun sanitizeMatchWords(words: List<String>): List<String> =
+        words.map { it.trim().take(40) }.filter { it.isNotEmpty() }
+            .distinct().take(10)
+
+    private fun cleanName(raw: String): String =
+        raw.filter { !it.isISOControl() }.trim().take(40)
+
+    private fun nameProblem(name: String): String? = when {
+        name.isBlank() -> "脚本名字是空的"
+        name.any { it.isISOControl() } -> "脚本名字里有看不见的控制字符"
+        name.any { it == '/' || it == '\\' } -> "脚本名字里不能有 / 或 \\"
+        else -> null
+    }
+
+    private fun idProblem(id: String): String? = when {
+        id.isBlank() -> "脚本编号是空的"
+        id.length > 80 -> "脚本编号太长"
+        !Regex("""^[A-Za-z0-9._-]+$""").matches(id) ->
+            "脚本编号只能用字母、数字、点、下划线、横线"
+        else -> null
+    }
 
     fun parse(json: String): List<CodePlugin> = try {
         val arr = JSONArray(json)
@@ -61,7 +255,7 @@ object CodePluginStore {
 
     fun fromJson(o: JSONObject): CodePlugin? {
         val id = o.optString("id").trim().take(80)
-        val name = o.optString("name").trim().take(40)
+        val name = cleanName(o.optString("name"))
         val code = o.optString("code")
         if (id.isEmpty() || name.isEmpty() || code.isBlank() ||
             code.length > MAX_CODE_CHARS) return null
@@ -71,12 +265,14 @@ object CodePluginStore {
             val w = ma.optString(i).trim().take(40)
             if (w.isNotEmpty()) match += w
         }
+        // 已存数据宽容读：版本写坏了归一成 1.0.0，不丢用户脚本；
+        // 导入新文件则走 checkEntry 严格校验并明说。
         return CodePlugin(
             id, name,
-            o.optString("version").trim().take(20).ifEmpty { "1.0.0" },
+            normalizeVersion(o.optString("version")),
             o.optString("source").trim().take(60).ifEmpty { "粘贴代码" },
             o.optString("description").trim().take(120),
-            match.take(10), code
+            sanitizeMatchWords(match), code
         )
     }
 
@@ -108,6 +304,7 @@ object CodePluginStore {
         // @version 1.0.0
         // @description 返回当前时间，并处理你说的话
         // @match 我的脚本
+        // @permissions log, now
         exports.run = function (params, host) {
           host.log("脚本开始运行");
           var text = (params && params.text) || "";
@@ -115,11 +312,267 @@ object CodePluginStore {
         };
     """.trimIndent()
 
+    /**
+     * 示例模板库：每个都是真 JS、声明了实际用到的权限，
+     * 新建后点「测试运行」就能验证，可改可删。
+     */
+    val TEMPLATES: List<PluginTemplate> = listOf(
+        PluginTemplate(
+            "time-text", "时间与回话", "返回当前时间，并处理你说的话",
+            listOf("我的脚本"), TEMPLATE),
+        PluginTemplate(
+            "word-count", "字数统计", "统计总字数、汉字、英文词和行数",
+            listOf("字数统计"), """
+            // @name 字数统计
+            // @version 1.0.0
+            // @description 统计总字数、汉字、英文词和行数
+            // @match 字数统计
+            // @permissions log
+            exports.run = function (params, host) {
+              var text = String((params && params.text) || "")
+                .replace(/^.*?字数统计[:：]?\s*/, "");
+              if (!text) return "把要统计的文字发给我，例如：字数统计 你好世界 hello";
+              var han = (text.match(/[\u4e00-\u9fff]/g) || []).length;
+              var words = (text.match(/[A-Za-z]+(?:'[A-Za-z]+)?/g) || []).length;
+              var lines = text.split(/\n/).filter(function (s) {
+                return s.trim().length > 0;
+              }).length;
+              host.log("已统计 " + text.length + " 字");
+              return "共 " + text.length + " 字（汉字 " + han +
+                "，英文词 " + words + "，共 " + lines + " 行）";
+            };
+            """.trimIndent()),
+        PluginTemplate(
+            "calculator", "安全计算器", "算加减乘除和括号，不用 eval",
+            listOf("计算器", "计算"), """
+            // @name 安全计算器
+            // @version 1.0.0
+            // @description 算加减乘除、括号和取余，不用 eval
+            // @match 计算器, 计算
+            // @permissions log
+            exports.run = function (params, host) {
+              var src = String((params && params.text) || "")
+                .replace(/×/g, "*").replace(/÷/g, "/")
+                .replace(/（/g, "(").replace(/）/g, ")")
+                .replace(/，/g, ",");
+              var start = src.search(/\(|-?\d/);
+              var m = start < 0 ? null :
+                src.slice(start).match(/^[0-9.+\-*/%()\s]+/);
+              var expr = m ? m[0].replace(/\s+/g, "") : "";
+              if (!expr || !/\d/.test(expr))
+                return "没找到算式，例如：计算 (12+8)*3/4";
+              var pos = 0;
+              function peek() { return expr.charAt(pos); }
+              function parseExpr() {
+                var v = parseTerm();
+                while (peek() === "+" || peek() === "-") {
+                  var op = expr.charAt(pos++);
+                  var r = parseTerm();
+                  v = op === "+" ? v + r : v - r;
+                }
+                return v;
+              }
+              function parseTerm() {
+                var v = parseFactor();
+                while (peek() === "*" || peek() === "/" || peek() === "%") {
+                  var op = expr.charAt(pos++);
+                  var r = parseFactor();
+                  if ((op === "/" || op === "%") && r === 0)
+                    throw new Error("不能除以 0");
+                  v = op === "*" ? v * r : (op === "/" ? v / r : v % r);
+                }
+                return v;
+              }
+              function parseFactor() {
+                if (peek() === "-") { pos++; return -parseFactor(); }
+                if (peek() === "+") { pos++; return parseFactor(); }
+                if (peek() === "(") {
+                  pos++;
+                  var v = parseExpr();
+                  if (peek() !== ")") throw new Error("括号没对上");
+                  pos++;
+                  return v;
+                }
+                var start = pos;
+                while (pos < expr.length && /[0-9.]/.test(expr.charAt(pos))) pos++;
+                if (start === pos) throw new Error("算式写错了");
+                return parseFloat(expr.slice(start, pos));
+              }
+              try {
+                var result = parseExpr();
+                if (pos !== expr.length) throw new Error("算式后面有多余内容");
+                if (!isFinite(result)) throw new Error("结果太大");
+                var shown = Math.round(result * 1e10) / 1e10;
+                host.log("已计算 " + expr);
+                return expr + " = " + shown;
+              } catch (e) {
+                return "算不了：" + e.message + "（算式：" + expr + "）";
+              }
+            };
+            """.trimIndent()),
+        PluginTemplate(
+            "text-clean", "文本整理", "去多余空格、转大小写、反转文字",
+            listOf("文本整理"), """
+            // @name 文本整理
+            // @version 1.0.0
+            // @description 去多余空格、转大小写、反转文字
+            // @match 文本整理
+            // @permissions log
+            exports.run = function (params, host) {
+              var text = String((params && params.text) || "")
+                .replace(/^.*?文本整理[:：]?\s*/, "");
+              var mode = "clean";
+              if (/大写/.test(text)) mode = "upper";
+              else if (/小写/.test(text)) mode = "lower";
+              else if (/反转|倒过来/.test(text)) mode = "reverse";
+              else if (/去空格|去掉空格/.test(text)) mode = "nospace";
+              text = text.replace(/^(转)?(大写|小写|反转|倒过来|去空格|去掉空格)[:：]?\s*/, "");
+              if (!text) return "把文字发给我，例如：文本整理 大写 hello world";
+              var out;
+              if (mode === "upper") out = text.toUpperCase();
+              else if (mode === "lower") out = text.toLowerCase();
+              else if (mode === "reverse") out = text.split("").reverse().join("");
+              else if (mode === "nospace") out = text.replace(/\s+/g, "");
+              else out = text.replace(/[ \t]+/g, " ")
+                .replace(/\s+([，。！？；：、,.!?;:])/g, "${'$'}1").trim();
+              host.log("文本整理完成");
+              return out;
+            };
+            """.trimIndent()),
+        PluginTemplate(
+            "dice", "随机抽签", "在几个选项里随机选一个，没选项就掷骰子",
+            listOf("抽签", "随机选"), """
+            // @name 随机抽签
+            // @version 1.0.0
+            // @description 在几个选项里随机选一个，没选项就掷骰子
+            // @match 抽签, 随机选
+            // @permissions log
+            exports.run = function (params, host) {
+              var text = String((params && params.text) || "")
+                .replace(/^.*?(抽签|随机选)[:：]?\s*/, "");
+              var options = text.split(/[、,，\/|]/)
+                .map(function (s) { return s.trim(); })
+                .filter(function (s) { return s.length > 0; });
+              if (options.length < 2) {
+                var n = 1 + Math.floor(Math.random() * 6);
+                host.log("掷骰子得到 " + n);
+                return "🎲 骰子点数：" + n +
+                  "（也可以这样用：抽签 苹果、香蕉、橙子）";
+              }
+              var pick = options[Math.floor(Math.random() * options.length)];
+              host.log("从 " + options.length + " 个选项里抽中一个");
+              return "抽中了：" + pick + "（共 " + options.length + " 个选项）";
+            };
+            """.trimIndent()),
+        PluginTemplate(
+            "countdown", "日期倒计时", "算到某个日期还有多少天",
+            listOf("倒计时"), """
+            // @name 日期倒计时
+            // @version 1.0.0
+            // @description 算到某个日期还有多少天
+            // @match 倒计时
+            // @permissions now, log
+            exports.run = function (params, host) {
+              var text = String((params && params.text) || "");
+              var y = null, mo = null, d = null;
+              var m1 = text.match(/(\d{4})[-年\/](\d{1,2})[-月\/](\d{1,2})/);
+              var m2 = text.match(/(\d{1,2})月(\d{1,2})[日号]/);
+              if (m1) { y = +m1[1]; mo = +m1[2]; d = +m1[3]; }
+              else if (m2) { mo = +m2[1]; d = +m2[2]; }
+              if (!mo || !d) return "告诉我日期，例如：倒计时 2027-01-01 或 倒计时 10月1日";
+              var today = new Date();
+              today.setHours(0, 0, 0, 0);
+              var target = new Date(y || today.getFullYear(), mo - 1, d);
+              if (!y && target < today)
+                target = new Date(today.getFullYear() + 1, mo - 1, d);
+              if (target.getMonth() !== mo - 1 || target.getDate() !== d)
+                return "这个日期不存在，请检查月和日";
+              var days = Math.round((target - today) / 86400000);
+              var label = target.getFullYear() + "年" + mo + "月" + d + "日";
+              host.log("倒计时目标 " + label);
+              if (days > 0) return "距离 " + label + " 还有 " + days + " 天";
+              if (days === 0) return label + " 就是今天";
+              return label + " 已经过去 " + (-days) + " 天了";
+            };
+            """.trimIndent()),
+        PluginTemplate(
+            "note-file", "记事本", "把一句话存进脚本自己的文件，随时查看",
+            listOf("记事本", "记一笔", "查看笔记"), """
+            // @name 记事本
+            // @version 1.0.0
+            // @description 把一句话存进脚本自己的文件，随时查看
+            // @match 记事本, 记一笔, 查看笔记
+            // @permissions log, now, read_file, write_file
+            exports.run = function (params, host) {
+              var text = String((params && params.text) || "");
+              if (/查看笔记|看笔记|记事本${'$'}/.test(text.trim())) {
+                var old = host.readFile("notes.txt");
+                if (!old.ok) return "还没有笔记。用「记一笔 买牛奶」记第一条";
+                return "你的笔记：\n" + old.text;
+              }
+              var line = text.replace(/^.*?(记一笔|记事本)[:：]?\s*/, "").trim();
+              if (!line) return "要记什么？例如：记一笔 明天带身份证";
+              var prev = host.readFile("notes.txt");
+              var body = (prev.ok ? prev.text.replace(/\n${'$'}/, "") + "\n" : "") +
+                host.now() + " " + line;
+              var w = host.writeFile("notes.txt", body);
+              if (!w.ok) return "没记上：" + w.text;
+              host.log("已记一笔");
+              return "记好了：" + line + "（说「查看笔记」能看全部）";
+            };
+            """.trimIndent()),
+        PluginTemplate(
+            "reminder-helper", "快速提醒", "把你说的时间和事情设成提醒",
+            listOf("快速提醒"), """
+            // @name 快速提醒
+            // @version 1.0.0
+            // @description 把你说的时间和事情设成提醒
+            // @match 快速提醒
+            // @permissions log, set_reminder
+            exports.run = function (params, host) {
+              var text = String((params && params.text) || "")
+                .replace(/^.*?快速提醒[:：]?\s*/, "").trim();
+              if (!text) return "告诉我时间和事情，例如：快速提醒 明天早上8点开会";
+              var r = host.setReminder(text);
+              host.log("提醒设置结果：" + (r.ok ? "成功" : "失败"));
+              return r.text;
+            };
+            """.trimIndent()),
+        PluginTemplate(
+            "web-title", "网页标题", "读取一个 https 网页的标题",
+            listOf("网页标题"), """
+            // @name 网页标题
+            // @version 1.0.0
+            // @description 读取一个 https 网页的标题
+            // @match 网页标题
+            // @permissions log, http_get
+            exports.run = function (params, host) {
+              var text = String((params && params.text) || "");
+              var m = text.match(/https:\/\/[^\s，。；]+/);
+              if (!m) return "把 https 网址发给我，例如：网页标题 https://example.com";
+              var r = host.httpGet(m[0]);
+              if (!r.ok) return "读不到这个网页：" + r.text;
+              var t = r.text.match(/<title[^>]*>([\s\S]*?)<\/title>/i);
+              host.log("已读取网页");
+              if (!t) return "网页读到了，但里面没有标题";
+              var title = t[1].replace(/<[^>]+>/g, "")
+                .replace(/&amp;/g, "&").replace(/&lt;/g, "<")
+                .replace(/&gt;/g, ">").replace(/&quot;/g, '"')
+                .replace(/\s+/g, " ").trim();
+              return "网页标题：" + (title || "（空标题）");
+            };
+            """.trimIndent())
+    )
+
+    fun templateById(id: String): PluginTemplate? =
+        TEMPLATES.firstOrNull { it.id == id }
+
     /** 旧固定回复插件转成真实 JS 代码，用户可看可改可删，不丢内容。 */
     fun legacyToCode(id: String, name: String, keyword: String, reply: String): CodePlugin {
         val code = "// 由旧插件转成代码，可直接改。\n" +
             "// @name " + name.replace("\n", " ") + "\n" +
             "// @match " + keyword.replace("\n", " ") + "\n" +
+            "// @permissions log\n" +
             "exports.run = function (params, host) {\n" +
             "  host.log(\"旧插件已转代码运行\");\n" +
             "  return " + JSONObject.quote(reply) + ";\n" +
@@ -150,11 +603,287 @@ object CodePluginStore {
             Regex("""function\s+run\s*\(""").containsMatchIn(code)
 
     /**
+     * 权限风险分级（静态扫描，不执行代码）：
+     * 低=只写日志/读时间；中=打开应用/设提醒/读脚本文件；
+     * 高=联网+写文件、eval、直摸宿主桥等。确认框和自检都用它。
+     */
+    fun riskReport(code: String, extraDeclared: List<String> = emptyList()):
+        PluginRiskReport {
+        val declared = sortPermissions(
+            declaredPermissions(code) + extraDeclared)
+        val detected = detectedPermissions(code)
+        val undeclared = detected.filter { it !in declared }
+        val unused = declared.filter { it !in detected }
+        val warnings = mutableListOf<String>()
+        val touchesBridge = "AP2Host" in code || "globalThis" in code
+        if (touchesBridge)
+            warnings += "代码直摸宿主桥（AP2Host/globalThis），不允许，会被拒绝"
+        if (Regex("""\beval\s*\(""").containsMatchIn(code) ||
+            Regex("""new\s+Function\s*\(""").containsMatchIn(code))
+            warnings += "用了 eval/Function 动态执行，风险高，确认来源可信再运行"
+        if (listOf("fetch(", "XMLHttpRequest", "WebSocket", "EventSource",
+                "sendBeacon").any { it in code })
+            warnings += "代码想自己联网（页面联网已被禁），联网请用 host.httpGet"
+        if (listOf("document.cookie", "localStorage", "sessionStorage",
+                "indexedDB").any { it in code })
+            warnings += "代码想读页面存储（已禁用），读不到东西"
+        if (Regex("""while\s*\(\s*true\s*\)|for\s*\(\s*;\s*;""")
+                .containsMatchIn(code))
+            warnings += "有无限循环写法，可能跑满超时被停掉"
+        if ("setInterval" in code)
+            warnings += "用了 setInterval 定时器，脚本返回后页面就销毁，不会持续跑"
+        if ("http://" in code)
+            warnings += "代码里有 http 明文地址，host.httpGet 只允许 https"
+        if (Regex("""(?i)(api[_-]?key|secret|token|password)\s*[:=]\s*['"][^'"]{8,}['"]""")
+                .containsMatchIn(code))
+            warnings += "代码里疑似写死了密钥/令牌，导出或分享前先删掉"
+        val sensitiveUndeclared =
+            undeclared.filter { it in SENSITIVE_PERMISSIONS }
+        if (!hasPermissionDeclaration(code) && extraDeclared.isEmpty() &&
+            detected.isNotEmpty())
+            warnings += "没声明 @permissions，实际用到：" +
+                detected.joinToString("、") { permissionLabel(it) }
+        else if (sensitiveUndeclared.isNotEmpty())
+            warnings += "用了没声明的权限：" +
+                sensitiveUndeclared.joinToString("、") { permissionLabel(it) }
+        if (unused.isNotEmpty())
+            warnings += "声明了但没用到的权限：" +
+                unused.joinToString("、") { permissionLabel(it) }
+        val unknown = unknownDeclaredPermissions(code)
+        if (unknown.isNotEmpty())
+            warnings += "声明了未知权限（会被拒绝）：" + unknown.joinToString("、")
+        val level = when {
+            touchesBridge ||
+                ("http_get" in detected && "write_file" in detected) ||
+                Regex("""\beval\s*\(""").containsMatchIn(code) -> "高"
+            detected.any { it in SENSITIVE_PERMISSIONS } -> "中"
+            else -> "低"
+        }
+        val summary = "风险" + level + " · 用到：" +
+            (if (detected.isEmpty()) "无宿主权限"
+             else detected.joinToString("、") { permissionLabel(it) }) +
+            if (undeclared.isEmpty()) "" else
+                "；未声明：" + undeclared.joinToString("、") {
+                    permissionLabel(it) }
+        return PluginRiskReport(level, declared, detected, undeclared,
+            unused, warnings, summary)
+    }
+
+    fun riskReport(plugin: CodePlugin): PluginRiskReport =
+        riskReport(plugin.code)
+
+    /**
+     * 插件自检：保存/导入前查名字、版本、入口、重名、触发词冲突、
+     * 权限声明与实际调用是否对得上。只查不执行、不改数据。
+     */
+    fun selfCheck(plugin: CodePlugin,
+                  existing: List<CodePlugin> = emptyList()):
+        PluginSelfCheck {
+        val errors = mutableListOf<String>()
+        val warnings = mutableListOf<String>()
+        nameProblem(plugin.name)?.let(errors::add)
+        idProblem(plugin.id)?.let(errors::add)
+        if (!isValidVersion(plugin.version))
+            errors += "版本号「" + plugin.version.take(20) +
+                "」格式不对，应像 1.0.0"
+        when {
+            plugin.code.isBlank() -> errors += "代码是空的"
+            plugin.code.length > MAX_CODE_CHARS ->
+                errors += "代码超过 20 万字"
+        }
+        if (looksAdvancedToolPkg(plugin.code))
+            errors += "这是 AP1 高级 ToolPkg 接口，Aperio 暂不兼容"
+        if (plugin.code.isNotBlank() && !hasRunEntry(plugin.code))
+            errors += "代码里没有 exports.run 入口"
+        if ("AP2Host" in plugin.code)
+            errors += "代码直摸宿主桥 AP2Host，不允许，请用 host 接口"
+        val risk = riskReport(plugin)
+        if (unknownDeclaredPermissions(plugin.code).isNotEmpty())
+            errors += "声明了未知权限：" +
+                unknownDeclaredPermissions(plugin.code).joinToString("、")
+        val sameName = existing.firstOrNull {
+            it.name == plugin.name && it.id != plugin.id }
+        if (sameName != null)
+            errors += "已有同名脚本「" + plugin.name + "」，换个名字"
+        val sameId = existing.firstOrNull { it.id == plugin.id }
+        if (sameId != null && sameId.name != plugin.name)
+            warnings += "编号与已有脚本「" + sameId.name +
+                "」相同，保存会覆盖它"
+        if (sameId != null &&
+            compareVersions(plugin.version, sameId.version) < 0)
+            warnings += "版本比已装的 " + sameId.version +
+                " 还旧，保存等于降级"
+        val matchWords = sanitizeMatchWords(plugin.matchWords)
+        if (matchWords.isEmpty())
+            warnings += "没设触发词，只能说「运行" + plugin.name + "」调用"
+        matchWords.forEach { w ->
+            if (w.length < 2)
+                warnings += "触发词「" + w + "」太短，不会直达触发"
+            else if (w in GENERIC_MATCH_WORDS)
+                warnings += "触发词「" + w + "」太常用，容易误触发"
+            val clash = existing.firstOrNull {
+                it.id != plugin.id && w in it.matchWords }
+            if (clash != null)
+                warnings += "触发词「" + w + "」和脚本「" +
+                    clash.name + "」撞了，先匹配到的先跑"
+        }
+        if (plugin.description.isBlank())
+            warnings += "没写说明，模型和你都看不出它是干什么的"
+        if (plugin.code.length > 50_000)
+            warnings += "代码较大（" + plugin.code.length + " 字），启动会慢一点"
+        val metaCount = Regex("""(?m)^\s*//\s*@name\s+""")
+            .findAll(plugin.code).count()
+        if (metaCount > 1)
+            warnings += "代码头有 " + metaCount + " 处 @name，只认第一处"
+        if (Regex("""(?i)TODO|FIXME|占位|待补""").containsMatchIn(plugin.code))
+            warnings += "代码里还有 TODO/占位字样，可能没写完"
+        warnings += risk.warnings
+        val ok = errors.isEmpty()
+        val summary = (if (ok) "自检通过" else
+            "自检没过：" + errors.joinToString("；")) +
+            " · " + risk.summary +
+            if (warnings.isEmpty()) "" else
+                " · 提醒：" + warnings.distinct().joinToString("；")
+        return PluginSelfCheck(ok, errors, warnings.distinct(), risk, summary)
+    }
+
+    private fun stripLeadingMeta(code: String): String {
+        val lines = code.lines()
+        var i = 0
+        while (i < lines.size) {
+            val t = lines[i].trim()
+            if (t.isEmpty() ||
+                Regex("""^//\s*@(name|version|description|match|permissions)\b""")
+                    .containsMatchIn(t)) i++ else break
+        }
+        return lines.drop(i).joinToString("\n").trimStart('\n')
+    }
+
+    private fun metaHeader(p: CodePlugin): String {
+        val perms = sortPermissions(
+            declaredPermissions(p.code) + detectedPermissions(p.code))
+        return "// @name " + p.name.replace("\n", " ") + "\n" +
+            "// @version " + normalizeVersion(p.version) + "\n" +
+            (if (p.description.isBlank()) "" else
+                "// @description " + p.description.replace("\n", " ") + "\n") +
+            (if (p.matchWords.isEmpty()) "" else
+                "// @match " + sanitizeMatchWords(p.matchWords)
+                    .joinToString(", ") + "\n") +
+            "// @permissions " +
+            (if (perms.isEmpty()) "none" else perms.joinToString(", ")) + "\n"
+    }
+
+    /** 导出建议文件名（保留中文，去掉路径分隔符等危险字符）。 */
+    fun exportFileName(p: CodePlugin, ext: String = "json"): String {
+        val safe = p.name.filter {
+            it.isLetterOrDigit() || it == '-' || it == '_' || it == ' '
+        }.trim().replace(Regex("""\s+"""), "-").take(40)
+        return (safe.ifEmpty { "code-plugin" }) + "-" +
+            normalizeVersion(p.version) + "." +
+            ext.trim().trimStart('.').ifEmpty { "json" }
+    }
+
+    /** 导出成单文件 .js 文本：头注释带齐声明，可直接再导入。 */
+    fun exportJs(p: CodePlugin): String =
+        metaHeader(p) + stripLeadingMeta(p.code).trimEnd() + "\n"
+
+    private fun exportObject(p: CodePlugin): JSONObject {
+        val perms = sortPermissions(
+            declaredPermissions(p.code) + detectedPermissions(p.code))
+        return JSONObject()
+            .put("format", EXPORT_FORMAT)
+            .put("formatVersion", EXPORT_FORMAT_VERSION)
+            .put("id", p.id).put("name", p.name)
+            .put("version", normalizeVersion(p.version))
+            .put("description", p.description)
+            .put("match", JSONArray(sanitizeMatchWords(p.matchWords)))
+            .put("permissions", JSONArray(perms))
+            .put("checksum", sha256Hex(p.code))
+            .put("code", p.code)
+    }
+
+    /** 导出成 .json 代码包文本（含权限声明和代码校验和）。 */
+    fun exportJson(p: CodePlugin): String = exportObject(p).toString(2)
+
+    /** 导出全部插件为 JSON 数组文本，parseImportedMany 可整批导回。 */
+    fun exportAllJson(list: List<CodePlugin>): String {
+        val arr = JSONArray()
+        list.take(MAX_PLUGINS).forEach { arr.put(exportObject(it)) }
+        return arr.toString(2)
+    }
+
+    /** 导出 toolpkg 清单文本（manifest.json 内容）。 */
+    fun exportManifestJson(p: CodePlugin): String {
+        val perms = sortPermissions(
+            declaredPermissions(p.code) + detectedPermissions(p.code))
+        return JSONObject()
+            .put("toolpkg_id", p.id)
+            .put("display_name", p.name)
+            .put("version", normalizeVersion(p.version))
+            .put("main", "main.js")
+            .put("description", p.description)
+            .put("permissions", JSONArray(perms))
+            .put("checksum", sha256Hex(exportJs(p)))
+            .toString(2)
+    }
+
+    /**
+     * 导出成 .toolpkg 包字节（manifest.json + main.js），
+     * 本机 parseImported 可直接导回。界面层负责让用户选保存位置。
+     */
+    fun exportToolPkgBytes(p: CodePlugin): ByteArray {
+        val out = ByteArrayOutputStream()
+        ZipOutputStream(out).use { zip ->
+            fun entry(name: String, text: String) {
+                val e = ZipEntry(name)
+                e.time = 315_532_800_000L
+                zip.putNextEntry(e)
+                zip.write(text.toByteArray(Charsets.UTF_8))
+                zip.closeEntry()
+            }
+            entry("manifest.json", exportManifestJson(p))
+            entry("main.js", exportJs(p))
+        }
+        return out.toByteArray()
+    }
+
+    /** 严格 UTF-8 解码：坏字节明说，不用乱码凑数。 */
+    private fun strictUtf8(bytes: ByteArray): String? = try {
+        val body = if (bytes.size >= 3 &&
+            bytes[0] == 0xEF.toByte() && bytes[1] == 0xBB.toByte() &&
+            bytes[2] == 0xBF.toByte()) bytes.copyOfRange(3, bytes.size)
+        else bytes
+        Charsets.UTF_8.newDecoder()
+            .onMalformedInput(CodingErrorAction.REPORT)
+            .onUnmappableCharacter(CodingErrorAction.REPORT)
+            .decode(ByteBuffer.wrap(body)).toString()
+    } catch (_: Exception) { null }
+
+    private fun declaredFromJson(o: JSONObject):
+        Pair<List<String>, List<String>> {
+        val arr = o.optJSONArray("permissions") ?: return emptyList<String>() to
+            emptyList()
+        val known = mutableSetOf<String>()
+        val unknown = mutableListOf<String>()
+        for (i in 0 until arr.length()) {
+            val raw = arr.optString(i).trim()
+            if (raw.isEmpty() || raw == "none" || raw == "无") continue
+            val n = normalizePermission(raw)
+            if (n == null) unknown += raw.take(30) else known += n
+        }
+        return sortPermissions(known) to unknown.distinct()
+    }
+
+    /**
      * 解析导入文件：.js/.mjs/.txt 单脚本、.json 代码包、.toolpkg/.zip 包
      * （manifest.json + main.js）。解析只读不执行；格式不对明说未添加。
+     * 严格校验：大小、UTF-8、名字/编号/版本格式、权限声明与实际
+     * host.* 调用对账、导出包校验和。没声明权限的脚本导入时自动
+     * 把实际用到的权限补进代码头，编辑器里看得见，不静默放行。
      */
     fun parseImported(fileName: String, bytes: ByteArray): Pair<CodePlugin?, String> {
         val lower = fileName.lowercase()
+        if (bytes.isEmpty()) return null to "文件是空的，未添加"
         if (bytes.size > 2 * 1024 * 1024)
             return null to "文件超过 2MB，未添加"
         return try {
@@ -162,29 +891,28 @@ object CodePluginStore {
                 lower.endsWith(".toolpkg") || lower.endsWith(".zip") ->
                     parseZip(fileName, bytes)
                 lower.endsWith(".json") -> {
-                    val o = JSONObject(String(bytes, Charsets.UTF_8))
-                    if (o.has("toolpkg_id") && !o.has("code"))
-                        null to "这是插件包清单（manifest），没有代码，未添加；" +
-                            "请导入完整的 .toolpkg 包或 main.js"
-                    else {
-                        val p = fromJson(o.copyWithIdIfMissing())
-                        if (p == null) null to "JSON 格式不对：要有 name 和 code，未添加"
-                        else checkEntry(p.copy(source = "导入文件 " + fileName))
-                    }
+                    val text = strictUtf8(bytes)
+                        ?: return null to "文件不是 UTF-8 文本，未添加"
+                    if (text.trimStart().startsWith("["))
+                        null to "这是多个插件的合集文件，请用批量导入，未添加"
+                    else importJsonObject(JSONObject(text), fileName)
                 }
                 lower.endsWith(".js") || lower.endsWith(".mjs") ||
                     lower.endsWith(".txt") -> {
-                    val code = String(bytes, Charsets.UTF_8)
+                    val code = strictUtf8(bytes)
+                        ?: return null to "文件不是 UTF-8 文本，未添加"
                     val name = meta(code, "name").ifEmpty {
                         fileName.substringBeforeLast(".").take(40)
                     }
                     val match = meta(code, "match")
-                        .split(",", "，").map { it.trim() }.filter { it.isNotEmpty() }
+                        .split(",", "，").map { it.trim() }
+                        .filter { it.isNotEmpty() }
                     checkEntry(CodePlugin(
                         newId(), name.ifEmpty { "导入脚本" },
                         meta(code, "version").ifEmpty { "1.0.0" },
                         "导入文件 " + fileName,
-                        meta(code, "description"), match, code))
+                        meta(code, "description").take(120),
+                        sanitizeMatchWords(match), code))
                 }
                 else -> null to "只支持 .js 脚本、.json 代码包、.toolpkg 插件包，未添加"
             }
@@ -193,21 +921,189 @@ object CodePluginStore {
         }
     }
 
+    private fun importJsonObject(o: JSONObject, fileName: String):
+        Pair<CodePlugin?, String> {
+        if (o.has("toolpkg_id") && !o.has("code"))
+            return null to "这是插件包清单（manifest），没有代码，未添加；" +
+                "请导入完整的 .toolpkg 包或 main.js"
+        val format = o.optString("format").trim()
+        if (format.isNotEmpty() && format != EXPORT_FORMAT)
+            return null to "这是别的格式（" + format.take(30) +
+                "）的代码包，未添加"
+        if (o.optInt("formatVersion", EXPORT_FORMAT_VERSION) >
+            EXPORT_FORMAT_VERSION)
+            return null to "代码包格式太新（版本 " +
+                o.optInt("formatVersion") + "），先更新 Aperio，未添加"
+        val p = fromJson(o.copyWithIdIfMissing())
+            ?: return null to "JSON 格式不对：要有 name 和 code，未添加"
+        val checksum = o.optString("checksum").trim().lowercase()
+        if (checksum.isNotEmpty() && checksum != sha256Hex(p.code))
+            return null to "代码包校验和对不上（文件可能损坏或被改过），未添加"
+        val (declared, unknown) = declaredFromJson(o)
+        if (unknown.isNotEmpty())
+            return null to "代码包声明了未知权限：" +
+                unknown.joinToString("、") + "，未添加"
+        // fromJson 对已存数据宽容归一版本；导入要严格：原文版本写坏明说
+        val rawVersion = o.optString("version").trim()
+        val plugin = p.copy(
+            version = rawVersion.ifEmpty { "1.0.0" },
+            source = "导入文件 " + fileName)
+        return checkEntry(plugin, declared)
+    }
+
+    /**
+     * 带查重的导入：同编号=更新（报版本新旧），同名不同编号拒绝，
+     * 代码一模一样疑似重复导入会提醒。界面接线后导入前先调它。
+     */
+    fun parseImportedChecked(fileName: String, bytes: ByteArray,
+                             existing: List<CodePlugin>):
+        PluginImportOutcome {
+        val (p, err) = parseImported(fileName, bytes)
+        if (p == null) return PluginImportOutcome(null, err)
+        val sameId = existing.firstOrNull { it.id == p.id }
+        val sameName = existing.firstOrNull {
+            it.name == p.name && it.id != p.id }
+        if (sameName != null)
+            return PluginImportOutcome(null,
+                "已有同名脚本「" + p.name + "」，先改名或删旧的，未添加",
+                risk = riskReport(p))
+        val warnings = selfCheck(p, existing).warnings
+            .toMutableList()
+        val dupCode = existing.firstOrNull {
+            it.id != p.id && sha256Hex(it.code) == sha256Hex(p.code) }
+        if (dupCode != null)
+            warnings += "代码和已有脚本「" + dupCode.name +
+                "」一模一样，疑似重复导入"
+        val versionNote = when {
+            sameId == null -> "新插件"
+            compareVersions(p.version, sameId.version) > 0 ->
+                "更新已有插件：" + sameId.version + " → " + p.version
+            compareVersions(p.version, sameId.version) < 0 ->
+                "版本比已装的 " + sameId.version + " 还旧，保存等于降级"
+            else -> "同版本覆盖已有插件（" + p.version + "）"
+        }
+        return PluginImportOutcome(p, "", warnings.distinct(),
+            riskReport(p), sameId != null, versionNote)
+    }
+
+    /**
+     * 批量导入：exportAllJson 导出的 JSON 数组整批导回，
+     * 也兼容单个文件。逐个校验，坏的明说跳过，好的照常返回；
+     * 批内重名/重编号、同名撞已有都跳过并报原因。
+     */
+    fun parseImportedMany(fileName: String, bytes: ByteArray,
+                          existing: List<CodePlugin>):
+        PluginImportManyOutcome {
+        if (!fileName.lowercase().endsWith(".json")) {
+            val outcome = parseImportedChecked(fileName, bytes, existing)
+            return if (outcome.plugin == null)
+                PluginImportManyOutcome(emptyList(), listOf(outcome.error))
+            else PluginImportManyOutcome(listOf(outcome.plugin),
+                emptyList(), outcome.warnings)
+        }
+        if (bytes.isEmpty() || bytes.size > 2 * 1024 * 1024)
+            return PluginImportManyOutcome(emptyList(),
+                listOf("文件是空的或超过 2MB，未添加"))
+        val text = strictUtf8(bytes) ?: return PluginImportManyOutcome(
+            emptyList(), listOf("文件不是 UTF-8 文本，未添加"))
+        if (!text.trimStart().startsWith("[")) {
+            val outcome = parseImportedChecked(fileName, bytes, existing)
+            return if (outcome.plugin == null)
+                PluginImportManyOutcome(emptyList(), listOf(outcome.error))
+            else PluginImportManyOutcome(listOf(outcome.plugin),
+                emptyList(), outcome.warnings)
+        }
+        val arr = try { JSONArray(text) } catch (_: Exception) {
+            return PluginImportManyOutcome(emptyList(),
+                listOf("JSON 数组读不懂，未添加"))
+        }
+        if (arr.length() > MAX_PLUGINS)
+            return PluginImportManyOutcome(emptyList(),
+                listOf("合集里有 " + arr.length() + " 个插件，超过上限 " +
+                    MAX_PLUGINS + " 个，未添加"))
+        val plugins = mutableListOf<CodePlugin>()
+        val errors = mutableListOf<String>()
+        val warnings = mutableListOf<String>()
+        for (i in 0 until arr.length()) {
+            val o = arr.optJSONObject(i)
+            if (o == null) {
+                errors += "第 " + (i + 1) + " 个不是插件对象，已跳过"
+                continue
+            }
+            val (p, err) = try { importJsonObject(o, fileName) }
+            catch (_: Exception) { null to "读不懂，已跳过" }
+            if (p == null) {
+                errors += "第 " + (i + 1) + " 个：" + err
+                continue
+            }
+            if (plugins.any { it.id == p.id || it.name == p.name }) {
+                errors += "「" + p.name + "」在合集里重名/重编号，已跳过"
+                continue
+            }
+            if (existing.any { it.name == p.name && it.id != p.id }) {
+                errors += "「" + p.name + "」与已有脚本同名，已跳过"
+                continue
+            }
+            plugins += p
+            warnings += selfCheck(p, existing + plugins).warnings
+                .map { "「" + p.name + "」" + it }
+        }
+        return PluginImportManyOutcome(plugins, errors, warnings.distinct())
+    }
+
     private fun JSONObject.copyWithIdIfMissing(): JSONObject {
         if (optString("id").isBlank()) put("id", newId())
         return this
     }
 
-    private fun checkEntry(p: CodePlugin): Pair<CodePlugin?, String> = when {
-        p.code.isBlank() || p.code.length > MAX_CODE_CHARS ->
-            null to "代码为空或超过 20 万字，未添加"
-        looksAdvancedToolPkg(p.code) ->
-            null to "这是 AP1 高级 ToolPkg 包（注册子包/UI/WASM 接口），" +
+    /**
+     * 导入严格校验。declaredExtra 是 JSON/manifest 里声明的权限；
+     * 声明了就必须覆盖实际调用，没声明则把实际权限补进代码头。
+     */
+    private fun checkEntry(p: CodePlugin,
+                           declaredExtra: List<String> = emptyList()):
+        Pair<CodePlugin?, String> {
+        nameProblem(p.name)?.let { return null to it + "，未添加" }
+        idProblem(p.id)?.let { return null to it + "，未添加" }
+        if (!isValidVersion(p.version))
+            return null to "版本号「" + p.version.take(20) +
+                "」格式不对（应像 1.0.0），未添加"
+        if (p.code.isBlank() || p.code.length > MAX_CODE_CHARS)
+            return null to "代码为空或超过 20 万字，未添加"
+        if (looksAdvancedToolPkg(p.code))
+            return null to "这是 AP1 高级 ToolPkg 包（注册子包/UI/WASM 接口），" +
                 "Aperio 暂不兼容，未添加；exports.run 形式的脚本可以导入"
-        !hasRunEntry(p.code) ->
-            null to "代码里没有 exports.run 入口，未添加；" +
+        if ("AP2Host" in p.code)
+            return null to "代码直摸宿主桥 AP2Host，不允许，未添加；" +
+                "请用 host 接口（log/now/openApp/setReminder/httpGet/readFile/writeFile）"
+        if (!hasRunEntry(p.code))
+            return null to "代码里没有 exports.run 入口，未添加；" +
                 "请写 exports.run = function (params, host) { return \"结果\"; }"
-        else -> p to ""
+        val unknown = unknownDeclaredPermissions(p.code)
+        if (unknown.isNotEmpty())
+            return null to "代码声明了未知权限：" +
+                unknown.joinToString("、") + "，未添加"
+        val declared = sortPermissions(
+            declaredPermissions(p.code) + declaredExtra)
+        val detected = detectedPermissions(p.code)
+        val hasDeclaration = hasPermissionDeclaration(p.code) ||
+            declaredExtra.isNotEmpty()
+        if (hasDeclaration) {
+            val undeclared = detected.filter { it !in declared }
+            if (undeclared.isNotEmpty())
+                return null to "代码用了没声明的权限：" +
+                    undeclared.joinToString("、") { permissionLabel(it) } +
+                    "，在代码头 @permissions 里补上再导入，未添加"
+        }
+        val normalized = p.copy(
+            version = normalizeVersion(p.version),
+            matchWords = sanitizeMatchWords(p.matchWords),
+            code = if (hasPermissionDeclaration(p.code)) p.code
+            else "// 导入时按实际调用自动补权限声明，保存前请核对\n" +
+                "// @permissions " +
+                (if (detected.isEmpty()) "none"
+                 else detected.joinToString(", ")) + "\n" + p.code)
+        return normalized to ""
     }
 
     private fun parseZip(fileName: String, bytes: ByteArray): Pair<CodePlugin?, String> {
@@ -220,9 +1116,18 @@ object CodePluginStore {
                 if (!e.isDirectory) {
                     if (++count > 200)
                         return null to "插件包文件太多，未添加"
+                    val entryName = e.name.trimStart('/')
+                    if (entryName.contains('\\') ||
+                        entryName.split('/').any { it == ".." } ||
+                        entryName.isBlank())
+                        return null to "插件包里有路径不对的文件：" +
+                            e.name.take(60) + "，未添加"
+                    if (entryName in entries)
+                        return null to "插件包里有重名文件：" +
+                            entryName.take(60) + "，未添加"
                     // 流式累计：以前 readBytes() 先把整个条目读进内存
                     // 才查 4MB，高压缩比条目能直接 OOM 闪退（Error 兜不住）
-                    val out = java.io.ByteArrayOutputStream()
+                    val out = ByteArrayOutputStream()
                     val buf = ByteArray(8192)
                     while (true) {
                         val n = zip.read(buf)
@@ -232,28 +1137,49 @@ object CodePluginStore {
                             return null to "插件包解压后超过 4MB，未添加"
                         out.write(buf, 0, n)
                     }
-                    entries[e.name.trimStart('/')] = out.toByteArray()
+                    entries[entryName] = out.toByteArray()
                 }
                 e = zip.nextEntry
             }
         }
         val manifestBytes = entries["manifest.json"]
             ?: return null to "插件包里没有 manifest.json 清单，未添加"
-        val m = JSONObject(String(manifestBytes, Charsets.UTF_8))
+        if (manifestBytes.size > 64 * 1024)
+            return null to "插件包清单 manifest.json 太大，未添加"
+        val manifestText = strictUtf8(manifestBytes)
+            ?: return null to "插件包清单不是 UTF-8 文本，未添加"
+        val m = JSONObject(manifestText)
         val mainPath = m.optString("main").trim().ifEmpty { "main.js" }
+        if (mainPath.contains('\\') ||
+            mainPath.split('/').any { it == ".." } ||
+            !(mainPath.endsWith(".js") || mainPath.endsWith(".mjs")))
+            return null to "插件包清单指向的入口 " + mainPath.take(60) +
+                " 不对（应是包内 .js 文件），未添加"
         val mainBytes = entries[mainPath]
             ?: return null to "插件包清单指向的入口 " + mainPath + " 不在包里，未添加"
-        val code = String(mainBytes, Charsets.UTF_8)
+        val code = strictUtf8(mainBytes)
+            ?: return null to "插件包入口代码不是 UTF-8 文本，未添加"
+        val checksum = m.optString("checksum").trim().lowercase()
+        if (checksum.isNotEmpty() && checksum != sha256Hex(code))
+            return null to "插件包校验和对不上（包可能损坏或被改过），未添加"
+        val (declared, unknown) = declaredFromJson(m)
+        if (unknown.isNotEmpty())
+            return null to "插件包声明了未知权限：" +
+                unknown.joinToString("、") + "，未添加"
         val name = localized(m.opt("display_name"))
+            .ifEmpty { meta(code, "name") }
             .ifEmpty { fileName.substringBeforeLast(".") }.take(40)
-        val id = m.optString("toolpkg_id").trim().take(80)
+        val id = m.optString("toolpkg_id").trim()
             .ifEmpty { newId() }
+        val match = meta(code, "match")
+            .split(",", "，").map { it.trim() }.filter { it.isNotEmpty() }
         return checkEntry(CodePlugin(
             id, name.ifEmpty { "导入插件包" },
-            m.optString("version").trim().take(20).ifEmpty { "1.0.0" },
+            m.optString("version").trim().ifEmpty { "1.0.0" },
             "导入包 " + fileName,
-            localized(m.opt("description")).take(120),
-            emptyList(), code))
+            localized(m.opt("description")).take(120)
+                .ifEmpty { meta(code, "description").take(120) },
+            sanitizeMatchWords(match), code), declared)
     }
 }
 
@@ -261,9 +1187,12 @@ object CodePluginStore {
 class CodePluginTool(private val plugin: CodePlugin) : Tool {
     override val name: String = plugin.name
     override val nameEn: String = CodePluginStore.toolNameEn(plugin.id)
+    // 风险扫描只算一次，确认框/模型描述共用
+    private val report: PluginRiskReport =
+        CodePluginStore.riskReport(plugin)
     override val description: String =
         (plugin.description.ifEmpty { "用户代码脚本" }) +
-            "（代码插件，确认后在本机运行）"
+            "（代码插件，" + report.summary + "，确认后在本机运行）"
     override val paramsSchema: String =
         """{"type":"object","properties":{"text":{"type":"string","description":"传给脚本的话"}},"required":["text"]}"""
     // 用户代码一律先确认：取消零副作用，危险能力也走这道闸
@@ -272,13 +1201,16 @@ class CodePluginTool(private val plugin: CodePlugin) : Tool {
     override fun match(text: String): Boolean {
         val t = text.trim()
         if (t.isEmpty() || t.length > 500) return false
-        if (plugin.matchWords.any { it.isNotEmpty() && it in t }) return true
+        // 单字触发词不直达，防一句话里带个字就误触发脚本
+        if (plugin.matchWords.any { it.length >= 2 && it in t }) return true
         return t == plugin.name || t.startsWith("运行" + plugin.name) ||
             t.startsWith("执行" + plugin.name)
     }
 
+    // 确认框里明说风险等级和实际用到的权限，用户看清再点确认
     override fun describe(text: String): String =
-        "运行代码插件「" + plugin.name + "」：" + text.take(60)
+        "运行代码插件「" + plugin.name + "」（" + report.summary +
+            "）：" + text.take(60)
 
     override fun run(ctx: Context, text: String): ToolResult =
         ScriptEngine.run(ctx, plugin, text)
@@ -292,6 +1224,14 @@ class CodePluginTool(private val plugin: CodePlugin) : Tool {
  */
 object ScriptEngine {
     private const val TIMEOUT_MS = 8_000L
+    private const val MAX_INPUT_CHARS = 10_000
+    private const val MAX_OUTPUT_CHARS = 4_000
+    private const val MAX_HOST_CALLS = 30
+    // 单次运行各宿主能力的次数上限：脚本循环调用也打不爆
+    private val HOST_CALL_LIMITS = mapOf(
+        "open_app" to 3, "set_reminder" to 5, "http_get" to 5,
+        "read_file" to 20, "write_file" to 10)
+    private val runningGuard = AtomicBoolean(false)
 
     class Bridge(
         private val ctx: Context,
@@ -300,6 +1240,9 @@ object ScriptEngine {
         private val result: AtomicReference<ToolResult?>,
         private val logs: MutableList<String>
     ) {
+        private val callCount = AtomicInteger(0)
+        private val perAction = mutableMapOf<String, Int>()
+        private var logChars = 0
         @JavascriptInterface
         fun done(json: String) {
             result.compareAndSet(null, parseResult(json, logs))
@@ -317,7 +1260,10 @@ object ScriptEngine {
         @JavascriptInterface
         fun log(message: String) {
             synchronized(logs) {
-                if (logs.size < 20) logs += message.take(200)
+                val line = message.take(200)
+                if (logs.size < 20 && logChars + line.length <= 2_000) {
+                    logs += line; logChars += line.length
+                }
             }
         }
 
@@ -328,14 +1274,35 @@ object ScriptEngine {
         @JavascriptInterface
         fun call(action: String, argsJson: String): String {
             val r = try {
-                if (Stop.shouldAbort()) ToolResult(false, "已停止，未执行")
-                else hostCall(ctx, plugin, action, JSONObject(argsJson))
+                val limit = HOST_CALL_LIMITS[action]
+                val used = synchronized(perAction) {
+                    val n = (perAction[action] ?: 0) + 1
+                    perAction[action] = n; n
+                }
+                when {
+                    Stop.shouldAbort() -> ToolResult(false, "已停止，未执行")
+                    callCount.incrementAndGet() > MAX_HOST_CALLS ->
+                        ToolResult(false, "单次运行宿主能力调用超过 " +
+                            MAX_HOST_CALLS + " 次，未执行")
+                    limit != null && used > limit ->
+                        ToolResult(false, "单次运行「" + action +
+                            "」超过 " + limit + " 次，未执行")
+                    argsJson.length > 120_000 ->
+                        ToolResult(false, "传给宿主的内容太长，未执行")
+                    else -> hostCall(ctx, plugin, action, JSONObject(argsJson))
+                }
             } catch (_: Exception) {
                 ToolResult(false, "宿主能力调用失败，未执行")
             }
             return JSONObject().put("ok", r.ok).put("text", r.text).toString()
         }
     }
+
+    private fun capOutput(text: String): String =
+        if (text.length <= MAX_OUTPUT_CHARS) text
+        else text.take(MAX_OUTPUT_CHARS) +
+            "\n（结果太长，只显示前 " + MAX_OUTPUT_CHARS +
+            " 字，共 " + text.length + " 字）"
 
     private fun parseResult(json: String, logs: List<String>): ToolResult {
         val logText = synchronized(logs) {
@@ -346,17 +1313,16 @@ object ScriptEngine {
             when (v) {
                 null, JSONObject.NULL ->
                     ToolResult(true, "脚本运行完成，无返回" + logText)
-                is String -> ToolResult(true, v.take(4000) + logText)
+                is String -> ToolResult(true, capOutput(v) + logText)
                 is JSONObject -> {
                     val ok = if (v.has("ok")) v.optBoolean("ok", true) else true
-                    val text = v.optString("text")
-                        .ifEmpty { v.toString() }.take(4000)
-                    ToolResult(ok, text + logText)
+                    val text = v.optString("text").ifEmpty { v.toString() }
+                    ToolResult(ok, capOutput(text) + logText)
                 }
-                else -> ToolResult(true, v.toString().take(4000) + logText)
+                else -> ToolResult(true, capOutput(v.toString()) + logText)
             }
         } catch (_: Exception) {
-            ToolResult(true, json.take(4000) + logText)
+            ToolResult(true, capOutput(json) + logText)
         }
     }
 
@@ -380,18 +1346,54 @@ object ScriptEngine {
                 "（删除/发送/付款/终端命令都不给脚本），未执行")
     }
 
+    /** 内网/回环地址不给脚本打：防脚本探路由器、局域网设备。 */
+    private fun isPrivateHost(host: String): Boolean {
+        val h = host.lowercase().trim('[', ']')
+        if (h == "localhost" || h.endsWith(".local") ||
+            h.endsWith(".lan") || h.endsWith(".home")) return true
+        if (h.contains(':'))  // IPv6 字面量
+            return h == "::1" || h.startsWith("fe80:") ||
+                h.startsWith("fc") || h.startsWith("fd")
+        val parts = h.split(".").map { it.toIntOrNull() }
+        if (parts.size != 4 || parts.any { it == null }) return false
+        val a = parts[0]!!; val b = parts[1]!!
+        return a == 10 || a == 127 || a == 0 ||
+            (a == 172 && b in 16..31) || (a == 192 && b == 168) ||
+            (a == 169 && b == 254)
+    }
+
     private fun httpGet(url: String): ToolResult {
         if (!url.startsWith("https://"))
             return ToolResult(false, "脚本联网只允许 https 地址，未请求")
+        val uri = try { URI(url) } catch (_: Exception) { null }
+        val host = uri?.host
+        if (uri == null || host.isNullOrBlank() || uri.userInfo != null)
+            return ToolResult(false, "网址格式不对，未请求")
+        if (isPrivateHost(host))
+            return ToolResult(false,
+                "脚本不能访问内网/本机地址（" + host.take(40) + "），未请求")
         return try {
             val client = SharedHttp.base.newBuilder()
                 .connectTimeout(5, TimeUnit.SECONDS)
-                .readTimeout(5, TimeUnit.SECONDS).build()
+                .readTimeout(5, TimeUnit.SECONDS)
+                // 不自动跟随跳转：防 https 跳到 http/内网绕过上面校验，
+                // 跳转目标明说，脚本可拿新地址再调一次（重新校验）
+                .followRedirects(false)
+                .followSslRedirects(false).build()
             client.newCall(Request.Builder().url(url)
                 .header("User-Agent", "Aperio-script").build()).execute().use { resp ->
-                    val body = SharedHttp.limitedTruncate(resp, 64 * 1024).take(20_000)
-                    if (resp.isSuccessful) ToolResult(true, body)
-                    else ToolResult(false, "请求失败（代码 " + resp.code + "）")
+                    when {
+                        resp.isSuccessful -> ToolResult(true,
+                            SharedHttp.limitedTruncate(resp, 64 * 1024)
+                                .take(20_000))
+                        resp.code in 300..399 -> ToolResult(false,
+                            "网页跳转到 " +
+                                (resp.header("Location")?.take(200)
+                                    ?: "别处") +
+                                "，脚本联网不自动跟随，可用新地址再调")
+                        else -> ToolResult(false,
+                            "请求失败（代码 " + resp.code + "）")
+                    }
                 }
         } catch (_: Exception) {
             ToolResult(false, "联网请求失败，检查网络和地址")
@@ -409,19 +1411,41 @@ object ScriptEngine {
             "code-plugins/" + CodePluginStore.toolNameEn(plugin.id))
         val file = File(dir, safeName)
         return try {
+            // 清洗后再验真实路径，脚本文件只能待在自己目录里
+            if (!file.canonicalPath.startsWith(
+                    dir.canonicalPath + File.separator))
+                return ToolResult(false, "文件名不对，未执行")
             if (action == "write_file") {
                 val raw = args.optString("content")
                 if (raw.length > 100_000) return ToolResult(false,
                     "内容太长（超 10 万字），未写入")
-                dir.mkdirs(); file.writeText(raw)
+                dir.mkdirs()
+                val existing = dir.listFiles()?.filter { it.isFile }
+                    ?: emptyList()
+                if (!file.exists() && existing.size >= 20)
+                    return ToolResult(false,
+                        "脚本文件已满 20 个，先删旧的，未写入")
+                val usedBytes = existing.sumOf { it.length() } -
+                    (if (file.exists()) file.length() else 0L)
+                if (usedBytes + raw.toByteArray(Charsets.UTF_8).size >
+                    1024 * 1024)
+                    return ToolResult(false,
+                        "脚本文件总大小超 1MB，未写入")
+                file.writeText(raw)
                 ToolResult(true, "已写入脚本文件 " + safeName)
             } else {
-                if (!file.exists()) ToolResult(false, "脚本文件 " + safeName + " 不存在")
-                else {
-                    val text = file.readText()
-                    ToolResult(true, text.take(20_000) +
-                        if (text.length > 20_000)
-                            "\n（只显示前 2 万字）" else "")
+                when {
+                    !file.exists() ->
+                        ToolResult(false, "脚本文件 " + safeName + " 不存在")
+                    file.length() > 200_000 ->
+                        ToolResult(false,
+                            "脚本文件 " + safeName + " 太大，未读取")
+                    else -> {
+                        val text = file.readText()
+                        ToolResult(true, text.take(20_000) +
+                            if (text.length > 20_000)
+                                "\n（只显示前 2 万字）" else "")
+                    }
                 }
             }
         } catch (_: Exception) {
@@ -431,54 +1455,97 @@ object ScriptEngine {
 
     private fun wrapper(plugin: CodePlugin, input: String): String {
         val params = JSONObject().put("text", input).put("input", input).toString()
+        // 桥只留在闭包里：用户代码在内层函数跑，参数 AP2Host 被
+        // 遮成 undefined，直摸桥拿不到；host 冻结防脚本改接口。
+        // 结果先在 JS 侧限长再过桥，超大字符串不冲内存；
+        // 循环引用转不成 JSON 时明说，不再干等超时。
         return """
             (function () {
+              var bridge = AP2Host;
               try {
                 var exports = {};
                 var module = { exports: exports };
                 var host = {
-                  log: function (m) { AP2Host.log(String(m)); },
-                  now: function () { return AP2Host.now(); },
+                  log: function (m) { bridge.log(String(m)); },
+                  now: function () { return bridge.now(); },
                   openApp: function (n) {
-                    return JSON.parse(AP2Host.call('open_app',
+                    return JSON.parse(bridge.call('open_app',
                       JSON.stringify({ app: String(n) })));
                   },
                   setReminder: function (t) {
-                    return JSON.parse(AP2Host.call('set_reminder',
+                    return JSON.parse(bridge.call('set_reminder',
                       JSON.stringify({ text: String(t) })));
                   },
                   httpGet: function (u) {
-                    return JSON.parse(AP2Host.call('http_get',
+                    return JSON.parse(bridge.call('http_get',
                       JSON.stringify({ url: String(u) })));
                   },
                   readFile: function (n) {
-                    return JSON.parse(AP2Host.call('read_file',
+                    return JSON.parse(bridge.call('read_file',
                       JSON.stringify({ name: String(n) })));
                   },
                   writeFile: function (n, c) {
-                    return JSON.parse(AP2Host.call('write_file',
+                    return JSON.parse(bridge.call('write_file',
                       JSON.stringify({ name: String(n), content: String(c) })));
                   }
                 };
+                if (Object.freeze) Object.freeze(host);
                 var params = JSON.parse(${JSONObject.quote(params)});
+                var fn = (function (AP2Host) {
                 ${plugin.code}
-                var fn = exports.run || module.exports.run ||
+                return exports.run || module.exports.run ||
                   (typeof run !== 'undefined' ? run : null);
+                })(undefined);
                 if (typeof fn !== 'function')
                   throw new Error('代码里没有 exports.run 函数');
                 Promise.resolve(fn(params, host)).then(function (r) {
-                  AP2Host.done(JSON.stringify(r === undefined ? null : r));
+                  var s;
+                  try {
+                    s = JSON.stringify(r === undefined ? null : r);
+                  } catch (e) {
+                    bridge.fail('结果转不成文本（可能有循环引用）：' +
+                      String((e && e.message) || e));
+                    return;
+                  }
+                  if (s && s.length > 24000) {
+                    s = JSON.stringify(String(r).slice(0, 4000) +
+                      '\n（结果太长，已截断）');
+                  }
+                  bridge.done(s);
                 }).catch(function (e) {
-                  AP2Host.fail(String((e && e.message) || e));
+                  bridge.fail(String((e && e.message) || e));
                 });
               } catch (e) {
-                AP2Host.fail(String((e && e.message) || e));
+                bridge.fail(String((e && e.message) || e));
               }
             })();
         """.trimIndent()
     }
 
-    fun run(ctx: Context, plugin: CodePlugin, input: String): ToolResult {
+    /**
+     * 运行脚本：默认超时 8 秒（可调 1~30 秒），输入限 1 万字，
+     * 同一时间只跑一个脚本，防两个脚本的副作用互相打架。
+     * 调用方仍须先走确认闸门（CodePluginTool 已是 CONFIRM）。
+     */
+    fun run(ctx: Context, plugin: CodePlugin, input: String,
+            timeoutMs: Long = TIMEOUT_MS): ToolResult {
+        if (input.length > MAX_INPUT_CHARS)
+            return ToolResult(false, "传给代码插件「" + plugin.name +
+                "」的内容超过 1 万字，未运行")
+        if (!runningGuard.compareAndSet(false, true))
+            return ToolResult(false,
+                "已有代码插件在运行，等它跑完再试，「" +
+                    plugin.name + "」未运行")
+        return try {
+            runInternal(ctx, plugin, input,
+                timeoutMs.coerceIn(1_000L, 30_000L))
+        } finally {
+            runningGuard.set(false)
+        }
+    }
+
+    private fun runInternal(ctx: Context, plugin: CodePlugin,
+                            input: String, timeoutMs: Long): ToolResult {
         if (Stop.shouldAbort())
             return ToolResult(false, "已停止，代码插件「" + plugin.name + "」未运行")
         val latch = CountDownLatch(1)
@@ -527,12 +1594,13 @@ object ScriptEngine {
             }
         }
         val done = try {
-            latch.await(TIMEOUT_MS, TimeUnit.MILLISECONDS)
+            latch.await(timeoutMs, TimeUnit.MILLISECONDS)
         } catch (_: InterruptedException) { false }
         unregisterStop()
         destroy()
         if (!done) return ToolResult(false,
-            "代码插件「" + plugin.name + "」运行超过 8 秒，已停掉，未完成")
+            "代码插件「" + plugin.name + "」运行超过 " +
+                (timeoutMs / 1000) + " 秒，已停掉，未完成")
         finished.set(true)
         return result.get() ?: ToolResult(false,
             "代码插件「" + plugin.name + "」没有返回结果，未完成")
@@ -564,6 +1632,25 @@ object ScriptEngine {
                     "请写 exports.run = function (params, host) { return \"结果\"; }"))
             return
         }
+        if ("AP2Host" in code) {
+            done(ToolResult(false,
+                "代码直摸宿主桥 AP2Host，不允许，未添加；请用 host 接口"))
+            return
+        }
+        if (listOf("ToolPkg.", "registerPackage", "registerToolPkg",
+                "composeDsl", "wasm.open").any { it in code }) {
+            done(ToolResult(false,
+                "这是 AP1 高级 ToolPkg 接口，Aperio 暂不兼容，未添加"))
+            return
+        }
+        val unknown = CodePluginStore.unknownDeclaredPermissions(code)
+        if (unknown.isNotEmpty()) {
+            done(ToolResult(false, "代码声明了未知权限：" +
+                unknown.joinToString("、") + "，未添加"))
+            return
+        }
+        // 语法通过时把风险分级带回去，界面可直接显示给用户看
+        val risk = CodePluginStore.riskReport(code)
         val main = Handler(Looper.getMainLooper())
         val answered = AtomicBoolean(false)
         var webView: WebView? = null
@@ -576,7 +1663,10 @@ object ScriptEngine {
             }
         }
         val bridge = ValidateBridge { message ->
-            if (message == null) answer(ToolResult(true, "语法没问题"))
+            if (message == null) answer(ToolResult(true,
+                "语法没问题 · " + risk.summary +
+                    if (risk.warnings.isEmpty()) "" else
+                        " · 提醒：" + risk.warnings.joinToString("；")))
             else answer(ToolResult(false,
                 "代码语法错误，未添加：" + message.take(200)))
         }

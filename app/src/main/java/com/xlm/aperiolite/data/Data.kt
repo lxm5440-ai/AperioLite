@@ -103,13 +103,17 @@ data class ModelCapabilities(
     val chat: String = UNKNOWN, val tools: String = UNKNOWN,
     val vision: String = UNKNOWN, val thinking: String = UNKNOWN,
     val stream: String = UNKNOWN, val contextTokens: Long = 0L,
-    val checkedAt: Long = 0L, val note: String = ""
+    val checkedAt: Long = 0L, val note: String = "",
+    // 生图/生视频：检测时不真生成（防扣费），按模型族/供应商判定为 △，
+    // 第一次真生成成功回写 ✓、被接口明确拒绝回写 ✕
+    val imageGen: String = UNKNOWN, val videoGen: String = UNKNOWN
 ) {
     val checked: Boolean get() = checkedAt > 0L
 
     fun badges(): List<Pair<String, String>> = listOf(
         "聊天" to chat, "工具" to tools, "看图" to vision,
-        "思考" to thinking, "流式" to stream)
+        "思考" to thinking, "流式" to stream,
+        "生图" to imageGen, "生视频" to videoGen)
 
     fun summary(): String {
         if (!checked) return "能力未检测"
@@ -124,7 +128,8 @@ data class ModelCapabilities(
         .put("chat", chat).put("tools", tools).put("vision", vision)
         .put("thinking", thinking).put("stream", stream)
         .put("ctx", contextTokens).put("at", checkedAt)
-        .put("note", note.take(220)).toString()
+        .put("note", note.take(220))
+        .put("img", imageGen).put("vid", videoGen).toString()
 
     companion object {
         const val YES = "yes"; const val NO = "no"
@@ -160,7 +165,9 @@ data class ModelCapabilities(
                     contextTokens = o.optLong("ctx", 0L)
                         .coerceIn(0L, 100_000_000L),
                     checkedAt = o.optLong("at", 0L).coerceAtLeast(0L),
-                    note = o.optString("note").take(220))
+                    note = o.optString("note").take(220),
+                    imageGen = clean(o.optString("img")),
+                    videoGen = clean(o.optString("vid")))
             } catch (_: Exception) { ModelCapabilities() }
         }
     }
@@ -190,6 +197,10 @@ object ModelPresets {
         ModelPreset("Groq", "https://api.groq.com/openai/v1", "", icon = "G"),
         ModelPreset("LongCat", "https://api.longcat.chat/openai/v1", "", icon = "L"),
         ModelPreset("Ollama Cloud", "https://ollama.com/v1", "", icon = "O"),
+        // ScaleDown 是任务模型（分类/提取/摘要/压缩/选工具），不是通用聊天；
+        // 默认 toolcall 只回一个工具选择，检测和测试都要带 tools，见 ModelToolSupport
+        ModelPreset("ScaleDown", "https://api.scaledown.ai/v1", "toolcall",
+            "https://www.scaledown.ai/auth", icon = "S"),
         ModelPreset("硅基流动", "https://api.siliconflow.cn/v1", "Qwen/Qwen3-8B",
             "https://cloud.siliconflow.cn/me/account/ak", group = "relay", icon = "硅"),
         ModelPreset("OpenRouter", "https://openrouter.ai/api/v1", "",
@@ -240,6 +251,8 @@ object ThinkingSupport {
     fun kind(baseUrl: String, model: String): Kind {
         val m = model.trim().lowercase(); val b = baseUrl.trim().lowercase()
         if (m.isEmpty()) return Kind.UNKNOWN
+        // ScaleDown 任务模型没有原生思考参数，toolcall 只回工具选择，别乱传被拒
+        if ("scaledown.ai" in b || m.startsWith("toolcall")) return Kind.NONE
         if (m in setOf("glm-4-flash", "glm-4v-flash", "glm-4.6v-flash") ||
             m.startsWith("glm-4v") || m.startsWith("glm-4.6v") ||
             listOf("embedding", "rerank", "whisper", "tts", "cogview", "cogvideo")
@@ -510,6 +523,9 @@ class Store(ctx: Context) {
     private val appCtx = ctx.applicationContext
     private val sp = ctx.getSharedPreferences("lite", Context.MODE_PRIVATE)
 
+    /** 工具确认卡等需要读本机状态时用，不暴露可变存储。 */
+    fun appContext(): Context = appCtx
+
     // 存储里类型对不上（旧版残留/坏数据）时给默认值，不让读设置就崩
     private fun str(key: String, def: String): String =
         runCatching { sp.getString(key, def) }.getOrNull() ?: def
@@ -586,6 +602,7 @@ class Store(ctx: Context) {
         "volces.com" in base -> "豆包"
         "siliconflow" in base -> "硅基流动"
         "deepseek" in base -> "DeepSeek"
+        "scaledown.ai" in base -> "ScaleDown"
         else -> "我的模型"
     }
 
@@ -707,6 +724,10 @@ class Store(ctx: Context) {
     /** 某份配置自己的密钥（测试非当前配置时用，不切换当前配置）。 */
     fun profileApiKey(id: String): String =
         decryptKey(rawProfiles().firstOrNull { it.id == id }?.keyEnc ?: "")
+
+    /** 某份配置有没有填密钥（只看加密串在不在，不解密，配对判断/界面显示用）。 */
+    fun profileHasKey(id: String): Boolean =
+        rawProfiles().firstOrNull { it.id == id }?.keyEnc?.isNotEmpty() == true
 
     /** 记录某份配置的测试结果，配置卡上显示成功/失败、时间和原因。 */
     fun recordProfileTest(id: String, ok: Boolean, msg: String) {
@@ -2582,10 +2603,13 @@ fun historyForModel(list: List<Msg>, maxMsgs: Int = 400, maxChars: Int = 120_000
         it.text.isNotBlank() && it.role in listOf("user", "assistant")
     }.takeLast(maxMsgs).map { m ->
         // 旧回复里把工具写成文字的假调用不能再喂回模型，否则它会照着续演；
+        // 生成图片/视频的相册 URI 标记也剥掉，模型不需要也看不了本机地址。
         // 只清洗发给模型的历史，用户在界面里看到的原记录不动。
+        val noMarker = m.text.replace(
+            Regex("\\[生成(图片|视频)：[^\\]]+\\]"), "[已生成$1]")
         if (m.role == "assistant")
-            m.copy(text = FakeToolCallGuard.sanitizeAssistantHistory(m.text))
-        else m
+            m.copy(text = FakeToolCallGuard.sanitizeAssistantHistory(noMarker))
+        else m.copy(text = noMarker)
     }.filter { it.text.isNotBlank() }
     // 同角色连发合并成一条（工具结果+回复、连发几句都常见）
     val merged = mutableListOf<Msg>()
@@ -2702,6 +2726,68 @@ object ContextBudget {
     }
 }
 
+/**
+ * 生图/生视频的模型族与供应商默认生成模型。
+ * 聊天模型本身不能生图，但同一供应商账号通常能调它的生成模型
+ * （如智谱密钥调 cogview-3-flash 免费生图、cogvideox-flash 免费生视频），
+ * 所以能力按「这份配置的账号能不能生成」判定：模型本身是生成模型=✓预计，
+ * 供应商有默认生成模型=△（检测不真生成防扣费，首次生成实证），
+ * 都没有=?（不编，生成时明说没配）。
+ */
+object MediaGenSupport {
+    private val imageHints = listOf(
+        "cogview", "dall-e", "gpt-image", "seedream", "qwen-image",
+        "wanx", "flux", "stable-diffusion", "kolors", "imagen",
+        "image-gen", "text-to-image", "sdxl", "midjourney")
+    private val videoHints = listOf(
+        "cogvideo", "seedance", "kling", "runway", "sora", "veo",
+        "wan2", "wanx-video", "hailuo", "minimax-video", "ltx-video",
+        "text-to-video", "video-gen", "pika", "luma")
+
+    fun isImageModel(model: String): Boolean {
+        val m = model.trim().lowercase()
+        return m.isNotEmpty() && imageHints.any { it in m }
+    }
+
+    fun isVideoModel(model: String): Boolean {
+        val m = model.trim().lowercase()
+        return m.isNotEmpty() && videoHints.any { it in m }
+    }
+
+    /** 这家供应商账号默认能调的生成模型（免费/便宜优先）；没有就 null，不乱猜。 */
+    fun providerDefault(baseUrl: String, video: Boolean): String? {
+        val b = baseUrl.trim().lowercase()
+        return when {
+            "bigmodel.cn" in b ->
+                if (video) "cogvideox-flash" else "cogview-3-flash"
+            "api.openai.com" in b ->
+                if (video) "sora-2" else "gpt-image-1"
+            "volces.com" in b ->
+                if (video) "doubao-seedance-1-0-lite-t2v-250428"
+                else "doubao-seedream-4-0-250828"
+            "siliconflow" in b ->
+                if (video) null else "Kwai-Kolors/Kolors"
+            else -> null
+        }
+    }
+
+    /** 预计/检测判定：✓ 模型本身能生成，△ 账号可调默认生成模型，? 看不出来。 */
+    fun guess(baseUrl: String, model: String, video: Boolean): String = when {
+        if (video) isVideoModel(model) else isImageModel(model) ->
+            ModelCapabilities.YES
+        providerDefault(baseUrl, video) != null -> ModelCapabilities.PARTIAL
+        else -> ModelCapabilities.UNKNOWN
+    }
+
+    /** 这份配置实际生成时用的模型名：本身是生成模型就用它，否则用供应商默认。 */
+    fun routeModel(baseUrl: String, model: String, video: Boolean): String? =
+        when {
+            if (video) isVideoModel(model) else isImageModel(model) ->
+                model.trim()
+            else -> providerDefault(baseUrl, video)
+        }
+}
+
 /** 模型是否支持工具调用的自动判断。直达路由（第一层）永远不受影响。 */
 object ModelToolSupport {
     enum class Verdict { SUPPORTED, UNSUPPORTED, UNKNOWN }
@@ -2727,9 +2813,46 @@ object ModelToolSupport {
         "mistral", "grok", "command-r"
     )
 
+    /**
+     * 只回工具选择的专用模型（如 ScaleDown toolcall/toolcall-fast）：
+     * 请求必须带非空 tools，不能聊天、看图答题或思考。
+     * 检测/测试/拉列表自动识别都要带 tools 发，不能拿纯聊天请求判它不可用。
+     */
+    fun isToolOnlyModel(baseUrl: String, model: String): Boolean {
+        val m = model.trim().lowercase()
+        return m.startsWith("toolcall") &&
+            ("scaledown.ai" in baseUrl.trim().lowercase() || m == "toolcall")
+    }
+
+    /** 接口报错是不是在说「必须带 tools、只回工具选择」：是就带 tools 重测，
+     *  不能当成地址/密钥/模型不对直接判失败（ScaleDown toolcall 实测 400 原文）。 */
+    fun looksLikeToolsRequired(code: Int, detail: String?): Boolean {
+        if (code !in listOf(400, 404, 422)) return false
+        val d = (detail ?: "").lowercase()
+        if (d.isEmpty()) return false
+        return ("requires a non-empty" in d && "tools" in d) ||
+            ("only respond with a tool" in d) ||
+            ("tools" in d && "required" in d &&
+                listOf("non-empty", "must", "missing", "provide")
+                    .any { it in d }) ||
+            ("必须" in d && "tools" in d)
+    }
+
+    /** 接口报错是不是在明确说流式不支持：是就关流式重试一次，不判模型不可用。 */
+    fun looksLikeStreamUnsupported(code: Int, detail: String?): Boolean {
+        if (code !in listOf(400, 404, 422)) return false
+        val d = (detail ?: "").lowercase()
+        return "stream" in d && listOf("not supported", "unsupported",
+            "unknown", "unrecognized", "unexpected", "invalid",
+            "not allowed", "不支持").any { it in d }
+    }
+
     fun verdict(model: String, learned: Boolean?): Verdict {
         val m = model.trim().lowercase()
         if (m.isEmpty()) return Verdict.UNKNOWN
+        // toolcall 专用模型必然支持（且只支持）工具选择，学到的「不支持」
+        // 多半是以前没带 tools 测出来的假结果，不能压过它
+        if (m.startsWith("toolcall")) return Verdict.SUPPORTED
         // 实测学到的「不支持」最优先：名字看着支持但接口拒绝过，就别每次重试浪费
         if (learned == false) return Verdict.UNSUPPORTED
         if (m in unsupportedExact || unsupportedPrefixes.any { m.startsWith(it) } ||
@@ -2758,14 +2881,20 @@ object ModelToolSupport {
         val visionHints = listOf("glm-4v", "glm-4.6v", "vision", "-vl", "vl-",
             "gpt-4o", "gpt-5", "claude", "gemini", "qwen2.5-vl", "qwen-vl",
             "doubao-seed", "llama-4", "pixtral", "minicpm-v")
-        val vision = if (visionHints.any { it in m }) ModelCapabilities.YES
-            else ModelCapabilities.UNKNOWN
+        // toolcall 只回工具选择，看图/思考预计直接标✕，不显示 ? 误导
+        val vision = when {
+            isToolOnlyModel(baseUrl, model) -> ModelCapabilities.NO
+            visionHints.any { it in m } -> ModelCapabilities.YES
+            else -> ModelCapabilities.UNKNOWN
+        }
         val thinking = when (ThinkingSupport.kind(baseUrl, model)) {
             ThinkingSupport.Kind.NONE -> ModelCapabilities.NO
             ThinkingSupport.Kind.UNKNOWN -> ModelCapabilities.UNKNOWN
             else -> ModelCapabilities.YES
         }
-        return listOf("工具" to tools, "看图" to vision, "思考" to thinking)
+        return listOf("工具" to tools, "看图" to vision, "思考" to thinking,
+            "生图" to MediaGenSupport.guess(baseUrl, model, false),
+            "生视频" to MediaGenSupport.guess(baseUrl, model, true))
     }
 
     /** 按模型名预计能力一行字（拉模型列表时显示，点「检测」实测后以实测为准）。 */

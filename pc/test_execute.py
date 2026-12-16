@@ -58,7 +58,9 @@ class TestConfirmGate(unittest.TestCase):
                  ("mouse", "click"), ("kill-process", "notepad"),
                  ("shutdown", ""), ("restart", ""),
                  ("delete-file", os.path.join(_TMP, "x.txt")),
-                 ("lock", ""), ("sleep", "")]
+                 ("lock", ""), ("sleep", ""),
+                 ("service-control", "stop|ssh"),
+                 ("trash-file", os.path.join(_TMP, "x.txt"))]
         for kind, text in cases:
             ok, out = ap2_pc.execute(kind, text, confirmed=False)
             self.assertFalse(ok, kind)
@@ -196,6 +198,301 @@ class TestFileOps(unittest.TestCase):
         ok, out = ap2_pc.execute("shell", "echo 中文ok")
         self.assertTrue(ok, out)
         self.assertIn("中文ok", out)
+
+
+class TestEcosystemKinds(unittest.TestCase):
+    """生态补全新增 kind：真跑的真跑，平台不支持的必须明说。"""
+
+    def setUp(self):
+        self.dir = os.path.join(_TMP, "eco")
+        os.makedirs(self.dir, exist_ok=True)
+        self.file = os.path.join(self.dir, "hello.txt")
+        with open(self.file, "w", encoding="utf-8") as f:
+            f.write("hello")
+
+    def test_sysinfo_and_capabilities(self):
+        ok, out = ap2_pc.execute("sysinfo", "")
+        self.assertTrue(ok, out)
+        self.assertIn("CPU", out)
+        self.assertIn("电脑端 v", out)
+        ok, out = ap2_pc.execute("capabilities", "")
+        data = json.loads(out)
+        for kind in ("sysinfo", "file-hash", "dir-size", "recent-files",
+                     "process-info", "copy-file"):
+            self.assertIn(kind, data["capabilities"])
+        for kind in ("service-control", "trash-file"):
+            self.assertIn(kind, data["confirm_required"])
+
+    def test_file_hash(self):
+        ok, out = ap2_pc.execute("file-hash", self.file)
+        self.assertTrue(ok, out)
+        self.assertIn("2cf24dba5fb0a30e26e83b2ac5b9e29e1b161e5c1fa7425"
+                      "e73043362938b9824", out)  # sha256("hello")
+        ok, out = ap2_pc.execute("file-hash", self.file + "|md5")
+        self.assertTrue(ok)
+        self.assertIn("5d41402abc4b2a76b9719d911017c592", out)
+        for bad in (self.file + "|crc32", self.dir,
+                    os.path.join(self.dir, "nope.txt"), ""):
+            ok, _ = ap2_pc.execute("file-hash", bad)
+            self.assertFalse(ok, bad)
+
+    def test_dir_size_and_recent(self):
+        sub = os.path.join(self.dir, "sub")
+        os.makedirs(sub, exist_ok=True)
+        with open(os.path.join(sub, "big.bin"), "wb") as f:
+            f.write(b"x" * 3000)
+        old = os.path.join(self.dir, "old.txt")
+        with open(old, "w") as f:
+            f.write("old")
+        past = 1_000_000_000  # 2001 年，肯定不在最近 7 天
+        os.utime(old, (past, past))
+        ok, out = ap2_pc.execute("dir-size", self.dir)
+        self.assertTrue(ok, out)
+        self.assertIn("big.bin", out)
+        ok, out = ap2_pc.execute("dir-size", self.file)
+        self.assertTrue(ok)
+        self.assertIn("5B", out)
+        ok, _ = ap2_pc.execute("dir-size", "/no/such/dir")
+        self.assertFalse(ok)
+        ok, out = ap2_pc.execute("recent-files", self.dir + "|7")
+        self.assertTrue(ok, out)
+        self.assertIn("hello.txt", out)
+        self.assertNotIn("old.txt", out)
+        ok, _ = ap2_pc.execute("recent-files", "/etc|7")
+        self.assertFalse(ok)  # 只限用户目录
+        ok, _ = ap2_pc.execute("recent-files", self.dir + "|999")
+        self.assertFalse(ok)
+
+    def test_net_ping_validation_and_mock(self):
+        for bad in ("", "-evil", "a b", "host|0", "host|99", "host;x"):
+            ok, _ = ap2_pc.execute("net-ping", bad)
+            self.assertFalse(ok, bad)
+        with mock.patch.object(ap2_pc, "run_cmd",
+                               return_value=(0, "64 bytes ttl=64")):
+            ok, out = ap2_pc.execute("net-ping", "127.0.0.1|2")
+            self.assertTrue(ok, out)
+        with mock.patch.object(ap2_pc, "run_cmd",
+                               return_value=(1, "100% packet loss")):
+            ok, out = ap2_pc.execute("net-ping", "192.0.2.1|1")
+            self.assertFalse(ok)
+            self.assertIn("不通", out)
+        with mock.patch.object(
+                ap2_pc, "run_cmd",
+                return_value=(2, "ping: socket: Operation not permitted")):
+            ok, out = ap2_pc.execute("net-ping", "127.0.0.1|1")
+            self.assertFalse(ok)
+            self.assertIn("没权限", out)
+
+    def test_processes_filter_and_info(self):
+        ok, out = ap2_pc.execute("processes", "python")
+        self.assertTrue(ok, out)
+        self.assertIn("python", out.lower())
+        ok, out = ap2_pc.execute("processes", "ap2-no-such-proc-xyz")
+        self.assertTrue(ok)
+        self.assertIn("没找到", out)
+        ok, out = ap2_pc.execute("process-info", str(os.getpid()))
+        self.assertTrue(ok, out)
+        self.assertIn(str(os.getpid()), out)
+        ok, out = ap2_pc.execute("process-info", "99999999")
+        self.assertFalse(ok)
+        ok, _ = ap2_pc.execute("process-info", "")
+        self.assertFalse(ok)
+
+    def test_services_and_control_gates(self):
+        ok, out = ap2_pc.execute("services", "")
+        self.assertTrue(out.strip())
+        if not ok:  # 无 systemctl 的 Linux 必须明说
+            self.assertIn("systemctl", out)
+        for bad in ("", "start", "bogus|ssh", "start|bad;name"):
+            ok, _ = ap2_pc.execute("service-control", bad, confirmed=True)
+            self.assertFalse(ok, bad)
+        ok, out = ap2_pc.execute("service-control", "stop|rpcss",
+                                 confirmed=True)
+        self.assertFalse(ok)
+        self.assertIn("关键服务", out)
+        ok, out = ap2_pc.execute("service-control", "restart|ssh")
+        self.assertFalse(ok)
+        self.assertIn("未在 AP2 确认", out)
+
+    def test_clipboard_image_and_wifi_brightness(self):
+        ok, out = ap2_pc.execute("clipboard-image",
+                                 os.path.join(self.dir, "nope.png"))
+        self.assertFalse(ok)
+        ok, _ = ap2_pc.execute("clipboard-image", "/etc/hostname")
+        self.assertFalse(ok)  # 用户目录外
+        txt_as_img = os.path.join(self.dir, "x.txt")
+        with open(txt_as_img, "w") as f:
+            f.write("x")
+        ok, _ = ap2_pc.execute("clipboard-image", txt_as_img)
+        self.assertFalse(ok)  # 不是图片扩展名
+        with mock.patch.object(ap2_pc.shutil, "which",
+                               return_value=None), \
+                mock.patch.object(ap2_pc, "IS_WIN", False), \
+                mock.patch.object(ap2_pc, "IS_MAC", False):
+            ok, out = ap2_pc.execute("clipboard-image", "")
+            self.assertFalse(ok)
+            self.assertIn("xclip", out)
+            ok, out = ap2_pc.execute("wifi", "")
+            self.assertFalse(ok)
+            self.assertIn("nmcli", out)
+        ok, _ = ap2_pc.execute("brightness", "150")
+        self.assertFalse(ok)
+        ok, out = ap2_pc.execute("brightness", "")
+        self.assertTrue(out.strip())  # 有内屏给数值，没有明说不支持
+
+    def test_copy_trash_reveal(self):
+        dst = os.path.join(self.dir, "copy.txt")
+        if os.path.exists(dst):
+            os.remove(dst)
+        ok, out = ap2_pc.execute("copy-file", self.file + "|" + dst)
+        self.assertTrue(ok, out)
+        ok, _ = ap2_pc.execute("copy-file", self.file + "|" + dst)
+        self.assertFalse(ok)  # 不覆盖
+        ok, _ = ap2_pc.execute("copy-file", self.dir + "|" + dst)
+        self.assertFalse(ok)  # 文件夹拒绝
+        ok, _ = ap2_pc.execute("copy-file", self.file + "|/tmp/x.txt")
+        self.assertFalse(ok)  # 用户目录外
+        ok, out = ap2_pc.execute("trash-file", dst)
+        self.assertFalse(ok)
+        self.assertIn("未在 AP2 确认", out)
+        ok, out = ap2_pc.execute("trash-file", dst, confirmed=True)
+        if ok:
+            self.assertFalse(os.path.exists(dst))
+        else:  # 无回收站工具的 Linux 明说，且文件还在
+            self.assertTrue(os.path.exists(dst))
+            self.assertIn("回收站", out)
+        ok, _ = ap2_pc.execute("reveal", "/no/such/path")
+        self.assertFalse(ok)
+        with mock.patch.object(ap2_pc.subprocess, "Popen") as popen, \
+                mock.patch.object(ap2_pc.shutil, "which",
+                                  return_value="/usr/bin/xdg-open"):
+            ok, out = ap2_pc.execute("reveal", self.file)
+            if not ap2_pc.IS_WIN and not ap2_pc.IS_MAC:
+                self.assertTrue(ok, out)
+                popen.assert_called()
+
+    def test_clipboard_text_and_unique_put(self):
+        self.assertIn("只回传前 4000", ap2_pc._clip_text("x" * 5000))
+        self.assertIn("空的", ap2_pc._clip_text(""))
+        ok, _ = ap2_pc.execute("clipboard-set", "")
+        self.assertFalse(ok)
+        payload = "同名.txt|" + base64.b64encode(b"1").decode()
+        ok, first = ap2_pc.execute("file-put", payload)
+        self.assertTrue(ok, first)
+        ok, second = ap2_pc.execute("file-put", payload)
+        self.assertTrue(ok, second)
+        self.assertNotEqual(first, second)  # 同名不覆盖，自动改名
+        self.assertTrue(os.path.exists(first.replace("电脑已收到 ", "")))
+        self.assertTrue(os.path.exists(second.replace("电脑已收到 ", "")))
+
+    def test_shell_new_dangerous_words(self):
+        for cmd in ("net stop spooler", "systemctl stop ssh",
+                    "sc delete foo", "vssadmin delete shadows"):
+            ok, out = ap2_pc.execute("shell", cmd)
+            self.assertFalse(ok, cmd)
+            self.assertIn("确认", out)
+
+
+class TestWindowsBranches(unittest.TestCase):
+    """Windows 真机没法在这里验，用 mock 验分支逻辑和解析。"""
+
+    def win(self):
+        return mock.patch.multiple(ap2_pc, IS_WIN=True, IS_MAC=False)
+
+    def test_win_sysinfo_processes_services(self):
+        with self.win(), mock.patch.object(
+                ap2_pc, "run_ps", return_value=(0, json.dumps({
+                    "cpu": "Intel Test", "cores": 8, "threads": 16,
+                    "mem_total": 16_000_000_000, "mem_free_kb": 8_000_000,
+                    "load": 12, "os": "Windows 11"}))):
+            ok, out = ap2_pc.execute("sysinfo", "")
+            self.assertTrue(ok, out)
+            self.assertIn("Intel Test", out)
+            self.assertIn("CPU 当前占用 12%", out)
+        csv_out = ('"chrome.exe","1234","Console","1","500,000 K"\n'
+                   '"notepad.exe","55","Console","1","10,000 K"\n')
+        with self.win(), mock.patch.object(ap2_pc, "run_cmd",
+                                           return_value=(0, csv_out)):
+            ok, out = ap2_pc.execute("processes", "")
+            self.assertTrue(ok, out)
+            self.assertLess(out.index("chrome"), out.index("notepad"))
+            ok, out = ap2_pc.execute("processes", "notepad")
+            self.assertIn("notepad", out)
+            self.assertNotIn("chrome", out)
+        svc = json.dumps([
+            {"Name": "Spooler", "DisplayName": "Print Spooler",
+             "Status": "Running", "StartType": "Automatic"},
+            {"Name": "Fax", "DisplayName": "Fax",
+             "Status": "Stopped", "StartType": "Manual"}])
+        with self.win(), mock.patch.object(ap2_pc, "run_ps",
+                                           return_value=(0, svc)):
+            ok, out = ap2_pc.execute("services", "")
+            self.assertTrue(ok, out)
+            self.assertIn("Spooler", out)
+            self.assertNotIn("Fax", out)  # 默认只列运行中
+            ok, out = ap2_pc.execute("services", "fax")
+            self.assertIn("Fax", out)
+
+    def test_win_service_control_wifi_brightness(self):
+        with self.win(), mock.patch.object(ap2_pc, "run_ps",
+                                           return_value=(0, "OK")):
+            ok, out = ap2_pc.execute("service-control", "restart|Spooler",
+                                     confirmed=True)
+            self.assertTrue(ok, out)
+        with self.win(), mock.patch.object(
+                ap2_pc, "run_ps",
+                return_value=(0, "ERR:拒绝访问")):
+            ok, out = ap2_pc.execute("service-control", "stop|Spooler",
+                                     confirmed=True)
+            self.assertFalse(ok)
+            self.assertIn("管理员权限", out)
+        netsh = ("    State                  : connected\n"
+                 "    SSID                   : HomeWiFi\n"
+                 "    BSSID                  : aa:bb:cc:dd:ee:ff\n"
+                 "    Signal                 : 86%\n"
+                 "    Channel                : 36\n")
+        with self.win(), mock.patch.object(ap2_pc, "run_cmd",
+                                           return_value=(0, netsh)):
+            ok, out = ap2_pc.execute("wifi", "")
+            self.assertTrue(ok, out)
+            self.assertIn("HomeWiFi", out)
+            self.assertIn("86%", out)
+        with self.win(), mock.patch.object(
+                ap2_pc, "run_cmd",
+                return_value=(0, "There is no wireless interface")):
+            ok, out = ap2_pc.execute("wifi", "")
+            self.assertFalse(ok)
+            self.assertIn("无线网卡", out)
+        with self.win(), mock.patch.object(ap2_pc, "run_ps",
+                                           return_value=(0, "70")):
+            ok, out = ap2_pc.execute("brightness", "")
+            self.assertTrue(ok, out)
+            self.assertIn("70%", out)
+        with self.win(), mock.patch.object(ap2_pc, "run_ps",
+                                           return_value=(0, "NONE")):
+            ok, out = ap2_pc.execute("brightness", "")
+            self.assertFalse(ok)
+            self.assertIn("台式机", out)
+            ok, out = ap2_pc.execute("clipboard-image", "")
+            self.assertFalse(ok)
+            self.assertIn("没有图片", out)
+
+    def test_win_ping_unreachable_and_reveal(self):
+        # Windows ping 无法访问也返回 0，不能假装通
+        with self.win(), mock.patch.object(
+                ap2_pc, "run_cmd",
+                return_value=(0, "Reply from 192.168.1.2: "
+                                 "Destination host unreachable.")):
+            ok, out = ap2_pc.execute("net-ping", "192.168.1.99|1")
+            self.assertFalse(ok)
+            self.assertIn("不通", out)
+        with self.win(), mock.patch.object(ap2_pc.subprocess,
+                                           "Popen") as popen:
+            ok, out = ap2_pc.execute("reveal", _TMP)
+            self.assertTrue(ok, out)
+            args = popen.call_args[0][0]
+            self.assertEqual(args[0], "explorer.exe")
+            self.assertTrue(args[1].startswith("/select,"))
 
 
 class TestConfigRecovery(unittest.TestCase):

@@ -38,14 +38,45 @@ import android.view.View
 import android.view.WindowInsets
 import android.view.WindowManager
 import android.view.animation.DecelerateInterpolator
+import android.view.inputmethod.EditorInfo
+import android.view.inputmethod.InputMethodManager
 import android.widget.EditText
 import android.widget.FrameLayout
 import android.widget.LinearLayout
 import android.widget.ScrollView
 import android.widget.TextView
+import com.xlm.aperiolite.core.AutoToolRouter
+import com.xlm.aperiolite.core.DirectRouter
 import com.xlm.aperiolite.core.MuseRelay
+import com.xlm.aperiolite.core.PermissionGuard
+import com.xlm.aperiolite.core.PluginRegistry
+import com.xlm.aperiolite.core.SharedHttp
 import com.xlm.aperiolite.core.Stop
+import com.xlm.aperiolite.core.ToolProgress
+import com.xlm.aperiolite.data.FakeToolCallGuard
+import com.xlm.aperiolite.data.ModelToolSupport
+import com.xlm.aperiolite.data.Msg
 import com.xlm.aperiolite.data.Store
+import com.xlm.aperiolite.data.chatCompletionsUrl
+import com.xlm.aperiolite.local.LocalEngine
+import com.xlm.aperiolite.tools.BuiltinPlugins
+import com.xlm.aperiolite.tools.Risk
+import com.xlm.aperiolite.tools.Tool
+import com.xlm.aperiolite.tools.defaultTools
+import com.xlm.aperiolite.tools.gateDecision
+import com.xlm.aperiolite.tools.GateDecision
+import com.xlm.aperiolite.tools.toolFromModelCall
+import com.xlm.aperiolite.tools.runToolSafely
+import okhttp3.Call
+import okhttp3.Callback
+import okhttp3.MediaType.Companion.toMediaType
+import okhttp3.Request
+import okhttp3.RequestBody.Companion.toRequestBody
+import okhttp3.Response
+import org.json.JSONArray
+import org.json.JSONObject
+import java.io.IOException
+import java.util.concurrent.TimeUnit
 import com.xlm.aperiolite.voice.WakeService
 import kotlin.math.abs
 import kotlin.math.max
@@ -58,7 +89,7 @@ import kotlin.math.min
  * 之后可从通知或设置重新开启。长按说话，任务状态在小窗里看。
  */
 class FloatingDotService : Service() {
-    private enum class Mode { EDGE, DOT, PANEL }
+    private enum class Mode { EDGE, DOT, PANEL, WAKE, CALL }
 
     private val handler = Handler(Looper.getMainLooper())
     private var wm: WindowManager? = null
@@ -87,7 +118,28 @@ class FloatingDotService : Service() {
     private var wakeRetryLeft = 0
     private var sending = false
     private var destroyed = false
+    // 小 Bixby 底部胶囊窗：倾听时只有底部胶囊，听完向上展开气泡回答
+    private var wakeSheet: LinearLayout? = null
+    private var wakeContent: LinearLayout? = null
+    private var wakeUserBubble: TextView? = null
+    private var wakeAnswer: TextView? = null
+    private var wakeInput: EditText? = null
+    private var wakeCapsuleBtn: TextView? = null
+    private var wakeConfirmRow: LinearLayout? = null
+    private var wakeChipsRow: LinearLayout? = null
+    private var wakePauseBtn: TextView? = null
+    private var wakeExpanded = false
+    private var wakeGen = 0
+    private var wakeCall: Call? = null
+    // 工具 / 工具参数文本 / 用户原话（自动路由时参数和原话可能不同）
+    private var pendingWakeTool: Triple<Tool, String, String>? = null
+    private var wakeSavedGen = -1
     private var imeBottomInset = 0
+    // 通话小胶囊：切到别的应用边找边问时只占右下角一小条，
+    // 带看屏开关和挂断；AP 回前台自动隐藏，用主界面里的通话胶囊
+    private var callSheet: LinearLayout? = null
+    private var callStatusView: TextView? = null
+    private var callScreenBtn: TextView? = null
 
     private val density get() = resources.displayMetrics.density
     private fun dp(v: Int): Int = (v * density).toInt()
@@ -101,9 +153,21 @@ class FloatingDotService : Service() {
     private val edgeH get() = dp(34)
     private val panelW get() = min(dp(308), screenW - dp(24))
     private val panelH get() = min(dp(372), screenH - dp(110))
+    private val wakeW get() = screenW - dp(16)
+    private val wakeCapsuleH get() = dp(94)
+    private val wakeExpandedH get() =
+        min(dp(440), max(dp(300), screenH * 46 / 100))
+    private fun wakeH() = if (wakeExpanded) wakeExpandedH else wakeCapsuleH
+    private fun wakeY(h: Int): Int =
+        max(dp(36), screenH - h - dp(12) - imeBottomInset)
+    private val callW get() = min(dp(316), screenW - dp(16))
+    private val callH get() = dp(58)
 
     private val idleRunnable = Runnable {
-        if (!appForeground && !listening && !sending) showEdge(animated = true)
+        if (listening || sending || pendingWakeTool != null) return@Runnable
+        if (mode == Mode.CALL) return@Runnable // 通话胶囊不自动收，挂断才走
+        if (mode == Mode.WAKE) closeWakeSheet()
+        else if (!appForeground) showEdge(animated = true)
     }
     private val statusRunnable = object : Runnable {
         override fun run() {
@@ -119,20 +183,31 @@ class FloatingDotService : Service() {
         if (intent?.action == ACTION_FOREGROUND) {
             appForeground = intent.getBooleanExtra(EXTRA_FOREGROUND, false)
             if (appForeground) {
-                handler.removeCallbacks(idleRunnable)
-                stopListening()
-                root?.visibility = View.GONE
-                hideCancelZone()
+                // AP 到前台：普通光点/小窗隐藏；底部唤醒窗是用户刚喊出来的，
+                // 不因为 AP 本来就在前台就被掐掉（以前再喊没反应就是这个门）。
+                // 通话胶囊回 AP 也隐藏（主界面有通话胶囊），但模式留着，
+                // 切出去立刻回来，不用重新开窗。
+                if (mode != Mode.WAKE) {
+                    handler.removeCallbacks(idleRunnable)
+                    if (mode != Mode.CALL) stopListening()
+                    root?.visibility = View.GONE
+                    hideCancelZone()
+                }
             } else {
                 root?.visibility = View.VISIBLE
-                // 回后台先贴边半隐藏，不挡当前应用
-                if (root != null && !wakeMode) showEdge(animated = false)
+                when {
+                    mode == Mode.CALL -> showCallSheet()
+                    // 回后台先贴边半隐藏，不挡当前应用；唤醒窗展开中不收
+                    root != null && !wakeMode && mode != Mode.WAKE ->
+                        showEdge(animated = false)
+                }
             }
             return START_STICKY
         }
         val wakeAction = intent?.action == ACTION_WAKE_PANEL ||
             intent?.action == ACTION_WAKE_LISTEN ||
             intent?.action == ACTION_WAKE_FINAL
+        val callAction = intent?.action == ACTION_CALL_OVERLAY
         if (root == null) {
             val prefs = getSharedPreferences("lite", MODE_PRIVATE)
             sideRight = prefs.getBoolean(KEY_SIDE_RIGHT, true)
@@ -160,8 +235,20 @@ class FloatingDotService : Service() {
             running = true
             handler.post(statusRunnable)
         }
+        if (callAction) {
+            // 通话开始先把胶囊备好：AP 前台先藏着，切到别的应用
+            // 边找边问时由前后台切换显示出来。
+            appForeground = intent?.getBooleanExtra(EXTRA_FOREGROUND, true)
+                ?: true
+            mode = Mode.CALL
+            refreshCallSheet()
+            root?.visibility = if (appForeground) View.GONE else View.VISIBLE
+            if (!appForeground) showCallSheet()
+            return START_STICKY
+        }
         if (wakeAction) {
-            appForeground = false
+            // AP 在前台也弹底部胶囊，不改 appForeground 状态，
+            // 关窗时才知道该隐藏还是贴边
             root?.visibility = View.VISIBLE
             when (intent?.action) {
                 ACTION_WAKE_PANEL -> showWakePanelInternal(pendingWakePartial)
@@ -196,6 +283,10 @@ class FloatingDotService : Service() {
         if (Build.VERSION.SDK_INT >= 30) {
             frame.setOnApplyWindowInsetsListener { _, insets ->
                 imeBottomInset = insets.getInsets(WindowInsets.Type.ime()).bottom
+                if (mode == Mode.WAKE) {
+                    val h = wakeH()
+                    moveTo(dp(8), wakeY(h), wakeW, h, false)
+                }
                 insets
             }
         }
@@ -208,10 +299,20 @@ class FloatingDotService : Service() {
         frame.addView(mini, FrameLayout.LayoutParams(
             FrameLayout.LayoutParams.MATCH_PARENT,
             FrameLayout.LayoutParams.MATCH_PARENT))
+        val sheet = buildWakeSheet()
+        frame.addView(sheet, FrameLayout.LayoutParams(
+            FrameLayout.LayoutParams.MATCH_PARENT,
+            FrameLayout.LayoutParams.MATCH_PARENT))
+        val call = buildCallSheet()
+        frame.addView(call, FrameLayout.LayoutParams(
+            FrameLayout.LayoutParams.MATCH_PARENT,
+            FrameLayout.LayoutParams.MATCH_PARENT))
         frame.addView(glass, FrameLayout.LayoutParams(dotW, dotH))
         root = frame
         orb = glass
         panel = mini
+        wakeSheet = sheet
+        callSheet = call
 
         val lp = WindowManager.LayoutParams(
             edgeW, edgeH,
@@ -285,7 +386,11 @@ class FloatingDotService : Service() {
         header.addView(titleBox, LinearLayout.LayoutParams(
             0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
         header.addView(smallButton("收起") { showEdge(animated = true) })
-        header.addView(smallButton("×") { stopSelf() })
+        header.addView(smallButton("×") {
+            // 用户自己关的：守护不要再把它拉回来
+            PermissionGuard.setFloatingDesired(this, false)
+            stopSelf()
+        })
         attachDrag(header, fromPanel = true)
         box.addView(header)
 
@@ -410,6 +515,499 @@ class FloatingDotService : Service() {
         return box
     }
 
+
+    /**
+     * 小 Bixby 底部胶囊窗（用户截图同款）：倾听时只有底部一条胶囊
+     * （云朵 + 正在倾听…/实时文字 + 键盘键），听完向上展开成气泡窗
+     * （右蓝气泡是你说的、左白气泡是回答、底部胶囊变正在响应/打字）。
+     * 不再用侧边小窗接唤醒，也不听完就把 AP 拉到前台。
+     */
+    private fun buildWakeSheet(): LinearLayout {
+        val box = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(14), dp(6), dp(14), dp(12))
+            background = GradientDrawable(
+                GradientDrawable.Orientation.TL_BR,
+                intArrayOf(
+                    Color.argb(244, 248, 250, 252),
+                    Color.argb(236, 224, 238, 252),
+                    Color.argb(240, 255, 228, 240)
+                )
+            ).apply {
+                cornerRadius = dp(32).toFloat()
+                setStroke(max(1, dp(1)), Color.argb(200, 255, 255, 255))
+            }
+            elevation = dp(12).toFloat()
+            visibility = View.GONE
+            isClickable = true
+        }
+        // 顶部小横条：往下拖收起（Bixby 同款），点一下也收
+        var handleDownY = 0f
+        val handle = View(this).apply {
+            background = GradientDrawable().apply {
+                cornerRadius = dp(3).toFloat()
+                setColor(Color.argb(120, 130, 145, 165))
+            }
+            contentDescription = "收起唤醒窗"
+            setOnTouchListener { _, e ->
+                when (e.actionMasked) {
+                    MotionEvent.ACTION_DOWN -> { handleDownY = e.rawY; true }
+                    MotionEvent.ACTION_MOVE -> {
+                        if (e.rawY - handleDownY > dp(56)) closeWakeSheet()
+                        true
+                    }
+                    MotionEvent.ACTION_UP -> {
+                        if (e.rawY - handleDownY <= dp(8)) closeWakeSheet()
+                        true
+                    }
+                    else -> false
+                }
+            }
+        }
+        box.addView(handle, LinearLayout.LayoutParams(dp(46), dp(5)).apply {
+            gravity = Gravity.CENTER_HORIZONTAL
+            bottomMargin = dp(8)
+        })
+
+        val content = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            visibility = View.GONE
+        }
+        wakeContent = content
+        // 右蓝气泡（你说的）+ 暂停键，像截图里那颗 ⏸
+        val userRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+        }
+        userRow.addView(View(this), LinearLayout.LayoutParams(0, dp(1), 1f))
+        val mine = TextView(this).apply {
+            setTextColor(Color.WHITE)
+            textSize = 16f
+            setLineSpacing(0f, 1.18f)
+            setPadding(dp(16), dp(11), dp(16), dp(11))
+            maxWidth = max(dp(160), wakeW - dp(120))
+            background = GradientDrawable(
+                GradientDrawable.Orientation.LEFT_RIGHT,
+                intArrayOf(Color.rgb(86, 156, 245), Color.rgb(64, 132, 240))
+            ).apply { cornerRadius = dp(22).toFloat() }
+        }
+        wakeUserBubble = mine
+        userRow.addView(mine, LinearLayout.LayoutParams(
+            LinearLayout.LayoutParams.WRAP_CONTENT,
+            LinearLayout.LayoutParams.WRAP_CONTENT))
+        val pause = TextView(this).apply {
+            text = "⏸"
+            gravity = Gravity.CENTER
+            setTextColor(Color.rgb(52, 70, 92))
+            textSize = 15f
+            background = GradientDrawable().apply {
+                shape = GradientDrawable.OVAL
+                setColor(Color.argb(235, 255, 255, 255))
+                setStroke(max(1, dp(1)), Color.argb(150, 190, 205, 225))
+            }
+            setOnClickListener { pauseWake() }
+        }
+        wakePauseBtn = pause
+        userRow.addView(pause, LinearLayout.LayoutParams(dp(40), dp(40)).apply {
+            leftMargin = dp(10)
+        })
+        content.addView(userRow)
+
+        val answer = TextView(this).apply {
+            setTextColor(Color.rgb(36, 52, 71))
+            textSize = 16f
+            setLineSpacing(0f, 1.22f)
+            setPadding(dp(16), dp(12), dp(16), dp(12))
+            background = bubbleBg(mine = false)
+        }
+        wakeAnswer = answer
+        content.addView(answer, LinearLayout.LayoutParams(
+            LinearLayout.LayoutParams.WRAP_CONTENT,
+            LinearLayout.LayoutParams.WRAP_CONTENT).apply {
+            gravity = Gravity.START
+            rightMargin = dp(44)
+            topMargin = dp(12)
+        })
+
+        // 危险工具确认行：确认/取消都在窗里，不拉 AP
+        val confirmRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            setPadding(0, dp(10), 0, 0)
+            visibility = View.GONE
+        }
+        wakeConfirmRow = confirmRow
+        confirmRow.addView(actionButton("取消") {
+            val pending = pendingWakeTool
+            pendingWakeTool = null
+            confirmRow.visibility = View.GONE
+            if (pending != null) finishWake(wakeGen, pending.third,
+                "已取消，未执行。")
+        }, LinearLayout.LayoutParams(0, dp(40), 1f))
+        confirmRow.addView(actionButton("确认执行") {
+            val pending = pendingWakeTool ?: return@actionButton
+            pendingWakeTool = null
+            confirmRow.visibility = View.GONE
+            runWakeTool(pending.first, pending.third, wakeGen, pending.second)
+        }, LinearLayout.LayoutParams(0, dp(40), 1.4f).apply {
+            leftMargin = dp(8)
+        })
+        content.addView(confirmRow)
+
+        // 答完的顺手入口：再说一句不用重新喊唤醒词
+        val chips = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            setPadding(0, dp(12), 0, dp(2))
+            visibility = View.GONE
+        }
+        wakeChipsRow = chips
+        chips.addView(smallButton("🎙 再说一句") {
+            startListening(wake = true, retry = 1)
+        }, LinearLayout.LayoutParams(
+            LinearLayout.LayoutParams.WRAP_CONTENT, dp(34)))
+        chips.addView(smallButton("打开 Aperio") { openAperioFromWake() },
+            LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.WRAP_CONTENT, dp(34)).apply {
+                leftMargin = dp(8)
+            })
+        content.addView(chips)
+
+        val scroll = ScrollView(this).apply {
+            isVerticalScrollBarEnabled = false
+            addView(content)
+        }
+        box.addView(scroll, LinearLayout.LayoutParams(
+            LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f))
+
+        // 底部胶囊：云朵 + 倾听/响应/打字 + 键盘（或发送/暂停）键
+        val capsule = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(dp(8), dp(6), dp(8), dp(6))
+            background = GradientDrawable(
+                GradientDrawable.Orientation.LEFT_RIGHT,
+                intArrayOf(
+                    Color.argb(235, 255, 255, 255),
+                    Color.argb(225, 214, 236, 255),
+                    Color.argb(232, 255, 214, 233)
+                )
+            ).apply {
+                cornerRadius = dp(28).toFloat()
+                setStroke(max(1, dp(1)), Color.argb(180, 255, 255, 255))
+            }
+        }
+        capsule.addView(GlassOrbView(this).apply {
+            edgeMode = false
+            contentDescription = "小云朵"
+        }, LinearLayout.LayoutParams(dp(54), dp(38)))
+        val input = EditText(this).apply {
+            hint = "正在倾听..."
+            setTextColor(Color.rgb(36, 52, 71))
+            setHintTextColor(Color.argb(170, 90, 120, 150))
+            textSize = 16f
+            maxLines = 2
+            setPadding(dp(8), dp(6), dp(8), dp(6))
+            background = GradientDrawable().apply {
+                cornerRadius = dp(22).toFloat()
+                setColor(Color.TRANSPARENT)
+            }
+            imeOptions = EditorInfo.IME_ACTION_SEND
+            setOnEditorActionListener { _, actionId, _ ->
+                if (actionId == EditorInfo.IME_ACTION_SEND) {
+                    sendTypedFromWake(); true
+                } else false
+            }
+            addTextChangedListener(object : TextWatcher {
+                override fun beforeTextChanged(s: CharSequence?, a: Int, b: Int, c: Int) {}
+                override fun onTextChanged(s: CharSequence?, a: Int, b: Int, c: Int) {
+                    refreshWakeCapsuleBtn()
+                }
+                override fun afterTextChanged(s: Editable?) {}
+            })
+            setOnFocusChangeListener { _, has ->
+                // 点输入框打字 = 不听了，停听并恢复待命，不让两边抢麦
+                if (has && listening) {
+                    stopListening()
+                    wakeInput?.hint = "输入文字…"
+                }
+            }
+        }
+        wakeInput = input
+        capsule.addView(input, LinearLayout.LayoutParams(0,
+            LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
+        val btn = TextView(this).apply {
+            text = "⏸"
+            gravity = Gravity.CENTER
+            setTextColor(Color.rgb(52, 70, 92))
+            textSize = 16f
+            background = GradientDrawable().apply {
+                cornerRadius = dp(20).toFloat()
+                setColor(Color.argb(170, 255, 255, 255))
+                setStroke(max(1, dp(1)), Color.argb(140, 190, 205, 225))
+            }
+            setOnClickListener {
+                when {
+                    listening || sending -> pauseWake()
+                    wakeInput?.text?.toString()?.isNotBlank() == true ->
+                        sendTypedFromWake()
+                    else -> focusWakeInput()
+                }
+            }
+        }
+        wakeCapsuleBtn = btn
+        capsule.addView(btn, LinearLayout.LayoutParams(dp(52), dp(40)))
+        box.addView(capsule, LinearLayout.LayoutParams(
+            LinearLayout.LayoutParams.MATCH_PARENT,
+            LinearLayout.LayoutParams.WRAP_CONTENT).apply { topMargin = dp(8) })
+        return box
+    }
+
+    /**
+     * 通话小胶囊（切到别的应用时显示）：状态 + 看屏开关 + 挂断。
+     * 只占右下角一小条，不挡正在找的页面；点外面不收，挂断才走。
+     */
+    private fun buildCallSheet(): LinearLayout {
+        val box = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(dp(10), dp(6), dp(8), dp(6))
+            background = GradientDrawable(
+                GradientDrawable.Orientation.LEFT_RIGHT,
+                intArrayOf(
+                    Color.argb(242, 248, 252, 255),
+                    Color.argb(232, 214, 236, 255),
+                    Color.argb(238, 255, 220, 235)
+                )
+            ).apply {
+                cornerRadius = dp(29).toFloat()
+                setStroke(max(1, dp(1)), Color.argb(190, 255, 255, 255))
+            }
+            elevation = dp(10).toFloat()
+            visibility = View.GONE
+            isClickable = true
+        }
+        box.addView(GlassOrbView(this).apply {
+            edgeMode = false
+            contentDescription = "通话中"
+        }, LinearLayout.LayoutParams(dp(42), dp(30)))
+        val status = TextView(this).apply {
+            text = "通话中 · 听你说…"
+            setTextColor(Color.rgb(36, 52, 71))
+            textSize = 12f
+            maxLines = 2
+            setPadding(dp(6), 0, dp(6), 0)
+        }
+        callStatusView = status
+        box.addView(status, LinearLayout.LayoutParams(
+            0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
+        val screenBtn = TextView(this).apply {
+            gravity = Gravity.CENTER
+            textSize = 12f
+            typeface = Typeface.DEFAULT_BOLD
+            setPadding(dp(9), dp(7), dp(9), dp(7))
+            setOnClickListener { runCatching { onCallToggleScreen?.invoke() } }
+        }
+        callScreenBtn = screenBtn
+        box.addView(screenBtn)
+        box.addView(TextView(this).apply {
+            text = "挂断"
+            gravity = Gravity.CENTER
+            setTextColor(Color.WHITE)
+            textSize = 12f
+            typeface = Typeface.DEFAULT_BOLD
+            setPadding(dp(10), dp(7), dp(10), dp(7))
+            background = GradientDrawable().apply {
+                cornerRadius = dp(18).toFloat()
+                setColor(Color.rgb(255, 122, 107))
+            }
+            setOnClickListener { runCatching { onCallHangup?.invoke() } }
+        }, LinearLayout.LayoutParams(
+            LinearLayout.LayoutParams.WRAP_CONTENT,
+            LinearLayout.LayoutParams.WRAP_CONTENT).apply {
+            leftMargin = dp(6)
+        })
+        return box
+    }
+
+    private fun refreshCallSheet() {
+        callStatusView?.text = callOverlayStatus.ifBlank { "通话中 · 听你说…" }
+        callScreenBtn?.apply {
+            text = if (callOverlayScreenOn) "👁 看屏开" else "看屏关"
+            setTextColor(if (callOverlayScreenOn)
+                Color.WHITE else Color.rgb(71, 96, 128))
+            background = GradientDrawable().apply {
+                cornerRadius = dp(18).toFloat()
+                setColor(if (callOverlayScreenOn)
+                    Color.rgb(91, 168, 230)
+                else Color.argb(170, 255, 255, 255))
+                setStroke(max(1, dp(1)), Color.argb(150, 190, 205, 225))
+            }
+        }
+    }
+
+    private fun showCallSheet() {
+        if (root == null) return
+        mode = Mode.CALL
+        handler.removeCallbacks(idleRunnable)
+        refreshCallSheet()
+        root?.visibility = View.VISIBLE
+        moveTo(max(dp(8), screenW - callW - dp(8)),
+            max(dp(36), screenH - callH - dp(14)), callW, callH, true)
+        applyModeVisuals()
+    }
+
+    /** 通话结束收胶囊：原本开着云朵就贴边，没开就整服务停掉。 */
+    private fun hideCallSheetInternal() {
+        if (mode != Mode.CALL) return
+        handler.removeCallbacks(idleRunnable)
+        when {
+            appForeground -> {
+                mode = Mode.EDGE
+                applyModeVisuals()
+                root?.visibility = View.GONE
+                if (!PermissionGuard.floatingDesired(this)) stopSelf()
+            }
+            PermissionGuard.floatingDesired(this) -> showEdge(animated = true)
+            else -> stopSelf()
+        }
+    }
+
+    private fun refreshWakeCapsuleBtn() {
+        wakeCapsuleBtn?.text = when {
+            listening || sending -> "⏸"
+            wakeInput?.text?.toString()?.isNotBlank() == true -> "发送"
+            else -> "⌨"
+        }
+    }
+
+    private fun focusWakeInput() {
+        val input = wakeInput ?: return
+        input.requestFocus()
+        runCatching {
+            getSystemService(InputMethodManager::class.java)
+                ?.showSoftInput(input, InputMethodManager.SHOW_IMPLICIT)
+        }
+    }
+
+    private fun hideWakeKeyboard() {
+        wakeInput?.let { input ->
+            runCatching {
+                getSystemService(InputMethodManager::class.java)
+                    ?.hideSoftInputFromWindow(input.windowToken, 0)
+            }
+            input.clearFocus()
+        }
+        imeBottomInset = 0
+    }
+
+    private fun openAperioFromWake() {
+        hideWakeKeyboard()
+        runCatching {
+            startActivity(Intent(this, MainActivity::class.java)
+                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or
+                    Intent.FLAG_ACTIVITY_CLEAR_TOP or
+                    Intent.FLAG_ACTIVITY_SINGLE_TOP))
+        }
+        // AP 到前台后普通光点隐藏；唤醒窗先收回贴边，不挡 AP
+        handler.postDelayed({
+            if (mode == Mode.WAKE && !listening && !sending) {
+                if (appForeground) {
+                    mode = Mode.EDGE
+                    applyModeVisuals()
+                    root?.visibility = View.GONE
+                } else showEdge(animated = true)
+            }
+        }, 600L)
+    }
+
+    /** 弹出/展开底部胶囊窗。expanded=false 只有倾听胶囊。 */
+    private fun showWakeSheet(expanded: Boolean) {
+        if (root == null) return
+        mode = Mode.WAKE
+        wakeExpanded = expanded
+        wakeContent?.visibility = if (expanded) View.VISIBLE else View.GONE
+        handler.removeCallbacks(idleRunnable)
+        val h = wakeH()
+        root?.visibility = View.VISIBLE
+        moveTo(dp(8), wakeY(h), wakeW, h, true)
+        applyModeVisuals()
+        refreshWakeCapsuleBtn()
+        if (expanded && !listening && !sending && pendingWakeTool == null)
+            scheduleIdle()
+    }
+
+    /** 收起唤醒窗：停听/取消请求、恢复待命，AP 前台就隐藏、后台贴边。 */
+    private fun closeWakeSheet() {
+        if (mode != Mode.WAKE) return
+        wakeGen++
+        wakeCall?.cancel(); wakeCall = null
+        pendingWakeTool = null
+        if (sending) Stop.stop()
+        sending = false
+        hideWakeKeyboard()
+        when {
+            listening -> stopListening()
+            wakeMode -> {
+                wakeMode = false
+                WakeService.cancelWakeSession()
+            }
+            else -> WakeService.resumeStandby()
+        }
+        wakeExpanded = false
+        if (appForeground) {
+            mode = Mode.EDGE
+            applyModeVisuals()
+            root?.visibility = View.GONE
+        } else showEdge(animated = true)
+    }
+
+    /** ⏸：停听/停响应，窗留着看已听到的，不关窗。 */
+    private fun pauseWake() {
+        when {
+            listening -> {
+                val heard = lastListenPartial.trim()
+                stopListening()
+                wakeUserBubble?.text = heard.ifBlank { "（已暂停）" }
+                wakeAnswer?.text = "已暂停。点「再说一句」接着说，或打字发给我。"
+                wakeInput?.apply { setText(""); hint = "输入文字…" }
+                wakeChipsRow?.visibility = View.VISIBLE
+                showWakeSheet(expanded = true)
+            }
+            sending -> {
+                wakeGen++
+                wakeCall?.cancel(); wakeCall = null
+                pendingWakeTool = null
+                wakeConfirmRow?.visibility = View.GONE
+                sending = false
+                Stop.stop()
+                wakeAnswer?.text = "已停止。"
+                wakeInput?.hint = "输入文字…"
+                wakeChipsRow?.visibility = View.VISIBLE
+                WakeService.resumeStandby()
+                refreshWakeCapsuleBtn()
+                scheduleIdle()
+            }
+            wakeMode -> {
+                // 唤醒服务同一轮还在听：掐掉那一轮，不让它听完又弹回来
+                wakeMode = false
+                WakeService.cancelWakeSession()
+                wakeUserBubble?.text = wakeInput?.text?.toString()
+                    ?.ifBlank { "（已暂停）" } ?: "（已暂停）"
+                wakeAnswer?.text = "已暂停。点「再说一句」接着说，或打字发给我。"
+                wakeInput?.apply { setText(""); hint = "输入文字…" }
+                wakeChipsRow?.visibility = View.VISIBLE
+                showWakeSheet(expanded = true)
+            }
+        }
+    }
+
+    private fun sendTypedFromWake() {
+        if (listening || sending) return
+        val text = wakeInput?.text?.toString()?.trim().orEmpty()
+        if (text.isEmpty()) { focusWakeInput(); return }
+        hideWakeKeyboard()
+        dispatchWakeFinalInternal(text)
+    }
+
     /** 对话气泡底：左白右蓝粉，一角小圆角当气泡尾。 */
     private fun bubbleBg(mine: Boolean) = GradientDrawable(
         GradientDrawable.Orientation.LEFT_RIGHT,
@@ -496,19 +1094,25 @@ class FloatingDotService : Service() {
         // 只有小窗需要键盘焦点；光点/贴边不抢焦点。
         // 小窗/完整光点时监听窗外点击（点外面收回贴边），贴边时不监听。
         lp.flags = when (mode) {
-            Mode.PANEL -> WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS or
+            Mode.PANEL, Mode.WAKE ->
+                WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS or
                 WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL or
                 WindowManager.LayoutParams.FLAG_WATCH_OUTSIDE_TOUCH
             Mode.DOT -> WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
                 WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS or
                 WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL or
                 WindowManager.LayoutParams.FLAG_WATCH_OUTSIDE_TOUCH
-            Mode.EDGE -> WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
+            Mode.EDGE, Mode.CALL ->
+                WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
                 WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS
         }
         panel?.visibility = if (mode == Mode.PANEL) View.VISIBLE else View.GONE
+        wakeSheet?.visibility = if (mode == Mode.WAKE) View.VISIBLE else View.GONE
+        callSheet?.visibility = if (mode == Mode.CALL) View.VISIBLE else View.GONE
         orb?.apply {
-            visibility = if (mode == Mode.PANEL) View.GONE else View.VISIBLE
+            visibility = if (mode == Mode.PANEL || mode == Mode.WAKE ||
+                mode == Mode.CALL)
+                View.GONE else View.VISIBLE
             edgeMode = mode == Mode.EDGE
             sideRight = this@FloatingDotService.sideRight
             layoutParams = FrameLayout.LayoutParams(
@@ -547,7 +1151,18 @@ class FloatingDotService : Service() {
 
     /** 点在小窗/完整光点外面：自动收回贴边。点键盘打字不收。 */
     private fun onOutsideTouch(e: MotionEvent) {
-        if (appForeground || mode == Mode.EDGE) return
+        if (mode == Mode.EDGE || mode == Mode.CALL) return
+        if (mode == Mode.WAKE) {
+            val imeTop = when {
+                imeBottomInset > 0 -> screenH - imeBottomInset
+                wakeInput?.hasFocus() == true -> screenH - dp(320)
+                else -> screenH
+            }
+            if (e.rawY >= imeTop) return
+            closeWakeSheet()
+            return
+        }
+        if (appForeground) return
         // 正在听时点外面：停听并恢复唤醒待命，不让麦克风悬着
         if (listening) stopListening()
         if (mode == Mode.PANEL) {
@@ -566,7 +1181,8 @@ class FloatingDotService : Service() {
     private fun scheduleIdle() {
         handler.removeCallbacks(idleRunnable)
         // 完整光点 4 秒没点就贴边；小窗 25 秒没操作收回
-        val delay = if (mode == Mode.PANEL) 25_000L else 4_000L
+        val delay = if (mode == Mode.PANEL || mode == Mode.WAKE)
+            25_000L else 4_000L
         handler.postDelayed(idleRunnable, delay)
     }
 
@@ -652,7 +1268,9 @@ class FloatingDotService : Service() {
                         sideRight = lp.x + lp.width / 2 >= screenW / 2
                         anchorY = clampY(lp.y, edgeH)
                         saveAnchor()
-                        if (fromPanel || mode == Mode.PANEL) showPanel(keepY = lp.y)
+                        if (mode == Mode.WAKE) showWakeSheet(wakeExpanded)
+                        else if (fromPanel || mode == Mode.PANEL)
+                            showPanel(keepY = lp.y)
                         else showDot()
                     } else if (!longPressed) {
                         scheduleIdle()
@@ -739,6 +1357,9 @@ class FloatingDotService : Service() {
 
     /** 拖到取消区松手：隐藏光点，发通知，点通知或去设置可重新开启。 */
     private fun hideByDragCancel() {
+        // 拖到取消区是用户主动隐藏：记为关，守护不自动拉回，
+        // 点通知或去设置重新开才恢复
+        PermissionGuard.setFloatingDesired(this, false)
         postReopenNotification()
         stopSelf()
     }
@@ -773,29 +1394,40 @@ class FloatingDotService : Service() {
     }
 
     // ---------- 长按说话 / 唤醒听一句 ----------
-    /** 唤醒命中先弹云朵窗：实时文字进右气泡，不等主界面拉起来。 */
+    /** 唤醒命中立刻弹底部胶囊（正在倾听...），同一轮识别接着听，
+     *  实时文字刷进胶囊；不拉 AP、不等主界面。 */
     private fun showWakePanelInternal(partial: String) {
+        // 上一轮还在响应/等确认时又喊唤醒：旧请求作废，不串话
+        wakeGen++
+        wakeCall?.cancel(); wakeCall = null
+        pendingWakeTool = null
+        sending = false
         wakeMode = true
         handler.removeCallbacks(idleRunnable)
-        showPanel()
-        handler.removeCallbacks(idleRunnable)
-        setStatus("小欧在听…")
-        setBody("说吧，文字会实时显示，听完自动发。")
-        userBubble?.apply {
-            text = partial.ifBlank { "小欧小欧 ✓" }
-            visibility = View.VISIBLE
+        wakeConfirmRow?.visibility = View.GONE
+        wakeChipsRow?.visibility = View.GONE
+        wakeAnswer?.text = ""
+        wakeUserBubble?.text = partial
+        wakeInput?.apply {
+            setText(partial)
+            hint = "正在倾听..."
+            setSelection(text.length)
         }
-        if (partial.isNotBlank()) inputView?.setText(partial)
-        scrollChatToBottom()
+        inputView?.setText(partial)
+        showWakeSheet(expanded = false)
+        refreshWakeCapsuleBtn()
     }
 
     private fun updateWakePartialInternal(text: String) {
         if (!wakeMode) return
+        if (mode != Mode.WAKE) showWakeSheet(expanded = false)
         if (text.isNotBlank()) {
-            userBubble?.apply { this.text = text; visibility = View.VISIBLE }
+            wakeInput?.apply {
+                setText(text)
+                hint = "正在倾听..."
+                setSelection(text.length)
+            }
             inputView?.setText(text)
-            inputView?.setSelection(text.length)
-            scrollChatToBottom()
         }
     }
 
@@ -803,67 +1435,434 @@ class FloatingDotService : Service() {
         chatScroll?.post { chatScroll?.fullScroll(View.FOCUS_DOWN) }
     }
 
-    /** 唤醒听完的去向不变：当前选 Muse 就在小窗发，否则交主界面
-     *  按当前模型/工具发送，不因为换了窗口就改道。 */
+    /**
+     * 唤醒听完：底部窗向上展开（右蓝气泡=你说的，左白气泡=回答），
+     * 就在窗里办完——直达工具真执行、普通聊天走当前模型、
+     * Muse 已配对走中转。以前非 Muse 一律拉起 AP，就是
+     * 「第一次直接打开 AP」；现在不拉 AP，答完立刻恢复待命，
+     * 马上能再喊，不用等抑制期过期。
+     */
     private fun dispatchWakeFinalInternal(text: String) {
         val clean = text.trim()
         wakeMode = false
+        val gen = ++wakeGen
+        wakeCall?.cancel(); wakeCall = null
+        pendingWakeTool = null
         if (clean.isEmpty()) {
-            setBody("没听清，再喊「小欧小欧」试一次。")
+            wakeUserBubble?.text = "（没听清）"
+            wakeAnswer?.text = "没听清，再喊「小欧小欧」试一次，" +
+                "或点「再说一句」。"
+            wakeInput?.apply { setText(""); hint = "输入文字…" }
+            wakeChipsRow?.visibility = View.VISIBLE
+            showWakeSheet(expanded = true)
             WakeService.resumeStandby()
             scheduleIdle()
             return
         }
+        Stop.reset()
+        sending = true
+        handler.removeCallbacks(idleRunnable)
+        wakeUserBubble?.text = clean
+        wakeAnswer?.text = "正在响应..."
+        wakeConfirmRow?.visibility = View.GONE
+        wakeChipsRow?.visibility = View.GONE
+        wakeInput?.apply { setText(""); hint = "正在响应..." }
         userBubble?.apply { this.text = clean; visibility = View.VISIBLE }
         inputView?.setText(clean)
+        showWakeSheet(expanded = true)
+        refreshWakeCapsuleBtn()
         val store = Store(this)
         if (store.useMuseModel && MuseRelay.isPaired(store)) {
-            sendFromPanel()
+            sendFromPanel(wakeGen = gen)
         } else {
-            setStatus("听到了")
-            setBody("正在发给 Aperio…")
-            runCatching {
-                startActivity(Intent(this, MainActivity::class.java)
-                    .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or
-                        Intent.FLAG_ACTIVITY_CLEAR_TOP or
-                        Intent.FLAG_ACTIVITY_SINGLE_TOP)
-                    .putExtra(MainActivity.EXTRA_WAKE_TEXT, clean))
-            }.onFailure {
-                setBody("打开 Aperio 失败，这句还在输入框里，点发送发给 Muse 或打开 Aperio 再说。")
-                WakeService.resumeStandby()
-            }
-            handler.postDelayed({
-                if (!appForeground && !listening && !sending)
-                    showEdge(animated = true)
-            }, 900L)
+            processWakeInSheet(clean, gen)
         }
+    }
+
+    /** 窗内处理：先直达路由（纯聊天模型也能办事），命中危险类先确认，
+     *  没命中走当前模型聊天。路由/匹配可能扫应用，放后台不卡窗。 */
+    private fun processWakeInSheet(clean: String, gen: Int) {
+        Thread {
+            // 冷启动唤醒时主界面没跑过、内置插件还没注册：
+            // 直达工具清单会缺一大半（时间/搜索/打开应用都靠插件包）
+            if (PluginRegistry.manifests().isEmpty()) {
+                runCatching { BuiltinPlugins.registerAll(this, 145) }
+            }
+            val tool = runCatching {
+                DirectRouter.route(clean,
+                    defaultTools() + PluginRegistry.activeTools())
+            }.getOrNull()
+            handler.post {
+                if (gen != wakeGen || destroyed) return@post
+                when {
+                    tool == null -> modelWakeChat(clean, gen)
+                    tool.risk == Risk.BLOCK -> finishWake(gen, clean,
+                        "「${tool.name}」属于禁止操作，Aperio 不执行。")
+                    tool.risk == Risk.CONFIRM &&
+                        tool.nameEn in listOf("generate_image",
+                            "generate_video") &&
+                        (tool.describe(clean).startsWith("现在没有能") ||
+                            tool.describe(clean).startsWith("还没说清")) ->
+                        finishWake(gen, clean, tool.describe(clean))
+                    tool.risk == Risk.CONFIRM -> {
+                        pendingWakeTool = Triple(tool, clean, clean)
+                        wakeAnswer?.text = "需要你确认：${tool.describe(clean)}"
+                        wakeInput?.hint = "等你确认…"
+                        wakeConfirmRow?.visibility = View.VISIBLE
+                        refreshWakeCapsuleBtn()
+                    }
+                    else -> runWakeTool(tool, clean, gen)
+                }
+            }
+        }.start()
+    }
+
+    private fun runWakeTool(tool: Tool, clean: String, gen: Int,
+                            argText: String = clean) {
+        sending = true
+        wakeAnswer?.text = "正在做：${tool.name}…"
+        wakeInput?.hint = "正在响应..."
+        refreshWakeCapsuleBtn()
+        // 长工具进度（生成视频等）刷进小窗，不干等
+        val unlisten = ToolProgress.listen { text ->
+            handler.post {
+                if (gen == wakeGen && !destroyed) {
+                    wakeAnswer?.text = text
+                    wakeInput?.hint = text
+                }
+            }
+        }
+        Thread {
+            val r = runToolSafely(tool, this, argText)
+            handler.post {
+                unlisten()
+                if (gen != wakeGen || destroyed) return@post
+                val answer = r.text.ifBlank {
+                    if (r.ok) "办好了。" else "没办成，再试一次。"
+                }
+                finishWake(gen, clean, answer)
+                // 打开应用/导航这类：结果看一眼就收窗，不挡刚打开的应用
+                if (r.ok && (tool.name.contains("打开") ||
+                        tool.name == "开应用" || tool.name == "导航" ||
+                        tool.name == "拨号" || tool.name == "发短信" ||
+                        tool.name == "分享文字" || tool.name == "新建日程")) {
+                    handler.postDelayed({
+                        if (gen == wakeGen && mode == Mode.WAKE &&
+                            !listening && !sending) closeWakeSheet()
+                    }, 1400L)
+                }
+            }
+        }.start()
+    }
+
+    /** 没命中直达：当前模型在窗里答。云端走已配接口（不带工具，
+     *  直达已先筛过，模型不许把工具写成文字冒充执行），
+     *  本地模型走本机推理，Muse 网页明说去网页发。 */
+    private fun modelWakeChat(clean: String, gen: Int) {
+        val store = Store(this)
+        if (store.useMuseModel) {
+            finishWake(gen, clean,
+                "现在选的是 Muse 网页，唤醒窗不能直接发到网页里。" +
+                    "点「打开 Aperio」在网页里发，或切回普通模型再喊我。")
+            return
+        }
+        val system = "你是 Aperio，在手机底部小窗里用中文简洁回答。" +
+            "你这次没有工具：不能搜索、打开应用或执行操作，" +
+            "禁止写「工具·…」冒充调用；用户要办事时请他说直达触发词" +
+            "（如「搜索…」「打开…」「现在几点」）。失败和办不了都明说。"
+        val history = runCatching { store.loadHistory() }
+            .getOrDefault(emptyList()).takeLast(12).map { m ->
+                if (m.role == "assistant") m.copy(
+                    text = FakeToolCallGuard.sanitizeAssistantHistory(m.text))
+                else m
+            } + Msg("user", clean)
+        if (store.useLocalModel) {
+            val reply = StringBuilder()
+            LocalEngine.chat(store.localModelPath, history, system,
+                onChunk = { chunk ->
+                    handler.post {
+                        if (gen != wakeGen || destroyed) return@post
+                        reply.append(chunk)
+                        wakeAnswer?.text = reply.toString()
+                    }
+                },
+                onDone = {
+                    handler.post {
+                        if (gen != wakeGen || destroyed) return@post
+                        val text = reply.toString().trim()
+                        finishWake(gen, clean, when {
+                            text.isEmpty() -> "本地模型没返回内容，换个说法再试。"
+                            FakeToolCallGuard.looksLike(text, clean) ->
+                                FakeToolCallGuard.replacement
+                            else -> text
+                        })
+                    }
+                },
+                onErr = { err ->
+                    handler.post {
+                        if (gen != wakeGen || destroyed) return@post
+                        finishWake(gen, clean, err)
+                    }
+                })
+            return
+        }
+        // 自动工具路由：纯聊天 + toolcall 已配对时，唤醒窗也先自动选
+        // 工具、聊天模型说话；当前选中 toolcall 也不用先切回聊天模型
+        val route = AutoToolRouter.resolve(store)
+        if (route != null) {
+            routeWakeChat(store, route, clean, gen, history)
+            return
+        }
+        if (store.apiKey.isBlank() || store.model.isBlank() ||
+            !store.baseUrl.startsWith("https://")) {
+            finishWake(gen, clean,
+                "模型还没配好：打开 Aperio 在模型配置里填接口、密钥、模型，" +
+                    "配好后喊我就能直接答。直达说法（如「现在几点」）现在就能用。")
+            return
+        }
+        if (ModelToolSupport.isToolOnlyModel(store.baseUrl, store.model)) {
+            // toolcall 只回工具选择、不能聊天，纯聊天请求注定被拒，明说不假失败
+            finishWake(gen, clean,
+                "当前模型「" + store.model + "」只回工具选择、不能聊天，" +
+                    "切到聊天模型再喊我。直达说法（如「现在几点」）现在就能用。")
+            return
+        }
+        wakeChatRequest(store.baseUrl, store.model, store.apiKey,
+            system, history, clean, gen)
+    }
+
+    /**
+     * 唤醒窗自动路由：toolcall 先选工具。选了安全工具就在窗里真执行，
+     * 要确认的在窗里确认，选不用工具/路由没连上就聊天模型直接答；
+     * 当前选中 toolcall 时借配对的聊天配置说话，不明说切模型。
+     */
+    private fun routeWakeChat(store: Store, route: AutoToolRouter.Route,
+                              clean: String, gen: Int, history: List<Msg>) {
+        wakeAnswer?.text = "正在自动选工具（" + route.router.label + "）…"
+        Thread {
+            if (PluginRegistry.manifests().isEmpty()) {
+                runCatching { BuiltinPlugins.registerAll(this, 145) }
+            }
+            val tools = defaultTools() + PluginRegistry.activeTools()
+            val pick = AutoToolRouter.pick(
+                store, route, tools, history.dropLast(1), clean)
+            handler.post {
+                if (gen != wakeGen || destroyed) return@post
+                fun chat(extraSystem: String) {
+                    wakeChatRequest(
+                        route.chat.profile.baseUrl, route.chat.profile.model,
+                        route.chat.apiKey(store),
+                        "你是 Aperio，在手机底部小窗里用中文简洁回答。" +
+                            extraSystem,
+                        history, clean, gen)
+                }
+                when (pick) {
+                    is AutoToolRouter.Pick.NoTool -> chat(
+                        "工具路由已检查：这句不需要工具，直接正常回答。" +
+                            "禁止写「工具·…」冒充调用。")
+                    is AutoToolRouter.Pick.Failed -> chat(
+                        "这次工具路由没连上、没有工具结果：正常回答；" +
+                            "用户要办事时明说这次没办成，请他说直达触发词。" +
+                            "禁止写「工具·…」冒充调用。")
+                    is AutoToolRouter.Pick.Tool -> {
+                        val hit = toolFromModelCall(
+                            tools, pick.nameEn, pick.argsJson, clean)
+                        when {
+                            hit == null -> chat(
+                                "工具路由选的工具识别不了、没有执行：" +
+                                    "正常回答，要办事请用户说直达触发词。" +
+                                    "禁止冒充调用。")
+                            hit.first.risk == Risk.BLOCK -> finishWake(
+                                gen, clean,
+                                "自动选的「" + hit.first.name +
+                                    "」属于禁止操作，未执行。")
+                            gateDecision(hit.first) ==
+                                GateDecision.RUN_DIRECT ->
+                                runWakeTool(hit.first, clean, gen, hit.second)
+                            hit.first.nameEn in listOf(
+                                "generate_image", "generate_video") &&
+                                (hit.first.describe(hit.second)
+                                    .startsWith("现在没有能") ||
+                                    hit.first.describe(hit.second)
+                                        .startsWith("还没说清")) ->
+                                finishWake(gen, clean,
+                                    hit.first.describe(hit.second))
+                            else -> {
+                                pendingWakeTool = Triple(hit.first, hit.second, clean)
+                                wakeAnswer?.text = "需要你确认：" +
+                                    hit.first.describe(hit.second)
+                                wakeInput?.hint = "等你确认…"
+                                wakeConfirmRow?.visibility = View.VISIBLE
+                                refreshWakeCapsuleBtn()
+                            }
+                        }
+                    }
+                }
+            }
+        }.start()
+    }
+
+    /** 唤醒窗云端聊天请求（当前配置或自动路由借的聊天配置共用）。 */
+    private fun wakeChatRequest(baseUrl: String, model: String,
+                                apiKey: String, system: String,
+                                history: List<Msg>, clean: String, gen: Int) {
+        val arr = JSONArray()
+        arr.put(JSONObject().put("role", "system").put("content", system))
+        history.forEach { m ->
+            arr.put(JSONObject().put("role", m.role).put("content", m.text))
+        }
+        val body = JSONObject().put("model", model)
+            .put("messages", arr).put("stream", false)
+            .put("max_tokens", 1024)
+        val req = Request.Builder()
+            .url(chatCompletionsUrl(baseUrl))
+            .header("Authorization", "Bearer " + apiKey.trim())
+            .post(body.toString()
+                .toRequestBody("application/json".toMediaType()))
+            .build()
+        val client = SharedHttp.base.newBuilder()
+            .connectTimeout(15, TimeUnit.SECONDS)
+            .readTimeout(90, TimeUnit.SECONDS)
+            .writeTimeout(30, TimeUnit.SECONDS)
+            .build()
+        val call = client.newCall(req)
+        wakeCall = call
+        call.enqueue(object : Callback {
+            override fun onFailure(c: Call, e: IOException) {
+                handler.post {
+                    if (gen != wakeGen || destroyed) return@post
+                    finishWake(gen, clean,
+                        "连不上模型接口，检查网络或模型配置，再喊我试一次。")
+                }
+            }
+            override fun onResponse(c: Call, r: Response) {
+                val answer = r.use {
+                    if (!r.isSuccessful) {
+                        "模型接口返回失败（${r.code}），检查密钥、模型名和额度。"
+                    } else {
+                        val raw = runCatching {
+                            SharedHttp.limited(r, 2L * 1024 * 1024)
+                        }.getOrNull()
+                        val content = runCatching {
+                            val msg = JSONObject(raw.orEmpty())
+                                .getJSONArray("choices").getJSONObject(0)
+                                .getJSONObject("message")
+                            val c0 = msg.opt("content")
+                            when (c0) {
+                                is String -> c0
+                                is JSONArray -> buildString {
+                                    for (i in 0 until c0.length()) {
+                                        append(c0.optJSONObject(i)
+                                            ?.optString("text").orEmpty())
+                                    }
+                                }
+                                else -> ""
+                            }
+                        }.getOrDefault("")
+                        when {
+                            content.isBlank() ->
+                                "模型没返回内容，换个说法或检查模型配置。"
+                            FakeToolCallGuard.looksLike(content, clean) ->
+                                FakeToolCallGuard.replacement
+                            else -> content.trim()
+                        }
+                    }
+                }
+                handler.post {
+                    if (gen != wakeGen || destroyed) return@post
+                    finishWake(gen, clean, answer)
+                }
+            }
+        })
+    }
+
+    /** 一轮答完：展开窗留着看、存进对话历史、立刻恢复唤醒待命，
+     *  不等 15 秒抑制期——马上再喊「小欧小欧」就能接着来。 */
+    private fun finishWake(gen: Int, userText: String, answer: String) {
+        if (gen != wakeGen || destroyed) return
+        sending = false
+        wakeCall = null
+        pendingWakeTool = null
+        wakeConfirmRow?.visibility = View.GONE
+        // 生成结果的相册 URI 标记只进历史气泡，小窗里不显示一串地址
+        wakeAnswer?.text = answer.replace(
+            Regex("\\n?\\[生成(图片|视频)：[^\\]]+\\]"),
+            "\n（回 Aperio 对话里可直接看）")
+        wakeInput?.apply { setText(""); hint = "输入文字…" }
+        wakeChipsRow?.visibility = View.VISIBLE
+        if (mode == Mode.WAKE) showWakeSheet(expanded = true)
+        if (wakeSavedGen != gen && userText.isNotBlank()) {
+            wakeSavedGen = gen
+            runCatching {
+                val store = Store(this)
+                store.saveHistory(store.loadHistory() +
+                    Msg("user", userText) + Msg("assistant", answer))
+            }
+        }
+        WakeService.resumeStandby()
+        refreshWakeCapsuleBtn()
+        scheduleIdle()
     }
 
     private fun startListening(wake: Boolean = false, retry: Int = 0) {
         if (sending) return
         wakeMode = wake
         wakeRetryLeft = retry
+        if (wake) {
+            // 窗里听这一句期间待命录音先停，不抢麦、不重复触发确认识别
+            WakeService.pauseStandby()
+            wakeGen++
+            wakeCall?.cancel(); wakeCall = null
+            pendingWakeTool = null
+        }
         if (checkSelfPermission(Manifest.permission.RECORD_AUDIO) !=
             PackageManager.PERMISSION_GRANTED) {
-            showPanel()
-            setBody("还没给麦克风权限。打开 Aperio，在权限页允许麦克风后再说话。")
-            if (wake) { wakeMode = false; WakeService.resumeStandby() }
+            if (wake) {
+                wakeMode = false
+                wakeUserBubble?.text = "（没给麦克风权限）"
+                wakeAnswer?.text = "还没给麦克风权限。打开 Aperio，" +
+                    "在权限页允许麦克风后再喊我。"
+                wakeChipsRow?.visibility = View.VISIBLE
+                showWakeSheet(expanded = true)
+                WakeService.resumeStandby()
+                scheduleIdle()
+            } else {
+                showPanel()
+                setBody("还没给麦克风权限。打开 Aperio，在权限页允许麦克风后再说话。")
+            }
             return
         }
         if (!SpeechRecognizer.isRecognitionAvailable(this)) {
-            showPanel()
-            setBody("本机没有可用的语音识别服务，先打字吧。")
-            if (wake) { wakeMode = false; WakeService.resumeStandby() }
+            if (wake) {
+                wakeMode = false
+                wakeUserBubble?.text = "（识别不可用）"
+                wakeAnswer?.text = "本机没有可用的语音识别服务，先打字吧。"
+                wakeChipsRow?.visibility = View.VISIBLE
+                showWakeSheet(expanded = true)
+                WakeService.resumeStandby()
+                scheduleIdle()
+            } else {
+                showPanel()
+                setBody("本机没有可用的语音识别服务，先打字吧。")
+            }
             return
         }
-        showPanel()
+        if (wake) {
+            wakeConfirmRow?.visibility = View.GONE
+            wakeChipsRow?.visibility = View.GONE
+            wakeAnswer?.text = ""
+            wakeInput?.apply { setText(""); hint = "正在倾听..." }
+            showWakeSheet(expanded = false)
+        } else showPanel()
         handler.removeCallbacks(idleRunnable)
         if (listening) {
             listenGen++
             runCatching { recognizer?.cancel() }
+            runCatching { recognizer?.destroy() }; recognizer = null
         }
         listening = true
         lastListenPartial = ""
+        refreshWakeCapsuleBtn()
         setStatus(if (wake) "小欧在听…" else "正在听…")
         setBody(if (wake) "说吧，文字会实时显示，听完自动发。"
             else "说吧，听完自动发给 Muse。")
@@ -877,8 +1876,14 @@ class FloatingDotService : Service() {
                 .also { recognizer = it }
         } catch (_: Exception) {
             listening = false
-            setBody("语音识别启动失败，先打字吧。")
-            if (wake) { wakeMode = false; WakeService.resumeStandby() }
+            if (wake) {
+                wakeMode = false
+                wakeUserBubble?.text = "（没听成）"
+                wakeAnswer?.text = "语音识别启动失败，先打字吧，或再喊我一次。"
+                wakeChipsRow?.visibility = View.VISIBLE
+                showWakeSheet(expanded = true)
+                WakeService.resumeStandby()
+            } else setBody("语音识别启动失败，先打字吧。")
             scheduleIdle()
             return
         }
@@ -891,30 +1896,42 @@ class FloatingDotService : Service() {
             override fun onError(error: Int) {
                 if (myGen != listenGen) return
                 listening = false
-                if (error == SpeechRecognizer.ERROR_RECOGNIZER_BUSY) {
-                    runCatching { recognizer?.destroy() }; recognizer = null
-                }
+                // 每轮结束就销毁识别器释放麦克风/会话：复用已取消的
+                // 实例下一轮常报忙/客户端错，就是再喊没反应的来源之一
+                runCatching { recognizer?.destroy() }; recognizer = null
                 // 临时文字已有了就当结果，不让用户重说
                 val partial = lastListenPartial.trim()
                 if (partial.isNotEmpty()) {
                     onListenFinal(partial)
                     return
                 }
-                setStatus("待命")
-                setBody(when (error) {
+                val msg = when (error) {
                     SpeechRecognizer.ERROR_NETWORK,
                     SpeechRecognizer.ERROR_NETWORK_TIMEOUT ->
                         "识别要联网，这会儿连不上，先打字吧。"
                     SpeechRecognizer.ERROR_INSUFFICIENT_PERMISSIONS ->
                         "没给麦克风权限，去权限页开启后再说。"
-                    else -> "没听清，再点说话试一次。"
-                })
-                if (wakeMode) { wakeMode = false; WakeService.resumeStandby() }
+                    else -> "没听清，再喊「小欧小欧」或点「再说一句」。"
+                }
+                if (wakeMode) {
+                    wakeMode = false
+                    wakeUserBubble?.text = "（没听清）"
+                    wakeAnswer?.text = msg
+                    wakeInput?.apply { setText(""); hint = "输入文字…" }
+                    wakeChipsRow?.visibility = View.VISIBLE
+                    showWakeSheet(expanded = true)
+                    WakeService.resumeStandby()
+                } else {
+                    setStatus("待命")
+                    setBody(msg)
+                }
+                refreshWakeCapsuleBtn()
                 scheduleIdle()
             }
             override fun onResults(results: Bundle?) {
                 if (myGen != listenGen) return
                 listening = false
+                runCatching { recognizer?.destroy() }; recognizer = null
                 val text = results
                     ?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)
                     ?.firstOrNull { it.isNotBlank() }?.trim().orEmpty()
@@ -928,7 +1945,12 @@ class FloatingDotService : Service() {
                     ?.firstOrNull { it.isNotBlank() }?.trim().orEmpty()
                 if (text.isNotEmpty() && text != lastListenPartial) {
                     lastListenPartial = text
-                    // 实时文字进右气泡，看得见自己说了什么
+                    // 实时文字进底部胶囊，看得见自己说了什么
+                    if (wakeMode) wakeInput?.apply {
+                        setText(text)
+                        hint = "正在倾听..."
+                        setSelection(text.length)
+                    }
                     userBubble?.apply {
                         this.text = text; visibility = View.VISIBLE
                     }
@@ -962,10 +1984,16 @@ class FloatingDotService : Service() {
             }.onFailure {
                 if (myGen == listenGen) {
                     listening = false
-                    setBody("语音识别启动失败，先打字吧。")
+                    runCatching { recognizer?.destroy() }; recognizer = null
                     if (wakeMode) {
-                        wakeMode = false; WakeService.resumeStandby()
-                    }
+                        wakeMode = false
+                        wakeUserBubble?.text = "（没听成）"
+                        wakeAnswer?.text = "语音识别启动失败，先打字吧，或再喊我一次。"
+                        wakeChipsRow?.visibility = View.VISIBLE
+                        showWakeSheet(expanded = true)
+                        WakeService.resumeStandby()
+                    } else setBody("语音识别启动失败，先打字吧。")
+                    refreshWakeCapsuleBtn()
                     scheduleIdle()
                 }
             }
@@ -982,14 +2010,19 @@ class FloatingDotService : Service() {
                     "[，。！？、,.!? ]*"), "").trim()
             if (text.isEmpty()) {
                 if (wakeRetryLeft > 0) {
-                    setStatus("小欧在听…")
-                    setBody("我在，说吧。")
+                    wakeInput?.apply { setText(""); hint = "正在倾听..." }
+                    showWakeSheet(expanded = false)
                     handler.postDelayed(
                         { startListening(wake = true, retry = wakeRetryLeft - 1) },
                         250L)
                 } else {
                     wakeMode = false
-                    setBody("没听到要办的事，再喊「小欧小欧」试一次。")
+                    wakeUserBubble?.text = "（没听到）"
+                    wakeAnswer?.text = "没听到要办的事，再喊「小欧小欧」，" +
+                        "或点「再说一句」。"
+                    wakeInput?.apply { setText(""); hint = "输入文字…" }
+                    wakeChipsRow?.visibility = View.VISIBLE
+                    showWakeSheet(expanded = true)
                     WakeService.resumeStandby()
                     scheduleIdle()
                 }
@@ -1010,6 +2043,8 @@ class FloatingDotService : Service() {
         listenGen++
         listening = false
         runCatching { recognizer?.cancel() }
+        runCatching { recognizer?.destroy() }; recognizer = null
+        refreshWakeCapsuleBtn()
         if (wakeMode) {
             wakeMode = false
             WakeService.resumeStandby()
@@ -1017,31 +2052,46 @@ class FloatingDotService : Service() {
     }
 
     // ---------- 小窗发送 / 任务状态 ----------
-    private fun sendFromPanel() {
+    private fun sendFromPanel(wakeGen: Int? = null) {
         val text = inputView?.text?.toString()?.trim().orEmpty()
         if (text.isEmpty() || sending) return
         val store = Store(this)
         if (!MuseRelay.isPaired(store)) {
-            setBody("Muse 还没配对好。打开 Aperio 到设备空间连接 Muse，配对后小窗就能直接发。")
-            WakeService.resumeStandby()
-            scheduleIdle()
+            if (wakeGen != null) {
+                finishWake(wakeGen, text,
+                    "Muse 还没配对好。打开 Aperio 到设备空间连接 Muse，" +
+                        "配对后喊我就能直接发。")
+            } else {
+                setBody("Muse 还没配对好。打开 Aperio 到设备空间连接 Muse，配对后小窗就能直接发。")
+                WakeService.resumeStandby()
+                scheduleIdle()
+            }
             return
         }
         sending = true
         handler.removeCallbacks(idleRunnable)
         setStatus("已发给 Muse，等回复…")
         userBubble?.apply { this.text = text; visibility = View.VISIBLE }
-        setBody("小云朵在想…")
+        setBody(if (wakeGen != null) "正在响应..." else "小云朵在想…")
         inputView?.setText("")
+        refreshWakeCapsuleBtn()
         Thread {
-            val (ok, result) = MuseRelay.ask(store, text, isStopped = { destroyed })
+            val (ok, result) = MuseRelay.ask(store, text,
+                isStopped = { destroyed ||
+                    (wakeGen != null && wakeGen != this.wakeGen) })
             handler.post {
-                sending = false
                 if (destroyed) return@post
+                if (wakeGen != null) {
+                    if (wakeGen != this.wakeGen) return@post
+                    finishWake(wakeGen, text, result)
+                    return@post
+                }
+                sending = false
                 setStatus(if (ok) "已回复" else "待命")
                 setBody(result)
                 WakeService.resumeStandby()
-                if (mode != Mode.PANEL && !appForeground) showDot()
+                if (mode != Mode.PANEL && mode != Mode.WAKE &&
+                    !appForeground) showDot()
                 scheduleIdle()
             }
         }.start()
@@ -1082,6 +2132,7 @@ class FloatingDotService : Service() {
 
     private fun setBody(text: String) {
         bodyView?.text = text
+        if (mode == Mode.WAKE) wakeAnswer?.text = text
     }
 
     override fun onConfigurationChanged(newConfig: Configuration) {
@@ -1091,6 +2142,8 @@ class FloatingDotService : Service() {
             Mode.EDGE -> showEdge(animated = false)
             Mode.DOT -> showDot()
             Mode.PANEL -> showPanel()
+            Mode.WAKE -> showWakeSheet(wakeExpanded)
+            Mode.CALL -> if (!appForeground) showCallSheet()
         }
     }
 
@@ -1099,6 +2152,7 @@ class FloatingDotService : Service() {
         if (instance === this) instance = null
         handler.removeCallbacksAndMessages(null)
         animator?.cancel()
+        wakeCall?.cancel(); wakeCall = null
         stopListening()
         recognizer?.destroy()
         recognizer = null
@@ -1107,6 +2161,9 @@ class FloatingDotService : Service() {
         root = null
         orb = null
         panel = null
+        wakeSheet = null
+        callSheet = null
+        callOverlayActive = false
         running = false
         super.onDestroy()
     }
@@ -1119,6 +2176,12 @@ class FloatingDotService : Service() {
         private const val ACTION_WAKE_PANEL = "com.xlm.aperiolite.DOT_WAKE_PANEL"
         private const val ACTION_WAKE_LISTEN = "com.xlm.aperiolite.DOT_WAKE_LISTEN"
         private const val ACTION_WAKE_FINAL = "com.xlm.aperiolite.DOT_WAKE_FINAL"
+        private const val ACTION_CALL_OVERLAY = "com.xlm.aperiolite.DOT_CALL"
+        @Volatile private var callOverlayActive = false
+        @Volatile private var callOverlayScreenOn = false
+        @Volatile private var callOverlayStatus = ""
+        @Volatile private var onCallToggleScreen: (() -> Unit)? = null
+        @Volatile private var onCallHangup: (() -> Unit)? = null
         private const val EXTRA_WAKE_TEXT = "wake_text"
         private const val EXTRA_FOREGROUND = "foreground"
         const val EXTRA_REOPEN_DOT = "reopen_floating_dot"
@@ -1127,7 +2190,7 @@ class FloatingDotService : Service() {
         private const val CHANNEL_ID = "ap2_floating_dot"
         private const val NOTIFICATION_ID = 4101
 
-        /** 唤醒命中弹云朵窗。没悬浮窗权限/起不来返回 false，
+        /** 唤醒命中弹底部胶囊窗。没悬浮窗权限/起不来返回 false，
          *  唤醒服务走原来的全屏通知+主界面兜底，不假装弹了。 */
         fun showWakePanel(ctx: Context, partial: String): Boolean {
             if (android.os.Build.VERSION.SDK_INT >= 23 &&
@@ -1135,9 +2198,9 @@ class FloatingDotService : Service() {
             pendingWakePartial = partial
             val inst = instance
             if (inst != null && inst.root != null) {
-                if (inst.appForeground) return false
+                // AP 在前台也弹：以前这里直接 return false 走兜底拉 AP，
+                // 第一次打开 AP 后再喊就没反应
                 inst.handler.post {
-                    inst.appForeground = false
                     inst.root?.visibility = View.VISIBLE
                     inst.showWakePanelInternal(partial)
                 }
@@ -1150,20 +2213,20 @@ class FloatingDotService : Service() {
             }.getOrDefault(false)
         }
 
-        /** 唤醒同一轮识别的实时文字刷进云朵窗右气泡。 */
+        /** 唤醒同一轮识别的实时文字刷进底部胶囊。 */
         fun updateWakePartial(ctx: Context, text: String) {
             pendingWakePartial = text
             val inst = instance ?: return
             inst.handler.post { inst.updateWakePartialInternal(text) }
         }
 
-        /** 唤醒只喊了词、没带指令：云朵窗接着听一句。 */
+        /** 唤醒只喊了词、没带指令：底部胶囊接着听一句。 */
         fun startWakeListening(ctx: Context): Boolean {
             val inst = instance
             if (inst != null && inst.root != null) {
-                if (inst.appForeground) return false
+                // AP 在前台也弹：以前这里直接 return false 走兜底拉 AP，
+                // 第一次打开 AP 后再喊就没反应
                 inst.handler.post {
-                    inst.appForeground = false
                     inst.root?.visibility = View.VISIBLE
                     inst.startListening(wake = true, retry = 1)
                 }
@@ -1176,14 +2239,14 @@ class FloatingDotService : Service() {
             }.getOrDefault(false)
         }
 
-        /** 唤醒同一轮已听完指令：交云朵窗按原去向发送。 */
+        /** 唤醒同一轮已听完指令：交底部窗展开回答，就在窗里办完。 */
         fun wakeCommandFinal(ctx: Context, text: String): Boolean {
             pendingWakePartial = text
             val inst = instance
             if (inst != null && inst.root != null) {
-                if (inst.appForeground) return false
+                // AP 在前台也弹：以前这里直接 return false 走兜底拉 AP，
+                // 第一次打开 AP 后再喊就没反应
                 inst.handler.post {
-                    inst.appForeground = false
                     inst.root?.visibility = View.VISIBLE
                     inst.showWakePanelInternal(text)
                     inst.dispatchWakeFinalInternal(text)
@@ -1196,6 +2259,86 @@ class FloatingDotService : Service() {
                     .putExtra(EXTRA_WAKE_TEXT, text))
                 true
             }.getOrDefault(false)
+        }
+
+        /**
+         * 通话开始备好悬浮小胶囊。没悬浮窗权限返回 false：
+         * 通话在 AP 里照常用，只是切出去没有小胶囊（通知栏还能挂断）。
+         */
+        fun showCallOverlay(ctx: Context, screenOn: Boolean, status: String,
+                            onToggleScreen: () -> Unit,
+                            onHangup: () -> Unit): Boolean {
+            if (Build.VERSION.SDK_INT >= 23 &&
+                !android.provider.Settings.canDrawOverlays(ctx)) return false
+            callOverlayActive = true
+            callOverlayScreenOn = screenOn
+            callOverlayStatus = status
+            onCallToggleScreen = onToggleScreen
+            onCallHangup = onHangup
+            val inst = instance
+            if (inst != null && inst.root != null) {
+                inst.handler.post {
+                    inst.mode = Mode.CALL
+                    inst.refreshCallSheet()
+                    if (inst.appForeground) {
+                        inst.applyModeVisuals()
+                        inst.root?.visibility = View.GONE
+                    } else inst.showCallSheet()
+                }
+                return true
+            }
+            return runCatching {
+                ctx.startService(Intent(ctx, FloatingDotService::class.java)
+                    .setAction(ACTION_CALL_OVERLAY)
+                    // 通话从 AP 前台开始：先藏悬浮胶囊，切出去再显示，
+                    // 不和主界面通话胶囊叠两条。
+                    .putExtra(EXTRA_FOREGROUND, true))
+                true
+            }.getOrDefault(false)
+        }
+
+        fun updateCallOverlay(screenOn: Boolean, status: String) {
+            if (!callOverlayActive) return
+            callOverlayScreenOn = screenOn
+            callOverlayStatus = status
+            val inst = instance ?: return
+            inst.handler.post { inst.refreshCallSheet() }
+        }
+
+        fun hideCallOverlay() {
+            callOverlayActive = false
+            onCallToggleScreen = null
+            onCallHangup = null
+            val inst = instance ?: return
+            inst.handler.post { inst.hideCallSheetInternal() }
+        }
+
+        /**
+         * 截屏前把悬浮窗藏起来，截完调用 restore 恢复。
+         * 通话看屏和虚拟屏都靠这个免得截到自己的胶囊/小窗。
+         */
+        fun withOverlayHidden(block: (restore: () -> Unit) -> Unit) {
+            val inst = instance
+            if (inst == null || inst.root == null ||
+                inst.root?.visibility != View.VISIBLE) {
+                block {}
+                return
+            }
+            inst.handler.post {
+                inst.root?.visibility = View.INVISIBLE
+                inst.handler.postDelayed({
+                    block {
+                        inst.handler.post {
+                            if (!inst.destroyed && inst.root != null) {
+                                inst.root?.visibility =
+                                    if (inst.appForeground &&
+                                        inst.mode == Mode.CALL) View.GONE
+                                    else View.VISIBLE
+                            }
+                        }
+                    }
+                }, 180L)
+            }
         }
 
         fun setAppForeground(ctx: Context, foreground: Boolean) {

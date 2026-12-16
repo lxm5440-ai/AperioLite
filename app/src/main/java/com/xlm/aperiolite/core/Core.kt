@@ -302,6 +302,35 @@ object Stop {
     }
 }
 
+/**
+ * 长工具进度（生成视频要等几分钟这类）：工具在后台线程 report，
+ * 界面层执行前挂 listener 把进度刷到活动条/通话胶囊，用户不用对着
+ * 「正在做…」干等猜是不是卡死了。带停止代次：旧任务被停后迟到的
+ * 进度不许串进新任务；没挂 listener 时 report 是空操作。
+ */
+object ToolProgress {
+    @Volatile private var listener: ((String) -> Unit)? = null
+    @Volatile private var token: Long = -1L
+
+    /** 界面层执行工具前挂上；返回注销函数，执行完必须注销。 */
+    fun listen(onProgress: (String) -> Unit): () -> Unit {
+        token = Stop.generation
+        listener = onProgress
+        return {
+            if (listener === onProgress) {
+                listener = null; token = -1L
+            }
+        }
+    }
+
+    fun report(text: String) {
+        if (Stop.shouldAbort()) return
+        val l = listener ?: return
+        if (token != Stop.generation) return
+        try { l(text) } catch (_: Exception) { }
+    }
+}
+
 /** 后面加东西的预留接口：都以 Tool 形式接入，不改核心、不加分组。扩展能力走 Plugin 接口接，不进核心。 */
 interface Plugin { val name: String; fun tools(): List<Tool> }
 

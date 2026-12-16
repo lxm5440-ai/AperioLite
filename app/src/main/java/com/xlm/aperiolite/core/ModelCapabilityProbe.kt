@@ -1,6 +1,8 @@
 package com.xlm.aperiolite.core
 
+import com.xlm.aperiolite.data.MediaGenSupport
 import com.xlm.aperiolite.data.ModelCapabilities
+import com.xlm.aperiolite.data.ModelToolSupport
 import com.xlm.aperiolite.data.ThinkingSupport
 import com.xlm.aperiolite.data.chatCompletionsUrl
 import com.xlm.aperiolite.data.normalizeModelBaseUrl
@@ -17,6 +19,9 @@ import java.util.concurrent.TimeUnit
  *
  * 顺序：聊天+流式（一次测两项）→ 工具调用 → 看图 → 原生思考。
  * 另外顺手读 /models 元数据拿上下文长度（有才显示，没有不编）。
+ * 例外：只回工具选择的专用模型（如 ScaleDown toolcall）请求必须带 tools，
+ * 纯聊天请求会被 400 拒——这类直接带 tools 测工具+流式，聊天/看图/思考
+ * 标✕并明说不能当聊天模型，不能在第一步就判整份配置失败。
  *
  * 判定原则（宁可标「未证实」，不假装支持）：
  * - 工具：真返回 tool_calls 才算支持；只把调用写成文字 = 不可靠，标不支持，
@@ -30,7 +35,7 @@ object ModelCapabilityProbe {
 
     data class Result(
         val caps: ModelCapabilities,
-        /** 聊天本身通不通（地址/密钥/模型名对不对）。 */
+        /** 这份配置可用不可用：聊天通，或工具专用模型带 tools 测通。 */
         val chatOk: Boolean,
         /** 给用户看的一句结论（不含密钥）。 */
         val message: String
@@ -74,62 +79,108 @@ object ModelCapabilityProbe {
         var stream = ModelCapabilities.UNKNOWN
         var contextTokens = 0L
         val notes = mutableListOf<String>()
-
-        onProgress("检测中 1/5：聊天和流式…")
-        val chatResp = post(b, k, JSONObject().put("model", m)
-            .put("messages", JSONArray().put(msg("user", "只回复一个字：好")))
-            .put("stream", true).put("max_tokens", 128))
-        if (chatResp.ok) {
-            val parsed = parseStreamOrJson(chatResp.text)
-            chat = if (parsed.first.isNotBlank() || parsed.second)
-                ModelCapabilities.YES else ModelCapabilities.PARTIAL
-            stream = if (parsed.second) ModelCapabilities.YES
-                else ModelCapabilities.PARTIAL
-            if (chat == ModelCapabilities.PARTIAL)
-                notes += "聊天有响应但没返回内容"
-            if (stream == ModelCapabilities.PARTIAL)
-                notes += "接口没按流式返回"
-        } else if (looksStreamUnsupported(chatResp)) {
-            // 流式被拒不等于不能聊：关流式再测一次，分开判定
-            stream = ModelCapabilities.NO
-            val retry = post(b, k, JSONObject().put("model", m)
-                .put("messages", JSONArray().put(msg("user", "只回复一个字：好")))
-                .put("stream", false).put("max_tokens", 128))
-            if (retry.ok && contentOf(retry.json).isNotBlank()) {
-                chat = ModelCapabilities.YES
-            } else {
-                return fail(chat, stream, retry, notes)
-            }
+        // 只回工具选择的专用模型：已知的不发注定被拒的纯聊天请求，
+        // 未知的等接口明说「必须带 tools」再转这条路，不直接判失败
+        var toolOnly = ModelToolSupport.isToolOnlyModel(b, m)
+        if (toolOnly) {
+            chat = ModelCapabilities.NO
+            notes += "只回工具选择、不能聊天，适合测插件路由，别当聊天模型"
         } else {
-            return fail(chat, stream, chatResp, notes)
+            onProgress("检测中 1/6：聊天和流式…")
+            val chatResp = post(b, k, JSONObject().put("model", m)
+                .put("messages", JSONArray().put(msg("user", "只回复一个字：好")))
+                .put("stream", true).put("max_tokens", 128))
+            if (chatResp.ok) {
+                val parsed = parseStreamOrJson(chatResp.text)
+                chat = if (parsed.first.isNotBlank() || parsed.second)
+                    ModelCapabilities.YES else ModelCapabilities.PARTIAL
+                stream = if (parsed.second) ModelCapabilities.YES
+                    else ModelCapabilities.PARTIAL
+                if (chat == ModelCapabilities.PARTIAL)
+                    notes += "聊天有响应但没返回内容"
+                if (stream == ModelCapabilities.PARTIAL)
+                    notes += "接口没按流式返回"
+            } else if (ModelToolSupport.looksLikeToolsRequired(
+                    chatResp.code, chatResp.detail)) {
+                toolOnly = true
+                chat = ModelCapabilities.NO
+                notes += "只回工具选择、不能聊天，适合测插件路由，别当聊天模型"
+            } else if (looksStreamUnsupported(chatResp)) {
+                // 流式被拒不等于不能聊：关流式再测一次，分开判定
+                stream = ModelCapabilities.NO
+                val retry = post(b, k, JSONObject().put("model", m)
+                    .put("messages", JSONArray()
+                        .put(msg("user", "只回复一个字：好")))
+                    .put("stream", false).put("max_tokens", 128))
+                if (retry.ok && contentOf(retry.json).isNotBlank()) {
+                    chat = ModelCapabilities.YES
+                } else if (ModelToolSupport.looksLikeToolsRequired(
+                        retry.code, retry.detail)) {
+                    toolOnly = true
+                    chat = ModelCapabilities.NO
+                    stream = ModelCapabilities.UNKNOWN
+                    notes += "只回工具选择、不能聊天，适合测插件路由，别当聊天模型"
+                } else {
+                    return fail(b, m, chat, stream, retry, notes)
+                }
+            } else {
+                return fail(b, m, chat, stream, chatResp, notes)
+            }
         }
 
-        onProgress("检测中 2/5：工具调用…")
+        onProgress("检测中 2/6：工具调用（带 tools）…")
         tools = probeTools(b, k, m, notes)
 
-        onProgress("检测中 3/5：看图…")
-        vision = probeVision(b, k, m, notes)
+        if (toolOnly) {
+            // 看图/思考都要靠文字回答，这类模型只回工具选择，直接标✕不白发请求；
+            // 流式单独带 tools 测，测不出就标未证实
+            vision = ModelCapabilities.NO
+            thinking = ModelCapabilities.NO
+            onProgress("检测中 3/6：流式（带 tools）…")
+            stream = if (tools == ModelCapabilities.YES)
+                probeToolStream(b, k, m, notes) else ModelCapabilities.UNKNOWN
+            onProgress("检测中 4/6：看图和思考（工具专用模型跳过）…")
+        } else {
+            onProgress("检测中 3/6：看图…")
+            vision = probeVision(b, k, m, notes)
 
-        onProgress("检测中 4/5：原生思考…")
-        thinking = probeThinking(b, k, m, notes)
+            onProgress("检测中 4/6：原生思考…")
+            thinking = probeThinking(b, k, m, notes)
+        }
 
-        onProgress("检测中 5/5：上下文长度…")
+        onProgress("检测中 5/6：上下文长度…")
         contextTokens = probeContext(b, k, m)
+
+        onProgress("检测中 6/6：生图和生视频…")
+        // 不真生成（防扣费/耗额度）：按模型族和供应商默认生成模型判定，
+        // △ 表示账号可调、首次真生成再实证回写 ✓/✕
+        val imageGen = MediaGenSupport.guess(b, m, false)
+        val videoGen = MediaGenSupport.guess(b, m, true)
+        if (imageGen == ModelCapabilities.PARTIAL ||
+            videoGen == ModelCapabilities.PARTIAL)
+            notes += "生图/生视频检测没真生成，首次生成实证"
 
         val caps = ModelCapabilities(
             chat = chat, tools = tools, vision = vision,
             thinking = thinking, stream = stream,
             contextTokens = contextTokens,
             checkedAt = System.currentTimeMillis(),
-            note = notes.joinToString("；").take(220)
+            note = notes.joinToString("；").take(220),
+            imageGen = imageGen, videoGen = videoGen
         )
-        val message = caps.summary() +
+        val message = (if (toolOnly) "工具专用模型（不能聊天）：" else "") +
+            caps.summary() +
             if (caps.note.isNotEmpty()) "（" + caps.note + "）" else ""
-        return Result(caps, chatOk = true, message = message)
+        // 工具专用模型带 tools 真测通 = 地址/密钥/模型可用，结果要存回配置卡；
+        // 带 tools 都测不通才算这份配置不可用
+        return Result(caps,
+            chatOk = !toolOnly || tools == ModelCapabilities.YES,
+            message = message)
     }
 
     private fun fail(
-        chat: String, stream: String, resp: Resp, notes: List<String>
+        b: String, m: String, chat: String, stream: String,
+        resp: Resp, notes: List<String>
     ): Result {
         val reason = when {
             resp.networkError.isNotEmpty() -> resp.networkError
@@ -139,41 +190,59 @@ object ModelCapabilityProbe {
             resp.code >= 500 -> "服务暂时出问题"
             else -> "请求失败（" + resp.code + "）"
         }
+        // 生成专用模型（cogview/cogvideo 等）聊天测不过是正常的，
+        // 生图/生视频判定照样带上，生成路由按它走
+        val imageGen = MediaGenSupport.guess(b, m, false)
+        val videoGen = MediaGenSupport.guess(b, m, true)
+        val genOnly = imageGen == ModelCapabilities.YES ||
+            videoGen == ModelCapabilities.YES
         val caps = ModelCapabilities(
             chat = if (resp.code == 429) ModelCapabilities.UNKNOWN
                 else ModelCapabilities.NO,
             stream = stream,
             checkedAt = System.currentTimeMillis(),
-            note = (notes + reason).joinToString("；").take(220)
+            note = (notes + reason).joinToString("；").take(220),
+            imageGen = imageGen, videoGen = videoGen
         )
         return Result(caps, chatOk = false,
-            message = reason + "，其余能力没测")
+            message = if (genOnly)
+                "这是生成专用模型，不能聊天；" +
+                    (if (imageGen == ModelCapabilities.YES) "生图✓ " else "") +
+                    (if (videoGen == ModelCapabilities.YES) "生视频✓" else "") +
+                    "，说「生成图片…」就能用"
+            else reason + "，其余能力没测")
     }
 
     // ---- 工具：真返回 tool_calls 才算 ----
 
+    /** 带 tools 的检测请求体（工具/流式共用，toolcall 专用模型必须带）。 */
+    private fun toolProbeBody(
+        m: String, toolChoice: Any?, stream: Boolean = false
+    ): JSONObject {
+        val o = JSONObject().put("model", m)
+            .put("messages", JSONArray()
+                .put(msg("system", "这是能力检测。必须调用工具，不要用文字回答。"))
+                .put(msg("user", "调用 capability_probe，参数 ok 为 true。")))
+            .put("tools", JSONArray().put(JSONObject()
+                .put("type", "function")
+                .put("function", JSONObject()
+                    .put("name", "capability_probe")
+                    .put("description", "能力检测探针")
+                    .put("parameters", JSONObject()
+                        .put("type", "object")
+                        .put("properties", JSONObject().put("ok",
+                            JSONObject().put("type", "boolean")))
+                        .put("required", JSONArray().put("ok"))))))
+            .put("stream", stream).put("max_tokens", 256)
+        if (toolChoice != null) o.put("tool_choice", toolChoice)
+        return o
+    }
+
     private fun probeTools(
         b: String, k: String, m: String, notes: MutableList<String>
     ): String {
-        fun body(toolChoice: Any?): JSONObject {
-            val o = JSONObject().put("model", m)
-                .put("messages", JSONArray()
-                    .put(msg("system", "这是能力检测。必须调用工具，不要用文字回答。"))
-                    .put(msg("user", "调用 capability_probe，参数 ok 为 true。")))
-                .put("tools", JSONArray().put(JSONObject()
-                    .put("type", "function")
-                    .put("function", JSONObject()
-                        .put("name", "capability_probe")
-                        .put("description", "能力检测探针")
-                        .put("parameters", JSONObject()
-                            .put("type", "object")
-                            .put("properties", JSONObject().put("ok",
-                                JSONObject().put("type", "boolean")))
-                            .put("required", JSONArray().put("ok"))))))
-                .put("stream", false).put("max_tokens", 256)
-            if (toolChoice != null) o.put("tool_choice", toolChoice)
-            return o
-        }
+        fun body(toolChoice: Any?): JSONObject =
+            toolProbeBody(m, toolChoice)
         var resp = post(b, k, body("required"))
         if (!resp.ok && "tool_choice" in resp.detail) {
             // 有的接口只认 auto / 不认 required，换 auto 再测，不直接判死
@@ -206,6 +275,26 @@ object ModelCapabilityProbe {
             if (name == "capability_probe") return true
         }
         return false
+    }
+
+    /** 工具专用模型的流式：带 tools 发 stream=true，真收到 SSE 分片才算。 */
+    private fun probeToolStream(
+        b: String, k: String, m: String, notes: MutableList<String>
+    ): String {
+        var resp = post(b, k, toolProbeBody(m, "required", stream = true))
+        if (!resp.ok && "tool_choice" in resp.detail)
+            resp = post(b, k, toolProbeBody(m, "auto", stream = true))
+        if (resp.ok) {
+            val parsed = parseStreamOrJson(resp.text)
+            if (parsed.second) return ModelCapabilities.YES
+            notes += "带 tools 也没按流式返回"
+            return ModelCapabilities.PARTIAL
+        }
+        if (looksStreamUnsupported(resp)) {
+            notes += "接口不支持流式"
+            return ModelCapabilities.NO
+        }
+        return classifyError(resp, notes, "流式")
     }
 
     // ---- 看图：纯红图问颜色，答对才算 ----
@@ -399,13 +488,8 @@ object ModelCapabilityProbe {
         return sb.toString() to sawChunk
     }
 
-    private fun looksStreamUnsupported(resp: Resp): Boolean {
-        if (resp.code !in listOf(400, 404, 422)) return false
-        val d = resp.detail
-        return "stream" in d && listOf("not supported", "unsupported",
-            "unknown", "unrecognized", "unexpected", "invalid",
-            "not allowed", "不支持").any { it in d }
-    }
+    private fun looksStreamUnsupported(resp: Resp): Boolean =
+        ModelToolSupport.looksLikeStreamUnsupported(resp.code, resp.detail)
 
     /** 错误分类：明确不支持 = NO；限流/超时/网络/鉴权 = 未证实，不误判。 */
     private fun classifyError(
