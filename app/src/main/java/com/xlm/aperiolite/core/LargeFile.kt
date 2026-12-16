@@ -29,14 +29,20 @@ const val SEGMENT_MAX = 30000
 const val MAX_FILE_BYTES = 20L * 1024 * 1024
 
 private val textExts = setOf(
-"txt", "md", "markdown", "log", "csv", "json", "xml", "html", "htm",
-"kt", "java", "py", "js", "ts", "dart", "rs", "c", "cpp", "h",
-"sh", "yml", "yaml", "toml", "ini", "srt", "ass"
+"txt", "md", "markdown", "log", "csv", "tsv", "json", "jsonl", "ndjson",
+"xml", "html", "htm", "svg", "kt", "kts", "java", "py", "js", "ts",
+"tsx", "jsx", "dart", "rs", "c", "cpp", "h", "hpp", "cs", "go", "rb",
+"php", "swift", "sql", "sh", "bat", "ps1", "yml", "yaml", "toml",
+"ini", "cfg", "conf", "properties", "env", "gradle", "srt", "ass",
+"vtt", "tex", "rst", "adoc", "diff", "patch", "gitignore"
 )
 
 fun looksLikeText(name: String, mime: String?): Boolean {
 if (mime!= null && mime.startsWith("text/")) return true
-if (mime == "application/json" || mime == "application/xml") return true
+if (mime != null && (mime == "application/json" ||
+mime == "application/xml" || mime.endsWith("+json") || mime.endsWith("+xml") ||
+mime in setOf("application/javascript", "application/x-sh",
+"application/sql", "image/svg+xml"))) return true
 val ext = name.substringAfterLast('.', "").lowercase()
 return ext in textExts
 }
@@ -85,20 +91,28 @@ return LargeFilePlan(name, text.length, lines.size, structureOf(text), segments)
 }
 
 /** 每段给模型的指令：只汇总本段，注明段号，方便最后合并对齐。 */
-fun segmentPrompt(plan: LargeFilePlan, seg: FileSegment): String =
+fun segmentPrompt(plan: LargeFilePlan, seg: FileSegment,
+instruction: String = ""): String =
 "文件「${plan.name}」${plan.coverageText()}。\n结构速览：\n${plan.structure}\n\n" +
+(if (instruction.isBlank()) "" else
+"用户对这份文件的要求：$instruction\n汇总时把与要求有关的内容优先保留。\n\n") +
 "下面是第 ${seg.index}/${seg.total} 段。请只汇总这一段的要点（人物/情节/关键数据/结论），" +
 "不要编造段外内容，控制在 300 字内：\n\n${seg.text}"
 
-fun mergePrompt(plan: LargeFilePlan, summaries: List<String>): String =
+fun mergePrompt(plan: LargeFilePlan, summaries: List<String>,
+instruction: String = ""): String =
 "文件「${plan.name}」${plan.coverageText()}。结构速览：\n${plan.structure}\n\n" +
+(if (instruction.isBlank()) ""
+else "用户对这份文件的要求：$instruction\n请按这个要求回答，不要只做泛泛总结。\n\n") +
 "各段汇总如下，请合并成一份完整分析：先一句话说清这是什么，" +
 "再按顺序讲主要内容，最后给结论。覆盖范围要如实说明，不要编造：\n\n" +
 summaries.mapIndexed { i, s -> "第 ${i + 1} 段汇总：$s"}.joinToString("\n\n")
 
 /** 短文件不用分段：一遍直接分析，省一次模型调用、快一截。 */
-fun directPrompt(plan: LargeFilePlan): String =
+fun directPrompt(plan: LargeFilePlan, instruction: String = ""): String =
 "文件「${plan.name}」${plan.coverageText()}。\n结构速览：\n${plan.structure}\n\n" +
-"请直接分析这份文件：先一句话说清这是什么，再讲主要内容，最后给结论。" +
+(if (instruction.isBlank())
+"请直接分析这份文件：先一句话说清这是什么，再讲主要内容，最后给结论。"
+else "用户对这份文件的要求：$instruction\n请按这个要求回答，依据只用文件内容。") +
 "不要编造文件外内容：\n\n${plan.segments.firstOrNull()?.text ?: ""}"
 }

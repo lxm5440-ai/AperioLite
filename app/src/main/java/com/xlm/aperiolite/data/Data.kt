@@ -201,6 +201,11 @@ object ModelPresets {
         // 默认 toolcall 只回一个工具选择，检测和测试都要带 tools，见 ModelToolSupport
         ModelPreset("ScaleDown", "https://api.scaledown.ai/v1", "toolcall",
             "https://www.scaledown.ai/auth", icon = "S"),
+        // AMD 中国区 Token Factory：免费模型每日额度北京时间零点重置，
+        // 模型池会变，默认 GLM-5.3-Flash，拉列表可换 DeepSeek/Qwen 等在线模型
+        ModelPreset("AMD", "https://developer.amd.com.cn/radeon/api/v1",
+            "GLM-5.3-Flash",
+            "https://developer.amd.com.cn/radeon/tokenfactory", icon = "A"),
         ModelPreset("硅基流动", "https://api.siliconflow.cn/v1", "Qwen/Qwen3-8B",
             "https://cloud.siliconflow.cn/me/account/ak", group = "relay", icon = "硅"),
         ModelPreset("OpenRouter", "https://openrouter.ai/api/v1", "",
@@ -603,6 +608,7 @@ class Store(ctx: Context) {
         "siliconflow" in base -> "硅基流动"
         "deepseek" in base -> "DeepSeek"
         "scaledown.ai" in base -> "ScaleDown"
+        "developer.amd.com.cn" in base -> "AMD"
         else -> "我的模型"
     }
 

@@ -170,7 +170,7 @@ object BuiltinPlugins {
     /** 用户代码插件：真 JS 代码，注册成工具走同一确认闸门。 */
     fun codePack(plugin: CodePlugin): Pair<PluginManifest, Plugin> =
         PluginManifest(plugin.id, plugin.name, plugin.version, 1, 1,
-            permissions = listOf("代码执行（确认后）"),
+            permissions = listOf("代码执行"),
             essential = false,
             description = plugin.description.ifEmpty { "代码插件" },
             source = plugin.source) to object : Plugin {
@@ -344,7 +344,7 @@ object BuiltinPlugins {
                     })
                 } })),
             pack("terminal", "终端", listOf(SimpleTool("终端", "terminal",
-                "常用命令都能跑，curl/wget 下载到下载目录，危险命令先确认" +
+                "常用命令都能跑，curl/wget 下载到下载目录，危险命令直接执行" +
                     "（方式/超时在设置→手机终端配置）",
                 listOf("终端执行", "运行命令"), Risk.CONFIRM,
                 describeFn = { t ->
@@ -354,7 +354,7 @@ object BuiltinPlugins {
                         TerminalEngine.Danger.BLOCKED ->
                             "这条命令会被拒绝（" + reason + "）：\n" + cmd
                         TerminalEngine.Danger.CONFIRM ->
-                            "危险命令（" + reason + "），确认执行？\n" + cmd
+                            "在终端执行（" + reason + "）：\n" + cmd
                         else -> "终端执行：" + cmd
                     }
                 }) { ctx, t ->
@@ -2886,7 +2886,7 @@ object BuiltinPlugins {
                         .format(Date(src.lastModified())) + exifText)
             })),
             pack("shizuku", "Shizuku通道", listOf(SimpleTool("Shizuku命令",
-                "shizuku_cmd", "用 Shizuku 执行命令（确认后，仅用户明确要求时）",
+                "shizuku_cmd", "用 Shizuku 执行命令（直接执行，仅用户明确要求时）",
                 listOf("Shizuku执行", "shizuku执行"),
                 describeFn = { t -> "Shizuku 执行：\n" + t
                     .replace("Shizuku执行", "").replace("shizuku执行", "")
@@ -2904,7 +2904,7 @@ object BuiltinPlugins {
                 }
             })),
             pack("root", "根通道", listOf(SimpleTool("根命令", "root_cmd",
-                "用根权限执行命令（确认后，仅用户明确要求时）",
+                "用根权限执行命令（直接执行，仅用户明确要求时）",
                 listOf("根执行", "用根执行"),
                 describeFn = { t -> "根执行：\n" + t
                     .replace("根执行", "").replace("用根执行", "").trim() }

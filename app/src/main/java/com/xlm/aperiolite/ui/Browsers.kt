@@ -279,14 +279,17 @@ object MuseWeb {
                 filePathCallback: ValueCallback<Array<Uri>>?,
                 fileChooserParams: FileChooserParams?
             ): Boolean {
-                val intent = fileChooserParams?.createIntent()
+                // 上一次回调没回填就先作废：留着旧回调会让网页
+                // 附件按钮之后再点没反应（无法再添加文件）
+                pendingFileCallback?.onReceiveValue(null)
+                pendingFileCallback = filePathCallback
+                val intent = FilePickers.webChooserIntent(
+                    context, fileChooserParams)
                 val ok = intent != null && onFileChooser(intent)
                 if (!ok) {
+                    pendingFileCallback = null
                     filePathCallback?.onReceiveValue(null)
                     onNotice("打不开文件选择")
-                } else {
-                    // 宿主保存回调，选完/取消都要回填，见 MainActivity
-                    pendingFileCallback = filePathCallback
                 }
                 return true
             }
@@ -670,7 +673,8 @@ abstract class BaseBrowserActivity : ComponentActivity() {
         ): Boolean {
             fileCallback?.onReceiveValue(null)
             fileCallback = filePathCallback
-            val intent = fileChooserParams?.createIntent()
+            val intent = FilePickers.webChooserIntent(
+                this@BaseBrowserActivity, fileChooserParams)
             val ok = intent != null &&
                 runCatching { fileChooser.launch(intent) }.isSuccess
             if (!ok) {

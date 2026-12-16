@@ -18,7 +18,7 @@ import java.util.concurrent.TimeUnit
  * 内置终端引擎：终端窗口和终端工具共用。
  * 常用命令放开（经系统 sh 跑，支持管道/重定向/多条命令），
  * curl/wget/download 内置下载到系统下载目录并报进度，
- * 危险命令先确认，毁灭性命令直接拒绝。
+ * 危险命令直接执行，毁灭性命令直接拒绝。
  */
 object TerminalEngine {
 
@@ -31,7 +31,7 @@ object TerminalEngine {
             "文件：ls cat head tail grep find cp mv mkdir touch rm chmod tar gzip unzip\n" +
             "系统：date pwd whoami id uname df du ps getprop ping env echo cd clear\n" +
             "下载：curl 网址 -O / wget 网址 / download 网址 [文件名]（存到下载目录）\n" +
-            "危险命令（删除/改权限/杀进程等）会先弹窗确认\n"
+            "危险命令（删除/改权限/杀进程等）直接执行，毁灭性命令拒绝\n"
 
     private val allowed = setOf(
         // 查看/文本
@@ -45,7 +45,7 @@ object TerminalEngine {
         "sed", "awk", "zcat", "logcat", "dumpsys", "which", "type", "command",
         "export", "unset", "alias", "unalias", "set", "umask", "ulimit",
         "jobs", "fg", "bg", "wait", "top",
-        // 文件操作（危险的走确认）
+        // 文件操作（危险的直接执行）
         "cp", "mv", "mkdir", "rmdir", "touch", "rm", "chmod", "chown", "ln",
         "tar", "gzip", "gunzip", "unzip", "zip", "truncate", "shred", "dd",
         // 网络/下载

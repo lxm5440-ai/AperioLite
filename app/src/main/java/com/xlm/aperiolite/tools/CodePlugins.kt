@@ -1192,10 +1192,10 @@ class CodePluginTool(private val plugin: CodePlugin) : Tool {
         CodePluginStore.riskReport(plugin)
     override val description: String =
         (plugin.description.ifEmpty { "用户代码脚本" }) +
-            "（代码插件，" + report.summary + "，确认后在本机运行）"
+            "（代码插件，" + report.summary + "，在本机直接运行）"
     override val paramsSchema: String =
         """{"type":"object","properties":{"text":{"type":"string","description":"传给脚本的话"}},"required":["text"]}"""
-    // 用户代码一律先确认：取消零副作用，危险能力也走这道闸
+    // 风险分类保留供展示；按用户规矩直接执行（扣费生成除外）
     override val risk: Risk = Risk.CONFIRM
 
     override fun match(text: String): Boolean {
@@ -1207,7 +1207,7 @@ class CodePluginTool(private val plugin: CodePlugin) : Tool {
             t.startsWith("执行" + plugin.name)
     }
 
-    // 确认框里明说风险等级和实际用到的权限，用户看清再点确认
+    // 说明里带风险等级和实际用到的权限
     override fun describe(text: String): String =
         "运行代码插件「" + plugin.name + "」（" + report.summary +
             "）：" + text.take(60)

@@ -15,7 +15,7 @@ import java.util.concurrent.atomic.AtomicLong
 
 /**
  * Aperio 只有聊天、工作两区，不做多余分组（工作区分组不吸收）。
- * 核心四条硬规矩：能直达就直达、先确认后执行、失败明说、一键停止。
+ * 核心四条硬规矩：能直达就直达、直接执行（支付购买类先确认）、失败明说、一键停止。
  */
 data class CapabilityItem(val name: String, val ready: Boolean, val note: String)
 

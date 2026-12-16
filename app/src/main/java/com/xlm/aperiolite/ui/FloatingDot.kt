@@ -132,7 +132,9 @@ class FloatingDotService : Service() {
     private var wakeGen = 0
     private var wakeCall: Call? = null
     // 工具 / 工具参数文本 / 用户原话（自动路由时参数和原话可能不同）
+    // 只剩可能扣费的生成图片/视频会等确认，其他工具直接执行
     private var pendingWakeTool: Triple<Tool, String, String>? = null
+    private var wakeConfirmListening = false
     private var wakeSavedGen = -1
     private var imeBottomInset = 0
     // 通话小胶囊：切到别的应用边找边问时只占右下角一小条，
@@ -629,7 +631,7 @@ class FloatingDotService : Service() {
             topMargin = dp(12)
         })
 
-        // 危险工具确认行：确认/取消都在窗里，不拉 AP
+        // 扣费生成确认行：说「确认」或点按钮都行，不拉 AP
         val confirmRow = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             setPadding(0, dp(10), 0, 0)
@@ -637,6 +639,8 @@ class FloatingDotService : Service() {
         }
         wakeConfirmRow = confirmRow
         confirmRow.addView(actionButton("取消") {
+            if (listening) stopListening()
+            wakeConfirmListening = false
             val pending = pendingWakeTool
             pendingWakeTool = null
             confirmRow.visibility = View.GONE
@@ -644,6 +648,8 @@ class FloatingDotService : Service() {
                 "已取消，未执行。")
         }, LinearLayout.LayoutParams(0, dp(40), 1f))
         confirmRow.addView(actionButton("确认执行") {
+            if (listening) stopListening()
+            wakeConfirmListening = false
             val pending = pendingWakeTool ?: return@actionButton
             pendingWakeTool = null
             confirmRow.visibility = View.GONE
@@ -940,7 +946,7 @@ class FloatingDotService : Service() {
         if (mode != Mode.WAKE) return
         wakeGen++
         wakeCall?.cancel(); wakeCall = null
-        pendingWakeTool = null
+        pendingWakeTool = null; wakeConfirmListening = false
         if (sending) Stop.stop()
         sending = false
         hideWakeKeyboard()
@@ -1001,11 +1007,60 @@ class FloatingDotService : Service() {
     }
 
     private fun sendTypedFromWake() {
-        if (listening || sending) return
+        if (sending) return
         val text = wakeInput?.text?.toString()?.trim().orEmpty()
         if (text.isEmpty()) { focusWakeInput(); return }
         hideWakeKeyboard()
+        if (pendingWakeTool != null && handleWakeConfirmReply(text)) return
+        if (listening) stopListening()
         dispatchWakeFinalInternal(text)
+    }
+
+    /** 等扣费确认时的一句回复：说/打「确认」真生成，「取消」作废，
+     *  其他话当新指令（旧确认作废）。返回是否已按确认/取消处理。 */
+    private fun handleWakeConfirmReply(heard: String): Boolean {
+        val pending = pendingWakeTool ?: return false
+        val clean = heard.replace(Regex("[\\s，。！？、,.!?]"), "")
+        val confirmWords = setOf("确认", "确认执行", "执行", "执行吧",
+            "生成", "生成吧", "开始吧", "就这样", "好的", "好", "嗯",
+            "确认吧", "好的确认", "可以", "行")
+        val cancelWords = setOf("取消", "不要了", "算了", "别了",
+            "不用了", "停止", "不要", "别生成", "不生成")
+        return when {
+            clean in confirmWords || clean.startsWith("确认执行") ||
+                clean.startsWith("确认生成") -> {
+                pendingWakeTool = null
+                wakeConfirmRow?.visibility = View.GONE
+                runWakeTool(pending.first, pending.third, wakeGen,
+                    pending.second)
+                true
+            }
+            clean in cancelWords -> {
+                pendingWakeTool = null
+                wakeConfirmRow?.visibility = View.GONE
+                finishWake(wakeGen, pending.third, "已取消，未执行。")
+                true
+            }
+            else -> false
+        }
+    }
+
+    /** 扣费生成先确认：窗里写清可能扣费，自动接着听，
+     *  说「确认」就生成，不用手点（按钮也在）。 */
+    private fun askWakeConfirm(tool: Tool, argText: String,
+                               clean: String, gen: Int) {
+        if (gen != wakeGen || destroyed) return
+        pendingWakeTool = Triple(tool, argText, clean)
+        sending = false
+        wakeAnswer?.text = "需要你确认（可能扣费）：" +
+            tool.describe(argText) +
+            "\n说「确认」执行，说「取消」作废，也可以点按钮。"
+        wakeInput?.hint = "等你确认…说确认/取消"
+        wakeConfirmRow?.visibility = View.VISIBLE
+        wakeChipsRow?.visibility = View.GONE
+        showWakeSheet(expanded = true)
+        refreshWakeCapsuleBtn()
+        startListening(wake = true, retry = 0, confirm = true)
     }
 
     /** 对话气泡底：左白右蓝粉，一角小圆角当气泡尾。 */
@@ -1400,7 +1455,7 @@ class FloatingDotService : Service() {
         // 上一轮还在响应/等确认时又喊唤醒：旧请求作废，不串话
         wakeGen++
         wakeCall?.cancel(); wakeCall = null
-        pendingWakeTool = null
+        pendingWakeTool = null; wakeConfirmListening = false
         sending = false
         wakeMode = true
         handler.removeCallbacks(idleRunnable)
@@ -1479,8 +1534,8 @@ class FloatingDotService : Service() {
         }
     }
 
-    /** 窗内处理：先直达路由（纯聊天模型也能办事），命中危险类先确认，
-     *  没命中走当前模型聊天。路由/匹配可能扫应用，放后台不卡窗。 */
+    /** 窗内处理：先直达路由（纯聊天模型也能办事），命中直接执行
+     *  （只有可能扣费的生成先确认），没命中走当前模型聊天。 */
     private fun processWakeInSheet(clean: String, gen: Int) {
         Thread {
             // 冷启动唤醒时主界面没跑过、内置插件还没注册：
@@ -1498,19 +1553,13 @@ class FloatingDotService : Service() {
                     tool == null -> modelWakeChat(clean, gen)
                     tool.risk == Risk.BLOCK -> finishWake(gen, clean,
                         "「${tool.name}」属于禁止操作，Aperio 不执行。")
-                    tool.risk == Risk.CONFIRM &&
-                        tool.nameEn in listOf("generate_image",
+                    tool.nameEn in listOf("generate_image",
                             "generate_video") &&
                         (tool.describe(clean).startsWith("现在没有能") ||
                             tool.describe(clean).startsWith("还没说清")) ->
                         finishWake(gen, clean, tool.describe(clean))
-                    tool.risk == Risk.CONFIRM -> {
-                        pendingWakeTool = Triple(tool, clean, clean)
-                        wakeAnswer?.text = "需要你确认：${tool.describe(clean)}"
-                        wakeInput?.hint = "等你确认…"
-                        wakeConfirmRow?.visibility = View.VISIBLE
-                        refreshWakeCapsuleBtn()
-                    }
+                    gateDecision(tool) == GateDecision.NEED_CONFIRM ->
+                        askWakeConfirm(tool, clean, clean, gen)
                     else -> runWakeTool(tool, clean, gen)
                 }
             }
@@ -1578,12 +1627,19 @@ class FloatingDotService : Service() {
             } + Msg("user", clean)
         if (store.useLocalModel) {
             val reply = StringBuilder()
+            var lastWakeFlushMs = 0L
             LocalEngine.chat(store.localModelPath, history, system,
                 onChunk = { chunk ->
+                    // 本地模型逐 token 回调：合并约 90ms 再刷小窗，
+                    // 不逐字 setText 重排版；答完 finishWake 刷全文
+                    reply.append(chunk)
+                    val now = System.currentTimeMillis()
+                    if (now - lastWakeFlushMs < 90L) return@chat
+                    lastWakeFlushMs = now
+                    val snapshot = reply.toString()
                     handler.post {
                         if (gen != wakeGen || destroyed) return@post
-                        reply.append(chunk)
-                        wakeAnswer?.text = reply.toString()
+                        wakeAnswer?.text = snapshot
                     }
                 },
                 onDone = {
@@ -1632,8 +1688,8 @@ class FloatingDotService : Service() {
     }
 
     /**
-     * 唤醒窗自动路由：toolcall 先选工具。选了安全工具就在窗里真执行，
-     * 要确认的在窗里确认，选不用工具/路由没连上就聊天模型直接答；
+     * 唤醒窗自动路由：toolcall 先选工具。选了就在窗里直接真执行
+     * （只有可能扣费的生成先确认），选不用工具/路由没连上就聊天答；
      * 当前选中 toolcall 时借配对的聊天配置说话，不明说切模型。
      */
     private fun routeWakeChat(store: Store, route: AutoToolRouter.Route,
@@ -1687,14 +1743,8 @@ class FloatingDotService : Service() {
                                         .startsWith("还没说清")) ->
                                 finishWake(gen, clean,
                                     hit.first.describe(hit.second))
-                            else -> {
-                                pendingWakeTool = Triple(hit.first, hit.second, clean)
-                                wakeAnswer?.text = "需要你确认：" +
-                                    hit.first.describe(hit.second)
-                                wakeInput?.hint = "等你确认…"
-                                wakeConfirmRow?.visibility = View.VISIBLE
-                                refreshWakeCapsuleBtn()
-                            }
+                            else -> askWakeConfirm(hit.first, hit.second,
+                                clean, gen)
                         }
                     }
                 }
@@ -1804,11 +1854,16 @@ class FloatingDotService : Service() {
         scheduleIdle()
     }
 
-    private fun startListening(wake: Boolean = false, retry: Int = 0) {
-        if (sending) return
-        wakeMode = wake
+    private fun startListening(wake: Boolean = false, retry: Int = 0,
+                               confirm: Boolean = false) {
+        if (sending && !confirm) return
+        wakeMode = wake || confirm
+        wakeConfirmListening = confirm
         wakeRetryLeft = retry
-        if (wake) {
+        if (confirm) {
+            // 听确认这一句：待命先停，不清待确认、不换代次
+            WakeService.pauseStandby()
+        } else if (wake) {
             // 窗里听这一句期间待命录音先停，不抢麦、不重复触发确认识别
             WakeService.pauseStandby()
             wakeGen++
@@ -1817,7 +1872,14 @@ class FloatingDotService : Service() {
         }
         if (checkSelfPermission(Manifest.permission.RECORD_AUDIO) !=
             PackageManager.PERMISSION_GRANTED) {
-            if (wake) {
+            if (confirm) {
+                wakeMode = false; wakeConfirmListening = false
+                wakeAnswer?.text = (wakeAnswer?.text?.toString() ?: "") +
+                    "\n没给麦克风权限，点「确认执行」或「取消」。"
+                wakeConfirmRow?.visibility = View.VISIBLE
+                showWakeSheet(expanded = true)
+                WakeService.resumeStandby()
+            } else if (wake) {
                 wakeMode = false
                 wakeUserBubble?.text = "（没给麦克风权限）"
                 wakeAnswer?.text = "还没给麦克风权限。打开 Aperio，" +
@@ -1833,7 +1895,14 @@ class FloatingDotService : Service() {
             return
         }
         if (!SpeechRecognizer.isRecognitionAvailable(this)) {
-            if (wake) {
+            if (confirm) {
+                wakeMode = false; wakeConfirmListening = false
+                wakeAnswer?.text = (wakeAnswer?.text?.toString() ?: "") +
+                    "\n本机没有语音识别，点「确认执行」或「取消」。"
+                wakeConfirmRow?.visibility = View.VISIBLE
+                showWakeSheet(expanded = true)
+                WakeService.resumeStandby()
+            } else if (wake) {
                 wakeMode = false
                 wakeUserBubble?.text = "（识别不可用）"
                 wakeAnswer?.text = "本机没有可用的语音识别服务，先打字吧。"
@@ -1847,7 +1916,13 @@ class FloatingDotService : Service() {
             }
             return
         }
-        if (wake) {
+        if (confirm) {
+            // 确认窗保持展开，确认行留着，听到的字刷进输入框
+            wakeConfirmRow?.visibility = View.VISIBLE
+            wakeChipsRow?.visibility = View.GONE
+            wakeInput?.apply { setText(""); hint = "说「确认」或「取消」…" }
+            showWakeSheet(expanded = true)
+        } else if (wake) {
             wakeConfirmRow?.visibility = View.GONE
             wakeChipsRow?.visibility = View.GONE
             wakeAnswer?.text = ""
@@ -1876,7 +1951,14 @@ class FloatingDotService : Service() {
                 .also { recognizer = it }
         } catch (_: Exception) {
             listening = false
-            if (wake) {
+            if (confirm) {
+                wakeMode = false; wakeConfirmListening = false
+                wakeAnswer?.text = (wakeAnswer?.text?.toString() ?: "") +
+                    "\n语音识别启动失败，点「确认执行」或「取消」。"
+                wakeConfirmRow?.visibility = View.VISIBLE
+                showWakeSheet(expanded = true)
+                WakeService.resumeStandby()
+            } else if (wake) {
                 wakeMode = false
                 wakeUserBubble?.text = "（没听成）"
                 wakeAnswer?.text = "语音识别启动失败，先打字吧，或再喊我一次。"
@@ -1913,7 +1995,16 @@ class FloatingDotService : Service() {
                         "没给麦克风权限，去权限页开启后再说。"
                     else -> "没听清，再喊「小欧小欧」或点「再说一句」。"
                 }
-                if (wakeMode) {
+                if (wakeConfirmListening) {
+                    // 没听清确认：确认还留着，点按钮或打字确认都行
+                    wakeMode = false; wakeConfirmListening = false
+                    wakeAnswer?.text = (wakeAnswer?.text?.toString() ?: "") +
+                        "\n没听清，点「确认执行」或「取消」，也可以打字发「确认」。"
+                    wakeInput?.apply { setText(""); hint = "等你确认…" }
+                    wakeConfirmRow?.visibility = View.VISIBLE
+                    showWakeSheet(expanded = true)
+                    WakeService.resumeStandby()
+                } else if (wakeMode) {
                     wakeMode = false
                     wakeUserBubble?.text = "（没听清）"
                     wakeAnswer?.text = msg
@@ -1985,7 +2076,14 @@ class FloatingDotService : Service() {
                 if (myGen == listenGen) {
                     listening = false
                     runCatching { recognizer?.destroy() }; recognizer = null
-                    if (wakeMode) {
+                    if (wakeConfirmListening) {
+                        wakeMode = false; wakeConfirmListening = false
+                        wakeAnswer?.text = (wakeAnswer?.text?.toString() ?: "") +
+                            "\n语音识别启动失败，点「确认执行」或「取消」。"
+                        wakeConfirmRow?.visibility = View.VISIBLE
+                        showWakeSheet(expanded = true)
+                        WakeService.resumeStandby()
+                    } else if (wakeMode) {
                         wakeMode = false
                         wakeUserBubble?.text = "（没听成）"
                         wakeAnswer?.text = "语音识别启动失败，先打字吧，或再喊我一次。"
@@ -2003,6 +2101,24 @@ class FloatingDotService : Service() {
 
     private fun onListenFinal(raw: String) {
         var text = raw.trim()
+        if (wakeConfirmListening) {
+            wakeConfirmListening = false
+            wakeMode = false
+            WakeService.resumeStandby()
+            if (text.isEmpty()) {
+                wakeAnswer?.text = (wakeAnswer?.text?.toString() ?: "") +
+                    "\n没听清，点「确认执行」或「取消」。"
+                wakeConfirmRow?.visibility = View.VISIBLE
+                showWakeSheet(expanded = true)
+                scheduleIdle()
+            } else if (!handleWakeConfirmReply(text)) {
+                // 改说别的：旧确认作废，按新的一句办
+                pendingWakeTool = null
+                wakeConfirmRow?.visibility = View.GONE
+                dispatchWakeFinalInternal(text)
+            }
+            return
+        }
         if (wakeMode) {
             // 用户连着唤醒词一起说时，去掉开头唤醒词只留指令
             text = text.replace(
@@ -2042,6 +2158,7 @@ class FloatingDotService : Service() {
         if (!listening && !wakeMode) return
         listenGen++
         listening = false
+        wakeConfirmListening = false
         runCatching { recognizer?.cancel() }
         runCatching { recognizer?.destroy() }; recognizer = null
         refreshWakeCapsuleBtn()

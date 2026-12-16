@@ -229,25 +229,32 @@ private fun pairQrBitmap(text: String): android.graphics.Bitmap? = try {
 } catch (_: Exception) { null }
 
 
+// 生成图片/视频气泡标记：顶层编一次，气泡重组不重复编译正则
+private val GeneratedMediaRegex =
+    Regex("\\[生成(图片|视频)：(content://[^\\]]+)\\]")
+private val GeneratedMediaStripRegex =
+    Regex("\\n?\\[生成(图片|视频)：[^\\]]+\\]")
+
 // 关于页完整说明：页面只放简洁版，全文在这，弹窗看/导出文件共用一份
 private const val ABOUT_DOC = """# Aperio 使用说明
 
 装在手机上的 AI 助手：能听、能聊、能办事、能记住。
-聊天区直接说话办事，重任务进工作区；直达优先、危险操作先确认、随时可停。
+聊天区直接说话办事，重任务进工作区；直达优先、直接执行（只有支付购买类、可能扣费的生成图片/视频先确认），随时可停。
 模型走云端接口（免费优先）或本地小模型，密钥只加密存在本机。
 覆盖安装不丢数据，不要先卸载。
 
 ## 聊天与工作
 - 聊天：打字、语音、拍照都能发，能聊也能直接办事；长按消息可转工作区、复制、引用、朗读。
 - 工作区：重任务单独一页跑，进度和结果都留在这页。
-- 通话：点右上「通话」后一直听，答完自动接着听，不用一句一点；5 分钟没声音才自动挂（先提醒一次）。点胶囊「看屏」或说「打开看屏」，切到别的应用边找边问：问这个页面时才截一次当前屏给模型，不用自己截图；右下角小胶囊可关看屏/挂断。看图要用看图模型（如 glm-4v-flash），纯聊天模型只按屏幕文字答。问时间/打开应用这类直接办并念结果；要确认的操作会念清做什么，你说「确认执行」才真跑、说「取消」作废，不用挂断。切出去时小胶囊会显示听到的字和回答。
-- 唤醒：喊「小欧小欧」底部弹出倾听胶囊，接着说指令，听完在底部窗里展开回答、就在窗里办完，不拉起 AP；答完马上能再喊。灵敏度在设置→权限里调。
+- 通话：点右上「通话」后一直听，答完自动接着听，不用一句一点；5 分钟没声音才自动挂（先提醒一次）。点胶囊「看屏」或说「打开看屏」，切到别的应用边找边问：问这个页面时才截一次当前屏给模型，不用自己截图；右下角小胶囊可关看屏/挂断。看图要用看图模型（如 glm-4v-flash），纯聊天模型只按屏幕文字答。问时间/打开应用这类直接办并念结果，危险操作也直接办；只有可能扣费的生成图片/视频会念清再等你说「确认执行」，说「取消」作废，不用挂断。切出去时小胶囊会显示听到的字和回答。
+- 唤醒：喊「小欧小欧」底部弹出倾听胶囊，接着说指令，听完在底部窗里展开回答、就在窗里办完，不拉起 AP；答完马上能再喊。灵敏度在设置→权限里调；待命时会显示麦克风指示点，通知栏「暂停唤醒」不用进应用就能关；锁屏弹不出来多半是全屏通知没开，设置→权限唤醒区有开启入口。
 
 ## 模型
 - 顶部胶囊切换模型与思考程度。
-- 设置→模型配置是窗口化的：主页只看当前模型和各供应商，点供应商进窗口看它下面的模型（切换/测能力/测试全部/添加模型），点「参数编辑」进窗口填接口和密钥，先点「① 拉取模型列表」选模型（每个模型标了预计能力），再点「② 检测能力」实测工具/看图/思考/流式/生图/生视频（生图生视频不真生成防扣费），保存关窗口。本地模型也在主页单独窗口里。添加供应商里有 ScaleDown 预设（默认 toolcall，只回工具选择、不能聊天；检测和测试会自动带 tools，不会误报不可用）。配好 toolcall 后自动工具路由：纯聊天模型（如 glm-4-flash）负责说话，toolcall 在后台自动选工具，不用手动切换——当前选中 toolcall 也能直接聊和办事，自动借聊天模型说话；选了安全工具真执行后由聊天模型汇总，要确认的仍弹确认卡，闲聊直接答。
+- 设置→模型配置是窗口化的：主页只看当前模型和各供应商，点供应商进窗口看它下面的模型（切换/测能力/测试全部/添加模型），点「参数编辑」进窗口填接口和密钥，先点「① 拉取模型列表」选模型（每个模型标了预计能力），再点「② 检测能力」实测工具/看图/思考/流式/生图/生视频（生图生视频不真生成防扣费），保存关窗口。本地模型也在主页单独窗口里。添加供应商里有 ScaleDown 预设（默认 toolcall，只回工具选择、不能聊天；检测和测试会自动带 tools，不会误报不可用）和 AMD 预设（中国区 Token Factory 免费模型，默认 GLM-5.3-Flash，拉列表可换在线模型，网页拿密钥直达代币工厂）。配好 toolcall 后自动工具路由：纯聊天模型（如 glm-4-flash）负责说话，toolcall 在后台自动选工具，不用手动切换——当前选中 toolcall 也能直接聊和办事，自动借聊天模型说话；选了工具直接真执行后由聊天模型汇总（只有可能扣费的生成图片/视频先确认），闲聊直接答。
+- 添加文件：底部「文件」选好先挂在输入框上方，文本/Word/Excel/PPT/压缩包在本机提取文字，写一句要求发送就按要求分析（长文件自动分段）；PDF/视频/二进制普通模型读不了，会明说去设备空间 Muse 对话页发，附件不丢。系统文档选择器不在时自动改走文件管理器/相册路线。
 - Muse 网页：对话页顶部 Muse 胶囊一键切入/切回，网页直接显示在对话界面，登录一次记住；图片、视频、文件点网页里的附件按钮发。
-- 生成图片/视频：说「生成图片 一只猫在窗边」「生成竖版壁纸 山水」「生成视频 海边日落」，按已配模型能力走（检测里生图/生视频△表示账号可调生成模型，智谱 cogview/cogvideo 有免费档），确认卡写明用哪个模型、可能扣额度；生成进度实时显示，图片直接在对话里看、视频点开播放，也存相册 Aperio 文件夹。视频等太久可点停止先停等，说「继续生成视频」接着等，不重复扣费；没配支持生成的供应商会明说。
+- 生成图片/视频：说「生成图片 一只猫在窗边」「生成竖版壁纸 山水」「生成视频 海边日落」，按已配模型能力走（检测里生图/生视频△表示账号可调生成模型，智谱 cogview/cogvideo 有免费档），生成前确认卡写明用哪个模型、可能扣额度（语音说的就说「确认」，不用手点）；生成进度实时显示，图片直接在对话里看、视频点开播放，也存相册 Aperio 文件夹。视频等太久可点停止先停等，说「继续生成视频」接着等，不重复扣费；没配支持生成的供应商会明说。
 
 ## 圈选与小组件
 - 圈选翻译/搜索：悬浮云朵或长按底部横条触发，圈住文字翻译，也能搜原文；还能整页翻译。
@@ -261,7 +268,7 @@ private const val ABOUT_DOC = """# Aperio 使用说明
 - 导入真代码插件，看过代码再启用；必要项只能开关不能删。
 
 ## 权限与安全
-- 权限用到才申请；转账、删除、发消息、付款都会先问你，点停止立刻停。
+- 权限用到才申请；除支付购买类（可能扣费的生成图片/视频）先确认，其他操作直接执行，点停止立刻停。
 - 权限守护（设置→权限，默认开）：开过的 root/悬浮窗/无障碍/小窗等掉了，
   回前台、开机、覆盖安装后自动检测，root 还在就自动补回；不想自动补可关守护。
 - 密钥加密存在本机，不上传。
@@ -410,6 +417,17 @@ class MainActivity : ComponentActivity() {
             defaultTools() + PluginRegistry.activeTools()
         }
         var msgs by mutableStateOf(store.loadHistory())
+        // 流式回复/语音草稿单独一格状态，不进 msgs：以前每片都换整个
+        // 消息列表，整页（顶栏/台面/上下文扫描/所有气泡）跟着重组，回复越长越卡。
+        // 现在每片只改这一格，只有最后一气泡重组；答完才一次性并入 msgs 存盘。
+        // streamingActive 是派生布尔，只在开始/结束变，台面不逐片重组。
+        var streamingText by mutableStateOf<String?>(null)
+        var streamingRole by mutableStateOf("assistant")
+        val streamingActive by derivedStateOf { streamingText != null }
+        fun beginStreaming(role: String, initial: String = "") {
+            streamingRole = role; streamingText = initial
+        }
+        fun clearStreaming() { streamingText = null }
         var input by mutableStateOf("")
         var showSettings by mutableStateOf(false)
         // 侧边栏：一界面放不完的都进侧边栏，一区一类
@@ -421,8 +439,11 @@ class MainActivity : ComponentActivity() {
         var zone by mutableStateOf("chat") // 只有聊天/工作两区
         var busy by mutableStateOf(false)
         var activity by mutableStateOf("待命")
+        // pending 只剩可能扣费的生成图片/视频（支付购买类保留确认）；
+        // 其他工具一律直接执行，不再弹确认卡
         var pending by mutableStateOf<Pair<Tool, String>?>(null)
         var pendingWorkId by mutableStateOf<Long?>(null)
+        var pendingFromVoice = false
         var workPages by mutableStateOf(store.loadWorkPages())
         var openWorkId by mutableStateOf<Long?>(null)
         var transferIndex by mutableStateOf<Int?>(null)
@@ -478,8 +499,6 @@ class MainActivity : ComponentActivity() {
         var pcRemoteBusy by mutableStateOf(false)
         var showPcQr by mutableStateOf(false)
         var pcNotifyText by mutableStateOf("")
-        // 危险快捷键待确认：kind / text / 标题 / 说明，确认才带 confirmed 发
-        var pcConfirm by mutableStateOf<List<String>?>(null)
         // 设备互连（手机/平板，陌生人凭临时邀请码连，见 DeviceLink）
         var deviceNameInput by mutableStateOf(store.deviceName)
         var peerAddress by mutableStateOf("")
@@ -615,8 +634,6 @@ class MainActivity : ComponentActivity() {
         var terminalHistory by mutableStateOf(listOf<String>())
         var terminalHistIdx by mutableStateOf(-1)
         var terminalCwd by mutableStateOf("")
-        var terminalDangerCmd by mutableStateOf("")
-        var terminalDangerReason by mutableStateOf("")
         val optionChip: @Composable (String, Boolean, () -> Unit) -> Unit =
             { label, selected, onClick ->
                 Box(
@@ -654,6 +671,17 @@ class MainActivity : ComponentActivity() {
         var installedAppsLoadedAt by mutableStateOf(-1)
         var multiSelect by mutableStateOf(false)
         var selectedMsgs by mutableStateOf<Set<Int>>(emptySet())
+        // 气泡点击回调固定一份：以前每条气泡每次重组都新建两个 lambda，
+        // 参数永远不相等，可见气泡全跟着重组；现在只传下标+同一回调
+        fun onTimelineClick(i: Int) {
+            if (multiSelect) selectedMsgs =
+                if (i in selectedMsgs) selectedMsgs - i else selectedMsgs + i
+        }
+        fun onTimelineLongPress(i: Int) {
+            val m = msgs.getOrNull(i) ?: return
+            if (m.text.isBlank()) notice = "这条还没内容"
+            else transferIndex = i
+        }
         var nodeServerOn by mutableStateOf(NodeServer.running)
         var museLinkMode by mutableStateOf(store.museLinkMode)
         var museRelayRepo by mutableStateOf(store.museRelayRepo)
@@ -664,7 +692,6 @@ class MainActivity : ComponentActivity() {
         var peerInput by mutableStateOf("")
         var peerBusy by mutableStateOf(false)
         var peerError by mutableStateOf("")
-        var peerDangerText by mutableStateOf("")
         fun openPeerChat(kind: String) {
             peerChat = kind; peerInput = ""; peerError = ""
             settingsSection = "device"; showSettings = true
@@ -697,7 +724,8 @@ class MainActivity : ComponentActivity() {
             // Muse 专用页同样可带图片/视频/文件附件，只发附件也行
             val hasAttach = kind == "muse" &&
                 (pendingAttachData.isNotEmpty() ||
-                    pendingImageData.isNotEmpty())
+                    pendingImageData.isNotEmpty() ||
+                    pendingFileText.isNotEmpty())
             if ((typed.isEmpty() && !hasAttach) || peerBusy) return
             val text = typed.ifEmpty {
                 when {
@@ -706,10 +734,8 @@ class MainActivity : ComponentActivity() {
                     else -> "看看这个文件"
                 }
             }
-            if (kind == "pc" && PcRelay.isDangerous(text)) {
-                peerDangerText = text; return
-            }
-            doSendPeer(kind, text, false)
+            // 危险命令也直接发（带 confirmed），不弹确认
+            doSendPeer(kind, text, true)
         }
         fun doSendPeer(kind: String, text: String, confirmed: Boolean) {
             peerInput = ""; peerError = ""; peerBusy = true
@@ -723,13 +749,17 @@ class MainActivity : ComponentActivity() {
                     pendingImageData.length * 3L / 4,
                     pendingImageData.substringAfter(
                         "base64,", pendingImageData))
+                // 主聊天添加的文本类文件切到 Muse 页也能真发：
+                // 提取文字按文本附件走，不卡在待发条里
+                pendingFileText.isNotEmpty() -> MuseRelay.Attachment(
+                    pendingFileName.ifBlank { "文件.txt" }, "text/plain",
+                    pendingFileText.toByteArray(Charsets.UTF_8).size.toLong(),
+                    android.util.Base64.encodeToString(
+                        pendingFileText.toByteArray(Charsets.UTF_8),
+                        android.util.Base64.NO_WRAP))
                 else -> null
             } else null
-            if (attachment != null) {
-                pendingAttachData = ""; pendingAttachName = ""
-                pendingAttachMime = ""; pendingAttachSize = 0L
-                pendingImageData = ""; pendingImageName = ""
-            }
+            if (attachment != null) clearPendingAttachments()
             Thread {
                 val (ok, msg) = if (kind == "muse") {
                     if (museLinkMode == "cloud") {
@@ -824,8 +854,8 @@ class MainActivity : ComponentActivity() {
         var callErrStreak = 0
         var callLastSoundAt = 0L
         var callSilenceWarned = false
-        // 通话里待语音确认的工具：念清要做什么，用户说「确认执行」才真跑，
-        // 说「取消」或改说别的就作废，不用挂断回聊天点确认卡
+        // 通话里待语音确认的只有可能扣费的生成：念清后说「确认执行」
+        // 才真跑，说「取消」或改说别的就作废；其他工具通话里直接办
         var pendingCallTool: Pair<Tool, String>? = null
         var pendingCallHeard = ""
         // 切到别的应用时悬浮胶囊刷听到的字/回答尾巴的节流时间
@@ -944,6 +974,28 @@ class MainActivity : ComponentActivity() {
         var pendingAttachMime by mutableStateOf("")
         var pendingAttachData by mutableStateOf("")
         var pendingAttachSize by mutableStateOf(0L)
+        // 待发文件文字（文本/Word/Excel/PPT/压缩包在本机提取）：
+        // 选好先挂在输入框上方，写一句要求再发送；以前选完立刻
+        // 分析、非文本直接拒绝，用户看起来就是无法添加文件
+        var pendingFileName by mutableStateOf("")
+        var pendingFileText by mutableStateOf("")
+        var pendingFileSize by mutableStateOf(0L)
+        // 个别文件管理器只报 octet-stream：按扩展名补 MIME，
+        // 图片才不会被当二进制文件挡住
+        fun guessMime(name: String, mime: String?): String {
+            if (!mime.isNullOrBlank() &&
+                mime != "application/octet-stream") return mime
+            val ext = name.substringAfterLast('.', "").lowercase()
+            return android.webkit.MimeTypeMap.getSingleton()
+                .getMimeTypeFromExtension(ext)
+                ?: mime ?: "application/octet-stream"
+        }
+        fun clearPendingAttachments() {
+            pendingImageName = ""; pendingImageData = ""
+            pendingAttachName = ""; pendingAttachMime = ""
+            pendingAttachData = ""; pendingAttachSize = 0L
+            pendingFileName = ""; pendingFileText = ""; pendingFileSize = 0L
+        }
         // 账号两类：每类一个应用内登录入口，密钥加密存
         var acctType by mutableStateOf("github")
         var acctId by mutableStateOf(store.accountId("github"))
@@ -1217,10 +1269,13 @@ class MainActivity : ComponentActivity() {
             text.replace(Regex("\\s+"), " ").trim().take(18).ifEmpty { "工作页" }
 
         // 大文件分段：逐段汇总再合并，明说覆盖范围；停止立即停
-        fun summarizePlan(plan: LargeFilePlan, fromWork: Boolean = false) {
+        fun summarizePlan(plan: LargeFilePlan, fromWork: Boolean = false,
+                          instruction: String = "") {
             if (busy) { notice = "正忙着，等这一件办完再分析文件"; return }
             Stop.reset(); busy = true; activity = "正在分析文件…"; zone = "chat"; showSettings = false
-            msgs = msgs + Msg("user", "分析文件「${plan.name}」") +
+            msgs = msgs + Msg("user",
+                (if (instruction.isBlank()) "分析文件「${plan.name}」"
+                 else instruction + "\n[附文件：" + plan.name + "]")) +
                 Msg("assistant", "正在分析：${plan.coverageText()}…")
             store.saveHistory(msgs)
             // 在工作区发起的文件分析是重任务：同样建工作页跟踪，不只聊天区有一条
@@ -1241,10 +1296,14 @@ class MainActivity : ComponentActivity() {
             fun fail(err: String) {
                 busy = false; speaker.stop()
                 val wid = activeWorkId; activeWorkId = null
-                msgs = msgs.dropLast(1) + Msg(
+                val failMsg = Msg(
                     "assistant",
                     err + "（已完成 ${summaries.size}/${plan.segments.size} 段，未假装分析完）"
                 )
+                // 合并阶段占位已摘掉走流式气泡；分段阶段占位还在 msgs 里
+                msgs = if (streamingActive) msgs + failMsg
+                    else msgs.dropLast(1) + failMsg
+                clearStreaming()
                 store.saveHistory(msgs); syncWorkPageById(wid)
             }
             fun finishAnalysis(reply: String) {
@@ -1252,8 +1311,10 @@ class MainActivity : ComponentActivity() {
                 if (Stop.stopped) { speaker.stop(); fail("已停止"); return }
                 val wid = activeWorkId; activeWorkId = null
                 if (autoRead) speaker.flush() else speaker.stop()
-                if (reply.isBlank()) msgs = msgs.dropLast(1) +
-                    Msg("assistant", "分析没返回内容" +
+                clearStreaming()
+                msgs = msgs + Msg("assistant",
+                    if (reply.isNotBlank()) reply
+                    else "分析没返回内容" +
                         if (summaries.isEmpty()) "，换个模型再试"
                         else "，各段要点：\n" + summaries.joinToString("\n"))
                 val ok = reply.isNotBlank()
@@ -1262,17 +1323,22 @@ class MainActivity : ComponentActivity() {
                 store.saveHistory(msgs); syncWorkPageById(wid)
             }
             fun merge() {
-                var reply = ""
+                val replyBuf = StringBuilder()
+                // 摘掉进度占位，合并回复走流式气泡逐片刷，不换整个列表
+                msgs = msgs.dropLast(1)
+                beginStreaming("assistant", "正在分析：${plan.coverageText()}…")
                 // 短文件一遍直接分析，不分段也不合并，省一次调用
                 val prompt = if (plan.isLarge) LargeFileSegmenter.mergePrompt(
-                    plan, summaries.map { it.take(350) }
-                ) else LargeFileSegmenter.directPrompt(plan)
+                    plan, summaries.map { it.take(350) }, instruction
+                ) else LargeFileSegmenter.directPrompt(plan, instruction)
                 streamChat(store, tools, listOf(Msg("user", prompt)), heavy = true,
                     onChunk = { chunk ->
-                        reply += chunk; activity = "正在回复…"; if (autoRead && !Stop.stopped) speaker.feed(chunk)
-                        msgs = msgs.dropLast(1) + Msg("assistant", reply)
+                        replyBuf.append(chunk)
+                        if (activity != "正在回复…") activity = "正在回复…"
+                        if (autoRead && !Stop.stopped) speaker.feed(chunk)
+                        streamingText = replyBuf.toString()
                     },
-                    onDone = { finishAnalysis(reply) },
+                    onDone = { finishAnalysis(replyBuf.toString()) },
                     onErr = { fail(it) },
                     onToolCall = { _, _, _ -> fail("模型想调用工具而不是汇总，已停") })
             }
@@ -1282,7 +1348,8 @@ class MainActivity : ComponentActivity() {
                 var reply = ""
                 streamChat(store, tools,
                     listOf(Msg("user",
-                        LargeFileSegmenter.segmentPrompt(plan, plan.segments[i]))),
+                        LargeFileSegmenter.segmentPrompt(plan, plan.segments[i],
+                            instruction))),
                     heavy = true,
                     onChunk = { reply += it },
                     onDone = {
@@ -1305,7 +1372,8 @@ class MainActivity : ComponentActivity() {
             if (plan.isLarge) step(0) else merge()
         }
 
-        fun analyzeText(name: String, text: String) {
+        fun analyzeText(name: String, text: String,
+                        instruction: String = "") {
             if (text.isBlank()) { notice = "文件是空的，没什么可分析"; return }
             if (busy) { notice = "正忙着，等这一件办完再分析文件"; return }
             if (pending != null) { notice = "先确认或取消当前工具，再分析文件"; return }
@@ -1313,64 +1381,103 @@ class MainActivity : ComponentActivity() {
             // 切段在后台做，大文件不卡界面
             Thread {
                 val plan = LargeFileSegmenter.plan(name, text)
-                runOnUiThread { summarizePlan(plan, fromWork) }
+                runOnUiThread { summarizePlan(plan, fromWork, instruction) }
             }.start()
         }
 
-        fun analyzeFile(uri: Uri) {
+        /**
+         * 聊天添加文件：选好先挂待发，不立刻分析、不因扩展名拒绝。
+         * 图片走看图；文本/Word/Excel/PPT/EPUB/zip 本机提取文字，
+         * 发送时带用户的要求一起分析；提取不到的二进制原样待发，
+         * 发送时明说普通模型读不了、去 Muse 页发，附件不丢。
+         */
+        fun attachChatFile(uri: Uri) {
             Thread {
                 try {
-                    var name = "未命名文件"; var size = -1L
-                    contentResolver.query(uri, null, null, null, null)?.use { c ->
-                        if (c.moveToFirst()) {
-                            val ni = c.getColumnIndex(OpenableColumns.DISPLAY_NAME)
-                            val si = c.getColumnIndex(OpenableColumns.SIZE)
-                            if (ni >= 0) name = c.getString(ni) ?: name
-                            if (si >= 0 && !c.isNull(si)) size = c.getLong(si)
-                        }
-                    }
-                    val mime = contentResolver.getType(uri)
-                    when {
-                        size > LargeFileSegmenter.MAX_FILE_BYTES -> runOnUiThread {
-                            notice = "文件超过 20MB，先拆小一点再分析"
-                        }
-                        !LargeFileSegmenter.looksLikeText(name, mime) -> runOnUiThread {
-                            notice = "「$name」不是文本文件，分析不了；图片走照片入口"
-                        }
-                        else -> {
-                            // 边读边限流：文件大小报不准时也不会把内存撑爆
-                            var tooLarge = false
-                            val bytes = contentResolver.openInputStream(uri)?.use { stream ->
-                                val out = java.io.ByteArrayOutputStream()
-                                val buf = ByteArray(8192)
-                                while (true) {
-                                    val n = stream.read(buf)
-                                    if (n < 0) break
-                                    if (out.size() + n > LargeFileSegmenter.MAX_FILE_BYTES) {
-                                        tooLarge = true; break
-                                    }
-                                    out.write(buf, 0, n)
-                                }
-                                out.toByteArray()
-                            } ?: throw IllegalStateException("打不开这个文件")
-                            if (tooLarge) {
-                                runOnUiThread { notice = "文件超过 20MB，先拆小一点再分析" }
-                            } else {
-                                // 先按 UTF-8 严格解，解不了多半是国产 GBK 文本，换 GB18030 再解
-                                val text = try {
-                                    Charsets.UTF_8.newDecoder()
-                                        .onMalformedInput(java.nio.charset.CodingErrorAction.REPORT)
-                                        .onUnmappableCharacter(java.nio.charset.CodingErrorAction.REPORT)
-                                        .decode(java.nio.ByteBuffer.wrap(bytes)).toString()
-                                } catch (_: Exception) {
-                                    String(bytes, java.nio.charset.Charset.forName("GB18030"))
-                                }
-                                runOnUiThread { analyzeText(name, text) }
+                    var name = uri.lastPathSegment
+                        ?.substringAfterLast('/')?.takeIf { it.isNotBlank() }
+                        ?: "未命名文件"
+                    var size = -1L
+                    // 个别文件管理器给的 Uri 查不到元数据但流能读：
+                    // 查名失败不挡添加，文件名退回 Uri 尾段
+                    runCatching {
+                        contentResolver.query(uri, null, null, null, null)?.use { c ->
+                            if (c.moveToFirst()) {
+                                val ni = c.getColumnIndex(
+                                    OpenableColumns.DISPLAY_NAME)
+                                val si = c.getColumnIndex(OpenableColumns.SIZE)
+                                if (ni >= 0) name = c.getString(ni) ?: name
+                                if (si >= 0 && !c.isNull(si)) size = c.getLong(si)
                             }
                         }
                     }
+                    val mime = guessMime(name,
+                        runCatching { contentResolver.getType(uri) }
+                            .getOrNull())
+                    if (mime.startsWith("image/")) {
+                        attachImage(uri, name); return@Thread
+                    }
+                    if (size > LargeFileSegmenter.MAX_FILE_BYTES) {
+                        runOnUiThread {
+                            notice = "「" + name + "」超过 20MB，拆小一点再添加"
+                        }
+                        return@Thread
+                    }
+                    var tooLarge = false
+                    val bytes = contentResolver.openInputStream(uri)?.use { stream ->
+                        val out = java.io.ByteArrayOutputStream()
+                        val buf = ByteArray(64 * 1024)
+                        while (true) {
+                            val n = stream.read(buf)
+                            if (n < 0) break
+                            if (out.size() + n >
+                                LargeFileSegmenter.MAX_FILE_BYTES) {
+                                tooLarge = true; break
+                            }
+                            out.write(buf, 0, n)
+                        }
+                        out.toByteArray()
+                    } ?: throw IllegalStateException("打不开这个文件")
+                    if (tooLarge) {
+                        runOnUiThread {
+                            notice = "「" + name + "」超过 20MB，拆小一点再添加"
+                        }
+                        return@Thread
+                    }
+                    val extracted = FileTextExtractor.extract(name, mime, bytes)
+                    if (extracted != null && extracted.text.isNotBlank()) {
+                        runOnUiThread {
+                            clearPendingAttachments()
+                            pendingFileName = name
+                            pendingFileText = extracted.text
+                            pendingFileSize = bytes.size.toLong()
+                            notice = "已添加文件「" + name + "」，写一句要求再发送" +
+                                if (extracted.truncated) "（文字太长，只取前一部分）"
+                                else ""
+                        }
+                    } else if (extracted != null) {
+                        runOnUiThread {
+                            notice = "「" + name + "」是空的，没什么可添加"
+                        }
+                    } else {
+                        // PDF/视频/二进制：原样待发，不冒充普通模型能读
+                        val data = android.util.Base64.encodeToString(
+                            bytes, android.util.Base64.NO_WRAP)
+                        runOnUiThread {
+                            clearPendingAttachments()
+                            pendingAttachName = name
+                            pendingAttachMime = mime
+                            pendingAttachData = data
+                            pendingAttachSize = bytes.size.toLong()
+                            notice = "已添加文件「" + name +
+                                "」；普通模型读不了这类文件，" +
+                                "去设备空间 Muse 对话页发送，或换文本/Word/Excel"
+                        }
+                    }
                 } catch (_: Exception) {
-                    runOnUiThread { notice = "读文件失败：这个文件打不开，换一个试试" }
+                    runOnUiThread {
+                        notice = "这个文件读不了：换一个文件，或先复制到「下载」文件夹再选"
+                    }
                 }
             }.start()
         }
@@ -1379,9 +1486,8 @@ class MainActivity : ComponentActivity() {
         // 识别文字实时进临时气泡，胶囊浮在对话页报状态；说完自动
         // 发出，忙/等确认不误发，失败不发
         fun clearVoiceDraft() {
-            if (voiceDraftActive && msgs.lastOrNull()?.role == "user") {
-                msgs = msgs.dropLast(1)
-            }
+            // 草稿在流式气泡里，不进 msgs；只清自己的草稿，不动回复流
+            if (voiceDraftActive && streamingRole == "user") clearStreaming()
             voiceDraftActive = false
             voicePartial = ""
         }
@@ -1390,7 +1496,7 @@ class MainActivity : ComponentActivity() {
             voiceForCall = forCall
             voicePartial = ""
             voiceListening = true
-            msgs = msgs + Msg("user", "🎤 正在听…")
+            beginStreaming("user", "🎤 正在听…")
             voiceDraftActive = true
             speaker.stop()
             voiceRecognizer.start()
@@ -1408,7 +1514,6 @@ class MainActivity : ComponentActivity() {
         fun startVoice() {
             if (voiceListening && !callActive) cancelListening()
             else if (busy) notice = "正忙着，办完再用语音（免得掐掉正在播报的回复）"
-            else if (pending != null) notice = "先确认或取消当前工具，再用语音"
             else if (!VoiceInput.available(this@MainActivity)) {
                 notice = VoiceInput.unavailableText()
             } else if (checkSelfPermission(
@@ -1597,8 +1702,8 @@ class MainActivity : ComponentActivity() {
             if (!Stop.stopped) { speaker.feed(spoken); speaker.flush() }
             callListenAfterSpeech(spoken)
         }
-        // 通话里真执行一个工具：安全直达直接跑；要确认的念清做什么，
-        // 用户说「确认执行」才跑（不用挂断回聊天点卡），禁止的明说不跑。
+        // 通话里真执行一个工具：直接跑（危险也直接）；只有可能扣费的
+        // 生成念清后等说「确认执行」，禁止的明说不跑。
         // 结果念出来然后自动接着听，绝不停在等点继续。
         fun callRunTool(tool: Tool, argText: String, heard: String,
                         confirmed: Boolean = false) {
@@ -1625,7 +1730,7 @@ class MainActivity : ComponentActivity() {
                     val msg = desc + "\n确认请说「确认执行」，取消请说「取消」。"
                     msgs = msgs + Msg("assistant", msg)
                     store.saveHistory(msgs)
-                    callStatus = "等你说确认执行 / 取消"
+                    callStatus = "可能扣费，等你说确认执行 / 取消"
                     syncCallSurfaces()
                     callSpeakThenListen(msg)
                 }
@@ -1717,9 +1822,9 @@ class MainActivity : ComponentActivity() {
             callStatus = if (screen != null) "看着当前屏，想一想…" else "想一想…"
             syncCallSurfaces()
             busy = true; activity = "通话中，正在想…"
-            msgs = msgs + Msg("assistant", "")
-            var reply = ""
-            streamChat(store, tools, msgs.dropLast(1),
+            beginStreaming("assistant")
+            val replyBuf = StringBuilder()
+            streamChat(store, tools, msgs,
                 contextHint = listOf(
                     "现在是实时通话：回复短、口语化，一两句说清，不要列表和符号。",
                     screenHint
@@ -1727,23 +1832,36 @@ class MainActivity : ComponentActivity() {
                 imageDataUri = imageUri,
                 modelOverride = modelOverride,
                 onChunk = { chunk ->
-                    reply += chunk
+                    replyBuf.append(chunk)
                     if (!Stop.stopped) speaker.feed(chunk)
-                    msgs = msgs.dropLast(1) + Msg("assistant", reply)
+                    val reply = replyBuf.toString()
+                    streamingText = reply
                     syncCallOverlayText(reply)
                 },
                 onDone = {
                     busy = false
-                    if (!callActive) return@streamChat
-                    if (voiceListening) return@streamChat // 已打断并在听，不抢
+                    val reply = replyBuf.toString()
+                    // 流式气泡一次性并入历史；已挂断/已打断也并，不留悬空状态
+                    clearStreaming()
+                    if (reply.isNotBlank())
+                        msgs = msgs + Msg("assistant", reply)
+                    if (!callActive) {
+                        if (reply.isNotBlank()) store.saveHistory(msgs)
+                        return@streamChat
+                    }
+                    if (voiceListening) {
+                        if (reply.isNotBlank()) store.saveHistory(msgs)
+                        return@streamChat // 已打断并在听，不抢
+                    }
                     if (Stop.stopped) {
                         speaker.stop()
+                        if (reply.isNotBlank()) store.saveHistory(msgs)
                         callRelisten(350L, "已打断，接着听…")
                         return@streamChat
                     }
                     speaker.flush()
                     if (reply.isBlank()) {
-                        msgs = msgs.dropLast(1) +
+                        msgs = msgs +
                             Msg("assistant", "没听清或模型没返回，再说一次")
                     }
                     store.saveHistory(msgs)
@@ -1751,20 +1869,29 @@ class MainActivity : ComponentActivity() {
                 },
                 onErr = { err ->
                     busy = false
+                    clearStreaming()
                     if (!callActive || voiceListening) return@streamChat
                     speaker.stop()
-                    msgs = msgs.dropLast(1) + Msg("assistant", err)
+                    msgs = msgs + Msg("assistant", err)
                     store.saveHistory(msgs)
                     // 模型报错也自动接着听，用户换一句就能重试，不停住
                     callRelisten(900L, err + "，接着听，你再说一次")
                 },
                 onToolCall = { nameEn, args, _ ->
                     busy = false
-                    if (!callActive || voiceListening) return@streamChat
+                    val reply = replyBuf.toString()
+                    clearStreaming()
+                    if (!callActive || voiceListening) {
+                        if (reply.isNotBlank()) {
+                            msgs = msgs + Msg("assistant", reply)
+                            store.saveHistory(msgs)
+                        }
+                        return@streamChat
+                    }
                     speaker.stop()
                     // 模型挑的工具在通话里真办（安全直达），办完念结果接着听
-                    msgs = if (reply.isBlank()) msgs.dropLast(1)
-                        else msgs.dropLast(1) + Msg("assistant", reply)
+                    if (reply.isNotBlank())
+                        msgs = msgs + Msg("assistant", reply)
                     val hit = toolFromModelCall(tools, nameEn, args, heard)
                     if (hit != null) {
                         callRunTool(hit.first, hit.second, heard)
@@ -1936,6 +2063,15 @@ class MainActivity : ComponentActivity() {
             callSilenceWarned = false
             cancelListening()
             Stop.stop(); speaker.stop(); cancelStream(); toolGen++
+            // 挂断时正在流的半截回复并入历史，不悬空也不丢
+            if (streamingActive && streamingRole == "assistant") {
+                val partial = streamingText.orEmpty()
+                clearStreaming()
+                if (partial.isNotBlank()) {
+                    msgs = msgs + Msg("assistant", partial)
+                    store.saveHistory(msgs)
+                }
+            }
             busy = false
             FloatingDotService.hideCallOverlay()
             CallKeepAliveService.stop(this@MainActivity)
@@ -1950,8 +2086,8 @@ class MainActivity : ComponentActivity() {
                     syncCallOverlayText("听到了：" + text)
                 }
                 voicePartial = text
-                if (voiceDraftActive && msgs.lastOrNull()?.role == "user") {
-                    msgs = msgs.dropLast(1) + Msg("user", text)
+                if (voiceDraftActive && streamingRole == "user") {
+                    streamingText = text
                 }
             }
             onVoiceFinal = { heard ->
@@ -1960,9 +2096,16 @@ class MainActivity : ComponentActivity() {
                 clearVoiceDraft()
                 if (forCall) {
                     if (callActive) callSend(heard)
+                } else if (pending != null) {
+                    // 扣费确认不用手点：说「确认」真生成，说「取消」作废
+                    input = ""; notice = ""
+                    if (!handlePendingReply(heard)) {
+                        input = heard
+                        notice = "生成可能扣费，先说「确认」或「取消」"
+                    }
                 } else {
                     input = heard; notice = ""
-                    if (busy || pending != null) {
+                    if (busy) {
                         notice = "正忙着，这句先放输入框，没发"
                     } else voiceAutoSendText = heard
                 }
@@ -1988,7 +2131,9 @@ class MainActivity : ComponentActivity() {
                             callRelisten(delay, err + "，接着听…")
                         }
                     }
-                } else notice = err
+                } else notice = if (pending != null)
+                    err + "。确认还在，说「确认」或点卡上的执行/取消"
+                else err
             }
 
         }
@@ -2031,7 +2176,7 @@ class MainActivity : ComponentActivity() {
             if (loaded == null) {
                 notice = "这页对话找不到了"; refreshChatPages(); return
             }
-            msgs = loaded; input = ""
+            msgs = loaded; input = ""; clearPendingAttachments()
             transferIndex = null; activeWorkId = null; openWorkId = null
             zone = "chat"; showSettings = false
             showZoneChooser = false; showSidebar = false
@@ -2045,7 +2190,7 @@ class MainActivity : ComponentActivity() {
             cancelListening()
             store.saveHistory(msgs)
             store.newChatPage()
-            msgs = emptyList(); input = ""
+            msgs = emptyList(); input = ""; clearPendingAttachments()
             transferIndex = null; activeWorkId = null; openWorkId = null
             zone = "chat"; showSettings = false
             showZoneChooser = false; showSidebar = false
@@ -2061,7 +2206,7 @@ class MainActivity : ComponentActivity() {
             if (!wasCurrent) store.saveHistory(msgs)
             val (pages, current) = store.deleteChatPage(page.id)
             chatPages = pages; currentChatId = current.id
-            if (wasCurrent) { msgs = current.msgs; input = "" }
+            if (wasCurrent) { msgs = current.msgs; input = ""; clearPendingAttachments() }
             chatDeleteTarget = null; chatPageMenu = null
             notice = "已删除对话「" + page.displayTitle() + "」"
         }
@@ -2155,6 +2300,7 @@ class MainActivity : ComponentActivity() {
                     val data = "data:image/jpeg;base64," + android.util.Base64.encodeToString(
                         out.toByteArray(), android.util.Base64.NO_WRAP)
                     runOnUiThread {
+                        clearPendingAttachments()
                         pendingImageName = name; pendingImageData = data
                         notice = when {
                             peerChat == "muse" -> "已附照片，写一句发给 Muse"
@@ -2189,8 +2335,9 @@ class MainActivity : ComponentActivity() {
                             if (si >= 0 && !c.isNull(si)) size = c.getLong(si)
                         }
                     }
-                    val mime = contentResolver.getType(uri)
-                        ?: "application/octet-stream"
+                    val mime = guessMime(name,
+                        runCatching { contentResolver.getType(uri) }
+                            .getOrNull())
                     if (mime.startsWith("image/")) {
                         attachImage(uri, name); return@attach
                     }
@@ -2223,6 +2370,7 @@ class MainActivity : ComponentActivity() {
                     val data = android.util.Base64.encodeToString(
                         out.toByteArray(), android.util.Base64.NO_WRAP)
                     runOnUiThread {
+                        clearPendingAttachments()
                         pendingAttachName = name
                         pendingAttachMime = mime
                         pendingAttachData = data
@@ -2237,8 +2385,8 @@ class MainActivity : ComponentActivity() {
               }
             }.start()
         }
-        lateinit var photoLauncher: ManagedActivityResultLauncher<String, Uri?>
-        lateinit var videoLauncher: ManagedActivityResultLauncher<String, Uri?>
+        lateinit var photoLauncher: ManagedActivityResultLauncher<Array<String>, Uri?>
+        lateinit var videoLauncher: ManagedActivityResultLauncher<Array<String>, Uri?>
         var cameraUri by mutableStateOf<Uri?>(null)
         lateinit var cameraLauncher: ManagedActivityResultLauncher<Uri, Boolean>
         // 外观选图走系统相册，不用额外权限；选完先裁剪预览，保存才复制进应用目录
@@ -2288,10 +2436,10 @@ class MainActivity : ComponentActivity() {
                 }
             }.start()
         }
-        lateinit var appearanceLauncher: ManagedActivityResultLauncher<String, Uri?>
+        lateinit var appearanceLauncher: ManagedActivityResultLauncher<Array<String>, Uri?>
         fun pickAppearance(target: String) {
             appearanceTarget = target
-            runCatching { appearanceLauncher.launch("image/*") }
+            runCatching { appearanceLauncher.launch(arrayOf("image/*")) }
                 .onFailure { notice = "打不开系统相册" }
         }
         fun saveAppearanceCrop() {
@@ -2346,25 +2494,42 @@ class MainActivity : ComponentActivity() {
             notice = "已新建工作页，在下面说个任务就行"
         }
 
-        fun send() {
+        fun send(fromVoice: Boolean = false) {
             val typed = input.trim()
             if (typed.isEmpty() && pendingImageData.isEmpty() &&
-                pendingAttachData.isEmpty()) return
+                pendingAttachData.isEmpty() && pendingFileText.isEmpty()) return
             val text = typed.ifEmpty {
                 when {
                     pendingImageData.isNotEmpty() -> "看看这张照片"
                     pendingAttachMime.startsWith("video/") -> "看看这个视频"
+                    pendingFileText.isNotEmpty() -> "分析这个文件"
                     else -> "看看这个文件"
                 }
             }
             // 忙/等确认时发送不许悄悄没反应、也不许覆盖掉正在等确认的工具
             if (busy) { notice = "正忙着，等这一件办完再发（已输入的内容不会丢）"; return }
-            if (pending != null) { notice = "先确认或取消当前工具，再发下一句"; return }
+            if (pending != null) {
+                if (handlePendingReply(text)) { input = ""; return }
+                notice = "生成可能扣费，先确认或取消（说/打「确认」或「取消」）"
+                return
+            }
             // Muse 已改网页直嵌：AP2 输入框不再经中转发送，
             // 唤醒/小组件等旧路进来也明说去网页里发，不假装发了
             if (useMuse) {
                 notice = "现在是 Muse 网页，直接在网页里打字发送" +
                     "（附件点网页里的附件按钮）；切回普通模型再用这里发"
+                return
+            }
+            // 已添加的文本类文件：带用户要求一起分析，文件不进普通
+            // 聊天上下文硬塞，长文件自动分段（summarizePlan）
+            if (pendingFileText.isNotEmpty()) {
+                val fileName = pendingFileName.ifBlank { "文件" }
+                val fileText = pendingFileText
+                input = ""; notice = ""
+                showSettings = false; showZoneChooser = false
+                clearPendingAttachments()
+                analyzeText(fileName, fileText,
+                    if (typed.isEmpty()) "" else typed.take(2000))
                 return
             }
             // 实测看不了图的模型附照片：提前明说，附件和输入都保留，
@@ -2377,13 +2542,13 @@ class MainActivity : ComponentActivity() {
             }
             // 视频/文件附件普通模型收不了：明说明说，附件和输入都保留
             if (pendingAttachData.isNotEmpty()) {
-                notice = "视频/文件切到 Muse 网页后点网页附件按钮发" +
-                    "（附件和输入不会丢）"
+                notice = "这类文件普通模型读不了：去设备空间 Muse 对话页" +
+                    "点发送（附件和输入不会丢），或换文本/Word/Excel 文件"
                 return
             }
             // 超长上下文到上限：先让用户选，不静默截断；直达工具不靠上下文，不拦
             val directHit = if (pendingImageData.isEmpty() &&
-                pendingAttachData.isEmpty())
+                pendingAttachData.isEmpty() && pendingFileText.isEmpty())
                 DirectRouter.route(text, tools) else null
             if (!useLocal && directHit == null && ContextBudget.atLimit(msgs, model) &&
                 ContextBudget.usageChars(msgs) > contextBypassChars
@@ -2394,7 +2559,8 @@ class MainActivity : ComponentActivity() {
             }
             notice = ""; showSettings = false; showZoneChooser = false
             if ((pendingImageData.isNotEmpty() ||
-                    pendingAttachData.isNotEmpty()) &&
+                    pendingAttachData.isNotEmpty() ||
+                    pendingFileText.isNotEmpty()) &&
                 text.length > LargeFileSegmenter.DIRECT_LIMIT) {
                 notice = "附照片/视频/文件时先把话说短一点，长文本去掉附件再发"
                 return
@@ -2491,12 +2657,13 @@ class MainActivity : ComponentActivity() {
                     }
                 }.start()
             } else if (tool != null) {
-                pendingWorkId = workId
+                pendingWorkId = workId; pendingFromVoice = fromVoice
                 pending = tool to text; activity = "等你确认：" + tool.name
             } else {
                 busy = true
-                var reply = ""
-                msgs = msgs + Msg("assistant", "")
+                val replyBuf = StringBuilder()
+                // 回复走流式气泡：逐片只刷最后一气泡，答完才并入 msgs
+                beginStreaming("assistant")
                 // 聊天这一步（单模型原路 / 自动路由借聊天模型说话共用）：
                 // extraHint 带工具结果时让聊天模型基于真结果汇总，
                 // 汇总失败也不丢工具结果（fallbackText 兜底显示）
@@ -2505,7 +2672,7 @@ class MainActivity : ComponentActivity() {
                               policyOverride: String = "",
                               fallbackText: String = "") {
                     activity = "正在想…"
-                    streamChat(store, tools, msgs.dropLast(1), heavy = isWork,
+                    streamChat(store, tools, msgs, heavy = isWork,
                         imageDataUri = imageData,
                         chatProfile = route?.chat,
                         suppressTools = route != null,
@@ -2523,52 +2690,64 @@ class MainActivity : ComponentActivity() {
                             extraHint
                         ).filter { it.isNotEmpty() }.joinToString(" "),
                         onChunk = { chunk ->
-                            // streamChat 已把片段合并到约 60ms 一批，
-                            // 这里直接刷气泡；不逐片存盘，结束才存
-                            reply += chunk; if (autoRead && !Stop.stopped) speaker.feed(chunk)
-                            msgs = msgs.dropLast(1) + Msg("assistant", reply)
+                            // streamChat 已把片段合并成批，这里只刷流式
+                            // 气泡一格，不换整个消息列表、不逐片存盘
+                            replyBuf.append(chunk)
+                            if (autoRead && !Stop.stopped) speaker.feed(chunk)
+                            streamingText = replyBuf.toString()
                         },
                         onDone = {
+                            val reply = replyBuf.toString()
+                            clearStreaming()
+                            msgs = msgs + Msg("assistant",
+                                if (reply.isNotBlank()) reply
+                                else fallbackText.ifBlank {
+                                    "模型没返回内容，换个说法或检查模型配置"
+                                })
                             busy = false; activeWorkId = null
                             if (autoRead && !Stop.stopped) speaker.flush() else speaker.stop()
-                            // 节流攒下的尾巴先刷进气泡，再判空/存盘
-                            if (reply.isNotBlank())
-                                msgs = msgs.dropLast(1) + Msg("assistant", reply)
-                            if (reply.isBlank()) {
-                                msgs = msgs.dropLast(1) +
-                                    Msg("assistant", fallbackText.ifBlank {
-                                        "模型没返回内容，换个说法或检查模型配置"
-                                    })
-                            }
                             store.saveHistory(msgs); syncWorkPage()
                         },
                         onErr = { err ->
-                            busy = false; activeWorkId = null; speaker.stop()
-                            msgs = msgs.dropLast(1) + Msg("assistant",
+                            clearStreaming()
+                            msgs = msgs + Msg("assistant",
                                 if (fallbackText.isBlank()) err
                                 else fallbackText +
                                     "\n（聊天模型汇总失败：" + err + "）")
+                            busy = false; activeWorkId = null; speaker.stop()
                             store.saveHistory(msgs); syncWorkPage()
                         },
                         onToolCall = { nameEn, args, extraCount ->
-                            // 第二层：模型挑的工具同样走确认闸门
+                            // 第二层：模型挑的工具直接执行，
+                            // 只有可能扣费的生成图片/视频先确认
+                            val reply = replyBuf.toString()
+                            clearStreaming()
                             busy = false; activeWorkId = null; speaker.stop()
                             val hit = toolFromModelCall(tools, nameEn, args, text)
                             if (hit != null && hit.first.risk == Risk.BLOCK) {
-                                msgs = msgs.dropLast(1) + Msg(
+                                msgs = msgs + Msg(
                                     "assistant", "模型想调用的「${hit.first.name}」属于禁止操作，未执行"
                                 )
                             } else if (hit != null) {
-                                msgs = if (reply.isBlank()) msgs.dropLast(1)
-                                    else msgs.dropLast(1) + Msg("assistant", reply)
+                                if (reply.isNotBlank())
+                                    msgs = msgs + Msg("assistant", reply)
                                 if (extraCount > 0) msgs = msgs + Msg(
                                     "assistant",
                                     "模型还想再调用 $extraCount 个工具，Aperio 一次只执行一个，其余未执行"
                                 )
-                                pendingWorkId = workId
-                                pending = hit; activity = "等你确认：" + hit.first.name
+                                if (gateDecision(hit.first) ==
+                                    GateDecision.NEED_CONFIRM) {
+                                    pendingWorkId = workId
+                                    pendingFromVoice = fromVoice
+                                    pending = hit
+                                    activity = "等你确认：" + hit.first.name
+                                } else {
+                                    store.saveHistory(msgs)
+                                    executeToolNow(hit.first, hit.second,
+                                        workId, text)
+                                }
                             } else {
-                                msgs = msgs.dropLast(1) +
+                                msgs = msgs +
                                     Msg("assistant", "模型想调用不认识的工具（$nameEn），未执行")
                             }
                             store.saveHistory(msgs); syncWorkPage()
@@ -2584,7 +2763,7 @@ class MainActivity : ComponentActivity() {
                 } else {
                     activity = "正在自动选工具（" + route.router.label + "）…"
                     val routeGen = Stop.generation
-                    val historyForRoute = msgs.dropLast(2)
+                    val historyForRoute = msgs.dropLast(1)
                     Thread {
                         val pick = AutoToolRouter.pick(
                             store, route, tools, historyForRoute, text)
@@ -2627,8 +2806,9 @@ class MainActivity : ComponentActivity() {
                                                         "触发词。禁止冒充调用。")
                                         }
                                         hit.first.risk == Risk.BLOCK -> {
+                                            clearStreaming()
                                             busy = false; activeWorkId = null
-                                            msgs = msgs.dropLast(1) + Msg(
+                                            msgs = msgs + Msg(
                                                 "assistant",
                                                 "自动选的「" + hit.first.name +
                                                     "」属于禁止操作，未执行")
@@ -2653,9 +2833,10 @@ class MainActivity : ComponentActivity() {
                                                     "generate_video") &&
                                                 gateDecision(t) !=
                                                     GateDecision.RUN_DIRECT) {
+                                                clearStreaming()
                                                 busy = false
                                                 activeWorkId = null
-                                                msgs = msgs.dropLast(1) +
+                                                msgs = msgs +
                                                     Msg("assistant",
                                                         t.describe(argText))
                                                 store.saveHistory(msgs)
@@ -2730,11 +2911,12 @@ class MainActivity : ComponentActivity() {
                                             }
                                         }
                                         else -> {
-                                            // 要确认的走同一道确认卡，
-                                            // 不因为自动选的就免确认
+                                            // 只有可能扣费的生成走确认卡，
+                                            // 其他自动选的已在上面直接执行
+                                            clearStreaming()
                                             busy = false; activeWorkId = null
-                                            msgs = msgs.dropLast(1)
                                             pendingWorkId = workId
+                                            pendingFromVoice = fromVoice
                                             pending = hit
                                             activity = "等你确认：" +
                                                 hit.first.name
@@ -3104,8 +3286,9 @@ class MainActivity : ComponentActivity() {
                         return
                     }
                     showSidebar = false; showSettings = false; zone = "chat"
-                    pending = tool to sc.arg.ifBlank { sc.title }
-                    activity = "等你确认：" + tool.name
+                    // 脚本快捷直接执行，不弹确认
+                    executeToolNow(tool, sc.arg.ifBlank { sc.title },
+                        null, sc.title)
                 }
                 else -> {
                     showSidebar = false; showSettings = false; zone = "chat"
@@ -3117,10 +3300,104 @@ class MainActivity : ComponentActivity() {
 
         fun cancelPending() {
             val p = pending ?: return
-            pending = null
+            pending = null; pendingFromVoice = false
+            if (voiceListening && !callActive) cancelListening()
             msgs = msgs + Msg("assistant", "已取消执行「${p.first.name}」，未执行")
             store.saveHistory(msgs)
             syncWorkPageById(pendingWorkId); pendingWorkId = null
+        }
+
+        /** 直接执行一个工具（不弹确认）：模型调用/快捷脚本/扣费确认后共用。
+         *  禁止级仍拒绝；进度、停止代次、结果留痕和以前确认卡执行一致。 */
+        fun executeToolNow(tool: Tool, text: String, workId: Long?,
+                           logText: String = text) {
+            pending = null; pendingFromVoice = false
+            if (voiceListening && !callActive) cancelListening()
+            if (tool.risk == Risk.BLOCK) {
+                msgs = msgs + Msg("assistant",
+                    "「${tool.name}」属于禁止操作，Aperio 不执行")
+                store.saveHistory(msgs); syncWorkPageById(workId)
+                pendingWorkId = null
+                return
+            }
+            pendingWorkId = workId
+            Stop.reset(); busy = true; activity = "正在做：" + tool.name + "…"
+            val gen = toolGen
+            val unlisten = ToolProgress.listen { progressText ->
+                runOnUiThread {
+                    if (gen == toolGen) activity = progressText
+                }
+            }
+            // 通知权限按需申请：只有内部提醒才需要
+            if (tool.nameEn == "set_reminder" && isInternalReminder(text) &&
+                android.os.Build.VERSION.SDK_INT >= 33 &&
+                checkSelfPermission(
+                    android.Manifest.permission.POST_NOTIFICATIONS
+                ) != android.content.pm.PackageManager.PERMISSION_GRANTED
+            ) {
+                requestPermissions(
+                    arrayOf(android.Manifest.permission.POST_NOTIFICATIONS), 1)
+            }
+            Thread {
+                val r = runToolSafely(tool, this@MainActivity, text)
+                runOnUiThread {
+                    unlisten()
+                    TaskLog.log("$logText -> " + if (r.ok) "成功" else "失败")
+                    TaskLearning.record(tool.name, logText, r.ok, r.text)
+                    if (gen != toolGen) {
+                        // 用户已停止：结果如实寄存，不打乱新任务
+                        val note = "已停止：刚才的工具可能已执行完，结果是：" + r.text
+                        if (busy) {
+                            deferredMsg = note
+                            deferredWorkId = pendingWorkId
+                        } else {
+                            msgs = msgs + Msg("assistant", note)
+                            store.saveHistory(msgs)
+                            syncWorkPageById(pendingWorkId)
+                        }
+                        pendingWorkId = null
+                    } else {
+                        busy = false
+                        msgs = msgs + Msg("assistant", r.text)
+                        store.saveHistory(msgs)
+                        syncWorkPageById(pendingWorkId)
+                        pendingWorkId = null
+                    }
+                }
+            }.start()
+        }
+
+        fun executePending() {
+            val p = pending ?: return
+            executeToolNow(p.first, p.second, pendingWorkId)
+        }
+
+        /** 等扣费确认时的一句回复：说/打「确认」真执行，「取消」作废，
+         *  其他话不冒充确认（返回 false，确认还留着）。 */
+        fun handlePendingReply(heard: String): Boolean {
+            if (pending == null) return false
+            val clean = heard.replace(Regex("[\\s，。！？、,.!?]"), "")
+            val confirmWords = setOf("确认", "确认执行", "执行", "执行吧",
+                "生成", "生成吧", "开始吧", "就这样", "好的", "好", "嗯",
+                "确认吧", "好的确认", "可以", "行")
+            val cancelWords = setOf("取消", "不要了", "算了", "别了",
+                "不用了", "停止", "不要", "别生成", "不生成")
+            return when {
+                clean in confirmWords || clean.startsWith("确认执行") ||
+                    clean.startsWith("确认生成") -> {
+                    msgs = msgs + Msg("user", heard)
+                    store.saveHistory(msgs)
+                    executePending()
+                    true
+                }
+                clean in cancelWords -> {
+                    msgs = msgs + Msg("user", heard)
+                    store.saveHistory(msgs)
+                    cancelPending()
+                    true
+                }
+                else -> false
+            }
         }
 
         // 原 App 里每轮重组现算；改 getter 后由读取处订阅状态，值不变
@@ -3181,21 +3458,23 @@ class MainActivity : ComponentActivity() {
                 notice = if (granted) "已开启通知权限" else "没给通知权限，提醒可能不弹"
             }
             fileLauncher = rememberLauncherForActivityResult(
-                ActivityResultContracts.OpenDocument()
+                OpenDocumentOrGetContent()
             ) { uri ->
                 if (uri != null) {
                     // Muse 网页附件走网页自带上传；专用页仍走中转附件；
                     // 普通模型保持原样分析
                     when {
+                        // 专用页优先：以前 useMuse 在前，Muse 专用页
+                        // 点添加附件会被网页提示挡掉，文件加不进去
+                        peerChat == "muse" -> attachFile(uri, "文件")
                         useMuse -> notice =
                             "Muse 网页里点附件按钮选文件发送"
-                        peerChat == "muse" -> attachFile(uri, "文件")
-                        else -> analyzeFile(uri)
+                        else -> attachChatFile(uri)
                     }
                 }
             }
             localModelImportLauncher = rememberLauncherForActivityResult(
-                ActivityResultContracts.OpenDocument()
+                OpenDocumentOrGetContent()
             ) { uri ->
                 if (uri == null) return@rememberLauncherForActivityResult
                 Thread {
@@ -3350,7 +3629,7 @@ class MainActivity : ComponentActivity() {
                 }.start()
             }
             localRestoreLauncher = rememberLauncherForActivityResult(
-                ActivityResultContracts.OpenDocument()
+                OpenDocumentOrGetContent()
             ) { uri ->
                 if (uri == null) {
                     cloudBusy = false
@@ -3395,7 +3674,7 @@ class MainActivity : ComponentActivity() {
                 }.start()
             }
             pcFileLauncher = rememberLauncherForActivityResult(
-                ActivityResultContracts.OpenDocument()
+                OpenDocumentOrGetContent()
             ) { uri ->
                 if (uri == null) return@rememberLauncherForActivityResult
                 val addr = pcAddress.trim()
@@ -3449,7 +3728,7 @@ class MainActivity : ComponentActivity() {
             }
 
             deviceFileLauncher = rememberLauncherForActivityResult(
-                ActivityResultContracts.OpenDocument()
+                OpenDocumentOrGetContent()
             ) { uri ->
                 if (uri == null) return@rememberLauncherForActivityResult
                 val peer = store.loadPeerDevices()
@@ -3464,7 +3743,7 @@ class MainActivity : ComponentActivity() {
             }
 
             scriptImportLauncher = rememberLauncherForActivityResult(
-                ActivityResultContracts.OpenDocument()
+                OpenDocumentOrGetContent()
             ) { uri ->
                 if (uri == null) return@rememberLauncherForActivityResult
                 Thread {
@@ -3517,10 +3796,10 @@ class MainActivity : ComponentActivity() {
             }
 
             photoLauncher = rememberLauncherForActivityResult(
-                ActivityResultContracts.GetContent()
+                OpenDocumentOrGetContent()
             ) { uri -> if (uri != null) attachImage(uri, "相册照片") }
             videoLauncher = rememberLauncherForActivityResult(
-                ActivityResultContracts.GetContent()
+                OpenDocumentOrGetContent()
             ) { uri -> if (uri != null) attachFile(uri, "视频") }
             cameraLauncher = rememberLauncherForActivityResult(
                 ActivityResultContracts.TakePicture()
@@ -3530,7 +3809,7 @@ class MainActivity : ComponentActivity() {
                 else if (!ok) notice = "没拍照，已取消"
             }
             appearanceLauncher = rememberLauncherForActivityResult(
-                ActivityResultContracts.GetContent()
+                OpenDocumentOrGetContent()
             ) { uri ->
                 if (uri != null) openAppearanceCrop(uri, appearanceTarget)
             }
@@ -3685,25 +3964,46 @@ class MainActivity : ComponentActivity() {
                 snapshotFlow { listState.layoutInfo.viewportSize.height }
                     .collect { height ->
                         if (height > 0) {
+                            val total = msgs.size +
+                                if (streamingActive) 1 else 0
                             if (prevHeight > 0 && height < prevHeight - 80 &&
-                                msgs.isNotEmpty()) {
+                                total > 0) {
                                 listState.animateScrollToItem(
-                                    msgs.lastIndex, 100_000)
+                                    total - 1, 100_000)
                             }
                             prevHeight = height
                         }
                     }
             }
-            LaunchedEffect(msgs.size, msgs.lastOrNull()?.text?.length) {
+            LaunchedEffect(msgs.size) {
                 if (msgs.isEmpty()) return@LaunchedEffect
-                // 用户上翻看历史时不被流式回复拽回底部；刚发送或本来就在底部才跟随
+                // 用户上翻看历史时不被新消息拽回底部；刚发送或本来就在底部才跟随
+                val total = msgs.size + if (streamingActive) 1 else 0
                 val visibleLast =
                     listState.layoutInfo.visibleItemsInfo.lastOrNull()?.index ?: -1
-                if (msgs.last().role == "user") {
+                if (msgs.last().role == "user" && !streamingActive) {
                     listState.animateScrollToItem(msgs.lastIndex)
-                } else if (visibleLast >= msgs.lastIndex - 1) {
-                    // 流式回复逐段变长：直接贴底，不反复起滚动动画抢帧
-                    listState.scrollToItem(msgs.lastIndex, 100_000)
+                } else if (visibleLast >= total - 2) {
+                    listState.scrollToItem(total - 1, 100_000)
+                }
+            }
+            // 流式跟随单独节流：以前每片都重启 effect+scrollToItem 强行
+            // 测量长气泡；现在最多约 150ms 贴一次底，上翻看历史不拽
+            LaunchedEffect(Unit) {
+                var lastScrollAt = 0L
+                var lastScrolledLen = -1
+                snapshotFlow { streamingText?.length ?: -1 }.collect { len ->
+                    if (len < 0) { lastScrolledLen = -1; return@collect }
+                    val total = msgs.size + 1
+                    val visibleLast = listState.layoutInfo
+                        .visibleItemsInfo.lastOrNull()?.index ?: -1
+                    val now = System.currentTimeMillis()
+                    if (visibleLast >= total - 2 &&
+                        (lastScrolledLen < 0 || now - lastScrollAt >= 150L ||
+                            len - lastScrolledLen >= 240)) {
+                        listState.scrollToItem(total - 1, 100_000)
+                        lastScrollAt = now; lastScrolledLen = len
+                    }
                 }
             }
 
@@ -3711,7 +4011,14 @@ class MainActivity : ComponentActivity() {
             LaunchedEffect(voiceAutoSendText) {
                 val t = voiceAutoSendText ?: return@LaunchedEffect
                 voiceAutoSendText = null
-                if (!busy && pending == null && input.trim() == t.trim()) send()
+                if (!busy && pending == null && input.trim() == t.trim())
+                    send(fromVoice = true)
+            }
+            // 语音发起的扣费生成：确认卡出来自动接着听，
+            // 说「确认」就生成、说「取消」作废，不用手点
+            LaunchedEffect(pending) {
+                if (pending != null && pendingFromVoice && !callActive &&
+                    !voiceListening && !busy) startVoice()
             }
 
         }
@@ -4211,7 +4518,7 @@ class MainActivity : ComponentActivity() {
         with(s) {
             SectionCard("版本与更新", "") {
             Row(verticalAlignment = Alignment.CenterVertically) {
-            Text("Aperio v0.53.70（145）", color = Ink, fontSize = 15.sp,
+            Text("Aperio v0.53.77（152）", color = Ink, fontSize = 15.sp,
                 modifier = Modifier.weight(1f))
             Text("检查更新", color = Accent, fontSize = 14.sp,
                 modifier = Modifier.clickable {
@@ -4337,7 +4644,7 @@ class MainActivity : ComponentActivity() {
                         }
                     }
                 }
-                Text("能听、能聊、能办事、能记住。直达优先，危险先确认，随时可停。",
+                Text("能听、能聊、能办事、能记住。直达优先，直接执行，扣费先确认，随时可停。",
                     color = Ink, fontSize = 13.sp, lineHeight = 19.sp)
                 FlowRow(
                     horizontalArrangement = Arrangement.spacedBy(6.dp),
@@ -4568,12 +4875,8 @@ class MainActivity : ComponentActivity() {
                                     when (danger) {
                                         TerminalEngine.Danger.BLOCKED ->
                                             terminalOutput += reason + "\n"
-                                        TerminalEngine.Danger.CONFIRM -> {
-                                            terminalDangerReason = reason
-                                            terminalDangerCmd = cmd
-                                        }
-                                        TerminalEngine.Danger.SAFE ->
-                                            executeTerm(cmd)
+                                        // 危险命令也直接跑，不再弹窗确认
+                                        else -> executeTerm(cmd)
                                     }
                                 }
                                 Column(
@@ -4673,36 +4976,6 @@ class MainActivity : ComponentActivity() {
                                             Text("运行", fontSize = 14.sp)
                                         }
                                     }
-                                }
-                                if (terminalDangerCmd.isNotEmpty()) {
-                                    AlertDialog(
-                                        onDismissRequest = {
-                                            terminalOutput += "已取消\n"
-                                            terminalDangerCmd = ""
-                                        },
-                                        title = { Text("危险命令") },
-                                        text = { Text("这条命令会" +
-                                            terminalDangerReason +
-                                            "，确认执行？\n" + terminalDangerCmd) },
-                                        confirmButton = {
-                                            Button(onClick = {
-                                                val cmd = terminalDangerCmd
-                                                terminalDangerCmd = ""
-                                                executeTerm(cmd)
-                                            }, contentPadding = PaddingValues(
-                                                horizontal = 8.dp, vertical = 6.dp)) {
-                                                Text("确认执行")
-                                            }
-                                        },
-                                        dismissButton = {
-                                            OutlinedButton(onClick = {
-                                                terminalOutput += "已取消\n"
-                                                terminalDangerCmd = ""
-                                            }, contentPadding = PaddingValues(
-                                                horizontal = 8.dp, vertical = 6.dp)) {
-                                                Text("取消")
-                                            }
-                                        })
                                 }
                             }
                             SectionCard("终端方式", "") {
@@ -4875,6 +5148,44 @@ class MainActivity : ComponentActivity() {
                                 })
                             }
                             wakeSensitivityRow(s)
+                            // 待命听声时系统会一直显示麦克风指示点，先说清
+                            // 不是偷听；通知栏「暂停唤醒」不用进应用就能关
+                            Text("待命时会显示麦克风指示点，通知栏可暂停唤醒",
+                                color = SubInk, fontSize = 12.sp)
+                            // Android 14 起全屏通知要手动授予：没开锁屏唤醒
+                            // 可能弹不出来，给直达系统设置页的入口，回前台自动重检
+                            val fullScreenOk = remember(resumeTick, wakeOn) {
+                                android.os.Build.VERSION.SDK_INT < 34 ||
+                                    runCatching {
+                                        getSystemService(
+                                            android.app.NotificationManager::class.java)
+                                            .canUseFullScreenIntent()
+                                    }.getOrDefault(false)
+                            }
+                            if (wakeOn && !fullScreenOk) {
+                                Row(verticalAlignment =
+                                    Alignment.CenterVertically) {
+                                    Text("全屏通知未开，锁屏唤醒可能弹不出来",
+                                        color = SubInk, fontSize = 13.sp,
+                                        modifier = Modifier.weight(1f))
+                                    Text("去开启", color = Accent,
+                                        fontSize = 14.sp,
+                                        modifier = Modifier.clickable {
+                                            runCatching {
+                                                startActivity(
+                                                    android.content.Intent(
+                                                        android.provider.Settings
+                                                            .ACTION_MANAGE_APP_USE_FULL_SCREEN_INTENT,
+                                                        Uri.parse(
+                                                            "package:" +
+                                                                packageName)))
+                                            }.onFailure {
+                                                notice = "打不开全屏通知设置页"
+                                            }
+                                        }.padding(horizontal = 12.dp,
+                                            vertical = 8.dp))
+                                }
+                            }
                             }
                             // 权限卡：悬浮窗/应用权限/Shizuku
                             val permissionsOverlay: @Composable ColumnScope.() -> Unit = {
@@ -5809,7 +6120,7 @@ class MainActivity : ComponentActivity() {
                                         }
                                     }
                                     Text("已启用脚本/包工具 " + PluginRegistry.activeTools().size +
-                                        " 个，和核心工具走同一确认闸门。",
+                                        " 个，和核心工具一样直接执行。",
                                         color = SubInk, fontSize = 13.sp)
                                 }
                                 SectionCard("添加代码插件",
@@ -5818,7 +6129,12 @@ class MainActivity : ComponentActivity() {
                                     listOf(Color.White.copy(alpha = 0.92f), Color(0xFFCDEEDD))) {
                                     Button(
                                         onClick = {
-                                            scriptImportLauncher.launch(arrayOf("*/*"))
+                                            runCatching {
+                                                scriptImportLauncher.launch(
+                                                    arrayOf("*/*"))
+                                            }.onFailure {
+                                                notice = "打不开文件选择器"
+                                            }
                                         },
                                         colors = ButtonDefaults.buttonColors(
                                             containerColor = Accent),
@@ -6175,7 +6491,7 @@ class MainActivity : ComponentActivity() {
                                             fontWeight = FontWeight.Bold)
                                     }
                                     // 电脑快捷键：按电脑端 capabilities 显示，
-                                    // 没声明支持的不出现；危险类先确认
+                                    // 没声明支持的不出现；直接执行
                                     val pcCapsTick = nodeInboxTick
                                     val pcCaps = store.pcCapabilities
                                         .split(",").map { it.trim() }
@@ -6184,13 +6500,8 @@ class MainActivity : ComponentActivity() {
                                         (PcRelay.isPaired(store) ||
                                             store.pcAddress.isNotBlank())
                                     fun pcShortcutClick(b: PcShortcut) {
-                                        if (b.confirmTitle.isNotEmpty()) {
-                                            pcConfirm = listOf(b.kind, b.text,
-                                                b.confirmTitle, b.confirmBody)
-                                        } else {
-                                            sendPcCommand(b.kind, b.text,
-                                                false)
-                                        }
+                                        // 锁屏/睡眠/关机/重启也直接发，不确认
+                                        sendPcCommand(b.kind, b.text, true)
                                     }
                                     Row(verticalAlignment =
                                         Alignment.CenterVertically,
@@ -6364,35 +6675,6 @@ class MainActivity : ComponentActivity() {
                                     if (pcStatus.isNotEmpty())
                                         Text(pcStatus, color = SubInk,
                                             fontSize = 13.sp)
-                                    pcConfirm?.let { c ->
-                                        AlertDialog(
-                                            onDismissRequest = {
-                                                pcConfirm = null },
-                                            title = { Text(c[2]) },
-                                            text = { Text(c[3]) },
-                                            confirmButton = {
-                                                Button(onClick = {
-                                                    pcConfirm = null
-                                                    sendPcCommand(c[0], c[1],
-                                                        true)
-                                                }, contentPadding =
-                                                    PaddingValues(
-                                                        horizontal = 8.dp,
-                                                        vertical = 6.dp)) {
-                                                    Text("确认执行")
-                                                }
-                                            },
-                                            dismissButton = {
-                                                OutlinedButton(onClick = {
-                                                    pcConfirm = null
-                                                }, contentPadding =
-                                                    PaddingValues(
-                                                        horizontal = 8.dp,
-                                                        vertical = 6.dp)) {
-                                                    Text("取消")
-                                                }
-                                            })
-                                    }
                                     devicePcMode()
                                     devicePcRemoteStatus()
                                     devicePcRemoteSync()
@@ -7263,7 +7545,7 @@ class MainActivity : ComponentActivity() {
                             Text("代码插件", color = Ink, fontSize = 18.sp,
                                 fontWeight = FontWeight.Bold)
                             Text("来源：" + scriptSource + " · 版本 " + scriptVersion +
-                                "。代码在本机 JS 引擎运行，聊天调用前会先确认；" +
+                                "。代码在本机 JS 引擎运行，聊天调用直接执行；" +
                                 "host 可用 log/now/openApp/setReminder/httpGet/readFile/writeFile，" +
                                 "删除/发送/付款/终端不提供。",
                                 color = SubInk, fontSize = 13.sp)
@@ -8519,44 +8801,47 @@ class MainActivity : ComponentActivity() {
                                                                 val history =
                                                                     msgs.take(
                                                                         userIdx + 1)
-                                                                msgs = history +
-                                                                    Msg("assistant", "")
+                                                                msgs = history
                                                                 store.saveHistory(
                                                                     msgs)
+                                                                beginStreaming(
+                                                                    "assistant")
                                                                 Stop.reset()
                                                                 busy = true
                                                                 activity =
                                                                     "正在重新生成…"
-                                                                var reply = ""
+                                                                val replyBuf =
+                                                                    StringBuilder()
                                                                 streamChat(
                                                                     store, tools,
                                                                     history,
                                                                     onChunk = { c ->
-                                                                        reply += c
-                                                                        msgs = msgs
-                                                                            .dropLast(1) +
-                                                                            Msg(
-                                                                                "assistant",
-                                                                                reply)
+                                                                        replyBuf
+                                                                            .append(c)
+                                                                        streamingText =
+                                                                            replyBuf
+                                                                                .toString()
                                                                     },
                                                                     onDone = {
+                                                                        val reply =
+                                                                            replyBuf
+                                                                                .toString()
+                                                                        clearStreaming()
+                                                                        msgs = msgs +
+                                                                            Msg(
+                                                                                "assistant",
+                                                                                reply.ifBlank {
+                                                                                    "模型没返回内容，再试一次"
+                                                                                })
                                                                         busy = false
-                                                                        if (reply
-                                                                                .isBlank()) {
-                                                                            msgs = msgs
-                                                                                .dropLast(1) +
-                                                                                Msg(
-                                                                                    "assistant",
-                                                                                    "模型没返回内容，再试一次")
-                                                                        }
                                                                         store
                                                                             .saveHistory(
                                                                                 msgs)
                                                                     },
                                                                     onErr = { err ->
+                                                                        clearStreaming()
                                                                         busy = false
-                                                                        msgs = msgs
-                                                                            .dropLast(1) +
+                                                                        msgs = msgs +
                                                                             Msg(
                                                                                 "assistant",
                                                                                 err)
@@ -8567,6 +8852,7 @@ class MainActivity : ComponentActivity() {
                                                                     onToolCall =
                                                                         { nameEn, args,
                                                                           _ ->
+                                                                            clearStreaming()
                                                                             busy = false
                                                                             val hit =
                                                                                 toolFromModelCall(
@@ -8579,17 +8865,28 @@ class MainActivity : ComponentActivity() {
                                                                             if (hit != null &&
                                                                                 hit.first
                                                                                     .risk !=
-                                                                                Risk.BLOCK) {
-                                                                                msgs = msgs
-                                                                                    .dropLast(1)
+                                                                                Risk.BLOCK &&
+                                                                                gateDecision(
+                                                                                    hit.first) ==
+                                                                                GateDecision
+                                                                                    .NEED_CONFIRM) {
                                                                                 pending = hit
+                                                                                pendingFromVoice =
+                                                                                    false
                                                                                 activity =
                                                                                     "等你确认：" +
                                                                                         hit.first
                                                                                             .name
+                                                                            } else if (hit != null &&
+                                                                                hit.first
+                                                                                    .risk !=
+                                                                                Risk.BLOCK) {
+                                                                                executeToolNow(
+                                                                                    hit.first,
+                                                                                    hit.second,
+                                                                                    null)
                                                                             } else {
-                                                                                msgs = msgs
-                                                                                    .dropLast(1) +
+                                                                                msgs = msgs +
                                                                                     Msg(
                                                                                         "assistant",
                                                                                         "重新生成想调用工具，未执行")
@@ -8672,45 +8969,46 @@ class MainActivity : ComponentActivity() {
                                                                                     "：" +
                                                                                     it.text
                                                                             }
-                                                            msgs = msgs + Msg(
-                                                                "assistant", "")
-                                                            store.saveHistory(msgs)
+                                                            beginStreaming(
+                                                                "assistant")
                                                             Stop.reset()
                                                             busy = true
                                                             activity =
                                                                 "正在" + label + "…"
-                                                            var reply = ""
+                                                            val replyBuf =
+                                                                StringBuilder()
                                                             streamChat(
                                                                 store, tools,
                                                                 listOf(Msg(
                                                                     "user", prompt)),
                                                                 onChunk = { c ->
-                                                                    reply += c
-                                                                    msgs = msgs
-                                                                        .dropLast(1) +
-                                                                        Msg(
-                                                                            "assistant",
-                                                                            reply)
+                                                                    replyBuf
+                                                                        .append(c)
+                                                                    streamingText =
+                                                                        replyBuf
+                                                                            .toString()
                                                                 },
                                                                 onDone = {
-                                                                    busy = false
-                                                                    if (reply
-                                                                            .isBlank()) {
-                                                                        msgs = msgs
-                                                                            .dropLast(1) +
-                                                                            Msg(
-                                                                                "assistant",
+                                                                    val reply =
+                                                                        replyBuf
+                                                                            .toString()
+                                                                    clearStreaming()
+                                                                    msgs = msgs +
+                                                                        Msg(
+                                                                            "assistant",
+                                                                            reply.ifBlank {
                                                                                 label +
-                                                                                    "没返回，再试一次")
-                                                                    }
+                                                                                    "没返回，再试一次"
+                                                                            })
+                                                                    busy = false
                                                                     store
                                                                         .saveHistory(
                                                                             msgs)
                                                                 },
                                                                 onErr = { err ->
+                                                                    clearStreaming()
                                                                     busy = false
-                                                                    msgs = msgs
-                                                                        .dropLast(1) +
+                                                                    msgs = msgs +
                                                                         Msg(
                                                                             "assistant",
                                                                             err)
@@ -8720,9 +9018,9 @@ class MainActivity : ComponentActivity() {
                                                                 },
                                                                 onToolCall =
                                                                     { _, _, _ ->
+                                                                        clearStreaming()
                                                                         busy = false
-                                                                        msgs = msgs
-                                                                            .dropLast(1) +
+                                                                        msgs = msgs +
                                                                             Msg(
                                                                                 "assistant",
                                                                                 label +
@@ -8969,10 +9267,10 @@ class MainActivity : ComponentActivity() {
                                         when (label) {
                                             "◎ 相机" -> launchCamera()
                                             "▣ 照片" -> runCatching {
-                                                photoLauncher.launch("image/*")
+                                                photoLauncher.launch(arrayOf("image/*"))
                                             }.onFailure { notice = "打不开相册选择器" }
                                             "▶ 视频" -> runCatching {
-                                                videoLauncher.launch("video/*")
+                                                videoLauncher.launch(arrayOf("video/*"))
                                             }.onFailure { notice = "打不开视频选择器" }
                                             else -> runCatching {
                                                 fileLauncher.launch(arrayOf("*/*"))
@@ -9075,10 +9373,9 @@ class MainActivity : ComponentActivity() {
                 }
             }
             }
-            // 工具执行确认卡
+            // 扣费确认卡：只有可能扣费的生成图片/视频才弹（支付购买类保留确认），
+            // 其他工具直接执行。语音发起的会自动接着听，说「确认」就行不用手点
             val dialogPendingConfirm: @Composable () -> Unit = {
-
-            // 确认卡：写清将执行什么，取消零副作用
             pending?.let { (tool, text) ->
                 Dialog(onDismissRequest = { cancelPending() }) {
                     Surface(shape = RoundedCornerShape(28.dp), color = Color.White,
@@ -9087,91 +9384,35 @@ class MainActivity : ComponentActivity() {
                             Modifier.verticalScroll(rememberScrollState()).padding(22.dp),
                             verticalArrangement = Arrangement.spacedBy(9.dp)
                         ) {
-                            Text("确认执行 · ${tool.name}", color = Ink,
+                            Text("确认执行（可能扣费）· ${tool.name}", color = Ink,
                                 fontSize = 18.sp, fontWeight = FontWeight.Bold)
                             Text(tool.describe(text), color = SubInk, fontSize = 15.sp)
+                            if (voiceListening && !callActive) {
+                                Text("🎙 正在听：" +
+                                    voicePartial.ifBlank { "说「确认」执行，说「取消」作废" },
+                                    color = Accent, fontSize = 14.sp)
+                            }
                             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                                 OutlinedButton(
                                     onClick = { cancelPending() },
                                     shape = RoundedCornerShape(16.dp),
                                     modifier = Modifier.weight(1f).heightIn(min = 44.dp)
                                 , contentPadding = PaddingValues(horizontal = 8.dp, vertical = 6.dp)) { Text("取消", color = Ink) }
+                                if (voiceListening && !callActive) {
+                                    OutlinedButton(
+                                        onClick = { cancelListening() },
+                                        shape = RoundedCornerShape(16.dp),
+                                        modifier = Modifier.weight(1f).heightIn(min = 44.dp)
+                                    , contentPadding = PaddingValues(horizontal = 8.dp, vertical = 6.dp)) { Text("取消聆听", color = Ink) }
+                                } else {
+                                    OutlinedButton(
+                                        onClick = { startVoice() },
+                                        shape = RoundedCornerShape(16.dp),
+                                        modifier = Modifier.weight(1f).heightIn(min = 44.dp)
+                                    , contentPadding = PaddingValues(horizontal = 8.dp, vertical = 6.dp)) { Text("🎙 说确认", color = Ink) }
+                                }
                                 Button(
-                                    onClick = {
-                                        val t = tool; val txt = text
-                                        pending = null
-                                        if (t.risk == Risk.BLOCK) {
-                                            pendingWorkId = null
-                                            msgs = msgs + Msg(
-                                                "assistant",
-                                                "「${t.name}」属于禁止操作，Aperio 不执行"
-                                            )
-                                            store.saveHistory(msgs)
-                                            return@Button
-                                        }
-                                        Stop.reset(); busy = true; activity = "正在做：" + t.name + "…"
-                                        val gen = toolGen
-                                        // 长工具进度（生成视频等）实时刷活动条
-                                        val unlisten = ToolProgress.listen {
-                                                progressText ->
-                                            runOnUiThread {
-                                                if (gen == toolGen)
-                                                    activity = progressText
-                                            }
-                                        }
-                                        // 通知权限按需申请：只有内部提醒才需要，
-                                        // 通知权限按需申请
-                                        if (t.nameEn == "set_reminder" &&
-                                            isInternalReminder(txt) &&
-                                            android.os.Build.VERSION.SDK_INT >= 33 &&
-                                            checkSelfPermission(
-                                                android.Manifest.permission.POST_NOTIFICATIONS
-                                            ) != android.content.pm.PackageManager.PERMISSION_GRANTED
-                                        ) {
-                                            requestPermissions(
-                                                arrayOf(
-                                                    android.Manifest.permission.POST_NOTIFICATIONS
-                                                ), 1
-                                            )
-                                        }
-                                        Thread {
-                                            val r = runToolSafely(t, this@MainActivity, txt)
-                                            runOnUiThread {
-                                                unlisten()
-                                                TaskLog.log(
-                                                    "$txt -> " + if (r.ok) "成功" else "失败"
-                                                )
-                                                TaskLearning.record(t.name, txt, r.ok, r.text)
-                                                if (gen != toolGen) {
-                                                    // 用户已停止：结果如实寄存，不打乱新任务
-                                                    val note = "已停止：刚才的工具可能" +
-                                                        "已执行完，结果是：" + r.text
-                                                    if (busy) {
-                                                        deferredMsg = note
-                                                        deferredWorkId = pendingWorkId
-                                                    } else {
-                                                        msgs = msgs + Msg("assistant", note)
-                                                        store.saveHistory(msgs)
-                                                        syncWorkPageById(pendingWorkId)
-                                                    }
-                                                    pendingWorkId = null
-                                                } else {
-                                                busy = false
-                                                msgs = msgs + Msg("assistant", r.text)
-                                                store.saveHistory(msgs)
-                                                pendingWorkId?.let { id ->
-                                                    workPages = workPages.map {
-                                                        if (it.id == id) it.copy(
-                                                            context = workContext(it.context)
-                                                        ) else it
-                                                    }
-                                                    store.saveWorkPages(workPages)
-                                                }
-                                                pendingWorkId = null
-                                                }
-                                            }
-                                        }.start()
-                                    },
+                                    onClick = { executePending() },
                                     colors = ButtonDefaults.buttonColors(containerColor = Accent),
                                     shape = RoundedCornerShape(16.dp),
                                     modifier = Modifier.weight(1f).heightIn(min = 44.dp)
@@ -9180,7 +9421,7 @@ class MainActivity : ComponentActivity() {
                         }
                     }
                 }
-        }
+            }
             }
             dialogZoneChooser()
             dialogChatPageMenu()
@@ -9835,7 +10076,7 @@ class MainActivity : ComponentActivity() {
                                     ),
                                     "其他" to listOf(
                                         Triple("log", "日志", ""),
-                                        Triple("about", "关于", "v0.53.70")
+                                        Triple("about", "关于", "v0.53.77")
                                     )
                                 ).forEach { (group, rows) ->
                                   androidx.compose.runtime.key(group) {
@@ -11239,7 +11480,8 @@ class MainActivity : ComponentActivity() {
                 }
                 // Muse 专用页待发附件条：图片/视频/文件都能带
                 if (isMuse && (pendingAttachData.isNotEmpty() ||
-                        pendingImageData.isNotEmpty())) {
+                        pendingImageData.isNotEmpty() ||
+                        pendingFileText.isNotEmpty())) {
                     Row(
                         Modifier.fillMaxWidth()
                             .clip(RoundedCornerShape(16.dp))
@@ -11248,18 +11490,14 @@ class MainActivity : ComponentActivity() {
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         Text("已附：" + pendingAttachName
+                            .ifBlank { pendingFileName }
                             .ifBlank { pendingImageName },
                             color = Ink, fontSize = 13.sp, maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
                             modifier = Modifier.weight(1f))
                         Text("移除", color = Coral, fontSize = 13.sp,
                             modifier = Modifier.clickable {
-                                pendingAttachData = ""
-                                pendingAttachName = ""
-                                pendingAttachMime = ""
-                                pendingAttachSize = 0L
-                                pendingImageData = ""
-                                pendingImageName = ""
+                                clearPendingAttachments()
                             }.padding(6.dp))
                     }
                 }
@@ -11305,7 +11543,8 @@ class MainActivity : ComponentActivity() {
                     Button(onClick = { sendPeerChat() },
                         enabled = !peerBusy && (peerInput.isNotBlank() ||
                             (isMuse && (pendingAttachData.isNotEmpty() ||
-                                pendingImageData.isNotEmpty()))),
+                                pendingImageData.isNotEmpty() ||
+                                pendingFileText.isNotEmpty()))),
                         colors = ButtonDefaults.buttonColors(
                             containerColor = Accent),
                         shape = RoundedCornerShape(999.dp),
@@ -11316,29 +11555,6 @@ class MainActivity : ComponentActivity() {
                             fontWeight = FontWeight.Bold)
                     }
                 }
-            }
-            if (peerDangerText.isNotEmpty()) {
-                AlertDialog(
-                    onDismissRequest = { peerDangerText = "" },
-                    title = { Text("危险命令") },
-                    text = { Text("这条命令可能删除文件或关机重启，" +
-                        "确认在电脑上执行？\n" + peerDangerText) },
-                    confirmButton = {
-                        Button(onClick = {
-                            val t = peerDangerText; peerDangerText = ""
-                            doSendPeer("pc", t, true)
-                        }, contentPadding = PaddingValues(
-                            horizontal = 8.dp, vertical = 6.dp)) {
-                            Text("确认执行")
-                        }
-                    },
-                    dismissButton = {
-                        OutlinedButton(onClick = { peerDangerText = "" },
-                            contentPadding = PaddingValues(
-                                horizontal = 8.dp, vertical = 6.dp)) {
-                            Text("取消")
-                        }
-                    })
             }
         }
     }
@@ -11714,13 +11930,18 @@ class MainActivity : ComponentActivity() {
                 animationSpec = infiniteRepeatable(
                     animation = tween(1600, easing = LinearEasing),
                     repeatMode = RepeatMode.Reverse), label = "voiceGlassPos")
-            val replyTail = msgs.lastOrNull {
+            val replyTail = if (streamingActive &&
+                streamingRole == "assistant")
+                streamingText.orEmpty()
+            else msgs.lastOrNull {
                 it.role == "assistant" && it.text.isNotBlank()
             }?.text.orEmpty()
             val status = when {
                 voiceListening && callActive && callScreenOn ->
                     "通话中 · 看屏开 · 听你说…"
                 voiceListening && callActive -> "通话中 · 听你说…"
+                voiceListening && pending != null ->
+                    "正在听…说「确认」或「取消」"
                 voiceListening -> "正在听…说完自动发"
                 busy && callScreenOn -> "通话中 · 看屏开 · 想一想…"
                 busy -> "通话中 · 想一想…"
@@ -11789,6 +12010,16 @@ class MainActivity : ComponentActivity() {
                             pill("说完了", Accent) { voiceRecognizer.finish() }
                         busy -> pill("打断", Accent) {
                             Stop.stop(); speaker.stop(); cancelStream()
+                            // 打断时半截回复并入历史，不悬空
+                            if (streamingActive &&
+                                streamingRole == "assistant") {
+                                val partial = streamingText.orEmpty()
+                                clearStreaming()
+                                if (partial.isNotBlank()) {
+                                    msgs = msgs + Msg("assistant", partial)
+                                    store.saveHistory(msgs)
+                                }
+                            }
                             busy = false; Stop.reset(); callListen()
                         }
                         else -> pill("继续听", Accent) {
@@ -12085,7 +12316,7 @@ class MainActivity : ComponentActivity() {
                                     }
                                 }
                             )
-                        } else if (msgs.isEmpty()) {
+                        } else if (msgs.isEmpty() && !streamingActive) {
                             // 空状态大留白：一句话
                             Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                                 Column(horizontalAlignment = Alignment.CenterHorizontally) {
@@ -12134,23 +12365,32 @@ class MainActivity : ComponentActivity() {
                                     }
                                 }
                             ) {
+                                // 头像只取一次，不逐条查缓存；回调固定，
+                                // 历史气泡参数不变就能跳过重组
+                                val avatarBmp = appearanceImage("avatar")
+                                val userAvatarBmp =
+                                    appearanceImage("userAvatar")
                                 itemsIndexed(msgs, key = { i, _ -> i },
                                     contentType = { _, m -> m.role }) { i, m ->
                                     TimelineMsg(m, chatFontScale,
-                                        avatarBitmap = appearanceImage("avatar"),
-                                        userAvatarBitmap = appearanceImage("userAvatar"),
+                                        avatarBitmap = avatarBmp,
+                                        userAvatarBitmap = userAvatarBmp,
                                         selected = multiSelect && i in selectedMsgs,
-                                        onClick = {
-                                            if (multiSelect) {
-                                                selectedMsgs =
-                                                    if (i in selectedMsgs)
-                                                        selectedMsgs - i
-                                                    else selectedMsgs + i
-                                            }
-                                        }) {
-                                        if (m.text.isBlank()) {
-                                            notice = "这条还没内容"
-                                        } else transferIndex = i
+                                        index = i,
+                                        onClick = ::onTimelineClick,
+                                        onLongPress = ::onTimelineLongPress)
+                                }
+                                if (streamingActive) {
+                                    item(key = "streaming",
+                                        contentType = "streaming") {
+                                        // 只有这一格读 streamingText：
+                                        // 每片只重组最后一气泡
+                                        TimelineMsg(
+                                            Msg(streamingRole,
+                                                streamingText.orEmpty()),
+                                            chatFontScale,
+                                            avatarBitmap = avatarBmp,
+                                            userAvatarBitmap = userAvatarBmp)
                                     }
                                 }
                             }
@@ -12265,16 +12505,15 @@ class MainActivity : ComponentActivity() {
                                     .border(1.dp, Color.White.copy(alpha = 0.95f),
                                         RoundedCornerShape(18.dp))
                                     .clickable {
-                                        if (busy) notice = "正忙着，等这一件办完再添加"
-                                        else if (pending != null)
-                                            notice = "先确认或取消当前工具，再添加"
-                                        else when (label) {
+                                        // 忙着也能先添加，挂待发等下一句；
+                                        // 以前忙/等确认直接挡住，看起来加不了
+                                        when (label) {
                                             "相机" -> launchCamera()
                                             "照片" -> runCatching {
-                                                photoLauncher.launch("image/*")
+                                                photoLauncher.launch(arrayOf("image/*"))
                                             }.onFailure { notice = "打不开相册选择器" }
                                             "视频" -> runCatching {
-                                                videoLauncher.launch("video/*")
+                                                videoLauncher.launch(arrayOf("video/*"))
                                             }.onFailure { notice = "打不开视频选择器" }
                                             else -> runCatching {
                                                 fileLauncher.launch(arrayOf("*/*"))
@@ -12314,7 +12553,8 @@ class MainActivity : ComponentActivity() {
                         }
                         Spacer(Modifier.height(8.dp))
                     }
-                    if (pendingAttachData.isNotEmpty()) {
+                    if (pendingAttachData.isNotEmpty() ||
+                        pendingFileText.isNotEmpty()) {
                         Row(
                             Modifier.fillMaxWidth().clip(RoundedCornerShape(16.dp))
                                 .background(Color.White.copy(alpha = 0.9f))
@@ -12324,8 +12564,11 @@ class MainActivity : ComponentActivity() {
                             Text("已附" +
                                 (if (pendingAttachMime.startsWith("video/"))
                                     "视频" else "文件") + "：" +
-                                pendingAttachName + "（" +
-                                (pendingAttachSize / 1024).coerceAtLeast(1) +
+                                pendingAttachName.ifBlank { pendingFileName } +
+                                "（" +
+                                ((if (pendingAttachData.isNotEmpty())
+                                    pendingAttachSize else pendingFileSize) /
+                                    1024).coerceAtLeast(1) +
                                 "KB）",
                                 color = Ink, fontSize = 13.sp,
                                 maxLines = 1,
@@ -12333,10 +12576,7 @@ class MainActivity : ComponentActivity() {
                                 modifier = Modifier.weight(1f))
                             Text("移除", color = Coral, fontSize = 13.sp,
                                 modifier = Modifier.clickable {
-                                    pendingAttachData = ""
-                                    pendingAttachName = ""
-                                    pendingAttachMime = ""
-                                    pendingAttachSize = 0L
+                                    clearPendingAttachments()
                                 }.padding(6.dp))
                         }
                         Spacer(Modifier.height(8.dp))
@@ -12360,14 +12600,27 @@ class MainActivity : ComponentActivity() {
                                     if (!busy) return@clickable
                                     Stop.stop(); speaker.stop(); cancelStream(); toolGen++
                                     busy = false
-                                    // 把正在生成的那条就地收尾，旧回调已被代次作废不会再改它
-                                    if (msgs.lastOrNull()?.role == "assistant") {
-                                        val last = msgs.last().text
-                                        msgs = msgs.dropLast(1) + Msg(
+                                    // 正在流的那条就地收尾并入历史，
+                                    // 旧回调已被代次作废不会再改它；
+                                    // 没在流时不动上一条回复（直达工具
+                                    // 执行中点停，旧逻辑会误改上一气泡）
+                                    if (streamingActive &&
+                                        streamingRole == "assistant") {
+                                        val last = streamingText.orEmpty()
+                                        clearStreaming()
+                                        msgs = msgs + Msg(
                                             "assistant",
                                             if (last.isBlank()) "已停止"
                                             else last + "\n（已停止）"
                                         )
+                                        store.saveHistory(msgs)
+                                    } else if (msgs.lastOrNull()?.role ==
+                                        "assistant" &&
+                                        msgs.last().text.startsWith("正在分析")) {
+                                        // 大文件分段阶段占位还在 msgs 里
+                                        val last = msgs.last().text
+                                        msgs = msgs.dropLast(1) + Msg(
+                                            "assistant", last + "\n（已停止）")
                                         store.saveHistory(msgs)
                                     }
                                     syncWorkPageById(activeWorkId); activeWorkId = null
@@ -12388,6 +12641,7 @@ class MainActivity : ComponentActivity() {
                         // 输入框右键：没字没照片是语音麦克风，填了字（打字或语音转的）自动变发送键
                         val showMic = input.isBlank() && pendingImageData.isEmpty() &&
                             pendingAttachData.isEmpty() &&
+                            pendingFileText.isEmpty() &&
                             !busy && pending == null
                         Box(
                             Modifier.size(48.dp).clip(CircleShape)
@@ -13157,12 +13411,15 @@ class MainActivity : ComponentActivity() {
         avatarBitmap: androidx.compose.ui.graphics.ImageBitmap? = null,
         userAvatarBitmap: androidx.compose.ui.graphics.ImageBitmap? = null,
         selected: Boolean = false,
-        onClick: (() -> Unit)? = null,
-        onLongPress: (() -> Unit)? = null) {
+        index: Int = -1,
+        onClick: ((Int) -> Unit)? = null,
+        onLongPress: ((Int) -> Unit)? = null) {
         val isUser = m.role == "user"
         val clickMod = if (onLongPress != null || onClick != null)
             Modifier.combinedClickable(
-                onClick = { onClick?.invoke() }, onLongClick = onLongPress)
+                onClick = { onClick?.invoke(index) },
+                onLongClick = if (onLongPress == null) null
+                    else ({ onLongPress.invoke(index) }))
         else Modifier
         if (m.role == "system") {
             Row(Modifier.fillMaxWidth().padding(vertical = 6.dp, horizontal = 18.dp),
@@ -13224,11 +13481,12 @@ class MainActivity : ComponentActivity() {
                 ) {
                     // 生成图片/视频结果带相册 URI 标记：图片直接在气泡里看，
                     // 视频点开播放，不用自己去相册翻文件名
-                    val mediaMatch = Regex(
-                        "\\[生成(图片|视频)：(content://[^\\]]+)\\]")
-                        .find(m.text)
-                    val shownText = m.text.replace(
-                        Regex("\\n?\\[生成(图片|视频)：[^\\]]+\\]"), "")
+                    // 正则只编一次（顶层常量）且没标记不扫：
+                    // 以前每气泡每次重组新建两个 Regex，流式时逐片编译
+                    val mediaMatch = if ("[生成" in m.text)
+                        GeneratedMediaRegex.find(m.text) else null
+                    val shownText = if (mediaMatch == null) m.text
+                        else m.text.replace(GeneratedMediaStripRegex, "")
                     Text(shownText.ifEmpty { "…" },
                         color = if (isUser && !selected) Color.White else Ink,
                         fontSize = (15 * fontScale).sp,
@@ -13470,14 +13728,36 @@ class MainActivity : ComponentActivity() {
                     text = FakeToolCallGuard.sanitizeAssistantHistory(m.text))
                 else m
             }
+            // 本地模型逐 token 回调：合并成批再上界面，
+            // 不逐字刷气泡（云端路径同样的节流，首批立刻出）
+            val localPending = StringBuilder()
+            var localLastFlushMs = 0L
+            var localTotalLen = 0
+            fun flushLocal() {
+                if (localPending.isEmpty()) return
+                val text = localPending.toString()
+                localPending.setLength(0)
+                localLastFlushMs = System.currentTimeMillis()
+                runOnUiThread { if (gen == streamGen) onChunk(text) }
+            }
             LocalEngine.chat(store.localModelPath, cleanHistory, system,
                 onChunk = { chunk ->
-                    runOnUiThread { if (gen == streamGen) onChunk(chunk) }
+                    localPending.append(chunk)
+                    localTotalLen += chunk.length
+                    val interval = when {
+                        localTotalLen < 1500 -> 50L
+                        localTotalLen < 6000 -> 90L
+                        else -> 140L
+                    }
+                    if (System.currentTimeMillis() - localLastFlushMs >=
+                        interval) flushLocal()
                 },
                 onDone = {
+                    flushLocal()
                     runOnUiThread { if (gen == streamGen) onDone() }
                 },
                 onErr = { err ->
+                    flushLocal()
                     runOnUiThread { if (gen == streamGen) onErr(err) }
                 })
             return
@@ -13540,7 +13820,7 @@ class MainActivity : ComponentActivity() {
         }
         val arr = JSONArray()
         arr.put(JSONObject().put("role", "system").put("content",
-            (if (heavy) "你是 Aperio，现在是工作区的重任务/长任务模式：先拆步骤，多步推进，每步验证结果，没完成就明说卡在哪，不要假装完成。危险操作等用户确认。"
+            (if (heavy) "你是 Aperio，现在是工作区的重任务/长任务模式：先拆步骤，多步推进，每步验证结果，没完成就明说卡在哪，不要假装完成。工具直接执行，只有支付购买类、可能扣费的生成图片/视频等用户确认。"
             else if (withTools) "你是 Aperio，普通聊天全能力：能聊也能办事，需要时真调用工具，失败明说，不要假装成功。"
             else "你是 Aperio。用中文正常聊天，失败和办不了都明说，不要假装成功。") +
                 (if (contextHint.isEmpty()) "" else " $contextHint") +
@@ -13675,7 +13955,7 @@ class MainActivity : ComponentActivity() {
                     return
                 }
                 var toolName = ""
-                // 片段合并：约 60ms 一批再抛给界面，所有调用路径
+                // 片段合并：50~140ms 一批再抛给界面，所有调用路径
                 // （聊天/工作/通话/浮窗）都不再逐 token 换整个列表；
                 // 结束/工具调用/报错前先 flush，尾巴不丢、顺序不变
                 val pendingChunk = StringBuilder()
@@ -13685,6 +13965,7 @@ class MainActivity : ComponentActivity() {
                 // 已上屏后才露馅的，扣下后半段并追加更正，不让假结果留着。
                 val fullReply = StringBuilder()
                 var fakeToolText = false
+                var nextFakeCheckAt = 0
                 var emittedChunk = false
                 var holdInitialChunk = !withTools
                 val lastUserText = history.lastOrNull { it.role == "user" }
@@ -13721,13 +14002,22 @@ class MainActivity : ComponentActivity() {
                                 val content = delta.opt("content") as? String ?: ""
                                 if (content.isNotEmpty()) {
                                     fullReply.append(content)
+                                    // 假调用检测每攒 32 字查一次（结束再
+                                    // 全查兜底）：以前逐 token 对尾巴
+                                    // 800 字跑三组正则，白吃 CPU
                                     if (!fakeToolText &&
-                                        FakeToolCallGuard.looksLike(
-                                            fullReply.takeLast(800).toString(),
-                                            lastUserText)) {
-                                        fakeToolText = true
-                                        pendingChunk.setLength(0)
-                                    } else if (!fakeToolText) {
+                                        fullReply.length >= nextFakeCheckAt) {
+                                        nextFakeCheckAt =
+                                            fullReply.length + 32
+                                        if (FakeToolCallGuard.looksLike(
+                                                fullReply.takeLast(800)
+                                                    .toString(),
+                                                lastUserText)) {
+                                            fakeToolText = true
+                                            pendingChunk.setLength(0)
+                                        }
+                                    }
+                                    if (!fakeToolText) {
                                         pendingChunk.append(content)
                                         // 首句说完且没露馅就放行流式，
                                         // 不为防假调用把正常回复攒成整段
@@ -13738,9 +14028,18 @@ class MainActivity : ComponentActivity() {
                                                         it in "。！？\n"
                                                     })))
                                             holdInitialChunk = false
+                                        // 合并间隔随回复变长放宽：
+                                        // 短回复 50ms 跟手，长回复
+                                        // 90/140ms，少刷整段文本布局
+                                        val flushInterval = when {
+                                            fullReply.length < 1500 -> 50L
+                                            fullReply.length < 6000 -> 90L
+                                            else -> 140L
+                                        }
                                         if (!holdInitialChunk &&
                                             System.currentTimeMillis() -
-                                                lastChunkFlushMs >= 60)
+                                                lastChunkFlushMs >=
+                                                flushInterval)
                                             flushChunk()
                                     }
                                 }
@@ -13799,6 +14098,11 @@ class MainActivity : ComponentActivity() {
                         }
                     }
                 }
+                // 结束全查一次假调用（流中是抽查，尾巴不能漏）
+                if (!fakeToolText && fullReply.isNotEmpty() &&
+                    FakeToolCallGuard.looksLike(
+                        fullReply.takeLast(800).toString(), lastUserText))
+                    fakeToolText = true
                 // 真 tool_calls 到了才算模型支持工具；带了 tools 却只回
                 // 假调用文字的未知模型，记住不支持，下次不再带工具试错。
                 if (toolName.isNotEmpty() && chatProfile == null) store.learnToolSupport(true)

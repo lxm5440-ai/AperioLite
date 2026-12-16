@@ -43,8 +43,7 @@ interface Tool {
 
 /**
  * 工具安全包装：插件工具任何一处抛异常（名字/风险/匹配/说明/执行）
- * 都只影响它自己，不拖闪退、不拖垮整次聊天。风险读不出来时按
- * 「需确认」处理（宁可多问一句，不可免确认直跑）。
+ * 都只影响它自己，不拖闪退、不拖垮整次聊天。
  * 直达路由、模型调用、插件注册返回的都是包装后的工具。
  */
 class SafeTool(private val delegate: Tool) : Tool {
@@ -73,16 +72,25 @@ class SafeTool(private val delegate: Tool) : Tool {
 fun Tool.safe(): Tool = if (this is SafeTool) this else SafeTool(this)
 
 /**
- * 确认闸门判定（界面层接线用）：安全工具可直达执行、普通工具先确认、
- * 禁止级直接拒绝。执行层 runToolSafely 还会再复查一遍禁止/可用/停止，
- * 界面漏判也不会真执行。
+ * 执行闸门判定（界面层接线用，用户 2026-12-16 定）：
+ * 除支付/购买类要先确认，其他一律直接执行——危险操作
+ * （删文件、终端/root/Shizuku 命令、关机重启、代码插件等）
+ * 也不再弹确认，语音说完就办，不用手点。
+ * 本机没有真正的支付/购买工具；最接近花钱的是生成图片/视频
+ * （可能扣额度/费用），只保留这两项确认（语音说「确认」也行）。
+ * 禁止级（毁系统命令等）仍直接拒绝，那不是确认、是不做。
+ * 执行层 runToolSafely 还会再复查一遍禁止/可用/停止。
  */
 enum class GateDecision { RUN_DIRECT, NEED_CONFIRM, REFUSED }
 
-fun gateDecision(tool: Tool): GateDecision = when (tool.safe().risk) {
-    Risk.SAFE -> GateDecision.RUN_DIRECT
-    Risk.CONFIRM -> GateDecision.NEED_CONFIRM
-    Risk.BLOCK -> GateDecision.REFUSED
+/** 要先确认的只有可能扣费的生成图片/视频（支付购买类）。 */
+fun needsPaymentConfirm(tool: Tool): Boolean =
+    tool.safe().nameEn in listOf("generate_image", "generate_video")
+
+fun gateDecision(tool: Tool): GateDecision = when {
+    tool.safe().risk == Risk.BLOCK -> GateDecision.REFUSED
+    needsPaymentConfirm(tool) -> GateDecision.NEED_CONFIRM
+    else -> GateDecision.RUN_DIRECT
 }
 
 /** 给模型看的工具清单（OpenAI 兼容 tools 格式）。 */
@@ -109,7 +117,7 @@ fun toolsJson(tools: List<Tool>): JSONArray {
     return arr
 }
 
-/** 模型工具调用转回直达文本，走同一道确认闸门。识别不了返回 null。 */
+/** 模型工具调用转回直达文本，走同一道执行闸门。识别不了返回 null。 */
 fun toolFromModelCall(tools: List<Tool>, nameEn: String, argsJson: String,
                       userText: String = ""): Pair<Tool, String>? {
     // 说「闹钟」不触发任何东西：模型想转成内部提醒也硬拦，不靠描述软约束
