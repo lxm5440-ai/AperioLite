@@ -3,10 +3,10 @@
 
 用法（新版签名包做好之后跑）：
   python3 tools/make_update.py 旧版签名.apk 新版签名.apk \
-      --from-version-name 0.53.41 --from-version-code 116 \
-      --version-name 0.53.42 --version-code 117 \
-      --apk-url https://github.com/lxm5440-ai/AperioLite/releases/download/v0.53.42/AP2-v0.53.42-signed.apk \
-      --patch-url https://github.com/lxm5440-ai/AperioLite/releases/download/v0.53.42/ap2-116-to-117.patch \
+      --from-version-name 0.53.43 --from-version-code 118 \
+      --version-name 0.53.43 --version-code 118 \
+      --apk-url https://github.com/lxm5440-ai/AperioLite/releases/download/v0.53.43/AP2-v0.53.43-signed.apk \
+      --patch-url https://github.com/lxm5440-ai/AperioLite/releases/download/v0.53.43/ap2-117-to-118.patch \
       --out-dir /tmp/ap2-update
 
 然后把 新版整包、.patch、update.json 三个文件一起传到 GitHub Release

@@ -2808,7 +2808,7 @@ class MainActivity : ComponentActivity() {
         with(s) {
             SectionCard("版本与更新", "") {
             Row(verticalAlignment = Alignment.CenterVertically) {
-            Text("Aperio v0.53.42（117）", color = Ink, fontSize = 15.sp,
+            Text("Aperio v0.53.43（118）", color = Ink, fontSize = 15.sp,
                 modifier = Modifier.weight(1f))
             Text("检查更新", color = Accent, fontSize = 14.sp,
                 modifier = Modifier.clickable {
@@ -7512,7 +7512,7 @@ class MainActivity : ComponentActivity() {
                                     ),
                                     "其他" to listOf(
                                         Triple("log", "日志", ""),
-                                        Triple("about", "关于", "v0.53.42")
+                                        Triple("about", "关于", "v0.53.43")
                                     )
                                 ).forEach { (group, rows) ->
                                   androidx.compose.runtime.key(group) {

@@ -151,3 +151,19 @@
 - 修复（v0.53.42+117，本地改，未推送未构建）：抽 4 个独立 @Composable 成员函数（均 ColumnScope 接收者 + with(s) 读同一批 AppState 状态，原处只留调用）——wakeSensitivityRow（唤醒灵敏度）、settingsVersionUpdate（版本与更新卡含增量检查）、settingsWidgetSection（桌面小组件分区，原 val lambda）、sidebarBrowserRow（侧边栏两个浏览器行）；三处 forEach/forEachIndexed 内 Compose 改普通 for 循环（唤醒灵敏度、settingsWidgetSection shortcuts 用 withIndex()、侧边栏浏览器 Triple 列表），RowScope.weight 作用域不变。版本号四处同步 0.53.42+117，增量更新例子同步为 117→118。
 - 教训：大方法增量前先抽函数——往 settingsContent/sidebarContent/settingsMid 这类大方法加净增内容之前，先把可独立的区块抽成成员函数腾出方法体积，不要等 CI 报 Method too large（且公开 annotations 无源码行时定位成本极高）；forEach 内 Compose 改 for 循环顺手做，少一类类型推断嫌疑。
 - 未验：本地未构建（无 Compose 依赖实编 MainActivity）、未推送、未 CI、未真机；括号深度与引用完整性本地静态检查通过（见当次汇报），真因以重建 CI 结果为准。
+
+## v0.53.42+117 CI 仍失败（Build #66，run 49749716240）
+- 抽 4 个 @Composable 成员函数 + forEach 改 for 后 assembleDebug 仍 exit 1（36 秒），公开 annotations 仍无源码行。Method too large 嫌疑基本排除，更像普通编译错误（MainActivity Compose 真依赖签名/类型推断，本地桩编译掩盖）。
+- 下一步必须读 CI 日志第一处报错原文再修，不要盲目继续拆。日志页：https://github.com/lxm5440-ai/AperioLite/actions/runs/49749716240/job/153257831120
+
+## v0.53.42+117 CI 失败真因（Build #66 后读日志确认）
+- 第一处报错：`Browsers.kt:311 onRequestPermissionsResult overrides nothing`。
+  ComponentActivity 下该回调签名对不上（Array<out String> 与父类不一致），
+  本地桩编译掩盖，CI 真依赖才报。Method too large 嫌疑排除。
+- 修复（v0.53.43+118）：删 override + requestPermissions，改
+  registerForActivityResult(RequestPermission()) 启动器（与 fileChooser 同路）；
+  全仓扫同类：onRequestPermissionsResult/onActivityResult 只此一处，
+  MainActivity 的 requestPermissions 调用本身合法保留。
+- 教训：Activity 旧回调（onRequestPermissionsResult/onActivityResult）
+  一律不用，统一 ActivityResult 启动器；新 Activity 文件本地桩编译
+  过了不算数，签名类错误只有真依赖 CI 能抓。

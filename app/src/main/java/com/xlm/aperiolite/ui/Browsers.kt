@@ -79,6 +79,21 @@ abstract class BaseBrowserActivity : ComponentActivity() {
     private var fileCallback: ValueCallback<Array<Uri>>? = null
     private var pendingMicRequest: PermissionRequest? = null
 
+    // ComponentActivity 没有可重写的 onRequestPermissionsResult
+    // （签名对不上，CI 报 overrides nothing），权限走 ActivityResult 启动器
+    private val micPermission = registerForActivityResult(
+        ActivityResultContracts.RequestPermission()) { granted ->
+        val req = pendingMicRequest
+        pendingMicRequest = null
+        if (granted) {
+            req?.grant(arrayOf(
+                PermissionRequest.RESOURCE_AUDIO_CAPTURE))
+        } else {
+            req?.deny()
+            toast("没给麦克风权限，网页语音用不了")
+        }
+    }
+
     private val fileChooser = registerForActivityResult(
         ActivityResultContracts.StartActivityForResult()) { result ->
         val cb = fileCallback
@@ -302,24 +317,8 @@ abstract class BaseBrowserActivity : ComponentActivity() {
                     PermissionRequest.RESOURCE_AUDIO_CAPTURE))
             } else {
                 pendingMicRequest = req
-                requestPermissions(
-                    arrayOf(Manifest.permission.RECORD_AUDIO), REQ_MIC)
+                micPermission.launch(Manifest.permission.RECORD_AUDIO)
             }
-        }
-    }
-
-    override fun onRequestPermissionsResult(requestCode: Int,
-        permissions: Array<out String>, grantResults: IntArray) {
-        super.onRequestPermissionsResult(requestCode, permissions, grantResults)
-        if (requestCode != REQ_MIC) return
-        val req = pendingMicRequest
-        pendingMicRequest = null
-        if (grantResults.firstOrNull() == PackageManager.PERMISSION_GRANTED) {
-            req?.grant(arrayOf(
-                PermissionRequest.RESOURCE_AUDIO_CAPTURE))
-        } else {
-            req?.deny()
-            toast("没给麦克风权限，网页语音用不了")
         }
     }
 
@@ -460,6 +459,5 @@ abstract class BaseBrowserActivity : ComponentActivity() {
 
     companion object {
         private const val KEY_LAST_URL = "last_url"
-        private const val REQ_MIC = 7101
     }
 }
