@@ -167,3 +167,8 @@
 - 教训：Activity 旧回调（onRequestPermissionsResult/onActivityResult）
   一律不用，统一 ActivityResult 启动器；新 Activity 文件本地桩编译
   过了不算数，签名类错误只有真依赖 CI 能抓。
+
+## v0.53.59+134 CI 失败（Build #69，run 49779092490）
+- 第一处报错（本地真依赖实编复现）：`DeviceLink.kt:265 none of the following candidates is applicable: ByteArray/String/ByteString.toRequestBody`——tmp 是 File，OkHttp 4 里 File 没有 toRequestBody，文件要用 asRequestBody。桩编译掩盖（桩里给 File 也写了 toRequestBody）。
+- 修复（v0.53.60+135）：tmp.asRequestBody + import RequestBody.Companion.asRequestBody；全仓扫 toRequestBody，其余都是 String/ByteArray，合法保留。
+- 教训：OkHttp 请求体扩展分清：String/ByteArray/ByteString 用 toRequestBody，File 用 asRequestBody；新文件桩编译时桩签名必须照真库写，不能顺手给所有类型都加同名扩展。

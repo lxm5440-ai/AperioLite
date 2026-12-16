@@ -24,6 +24,7 @@ import com.xlm.aperiolite.data.SidebarShortcut
 import com.xlm.aperiolite.data.Store
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.Request
+import okhttp3.RequestBody.Companion.asRequestBody
 import okhttp3.RequestBody.Companion.toRequestBody
 import org.json.JSONArray
 import org.json.JSONObject
@@ -262,7 +263,7 @@ object DeviceLink {
                 java.net.URLEncoder.encode(name, "UTF-8")
             return client(120).newCall(Request.Builder().url(url)
                 .header("X-AP2-Device-Token", peer.token)
-                .post(tmp.toRequestBody(
+                .post(tmp.asRequestBody(
                     "application/octet-stream".toMediaType()))
                 .build()).execute().use { resp ->
                 val (ok, o) = parse(resp)
