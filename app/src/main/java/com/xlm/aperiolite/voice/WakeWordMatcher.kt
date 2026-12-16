@@ -18,10 +18,14 @@ object WakeWordMatcher {
         "小鸥", "小偶", "小哦", "小喔", "晓欧", "晓鸥", "小优", "小由")
     private val all = (exact + homophones).sortedByDescending { it.length }
 
-    private fun clean(heard: String): String =
-        heard.replace(Regex("[\\s，。！？、,.!?~～]"), "")
+    private fun clean(heard: String): String = heard
+        // 识别偶尔把「欧」出成拉丁字母 O，按原字处理
+        .replace("小O", "小欧").replace("小o", "小欧")
+        .replace(Regex("[\\s，。！？、,.!?~～]"), "")
 
-    /** 从句首连续吃掉唤醒词，返回 (吃掉几个, 其中是否含原字, 剩余文本)。 */
+    /** 从句首连续吃掉唤醒词，返回 (吃掉几个, 其中是否含原字, 剩余文本)。
+     *  两遍之间夹语气词（「小欧啊小欧」）也连续吃掉，不把第二遍
+     *  当指令发出去。 */
     private fun consumeLeading(clean: String): Triple<Int, Boolean, String> {
         var rest = clean
         var count = 0
@@ -31,27 +35,70 @@ object WakeWordMatcher {
             if (hit in exact) hasExact = true
             rest = rest.removePrefix(hit)
             count++
+            if (count == 1) {
+                while (rest.isNotEmpty() && rest[0] in "嗯啊喂嘿") {
+                    rest = rest.drop(1)
+                }
+            }
         }
         return Triple(count, hasExact, rest)
     }
 
     fun isWakeWord(heard: String): Boolean {
-        val (count, hasExact, _) = consumeLeading(clean(heard))
-        // 连说两遍（原字/同音任意组合）算；原字一次也算；
-        // 同音字只说一遍不算，日常词不误触发
-        return count >= 2 || (count == 1 && hasExact)
+        var text = clean(heard)
+        // 句首语气词不挡唤醒（「嗯小欧小欧」「喂小欧」）
+        while (text.isNotEmpty() && text[0] in "嗯啊喂嘿") text = text.drop(1)
+        val (count, hasExact, rest) = consumeLeading(text)
+        // 连说两遍（原字/同音任意组合）算；原字一次也算
+        if (count >= 2 || (count == 1 && hasExact)) return true
+        // 确认识别启动有延迟，第一个「小欧」常被吃掉，只听到尾巴。
+        // 整句只剩尾音形态且后面没别的话，多半是唤醒词残段，算唤醒；
+        // 「小优来了」这类后面带话的日常句仍不触发。
+        if (count == 1 && rest.isEmpty()) return true
+        if (text in setOf("欧", "鸥", "欧欧", "鸥鸥", "欧小欧", "小欧小")) {
+            return true
+        }
+        // 尾音形态后面连着指令（「欧小欧打开微信」「小欧小打开微信」）
+        return text.startsWith("欧小欧") || text.startsWith("小欧小")
     }
 
     /** 连着唤醒词一起说（「小欧小欧打开抖音」）时去掉开头唤醒词，只留指令。
      *  最多去掉两个，指令本身以同音词开头时不误删。 */
     fun stripWakePrefix(heard: String): String {
         var text = heard.trim()
+            .replace("小O", "小欧").replace("小o", "小欧")
+        while (text.isNotEmpty() && text[0] in "嗯啊喂嘿") text = text.drop(1).trim()
+        // 只听到尾音形态时整句就是唤醒残段，不当指令发出去
+        if (clean(text) in setOf("欧", "鸥", "欧欧", "鸥鸥", "欧小欧", "小欧小")) {
+            return ""
+        }
+        // 尾音形态连着指令时把残段一起去掉，只留指令。
+        // 注意别把完整双遍「小欧小欧」误当尾音「小欧小」切掉一截
+        if (text.startsWith("欧") &&
+            all.any { text.drop(1).startsWith(it) }) {
+            text = text.drop(1)
+        } else {
+            for (tail in listOf("欧小欧", "小欧小")) {
+                if (text.startsWith(tail) &&
+                    all.none { text.startsWith("小欧$it") }) {
+                    return text.removePrefix(tail)
+                        .trimStart(' ', '，', '。', '！', '？', '、', ',', '.', '!', '?')
+                        .trim()
+                }
+            }
+        }
         var stripped = 0
         while (stripped < 2) {
             val hit = all.firstOrNull { text.startsWith(it) } ?: break
             text = text.removePrefix(hit)
                 .trimStart(' ', '，', '。', '！', '？', '、', ',', '.', '!', '?', '~', '～')
             stripped++
+            if (stripped == 1) {
+                while (text.isNotEmpty() && text[0] in "嗯啊喂嘿") {
+                    text = text.drop(1).trimStart(
+                        ' ', '，', '。', '！', '？', '、', ',', '.', '!', '?', '~', '～')
+                }
+            }
         }
         return text.trim()
     }

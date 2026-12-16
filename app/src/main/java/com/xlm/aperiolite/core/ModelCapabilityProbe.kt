@@ -266,6 +266,7 @@ object ModelCapabilityProbe {
     }
 
     private fun hasProbeCall(json: JSONObject?): Boolean {
+        if (GeminiNative.hasToolCall(json, "capability_probe")) return true
         val message = json?.optJSONArray("choices")?.optJSONObject(0)
             ?.optJSONObject("message") ?: return false
         val calls = message.optJSONArray("tool_calls") ?: return false
@@ -349,6 +350,11 @@ object ModelCapabilityProbe {
             ThinkingSupport.Kind.ENABLE_BUDGET -> listOf(
                 "enable_thinking" to JSONObject()
                     .put("enable_thinking", true).put("thinking_budget", 1024))
+            // Gemini 原生：reasoning_effort 会被适配层转成
+            // thinkingLevel/thinkingBudget + includeThoughts
+            ThinkingSupport.Kind.GEMINI -> listOf(
+                "reasoning_effort" to JSONObject()
+                    .put("reasoning_effort", "low"))
             else -> listOf(
                 "reasoning_effort" to JSONObject().put("reasoning_effort", "low"),
                 "thinking" to JSONObject().put("thinking",
@@ -390,6 +396,7 @@ object ModelCapabilityProbe {
     }
 
     private fun hasReasoning(json: JSONObject?): Boolean {
+        if (GeminiNative.hasReasoning(json)) return true
         val message = json?.optJSONArray("choices")?.optJSONObject(0)
             ?.optJSONObject("message") ?: return false
         return listOf("reasoning_content", "reasoning", "thinking")
@@ -400,13 +407,21 @@ object ModelCapabilityProbe {
 
     private fun probeContext(b: String, k: String, m: String): Long {
         return try {
-            val req = Request.Builder()
-                .url(normalizeModelBaseUrl(b) + "/models")
-                .header("Authorization", "Bearer " + k)
-                .header("Accept", "application/json").build()
+            val nativeGemini = GeminiNative.isNative(b, k, m)
+            val req = if (nativeGemini) {
+                GeminiNative.modelsRequest(b, k)
+            } else {
+                Request.Builder()
+                    .url(normalizeModelBaseUrl(b) + "/models")
+                    .header("Authorization", "Bearer " + k)
+                    .header("Accept", "application/json").build()
+            }
             client.newCall(req).execute().use { r ->
                 if (!r.isSuccessful) return 0L
                 val text = SharedHttp.limitedTruncate(r, 2 * 1024 * 1024)
+                if (nativeGemini) {
+                    return GeminiNative.contextTokens(text, m)
+                }
                 val data = JSONObject(text).optJSONArray("data")
                     ?: return 0L
                 for (i in 0 until data.length()) {
@@ -431,11 +446,16 @@ object ModelCapabilityProbe {
 
     private fun post(b: String, k: String, body: JSONObject): Resp {
         return try {
-            val req = Request.Builder().url(chatCompletionsUrl(b))
-                .header("Authorization", "Bearer " + k)
-                .post(body.toString()
-                    .toRequestBody("application/json".toMediaType()))
-                .build()
+            val req = if (GeminiNative.isNative(
+                    b, k, body.optString("model"))) {
+                GeminiNative.request(b, k, body)
+            } else {
+                Request.Builder().url(chatCompletionsUrl(b))
+                    .header("Authorization", "Bearer " + k)
+                    .post(body.toString()
+                        .toRequestBody("application/json".toMediaType()))
+                    .build()
+            }
             client.newCall(req).execute().use { r ->
                 val text = SharedHttp.limitedTruncate(r, 512 * 1024)
                 Resp(r.code, text,
@@ -449,6 +469,8 @@ object ModelCapabilityProbe {
     }
 
     private fun contentOf(json: JSONObject?): String {
+        val nativeText = GeminiNative.contentOf(json)
+        if (nativeText.isNotEmpty()) return nativeText
         val message = json?.optJSONArray("choices")?.optJSONObject(0)
             ?.optJSONObject("message") ?: return ""
         val content = message.opt("content")
@@ -468,6 +490,12 @@ object ModelCapabilityProbe {
         val trimmed = text.trim()
         if (!trimmed.startsWith("data:")) {
             val json = runCatching { JSONObject(trimmed) }.getOrNull()
+            val nativeParsed = GeminiNative.parseResponse(json)
+            if (nativeParsed.text.isNotEmpty() ||
+                nativeParsed.reasoning.isNotEmpty() ||
+                nativeParsed.calls.isNotEmpty()) {
+                return (nativeParsed.text + nativeParsed.reasoning) to false
+            }
             val reasoning = json?.optJSONArray("choices")?.optJSONObject(0)
                 ?.optJSONObject("message")
                 ?.optString("reasoning_content").orEmpty()
@@ -478,9 +506,20 @@ object ModelCapabilityProbe {
         trimmed.lineSequence().forEach { line ->
             val data = line.trim().removePrefix("data:").trim()
             if (data.isEmpty() || data == "[DONE]") return@forEach
-            val delta = runCatching { JSONObject(data) }.getOrNull()
-                ?.optJSONArray("choices")?.optJSONObject(0)
-                ?.optJSONObject("delta") ?: return@forEach
+            val chunkJson = runCatching { JSONObject(data) }.getOrNull()
+                ?: return@forEach
+            val nativeParsed = GeminiNative.parseResponse(chunkJson)
+            if (nativeParsed.text.isNotEmpty() ||
+                nativeParsed.reasoning.isNotEmpty() ||
+                nativeParsed.calls.isNotEmpty()) {
+                sawChunk = true
+                sb.append(nativeParsed.text)
+                sb.append(nativeParsed.reasoning)
+                return@forEach
+            }
+            val delta = chunkJson.optJSONArray("choices")
+                ?.optJSONObject(0)?.optJSONObject("delta")
+                ?: return@forEach
             sawChunk = true
             sb.append(delta.optString("content"))
             sb.append(delta.optString("reasoning_content"))

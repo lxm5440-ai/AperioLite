@@ -76,6 +76,11 @@ object MediaGen {
         val candidates = store.profiles().mapNotNull { p ->
             val key = store.profileApiKey(p.id)
             if (key.isBlank() || p.baseUrl.isBlank()) return@mapNotNull null
+            // Gemini 原生生图/生视频还没接（Imagen/Veo 是另一套接口），
+            // 不能把 AQ. 密钥当 Bearer 塞 OpenAI 式生成入口冒充能用
+            if (GeminiNative.isNative(p.baseUrl, key, p.model)) {
+                return@mapNotNull null
+            }
             val model = MediaGenSupport.routeModel(p.baseUrl, p.model, video)
                 ?: return@mapNotNull null
             val state = if (video) p.caps.videoGen else p.caps.imageGen

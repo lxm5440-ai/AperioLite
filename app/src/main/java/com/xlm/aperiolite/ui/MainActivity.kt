@@ -251,7 +251,7 @@ private const val ABOUT_DOC = """# Aperio 使用说明
 
 ## 模型
 - 顶部胶囊切换模型与思考程度。
-- 设置→模型配置是窗口化的：主页只看当前模型和各供应商，点供应商进窗口看它下面的模型（切换/测能力/测试全部/添加模型），点「参数编辑」进窗口填接口和密钥，先点「① 拉取模型列表」选模型（每个模型标了预计能力），再点「② 检测能力」实测工具/看图/思考/流式/生图/生视频（生图生视频不真生成防扣费），保存关窗口。本地模型也在主页单独窗口里。添加供应商里有 ScaleDown 预设（默认 toolcall，只回工具选择、不能聊天；检测和测试会自动带 tools，不会误报不可用）和 AMD 预设（中国区 Token Factory 免费模型，默认 GLM-5.3-Flash，拉列表可换在线模型，网页拿密钥直达代币工厂）。配好 toolcall 后自动工具路由：纯聊天模型（如 glm-4-flash）负责说话，toolcall 在后台自动选工具，不用手动切换——当前选中 toolcall 也能直接聊和办事，自动借聊天模型说话；选了工具直接真执行后由聊天模型汇总（只有可能扣费的生成图片/视频先确认），闲聊直接答。
+- 设置→模型配置是窗口化的：主页只看当前模型和各供应商，点供应商进窗口看它下面的模型（切换/测能力/测试全部/添加模型），点「参数编辑」进窗口填接口和密钥，先点「① 拉取模型列表」选模型（每个模型标了预计能力），再点「② 检测能力」实测工具/看图/思考/流式/生图/生视频（生图生视频不真生成防扣费），保存关窗口。本地模型也在主页单独窗口里。添加供应商里有 Google Gemini 预设（原生通道：AQ. 开头的新密钥自动走 x-goog-api-key，不用换旧密钥；已有自定义配置填 Google 地址也会自动归到 Gemini 并切原生）、ScaleDown 预设（默认 toolcall，只回工具选择、不能聊天；检测和测试会自动带 tools，不会误报不可用）和 AMD 预设（中国区 Token Factory 免费模型，默认 GLM-5.3-Flash，拉列表可换在线模型，网页拿密钥直达代币工厂）。配好 toolcall 后自动工具路由：纯聊天模型（如 glm-4-flash）负责说话，toolcall 在后台自动选工具，不用手动切换——当前选中 toolcall 也能直接聊和办事，自动借聊天模型说话；选了工具直接真执行后由聊天模型汇总（只有可能扣费的生成图片/视频先确认），闲聊直接答。
 - 添加文件：底部「文件」选好先挂在输入框上方，文本/Word/Excel/PPT/压缩包在本机提取文字，写一句要求发送就按要求分析（长文件自动分段）；PDF/视频/二进制普通模型读不了，会明说去设备空间 Muse 对话页发，附件不丢。系统文档选择器不在时自动改走文件管理器/相册路线。
 - Muse 网页：对话页顶部 Muse 胶囊一键切入/切回，网页直接显示在对话界面，登录一次记住；图片、视频、文件点网页里的附件按钮发。
 - 生成图片/视频：说「生成图片 一只猫在窗边」「生成竖版壁纸 山水」「生成视频 海边日落」，按已配模型能力走（检测里生图/生视频△表示账号可调生成模型，智谱 cogview/cogvideo 有免费档），生成前确认卡写明用哪个模型、可能扣额度（语音说的就说「确认」，不用手点）；生成进度实时显示，图片直接在对话里看、视频点开播放，也存相册 Aperio 文件夹。视频等太久可点停止先停等，说「继续生成视频」接着等，不重复扣费；没配支持生成的供应商会明说。
@@ -3182,6 +3182,7 @@ class MainActivity : ComponentActivity() {
         fun fetchModelList() {
             if (modelListBusy) return
             val b = base.trim(); val k = key.trim()
+            val m = model.trim()
             if (!b.startsWith("https://")) {
                 modelTestResult = "失败：地址要以 https:// 开头"; return
             }
@@ -3192,11 +3193,19 @@ class MainActivity : ComponentActivity() {
                 var result = ""
                 var fetched: List<Pair<String, String>> = emptyList()
                 try {
-                    val reqBuilder = Request.Builder()
-                        .url(normalizeModelBaseUrl(b) + "/models")
-                        .header("Accept", "application/json")
-                    if (k.isNotEmpty()) {
-                        reqBuilder.header("Authorization", "Bearer " + k)
+                    val nativeGemini = GeminiNative.isNative(b, k, m)
+                    val reqBuilder = if (nativeGemini) {
+                        // Gemini 原生列表同样只用 x-goog-api-key
+                        GeminiNative.modelsRequest(b, k).newBuilder()
+                    } else {
+                        Request.Builder()
+                            .url(normalizeModelBaseUrl(b) + "/models")
+                            .header("Accept", "application/json")
+                            .apply {
+                                if (k.isNotEmpty()) {
+                                    header("Authorization", "Bearer " + k)
+                                }
+                            }
                     }
                     httpClient.newBuilder()
                         .connectTimeout(15, TimeUnit.SECONDS)
@@ -3209,18 +3218,30 @@ class MainActivity : ComponentActivity() {
                                     "需密钥：先填密钥再拉取模型列表"
                                 else httpErrorText(r.code, text.take(500))
                             } else {
-                                val data = JSONObject(text).optJSONArray("data")
-                                val list = mutableListOf<Pair<String, String>>()
-                                if (data != null) for (i in 0 until data.length()) {
-                                    val o = data.optJSONObject(i) ?: continue
-                                    val id = o.optString("id").trim()
-                                    if (id.isEmpty()) continue
-                                    val name = o.optString("name").trim()
-                                        .ifEmpty { o.optString("display_name").trim() }
-                                    list += id to name
+                                fetched = if (nativeGemini) {
+                                    GeminiNative.parseModels(text)
+                                } else {
+                                    val data = JSONObject(text)
+                                        .optJSONArray("data")
+                                    val list =
+                                        mutableListOf<Pair<String, String>>()
+                                    if (data != null) {
+                                        for (i in 0 until data.length()) {
+                                            val o = data.optJSONObject(i)
+                                                ?: continue
+                                            val id = o.optString("id").trim()
+                                            if (id.isEmpty()) continue
+                                            val name = o.optString("name")
+                                                .trim().ifEmpty {
+                                                    o.optString("display_name")
+                                                        .trim()
+                                                }
+                                            list += id to name
+                                        }
+                                    }
+                                    list.distinctBy { it.first }
+                                        .sortedBy { it.first.lowercase() }
                                 }
-                                fetched = list.distinctBy { it.first }
-                                    .sortedBy { it.first.lowercase() }
                                 result = if (fetched.isEmpty())
                                     "失败：服务商没返回模型列表"
                                 else if (k.isEmpty())
@@ -4518,7 +4539,7 @@ class MainActivity : ComponentActivity() {
         with(s) {
             SectionCard("版本与更新", "") {
             Row(verticalAlignment = Alignment.CenterVertically) {
-            Text("Aperio v0.53.77（152）", color = Ink, fontSize = 15.sp,
+            Text("Aperio v0.53.80（155）", color = Ink, fontSize = 15.sp,
                 modifier = Modifier.weight(1f))
             Text("检查更新", color = Accent, fontSize = 14.sp,
                 modifier = Modifier.clickable {
@@ -10076,7 +10097,7 @@ class MainActivity : ComponentActivity() {
                                     ),
                                     "其他" to listOf(
                                         Triple("log", "日志", ""),
-                                        Triple("about", "关于", "v0.53.77")
+                                        Triple("about", "关于", "v0.53.80")
                                     )
                                 ).forEach { (group, rows) ->
                                   androidx.compose.runtime.key(group) {
@@ -13593,11 +13614,18 @@ class MainActivity : ComponentActivity() {
     }.getOrDefault(false)
 
     private fun modelRequest(base: String, key: String, body: JSONObject): Request =
-        Request.Builder()
-            .url(chatCompletionsUrl(base))
-            .header("Authorization", "Bearer " + key.trim())
-            .post(body.toString().toRequestBody("application/json".toMediaType()))
-            .build()
+        // Gemini AQ. Auth Key / 原生地址走 generateContent +
+        // x-goog-api-key，绝不带 Bearer；其他供应商保持 OpenAI 兼容
+        if (GeminiNative.isNative(base, key, body.optString("model"))) {
+            GeminiNative.request(base, key, body)
+        } else {
+            Request.Builder()
+                .url(chatCompletionsUrl(base))
+                .header("Authorization", "Bearer " + key.trim())
+                .post(body.toString()
+                    .toRequestBody("application/json".toMediaType()))
+                .build()
+        }
 
     /** 接口错误：中文原因 + 服务商原始简短原因（400 等），不倒整段原文。 */
     private fun httpErrorText(code: Int, detail: String? = null): String {
@@ -13620,6 +13648,7 @@ class MainActivity : ComponentActivity() {
         } catch (_: Exception) { null }
             ?: detail.replace(Regex("Bearer\\s+\\S+"), "Bearer ***")
                 .replace(Regex("sk-[A-Za-z0-9_-]{8,}"), "sk-***")
+                .replace(Regex("AQ\\.[A-Za-z0-9_-]{8,}"), "AQ.***")
                 .trim().take(160)
         val clean = msg.replace(Regex("\\s+"), " ").trim().take(160)
         return if (clean.isEmpty() || clean in base) base else base + "：" + clean
@@ -13777,6 +13806,8 @@ class MainActivity : ComponentActivity() {
             stream: Boolean = true, toolsRetryDone: Boolean = false,
             streamRetryDone: Boolean = false) {
         val effectiveModel = modelOverride.ifBlank { effModel }
+        val nativeGemini = GeminiNative.isNative(
+            effBase, effKey, effectiveModel)
         // 思考程度只作用于主模型请求；通话语音模型不带思考参数，保通话快。
         // 借聊天配置说话时用那份配置自己的思考档位，不串当前配置的
         val thinkingBody = JSONObject()
@@ -13918,18 +13949,26 @@ class MainActivity : ComponentActivity() {
                     val raw = try {
                         SharedHttp.limitedTruncate(r, 2 * 1024 * 1024)
                     } catch (_: Exception) { "" }
-                    val message = runCatching {
+                    val nativeParsed = if (nativeGemini) {
+                        GeminiNative.parseResponse(
+                            runCatching { JSONObject(raw) }.getOrNull())
+                    } else null
+                    val message = if (nativeGemini) null else runCatching {
                         JSONObject(raw).getJSONArray("choices")
                             .getJSONObject(0).getJSONObject("message")
                     }.getOrNull()
-                    val content = (message?.opt("content") as? String)
-                        .orEmpty()
+                    val content = nativeParsed?.text
+                        ?: (message?.opt("content") as? String).orEmpty()
                     val calls = message?.optJSONArray("tool_calls")
                     val first = calls?.optJSONObject(0)
-                    val name = first?.optJSONObject("function")
-                        ?.optString("name").orEmpty()
-                    val args = first?.optJSONObject("function")
-                        ?.optString("arguments").orEmpty()
+                    val name = nativeParsed?.calls?.firstOrNull()?.name
+                        ?: first?.optJSONObject("function")
+                            ?.optString("name").orEmpty()
+                    val args = nativeParsed?.calls?.firstOrNull()?.argsJson
+                        ?: first?.optJSONObject("function")
+                            ?.optString("arguments").orEmpty()
+                    val callCount = nativeParsed?.calls?.size
+                        ?: calls?.length() ?: 0
                     if (name.isNotEmpty() && chatProfile == null) store.learnToolSupport(true)
                     val lastUser = history.lastOrNull { it.role == "user" }
                         ?.text.orEmpty()
@@ -13942,11 +13981,12 @@ class MainActivity : ComponentActivity() {
                                     !FakeToolCallGuard.looksLike(
                                         content, lastUser)) onChunk(content)
                                 onToolCall(name, args,
-                                    ((calls?.length() ?: 1) - 1)
-                                        .coerceAtLeast(0))
+                                    (callCount - 1).coerceAtLeast(0))
                             }
                             content.isBlank() -> onErr(
-                                "模型没返回内容，换个说法或检查模型配置")
+                                nativeParsed?.error?.takeIf {
+                                    it.isNotBlank()
+                                } ?: "模型没返回内容，换个说法或检查模型配置")
                             FakeToolCallGuard.looksLike(content, lastUser) ->
                                 onChunk(FakeToolCallGuard.replacement)
                             else -> { onChunk(content); onDone() }
@@ -13980,6 +14020,8 @@ class MainActivity : ComponentActivity() {
                 }
                 val toolArgs = StringBuilder()
                 val toolIndexes = mutableSetOf<Int>()
+                var nativeError = ""
+                val nativeCallSeen = mutableSetOf<String>()
                 // 接口无视 stream=true 直接回整段 JSON 时攒下来，读完按非流式解析，
                 // 不然正文和 tool_calls 全被当非 SSE 行丢掉、只剩空气泡
                 val rawJson = StringBuilder()
@@ -13996,10 +14038,21 @@ class MainActivity : ComponentActivity() {
                             val data = line.removePrefix("data:").trim()
                             if (data == "[DONE]") break
                             try {
-                                val delta = JSONObject(data).getJSONArray("choices")
-                                    .getJSONObject(0).getJSONObject("delta")
+                                val dataJson = JSONObject(data)
+                                val nativeParsed = if (nativeGemini) {
+                                    GeminiNative.parseResponse(dataJson)
+                                } else null
+                                if (nativeParsed != null &&
+                                    nativeParsed.error.isNotBlank()) {
+                                    nativeError = nativeParsed.error
+                                }
+                                val delta = if (nativeGemini) null else
+                                    dataJson.getJSONArray("choices")
+                                        .getJSONObject(0)
+                                        .getJSONObject("delta")
                                 // content 有时不是文字（如图片结构），不是文字就不往气泡里倒
-                                val content = delta.opt("content") as? String ?: ""
+                                val content = nativeParsed?.text
+                                    ?: delta?.opt("content") as? String ?: ""
                                 if (content.isNotEmpty()) {
                                     fullReply.append(content)
                                     // 假调用检测每攒 32 字查一次（结束再
@@ -14043,7 +14096,24 @@ class MainActivity : ComponentActivity() {
                                             flushChunk()
                                     }
                                 }
-                                val calls = delta.optJSONArray("tool_calls")
+                                if (nativeParsed != null) {
+                                    // 原生 functionCall 一次给全参数；
+                                    // 同一调用在后续片重复出现只算一次
+                                    nativeParsed.calls.forEach { call ->
+                                        val signature = call.name + "\n" +
+                                            call.argsJson
+                                        if (!nativeCallSeen.add(signature)) {
+                                            return@forEach
+                                        }
+                                        val idx = toolIndexes.size
+                                        toolIndexes += idx
+                                        if (idx == 0) {
+                                            toolName = call.name
+                                            toolArgs.append(call.argsJson)
+                                        }
+                                    }
+                                }
+                                val calls = delta?.optJSONArray("tool_calls")
                                 if (calls != null) {
                                     for (ci in 0 until calls.length()) {
                                         val callObj = calls.getJSONObject(ci)
@@ -14074,17 +14144,35 @@ class MainActivity : ComponentActivity() {
                 // 整段 JSON 兜底：SSE 一行没解析出东西时，按非流式 message 解析
                 if (toolName.isEmpty() && fullReply.isEmpty() &&
                     rawJson.isNotEmpty()) {
-                    val message = runCatching {
+                    val nativeParsed = if (nativeGemini) {
+                        GeminiNative.parseResponse(runCatching {
+                            JSONObject(rawJson.toString())
+                        }.getOrNull())
+                    } else null
+                    if (nativeParsed != null &&
+                        nativeParsed.error.isNotBlank()) {
+                        nativeError = nativeParsed.error
+                    }
+                    val message = if (nativeGemini) null else runCatching {
                         JSONObject(rawJson.toString()).getJSONArray("choices")
                             .getJSONObject(0).getJSONObject("message")
                     }.getOrNull()
-                    val content = (message?.opt("content") as? String)
-                        .orEmpty()
+                    val content = nativeParsed?.text
+                        ?: (message?.opt("content") as? String).orEmpty()
                     if (content.isNotEmpty()) {
                         fullReply.append(content)
                         if (FakeToolCallGuard.looksLike(content, lastUserText))
                             fakeToolText = true
                         else pendingChunk.append(content)
+                    }
+                    if (nativeParsed != null) {
+                        nativeParsed.calls.forEachIndexed { ci, call ->
+                            toolIndexes += ci
+                            if (ci == 0) {
+                                toolName = call.name
+                                toolArgs.append(call.argsJson)
+                            }
+                        }
                     }
                     val calls = message?.optJSONArray("tool_calls")
                     if (calls != null) for (ci in 0 until calls.length()) {
@@ -14132,6 +14220,8 @@ class MainActivity : ComponentActivity() {
                             toolName, toolArgs.toString(),
                             (toolIndexes.size - 1).coerceAtLeast(0)
                         )
+                        nativeError.isNotBlank() &&
+                            fullReply.isEmpty() -> onErr(nativeError)
                         else -> onDone()
                     }
                 }

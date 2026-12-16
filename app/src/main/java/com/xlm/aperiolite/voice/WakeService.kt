@@ -5,7 +5,9 @@ import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.PendingIntent
 import android.app.Service
+import android.Manifest
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.content.pm.ServiceInfo
 import android.net.Uri
 import android.media.AudioFormat
@@ -59,7 +61,7 @@ class WakeService : Service() {
                 if (inst.standbyHeldForCall) return@post
                 // 答完/听完的播报尾音、识别提示音别被待命当成说话再触发一轮
                 inst.triggerBlankUntil =
-                    maxOf(inst.triggerBlankUntil, System.currentTimeMillis() + 500L)
+                    maxOf(inst.triggerBlankUntil, System.currentTimeMillis() + 350L)
                 inst.keepMusicRoute()
                 inst.standbySuppressUntil = 0L
                 if (running && !inst.checking) inst.startStandby()
@@ -98,7 +100,7 @@ class WakeService : Service() {
             inst.main.post {
                 inst.standbyHeldForCall = false
                 inst.triggerBlankUntil =
-                    maxOf(inst.triggerBlankUntil, System.currentTimeMillis() + 600L)
+                    maxOf(inst.triggerBlankUntil, System.currentTimeMillis() + 450L)
                 inst.keepMusicRoute()
                 inst.standbySuppressUntil = 0L
                 if (running && !inst.checking) inst.startStandby()
@@ -116,7 +118,7 @@ class WakeService : Service() {
             inst.main.post {
                 if (inst.checking) inst.finishCheck()
                 inst.triggerBlankUntil =
-                    maxOf(inst.triggerBlankUntil, System.currentTimeMillis() + 600L)
+                    maxOf(inst.triggerBlankUntil, System.currentTimeMillis() + 450L)
                 inst.keepMusicRoute()
                 inst.standbySuppressUntil = 0L
                 if (running && !inst.standbyHeldForCall) inst.startStandby()
@@ -130,6 +132,10 @@ class WakeService : Service() {
     private var thread: Thread? = null
     @Volatile private var checking = false
     @Volatile private var checkGen = 0
+    // 识别器每一轮的代次：旧一轮销毁后迟到的 onError/onResults
+    // 不能再作用到新一轮（以前没有代次，迟到回调会把刚开始的
+    // 确认识别误杀，表现为喊了没反应）。
+    @Volatile private var recognizerRoundGen = 0
     @Volatile private var wokeThisCheck = false
     private var wakeCard: TextView? = null
     // 唤醒后主界面要听一句：这段时间待命录音不许回来抢麦克风
@@ -137,8 +143,12 @@ class WakeService : Service() {
     @Volatile private var standbyHeldForCall = false
     @Volatile private var lastWakeAt = 0L
     private var lastPartialHeard = ""
-    private var checkRetried = false
+    private var checkRetryCount = 0
     private var speechBegan = false
+    private var recognizerReady = false
+    private var checkStartedAt = 0L
+    private var recognizerReadyAt = 0L
+    private var lastSpeechActivityAt = 0L
     private var wakePanelShown = false
     // 误触发惩罚：识别提示音连环响多半是环境声反复触发确认识别。
     // 失败后短时间抬高门限（喊大声仍能触发），不装聋、也不连环响
@@ -159,6 +169,15 @@ class WakeService : Service() {
     // 是否已成功进前台：已在前台时重复 startForeground 失败不杀待命，
     // 没进前台就失败（Android 14 后台重启麦克风前台服务被拒）则停服发恢复通知
     @Volatile private var foregroundStarted = false
+    // 差一点触发的峰值分与上次提示时间（待命线程写、通知节流用）
+    @Volatile private var nearMissPeak = 0.0
+    @Volatile private var lastNearMissNoticeAt = 0L
+    // 待命线程还活着时又有人叫 startStandby：记下待重启，旧线程
+    // 退出时补拉一次。以前直接 return，旧线程随后退出就没人再拉，
+    // 通知还显示待命、实际已经不听了（丢失唤醒）。
+    @Volatile private var standbyRestartPending = false
+    @Volatile private var standbyRetryScheduled = false
+    @Volatile private var standbyFailureStreak = 0
 
     override fun onBind(intent: Intent?): IBinder? = null
 
@@ -349,9 +368,31 @@ class WakeService : Service() {
         }
     }
 
+    /** 待命失败退避只排一个延时，防多处调用叠出一串重启。 */
+    private fun scheduleStandbyRetry(delayMs: Long) {
+        if (standbyRetryScheduled) return
+        standbyRetryScheduled = true
+        main.postDelayed({
+            standbyRetryScheduled = false
+            startStandby()
+        }, delayMs)
+    }
+
     private fun startStandby() {
-        if (!running || checking || standbyHeldForCall ||
-            thread?.isAlive == true) return
+        if (!running || checking || standbyHeldForCall) return
+        if (thread?.isAlive == true) {
+            // 旧线程可能正要退出（暂停/抑制/路由切换）：记下待重启，
+            // 它退出时补拉，不让这次恢复请求丢失后待命静默死亡
+            standbyRestartPending = true
+            return
+        }
+        standbyRestartPending = false
+        if (checkSelfPermission(Manifest.permission.RECORD_AUDIO) !=
+            PackageManager.PERMISSION_GRANTED) {
+            updateStandbyNotice("没给麦克风权限，唤醒用不了；去设置→权限开启")
+            scheduleStandbyRetry(5000L)
+            return
+        }
         ensureRecognizer()
         val suppressMs = standbySuppressUntil - System.currentTimeMillis()
         if (suppressMs > 0) {
@@ -370,18 +411,23 @@ class WakeService : Service() {
             val rate = 16000
             val minBuf = AudioRecord.getMinBufferSize(
                 rate, AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT)
-            // 音频源优先 VOICE_RECOGNITION：系统为语音识别调校的通路
-            // （增益/降噪更适合人声、少抢音乐路由），个别 ROM 不支持
-            // 就退回 MIC。前沿唤醒实现（openWakeWord/microWakeWord
-            // 的 Android 移植）也都走识别通路而不是裸 MIC。
+            // 音频源换回 MIC 优先（v0.53.78）：v0.53.77 改走
+            // VOICE_RECOGNITION 后真机「一点反应都没」——该通路在
+            // 用户 ROM 上增益明显更低（无 MIC 的自动增益），正常
+            // 说话 rms 过不了门限，确认识别从不启动。MIC 是这台
+            // 机器上验证过能触发的通路，VOICE_RECOGNITION 只作兜底
             val rec = listOf(
-                MediaRecorder.AudioSource.VOICE_RECOGNITION,
-                MediaRecorder.AudioSource.MIC).firstNotNullOfOrNull { src ->
+                MediaRecorder.AudioSource.MIC,
+                MediaRecorder.AudioSource.VOICE_RECOGNITION)
+                .firstNotNullOfOrNull { src ->
                 try {
                     AudioRecord(src, rate,
                         AudioFormat.CHANNEL_IN_MONO,
                         AudioFormat.ENCODING_PCM_16BIT,
-                        maxOf(minBuf, rate)).also {
+                        // 缓冲别太大：旧版 16000 字节=0.5 秒音频，
+                        // 线程稍有卡顿就会读到过期声音，触发时唤醒词
+                        // 已经说完，确认识别只能听到尾巴。约 200ms 够用
+                        maxOf(minBuf, 6400)).also {
                         if (it.state != AudioRecord.STATE_INITIALIZED)
                             runCatching { it.release() }
                     }.takeIf { it.state == AudioRecord.STATE_INITIALIZED }
@@ -389,14 +435,29 @@ class WakeService : Service() {
             }
             if (rec == null || rec.state != AudioRecord.STATE_INITIALIZED) {
                 runCatching { rec?.release() }
-                // 麦克风暂时不可用：退避重试，不连环抢
-                main.postDelayed({ startStandby() }, 5000L)
+                // 麦克风暂时不可用：退避重试并明说，不假装待命
+                standbyFailureStreak++
+                main.post {
+                    updateStandbyNotice(
+                        "麦克风暂时不可用，唤醒正在重试")
+                    scheduleStandbyRetry(
+                        if (standbyFailureStreak >= 3) 10000L else 3000L)
+                }
                 return@Thread
             }
             record = rec
             var triggered = false
+            var readFailed = false
             try {
                 rec.startRecording()
+                if (rec.recordingState !=
+                    AudioRecord.RECORDSTATE_RECORDING) {
+                    // 构造成功不等于真在录：麦被占/权限被收时这里会停住，
+                    // 以前 read 一直出错静默退避，通知还显示待命
+                    readFailed = true
+                    throw IllegalStateException("AudioRecord not recording")
+                }
+                standbyFailureStreak = 0
                 val buf = ShortArray(320) // 20ms 一帧，触发反应快一截
                 var noiseFloor = 110.0
                 // 第一级 VAD 滑动窗口（WakeVad）：持续像人声才进确认识别
@@ -408,7 +469,15 @@ class WakeService : Service() {
                 while (running && !checking && !standbyHeldForCall &&
                     System.currentTimeMillis() >= standbySuppressUntil) {
                     val n = rec.read(buf, 0, buf.size)
-                    if (n <= 0) break
+                    if (n <= 0) {
+                        // 主动暂停/抑制/通话让开时 stop() 也会让 read
+                        // 返回错误，那不是故障；其余情况记为真失败，
+                        // 退出后明说并退避，不静默装待命
+                        readFailed = running && !checking &&
+                            !standbyHeldForCall &&
+                            System.currentTimeMillis() >= standbySuppressUntil
+                        break
+                    }
                     val frame = WakeVad.analyze(buf, n, rate)
                     val rms = frame.rms
                     // 门限比以前低一截（750→320 起）：正常说话不用喊。
@@ -429,17 +498,23 @@ class WakeService : Service() {
                         vadWindow.reset()
                         continue
                     }
-                    val baseThreshold = (maxOf(320.0, noiseFloor * 2.3)
-                        .coerceAtMost(1600.0)) * sensFactor
-                    // 底噪必须能往上适应：以前只在 rms 低于门限七成时
-                    // 才更新，环境声一持续超过门限底噪就永远停在低位，
-                    // 门限不升、每几秒误触发一轮识别连环响。
-                    // 现在安静时快降、嘈杂时慢升（约 4 秒时间常数），
-                    // 持续噪声几秒内把门限抬到噪声之上自动停响
-                    noiseFloor = if (rms < noiseFloor)
-                        noiseFloor * 0.92 + rms * 0.08
-                    else noiseFloor * 0.995 + rms * 0.005
-                    noiseFloor = noiseFloor.coerceIn(40.0, 700.0)
+                    // v0.53.78 门限整体下调（320→200 起、倍数 2.3→2.0、
+                    // 上限 1600→1100）：正常说话 rms 约 300 上下，
+                    // 旧门限把真人声也挡在外面。防连环响靠屏蔽期+
+                    // 惩罚退避+提示音静音，不靠把门限抬到喊不动
+                    val baseThreshold = (maxOf(200.0, noiseFloor * 2.0)
+                        .coerceAtMost(1100.0)) * sensFactor
+                    // 底噪适应：安静时快降、嘈杂时慢升，持续噪声
+                    // 几秒内把门限抬到噪声之上自动停响。但明显高过
+                    // 门限的是人声不是底噪，几乎不许它抬底噪——
+                    // 否则用户连喊几声底噪就爬上去、越喊越没反应
+                    noiseFloor = when {
+                        rms < noiseFloor -> noiseFloor * 0.92 + rms * 0.08
+                        rms < baseThreshold * 1.6 ->
+                            noiseFloor * 0.997 + rms * 0.003
+                        else -> noiseFloor * 0.9992 + rms * 0.0008
+                    }
+                    noiseFloor = noiseFloor.coerceIn(40.0, 500.0)
                     val threshold = if (now < penaltyUntil)
                         baseThreshold * penaltyFactor else baseThreshold
                     // 第一级 VAD 概率：响度+人声频带占比+过零率+峰值因数
@@ -448,16 +523,30 @@ class WakeService : Service() {
                     val probability =
                         WakeVad.speechProbability(frame, threshold)
                     // 惩罚期里贴近大声喊仍能唤醒：明显高过基础门限
-                    // 三倍多且像人声的直接计满分，不被防误触发挡住；
+                    // 且像人声的直接计满分，不被防误触发挡住；
                     // 环境声/音乐到不了这个量级，停响效果不受影响
                     val loudBypass = now < penaltyUntil &&
-                        rms > baseThreshold * 3.2 &&
-                        frame.peak > baseThreshold * 4.5 &&
-                        WakeVad.speechProbability(frame, baseThreshold) >= 0.40
+                        rms > baseThreshold * 1.8 &&
+                        frame.peak > baseThreshold * 2.6 &&
+                        WakeVad.speechProbability(frame, baseThreshold) >= 0.35
                     val triggeredNow = if (loudBypass)
                         vadWindow.feed(1.0, loud = true)
                     else vadWindow.feed(
-                        probability, loud = rms > threshold * 1.7)
+                        probability, loud = rms > threshold * 1.5)
+                    // 差一点触发的留痕：攒过分又散掉且没进确认识别时，
+                    // 待命通知明说卡在哪（15 秒最多一次），用户喊了
+                    // 没反应时不用猜是没听见还是判定没过
+                    if (vadWindow.score > nearMissPeak) nearMissPeak = vadWindow.score
+                    if (!triggeredNow && vadWindow.score == 0.0 &&
+                        nearMissPeak >= 1.3 &&
+                        now - lastNearMissNoticeAt > 15000L) {
+                        lastNearMissNoticeAt = now
+                        main.post {
+                            updateStandbyNotice(
+                                "听到声音了，没到唤醒线；贴近一点喊「小欧小欧」")
+                        }
+                    }
+                    if (vadWindow.score == 0.0) nearMissPeak = 0.0
                     // 约 60ms 人声就触发（很响时 40ms），不等整句喊完
                     if (triggeredNow) {
                         checking = true
@@ -473,12 +562,31 @@ class WakeService : Service() {
             }
             // 必须先释放待命录音、再启动确认识别：
             // 两边同时占麦克风，识别会直接报错/听不到（麦有反应、AP 没反应）
+            val restartPending = standbyRestartPending
+            standbyRestartPending = false
             if (triggered && running) main.post { checkWakeWord() }
             else if (running && !checking) {
-                // 录音出错（麦被占/路由切换）以前静默死亡：通知还显示
-                // 待命、实际喊破喉咙没反应。退避 5 秒自恢复
                 thread = null
-                main.postDelayed({ startStandby() }, 5000L)
+                when {
+                    readFailed -> {
+                        standbyFailureStreak++
+                        main.post {
+                            updateStandbyNotice(
+                                "麦克风被占用或待命中断，唤醒正在重试")
+                            scheduleStandbyRetry(when {
+                                standbyFailureStreak >= 4 -> 10000L
+                                standbyFailureStreak >= 2 -> 5000L
+                                else -> 2000L
+                            })
+                        }
+                    }
+                    restartPending -> main.postDelayed({ startStandby() }, 120L)
+                    // 主动暂停/抑制退出：恢复由 pause/resume 的延时负责；
+                    // 若没人排恢复（抑制期已过），这里补拉一次防静默死亡
+                    System.currentTimeMillis() >= standbySuppressUntil &&
+                        !standbyHeldForCall ->
+                        main.postDelayed({ startStandby() }, 300L)
+                }
             }
         }.apply { isDaemon = true; start() }
     }
@@ -500,6 +608,16 @@ class WakeService : Service() {
     private fun heardText(bundle: Bundle?): String =
         heardCandidates(bundle).firstOrNull()?.trim().orEmpty()
 
+    /** 多候选里优先取命中唤醒词的那条（同等命中取最长，指令更全）。
+     *  以前只看第一条：第一条没认出、第二条认出时虽判唤醒，
+     *  交出去的却是第一条，指令被串错或整句当指令发。 */
+    private fun bestHeardText(bundle: Bundle?): String {
+        val candidates = heardCandidates(bundle).map { it.trim() }
+        return candidates.filter { isWakeWord(it) }
+            .maxByOrNull { it.length }
+            ?: candidates.firstOrNull().orEmpty()
+    }
+
     private fun anyWake(bundle: Bundle?): Boolean =
         heardCandidates(bundle).any { isWakeWord(it) }
 
@@ -516,8 +634,12 @@ class WakeService : Service() {
         wokeThisCheck = false
         wakePanelShown = false
         speechBegan = false
+        recognizerReady = false
+        checkStartedAt = System.currentTimeMillis()
+        recognizerReadyAt = 0L
+        lastSpeechActivityAt = checkStartedAt
         lastPartialHeard = ""
-        checkRetried = false
+        checkRetryCount = 0
         if (!SpeechRecognizer.isRecognitionAvailable(this)) {
             checking = false
             updateStandbyNotice("本机没有语音识别服务，唤醒用不了")
@@ -526,41 +648,83 @@ class WakeService : Service() {
             main.postDelayed({ startStandby() }, 5000L)
             return
         }
-        startCheckRound()
         val gen = ++checkGen
-        // 误触发多半没人说话：1.8 秒还没开始说话就收，不占着麦克风
-        // 等系统长静默（提示音/麦克风图标一直挂着就是这个）
+        startCheckRound()
+        scheduleCheckWatchdog(gen)
+    }
+
+    /**
+     * 确认识别看门狗：按识别器真实状态收尾，不再固定 1.8 秒一刀切。
+     * 旧版从 startListening 起算 1.8 秒：识别服务绑定/联网慢时，
+     * onReadyForSpeech 还没回来就被取消，用户明明喊了却没反应，
+     * 还被记成噪声误触发挨惩罚。现在：
+     * - 没就绪：最多等 4.2 秒，超时换新识别器重试，不惩罚用户；
+     * - 已就绪没说话：就绪后 2.2 秒收（误触发不长期占麦）；
+     * - 已开始说话：按最后活动时间收，长指令不被 5 秒硬砍。
+     */
+    private fun scheduleCheckWatchdog(gen: Int) {
         main.postDelayed({
-            if (checking && gen == checkGen && !wokeThisCheck &&
-                !speechBegan && lastPartialHeard.isBlank()) {
-                finishCheck(1)
+            if (!checking || gen != checkGen || wokeThisCheck) {
+                return@postDelayed
             }
-        }, 1800L)
-        // 识别卡住也释放，不长期占耳机
-        main.postDelayed({
-            if (checking && gen == checkGen && !wokeThisCheck) {
-                if (isWakeWord(lastPartialHeard)) {
+            val now = System.currentTimeMillis()
+            when {
+                isWakeWord(lastPartialHeard) -> {
                     wokeThisCheck = true
                     finishCheck()
                     wakeUpFinal(lastPartialHeard)
-                } else finishCheck(
-                    if (speechBegan || lastPartialHeard.isNotBlank()) 2 else 1)
+                }
+                speechBegan || lastPartialHeard.isNotBlank() -> {
+                    if (now - lastSpeechActivityAt > 3500L ||
+                        now - checkStartedAt > 9000L) {
+                        finishCheck(2)
+                        if (lastPartialHeard.isNotBlank()) {
+                            updateStandbyNotice(
+                                "听到「$lastPartialHeard」，不是唤醒词")
+                        }
+                    } else scheduleCheckWatchdog(gen)
+                }
+                recognizerReady -> {
+                    if (now - recognizerReadyAt > 2200L) finishCheck(1)
+                    else scheduleCheckWatchdog(gen)
+                }
+                now - checkStartedAt > 4200L -> {
+                    if (checkRetryCount < 2 && running) {
+                        checkRetryCount++
+                        runCatching { recognizer?.cancel() }
+                        runCatching { recognizer?.destroy() }
+                        recognizer = null
+                        recognizerReady = false
+                        checkStartedAt = now
+                        lastSpeechActivityAt = now
+                        startCheckRound()
+                        scheduleCheckWatchdog(gen)
+                    } else {
+                        finishCheck(3)
+                        updateStandbyNotice(
+                            "语音识别启动太慢，再喊「小欧小欧」试一次")
+                    }
+                }
+                else -> scheduleCheckWatchdog(gen)
             }
-        }, 5000L)
+        }, 500L)
     }
 
     private fun startCheckRound() {
+        val round = ++recognizerRoundGen
+        recognizerReady = false
         // 复用识别器实例：每轮销毁重建要重新绑定识别服务，
         // 喊完唤醒词它还没就绪，听到的只有尾音/静默
         val sr = recognizer ?: try {
             SpeechRecognizer.createSpeechRecognizer(this)
                 .also { recognizer = it }
         } catch (_: Exception) {
-            finishCheck(1); return
+            finishCheck(3); return
         }
         sr.setRecognitionListener(object : RecognitionListener {
             override fun onResults(results: Bundle?) {
-                val heard = heardText(results).ifEmpty { lastPartialHeard }
+                if (round != recognizerRoundGen) return
+                val heard = bestHeardText(results).ifEmpty { lastPartialHeard }
                 if (wokeThisCheck) {
                     // 唤醒后同一轮继续听的指令听完了：交底部窗展开回答，
                     // 不再另起一轮识别（少一次提示音、少等一截）
@@ -580,6 +744,7 @@ class WakeService : Service() {
                     updateStandbyNotice("听到「$heard」，不是唤醒词")
             }
             override fun onError(error: Int) {
+                if (round != recognizerRoundGen) return
                 if (wokeThisCheck) {
                     if (!checking) return
                     finishCheck()
@@ -594,23 +759,32 @@ class WakeService : Service() {
                     wokeThisCheck = true
                     finishCheck(); wakeUpFinal(lastPartialHeard); return
                 }
-                // 麦克风刚释放/识别忙这类是时序问题，立刻再听一轮，
-                // 用户不用重喊；只重试一次，防连环报错占耳机
+                // 麦克风刚释放/识别忙/客户端被打断都是时序问题：
+                // 销毁旧实例换新识别器再听，用户不用重喊。最多两次，
+                // 延时递增，防连环报错占耳机；这类失败不惩罚用户。
                 val retryable = error == SpeechRecognizer.ERROR_AUDIO ||
                     error == SpeechRecognizer.ERROR_RECOGNIZER_BUSY ||
                     error == SpeechRecognizer.ERROR_CLIENT
-                if (retryable && !checkRetried && running && checking) {
-                    checkRetried = true
-                    if (error == SpeechRecognizer.ERROR_RECOGNIZER_BUSY) {
-                        runCatching { recognizer?.destroy() }; recognizer = null
-                    }
+                if (retryable && checkRetryCount < 2 && running && checking) {
+                    checkRetryCount++
+                    runCatching { recognizer?.destroy() }; recognizer = null
+                    recognizerReady = false
+                    val retryRound = round
                     main.postDelayed({
-                        if (running && checking && !wokeThisCheck) startCheckRound()
-                    }, 250L)
+                        if (running && checking && !wokeThisCheck &&
+                            retryRound == recognizerRoundGen) {
+                            checkStartedAt = System.currentTimeMillis()
+                            lastSpeechActivityAt = checkStartedAt
+                            startCheckRound()
+                        }
+                    }, if (checkRetryCount == 1) 180L else 350L)
                     return
                 }
-                finishCheck(
-                    if (speechBegan || lastPartialHeard.isNotBlank()) 2 else 1)
+                finishCheck(when {
+                    speechBegan || lastPartialHeard.isNotBlank() -> 2
+                    retryable -> 3
+                    else -> 1
+                })
                 updateStandbyNotice(when (error) {
                     SpeechRecognizer.ERROR_NO_MATCH,
                     SpeechRecognizer.ERROR_SPEECH_TIMEOUT ->
@@ -623,18 +797,39 @@ class WakeService : Service() {
                     else -> "识别没成功（$error），再喊一次"
                 })
             }
-            override fun onReadyForSpeech(params: Bundle?) {}
-            override fun onBeginningOfSpeech() { speechBegan = true }
-            override fun onRmsChanged(rmsdB: Float) {}
+            override fun onReadyForSpeech(params: Bundle?) {
+                if (round != recognizerRoundGen) return
+                recognizerReady = true
+                recognizerReadyAt = System.currentTimeMillis()
+            }
+            override fun onBeginningOfSpeech() {
+                if (round != recognizerRoundGen) return
+                speechBegan = true
+                lastSpeechActivityAt = System.currentTimeMillis()
+            }
+            override fun onRmsChanged(rmsdB: Float) {
+                if (round != recognizerRoundGen) return
+                // 各引擎标尺不一，只把明显有声当活动刷新看门狗，
+                // 不拿它判唤醒；以前完全忽略，慢启动时会被误杀
+                if (rmsdB > 2f) {
+                    speechBegan = true
+                    lastSpeechActivityAt = System.currentTimeMillis()
+                }
+            }
             override fun onBufferReceived(buffer: ByteArray?) {}
-            override fun onEndOfSpeech() {}
+            override fun onEndOfSpeech() {
+                if (round != recognizerRoundGen) return
+                lastSpeechActivityAt = System.currentTimeMillis()
+            }
             override fun onPartialResults(partialResults: Bundle?) {
+                if (round != recognizerRoundGen) return
                 // 不等整句识别完：中途听到「小欧」立刻弹云朵窗，
                 // 同一轮识别不掐断，接着听指令并实时刷文字进窗口
-                val heard = heardText(partialResults)
+                val heard = bestHeardText(partialResults)
                 if (heard.isNotBlank()) {
                     lastPartialHeard = heard
                     speechBegan = true
+                    lastSpeechActivityAt = System.currentTimeMillis()
                 }
                 if (!wokeThisCheck && anyWake(partialResults)) {
                     wokeThisCheck = true
@@ -669,7 +864,9 @@ class WakeService : Service() {
                     700L)
                 putExtra(RecognizerIntent.EXTRA_CALLING_PACKAGE, packageName)
             })
-        }.onFailure { finishCheck(1) }
+        }.onFailure {
+            if (round == recognizerRoundGen) finishCheck(3)
+        }
     }
 
     private fun wakePrepare() {
@@ -879,7 +1076,8 @@ class WakeService : Service() {
 
     /**
      * 一轮确认识别收尾。falseKind：0=唤醒成功/主动取消，
-     * 1=噪声误触发（没人说话），2=听到说话但不是唤醒词。
+     * 1=噪声误触发（没人说话），2=听到说话但不是唤醒词，
+     * 3=识别器自身故障/启动太慢（不惩罚用户）。
      * 以前两种误触发共用 3.5 秒固定惩罚：惩罚一过环境声还在，
      * 立刻再触发、再响提示音，无限连环。现在噪声误触发惩罚
      * 逐次翻倍（4→8→16→32→60 秒封顶）真停响；真人说话没喊对
@@ -891,6 +1089,8 @@ class WakeService : Service() {
         checking = false
         wakePanelShown = false
         checkGen++
+        recognizerRoundGen++
+        recognizerReady = false
         // 取消后销毁：复用已取消的识别器下一轮常报忙/客户端错，
         // 喊了没反应；下一个在待命开始时预建（ensureRecognizer）
         runCatching { recognizer?.cancel() }
@@ -904,14 +1104,14 @@ class WakeService : Service() {
         // 识别结束提示音屏蔽：待命马上恢复也先不计分，
         // 不让听筒里那声响把下一轮识别自己触发出来
         triggerBlankUntil =
-            maxOf(triggerBlankUntil, System.currentTimeMillis() + 850L)
+            maxOf(triggerBlankUntil, System.currentTimeMillis() + 500L)
         val now = System.currentTimeMillis()
         when (falseKind) {
             1 -> {
                 falseStreak = if (now - lastFalseAt < 120000L)
                     falseStreak + 1 else 1
                 lastFalseAt = now
-                penaltyFactor = minOf(3.0, 1.6 + falseStreak * 0.3)
+                penaltyFactor = minOf(2.4, 1.5 + falseStreak * 0.25)
                 val backoffSec = minOf(60L, 4L shl minOf(4, falseStreak - 1))
                 penaltyUntil = now + backoffSec * 1000L
                 if (falseStreak >= 3) updateStandbyNotice(
@@ -922,18 +1122,22 @@ class WakeService : Service() {
                     speechFalseStreak + 1 else 1
                 lastSpeechFalseAt = now
                 when {
-                    speechFalseStreak >= 5 -> {
-                        penaltyFactor = 2.4
-                        penaltyUntil = now + 30000L
+                    // v0.53.78 惩罚减轻：用户连喊几次没被认出时，
+                    // 旧惩罚（3 次起门限翻倍 10 秒）会把人锁在外面，
+                    // 表现为「越喊越没反应」
+                    speechFalseStreak >= 8 -> {
+                        penaltyFactor = 1.7
+                        penaltyUntil = now + 15000L
                     }
-                    speechFalseStreak >= 3 -> {
-                        penaltyFactor = 2.0
-                        penaltyUntil = now + 10000L
+                    speechFalseStreak >= 5 -> {
+                        penaltyFactor = 1.35
+                        penaltyUntil = now + 5000L
                     }
                     else -> {
-                        // 刚喊错/没听清：只轻罚一秒多，用户马上重喊能进
-                        penaltyFactor = 1.25
-                        penaltyUntil = now + 1200L
+                        // 用户连喊没被认出时不能越罚越聋：前几次
+                        // 只留极短屏蔽，马上重喊就能进
+                        penaltyFactor = 1.08
+                        penaltyUntil = now + 400L
                     }
                 }
             }

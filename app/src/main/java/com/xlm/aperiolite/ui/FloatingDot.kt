@@ -46,6 +46,7 @@ import android.widget.LinearLayout
 import android.widget.ScrollView
 import android.widget.TextView
 import com.xlm.aperiolite.core.AutoToolRouter
+import com.xlm.aperiolite.core.GeminiNative
 import com.xlm.aperiolite.core.DirectRouter
 import com.xlm.aperiolite.core.MuseRelay
 import com.xlm.aperiolite.core.PermissionGuard
@@ -254,7 +255,7 @@ class FloatingDotService : Service() {
             root?.visibility = View.VISIBLE
             when (intent?.action) {
                 ACTION_WAKE_PANEL -> showWakePanelInternal(pendingWakePartial)
-                ACTION_WAKE_LISTEN -> startListening(wake = true, retry = 1)
+                ACTION_WAKE_LISTEN -> startListening(wake = true, retry = 2)
                 ACTION_WAKE_FINAL -> {
                     showWakePanelInternal(pendingWakePartial)
                     dispatchWakeFinalInternal(
@@ -667,7 +668,7 @@ class FloatingDotService : Service() {
         }
         wakeChipsRow = chips
         chips.addView(smallButton("🎙 再说一句") {
-            startListening(wake = true, retry = 1)
+            startListening(wake = true, retry = 2)
         }, LinearLayout.LayoutParams(
             LinearLayout.LayoutParams.WRAP_CONTENT, dp(34)))
         chips.addView(smallButton("打开 Aperio") { openAperioFromWake() },
@@ -1060,7 +1061,7 @@ class FloatingDotService : Service() {
         wakeChipsRow?.visibility = View.GONE
         showWakeSheet(expanded = true)
         refreshWakeCapsuleBtn()
-        startListening(wake = true, retry = 0, confirm = true)
+        startListening(wake = true, retry = 1, confirm = true)
     }
 
     /** 对话气泡底：左白右蓝粉，一角小圆角当气泡尾。 */
@@ -1764,12 +1765,16 @@ class FloatingDotService : Service() {
         val body = JSONObject().put("model", model)
             .put("messages", arr).put("stream", false)
             .put("max_tokens", 1024)
-        val req = Request.Builder()
-            .url(chatCompletionsUrl(baseUrl))
-            .header("Authorization", "Bearer " + apiKey.trim())
-            .post(body.toString()
-                .toRequestBody("application/json".toMediaType()))
-            .build()
+        val req = if (GeminiNative.isNative(baseUrl, apiKey, model)) {
+            GeminiNative.request(baseUrl, apiKey, body)
+        } else {
+            Request.Builder()
+                .url(chatCompletionsUrl(baseUrl))
+                .header("Authorization", "Bearer " + apiKey.trim())
+                .post(body.toString()
+                    .toRequestBody("application/json".toMediaType()))
+                .build()
+        }
         val client = SharedHttp.base.newBuilder()
             .connectTimeout(15, TimeUnit.SECONDS)
             .readTimeout(90, TimeUnit.SECONDS)
@@ -1793,7 +1798,13 @@ class FloatingDotService : Service() {
                         val raw = runCatching {
                             SharedHttp.limited(r, 2L * 1024 * 1024)
                         }.getOrNull()
-                        val content = runCatching {
+                        val nativeParsed = GeminiNative.parseResponse(
+                            runCatching { JSONObject(raw.orEmpty()) }
+                                .getOrNull())
+                        val content = if (nativeParsed.text.isNotEmpty() ||
+                            nativeParsed.error.isNotBlank()) {
+                            nativeParsed.text.ifBlank { nativeParsed.error }
+                        } else runCatching {
                             val msg = JSONObject(raw.orEmpty())
                                 .getJSONArray("choices").getJSONObject(0)
                                 .getJSONObject("message")
@@ -1987,6 +1998,20 @@ class FloatingDotService : Service() {
                     onListenFinal(partial)
                     return
                 }
+                // 唤醒确认刚释放麦克风就接着听，忙/音频/客户端错
+                // 多半是时序问题：自动换新识别器重试，不让用户重喊。
+                val retryable = error == SpeechRecognizer.ERROR_AUDIO ||
+                    error == SpeechRecognizer.ERROR_RECOGNIZER_BUSY ||
+                    error == SpeechRecognizer.ERROR_CLIENT
+                if (retryable && (wake || confirm) && wakeRetryLeft > 0) {
+                    val nextRetry = wakeRetryLeft - 1
+                    handler.postDelayed({
+                        if (!destroyed && myGen == listenGen &&
+                            mode == Mode.WAKE) startListening(
+                            wake = true, retry = nextRetry, confirm = confirm)
+                    }, 180L)
+                    return
+                }
                 val msg = when (error) {
                     SpeechRecognizer.ERROR_NETWORK,
                     SpeechRecognizer.ERROR_NETWORK_TIMEOUT ->
@@ -2096,7 +2121,7 @@ class FloatingDotService : Service() {
                 }
             }
         }
-        if (wake) handler.postDelayed(start, 250L) else start.run()
+        if (wake) handler.postDelayed(start, 80L) else start.run()
     }
 
     private fun onListenFinal(raw: String) {
@@ -2314,7 +2339,7 @@ class FloatingDotService : Service() {
                 !android.provider.Settings.canDrawOverlays(ctx)) return false
             pendingWakePartial = partial
             val inst = instance
-            if (inst != null && inst.root != null) {
+            if (inst != null && !inst.destroyed && inst.root != null) {
                 // AP 在前台也弹：以前这里直接 return false 走兜底拉 AP，
                 // 第一次打开 AP 后再喊就没反应
                 inst.handler.post {
@@ -2340,12 +2365,12 @@ class FloatingDotService : Service() {
         /** 唤醒只喊了词、没带指令：底部胶囊接着听一句。 */
         fun startWakeListening(ctx: Context): Boolean {
             val inst = instance
-            if (inst != null && inst.root != null) {
+            if (inst != null && !inst.destroyed && inst.root != null) {
                 // AP 在前台也弹：以前这里直接 return false 走兜底拉 AP，
                 // 第一次打开 AP 后再喊就没反应
                 inst.handler.post {
                     inst.root?.visibility = View.VISIBLE
-                    inst.startListening(wake = true, retry = 1)
+                    inst.startListening(wake = true, retry = 2)
                 }
                 return true
             }
@@ -2360,7 +2385,7 @@ class FloatingDotService : Service() {
         fun wakeCommandFinal(ctx: Context, text: String): Boolean {
             pendingWakePartial = text
             val inst = instance
-            if (inst != null && inst.root != null) {
+            if (inst != null && !inst.destroyed && inst.root != null) {
                 // AP 在前台也弹：以前这里直接 return false 走兜底拉 AP，
                 // 第一次打开 AP 后再喊就没反应
                 inst.handler.post {
@@ -2393,7 +2418,7 @@ class FloatingDotService : Service() {
             onCallToggleScreen = onToggleScreen
             onCallHangup = onHangup
             val inst = instance
-            if (inst != null && inst.root != null) {
+            if (inst != null && !inst.destroyed && inst.root != null) {
                 inst.handler.post {
                     inst.mode = Mode.CALL
                     inst.refreshCallSheet()

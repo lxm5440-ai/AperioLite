@@ -188,6 +188,12 @@ object ModelPresets {
             "doubao-seed-2-1-turbo-260628",
             "https://console.volcengine.com/ark/region:ark+cn-beijing/apiKey", icon = "火"),
         ModelPreset("OpenAI", "https://api.openai.com/v1", "", icon = "◎"),
+        // Google Gemini 原生通道：AQ. Auth Key 走 x-goog-api-key +
+        // generateContent，不走 OpenAI 兼容 Bearer（见 GeminiNative）
+        ModelPreset("Google Gemini",
+            "https://generativelanguage.googleapis.com/v1beta",
+            "gemini-3.8-flash",
+            "https://aistudio.google.com/apikey", icon = "G"),
         ModelPreset("通义千问", "https://dashscope.aliyuncs.com/compatible-mode/v1",
             "qwen-plus", icon = "通"),
         ModelPreset("腾讯混元", "https://api.hunyuan.cloud.tencent.com/v1", "", icon = "腾"),
@@ -222,6 +228,12 @@ object ModelPresets {
     /** 已有配置归到哪个供应商（顶部胶囊分组）：先按地址，再按名称。 */
     fun providerOf(name: String, baseUrl: String): String {
         val b = normalizeModelBaseUrl(baseUrl)
+        // 已有自定义配置只要填的是 Google 地址（原生或兼容入口）
+        // 就归到 Google Gemini，不用重建
+        if ("generativelanguage.googleapis.com" in b.lowercase() ||
+            name.contains("Gemini", ignoreCase = true)) {
+            return "Google Gemini"
+        }
         all.firstOrNull { it.baseUrl.isNotEmpty() &&
             normalizeModelBaseUrl(it.baseUrl) == b }?.let { return it.name }
         all.firstOrNull { it.name != "自定义" &&
@@ -251,7 +263,7 @@ object ThinkingLevel {
  * 只用系统提示差异（快速求简洁、深入先拆解核对）。
  */
 object ThinkingSupport {
-    enum class Kind { EFFORT, THINKING_TYPE, ENABLE_BUDGET, NONE, UNKNOWN }
+    enum class Kind { EFFORT, THINKING_TYPE, ENABLE_BUDGET, GEMINI, NONE, UNKNOWN }
 
     fun kind(baseUrl: String, model: String): Kind {
         val m = model.trim().lowercase(); val b = baseUrl.trim().lowercase()
@@ -262,6 +274,8 @@ object ThinkingSupport {
             m.startsWith("glm-4v") || m.startsWith("glm-4.6v") ||
             listOf("embedding", "rerank", "whisper", "tts", "cogview", "cogvideo")
                 .any { it in m }) return Kind.NONE
+        if ("generativelanguage.googleapis.com" in b || m.startsWith("gemini"))
+            return Kind.GEMINI
         if ("volces.com" in b || m.startsWith("doubao")) return Kind.THINKING_TYPE
         if (listOf("glm-4.5", "glm-4.6", "glm-4.7", "glm-5").any { it in m })
             return Kind.THINKING_TYPE
@@ -278,7 +292,9 @@ object ThinkingSupport {
         if (lv == ThinkingLevel.AUTO) return ""
         if (!learnedOff) {
             when (kind(baseUrl, model)) {
-                Kind.EFFORT -> {
+                Kind.EFFORT, Kind.GEMINI -> {
+                    // Gemini 原生通道会把 reasoning_effort 转成
+                    // thinkingLevel/thinkingBudget；兼容入口也认这个参数
                     body.put("reasoning_effort", when (lv) {
                         ThinkingLevel.FAST -> "low"
                         ThinkingLevel.DEEP -> "high"
@@ -317,7 +333,7 @@ object ThinkingSupport {
         if (code !in listOf(400, 404, 422)) return false
         val d = (detail ?: "").lowercase()
         if (d.isEmpty()) return false
-        val keys = listOf("thinking", "reasoning_effort", "enable_thinking", "thinking_budget")
+        val keys = listOf("thinking", "reasoning_effort", "enable_thinking", "thinking_budget", "thinkinglevel", "thinkingconfig")
         if (keys.none { it in d }) return false
         return listOf("not supported", "unsupported", "unknown", "unrecognized",
             "unexpected", "invalid", "not allowed", "不支持").any { it in d }
