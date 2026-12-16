@@ -50,65 +50,100 @@ object PcRelay {
             "remove-item", "删除", "关机", "重启", "锁屏", "睡眠").any { it in t }
     }
 
-    /** 同步电脑队列一次，返回是否成功和说明。后台线程调用。 */
-    fun sync(store: Store): Pair<Boolean, String> {
+    /**
+     * 同步电脑队列一次，返回是否成功和说明。后台线程调用。
+     * 与 Muse 队列共用同一把防并发锁（同一仓库分支同时写不同文件
+     * 也会 409）；上传前拉最新合并，冲突退避重拉重试最多 5 次，
+     * 内容没变不重复上传。
+     */
+    fun sync(store: Store): Pair<Boolean, String> =
+        MuseRelay.locked { syncLocked(store) }
+
+    private fun syncLocked(store: Store): Pair<Boolean, String> {
         val secret = ensureSecret(store)
         val t0 = System.currentTimeMillis()
-        return try {
-            val (remoteText, upload) =
-                MuseRelay.transport(store, "ap2-pc-queue.enc")
-            val remote = if (remoteText.isNullOrBlank()) JSONArray() else {
-                val plain = MuseRelay.decrypt(secret, remoteText)
-                    ?: return false to "电脑队列解不开：配对密钥不一致，先重新配对"
-                runCatching { JSONArray(plain) }.getOrElse { JSONArray() }
-            }
-            val merged = MuseRelay.merge(store.loadPcQueue(), remote)
-            val err = upload(MuseRelay.encrypt(secret, merged.toString()))
-            if (err != null) return false to err
-            store.savePcQueue(merged)
-            store.pcRelayLastSync = System.currentTimeMillis()
-            for (i in 0 until merged.length()) {
-                val o = merged.optJSONObject(i) ?: continue
-                if (o.optString("type") == "heartbeat") {
-                    store.pcRemoteOnlineAt = o.optLong("at")
+        var lastErr = "电脑中转同步失败：检查网络和 GitHub 账号后重试"
+        for (attempt in 1..5) {
+            try {
+                val transport =
+                    MuseRelay.transport(store, "ap2-pc-queue.enc")
+                val remoteText = transport.remote
+                val remote = if (remoteText.isNullOrBlank()) JSONArray() else {
+                    val plain = MuseRelay.decrypt(secret, remoteText)
+                        ?: return false to
+                            "电脑队列解不开：配对密钥不一致，先重新配对"
+                    runCatching { JSONArray(plain) }
+                        .getOrElse { JSONArray() }
                 }
+                val merged = MuseRelay.merge(store.loadPcQueue(), remote)
+                val outcome = if (!remoteText.isNullOrBlank() &&
+                        MuseRelay.sameQueue(merged, remote)) {
+                    MuseRelay.UploadOutcome(null)
+                } else {
+                    transport.upload(
+                        MuseRelay.encrypt(secret, merged.toString()))
+                }
+                if (outcome.error == null) {
+                    store.savePcQueue(merged)
+                    store.pcRelayLastSync = System.currentTimeMillis()
+                    for (i in 0 until merged.length()) {
+                        val o = merged.optJSONObject(i) ?: continue
+                        if (o.optString("type") == "heartbeat") {
+                            store.pcRemoteOnlineAt = o.optLong("at")
+                        }
+                    }
+                    store.pcRelayStatus = "已同步"
+                    if (store.pcRoute == "cloud") {
+                        store.pcRouteLatencyMs =
+                            System.currentTimeMillis() - t0
+                    }
+                    return true to "电脑云端中转已同步"
+                }
+                if (!outcome.conflict) return false to outcome.error
+                lastErr = "电脑队列同时在更新，自动重试几次还没成功，稍后再试"
+            } catch (_: Exception) {
+                lastErr = "电脑中转同步失败：检查网络和 GitHub 账号后重试"
+                if (attempt >= 2) return false to lastErr
             }
-            store.pcRelayStatus = "已同步"
-            if (store.pcRoute == "cloud") {
-                store.pcRouteLatencyMs =
-                    System.currentTimeMillis() - t0
+            if (attempt < 5) {
+                Thread.sleep(250L * attempt +
+                    System.currentTimeMillis() % 200)
             }
-            true to "电脑云端中转已同步"
-        } catch (_: Exception) {
-            false to "电脑中转同步失败：检查网络和 GitHub 账号后重试"
         }
+        return false to lastErr
     }
 
     private fun enqueue(store: Store, kind: String, text: String,
                         confirmed: Boolean): String {
-        val id = System.currentTimeMillis().toString()
-        val arr = store.loadPcQueue()
-        arr.put(JSONObject().put("id", id).put("type", "pc")
-            .put("kind", kind).put("text", text.take(4000))
-            .put("confirmed", confirmed)
-            .put("status", "待电脑处理")
-            .put("at", System.currentTimeMillis()))
-        store.savePcQueue(arr)
+        val id = System.currentTimeMillis().toString() + "-" +
+            (1000 + SecureRandom().nextInt(9000))
+        MuseRelay.locked {
+            val arr = store.loadPcQueue()
+            arr.put(JSONObject().put("id", id).put("type", "pc")
+                .put("kind", kind).put("text", text.take(4000))
+                .put("confirmed", confirmed)
+                .put("status", "待电脑处理")
+                .put("at", System.currentTimeMillis()))
+            store.savePcQueue(arr)
+        }
         return id
     }
 
     /** 直连结果记进队列，电脑对话页才有完整记录；云端走 enqueue 本身。 */
     private fun record(store: Store, kind: String, text: String,
                        result: String, ok: Boolean) {
-        val arr = store.loadPcQueue()
-        arr.put(JSONObject()
-            .put("id", System.currentTimeMillis().toString())
-            .put("type", "pc").put("kind", kind)
-            .put("text", text.take(4000)).put("confirmed", true)
-            .put("status", if (ok) "已执行" else "执行失败")
-            .put("result", result.take(8000))
-            .put("at", System.currentTimeMillis()))
-        store.savePcQueue(arr)
+        MuseRelay.locked {
+            val arr = store.loadPcQueue()
+            arr.put(JSONObject()
+                .put("id", System.currentTimeMillis().toString() + "-" +
+                    (1000 + SecureRandom().nextInt(9000)))
+                .put("type", "pc").put("kind", kind)
+                .put("text", text.take(4000)).put("confirmed", true)
+                .put("status", if (ok) "已执行" else "执行失败")
+                .put("result", result.take(8000))
+                .put("at", System.currentTimeMillis()))
+            store.savePcQueue(arr)
+        }
     }
 
     private fun resultOf(store: Store, id: String): String? {

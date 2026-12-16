@@ -12,6 +12,7 @@ import java.net.URLEncoder
 import java.security.MessageDigest
 import java.security.SecureRandom
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.locks.ReentrantLock
 import javax.crypto.Cipher
 import javax.crypto.SecretKeyFactory
 import javax.crypto.spec.GCMParameterSpec
@@ -53,6 +54,81 @@ object MuseRelay {
         .readTimeout(60, TimeUnit.SECONDS)
         .writeTimeout(120, TimeUnit.SECONDS)
         .build()
+
+    /**
+     * 中转防并发锁：后台自动同步、发消息、手动同步、电脑队列、节点服务
+     * 都在不同线程改同一批队列/同一仓库分支，不加锁会互相覆盖本地队列，
+     * 上传时 sha 对不上报 GitHub 409。所有队列读写和中转上传都过这把锁，
+     * 一次只跑一个；Muse 侧回传造成的冲突靠 sync 重拉合并重试解决。
+     */
+    private val relayLock = ReentrantLock()
+
+    internal fun <T> locked(block: () -> T): T {
+        relayLock.lock()
+        try {
+            return block()
+        } finally {
+            relayLock.unlock()
+        }
+    }
+
+    /** 上传结果：conflict=true 表示对方刚写过（409/412/422），重拉合并再传。 */
+    internal data class UploadOutcome(
+        val error: String?, val conflict: Boolean = false
+    )
+
+    internal data class Transport(
+        val remote: String?, val upload: (String) -> UploadOutcome
+    )
+
+    private const val MAX_ATTEMPTS = 5
+
+    /** 冲突退避：越重试等越久，再加一点随机错开对方的写入时刻。 */
+    private fun backoff(attempt: Int) {
+        Thread.sleep(250L * attempt + System.currentTimeMillis() % 200)
+    }
+
+    /** 两份队列内容是否一样（按 id 比每条），一样就不用重复上传刷提交。 */
+    internal fun sameQueue(a: JSONArray, b: JSONArray): Boolean {
+        if (a.length() != b.length()) return false
+        val byId = HashMap<String, String>()
+        for (i in 0 until a.length()) {
+            val o = a.optJSONObject(i) ?: return false
+            byId[o.optString("id")] = o.toString()
+        }
+        for (i in 0 until b.length()) {
+            val o = b.optJSONObject(i) ?: return false
+            if (byId[o.optString("id")] != o.toString()) return false
+        }
+        return true
+    }
+
+    /**
+     * 上传单个中转文件（附件/备份包）：每次都先拉最新状态再传，
+     * 撞上对方同时写（409 等）就退避重拉重试；云端已是同一份直接算成功。
+     * 返回 null 成功，否则中文错误。后台线程调用。
+     */
+    private fun uploadFile(store: Store, fileName: String,
+                           body: String): String? = locked {
+        var lastErr: String? = null
+        for (attempt in 1..MAX_ATTEMPTS) {
+            try {
+                val transport = museTransport(store, fileName)
+                if (transport.remote == body) return@locked null
+                val outcome = transport.upload(body)
+                if (outcome.error == null) return@locked null
+                if (!outcome.conflict) return@locked outcome.error
+                lastErr = "中转同时在更新，自动重试几次还没传上，稍后再试"
+            } catch (_: Exception) {
+                // 网络异常只多试一次，免得长时间占锁堵住其他同步；
+                // 冲突才重试满 5 次
+                lastErr = "中转连不上"
+                if (attempt >= 2) return@locked lastErr
+            }
+            if (attempt < MAX_ATTEMPTS) backoff(attempt)
+        }
+        lastErr
+    }
 
     fun ensureSecret(store: Store): String {
         if (store.museRelaySecret.isNotEmpty()) return store.museRelaySecret
@@ -244,15 +320,14 @@ object MuseRelay {
             return false to "附件「" + attachment.name +
                 "」太大了（上限 20MB），拆小一点再发，消息未发送"
         }
-        val id = System.currentTimeMillis().toString()
+        val id = System.currentTimeMillis().toString() + "-" +
+            (1000 + SecureRandom().nextInt(9000))
         var attachRef: JSONObject? = null
         var fullText = text
         if (attachment != null) {
             val fileName = "ap2-attach-$id.enc"
             val body = encrypt(store.museRelaySecret, attachment.base64)
-            val err = try {
-                museTransport(store, fileName).second(body)
-            } catch (_: Exception) { "中转连不上" }
+            val err = uploadFile(store, fileName, body)
             if (err != null) {
                 return false to "附件「" + attachment.name +
                     "」没传上去：" + err + "，消息未发送，重新添加附件再发"
@@ -270,14 +345,16 @@ object MuseRelay {
                 "KB）已加密上传中转文件 " + fileName +
                 "，取回用队列密钥解密、base64 还原后查看再回复]\n" + text
         }
-        val arr = store.loadNodeInbox()
         val task = JSONObject().put("id", id).put("type", "muse")
             .put("text", fullText.take(8000))
             .put("status", "待 Muse 处理")
             .put("at", System.currentTimeMillis())
         if (attachRef != null) task.put("attachment", attachRef)
-        arr.put(task)
-        store.saveNodeInbox(arr)
+        locked {
+            val arr = store.loadNodeInbox()
+            arr.put(task)
+            store.saveNodeInbox(arr)
+        }
         onProgress()
         val (ok, msg) = sync(store)
         onProgress()
@@ -308,11 +385,13 @@ object MuseRelay {
      * 等待期间本地无新内容，只下载合并即可，请求减半、不刷提交。
      * 后台线程调用，成功返回 true。
      */
-    fun pullOnly(store: Store): Boolean {
+    fun pullOnly(store: Store): Boolean = locked { pullOnlyLocked(store) }
+
+    private fun pullOnlyLocked(store: Store): Boolean {
         if (!hasPairing(store)) return false
         val secret = store.museRelaySecret
         return try {
-            val (remoteText, _) = museTransport(store, QUEUE_FILE)
+            val remoteText = museTransport(store, QUEUE_FILE).remote
             val remote = if (remoteText.isNullOrBlank()) JSONArray() else {
                 val plain = decrypt(secret, remoteText) ?: return false
                 runCatching { JSONArray(plain) }.getOrElse { JSONArray() }
@@ -326,29 +405,60 @@ object MuseRelay {
         }
     }
 
-    /** 同步一次：拉云端队列、合并、写回。后台线程调用。 */
-    fun sync(store: Store): Pair<Boolean, String> {
+    /**
+     * 同步一次：上传前先拉最新队列、合并、再写回。Muse 侧刚回传或
+     * 别的线程刚上传时 GitHub 会回 409（sha 对不上），这时不报错给用户：
+     * 退避后重新拉最新、重新合并（回传结果优先保留）、再上传，
+     * 最多试 5 次。合并结果和云端一样就不重复上传，空闲自动同步
+     * 不再每 30 秒刷一个提交、也不制造冲突。后台线程调用。
+     */
+    fun sync(store: Store): Pair<Boolean, String> =
+        locked { syncLocked(store) }
+
+    private fun syncLocked(store: Store): Pair<Boolean, String> {
         if (!hasPairing(store)) {
             return false to "还没连接 Muse：扫码配对一次即可，不用填令牌"
         }
         val secret = store.museRelaySecret
-        return try {
-            val (remoteText, upload) = museTransport(store, QUEUE_FILE)
-            val remote = if (remoteText.isNullOrBlank()) JSONArray() else {
-                val plain = decrypt(secret, remoteText)
-                    ?: return false to "中转队列解不开：配对对不上，重新扫码连接一次"
-                runCatching { JSONArray(plain) }.getOrElse { JSONArray() }
+        var lastErr = "中转同步失败：检查网络后重试，还不行就重新扫码连接"
+        for (attempt in 1..MAX_ATTEMPTS) {
+            try {
+                val transport = museTransport(store, QUEUE_FILE)
+                val remoteText = transport.remote
+                val remote = if (remoteText.isNullOrBlank()) JSONArray() else {
+                    val plain = decrypt(secret, remoteText)
+                        ?: return false to
+                            "中转队列解不开：配对对不上，重新扫码连接一次"
+                    runCatching { JSONArray(plain) }
+                        .getOrElse { JSONArray() }
+                }
+                val merged = merge(store.loadNodeInbox(), remote)
+                if (!remoteText.isNullOrBlank() &&
+                        sameQueue(merged, remote)) {
+                    store.saveNodeInbox(merged)
+                    store.museRelayLastSync = System.currentTimeMillis()
+                    store.museRelayStatus = "已同步"
+                    return true to "Muse 已连接，同步完成"
+                }
+                val outcome =
+                    transport.upload(encrypt(secret, merged.toString()))
+                if (outcome.error == null) {
+                    store.saveNodeInbox(merged)
+                    store.museRelayLastSync = System.currentTimeMillis()
+                    store.museRelayStatus = "已同步"
+                    return true to "Muse 已连接，同步完成"
+                }
+                if (!outcome.conflict) return false to outcome.error
+                lastErr = "中转队列同时在更新，自动重试几次还没成功，" +
+                    "稍后再发一次"
+            } catch (_: Exception) {
+                lastErr = "中转同步失败：检查网络后重试，" +
+                    "还不行就重新扫码连接"
+                if (attempt >= 2) return false to lastErr
             }
-            val merged = merge(store.loadNodeInbox(), remote)
-            val err = upload(encrypt(secret, merged.toString()))
-            if (err != null) return false to err
-            store.saveNodeInbox(merged)
-            store.museRelayLastSync = System.currentTimeMillis()
-            store.museRelayStatus = "已同步"
-            true to "Muse 已连接，同步完成"
-        } catch (e: Exception) {
-            false to "中转同步失败：检查网络后重试，还不行就重新扫码连接"
+            if (attempt < MAX_ATTEMPTS) backoff(attempt)
         }
+        return false to lastErr
     }
 
     private fun sha256Hex(text: String): String =
@@ -357,9 +467,11 @@ object MuseRelay {
             .joinToString("") { "%02x".format(it) }
 
     private fun enqueue(store: Store, task: JSONObject) {
-        val arr = store.loadNodeInbox()
-        arr.put(task)
-        store.saveNodeInbox(arr)
+        locked {
+            val arr = store.loadNodeInbox()
+            arr.put(task)
+            store.saveNodeInbox(arr)
+        }
     }
 
     private fun taskOf(store: Store, id: String): JSONObject? {
@@ -395,8 +507,7 @@ object MuseRelay {
             return false to "还没连接 Muse：先扫码配对一次，再一键备份"
         }
         return try {
-            val (_, upload) = museTransport(store, BACKUP_FILE)
-            val err = upload(envelope)
+            val err = uploadFile(store, BACKUP_FILE, envelope)
             if (err != null) return false to err + "，未备份，旧备份还在"
             val id = "backup-" + System.currentTimeMillis()
             enqueue(store, JSONObject()
@@ -481,7 +592,7 @@ object MuseRelay {
                         val name = t.optJSONObject("resultFile")
                             ?.optString("name").orEmpty()
                             .ifBlank { returnFile }
-                        museTransport(store, name).first.orEmpty()
+                        locked { museTransport(store, name).remote }.orEmpty()
                     }
                     if (envelope.isBlank()) {
                         return null to "Muse 已确认，但备份文件没回传到，未恢复；稍后再试"
@@ -505,8 +616,7 @@ object MuseRelay {
     }
 
     /** Muse 中转文件通道：扫码带回的地址优先，其次仓库中转（扫码凭据/已填令牌）。 */
-    private fun museTransport(store: Store, fileName: String):
-        Pair<String?, (String) -> String?> =
+    private fun museTransport(store: Store, fileName: String): Transport =
         if (store.museRelayEndpoint.startsWith("https://")) {
             endpointTransport(store, fileName)
         } else {
@@ -517,16 +627,15 @@ object MuseRelay {
      * 电脑中转文件通道：仍走用户自己填的 GitHub 账号/仓库（电脑端程序在那边
      * 轮询），与 Muse 扫码连接互不影响。已填令牌保留可用就是指这条兜底。
      */
-    internal fun transport(store: Store, fileName: String):
-        Pair<String?, (String) -> String?> =
+    internal fun transport(store: Store, fileName: String): Transport =
         githubTransport(store, fileName, useScannedCreds = false)
 
     /**
      * 中转地址通道：GET 取文件（404/空 = 还没有），PUT 写文件覆盖。
      * 地址本身是连接码带回的访问凭据；队列加密密钥不随请求发出。
      */
-    private fun endpointTransport(store: Store, fileName: String):
-        Pair<String?, (String) -> String?> {
+    private fun endpointTransport(store: Store,
+                                  fileName: String): Transport {
         val base = store.museRelayEndpoint.trim()
         val sep = if (base.contains("?")) "&" else "?"
         val url = base + sep + "file=" + URLEncoder.encode(fileName, "UTF-8")
@@ -545,22 +654,26 @@ object MuseRelay {
                 else -> throw IllegalStateException("http")
             }
         }
-        return remote to { body ->
+        return Transport(remote) { body ->
             val put = http.newCall(
                 req().put(body.toRequestBody(
                     "text/plain; charset=utf-8".toMediaType())).build()
             ).execute()
             put.use {
-                if (it.isSuccessful) null
-                else "Muse 中转上传失败（" + it.code +
-                    "），重新扫码连接一次再试"
+                when {
+                    it.isSuccessful -> UploadOutcome(null)
+                    it.code == 409 || it.code == 412 ->
+                        UploadOutcome("冲突", conflict = true)
+                    else -> UploadOutcome("Muse 中转上传失败（" + it.code +
+                        "），重新扫码连接一次再试")
+                }
             }
         }
     }
 
     private fun githubTransport(
         store: Store, fileName: String, useScannedCreds: Boolean
-    ): Pair<String?, (String) -> String?> {
+    ): Transport {
         // Muse 通道优先用扫码带回的凭据；没有才用用户已填令牌兜底
         val scannedToken = if (useScannedCreds) store.museRelayToken else ""
         val user = if (scannedToken.isNotEmpty()) store.museRelayUser
@@ -607,7 +720,7 @@ object MuseRelay {
                 else -> throw IllegalStateException("http")
             }
         }
-        return remote to { body ->
+        return Transport(remote) { body ->
             val payloadObj = JSONObject()
                 .put("message", "Aperio relay")
                 .put("content", Base64.encodeToString(
@@ -618,13 +731,17 @@ object MuseRelay {
                 .put(payload.toRequestBody("application/json".toMediaType()))
                 .build()).execute()
             put.use {
-                if (it.isSuccessful) null
-                else if (scannedToken.isNotEmpty()) {
-                    "Muse 中转上传失败（" + it.code +
-                        "），重新扫码连接一次再试"
-                } else {
-                    "GitHub 上传失败（" + it.code +
-                        "），检查已填令牌权限和仓库名"
+                when {
+                    it.isSuccessful -> UploadOutcome(null)
+                    // 409/422：对方刚写过、sha 过期，重拉合并重试，
+                    // 不再误报成令牌权限问题
+                    it.code == 409 || it.code == 422 ->
+                        UploadOutcome("冲突", conflict = true)
+                    scannedToken.isNotEmpty() ->
+                        UploadOutcome("Muse 中转上传失败（" + it.code +
+                            "），重新扫码连接一次再试")
+                    else -> UploadOutcome("GitHub 上传失败（" + it.code +
+                        "），检查已填令牌权限和仓库名")
                 }
             }
         }

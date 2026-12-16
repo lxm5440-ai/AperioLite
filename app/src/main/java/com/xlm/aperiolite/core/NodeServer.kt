@@ -158,12 +158,16 @@ object NodeServer {
                     val text = o?.optString("text")?.ifEmpty { null }
                         ?: o?.optString("cmd") ?: body.take(2000)
                     val type = o?.optString("type")?.ifEmpty { "task" } ?: "task"
-                    val id = System.currentTimeMillis().toString()
-                    val arr = store.loadNodeInbox()
-                    arr.put(JSONObject().put("id", id).put("type", type)
-                        .put("text", text.take(4000)).put("status", "待处理")
-                        .put("at", System.currentTimeMillis()))
-                    store.saveNodeInbox(arr)
+                    val id = System.currentTimeMillis().toString() + "-" +
+                        (1000 + java.security.SecureRandom().nextInt(9000))
+                    MuseRelay.locked {
+                        val arr = store.loadNodeInbox()
+                        arr.put(JSONObject().put("id", id).put("type", type)
+                            .put("text", text.take(4000))
+                            .put("status", "待处理")
+                            .put("at", System.currentTimeMillis()))
+                        store.saveNodeInbox(arr)
+                    }
                     reply(out, 200, JSONObject().put("ok", true)
                         .put("id", id).toString())
                 }
@@ -174,24 +178,28 @@ object NodeServer {
                     val o = runCatching { JSONObject(body) }.getOrNull()
                     val id = o?.optString("id") ?: ""
                     val text = o?.optString("text") ?: ""
-                    val arr = store.loadNodeInbox()
-                    var found = false
-                    for (i in 0 until arr.length()) {
-                        val t = arr.optJSONObject(i) ?: continue
-                        if (t.optString("id") == id) {
-                            t.put("result", text.take(8000))
-                            t.put("status", "已回传"); found = true
+                    MuseRelay.locked {
+                        val arr = store.loadNodeInbox()
+                        var found = false
+                        for (i in 0 until arr.length()) {
+                            val t = arr.optJSONObject(i) ?: continue
+                            if (t.optString("id") == id) {
+                                t.put("result", text.take(8000))
+                                t.put("status", "已回传"); found = true
+                            }
                         }
+                        if (!found) {
+                            arr.put(JSONObject().put("id",
+                                id.ifEmpty {
+                                    System.currentTimeMillis().toString()
+                                })
+                                .put("type", "result").put("text", "")
+                                .put("result", text.take(8000))
+                                .put("status", "已回传")
+                                .put("at", System.currentTimeMillis()))
+                        }
+                        store.saveNodeInbox(arr)
                     }
-                    if (!found) {
-                        arr.put(JSONObject().put("id",
-                            id.ifEmpty { System.currentTimeMillis().toString() })
-                            .put("type", "result").put("text", "")
-                            .put("result", text.take(8000))
-                            .put("status", "已回传")
-                            .put("at", System.currentTimeMillis()))
-                    }
-                    store.saveNodeInbox(arr)
                     reply(out, 200, JSONObject().put("ok", true).toString())
                 }
                 method == "GET" && path == "/files" -> {

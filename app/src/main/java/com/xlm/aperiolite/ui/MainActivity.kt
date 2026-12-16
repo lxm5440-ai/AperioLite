@@ -50,6 +50,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.blur
+import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.res.painterResource
 import com.xlm.aperiolite.R
@@ -126,6 +127,20 @@ private val ChipGradients = listOf(
     listOf(Color(0xFFFFF0C9), Color(0xFFFFE0A3))
 )
 
+// 气泡/头像渐变只建一次：滚动时每条消息重建 Brush 是白费帧
+private val UserBubbleBrush = Brush.linearGradient(listOf(AccentLight, Accent))
+private val AssistantBubbleBrush = Brush.linearGradient(
+    listOf(Color.White.copy(alpha = 0.96f), Color.White.copy(alpha = 0.92f)))
+private val SelectedBubbleBrush = Brush.linearGradient(
+    listOf(Color(0xFFD6EBFF), Color(0xFFD6EBFF)))
+private val UserAvatarBrush = Brush.linearGradient(
+    listOf(Color(0xFFFFC9D6), PinkNode))
+private val AssistantAvatarBrush = Brush.linearGradient(
+    listOf(AccentLight, Accent))
+private val TopGlassBrush = Brush.horizontalGradient(listOf(
+    AccentLight.copy(alpha = 0.70f), Color.White.copy(alpha = 0.55f),
+    Color(0xFFFFD9E2).copy(alpha = 0.55f), Accent.copy(alpha = 0.70f)))
+
 /** 从应用目录读外观图片，采样解码防大图占内存；坏图返回 null 走默认。 */
 private fun decodeAppearanceBitmap(file: java.io.File): android.graphics.Bitmap? =
     try {
@@ -134,8 +149,8 @@ private fun decodeAppearanceBitmap(file: java.io.File): android.graphics.Bitmap?
         android.graphics.BitmapFactory.decodeFile(file.absolutePath, bounds)
         if (bounds.outWidth <= 0 || bounds.outHeight <= 0) null else {
             var sample = 1
-            while (bounds.outWidth / (sample * 2) >= 1400 ||
-                bounds.outHeight / (sample * 2) >= 1400) sample *= 2
+            while (bounds.outWidth / (sample * 2) >= 1200 ||
+                bounds.outHeight / (sample * 2) >= 1200) sample *= 2
             android.graphics.BitmapFactory.decodeFile(
                 file.absolutePath,
                 android.graphics.BitmapFactory.Options()
@@ -331,17 +346,29 @@ class MainActivity : ComponentActivity() {
         private var appearanceCacheTick = -1
         private val appearanceCache =
             mutableMapOf<String, android.graphics.Bitmap?>()
+        private val appearanceImageCache =
+            mutableMapOf<String, androidx.compose.ui.graphics.ImageBitmap?>()
         fun appearanceBitmap(target: String): android.graphics.Bitmap? {
             if (appearanceCacheTick != appearanceTick) {
-                appearanceCache.clear(); appearanceCacheTick = appearanceTick
+                appearanceCache.clear(); appearanceImageCache.clear()
+                appearanceCacheTick = appearanceTick
             }
             return appearanceCache.getOrPut(target) {
                 store.appearanceFile(target)?.let { decodeAppearanceBitmap(it) }
             }
         }
-        fun wallpaperFor(target: String): android.graphics.Bitmap? =
-            if (wallpaperMode == "unified") appearanceBitmap("all")
-            else appearanceBitmap(target) ?: appearanceBitmap("all")
+        // ImageBitmap 也缓存：asImageBitmap() 每次重组新建包装会让
+        // 气泡/壁纸参数永远不相等，列表项没法跳过重组
+        fun appearanceImage(target: String):
+            androidx.compose.ui.graphics.ImageBitmap? {
+            val bmp = appearanceBitmap(target)
+            if (bmp == null) return null
+            return appearanceImageCache.getOrPut(target) { bmp.asImageBitmap() }
+        }
+        fun wallpaperFor(target: String):
+            androidx.compose.ui.graphics.ImageBitmap? =
+            if (wallpaperMode == "unified") appearanceImage("all")
+            else appearanceImage(target) ?: appearanceImage("all")
         var pcAddress by mutableStateOf(store.pcAddress)
         var pcStatus by mutableStateOf("")
         var pcBusy by mutableStateOf(false)
@@ -543,13 +570,18 @@ class MainActivity : ComponentActivity() {
                             "（附件已清掉，重新添加）"
                     } else {
                         // 局域网：进节点队列，Muse 连上取走回传
-                        val id = System.currentTimeMillis().toString()
-                        val arr = store.loadNodeInbox()
-                        arr.put(JSONObject().put("id", id)
-                            .put("type", "muse").put("text", text.take(8000))
-                            .put("status", "待 Muse 处理")
-                            .put("at", System.currentTimeMillis()))
-                        store.saveNodeInbox(arr)
+                        val id = System.currentTimeMillis().toString() +
+                            "-" + (1000 +
+                                java.security.SecureRandom().nextInt(9000))
+                        MuseRelay.locked {
+                            val arr = store.loadNodeInbox()
+                            arr.put(JSONObject().put("id", id)
+                                .put("type", "muse")
+                                .put("text", text.take(8000))
+                                .put("status", "待 Muse 处理")
+                                .put("at", System.currentTimeMillis()))
+                            store.saveNodeInbox(arr)
+                        }
                         runOnUiThread { nodeInboxTick++ }
                         var got: String? = null
                         val deadline = System.currentTimeMillis() + 10 * 60_000L
@@ -1322,6 +1354,15 @@ class MainActivity : ComponentActivity() {
             chatPages = store.loadChatPages()
             currentChatId = store.currentChatId
         }
+        // 侧边栏打开时刷新走后台：loadChatPages 要解析全部对话页 JSON，
+        // 在主线程做会卡住滑入动画第一帧；先用旧列表滑出来，读完再换
+        fun refreshChatPagesAsync() {
+            Thread {
+                val pages = store.loadChatPages()
+                val cur = store.currentChatId
+                runOnUiThread { chatPages = pages; currentChatId = cur }
+            }.start()
+        }
         fun chatTimeText(ts: Long): String {
             if (ts <= 0L) return ""
             val now = java.util.Calendar.getInstance()
@@ -1808,6 +1849,7 @@ class MainActivity : ComponentActivity() {
             } else {
                 busy = true; activity = "正在想…"
                 var reply = ""
+                var lastStreamUiMs = 0L
                 msgs = msgs + Msg("assistant", "")
                 streamChat(store, tools, msgs.dropLast(1), heavy = isWork,
                     imageDataUri = imageData,
@@ -1821,13 +1863,22 @@ class MainActivity : ComponentActivity() {
                         else ""
                     ).filter { it.isNotEmpty() }.joinToString(" "),
                     onChunk = { chunk ->
-                        // 流式片段只更新界面，不逐片存盘（去抖：结束才存）
+                        // 流式片段只更新界面，不逐片存盘（去抖：结束才存）；
+                        // 界面更新节流到约 60ms 一次：逐 token 换整个列表
+                        // 会让列表每帧重组+滚到底，滑动和打字都卡
                         reply += chunk; if (autoRead && !Stop.stopped) speaker.feed(chunk)
-                        msgs = msgs.dropLast(1) + Msg("assistant", reply)
+                        val nowMs = System.currentTimeMillis()
+                        if (nowMs - lastStreamUiMs >= 60) {
+                            lastStreamUiMs = nowMs
+                            msgs = msgs.dropLast(1) + Msg("assistant", reply)
+                        }
                     },
                     onDone = {
                         busy = false; activeWorkId = null
                         if (autoRead && !Stop.stopped) speaker.flush() else speaker.stop()
+                        // 节流攒下的尾巴先刷进气泡，再判空/存盘
+                        if (reply.isNotBlank())
+                            msgs = msgs.dropLast(1) + Msg("assistant", reply)
                         if (reply.isBlank()) {
                             msgs = msgs.dropLast(1) +
                                 Msg("assistant", "模型没返回内容，换个说法或检查模型配置")
@@ -2592,7 +2643,7 @@ class MainActivity : ComponentActivity() {
             }
             // 打开侧边栏先刷新对话页列表，标题/首句/时间才是最新
             LaunchedEffect(showSidebar) {
-                if (showSidebar) refreshChatPages()
+                if (showSidebar) refreshChatPagesAsync()
             }
             LaunchedEffect(busy) {
                 if (!busy) deferredMsg?.let {
@@ -3426,7 +3477,7 @@ class MainActivity : ComponentActivity() {
                                 Column(Modifier.weight(1f)) {
                                     Text("Aperio", color = Ink, fontSize = 20.sp,
                                         fontWeight = FontWeight.Bold)
-                                    Text("v0.53.32 · 浅蓝水彩 · 本机优先的语音 AI 助手",
+                                    Text("v0.53.35 · 浅蓝水彩 · 本机优先的语音 AI 助手",
                                         color = SubInk, fontSize = 12.sp)
                                 }
                             }
@@ -3457,7 +3508,7 @@ class MainActivity : ComponentActivity() {
                             }
                             SectionCard("版本与更新", "") {
                             Row(verticalAlignment = Alignment.CenterVertically) {
-                            Text("Aperio v0.53.32（107）", color = Ink, fontSize = 15.sp,
+                            Text("Aperio v0.53.35（110）", color = Ink, fontSize = 15.sp,
                                 modifier = Modifier.weight(1f))
                             Text("检查更新", color = Accent, fontSize = 14.sp,
                                 modifier = Modifier.clickable {
@@ -3502,7 +3553,7 @@ class MainActivity : ComponentActivity() {
                                             notice = when {
                                                 latest == null ->
                                                     "检查更新失败：连不上 GitHub"
-                                                !newer -> "已是最新版 v0.53.32"
+                                                !newer -> "已是最新版 v0.53.35"
                                                 else -> "有新版 v" + latest +
                                                     "，已打开构建页"
                                             }
@@ -4761,6 +4812,8 @@ class MainActivity : ComponentActivity() {
                                                                             .runShellAuto(
                                                                                 this@MainActivity,
                                                                                 cmd)
+                                                                    MuseRelay
+                                                                        .locked {
                                                                     val arr = store
                                                                         .loadNodeInbox()
                                                                     for (j in 0 until
@@ -4786,6 +4839,7 @@ class MainActivity : ComponentActivity() {
                                                                     store
                                                                         .saveNodeInbox(
                                                                             arr)
+                                                                    }
                                                                     runOnUiThread {
                                                                         nodeInboxTick++
                                                                     }
@@ -4795,6 +4849,10 @@ class MainActivity : ComponentActivity() {
                                                 Text("删除", color = Coral,
                                                     fontSize = 13.sp,
                                                     modifier = Modifier.clickable {
+                                                        // 等锁可能要等同步传完，
+                                                        // 放后台线程免得卡界面
+                                                        Thread {
+                                                        MuseRelay.locked {
                                                         val arr = store
                                                             .loadNodeInbox()
                                                         val kept = JSONArray()
@@ -4810,7 +4868,11 @@ class MainActivity : ComponentActivity() {
                                                             }
                                                         }
                                                         store.saveNodeInbox(kept)
-                                                        nodeInboxTick++
+                                                        }
+                                                        runOnUiThread {
+                                                            nodeInboxTick++
+                                                        }
+                                                        }.start()
                                                     }.padding(6.dp))
                                             }
                                         }
@@ -7260,7 +7322,7 @@ class MainActivity : ComponentActivity() {
                                     ),
                                     "其他" to listOf(
                                         Triple("log", "日志", ""),
-                                        Triple("about", "关于", "v0.53.32")
+                                        Triple("about", "关于", "v0.53.35")
                                     )
                                 ).forEach { (group, rows) ->
                                   androidx.compose.runtime.key(group) {
@@ -8682,10 +8744,13 @@ class MainActivity : ComponentActivity() {
             }
             // 侧边栏：收藏/对话/工作/快捷列表
             val sidebarList: @Composable ColumnScope.() -> Unit = {
-                    Column(
-                        Modifier.weight(1f).verticalScroll(rememberScrollState()),
+                    // 懒列表：对话页再多也只组合看得见的几行，
+                    // 以前整列全组合，侧边栏一开就卡第一帧
+                    LazyColumn(
+                        Modifier.weight(1f),
                         verticalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
+                      item {
                         Text("收藏消息（" + favorites.size + "）", color = Ink,
                             fontSize = 16.sp, fontWeight = FontWeight.Bold,
                             modifier = Modifier.fillMaxWidth()
@@ -8694,13 +8759,16 @@ class MainActivity : ComponentActivity() {
                                 .clickable {
                                     showSidebar = false; showFavorites = true
                                 }.padding(horizontal = 12.dp, vertical = 10.dp))
+                      }
+                      item {
                         Spacer(Modifier.height(6.dp))
                         Text("对话", color = Ink, fontSize = 16.sp,
                             fontWeight = FontWeight.Bold)
-                        if (chatPages.isEmpty()) {
-                            Text("还没有对话", color = SubInk, fontSize = 13.sp)
-                        } else {
-                            chatPages.forEach { page ->
+                      }
+                      if (chatPages.isEmpty()) {
+                        item { Text("还没有对话", color = SubInk, fontSize = 13.sp) }
+                      } else {
+                        items(chatPages, key = { it.id }) { page ->
                                 val isCurrent = page.id == currentChatId
                                 Column(
                                     Modifier.fillMaxWidth()
@@ -8739,16 +8807,20 @@ class MainActivity : ComponentActivity() {
                                         color = SubInk, fontSize = 11.sp,
                                         maxLines = 1)
                                 }
-                            }
                         }
+                      }
+                      item {
                         Spacer(Modifier.height(6.dp))
                         Text("工作页", color = Ink, fontSize = 16.sp,
                             fontWeight = FontWeight.Bold)
-                        if (workPages.isEmpty()) {
+                      }
+                      if (workPages.isEmpty()) {
+                        item {
                             Text("还没有工作页，点上面「＋ 新建窗口」选工作",
                                 color = SubInk, fontSize = 13.sp)
-                        } else {
-                            workPages.take(8).forEach { page ->
+                        }
+                      } else {
+                        items(workPages.take(8), key = { it.id }) { page ->
                                 Text(page.title, color = Ink, fontSize = 14.sp,
                                     maxLines = 1,
                                     modifier = Modifier.fillMaxWidth()
@@ -8759,8 +8831,9 @@ class MainActivity : ComponentActivity() {
                                             showSettings = false; showSidebar = false
                                             showZoneChooser = false
                                         }.padding(horizontal = 12.dp, vertical = 8.dp))
-                            }
                         }
+                      }
+                      item {
                         Spacer(Modifier.height(6.dp))
                         // 自定义快捷区（AP1 式）：系统入口不放这里，用户自己加
                         Row(verticalAlignment = Alignment.CenterVertically) {
@@ -8779,11 +8852,14 @@ class MainActivity : ComponentActivity() {
                                     }.padding(top = 3.dp),
                                 textAlign = TextAlign.Center)
                         }
-                        if (shortcuts.isEmpty()) {
+                      }
+                      if (shortcuts.isEmpty()) {
+                        item {
                             Text("点 ＋ 添加应用、脚本或命令", color = SubInk,
                                 fontSize = 13.sp)
                         }
-                        shortcuts.chunked(4).forEach { rowItems ->
+                      }
+                      itemsIndexed(shortcuts.chunked(4)) { _, rowItems ->
                             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                                 rowItems.forEach { sc ->
                                     Column(
@@ -8875,9 +8951,9 @@ class MainActivity : ComponentActivity() {
                 AnimatedVisibility(
                     visible = showSidebar,
                     enter = slideInHorizontally(
-                        tween(240, easing = FastOutSlowInEasing)) { -it },
+                        tween(200, easing = FastOutSlowInEasing)) { -it },
                     exit = slideOutHorizontally(
-                        tween(200, easing = FastOutSlowInEasing)) { -it }
+                        tween(170, easing = FastOutSlowInEasing)) { -it }
                 ) {
                     Box(Modifier.fillMaxSize()) {
                         Box(
@@ -8955,11 +9031,14 @@ class MainActivity : ComponentActivity() {
                 Modifier.fillMaxWidth()
                     .shadow(10.dp, RoundedCornerShape(999.dp))
                     .clip(RoundedCornerShape(999.dp))
-                    .background(Brush.horizontalGradient(listOf(
-                        AccentLight.copy(alpha = 0.65f + pos * 0.3f),
-                        Color.White.copy(alpha = 0.72f),
-                        Color(0xFFFFD9E2).copy(alpha = 0.65f),
-                        Accent.copy(alpha = 0.65f + (1f - pos) * 0.3f))))
+                    // 流光在绘制阶段读动画值：只重绘胶囊，不每帧重组整行
+                    .drawBehind {
+                        drawRect(Brush.horizontalGradient(listOf(
+                            AccentLight.copy(alpha = 0.65f + pos * 0.3f),
+                            Color.White.copy(alpha = 0.72f),
+                            Color(0xFFFFD9E2).copy(alpha = 0.65f),
+                            Accent.copy(alpha = 0.65f + (1f - pos) * 0.3f))))
+                    }
                     .border(1.5.dp, Color.White.copy(alpha = 0.95f),
                         RoundedCornerShape(999.dp))
                     .padding(horizontal = 14.dp, vertical = 9.dp),
@@ -9010,15 +9089,18 @@ class MainActivity : ComponentActivity() {
                       // 左右滑动：右滑开侧边栏；左滑关侧边栏/从设置返回/工作区回聊天
                       .pointerInput(showSidebar, showSettings, zone) {
                           var total = 0f
+                          var fired = false
                           detectHorizontalDragGestures(
-                              onDragStart = { total = 0f },
+                              onDragStart = { total = 0f; fired = false },
                               onHorizontalDrag = { change, drag ->
                                   total += drag; change.consume()
-                              },
-                              onDragEnd = {
-                                  when {
-                                      total > 140f -> showSidebar = true
-                                      total < -140f -> when {
+                                  // 拖够距离立刻触发，不等松手：
+                                  // 面板跟着手指节奏滑出来，不显得迟钝
+                                  if (!fired && total > 110f) {
+                                      fired = true; showSidebar = true
+                                  } else if (!fired && total < -110f) {
+                                      fired = true
+                                      when {
                                           showSidebar -> showSidebar = false
                                           showSettings -> {
                                               showSettings = false
@@ -9056,21 +9138,13 @@ class MainActivity : ComponentActivity() {
                         ) { Text("☰", color = Ink, fontSize = 16.sp, fontWeight = FontWeight.Bold) }
                         Spacer(Modifier.width(10.dp))
                         // 原底部玻璃 Aperio 搬到顶部中间：胶囊显示模型+状态，点开模型配置/管理
-                        val glassFlow = rememberInfiniteTransition(label = "topGlass")
-                        val glassPos by glassFlow.animateFloat(
-                            initialValue = 0f, targetValue = 1f,
-                            animationSpec = infiniteRepeatable(
-                                animation = tween(2400, easing = LinearEasing),
-                                repeatMode = RepeatMode.Reverse), label = "topGlassPos")
+                        // 顶部胶囊流光改静态渐变：常驻无限动画每帧重组+重绘
+                        // 顶栏，是滑动卡顿的常驻税；静态同色不掉观感
                         Row(
                             Modifier.weight(1f)
                                 .shadow(6.dp, RoundedCornerShape(999.dp))
                                 .clip(RoundedCornerShape(999.dp))
-                                .background(Brush.horizontalGradient(listOf(
-                                    AccentLight.copy(alpha = 0.55f + glassPos * 0.3f),
-                                    Color.White.copy(alpha = 0.55f),
-                                    Color(0xFFFFD9E2).copy(alpha = 0.55f),
-                                    Accent.copy(alpha = 0.55f + (1f - glassPos) * 0.3f))))
+                                .background(TopGlassBrush)
                                 .border(1.5.dp, Color.White.copy(alpha = 0.95f),
                                     RoundedCornerShape(999.dp))
                                 .semantics { contentDescription = "模型与思考程度" }
@@ -9079,9 +9153,9 @@ class MainActivity : ComponentActivity() {
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.Center
                         ) {
-                            val avatarBmp = appearanceBitmap("avatar")
+                            val avatarBmp = appearanceImage("avatar")
                             if (avatarBmp != null) {
-                                Image(avatarBmp.asImageBitmap(), contentDescription = "头像",
+                                Image(avatarBmp, contentDescription = "头像",
                                     contentScale = ContentScale.Crop,
                                     modifier = Modifier.size(24.dp).clip(CircleShape)
                                         .border(1.dp, Color.White, CircleShape))
@@ -9236,8 +9310,8 @@ class MainActivity : ComponentActivity() {
                         else if (zone == "work") {
                             WorkZone(
                                 workPages, openWorkId,
-                                avatarBitmap = appearanceBitmap("avatar"),
-                                userAvatarBitmap = appearanceBitmap("userAvatar"),
+                                avatarBitmap = appearanceImage("avatar"),
+                                userAvatarBitmap = appearanceImage("userAvatar"),
                                 onOpen = { openWorkId = it },
                                 onNew = { newWorkPage() },
                                 onBack = { openWorkId = null },
@@ -9308,10 +9382,11 @@ class MainActivity : ComponentActivity() {
                                     }
                                 }
                             ) {
-                                itemsIndexed(msgs) { i, m ->
+                                itemsIndexed(msgs, key = { i, _ -> i },
+                                    contentType = { _, m -> m.role }) { i, m ->
                                     TimelineMsg(m, chatFontScale,
-                                        avatarBitmap = appearanceBitmap("avatar"),
-                                        userAvatarBitmap = appearanceBitmap("userAvatar"),
+                                        avatarBitmap = appearanceImage("avatar"),
+                                        userAvatarBitmap = appearanceImage("userAvatar"),
                                         selected = multiSelect && i in selectedMsgs,
                                         onClick = {
                                             if (multiSelect) {
@@ -9329,7 +9404,10 @@ class MainActivity : ComponentActivity() {
                             }
                         }
                     }
-                    if (!showSettings && ContextBudget.nearLimit(msgs, model)) {
+                    val nearContextLimit = remember(msgs, model) {
+                        ContextBudget.nearLimit(msgs, model)
+                    }
+                    if (!showSettings && nearContextLimit) {
                         Spacer(Modifier.height(8.dp))
                         Row(
                             Modifier.fillMaxWidth().clip(RoundedCornerShape(14.dp))
@@ -9656,8 +9734,8 @@ class MainActivity : ComponentActivity() {
         onBack: () -> Unit,
         onDelete: (Long) -> Unit,
         onResume: (WorkPage) -> Unit,
-        avatarBitmap: android.graphics.Bitmap? = null,
-        userAvatarBitmap: android.graphics.Bitmap? = null
+        avatarBitmap: androidx.compose.ui.graphics.ImageBitmap? = null,
+        userAvatarBitmap: androidx.compose.ui.graphics.ImageBitmap? = null
     ) {
         val openPage = workPages.firstOrNull { it.id == openWorkId }
         var confirmDelete by remember { mutableStateOf(false) }
@@ -10050,11 +10128,12 @@ class MainActivity : ComponentActivity() {
 
     /** 壁纸层：图片铺满 + 模糊 + 暗度 + 一层浅色，保证文字能看清。 */
     @Composable
-    private fun WallpaperLayer(bitmap: android.graphics.Bitmap?,
+    private fun WallpaperLayer(
+        bitmap: androidx.compose.ui.graphics.ImageBitmap?,
         blur: Float, dim: Float, modifier: Modifier = Modifier) {
         if (bitmap == null) return
         Box(modifier) {
-            Image(bitmap.asImageBitmap(), contentDescription = null,
+            Image(bitmap, contentDescription = null,
                 contentScale = ContentScale.Crop,
                 modifier = Modifier.fillMaxSize()
                     .graphicsLayer {
@@ -10127,7 +10206,7 @@ class MainActivity : ComponentActivity() {
 
     @Composable
     private fun Orb(busy: Boolean, size: Dp = 84.dp,
-        avatarBitmap: android.graphics.Bitmap? = null) {
+        avatarBitmap: androidx.compose.ui.graphics.ImageBitmap? = null) {
         Box(contentAlignment = Alignment.Center) {
             Box(
                 Modifier.size(size).clip(CircleShape)
@@ -10142,7 +10221,7 @@ class MainActivity : ComponentActivity() {
                 contentAlignment = Alignment.Center
             ) {
                 if (avatarBitmap != null) {
-                    Image(avatarBitmap.asImageBitmap(), contentDescription = "头像",
+                    Image(avatarBitmap, contentDescription = "头像",
                         contentScale = ContentScale.Crop,
                         modifier = Modifier.fillMaxSize())
                 } else {
@@ -10171,19 +10250,18 @@ class MainActivity : ComponentActivity() {
 
     @Composable
     private fun ChatAvatar(isUser: Boolean,
-        bitmap: android.graphics.Bitmap?) {
+        bitmap: androidx.compose.ui.graphics.ImageBitmap?) {
         val shape = RoundedCornerShape(12.dp)
         Box(
-            Modifier.size(38.dp).shadow(2.dp, shape).clip(shape)
+            // 头像不加阴影：每条消息一个阴影层，滚动时全在重绘
+            Modifier.size(38.dp).clip(shape)
                 .border(1.dp, Color.White.copy(alpha = 0.9f), shape)
-                .background(
-                    Brush.linearGradient(
-                        if (isUser) listOf(Color(0xFFFFC9D6), PinkNode)
-                        else listOf(AccentLight, Accent))),
+                .background(if (isUser) UserAvatarBrush
+                    else AssistantAvatarBrush),
             contentAlignment = Alignment.Center
         ) {
             if (bitmap != null) {
-                Image(bitmap.asImageBitmap(),
+                Image(bitmap,
                     contentDescription = if (isUser) "我的头像" else "Aperio 头像",
                     contentScale = ContentScale.Crop,
                     modifier = Modifier.fillMaxSize())
@@ -10217,8 +10295,8 @@ class MainActivity : ComponentActivity() {
     @OptIn(ExperimentalFoundationApi::class)
     @Composable
     private fun TimelineMsg(m: Msg, fontScale: Float = 1f,
-        avatarBitmap: android.graphics.Bitmap? = null,
-        userAvatarBitmap: android.graphics.Bitmap? = null,
+        avatarBitmap: androidx.compose.ui.graphics.ImageBitmap? = null,
+        userAvatarBitmap: androidx.compose.ui.graphics.ImageBitmap? = null,
         selected: Boolean = false,
         onClick: (() -> Unit)? = null,
         onLongPress: (() -> Unit)? = null) {
@@ -10257,10 +10335,11 @@ class MainActivity : ComponentActivity() {
             isUser -> AccentLight
             else -> Color.White.copy(alpha = 0.96f)
         }
-        BoxWithConstraints(
-            Modifier.fillMaxWidth().padding(vertical = 5.dp, horizontal = 2.dp)
-        ) {
-            val maxBubble = maxWidth * 0.70f
+        // 不用 BoxWithConstraints：每条消息一次子布局测量，滚动进屏就卡；
+        // 气泡上限按屏宽算，一次读配置即可
+        val maxBubble = (androidx.compose.ui.platform.LocalConfiguration
+            .current.screenWidthDp * 0.70f).dp
+        Box(Modifier.fillMaxWidth().padding(vertical = 5.dp, horizontal = 2.dp)) {
             Row(
                 Modifier.fillMaxWidth(),
                 horizontalArrangement = if (isUser) Arrangement.End
@@ -10273,15 +10352,11 @@ class MainActivity : ComponentActivity() {
                 }
                 Column(
                     Modifier.widthIn(max = maxBubble)
-                        .shadow(2.dp, bubbleShape).clip(bubbleShape)
+                        .clip(bubbleShape)
                         .background(
-                            if (selected) Brush.linearGradient(
-                                listOf(Color(0xFFD6EBFF), Color(0xFFD6EBFF)))
-                            else if (isUser) Brush.linearGradient(
-                                listOf(AccentLight, Accent))
-                            else Brush.linearGradient(listOf(
-                                Color.White.copy(alpha = 0.96f),
-                                Color.White.copy(alpha = 0.92f))))
+                            if (selected) SelectedBubbleBrush
+                            else if (isUser) UserBubbleBrush
+                            else AssistantBubbleBrush)
                         .border(1.dp,
                             if (selected) Accent
                             else Color.White.copy(alpha = 0.85f), bubbleShape)
