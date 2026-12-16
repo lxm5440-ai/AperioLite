@@ -66,3 +66,8 @@
 - 真错误 3（主因）：MainActivity 括号错位三处——settingsTerminal、settingsAccount 末尾各多一个 `}`，dialogMessageActions 末尾少一个 `}`。后果：MainActivity 类在 settingsMid 处提前关闭，dialogContent 变顶层函数、其后全部成员函数变 local function（private 不适用、AppState/streamChat/mainRoot 等未解析连锁）。修复：删两处多余闭合、补一处缺失闭合；全文件括号深度复查：成员函数 depth=1、分区 val depth=3、final=0。
 - 教训：拆大函数/搬 lambda 后必须跑括号深度检查（成员函数与分区 val 深度对齐），不能只看总括号平衡——错位时总数仍平衡。检查清单追加此项。
 - 验证：修复后子集实编 exit=0；全仓桩编译中 private-local/AppState/streamChat 等连锁错误清零（剩余为 Compose/androidx 桩缺失噪声）。未推送、未 CI 构建，真机/CI 验收待用户放行。
+
+## v0.53.30 CI 失败（run 49703257564，commit bee0c80）
+- 第一报错（静态审计定位）：`data/Data.kt` Store 类两个 companion object，Kotlin 只允许一个。启动优化新加的进程内缓存 companion 与原有账号 companion 撞车。
+- 修复（v0.53.31+106）：旧 companion 的 ACCOUNT_TYPES/CLOUD_AUTO_CHOICES 并入新 companion，删旧块；全仓 grep companion object 无其他同类重复（AccessServices 两个分属不同类，合法）。
+- 教训：给已有类加 companion 前先 grep 该类是否已有 companion，有则合并字段，不新开第二个。

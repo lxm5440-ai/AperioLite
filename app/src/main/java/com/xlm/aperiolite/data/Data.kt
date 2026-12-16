@@ -391,6 +391,8 @@ class Store(ctx: Context) {
         fun invalidateProfileCache() {
             cachedProfiles = null; cachedKeyEnc = null; cachedKeyPlain = ""
         }
+        val ACCOUNT_TYPES = listOf("github")
+        val CLOUD_AUTO_CHOICES = listOf(0, 1, 7, 30)
     }
     private val appCtx = ctx.applicationContext
     private val sp = ctx.getSharedPreferences("lite", Context.MODE_PRIVATE)
@@ -1479,10 +1481,6 @@ class Store(ctx: Context) {
     // 旧版本存的其它账号类型不在列表里：读不到、导不出、恢复时忽略，不报错。
     // 密钥一律 Keystore 加密存，不明文、不进日志。
 
-    companion object {
-        val ACCOUNT_TYPES = listOf("github")
-        val CLOUD_AUTO_CHOICES = listOf(0, 1, 7, 30)
-    }
 
     /** 账号标识格式对不对；空标识算没填，不算格式错。界面和恢复共用同一套判断。 */
     private fun accountIdValid(type: String, id: String): Boolean {

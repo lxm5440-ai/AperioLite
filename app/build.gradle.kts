@@ -1,6 +1,6 @@
 plugins{id("com.android.application");id("org.jetbrains.kotlin.android");id("org.jetbrains.kotlin.plugin.compose")}
 android{namespace="com.xlm.aperiolite";compileSdk=35
- defaultConfig{applicationId="com.xlm.aperiolite";minSdk=28;targetSdk=34;versionCode=105;versionName="0.53.30"
+ defaultConfig{applicationId="com.xlm.aperiolite";minSdk=28;targetSdk=34;versionCode=106;versionName="0.53.31"
   ndk{abiFilters+="arm64-v8a"}
   // 只留中文+英文资源，砍掉各依赖库自带的其他语言包，减小包体积
   resConfigs("zh","en")}
