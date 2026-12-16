@@ -1,0 +1,7 @@
+# AP2 电脑端依赖
+# 必需：云端中转队列的 AES-GCM 加密
+cryptography>=41
+# 可选（不装也能跑，只是少两个功能）：
+# Pillow  —— screenshot 电脑截屏
+# qrcode  —— 首次配对生成二维码图片
+# 装可选的：pip install Pillow qrcode

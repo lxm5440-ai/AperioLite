@@ -1,0 +1,8 @@
+# 本机配置/密钥/日志，绝不入库
+ap2_pc_config.json
+ap2_pc_config.json.bad-*
+ap2_pc.log
+ap2_pc.log.*
+配对信息.txt
+配对二维码.png
+__pycache__/

@@ -14,7 +14,13 @@ import java.util.concurrent.ArrayBlockingQueue
 import java.util.concurrent.ThreadPoolExecutor
 import java.util.concurrent.TimeUnit
 
-/** Aperio 本机节点服务：用户手动开才监听，配对码授权。给 Muse/电脑/旧手机下任务、回结果、传文件。 */
+/**
+ * Aperio 本机节点服务：用户手动开才监听。
+ * - Muse/电脑：长期连接码（X-AP2-Pair-Code）下任务、回结果、传文件。
+ * - 设备互连：陌生人凭临时邀请码 POST /device/pair 换长期令牌
+ *   （X-AP2-Device-Token），按设备权限（文件/控制/同步）放行，可撤销；
+ *   邀请码 10 分钟、用一次作废，猜码限流。见 DeviceLink。
+ */
 object NodeServer {
     const val PORT = 8765
     @Volatile var running = false
@@ -22,6 +28,10 @@ object NodeServer {
     private var socket: ServerSocket? = null
     // 有界线程池：以前无界缓存池，局域网慢连接每 14 秒滴一字节
     // 就能长期占线程，开多条即线程爆炸。满了直接关连接
+    @Volatile private var udpSocket: java.net.DatagramSocket? = null
+    // 邀请码猜测限流：连续错 5 次锁 5 分钟
+    @Volatile private var pairFails = 0
+    @Volatile private var pairLockUntil = 0L
     private val pool = ThreadPoolExecutor(
         4, 4, 60, TimeUnit.SECONDS, ArrayBlockingQueue(16),
         ThreadPoolExecutor.AbortPolicy())
@@ -65,6 +75,7 @@ object NodeServer {
                     }
                 }
             }.start()
+            startDiscover(ctx)
             "节点服务已开启"
         } catch (_: Exception) {
             running = false
@@ -76,6 +87,58 @@ object NodeServer {
         running = false
         try { socket?.close() } catch (_: Exception) { }
         socket = null
+        try { udpSocket?.close() } catch (_: Exception) { }
+        udpSocket = null
+    }
+
+    /** 局域网发现应答：只报名字/地址，连接仍要邀请码。 */
+    private fun startDiscover(ctx: Context) {
+        Thread {
+            var lock: android.net.wifi.WifiManager.MulticastLock? = null
+            try {
+                val wifi = ctx.applicationContext.getSystemService(
+                    Context.WIFI_SERVICE)
+                    as? android.net.wifi.WifiManager
+                lock = wifi?.createMulticastLock("ap2-device-srv")?.apply {
+                    setReferenceCounted(false); acquire()
+                }
+                val sock = java.net.DatagramSocket(DeviceLink.DISCOVER_PORT)
+                udpSocket = sock
+                val buf = ByteArray(512)
+                while (running) {
+                    val packet = java.net.DatagramPacket(buf, buf.size)
+                    try { sock.receive(packet) } catch (_: Exception) {
+                        break
+                    }
+                    val text = String(buf, 0, packet.length)
+                    if (!text.startsWith("AP2DISCOVER")) continue
+                    val store = Store(ctx)
+                    if (text.removePrefix("AP2DISCOVER").trim() ==
+                        store.deviceId) continue
+                    val reply = JSONObject().put("app", "AP2")
+                        .put("id", store.deviceId)
+                        .put("name", DeviceLink.myName(store))
+                        .put("port", PORT).toString().toByteArray()
+                    runCatching {
+                        sock.send(java.net.DatagramPacket(reply, reply.size,
+                            packet.address, packet.port))
+                    }
+                }
+            } catch (_: Exception) {
+            } finally {
+                try { lock?.release() } catch (_: Exception) { }
+            }
+        }.start()
+    }
+
+    private fun replyBytes(out: java.io.OutputStream, code: Int,
+                           bytes: ByteArray, name: String) {
+        val head = "HTTP/1.1 $code OK\r\n" +
+            "Content-Type: application/octet-stream\r\n" +
+            "Content-Disposition: attachment; filename*=UTF-8''" +
+            java.net.URLEncoder.encode(name, "UTF-8") + "\r\n" +
+            "Content-Length: ${bytes.size}\r\nConnection: close\r\n\r\n"
+        out.write(head.toByteArray()); out.write(bytes); out.flush()
     }
 
     private fun reply(out: java.io.OutputStream, code: Int, body: String) {
@@ -122,6 +185,7 @@ object NodeServer {
                 }
             var contentLength = 0
             var pairCode = ""
+            var deviceToken = ""
             headerLines.drop(1).forEach { line ->
                 val lower = line.lowercase()
                 if (lower.startsWith("content-length:")) {
@@ -130,18 +194,70 @@ object NodeServer {
                 if (lower.startsWith("x-ap2-pair-code:")) {
                     pairCode = line.substringAfter(":").trim()
                 }
+                if (lower.startsWith("x-ap2-device-token:")) {
+                    deviceToken = line.substringAfter(":").trim()
+                }
             }
             val store = Store(ctx)
             val out = client.getOutputStream()
             if (path == "/ping") {
                 reply(out, 200, JSONObject().put("ok", true)
-                    .put("app", "AP2").toString()); return
+                    .put("app", "AP2").put("kind", "device")
+                    .put("id", store.deviceId)
+                    .put("name", DeviceLink.myName(store))
+                    .put("capabilities",
+                        JSONArray(DeviceLink.CAPS)).toString()); return
             }
-            if (store.pcPairCode.isEmpty() || pairCode != store.pcPairCode) {
+            // 设备互连配对：邀请码换长期令牌（正文在下面统一读，
+            // 这里先放行到正文读取，校验在 when 里做）
+            val isPair = method == "POST" && path == "/device/pair"
+            // 两种授权：电脑/Muse 长期连接码，或设备令牌（按权限放行）
+            val legacyOk = store.pcPairCode.isNotEmpty() &&
+                pairCode == store.pcPairCode
+            val hostDevice = if (deviceToken.isEmpty()) null else
+                store.loadHostDevices().firstOrNull {
+                    it.tokenHash == DeviceLink.sha256(deviceToken)
+                }
+            if (!isPair && !legacyOk && hostDevice == null) {
                 reply(out, 401, JSONObject().put("ok", false)
-                    .put("error", "配对码不对").toString()); return
+                    .put("error", if (deviceToken.isNotEmpty())
+                        "设备授权已撤销或令牌不对，重新配对"
+                        else "配对码不对").toString()); return
             }
-            val isUpload = method == "POST" && path == "/upload"
+            if (hostDevice != null) {
+                // 记最近连接（界面显示），不频繁写盘：1 分钟内只记一次
+                if (System.currentTimeMillis() - hostDevice.lastSeen >
+                    60_000) {
+                    store.saveHostDevices(store.loadHostDevices().map {
+                        if (it.id == hostDevice.id) it.copy(
+                            lastSeen = System.currentTimeMillis()) else it
+                    })
+                }
+            }
+            fun permDenied(perm: String): Boolean {
+                // 长期连接码（自己电脑/Muse）全通；设备令牌按开关
+                if (legacyOk) return false
+                val d = hostDevice ?: return true
+                val allowed = when (perm) {
+                    "files" -> d.files
+                    "control" -> d.control
+                    else -> d.sync
+                }
+                if (!allowed) {
+                    reply(out, 403, JSONObject().put("ok", false)
+                        .put("error", "对方没给你「" + when (perm) {
+                            "files" -> "传文件"
+                            "control" -> "控制"
+                            else -> "同步"
+                        } + "」权限").toString())
+                }
+                return !allowed
+            }
+            // 传文件先验权限再读正文，没权限不白收 50MB
+            if (method == "POST" && path == "/device/upload" &&
+                permDenied("files")) return
+            val isUpload = method == "POST" &&
+                (path == "/upload" || path == "/device/upload")
             val bodyLimit = if (isUpload) 50 * 1024 * 1024 else 1024 * 1024
             if (contentLength > bodyLimit) {
                 reply(out, 413, JSONObject().put("ok", false)
@@ -151,10 +267,11 @@ object NodeServer {
             // 其余接口限 1MB 才读成字符串
             var uploadFile: File? = null
             val bodyBytes = if (isUpload && contentLength > 0) {
-                val name = (query["filename"] ?: "file")
-                    .replace(Regex("[^A-Za-z0-9._-]"), "_").take(80)
-                val dir = File(ctx.filesDir, "node-files").apply { mkdirs() }
-                val f = File(dir, name)
+                val name = DeviceLink.safeName(query["filename"] ?: "file")
+                val dir = if (path == "/device/upload")
+                    DeviceLink.receivedDir(ctx)
+                else File(ctx.filesDir, "node-files").apply { mkdirs() }
+                val f = DeviceLink.uniqueFile(dir, name)
                 uploadFile = f
                 f.outputStream().use { sink ->
                     val buf = ByteArray(64 * 1024)
@@ -244,13 +361,249 @@ object NodeServer {
                     reply(out, 200, JSONObject().put("ok", true)
                         .put("files", JSONArray(names)).toString())
                 }
-                method == "POST" && path == "/upload" -> {
+                method == "POST" &&
+                    (path == "/upload" || path == "/device/upload") -> {
                     val f = uploadFile
-                    if (f == null || f.length() == 0L) {
+                    if (path == "/device/upload" && permDenied("files")) {
+                        f?.delete()
+                    } else if (f == null || f.length() == 0L) {
+                        f?.delete()
                         reply(out, 400, JSONObject().put("ok", false)
                             .put("error", "没收到文件内容").toString())
-                    } else reply(out, 200, JSONObject().put("ok", true)
-                        .put("name", f.name).toString())
+                    } else {
+                        if (path == "/device/upload") {
+                            DeviceLink.exportToDownloads(ctx, f)
+                            val from = hostDevice?.name ?: "对方设备"
+                            DeviceLink.notify(ctx,
+                                "「" + from + "」传来文件",
+                                f.name + "（下载/Aperio互连）")
+                            MuseRelay.locked {
+                                val arr = store.loadNodeInbox()
+                                arr.put(JSONObject()
+                                    .put("id", System.currentTimeMillis()
+                                        .toString() + "-file")
+                                    .put("type", "file")
+                                    .put("text", "「" + from + "」传来：" +
+                                        f.name)
+                                    .put("status", "已收到")
+                                    .put("at", System.currentTimeMillis()))
+                                store.saveNodeInbox(arr)
+                            }
+                        }
+                        reply(out, 200, JSONObject().put("ok", true)
+                            .put("name", f.name).toString())
+                    }
+                }
+                // ---- 设备互连 ----
+                method == "POST" && path == "/device/pair" -> {
+                    val now = System.currentTimeMillis()
+                    val o = runCatching { JSONObject(body) }.getOrNull()
+                    val code = o?.optString("code")?.trim() ?: ""
+                    val peerId = o?.optString("id")?.trim() ?: ""
+                    val peerName = o?.optString("name")?.trim()
+                        ?.take(32)?.ifEmpty { "对方设备" } ?: "对方设备"
+                    when {
+                        now < pairLockUntil -> reply(out, 429,
+                            JSONObject().put("ok", false).put("error",
+                                "邀请码输错太多次，稍后再试（主机可刷新邀请码）")
+                                .toString())
+                        !DeviceLink.inviteValid(store) -> reply(out, 401,
+                            JSONObject().put("ok", false).put("error",
+                                "邀请码过期了，让对方刷新邀请码再连")
+                                .toString())
+                        code != store.deviceInviteCode -> {
+                            pairFails++
+                            if (pairFails >= 5) {
+                                pairLockUntil = now + 5 * 60_000
+                                pairFails = 0
+                            }
+                            reply(out, 401, JSONObject().put("ok", false)
+                                .put("error", "邀请码不对").toString())
+                        }
+                        peerId.isEmpty() -> reply(out, 400,
+                            JSONObject().put("ok", false)
+                                .put("error", "对方设备信息不全").toString())
+                        else -> {
+                            // 邀请码用一次作废；同设备重连换新令牌、权限保留
+                            store.deviceInviteCode = ""
+                            store.deviceInviteExpiry = 0
+                            pairFails = 0
+                            val token = DeviceLink.newToken()
+                            val existing = store.loadHostDevices()
+                                .firstOrNull { it.id == peerId }
+                            val device = com.xlm.aperiolite.data.HostDevice(
+                                peerId, peerName,
+                                DeviceLink.sha256(token),
+                                existing?.files ?: true,
+                                existing?.control ?: true,
+                                existing?.sync ?: true,
+                                existing?.pairedAt ?: now, now)
+                            store.saveHostDevices(
+                                store.loadHostDevices()
+                                    .filter { it.id != peerId } + device)
+                            DeviceLink.notify(ctx, "新设备已连接",
+                                "「" + peerName +
+                                    "」已连上，可在设备空间管权限/撤销")
+                            reply(out, 200, JSONObject().put("ok", true)
+                                .put("id", store.deviceId)
+                                .put("name", DeviceLink.myName(store))
+                                .put("token", token)
+                                .put("capabilities",
+                                    JSONArray(DeviceLink.CAPS))
+                                .toString())
+                        }
+                    }
+                }
+                method == "GET" && path == "/device/status" -> reply(out, 200,
+                    JSONObject().put("ok", true).put("app", "AP2")
+                        .put("id", store.deviceId)
+                        .put("name", DeviceLink.myName(store))
+                        .put("battery", DeviceLink.batteryPercent(ctx))
+                        .put("capabilities", JSONArray(DeviceLink.CAPS))
+                        .toString())
+                method == "POST" && path == "/device/command" -> {
+                    if (!permDenied("control")) {
+                        val o = runCatching { JSONObject(body) }.getOrNull()
+                        val (ok, result) = DeviceLink.executeCommand(
+                            ctx, store, hostDevice?.name ?: "对方设备",
+                            o?.optString("kind") ?: "",
+                            o?.optString("text") ?: "")
+                        reply(out, if (ok) 200 else 400,
+                            JSONObject().put("ok", ok)
+                                .put(if (ok) "result" else "error", result)
+                                .toString())
+                    }
+                }
+                method == "GET" && path == "/device/files" -> {
+                    if (!permDenied("files")) {
+                        val dir = DeviceLink.receivedDir(ctx)
+                        val arr = JSONArray()
+                        (dir.listFiles()?.sortedByDescending {
+                            it.lastModified()
+                        } ?: emptyList()).take(100).forEach { f ->
+                            arr.put(JSONObject().put("name", f.name)
+                                .put("size", f.length())
+                                .put("at", f.lastModified()))
+                        }
+                        reply(out, 200, JSONObject().put("ok", true)
+                            .put("files", arr).toString())
+                    }
+                }
+                method == "GET" && path == "/device/file" -> {
+                    if (!permDenied("files")) {
+                        val dir = DeviceLink.receivedDir(ctx)
+                        val f = File(dir,
+                            DeviceLink.safeName(query["name"] ?: ""))
+                        if (!f.isFile ||
+                            f.canonicalPath !=
+                                File(dir.canonicalPath, f.name).canonicalPath ||
+                            f.length() > DeviceLink.MAX_FILE_BYTES) {
+                            reply(out, 404, JSONObject().put("ok", false)
+                                .put("error", "没有这个文件").toString())
+                        } else {
+                            replyBytes(out, 200, f.readBytes(), f.name)
+                        }
+                    }
+                }
+                method == "GET" && path == "/device/sync" -> {
+                    if (!permDenied("sync")) {
+                        when (query["what"]) {
+                            "clipboard" -> {
+                                val cm = ctx.getSystemService(
+                                    Context.CLIPBOARD_SERVICE)
+                                    as android.content.ClipboardManager
+                                val text = cm.primaryClip
+                                    ?.takeIf { it.itemCount > 0 }
+                                    ?.getItemAt(0)?.coerceToText(ctx)
+                                    ?.toString().orEmpty()
+                                reply(out, 200, JSONObject().put("ok", true)
+                                    .put("text", text.take(8000))
+                                    .toString())
+                            }
+                            "favorites-shortcuts" -> reply(out, 200,
+                                JSONObject().put("ok", true)
+                                    .put("favorites",
+                                        DeviceLink.favoritesShortcutsJson(
+                                            store)
+                                            .optJSONArray("favorites"))
+                                    .put("shortcuts",
+                                        DeviceLink.favoritesShortcutsJson(
+                                            store)
+                                            .optJSONArray("shortcuts"))
+                                    .toString())
+                            else -> reply(out, 400,
+                                JSONObject().put("ok", false)
+                                    .put("error", "不知道同步什么").toString())
+                        }
+                    }
+                }
+                method == "POST" && path == "/device/sync" -> {
+                    if (!permDenied("sync")) {
+                        val o = runCatching { JSONObject(body) }.getOrNull()
+                        val from = hostDevice?.name ?: "对方设备"
+                        when (o?.optString("what")) {
+                            "clipboard" -> {
+                                val text = o.optString("text").take(8000)
+                                if (text.isBlank()) {
+                                    reply(out, 400, JSONObject()
+                                        .put("ok", false)
+                                        .put("error", "剪贴板是空的")
+                                        .toString())
+                                } else {
+                                    val cm = ctx.getSystemService(
+                                        Context.CLIPBOARD_SERVICE)
+                                        as android.content.ClipboardManager
+                                    cm.setPrimaryClip(android.content.ClipData
+                                        .newPlainText("Aperio", text))
+                                    DeviceLink.notify(ctx,
+                                        "剪贴板已同步",
+                                        "来自「" + from + "」，可直接粘贴")
+                                    reply(out, 200, JSONObject()
+                                        .put("ok", true).toString())
+                                }
+                            }
+                            "text" -> {
+                                val text = o.optString("text").take(2000)
+                                if (text.isBlank()) {
+                                    reply(out, 400, JSONObject()
+                                        .put("ok", false)
+                                        .put("error", "内容是空的")
+                                        .toString())
+                                } else {
+                                    DeviceLink.notify(ctx,
+                                        "来自「" + from + "」", text)
+                                    MuseRelay.locked {
+                                        val arr = store.loadNodeInbox()
+                                        arr.put(JSONObject()
+                                            .put("id", System
+                                                .currentTimeMillis()
+                                                .toString() + "-msg")
+                                            .put("type", "device-msg")
+                                            .put("text", "「" + from +
+                                                "」：" + text)
+                                            .put("status", "已收到")
+                                            .put("at", System
+                                                .currentTimeMillis()))
+                                        store.saveNodeInbox(arr)
+                                    }
+                                    reply(out, 200, JSONObject()
+                                        .put("ok", true).toString())
+                                }
+                            }
+                            "favorites-shortcuts" -> {
+                                val data = o.optJSONObject("data")
+                                    ?: JSONObject()
+                                val (fav, sc) = DeviceLink
+                                    .mergeFavoritesShortcuts(store, data)
+                                reply(out, 200, JSONObject().put("ok", true)
+                                    .put("result", "对方新增收藏 " + fav +
+                                        "、快捷 " + sc).toString())
+                            }
+                            else -> reply(out, 400,
+                                JSONObject().put("ok", false)
+                                    .put("error", "不知道同步什么").toString())
+                        }
+                    }
                 }
                 else -> reply(out, 404, JSONObject().put("ok", false)
                     .put("error", "没有这个接口").toString())

@@ -39,6 +39,20 @@ data class SidebarShortcut(
  * level: open 只打开 / window 可小窗 / operate 可按授权操作（滑动点击返回）。 */
 data class ConnectedApp(val pkg: String, val label: String, val level: String)
 
+/** 设备互连：我连过的对方设备（令牌只存本机，配对时对方发的一次性换长期令牌）。 */
+data class PeerDevice(
+    val id: String, val name: String, val address: String,
+    val token: String, val lastSeen: Long = 0
+)
+
+/** 设备互连：连过我的设备（只存令牌哈希，权限按设备开关，可撤销）。 */
+data class HostDevice(
+    val id: String, val name: String, val tokenHash: String,
+    val files: Boolean = true, val control: Boolean = true,
+    val sync: Boolean = true, val pairedAt: Long = 0,
+    val lastSeen: Long = 0
+)
+
 /** 工作页：聊天长按转工作时带上下文新建，只住在工作区里，不是分组。 */
 data class WorkPage(
     val id: Long,
@@ -75,8 +89,82 @@ data class ChatPage(
 data class ModelProfile(
     val id: String, val name: String, val baseUrl: String,
     val model: String, val voiceModel: String, val thinking: String,
-    val testState: String = "", val testAt: Long = 0L, val testMsg: String = ""
+    val testState: String = "", val testAt: Long = 0L, val testMsg: String = "",
+    val caps: ModelCapabilities = ModelCapabilities()
 )
+
+/**
+ * 一份模型配置实测出的能力范围（AP1 式检测，点「测试」真发小请求测）。
+ * 每项 yes 支持 / no 不支持 / partial 部分 / unknown 未证实；
+ * checkedAt=0 表示还没检测过。结果真影响聊天：工具 no 就不带工具、
+ * 思考 no 就不传原生参数、看图 no 附照片时提前明说。
+ */
+data class ModelCapabilities(
+    val chat: String = UNKNOWN, val tools: String = UNKNOWN,
+    val vision: String = UNKNOWN, val thinking: String = UNKNOWN,
+    val stream: String = UNKNOWN, val contextTokens: Long = 0L,
+    val checkedAt: Long = 0L, val note: String = ""
+) {
+    val checked: Boolean get() = checkedAt > 0L
+
+    fun badges(): List<Pair<String, String>> = listOf(
+        "聊天" to chat, "工具" to tools, "看图" to vision,
+        "思考" to thinking, "流式" to stream)
+
+    fun summary(): String {
+        if (!checked) return "能力未检测"
+        val base = badges().joinToString(" · ") { (label, state) ->
+            label + mark(state)
+        }
+        return if (contextTokens > 0) base + " · 上下文" +
+            contextText(contextTokens) else base
+    }
+
+    fun encode(): String = JSONObject()
+        .put("chat", chat).put("tools", tools).put("vision", vision)
+        .put("thinking", thinking).put("stream", stream)
+        .put("ctx", contextTokens).put("at", checkedAt)
+        .put("note", note.take(220)).toString()
+
+    companion object {
+        const val YES = "yes"; const val NO = "no"
+        const val PARTIAL = "partial"; const val UNKNOWN = "unknown"
+
+        fun mark(state: String): String = when (state) {
+            YES -> "✓"; NO -> "✕"; PARTIAL -> "△"; else -> "?"
+        }
+
+        fun contextText(tokens: Long): String = when {
+            tokens >= 1_000_000 -> {
+                val v = tokens / 100_000.0
+                (if (v % 10.0 == 0.0) (v / 10).toInt().toString()
+                 else (v / 10).toString()) + "M"
+            }
+            tokens >= 1000 -> (tokens / 1000).toString() + "K"
+            else -> tokens.toString()
+        }
+
+        private fun clean(v: String?): String =
+            if (v in setOf(YES, NO, PARTIAL, UNKNOWN)) v!! else UNKNOWN
+
+        fun decode(raw: String?): ModelCapabilities {
+            if (raw.isNullOrBlank()) return ModelCapabilities()
+            return try {
+                val o = JSONObject(raw)
+                ModelCapabilities(
+                    chat = clean(o.optString("chat")),
+                    tools = clean(o.optString("tools")),
+                    vision = clean(o.optString("vision")),
+                    thinking = clean(o.optString("thinking")),
+                    stream = clean(o.optString("stream")),
+                    contextTokens = o.optLong("ctx", 0L)
+                        .coerceIn(0L, 100_000_000L),
+                    checkedAt = o.optLong("at", 0L).coerceAtLeast(0L),
+                    note = o.optString("note").take(220))
+            } catch (_: Exception) { ModelCapabilities() }
+        }
+    }
+}
 
 /** 供应商预设（AP1 式图标网格）：只填地址和模型建议，绝不填密钥。
  * group: common 常用 / relay 中转；icon 是网格里的简字标记。 */
@@ -486,10 +574,11 @@ class Store(ctx: Context) {
     private data class RawProfile(
         val id: String, val name: String, val baseUrl: String, val model: String,
         val voiceModel: String, val thinking: String, val keyEnc: String,
-        val testState: String = "", val testAt: Long = 0L, val testMsg: String = ""
+        val testState: String = "", val testAt: Long = 0L, val testMsg: String = "",
+        val caps: String = ""
     ) {
         fun pub() = ModelProfile(id, name, baseUrl, model, voiceModel, thinking,
-            testState, testAt, testMsg)
+            testState, testAt, testMsg, ModelCapabilities.decode(caps))
     }
 
     private fun inferProfileName(base: String): String = when {
@@ -526,7 +615,8 @@ class Store(ctx: Context) {
                 (o.opt("keyEnc") as? String) ?: "",
                 (o.opt("testState") as? String)?.takeIf { it == "ok" || it == "fail" } ?: "",
                 o.optLong("testAt", 0L),
-                (o.opt("testMsg") as? String)?.take(160) ?: ""
+                (o.opt("testMsg") as? String)?.take(160) ?: "",
+                (o.opt("caps") as? String)?.take(1000) ?: ""
             )
         }
         out.distinctBy { it.id }.take(20)
@@ -546,7 +636,8 @@ class Store(ctx: Context) {
                 .put("base", r.baseUrl).put("model", r.model)
                 .put("voice", r.voiceModel).put("thinking", r.thinking)
                 .put("keyEnc", r.keyEnc).put("testState", r.testState)
-                .put("testAt", r.testAt).put("testMsg", r.testMsg))
+                .put("testAt", r.testAt).put("testMsg", r.testMsg)
+                .put("caps", r.caps))
         }
         val e = sp.edit().putString("model_profiles", a.toString())
             .putString("model_profile_current", cur.id)
@@ -628,6 +719,25 @@ class Store(ctx: Context) {
             ) else it
         }, str("model_profile_current", ""))
     }
+
+    /** 记录能力检测结果（工具/看图/思考/流式/上下文），配置卡和选模型都显示。 */
+    fun recordProfileCapabilities(
+        id: String, ok: Boolean, msg: String, caps: ModelCapabilities
+    ) {
+        val list = rawProfiles()
+        if (list.none { it.id == id }) return
+        saveProfiles(list.map {
+            if (it.id == id) it.copy(
+                testState = if (ok) "ok" else "fail",
+                testAt = System.currentTimeMillis(), testMsg = msg.take(160),
+                caps = caps.encode()
+            ) else it
+        }, str("model_profile_current", ""))
+    }
+
+    /** 当前配置实测能力（没测过 checked=false）。 */
+    fun currentCapabilities(): ModelCapabilities =
+        ModelCapabilities.decode(currentRaw().caps)
     fun currentProfile(): ModelProfile = currentRaw().pub()
 
     private fun newProfileId(): String =
@@ -652,8 +762,9 @@ class Store(ctx: Context) {
         val list = rawProfiles()
         if (list.size >= 20) return null
         val src = list.firstOrNull { it.id == id } ?: return null
+        // 副本多半要改模型，旧模型的实测能力不能带过去冒充
         val copy = src.copy(id = newProfileId(), name = (src.name + " 副本").take(40),
-            testState = "", testAt = 0L, testMsg = "")
+            testState = "", testAt = 0L, testMsg = "", caps = "")
         saveProfiles(list + copy, copy.id)
         return copy.pub()
     }
@@ -692,7 +803,8 @@ class Store(ctx: Context) {
                 voiceModel = voice.trim().take(100),
                 testState = if (changed) "" else it.testState,
                 testAt = if (changed) 0L else it.testAt,
-                testMsg = if (changed) "" else it.testMsg
+                testMsg = if (changed) "" else it.testMsg,
+                caps = if (changed) "" else it.caps
             )
         }
     }
@@ -708,7 +820,11 @@ class Store(ctx: Context) {
 
     var baseUrl: String
         get() = currentRaw().baseUrl
-        set(v) { updateCurrent { it.copy(baseUrl = cleanBaseUrl(v)) } }
+        set(v) { updateCurrent {
+            val nb = cleanBaseUrl(v)
+            if (nb == it.baseUrl) it else it.copy(baseUrl = nb,
+                testState = "", testAt = 0L, testMsg = "", caps = "")
+        } }
 
     /** 当前配置的密钥，加密存；Keystore 不可用时不落明文、不动旧密钥，界面读回核对。 */
     var apiKey: String
@@ -721,7 +837,8 @@ class Store(ctx: Context) {
                     it.copy(keyEnc = "",
                         testState = if (changed) "" else it.testState,
                         testAt = if (changed) 0L else it.testAt,
-                        testMsg = if (changed) "" else it.testMsg)
+                        testMsg = if (changed) "" else it.testMsg,
+                        caps = if (changed) "" else it.caps)
                 }
             } else {
                 val enc = SecretStore.encrypt(value)
@@ -729,14 +846,19 @@ class Store(ctx: Context) {
                     it.copy(keyEnc = enc,
                         testState = if (changed) "" else it.testState,
                         testAt = if (changed) 0L else it.testAt,
-                        testMsg = if (changed) "" else it.testMsg)
+                        testMsg = if (changed) "" else it.testMsg,
+                        caps = if (changed) "" else it.caps)
                 }
             }
         }
 
     var model: String
         get() = currentRaw().model
-        set(v) { updateCurrent { it.copy(model = v.trim().take(100)) } }
+        set(v) { updateCurrent {
+            val nm = v.trim().take(100)
+            if (nm == it.model) it else it.copy(model = nm,
+                testState = "", testAt = 0L, testMsg = "", caps = "")
+        } }
 
     /** 当前配置的实时通话语音模型：用户自选，空=没配，走简易循环兜底并提示。 */
     var voiceModel: String
@@ -767,8 +889,10 @@ class Store(ctx: Context) {
         return "thinking_off_" + digest.joinToString("") { "%02x".format(it) }.take(32)
     }
     fun thinkingLearnedOff(): Boolean =
-        sp.contains(thinkingSupportKey()) &&
-            runCatching { sp.getBoolean(thinkingSupportKey(), false) }.getOrDefault(false)
+        currentCapabilities().thinking == ModelCapabilities.NO ||
+            (sp.contains(thinkingSupportKey()) &&
+                runCatching { sp.getBoolean(thinkingSupportKey(), false) }
+                    .getOrDefault(false))
     fun learnThinkingOff() {
         sp.edit().putBoolean(thinkingSupportKey(), true).apply()
     }
@@ -928,6 +1052,86 @@ class Store(ctx: Context) {
             .getOrNull() ?: -1L
         set(v) { sp.edit().putLong("pc_route_latency", v).apply() }
 
+    /** 电脑端能力清单（capabilities，逗号分隔 kind）：心跳/刷新时更新，
+     *  设备空间快捷键只显示电脑真声明支持的，没拿到就不显示。 */
+    var pcCapabilities: String
+        get() = str("pc_capabilities", "")
+        set(v) { sp.edit().putString("pc_capabilities", v.take(2000)).apply() }
+
+    /** 电脑端程序版本（心跳/capabilities 带回），只显示不判断。 */
+    var pcRemoteVersion: String
+        get() = str("pc_remote_version", "")
+        set(v) { sp.edit().putString("pc_remote_version", v.take(32)).apply() }
+
+    // ---- 设备互连（手机/平板之间，陌生人凭临时邀请码连，见 core/DeviceLink） ----
+    /** 本机互连身份：首次生成后不变，对方靠它认设备、重连不重复建条目。 */
+    var deviceId: String
+        get() = str("device_id", "").ifEmpty {
+            val id = java.util.UUID.randomUUID().toString()
+            sp.edit().putString("device_id", id).apply(); id
+        }
+        set(v) { sp.edit().putString("device_id", v.take(64)).apply() }
+
+    /** 本机互连名字（对方看到的），空则界面用机型名。 */
+    var deviceName: String
+        get() = str("device_name", "")
+        set(v) { sp.edit().putString("device_name", v.trim().take(32)).apply() }
+
+    /** 临时邀请码：10 分钟有效、用一次作废，与电脑连接码分开，陌生人只给这个。 */
+    var deviceInviteCode: String
+        get() = str("device_invite_code", "")
+        set(v) { sp.edit().putString("device_invite_code", v.take(16)).apply() }
+    var deviceInviteExpiry: Long
+        get() = runCatching { sp.getLong("device_invite_expiry", 0L) }
+            .getOrNull() ?: 0L
+        set(v) { sp.edit().putLong("device_invite_expiry", v).apply() }
+
+    fun loadPeerDevices(): List<PeerDevice> = try {
+        val a = JSONArray(str("peer_devices", "[]"))
+        (0 until a.length()).mapNotNull { i ->
+            val o = a.optJSONObject(i) ?: return@mapNotNull null
+            val id = o.optString("id"); val addr = o.optString("address")
+            val token = o.optString("token")
+            if (id.isEmpty() || addr.isEmpty() || token.isEmpty()) null
+            else PeerDevice(id, o.optString("name").ifEmpty { "对方设备" },
+                addr, token, o.optLong("lastSeen"))
+        }
+    } catch (_: Exception) { emptyList() }
+
+    fun savePeerDevices(list: List<PeerDevice>) {
+        val a = JSONArray()
+        list.distinctBy { it.id }.take(20).forEach { d ->
+            a.put(JSONObject().put("id", d.id).put("name", d.name.take(32))
+                .put("address", d.address.take(120)).put("token", d.token)
+                .put("lastSeen", d.lastSeen))
+        }
+        sp.edit().putString("peer_devices", a.toString()).apply()
+    }
+
+    fun loadHostDevices(): List<HostDevice> = try {
+        val a = JSONArray(str("host_devices", "[]"))
+        (0 until a.length()).mapNotNull { i ->
+            val o = a.optJSONObject(i) ?: return@mapNotNull null
+            val id = o.optString("id"); val hash = o.optString("tokenHash")
+            if (id.isEmpty() || hash.isEmpty()) null
+            else HostDevice(id, o.optString("name").ifEmpty { "对方设备" },
+                hash, o.optBoolean("files", true),
+                o.optBoolean("control", true), o.optBoolean("sync", true),
+                o.optLong("pairedAt"), o.optLong("lastSeen"))
+        }
+    } catch (_: Exception) { emptyList() }
+
+    fun saveHostDevices(list: List<HostDevice>) {
+        val a = JSONArray()
+        list.distinctBy { it.id }.take(20).forEach { d ->
+            a.put(JSONObject().put("id", d.id).put("name", d.name.take(32))
+                .put("tokenHash", d.tokenHash).put("files", d.files)
+                .put("control", d.control).put("sync", d.sync)
+                .put("pairedAt", d.pairedAt).put("lastSeen", d.lastSeen))
+        }
+        sp.edit().putString("host_devices", a.toString()).apply()
+    }
+
     /** Muse 连接方式：cloud 云端中转（默认免 VPN）/ lan 局域网直连。
      *  旧版本存的其它值读到按 lan 处理，不报错。 */
     var museLinkMode: String
@@ -1059,7 +1263,19 @@ class Store(ctx: Context) {
     fun modelToolsAuto(): Boolean {
         // 清掉旧版手动开关残留，避免以后误读
         if (sp.contains("model_tools")) sp.edit().remove("model_tools").apply()
-        return ModelToolSupport.shouldSendTools(baseUrl, model, learnedToolSupport())
+        return modelToolVerdict() != ModelToolSupport.Verdict.UNSUPPORTED
+    }
+
+    /** 当前请求模型的工具判定；实测能力优先于模型名猜测。
+     *  临时语音模型不借用主模型的检测/学习结果。 */
+    fun modelToolVerdict(modelOverride: String = ""): ModelToolSupport.Verdict {
+        if (modelOverride.isNotBlank())
+            return ModelToolSupport.verdict(modelOverride, null)
+        return when (currentCapabilities().tools) {
+            ModelCapabilities.YES -> ModelToolSupport.Verdict.SUPPORTED
+            ModelCapabilities.NO -> ModelToolSupport.Verdict.UNSUPPORTED
+            else -> ModelToolSupport.verdict(model, learnedToolSupport())
+        }
     }
 
     private fun toolSupportKey(): String {
@@ -1754,7 +1970,7 @@ class Store(ctx: Context) {
                 put(JSONObject().put("id", r.id).put("name", r.name)
                     .put("base", r.baseUrl).put("model", r.model)
                     .put("voice", r.voiceModel).put("thinking", r.thinking)
-                    .put("keyEnc", r.keyEnc))
+                    .put("keyEnc", r.keyEnc).put("caps", r.caps))
             }
         })
         .put("currentProfileId", currentRaw().id)
@@ -1977,7 +2193,13 @@ class Store(ctx: Context) {
                             (po.opt("model") as? String)?.trim()?.take(100) ?: "",
                             (po.opt("voice") as? String)?.trim()?.take(100) ?: "",
                             ThinkingLevel.normalize((po.opt("thinking") as? String) ?: ""),
-                            pkey
+                            pkey,
+                            caps = ((po.opt("caps") as? String)?.take(1000) ?: "")
+                                .let { raw ->
+                                    // 坏的能力串不整包拒绝，丢掉重测即可
+                                    if (ModelCapabilities.decode(raw).checked)
+                                        raw else ""
+                                }
                         )
                     }
                     importedProfiles = parsed.distinctBy { it.id }
@@ -2197,7 +2419,7 @@ class Store(ctx: Context) {
                                 .put("base", r.baseUrl).put("model", r.model)
                                 .put("voice", r.voiceModel)
                                 .put("thinking", r.thinking)
-                                .put("keyEnc", r.keyEnc))
+                                .put("keyEnc", r.keyEnc).put("caps", r.caps))
                         }
                     }.toString())
                     .putString("model_profile_current", importedCurrentId)
@@ -2358,7 +2580,13 @@ fun historyForModel(list: List<Msg>, maxMsgs: Int = 400, maxChars: Int = 120_000
     val preambleChars = preamble.sumOf { it.text.length }
     val filtered = list.filter {
         it.text.isNotBlank() && it.role in listOf("user", "assistant")
-    }.takeLast(maxMsgs)
+    }.takeLast(maxMsgs).map { m ->
+        // 旧回复里把工具写成文字的假调用不能再喂回模型，否则它会照着续演；
+        // 只清洗发给模型的历史，用户在界面里看到的原记录不动。
+        if (m.role == "assistant")
+            m.copy(text = FakeToolCallGuard.sanitizeAssistantHistory(m.text))
+        else m
+    }.filter { it.text.isNotBlank() }
     // 同角色连发合并成一条（工具结果+回复、连发几句都常见）
     val merged = mutableListOf<Msg>()
     for (m in filtered) {
@@ -2518,6 +2746,34 @@ object ModelToolSupport {
     fun shouldSendTools(baseUrl: String, model: String, learned: Boolean?): Boolean =
         verdict(model, learned) != Verdict.UNSUPPORTED
 
+    /** 按模型名预计能力徽章：工具/看图/思考，? 表示名字看不出来、要实测。 */
+    fun guessBadges(baseUrl: String, model: String):
+        List<Pair<String, String>> {
+        val m = model.trim().lowercase()
+        val tools = when (verdict(model, null)) {
+            Verdict.SUPPORTED -> ModelCapabilities.YES
+            Verdict.UNSUPPORTED -> ModelCapabilities.NO
+            Verdict.UNKNOWN -> ModelCapabilities.UNKNOWN
+        }
+        val visionHints = listOf("glm-4v", "glm-4.6v", "vision", "-vl", "vl-",
+            "gpt-4o", "gpt-5", "claude", "gemini", "qwen2.5-vl", "qwen-vl",
+            "doubao-seed", "llama-4", "pixtral", "minicpm-v")
+        val vision = if (visionHints.any { it in m }) ModelCapabilities.YES
+            else ModelCapabilities.UNKNOWN
+        val thinking = when (ThinkingSupport.kind(baseUrl, model)) {
+            ThinkingSupport.Kind.NONE -> ModelCapabilities.NO
+            ThinkingSupport.Kind.UNKNOWN -> ModelCapabilities.UNKNOWN
+            else -> ModelCapabilities.YES
+        }
+        return listOf("工具" to tools, "看图" to vision, "思考" to thinking)
+    }
+
+    /** 按模型名预计能力一行字（拉模型列表时显示，点「检测」实测后以实测为准）。 */
+    fun guessSummary(baseUrl: String, model: String): String =
+        "预计 " + guessBadges(baseUrl, model).joinToString(" · ") {
+            (label, state) -> label + ModelCapabilities.mark(state)
+        }
+
     /** 设置页一行说明，让用户知道当前是自动开还是自动关，不用自己拨开关。 */
     fun statusText(model: String, learned: Boolean?): String = when (verdict(model, learned)) {
         Verdict.SUPPORTED -> "工具调用：自动开（当前模型支持）"
@@ -2543,5 +2799,61 @@ object ModelToolSupport {
             Regex("(工具|函数)[^\\n]{0,20}不支持")
         )
         return patterns.any { it.containsMatchIn(d) }
+    }
+}
+
+/**
+ * 假工具调用拦截：纯聊天模型（或忽略 tools 的接口）会把「工具·网页搜索」
+ * 这类调用过程写进正文，看起来像在执行，其实什么都没跑、也没拿到结果。
+ * 这里只认明确的冒充形状；用户真在问工具原理/清单时不拦，
+ * 模型老实说「不能调用工具」也不拦。
+ */
+object FakeToolCallGuard {
+    const val replacement: String =
+        "这条回复只是把工具写成了文字，没有真正执行，也没有拿到结果。" +
+            "请说直达触发词（如「搜索…」「打开…」「查看附近的酒店」），" +
+            "或切换支持工具的模型再问。"
+
+    private val toolMarker = Regex(
+        "(?m)^\\s*[-*•]?\\s*工具[·:：]\\s*\\S+")
+    private val textualCall = Regex(
+        "(?is)(<tool_call>|\"tool_calls\"\\s*:|" +
+            "\\{\\s*\"name\"\\s*:\\s*\"[a-z][a-z0-9_]*\"\\s*," +
+            "\\s*\"arguments\"\\s*:)")
+    private val fakeIntent = Regex(
+        "(我需要使用|我将使用|我会使用|现在我将使用|我来使用|" +
+            "正在调用|马上调用|我来调用|我将进行搜索|我来搜索一下|" +
+            "正在搜索|正在查询)")
+
+    fun looksLike(text: String, userText: String = ""): Boolean {
+        if (text.isBlank()) return false
+        val u = userText.trim()
+        // 用户真在问工具/能力本身，列清单或讲原理不是假调用
+        if (listOf("工具", "功能", "能力").any { it in u } &&
+            listOf("什么", "哪些", "清单", "能做", "原理", "怎么", "例子", "区别")
+                .any { it in u }) return false
+        if (toolMarker.containsMatchIn(text) ||
+            textualCall.containsMatchIn(text)) return true
+        // 老实交代办不了的不是假调用
+        if (listOf("不能调用工具", "无法调用工具", "没有真正调用",
+                "办不了", "纯聊天模型").any { it in text }) return false
+        return fakeIntent.containsMatchIn(text) &&
+            ("工具" in text || "请稍等" in text)
+    }
+
+    /** 发给模型前清洗旧助手回复，断掉假调用的模仿链。 */
+    fun sanitizeAssistantHistory(text: String): String {
+        val lines = text.lines()
+        val markerLines = lines.count { toolMarker.containsMatchIn(it) }
+        if (markerLines >= 2) {
+            val kept = lines.filterNot { toolMarker.containsMatchIn(it) }
+                .joinToString("\n").replace(Regex("\n{3,}"), "\n\n").trim()
+            return kept.ifBlank {
+                "（上一条只是工具清单文字，没有真正调用工具。）"
+            }
+        }
+        if (looksLike(text))
+            return "（上一条只是把工具写成文字，没有真正调用，也没有拿到结果。）"
+        return text
     }
 }

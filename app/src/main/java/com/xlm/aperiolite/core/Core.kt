@@ -75,14 +75,25 @@ object CapabilityScanner {
         return items
     }
 
-    /** 给模型的一行能力说明：只报真有的，没有的明说没有，免得模型假装能办。 */
-    fun summaryForModel(items: List<CapabilityItem>): String {
+    /**
+     * 给模型的能力说明。纯聊天模型绝不能收到整份「工具·…」清单：
+     * 它没有真调用通道，只会把清单和调用过程写成正文冒充执行。
+     * 这类模型只告诉它办不了、该让用户说什么直达触发词。
+     */
+    fun summaryForModel(
+        items: List<CapabilityItem>, canCallTools: Boolean = true
+    ): String {
+        if (!canCallTools) return "当前模型不能调用工具：不要列工具清单，" +
+            "不要写「工具·…」，不要声称正在搜索、打开应用或执行。" +
+            "用户要办事或查实时信息时，明说当前模型办不了，请他说直达触发词" +
+            "（如「搜索…」「打开…」「查看附近的酒店」）或切换支持工具的模型。"
         fun clean(n: String) = n.replace(Regex("[\\r\\n]+"), " ").take(40)
         val ready = items.filter { it.ready }.map { clean(it.name) }
         val notReady = items.filter { !it.ready }.map { clean(it.name) }
         return "本机当前可用能力：" + ready.joinToString("、").ifEmpty { "无" } +
             "。暂不可用：" + notReady.joinToString("、").ifEmpty { "无" } +
-            "。不可用的不要假装能办，说明卡在哪、怎么开启。"
+            "。需要工具时只能通过接口 tool_calls 真调用，禁止在正文写工具名冒充调用；" +
+            "不可用的不要假装能办，说明卡在哪、怎么开启。"
     }
 }
 

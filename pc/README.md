@@ -1,28 +1,108 @@
-# AP2 电脑端
+# AP2 电脑端（v1.1）
 
-家里电脑开着这个程序，出门在外也能用 AP2 操控：发命令、看状态、列文件、取小文件。
-不用 VPN、不用端口映射。
+家里电脑开着这个程序，出门在外也能用 AP2 操控：发命令、看状态、管文件、调音量、弹通知。
+不用 VPN、不用端口映射、不用 Tailscale，全免费。
 
 ## 速度分级（自动选，界面显示当前路线和延迟）
 
-1. 同一网络：局域网直连，最快
-2. 不同网络：先点对点打洞直连，通了走直连
-3. 打洞失败：自动切云端中转加密队列
+1. 同一网络：局域网直连（HTTP 8765），最快
+2. 不同网络：先点对点打洞直连（UDP），通了走直连
+3. 打洞失败：自动切云端中转加密队列（GitHub 私有仓库，AES-GCM 密文）
 
 通没通以实测为准，不假装直连成功。
 
 ## 使用
 
-1. 电脑装 Python 3（python.org，勾选 Add to PATH）
-2. 双击 `启动电脑端.bat`
+1. 电脑装 Python 3.8+（直达 https://www.python.org/downloads/ ，勾选 Add to PATH）
+2. 双击 `启动电脑端.bat`（自动检查 Python 和必需库，缺了给中文安装命令）
 3. 首次配对二选一：
    - 在 AP2 设备空间→连接电脑端→云端远程，复制配对信息，粘贴到电脑端
    - 或电脑端生成 `配对二维码.png`，用 AP2 扫码
 4. 填 GitHub 中转仓库和令牌，只存本机 `ap2_pc_config.json`
-5. 窗口开着即在线，关窗口即停止；想开机自启，把 bat 快捷方式放进启动文件夹
+5. 窗口开着即在线，关窗口即停止
+6. 开机自启：双击 `设置开机自启.bat`（往启动文件夹放快捷方式）；取消双击 `取消开机自启.bat`
+
+依赖（见 `requirements.txt`）：
+
+- 必需 `cryptography`（队列加密），启动脚本会自动装
+- 可选 `Pillow`（截屏）、`qrcode`（配对二维码），不装也能跑，对应功能明说不可用
+
+日志在同目录 `ap2_pc.log`（512KB 轮转留 3 份）。配置损坏不会崩：
+会自动备份成 `ap2_pc_config.json.bad-时间` 并引导重新配对；只缺仓库/令牌时补填即可，不用重新配对。
+
+## 能力表（kind 协议，手机端按此加按钮）
+
+`execute(kind, text, confirmed)`，三条路线（云端队列/局域网/打洞）共用同一套。
+标 **确认** 的 kind，手机端必须先弹确认、带 `confirmed=true` 才执行，电脑端未确认直接拒绝。
+手机端应先发 `capabilities`（或看心跳里的 `capabilities`/`version` 字段）再决定显示哪些按钮，
+没列出的能力别显示。发 `help` 也能拿到简表。
+
+| kind | text 格式 | 确认 | 说明 / 平台 |
+|---|---|---|---|
+| ping | 空 | | 在线 + 电脑端版本 |
+| status | 空 | | 主机名/系统/用户目录/磁盘剩余/版本 |
+| capabilities | 空 | | JSON：version/platform/capabilities/confirm_required |
+| help | 空 | | 命令简表 |
+| list | 目录（空=用户目录） | | 最多 200 项，文件夹带 `/` |
+| file-get | 文件路径 | | ≤200KB，返回 base64 |
+| open | 文件/文件夹/网址/程序名 | | 找不到明说 |
+| clipboard-get / clipboard-set | 空 / 文本 | | Windows/macOS；Linux 需 xclip/xsel/wl-clipboard |
+| processes | 空 | | 前 60 行 |
+| screenshot | 空 | | 需 Pillow，存到 `~/AP2接收/` |
+| download | http(s) 地址 | | 流式下载限 200MB，存 `~/AP2接收/`，失败删半截文件 |
+| file-put | `文件名\|base64` | | ≤2MB，存 `~/AP2接收/` |
+| volume | 空=查 / `0-100` / `up` `down` `mute` `unmute` | | Windows 精确调（Core Audio）；macOS osascript；Linux 需 pactl/amixer |
+| media | `play-pause`/`next`/`prev`/`stop` | | Windows 媒体键；Linux 需 playerctl；macOS 不支持明说 |
+| notify | `标题\|内容` | | Windows 右下角气泡；macOS 通知中心；Linux 需 notify-send |
+| type-text | 文本（≤2000 字） | **确认** | 向当前窗口打字；Windows SendInput（中文可）；Linux 需 xdotool；macOS 需辅助功能权限 |
+| key | 如 `ctrl+c` `alt+tab` `win+d` | **确认** | Windows 全支持；Linux 需 xdotool；macOS 仅单字符组合 |
+| mouse | `move x y` / `click [left\|right\|middle]` / `move-click x y` / `scroll n` | **确认** | Windows；Linux 需 xdotool；macOS 不支持明说 |
+| window-list | 空 | | Windows 列窗口标题；Linux 需 wmctrl/xdotool |
+| kill-process | 进程名或 PID | **确认** | 系统关键进程和电脑端自己拒绝结束 |
+| disk | 空 | | 各盘总/已用/剩余 |
+| battery | 空 | | 笔记本电量+充放电；台式机明说无电池 |
+| network | 空 | | 主机名/本机 IP/1 秒实测网速（macOS 只给 IP） |
+| uptime | 空 | | 已开机时长 |
+| shutdown / restart | 空 | **确认** | Windows 延迟 15 秒、Linux 延迟 1 分钟，可取消 |
+| shutdown-cancel | 空 | | 取消倒计时中的关机/重启 |
+| lock / sleep | 空 | **确认** | Windows/macOS；Linux 需 loginctl/systemctl |
+| file-search | `关键词` 或 `目录\|关键词` | | 只搜用户目录内，深度≤6，最多 50 个，15 秒超时明说 |
+| zip | 文件/文件夹路径 | | 只限用户目录内，源≤50MB、≤1000 文件，产物进 `~/AP2接收/` |
+| unzip | zip 路径 | | 只限用户目录内，解压后≤200MB，防路径越界（zip-slip） |
+| mkdir | 目录路径 | | 只限用户目录内 |
+| rename | `旧路径\|新路径` | | 只限用户目录内，目标已存在不覆盖 |
+| delete-file | 文件路径 | **确认** | 只删用户目录内单个文件；文件夹/系统目录/电脑端自身目录拒绝 |
+| wake | `MAC地址`（可加 `\|广播地址`） | | 同网唤醒别的设备（WoL 魔术包）；对方需开网络唤醒 |
+| shell | 命令 | 危险词需确认 | 60 秒超时，输出截 8000 字，Windows 中文输出自动按 GBK 解码防乱码 |
 
 ## 安全
 
-- 队列 AES-GCM 加密，云端只有密文；配对密钥只在手机和电脑本机
-- 危险命令（删除、关机等）必须在 AP2 里确认才执行
-- 局域网连接码可设，AP2 填同一个
+- 队列 AES-GCM 加密，云端只有密文；配对密钥和 GitHub 令牌只存电脑本机
+  （`ap2_pc_config.json` 已进 `.gitignore`，别手动提交）
+- 危险操作（打字/快捷键/鼠标/杀进程/关机/重启/删文件/锁屏/睡眠 + shell 危险词）
+  必须在 AP2 确认，电脑端二次把关
+- 写文件类操作只限用户目录内，防误删系统文件
+- 局域网连接码建议设置（配置 `pair_code`，AP2 填同一个）；没设时启动会提醒，
+  同网设备都能连
+- 同步失败自动退避重试（5→10→20→40→60 秒封顶）；单个任务出错不拖死主循环；
+  上传失败重试不会重复执行已完成的任务
+
+## 验收清单（真机逐项打勾）
+
+- [ ] 双击启动脚本：无 Python/缺库时给中文提示；正常启动显示 v1.1
+- [ ] 配对后 AP2 发 ping/status，看到版本号；capabilities 返回能力清单
+- [ ] 音量：查、设 30、up/down、mute/unmute 都对
+- [ ] 媒体：播放中 play-pause/next/prev 有效
+- [ ] notify：电脑右下角弹气泡
+- [ ] type-text/key/mouse：未确认被拒；确认后记事本里真打进去、ctrl+s 真生效
+- [ ] window-list/disk/battery/network/uptime 数据和电脑实际一致
+- [ ] file-search/zip/unzip/mkdir/rename 在用户目录内真生效；删系统路径被拒
+- [ ] delete-file/kill-process/shutdown 未确认被拒；shutdown 确认后 15 秒内
+      shutdown-cancel 能取消
+- [ ] wake：同网另一台开了 WoL 的设备能被唤醒（没开则明说条件，不算失败）
+- [ ] 断网/拔网线：窗口显示退避重试，恢复后自动同步，不用重启
+- [ ] 设置开机自启后重启电脑，电脑端自动打开；取消后不再自启
+- [ ] shell 跑中文输出命令（如 `dir`、`echo 中文`）不乱码
+
+自测（不联网）：`python3 test_execute.py`，16 项，危险分支只测未确认被拒，
+文件操作在临时目录里跑。

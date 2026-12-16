@@ -43,6 +43,25 @@ object PcRelay {
             store.pcRelaySecret.isNotEmpty() &&
             store.museRelayRepo.isNotBlank()
 
+    /** 存电脑端能力清单+版本（心跳/capabilities/打洞回包共用）。 */
+    fun saveCapabilities(store: Store, caps: JSONArray?, version: String) {
+        if (caps == null || caps.length() == 0) return
+        val list = (0 until caps.length()).map { caps.optString(it) }
+            .filter { it.isNotBlank() }
+        if (list.isEmpty()) return
+        store.pcCapabilities = list.joinToString(",")
+        if (version.isNotBlank()) store.pcRemoteVersion = version
+    }
+
+    /** 解析 capabilities 命令的 JSON 结果并存下，解析不了不乱存。 */
+    fun saveCapabilitiesJson(store: Store, json: String) {
+        runCatching {
+            val o = JSONObject(json)
+            saveCapabilities(store, o.optJSONArray("capabilities"),
+                o.optString("version"))
+        }
+    }
+
     fun isDangerous(text: String): Boolean {
         val t = text.lowercase()
         return listOf("del ", "rm ", "rmdir", "format", "shutdown",
@@ -102,6 +121,9 @@ object PcRelay {
                         val o = merged.optJSONObject(i) ?: continue
                         if (o.optString("type") == "heartbeat") {
                             store.pcRemoteOnlineAt = o.optLong("at")
+                            saveCapabilities(store,
+                                o.optJSONArray("capabilities"),
+                                o.optString("version"))
                         }
                     }
                     store.pcRelayStatus = "已同步"
@@ -143,14 +165,15 @@ object PcRelay {
 
     /** 直连结果记进队列，电脑对话页才有完整记录；云端走 enqueue 本身。 */
     private fun record(store: Store, kind: String, text: String,
-                       result: String, ok: Boolean) {
+                       result: String, ok: Boolean,
+                       confirmed: Boolean = true) {
         MuseRelay.locked {
             val arr = store.loadPcQueue()
             arr.put(JSONObject()
                 .put("id", System.currentTimeMillis().toString() + "-" +
                     (1000 + SecureRandom().nextInt(9000)))
                 .put("type", "pc").put("kind", kind)
-                .put("text", text.take(4000)).put("confirmed", true)
+                .put("text", text.take(4000)).put("confirmed", confirmed)
                 .put("status", if (ok) "已执行" else "执行失败")
                 .put("result", result.take(8000))
                 .put("at", System.currentTimeMillis()))
@@ -158,16 +181,27 @@ object PcRelay {
         }
     }
 
-    private fun resultOf(store: Store, id: String): String? {
+    /** 云端结果带成败：电脑端标了执行失败就如实返回失败，不假装成功。 */
+    private fun resultOf(store: Store, id: String): Pair<Boolean, String>? {
         val arr = store.loadPcQueue()
         for (i in 0 until arr.length()) {
             val o = arr.optJSONObject(i) ?: continue
             if (o.optString("id") == id &&
                 o.optString("result").isNotEmpty()) {
-                return o.optString("result")
+                return (o.optString("status") != "执行失败") to
+                    o.optString("result")
             }
         }
         return null
+    }
+
+    /** capabilities 结果顺手存能力清单，其余原样返回。 */
+    private fun finish(store: Store, kind: String,
+                       r: Pair<Boolean, String>): Pair<Boolean, String> {
+        if (kind == "capabilities" && r.first) {
+            saveCapabilitiesJson(store, r.second)
+        }
+        return r
     }
 
     /**
@@ -181,9 +215,9 @@ object PcRelay {
         if (store.pcAddress.isNotBlank()) {
             val lan = lanCommand(store, kind, text, confirmed)
             if (lan != null) {
-                record(store, kind, text, lan.second, lan.first)
+                record(store, kind, text, lan.second, lan.first, confirmed)
                 onProgress()
-                return lan
+                return finish(store, kind, lan)
             }
         }
         if (!isPaired(store)) {
@@ -195,9 +229,9 @@ object PcRelay {
         if (p2p != null) {
             val r = udpCommand(store, p2p, kind, text, confirmed)
             if (r != null) {
-                record(store, kind, text, r.second, r.first)
+                record(store, kind, text, r.second, r.first, confirmed)
                 onProgress()
-                return r
+                return finish(store, kind, r)
             }
             p2pEndpoint = ""
         }
@@ -213,7 +247,7 @@ object PcRelay {
             Thread.sleep(2_000)
             if (!sync(store).first) continue
             onProgress()
-            resultOf(store, id)?.let { return true to it }
+            resultOf(store, id)?.let { return finish(store, kind, it) }
         }
         return false to "命令已发到云端队列，电脑还没回：确认家里电脑开着、电脑端程序在运行"
     }
@@ -247,9 +281,14 @@ object PcRelay {
                     "application/json".toMediaType())).build())
                 .execute().use { resp ->
                     val out = SharedHttp.limitedTruncate(resp, 2 * 1024 * 1024)
-                    if (!resp.isSuccessful) return@use null
                     store.pcRoute = "lan"
                     store.pcRouteLatencyMs = latency
+                    // 电脑已收到并明确拒绝/失败（500 等）：如实报，
+                    // 不再切云端重复执行同一条
+                    if (!resp.isSuccessful) {
+                        return@use false to out.ifBlank {
+                            "电脑端拒绝执行（" + resp.code + "）" }
+                    }
                     true to out.ifBlank { "电脑已执行" }
                 }
         }.getOrNull()
@@ -399,6 +438,8 @@ object PcRelay {
                 val result = o.optString("result")
                 if (o.optString("auth") !=
                     hmac(secret, nonce + result)) return null
+                saveCapabilities(store, o.optJSONArray("capabilities"),
+                    o.optString("version"))
                 store.pcRoute = "p2p"
                 store.pcRouteLatencyMs = System.currentTimeMillis() - t0
                 o.optBoolean("ok", true) to result

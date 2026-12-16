@@ -21,6 +21,8 @@ import com.xlm.aperiolite.data.Store
 import org.json.JSONArray
 import okhttp3.OkHttpClient
 import okhttp3.Request
+import okhttp3.MediaType.Companion.toMediaType
+import okhttp3.RequestBody.Companion.toRequestBody
 import org.json.JSONObject
 import java.io.File
 import java.net.URLEncoder
@@ -41,7 +43,14 @@ private class SimpleTool(
         """{"type":"object","properties":{"text":{"type":"string","description":"用户原话，如「记账 午饭35」「导航到火车站」；不要只填英文动作词"}},"required":["text"]}"""
     override fun match(text: String): Boolean {
         val s = text.trim()
-        if (keys.none { it in s }) return false
+        // 附近找地点走地图直达，不让网页搜索抢走（搜索拿不到本机位置）
+        if (nameEn == "web_search" && isNearbyPlaceRequest(s)) return false
+        val naturalDirect = when (nameEn) {
+            "navigate" -> isNearbyPlaceRequest(s)
+            "check_app" -> appPossessionName(s).isNotEmpty()
+            else -> false
+        }
+        if (!naturalDirect && keys.none { it in s }) return false
         // 问原理/问方式不是办事指令，不直达误触发（同核心工具防误触发）
         if (nameEn != "web_search" && listOf(
                 "怎么", "为什么", "如何", "能不能", "可不可以",
@@ -60,6 +69,59 @@ private fun openUrl(ctx: Context, url: String, ok: String,
     ctx.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url))
         .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)); ToolResult(true, ok)
 } catch (_: Exception) { ToolResult(false, fail) }
+
+/** 附近找地点：如「查看下附近的酒店哪个性价比高」→ 地图搜「酒店」。 */
+private val nearbyPlaceNouns = listOf(
+    "酒店", "宾馆", "民宿", "旅馆", "餐厅", "饭店", "美食", "小吃",
+    "咖啡馆", "咖啡店", "奶茶店", "药店", "医院", "诊所", "超市",
+    "便利店", "商场", "停车场", "加油站", "充电站", "景点", "公园",
+    "银行", "ATM", "火车站", "地铁站", "公交站", "学校", "健身房",
+    "理发店", "电影院", "菜市场", "快递站"
+)
+
+private fun nearbyPlaceQuery(text: String): String {
+    val s = text.trim()
+    if (s.length > 80) return ""
+    if (!listOf("附近", "周边", "周围").any { it in s }) return ""
+    return nearbyPlaceNouns.filter { it in s }
+        .maxByOrNull { it.length }.orEmpty()
+}
+
+private fun isNearbyPlaceRequest(text: String): Boolean {
+    val s = text.trim()
+    if (nearbyPlaceQuery(s).isEmpty()) return false
+    if (listOf("不要", "别找", "不用", "取消").any { it in s }) return false
+    // 光说「附近的酒店」也算要找；带查看/找/推荐/哪家等意图更明确
+    return s.length <= 16 || listOf(
+        "查看", "看看", "看下", "找", "推荐", "搜", "查", "有什么",
+        "哪家", "哪个", "哪里有", "带我去", "导航"
+    ).any { it in s }
+}
+
+/** 「我不是有高德吗」这类问装没装：抽出应用名走查应用直达。 */
+private fun appPossessionName(text: String): String {
+    val s = text.trim().trimEnd('？', '?', '。', '！', '!')
+    val m = Regex("^(?:对了[，,]?\\s*)?我(?:不是)?有(.{2,16})吗$")
+        .matchEntire(s) ?: return ""
+    val name = m.groupValues[1].trim()
+    // 「我有问题吗」这类不是查应用
+    if (listOf("问题", "时间", "空", "钱", "事", "话", "意见", "想法")
+            .any { name == it }) return ""
+    if (name.any { it in "，。；：、？?！! " }) return ""
+    return name
+}
+
+/** 导航目的地：附近地点只留地点词，普通导航剥掉动词和地图应用名。 */
+private fun navigationDest(text: String): String {
+    nearbyPlaceQuery(text).takeIf { it.isNotEmpty() }?.let { return it }
+    var s = text.trim()
+    listOf("用高德地图", "用高德", "高德地图", "用百度地图", "百度地图",
+        "用腾讯地图", "腾讯地图", "打开地图", "导航到", "导航去",
+        "带我去", "找一下", "找找", "查看下", "查看", "看看")
+        .forEach { s = s.replace(it, "") }
+    return s.trim().trim('：', ':', '，', ',', ' ')
+        .trimEnd('。', '！', '？', '.', '!', '?')
+}
 
 // 全插件共用一个 OkHttp：连接池复用，搜索/读链接/GitHub 不再每次新建连接
 private val sharedHttp: OkHttpClient by lazy {
@@ -104,14 +166,40 @@ object BuiltinPlugins {
         }.getOrDefault(hostVersionCode)
         val store = Store(ctx)
         val packs = listOf(
-            pack("daily", "日常生活", listOf(SimpleTool("时间日期", "datetime",
-                "查当前时间和日期", listOf("现在几点", "今天几号", "星期几"), Risk.SAFE) { _, _ ->
-                ToolResult(true, SimpleDateFormat("yyyy年M月d日 EEEE HH:mm", Locale.CHINA)
-                    .format(Date())) })),
+            pack("daily", "日常生活", listOf(
+                SimpleTool("时间日期", "datetime",
+                    "查当前时间和日期", listOf("现在几点", "今天几号", "星期几"),
+                    Risk.SAFE) { _, _ ->
+                    ToolResult(true,
+                        SimpleDateFormat("yyyy年M月d日 EEEE HH:mm", Locale.CHINA)
+                            .format(Date()))
+                },
+                // 问能力走本机直达真清单，不让纯聊天模型凭提示词编一份
+                SimpleTool("能力清单", "capability_list",
+                    "列出当前已启用的工具和直达说法",
+                    listOf("你有什么功能", "你能做什么", "有哪些工具",
+                        "有什么工具", "工具清单", "能力清单", "你会什么"),
+                    Risk.SAFE) { _, _ ->
+                    val names = (defaultTools().map { it.safe().name } +
+                        PluginRegistry.activeTools().map { it.safe().name })
+                        .distinct()
+                    ToolResult(true, "当前已启用 " + names.size + " 个工具：\n" +
+                        names.chunked(6).joinToString("\n") {
+                            it.joinToString("、")
+                        } + "\n直接说触发词就能用，如「搜索新闻」" +
+                        "「打开微信」「查看附近的酒店」。" +
+                        "纯聊天模型不会自己调用工具，直达说法照常用。")
+                })),
             pack("web", "网页搜索", listOf(SimpleTool("网页搜索", "web_search",
-                "联网搜索并返回结果摘要", listOf("搜索"), Risk.SAFE) { _, t ->
-                val q = t.replace("搜索", "").replace("查一下", "").trim()
-                    .trim('：', ':', ' ')
+                "联网搜索并返回结果摘要",
+                listOf("搜索", "搜一下", "网上查", "联网查", "帮我搜"),
+                Risk.SAFE) { _, t ->
+                var q = t.trim()
+                listOf("帮我搜索", "帮我搜一下", "帮我搜", "联网搜索",
+                    "网上搜索", "联网查一下", "网上查一下", "联网查",
+                    "网上查", "搜一下", "搜索", "查一下")
+                    .forEach { q = q.replace(it, "") }
+                q = q.trim().trim('：', ':', ' ')
                 val cached = searchCache?.takeIf { it.first == q &&
                     System.currentTimeMillis() - it.second.first < 60_000 }
                     ?.second?.second
@@ -521,14 +609,65 @@ object BuiltinPlugins {
                             "短信界面打不开，未执行")
                     }
                 },
-                SimpleTool("导航", "navigate", "打开地图找目的地",
-                    listOf("导航到", "带我去", "导航去")) { ctx, t ->
-                    val dest = t.replace("导航到", "").replace("带我去", "")
-                        .replace("导航去", "").trim().trim('：', ':', ' ')
-                    if (dest.isEmpty()) ToolResult(false, "说清去哪，如「导航到火车站」")
-                    else openUrl(ctx, "geo:0,0?q=" +
-                        URLEncoder.encode(dest, "UTF-8").replace("+", "%20"),
-                        "已打开地图找「" + dest + "」", "地图打不开，未执行")
+                SimpleTool("导航", "navigate", "打开地图找目的地或附近地点",
+                    listOf("导航到", "带我去", "导航去"),
+                    describeFn = { t ->
+                        val dest = navigationDest(t)
+                        if (nearbyPlaceQuery(t).isNotEmpty())
+                            "打开地图找附近「" + dest + "」？"
+                        else "打开地图找「" + dest + "」？"
+                    }) { ctx, t ->
+                    val dest = navigationDest(t)
+                    if (dest.isEmpty())
+                        ToolResult(false, "说清去哪，如「导航到火车站」")
+                    else {
+                        val intent = Intent(Intent.ACTION_VIEW, Uri.parse(
+                            "geo:0,0?q=" + URLEncoder.encode(dest, "UTF-8")
+                                .replace("+", "%20")))
+                            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                        // 明说用高德/百度/腾讯地图就真挑那个应用，
+                        // 找不到明说未执行，不拿别的地图冒充
+                        val mapApp = listOf("高德", "百度地图", "腾讯地图")
+                            .firstOrNull { it in t }
+                        val picked = if (mapApp == null) true else {
+                            val hit = runCatching {
+                                ctx.packageManager
+                                    .queryIntentActivities(intent, 0)
+                                    .firstOrNull { info ->
+                                        val label = runCatching {
+                                            info.loadLabel(ctx.packageManager)
+                                                .toString()
+                                        }.getOrDefault("")
+                                        val pkg = info.activityInfo.packageName
+                                        label.contains(mapApp) ||
+                                            (mapApp == "高德" &&
+                                                "autonavi" in pkg) ||
+                                            (mapApp == "百度地图" &&
+                                                "baidu" in pkg) ||
+                                            (mapApp == "腾讯地图" &&
+                                                "tencent" in pkg)
+                                    }
+                            }.getOrNull()
+                            if (hit == null) false else {
+                                intent.setPackage(
+                                    hit.activityInfo.packageName); true
+                            }
+                        }
+                        if (!picked) ToolResult(false,
+                            "没找到能打开地图的「" + mapApp + "」，未执行")
+                        else try {
+                            ctx.startActivity(intent)
+                            ToolResult(true,
+                                if (nearbyPlaceQuery(t).isNotEmpty())
+                                    "已打开" + (mapApp ?: "地图") + "找附近「" +
+                                        dest + "」，按距离和评分看，" +
+                                        "性价比和环境以地图评价为准"
+                                else "已打开" + (mapApp ?: "地图") +
+                                    "找「" + dest + "」")
+                        } catch (_: Exception) {
+                            ToolResult(false, "地图打不开，未执行")
+                        }
+                    }
                 },
                 SimpleTool("分享文字", "share_text", "把文字分享到其他应用",
                     listOf("分享文字", "分享这段")) { ctx, t ->
@@ -678,8 +817,10 @@ object BuiltinPlugins {
                 },
                 SimpleTool("查应用", "check_app", "查某个应用装没装",
                     listOf("装了没", "有没有装"), Risk.SAFE) { ctx, t ->
-                    val name = t.replace("装了没", "").replace("有没有装", "")
-                        .trim().trim('：', ':', ' ', '？', '?')
+                    val name = appPossessionName(t).ifEmpty {
+                        t.replace("装了没", "").replace("有没有装", "")
+                            .trim().trim('：', ':', ' ', '？', '?')
+                    }
                     if (name.isEmpty()) ToolResult(false, "说清查哪个应用")
                     else {
                         val pm = ctx.packageManager
@@ -703,7 +844,9 @@ object BuiltinPlugins {
                             name.lowercase() in it.lowercase()
                         }.take(8)
                         if (hits.isEmpty()) ToolResult(true, "没装带「" + name + "」的应用")
-                        else ToolResult(true, "已装：" + hits.joinToString("、"))
+                        else ToolResult(true, "已装：" + hits.joinToString("、") +
+                            if (hits.size == 1)
+                                "。说「打开" + hits[0] + "」就能打开" else "")
                         }
                     }
                 })),
@@ -1061,6 +1204,1027 @@ object BuiltinPlugins {
                     "×" + dm.heightPixels +
                     (if (ip.isNotEmpty()) "，IP " + ip else ""))
             })),
+            // 生态补齐批次：日常真好用、真实现、失败明说，不新增权限/依赖；
+            // 存储沿用随手记/记账的文件方式（filesDir 文本），不改 Store 结构
+            pack("todo", "待办清单", listOf(SimpleTool("待办清单", "todo_list",
+                "加待办/看清单/完成/删除待办",
+                listOf("加待办", "待办清单", "看待办", "完成待办", "删除待办")) action@{ ctx, t ->
+                val f = File(ctx.filesDir, "todo.txt")
+                fun load() = if (f.exists()) f.readLines()
+                    .filter { "|" in it }.map {
+                        it.substringBefore("|") to it.substringAfter("|")
+                    } else emptyList()
+                fun save(list: List<Pair<String, String>>) {
+                    f.writeText(list.joinToString("\n") { it.first + "|" + it.second } +
+                        if (list.isEmpty()) "" else "\n")
+                }
+                val items = load().toMutableList()
+                fun pick(arg: String): Int {
+                    val n = arg.trim().toIntOrNull()
+                    if (n != null) return if (n in 1..items.size) n - 1 else -1
+                    return items.indexOfFirst { arg.trim() in it.second }
+                }
+                when {
+                    "完成待办" in t || "删除待办" in t -> {
+                        val arg = t.replace("完成待办", "").replace("删除待办", "")
+                            .trim().trim('：', ':', ' ', '第', '条')
+                        if (arg.isEmpty()) return@action ToolResult(false,
+                            "说清哪一条，如「完成待办1」或「删除待办 买菜」")
+                        val i = pick(arg)
+                        if (i < 0) return@action ToolResult(false,
+                            "没找到这条待办，未改动")
+                        if ("删除" in t) {
+                            val gone = items.removeAt(i).second; save(items)
+                            ToolResult(true, "已删除待办：" + gone)
+                        } else {
+                            items[i] = "1" to items[i].second; save(items)
+                            ToolResult(true, "已完成：" + items[i].second)
+                        }
+                    }
+                    "加待办" in t -> {
+                        val body = t.replace("加待办", "").trim()
+                            .trim('：', ':', ' ').replace("|", " ").take(120)
+                        if (body.isEmpty()) ToolResult(false,
+                            "说清待办，如「加待办 明天交电费」")
+                        else {
+                            items += "0" to body; save(items)
+                            ToolResult(true, "已加待办（第" + items.size +
+                                "条）：" + body)
+                        }
+                    }
+                    else -> if (items.isEmpty()) ToolResult(true,
+                        "待办清单是空的，如「加待办 明天交电费」")
+                    else ToolResult(true, "待办清单：\n" + items.mapIndexed { i, it ->
+                        (i + 1).toString() + ". " +
+                            (if (it.first == "1") "☑ " else "☐ ") + it.second
+                    }.joinToString("\n"))
+                }
+            })),
+            pack("habit", "习惯打卡", listOf(SimpleTool("习惯打卡", "habit_check",
+                "给习惯打卡/看连续天数", listOf("打卡", "看打卡记录")) action@{ ctx, t ->
+                val f = File(ctx.filesDir, "habit.txt")
+                val map = LinkedHashMap<String, MutableSet<String>>()
+                if (f.exists()) f.readLines().filter { "|" in it }.forEach {
+                    map[it.substringBefore("|")] = it.substringAfter("|")
+                        .split(",").filter { d -> d.isNotBlank() }.toMutableSet()
+                }
+                fun save() = f.writeText(map.entries.joinToString("\n") {
+                    it.key + "|" + it.value.sorted().joinToString(",")
+                } + if (map.isEmpty()) "" else "\n")
+                val today = java.time.LocalDate.now()
+                fun streak(days: Set<String>): Int {
+                    var d = if (today.toString() in days) today
+                        else today.minusDays(1)
+                    var n = 0
+                    while (d.toString() in days) { n++; d = d.minusDays(1) }
+                    return n
+                }
+                if ("看打卡" in t) {
+                    if (map.isEmpty()) ToolResult(true,
+                        "还没打过卡，如「打卡 跑步」")
+                    else ToolResult(true, map.entries.joinToString("\n") {
+                        it.key + "：共打卡 " + it.value.size + " 天，连续 " +
+                            streak(it.value) + " 天" +
+                            if (today.toString() in it.value) "，今天已打"
+                            else "，今天还没打"
+                    })
+                } else {
+                    val name = t.replace("打卡", "").trim()
+                        .trim('：', ':', ' ').replace("|", " ").take(30)
+                    if (name.isEmpty()) ToolResult(false,
+                        "说清打什么卡，如「打卡 跑步」")
+                    else {
+                        val days = map.getOrPut(name) { mutableSetOf() }
+                        if (today.toString() in days) ToolResult(true,
+                            name + "今天已经打过卡了，连续 " + streak(days) + " 天")
+                        else {
+                            days += today.toString(); save()
+                            ToolResult(true, name + "打卡成功，连续 " +
+                                streak(days) + " 天，共 " + days.size + " 天")
+                        }
+                    }
+                }
+            })),
+            pack("translate", "翻译文本", listOf(SimpleTool("翻译文本",
+                "translate_text", "把文字译成中文/英文（用已配智谱免费模型）",
+                listOf("翻译成中文", "翻译成英文", "翻译一下", "翻译这段"))
+            action@{ ctx, t ->
+                val body = t.replace("翻译成中文", "").replace("翻译成英文", "")
+                    .replace("翻译一下", "").replace("翻译这段", "")
+                    .trim().trim('：', ':', ' ')
+                if (body.isEmpty()) return@action ToolResult(false,
+                    "把要翻译的文字发我，如「翻译一下 hello」")
+                val han = body.count { it in '\u4e00'..'\u9fff' }
+                val target = when {
+                    "翻译成英文" in t -> "英文"
+                    "翻译成中文" in t -> "简体中文"
+                    han * 2 > body.length -> "英文"
+                    else -> "简体中文"
+                }
+                // 复用圈选翻译的取配置方式：优先已配智谱档案，不外泄密钥
+                val store = Store(ctx)
+                val zhipu = store.profiles().firstOrNull {
+                    "bigmodel.cn" in it.baseUrl &&
+                        store.profileApiKey(it.id).isNotBlank()
+                }
+                val base: String; val key: String
+                if (zhipu != null) {
+                    base = zhipu.baseUrl; key = store.profileApiKey(zhipu.id)
+                } else if ("bigmodel.cn" in store.baseUrl &&
+                    store.apiKey.isNotBlank()) {
+                    base = store.baseUrl; key = store.apiKey
+                } else return@action ToolResult(false,
+                    "还没配智谱密钥：去模型配置填智谱免费密钥后再翻译，未发送")
+                try {
+                    val payload = JSONObject().put("model", "glm-4-flash")
+                        .put("temperature", 0.2).put("max_tokens", 2048)
+                        .put("messages", JSONArray()
+                            .put(JSONObject().put("role", "system").put("content",
+                                "你是翻译。把用户文字译成" + target +
+                                    "，只输出译文，不要解释、不要加引号。"))
+                            .put(JSONObject().put("role", "user")
+                                .put("content", body.take(6000))))
+                    val req = Request.Builder()
+                        .url(com.xlm.aperiolite.data.chatCompletionsUrl(base))
+                        .header("Authorization", "Bearer " + key.trim())
+                        .post(payload.toString().toRequestBody(
+                            "application/json".toMediaType())).build()
+                    val (code, resp) = sharedHttp.newCall(req).execute().use {
+                        it.code to SharedHttp.limitedTruncate(it, 512 * 1024) }
+                    if (code !in 200..299) ToolResult(false, "翻译失败（" + code +
+                        "）：" + when (code) {
+                            401, 403 -> "智谱密钥不对或没权限，去模型配置检查"
+                            429 -> "免费额度太频繁，稍后再试"
+                            else -> "智谱服务暂时出问题，稍后再试" })
+                    else {
+                        val out = JSONObject(resp).optJSONArray("choices")
+                            ?.optJSONObject(0)?.optJSONObject("message")
+                            ?.optString("content").orEmpty().trim()
+                        if (out.isEmpty()) ToolResult(false, "翻译失败：模型没返回译文")
+                        else ToolResult(true, "译文（" + target + "）：\n" + out)
+                    }
+                } catch (_: Exception) {
+                    ToolResult(false, "翻译失败，检查网络")
+                }
+            })),
+            pack("currency", "汇率换算", listOf(SimpleTool("汇率换算",
+                "currency_convert", "实时汇率换算（公开免密钥接口）",
+                listOf("汇率", "美元换", "人民币换", "日元换", "欧元换",
+                    "港币换", "英镑换", "韩元换"), Risk.SAFE) action@{ _, t ->
+                val names = listOf("人民币" to "CNY", "美元" to "USD",
+                    "日元" to "JPY", "欧元" to "EUR", "港币" to "HKD",
+                    "英镑" to "GBP", "韩元" to "KRW", "澳元" to "AUD",
+                    "加元" to "CAD", "泰铢" to "THB", "新台币" to "TWD",
+                    "卢布" to "RUB", "越南盾" to "VND")
+                val found = names.filter { it.first in t }
+                    .sortedBy { t.indexOf(it.first) }
+                val amount = Regex("(\\d+(?:\\.\\d+)?)").find(t)
+                    ?.groupValues?.get(1)?.toDoubleOrNull() ?: 1.0
+                if (found.isEmpty()) return@action ToolResult(false,
+                    "说清币种，如「100美元换人民币」或「美元汇率」")
+                val from = found[0].second
+                val to = when {
+                    found.size > 1 -> found[1].second
+                    from == "CNY" -> "USD"
+                    else -> "CNY"
+                }
+                if (from == to) return@action ToolResult(false,
+                    "两个币种一样，不用换算")
+                fun fmt(v: Double) = if (v >= 100)
+                    String.format(Locale.CHINA, "%.2f", v)
+                else String.format(Locale.CHINA, "%.4f", v)
+                    .trimEnd('0').trimEnd('.')
+                // 主接口免密钥；挂了换备用接口，都挂明说，不拿旧价假装
+                var rate: Double? = null; var dateNote = ""
+                try {
+                    val req = Request.Builder()
+                        .url("https://open.er-api.com/v6/latest/" + from)
+                        .header("User-Agent", "Mozilla/5.0 Aperio").build()
+                    val (ok, body) = sharedHttp.newCall(req).execute().use {
+                        it.isSuccessful to SharedHttp.limitedTruncate(it, 256 * 1024) }
+                    if (ok) {
+                        val j = JSONObject(body)
+                        rate = j.optJSONObject("rates")?.optDouble(to)
+                            ?.takeIf { it > 0 }
+                        dateNote = j.optString("time_last_update_utc")
+                            .take(16)
+                    }
+                } catch (_: Exception) { }
+                if (rate == null) try {
+                    val req = Request.Builder()
+                        .url("https://api.frankfurter.app/latest?from=" + from +
+                            "&to=" + to)
+                        .header("User-Agent", "Mozilla/5.0 Aperio").build()
+                    val (ok, body) = sharedHttp.newCall(req).execute().use {
+                        it.isSuccessful to SharedHttp.limitedTruncate(it, 256 * 1024) }
+                    if (ok) {
+                        val j = JSONObject(body)
+                        rate = j.optJSONObject("rates")?.optDouble(to)
+                            ?.takeIf { it > 0 }
+                        dateNote = j.optString("date")
+                    }
+                } catch (_: Exception) { }
+                val r = rate ?: return@action ToolResult(false,
+                    "汇率没查到（接口没响应或离线），未换算，联网后再试")
+                ToolResult(true, fmt(amount) + " " + from + " ≈ " +
+                    fmt(amount * r) + " " + to + "（1 " + from + " = " +
+                    fmt(r) + " " + to +
+                    (if (dateNote.isNotEmpty()) "，接口更新 " + dateNote else "") +
+                    "；银行实际价以柜台为准）")
+            })),
+            pack("calendarinfo", "农历假期", listOf(
+                SimpleTool("农历日期", "lunar_date", "查今天或某天的农历",
+                    listOf("今天农历", "农历几号", "查农历", "农历日期"),
+                    Risk.SAFE) { _, t ->
+                    try {
+                        val dm = Regex("(\\d{4})[-年/](\\d{1,2})[-月/](\\d{1,2})")
+                            .find(t)
+                        val date = if (dm != null) java.time.LocalDate.of(
+                            dm.groupValues[1].toInt(), dm.groupValues[2].toInt(),
+                            dm.groupValues[3].toInt())
+                        else java.time.LocalDate.now()
+                        val cc = android.icu.util.ChineseCalendar()
+                        cc.timeInMillis = date.atStartOfDay(
+                            java.time.ZoneId.systemDefault()).toInstant()
+                            .toEpochMilli()
+                        val month = cc.get(android.icu.util.ChineseCalendar.MONTH)
+                        val day = cc.get(
+                            android.icu.util.ChineseCalendar.DAY_OF_MONTH)
+                        val leap = cc.get(
+                            android.icu.util.ChineseCalendar.IS_LEAP_MONTH) == 1
+                        val year = cc.get(
+                            android.icu.util.ChineseCalendar.EXTENDED_YEAR) - 2637
+                        val months = listOf("正", "二", "三", "四", "五", "六",
+                            "七", "八", "九", "十", "冬", "腊")
+                        val days = listOf("初一", "初二", "初三", "初四", "初五",
+                            "初六", "初七", "初八", "初九", "初十", "十一", "十二",
+                            "十三", "十四", "十五", "十六", "十七", "十八", "十九",
+                            "二十", "廿一", "廿二", "廿三", "廿四", "廿五", "廿六",
+                            "廿七", "廿八", "廿九", "三十")
+                        val stems = "甲乙丙丁戊己庚辛壬癸"
+                        val branches = "子丑寅卯辰巳午未申酉戌亥"
+                        val zodiac = listOf("鼠", "牛", "虎", "兔", "龙", "蛇",
+                            "马", "羊", "猴", "鸡", "狗", "猪")
+                        val idx = ((year - 4) % 60 + 60) % 60
+                        ToolResult(true, date.toString() + " 农历" +
+                            stems[idx % 10] + branches[idx % 12] + "年（" +
+                            zodiac[idx % 12] + "年）" +
+                            (if (leap) "闰" else "") + months[month] + "月" +
+                            days[(day - 1).coerceIn(0, 29)])
+                    } catch (_: Exception) {
+                        ToolResult(false, "农历没算出来，日期如「查农历 2026-12-16」")
+                    }
+                },
+                SimpleTool("节假日倒数", "holiday_countdown",
+                    "下一个法定假期还有几天（内置2026年官方安排）",
+                    listOf("节假日", "下个假期", "法定假日", "假期还有几天"),
+                    Risk.SAFE) { _, _ ->
+                    // 2026 年为国务院办公厅公布安排；2027 只列固定日期，
+                    // 调休未公布，明说以官方为准，不编造
+                    val table = listOf(
+                        Triple("元旦", "2026-01-01", "2026-01-03"),
+                        Triple("春节", "2026-02-15", "2026-02-23"),
+                        Triple("清明节", "2026-04-04", "2026-04-06"),
+                        Triple("劳动节", "2026-05-01", "2026-05-05"),
+                        Triple("端午节", "2026-06-19", "2026-06-21"),
+                        Triple("中秋节", "2026-09-25", "2026-09-27"),
+                        Triple("国庆节", "2026-10-01", "2026-10-07"),
+                        Triple("元旦（2027，调休未公布）", "2027-01-01", "2027-01-01"),
+                        Triple("劳动节（2027，调休未公布）", "2027-05-01", "2027-05-01"),
+                        Triple("国庆节（2027，调休未公布）", "2027-10-01", "2027-10-01"))
+                    val today = java.time.LocalDate.now()
+                    val cur = table.firstOrNull {
+                        !today.isBefore(java.time.LocalDate.parse(it.second)) &&
+                            !today.isAfter(java.time.LocalDate.parse(it.third)) }
+                    val next = table.firstOrNull {
+                        java.time.LocalDate.parse(it.second).isAfter(today) }
+                    when {
+                        cur != null -> ToolResult(true, "正在放" + cur.first +
+                            "假（" + cur.second + " 至 " + cur.third + "）" +
+                            if (next != null) "；下个假期" + next.first + " " +
+                                next.second + "，还有 " +
+                                java.time.temporal.ChronoUnit.DAYS.between(
+                                    today, java.time.LocalDate.parse(next.second)) +
+                                " 天" else "")
+                        next != null -> ToolResult(true, "下个假期是" + next.first +
+                            "，" + next.second + " 开始，还有 " +
+                            java.time.temporal.ChronoUnit.DAYS.between(
+                                today, java.time.LocalDate.parse(next.second)) +
+                            " 天（放假至 " + next.third + "）")
+                        else -> ToolResult(false,
+                            "内置假期表已过期（只到2027年固定日期），以官方公布为准")
+                    }
+                })),
+            pack("imagezip", "图片压缩", listOf(SimpleTool("压缩图片",
+                "image_compress", "把最近一张照片压缩成 JPG 存到相册 Aperio 文件夹",
+                listOf("压缩图片", "图片压缩", "图片转jpg", "图片转JPG"))
+            action@{ ctx, t ->
+                val kw = t.replace("压缩图片", "").replace("图片压缩", "")
+                    .replace("图片转jpg", "").replace("图片转JPG", "")
+                    .trim().trim('：', ':', ' ')
+                val roots = listOf(
+                    Environment.getExternalStoragePublicDirectory(
+                        Environment.DIRECTORY_DCIM),
+                    Environment.getExternalStoragePublicDirectory(
+                        Environment.DIRECTORY_PICTURES),
+                    Environment.getExternalStoragePublicDirectory(
+                        Environment.DIRECTORY_DOWNLOADS))
+                var readable = false
+                val candidates = mutableListOf<File>()
+                fun scan(dir: File, depth: Int) {
+                    val kids = dir.listFiles() ?: return
+                    readable = true
+                    kids.forEach { f ->
+                        if (f.isFile && f.extension.lowercase() in
+                            listOf("jpg", "jpeg", "png", "webp") &&
+                            (kw.isEmpty() || kw.lowercase() in f.name.lowercase()))
+                            candidates += f
+                        else if (f.isDirectory && depth < 2 &&
+                            f.name != "Aperio") scan(f, depth + 1)
+                    }
+                }
+                roots.forEach { scan(it, 0) }
+                val src = candidates.maxByOrNull { it.lastModified() }
+                    ?: return@action ToolResult(false, if (!readable)
+                        "读不了照片目录：去设置→权限开「文件访问」再试，未压缩"
+                    else "没找到图片" + if (kw.isNotEmpty()) "（带「" + kw + "」）" else "")
+                try {
+                    val bounds = android.graphics.BitmapFactory.Options()
+                        .apply { inJustDecodeBounds = true }
+                    android.graphics.BitmapFactory.decodeFile(src.path, bounds)
+                    if (bounds.outWidth <= 0) return@action ToolResult(false,
+                        "这张图片读不出来：" + src.name)
+                    var sample = 1
+                    while (bounds.outWidth / sample > 1920 ||
+                        bounds.outHeight / sample > 1920) sample *= 2
+                    val opts = android.graphics.BitmapFactory.Options()
+                        .apply { inSampleSize = sample }
+                    var bmp = android.graphics.BitmapFactory
+                        .decodeFile(src.path, opts)
+                        ?: return@action ToolResult(false,
+                            "这张图片解码失败：" + src.name)
+                    val scale = 1920f / maxOf(bmp.width, bmp.height)
+                    if (scale < 1f) {
+                        val scaled = android.graphics.Bitmap
+                            .createScaledBitmap(bmp,
+                                (bmp.width * scale).toInt().coerceAtLeast(1),
+                                (bmp.height * scale).toInt().coerceAtLeast(1),
+                                true)
+                        if (scaled !== bmp) { bmp.recycle(); bmp = scaled }
+                    }
+                    val out = java.io.ByteArrayOutputStream()
+                    bmp.compress(android.graphics.Bitmap.CompressFormat.JPEG,
+                        80, out)
+                    val w = bmp.width; val h = bmp.height; bmp.recycle()
+                    val name = "压缩-" + SimpleDateFormat("MMdd-HHmmss",
+                        Locale.CHINA).format(Date()) + ".jpg"
+                    if (Build.VERSION.SDK_INT >= 29) {
+                        val values = ContentValues().apply {
+                            put(MediaStore.Images.Media.DISPLAY_NAME, name)
+                            put(MediaStore.Images.Media.MIME_TYPE, "image/jpeg")
+                            put(MediaStore.Images.Media.RELATIVE_PATH,
+                                Environment.DIRECTORY_PICTURES + "/Aperio")
+                        }
+                        val uri = ctx.contentResolver.insert(
+                            MediaStore.Images.Media.EXTERNAL_CONTENT_URI, values)
+                            ?: throw IllegalStateException("insert")
+                        ctx.contentResolver.openOutputStream(uri)?.use {
+                            it.write(out.toByteArray()) }
+                            ?: throw IllegalStateException("write")
+                    } else {
+                        val dir = File(Environment
+                            .getExternalStoragePublicDirectory(
+                                Environment.DIRECTORY_PICTURES), "Aperio")
+                            .apply { mkdirs() }
+                        File(dir, name).writeBytes(out.toByteArray())
+                    }
+                    ToolResult(true, "已压缩 " + src.name + "（" +
+                        (src.length() / 1024) + "KB）→ " + name + "（" +
+                        (out.size() / 1024) + "KB，" + w + "×" + h +
+                        "），在相册 Aperio 文件夹")
+                } catch (_: Exception) {
+                    ToolResult(false, "图片压缩失败，未保存")
+                }
+            })),
+            pack("usagestats", "应用时长", listOf(SimpleTool("应用使用时长",
+                "app_usage", "今天各应用用了多久（需开使用情况访问）",
+                listOf("应用使用时长", "屏幕使用时间", "今天玩手机多久",
+                    "使用时长统计"), Risk.SAFE) { ctx, _ ->
+                try {
+                    val usm = ctx.getSystemService(Context.USAGE_STATS_SERVICE)
+                        as android.app.usage.UsageStatsManager
+                    val cal = java.util.Calendar.getInstance().apply {
+                        set(java.util.Calendar.HOUR_OF_DAY, 0)
+                        set(java.util.Calendar.MINUTE, 0)
+                        set(java.util.Calendar.SECOND, 0)
+                    }
+                    val stats = usm.queryUsageStats(
+                        android.app.usage.UsageStatsManager.INTERVAL_DAILY,
+                        cal.timeInMillis, System.currentTimeMillis())
+                    val byPkg = stats.filter {
+                        it.totalTimeInForeground > 60_000 &&
+                            it.packageName != ctx.packageName
+                    }.groupBy { it.packageName }
+                        .mapValues { e -> e.value.sumOf {
+                            it.totalTimeInForeground } }
+                        .entries.sortedByDescending { it.value }.take(8)
+                    if (byPkg.isEmpty()) ToolResult(false,
+                        "查不到使用时长：去系统设置→应用→特殊应用权限→" +
+                            "使用情况访问，给 Aperio 打开再试")
+                    else {
+                        fun fmt(ms: Long): String {
+                            val m = ms / 60000
+                            return if (m >= 60) (m / 60).toString() + "小时" +
+                                (m % 60) + "分钟" else m.toString() + "分钟"
+                        }
+                        val pm = ctx.packageManager
+                        val total = byPkg.sumOf { it.value }
+                        ToolResult(true, "今天屏幕使用约 " + fmt(total) +
+                            "（前8个应用合计）：\n" + byPkg.joinToString("\n") {
+                            val label = runCatching {
+                                pm.getApplicationLabel(
+                                    pm.getApplicationInfo(it.key, 0)).toString()
+                            }.getOrDefault(it.key)
+                            label + " " + fmt(it.value) })
+                    }
+                } catch (_: Exception) {
+                    ToolResult(false, "使用时长查不了，检查使用情况访问权限")
+                }
+            })),
+            pack("netinfo", "网络蓝牙信息", listOf(
+                SimpleTool("WiFi信息", "wifi_info", "当前网络类型/IP/WiFi速率",
+                    listOf("WiFi信息", "wifi信息", "连的什么网", "网络信息"),
+                    Risk.SAFE) { ctx, _ ->
+                    val cm = ctx.getSystemService(Context.CONNECTIVITY_SERVICE)
+                        as ConnectivityManager
+                    val caps = runCatching {
+                        cm.getNetworkCapabilities(cm.activeNetwork) }.getOrNull()
+                    if (caps == null) ToolResult(true, "现在没联网")
+                    else {
+                        val type = when {
+                            caps.hasTransport(
+                                NetworkCapabilities.TRANSPORT_WIFI) -> "WiFi"
+                            caps.hasTransport(
+                                NetworkCapabilities.TRANSPORT_CELLULAR) -> "移动数据"
+                            caps.hasTransport(
+                                NetworkCapabilities.TRANSPORT_VPN) -> "VPN"
+                            else -> "已联网"
+                        }
+                        val ip = runCatching {
+                            cm.getLinkProperties(cm.activeNetwork)
+                                ?.linkAddresses?.firstOrNull {
+                                    it.address is java.net.Inet4Address }
+                                ?.address?.hostAddress }.getOrNull().orEmpty()
+                        var extra = ""
+                        if (type == "WiFi") {
+                            val wm = ctx.applicationContext.getSystemService(
+                                Context.WIFI_SERVICE)
+                                as android.net.wifi.WifiManager
+                            @Suppress("DEPRECATION")
+                            val info = runCatching { wm.connectionInfo }
+                                .getOrNull()
+                            val ssid = info?.ssid?.trim('"').orEmpty()
+                            extra = if (ssid.isNotEmpty() &&
+                                ssid != "<unknown ssid>") "，名称 " + ssid
+                            else "，名称系统不给（要定位权限，本应用没要）"
+                            if (info != null && info.linkSpeed > 0)
+                                extra += "，速率 " + info.linkSpeed + "Mbps"
+                        }
+                        ToolResult(true, "当前网络 " + type + extra +
+                            if (ip.isNotEmpty()) "，IP " + ip else "")
+                    }
+                },
+                SimpleTool("蓝牙设备", "bluetooth_devices",
+                    "蓝牙开没开、已配对设备",
+                    listOf("蓝牙设备", "蓝牙连了什么", "已配对蓝牙"),
+                    Risk.SAFE) { ctx, _ ->
+                    val bm = ctx.getSystemService(Context.BLUETOOTH_SERVICE)
+                        as? android.bluetooth.BluetoothManager
+                    val adapter = bm?.adapter
+                    when {
+                        adapter == null -> ToolResult(false, "这台手机没蓝牙")
+                        !adapter.isEnabled -> ToolResult(true, "蓝牙现在关着")
+                        else -> try {
+                            val bonded = adapter.bondedDevices.orEmpty()
+                            if (bonded.isEmpty()) ToolResult(true,
+                                "蓝牙开着，没有已配对设备")
+                            else ToolResult(true, "蓝牙开着，已配对 " +
+                                bonded.size + " 个：\n" +
+                                bonded.joinToString("\n") {
+                                    runCatching { it.name }.getOrNull()
+                                        .orEmpty().ifEmpty { it.address } })
+                        } catch (_: SecurityException) {
+                            ToolResult(false,
+                                "系统不让读配对列表（蓝牙权限没给），只知道蓝牙开着")
+                        }
+                    }
+                })),
+            pack("bookmarks", "网址收藏", listOf(SimpleTool("网址收藏",
+                "bookmarks", "收藏网址/看收藏/打开收藏",
+                listOf("收藏网址", "我的网址收藏", "打开收藏网址",
+                    "删网址收藏")) action@{ ctx, t ->
+                val f = File(ctx.filesDir, "bookmarks.txt")
+                fun load() = if (f.exists()) f.readLines()
+                    .filter { "|" in it }.map {
+                        it.substringBefore("|") to it.substringAfter("|") }
+                    else emptyList()
+                fun save(list: List<Pair<String, String>>) = f.writeText(
+                    list.joinToString("\n") { it.first + "|" + it.second } +
+                        if (list.isEmpty()) "" else "\n")
+                val items = load().toMutableList()
+                fun pick(arg: String): Int {
+                    val n = arg.trim().toIntOrNull()
+                    if (n != null) return if (n in 1..items.size) n - 1 else -1
+                    return items.indexOfFirst { arg.trim() in it.first }
+                }
+                when {
+                    "打开收藏网址" in t -> {
+                        val arg = t.replace("打开收藏网址", "").trim()
+                            .trim('：', ':', ' ')
+                        val i = if (arg.isEmpty()) -1 else pick(arg)
+                        if (i < 0) ToolResult(false,
+                            "没找到这个收藏，先说「我的网址收藏」看编号")
+                        else openUrl(ctx, items[i].second,
+                            "已打开收藏「" + items[i].first + "」",
+                            "收藏链接打不开，未执行")
+                    }
+                    "删网址收藏" in t -> {
+                        val arg = t.replace("删网址收藏", "").trim()
+                            .trim('：', ':', ' ')
+                        val i = if (arg.isEmpty()) -1 else pick(arg)
+                        if (i < 0) ToolResult(false, "没找到这个收藏，未删")
+                        else {
+                            val gone = items.removeAt(i).first; save(items)
+                            ToolResult(true, "已删收藏：" + gone)
+                        }
+                    }
+                    "收藏网址" in t && "我的" !in t -> {
+                        val rest = t.replace("收藏网址", "").trim()
+                            .trim('：', ':', ' ')
+                        val url = Regex("https?://[^\\s，。）)】》\"']+")
+                            .find(rest)?.value.orEmpty()
+                        if (url.isEmpty()) ToolResult(false,
+                            "把链接发我，如「收藏网址 官网 https://…」")
+                        else {
+                            val name = rest.replace(url, "").trim()
+                                .replace("|", " ").take(30)
+                                .ifEmpty { runCatching {
+                                    java.net.URI(url).host.orEmpty() }
+                                    .getOrDefault("网址") }
+                            items.removeAll { it.second == url }
+                            items += name to url; save(items)
+                            ToolResult(true, "已收藏「" + name + "」" + url)
+                        }
+                    }
+                    else -> if (items.isEmpty()) ToolResult(true,
+                        "还没收藏网址，如「收藏网址 官网 https://…」")
+                    else ToolResult(true, "网址收藏：\n" +
+                        items.mapIndexed { i, it ->
+                            (i + 1).toString() + ". " + it.first + " " + it.second
+                        }.joinToString("\n"))
+                }
+            })),
+            pack("quickreply", "快捷回复", listOf(SimpleTool("快捷回复",
+                "quick_reply", "存常用回复模板，一句话复制到剪贴板",
+                listOf("存回复模板", "我的回复模板", "快捷回复",
+                    "删回复模板")) action@{ ctx, t ->
+                val f = File(ctx.filesDir, "quick-reply.txt")
+                fun load() = if (f.exists()) f.readLines()
+                    .filter { "|" in it }.map {
+                        it.substringBefore("|") to it.substringAfter("|") }
+                    else emptyList()
+                fun save(list: List<Pair<String, String>>) = f.writeText(
+                    list.joinToString("\n") { it.first + "|" + it.second } +
+                        if (list.isEmpty()) "" else "\n")
+                val items = load().toMutableList()
+                fun pick(arg: String): Int {
+                    val n = arg.trim().toIntOrNull()
+                    if (n != null) return if (n in 1..items.size) n - 1 else -1
+                    return items.indexOfFirst { arg.trim() in it.first }
+                }
+                when {
+                    "存回复模板" in t -> {
+                        val rest = t.replace("存回复模板", "").trim()
+                            .trim('：', ':', ' ')
+                        val sep = rest.indexOfFirst { it in "：: " }
+                        if (sep <= 0) ToolResult(false,
+                            "这样存：「存回复模板 地址：我家在…」")
+                        else {
+                            val name = rest.substring(0, sep).trim()
+                                .replace("|", " ").take(20)
+                            val body = rest.substring(sep + 1).trim()
+                                .replace("|", " ").replace("\n", " ")
+                                .take(500)
+                            if (body.isEmpty()) ToolResult(false,
+                                "模板内容是空的，未存")
+                            else {
+                                items.removeAll { it.first == name }
+                                items += name to body; save(items)
+                                ToolResult(true, "已存回复模板「" + name + "」")
+                            }
+                        }
+                    }
+                    "删回复模板" in t -> {
+                        val arg = t.replace("删回复模板", "").trim()
+                            .trim('：', ':', ' ')
+                        val i = if (arg.isEmpty()) -1 else pick(arg)
+                        if (i < 0) ToolResult(false, "没找到这个模板，未删")
+                        else {
+                            val gone = items.removeAt(i).first; save(items)
+                            ToolResult(true, "已删模板：" + gone)
+                        }
+                    }
+                    "我的回复模板" in t -> if (items.isEmpty())
+                        ToolResult(true, "还没存模板，如「存回复模板 地址：…」")
+                    else ToolResult(true, "回复模板：\n" +
+                        items.mapIndexed { i, it ->
+                            (i + 1).toString() + ". " + it.first + "：" +
+                                it.second.take(40)
+                        }.joinToString("\n"))
+                    else -> {
+                        val arg = t.replace("快捷回复", "").trim()
+                            .trim('：', ':', ' ')
+                        val i = if (arg.isEmpty()) -1 else pick(arg)
+                        if (i < 0) ToolResult(false,
+                            "没找到这个模板，先说「我的回复模板」看编号")
+                        else {
+                            val cm = ctx.getSystemService(
+                                Context.CLIPBOARD_SERVICE)
+                                as android.content.ClipboardManager
+                            cm.setPrimaryClip(android.content.ClipData
+                                .newPlainText("Aperio", items[i].second))
+                            ToolResult(true, "模板「" + items[i].first +
+                                "」已复制到剪贴板，去聊天里粘贴发送")
+                        }
+                    }
+                }
+            })),
+            pack("textcrypto", "文本加密", listOf(
+                SimpleTool("加密文字", "text_encrypt",
+                    "用口令加密一段文字（本机 AES，口令丢了找不回）",
+                    listOf("加密文字", "加密这段")) { _, t ->
+                    val m = Regex("口令[:：]\\s*(\\S+)\\s+内容[:：]\\s*(.+)",
+                        RegexOption.DOT_MATCHES_ALL).find(t)
+                    if (m == null) ToolResult(false,
+                        "这样说：「加密文字 口令：abc 内容：要加密的话」")
+                    else try {
+                        val salt = ByteArray(16).also {
+                            java.security.SecureRandom().nextBytes(it) }
+                        val iv = ByteArray(12).also {
+                            java.security.SecureRandom().nextBytes(it) }
+                        val spec = javax.crypto.spec.PBEKeySpec(
+                            m.groupValues[1].toCharArray(), salt, 100_000, 256)
+                        val keyBytes = javax.crypto.SecretKeyFactory
+                            .getInstance("PBKDF2WithHmacSHA256")
+                            .generateSecret(spec).encoded
+                        val cipher = javax.crypto.Cipher
+                            .getInstance("AES/GCM/NoPadding")
+                        cipher.init(javax.crypto.Cipher.ENCRYPT_MODE,
+                            javax.crypto.spec.SecretKeySpec(keyBytes, "AES"),
+                            javax.crypto.spec.GCMParameterSpec(128, iv))
+                        val ct = cipher.doFinal(
+                            m.groupValues[2].trim().toByteArray(Charsets.UTF_8))
+                        val packed = android.util.Base64.encodeToString(
+                            salt + iv + ct, android.util.Base64.NO_WRAP)
+                        ToolResult(true, "密文（口令丢了找不回，自己记好口令）：\n" +
+                            "AP2ENC1:" + packed)
+                    } catch (_: Exception) {
+                        ToolResult(false, "加密失败，未生成密文")
+                    }
+                },
+                SimpleTool("解密文字", "text_decrypt",
+                    "用口令解密 AP2ENC1 密文",
+                    listOf("解密文字", "解密这段")) { _, t ->
+                    val m = Regex("口令[:：]\\s*(\\S+)\\s+密文[:：]\\s*(\\S+)")
+                        .find(t)
+                    if (m == null) ToolResult(false,
+                        "这样说：「解密文字 口令：abc 密文：AP2ENC1:…」")
+                    else try {
+                        val raw = android.util.Base64.decode(
+                            m.groupValues[2].removePrefix("AP2ENC1:"),
+                            android.util.Base64.NO_WRAP)
+                        if (raw.size <= 28) throw IllegalArgumentException("short")
+                        val salt = raw.copyOfRange(0, 16)
+                        val iv = raw.copyOfRange(16, 28)
+                        val ct = raw.copyOfRange(28, raw.size)
+                        val spec = javax.crypto.spec.PBEKeySpec(
+                            m.groupValues[1].toCharArray(), salt, 100_000, 256)
+                        val keyBytes = javax.crypto.SecretKeyFactory
+                            .getInstance("PBKDF2WithHmacSHA256")
+                            .generateSecret(spec).encoded
+                        val cipher = javax.crypto.Cipher
+                            .getInstance("AES/GCM/NoPadding")
+                        cipher.init(javax.crypto.Cipher.DECRYPT_MODE,
+                            javax.crypto.spec.SecretKeySpec(keyBytes, "AES"),
+                            javax.crypto.spec.GCMParameterSpec(128, iv))
+                        ToolResult(true, "原文：\n" + String(
+                            cipher.doFinal(ct), Charsets.UTF_8))
+                    } catch (_: Exception) {
+                        ToolResult(false, "解密失败：口令不对或密文不完整")
+                    }
+                })),
+            pack("filezip", "文件压缩", listOf(
+                // 解压放前面：「解压缩文件」含「压缩文件」，先匹配解压
+                SimpleTool("解压文件", "file_unzip",
+                    "把下载目录里的 zip 解压到同名文件夹",
+                    listOf("解压文件", "解压缩文件")) action@{ ctx, t ->
+                    val kw = t.replace("解压缩文件", "").replace("解压文件", "")
+                        .trim().trim('：', ':', ' ')
+                    val dir = Environment.getExternalStoragePublicDirectory(
+                        Environment.DIRECTORY_DOWNLOADS)
+                    val listed = dir.listFiles()
+                        ?: return@action ToolResult(false,
+                            "读不了下载目录：去设置→权限开「文件访问」再试")
+                    val src = listed.filter {
+                        it.isFile && it.extension.lowercase() == "zip" &&
+                            (kw.isEmpty() || kw.lowercase() in it.name.lowercase())
+                    }.maxByOrNull { it.lastModified() }
+                        ?: return@action ToolResult(false,
+                            "下载目录没找到 zip 文件" +
+                                if (kw.isNotEmpty()) "（带「" + kw + "」）" else "")
+                    try {
+                        val outDir = File(dir, src.nameWithoutExtension)
+                            .apply { mkdirs() }
+                        val base = outDir.canonicalPath
+                        var count = 0; var total = 0L
+                        java.util.zip.ZipInputStream(
+                            java.io.FileInputStream(src)).use { zip ->
+                            var e = zip.nextEntry
+                            while (e != null) {
+                                if (++count > 500)
+                                    throw IllegalStateException("too many")
+                                val target = File(outDir, e.name)
+                                // 防压缩包路径穿越，不写到文件夹外
+                                if (!target.canonicalPath.startsWith(
+                                        base + File.separator) &&
+                                    target.canonicalPath != base)
+                                    throw IllegalStateException("path")
+                                if (e.isDirectory) target.mkdirs()
+                                else {
+                                    target.parentFile?.mkdirs()
+                                    java.io.FileOutputStream(target).use { out ->
+                                        val buf = ByteArray(8192)
+                                        while (true) {
+                                            val n = zip.read(buf)
+                                            if (n < 0) break
+                                            total += n
+                                            if (total > 200L * 1024 * 1024)
+                                                throw IllegalStateException("big")
+                                            out.write(buf, 0, n)
+                                        }
+                                    }
+                                }
+                                zip.closeEntry(); e = zip.nextEntry
+                            }
+                        }
+                        if (count == 0) ToolResult(false,
+                            "这个 zip 是空的或已损坏：" + src.name)
+                        else ToolResult(true, "已解压 " + src.name + "（" +
+                            count + " 项）到下载目录/" + outDir.name)
+                    } catch (_: Exception) {
+                        ToolResult(false, "解压失败，压缩包可能损坏或过大")
+                    }
+                },
+                SimpleTool("压缩文件", "file_zip",
+                    "把下载目录里的文件打包成 zip",
+                    listOf("压缩文件", "打包文件")) action@{ ctx, t ->
+                    if (t.trim().startsWith("解"))
+                        return@action ToolResult(false,
+                            "这是解压，说「解压文件 名字」")
+                    val kw = t.replace("压缩文件", "").replace("打包文件", "")
+                        .trim().trim('：', ':', ' ')
+                    if (kw.isEmpty()) return@action ToolResult(false,
+                        "说清压哪个，如「压缩文件 报告」")
+                    val dir = Environment.getExternalStoragePublicDirectory(
+                        Environment.DIRECTORY_DOWNLOADS)
+                    val listed = dir.listFiles()
+                        ?: return@action ToolResult(false,
+                            "读不了下载目录：去设置→权限开「文件访问」再试")
+                    val src = listed.filter {
+                        it.isFile && it.extension.lowercase() != "zip" &&
+                            kw.lowercase() in it.name.lowercase()
+                    }.maxByOrNull { it.lastModified() }
+                        ?: return@action ToolResult(false,
+                            "下载目录没找到带「" + kw + "」的文件")
+                    try {
+                        val outFile = File(dir, src.nameWithoutExtension + ".zip")
+                        java.util.zip.ZipOutputStream(
+                            java.io.FileOutputStream(outFile)).use { zip ->
+                            zip.putNextEntry(
+                                java.util.zip.ZipEntry(src.name))
+                            java.io.FileInputStream(src).use { it.copyTo(zip) }
+                            zip.closeEntry()
+                        }
+                        ToolResult(true, "已打包 " + src.name + " → " +
+                            outFile.name + "（" + (outFile.length() / 1024) +
+                            "KB），在下载目录")
+                    } catch (_: Exception) {
+                        ToolResult(false, "打包失败，未生成 zip")
+                    }
+                })),
+            pack("displayctl", "亮度勿扰", listOf(
+                SimpleTool("屏幕亮度", "screen_brightness", "调屏幕亮度百分比",
+                    listOf("屏幕亮度", "亮度调到")) action@{ ctx, t ->
+                    val pct = Regex("(\\d{1,3})").find(t)?.groupValues?.get(1)
+                        ?.toIntOrNull()
+                        ?: return@action ToolResult(false,
+                            "说清亮度，如「亮度调到50」")
+                    if (!android.provider.Settings.System.canWrite(ctx)) {
+                        try {
+                            ctx.startActivity(Intent(
+                                android.provider.Settings
+                                    .ACTION_MANAGE_WRITE_SETTINGS,
+                                Uri.parse("package:" + ctx.packageName))
+                                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+                            ToolResult(false, "还没给「修改系统设置」权限：" +
+                                "已打开授权页，打开后回来再说一次，未调亮度")
+                        } catch (_: Exception) {
+                            ToolResult(false, "授权页打不开，未调亮度")
+                        }
+                    } else try {
+                        val cr = ctx.contentResolver
+                        android.provider.Settings.System.putInt(cr,
+                            android.provider.Settings.System
+                                .SCREEN_BRIGHTNESS_MODE,
+                            android.provider.Settings.System
+                                .SCREEN_BRIGHTNESS_MODE_MANUAL)
+                        android.provider.Settings.System.putInt(cr,
+                            android.provider.Settings.System.SCREEN_BRIGHTNESS,
+                            (pct.coerceIn(1, 100) * 255 / 100).coerceAtLeast(1))
+                        ToolResult(true, "亮度已调到 " + pct.coerceIn(1, 100) +
+                            "%（手动亮度，自动亮度已关）")
+                    } catch (_: Exception) {
+                        ToolResult(false, "亮度没调上，未执行")
+                    }
+                },
+                SimpleTool("勿扰蓝牙开关", "dnd_bluetooth",
+                    "开关勿扰模式/蓝牙（蓝牙关闭走系统设置）",
+                    listOf("打开勿扰", "关闭勿扰", "打开蓝牙", "关闭蓝牙"))
+                action@{ ctx, t ->
+                    when {
+                        "勿扰" in t -> {
+                            val nm = ctx.getSystemService(
+                                Context.NOTIFICATION_SERVICE)
+                                as android.app.NotificationManager
+                            if (!nm.isNotificationPolicyAccessGranted) {
+                                try {
+                                    ctx.startActivity(Intent(
+                                        android.provider.Settings
+                                            .ACTION_NOTIFICATION_POLICY_ACCESS_SETTINGS)
+                                        .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+                                    ToolResult(false, "还没给勿扰权限：" +
+                                        "已打开授权页，允许 Aperio 后再说一次，未开关")
+                                } catch (_: Exception) {
+                                    ToolResult(false, "授权页打不开，未执行")
+                                }
+                            } else try {
+                                val on = "打开" in t
+                                nm.setInterruptionFilter(if (on)
+                                    android.app.NotificationManager
+                                        .INTERRUPTION_FILTER_PRIORITY
+                                else android.app.NotificationManager
+                                    .INTERRUPTION_FILTER_ALL)
+                                ToolResult(true, if (on) "勿扰已打开" else "勿扰已关闭")
+                            } catch (_: Exception) {
+                                ToolResult(false, "勿扰没开关成功，未执行")
+                            }
+                        }
+                        "打开蓝牙" in t && "设置" !in t -> try {
+                            val adapter = (ctx.getSystemService(
+                                Context.BLUETOOTH_SERVICE)
+                                as? android.bluetooth.BluetoothManager)?.adapter
+                            if (adapter == null)
+                                ToolResult(false, "这台手机没蓝牙")
+                            else if (adapter.isEnabled)
+                                ToolResult(true, "蓝牙本来就开着")
+                            else {
+                                ctx.startActivity(Intent(
+                                    android.bluetooth.BluetoothAdapter
+                                        .ACTION_REQUEST_ENABLE)
+                                    .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+                                ToolResult(true,
+                                    "已弹出系统蓝牙开启确认，点允许就开")
+                            }
+                        } catch (_: Exception) {
+                            ToolResult(false, "蓝牙开启弹窗打不开，未执行")
+                        }
+                        else -> try {
+                            // 新系统不许应用直接关蓝牙，诚实跳设置手动关
+                            ctx.startActivity(Intent(
+                                android.provider.Settings.ACTION_BLUETOOTH_SETTINGS)
+                                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+                            ToolResult(true,
+                                "新系统不让应用直接关蓝牙，已打开蓝牙设置，手动关一下")
+                        } catch (_: Exception) {
+                            ToolResult(false, "蓝牙设置打不开，未执行")
+                        }
+                    }
+                })),
+            pack("pomodoro", "番茄计时", listOf(SimpleTool("番茄计时",
+                "pomodoro_timer", "计时/番茄钟，到点通知提醒（不是闹钟）",
+                listOf("番茄钟", "开始计时", "计时提醒我")) action@{ ctx, t ->
+                if ("闹钟" in t) return@action ToolResult(false,
+                    "闹钟功能已去掉，未设置。计时请说「番茄钟25分钟」")
+                val mins = Regex("(\\d{1,3})\\s*分钟").find(t)
+                    ?.groupValues?.get(1)?.toIntOrNull()
+                    ?: if ("番茄钟" in t) 25 else null
+                if (mins == null || mins !in 1..180)
+                    return@action ToolResult(false,
+                        "说清分钟数，如「番茄钟25分钟」或「开始计时10分钟」（1-180分钟）")
+                val am = ctx.getSystemService(Context.ALARM_SERVICE)
+                    as? android.app.AlarmManager
+                    ?: return@action ToolResult(false, "系统定时服务不可用，未计时")
+                if (Build.VERSION.SDK_INT >= 31 && !am.canScheduleExactAlarms())
+                    return@action ToolResult(false,
+                        "准时提醒权限没开，计时没设上。请在系统设置→应用→" +
+                            "Aperio→闹钟和提醒里打开")
+                try {
+                    // 复用提醒的到点通知通路（同一接收器/清单），不另造一套
+                    val at = System.currentTimeMillis() + mins * 60_000L
+                    val fire = android.app.PendingIntent.getBroadcast(
+                        ctx, (at % Int.MAX_VALUE).toInt(),
+                        Intent(ctx, AlarmReceiver::class.java)
+                            .putExtra("title", "计时结束")
+                            .putExtra("at", at)
+                            .putExtra("label", mins.toString() + " 分钟到了"),
+                        android.app.PendingIntent.FLAG_UPDATE_CURRENT or
+                            android.app.PendingIntent.FLAG_IMMUTABLE)
+                    am.setExactAndAllowWhileIdle(
+                        android.app.AlarmManager.RTC_WAKEUP, at, fire)
+                    ReminderStore.add(ctx, at)
+                    val warn = if (Build.VERSION.SDK_INT >= 33 &&
+                        ctx.checkSelfPermission(
+                            android.Manifest.permission.POST_NOTIFICATIONS) !=
+                        android.content.pm.PackageManager.PERMISSION_GRANTED)
+                        "。但通知权限还没给，到点可能不弹" else ""
+                    ToolResult(true, "开始计时 " + mins + " 分钟，" +
+                        SimpleDateFormat("HH:mm", Locale.CHINA)
+                            .format(Date(at)) + " 到点提醒" + warn)
+                } catch (_: Exception) {
+                    ToolResult(false, "计时没设上，检查提醒权限")
+                }
+            })),
+            pack("lifecalc", "生活计算", listOf(SimpleTool("生活计算",
+                "life_calc", "BMI/油耗/房贷月供",
+                listOf("算BMI", "算bmi", "算油耗", "房贷月供"),
+                Risk.SAFE) action@{ _, t ->
+                fun num(p: String) = Regex(p).find(t)?.groupValues?.get(1)
+                    ?.toDoubleOrNull()
+                fun fmt(v: Double, d: Int = 1) =
+                    String.format(Locale.CHINA, "%." + d + "f", v)
+                when {
+                    "油耗" in t -> {
+                        val km = num("(\\d+(?:\\.\\d+)?)\\s*公里")
+                        val liter = num("(\\d+(?:\\.\\d+)?)\\s*升")
+                        if (km == null || liter == null || km <= 0)
+                            ToolResult(false,
+                                "这样说：「算油耗 500公里用了35升」")
+                        else ToolResult(true, "百公里油耗约 " +
+                            fmt(liter / km * 100) + " 升")
+                    }
+                    "房贷" in t -> {
+                        val wan = num("(\\d+(?:\\.\\d+)?)\\s*万")
+                        val yuan = num("(\\d+(?:\\.\\d+)?)\\s*元")
+                        val years = num("(\\d+)\\s*年")?.toInt()
+                        val rate = num("(\\d+(?:\\.\\d+)?)\\s*%")
+                        val principal = wan?.times(10000) ?: yuan
+                        if (principal == null || years == null ||
+                            rate == null || years !in 1..50)
+                            ToolResult(false, "这样说：「房贷月供 100万30年利率3.1%」")
+                        else {
+                            val r = rate / 100 / 12
+                            val n = years * 12
+                            val monthly = if (r == 0.0) principal / n
+                            else principal * r * Math.pow(1 + r, n.toDouble()) /
+                                (Math.pow(1 + r, n.toDouble()) - 1)
+                            ToolResult(true, "等额本息月供约 " +
+                                fmt(monthly, 0) + " 元（本金 " +
+                                fmt(principal / 10000, 0) + " 万，" + years +
+                                " 年，年利率 " + rate + "%；总利息约 " +
+                                fmt((monthly * n - principal) / 10000) +
+                                " 万，银行实际以合同为准）")
+                        }
+                    }
+                    else -> {
+                        val hRaw = num("身高\\s*(\\d+(?:\\.\\d+)?)")
+                        val w = num("体重\\s*(\\d+(?:\\.\\d+)?)")
+                        if (hRaw == null || w == null || hRaw <= 0)
+                            ToolResult(false, "这样说：「算BMI 身高170体重65」")
+                        else {
+                            val h = if (hRaw > 3) hRaw / 100 else hRaw
+                            val bmi = w / (h * h)
+                            val level = when {
+                                bmi < 18.5 -> "偏瘦"
+                                bmi < 24 -> "正常"
+                                bmi < 28 -> "超重"
+                                else -> "肥胖"
+                            }
+                            ToolResult(true, "BMI " + fmt(bmi) + "（" + level +
+                                "，中国成人标准仅供参考）")
+                        }
+                    }
+                }
+            })),
             pack("shizuku", "Shizuku通道", listOf(SimpleTool("Shizuku命令",
                 "shizuku_cmd", "用 Shizuku 执行命令（确认后，仅用户明确要求时）",
                 listOf("Shizuku执行", "shizuku执行"),
@@ -1099,7 +2263,7 @@ object BuiltinPlugins {
         )
         // 插件清单里给一句"这样说",用户不用猜触发词
         val examples = mapOf(
-            "daily" to "这样说：现在几点", "web" to "这样说：搜索新闻",
+            "daily" to "这样说：现在几点 / 你有什么功能", "web" to "这样说：搜索新闻 / 搜一下…",
             "system" to "这样说：电量", "document" to "这样说：生成文档：内容",
             "notifications" to "这样说：最近通知",
             "terminal" to "这样说：终端执行 ls",
@@ -1107,7 +2271,7 @@ object BuiltinPlugins {
             "clipboard" to "这样说：读剪贴板",
             "devicectl" to "这样说：打开手电筒 / 音量调到50",
             "calc" to "这样说：计算 12*8", "notes" to "这样说：记一下 内容",
-            "phone" to "这样说：拨打10086 / 导航到火车站",
+            "phone" to "这样说：拨打10086 / 导航到火车站 / 查看附近的酒店",
             "media" to "这样说：暂停音乐 / 下一首",
             "screenshot" to "这样说：截屏保存",
             "webread" to "这样说：读链接 https://…",
@@ -1122,7 +2286,22 @@ object BuiltinPlugins {
             "netspeed" to "这样说：测网速",
             "deviceinfo" to "这样说：设备信息",
             "shizuku" to "这样说：Shizuku执行 id",
-            "root" to "这样说：根执行 id")
+            "root" to "这样说：根执行 id",
+            "todo" to "这样说：加待办 明天交电费 / 待办清单",
+            "habit" to "这样说：打卡 跑步 / 看打卡记录",
+            "translate" to "这样说：翻译一下 hello / 翻译成英文 你好",
+            "currency" to "这样说：100美元换人民币 / 美元汇率",
+            "calendarinfo" to "这样说：今天农历 / 下个假期",
+            "imagezip" to "这样说：压缩图片",
+            "usagestats" to "这样说：应用使用时长",
+            "netinfo" to "这样说：WiFi信息 / 蓝牙设备",
+            "bookmarks" to "这样说：收藏网址 官网 https://… / 我的网址收藏",
+            "quickreply" to "这样说：存回复模板 地址：… / 快捷回复 地址",
+            "textcrypto" to "这样说：加密文字 口令：abc 内容：…",
+            "filezip" to "这样说：压缩文件 报告 / 解压文件 报告",
+            "displayctl" to "这样说：亮度调到50 / 打开勿扰",
+            "pomodoro" to "这样说：番茄钟25分钟 / 开始计时10分钟",
+            "lifecalc" to "这样说：算BMI 身高170体重65 / 房贷月供 100万30年利率3.1%")
         val essentialIds = setOf("daily", "system")
         val removed = store.removedPlugins()
         val disabled = store.pluginDisabled()

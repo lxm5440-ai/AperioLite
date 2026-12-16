@@ -26,6 +26,7 @@ import android.webkit.ValueCallback
 import android.webkit.WebChromeClient
 import android.webkit.WebResourceError
 import android.webkit.WebResourceRequest
+import android.webkit.WebResourceResponse
 import android.webkit.WebSettings
 import android.webkit.WebStorage
 import android.webkit.WebView
@@ -104,8 +105,11 @@ object MuseWeb {
         val prefs = context.getSharedPreferences(
             PREFS_NAME, Context.MODE_PRIVATE)
         val web = WebView(context)
-        // 干净全屏：无白底边框、无滚动条/边缘拉伸光晕，像应用内页面不像浏览器
-        web.setBackgroundColor(Color.TRANSPARENT)
+        // 干净全屏：无滚动条/边缘拉伸光晕，像应用内页面不像浏览器。
+        // 底色必须不透明（与网页同为白）：透明底在部分 ROM 上动态内容
+        // （消息列表）不重绘，只剩头像和输入框、中间一片空白，
+        // 发出去的消息也看不见（2026-12-16 真机截图）。
+        web.setBackgroundColor(Color.WHITE)
         web.isVerticalScrollBarEnabled = false
         web.isHorizontalScrollBarEnabled = false
         web.overScrollMode = View.OVER_SCROLL_NEVER
@@ -113,17 +117,32 @@ object MuseWeb {
             javaScriptEnabled = true
             domStorageEnabled = true
             databaseEnabled = true
-            loadWithOverviewMode = true
+            // muse.ai 是移动网页应用：按页面自己的 viewport 排版，
+            // 不要概览缩放（那是给桌面页的，会把消息区缩没/错位）；
+            // 字号固定 100，不跟系统大字体把布局撑坏；应用式页面不给缩放
+            loadWithOverviewMode = false
             useWideViewPort = true
-            builtInZoomControls = true
+            textZoom = 100
+            builtInZoomControls = false
             displayZoomControls = false
             mediaPlaybackRequiresUserGesture = false
             mixedContentMode = WebSettings.MIXED_CONTENT_COMPATIBILITY_MODE
+            cacheMode = WebSettings.LOAD_DEFAULT
             @Suppress("DEPRECATION")
             saveFormData = false
-            // 去掉 WebView 标识，免得登录页把内置网页拦下来
-            userAgentString = userAgentString.replace("; wv", "")
+            // 去掉 WebView 标识（; wv 和 Version/4.0 都是），
+            // 免得站点按 WebView 降级、实时消息不推
+            userAgentString = userAgentString
+                .replace("; wv", "").replace("Version/4.0 ", "")
         }
+        // 旧版缓存的网页外壳可能与新版接口对不上、消息区空白：
+        // 本版一次性清 HTTP 缓存（不清 Cookie/登录），之后照常缓存
+        if (!prefs.getBoolean("web_cache_fix_54", false)) {
+            web.clearCache(true)
+            prefs.edit().putBoolean("web_cache_fix_54", true).apply()
+        }
+        // JS 定时器/实时连接别处于暂停态，否则新消息不推、发了不显示
+        web.resumeTimers()
         CookieManager.getInstance().setAcceptCookie(true)
         CookieManager.getInstance().setAcceptThirdPartyCookies(web, true)
         web.webViewClient = object : WebViewClient() {
@@ -146,11 +165,17 @@ object MuseWeb {
             }
 
             override fun onPageFinished(view: WebView?, url: String?) {
-                if (!url.isNullOrEmpty()) {
+                // 只记 muse.ai 自己的页面：登录跳转的中间页记下来，
+                // 下次直接打开它就会只剩外壳、看不到消息
+                if (isMusePage(url)) {
                     prefs.edit().putString(KEY_LAST_URL, url).apply()
                 }
                 // 登录 Cookie 立刻落盘，杀进程/重启也不丢
                 CookieManager.getInstance().flush()
+                // 页面好了就确保在跑并重绘一帧，防消息区停在空白
+                view?.onResume()
+                view?.resumeTimers()
+                view?.invalidate()
                 onNavChanged(view?.canGoBack() == true)
             }
 
@@ -160,6 +185,21 @@ object MuseWeb {
             ) {
                 if (request?.isForMainFrame == true) {
                     onNotice("Muse 网页打不开，检查网络（要开代理）后切回再切进来重试")
+                }
+            }
+
+            override fun onReceivedHttpError(
+                view: WebView?, request: WebResourceRequest?,
+                errorResponse: WebResourceResponse?
+            ) {
+                // 记下的旧页面失效（404/410 等）：回主页一次，
+                // 不停在只剩头像和输入框的空壳页；主页本身报错不循环
+                if (request?.isForMainFrame == true &&
+                    (errorResponse?.statusCode ?: 0) >= 400 &&
+                    request.url?.toString() != HOME_URL) {
+                    prefs.edit().remove(KEY_LAST_URL).apply()
+                    view?.loadUrl(HOME_URL)
+                    onNotice("刚才的页面失效了，已回 Muse 主页")
                 }
             }
 
@@ -229,9 +269,22 @@ object MuseWeb {
             onNotice(if (ok) "开始下载到「下载」文件夹"
                 else "下载打不开")
         }
+        // 只恢复 muse.ai 自己的页面；记下的是登录中间页/外站就回主页，
+        // 主页会进当前对话，消息都在，不停在空壳页
         val last = prefs.getString(KEY_LAST_URL, "").orEmpty()
-        web.loadUrl(if (last.startsWith("http")) last else HOME_URL)
+        web.loadUrl(if (isMusePage(last)) last else HOME_URL)
         return web
+    }
+
+    /** 是不是 muse.ai 自己的页面（登录/回调中间页不算）。 */
+    fun isMusePage(url: String?): Boolean {
+        if (url.isNullOrEmpty()) return false
+        val uri = runCatching { Uri.parse(url) }.getOrNull() ?: return false
+        val host = uri.host.orEmpty()
+        if (host != "muse.ai" && !host.endsWith(".muse.ai")) return false
+        val path = uri.path.orEmpty().lowercase()
+        return !path.contains("login") && !path.contains("auth") &&
+            !path.contains("callback")
     }
 
     /** 网页文件上传的待回填回调，宿主选完文件后取走回填。 */
@@ -287,9 +340,12 @@ abstract class BaseBrowserActivity : ComponentActivity() {
         runCatching { WebView.setDataDirectorySuffix(dataSuffix) }
         title = titleText
         setContentView(buildUi())
-        // 回到上次停留的页面；没记录（第一次）打开主页
+        // 回到上次停留的页面；没记录（第一次）打开主页。
+        // Muse 网页只恢复 muse.ai 自己的页面，登录中间页回主页
         val last = prefs.getString(KEY_LAST_URL, "").orEmpty()
-        web?.loadUrl(if (last.startsWith("http")) last else homeUrl)
+        val restore = last.startsWith("http") &&
+            (trustedMicHost == null || MuseWeb.isMusePage(last))
+        web?.loadUrl(if (restore) last else homeUrl)
     }
 
     private fun buildUi(): View {
@@ -364,23 +420,37 @@ abstract class BaseBrowserActivity : ComponentActivity() {
             LinearLayout.LayoutParams.MATCH_PARENT, dp(3)))
 
         val wv = WebView(this).apply {
+            // Muse 页同内嵌版：白底不透明、按页面 viewport 排版、
+            // 不概览缩放，防消息区空白；通用浏览器保持桌面页概览
+            if (trustedMicHost != null) setBackgroundColor(Color.WHITE)
             settings.javaScriptEnabled = true
             settings.domStorageEnabled = true
             settings.databaseEnabled = true
-            settings.loadWithOverviewMode = true
+            settings.loadWithOverviewMode = trustedMicHost == null
             settings.useWideViewPort = true
-            settings.builtInZoomControls = true
+            settings.textZoom = 100
+            settings.builtInZoomControls = trustedMicHost == null
             settings.displayZoomControls = false
             settings.mediaPlaybackRequiresUserGesture = false
             settings.mixedContentMode =
                 WebSettings.MIXED_CONTENT_COMPATIBILITY_MODE
             settings.saveFormData = false
-            // 去掉 WebView 标识，免得登录页把内置浏览器拦下来
-            settings.userAgentString =
-                settings.userAgentString.replace("; wv", "")
+            // 去掉 WebView 标识（; wv 和 Version/4.0 都是），
+            // 免得登录页把内置浏览器拦下来/按 WebView 降级
+            settings.userAgentString = settings.userAgentString
+                .replace("; wv", "").replace("Version/4.0 ", "")
             // 记住登录：接受 Cookie（含第三方，登录跳转要用），落盘保存
             CookieManager.getInstance().setAcceptCookie(true)
             CookieManager.getInstance().setAcceptThirdPartyCookies(this, true)
+            if (trustedMicHost != null) {
+                // 与内嵌版同一份空白修复：旧缓存外壳一次性清掉
+                // （不清 Cookie/登录），JS 定时器确保在跑
+                if (!prefs.getBoolean("web_cache_fix_54", false)) {
+                    clearCache(true)
+                    prefs.edit().putBoolean("web_cache_fix_54", true).apply()
+                }
+                resumeTimers()
+            }
             webViewClient = BrowserClient()
             webChromeClient = BrowserChrome()
             setDownloadListener { url, userAgent, contentDisposition, mime, _ ->
@@ -424,10 +494,20 @@ abstract class BaseBrowserActivity : ComponentActivity() {
         override fun onPageFinished(view: WebView?, url: String?) {
             if (!url.isNullOrEmpty()) {
                 addressBar?.setText(url)
-                prefs.edit().putString(KEY_LAST_URL, url).apply()
+                // Muse 网页与对话内嵌共用这份记录：只记 muse.ai
+                // 自己的页面，登录中间页记下来会让内嵌页只剩空壳
+                if (trustedMicHost == null || MuseWeb.isMusePage(url)) {
+                    prefs.edit().putString(KEY_LAST_URL, url).apply()
+                }
             }
             // 登录 Cookie 立刻落盘，杀进程/重启也不丢
             CookieManager.getInstance().flush()
+            if (trustedMicHost != null) {
+                // 与内嵌版一致：确保在跑并重绘一帧，防消息区空白
+                view?.onResume()
+                view?.resumeTimers()
+                view?.invalidate()
+            }
             refreshNav()
         }
 
@@ -435,6 +515,21 @@ abstract class BaseBrowserActivity : ComponentActivity() {
             request: WebResourceRequest?, error: WebResourceError?) {
             if (request?.isForMainFrame == true) {
                 toast("网页打不开，检查网络（Muse 网页要开代理）")
+            }
+        }
+
+        override fun onReceivedHttpError(view: WebView?,
+            request: WebResourceRequest?,
+            errorResponse: WebResourceResponse?) {
+            // Muse 记下的旧页面失效（404/410 等）：回主页一次，
+            // 不停在只剩头像和输入框的空壳页；主页本身报错不循环
+            if (trustedMicHost != null &&
+                request?.isForMainFrame == true &&
+                (errorResponse?.statusCode ?: 0) >= 400 &&
+                request.url?.toString() != homeUrl) {
+                prefs.edit().remove(KEY_LAST_URL).apply()
+                view?.loadUrl(homeUrl)
+                toast("刚才的页面失效了，已回 Muse 主页")
             }
         }
 
