@@ -3426,7 +3426,7 @@ class MainActivity : ComponentActivity() {
                                 Column(Modifier.weight(1f)) {
                                     Text("Aperio", color = Ink, fontSize = 20.sp,
                                         fontWeight = FontWeight.Bold)
-                                    Text("v0.53.31 · 浅蓝水彩 · 本机优先的语音 AI 助手",
+                                    Text("v0.53.32 · 浅蓝水彩 · 本机优先的语音 AI 助手",
                                         color = SubInk, fontSize = 12.sp)
                                 }
                             }
@@ -3457,7 +3457,7 @@ class MainActivity : ComponentActivity() {
                             }
                             SectionCard("版本与更新", "") {
                             Row(verticalAlignment = Alignment.CenterVertically) {
-                            Text("Aperio v0.53.31（106）", color = Ink, fontSize = 15.sp,
+                            Text("Aperio v0.53.32（107）", color = Ink, fontSize = 15.sp,
                                 modifier = Modifier.weight(1f))
                             Text("检查更新", color = Accent, fontSize = 14.sp,
                                 modifier = Modifier.clickable {
@@ -3502,7 +3502,7 @@ class MainActivity : ComponentActivity() {
                                             notice = when {
                                                 latest == null ->
                                                     "检查更新失败：连不上 GitHub"
-                                                !newer -> "已是最新版 v0.53.31"
+                                                !newer -> "已是最新版 v0.53.32"
                                                 else -> "有新版 v" + latest +
                                                     "，已打开构建页"
                                             }
@@ -7260,7 +7260,7 @@ class MainActivity : ComponentActivity() {
                                     ),
                                     "其他" to listOf(
                                         Triple("log", "日志", ""),
-                                        Triple("about", "关于", "v0.53.31")
+                                        Triple("about", "关于", "v0.53.32")
                                     )
                                 ).forEach { (group, rows) ->
                                   androidx.compose.runtime.key(group) {

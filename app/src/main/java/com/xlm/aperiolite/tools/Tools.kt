@@ -690,8 +690,8 @@ class ScreenTool : Tool {
         val xml = runCatching { String(bytes, Charsets.UTF_8) }.getOrDefault("")
         fun attr(node: String, name: String): String =
             Regex(name + "=\"([^\"]*)\"").find(node)?.groupValues?.get(1)
-                ?.replace("&quot;", "\"").replace("&lt;", "<")
-                ?.replace("&gt;", ">").replace("&apos;", "'")
+                ?.replace("&quot;", "\"")?.replace("&lt;", "<")
+                ?.replace("&gt;", ">")?.replace("&apos;", "'")
                 ?.replace("&amp;", "&")?.trim().orEmpty()
         val boundsRe = Regex("bounds=\"\\[(\\d+),(\\d+)\\]\\[(\\d+),(\\d+)\\]\"")
         return Regex("<node\\b[^>]*>").findAll(xml).mapNotNull { m ->

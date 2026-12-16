@@ -71,3 +71,8 @@
 - 第一报错（静态审计定位）：`data/Data.kt` Store 类两个 companion object，Kotlin 只允许一个。启动优化新加的进程内缓存 companion 与原有账号 companion 撞车。
 - 修复（v0.53.31+106）：旧 companion 的 ACCOUNT_TYPES/CLOUD_AUTO_CHOICES 并入新 companion，删旧块；全仓 grep companion object 无其他同类重复（AccessServices 两个分属不同类，合法）。
 - 教训：给已有类加 companion 前先 grep 该类是否已有 companion，有则合并字段，不新开第二个。
+
+## v0.53.31 CI 失败（run 49704857669，commit 2404943）
+- 本地真实依赖实编定位 3 处 error：Data.kt importBackup 表达式函数末尾加 invalidateProfileCache() 顶掉返回值（return type mismatch Boolean/Any）；Tools.kt dumpNodes attr() 空安全链中途退回普通 `.replace` 两处（nullable receiver）。
+- 修复（v0.53.32+107）：invalidateProfileCache() 后加 true；两处补 `?.`。修后全仓实编 EXIT 0。
+- 教训：表达式函数末尾加副作用语句要保留返回值；`?.` 链每一步都保持 `?.` 或先 orEmpty()。

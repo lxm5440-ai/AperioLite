@@ -2212,6 +2212,7 @@ class Store(ctx: Context) {
                 editor.commit()
                 // 备份导入直写了配置键，进程内缓存必须失效，下次读重新解析
                 invalidateProfileCache()
+                true
             }
         }
     } catch (_: Exception) { false }
