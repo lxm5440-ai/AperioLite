@@ -61,25 +61,35 @@ object ShizukuChannel {
             "已启动未授权：点「请求授权」，在 Shizuku 弹窗里允许 Aperio")
     }
 
-    /** 二进制输出版（截屏 PNG / 界面树 XML），失败返回 null 不假装。 */
-    fun runShellBytes(cmd: String, timeoutSec: Long = 20): ByteArray? {
-        if (!authorized()) return null
-        val c = cls() ?: return null
+    fun runShellBytes(cmd: String,
+                      timeoutSec: Long = ShellTimeouts.SHELL_BYTES_SEC): ByteArray? =
+        runShellBytesResult(cmd, timeoutSec).second
+
+    /** (是否真执行成功, 输出字节)；成功但输出超限时字节为 null，调用方不许换通道重跑。 */
+    fun runShellBytesResult(
+        cmd: String,
+        timeoutSec: Long = ShellTimeouts.SHELL_BYTES_SEC): Pair<Boolean, ByteArray?> {
+        if (!authorized()) return false to null
+        val c = cls() ?: return false to null
         val proc = runCatching {
-            val m = c.methods.firstOrNull { it.name == "newProcess" } ?: return null
+            val m = c.methods.firstOrNull { it.name == "newProcess" } ?: return false to null
             m.invoke(null, arrayOf("sh", "-c", cmd), null, null)
-        }.getOrNull() ?: return null
+        }.getOrNull() ?: return false to null
         return try {
             val input = proc.javaClass.getMethod("getInputStream")
-                .invoke(proc) as? InputStream ?: return null
+                .invoke(proc) as? InputStream ?: return false to null
             var bytes: ByteArray? = null
             val reader = Thread {
-                bytes = runCatching { input.readBytes() }.getOrNull()
+                bytes = runCatching {
+                    readCapped(input, 16 * 1024 * 1024)
+                }.getOrNull()
             }.apply { isDaemon = true; start() }
             Thread {
                 runCatching {
-                    (proc.javaClass.getMethod("getErrorStream").invoke(proc)
-                        as? InputStream)?.readBytes()
+                    val err = proc.javaClass.getMethod("getErrorStream")
+                        .invoke(proc) as? InputStream
+                    val buf = ByteArray(8192)
+                    while (err != null && err.read(buf) >= 0) { }
                 }
             }.apply { isDaemon = true; start() }
             val waitFor = proc.javaClass.methods.firstOrNull {
@@ -92,15 +102,15 @@ object ShizukuChannel {
             }
             if (!finished) {
                 runCatching { proc.javaClass.getMethod("destroy").invoke(proc) }
-                null
+                false to null
             } else {
-                reader.join(2000)
+                reader.join(ShellTimeouts.READER_JOIN_MS)
                 val code = runCatching {
                     proc.javaClass.getMethod("exitValue").invoke(proc) as? Int ?: -1
                 }.getOrDefault(-1)
-                if (code == 0) bytes else null
+                if (code == 0) true to bytes else false to null
             }
-        } catch (_: Exception) { null }
+        } catch (_: Exception) { false to null }
     }
 
     /**
@@ -108,7 +118,8 @@ object ShizukuChannel {
      * 该版本没有此方法就明说失败，不拿别的通道冒充。
      * 调用方必须先走确认闸门。
      */
-    fun runShell(cmd: String, timeoutSec: Long = 20): Pair<Boolean, String> {
+    fun runShell(cmd: String,
+                 timeoutSec: Long = ShellTimeouts.SHIZUKU_CMD_SEC): Pair<Boolean, String> {
         if (!authorized()) return false to
             "Shizuku 未授权或没启动，未执行：去设置→权限请求授权"
         val c = cls() ?: return false to "Shizuku 接口库缺失，未执行"
@@ -152,7 +163,8 @@ object ShizukuChannel {
                 runCatching { proc.javaClass.getMethod("destroy").invoke(proc) }
                 return false to "Shizuku 命令超时，已停"
             }
-            reader.join(1500); errReader.join(500)
+            reader.join(ShellTimeouts.READER_JOIN_SHORT_MS)
+            errReader.join(ShellTimeouts.READER_JOIN_ERR_MS)
             val code = runCatching {
                 proc.javaClass.getMethod("exitValue").invoke(proc) as? Int ?: -1
             }.getOrDefault(-1)

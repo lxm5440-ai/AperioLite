@@ -18,6 +18,8 @@ import android.provider.MediaStore
 import android.provider.OpenableColumns
 import android.view.KeyEvent
 import androidx.core.app.NotificationCompat
+import com.xlm.aperiolite.data.DEVICE_TOKEN_TTL_MS
+import com.xlm.aperiolite.data.DeviceTokenHash
 import com.xlm.aperiolite.data.HostDevice
 import com.xlm.aperiolite.data.PeerDevice
 import com.xlm.aperiolite.data.SidebarShortcut
@@ -34,7 +36,6 @@ import java.net.DatagramSocket
 import java.net.InetAddress
 import java.security.MessageDigest
 import java.security.SecureRandom
-import java.util.concurrent.TimeUnit
 
 /**
  * 设备互连：手机/平板之间局域网直连（同 WiFi），陌生人也能连——
@@ -57,6 +58,70 @@ object DeviceLink {
         MessageDigest.getInstance("SHA-256")
             .digest(text.toByteArray(Charsets.UTF_8))
             .joinToString("") { "%02x".format(it) }
+
+    /**
+     * 令牌哈希（主机端存）：新版带域分隔串，同一令牌在别的
+     * 场景算出的裸 sha256 不能拿来冒充设备令牌哈希；
+     * 旧版裸 sha256 只为兼容已配对设备，验证成功后自动升级。
+     * 不认识的算法返回 null（拒绝，不猜）。
+     */
+    fun tokenHash(token: String, algo: String): String? = when (algo) {
+        DeviceTokenHash.ALGO_DOMAIN_V2 ->
+            sha256("AP2-device-token-v2\n" + token)
+        DeviceTokenHash.ALGO_LEGACY -> sha256(token)
+        else -> null
+    }
+
+    fun newTokenHash(token: String): String =
+        tokenHash(token, DeviceTokenHash.ALGO_DOMAIN_V2)!!
+
+    /**
+     * 主机端验证设备令牌：常量时间逐个比（不提前退出，
+     * 不泄露哪台对上了），90 天到期校验，旧哈希/没记到期
+     * 的验证成功后顺手升级补记。返回 设备 to 错误种类
+     * （"" 成功 / "expired" 到期 / "invalid" 不对或已撤销）。
+     */
+    fun verifyHostToken(
+        store: Store, token: String
+    ): Pair<com.xlm.aperiolite.data.HostDevice?, String> {
+        if (token.isEmpty()) return null to "invalid"
+        val now = System.currentTimeMillis()
+        var matched: com.xlm.aperiolite.data.HostDevice? = null
+        for (d in store.loadHostDevices()) {
+            val candidate = tokenHash(token, d.tokenHashAlgo)
+                ?: continue
+            val eq = MessageDigest.isEqual(
+                candidate.toByteArray(Charsets.UTF_8),
+                d.tokenHash.lowercase().toByteArray(Charsets.UTF_8))
+            if (eq) matched = d
+        }
+        val device = matched ?: return null to "invalid"
+        val expiry = device.effectiveExpiresAt()
+        if (expiry > 0 && now > expiry) return null to "expired"
+        // 兼容升级：旧裸哈希换域分隔哈希；没记到期的补记
+        // （有配对时刻的按配对+90 天，上面已校验没过期；
+        // 都没有的从这次验证起算 90 天）
+        val upgraded = device.copy(
+            tokenHash = newTokenHash(token),
+            tokenHashAlgo = DeviceTokenHash.ALGO_DOMAIN_V2,
+            expiresAt = if (expiry > 0) expiry
+                else now + DEVICE_TOKEN_TTL_MS)
+        if (upgraded != device) {
+            store.saveHostDevices(store.loadHostDevices().map {
+                if (it.id == device.id) upgraded else it
+            })
+        }
+        return upgraded to ""
+    }
+
+    /** 客户端：对方给的令牌到期了没（0=旧配对未知，靠主机拒绝）。 */
+    fun peerExpired(peer: PeerDevice): Boolean =
+        peer.expiresAt > 0 &&
+            System.currentTimeMillis() > peer.expiresAt
+
+    fun expiredText(peer: PeerDevice): String =
+        "和「" + peer.name + "」的配对令牌已到期（90 天），" +
+            "重新扫码/输邀请码配对一次再试，未发送"
 
     fun newToken(): String {
         val b = ByteArray(24).also { SecureRandom().nextBytes(it) }
@@ -84,15 +149,26 @@ object DeviceLink {
             .toString()
 
     // ---------- 客户端 ----------
-    private fun client(readSec: Long = 30) = SharedHttp.base.newBuilder()
-        .connectTimeout(4, TimeUnit.SECONDS)
-        .readTimeout(readSec, TimeUnit.SECONDS)
-        .writeTimeout(60, TimeUnit.SECONDS)
-        .callTimeout(readSec + 30, TimeUnit.SECONDS).build()
+    // 局域网设备互连：读超时按调用方（传文件长/探活短），
+    // 其余走统一表思路收拢在这里一处，不再各调用点散设
+    private fun client(readSec: Long = 30) = SharedHttp.client(
+        connectSec = 4, readSec = readSec, writeSec = 60,
+        callSec = readSec + 30)
 
-    private fun req(peer: PeerDevice, path: String): Request.Builder =
-        Request.Builder().url("http://" + peer.address + path)
+    /**
+     * 地址只认 主机:端口：存档/恢复/扫码里塞 @、路径、空格
+     * 会把令牌/连接码发到别的地址（http://真机@evil/ 形状），
+     * 带凭据的请求发前一律先过这一关。
+     */
+    fun isValidPeerAddress(addr: String): Boolean =
+        addr.matches(Regex("[A-Za-z0-9.\\-]+:[0-9]{1,5}")) &&
+            addr.substringAfter(":").toIntOrNull() in 1..65535
+
+    private fun req(peer: PeerDevice, path: String): Request.Builder {
+        require(isValidPeerAddress(peer.address)) { "对方地址不对" }
+        return Request.Builder().url("http://" + peer.address + path)
             .header("X-AP2-Device-Token", peer.token)
+    }
 
     /** 解析服务端 JSON 回复：ok 才算成功，失败带服务端明说的原因。 */
     private fun parse(resp: okhttp3.Response): Pair<Boolean, JSONObject> {
@@ -120,6 +196,8 @@ object DeviceLink {
         if (addr.isEmpty() || code.trim().isEmpty())
             return false to "填对方地址和邀请码（或扫对方二维码）"
         if (!addr.contains(":")) addr += ":" + NodeServer.PORT
+        if (!isValidPeerAddress(addr))
+            return false to "对方地址不对：填对方的 IP 或 IP:8765"
         val body = JSONObject().put("code", code.trim())
             .put("id", store.deviceId).put("name", myName(store)).toString()
         return try {
@@ -134,7 +212,8 @@ object DeviceLink {
                     o.optString("id").ifEmpty { addr },
                     o.optString("name").ifEmpty { "对方设备" },
                     addr, o.optString("token"),
-                    System.currentTimeMillis())
+                    System.currentTimeMillis(),
+                    o.optLong("expiresAt"))
                 if (peer.token.isEmpty())
                     return false to "对方没发令牌，连接未完成"
                 store.savePeerDevices(
@@ -196,7 +275,9 @@ object DeviceLink {
         return found.entries.map { it.key to it.value }
     }
 
-    fun ping(store: Store, peer: PeerDevice): Pair<Boolean, String> = try {
+    fun ping(store: Store, peer: PeerDevice): Pair<Boolean, String> {
+        if (peerExpired(peer)) return false to expiredText(peer)
+        return try {
         client(6).newCall(req(peer, "/device/status").build())
             .execute().use { resp ->
                 val (ok, o) = parse(resp)
@@ -209,13 +290,16 @@ object DeviceLink {
                             o.optInt("battery") + "%" else ""
                 }
             }
-    } catch (_: Exception) {
-        false to "「" + peer.name + "」连不上：同一 WiFi、对方开着互连再试"
+        } catch (_: Exception) {
+            false to "「" + peer.name + "」连不上：同一 WiFi、对方开着互连再试"
+        }
     }
 
     /** 控制对方：kind 见 executeCommand。后台线程调用。 */
     fun sendCommand(store: Store, peer: PeerDevice, kind: String,
-                    text: String): Pair<Boolean, String> = try {
+                    text: String): Pair<Boolean, String> {
+        if (peerExpired(peer)) return false to expiredText(peer)
+        return try {
         val body = JSONObject().put("kind", kind)
             .put("text", text.take(2000)).toString()
         client(20).newCall(req(peer, "/device/command")
@@ -226,13 +310,17 @@ object DeviceLink {
             ok to o.optString(if (ok) "result" else "error")
                 .ifEmpty { if (ok) "对方已执行" else "对方拒绝执行" }
         }
-    } catch (_: Exception) {
-        false to "发不到「" + peer.name + "」：同一 WiFi、对方开着互连再试"
+        } catch (_: Exception) {
+            false to "发不到「" + peer.name + "」：同一 WiFi、对方开着互连再试"
+        }
     }
 
     /** 传文件给对方（先落临时文件再流式发，不整包进内存，上限 50MB）。 */
     fun uploadFile(ctx: Context, store: Store, peer: PeerDevice,
                    uri: Uri): Pair<Boolean, String> {
+        if (!isValidPeerAddress(peer.address))
+            return false to "对方地址不对，未传：重新配对再试"
+        if (peerExpired(peer)) return false to expiredText(peer)
         var name = "ap2-file"
         runCatching {
             ctx.contentResolver.query(uri, null, null, null, null)?.use { c ->
@@ -242,7 +330,9 @@ object DeviceLink {
                 }
             }
         }
-        val tmp = File(ctx.cacheDir, "device-upload.tmp")
+        // 临时文件名带随机后缀：并发传两个文件不互相踩
+        val tmp = File(ctx.cacheDir, "device-upload-" +
+            System.nanoTime() + ".tmp")
         try {
             var total = 0L
             ctx.contentResolver.openInputStream(uri)?.use { input ->
@@ -280,8 +370,9 @@ object DeviceLink {
     }
 
     /** 对方已收文件列表（名字+大小）。 */
-    fun listFiles(peer: PeerDevice): Pair<Boolean, List<Pair<String, Long>>> =
-        try {
+    fun listFiles(peer: PeerDevice): Pair<Boolean, List<Pair<String, Long>>> {
+        if (peerExpired(peer)) return false to emptyList()
+        return try {
             client(10).newCall(req(peer, "/device/files").build())
                 .execute().use { resp ->
                     val (ok, o) = parse(resp)
@@ -293,10 +384,15 @@ object DeviceLink {
                     }.filter { it.first.isNotEmpty() }
                 }
         } catch (_: Exception) { false to emptyList() }
+    }
 
     /** 从对方下载一个已收文件到本机下载/Aperio互连。 */
     fun downloadFile(ctx: Context, peer: PeerDevice,
-                     name: String): Pair<Boolean, String> = try {
+                     name: String): Pair<Boolean, String> {
+        if (!isValidPeerAddress(peer.address))
+            return false to "对方地址不对，未下载：重新配对再试"
+        if (peerExpired(peer)) return false to expiredText(peer)
+        return try {
         val url = "http://" + peer.address + "/device/file?name=" +
             java.net.URLEncoder.encode(name, "UTF-8")
         client(120).newCall(Request.Builder().url(url)
@@ -326,15 +422,26 @@ object DeviceLink {
                 if (total > MAX_FILE_BYTES) {
                     dest.delete(); return false to "文件超过 50MB，未下载"
                 }
+                // 声明长度与实收对不上=半截文件，不假装下完
+                if (body.contentLength() > 0 &&
+                    total != body.contentLength()) {
+                    dest.delete()
+                    return false to "文件没下完整，未保存，再试一次"
+                }
+                if (total == 0L) {
+                    dest.delete(); return false to "对方发来的是空文件，未保存"
+                }
                 exportToDownloads(ctx, dest)
                 true to "已下载「" + dest.name + "」到下载/Aperio互连"
             }
-    } catch (_: Exception) {
-        false to "下载失败：连不上「" + peer.name + "」"
+        } catch (_: Exception) {
+            false to "下载失败：连不上「" + peer.name + "」"
+        }
     }
 
     /** 发一段文字到对方（通知栏+对方任务队列留档）。 */
     fun sendText(peer: PeerDevice, text: String): Pair<Boolean, String> {
+        if (peerExpired(peer)) return false to expiredText(peer)
         if (text.isBlank()) return false to "先写要发的内容"
         return try {
             val body = JSONObject().put("what", "text")
@@ -354,6 +461,7 @@ object DeviceLink {
     /** 同步：把我的剪贴板发给对方 / 取对方剪贴板到我的。 */
     fun syncClipboard(ctx: Context, peer: PeerDevice,
                       sendMine: Boolean): Pair<Boolean, String> {
+        if (peerExpired(peer)) return false to expiredText(peer)
         return try {
             if (sendMine) {
                 val cm = ctx.getSystemService(Context.CLIPBOARD_SERVICE)
@@ -400,6 +508,7 @@ object DeviceLink {
     /** 同步收藏+快捷：先拉对方合并进我的，再把合并结果推回对方（并集，不覆盖）。 */
     fun syncFavoritesShortcuts(store: Store,
                                peer: PeerDevice): Pair<Boolean, String> {
+        if (peerExpired(peer)) return false to expiredText(peer)
         return try {
             val pulled = client(15)
                 .newCall(req(peer, "/device/sync?what=favorites-shortcuts")
@@ -463,9 +572,11 @@ object DeviceLink {
                     o.optString("arg").take(500))
             }
         } ?: emptyList()
+        // 快捷总数封顶：同步权限的设备也不能一次塞几千条进来
         val added = theirSc.filter {
             (it.kind + "|" + it.target + "|" + it.title) !in known
-        }
+        }.distinctBy { it.id }
+            .take((100 - mySc.size).coerceAtLeast(0))
         if (added.isNotEmpty()) store.saveShortcuts(mySc + added)
         return (mergedFav.size - myFav.size).coerceAtLeast(0) to added.size
     }
@@ -649,7 +760,7 @@ object DeviceLink {
                 else -> false to "不支持的控制命令：" + kind
             }
         } catch (e: Exception) {
-            false to "对方执行失败：" + (e.message ?: "未知原因")
+            false to "对方执行失败：" + ErrorText.of(e, "未知原因")
         }
     }
 
@@ -676,7 +787,9 @@ object DeviceLink {
     fun safeName(raw: String): String {
         val base = raw.substringAfterLast("/").substringAfterLast("\\")
             .replace(Regex("[\\u0000-\\u001f]"), "_").trim()
-        return base.ifEmpty { "ap2-file" }.take(120)
+        val clean = base.trim('.', ' ')
+        return clean.ifEmpty { "ap2-file" }.take(120)
+            .trim('.', ' ').ifEmpty { "ap2-file" }
     }
 
     fun uniqueFile(dir: File, name: String): File {

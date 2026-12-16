@@ -1,0 +1,143 @@
+package com.xlm.aperiolite
+
+import com.xlm.aperiolite.backup.GithubBackup
+import com.xlm.aperiolite.core.Channel
+import com.xlm.aperiolite.core.ChannelPolicy
+import com.xlm.aperiolite.core.ChannelState
+import com.xlm.aperiolite.core.ChannelStatus
+import com.xlm.aperiolite.core.Need
+import com.xlm.aperiolite.core.AutoToolRouter
+import com.xlm.aperiolite.data.ModelCapabilities
+import com.xlm.aperiolite.data.ModelToolSupport
+import org.json.JSONObject
+import com.xlm.aperiolite.data.AutoMemory
+import com.xlm.aperiolite.data.MemoryItem
+import com.xlm.aperiolite.data.Msg
+import com.xlm.aperiolite.data.historyForModel
+import com.xlm.aperiolite.data.msgTraceDurationMs
+import com.xlm.aperiolite.data.msgTraceSteps
+import com.xlm.aperiolite.voice.HeardText
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+/** 外部评审 1/2/3/4 条纯逻辑回归：历史截断、命令通道、备份到期、流式判定。 */
+class ReviewFixTest {
+
+    @Test fun historyTruncationKeepsRecentAndDropsLeadingAssistant() {
+        val msgs = (1..50).flatMap {
+            listOf(Msg("user", "问$it"), Msg("assistant", "答$it"))
+        }
+        val out = historyForModel(msgs, maxMsgs = 30, maxChars = 100_000)
+        assertTrue(out.size <= 30)
+        assertEquals("user", out.first().role)
+        assertEquals("答50", out.last().text)
+    }
+
+    @Test fun shellNeverFallsBackToAccessibility() {
+        assertEquals(listOf(Channel.ROOT, Channel.SHIZUKU),
+            ChannelPolicy.order(Need.SHELL))
+        val onlyAccessibility = listOf(
+            ChannelStatus(Channel.ACCESSIBILITY, ChannelState.READY, ""))
+        val pick = ChannelPolicy.pick(Need.SHELL, onlyAccessibility)
+        assertTrue(pick is ChannelPolicy.Pick.NeedGuide)
+    }
+
+    @Test fun shortGreetingSkipsToolRouterButActionDoesNot() {
+        assertTrue(AutoToolRouter.shouldSkipRouter("你好"))
+        assertTrue(AutoToolRouter.shouldSkipRouter("谢谢你的帮助"))
+        assertTrue(AutoToolRouter.shouldSkipRouter("在吗"))
+        assertFalse(AutoToolRouter.shouldSkipRouter("帮我打开微信"))
+        assertFalse(AutoToolRouter.shouldSkipRouter("今天天气怎么样"))
+        assertFalse(AutoToolRouter.shouldSkipRouter("查一下附近酒店"))
+    }
+
+    @Test fun backupDueLogic() {
+        val day = 24L * 60 * 60 * 1000
+        assertFalse(GithubBackup.isDue(0, 0, 10 * day))
+        assertTrue(GithubBackup.isDue(0, 7, 10 * day))
+        assertFalse(GithubBackup.isDue(9 * day, 7, 10 * day))
+        assertTrue(GithubBackup.isDue(1 * day, 7, 10 * day))
+        assertTrue(GithubBackup.isDue(20 * day, 7, 10 * day)) // 未来时间视为到期
+    }
+
+    @Test fun replyTraceParsesAndStripsForModel() {
+        val trace = "1000\t收到你的话\n2500\t调用工具「找文件」（find_file）" +
+            "\nbad-line\n0\t坏时刻\n4000\t执行完成"
+        val steps = msgTraceSteps(trace)
+        assertEquals(3, steps.size)
+        assertEquals(1000L, steps.first().first)
+        assertEquals(3000L, msgTraceDurationMs(trace))
+        assertEquals(0L, msgTraceDurationMs("1000\t只有一步"))
+        // 过程只给用户看：喂模型的历史剥掉时间和过程
+        val out = historyForModel(listOf(
+            Msg("user", "找 apk", at = 1000L),
+            Msg("assistant", "找到了", at = 4000L, trace = trace)))
+        assertTrue(out.all { it.at == 0L && it.trace.isEmpty() })
+        assertEquals("找到了", out.last().text)
+    }
+
+    @Test fun modelContextParsedFromMetadataShapes() {
+        assertEquals(262144L, ModelCapabilities.contextFromJson(
+            JSONObject("{\"context_length\":262144}")))
+        assertEquals(131072L, ModelCapabilities.contextFromJson(
+            JSONObject("{\"max_model_len\":\"131072\"}")))
+        assertEquals(1048576L, ModelCapabilities.contextFromJson(
+            JSONObject("{\"inputTokenLimit\":1048576}")))
+        assertEquals(200000L, ModelCapabilities.contextFromJson(
+            JSONObject("{\"top_provider\":{\"context_length\":200000}}")))
+        // 输出上限不是上下文，不能冒充
+        assertEquals(0L, ModelCapabilities.contextFromJson(
+            JSONObject("{\"max_tokens\":8192}")))
+        assertEquals(0L, ModelCapabilities.contextFromJson(JSONObject("{}")))
+    }
+
+    @Test fun heardTextFixesHomophonesAndPicksCandidate() {
+        assertEquals("打开微信", HeardText.normalize("嗯，小欧小欧打卡威信"))
+        assertEquals("打开抖音", HeardText.normalize("打开斗音"))
+        assertEquals("全部删除 apk 安装包",
+            HeardText.normalize("全部删掉 a p k 安转包"))
+        assertEquals("去高德地图搜附近酒店",
+            HeardText.normalize("那个去高得地图收一下附近酒店")
+                .replace("搜一下", "搜"))
+        // 正常聊天用词不乱改：打卡上班、全选文字
+        assertEquals("打卡上班", HeardText.normalize("打卡上班"))
+        assertEquals("全选文字", HeardText.normalize("全选文字"))
+        // 候选：置信度接近时选命中命令词的一条
+        assertEquals("打开微信", HeardText.pickBest(
+            listOf("打开威信", "打开微信"), floatArrayOf(0.9f, 0.85f)))
+    }
+
+    @Test fun streamUnsupportedDetection() {
+        assertTrue(ModelToolSupport.looksLikeStreamUnsupported(
+            400, "Streaming is not supported for this model"))
+        assertFalse(ModelToolSupport.looksLikeStreamUnsupported(
+            400, "model not found"))
+        assertFalse(ModelToolSupport.looksLikeStreamUnsupported(
+            500, "stream not supported"))
+    }
+
+    @Test fun memoryInstructionAlwaysFed() {
+        val memories = listOf(
+            MemoryItem(1, "以后回复简短点", 1000),
+            MemoryItem(2, "我住在杭州", 2000)
+        )
+        // 话题与指令无关，长期指令也要喂；无关事实不硬塞
+        val hint = AutoMemory.hintForModel("讲个笑话", memories)
+        assertTrue("以后回复简短点" in hint)
+        assertTrue("严格遵守" in hint)
+        assertFalse("我住在杭州" in hint)
+    }
+
+    @Test fun memoryExtractAndSlots() {
+        assertTrue(AutoMemory.extract("我女儿叫小花").isNotEmpty())
+        assertTrue(AutoMemory.extract("我生日是3月5号").isNotEmpty())
+        assertEquals("住址", AutoMemory.slotOf("我搬到上海了"))
+        assertEquals("住址", AutoMemory.slotOf("我住在杭州"))
+        assertEquals("称呼", AutoMemory.slotOf("以后叫我阿明"))
+        assertEquals("喝酒", AutoMemory.negationSubject("我不再喝酒了"))
+        assertTrue(AutoMemory.isInstruction("以后不要用英文"))
+        assertFalse(AutoMemory.isInstruction("我住在杭州"))
+    }
+}

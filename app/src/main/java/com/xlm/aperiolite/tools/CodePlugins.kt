@@ -1328,7 +1328,18 @@ object ScriptEngine {
 
     private fun hostCall(
         ctx: Context, plugin: CodePlugin, action: String, args: JSONObject
-    ): ToolResult = when (action) {
+    ): ToolResult {
+        // 运行时权限闸门：声明了 @permissions 的脚本只能用声明过的
+        // 能力。以前只在导入时静态扫描，host['http'+'Get'] 这类
+        // 拼写绕过扫描后运行时照样联网/开应用/写文件。
+        // 没声明的旧脚本（导入时已自动补声明）暂不拦，免得误伤
+        if (CodePluginStore.hasPermissionDeclaration(plugin.code) &&
+            action !in CodePluginStore.declaredPermissions(plugin.code)) {
+            return ToolResult(false, "代码插件没声明「" +
+                CodePluginStore.permissionLabel(action) +
+                "」权限，未执行；在代码头 @permissions 里补上再运行")
+        }
+        return when (action) {
         "open_app" -> {
             val app = args.optString("app").trim().take(30)
             if (app.isEmpty()) ToolResult(false, "没说清打开哪个应用，未执行")
@@ -1344,23 +1355,13 @@ object ScriptEngine {
         else -> ToolResult(false,
             "宿主不提供「" + action.take(30) + "」能力" +
                 "（删除/发送/付款/终端命令都不给脚本），未执行")
+        }
     }
 
-    /** 内网/回环地址不给脚本打：防脚本探路由器、局域网设备。 */
-    private fun isPrivateHost(host: String): Boolean {
-        val h = host.lowercase().trim('[', ']')
-        if (h == "localhost" || h.endsWith(".local") ||
-            h.endsWith(".lan") || h.endsWith(".home")) return true
-        if (h.contains(':'))  // IPv6 字面量
-            return h == "::1" || h.startsWith("fe80:") ||
-                h.startsWith("fc") || h.startsWith("fd")
-        val parts = h.split(".").map { it.toIntOrNull() }
-        if (parts.size != 4 || parts.any { it == null }) return false
-        val a = parts[0]!!; val b = parts[1]!!
-        return a == 10 || a == 127 || a == 0 ||
-            (a == 172 && b in 16..31) || (a == 192 && b == 168) ||
-            (a == 169 && b == 254)
-    }
+    /** 内网/回环不给脚本打：字面量（含整数/十六进制写法）
+     *  与域名解析结果都查，防脚本探路由器、局域网设备。 */
+    private fun isPrivateHost(host: String): Boolean =
+        com.xlm.aperiolite.data.HostGuard.resolvesToPrivate(host)
 
     private fun httpGet(url: String): ToolResult {
         if (!url.startsWith("https://"))

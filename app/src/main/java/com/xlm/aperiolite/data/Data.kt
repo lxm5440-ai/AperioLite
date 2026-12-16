@@ -8,6 +8,17 @@ import android.util.Base64
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
+import java.io.FileInputStream
+import java.io.FileOutputStream
+import java.nio.file.Files
+import java.nio.file.StandardCopyOption
+import java.text.SimpleDateFormat
+import java.util.Calendar
+import java.util.Date
+import java.util.Locale
+import java.util.concurrent.Executors
+import java.util.concurrent.atomic.AtomicInteger
+import java.util.concurrent.atomic.AtomicLong
 import java.security.KeyStore
 import java.security.UnrecoverableKeyException
 import javax.crypto.Cipher
@@ -15,7 +26,36 @@ import javax.crypto.KeyGenerator
 import javax.crypto.SecretKey
 import javax.crypto.spec.GCMParameterSpec
 
-data class Msg(val role: String, val text: String)
+/**
+ * 一条消息。at 是这条回复完成时刻（毫秒，0=旧记录没记，不编时间）；
+ * trace 是这条回复的详细过程（每行「时刻毫秒\t这一步干了什么」，
+ * 界面默认收起、点开才全展开），随消息存盘/备份，重启还在。
+ * trace 只给用户看，绝不喂回模型（historyForModel 会剥掉）。
+ */
+data class Msg(val role: String, val text: String,
+    val at: Long = 0L, val trace: String = "")
+
+/** 过程记录封顶：步数和字数都有限，免得长任务把历史撑爆。 */
+const val MAX_TRACE_CHARS = 6_000
+
+/** 解析过程记录成（时刻, 这一步）列表；坏行跳过，不整段陪葬。 */
+fun msgTraceSteps(trace: String): List<Pair<Long, String>> =
+    trace.lineSequence().mapNotNull { line ->
+        val tab = line.indexOf('\t')
+        if (tab <= 0) null else {
+            val at = line.substring(0, tab).toLongOrNull()
+            val what = line.substring(tab + 1).trim()
+            if (at == null || at <= 0L || what.isEmpty()) null
+            else at to what.take(300)
+        }
+    }.take(80).toList()
+
+/** 过程总耗时毫秒（首步到末步）；不足两步返回 0。 */
+fun msgTraceDurationMs(trace: String): Long {
+    val steps = msgTraceSteps(trace)
+    if (steps.size < 2) return 0L
+    return (steps.last().first - steps.first().first).coerceAtLeast(0L)
+}
 
 /** 接口地址归一：基础地址或完整 /chat/completions 都只拼一次。 */
 fun normalizeModelBaseUrl(raw: String): String {
@@ -39,27 +79,145 @@ data class SidebarShortcut(
  * level: open 只打开 / window 可小窗 / operate 可按授权操作（滑动点击返回）。 */
 data class ConnectedApp(val pkg: String, val label: String, val level: String)
 
-/** 设备互连：我连过的对方设备（令牌只存本机，配对时对方发的一次性换长期令牌）。 */
+/** 设备令牌有效期：配对/重连起 90 天，到期必须重新配对换新令牌。 */
+const val DEVICE_TOKEN_TTL_MS = 90L * 24 * 60 * 60 * 1000
+
+/** 主机端令牌哈希算法标识：旧版裸 sha256(令牌)，新版带域分隔。 */
+object DeviceTokenHash {
+    const val ALGO_LEGACY = "sha256"
+    const val ALGO_DOMAIN_V2 = "sha256-domain-v2"
+}
+
+/** 设备互连：我连过的对方设备（令牌只存本机，配对时对方发的一次性换长期令牌）。
+ *  expiresAt 是对方给的令牌到期时刻（0=旧配对没给，按未知处理，
+ *  主机端到期会拒绝并明说重新配对）。toString 脱敏：日志/报错
+ *  里打印 PeerDevice 不许带出令牌原文。 */
 data class PeerDevice(
     val id: String, val name: String, val address: String,
-    val token: String, val lastSeen: Long = 0
-)
+    val token: String, val lastSeen: Long = 0,
+    val expiresAt: Long = 0
+) {
+    override fun toString(): String =
+        "PeerDevice(id=" + id + ", name=" + name + ", address=" +
+            address + ", token=[已隐藏], lastSeen=" + lastSeen +
+            ", expiresAt=" + expiresAt + ")"
+}
 
-/** 设备互连：连过我的设备（只存令牌哈希，权限按设备开关，可撤销）。 */
+/** 设备互连：连过我的设备（只存令牌哈希，权限按设备开关，可撤销）。
+ *  tokenHashAlgo 标明哈希算法（旧数据没这字段按 sha256 兼容，
+ *  验证成功后自动升级成带域分隔的新哈希）；expiresAt 到期时刻
+ *  （0=旧数据没记，按 pairedAt+90 天算，pairedAt 也没有的
+ *  首次验证成功时补记 now+90 天）。toString 不带哈希原文。 */
 data class HostDevice(
     val id: String, val name: String, val tokenHash: String,
     val files: Boolean = true, val control: Boolean = true,
     val sync: Boolean = true, val pairedAt: Long = 0,
-    val lastSeen: Long = 0
-)
+    val lastSeen: Long = 0,
+    val tokenHashAlgo: String = DeviceTokenHash.ALGO_LEGACY,
+    val expiresAt: Long = 0
+) {
+    /** 实际到期时刻：记了 expiresAt 用它，没记按配对时刻+90 天，
+     *  都没有返回 0（未知，首次验证成功时补记）。 */
+    fun effectiveExpiresAt(): Long = when {
+        expiresAt > 0 -> expiresAt
+        pairedAt > 0 -> pairedAt + DEVICE_TOKEN_TTL_MS
+        else -> 0L
+    }
 
-/** 工作页：聊天长按转工作时带上下文新建，只住在工作区里，不是分组。 */
+    override fun toString(): String =
+        "HostDevice(id=" + id + ", name=" + name +
+            ", tokenHash=[已隐藏], algo=" + tokenHashAlgo +
+            ", files=" + files + ", control=" + control +
+            ", sync=" + sync + ", pairedAt=" + pairedAt +
+            ", lastSeen=" + lastSeen + ", expiresAt=" + expiresAt + ")"
+}
+
+/**
+ * 工作页：聊天长按转工作时带上下文新建，只住在工作区里，不是分组。
+ * 创建时间以 epoch 毫秒 [createdAtMs] 为准（可排序/算时长）；
+ * [createdAt] 是兼容旧版的显示字符串（「M月d日 HH:mm」），
+ * 旧数据只有字符串时解析补出毫秒，新数据两份都存、降级旧版也能读。
+ * 界面新建请用 [create]，显示请用 [createdAtText]。
+ */
 data class WorkPage(
     val id: Long,
     val title: String,
     val createdAt: String,
-    val context: List<Msg>
-)
+    val context: List<Msg>,
+    val createdAtMs: Long = parseWorkCreatedAtMs(createdAt)
+) {
+    /** 显示用创建时间：优先按毫秒格式化，毫秒缺失退回旧字符串。 */
+    fun createdAtText(): String =
+        if (createdAtMs > 0L) formatWorkCreatedAt(createdAtMs)
+        else createdAt
+
+    companion object {
+        /** 新建工作页：毫秒与显示字符串同源，不再各写一份对不上。 */
+        fun create(id: Long, title: String, context: List<Msg>,
+                   nowMs: Long = System.currentTimeMillis()): WorkPage =
+            WorkPage(id, title, formatWorkCreatedAt(nowMs), context, nowMs)
+    }
+}
+
+fun formatWorkCreatedAt(ms: Long): String =
+    SimpleDateFormat("M月d日 HH:mm", Locale.CHINA).format(Date(ms))
+
+/**
+ * 旧创建时间字符串 → epoch 毫秒。兼容：纯数字 epoch（秒/毫秒）、
+ * 「yyyy-MM-dd HH:mm」「yyyy/M/d HH:mm」、「M月d日 HH:mm」
+ * （无年份按今年，解析出未来超过一天说明是去年的，退一年）。
+ * 解析不了返回 0，不编时间。
+ */
+fun parseWorkCreatedAtMs(raw: String,
+                         nowMs: Long = System.currentTimeMillis()): Long {
+    val s = raw.trim()
+    if (s.isEmpty()) return 0L
+    if (s.all { it.isDigit() }) {
+        val v = s.toLongOrNull() ?: return 0L
+        return when {
+            v >= 100_000_000_000L -> v
+            v >= 100_000_000L -> v * 1000L
+            else -> 0L
+        }
+    }
+    for (pattern in listOf("yyyy-MM-dd HH:mm:ss", "yyyy-MM-dd HH:mm",
+        "yyyy/M/d HH:mm", "yyyy年M月d日 HH:mm")) {
+        val d = runCatching {
+            SimpleDateFormat(pattern, Locale.CHINA)
+                .apply { isLenient = false }.parse(s)
+        }.getOrNull()
+        if (d != null) return d.time
+    }
+    val m = Regex("(\\d{1,2})月(\\d{1,2})日\\s*(\\d{1,2}):(\\d{2})")
+        .find(s) ?: return 0L
+    val cal = Calendar.getInstance()
+    cal.set(Calendar.MONTH, m.groupValues[1].toInt() - 1)
+    cal.set(Calendar.DAY_OF_MONTH, m.groupValues[2].toInt())
+    cal.set(Calendar.HOUR_OF_DAY, m.groupValues[3].toInt())
+    cal.set(Calendar.MINUTE, m.groupValues[4].toInt())
+    cal.set(Calendar.SECOND, 0)
+    cal.set(Calendar.MILLISECOND, 0)
+    if (cal.timeInMillis > nowMs + 24L * 3600 * 1000)
+        cal.add(Calendar.YEAR, -1)
+    return cal.timeInMillis
+}
+
+/** 存盘 JSON 一页 → (显示字符串, epoch毫秒)：新旧格式都认。 */
+internal fun workCreatedPair(createdRaw: Any?,
+                             createdMsRaw: Long): Pair<String, Long> {
+    val str = (createdRaw as? String)?.take(50).orEmpty()
+    val ms = when {
+        createdMsRaw > 0L -> createdMsRaw
+        str.isNotEmpty() -> parseWorkCreatedAtMs(str)
+        else -> 0L
+    }
+    val display = when {
+        str.isNotEmpty() && !str.all { it.isDigit() } -> str
+        ms > 0L -> formatWorkCreatedAt(ms)
+        else -> ""
+    }
+    return display to ms
+}
 
 /**
  * 对话页：一页一段对话，侧边栏一页一条（标题/首句/时间）。
@@ -120,8 +278,8 @@ data class ModelCapabilities(
         val base = badges().joinToString(" · ") { (label, state) ->
             label + mark(state)
         }
-        return if (contextTokens > 0) base + " · 上下文" +
-            contextText(contextTokens) else base
+        return base + " · 上下文" +
+            if (contextTokens > 0) contextText(contextTokens) else "?"
     }
 
     fun encode(): String = JSONObject()
@@ -147,6 +305,43 @@ data class ModelCapabilities(
             }
             tokens >= 1000 -> (tokens / 1000).toString() + "K"
             else -> tokens.toString()
+        }
+
+        /**
+         * 从 /models 单个模型元数据读上下文长度：各家字段名不一
+         * （AMD/OpenRouter context_length、vLLM max_model_len、
+         * Gemini inputTokenLimit、有的套在 top_provider/limits 里，
+         * 还有的给字符串数字），全认；没有就 0，不编。
+         */
+        fun contextFromJson(o: JSONObject?): Long {
+            if (o == null) return 0L
+            val keys = listOf("context_length", "max_model_len",
+                "context_window", "max_context_length", "contextLength",
+                "max_context", "context_tokens", "max_input_tokens",
+                "input_token_limit", "inputTokenLimit", "token_limit",
+                "context")
+            fun read(obj: JSONObject): Long {
+                for (key in keys) {
+                    val v = obj.opt(key) ?: continue
+                    val n = when (v) {
+                        is Number -> v.toLong()
+                        is String -> v.trim().toLongOrNull() ?: 0L
+                        else -> 0L
+                    }
+                    // 太小的不像上下文（多半是 max_tokens 输出上限），跳过
+                    if (n >= 4096L) return n.coerceAtMost(100_000_000L)
+                }
+                return 0L
+            }
+            val direct = read(o)
+            if (direct > 0) return direct
+            for (nest in listOf("top_provider", "limits", "architecture",
+                    "capabilities", "metadata")) {
+                val sub = o.optJSONObject(nest) ?: continue
+                val n = read(sub)
+                if (n > 0) return n
+            }
+            return 0L
         }
 
         private fun clean(v: String?): String =
@@ -230,7 +425,7 @@ object ModelPresets {
         val b = normalizeModelBaseUrl(baseUrl)
         // 已有自定义配置只要填的是 Google 地址（原生或兼容入口）
         // 就归到 Google Gemini，不用重建
-        if ("generativelanguage.googleapis.com" in b.lowercase() ||
+        if (HostGuard.isGemini(b) ||
             name.contains("Gemini", ignoreCase = true)) {
             return "Google Gemini"
         }
@@ -266,17 +461,19 @@ object ThinkingSupport {
     enum class Kind { EFFORT, THINKING_TYPE, ENABLE_BUDGET, GEMINI, NONE, UNKNOWN }
 
     fun kind(baseUrl: String, model: String): Kind {
-        val m = model.trim().lowercase(); val b = baseUrl.trim().lowercase()
+        val m = model.trim().lowercase()
         if (m.isEmpty()) return Kind.UNKNOWN
         // ScaleDown 任务模型没有原生思考参数，toolcall 只回工具选择，别乱传被拒
-        if ("scaledown.ai" in b || m.startsWith("toolcall")) return Kind.NONE
+        if (HostGuard.isScaleDown(baseUrl) ||
+            m.startsWith("toolcall")) return Kind.NONE
         if (m in setOf("glm-4-flash", "glm-4v-flash", "glm-4.6v-flash") ||
             m.startsWith("glm-4v") || m.startsWith("glm-4.6v") ||
             listOf("embedding", "rerank", "whisper", "tts", "cogview", "cogvideo")
                 .any { it in m }) return Kind.NONE
-        if ("generativelanguage.googleapis.com" in b || m.startsWith("gemini"))
+        if (HostGuard.isGemini(baseUrl) || m.startsWith("gemini"))
             return Kind.GEMINI
-        if ("volces.com" in b || m.startsWith("doubao")) return Kind.THINKING_TYPE
+        if (HostGuard.isArk(baseUrl) || m.startsWith("doubao"))
+            return Kind.THINKING_TYPE
         if (listOf("glm-4.5", "glm-4.6", "glm-4.7", "glm-5").any { it in m })
             return Kind.THINKING_TYPE
         if ("qwen3" in m || "qwq" in m) return Kind.ENABLE_BUDGET
@@ -390,11 +587,14 @@ private fun cleanMsgs(list: List<Msg>): List<Msg> {
     val cleaned = list
         .filter { it.role in VALID_ROLES && it.text.isNotBlank() }
         .takeLast(MAX_HISTORY_MSGS)
-        .map { it.copy(text = capText(it.text, MAX_MSG_CHARS)) }
-    var total = cleaned.sumOf { it.text.length }
+        .map { it.copy(text = capText(it.text, MAX_MSG_CHARS),
+                at = it.at.coerceAtLeast(0L),
+                trace = it.trace.take(MAX_TRACE_CHARS)) }
+    // 过程记录也占存盘体积，一并计入封顶，免得 500 条×6000 字撑爆存储
+    var total = cleaned.sumOf { it.text.length + it.trace.length }
     var start = 0
     while (start < cleaned.size - 1 && total > MAX_HISTORY_CHARS) {
-        total -= cleaned[start].text.length
+        total -= cleaned[start].text.length + cleaned[start].trace.length
         start++
     }
     return cleaned.drop(start)
@@ -402,8 +602,23 @@ private fun cleanMsgs(list: List<Msg>): List<Msg> {
 
 private fun msgsToJson(list: List<Msg>): JSONArray {
     val a = JSONArray()
-    list.forEach { a.put(JSONObject().put("r", it.role).put("t", it.text)) }
+    list.forEach {
+        val o = JSONObject().put("r", it.role).put("t", it.text)
+        if (it.at > 0L) o.put("at", it.at)
+        if (it.trace.isNotBlank()) o.put("tr", it.trace.take(MAX_TRACE_CHARS))
+        a.put(o)
+    }
     return a
+}
+
+/** 从存盘 JSON 还原一条消息（含回复时间/过程）；角色或正文坏了返回 null。 */
+private fun msgFromJson(o: JSONObject): Msg? {
+    val role = o.opt("r") as? String ?: return null
+    val text = o.opt("t") as? String ?: return null
+    if (role !in VALID_ROLES || text.isBlank()) return null
+    return Msg(role, text,
+        at = o.optLong("at", 0L).coerceAtLeast(0L),
+        trace = (o.opt("tr") as? String)?.take(MAX_TRACE_CHARS) ?: "")
 }
 
 /** API 密钥用 Android Keystore（系统保险柜）AES-GCM 加密存放，从第一天就不明文。 */
@@ -414,18 +629,34 @@ object SecretStore {
         KeyStore.getInstance("AndroidKeyStore").apply { load(null) }
 
     private fun generateKey(): SecretKey {
-        val gen = KeyGenerator.getInstance(KeyProperties.KEY_ALGORITHM_AES, "AndroidKeyStore")
-        gen.init(
-            KeyGenParameterSpec.Builder(
+        // minSdk 28 起 StrongBox（独立安全芯片）可用：新生成密钥
+        // 先试 StrongBox，本机没有/生成失败自动落回普通
+        // AndroidKeyStore（TEE），不因芯片缺失存不了密钥。
+        // 已有密钥不迁移（换 alias 会让旧密文解不开）
+        fun build(strongBox: Boolean): SecretKey {
+            val gen = KeyGenerator.getInstance(
+                KeyProperties.KEY_ALGORITHM_AES, "AndroidKeyStore")
+            val spec = KeyGenParameterSpec.Builder(
                 ALIAS,
-                KeyProperties.PURPOSE_ENCRYPT or KeyProperties.PURPOSE_DECRYPT
+                KeyProperties.PURPOSE_ENCRYPT or
+                    KeyProperties.PURPOSE_DECRYPT
             )
                 .setBlockModes(KeyProperties.BLOCK_MODE_GCM)
-                .setEncryptionPaddings(KeyProperties.ENCRYPTION_PADDING_NONE)
+                .setEncryptionPaddings(
+                    KeyProperties.ENCRYPTION_PADDING_NONE)
                 .setKeySize(256)
-                .build()
-        )
-        return gen.generateKey()
+            if (strongBox) spec.setIsStrongBoxBacked(true)
+            gen.init(spec.build())
+            return gen.generateKey()
+        }
+        return try {
+            build(true)
+        } catch (_: Exception) {
+            // StrongBoxUnavailableException 等：落回普通保险柜；
+            // 半成品 alias 先清掉再生成，免得撞已有条目
+            runCatching { keyStore().deleteEntry(ALIAS) }
+            build(false)
+        }
     }
 
     // 同步：首次并发调用可能重复生成同 alias 钥匙互相覆盖，
@@ -513,6 +744,30 @@ class Store(ctx: Context) {
     // 以前每次读都把 JSON 重新解析一遍、密钥重新走 Keystore 解密，切换明显顿。
     // 缓存只存内存；saveProfiles/备份导入时同步更新或失效，不落盘、不外传。
     companion object {
+        /**
+         * 本机数据格式版本：0 = 旧版（对话页整份塞 SharedPreferences
+         * chat_pages 一个字符串）；1 = 对话页拆 per-page 文件 +
+         * index（见 loadChatPages）。旧数据无此键按 0 迁移到当前；
+         * 存的版本比当前新（装回旧版应用）不降级覆盖版本号、
+         * 不跑迁移，数据原样保留。备份带 schemaVersion 同理校验。
+         */
+        const val CURRENT_SCHEMA_VERSION = 1
+        @Volatile private var schemaChecked = false
+        @Volatile private var storedSchemaVersion = 0
+        private val schemaLock = Any()
+        // 对话页落盘 IO 线程：单线程串行，写序即提交序；
+        // cache 同步更新保证 save 后 load 一致，文件慢慢写不卡界面
+        private val chatIo = Executors.newSingleThreadExecutor { r ->
+            Thread(r, "ap2-chat-io").apply { isDaemon = true }
+        }
+        // 落盘代次：导入备份同步写文件时递增，之前排队的异步写
+        // 全部作废，不许跑到导入后面把旧数据写回来
+        private val chatIoGeneration = AtomicLong(0)
+        // 排队中的异步写数量：冷读时有写在排队就不另排清理写，
+        // 免得旧名册跑到新写后面把新页当孤儿删掉
+        private val pendingChatWrites = AtomicInteger(0)
+        // 对话页文件互斥：异步写/导入同步写/冷读文件不交错
+        private val chatFileLock = Any()
         @Volatile private var cachedProfiles: List<RawProfile>? = null
         // 密钥缓存对合成单个不可变对象原子替换：以前 enc/plain 两个
         // 独立字段，多线程交错能拼出“enc 是 B、plain 是 A”，把 A 的
@@ -522,32 +777,128 @@ class Store(ctx: Context) {
         fun invalidateProfileCache() {
             cachedProfiles = null; cachedKeyPair = null
             synchronized(dataLock) {
-                cachedChatRaw = null; cachedChatPages = null
+                cachedChatPages = null
                 cachedHistoryRaw = null; cachedHistory = null
                 cachedWorkRaw = null; cachedWorkPages = null
             }
         }
         // 对话页/历史/工作页解析缓存：以前每次 saveHistory 都把全部对话页
         // JSON 重新解析一遍再整串序列化写回，页越多越卡（且多在主线程）。
-        // 按存储原文做指纹：原文没变直接用上次解析结果；写回时同步更新
-        // 缓存。备份导入直写存储时 invalidateProfileCache 一并清掉。
+        // 对话页 cache 是进程内权威副本，写时同步更新、文件异步落盘，
+        // save 后 load 一致；历史/工作页按存储原文指纹命中缓存。
+        // 备份导入直写存储时 invalidateProfileCache 一并清掉/换新。
         private val dataLock = Any()
-        @Volatile private var cachedChatRaw: String? = null
         @Volatile private var cachedChatPages: List<ChatPage>? = null
         @Volatile private var cachedHistoryRaw: String? = null
         @Volatile private var cachedHistory: List<Msg>? = null
         @Volatile private var cachedWorkRaw: String? = null
         @Volatile private var cachedWorkPages: List<WorkPage>? = null
+        // 最近一次保存失败（空间不足/写盘失败）：进程内一份，
+        // 界面轮询显示、用户点掉才清；成功保存对话后自动清。
+        @Volatile var saveErrorState: String = ""
+        // 任务日志文件互斥 + 上次保存快照（增量追加靠它算新条目；
+        // Store 到处新建，状态必须放 companion 跨实例共享）
+        private val taskLogLock = Any()
+        @Volatile private var lastTaskLogSnapshot: List<String>? = null
+        const val TASK_LOG_MAX_BYTES = 256L * 1024
         val ACCOUNT_TYPES = listOf("github")
         val CLOUD_AUTO_CHOICES = listOf(0, 1, 7, 30)
     }
     private val appCtx = ctx.applicationContext
     private val sp = ctx.getSharedPreferences("lite", Context.MODE_PRIVATE)
 
+    init {
+        ensureSchemaMigration()
+    }
+
+    /**
+     * schema 迁移入口（Store 构造时跑，进程内只查一次，之后
+     * 构造 Store 零成本）：旧数据（无 schema_version，按 0）
+     * 在 IO 线程触发对话页迁移到 per-page 文件，写成功才把
+     * 版本号升到当前；版本比当前新不降级、不迁移、不覆盖。
+     * 真正读对话页时 loadChatPages 也会走同一迁移，两边靠
+     * dataLock/cache 汇合，不重复写。
+     */
+    private fun ensureSchemaMigration() {
+        if (schemaChecked) return
+        synchronized(schemaLock) {
+            if (schemaChecked) return
+            storedSchemaVersion = int("schema_version", 0)
+            schemaChecked = true
+            if (storedSchemaVersion < CURRENT_SCHEMA_VERSION) {
+                chatIo.execute { runCatching { loadChatPages() } }
+            }
+        }
+    }
+
+    /** 迁移落盘成功后升版本号；已是当前/更新版本绝不降级覆盖。 */
+    private fun stampSchemaVersion() {
+        val stored = int("schema_version", 0)
+        if (stored < CURRENT_SCHEMA_VERSION) {
+            sp.edit().putInt("schema_version", CURRENT_SCHEMA_VERSION)
+                .apply()
+            storedSchemaVersion = CURRENT_SCHEMA_VERSION
+        } else {
+            storedSchemaVersion = stored
+        }
+    }
+
+    /**
+     * 原子写文件：同目录临时文件写满 + fsync + 改名替换，
+     * 失败删临时文件、旧文件原样保留，不写一半毁旧数据。
+     */
+    private fun atomicWriteFile(dest: File, bytes: ByteArray): Boolean {
+        val dir = dest.parentFile ?: return false
+        return try {
+            dir.mkdirs()
+            val tmp = File(dir, dest.name + ".tmp." +
+                System.nanoTime().toString(36) + "." +
+                Thread.currentThread().id)
+            try {
+                FileOutputStream(tmp).use { out ->
+                    out.write(bytes)
+                    out.flush()
+                    out.fd.sync()
+                }
+                try {
+                    Files.move(tmp.toPath(), dest.toPath(),
+                        StandardCopyOption.ATOMIC_MOVE,
+                        StandardCopyOption.REPLACE_EXISTING)
+                } catch (_: Exception) {
+                    Files.move(tmp.toPath(), dest.toPath(),
+                        StandardCopyOption.REPLACE_EXISTING)
+                }
+                // 目录项也落盘，断电后改名不丢（不支持的设备忽略）
+                runCatching {
+                    FileInputStream(dir).use { it.fd.sync() }
+                }
+                true
+            } catch (e: Exception) {
+                tmp.delete()
+                noteSaveFailure(dest, bytes.size, e)
+                false
+            }
+        } catch (e: Exception) {
+            noteSaveFailure(dest, bytes.size, e)
+            false
+        }
+    }
+
     /** 工具确认卡等需要读本机状态时用，不暴露可变存储。 */
     fun appContext(): Context = appCtx
 
     // 存储里类型对不上（旧版残留/坏数据）时给默认值，不让读设置就崩
+    /** 存盘 JSON 坏了先把原文留底再回空：下次保存覆盖前还有机会找回，不静默丢光。 */
+    private fun stashBadRaw(key: String, raw: String) {
+        if (raw.isBlank() || raw == "[]") return
+        runCatching {
+            val bakKey = key + "_bad_backup"
+            if (sp.getString(bakKey, "") != raw) {
+                sp.edit().putString(bakKey, raw.take(2_000_000)).apply()
+            }
+        }
+    }
+
     private fun str(key: String, def: String): String =
         runCatching { sp.getString(key, def) }.getOrNull() ?: def
 
@@ -568,6 +919,47 @@ class Store(ctx: Context) {
         sp.edit().putBoolean("section_expanded_" + key, expanded).apply()
     }
 
+    /** 最近一次保存失败的话（空=没失败）；界面显示后可清掉。 */
+    val lastSaveError: String get() = saveErrorState
+
+    fun clearLastSaveError() { saveErrorState = "" }
+
+    private fun noteSaveFailure(dest: File, needBytes: Int,
+                                e: Exception? = null) {
+        val usable = runCatching {
+            (dest.parentFile ?: appCtx.filesDir).usableSpace
+        }.getOrDefault(Long.MAX_VALUE)
+        val noSpace = e?.message?.contains("No space", true) == true ||
+            usable < needBytes.toLong() * 2 + 1_000_000L
+        saveErrorState = if (noSpace)
+            "存储空间不足，刚才的内容可能没存上。清出空间后" +
+                "再发一条或重开应用确认记录还在。"
+        else "刚才保存失败，内容可能没存上。检查存储后" +
+            "再发一条或重开应用确认记录还在。"
+    }
+
+    /** 首次启动三步引导看过/跳过没；设置里可重看（不改此标记）。 */
+    var onboardingSeen: Boolean
+        get() = bool("onboarding_seen", false)
+        set(v) { sp.edit().putBoolean("onboarding_seen", v).apply() }
+
+    /** 本机今日已确认生成的图片/视频次数（只记本机，不代表供应商额度）。 */
+    fun mediaGenTodayCount(): Int {
+        val today = java.text.SimpleDateFormat("yyyy-MM-dd",
+            java.util.Locale.CHINA).format(java.util.Date())
+        return if (str("media_gen_day", "") == today)
+            int("media_gen_count", 0).coerceAtLeast(0) else 0
+    }
+
+    fun recordMediaGenToday(): Int {
+        val today = java.text.SimpleDateFormat("yyyy-MM-dd",
+            java.util.Locale.CHINA).format(java.util.Date())
+        val n = mediaGenTodayCount() + 1
+        sp.edit().putString("media_gen_day", today)
+            .putInt("media_gen_count", n).apply()
+        return n
+    }
+
     /** 手机终端配置：方式 builtin 内置 / termux，超时秒，工作目录。 */
     var terminalMode: String
         get() = str("terminal_mode", "builtin").let {
@@ -576,6 +968,7 @@ class Store(ctx: Context) {
             if (v == "termux") "termux" else "builtin").apply() }
 
     var terminalTimeoutSec: Int
+        // 默认/上下限与 core/ShellTimeouts 常量表一致
         get() = int("terminal_timeout_sec", 15).coerceIn(3, 60)
         set(v) { sp.edit().putInt("terminal_timeout_sec",
             v.coerceIn(3, 60)).apply() }
@@ -619,12 +1012,12 @@ class Store(ctx: Context) {
     }
 
     private fun inferProfileName(base: String): String = when {
-        "bigmodel.cn" in base -> "智谱"
-        "volces.com" in base -> "豆包"
-        "siliconflow" in base -> "硅基流动"
-        "deepseek" in base -> "DeepSeek"
-        "scaledown.ai" in base -> "ScaleDown"
-        "developer.amd.com.cn" in base -> "AMD"
+        HostGuard.isZhipu(base) -> "智谱"
+        HostGuard.isArk(base) -> "豆包"
+        HostGuard.isSiliconFlow(base) -> "硅基流动"
+        HostGuard.hostMatches(base, "api.deepseek.com") -> "DeepSeek"
+        HostGuard.isScaleDown(base) -> "ScaleDown"
+        HostGuard.isAmd(base) -> "AMD"
         else -> "我的模型"
     }
 
@@ -659,7 +1052,11 @@ class Store(ctx: Context) {
             )
         }
         out.distinctBy { it.id }.take(20)
-    } catch (_: Exception) { emptyList() }
+    } catch (_: Exception) {
+        // 配置串坏了留底，ensureProfiles 迁移覆盖前不把原配置丢光
+        stashBadRaw("model_profiles", str("model_profiles", ""))
+        emptyList()
+    }
 
     /** 写全部配置+当前，并把当前一份镜像回旧单配置键（旧版覆盖/旧备份仍读得到）。 */
     private fun saveProfiles(list: List<RawProfile>, currentId: String) =
@@ -691,7 +1088,10 @@ class Store(ctx: Context) {
         val secretChanged = oldKeys != null && clean.any {
             val old = oldKeys[it.id]; old != null && old != it.keyEnc
         }
-        if (secretChanged) e.commit() else e.apply()
+        if (secretChanged) {
+            if (!e.commit()) saveErrorState =
+                "模型配置保存失败，密钥可能没存上。检查存储后重新保存。"
+        } else e.apply()
         cachedProfiles = clean
     }
 
@@ -700,7 +1100,8 @@ class Store(ctx: Context) {
         if (enc.isEmpty()) return ""
         cachedKeyPair?.takeIf { it.first == enc }?.let { return it.second }
         val plain = SecretStore.decrypt(enc) ?: ""
-        cachedKeyPair = enc to plain
+        // 解密失败不缓存：Keystore 一时抽风不能把密钥钉死成空到重启
+        if (plain.isNotEmpty()) cachedKeyPair = enc to plain
         return plain
     }
 
@@ -770,11 +1171,27 @@ class Store(ctx: Context) {
         val list = rawProfiles()
         if (list.none { it.id == id }) return
         saveProfiles(list.map {
-            if (it.id == id) it.copy(
-                testState = if (ok) "ok" else "fail",
-                testAt = System.currentTimeMillis(), testMsg = msg.take(160),
-                caps = caps.encode()
-            ) else it
+            if (it.id == id) {
+                // 生图/生视频 ✓ 是真生成成功的实证：重新检测的
+                // guess（最高 △）不许把实证盖回去；明确拒绝 ✕
+                // 才覆盖。模型换了 caps 本就会在改配置时清掉。
+                val old = ModelCapabilities.decode(it.caps)
+                val merged = caps.copy(
+                    imageGen = if (old.imageGen ==
+                            ModelCapabilities.YES &&
+                        caps.imageGen != ModelCapabilities.NO)
+                        ModelCapabilities.YES else caps.imageGen,
+                    videoGen = if (old.videoGen ==
+                            ModelCapabilities.YES &&
+                        caps.videoGen != ModelCapabilities.NO)
+                        ModelCapabilities.YES else caps.videoGen)
+                it.copy(
+                    testState = if (ok) "ok" else "fail",
+                    testAt = System.currentTimeMillis(),
+                    testMsg = msg.take(160),
+                    caps = merged.encode()
+                )
+            } else it
         }, str("model_profile_current", ""))
     }
 
@@ -940,22 +1357,50 @@ class Store(ctx: Context) {
         sp.edit().putBoolean(thinkingSupportKey(), true).apply()
     }
 
+    // 接口明确拒绝流式就记住（按地址+模型），下次直接非流式，不再每次先撞一次 400
+    private fun streamSupportKey(): String {
+        val raw = baseUrl.trim().lowercase() + "|" + model.trim().lowercase()
+        val digest = java.security.MessageDigest.getInstance("SHA-256")
+            .digest(raw.toByteArray(Charsets.UTF_8))
+        return "stream_off_" + digest.joinToString("") { "%02x".format(it) }.take(32)
+    }
+    fun streamLearnedOff(): Boolean =
+        sp.contains(streamSupportKey()) &&
+            runCatching { sp.getBoolean(streamSupportKey(), false) }
+                .getOrDefault(false)
+    fun learnStreamOff() {
+        sp.edit().putBoolean(streamSupportKey(), true).apply()
+    }
+
     /** 自动播报开关：默认开，关了只看文字。 */
     var autoRead: Boolean
         get() = bool("auto_read", true)
         set(v) { sp.edit().putBoolean("auto_read", v).apply() }
 
+    /** 提醒弹窗开关：默认开（到点全屏/横幅弹窗）；关了只发
+     *  普通通知（仍响铃震动），不全屏、不横幅打扰。持久化，
+     *  提醒到点时由 postReminderNotification 读。 */
+    var reminderPopup: Boolean
+        get() = bool("reminder_popup", true)
+        set(v) { sp.edit().putBoolean("reminder_popup", v).apply() }
+
     /** 主题：sky 浅蓝 / cream 奶油 / mint 薄荷 / pink 粉。 */
+    // 浮点设置防 NaN/无穷：坏值回默认，免得界面缩放直接崩
+    private fun safeFloat(key: String, def: Float, min: Float, max: Float): Float {
+        val v = runCatching { sp.getFloat(key, def) }.getOrDefault(def)
+        return if (v.isNaN() || v.isInfinite()) def else v.coerceIn(min, max)
+    }
+    private fun putSafeFloat(key: String, v: Float, def: Float,
+                             min: Float, max: Float) {
+        sp.edit().putFloat(key,
+            if (v.isNaN() || v.isInfinite()) def else v.coerceIn(min, max)).apply()
+    }
     var chatFontScale: Float
-        get() = runCatching { sp.getFloat("chat_font_scale", 1f) }
-            .getOrDefault(1f).coerceIn(0.8f, 1.6f)
-        set(v) { sp.edit().putFloat("chat_font_scale",
-            v.coerceIn(0.8f, 1.6f)).apply() }
+        get() = safeFloat("chat_font_scale", 1f, 0.8f, 1.6f)
+        set(v) { putSafeFloat("chat_font_scale", v, 1f, 0.8f, 1.6f) }
     var uiScale: Float
-        get() = runCatching { sp.getFloat("ui_scale", 1f) }
-            .getOrDefault(1f).coerceIn(0.85f, 1.3f)
-        set(v) { sp.edit().putFloat("ui_scale",
-            v.coerceIn(0.85f, 1.3f)).apply() }
+        get() = safeFloat("ui_scale", 1f, 0.85f, 1.3f)
+        set(v) { putSafeFloat("ui_scale", v, 1f, 0.85f, 1.3f) }
 
     var theme: String
         get() = str("theme", "sky").ifEmpty { "sky" }
@@ -969,13 +1414,11 @@ class Store(ctx: Context) {
         set(v) { sp.edit().putString("wallpaper_mode",
             if (v == "separate") "separate" else "unified").apply() }
     var wallpaperBlur: Float
-        get() = runCatching { sp.getFloat("wallpaper_blur", 0f) }
-            .getOrDefault(0f).coerceIn(0f, 24f)
-        set(v) { sp.edit().putFloat("wallpaper_blur", v.coerceIn(0f, 24f)).apply() }
+        get() = safeFloat("wallpaper_blur", 0f, 0f, 24f)
+        set(v) { putSafeFloat("wallpaper_blur", v, 0f, 0f, 24f) }
     var wallpaperDim: Float
-        get() = runCatching { sp.getFloat("wallpaper_dim", 0.12f) }
-            .getOrDefault(0.12f).coerceIn(0f, 0.65f)
-        set(v) { sp.edit().putFloat("wallpaper_dim", v.coerceIn(0f, 0.65f)).apply() }
+        get() = safeFloat("wallpaper_dim", 0.12f, 0f, 0.65f)
+        set(v) { putSafeFloat("wallpaper_dim", v, 0.12f, 0f, 0.65f) }
     var appearanceInBackup: Boolean
         get() = true
         set(v) { sp.edit().putBoolean("appearance_in_backup", v).apply() }
@@ -999,10 +1442,9 @@ class Store(ctx: Context) {
         return try {
             val dir = appearanceDir()
             val name = target + "_" + System.currentTimeMillis() + ".jpg"
-            val tmp = File(dir, name + ".tmp")
-            tmp.writeBytes(bytes)
             val dest = File(dir, name)
-            if (!tmp.renameTo(dest)) { tmp.delete(); return false }
+            // 临时文件 + fsync + 原子改名，失败保留旧图
+            if (!atomicWriteFile(dest, bytes)) return false
             val old = appearanceFile(target)
             if (!sp.edit().putString(key, name).commit()) {
                 dest.delete(); return false
@@ -1047,10 +1489,25 @@ class Store(ctx: Context) {
         get() = str("pc_address", "")
         set(v) { sp.edit().putString("pc_address", v.trim().take(120)).apply() }
 
-    /** 跨网连接码：电脑端显示、手机填入，请求带头校验；只存本机。 */
+    /** 跨网连接码：请求带头校验；Keystore 加密存（旧明文自动迁移）。 */
     var pcPairCode: String
-        get() = str("pc_pair_code", "")
-        set(v) { sp.edit().putString("pc_pair_code", v.trim().take(32)).apply() }
+        get() {
+            val enc = str("pc_pair_code_enc", "")
+            if (enc.isNotEmpty()) return SecretStore.decrypt(enc) ?: ""
+            val legacy = str("pc_pair_code", "")
+            if (legacy.isNotEmpty()) pcPairCode = legacy
+            return legacy
+        }
+        set(v) {
+            val value = v.trim().take(32)
+            if (value.isEmpty()) {
+                sp.edit().remove("pc_pair_code_enc")
+                    .remove("pc_pair_code").apply()
+            } else SecretStore.encrypt(value)?.let {
+                sp.edit().putString("pc_pair_code_enc", it)
+                    .remove("pc_pair_code").apply()
+            }
+        }
 
     /** 电脑连接方式：lan 局域网直连（同网最快）/ remote 不同网：先点对点打洞，失败切云端中转。 */
     var pcLinkMode: String
@@ -1131,22 +1588,39 @@ class Store(ctx: Context) {
 
     fun loadPeerDevices(): List<PeerDevice> = try {
         val a = JSONArray(str("peer_devices", "[]"))
-        (0 until a.length()).mapNotNull { i ->
+        var sawPlaintext = false
+        val list = (0 until a.length()).mapNotNull { i ->
             val o = a.optJSONObject(i) ?: return@mapNotNull null
             val id = o.optString("id"); val addr = o.optString("address")
-            val token = o.optString("token")
+            // 令牌加密存 tokenEnc；旧版明文 token 读到即迁移（见下）
+            val plain = o.optString("token")
+            if (plain.isNotEmpty()) sawPlaintext = true
+            val token = o.optString("tokenEnc").takeIf { it.isNotEmpty() }
+                ?.let { SecretStore.decrypt(it) }
+                ?: plain
             if (id.isEmpty() || addr.isEmpty() || token.isEmpty()) null
             else PeerDevice(id, o.optString("name").ifEmpty { "对方设备" },
-                addr, token, o.optLong("lastSeen"))
+                addr, token, o.optLong("lastSeen"),
+                o.optLong("expiresAt"))
         }
+        // 旧明文 load 即迁移：立刻整表加密重写，明文不留在存储里
+        // 等下次保存。加密全成功才重写（savePeerDevices 加密失败
+        // 会丢条目），失败就保留原文下次 load 再迁，不丢配对。
+        if (sawPlaintext && list.isNotEmpty() &&
+            list.all { SecretStore.encrypt(it.token) != null }) {
+            savePeerDevices(list)
+        }
+        list
     } catch (_: Exception) { emptyList() }
 
     fun savePeerDevices(list: List<PeerDevice>) {
         val a = JSONArray()
         list.distinctBy { it.id }.take(20).forEach { d ->
+            val enc = SecretStore.encrypt(d.token) ?: return@forEach
             a.put(JSONObject().put("id", d.id).put("name", d.name.take(32))
-                .put("address", d.address.take(120)).put("token", d.token)
-                .put("lastSeen", d.lastSeen))
+                .put("address", d.address.take(120)).put("tokenEnc", enc)
+                .put("lastSeen", d.lastSeen)
+                .put("expiresAt", d.expiresAt))
         }
         sp.edit().putString("peer_devices", a.toString()).apply()
     }
@@ -1160,7 +1634,12 @@ class Store(ctx: Context) {
             else HostDevice(id, o.optString("name").ifEmpty { "对方设备" },
                 hash, o.optBoolean("files", true),
                 o.optBoolean("control", true), o.optBoolean("sync", true),
-                o.optLong("pairedAt"), o.optLong("lastSeen"))
+                o.optLong("pairedAt"), o.optLong("lastSeen"),
+                // 旧数据没算法字段 = 裸 sha256，兼容读、验证后升级；
+                // 不认识的算法原样保留，验证时按不匹配拒绝不猜
+                o.optString("tokenHashAlgo")
+                    .ifEmpty { DeviceTokenHash.ALGO_LEGACY },
+                o.optLong("expiresAt"))
         }
     } catch (_: Exception) { emptyList() }
 
@@ -1168,9 +1647,12 @@ class Store(ctx: Context) {
         val a = JSONArray()
         list.distinctBy { it.id }.take(20).forEach { d ->
             a.put(JSONObject().put("id", d.id).put("name", d.name.take(32))
-                .put("tokenHash", d.tokenHash).put("files", d.files)
+                .put("tokenHash", d.tokenHash)
+                .put("tokenHashAlgo", d.tokenHashAlgo)
+                .put("files", d.files)
                 .put("control", d.control).put("sync", d.sync)
-                .put("pairedAt", d.pairedAt).put("lastSeen", d.lastSeen))
+                .put("pairedAt", d.pairedAt).put("lastSeen", d.lastSeen)
+                .put("expiresAt", d.expiresAt))
         }
         sp.edit().putString("host_devices", a.toString()).apply()
     }
@@ -1439,7 +1921,38 @@ class Store(ctx: Context) {
     fun connectedApp(pkg: String): ConnectedApp? =
         loadConnectedApps().firstOrNull { it.pkg == pkg }
 
+    // ---- 恢复门闩（RestoreGate）给界面层的入口 ----
+    // 界面恢复流程：下载/解密前 beginRestore() 抢门闩（null=
+    // 已有恢复在跑，明说不并发），importBackup 后 endRestore(令牌)；
+    // 发送消息前记 restoreEpoch()，回复落盘前 canWriteAfterRestore
+    // 查代次，恢复过就丢弃旧回复不盖恢复后的历史。importBackup
+    // 内部也会开门闩，同线程重入安全，界面不接也不会裸奔。
+    fun beginRestore(): Long? = RestoreGate.beginRestore()
+    fun endRestore(token: Long) = RestoreGate.endRestore(token)
+    fun restoreEpoch(): Long = RestoreGate.capture()
+    fun isRestoring(): Boolean = RestoreGate.isRestoring
+    fun canWriteAfterRestore(capturedEpoch: Long): Boolean =
+        RestoreGate.check(capturedEpoch)
+
     fun saveHistory(list: List<Msg>) {
+        // 恢复中（非恢复线程）的保存直接丢弃：旧界面的历史
+        // 不许盖掉正在恢复的数据
+        if (!RestoreGate.canWrite()) return
+        // 整段加锁：主界面/唤醒窗/工具回调并发存历史时串行落盘，不互相覆盖
+        synchronized(dataLock) { saveHistoryLocked(list) }
+    }
+
+    /**
+     * 带代次保存：发送时记的 epoch 与现在对不上（期间恢复过）
+     * 就丢弃并返回 false，旧回复不盖恢复后的历史。
+     */
+    fun saveHistory(list: List<Msg>, capturedEpoch: Long): Boolean {
+        if (!RestoreGate.check(capturedEpoch)) return false
+        synchronized(dataLock) { saveHistoryLocked(list) }
+        return true
+    }
+
+    private fun saveHistoryLocked(list: List<Msg>) {
         try {
             val clean = cleanMsgs(list)
             // 界面多处重复保存同一份消息：没变就不再整串序列化+同步对话页
@@ -1452,7 +1965,19 @@ class Store(ctx: Context) {
                 cachedHistoryRaw = raw; cachedHistory = clean
             }
             syncCurrentChatPage(clean)
-        } catch (_: Exception) { }
+            val usable = runCatching { appCtx.filesDir.usableSpace }
+                .getOrDefault(Long.MAX_VALUE)
+            if (usable in 1 until 2_000_000L) {
+                saveErrorState = "存储空间快满了（剩不到 2MB），" +
+                    "新对话可能存不上。先清出空间再继续聊。"
+            } else if (saveErrorState.isNotEmpty() &&
+                usable >= 10_000_000L) {
+                // 空间恢复且这次保存走通，旧失败提示作废
+                saveErrorState = ""
+            }
+        } catch (e: Exception) {
+            noteSaveFailure(appCtx.filesDir, 0, e)
+        }
     }
 
     /** 写 history 镜像并同步缓存，切页后缓存不许还停在上一页。 */
@@ -1466,115 +1991,308 @@ class Store(ctx: Context) {
     }
 
     // ---- 对话页：侧边栏一页一条；当前页镜像 history，旧路径零改动 ----
+    // 存盘拆 per-page 文件（filesDir/chat_pages/page_<id>.json +
+    // index.json 名册）：改哪页只写哪页 + 小名册，不再每次保存把
+    // 全部页整串序列化塞 SharedPreferences。落盘走 IO 线程异步，
+    // cache 同步更新，save 后立刻 load 读到的就是新数据；文件
+    // 写盘一律临时文件 + fsync + 原子改名，失败不毁旧文件。
+    // 旧版 chat_pages 整串保留不删：没文件时从它迁移，迁移后
+    // 它只作备份兼容（导出格式不变），不再更新。
 
     var currentChatId: Long
         get() = long("chat_current", 0L)
         set(v) { sp.edit().putLong("chat_current", v).apply() }
 
+    private fun chatPagesDir(): File =
+        File(appCtx.filesDir, "chat_pages")
+    private fun chatPageFile(id: Long): File =
+        File(chatPagesDir(), "page_" + id + ".json")
+    private fun chatIndexFile(): File =
+        File(chatPagesDir(), "index.json")
+
+    private fun chatPageToJson(pg: ChatPage): JSONObject =
+        JSONObject().put("id", pg.id).put("title", pg.title.take(100))
+            .put("updated", pg.updatedAt).put("renamed", pg.renamed)
+            .put("msgs", msgsToJson(
+                cleanMsgs(pg.msgs).takeLast(MAX_CHAT_PAGE_MSGS)))
+
     private fun chatPagesToJson(list: List<ChatPage>): JSONArray {
         val a = JSONArray()
-        list.forEach { pg ->
-            a.put(JSONObject().put("id", pg.id).put("title", pg.title.take(100))
-                .put("updated", pg.updatedAt).put("renamed", pg.renamed)
-                .put("msgs", msgsToJson(
-                    cleanMsgs(pg.msgs).takeLast(MAX_CHAT_PAGE_MSGS))))
-        }
+        list.forEach { a.put(chatPageToJson(it)) }
         return a
     }
 
+    private fun parseChatPageObj(o: JSONObject): ChatPage? {
+        val id = o.optLong("id")
+        if (id == 0L) return null
+        val arr = o.optJSONArray("msgs") ?: JSONArray()
+        val ms = mutableListOf<Msg>()
+        for (j in 0 until arr.length()) {
+            val m = arr.optJSONObject(j) ?: continue
+            msgFromJson(m)?.let { ms += it }
+        }
+        return ChatPage(
+            id,
+            (o.opt("title") as? String)?.trim()?.take(100) ?: "",
+            o.optLong("updated"),
+            cleanMsgs(ms).takeLast(MAX_CHAT_PAGE_MSGS),
+            o.optBoolean("renamed", false)
+        )
+    }
+
+    /** 旧版整串 chat_pages 解析（迁移/备份兼容用）。 */
     private fun parseChatPages(raw: String): List<ChatPage> = try {
         val a = JSONArray(raw)
         val out = mutableListOf<ChatPage>()
         for (i in 0 until a.length()) {
             val o = a.optJSONObject(i) ?: continue
-            val arr = o.optJSONArray("msgs") ?: JSONArray()
-            val ms = mutableListOf<Msg>()
-            for (j in 0 until arr.length()) {
-                val m = arr.optJSONObject(j) ?: continue
-                val role = m.opt("r") as? String ?: continue
-                val text = m.opt("t") as? String ?: continue
-                if (role in VALID_ROLES && text.isNotBlank()) ms += Msg(role, text)
-            }
-            out += ChatPage(
-                o.optLong("id"),
-                (o.opt("title") as? String)?.trim()?.take(100) ?: "",
-                o.optLong("updated"),
-                cleanMsgs(ms).takeLast(MAX_CHAT_PAGE_MSGS),
-                o.optBoolean("renamed", false)
-            )
+            parseChatPageObj(o)?.let { out += it }
         }
-        out.filter { it.id != 0L }.distinctBy { it.id }
+        out.distinctBy { it.id }
             .sortedByDescending { it.updatedAt }.take(MAX_CHAT_PAGES)
-    } catch (_: Exception) { emptyList() }
+    } catch (_: Exception) {
+        stashBadRaw("chat_pages", raw)
+        emptyList()
+    }
 
-    /** 落盘对话页：去重、按最近排序封顶；空页只留当前页，不堆空壳。 */
-    private fun persistChatPages(list: List<ChatPage>): List<ChatPage> {
-        val cur = currentChatId
-        var kept = list.distinctBy { it.id }
-            .filter { it.msgs.isNotEmpty() || it.id == cur }
-            .sortedByDescending { it.updatedAt }.take(MAX_CHAT_PAGES)
-        // 总量超预算：从最旧的非当前页开始裁最旧消息，当前页不动
-        var totalChars = kept.sumOf { pg -> pg.msgs.sumOf { it.text.length } }
-        if (totalChars > MAX_CHAT_TOTAL_CHARS) {
-            kept = kept.map { pg ->
-                if (pg.id == cur || totalChars <= MAX_CHAT_TOTAL_CHARS) pg
-                else {
-                    var msgs = pg.msgs
-                    while (msgs.isNotEmpty() &&
-                        totalChars > MAX_CHAT_TOTAL_CHARS) {
-                        totalChars -= msgs.first().text.length
-                        msgs = msgs.drop(1)
-                    }
-                    pg.copy(msgs = msgs)
-                }
-            }.filter { it.msgs.isNotEmpty() || it.id == cur }
+    /** 读一页文件；坏了改名 .bad 留底待找回，不让坏页拖垮全部。 */
+    private fun readChatPageFile(f: File, expectId: Long): ChatPage? {
+        if (!f.isFile) return null
+        val page = try {
+            if (f.length() > 16_000_000L) null
+            else parseChatPageObj(JSONObject(f.readText(Charsets.UTF_8)))
+                ?.takeIf { expectId == 0L || it.id == expectId }
+        } catch (_: Exception) { null }
+        if (page == null) {
+            runCatching {
+                val bad = File(f.parentFile, f.name + ".bad")
+                if (bad.exists()) bad.delete()
+                f.renameTo(bad)
+            }
         }
-        val raw = chatPagesToJson(kept).toString()
-        sp.edit().putString("chat_pages", raw).apply()
-        synchronized(dataLock) {
-            cachedChatRaw = raw; cachedChatPages = kept
-        }
-        return kept
+        return page
     }
 
     /**
-     * 读对话页列表（最近在前）。第一次读（旧版只有一份 history）把
-     * 旧历史整段迁成第一页，不丢；当前页 id 无效就落到最近一页。
+     * 从 per-page 文件读全部页，返回（页列表，名册里的当前页 id）；
+     * 完全没有文件返回 null（走旧整串迁移）。名册坏了改名留底，
+     * 改扫目录里的页文件恢复；名册在但页文件缺失/损坏只丢那页。
+     * 调用方持 chatFileLock。
      */
-    fun loadChatPages(): List<ChatPage> {
-        val raw = str("chat_pages", "")
-        synchronized(dataLock) {
-            val hit = cachedChatPages
-            if (hit != null && raw.isNotBlank() && raw == cachedChatRaw) {
-                if (hit.any { it.id == currentChatId }) return hit
+    private fun readChatPagesFromFiles(): Pair<List<ChatPage>, Long>? {
+        val dir = chatPagesDir()
+        if (!dir.isDirectory) return null
+        val index = chatIndexFile()
+        if (index.isFile) {
+            val parsed = try {
+                val o = JSONObject(index.readText(Charsets.UTF_8))
+                val idsArr = o.optJSONArray("ids") ?: JSONArray()
+                val ids = mutableListOf<Long>()
+                for (i in 0 until idsArr.length()) {
+                    val id = idsArr.optLong(i)
+                    if (id != 0L && id !in ids) ids += id
+                }
+                ids to o.optLong("current", 0L)
+            } catch (_: Exception) { null }
+            if (parsed != null) {
+                val pages = parsed.first.mapNotNull { id ->
+                    readChatPageFile(chatPageFile(id), id)
+                }.sortedByDescending { it.updatedAt }
+                    .take(MAX_CHAT_PAGES)
+                return pages to parsed.second
+            }
+            runCatching {
+                val bad = File(dir, "index.json.bad")
+                if (bad.exists()) bad.delete()
+                index.renameTo(bad)
             }
         }
-        var pages = if (raw.isBlank()) emptyList() else parseChatPages(raw)
-        if (pages.isNotEmpty()) synchronized(dataLock) {
-            cachedChatRaw = raw; cachedChatPages = pages
+        // 没名册（或名册坏了）：扫页文件恢复，不整份陪葬
+        val files = dir.listFiles { f ->
+            f.name.matches(Regex("page_-?\\d+\\.json"))
+        } ?: return null
+        if (files.isEmpty()) return null
+        val pages = files.mapNotNull { f ->
+            val id = f.name.removePrefix("page_")
+                .removeSuffix(".json").toLongOrNull() ?: 0L
+            readChatPageFile(f, id)
+        }.distinctBy { it.id }
+            .sortedByDescending { it.updatedAt }.take(MAX_CHAT_PAGES)
+        return if (pages.isEmpty()) null else pages to 0L
+    }
+
+    /**
+     * 把变动页 + 名册写盘（同步，调用方持 chatFileLock）：
+     * 先写变动页文件、再写名册（名册是提交点）、最后删名册外
+     * 的孤儿页文件（删页/裁页/崩溃残留）。任一步失败返回 false，
+     * 已原子替换的页文件是完整新内容，旧名册仍指向可读的页。
+     */
+    private fun writeChatPagesFilesLocked(
+        keptIds: List<Long>, changed: List<ChatPage>, cur: Long
+    ): Boolean {
+        for (pg in changed) {
+            val ok = atomicWriteFile(chatPageFile(pg.id),
+                chatPageToJson(pg).toString().toByteArray(Charsets.UTF_8))
+            if (!ok) return false
         }
-        if (pages.isEmpty()) {
-            val hist = loadHistory()
-            val page = ChatPage(
-                id = maxOf(System.currentTimeMillis(), 1L),
-                title = "", updatedAt = System.currentTimeMillis(),
-                msgs = hist)
-            currentChatId = page.id
-            pages = persistChatPages(listOf(page))
-            return pages
+        val indexObj = JSONObject()
+            .put("schemaVersion", CURRENT_SCHEMA_VERSION)
+            .put("current", cur)
+            .put("ids", JSONArray().apply { keptIds.forEach { put(it) } })
+        if (!atomicWriteFile(chatIndexFile(),
+                indexObj.toString().toByteArray(Charsets.UTF_8))) {
+            return false
         }
-        if (pages.none { it.id == currentChatId }) {
-            currentChatId = pages.first().id
-            writeHistoryMirror(pages.first().msgs)
+        val keep = keptIds.toSet()
+        chatPagesDir().listFiles { f ->
+            f.name.matches(Regex("page_-?\\d+\\.json"))
+        }?.forEach { f ->
+            val id = f.name.removePrefix("page_")
+                .removeSuffix(".json").toLongOrNull()
+            if (id == null || id !in keep) f.delete()
         }
-        return pages
+        stampSchemaVersion()
+        return true
+    }
+
+    /** 异步落盘排队：代次对不上（导入已同步写过）就作废不写。 */
+    private fun enqueueChatPagesWrite(
+        kept: List<ChatPage>, changed: List<ChatPage>, cur: Long
+    ) {
+        val gen = chatIoGeneration.get()
+        val keptIds = kept.map { it.id }
+        pendingChatWrites.incrementAndGet()
+        chatIo.execute {
+            try {
+                if (gen != chatIoGeneration.get()) return@execute
+                synchronized(chatFileLock) {
+                    if (gen != chatIoGeneration.get()) return@execute
+                    try {
+                        writeChatPagesFilesLocked(keptIds, changed, cur)
+                    } catch (e: Exception) {
+                        noteSaveFailure(chatPagesDir(), 0, e)
+                    }
+                }
+            } finally {
+                pendingChatWrites.decrementAndGet()
+            }
+        }
+    }
+
+    /** 导入备份同步写全部页文件，并作废之前排队的异步写。 */
+    private fun writeChatPagesSync(
+        pages: List<ChatPage>, cur: Long
+    ): Boolean {
+        chatIoGeneration.incrementAndGet()
+        return synchronized(chatFileLock) {
+            writeChatPagesFilesLocked(pages.map { it.id }, pages, cur)
+        }
+    }
+
+    /**
+     * 落盘对话页：去重、按最近排序封顶；空页只留当前页，不堆空壳。
+     * cache 同步换新（save 后 load 一致），文件异步只写变动页
+     * （与上次 cache 对比：新增/改动写文件，消失的删文件）。
+     */
+    private fun persistChatPages(list: List<ChatPage>): List<ChatPage> =
+        synchronized(dataLock) {
+            val cur = currentChatId
+            var kept = list.distinctBy { it.id }
+                .filter { it.msgs.isNotEmpty() || it.id == cur }
+                .sortedByDescending { it.updatedAt }.take(MAX_CHAT_PAGES)
+            // 总量超预算：从最旧的非当前页开始裁最旧消息，当前页不动
+            var totalChars = kept.sumOf { pg ->
+                pg.msgs.sumOf { it.text.length + it.trace.length } }
+            if (totalChars > MAX_CHAT_TOTAL_CHARS) {
+                kept = kept.map { pg ->
+                    if (pg.id == cur || totalChars <= MAX_CHAT_TOTAL_CHARS) pg
+                    else {
+                        var msgs = pg.msgs
+                        while (msgs.isNotEmpty() &&
+                            totalChars > MAX_CHAT_TOTAL_CHARS) {
+                            totalChars -= msgs.first().text.length +
+                                msgs.first().trace.length
+                            msgs = msgs.drop(1)
+                        }
+                        pg.copy(msgs = msgs)
+                    }
+                }.filter { it.msgs.isNotEmpty() || it.id == cur }
+            }
+            val prevById = cachedChatPages?.associateBy { it.id }
+            val changed = if (prevById == null) kept
+                else kept.filter { prevById[it.id] != it }
+            cachedChatPages = kept
+            // 当前页 id 同步进 SP；页文件/名册异步写变动部分
+            sp.edit().putLong("chat_current", cur).apply()
+            enqueueChatPagesWrite(kept, changed, cur)
+            kept
+        }
+
+    /**
+     * 读对话页列表（最近在前）。顺序：cache → per-page 文件 →
+     * 旧整串 chat_pages 迁移 → 旧 history 迁成第一页。
+     * 当前页 id 无效就落到最近一页并同步 history 镜像。
+     */
+    fun loadChatPages(): List<ChatPage> = synchronized(dataLock) {
+        val hit = cachedChatPages
+        if (!hit.isNullOrEmpty()) {
+            if (hit.any { it.id == currentChatId }) return@synchronized hit
+            currentChatId = hit.first().id
+            writeHistoryMirror(hit.first().msgs)
+            return@synchronized hit
+        }
+        val fromFiles = synchronized(chatFileLock) {
+            readChatPagesFromFiles()
+        }
+        if (fromFiles != null && fromFiles.first.isNotEmpty()) {
+            val pages = fromFiles.first
+            cachedChatPages = pages
+            val cur = currentChatId
+            val want = when {
+                pages.any { it.id == cur } -> cur
+                pages.any { it.id == fromFiles.second } -> fromFiles.second
+                else -> pages.first().id
+            }
+            if (want != cur) {
+                currentChatId = want
+                writeHistoryMirror(pages.first { it.id == want }.msgs)
+            }
+            stampSchemaVersion()
+            // 异步重写名册 + 清孤儿文件（名册恢复/删页残留）；
+            // 有异步写排队时跳过，那个写本身就会更新名册清孤儿
+            if (pendingChatWrites.get() == 0) {
+                enqueueChatPagesWrite(pages, emptyList(), want)
+            }
+            return@synchronized pages
+        }
+        val raw = str("chat_pages", "")
+        val legacy = if (raw.isBlank()) emptyList()
+            else parseChatPages(raw)
+        if (legacy.isNotEmpty()) {
+            // 旧整串迁移：cache 置空让 persist 把全部页写成文件；
+            // 旧整串保留在 SP 作备份兼容，不删、不再更新
+            if (legacy.none { it.id == currentChatId }) {
+                currentChatId = legacy.first().id
+                writeHistoryMirror(legacy.first().msgs)
+            }
+            cachedChatPages = null
+            return@synchronized persistChatPages(legacy)
+        }
+        val hist = loadHistory()
+        val page = ChatPage(
+            id = maxOf(System.currentTimeMillis(), 1L),
+            title = "", updatedAt = System.currentTimeMillis(),
+            msgs = hist)
+        currentChatId = page.id
+        cachedChatPages = null
+        persistChatPages(listOf(page))
     }
 
     /** history 保存时同步当前页：消息/时间/自动标题一起更新。 */
     private fun syncCurrentChatPage(clean: List<Msg>) {
         val pages = loadChatPages()
         val curId = currentChatId
-        // 当前页消息没变就不重写全部对话页（只差 updatedAt 不值得整串落盘）
+        // 当前页消息没变就不重写（只差 updatedAt 不值得落盘）
         val cur = pages.firstOrNull { it.id == curId }
         if (cur != null && cur.msgs == clean.takeLast(MAX_CHAT_PAGE_MSGS)) return
         val now = System.currentTimeMillis()
@@ -1588,7 +2306,7 @@ class Store(ctx: Context) {
     }
 
     /** 开新对话页：旧页留在列表里，新页成为当前页，history 清空。 */
-    fun newChatPage(): ChatPage {
+    fun newChatPage(): ChatPage = synchronized(dataLock) {
         val pages = loadChatPages()
         val page = ChatPage(
             id = maxOf(System.currentTimeMillis(),
@@ -1598,44 +2316,49 @@ class Store(ctx: Context) {
         currentChatId = page.id
         writeHistoryMirror(emptyList())
         persistChatPages(listOf(page) + pages)
-        return page
+        page
     }
 
     /** 切到某页：当前页 id 和 history 一起换，返回该页消息；页不存在返回 null。 */
-    fun switchChatPage(id: Long): List<Msg>? {
-        val page = loadChatPages().firstOrNull { it.id == id } ?: return null
+    fun switchChatPage(id: Long): List<Msg>? = synchronized(dataLock) {
+        val page = loadChatPages().firstOrNull { it.id == id }
+            ?: return@synchronized null
         currentChatId = page.id
         writeHistoryMirror(page.msgs)
-        return page.msgs
+        page.msgs
     }
 
     /**
      * 删一页，返回（剩余列表，当前页）。删的是当前页就切到最近的
      * 另一页；一页不剩就开一页空的，界面永远有当前页。
+     * 被删页的文件随 persist 的名册更新一并清掉。
      */
-    fun deleteChatPage(id: Long): Pair<List<ChatPage>, ChatPage> {
-        val pages = loadChatPages().filter { it.id != id }
-        if (id != currentChatId && pages.isNotEmpty()) {
-            return persistChatPages(pages) to
-                pages.first { it.id == currentChatId }
+    fun deleteChatPage(id: Long): Pair<List<ChatPage>, ChatPage> =
+        synchronized(dataLock) {
+            val pages = loadChatPages().filter { it.id != id }
+            if (id != currentChatId && pages.isNotEmpty()) {
+                return@synchronized persistChatPages(pages) to
+                    pages.first { it.id == currentChatId }
+            }
+            val next = pages.firstOrNull() ?: ChatPage(
+                id = maxOf(System.currentTimeMillis(), 1L), title = "",
+                updatedAt = System.currentTimeMillis(), msgs = emptyList())
+            currentChatId = next.id
+            writeHistoryMirror(next.msgs)
+            persistChatPages(listOf(next) + pages) to next
         }
-        val next = pages.firstOrNull() ?: ChatPage(
-            id = maxOf(System.currentTimeMillis(), 1L), title = "",
-            updatedAt = System.currentTimeMillis(), msgs = emptyList())
-        currentChatId = next.id
-        writeHistoryMirror(next.msgs)
-        return persistChatPages(listOf(next) + pages) to next
-    }
 
     /** 重命名一页（空名当没改）；改完标题不再被首句自动覆盖。 */
-    fun renameChatPage(id: Long, title: String): List<ChatPage> {
-        val clean = title.replace(Regex("\\s+"), " ").trim().take(40)
-        val pages = loadChatPages()
-        if (clean.isEmpty()) return pages
-        return persistChatPages(pages.map { pg ->
-            if (pg.id == id) pg.copy(title = clean, renamed = true) else pg
-        })
-    }
+    fun renameChatPage(id: Long, title: String): List<ChatPage> =
+        synchronized(dataLock) {
+            val clean = title.replace(Regex("\\s+"), " ").trim().take(40)
+            val pages = loadChatPages()
+            if (clean.isEmpty()) return@synchronized pages
+            persistChatPages(pages.map { pg ->
+                if (pg.id == id) pg.copy(title = clean, renamed = true)
+                else pg
+            })
+        }
 
     fun loadHistory(): List<Msg> {
         val raw = str("history", "[]")
@@ -1656,16 +2379,17 @@ class Store(ctx: Context) {
         // 一条坏了只跳过一条，不让整段历史陪葬（下次保存还会把空列表写回去永久丢）
         for (i in 0 until a.length()) {
             val o = a.optJSONObject(i) ?: continue
-            val role = o.opt("r") as? String ?: continue
-            val text = o.opt("t") as? String ?: continue
-            if (role in VALID_ROLES && text.isNotBlank()) out += Msg(role, text)
+            msgFromJson(o)?.let { out += it }
         }
         cleanMsgs(out)
     } catch (_: Exception) {
+        stashBadRaw("history", raw)
         emptyList()
     }
 
     fun saveWorkPages(list: List<WorkPage>) {
+        // 恢复中不写工作页，同 saveHistory 门闩
+        if (!RestoreGate.canWrite()) return
         try {
             synchronized(dataLock) {
                 if (cachedWorkPages == list) return
@@ -1676,7 +2400,10 @@ class Store(ctx: Context) {
                 a.put(
                     JSONObject().put("id", p.id)
                         .put("title", p.title.trim().take(100).ifEmpty { "工作页" })
-                        .put("created", p.createdAt.take(50))
+                        .put("created", p.createdAtText().take(50))
+                        .put("createdMs", if (p.createdAtMs > 0L)
+                            p.createdAtMs
+                            else parseWorkCreatedAtMs(p.createdAt))
                         .put(
                             "context",
                             msgsToJson(cleanMsgs(p.context).takeLast(MAX_WORK_CONTEXT))
@@ -1714,41 +2441,134 @@ class Store(ctx: Context) {
             val ctx = mutableListOf<Msg>()
             for (j in 0 until ctxArr.length()) {
                 val m = ctxArr.optJSONObject(j) ?: continue
-                val role = m.opt("r") as? String ?: continue
-                val text = m.opt("t") as? String ?: continue
-                if (role in VALID_ROLES && text.isNotBlank()) ctx += Msg(role, text)
+                msgFromJson(m)?.let { ctx += it }
             }
+            val (createdText, createdMs) =
+                workCreatedPair(o.opt("created"), o.optLong("createdMs"))
             out += WorkPage(
                 o.optLong("id"),
                 (o.opt("title") as? String)?.trim()?.take(100)?.ifEmpty { "工作页" }
                     ?: "工作页",
-                (o.opt("created") as? String)?.take(50) ?: "",
-                cleanMsgs(ctx).takeLast(MAX_WORK_CONTEXT)
+                createdText,
+                cleanMsgs(ctx).takeLast(MAX_WORK_CONTEXT),
+                createdMs
             )
         }
         out.distinctBy { it.id }.take(MAX_WORK_PAGES)
     } catch (_: Exception) {
+        stashBadRaw("work_pages", raw)
         emptyList()
     }
 
-    fun saveTaskLog(list: List<String>) {
+    /**
+     * 任务日志存 filesDir/task_log.jsonl（一行一条 {"t":...}），
+     * 不再塞 SharedPreferences 整串。内存里仍只留最近 100 条
+     * （TaskLog 上限），文件靠增量追加攒历史，超过 256KB 轮转到
+     * task_log.1.jsonl（只留一份旧的），总占用封顶约 512KB。
+     * API 不变：save 传全量快照、load 返回最近 100 条。
+     * [replace]=true 整份换掉（备份导入用），不走增量。
+     */
+    fun saveTaskLog(list: List<String>, replace: Boolean = false) {
         try {
-            val a = JSONArray()
-            list.filter { it.isNotBlank() }.takeLast(100)
-                .forEach { a.put(it.take(500)) }
-            sp.edit().putString("task_log", a.toString()).apply()
+            val clean = list.filter { it.isNotBlank() }
+                .map { LogRedact.redact(it).take(500) }.takeLast(100)
+            synchronized(taskLogLock) {
+                val cur = taskLogFile()
+                val old = taskLogRotatedFile()
+                if (clean.isEmpty()) {
+                    // 清空连轮转旧文件和旧版 sp 一起清，不许复活
+                    runCatching { cur.delete() }
+                    runCatching { old.delete() }
+                    sp.edit().remove("task_log").apply()
+                    lastTaskLogSnapshot = emptyList()
+                    return
+                }
+                val last = lastTaskLogSnapshot
+                if (replace || last == null) {
+                    if (replace) runCatching { old.delete() }
+                    atomicWriteFile(cur, taskLogLines(clean)
+                        .toByteArray(Charsets.UTF_8))
+                    lastTaskLogSnapshot = clean
+                    return
+                }
+                // 增量：快照 = (上次快照 + 新条目) 截尾 100，
+                // 上次后缀与本次前缀的最大重叠之后就是新条目
+                var overlap = minOf(last.size, clean.size)
+                while (overlap > 0 &&
+                    last.takeLast(overlap) != clean.take(overlap))
+                    overlap--
+                val fresh = clean.drop(overlap)
+                lastTaskLogSnapshot = clean
+                if (fresh.isEmpty()) return
+                if (cur.length() > TASK_LOG_MAX_BYTES)
+                    rotateTaskLogLocked()
+                FileOutputStream(cur, true).use { out ->
+                    out.write(taskLogLines(fresh)
+                        .toByteArray(Charsets.UTF_8))
+                    out.flush()
+                    runCatching { out.fd.sync() }
+                }
+                if (cur.length() > TASK_LOG_MAX_BYTES)
+                    rotateTaskLogLocked()
+            }
         } catch (_: Exception) { }
     }
 
     fun loadTaskLog(): List<String> = try {
-        val a = JSONArray(str("task_log", "[]"))
-        val out = mutableListOf<String>()
-        for (i in 0 until a.length()) {
-            (a.opt(i) as? String)?.takeIf { it.isNotBlank() }
-                ?.let { out += it.take(500) }
+        synchronized(taskLogLock) {
+            val out = mutableListOf<String>()
+            listOf(taskLogRotatedFile(), taskLogFile()).forEach { f ->
+                if (f.isFile) {
+                    f.readLines(Charsets.UTF_8).forEach { line ->
+                        val t = runCatching {
+                            JSONObject(line).opt("t") as? String
+                        }.getOrNull() ?: line.trim()
+                            .takeIf { it.isNotEmpty() && !it.startsWith("{") }
+                        if (!t.isNullOrBlank()) out += LogRedact.redact(t).take(500)
+                    }
+                }
+            }
+            if (out.isEmpty()) {
+                // 旧版 SharedPreferences 整串迁移到 jsonl，一次性
+                val legacy = str("task_log", "[]")
+                val a = runCatching { JSONArray(legacy) }
+                    .getOrDefault(JSONArray())
+                for (i in 0 until a.length()) {
+                    (a.opt(i) as? String)?.takeIf { it.isNotBlank() }
+                        ?.let { out += LogRedact.redact(it).take(500) }
+                }
+                if (out.isNotEmpty()) {
+                    atomicWriteFile(taskLogFile(),
+                        taskLogLines(out.takeLast(100))
+                            .toByteArray(Charsets.UTF_8))
+                    sp.edit().remove("task_log").apply()
+                }
+            } else if (sp.contains("task_log")) {
+                // 文件已是权威，旧 sp 残留清掉防清空后复活
+                sp.edit().remove("task_log").apply()
+            }
+            val result = out.takeLast(100)
+            lastTaskLogSnapshot = result
+            result
         }
-        out.takeLast(100)
     } catch (_: Exception) { emptyList() }
+
+    private fun taskLogFile() = File(appCtx.filesDir, "task_log.jsonl")
+    private fun taskLogRotatedFile() =
+        File(appCtx.filesDir, "task_log.1.jsonl")
+
+    private fun taskLogLines(entries: List<String>): String =
+        entries.joinToString("") {
+            JSONObject().put("t", it).toString() + "\n"
+        }
+
+    /** 轮转：当前文件改名 .1（旧 .1 丢弃），新日志从空文件续写。 */
+    private fun rotateTaskLogLocked() {
+        val cur = taskLogFile()
+        val old = taskLogRotatedFile()
+        runCatching { old.delete() }
+        runCatching { cur.renameTo(old) }
+    }
 
     // ---- 自动记忆：对话提取、本机存、相关时喂回、用户可看可删 ----
     /** 自动记忆开关：默认开；关了不再提取也不喂回，已记的保留可删。 */
@@ -1768,7 +2588,10 @@ class Store(ctx: Context) {
             }
         }
         AutoMemory.cleanList(out)
-    } catch (_: Exception) { emptyList() }
+    } catch (_: Exception) {
+        stashBadRaw("memories", str("memories", ""))
+        emptyList()
+    }
 
     fun saveMemories(list: List<MemoryItem>) {
         try {
@@ -1813,19 +2636,30 @@ class Store(ctx: Context) {
         for (candidate in candidates) {
             val text = AutoMemory.cleanText(candidate) ?: continue
             val norm = AutoMemory.normalize(text)
-            // 同槽位冲突（住址/名字/称呼）新替旧，不并存喂模型
-            val slot = listOf("住在", "住址", "名字是", "叫我", "称呼")
-                .firstOrNull { it in text }
-            if (slot != null) {
-                val old = current.filter { slot in it.text && it.text != text }
-                if (old.isNotEmpty()) { current.removeAll(old); changed = true }
-            }
-            if (current.any { AutoMemory.normalize(it.text).contains(norm) }) continue
+            // 墓碑先查：历史重扫到删过的说法时，绝不能先删同槽位旧记忆再跳过
             val fp = AutoMemory.fingerprint(text)
             if (fp in deleted) {
                 if (respectDeleted) continue
                 deleted.remove(fp); deletedChanged = true
             }
+            // 否定更新（我不再喝酒/戒了烟）：清掉与之矛盾的旧记忆
+            val negSubject = AutoMemory.negationSubject(text)
+            if (negSubject.length >= 2) {
+                val stale = current.filter {
+                    negSubject in it.text && it.text != text &&
+                        AutoMemory.negationSubject(it.text).isEmpty()
+                }
+                if (stale.isNotEmpty()) { current.removeAll(stale); changed = true }
+            }
+            // 同槽位冲突（住址/名字/称呼/家人/生日…）新替旧，不并存喂模型
+            val slot = AutoMemory.slotOf(text)
+            if (slot != null) {
+                val old = current.filter {
+                    AutoMemory.slotOf(it.text) == slot && it.text != text
+                }
+                if (old.isNotEmpty()) { current.removeAll(old); changed = true }
+            }
+            if (current.any { AutoMemory.normalize(it.text).contains(norm) }) continue
             current.removeAll { norm.contains(AutoMemory.normalize(it.text)) }
             val nextId = maxOf(
                 System.currentTimeMillis(),
@@ -1982,26 +2816,38 @@ class Store(ctx: Context) {
     }
 
     fun loadLearning(): String = try {
-        JSONArray(str("task_learning", "[]")).toString()
+        // 旧学习记录读出时逐条脱敏+封顶再给界面/备份用
+        val a = JSONArray(str("task_learning", "[]"))
+        val out = JSONArray()
+        for (i in 0 until a.length()) {
+            a.optJSONObject(i)?.let { out.put(capJsonStrings(it, 500)) }
+        }
+        out.toString()
     } catch (_: Exception) { "[]" }
 
-    /** 把 JSON 对象里的字符串值封顶，防一条超长记录撑爆存储和备份。 */
+    /** 把 JSON 对象里的字符串值封顶+脱敏，防一条超长记录撑爆
+     *  存储和备份，学习记录里的密钥形状也不落盘原文。 */
     private fun capJsonStrings(o: JSONObject, maxChars: Int): JSONObject {
         val out = JSONObject()
         val keys = o.keys()
         while (keys.hasNext()) {
             val k = keys.next()
             val v = o.opt(k)
-            out.put(k, if (v is String) v.take(maxChars) else v)
+            out.put(k, if (v is String)
+                LogRedact.redact(v).take(maxChars) else v)
         }
         return out
     }
 
     /** 本地备份导出：设置（不含明文密钥，只带加密串）+ 历史 + 工作页 + 任务日志。 */
     fun exportBackup(): String {
-        loadChatPages() // 先迁移旧历史，备份里对话页和 history 才对得上
+        // 先迁移旧历史，备份里对话页和 history 才对得上；
+        // 对话页从 cache 序列化（文件异步落盘中也一致），
+        // 不再读旧整串 chat_pages（迁移后它只是备份兼容）
+        val chatPages = loadChatPages()
         val backupObj = JSONObject()
         .put("app", "AP2").put("version", 1)
+        .put("schemaVersion", CURRENT_SCHEMA_VERSION)
         .put("exportedAt", System.currentTimeMillis())
         .put("base", baseUrl).put("model", model)
         .put("voiceModel", voiceModel)
@@ -2018,10 +2864,11 @@ class Store(ctx: Context) {
         })
         .put("currentProfileId", currentRaw().id)
         .put("history", str("history", "[]"))
-        .put("chatPages", str("chat_pages", "[]"))
+        .put("chatPages", chatPagesToJson(chatPages).toString())
         .put("currentChatId", currentChatId)
         .put("workPages", str("work_pages", "[]"))
-        .put("taskLog", str("task_log", "[]"))
+        // 任务日志导出脱敏版，不把旧日志里的密钥原文带进备份包
+        .put("taskLog", JSONArray(loadTaskLog()).toString())
         .put("taskLearning", loadLearning())
         // 用户代码插件整套带走（代码本身，不含任何密钥）；开关/删除状态一并带
         .put("codePlugins", codePluginsJson())
@@ -2032,6 +2879,7 @@ class Store(ctx: Context) {
         .put("connectedApps", str("connected_apps", "[]"))
         .put("memoryDeleted", str("memory_deleted", "[]"))
         .put("autoMemory", autoMemory)
+        .put("reminderPopup", reminderPopup)
         .put("cloudAutoDays", cloudAutoDays)
         .put("backupTarget", backupTarget).put("restoreSource", restoreSource)
         .put("theme", theme).put("appearance", appearanceBackupJson())
@@ -2061,12 +2909,32 @@ class Store(ctx: Context) {
      * 坏文件/未来版本/地址不安全一律返回 false，不覆盖现有数据。
      * 覆盖语义：备份里没有的密钥和账号清掉旧的，免得新地址/新账号配旧密钥。
      */
-    fun importBackup(json: String): Boolean = try {
+    fun importBackup(json: String): Boolean {
+        // 恢复门闩：抢不到说明已有恢复在跑，直接失败不并发覆盖；
+        // 恢复期间 saveHistory/工具/自动备份都被门闩拦下，
+        // 恢复前后 epoch 各推进一次，旧操作捕获的代次全部作废
+        val token = RestoreGate.beginRestore() ?: return false
+        return try {
+            importBackupLocked(json)
+        } finally {
+            RestoreGate.endRestore(token)
+        }
+    }
+
+    private fun importBackupLocked(json: String): Boolean = try {
         if (json.length > 20_000_000) false else {
             val o = JSONObject(json)
             // 版本比本机新说明格式可能变了，宁可明说失败也不瞎恢复
             val versionOk = !o.has("version") || o.optInt("version", 0) == 1
-            if (o.optString("app") != "AP2" || !versionOk) false else {
+            // schemaVersion：旧备份没有按 0 兼容；比本机新说明格式
+            // 可能变了，拒绝导入不降级覆盖；类型/负数不对也拒绝
+            val schemaRaw = if (o.has("schemaVersion"))
+                o.opt("schemaVersion") else 0
+            val schemaOk = schemaRaw is Number &&
+                schemaRaw.toDouble() == schemaRaw.toInt().toDouble() &&
+                schemaRaw.toInt() in 0..CURRENT_SCHEMA_VERSION
+            if (o.optString("app") != "AP2" || !versionOk || !schemaOk)
+                false else {
                 fun strictMsgs(key: String): List<Msg> {
                     val a = JSONArray(o.optString(key, "[]"))
                     val out = mutableListOf<Msg>()
@@ -2077,7 +2945,10 @@ class Store(ctx: Context) {
                         val text = m.opt("t") as? String
                             ?: throw IllegalArgumentException(key)
                         if (role !in VALID_ROLES) throw IllegalArgumentException(key)
-                        if (text.isNotBlank()) out += Msg(role, text)
+                        if (text.isNotBlank()) out += Msg(role, text,
+                            at = m.optLong("at", 0L).coerceAtLeast(0L),
+                            trace = (m.opt("tr") as? String)
+                                ?.take(MAX_TRACE_CHARS) ?: "")
                     }
                     return cleanMsgs(out)
                 }
@@ -2103,14 +2974,20 @@ class Store(ctx: Context) {
                         if (role !in VALID_ROLES) {
                             throw IllegalArgumentException("workPages")
                         }
-                        if (text.isNotBlank()) ctx += Msg(role, text)
+                        if (text.isNotBlank()) ctx += Msg(role, text,
+                            at = m.optLong("at", 0L).coerceAtLeast(0L),
+                            trace = (m.opt("tr") as? String)
+                                ?.take(MAX_TRACE_CHARS) ?: "")
                     }
+                    val (createdText, createdMs) = workCreatedPair(
+                        p.opt("created"), p.optLong("createdMs"))
                     pages += WorkPage(
                         p.optLong("id"),
                         (p.opt("title") as? String)?.trim()?.take(100)
                             ?.ifEmpty { "工作页" } ?: "工作页",
-                        (p.opt("created") as? String)?.take(50) ?: "",
-                        cleanMsgs(ctx).takeLast(MAX_WORK_CONTEXT)
+                        createdText,
+                        cleanMsgs(ctx).takeLast(MAX_WORK_CONTEXT),
+                        createdMs
                     )
                 }
                 val cleanPages = pages.distinctBy { it.id }.take(MAX_WORK_PAGES)
@@ -2138,7 +3015,10 @@ class Store(ctx: Context) {
                             if (role !in VALID_ROLES) {
                                 throw IllegalArgumentException("chatPages")
                             }
-                            if (text.isNotBlank()) ms += Msg(role, text)
+                            if (text.isNotBlank()) ms += Msg(role, text,
+                                at = m.optLong("at", 0L).coerceAtLeast(0L),
+                                trace = (m.opt("tr") as? String)
+                                    ?.take(MAX_TRACE_CHARS) ?: "")
                         }
                         parsed += ChatPage(
                             pg.optLong("id"),
@@ -2175,7 +3055,8 @@ class Store(ctx: Context) {
                 for (i in 0 until logArr.length()) {
                     val s = logArr.opt(i) as? String
                         ?: throw IllegalArgumentException("taskLog")
-                    if (s.isNotBlank()) logs += s.take(500)
+                    if (s.isNotBlank()) logs +=
+                        LogRedact.redact(s).take(500)
                 }
 
                 val learnArr = JSONArray(o.optString("taskLearning", "[]"))
@@ -2414,6 +3295,10 @@ class Store(ctx: Context) {
                 if (o.has("autoMemory") && o.opt("autoMemory") !is Boolean) {
                     throw IllegalArgumentException("autoMemory")
                 }
+                if (o.has("reminderPopup") &&
+                    o.opt("reminderPopup") !is Boolean) {
+                    throw IllegalArgumentException("reminderPopup")
+                }
 
                 // 外观：旧备份没有就保留本机；新备份校验图片后才换，坏图整包拒绝
                 val importedAppearance = if (!o.has("appearance")) null else {
@@ -2472,21 +3357,23 @@ class Store(ctx: Context) {
                     .putBoolean("auto_read", o.optBoolean("autoRead", true))
                     .putString("history",
                         msgsToJson(importedHistory).toString())
+                    // 旧整串一并写：降级旧版/备份兼容还能读；
+                    // 本版以 per-page 文件为准（下面同步写）
                     .putString("chat_pages",
                         chatPagesToJson(importedChatPages).toString())
                     .putLong("chat_current", importedChatId)
+                    .putInt("schema_version", CURRENT_SCHEMA_VERSION)
                     .putString("work_pages", JSONArray().apply {
                         cleanPages.forEach { p ->
                             put(
                                 JSONObject().put("id", p.id).put("title", p.title)
-                                    .put("created", p.createdAt)
+                                    .put("created", p.createdAtText())
+                                    .put("createdMs", p.createdAtMs)
                                     .put("context", msgsToJson(p.context))
                             )
                         }
                     }.toString())
-                    .putString("task_log", JSONArray().apply {
-                        logs.takeLast(100).forEach { put(it) }
-                    }.toString())
+                    .remove("task_log")
                     .putString("task_learning", learning.toString())
                     .putInt(
                         "cloud_auto_days",
@@ -2544,6 +3431,11 @@ class Store(ctx: Context) {
                 if (o.has("autoMemory")) {
                     editor.putBoolean("auto_memory", o.optBoolean("autoMemory", true))
                 }
+                // 旧备份没有提醒弹窗开关：保留本机设置，不冲掉
+                if (o.has("reminderPopup")) {
+                    editor.putBoolean("reminder_popup",
+                        o.optBoolean("reminderPopup", true))
+                }
                 if (importedShortcuts != null) {
                     editor.putString("sidebar_shortcuts", JSONArray().apply {
                         importedShortcuts.forEach { x ->
@@ -2600,9 +3492,26 @@ class Store(ctx: Context) {
                             }
                     }
                 }
+                // 对话页文件同步写（并作废排队中的异步写），
+                // 写失败整包拒绝，不留一半新一半旧
+                if (!writeChatPagesSync(importedChatPages, importedChatId)) {
+                    throw IllegalArgumentException("chatPages")
+                }
+                storedSchemaVersion = CURRENT_SCHEMA_VERSION
                 editor.commit()
-                // 备份导入直写了配置键，进程内缓存必须失效，下次读重新解析
+                // 任务日志整份换成备份里的（jsonl 文件，不走增量）
+                saveTaskLog(logs, replace = true)
+                // 备份导入直写了存储，进程内缓存失效/换新；
+                // 只清配置缓存会让历史/对话页/工作页还停在导入前的旧数据。
+                // 对话页/历史 cache 直接换成导入值，save 后 load 一致
                 invalidateProfileCache()
+                synchronized(dataLock) {
+                    cachedChatPages = importedChatPages
+                    cachedHistory = importedHistory
+                    cachedHistoryRaw =
+                        msgsToJson(importedHistory).toString()
+                    cachedWorkRaw = null; cachedWorkPages = null
+                }
                 true
             }
         }
@@ -2629,9 +3538,11 @@ fun historyForModel(list: List<Msg>, maxMsgs: Int = 400, maxChars: Int = 120_000
         // 只清洗发给模型的历史，用户在界面里看到的原记录不动。
         val noMarker = m.text.replace(
             Regex("\\[生成(图片|视频)：[^\\]]+\\]"), "[已生成$1]")
+        // 过程记录只给用户看：喂模型前剥掉时间和过程，不占上下文
         if (m.role == "assistant")
-            m.copy(text = FakeToolCallGuard.sanitizeAssistantHistory(noMarker))
-        else m.copy(text = noMarker)
+            m.copy(text = FakeToolCallGuard.sanitizeAssistantHistory(noMarker),
+                at = 0L, trace = "")
+        else m.copy(text = noMarker, at = 0L, trace = "")
     }.filter { it.text.isNotBlank() }
     // 同角色连发合并成一条（工具结果+回复、连发几句都常见）
     val merged = mutableListOf<Msg>()
@@ -2689,6 +3600,41 @@ object ContextBudget {
     fun usageChars(msgs: List<Msg>): Int =
         msgs.filter { it.text.isNotBlank() && it.role in listOf("user", "assistant", "system") }
             .sumOf { it.text.length }
+
+    /**
+     * 已用 token 估算（顶部胶囊上下文环用）：中文/全角约一字
+     * 一 token，英文/数字/符号约四字一 token，只算会喂模型
+     * 的角色。估算不是接口回的真实用量，界面明说「约」；
+     * 上限只认实测 contextTokens，未知不编百分比。
+     */
+    fun estimatedTokens(msgs: List<Msg>): Long {
+        var cjk = 0L
+        var other = 0L
+        msgs.forEach { m ->
+            if (m.text.isBlank() ||
+                m.role !in listOf("user", "assistant", "system")
+            ) return@forEach
+            m.text.forEach { ch ->
+                if (ch.code >= 0x2E80) cjk++ else other++
+            }
+        }
+        return cjk + (other + 3) / 4
+    }
+
+    /** token 数简写：1234→1.2K、128000→128K、1048576→1M。 */
+    fun tokenText(tokens: Long): String = when {
+        tokens < 1000L -> tokens.toString()
+        tokens < 1_000_000L -> {
+            val v = tokens / 1000.0
+            (if (v >= 100.0 || v % 1.0 == 0.0) v.toInt().toString()
+             else "%.1f".format(java.util.Locale.US, v)) + "K"
+        }
+        else -> {
+            val v = tokens / 1_000_000.0
+            (if (v % 1.0 == 0.0) v.toInt().toString()
+             else "%.1f".format(java.util.Locale.US, v)) + "M"
+        }
+    }
 
     fun ratio(msgs: List<Msg>, model: String): Float =
         usageChars(msgs).toFloat() / limitChars(model).toFloat()
@@ -2776,27 +3722,28 @@ object MediaGenSupport {
         return m.isNotEmpty() && videoHints.any { it in m }
     }
 
-    /** 这家供应商账号默认能调的生成模型（免费/便宜优先）；没有就 null，不乱猜。 */
-    fun providerDefault(baseUrl: String, video: Boolean): String? {
-        val b = baseUrl.trim().lowercase()
-        return when {
-            "bigmodel.cn" in b ->
+    /** 这家供应商账号默认能调的生成模型（免费/便宜优先）；没有就 null，不乱猜。
+     *  供应商只认 host 精确匹配，地址里含域名子串不算这家。 */
+    fun providerDefault(baseUrl: String, video: Boolean): String? =
+        when {
+            HostGuard.isZhipu(baseUrl) ->
                 if (video) "cogvideox-flash" else "cogview-3-flash"
-            "api.openai.com" in b ->
+            HostGuard.isOpenAi(baseUrl) ->
                 if (video) "sora-2" else "gpt-image-1"
-            "volces.com" in b ->
+            HostGuard.isArk(baseUrl) ->
                 if (video) "doubao-seedance-1-0-lite-t2v-250428"
                 else "doubao-seedream-4-0-250828"
-            "siliconflow" in b ->
+            HostGuard.isSiliconFlow(baseUrl) ->
                 if (video) null else "Kwai-Kolors/Kolors"
             else -> null
         }
-    }
 
-    /** 预计/检测判定：✓ 模型本身能生成，△ 账号可调默认生成模型，? 看不出来。 */
+    /** 预计/检测判定：最高 △（模型名像生成模型、或账号可调默认
+     *  生成模型），? 看不出来。✓ 只给真生成成功后回写的实证
+     *  （MediaGen.recordOutcome），猜的永远不给 ✓。 */
     fun guess(baseUrl: String, model: String, video: Boolean): String = when {
         if (video) isVideoModel(model) else isImageModel(model) ->
-            ModelCapabilities.YES
+            ModelCapabilities.PARTIAL
         providerDefault(baseUrl, video) != null -> ModelCapabilities.PARTIAL
         else -> ModelCapabilities.UNKNOWN
     }
@@ -2843,7 +3790,7 @@ object ModelToolSupport {
     fun isToolOnlyModel(baseUrl: String, model: String): Boolean {
         val m = model.trim().lowercase()
         return m.startsWith("toolcall") &&
-            ("scaledown.ai" in baseUrl.trim().lowercase() || m == "toolcall")
+            (HostGuard.isScaleDown(baseUrl) || m == "toolcall")
     }
 
     /** 接口报错是不是在说「必须带 tools、只回工具选择」：是就带 tools 重测，
@@ -2891,12 +3838,13 @@ object ModelToolSupport {
     fun shouldSendTools(baseUrl: String, model: String, learned: Boolean?): Boolean =
         verdict(model, learned) != Verdict.UNSUPPORTED
 
-    /** 按模型名预计能力徽章：工具/看图/思考，? 表示名字看不出来、要实测。 */
+    /** 按模型名预计能力徽章：工具/看图/思考，? 表示名字看不出来、要实测。
+     *  预计最高 △，✓ 只给真测/真生成成功的实证，不拿名字冒充。 */
     fun guessBadges(baseUrl: String, model: String):
         List<Pair<String, String>> {
         val m = model.trim().lowercase()
         val tools = when (verdict(model, null)) {
-            Verdict.SUPPORTED -> ModelCapabilities.YES
+            Verdict.SUPPORTED -> ModelCapabilities.PARTIAL
             Verdict.UNSUPPORTED -> ModelCapabilities.NO
             Verdict.UNKNOWN -> ModelCapabilities.UNKNOWN
         }
@@ -2906,13 +3854,13 @@ object ModelToolSupport {
         // toolcall 只回工具选择，看图/思考预计直接标✕，不显示 ? 误导
         val vision = when {
             isToolOnlyModel(baseUrl, model) -> ModelCapabilities.NO
-            visionHints.any { it in m } -> ModelCapabilities.YES
+            visionHints.any { it in m } -> ModelCapabilities.PARTIAL
             else -> ModelCapabilities.UNKNOWN
         }
         val thinking = when (ThinkingSupport.kind(baseUrl, model)) {
             ThinkingSupport.Kind.NONE -> ModelCapabilities.NO
             ThinkingSupport.Kind.UNKNOWN -> ModelCapabilities.UNKNOWN
-            else -> ModelCapabilities.YES
+            else -> ModelCapabilities.PARTIAL
         }
         return listOf("工具" to tools, "看图" to vision, "思考" to thinking,
             "生图" to MediaGenSupport.guess(baseUrl, model, false),

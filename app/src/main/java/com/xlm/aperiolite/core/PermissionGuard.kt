@@ -268,7 +268,7 @@ object PermissionGuard {
         var rootReady = ChannelPolicy.isRootGranted()
         // 内存里记着可用但很久没实测：复验一次，真掉了就别再假装可用
         if (rootReady && ChannelPolicy.rootStale()) {
-            rootReady = ChannelPolicy.requestRootAccess(ctx, 12)
+            rootReady = ChannelPolicy.requestRootAccess(ctx, ShellTimeouts.ROOT_RESTORE_SEC)
         }
         val rootWanted = wanted(ctx, "root")
         val nextProbe = runCatching { p.getLong(KEY_ROOT_NEXT_PROBE, 0L) }
@@ -278,7 +278,7 @@ object PermissionGuard {
             (force || System.currentTimeMillis() >= nextProbe) &&
             (rootWanted || !migrated)
         if (shouldProbeRoot) {
-            rootReady = ChannelPolicy.requestRootAccess(ctx, 12)
+            rootReady = ChannelPolicy.requestRootAccess(ctx, ShellTimeouts.ROOT_RESTORE_SEC)
             if (rootReady) {
                 markRootDesired(ctx)
             } else {

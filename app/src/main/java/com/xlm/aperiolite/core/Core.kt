@@ -5,6 +5,7 @@ import android.content.Intent
 import android.net.Uri
 import android.provider.Settings
 import android.speech.SpeechRecognizer
+import com.xlm.aperiolite.data.LogRedact
 import com.xlm.aperiolite.tools.Risk
 import com.xlm.aperiolite.tools.Tool
 import com.xlm.aperiolite.tools.ToolResult
@@ -132,6 +133,29 @@ object DirectRouter {
         val sorted = hits.sortedBy { if (it.risk == Risk.SAFE) 0 else 1 }
         return sorted.firstOrNull { it.risk != Risk.BLOCK } ?: sorted.firstOrNull()
     }
+
+    /**
+     * 一句话几件直达事（如「查电量，打开微信；再搜索新闻」）：
+     * 按标点/然后/接着/顺便切段，每段都真命中直达工具才算多件，
+     * 返回 (工具， 该段原话) 逐个执行；有一段没命中就返回空，
+     * 调用方退回单工具 route(整句)，不把搜索词/长句误拆。
+     * 上限由执行队列封顶并明说，这里不先吞掉。
+     */
+    fun routeAll(text: String, tools: List<Tool>): List<Pair<Tool, String>> {
+        val t = text.trim()
+        if (t.isEmpty() || t.length > 2000) return emptyList()
+        val parts = t.split(
+            Regex("[；;。\\n，,、]|然后|接着|顺便|还有"))
+            .map { it.trim().trim('，', ',', '、', '；', ';', ' ', '。')
+                .removePrefix("再").trim() }
+            .filter { it.length >= 2 }
+        if (parts.size < 2) return emptyList()
+        val hits = parts.map { p -> route(p, tools)?.let { it to p } }
+        if (hits.any { it == null }) return emptyList()
+        val distinct = hits.filterNotNull()
+            .distinctBy { it.first.nameEn to it.second }
+        return if (distinct.size >= 2) distinct else emptyList()
+    }
 }
 
 // 第二层（模型挑工具）实现在 ui 层 streamChat：tools 参数 + tool_calls 解析，
@@ -145,7 +169,9 @@ object TaskLog {
     var onChange: ((List<String>) -> Unit)? = null
     @Synchronized
     fun restore(saved: List<String>) {
-        entries.clear(); entries += saved.takeLast(MAX)
+        // 旧持久化日志可能带密钥原文，恢复进内存时先脱敏
+        entries.clear()
+        entries += saved.takeLast(MAX).map { LogRedact.redact(it) }
     }
     fun clear() {
         synchronized(this) { entries.clear() }
@@ -154,13 +180,14 @@ object TaskLog {
     fun log(s: String) {
         val snap: List<String>
         synchronized(this) {
-            // 用户原话可能带换行：日志一行一条，压成空格并封顶
-            entries += java.text.SimpleDateFormat("M月d日 HH:mm", java.util.Locale.CHINA).format(java.util.Date()) + " " + s.replace(Regex("[\\r\\n]+"), " ").take(200)
+            // 用户原话可能带换行和密钥：脱敏后一行一条，压空格封顶
+            entries += java.text.SimpleDateFormat("M月d日 HH:mm", java.util.Locale.CHINA).format(java.util.Date()) + " " + LogRedact.redact(s).replace(Regex("[\\r\\n]+"), " ").take(200)
             while (entries.size > MAX) entries.removeAt(0)
             snap = entries.toList()
         }
         // 存盘回调放锁外：回调里写文件慢，不能堵住别的线程记日志
         try { onChange?.invoke(snap) } catch (_: Exception) { }
+        AppLog.log("任务", s)
     }
     /** 界面读快照，不直接碰内部列表，避免边写边读。 */
     @Synchronized fun snapshot(): List<String> = entries.toList()
@@ -187,7 +214,12 @@ object TaskLearning {
 
     @Synchronized
     fun restore(saved: List<TaskRecord>) {
-        records.clear(); records += saved.takeLast(MAX)
+        // 旧学习记录恢复时脱敏，经验提示喂回模型不带密钥原文
+        records.clear()
+        records += saved.takeLast(MAX).map {
+            it.copy(intent = LogRedact.redact(it.intent),
+                detail = LogRedact.redact(it.detail))
+        }
     }
 
     fun record(toolName: String, intent: String, ok: Boolean, detail: String) {
@@ -195,9 +227,11 @@ object TaskLearning {
         synchronized(this) {
             records += TaskRecord(
                 toolName.replace(Regex("[\\r\\n]+"), " ").take(40),
-                intent.replace(Regex("[\\r\\n]+"), " ").take(120),
+                LogRedact.redact(intent)
+                    .replace(Regex("[\\r\\n]+"), " ").take(120),
                 ok,
-                detail.replace(Regex("[\\r\\n]+"), " ").take(200),
+                LogRedact.redact(detail)
+                    .replace(Regex("[\\r\\n]+"), " ").take(200),
                 System.currentTimeMillis()
             )
             while (records.size > MAX) records.removeAt(0)
@@ -285,6 +319,15 @@ object Stop {
     fun bindCurrent(): Long {
         val t = gen.get(); bound.set(t); return t
     }
+
+    /**
+     * 把任务开始时领的令牌绑到本线程（子线程继承）。
+     * 执行工具必须绑任务自己的令牌，不能绑执行那一刻的当前代次：
+     * 旧任务排队/等确认期间用户停了又发新任务（reset 推进代次），
+     * 绑当前代次会让旧工具顶着新令牌「复活」真执行；
+     * 绑旧令牌则 shouldAbort() 一查就知道自己已被作废。
+     */
+    fun bindToken(token: Long) { bound.set(token) }
 
     fun unbindCurrent() { bound.remove() }
 

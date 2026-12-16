@@ -1,5 +1,6 @@
 package com.xlm.aperiolite.core
 
+import com.xlm.aperiolite.data.HostGuard
 import com.xlm.aperiolite.data.ModelCapabilities
 import com.xlm.aperiolite.data.ModelProfile
 import com.xlm.aperiolite.data.ModelToolSupport
@@ -14,7 +15,6 @@ import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
 import org.json.JSONArray
 import org.json.JSONObject
-import java.util.concurrent.TimeUnit
 
 /**
  * 自动工具路由：聊天模型说话，专用选工具模型（ScaleDown toolcall）在
@@ -31,10 +31,11 @@ import java.util.concurrent.TimeUnit
  * - 聊天模型自己支持工具（glm-4.7-flash 等）时不配对、不多发一次
  *   请求，它自己带 tools 就够了；未知模型也先按原路自己试。
  *
- * toolcall 必须带非空 tools 且只回一个工具选择，所以清单里额外放
+ * toolcall 必须带非空 tools 且只回工具选择，所以清单里额外放
  * 一个「不用工具」假工具让它能明确表示这句不用工具；它永远不进
- * 真工具清单、不执行。请求不带 stream（toolcall 不支持流式，
- * 实测带 stream 直接 400）。
+ * 真工具清单、不执行。一句话几件独立的事它可以一次选多个工具，
+ * 调用方逐个真执行、结果一起汇总（上限在执行队列里封顶）。
+ * 请求不带 stream（toolcall 不支持流式，实测带 stream 直接 400）。
  */
 object AutoToolRouter {
 
@@ -55,7 +56,8 @@ object AutoToolRouter {
 
     sealed class Pick {
         object NoTool : Pick()
-        data class Tool(val nameEn: String, val argsJson: String) : Pick()
+        /** 选中的工具（一个或多个）：(工具名, 参数JSON)，顺序即执行顺序。 */
+        data class Tools(val calls: List<Pair<String, String>>) : Pick()
         data class Failed(val reason: String) : Pick()
     }
 
@@ -74,7 +76,7 @@ object AutoToolRouter {
                     currentVerdict: ModelToolSupport.Verdict,
                     hasKey: (String) -> Boolean): Route? {
         val usable = profiles.filter {
-            it.model.isNotBlank() && it.baseUrl.startsWith("https://") &&
+            it.model.isNotBlank() && HostGuard.isHttpsUrl(it.baseUrl) &&
                 hasKey(it.id)
         }
         if (usable.size < 2) return null
@@ -123,6 +125,69 @@ object AutoToolRouter {
         }
 
     /**
+     * 纯逻辑：这句明显只是短问候/感谢/告别/确认时跳过选工具请求，
+     * 直接聊天，省一次路由往返。办事、疑问、查实时信息一律不跳
+     * （宁可多问一次路由，也不把真请求当闲聊吞掉）。
+     * 判断保守：去掉标点空格后整句能被问候/感谢/告别/确认词
+     * 逐段拼满才跳；带问号/疑问词/办事词/实时词、或稍长一点
+     * 都不跳。调用方：resolve 出配对后先问它，true 就直接聊天。
+     */
+    fun shouldSkipRouter(text: String): Boolean {
+        val t = text.lowercase()
+            .replace(Regex("[\\s，。！？、；：,.!?;:'\"“”‘’~～…·\\-—_()（）\\[\\]【】]"), "")
+            .replace(Regex("[\\p{So}\\p{Sk}]"), "")
+        if (t.isEmpty()) return true
+        if (t.length > 16) return false
+        // 「在吗」只是打招呼确认在不在，不算疑问办事
+        if (t in setOf("在吗", "你在吗", "小欧在吗", "在不在")) return true
+        // 疑问不跳：问句可能要查东西/办事，交给路由判断
+        if (listOf("吗", "呢", "么", "什么", "怎么", "为什么", "为啥",
+                "谁", "哪", "几", "多少", "何时", "是否", "能不能",
+                "可不可以", "有没有", "是不是", "对不对", "好不好",
+                "行不行", "?", "？").any { it in t }) return false
+        // 办事/实时信息不跳
+        if (listOf("帮我", "帮个忙", "帮一下", "帮忙", "请", "打开",
+                "关闭", "关掉", "设置", "提醒",
+                "闹钟", "查", "搜", "找", "买", "订", "发", "删",
+                "记", "写", "画", "生成", "翻译", "播放", "暂停",
+                "截图", "导航", "拨", "打电话", "天气", "新闻",
+                "几点", "时间", "日期", "价格", "股票", "汇率",
+                "路况", "附近", "快递", "比分", "热搜", "下载",
+                "上传", "安装", "卸载", "重启", "关机", "付款",
+                "转账", "外卖", "打车", "机票", "酒店", "电影",
+                "音乐", "视频", "照片", "文件", "应用", "软件")
+                .any { it in t }) return false
+        // 感谢开头且短、无办事疑问（上面已排除）：「谢谢你的帮助」也跳
+        if (listOf("谢谢", "多谢", "感谢", "thank").any { t.startsWith(it) } &&
+            t.length <= 14) return true
+        // 整句逐段拼满问候/感谢/告别/确认词才跳，长词优先
+        var rest = t
+        while (rest.isNotEmpty()) {
+            val hit = SKIP_TOKENS.firstOrNull { rest.startsWith(it) }
+                ?: return false
+            rest = rest.removePrefix(hit)
+        }
+        return true
+    }
+
+    private val SKIP_TOKENS = listOf(
+        "不好意思", "对不起", "没关系", "不客气", "辛苦了", "辛苦啦",
+        "早上好", "上午好", "中午好", "下午好", "晚上好", "夜里好",
+        "回头见", "明天见", "下次见", "一会儿见", "待会见",
+        "知道了", "明白了", "没问题", "就这样", "先这样", "这样吧",
+        "你好呀", "你好啊", "您好", "你好", "在吗", "在不在",
+        "谢谢你", "谢谢", "多谢", "感谢", "晚安", "再见", "拜拜",
+        "好的", "好哒", "好嘞", "好吧", "收到", "明白", "知道",
+        "可以", "没事", "抱歉", "哈哈", "呵呵", "嘿嘿", "小欧",
+        "aperio", "hello", "goodmorning", "goodafternoon",
+        "goodevening", "goodnight", "goodbye", "thankyou",
+        "thanks", "seeyou", "gotit", "okay", "sure", "yeah",
+        "yes", "bye", "hey", "hi", "ok",
+        "嗯嗯", "哦哦", "啊啊", "嗯", "哦", "啊", "好", "行",
+        "对", "是", "哇", "哎", "啦", "呀", "吧"
+    ).sortedByDescending { it.length }
+
+    /**
      * 问选工具模型这句要不要用工具（同步调用，放后台线程）。
      * 失败返回 Failed，调用方降级为直接聊天，不堵、不假装。
      */
@@ -131,15 +196,18 @@ object AutoToolRouter {
         val key = runCatching { route.router.apiKey(store).trim() }
             .getOrDefault("")
         if (key.isEmpty()) return Pick.Failed("选工具模型没填密钥")
+        if (!HostGuard.requireHttpsForKey(
+                chatCompletionsUrl(route.router.profile.baseUrl), key)) {
+            return Pick.Failed(HostGuard.KEY_NOT_SENT_TEXT + "，已直接聊天")
+        }
         val body = runCatching { buildRequestBody(route.router.profile.model, tools,
             history, userText) }.getOrElse {
             return Pick.Failed("选工具请求组装失败，已直接聊天") }
-        val client = SharedHttp.base.newBuilder()
-            .connectTimeout(10, TimeUnit.SECONDS)
-            .readTimeout(30, TimeUnit.SECONDS)
-            .writeTimeout(15, TimeUnit.SECONDS)
-            .callTimeout(25, TimeUnit.SECONDS)
-            .build()
+        // 缓存派生 client：与 base 共享连接池/调度器，不每句重建。
+        // 整请求上限 12 秒：选工具是小模型短请求，挂在聊天发送
+        // 路径上等太久用户感知就是卡死；超时降级直接聊天（调用方
+        // 界面明说「正在选工具，最多等 12 秒」），不堵死聊天
+        val client = SharedHttp.client(SharedHttp.Timeouts.ROUTER)
         val req = runCatching { Request.Builder()
             .url(chatCompletionsUrl(route.router.profile.baseUrl))
             .header("Authorization", "Bearer " + key)
@@ -166,14 +234,17 @@ object AutoToolRouter {
         }
     }
 
-    /** 路由请求体：真工具清单 +「不用工具」假工具，强制选一个，不带 stream。 */
+    /** 路由请求体：真工具清单 +「不用工具」假工具，强制选工具，不带 stream。 */
     fun buildRequestBody(routerModel: String, tools: List<Tool>,
                          history: List<Msg>, userText: String): JSONObject {
         val arr = JSONArray()
         arr.put(JSONObject().put("role", "system").put("content",
-            "你是工具路由器，只负责为用户这句话选一个最合适的工具，" +
+            "你是工具路由器，只负责为用户这句话选最合适的工具，" +
                 "不回答问题本身。需要查实时信息、操作手机、打开应用、" +
-                "设提醒、记账、搜索、生成图片视频等办事请求，选对应工具，" +
+                "设提醒、记账、搜索、生成图片视频等办事请求，选对应工具；" +
+                "一句话里有几件互相独立的事，就一次选几个工具" +
+                "（最多 8 个），每件一件，不要只选第一件；" +
+                "只有一件事就只选一个。" +
                 "参数按工具说明填，text/query/input 类参数填用户原话里" +
                 "与办事相关的完整内容，不要改写关键数字和名字。" +
                 "闲聊、打招呼、知识问答、写作翻译解释、观点讨论、" +
@@ -253,16 +324,24 @@ object AutoToolRouter {
      * 解析选工具模型的整段 JSON 回复。认不出/选了不用工具都按
      * NoTool 处理（直接聊天），绝不把解析失败冒充成已执行。
      * arguments 可能是 JSON 字符串，也可能是直接的对象，两种都认。
+     * 一次选多个工具就全收下逐个执行，以前只取第一个、其余丢掉。
      */
     fun parsePick(raw: String): Pick {
         val message = runCatching {
             JSONObject(raw).getJSONArray("choices")
                 .getJSONObject(0).getJSONObject("message")
         }.getOrNull() ?: return Pick.Failed("选工具模型返回看不懂，已直接聊天")
-        val first = message.optJSONArray("tool_calls")?.optJSONObject(0)
-        val (name, argsRaw) = first.toolCallParts()
-        if (name.isEmpty() || name == NO_TOOL) return Pick.NoTool
-        val args = argsRaw.ifBlank { "{}" }
-        return Pick.Tool(name, args)
+        val arr = message.optJSONArray("tool_calls")
+            ?: return Pick.NoTool
+        val calls = mutableListOf<Pair<String, String>>()
+        for (i in 0 until arr.length()) {
+            val (name, argsRaw) = arr.optJSONObject(i).toolCallParts()
+            if (name.isEmpty() || name == NO_TOOL) continue
+            calls += name to argsRaw.ifBlank { "{}" }
+            // 解析层先封顶防异常回复撑爆；执行队列还有更小的上限并明说
+            if (calls.size >= 32) break
+        }
+        if (calls.isEmpty()) return Pick.NoTool
+        return Pick.Tools(calls)
     }
 }

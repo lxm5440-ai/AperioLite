@@ -103,6 +103,7 @@ private data class Entry(val path: String, val bytes: ByteArray)
 
 private fun readEntries(bytes: ByteArray): List<Entry>? {
 val out = mutableListOf<Entry>()
+var totalBytes = 0L
 return try {
 ZipInputStream(ByteArrayInputStream(bytes)).use { zip ->
 while (true) {
@@ -110,8 +111,13 @@ val e = zip.nextEntry?: break
 if (out.size >= MAX_ZIP_ENTRIES) break
 if (!e.isDirectory) {
 val data = readLimited(zip, MAX_ENTRY_BYTES)
-if (data!= null) out += Entry(
+// 总量封顶：500 条目×8MB 以前能攒到数 GB 直接 OOM
+if (data!= null) {
+totalBytes += data.size
+if (totalBytes > 32L * 1024 * 1024) return out.ifEmpty { null }
+out += Entry(
 e.name.replace('\\', '/').removePrefix("./"), data)
+}
 }
 zip.closeEntry()
 }

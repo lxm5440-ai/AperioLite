@@ -1,7 +1,7 @@
 plugins{id("com.android.application");id("org.jetbrains.kotlin.android");id("org.jetbrains.kotlin.plugin.compose")}
 android{namespace="com.xlm.aperiolite";compileSdk=35
- defaultConfig{applicationId="com.xlm.aperiolite";minSdk=28;targetSdk=34;versionCode=159;versionName="0.53.84"
-  ndk{abiFilters+="arm64-v8a"}
+ defaultConfig{applicationId="com.xlm.aperiolite";minSdk=28;targetSdk=34 // 侧载无影响；上架前升 35 须真机过一遍 edge-to-edge 与前台服务类型，不盲升;versionCode=171;versionName="0.53.96"
+  ndk{abiFilters+="arm64-v8a"} // 取舍：本地模型 .so 只有 arm64，真机够用；x86_64 模拟器装不上，调试用真机
   // 只留中文+英文资源，砍掉各依赖库自带的其他语言包，减小包体积
   resConfigs("zh","en")}
  buildTypes{release{
@@ -12,7 +12,7 @@ android{namespace="com.xlm.aperiolite";compileSdk=35
      "proguard-rules.pro")}}
  compileOptions{sourceCompatibility=JavaVersion.VERSION_17;targetCompatibility=JavaVersion.VERSION_17}
  buildFeatures{compose=true}
- packaging{jniLibs{useLegacyPackaging=true}
+ packaging{jniLibs{useLegacyPackaging=true} // 取舍：llama JNI 靠解压 .so 加载，关掉可能本地模型起不来；代价是占空间/启动稍慢
   resources{excludes+=setOf("META-INF/*.version","META-INF/LICENSE*",
    "META-INF/NOTICE*","META-INF/DEPENDENCIES")}}}
 kotlin{compilerOptions{jvmTarget.set(org.jetbrains.kotlin.gradle.dsl.JvmTarget.JVM_17)}}
@@ -33,4 +33,7 @@ dependencies{
  // 只用中文识别器（自带英文识别），不再打包拉丁模型，省一份 OCR 模型体积；
  // 中文包已传递依赖识别公共库，TextRecognition 类照常可用
  implementation("com.google.mlkit:text-recognition-chinese:16.0.1")
+ // 自动备份后台周期任务：长期不开应用也到期备份，打开应用检查只作兜底
+ implementation("androidx.work:work-runtime-ktx:2.10.0")
+ testImplementation("junit:junit:4.13.2")
 }

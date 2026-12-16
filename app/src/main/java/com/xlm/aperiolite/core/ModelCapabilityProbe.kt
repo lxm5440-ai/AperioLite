@@ -1,5 +1,6 @@
 package com.xlm.aperiolite.core
 
+import com.xlm.aperiolite.data.HostGuard
 import com.xlm.aperiolite.data.MediaGenSupport
 import com.xlm.aperiolite.data.ModelCapabilities
 import com.xlm.aperiolite.data.ModelToolSupport
@@ -13,7 +14,6 @@ import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
 import org.json.JSONArray
 import org.json.JSONObject
-import java.util.concurrent.TimeUnit
 
 /**
  * AP1 式 API 能力检测：不靠模型名猜，逐项真发小请求实测。
@@ -54,12 +54,7 @@ object ModelCapabilityProbe {
     }
 
     private val client: OkHttpClient by lazy {
-        SharedHttp.base.newBuilder()
-            .connectTimeout(15, TimeUnit.SECONDS)
-            .readTimeout(45, TimeUnit.SECONDS)
-            .writeTimeout(20, TimeUnit.SECONDS)
-            .callTimeout(60, TimeUnit.SECONDS)
-            .build()
+        SharedHttp.client(SharedHttp.Timeouts.PROBE)
     }
 
     // 64×64 纯红 PNG（132 字节），看图检测用，不上传用户照片
@@ -151,6 +146,7 @@ object ModelCapabilityProbe {
 
         onProgress("检测中 5/6：上下文长度…")
         contextTokens = probeContext(b, k, m)
+        if (contextTokens <= 0) notes += "上下文接口没给"
 
         onProgress("检测中 6/6：生图和生视频…")
         // 不真生成（防扣费/耗额度）：按模型族和供应商默认生成模型判定，
@@ -195,8 +191,9 @@ object ModelCapabilityProbe {
         // 生图/生视频判定照样带上，生成路由按它走
         val imageGen = MediaGenSupport.guess(b, m, false)
         val videoGen = MediaGenSupport.guess(b, m, true)
-        val genOnly = imageGen == ModelCapabilities.YES ||
-            videoGen == ModelCapabilities.YES
+        // guess 最高只给 △，生成专用模型按模型名形状判断
+        val genOnly = MediaGenSupport.isImageModel(m) ||
+            MediaGenSupport.isVideoModel(m)
         val caps = ModelCapabilities(
             chat = if (resp.code == 429 || resp.code >= 500 || resp.code == 0)
                 ModelCapabilities.UNKNOWN else ModelCapabilities.NO,
@@ -208,9 +205,9 @@ object ModelCapabilityProbe {
         return Result(caps, chatOk = false,
             message = if (genOnly)
                 "这是生成专用模型，不能聊天；" +
-                    (if (imageGen == ModelCapabilities.YES) "生图✓ " else "") +
-                    (if (videoGen == ModelCapabilities.YES) "生视频✓" else "") +
-                    "，说「生成图片…」就能用"
+                    (if (MediaGenSupport.isImageModel(m)) "生图△ " else "") +
+                    (if (MediaGenSupport.isVideoModel(m)) "生视频△" else "") +
+                    "（首次生成成功才实证✓），说「生成图片…」就能用"
             else reason + "，其余能力没测")
     }
 
@@ -406,36 +403,49 @@ object ModelCapabilityProbe {
     // ---- 上下文：/models 元数据有才报 ----
 
     private fun probeContext(b: String, k: String, m: String): Long {
+        fun fetch(req: Request): String? = try {
+            client.newCall(req).execute().use { r ->
+                if (!r.isSuccessful) null
+                else SharedHttp.limitedTruncate(r, 2 * 1024 * 1024)
+            }
+        } catch (_: Exception) { null }
         return try {
             val nativeGemini = GeminiNative.isNative(b, k, m)
-            val req = if (nativeGemini) {
-                GeminiNative.modelsRequest(b, k)
-            } else {
-                Request.Builder()
-                    .url(normalizeModelBaseUrl(b) + "/models")
-                    .header("Authorization", "Bearer " + k)
-                    .header("Accept", "application/json").build()
-            }
-            client.newCall(req).execute().use { r ->
-                if (!r.isSuccessful) return 0L
-                val text = SharedHttp.limitedTruncate(r, 2 * 1024 * 1024)
-                if (nativeGemini) {
-                    return GeminiNative.contextTokens(text, m)
-                }
-                val data = JSONObject(text).optJSONArray("data")
+            if (nativeGemini) {
+                val text = fetch(GeminiNative.modelsRequest(b, k))
                     ?: return 0L
-                for (i in 0 until data.length()) {
-                    val o = data.optJSONObject(i) ?: continue
-                    if (o.optString("id") != m) continue
-                    val direct = listOf("context_length", "max_model_len",
-                        "context_window", "max_context_length")
-                        .map { o.optLong(it, 0L) }.firstOrNull { it > 0 } ?: 0L
-                    if (direct > 0) return direct
-                    val top = o.optJSONObject("top_provider")
-                    return top?.optLong("context_length", 0L) ?: 0L
-                }
-                0L
+                return GeminiNative.contextTokens(text, m)
             }
+            val base = normalizeModelBaseUrl(b)
+            if (!HostGuard.requireHttpsForKey(base + "/models", k)) {
+                return 0L
+            }
+            fun req(url: String) = Request.Builder().url(url)
+                .header("Authorization", "Bearer " + k)
+                .header("Accept", "application/json").build()
+            // 先读列表元数据（各家字段名不一，统一解析）
+            fetch(req(base + "/models"))?.let { text ->
+                val data = runCatching {
+                    JSONObject(text).optJSONArray("data") }.getOrNull()
+                if (data != null) {
+                    for (i in 0 until data.length()) {
+                        val o = data.optJSONObject(i) ?: continue
+                        if (o.optString("id") != m) continue
+                        val ctx = ModelCapabilities.contextFromJson(o)
+                        if (ctx > 0) return ctx
+                    }
+                }
+            }
+            // 列表没给就问单个模型详情（不少中转只在详情里给上下文）
+            val encoded = java.net.URLEncoder.encode(m, "UTF-8")
+                .replace("+", "%20")
+            fetch(req(base + "/models/" + encoded))?.let { text ->
+                val o = runCatching { JSONObject(text) }.getOrNull()
+                val ctx = ModelCapabilities.contextFromJson(
+                    o?.optJSONObject("data") ?: o)
+                if (ctx > 0) return ctx
+            }
+            0L
         } catch (_: Exception) { 0L }
     }
 
@@ -445,6 +455,11 @@ object ModelCapabilityProbe {
         JSONObject().put("role", role).put("content", content)
 
     private fun post(b: String, k: String, body: JSONObject): Resp {
+        // 带密钥发送统一过 https 闸门（Gemini 原生地址已强制 https）
+        if (!GeminiNative.isNative(b, k, body.optString("model")) &&
+            !HostGuard.requireHttpsForKey(chatCompletionsUrl(b), k)) {
+            return Resp(0, "", null, HostGuard.KEY_NOT_SENT_TEXT)
+        }
         return try {
             val req = if (GeminiNative.isNative(
                     b, k, body.optString("model"))) {

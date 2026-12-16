@@ -1,0 +1,953 @@
+package com.xlm.aperiolite.tools
+
+import android.content.Context
+import com.xlm.aperiolite.core.PcRelay
+import com.xlm.aperiolite.core.Plugin
+import com.xlm.aperiolite.core.PluginManifest
+import com.xlm.aperiolite.core.Stop
+import com.xlm.aperiolite.core.ToolProgress
+import com.xlm.aperiolite.data.Store
+import org.json.JSONObject
+
+/**
+ * 聊天里直接远控电脑：把电脑端协议（pc/ap2_pc.py 的 kind 表）
+ * 接成直达工具，不用再去设备空间点快捷键、也不用进电脑对话页。
+ *
+ * 规矩（和现行执行闸门一致）：
+ * - 触发说法必须带「电脑」，不抢手机自己的音量/剪贴板/删文件等工具；
+ *   集成时把 packs() 放在内置包前面注册，同名关键词先命中电脑工具。
+ * - 危险类（打字/快捷键/鼠标/杀进程/删文件/关机重启等）直接执行，
+ *   不弹确认，confirmed=true 发给电脑端（电脑端二次把关）；
+ *   毁灭性操作（删整个目录/系统路径/通配批量删/杀系统关键进程）
+ *   直接拒绝，那不是确认、是不做。
+ * - 没配对明说去设备空间配对；电脑端能力清单里没有的 kind 明说
+ *   不支持（版本旧/缺组件），不假装发了。
+ * - 不接 shell 和 service-control：任意命令在电脑对话页已有，
+ *   聊天直达只给形状明确的操作，免得一句话误执行任意命令。
+ */
+object PcControlTools {
+
+    /** 供集成：BuiltinPlugins.registerAll 的 packs 列表最前面加上。 */
+    fun packs(): List<Pair<PluginManifest, Plugin>> = listOf(
+        PluginManifest(
+            "pccontrol", "电脑远程控制", "1.0.0", 1, 1,
+            essential = false,
+            description = "聊天里直接操控已配对的电脑：打字、快捷键、鼠标、" +
+                "窗口/进程、文件、剪贴板、音量媒体、锁屏关机。" +
+                "这样说：「在电脑上打字 你好」「电脑快捷键 ctrl+s」" +
+                "「电脑鼠标移到500,300点击」「电脑窗口列表」" +
+                "「结束电脑进程 chrome」「删除电脑文件 ~/Downloads/a.txt」。" +
+                "需先在设备空间配对电脑。"
+        ) to object : Plugin {
+            override val name = "电脑远程控制"
+            override fun tools() = PcControlTools.tools()
+        }
+    )
+
+    fun tools(): List<Tool> = listOf(
+        PcTypeTextTool(), PcKeyTool(), PcMouseTool(), PcWindowTool(),
+        PcProcessesTool(), PcKillProcessTool(), PcDeleteFileTool(),
+        PcFilesTool(), PcFileOpsTool(), PcStatusTool(),
+        PcClipboardTool(), PcControlTool()
+    )
+}
+
+/** 一条要发给电脑的命令；refusal 非空表示毁灭性/不合规，直接拒绝。 */
+private data class PcCmd(
+    val kind: String, val payload: String, val label: String,
+    val refusal: String = "", val repeat: Int = 1
+) {
+    companion object {
+        fun refuse(msg: String) = PcCmd("", "", msg, refusal = msg)
+    }
+}
+
+/** 电脑端要求 confirmed=true 的 kind（与 ap2_pc.py CONFIRM_REQUIRED 一致）。 */
+private val PC_CONFIRM_KINDS = setOf(
+    "type-text", "key", "mouse", "kill-process", "shutdown", "restart",
+    "delete-file", "lock", "sleep", "service-control", "trash-file"
+)
+
+private fun sendPc(ctx: Context, cmd: PcCmd): ToolResult {
+    if (cmd.refusal.isNotEmpty()) return ToolResult(false, cmd.refusal)
+    val store = Store(ctx)
+    if (!PcRelay.isPaired(store) && store.pcAddress.isBlank()) {
+        return ToolResult(false,
+            "电脑还没配对，未执行。先去设备空间→连接电脑扫码或复制配对信息" +
+                "配对一次，再说这句")
+    }
+    // 能力清单已知时，没声明的 kind 不发：电脑端版本旧或系统缺组件
+    // （如 Linux 没装 xdotool），明说比发过去等拒绝更清楚
+    val caps = store.pcCapabilities.split(",")
+        .map { it.trim() }.filter { it.isNotEmpty() }.toSet()
+    if (caps.isNotEmpty() && cmd.kind !in caps) {
+        return ToolResult(false,
+            "电脑端没声明支持这个操作（" + cmd.kind + "），未执行。" +
+                "可能是电脑端版本旧或系统缺组件；去设备空间点「刷新能力」，" +
+                "还不行就更新电脑端程序")
+    }
+    if (Stop.stopped) return ToolResult(false, "已停止，未发给电脑")
+    ToolProgress.report("正在发给电脑：" + cmd.label + "…")
+    var last: Pair<Boolean, String> = false to "没发出去"
+    repeat(cmd.repeat.coerceIn(1, 3)) { i ->
+        if (i > 0) {
+            if (Stop.stopped) return ToolResult(false, "已停止，后续未发")
+            Thread.sleep(250)
+        }
+        last = try {
+            PcRelay.sendCommand(store, cmd.kind, cmd.payload,
+                confirmed = cmd.kind in PC_CONFIRM_KINDS) {
+                ToolProgress.report("等电脑回结果：" + cmd.label + "…")
+            }
+        } catch (_: Exception) {
+            false to "发给电脑失败：检查网络和电脑端程序后重试，未确认执行"
+        }
+        if (!last.first) return ToolResult(false, limitResult(last.second))
+    }
+    return ToolResult(last.first, limitResult(last.second))
+}
+
+/** 电脑回的结果限长进气泡，截断要明说总数。 */
+private fun limitResult(text: String): String =
+    if (text.length <= 6000) text
+    else text.take(6000) + "\n…（结果太长已截断，共 " + text.length + " 字）"
+
+/** 剥掉礼貌/意愿前缀（可叠加），剩下的才是触发说法。 */
+private fun stripPolite(text: String): String {
+    var s = text.trim()
+    var changed = true
+    while (changed) {
+        changed = false
+        for (p in listOf("请帮我", "麻烦你", "帮我", "请你", "麻烦",
+            "请", "给我", "替我", "现在", "马上", "立刻")) {
+            if (s.startsWith(p)) {
+                s = s.removePrefix(p).trim(); changed = true
+            }
+        }
+    }
+    return s
+}
+
+/** 问原理/问方式/否定句不是办事指令，不直达误触发。 */
+private fun isQuestionOrNegation(s: String): Boolean =
+    listOf("怎么", "为什么", "如何", "能不能", "可不可以", "是什么",
+        "教程", "区别", "原理", "不要", "别", "不用", "无需")
+        .any { it in s }
+
+/** 模型工具调用可能把参数塞成 JSON，取 text 字段；不是 JSON 原样返回。 */
+private fun unwrapModelText(text: String): String {
+    val s = text.trim()
+    if (!s.startsWith("{")) return text
+    val o = runCatching { JSONObject(s) }.getOrNull() ?: return text
+    for (key in listOf("text", "query", "input", "content", "path",
+        "target", "keys", "combo")) {
+        val v = if (o.isNull(key)) "" else o.optString(key)
+        if (v.isNotBlank() && v != "null") return v
+    }
+    return text
+}
+
+private abstract class PcToolBase(
+    override val name: String,
+    override val nameEn: String,
+    override val description: String,
+    override val risk: Risk,
+    private val usage: String
+) : Tool {
+    override val paramsSchema =
+        """{"type":"object","properties":{"text":{"type":"string","description":"用户原话，必须带「电脑」，如「在电脑上打字 你好」「电脑快捷键 ctrl+s」"}},"required":["text"]}"""
+
+    /**
+     * 解析触发说法。strict=true 是直达匹配（必须带「电脑」且形状对）；
+     * strict=false 是模型已明确选了这个工具时，裸参数也认
+     * （如只给 ctrl+c、只给进程名）。
+     */
+    abstract fun parse(text: String, strict: Boolean): PcCmd?
+
+    override fun match(text: String): Boolean {
+        val s = text.trim()
+        if (s.isEmpty() || s.length > 2000) return false
+        // 拒绝（毁灭性/不合规）也算命中：run 里明说拒绝，
+        // 不落回聊天让模型假装办了或乱答
+        return parse(s, strict = true) != null
+    }
+
+    override fun describe(text: String): String =
+        parse(unwrapModelText(text), strict = false)?.label ?: usage
+
+    override fun run(ctx: Context, text: String): ToolResult {
+        val cmd = parse(unwrapModelText(text), strict = false)
+            ?: return ToolResult(false, usage)
+        return sendPc(ctx, cmd)
+    }
+}
+
+// ---------- 打字 ----------
+
+private class PcTypeTextTool : PcToolBase(
+    "电脑打字", "pc_type_text",
+    "向已配对电脑的当前窗口打字，如「在电脑上打字 你好」；内容原样打入",
+    Risk.CONFIRM,
+    "说清打什么，如「在电脑上打字 你好，晚上见」"
+) {
+    override fun parse(text: String, strict: Boolean): PcCmd? {
+        val s = stripPolite(text)
+        var content: String?
+        val m1 = Regex(
+            """^(?:在)?电脑(?:上|里)?(?:打字|输入|键入|打上)[:：\s]*(.*)$""",
+            RegexOption.DOT_MATCHES_ALL).find(s)
+        val m2 = Regex("""^把(.+)打到电脑(?:上|里)?$""",
+            RegexOption.DOT_MATCHES_ALL).find(s)
+        val m3 = Regex("""^给电脑打字[:：\s]*(.*)$""",
+            RegexOption.DOT_MATCHES_ALL).find(s)
+        content = m1?.groupValues?.get(1) ?: m2?.groupValues?.get(1)
+            ?: m3?.groupValues?.get(1)
+        if (content == null) {
+            if (strict) return null
+            // 模型已选本工具、只给内容时整段就是要打的字；
+            // 但带「电脑」又对不上形状的句子不乱打
+            if ("电脑" in s || s.isEmpty()) return null
+            content = s
+        }
+        var body = content.trim()
+        // 整段被引号包住时剥掉引号，里面的内容原样
+        if (body.length >= 2 &&
+            ((body.first() == '「' && body.last() == '」') ||
+                (body.first() == '"' && body.last() == '"') ||
+                (body.first() == '“' && body.last() == '”'))) {
+            body = body.substring(1, body.length - 1)
+        }
+        if (body.isEmpty()) return PcCmd.refuse(
+            "没说清打什么，未执行。说「在电脑上打字 你好」")
+        if (body.length > 2000) return PcCmd.refuse(
+            "一次最多向电脑打 2000 字（这次 " + body.length +
+                " 字），未执行，分段说")
+        return PcCmd("type-text", body,
+            "向电脑当前窗口打字「" + body.take(40) +
+                (if (body.length > 40) "…" else "") +
+                "」（" + body.length + " 字）")
+    }
+}
+
+// ---------- 快捷键 ----------
+
+private val PC_KNOWN_KEYS = setOf(
+    "ctrl", "control", "alt", "shift", "win", "cmd", "command",
+    "super", "option", "meta", "enter", "return", "esc", "escape",
+    "tab", "space", "backspace", "delete", "del", "home", "end",
+    "pageup", "pagedown", "up", "down", "left", "right",
+    "capslock", "printscreen", "insert"
+)
+
+private fun normalizeKeyCombo(raw: String): String {
+    var s = raw.trim().lowercase()
+        .replace('＋', '+').replace("加", "+")
+    // 中文键名换成电脑端认的英文键名（长的先换，防互相吃掉）
+    val cn = listOf(
+        "上方向键" to "up", "下方向键" to "down",
+        "左方向键" to "left", "右方向键" to "right",
+        "方向键上" to "up", "方向键下" to "down",
+        "方向键左" to "left", "方向键右" to "right",
+        "上翻页" to "pageup", "下翻页" to "pagedown",
+        "回车键" to "enter", "回车" to "enter",
+        "空格键" to "space", "空格" to "space",
+        "退格键" to "backspace", "退格" to "backspace",
+        "删除键" to "delete", "退出键" to "esc", "退出" to "esc",
+        "制表键" to "tab", "窗口键" to "win", "命令键" to "cmd",
+        "选项键" to "alt", "控制键" to "ctrl"
+    )
+    for ((k, v) in cn) s = s.replace(k, v)
+    return s.replace(" ", "").trim('+')
+}
+
+private class PcKeyTool : PcToolBase(
+    "电脑快捷键", "pc_key",
+    "向已配对电脑发送快捷键，如「电脑快捷键 ctrl+s」「在电脑上按 alt+tab」",
+    Risk.CONFIRM,
+    "说清快捷键，如「电脑快捷键 ctrl+s」"
+) {
+    override fun parse(text: String, strict: Boolean): PcCmd? {
+        val s = stripPolite(text)
+        val m = Regex(
+            """^(?:在)?电脑(?:上|里)?(?:按一下|按下|按|发送|发)(?:快捷键)?[:：\s]*(.+)$"""
+        ).find(s) ?: Regex(
+            """^(?:在)?电脑(?:上|里)?快捷键[:：\s]*(.+)$"""
+        ).find(s)
+        val raw = m?.groupValues?.get(1)
+            ?: if (!strict && "电脑" !in s) s else return null
+        val combo = normalizeKeyCombo(
+            raw.trim().trimEnd('。', '！', '？', '.', '!', '?', '吧'))
+        if (combo.isEmpty()) return PcCmd.refuse(
+            "没说清快捷键，未执行。说「电脑快捷键 ctrl+s」")
+        val tokens = combo.split("+").filter { it.isNotEmpty() }
+        val bad = tokens.firstOrNull { t ->
+            t !in PC_KNOWN_KEYS &&
+                !(t.length == 1 && t[0].isLetterOrDigit()) &&
+                !Regex("""f([1-9]|1[0-2])""").matches(t)
+        }
+        if (bad != null) {
+            // 「在电脑上按计划做事」这类纯中文句子不是快捷键，不抢聊天；
+            // 带 + 或英文/数字的才算真想发快捷键，明说不认识的键
+            if ('+' !in combo &&
+                combo.none { it in 'a'..'z' || it in '0'..'9' })
+                return null
+            return PcCmd.refuse(
+            "不认识按键「" + bad + "」，未执行。支持 ctrl/alt/shift/win/" +
+                "字母/数字/F1-F12/回车/退出/方向键等，如「电脑快捷键 ctrl+s」")
+        }
+        return PcCmd("key", tokens.joinToString("+"),
+            "向电脑发送快捷键 " + tokens.joinToString("+"))
+    }
+}
+
+// ---------- 鼠标 ----------
+
+private class PcMouseTool : PcToolBase(
+    "电脑鼠标", "pc_mouse",
+    "操控已配对电脑的鼠标：移动到坐标、左/右/中键点击、滚轮滚动，" +
+        "如「电脑鼠标移到500,300点击」「电脑鼠标向下滚3格」",
+    Risk.CONFIRM,
+    "说清鼠标动作，如「电脑鼠标移到500,300点击」「电脑鼠标向下滚3格」"
+) {
+    override fun parse(text: String, strict: Boolean): PcCmd? {
+        val s = stripPolite(text)
+        if (strict && ("电脑" !in s || isQuestionOrNegation(s))) return null
+        if (strict && "鼠标" !in s && "滚轮" !in s) return null
+        val lower = s.lowercase()
+        // 裸命令（模型直给）：move x y / click right / scroll -3
+        val bare = Regex(
+            """^(move-click|move|click|scroll)\s+(.+)$""").find(lower)
+        if (bare != null && "电脑" !in s) {
+            val action = bare.groupValues[1]
+            val rest = bare.groupValues[2].trim()
+            return when (action) {
+                "scroll" -> scrollCmd(rest.toIntOrNull())
+                "click" -> clickCmd(rest.ifEmpty { "left" }, null)
+                else -> {
+                    val nums = Regex("""-?\d+""").findAll(rest)
+                        .map { it.value.toInt() }.toList()
+                    if (nums.size < 2) PcCmd.refuse(
+                        "鼠标坐标没说清，未执行。如「电脑鼠标移到500,300」")
+                    else if (action == "move") moveCmd(nums[0], nums[1])
+                    else clickCmd(
+                        listOf("left", "right", "middle")
+                            .firstOrNull { it in rest } ?: "left",
+                        nums[0] to nums[1])
+                }
+            }
+        }
+        // 滚轮
+        if ("滚" in s) {
+            val n = Regex("""(\d{1,2})""").find(s)
+                ?.groupValues?.get(1)?.toIntOrNull() ?: 3
+            val signed = when {
+                "向下" in s || "往下" in s || "下滚" in s -> -n
+                "向上" in s || "往上" in s || "上滚" in s -> n
+                else -> -n // 没说方向按向下（看下面内容最常用）
+            }
+            return scrollCmd(signed)
+        }
+        val coords = Regex("""(-?\d{1,5})\s*[,，、xX ]\s*(-?\d{1,5})""")
+            .find(s)
+        val button = when {
+            "右键" in s -> "right"
+            "中键" in s -> "middle"
+            else -> "left"
+        }
+        val wantClick = listOf("点击", "点一下", "单击", "双击",
+            "左键", "右键", "中键", "点").any { it in s }
+        val repeat = if ("双击" in s) 2 else 1
+        return when {
+            coords != null && wantClick -> clickCmd(button,
+                coords.groupValues[1].toInt() to
+                    coords.groupValues[2].toInt(), repeat)
+            coords != null -> moveCmd(coords.groupValues[1].toInt(),
+                coords.groupValues[2].toInt())
+            wantClick -> clickCmd(button, null, repeat)
+            strict -> null
+            else -> PcCmd.refuse(
+                "没说清鼠标动作，未执行。如「电脑鼠标移到500,300点击」")
+        }
+    }
+
+    private fun moveCmd(x: Int, y: Int): PcCmd =
+        if (x !in 0..20000 || y !in 0..20000) PcCmd.refuse(
+            "鼠标坐标超出范围（0-20000），未执行：" + x + "," + y)
+        else PcCmd("mouse", "move $x $y", "电脑鼠标移到 $x,$y")
+
+    private fun clickCmd(
+        button: String, at: Pair<Int, Int>?, repeat: Int = 1
+    ): PcCmd {
+        if (button !in listOf("left", "right", "middle"))
+            return PcCmd.refuse("鼠标按键只能左/右/中键，未执行")
+        val btnCn = when (button) {
+            "right" -> "右键"; "middle" -> "中键"; else -> "左键"
+        }
+        val dbl = if (repeat > 1) "双击" else "点击"
+        if (at == null) return PcCmd("mouse", "click $button",
+            "电脑鼠标" + btnCn + dbl, repeat = repeat)
+        if (at.first !in 0..20000 || at.second !in 0..20000)
+            return PcCmd.refuse(
+                "鼠标坐标超出范围（0-20000），未执行：" +
+                    at.first + "," + at.second)
+        return PcCmd("mouse",
+            "move-click ${at.first} ${at.second} $button",
+            "电脑鼠标移到 ${at.first},${at.second} " + btnCn + dbl,
+            repeat = repeat)
+    }
+
+    private fun scrollCmd(n: Int?): PcCmd =
+        if (n == null || n == 0 || n !in -50..50) PcCmd.refuse(
+            "滚轮格数在 1-50 之间，未执行。如「电脑鼠标向下滚3格」")
+        else PcCmd("mouse", "scroll $n",
+            "电脑鼠标" + (if (n > 0) "向上" else "向下") +
+                "滚 " + kotlin.math.abs(n) + " 格")
+}
+
+// ---------- 窗口 / 进程 ----------
+
+private class PcWindowTool : PcToolBase(
+    "电脑窗口", "pc_window_list",
+    "列出已配对电脑当前开着的窗口，如「电脑窗口列表」",
+    Risk.SAFE,
+    "说「电脑窗口列表」看电脑开着什么窗口"
+) {
+    override fun parse(text: String, strict: Boolean): PcCmd? {
+        val s = stripPolite(text)
+        if (strict && ("电脑" !in s || "窗口" !in s ||
+                isQuestionOrNegation(s))) return null
+        if (!strict && "窗口" !in s && s != "window-list") return null
+        return PcCmd("window-list", "", "看电脑窗口列表")
+    }
+}
+
+private class PcProcessesTool : PcToolBase(
+    "电脑进程", "pc_processes",
+    "看已配对电脑的进程列表或某个进程详情，如「电脑进程列表」" +
+        "「查电脑进程 chrome」「电脑进程详情 1234」",
+    Risk.SAFE,
+    "说「电脑进程列表」或「查电脑进程 名字」"
+) {
+    override fun parse(text: String, strict: Boolean): PcCmd? {
+        val s = stripPolite(text)
+        if (strict && ("电脑" !in s || "进程" !in s ||
+                isQuestionOrNegation(s))) return null
+        if (!strict && "进程" !in s) return null
+        // 详情：目标是进程名或 PID
+        if (listOf("详情", "信息", "路径", "命令行").any { it in s }) {
+            val target = s.replace("电脑上", "").replace("电脑", "")
+                .replace("进程", "").replace("详情", "")
+                .replace("信息", "").replace("查看", "")
+                .replace("查一下", "").replace("查", "")
+                .trim().trim('：', ':', ' ', '的')
+                .trimEnd('。', '？', '?')
+            if (target.isEmpty()) return PcCmd.refuse(
+                "说清哪个进程，如「电脑进程详情 chrome」")
+            return PcCmd("process-info", target.take(80),
+                "看电脑进程详情：" + target.take(40))
+        }
+        var filter = s.replace("电脑上", "").replace("电脑", "")
+            .replace("进程列表", "").replace("进程", "")
+            .replace("列表", "").replace("有哪些", "")
+            .replace("占内存", "").replace("看看", "")
+            .replace("查一下", "").replace("查看", "").replace("查", "")
+            .trim().trim('：', ':', ' ', '的')
+            .trimEnd('。', '？', '?', '吧')
+        if (filter in listOf("什么", "哪些", "全部", "所有")) filter = ""
+        return PcCmd("processes", filter.take(60),
+            if (filter.isEmpty()) "看电脑进程列表"
+            else "查电脑进程：" + filter.take(40))
+    }
+}
+
+// ---------- 杀进程 ----------
+
+private val PC_PROTECTED_PROCS = setOf(
+    "system", "system idle process", "registry", "smss", "csrss",
+    "wininit", "winlogon", "services", "lsass", "svchost", "dwm",
+    "fontdrvhost", "sihost", "systemd", "init", "launchd",
+    "kernel_task", "kernel"
+)
+
+private class PcKillProcessTool : PcToolBase(
+    "结束电脑进程", "pc_kill_process",
+    "结束已配对电脑上的进程，如「结束电脑进程 chrome」；系统关键进程拒绝",
+    Risk.CONFIRM,
+    "说清结束哪个进程，如「结束电脑进程 chrome」"
+) {
+    override fun parse(text: String, strict: Boolean): PcCmd? {
+        val s = stripPolite(text)
+        val verbs = listOf("结束", "杀掉", "杀死", "关掉", "关闭", "停掉")
+        if (strict && ("电脑" !in s || verbs.none { it in s } ||
+                isQuestionOrNegation(s))) return null
+        // 「关闭电脑」是关机不是杀进程；必须带进程或电脑上/里的对象
+        if (strict && "进程" !in s && "电脑上" !in s && "电脑里" !in s)
+            return null
+        var target = s
+        for (w in verbs + listOf("电脑上", "电脑里", "电脑的", "电脑",
+            "进程", "的")) {
+            target = target.replace(w, "")
+        }
+        target = target.trim().trim('：', ':', ' ')
+            .trimEnd('。', '！', '？', '.', '!', '?', '吧', '了')
+        if (target.isEmpty()) return PcCmd.refuse(
+            "说清结束哪个进程，如「结束电脑进程 chrome」，未执行")
+        if (listOf("全部", "所有", "一切").any { it in target })
+            return PcCmd.refuse(
+                "不批量结束全部进程，未执行。说清具体进程名")
+        val pid = target.toIntOrNull()
+        if (pid != null && pid <= 1) return PcCmd.refuse(
+            "这个 PID 是系统核心，拒绝结束，未执行")
+        val bare = target.lowercase().removeSuffix(".exe").trim()
+        if (bare in PC_PROTECTED_PROCS) return PcCmd.refuse(
+            target + " 是系统关键进程，拒绝结束，未执行")
+        if (target.length > 80) return PcCmd.refuse(
+            "进程名太长不像进程名，未执行。说清具体进程名或 PID")
+        return PcCmd("kill-process", target, "结束电脑进程：" + target)
+    }
+}
+
+// ---------- 删文件 ----------
+
+/** 系统路径/根目录/用户目录本身：毁灭性，手机端先拒，电脑端还有一道。 */
+private fun pcPathRefusal(path: String, allowFolder: Boolean): String? {
+    val p = path.trim()
+    val lower = p.lowercase().replace('\\', '/')
+    if (p.isEmpty()) return "没说清路径，未执行"
+    if ('*' in p || '?' in p)
+        return "不支持通配符批量删，未执行。说清单个文件路径"
+    if (lower in listOf("/", "~", "~/", "c:", "c:/") ||
+        Regex("""^[a-z]:/?$""").matches(lower))
+        return "这是根目录/用户目录本身，拒绝删除，未执行"
+    if (Regex("""^/users/[^/]+/?$""").matches(lower) ||
+        Regex("""^[a-z]:/users/[^/]+/?$""").matches(lower) ||
+        Regex("""^/home/[^/]+/?$""").matches(lower))
+        return "这是用户目录本身，拒绝删除，未执行"
+    val systemPrefixes = listOf(
+        "c:/windows", "c:/program files", "/etc", "/usr", "/bin",
+        "/sbin", "/system", "/library", "/var", "/boot", "/proc",
+        "/dev")
+    if (systemPrefixes.any { lower == it || lower.startsWith(it + "/") } ||
+        "/windows/system32" in lower)
+        return "这是系统路径，拒绝删除，未执行：" + p.take(80)
+    if (!allowFolder && (p.endsWith("/") || p.endsWith("\\")))
+        return "这是文件夹，永久删除只删单个文件，未执行。" +
+            "要删文件夹说「把电脑文件 " + p + " 移到回收站」"
+    if ('/' !in p && '\\' !in p)
+        return "需要完整路径，未执行。先说「在电脑上找文件 " +
+            p.take(40) + "」拿到路径再删"
+    return null
+}
+
+private class PcDeleteFileTool : PcToolBase(
+    "删除电脑文件", "pc_delete_file",
+    "删除已配对电脑用户目录内的单个文件，或移到回收站，" +
+        "如「删除电脑文件 ~/Downloads/a.txt」" +
+        "「把电脑文件 ~/Downloads/a.txt 移到回收站」；系统路径拒绝",
+    Risk.CONFIRM,
+    "说清路径，如「删除电脑文件 ~/Downloads/a.txt」"
+) {
+    override fun parse(text: String, strict: Boolean): PcCmd? {
+        val s = stripPolite(text)
+        val trash = "回收站" in s
+        val deleteWords = listOf("删除", "删掉", "删了", "移除")
+        if (strict && ("电脑" !in s ||
+                (deleteWords.none { it in s } && !trash) ||
+                isQuestionOrNegation(s))) return null
+        if (listOf("全部文件", "所有文件", "整个硬盘", "格式化",
+                "清空电脑", "删光").any { it in s })
+            return PcCmd.refuse(
+                "这是毁灭性操作，拒绝执行。只删说清路径的单个文件")
+        var path: String? = null
+        val patterns = listOf(
+            Regex("""^(?:删除|删掉|移除)电脑(?:上|里)?(?:的)?文件[:：\s]*(.+)$"""),
+            Regex("""^把电脑(?:上|里)?(?:的)?文件[:：\s]*(.+?)(?:移到回收站|放进回收站|删掉|删除)$"""),
+            Regex("""^把电脑(?:上|里)?(?:的)?(.+?)(?:移到回收站|放进回收站|删掉|删除)$"""),
+            Regex("""^电脑(?:上|里)?(?:的)?文件[:：\s]*(.+?)(?:移到回收站|放进回收站|删掉|删除)$"""),
+            Regex("""^(?:删除|删掉|移除)电脑(?:上|里)?(?:的)?(.+)$""")
+        )
+        for (re in patterns) {
+            val m = re.find(s)
+            if (m != null) { path = m.groupValues[1]; break }
+        }
+        if (path == null) {
+            if (strict) return null
+            path = s
+        }
+        val clean = path.trim().trim('「', '」', '"', '“', '”', '\'')
+            .trimEnd('。', '！', '？', '.', '!', '?', '吧')
+            .removeSuffix("文件").trim()
+        pcPathRefusal(clean, allowFolder = trash)?.let {
+            return PcCmd.refuse(it)
+        }
+        return if (trash) PcCmd("trash-file", clean,
+            "把电脑文件移到回收站：" + clean)
+        else PcCmd("delete-file", clean, "永久删除电脑文件：" + clean)
+    }
+}
+
+// ---------- 文件（只读） ----------
+
+private fun pcDirWord(s: String): String? = when {
+    "桌面" in s -> "~/Desktop"
+    "下载" in s -> "~/Downloads"
+    "文档" in s -> "~/Documents"
+    "图片" in s -> "~/Pictures"
+    "音乐" in s -> "~/Music"
+    "视频" in s -> "~/Movies"
+    else -> null
+}
+
+private fun pcPathInText(s: String): String? =
+    Regex("""(?:[A-Za-z]:[\\/]|~/|/)[^\s，。；]+""").find(s)?.value
+        ?.trimEnd('。', '，', ',')
+
+private class PcFilesTool : PcToolBase(
+    "电脑文件", "pc_files",
+    "看已配对电脑的文件：列目录、按名字找文件、最近文件、文件夹大小、" +
+        "文件哈希，如「看看电脑桌面有什么文件」「在电脑上找文件 报告」",
+    Risk.SAFE,
+    "说「看看电脑桌面有什么文件」或「在电脑上找文件 报告」"
+) {
+    override fun parse(text: String, strict: Boolean): PcCmd? {
+        val s = stripPolite(text)
+        if (strict && ("电脑" !in s || isQuestionOrNegation(s))) return null
+        // 找文件
+        val search = Regex(
+            """^(?:在)?电脑(?:上|里)?(?:找|搜|搜索)文件[:：\s]*(.+)$""")
+            .find(s) ?: Regex(
+            """^(?:在)?电脑(?:上|里)?(?:找|搜|搜索)(.+?)文件$""").find(s)
+        if (search != null) {
+            val kw = search.groupValues[1].trim()
+                .trimEnd('。', '？', '?', '吧')
+            if (kw.isEmpty()) return PcCmd.refuse(
+                "说清找什么，如「在电脑上找文件 报告」")
+            return PcCmd("file-search", kw.take(200),
+                "在电脑上找文件：" + kw.take(40))
+        }
+        if ("最近" in s && "文件" in s) {
+            val days = Regex("""(\d{1,3})\s*天""").find(s)
+                ?.groupValues?.get(1)?.toIntOrNull()
+            val dir = pcPathInText(s) ?: pcDirWord(s) ?: ""
+            val payload = when {
+                dir.isNotEmpty() && days != null -> "$dir|$days"
+                days != null -> "|$days"
+                else -> dir
+            }
+            return PcCmd("recent-files", payload,
+                "看电脑最近" + (days?.toString() ?: "7") + "天的文件")
+        }
+        if (listOf("文件夹大小", "占地方", "占空间", "目录大小")
+                .any { it in s }) {
+            val dir = pcPathInText(s) ?: pcDirWord(s) ?: ""
+            return PcCmd("dir-size", dir,
+                "看电脑文件夹大小" +
+                    if (dir.isEmpty()) "（用户目录）" else "：" + dir)
+        }
+        if (listOf("哈希", "hash", "校验值").any { it in s.lowercase() }) {
+            val path = pcPathInText(s) ?: return PcCmd.refuse(
+                "说清文件路径，如「电脑文件哈希 ~/Downloads/a.zip」")
+            return PcCmd("file-hash", path, "算电脑文件哈希：" + path)
+        }
+        // 列目录
+        val listWords = listOf("文件列表", "有什么文件", "有什么", "列出",
+            "列一下", "看看", "看一下", "目录")
+        if ("文件" in s || "目录" in s || pcDirWord(s) != null) {
+            if (strict && listWords.none { it in s }) return null
+            val dir = pcPathInText(s) ?: pcDirWord(s) ?: ""
+            return PcCmd("list", dir,
+                "看电脑文件列表" +
+                    if (dir.isEmpty()) "（用户目录）" else "：" + dir)
+        }
+        return null
+    }
+}
+
+// ---------- 文件操作（写） ----------
+
+private class PcFileOpsTool : PcToolBase(
+    "电脑文件操作", "pc_file_ops",
+    "在已配对电脑上打开文件/程序/网址、新建文件夹、重命名、复制、" +
+        "压缩/解压、定位文件，如「在电脑上打开记事本」" +
+        "「电脑新建文件夹 ~/Downloads/资料」",
+    Risk.CONFIRM,
+    "说清操作，如「在电脑上打开记事本」「电脑新建文件夹 ~/Downloads/资料」"
+) {
+    override fun parse(text: String, strict: Boolean): PcCmd? {
+        val s = stripPolite(text)
+        if (strict && ("电脑" !in s || isQuestionOrNegation(s))) return null
+        // 新建文件夹
+        Regex("""^(?:在)?电脑(?:上|里)?(?:新建|创建|建)(?:一个)?文件夹[:：\s]*(.+)$""")
+            .find(s)?.let { m ->
+                var path = m.groupValues[1].trim()
+                    .trimEnd('。', '吧')
+                if (path.isEmpty()) return PcCmd.refuse(
+                    "说清建在哪，如「电脑新建文件夹 ~/Downloads/资料」")
+                if ('/' !in path && '\\' !in path) path = "~/$path"
+                pcPathRefusal(path, allowFolder = true)?.let {
+                    return PcCmd.refuse(it)
+                }
+                return PcCmd("mkdir", path, "在电脑上新建文件夹：" + path)
+            }
+        // 重命名：旧|新 / 把旧改名为新
+        if ("重命名" in s || "改名" in s) {
+            val body = s.replace("电脑上", "").replace("电脑", "")
+                .replace("重命名", "").replace("把", "")
+                .trim().trim('：', ':', ' ')
+            val parts = when {
+                "|" in body -> body.split("|", limit = 2)
+                "改名为" in body -> body.split("改名为", limit = 2)
+                "改成" in body -> body.split("改成", limit = 2)
+                else -> emptyList()
+            }
+            if (parts.size != 2 || parts.any { it.isBlank() })
+                return PcCmd.refuse(
+                    "说清旧名和新名，如「电脑重命名 ~/Downloads/a.txt|b.txt」")
+            val old = parts[0].trim()
+            var new = parts[1].trim().trimEnd('。', '吧')
+            if ('/' !in new && '\\' !in new) {
+                val dir = old.substringBeforeLast('/', "")
+                    .ifEmpty { old.substringBeforeLast('\\', "") }
+                if (dir.isNotEmpty()) new = dir + "/" + new
+            }
+            pcPathRefusal(old, allowFolder = true)?.let {
+                return PcCmd.refuse(it)
+            }
+            return PcCmd("rename", "$old|$new",
+                "电脑文件重命名：$old → $new")
+        }
+        // 复制文件：源|目标 / 把源复制到目标
+        if (("复制" in s || "拷贝" in s) && "剪贴板" !in s) {
+            val body = s.replace("电脑上", "").replace("电脑", "")
+                .replace("复制文件", "").replace("拷贝文件", "")
+                .replace("把", "").trim().trim('：', ':', ' ')
+            val parts = when {
+                "|" in body -> body.split("|", limit = 2)
+                "复制到" in body -> body.split("复制到", limit = 2)
+                "拷贝到" in body -> body.split("拷贝到", limit = 2)
+                else -> emptyList()
+            }
+            if (parts.size != 2 || parts.any { it.isBlank() })
+                return PcCmd.refuse(
+                    "说清源和目标，如「电脑复制文件 ~/a.txt|~/Downloads/」")
+            val src = parts[0].trim()
+            var dst = parts[1].trim().trimEnd('。', '吧')
+            if ('/' !in dst && '\\' !in dst) dst = "~/$dst"
+            pcPathRefusal(src, allowFolder = false)?.let {
+                return PcCmd.refuse(it)
+            }
+            return PcCmd("copy-file", "$src|$dst",
+                "复制电脑文件：$src → $dst")
+        }
+        // 压缩 / 解压
+        if ("解压" in s || "压缩" in s) {
+            val unzip = "解压" in s
+            val path = pcPathInText(s) ?: s
+                .replace("电脑上", "").replace("电脑", "")
+                .replace("解压文件", "").replace("压缩文件", "")
+                .replace("解压", "").replace("压缩", "")
+                .trim().trim('：', ':', ' ').trimEnd('。', '吧')
+            if (path.isEmpty()) return PcCmd.refuse(
+                "说清路径，如「电脑" + (if (unzip) "解压" else "压缩") +
+                    " ~/Downloads/a.zip」")
+            pcPathRefusal(path, allowFolder = true)?.let {
+                return PcCmd.refuse(it)
+            }
+            return PcCmd(if (unzip) "unzip" else "zip", path,
+                (if (unzip) "解压电脑文件：" else "压缩电脑文件：") + path)
+        }
+        // 定位文件
+        if (listOf("定位", "资源管理器").any { it in s }) {
+            val path = pcPathInText(s) ?: return PcCmd.refuse(
+                "说清路径，如「在电脑上定位文件 ~/Downloads/a.txt」")
+            return PcCmd("reveal", path, "在电脑上定位文件：" + path)
+        }
+        // 打开文件/程序/网址
+        Regex("""^(?:在)?电脑(?:上|里)?打开[:：\s]*(.+)$""").find(s)
+            ?.let { m ->
+                val target = m.groupValues[1].trim()
+                    .trimEnd('。', '！', '？', '吧')
+                if (target.isEmpty()) return PcCmd.refuse(
+                    "说清在电脑上打开什么，如「在电脑上打开记事本」")
+                return PcCmd("open", target.take(500),
+                    "在电脑上打开：" + target.take(60))
+            }
+        return null
+    }
+}
+
+// ---------- 状态 ----------
+
+private class PcStatusTool : PcToolBase(
+    "电脑状态", "pc_status",
+    "看已配对电脑的状态/系统信息/磁盘/电量/网络/WiFi/开机时长，" +
+        "如「电脑状态」「电脑磁盘还剩多少」「电脑在线吗」",
+    Risk.SAFE,
+    "说「电脑状态」或「电脑磁盘还剩多少」"
+) {
+    override fun parse(text: String, strict: Boolean): PcCmd? {
+        val s = stripPolite(text)
+        if (strict && "电脑" !in s) return null
+        val lower = s.lowercase()
+        return when {
+            listOf("在线", "通不通", "开机了吗", "连上没", "活着")
+                .any { it in s } ->
+                PcCmd("ping", "", "看电脑在线没有")
+            listOf("系统信息", "配置", "什么系统", "内存多大")
+                .any { it in s } ->
+                PcCmd("sysinfo", "", "看电脑系统信息")
+            listOf("磁盘", "硬盘", "空间还剩", "还剩多少空间", "存储")
+                .any { it in s } ->
+                PcCmd("disk", "", "看电脑磁盘空间")
+            listOf("电量", "电池").any { it in s } ->
+                PcCmd("battery", "", "看电脑电量")
+            "wifi" in lower || "无线网" in s ->
+                PcCmd("wifi", "", "看电脑 WiFi")
+            listOf("网络", "网速", "ip").any { it in lower } ->
+                PcCmd("network", "", "看电脑网络")
+            listOf("开机时长", "运行多久", "开了多久").any { it in s } ->
+                PcCmd("uptime", "", "看电脑开机时长")
+            listOf("状态", "情况").any { it in s } ->
+                PcCmd("status", "", "看电脑状态")
+            else -> null
+        }
+    }
+}
+
+// ---------- 剪贴板 ----------
+
+private class PcClipboardTool : PcToolBase(
+    "电脑剪贴板", "pc_clipboard",
+    "读/写/清空已配对电脑的剪贴板，如「电脑剪贴板有什么」" +
+        "「把你好复制到电脑剪贴板」",
+    // SAFE 是为了直达排序赢过手机剪贴板工具（同含「剪贴板有什么」）；
+    // 执行闸门本来就直接执行，不影响确认规矩
+    Risk.SAFE,
+    "说「电脑剪贴板有什么」或「把文字复制到电脑剪贴板」"
+) {
+    override fun parse(text: String, strict: Boolean): PcCmd? {
+        val s = stripPolite(text)
+        if (strict && ("电脑" !in s || "剪贴板" !in s)) return null
+        if (listOf("清空", "清除").any { it in s } && "剪贴板" in s)
+            return PcCmd("clipboard-set", "clear", "清空电脑剪贴板")
+        // 写入：内容原样，不查问句/否定词（内容里可能有）
+        val setPatterns = listOf(
+            Regex("""^把(.+)复制到电脑剪贴板$""",
+                RegexOption.DOT_MATCHES_ALL),
+            Regex("""^复制到电脑剪贴板[:：\s]*(.+)$""",
+                RegexOption.DOT_MATCHES_ALL),
+            Regex("""^电脑剪贴板(?:设为|设置为|写上)[:：\s]*(.+)$""",
+                RegexOption.DOT_MATCHES_ALL)
+        )
+        for (re in setPatterns) {
+            val m = re.find(s) ?: continue
+            val body = m.groupValues[1].trim()
+            if (body.isEmpty()) return PcCmd.refuse(
+                "说清复制什么到电脑剪贴板，未执行")
+            if (body.length > 4000) return PcCmd.refuse(
+                "一次最多复制 4000 字到电脑剪贴板（这次 " +
+                    body.length + " 字），未执行，分段说")
+            return PcCmd("clipboard-set", body,
+                "复制到电脑剪贴板「" + body.take(40) +
+                    (if (body.length > 40) "…" else "") + "」")
+        }
+        if ("剪贴板" in s && listOf("有什么", "看看", "读", "内容",
+                "是什么").any { it in s })
+            return PcCmd("clipboard-get", "", "读电脑剪贴板")
+        return null
+    }
+}
+
+// ---------- 快捷控制：音量/媒体/通知/截屏/电源 ----------
+
+private class PcControlTool : PcToolBase(
+    "电脑快捷控制", "pc_control",
+    "控制已配对电脑的音量、亮度、媒体播放、弹通知、截屏、锁屏、" +
+        "睡眠、关机/重启/取消关机，如「电脑音量调到50」「电脑下一首」" +
+        "「给电脑发通知 开会了」「锁屏电脑」",
+    Risk.CONFIRM,
+    "说「电脑音量调到50」「电脑下一首」「锁屏电脑」这类"
+) {
+    override fun parse(text: String, strict: Boolean): PcCmd? {
+        val s = stripPolite(text)
+        if (strict && "电脑" !in s && s != "取消关机") return null
+        if (strict && isQuestionOrNegation(s) &&
+            listOf("音量多少", "亮度多少").none { it in s }) return null
+        // 取消关机先于关机判
+        if ("取消" in s && ("关机" in s || "重启" in s))
+            return PcCmd("shutdown-cancel", "", "取消电脑关机/重启")
+        // 「关闭电脑上的微信」是关应用（走结束进程），不是关机
+        val onPcObject = "电脑上" in s || "电脑里" in s
+        if (!onPcObject && listOf("关机", "关闭电脑").any { it in s })
+            return PcCmd("shutdown", "",
+                "关闭电脑（Windows 15 秒、Linux 1 分钟内可说取消关机）")
+        if (!onPcObject && "重启" in s)
+            return PcCmd("restart", "",
+                "重启电脑（Windows 15 秒、Linux 1 分钟内可说取消关机）")
+        if ("锁屏" in s)
+            return PcCmd("lock", "", "锁屏电脑")
+        if (listOf("睡眠", "休眠").any { it in s })
+            return PcCmd("sleep", "", "让电脑睡眠（远程连接会断）")
+        if (listOf("截屏", "截图").any { it in s })
+            return PcCmd("screenshot", "",
+                "给电脑截屏（存到电脑的 AP2接收 文件夹）")
+        // 通知：内容原样
+        Regex("""^(?:给电脑发通知|在电脑上弹通知|电脑通知)[:：\s]*(.+)$""",
+            RegexOption.DOT_MATCHES_ALL).find(s)?.let { m ->
+            val body = m.groupValues[1].trim()
+            if (body.isEmpty()) return PcCmd.refuse(
+                "说清通知内容，如「给电脑发通知 开会了」")
+            val payload = if ("|" in body) body.take(260)
+                else "AP2|" + body.take(200)
+            return PcCmd("notify", payload,
+                "给电脑发通知「" + body.take(40) + "」")
+        }
+        // 音量
+        if ("音量" in s || "静音" in s) {
+            val pct = Regex("""(\d{1,3})""").find(s)
+                ?.groupValues?.get(1)?.toIntOrNull()
+            return when {
+                "取消静音" in s ->
+                    PcCmd("volume", "unmute", "取消电脑静音")
+                "静音" in s -> PcCmd("volume", "mute", "电脑静音")
+                listOf("大一点", "大点", "调大", "增大").any { it in s } ->
+                    PcCmd("volume", "up", "电脑音量调大")
+                listOf("小一点", "小点", "调小", "减小").any { it in s } ->
+                    PcCmd("volume", "down", "电脑音量调小")
+                pct != null && pct in 0..100 ->
+                    PcCmd("volume", pct.toString(),
+                        "电脑音量调到 $pct%")
+                listOf("多少", "查看", "看看").any { it in s } ->
+                    PcCmd("volume", "", "看电脑音量")
+                else -> PcCmd.refuse(
+                    "说清音量，如「电脑音量调到50」「电脑静音」")
+            }
+        }
+        // 亮度
+        if ("亮度" in s) {
+            val pct = Regex("""(\d{1,3})""").find(s)
+                ?.groupValues?.get(1)?.toIntOrNull()
+            return when {
+                pct != null && pct in 0..100 ->
+                    PcCmd("brightness", pct.toString(),
+                        "电脑亮度调到 $pct%")
+                listOf("多少", "查看", "看看").any { it in s } ->
+                    PcCmd("brightness", "", "看电脑亮度")
+                else -> PcCmd.refuse(
+                    "说清亮度，如「电脑亮度调到50」")
+            }
+        }
+        // 媒体
+        return when {
+            "下一首" in s || "下一曲" in s ->
+                PcCmd("media", "next", "电脑下一首")
+            "上一首" in s || "上一曲" in s ->
+                PcCmd("media", "prev", "电脑上一首")
+            "停止播放" in s ->
+                PcCmd("media", "stop", "电脑停止播放")
+            listOf("暂停", "继续播放", "播放").any { it in s } ->
+                PcCmd("media", "play-pause", "电脑切换播放/暂停")
+            else -> null
+        }
+    }
+}

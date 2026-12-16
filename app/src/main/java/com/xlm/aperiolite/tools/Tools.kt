@@ -11,6 +11,7 @@ import android.os.Build
 import androidx.core.app.NotificationCompat
 import com.xlm.aperiolite.core.ChannelPolicy
 import com.xlm.aperiolite.core.Stop
+import com.xlm.aperiolite.data.RestoreGate
 import com.xlm.aperiolite.data.Store
 import org.json.JSONArray
 import org.json.JSONObject
@@ -177,7 +178,10 @@ fun toolFromModelCall(tools: List<Tool>, rawNameEn: String, argsJson: String,
             "$repeatWord$day${hour}点${minute}分提醒我"
         }
         // 插件工具走通用形状：优先取 text/query/input 字段，没有就把参数原文交给插件自己解析
-        else -> listOf("text", "query", "input")
+        // 浏览器自动化参数是结构化 JSON（selector/steps），原文直通不截断
+        else -> if (nameEn.startsWith("browser_"))
+            argsJson.trim().take(20000)
+        else listOf("text", "query", "input")
             .firstNotNullOfOrNull { clean(a.cleanToolString(it), 2000).takeIf { s -> s.isNotEmpty() } }
             ?: argsJson.trim().take(2000)
     }
@@ -523,11 +527,16 @@ class ReminderTool : Tool {
         if ("闹钟" in s) return ToolResult(false,
             "闹钟功能已去掉，未设置。需要提醒请说「几点提醒我」")
         if (s in listOf("查看提醒", "我的提醒", "有哪些提醒", "提醒列表")) {
-            val list = ReminderStore.list(ctx)
+            // 查看前先恢复排期+处理错过：关机/覆盖安装期间过期的
+            // 在这里补发错过通知，不静默消失
+            runCatching { ReminderStore.rescheduleAll(ctx) }
+            val list = ReminderStore.entries(ctx)
             return if (list.isEmpty()) ToolResult(true, "没有未到的提醒")
             else ToolResult(true, "未到提醒 " + list.size + " 个：\n" +
-                list.joinToString("\n") { fmtTime(
-                    Calendar.getInstance().apply { timeInMillis = it.first }) })
+                list.joinToString("\n") {
+                    fmtTime(Calendar.getInstance()
+                        .apply { timeInMillis = it.at }) +
+                        " " + it.label })
         }
         if (s.startsWith("取消") || s.startsWith("删除")) {
             val n = ReminderStore.cancelAll(ctx)
@@ -552,19 +561,26 @@ class ReminderTool : Tool {
                 "准时提醒权限没开，提醒没设上。请在系统设置→应用→Aperio→" +
                     "闹钟和提醒里打开"
             )
+        // 标题文案存下来：开机/覆盖安装后靠它恢复排期和发错过通知，
+        // 不能只存时间、恢复时编一句通用文案。事项从原话剥掉时间词，
+        // 剥不出来就用「几点提醒」兜底。
+        val title = "Aperio 提醒"
+        val matter = reminderMatter(t)
+        val label = if (matter.isNotEmpty()) matter
+            else fmtTime(target) + " 提醒"
         return try {
             val fire = PendingIntent.getBroadcast(
                 ctx, (target.timeInMillis % Int.MAX_VALUE).toInt(),
                 Intent(ctx, AlarmReceiver::class.java)
-                    .putExtra("title", "Aperio 提醒")
+                    .putExtra("title", title)
                     .putExtra("at", target.timeInMillis)
-                    .putExtra("label", fmtTime(target) + " 提醒"),
+                    .putExtra("label", label),
                 PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
             )
             am.setExactAndAllowWhileIdle(
                 AlarmManager.RTC_WAKEUP, target.timeInMillis, fire
             )
-            ReminderStore.add(ctx, target.timeInMillis)
+            ReminderStore.add(ctx, target.timeInMillis, title, label)
             // 通知权限没给时到点可能一声不响，设置成功也要明说这个风险
             val notifyWarn = if (Build.VERSION.SDK_INT >= 33 &&
                 ctx.checkSelfPermission(android.Manifest.permission.POST_NOTIFICATIONS) !=
@@ -573,11 +589,29 @@ class ReminderTool : Tool {
             else ""
             val onceWarn = if (alarmRepeatDays(t) != null)
                 "。提醒只设这一次，不重复" else ""
-            ToolResult(true, "提醒已设置：${fmtTime(target)}，到点 Aperio 会提醒$onceWarn$notifyWarn")
+            ToolResult(true, "提醒已设置：${fmtTime(target)}" +
+                (if (matter.isNotEmpty()) "「" + matter + "」" else "") +
+                "，到点 Aperio 会提醒$onceWarn$notifyWarn")
         } catch (_: Exception) {
             ToolResult(false, "设置提醒失败，提醒没设上，请检查系统设置里 Aperio 的「闹钟和提醒」权限")
         }
     }
+}
+
+/** 从原话剥掉时间/提醒词，剩下的是事项；剥不出来返回空。 */
+internal fun reminderMatter(t: String): String {
+    var s = t.trim()
+    listOf("每天", "每日", "天天", "工作日", "周末", "今天", "明天",
+        "后天", "今晚", "明早", "早上", "上午", "中午", "下午",
+        "晚上", "凌晨", "提醒我", "叫我", "喊我", "叫醒我", "提醒",
+        "记得", "别忘了", "不要忘了").forEach { s = s.replace(it, " ") }
+    s = s.replace(Regex("每(?:周|星期|礼拜)[日天一二三四五六]"), " ")
+    s = s.replace(Regex(
+        "[0-9零一二三四五六七八九十百两]+\\s*(?:点|时)(?:\\s*[0-9零一二三四五六七八九十]+\\s*分?|\\s*半)?"),
+        " ")
+    s = s.replace(Regex("[0-9]{1,2}[:：][0-9]{2}"), " ")
+    return s.replace(Regex("[\\s，。、；：:！!？?「」\"']+"), " ")
+        .trim().take(40)
 }
 
 /** 提醒到点接收器（类名沿用旧名，已排定的旧提醒不用迁移）。 */
@@ -586,100 +620,264 @@ class AlarmReceiver : BroadcastReceiver() {
         ReminderStore.remove(ctx, intent.getLongExtra("at", 0L))
         val title = (intent.getStringExtra("title") ?: "Aperio 提醒").take(30)
         val label = (intent.getStringExtra("label") ?: "提醒").take(60)
-        val nm = ctx.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager
-            ?: return
-        if (Build.VERSION.SDK_INT >= 26) {
-            // 新通道编号：旧通道若已被建成无声，改不了设置，只能换新通道
-            // 明确给铃声+震动，不能指望默认通知声叫醒人
-            val channel = NotificationChannel(
-                "ap2_alarm_v2", "Aperio 提醒", NotificationManager.IMPORTANCE_HIGH
-            ).apply {
-                val alarmUri = android.media.RingtoneManager.getDefaultUri(
-                    android.media.RingtoneManager.TYPE_ALARM
-                ) ?: android.media.RingtoneManager.getDefaultUri(
-                    android.media.RingtoneManager.TYPE_NOTIFICATION
-                )
-                if (alarmUri != null) setSound(
-                    alarmUri,
-                    android.media.AudioAttributes.Builder()
-                        .setUsage(android.media.AudioAttributes.USAGE_ALARM)
-                        .setContentType(android.media.AudioAttributes.CONTENT_TYPE_SONIFICATION)
-                        .build()
-                )
-                enableVibration(true)
-                vibrationPattern = longArrayOf(0, 500, 300, 500)
-            }
-            try { nm.createNotificationChannel(channel) } catch (_: Exception) { }
+        postReminderNotification(ctx, title, label, fullScreen = true,
+            idSeed = intent.getLongExtra("at", 0L))
+    }
+}
+
+/**
+ * 提醒通知统一出口：到点全屏、错过普通高优先，文案都用存下来的。
+ * 设置里关了「提醒弹窗」：只发普通通知——不全屏、不横幅弹窗
+ * （走普通重要级通道），但仍响铃震动，提醒不一声不响。
+ * 开关到点时现读，改完不用重设已有提醒。
+ */
+internal fun postReminderNotification(
+    ctx: Context, title: String, label: String,
+    fullScreen: Boolean, idSeed: Long = 0L
+) {
+    val nm = ctx.getSystemService(Context.NOTIFICATION_SERVICE)
+        as? NotificationManager ?: return
+    val popup = runCatching { Store(ctx).reminderPopup }
+        .getOrDefault(true)
+    val channelId = if (popup) "ap2_alarm_v2" else "ap2_reminder_quiet"
+    if (Build.VERSION.SDK_INT >= 26) {
+        // 新通道编号：旧通道若已被建成无声，改不了设置，只能换新通道
+        // 明确给铃声+震动，不能指望默认通知声叫醒人。
+        // 通道重要级建好改不了：弹窗/不弹窗必须是两个通道，
+        // HIGH 会横幅弹窗，DEFAULT 只进通知栏不打扰当前界面
+        val channel = NotificationChannel(
+            channelId, "Aperio 提醒",
+            if (popup) NotificationManager.IMPORTANCE_HIGH
+            else NotificationManager.IMPORTANCE_DEFAULT
+        ).apply {
+            val alarmUri = android.media.RingtoneManager.getDefaultUri(
+                android.media.RingtoneManager.TYPE_ALARM
+            ) ?: android.media.RingtoneManager.getDefaultUri(
+                android.media.RingtoneManager.TYPE_NOTIFICATION
+            )
+            if (alarmUri != null) setSound(
+                alarmUri,
+                android.media.AudioAttributes.Builder()
+                    .setUsage(android.media.AudioAttributes.USAGE_ALARM)
+                    .setContentType(
+                        android.media.AudioAttributes.CONTENT_TYPE_SONIFICATION)
+                    .build()
+            )
+            enableVibration(true)
+            vibrationPattern = longArrayOf(0, 500, 300, 500)
         }
-        val launch = ctx.packageManager.getLaunchIntentForPackage(ctx.packageName)
-            ?.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP)
-            ?: Intent(Intent.ACTION_MAIN).setPackage(ctx.packageName)
-                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-        val open = PendingIntent.getActivity(
-            ctx, 1, launch,
-            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
-        )
-        fun build(fullScreen: Boolean) = NotificationCompat.Builder(ctx, "ap2_alarm_v2")
-            .setSmallIcon(android.R.drawable.ic_lock_idle_alarm)
-            .setContentTitle(title)
-            .setContentText(label)
-            .setPriority(NotificationCompat.PRIORITY_HIGH)
-            .setCategory(NotificationCompat.CATEGORY_ALARM)
-            .setDefaults(NotificationCompat.DEFAULT_SOUND or NotificationCompat.DEFAULT_VIBRATE)
-            .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
-            .setContentIntent(open)
-            .apply { if (fullScreen) setFullScreenIntent(open, true) }
-            .setAutoCancel(true)
-            .build()
-        val id = (System.currentTimeMillis() % 100000).toInt()
-        // 新系统没给全屏提醒权限时退回普通高优先通知，提醒不能一声不响
-        try { nm.notify(id, build(true)) }
-        catch (_: Exception) {
-            try { nm.notify(id, build(false)) } catch (_: Exception) { }
+        try { nm.createNotificationChannel(channel) } catch (_: Exception) { }
+    }
+    val launch = ctx.packageManager.getLaunchIntentForPackage(ctx.packageName)
+        ?.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or
+            Intent.FLAG_ACTIVITY_CLEAR_TOP)
+        ?: Intent(Intent.ACTION_MAIN).setPackage(ctx.packageName)
+            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+    val open = PendingIntent.getActivity(
+        ctx, 1, launch,
+        PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+    )
+    fun build(fs: Boolean) = NotificationCompat.Builder(ctx, channelId)
+        .setSmallIcon(android.R.drawable.ic_lock_idle_alarm)
+        .setContentTitle(title.take(30))
+        .setContentText(label.take(120))
+        .setStyle(NotificationCompat.BigTextStyle()
+            .bigText(label.take(200)))
+        .setPriority(if (popup) NotificationCompat.PRIORITY_HIGH
+            else NotificationCompat.PRIORITY_DEFAULT)
+        .setCategory(NotificationCompat.CATEGORY_ALARM)
+        .setDefaults(NotificationCompat.DEFAULT_SOUND or
+            NotificationCompat.DEFAULT_VIBRATE)
+        .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
+        .setContentIntent(open)
+        .apply { if (fs) setFullScreenIntent(open, true) }
+        .setAutoCancel(true)
+        .build()
+    val id = if (idSeed > 0L) (idSeed % 100000).toInt() + 700000
+        else (System.currentTimeMillis() % 100000).toInt()
+    // 关了弹窗绝不全屏；新系统没给全屏权限时退回普通通知，
+    // 提醒不能一声不响
+    try { nm.notify(id, build(fullScreen && popup)) }
+    catch (_: Exception) {
+        try { nm.notify(id, build(false)) } catch (_: Exception) { }
+    }
+}
+
+/** 一条普通提醒：时间 + 标题文案一起存，恢复排期/错过通知都靠它。 */
+data class ReminderEntry(
+    val at: Long, val code: Int, val title: String, val label: String
+)
+
+/**
+ * 未到提醒清单：本机保存，查看/取消都以它为准。
+ * 过期的不在读取时静默清掉——留给 [rescheduleAll] 发错过通知；
+ * 旧数据只有 at/code 没文案的，读时补通用文案兼容。
+ */
+object ReminderStore {
+    private fun prefs(ctx: Context) =
+        ctx.getSharedPreferences("lite", Context.MODE_PRIVATE)
+
+    private fun rawEntries(ctx: Context): List<ReminderEntry> {
+        val arr = runCatching {
+            JSONArray(prefs(ctx).getString("reminders", "[]"))
+        }.getOrDefault(JSONArray())
+        val out = mutableListOf<ReminderEntry>()
+        for (i in 0 until arr.length()) {
+            val o = arr.optJSONObject(i) ?: continue
+            val at = o.optLong("at")
+            if (at <= 0L) continue
+            val title = (o.opt("title") as? String)?.take(30)
+                ?.ifBlank { null } ?: "Aperio 提醒"
+            val label = (o.opt("label") as? String)?.take(60)
+                ?.ifBlank { null } ?: (fmtTime(
+                    Calendar.getInstance().apply { timeInMillis = at }) +
+                    " 提醒")
+            out += ReminderEntry(at,
+                o.optInt("code", (at % Int.MAX_VALUE).toInt()),
+                title, label)
+        }
+        return out.distinctBy { it.at }.sortedBy { it.at }
+    }
+
+    private fun save(ctx: Context, list: List<ReminderEntry>) {
+        val arr = JSONArray()
+        list.forEach {
+            arr.put(JSONObject().put("at", it.at).put("code", it.code)
+                .put("title", it.title).put("label", it.label))
+        }
+        prefs(ctx).edit().putString("reminders", arr.toString()).apply()
+    }
+
+    /** 未到的提醒（带文案）。过期条目保留，等 rescheduleAll 处理。 */
+    fun entries(ctx: Context): List<ReminderEntry> {
+        val now = System.currentTimeMillis()
+        return rawEntries(ctx).filter { it.at > now }
+    }
+
+    /** 兼容旧调用：(时间, 请求码) 列表。 */
+    fun list(ctx: Context): List<Pair<Long, Int>> =
+        entries(ctx).map { it.at to it.code }
+
+    fun add(ctx: Context, at: Long, title: String = "Aperio 提醒",
+            label: String = "") {
+        val code = (at % Int.MAX_VALUE).toInt()
+        val safeLabel = label.trim().take(60).ifEmpty {
+            fmtTime(Calendar.getInstance().apply { timeInMillis = at }) +
+                " 提醒"
+        }
+        save(ctx, rawEntries(ctx).filter { it.at != at } +
+            ReminderEntry(at, code, title.trim().take(30)
+                .ifEmpty { "Aperio 提醒" }, safeLabel))
+    }
+
+    fun remove(ctx: Context, at: Long) {
+        if (at > 0) save(ctx, rawEntries(ctx).filter { it.at != at })
+    }
+
+    fun cancelAll(ctx: Context): Int {
+        val future = entries(ctx)
+        val am = ctx.getSystemService(Context.ALARM_SERVICE)
+            as? AlarmManager
+        future.forEach { e ->
+            val pi = PendingIntent.getBroadcast(ctx, e.code,
+                Intent(ctx, AlarmReceiver::class.java),
+                PendingIntent.FLAG_NO_CREATE or
+                    PendingIntent.FLAG_IMMUTABLE)
+            if (pi != null) { am?.cancel(pi); pi.cancel() }
+        }
+        // 取消全部连过期未处理的一起清：用户说了不要，不再补发错过
+        save(ctx, emptyList())
+        return future.size
+    }
+
+    /**
+     * 开机/覆盖安装后恢复全部普通提醒：
+     * 未到的按存下来的标题文案重新排精确闹钟（精确权限没了退回
+     * 普通定时并在返回值里明说可能晚）；已过期的发「错过的提醒」
+     * 通知（带原事项和原定时间）再清掉，不静默消失。
+     * 返回一句人话汇总，调用方记日志/显示都行。
+     */
+    fun rescheduleAll(ctx: Context): String {
+        val now = System.currentTimeMillis()
+        val all = rawEntries(ctx)
+        if (all.isEmpty()) return "没有要恢复的提醒"
+        val missed = all.filter { it.at <= now }
+        val future = all.filter { it.at > now }
+        missed.forEach { e ->
+            postReminderNotification(ctx, "错过的提醒",
+                e.label + "（原定 " + fmtTime(Calendar.getInstance()
+                    .apply { timeInMillis = e.at }) +
+                    "，关机或更新期间错过了）",
+                fullScreen = false, idSeed = e.at)
+        }
+        val am = ctx.getSystemService(Context.ALARM_SERVICE)
+            as? AlarmManager
+        var exact = 0
+        var inexact = 0
+        if (am != null) {
+            val canExact = Build.VERSION.SDK_INT < 31 ||
+                am.canScheduleExactAlarms()
+            future.forEach { e ->
+                val fire = PendingIntent.getBroadcast(ctx, e.code,
+                    Intent(ctx, AlarmReceiver::class.java)
+                        .putExtra("title", e.title)
+                        .putExtra("at", e.at)
+                        .putExtra("label", e.label),
+                    PendingIntent.FLAG_UPDATE_CURRENT or
+                        PendingIntent.FLAG_IMMUTABLE)
+                try {
+                    if (canExact) {
+                        am.setExactAndAllowWhileIdle(
+                            AlarmManager.RTC_WAKEUP, e.at, fire)
+                        exact++
+                    } else {
+                        am.setAndAllowWhileIdle(
+                            AlarmManager.RTC_WAKEUP, e.at, fire)
+                        inexact++
+                    }
+                } catch (_: Exception) {
+                    runCatching {
+                        am.setAndAllowWhileIdle(
+                            AlarmManager.RTC_WAKEUP, e.at, fire)
+                        inexact++
+                    }
+                }
+            }
+        }
+        save(ctx, future)
+        return buildString {
+            append("提醒恢复：重新排了 ").append(exact + inexact)
+                .append(" 个")
+            if (inexact > 0) append("（其中 ").append(inexact)
+                .append(" 个没精确提醒权限，可能晚几分钟）")
+            if (missed.isNotEmpty()) append("，错过 ")
+                .append(missed.size).append(" 个已发通知")
+            if (am == null && future.isNotEmpty())
+                append("；系统提醒服务不可用，未到的没排上")
         }
     }
 }
 
-/** 未到提醒清单：本机保存，查看/取消都以它为准，过期自动清。 */
-object ReminderStore {
-    private fun prefs(ctx: Context) =
-        ctx.getSharedPreferences("lite", Context.MODE_PRIVATE)
-    fun list(ctx: Context): List<Pair<Long, Int>> {
-        val now = System.currentTimeMillis()
-        val arr = runCatching { JSONArray(prefs(ctx).getString("reminders", "[]")) }
-            .getOrDefault(JSONArray())
-        val out = mutableListOf<Pair<Long, Int>>()
-        for (i in 0 until arr.length()) {
-            val o = arr.optJSONObject(i) ?: continue
-            val at = o.optLong("at")
-            if (at > now) out += at to o.optInt("code")
-        }
-        save(ctx, out)
-        return out.sortedBy { it.first }
-    }
-    private fun save(ctx: Context, list: List<Pair<Long, Int>>) {
-        val arr = JSONArray()
-        list.forEach { arr.put(JSONObject().put("at", it.first).put("code", it.second)) }
-        prefs(ctx).edit().putString("reminders", arr.toString()).apply()
-    }
-    fun add(ctx: Context, at: Long) {
-        val code = (at % Int.MAX_VALUE).toInt()
-        save(ctx, list(ctx).filter { it.first != at } + (at to code))
-    }
-    fun remove(ctx: Context, at: Long) {
-        if (at > 0) save(ctx, list(ctx).filter { it.first != at })
-    }
-    fun cancelAll(ctx: Context): Int {
-        val list = list(ctx)
-        val am = ctx.getSystemService(Context.ALARM_SERVICE) as? AlarmManager
-        list.forEach { (_, code) ->
-            val pi = PendingIntent.getBroadcast(ctx, code,
-                Intent(ctx, AlarmReceiver::class.java),
-                PendingIntent.FLAG_NO_CREATE or PendingIntent.FLAG_IMMUTABLE)
-            if (pi != null) { am?.cancel(pi); pi.cancel() }
-        }
-        save(ctx, emptyList())
-        return list.size
+/**
+ * 开机/覆盖安装后恢复普通提醒（清单里注册，exported=true）：
+ * 系统闹钟开机就没了，不恢复提醒就全丢；过期发错过通知。
+ */
+class ReminderBootReceiver : BroadcastReceiver() {
+    override fun onReceive(ctx: Context, intent: Intent) {
+        val action = intent.action ?: return
+        if (action != Intent.ACTION_BOOT_COMPLETED &&
+            action != Intent.ACTION_MY_PACKAGE_REPLACED &&
+            action != "android.intent.action.QUICKBOOT_POWERON") return
+        val app = ctx.applicationContext
+        val pending = goAsync()
+        Thread {
+            try {
+                ReminderStore.rescheduleAll(app)
+            } catch (_: Exception) {
+            } finally {
+                runCatching { pending.finish() }
+            }
+        }.apply { isDaemon = true }.start()
     }
 }
 
@@ -725,8 +923,10 @@ class ScreenTool : Tool {
     /** 返回/回桌面：根 → Shizuku 注入按键，都没有/失败才无障碍全局动作。 */
     private fun keyAction(ctx: Context, keyCode: Int, a11yAction: Int): Boolean {
         ensureChannel(ctx)
-        if (ChannelPolicy.bestShellChannel() != null &&
-            ChannelPolicy.runShell("input keyevent $keyCode").first) return true
+        // 有命令通道就只走它：超时/失败时按键可能已注入，
+        // 再走无障碍会按两次（返回变退两级）
+        if (ChannelPolicy.bestShellChannel() != null)
+            return ChannelPolicy.runShell("input keyevent $keyCode").first
         return ApAccessibilityService.instance?.global(a11yAction) == true
     }
 
@@ -735,7 +935,7 @@ class ScreenTool : Tool {
         ensureChannel(ctx)
         val (_, bytes) = ChannelPolicy.runShellBytes(
             "uiautomator dump /data/local/tmp/aperio_ui.xml >/dev/null 2>&1; " +
-                "cat /data/local/tmp/aperio_ui.xml", 25) ?: return emptyList()
+                "cat /data/local/tmp/aperio_ui.xml", 25, retryOnEmpty = true) ?: return emptyList()
         val xml = runCatching { String(bytes, Charsets.UTF_8) }.getOrDefault("")
         fun attr(node: String, name: String): String =
             Regex(name + "=\"([^\"]*)\"").find(node)?.groupValues?.get(1)
@@ -821,26 +1021,50 @@ fun defaultTools(): List<Tool> =
 
 /**
  * 工具执行统一入口（最后一道闸，界面漏判也不真执行）：
- * 禁止级拒绝、当前不可用拒绝、已点停止拒绝；执行线程绑定停止令牌，
- * 工具内部可用 Stop.shouldAbort() 自查，用户停止后马上发新任务
- * 也不会让旧工具「复活」。任何异常都变成明说的失败，不闪退。
+ * 禁止级拒绝、当前不可用拒绝、令牌已作废拒绝。
+ * [token] 必传：任务开始时 Stop.token() 领的令牌，一路传到执行。
+ * 不能在执行那一刻现领——旧任务排队/等确认期间用户停了又发
+ * 新任务（reset 推进代次），现领会让旧工具顶着新令牌「复活」。
+ * 执行线程绑这个令牌，工具内部 Stop.shouldAbort() 自查；
+ * 执行后复查：期间被停/被新任务取代，结果作废不采用
+ * （已发生的副作用不假装没发生，只明说结果不算数）。
+ * 任何异常都变成明说的失败，不闪退。
  */
-fun runToolSafely(tool: Tool, ctx: Context, text: String): ToolResult {
+fun runToolSafely(tool: Tool, ctx: Context, text: String,
+                  token: Long): ToolResult {
     val t = tool.safe()
+    // 恢复门闩：恢复中工具不执行（会写回旧状态/盖恢复数据）
+    if (RestoreGate.isRestoring)
+        return ToolResult(false, RestoreGate.BLOCKED_TEXT)
     if (t.risk == Risk.BLOCK)
         return ToolResult(false, "「${t.name}」属于禁止操作，Aperio 不执行")
     if (!t.available())
         return ToolResult(false, "「${t.name}」当前不可用，未执行")
-    if (Stop.stopped)
+    if (Stop.isStopped(token))
         return ToolResult(false, "已停止，「${t.name}」未执行")
-    Stop.bindCurrent()
+    Stop.bindToken(token)
     return try {
-        t.run(ctx, text)
+        val r = t.run(ctx, text)
+        // 执行后复查作废：跑的过程中被停/被取代，结果不采用、
+        // 不喂回模型、不记成功；副作用可能已发生，明说不假装撤销
+        if (Stop.isStopped(token))
+            ToolResult(false, "已停止，「${t.name}」结果已作废，未采用")
+        else r
     } catch (e: OutOfMemoryError) { throw e
     } catch (_: Throwable) {
-        if (Stop.shouldAbort()) ToolResult(false, "已停止，「${t.name}」未完成")
+        if (Stop.isStopped(token))
+            ToolResult(false, "已停止，「${t.name}」未完成")
         else ToolResult(false, "「${t.name}」执行失败，未完成，稍后再试")
     } finally {
         Stop.unbindCurrent()
     }
 }
+
+/**
+ * 兼容旧调用方（主界面三处还没传令牌）：现领令牌只能防
+ * 「执行前已停止」，防不住排队期间停了又发新任务的复活。
+ * 新代码一律用带 token 的版本；主界面改传任务令牌后删这个。
+ */
+@Deprecated("传任务开始时领的 Stop 令牌，用 runToolSafely(tool, ctx, text, token)")
+fun runToolSafely(tool: Tool, ctx: Context, text: String): ToolResult =
+    runToolSafely(tool, ctx, text, Stop.token())

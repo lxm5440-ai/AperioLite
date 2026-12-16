@@ -15,7 +15,6 @@ import java.io.FileOutputStream
 import java.io.InputStream
 import java.io.RandomAccessFile
 import java.security.MessageDigest
-import java.util.concurrent.TimeUnit
 import java.util.zip.InflaterInputStream
 
 /**
@@ -38,10 +37,7 @@ object Updater {
     private val MAGIC = "AP2PATCH1".toByteArray(Charsets.US_ASCII)
 
     private val http: OkHttpClient by lazy {
-        SharedHttp.base.newBuilder()
-            .connectTimeout(15, TimeUnit.SECONDS)
-            .readTimeout(120, TimeUnit.SECONDS)
-            .build()
+        SharedHttp.client(SharedHttp.Timeouts.UPDATE)
     }
 
     sealed class Result {
@@ -108,7 +104,18 @@ object Updater {
         if (manifest.patchUrl.isNotEmpty() &&
             manifest.patchFromCode == currentCode) {
             val installed = File(ctx.applicationInfo.sourceDir)
-            val patchFile = File(dir, "update.patch")
+            // 差分文件名带起止 versionCode：断点续传只续同一份
+            // 差分，跨版本残留的半截包不会被拼进新差分
+            val patchFile = File(dir,
+                "update-${manifest.patchFromCode}" +
+                    "-to-${manifest.versionCode}.patch")
+            // 旧版固定名/别的版本残留直接清掉，不再续传
+            File(dir, "update.patch").delete()
+            dir.listFiles { f ->
+                f.name.startsWith("update-") &&
+                    f.name.endsWith(".patch") &&
+                    f.name != patchFile.name
+            }?.forEach { it.delete() }
             val viaPatch = runCatching {
                 onProgress("正在校验当前版本…")
                 if (sha256Hex(installed) != manifest.patchFromSha256) false
@@ -211,6 +218,9 @@ object Updater {
                 )
                 val ok = m.versionCode > 0 &&
                     m.apkUrl.startsWith("https://") &&
+                    m.apkSize in 1..(500L * 1024 * 1024) &&
+                    (m.patchUrl.isEmpty() ||
+                        m.patchSize in 1..(500L * 1024 * 1024)) &&
                     m.apkSha256.length == 64 &&
                     (m.patchUrl.isEmpty() ||
                         m.patchUrl.startsWith("https://"))
@@ -254,8 +264,11 @@ object Updater {
                     while (true) {
                         val n = input.read(buf)
                         if (n < 0) break
-                        out.write(buf, 0, n)
                         done += n
+                        // 服务器发超预期大小立刻停，不把磁盘写满
+                        check(expectedSize <= 0 ||
+                            done <= expectedSize) { "下载大小超预期" }
+                        out.write(buf, 0, n)
                         if (total > 0) {
                             val pct = (done * 100 / total).toInt()
                                 .coerceIn(0, 100)
@@ -323,7 +336,9 @@ object Updater {
                                         var off = readVarint(ops)
                                         var len = readVarint(ops)
                                         check(off >= 0 && len >= 0 &&
-                                            off + len <= oldSize) { "差分越界" }
+                                            len <= oldSize - off &&
+                                            len <= newSize - written) {
+                                            "差分越界" }
                                         old.seek(off)
                                         while (len > 0) {
                                             val n = old.read(buf, 0,
@@ -337,7 +352,12 @@ object Updater {
                                     }
                                     1 -> { // INSERT 长度 + 原始字节
                                         var len = readVarint(ops)
-                                        check(len >= 0) { "差分越界" }
+                                        // 单段就封顶：以前整段写完才查
+                                        // 总长，坏包一段能写满磁盘
+                                        check(len >= 0 &&
+                                            newSize in 1..(500L * 1024 * 1024) &&
+                                            len <= newSize - written) {
+                                            "差分越界" }
                                         while (len > 0) {
                                             val n = ops.read(buf, 0,
                                                 minOf(buf.size.toLong(), len)

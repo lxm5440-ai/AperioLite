@@ -14,6 +14,8 @@ import android.net.Uri
 import android.net.http.SslError
 import android.os.Bundle
 import android.os.Environment
+import android.os.Handler
+import android.os.Looper
 import android.view.Gravity
 import android.view.View
 import android.view.inputmethod.EditorInfo
@@ -39,6 +41,8 @@ import android.widget.TextView
 import android.widget.Toast
 import androidx.activity.ComponentActivity
 import androidx.activity.result.contract.ActivityResultContracts
+import com.xlm.aperiolite.core.BrowserAutomation
+import org.json.JSONObject
 import java.net.URLEncoder
 
 /**
@@ -56,6 +60,8 @@ class GeneralBrowserActivity : BaseBrowserActivity() {
     override val homeUrl = "https://www.bing.com/"
     override val titleText = "通用浏览器"
     override val trustedMicHost: String? = null
+    // 模型网页自动化只走通用浏览器（自己的登录态），不碰 Muse 网页
+    override val automationEnabled = true
 }
 
 class MuseBrowserActivity : BaseBrowserActivity() {
@@ -67,6 +73,42 @@ class MuseBrowserActivity : BaseBrowserActivity() {
     override val trustedMicHost = "muse.ai"
 }
 
+
+/**
+ * 网页非 http(s) 跳转净化：intent:// 能指定任意组件+带参数，
+ * 恶意网页可借此唤起本应用 MainActivity 塞 wake_text 自动
+ * 发送、或唤起别的应用内部页。一律：不许指定组件、不许指向
+ * 本应用、剥掉 URI 授权标记、只留 BROWSABLE 唤起；
+ * 普通协议只放行电话/短信/邮件/地图，file/content/javascript
+ * 等直接拒。返回 null = 不打开。
+ */
+internal fun safeExternalIntent(ctx: Context, url: String): Intent? {
+    if (url.startsWith("intent://")) {
+        val intent = runCatching {
+            Intent.parseUri(url, Intent.URI_INTENT_SCHEME)
+        }.getOrNull() ?: return null
+        if (intent.component != null) return null
+        if (intent.`package` == ctx.packageName) return null
+        intent.selector = null
+        intent.removeFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or
+            Intent.FLAG_GRANT_WRITE_URI_PERMISSION or
+            Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION or
+            Intent.FLAG_GRANT_PREFIX_URI_PERMISSION)
+        intent.addCategory(Intent.CATEGORY_BROWSABLE)
+        return intent
+    }
+    val uri = runCatching { Uri.parse(url) }.getOrNull() ?: return null
+    if (uri.scheme?.lowercase() !in setOf(
+            "tel", "sms", "smsto", "mailto", "geo", "market"))
+        return null
+    return Intent(Intent.ACTION_VIEW, uri)
+}
+
+/** 下载文件名只留末段：Content-Disposition 里塞 ../ 不许穿越下载目录。 */
+internal fun safeDownloadName(name: String): String =
+    name.substringAfterLast('/').substringAfterLast('\\')
+        .filter { it.code >= 32 }.trim()
+        .ifEmpty { "download" }.take(120)
 
 /**
  * Muse 网页的共用配置：对话界面内嵌和独立 Muse 网页入口同一份，
@@ -168,12 +210,8 @@ object MuseWeb {
                 val url = request?.url?.toString().orEmpty()
                 if (url.startsWith("http://") ||
                     url.startsWith("https://")) return false
-                val intent = if (url.startsWith("intent://")) {
-                    runCatching {
-                        Intent.parseUri(url, Intent.URI_INTENT_SCHEME)
-                    }.getOrNull()
-                } else Intent(Intent.ACTION_VIEW, Uri.parse(url))
-                if (intent != null &&
+                val intent = safeExternalIntent(context, url)
+                if (intent == null ||
                     !runCatching { context.startActivity(intent) }.isSuccess) {
                     onNotice("这个链接打不开")
                 }
@@ -313,7 +351,8 @@ object MuseWeb {
             }
         }
         web.setDownloadListener { url, userAgent, disposition, mime, _ ->
-            val name = URLUtil.guessFileName(url, disposition, mime)
+            val name = safeDownloadName(
+                URLUtil.guessFileName(url, disposition, mime))
             val request = DownloadManager.Request(Uri.parse(url)).apply {
                 setTitle(name)
                 setNotificationVisibility(DownloadManager.Request
@@ -362,8 +401,25 @@ abstract class BaseBrowserActivity : ComponentActivity() {
     protected abstract val homeUrl: String
     protected abstract val titleText: String
     protected abstract val trustedMicHost: String?
+    /** 模型网页自动化宿主开关：只有通用浏览器开，Muse 网页不开。 */
+    protected open val automationEnabled: Boolean = false
 
     private var web: WebView? = null
+    // 自动化状态：页面加载标记（等加载完再读）、忙标记（一条一条做）、
+    // 敏感值只存内存（命令文件里没有），用完/超时即删，不落盘不回显
+    private var pageLoading = false
+    private var pageLoadError: String? = null
+    private var automationBusy = false
+    private var automationDestroyed = false
+    private val sensitiveValues = mutableMapOf<String, String>()
+    private val automationHandler = Handler(Looper.getMainLooper())
+    private val automationPoll = object : Runnable {
+        override fun run() {
+            if (automationDestroyed) return
+            if (!automationBusy) processNextAutomation()
+            automationHandler.postDelayed(this, 500)
+        }
+    }
     private var addressBar: EditText? = null
     private var progressBar: ProgressBar? = null
     private var backBtn: TextView? = null
@@ -411,6 +467,31 @@ abstract class BaseBrowserActivity : ComponentActivity() {
         val restore = last.startsWith("http") &&
             (trustedMicHost == null || MuseWeb.isMusePage(last))
         web?.loadUrl(if (restore) last else homeUrl)
+        if (automationEnabled) {
+            captureAutomationIntent(intent)
+            BrowserAutomation.cleanup(this)
+            automationHandler.post(automationPoll)
+        }
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        if (automationEnabled) {
+            captureAutomationIntent(intent)
+            // 工具拉起前台时立刻看一眼队列，不等下个轮询周期
+            if (!automationBusy) processNextAutomation()
+        }
+    }
+
+    /** 敏感值只经 Intent 进内存，按命令号对号，用完即删。 */
+    private fun captureAutomationIntent(intent: Intent?) {
+        val id = intent?.getStringExtra(BrowserAutomation.EXTRA_CMD_ID)
+            ?: return
+        val value = intent.getStringExtra(
+            BrowserAutomation.EXTRA_SENSITIVE_VALUE) ?: return
+        if (sensitiveValues.size > 8) sensitiveValues.clear()
+        sensitiveValues[id] = value
     }
 
     private fun buildUi(): View {
@@ -562,27 +643,25 @@ abstract class BaseBrowserActivity : ComponentActivity() {
             if (url.startsWith("http://") || url.startsWith("https://")) {
                 return false
             }
-            // 电话/邮件/唤起应用等交给系统；打不开就明说，不装没事
-            val intent = if (url.startsWith("intent://")) {
-                runCatching { Intent.parseUri(url, Intent.URI_INTENT_SCHEME) }
-                    .getOrNull()
-            } else {
-                Intent(Intent.ACTION_VIEW, Uri.parse(url))
-            }
-            if (intent != null) {
-                val ok = runCatching { startActivity(intent) }.isSuccess
-                if (!ok) toast("这个链接打不开")
-            }
+            // 电话/邮件/唤起应用等交给系统（净化后）；打不开就明说
+            val intent = safeExternalIntent(
+                this@BaseBrowserActivity, url)
+            val ok = intent != null &&
+                runCatching { startActivity(intent) }.isSuccess
+            if (!ok) toast("这个链接打不开")
             return true
         }
 
         override fun onPageStarted(view: WebView?, url: String?,
             favicon: android.graphics.Bitmap?) {
+            pageLoading = true
+            pageLoadError = null
             if (!url.isNullOrEmpty()) addressBar?.setText(url)
             refreshNav()
         }
 
         override fun onPageFinished(view: WebView?, url: String?) {
+            pageLoading = false
             if (!url.isNullOrEmpty()) {
                 addressBar?.setText(url)
                 // Muse 网页与对话内嵌共用这份记录：只记 muse.ai
@@ -626,6 +705,8 @@ abstract class BaseBrowserActivity : ComponentActivity() {
         override fun onReceivedError(view: WebView?,
             request: WebResourceRequest?, error: WebResourceError?) {
             if (request?.isForMainFrame == true) {
+                pageLoading = false
+                pageLoadError = "网页打不开，检查网络"
                 toast("网页打不开，检查网络（Muse 网页要开代理）")
             }
         }
@@ -725,7 +806,8 @@ abstract class BaseBrowserActivity : ComponentActivity() {
 
     private fun download(url: String, userAgent: String?,
         contentDisposition: String?, mime: String?) {
-        val name = URLUtil.guessFileName(url, contentDisposition, mime)
+        val name = safeDownloadName(
+            URLUtil.guessFileName(url, contentDisposition, mime))
         val request = DownloadManager.Request(Uri.parse(url)).apply {
             setTitle(name)
             setNotificationVisibility(
@@ -835,6 +917,9 @@ abstract class BaseBrowserActivity : ComponentActivity() {
     }
 
     override fun onDestroy() {
+        automationDestroyed = true
+        automationHandler.removeCallbacks(automationPoll)
+        sensitiveValues.clear()
         fileCallback?.onReceiveValue(null)
         fileCallback = null
         pendingMicRequest?.deny()
@@ -846,6 +931,228 @@ abstract class BaseBrowserActivity : ComponentActivity() {
         }
         web = null
         super.onDestroy()
+    }
+
+    // ---------- 模型网页自动化宿主（仅通用浏览器） ----------
+
+    /**
+     * 轮询命令队列：一条一条做。敏感命令的值还没经 Intent 送到时
+     * 先等（最多约 4 秒），送不到明说失败，不拿空值硬填。
+     */
+    private fun processNextAutomation() {
+        if (!automationEnabled || automationBusy || automationDestroyed) return
+        val cmd = BrowserAutomation.peekPending(this) ?: return
+        if (cmd.sensitive && !sensitiveValues.containsKey(cmd.id) &&
+            System.currentTimeMillis() - cmd.createdAt < 4_000) return
+        if (!BrowserAutomation.claim(this, cmd)) return
+        automationBusy = true
+        val finish = { ok: Boolean, text: String,
+                       url: String, title: String ->
+            BrowserAutomation.writeResult(this, cmd.id, ok, text, url, title)
+            BrowserAutomation.finishClaim(this, cmd.id)
+            sensitiveValues.remove(cmd.id)
+            automationBusy = false
+        }
+        if (BrowserAutomation.isCancelled(this, cmd.id)) {
+            finish(false, "命令已取消，未执行", web?.url.orEmpty(), "")
+            return
+        }
+        if (web == null) {
+            finish(false, "通用浏览器还没准备好，未执行", "", "")
+            return
+        }
+        when (cmd.action) {
+            "open" -> {
+                pageLoading = true; pageLoadError = null
+                web?.loadUrl(cmd.url)
+                waitForLoad(30_000) { loaded ->
+                    readSnapshot { snap ->
+                        val err = pageLoadError
+                        when {
+                            err != null -> finish(false,
+                                "打开失败：$err。" +
+                                    BrowserAutomation.formatSnapshot(snap,
+                                        "当前页面："),
+                                snapUrl(snap), snapTitle(snap))
+                            !loaded -> finish(snap != null,
+                                BrowserAutomation.formatSnapshot(snap,
+                                    "已打开但页面还没加载完，先读当前内容" +
+                                        "（可再说「读当前网页」）："),
+                                snapUrl(snap), snapTitle(snap))
+                            else -> finish(true,
+                                BrowserAutomation.formatSnapshot(snap,
+                                    "已打开网页："),
+                                snapUrl(snap), snapTitle(snap))
+                        }
+                    }
+                }
+            }
+            "back" -> {
+                if (web?.canGoBack() != true) {
+                    finish(false, "已经是第一页了，退不回去",
+                        web?.url.orEmpty(), "")
+                } else {
+                    web?.goBack()
+                    waitForLoad(15_000) {
+                        readSnapshot { snap ->
+                            finish(true, BrowserAutomation.formatSnapshot(
+                                snap, "已返回上一页："),
+                                snapUrl(snap), snapTitle(snap))
+                        }
+                    }
+                }
+            }
+            "reload" -> {
+                pageLoading = true; pageLoadError = null
+                web?.reload()
+                waitForLoad(20_000) {
+                    readSnapshot { snap ->
+                        finish(pageLoadError == null,
+                            BrowserAutomation.formatSnapshot(snap,
+                                if (pageLoadError == null) "已刷新网页："
+                                else "刷新失败：$pageLoadError。当前页面："),
+                            snapUrl(snap), snapTitle(snap))
+                    }
+                }
+            }
+            else -> runJsCommand(cmd, finish)
+        }
+    }
+
+    /** click/fill/scroll/read：JS 执行后等页面稳下来再复读快照。 */
+    private fun runJsCommand(
+        cmd: BrowserAutomation.Command,
+        finish: (Boolean, String, String, String) -> Unit
+    ) {
+        val value = if (cmd.sensitive) {
+            val v = sensitiveValues[cmd.id]
+            if (v == null) {
+                finish(false, "敏感内容没送到浏览器，未填写，请重试",
+                    web?.url.orEmpty(), "")
+                return
+            }
+            v
+        } else cmd.value
+        val js = BrowserAutomation.buildJs(cmd, value)
+        if (js == null) {
+            finish(false, "不认识的网页动作「${cmd.action}」，未执行",
+                web?.url.orEmpty(), "")
+            return
+        }
+        // 读当前网页时页面还在加载就先等一等，免得读到半截
+        val start = {
+            evalJs(js, 10_000) { result ->
+                if (result == null) {
+                    finish(false,
+                        "页面没回应（可能卡住或正在跳转），未确认执行结果，" +
+                            "再说「读当前网页」看现在到哪一步",
+                        web?.url.orEmpty(), "")
+                } else if (!result.optBoolean("ok")) {
+                    val snap = result.optJSONObject("snapshot")
+                    finish(false, BrowserAutomation.formatSnapshot(snap,
+                        result.optString("error").ifBlank { "网页操作失败" }),
+                        snapUrl(snap), snapTitle(snap))
+                } else {
+                    val headline = when (cmd.action) {
+                        "click" -> "已点击「" +
+                            result.optString("clicked") + "」。"
+                        "fill" -> buildString {
+                            append("已填写「")
+                            append(result.optString("field"))
+                            append("」")
+                            if (result.optBoolean("sensitiveDetected"))
+                                append("（密码框，内容不回显）")
+                            if (result.optBoolean("formatted"))
+                                append("，页面把格式改了一下")
+                            if (result.optBoolean("submitted"))
+                                append("，已提交")
+                            append("。")
+                        }
+                        "scroll" -> "已滚动到 " + result.optInt("scrollY") +
+                            " / " + result.optInt("maxScroll") + "。"
+                        else -> "当前网页："
+                    }
+                    // 点击/提交可能跳转：等加载稳了复读，旧快照作废；
+                    // 复读不到就用动作当下的快照并明说还在加载
+                    val settleMs = if (cmd.action == "read") 0L else 900L
+                    automationHandler.postDelayed({
+                        waitForLoad(15_000) { loaded ->
+                            readSnapshot { snap ->
+                                val use = snap ?: result
+                                    .optJSONObject("snapshot")
+                                val note = if (!loaded || snap == null)
+                                    "页面还在加载，可再说「读当前网页」确认。"
+                                else ""
+                                finish(true, BrowserAutomation
+                                    .formatSnapshot(use, headline + note),
+                                    snapUrl(use), snapTitle(use))
+                            }
+                        }
+                    }, settleMs)
+                }
+            }
+        }
+        if (cmd.action == "read" && pageLoading)
+            waitForLoad(10_000) { start() }
+        else start()
+    }
+
+    private fun snapUrl(snap: JSONObject?): String =
+        snap?.optString("url").orEmpty().ifEmpty { web?.url.orEmpty() }
+
+    private fun snapTitle(snap: JSONObject?): String =
+        snap?.optString("title").orEmpty()
+
+    private fun readSnapshot(cb: (JSONObject?) -> Unit) {
+        evalJs(BrowserAutomation.snapshotJs(), 8_000) { result ->
+            cb(result?.optJSONObject("snapshot"))
+        }
+    }
+
+    /** JS 执行带看门狗：页面卡死/跳转中回调不回来也不无限等。 */
+    private fun evalJs(js: String, timeoutMs: Long,
+                       cb: (JSONObject?) -> Unit) {
+        val wv = web
+        if (wv == null) { cb(null); return }
+        var done = false
+        val watchdog = Runnable {
+            if (!done) { done = true; cb(null) }
+        }
+        automationHandler.postDelayed(watchdog, timeoutMs)
+        runCatching {
+            wv.evaluateJavascript(js) { raw ->
+                if (!done) {
+                    done = true
+                    automationHandler.removeCallbacks(watchdog)
+                    cb(BrowserAutomation.parseJsOutcome(raw))
+                }
+            }
+        }.onFailure {
+            if (!done) {
+                done = true
+                automationHandler.removeCallbacks(watchdog)
+                cb(null)
+            }
+        }
+    }
+
+    /**
+     * 等页面加载完：onPageFinished 清标记后多等 700ms 让单页应用
+     * 把内容渲染出来；超时也回调（loaded=false），由调用方明说，
+     * 不无限等。没在加载直接回调。
+     */
+    private fun waitForLoad(timeoutMs: Long, cb: (Boolean) -> Unit) {
+        val deadline = System.currentTimeMillis() + timeoutMs
+        fun check() {
+            when {
+                automationDestroyed -> cb(false)
+                !pageLoading -> automationHandler.postDelayed(
+                    { cb(true) }, 700)
+                System.currentTimeMillis() >= deadline -> cb(false)
+                else -> automationHandler.postDelayed({ check() }, 250)
+            }
+        }
+        check()
     }
 
     companion object {

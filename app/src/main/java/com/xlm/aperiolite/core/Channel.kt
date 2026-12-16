@@ -31,6 +31,19 @@ data class ChannelStatus(val channel: Channel, val state: ChannelState, val note
 /** 任务需要的能力等级，决定通道优先顺序。 */
 enum class Need { BASIC, READ_SCREEN, UI_ACTION, VIRTUAL_SCREEN, SHELL }
 
+/** 限长读进程输出：超限返回 null，命令狂喷输出不 OOM。 */
+internal fun readCapped(input: java.io.InputStream, max: Int): ByteArray? {
+    val out = java.io.ByteArrayOutputStream()
+    val buf = ByteArray(64 * 1024)
+    while (true) {
+        val n = input.read(buf)
+        if (n < 0) break
+        if (out.size() + n > max) return null
+        out.write(buf, 0, n)
+    }
+    return out.toByteArray()
+}
+
 object ChannelPolicy {
     const val SHIZUKU_PACKAGE = "moe.shizuku.privileged.api"
 
@@ -67,6 +80,13 @@ object ChannelPolicy {
     /**
      * 命令通道真执行：只选已授权里最优的一条（根 → Shizuku）。
      * 任意命令不失败重试换通道，避免命令已部分执行又跑第二遍；确认闸门在调用方。
+     *
+     * 与 [runShellBytes] 的重跑语义统一说明（同一条规矩，不是分裂）：
+     * 「能不能换通道重跑」只看命令幂不幂等——任意/写命令（本函数）
+     * 绝不重跑；只读命令（截屏/读界面树，runShellBytes 且
+     * retryOnEmpty=true）首选通道没拿到数据才可换下一条，因为
+     * 重跑不改变系统状态。runShellBytes 默认 retryOnEmpty=false，
+     * 与本函数一致：空输出/超限都算已执行，不重跑。
      */
     fun runShell(cmd: String): Pair<Boolean, String> = when (bestShellChannel()) {
         Channel.ROOT -> runRoot(cmd)
@@ -100,7 +120,7 @@ object ChannelPolicy {
         if (!rootEnvironmentPresent(ctx)) return false
         val now = System.currentTimeMillis()
         if (now - lastRootRestoreFailAt < 30_000) return false
-        val ok = requestRootAccess(ctx, 12)
+        val ok = requestRootAccess(ctx, ShellTimeouts.ROOT_RESTORE_SEC)
         if (!ok) lastRootRestoreFailAt = System.currentTimeMillis()
         return ok
     }
@@ -110,46 +130,68 @@ object ChannelPolicy {
      * 截屏/读界面是只读操作，首选通道拿不到有效数据时可安全换下一条。
      * 返回实际用的通道和原始字节；都没有/都失败返回 null。
      */
-    fun runShellBytes(cmd: String, timeoutSec: Long = 20): Pair<Channel, ByteArray>? {
-        // timeoutSec 是总预算：根卡满了不许再让 Shizuku 从头等一遍，
-        // 通话看屏等不起两轮超时叠加
+    /**
+     * retryOnEmpty 只给只读命令（截屏/读界面树）：空输出算没拿到，
+     * 可换下一条。默认空输出也是真执行成功（退出码 0），绝不换通道
+     * 把同一条命令再跑一遍——非幂等命令会重复执行。输出超限同样
+     * 已执行，不重跑。
+     */
+    fun runShellBytes(cmd: String,
+                      timeoutSec: Long = ShellTimeouts.SHELL_BYTES_SEC,
+                      retryOnEmpty: Boolean = false): Pair<Channel, ByteArray>? {
         val deadline = System.currentTimeMillis() + timeoutSec * 1000
         fun remaining(): Long =
             ((deadline - System.currentTimeMillis()) / 1000).coerceAtLeast(0)
         if (rootGranted && remaining() > 0) {
-            // 根最多占总预算的六成，给 Shizuku 留换通道的机会
             val rootBudget = (timeoutSec * 3 / 5).coerceAtLeast(2)
-            runRootBytes(cmd, minOf(rootBudget, remaining()))
-                ?.takeIf { it.isNotEmpty() }?.let { return Channel.ROOT to it }
+            val (ok, bytes) = runRootBytes(cmd, minOf(rootBudget, remaining()))
+            if (ok && (bytes?.isNotEmpty() == true || !retryOnEmpty))
+                return Channel.ROOT to (bytes ?: ByteArray(0))
+            if (ok && bytes == null) return null // 已执行但输出超限，不重跑
         }
-        if (ShizukuChannel.authorized() && remaining() > 0)
-            ShizukuChannel.runShellBytes(cmd, remaining())
-                ?.takeIf { it.isNotEmpty() }?.let { return Channel.SHIZUKU to it }
+        if (ShizukuChannel.authorized() && remaining() > 0) {
+            val (ok, bytes) = ShizukuChannel.runShellBytesResult(cmd, remaining())
+            if (ok && (bytes?.isNotEmpty() == true || !retryOnEmpty))
+                return Channel.SHIZUKU to (bytes ?: ByteArray(0))
+        }
         return null
     }
 
     /** 真截屏：screencap 输出 PNG 字节，校验 PNG 头，假数据不算成功。 */
-    fun captureScreenPng(timeoutSec: Long = 15): Pair<Channel, ByteArray>? {
-        val (channel, bytes) = runShellBytes("screencap -p", timeoutSec)
+    fun captureScreenPng(
+        timeoutSec: Long = ShellTimeouts.SCREENSHOT_SEC): Pair<Channel, ByteArray>? {
+        val (channel, bytes) = runShellBytes("screencap -p", timeoutSec, retryOnEmpty = true)
             ?: return null
         val pngHead = byteArrayOf(0x89.toByte(), 0x50, 0x4E, 0x47)
         return if (bytes.size > 8 && pngHead.indices.all { bytes[it] == pngHead[it] })
             channel to bytes else null
     }
 
-    private fun runRootBytes(cmd: String, timeoutSec: Long): ByteArray? = try {
+    /** (是否真执行成功, 输出字节)；成功但输出超限时字节为 null。 */
+    private fun runRootBytes(cmd: String, timeoutSec: Long): Pair<Boolean, ByteArray?> = try {
         val proc = ProcessBuilder(rootSu ?: "su", "-c", cmd).start()
         var bytes: ByteArray? = null
         val reader = Thread {
-            bytes = runCatching { proc.inputStream.readBytes() }.getOrNull()
+            bytes = runCatching {
+                readCapped(proc.inputStream, 16 * 1024 * 1024)
+            }.getOrNull()
         }.apply { isDaemon = true; start() }
-        // stderr 单独排空，免得管道塞满把截屏堵死
-        Thread { runCatching { proc.errorStream.readBytes() } }
-            .apply { isDaemon = true; start() }
+        // stderr 单独排空（只排不存），免得管道塞满把截屏堵死
+        Thread { runCatching {
+            val buf = ByteArray(8192)
+            while (proc.errorStream.read(buf) >= 0) { }
+        } }.apply { isDaemon = true; start() }
         val finished = proc.waitFor(timeoutSec, java.util.concurrent.TimeUnit.SECONDS)
-        if (!finished) { proc.destroy(); null }
-        else { reader.join(2000); if (proc.exitValue() == 0) bytes else null }
-    } catch (_: Exception) { null }
+        if (!finished) {
+            proc.destroy(); runCatching { proc.destroyForcibly() }
+            proc.waitFor(ShellTimeouts.KILL_GRACE_SEC,
+                        java.util.concurrent.TimeUnit.SECONDS)
+            false to null
+        } else {
+            reader.join(ShellTimeouts.READER_JOIN_MS)
+            if (proc.exitValue() == 0) true to bytes else false to null
+        }
+    } catch (_: Exception) { false to null }
 
     // AP1 根探测：不看 su 文件在不在，直接 su -c id -u 验 uid=0（KernelSU 授权后才过）
     @Volatile private var rootGranted = false
@@ -158,7 +200,8 @@ object ChannelPolicy {
     private val managerPackages = listOf(
         "me.weishu.kernelsu", "com.rifsxd.ksunext", "com.topjohnwu.magisk")
 
-    fun requestRootAccess(timeoutSec: Long = 25): Boolean =
+    fun requestRootAccess(
+        timeoutSec: Long = ShellTimeouts.ROOT_AUTH_SEC): Boolean =
         requestRootAccess(null, timeoutSec)
 
     /**
@@ -166,7 +209,8 @@ object ChannelPolicy {
      * 像权限掉了；现在成功过的 su 路径和授权事实都持久化，
      * 守护回来先用记住的 su 静默复验，KernelSU 记住了就直接恢复。
      */
-    fun requestRootAccess(ctx: Context?, timeoutSec: Long = 25): Boolean {
+    fun requestRootAccess(ctx: Context?,
+                          timeoutSec: Long = ShellTimeouts.ROOT_AUTH_SEC): Boolean {
         val savedSu = ctx?.let {
             runCatching {
                 it.applicationContext
@@ -181,11 +225,24 @@ object ChannelPolicy {
             val ok = try {
                 val proc = ProcessBuilder(su, "-c", "id -u")
                     .redirectErrorStream(true).start()
+                // 输出放线程读：先 waitFor 再 readText，输出塞满管道会互相死等
+                val outRef = arrayOf("")
+                val reader = Thread {
+                    outRef[0] = runCatching {
+                        proc.inputStream.bufferedReader().readText()
+                    }.getOrDefault("")
+                }.apply { isDaemon = true; start() }
                 val finished = proc.waitFor(timeoutSec,
                     java.util.concurrent.TimeUnit.SECONDS)
-                if (!finished) { proc.destroy(); false }
-                else proc.exitValue() == 0 &&
-                    proc.inputStream.bufferedReader().readText().trim() == "0"
+                if (!finished) {
+                    proc.destroy(); runCatching { proc.destroyForcibly() }
+                    proc.waitFor(ShellTimeouts.KILL_GRACE_SEC,
+                        java.util.concurrent.TimeUnit.SECONDS)
+                    false
+                } else {
+                    reader.join(ShellTimeouts.READER_JOIN_TINY_MS)
+                    proc.exitValue() == 0 && outRef[0].trim() == "0"
+                }
             } catch (_: Exception) { false }
             if (ok) {
                 rootGranted = true; rootSu = su
@@ -243,11 +300,17 @@ object ChannelPolicy {
         // 可能被系统重置，不先恢复就会悄悄全屏，像窗口化权限掉了。
         // 调用方都在后台线程（工具/快捷），这里同步恢复没问题。
         PermissionGuard.ensureWindowedReady(ctx)
-        if (bestShellChannel() != null && comp != null) {
-            val safe = comp.replace("'", "")
-            val (ok, _) = runShell(
-                "am start --windowingMode 5 --activity-multiple-task -n '$safe'")
-            if (ok) return true to "已用小窗打开 $label，可滑动观看；系统若不支持会全屏"
+        // 组件名拼 shell 前严格校验形状（包名/类名），
+        // 不合规就不走 shell 小窗，落到下面的普通打开
+        if (bestShellChannel() != null && comp != null &&
+            Regex("^[A-Za-z][A-Za-z0-9_]*(\\.[A-Za-z][A-Za-z0-9_]*)+/" +
+                "[A-Za-z0-9_.$]+$").matches(comp)) {
+            val (ok, out) = runShell(
+                "am start --windowingMode 5 --activity-multiple-task -n '$comp'")
+            // am 失败也常退出码 0，输出里有 Error/Exception 才算没打开
+            if (ok && !out.contains("Error", true) &&
+                !out.contains("Exception", true))
+                return true to "已用小窗打开 $label，可滑动观看；系统若不支持会全屏"
         }
         val freeform = pm.hasSystemFeature(
             PackageManager.FEATURE_FREEFORM_WINDOW_MANAGEMENT)
@@ -304,14 +367,19 @@ object ChannelPolicy {
                 }
             }
         }.apply { isDaemon = true; start() }
-        val finished = proc.waitFor(15, java.util.concurrent.TimeUnit.SECONDS)
+        val finished = proc.waitFor(ShellTimeouts.ROOT_CMD_SEC,
+            java.util.concurrent.TimeUnit.SECONDS)
         if (!finished) {
             proc.destroy()
             runCatching { proc.destroyForcibly() }
-            false to "根命令超时，已停"
+            proc.waitFor(ShellTimeouts.KILL_GRACE_SEC,
+                        java.util.concurrent.TimeUnit.SECONDS)
+            false to "根命令超时，已停（命令可能已部分执行）"
         } else {
-            reader.join(1500)
-            val out = synchronized(sb) { sb.toString() }.trim().take(2000)
+            reader.join(ShellTimeouts.READER_JOIN_SHORT_MS)
+            val full = synchronized(sb) { sb.toString() }.trim()
+            val out = if (full.length > 2000)
+                full.take(2000) + "\n…（输出太长，已截断）" else full
             if (proc.exitValue() != 0) noteRootDenied(out)
             (proc.exitValue() == 0) to out.ifBlank {
                 if (proc.exitValue() == 0) "已执行，无输出"
@@ -327,16 +395,6 @@ object ChannelPolicy {
         ctx.packageManager.getPackageInfo(pkg, 0); true
     } catch (e: Exception) { false }
 
-    private fun shizukuStatus(ctx: Context, userConfirmed: Boolean): ChannelStatus = when {
-        !installed(ctx, SHIZUKU_PACKAGE) ->
-            ChannelStatus(Channel.SHIZUKU, ChannelState.NOT_INSTALLED, "未装 Shizuku")
-        userConfirmed ->
-            ChannelStatus(Channel.SHIZUKU, ChannelState.READY,
-                "已装 Shizuku，你已确认启动并授权（重启手机后需重新启动 Shizuku）")
-        else ->
-            ChannelStatus(Channel.SHIZUKU, ChannelState.INSTALLED_NEED_ENABLE,
-                "已装 Shizuku；Aperio 还不能自动确认它是否已启动授权，启动并给 Aperio 授权后可用")
-    }
 
     private fun accessibilityStatus(ctx: Context): ChannelStatus {
         // 系统记录是冒号分隔的「包名/服务名」列表，必须按包名精确比，
@@ -374,8 +432,9 @@ object ChannelPolicy {
 
     /**
      * 按需择优：能直达绝不绕路；其余只在已授权通道里选。
-     * 读文字无障碍最准（根/Shizuku 读界面树兜底）；点按/滑动/虚拟屏/命令
-     * 根 → Shizuku → 无障碍，不强制开无障碍。
+     * 读文字无障碍最准（根/Shizuku 读界面树兜底）；点按/滑动/虚拟屏
+     * 根 → Shizuku → 无障碍，不强制开无障碍。执行命令只有根 → Shizuku，
+     * 无障碍执行不了任意命令，不作兜底。
      */
     fun order(need: Need): List<Channel> = when (need) {
         Need.BASIC -> listOf(Channel.DIRECT)
@@ -399,7 +458,14 @@ object ChannelPolicy {
         val installed = order(need).firstOrNull {
             byChannel[it]?.state == ChannelState.INSTALLED_NEED_ENABLE
         }
-        val rec = installed ?: order(need).first()
+        // 都没装时不先推根（普通用户为此刷机不值）：命令类推 Shizuku，
+        // 界面类推无障碍；根已装待授权的上面 installed 已优先
+        val rec = installed ?: when (need) {
+            Need.SHELL -> Channel.SHIZUKU
+            Need.UI_ACTION, Need.VIRTUAL_SCREEN, Need.READ_SCREEN ->
+                Channel.ACCESSIBILITY
+            Need.BASIC -> Channel.DIRECT
+        }
         return Pick.NeedGuide(rec, guideSteps(rec, byChannel[rec]?.state))
     }
 

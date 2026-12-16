@@ -1,5 +1,7 @@
 package com.xlm.aperiolite.tools
 
+import com.xlm.aperiolite.core.ErrorText
+
 import com.xlm.aperiolite.core.SharedHttp
 
 import android.app.ActivityManager
@@ -17,6 +19,7 @@ import android.os.StatFs
 import com.xlm.aperiolite.core.Plugin
 import com.xlm.aperiolite.core.PluginManifest
 import com.xlm.aperiolite.core.PluginRegistry
+import com.xlm.aperiolite.data.HostGuard
 import com.xlm.aperiolite.data.Store
 import org.json.JSONArray
 import okhttp3.OkHttpClient
@@ -48,14 +51,33 @@ private class SimpleTool(
         val naturalDirect = when (nameEn) {
             "navigate" -> isNearbyPlaceRequest(s)
             "check_app" -> appPossessionName(s).isNotEmpty()
-            // 「找出手机里的 apk 文件包」这类没说「找文件」也直达，不绕模型
-            "find_file" -> listOf("apk", "安装包").any { it in s.lowercase() } &&
+            // 「找出手机里的 apk 文件包」这类没说「找文件」也直达，不绕模型；
+            // 带删除词的不抢，删文件有自己的直达（AP1 有 delete_file，AP2 以前缺）
+            "find_file" -> !isDeleteFileRequest(s) &&
+                listOf("apk", "安装包").any { it in s.lowercase() } &&
                 listOf("找", "列", "有哪些", "文件包", "看看").any { it in s }
+            "delete_files" -> isDeleteFileRequest(s)
+            "move_file" -> ("移动到" in s || "移到" in s) &&
+                ("/" in s || Regex("\\.[a-zA-Z0-9]{2,5}\\b").containsMatchIn(s) ||
+                    "文件" in s)
+            "copy_file" -> ("复制到" in s || "拷贝到" in s) &&
+                "剪贴板" !in s &&
+                ("/" in s || Regex("\\.[a-zA-Z0-9]{2,5}\\b").containsMatchIn(s) ||
+                    "文件" in s)
+            // 发 GitHub 链接来查（或光发链接）直达真查，不绕模型；
+            // 说打开/读链接/下载/克隆的不抢，那些各有自己的路
+            "github_query" -> githubLinkIn(s) &&
+                listOf("读链接", "打开", "浏览器", "下载", "克隆", "clone")
+                    .none { it in s.lowercase() } &&
+                (s.length <= 160 || listOf("查", "看", "介绍", "是什么",
+                    "怎么样", "这个仓库", "这个项目").any { it in s })
             else -> false
         }
         if (!naturalDirect && keys.none { it in s }) return false
-        // 问原理/问方式不是办事指令，不直达误触发（同核心工具防误触发）
-        if (nameEn != "web_search" && listOf(
+        // 问原理/问方式不是办事指令，不直达误触发（同核心工具防误触发）；
+        // 带 GitHub 链接问「这是什么」是真要查这个仓库，放行
+        if (nameEn != "web_search" &&
+            !(nameEn == "github_query" && githubLinkIn(s)) && listOf(
                 "怎么", "为什么", "如何", "能不能", "可不可以",
                 "是什么", "教程", "区别", "原理"
             ).any { it in s }) return false
@@ -69,8 +91,18 @@ private class SimpleTool(
 
 private fun openUrl(ctx: Context, url: String, ok: String,
                     fail: String = "打不开，未执行"): ToolResult = try {
-    ctx.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url))
-        .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)); ToolResult(true, ok)
+    // 协议白名单：intent:/file:/content:/javascript: 等不许
+    // 借 ACTION_VIEW 唤起任意组件或读本机文件
+    val uri = Uri.parse(url)
+    val scheme = uri.scheme?.lowercase()
+    if (scheme !in setOf("http", "https", "tel", "smsto", "sms",
+            "mailto", "geo"))
+        ToolResult(false, fail)
+    else {
+        ctx.startActivity(Intent(Intent.ACTION_VIEW, uri)
+            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+        ToolResult(true, ok)
+    }
 } catch (_: Exception) { ToolResult(false, fail) }
 
 /** 附近找地点：如「查看下附近的酒店哪个性价比高」→ 地图搜「酒店」。 */
@@ -151,6 +183,356 @@ private fun mediaGenPrompt(text: String, video: Boolean): String {
         .trimEnd('。', '！', '？', '.', '!', '?').take(1000)
 }
 
+
+/* ===== 文件管理（对照 AP1 文件系统工具补齐）=====
+ * AP1 有 list_files/read_file/write_file/delete_file/make_directory/
+ * move_file/copy_file/file_info/find_files 一整套；AP2 以前只有找文件，
+ * 用户列完 apk 说「全部给我删除」，模型没删文件工具可用，只能把中文
+ * 句子丢给终端，终端报「不认识命令」。这里把这一套补上，范围硬限定
+ * 手机存储（外部存储）内，系统目录/应用私有目录不碰，删没删逐个核实。 */
+
+private val deleteVerbs = listOf(
+    "删除", "删掉", "删了", "清理", "清除", "移除", "干掉")
+
+/** 是不是删文件指令：删除词 + 文件对象。
+ *  光说「全部给我删除」不算直达——直达拿不到上文，交给模型带上下文
+ *  调 delete_files 并把范围写进 text（如「删除下载目录里全部apk」）。 */
+private fun isDeleteFileRequest(text: String): Boolean {
+    val s = text.trim()
+    if (deleteVerbs.none { it in s }) return false
+    if (listOf("待办", "笔记", "记录", "对话", "聊天", "提醒", "闹钟",
+            "联系人", "短信", "插件", "模型", "记忆", "收藏", "模板")
+            .any { it in s }) return false
+    val lower = s.lowercase()
+    return listOf("apk", "安装包", "文件", "压缩包", "zip", "pdf",
+        "照片", "图片", "视频", "音频", "文档", "下载目录", "文件夹",
+        "目录").any { it in lower } ||
+        Regex("\\.[a-zA-Z0-9]{2,5}\\b").containsMatchIn(s) || "/" in s
+}
+
+private fun storageRoot(): File? =
+    Environment.getExternalStorageDirectory()
+
+private fun downloadDir(): File? =
+    Environment.getExternalStoragePublicDirectory(
+        Environment.DIRECTORY_DOWNLOADS)
+
+/** 文本里提到的类型 → 扩展名集合。 */
+private fun extsForText(t: String): Set<String> {
+    val lower = t.lowercase()
+    val out = mutableSetOf<String>()
+    if ("apk" in lower || "安装包" in t) out += "apk"
+    if ("zip" in lower || "压缩包" in t) out += "zip"
+    if ("pdf" in lower) out += "pdf"
+    if ("照片" in t || "图片" in t) out += listOf("jpg", "jpeg", "png", "webp")
+    if ("视频" in t) out += listOf("mp4", "mkv", "mov", "avi")
+    if ("音频" in t || "音乐文件" in t) out += listOf("mp3", "flac", "wav", "m4a")
+    if ("文档" in t) out += listOf("doc", "docx", "xls", "xlsx", "ppt", "pptx", "txt")
+    // 「所有.apk文件」这类直接写扩展名的
+    Regex("\\.([a-zA-Z0-9]{2,5})\\b").findAll(lower).forEach {
+        out += it.groupValues[1]
+    }
+    return out
+}
+
+private data class ScanResult(
+    val files: List<File>, val truncated: Boolean, val readable: Boolean)
+
+/** 规范路径真在手机存储内（防符号链接指到存储外/Android 私有目录）。 */
+private fun insideStorageCanon(f: File, rootCanon: File): Boolean {
+    val canon = runCatching { f.canonicalFile }.getOrNull() ?: return false
+    if (canon.path != rootCanon.path &&
+        !canon.path.startsWith(rootCanon.path + "/")) return false
+    val rel = canon.path.removePrefix(rootCanon.path)
+    return !rel.startsWith("/Android/data") &&
+        !rel.startsWith("/Android/obb")
+}
+
+/** 有限深度+限时遍历手机存储（找文件/删文件共用同一套边界）：
+ *  跳过隐藏目录和 Android/data、Android/obb 应用私有目录。 */
+private fun scanStorage(
+    scope: File, exts: Set<String>, kw: String,
+    maxHits: Int = 300, timeoutMs: Long = 8000
+): ScanResult {
+    if (!scope.canRead()) return ScanResult(emptyList(), false, false)
+    val root = storageRoot() ?: return ScanResult(emptyList(), false, false)
+    val rootCanon = runCatching { root.canonicalFile }.getOrNull()
+        ?: return ScanResult(emptyList(), false, false)
+    if (!insideStorageCanon(scope, rootCanon))
+        return ScanResult(emptyList(), false, false)
+    val hits = mutableListOf<File>()
+    val deadline = System.currentTimeMillis() + timeoutMs
+    val stack = ArrayDeque<Pair<File, Int>>()
+    stack.addLast(scope to 0)
+    var scanned = 0
+    var truncated = false
+    while (stack.isNotEmpty()) {
+        if (System.currentTimeMillis() >= deadline || hits.size >= maxHits) {
+            truncated = true; break
+        }
+        val (dir, depth) = stack.removeLast()
+        val children = try { dir.listFiles() } catch (_: Exception) { null }
+            ?: continue
+        for (f in children) {
+            if (++scanned > 60000) { truncated = true; break }
+            if (f.isDirectory) {
+                // 符号链接目录规范路径在存储外就不进，防扫/删穿越
+                if (depth < 6 && !f.name.startsWith(".") &&
+                    insideStorageCanon(f, rootCanon))
+                    stack.addLast(f to depth + 1)
+            } else if (insideStorageCanon(f, rootCanon) && when {
+                    exts.isNotEmpty() ->
+                        f.name.substringAfterLast('.', "").lowercase() in exts
+                    kw.isNotEmpty() -> kw.lowercase() in f.name.lowercase()
+                    else -> true
+                }) hits += f
+        }
+    }
+    return ScanResult(hits, truncated, true)
+}
+
+private fun fmtFileSize(bytes: Long): String {
+    val mb = bytes / 1048576.0
+    return if (mb >= 1) String.format(Locale.CHINA, "%.1fMB", mb)
+    else (bytes / 1024).toString() + "KB"
+}
+
+private fun relPath(f: File): String {
+    val root = storageRoot() ?: return f.absolutePath
+    return f.absolutePath.removePrefix(root.absolutePath)
+        .ifEmpty { "/" }
+}
+
+/** 把文本里的路径解析成手机存储内的文件；存储外/系统路径返回 null。
+ *  认 /Download/a.apk、Download/a.apk、/storage/emulated/0/Download/a.apk、
+ *  sdcard/Download/a.apk 几种写法。 */
+private fun resolveStoragePath(raw: String): File? {
+    val root = storageRoot() ?: return null
+    var p = raw.trim().trim('「', '」', '"', '\'', '，', ',', '。', ' ')
+    p = p.removePrefix("/storage/emulated/0").removePrefix("/sdcard")
+    if (p.isEmpty() || p == "/") return null
+    val f = if (p.startsWith("/")) File(root, p.removePrefix("/"))
+        else File(root, p)
+    val canon = runCatching { f.canonicalFile }.getOrNull() ?: return null
+    val rootCanon = runCatching { root.canonicalFile }.getOrNull()
+        ?: return null
+    if (canon.path == rootCanon.path) return null
+    if (!canon.path.startsWith(rootCanon.path + "/")) return null
+    // 应用私有目录不碰
+    val rel = canon.path.removePrefix(rootCanon.path)
+    if (rel.startsWith("/Android/data") || rel.startsWith("/Android/obb"))
+        return null
+    return canon
+}
+
+/** 从一句话里抽路径样子的片段。 */
+private fun pathsInText(t: String): List<String> =
+    Regex("(?:/storage/emulated/0|/sdcard)?/[\\w\\-./\\u4e00-\\u9fa5]+|" +
+        "(?:Download|Documents|DCIM|Pictures|Movies|Music)/" +
+        "[\\w\\-./\\u4e00-\\u9fa5]+")
+        .findAll(t).map { it.value.trimEnd('.', '。') }
+        .filter { it.length > 1 }.toList()
+
+/** 按名字在存储里找文件（精确名优先，其次包含），找不到返回空。 */
+private fun findByName(name: String, scope: File): List<File> {
+    val r = scanStorage(scope, emptySet(), name, maxHits = 200)
+    val exact = r.files.filter { it.name.equals(name, ignoreCase = true) }
+    return if (exact.isNotEmpty()) exact else r.files
+}
+
+/** 真删一个文件并核实；顺手清媒体库残留记录（清不掉不影响结果）。 */
+private fun deleteOneFile(ctx: Context, f: File): Boolean {
+    val path = f.absolutePath
+    val ok = runCatching { f.delete() }.getOrDefault(false) && !f.exists()
+    if (ok) runCatching {
+        ctx.contentResolver.delete(
+            MediaStore.Files.getContentUri("external"),
+            MediaStore.MediaColumns.DATA + "=?", arrayOf(path))
+    }
+    return ok
+}
+
+private val protectedTopDirs = setOf(
+    "Download", "DCIM", "Pictures", "Movies", "Music", "Documents",
+    "Android", "Alarms", "Notifications", "Podcasts", "Ringtones")
+
+/** 删文件主逻辑：路径 / 指定文件名 / 按类型批量 / 按名字关键词。 */
+private fun runDeleteFiles(ctx: Context, t: String): ToolResult {
+    val root = storageRoot()
+    if (root == null || !root.canRead()) return ToolResult(false,
+        "读不了手机存储：去设置→权限开「文件访问」再试，未删除")
+    val scope = if ("下载" in t) (downloadDir() ?: root) else root
+    val scopeLabel = if ("下载" in t) "下载目录" else "手机存储"
+
+    // 1) 说了具体路径：逐个删，目录只删空的或明确说整个文件夹的
+    val paths = pathsInText(t)
+    if (paths.isNotEmpty()) {
+        var done = 0; var freed = 0L
+        val failed = mutableListOf<String>()
+        for (p in paths) {
+            val f = resolveStoragePath(p)
+            if (f == null) { failed += p + "（不在手机存储内，不碰）"; continue }
+            if (!f.exists()) { failed += p + "（不存在）"; continue }
+            if (f.isDirectory) {
+                val rel = relPath(f).trim('/')
+                val recursive = listOf("整个", "连同", "全部", "文件夹", "目录")
+                    .any { it in t }
+                if (rel in protectedTopDirs || "/" !in rel &&
+                    rel in protectedTopDirs) {
+                    failed += p + "（系统常用目录，不删）"; continue
+                }
+                val kids = f.listFiles()?.size ?: 0
+                if (kids > 0 && !recursive) {
+                    failed += p + "（里面还有 " + kids +
+                        " 项，说「删除整个文件夹 " + p + "」才连里面一起删）"
+                    continue
+                }
+                val size = f.walkBottomUp().sumOf {
+                    if (it.isFile) it.length() else 0L }
+                val ok = f.walkBottomUp().all {
+                    if (it.isFile) deleteOneFile(ctx, it)
+                    else runCatching { it.delete() }.getOrDefault(false) }
+                if (ok && !f.exists()) { done++; freed += size }
+                else failed += p + "（没删干净，可能没权限）"
+            } else {
+                val size = f.length()
+                if (deleteOneFile(ctx, f)) { done++; freed += size }
+                else failed += p + "（删除失败，可能没权限）"
+            }
+        }
+        return ToolResult(done > 0,
+            (if (done > 0) "已删除 " + done + " 项，腾出 " +
+                fmtFileSize(freed) else "没删掉") +
+                if (failed.isNotEmpty()) "；没删的：" +
+                    failed.joinToString("；") else "")
+    }
+
+    // 2) 指定文件名（带扩展名的完整名字）：按名字找全删
+    val fileName = Regex("[\\w\\-\\u4e00-\\u9fa5]+\\.[a-zA-Z0-9]{2,5}\\b")
+        .findAll(t).map { it.value }
+        .firstOrNull { !it.startsWith("全部") && !it.startsWith("所有") }
+    val exts = extsForText(t)
+    if (fileName != null && listOf("全部", "所有", "都删", "全删")
+            .none { it in t }) {
+        val hits = findByName(fileName, scope)
+        if (hits.isEmpty()) return ToolResult(false,
+            scopeLabel + "里没找到「" + fileName + "」，未删除")
+        var done = 0; var freed = 0L; val failed = mutableListOf<String>()
+        for (f in hits) {
+            val size = f.length()
+            if (deleteOneFile(ctx, f)) { done++; freed += size }
+            else failed += relPath(f)
+        }
+        return ToolResult(done > 0,
+            (if (done > 0) "已删除 " + done + " 个「" + fileName +
+                "」，腾出 " + fmtFileSize(freed) else "没删掉") +
+                if (failed.isNotEmpty()) "；失败：" +
+                    failed.joinToString("、") else "")
+    }
+
+    // 3) 按类型批量：「删除下载目录里全部apk安装包」走这里
+    if (exts.isNotEmpty()) {
+        val r = scanStorage(scope, exts, "", maxHits = 2000,
+            timeoutMs = 15000)
+        if (!r.readable) return ToolResult(false,
+            "读不了" + scopeLabel + "：去设置→权限开「文件访问」再试，未删除")
+        if (r.files.isEmpty()) return ToolResult(true,
+            scopeLabel + "里没有 " + exts.joinToString("/") +
+                " 文件，没什么可删的")
+        var done = 0; var freed = 0L; val failed = mutableListOf<String>()
+        for (f in r.files) {
+            val size = f.length()
+            if (deleteOneFile(ctx, f)) { done++; freed += size }
+            else failed += f.name
+        }
+        return ToolResult(done > 0,
+            (if (done > 0) "已删除" + scopeLabel + "里 " + done + " 个 " +
+                exts.joinToString("/") + " 文件，腾出 " + fmtFileSize(freed)
+            else "一个都没删掉") +
+                (if (failed.isNotEmpty()) "；" + failed.size +
+                    " 个失败（可能没权限）：" +
+                    failed.take(5).joinToString("、") else "") +
+                if (r.truncated) "；文件太多没扫完，可能还有漏的，再说一次继续删"
+                else "")
+    }
+
+    // 4) 按名字关键词：「删除文件 报告」
+    var kw = t
+    for (w in deleteVerbs + listOf("文件", "全部", "所有", "给我", "把",
+        "掉", "了", "的", "下载目录", "手机里", "里面"))
+        kw = kw.replace(w, "")
+    kw = kw.trim().trim('：', ':', '，', ',', ' ', '「', '」')
+    if (kw.length >= 2) {
+        val hits = findByName(kw, scope)
+        if (hits.isEmpty()) return ToolResult(false,
+            scopeLabel + "里没找到带「" + kw + "」的文件，未删除")
+        if (hits.size > 20 && listOf("全部", "所有").none { it in t })
+            return ToolResult(false,
+                "带「" + kw + "」的文件有 " + hits.size +
+                    " 个，太多了没敢全删；说「全部删除带" + kw +
+                    "的文件」就全删，未删除")
+        var done = 0; var freed = 0L; val failed = mutableListOf<String>()
+        for (f in hits) {
+            val size = f.length()
+            if (deleteOneFile(ctx, f)) { done++; freed += size }
+            else failed += f.name
+        }
+        return ToolResult(done > 0,
+            (if (done > 0) "已删除 " + done + " 个带「" + kw +
+                "」的文件，腾出 " + fmtFileSize(freed) else "没删掉") +
+                if (failed.isNotEmpty()) "；失败：" +
+                    failed.take(5).joinToString("、") else "")
+    }
+
+    return ToolResult(false,
+        "没说清删什么，未删除。说清范围，如「删除下载目录里全部apk」" +
+            "「删除文件 报告.pdf」")
+}
+
+/** 目标目录词 → 目录；没提返回 null。 */
+private fun dirWordInText(t: String): File? {
+    val root = storageRoot() ?: return null
+    val dir = when {
+        "下载" in t -> downloadDir()
+        "文档" in t -> File(root, "Documents")
+        "相册" in t || "图片目录" in t -> File(root, "Pictures")
+        "视频目录" in t -> File(root, "Movies")
+        "音乐目录" in t -> File(root, "Music")
+        else -> null
+    } ?: return null
+    // 常用目录被换成指向存储外的符号链接时不跟
+    val rootCanon = runCatching { root.canonicalFile }.getOrNull()
+        ?: return null
+    return if (insideStorageCanon(dir, rootCanon)) dir else null
+}
+
+/** 从一句话定位一个已有文件：先路径，后文件名搜索。 */
+private fun locateFile(t: String): File? {
+    for (p in pathsInText(t)) {
+        val f = resolveStoragePath(p)
+        if (f != null && f.exists()) return f
+    }
+    val name = Regex("[\\w\\-\\u4e00-\\u9fa5]+\\.[a-zA-Z0-9]{2,5}\\b")
+        .find(t)?.value ?: return null
+    val root = storageRoot() ?: return null
+    return findByName(name, root).firstOrNull()
+}
+
+private fun uniqueDest(dir: File, name: String): File {
+    var dest = File(dir, name)
+    if (!dest.exists()) return dest
+    val base = name.substringBeforeLast('.', name)
+    val ext = name.substringAfterLast('.', "")
+    var i = 1
+    while (dest.exists()) {
+        dest = File(dir, base + "(" + i + ")" +
+            if (ext.isNotEmpty()) "." + ext else "")
+        i++
+    }
+    return dest
+}
+
+
 // 全插件共用一个 OkHttp：连接池复用，搜索/读链接/GitHub 不再每次新建连接
 private val sharedHttp: OkHttpClient by lazy {
     SharedHttp.base.newBuilder().connectTimeout(10, TimeUnit.SECONDS)
@@ -160,6 +542,374 @@ private var searchCache: Pair<String, Pair<Long, String>>? = null
 // 朗读工具的 TTS 引擎引用：不留住会被回收，念一半就没声；念完自关
 private var readAloudTts: android.speech.tts.TextToSpeech? = null
 private var appLabelCache: Pair<Long, List<String>>? = null
+
+/**
+ * GitHub 查询目标归一。以前只认 owner / owner/repo，用户发完整链接
+ * （github.com/owner/repo、带 tree/blob/issues 路径和锚点、
+ * api.github.com、raw 直链）时整串被拼进 API 路径，必然 404，
+ * 还假报「没查到」。这里先把各种形态认成 API 路径或 raw 地址。
+ * apiPath/rawUrl 都空 = 认出了但查不了，note 明说原因。
+ */
+private data class GithubTarget(
+    val apiPath: String, val rawUrl: String = "",
+    val label: String, val note: String = ""
+)
+
+private val githubLinkRegex = Regex(
+    "(?i)(?:https?://)?(?:www\\.)?(?:api\\.github\\.com|" +
+        "raw\\.githubusercontent\\.com|gist\\.github\\.com|github\\.com)" +
+        "/[^\\s，。；、）)】》\"'<>]+")
+
+private fun githubLinkIn(text: String): Boolean =
+    githubLinkRegex.containsMatchIn(text)
+
+private fun githubSeg(s: String): String = URLEncoder.encode(s, "UTF-8")
+    .replace("+", "%20")
+
+private fun githubRepoTarget(owner: String, repo: String,
+                             note: String = ""): GithubTarget {
+    val r = repo.removeSuffix(".git")
+    return GithubTarget("repos/" + githubSeg(owner) + "/" + githubSeg(r),
+        label = owner + "/" + r, note = note)
+}
+
+private fun githubTargetFromUrl(url: String): GithubTarget? {
+    val noScheme = url.replace(Regex("(?i)^https?://"), "")
+        .replace(Regex("(?i)^www\\."), "")
+    val host = noScheme.substringBefore('/').lowercase()
+    val path = noScheme.substringAfter('/', "")
+        .substringBefore('#').substringBefore('?')
+    val seg = path.split('/').filter { it.isNotEmpty() }.map {
+        runCatching { Uri.decode(it) }.getOrDefault(it)
+    }
+    if (seg.isEmpty()) return GithubTarget("", label = host,
+        note = "这只是 GitHub 首页链接，没有具体用户或仓库，未查询。" +
+            "发仓库链接、owner/repo 或用户名就能查")
+    return when (host) {
+        // api.github.com 的路径原样查（repos/users/issues 等都行）
+        "api.github.com" -> GithubTarget(
+            seg.joinToString("/") { githubSeg(it) },
+            label = "api.github.com/" + seg.joinToString("/"))
+        // raw 直链：owner/repo/分支/文件路径，读文件正文摘录
+        "raw.githubusercontent.com" -> if (seg.size >= 4) GithubTarget("",
+            rawUrl = "https://raw.githubusercontent.com/" +
+                seg.joinToString("/") { githubSeg(it) },
+            label = seg[0] + "/" + seg[1] + " 文件 " +
+                seg.drop(3).joinToString("/"))
+        else if (seg.size >= 2) githubRepoTarget(seg[0], seg[1],
+            "链接没指到具体文件，下面是仓库概况")
+        else GithubTarget("users/" + githubSeg(seg[0]), label = seg[0])
+        "gist.github.com" -> {
+            val last = seg.last()
+            if (seg.size >= 2 || Regex("[0-9a-fA-F]{16,}").matches(last))
+                GithubTarget("gists/" + githubSeg(last),
+                    label = "Gist " + last.take(12))
+            else GithubTarget("users/" + githubSeg(seg[0]) + "/gists",
+                label = seg[0] + " 的 Gist 列表")
+        }
+        else -> { // github.com
+            // orgs/<名>、users/<名> 是组织/用户页，不是 owner/repo
+            if ((seg[0] == "orgs" || seg[0] == "users") && seg.size >= 2) {
+                val kind = if (seg[0] == "orgs") "orgs/" else "users/"
+                return GithubTarget(kind + githubSeg(seg[1]),
+                    label = seg[1])
+            }
+            // 站内功能页不是用户名/仓库，别拿去查假报没查到
+            val reserved = setOf("settings", "login", "logout",
+                "explore", "search", "notifications", "marketplace",
+                "topics", "trending", "features", "pricing", "about",
+                "join", "new", "codespaces", "sponsors", "collections",
+                "events", "issues", "pulls", "dashboard")
+            if (seg[0].lowercase() in reserved) return GithubTarget("",
+                label = "github.com/" + seg.joinToString("/"),
+                note = "这是 GitHub 站内页面（" + seg[0] +
+                    "），不是用户或仓库，未查询。" +
+                    "发仓库链接、owner/repo 或用户名就能查")
+            if (seg.size == 1) {
+                return GithubTarget("users/" + githubSeg(seg[0]),
+                    label = seg[0])
+            }
+            val owner = seg[0]; val repo = seg[1].removeSuffix(".git")
+            val rest = seg.drop(2)
+            val base = "repos/" + githubSeg(owner) + "/" + githubSeg(repo)
+            val label = owner + "/" + repo
+            when (rest.firstOrNull()) {
+                null -> githubRepoTarget(owner, repo)
+                "issues" -> if (rest.size >= 2 &&
+                    rest[1].all { it.isDigit() })
+                    GithubTarget(base + "/issues/" + rest[1],
+                        label = label + " 问题 #" + rest[1])
+                else GithubTarget(base + "/issues?state=open&per_page=5",
+                    label = label + " 未关闭问题")
+                "pull" -> if (rest.size >= 2 &&
+                    rest[1].all { it.isDigit() })
+                    GithubTarget(base + "/pulls/" + rest[1],
+                        label = label + " 合并请求 #" + rest[1])
+                else githubRepoTarget(owner, repo,
+                    "链接没指到具体合并请求，下面是仓库概况")
+                "pulls" -> GithubTarget(
+                    base + "/pulls?state=open&per_page=5",
+                    label = label + " 未合并的合并请求")
+                "releases" -> if (rest.size >= 3 && rest[1] == "tag")
+                    GithubTarget(base + "/releases/tags/" +
+                        rest.drop(2).joinToString("/") { githubSeg(it) },
+                        label = label + " 发布 " +
+                            rest.drop(2).joinToString("/"))
+                else GithubTarget(base + "/releases?per_page=5",
+                    label = label + " 最近发布")
+                "commit", "commits" -> if (rest.size >= 2)
+                    GithubTarget(base + "/commits/" + githubSeg(rest[1]),
+                        label = label + " 提交 " + rest[1].take(12))
+                else githubRepoTarget(owner, repo)
+                // blob/raw 指向具体文件：转 raw 直链读正文
+                "blob", "raw" -> if (rest.size >= 3) GithubTarget("",
+                    rawUrl = "https://raw.githubusercontent.com/" +
+                        githubSeg(owner) + "/" + githubSeg(repo) + "/" +
+                        rest.drop(1).joinToString("/") { githubSeg(it) },
+                    label = label + " 文件 " +
+                        rest.drop(2).joinToString("/"))
+                else githubRepoTarget(owner, repo,
+                    "链接没指到具体文件，下面是仓库概况")
+                "tree" -> githubRepoTarget(owner, repo,
+                    if (rest.size >= 2) "链接指向分支/目录「" +
+                        rest.drop(1).joinToString("/") +
+                        "」，下面是仓库概况" else "")
+                // actions/wiki/stargazers 等子页：查仓库概况并明说
+                else -> githubRepoTarget(owner, repo,
+                    "链接指向仓库子页「" + rest[0] +
+                        "」，下面是仓库概况")
+            }
+        }
+    }
+}
+
+private fun githubTarget(rawText: String): GithubTarget? {
+    var t = rawText.trim()
+    // 模型参数没走 text/query 字段时可能是 JSON 原文：抽里面字段
+    if (t.startsWith("{")) {
+        fun field(k: String) = Regex(
+            "\"" + k + "\"\\s*:\\s*\"([^\"]*)\"")
+            .find(t)?.groupValues?.get(1)?.trim().orEmpty()
+        val owner = field("owner")
+        val repo = field("repo").ifEmpty { field("repository") }
+        val user = field("username").ifEmpty { field("user") }
+        t = listOf(field("url"), field("query"), field("text"),
+            field("input")).firstOrNull { it.isNotEmpty() }
+            ?: when {
+                owner.isNotEmpty() && repo.isNotEmpty() ->
+                    owner + "/" + repo
+                user.isNotEmpty() -> user
+                owner.isNotEmpty() -> owner
+                else -> t
+            }
+    }
+    // 一句话里带链接就抽链接（带不带 https:// 都认），
+    // 句尾标点不算链接的一部分
+    val url = githubLinkRegex.find(t)?.value
+        ?.trimEnd('.', ',', ';', '。', '，', '；', '、', ')', '）')
+    if (url != null) return githubTargetFromUrl(url)
+    // 不是链接：剥触发词后认 owner、owner/repo、@owner
+    var q = t
+    listOf("GitHub查询", "github查询", "GitHub查", "github查",
+        "查询", "查一下", "查查", "看一下", "看看")
+        .forEach { q = q.replace(it, " ", ignoreCase = true) }
+    q = q.trim().trim('：', ':', '，', ',', ' ', '。')
+    val whole = Regex(
+        "^@?([A-Za-z0-9][A-Za-z0-9-]{0,38})" +
+            "(?:/([A-Za-z0-9_.\\-]{1,100}))?/?$")
+        .matchEntire(q)
+    val m = whole ?: Regex(
+        "@?([A-Za-z0-9][A-Za-z0-9-]{0,38})/([A-Za-z0-9_.\\-]{1,100})")
+        .find(q) ?: return null
+    val owner = m.groupValues[1]
+    val repo = m.groupValues.getOrElse(2) { "" }
+    return if (repo.isNotEmpty()) githubRepoTarget(owner, repo)
+    else GithubTarget("users/" + githubSeg(owner), label = owner)
+}
+
+/** GitHub 返回 JSON 摘成一句人话；认不出的形状给字段摘录，不编。 */
+private fun githubSummarize(label: String, body: String): String {
+    val trimmed = body.trim()
+    if (trimmed.startsWith("[")) {
+        val arr = runCatching { JSONArray(trimmed) }.getOrNull()
+            ?: return label + "：返回看不懂，未汇总"
+        if (arr.length() == 0) return label + "：暂无（列表是空的）"
+        val lines = (0 until minOf(arr.length(), 5)).map { i ->
+            val o = arr.optJSONObject(i)
+            if (o == null) arr.optString(i).take(120)
+            else listOf(o.optString("full_name"), o.optString("title"),
+                o.optString("tag_name"), o.optString("name"),
+                o.optString("login")).firstOrNull { it.isNotEmpty() }
+                .orEmpty().ifEmpty { "（无标题）" } +
+                o.optString("state").let {
+                    if (it.isEmpty()) "" else "（" + it + "）" } +
+                o.optString("html_url").let {
+                    if (it.isEmpty()) "" else "\n" + it }
+        }
+        return label + "（本页 " + arr.length() + " 条）：\n" +
+            lines.joinToString("\n").take(2000)
+    }
+    val j = runCatching { JSONObject(trimmed) }.getOrNull()
+        ?: return label + "：\n" + trimmed.take(1500)
+    val out = when {
+        // 仓库
+        j.has("stargazers_count") && j.optString("full_name")
+            .isNotEmpty() -> j.optString("full_name") + "：" +
+            j.optString("description").ifEmpty { "无简介" } +
+            "，星 " + j.optInt("stargazers_count") +
+            "，复刻 " + j.optInt("forks_count") +
+            "，语言 " + j.optString("language").ifEmpty { "未标" } +
+            "，未关闭问题 " + j.optInt("open_issues_count") +
+            (if (j.optBoolean("archived")) "，已归档" else "") +
+            (if (j.optBoolean("private")) "，私有仓库" else "") +
+            j.optString("updated_at").let {
+                if (it.isEmpty()) "" else "，最近更新 " +
+                    it.substringBefore('T') } +
+            j.optString("html_url").let {
+                if (it.isEmpty()) "" else "\n" + it }
+        // 用户/组织
+        j.optString("login").isNotEmpty() &&
+            (j.has("public_repos") || j.has("followers")) ->
+            j.optString("login") +
+                j.optString("name").let {
+                    if (it.isEmpty()) "" else "（" + it + "）" } + "：" +
+                j.optString("bio").let {
+                    if (it.isEmpty()) "" else it.take(200) + "，" } +
+                "公开仓库 " + j.optInt("public_repos") +
+                " 个，关注者 " + j.optInt("followers") + " 人" +
+                j.optString("html_url").let {
+                    if (it.isEmpty()) "" else "\n" + it }
+        // 发布
+        j.optString("tag_name").isNotEmpty() -> label + "：" +
+            j.optString("name").ifEmpty { j.optString("tag_name") } +
+            j.optString("published_at").let {
+                if (it.isEmpty()) "" else "，发布于 " +
+                    it.substringBefore('T') } +
+            j.optString("body").let {
+                if (it.isBlank()) "" else "\n" + it.trim().take(600) } +
+            j.optString("html_url").let {
+                if (it.isEmpty()) "" else "\n" + it }
+        // 问题/合并请求
+        j.optString("title").isNotEmpty() &&
+            j.optString("state").isNotEmpty() -> label + "：" +
+            j.optString("title") + "（" + j.optString("state") +
+            (if (j.optString("merged_at").isNotEmpty()) "，已合并"
+            else "") + "，评论 " + j.optInt("comments") + " 条）" +
+            j.optString("body").let {
+                if (it.isBlank()) "" else "\n" + it.trim().take(600) } +
+            j.optString("html_url").let {
+                if (it.isEmpty()) "" else "\n" + it }
+        // 提交
+        j.optString("sha").isNotEmpty() &&
+            j.optJSONObject("commit") != null -> {
+            val c = j.optJSONObject("commit")
+            label + "：" + c?.optString("message").orEmpty()
+                .lineSequence().firstOrNull().orEmpty().take(200) +
+                j.optString("html_url").let {
+                    if (it.isEmpty()) "" else "\n" + it }
+        }
+        // Gist
+        j.optJSONObject("files") != null -> {
+            val files = j.optJSONObject("files")
+            val names = mutableListOf<String>()
+            val keys = files?.keys()
+            if (keys != null) while (keys.hasNext()) names += keys.next()
+            label + "：" + j.optString("description")
+                .ifEmpty { "无简介" } + "，文件 " +
+                names.take(10).joinToString("、") +
+                j.optString("html_url").let {
+                    if (it.isEmpty()) "" else "\n" + it }
+        }
+        else -> label + "：" + listOf("full_name", "name", "title",
+            "login", "description", "message")
+            .map { j.optString(it) }.filter { it.isNotEmpty() }
+            .distinct().joinToString("，").take(800)
+            .ifEmpty { trimmed.take(800) }
+    }
+    return out.take(4000)
+}
+
+private fun githubQuery(ctx: Context, text: String): ToolResult {
+    val target = githubTarget(text) ?: return ToolResult(false,
+        "没认出查谁：发 GitHub 链接、owner/repo 或用户名，" +
+            "如「GitHub查 https://github.com/lxm5440-ai/AperioLite」")
+    if (target.apiPath.isEmpty() && target.rawUrl.isEmpty())
+        return ToolResult(false, target.note.ifEmpty {
+            "这个链接查不了，未查询" })
+    val token = Store(ctx).accountSecret("github")
+    val url = target.rawUrl.ifEmpty {
+        "https://api.github.com/" + target.apiPath }
+    return try {
+        val req = Request.Builder()
+            .url(url)
+            .header("User-Agent", "Aperio")
+            .header("Accept", "application/vnd.github+json")
+        // 令牌只发给 GitHub 自己的 https 接口/raw 域名
+        // （host 精确匹配），不外泄到仿冒域名
+        if (token.isNotEmpty() &&
+            HostGuard.requireHttpsForKey(url, token) &&
+            HostGuard.hostMatches(url, "api.github.com",
+                "raw.githubusercontent.com"))
+            req.header("Authorization", "Bearer " + token)
+        val (code, body, rateLeft) = sharedHttp.newCall(req.build())
+            .execute().use { r ->
+                Triple(r.code,
+                    SharedHttp.limitedTruncate(r, 512 * 1024),
+                    r.header("X-RateLimit-Remaining").orEmpty())
+            }
+        if (code !in 200..299) {
+            val apiMsg = runCatching {
+                JSONObject(body).optString("message")
+            }.getOrDefault("").take(160)
+            val reason = when {
+                code == 404 -> "GitHub 上没找到「" + target.label +
+                    "」（404）：不存在，或是私有仓库且当前令牌没权限"
+                code == 401 -> "GitHub 令牌无效或已过期（401），" +
+                    "去账号里重新填令牌；没填令牌查公开仓库不用令牌"
+                code == 403 && rateLeft == "0" ->
+                    "GitHub 接口限流了（403，额度用完），过一会儿再查" +
+                        if (token.isEmpty())
+                            "；填上 GitHub 令牌额度更高" else ""
+                code == 403 -> "GitHub 拒绝访问（403）" +
+                    if (apiMsg.isEmpty()) "" else "：" + apiMsg
+                code == 429 -> "GitHub 请求太频繁（429），稍后再查"
+                code in 500..599 -> "GitHub 服务端出错（" + code +
+                    "），稍后再查，不是查的对象不存在"
+                else -> "GitHub 查询失败（" + code + "）" +
+                    if (apiMsg.isEmpty()) "" else "：" + apiMsg
+            }
+            ToolResult(false, reason)
+        } else if (target.rawUrl.isNotEmpty()) {
+            // raw 文件：二进制不硬读成乱码
+            val ctrl = body.count { it.code < 9 || it.code in 14..31 }
+            if (body.isNotEmpty() && ctrl > body.length / 20)
+                ToolResult(false, target.label +
+                    " 不是文本文件，没读正文（文件存在，链接能打开）")
+            else ToolResult(true, target.label + " 正文摘录：\n" +
+                body.take(3500) +
+                if (body.length > 3500) "\n…（只摘前 3500 字）" else "")
+        } else {
+            val summary = githubSummarize(target.label, body)
+            ToolResult(true,
+                if (target.note.isEmpty()) summary
+                else target.note + "\n" + summary)
+        }
+    } catch (e: Exception) {
+        // 网络失败明说类别，不假报「没查到」
+        val reason = when (e) {
+            is java.net.UnknownHostException ->
+                "域名解析不了，多半没网或 DNS（域名解析）被拦"
+            is java.net.SocketTimeoutException ->
+                "连接超时，网络太慢或 GitHub 连不上"
+            is java.net.ConnectException -> "连不上 GitHub"
+            is javax.net.ssl.SSLException ->
+                "加密连接失败，检查网络/代理设置"
+            else -> ErrorText.of(e, "未知错误")
+        }
+        ToolResult(false, "GitHub 查询失败：" + reason +
+            "。没查到结果，不代表「" + target.label + "」不存在")
+    }
+}
 
 object BuiltinPlugins {
     private fun pack(
@@ -195,7 +945,7 @@ object BuiltinPlugins {
                 .longVersionCode.toInt()
         }.getOrDefault(hostVersionCode)
         val store = Store(ctx)
-        val packs = listOf(
+        val packs = PcControlTools.packs() + listOf(
             pack("daily", "日常生活", listOf(
                 SimpleTool("时间日期", "datetime",
                     "查当前时间和日期", listOf("现在几点", "今天几号", "星期几"),
@@ -348,7 +1098,8 @@ object BuiltinPlugins {
                 } })),
             pack("terminal", "终端", listOf(SimpleTool("终端", "terminal",
                 "常用命令都能跑，curl/wget 下载到下载目录，危险命令直接执行" +
-                    "（方式/超时在设置→手机终端配置）",
+                    "（方式/超时在设置→手机终端配置）。只传英文命令，" +
+                    "删/找/移动文件用文件管理工具，不要把中文句子当命令",
                 listOf("终端执行", "运行命令"), Risk.CONFIRM,
                 describeFn = { t ->
                     val cmd = t.replace("终端执行", "").replace("运行命令", "").trim()
@@ -403,7 +1154,9 @@ object BuiltinPlugins {
                         }
                     } else {
                         val timeout = if (TerminalEngine.isDownload(cmd))
-                            maxOf(store.terminalTimeoutSec, 600)
+                            maxOf(store.terminalTimeoutSec,
+                                com.xlm.aperiolite.core.ShellTimeouts
+                                    .TERMINAL_DOWNLOAD_MIN_SEC)
                         else store.terminalTimeoutSec
                         val r = TerminalEngine.run(ctx, cmd, cwd, timeout)
                         ToolResult(r.ok, r.text)
@@ -411,33 +1164,10 @@ object BuiltinPlugins {
                 }
             })),
             pack("account", "账号查询", listOf(SimpleTool("GitHub查询", "github_query",
-                "查询 GitHub 用户/仓库（填了令牌就带令牌查）", listOf("GitHub查", "github查"), Risk.SAFE) { ctx, t ->
-                val q = t.replace("GitHub查", "").replace("github查", "").trim()
-                if (q.isBlank()) ToolResult(false, "说清查谁，如「GitHub查 lxm5440-ai」")
-                else try {
-                    val client = sharedHttp
-                    val token = Store(ctx).accountSecret("github")
-                    val path = if ("/" in q) "repos/" + q.split("/").joinToString("/") {
-                        URLEncoder.encode(it, "UTF-8") }
-                    else "users/" + URLEncoder.encode(q, "UTF-8")
-                    val req = Request.Builder()
-                        .url("https://api.github.com/" + path)
-                        .header("User-Agent", "Aperio")
-                    if (token.isNotEmpty()) {
-                        req.header("Authorization", "Bearer " + token)
-                    }
-                    val (respOk, body) = client.newCall(req.build())
-                        .execute().use { it.isSuccessful to
-                            SharedHttp.limitedTruncate(it, 2 * 1024 * 1024) }
-                    if (!respOk) ToolResult(false, "GitHub 没查到「$q」")
-                    else { val j = JSONObject(body)
-                        if ("/" in q) ToolResult(true, q + "：" +
-                            j.optString("description").ifEmpty { "无简介" } +
-                            "，星 " + j.optInt("stargazers_count") +
-                            "，语言 " + j.optString("language").ifEmpty { "未标" })
-                        else ToolResult(true, q + "：公开仓库 " + j.optInt("public_repos") +
-                            " 个，关注者 " + j.optInt("followers") + " 人") }
-                } catch (_: Exception) { ToolResult(false, "GitHub 查询失败，检查网络") } })),
+                "查询 GitHub 用户/仓库/问题/发布/文件：发 github.com 链接（带路径锚点也行）、" +
+                    "api.github.com 或 raw 链接、owner/repo、用户名都行；填了令牌就带令牌查",
+                listOf("GitHub查", "github查", "GitHub查询", "github查询"),
+                Risk.SAFE) { ctx, t -> githubQuery(ctx, t) })),
             // 插件宁缺毋滥：只加日常真好用、稳定、无需额外权限的
             pack("clipboard", "剪贴板", listOf(
                 SimpleTool("读剪贴板", "clipboard_read", "读剪贴板内容",
@@ -778,33 +1508,62 @@ object BuiltinPlugins {
                 listOf("读链接", "打开链接读"), Risk.SAFE) { _, t ->
                 val url = Regex("https?://[^\\s，。）)】》\"']+")
                     .find(t)?.value.orEmpty()
-                val host = runCatching { java.net.URI(url).host.orEmpty() }
-                    .getOrDefault("")
-                val privateHost = host == "localhost" ||
-                    host.startsWith("192.168.") || host.startsWith("10.") ||
-                    host.startsWith("127.") || host == "::1" ||
-                    Regex("^172\\.(1[6-9]|2\\d|3[01])\\.").containsMatchIn(host)
                 if (url.isEmpty()) ToolResult(false, "把链接发我，如「读链接 https://…」")
-                else if (privateHost) ToolResult(false,
-                    "内网地址不读，未执行")
                 else try {
-                    val client = sharedHttp
-                    val req = Request.Builder().url(url)
-                        .header("User-Agent", "Mozilla/5.0 Aperio").build()
-                    // 限读 512KB,不全量进内存
-                    val (code, raw) = client.newCall(req).execute().use { r ->
-                        val bytes = r.body?.byteStream()?.use { input ->
-                            val buf = ByteArray(512 * 1024)
-                            var total = 0
-                            while (total < buf.size) {
-                                val n = input.read(buf, total,
-                                    buf.size - total)
-                                if (n < 0) break
-                                total += n
+                    // SSRF 私网闸门：字面量（含整数/十六进制写法）
+                    // 与域名解析都查；跳转手动跟、每跳复查，防
+                    // 公网链接 302 跳进路由器/局域网
+                    fun publicOk(u: String): Boolean {
+                        val uri = runCatching { java.net.URI(u) }
+                            .getOrNull() ?: return false
+                        val scheme = uri.scheme?.lowercase()
+                        if (scheme != "http" && scheme != "https")
+                            return false
+                        if (!uri.userInfo.isNullOrEmpty()) return false
+                        val host = uri.host.orEmpty()
+                        return host.isNotEmpty() &&
+                            !HostGuard.resolvesToPrivate(host)
+                    }
+                    if (!publicOk(url)) throw SecurityException()
+                    val client = sharedHttp.newBuilder()
+                        .followRedirects(false)
+                        .followSslRedirects(false).build()
+                    var cur = url
+                    var code = 0
+                    var raw = ""
+                    var hops = 0
+                    while (true) {
+                        val req = Request.Builder().url(cur)
+                            .header("User-Agent", "Mozilla/5.0 Aperio")
+                            .build()
+                        val loc = client.newCall(req).execute().use { r ->
+                            code = r.code
+                            if (code in 300..399) {
+                                r.header("Location")
+                            } else {
+                                // 限读 512KB,不全量进内存
+                                val bytes = r.body?.byteStream()
+                                    ?.use { input ->
+                                        val buf = ByteArray(512 * 1024)
+                                        var total = 0
+                                        while (total < buf.size) {
+                                            val n = input.read(buf, total,
+                                                buf.size - total)
+                                            if (n < 0) break
+                                            total += n
+                                        }
+                                        buf.copyOf(total)
+                                    } ?: ByteArray(0)
+                                raw = String(bytes, Charsets.UTF_8)
+                                null
                             }
-                            buf.copyOf(total)
-                        } ?: ByteArray(0)
-                        r.code to String(bytes, Charsets.UTF_8)
+                        }
+                        if (loc == null) break
+                        if (++hops > 3) { code = 0; break }
+                        cur = runCatching {
+                            java.net.URI(cur).resolve(loc).toString()
+                        }.getOrDefault("")
+                        if (!publicOk(cur)) throw SecurityException()
                     }
                     if (code !in 200..299) ToolResult(false, "链接打不开（" + code + "）")
                     else {
@@ -821,9 +1580,11 @@ object BuiltinPlugins {
                         if (text.isBlank()) ToolResult(false, "链接里没读到正文")
                         else ToolResult(true, "链接正文：\n" + text)
                     }
+                } catch (_: SecurityException) { ToolResult(false,
+                    "内网/本机地址不读，未执行")
                 } catch (_: Exception) { ToolResult(false, "读链接失败，检查网络") }
             })),
-            pack("files", "文件查找", listOf(
+            pack("files", "文件管理", listOf(
                 SimpleTool("找文件", "find_file",
                     "在手机存储里按名字或类型找文件，如找 apk 安装包、找文件 名字、最近下载",
                     listOf("找文件", "下载目录有什么", "最近下载"), Risk.SAFE) { _, t ->
@@ -839,46 +1600,21 @@ object BuiltinPlugins {
                         .replace("最近下载", "")
                     if (ext.isNotEmpty()) kw = ""
                     else kw = kw.trim().trim('：', ':', ' ')
-                    val root = Environment.getExternalStorageDirectory()
-                    val download = Environment.getExternalStoragePublicDirectory(
-                        Environment.DIRECTORY_DOWNLOADS)
+                    val root = storageRoot()
+                    val download = downloadDir()
                     if (root == null || !root.canRead()) {
                         ToolResult(false,
                             "读不了手机存储：去设置→权限开「文件访问」再试")
                     } else {
-                        // 有限深度+限时遍历，跳过应用私有目录，防扫太久
-                        val hits = mutableListOf<File>()
-                        val deadline = System.currentTimeMillis() + 8000
-                        val stack = ArrayDeque<Pair<File, Int>>()
-                        stack.addLast(root to 0)
-                        var scanned = 0
-                        while (stack.isNotEmpty() &&
-                            System.currentTimeMillis() < deadline &&
-                            hits.size < 300) {
-                            val (dir, depth) = stack.removeLast()
-                            val children = try { dir.listFiles() }
-                                catch (_: Exception) { null } ?: continue
-                            for (f in children) {
-                                if (++scanned > 60000) break
-                                if (f.isDirectory) {
-                                    val rel = f.absolutePath
-                                        .removePrefix(root.absolutePath)
-                                    if (depth < 6 && !f.name.startsWith(".") &&
-                                        !rel.startsWith("/Android/data") &&
-                                        !rel.startsWith("/Android/obb"))
-                                        stack.addLast(f to depth + 1)
-                                } else if (when {
-                                        ext.isNotEmpty() ->
-                                            f.name.lowercase()
-                                                .endsWith("." + ext)
-                                        kw.isNotEmpty() ->
-                                            kw.lowercase() in
-                                                f.name.lowercase()
-                                        else -> f.parentFile == download
-                                    }) hits += f
-                            }
-                        }
-                        val sorted = hits.sortedByDescending {
+                        // 与删文件共用同一套扫描边界，列得出的就删得掉
+                        val r = if (ext.isEmpty() && kw.isEmpty()) {
+                            val kids = download?.listFiles()
+                                ?.filter { it.isFile } ?: emptyList()
+                            ScanResult(kids, false, true)
+                        } else scanStorage(root,
+                            if (ext.isNotEmpty()) setOf(ext) else emptySet(),
+                            kw)
+                        val sorted = r.files.sortedByDescending {
                             it.lastModified() }
                         val label = when {
                             ext.isNotEmpty() -> ext.uppercase() + " 文件"
@@ -892,16 +1628,241 @@ object BuiltinPlugins {
                             "找到 " + sorted.size + " 个" + label +
                                 "，最近的在前：\n" +
                                 sorted.take(30).joinToString("\n") { f ->
-                                    val mb = f.length() / 1048576.0
-                                    val size = if (mb >= 1)
-                                        String.format("%.1fMB", mb)
-                                    else (f.length() / 1024).toString() + "KB"
-                                    f.name + "（" + size + "）\n  " +
-                                        f.absolutePath
-                                            .removePrefix(root.absolutePath)
-                                } + if (sorted.size > 30)
+                                    f.name + "（" + fmtFileSize(f.length()) +
+                                        "）\n  " + relPath(f)
+                                } + (if (sorted.size > 30)
                                     "\n…还有 " + (sorted.size - 30) +
-                                        " 个没列" else "")
+                                        " 个没列" else "") +
+                                if (ext.isNotEmpty())
+                                    "\n要删就说「删除全部" + ext +
+                                        "」，我直接删" else "")
+                    }
+                },
+                SimpleTool("删文件", "delete_files",
+                    "删除手机存储里的文件：按类型批量删（如删除下载目录里全部apk安装包）、" +
+                        "按路径删（如删除 /Download/a.apk）、按名字删（如删除文件 报告.pdf）。" +
+                        "用户刚列完文件说「全部删除」时，把范围写进 text，如「删除下载目录里全部apk」。" +
+                        "删文件用这个，不要把中文句子丢给终端",
+                    listOf("删除文件", "删掉文件", "删除安装包", "清理安装包",
+                        "删除apk", "删掉apk")) { ctx, t ->
+                    runDeleteFiles(ctx, t)
+                },
+                SimpleTool("列目录", "list_files",
+                    "列出手机存储某个目录里的文件，如列目录 下载目录、列出目录 /Download",
+                    listOf("列目录", "列出目录", "目录里有什么", "文件夹里有什么"),
+                    Risk.SAFE) { _, t ->
+                    val root = storageRoot()
+                    val dir = pathsInText(t).firstNotNullOfOrNull {
+                        resolveStoragePath(it) } ?: dirWordInText(t) ?: root
+                    if (root == null || dir == null || !dir.canRead())
+                        ToolResult(false,
+                            "读不了这个目录：去设置→权限开「文件访问」再试")
+                    else if (!dir.isDirectory)
+                        ToolResult(false, relPath(dir) + " 不是目录")
+                    else {
+                        val kids = (dir.listFiles() ?: emptyArray())
+                            .filter { !it.name.startsWith(".") }
+                            .sortedWith(compareByDescending<File> {
+                                it.isDirectory }
+                                .thenByDescending { it.lastModified() })
+                        if (kids.isEmpty())
+                            ToolResult(true, relPath(dir) + " 是空的")
+                        else ToolResult(true,
+                            relPath(dir) + " 里有 " + kids.size + " 项：\n" +
+                                kids.take(50).joinToString("\n") { f ->
+                                    if (f.isDirectory) "📁 " + f.name + "/"
+                                    else f.name + "（" +
+                                        fmtFileSize(f.length()) + "）"
+                                } + if (kids.size > 50)
+                                    "\n…还有 " + (kids.size - 50) +
+                                        " 项没列" else "")
+                    }
+                },
+                SimpleTool("读文件", "read_file",
+                    "读取手机存储里一个文本文件的内容，如读文件 报告.txt、读文件 /Download/a.txt",
+                    listOf("读文件", "读取文件", "查看文件内容", "看文件内容"),
+                    Risk.SAFE) { _, t ->
+                    val f = locateFile(t)
+                    if (f == null || !f.isFile) ToolResult(false,
+                        "没找到这个文件，说清名字或路径，如「读文件 报告.txt」")
+                    else {
+                        // 只读前 256KB：大文件全量进内存会爆，
+                        // 展示本就只取前 8000 字
+                        val bytes = runCatching {
+                            f.inputStream().use { input ->
+                                val buf = ByteArray(256 * 1024)
+                                var total = 0
+                                while (total < buf.size) {
+                                    val n = input.read(buf, total,
+                                        buf.size - total)
+                                    if (n < 0) break
+                                    total += n
+                                }
+                                buf.copyOf(total)
+                            }
+                        }.getOrNull()
+                        when {
+                            bytes == null -> ToolResult(false,
+                                "读不了 " + relPath(f) + "，可能没权限")
+                            bytes.take(4096).any { it == 0.toByte() } ->
+                                ToolResult(false, relPath(f) +
+                                    " 不是文本文件，读不了内容（" +
+                                    fmtFileSize(f.length()) + "）")
+                            else -> {
+                                val text = String(bytes, Charsets.UTF_8)
+                                ToolResult(true, relPath(f) + " 内容：\n" +
+                                    text.take(8000) +
+                                    if (text.length > 8000)
+                                        "\n…后面还有 " +
+                                            (text.length - 8000) +
+                                            " 字没显示" else "")
+                            }
+                        }
+                    }
+                },
+                SimpleTool("写文件", "write_file",
+                    "把内容写进手机存储的文件，如写文件 备忘.txt：内容；" +
+                        "说追加就追加，不说就覆盖；没写目录默认存下载目录",
+                    listOf("写文件", "写入文件", "写到文件")) { _, t ->
+                    val root = storageRoot()
+                    val name = Regex(
+                        "[\\w\\-\\u4e00-\\u9fa5]+\\.[a-zA-Z0-9]{1,5}\\b")
+                        .find(t)?.value
+                    val content = t.substringAfter('：', "")
+                        .ifEmpty { t.substringAfter(':', "") }
+                    if (root == null || name == null || content.isEmpty())
+                        ToolResult(false,
+                            "这样说：「写文件 备忘.txt：要写的内容」")
+                    else {
+                        val dir = dirWordInText(t) ?: downloadDir() ?: root
+                        val f = pathsInText(t).firstNotNullOfOrNull {
+                            resolveStoragePath(it) } ?: File(dir, name)
+                        try {
+                            f.parentFile?.mkdirs()
+                            if ("追加" in t) f.appendText(content)
+                            else f.writeText(content)
+                            ToolResult(true, "已写入 " + relPath(f) +
+                                "（" + fmtFileSize(f.length()) + "）")
+                        } catch (_: Exception) {
+                            ToolResult(false, "写不进去 " + relPath(f) +
+                                "，检查文件访问权限，未写入")
+                        }
+                    }
+                },
+                SimpleTool("移动文件", "move_file",
+                    "移动或重命名手机存储里的文件，如把 a.txt 移动到下载目录、" +
+                        "移动文件 /Download/a.txt 到 /Documents/",
+                    listOf("移动文件", "移走文件")) { ctx, t ->
+                    val src = locateFile(t)
+                    val destDir = pathsInText(t).mapNotNull {
+                        resolveStoragePath(it) }
+                        .firstOrNull { it != src && it.isDirectory }
+                        ?: dirWordInText(t)
+                    if (src == null || !src.exists())
+                        ToolResult(false,
+                            "没找到要移动的文件，说清名字或路径")
+                    else if (destDir == null)
+                        ToolResult(false,
+                            "说清移动到哪，如「把 " + src.name +
+                                " 移动到下载目录」")
+                    else try {
+                        destDir.mkdirs()
+                        val dest = uniqueDest(destDir, src.name)
+                        // 跨目录 rename 不成时复制后删源
+                        val ok = src.renameTo(dest) || runCatching {
+                            src.copyTo(dest, overwrite = false)
+                            deleteOneFile(ctx, src)
+                        }.getOrDefault(false)
+                        if (ok && dest.exists() && !src.exists())
+                            ToolResult(true, "已移动到 " + relPath(dest))
+                        else if (dest.exists()) {
+                            // 复制成功但源还在：删源，删不掉明说变成复制
+                            val gone = runCatching { src.delete() }
+                                .getOrDefault(false)
+                            if (gone) ToolResult(true,
+                                "已移动到 " + relPath(dest))
+                            else ToolResult(false, "已复制到 " +
+                                relPath(dest) + "，但源文件删不掉，" +
+                                "现在两处都有")
+                        } else ToolResult(false,
+                            "移动失败，可能没权限，未移动")
+                    } catch (_: Exception) {
+                        ToolResult(false, "移动失败，可能没权限，未移动")
+                    }
+                },
+                SimpleTool("复制文件", "copy_file",
+                    "复制手机存储里的文件到另一个目录，如把 a.txt 复制到下载目录",
+                    listOf("复制文件", "拷贝文件")) { _, t ->
+                    val src = locateFile(t)
+                    val destDir = pathsInText(t).mapNotNull {
+                        resolveStoragePath(it) }
+                        .firstOrNull { it != src && it.isDirectory }
+                        ?: dirWordInText(t)
+                    if (src == null || !src.isFile)
+                        ToolResult(false,
+                            "没找到要复制的文件，说清名字或路径")
+                    else if (destDir == null)
+                        ToolResult(false,
+                            "说清复制到哪，如「把 " + src.name +
+                                " 复制到下载目录」")
+                    else try {
+                        destDir.mkdirs()
+                        val dest = uniqueDest(destDir, src.name)
+                        src.copyTo(dest, overwrite = false)
+                        ToolResult(true, "已复制到 " + relPath(dest) +
+                            "（" + fmtFileSize(dest.length()) + "）")
+                    } catch (_: Exception) {
+                        ToolResult(false, "复制失败，可能没权限，未复制")
+                    }
+                },
+                SimpleTool("新建文件夹", "make_directory",
+                    "在手机存储里新建文件夹，如新建文件夹 资料、" +
+                        "新建文件夹 /Download/资料；没写目录默认建在下载目录",
+                    listOf("新建文件夹", "创建文件夹", "新建目录",
+                        "创建目录", "建个文件夹")) { _, t ->
+                    val root = storageRoot()
+                    val byPath = pathsInText(t).firstNotNullOfOrNull {
+                        resolveStoragePath(it) }
+                    var name = t
+                    for (w in listOf("新建文件夹", "创建文件夹", "新建目录",
+                        "创建目录", "建个文件夹", "在下载目录", "下载目录里",
+                        "下载目录", "里", "的"))
+                        name = name.replace(w, "")
+                    name = name.trim().trim('：', ':', '，', ',', ' ',
+                        '「', '」')
+                    val dir = byPath ?: if (name.isNotEmpty() &&
+                        !name.contains('/') && root != null)
+                        File(dirWordInText(t) ?: downloadDir() ?: root, name)
+                    else null
+                    when {
+                        dir == null -> ToolResult(false,
+                            "说清文件夹名，如「新建文件夹 资料」")
+                        dir.exists() -> ToolResult(true,
+                            relPath(dir) + " 已经有了")
+                        dir.mkdirs() -> ToolResult(true,
+                            "已新建文件夹 " + relPath(dir))
+                        else -> ToolResult(false,
+                            "建不了 " + relPath(dir) +
+                                "，检查文件访问权限")
+                    }
+                },
+                SimpleTool("文件信息", "file_info",
+                    "查手机存储里一个文件的大小、修改时间，如文件信息 报告.pdf",
+                    listOf("文件信息", "查看文件信息"), Risk.SAFE) { _, t ->
+                    val f = locateFile(t) ?: pathsInText(t)
+                        .firstNotNullOfOrNull { resolveStoragePath(it) }
+                    if (f == null || !f.exists()) ToolResult(false,
+                        "没找到这个文件，说清名字或路径")
+                    else {
+                        val time = SimpleDateFormat("yyyy-MM-dd HH:mm",
+                            Locale.CHINA).format(Date(f.lastModified()))
+                        if (f.isDirectory) ToolResult(true,
+                            relPath(f) + " 是文件夹，里面 " +
+                                (f.listFiles()?.size ?: 0) +
+                                " 项，修改于 " + time)
+                        else ToolResult(true,
+                            relPath(f) + "，" + fmtFileSize(f.length()) +
+                                "，修改于 " + time)
                     }
                 },
                 SimpleTool("查应用", "check_app", "查某个应用装没装",
@@ -1413,17 +2374,23 @@ object BuiltinPlugins {
                 // 复用圈选翻译的取配置方式：优先已配智谱档案，不外泄密钥
                 val store = Store(ctx)
                 val zhipu = store.profiles().firstOrNull {
-                    "bigmodel.cn" in it.baseUrl &&
+                    HostGuard.isZhipu(it.baseUrl) &&
                         store.profileApiKey(it.id).isNotBlank()
                 }
                 val base: String; val key: String
                 if (zhipu != null) {
                     base = zhipu.baseUrl; key = store.profileApiKey(zhipu.id)
-                } else if ("bigmodel.cn" in store.baseUrl &&
+                } else if (HostGuard.isZhipu(store.baseUrl) &&
                     store.apiKey.isNotBlank()) {
                     base = store.baseUrl; key = store.apiKey
                 } else return@action ToolResult(false,
                     "还没配智谱密钥：去模型配置填智谱免费密钥后再翻译，未发送")
+                if (!HostGuard.requireHttpsForKey(
+                        com.xlm.aperiolite.data.chatCompletionsUrl(base),
+                        key)) {
+                    return@action ToolResult(false,
+                        HostGuard.KEY_NOT_SENT_TEXT + "，未翻译")
+                }
                 try {
                     val payload = JSONObject().put("model", "glm-4-flash")
                         .put("temperature", 0.2).put("max_tokens", 2048)
@@ -2313,7 +3280,8 @@ object BuiltinPlugins {
                             android.app.PendingIntent.FLAG_IMMUTABLE)
                     am.setExactAndAllowWhileIdle(
                         android.app.AlarmManager.RTC_WAKEUP, at, fire)
-                    ReminderStore.add(ctx, at)
+                    ReminderStore.add(ctx, at, "计时结束",
+                        mins.toString() + " 分钟到了")
                     val warn = if (Build.VERSION.SDK_INT >= 33 &&
                         ctx.checkSelfPermission(
                             android.Manifest.permission.POST_NOTIFICATIONS) !=
@@ -2552,11 +3520,13 @@ object BuiltinPlugins {
                             .apply { inSampleSize = sample })
                         ?: return@action ToolResult(false,
                             "这张图片解码失败：" + src.name)
-                    val pixels = IntArray(bmp.width * bmp.height)
-                    bmp.getPixels(pixels, 0, bmp.width, 0, 0,
-                        bmp.width, bmp.height)
+                    val bmpVal = bmp ?: return@action ToolResult(false,
+                        "这张图片解码失败：" + src.name)
+                    val pixels = IntArray(bmpVal.width * bmpVal.height)
+                    bmpVal.getPixels(pixels, 0, bmpVal.width, 0, 0,
+                        bmpVal.width, bmpVal.height)
                     val source = com.google.zxing.RGBLuminanceSource(
-                        bmp.width, bmp.height, pixels)
+                        bmpVal.width, bmpVal.height, pixels)
                     val hints = mapOf(
                         com.google.zxing.DecodeHintType.TRY_HARDER to true,
                         com.google.zxing.DecodeHintType.POSSIBLE_FORMATS to
@@ -3424,7 +4394,8 @@ object BuiltinPlugins {
                     val (ok, out) = com.xlm.aperiolite.core.ChannelPolicy.runRoot(cmd)
                     ToolResult(ok, out)
                 } })),
-        )
+        ) + FileOfficeTools.packs() + BrowserAutomationTools.packs() +
+            WorkflowTools.packs() + PluginFileIo.packs()
         // 插件清单里给一句"这样说",用户不用猜触发词
         val examples = mapOf(
             "daily" to "这样说：现在几点 / 你有什么功能", "web" to "这样说：搜索新闻 / 搜一下…",
@@ -3439,7 +4410,7 @@ object BuiltinPlugins {
             "media" to "这样说：暂停音乐 / 下一首",
             "screenshot" to "这样说：截屏保存",
             "webread" to "这样说：读链接 https://…",
-            "files" to "这样说：找文件 名字 / 微信装了没",
+            "files" to "这样说：找文件 名字 / 删除下载目录里全部apk / 列目录 下载目录",
             "settings" to "这样说：打开WiFi设置",
             "calendar" to "这样说：新建日程 明天晚上7点开会",
             "qr" to "这样说：生成二维码 https://…",
@@ -3482,7 +4453,14 @@ object BuiltinPlugins {
             "imageconvert" to "这样说：图片转png / 图片转webp",
             "sensor" to "这样说：指南针 / 传感器数据",
             "publicip" to "这样说：公网IP",
-            "dns" to "这样说：域名解析 example.com")
+            "dns" to "这样说：域名解析 example.com",
+            "pccontrol" to "这样说：在电脑上打字 你好 / 电脑状态",
+            "file_ops" to "这样说：把 报告.pdf 重命名为 总结.pdf / 打开文件 报告.pdf",
+            "office" to "这样说：把 报告.docx 里的「张三」替换成「李四」 / 撤销上次修改 报告.docx",
+            "browserauto" to "这样说：在浏览器打开 example.com / 读当前网页",
+            "workflow" to "这样说：创建工作流 晨间 每天7点半：系统状态；电量 / 查看工作流",
+            "longtask" to "这样说：建计划 搬家：打包；找车；退租 / 查看计划",
+            "pluginfile" to "这样说：导出全部插件到文件")
         val essentialIds = setOf("daily", "system")
         val removed = store.removedPlugins()
         val disabled = store.pluginDisabled()

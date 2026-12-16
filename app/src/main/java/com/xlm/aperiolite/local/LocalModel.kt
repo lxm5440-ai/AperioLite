@@ -10,10 +10,11 @@ import net.ladenthin.llama.LlamaModel
 import net.ladenthin.llama.parameters.InferenceParameters
 import net.ladenthin.llama.parameters.ModelParameters
 import net.ladenthin.llama.value.ChatMessage
-import okhttp3.OkHttpClient
 import okhttp3.Request
 import java.io.File
-import java.util.concurrent.TimeUnit
+import java.io.FileOutputStream
+import java.nio.file.Files
+import java.nio.file.StandardCopyOption
 
 /** 本地模型目录：GGUF 格式，llama.cpp 本机推理，不打包进 APK，按需下载。 */
 data class LocalModelInfo(
@@ -89,9 +90,9 @@ object LocalModels {
             val dest = file(ctx, info)
             val part = File(dest.parentFile, dest.name + ".part")
             val result = try {
-                val client = SharedHttp.base.newBuilder()
-                    .connectTimeout(20, TimeUnit.SECONDS)
-                    .readTimeout(60, TimeUnit.SECONDS).build()
+                // 缓存派生 client：与全应用共享连接池/调度器
+                val client = SharedHttp.client(
+                    connectSec = 20, readSec = 60)
                 // 断点续传：弱网断在 90% 不再从头下数百 MB。
                 // 带 Range，服务器回 206 才 append，回 200 就截断重下，
                 // 最终仍验大小+GGUF 头，拼坏了绝不改名成正式文件
@@ -106,17 +107,23 @@ object LocalModels {
                     val total = info.sizeBytes
                     var done = if (resume) existing else 0L
                     var lastPct = -1
-                    java.io.FileOutputStream(part, resume).use { out ->
+                    FileOutputStream(part, resume).use { out ->
                         body.byteStream().use { input ->
                             val buf = ByteArray(256 * 1024)
                             while (true) {
                                 val n = input.read(buf)
                                 if (n < 0) break
-                                out.write(buf, 0, n); done += n
+                                done += n
+                                // 发超模型大小立刻停，不写满磁盘
+                                if (done > info.sizeBytes) break
+                                out.write(buf, 0, n)
                                 val pct = (done * 100 / total).toInt().coerceIn(0, 100)
                                 if (pct != lastPct) { lastPct = pct; onProgress(pct) }
                             }
                         }
+                        // 改名前落盘：断电/被杀也不留半截正式文件
+                        out.flush()
+                        runCatching { out.fd.sync() }
                     }
                     if (done != info.sizeBytes) {
                         // 没下完保留 .part，下次续传；超了/拼坏才删
@@ -125,8 +132,19 @@ object LocalModels {
                     } else if (!isGguf(part)) {
                         part.delete(); "失败：文件不完整，再下一次"
                     } else {
-                        if (dest.exists()) dest.delete()
-                        if (part.renameTo(dest)) "成功" else "失败：存不进应用目录"
+                        // 原子改名替换：失败旧模型文件还在，不先删后改
+                        val moved = try {
+                            try {
+                                Files.move(part.toPath(), dest.toPath(),
+                                    StandardCopyOption.ATOMIC_MOVE,
+                                    StandardCopyOption.REPLACE_EXISTING)
+                            } catch (_: Exception) {
+                                Files.move(part.toPath(), dest.toPath(),
+                                    StandardCopyOption.REPLACE_EXISTING)
+                            }
+                            true
+                        } catch (_: Exception) { false }
+                        if (moved) "成功" else "失败：存不进应用目录"
                     }
                 }
             } catch (e: Exception) {
@@ -143,8 +161,62 @@ object LocalModels {
     private val downloading = mutableSetOf<String>()
 }
 
-/** 本机推理：llama.cpp 加载 GGUF，流式出字，停止立即关迭代器。 */
+/**
+ * 本机推理：llama.cpp 加载 GGUF，流式出字，停止立即关迭代器。
+ * 懒加载：第一次 chat 才加载模型；空闲自动释放：最后一次用完
+ * [IDLE_UNLOAD_MS] 没再用就 unload 把内存还给系统，再次 chat
+ * 取消待释放并按需重载。释放任务拿推理锁才动手、且代次对不上
+ * （期间又聊过）就放弃，绝不打断正在跑的推理。
+ */
 object LocalEngine {
+    /** 空闲多久自动释放模型（5 分钟：连聊不反复重载，闲置不常驻占内存）。 */
+    private const val IDLE_UNLOAD_MS = 5L * 60 * 1000
+    private val idleScheduler =
+        java.util.concurrent.Executors.newSingleThreadScheduledExecutor { r ->
+            Thread(r, "ap2-local-idle").apply { isDaemon = true }
+        }
+    @Volatile private var idleFuture:
+        java.util.concurrent.ScheduledFuture<*>? = null
+    // 代次：每次 chat 开始/手动 unload 都递增，旧的待释放任务作废
+    @Volatile private var idleGen = 0L
+    @Volatile private var lastUsedAt = 0L
+
+    /** 取消待释放（又开始聊了/手动释放了）。 */
+    private fun cancelIdleUnload() {
+        synchronized(this) {
+            idleGen++
+            idleFuture?.cancel(false)
+            idleFuture = null
+        }
+    }
+
+    /** 一次推理结束（或加载后没聊成）后排空闲释放；没加载不排。 */
+    private fun scheduleIdleUnload() {
+        synchronized(this) {
+            if (model == null) return
+            lastUsedAt = System.currentTimeMillis()
+            val gen = ++idleGen
+            idleFuture?.cancel(false)
+            idleFuture = idleScheduler.schedule({
+                // 代次变了说明期间又用过/已手动释放，这次作废
+                if (gen != idleGen) return@schedule
+                if (System.currentTimeMillis() - lastUsedAt <
+                    IDLE_UNLOAD_MS - 1000) return@schedule
+                // 拿推理锁才释放：推理正跑就等它结束，
+                // 结束时它会排新任务并递增代次，这里复查后放弃
+                inferenceLock.lock()
+                try {
+                    if (gen == idleGen) {
+                        synchronized(this@LocalEngine) {
+                            try { model?.close() } catch (_: Throwable) { }
+                            model = null; loadedPath = ""
+                            idleFuture = null
+                        }
+                    }
+                } finally { inferenceLock.unlock() }
+            }, IDLE_UNLOAD_MS, java.util.concurrent.TimeUnit.MILLISECONDS)
+        }
+    }
     // 推理单飞锁：同一 LlamaModel 不许并发 generate/close，
     // 停止后立刻重发、切模型、删模型都排队等旧迭代真退出，
     // 防原生层 use-after-close 崩溃（Java 层 catch 救不回来）
@@ -159,6 +231,7 @@ object LocalEngine {
     }
 
     fun unload() {
+        cancelIdleUnload()
         stop()
         inferenceLock.lock()
         try {
@@ -192,6 +265,9 @@ object LocalEngine {
         path: String, history: List<Msg>, system: String,
         onChunk: (String) -> Unit, onDone: () -> Unit, onErr: (String) -> Unit
     ) {
+        // 又要用：取消待释放，模型还 loaded 就直接接着用
+        cancelIdleUnload()
+        lastUsedAt = System.currentTimeMillis()
         Thread {
           inferenceLock.lock()
           try {
@@ -244,7 +320,11 @@ object LocalEngine {
                 if (Stop.stopped) onDone()
                 else onErr("本地模型失败：文件可能不对或内存不够")
             }
-          } finally { inferenceLock.unlock() }
+          } finally {
+            inferenceLock.unlock()
+            // 用完排空闲释放（OOM 已 unload 时 model 为空、不排）
+            scheduleIdleUnload()
+          }
         }.start()
     }
 }

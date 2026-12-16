@@ -11,9 +11,11 @@ import java.util.concurrent.TimeUnit
  *
  * 以前每处都 `OkHttpClient.Builder()` 新建：每次都新开连接池和线程池，
  * 同一台服务器（智谱/GitHub/必应）反复 TLS 握手，慢且费电，线程还越攒越多。
- * 现在各处用 `SharedHttp.base.newBuilder()` 只改自己的超时，
- * 连接池/调度器与 base 共享（OkHttp newBuilder 语义），已建好的
- * HTTPS 连接直接复用，第二次请求省掉握手。
+ * 现在各处用 [client] 按超时取派生客户端：派生自 [base] 的
+ * `newBuilder()` 本就与 base 共享连接池和调度器（OkHttp 语义），
+ * 已建好的 HTTPS 连接直接复用，第二次请求省掉握手；再按超时参数
+ * 缓存派生结果，同一组超时只建一次 client，不再每请求反复
+ * newBuilder().build() 攒一堆等价对象。
  */
 object SharedHttp {
     val base: OkHttpClient = OkHttpClient.Builder()
@@ -28,6 +30,80 @@ object SharedHttp {
         .readTimeout(60, TimeUnit.SECONDS)
         .writeTimeout(30, TimeUnit.SECONDS)
         .build()
+
+    /** 派生客户端缓存键：一组超时参数（秒）对应一个 client。 */
+    private data class Timeouts(
+        val connectSec: Long, val readSec: Long,
+        val writeSec: Long, val callSec: Long
+    )
+
+    // 派生缓存上限：超时参数组合再多也只留最近 MAX_DERIVED 个，
+    // 以前无界 ConcurrentHashMap，参数被反复变着传能一直涨
+    private const val MAX_DERIVED = 16
+    private val derived = object :
+        LinkedHashMap<Timeouts, OkHttpClient>(16, 0.75f, true) {
+        override fun removeEldestEntry(
+            eldest: MutableMap.MutableEntry<Timeouts, OkHttpClient>
+        ): Boolean = size > MAX_DERIVED
+    }
+
+    /**
+     * 超时统一表（秒）：各场景只从这里取命名预设，不再各处
+     * newBuilder 各设一套魔法数字。数值与原来一致，只收拢；
+     * 新场景先在这里加一行再用。证书锁定不做：接口地址是用户
+     * 自选的各家 API，锁证书会在对方轮换证书时把聊天锁死，
+     * https + host 精确校验（HostGuard）是这边的取舍。
+     * 格式：connect/read/write/call（call=0 不设整请求上限）。
+     */
+    object Timeouts {
+        /** 普通模型聊天/流式：慢模型首字慢也不断。 */
+        val CHAT = longArrayOf(15, 120, 30, 0)
+        /** 选工具小模型短请求：挂聊天路径，最多等 12 秒。 */
+        val ROUTER = longArrayOf(8, 12, 10, 12)
+        /** 能力检测小请求。 */
+        val PROBE = longArrayOf(15, 45, 20, 60)
+        /** Muse 中转（含附件上传，写放宽）。 */
+        val RELAY = longArrayOf(15, 60, 120, 180)
+        /** 生成图片/视频提交与轮询。 */
+        val MEDIA = longArrayOf(15, 120, 30, 180)
+        /** 生成结果下载（大文件，给足 10 分钟整请求）。 */
+        val MEDIA_DOWNLOAD = longArrayOf(15, 120, 30, 600)
+        /** 更新包下载（断点续传，读放宽）。 */
+        val UPDATE = longArrayOf(15, 120, 30, 0)
+        /** 局域网电脑命令（连不上要快失败落中转）。 */
+        val LAN_PC = longArrayOf(2, 30, 30, 45)
+    }
+
+    /** 按命名预设取共享派生客户端。 */
+    fun client(preset: LongArray): OkHttpClient = client(
+        connectSec = preset[0], readSec = preset[1],
+        writeSec = preset[2], callSec = preset[3])
+
+    /**
+     * 按超时取共享派生客户端（秒）。连接池/调度器与 [base] 共享，
+     * 同参数反复调用返回同一个 client，可放心在每请求处直接取。
+     * [callSec] 为整次调用上限，0 表示不设（与 OkHttp 语义一致）；
+     * 其余超时至少 1 秒，传 0/负数按 1 秒兜底不抛异常。
+     */
+    fun client(
+        connectSec: Long = 15, readSec: Long = 60,
+        writeSec: Long = 30, callSec: Long = 0
+    ): OkHttpClient {
+        val key = Timeouts(
+            connectSec.coerceAtLeast(1), readSec.coerceAtLeast(1),
+            writeSec.coerceAtLeast(1), callSec.coerceAtLeast(0))
+        synchronized(derived) {
+            derived[key]?.let { return it }
+            val built = base.newBuilder()
+                .connectTimeout(key.connectSec, TimeUnit.SECONDS)
+                .readTimeout(key.readSec, TimeUnit.SECONDS)
+                .writeTimeout(key.writeSec, TimeUnit.SECONDS)
+                .callTimeout(key.callSec, TimeUnit.SECONDS)
+                .build()
+            derived[key] = built
+            return built
+        }
+    }
 
     /**
      * 限长读响应体：最多读 maxBytes+1 字节，超限返回 null。

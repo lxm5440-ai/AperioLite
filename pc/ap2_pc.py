@@ -187,6 +187,14 @@ def _backup_bad_config(reason):
               % (reason, e, CONFIG))
 
 
+def _chmod_private(path):
+    """配置/配对文件含令牌和密钥：尽量只让本人可读（Windows 忽略）。"""
+    try:
+        os.chmod(path, 0o600)
+    except Exception:
+        pass
+
+
 def load_config():
     if os.path.exists(CONFIG):
         try:
@@ -215,6 +223,7 @@ def load_config():
                     cfg.setdefault("pair_code", "")
                     with open(CONFIG, "w", encoding="utf-8") as f:
                         json.dump(cfg, f, ensure_ascii=False)
+                    _chmod_private(CONFIG)
                 cfg.setdefault("pair_code", "")
                 cfg["account"] = cfg["repo"].split("/")[0]
                 return cfg
@@ -242,9 +251,10 @@ def load_config():
                                       "provider": cfg["provider"],
                                       "repo": cfg.get("repo", ""),
                                       "secret": cfg["secret"]})
-                with open(os.path.join(HERE, "配对信息.txt"), "w",
-                          encoding="utf-8") as f:
+                _pair_path = os.path.join(HERE, "配对信息.txt")
+                with open(_pair_path, "w", encoding="utf-8") as f:
                     f.write(payload)
+                _chmod_private(_pair_path)
                 try:
                     import qrcode
                     qrcode.make(payload).save(
@@ -264,9 +274,10 @@ def load_config():
         cfg["repo"] = user + "/" + cfg.get("repo", "")
     cfg["account"] = cfg["repo"].split("/")[0]
     cfg["token"] = input("GitHub 令牌（只存本机）：").strip()
-    cfg["pair_code"] = input("局域网连接码（可空，AP2 填同一个）：").strip()
+    cfg["pair_code"] = input("局域网连接码（必填至少6位，AP2 填同一个；留空则不开局域网直连）：").strip()
     with open(CONFIG, "w", encoding="utf-8") as f:
         json.dump(cfg, f, ensure_ascii=False)
+    _chmod_private(CONFIG)
     print("配对完成，配置已存本机 ap2_pc_config.json")
     return cfg
 
@@ -1218,6 +1229,7 @@ def _do_unzip(text):
     os.makedirs(dest, exist_ok=True)
     dest_real = os.path.realpath(dest)
     count = 0
+    written_total = 0
     for info in infos:
         target = os.path.realpath(os.path.join(dest, info.filename))
         if target != dest_real and not target.startswith(dest_real + os.sep):
@@ -1226,8 +1238,23 @@ def _do_unzip(text):
             os.makedirs(target, exist_ok=True)
             continue
         os.makedirs(os.path.dirname(target), exist_ok=True)
+        # 按实际写出字节计数：zip 头声明大小可造假，
+        # 只信声明会被畸形包写爆磁盘
         with z.open(info) as fin, open(target, "wb") as fout:
-            shutil.copyfileobj(fin, fout, 1024 * 256)
+            while True:
+                chunk = fin.read(1024 * 256)
+                if not chunk:
+                    break
+                written_total += len(chunk)
+                if written_total > UNZIP_MAX:
+                    fout.close()
+                    try:
+                        os.remove(target)
+                    except OSError:
+                        pass
+                    return False, "解压实际大小超过上限 %s，已停" % (
+                        human_size(UNZIP_MAX))
+                fout.write(chunk)
         count += 1
     return True, "已解压 %d 个文件到 %s" % (count, dest)
 
@@ -1283,6 +1310,16 @@ def _do_wake(text):
     if not re.fullmatch(r"([0-9a-f]{2}:){5}[0-9a-f]{2}", mac):
         return False, "MAC 地址格式不对，如 aa:bb:cc:dd:ee:ff（可加 |广播地址）"
     broadcast = parts[1] if len(parts) > 1 and parts[1] else "255.255.255.255"
+    # 广播地址只许全网广播或内网段广播（末段 255 的私网地址），
+    # 防借唤醒包向任意公网主机 7/9 端口发包
+    if broadcast != "255.255.255.255":
+        segs = broadcast.split(".")
+        ok_b = (len(segs) == 4 and segs[3] == "255" and
+                all(s.isdigit() and 0 <= int(s) <= 255 for s in segs) and
+                (segs[0] == "10" or segs[0] == "192" and segs[1] == "168" or
+                 segs[0] == "172" and 16 <= int(segs[1]) <= 31))
+        if not ok_b:
+            return False, "广播地址只许 255.255.255.255 或内网广播（如 192.168.1.255）"
     packet = b"\xff" * 6 + bytes.fromhex(mac.replace(":", "")) * 16
     s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
     try:
@@ -2135,7 +2172,8 @@ def execute(kind, text, confirmed=False):
         ok, result = False, "执行超时，已停止（%s）" % kind
     except Exception as e:
         ok, result = False, "执行失败（%s）：%s" % (kind, e)
-    log("execute %s %r -> %s" % (kind, text[:80], "ok" if ok else result[:120]))
+    # 日志只记类型和成败：命令原文可能带密码/令牌，不落盘
+    log("execute %s -> %s" % (kind, "ok" if ok else "fail"))
     return ok, result
 
 
@@ -2438,6 +2476,34 @@ def stun_endpoint():
     return ""
 
 
+_udp_seen = {}
+_udp_seen_lock = threading.Lock()
+
+
+def _nonce_ts_ok(nonce):
+    """只查时间戳新鲜度，不记录：验签前调用不占缓存。"""
+    try:
+        ts = int(str(nonce).split("-")[0])
+    except Exception:
+        return False
+    return abs(int(time.time() * 1000) - ts) <= 5 * 60 * 1000
+
+
+def _nonce_fresh(nonce):
+    """验签通过后才记录防重放：未授权包塞不进缓存、也烧不掉
+    真包的 nonce。缓存设上限，满了先清过期、还满就拒新包。"""
+    if not _nonce_ts_ok(nonce):
+        return False
+    now = int(time.time() * 1000)
+    with _udp_seen_lock:
+        for k in [k for k, v in _udp_seen.items() if now - v > 5 * 60 * 1000]:
+            del _udp_seen[k]
+        if nonce in _udp_seen or len(_udp_seen) >= 4096:
+            return False
+        _udp_seen[nonce] = now
+    return True
+
+
 def udp_server():
     udp = init_udp()
     while True:
@@ -2447,21 +2513,33 @@ def udp_server():
             text = data.decode(errors="ignore")
             if text.startswith("AP2PING "):
                 parts = text.split(" ")
-                if len(parts) == 3 and parts[2] == hmac_b64(parts[1]):
+                if (len(parts) == 3 and _nonce_ts_ok(parts[1])
+                        and hmac.compare_digest(parts[2],
+                                                hmac_b64(parts[1]))
+                        and _nonce_fresh(parts[1])):
                     udp.sendto(("AP2PONG %s %s" % (
                         parts[1], hmac_b64(parts[1] + "pong"))).encode(),
                         addr)
                 continue
             o = json.loads(text)
             nonce, kind, cmd = o["nonce"], o["kind"], o["text"]
-            if o.get("auth") != hmac_b64(nonce + kind + cmd):
+            confirmed = bool(o.get("confirmed"))
+            # confirmed 进签名：中间人把未确认改成已确认也过不了。
+            # 先验签后记 nonce：未授权包不占防重放缓存
+            if not _nonce_ts_ok(nonce):
                 continue
-            ok, result = execute(kind, cmd, bool(o.get("confirmed")))
+            if not hmac.compare_digest(
+                    str(o.get("auth") or ""),
+                    hmac_b64(nonce + kind + cmd + str(confirmed).lower())):
+                continue
+            if not _nonce_fresh(nonce):
+                continue
+            ok, result = execute(kind, cmd, confirmed)
             result = result[:60000]
             udp.sendto(json.dumps({
                 "ok": ok, "result": result, "version": PC_VERSION,
                 "capabilities": capabilities(),
-                "auth": hmac_b64(nonce + result)},
+                "auth": hmac_b64(nonce + result + str(ok).lower())},
                 ensure_ascii=False).encode(), addr)
         except Exception as e:
             log("udp error: %s" % e)
@@ -2472,13 +2550,65 @@ LAN_COMMAND_MAX = 4_000_000     # file-put 2MB 的 base64 约 2.7MB
 LAN_UPLOAD_MAX = 100_000_000
 
 
+_lan_fails = [0, 0.0, 0.0]  # 失败次数, 锁定截止, 窗口起点
+_lan_lock = threading.Lock()
+
+
+def _lan_client_ok(addr):
+    """只服务回环/私网/CGNAT(Tailscale 100.64/10) 来源：
+    服务绑 0.0.0.0，公网网卡暴露时不靠连接码一层硬扛。"""
+    try:
+        segs = [int(s) for s in str(addr).split(".")]
+    except ValueError:
+        return False
+    if len(segs) != 4 or any(s < 0 or s > 255 for s in segs):
+        return False
+    a, b = segs[0], segs[1]
+    return (a in (10, 127) or (a == 172 and 16 <= b <= 31) or
+            (a == 192 and b == 168) or (a == 169 and b == 254) or
+            (a == 100 and 64 <= b <= 127))
+
+
 class LanHandler(BaseHTTPRequestHandler):
+    timeout = 30  # 慢连接 30 秒无数据断开，不长期占线程
+
     def log_message(self, *a):
         pass
 
+    def _headers_ok(self):
+        # 重复关键头/分块传输一律拒：防请求走私式歧义解析
+        if self.headers.get("Transfer-Encoding") is not None:
+            return False
+        for name in ("Content-Length", "X-AP2-Pair-Code"):
+            if len(self.headers.get_all(name) or []) > 1:
+                return False
+        return True
+
     def _auth_ok(self):
-        code = CFG.get("pair_code", "")
-        return not code or self.headers.get("X-AP2-Pair-Code") == code
+        # 没设连接码（或太短）局域网直连直接关闭：以前空码全放行，
+        # 同 WiFi 任何设备都能 POST /command 跑 shell
+        code = str(CFG.get("pair_code") or "")
+        if len(code) < 6:
+            return False
+        now = time.time()
+        with _lan_lock:
+            if now < _lan_fails[1]:
+                return False
+        given = self.headers.get("X-AP2-Pair-Code") or ""
+        if hmac.compare_digest(given, code):
+            # 成功不清失败计数：防猜 9 次等真客户端成功清零续猜，
+            # 失败只随 5 分钟窗口过期
+            return True
+        with _lan_lock:
+            if now - _lan_fails[2] > 300:
+                _lan_fails[2] = now
+                _lan_fails[0] = 0
+            _lan_fails[0] += 1
+            if _lan_fails[0] >= 10:
+                _lan_fails[0] = 0
+                _lan_fails[2] = 0.0
+                _lan_fails[1] = now + 300
+        return False
 
     def _send(self, code, body):
         if isinstance(body, str):
@@ -2491,7 +2621,11 @@ class LanHandler(BaseHTTPRequestHandler):
 
     def do_GET(self):
         path = urlparse(self.path).path
-        if not self._auth_ok():
+        if not _lan_client_ok(self.client_address[0]):
+            self._send(403, "只接受局域网连接")
+        elif not self._headers_ok():
+            self._send(400, "请求头不对，未处理")
+        elif not self._auth_ok():
             self._send(403, "局域网连接码不对")
         elif path == "/ping":
             self._send(200, "电脑在线：" + platform.node())
@@ -2502,19 +2636,54 @@ class LanHandler(BaseHTTPRequestHandler):
 
     def do_POST(self):
         path = urlparse(self.path).path
+        if not _lan_client_ok(self.client_address[0]):
+            self._send(403, "只接受局域网连接")
+            return
+        if not self._headers_ok():
+            self._send(400, "请求头不对，未处理")
+            return
         if not self._auth_ok():
             self._send(403, "局域网连接码不对")
             return
-        try:
-            length = int(self.headers.get("Content-Length", 0))
-        except ValueError:
-            length = 0
+        cl_raw = (self.headers.get("Content-Length") or "0").strip()
+        if not re.fullmatch(r"[0-9]{1,10}", cl_raw):
+            self._send(400, "内容长度不对")
+            return
+        length = int(cl_raw)
         limit = LAN_UPLOAD_MAX if path == "/upload" else LAN_COMMAND_MAX
         if length > limit:
             self._send(413, "内容太大（上限 %s）" % human_size(limit))
             return
-        raw = self.rfile.read(length) if length > 0 else b""
         try:
+            if path == "/upload":
+                # 流式落盘，不把 100MB 全读进内存；没传完整删残件
+                name = parse_qs(urlparse(self.path).query).get(
+                    "filename", ["ap2-file"])[0]
+                name = os.path.basename(name) or "ap2-file"
+                dest = unique_path(os.path.join(recv_dir(), name))
+                written = 0
+                with open(dest, "wb") as f:
+                    while written < length:
+                        chunk = self.rfile.read(
+                            min(1024 * 256, length - written))
+                        if not chunk:
+                            break
+                        f.write(chunk)
+                        written += len(chunk)
+                if written != length:
+                    try:
+                        os.remove(dest)
+                    except OSError:
+                        pass
+                    self._send(400, "内容没传完整，未保存")
+                    return
+                self._send(200, "已收到 %s（%s）" % (
+                    os.path.basename(dest), human_size(written)))
+                return
+            raw = self.rfile.read(length) if length > 0 else b""
+            if len(raw) != length:
+                self._send(400, "内容没传完整，未执行")
+                return
             if path == "/command":
                 try:
                     o = json.loads(raw or b"{}")
@@ -2525,15 +2694,6 @@ class LanHandler(BaseHTTPRequestHandler):
                                      o.get("text", ""),
                                      bool(o.get("confirmed")))
                 self._send(200 if ok else 500, result)
-            elif path == "/upload":
-                name = parse_qs(urlparse(self.path).query).get(
-                    "filename", ["ap2-file"])[0]
-                name = os.path.basename(name) or "ap2-file"
-                dest = unique_path(os.path.join(recv_dir(), name))
-                with open(dest, "wb") as f:
-                    f.write(raw)
-                self._send(200, "已收到 %s（%s）" % (
-                    os.path.basename(dest), human_size(len(raw))))
             else:
                 self._send(404, "没有这个地址")
         except Exception as e:
@@ -2553,12 +2713,14 @@ def main():
     CFG = load_config()
     SECRET = CFG["secret"]
     log("ap2_pc v%s start, node=%s" % (PC_VERSION, platform.node()))
-    if not CFG.get("pair_code"):
-        print("提醒：没设局域网连接码，同网设备都能连这台电脑。"
-              "想设就改 ap2_pc_config.json 的 pair_code，AP2 填同一个。")
+    if len(str(CFG.get("pair_code") or "")) < 6:
+        print("提醒：没设局域网连接码（至少6位），局域网直连已关闭，"
+              "只走云端中转。想开就改 ap2_pc_config.json 的 pair_code，"
+              "AP2 填同一个。")
     threading.Thread(target=udp_server, daemon=True).start()
     try:
         lan = ThreadingHTTPServer(("0.0.0.0", 8765), LanHandler)
+        lan.daemon_threads = True
         threading.Thread(target=lan.serve_forever, daemon=True).start()
         print("局域网直连已开：本机地址:8765（AP2 扫码或手填）")
     except Exception as e:

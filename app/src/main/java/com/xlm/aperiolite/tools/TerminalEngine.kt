@@ -1,5 +1,7 @@
 package com.xlm.aperiolite.tools
 
+import com.xlm.aperiolite.core.ErrorText
+
 import com.xlm.aperiolite.core.SharedHttp
 
 import android.content.ContentValues
@@ -173,12 +175,15 @@ object TerminalEngine {
     fun dangerOf(cmd: String): Pair<Danger, String> {
         val norm = cmd.trim().replace(Regex("\\s+"), " ")
         val blocked = listOf(
-            Regex("rm\\s+(-\\S*\\s+)*(/|/\\*|/system\\S*|/data\\s*$|/data/\\*)"),
+            // 只拦删根目录级目标，删单个文件（如下载目录里的）不拦
+            Regex("rm\\s+(-\\S*\\s+)*(/|/\\*|/system\\S*|/data/?(\\*|\\s|$|;)|/sdcard/?(\\*|\\s|$|;)|/storage/(emulated/0|self/primary)/?(\\*|\\s|$|;)|~/?(\\*|\\s|$|;)|\\\$HOME/?(\\*|\\s|$|;))"),
             Regex(":\\s*\\(\\s*\\)\\s*\\{"),
             Regex("dd\\b[^;|&]*of=/dev/"),
             Regex(">\\s*/dev/(block|sd)"),
             Regex("chmod\\s+(-\\S*\\s+)*777\\s+/\\s*$"),
-            Regex("mkfs\\b[^;|&]*/dev/")
+            Regex("mkfs\\b[^;|&]*/dev/"),
+            Regex("\\b(wipefs|blkdiscard)\\b"),
+            Regex("rm\\s+(-\\S*\\s+)*\\.\\s*$")
         )
         if (blocked.any { it.containsMatchIn(norm) })
             return Danger.BLOCKED to "这条会毁系统，已拒绝"
@@ -197,7 +202,14 @@ object TerminalEngine {
             Regex("(^|[^>])>\\s*\\S"),
             Regex("\\bmv\\b[^;|&]*\\s-f\\b"),
             Regex("\\bcp\\b[^;|&]*\\s-f\\b"),
-            Regex("\\bln\\b[^;|&]*\\s-\\S*f")
+            Regex("\\bln\\b[^;|&]*\\s-\\S*f"),
+            // 命令替换/反引号里藏的命令段头扫描看不见，走确认
+            Regex("\\$\\(|`"),
+            Regex("\\bawk\\b[^;|&]*system\\s*\\("),
+            Regex("\\btee\\b"),
+            // 下载写到指定路径会覆盖已有文件，走确认
+            Regex("\\b(curl|wget|download)\\b[^;|&]*(\\s-o\\s|\\s--output)"),
+            Regex("\\b(cp|mv)\\b[^;|&]*\\s/(sdcard|storage|data)/")
         )
         if (confirmPatterns.any { it.containsMatchIn(norm) })
             return Danger.CONFIRM to "会改动/覆盖文件"
@@ -286,13 +298,13 @@ object TerminalEngine {
             val done = proc.waitFor(timeoutSec.toLong(), TimeUnit.SECONDS)
             if (!done) {
                 proc.destroyForcibly()
-                reader.join(500)
+                reader.join(com.xlm.aperiolite.core.ShellTimeouts.READER_JOIN_ERR_MS)
                 session.proc = null
                 return Result(false, synchronized(buf) { buf.toString() }
                     .take(4000) +
                     "\n超时（" + timeoutSec + " 秒）已停，可调大超时再跑")
             }
-            reader.join(1000)
+            reader.join(com.xlm.aperiolite.core.ShellTimeouts.READER_JOIN_TINY_MS)
             session.proc = null
             if (session.cancelled) return Result(false, "已停止")
             val out = synchronized(buf) { buf.toString() }.take(6000)
@@ -307,7 +319,8 @@ object TerminalEngine {
             }
         } catch (e: Exception) {
             session.proc = null
-            Result(false, "启动失败：" + (e.message ?: "本机终端不可用"))
+            Result(false, "启动失败：" +
+                ErrorText.of(e, "本机终端不可用"))
         }
     }
 
@@ -398,7 +411,8 @@ object TerminalEngine {
                 val body = resp.body ?: return Result(false, "下载失败：没有内容")
                 val total = body.contentLength()
                 val saveName = (outName?.substringAfterLast('/')
-                    ?: fileNameFromUrl(url)).ifBlank { "download.bin" }
+                    ?: fileNameFromUrl(url)).trim('.', ' ')
+                    .ifBlank { "download.bin" }
                 val explicitPath = outName?.contains('/') == true
                 if (!remoteName && outName == null) {
                     // curl 不带 -o/-O：内容打到终端
@@ -419,6 +433,26 @@ object TerminalEngine {
                         Result(true, "这是二进制文件（" + fmtSize(total) +
                             "），加 -O 存到下载目录")
                     else Result(true, text.take(6000))
+                }
+                // 显式 -o 路径只许落在手机存储/当前目录/应用目录内：
+                // 防模型被诱导 curl -o ../../ 覆盖应用私有文件
+                if (explicitPath) {
+                    val f0 = if (outName!!.startsWith("/"))
+                        File(outName) else File(cwd, outName.orEmpty())
+                    val canon = runCatching { f0.canonicalFile }
+                        .getOrNull()
+                    val roots = listOfNotNull(
+                        runCatching {
+                            Environment.getExternalStorageDirectory()
+                        }.getOrNull(),
+                        ctx.getExternalFilesDir(null))
+                        .mapNotNull { runCatching { it.canonicalFile }
+                            .getOrNull() }
+                    if (canon == null || roots.none { r ->
+                            canon.path.startsWith(r.path + "/") })
+                        return Result(false,
+                            "保存路径不在手机存储内，未下载：" +
+                                "把 -o 改到下载目录等存储路径")
                 }
                 // 打开落盘目标：显式路径写该路径，否则系统下载目录
                 var mediaUri: Uri? = null
@@ -460,6 +494,15 @@ object TerminalEngine {
                 }
                 var written = 0L
                 var lastBucket = -1
+                val maxBytes = 2L * 1024 * 1024 * 1024
+                if (total > maxBytes) {
+                    runCatching { sink.close() }
+                    mediaUri?.let { runCatching {
+                        ctx.contentResolver.delete(it, null, null) } }
+                    targetFile?.delete()
+                    return Result(false, "文件超过 2GB，未下载")
+                }
+                try {
                 sink.use { out ->
                     body.byteStream().use { input ->
                         val chunk = ByteArray(65536)
@@ -467,8 +510,10 @@ object TerminalEngine {
                             if (session.cancelled) throw InterruptedException("已停止")
                             val n = input.read(chunk)
                             if (n < 0) break
-                            out.write(chunk, 0, n)
                             written += n
+                            if (written > maxBytes)
+                                throw IllegalStateException("文件超过 2GB")
+                            out.write(chunk, 0, n)
                             if (total > 0) {
                                 val pct = (written * 100 / total).toInt()
                                 val bucket = pct / 10
@@ -484,6 +529,19 @@ object TerminalEngine {
                             }
                         }
                     }
+                }
+                } catch (e: Exception) {
+                    // 半截文件清掉，不留假下载
+                    mediaUri?.let { runCatching {
+                        ctx.contentResolver.delete(it, null, null) } }
+                    targetFile?.delete()
+                    throw e
+                }
+                if (total > 0 && written != total) {
+                    mediaUri?.let { runCatching {
+                        ctx.contentResolver.delete(it, null, null) } }
+                    targetFile?.delete()
+                    return Result(false, "下载没下完整，未保存，再试一次")
                 }
                 mediaUri?.let { uri ->
                     val done = ContentValues().apply {
@@ -505,7 +563,8 @@ object TerminalEngine {
         } catch (e: Exception) {
             session.call = null
             if (session.cancelled) Result(false, "已停止下载")
-            else Result(false, "下载失败：" + (e.message ?: "检查网络和网址"))
+            else Result(false, "下载失败：" +
+                    ErrorText.of(e, "检查网络和网址"))
         }
     }
 }

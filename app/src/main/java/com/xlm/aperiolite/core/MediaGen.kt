@@ -5,6 +5,7 @@ import android.content.Context
 import android.os.Build
 import android.os.Environment
 import android.provider.MediaStore
+import com.xlm.aperiolite.data.HostGuard
 import com.xlm.aperiolite.data.MediaGenSupport
 import com.xlm.aperiolite.data.ModelCapabilities
 import com.xlm.aperiolite.data.Store
@@ -19,7 +20,6 @@ import java.io.File
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
-import java.util.concurrent.TimeUnit
 
 /**
  * 生成图片/视频：按模型能力检测的结果走，不假装。
@@ -39,32 +39,51 @@ import java.util.concurrent.TimeUnit
  * 接口形状：图片走 OpenAI 式 /images/generations；视频智谱
  * /videos/generations+async-result、方舟 contents/generations/tasks、
  * OpenAI /videos，其余供应商同形状兜底轮询。调用方走确认闸门。
+ *
+ * Gemini 原生（AQ. 密钥 x-goog-api-key，绝不当 Bearer 塞兼容入口）：
+ * 生图默认 gemini-2.5-flash-image 走 generateContent
+ * （responseModalities 带 IMAGE，成品在 inlineData part）；
+ * 用户把模型填成 imagen-* 时走官方 :predict（instances/parameters，
+ * 成品 predictions[].bytesBase64Encoded）。生视频走 Veo
+ * :predictLongRunning 长任务，operation 名存进待续任务轮询
+ * GET /v1beta/{operation}，done 后取
+ * response.generateVideoResponse.generatedSamples[0].video.uri
+ * 带密钥下载。Imagen/Veo 多半要开计费、免费额度可能为 0，所以
+ * 原生默认模型排在免费路由之后兜底；接口拒绝/形状不认识都明说
+ * 未生成，不假成功。
  */
 object MediaGen {
 
     data class Route(
         val profileId: String, val profileName: String,
         val base: String, val key: String, val model: String,
-        val capsState: String
+        val capsState: String,
+        /** Gemini 原生通道：x-goog-api-key + 原生形状，不走 Bearer。 */
+        val nativeGemini: Boolean = false
     )
+
+    // Gemini 原生默认生成模型：聊天配置没填生成模型时用它们。
+    // 生图用 Flash Image（generateContent，有免费额度机会），
+    // 不默认 Imagen（:predict，要开计费）；生视频 Veo 本就要计费，
+    // 用当前官方预览模型名，接口不认会明说拒绝、不假成功。
+    private const val GEMINI_IMAGE_MODEL = "gemini-2.5-flash-image"
+    private const val VEO_MODEL = "veo-3.1-generate-preview"
+
+    /** gemini-*-image / nano-banana 这类原生生图模型（generateContent）。 */
+    private fun isGeminiImageModel(model: String): Boolean {
+        val m = model.trim().lowercase().removePrefix("models/")
+        return "nano-banana" in m ||
+            (m.startsWith("gemini") && "image" in m)
+    }
 
     data class Outcome(val ok: Boolean, val text: String)
 
     private val client: OkHttpClient by lazy {
-        SharedHttp.base.newBuilder()
-            .connectTimeout(15, TimeUnit.SECONDS)
-            .readTimeout(120, TimeUnit.SECONDS)
-            .writeTimeout(30, TimeUnit.SECONDS)
-            .callTimeout(180, TimeUnit.SECONDS)
-            .build()
+        SharedHttp.client(SharedHttp.Timeouts.MEDIA)
     }
 
     private val downloadClient: OkHttpClient by lazy {
-        SharedHttp.base.newBuilder()
-            .connectTimeout(15, TimeUnit.SECONDS)
-            .readTimeout(120, TimeUnit.SECONDS)
-            .callTimeout(600, TimeUnit.SECONDS)
-            .build()
+        SharedHttp.client(SharedHttp.Timeouts.MEDIA_DOWNLOAD)
     }
 
     private fun aborted() = Stop.shouldAbort()
@@ -76,27 +95,43 @@ object MediaGen {
         val candidates = store.profiles().mapNotNull { p ->
             val key = store.profileApiKey(p.id)
             if (key.isBlank() || p.baseUrl.isBlank()) return@mapNotNull null
-            // Gemini 原生生图/生视频还没接（Imagen/Veo 是另一套接口），
-            // 不能把 AQ. 密钥当 Bearer 塞 OpenAI 式生成入口冒充能用
-            if (GeminiNative.isNative(p.baseUrl, key, p.model)) {
+            // 带密钥只走 https（Gemini 原生地址内部强制 https，
+            // 其余 http 配置不选作生成路由，密钥不明文出门）
+            if (!GeminiNative.isNative(p.baseUrl, key, p.model) &&
+                !HostGuard.requireHttpsForKey(p.baseUrl, key)) {
                 return@mapNotNull null
             }
-            val model = MediaGenSupport.routeModel(p.baseUrl, p.model, video)
-                ?: return@mapNotNull null
+            // Gemini 原生走原生生成接口（见文件头），AQ. 密钥只用
+            // x-goog-api-key，绝不当 Bearer 塞 OpenAI 式生成入口
+            val native = GeminiNative.isNative(p.baseUrl, key, p.model)
+            val selfGen = if (video) MediaGenSupport.isVideoModel(p.model)
+                else MediaGenSupport.isImageModel(p.model) ||
+                    (native && isGeminiImageModel(p.model))
+            val model = if (native) {
+                // 模型本身就是生成模型（imagen-*/veo-*/gemini-*-image）
+                // 就用它；聊天模型则用原生默认生成模型
+                if (selfGen) p.model.trim().removePrefix("models/")
+                else if (video) VEO_MODEL else GEMINI_IMAGE_MODEL
+            } else {
+                MediaGenSupport.routeModel(p.baseUrl, p.model, video)
+                    ?: return@mapNotNull null
+            }
             val state = if (video) p.caps.videoGen else p.caps.imageGen
             // 检测实证不支持的配置不走（除非模型本身就是生成模型，
             // 那多半是旧检测误判，值得再试一次）
-            val selfGen = if (video) MediaGenSupport.isVideoModel(p.model)
-                else MediaGenSupport.isImageModel(p.model)
             if (state == ModelCapabilities.NO && !selfGen)
                 return@mapNotNull null
             val score = when {
                 selfGen -> 0
+                // 原生默认模型多半要开计费/免费额度为 0，排在
+                // 免费路由后面兜底；只有它时照样能生成
+                native -> 4
                 p.id == currentId -> 1
-                "bigmodel.cn" in p.baseUrl -> 2
+                HostGuard.isZhipu(p.baseUrl) -> 2
                 else -> 3
             }
-            score to Route(p.id, p.name, p.baseUrl, key, model, state)
+            score to Route(p.id, p.name, p.baseUrl, key, model, state,
+                nativeGemini = native)
         }
         return candidates.minByOrNull { it.first }?.second
     }
@@ -105,8 +140,9 @@ object MediaGen {
     fun noRouteText(video: Boolean): String =
         "现在没有能" + (if (video) "生成视频" else "生成图片") +
             "的模型配置，未生成。去设置→模型配置填一家支持生成的供应商密钥" +
-            "（智谱 cogview/cogvideo 有免费档），或把模型改成生成模型" +
-            "（如 cogview-3-flash）再点「测能力」确认。"
+            "（智谱 cogview/cogvideo 有免费档，Gemini 原生配置也能生" +
+            (if (video) "视频（Veo，多半要开计费）" else "图") +
+            "），或把模型改成生成模型（如 cogview-3-flash）再点「测能力」确认。"
 
     // ---- 描述里的人话参数：竖版/横版/方形、几秒 ----
 
@@ -145,7 +181,10 @@ object MediaGen {
         "用「" + route.profileName + "」的 " + route.model +
             (if (video) " 生成视频" else " 生成图片") +
             aspectText(prompt, video) +
-            "（可能扣额度/费用，免费档除外）：\n" + prompt.take(300) +
+            "（可能扣额度/费用，免费档除外" +
+            (if (route.nativeGemini)
+                "；Gemini 原生生成多半要开计费，免费额度可能为 0" else "") +
+            "）：\n" + prompt.take(300) +
             (if (prompt.length > 300) "…（共 " + prompt.length + " 字）" else "") +
             if (video) "\n视频一般等 1~5 分钟，进度会实时显示；点停止只是停等，" +
                 "任务留着，说「继续生成视频」接着等，不重复扣费。"
@@ -205,6 +244,7 @@ object MediaGen {
     private fun generateImage(
         ctx: Context, route: Route, prompt: String
     ): Outcome {
+        if (route.nativeGemini) return generateImageNative(ctx, route, prompt)
         val base = normalizeModelBaseUrl(route.base)
         val aspect = aspectOf(prompt)
         val body = JSONObject().put("model", route.model)
@@ -212,21 +252,21 @@ object MediaGen {
         val optional = mutableListOf<String>()
         // 尺寸按供应商认的参数名带；不认会在下面去掉重试，不整单失败
         when {
-            "api.openai.com" in base -> {
+            HostGuard.isOpenAi(base) -> {
                 body.put("size", when (aspect) {
                     Aspect.PORTRAIT -> "1024x1536"
                     Aspect.LANDSCAPE -> "1536x1024"
                     else -> "1024x1024"
                 }); optional += "size"
             }
-            "siliconflow" in base -> {
+            HostGuard.isSiliconFlow(base) -> {
                 body.put("image_size", when (aspect) {
                     Aspect.PORTRAIT -> "768x1024"
                     Aspect.LANDSCAPE -> "1024x768"
                     else -> "1024x1024"
                 }); optional += "image_size"
             }
-            "bigmodel.cn" in base -> {
+            HostGuard.isZhipu(base) -> {
                 if (aspect != null) {
                     body.put("size", when (aspect) {
                         Aspect.PORTRAIT -> "768x1024"
@@ -235,7 +275,7 @@ object MediaGen {
                     }); optional += "size"
                 }
             }
-            "volces.com" in base -> Unit // 方舟尺寸形状不一，只靠描述词
+            HostGuard.isArk(base) -> Unit // 方舟尺寸形状不一，只靠描述词
             else -> if (aspect != null) {
                 body.put("size", when (aspect) {
                     Aspect.PORTRAIT -> "768x1024"
@@ -277,18 +317,153 @@ object MediaGen {
             else -> return Outcome(false,
                 "生成失败：接口没返回图片，未生成")
         }
-        try {
-            val ext = sniffImageExt(tmp)
-            progress("正在存到相册…")
-            val saved = saveToGallery(ctx, tmp, video = false, ext = ext)
-                ?: return Outcome(false, "图片生成了但没存上，检查存储权限")
-            return Outcome(true, "图片已生成，用 " + route.model +
-                "，存到相册 Aperio 文件夹：" + saved.first +
-                "\n描述：" + prompt.take(120) +
-                marker(false, saved.second))
-        } finally {
-            runCatching { tmp.delete() }
+        return finishImage(ctx, route, prompt, tmp)
+    }
+
+    /** 图片临时文件 → 相册，成功带标记；临时文件用完必删。 */
+    private fun finishImage(
+        ctx: Context, route: Route, prompt: String, tmp: File
+    ): Outcome = try {
+        val ext = sniffImageExt(tmp)
+        progress("正在存到相册…")
+        val saved = saveToGallery(ctx, tmp, video = false, ext = ext)
+        if (saved == null) Outcome(false, "图片生成了但没存上，检查存储权限")
+        else Outcome(true, "图片已生成，用 " + route.model +
+            "，存到相册 Aperio 文件夹：" + saved.first +
+            "\n描述：" + prompt.take(120) +
+            marker(false, saved.second))
+    } finally {
+        runCatching { tmp.delete() }
+    }
+
+    /**
+     * Gemini 原生生图：imagen-* 走 :predict，其余（gemini-*-image
+     * 默认模型）走 generateContent。只用 x-goog-api-key；
+     * 版式参数被接口挑刺（400）时去掉重试一次，400 说明没受理、
+     * 不会重复扣费。没拿到图片数据一律明说未生成。
+     */
+    private fun generateImageNative(
+        ctx: Context, route: Route, prompt: String
+    ): Outcome {
+        val nativeBase = GeminiNative.nativeBase(route.base)
+        val model = route.model.trim().removePrefix("models/")
+        val aspect = aspectOf(prompt)
+        val aspectRatio = when (aspect) {
+            Aspect.PORTRAIT -> "9:16"
+            Aspect.LANDSCAPE -> "16:9"
+            Aspect.SQUARE -> "1:1"
+            null -> null
         }
+        progress("正在生成图片（" + model + "）…")
+        val b64: String
+        if (model.lowercase().startsWith("imagen")) {
+            fun body(withAspect: Boolean) = JSONObject()
+                .put("instances", JSONArray().put(
+                    JSONObject().put("prompt", prompt)))
+                .put("parameters", JSONObject().put("sampleCount", 1)
+                    .apply {
+                        if (withAspect && aspectRatio != null)
+                            put("aspectRatio", aspectRatio)
+                    })
+            var (code, text) = postNative(
+                nativeBase + "/models/" + model + ":predict",
+                route.key, body(true))
+            if (code in listOf(400, 422) && aspectRatio != null &&
+                !aborted()) {
+                progress("接口不认版式参数，去掉后重试…")
+                val retry = postNative(
+                    nativeBase + "/models/" + model + ":predict",
+                    route.key, body(false))
+                code = retry.first; text = retry.second
+            }
+            if (aborted()) return stoppedOutcome(false)
+            if (code !in 200..299) return httpFail(code, text, "图片")
+            val json = runCatching { JSONObject(text) }.getOrNull()
+                ?: return Outcome(false, "生成失败：接口返回看不懂，未生成")
+            val prediction = json.optJSONArray("predictions")
+                ?.optJSONObject(0)
+            val filtered = prediction?.optString("raiFilteredReason")
+                .orEmpty().ifBlank {
+                    json.optString("raiFilteredReason") }
+            b64 = prediction?.optString("bytesBase64Encoded").orEmpty()
+            if (b64.isBlank()) return Outcome(false,
+                "生成失败：Imagen 没返回图片，未生成" +
+                    if (filtered.isNotBlank())
+                        "（被安全过滤：" + filtered.take(120) + "）" else "")
+        } else {
+            fun body(withAspect: Boolean): JSONObject {
+                val config = JSONObject().put("responseModalities",
+                    JSONArray().put("TEXT").put("IMAGE"))
+                if (withAspect && aspectRatio != null) {
+                    config.put("imageConfig", JSONObject()
+                        .put("aspectRatio", aspectRatio))
+                }
+                return JSONObject()
+                    .put("contents", JSONArray().put(JSONObject()
+                        .put("role", "user").put("parts", JSONArray()
+                            .put(JSONObject().put("text", prompt)))))
+                    .put("generationConfig", config)
+            }
+            var (code, text) = postNative(
+                nativeBase + "/models/" + model + ":generateContent",
+                route.key, body(true))
+            if (code in listOf(400, 422) && aspectRatio != null &&
+                !aborted()) {
+                progress("接口不认版式参数，去掉后重试…")
+                val retry = postNative(
+                    nativeBase + "/models/" + model + ":generateContent",
+                    route.key, body(false))
+                code = retry.first; text = retry.second
+            }
+            if (aborted()) return stoppedOutcome(false)
+            if (code !in 200..299) return httpFail(code, text, "图片")
+            val json = runCatching { JSONObject(text) }.getOrNull()
+                ?: return Outcome(false, "生成失败：接口返回看不懂，未生成")
+            val block = json.optJSONObject("promptFeedback")
+                ?.optString("blockReason").orEmpty()
+            if (block.isNotBlank() &&
+                block != "BLOCK_REASON_UNSPECIFIED") {
+                return Outcome(false,
+                    "生成失败：Gemini 拦截了这次请求（" + block +
+                        "），换个说法再试，未生成")
+            }
+            val parts = json.optJSONArray("candidates")
+                ?.optJSONObject(0)?.optJSONObject("content")
+                ?.optJSONArray("parts")
+            var image = ""
+            val replyText = StringBuilder()
+            if (parts != null) {
+                for (i in 0 until parts.length()) {
+                    val part = parts.optJSONObject(i) ?: continue
+                    val inline = part.optJSONObject("inlineData")
+                        ?: part.optJSONObject("inline_data")
+                    val data = inline?.optString("data").orEmpty()
+                    if (data.isNotBlank() && image.isEmpty()) image = data
+                    val t = part.optString("text")
+                    if (t.isNotEmpty() &&
+                        !part.optBoolean("thought", false))
+                        replyText.append(t)
+                }
+            }
+            b64 = image
+            if (b64.isBlank()) return Outcome(false,
+                "生成失败：Gemini 没返回图片，未生成" +
+                    if (replyText.isNotBlank())
+                        "。模型回复：" + replyText.toString().take(200)
+                    else "")
+        }
+        if (aborted()) return stoppedOutcome(false)
+        // base64 限长：约 25MB 图片封顶，超了不解码不占内存
+        if (b64.length > 36_000_000) return Outcome(false,
+            "生成失败：图片数据太大，未保存")
+        val bytes = runCatching {
+            android.util.Base64.decode(b64, android.util.Base64.DEFAULT)
+        }.getOrNull()?.takeIf { it.isNotEmpty() }
+            ?: return Outcome(false, "生成失败：图片数据解不开，未保存")
+        val tmp = File(ctx.cacheDir, "mediagen-img-" +
+            System.currentTimeMillis() + ".bin")
+            .apply { writeBytes(bytes) }
+        return finishImage(ctx, route, prompt, tmp)
     }
 
     private fun sniffImageExt(file: File): String {
@@ -370,10 +545,15 @@ object MediaGen {
         if (key.isBlank()) return Outcome(false,
             "视频任务还在（任务号 " + p.taskId + "），但原来那份配置" +
                 "找不到了或没密钥，查不了；去模型配置补回密钥再说继续生成视频")
+        // Veo 待续任务号是 operation 名（带 /operations/），
+        // 续等时按原生通道查，不把 AQ. 密钥当 Bearer 发
+        val native = GeminiNative.isNative(p.base, key, p.model) ||
+            "/operations/" in p.taskId
         val route = Route(p.profileId, prof?.name ?: "原配置",
-            p.base, key, p.model, "")
+            p.base, key, p.model, "", nativeGemini = native)
         val outcome = try {
-            pollVideo(ctx, route, p.prompt, p.taskId)
+            if (native) pollVideoNative(ctx, route, p.prompt, p.taskId)
+            else pollVideo(ctx, route, p.prompt, p.taskId)
         } catch (_: Exception) {
             if (aborted()) stoppedOutcome(true)
             else Outcome(false, "查视频任务失败，检查网络后再说继续生成视频")
@@ -385,6 +565,7 @@ object MediaGen {
     private fun generateVideo(
         ctx: Context, route: Route, prompt: String
     ): Outcome {
+        if (route.nativeGemini) return generateVideoNative(ctx, route, prompt)
         val base = normalizeModelBaseUrl(route.base)
         val aspect = aspectOf(prompt)
         val duration = durationOf(prompt)
@@ -392,7 +573,7 @@ object MediaGen {
         val body: JSONObject
         val optional = mutableListOf<String>()
         when {
-            "volces.com" in base -> {
+            HostGuard.isArk(base) -> {
                 submitUrl = base + "/contents/generations/tasks"
                 // 方舟把版式/时长写在文本参数里
                 var text = prompt
@@ -407,7 +588,7 @@ object MediaGen {
                     .put("content", JSONArray().put(JSONObject()
                         .put("type", "text").put("text", text)))
             }
-            "api.openai.com" in base -> {
+            HostGuard.isOpenAi(base) -> {
                 submitUrl = base + "/videos"
                 body = JSONObject().put("model", route.model)
                     .put("prompt", prompt)
@@ -471,8 +652,8 @@ object MediaGen {
     ): Outcome {
         val base = normalizeModelBaseUrl(route.base)
         val pollUrl = when {
-            "volces.com" in base -> base + "/contents/generations/tasks/" + taskId
-            "api.openai.com" in base -> base + "/videos/" + taskId
+            HostGuard.isArk(base) -> base + "/contents/generations/tasks/" + taskId
+            HostGuard.isOpenAi(base) -> base + "/videos/" + taskId
             else -> base + "/async-result/" + taskId
         }
         val startedAt = loadPending(ctx)?.createdAt
@@ -528,7 +709,7 @@ object MediaGen {
             if (status in setOf("success", "succeeded", "completed",
                     "complete", "done")) {
                 // OpenAI 形状：成品要去 /content 下
-                if ("api.openai.com" in base)
+                if (HostGuard.isOpenAi(base))
                     return saveVideo(ctx, route, prompt,
                         base + "/videos/" + taskId + "/content", route.key)
                 clearPending(ctx)
@@ -540,7 +721,160 @@ object MediaGen {
             taskId + "；过会儿说「继续生成视频」接着等，不重复扣费")
     }
 
+    /**
+     * Veo 生视频：POST :predictLongRunning 提交长任务，
+     * operation 名先存待续再轮询（停掉/杀进程/超时都能接着等，
+     * 不重复提交扣费）。版式/时长参数被挑刺（400）去掉重试一次。
+     */
+    private fun generateVideoNative(
+        ctx: Context, route: Route, prompt: String
+    ): Outcome {
+        val nativeBase = GeminiNative.nativeBase(route.base)
+        val model = route.model.trim().removePrefix("models/")
+        val aspect = aspectOf(prompt)
+        val duration = durationOf(prompt)
+        fun body(withParams: Boolean): JSONObject {
+            val params = JSONObject()
+            if (withParams) {
+                // Veo 只认 16:9 / 9:16，方形不硬塞参数
+                when (aspect) {
+                    Aspect.PORTRAIT -> params.put("aspectRatio", "9:16")
+                    Aspect.LANDSCAPE -> params.put("aspectRatio", "16:9")
+                    else -> Unit
+                }
+                // Veo 时长档位 4/6/8 秒，就近靠档
+                if (duration != null) params.put("durationSeconds",
+                    when {
+                        duration <= 4 -> 4
+                        duration <= 6 -> 6
+                        else -> 8
+                    })
+            }
+            return JSONObject()
+                .put("instances", JSONArray().put(
+                    JSONObject().put("prompt", prompt)))
+                .put("parameters", params)
+        }
+        val hasParams = aspect == Aspect.PORTRAIT ||
+            aspect == Aspect.LANDSCAPE || duration != null
+        progress("正在提交视频任务（" + model + "）…")
+        var (code, text) = postNative(
+            nativeBase + "/models/" + model + ":predictLongRunning",
+            route.key, body(true))
+        if (code in listOf(400, 422) && hasParams && !aborted()) {
+            progress("接口不认版式/时长参数，去掉后重试…")
+            val retry = postNative(
+                nativeBase + "/models/" + model + ":predictLongRunning",
+                route.key, body(false))
+            code = retry.first; text = retry.second
+        }
+        if (aborted()) return stoppedOutcome(true)
+        if (code !in 200..299) return httpFail(code, text, "视频")
+        val json = runCatching { JSONObject(text) }.getOrNull()
+            ?: return Outcome(false, "生成失败：接口返回看不懂，未生成")
+        val operation = json.optString("name").trim()
+        if (operation.isBlank() || operation.length > 500)
+            return Outcome(false,
+                "生成失败：接口没给任务号（operation），未生成")
+        savePending(ctx, PendingVideo(route.profileId, route.base,
+            route.model, operation, prompt, System.currentTimeMillis()))
+        return pollVideoNative(ctx, route, prompt, operation)
+    }
+
+    /**
+     * 轮询 Veo operation：GET /v1beta/{operation}，done 前接着等，
+     * done 带 error 明说失败，done 带视频 uri 带密钥下载。
+     * 形状对不上（done 了却没 uri）明说未保存，不假成功。
+     */
+    private fun pollVideoNative(
+        ctx: Context, route: Route, prompt: String, operation: String
+    ): Outcome {
+        val nativeBase = GeminiNative.nativeBase(route.base)
+        // operation 名只许是路径形状，防待续数据被塞成别的地址
+        if (!operation.matches(
+                Regex("[A-Za-z0-9._~/-]+")) || ".." in operation) {
+            clearPending(ctx)
+            return Outcome(false,
+                "视频任务号形状不对，已作废，未生成；重新说「生成视频…」")
+        }
+        val pollUrl = nativeBase + "/" + operation.trimStart('/')
+        val startedAt = loadPending(ctx)?.createdAt
+            ?.takeIf { it > 0 } ?: System.currentTimeMillis()
+        val deadline = System.currentTimeMillis() + 10 * 60_000L
+        var waitMs = 5_000L
+        var netFails = 0
+        while (System.currentTimeMillis() < deadline) {
+            if (aborted()) return stoppedOutcome(true)
+            val waitedSec = ((System.currentTimeMillis() - startedAt) / 1000)
+                .coerceAtLeast(0)
+            progress("生成视频中 · 已等 " + waitedSec +
+                " 秒 · 点停止可先停等")
+            var slept = 0L
+            while (slept < waitMs) {
+                if (aborted()) return stoppedOutcome(true)
+                Thread.sleep(500)
+                slept += 500
+            }
+            waitMs = when {
+                waitedSec < 60 -> 5_000L
+                waitedSec < 180 -> 8_000L
+                else -> 12_000L
+            }
+            val (pc, pt) = getNative(pollUrl, route.key)
+            if (aborted()) return stoppedOutcome(true)
+            if (pc == 401 || pc == 403)
+                return Outcome(false, "视频任务查不了：密钥不对或没权限")
+            if (pc == 404) {
+                clearPending(ctx)
+                return Outcome(false,
+                    "视频任务找不到了（可能已过期），未生成；重新说「生成视频…」")
+            }
+            if (pc == 0) {
+                if (++netFails >= 6) return Outcome(false,
+                    "网络不通，暂时查不了视频任务（任务还在）；" +
+                        "网络好了说「继续生成视频」接着等")
+                continue
+            }
+            netFails = 0
+            if (pc !in 200..299) continue // 限流/服务抖动：接着等
+            val pj = runCatching { JSONObject(pt) }.getOrNull() ?: continue
+            val error = pj.optJSONObject("error")
+            if (error != null && error.length() > 0) {
+                clearPending(ctx)
+                val detail = error.optString("message").take(160)
+                return Outcome(false, "视频生成失败，未生成" +
+                    if (detail.isNotBlank()) "：" + detail else "")
+            }
+            if (!pj.optBoolean("done", false)) continue
+            val videoResponse = pj.optJSONObject("response")
+                ?.optJSONObject("generateVideoResponse")
+            val uri = videoResponse?.optJSONArray("generatedSamples")
+                ?.optJSONObject(0)?.optJSONObject("video")
+                ?.optString("uri").orEmpty()
+            if (uri.isBlank()) {
+                clearPending(ctx)
+                val filtered = videoResponse
+                    ?.optJSONArray("raiMediaFilteredReasons")
+                    ?.optString(0).orEmpty()
+                return Outcome(false,
+                    "视频说生成完了但没给下载地址，未保存" +
+                        if (filtered.isNotBlank())
+                            "（被安全过滤：" + filtered.take(120) + "）"
+                        else "（接口返回形状不认识）")
+            }
+            return saveVideo(ctx, route, prompt, uri,
+                googleKey = route.key)
+        }
+        return Outcome(false, "视频还在生成（等了 10 分钟没好）；" +
+            "过会儿说「继续生成视频」接着等，不重复扣费")
+    }
+
     private fun extractVideoUrl(json: JSONObject): String? {
+        json.optJSONObject("response")
+            ?.optJSONObject("generateVideoResponse")
+            ?.optJSONArray("generatedSamples")?.optJSONObject(0)
+            ?.optJSONObject("video")?.optString("uri")
+            ?.takeIf { it.isNotBlank() }?.let { return it }
         json.optJSONArray("video_result")?.optJSONObject(0)
             ?.optString("url")?.takeIf { it.isNotBlank() }?.let { return it }
         json.optJSONObject("content")?.optString("video_url")
@@ -554,11 +888,11 @@ object MediaGen {
 
     private fun saveVideo(
         ctx: Context, route: Route, prompt: String, url: String,
-        authKey: String = ""
+        authKey: String = "", googleKey: String = ""
     ): Outcome {
         progress("视频好了，正在下载…")
         val tmp = downloadToTemp(ctx, url, 200L * 1024 * 1024, "视频",
-            authKey)
+            authKey, googleKey)
             ?: return if (aborted()) stoppedOutcome(true)
             else Outcome(false,
                 "视频生成了但下载不下来（太大或链接过期）；" +
@@ -592,7 +926,15 @@ object MediaGen {
             "not supported", "unsupported", "does not support",
             "model not found", "invalid model", "unknown model",
             "不支持", "模型不存在").any { it in detail.lowercase() }
+        val lowerDetail = detail.lowercase()
         return Outcome(false, when {
+            code == 403 && listOf("billing", "quota", "计费", "额度")
+                .any { it in lowerDetail } ->
+                // Gemini Imagen/Veo 常见：没开计费免费额度为 0。
+                // 不标能力✕（开了计费还能用），明说原因和出路
+                what + "生成失败：这个账号可能没开计费或免费额度为 0" +
+                    "（Gemini Imagen/Veo 常见），未生成" +
+                    if (detail.isNotBlank()) "：" + detail.take(140) else ""
             code == 401 || code == 403 ->
                 what + "生成失败：密钥不对或没权限，去模型配置检查，未生成"
             code == 429 ->
@@ -623,6 +965,10 @@ object MediaGen {
         url: String, key: String, body: JSONObject,
         optionalKeys: List<String> = emptyList()
     ): Pair<Int, String> {
+        if (!HostGuard.requireHttpsForKey(url, key)) {
+            return 0 to JSONObject().put("error", JSONObject()
+                .put("message", HostGuard.KEY_NOT_SENT_TEXT)).toString()
+        }
         fun once(b: JSONObject): Pair<Int, String> {
             val req = Request.Builder().url(url)
                 .header("Authorization", "Bearer " + key.trim())
@@ -660,8 +1006,54 @@ object MediaGen {
     }
 
     private fun getJson(url: String, key: String): Pair<Int, String> {
+        if (!HostGuard.requireHttpsForKey(url, key)) return 0 to ""
         val req = Request.Builder().url(url)
             .header("Authorization", "Bearer " + key.trim()).build()
+        val call = client.newCall(req)
+        val unregister = Stop.addListener { runCatching { call.cancel() } }
+        return try {
+            call.execute().use {
+                it.code to SharedHttp.limitedTruncate(it, 512 * 1024)
+            }
+        } catch (_: Exception) { 0 to "" } finally { unregister() }
+    }
+
+    /**
+     * Gemini 原生请求：只用 x-goog-api-key 头，绝不带 Bearer。
+     * 生图成品 base64 在响应里，限长放宽到 40MB 仍封顶；
+     * 点停止立刻取消在飞请求。
+     */
+    private fun postNative(
+        url: String, key: String, body: JSONObject
+    ): Pair<Int, String> {
+        if (!HostGuard.requireHttpsForKey(url, key) ||
+            !HostGuard.isGemini(url)) {
+            return 0 to JSONObject().put("error", JSONObject()
+                .put("message", HostGuard.KEY_NOT_SENT_TEXT)).toString()
+        }
+        val req = Request.Builder().url(url)
+            .header("x-goog-api-key", key.trim())
+            .post(body.toString()
+                .toRequestBody("application/json".toMediaType()))
+            .build()
+        val call = client.newCall(req)
+        val unregister = Stop.addListener { runCatching { call.cancel() } }
+        return try {
+            call.execute().use {
+                it.code to SharedHttp.limitedTruncate(it, 40 * 1024 * 1024)
+            }
+        } catch (_: Exception) {
+            if (aborted()) 0 to "" else throw RuntimeException("network")
+        } finally {
+            unregister()
+        }
+    }
+
+    private fun getNative(url: String, key: String): Pair<Int, String> {
+        if (!HostGuard.requireHttpsForKey(url, key) ||
+            !HostGuard.isGemini(url)) return 0 to ""
+        val req = Request.Builder().url(url)
+            .header("x-goog-api-key", key.trim()).build()
         val call = client.newCall(req)
         val unregister = Stop.addListener { runCatching { call.cancel() } }
         return try {
@@ -677,22 +1069,65 @@ object MediaGen {
      */
     private fun downloadToTemp(
         ctx: Context, url: String, maxBytes: Long, what: String,
-        authKey: String = ""
+        authKey: String = "", googleKey: String = ""
     ): File? {
         if (!url.startsWith("https://") && !url.startsWith("http://"))
             return null
         val tmp = File(ctx.cacheDir, "mediagen-dl-" +
             System.currentTimeMillis() + ".bin")
         return try {
-            val b = Request.Builder().url(url)
-                .header("User-Agent", "Mozilla/5.0 Aperio")
-            // 密钥只发给接口自家域名，成品链接的第三方域名不带
-            if (authKey.isNotBlank() && "api.openai.com" in url)
-                b.header("Authorization", "Bearer " + authKey.trim())
-            val call = downloadClient.newCall(b.build())
-            val unregister = Stop.addListener { runCatching { call.cancel() } }
+            // Veo 成品 uri 要带 x-goog-api-key 下载，但它会重定向到
+            // 签名存储域名：手动跟重定向，密钥只发给 Google 自家
+            // 域名，跳到第三方立刻摘掉，不把密钥漏出去
+            val dlClient = if (googleKey.isNotBlank())
+                downloadClient.newBuilder().followRedirects(false)
+                    .followSslRedirects(false).build()
+            else downloadClient
+            var currentUrl = url
+            var response: okhttp3.Response? = null
+            var redirects = 0
+            while (response == null) {
+                if (aborted()) return null
+                val b = Request.Builder().url(currentUrl)
+                    .header("User-Agent", "Mozilla/5.0 Aperio")
+                // 密钥只发给接口自家域名，成品链接的第三方域名不带
+                // 密钥只发给供应商自家 https host（精确匹配，
+                // 路径里含域名/仿冒子域名都不带）
+                if (authKey.isNotBlank() &&
+                    HostGuard.isOpenAi(currentUrl) &&
+                    HostGuard.requireHttpsForKey(currentUrl, authKey))
+                    b.header("Authorization", "Bearer " + authKey.trim())
+                if (googleKey.isNotBlank() &&
+                    HostGuard.isGemini(currentUrl) &&
+                    HostGuard.requireHttpsForKey(currentUrl, googleKey))
+                    b.header("x-goog-api-key", googleKey.trim())
+                val call = dlClient.newCall(b.build())
+                val unregister =
+                    Stop.addListener { runCatching { call.cancel() } }
+                val r = try {
+                    call.execute()
+                } finally {
+                    unregister()
+                }
+                val location = r.header("Location")
+                if (googleKey.isNotBlank() && r.code in 300..399 &&
+                    !location.isNullOrBlank() && redirects < 5) {
+                    r.close()
+                    redirects++
+                    currentUrl = runCatching {
+                        java.net.URI(currentUrl).resolve(location).toString()
+                    }.getOrDefault(location)
+                    if (!currentUrl.startsWith("https://") &&
+                        !currentUrl.startsWith("http://")) return null
+                } else {
+                    response = r
+                }
+            }
+            val resp = response
+            // 点停止直接关响应，卡在读数据也能立刻断
+            val unregister = Stop.addListener { runCatching { resp.close() } }
             try {
-                call.execute().use { r ->
+                resp.use { r ->
                     if (!r.isSuccessful) return null
                     val body = r.body ?: return null
                     val total = body.contentLength()

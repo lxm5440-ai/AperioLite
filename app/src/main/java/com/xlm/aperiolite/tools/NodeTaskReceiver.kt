@@ -22,7 +22,9 @@ class NodeTaskReceiver : BroadcastReceiver() {
             try {
                 val store = Store(ctx)
                 val addr = store.pcAddress.trim()
-                if (addr.isNotEmpty()) {
+                // 地址只认 主机:端口，防 @ 把连接码发到别的地址
+                if (com.xlm.aperiolite.core.DeviceLink
+                        .isValidPeerAddress(addr)) {
                     val client = SharedHttp.base.newBuilder()
                         .connectTimeout(10, TimeUnit.SECONDS)
                         .readTimeout(20, TimeUnit.SECONDS).build()

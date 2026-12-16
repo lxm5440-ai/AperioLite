@@ -34,12 +34,21 @@ object AutoMemory {
         Regex("^我(养了|家养了).+"),
         Regex("^我(已婚|未婚|单身|结婚了|有孩子|有个女儿|有个儿子)"),
         // 我的X是/叫Y：常用城市、猫的名字、工作等；问题/想法/生日等不记
-        Regex("^我的(?!(问题|想法|意思|手机|电话|邮箱|生日|年龄|账号|密码|天)).{1,8}(是|叫).+"),
+        Regex("^我的(?!(问题|想法|意思|电话|邮箱|年龄|账号|密码|天)).{1,8}(是|叫).+"),
         Regex("(以后|今后|下次)(请|都|要|别|不要|记得).+"),
         Regex("^(请)?(不要|别)(再)?(用|说|回复|回答|叫我).+"),
         Regex("(回复|回答|说话)(时|的时候)?(请|要|尽量|最好)?(简短|简洁|详细|用中文|不要英文|别用英文|口语)"),
         Regex("^我希望你.+"),
-        Regex("^(以后)?(你可以)?叫我.{1,12}$")
+        Regex("^(以后)?(你可以)?叫我.{1,12}$"),
+        // 生活事实扩面：家人/生日/身体/车/手机/单位/作息，长期有用
+        Regex("^我(女儿|儿子|老婆|妻子|老公|丈夫|爸爸|妈妈|父亲|母亲|哥哥|姐姐|弟弟|妹妹)(叫|是).+"),
+        Regex("^我(生日|身高|体重|属|血型)(是|在)?.+"),
+        Regex("^我(开的车|的车|车)(是|叫).+"),
+        Regex("^我(手机|用的手机|用的是).+"),
+        Regex("^我(公司|单位|工作单位)(是|在|叫).+"),
+        Regex("^我(每天|通常|一般).{0,8}(起床|睡觉|上班|下班).+"),
+        Regex("^我(搬到|搬家到|换了工作|改名叫|改名了|戒了|戒掉|不再|已经不).+"),
+        Regex("^(每次|总是|默认|必须|只能|不许|禁止|千万别|一定).+")
     )
     // 分句后没主语的后半句（「我叫小明，住在杭州」），补回「我」再存
     private val barePatterns = listOf(
@@ -165,17 +174,211 @@ object AutoMemory {
             .take(max).map { it.first }
     }
 
-    /** 喂回模型的一段话：明说可能过时、冲突以用户刚说的为准，不让旧记忆压新话。 */
+    /** 长期指令类记忆：以后/不要/回复风格/称呼等，每次都喂，不等关键词撞上。 */
+    fun isInstruction(text: String): Boolean =
+        listOf("以后", "今后", "下次", "不要", "别再", "别用", "回复", "回答",
+            "叫我", "称呼", "每次", "总是", "默认", "必须", "只能", "不许",
+            "禁止", "记得", "千万别", "希望你").any { it in text }
+
+    /**
+     * 同槽位键：新说法替换旧说法，不并存喂模型（住址/名字/家人/生日等）。
+     * 返回槽位名，null 表示不占槽位。
+     */
+    fun slotOf(text: String): String? {
+        val slots = listOf(
+            "住址" to listOf("住在", "家在", "家住", "搬到", "搬家到"),
+            "名字" to listOf("我叫", "名字是", "名字叫", "改名叫", "改名了"),
+            "称呼" to listOf("叫我", "称呼我"),
+            "回复风格" to listOf("回复简短", "回复简洁", "回复详细", "回答简短",
+                "回答简洁", "回答详细", "用中文回复", "不要英文", "别用英文"),
+            "工作" to listOf("公司是", "单位是", "工作单位", "换了工作", "在", ),
+            "女儿" to listOf("女儿叫", "女儿是"),
+            "儿子" to listOf("儿子叫", "儿子是"),
+            "配偶" to listOf("老婆叫", "妻子叫", "老公叫", "丈夫叫"),
+            "生日" to listOf("生日是", "生日在", "我的生日"),
+            "身高" to listOf("身高"),
+            "体重" to listOf("体重"),
+            "手机" to listOf("手机是", "用的手机", "我用的是"),
+            "车" to listOf("开的车", "我的车", "车是")
+        )
+        // 工作槽位只认明确说法，避免「我在」误伤别的记忆
+        if (listOf("公司是", "单位是", "工作单位", "换了工作").any { it in text } ||
+            Regex("^我在.+?(工作|上班)").containsMatchIn(text)) return "工作"
+        return slots.filter { it.first != "工作" }
+            .firstOrNull { (_, keys) -> keys.any { it in text } }?.first
+    }
+
+    /** 否定更新（我不再/戒了/已经不）：要清掉的旧记忆关键词，空表示不是这类。 */
+    fun negationSubject(text: String): String {
+        val m = Regex("^我(不再|已经不|戒了|戒掉)(.+)").find(text) ?: return ""
+        return m.groupValues[2].trim('了', '啦', '。', '，', ' ')
+            .take(8)
+    }
+
+    /** 喂回模型的一段话：长期指令每次必喂，相关事实按话题喂；冲突以刚说的为准。 */
     fun hintForModel(query: String, memories: List<MemoryItem>): String {
-        val picked = mutableListOf<String>()
-        var total = 0
-        for (item in relevant(query, memories)) {
-            if (total + item.text.length > HINT_MAX_CHARS && picked.isNotEmpty()) break
-            picked += item.text
-            total += item.text.length
+        if (memories.isEmpty()) return ""
+        // 长期指令常驻：以前只在关键词撞上时才喂，用户交代的规矩经常被模型漏掉
+        val instructions = memories.filter { isInstruction(it.text) }
+            .sortedByDescending { it.createdAt }.take(8)
+        val facts = relevant(query, memories)
+            .filter { it !in instructions }
+        val parts = mutableListOf<String>()
+        if (instructions.isNotEmpty()) {
+            var total = 0
+            val kept = mutableListOf<String>()
+            for (item in instructions) {
+                if (total + item.text.length > 420 && kept.isNotEmpty()) break
+                kept += item.text; total += item.text.length
+            }
+            parts += "用户长期指令（必须严格遵守，每次回复都按这个来；" +
+                "与用户刚说的冲突时以刚说的为准）：" + kept.joinToString("；") + "。"
         }
-        if (picked.isEmpty()) return ""
-        return "相关用户记忆（本机自动提取，可能过时，与用户刚说的冲突时以刚说的为准）：" +
-            picked.joinToString("；") + "。"
+        if (facts.isNotEmpty()) {
+            var total = 0
+            val kept = mutableListOf<String>()
+            for (item in facts) {
+                if (total + item.text.length > HINT_MAX_CHARS && kept.isNotEmpty()) break
+                kept += item.text; total += item.text.length
+            }
+            parts += "相关用户记忆（本机自动提取，可能过时，" +
+                "与用户刚说的冲突时以刚说的为准）：" + kept.joinToString("；") + "。"
+        }
+        return parts.joinToString(" ")
+    }
+}
+
+/**
+ * 延后批量提取：用户每说一句只入队立刻返回，绝不在回复前
+ * 同步提取+落盘堵回复。空闲 [IDLE_MS] 没新话（或攒满
+ * [MAX_BATCH] 句、最长等 [MAX_WAIT_MS]）才在后台线程合并
+ * 多轮一起提取。队列持久化在私有 prefs：进程被杀/应用被
+ * 清后台，重启后 [resume] 接着提取，不丢这一轮说的话。
+ * 设置关自动记忆：入队直接丢弃、已排队的一并清掉，
+ * 提取前再核一次开关，关了绝不偷偷记。
+ */
+object DeferredMemoryExtractor {
+    private const val PREFS = "lite"
+    private const val KEY_QUEUE = "memory_pending_queue"
+    private const val IDLE_MS = 6_000L
+    private const val MAX_WAIT_MS = 30_000L
+    private const val MAX_BATCH = 8
+    private const val MAX_QUEUE = 20
+    private const val MAX_TEXT = 2_000
+
+    private val lock = Any()
+    private val handler = android.os.Handler(
+        android.os.Looper.getMainLooper())
+    private var appCtx: android.content.Context? = null
+    private var firstQueuedAt = 0L
+    private var onFlushed: ((List<MemoryItem>) -> Unit)? = null
+    private val flushRunnable = Runnable { flush() }
+
+    /** 入队一句用户原话：只写队列+重置空闲计时，不提取。
+     *  [callback] 在提取落盘后回主线程刷界面记忆清单。 */
+    fun enqueue(ctx: android.content.Context, text: String,
+                callback: ((List<MemoryItem>) -> Unit)? = null) {
+        val clean = text.trim().take(MAX_TEXT)
+        if (clean.isEmpty()) return
+        synchronized(lock) {
+            appCtx = ctx.applicationContext
+            if (callback != null) onFlushed = callback
+            val store = Store(ctx)
+            if (!store.autoMemory) return
+            val queue = loadQueue(ctx).toMutableList()
+            queue += clean
+            saveQueue(ctx, queue.takeLast(MAX_QUEUE))
+            if (firstQueuedAt == 0L)
+                firstQueuedAt = System.currentTimeMillis()
+            scheduleLocked(queue.size)
+        }
+    }
+
+    /** 应用启动时调：上次没提取完的队列接着排空闲提取。 */
+    fun resume(ctx: android.content.Context,
+               callback: ((List<MemoryItem>) -> Unit)? = null) {
+        synchronized(lock) {
+            appCtx = ctx.applicationContext
+            if (callback != null) onFlushed = callback
+            val queue = loadQueue(ctx)
+            if (queue.isEmpty()) return
+            if (!Store(ctx).autoMemory) {
+                saveQueue(ctx, emptyList()); return
+            }
+            if (firstQueuedAt == 0L)
+                firstQueuedAt = System.currentTimeMillis()
+            scheduleLocked(queue.size)
+        }
+    }
+
+    /** 关自动记忆时调：排队未提取的全部作废，不留尾巴。 */
+    fun cancelPending(ctx: android.content.Context) {
+        synchronized(lock) {
+            handler.removeCallbacks(flushRunnable)
+            firstQueuedAt = 0L
+            saveQueue(ctx, emptyList())
+        }
+    }
+
+    private fun scheduleLocked(queueSize: Int) {
+        handler.removeCallbacks(flushRunnable)
+        val waited = System.currentTimeMillis() - firstQueuedAt
+        val delay = when {
+            queueSize >= MAX_BATCH -> 0L
+            waited >= MAX_WAIT_MS -> 0L
+            else -> minOf(IDLE_MS, MAX_WAIT_MS - waited)
+        }
+        handler.postDelayed(flushRunnable, delay)
+    }
+
+    /** 后台合并提取整队：提取+落盘不在主线程、不堵回复。 */
+    private fun flush() {
+        val ctx: android.content.Context
+        val batch: List<String>
+        val callback: ((List<MemoryItem>) -> Unit)?
+        synchronized(lock) {
+            ctx = appCtx ?: return
+            batch = loadQueue(ctx)
+            // 先清队列再提取：提取期间新入队的是下一批，不混
+            saveQueue(ctx, emptyList())
+            firstQueuedAt = 0L
+            callback = onFlushed
+        }
+        if (batch.isEmpty()) return
+        Thread({
+            val updated = runCatching {
+                val store = Store(ctx)
+                // 排队期间用户关了自动记忆：整批作废不记
+                if (!store.autoMemory) null else store.addMemories(
+                    batch.flatMap { AutoMemory.extract(it) }
+                        .distinctBy { AutoMemory.normalize(it) },
+                    respectDeleted = false)
+            }.getOrNull()
+            if (updated != null && callback != null)
+                handler.post { callback(updated) }
+        }, "ap2-memory-extract").apply { isDaemon = true }.start()
+    }
+
+    private fun loadQueue(ctx: android.content.Context): List<String> =
+        try {
+            val a = org.json.JSONArray(
+                ctx.getSharedPreferences(PREFS,
+                    android.content.Context.MODE_PRIVATE)
+                    .getString(KEY_QUEUE, "[]") ?: "[]")
+            (0 until a.length()).mapNotNull {
+                (a.opt(it) as? String)?.takeIf { t -> t.isNotBlank() }
+            }
+        } catch (_: Exception) { emptyList() }
+
+    private fun saveQueue(ctx: android.content.Context,
+                          queue: List<String>) {
+        runCatching {
+            ctx.getSharedPreferences(PREFS,
+                android.content.Context.MODE_PRIVATE)
+                // commit 同步落盘：apply 异步写完前进程被杀，
+                // 这一轮的话就丢了；队列很小，不堵界面
+                .edit().putString(KEY_QUEUE,
+                    org.json.JSONArray(queue).toString()).commit()
+        }
     }
 }

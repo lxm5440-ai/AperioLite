@@ -4,4 +4,6 @@
     <cache-path name="camera" path="camera/"/>
     <!-- 增量更新下载/合成好的新版包：交给系统安装器覆盖安装 -->
     <cache-path name="update" path="update/"/>
+    <!-- 打开/分享手机存储里的文件直达原文件 -->
+    <external-path name="storage" path="."/>
 </paths>

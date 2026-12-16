@@ -1,0 +1,613 @@
+package com.xlm.aperiolite.core
+
+import android.content.Context
+import android.content.Intent
+import android.net.Uri
+import org.json.JSONArray
+import org.json.JSONObject
+import java.io.File
+import java.util.UUID
+
+/**
+ * 通用浏览器自动化（模型在网页里点击/填表/滚动，登录后连续操作）。
+ *
+ * 通用浏览器在独立进程（:browser_general）+ 独立数据目录（general），
+ * 主进程的工具摸不到它的 WebView，所以走跨进程命令队列：
+ * 工具把命令写成应用私有目录里的文件（临时文件+改名，原子落盘），
+ * 拉起通用浏览器到前台（用户看得见、可随时接管），浏览器进程轮询
+ * 认领命令（改名防重复执行）、在自己的 WebView 里执行、把结果写回
+ * 结果文件，工具轮询结果文件等回传，超时明说并写取消标记，
+ * 过期/被取消的命令浏览器直接丢弃，不会事后偷偷执行。
+ *
+ * 登录态就是通用浏览器自己的 Cookie：用户手动登一次（验证码/扫码
+ * 也由用户在前台完成），之后模型多步操作共用同一登录态，不用重登。
+ *
+ * 密码等敏感值不进命令文件：只经 Intent 送进浏览器进程内存，
+ * 用完即删；结果/快照永不回显任何输入框的值（只报已填/空），
+ * 本文件不打日志。JS 注入时所有用户字符串都经 JSONObject.quote
+ * 转义成字符串字面量，不拼裸文本，防注入。
+ */
+object BrowserAutomation {
+
+    const val EXTRA_CMD_ID = "browser_auto_cmd_id"
+    const val EXTRA_SENSITIVE_VALUE = "browser_auto_sensitive_value"
+
+    private const val DIR = "browser_automation"
+    private const val MAX_VALUE_LEN = 4000
+    private const val MAX_TARGET_LEN = 500
+    private const val MAX_RESULT_LEN = 8000
+    private const val CLEANUP_AGE_MS = 10 * 60 * 1000L
+
+    val ACTIONS = setOf("open", "read", "click", "fill", "scroll", "back", "reload")
+
+    data class Outcome(
+        val ok: Boolean, val text: String,
+        val url: String = "", val title: String = ""
+    )
+
+    /** 一条命令。sensitive 时 value 为空，真值只在浏览器进程内存里。 */
+    data class Command(
+        val id: String, val action: String, val url: String,
+        val targetText: String, val selector: String, val value: String,
+        val sensitive: Boolean, val submit: Boolean,
+        val direction: String, val amount: Int,
+        val timeoutMs: Long, val createdAt: Long
+    )
+
+    // ---------- 工具侧（主进程） ----------
+
+    /**
+     * 执行一条命令并等结果。run 在后台线程调用，这里阻塞轮询；
+     * 用户点停止立刻放弃等待并写取消标记（命令若已被浏览器认领
+     * 并正在执行，那一下可能已经生效，结果里明说）。
+     */
+    fun execute(
+        ctx: Context, action: String, url: String = "",
+        targetText: String = "", selector: String = "", value: String = "",
+        sensitive: Boolean = false, submit: Boolean = false,
+        direction: String = "", amount: Int = 0, timeoutMs: Long = 0
+    ): Outcome {
+        if (action !in ACTIONS)
+            return Outcome(false, "不认识的网页动作「$action」，未执行")
+        val cleanUrl = if (action == "open") {
+            normalizeUrl(url) ?: return Outcome(false,
+                "网址不合规（只打开 http/https 网址，且不能带账号密码），未打开：" +
+                    url.trim().take(120))
+        } else ""
+        if (value.length > MAX_VALUE_LEN)
+            return Outcome(false, "要填的内容太长（超过 $MAX_VALUE_LEN 字），未执行")
+        if ((action == "click" || action == "fill") &&
+            targetText.isBlank() && selector.isBlank())
+            return Outcome(false,
+                if (action == "click") "没说清点哪个按钮/链接，未点击"
+                else "没说清填哪个输入框，未填写")
+        val timeout = when {
+            timeoutMs > 0 -> timeoutMs.coerceIn(5_000, 60_000)
+            action == "open" -> 35_000L
+            else -> 25_000L
+        }
+        val id = UUID.randomUUID().toString()
+        val cmd = JSONObject()
+            .put("id", id).put("action", action).put("url", cleanUrl)
+            .put("targetText", targetText.trim().take(MAX_TARGET_LEN))
+            .put("selector", selector.trim().take(MAX_TARGET_LEN))
+            // 敏感值不落盘：命令文件里只留标记，真值走 Intent 内存
+            .put("value", if (sensitive) "" else value)
+            .put("sensitive", sensitive).put("submit", submit)
+            .put("direction", direction).put("amount", amount)
+            .put("timeoutMs", timeout)
+            .put("createdAt", System.currentTimeMillis())
+        val dir = dir(ctx)
+        if (!writeAtomic(File(dir, "cmd_$id.json"), cmd.toString()))
+            return Outcome(false, "命令写不进去，未执行，稍后再试")
+        // 拉起通用浏览器到前台：没开就新开（登录态在 Cookie 里），
+        // 已开就复用同一实例同一页面，不新开窗口丢现场
+        val launch = Intent(ctx,
+            com.xlm.aperiolite.ui.GeneralBrowserActivity::class.java)
+            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or
+                Intent.FLAG_ACTIVITY_CLEAR_TOP or
+                Intent.FLAG_ACTIVITY_SINGLE_TOP)
+            .putExtra(EXTRA_CMD_ID, id)
+        if (sensitive) launch.putExtra(EXTRA_SENSITIVE_VALUE, value)
+        val launched = runCatching { ctx.startActivity(launch) }.isSuccess
+        if (!launched) {
+            File(dir, "cmd_$id.json").delete()
+            return Outcome(false, "通用浏览器打不开，未执行")
+        }
+        val resultFile = File(dir, "result_$id.json")
+        val deadline = System.currentTimeMillis() + timeout
+        while (System.currentTimeMillis() < deadline) {
+            if (Stop.shouldAbort()) {
+                cancel(ctx, id)
+                return Outcome(false,
+                    "已停止等待网页结果。命令若已被浏览器执行，那一下可能已生效，" +
+                        "看一眼通用浏览器当前页面确认")
+            }
+            if (resultFile.isFile) {
+                val raw = runCatching { resultFile.readText() }.getOrDefault("")
+                resultFile.delete()
+                File(dir, "cancel_$id").delete()
+                val o = runCatching { JSONObject(raw) }.getOrNull()
+                    ?: return Outcome(false, "网页结果读不出来，未确认是否执行成功")
+                return Outcome(
+                    o.optBoolean("ok"),
+                    o.optString("text").take(MAX_RESULT_LEN)
+                        .ifBlank { "网页没回内容" },
+                    o.optString("url"), o.optString("title"))
+            }
+            Thread.sleep(150)
+        }
+        cancel(ctx, id)
+        return Outcome(false,
+            "网页操作超时（等了 ${timeout / 1000} 秒没回结果）：页面可能没加载完、" +
+                "被验证码/登录拦住，或浏览器被切到后台。通用浏览器在前台，" +
+                "手动看一眼；登录态保留着，处理完再说「读当前网页」继续")
+    }
+
+    /**
+     * 连续多步：同一次调用里按顺序执行（打开→填账号→填密码→点登录），
+     * 任一步失败就停下明说停在哪一步，不硬闯后面的步骤。
+     * steps 每项形状同 execute 参数：action/url/text/selector/field/
+     * value/sensitive/submit/direction/amount。最多 8 步。
+     */
+    fun executeSteps(ctx: Context, steps: JSONArray): Outcome {
+        if (steps.length() == 0)
+            return Outcome(false, "没有要执行的网页步骤")
+        if (steps.length() > 8)
+            return Outcome(false,
+                "一次最多连做 8 步（给了 ${steps.length()} 步），拆开再发，未执行")
+        val progress = StringBuilder()
+        var last: Outcome? = null
+        for (i in 0 until steps.length()) {
+            if (Stop.shouldAbort())
+                return Outcome(false, "已停止，停在第 ${i + 1} 步之前。\n$progress")
+            val s = steps.optJSONObject(i)
+                ?: return Outcome(false, "第 ${i + 1} 步格式不对，未执行。\n$progress")
+            val action = s.optString("action").trim()
+            val field = s.optString("field").trim()
+            val target = s.optString("text").trim().ifEmpty { field }
+            // 字段名带密码字样自动按敏感处理，模型忘了标也不落盘
+            val sensitive = s.optBoolean("sensitive") ||
+                listOf("密码", "password", "passwd", "pwd")
+                    .any { it in field.lowercase() || it in target.lowercase() }
+            val out = execute(
+                ctx, action,
+                url = s.optString("url"),
+                targetText = target,
+                selector = s.optString("selector"),
+                value = s.optString("value"),
+                sensitive = sensitive,
+                submit = s.optBoolean("submit"),
+                direction = s.optString("direction"),
+                amount = s.optInt("amount", 0))
+            last = out
+            val head = out.text.lineSequence().firstOrNull().orEmpty()
+            progress.append("第 ${i + 1} 步 $action：")
+                .append(if (out.ok) "成" else "败").append(" - ")
+                .append(head.take(160)).append("\n")
+            if (!out.ok) return Outcome(false,
+                "网页多步操作停在第 ${i + 1} 步（$action）：\n$progress\n" +
+                    out.text.take(MAX_RESULT_LEN), out.url, out.title)
+        }
+        val done = last ?: return Outcome(false, "没有要执行的网页步骤")
+        return Outcome(true,
+            "网页多步操作 ${steps.length()} 步全部完成：\n$progress\n" +
+                done.text.take(MAX_RESULT_LEN), done.url, done.title)
+    }
+
+    /** 超时/停止：删掉还没被认领的命令 + 写取消标记，防事后偷偷执行。 */
+    private fun cancel(ctx: Context, id: String) {
+        val dir = dir(ctx)
+        File(dir, "cmd_$id.json").delete()
+        writeAtomic(File(dir, "cancel_$id"), "1")
+    }
+
+    // ---------- 浏览器侧（通用浏览器进程） ----------
+
+    /** 看一眼最旧的待办命令（不认领）：敏感值还没送到时先等一等。 */
+    fun peekPending(ctx: Context): Command? {
+        val files = dir(ctx).listFiles { f ->
+            f.name.startsWith("cmd_") && f.name.endsWith(".json")
+        }?.sortedBy { it.lastModified() } ?: return null
+        for (f in files) {
+            val cmd = parseCommand(runCatching { f.readText() }.getOrDefault(""))
+            if (cmd == null) { f.delete(); continue }
+            if (isCancelled(ctx, cmd.id) || isExpired(cmd)) {
+                f.delete(); File(dir(ctx), "cancel_" + cmd.id).delete()
+                continue
+            }
+            return cmd
+        }
+        return null
+    }
+
+    /** 认领：改名成 .running，别的轮询/重启不会重复执行同一条。 */
+    fun claim(ctx: Context, cmd: Command): Boolean {
+        val dir = dir(ctx)
+        val src = File(dir, "cmd_" + cmd.id + ".json")
+        val dst = File(dir, "cmd_" + cmd.id + ".running")
+        if (dst.exists()) return false
+        return src.renameTo(dst)
+    }
+
+    fun isCancelled(ctx: Context, id: String): Boolean =
+        File(dir(ctx), "cancel_$id").exists()
+
+    /** 执行完收尾：删认领文件和取消标记，敏感值由调用方清内存。 */
+    fun finishClaim(ctx: Context, id: String) {
+        val dir = dir(ctx)
+        File(dir, "cmd_$id.running").delete()
+        File(dir, "cmd_$id.json").delete()
+        File(dir, "cancel_$id").delete()
+    }
+
+    fun writeResult(ctx: Context, id: String, ok: Boolean, text: String,
+                    url: String = "", title: String = "") {
+        val o = JSONObject().put("ok", ok)
+            .put("text", text.take(MAX_RESULT_LEN))
+            .put("url", redactUrl(url)).put("title", title.take(200))
+            .put("at", System.currentTimeMillis())
+        writeAtomic(File(dir(ctx), "result_$id.json"), o.toString())
+    }
+
+    /** 清掉陈旧文件（进程被杀留下的结果/取消/认领残留），不碰待办命令。 */
+    fun cleanup(ctx: Context) {
+        val now = System.currentTimeMillis()
+        dir(ctx).listFiles()?.forEach { f ->
+            val stale = now - f.lastModified() > CLEANUP_AGE_MS
+            if (stale && !f.name.endsWith(".json")) f.delete()
+            else if (stale && f.name.startsWith("result_")) f.delete()
+            else if (f.name.contains(".tmp")) f.delete()
+        }
+    }
+
+    private fun isExpired(cmd: Command): Boolean =
+        System.currentTimeMillis() > cmd.createdAt + cmd.timeoutMs + 10_000
+
+    private fun parseCommand(raw: String): Command? {
+        val o = runCatching { JSONObject(raw) }.getOrNull() ?: return null
+        val id = o.optString("id")
+        val action = o.optString("action")
+        // id 会拼进 cmd_/result_/cancel_ 文件名：只认 UUID 形状，
+        // 防 ../ 穿越到命令目录外
+        if (!id.matches(Regex(
+                "[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-" +
+                    "[0-9a-fA-F]{4}-[0-9a-fA-F]{12}")) ||
+            action !in ACTIONS) return null
+        return Command(
+            id, action, o.optString("url"), o.optString("targetText"),
+            o.optString("selector"), o.optString("value"),
+            o.optBoolean("sensitive"), o.optBoolean("submit"),
+            o.optString("direction"), o.optInt("amount", 0),
+            o.optLong("timeoutMs", 25_000).coerceIn(5_000, 60_000),
+            o.optLong("createdAt", 0L))
+    }
+
+    private fun dir(ctx: Context): File =
+        File(ctx.filesDir, DIR).apply { if (!exists()) mkdirs() }
+
+    private fun writeAtomic(file: File, content: String): Boolean {
+        val tmp = File(file.parentFile,
+            file.name + "." + UUID.randomUUID() + ".tmp")
+        return try {
+            tmp.writeText(content)
+            if (tmp.renameTo(file)) true
+            else { tmp.delete(); file.writeText(content); true }
+        } catch (_: Exception) {
+            runCatching { tmp.delete() }
+            false
+        }
+    }
+
+    // ---------- 网址与结果整理 ----------
+
+    /**
+     * 网址合规：只 http/https；没写协议但像域名就补 https；
+     * javascript:/file:/data:/intent: 等一律拒；带账号密码的网址拒
+     * （免得凭据进地址栏/结果/聊天记录）。
+     */
+    fun normalizeUrl(raw: String): String? {
+        var s = raw.trim().trim('「', '」', '"', '\'', '<', '>')
+        if (s.isEmpty() || s.length > 2000) return null
+        if (s.contains(' ') || s.contains('\n')) return null
+        val lower = s.lowercase()
+        when {
+            lower.startsWith("http://") || lower.startsWith("https://") -> Unit
+            Regex("^[a-z][a-z0-9+.-]*:").containsMatchIn(lower) -> return null
+            s.contains('.') -> s = "https://$s"
+            else -> return null
+        }
+        val uri = runCatching { Uri.parse(s) }.getOrNull() ?: return null
+        if (uri.host.isNullOrBlank()) return null
+        if (!uri.userInfo.isNullOrEmpty()) return null
+        return s
+    }
+
+    /** 结果里出现的网址去掉账号密码段，防凭据回显。 */
+    fun redactUrl(url: String): String {
+        if (url.isEmpty()) return url
+        val uri = runCatching { Uri.parse(url) }.getOrNull() ?: return url.take(300)
+        if (uri.userInfo.isNullOrEmpty()) return url.take(500)
+        return runCatching {
+            uri.buildUpon().encodedAuthority(
+                (uri.host ?: "") +
+                    if (uri.port > 0) ":" + uri.port else "").build().toString()
+        }.getOrDefault(url.substringBefore('@').take(120) + "@…")
+    }
+
+    /** evaluateJavascript 回调值（JSON 编码的字符串）→ 结果对象。 */
+    fun parseJsOutcome(raw: String?): JSONObject? {
+        val s = raw?.trim().orEmpty()
+        if (s.isEmpty() || s == "null") return null
+        val inner = if (s.startsWith("{")) s else runCatching {
+            JSONArray("[$s]").optString(0)
+        }.getOrDefault("")
+        if (inner.isBlank()) return null
+        return runCatching { JSONObject(inner) }.getOrNull()
+    }
+
+    /**
+     * 把页面快照整理成模型能接着操作的清单：正文摘录 + 链接 +
+     * 输入框（提示词/类型/选择器/已填或空，永不带值）+ 按钮。
+     * 全长限 8000 字，超了明说截断。
+     */
+    fun formatSnapshot(snap: JSONObject?, headline: String): String {
+        if (snap == null) return headline
+        val sb = StringBuilder(headline)
+        val title = snap.optString("title").trim()
+        val url = redactUrl(snap.optString("url"))
+        if (title.isNotEmpty()) sb.append("\n标题：").append(title.take(160))
+        if (url.isNotEmpty()) sb.append("\n网址：").append(url)
+        val text = snap.optString("text").trim()
+        if (text.isNotEmpty())
+            sb.append("\n正文摘录：\n").append(text.take(4200))
+        fun section(name: String, key: String, line: (JSONObject) -> String) {
+            val arr = snap.optJSONArray(key) ?: return
+            if (arr.length() == 0) return
+            sb.append("\n").append(name).append("（").append(arr.length())
+                .append(" 个）：")
+            for (i in 0 until arr.length()) {
+                val o = arr.optJSONObject(i) ?: continue
+                sb.append("\n- ").append(line(o).take(320))
+            }
+        }
+        section("链接", "links") { o ->
+            o.optString("text").ifBlank { "（无文字）" } + " → " +
+                redactUrl(o.optString("href"))
+        }
+        section("输入框", "inputs") { o ->
+            val hint = o.optString("hint").ifBlank { "（无提示）" }
+            val state = when {
+                o.optBoolean("disabled") -> "不可填"
+                o.optBoolean("filled") -> "已填"
+                else -> "空"
+            }
+            hint + " [" + o.optString("type").ifBlank { "text" } + "，" +
+                state + "] 选择器 " + o.optString("selector")
+        }
+        section("按钮", "buttons") { o ->
+            o.optString("text").ifBlank { "（无文字）" } +
+                " 选择器 " + o.optString("selector")
+        }
+        val out = sb.toString()
+        return if (out.length <= MAX_RESULT_LEN) out
+        else out.take(MAX_RESULT_LEN) + "\n…（清单太长已截断，滚动或缩小范围再读）"
+    }
+
+    // ---------- JS（所有用户字符串经 quote 转义，不拼裸文本） ----------
+
+    /** 只读快照脚本（打开/返回/刷新/点击后复读共用）。 */
+    fun snapshotJs(): String = jsWrap("return {ok:true,snapshot:snap()};")
+
+    /**
+     * 动作脚本：click/fill/scroll/read。open/back/reload 由浏览器
+     * 原生导航后复读快照，这里返回 null。
+     * effectiveValue 是敏感命令从内存取到的真值，非敏感用命令里的值。
+     */
+    fun buildJs(cmd: Command, effectiveValue: String): String? {
+        val target = JSONObject.quote(cmd.targetText)
+        val selector = JSONObject.quote(cmd.selector)
+        return when (cmd.action) {
+            "read" -> snapshotJs()
+            "click" -> jsWrap(clickBody(target, selector))
+            "fill" -> jsWrap(fillBody(target, selector,
+                JSONObject.quote(effectiveValue), cmd.submit))
+            "scroll" -> jsWrap(scrollBody(
+                JSONObject.quote(cmd.direction), cmd.amount))
+            else -> null
+        }
+    }
+
+    private fun jsWrap(body: String): String = """
+        (function(){try{
+        var norm=function(s){return String(s==null?'':s).replace(/\s+/g,' ').trim();};
+        var vis=function(el){if(!el)return false;var r=el.getBoundingClientRect();
+          var st=getComputedStyle(el);
+          return r.width>0&&r.height>0&&st.display!=='none'&&st.visibility!=='hidden';};
+        var labelOf=function(el){
+          var t=norm(el.getAttribute&&el.getAttribute('aria-label'));
+          if(t)return t;
+          t=norm(el.innerText||el.textContent);
+          if(t)return t;
+          t=norm(el.value); if(t&&el.tagName==='INPUT')return t;
+          return norm(el.getAttribute&&el.getAttribute('title'));};
+        var selOf=function(el){
+          if(el.id)return '#'+CSS.escape(el.id);
+          var tag=el.tagName.toLowerCase();
+          if(el.name)return tag+'[name='+JSON.stringify(el.name)+']';
+          var parts=[];var n=el;
+          while(n&&n.nodeType===1&&parts.length<4){
+            var p=n.tagName.toLowerCase();
+            if(n.id){parts.unshift('#'+CSS.escape(n.id));break;}
+            var par=n.parentElement;
+            if(par){var same=Array.prototype.filter.call(par.children,
+              function(c){return c.tagName===n.tagName;});
+              if(same.length>1)p+=':nth-of-type('+(same.indexOf(n)+1)+')';}
+            parts.unshift(p);n=par;}
+          return parts.join(' > ');};
+        var hintOf=function(el){
+          var t='';
+          if(el.labels&&el.labels.length)t=norm(el.labels[0].innerText);
+          if(!t)t=norm(el.getAttribute&&el.getAttribute('aria-label'));
+          if(!t)t=norm(el.placeholder);
+          if(!t)t=norm(el.name);
+          if(!t)t=norm(el.id);
+          return t.slice(0,80);};
+        var snap=function(){
+          var links=Array.prototype.slice.call(
+            document.querySelectorAll('a[href]')).filter(vis).slice(0,40)
+            .map(function(a){var h=a.href||'';
+              if(/^javascript:/i.test(h))h='';
+              return {text:norm(a.innerText||a.textContent).slice(0,80),
+                href:h.slice(0,300)};})
+            .filter(function(x){return x.text||x.href;});
+          var inputs=Array.prototype.slice.call(document.querySelectorAll(
+            'input,textarea,select,[contenteditable="true"]'))
+            .filter(function(el){return vis(el)&&
+              (el.type||'').toLowerCase()!=='hidden';}).slice(0,40)
+            .map(function(el){
+              var v=(el.value==null?'':String(el.value));
+              return {hint:hintOf(el),
+                type:(el.type||el.tagName||'text').toLowerCase(),
+                selector:selOf(el),filled:v.length>0,
+                disabled:!!el.disabled};});
+          var buttons=Array.prototype.slice.call(document.querySelectorAll(
+            'button,[role="button"],input[type="submit"],input[type="button"]'))
+            .filter(vis).slice(0,40)
+            .map(function(el){return {text:labelOf(el).slice(0,80),
+              selector:selOf(el)};})
+            .filter(function(x){return x.text;});
+          var body=document.body?document.body.innerText:'';
+          return {title:document.title||'',url:location.href,
+            text:String(body||'').replace(/[ \t]+/g,' ')
+              .replace(/\n{3,}/g,'\n\n').trim().slice(0,5000),
+            links:links,inputs:inputs,buttons:buttons};};
+        var fail=function(msg,extra){
+          var o={ok:false,error:msg,snapshot:snap()};
+          if(extra)for(var k in extra)o[k]=extra[k];
+          return o;};
+        var done=(function(){
+        $body
+        })();
+        return JSON.stringify(done);
+        }catch(e){return JSON.stringify({ok:false,
+          error:'页面脚本出错：'+String(e&&e.message||e),
+          snapshot:null});}})()
+    """.trimIndent()
+
+    private fun clickBody(target: String, selector: String): String = """
+        var wantText=$target;var wantSel=$selector;
+        var el=null;
+        if(wantSel){
+          try{el=document.querySelector(wantSel);}
+          catch(e){return fail('选择器写错了：'+wantSel);}
+          if(!el)return fail('页面上没有这个选择器：'+wantSel);
+        }else{
+          var cands=Array.prototype.slice.call(document.querySelectorAll(
+            'a,button,[role="button"],input[type="submit"],' +
+            'input[type="button"],summary,label,[onclick]')).filter(vis);
+          var exact=cands.filter(function(c){return labelOf(c)===wantText;});
+          var pool=exact.length?exact:cands.filter(function(c){
+            return labelOf(c).indexOf(wantText)>=0;});
+          if(!pool.length)return fail('页面上没找到写着「'+wantText+'」的可点元素');
+          if(exact.length>1)return fail('页面上有 '+exact.length+
+            ' 个都叫「'+wantText+'」，分不清点哪个，用快照里的选择器再点：'+
+            exact.slice(0,5).map(selOf).join(' / '));
+          el=pool[0];
+        }
+        if(el.disabled)return fail('「'+labelOf(el)+'」现在是禁用状态，点不了');
+        el.scrollIntoView({block:'center'});
+        if(el.focus)el.focus();
+        el.click();
+        return {ok:true,clicked:labelOf(el).slice(0,80),
+          selector:selOf(el),snapshot:snap()};
+    """.trimIndent()
+
+    private fun fillBody(target: String, selector: String,
+                         value: String, submit: Boolean): String = """
+        var wantField=$target;var wantSel=$selector;
+        var val=$value;var doSubmit=$submit;
+        var el=null;
+        if(wantSel){
+          try{el=document.querySelector(wantSel);}
+          catch(e){return fail('选择器写错了：'+wantSel);}
+          if(!el)return fail('页面上没有这个选择器：'+wantSel);
+        }else{
+          var fields=Array.prototype.slice.call(document.querySelectorAll(
+            'input,textarea,select,[contenteditable="true"]'))
+            .filter(function(f){return vis(f)&&
+              (f.type||'').toLowerCase()!=='hidden';});
+          var exact=fields.filter(function(f){return hintOf(f)===wantField;});
+          var pool=exact.length?exact:fields.filter(function(f){
+            return hintOf(f).indexOf(wantField)>=0;});
+          if(!pool.length)return fail('页面上没找到「'+wantField+
+            '」这个输入框，看快照里的输入框清单换个说法或用选择器');
+          if(exact.length>1)return fail('页面上有 '+exact.length+
+            ' 个都叫「'+wantField+'」的输入框，用快照里的选择器再填：'+
+            exact.slice(0,5).map(selOf).join(' / '));
+          el=pool[0];
+        }
+        var type=(el.type||el.tagName||'text').toLowerCase();
+        if(el.disabled)return fail('「'+hintOf(el)+'」现在是禁用状态，填不了');
+        if(el.readOnly&&type!=='checkbox'&&type!=='radio')
+          return fail('「'+hintOf(el)+'」是只读的，填不了');
+        el.scrollIntoView({block:'center'});
+        if(el.focus)el.focus();
+        var fire=function(name){el.dispatchEvent(
+          new Event(name,{bubbles:true}));};
+        if(el.tagName==='SELECT'){
+          var opts=Array.prototype.slice.call(el.options);
+          var hit=opts.filter(function(o){
+            return o.value===val||norm(o.text)===val;})[0]||
+            opts.filter(function(o){
+              return norm(o.text).indexOf(val)>=0;})[0];
+          if(!hit)return fail('下拉框「'+hintOf(el)+'」里没有「'+val+'」这个选项');
+          el.selectedIndex=hit.index;fire('input');fire('change');
+        }else if(type==='checkbox'||type==='radio'){
+          var want=/^(true|1|yes|勾选|选中|开|是)$/i.test(val.trim());
+          if(!!el.checked!==want)el.click();
+        }else if(el.isContentEditable){
+          el.textContent=val;fire('input');
+        }else{
+          var proto=el.tagName==='TEXTAREA'?
+            window.HTMLTextAreaElement.prototype:
+            window.HTMLInputElement.prototype;
+          var setter=Object.getOwnPropertyDescriptor(proto,'value');
+          if(setter&&setter.set)setter.set.call(el,val);
+          else el.value=val;
+          fire('input');fire('change');
+        }
+        var now=(el.value==null?'':String(el.value));
+        var filled=type==='checkbox'||type==='radio'?true:now.length>0;
+        if(val.length>0&&!filled&&el.tagName!=='SELECT')
+          return fail('「'+hintOf(el)+'」没填进去，页面可能拦了输入');
+        var submitted=false;
+        if(doSubmit){
+          var form=el.form||(el.closest?el.closest('form'):null);
+          if(form&&form.requestSubmit){form.requestSubmit();submitted=true;}
+          else if(form){form.submit();submitted=true;}
+          else{['keydown','keypress','keyup'].forEach(function(n){
+            el.dispatchEvent(new KeyboardEvent(n,
+              {key:'Enter',code:'Enter',keyCode:13,bubbles:true}));});
+            submitted=true;}
+        }
+        return {ok:true,field:hintOf(el),fieldType:type,
+          sensitiveDetected:type==='password',submitted:submitted,
+          formatted:val.length>0&&now.length>0&&now!==val&&
+            type!=='password',snapshot:snap()};
+    """.trimIndent()
+
+    private fun scrollBody(direction: String, amount: Int): String = """
+        var dir=$direction;var amt=$amount;
+        var page=Math.round(window.innerHeight*0.85);
+        var step=amt>0?amt:page;
+        if(dir==='top')window.scrollTo(0,0);
+        else if(dir==='bottom')window.scrollTo(0,
+          document.documentElement.scrollHeight);
+        else if(dir==='up')window.scrollBy(0,-step);
+        else window.scrollBy(0,step);
+        return {ok:true,scrollY:Math.round(window.scrollY),
+          maxScroll:Math.max(0,document.documentElement.scrollHeight-
+            window.innerHeight),snapshot:snap()};
+    """.trimIndent()
+}

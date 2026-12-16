@@ -47,6 +47,7 @@ import android.widget.ScrollView
 import android.widget.TextView
 import com.xlm.aperiolite.core.AutoToolRouter
 import com.xlm.aperiolite.core.GeminiNative
+import com.xlm.aperiolite.core.InternalIntent
 import com.xlm.aperiolite.core.DirectRouter
 import com.xlm.aperiolite.core.MuseRelay
 import com.xlm.aperiolite.core.PermissionGuard
@@ -54,6 +55,8 @@ import com.xlm.aperiolite.core.PluginRegistry
 import com.xlm.aperiolite.core.SharedHttp
 import com.xlm.aperiolite.core.Stop
 import com.xlm.aperiolite.core.ToolProgress
+import com.xlm.aperiolite.data.AutoMemory
+import com.xlm.aperiolite.data.DeferredMemoryExtractor
 import com.xlm.aperiolite.data.FakeToolCallGuard
 import com.xlm.aperiolite.data.ModelToolSupport
 import com.xlm.aperiolite.data.Msg
@@ -68,6 +71,13 @@ import com.xlm.aperiolite.tools.gateDecision
 import com.xlm.aperiolite.tools.GateDecision
 import com.xlm.aperiolite.tools.toolFromModelCall
 import com.xlm.aperiolite.tools.runToolSafely
+import com.xlm.aperiolite.tools.ToolQueueItem
+import com.xlm.aperiolite.tools.ToolQueueResult
+import com.xlm.aperiolite.tools.formatToolQueueResults
+import com.xlm.aperiolite.tools.runToolQueueSequential
+import com.xlm.aperiolite.tools.toolQueueItemsFromCalls
+import com.xlm.aperiolite.tools.toolActionLabel
+import com.xlm.aperiolite.tools.toolDoneLabel
 import okhttp3.Call
 import okhttp3.Callback
 import okhttp3.MediaType.Companion.toMediaType
@@ -79,6 +89,7 @@ import org.json.JSONObject
 import java.io.IOException
 import java.util.concurrent.TimeUnit
 import com.xlm.aperiolite.voice.WakeService
+import com.xlm.aperiolite.voice.HeardText
 import kotlin.math.abs
 import kotlin.math.max
 import kotlin.math.min
@@ -136,6 +147,37 @@ class FloatingDotService : Service() {
     // 只剩可能扣费的生成图片/视频会等确认，其他工具直接执行
     private var pendingWakeTool: Triple<Tool, String, String>? = null
     private var wakeConfirmListening = false
+    // 多工具队列等支付类确认时暂停：剩余/已出结果存这里续跑
+    private var pendingWakeQueueActive = false
+    private var pendingWakeDirectLabel = ""
+    private var pendingWakeQueueRest: List<ToolQueueItem> = emptyList()
+    private var pendingWakeQueueResults: List<ToolQueueResult> =
+        emptyList()
+    // 确认闸门超时默认拒绝：pending 挂上起 120 秒计时，
+    // 无人确认自动取消未执行；序号防旧计时误杀新 pending
+    private var pendingWakeTimeoutRunnable: Runnable? = null
+    private var pendingWakeSeq = 0
+    private fun armWakePendingTimeout(
+        pending: Triple<Tool, String, String>) {
+        disarmWakePendingTimeout()
+        val seq = ++pendingWakeSeq
+        val r = Runnable {
+            if (seq == pendingWakeSeq && !destroyed &&
+                pendingWakeTool == pending) {
+                pendingWakeTool = null
+                wakeConfirmRow?.visibility = View.GONE
+                if (wakeConfirmListening) stopListening()
+                cancelWakePending(pending, timeout = true)
+            }
+        }
+        pendingWakeTimeoutRunnable = r
+        handler.postDelayed(r, 120_000L)
+    }
+    private fun disarmWakePendingTimeout() {
+        pendingWakeSeq++
+        pendingWakeTimeoutRunnable?.let { handler.removeCallbacks(it) }
+        pendingWakeTimeoutRunnable = null
+    }
     private var wakeSavedGen = -1
     private var imeBottomInset = 0
     // 通话小胶囊：切到别的应用边找边问时只占右下角一小条，
@@ -221,10 +263,11 @@ class FloatingDotService : Service() {
                 if (wakeAction) runCatching {
                     val cmd = intent?.getStringExtra(EXTRA_WAKE_TEXT)
                         .orEmpty().ifBlank { pendingWakePartial }
-                    startActivity(Intent(this, MainActivity::class.java)
+                    startActivity(InternalIntent.attach(this,
+                        Intent(this, MainActivity::class.java)
                         .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or
                             Intent.FLAG_ACTIVITY_CLEAR_TOP or
-                            Intent.FLAG_ACTIVITY_SINGLE_TOP)
+                            Intent.FLAG_ACTIVITY_SINGLE_TOP))
                         .apply {
                             if (cmd.isNotBlank()) putExtra(
                                 MainActivity.EXTRA_WAKE_TEXT, cmd)
@@ -644,17 +687,18 @@ class FloatingDotService : Service() {
             wakeConfirmListening = false
             val pending = pendingWakeTool
             pendingWakeTool = null
+            disarmWakePendingTimeout()
             confirmRow.visibility = View.GONE
-            if (pending != null) finishWake(wakeGen, pending.third,
-                "已取消，未执行。")
+            if (pending != null) cancelWakePending(pending)
         }, LinearLayout.LayoutParams(0, dp(40), 1f))
         confirmRow.addView(actionButton("确认执行") {
             if (listening) stopListening()
             wakeConfirmListening = false
             val pending = pendingWakeTool ?: return@actionButton
             pendingWakeTool = null
+            disarmWakePendingTimeout()
             confirmRow.visibility = View.GONE
-            runWakeTool(pending.first, pending.third, wakeGen, pending.second)
+            confirmWakePending(pending)
         }, LinearLayout.LayoutParams(0, dp(40), 1.4f).apply {
             leftMargin = dp(8)
         })
@@ -947,7 +991,11 @@ class FloatingDotService : Service() {
         if (mode != Mode.WAKE) return
         wakeGen++
         wakeCall?.cancel(); wakeCall = null
+        disarmWakePendingTimeout()
         pendingWakeTool = null; wakeConfirmListening = false
+        pendingWakeQueueActive = false
+        pendingWakeQueueRest = emptyList()
+        pendingWakeQueueResults = emptyList()
         if (sending) Stop.stop()
         sending = false
         hideWakeKeyboard()
@@ -1031,15 +1079,16 @@ class FloatingDotService : Service() {
             clean in confirmWords || clean.startsWith("确认执行") ||
                 clean.startsWith("确认生成") -> {
                 pendingWakeTool = null
+                disarmWakePendingTimeout()
                 wakeConfirmRow?.visibility = View.GONE
-                runWakeTool(pending.first, pending.third, wakeGen,
-                    pending.second)
+                confirmWakePending(pending)
                 true
             }
             clean in cancelWords -> {
                 pendingWakeTool = null
+                disarmWakePendingTimeout()
                 wakeConfirmRow?.visibility = View.GONE
-                finishWake(wakeGen, pending.third, "已取消，未执行。")
+                cancelWakePending(pending)
                 true
             }
             else -> false
@@ -1052,10 +1101,12 @@ class FloatingDotService : Service() {
                                clean: String, gen: Int) {
         if (gen != wakeGen || destroyed) return
         pendingWakeTool = Triple(tool, argText, clean)
+        armWakePendingTimeout(pendingWakeTool!!)
         sending = false
         wakeAnswer?.text = "需要你确认（可能扣费）：" +
             tool.describe(argText) +
-            "\n说「确认」执行，说「取消」作废，也可以点按钮。"
+            "\n说「确认」执行，说「取消」作废，也可以点按钮。" +
+            "120秒无人确认自动取消、未执行。"
         wakeInput?.hint = "等你确认…说确认/取消"
         wakeConfirmRow?.visibility = View.VISIBLE
         wakeChipsRow?.visibility = View.GONE
@@ -1429,7 +1480,8 @@ class FloatingDotService : Service() {
         }
         val openIntent = PendingIntent.getActivity(
             this, 41,
-            Intent(this, MainActivity::class.java)
+            InternalIntent.attach(this,
+                Intent(this, MainActivity::class.java))
                 .putExtra(EXTRA_REOPEN_DOT, true)
                 .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or
                     Intent.FLAG_ACTIVITY_SINGLE_TOP),
@@ -1457,6 +1509,9 @@ class FloatingDotService : Service() {
         wakeGen++
         wakeCall?.cancel(); wakeCall = null
         pendingWakeTool = null; wakeConfirmListening = false
+        pendingWakeQueueActive = false
+        pendingWakeQueueRest = emptyList()
+        pendingWakeQueueResults = emptyList()
         sending = false
         wakeMode = true
         handler.removeCallbacks(idleRunnable)
@@ -1544,13 +1599,24 @@ class FloatingDotService : Service() {
             if (PluginRegistry.manifests().isEmpty()) {
                 runCatching { BuiltinPlugins.registerAll(this, 145) }
             }
-            val tool = runCatching {
-                DirectRouter.route(clean,
-                    defaultTools() + PluginRegistry.activeTools())
+            val allTools = defaultTools() + PluginRegistry.activeTools()
+            // 一句话几件直达事逐个办；单件走原路
+            val directAll = runCatching {
+                DirectRouter.routeAll(clean, allTools)
+            }.getOrDefault(emptyList())
+            val tool = if (directAll.size > 1) null else runCatching {
+                DirectRouter.route(clean, allTools)
             }.getOrNull()
             handler.post {
                 if (gen != wakeGen || destroyed) return@post
                 when {
+                    directAll.size > 1 -> runWakeToolQueue(
+                        directAll.map {
+                            ToolQueueItem.Run(it.first, it.second) },
+                        clean, gen,
+                        directLabel = "【直达执行·" +
+                            directAll.joinToString("、") {
+                                it.first.name } + "】")
                     tool == null -> modelWakeChat(clean, gen)
                     tool.risk == Risk.BLOCK -> finishWake(gen, clean,
                         "「${tool.name}」属于禁止操作，Aperio 不执行。")
@@ -1570,7 +1636,7 @@ class FloatingDotService : Service() {
     private fun runWakeTool(tool: Tool, clean: String, gen: Int,
                             argText: String = clean) {
         sending = true
-        wakeAnswer?.text = "正在做：${tool.name}…"
+        wakeAnswer?.text = toolActionLabel(tool, argText)
         wakeInput?.hint = "正在响应..."
         refreshWakeCapsuleBtn()
         // 长工具进度（生成视频等）刷进小窗，不干等
@@ -1582,15 +1648,18 @@ class FloatingDotService : Service() {
                 }
             }
         }
+        val token = Stop.token()
         Thread {
-            val r = runToolSafely(tool, this, argText)
+            val r = runToolSafely(tool, this, argText, token)
             handler.post {
                 unlisten()
                 if (gen != wakeGen || destroyed) return@post
                 val answer = r.text.ifBlank {
                     if (r.ok) "办好了。" else "没办成，再试一次。"
                 }
-                finishWake(gen, clean, answer)
+                // 直达命中标注走的哪条路，误命中一眼能看出
+                finishWake(gen, clean,
+                    "【直达执行·" + tool.name + "】" + answer)
                 // 打开应用/导航这类：结果看一眼就收窗，不挡刚打开的应用
                 if (r.ok && (tool.name.contains("打开") ||
                         tool.name == "开应用" || tool.name == "导航" ||
@@ -1601,6 +1670,158 @@ class FloatingDotService : Service() {
                             !listening && !sending) closeWakeSheet()
                     }, 1400L)
                 }
+            }
+        }.start()
+    }
+
+    /** 确认后：队列里就从确认项接着逐个跑剩余，单件走原路。 */
+    private fun confirmWakePending(pending: Triple<Tool, String, String>) {
+        if (pendingWakeQueueActive) {
+            val rest = pendingWakeQueueRest
+            val results = pendingWakeQueueResults
+            pendingWakeQueueRest = emptyList()
+            pendingWakeQueueResults = emptyList()
+            Stop.reset() // 刚确认，解除之前的停止标记
+            runWakeToolQueue(
+                listOf(ToolQueueItem.Run(pending.first, pending.second)) +
+                    rest, pending.third, wakeGen,
+                confirmedFirst = true, priorResults = results)
+        } else {
+            runWakeTool(pending.first, pending.third, wakeGen,
+                pending.second)
+        }
+    }
+
+    /** 取消只作废确认项，队列其余照样逐个跑；单件明说已取消。
+     *  timeout=true 是 120 秒无人确认自动拒绝，明说超时未执行。 */
+    private fun cancelWakePending(pending: Triple<Tool, String, String>,
+                                  timeout: Boolean = false) {
+        if (pendingWakeQueueActive) {
+            val rest = pendingWakeQueueRest
+            val results = pendingWakeQueueResults + ToolQueueResult(
+                pending.first.name, false,
+                if (timeout)
+                    "确认超时（120秒无人确认），已自动取消「" +
+                        pending.first.name + "」，未执行"
+                else "已取消「" + pending.first.name + "」，未执行")
+            pendingWakeQueueRest = emptyList()
+            pendingWakeQueueResults = emptyList()
+            runWakeToolQueue(rest, pending.third, wakeGen,
+                priorResults = results)
+        } else {
+            finishWake(wakeGen, pending.third,
+                if (timeout)
+                    "确认超时（120秒无人确认），已自动取消「" +
+                        pending.first.name + "」，未执行。"
+                else "已取消，未执行。")
+        }
+    }
+
+    /**
+     * 唤醒窗多工具逐个真办（直达多件/自动路由多选共用）：顺序跑、
+     * 每个结果进汇总显示并存历史，一个失败不吞其余；支付类确认
+     * 暂停队列等说「确认」，停止/收窗中断剩余并明说。
+     */
+    private fun runWakeToolQueue(
+        items: List<ToolQueueItem>, clean: String, gen: Int,
+        confirmedFirst: Boolean = false,
+        priorResults: List<ToolQueueResult> = emptyList(),
+        directLabel: String = pendingWakeDirectLabel
+    ) {
+        pendingWakeDirectLabel = directLabel
+        pendingWakeQueueActive = true
+        sending = true
+        val total = priorResults.count { it.first.isNotEmpty() } +
+            items.size
+        wakeAnswer?.text = "准备逐个调用 " + total + " 个工具…"
+        wakeInput?.hint = "正在响应..."
+        refreshWakeCapsuleBtn()
+        val stopToken = Stop.token()
+        var doneCount = priorResults.count { it.first.isNotEmpty() }
+        val unlisten = ToolProgress.listen { text ->
+            handler.post {
+                if (gen == wakeGen && !destroyed) {
+                    wakeAnswer?.text = text
+                    wakeInput?.hint = text
+                }
+            }
+        }
+        Thread {
+            val outcome = runToolQueueSequential(
+                this, items,
+                token = stopToken,
+                confirmedFirst = confirmedFirst,
+                priorResults = priorResults,
+                isAborted = {
+                    Stop.isStopped(stopToken) || gen != wakeGen ||
+                        destroyed },
+                onProgress = { tool, arg, index, all ->
+                    handler.post {
+                        if (gen == wakeGen && !destroyed)
+                            wakeAnswer?.text = "（" + index + "/" +
+                                all + "）" + toolActionLabel(tool, arg)
+                    }
+                },
+                onEach = { tool, _, r ->
+                    doneCount++
+                    val label = toolDoneLabel(tool, r.ok,
+                        doneCount, total)
+                    handler.post {
+                        if (gen == wakeGen && !destroyed)
+                            wakeAnswer?.text = label
+                    }
+                },
+                onNeedConfirm = { item, rest, results ->
+                    handler.post {
+                        if (gen != wakeGen || destroyed) return@post
+                        pendingWakeQueueRest = rest
+                        pendingWakeQueueResults = results
+                        pendingWakeTool =
+                            Triple(item.tool, item.arg, clean)
+                        armWakePendingTimeout(pendingWakeTool!!)
+                        sending = false
+                        val done = results.count {
+                            it.first.isNotEmpty() }
+                        wakeAnswer?.text = (if (done > 0)
+                            "前面 " + done + " 件已办完。" else "") +
+                            "需要你确认（可能扣费）：" +
+                            item.tool.describe(item.arg) +
+                            "\n说「确认」执行，说「取消」作废" +
+                            if (rest.isNotEmpty())
+                                "，后面还有 " + rest.size + " 件照办。"
+                            else "。"
+                        wakeInput?.hint = "等你确认…说确认/取消"
+                        wakeConfirmRow?.visibility = View.VISIBLE
+                        wakeChipsRow?.visibility = View.GONE
+                        showWakeSheet(expanded = true)
+                        refreshWakeCapsuleBtn()
+                        startListening(wake = true, retry = 1,
+                            confirm = true)
+                    }
+                })
+            handler.post {
+                unlisten()
+                if (outcome.paused) return@post
+                pendingWakeQueueActive = false
+                pendingWakeQueueRest = emptyList()
+                pendingWakeQueueResults = emptyList()
+                val summary = pendingWakeDirectLabel +
+                    formatToolQueueResults(outcome.results)
+                pendingWakeDirectLabel = ""
+                if (gen != wakeGen || destroyed) {
+                    // 已收窗/已停止：汇总存进历史，不丢已办结果
+                    if (wakeSavedGen != gen && clean.isNotBlank()) {
+                        wakeSavedGen = gen
+                        runCatching {
+                            val store = Store(this)
+                            store.saveHistory(store.loadHistory() +
+                                Msg("user", clean) +
+                                Msg("assistant", summary))
+                        }
+                    }
+                    return@post
+                }
+                finishWake(gen, clean, summary)
             }
         }.start()
     }
@@ -1617,6 +1838,12 @@ class FloatingDotService : Service() {
             return
         }
         val system = "你是 Aperio，在手机底部小窗里用中文简洁回答。" +
+            HeardText.MODEL_HINT +
+            (if (store.autoMemory)
+                AutoMemory.hintForModel(clean, store.loadMemories()) + " "
+            else "") +
+            "严格执行用户指令：按原样办不擅自增删，没让做的不扩大，" +
+            "办不了明说哪件。 " +
             "你这次没有工具：不能搜索、打开应用或执行操作，" +
             "禁止写「工具·…」冒充调用；用户要办事时请他说直达触发词" +
             "（如「搜索…」「打开…」「现在几点」）。失败和办不了都明说。"
@@ -1666,6 +1893,24 @@ class FloatingDotService : Service() {
         // 自动工具路由：纯聊天 + toolcall 已配对时，唤醒窗也先自动选
         // 工具、聊天模型说话；当前选中 toolcall 也不用先切回聊天模型
         val route = AutoToolRouter.resolve(store)
+        if (route != null && AutoToolRouter.shouldSkipRouter(clean)) {
+            // 短句闲聊跳过选工具：不问 toolcall、只发一次聊天请求，
+            // 不并行双请求防重复计费
+            wakeAnswer?.text = "短句闲聊，跳过选工具，直接聊天…"
+            val chatKey = route.chat.apiKey(store)
+            if (chatKey.isBlank()) {
+                finishWake(gen, clean,
+                    "聊天模型密钥读不出来，打开 Aperio 在模型配置里检查。")
+                return
+            }
+            wakeChatRequest(
+                route.chat.profile.baseUrl, route.chat.profile.model,
+                chatKey,
+                system + " 这句是短句闲聊，已跳过工具路由：直接正常" +
+                    "回答，禁止写「工具·…」冒充调用。",
+                history, clean, gen)
+            return
+        }
         if (route != null) {
             routeWakeChat(store, route, clean, gen, history)
             return
@@ -1695,7 +1940,8 @@ class FloatingDotService : Service() {
      */
     private fun routeWakeChat(store: Store, route: AutoToolRouter.Route,
                               clean: String, gen: Int, history: List<Msg>) {
-        wakeAnswer?.text = "正在自动选工具（" + route.router.label + "）…"
+        wakeAnswer?.text = "正在自动选工具（" + route.router.label +
+            "，最多等 12 秒）…"
         Thread {
             if (PluginRegistry.manifests().isEmpty()) {
                 runCatching { BuiltinPlugins.registerAll(this, 145) }
@@ -1710,6 +1956,13 @@ class FloatingDotService : Service() {
                         route.chat.profile.baseUrl, route.chat.profile.model,
                         route.chat.apiKey(store),
                         "你是 Aperio，在手机底部小窗里用中文简洁回答。" +
+                            HeardText.MODEL_HINT +
+                            (if (store.autoMemory)
+                                AutoMemory.hintForModel(
+                                    clean, store.loadMemories()) + " "
+                            else "") +
+                            "严格执行用户指令：按原样办不擅自增删，" +
+                            "没让做的不扩大，办不了明说哪件。 " +
                             extraSystem,
                         history, clean, gen)
                 }
@@ -1721,32 +1974,13 @@ class FloatingDotService : Service() {
                         "这次工具路由没连上、没有工具结果：正常回答；" +
                             "用户要办事时明说这次没办成，请他说直达触发词。" +
                             "禁止写「工具·…」冒充调用。")
-                    is AutoToolRouter.Pick.Tool -> {
-                        val hit = toolFromModelCall(
-                            tools, pick.nameEn, pick.argsJson, clean)
-                        when {
-                            hit == null -> chat(
-                                "工具路由选的工具识别不了、没有执行：" +
-                                    "正常回答，要办事请用户说直达触发词。" +
-                                    "禁止冒充调用。")
-                            hit.first.risk == Risk.BLOCK -> finishWake(
-                                gen, clean,
-                                "自动选的「" + hit.first.name +
-                                    "」属于禁止操作，未执行。")
-                            gateDecision(hit.first) ==
-                                GateDecision.RUN_DIRECT ->
-                                runWakeTool(hit.first, clean, gen, hit.second)
-                            hit.first.nameEn in listOf(
-                                "generate_image", "generate_video") &&
-                                (hit.first.describe(hit.second)
-                                    .startsWith("现在没有能") ||
-                                    hit.first.describe(hit.second)
-                                        .startsWith("还没说清")) ->
-                                finishWake(gen, clean,
-                                    hit.first.describe(hit.second))
-                            else -> askWakeConfirm(hit.first, hit.second,
-                                clean, gen)
-                        }
+                    is AutoToolRouter.Pick.Tools -> {
+                        // 选了几个就逐个真执行，结果汇总显示；
+                        // 不认识/禁止记失败不吞其余，支付类确认
+                        // 暂停队列等说「确认」
+                        runWakeToolQueue(
+                            toolQueueItemsFromCalls(
+                                tools, pick.calls, clean), clean, gen)
                     }
                 }
             }
@@ -1756,7 +1990,8 @@ class FloatingDotService : Service() {
     /** 唤醒窗云端聊天请求（当前配置或自动路由借的聊天配置共用）。 */
     private fun wakeChatRequest(baseUrl: String, model: String,
                                 apiKey: String, system: String,
-                                history: List<Msg>, clean: String, gen: Int) {
+                                history: List<Msg>, clean: String, gen: Int,
+                                transientRetryDone: Boolean = false) {
         val arr = JSONArray()
         arr.put(JSONObject().put("role", "system").put("content", system))
         history.forEach { m ->
@@ -1784,16 +2019,60 @@ class FloatingDotService : Service() {
         wakeCall = call
         call.enqueue(object : Callback {
             override fun onFailure(c: Call, e: IOException) {
+                // 连接失败/超时且还没输出：退避 2 秒自动重试一次；
+                // 已停止/换代次（gen 变）不重试
+                if (!transientRetryDone && !c.isCanceled()) {
+                    handler.post {
+                        if (gen == wakeGen && !destroyed)
+                            wakeAnswer?.text =
+                                "连不上模型，2秒后自动重试一次…"
+                    }
+                    handler.postDelayed({
+                        if (gen == wakeGen && !destroyed)
+                            wakeChatRequest(baseUrl, model, apiKey,
+                                system, history, clean, gen,
+                                transientRetryDone = true)
+                    }, 2_000L)
+                    return
+                }
                 handler.post {
                     if (gen != wakeGen || destroyed) return@post
                     finishWake(gen, clean,
-                        "连不上模型接口，检查网络或模型配置，再喊我试一次。")
+                        "连不上模型接口，检查网络或模型配置，再喊我试一次。" +
+                            if (transientRetryDone)
+                                "（已自动重试一次仍失败）" else "")
                 }
             }
             override fun onResponse(c: Call, r: Response) {
+                // 限流/超时且还没输出：退避重试一次，
+                // Retry-After 秒数封顶 10 秒、下限 2 秒
+                if ((r.code == 429 || r.code == 408) &&
+                    !transientRetryDone && !c.isCanceled()) {
+                    val retryAfterSec = r.header("Retry-After")
+                        ?.trim()?.toLongOrNull()
+                    val delayMs = ((retryAfterSec ?: 2L) * 1000L)
+                        .coerceIn(2_000L, 10_000L)
+                    r.close()
+                    handler.post {
+                        if (gen == wakeGen && !destroyed)
+                            wakeAnswer?.text =
+                                "模型限流/超时，" + (delayMs / 1000) +
+                                    "秒后自动重试一次…"
+                    }
+                    handler.postDelayed({
+                        if (gen == wakeGen && !destroyed)
+                            wakeChatRequest(baseUrl, model, apiKey,
+                                system, history, clean, gen,
+                                transientRetryDone = true)
+                    }, delayMs)
+                    return
+                }
                 val answer = r.use {
                     if (!r.isSuccessful) {
-                        "模型接口返回失败（${r.code}），检查密钥、模型名和额度。"
+                        "模型接口返回失败（${r.code}），检查密钥、模型名和额度。" +
+                            if ((r.code == 429 || r.code == 408) &&
+                                transientRetryDone)
+                                "（已自动重试一次仍失败）" else ""
                     } else {
                         val raw = runCatching {
                             SharedHttp.limited(r, 2L * 1024 * 1024)
@@ -1843,6 +2122,7 @@ class FloatingDotService : Service() {
         if (gen != wakeGen || destroyed) return
         sending = false
         wakeCall = null
+        disarmWakePendingTimeout()
         pendingWakeTool = null
         wakeConfirmRow?.visibility = View.GONE
         // 生成结果的相册 URI 标记只进历史气泡，小窗里不显示一串地址
@@ -2048,10 +2328,12 @@ class FloatingDotService : Service() {
                 if (myGen != listenGen) return
                 listening = false
                 runCatching { recognizer?.destroy() }; recognizer = null
-                val text = results
-                    ?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)
-                    ?.firstOrNull { it.isNotBlank() }?.trim().orEmpty()
-                    .ifEmpty { lastListenPartial.trim() }
+                val text = HeardText.pickBest(
+                    results?.getStringArrayList(
+                        SpeechRecognizer.RESULTS_RECOGNITION) ?: emptyList(),
+                    results?.getFloatArray(
+                        SpeechRecognizer.CONFIDENCE_SCORES))
+                    .ifEmpty { HeardText.normalize(lastListenPartial) }
                 onListenFinal(text)
             }
             override fun onPartialResults(partialResults: Bundle?) {
@@ -2086,7 +2368,7 @@ class FloatingDotService : Service() {
                             RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
                         putExtra(RecognizerIntent.EXTRA_LANGUAGE, "zh-CN")
                         putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, true)
-                        putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 3)
+                        putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 5)
                         // 说完停顿约 0.9 秒收尾，不等系统长静默（迟钝感来源）
                         putExtra(RecognizerIntent
                             .EXTRA_SPEECH_INPUT_COMPLETE_SILENCE_LENGTH_MILLIS,
@@ -2125,7 +2407,12 @@ class FloatingDotService : Service() {
     }
 
     private fun onListenFinal(raw: String) {
-        var text = raw.trim()
+        var text = HeardText.normalize(raw)
+        // 唤醒窗里说的长期事实/指令也记，和主界面同一套记忆；
+        // 延后批量提取，只入队不堵唤醒回复（开关在提取器里核）
+        if (text.isNotEmpty() && !wakeConfirmListening) {
+            runCatching { DeferredMemoryExtractor.enqueue(this, text) }
+        }
         if (wakeConfirmListening) {
             wakeConfirmListening = false
             wakeMode = false

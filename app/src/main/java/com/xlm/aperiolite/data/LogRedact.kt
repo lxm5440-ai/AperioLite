@@ -1,0 +1,50 @@
+package com.xlm.aperiolite.data
+
+/**
+ * 日志脱敏（AppLog / TaskLog / TaskLearning / CrashLog 共用一份）。
+ *
+ * 日志里最容易混进的是用户原话和接口报错原文：密钥、令牌、
+ * 配对码、带 key 的网址都可能原样出现。落盘/展示/喂回模型前
+ * 一律先过这里，密钥形状的字符串换成 [已隐藏]，其余原文保留
+ * （日志还要能看懂发生了什么）。宁可多打码长串令牌形状，
+ * 不漏真密钥；普通中文句子、短英文词不受影响。
+ */
+object LogRedact {
+    private val rules: List<Pair<Regex, String>> = listOf(
+        // Authorization / x-api-key 等请求头整值打码
+        Regex("(?i)((?:authorization|x-goog-api-key|x-api-key|" +
+            "x-ap2-device-token|x-ap2-pair-code)\\s*[:=]\\s*)\\S+") to
+            "$1[已隐藏]",
+        Regex("(?i)(bearer\\s+)[A-Za-z0-9._~+/=-]{8,}") to
+            "$1[已隐藏]",
+        // key=value / 密钥：xxx 这类键值形状（中英文键名都认）
+        Regex("(?i)((?:api[_-]?key|access[_-]?token|refresh[_-]?token|" +
+            "token|password|passwd|secret|pair[_-]?code|invite[_-]?code)" +
+            "\\s*[:=]\\s*)\\S+") to "$1[已隐藏]",
+        Regex("((?:密钥|令牌|密码|配对码|邀请码|验证码|连接码)" +
+            "\\s*[:：=]?\\s*)[A-Za-z0-9._~+/=-]{4,}") to "$1[已隐藏]",
+        // 网址查询串里的 key/token
+        Regex("(?i)([?&](?:key|token|api_key|access_token|secret)=)" +
+            "[^&\\s]+") to "$1[已隐藏]",
+        // 常见密钥前缀形状
+        Regex("\\bsk-[A-Za-z0-9_-]{8,}") to "[已隐藏]",
+        Regex("\\bgh[pousr]_[A-Za-z0-9]{8,}") to "[已隐藏]",
+        Regex("\\bgithub_pat_[A-Za-z0-9_]{8,}") to "[已隐藏]",
+        Regex("\\bAQ\\.[A-Za-z0-9_-]{8,}") to "[已隐藏]",
+        Regex("\\bAIza[A-Za-z0-9_-]{8,}") to "[已隐藏]",
+        // JWT 三段式
+        Regex("\\beyJ[A-Za-z0-9_-]{8,}\\.[A-Za-z0-9_-]{8,}" +
+            "\\.[A-Za-z0-9_-]{4,}") to "[已隐藏]",
+        // 超长令牌形状兜底（48+ 位无空格字母数字串，正常句子没有）
+        Regex("\\b[A-Za-z0-9_-]{48,}\\b") to "[已隐藏]"
+    )
+
+    fun redact(text: String): String {
+        if (text.isEmpty()) return text
+        var out = text
+        for ((regex, replacement) in rules) {
+            out = out.replace(regex, replacement)
+        }
+        return out
+    }
+}

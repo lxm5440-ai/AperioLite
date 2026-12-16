@@ -12,7 +12,6 @@ import java.net.DatagramPacket
 import java.net.DatagramSocket
 import java.net.InetAddress
 import java.security.SecureRandom
-import java.util.concurrent.TimeUnit
 import javax.crypto.Mac
 import javax.crypto.spec.SecretKeySpec
 
@@ -149,16 +148,24 @@ object PcRelay {
 
     private fun enqueue(store: Store, kind: String, text: String,
                         confirmed: Boolean): String {
-        val id = System.currentTimeMillis().toString() + "-" +
-            (1000 + SecureRandom().nextInt(9000))
+        // UUID 防撞 + put-if-absent，与 MuseRelay 队列同规则
+        val id = java.util.UUID.randomUUID().toString()
         MuseRelay.locked {
             val arr = store.loadPcQueue()
-            arr.put(JSONObject().put("id", id).put("type", "pc")
-                .put("kind", kind).put("text", text.take(4000))
-                .put("confirmed", confirmed)
-                .put("status", "待电脑处理")
-                .put("at", System.currentTimeMillis()))
-            store.savePcQueue(arr)
+            var exists = false
+            for (i in 0 until arr.length()) {
+                if (arr.optJSONObject(i)?.optString("id") == id) {
+                    exists = true; break
+                }
+            }
+            if (!exists) {
+                arr.put(JSONObject().put("id", id).put("type", "pc")
+                    .put("kind", kind).put("text", text.take(4000))
+                    .put("confirmed", confirmed)
+                    .put("status", "待电脑处理")
+                    .put("at", System.currentTimeMillis()))
+                store.savePcQueue(arr)
+            }
         }
         return id
     }
@@ -170,8 +177,7 @@ object PcRelay {
         MuseRelay.locked {
             val arr = store.loadPcQueue()
             arr.put(JSONObject()
-                .put("id", System.currentTimeMillis().toString() + "-" +
-                    (1000 + SecureRandom().nextInt(9000)))
+                .put("id", java.util.UUID.randomUUID().toString())
                 .put("type", "pc").put("kind", kind)
                 .put("text", text.take(4000)).put("confirmed", confirmed)
                 .put("status", if (ok) "已执行" else "执行失败")
@@ -255,11 +261,12 @@ object PcRelay {
     private fun lanCommand(store: Store, kind: String, text: String,
                            confirmed: Boolean): Pair<Boolean, String>? {
         val addr = store.pcAddress.trim()
-        if (!addr.contains(":")) return null
-        val client = SharedHttp.base.newBuilder()
-            .connectTimeout(2, TimeUnit.SECONDS)
-            .readTimeout(30, TimeUnit.SECONDS)
-            .callTimeout(45, TimeUnit.SECONDS).build()
+        // 地址只认 主机:端口：塞 @/路径会把连接码发到别的地址
+        if (!DeviceLink.isValidPeerAddress(addr)) return null
+        // 没设连接码不走局域网：否则同网任何设备冒充电脑都能
+        // 收到命令并回假成功。没码就落到云端中转（有密钥校验）
+        if (store.pcPairCode.isEmpty()) return null
+        val client = SharedHttp.client(SharedHttp.Timeouts.LAN_PC)
         fun req(path: String) = Request.Builder()
             .url("http://$addr$path").apply {
                 if (store.pcPairCode.isNotEmpty()) {
@@ -269,7 +276,9 @@ object PcRelay {
         val t0 = System.currentTimeMillis()
         val pingOk = runCatching {
             client.newCall(req("/ping").build()).execute()
-                .use { it.isSuccessful }
+                .use { it.isSuccessful &&
+                    SharedHttp.limitedTruncate(it, 4096)
+                        .startsWith("电脑在线") }
         }.getOrDefault(false)
         if (!pingOk) return null
         val latency = System.currentTimeMillis() - t0
@@ -385,11 +394,16 @@ object PcRelay {
         return null
     }
 
+    /** 新鲜随机数：时间戳+随机，电脑端验时效并防重放。 */
+    private fun freshNonce(): String =
+        System.currentTimeMillis().toString() + "-" +
+            java.security.SecureRandom().nextInt(1_000_000_000)
+
     /** UDP 探活，通了返回延迟毫秒。 */
     private fun udpProbe(store: Store, endpoint: String): Long? {
         val host = endpoint.substringBefore(":")
         val port = endpoint.substringAfter(":").toIntOrNull() ?: return null
-        val nonce = System.currentTimeMillis().toString()
+        val nonce = freshNonce()
         val secret = store.pcRelaySecret
         val msg = "AP2PING $nonce ${hmac(secret, nonce)}"
         return try {
@@ -418,11 +432,13 @@ object PcRelay {
                            confirmed: Boolean): Pair<Boolean, String>? {
         val host = endpoint.substringBefore(":")
         val port = endpoint.substringAfter(":").toIntOrNull() ?: return null
-        val nonce = System.currentTimeMillis().toString()
+        val nonce = freshNonce()
         val secret = store.pcRelaySecret
         val payload = JSONObject().put("kind", kind).put("text", text)
             .put("confirmed", confirmed).put("nonce", nonce)
-            .put("auth", hmac(secret, nonce + kind + text)).toString()
+            // confirmed 也进签名：中间人改不了确认标记
+            .put("auth", hmac(secret,
+                nonce + kind + text + confirmed)).toString()
         if (payload.length > 60000) return null
         return try {
             DatagramSocket().use { sock ->
@@ -437,7 +453,8 @@ object PcRelay {
                 val o = JSONObject(String(buf, 0, resp.length))
                 val result = o.optString("result")
                 if (o.optString("auth") !=
-                    hmac(secret, nonce + result)) return null
+                    hmac(secret, nonce + result +
+                        o.optBoolean("ok", true))) return null
                 saveCapabilities(store, o.optJSONArray("capabilities"),
                     o.optString("version"))
                 store.pcRoute = "p2p"

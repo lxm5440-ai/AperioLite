@@ -1,5 +1,7 @@
 package com.xlm.aperiolite.ui
 
+import com.xlm.aperiolite.core.ErrorText
+
 import com.xlm.aperiolite.core.SharedHttp
 
 import android.accessibilityservice.AccessibilityService
@@ -48,12 +50,10 @@ import com.xlm.aperiolite.data.Store
 import com.xlm.aperiolite.data.chatCompletionsUrl
 import com.xlm.aperiolite.tools.ApAccessibilityService
 import okhttp3.MediaType.Companion.toMediaType
-import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
 import org.json.JSONArray
 import org.json.JSONObject
-import java.util.concurrent.TimeUnit
 import kotlin.math.max
 import kotlin.math.min
 import java.net.URLEncoder
@@ -63,7 +63,8 @@ import java.net.URLEncoder
  * 通道择优截当前屏（根 → Shizuku → 无障碍，不强制无障碍）→ 手指圈选 →
  * 本机 OCR 识别文字（图片不上传）→ 只把文字发给已配好的智谱免费模型
  * glm-4-flash 在线翻译（不走谷歌）→ 底部中文卡片显示原文+译文，
- * 卡片里还能搜原文、整页翻译。识别器/网络连接复用、译文流式出字，反应更快。
+ * 卡片里还能搜原文、整页翻译。识别器截屏后预热、同次服务内复用、
+ * 销毁释放不常驻；网络连接共享、译文流式出字。
  * 没通道/没悬浮窗、没配智谱密钥都明说。
  */
 class CircleTranslateService : Service() {
@@ -98,15 +99,60 @@ class CircleTranslateService : Service() {
     private var lastOriginal = ""
     private var lastTranslated = ""
     private var busy = false
-    // 识别器和网络客户端全程复用：每次新建要重新加载模型/建连接，是圈选慢的主因
-    private val recognizer by lazy {
+    // OCR 预热标记 + 进度提示（识别/翻译/搜索期间顶栏文案动起来，
+    // 用户知道在干活不是卡死；忙完自动停，不覆盖最终文案）
+    @Volatile private var ocrWarmed = false
+    private var progressLabel = ""
+    private var progressTick = 0
+    private val progressRunnable = object : Runnable {
+        override fun run() {
+            if (!busy || !running) return
+            progressTick = (progressTick + 1) % 4
+            hint?.text = progressLabel + "…" + "·".repeat(progressTick)
+            main.postDelayed(this, 450)
+        }
+    }
+
+    private fun startProgress(label: String) {
+        progressLabel = label
+        progressTick = 0
+        hint?.text = label + "…"
+        main.removeCallbacks(progressRunnable)
+        main.postDelayed(progressRunnable, 450)
+    }
+
+    private fun stopProgress() {
+        main.removeCallbacks(progressRunnable)
+    }
+
+    /**
+     * 截屏后预热 OCR：圈选层显示的同时后台建识别器并跑一张
+     * 小图把模型加载完，用户圈完松手直接识别，不再等首次加载。
+     * 只在本次服务内预热一次，销毁照常释放，不常驻。
+     */
+    private fun prewarmOcr() {
+        if (ocrWarmed) return
+        ocrWarmed = true
+        Thread {
+            runCatching {
+                val tiny = Bitmap.createBitmap(16, 16,
+                    Bitmap.Config.ARGB_8888)
+                tiny.eraseColor(Color.WHITE)
+                recognizer.process(InputImage.fromBitmap(tiny, 0))
+                    .addOnCompleteListener { tiny.recycle() }
+            }
+        }.start()
+    }
+    // 识别器截屏后后台预热（prewarmOcr），不常驻；
+    // 同一次服务内复用（每次新建要重新加载模型），
+    // 服务销毁时释放（见 onDestroy，没建过就不建）。
+    private val recognizerDelegate = lazy {
         TextRecognition.getClient(ChineseTextRecognizerOptions.Builder().build())
     }
+    private val recognizer by recognizerDelegate
+    // 网络客户端取共享缓存派生 client，与全应用共享连接池
     private val http by lazy {
-        SharedHttp.base.newBuilder()
-            .connectTimeout(10, TimeUnit.SECONDS)
-            .readTimeout(60, TimeUnit.SECONDS)
-            .writeTimeout(30, TimeUnit.SECONDS).build()
+        SharedHttp.client(connectSec = 10, readSec = 60, writeSec = 30)
     }
     // 同一段文字再圈直接出译文，不重复等网络
     private val translateCache = object : LinkedHashMap<String, String>(16, 0.75f, true) {
@@ -122,8 +168,8 @@ class CircleTranslateService : Service() {
         if (running) return START_STICKY
         running = true
         wm = getSystemService(WindowManager::class.java)
-        // 预热识别器（后台加载模型），圈完不用再等它启动
-        Thread { runCatching { recognizer } }.start()
+        // 截屏成功、圈选层出来后才预热识别器（见 prewarmOcr）：
+        // 截屏失败/取消不白加载；用完随服务销毁释放，不常驻
         // 稍等触发界面（悬浮小窗/助手层）退下再截，免得把自己截进去；
         // 180ms 足够小窗收起，比原来 380ms 快一截
         main.postDelayed({ capture() }, 180)
@@ -244,6 +290,7 @@ class CircleTranslateService : Service() {
             PixelFormat.TRANSLUCENT)
         runCatching { wm?.addView(frame, params) }
             .onFailure { toast("圈选层打不开，检查悬浮窗权限"); stopSelf() }
+            .onSuccess { prewarmOcr() }
     }
 
     private fun glassBg() = GradientDrawable(
@@ -352,7 +399,7 @@ class CircleTranslateService : Service() {
         right = right.coerceIn(left + 1, bmp.width)
         bottom = bottom.coerceIn(top + 1, bmp.height)
         busy = true
-        hint?.text = "正在识别…"
+        startProgress("正在本机识别")
         showCard("正在本机识别文字…")
         // 裁剪+缩放挪后台：整屏大图在触摸回调里处理会卡住松手那一帧
         Thread {
@@ -419,7 +466,7 @@ class CircleTranslateService : Service() {
             showCard("原文：\n" + original + "\n\n译文：\n" + cached)
             return
         }
-        hint?.text = "正在翻译…"
+        startProgress("正在翻译")
         showCard("原文：\n" + original + "\n\n翻译中…")
         Thread {
             // 流式出字：译文边生成边显示，不等整段回来
@@ -430,7 +477,7 @@ class CircleTranslateService : Service() {
                             "原文：\n" + original + "\n\n译文：\n" + partial)
                     }
                 }
-            }.getOrElse { e -> "翻译失败：" + (e.message ?: "网络不通") }
+            }.getOrElse { e -> "翻译失败：" + ErrorText.of(e, "网络不通，检查网络再试") }
             main.post {
                 busy = false
                 if (!running) return@post
@@ -448,7 +495,8 @@ class CircleTranslateService : Service() {
     }
 
     private fun translateSync(original: String,
-        onPartial: (String) -> Unit = {}): String {
+        onPartial: (String) -> Unit = {},
+        stream: Boolean = true): String {
         val store = Store(this)
         // 优先用已配好的智谱配置（哪怕当前选的是别的模型），密钥不外泄
         val zhipu = store.profiles().firstOrNull {
@@ -466,7 +514,7 @@ class CircleTranslateService : Service() {
         }
         val body = JSONObject()
             .put("model", "glm-4-flash")
-            .put("stream", true)
+            .put("stream", stream)
             .put("temperature", 0.2)
             .put("max_tokens", 2048)
             .put("messages", JSONArray()
@@ -482,7 +530,17 @@ class CircleTranslateService : Service() {
             .build()
         http.newCall(req).execute().use { r ->
             if (!r.isSuccessful) {
-                runCatching { SharedHttp.limitedTruncate(r, 8192) }
+                val detail = runCatching {
+                    SharedHttp.limitedTruncate(r, 8192)
+                }.getOrDefault("")
+                // 通用降级（与主聊天 streamChat 同一规矩）：接口
+                // 明确拒绝流式就关流式重试一次，整段 JSON 照样解析，
+                // 不让「不支持流式」这类 400 直接变翻译失败
+                if (stream && r.code == 400 &&
+                    ("stream" in detail.lowercase())) {
+                    return translateSync(original, onPartial,
+                        stream = false)
+                }
                 return "翻译失败（" + r.code + "）：" + when (r.code) {
                     401, 403 -> "智谱密钥不对或没权限，去模型配置检查"
                     429 -> "免费额度太频繁，稍后再试"
@@ -527,7 +585,7 @@ class CircleTranslateService : Service() {
         if (q.isEmpty()) { showCard("先圈住文字，再点搜索原文"); return }
         if (busy) return
         busy = true
-        hint?.text = "正在搜索…"
+        startProgress("正在搜索")
         showCard("搜索「" + q + "」中…")
         Thread {
             val result = runCatching {
@@ -568,7 +626,7 @@ class CircleTranslateService : Service() {
         if (busy) return
         val bmp = shot ?: return
         busy = true
-        hint?.text = "整页识别中…"
+        startProgress("正在识别整页")
         showCard("正在识别整页文字…")
         // 整屏缩小到宽 1400 识别（后台缩放），速度和清晰度平衡；
         // 识别不到再用无障碍读屏兜底
@@ -618,11 +676,16 @@ class CircleTranslateService : Service() {
     override fun onDestroy() {
         running = false
         busy = false
+        ocrWarmed = false
+        stopProgress()
         main.removeCallbacksAndMessages(null)
         root?.let { runCatching { wm?.removeView(it) } }
         root = null; card = null; cardBody = null; hint = null
         shot?.recycle(); shot = null
-        runCatching { recognizer.close() }
+        // 只关真建过的识别器：没用过就别在销毁时反而把它建出来
+        if (recognizerDelegate.isInitialized()) {
+            runCatching { recognizer.close() }
+        }
         super.onDestroy()
     }
 }

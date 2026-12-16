@@ -4,18 +4,18 @@ import com.xlm.aperiolite.core.SharedHttp
 
 import android.util.Base64
 import com.xlm.aperiolite.core.MuseRelay
+import com.xlm.aperiolite.data.HostGuard
 import com.xlm.aperiolite.data.Store
 import com.xlm.aperiolite.tools.ToolResult
 import okhttp3.MediaType.Companion.toMediaType
-import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
 import org.json.JSONObject
 import java.io.IOException
 import java.net.SocketTimeoutException
 import java.net.UnknownHostException
+import java.security.MessageDigest
 import java.security.SecureRandom
-import java.util.concurrent.TimeUnit
 import javax.crypto.Cipher
 import javax.crypto.SecretKeyFactory
 import javax.crypto.spec.GCMParameterSpec
@@ -62,18 +62,22 @@ class GithubBackup(
         }
     }
 
-    private val http = SharedHttp.base.newBuilder()
-        .connectTimeout(15, TimeUnit.SECONDS)
-        .readTimeout(60, TimeUnit.SECONDS)
-        .writeTimeout(60, TimeUnit.SECONDS)
-        .callTimeout(180, TimeUnit.SECONDS)
-        .build()
+    // 缓存派生 client：与全应用共享连接池/调度器
+    private val http = SharedHttp.client(
+        connectSec = 15, readSec = 60, writeSec = 60, callSec = 180)
 
-    private fun request(url: String, tok: String): Request.Builder =
-        Request.Builder().url(url)
+    private fun request(url: String, tok: String): Request.Builder {
+        // 带令牌发送统一过 https 闸门（地址是常量 https，
+        // 这里是防以后改地址时把令牌带到明文/错域名）
+        require(HostGuard.requireHttpsForKey(url, tok) &&
+            HostGuard.hostMatches(url, "api.github.com")) {
+            "GitHub 地址不对，令牌未发送"
+        }
+        return Request.Builder().url(url)
             .header("Authorization", "Bearer " + tok)
             .header("Accept", "application/vnd.github+json")
             .header("X-GitHub-Api-Version", "2022-11-28")
+    }
 
     /** 令牌没填时返回中文失败结果，不发网络请求。 */
     private fun tokenOrError(): Pair<String?, ToolResult?> {
@@ -283,10 +287,12 @@ class GithubBackup(
                 return ToolResult(
                     false, "备份数据太大了，未备份，旧备份还在；先清理一些聊天记录再备份"
                 )
-            // 带 sha 更新覆盖旧备份；409/422 多半 sha 过期，重查 sha 再传一次
+            // 带 sha 更新覆盖旧备份；409/422 多半 sha 过期（对方刚写过），
+            // 退避后重查 sha 再传，最多 3 次，不一撞就报失败
             var attempt = 0
             var lastCode = 0
-            while (attempt < 2) {
+            while (attempt < 3) {
+                if (attempt > 0) Thread.sleep(800L * attempt)
                 attempt++
                 val meta = fileMeta(tok, repo)
                     ?: return ToolResult(false, "备份失败：查不到云端备份状态，未备份，旧备份还在")
@@ -370,11 +376,15 @@ class GithubBackup(
             ) to null
             if (text.toByteArray(Charsets.UTF_8).size > MAX_ENVELOPE_BYTES)
                 return ToolResult(false, "备份包异常大，未恢复") to null
-            val (plain, decryptError) = BackupCrypto.decryptResult(text, pw)
+            val (plain, decryptError, shaVerified) =
+                BackupCrypto.decryptChecked(text, pw)
             if (plain == null) {
-                val msg = if (decryptError == "format")
-                    "备份包格式不对或已损坏，未恢复"
-                else "解密失败：备份密码不对，未恢复"
+                val msg = when (decryptError) {
+                    "format" -> "备份包格式不对或已损坏，未恢复"
+                    "integrity" -> "备份包完整性校验对不上" +
+                        "（文件损坏或被改过），未恢复"
+                    else -> "解密失败：备份密码不对，未恢复"
+                }
                 return ToolResult(false, msg) to null
             }
             // 解出来的内容也先验明是 Aperio 备份，再报成功
@@ -384,7 +394,10 @@ class GithubBackup(
             if (!plainOk)
                 return ToolResult(false, "备份包内容不对，未恢复") to null
             ToolResult(
-                true, "已从 GitHub 私有仓库 " + foundRepo + " 下载并解密备份"
+                true, "已从 GitHub 私有仓库 " + foundRepo + " 下载并解密备份" +
+                    if (shaVerified) "（完整性校验通过）"
+                    else "（旧备份包没有完整性校验字段，" +
+                        "未做 SHA-256 校验，仅靠加密本身校验）"
             ) to plain
         } catch (e: Exception) {
             netFail(e, "恢复", "，未恢复") to null
@@ -434,7 +447,8 @@ object BackupPack {
         return envelope to ""
     }
 
-    /** 加密信封 + 密码 -> 明文备份数据；失败返回 null 和中文原因。 */
+    /** 加密信封 + 密码 -> 明文备份数据；失败返回 null 和中文原因，
+     *  成功第二项是完整性校验提示（旧包明说未校验）。 */
     fun open(envelope: String, password: String): Pair<String?, String> {
         val pw = password.trim()
         if (pw.length < GithubBackup.MIN_PASSWORD) {
@@ -444,19 +458,24 @@ object BackupPack {
             GithubBackup.MAX_ENVELOPE_BYTES) {
             return null to "备份包异常大，未恢复"
         }
-        val (plain, decryptError) = BackupCrypto.decryptResult(envelope, pw)
+        val (plain, decryptError, shaVerified) =
+            BackupCrypto.decryptChecked(envelope, pw)
         if (plain == null) {
-            return null to if (decryptError == "format") {
-                "备份包格式不对或已损坏，未恢复"
-            } else {
-                "解密失败：备份密码不对，未恢复"
+            return null to when (decryptError) {
+                "format" -> "备份包格式不对或已损坏，未恢复"
+                "integrity" -> "备份包完整性校验对不上" +
+                    "（文件损坏或被改过），未恢复"
+                else -> "解密失败：备份密码不对，未恢复"
             }
         }
         val plainOk = try {
             JSONObject(plain).optString("app") == "AP2"
         } catch (_: Exception) { false }
         if (!plainOk) return null to "备份包内容不对，未恢复"
-        return plain to ""
+        // 成功时第二项是提示（不是错误）：旧包明说未做 SHA-256 校验
+        return plain to if (shaVerified) "完整性校验通过"
+            else "旧备份包没有完整性校验字段，未做 SHA-256 校验，" +
+                "仅靠加密本身校验"
     }
 }
 
@@ -482,9 +501,9 @@ class MuseRelayBackup(private val store: Store) : CloudBackup {
         }
         val (envelope, fetchMsg) = MuseRelay.fetchBackupFile(store)
         if (envelope == null) return ToolResult(false, fetchMsg) to null
-        val (plain, openError) = BackupPack.open(envelope, password)
-        if (plain == null) return ToolResult(false, openError) to null
-        return ToolResult(true, fetchMsg + "并解密") to plain
+        val (plain, openNote) = BackupPack.open(envelope, password)
+        if (plain == null) return ToolResult(false, openNote) to null
+        return ToolResult(true, fetchMsg + "并解密（" + openNote + "）") to plain
     }
 }
 
@@ -499,9 +518,24 @@ object LocalBackup {
         BackupPack.open(envelope, password)
 }
 
-/** 备份包加密：PBKDF2 派生密钥 + AES-GCM，信封 JSON 只含盐/IV/密文。 */
+/**
+ * 备份包加密：PBKDF2 派生密钥 + AES-GCM，信封 JSON 含盐/IV/密文，
+ * 外加 sha256 完整性字段。新包恢复时先验 sha256 再解密，
+ * 文件损坏/被改过在花 PBKDF2 算力之前就明说拦下（GCM 本身
+ * 也有认证，这是第二道、且能分清「包坏了」和「密码不对」）。
+ * sha256 算的是盐+IV+密文（连同迭代次数），不算明文：
+ * 明文哈希会让拿到包的人能离线验证猜测的内容，密文哈希
+ * 只证明包没被动过，不泄露明文信息。旧包没有 sha256 字段
+ * 照样能恢复（靠 GCM 认证），调用方明说未做 SHA-256 校验。
+ * 信封 version 仍为 1、只加字段，旧版应用读新包忽略多余
+ * 字段照样能解密。
+ */
 object BackupCrypto {
-    private const val ITERATIONS = 120_000
+    // 新包 PBKDF2 60 万轮（OWASP 现行建议量级）；迭代次数写进
+    // 信封，旧包按信封里的旧次数（12 万）照样解，不锁死旧备份
+    private const val ITERATIONS = 600_000
+    // 信封没写迭代次数的更旧包：按当年默认 12 万解
+    private const val LEGACY_ITERATIONS = 120_000
     // 读信封时迭代次数设上下限：防坏包写个天文数字让恢复一直算不完
     private const val MIN_ITERATIONS = 10_000
     private const val MAX_ITERATIONS = 1_000_000
@@ -521,43 +555,61 @@ object BackupCrypto {
         }
     }
 
+    /** 完整性哈希：域分隔串 + 迭代次数 + 盐 + IV + 密文，十六进制小写。 */
+    private fun integrityHex(
+        iterations: Int, salt: ByteArray, iv: ByteArray, ct: ByteArray
+    ): String {
+        val md = MessageDigest.getInstance("SHA-256")
+        md.update("AP2-cloud-backup-v1\n".toByteArray(Charsets.UTF_8))
+        md.update(iterations.toString().toByteArray(Charsets.UTF_8))
+        md.update(0)
+        md.update(salt)
+        md.update(iv)
+        md.update(ct)
+        return md.digest().joinToString("") { "%02x".format(it) }
+    }
+
     fun encrypt(plain: String, password: String): String? {
         if (plain.isBlank() || password.isEmpty()) return null
         return try {
             val salt = ByteArray(16).also { SecureRandom().nextBytes(it) }
             val cipher = Cipher.getInstance("AES/GCM/NoPadding")
             cipher.init(Cipher.ENCRYPT_MODE, key(password, salt, ITERATIONS))
+            val iv = cipher.iv
+            val ct = cipher.doFinal(plain.toByteArray(Charsets.UTF_8))
             val envelopeObj = JSONObject()
                 .put("app", "AP2").put("kind", "cloud-backup").put("version", 1)
                 .put("createdAt", System.currentTimeMillis())
                 .put("iterations", ITERATIONS)
                 .put("salt", Base64.encodeToString(salt, Base64.NO_WRAP))
-                .put("iv", Base64.encodeToString(cipher.iv, Base64.NO_WRAP))
-                .put(
-                    "cipher",
-                    Base64.encodeToString(
-                        cipher.doFinal(plain.toByteArray(Charsets.UTF_8)), Base64.NO_WRAP
-                    )
-                )
+                .put("iv", Base64.encodeToString(iv, Base64.NO_WRAP))
+                .put("cipher", Base64.encodeToString(ct, Base64.NO_WRAP))
+                .put("sha256", integrityHex(ITERATIONS, salt, iv, ct))
             envelopeObj.toString()
         } catch (_: Exception) { null }
     }
 
     /**
-     * 解密并分清失败原因：返回 (明文, null) 成功；
-     * (null, "format") 包格式不对/损坏；(null, "password") 密码不对。
+     * 解密并分清失败原因：返回 (明文, null, 是否验过 sha256) 成功；
+     * (null, "format", false) 包格式不对/损坏；
+     * (null, "integrity", false) sha256 对不上，包损坏或被改过；
+     * (null, "password", 已验) 密码不对。旧包无 sha256 字段时
+     * 第三项为 false，照样解密，调用方明说未校验。
      */
-    fun decryptResult(envelope: String, password: String): Pair<String?, String?> {
+    fun decryptChecked(
+        envelope: String, password: String
+    ): Triple<String?, String?, Boolean> {
         val o = try {
             JSONObject(envelope)
         } catch (_: Exception) {
-            return null to "format"
+            return Triple(null, "format", false)
         }
         if (o.optString("app") != "AP2" || o.optString("kind") != "cloud-backup" ||
             o.optInt("version", 0) != 1
-        ) return null to "format"
-        val iterations = o.optInt("iterations", ITERATIONS)
-        if (iterations !in MIN_ITERATIONS..MAX_ITERATIONS) return null to "format"
+        ) return Triple(null, "format", false)
+        val iterations = o.optInt("iterations", LEGACY_ITERATIONS)
+        if (iterations !in MIN_ITERATIONS..MAX_ITERATIONS)
+            return Triple(null, "format", false)
         val salt: ByteArray
         val iv: ByteArray
         val ct: ByteArray
@@ -566,20 +618,44 @@ object BackupCrypto {
             iv = Base64.decode(o.getString("iv"), Base64.NO_WRAP)
             ct = Base64.decode(o.getString("cipher"), Base64.NO_WRAP)
         } catch (_: Exception) {
-            return null to "format"
+            return Triple(null, "format", false)
         }
-        if (salt.size != 16 || iv.size != 12 || ct.size < 17) return null to "format"
+        if (salt.size != 16 || iv.size != 12 || ct.size < 17)
+            return Triple(null, "format", false)
+        // 解密前先验完整性：有字段必须对得上（常量时间比较），
+        // 对不上是包坏了/被改过，不冒充密码不对；没字段是旧包，放行
+        val sha = o.optString("sha256", "").trim().lowercase()
+        val shaVerified = if (sha.isEmpty()) false else {
+            if (!sha.matches(Regex("[0-9a-f]{64}")))
+                return Triple(null, "integrity", false)
+            val expect = integrityHex(iterations, salt, iv, ct)
+            if (!MessageDigest.isEqual(
+                    expect.toByteArray(Charsets.UTF_8),
+                    sha.toByteArray(Charsets.UTF_8)))
+                return Triple(null, "integrity", false)
+            true
+        }
         return try {
             val cipher = Cipher.getInstance("AES/GCM/NoPadding")
             cipher.init(
                 Cipher.DECRYPT_MODE, key(password, salt, iterations),
                 GCMParameterSpec(128, iv)
             )
-            String(cipher.doFinal(ct), Charsets.UTF_8) to null
+            Triple(String(cipher.doFinal(ct), Charsets.UTF_8), null, shaVerified)
         } catch (_: Exception) {
             // GCM 校验不过：密码不对或密文被改过，对用户都按密码不对提示先检查
-            null to "password"
+            Triple(null, "password", shaVerified)
         }
+    }
+
+    /**
+     * 解密并分清失败原因：返回 (明文, null) 成功；
+     * (null, "format") 包格式不对/损坏；(null, "integrity")
+     * 完整性对不上；(null, "password") 密码不对。
+     */
+    fun decryptResult(envelope: String, password: String): Pair<String?, String?> {
+        val (plain, error, _) = decryptChecked(envelope, password)
+        return plain to error
     }
 
     fun decrypt(envelope: String, password: String): String? =

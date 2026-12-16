@@ -31,6 +31,7 @@ import android.speech.RecognitionListener
 import android.speech.RecognizerIntent
 import android.speech.SpeechRecognizer
 import androidx.core.app.NotificationCompat
+import com.xlm.aperiolite.core.InternalIntent
 import com.xlm.aperiolite.core.PermissionGuard
 import com.xlm.aperiolite.data.Store
 import com.xlm.aperiolite.ui.FloatingDotService
@@ -733,7 +734,7 @@ class WakeService : Service() {
                     // 不再另起一轮识别（少一次提示音、少等一截）
                     if (!checking) return
                     finishCheck()
-                    val cmd = stripWakePrefix(heard)
+                    val cmd = HeardText.normalize(stripWakePrefix(heard))
                     if (cmd.isNotBlank())
                         FloatingDotService.wakeCommandFinal(this@WakeService, cmd)
                     else FloatingDotService.startWakeListening(this@WakeService)
@@ -909,7 +910,7 @@ class WakeService : Service() {
         main.postDelayed({
             if (checking && gen == checkGen && wokeThisCheck) {
                 finishCheck()
-                val heardCmd = stripWakePrefix(lastPartialHeard)
+                val heardCmd = HeardText.normalize(stripWakePrefix(lastPartialHeard))
                 if (heardCmd.isNotBlank())
                     FloatingDotService.wakeCommandFinal(this, heardCmd)
                 else FloatingDotService.startWakeListening(this)
@@ -921,7 +922,7 @@ class WakeService : Service() {
      *  只喊了词就让底部胶囊接着听一句。 */
     private fun wakeUpFinal(heard: String) {
         wakePrepare()
-        val cmd = stripWakePrefix(heard)
+        val cmd = HeardText.normalize(stripWakePrefix(heard))
         wakePanelShown = FloatingDotService.showWakePanel(this, cmd)
         if (!wakePanelShown) {
             wakeFallback(cmd)
@@ -945,7 +946,9 @@ class WakeService : Service() {
     }
 
     private fun wakeMainIntent(cmd: String): Intent =
-        Intent(this, MainActivity::class.java)
+        // 带内部令牌：全屏通知/直达主界面的唤醒指令才会被认
+        InternalIntent.attach(this,
+            Intent(this, MainActivity::class.java))
             .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or
                 Intent.FLAG_ACTIVITY_CLEAR_TOP or
                 Intent.FLAG_ACTIVITY_SINGLE_TOP)
@@ -1037,7 +1040,9 @@ class WakeService : Service() {
             setOnClickListener {
                 hideWakeCard()
                 runCatching {
-                    startActivity(Intent(this@WakeService, MainActivity::class.java)
+                    startActivity(InternalIntent.attach(
+                        this@WakeService,
+                        Intent(this@WakeService, MainActivity::class.java))
                         .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or
                             Intent.FLAG_ACTIVITY_CLEAR_TOP or
                             Intent.FLAG_ACTIVITY_SINGLE_TOP)

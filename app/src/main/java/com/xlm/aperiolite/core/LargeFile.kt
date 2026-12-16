@@ -116,3 +116,78 @@ fun directPrompt(plan: LargeFilePlan, instruction: String = ""): String =
 else "用户对这份文件的要求：$instruction\n请按这个要求回答，依据只用文件内容。") +
 "不要编造文件外内容：\n\n${plan.segments.firstOrNull()?.text ?: ""}"
 }
+
+/** 分段并发失败：message 是给人看的中文（哪段、为什么），可直接显示。 */
+class LargeFileSegmentException(message: String) : Exception(message)
+
+/**
+ * 大文件分段并发汇总：2-3 段同时调模型，总时长约降到逐段的
+ * 三分之一。顺序保真（结果按段号排），任一段失败/被停止
+ * 立刻取消其余段并明说哪段失败，不假装分析完。
+ * [summarize] 是一次性调用（供主界面传 OneShotChat.chat 包装），
+ * 不能传单飞的 streamChat——并发会互相顶掉。
+ * 必须在后台线程调用；[onProgress] 在工作线程回调（已完成数, 总段数），
+ * 界面层自己切回主线程刷进度。
+ */
+object LargeFileRunner {
+
+    fun summarizeSegments(
+        plan: LargeFilePlan,
+        instruction: String = "",
+        parallelism: Int = 3,
+        token: Long,
+        onProgress: (done: Int, total: Int) -> Unit = { _, _ -> },
+        summarize: (prompt: String) -> String
+    ): List<String> {
+        val segments = plan.segments
+        if (segments.isEmpty()) return emptyList()
+        if (Stop.isStopped(token))
+            throw LargeFileSegmentException("已停止")
+        val pool = java.util.concurrent.Executors.newFixedThreadPool(
+            parallelism.coerceIn(1, 3)) { r ->
+            Thread(r, "aperio-largefile").apply { isDaemon = true }
+        }
+        val doneCount = java.util.concurrent.atomic.AtomicInteger(0)
+        try {
+            val futures = segments.map { seg ->
+                pool.submit<String> {
+                    if (Stop.isStopped(token))
+                        throw LargeFileSegmentException("已停止")
+                    val reply = summarize(
+                        LargeFileSegmenter.segmentPrompt(
+                            plan, seg, instruction))
+                    if (Stop.isStopped(token))
+                        throw LargeFileSegmentException("已停止")
+                    if (reply.isBlank()) throw LargeFileSegmentException(
+                        "第 " + seg.index + " 段模型没返回，分析未完成")
+                    val done = doneCount.incrementAndGet()
+                    runCatching { onProgress(done, segments.size) }
+                    reply
+                }
+            }
+            val out = ArrayList<String>(segments.size)
+            for ((i, f) in futures.withIndex()) {
+                try {
+                    out += f.get()
+                } catch (e: InterruptedException) {
+                    Thread.currentThread().interrupt()
+                    futures.forEach { it.cancel(true) }
+                    throw LargeFileSegmentException("已停止")
+                } catch (e: java.util.concurrent.ExecutionException) {
+                    futures.forEach { it.cancel(true) }
+                    val cause = e.cause ?: e
+                    if (cause is LargeFileSegmentException) throw cause
+                    throw LargeFileSegmentException(
+                        "第 " + (i + 1) + " 段分析失败：" +
+                            ErrorText.userMessage(cause.message,
+                                ErrorText.of(cause, "模型没返回")))
+                }
+            }
+            if (Stop.isStopped(token))
+                throw LargeFileSegmentException("已停止")
+            return out
+        } finally {
+            pool.shutdownNow()
+        }
+    }
+}

@@ -13,6 +13,8 @@
     <uses-permission android:name="android.permission.SYSTEM_ALERT_WINDOW"/>
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE"/>
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MICROPHONE"/>
+    <!-- 节点服务前台常驻（dataSync 类型）：切后台不被系统清掉 -->
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_DATA_SYNC"/>
     <uses-permission android:name="android.permission.WAKE_LOCK"/>
     <!-- 权限守护：开机/覆盖安装后检测恢复掉掉的 root/悬浮窗/小窗等 -->
     <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED"/>
@@ -82,6 +84,25 @@
             android:theme="@style/zxing_CaptureTheme"
             android:windowSoftInputMode="stateAlwaysHidden"/>
         <receiver android:name=".tools.AlarmReceiver" android:exported="false"/>
+        <!-- 普通提醒开机/覆盖安装恢复排期，过期发错过通知 -->
+        <receiver android:name=".tools.ReminderBootReceiver" android:exported="true">
+            <intent-filter>
+                <action android:name="android.intent.action.BOOT_COMPLETED"/>
+                <action android:name="android.intent.action.QUICKBOOT_POWERON"/>
+                <action android:name="android.intent.action.MY_PACKAGE_REPLACED"/>
+            </intent-filter>
+        </receiver>
+        <!-- 节点前台服务：承载 NodeServer 常驻，通知带停止 -->
+        <service android:name=".core.NodeService" android:exported="false"
+            android:foregroundServiceType="dataSync"/>
+        <receiver android:name=".tools.WorkflowReceiver" android:exported="false"/>
+        <receiver android:name=".tools.WorkflowBootReceiver" android:exported="true">
+            <intent-filter>
+                <action android:name="android.intent.action.BOOT_COMPLETED"/>
+                <action android:name="android.intent.action.QUICKBOOT_POWERON"/>
+                <action android:name="android.intent.action.MY_PACKAGE_REPLACED"/>
+            </intent-filter>
+        </receiver>
         <receiver android:name=".core.PermissionBootReceiver" android:exported="true">
             <intent-filter>
                 <action android:name="android.intent.action.BOOT_COMPLETED"/>

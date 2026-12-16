@@ -36,6 +36,12 @@ class SentenceSpeaker(ctx: Context) {
     // 不再按字数猜时长（猜短了录进自己的声音，猜长了像停了）
     private val speakingIds = mutableSetOf<String>()
 
+    // 与 core 停止代次打通：任何入口点停止（主界面/通话/唤醒窗）
+    // 都立刻停播报清队列，不靠各调用方记得再调一次 stop()；
+    // feed/flush 的 Stop.stopped 检查管停后残句不读，这条管
+    // 正在念的和已排队的。shutdown 时注销，不留监听泄漏
+    private val unlistenStop = Stop.addListener { stop() }
+
     fun isSpeaking(): Boolean = synchronized(speakingIds) {
         speakingIds.isNotEmpty()
     } || synchronized(pending) { pending.isNotEmpty() }
@@ -183,6 +189,7 @@ class SentenceSpeaker(ctx: Context) {
 
     fun shutdown() {
         closed = true
+        unlistenStop()
         stop()
         try { tts?.shutdown() } catch (_: Exception) { }
         tts = null
@@ -305,7 +312,7 @@ class InAppRecognizer(
                     )
                     putExtra(RecognizerIntent.EXTRA_LANGUAGE, "zh-CN")
                     putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, true)
-                    putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 3)
+                    putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 5)
                     // 说完停顿约0.9秒就收尾出结果，不等系统默认的长静默；
                     // 个别引擎不认这几个参数会自动忽略，不影响识别
                     putExtra(
@@ -369,25 +376,18 @@ class InAppRecognizer(
         recognizer = null
     }
 
-    /** 有置信度分数选最高的，没有就取第一条非空，和 VoiceInput 一致。 */
+    /**
+     * 多候选选最像人话指令的一条并保守纠同音错字（HeardText）：
+     * 以前只按置信度/第一条选，威信/斗音这类错字直接发给模型，
+     * 听不懂多半出在这里。
+     */
     private fun bestText(bundle: Bundle?): String {
         val results = bundle
             ?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)
             ?: return ""
         val scores = bundle
             .getFloatArray(SpeechRecognizer.CONFIDENCE_SCORES)
-        if (scores != null && scores.isNotEmpty()) {
-            var bestIdx = -1
-            var bestScore = -1f
-            results.forEachIndexed { i, raw ->
-                if (raw.isNotBlank() && i < scores.size &&
-                    scores[i] > bestScore) {
-                    bestScore = scores[i]; bestIdx = i
-                }
-            }
-            if (bestIdx >= 0) return results[bestIdx].trim()
-        }
-        return results.firstOrNull { it.isNotBlank() }?.trim().orEmpty()
+        return HeardText.pickBest(results, scores)
     }
 
     private fun errorText(error: Int): String = when (error) {

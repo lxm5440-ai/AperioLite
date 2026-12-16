@@ -1,6 +1,8 @@
 package com.xlm.aperiolite.core
 
 import android.util.Base64
+import com.xlm.aperiolite.data.HostGuard
+import com.xlm.aperiolite.data.RestoreGate
 import com.xlm.aperiolite.data.Store
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
@@ -11,7 +13,6 @@ import org.json.JSONObject
 import java.net.URLEncoder
 import java.security.MessageDigest
 import java.security.SecureRandom
-import java.util.concurrent.TimeUnit
 import java.util.concurrent.locks.ReentrantLock
 import javax.crypto.Cipher
 import javax.crypto.SecretKeyFactory
@@ -49,14 +50,9 @@ object MuseRelay {
         val size: Long, val base64: String
     )
 
-    private val http = SharedHttp.base.newBuilder()
-        .connectTimeout(15, TimeUnit.SECONDS)
-        .readTimeout(60, TimeUnit.SECONDS)
-        .writeTimeout(120, TimeUnit.SECONDS)
-        // 整请求上限：慢滴响应以前能长期占住中转锁，后面的发送/
-        // 同步全排队。附件上传也在这个客户端，放宽到 180 秒
-        .callTimeout(180, TimeUnit.SECONDS)
-        .build()
+    // 超时走 SharedHttp.Timeouts 统一表（RELAY：含附件上传，
+    // 整请求上限防慢滴响应长期占住中转锁）
+    private val http = SharedHttp.client(SharedHttp.Timeouts.RELAY)
 
     /**
      * 中转防并发锁：后台自动同步、发消息、手动同步、电脑队列、节点服务
@@ -185,10 +181,14 @@ object MuseRelay {
         val salt = Base64.decode(o.getString("salt"), Base64.NO_WRAP)
         val iv = Base64.decode(o.getString("iv"), Base64.NO_WRAP)
         val data = Base64.decode(o.getString("data"), Base64.NO_WRAP)
+        // 形状不对直接拒，不拿坏盐去跑 12 万轮派生
+        if (salt.size != 16 || iv.size != 12 || data.size < 17) null
+        else {
         val cipher = Cipher.getInstance("AES/GCM/NoPadding")
         cipher.init(Cipher.DECRYPT_MODE, key(secret, salt),
             GCMParameterSpec(128, iv))
         String(cipher.doFinal(data), Charsets.UTF_8)
+        }
     } catch (_: Exception) { null }
 
     internal fun merge(local: JSONArray, remote: JSONArray): JSONArray {
@@ -214,15 +214,30 @@ object MuseRelay {
             }
         }
         addAll(remote); addAll(local)
+        val sorted = byId.values.sortedBy { it.optLong("at") }
+        // 裁剪只裁已 ack 的（有结果/终局状态）：未 ack 的任务
+        // （还没回传）一条不裁，哪怕总数超 100——以前 takeLast(100)
+        // 能把等了很久没回的任务悄悄裁掉，回复回来也对不上号
+        val unacked = sorted.filter { !isAcked(it) }
+        val ackedRoom = (100 - unacked.size).coerceAtLeast(0)
+        val kept = (unacked + sorted.filter { isAcked(it) }
+            .takeLast(ackedRoom)).sortedBy { it.optLong("at") }
         val out = JSONArray()
-        byId.values.sortedBy { it.optLong("at") }.takeLast(100)
-            .forEach { out.put(it) }
+        kept.forEach { out.put(it) }
         return out
     }
 
+    /** 已 ack = 有结果/回传文件，或已进终局状态；其余算未 ack。 */
+    internal fun isAcked(o: JSONObject): Boolean =
+        o.optString("result").isNotEmpty() ||
+            !o.optJSONObject("resultFile")?.optString("content")
+                .isNullOrEmpty() ||
+            o.optString("status") in
+                listOf("已回传", "已执行", "执行失败", "已收到")
+
     /** 中转通道齐不齐：扫码带回的地址，或仓库+凭据（扫码带回/已填令牌兜底）。 */
     fun hasTransport(store: Store): Boolean =
-        store.museRelayEndpoint.startsWith("https://") ||
+        HostGuard.isHttpsUrl(store.museRelayEndpoint) ||
             (store.museRelayRepo.isNotBlank() &&
                 (store.museRelayToken.isNotEmpty() ||
                     store.accountConfigured("github")))
@@ -255,8 +270,7 @@ object MuseRelay {
         val token = o.optString("token").trim()
         var user = o.optString("user").trim()
         if (endpoint.isNotEmpty()) {
-            val host = endpoint.removePrefix("https://").substringBefore("/")
-            if (!endpoint.startsWith("https://") || host.isEmpty() ||
+            if (!HostGuard.isHttpsUrl(endpoint) ||
                 endpoint.any { it.isWhitespace() }) {
                 return false to "连接码里的中转地址不对：让 Muse 重新发一张连接码再扫"
             }
@@ -325,6 +339,9 @@ object MuseRelay {
             isStopped: () -> Boolean,
             onProgress: () -> Unit = {},
             attachment: Attachment? = null): Pair<Boolean, String> {
+        if (RestoreGate.isRestoring) {
+            return false to RestoreGate.BLOCKED_TEXT
+        }
         if (!isPaired(store)) {
             return false to "Muse 还没连接好，先扫码配对一次（对话页顶部 Muse 胶囊）"
         }
@@ -334,8 +351,9 @@ object MuseRelay {
             return false to "附件「" + attachment.name +
                 "」太大了（上限 20MB），拆小一点再发，消息未发送"
         }
-        val id = System.currentTimeMillis().toString() + "-" +
-            (1000 + SecureRandom().nextInt(9000))
+        // UUID 防撞：时间戳+4 位随机同毫秒连发能撞号，撞了
+        // 回复会对错任务
+        val id = java.util.UUID.randomUUID().toString()
         var attachRef: JSONObject? = null
         var fullText = text
         if (attachment != null) {
@@ -364,11 +382,7 @@ object MuseRelay {
             .put("status", "待 Muse 处理")
             .put("at", System.currentTimeMillis())
         if (attachRef != null) task.put("attachment", attachRef)
-        locked {
-            val arr = store.loadNodeInbox()
-            arr.put(task)
-            store.saveNodeInbox(arr)
-        }
+        enqueue(store, task)
         onProgress()
         val (ok, msg) = sync(store)
         onProgress()
@@ -521,13 +535,24 @@ object MuseRelay {
             .digest(text.toByteArray(Charsets.UTF_8))
             .joinToString("") { "%02x".format(it) }
 
-    private fun enqueue(store: Store, task: JSONObject) {
+    /**
+     * 入队 put-if-absent：同 id 已在队列就不重复入队
+     * （重试/并发发送不产生两条同号任务），返回是否真入队。
+     */
+    internal fun enqueue(store: Store, task: JSONObject): Boolean =
         locked {
+            val id = task.optString("id")
             val arr = store.loadNodeInbox()
+            for (i in 0 until arr.length()) {
+                if (arr.optJSONObject(i)?.optString("id") == id &&
+                    id.isNotEmpty()) {
+                    return@locked false
+                }
+            }
             arr.put(task)
             store.saveNodeInbox(arr)
+            true
         }
-    }
 
     private fun taskOf(store: Store, id: String): JSONObject? {
         val arr = store.loadNodeInbox()
@@ -564,7 +589,7 @@ object MuseRelay {
         return try {
             val err = uploadFile(store, BACKUP_FILE, envelope)
             if (err != null) return false to err + "，未备份，旧备份还在"
-            val id = "backup-" + System.currentTimeMillis()
+            val id = "backup-" + java.util.UUID.randomUUID()
             enqueue(store, JSONObject()
                 .put("id", id).put("type", "backup-store")
                 .put("text", "保存 Aperio 加密备份包：中转文件 " + BACKUP_FILE +
@@ -613,9 +638,9 @@ object MuseRelay {
             return null to "还没连接 Muse：先扫码配对一次，再一键恢复"
         }
         return try {
-            val id = "restore-" + System.currentTimeMillis()
+            val id = "restore-" + java.util.UUID.randomUUID()
             val returnFile = "ap2-backup-return-" +
-                System.currentTimeMillis() + ".json"
+                java.util.UUID.randomUUID() + ".json"
             enqueue(store, JSONObject()
                 .put("id", id).put("type", "backup-restore")
                 .put("text", "回传 Aperio 加密备份包：把最近保存的备份包原样写到" +
@@ -672,7 +697,7 @@ object MuseRelay {
 
     /** Muse 中转文件通道：扫码带回的地址优先，其次仓库中转（扫码凭据/已填令牌）。 */
     private fun museTransport(store: Store, fileName: String): Transport =
-        if (store.museRelayEndpoint.startsWith("https://")) {
+        if (HostGuard.isHttpsUrl(store.museRelayEndpoint)) {
             endpointTransport(store, fileName)
         } else {
             githubTransport(store, fileName, useScannedCreds = true)
@@ -745,6 +770,11 @@ object MuseRelay {
         }
         val url = "https://api.github.com/repos/" + repo + "/contents/" +
             fileName
+        // 带令牌发送统一过 https+host 精确闸门
+        if (!HostGuard.requireHttpsForKey(url, token) ||
+            !HostGuard.hostMatches(url, "api.github.com")) {
+            throw IllegalStateException("no transport")
+        }
         fun req() = Request.Builder().url(url)
             .header("Authorization", "Bearer " + token)
             .header("Accept", "application/vnd.github+json")

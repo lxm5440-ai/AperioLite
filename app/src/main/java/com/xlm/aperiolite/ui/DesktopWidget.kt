@@ -19,6 +19,7 @@ import android.widget.TextView
 import android.widget.Toast
 import androidx.activity.ComponentActivity
 import com.xlm.aperiolite.R
+import com.xlm.aperiolite.core.InternalIntent
 import com.xlm.aperiolite.data.Store
 
 /**
@@ -59,6 +60,10 @@ class DesktopWidget : AppWidgetProvider() {
                     Intent.FLAG_ACTIVITY_CLEAR_TOP or
                     Intent.FLAG_ACTIVITY_SINGLE_TOP)
                 .apply(configure)
+            // 带内部令牌：没令牌 Main 只打开不执行（防外部注入）；
+            // 令牌持久存私有 prefs，小组件旧 PendingIntent 不失效
+            if (target == MainActivity::class.java)
+                InternalIntent.attach(context, intent)
             return PendingIntent.getActivity(
                 context, request, intent,
                 PendingIntent.FLAG_UPDATE_CURRENT or
@@ -168,7 +173,8 @@ class WidgetInputActivity : ComponentActivity() {
         }
 
     private fun openMain(configure: Intent.() -> Unit = {}) {
-        startActivity(Intent(this, MainActivity::class.java)
+        startActivity(InternalIntent.attach(this,
+            Intent(this, MainActivity::class.java))
             .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or
                 Intent.FLAG_ACTIVITY_CLEAR_TOP or
                 Intent.FLAG_ACTIVITY_SINGLE_TOP)

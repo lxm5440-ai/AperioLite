@@ -40,8 +40,10 @@ class ApAccessibilityService : AccessibilityService() {
     fun screenText(): List<String> {
         val root = rootInActiveWindow ?: return emptyList()
         val out = linkedSetOf<String>()
+        var budget = 2000
         fun walk(n: AccessibilityNodeInfo?, depth: Int) {
-            if (n == null || depth > 40 || out.size >= 80) return
+            if (n == null || depth > 40 || out.size >= 80 ||
+                budget-- <= 0) return
             listOf(n.text, n.contentDescription).forEach { v ->
                 val t = v?.toString()?.trim().orEmpty()
                 if (t.isNotEmpty()) out += t.take(120)
@@ -58,8 +60,9 @@ class ApAccessibilityService : AccessibilityService() {
         val q = target.trim()
         if (q.isEmpty()) return false
         var fallback: Rect? = null
+        var budget = 2000
         fun walk(n: AccessibilityNodeInfo?, depth: Int): Boolean {
-            if (n == null || depth > 40) return false
+            if (n == null || depth > 40 || budget-- <= 0) return false
             val label = listOf(n.text, n.contentDescription)
                 .joinToString(" ") { it?.toString().orEmpty() }
             if (q in label) {
@@ -102,8 +105,10 @@ class ApAccessibilityService : AccessibilityService() {
     fun textInBounds(area: Rect): List<String> {
         val root = rootInActiveWindow ?: return emptyList()
         val hits = mutableListOf<Triple<Int, Int, String>>()
+        var budget = 2000
         fun walk(n: AccessibilityNodeInfo?, depth: Int) {
-            if (n == null || depth > 40 || hits.size >= 60) return
+            if (n == null || depth > 40 || hits.size >= 60 ||
+                budget-- <= 0) return
             val r = Rect(); n.getBoundsInScreen(r)
             if (!r.isEmpty && Rect.intersects(r, area)) {
                 listOf(n.text, n.contentDescription).forEach { v ->
@@ -139,9 +144,9 @@ class ApNotificationListener : NotificationListenerService() {
         val n = sbn?.notification ?: return
         val extras = n.extras
         val title = extras?.getCharSequence(Notification.EXTRA_TITLE)
-            ?.toString().orEmpty()
+            ?.toString().orEmpty().take(200)
         val text = extras?.getCharSequence(Notification.EXTRA_TEXT)
-            ?.toString().orEmpty()
+            ?.toString().orEmpty().take(1000)
         if (title.isBlank() && text.isBlank()) return
         synchronized(recent) {
             if (recent.firstOrNull() ==

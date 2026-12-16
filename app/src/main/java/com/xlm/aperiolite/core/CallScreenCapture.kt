@@ -77,7 +77,8 @@ object CallScreenCapture {
                 }.getOrDefault(emptyList()))
                 val pkg = ApAccessibilityService.lastPackage
                 val shot = runCatching {
-                    ChannelPolicy.captureScreenPng(timeoutSec = 7)
+                    ChannelPolicy.captureScreenPng(
+                        timeoutSec = ShellTimeouts.CALL_SCREENSHOT_SEC)
                 }.getOrNull()
                 if (shot != null) {
                     val uri = pngToJpegDataUri(shot.second)

@@ -31,6 +31,23 @@ class OpenDocumentOrGetContent :
     }
 }
 
+/** 多选版（插件批量导入）：同双路线，允许一次选多个文件。 */
+class OpenMultipleDocumentsOrGetContent :
+    ActivityResultContract<Array<String>, List<Uri>>() {
+    override fun createIntent(context: Context, input: Array<String>): Intent =
+        FilePickers.intentFor(context, input.toList())
+            .putExtra(Intent.EXTRA_ALLOW_MULTIPLE, true)
+    override fun parseResult(resultCode: Int, intent: Intent?): List<Uri> {
+        if (resultCode != Activity.RESULT_OK || intent == null) return emptyList()
+        val out = mutableListOf<Uri>()
+        intent.clipData?.let { cd ->
+            for (i in 0 until cd.itemCount) cd.getItemAt(i)?.uri?.let { out += it }
+        }
+        if (out.isEmpty()) intent.data?.let { out += it }
+        return out.distinct()
+    }
+}
+
 object FilePickers {
     fun intentFor(context: Context, mimeTypes: List<String>): Intent {
         val types = mimeTypes.map { it.trim() }.filter { it.isNotEmpty() }
