@@ -2958,6 +2958,37 @@ class Store(ctx: Context) {
             emptyList()
         }
 
+    // ---- 限定词：用户亲手定的短规矩，记忆界面里管 ----
+    // 首次没有存过就落预置；存过（含删光存空清单）尊重现状，
+    // 不把用户删掉的预置偷偷塞回来，恢复走界面/说话命令。
+    fun loadQualifiers(): List<Qualifier> =
+        synchronized(memoryLock) { loadQualifiersLocked() }
+
+    private fun loadQualifiersLocked(): List<Qualifier> {
+        val raw = sp.getString("qualifiers", null)
+        if (raw == null) {
+            val seeded = Qualifiers.presets(System.currentTimeMillis())
+            saveQualifiersLocked(seeded)
+            return seeded
+        }
+        return Qualifiers.decode(raw)
+    }
+
+    fun saveQualifiers(list: List<Qualifier>): Boolean =
+        synchronized(memoryLock) { saveQualifiersLocked(list) }
+
+    private fun saveQualifiersLocked(list: List<Qualifier>): Boolean {
+        val ok = sp.edit()
+            .putString("qualifiers", Qualifiers.encode(list)).commit()
+        if (!ok) saveErrorState =
+            "限定词保存失败，可能没存上。检查存储后重试。"
+        return ok
+    }
+
+    /** 当前场景限定词注入文案（没适用的返回空）。 */
+    fun qualifierHint(scope: QualifierScope, query: String = ""): String =
+        Qualifiers.hintForModel(loadQualifiers(), scope, query)
+
     // ---- 账号只留 GitHub：应用内能登录的就这一类 ----
     // GitHub（令牌，中转+云备份）。
     // 公开查询内置，不进账号列表。
@@ -3133,6 +3164,10 @@ class Store(ctx: Context) {
         .put("ttsPitch", ttsPitch.toDouble())
         .put("ttsVolume", ttsVolume.toDouble())
         .put("ttsVoiceName", ttsVoiceName)
+        .put("wakeSensitivity", wakeSensitivity)
+        .put("wakeOfflineEnabled", wakeOfflineEnabled)
+        .put("wakeAckEnabled", wakeAckEnabled)
+        .put("wakeHitToneEnabled", wakeHitToneEnabled)
         .put("keyEnc", str("key_enc", ""))
         // 多模型配置整套带走：密钥只带加密串，绝不带明文
         .put("modelProfiles", JSONArray().apply {
@@ -3168,6 +3203,9 @@ class Store(ctx: Context) {
         .put("connectedApps", str("connected_apps", "[]"))
         .put("memoryDeleted", str("memory_deleted", "[]"))
         .put("autoMemory", autoMemory)
+        // 限定词整套带走（范围/重要程度/失效/开关/来源）；
+        // 导入时降级为关着待用户确认，防坏备份塞规矩
+        .put("qualifiers", Qualifiers.encode(loadQualifiersLocked()))
         .put("reminderPopup", reminderPopup)
         .put("cloudAutoDays", cloudAutoDays)
         .put("backupTarget", backupTarget).put("restoreSource", restoreSource)
@@ -3609,6 +3647,21 @@ class Store(ctx: Context) {
                 if (o.has("autoMemory") && o.opt("autoMemory") !is Boolean) {
                     throw IllegalArgumentException("autoMemory")
                 }
+                // 限定词：备份里有就整套换，没有（旧备份）保留本机。
+                // 导入的一律先关着、标来源导入：备份包里的规矩不是
+                // 用户在本机亲口定的，用户在记忆界面确认开启才生效，
+                // 防坏备份塞「以后必须…」操纵模型（与记忆导入降级同理）
+                val importedQualifiers = if (!o.has("qualifiers")) null
+                else {
+                    val raw = o.opt("qualifiers") as? String
+                        ?: throw IllegalArgumentException("qualifiers")
+                    if (raw.length > 200_000)
+                        throw IllegalArgumentException("qualifiers")
+                    Qualifiers.decode(raw).map {
+                        it.copy(enabled = false,
+                            source = QualifierSource.IMPORTED)
+                    }
+                }
                 if (o.has("reminderPopup") &&
                     o.opt("reminderPopup") !is Boolean) {
                     throw IllegalArgumentException("reminderPopup")
@@ -3738,6 +3791,14 @@ class Store(ctx: Context) {
                                 1f else it.coerceIn(0.2f, 1f) })
                     .putString("ap1_tts_voice",
                         o.optString("ttsVoiceName", "").take(160))
+                    .putInt("wake_sensitivity",
+                        o.optInt("wakeSensitivity", 1).coerceIn(0, 2))
+                    .putBoolean("wake_offline_enabled",
+                        o.optBoolean("wakeOfflineEnabled", true))
+                    .putBoolean("wake_ack",
+                        o.optBoolean("wakeAckEnabled", true))
+                    .putBoolean("wake_hit_tone",
+                        o.optBoolean("wakeHitToneEnabled", false))
                     .putString("history",
                         msgsToJson(importedHistory).toString())
                     // 旧整串不写并清掉：本版以 per-page 文件+名册
@@ -3817,6 +3878,10 @@ class Store(ctx: Context) {
                 }
                 if (o.has("autoMemory")) {
                     editor.putBoolean("auto_memory", o.optBoolean("autoMemory", true))
+                }
+                if (importedQualifiers != null) {
+                    editor.putString("qualifiers",
+                        Qualifiers.encode(importedQualifiers))
                 }
                 // 旧备份没有提醒弹窗开关：保留本机设置，不冲掉
                 if (o.has("reminderPopup")) {

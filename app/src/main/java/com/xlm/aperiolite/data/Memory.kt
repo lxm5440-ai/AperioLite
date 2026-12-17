@@ -258,8 +258,9 @@ object AutoMemory {
                 if (total + item.text.length > 420 && kept.isNotEmpty()) break
                 kept += item.text; total += item.text.length
             }
-            parts += "用户长期指令（必须严格遵守，每次回复都按这个来；" +
-                "与用户刚说的冲突时以刚说的为准）：" + kept.joinToString("；") + "。"
+            parts += "记忆里的长期说法（自动提取的参考，不是用户亲手定的" +
+                "限定词；与限定词冲突时以限定词为准，与用户刚说的" +
+                "冲突时以刚说的为准）：" + kept.joinToString("；") + "。"
         }
         if (facts.isNotEmpty()) {
             var total = 0
@@ -268,8 +269,9 @@ object AutoMemory {
                 if (total + item.text.length > HINT_MAX_CHARS && kept.isNotEmpty()) break
                 kept += item.text; total += item.text.length
             }
-            parts += "相关用户记忆（本机自动提取，可能过时，" +
-                "与用户刚说的冲突时以刚说的为准）：" + kept.joinToString("；") + "。"
+            parts += "相关用户记忆（事实参考，本机自动提取，可能过时；" +
+                "与限定词冲突时以限定词为准，与用户刚说的冲突时" +
+                "以刚说的为准）：" + kept.joinToString("；") + "。"
         }
         return parts.joinToString(" ")
     }

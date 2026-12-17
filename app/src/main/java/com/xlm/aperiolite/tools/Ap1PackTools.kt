@@ -12,6 +12,7 @@ import com.xlm.aperiolite.core.SharedHttp
 import com.xlm.aperiolite.core.Stop
 import com.xlm.aperiolite.data.HostGuard
 import com.xlm.aperiolite.data.MemoryItem
+import com.xlm.aperiolite.data.Qualifiers
 import com.xlm.aperiolite.data.SecretStore
 import com.xlm.aperiolite.data.Store
 import okhttp3.MediaType.Companion.toMediaType
@@ -58,6 +59,10 @@ internal class Ap1Tool(
                 .any { head.startsWith(it) }) return false
         if (!contentBody &&
             com.xlm.aperiolite.core.DirectRouter.isNegated(s)) return false
+        // 概念问不直达：「怎么删除知识条目」是问方法不是下令
+        // （与 SimpleTool 同一道防护，2026-12-17 审计补齐）。
+        if (listOf("怎么", "如何", "教程", "什么意思", "有什么用")
+                .any { it in s }) return false
         return keys.any { it in s }
     }
 
@@ -822,6 +827,42 @@ private fun memoryTool() = Ap1Tool(
                     else ToolResult(false, "记忆保存失败，未记住")
                 }
             }
+        }
+    }
+}
+
+/**
+ * 限定词说话增删：记住这条限定/加一条限定词/删掉限定词X/
+ * 关掉限定词X/列出限定词/恢复默认限定词。解析与执行走
+ * Qualifiers 纯逻辑：疑问句/否定句不误触发，不确定指哪条
+ * 列候选一条不动，保存失败明说未生效不假成功。
+ */
+private fun qualifierTool() = Ap1Tool(
+    "限定词管理", "qualifier_tools",
+    "用户亲手定的规矩（限定词）增删开关：记住这条限定：…；" +
+        "加一条限定词…；删掉限定词某条；关掉/打开限定词某条；" +
+        "列出限定词；恢复默认限定词。限定词每次注入模型，" +
+        "优先级高于自动记忆，但关不掉付款确认等硬规矩",
+    listOf("限定词", "记住这条限定", "记一条限定"),
+    Risk.SAFE, contentBody = true
+) { ctx, text ->
+    val cmd = Qualifiers.parseCommand(text)
+    if (cmd == null) {
+        ToolResult(false,
+            "这句没当成限定词命令，未改动。例：「加一条限定词 " +
+                "回复先给结论」「删掉限定词 先给结论」「列出限定词」")
+    } else {
+        val store = Store(ctx)
+        val applied = Qualifiers.applyCommand(
+            store.loadQualifiers(), cmd, System.currentTimeMillis())
+        if (!applied.changed) {
+            // 列出/没找到/多候选：回执即结果，清单没动
+            ToolResult(
+                cmd is Qualifiers.Command.ListAll, applied.message)
+        } else if (store.saveQualifiers(applied.list)) {
+            ToolResult(true, applied.message)
+        } else {
+            ToolResult(false, "限定词保存失败，未生效。检查存储后重试")
         }
     }
 }
@@ -1961,8 +2002,9 @@ object Ap1PackTools {
             "AP1编程套装：编程模式+AGENTS.md注入"),
         ap1Pack("ap1_context", "上下文管理", listOf(contextTool()),
             "AP1上下文限层+环境注入开关"),
-        ap1Pack("ap1_memory", "记忆管理", listOf(memoryTool()),
-            "AP1模型侧记忆增删改查"),
+        ap1Pack("ap1_memory", "记忆管理",
+            listOf(memoryTool(), qualifierTool()),
+            "记忆增删改查+限定词（用户亲手定的规矩）增删开关"),
         ap1Pack("ap1_chat", "对话管理", listOf(chatManageTool()),
             "AP1模型侧对话查找/读取/改名/删除"),
         ap1Pack("ap1_change_review", "变更审阅",

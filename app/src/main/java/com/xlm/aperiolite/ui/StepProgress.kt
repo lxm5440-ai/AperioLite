@@ -47,7 +47,10 @@ object StepProgress {
             "分析文件", "收到文件")
             .any { it in what } -> "生成回复"
         listOf("工具", "直达调用", "调用「", "执行")
-            .any { it in what } -> "执行工具"
+            .any { it in what } ||
+            // 队列里每个工具开始步：（i/n）动作（英文名），参数：…
+            Regex("^（\\d+/\\d+）").containsMatchIn(what) ->
+            "执行工具"
         listOf("收到你的话", "重试上一条", "收到补充",
             "你确认了").any { it in what } -> "收到任务"
         else -> "处理中"
@@ -106,6 +109,30 @@ object StepProgress {
         return done.coerceAtMost(total) to total
     }
 
+    /**
+     * 步骤图标：当前 ●，成功/正常 ✓，失败 ✕，未执行/已停止 ■。
+     * 以前失败步也打 ✓，看着像办成了——失败原因在文字里，
+     * 图标先分清。汇总步「失败 0 件」不算失败，「失败 N 件」
+     * （N>0）打 ✕；准备调用清单里括号标注的（未执行）是
+     * 预告不算这一步没执行，不打 ■。
+     */
+    fun iconOf(what: String, isCurrent: Boolean): String {
+        if (isCurrent) return "●"
+        val failCount = Regex("失败\\s*(\\d+)\\s*件")
+            .find(what)?.groupValues?.get(1)?.toIntOrNull()
+        if (failCount != null)
+            return if (failCount > 0) "✕" else "✓"
+        if (listOf("已停止", "点了停止", "说了停止", "你取消了",
+                "自动取消", "已丢弃", "剩余工具未执行",
+                "未执行：", "未执行，", "拒绝执行", "没执行")
+                .any { it in what } ||
+            what.trimEnd().endsWith("未执行")) return "■"
+        if (listOf("失败", "没连上", "连不上", "没返回内容",
+                "未正常回答", "已拒绝", "报错", "调用失败")
+                .any { it in what }) return "✕"
+        return "✓"
+    }
+
     /** 第 i 步耗时：到下一步为止；最后一步 live 时算到现在。 */
     fun stepDurationMs(steps: List<Pair<Long, String>>, i: Int,
         nowMs: Long, live: Boolean): Long {
@@ -137,7 +164,8 @@ object StepProgress {
  * 步骤进度块（气泡底部）：运行时自动展开，不用点；
  * 摘要报第几步+阶段+已用时，当前步卡片报正在干什么、
  * 这步等了多久、下一步干什么，工具队列带 i/n 进度条；
- * 展开列表每步带 ✓/● 和单步耗时。完成后默认收起，
+ * 展开列表每步带图标（当前●/成功✓/失败✕/未执行已停止■）
+ * 和单步耗时。完成后默认收起，
  * 点摘要仍可展开看全过程。计时只在本块内重组，
  * 不拖着整条回复逐 tick 重排。
  */
@@ -264,12 +292,17 @@ internal fun StepProgressBlock(steps: List<Pair<Long, String>>,
                     "HH:mm:ss", java.util.Locale.CHINA)
                 steps.forEachIndexed { i, (stepAt, what) ->
                     val isCurrent = live && i == steps.lastIndex
+                    val icon = StepProgress.iconOf(what, isCurrent)
                     androidx.compose.foundation.layout.Row {
                         androidx.compose.material3.Text(
-                            (if (isCurrent) "● " else "✓ ") +
+                            icon + " " +
                                 (i + 1).toString() + ". " +
                                 fmt.format(java.util.Date(stepAt)),
-                            color = Accent, fontSize = 11.sp,
+                            color = when (icon) {
+                                "✕" -> Coral
+                                "■" -> SubInk
+                                else -> Accent
+                            }, fontSize = 11.sp,
                             fontWeight = androidx.compose.ui.text.font
                                 .FontWeight.Bold)
                         androidx.compose.foundation.layout.Spacer(

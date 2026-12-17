@@ -190,12 +190,32 @@ object DirectRouter {
     private val QUESTION_WORDS = listOf(
         "能不能", "可不可以", "是否", "会不会", "是不是",
         "为什么", "为何", "怎么回事", "什么意思", "有什么用")
+    // 标 Risk.SAFE 但含写分支的工具：疑问句不许直达真执行
+    // （2026-12-17 全功能模拟审计发现：「删除对话…吗」会真删）。
+    private val QUESTION_WRITE_TOOLS = setOf(
+        "chat_manage", "memory_tools", "qualifier_tools",
+        "worldbook_manage",
+        "skill_manage", "goal_plan", "coding_suite",
+        "context_limiter", "custom_prompt", "workspace_bind",
+        "tts_settings", "chat_branch", "proactive_messages",
+        "agent_mode", "diagnostics_export", "browser_scroll")
     // 内容型/动作型句首触发词 -> 工具：句首已经说清办什么，
     // 正文里再出现「电量/现在几点」这类 SAFE 子串也不能抢。
     // 如「翻译电量」是翻译、「搜索现在几点」是搜索、
     // 「在电脑上打字 电量」是打字、「明天7点提醒我查电量」是提醒。
     // 长词在前，免得「打开」先于「打开手电筒」命中。
     private val HEAD_TOOLS: List<Pair<String, String>> = listOf(
+        // 限定词命令句首优先：免得「记住这条限定…」被记忆
+        // 工具的「记住」先接走存成普通记忆
+        "记住这条限定" to "qualifier_tools",
+        "加一条限定词" to "qualifier_tools",
+        "添加限定词" to "qualifier_tools",
+        "删掉限定词" to "qualifier_tools",
+        "删除限定词" to "qualifier_tools",
+        "关掉限定词" to "qualifier_tools",
+        "打开限定词" to "qualifier_tools",
+        "列出限定词" to "qualifier_tools",
+        "恢复默认限定词" to "qualifier_tools",
         "导出全部插件" to "plugin_file_io",
         "导出所有插件" to "plugin_file_io",
         "在浏览器打开" to "browser_open",
@@ -379,6 +399,13 @@ object DirectRouter {
         // 误办被否定的那件。句中出现否定词就整句不直达，落回
         // 模型/自动路由理解；「别忘了打开微信」这类例外先摘掉。
         if (isNegated(t)) return null
+        // 「取消删除…/先不删…」是叫停不是下令：整句不直达，
+        // 落回模型理解（取消提醒这类真动作也由模型走工具，
+        // 不会被直达反向执行成删除/播放）。
+        val headT = stripPoliteHead(t)
+        if (headT.startsWith("取消") || headT.startsWith("先不") ||
+            headT.startsWith("停止删除") || headT.startsWith("别删"))
+            return null
         val question = isQuestionForm(t)
         // 句首内容型工具优先于正文 SAFE 子串（见 HEAD_TOOLS）。
         // 疑问句不给动作类句首工具（「拍照吗」不打开相机），
@@ -387,7 +414,8 @@ object DirectRouter {
             val tool = prepared.firstOrNull { it.nameEn == nameEn }
                 ?: continue
             if (tool.risk == Risk.BLOCK) continue
-            if (question && tool.risk != Risk.SAFE) continue
+            if (question && (tool.risk != Risk.SAFE ||
+                tool.nameEn in QUESTION_WRITE_TOOLS)) continue
             if (tool.match(t)) return tool
         }
         // 单次扫描定优先级，与旧「SAFE 在前、其余注册顺序」一致：
@@ -399,7 +427,11 @@ object DirectRouter {
         for (tool in prepared) {
             if (!tool.match(t)) continue
             when (tool.risk) {
-                Risk.SAFE -> return tool
+                // 疑问句只放行真只读：标 SAFE 但含删除/改设置
+                // 分支的工具（删对话/删记忆/改模式等）疑问句
+                // 不直达，落回模型（模型层有只读白名单兜底）。
+                Risk.SAFE -> if (!question ||
+                    tool.nameEn !in QUESTION_WRITE_TOOLS) return tool
                 Risk.BLOCK -> if (firstBlock == null) firstBlock = tool
                 Risk.CONFIRM -> if (!question &&
                     firstNonBlock == null) firstNonBlock = tool
@@ -578,7 +610,8 @@ object ExperienceMemoryLogic {
     fun verifiedSuccess(ok: Boolean, detail: String): Boolean {
         if (!ok || detail.isBlank()) return false
         return listOf("未核实", "未执行", "失败", "没找到", "无法",
-            "报错", "未确认", "结果未知", "已停止", "已取消")
+            "报错", "未确认", "结果未知", "已停止", "已取消",
+            "没法确认", "不能确认")
             .none { it in detail }
     }
 
@@ -668,10 +701,16 @@ object TaskLearning {
                     }
                 }
             }
+            // 停用粘性：该域已被自动停用时新记录也先停用，
+            // 不让坏经验借新记录复活注入（真成功已在上面恢复）。
+            val domainDisabled = !verified && records.any {
+                !it.enabled && ExperienceMemoryLogic.keyOf(
+                    it.appPackage, it.domain) == key }
             records += TaskRecord(
                 toolName.replace(Regex("[\\r\\n]+"), " ").take(40),
                 cleanIntent, ok, cleanDetail, now,
                 appPackage = app, domain = domain, verified = verified,
+                enabled = !domainDisabled,
                 confidence = ExperienceMemoryLogic
                     .confidenceOf(ok, cleanDetail),
                 lastVerifiedAt = if (verified) now else 0L)

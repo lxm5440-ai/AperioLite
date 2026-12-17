@@ -51,11 +51,13 @@ import com.xlm.aperiolite.core.SharedHttp
 import com.xlm.aperiolite.core.Stop
 import com.xlm.aperiolite.core.ToolProgress
 import com.xlm.aperiolite.data.AutoMemory
+import com.xlm.aperiolite.data.QualifierScope
 import com.xlm.aperiolite.data.DeferredMemoryExtractor
 import com.xlm.aperiolite.data.ContextualDelete
 import com.xlm.aperiolite.data.FakeToolCallGuard
 import com.xlm.aperiolite.data.ZeroActionGuard
 import com.xlm.aperiolite.data.ModelToolSupport
+import com.xlm.aperiolite.data.HostGuard
 import com.xlm.aperiolite.data.Msg
 import com.xlm.aperiolite.data.Store
 import com.xlm.aperiolite.data.chatCompletionsUrl
@@ -2220,6 +2222,7 @@ class FloatingDotService : Service() {
         }
         val system = "你是 Aperio，在手机底部小窗里用中文简洁回答。" +
             HeardText.MODEL_HINT +
+            store.qualifierHint(QualifierScope.VOICE, clean) + " " +
             (if (store.autoMemory)
                 AutoMemory.hintForModel(clean, store.loadMemories()) + " "
             else "") +
@@ -2345,6 +2348,8 @@ class FloatingDotService : Service() {
                         route.chat.apiKey(store),
                         "你是 Aperio，在手机底部小窗里用中文简洁回答。" +
                             HeardText.MODEL_HINT +
+                            store.qualifierHint(
+                                QualifierScope.VOICE, clean) + " " +
                             (if (store.autoMemory)
                                 AutoMemory.hintForModel(
                                     clean, store.loadMemories()) + " "
@@ -2382,6 +2387,12 @@ class FloatingDotService : Service() {
                                 apiKey: String, system: String,
                                 history: List<Msg>, clean: String, gen: Int,
                                 transientRetryDone: Boolean = false) {
+        // 带密钥统一过 HostGuard：非 https 不发密钥（与主聊天
+        // 同一道闸，2026-12-17 审计补悬浮球这条漏网路径）。
+        if (!HostGuard.requireHttpsForKey(baseUrl, apiKey)) {
+            wakeAnswer?.text = HostGuard.KEY_NOT_SENT_TEXT
+            return
+        }
         val arr = JSONArray()
         arr.put(JSONObject().put("role", "system").put("content", system))
         history.forEach { m ->

@@ -64,6 +64,61 @@ class StepProgressTest {
     }
 
     @Test
+    fun iconClassification() {
+        // 当前步永远 ●，哪怕文字里带失败字样（还在跑）
+        assertEquals("●", StepProgress.iconOf(
+            "（2/3）删除文件（delete_files），参数：a.apk", true))
+        // 成功/正常 ✓
+        assertEquals("✓", StepProgress.iconOf("工具「甲」（a）完成", false))
+        assertEquals("✓", StepProgress.iconOf("回复生成完成（生成用了 2.0秒）", false))
+        assertEquals("✓", StepProgress.iconOf(
+            "工具跑完：成功 2 件，失败 0 件，汇总结果交给下一步", false))
+        assertEquals("✓", StepProgress.iconOf(
+            "准备调用 2 个工具：甲、乙（未执行）", false))
+        // 失败 ✕，不再打 ✓ 冒充办成
+        assertEquals("✕", StepProgress.iconOf(
+            "工具「乙」（b）失败：没权限", false))
+        assertEquals("✕", StepProgress.iconOf(
+            "模型调用失败（等了 3.0秒没等到第一个字）：失败（429）：" +
+                "额度用完或太频繁（已自动重试一次仍失败）", false))
+        assertEquals("✕", StepProgress.iconOf(
+            "选工具模型没连上：超时，降级直接聊天", false))
+        assertEquals("✕", StepProgress.iconOf(
+            "工具跑完：成功 1 件，失败 1 件，汇总结果交给下一步", false))
+        assertEquals("✕", StepProgress.iconOf("模型没返回内容", false))
+        // 未执行/已停止 ■
+        assertEquals("■", StepProgress.iconOf("已停止，剩余工具未执行", false))
+        assertEquals("■", StepProgress.iconOf("你点了停止", false))
+        assertEquals("■", StepProgress.iconOf("短句删除未执行：没说清删哪条", false))
+        assertEquals("■", StepProgress.iconOf("已拒绝，未执行", false))
+        assertEquals("■", StepProgress.iconOf(
+            "确认超时（120秒无人确认），自动取消「生成图片」", false))
+    }
+
+    @Test
+    fun toolStartStepsCountAndDuration() {
+        // 主聊天队列每个工具开始也记一步：i/n 给总数，
+        // 开始→完成时间戳差就是这个工具耗时
+        val s = listOf(
+            1000L to "准备调用 2 个工具：甲、乙",
+            2000L to "（1/2）办甲（a_tool），参数：x",
+            4500L to "工具「甲」（a_tool）完成",
+            4600L to "（2/2）办乙（b_tool），参数：y",
+            5000L to "工具「乙」（b_tool）失败：没权限")
+        assertEquals("执行工具", StepProgress.stageOf(s[1].second))
+        assertEquals(2 to 2, StepProgress.toolProgress(s))
+        assertEquals(2500L, StepProgress.stepDurationMs(s, 1, 9000L, false))
+        assertEquals(400L, StepProgress.stepDurationMs(s, 3, 9000L, false))
+        // 模型步：等待首字/生成时长文字分类不串
+        assertEquals("生成回复", StepProgress.stageOf(
+            "调用模型（glm）生成回复，等待模型第一个字…"))
+        assertEquals("生成回复", StepProgress.stageOf(
+            "模型第一个字到了（等了 1.2秒），正在生成回复…"))
+        assertEquals("收尾", StepProgress.stageOf(
+            "模型调用失败（等了 3.0秒没等到第一个字）：失败（500）"))
+    }
+
+    @Test
     fun stepDurationsAndSummary() {
         val s = steps("收到你的话（打字）：你好", "调用模型（glm）生成回复")
         assertEquals(1000L, StepProgress.stepDurationMs(s, 0, 5000L, true))

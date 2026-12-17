@@ -797,6 +797,8 @@ private class BrowserExtraTool(
         if (s.isEmpty() || s.length > 4000) return false
         if (listOf("不要", "别", "不用").any { s.startsWith(it) })
             return false
+        if (listOf("怎么", "如何", "教程", "什么意思", "有什么用")
+                .any { it in s }) return false
         return keys.any { it in s }
     }
 

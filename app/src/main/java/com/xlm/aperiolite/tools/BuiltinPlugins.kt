@@ -1542,13 +1542,15 @@ object BuiltinPlugins {
                 })),
             pack("media", "音乐控制", listOf(SimpleTool("音乐控制", "media_control",
                 "暂停/继续/下一首/上一首当前音乐",
-                listOf("暂停音乐", "继续播放", "下一首", "上一首", "播放音乐")) { ctx, t ->
+                listOf("暂停音乐", "继续播放", "下一首", "上一首", "播放音乐",
+                    "停止播放", "停掉音乐")) { ctx, t ->
                 val am = ctx.getSystemService(Context.AUDIO_SERVICE)
                     as android.media.AudioManager
                 val code = when {
                     "下一首" in t -> android.view.KeyEvent.KEYCODE_MEDIA_NEXT
                     "上一首" in t -> android.view.KeyEvent.KEYCODE_MEDIA_PREVIOUS
-                    "暂停" in t -> android.view.KeyEvent.KEYCODE_MEDIA_PAUSE
+                    "暂停" in t || "停止" in t || "停掉" in t ->
+                        android.view.KeyEvent.KEYCODE_MEDIA_PAUSE
                     "播放" in t || "继续" in t ->
                         android.view.KeyEvent.KEYCODE_MEDIA_PLAY
                     else -> -1

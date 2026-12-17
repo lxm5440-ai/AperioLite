@@ -134,7 +134,8 @@ class ReviewFixTest {
         // 话题与指令无关，长期指令也要喂；无关事实不硬塞
         val hint = AutoMemory.hintForModel("讲个笑话", memories)
         assertTrue("以后回复简短点" in hint)
-        assertTrue("严格遵守" in hint)
+        assertTrue("以限定词为准" in hint)
+        assertFalse("严格遵守" in hint)
         assertFalse("我住在杭州" in hint)
     }
 

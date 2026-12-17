@@ -23,11 +23,15 @@ object WorkspaceFiles {
     fun isSecretFile(name: String): Boolean {
         val n = name.lowercase()
         return n == ".env" || n.startsWith(".env.") ||
-            n.endsWith(".pem") || n.endsWith(".key") ||
-            n.endsWith(".keystore") || n.endsWith(".jks") ||
-            n == "id_rsa" || n.startsWith("id_rsa.") ||
-            n == "credentials" || n.startsWith("credentials.") ||
-            n == ".netrc" || "secret" in n && n.endsWith(".json")
+            n == ".envrc" || n.endsWith(".pem") ||
+            n.endsWith(".key") || n.endsWith(".p12") ||
+            n.endsWith(".pfx") || n.endsWith(".keystore") ||
+            n.endsWith(".jks") || n.startsWith("id_rsa") ||
+            n.startsWith("id_ed25519") || n.startsWith("id_ecdsa") ||
+            n.startsWith("id_dsa") || n == "credentials" ||
+            n.startsWith("credentials.") || n == ".netrc" ||
+            "secret" in n || "token" in n && n.endsWith(".json") ||
+            n == "config" && ".ssh" in name.lowercase()
     }
 
     /**
@@ -88,6 +92,18 @@ object WorkspaceFiles {
                     .thenBy { it.name.lowercase() }) ?: return
             for (k in kids) {
                 if (count >= maxItems) { truncated = true; return }
+                // 符号链接跳出工作区：不列不跟（2026-12-17 审计）
+                val rootPath = runCatching { root.canonicalFile.path }
+                    .getOrNull()
+                val kPath = runCatching { k.canonicalFile.path }
+                    .getOrNull()
+                if (rootPath == null || kPath == null ||
+                    (kPath != rootPath &&
+                        !kPath.startsWith(rootPath + "/"))) {
+                    lines += "  ".repeat(depth) + k.name +
+                        "（链接指向工作区外，不列）"
+                    count++; continue
+                }
                 if (k.isDirectory && k.name in SKIP_DIRS) {
                     skippedDirs++; continue
                 }
@@ -189,10 +205,16 @@ object WorkspaceFiles {
         var scanned = 0
         var truncated = false
         start.walkTopDown()
-            .onEnter { it.name !in SKIP_DIRS }
+            .onEnter { d ->
+                d.name !in SKIP_DIRS &&
+                    resolveIn(root, relOf(root, d)) != null
+            }
             .forEach { f ->
                 if (hits.size >= maxHits) { truncated = true; return@forEach }
                 if (!f.isFile || isSecretFile(f.name)) return@forEach
+                // 符号链接文件跳出工作区不搜（2026-12-17 审计）
+                if (resolveIn(root, relOf(root, f)) == null)
+                    return@forEach
                 if (f.length() > 512L * 1024) return@forEach
                 if (scanned >= maxFiles) { truncated = true; return@forEach }
                 scanned++

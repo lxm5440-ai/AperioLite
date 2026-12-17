@@ -2,6 +2,7 @@ package com.xlm.aperiolite.core
 
 import com.xlm.aperiolite.data.HostGuard
 import com.xlm.aperiolite.data.ModelRole
+import com.xlm.aperiolite.data.QualifierScope
 import com.xlm.aperiolite.data.ModelRoles
 import com.xlm.aperiolite.data.RestoreGate
 import com.xlm.aperiolite.data.Store
@@ -119,12 +120,21 @@ object OneShotChat {
         if (!HostGuard.requireHttpsForKey(base, key))
             throw OneShotException(HostGuard.KEY_NOT_SENT_TEXT)
 
+        // 限定词注入：总结/子代理/第二意见等办事路带上；
+        // 翻译路只输出译文，注入会污染译文，明确不带
+        val effSystem = if (role == ModelRole.TRANSLATE) system
+        else listOf(
+            runCatching {
+                store.qualifierHint(QualifierScope.WORK, prompt)
+            }.getOrDefault(""),
+            system
+        ).filter { it.isNotBlank() }.joinToString(" ")
         val body = JSONObject()
             .put("model", model)
             .put("stream", false)
             .put("messages", JSONArray()
                 .put(JSONObject().put("role", "system")
-                    .put("content", system))
+                    .put("content", effSystem))
                 .put(JSONObject().put("role", "user")
                     .put("content", prompt)))
         if (maxTokens > 0) body.put("max_tokens", maxTokens)

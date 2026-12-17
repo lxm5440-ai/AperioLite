@@ -94,8 +94,9 @@ fun sanitizeAttachments(list: List<MsgAttachment>): List<MsgAttachment> {
             mime = ""
         if (mime.isEmpty()) mime = attachmentMimeForName(name)
         var ref = cleanAttField(a.ref, 512)
-        if (ref.startsWith("data:") || ref.length > 512 ||
-            Regex("^[A-Za-z0-9+/=]{200,}$").matches(ref))
+        // 先判原始长度再截断：超长/base64 本体绝不存残片
+        if (a.ref.length > 512 || ref.startsWith("data:") ||
+            Regex("^[A-Za-z0-9+/=\\s]{200,}$").matches(a.ref.trim()))
             ref = "inline:" + mime
         val kind = a.kind.trim().lowercase().takeIf { it in ATT_KINDS }
             ?: attachmentKindFor(mime, name)

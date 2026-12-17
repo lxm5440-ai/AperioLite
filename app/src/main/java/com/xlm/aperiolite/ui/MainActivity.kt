@@ -1103,6 +1103,14 @@ class MainActivity : ComponentActivity() {
         var autoMemoryOn by mutableStateOf(store.autoMemory)
         var memoryToDelete by mutableStateOf<MemoryItem?>(null)
         var showClearMemories by mutableStateOf(false)
+        // 限定词：记忆界面内分区自由增删改，不另开设置页
+        var qualifiers by mutableStateOf(store.loadQualifiers())
+        var qualifierInput by mutableStateOf("")
+        var qualifierEditingId by mutableStateOf<String?>(null)
+        var qualifierScopePick by mutableStateOf(QualifierScope.ALL)
+        var qualifierImpPick by mutableStateOf(
+            QualifierImportance.PREFER)
+        var qualifierExpPick by mutableStateOf(QualifierExpiry.LONG)
         // notice 序号：同文案重复赋值也续时（进度条反复报同一句不被旧计时关掉）
         private val noticeState = mutableStateOf("")
         var noticeSeq by mutableStateOf(0)
@@ -1371,6 +1379,7 @@ class MainActivity : ComponentActivity() {
             refreshModelState()
             autoRead = store.autoRead
             memories = store.loadMemories()
+            qualifiers = store.loadQualifiers()
             shortcuts = store.loadShortcuts()
             DesktopWidget.refresh(this@MainActivity)
             connectedApps = store.loadConnectedApps()
@@ -2408,6 +2417,7 @@ class MainActivity : ComponentActivity() {
                 ).filter { it.isNotBlank() }.joinToString(" "),
                 imageDataUri = imageUri,
                 modelOverride = modelOverride,
+                qualifierScope = QualifierScope.VOICE,
                 onChunk = { chunk ->
                     replyBuf.append(chunk)
                     if (!Stop.stopped) speaker.feed(chunk)
@@ -3846,14 +3856,19 @@ class MainActivity : ComponentActivity() {
                     // 带工具结果汇总时明说在汇总，不笼统思考中
                     activity = if (fallbackText.isNotEmpty())
                         "正在汇总工具结果…" else "正在想…"
-                    traceStep(if (fallbackText.isNotEmpty())
+                    // 分清「等模型第一个字」和「生成中」各用了多久：
+                    // 调用步记时刻、首字步报等待、完成步报生成时长
+                    val modelCallAt = System.currentTimeMillis()
+                    var firstTokenAt = 0L
+                    traceStep((if (fallbackText.isNotEmpty())
                         "调用聊天模型（" + (route?.chat?.label ?: model) +
                             "）汇总工具结果组织回复"
                         else "调用模型（" +
                             (route?.chat?.label
                                 ?: visionProfile?.label ?: model) +
                             "）" + if (imageData.isNotEmpty()) "看图回复"
-                            else "生成回复")
+                            else "生成回复") +
+                        "，等待模型第一个字…")
                     streamChat(store, tools, msgs, heavy = isWork,
                         imageDataUri = imageData,
                         // 看图改走的配置只发这一轮，不切换当前配置；
@@ -3884,11 +3899,16 @@ class MainActivity : ComponentActivity() {
                             // 带真工具汇总时模型文字只是未核实解读：
                             // 不朗读、不盖过真结果，气泡先显示真汇总
                             if (store.canWriteAfterRestore(sendEpoch)) {
-                                // 首字到达单独记一步：分清「等模型」
-                                // 和「正在生成」，不用盯着空白猜
-                                if (replyBuf.isEmpty() &&
-                                    fallbackText.isEmpty())
-                                    traceStep("模型开始返回，正在生成回复…")
+                                // 首字到达单独记一步并报等待时长：
+                                // 分清「等模型」和「正在生成」
+                                if (replyBuf.isEmpty()) {
+                                    firstTokenAt =
+                                        System.currentTimeMillis()
+                                    traceStep("模型第一个字到了（等了 " +
+                                        formatTraceDuration(
+                                            firstTokenAt - modelCallAt) +
+                                        "），正在生成回复…")
+                                }
                                 replyBuf.append(chunk)
                                 if (fallbackText.isNotEmpty()) {
                                     streamingText = fallbackText +
@@ -3953,8 +3973,19 @@ class MainActivity : ComponentActivity() {
                                     stopOnly -> "模型只回已停止，未正常回答"
                                     reply.isNotBlank() ||
                                         fallbackText.isNotEmpty() ->
-                                        "回复生成完成"
-                                    else -> "模型没返回内容"
+                                        "回复生成完成" +
+                                            if (firstTokenAt > 0L)
+                                                "（生成用了 " +
+                                                    formatTraceDuration(
+                                                        System.currentTimeMillis() -
+                                                            firstTokenAt) +
+                                                    "）"
+                                            else ""
+                                    else -> "模型没返回内容（等了 " +
+                                        formatTraceDuration(
+                                            System.currentTimeMillis() -
+                                                modelCallAt) +
+                                        "没等到内容）"
                                 })
                             busy = false; activeWorkId = null
                             if ((autoRead || fromVoice) &&
@@ -3989,7 +4020,22 @@ class MainActivity : ComponentActivity() {
                                 if (fallbackText.isBlank()) err
                                 else fallbackText +
                                     "\n（聊天模型汇总失败：" + err + "）",
-                                "模型调用失败：" + err.take(100))
+                                // 失败步记清：等了多久、首字到没到、
+                                // err 里带的 HTTP 状态/错误类型/已重试
+                                // 次数（有才有，不编）；放宽到 160 字
+                                // 免得重试说明被截掉，traceClean 仍
+                                // 脱敏+封顶 240
+                                "模型调用失败（" +
+                                    (if (firstTokenAt > 0L)
+                                        "生成中中断，已生成 " +
+                                            formatTraceDuration(
+                                                System.currentTimeMillis() -
+                                                    firstTokenAt)
+                                    else "等了 " + formatTraceDuration(
+                                        System.currentTimeMillis() -
+                                            modelCallAt) +
+                                        "没等到第一个字") +
+                                    "）：" + err.take(160))
                             busy = false; activeWorkId = null
                             // 语音这一轮失败也念明原因，不静默
                             if ((autoRead || fromVoice) &&
@@ -4939,6 +4985,14 @@ class MainActivity : ComponentActivity() {
                         Stop.isStopped(stopToken) || gen != toolGen ||
                             mergeSupplement.isNotEmpty() },
                     onProgress = { tool, arg, index, all ->
+                        // 与通话队列一致：每个工具开始也记一步
+                        // （i/n、中文名、英文名、参数摘要），
+                        // 开始→完成两步时间戳就是这个工具耗时；
+                        // 参数经 traceClean 脱敏，不带密钥
+                        traceStep("（" + index + "/" + all + "）" +
+                            toolActionLabel(tool, arg).removeSuffix("…") +
+                            "（" + tool.nameEn + "），参数：" +
+                            arg.take(100))
                         runOnUiThread {
                             if (gen == toolGen) activity =
                                 if (all > 1) "（" + index + "/" + all +
@@ -13884,6 +13938,217 @@ class MainActivity : ComponentActivity() {
                                 , contentPadding = PaddingValues(horizontal = 8.dp, vertical = 6.dp)) { Text("清空", color = Coral) }
                             }
                             }
+                            // ---- 限定词分区：用户亲手定的规矩，自由增删改，
+                            // 就在记忆界面里，不另开设置页 ----
+                            Text("限定词 · " + qualifiers.count { it.enabled } +
+                                "/" + qualifiers.size + " 条开着",
+                                color = Ink, fontSize = 15.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                modifier = Modifier.padding(top = 10.dp))
+                            Text("你亲手定的规矩，每次都带给模型；" +
+                                "和记忆冲突时以限定词为准。" +
+                                "也能直接说「加一条限定词 …」。",
+                                color = SubInk, fontSize = 12.sp)
+                            OutlinedTextField(
+                                qualifierInput, { qualifierInput = it },
+                                label = { Text("写一条规矩") },
+                                placeholder = {
+                                    Text("例：回复先给结论，再说原因") },
+                                modifier = Modifier.fillMaxWidth(),
+                                shape = RoundedCornerShape(16.dp)
+                            )
+                            Row(horizontalArrangement =
+                                Arrangement.spacedBy(8.dp),
+                                modifier = Modifier.horizontalScroll(
+                                    rememberScrollState())) {
+                                QualifierScope.entries.forEach { sc ->
+                                    if (qualifierScopePick == sc) {
+                                        Button(onClick = {},
+                                            shape = RoundedCornerShape(14.dp),
+                                            contentPadding = PaddingValues(
+                                                horizontal = 10.dp,
+                                                vertical = 4.dp)) {
+                                            Text(sc.label, fontSize = 13.sp)
+                                        }
+                                    } else {
+                                        OutlinedButton(onClick = {
+                                            qualifierScopePick = sc },
+                                            shape = RoundedCornerShape(14.dp),
+                                            contentPadding = PaddingValues(
+                                                horizontal = 10.dp,
+                                                vertical = 4.dp)) {
+                                            Text(sc.label, fontSize = 13.sp)
+                                        }
+                                    }
+                                }
+                            }
+                            Row(horizontalArrangement =
+                                Arrangement.spacedBy(8.dp)) {
+                                QualifierImportance.entries.forEach { im ->
+                                    if (qualifierImpPick == im) {
+                                        Button(onClick = {},
+                                            shape = RoundedCornerShape(14.dp),
+                                            contentPadding = PaddingValues(
+                                                horizontal = 10.dp,
+                                                vertical = 4.dp)) {
+                                            Text(im.label, fontSize = 13.sp)
+                                        }
+                                    } else {
+                                        OutlinedButton(onClick = {
+                                            qualifierImpPick = im },
+                                            shape = RoundedCornerShape(14.dp),
+                                            contentPadding = PaddingValues(
+                                                horizontal = 10.dp,
+                                                vertical = 4.dp)) {
+                                            Text(im.label, fontSize = 13.sp)
+                                        }
+                                    }
+                                }
+                                QualifierExpiry.entries.forEach { ex ->
+                                    if (qualifierExpPick == ex) {
+                                        Button(onClick = {},
+                                            shape = RoundedCornerShape(14.dp),
+                                            contentPadding = PaddingValues(
+                                                horizontal = 10.dp,
+                                                vertical = 4.dp)) {
+                                            Text(ex.label, fontSize = 13.sp)
+                                        }
+                                    } else {
+                                        OutlinedButton(onClick = {
+                                            qualifierExpPick = ex },
+                                            shape = RoundedCornerShape(14.dp),
+                                            contentPadding = PaddingValues(
+                                                horizontal = 10.dp,
+                                                vertical = 4.dp)) {
+                                            Text(ex.label, fontSize = 13.sp)
+                                        }
+                                    }
+                                }
+                            }
+                            Row(horizontalArrangement =
+                                Arrangement.spacedBy(8.dp)) {
+                                Button(onClick = {
+                                    val now = System.currentTimeMillis()
+                                    val applied = if (
+                                        qualifierEditingId != null)
+                                        Qualifiers.edit(qualifiers,
+                                            qualifierEditingId!!,
+                                            qualifierInput,
+                                            qualifierScopePick,
+                                            qualifierImpPick,
+                                            qualifierExpPick, now)
+                                    else Qualifiers.add(qualifiers,
+                                        qualifierInput,
+                                        qualifierScopePick,
+                                        qualifierImpPick,
+                                        qualifierExpPick, now)
+                                    if (!applied.changed) {
+                                        notice = applied.message
+                                    } else if (store.saveQualifiers(
+                                            applied.list)) {
+                                        qualifiers = applied.list
+                                        qualifierInput = ""
+                                        qualifierEditingId = null
+                                        notice = applied.message
+                                    } else {
+                                        notice = "限定词保存失败，未生效"
+                                    }
+                                }, shape = RoundedCornerShape(16.dp)) {
+                                    Text(if (qualifierEditingId != null)
+                                        "保存修改" else "添加限定词")
+                                }
+                                if (qualifierEditingId != null) {
+                                    OutlinedButton(onClick = {
+                                        qualifierEditingId = null
+                                        qualifierInput = ""
+                                    }, shape = RoundedCornerShape(16.dp)) {
+                                        Text("取消编辑")
+                                    }
+                                }
+                                OutlinedButton(onClick = {
+                                    val restored = Qualifiers
+                                        .restorePresets(qualifiers,
+                                            System.currentTimeMillis())
+                                    if (store.saveQualifiers(restored)) {
+                                        qualifiers = restored
+                                        notice = "预置限定词已恢复默认，" +
+                                            "你自己加的没动"
+                                    } else {
+                                        notice = "恢复失败，未保存"
+                                    }
+                                }, shape = RoundedCornerShape(16.dp)) {
+                                    Text("恢复预置")
+                                }
+                            }
+                            qualifiers.forEach { q ->
+                                Row(verticalAlignment =
+                                    Alignment.CenterVertically,
+                                    modifier = Modifier.fillMaxWidth()
+                                        .padding(vertical = 4.dp)) {
+                                    Column(Modifier.weight(1f)) {
+                                        Text(q.text,
+                                            color = if (q.enabled) Ink
+                                            else SubInk,
+                                            fontSize = 14.sp)
+                                        Text(q.scope.label + " · " +
+                                            q.importance.label + " · " +
+                                            q.expiry.label + " · " +
+                                            q.source.label +
+                                            if (!q.enabled) " · 关着"
+                                            else "",
+                                            color = SubInk,
+                                            fontSize = 12.sp)
+                                    }
+                                    Switch(q.enabled, { on ->
+                                        val next = qualifiers.map {
+                                            if (it.id == q.id)
+                                                it.copy(enabled = on,
+                                                    updatedAt = System
+                                                        .currentTimeMillis())
+                                            else it
+                                        }
+                                        if (store.saveQualifiers(next)) {
+                                            qualifiers = next
+                                        } else {
+                                            notice =
+                                                "限定词开关保存失败，未生效"
+                                        }
+                                    })
+                                    Text("编辑", color = Accent,
+                                        fontSize = 14.sp,
+                                        modifier = Modifier.clickable {
+                                            qualifierEditingId = q.id
+                                            qualifierInput = q.text
+                                            qualifierScopePick = q.scope
+                                            qualifierImpPick =
+                                                q.importance
+                                            qualifierExpPick = q.expiry
+                                        }.padding(horizontal = 8.dp,
+                                            vertical = 8.dp))
+                                    Text("删除", color = Coral,
+                                        fontSize = 14.sp,
+                                        modifier = Modifier.clickable {
+                                            val next = qualifiers
+                                                .filter { it.id != q.id }
+                                            if (store.saveQualifiers(
+                                                    next)) {
+                                                qualifiers = next
+                                                if (qualifierEditingId ==
+                                                    q.id) {
+                                                    qualifierEditingId =
+                                                        null
+                                                    qualifierInput = ""
+                                                }
+                                                notice = "已删除限定词：「" +
+                                                    q.text.take(40) + "」"
+                                            } else {
+                                                notice =
+                                                    "限定词删除失败，未生效"
+                                            }
+                                        }.padding(horizontal = 8.dp,
+                                            vertical = 8.dp))
+                                }
+                            }
                             }
             }
             // 应用接入分区
@@ -16942,17 +17207,28 @@ class MainActivity : ComponentActivity() {
         // suppressTools=路由已选过工具、聊天这步不再带 tools 防二次乱选
         chatProfile: AutoToolRouter.Resolved? = null,
         suppressTools: Boolean = false, toolPolicyOverride: String = "",
+        // 限定词范围：通话传 VOICE，其余按 heavy 分工作/聊天
+        qualifierScope: QualifierScope? = null,
         onChunk: (String) -> Unit, onDone: () -> Unit, onErr: (String) -> Unit,
         // 模型一次返回的全部 tool_calls：(工具名, 参数JSON) 列表，
         // 调用方逐个真执行（队列封顶），不许只执行第一个
         onToolCall: (List<Pair<String, String>>) -> Unit
     ) {
         // AP1 注入：目标/计划/编程/Skill/知识条目/环境（命中才带）
+        val lastUserText = history.lastOrNull {
+            it.role == "user" }?.text.orEmpty()
         val ap1Hint = runCatching {
-            Ap1State.hintForModel(store.appContext(),
-                history.lastOrNull { it.role == "user" }?.text.orEmpty())
+            Ap1State.hintForModel(store.appContext(), lastUserText)
         }.getOrDefault("")
-        val effContextHint = listOf(contextHint, ap1Hint)
+        // 限定词注入排在记忆（contextHint 里）前面：层级
+        // 硬规矩 > 限定词 > 记忆，文案里已标明冲突怎么算。
+        // 主聊天/工作区/通话/工具汇总/本地模型全走这里一处。
+        val qualifierHint = runCatching {
+            store.qualifierHint(
+                qualifierScope ?: if (heavy) QualifierScope.WORK
+                else QualifierScope.CHAT, lastUserText)
+        }.getOrDefault("")
+        val effContextHint = listOf(qualifierHint, contextHint, ap1Hint)
             .filter { it.isNotBlank() }.joinToString(" ")
         val effBase = chatProfile?.profile?.baseUrl ?: store.baseUrl
         val effKey = chatProfile?.apiKey(store) ?: store.apiKey

@@ -174,10 +174,20 @@ object ChannelPolicy {
      * retryOnEmpty=false，与本函数一致：根真跑过就不换通道
      * 重跑，失败/超时/空输出/超限都一样。
      */
-    fun runShell(cmd: String): Pair<Boolean, String> = when (bestShellChannel()) {
+    fun runShell(cmd: String): Pair<Boolean, String> {
+        // 通道层兜底：毁系统命令在最底层也拦，不靠每个调用方
+        // 自觉查（2026-12-17 审计）。只拦 BLOCKED 级，
+        // 内部固定命令与正常删单文件不受影响。
+        val danger = com.xlm.aperiolite.tools.TerminalEngine
+            .dangerOf(cmd)
+        if (danger.first ==
+            com.xlm.aperiolite.tools.TerminalEngine.Danger.BLOCKED)
+            return false to danger.second
+        return when (bestShellChannel()) {
         Channel.ROOT -> runRoot(cmd)
         Channel.SHIZUKU -> ShizukuChannel.runShell(cmd)
         else -> false to "根和 Shizuku 都没授权，未执行：去设置→权限开启一条"
+        }
     }
 
     /**
@@ -486,7 +496,17 @@ object ChannelPolicy {
     }
 
     /** 根通道真执行：su -c，调用方必须先走确认闸门。 */
-    fun runRoot(cmd: String): Pair<Boolean, String> = try {
+    fun runRoot(cmd: String): Pair<Boolean, String> {
+        val danger = com.xlm.aperiolite.tools.TerminalEngine
+            .dangerOf(cmd)
+        if (danger.first ==
+            com.xlm.aperiolite.tools.TerminalEngine.Danger.BLOCKED)
+            return false to danger.second
+        return runRootUnchecked(cmd)
+    }
+
+    private fun runRootUnchecked(cmd: String):
+        Pair<Boolean, String> = try {
         val proc = ProcessBuilder(rootSu ?: "su", "-c", cmd)
             .redirectErrorStream(true).start()
         // 点停止立刻杀进程树，不等 15 秒超时；停止后进程退出
