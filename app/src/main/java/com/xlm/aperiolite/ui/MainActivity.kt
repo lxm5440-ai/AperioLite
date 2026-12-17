@@ -1257,20 +1257,29 @@ class MainActivity : ComponentActivity() {
         var reminderPopupOn by mutableStateOf(store.reminderPopup)
         // 上下文占用：已用按当前区对话估算，上限只认当前模型
         // 实测 contextTokens；Muse/本地/没测过上限未知，不编百分比
-        val contextMsgs = if (zone == "work")
-            workPages.firstOrNull { it.id == openWorkId }?.context
-                ?: emptyList()
-        else msgs
-        val contextUsedTokens = remember(contextMsgs) {
+        // AppState 不是 @Composable，派生值一律 derivedStateOf
+        // （读到的状态变了才重算），不能用 remember
+        val contextMsgs by derivedStateOf {
+            if (zone == "work")
+                workPages.firstOrNull { it.id == openWorkId }?.context
+                    ?: emptyList()
+            else msgs
+        }
+        val contextUsedTokens by derivedStateOf {
             ContextBudget.estimatedTokens(contextMsgs)
         }
-        val contextLimitTokens = if (useMuse || useLocal) 0L else
-            profiles.firstOrNull { it.id == currentProfileId }
-                ?.caps?.contextTokens ?: 0L
-        val contextRatio = if (contextLimitTokens > 0L)
-            contextUsedTokens.toFloat() / contextLimitTokens.toFloat()
-        else null
-        val contextUsageText = when {
+        val contextLimitTokens by derivedStateOf {
+            if (useMuse || useLocal) 0L else
+                profiles.firstOrNull { it.id == currentProfileId }
+                    ?.caps?.contextTokens ?: 0L
+        }
+        val contextRatio by derivedStateOf {
+            if (contextLimitTokens > 0L)
+                contextUsedTokens.toFloat() /
+                    contextLimitTokens.toFloat()
+            else null
+        }
+        val contextUsageText by derivedStateOf { when {
             useMuse -> "上下文：Muse 网页自己管，本机不估算"
             contextLimitTokens > 0L -> {
                 val pct = contextUsedTokens * 100.0 /
@@ -1286,7 +1295,7 @@ class MainActivity : ComponentActivity() {
             else -> "上下文已用约 " +
                 ContextBudget.tokenText(contextUsedTokens) +
                 " token · 上限未知（测能力后显示百分比）"
-        }
+        } }
         // 待发照片：相机/相册选好先附上，发送时随这句话一起给图片模型
         // 或 Muse；只存内存不落历史
         var pendingImageName by mutableStateOf("")
@@ -2897,7 +2906,9 @@ class MainActivity : ComponentActivity() {
 
         /** 写文本文件到下载目录（与说明/日志导出同一通路），返回结果话。 */
         fun exportTextToDownloads(name: String, mime: String,
-                                  text: String): String = try {
+                                  text: String): String {
+            // 块体：里面要用 return 提前返回，表达式体不许 return
+            return try {
             if (Build.VERSION.SDK_INT >= 29) {
                 val values = ContentValues().apply {
                     put(MediaStore.Downloads.DISPLAY_NAME, name)
@@ -2917,8 +2928,9 @@ class MainActivity : ComponentActivity() {
                 File(dir, name).writeText(text)
             }
             "已导出到下载目录：" + name
-        } catch (_: Exception) {
-            "没存上，检查存储空间和权限"
+            } catch (_: Exception) {
+                "没存上，检查存储空间和权限"
+            }
         }
 
         private fun safeFileName(raw: String): String =
@@ -6105,7 +6117,7 @@ class MainActivity : ComponentActivity() {
         with(s) {
             SectionCard("版本与更新", "") {
             Row(verticalAlignment = Alignment.CenterVertically) {
-            Text("Aperio v0.53.96（171）", color = Ink, fontSize = 15.sp,
+            Text("Aperio v0.53.97（172）", color = Ink, fontSize = 15.sp,
                 modifier = Modifier.weight(1f))
             Text("检查更新", color = Accent, fontSize = 14.sp,
                 modifier = Modifier.clickable {
@@ -12113,7 +12125,7 @@ class MainActivity : ComponentActivity() {
                                     ),
                                     "其他" to listOf(
                                         Triple("log", "日志", ""),
-                                        Triple("about", "关于", "v0.53.96")
+                                        Triple("about", "关于", "v0.53.97")
                                     )
                                 ).forEach { (group, rows) ->
                                   androidx.compose.runtime.key(group) {

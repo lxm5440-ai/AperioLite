@@ -172,3 +172,45 @@
 - 第一处报错（本地真依赖实编复现）：`DeviceLink.kt:265 none of the following candidates is applicable: ByteArray/String/ByteString.toRequestBody`——tmp 是 File，OkHttp 4 里 File 没有 toRequestBody，文件要用 asRequestBody。桩编译掩盖（桩里给 File 也写了 toRequestBody）。
 - 修复（v0.53.60+135）：tmp.asRequestBody + import RequestBody.Companion.asRequestBody；全仓扫 toRequestBody，其余都是 String/ByteArray，合法保留。
 - 教训：OkHttp 请求体扩展分清：String/ByteArray/ByteString 用 toRequestBody，File 用 asRequestBody；新文件桩编译时桩签名必须照真库写，不能顺手给所有类型都加同名扩展。
+
+## v0.53.96+171 CI 失败（Build #76，run 49936782623）
+- 现象：assembleDebug exit 1，公开 annotations 无源码行。本地 Gradle
+  daemon 仍起不来（客户端连不上 daemon，空项目同样复现，属沙箱环境
+  问题）；本地无依赖缓存，改从 google()/mavenCentral() 按 POM 解析
+  151 个模块真实依赖（AAR 取 classes.jar）+ android-35 android.jar
+  + R 桩，用 kotlin-compiler-embeddable 2.1.21 + Compose 编译器
+  插件全仓实编 60 个 Kotlin 文件复现：38 个 error，根因 4 处，
+  其余为级联（MuseRelay 的 http 类型被 SharedHttp 错误污染）。
+- 第一处真报错：`core/SharedHttp.kt:92:19 unresolved reference
+  'Timeouts'`——同一 object 里私有 data class Timeouts（缓存键）与
+  object Timeouts（超时预设表）同名冲突，构造调用解析不到 data
+  class，key.connectSec 等连带未解析，外部 SharedHttp.Timeouts.RELAY
+  也解析不到。修复：缓存键改名 TimeoutKey（定义/缓存 Map 类型/
+  removeEldestEntry/构造调用四处）。
+- 同类扫（全仓实编即全覆盖，另三处一并修）：
+  ① `ui/MainActivity.kt:1264 @Composable invocations can only happen
+  from the context of a @Composable function`——AppState 是普通
+  inner class（被 remember 住），里面不能用 remember；上下文占用
+  五值（contextMsgs/Used/Limit/Ratio/UsageText）按既有规矩改
+  derivedStateOf，读到的状态变才重算（原写法除编译不过外，
+  contextMsgs 等普通 val 在 AppState 构造时定死，本来就不刷新）。
+  ② `ui/MainActivity.kt:2913 returns are prohibited for functions
+  with an expression body`——exportTextToDownloads 是 `= try {}` 
+  表达式体却在里面 return；改块体 `return try {}`，语义不变。
+  ③ `ui/CircleTranslate.kt:474 argument type mismatch: Function1
+  vs Boolean`——translateSync(original, onPartial, stream) 尾随
+  lambda 绑的是最后一个参数 stream，不是 onPartial；调用改具名
+  onPartial = { ... }（另一处位置传参调用合法保留）。
+- 修复版本 v0.53.97+172，四处同步（build.gradle.kts、MainActivity
+  关于页两处、ap1-parity 标题+记一笔）。
+- 复编：全仓 60 文件 EXIT 0、0 error（24 warning 均为既有弃用类）；
+  单元测试源码（ReviewFixTest）对主源码产物编译 EXIT 0。未推送、
+  未 CI、未装机验收，真因以重建 CI 结果为准；资源链接/dex/打包
+  本地未验（无 Gradle），但本轮四处均为 Kotlin 源码级错误。
+- 教训：①同一作用域不许 data class 与 object 同名，预设表叫
+  Timeouts 时缓存键就叫 TimeoutKey；②AppState 内派生值只用
+  derivedStateOf，remember 只出现在 @Composable 里；③函数体里要
+  return 就写块体，`= try {}` 表达式体里只能用表达式/throw；
+  ④给函数在 lambda 参数后面再加参数（stream），所有尾随 lambda
+  调用点都要改具名，否则静默绑错参数。本地桩编译掩盖不了这四类，
+  以后大改后先本地真依赖全仓实编再推。

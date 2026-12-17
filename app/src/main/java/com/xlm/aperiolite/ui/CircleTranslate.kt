@@ -471,12 +471,12 @@ class CircleTranslateService : Service() {
         Thread {
             // 流式出字：译文边生成边显示，不等整段回来
             val result = runCatching {
-                translateSync(original) { partial ->
+                translateSync(original, onPartial = { partial ->
                     main.post {
                         if (running) showCard(
                             "原文：\n" + original + "\n\n译文：\n" + partial)
                     }
-                }
+                })
             }.getOrElse { e -> "翻译失败：" + ErrorText.of(e, "网络不通，检查网络再试") }
             main.post {
                 busy = false

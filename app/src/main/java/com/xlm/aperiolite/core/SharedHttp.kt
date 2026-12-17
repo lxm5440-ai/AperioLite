@@ -32,7 +32,7 @@ object SharedHttp {
         .build()
 
     /** 派生客户端缓存键：一组超时参数（秒）对应一个 client。 */
-    private data class Timeouts(
+    private data class TimeoutKey(
         val connectSec: Long, val readSec: Long,
         val writeSec: Long, val callSec: Long
     )
@@ -41,9 +41,9 @@ object SharedHttp {
     // 以前无界 ConcurrentHashMap，参数被反复变着传能一直涨
     private const val MAX_DERIVED = 16
     private val derived = object :
-        LinkedHashMap<Timeouts, OkHttpClient>(16, 0.75f, true) {
+        LinkedHashMap<TimeoutKey, OkHttpClient>(16, 0.75f, true) {
         override fun removeEldestEntry(
-            eldest: MutableMap.MutableEntry<Timeouts, OkHttpClient>
+            eldest: MutableMap.MutableEntry<TimeoutKey, OkHttpClient>
         ): Boolean = size > MAX_DERIVED
     }
 
@@ -89,7 +89,7 @@ object SharedHttp {
         connectSec: Long = 15, readSec: Long = 60,
         writeSec: Long = 30, callSec: Long = 0
     ): OkHttpClient {
-        val key = Timeouts(
+        val key = TimeoutKey(
             connectSec.coerceAtLeast(1), readSec.coerceAtLeast(1),
             writeSec.coerceAtLeast(1), callSec.coerceAtLeast(0))
         synchronized(derived) {
