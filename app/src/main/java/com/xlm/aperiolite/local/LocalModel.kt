@@ -1,5 +1,7 @@
 package com.xlm.aperiolite.local
 
+import com.xlm.aperiolite.core.AppExecutors
+import com.xlm.aperiolite.core.AppLog
 import com.xlm.aperiolite.core.SharedHttp
 
 import android.content.Context
@@ -85,7 +87,8 @@ object LocalModels {
                 onDone("正在下载这个模型，等它下完"); return
             }
         }
-        Thread {
+        AppExecutors.launch("local-download") {
+          var doneCalled = false
           try {
             val dest = file(ctx, info)
             val part = File(dest.parentFile, dest.name + ".part")
@@ -148,14 +151,24 @@ object LocalModels {
                     }
                 }
             } catch (e: Exception) {
+                AppLog.log("本地模型", "下载失败：" +
+                    e.javaClass.simpleName)
                 // 保留半截 .part 供续传，不删
                 "失败：网络中断，再点一次会接着下"
             }
+            doneCalled = true
             onDone(result)
+          } catch (e: Exception) {
+            // 以前这里抛异常走全局崩溃杀进程；现在明说失败，
+            // 不让界面一直停在下载中（onDone 只发一次）
+            AppLog.log("本地模型", "下载没跑起来：" +
+                e.javaClass.simpleName)
+            if (!doneCalled) runCatching {
+                onDone("失败：下载没跑起来，再点一次") }
           } finally {
             synchronized(downloading) { downloading.remove(info.fileName) }
           }
-        }.start()
+        }
     }
 
     private val downloading = mutableSetOf<String>()
@@ -172,9 +185,7 @@ object LocalEngine {
     /** 空闲多久自动释放模型（5 分钟：连聊不反复重载，闲置不常驻占内存）。 */
     private const val IDLE_UNLOAD_MS = 5L * 60 * 1000
     private val idleScheduler =
-        java.util.concurrent.Executors.newSingleThreadScheduledExecutor { r ->
-            Thread(r, "ap2-local-idle").apply { isDaemon = true }
-        }
+        AppExecutors.newScheduled("ap2-local-idle")
     @Volatile private var idleFuture:
         java.util.concurrent.ScheduledFuture<*>? = null
     // 代次：每次 chat 开始/手动 unload 都递增，旧的待释放任务作废
@@ -198,22 +209,28 @@ object LocalEngine {
             val gen = ++idleGen
             idleFuture?.cancel(false)
             idleFuture = idleScheduler.schedule({
-                // 代次变了说明期间又用过/已手动释放，这次作废
-                if (gen != idleGen) return@schedule
-                if (System.currentTimeMillis() - lastUsedAt <
-                    IDLE_UNLOAD_MS - 1000) return@schedule
-                // 拿推理锁才释放：推理正跑就等它结束，
-                // 结束时它会排新任务并递增代次，这里复查后放弃
-                inferenceLock.lock()
                 try {
-                    if (gen == idleGen) {
-                        synchronized(this@LocalEngine) {
-                            try { model?.close() } catch (_: Throwable) { }
-                            model = null; loadedPath = ""
-                            idleFuture = null
+                    // 代次变了说明期间又用过/已手动释放，这次作废
+                    if (gen != idleGen) return@schedule
+                    if (System.currentTimeMillis() - lastUsedAt <
+                        IDLE_UNLOAD_MS - 1000) return@schedule
+                    // 拿推理锁才释放：推理正跑就等它结束，
+                    // 结束时它会排新任务并递增代次，这里复查后放弃
+                    inferenceLock.lock()
+                    try {
+                        if (gen == idleGen) {
+                            synchronized(this@LocalEngine) {
+                                try { model?.close() } catch (_: Throwable) { }
+                                model = null; loadedPath = ""
+                                idleFuture = null
+                            }
                         }
-                    }
-                } finally { inferenceLock.unlock() }
+                    } finally { inferenceLock.unlock() }
+                } catch (e: Throwable) {
+                    if (e is OutOfMemoryError) throw e
+                    AppLog.log("本地模型", "空闲释放失败：" +
+                        e.javaClass.simpleName)
+                }
             }, IDLE_UNLOAD_MS, java.util.concurrent.TimeUnit.MILLISECONDS)
         }
     }
@@ -268,13 +285,13 @@ object LocalEngine {
         // 又要用：取消待释放，模型还 loaded 就直接接着用
         cancelIdleUnload()
         lastUsedAt = System.currentTimeMillis()
-        Thread {
+        AppExecutors.launch("local-chat") {
           inferenceLock.lock()
           try {
             try {
                 val f = File(path)
                 if (!f.isFile || f.length() < 1024 * 1024) {
-                    onErr("本地模型文件不在了，去模型配置重新下载或导入"); return@Thread
+                    onErr("本地模型文件不在了，去模型配置重新下载或导入"); return@launch
                 }
                 val m = load(path)
                 // 本地上下文小：只带最近几轮，总字数封顶
@@ -314,9 +331,12 @@ object LocalEngine {
                 }
                 onDone()
             } catch (e: OutOfMemoryError) {
+                AppLog.log("本地模型", "推理内存不够")
                 unload()
                 onErr("本地模型内存不够，换小一点的模型")
             } catch (e: Throwable) {
+                AppLog.log("本地模型", "推理失败：" +
+                    e.javaClass.simpleName)
                 if (Stop.stopped) onDone()
                 else onErr("本地模型失败：文件可能不对或内存不够")
             }
@@ -325,6 +345,6 @@ object LocalEngine {
             // 用完排空闲释放（OOM 已 unload 时 model 为空、不排）
             scheduleIdleUnload()
           }
-        }.start()
+        }
     }
 }

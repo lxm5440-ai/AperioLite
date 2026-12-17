@@ -165,10 +165,8 @@ object LargeFileRunner {
         if (segments.isEmpty()) return emptyList()
         if (Stop.isStopped(token))
             throw LargeFileSegmentException("已停止")
-        val pool = java.util.concurrent.Executors.newFixedThreadPool(
-            parallelism.coerceIn(1, 3)) { r ->
-            Thread(r, "aperio-largefile").apply { isDaemon = true }
-        }
+        val pool = AppExecutors.newFixed(
+            parallelism.coerceIn(1, 3), "aperio-largefile")
         val doneCount = java.util.concurrent.atomic.AtomicInteger(0)
         try {
             val futures = segments.map { seg ->
@@ -184,6 +182,8 @@ object LargeFileRunner {
                         "第 " + seg.index + " 段模型没返回，分析未完成")
                     val done = doneCount.incrementAndGet()
                     runCatching { onProgress(done, segments.size) }
+                        .onFailure { AppLog.log("大文件",
+                            "进度回调失败：" + it.javaClass.simpleName) }
                     reply
                 }
             }

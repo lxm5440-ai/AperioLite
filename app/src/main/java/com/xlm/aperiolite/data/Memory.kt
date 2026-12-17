@@ -1,5 +1,6 @@
 package com.xlm.aperiolite.data
 
+import com.xlm.aperiolite.core.AppExecutors
 /**
  * 自动记忆：对话里自动提取、只存本机、相关时喂回模型、用户可看可删。
  * 本地规则提取，不额外调模型：免费、纯聊天模型也能用、断网照常记。
@@ -374,7 +375,7 @@ object DeferredMemoryExtractor {
             flushing = true
             callback = onFlushed
         }
-        Thread({
+        AppExecutors.launch("memory") {
             var persisted = false
             var discard = false
             val updated = runCatching {
@@ -406,7 +407,7 @@ object DeferredMemoryExtractor {
             }
             if (updated != null && callback != null)
                 handler.post { callback(updated) }
-        }, "ap2-memory-extract").apply { isDaemon = true }.start()
+        }
     }
 
     private fun loadQueue(ctx: android.content.Context): List<String> =

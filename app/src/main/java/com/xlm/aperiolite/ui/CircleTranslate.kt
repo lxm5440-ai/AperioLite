@@ -49,6 +49,8 @@ import com.google.mlkit.vision.common.InputImage
 import com.google.mlkit.vision.text.TextRecognition
 import com.google.mlkit.vision.text.Text as MlText
 import com.google.mlkit.vision.text.chinese.ChineseTextRecognizerOptions
+import com.xlm.aperiolite.core.AppExecutors
+import com.xlm.aperiolite.core.AppLog
 import com.xlm.aperiolite.core.ChannelPolicy
 import com.xlm.aperiolite.data.HostGuard
 import com.xlm.aperiolite.data.Store
@@ -150,15 +152,19 @@ class CircleTranslateService : Service() {
     private fun prewarmOcr() {
         if (ocrWarmed) return
         ocrWarmed = true
-        Thread {
-            runCatching {
+        AppExecutors.launch("circle-prewarm") {
+            try {
                 val tiny = Bitmap.createBitmap(16, 16,
                     Bitmap.Config.ARGB_8888)
                 tiny.eraseColor(Color.WHITE)
                 recognizer.process(InputImage.fromBitmap(tiny, 0))
                     .addOnCompleteListener { tiny.recycle() }
+            } catch (e: Exception) {
+                // 预热失败允许下次重试，异常由 launch 记日志
+                ocrWarmed = false
+                throw e
             }
-        }.start()
+        }
     }
     // 识别器截屏后后台预热（prewarmOcr），不常驻；
     // 同一次服务内复用（每次新建要重新加载模型），
@@ -195,7 +201,8 @@ class CircleTranslateService : Service() {
 
     private fun capture() {
         // 通道择优：根 → Shizuku 先截（后台线程），都没有/失败才无障碍截
-        Thread {
+        AppExecutors.launch("circle-capture") {
+          try {
             if (ChannelPolicy.bestShellChannel() == null &&
                 ApAccessibilityService.instance == null)
                 ChannelPolicy.tryRestoreRoot(this)
@@ -209,7 +216,13 @@ class CircleTranslateService : Service() {
                     shot = bmp; showCircleLayer(bmp)
                 } else captureByAccessibility()
             }
-        }.start()
+          } catch (e: Exception) {
+            // 以前抛异常杀进程；现在记日志并退无障碍截，不挂死在无界面
+            AppLog.log("圈选翻译", "截屏异常：" +
+                e.javaClass.simpleName)
+            main.post { captureByAccessibility() }
+          }
+        }
     }
 
     private fun captureByAccessibility() {
@@ -513,7 +526,8 @@ class CircleTranslateService : Service() {
         startProgress("正在本机识别")
         showCard("正在本机识别文字…")
         // 裁剪+缩放挪后台：整屏大图在触摸回调里处理会卡住松手那一帧
-        Thread {
+        AppExecutors.launch("circle-crop") {
+          try {
             val crop = runCatching {
                 Bitmap.createBitmap(bmp, left, top, right - left, bottom - top)
             }.getOrNull()
@@ -522,7 +536,7 @@ class CircleTranslateService : Service() {
                     busy = false
                     if (running) showCard("圈选区域不对，再圈一次")
                 }
-                return@Thread
+                return@launch
             }
             // 圈得很大时缩小再识别，文字够清又快；小圈保持原图保小字
             val ocrBmp = if (crop.width > 1600) {
@@ -538,7 +552,15 @@ class CircleTranslateService : Service() {
                 if (!running) { busy = false; return@post }
                 recognizeCircled(ocrBmp, left, top, right, bottom, ocrScale)
             }
-        }.start()
+          } catch (e: Exception) {
+            AppLog.log("圈选翻译", "裁剪异常：" +
+                e.javaClass.simpleName)
+            main.post {
+                busy = false
+                if (running) showCard("识别失败，再圈一次")
+            }
+          }
+        }
     }
 
     private fun recognizeCircled(ocrBmp: Bitmap,
@@ -691,7 +713,8 @@ class CircleTranslateService : Service() {
             return
         }
         startProgress("正在原位翻译")
-        Thread {
+        AppExecutors.launch("circle-inplace") {
+          try {
             var error: String? = null
             // 分批：每批最多 20 段 / 5000 字，编号对齐才不串段
             val pending = blocks.filter { it.translated == null }
@@ -732,7 +755,17 @@ class CircleTranslateService : Service() {
                     else -> hint?.text = "已原位翻译 · 点屏幕看原文"
                 }
             }
-        }.start()
+          } catch (e: Exception) {
+            AppLog.log("圈选翻译", "原位翻译异常：" +
+                e.javaClass.simpleName)
+            main.post {
+                if (session != inPlaceSession || !running) return@post
+                busy = false
+                stopProgress()
+                showCard("原位翻译失败，再试一次")
+            }
+          }
+        }
     }
 
     /** 一批编号翻译；返回错误文案，null=这批都翻到了。后台线程调用。 */
@@ -829,7 +862,7 @@ class CircleTranslateService : Service() {
         }
         startProgress("正在翻译")
         showCard("原文：\n" + original + "\n\n翻译中…")
-        Thread {
+        AppExecutors.launch("circle-translate") {
             // 流式出字：译文边生成边显示，不等整段回来
             val result = runCatching {
                 translateSync(original, onPartial = { partial ->
@@ -852,7 +885,7 @@ class CircleTranslateService : Service() {
                     showCard("原文：\n" + original + "\n\n译文：\n" + result)
                 }
             }
-        }.start()
+        }
     }
 
     private fun translateSync(original: String,
@@ -965,7 +998,7 @@ class CircleTranslateService : Service() {
         busy = true
         startProgress("正在搜索")
         showCard("搜索「" + q + "」中…")
-        Thread {
+        AppExecutors.launch("circle-search") {
             val result = runCatching {
                 val req = Request.Builder()
                     .url("https://www.bing.com/search?format=rss&q=" +
@@ -996,7 +1029,7 @@ class CircleTranslateService : Service() {
                 hint?.text = "圈选搜索"
                 showCard(result)
             }
-        }.start()
+        }
     }
 
     /** 整页翻译：不圈选，直接识别当前整屏，译文逐段原位盖回。 */
@@ -1010,7 +1043,8 @@ class CircleTranslateService : Service() {
         showCard("正在识别整页文字…")
         // 整屏缩小到宽 1400 识别（后台缩放），速度和清晰度平衡；
         // 识别不到再用无障碍读屏兜底
-        Thread {
+        AppExecutors.launch("circle-wholepage") {
+          try {
             val ocrBmp = if (bmp.width > 1400) {
                 val scale = 1400f / bmp.width
                 runCatching { Bitmap.createScaledBitmap(bmp, 1400,
@@ -1023,7 +1057,15 @@ class CircleTranslateService : Service() {
                 if (!running) { busy = false; return@post }
                 recognizeWholePage(ocrBmp, ocrScale)
             }
-        }.start()
+          } catch (e: Exception) {
+            AppLog.log("圈选翻译", "整页识别准备异常：" +
+                e.javaClass.simpleName)
+            main.post {
+                busy = false
+                if (running) showCard("整页识别失败，再试一次")
+            }
+          }
+        }
     }
 
     private fun recognizeWholePage(ocrBmp: Bitmap, ocrScale: Float) {

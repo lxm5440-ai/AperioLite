@@ -9,6 +9,8 @@ import android.content.Context
 import android.content.Intent
 import android.os.Build
 import androidx.core.app.NotificationCompat
+import com.xlm.aperiolite.core.AppExecutors
+import com.xlm.aperiolite.core.AppLog
 import com.xlm.aperiolite.core.ChannelPolicy
 import com.xlm.aperiolite.core.Stop
 import com.xlm.aperiolite.data.RestoreGate
@@ -1452,14 +1454,16 @@ class ReminderBootReceiver : BroadcastReceiver() {
             action != "android.intent.action.QUICKBOOT_POWERON") return
         val app = ctx.applicationContext
         val pending = goAsync()
-        Thread {
+        AppExecutors.launch("reminder-boot") {
             try {
                 ReminderStore.rescheduleAll(app)
-            } catch (_: Exception) {
+            } catch (e: Exception) {
+                AppLog.log("提醒", "开机恢复失败：" +
+                    e.javaClass.simpleName)
             } finally {
                 runCatching { pending.finish() }
             }
-        }.apply { isDaemon = true }.start()
+        }
     }
 }
 

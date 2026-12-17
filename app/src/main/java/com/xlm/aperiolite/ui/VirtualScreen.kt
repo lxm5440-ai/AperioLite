@@ -22,6 +22,8 @@ import android.widget.Button
 import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.TextView
+import com.xlm.aperiolite.core.AppExecutors
+import com.xlm.aperiolite.core.AppLog
 import com.xlm.aperiolite.core.Channel
 import com.xlm.aperiolite.core.ChannelPolicy
 import com.xlm.aperiolite.tools.ApAccessibilityService
@@ -190,11 +192,12 @@ class VirtualScreenService : Service() {
         acting = true
         hidePanel()
         main.postDelayed({
-            Thread {
+            AppExecutors.launch("virtual-perform") {
+                val ok = try {
                 if (ChannelPolicy.bestShellChannel() == null &&
                     ApAccessibilityService.instance == null)
                     ChannelPolicy.tryRestoreRoot(this)
-                val ok = if (ChannelPolicy.bestShellChannel() != null) {
+                if (ChannelPolicy.bestShellChannel() != null) {
                     ChannelPolicy.runShell(shellCmd).first
                 } else {
                     val svc = ApAccessibilityService.instance
@@ -207,13 +210,20 @@ class VirtualScreenService : Service() {
                     }
                     done
                 }
+                } catch (e: Exception) {
+                    // 以前抛异常杀进程；现在记日志并走失败状态，
+                    // acting 不复位小窗就永远点不动
+                    AppLog.log("虚拟屏", "操作异常：" +
+                        e.javaClass.simpleName)
+                    false
+                }
                 acting = false
                 main.post {
                     setStatus(if (ok) "已$label" else
                         "${label}失败：根/Shizuku/无障碍都没授权或没执行成功")
                     main.postDelayed({ refresh() }, 450)
                 }
-            }.start()
+            }
         }, 160)
     }
 
@@ -239,7 +249,8 @@ class VirtualScreenService : Service() {
         capturing = true
         hidePanel()
         main.postDelayed({
-            Thread {
+            AppExecutors.launch("virtual-refresh") {
+              try {
                 if (ChannelPolicy.bestShellChannel() == null &&
                     ApAccessibilityService.instance == null)
                     ChannelPolicy.tryRestoreRoot(this)
@@ -274,7 +285,15 @@ class VirtualScreenService : Service() {
                 } else {
                     main.post { captureByAccessibility() }
                 }
-            }.start()
+              } catch (e: Exception) {
+                AppLog.log("虚拟屏", "截图异常：" +
+                    e.javaClass.simpleName)
+                main.post {
+                    capturing = false
+                    showPanel(); setStatus("截图失败，点画面重试")
+                }
+              }
+            }
         }, 160)
     }
 
@@ -306,14 +325,24 @@ class VirtualScreenService : Service() {
                     } else {
                         // 缩放挪后台，主线程不做整屏图处理
                         val ow = bmp.width; val oh = bmp.height
-                        Thread {
-                            val shown = scaleTo720(bmp)
-                            main.post {
-                                capturing = false
-                                showShot(shown,
-                                    Channel.ACCESSIBILITY.label, ow, oh)
+                        AppExecutors.launch("virtual-scale") {
+                            try {
+                                val shown = scaleTo720(bmp)
+                                main.post {
+                                    capturing = false
+                                    showShot(shown,
+                                        Channel.ACCESSIBILITY.label, ow, oh)
+                                }
+                            } catch (e: Exception) {
+                                AppLog.log("虚拟屏", "截图缩放异常：" +
+                                    e.javaClass.simpleName)
+                                main.post {
+                                    capturing = false
+                                    showPanel()
+                                    setStatus("截图失败，点画面重试")
+                                }
                             }
-                        }.start()
+                        }
                     }
                 }
                 override fun onFailure(errorCode: Int) {

@@ -218,12 +218,17 @@ object PermissionGuard {
             checking = true
             if (onDone != null) pendingCallbacks += onDone
         }
-        val worker = Thread {
+        // 单飞由 checking 标志保证、不 join/interrupt，走共享池；
+        // 提交本身失败仍走下面 catch 复位放行排队回调
+        try {
+        AppExecutors.launch("perm-guard") {
             var result: Result? = null
             try {
                 result = try {
                 checkAndRestore(app, force, manual = manual)
-            } catch (_: Exception) {
+            } catch (e: Exception) {
+                AppLog.log("权限", "检测恢复失败：" +
+                    e.javaClass.simpleName)
                 val snap = snapshot(app)
                 val missing = WANTED.filter { (k, _) ->
                     wanted(app, k) && snap[k] != true
@@ -248,16 +253,19 @@ object PermissionGuard {
                         .also { pendingCallbacks.clear() }
                 }
                 runCatching { restoreServices(app) }
+                    .onFailure { AppLog.log("权限",
+                        "恢复服务失败：" + it.javaClass.simpleName) }
                 val done = result
                 if (done != null && callbacks.isNotEmpty()) {
                     Handler(Looper.getMainLooper()).post {
-                        callbacks.forEach { runCatching { it(done) } }
+                        callbacks.forEach { cb ->
+                            runCatching { cb(done) }.onFailure {
+                                AppLog.log("权限", "检测回调失败：" +
+                                    it.javaClass.simpleName) } }
                     }
                 }
             }
-        }.apply { isDaemon = true; name = "perm-guard" }
-        try {
-            worker.start()
+        }
         } catch (_: Exception) {
             // 线程起不来也要复位并放行排队回调，不挂死
             val callbacks = synchronized(lock) {

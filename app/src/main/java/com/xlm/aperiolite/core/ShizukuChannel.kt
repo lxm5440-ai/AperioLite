@@ -130,7 +130,7 @@ object ShizukuChannel {
                 bytes = runCatching {
                     readCapped(input, 16 * 1024 * 1024)
                 }.getOrNull()
-            }.apply { isDaemon = true; start() }
+            }.apply { isDaemon = true; name = "ap2-shizuku-reader"; start() }
             Thread {
                 runCatching {
                     val err = proc.javaClass.getMethod("getErrorStream")
@@ -138,7 +138,7 @@ object ShizukuChannel {
                     val buf = ByteArray(8192)
                     while (err != null && err.read(buf) >= 0) { }
                 }
-            }.apply { isDaemon = true; start() }
+            }.apply { isDaemon = true; name = "ap2-shizuku-stderr"; start() }
             val finished = waitExit(proc, timeoutSec)
             if (!finished || Stop.shouldAbort()) {
                 // 超时/点停止只发停止并验证；没确认停下也只报失败，
@@ -188,11 +188,12 @@ object ShizukuChannel {
             // stdout/stderr 各一线程限长排空：无换行无限长行
             // 不进内存，超限丢弃但继续读，管道不塞满
             val sink = CappedTextSink()
-            fun drain(stream: InputStream?) = Thread {
+            fun drain(stream: InputStream?, label: String) = Thread {
                 sink.drain(stream)
-            }.apply { isDaemon = true; start() }
-            val reader = drain(input)
-            val errReader = drain(err)
+            }.apply { isDaemon = true
+                name = "ap2-shizuku-" + label; start() }
+            val reader = drain(input, "stdout")
+            val errReader = drain(err, "stderr")
             val finished = waitExit(proc, timeoutSec)
             if (stopHit.get()) {
                 val stopped = destroyAndVerify(proc)

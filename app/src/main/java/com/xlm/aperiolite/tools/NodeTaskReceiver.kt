@@ -1,5 +1,7 @@
 package com.xlm.aperiolite.tools
 
+import com.xlm.aperiolite.core.AppExecutors
+import com.xlm.aperiolite.core.AppLog
 import com.xlm.aperiolite.core.SharedHttp
 
 import android.content.BroadcastReceiver
@@ -18,7 +20,7 @@ class NodeTaskReceiver : BroadcastReceiver() {
     override fun onReceive(ctx: Context, intent: Intent) {
         val cmd = intent.getStringExtra("cmd")?.take(500) ?: return
         val pending = goAsync()
-        Thread {
+        AppExecutors.launch("node-task") {
             try {
                 val store = Store(ctx)
                 val addr = store.pcAddress.trim()
@@ -35,12 +37,20 @@ class NodeTaskReceiver : BroadcastReceiver() {
                     if (store.pcPairCode.isNotEmpty()) {
                         rb.header("X-AP2-Pair-Code", store.pcPairCode)
                     }
-                    client.newCall(rb.build()).execute().use { }
+                    client.newCall(rb.build()).execute().use { resp ->
+                        if (!resp.isSuccessful)
+                            AppLog.log("节点任务",
+                                "节点返回 " + resp.code + "，命令未送达")
+                    }
+                } else {
+                    AppLog.log("节点任务", "节点地址无效，命令未发送")
                 }
-            } catch (_: Exception) {
+            } catch (e: Exception) {
+                AppLog.log("节点任务", "发送失败：" +
+                    e.javaClass.simpleName)
             } finally {
                 pending.finish()
             }
-        }.start()
+        }
     }
 }

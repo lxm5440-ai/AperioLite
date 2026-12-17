@@ -283,12 +283,12 @@ object ChannelPolicy {
             bytes = runCatching {
                 readCapped(proc.inputStream, 16 * 1024 * 1024)
             }.getOrNull()
-        }.apply { isDaemon = true; start() }
+        }.apply { isDaemon = true; name = "ap2-root-reader"; start() }
         // stderr 单独排空（只排不存），免得管道塞满把截屏堵死
         Thread { runCatching {
             val buf = ByteArray(8192)
             while (proc.errorStream.read(buf) >= 0) { }
-        } }.apply { isDaemon = true; start() }
+        } }.apply { isDaemon = true; name = "ap2-root-stderr"; start() }
         val finished = try {
             proc.waitFor(timeoutSec, java.util.concurrent.TimeUnit.SECONDS)
         } finally { unregisterStop() }
@@ -346,7 +346,8 @@ object ChannelPolicy {
                 val sink = CappedTextSink(4096)
                 val reader = Thread {
                     sink.drain(proc.inputStream)
-                }.apply { isDaemon = true; start() }
+                }.apply { isDaemon = true
+                    name = "ap2-root-probe-reader"; start() }
                 val finished = try {
                     proc.waitFor(timeoutSec,
                         java.util.concurrent.TimeUnit.SECONDS)
@@ -498,7 +499,7 @@ object ChannelPolicy {
         // 超限部分丢弃但继续读，管道不塞满
         val sink = CappedTextSink()
         val reader = Thread { sink.drain(proc.inputStream) }
-            .apply { isDaemon = true; start() }
+            .apply { isDaemon = true; name = "ap2-root-cmd-reader"; start() }
         val finished = try {
             proc.waitFor(ShellTimeouts.ROOT_CMD_SEC,
                 java.util.concurrent.TimeUnit.SECONDS)

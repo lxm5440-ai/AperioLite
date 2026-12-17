@@ -190,26 +190,33 @@ object NodeServer {
                 try { Thread.sleep(30_000L) }
                 catch (_: InterruptedException) { break }
                 if (!running || generation != gen) break
-                val openSockets = sockets.filter { !it.isClosed }
-                if (openSockets.isEmpty()) {
-                    markFailed(gen, "监听已关闭")
-                    break
-                }
-                val currentIps = lanBindAddresses()
-                    .mapNotNull { it.hostAddress }.toSet()
-                val alive = boundAddresses.filter {
-                    it.substringBefore(":") in currentIps }
-                when {
-                    alive.isEmpty() ->
-                        markFailed(gen, "局域网地址已失效")
-                    alive != boundAddresses -> {
-                        boundAddresses = alive
-                        notifyRunning()
+                try {
+                    val openSockets = sockets.filter { !it.isClosed }
+                    if (openSockets.isEmpty()) {
+                        markFailed(gen, "监听已关闭")
+                        break
                     }
+                    val currentIps = lanBindAddresses()
+                        .mapNotNull { it.hostAddress }.toSet()
+                    val alive = boundAddresses.filter {
+                        it.substringBefore(":") in currentIps }
+                    when {
+                        alive.isEmpty() ->
+                            markFailed(gen, "局域网地址已失效")
+                        alive != boundAddresses -> {
+                            boundAddresses = alive
+                            notifyRunning()
+                        }
+                    }
+                } catch (e: Exception) {
+                    // 一轮核对出错不让监测线程无声死掉：记日志，下一轮再查
+                    AppLog.log("节点", "健康监测一轮失败：" +
+                        e.javaClass.simpleName)
                 }
             }
         }
         t.isDaemon = true
+        t.name = "ap2-node-health"
         healthThread = t
         t.start()
     }
@@ -281,6 +288,7 @@ object NodeServer {
         val gen = ++generation
         val executor = ThreadPoolExecutor(
             4, 4, 60, TimeUnit.SECONDS, ArrayBlockingQueue(16),
+            AppExecutors.daemonFactory("ap2-node-conn"),
             ThreadPoolExecutor.AbortPolicy())
         sockets = opened; boundAddresses = bound
         pool = executor; running = true
@@ -307,7 +315,10 @@ object NodeServer {
                                     try { handle(ctx, client) }
                                     finally { activeClients -= client }
                                 }
-                            } catch (_: Exception) {
+                            } catch (e: Exception) {
+                                // 池满拒绝/受理失败以前无声丢连接
+                                AppLog.log("节点", "连接未受理：" +
+                                    e.javaClass.simpleName)
                                 activeClients -= client
                                 runCatching { client.close() }
                             }
@@ -327,7 +338,7 @@ object NodeServer {
                     if (running && generation == gen)
                         markFailed(gen, "监听线程已退出")
                 }
-            }.start()
+            }.apply { isDaemon = true; name = "ap2-node-accept" }.start()
         }
         startDiscover(ctx, gen)
         notifyRunning()
@@ -390,11 +401,15 @@ object NodeServer {
                             packet.address, packet.port))
                     }
                 }
-            } catch (_: Exception) {
+            } catch (e: Exception) {
+                // 发现线程死了以前无声：只在仍是本代运行时记一笔
+                if (running && generation == gen)
+                    AppLog.log("节点", "局域网发现线程退出：" +
+                        e.javaClass.simpleName)
             } finally {
                 try { lock?.release() } catch (_: Exception) { }
             }
-        }.start()
+        }.apply { isDaemon = true; name = "ap2-node-discover" }.start()
     }
 
     private fun reason(code: Int): String = when (code) {
@@ -412,9 +427,7 @@ object NodeServer {
     // （soTimeout 只管读）。写之前挂一个定时关 socket 的任务，
     // 写完取消；超时关掉连接，堵住的 write 立刻抛异常退出。
     private val writeWatchdog =
-        java.util.concurrent.Executors.newSingleThreadScheduledExecutor { r ->
-            Thread(r, "ap2-node-write-watchdog").apply { isDaemon = true }
-        }
+        AppExecutors.newScheduled("ap2-node-write-watchdog")
     private val currentClient = ThreadLocal<Socket>()
     private val replied = ThreadLocal<Boolean>()
 

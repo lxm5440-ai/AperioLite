@@ -224,3 +224,10 @@
   并留警示注释；resConfigs 换 androidResources{localeFilters}。
 - 教训：升版后核对版本号不能只 grep 字面量，要看它在不在注释里；
   一行多语句的 build.gradle.kts 里绝不在语句中间写 // 注释。
+
+## v0.53.114+189 CI 失败：localeFilters 在 AGP 8.7.2 不存在（2026-12-17）
+- 现象：推送后 CI 构建失败，指向 `app/build.gradle.kts` 的 `androidResources{localeFilters+=listOf("zh","en")}`。
+- 根因：`localeFilters` 是 AGP 8.8 废弃 resConfigs 时才引入的替代 DSL（官方 API 更新页明说 Resource Configurations 自 AGP 8.8 废弃、改用 localeFilters）；本仓 AGP 8.7.2 里根本没有这个属性，脚本编译期就过不去。Gemini P0/P1 包按新版文档给了换法，没核对本仓 AGP 版本，照抄即挂。
+- 修复 v0.53.115+190：退回 `defaultConfig{resConfigs("zh","en")}`（AGP 8.7.2 合法、效果相同，只留中英文资源），注释写明 localeFilters 要等升级 AGP 后再换。没顺手升 AGP：AGP 8.8 要 Gradle 8.10.2+，CI 现在 Gradle 8.9，单升 AGP 会换一种挂法；真要升须 AGP+Gradle+Kotlin 匹配表一起核、单独一版验。
+- 同类排查：全仓构建脚本（根/ app build.gradle.kts、settings、gradle.properties、CI workflow）逐项核对 DSL 年代——namespace/compileSdk35（AGP 8.7 支持）、packaging.jniLibs.useLegacyPackaging、resources.excludes、buildFeatures.compose、ndk.abiFilters、isMinifyEnabled/isShrinkResources、kotlin compilerOptions（Kotlin 2.1.21）均为当前版本合法 DSL，且 v0.53.103 已用同一套 CI 构建成功；localeFilters 是唯一超版本项，已清除（grep 全仓无残留调用，只剩注释/记录里的说明）。
+- 教训：外部修复包/新文档给的 DSL 换法，先核对本仓 AGP/Gradle/Kotlin 版本支不支持再抄；「已废弃」不等于「当前版本不能用」，废弃替代物往往要更高版本才有。构建脚本改动本地无 Gradle 时至少做版本对照+同类 grep，不能只看语法像对的。

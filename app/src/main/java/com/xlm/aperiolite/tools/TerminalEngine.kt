@@ -410,6 +410,8 @@ object TerminalEngine {
                 readerError.set(true)
             }
         }
+        reader.isDaemon = true
+        reader.name = "ap2-terminal-reader"
         reader.start()
         val done = proc.waitFor(timeoutSec.toLong(), TimeUnit.SECONDS)
         if (!done) {

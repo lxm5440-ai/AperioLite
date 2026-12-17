@@ -65,7 +65,7 @@ object CallScreenCapture {
                     restoreNow = false)
             }, 10_000L)
             main.postDelayed({ restoreOnce() }, 18_000L)
-            Thread {
+            AppExecutors.launch("call-screen") {
                 if (ChannelPolicy.bestShellChannel() == null &&
                     ApAccessibilityService.instance == null) {
                     ChannelPolicy.tryRestoreRoot(ctx)
@@ -78,12 +78,14 @@ object CallScreenCapture {
                 val shot = runCatching {
                     ChannelPolicy.captureScreenPng(
                         timeoutSec = ShellTimeouts.CALL_SCREENSHOT_SEC)
-                }.getOrNull()
+                }.onFailure { AppLog.log("通话看屏",
+                    "根/Shizuku 截屏异常：" + it.javaClass.simpleName) }
+                    .getOrNull()
                 if (shot != null) {
                     val uri = pngToJpegDataUri(shot.second)
                     if (uri.isNotEmpty()) {
                         finish(Result(uri, text, pkg, shot.first.label))
-                        return@Thread
+                        return@launch
                     }
                 }
                 // 根/Shizuku 截不到再走无障碍截图（Android 11+），
@@ -107,7 +109,8 @@ object CallScreenCapture {
                                         runCatching {
                                             result.hardwareBuffer.close()
                                         }
-                                        Thread {
+                                        AppExecutors.launch(
+                                            "call-screen-jpeg") {
                                             val uri = bmp?.let {
                                                 bitmapToJpegDataUri(it)
                                             }.orEmpty()
@@ -120,7 +123,7 @@ object CallScreenCapture {
                                                     "当前屏没截到：系统拒绝截图，" +
                                                         "检查根/Shizuku/无障碍授权"))
                                             }
-                                        }.start()
+                                        }
                                     }
 
                                     override fun onFailure(errorCode: Int) {
@@ -156,7 +159,7 @@ object CallScreenCapture {
                         "当前屏没截到：没有可用通道，根、Shizuku、无障碍任一" +
                             "去设置→权限开启"))
                 }
-            }.start()
+            }
         }
     }
 

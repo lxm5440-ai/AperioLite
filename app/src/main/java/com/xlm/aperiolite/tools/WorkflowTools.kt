@@ -10,6 +10,8 @@ import android.content.Intent
 import android.net.Uri
 import android.os.Build
 import androidx.core.app.NotificationCompat
+import com.xlm.aperiolite.core.AppExecutors
+import com.xlm.aperiolite.core.AppLog
 import com.xlm.aperiolite.core.Plugin
 import com.xlm.aperiolite.core.PluginManifest
 import com.xlm.aperiolite.core.DirectRouter
@@ -24,7 +26,6 @@ import java.text.SimpleDateFormat
 import java.util.Calendar
 import java.util.Locale
 import java.util.UUID
-import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.TimeoutException
 
@@ -423,8 +424,9 @@ object WorkflowTools {
      */
     fun rescheduleAll(ctx: Context): String {
         val app = ctx.applicationContext
-        Thread { runCatching { rescheduleAllBlocking(app) } }
-            .apply { isDaemon = true }.start()
+        AppExecutors.launch("workflow-reschedule") {
+            rescheduleAllBlocking(app)
+        }
         return "工作流排期恢复中（错过 2 小时内补跑，超过只通知错过）"
     }
 
@@ -619,9 +621,7 @@ object WorkflowTools {
             .filter { it.nameEn !in listOf("workflow_manage", "long_task_plan",
                 "plugin_file_io") }
         val lines = mutableListOf<String>()
-        val exec = Executors.newSingleThreadExecutor { r ->
-            Thread(r, "aperio-workflow").apply { isDaemon = true }
-        }
+        val exec = AppExecutors.newSerial("aperio-workflow")
         try {
             for ((idx, cmd) in wf.commands.withIndex()) {
                 // 复用直达路由同一套否定/疑问/句首优先级，
@@ -659,7 +659,9 @@ object WorkflowTools {
                         lines += "后面的 " + (wf.commands.size - idx - 1) +
                             " 条未执行"
                     break
-                } catch (_: Exception) {
+                } catch (e: Exception) {
+                    AppLog.log("工作流", "命令执行失败：" +
+                        (e.cause ?: e).javaClass.simpleName)
                     lines += "✗ $cmd：执行失败，未完成"
                 }
             }
@@ -701,7 +703,8 @@ object WorkflowTools {
             .build()
         runCatching {
             nm.notify((wf.id.hashCode() and 0x3fffffff) + 1000, notif)
-        }
+        }.onFailure { AppLog.log("工作流",
+            "结果通知发送失败：" + it.javaClass.simpleName) }
     }
 
     internal fun notifyWarn(ctx: Context): String =
@@ -1422,14 +1425,16 @@ class WorkflowReceiver : BroadcastReceiver() {
         val app = ctx.applicationContext
         if (token != WorkflowPlanStore.load(app).token) return
         val pending = goAsync()
-        Thread {
+        AppExecutors.launch("workflow-receiver") {
             try {
                 WorkflowTools.claimAndRun(app, id, scheduledAt, manual = false)
-            } catch (_: Exception) {
+            } catch (e: Exception) {
+                AppLog.log("工作流", "定时触发执行失败：" +
+                    e.javaClass.simpleName)
             } finally {
                 runCatching { pending.finish() }
             }
-        }.apply { isDaemon = true }.start()
+        }
     }
 }
 
@@ -1453,13 +1458,15 @@ class WorkflowBootReceiver : BroadcastReceiver() {
             action != "android.intent.action.QUICKBOOT_POWERON") return
         val app = ctx.applicationContext
         val pending = goAsync()
-        Thread {
+        AppExecutors.launch("workflow-boot") {
             try {
                 WorkflowTools.rescheduleAllBlocking(app)
-            } catch (_: Exception) {
+            } catch (e: Exception) {
+                AppLog.log("工作流", "开机恢复排期失败：" +
+                    e.javaClass.simpleName)
             } finally {
                 runCatching { pending.finish() }
             }
-        }.apply { isDaemon = true }.start()
+        }
     }
 }

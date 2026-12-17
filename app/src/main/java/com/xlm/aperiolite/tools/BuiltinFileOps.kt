@@ -1,0 +1,801 @@
+package com.xlm.aperiolite.tools
+
+import android.content.ContentValues
+import android.content.Context
+import android.net.Uri
+import android.os.Build
+import android.os.Environment
+import android.provider.MediaStore
+import com.xlm.aperiolite.core.Stop
+import java.io.File
+import java.util.Locale
+
+internal fun storageRoot(): File? =
+    Environment.getExternalStorageDirectory()
+
+internal fun downloadDir(): File? =
+    Environment.getExternalStoragePublicDirectory(
+        Environment.DIRECTORY_DOWNLOADS)
+
+/** 文本里提到的类型 → 扩展名集合。 */
+private fun extsForText(t: String): Set<String> {
+    val lower = t.lowercase()
+    val out = mutableSetOf<String>()
+    if ("apk" in lower || "安装包" in t) out += "apk"
+    if ("zip" in lower || "压缩包" in t) out += "zip"
+    if ("pdf" in lower) out += "pdf"
+    if ("照片" in t || "图片" in t) out += listOf("jpg", "jpeg", "png", "webp")
+    if ("视频" in t) out += listOf("mp4", "mkv", "mov", "avi")
+    if ("音频" in t || "音乐文件" in t) out += listOf("mp3", "flac", "wav", "m4a")
+    if ("文档" in t) out += listOf("doc", "docx", "xls", "xlsx", "ppt", "pptx", "txt")
+    // 「所有.apk文件」这类直接写扩展名的
+    Regex("\\.([a-zA-Z0-9]{2,5})\\b").findAll(lower).forEach {
+        out += it.groupValues[1]
+    }
+    return out
+}
+
+internal data class ScanResult(
+    val files: List<File>, val truncated: Boolean, val readable: Boolean)
+
+/** 规范路径真在手机存储内（防符号链接指到存储外/Android 私有目录）。 */
+private fun insideStorageCanon(f: File, rootCanon: File): Boolean {
+    val canon = runCatching { f.canonicalFile }.getOrNull() ?: return false
+    if (canon.path != rootCanon.path &&
+        !canon.path.startsWith(rootCanon.path + "/")) return false
+    val rel = canon.path.removePrefix(rootCanon.path)
+    return !rel.startsWith("/Android/data") &&
+        !rel.startsWith("/Android/obb")
+}
+
+/** 有限深度+限时遍历手机存储（找文件/删文件共用同一套边界）：
+ *  跳过隐藏目录和 Android/data、Android/obb 应用私有目录。 */
+internal fun scanStorage(
+    scope: File, exts: Set<String>, kw: String,
+    maxHits: Int = 300, timeoutMs: Long = 8000
+): ScanResult {
+    if (!scope.canRead()) return ScanResult(emptyList(), false, false)
+    val root = storageRoot() ?: return ScanResult(emptyList(), false, false)
+    val rootCanon = runCatching { root.canonicalFile }.getOrNull()
+        ?: return ScanResult(emptyList(), false, false)
+    if (!insideStorageCanon(scope, rootCanon))
+        return ScanResult(emptyList(), false, false)
+    val hits = mutableListOf<File>()
+    val deadline = System.currentTimeMillis() + timeoutMs
+    val stack = ArrayDeque<Pair<File, Int>>()
+    stack.addLast(scope to 0)
+    var scanned = 0
+    var truncated = false
+    var readable = true
+    while (stack.isNotEmpty()) {
+        if (System.currentTimeMillis() >= deadline || hits.size >= maxHits) {
+            truncated = true; break
+        }
+        val (dir, depth) = stack.removeLast()
+        val children = try { dir.listFiles() } catch (_: Exception) { null }
+        if (children == null) {
+            // 某个目录读不了就是没扫全，不能当空目录报「没有」
+            truncated = true
+            if (dir == scope) readable = false
+            continue
+        }
+        for (f in children) {
+            if (++scanned > 60000) {
+                truncated = true; stack.clear(); break
+            }
+            if (f.isDirectory) {
+                // 符号链接目录一律不进：指向存储内也会把目标
+                // 文件当成本目录的扫出来删掉，防扫/删穿越；
+                // 到深度上限没进去的目录算没扫完，要声明
+                if (!f.name.startsWith(".") && !isSymlink(f) &&
+                    insideStorageCanon(f, rootCanon)) {
+                    if (depth < 6) stack.addLast(f to depth + 1)
+                    else truncated = true
+                }
+            } else if (insideStorageCanon(f, rootCanon) && when {
+                    exts.isNotEmpty() ->
+                        f.name.substringAfterLast('.', "").lowercase() in exts
+                    kw.isNotEmpty() -> kw.lowercase() in f.name.lowercase()
+                    else -> true
+                }) hits += f
+        }
+    }
+    return ScanResult(hits, truncated, readable)
+}
+
+internal fun fmtFileSize(bytes: Long): String {
+    val mb = bytes / 1048576.0
+    return if (mb >= 1) String.format(Locale.CHINA, "%.1fMB", mb)
+    else (bytes / 1024).toString() + "KB"
+}
+
+internal fun relPath(f: File): String {
+    val root = storageRoot() ?: return f.absolutePath
+    return f.absolutePath.removePrefix(root.absolutePath)
+        .ifEmpty { "/" }
+}
+
+/** 把文本里的路径解析成手机存储内的文件；存储外/系统路径返回 null。
+ *  认 /Download/a.apk、Download/a.apk、/storage/emulated/0/Download/a.apk、
+ *  sdcard/Download/a.apk 几种写法。 */
+internal fun resolveStoragePath(raw: String): File? {
+    val root = storageRoot() ?: return null
+    var p = raw.trim().trim('「', '」', '"', '\'', '，', ',', '。', ' ')
+    p = p.removePrefix("/storage/emulated/0").removePrefix("/sdcard")
+    if (p.isEmpty() || p == "/") return null
+    val f = if (p.startsWith("/")) File(root, p.removePrefix("/"))
+        else File(root, p)
+    val canon = runCatching { f.canonicalFile }.getOrNull() ?: return null
+    val rootCanon = runCatching { root.canonicalFile }.getOrNull()
+        ?: return null
+    if (canon.path == rootCanon.path) return null
+    if (!canon.path.startsWith(rootCanon.path + "/")) return null
+    // 应用私有目录不碰
+    val rel = canon.path.removePrefix(rootCanon.path)
+    if (rel.startsWith("/Android/data") || rel.startsWith("/Android/obb"))
+        return null
+    return canon
+}
+
+/**
+ * 路径原文对应的文件（不 canonical 化最后一截）：
+ * 删符号链接时要删链接本身，resolveStoragePath 返回的是
+ * 目标文件，拿它删会删到目标。父目录仍验 canonical 在存储内。
+ */
+private fun rawStorageFile(raw: String): File? {
+    val root = storageRoot() ?: return null
+    var p = raw.trim().trim('「', '」', '"', '\'', '，', ',', '。', ' ')
+    p = p.removePrefix("/storage/emulated/0").removePrefix("/sdcard")
+    if (p.isEmpty() || p == "/") return null
+    if (p.split('/').any { it == ".." }) return null
+    val f = if (p.startsWith("/")) File(root, p.removePrefix("/"))
+        else File(root, p)
+    val rootCanon = runCatching { root.canonicalFile }.getOrNull()
+        ?: return null
+    val parentCanon = f.parentFile?.let {
+        runCatching { it.canonicalFile }.getOrNull() } ?: return null
+    if (parentCanon.path != rootCanon.path &&
+        !parentCanon.path.startsWith(rootCanon.path + "/")) return null
+    val rel = parentCanon.path.removePrefix(rootCanon.path)
+    if (rel.startsWith("/Android/data") ||
+        rel.startsWith("/Android/obb")) return null
+    return f
+}
+
+/** 从一句话里抽路径样子的片段。 */
+internal fun pathsInText(t: String): List<String> =
+    Regex("(?:/storage/emulated/0|/sdcard)?/[\\w\\-./\\u4e00-\\u9fa5]+|" +
+        "(?:Download|Documents|DCIM|Pictures|Movies|Music)/" +
+        "[\\w\\-./\\u4e00-\\u9fa5]+")
+        .findAll(t).map { it.value.trimEnd('.', '。') }
+        .filter { it.length > 1 }.toList()
+
+/** 按名字在存储里找文件（精确名优先，其次包含），找不到返回空。 */
+private fun findByName(name: String, scope: File): ScanResult {
+    val r = scanStorage(scope, emptySet(), name, maxHits = 200)
+    val exact = r.files.filter { it.name.equals(name, ignoreCase = true) }
+    // truncated/readable 一起带回：没扫完时「没找到」不能报成「没有」
+    return ScanResult(if (exact.isNotEmpty()) exact else r.files,
+        r.truncated, r.readable)
+}
+
+/** 是不是符号链接（链接本身和目标要分开对待，删链接不删目标）。 */
+internal fun isSymlink(f: File): Boolean = try {
+    java.nio.file.Files.isSymbolicLink(f.toPath())
+} catch (_: Exception) {
+    runCatching {
+        f.canonicalPath != f.absoluteFile.normalize().path
+    }.getOrDefault(false)
+}
+
+/**
+ * 递归删目录：逐项查停止、逐项验 canonical 还在目标目录内；
+ * 子项是符号链接只删链接本身，绝不钻进去删目标。
+ * 返回 (全删完没, 删掉字节数)。
+ */
+private fun deleteTreeChecked(ctx: Context, dir: File):
+    Pair<Boolean, Long> {
+    val dirCanon = runCatching { dir.canonicalFile }.getOrNull()
+        ?: return false to 0L
+    var freed = 0L
+    var allOk = true
+    fun walk(f: File): Boolean {
+        if (Stop.shouldAbort()) return false
+        if (isSymlink(f)) {
+            // 只删链接本身，不碰目标
+            return runCatching { f.delete() }.getOrDefault(false) &&
+                !f.exists()
+        }
+        val canon = runCatching { f.canonicalFile }.getOrNull()
+            ?: return false
+        if (canon.path != dirCanon.path &&
+            !canon.path.startsWith(dirCanon.path + "/")) return false
+        if (f.isDirectory) {
+            val kids = f.listFiles() ?: return false
+            var ok = true
+            for (kid in kids) {
+                if (Stop.shouldAbort()) { ok = false; break }
+                if (!walk(kid)) ok = false
+            }
+            if (!ok) return false
+            return runCatching { f.delete() }.getOrDefault(false) &&
+                !f.exists()
+        }
+        val size = f.length()
+        val ok = deleteOneFile(ctx, f)
+        if (ok) freed += size
+        return ok
+    }
+    allOk = walk(dir)
+    return (allOk && !dir.exists()) to freed
+}
+
+/** 真删一个文件并核实；顺手清媒体库残留记录（清不掉不影响结果）。 */
+internal fun deleteOneFile(ctx: Context, f: File): Boolean {
+    val path = f.absolutePath
+    val ok = runCatching { f.delete() }.getOrDefault(false) && !f.exists()
+    if (ok) runCatching {
+        ctx.contentResolver.delete(
+            MediaStore.Files.getContentUri("external"),
+            MediaStore.MediaColumns.DATA + "=?", arrayOf(path))
+    }
+    return ok
+}
+
+private val protectedTopDirs = setOf(
+    "Download", "DCIM", "Pictures", "Movies", "Music", "Documents",
+    "Android", "Alarms", "Notifications", "Podcasts", "Ringtones")
+
+/** 删文件主逻辑：路径 / 指定文件名 / 按类型批量 / 按名字关键词。 */
+internal fun runDeleteFiles(ctx: Context, t: String): ToolResult {
+    val root = storageRoot()
+    if (root == null || !root.canRead()) return ToolResult(false,
+        "读不了手机存储：去设置→权限开「文件访问」再试，未删除")
+    val scope = if ("下载" in t) (downloadDir() ?: root) else root
+    val scopeLabel = if ("下载" in t) "下载目录" else "手机存储"
+
+    // 0) 带序号的重复下载副本：「AP2.apk (12)」「报告 (1).pdf」。
+    // 这类名字扩展名不在末尾（或序号在扩展名前），按类型删会删到
+    // 正常文件、漏掉副本，所以单独认、单独删，逐个核实真删掉。
+    if (listOf("副本", "带序号", "重复").any { it in t }) {
+        val dupName = Regex("^.+ \\(\\d+\\)(\\.[A-Za-z0-9]{1,10})?$")
+        // 说了 AP2.apk 这类前缀就只删这个前缀的副本，不扩大范围
+        val prefix = Regex("([A-Za-z][A-Za-z0-9_\\-]*\\.apk)")
+            .find(t)?.groupValues?.get(1)
+        var scanTruncated = false
+        val candidates = if ("下载" in t) {
+            // 下载目录只删这一层，不钻子文件夹；读不了不当空目录
+            val listed = scope.listFiles() ?: return ToolResult(false,
+                "读不了下载目录：去设置→权限开「文件访问」再试，未删除，" +
+                    "不能确定有没有副本")
+            listed.filter { it.isFile }
+        } else {
+            val r = scanStorage(scope, emptySet(), "",
+                maxHits = 2000, timeoutMs = 15000)
+            if (!r.readable) return ToolResult(false,
+                "读不了" + scopeLabel + "：去设置→权限开「文件访问」再试，未删除")
+            scanTruncated = r.truncated
+            r.files
+        }
+        val hits = candidates.filter { f ->
+            dupName.matches(f.name) &&
+                (prefix == null ||
+                    f.name.startsWith(prefix, ignoreCase = true))
+        }
+        if (hits.isEmpty()) return if (scanTruncated) ToolResult(false,
+            scopeLabel + "文件太多没扫完，不能确定有没有" +
+                (if (prefix != null) "「" + prefix + "」开头的" else "") +
+                "带序号副本，未删除。再说一次继续扫")
+        else ToolResult(true,
+            scopeLabel + "里没有" +
+                (if (prefix != null) "「" + prefix + "」开头的" else "") +
+                "带序号副本（隐藏目录和应用私有目录没扫），未删除任何文件")
+        var done = 0; var freed = 0L; val failed = mutableListOf<String>()
+        var stopped = false
+        for (f in hits) {
+            if (Stop.shouldAbort()) { stopped = true; break }
+            val size = f.length()
+            if (deleteOneFile(ctx, f)) { done++; freed += size }
+            else failed += f.name
+        }
+        return ToolResult(failed.isEmpty() && !scanTruncated && !stopped,
+            (when {
+                stopped -> "已停止，只删了 " + done + "/" + hits.size +
+                    " 个带序号副本，腾出 " + fmtFileSize(freed) +
+                    "，其余未删"
+                failed.isNotEmpty() -> "只删了 " + done + "/" + hits.size +
+                    " 个带序号副本，腾出 " + fmtFileSize(freed)
+                scanTruncated -> "删了已扫到的 " + done +
+                    " 个带序号副本，腾出 " + fmtFileSize(freed) +
+                    "，但没扫完，可能还有漏的，再说一次继续删"
+                else -> "已删除" + scopeLabel + "里 " + done +
+                    " 个带序号副本，腾出 " + fmtFileSize(freed)
+            }) +
+                if (failed.isNotEmpty()) "；" + failed.size +
+                    " 个失败（可能没权限）：" +
+                    failed.take(5).joinToString("、") +
+                    (if (scanTruncated) "；另外没扫完，可能还有漏的" else "")
+                else "")
+    }
+
+    // 1) 说了具体路径：逐个删。目录非空只认明确递归语义
+    // （整个文件夹/连同里面/递归删除…），光说「删除文件夹 X」
+    // 只是称呼类型，不算连里面一起删。符号链接只删链接本身。
+    val paths = pathsInText(t)
+    if (paths.isNotEmpty()) {
+        var done = 0; var freed = 0L
+        val failed = mutableListOf<String>()
+        val recursive = listOf(
+            "整个文件夹", "整个目录", "连同里面", "连里面一起",
+            "包括里面", "递归删除", "全部内容", "连同内容")
+            .any { it in t }
+        for (p in paths) {
+            if (Stop.shouldAbort()) {
+                failed += p + "（已停止，未删）"; continue
+            }
+            val raw = rawStorageFile(p)
+            if (raw == null) {
+                failed += p + "（不在手机存储内，不碰）"; continue
+            }
+            if (isSymlink(raw)) {
+                // 删链接本身，目标不动
+                if (runCatching { raw.delete() }.getOrDefault(false) &&
+                    !raw.exists()) done++
+                else failed += p + "（链接删除失败，可能没权限）"
+                continue
+            }
+            val f = resolveStoragePath(p)
+            if (f == null) { failed += p + "（不在手机存储内，不碰）"; continue }
+            if (!f.exists()) { failed += p + "（不存在）"; continue }
+            if (f.isDirectory) {
+                val rel = relPath(f).trim('/')
+                if (rel in protectedTopDirs) {
+                    failed += p + "（系统常用目录，不删）"; continue
+                }
+                val listedKids = f.listFiles()
+                if (listedKids == null) {
+                    failed += p + "（读不了里面有什么，没敢删）"; continue
+                }
+                val kids = listedKids.size
+                if (kids > 0 && !recursive) {
+                    failed += p + "（里面还有 " + kids +
+                        " 项，说「删除整个文件夹 " + p + "」才连里面一起删）"
+                    continue
+                }
+                val (ok, size) = deleteTreeChecked(ctx, f)
+                if (ok) { done++; freed += size }
+                else failed += p + if (Stop.shouldAbort())
+                    "（已停止，没删干净）" else "（没删干净，可能没权限）"
+            } else {
+                val size = f.length()
+                if (deleteOneFile(ctx, f)) { done++; freed += size }
+                else failed += p + "（删除失败，可能没权限）"
+            }
+        }
+        return ToolResult(failed.isEmpty(),
+            (if (failed.isNotEmpty()) "只删了 " + done + "/" +
+                paths.size + " 项，腾出 " + fmtFileSize(freed)
+            else "已删除 " + done + " 项，腾出 " + fmtFileSize(freed)) +
+                if (failed.isNotEmpty()) "；没删的：" +
+                    failed.joinToString("；") else "")
+    }
+
+    // 2) 指定完整文件名：只删名字完全一致的，不拿包含匹配
+    // 凑数（删「报告.pdf」不许删到「我的报告.pdf」）；
+    // 多个同名没说全部就不猜，列路径让用户说清哪个。
+    val quotedName = Regex("「([^」]{1,120})」").find(t)
+        ?.groupValues?.get(1)?.trim()
+        ?.takeIf { "." in it && "/" !in it }
+    val fileName = quotedName ?: Regex(
+        "[\\w\\-\\u4e00-\\u9fa5]+(?:\\.[a-zA-Z0-9]{1,10})+\\b")
+        .findAll(t).map { it.value }
+        .firstOrNull { !it.startsWith("全部") && !it.startsWith("所有") }
+    val exts = extsForText(t)
+    val explicitAll = listOf("全部", "所有", "都删", "全删")
+        .any { it in t }
+    if (fileName != null) {
+        val found = findByName(fileName, scope)
+        val exact = found.files.filter {
+            it.name.equals(fileName, ignoreCase = true) }
+        if (exact.isEmpty()) return ToolResult(false,
+            if (!found.readable || found.truncated)
+                "没扫完" + scopeLabel + "（读不了或文件太多），" +
+                    "不能确定有没有「" + fileName + "」，未删除"
+            else if (found.files.isNotEmpty())
+                scopeLabel + "里没有名字完全叫「" + fileName +
+                    "」的文件，只有名字带它的：" +
+                    found.files.take(5).joinToString("、") { it.name } +
+                    "，没敢删；说完整名字或路径再删，未删除"
+            else scopeLabel + "里没找到「" + fileName +
+                "」（隐藏目录和应用私有目录没扫），未删除")
+        if (exact.size > 1 && !explicitAll) return ToolResult(false,
+            "有 " + exact.size + " 个同名文件「" + fileName + "」：" +
+                exact.take(5).joinToString("、") { relPath(it) } +
+                (if (exact.size > 5) " 等" else "") +
+                "，分不清删哪个，未删除；说路径删一个，" +
+                "或说「删除全部" + fileName + "」全删")
+        val hits = exact
+        var done = 0; var freed = 0L; val failed = mutableListOf<String>()
+        var stopped = false
+        for (f in hits) {
+            if (Stop.shouldAbort()) { stopped = true; break }
+            val size = f.length()
+            if (deleteOneFile(ctx, f)) { done++; freed += size }
+            else failed += relPath(f)
+        }
+        return ToolResult(
+            failed.isEmpty() && !found.truncated && !stopped,
+            (when {
+                stopped -> "已停止，只删了 " + done + "/" + hits.size +
+                    " 个「" + fileName + "」，其余未删"
+                failed.isNotEmpty() -> "只删了 " + done + "/" + hits.size +
+                    " 个「" + fileName + "」，腾出 " + fmtFileSize(freed)
+                found.truncated -> "删了已扫到的 " + done + " 个「" +
+                    fileName + "」，腾出 " + fmtFileSize(freed) +
+                    "，但没扫完，可能还有同名的漏了"
+                else -> "已删除 " + done + " 个「" + fileName +
+                    "」，腾出 " + fmtFileSize(freed)
+            }) +
+                if (failed.isNotEmpty()) "；失败：" +
+                    failed.joinToString("、") +
+                    (if (found.truncated) "；另外没扫完，可能还有漏的" else "")
+                else "")
+    }
+
+    // 3) 按类型批量：「删除下载目录里全部apk安装包」走这里
+    if (exts.isNotEmpty()) {
+        val r = scanStorage(scope, exts, "", maxHits = 2000,
+            timeoutMs = 15000)
+        if (!r.readable) return ToolResult(false,
+            "读不了" + scopeLabel + "：去设置→权限开「文件访问」再试，未删除")
+        if (r.files.isEmpty()) return if (r.truncated) ToolResult(false,
+            scopeLabel + "文件太多没扫完，不能确定有没有 " +
+                exts.joinToString("/") + " 文件，未删除。再说一次继续扫")
+        else ToolResult(true,
+            scopeLabel + "里没有 " + exts.joinToString("/") +
+                " 文件（隐藏目录和应用私有目录没扫），没什么可删的")
+        var done = 0; var freed = 0L; val failed = mutableListOf<String>()
+        var stopped = false
+        for (f in r.files) {
+            if (Stop.shouldAbort()) { stopped = true; break }
+            val size = f.length()
+            if (deleteOneFile(ctx, f)) { done++; freed += size }
+            else failed += f.name
+        }
+        return ToolResult(failed.isEmpty() && !r.truncated && !stopped,
+            (when {
+                stopped -> "已停止，只删了 " + done + "/" +
+                    r.files.size + " 个 " + exts.joinToString("/") +
+                    " 文件，腾出 " + fmtFileSize(freed) + "，其余未删"
+                failed.isNotEmpty() -> "只删了 " + done + "/" +
+                    r.files.size + " 个 " + exts.joinToString("/") +
+                    " 文件，腾出 " + fmtFileSize(freed)
+                r.truncated -> "删了已扫到的 " + done + " 个 " +
+                    exts.joinToString("/") + " 文件，腾出 " +
+                    fmtFileSize(freed) +
+                    "，但文件太多没扫完，可能还有漏的，再说一次继续删"
+                else -> "已删除" + scopeLabel + "里 " + done + " 个 " +
+                    exts.joinToString("/") + " 文件，腾出 " +
+                    fmtFileSize(freed)
+            }) +
+                if (failed.isNotEmpty()) "；" + failed.size +
+                    " 个失败（可能没权限）：" +
+                    failed.take(5).joinToString("、") +
+                    (if (r.truncated) "；另外没扫完，可能还有漏的" else "")
+                else "")
+    }
+
+    // 4) 按名字关键词：「删除文件 报告」
+    var kw = t
+    for (w in deleteVerbs + listOf("文件", "全部", "所有", "给我", "把",
+        "掉", "了", "的", "下载目录", "手机里", "里面"))
+        kw = kw.replace(w, "")
+    kw = kw.trim().trim('：', ':', '，', ',', ' ', '「', '」')
+    if (kw.length >= 2) {
+        val found = findByName(kw, scope)
+        val hits = found.files
+        if (hits.isEmpty()) return ToolResult(false,
+            if (!found.readable || found.truncated)
+                "没扫完" + scopeLabel + "（读不了或文件太多），" +
+                    "不能确定有没有带「" + kw + "」的文件，未删除"
+            else scopeLabel + "里没找到带「" + kw +
+                "」的文件（隐藏目录和应用私有目录没扫），未删除")
+        // 多命中不猜：没说全部就列出来，未删除
+        if (hits.size > 1 && listOf("全部", "所有").none { it in t })
+            return ToolResult(false,
+                "带「" + kw + "」的文件" +
+                    (if (found.truncated) "至少" else "有") + " " +
+                    hits.size + " 个：" +
+                    hits.take(5).joinToString("、") { relPath(it) } +
+                    (if (hits.size > 5) " 等" else "") +
+                    "，分不清删哪个，未删除；说完整名字/路径删一个，" +
+                    "或说「全部删除带" + kw + "的文件」全删")
+        var done = 0; var freed = 0L; val failed = mutableListOf<String>()
+        var stopped = false
+        for (f in hits) {
+            if (Stop.shouldAbort()) { stopped = true; break }
+            val size = f.length()
+            if (deleteOneFile(ctx, f)) { done++; freed += size }
+            else failed += f.name
+        }
+        return ToolResult(
+            failed.isEmpty() && !found.truncated && !stopped,
+            (when {
+                stopped -> "已停止，只删了 " + done + "/" + hits.size +
+                    " 个带「" + kw + "」的文件，其余未删"
+                failed.isNotEmpty() -> "只删了 " + done + "/" + hits.size +
+                    " 个带「" + kw + "」的文件，腾出 " + fmtFileSize(freed)
+                found.truncated -> "删了已扫到的 " + done + " 个带「" +
+                    kw + "」的文件，腾出 " + fmtFileSize(freed) +
+                    "，但没扫完，可能还有漏的"
+                else -> "已删除 " + done + " 个带「" + kw +
+                    "」的文件，腾出 " + fmtFileSize(freed)
+            }) +
+                if (failed.isNotEmpty()) "；失败：" +
+                    failed.take(5).joinToString("、") +
+                    (if (found.truncated) "；另外没扫完，可能还有漏的" else "")
+                else "")
+    }
+
+    return ToolResult(false,
+        "没说清删什么，未删除。说清范围，如「删除下载目录里全部apk」" +
+            "「删除文件 报告.pdf」")
+}
+
+/** 目标目录词 → 目录；没提返回 null。 */
+internal fun dirWordInText(t: String): File? {
+    val root = storageRoot() ?: return null
+    val dir = when {
+        "下载" in t -> downloadDir()
+        "文档" in t -> File(root, "Documents")
+        "相册" in t || "图片目录" in t -> File(root, "Pictures")
+        "视频目录" in t -> File(root, "Movies")
+        "音乐目录" in t -> File(root, "Music")
+        else -> null
+    } ?: return null
+    // 常用目录被换成指向存储外的符号链接时不跟
+    val rootCanon = runCatching { root.canonicalFile }.getOrNull()
+        ?: return null
+    return if (insideStorageCanon(dir, rootCanon)) dir else null
+}
+
+/** 从一句话定位一个已有文件：先路径，后文件名搜索。 */
+internal fun locateFileScan(t: String): ScanResult {
+    for (p in pathsInText(t)) {
+        val f = resolveStoragePath(p)
+        if (f != null && f.exists())
+            return ScanResult(listOf(f), false, true)
+    }
+    val name = Regex("[\\w\\-\\u4e00-\\u9fa5]+\\.[a-zA-Z0-9]{2,5}\\b")
+        .find(t)?.value ?: return ScanResult(emptyList(), false, true)
+    val root = storageRoot()
+        ?: return ScanResult(emptyList(), false, false)
+    val found = findByName(name, root)
+    // 多同名全带回，调用方明说分不清，不猜第一个
+    return ScanResult(found.files, found.truncated, found.readable)
+}
+
+/** 多同名定位：列路径明说分不清，调用方不猜第一个。 */
+internal fun ambiguousLocateText(scan: ScanResult): String? =
+    if (scan.files.size <= 1) null
+    else "有 " + scan.files.size + " 个同名/相近文件：" +
+        scan.files.take(5).joinToString("、") { relPath(it) } +
+        (if (scan.files.size > 5) " 等" else "") +
+        "，分不清是哪个，未执行；说完整路径再试"
+
+/** 没定位到时的话：没扫完就不能说「没找到」，只能说不能确定。 */
+internal fun locateMissText(scan: ScanResult, what: String): String =
+    if (!scan.readable || scan.truncated)
+        "没扫完手机存储（读不了或文件太多），不能确定" + what +
+            "在不在，未执行；说清完整路径再试"
+    else "没找到" + what + "，说清名字或路径"
+
+internal fun uniqueDest(dir: File, name: String): File {
+    var dest = File(dir, name)
+    if (!dest.exists()) return dest
+    val base = name.substringBeforeLast('.', name)
+    val ext = name.substringAfterLast('.', "")
+    var i = 1
+    while (dest.exists()) {
+        dest = File(dir, base + "(" + i + ")" +
+            if (ext.isNotEmpty()) "." + ext else "")
+        i++
+    }
+    return dest
+}
+
+
+/* ===== 真成功核实小工具：复制/落盘/剪贴板都回读核对，
+ * 核对不过就报失败并清理残缺，不拿「已发送/已写入」冒充完成 ===== */
+
+private fun sha256Hex(f: File): String? = runCatching {
+    val md = java.security.MessageDigest.getInstance("SHA-256")
+    f.inputStream().use { input ->
+        val buf = ByteArray(65536)
+        while (true) {
+            val n = input.read(buf)
+            if (n < 0) break
+            md.update(buf, 0, n)
+        }
+    }
+    md.digest().joinToString("") { String.format(Locale.CHINA, "%02x", it) }
+}.getOrNull()
+
+/**
+ * 复制并核长度+哈希。目标本来就存在时直接失败、绝不删它
+ * （以前 copyTo 抛异常后 catch 删目标，既有文件会被误删）；
+ * 只有这次新建的残缺目标才清理，源文件不动。
+ */
+internal fun copyVerified(src: File, dest: File): Boolean {
+    if (!src.isFile) return false
+    if (dest.exists()) return false
+    if (runCatching { src.canonicalPath == dest.canonicalPath }
+            .getOrDefault(false)) return false
+    // 先复制到同目录临时文件核对，再改名到目标：
+    // 失败只删临时文件，既有目标和源文件都不动
+    val parent = dest.parentFile ?: return false
+    val temp = File(parent, "." + dest.name + ".copy-" +
+        System.nanoTime())
+    return try {
+        val srcLen = src.length()
+        src.copyTo(temp, overwrite = false)
+        val srcHash = sha256Hex(src)
+        val ok = temp.isFile && temp.length() == srcLen &&
+            srcHash != null && srcHash == sha256Hex(temp)
+        if (!ok) {
+            runCatching { temp.delete() }
+            false
+        } else if (dest.exists()) {
+            runCatching { temp.delete() }
+            false
+        } else {
+            val moved = runCatching { temp.renameTo(dest) }
+                .getOrDefault(false)
+            if (!moved) runCatching { temp.delete() }
+            moved && dest.isFile && dest.length() == srcLen
+        }
+    } catch (_: Exception) {
+        runCatching { temp.delete() }
+        false
+    }
+}
+
+/** 临时文件换到目标：目标已有先挪作备份，换失败把备份挪回，
+ *  不先截断旧文件再写新内容（写一半失败旧文件还在）。 */
+internal fun replaceWithTemp(temp: File, dest: File): Boolean {
+    val parent = dest.parentFile ?: return false
+    if (!dest.exists()) return runCatching { temp.renameTo(dest) }
+        .getOrDefault(false) && dest.exists()
+    val backup = File(parent, "." + dest.name + ".bak-" +
+        System.nanoTime())
+    if (!runCatching { dest.renameTo(backup) }.getOrDefault(false))
+        return false
+    val moved = runCatching { temp.renameTo(dest) }.getOrDefault(false) &&
+        dest.exists()
+    if (moved) {
+        runCatching { backup.delete() }
+        return true
+    }
+    runCatching { backup.renameTo(dest) }
+    return false
+}
+
+/** 原子写字节：先写同目录临时文件并核长度，再换名顶替旧文件。 */
+private fun atomicWriteBytes(f: File, bytes: ByteArray): Boolean {
+    val parent = f.parentFile ?: return false
+    if (!parent.exists() && !parent.mkdirs()) return false
+    if (!parent.isDirectory) return false
+    val temp = File(parent, "." + f.name + ".tmp-" + System.nanoTime())
+    return try {
+        java.io.FileOutputStream(temp).use { it.write(bytes); it.flush() }
+        if (temp.length() != bytes.size.toLong()) {
+            runCatching { temp.delete() }; return false
+        }
+        val ok = replaceWithTemp(temp, f)
+        if (!ok) runCatching { temp.delete() }
+        ok && f.isFile && f.length() == bytes.size.toLong()
+    } catch (_: Exception) {
+        runCatching { temp.delete() }
+        false
+    }
+}
+
+internal fun atomicWriteText(f: File, text: String): Boolean {
+    val bytes = text.toByteArray(Charsets.UTF_8)
+    if (!atomicWriteBytes(f, bytes)) return false
+    return runCatching { f.readBytes().contentEquals(bytes) }
+        .getOrDefault(false)
+}
+
+/** 追加并回读尾部核对；写一半失败把文件截回原长度，不留半行。 */
+internal fun appendTextVerified(f: File, text: String): Boolean {
+    val bytes = text.toByteArray(Charsets.UTF_8)
+    val before = if (f.exists()) f.length() else 0L
+    return try {
+        java.io.FileOutputStream(f, true).use { it.write(bytes); it.flush() }
+        if (f.length() != before + bytes.size) throw IllegalStateException()
+        if (bytes.isNotEmpty()) {
+            val tail = ByteArray(bytes.size)
+            java.io.RandomAccessFile(f, "r").use { raf ->
+                raf.seek(before); raf.readFully(tail)
+            }
+            if (!tail.contentEquals(bytes)) throw IllegalStateException()
+        }
+        true
+    } catch (_: Exception) {
+        runCatching {
+            java.io.RandomAccessFile(f, "rw").use { it.setLength(before) }
+        }
+        false
+    }
+}
+
+/** 文件不存在返回空；存在但读不了返回 null（别当空清单再覆盖写没）。 */
+internal fun readLinesOrNull(f: File): List<String>? =
+    if (!f.exists()) emptyList()
+    else runCatching { f.readLines() }.getOrNull()
+
+/** 写剪贴板后回读比对；回读不到/不一致就不报成功。 */
+internal fun clipboardWriteVerified(ctx: Context, text: String): Boolean =
+    try {
+        val cm = ctx.getSystemService(Context.CLIPBOARD_SERVICE)
+            as android.content.ClipboardManager
+        cm.setPrimaryClip(android.content.ClipData
+            .newPlainText("Aperio", text))
+        val back = cm.primaryClip?.takeIf { it.itemCount > 0 }
+            ?.getItemAt(0)?.coerceToText(ctx)?.toString()
+        back == text
+    } catch (_: Exception) { false }
+
+internal data class SavedMedia(val name: String, val size: Long)
+
+/** 存到公共目录并核实：MediaStore 走 IS_PENDING，写完查 update
+ *  结果再回读实际文件名/大小；核对不过删掉这条记录并抛错，
+ *  调用方报失败，不拿预定文件名冒充真存上了。 */
+internal fun saveBytesPublic(
+    ctx: Context, collection: Uri, publicDir: String, subDir: String,
+    name: String, mime: String, bytes: ByteArray
+): SavedMedia {
+    if (bytes.isEmpty()) throw IllegalStateException("empty")
+    if (Build.VERSION.SDK_INT >= 29) {
+        val values = ContentValues().apply {
+            put(MediaStore.MediaColumns.DISPLAY_NAME, name)
+            put(MediaStore.MediaColumns.MIME_TYPE, mime)
+            put(MediaStore.MediaColumns.RELATIVE_PATH,
+                if (subDir.isEmpty()) publicDir else publicDir + "/" + subDir)
+            put(MediaStore.MediaColumns.IS_PENDING, 1)
+        }
+        val uri = ctx.contentResolver.insert(collection, values)
+            ?: throw IllegalStateException("insert")
+        try {
+            ctx.contentResolver.openOutputStream(uri, "w")?.use {
+                it.write(bytes); it.flush()
+            } ?: throw IllegalStateException("write")
+            values.clear()
+            values.put(MediaStore.MediaColumns.IS_PENDING, 0)
+            if (ctx.contentResolver.update(uri, values, null, null) != 1)
+                throw IllegalStateException("pending")
+            var actualName = ""; var actualSize = -1L
+            ctx.contentResolver.query(uri, arrayOf(
+                MediaStore.MediaColumns.DISPLAY_NAME,
+                MediaStore.MediaColumns.SIZE), null, null, null)?.use { c ->
+                if (c.moveToFirst()) {
+                    actualName = c.getString(0).orEmpty()
+                    if (!c.isNull(1)) actualSize = c.getLong(1)
+                }
+            }
+            if (actualName.isEmpty() || actualSize != bytes.size.toLong())
+                throw IllegalStateException("verify")
+            return SavedMedia(actualName, actualSize)
+        } catch (e: Exception) {
+            runCatching { ctx.contentResolver.delete(uri, null, null) }
+            throw e
+        }
+    }
+    val base = Environment.getExternalStoragePublicDirectory(publicDir)
+    val dir = if (subDir.isEmpty()) base else File(base, subDir)
+    if (!dir.exists() && !dir.mkdirs()) throw IllegalStateException("mkdir")
+    val dest = uniqueDest(dir, name)
+    if (!atomicWriteBytes(dest, bytes)) throw IllegalStateException("write")
+    return SavedMedia(dest.name, dest.length())
+}
