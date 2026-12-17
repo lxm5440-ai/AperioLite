@@ -18,6 +18,9 @@ import org.json.JSONObject
 import java.text.SimpleDateFormat
 import java.util.Calendar
 import java.util.Locale
+import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.locks.ReentrantLock
 
 /** 工具结果带成败：失败必须明说，不许假装成功。 */
 data class ToolResult(val ok: Boolean, val text: String)
@@ -48,16 +51,27 @@ interface Tool {
  * 直达路由、模型调用、插件注册返回的都是包装后的工具。
  */
 class SafeTool(private val delegate: Tool) : Tool {
-    override val name: String
-        get() = try { delegate.name.ifBlank { "未知工具" } } catch (_: Throwable) { "未知工具" }
-    override val nameEn: String
-        get() = try { delegate.nameEn } catch (_: Throwable) { "" }
-    override val description: String
-        get() = try { delegate.description } catch (_: Throwable) { "" }
-    override val paramsSchema: String
-        get() = try { delegate.paramsSchema } catch (_: Throwable) { "{}" }
-    override val risk: Risk
-        get() = try { delegate.risk } catch (_: Throwable) { Risk.CONFIRM }
+    // 工具元数据在注册后不变。缓存一次，避免直达扫描、能力扫描、
+    // 模型清单生成时对上百个工具反复调用插件 getter；可用性、
+    // 匹配、说明和执行仍每次真查，不缓存动态状态。
+    override val name: String by lazy(LazyThreadSafetyMode.PUBLICATION) {
+        try { delegate.name.ifBlank { "未知工具" } }
+        catch (_: Throwable) { "未知工具" }
+    }
+    override val nameEn: String by lazy(LazyThreadSafetyMode.PUBLICATION) {
+        try { delegate.nameEn } catch (_: Throwable) { "" }
+    }
+    override val description: String by
+        lazy(LazyThreadSafetyMode.PUBLICATION) {
+            try { delegate.description } catch (_: Throwable) { "" }
+        }
+    override val paramsSchema: String by
+        lazy(LazyThreadSafetyMode.PUBLICATION) {
+            try { delegate.paramsSchema } catch (_: Throwable) { "{}" }
+        }
+    override val risk: Risk by lazy(LazyThreadSafetyMode.PUBLICATION) {
+        try { delegate.risk } catch (_: Throwable) { Risk.CONFIRM }
+    }
     override fun available(): Boolean =
         try { delegate.available() } catch (_: Throwable) { false }
     override fun match(text: String): Boolean =
@@ -89,10 +103,14 @@ enum class GateDecision { RUN_DIRECT, NEED_CONFIRM, REFUSED }
 fun needsPaymentConfirm(tool: Tool): Boolean =
     tool.safe().nameEn in listOf("generate_image", "generate_video")
 
-fun gateDecision(tool: Tool): GateDecision = when {
-    tool.safe().risk == Risk.BLOCK -> GateDecision.REFUSED
-    needsPaymentConfirm(tool) -> GateDecision.NEED_CONFIRM
-    else -> GateDecision.RUN_DIRECT
+fun gateDecision(tool: Tool): GateDecision {
+    val t = tool.safe()
+    return when {
+        t.risk == Risk.BLOCK -> GateDecision.REFUSED
+        t.nameEn == "generate_image" || t.nameEn == "generate_video" ->
+            GateDecision.NEED_CONFIRM
+        else -> GateDecision.RUN_DIRECT
+    }
 }
 
 
@@ -108,6 +126,9 @@ fun JSONObject?.cleanToolString(key: String): String {
     return when (val v = opt(key)) {
         is String -> if (v.trim() == "null") "" else v
         is JSONObject, is JSONArray -> v.toString()
+        // 模型偶尔把本该是字符串的参数给成数字/布尔（如 text:123），
+        // 转成文字继续办，不丢掉后退回整段坏 JSON
+        is Number, is Boolean -> v.toString()
         else -> ""
     }
 }
@@ -116,36 +137,89 @@ fun JSONObject?.cleanToolString(key: String): String {
 fun JSONObject?.toolCallParts(): Pair<String, String> {
     if (this == null) return "" to ""
     val fn = optJSONObject("function") ?: this
-    return fn.cleanToolString("name").trim() to fn.cleanToolString("arguments")
+    // 个别接口把参数放在 input/parameters 里而不是 arguments
+    val args = listOf("arguments", "input", "parameters")
+        .firstNotNullOfOrNull {
+            fn.cleanToolString(it).takeIf { v -> v.isNotBlank() }
+        }.orEmpty()
+    return fn.cleanToolString("name").trim() to args
 }
 
-/** 给模型看的工具清单（OpenAI 兼容 tools 格式）。 */
-fun toolsJson(tools: List<Tool>): JSONArray {
+private val TOOL_NAME_EN_RE = Regex("[a-zA-Z0-9_-]{1,64}")
+private val CAPABILITY_STRIP_RE = Regex("[\\s，。！？!?、：:]")
+private val CAPABILITY_REQUEST_RE = Regex(
+    "^(你|请|帮我|麻烦)?(检查|查看|查|看|列出|列一下|列|告诉我)?" +
+        "(下|一下)?(你|你的)?(现在|当前)?(有|可用|能用|能)?(什么|哪些)?" +
+        "(工具|功能|能力|本事)(清单|列表)?$")
+private val CAMEL_BOUNDARY_RE = Regex("([a-z0-9])([A-Z])")
+private val TOOL_NAME_SEPARATOR_RE = Regex("[\\s\\-]+")
+private val TOOL_NAME_UNDERSCORE_RE = Regex("_+")
+private val TOOL_ARG_NEWLINE_RE = Regex("[\\r\\n]+")
+
+/**
+ * 参数 schema 解析缓存：同一批上百个工具每轮聊天、每次重试、
+ * 每次自动选工具都要生成清单，重复 JSONObject 解析纯浪费。
+ * 只缓存解析成功的不可变用法（调用方只读/序列化）；缓存封顶，
+ * 插件频繁增删也不会无限涨。坏 schema 不缓存，修好后下轮能进。
+ */
+private val toolSchemaCache = ConcurrentHashMap<String, JSONObject>()
+
+private fun parsedToolSchema(raw: String): JSONObject? {
+    toolSchemaCache[raw]?.let { return it }
+    val parsed = try { JSONObject(raw) } catch (_: Exception) { return null }
+    if (toolSchemaCache.size >= 256) toolSchemaCache.clear()
+    return toolSchemaCache.putIfAbsent(raw, parsed) ?: parsed
+}
+
+private fun stripSchemaDescriptions(obj: JSONObject): JSONObject {
+    val out = JSONObject()
+    val keys = obj.keys()
+    while (keys.hasNext()) {
+        val k = keys.next()
+        if (k == "description") continue
+        out.put(k, when (val v = obj.opt(k)) {
+            is JSONObject -> stripSchemaDescriptions(v)
+            is JSONArray -> JSONArray().also { arr ->
+                for (i in 0 until v.length()) {
+                    val item = v.opt(i)
+                    arr.put(if (item is JSONObject)
+                        stripSchemaDescriptions(item) else item)
+                }
+            }
+            else -> v
+        })
+    }
+    return out
+}
+
+/**
+ * 给模型看的工具清单（OpenAI 兼容 tools 格式）。
+ * [compact] 给选工具小模型：说明截短、参数只留形状，直接生成，
+ * 不再先建完整清单再递归删说明。两种形状共用同一套过滤：
+ * 禁止级不进清单、不可用不进、重名只留第一个、坏 schema 只跳过它。
+ */
+fun toolsJson(tools: List<Tool>, compact: Boolean = false): JSONArray {
     val arr = JSONArray()
-    val seen = mutableSetOf<String>()
-    tools.map { it.safe() }
-        // 禁止级不进模型清单，免得模型反复想调；重名只留第一个
-        .filter { it.available() && it.risk != Risk.BLOCK }
-        .forEach { t ->
-            if (!Regex("[a-zA-Z0-9_-]{1,64}").matches(t.nameEn)) return@forEach
-            if (!seen.add(t.nameEn)) return@forEach
-            // 单个工具参数说明写坏只跳过它，不拖垮整次聊天
-            val schema = try { JSONObject(t.paramsSchema) } catch (_: Exception) { return@forEach }
-            arr.put(
-                JSONObject().put("type", "function").put(
-                    "function", JSONObject()
-                        .put("name", t.nameEn)
-                        .put("description", t.description)
-                        .put("parameters", schema)
-                )
-            )
-        }
+    val seen = HashSet<String>(tools.size * 2)
+    for (raw in tools) {
+        val t = raw.safe()
+        if (t.risk == Risk.BLOCK || !TOOL_NAME_EN_RE.matches(t.nameEn) ||
+            !t.available() || !seen.add(t.nameEn)) continue
+        val schema = parsedToolSchema(t.paramsSchema) ?: continue
+        arr.put(JSONObject().put("type", "function").put(
+            "function", JSONObject()
+                .put("name", t.nameEn)
+                .put("description",
+                    if (compact) t.description.take(140) else t.description)
+                .put("parameters",
+                    if (compact) stripSchemaDescriptions(schema) else schema)))
+    }
     return arr
 }
 
 /** 问当前有什么工具/功能：走本机真清单，不让模型乱选别的工具。 */
 fun isCapabilityListRequest(text: String): Boolean {
-    val s = text.trim().replace(Regex("[\\s，。！？!?、：:]"), "")
+    val s = text.trim().replace(CAPABILITY_STRIP_RE, "")
     if (s.isEmpty() || s.length > 40) return false
     if (listOf("怎么用", "为什么", "教程", "区别", "坏了", "删除", "删掉")
             .any { it in s }) return false
@@ -155,72 +229,125 @@ fun isCapabilityListRequest(text: String): Boolean {
             "功能清单", "功能列表", "你能做什么", "你能干什么", "能干什么",
             "你有什么本事", "有什么本事", "能力清单", "你会什么", "你会干什么")
             .any { it in s }) return true
-    return Regex("^(你|请|帮我|麻烦)?(检查|查看|查|看|列出|列一下|列|告诉我)?" +
-        "(下|一下)?(你|你的)?(现在|当前)?(有|可用|能用|能)?(什么|哪些)?" +
-        "(工具|功能|能力|本事)(清单|列表)?$").matches(s)
+    return CAPABILITY_REQUEST_RE.matches(s)
 }
 
+private val MULTILINE_TEXT_TOOLS = setOf(
+    "make_doc", "write_file", "quick_note", "clipboard_write",
+    "office_edit", "pdf_append_page", "text_encrypt", "text_decrypt",
+    "text_clean")
+
+private val TOOL_NAME_ALIASES = mapOf(
+    "read_screen" to "screen", "current_screen" to "screen",
+    "screen_read" to "screen", "check_screen" to "screen",
+    "screenshot" to "screen", "screen_reader" to "screen",
+    "get_screen" to "screen", "view_screen" to "screen",
+    "list_tools" to "capability_list", "tools" to "capability_list",
+    "capabilities" to "capability_list",
+    "list_capabilities" to "capability_list",
+    "get_capabilities" to "capability_list",
+    "capability" to "capability_list",
+    "list_functions" to "capability_list",
+    "open_application" to "open_app", "launch_app" to "open_app",
+    "start_app" to "open_app",
+    "operate_app" to "app_operate", "app_operation" to "app_operate",
+    "reminder" to "set_reminder", "create_reminder" to "set_reminder",
+    "add_reminder" to "set_reminder",
+    "search" to "web_search", "websearch" to "web_search",
+    "search_web" to "web_search", "google_search" to "web_search",
+    "bing_search" to "web_search")
+
 /**
- * 模型幻觉工具名归一：大小写、连字符/空格、驼峰、functions. 前缀、
- * 中文名、常见近义别名都先对回真工具；对不上仍返回空由上层明说未执行，
- * 不拿相近工具冒充。别名目标不在当前清单时同样对不上。
+ * 一批模型工具调用共用的工具索引。以前每个调用都要把上百个工具
+ * map/safe/线性扫三遍（归一、找工具、判已知），多工具时是
+ * 调用数×工具数；现在建一次中文名/英文名/小写英文名索引，
+ * 每个调用只查表。重名保留第一个，与旧 firstOrNull 语义一致。
  */
-fun normalizeModelToolName(tools: List<Tool>, rawNameEn: String): String {
-    val raw = rawNameEn.trim().trim('`', '"', '\'', '「', '」')
-        .takeUnless { it.equals("null", true) }.orEmpty()
-    if (raw.isEmpty()) return ""
-    val safeTools = tools.map { it.safe() }
-    safeTools.firstOrNull { it.name == raw }?.let { return it.nameEn }
-    val noPrefix = raw.substringAfterLast('.').substringAfterLast(':')
-        .substringAfterLast('/')
-    val snake = noPrefix
-        .replace(Regex("([a-z0-9])([A-Z])"), "$1_$2")
-        .replace(Regex("[\\s\\-]+"), "_")
-        .lowercase().trim('_')
-        .replace(Regex("_+"), "_")
-    safeTools.firstOrNull { it.nameEn.lowercase() == snake }
-        ?.let { return it.nameEn }
-    val alias = mapOf(
-        "read_screen" to "screen", "current_screen" to "screen",
-        "screen_read" to "screen", "check_screen" to "screen",
-        "screenshot" to "screen", "screen_reader" to "screen",
-        "get_screen" to "screen", "view_screen" to "screen",
-        "list_tools" to "capability_list", "tools" to "capability_list",
-        "capabilities" to "capability_list",
-        "list_capabilities" to "capability_list",
-        "get_capabilities" to "capability_list",
-        "capability" to "capability_list",
-        "list_functions" to "capability_list",
-        "open_application" to "open_app", "launch_app" to "open_app",
-        "start_app" to "open_app",
-        "operate_app" to "app_operate", "app_operation" to "app_operate",
-        "reminder" to "set_reminder", "create_reminder" to "set_reminder",
-        "add_reminder" to "set_reminder",
-        "search" to "web_search", "websearch" to "web_search",
-        "search_web" to "web_search", "google_search" to "web_search",
-        "bing_search" to "web_search")
-    val target = alias[snake] ?: return ""
-    return if (safeTools.any { it.nameEn == target }) target else ""
+internal class ToolIndex(tools: List<Tool>) {
+    val tools: List<Tool> = tools.map { it.safe() }
+    private val byName = HashMap<String, Tool>(this.tools.size * 2)
+    private val byNameEn = HashMap<String, Tool>(this.tools.size * 2)
+    private val byLowerNameEn = HashMap<String, Tool>(this.tools.size * 2)
+
+    init {
+        for (tool in this.tools) {
+            byName.putIfAbsent(tool.name, tool)
+            byNameEn.putIfAbsent(tool.nameEn, tool)
+            byLowerNameEn.putIfAbsent(tool.nameEn.lowercase(), tool)
+        }
+    }
+
+    fun tool(nameEn: String): Tool? = byNameEn[nameEn]
+
+    /**
+     * 模型幻觉工具名归一：大小写、连字符/空格、驼峰、functions. 前缀、
+     * 中文名、常见近义别名都先对回真工具；对不上仍返回空由上层
+     * 明说未执行，不拿相近工具冒充。别名目标不在清单时同样对不上。
+     */
+    fun normalize(rawNameEn: String): String {
+        val raw = rawNameEn.trim().trim('`', '"', '\'', '「', '」')
+            .takeUnless { it.equals("null", true) }.orEmpty()
+        if (raw.isEmpty()) return ""
+        byName[raw]?.let { return it.nameEn }
+        val noPrefix = raw.substringAfterLast('.')
+            .substringAfterLast(':').substringAfterLast('/')
+        val snake = noPrefix
+            .replace(CAMEL_BOUNDARY_RE, "$1_$2")
+            .replace(TOOL_NAME_SEPARATOR_RE, "_")
+            .lowercase().trim('_')
+            .replace(TOOL_NAME_UNDERSCORE_RE, "_")
+        byLowerNameEn[snake]?.let { return it.nameEn }
+        val target = TOOL_NAME_ALIASES[snake] ?: return ""
+        return if (byNameEn.containsKey(target)) target else ""
+    }
 }
+
+fun normalizeModelToolName(tools: List<Tool>, rawNameEn: String): String =
+    ToolIndex(tools).normalize(rawNameEn)
 
 /** 模型工具调用转回直达文本，走同一道执行闸门。识别不了返回 null。 */
 fun toolFromModelCall(tools: List<Tool>, rawNameEn: String, argsJson: String,
-                      userText: String = ""): Pair<Tool, String>? {
+                      userText: String = ""): Pair<Tool, String>? =
+    toolFromModelCall(ToolIndex(tools), rawNameEn, argsJson, userText)
+
+internal fun toolFromModelCall(index: ToolIndex, rawNameEn: String,
+                               argsJson: String,
+                               userText: String = ""): Pair<Tool, String>? {
     // 用户明明问工具清单，模型却乱选 screen/幻觉名时改走真清单；
     // 其余幻觉名先归一（大小写/驼峰/前缀/中文名/别名），对不上不执行。
     val nameEn = if (isCapabilityListRequest(userText) &&
-        tools.any { it.safe().nameEn == "capability_list" })
-        "capability_list" else normalizeModelToolName(tools, rawNameEn)
+        index.tool("capability_list") != null)
+        "capability_list" else index.normalize(rawNameEn)
     if (nameEn.isEmpty()) return null
     // 说「闹钟」不触发任何东西：模型想转成内部提醒也硬拦，不靠描述软约束
     if (nameEn == "set_reminder" && "闹钟" in userText) return null
-    val tool = tools.map { it.safe() }.firstOrNull { it.nameEn == nameEn } ?: return null
-    val a = try { JSONObject(argsJson) } catch (_: Exception) { JSONObject() }
+    val tool = index.tool(nameEn) ?: return null
+    // 模型异常返回超长参数时先限长再解析，不让 JSON 解析和后续
+    // 工具文本被几十万字拖住；浏览器多步上限仍是 20000 字。
+    val boundedArgs = if (argsJson.length > 65536)
+        argsJson.take(65536) else argsJson
+    val parsedArgs = try { JSONObject(boundedArgs) } catch (_: Exception) {
+        JSONObject()
+    }
+    // arguments 双重编码（字符串里套 JSON）解一层，不把整段 JSON
+    // 当指令文本塞给工具
+    val a = listOf("arguments", "input", "parameters")
+        .firstNotNullOfOrNull { key ->
+            val inner = parsedArgs.cleanToolString(key).trim()
+            if (inner.startsWith("{")) {
+                try { JSONObject(inner) } catch (_: Exception) { null }
+            } else null
+        } ?: parsedArgs
     fun clean(s: String, max: Int) =
-        s.replace(Regex("[\\r\\n]+"), " ").trim().take(max)
+        s.replace(TOOL_ARG_NEWLINE_RE, " ").trim().take(max)
     val text = when (nameEn) {
         "open_app" -> {
-            val app = clean(a.cleanToolString("app"), 30)
+            val app = listOf("app", "app_name", "name", "text", "input")
+                .firstNotNullOfOrNull {
+                    clean(a.cleanToolString(it), 30)
+                        .removePrefix("打开").trim()
+                        .takeIf { v -> v.isNotEmpty() }
+                }.orEmpty()
             if (app.isEmpty()) return null
             "打开$app"
         }
@@ -231,40 +358,72 @@ fun toolFromModelCall(tools: List<Tool>, rawNameEn: String, argsJson: String,
             // 日期偏移超范围不默默当今天，识别不了就明说未执行
             if (hour !in 0..23 || minute !in 0..59 || offset !in 0..2) return null
             // 重复规律识别不了同样不默默当只响一次
-            val repeatWord = when (a.cleanToolString("repeat").ifEmpty { "none" }) {
-                "none", "" -> ""
-                "daily" -> "每天"
-                "weekdays" -> "工作日"
-                "weekend" -> "周末"
+            val repeatWord = when (a.cleanToolString("repeat")
+                .trim().lowercase().ifEmpty { "none" }) {
+                "none", "", "不重复", "一次" -> ""
+                "daily", "每天", "每日" -> "每天"
+                "weekdays", "weekday", "工作日" -> "工作日"
+                "weekend", "weekends", "周末" -> "周末"
                 else -> return null
             }
             val day = when (offset) { 1 -> "明天"; 2 -> "后天"; else -> "" }
-            "$repeatWord$day${hour}点${minute}分提醒我"
+            val label = listOf("label", "title", "text", "content", "thing")
+                .firstNotNullOfOrNull {
+                    clean(a.cleanToolString(it), 60)
+                        .takeIf { v -> v.isNotEmpty() }
+                }.orEmpty()
+            "$repeatWord$day${hour}点${minute}分提醒我" +
+                if (label.isEmpty()) "" else label
         }
         // 当前屏幕：模型常只给工具名不给参数（空串/{}），
         // 这不是「不认识的工具」，默认就是读当前屏幕
         "screen" -> {
-            val raw = listOf("text", "query", "input", "action", "operation")
+            val action = listOf("action", "operation")
+                .firstNotNullOfOrNull {
+                    clean(a.cleanToolString(it), 40)
+                        .takeIf { v -> v.isNotEmpty() }
+                }.orEmpty().lowercase()
+            val target = listOf("target", "text", "query", "input", "label")
                 .firstNotNullOfOrNull {
                     clean(a.cleanToolString(it), 200)
                         .takeIf { v -> v.isNotEmpty() && v != "{}" }
                 }.orEmpty()
-            when (raw.lowercase()) {
-                "", "read", "check", "list", "screenshot", "screen",
-                "read_screen", "current_screen" -> "读当前屏幕"
-                else -> raw
+            when {
+                action in listOf("click", "tap", "press", "点击", "点") &&
+                    target.isNotEmpty() &&
+                    !target.startsWith("点击") && !target.startsWith("点") ->
+                    "点击" + target
+                target.isNotEmpty() -> when (target.lowercase()) {
+                    "read", "check", "list", "screenshot", "screen",
+                    "read_screen", "current_screen" -> "读当前屏幕"
+                    else -> target
+                }
+                action in listOf("", "read", "check", "list", "screenshot",
+                    "screen", "read_screen", "current_screen") ->
+                    "读当前屏幕"
+                else -> action
             }
         }
         "capability_list" -> "有什么工具"
         // 插件工具走通用形状：优先取 text/query/input 字段，没有就把参数原文交给插件自己解析
         // 浏览器自动化参数是结构化 JSON（selector/steps），原文直通不截断
         else -> if (nameEn.startsWith("browser_"))
-            argsJson.trim().take(20000)
+            boundedArgs.trim().take(20000)
+        else if (nameEn in MULTILINE_TEXT_TOOLS)
+            // 写文档/文件/随手记/剪贴板/改 Office 这类内容工具：
+            // 保留换行和格式，上限与浏览器同级，不压平不静默截 2000
+            listOf("text", "query", "input", "content")
+                .firstNotNullOfOrNull {
+                    a.cleanToolString(it).trim().take(20000)
+                        .takeIf { v -> v.isNotEmpty() }
+                } ?: boundedArgs.trim().take(20000)
+                    .takeUnless { it.isEmpty() || it == "{}" || it == "[]" }
+                ?: clean(userText, 20000)
         else listOf("text", "query", "input")
             .firstNotNullOfOrNull { clean(a.cleanToolString(it), 2000).takeIf { s -> s.isNotEmpty() } }
             // 空参数/{} 不是不认识：退回用户原话让工具自己解析，
             // 不把 "{}" 当指令塞给工具（同 screen 空参数一类）
-            ?: argsJson.trim().take(2000)
+            ?: boundedArgs.trim().take(2000)
                 .takeUnless { it.isEmpty() || it == "{}" || it == "[]" }
             ?: clean(userText, 2000)
     }
@@ -278,6 +437,56 @@ private val CONCEPT_WORDS = listOf(
     "系统怎么", "历史", "怎么", "如何", "能不能", "可不可以",
     "是否", "会不会", "步骤", "教程", "区别"
 )
+
+/**
+ * 前台包名校验：startActivity 不抛异常只说明请求发出，
+ * 应用可能被系统拦下/秒退。无障碍在时看当前窗口包名+
+ * 最近窗口切换包名；没开无障碍返回 null=没法确认，
+ * 调用方必须明说「已发出、没确认」，不许报已打开。
+ */
+private fun foregroundPkg(): String? {
+    val svc = ApAccessibilityService.instance ?: return null
+    val win = runCatching {
+        svc.rootInActiveWindow?.packageName?.toString()
+    }.getOrNull()
+    if (!win.isNullOrEmpty() && win != "com.android.systemui") return win
+    return ApAccessibilityService.lastPackage.ifEmpty { null }
+}
+
+/** 等目标应用真到前台：true=到了，false=等满没到，null=没无障碍没法确认。 */
+private fun waitForeground(pkg: String, timeoutMs: Long = 2500): Boolean? {
+    if (ApAccessibilityService.instance == null) return null
+    val deadline = System.currentTimeMillis() + timeoutMs
+    while (true) {
+        if (foregroundPkg() == pkg ||
+            ApAccessibilityService.lastPackage == pkg) return true
+        if (System.currentTimeMillis() >= deadline) return false
+        Thread.sleep(100)
+    }
+}
+
+/** 没无障碍时用命令通道查前台包名（dumpsys），查不到返回 null。 */
+private fun shellForegroundPkg(): String? {
+    if (ChannelPolicy.bestShellChannel() == null) return null
+    val (ok, out) = ChannelPolicy.runShell(
+        "dumpsys activity activities | " +
+            "grep -m 1 -E 'topResumedActivity|mResumedActivity'")
+    if (!ok) return null
+    return Regex("([A-Za-z][A-Za-z0-9_.]*)/[A-Za-z0-9_.\$]+")
+        .find(out)?.groupValues?.get(1)
+}
+
+/** 打开应用后的统一收口：验到前台才报已打开，验不到明说。 */
+private fun openedResult(label: String, pkg: String, msg: String): ToolResult =
+    when (waitForeground(pkg)) {
+        true -> ToolResult(true, msg)
+        false -> ToolResult(false,
+            "已发出打开「$label」，但前台没变成它" +
+                (foregroundPkg()?.let { "（现在是 $it）" } ?: "") +
+                "，没确认打开，可能被系统拦了")
+        null -> ToolResult(true,
+            "$msg（没开无障碍，无法确认是否真到前台）")
+    }
 
 class OpenAppTool : Tool {
     override val name = "开应用"
@@ -372,15 +581,18 @@ class OpenAppTool : Tool {
                 "「$label」还没接入，先去设置→应用接入打开它，Aperio 不操作未接入应用")
         if (conn.level == "window" || conn.level == "operate") {
             val (windowed, msg) = ChannelPolicy.openAppWindowed(ctx, app.packageName, label)
-            return ToolResult(windowed || msg.contains("已普通打开") ||
-                msg.contains("已打开"), msg)
+            val requested = windowed || msg.contains("已普通打开") ||
+                msg.contains("已打开")
+            return if (requested) openedResult(label, app.packageName, msg)
+            else ToolResult(false, msg)
         }
         val intent = pm.getLaunchIntentForPackage(app.packageName)
             ?: return ToolResult(false, "应用「$label」打不开")
         intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
         return try {
             ctx.startActivity(intent)
-            ToolResult(true, "已打开 $label")
+            // 不抛异常≠真打开：验前台包名，验不到明说没确认
+            openedResult(label, app.packageName, "已打开 $label")
         } catch (_: Exception) {
             ToolResult(false, "打开「$label」失败，这个应用可能被停用了")
         }
@@ -429,11 +641,35 @@ class AppOperateTool : Tool {
         if (shellChannel == null && a11y == null) return ToolResult(false,
             "操作应用需要一条已授权通道：根、Shizuku、无障碍任一" +
                 "去设置→权限开启一条，未执行")
-        // 先把应用带到前台（小窗优先），等它起来再操作
+        // 先把应用带到前台（小窗优先），验到前台包名才操作——
+        // 睡 900ms 就滑，前台是别的应用会滑错地方还报成功
         val (opened, openMsg) = ChannelPolicy.openAppWindowed(ctx, conn.pkg, conn.label)
         if (!opened && !openMsg.contains("已普通打开") && !openMsg.contains("已打开"))
             return ToolResult(false, "「${conn.label}」没打开，未操作：$openMsg")
-        Thread.sleep(900)
+        var foregroundVerified = false
+        when (waitForeground(conn.pkg, 3000)) {
+            true -> foregroundVerified = true
+            false -> return ToolResult(false,
+                "「${conn.label}」没到前台" +
+                    (foregroundPkg()?.let { "（现在是 $it）" } ?: "") +
+                    "，未操作，怕滑错应用")
+            null -> {
+                // 没无障碍：命令通道查前台，查到是别的应用同样不操作
+                var shellPkg: String? = null
+                repeat(3) {
+                    if (shellPkg == null) {
+                        shellPkg = shellForegroundPkg()
+                        if (shellPkg == null) Thread.sleep(500)
+                    }
+                }
+                if (shellPkg != null && shellPkg != conn.pkg)
+                    return ToolResult(false,
+                        "「${conn.label}」没到前台（现在是 $shellPkg），" +
+                            "未操作，怕滑错应用")
+                foregroundVerified = shellPkg == conn.pkg
+                if (!foregroundVerified) Thread.sleep(900)
+            }
+        }
         if (Stop.stopped) return ToolResult(false, "已停止，未操作")
         val dm = ctx.resources.displayMetrics
         val cx = dm.widthPixels / 2; val cy = dm.heightPixels / 2
@@ -448,7 +684,10 @@ class AppOperateTool : Tool {
         }
         if (shellChannel != null) {
             val (ok, out) = ChannelPolicy.runShell(cmd)
-            return if (ok) ToolResult(true, "已在「${conn.label}」里$action")
+            return if (ok) ToolResult(true,
+                if (foregroundVerified) "已在「${conn.label}」里$action"
+                else "已发出${action}（没确认到「${conn.label}」在前台，" +
+                    "不保证滑的是它）")
             else ToolResult(false, "在「${conn.label}」里${action}失败：$out")
         }
         val ok = when (action) {
@@ -464,8 +703,11 @@ class AppOperateTool : Tool {
             else -> (ApAccessibilityService.instance ?: return ToolResult(false, "无障碍已断开，未操作")).global(
                 android.accessibilityservice.AccessibilityService.GLOBAL_ACTION_BACK)
         }
-        return if (ok) ToolResult(true, "已在「${conn.label}」里$action")
-        else ToolResult(false, "在「${conn.label}」里${action}失败，无障碍没执行成功")
+        // 无障碍手势已等完成回调，ok 是真做完不是只派发
+        return if (ok) ToolResult(true,
+            if (foregroundVerified) "已在「${conn.label}」里$action"
+            else "已发出${action}（没确认到「${conn.label}」在前台）")
+        else ToolResult(false, "在「${conn.label}」里${action}失败，无障碍手势没完成")
     }
 }
 
@@ -575,7 +817,7 @@ class ReminderTool : Tool {
         "设置 AP2 内部提醒，hour 为 24 小时制，day_offset 0 今天 1 明天 2 后天；" +
             "只设一次，带重复规律也只设这一次并明说，不能设置闹钟"
     override val paramsSchema =
-        """{"type":"object","properties":{"hour":{"type":"integer"},"minute":{"type":"integer"},"day_offset":{"type":"integer"},"repeat":{"type":"string","enum":["none","daily","weekdays","weekend"]}},"required":["hour","minute"]}"""
+        """{"type":"object","properties":{"hour":{"type":"integer"},"minute":{"type":"integer"},"day_offset":{"type":"integer"},"repeat":{"type":"string","enum":["none","daily","weekdays","weekend"]},"label":{"type":"string","description":"提醒事项，如吃药"}},"required":["hour","minute"]}"""
 
     override fun match(t: String): Boolean {
         val s = t.trim()
@@ -622,9 +864,15 @@ class ReminderTool : Tool {
                         " " + it.label })
         }
         if (s.startsWith("取消") || s.startsWith("删除")) {
-            val n = ReminderStore.cancelAll(ctx)
-            return ToolResult(true, if (n == 0) "没有可取消的提醒"
-                else "已取消 " + n + " 个提醒")
+            val (n, failed) = ReminderStore.cancelAll(ctx)
+            return when {
+                failed > 0 -> ToolResult(false,
+                    "取消了 $n 个，$failed 个没取消成" +
+                        "（系统里找不到对应提醒或提醒服务不可用），" +
+                        "没取消的还留在清单里")
+                n == 0 -> ToolResult(true, "没有可取消的提醒")
+                else -> ToolResult(true, "已取消 $n 个提醒")
+            }
         }
         val spec = parseAlarm(t) ?: return ToolResult(false, "没听清时间，请说清几点几分")
         return runInternalReminder(ctx, t, spec)
@@ -652,18 +900,27 @@ class ReminderTool : Tool {
         val label = if (matter.isNotEmpty()) matter
             else fmtTime(target) + " 提醒"
         return try {
+            // 唯一请求码：以前用时间派生，同一毫秒设两条会互相
+            // 覆盖 PendingIntent，先设的那条悄悄没了还报已设置
+            val code = ReminderStore.uniqueCode(ctx)
             val fire = PendingIntent.getBroadcast(
-                ctx, (target.timeInMillis % Int.MAX_VALUE).toInt(),
+                ctx, code,
                 Intent(ctx, AlarmReceiver::class.java)
                     .putExtra("title", title)
                     .putExtra("at", target.timeInMillis)
+                    .putExtra("code", code)
                     .putExtra("label", label),
                 PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
             )
             am.setExactAndAllowWhileIdle(
                 AlarmManager.RTC_WAKEUP, target.timeInMillis, fire
             )
-            ReminderStore.add(ctx, target.timeInMillis, title, label)
+            if (!ReminderStore.add(ctx, target.timeInMillis, title, label, code)) {
+                // 存不进清单就撤销刚排的闹钟，不留一条查不到、
+                // 取消不掉的提醒还报已设置
+                runCatching { am.cancel(fire); fire.cancel() }
+                return ToolResult(false, "提醒没设上：保存失败，已撤销")
+            }
             // 通知权限没给时到点可能一声不响，设置成功也要明说这个风险
             val notifyWarn = if (Build.VERSION.SDK_INT >= 33 &&
                 ctx.checkSelfPermission(android.Manifest.permission.POST_NOTIFICATIONS) !=
@@ -700,11 +957,14 @@ internal fun reminderMatter(t: String): String {
 /** 提醒到点接收器（类名沿用旧名，已排定的旧提醒不用迁移）。 */
 class AlarmReceiver : BroadcastReceiver() {
     override fun onReceive(ctx: Context, intent: Intent) {
-        ReminderStore.remove(ctx, intent.getLongExtra("at", 0L))
+        // 按 at+code 只删自己这条，同一毫秒的另一条不误删
+        ReminderStore.remove(ctx, intent.getLongExtra("at", 0L),
+            intent.getIntExtra("code", 0))
         val title = (intent.getStringExtra("title") ?: "Aperio 提醒").take(30)
         val label = (intent.getStringExtra("label") ?: "提醒").take(60)
         postReminderNotification(ctx, title, label, fullScreen = true,
-            idSeed = intent.getLongExtra("at", 0L))
+            idSeed = intent.getLongExtra("at", 0L) +
+                intent.getIntExtra("code", 0))
     }
 }
 
@@ -717,9 +977,9 @@ class AlarmReceiver : BroadcastReceiver() {
 internal fun postReminderNotification(
     ctx: Context, title: String, label: String,
     fullScreen: Boolean, idSeed: Long = 0L
-) {
+): Boolean {
     val nm = ctx.getSystemService(Context.NOTIFICATION_SERVICE)
-        as? NotificationManager ?: return
+        as? NotificationManager ?: return false
     val popup = runCatching { Store(ctx).reminderPopup }
         .getOrDefault(true)
     val channelId = if (popup) "ap2_alarm_v2" else "ap2_reminder_quiet"
@@ -780,9 +1040,10 @@ internal fun postReminderNotification(
         else (System.currentTimeMillis() % 100000).toInt()
     // 关了弹窗绝不全屏；新系统没给全屏权限时退回普通通知，
     // 提醒不能一声不响
-    try { nm.notify(id, build(fullScreen && popup)) }
+    return try { nm.notify(id, build(fullScreen && popup)); true }
     catch (_: Exception) {
-        try { nm.notify(id, build(false)) } catch (_: Exception) { }
+        try { nm.notify(id, build(false)); true }
+        catch (_: Exception) { false }
     }
 }
 
@@ -819,16 +1080,30 @@ object ReminderStore {
                 o.optInt("code", (at % Int.MAX_VALUE).toInt()),
                 title, label)
         }
-        return out.distinctBy { it.at }.sortedBy { it.at }
+        // 按唯一请求码去重：同一毫秒两条提醒都保留，
+        // 以前按 at 去重只留一条，另一条却也报了已设置
+        return out.distinctBy { it.code }.sortedBy { it.at }
     }
 
-    private fun save(ctx: Context, list: List<ReminderEntry>) {
+    /** 同步落盘并验结果：apply 是异步的，存没存上以前没人知道。 */
+    private fun save(ctx: Context, list: List<ReminderEntry>): Boolean {
         val arr = JSONArray()
         list.forEach {
             arr.put(JSONObject().put("at", it.at).put("code", it.code)
                 .put("title", it.title).put("label", it.label))
         }
-        prefs(ctx).edit().putString("reminders", arr.toString()).apply()
+        return runCatching {
+            prefs(ctx).edit().putString("reminders", arr.toString()).commit()
+        }.getOrDefault(false)
+    }
+
+    /** 生成不与现有提醒撞的唯一请求码。 */
+    fun uniqueCode(ctx: Context): Int {
+        val used = rawEntries(ctx).map { it.code }.toSet()
+        var code = ((System.nanoTime() ushr 1) % Int.MAX_VALUE).toInt()
+        while (code <= 0 || code in used) code =
+            (code + 1).let { if (it <= 0) 1 else it }
+        return code
     }
 
     /** 未到的提醒（带文案）。过期条目保留，等 rescheduleAll 处理。 */
@@ -841,36 +1116,62 @@ object ReminderStore {
     fun list(ctx: Context): List<Pair<Long, Int>> =
         entries(ctx).map { it.at to it.code }
 
+    /**
+     * 存一条提醒，返回是否真存上（落盘+回读验到）。
+     * [code] 不传时沿用旧的时间派生码（计时器旧调用兼容）；
+     * 提醒工具传 uniqueCode，同一毫秒多条互不覆盖。
+     */
     fun add(ctx: Context, at: Long, title: String = "Aperio 提醒",
-            label: String = "") {
-        val code = (at % Int.MAX_VALUE).toInt()
+            label: String = "", code: Int? = null): Boolean {
+        val realCode = code ?: (at % Int.MAX_VALUE).toInt()
         val safeLabel = label.trim().take(60).ifEmpty {
             fmtTime(Calendar.getInstance().apply { timeInMillis = at }) +
                 " 提醒"
         }
-        save(ctx, rawEntries(ctx).filter { it.at != at } +
-            ReminderEntry(at, code, title.trim().take(30)
-                .ifEmpty { "Aperio 提醒" }, safeLabel))
+        val entry = ReminderEntry(at, realCode, title.trim().take(30)
+            .ifEmpty { "Aperio 提醒" }, safeLabel)
+        if (!save(ctx, rawEntries(ctx).filter { it.code != realCode } +
+                entry)) return false
+        return rawEntries(ctx).any { it.code == realCode && it.at == at }
     }
 
-    fun remove(ctx: Context, at: Long) {
-        if (at > 0) save(ctx, rawEntries(ctx).filter { it.at != at })
+    fun remove(ctx: Context, at: Long, code: Int = 0): Boolean {
+        if (at <= 0) return false
+        return save(ctx, rawEntries(ctx).filter {
+            !(it.at == at && (code == 0 || it.code == code))
+        })
     }
 
-    fun cancelAll(ctx: Context): Int {
+    /**
+     * 取消全部，返回 (真取消数, 没取消成数)。
+     * 系统提醒服务不可用、或系统里找不到对应 PendingIntent
+     * 的条目不许清表假报取消——留在清单里明说没取消成。
+     */
+    fun cancelAll(ctx: Context): Pair<Int, Int> {
         val future = entries(ctx)
         val am = ctx.getSystemService(Context.ALARM_SERVICE)
-            as? AlarmManager
+            as? AlarmManager ?: return 0 to future.size
+        var cancelled = 0
+        val remaining = mutableListOf<ReminderEntry>()
         future.forEach { e ->
             val pi = PendingIntent.getBroadcast(ctx, e.code,
                 Intent(ctx, AlarmReceiver::class.java),
                 PendingIntent.FLAG_NO_CREATE or
                     PendingIntent.FLAG_IMMUTABLE)
-            if (pi != null) { am?.cancel(pi); pi.cancel() }
+            if (pi == null) remaining += e
+            else {
+                val ok = runCatching {
+                    am.cancel(pi); pi.cancel(); true
+                }.getOrDefault(false)
+                if (ok) cancelled++ else remaining += e
+            }
         }
-        // 取消全部连过期未处理的一起清：用户说了不要，不再补发错过
-        save(ctx, emptyList())
-        return future.size
+        // 真取消的连过期未处理的一起清（用户说了不要，不补发
+        // 错过）；没取消成的保留。落盘失败也算没取消成：
+        // 表还在，恢复排期会把它们重新排上
+        if (!save(ctx, remaining))
+            return cancelled to (remaining.size + cancelled)
+        return cancelled to remaining.size
     }
 
     /**
@@ -886,17 +1187,20 @@ object ReminderStore {
         if (all.isEmpty()) return "没有要恢复的提醒"
         val missed = all.filter { it.at <= now }
         val future = all.filter { it.at > now }
+        var missedNotified = 0
         missed.forEach { e ->
-            postReminderNotification(ctx, "错过的提醒",
-                e.label + "（原定 " + fmtTime(Calendar.getInstance()
-                    .apply { timeInMillis = e.at }) +
-                    "，关机或更新期间错过了）",
-                fullScreen = false, idSeed = e.at)
+            if (postReminderNotification(ctx, "错过的提醒",
+                    e.label + "（原定 " + fmtTime(Calendar.getInstance()
+                        .apply { timeInMillis = e.at }) +
+                        "，关机或更新期间错过了）",
+                    fullScreen = false, idSeed = e.at + e.code))
+                missedNotified++
         }
         val am = ctx.getSystemService(Context.ALARM_SERVICE)
             as? AlarmManager
         var exact = 0
         var inexact = 0
+        var failed = 0
         if (am != null) {
             val canExact = Build.VERSION.SDK_INT < 31 ||
                 am.canScheduleExactAlarms()
@@ -905,6 +1209,7 @@ object ReminderStore {
                     Intent(ctx, AlarmReceiver::class.java)
                         .putExtra("title", e.title)
                         .putExtra("at", e.at)
+                        .putExtra("code", e.code)
                         .putExtra("label", e.label),
                     PendingIntent.FLAG_UPDATE_CURRENT or
                         PendingIntent.FLAG_IMMUTABLE)
@@ -919,24 +1224,29 @@ object ReminderStore {
                         inexact++
                     }
                 } catch (_: Exception) {
-                    runCatching {
+                    val ok = runCatching {
                         am.setAndAllowWhileIdle(
                             AlarmManager.RTC_WAKEUP, e.at, fire)
-                        inexact++
-                    }
+                        true
+                    }.getOrDefault(false)
+                    if (ok) inexact++ else failed++
                 }
             }
         }
-        save(ctx, future)
+        val saved = save(ctx, future)
         return buildString {
             append("提醒恢复：重新排了 ").append(exact + inexact)
                 .append(" 个")
             if (inexact > 0) append("（其中 ").append(inexact)
                 .append(" 个没精确提醒权限，可能晚几分钟）")
+            if (failed > 0) append("，").append(failed)
+                .append(" 个没排上")
             if (missed.isNotEmpty()) append("，错过 ")
-                .append(missed.size).append(" 个已发通知")
+                .append(missed.size).append(" 个，其中 ")
+                .append(missedNotified).append(" 个已发通知")
             if (am == null && future.isNotEmpty())
                 append("；系统提醒服务不可用，未到的没排上")
+            if (!saved) append("；提醒清单保存失败，下次恢复可能重复")
         }
     }
 }
@@ -981,12 +1291,22 @@ class CapabilityListTool : Tool {
     override fun run(ctx: Context, t: String): ToolResult {
         // 注册表整表为空（冷启动/首帧注册没跑完/注册失败）时当场补注册，
         // 不拿仅剩核心工具冒充全部；已有清单但用户关了开关则尊重开关不重开。
+        var registerError: String? = null
         if (com.xlm.aperiolite.core.PluginRegistry.manifests().isEmpty()) {
             val hostCode = runCatching {
                 ctx.packageManager.getPackageInfo(ctx.packageName, 0)
                     .longVersionCode.toInt()
             }.getOrDefault(1)
+            // 补注册失败不许吞：清单不完整就明说，不拿核心
+            // 工具冒充全部还报成功
             runCatching { BuiltinPlugins.registerAll(ctx, hostCode) }
+                .onFailure {
+                    registerError = it.message?.take(80)
+                        ?: it.javaClass.simpleName
+                }
+            if (registerError == null &&
+                com.xlm.aperiolite.core.PluginRegistry.manifests().isEmpty())
+                registerError = "补注册后插件表仍为空"
         }
         val core = defaultTools().map { it.safe() }
             .filter { it.available() }
@@ -994,11 +1314,17 @@ class CapabilityListTool : Tool {
             .map { it.safe() }.filter { it.available() }
         val all = (core + plugins).distinctBy { it.nameEn }
         val names = all.map { it.name }
-        val pluginNote = if (plugins.isEmpty())
-            "\n插件包当前没有已启用工具（可能还没注册完或开关没开），" +
-                "上面只列核心工具，不冒充全部。"
-        else ""
-        return ToolResult(true, "当前已启用 " + names.size + " 个工具：\n" +
+        val pluginNote = when {
+            registerError != null ->
+                "\n插件补注册失败（$registerError），上面只列核心工具，" +
+                    "清单不完整，不冒充全部。"
+            plugins.isEmpty() ->
+                "\n插件包当前没有已启用工具（可能还没注册完或开关没开），" +
+                    "上面只列核心工具，不冒充全部。"
+            else -> ""
+        }
+        return ToolResult(registerError == null,
+            "当前已启用 " + names.size + " 个工具：\n" +
             names.chunked(6).joinToString("\n") { it.joinToString("、") } +
             pluginNote +
             "\n直接说触发词就能用，如「搜索新闻」「打开微信」" +
@@ -1057,28 +1383,53 @@ class ScreenTool : Tool {
         return ApAccessibilityService.instance?.global(a11yAction) == true
     }
 
-    /** 根/Shizuku 读界面树兜底：返回 (文字, 是否可点, 中心x, 中心y) 列表。 */
-    private fun dumpNodes(ctx: Context): List<Triple<String, Boolean, Pair<Int, Int>>> {
+    /**
+     * 根/Shizuku 读界面树兜底：返回 (节点列表, 文字是否截断)。
+     * 节点 = (文字, 是否可点, 中心x, 中心y)。
+     * 每次用唯一文件名、先删旧文件、dump 成功才 cat：
+     * 以前固定文件名，dump 失败会读到上次的旧界面当当前屏。
+     */
+    private fun dumpNodes(ctx: Context):
+            Pair<List<Triple<String, Boolean, Pair<Int, Int>>>, Boolean> {
         ensureChannel(ctx)
+        val file = "/data/local/tmp/aperio_ui_" +
+            System.currentTimeMillis() + "_" +
+            (0..99999).random() + ".xml"
         val (_, bytes) = ChannelPolicy.runShellBytes(
-            "uiautomator dump /data/local/tmp/aperio_ui.xml >/dev/null 2>&1; " +
-                "cat /data/local/tmp/aperio_ui.xml", 25, retryOnEmpty = true) ?: return emptyList()
+            "rm -f $file; uiautomator dump $file >/dev/null 2>&1 && " +
+                "cat $file; rm -f $file", 25, retryOnEmpty = true)
+            ?: return emptyList<Triple<String, Boolean, Pair<Int, Int>>>() to false
         val xml = runCatching { String(bytes, Charsets.UTF_8) }.getOrDefault("")
+        // 不是完整的界面树 XML 就当没读到，不拿残片/旧文件冒充
+        if ("<hierarchy" !in xml)
+            return emptyList<Triple<String, Boolean, Pair<Int, Int>>>() to false
         fun attr(node: String, name: String): String =
             Regex(name + "=\"([^\"]*)\"").find(node)?.groupValues?.get(1)
                 ?.replace("&quot;", "\"")?.replace("&lt;", "<")
                 ?.replace("&gt;", ">")?.replace("&apos;", "'")
                 ?.replace("&amp;", "&")?.trim().orEmpty()
         val boundsRe = Regex("bounds=\"\\[(\\d+),(\\d+)\\]\\[(\\d+),(\\d+)\\]\"")
-        return Regex("<node\\b[^>]*>").findAll(xml).mapNotNull { m ->
+        val dm = ctx.resources.displayMetrics
+        var truncated = false
+        val nodes = Regex("<node\\b[^>]*>").findAll(xml).mapNotNull { m ->
             val node = m.value
+            // 不可见/不可用的节点不算当前屏能点的目标
+            if (attr(node, "visible-to-user") == "false") return@mapNotNull null
             val text = attr(node, "text").ifEmpty { attr(node, "content-desc") }
             if (text.isEmpty()) return@mapNotNull null
             val b = boundsRe.find(node)?.groupValues ?: return@mapNotNull null
-            val cx = (b[1].toInt() + b[3].toInt()) / 2
-            val cy = (b[2].toInt() + b[4].toInt()) / 2
-            Triple(text.take(120), attr(node, "clickable") == "true", cx to cy)
+            val x1 = b[1].toInt(); val y1 = b[2].toInt()
+            val x2 = b[3].toInt(); val y2 = b[4].toInt()
+            if (x2 <= x1 || y2 <= y1) return@mapNotNull null
+            val cx = (x1 + x2) / 2; val cy = (y1 + y2) / 2
+            if (cx !in 0 until dm.widthPixels ||
+                cy !in 0 until dm.heightPixels) return@mapNotNull null
+            if (text.length > 120) truncated = true
+            Triple(text.take(120),
+                attr(node, "clickable") == "true" &&
+                    attr(node, "enabled") != "false", cx to cy)
         }.toList()
+        return nodes to truncated
     }
 
     override fun run(ctx: Context, t: String): ToolResult {
@@ -1089,54 +1440,156 @@ class ScreenTool : Tool {
             s in listOf("打开虚拟屏", "虚拟屏") -> {
                 val (ok, msg) =
                     com.xlm.aperiolite.ui.VirtualScreenService.start(ctx)
-                ToolResult(ok, msg)
+                if (!ok) ToolResult(false, msg)
+                else {
+                    // startService 不抛≠真起来：等 running 真变
+                    val deadline = System.currentTimeMillis() + 1500
+                    while (!com.xlm.aperiolite.ui.VirtualScreenService.running &&
+                        System.currentTimeMillis() < deadline)
+                        Thread.sleep(80)
+                    if (com.xlm.aperiolite.ui.VirtualScreenService.running)
+                        ToolResult(true, msg)
+                    else ToolResult(false, "虚拟屏没确认打开，未打开")
+                }
             }
             s == "关闭虚拟屏" -> {
-                com.xlm.aperiolite.ui.VirtualScreenService.stop(ctx)
-                ToolResult(true, "虚拟屏已关闭，你接管")
+                if (!com.xlm.aperiolite.ui.VirtualScreenService.running)
+                    ToolResult(true, "虚拟屏本来就没开")
+                else {
+                    com.xlm.aperiolite.ui.VirtualScreenService.stop(ctx)
+                    val deadline = System.currentTimeMillis() + 1500
+                    while (com.xlm.aperiolite.ui.VirtualScreenService.running &&
+                        System.currentTimeMillis() < deadline)
+                        Thread.sleep(80)
+                    if (!com.xlm.aperiolite.ui.VirtualScreenService.running)
+                        ToolResult(true, "虚拟屏已关闭，你接管")
+                    else ToolResult(false,
+                        "已发关闭虚拟屏，但它还没停下，没确认关闭")
+                }
             }
             c != null -> when {
-                svc != null -> if (svc.clickText(c)) ToolResult(true, "已点击「$c」")
-                    else ToolResult(false, "当前屏幕没找到「$c」，未点击")
+                svc != null -> {
+                    val reason = svc.clickTextDetailed(c)
+                    if (reason == null) ToolResult(true, "已点击「$c」")
+                    else ToolResult(false, reason)
+                }
                 else -> {
-                    val hit = dumpNodes(ctx)
-                        .filter { c in it.first }
-                        .sortedByDescending { it.second }.firstOrNull()
+                    val (nodes, _) = dumpNodes(ctx)
+                    val exact = nodes.filter { it.first == c }
+                    val pool = exact.ifEmpty {
+                        nodes.filter { c in it.first } }
+                    val clickable = pool.filter { it.second }
+                    val targets = clickable.ifEmpty { pool }
+                        .distinctBy { it.third }
                     when {
-                        hit == null && ChannelPolicy.bestShellChannel() == null ->
+                        targets.isEmpty() &&
+                            ChannelPolicy.bestShellChannel() == null ->
                             noChannel()
-                        hit == null ->
-                            ToolResult(false, "当前屏幕没找到「$c」，未点击")
-                        ChannelPolicy.runShell(
-                            "input tap ${hit.third.first} ${hit.third.second}").first ->
-                            ToolResult(true, "已点击「$c」")
-                        else -> ToolResult(false, "点击「$c」失败，未执行成功")
+                        targets.isEmpty() ->
+                            ToolResult(false,
+                                "当前屏幕没找到看得见的「$c」，未点击")
+                        targets.size > 1 -> ToolResult(false,
+                            "当前屏幕有 ${targets.size} 处都像「$c」，" +
+                                "分不清点哪个，未点击，说得更具体些")
+                        else -> {
+                            val hit = targets[0]
+                            val before = nodes.map { it.first }.toSet()
+                            if (!ChannelPolicy.runShell(
+                                    "input tap ${hit.third.first} " +
+                                        "${hit.third.second}").first)
+                                ToolResult(false, "点击「$c」失败，未执行成功")
+                            else {
+                                // 注入成功≠生效：再读一遍界面，
+                                // 没变化就明说没确认，不假报已点击
+                                Thread.sleep(500)
+                                val after = dumpNodes(ctx).first
+                                    .map { it.first }.toSet()
+                                when {
+                                    after.isEmpty() -> ToolResult(false,
+                                        "已发出点击「$c」，但没法再读" +
+                                            "界面确认，没确认生效")
+                                    after != before ->
+                                        ToolResult(true, "已点击「$c」")
+                                    else -> ToolResult(false,
+                                        "已发出点击「$c」，但界面没" +
+                                            "变化，没确认生效")
+                                }
+                            }
+                        }
                     }
                 }
             }
-            s == "返回上一页" ->
-                if (keyAction(ctx, 4,
-                        android.accessibilityservice.AccessibilityService
-                            .GLOBAL_ACTION_BACK))
-                    ToolResult(true, "已返回上一页")
-                else if (ChannelPolicy.bestShellChannel() == null && svc == null)
-                    noChannel() else ToolResult(false, "返回失败")
-            s in listOf("回桌面", "回到桌面") ->
-                if (keyAction(ctx, 3,
-                        android.accessibilityservice.AccessibilityService
-                            .GLOBAL_ACTION_HOME))
-                    ToolResult(true, "已回桌面")
-                else if (ChannelPolicy.bestShellChannel() == null && svc == null)
-                    noChannel() else ToolResult(false, "回桌面失败")
-            else -> {
-                val lines = svc?.screenText()
-                    ?: dumpNodes(ctx).map { it.first }.distinct().take(80)
+            s == "返回上一页" || s in listOf("回桌面", "回到桌面") -> {
+                val home = s != "返回上一页"
+                val label = if (home) "回桌面" else "返回上一页"
+                // 按键注入成功≠真返回/回桌面：记按键前界面，
+                // 按完比对前台包名/可见文字，没变化明说没确认
+                val beforePkg = foregroundPkg()
+                    ?: shellForegroundPkg()
+                val beforeText = svc?.screenText()?.joinToString("\n")
+                val ok = if (home) keyAction(ctx, 3,
+                    android.accessibilityservice.AccessibilityService
+                        .GLOBAL_ACTION_HOME)
+                else keyAction(ctx, 4,
+                    android.accessibilityservice.AccessibilityService
+                        .GLOBAL_ACTION_BACK)
                 when {
-                    lines.isNotEmpty() ->
-                        ToolResult(true, "当前屏幕：\n" + lines.joinToString("\n"))
-                    ChannelPolicy.bestShellChannel() == null && svc == null ->
-                        noChannel()
-                    else -> ToolResult(false, "当前屏幕读不到文字")
+                    !ok && ChannelPolicy.bestShellChannel() == null &&
+                        svc == null -> noChannel()
+                    !ok -> ToolResult(false, "${label}失败")
+                    else -> {
+                        Thread.sleep(500)
+                        val afterPkg = foregroundPkg()
+                            ?: shellForegroundPkg()
+                        val afterText = svc?.screenText()
+                            ?.joinToString("\n")
+                        val changed = (beforePkg != null &&
+                            afterPkg != null && afterPkg != beforePkg) ||
+                            (beforeText != null && afterText != null &&
+                                afterText != beforeText)
+                        val known = beforePkg != null || beforeText != null
+                        when {
+                            changed -> ToolResult(true, "已$label")
+                            !known -> ToolResult(true,
+                                "已发出${label}（没法确认界面变化）")
+                            home && afterPkg == beforePkg ->
+                                ToolResult(false,
+                                    "已发出回桌面，但前台还是" +
+                                        "${afterPkg}，没确认回桌面")
+                            else -> ToolResult(false,
+                                "已发出${label}，但界面没变化，" +
+                                    "没确认生效")
+                        }
+                    }
+                }
+            }
+            else -> {
+                if (svc != null) {
+                    val lines = svc.screenText()
+                    if (lines.isNotEmpty()) ToolResult(true,
+                        "当前屏幕：\n" + lines.joinToString("\n"))
+                    else ToolResult(false, "当前屏幕读不到文字")
+                } else {
+                    val (nodes, textTruncated) = dumpNodes(ctx)
+                    val all = nodes.map { it.first }.distinct()
+                    when {
+                        all.isNotEmpty() -> {
+                            val shown = all.take(80)
+                            val note = when {
+                                all.size > 80 ->
+                                    "\n…（屏幕文字太多，只显示前 80 条，" +
+                                        "共 ${all.size} 条）"
+                                textTruncated ->
+                                    "\n…（有文字太长，已截断显示）"
+                                else -> ""
+                            }
+                            ToolResult(true, "当前屏幕：\n" +
+                                shown.joinToString("\n") + note)
+                        }
+                        ChannelPolicy.bestShellChannel() == null ->
+                            noChannel()
+                        else -> ToolResult(false, "当前屏幕读不到文字")
+                    }
                 }
             }
         }
@@ -1148,12 +1601,63 @@ fun defaultTools(): List<Tool> =
         CapabilityListTool())
 
 /**
+ * 全局工具串行锁：队列、单工具直达、通话、唤醒窗、工作流共用。
+ * 以前只有多工具队列上锁，单工具路径绕过它，主聊天删文件时
+ * 通话/唤醒窗还能同时写同一文件互相打架。现在所有真执行都进
+ * 同一把公平锁；队列整段持锁防多件被别的任务插队，队列内每件
+ * runToolSafely 重入同一把锁不自锁。支付确认暂停时队列释放锁，
+ * 确认期间别的工具能跑，确认后续跑重新排队。
+ */
+internal val toolExecutionLock = ReentrantLock(true)
+
+private const val MAX_TOOL_RESULT_CHARS = 24000
+private val GENERATED_MEDIA_MARKER_RE =
+    Regex("\\[生成(图片|视频)：[^\\]]+\\]")
+
+/**
+ * 工具结果统一收口：空白成功不算成功（没证据办成，不许界面再
+ * 补一句「办好了」假报）；超长结果限长并明说，生成图片/视频
+ * 标记在文末，截断时保留标记，气泡仍能打开成品。
+ */
+internal fun normalizeToolResult(toolName: String,
+                                 result: ToolResult): ToolResult {
+    val text = result.text
+    if (text.isBlank()) return ToolResult(false,
+        if (result.ok) "「" + toolName + "」没有返回结果，未确认办成"
+        else "「" + toolName + "」没办成，也没说明原因")
+    if (text.length <= MAX_TOOL_RESULT_CHARS) return result
+    val marker = GENERATED_MEDIA_MARKER_RE.findAll(text)
+        .lastOrNull()?.value.orEmpty()
+    val keep = (MAX_TOOL_RESULT_CHARS - marker.length - 40)
+        .coerceAtLeast(1000)
+    return ToolResult(result.ok, text.take(keep) +
+        "\n…（结果太长，只显示前 " + keep + " 字，共 " +
+        text.length + " 字）" +
+        if (marker.isEmpty() || marker in text.take(keep)) ""
+        else "\n" + marker)
+}
+
+private fun toolPrecheck(t: Tool, token: Long): ToolResult? = when {
+    RestoreGate.isRestoring ->
+        ToolResult(false, RestoreGate.BLOCKED_TEXT)
+    t.risk == Risk.BLOCK ->
+        ToolResult(false, "「${t.name}」属于禁止操作，Aperio 不执行")
+    Stop.isStopped(token) ->
+        ToolResult(false, "已停止，「${t.name}」未执行")
+    !t.available() ->
+        ToolResult(false, "「${t.name}」当前不可用，未执行")
+    else -> null
+}
+
+/**
  * 工具执行统一入口（最后一道闸，界面漏判也不真执行）：
- * 禁止级拒绝、当前不可用拒绝、令牌已作废拒绝。
+ * 禁止级拒绝、当前不可用拒绝、令牌已作废拒绝、全局串行执行。
  * [token] 必传：任务开始时 Stop.token() 领的令牌，一路传到执行。
  * 不能在执行那一刻现领——旧任务排队/等确认期间用户停了又发
  * 新任务（reset 推进代次），现领会让旧工具顶着新令牌「复活」。
- * 执行线程绑这个令牌，工具内部 Stop.shouldAbort() 自查；
+ * 排队等锁期间被停止/恢复立刻明说未执行，不傻等前一个跑完；
+ * 拿到锁后再复查一遍状态。执行线程绑这个令牌，工具内部
+ * Stop.shouldAbort() 自查；嵌套执行恢复外层令牌不串任务。
  * 执行后复查：期间被停/被新任务取代，结果作废不采用
  * （已发生的副作用不假装没发生，只明说结果不算数）。
  * 任何异常都变成明说的失败，不闪退。
@@ -1161,37 +1665,60 @@ fun defaultTools(): List<Tool> =
 fun runToolSafely(tool: Tool, ctx: Context, text: String,
                   token: Long): ToolResult {
     val t = tool.safe()
-    // 恢复门闩：恢复中工具不执行（会写回旧状态/盖恢复数据）
-    if (RestoreGate.isRestoring)
-        return ToolResult(false, RestoreGate.BLOCKED_TEXT)
-    if (t.risk == Risk.BLOCK)
-        return ToolResult(false, "「${t.name}」属于禁止操作，Aperio 不执行")
-    if (!t.available())
-        return ToolResult(false, "「${t.name}」当前不可用，未执行")
-    if (Stop.isStopped(token))
-        return ToolResult(false, "已停止，「${t.name}」未执行")
-    Stop.bindToken(token)
-    return try {
-        val r = t.run(ctx, text)
+    toolPrecheck(t, token)?.let { return it }
+    var locked = false
+    var waitedMs = 0L
+    var waitingNotified = false
+    while (!locked) {
+        if (Stop.isStopped(token))
+            return ToolResult(false, "已停止，「${t.name}」未执行")
+        if (RestoreGate.isRestoring)
+            return ToolResult(false, RestoreGate.BLOCKED_TEXT)
+        locked = try {
+            toolExecutionLock.tryLock(100, TimeUnit.MILLISECONDS)
+        } catch (_: InterruptedException) {
+            Thread.currentThread().interrupt()
+            return ToolResult(false, "已停止，「${t.name}」未执行")
+        }
+        if (!locked) {
+            waitedMs += 100
+            // 前面有长工具在跑时明说排队，不让用户对着「正在做」猜卡死
+            if (!waitingNotified && waitedMs >= 1000) {
+                waitingNotified = true
+                com.xlm.aperiolite.core.ToolProgress.report(
+                    "前面还有工具在执行，「" + t.name + "」排队中…")
+            }
+        }
+    }
+    val previousToken = Stop.boundToken()
+    try {
+        // 等锁期间状态可能变了，拿到锁再查一遍才真执行
+        toolPrecheck(t, token)?.let { return it }
+        Stop.bindToken(token)
+        val r = try {
+            t.run(ctx, text)
+        } catch (e: OutOfMemoryError) {
+            throw e
+        } catch (_: Throwable) {
+            if (Stop.isStopped(token))
+                ToolResult(false, "已停止，「${t.name}」未完成")
+            else ToolResult(false,
+                "「${t.name}」执行失败，未完成，稍后再试")
+        }
         // 执行后复查作废：跑的过程中被停/被取代，结果不采用、
         // 不喂回模型、不记成功；副作用可能已发生，明说不假装撤销
-        if (Stop.isStopped(token))
+        return if (Stop.isStopped(token))
             ToolResult(false, "已停止，「${t.name}」结果已作废，未采用")
-        else r
-    } catch (e: OutOfMemoryError) { throw e
-    } catch (_: Throwable) {
-        if (Stop.isStopped(token))
-            ToolResult(false, "已停止，「${t.name}」未完成")
-        else ToolResult(false, "「${t.name}」执行失败，未完成，稍后再试")
+        else normalizeToolResult(t.name, r)
     } finally {
-        Stop.unbindCurrent()
+        Stop.restoreBound(previousToken)
+        toolExecutionLock.unlock()
     }
 }
 
 /**
- * 兼容旧调用方（主界面三处还没传令牌）：现领令牌只能防
- * 「执行前已停止」，防不住排队期间停了又发新任务的复活。
- * 新代码一律用带 token 的版本；主界面改传任务令牌后删这个。
+ * 兼容旧调用方：现领令牌只能防「执行前已停止」，防不住排队
+ * 期间停了又发新任务的复活。新代码一律用带 token 的版本。
  */
 @Deprecated("传任务开始时领的 Stop 令牌，用 runToolSafely(tool, ctx, text, token)")
 fun runToolSafely(tool: Tool, ctx: Context, text: String): ToolResult =

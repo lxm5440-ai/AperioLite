@@ -159,11 +159,16 @@ object PcRelay {
                 }
             }
             if (!exists) {
+                val now = System.currentTimeMillis()
                 arr.put(JSONObject().put("id", id).put("type", "pc")
                     .put("kind", kind).put("text", text.take(4000))
                     .put("confirmed", confirmed)
                     .put("status", "待电脑处理")
-                    .put("at", System.currentTimeMillis()))
+                    .put("at", now)
+                    // 过期不执行：手机等 120 秒没回执就报未确认，
+                    // 电脑几小时后开机不能把旧命令（删文件/关机）
+                    // 悄悄执行了；电脑端见过期直接标失败不跑
+                    .put("expiresAt", now + 180_000L))
                 store.savePcQueue(arr)
             }
         }
@@ -187,15 +192,38 @@ object PcRelay {
         }
     }
 
-    /** 云端结果带成败：电脑端标了执行失败就如实返回失败，不假装成功。 */
+    /** 同步没发出去时把本地队列里的命令作废，防它事后被同步上去执行。 */
+    private fun cancelQueued(store: Store, id: String) {
+        MuseRelay.locked {
+            val arr = store.loadPcQueue()
+            for (i in 0 until arr.length()) {
+                val o = arr.optJSONObject(i) ?: continue
+                if (o.optString("id") == id &&
+                    o.optString("status") == "待电脑处理") {
+                    o.put("status", "执行失败")
+                        .put("result", "已取消，未执行")
+                        .put("at", System.currentTimeMillis())
+                }
+            }
+            store.savePcQueue(arr)
+        }
+    }
+
+    /** 云端结果带成败：只认电脑端明确标的终局状态，异常状态不算成功。 */
     private fun resultOf(store: Store, id: String): Pair<Boolean, String>? {
         val arr = store.loadPcQueue()
         for (i in 0 until arr.length()) {
             val o = arr.optJSONObject(i) ?: continue
             if (o.optString("id") == id &&
                 o.optString("result").isNotEmpty()) {
-                return (o.optString("status") != "执行失败") to
-                    o.optString("result")
+                return when (o.optString("status")) {
+                    "已执行" -> true to o.optString("result")
+                    "执行失败" -> false to o.optString("result")
+                    // 状态不对劲（旧数据/被改过）：不冒充成功
+                    else -> false to
+                        "电脑回执状态异常（" + o.optString("status") +
+                            "），未确认执行结果：" + o.optString("result")
+                }
             }
         }
         return null
@@ -247,7 +275,13 @@ object PcRelay {
         onProgress()
         val (ok, msg) = sync(store)
         onProgress()
-        if (!ok) return false to msg
+        if (!ok) {
+            // 没同步上去就作废本地这条再试同步一次取消标记；
+            // 还失败也有过期时间兜底，电脑开机后不会执行旧命令
+            cancelQueued(store, id)
+            sync(store)
+            return false to msg + "；这条命令已取消，不会事后执行"
+        }
         val deadline = System.currentTimeMillis() + 120_000L
         while (System.currentTimeMillis() < deadline) {
             Thread.sleep(2_000)
@@ -255,7 +289,9 @@ object PcRelay {
             onProgress()
             resultOf(store, id)?.let { return finish(store, kind, it) }
         }
-        return false to "命令已发到云端队列，电脑还没回：确认家里电脑开着、电脑端程序在运行"
+        return false to "命令已发到云端队列，电脑还没回，未确认是否执行：" +
+            "确认家里电脑开着、电脑端程序在运行；命令 3 分钟后过期，" +
+            "过期后电脑不会再执行"
     }
 
     private fun lanCommand(store: Store, kind: String, text: String,
@@ -298,9 +334,17 @@ object PcRelay {
                         return@use false to out.ifBlank {
                             "电脑端拒绝执行（" + resp.code + "）" }
                     }
-                    true to out.ifBlank { "电脑已执行" }
+                    // 200 但没回执正文：不能编「电脑已执行」
+                    if (out.isBlank()) false to
+                        "电脑回了空结果，未确认是否执行"
+                    else true to out
                 }
-        }.getOrNull()
+        }.getOrElse {
+            // ping 通了、命令已发出后断线/超时：电脑可能已执行，
+            // 绝不返回 null 让上层换云端路线把同一条再执行一遍
+            false to "命令已发给电脑但没收到回执，未确认是否执行；" +
+                "为防重复执行，没有换路线重发"
+        }
     }
 
     private fun hmac(secret: String, data: String): String {
@@ -440,6 +484,12 @@ object PcRelay {
             .put("auth", hmac(secret,
                 nonce + kind + text + confirmed)).toString()
         if (payload.length > 60000) return null
+        // 命令一旦发出，超时/验签失败都不能返回 null 换云端重发：
+        // 电脑可能已执行（打字/删文件/关机），重发就是执行两遍。
+        // 只有发出前失败（地址不对/包太大）才返回 null 走云端。
+        val unconfirmed = false to
+            "命令已发给电脑但没收到可信回执，未确认是否执行；" +
+                "为防重复执行，没有换路线重发"
         return try {
             DatagramSocket().use { sock ->
                 sock.soTimeout = 30_000
@@ -452,15 +502,18 @@ object PcRelay {
                 sock.receive(resp)
                 val o = JSONObject(String(buf, 0, resp.length))
                 val result = o.optString("result")
+                // 回执必须带明确 ok：缺了就不是真电脑端回执
+                if (!o.has("ok")) return@use unconfirmed
+                val ok = o.optBoolean("ok", false)
                 if (o.optString("auth") !=
-                    hmac(secret, nonce + result +
-                        o.optBoolean("ok", true))) return null
+                    hmac(secret, nonce + result + ok))
+                    return@use unconfirmed
                 saveCapabilities(store, o.optJSONArray("capabilities"),
                     o.optString("version"))
                 store.pcRoute = "p2p"
                 store.pcRouteLatencyMs = System.currentTimeMillis() - t0
-                o.optBoolean("ok", true) to result
+                ok to result
             }
-        } catch (_: Exception) { null }
+        } catch (_: Exception) { unconfirmed }
     }
 }

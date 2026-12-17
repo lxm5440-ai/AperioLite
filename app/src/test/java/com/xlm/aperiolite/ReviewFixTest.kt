@@ -11,11 +11,15 @@ import com.xlm.aperiolite.data.ModelCapabilities
 import com.xlm.aperiolite.data.ModelToolSupport
 import org.json.JSONObject
 import com.xlm.aperiolite.data.AutoMemory
+import com.xlm.aperiolite.data.ContextualDelete
+import com.xlm.aperiolite.data.FakeToolCallGuard
 import com.xlm.aperiolite.data.MemoryItem
 import com.xlm.aperiolite.data.Msg
 import com.xlm.aperiolite.data.historyForModel
 import com.xlm.aperiolite.data.msgTraceDurationMs
 import com.xlm.aperiolite.data.msgTraceSteps
+import com.xlm.aperiolite.tools.ToolAntiLoop
+import com.xlm.aperiolite.tools.contextualDeleteText
 import com.xlm.aperiolite.tools.defaultTools
 import com.xlm.aperiolite.tools.isCapabilityListRequest
 import com.xlm.aperiolite.tools.normalizeModelToolName
@@ -179,5 +183,88 @@ class ReviewFixTest {
         assertEquals("capability_list",
             toolFromModelCall(tools, "weather_magic", "{}",
                 "你有什么功能")?.first?.nameEn)
+    }
+
+    @Test fun fakeDirectLabelBlockedAndContextualDelete() {
+        // 截图：模型没调工具却仿冒直达标注假报已删，必须拦
+        assertTrue(FakeToolCallGuard.looksLike(
+            "【直达执行·删文件】已删除 Download 目录里 12 个副本",
+            "现在删"))
+        // 用户问标注本身，模型也不许带标签回答（讨论场景照拦，
+        // 防顺势仿冒）；变体标注（空格/冒号/半角/零宽）同样拦
+        assertTrue(FakeToolCallGuard.looksLike(
+            "【直达执行·删文件】是系统加的标注",
+            "【直达执行】是什么意思"))
+        assertTrue(FakeToolCallGuard.looksLike(
+            "【直达执行 ： 删文件】已删除 3 个", "现在删"))
+        assertTrue(FakeToolCallGuard.looksLike(
+            "[直达执行·删文件]已删除 3 个", "现在删"))
+        assertTrue(FakeToolCallGuard.looksLike(
+            "【直\u200b达执行·删文件】已删除 3 个", "现在删"))
+        // 无标注纯文字假报也拦；正常复述/教程不拦
+        assertTrue(FakeToolCallGuard.looksLike("删好了", "现在删"))
+        assertTrue(FakeToolCallGuard.looksLike(
+            "已打开微信了", "打开微信"))
+        assertFalse(FakeToolCallGuard.looksLike(
+            "已打开微信后，点击右上角的加号", "微信怎么加好友"))
+        // 历史里带标注的完成式降级未核实，不替它担保
+        assertTrue(FakeToolCallGuard.sanitizeAssistantHistory(
+            "【直达执行·删文件】已删除 3 个文件")
+            .startsWith("（未核实"))
+        // 短句删除意图扩围，普通聊天不误伤
+        assertTrue(ContextualDelete.isShortIntent("好，删"))
+        assertTrue(ContextualDelete.isShortIntent("把这些删了"))
+        assertTrue(ContextualDelete.isShortIntent("上面那些全删"))
+        assertFalse(ContextualDelete.isShortIntent("可以删吗"))
+        assertFalse(ContextualDelete.isShortIntent("不要全删"))
+        // 「现在删」带上文范围合成明确指令（带序号副本单独认）
+        val prev = "要清理的话，需要按文件名匹配 `*.apk (*)` " +
+            "这类带序号的重名副本，直接从 Download 目录删。" +
+            "你说一句“删除 Download 里所有 AP2.apk 开头的文件”就行。" +
+            "要不要连 `(11)` 那些一起删？"
+        assertEquals("删除下载目录里AP2.apk 带序号的副本",
+            contextualDeleteText("现在删", prev))
+        assertEquals("删除下载目录里全部apk",
+            contextualDeleteText("全部删除",
+                "下载目录里有 22 个 apk，要删除全部apk吗？"))
+        // 没上文/上文没提删除/已删完：不猜着删
+        assertEquals(null, contextualDeleteText("现在删", null))
+        assertEquals(null, contextualDeleteText("现在删", "今天天气不错"))
+        assertEquals(null, contextualDeleteText("现在删",
+            "【直达执行·删文件】已删除 12 个副本"))
+        assertEquals(null, contextualDeleteText("你好", prev))
+    }
+
+    @Test fun ap1AntiLoopFailureHintAndFakeClaim() {
+        // 套 AP1：同件事失败 2 次封 90 秒，成功清零，过期重新计数
+        val key = "delete_files|删除下载目录里全部apk"
+        val t0 = 1_000_000L
+        ToolAntiLoop.record(key, false, t0)
+        assertEquals(0L, ToolAntiLoop.blockedSecondsLeft(key, t0))
+        ToolAntiLoop.record(key, false, t0 + 1000)
+        assertTrue(ToolAntiLoop.blockedSecondsLeft(key, t0 + 2000) > 0)
+        assertEquals(0L, ToolAntiLoop.blockedSecondsLeft(
+            key, t0 + 1000 + ToolAntiLoop.BLOCK_MS + 1))
+        ToolAntiLoop.record(key, true, t0 + 2000)
+        assertEquals(0L, ToolAntiLoop.blockedSecondsLeft(key, t0 + 2000))
+        // 失败恢复提示分类 + 禁止假报成功
+        assertTrue("权限" in ToolAntiLoop.failureHint("没权限删"))
+        assertTrue("禁止声称已完成" in
+            ToolAntiLoop.failureHint("没找到文件"))
+        // 无工具调用却声称已办成（带数字）拦；老实说没删不拦；
+        // 真结果汇总豁免标记不拦
+        assertTrue(FakeToolCallGuard.looksLike(
+            "已删除 Download 里 12 个副本，共 712MB", "现在删"))
+        assertFalse(FakeToolCallGuard.looksLike(
+            "没删掉，文件不存在，未删除", "现在删"))
+        // 真结果汇总解读豁免完成式，但不豁免仿冒标注
+        assertFalse(FakeToolCallGuard.looksLike(
+            "已删除 12 个副本，共 712MB", "现在删",
+            allowClaim = true))
+        assertTrue(FakeToolCallGuard.looksLike(
+            "【直达执行·删文件】已删除 12 个", "现在删",
+            allowClaim = true))
+        assertFalse(FakeToolCallGuard.looksLike(
+            "删除文件的方法是先找到它再点删除", "怎么删除文件"))
     }
 }

@@ -61,17 +61,22 @@ data class PluginBatchImportOutcome(
     val updatedCount: Int get() = files.sumOf { it.updatedNames.size }
     val errorCount: Int get() = files.sumOf { it.errors.size }
 
-    /** 给界面/聊天直接显示的汇总，成败逐个明说，不假装全成功。 */
+    /**
+     * 给界面/聊天直接显示的汇总。importMany 只解析不落盘，
+     * 这里只能报「解析通过、可新增/可更新」，不能报已新增/已更新；
+     * 真正合并进清单的数量看 PluginFileIo.mergeReport。
+     */
     fun summaryText(): String {
         if (fatalError.isNotEmpty()) return fatalError
-        val head = "批量导入：新增 $addedCount 个、更新 $updatedCount 个" +
+        val head = "批量导入解析通过：可新增 $addedCount 个、" +
+            "可更新 $updatedCount 个（尚未保存，合并保存后才生效）" +
             if (errorCount > 0) "、跳过 $errorCount 处" else ""
         val lines = files.map { f ->
             val parts = mutableListOf<String>()
             if (f.addedNames.isNotEmpty())
-                parts += "新增 " + f.addedNames.joinToString("、")
+                parts += "可新增 " + f.addedNames.joinToString("、")
             if (f.updatedNames.isNotEmpty())
-                parts += "更新 " + f.updatedNames.joinToString("、")
+                parts += "可更新 " + f.updatedNames.joinToString("、")
             if (f.errors.isNotEmpty())
                 parts += "跳过：" + f.errors.joinToString("；")
             if (f.warnings.isNotEmpty())
@@ -89,7 +94,9 @@ data class PluginExportFile(
     val fileName: String,
     val mimeType: String,
     val bytes: ByteArray,
-    val pluginCount: Int
+    val pluginCount: Int,
+    /** 截断等必须明说的事（如超上限只导了前 N 个），空=没有。 */
+    val note: String = ""
 ) {
     val text: String get() = String(bytes, Charsets.UTF_8)
     override fun equals(other: Any?): Boolean =
@@ -198,15 +205,48 @@ object PluginFileIo {
         return merged
     }
 
+    /**
+     * 按当前清单实际合并一遍的计数文案：解析通过不等于合并成功，
+     * 合并时超上限被丢的在这里明说。界面保存后应显示这个，
+     * 而不是只显示 summaryText 的解析计数。
+     */
+    fun mergeReport(existing: List<CodePlugin>,
+                    outcome: PluginBatchImportOutcome): String {
+        var added = 0; var updated = 0; val dropped = mutableListOf<String>()
+        val ids = existing.map { it.id }.toMutableSet()
+        var size = existing.size
+        for (p in outcome.plugins) {
+            when {
+                p.id in ids -> updated++
+                size < CodePluginStore.MAX_PLUGINS -> {
+                    added++; size++; ids += p.id
+                }
+                else -> dropped += p.name
+            }
+        }
+        return "实际合并：新增 $added 个、更新 $updated 个" +
+            if (dropped.isEmpty()) ""
+            else "；超上限未合并 " + dropped.size + " 个：" +
+                dropped.joinToString("、")
+    }
+
     /** 全部插件导出为 JSON 合集文件内容；没有插件返回 null，调用方明说。 */
     fun exportAllFile(plugins: List<CodePlugin>): PluginExportFile? {
         if (plugins.isEmpty()) return null
         val stamp = SimpleDateFormat("yyyyMMdd-HHmm", Locale.CHINA).format(Date())
         val capped = plugins.take(CodePluginStore.MAX_PLUGINS)
+        val bytes = CodePluginStore.exportAllJson(capped)
+            .toByteArray(Charsets.UTF_8)
+        if (bytes.isEmpty()) return null
         return PluginExportFile(
             "aperio-plugins-$stamp.json", "application/json",
-            CodePluginStore.exportAllJson(capped).toByteArray(Charsets.UTF_8),
-            capped.size)
+            bytes, capped.size,
+            note = if (plugins.size > capped.size)
+                "插件共 " + plugins.size + " 个，超过上限 " +
+                    CodePluginStore.MAX_PLUGINS + " 个，只导出了前 " +
+                    capped.size + " 个，其余 " +
+                    (plugins.size - capped.size) + " 个未导出"
+            else "")
     }
 
     /** 单个插件导出文件内容：format 取 json / js / toolpkg，其它按 json。 */
@@ -233,11 +273,13 @@ object PluginFileIo {
         val file = exportAllFile(plugins) ?: return ToolResult(false,
             "还没有代码插件，没有可导出的，未导出")
         val written = writeToDownloads(ctx, file)
-        return if (written.ok) ToolResult(true,
-            "已导出 " + file.pluginCount + " 个插件到下载目录/" +
-                DOWNLOAD_SUBDIR + "/" + file.fileName +
-                "（" + (file.bytes.size / 1024).coerceAtLeast(1) +
-                "KB），批量导入选这个文件能整批导回")
+        // 位置/文件名/大小以落盘回查为准（written.text），
+        // 不拿计划中的文件名冒充实际文件；有截断则降级明说
+        return if (written.ok) ToolResult(file.note.isEmpty(),
+            (if (file.note.isEmpty()) "已导出 " else "部分导出：") +
+                file.pluginCount + " 个插件，" + written.text +
+                "，批量导入选这个文件能整批导回" +
+                if (file.note.isEmpty()) "" else "。" + file.note)
         else written
     }
 
@@ -247,10 +289,16 @@ object PluginFileIo {
      * 失败删掉半成品）；更旧系统直写公开目录，原子改名不留半截。
      */
     fun writeToDownloads(ctx: Context, file: PluginExportFile): ToolResult {
+        if (file.bytes.isEmpty())
+            return ToolResult(false, "导出内容是空的，未导出")
         val safeName = file.fileName
             .replace(Regex("[\\\\/:*?\"<>|]"), "-").take(80)
             .ifBlank { "aperio-plugins.json" }
+        val renamedNote = if (safeName != file.fileName)
+            "（文件名已改：原「" + file.fileName.take(60) +
+                "」→「" + safeName + "」）" else ""
         return try {
+            var actualName = safeName
             if (Build.VERSION.SDK_INT >= 29) {
                 val values = ContentValues().apply {
                     put(MediaStore.Downloads.DISPLAY_NAME, safeName)
@@ -269,7 +317,21 @@ object PluginFileIo {
                     } ?: throw IllegalStateException("write")
                     values.clear()
                     values.put(MediaStore.Downloads.IS_PENDING, 0)
-                    ctx.contentResolver.update(uri, values, null, null)
+                    if (ctx.contentResolver.update(
+                            uri, values, null, null) != 1)
+                        throw IllegalStateException("publish")
+                    // 回查实际文件名/大小：系统可能改名（重名加后缀），
+                    // 大小对不上就是没写完整，不能报成功
+                    ctx.contentResolver.query(uri, arrayOf(
+                        MediaStore.Downloads.DISPLAY_NAME,
+                        MediaStore.Downloads.SIZE), null, null, null)
+                        ?.use { c ->
+                            if (!c.moveToFirst())
+                                throw IllegalStateException("verify")
+                            actualName = c.getString(0) ?: safeName
+                            if (c.getLong(1) != file.bytes.size.toLong())
+                                throw IllegalStateException("size")
+                        } ?: throw IllegalStateException("verify")
                 } catch (e: Exception) {
                     runCatching { ctx.contentResolver.delete(uri, null, null) }
                     throw e
@@ -289,12 +351,23 @@ object PluginFileIo {
                 }
                 val tmp = File(dir, dest.name + ".tmp")
                 tmp.writeBytes(file.bytes)
-                if (!tmp.renameTo(dest)) {
+                if (tmp.length() != file.bytes.size.toLong() ||
+                    !tmp.renameTo(dest)) {
                     tmp.delete()
                     return ToolResult(false, "下载目录写不进去，未导出")
                 }
+                if (!dest.isFile ||
+                    dest.length() != file.bytes.size.toLong()) {
+                    dest.delete()
+                    return ToolResult(false, "导出文件没写完整，未导出")
+                }
+                actualName = dest.name
             }
-            ToolResult(true, "已写到下载目录/$DOWNLOAD_SUBDIR/$safeName")
+            ToolResult(true, "已写到下载目录/$DOWNLOAD_SUBDIR/" +
+                actualName + "（" + file.bytes.size + " 字节）" +
+                renamedNote +
+                if (actualName != safeName)
+                    "（重名，系统实际存为这个名字）" else "")
         } catch (_: Exception) {
             ToolResult(false, "导出文件没写上，检查存储权限，未导出")
         }
@@ -326,6 +399,10 @@ class PluginFileTool : Tool {
     override fun describe(text: String): String = "导出全部插件到下载目录"
 
     override fun run(ctx: Context, text: String): ToolResult {
+        // 意图校验：模型误调/问句不真导出（match 已排除问句）
+        if (!match(text)) return ToolResult(false,
+            "没听清是不是要导出全部插件，未导出。" +
+                "要导出请说：导出全部插件到文件")
         val plugins = CodePluginStore.parse(Store(ctx).codePluginsJson())
         return PluginFileIo.exportAllToDownloads(ctx, plugins)
     }

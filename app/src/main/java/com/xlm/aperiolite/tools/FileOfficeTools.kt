@@ -218,6 +218,8 @@ private sealed class FoLocate {
     class Found(val f: File) : FoLocate()
     class Many(val list: List<File>, val name: String) : FoLocate()
     class None(val name: String) : FoLocate()
+    /** 没扫全/读不了：不能认定找到的就是唯一那个，未执行。 */
+    class Blocked(val msg: String) : FoLocate()
 }
 
 private fun foLocateMsg(loc: FoLocate, what: String = "文件"): String = when (loc) {
@@ -229,6 +231,7 @@ private fun foLocateMsg(loc: FoLocate, what: String = "文件"): String = when (
         "没听清是哪个" + what + "，带上文件名再说，如「报告.docx」"
     else "手机存储里没找到「" + loc.name + "」，未执行" +
         "（先去设置→权限确认「文件访问」已开）"
+    is FoLocate.Blocked -> loc.msg
     is FoLocate.Found -> ""
 }
 
@@ -241,8 +244,15 @@ private fun foLocateByName(name: String, scopeHint: File?): FoLocate {
         if (direct.isFile && foInsideStorage(direct)) return FoLocate.Found(direct)
     }
     val r = foScan(root, emptySet(), name, maxHits = 200)
+    if (!r.readable) return FoLocate.Blocked(
+        "读不了手机存储，未执行（去设置→权限确认「文件访问」已开）")
     val exact = r.files.filter {
         it.name.equals(name, ignoreCase = true) && foInsideStorage(it) }
+    // 没扫全时看到 1 个同名也不能认定唯一：没扫到的地方可能还有
+    // 一个，改错文件还报成功最伤。带目录直达命中的上面已返回。
+    if (r.truncated && exact.size <= 1) return FoLocate.Blocked(
+        "文件太多没扫全，不能确认「" + name + "」是不是唯一一个，未执行。" +
+            "带上目录再说，如「下载目录里的" + name + "」")
     return when {
         exact.size == 1 -> FoLocate.Found(exact[0])
         exact.size > 1 -> {
@@ -569,7 +579,9 @@ private fun foRunOpenFile(ctx: Context, t: String): ToolResult {
     }
     return try {
         ctx.startActivity(intent)
-        ToolResult(true, "已打开 " + foRelPath(f) +
+        // startActivity 不抛异常只证明交出去了，可能停在应用
+        // 选择器或目标应用打开失败，不冒充已打开
+        ToolResult(true, "已交给其他应用打开 " + foRelPath(f) +
             if (copied) "（经副本打开，原文件没动）" else "")
     } catch (_: android.content.ActivityNotFoundException) {
         ToolResult(false, "手机里没有能打开「" + f.name +
@@ -636,7 +648,7 @@ private fun foBatchScope(t: String): Pair<File?, String> {
 
 private fun foBatchTargets(
     t: String, scope: File
-): Pair<List<File>, String> {
+): Triple<List<File>, String, String> {
     var typeText = t
     for (w in listOf("下载目录", "文档目录", "图片目录", "视频目录", "音乐目录"))
         typeText = typeText.replace(w, "")
@@ -645,11 +657,19 @@ private fun foBatchTargets(
         ?.groupValues?.get(1)?.trim().orEmpty()
     val recursive = listOf("包括子文件夹", "含子文件夹", "递归", "子目录里")
         .any { it in t }
+    var scanError = ""
     val files = if (recursive) {
-        foScan(scope, exts, kw, maxHits = FO_BATCH_MAX + 1,
-            timeoutMs = 15000, maxDepth = 4).files
+        val r = foScan(scope, exts, kw, maxHits = FO_BATCH_MAX + 1,
+            timeoutMs = 15000, maxDepth = 4)
+        if (!r.readable) scanError = "范围目录读不了，未执行"
+        else if (r.truncated && r.files.size <= FO_BATCH_MAX)
+            scanError = "文件太多没扫全，未执行。缩小范围再说" +
+                "（只处理某一种类型、或名字带某个词的）"
+        r.files
     } else {
-        (scope.listFiles() ?: emptyArray())
+        val children = scope.listFiles()
+        if (children == null) scanError = "范围目录读不了，未执行"
+        (children ?: emptyArray())
             .filter { it.isFile && !it.name.startsWith(".") }
             .filter { f ->
                 (exts.isEmpty() ||
@@ -664,7 +684,7 @@ private fun foBatchTargets(
         if (kw.isNotEmpty()) append("（名字带「").append(kw).append("」）")
         if (!recursive) append("（只处理这一层，不含子文件夹）")
     }
-    return files to desc
+    return Triple(files, desc, scanError)
 }
 
 private fun foRunBatch(ctx: Context, t: String): ToolResult {
@@ -685,7 +705,8 @@ private fun foRunBatch(ctx: Context, t: String): ToolResult {
     if (scope == null || !scope.isDirectory || !scope.canRead())
         return ToolResult(false,
             "范围目录读不了：去设置→权限开「文件访问」再试，未执行")
-    val (targets, desc) = foBatchTargets(t, scope)
+    val (targets, desc, scanError) = foBatchTargets(t, scope)
+    if (scanError.isNotEmpty()) return ToolResult(false, scanError)
     if (targets.isEmpty()) return ToolResult(true,
         scopeLabel + "里没有符合的" + desc + "，没什么可处理的")
     if (targets.size > FO_BATCH_MAX) return ToolResult(false,
@@ -741,8 +762,10 @@ private fun foBatchRename(
                 newName.lowercase())) { skipped++; return@forEachIndexed }
         plan += f to File(f.parentFile, newName)
     }
-    if (plan.isEmpty()) return ToolResult(true,
-        scopeLabel + "里的" + desc + "没有需要改名的，没改动")
+    if (plan.isEmpty()) return ToolResult(skipped == 0,
+        scopeLabel + "里的" + desc + "没有需要改名的，没改动" +
+            if (skipped > 0) "（跳过 " + skipped + " 个，名字不合要求）"
+            else "")
     val sourcePaths = plan.map { it.first.absolutePath }.toSet()
     val clash = plan.filter { it.second.exists() &&
         it.second.absolutePath !in sourcePaths }
@@ -783,7 +806,8 @@ private fun foBatchRename(
                 else "（没改成，文件在临时名 " + tmp.name + "，手动改回）"
         }
     }
-    return ToolResult(done > 0,
+    // 部分失败不算成功：ok 只给全成，模型汇总才不会吞掉失败
+    return ToolResult(done > 0 && failed.isEmpty() && skipped == 0,
         (if (done > 0) "已批量改名 " + done + " 个（" + scopeLabel +
             "里的" + desc + "，按修改时间编号）：\n" +
             doneLines.joinToString("\n") +
@@ -855,7 +879,7 @@ private fun foBatchMoveCopy(
         if (ok) { done++; bytes += size; foScanMedia(ctx, src, dest) }
         else failed += src.name + "（" + verb + "失败，可能没权限）"
     }
-    return ToolResult(done > 0,
+    return ToolResult(done > 0 && failed.isEmpty(),
         (if (done > 0) "已批量" + verb + " " + done + " 个" + desc +
             "（" + foFmtSize(bytes) + "）到 " + foRelPath(destDir)
         else "一个都没" + verb + "成") +
@@ -1196,7 +1220,8 @@ private fun foContentAfterColon(t: String, triggers: List<String>): String {
 }
 
 private data class FoOfficeOp(
-    val replaceOld: String?, val replaceNew: String?, val appendText: String?)
+    val replaceOld: String?, val replaceNew: String?, val appendText: String?,
+    val appendOriginalLength: Int = 0)
 
 private fun foParseOfficeOp(t: String, fileName: String): FoOfficeOp? {
     val s = t.trim()
@@ -1217,7 +1242,7 @@ private fun foParseOfficeOp(t: String, fileName: String): FoOfficeOp? {
         content = content.trim().trim('「', '」')
         // 内容里若还带着文件名，说明没解析对
         if (content.isBlank() || content == fileName) return null
-        return FoOfficeOp(null, null, content.take(20000))
+        return FoOfficeOp(null, null, content.take(20000), content.length)
     }
     // 替换：带引号最可靠「旧」替换成「新」
     val quoted = Regex("「(.+?)」").findAll(s).map { it.groupValues[1] }
@@ -1338,7 +1363,12 @@ private fun foRunOfficeEdit(ctx: Context, t: String): ToolResult {
             }
             "已给「" + f.name + "」" + where + "追加：" +
                 op.appendText.take(100) +
-                if (op.appendText.length > 100) "…" else ""
+                (if (op.appendText.length > 100) "…" else "") +
+                if (op.appendOriginalLength > op.appendText.length)
+                    "\n注意：追加内容共 " + op.appendOriginalLength +
+                        " 字，只追加了前 " + op.appendText.length +
+                        " 字，其余未追加，分几次再说"
+                else ""
         } else {
             "已改「" + f.name + "」：把「" + op.replaceOld + "」替换成「" +
                 op.replaceNew + "」，共 " + replacements + " 处" +
@@ -1410,6 +1440,10 @@ private fun foRunOfficeUndo(ctx: Context, t: String): ToolResult {
         tmp.delete()
         return ToolResult(false, "恢复换入失败，原文件没动，未恢复")
     }
+    if (f.length() != bak.length()) return ToolResult(false,
+        "恢复后大小对不上（备份 " + bak.length() + " 字节，现在 " +
+            f.length() + " 字节），未确认恢复成功；撤销前版本备份在 " +
+            curBak.name)
     foScanMedia(ctx, f)
     val whenText = SimpleDateFormat("yyyy-MM-dd HH:mm", Locale.CHINA)
         .format(Date(bak.lastModified()))
@@ -1589,8 +1623,10 @@ internal fun foPdfAppendImagePages(
     return oldCount + jpegs.size
 }
 
-/** 把文字渲染成 A4 图片页（JPEG），系统字体保证中文显示。 */
-private fun foRenderTextPages(text: String): List<ByteArray> {
+/** 把文字渲染成 A4 图片页（JPEG），系统字体保证中文显示。
+ *  返回（图片页, 原本需要的总页数）：超过 30 页只渲染前 30 页，
+ *  调用方必须把截断明说，不许静默丢页还报全追加。 */
+private fun foRenderTextPages(text: String): Pair<List<ByteArray>, Int> {
     val w = 1240; val h = 1754
     val margin = 110f
     val paint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
@@ -1611,7 +1647,8 @@ private fun foRenderTextPages(text: String): List<ByteArray> {
         }
     }
     val perPage = ((h - margin * 2) / lineHeight).toInt().coerceAtLeast(1)
-    val pages = lines.chunked(perPage).take(30)
+    val allPages = lines.chunked(perPage)
+    val pages = allPages.take(30)
     return pages.map { pageLines ->
         val bmp = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
         try {
@@ -1623,12 +1660,14 @@ private fun foRenderTextPages(text: String): List<ByteArray> {
                 y += lineHeight
             }
             val out = ByteArrayOutputStream()
-            bmp.compress(Bitmap.CompressFormat.JPEG, 88, out)
+            if (!bmp.compress(Bitmap.CompressFormat.JPEG, 88, out) ||
+                out.size() == 0)
+                throw FoException("文字页渲染失败，未修改")
             out.toByteArray()
         } finally {
             bmp.recycle()
         }
-    }
+    } to allPages.size
 }
 
 private fun foIsPdfAppendRequest(t: String): Boolean {
@@ -1664,7 +1703,7 @@ private fun foRunPdfAppend(ctx: Context, t: String): ToolResult {
         "." + f.name + ".ap2tmp-" + System.currentTimeMillis())
     return try {
         ToolProgress.report("正在给 " + f.name + " 追加文字页 …")
-        val jpegs = foRenderTextPages(content)
+        val (jpegs, neededPages) = foRenderTextPages(content)
         if (jpegs.isEmpty()) return ToolResult(false,
             "追加内容是空的，未修改")
         val totalPages = foPdfAppendImagePages(f, tmp, jpegs, 1240, 1754)
@@ -1681,7 +1720,12 @@ private fun foRunPdfAppend(ctx: Context, t: String): ToolResult {
         foScanMedia(ctx, f)
         val summary = "已给「" + f.name + "」末尾追加 " + jpegs.size +
             " 页文字，现在共 " + totalPages + " 页：" +
-            content.take(80) + if (content.length > 80) "…" else ""
+            content.take(80) + (if (content.length > 80) "…" else "") +
+            if (neededPages > jpegs.size)
+                "\n注意：内容原本需要 " + neededPages +
+                    " 页，一次最多追加 30 页，只追加了前 " +
+                    jpegs.size + " 页，其余未追加，分几次再说"
+            else ""
         foLogChange(f, summary.replace("\n", " ") + "；备份 " + bak.name)
         ToolResult(true, summary +
             "\n说明：只在末尾加页，原有页面文字没动；追加页是图片形式" +

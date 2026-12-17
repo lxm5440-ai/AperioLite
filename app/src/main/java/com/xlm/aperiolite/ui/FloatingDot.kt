@@ -57,6 +57,7 @@ import com.xlm.aperiolite.core.Stop
 import com.xlm.aperiolite.core.ToolProgress
 import com.xlm.aperiolite.data.AutoMemory
 import com.xlm.aperiolite.data.DeferredMemoryExtractor
+import com.xlm.aperiolite.data.ContextualDelete
 import com.xlm.aperiolite.data.FakeToolCallGuard
 import com.xlm.aperiolite.data.ModelToolSupport
 import com.xlm.aperiolite.data.Msg
@@ -64,6 +65,7 @@ import com.xlm.aperiolite.data.Store
 import com.xlm.aperiolite.data.chatCompletionsUrl
 import com.xlm.aperiolite.local.LocalEngine
 import com.xlm.aperiolite.tools.BuiltinPlugins
+import com.xlm.aperiolite.tools.contextualDeleteText
 import com.xlm.aperiolite.tools.Risk
 import com.xlm.aperiolite.tools.Tool
 import com.xlm.aperiolite.tools.defaultTools
@@ -1604,9 +1606,29 @@ class FloatingDotService : Service() {
             val directAll = runCatching {
                 DirectRouter.routeAll(clean, allTools)
             }.getOrDefault(emptyList())
-            val tool = if (directAll.size > 1) null else runCatching {
+            val routed = if (directAll.size > 1) null else runCatching {
                 DirectRouter.route(clean, allTools)
             }.getOrNull()
+            // 短句删除带上文范围真直达，不交给模型仿冒标注假报；
+            // 取不出范围/插件关闭系统明说未执行，不落回模型
+            val lastAssistant = runCatching {
+                Store(this).loadHistory()
+                    .lastOrNull { it.role == "assistant" }?.text
+            }.getOrNull()
+            val deleteIntent = routed == null &&
+                directAll.size <= 1 &&
+                ContextualDelete.isShortIntent(clean)
+            val contextDelete = if (!deleteIntent) null
+                else runCatching {
+                    contextualDeleteText(
+                        ContextualDelete.canonical(clean),
+                        ContextualDelete.prevForRetry(lastAssistant))
+                }.getOrNull()
+            val tool = routed ?: if (contextDelete != null)
+                allTools.firstOrNull { it.nameEn == "delete_files" }
+            else null
+            val argText = if (routed == null && contextDelete != null &&
+                tool != null) contextDelete else clean
             handler.post {
                 if (gen != wakeGen || destroyed) return@post
                 when {
@@ -1616,7 +1638,15 @@ class FloatingDotService : Service() {
                         clean, gen,
                         directLabel = "【直达执行·" +
                             directAll.joinToString("、") {
-                                it.first.name } + "】")
+                                it.first.name } + "】" +
+                            DirectRouter.routeAllDuplicateCount(
+                                clean, allTools).let {
+                                if (it > 0) "（重复 " + it +
+                                    " 件已合并，只办一次）" else "" })
+                    deleteIntent && tool == null -> finishWake(
+                        gen, clean, ContextualDelete.notExecutedText(
+                            lastAssistant,
+                            pluginOff = contextDelete != null))
                     tool == null -> modelWakeChat(clean, gen)
                     tool.risk == Risk.BLOCK -> finishWake(gen, clean,
                         "「${tool.name}」属于禁止操作，Aperio 不执行。")
@@ -1626,8 +1656,8 @@ class FloatingDotService : Service() {
                             tool.describe(clean).startsWith("还没说清")) ->
                         finishWake(gen, clean, tool.describe(clean))
                     gateDecision(tool) == GateDecision.NEED_CONFIRM ->
-                        askWakeConfirm(tool, clean, clean, gen)
-                    else -> runWakeTool(tool, clean, gen)
+                        askWakeConfirm(tool, argText, clean, gen)
+                    else -> runWakeTool(tool, clean, gen, argText)
                 }
             }
         }.start()
@@ -1659,7 +1689,7 @@ class FloatingDotService : Service() {
                 }
                 // 直达命中标注走的哪条路，误命中一眼能看出
                 finishWake(gen, clean,
-                    "【直达执行·" + tool.name + "】" + answer)
+                    FakeToolCallGuard.directLabel(tool.name, r.ok) + answer)
                 // 打开应用/导航这类：结果看一眼就收窗，不挡刚打开的应用
                 if (r.ok && (tool.name.contains("打开") ||
                         tool.name == "开应用" || tool.name == "导航" ||
@@ -1780,10 +1810,8 @@ class FloatingDotService : Service() {
                             Triple(item.tool, item.arg, clean)
                         armWakePendingTimeout(pendingWakeTool!!)
                         sending = false
-                        val done = results.count {
-                            it.first.isNotEmpty() }
-                        wakeAnswer?.text = (if (done > 0)
-                            "前面 " + done + " 件已办完。" else "") +
+                        wakeAnswer?.text = FakeToolCallGuard
+                            .doneCountsText(results) +
                             "需要你确认（可能扣费）：" +
                             item.tool.describe(item.arg) +
                             "\n说「确认」执行，说「取消」作废" +
@@ -1805,7 +1833,12 @@ class FloatingDotService : Service() {
                 pendingWakeQueueActive = false
                 pendingWakeQueueRest = emptyList()
                 pendingWakeQueueResults = emptyList()
-                val summary = pendingWakeDirectLabel +
+                val summary = FakeToolCallGuard.queueLabel(
+                    pendingWakeDirectLabel,
+                    outcome.results.count {
+                        it.first.isNotEmpty() && it.second },
+                    outcome.results.count {
+                        it.first.isNotEmpty() && !it.second }) +
                     formatToolQueueResults(outcome.results)
                 pendingWakeDirectLabel = ""
                 if (gen != wakeGen || destroyed) {
@@ -1867,7 +1900,10 @@ class FloatingDotService : Service() {
                     val snapshot = reply.toString()
                     handler.post {
                         if (gen != wakeGen || destroyed) return@post
-                        wakeAnswer?.text = snapshot
+                        wakeAnswer?.text = if (FakeToolCallGuard
+                                .looksLike(snapshot, clean))
+                            FakeToolCallGuard.replacement
+                        else snapshot
                     }
                 },
                 onDone = {
@@ -1969,11 +2005,13 @@ class FloatingDotService : Service() {
                 when (pick) {
                     is AutoToolRouter.Pick.NoTool -> chat(
                         "工具路由已检查：这句不需要工具，直接正常回答。" +
-                            "禁止写「工具·…」冒充调用。")
+                            "禁止写「工具·…」冒充调用，禁止声称已删除/" +
+                            "已发送/已打开等已办成的话。")
                     is AutoToolRouter.Pick.Failed -> chat(
                         "这次工具路由没连上、没有工具结果：正常回答；" +
                             "用户要办事时明说这次没办成，请他说直达触发词。" +
-                            "禁止写「工具·…」冒充调用。")
+                            "禁止写「工具·…」冒充调用，禁止声称已删除/" +
+                            "已发送/已打开等已办成的话。")
                     is AutoToolRouter.Pick.Tools -> {
                         // 选了几个就逐个真执行，结果汇总显示；
                         // 不认识/禁止记失败不吞其余，支付类确认

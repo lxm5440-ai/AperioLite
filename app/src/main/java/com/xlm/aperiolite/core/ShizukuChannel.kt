@@ -14,6 +14,44 @@ object ShizukuChannel {
     private const val CLS = "rikka.shizuku.Shizuku"
     private const val REQUEST_CODE = 7311
 
+    /**
+     * 真等进程退出：有 waitFor(超时) 就用它；没有就轮询
+     * exitValue（还活着会抛 IllegalThreadStateException）。
+     * 以前没 waitFor 时拿 stdout EOF 当结束——命令关掉输出
+     * 还能继续跑，副作用后到却已报完成/失败。
+     * 返回 true=确认已退出。
+     */
+    private fun waitExit(proc: Any, timeoutSec: Long): Boolean {
+        val waitFor = proc.javaClass.methods.firstOrNull {
+            it.name == "waitFor" && it.parameterCount == 2
+        }
+        if (waitFor != null) return runCatching {
+            waitFor.invoke(proc, timeoutSec, TimeUnit.SECONDS) as? Boolean
+        }.getOrNull() ?: pollExit(proc, timeoutSec)
+        return pollExit(proc, timeoutSec)
+    }
+
+    private fun pollExit(proc: Any, timeoutSec: Long): Boolean {
+        val deadline = System.currentTimeMillis() +
+            timeoutSec.coerceAtLeast(0) * 1000
+        while (true) {
+            val exited = runCatching {
+                proc.javaClass.getMethod("exitValue").invoke(proc); true
+            }.getOrDefault(false)
+            if (exited) return true
+            if (System.currentTimeMillis() >= deadline) return false
+            try { Thread.sleep(50) } catch (_: InterruptedException) {
+                Thread.currentThread().interrupt(); return false
+            }
+        }
+    }
+
+    /** 超时后发 destroy 并验证真停没停，没确认不许说「已停」。 */
+    private fun destroyAndVerify(proc: Any): Boolean {
+        runCatching { proc.javaClass.getMethod("destroy").invoke(proc) }
+        return pollExit(proc, ShellTimeouts.KILL_GRACE_SEC)
+    }
+
     private fun cls(): Class<*>? = runCatching { Class.forName(CLS) }.getOrNull()
 
     fun installed(ctx: Context): Boolean = runCatching {
@@ -92,23 +130,20 @@ object ShizukuChannel {
                     while (err != null && err.read(buf) >= 0) { }
                 }
             }.apply { isDaemon = true; start() }
-            val waitFor = proc.javaClass.methods.firstOrNull {
-                it.name == "waitFor" && it.parameterCount == 2
-            }
-            val finished = if (waitFor != null) {
-                waitFor.invoke(proc, timeoutSec, TimeUnit.SECONDS) as? Boolean ?: false
-            } else {
-                reader.join(timeoutSec * 1000); !reader.isAlive
-            }
+            val finished = waitExit(proc, timeoutSec)
             if (!finished) {
-                runCatching { proc.javaClass.getMethod("destroy").invoke(proc) }
+                // 超时只发停止并验证；没确认停下也只报失败，
+                // 调用方（只读才许换通道）不许当它没跑过
+                destroyAndVerify(proc)
                 false to null
             } else {
                 reader.join(ShellTimeouts.READER_JOIN_MS)
                 val code = runCatching {
                     proc.javaClass.getMethod("exitValue").invoke(proc) as? Int ?: -1
                 }.getOrDefault(-1)
-                if (code == 0) true to bytes else false to null
+                // 读线程没收尾=字节尾巴没读全，半截数据不算拿到
+                if (reader.isAlive) false to null
+                else if (code == 0) true to bytes else false to null
             }
         } catch (_: Exception) { false to null }
     }
@@ -149,28 +184,31 @@ object ShizukuChannel {
             }.apply { isDaemon = true; start() }
             val reader = drain(input)
             val errReader = drain(err)
-            val waitFor = proc.javaClass.methods.firstOrNull {
-                it.name == "waitFor" && it.parameterCount == 2
-            }
-            val finished = if (waitFor != null) {
-                waitFor.invoke(proc, timeoutSec, TimeUnit.SECONDS) as? Boolean
-                    ?: false
-            } else {
-                reader.join(timeoutSec * 1000)
-                !reader.isAlive
-            }
+            val finished = waitExit(proc, timeoutSec)
             if (!finished) {
-                runCatching { proc.javaClass.getMethod("destroy").invoke(proc) }
-                return false to "Shizuku 命令超时，已停"
+                val stopped = destroyAndVerify(proc)
+                return false to if (stopped)
+                    "Shizuku 命令超时，已停（命令可能已部分执行）"
+                else "Shizuku 命令超时，已发停止但没确认停下，" +
+                    "命令可能还在跑或已部分执行"
             }
             reader.join(ShellTimeouts.READER_JOIN_SHORT_MS)
             errReader.join(ShellTimeouts.READER_JOIN_ERR_MS)
+            // 读线程没收尾：输出尾巴可能丢了，明说不完整，
+            // 失败字样可能正在尾巴里，不能只看退出码报成功
+            val tailLost = reader.isAlive || errReader.isAlive
             val code = runCatching {
                 proc.javaClass.getMethod("exitValue").invoke(proc) as? Int ?: -1
             }.getOrDefault(-1)
-            (code == 0) to out.toString().trim().ifBlank {
-                if (code == 0) "已执行，无输出" else "执行失败，退出码 $code"
+            var text = out.toString().trim()
+            if (tailLost) text += (if (text.isEmpty()) "" else "\n") +
+                "…（输出没读全，尾巴可能丢失）"
+            val result = (code == 0 && !tailLost) to text.ifBlank {
+                if (code == 0) "命令已结束（退出码 0），无输出"
+                else "执行失败，退出码 $code"
             }
+            // am/pm/settings/input 失败也退 0：输出显示失败就改判
+            checkedShellResult(cmd, result)
         } catch (_: Exception) {
             false to "Shizuku 执行失败，未完成"
         }

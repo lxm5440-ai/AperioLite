@@ -6,6 +6,7 @@ import com.xlm.aperiolite.data.ModelProfile
 import com.xlm.aperiolite.data.ModelToolSupport
 import com.xlm.aperiolite.data.Msg
 import com.xlm.aperiolite.data.Store
+import com.xlm.aperiolite.data.FakeToolCallGuard
 import com.xlm.aperiolite.data.chatCompletionsUrl
 import com.xlm.aperiolite.tools.Tool
 import com.xlm.aperiolite.tools.toolCallParts
@@ -41,6 +42,10 @@ object AutoToolRouter {
 
     /** 清单里表示「这句不用工具」的假工具名，选它=直接聊天。 */
     const val NO_TOOL = "no_tool_needed"
+
+    private val SKIP_STRIP_RE = Regex(
+        "[\\s，。！？、；：,.!?;:'\"“”‘’~～…·\\-—_()（）\\[\\]【】]")
+    private val SKIP_SYMBOL_RE = Regex("[\\p{So}\\p{Sk}]")
 
     /** 一份已配配置（密钥用到时才解密，不在配对判断时反复走 Keystore）。 */
     data class Resolved(val profile: ModelProfile) {
@@ -125,7 +130,9 @@ object AutoToolRouter {
         }
 
     /**
-     * 纯逻辑：这句明显只是短问候/感谢/告别/确认时跳过选工具请求，
+     * 纯逻辑：这句明显只是短问候/感谢/告别时跳过选工具请求，
+     * 确认类（好的/可以/行）不跳：上一句提议办事时它正是要
+     * 靠上下文选工具的那句，跳过会让聊天模型假报已办。
      * 直接聊天，省一次路由往返。办事、疑问、查实时信息一律不跳
      * （宁可多问一次路由，也不把真请求当闲聊吞掉）。
      * 判断保守：去掉标点空格后整句能被问候/感谢/告别/确认词
@@ -134,8 +141,8 @@ object AutoToolRouter {
      */
     fun shouldSkipRouter(text: String): Boolean {
         val t = text.lowercase()
-            .replace(Regex("[\\s，。！？、；：,.!?;:'\"“”‘’~～…·\\-—_()（）\\[\\]【】]"), "")
-            .replace(Regex("[\\p{So}\\p{Sk}]"), "")
+            .replace(SKIP_STRIP_RE, "")
+            .replace(SKIP_SYMBOL_RE, "")
         if (t.isEmpty()) return true
         if (t.length > 16) return false
         // 「在吗」只是打招呼确认在不在，不算疑问办事
@@ -174,17 +181,15 @@ object AutoToolRouter {
         "不好意思", "对不起", "没关系", "不客气", "辛苦了", "辛苦啦",
         "早上好", "上午好", "中午好", "下午好", "晚上好", "夜里好",
         "回头见", "明天见", "下次见", "一会儿见", "待会见",
-        "知道了", "明白了", "没问题", "就这样", "先这样", "这样吧",
+        "先这样",
         "你好呀", "你好啊", "您好", "你好", "在吗", "在不在",
         "谢谢你", "谢谢", "多谢", "感谢", "晚安", "再见", "拜拜",
-        "好的", "好哒", "好嘞", "好吧", "收到", "明白", "知道",
-        "可以", "没事", "抱歉", "哈哈", "呵呵", "嘿嘿", "小欧",
+        "没事", "抱歉", "哈哈", "呵呵", "嘿嘿", "小欧",
         "aperio", "hello", "goodmorning", "goodafternoon",
         "goodevening", "goodnight", "goodbye", "thankyou",
-        "thanks", "seeyou", "gotit", "okay", "sure", "yeah",
-        "yes", "bye", "hey", "hi", "ok",
-        "嗯嗯", "哦哦", "啊啊", "嗯", "哦", "啊", "好", "行",
-        "对", "是", "哇", "哎", "啦", "呀", "吧"
+        "thanks", "seeyou", "bye", "hey", "hi",
+        "嗯嗯", "哦哦", "啊啊", "嗯", "哦", "啊",
+        "哇", "哎", "啦", "呀", "吧"
     ).sortedByDescending { it.length }
 
     /**
@@ -200,8 +205,14 @@ object AutoToolRouter {
                 chatCompletionsUrl(route.router.profile.baseUrl), key)) {
             return Pick.Failed(HostGuard.KEY_NOT_SENT_TEXT + "，已直接聊天")
         }
-        val body = runCatching { buildRequestBody(route.router.profile.model, tools,
-            history, userText) }.getOrElse {
+        // 没有可用真工具就别发选工具请求，清单里只剩「不用工具」
+        // 假工具时问了也白问，还费一次往返和额度
+        val compactTools = toolsJson(tools, compact = true)
+        if (compactTools.length() == 0) return Pick.NoTool
+        val body = runCatching {
+            buildRequestBody(route.router.profile.model, tools,
+                history, userText, compactTools)
+        }.getOrElse {
             return Pick.Failed("选工具请求组装失败，已直接聊天") }
         // 缓存派生 client：与 base 共享连接池/调度器，不每句重建。
         // 整请求上限 12 秒：选工具是小模型短请求，挂在聊天发送
@@ -215,8 +226,14 @@ object AutoToolRouter {
                 .toRequestBody("application/json".toMediaType()))
             .build() }.getOrElse {
             return Pick.Failed("选工具地址不对，已直接聊天") }
+        val call = client.newCall(req)
+        // 点停止立刻取消选工具请求，不等 12 秒超时白费额度；
+        // 结果本来也会被代次检查丢弃，取消只是真停下来
+        val unregisterStop = Stop.addListener {
+            runCatching { call.cancel() }
+        }
         return try {
-            client.newCall(req).execute().use { r ->
+            call.execute().use { r ->
                 if (!r.isSuccessful) {
                     val detail = runCatching {
                         SharedHttp.limitedTruncate(r, 4096)
@@ -231,12 +248,20 @@ object AutoToolRouter {
             }
         } catch (_: Exception) {
             Pick.Failed("连不上选工具模型，已直接聊天")
+        } finally {
+            unregisterStop()
         }
     }
 
     /** 路由请求体：真工具清单 +「不用工具」假工具，强制选工具，不带 stream。 */
     fun buildRequestBody(routerModel: String, tools: List<Tool>,
-                         history: List<Msg>, userText: String): JSONObject {
+                         history: List<Msg>, userText: String): JSONObject =
+        buildRequestBody(routerModel, tools, history, userText,
+            compactToolsJson(tools))
+
+    private fun buildRequestBody(routerModel: String, tools: List<Tool>,
+                                 history: List<Msg>, userText: String,
+                                 compactTools: JSONArray): JSONObject {
         val arr = JSONArray()
         arr.put(JSONObject().put("role", "system").put("content",
             "你是工具路由器，只负责为用户这句话选最合适的工具，" +
@@ -254,12 +279,19 @@ object AutoToolRouter {
         // 带最近几句上下文，方便理解「刚才那个」「再来一次」这类指代；
         // 每句截断，路由请求保持小、快
         history.takeLast(6).forEach { m ->
-            if (m.text.isBlank()) return@forEach
+            if (m.text.isBlank() ||
+                m.role !in listOf("user", "assistant")) return@forEach
+            // 历史同样清洗：旧假调用/直达标注喂给选工具模型，
+            // 它会照着再选/误判已办过
+            val clean = if (m.role == "assistant")
+                FakeToolCallGuard.sanitizeAssistantHistory(m.text)
+            else m.text
+            if (clean.isBlank()) return@forEach
             arr.put(JSONObject().put("role", m.role)
-                .put("content", m.text.take(500)))
+                .put("content", clean.take(500)))
         }
         arr.put(JSONObject().put("role", "user").put("content", userText))
-        val toolArr = compactToolsJson(tools)
+        val toolArr = compactTools
         toolArr.put(JSONObject().put("type", "function").put("function",
             JSONObject().put("name", NO_TOOL)
                 .put("description",
@@ -276,7 +308,7 @@ object AutoToolRouter {
             .put("tools", toolArr)
             .put("tool_choice", "required")
             .put("stream", false)
-            .put("max_tokens", 512)
+            .put("max_tokens", 1024)
     }
 
     /**
@@ -284,41 +316,8 @@ object AutoToolRouter {
      * 路由请求慢、还容易选偏。保留名字/一句话说明/参数形状，
      * 去掉参数里的长说明文字；真执行仍走原工具，不受影响。
      */
-    fun compactToolsJson(tools: List<Tool>): JSONArray {
-        val full = toolsJson(tools)
-        val out = JSONArray()
-        for (i in 0 until full.length()) {
-            val fn = full.getJSONObject(i).getJSONObject("function")
-            val params = fn.optJSONObject("parameters") ?: JSONObject()
-            out.put(JSONObject().put("type", "function").put("function",
-                JSONObject().put("name", fn.getString("name"))
-                    .put("description",
-                        fn.optString("description").take(140))
-                    .put("parameters", stripDescriptions(params))))
-        }
-        return out
-    }
-
-    private fun stripDescriptions(obj: JSONObject): JSONObject {
-        val out = JSONObject()
-        val keys = obj.keys()
-        while (keys.hasNext()) {
-            val k = keys.next()
-            if (k == "description") continue
-            out.put(k, when (val v = obj.opt(k)) {
-                is JSONObject -> stripDescriptions(v)
-                is JSONArray -> JSONArray().also { arr ->
-                    for (i in 0 until v.length()) {
-                        val item = v.opt(i)
-                        arr.put(if (item is JSONObject)
-                            stripDescriptions(item) else item)
-                    }
-                }
-                else -> v
-            })
-        }
-        return out
-    }
+    fun compactToolsJson(tools: List<Tool>): JSONArray =
+        toolsJson(tools, compact = true)
 
     /**
      * 解析选工具模型的整段 JSON 回复。认不出/选了不用工具都按

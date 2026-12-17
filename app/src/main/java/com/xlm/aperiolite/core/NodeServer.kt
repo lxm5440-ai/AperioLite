@@ -403,6 +403,7 @@ object NodeServer {
         408 -> "Request Timeout"; 413 -> "Payload Too Large"
         417 -> "Expectation Failed"
         429 -> "Too Many Requests"; 431 -> "Request Header Fields Too Large"
+        500 -> "Internal Server Error"
         501 -> "Not Implemented"; 503 -> "Service Unavailable"
         else -> "Error"
     }
@@ -415,6 +416,44 @@ object NodeServer {
             Thread(r, "ap2-node-write-watchdog").apply { isDaemon = true }
         }
     private val currentClient = ThreadLocal<Socket>()
+    private val replied = ThreadLocal<Boolean>()
+
+    /**
+     * 客户端 requestId 去重回放：同一请求号重试（网络异常后
+     * 同号重发）直接回放上次结果，不重复执行命令/入队。
+     * 内存缓存，10 分钟过期，最多留 200 条。
+     */
+    private data class DedupEntry(
+        val code: Int, val body: String, val at: Long)
+    private val dedupCache =
+        java.util.Collections.synchronizedMap(
+            LinkedHashMap<String, DedupEntry>())
+    private fun dedupGet(key: String): DedupEntry? {
+        if (key.isEmpty()) return null
+        synchronized(dedupCache) {
+            val e = dedupCache[key] ?: return null
+            if (System.currentTimeMillis() - e.at > 10 * 60_000L) {
+                dedupCache.remove(key); return null
+            }
+            return e
+        }
+    }
+    private fun dedupPut(key: String, code: Int, body: String) {
+        if (key.isEmpty()) return
+        synchronized(dedupCache) {
+            dedupCache[key] = DedupEntry(code, body,
+                System.currentTimeMillis())
+            while (dedupCache.size > 200) {
+                val first = dedupCache.keys.firstOrNull() ?: break
+                dedupCache.remove(first)
+            }
+        }
+    }
+    private fun validRequestId(raw: String): String =
+        raw.trim().takeIf {
+            it.length in 8..80 &&
+                it.matches(Regex("[A-Za-z0-9._-]+"))
+        } ?: ""
 
     private fun writeGuarded(timeoutMs: Long = 30_000, block: () -> Unit) {
         val client = currentClient.get()
@@ -431,6 +470,7 @@ object NodeServer {
 
     private fun replyBytes(out: java.io.OutputStream, code: Int,
                            bytes: ByteArray, name: String) {
+        replied.set(true)
         val head = "HTTP/1.1 $code ${reason(code)}\r\n" +
             "Content-Type: application/octet-stream\r\n" +
             "Content-Disposition: attachment; filename*=UTF-8''" +
@@ -442,6 +482,7 @@ object NodeServer {
     }
 
     private fun reply(out: java.io.OutputStream, code: Int, body: String) {
+        replied.set(true)
         val bytes = body.toByteArray(Charsets.UTF_8)
         val head = "HTTP/1.1 $code ${reason(code)}\r\nContent-Type: application/json; charset=utf-8\r\n" +
             "Content-Length: ${bytes.size}\r\nConnection: close\r\n\r\n"
@@ -539,6 +580,7 @@ object NodeServer {
 
     private fun handle(ctx: Context, client: Socket) {
         currentClient.set(client)
+        replied.set(false)
         try {
             client.soTimeout = 15000
             val input = java.io.BufferedInputStream(client.getInputStream())
@@ -775,75 +817,107 @@ object NodeServer {
                         .toString())
                 method == "POST" && path == "/task" -> {
                     val o = runCatching { JSONObject(body) }.getOrNull()
-                    val text = o?.optString("text")?.ifEmpty { null }
-                        ?: o?.optString("cmd") ?: body.take(2000)
-                    val type = o?.optString("type")?.ifEmpty { "task" } ?: "task"
-                    val id = java.util.UUID.randomUUID().toString()
-                    MuseRelay.locked {
-                        val arr = store.loadNodeInbox()
-                        // put-if-absent + 未 ack 不裁（同 MuseRelay）
-                        var exists = false
-                        for (i in 0 until arr.length()) {
-                            if (arr.optJSONObject(i)
-                                    ?.optString("id") == id) {
-                                exists = true; break
-                            }
-                        }
-                        if (!exists) {
-                            arr.put(JSONObject().put("id", id)
-                                .put("type", type)
-                                .put("text", text.take(4000))
-                                .put("status", "待处理")
-                                .put("at", System.currentTimeMillis()))
-                            while (arr.length() > 100) {
-                                var drop = -1
-                                for (i in 0 until arr.length()) {
-                                    val o = arr.optJSONObject(i)
-                                    if (o != null &&
-                                        MuseRelay.isAcked(o)) {
-                                        drop = i; break
-                                    }
+                    val rawText = o?.optString("text")
+                        ?.ifEmpty { null } ?: o?.optString("cmd")
+                    if (o == null || rawText.isNullOrBlank()) {
+                        replyError(out, 400,
+                            "任务正文不对：要 JSON 且 text 非空，未入队")
+                    } else {
+                        val text = rawText
+                        val type = o.optString("type")
+                            .ifEmpty { "task" }
+                        // 客户端可带 requestId（或 id）做幂等键：
+                        // 同号重试不重复入队，回放同一任务号。
+                        // 以前服务端每次生成新 UUID，去重永远不撞
+                        val clientId = validRequestId(
+                            o.optString("requestId")
+                                .ifEmpty { o.optString("id") })
+                        val id = clientId.ifEmpty {
+                            java.util.UUID.randomUUID().toString() }
+                        var duplicate = false
+                        MuseRelay.locked {
+                            val arr = store.loadNodeInbox()
+                            for (i in 0 until arr.length()) {
+                                if (arr.optJSONObject(i)
+                                        ?.optString("id") == id) {
+                                    duplicate = true; break
                                 }
-                                if (drop < 0) break
-                                arr.remove(drop)
                             }
-                            store.saveNodeInbox(arr)
+                            if (!duplicate) {
+                                arr.put(JSONObject().put("id", id)
+                                    .put("type", type)
+                                    .put("text", text.take(4000))
+                                    .put("status", "待处理")
+                                    .put("at",
+                                        System.currentTimeMillis()))
+                                while (arr.length() > 100) {
+                                    var drop = -1
+                                    for (i in 0 until arr.length()) {
+                                        val item =
+                                            arr.optJSONObject(i)
+                                        if (item != null &&
+                                            MuseRelay.isAcked(item)) {
+                                            drop = i; break
+                                        }
+                                    }
+                                    if (drop < 0) break
+                                    arr.remove(drop)
+                                }
+                                store.saveNodeInbox(arr)
+                            }
                         }
+                        reply(out, 200, JSONObject().put("ok", true)
+                            .put("id", id)
+                            .put("duplicate", duplicate)
+                            .put("truncated", text.length > 4000)
+                            .toString())
                     }
-                    reply(out, 200, JSONObject().put("ok", true)
-                        .put("id", id).toString())
                 }
                 method == "GET" && path == "/tasks" -> reply(out, 200,
                     JSONObject().put("ok", true)
                         .put("tasks", store.loadNodeInbox()).toString())
                 method == "POST" && path == "/result" -> {
                     val o = runCatching { JSONObject(body) }.getOrNull()
-                    val id = o?.optString("id") ?: ""
-                    val text = o?.optString("text") ?: ""
-                    MuseRelay.locked {
-                        val arr = store.loadNodeInbox()
-                        var found = false
-                        for (i in 0 until arr.length()) {
-                            val t = arr.optJSONObject(i) ?: continue
-                            if (t.optString("id") == id) {
-                                t.put("result", text.take(8000))
-                                t.put("status", "已回传"); found = true
+                    val id = o?.optString("id")?.trim() ?: ""
+                    val okValue = o?.opt("ok")
+                    when {
+                        o == null || id.isEmpty() ->
+                            replyError(out, 400,
+                                "结果正文不对：要 JSON 且带任务 id，未记录")
+                        okValue !is Boolean ->
+                            replyError(out, 400,
+                                "结果必须带 ok（true/false）说明成败，未记录")
+                        else -> {
+                            val okBool = okValue as Boolean
+                            val text = o.optString("text")
+                            var found = false
+                            MuseRelay.locked {
+                                val arr = store.loadNodeInbox()
+                                for (i in 0 until arr.length()) {
+                                    val t = arr.optJSONObject(i)
+                                        ?: continue
+                                    if (t.optString("id") == id) {
+                                        t.put("result", text.take(8000))
+                                        t.put("resultOk", okBool)
+                                        t.put("status",
+                                            if (okBool) "已回传"
+                                            else "执行失败")
+                                        found = true
+                                    }
+                                }
+                                if (found) store.saveNodeInbox(arr)
                             }
+                            // id 不存在不新建假任务报成功
+                            if (found) reply(out, 200,
+                                JSONObject().put("ok", true)
+                                    .put("id", id)
+                                    .put("truncated",
+                                        text.length > 8000)
+                                    .toString())
+                            else replyError(out, 404,
+                                "没有这个任务（id 对不上），结果未记录")
                         }
-                        if (!found) {
-                            arr.put(JSONObject().put("id",
-                                id.ifEmpty {
-                                    java.util.UUID.randomUUID()
-                                        .toString()
-                                })
-                                .put("type", "result").put("text", "")
-                                .put("result", text.take(8000))
-                                .put("status", "已回传")
-                                .put("at", System.currentTimeMillis()))
-                        }
-                        store.saveNodeInbox(arr)
                     }
-                    reply(out, 200, JSONObject().put("ok", true).toString())
                 }
                 method == "GET" && path == "/files" -> {
                     val dir = File(ctx.filesDir, "node-files").apply { mkdirs() }
@@ -865,12 +939,16 @@ object NodeServer {
                         reply(out, 400, JSONObject().put("ok", false)
                             .put("error", "文件没传完整，未保存").toString())
                     } else {
+                        var exported = true
                         if (path == "/device/upload") {
-                            DeviceLink.exportToDownloads(ctx, f)
+                            exported =
+                                DeviceLink.exportToDownloads(ctx, f)
                             val from = hostDevice?.name ?: "对方设备"
                             DeviceLink.notify(ctx,
                                 "「" + from + "」传来文件",
-                                f.name + "（下载/Aperio互连）")
+                                f.name + if (exported)
+                                    "（下载/Aperio互连）"
+                                else "（已收到，但没导出到下载目录）")
                             MuseRelay.locked {
                                 val arr = store.loadNodeInbox()
                                 arr.put(JSONObject()
@@ -884,8 +962,19 @@ object NodeServer {
                                 store.saveNodeInbox(arr)
                             }
                         }
-                        reply(out, 200, JSONObject().put("ok", true)
-                            .put("name", f.name).toString())
+                        // 导出失败是部分完成：ok=false 明说，
+                        // 不通知下载目录假装都在那
+                        if (exported) reply(out, 200,
+                            JSONObject().put("ok", true)
+                                .put("name", f.name)
+                                .put("size", f.length()).toString())
+                        else reply(out, 200,
+                            JSONObject().put("ok", false)
+                                .put("name", f.name)
+                                .put("size", f.length())
+                                .put("error", "文件已收到，但没导出到" +
+                                    "下载/Aperio互连（部分完成）")
+                                .toString())
                     }
                 }
                 // ---- 设备互连 ----
@@ -992,15 +1081,40 @@ object NodeServer {
                         .toString())
                 method == "POST" && path == "/device/command" -> {
                     if (!permDenied("control")) {
-                        val o = runCatching { JSONObject(body) }.getOrNull()
-                        val (ok, result) = DeviceLink.executeCommand(
-                            ctx, store, hostDevice?.name ?: "对方设备",
-                            o?.optString("kind") ?: "",
-                            o?.optString("text") ?: "")
-                        reply(out, if (ok) 200 else 400,
-                            JSONObject().put("ok", ok)
-                                .put(if (ok) "result" else "error", result)
-                                .toString())
+                        val o = runCatching { JSONObject(body) }
+                            .getOrNull()
+                        val kind = o?.optString("kind")?.trim() ?: ""
+                        if (o == null || kind.isEmpty()) {
+                            replyError(out, 400,
+                                "命令正文不对：要 JSON 且 kind 非空，未执行")
+                        } else {
+                            // requestId 去重回放：同号重试不重复执行
+                            val requestId = validRequestId(
+                                o.optString("requestId"))
+                            val dedupKey = if (requestId.isEmpty()) ""
+                                else "cmd|" +
+                                    (hostDevice?.id ?: "legacy") +
+                                    "|" + requestId
+                            val cached = dedupGet(dedupKey)
+                            if (cached != null) {
+                                reply(out, cached.code, cached.body)
+                            } else {
+                                val (ok, result) =
+                                    DeviceLink.executeCommand(
+                                        ctx, store,
+                                        hostDevice?.name ?: "对方设备",
+                                        kind, o.optString("text"))
+                                val code = if (ok) 200 else 400
+                                val respBody = JSONObject()
+                                    .put("ok", ok)
+                                    .put(if (ok) "result" else "error",
+                                        result)
+                                    .put("requestId", requestId)
+                                    .toString()
+                                dedupPut(dedupKey, code, respBody)
+                                reply(out, code, respBody)
+                            }
+                        }
                     }
                 }
                 method == "GET" && path == "/device/files" -> {
@@ -1068,6 +1182,8 @@ object NodeServer {
                                     ?.toString().orEmpty()
                                 reply(out, 200, JSONObject().put("ok", true)
                                     .put("text", text.take(8000))
+                                    .put("truncated",
+                                        text.length > 8000)
                                     .toString())
                             }
                             "favorites-shortcuts" -> reply(out, 200,
@@ -1093,7 +1209,8 @@ object NodeServer {
                         val from = hostDevice?.name ?: "对方设备"
                         when (o?.optString("what")) {
                             "clipboard" -> {
-                                val text = o.optString("text").take(8000)
+                                val rawText = o.optString("text")
+                                val text = rawText.take(8000)
                                 if (text.isBlank()) {
                                     reply(out, 400, JSONObject()
                                         .put("ok", false)
@@ -1105,11 +1222,31 @@ object NodeServer {
                                         as android.content.ClipboardManager
                                     cm.setPrimaryClip(android.content.ClipData
                                         .newPlainText("Aperio", text))
-                                    DeviceLink.notify(ctx,
-                                        "剪贴板已同步",
-                                        "来自「" + from + "」，可直接粘贴")
-                                    reply(out, 200, JSONObject()
-                                        .put("ok", true).toString())
+                                    val back = runCatching {
+                                        cm.primaryClip
+                                            ?.takeIf { it.itemCount > 0 }
+                                            ?.getItemAt(0)
+                                            ?.coerceToText(ctx)?.toString()
+                                    }.getOrNull()
+                                    if (back != text) {
+                                        reply(out, 400, JSONObject()
+                                            .put("ok", false)
+                                            .put("error",
+                                                "剪贴板写入后回读不到" +
+                                                    "（系统限制），未确认同步")
+                                            .toString())
+                                    } else {
+                                        DeviceLink.notify(ctx,
+                                            "剪贴板已同步",
+                                            "来自「" + from +
+                                                "」，可直接粘贴")
+                                        reply(out, 200, JSONObject()
+                                            .put("ok",
+                                                rawText.length <= 8000)
+                                            .put("truncated",
+                                                rawText.length > 8000)
+                                            .toString())
+                                    }
                                 }
                             }
                             "text" -> {
@@ -1120,33 +1257,64 @@ object NodeServer {
                                         .put("error", "内容是空的")
                                         .toString())
                                 } else {
-                                    DeviceLink.notify(ctx,
-                                        "来自「" + from + "」", text)
-                                    MuseRelay.locked {
-                                        val arr = store.loadNodeInbox()
-                                        arr.put(JSONObject()
-                                            .put("id", java.util.UUID
-                                                .randomUUID().toString())
-                                            .put("type", "device-msg")
-                                            .put("text", "「" + from +
-                                                "」：" + text)
-                                            .put("status", "已收到")
-                                            .put("at", System
-                                                .currentTimeMillis()))
-                                        store.saveNodeInbox(arr)
+                                    // requestId 去重：同号重试不重复
+                                    // 通知/入队，直接回放成功
+                                    val requestId = validRequestId(
+                                        o.optString("requestId"))
+                                    val dedupKey =
+                                        if (requestId.isEmpty()) ""
+                                        else "sync-text|" +
+                                            (hostDevice?.id ?: "legacy") +
+                                            "|" + requestId
+                                    val cached = dedupGet(dedupKey)
+                                    if (cached != null) {
+                                        reply(out, cached.code,
+                                            cached.body)
+                                    } else {
+                                        DeviceLink.notify(ctx,
+                                            "来自「" + from + "」", text)
+                                        MuseRelay.locked {
+                                            val arr =
+                                                store.loadNodeInbox()
+                                            arr.put(JSONObject()
+                                                .put("id",
+                                                    requestId.ifEmpty {
+                                                        java.util.UUID
+                                                            .randomUUID()
+                                                            .toString()
+                                                    })
+                                                .put("type", "device-msg")
+                                                .put("text", "「" + from +
+                                                    "」：" + text)
+                                                .put("status", "已收到")
+                                                .put("at", System
+                                                    .currentTimeMillis()))
+                                            store.saveNodeInbox(arr)
+                                        }
+                                        val respBody = JSONObject()
+                                            .put("ok", true)
+                                            .put("requestId", requestId)
+                                            .toString()
+                                        dedupPut(dedupKey, 200, respBody)
+                                        reply(out, 200, respBody)
                                     }
-                                    reply(out, 200, JSONObject()
-                                        .put("ok", true).toString())
                                 }
                             }
                             "favorites-shortcuts" -> {
                                 val data = o.optJSONObject("data")
-                                    ?: JSONObject()
+                                if (data == null) {
+                                    reply(out, 400, JSONObject()
+                                        .put("ok", false)
+                                        .put("error",
+                                            "同步数据不对，未合并")
+                                        .toString())
+                                } else {
                                 val (fav, sc) = DeviceLink
                                     .mergeFavoritesShortcuts(store, data)
                                 reply(out, 200, JSONObject().put("ok", true)
                                     .put("result", "对方新增收藏 " + fav +
                                         "、快捷 " + sc).toString())
+                                }
                             }
                             else -> reply(out, 400,
                                 JSONObject().put("ok", false)
@@ -1158,8 +1326,14 @@ object NodeServer {
                     .put("error", "没有这个接口").toString())
             }
         } catch (_: Exception) {
+            // 没回复过就明回 500，不让对方干等到超时还以为成功
+            if (replied.get() != true) runCatching {
+                replyError(client.getOutputStream(), 500,
+                    "处理失败，未执行")
+            }
         } finally {
             currentClient.remove()
+            replied.remove()
             try { client.close() } catch (_: Exception) { }
         }
     }

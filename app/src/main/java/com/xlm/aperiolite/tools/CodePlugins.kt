@@ -1238,27 +1238,45 @@ object ScriptEngine {
         private val plugin: CodePlugin,
         private val latch: CountDownLatch,
         private val result: AtomicReference<ToolResult?>,
-        private val logs: MutableList<String>
+        private val logs: MutableList<String>,
+        /** 真正执行过的宿主调用数：超时/停止时判断副作用可能已发生。 */
+        private val hostActivity: AtomicInteger = AtomicInteger(0)
     ) {
         private val callCount = AtomicInteger(0)
         private val perAction = mutableMapOf<String, Int>()
         private var logChars = 0
+        // done/fail 后冻结：setTimeout 里迟到的 host 调用一律拒绝，
+        // 不许脚本报完结果又在后台偷偷产生副作用
+        private val frozen = AtomicBoolean(false)
+        // 宿主能力失败记账：脚本忽略失败继续报成功时降级部分失败。
+        // 唯一例外 read_file 文件不存在——记事本类脚本靠它探有没有
+        // 旧内容，是正常分支，不算失败（仍把 ok=false 给脚本）
+        private val hostFailures = mutableListOf<String>()
+
         @JavascriptInterface
         fun done(json: String) {
-            result.compareAndSet(null, parseResult(json, logs))
+            if (!frozen.compareAndSet(false, true)) return
+            val failures = synchronized(hostFailures) {
+                hostFailures.toList() }
+            result.compareAndSet(null, parseResult(json, logs, failures))
             latch.countDown()
         }
 
         @JavascriptInterface
         fun fail(message: String) {
+            if (!frozen.compareAndSet(false, true)) return
+            val failures = synchronized(hostFailures) {
+                hostFailures.toList() }
             result.compareAndSet(null, ToolResult(false,
                 "代码插件「" + plugin.name + "」运行出错：" +
-                    message.take(200) + "，未完成"))
+                    message.take(200) + "，未完成" +
+                    failureNote(failures)))
             latch.countDown()
         }
 
         @JavascriptInterface
         fun log(message: String) {
+            if (frozen.get()) return
             synchronized(logs) {
                 val line = message.take(200)
                 if (logs.size < 20 && logChars + line.length <= 2_000) {
@@ -1273,6 +1291,10 @@ object ScriptEngine {
 
         @JavascriptInterface
         fun call(action: String, argsJson: String): String {
+            if (frozen.get()) return JSONObject().put("ok", false)
+                .put("text", "脚本已返回结果，宿主调用已冻结，未执行")
+                .toString()
+            hostActivity.incrementAndGet()
             val r = try {
                 val limit = HOST_CALL_LIMITS[action]
                 val used = synchronized(perAction) {
@@ -1294,9 +1316,22 @@ object ScriptEngine {
             } catch (_: Exception) {
                 ToolResult(false, "宿主能力调用失败，未执行")
             }
+            if (!r.ok && !(action == "read_file" &&
+                    r.text.contains("不存在"))) {
+                synchronized(hostFailures) {
+                    if (hostFailures.size < 10) hostFailures +=
+                        CodePluginStore.permissionLabel(action) +
+                            "：" + r.text.take(120)
+                }
+            }
             return JSONObject().put("ok", r.ok).put("text", r.text).toString()
         }
     }
+
+    private fun failureNote(failures: List<String>): String =
+        if (failures.isEmpty()) ""
+        else "\n部分失败：宿主能力失败 " + failures.size + " 项（" +
+            failures.joinToString("；") + "），脚本自报结果未全达成"
 
     private fun capOutput(text: String): String =
         if (text.length <= MAX_OUTPUT_CHARS) text
@@ -1304,26 +1339,49 @@ object ScriptEngine {
             "\n（结果太长，只显示前 " + MAX_OUTPUT_CHARS +
             " 字，共 " + text.length + " 字）"
 
-    private fun parseResult(json: String, logs: List<String>): ToolResult {
+    /**
+     * 脚本返回值不等于系统验证成功：
+     * - {ok:true}（严格布尔）才算脚本明确报成功；
+     * - {ok:false} 报失败；ok 不是布尔值判未确认成功；
+     * - 纯字符串/无 ok 对象等只是脚本自报，标「系统未验证」；
+     * - 无返回（null）、JSON 解析失败判失败，不假装完成；
+     * - 任一宿主能力失败过，整体降级部分失败并附明细，
+     *   脚本忽略失败报成功也不背书。
+     */
+    private fun parseResult(json: String, logs: List<String>,
+                            failures: List<String>): ToolResult {
         val logText = synchronized(logs) {
             if (logs.isEmpty()) "" else "\n日志：" + logs.joinToString("；")
         }
-        return try {
+        val base = try {
             val v = JSONObject("{\"v\":" + json + "}").opt("v")
             when (v) {
-                null, JSONObject.NULL ->
-                    ToolResult(true, "脚本运行完成，无返回" + logText)
-                is String -> ToolResult(true, capOutput(v) + logText)
-                is JSONObject -> {
-                    val ok = if (v.has("ok")) v.optBoolean("ok", true) else true
-                    val text = v.optString("text").ifEmpty { v.toString() }
-                    ToolResult(ok, capOutput(text) + logText)
+                null, JSONObject.NULL -> ToolResult(false,
+                    "脚本没有返回结果，未确认是否完成")
+                is String -> ToolResult(true,
+                    "脚本自报（系统未验证）：" + capOutput(v))
+                is JSONObject -> when {
+                    !v.has("ok") -> ToolResult(true,
+                        "脚本自报（系统未验证）：" + capOutput(
+                            v.optString("text").ifEmpty { v.toString() }))
+                    v.opt("ok") is Boolean && v.optBoolean("ok") -> ToolResult(true, capOutput(
+                        v.optString("text").ifEmpty { "脚本报成功" }))
+                    v.opt("ok") is Boolean && !v.optBoolean("ok") -> ToolResult(false, capOutput(
+                        v.optString("text").ifEmpty { "脚本报失败" }))
+                    else -> ToolResult(false,
+                        "脚本返回的 ok 不是 true/false，未确认成功：" +
+                            capOutput(v.toString().take(300)))
                 }
-                else -> ToolResult(true, capOutput(v.toString()) + logText)
+                else -> ToolResult(true,
+                    "脚本自报（系统未验证）：" + capOutput(v.toString()))
             }
         } catch (_: Exception) {
-            ToolResult(true, capOutput(json) + logText)
+            ToolResult(false, "脚本返回看不懂（不是合法结果），" +
+                "未确认成功：" + capOutput(json.take(300)))
         }
+        return if (failures.isEmpty())
+            ToolResult(base.ok, base.text + logText)
+        else ToolResult(false, base.text + failureNote(failures) + logText)
     }
 
     private fun hostCall(
@@ -1384,9 +1442,21 @@ object ScriptEngine {
             client.newCall(Request.Builder().url(url)
                 .header("User-Agent", "Aperio-script").build()).execute().use { resp ->
                     when {
-                        resp.isSuccessful -> ToolResult(true,
-                            SharedHttp.limitedTruncate(resp, 64 * 1024)
-                                .take(20_000))
+                        resp.isSuccessful -> {
+                            val declared = resp.body?.contentLength() ?: -1L
+                            val raw = SharedHttp.limitedTruncate(
+                                resp, 64 * 1024)
+                            val text = raw.take(20_000)
+                            if (text.isEmpty()) ToolResult(false,
+                                "网页返回空内容，未读到东西")
+                            else ToolResult(true, text +
+                                if (declared > 64 * 1024 ||
+                                    raw.length > 20_000 ||
+                                    raw.toByteArray(Charsets.UTF_8).size >=
+                                        64 * 1024)
+                                    "\n（网页内容太长，只读了前一段，已截断）"
+                                else "")
+                        }
                         resp.code in 300..399 -> ToolResult(false,
                             "网页跳转到 " +
                                 (resp.header("Location")?.take(200)
@@ -1408,6 +1478,11 @@ object ScriptEngine {
         val safeName = rawName.replace(Regex("[^A-Za-z0-9._-]"), "_").take(60)
         if (safeName.isEmpty() || safeName == "." || safeName == "..")
             return ToolResult(false, "文件名不对，未执行")
+        // 清洗改名明说：a/b.txt 与 a_b.txt 会撞同一个文件，
+        // 脚本必须知道实际落的是哪个名字
+        val renamedNote = if (safeName != rawName)
+            "（文件名已改：原「" + rawName.take(60) +
+                "」→「" + safeName + "」）" else ""
         val dir = File(ctx.filesDir,
             "code-plugins/" + CodePluginStore.toolNameEn(plugin.id))
         val file = File(dir, safeName)
@@ -1433,19 +1508,28 @@ object ScriptEngine {
                     return ToolResult(false,
                         "脚本文件总大小超 1MB，未写入")
                 file.writeText(raw)
-                ToolResult(true, "已写入脚本文件 " + safeName)
+                // 写后回读校验：写没写全以盘上内容为准
+                val back = runCatching { file.readText() }.getOrNull()
+                if (back != raw) ToolResult(false,
+                    "脚本文件 " + safeName + " 没写完整，未确认写入" +
+                        renamedNote)
+                else ToolResult(true, "已写入脚本文件 " + safeName +
+                    "（" + raw.length + " 字，已回读校验）" + renamedNote)
             } else {
                 when {
                     !file.exists() ->
-                        ToolResult(false, "脚本文件 " + safeName + " 不存在")
+                        ToolResult(false, "脚本文件 " + safeName +
+                            " 不存在" + renamedNote)
                     file.length() > 200_000 ->
                         ToolResult(false,
                             "脚本文件 " + safeName + " 太大，未读取")
                     else -> {
                         val text = file.readText()
                         ToolResult(true, text.take(20_000) +
-                            if (text.length > 20_000)
-                                "\n（只显示前 2 万字）" else "")
+                            (if (text.length > 20_000)
+                                "\n（只显示前 2 万字，共 " +
+                                    text.length + " 字）" else "") +
+                            renamedNote)
                     }
                 }
             }
@@ -1552,6 +1636,13 @@ object ScriptEngine {
         val latch = CountDownLatch(1)
         val result = AtomicReference<ToolResult?>(null)
         val logs = mutableListOf<String>()
+        val hostActivity = AtomicInteger(0)
+        fun sideEffectNote(): String =
+            if (hostActivity.get() > 0)
+                "。脚本已调用宿主能力 " + hostActivity.get() +
+                    " 次，副作用可能已发生（打开应用/写文件/设提醒等），" +
+                    "未确认完成，别直接重试，先核对"
+            else "，未完成"
         val finished = AtomicBoolean(false)
         var webView: WebView? = null
         val main = Handler(Looper.getMainLooper())
@@ -1564,7 +1655,8 @@ object ScriptEngine {
         }
         val unregisterStop = Stop.addListener {
             result.compareAndSet(null, ToolResult(false,
-                "已停止，代码插件「" + plugin.name + "」未完成"))
+                "已停止，代码插件「" + plugin.name + "」" +
+                    sideEffectNote()))
             destroy(); latch.countDown()
         }
         main.post {
@@ -1577,7 +1669,8 @@ object ScriptEngine {
                 wv.settings.allowContentAccess = false
                 wv.settings.blockNetworkLoads = true
                 wv.addJavascriptInterface(
-                    Bridge(ctx.applicationContext, plugin, latch, result, logs),
+                    Bridge(ctx.applicationContext, plugin, latch, result,
+                        logs, hostActivity),
                     "AP2Host")
                 val started = AtomicBoolean(false)
                 wv.webViewClient = object : WebViewClient() {
@@ -1601,7 +1694,7 @@ object ScriptEngine {
         destroy()
         if (!done) return ToolResult(false,
             "代码插件「" + plugin.name + "」运行超过 " +
-                (timeoutMs / 1000) + " 秒，已停掉，未完成")
+                (timeoutMs / 1000) + " 秒，已停掉" + sideEffectNote())
         finished.set(true)
         return result.get() ?: ToolResult(false,
             "代码插件「" + plugin.name + "」没有返回结果，未完成")

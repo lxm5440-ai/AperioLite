@@ -448,10 +448,15 @@ object WorkflowTools {
             missedWf = updated
         }
         val wf = missedWf ?: return
-        if (wf.enabled && wf.nextAt > 0) scheduleOne(ctx, wf, token)
+        var schedNote = ""
+        if (wf.enabled && wf.nextAt > 0) {
+            val (schedOk, schedMsg) = scheduleOne(ctx, wf, token)
+            if (!schedOk) schedNote = "；下一次定时没排上：" + schedMsg
+        }
         notifyResult(ctx, wf, "工作流「${wf.name}」错过了",
             "原定 " + fmtAt(scheduledAt) + " 触发，迟到超过 2 小时，未补跑。" +
-                if (wf.nextAt > 0) "下次 " + fmtAt(wf.nextAt) else "一次性工作流已停用")
+                (if (wf.nextAt > 0) "下次 " + fmtAt(wf.nextAt)
+                 else "一次性工作流已停用") + schedNote)
     }
 
     /**
@@ -460,10 +465,11 @@ object WorkflowTools {
      * 返回给调用方明说的结果文本。
      */
     internal fun claimAndRun(ctx: Context, id: String, scheduledAt: Long,
-                             manual: Boolean): String {
+                             manual: Boolean): Pair<Boolean, String> {
         val app = ctx.applicationContext
         synchronized(runningIds) {
-            if (id in runningIds) return "这个工作流正在运行，等它跑完再试，未重复执行"
+            if (id in runningIds) return false to
+                "这个工作流正在运行，等它跑完再试，未重复执行"
             runningIds += id
         }
         try {
@@ -502,13 +508,14 @@ object WorkflowTools {
                 d.workflows[i] = updated
                 claimed = updated
             }
-            if (saved == null) return "工作流状态没存上，未执行，稍后再试"
+            if (saved == null) return false to
+                "工作流状态没存上，未执行，稍后再试"
             if (reject == "missed") {
                 markMissed(app, id, scheduledAt)
-                return "迟到超过 2 小时，未补跑，已通知并排下一次"
+                return false to "迟到超过 2 小时，未补跑，已通知并排下一次"
             }
-            if (reject.isNotEmpty()) return reject
-            val wf = claimed ?: return "工作流不存在，未执行"
+            if (reject.isNotEmpty()) return false to reject
+            val wf = claimed ?: return false to "工作流不存在，未执行"
             // 用户把工作流插件包关了/删了：尊重开关，不偷偷跑
             val store = Store(app)
             if (PACK_ID in store.pluginDisabled() ||
@@ -516,25 +523,32 @@ object WorkflowTools {
                 val msg = "工作流插件包已关闭，未执行（设置→插件里打开「定时工作流」）"
                 saveLastResult(app, id, msg)
                 if (!manual) notifyResult(app, wf, "工作流「${wf.name}」未执行", msg)
-                return msg
+                return false to msg
             }
-            // 先排下一次再执行：执行中途被杀，下一次也不丢
-            if (!manual && wf.enabled && wf.nextAt > 0)
-                scheduleOne(app, wf, token)
+            // 先排下一次再执行：执行中途被杀，下一次也不丢；
+            // 排不上必须进结果，不能通知「完成」装没事
+            var scheduleNote = ""
+            if (!manual && wf.enabled && wf.nextAt > 0) {
+                val (schedOk, schedMsg) = scheduleOne(app, wf, token)
+                if (!schedOk) scheduleNote =
+                    "\n下一次定时没排上：" + schedMsg +
+                        "（打开 Aperio 会自动恢复排期）"
+            }
             val lateMin = if (!manual && scheduledAt > 0)
                 (now - scheduledAt) / 60000 else 0L
-            val summary = executeCommands(app, wf)
+            val (commandsOk, summary) = executeCommands(app, wf)
             val head = when {
                 manual -> "工作流「${wf.name}」立即运行"
                 lateMin >= 5 -> "工作流「${wf.name}」补跑（迟到约 $lateMin 分钟）"
                 else -> "工作流「${wf.name}」已运行"
             }
-            val full = head + "：\n" + summary
+            val full = head + "：\n" + summary + scheduleNote
             saveLastResult(app, id, full.take(1000))
             if (!manual) notifyResult(app, wf,
-                if ("✗" in summary) "工作流「${wf.name}」有失败"
+                if (!commandsOk || scheduleNote.isNotEmpty())
+                    "工作流「${wf.name}」有失败"
                 else "工作流「${wf.name}」完成", full)
-            return full
+            return (commandsOk && scheduleNote.isEmpty()) to full
         } finally {
             synchronized(runningIds) { runningIds -= id }
         }
@@ -553,7 +567,8 @@ object WorkflowTools {
      * 进程刚被闹钟拉起时插件注册表是空的，先恢复注册（尊重用户开关）。
      * 单条超时 90 秒：超时明说并停下后面的，不排队假装继续。
      */
-    private fun executeCommands(ctx: Context, wf: WorkflowDef): String {
+    private fun executeCommands(ctx: Context, wf: WorkflowDef):
+            Pair<Boolean, String> {
         if (PluginRegistry.activeTools().isEmpty()) {
             val hostCode = runCatching {
                 ctx.packageManager.getPackageInfo(ctx.packageName, 0)
@@ -597,7 +612,8 @@ object WorkflowTools {
                         r.text.replace("\n", " ").take(200)
                 } catch (_: TimeoutException) {
                     future.cancel(true)
-                    lines += "✗ $cmd：超过 ${COMMAND_TIMEOUT_SEC} 秒没跑完，已停下"
+                    lines += "✗ $cmd：超过 ${COMMAND_TIMEOUT_SEC} 秒没跑完，" +
+                        "未确认是否完成（可能仍在后台执行）"
                     if (idx < wf.commands.lastIndex)
                         lines += "后面的 " + (wf.commands.size - idx - 1) +
                             " 条未执行"
@@ -609,7 +625,8 @@ object WorkflowTools {
         } finally {
             exec.shutdownNow()
         }
-        return lines.joinToString("\n")
+        return lines.none { it.startsWith("✗") } to
+            lines.joinToString("\n")
     }
 
     internal fun notifyResult(ctx: Context, wf: WorkflowDef,
@@ -664,7 +681,6 @@ private fun splitCommands(raw: String): List<String> =
     raw.split(Regex("[；;、\\n]|然后"))
         .map { it.trim().trim('。', '，', ',', ' ') }
         .filter { it.isNotEmpty() }
-        .map { it.take(WorkflowPlanStore.MAX_COMMAND_CHARS) }
 
 /** 工作流工具：创建/列出/启停/删除/立即运行，定时触发一组直达指令。 */
 class WorkflowTool : Tool {
@@ -754,6 +770,12 @@ class WorkflowTool : Tool {
         val commands = splitCommands(tail)
         if (commands.isEmpty()) return Parsed(Act.CREATE,
             error = "没听清要执行什么指令，未创建")
+        commands.firstOrNull {
+            it.length > WorkflowPlanStore.MAX_COMMAND_CHARS
+        }?.let { return Parsed(Act.CREATE, error =
+            "有一条指令太长（" + it.length + " 字，上限 " +
+                WorkflowPlanStore.MAX_COMMAND_CHARS +
+                " 字），拆短再说，未创建") }
         if (commands.size > WorkflowPlanStore.MAX_COMMANDS)
             return Parsed(Act.CREATE, error = "一组最多 " +
                 WorkflowPlanStore.MAX_COMMANDS + " 条指令，这次有 " +
@@ -893,10 +915,13 @@ class WorkflowTool : Tool {
         val (ok, note) = WorkflowTools.scheduleOne(ctx, wf, token)
         if (!ok) {
             // 排不上就撤掉刚建的，不留一个永远不触发的假工作流
-            WorkflowPlanStore.update(ctx) { d ->
+            val rolled = WorkflowPlanStore.update(ctx) { d ->
                 d.workflows.removeAll { it.id == wf.id }
             }
-            return ToolResult(false, "工作流「${wf.name}」没排上定时：$note，未创建")
+            return ToolResult(false, "工作流「${wf.name}」没排上定时：$note，" +
+                if (rolled == null)
+                    "且回滚没存上，工作流可能还在，去工作流列表删掉它"
+                else "未创建")
         }
         return ToolResult(true,
             "工作流「${wf.name}」已创建：" + wf.repeatLabel + " " +
@@ -926,13 +951,18 @@ class WorkflowTool : Tool {
                     "重新创建一条，未启用")
         }
         var token = ""
+        var changed = false
         val saved = WorkflowPlanStore.update(ctx) { d ->
             token = d.token
             val i = d.workflows.indexOfFirst { it.id == wf.id }
-            if (i >= 0) d.workflows[i] =
-                d.workflows[i].copy(enabled = enable, nextAt = nextAt)
+            if (i >= 0) {
+                d.workflows[i] =
+                    d.workflows[i].copy(enabled = enable, nextAt = nextAt)
+                changed = true
+            }
         }
-        if (saved == null) return ToolResult(false, "没存上，未操作，稍后再试")
+        if (saved == null || !changed)
+            return ToolResult(false, "没存上或工作流已不存在，未操作，稍后再试")
         return if (enable) {
             val (ok, note) = WorkflowTools.scheduleOne(
                 ctx, wf.copy(enabled = true, nextAt = nextAt), token)
@@ -950,12 +980,12 @@ class WorkflowTool : Tool {
     private fun delete(ctx: Context, name: String): ToolResult {
         val (found, err) = find(ctx, name)
         val wf = found ?: return ToolResult(false, err)
-        var token = ""
+        var removed = false
         val saved = WorkflowPlanStore.update(ctx) { d ->
-            token = d.token
-            d.workflows.removeAll { it.id == wf.id }
+            removed = d.workflows.removeAll { it.id == wf.id }
         }
-        if (saved == null) return ToolResult(false, "没存上，未删除，稍后再试")
+        if (saved == null || !removed)
+            return ToolResult(false, "没存上或工作流已不存在，未删除，稍后再试")
         WorkflowTools.cancelAlarm(ctx, wf)
         return ToolResult(true, "工作流「${wf.name}」已删除，定时已取消")
     }
@@ -963,10 +993,9 @@ class WorkflowTool : Tool {
     private fun runNow(ctx: Context, name: String): ToolResult {
         val (found, err) = find(ctx, name)
         val wf = found ?: return ToolResult(false, err)
-        val out = WorkflowTools.claimAndRun(ctx, wf.id, 0L, manual = true)
-        return ToolResult("✗" !in out &&
-            !out.startsWith("这个工作流正在运行") &&
-            !out.startsWith("工作流插件包已关闭"), out)
+        val (ok, out) = WorkflowTools.claimAndRun(ctx, wf.id, 0L,
+            manual = true)
+        return ToolResult(ok, out)
     }
 }
 
@@ -1005,8 +1034,7 @@ class LongPlanTool : Tool {
             "(?:加一步|加步骤|新增一步|添加一步)[：:]?\\s*(.+)$",
             RegexOption.DOT_MATCHES_ALL).matchEntire(s)?.let { m ->
             return Parsed(Act.ADD_STEP, m.groupValues[1].trim(),
-                stepText = m.groupValues[2].trim()
-                    .take(WorkflowPlanStore.MAX_STEP_CHARS))
+                stepText = m.groupValues[2].trim())
         }
         // 推进：完成计划「搬家」第1步 / 计划「搬家」完成第2步 /
         // 计划「搬家」下一步完成 / 完成计划步骤 搬家 第1步
@@ -1076,10 +1104,15 @@ class LongPlanTool : Tool {
             .removeSuffix("步骤").trim()
             .trim('「', '」', '『', '』', '"', '\'', ' ')
         val steps = splitCommands(rest.substring(colon + 1))
-            .map { it.take(WorkflowPlanStore.MAX_STEP_CHARS) }
         if (title.isEmpty()) title = "长任务"
         if (steps.isEmpty()) return Parsed(Act.CREATE, error =
             "没听清步骤。说法：建计划 搬家：打包；找车；退租，未创建")
+        steps.firstOrNull {
+            it.length > WorkflowPlanStore.MAX_STEP_CHARS
+        }?.let { return Parsed(Act.CREATE, error =
+            "有一步太长（" + it.length + " 字，上限 " +
+                WorkflowPlanStore.MAX_STEP_CHARS +
+                " 字），拆短再说，未创建") }
         if (steps.size > WorkflowPlanStore.MAX_STEPS) return Parsed(
             Act.CREATE, error = "一个计划最多 " +
                 WorkflowPlanStore.MAX_STEPS + " 步，这次有 " +
@@ -1248,22 +1281,32 @@ class LongPlanTool : Tool {
     private fun addStep(ctx: Context, p: Parsed): ToolResult {
         if (p.stepText.isBlank())
             return ToolResult(false, "没听清要加什么步骤，未添加")
+        if (p.stepText.length > WorkflowPlanStore.MAX_STEP_CHARS)
+            return ToolResult(false, "这一步太长（" + p.stepText.length +
+                " 字，上限 " + WorkflowPlanStore.MAX_STEP_CHARS +
+                " 字），拆短再说，未添加")
         val (found, err) = find(ctx, p.title, activeOnly = true)
         val plan = found ?: return ToolResult(false, err)
         if (plan.steps.size >= WorkflowPlanStore.MAX_STEPS)
             return ToolResult(false, "计划「${plan.title}」已满 " +
                 WorkflowPlanStore.MAX_STEPS + " 步，未添加")
         val now = System.currentTimeMillis()
+        var updated: LongPlan? = null
         val saved = WorkflowPlanStore.update(ctx) { d ->
             val i = d.plans.indexOfFirst { it.id == plan.id }
-            if (i >= 0) d.plans[i] = d.plans[i].copy(
-                steps = d.plans[i].steps + PlanStep(p.stepText),
-                updatedAt = now)
+            if (i >= 0) {
+                updated = d.plans[i].copy(
+                    steps = d.plans[i].steps + PlanStep(p.stepText),
+                    updatedAt = now)
+                d.plans[i] = updated!!
+            }
         }
-        if (saved == null) return ToolResult(false, "没存上，未添加，稍后再试")
-        return ToolResult(true, "已给计划「${plan.title}」加一步：「" +
-            p.stepText + "」，共 " + (plan.steps.size + 1) + " 步，进度 " +
-            plan.doneCount + "/" + (plan.steps.size + 1))
+        val u = updated
+        if (saved == null || u == null)
+            return ToolResult(false, "没存上或计划已不存在，未添加，稍后再试")
+        return ToolResult(true, "已给计划「${u.title}」加一步：「" +
+            p.stepText + "」，共 " + u.steps.size + " 步，进度 " +
+            u.progressLabel)
     }
 
     private fun finish(ctx: Context, title: String,
@@ -1278,12 +1321,17 @@ class LongPlanTool : Tool {
                 plan.nextStep!!.text + "），没假装完成；" +
                 "做完再说完成，或说「取消计划「${plan.title}」」")
         val now = System.currentTimeMillis()
+        var changed = false
         val saved = WorkflowPlanStore.update(ctx) { d ->
             val i = d.plans.indexOfFirst { it.id == plan.id }
-            if (i >= 0) d.plans[i] = d.plans[i].copy(
-                status = status, updatedAt = now, finishedAt = now)
+            if (i >= 0) {
+                d.plans[i] = d.plans[i].copy(
+                    status = status, updatedAt = now, finishedAt = now)
+                changed = true
+            }
         }
-        if (saved == null) return ToolResult(false, "没存上，未操作，稍后再试")
+        if (saved == null || !changed)
+            return ToolResult(false, "没存上或计划已不存在，未操作，稍后再试")
         return ToolResult(true, if (status == "DONE")
             "计划「${plan.title}」已完成，进度 " + plan.progressLabel
         else "计划「${plan.title}」已取消，进度停在 " + plan.progressLabel)
@@ -1292,10 +1340,12 @@ class LongPlanTool : Tool {
     private fun delete(ctx: Context, title: String): ToolResult {
         val (found, err) = find(ctx, title)
         val plan = found ?: return ToolResult(false, err)
+        var removed = false
         val saved = WorkflowPlanStore.update(ctx) { d ->
-            d.plans.removeAll { it.id == plan.id }
+            removed = d.plans.removeAll { it.id == plan.id }
         }
-        if (saved == null) return ToolResult(false, "没存上，未删除，稍后再试")
+        if (saved == null || !removed)
+            return ToolResult(false, "没存上或计划已不存在，未删除，稍后再试")
         return ToolResult(true, "计划「${plan.title}」已删除")
     }
 }

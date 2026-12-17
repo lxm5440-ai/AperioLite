@@ -25,13 +25,15 @@ data class CapabilityItem(val name: String, val ready: Boolean, val note: String
  * 直达工具、办事通道、账号、语音输入、悬浮窗、插件。
  * 结果缓存 5 分钟，开关/权限变化后由界面层 invalidate，不拖慢任务。
  */
+private val CAPABILITY_NEWLINE_RE = Regex("[\\r\\n]+")
+
 object CapabilityScanner {
     private const val CACHE_MS = 5 * 60 * 1000L
     @Volatile private var cachedAt = 0L
     private var cached: List<CapabilityItem> = emptyList()
-    private var cachedKey = ""
+    private var cachedKey = 0
 
-    fun invalidate() { cachedAt = 0L; cachedKey = "" }
+    fun invalidate() { cachedAt = 0L; cachedKey = 0 }
 
     @Synchronized
     fun scan(
@@ -40,13 +42,40 @@ object CapabilityScanner {
         accountNotes: List<CapabilityItem> = emptyList(),
         force: Boolean = false
     ): List<CapabilityItem> {
-        // 缓存必须认入参：工具清单/账号说明变了就重扫，不能拿旧结果糊弄新状态
-        val key = tools.joinToString(",") { it.safe().nameEn } + "|" +
-            accountNotes.joinToString(",") { it.name + "=" + it.ready }
+        // 缓存必须认入参：工具清单/账号说明变了就重扫，不能拿旧
+        // 结果糊弄新状态。键用滚动哈希，不拼上百个工具名的长串。
+        var key = tools.size
+        for (tool in tools) {
+            val t = tool.safe()
+            key = key * 31 + t.nameEn.hashCode()
+            key = key * 31 + if (t.available()) 1 else 0
+            key = key * 31 + t.description.hashCode()
+        }
+        for (note in accountNotes) {
+            key = key * 31 + note.name.hashCode()
+            key = key * 31 + if (note.ready) 1 else 0
+            key = key * 31 + note.note.hashCode()
+        }
+        // 通道/语音/悬浮窗/插件开关变化也要作废缓存，不能只认
+        // 工具名拿 5 分钟前的状态糊弄（探测都是只读轻量检查）
+        val channelProbe = try {
+            ChannelPolicy.probe(ctx)
+        } catch (_: Exception) { emptyList() }
+        for (ch in channelProbe) {
+            key = key * 31 + ch.channel.label.hashCode()
+            key = key * 31 + if (ch.ready) 1 else 0
+            key = key * 31 + ch.note.hashCode()
+        }
+        key = key * 31 + if (try {
+                SpeechRecognizer.isRecognitionAvailable(ctx)
+            } catch (_: Exception) { false }) 1 else 0
+        key = key * 31 + if (OverlayReserve.canDraw(ctx)) 1 else 0
+        for (tool in PluginRegistry.activeTools())
+            key = key * 31 + tool.safe().nameEn.hashCode()
         val now = System.currentTimeMillis()
         if (!force && cached.isNotEmpty() && key == cachedKey &&
             now - cachedAt < CACHE_MS) return cached
-        val items = mutableListOf<CapabilityItem>()
+        val items = ArrayList<CapabilityItem>(tools.size + 8)
         tools.forEach { raw ->
             val t = raw.safe()
             val ok = t.available()
@@ -54,12 +83,10 @@ object CapabilityScanner {
                 if (ok) t.description else "当前不可用")
         }
         // 单个探测抛异常只少报这一项，不拖垮整次扫描
-        try {
-            ChannelPolicy.probe(ctx).forEach {
-                items += CapabilityItem("通道·${it.channel.label}", it.ready, it.note)
-            }
-        } catch (_: Exception) {
+        if (channelProbe.isEmpty()) {
             items += CapabilityItem("通道", false, "通道状态探测失败")
+        } else channelProbe.forEach {
+            items += CapabilityItem("通道·${it.channel.label}", it.ready, it.note)
         }
         items += accountNotes
         val voiceOk = try { SpeechRecognizer.isRecognitionAvailable(ctx) } catch (_: Exception) { false }
@@ -71,7 +98,9 @@ object CapabilityScanner {
         val pluginTools = PluginRegistry.activeTools()
         items += CapabilityItem("插件", pluginTools.isNotEmpty(),
             if (pluginTools.isEmpty()) "暂无已启用插件"
-            else "已启用工具：" + pluginTools.joinToString("、") { it.safe().name })
+            else "已启用 " + pluginTools.size + " 个工具：" +
+                pluginTools.take(12).joinToString("、") { it.safe().name } +
+                if (pluginTools.size > 12) " 等" else "")
         cached = items; cachedAt = now; cachedKey = key
         return items
     }
@@ -88,13 +117,32 @@ object CapabilityScanner {
             "不要写「工具·…」，不要声称正在搜索、打开应用或执行。" +
             "用户要办事或查实时信息时，明说当前模型办不了，请他说直达触发词" +
             "（如「搜索…」「打开…」「查看附近的酒店」）或切换支持工具的模型。"
-        fun clean(n: String) = n.replace(Regex("[\\r\\n]+"), " ").take(40)
-        val ready = items.filter { it.ready }.map { clean(it.name) }
-        val notReady = items.filter { !it.ready }.map { clean(it.name) }
-        return "本机当前可用能力：" + ready.joinToString("、").ifEmpty { "无" } +
-            "。暂不可用：" + notReady.joinToString("、").ifEmpty { "无" } +
-            "。需要工具时只能通过接口 tool_calls 真调用，禁止在正文写工具名冒充调用；" +
-            "不可用的不要假装能办，说明卡在哪、怎么开启。"
+        // 工具清单已经在接口 tools 参数里逐个给了，系统提示再列
+        // 一遍上百个中文名纯属重复占上下文，还给模型正文仿冒
+        // 「工具·…」提供素材。这里只报数量、通道/账号等非工具
+        // 能力和暂不可用项，模型照 tools 参数真调用。
+        var readyTools = 0
+        val readyOther = mutableListOf<String>()
+        val notReady = mutableListOf<String>()
+        for (item in items) {
+            val name = item.name.replace(CAPABILITY_NEWLINE_RE, " ")
+                .take(40)
+            when {
+                item.ready && name.startsWith("工具·") -> readyTools++
+                item.ready -> readyOther += name
+                else -> notReady += name
+            }
+        }
+        return "本机可用工具 " + readyTools +
+            " 个，已在接口工具清单中给出；其他可用能力：" +
+            readyOther.joinToString("、").ifEmpty { "无" } +
+            "。暂不可用：" +
+            notReady.take(12).joinToString("、").ifEmpty { "无" } +
+            (if (notReady.size > 12)
+                " 等 " + notReady.size + " 项" else "") +
+            "。需要工具时只能通过接口 tool_calls 真调用，" +
+            "禁止在正文写工具名冒充调用；不可用的不要假装能办，" +
+            "说明卡在哪、怎么开启。"
     }
 }
 
@@ -123,15 +171,51 @@ object OverlayReserve {
  * 不让一个禁止级插件挡住本来能办的核心工具。
  */
 object DirectRouter {
-    fun route(text: String, tools: List<Tool>): Tool? {
+    private val NEGATIVE_WORDS =
+        listOf("不要", "别", "不用", "不喜欢", "不想", "禁止", "不许")
+    // 这些含否定字但不是禁止办事，先摘掉再判
+    private val NEGATIVE_EXCEPTIONS =
+        listOf("不要紧", "别担心", "别忘了", "别忘记", "不用谢",
+            "不客气", "别客气")
+    private val PART_SPLIT_RE =
+        Regex("[；;。\\n，,、]|然后|接着|顺便|还有")
+
+    fun route(text: String, tools: List<Tool>): Tool? =
+        routePrepared(text, prepare(tools))
+
+    /** 可用工具只筛一次：一句话多段直达共用，不每段重扫可用性。 */
+    private fun prepare(tools: List<Tool>): List<Tool> =
+        tools.mapNotNull { raw ->
+            val tool = raw.safe()
+            if (tool.available()) tool else null
+        }
+
+    private fun routePrepared(text: String,
+                              prepared: List<Tool>): Tool? {
         val t = text.trim()
         if (t.isEmpty() || t.length > 2000) return null
-        if (listOf("不要", "别", "不用", "不喜欢", "不想").any { t.startsWith(it) }) {
-            return null
+        // 否定不只在句首：「打开微信，不要删除文件」整句直达会
+        // 误办被否定的那件。句中出现否定词就整句不直达，落回
+        // 模型/自动路由理解；「别忘了打开微信」这类例外先摘掉。
+        var negCheck = t
+        for (ex in NEGATIVE_EXCEPTIONS)
+            negCheck = negCheck.replace(ex, "")
+        if (NEGATIVE_WORDS.any { it in negCheck }) return null
+        // 单次扫描定优先级，与旧「SAFE 在前、其余注册顺序」一致：
+        // 第一个 SAFE 命中即定，不再扫后面上百个工具；没 SAFE
+        // 用第一个非禁止命中；全是禁止才返回禁止让界面明说拒绝。
+        var firstNonBlock: Tool? = null
+        var firstBlock: Tool? = null
+        for (tool in prepared) {
+            if (!tool.match(t)) continue
+            when (tool.risk) {
+                Risk.SAFE -> return tool
+                Risk.BLOCK -> if (firstBlock == null) firstBlock = tool
+                Risk.CONFIRM ->
+                    if (firstNonBlock == null) firstNonBlock = tool
+            }
         }
-        val hits = tools.map { it.safe() }.filter { it.available() && it.match(t) }
-        val sorted = hits.sortedBy { if (it.risk == Risk.SAFE) 0 else 1 }
-        return sorted.firstOrNull { it.risk != Risk.BLOCK } ?: sorted.firstOrNull()
+        return firstNonBlock ?: firstBlock
     }
 
     /**
@@ -141,20 +225,37 @@ object DirectRouter {
      * 调用方退回单工具 route(整句)，不把搜索词/长句误拆。
      * 上限由执行队列封顶并明说，这里不先吞掉。
      */
-    fun routeAll(text: String, tools: List<Tool>): List<Pair<Tool, String>> {
+    fun routeAll(text: String, tools: List<Tool>): List<Pair<Tool, String>> =
+        routeAllInternal(text, tools).first
+
+    /** routeAll 里被合并掉的重复件数，调用方在标注里明说。 */
+    fun routeAllDuplicateCount(text: String, tools: List<Tool>): Int =
+        routeAllInternal(text, tools).second
+
+    private fun routeAllInternal(text: String, tools: List<Tool>):
+        Pair<List<Pair<Tool, String>>, Int> {
         val t = text.trim()
-        if (t.isEmpty() || t.length > 2000) return emptyList()
-        val parts = t.split(
-            Regex("[；;。\\n，,、]|然后|接着|顺便|还有"))
+        if (t.isEmpty() || t.length > 2000) return emptyList<Pair<Tool, String>>() to 0
+        val rawParts = t.split(PART_SPLIT_RE)
             .map { it.trim().trim('，', ',', '、', '；', ';', ' ', '。')
                 .removePrefix("再").trim() }
-            .filter { it.length >= 2 }
-        if (parts.size < 2) return emptyList()
-        val hits = parts.map { p -> route(p, tools)?.let { it to p } }
-        if (hits.any { it == null }) return emptyList()
-        val distinct = hits.filterNotNull()
-            .distinctBy { it.first.nameEn to it.second }
-        return if (distinct.size >= 2) distinct else emptyList()
+        // 一字短段（如「查电量，删」）不许静默吞掉：有这种段就
+        // 整句不走多件直达，退回单件/模型处理并明说
+        if (rawParts.any { it.length == 1 })
+            return emptyList<Pair<Tool, String>>() to 0
+        val parts = rawParts.filter { it.length >= 2 }
+        if (parts.size < 2) return emptyList<Pair<Tool, String>>() to 0
+        val prepared = prepare(tools)
+        val hits = parts.map { p ->
+            routePrepared(p, prepared)?.let { it to p }
+        }
+        if (hits.any { it == null })
+            return emptyList<Pair<Tool, String>>() to 0
+        val all = hits.filterNotNull()
+        val distinct = all.distinctBy { it.first.nameEn to it.second }
+        if (distinct.size < 2)
+            return emptyList<Pair<Tool, String>>() to 0
+        return distinct to (all.size - distinct.size)
     }
 }
 
@@ -331,6 +432,14 @@ object Stop {
 
     fun unbindCurrent() { bound.remove() }
 
+    /** 当前线程绑定的令牌（嵌套工具执行保存/恢复外层用）。 */
+    fun boundToken(): Long? = bound.get()
+
+    /** 嵌套执行结束恢复外层令牌；外层没绑就清掉，不串任务。 */
+    fun restoreBound(token: Long?) {
+        if (token == null) bound.remove() else bound.set(token)
+    }
+
     /** 本线程的任务是否该停：已点停止，或令牌已被新任务取代。没绑令牌时只看布尔。 */
     fun shouldAbort(): Boolean {
         if (stopped) return true
@@ -352,25 +461,39 @@ object Stop {
  * 进度不许串进新任务；没挂 listener 时 report 是空操作。
  */
 object ToolProgress {
-    @Volatile private var listener: ((String) -> Unit)? = null
-    @Volatile private var token: Long = -1L
+    private data class Listener(val token: Long,
+                                val callback: (String) -> Unit)
+
+    private val listeners = CopyOnWriteArrayList<Listener>()
 
     /** 界面层执行工具前挂上；返回注销函数，执行完必须注销。 */
     fun listen(onProgress: (String) -> Unit): () -> Unit {
-        token = Stop.generation
-        listener = onProgress
-        return {
-            if (listener === onProgress) {
-                listener = null; token = -1L
-            }
-        }
+        val listener = Listener(Stop.generation, onProgress)
+        listeners += listener
+        return { listeners -= listener }
     }
 
     fun report(text: String) {
         if (Stop.shouldAbort()) return
-        val l = listener ?: return
-        if (token != Stop.generation) return
-        try { l(text) } catch (_: Exception) { }
+        // 进度是任意插件文本：压成一行封顶；冒充直达标注/已办成
+        // 的进度不许上屏（进度不是结果），换成中性说法
+        val clean = text.replace(Regex("[\\r\\n]+"), " ")
+            .trim().take(120)
+        if (clean.isEmpty()) return
+        val shown = if (com.xlm.aperiolite.data.FakeToolCallGuard
+                .hasDirectLabel(clean) ||
+            com.xlm.aperiolite.data.FakeToolCallGuard
+                .containsCompletionClaim(clean))
+            "正在执行工具…" else clean
+        // 只报给本任务的监听者：以前全局只有一个 listener，
+        // 主聊天/通话/唤醒窗同时挂时后挂的顶掉先挂的，
+        // 进度串到别的界面、原界面对着「正在做」干等。
+        // 执行线程绑了任务令牌就按令牌对，没绑才按当前代次。
+        val token = Stop.boundToken() ?: Stop.generation
+        for (listener in listeners) {
+            if (listener.token != token) continue
+            try { listener.callback(shown) } catch (_: Exception) { }
+        }
     }
 }
 
@@ -403,6 +526,20 @@ object PluginRegistry {
     private val plugins = mutableListOf<Entry>()
     private val enabled = mutableSetOf<String>()
     private val nameEnPattern = Regex("[a-zA-Z0-9_-]{1,64}")
+    // 注册查重集合随注册/删除增量维护：启动注册几十个包时
+    // 不再每包把已注册上百个工具全表 flatMap 扫两遍。
+    private val registeredIds = mutableSetOf<String>()
+    private val registeredNameEn = mutableSetOf<String>()
+    private val registeredNames = mutableSetOf<String>()
+    private val defaultNameEn by lazy {
+        defaultTools().map { it.nameEn }.toSet()
+    }
+    private val defaultNames by lazy {
+        defaultTools().map { it.name }.toSet()
+    }
+    // 已启用工具清单缓存：路由/扫描/清单生成高频调用，
+    // 注册、删除、开关变化时才重建。
+    private var activeCache: List<Tool>? = null
 
     @Synchronized
     fun register(
@@ -415,7 +552,7 @@ object PluginRegistry {
             return ToolResult(false, "插件「${manifest.name}」接口版本不兼容，未加载")
         if (hostVersionCode < manifest.minHostVersionCode)
             return ToolResult(false, "插件「${manifest.name}」需要更新的 Aperio，未加载")
-        if (plugins.any { it.manifest.id == manifest.id })
+        if (manifest.id in registeredIds)
             return ToolResult(false, "插件「${manifest.name}」已注册，未重复加载")
         // 单个插件坏不拖垮全应用：tools() 抛异常只拒这个插件
         val newTools = try { plugin.tools().map { it.safe() } } catch (_: Exception) {
@@ -423,38 +560,57 @@ object PluginRegistry {
         }
         if (newTools.any { it.name.isBlank() || !nameEnPattern.matches(it.nameEn) })
             return ToolResult(false, "插件「${manifest.name}」有工具名字不合规，整包未加载")
-        if (newTools.map { it.nameEn }.distinct().size != newTools.size)
+        if (newTools.map { it.nameEn }.distinct().size != newTools.size ||
+            newTools.map { it.name }.distinct().size != newTools.size)
             return ToolResult(false, "插件「${manifest.name}」自己有重名工具，整包未加载")
         // 核心工具名永远保留，调用方忘了传 reserved 也不能被插件顶掉
-        val names = reservedNameEn + defaultTools().map { it.nameEn } +
-            plugins.flatMap { it.tools }.map { it.nameEn }
-        val clash = newTools.firstOrNull { it.nameEn in names }
+        val clash = newTools.firstOrNull {
+            it.nameEn in reservedNameEn || it.nameEn in defaultNameEn ||
+                it.nameEn in registeredNameEn
+        }
         if (clash != null)
             return ToolResult(false, "插件「${manifest.name}」工具 ${clash.nameEn} 与已有冲突，整包未加载")
         // 中文名也查重:确认卡/学习记录按中文名,同名会混淆抢路由
-        val cnNames = defaultTools().map { it.name } +
-            plugins.flatMap { it.tools }.map { it.name }
-        val cnClash = newTools.firstOrNull { it.name in cnNames }
+        val cnClash = newTools.firstOrNull {
+            it.name in defaultNames || it.name in registeredNames
+        }
         if (cnClash != null)
             return ToolResult(false,
                 "插件「${manifest.name}」工具名「${cnClash.name}」与已有工具重名，整包未加载，改个名字再导入")
         plugins += Entry(manifest, plugin, newTools)
+        registeredIds += manifest.id
+        newTools.forEach {
+            registeredNameEn += it.nameEn; registeredNames += it.name
+        }
+        activeCache = null
         return ToolResult(true, "插件「${manifest.name}」已注册，启用后可用")
     }
 
     @Synchronized fun setEnabled(id: String, on: Boolean) {
-        if (on) enabled += id else enabled -= id
+        val changed = if (on) enabled.add(id) else enabled.remove(id)
+        if (changed) activeCache = null
     }
 
     @Synchronized fun isEnabled(id: String): Boolean = id in enabled
 
-    @Synchronized fun activeTools(): List<Tool> =
-        plugins.filter { it.manifest.id in enabled }.flatMap { it.tools }
+    @Synchronized fun activeTools(): List<Tool> {
+        activeCache?.let { return it }
+        val out = ArrayList<Tool>()
+        for (entry in plugins) {
+            if (entry.manifest.id in enabled) out += entry.tools
+        }
+        activeCache = out
+        return out
+    }
 
     @Synchronized fun manifests(): List<PluginManifest> = plugins.map { it.manifest }
 
     /** 备份恢复后整表重建用：先清空再按存储重新注册，开关状态由存储决定。 */
-    @Synchronized fun clearAll() { plugins.clear(); enabled.clear() }
+    @Synchronized fun clearAll() {
+        plugins.clear(); enabled.clear(); registeredIds.clear()
+        registeredNameEn.clear(); registeredNames.clear()
+        activeCache = null
+    }
 
     /** 删除插件：必要插件拒绝删除并明说；删掉的由界面层持久化，重启不复活。 */
     @Synchronized fun unregister(id: String): ToolResult {
@@ -463,6 +619,11 @@ object PluginRegistry {
         if (entry.manifest.essential)
             return ToolResult(false, "「" + entry.manifest.name + "」是必要插件，不能删除，只能关闭")
         plugins.remove(entry); enabled -= id
+        registeredIds -= id
+        entry.tools.forEach {
+            registeredNameEn -= it.nameEn; registeredNames -= it.name
+        }
+        activeCache = null
         return ToolResult(true, "已删除插件「" + entry.manifest.name + "」")
     }
 }

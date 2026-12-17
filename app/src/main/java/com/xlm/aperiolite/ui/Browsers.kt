@@ -974,10 +974,10 @@ abstract class BaseBrowserActivity : ComponentActivity() {
                                     BrowserAutomation.formatSnapshot(snap,
                                         "当前页面："),
                                 snapUrl(snap), snapTitle(snap))
-                            !loaded -> finish(snap != null,
+                            !loaded -> finish(false,
                                 BrowserAutomation.formatSnapshot(snap,
-                                    "已打开但页面还没加载完，先读当前内容" +
-                                        "（可再说「读当前网页」）："),
+                                    "已发出打开，但页面还没加载完，未确认打开成功，" +
+                                        "先读当前内容（可再说「读当前网页」）："),
                                 snapUrl(snap), snapTitle(snap))
                             else -> finish(true,
                                 BrowserAutomation.formatSnapshot(snap,
@@ -992,11 +992,18 @@ abstract class BaseBrowserActivity : ComponentActivity() {
                     finish(false, "已经是第一页了，退不回去",
                         web?.url.orEmpty(), "")
                 } else {
+                    val beforeUrl = web?.url.orEmpty()
+                    val beforeTitle = web?.title.orEmpty()
                     web?.goBack()
-                    waitForLoad(15_000) {
+                    waitForLoad(15_000) { loaded ->
                         readSnapshot { snap ->
-                            finish(true, BrowserAutomation.formatSnapshot(
-                                snap, "已返回上一页："),
+                            val changed = snapUrl(snap) != beforeUrl ||
+                                snapTitle(snap) != beforeTitle
+                            finish(loaded && changed,
+                                BrowserAutomation.formatSnapshot(snap,
+                                    if (loaded && changed) "已返回上一页："
+                                    else "已发出返回，但页面没确认变化，" +
+                                        "未确认返回成功，当前页面："),
                                 snapUrl(snap), snapTitle(snap))
                         }
                     }
@@ -1005,12 +1012,18 @@ abstract class BaseBrowserActivity : ComponentActivity() {
             "reload" -> {
                 pageLoading = true; pageLoadError = null
                 web?.reload()
-                waitForLoad(20_000) {
+                waitForLoad(20_000) { loaded ->
                     readSnapshot { snap ->
-                        finish(pageLoadError == null,
+                        finish(loaded && pageLoadError == null,
                             BrowserAutomation.formatSnapshot(snap,
-                                if (pageLoadError == null) "已刷新网页："
-                                else "刷新失败：$pageLoadError。当前页面："),
+                                when {
+                                    pageLoadError != null ->
+                                        "刷新失败：$pageLoadError。当前页面："
+                                    !loaded ->
+                                        "已发出刷新，但页面还没加载完，" +
+                                            "未确认刷新成功，当前页面："
+                                    else -> "已刷新网页："
+                                }),
                             snapUrl(snap), snapTitle(snap))
                     }
                 }
@@ -1039,6 +1052,8 @@ abstract class BaseBrowserActivity : ComponentActivity() {
                 web?.url.orEmpty(), "")
             return
         }
+        // 点击/填写前先拍快照，动作后比对页面到底变没变
+        var beforeSnap: JSONObject? = null
         // 读当前网页时页面还在加载就先等一等，免得读到半截
         val start = {
             evalJs(js, 10_000) { result ->
@@ -1065,7 +1080,8 @@ abstract class BaseBrowserActivity : ComponentActivity() {
                             if (result.optBoolean("formatted"))
                                 append("，页面把格式改了一下")
                             if (result.optBoolean("submitted"))
-                                append("，已提交")
+                                append("，已发出提交（是否成功看下面页面，" +
+                                    "没变化就是没确认成功）")
                             append("。")
                         }
                         "scroll" -> "已滚动到 " + result.optInt("scrollY") +
@@ -1083,8 +1099,36 @@ abstract class BaseBrowserActivity : ComponentActivity() {
                                 val note = if (!loaded || snap == null)
                                     "页面还在加载，可再说「读当前网页」确认。"
                                 else ""
-                                finish(true, BrowserAutomation
-                                    .formatSnapshot(use, headline + note),
+                                // 点击/提交只证明点了：和动作前快照
+                                // 比 URL/标题/正文，没变化就明说
+                                // 未确认生效，不让模型转述成成功
+                                val before = beforeSnap
+                                val changed = before == null || use == null ||
+                                    snapUrl(use) != snapUrl(before) ||
+                                    snapTitle(use) != snapTitle(before) ||
+                                    use.optString("text") !=
+                                        before.optString("text")
+                                val submitted = cmd.action == "fill" &&
+                                    result.optBoolean("submitted")
+                                val effectNote = when {
+                                    cmd.action !in listOf("click", "fill") -> ""
+                                    before == null -> ""
+                                    changed -> "页面已变化。"
+                                    cmd.action == "fill" && !submitted ->
+                                        "页面正文没变化（填写已回读核对，未提交）。"
+                                    else -> "页面没变化，未确认生效" +
+                                        "（可能被校验/登录拦住，看下面页面）。"
+                                }
+                                // 点击/提交后页面纹丝不动：动作发出了
+                                // 但效果没证据，按未确认生效报失败，
+                                // 不让汇总转述成办成了。纯填写已回读
+                                // 核对值，不受正文没变化影响。
+                                val effectOk = before == null || changed ||
+                                    (cmd.action == "fill" && !submitted) ||
+                                    cmd.action !in listOf("click", "fill")
+                                finish(effectOk, BrowserAutomation
+                                    .formatSnapshot(use,
+                                        headline + effectNote + note),
                                     snapUrl(use), snapTitle(use))
                             }
                         }
@@ -1092,9 +1136,13 @@ abstract class BaseBrowserActivity : ComponentActivity() {
                 }
             }
         }
-        if (cmd.action == "read" && pageLoading)
-            waitForLoad(10_000) { start() }
-        else start()
+        when {
+            cmd.action == "read" && pageLoading ->
+                waitForLoad(10_000) { start() }
+            cmd.action in listOf("click", "fill") ->
+                readSnapshot { snap -> beforeSnap = snap; start() }
+            else -> start()
+        }
     }
 
     private fun snapUrl(snap: JSONObject?): String =

@@ -2147,15 +2147,27 @@ def _do_reveal(text):
         return False, "电脑上不存在：" + path
     path = os.path.abspath(path)
     if IS_WIN:
-        # explorer /select 成功也常返回非 0，不等它退出
+        # explorer /select 成功也常返回非 0，不等它退出；只能确认已发出
         subprocess.Popen(["explorer.exe", "/select," + path])
-        return True, "已在资源管理器里定位：" + path
+        return True, "已请求资源管理器定位（未确认窗口已显示）：" + path
     if IS_MAC:
-        subprocess.Popen(["open", "-R", path])
+        proc = subprocess.Popen(["open", "-R", path])
+        try:
+            rc = proc.wait(timeout=5)
+        except subprocess.TimeoutExpired:
+            return True, "已请求访达定位（未确认窗口已显示）：" + path
+        if rc != 0:
+            return False, "访达定位失败（退出码 %s）：" % rc + path
         return True, "已在访达里定位：" + path
     if shutil.which("xdg-open"):
         folder = path if os.path.isdir(path) else os.path.dirname(path)
-        subprocess.Popen(["xdg-open", folder])
+        proc = subprocess.Popen(["xdg-open", folder])
+        try:
+            rc = proc.wait(timeout=5)
+        except subprocess.TimeoutExpired:
+            return True, "已请求打开所在文件夹（未确认窗口已显示）：" + folder
+        if rc != 0:
+            return False, "打开所在文件夹失败（退出码 %s）：" % rc + folder
         return True, "已打开所在文件夹：" + folder
     return False, "这台 Linux 没装 xdg-open，打不开文件管理器"
 
@@ -2224,20 +2236,39 @@ def _execute_inner(kind, text, confirmed):
             return False, "说清打开什么（文件/文件夹/网址/程序）"
         if target.startswith(("http://", "https://")):
             import webbrowser
-            webbrowser.open(target)
+            if not webbrowser.open(target):
+                return False, "电脑浏览器没打开：" + target
         elif os.path.exists(os.path.expanduser(target)):
             target = os.path.expanduser(target)
             if IS_WIN:
                 os.startfile(target)
             elif IS_MAC:
-                subprocess.Popen(["open", target])
+                proc = subprocess.Popen(["open", target])
+                try:
+                    rc = proc.wait(timeout=5)
+                except subprocess.TimeoutExpired:
+                    return True, "已请求电脑打开（未确认窗口已显示）：" + target
+                if rc != 0:
+                    return False, "电脑打开失败（退出码 %s）：" % rc + target
             else:
-                subprocess.Popen(["xdg-open", target])
+                proc = subprocess.Popen(["xdg-open", target])
+                try:
+                    rc = proc.wait(timeout=5)
+                except subprocess.TimeoutExpired:
+                    return True, "已请求电脑打开（未确认窗口已显示）：" + target
+                if rc != 0:
+                    return False, "电脑打开失败（退出码 %s）：" % rc + target
         elif shutil.which(target):
-            subprocess.Popen([target], cwd=home_dir())
+            proc = subprocess.Popen([target], cwd=home_dir())
+            try:
+                rc = proc.wait(timeout=1)
+            except subprocess.TimeoutExpired:
+                return True, "电脑已启动程序（仍在运行）：" + target
+            if rc != 0:
+                return False, "程序启动后退出（退出码 %s）：" % rc + target
         else:
             return False, "电脑上找不到：%s（路径或程序名不对）" % target
-        return True, "电脑已打开：" + target
+        return True, "已请求电脑打开：" + target
     if kind == "clipboard-get":
         if IS_WIN:
             rc, out = run_ps("Get-Clipboard")
@@ -2751,6 +2782,15 @@ def main():
                     continue
                 if iid in done or item.get("status") != "待电脑处理":
                     done.add(iid)
+                    continue
+                # 过期命令不执行：手机等不到回执已报未确认，
+                # 电脑几小时后开机不能把旧命令（删文件/关机）悄悄跑了
+                expires = item.get("expiresAt") or 0
+                if expires and int(time.time() * 1000) > expires:
+                    item["status"] = "执行失败"
+                    item["result"] = "命令已过期，未执行"
+                    done.add(iid)
+                    results_cache[iid] = (item["status"], item["result"])
                     continue
                 kind, text = item.get("kind", ""), item.get("text", "")
                 try:

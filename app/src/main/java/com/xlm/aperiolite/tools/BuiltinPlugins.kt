@@ -195,8 +195,9 @@ private val deleteVerbs = listOf(
     "删除", "删掉", "删了", "清理", "清除", "移除", "干掉")
 
 /** 是不是删文件指令：删除词 + 文件对象。
- *  光说「全部给我删除」不算直达——直达拿不到上文，交给模型带上下文
- *  调 delete_files 并把范围写进 text（如「删除下载目录里全部apk」）。 */
+ *  光说「全部给我删除」本身不算直达（没范围）；带上文时由
+ *  contextualDeleteText 从上一条助手回复里取范围再直达，
+ *  不再交给模型——模型曾仿冒直达标注假报已删（文件根本没删）。 */
 private fun isDeleteFileRequest(text: String): Boolean {
     val s = text.trim()
     if (deleteVerbs.none { it in s }) return false
@@ -206,8 +207,51 @@ private fun isDeleteFileRequest(text: String): Boolean {
     val lower = s.lowercase()
     return listOf("apk", "安装包", "文件", "压缩包", "zip", "pdf",
         "照片", "图片", "视频", "音频", "文档", "下载目录", "文件夹",
-        "目录").any { it in lower } ||
+        "目录", "副本", "带序号", "重复").any { it in lower } ||
         Regex("\\.[a-zA-Z0-9]{2,5}\\b").containsMatchIn(s) || "/" in s
+}
+
+/**
+ * 短句确认删除带上文范围：「现在删」「全部删除」这类没范围的话，
+ * 上一条助手回复里刚提过删什么（带序号副本/全部 apk/某文件），
+ * 就合成一条范围明确的删文件指令走真直达；取不出明确范围返回
+ * null，不猜着删。上一条已是直达真结果（已删完）不重复删。
+ * 返回的是喂给 delete_files 的规范说法，不是用户原话。
+ */
+fun contextualDeleteText(userText: String, lastAssistant: String?): String? {
+    val clean = userText.trim()
+        .replace(Regex("[\\s，。！？、,.!?~～]"), "")
+    if (clean !in setOf(
+            "现在删", "现在就删", "删吧", "删除吧", "删掉吧", "好删吧",
+            "全部删除", "全部给我删除", "全部删掉", "全删", "都删",
+            "删这些", "就删这些", "确认删除", "删", "删除", "删掉"))
+        return null
+    val prev = lastAssistant?.trim().orEmpty()
+    if (prev.isEmpty()) return null
+    // 上一条已经是真直达结果：删过了，不拿短句再删一遍别的
+    if (prev.startsWith("【直达执行")) return null
+    val lower = prev.lowercase()
+    val mentionsDelete = listOf("删除", "删掉", "清理", "清除")
+        .any { it in prev }
+    if (!mentionsDelete) return null
+    val inDownload = "下载" in prev || "download" in lower
+    val scope = if (inDownload) "下载目录里" else ""
+    // 带序号副本：如 AP2.apk (12) 这类重名下载副本，扩展名不在末尾，
+    // 按 apk 类型删会删错（删到正常 .apk、漏掉副本），必须单独认
+    if (listOf("副本", "带序号", "(*)").any { it in prev } ||
+        Regex("\\(\\d+\\)").containsMatchIn(prev)) {
+        val prefix = Regex("([A-Za-z][A-Za-z0-9_\\-]*)\\.apk")
+            .find(prev)?.groupValues?.get(1)
+        return "删除" + scope +
+            (if (prefix != null) prefix + ".apk " else "") +
+            "带序号的副本"
+    }
+    if ("apk" in lower || "安装包" in prev)
+        return "删除" + scope + "全部apk"
+    val fileName = Regex("[\\w\\-\\u4e00-\\u9fa5]+\\.[a-zA-Z0-9]{2,5}\\b")
+        .find(prev)?.value
+    if (fileName != null) return "删除文件 " + fileName
+    return null
 }
 
 private fun storageRoot(): File? =
@@ -266,20 +310,31 @@ private fun scanStorage(
     stack.addLast(scope to 0)
     var scanned = 0
     var truncated = false
+    var readable = true
     while (stack.isNotEmpty()) {
         if (System.currentTimeMillis() >= deadline || hits.size >= maxHits) {
             truncated = true; break
         }
         val (dir, depth) = stack.removeLast()
         val children = try { dir.listFiles() } catch (_: Exception) { null }
-            ?: continue
+        if (children == null) {
+            // 某个目录读不了就是没扫全，不能当空目录报「没有」
+            truncated = true
+            if (dir == scope) readable = false
+            continue
+        }
         for (f in children) {
-            if (++scanned > 60000) { truncated = true; break }
+            if (++scanned > 60000) {
+                truncated = true; stack.clear(); break
+            }
             if (f.isDirectory) {
-                // 符号链接目录规范路径在存储外就不进，防扫/删穿越
-                if (depth < 6 && !f.name.startsWith(".") &&
-                    insideStorageCanon(f, rootCanon))
-                    stack.addLast(f to depth + 1)
+                // 符号链接目录规范路径在存储外就不进，防扫/删穿越；
+                // 到深度上限没进去的目录算没扫完，要声明
+                if (!f.name.startsWith(".") &&
+                    insideStorageCanon(f, rootCanon)) {
+                    if (depth < 6) stack.addLast(f to depth + 1)
+                    else truncated = true
+                }
             } else if (insideStorageCanon(f, rootCanon) && when {
                     exts.isNotEmpty() ->
                         f.name.substringAfterLast('.', "").lowercase() in exts
@@ -288,7 +343,7 @@ private fun scanStorage(
                 }) hits += f
         }
     }
-    return ScanResult(hits, truncated, true)
+    return ScanResult(hits, truncated, readable)
 }
 
 private fun fmtFileSize(bytes: Long): String {
@@ -334,10 +389,12 @@ private fun pathsInText(t: String): List<String> =
         .filter { it.length > 1 }.toList()
 
 /** 按名字在存储里找文件（精确名优先，其次包含），找不到返回空。 */
-private fun findByName(name: String, scope: File): List<File> {
+private fun findByName(name: String, scope: File): ScanResult {
     val r = scanStorage(scope, emptySet(), name, maxHits = 200)
     val exact = r.files.filter { it.name.equals(name, ignoreCase = true) }
-    return if (exact.isNotEmpty()) exact else r.files
+    // truncated/readable 一起带回：没扫完时「没找到」不能报成「没有」
+    return ScanResult(if (exact.isNotEmpty()) exact else r.files,
+        r.truncated, r.readable)
 }
 
 /** 真删一个文件并核实；顺手清媒体库残留记录（清不掉不影响结果）。 */
@@ -364,6 +421,65 @@ private fun runDeleteFiles(ctx: Context, t: String): ToolResult {
     val scope = if ("下载" in t) (downloadDir() ?: root) else root
     val scopeLabel = if ("下载" in t) "下载目录" else "手机存储"
 
+    // 0) 带序号的重复下载副本：「AP2.apk (12)」「报告 (1).pdf」。
+    // 这类名字扩展名不在末尾（或序号在扩展名前），按类型删会删到
+    // 正常文件、漏掉副本，所以单独认、单独删，逐个核实真删掉。
+    if (listOf("副本", "带序号", "重复").any { it in t }) {
+        val dupName = Regex("^.+ \\(\\d+\\)(\\.[A-Za-z0-9]{1,10})?$")
+        // 说了 AP2.apk 这类前缀就只删这个前缀的副本，不扩大范围
+        val prefix = Regex("([A-Za-z][A-Za-z0-9_\\-]*\\.apk)")
+            .find(t)?.groupValues?.get(1)
+        var scanTruncated = false
+        val candidates = if ("下载" in t) {
+            // 下载目录只删这一层，不钻子文件夹；读不了不当空目录
+            val listed = scope.listFiles() ?: return ToolResult(false,
+                "读不了下载目录：去设置→权限开「文件访问」再试，未删除，" +
+                    "不能确定有没有副本")
+            listed.filter { it.isFile }
+        } else {
+            val r = scanStorage(scope, emptySet(), "",
+                maxHits = 2000, timeoutMs = 15000)
+            if (!r.readable) return ToolResult(false,
+                "读不了" + scopeLabel + "：去设置→权限开「文件访问」再试，未删除")
+            scanTruncated = r.truncated
+            r.files
+        }
+        val hits = candidates.filter { f ->
+            dupName.matches(f.name) &&
+                (prefix == null ||
+                    f.name.startsWith(prefix, ignoreCase = true))
+        }
+        if (hits.isEmpty()) return if (scanTruncated) ToolResult(false,
+            scopeLabel + "文件太多没扫完，不能确定有没有" +
+                (if (prefix != null) "「" + prefix + "」开头的" else "") +
+                "带序号副本，未删除。再说一次继续扫")
+        else ToolResult(true,
+            scopeLabel + "里没有" +
+                (if (prefix != null) "「" + prefix + "」开头的" else "") +
+                "带序号副本（隐藏目录和应用私有目录没扫），未删除任何文件")
+        var done = 0; var freed = 0L; val failed = mutableListOf<String>()
+        for (f in hits) {
+            val size = f.length()
+            if (deleteOneFile(ctx, f)) { done++; freed += size }
+            else failed += f.name
+        }
+        return ToolResult(failed.isEmpty() && !scanTruncated,
+            (when {
+                failed.isNotEmpty() -> "只删了 " + done + "/" + hits.size +
+                    " 个带序号副本，腾出 " + fmtFileSize(freed)
+                scanTruncated -> "删了已扫到的 " + done +
+                    " 个带序号副本，腾出 " + fmtFileSize(freed) +
+                    "，但没扫完，可能还有漏的，再说一次继续删"
+                else -> "已删除" + scopeLabel + "里 " + done +
+                    " 个带序号副本，腾出 " + fmtFileSize(freed)
+            }) +
+                if (failed.isNotEmpty()) "；" + failed.size +
+                    " 个失败（可能没权限）：" +
+                    failed.take(5).joinToString("、") +
+                    (if (scanTruncated) "；另外没扫完，可能还有漏的" else "")
+                else "")
+    }
+
     // 1) 说了具体路径：逐个删，目录只删空的或明确说整个文件夹的
     val paths = pathsInText(t)
     if (paths.isNotEmpty()) {
@@ -381,7 +497,11 @@ private fun runDeleteFiles(ctx: Context, t: String): ToolResult {
                     rel in protectedTopDirs) {
                     failed += p + "（系统常用目录，不删）"; continue
                 }
-                val kids = f.listFiles()?.size ?: 0
+                val listedKids = f.listFiles()
+                if (listedKids == null) {
+                    failed += p + "（读不了里面有什么，没敢删）"; continue
+                }
+                val kids = listedKids.size
                 if (kids > 0 && !recursive) {
                     failed += p + "（里面还有 " + kids +
                         " 项，说「删除整个文件夹 " + p + "」才连里面一起删）"
@@ -389,9 +509,11 @@ private fun runDeleteFiles(ctx: Context, t: String): ToolResult {
                 }
                 val size = f.walkBottomUp().sumOf {
                     if (it.isFile) it.length() else 0L }
-                val ok = f.walkBottomUp().all {
+                // 不用 all{} 短路：一个失败也要把其余的都试完再汇总
+                val ok = f.walkBottomUp().map {
                     if (it.isFile) deleteOneFile(ctx, it)
-                    else runCatching { it.delete() }.getOrDefault(false) }
+                    else runCatching { it.delete() }.getOrDefault(false)
+                }.toList().all { it }
                 if (ok && !f.exists()) { done++; freed += size }
                 else failed += p + "（没删干净，可能没权限）"
             } else {
@@ -400,9 +522,10 @@ private fun runDeleteFiles(ctx: Context, t: String): ToolResult {
                 else failed += p + "（删除失败，可能没权限）"
             }
         }
-        return ToolResult(done > 0,
-            (if (done > 0) "已删除 " + done + " 项，腾出 " +
-                fmtFileSize(freed) else "没删掉") +
+        return ToolResult(failed.isEmpty(),
+            (if (failed.isNotEmpty()) "只删了 " + done + "/" +
+                paths.size + " 项，腾出 " + fmtFileSize(freed)
+            else "已删除 " + done + " 项，腾出 " + fmtFileSize(freed)) +
                 if (failed.isNotEmpty()) "；没删的：" +
                     failed.joinToString("；") else "")
     }
@@ -414,20 +537,34 @@ private fun runDeleteFiles(ctx: Context, t: String): ToolResult {
     val exts = extsForText(t)
     if (fileName != null && listOf("全部", "所有", "都删", "全删")
             .none { it in t }) {
-        val hits = findByName(fileName, scope)
+        val found = findByName(fileName, scope)
+        val hits = found.files
         if (hits.isEmpty()) return ToolResult(false,
-            scopeLabel + "里没找到「" + fileName + "」，未删除")
+            if (!found.readable || found.truncated)
+                "没扫完" + scopeLabel + "（读不了或文件太多），" +
+                    "不能确定有没有「" + fileName + "」，未删除"
+            else scopeLabel + "里没找到「" + fileName +
+                "」（隐藏目录和应用私有目录没扫），未删除")
         var done = 0; var freed = 0L; val failed = mutableListOf<String>()
         for (f in hits) {
             val size = f.length()
             if (deleteOneFile(ctx, f)) { done++; freed += size }
             else failed += relPath(f)
         }
-        return ToolResult(done > 0,
-            (if (done > 0) "已删除 " + done + " 个「" + fileName +
-                "」，腾出 " + fmtFileSize(freed) else "没删掉") +
+        return ToolResult(failed.isEmpty() && !found.truncated,
+            (when {
+                failed.isNotEmpty() -> "只删了 " + done + "/" + hits.size +
+                    " 个「" + fileName + "」，腾出 " + fmtFileSize(freed)
+                found.truncated -> "删了已扫到的 " + done + " 个「" +
+                    fileName + "」，腾出 " + fmtFileSize(freed) +
+                    "，但没扫完，可能还有同名的漏了"
+                else -> "已删除 " + done + " 个「" + fileName +
+                    "」，腾出 " + fmtFileSize(freed)
+            }) +
                 if (failed.isNotEmpty()) "；失败：" +
-                    failed.joinToString("、") else "")
+                    failed.joinToString("、") +
+                    (if (found.truncated) "；另外没扫完，可能还有漏的" else "")
+                else "")
     }
 
     // 3) 按类型批量：「删除下载目录里全部apk安装包」走这里
@@ -436,23 +573,35 @@ private fun runDeleteFiles(ctx: Context, t: String): ToolResult {
             timeoutMs = 15000)
         if (!r.readable) return ToolResult(false,
             "读不了" + scopeLabel + "：去设置→权限开「文件访问」再试，未删除")
-        if (r.files.isEmpty()) return ToolResult(true,
+        if (r.files.isEmpty()) return if (r.truncated) ToolResult(false,
+            scopeLabel + "文件太多没扫完，不能确定有没有 " +
+                exts.joinToString("/") + " 文件，未删除。再说一次继续扫")
+        else ToolResult(true,
             scopeLabel + "里没有 " + exts.joinToString("/") +
-                " 文件，没什么可删的")
+                " 文件（隐藏目录和应用私有目录没扫），没什么可删的")
         var done = 0; var freed = 0L; val failed = mutableListOf<String>()
         for (f in r.files) {
             val size = f.length()
             if (deleteOneFile(ctx, f)) { done++; freed += size }
             else failed += f.name
         }
-        return ToolResult(done > 0,
-            (if (done > 0) "已删除" + scopeLabel + "里 " + done + " 个 " +
-                exts.joinToString("/") + " 文件，腾出 " + fmtFileSize(freed)
-            else "一个都没删掉") +
-                (if (failed.isNotEmpty()) "；" + failed.size +
+        return ToolResult(failed.isEmpty() && !r.truncated,
+            (when {
+                failed.isNotEmpty() -> "只删了 " + done + "/" +
+                    r.files.size + " 个 " + exts.joinToString("/") +
+                    " 文件，腾出 " + fmtFileSize(freed)
+                r.truncated -> "删了已扫到的 " + done + " 个 " +
+                    exts.joinToString("/") + " 文件，腾出 " +
+                    fmtFileSize(freed) +
+                    "，但文件太多没扫完，可能还有漏的，再说一次继续删"
+                else -> "已删除" + scopeLabel + "里 " + done + " 个 " +
+                    exts.joinToString("/") + " 文件，腾出 " +
+                    fmtFileSize(freed)
+            }) +
+                if (failed.isNotEmpty()) "；" + failed.size +
                     " 个失败（可能没权限）：" +
-                    failed.take(5).joinToString("、") else "") +
-                if (r.truncated) "；文件太多没扫完，可能还有漏的，再说一次继续删"
+                    failed.take(5).joinToString("、") +
+                    (if (r.truncated) "；另外没扫完，可能还有漏的" else "")
                 else "")
     }
 
@@ -463,13 +612,21 @@ private fun runDeleteFiles(ctx: Context, t: String): ToolResult {
         kw = kw.replace(w, "")
     kw = kw.trim().trim('：', ':', '，', ',', ' ', '「', '」')
     if (kw.length >= 2) {
-        val hits = findByName(kw, scope)
+        val found = findByName(kw, scope)
+        val hits = found.files
         if (hits.isEmpty()) return ToolResult(false,
-            scopeLabel + "里没找到带「" + kw + "」的文件，未删除")
+            if (!found.readable || found.truncated)
+                "没扫完" + scopeLabel + "（读不了或文件太多），" +
+                    "不能确定有没有带「" + kw + "」的文件，未删除"
+            else scopeLabel + "里没找到带「" + kw +
+                "」的文件（隐藏目录和应用私有目录没扫），未删除")
         if (hits.size > 20 && listOf("全部", "所有").none { it in t })
             return ToolResult(false,
-                "带「" + kw + "」的文件有 " + hits.size +
-                    " 个，太多了没敢全删；说「全部删除带" + kw +
+                "带「" + kw + "」的文件" +
+                    (if (found.truncated) "至少" else "有") + " " +
+                    hits.size + " 个" +
+                    (if (found.truncated) "（还没扫完）" else "") +
+                    "，太多了没敢全删；说「全部删除带" + kw +
                     "的文件」就全删，未删除")
         var done = 0; var freed = 0L; val failed = mutableListOf<String>()
         for (f in hits) {
@@ -477,11 +634,20 @@ private fun runDeleteFiles(ctx: Context, t: String): ToolResult {
             if (deleteOneFile(ctx, f)) { done++; freed += size }
             else failed += f.name
         }
-        return ToolResult(done > 0,
-            (if (done > 0) "已删除 " + done + " 个带「" + kw +
-                "」的文件，腾出 " + fmtFileSize(freed) else "没删掉") +
+        return ToolResult(failed.isEmpty() && !found.truncated,
+            (when {
+                failed.isNotEmpty() -> "只删了 " + done + "/" + hits.size +
+                    " 个带「" + kw + "」的文件，腾出 " + fmtFileSize(freed)
+                found.truncated -> "删了已扫到的 " + done + " 个带「" +
+                    kw + "」的文件，腾出 " + fmtFileSize(freed) +
+                    "，但没扫完，可能还有漏的"
+                else -> "已删除 " + done + " 个带「" + kw +
+                    "」的文件，腾出 " + fmtFileSize(freed)
+            }) +
                 if (failed.isNotEmpty()) "；失败：" +
-                    failed.take(5).joinToString("、") else "")
+                    failed.take(5).joinToString("、") +
+                    (if (found.truncated) "；另外没扫完，可能还有漏的" else "")
+                else "")
     }
 
     return ToolResult(false,
@@ -507,16 +673,26 @@ private fun dirWordInText(t: String): File? {
 }
 
 /** 从一句话定位一个已有文件：先路径，后文件名搜索。 */
-private fun locateFile(t: String): File? {
+private fun locateFileScan(t: String): ScanResult {
     for (p in pathsInText(t)) {
         val f = resolveStoragePath(p)
-        if (f != null && f.exists()) return f
+        if (f != null && f.exists())
+            return ScanResult(listOf(f), false, true)
     }
     val name = Regex("[\\w\\-\\u4e00-\\u9fa5]+\\.[a-zA-Z0-9]{2,5}\\b")
-        .find(t)?.value ?: return null
-    val root = storageRoot() ?: return null
-    return findByName(name, root).firstOrNull()
+        .find(t)?.value ?: return ScanResult(emptyList(), false, true)
+    val root = storageRoot()
+        ?: return ScanResult(emptyList(), false, false)
+    val found = findByName(name, root)
+    return ScanResult(found.files.take(1), found.truncated, found.readable)
 }
+
+/** 没定位到时的话：没扫完就不能说「没找到」，只能说不能确定。 */
+private fun locateMissText(scan: ScanResult, what: String): String =
+    if (!scan.readable || scan.truncated)
+        "没扫完手机存储（读不了或文件太多），不能确定" + what +
+            "在不在，未执行；说清完整路径再试"
+    else "没找到" + what + "，说清名字或路径"
 
 private fun uniqueDest(dir: File, name: String): File {
     var dest = File(dir, name)
@@ -532,6 +708,179 @@ private fun uniqueDest(dir: File, name: String): File {
     return dest
 }
 
+
+/* ===== 真成功核实小工具：复制/落盘/剪贴板都回读核对，
+ * 核对不过就报失败并清理残缺，不拿「已发送/已写入」冒充完成 ===== */
+
+private fun sha256Hex(f: File): String? = runCatching {
+    val md = java.security.MessageDigest.getInstance("SHA-256")
+    f.inputStream().use { input ->
+        val buf = ByteArray(65536)
+        while (true) {
+            val n = input.read(buf)
+            if (n < 0) break
+            md.update(buf, 0, n)
+        }
+    }
+    md.digest().joinToString("") { String.format(Locale.CHINA, "%02x", it) }
+}.getOrNull()
+
+/** 复制并核长度+哈希；中途失败/核对不过删残缺目标，源文件不动。 */
+private fun copyVerified(src: File, dest: File): Boolean {
+    if (!src.isFile) return false
+    return try {
+        val srcLen = src.length()
+        src.copyTo(dest, overwrite = false)
+        val srcHash = sha256Hex(src)
+        val ok = dest.isFile && dest.length() == srcLen &&
+            srcHash != null && srcHash == sha256Hex(dest)
+        if (!ok) runCatching { dest.delete() }
+        ok && dest.exists()
+    } catch (_: Exception) {
+        runCatching { dest.delete() }
+        false
+    }
+}
+
+/** 临时文件换到目标：目标已有先挪作备份，换失败把备份挪回，
+ *  不先截断旧文件再写新内容（写一半失败旧文件还在）。 */
+private fun replaceWithTemp(temp: File, dest: File): Boolean {
+    val parent = dest.parentFile ?: return false
+    if (!dest.exists()) return runCatching { temp.renameTo(dest) }
+        .getOrDefault(false) && dest.exists()
+    val backup = File(parent, "." + dest.name + ".bak-" +
+        System.nanoTime())
+    if (!runCatching { dest.renameTo(backup) }.getOrDefault(false))
+        return false
+    val moved = runCatching { temp.renameTo(dest) }.getOrDefault(false) &&
+        dest.exists()
+    if (moved) {
+        runCatching { backup.delete() }
+        return true
+    }
+    runCatching { backup.renameTo(dest) }
+    return false
+}
+
+/** 原子写字节：先写同目录临时文件并核长度，再换名顶替旧文件。 */
+private fun atomicWriteBytes(f: File, bytes: ByteArray): Boolean {
+    val parent = f.parentFile ?: return false
+    if (!parent.exists() && !parent.mkdirs()) return false
+    if (!parent.isDirectory) return false
+    val temp = File(parent, "." + f.name + ".tmp-" + System.nanoTime())
+    return try {
+        java.io.FileOutputStream(temp).use { it.write(bytes); it.flush() }
+        if (temp.length() != bytes.size.toLong()) {
+            runCatching { temp.delete() }; return false
+        }
+        val ok = replaceWithTemp(temp, f)
+        if (!ok) runCatching { temp.delete() }
+        ok && f.isFile && f.length() == bytes.size.toLong()
+    } catch (_: Exception) {
+        runCatching { temp.delete() }
+        false
+    }
+}
+
+private fun atomicWriteText(f: File, text: String): Boolean {
+    val bytes = text.toByteArray(Charsets.UTF_8)
+    if (!atomicWriteBytes(f, bytes)) return false
+    return runCatching { f.readBytes().contentEquals(bytes) }
+        .getOrDefault(false)
+}
+
+/** 追加并回读尾部核对；写一半失败把文件截回原长度，不留半行。 */
+private fun appendTextVerified(f: File, text: String): Boolean {
+    val bytes = text.toByteArray(Charsets.UTF_8)
+    val before = if (f.exists()) f.length() else 0L
+    return try {
+        java.io.FileOutputStream(f, true).use { it.write(bytes); it.flush() }
+        if (f.length() != before + bytes.size) throw IllegalStateException()
+        if (bytes.isNotEmpty()) {
+            val tail = ByteArray(bytes.size)
+            java.io.RandomAccessFile(f, "r").use { raf ->
+                raf.seek(before); raf.readFully(tail)
+            }
+            if (!tail.contentEquals(bytes)) throw IllegalStateException()
+        }
+        true
+    } catch (_: Exception) {
+        runCatching {
+            java.io.RandomAccessFile(f, "rw").use { it.setLength(before) }
+        }
+        false
+    }
+}
+
+/** 文件不存在返回空；存在但读不了返回 null（别当空清单再覆盖写没）。 */
+private fun readLinesOrNull(f: File): List<String>? =
+    if (!f.exists()) emptyList()
+    else runCatching { f.readLines() }.getOrNull()
+
+/** 写剪贴板后回读比对；回读不到/不一致就不报成功。 */
+private fun clipboardWriteVerified(ctx: Context, text: String): Boolean =
+    try {
+        val cm = ctx.getSystemService(Context.CLIPBOARD_SERVICE)
+            as android.content.ClipboardManager
+        cm.setPrimaryClip(android.content.ClipData
+            .newPlainText("Aperio", text))
+        val back = cm.primaryClip?.takeIf { it.itemCount > 0 }
+            ?.getItemAt(0)?.coerceToText(ctx)?.toString()
+        back == text
+    } catch (_: Exception) { false }
+
+private data class SavedMedia(val name: String, val size: Long)
+
+/** 存到公共目录并核实：MediaStore 走 IS_PENDING，写完查 update
+ *  结果再回读实际文件名/大小；核对不过删掉这条记录并抛错，
+ *  调用方报失败，不拿预定文件名冒充真存上了。 */
+private fun saveBytesPublic(
+    ctx: Context, collection: Uri, publicDir: String, subDir: String,
+    name: String, mime: String, bytes: ByteArray
+): SavedMedia {
+    if (bytes.isEmpty()) throw IllegalStateException("empty")
+    if (Build.VERSION.SDK_INT >= 29) {
+        val values = ContentValues().apply {
+            put(MediaStore.MediaColumns.DISPLAY_NAME, name)
+            put(MediaStore.MediaColumns.MIME_TYPE, mime)
+            put(MediaStore.MediaColumns.RELATIVE_PATH,
+                if (subDir.isEmpty()) publicDir else publicDir + "/" + subDir)
+            put(MediaStore.MediaColumns.IS_PENDING, 1)
+        }
+        val uri = ctx.contentResolver.insert(collection, values)
+            ?: throw IllegalStateException("insert")
+        try {
+            ctx.contentResolver.openOutputStream(uri, "w")?.use {
+                it.write(bytes); it.flush()
+            } ?: throw IllegalStateException("write")
+            values.clear()
+            values.put(MediaStore.MediaColumns.IS_PENDING, 0)
+            if (ctx.contentResolver.update(uri, values, null, null) != 1)
+                throw IllegalStateException("pending")
+            var actualName = ""; var actualSize = -1L
+            ctx.contentResolver.query(uri, arrayOf(
+                MediaStore.MediaColumns.DISPLAY_NAME,
+                MediaStore.MediaColumns.SIZE), null, null, null)?.use { c ->
+                if (c.moveToFirst()) {
+                    actualName = c.getString(0).orEmpty()
+                    if (!c.isNull(1)) actualSize = c.getLong(1)
+                }
+            }
+            if (actualName.isEmpty() || actualSize != bytes.size.toLong())
+                throw IllegalStateException("verify")
+            return SavedMedia(actualName, actualSize)
+        } catch (e: Exception) {
+            runCatching { ctx.contentResolver.delete(uri, null, null) }
+            throw e
+        }
+    }
+    val base = Environment.getExternalStoragePublicDirectory(publicDir)
+    val dir = if (subDir.isEmpty()) base else File(base, subDir)
+    if (!dir.exists() && !dir.mkdirs()) throw IllegalStateException("mkdir")
+    val dest = uniqueDest(dir, name)
+    if (!atomicWriteBytes(dest, bytes)) throw IllegalStateException("write")
+    return SavedMedia(dest.name, dest.length())
+}
 
 // 全插件共用一个 OkHttp：连接池复用，搜索/读链接/GitHub 不再每次新建连接
 private val sharedHttp: OkHttpClient by lazy {
@@ -979,8 +1328,14 @@ object BuiltinPlugins {
                         .url("https://www.bing.com/search?format=rss&q=" +
                             URLEncoder.encode(q, "UTF-8"))
                         .header("User-Agent", "Mozilla/5.0 Aperio").build()
+                    var httpCode = 0
                     val body = client.newCall(req).execute().use {
+                        httpCode = it.code
                         if (!it.isSuccessful) "" else SharedHttp.limitedTruncate(it, 512 * 1024) }
+                    if (httpCode !in 200..299) ToolResult(false,
+                        "搜索服务返回错误（HTTP " + httpCode +
+                            "），这次没搜成，不代表没有结果，稍后再试")
+                    else {
                     fun clean(x: String) = x.replace(Regex("<[^>]+>"), "")
                         .replace("&amp;", "&").replace("&lt;", "<")
                         .replace("&gt;", ">").replace("&quot;", "\"")
@@ -989,17 +1344,23 @@ object BuiltinPlugins {
                         "<item>.*?<title>(.*?)</title>.*?<link>(.*?)</link>" +
                             "(?:.*?<description>(.*?)</description>)?",
                         setOf(RegexOption.DOT_MATCHES_ALL))
-                        .findAll(body).take(5).map { m ->
+                        .findAll(body).take(6).map { m ->
+                            val desc = clean(m.groupValues[3])
                             clean(m.groupValues[1]) + "\n" +
-                                clean(m.groupValues[3]).take(160) + "\n" +
+                                desc.take(160) +
+                                (if (desc.length > 160) "…" else "") + "\n" +
                                 clean(m.groupValues[2])
                         }.toList()
                     if (items.isEmpty())
                         ToolResult(false, "没搜到「$q」，换个说法再试")
                     else {
-                        val out = "搜索「$q」：\n" + items.joinToString("\n\n")
+                        val out = "搜索「$q」：\n" +
+                            items.take(5).joinToString("\n\n") +
+                            if (items.size > 5) "\n\n（只列前5条，还有更多）"
+                            else ""
                         searchCache = q to (System.currentTimeMillis() to out)
                         ToolResult(true, out)
+                    }
                     }
                 } catch (_: Exception) {
                     ToolResult(false, "搜索失败，检查网络")
@@ -1043,25 +1404,12 @@ object BuiltinPlugins {
                         .ifBlank { "文档" }
                     val name = title + "-" +
                         SimpleDateFormat("MMdd-HHmm", Locale.CHINA).format(Date()) + ".txt"
-                    if (Build.VERSION.SDK_INT >= 29) {
-                        val values = ContentValues().apply {
-                            put(MediaStore.Downloads.DISPLAY_NAME, name)
-                            put(MediaStore.Downloads.MIME_TYPE, "text/plain")
-                            put(MediaStore.Downloads.RELATIVE_PATH,
-                                Environment.DIRECTORY_DOWNLOADS)
-                        }
-                        val uri = ctx.contentResolver.insert(
-                            MediaStore.Downloads.EXTERNAL_CONTENT_URI, values)
-                            ?: throw IllegalStateException("insert")
-                        ctx.contentResolver.openOutputStream(uri)?.use {
-                            it.write(body.toByteArray(Charsets.UTF_8)) }
-                            ?: throw IllegalStateException("write")
-                    } else {
-                        val dir = Environment.getExternalStoragePublicDirectory(
-                            Environment.DIRECTORY_DOWNLOADS).apply { mkdirs() }
-                        File(dir, name).writeText(body)
-                    }
-                    ToolResult(true, "已存到下载目录：" + name)
+                    val saved = saveBytesPublic(ctx,
+                        MediaStore.Downloads.EXTERNAL_CONTENT_URI,
+                        Environment.DIRECTORY_DOWNLOADS, "", name,
+                        "text/plain", body.toByteArray(Charsets.UTF_8))
+                    ToolResult(true, "已存到下载目录：" + saved.name +
+                        "（" + saved.size + " 字节，已回读核对）")
                 } catch (_: Exception) {
                     ToolResult(false, "文档没存上，检查存储权限")
                 } })),
@@ -1072,9 +1420,12 @@ object BuiltinPlugins {
                     ToolResult(false,
                         "通知读取没开，先去设置→权限开启，未读取")
                 else {
-                    val list = ApNotificationListener.snapshot().take(10)
+                    val snapshot = ApNotificationListener.snapshot()
+                    val list = snapshot.take(10)
                     if (list.isEmpty()) ToolResult(true, "最近没有通知")
-                    else ToolResult(true, "最近通知：\n" + list.joinToString("\n") {
+                    else ToolResult(true, "最近通知（保存的 " +
+                        snapshot.size + " 条里看最新10条）：\n" +
+                        list.joinToString("\n") {
                         val label = runCatching {
                             val pm = ctx.packageManager
                             pm.getApplicationLabel(
@@ -1134,8 +1485,13 @@ object BuiltinPlugins {
                                     cwd.absolutePath)
                                 putExtra("com.termux.RUN_COMMAND_BACKGROUND", true)
                             }
-                            ctx.startService(intent)
-                            ToolResult(true, "已发给 Termux 执行「" + cmd + "」")
+                            val started = ctx.startService(intent)
+                            if (started == null) ToolResult(false,
+                                "Termux 服务没接上，命令未发送，未执行")
+                            else ToolResult(false,
+                                "已发送给 Termux「" + cmd +
+                                    "」，但 Termux 不回执，未确认执行结果；" +
+                                    "去 Termux 里看跑没跑")
                         } catch (_: Exception) {
                             ToolResult(false, "Termux 没授权外部应用：去设置→手机终端" +
                                 "按步骤配置后重启 Termux，未执行")
@@ -1165,20 +1521,21 @@ object BuiltinPlugins {
                     val t = cm.primaryClip?.takeIf { it.itemCount > 0 }
                         ?.getItemAt(0)?.coerceToText(ctx)?.toString().orEmpty()
                     if (t.isBlank()) ToolResult(true, "剪贴板是空的")
-                    else ToolResult(true, "剪贴板：" + t.take(1000))
+                    else ToolResult(true, "剪贴板：" + t.take(1000) +
+                        if (t.length > 1000)
+                            "\n…（共 " + t.length + " 字，只显示前1000字）"
+                        else "")
                 },
                 SimpleTool("写剪贴板", "clipboard_write", "把文字复制到剪贴板",
                     listOf("复制到剪贴板")) { ctx, t ->
                     val body = t.replace("复制到剪贴板", "").trim()
                         .trim('：', ':', ' ')
                     if (body.isEmpty()) ToolResult(false, "说清复制什么")
-                    else {
-                        val cm = ctx.getSystemService(Context.CLIPBOARD_SERVICE)
-                            as android.content.ClipboardManager
-                        cm.setPrimaryClip(android.content.ClipData
-                            .newPlainText("Aperio", body))
-                        ToolResult(true, "已复制到剪贴板")
-                    }
+                    else if (clipboardWriteVerified(ctx, body))
+                        ToolResult(true, "已复制到剪贴板（已回读核对）")
+                    else ToolResult(false,
+                        "尝试复制了，但回读剪贴板对不上，不能确认复制成功；" +
+                            "粘贴看看，不对再复制一次")
                 })),
             pack("devicectl", "设备控制", listOf(
                 SimpleTool("手电筒", "flashlight", "开关手电筒",
@@ -1197,8 +1554,36 @@ object BuiltinPlugins {
                             else -> return@action ToolResult(false,
                                 "说清「打开手电筒」还是「关闭手电筒」")
                         }
-                        cm.setTorchMode(id, on)
-                        ToolResult(true, if (on) "手电筒已打开" else "手电筒已关闭")
+                        // 注册状态回调确认真开/真关，没收到确认不报成功
+                        val latch = java.util.concurrent.CountDownLatch(1)
+                        val thread = android.os.HandlerThread(
+                            "aperio-torch").apply { start() }
+                        val callback = object :
+                            android.hardware.camera2.CameraManager
+                                .TorchCallback() {
+                            override fun onTorchModeChanged(
+                                cameraId: String, enabled: Boolean) {
+                                if (cameraId == id && enabled == on)
+                                    latch.countDown()
+                            }
+                        }
+                        try {
+                            cm.registerTorchCallback(callback,
+                                android.os.Handler(thread.looper))
+                            cm.setTorchMode(id, on)
+                            val confirmed = latch.await(1200,
+                                java.util.concurrent.TimeUnit.MILLISECONDS)
+                            if (confirmed) ToolResult(true,
+                                if (on) "手电筒已打开（已收到状态确认）"
+                                else "手电筒已关闭（已收到状态确认）")
+                            else ToolResult(false,
+                                "已发送" + (if (on) "打开" else "关闭") +
+                                    "手电筒的请求，但没收到状态确认，" +
+                                    "不能确定" + (if (on) "亮没亮" else "关没关"))
+                        } finally {
+                            runCatching { cm.unregisterTorchCallback(callback) }
+                            thread.quitSafely()
+                        }
                     } catch (_: Exception) {
                         ToolResult(false, "手电筒开关失败，可能正被相机占用")
                     }
@@ -1221,8 +1606,14 @@ object BuiltinPlugins {
                     }
                     am.setStreamVolume(stream, target, 0)
                     val nowVol = am.getStreamVolume(stream)
-                    ToolResult(true, "媒体音量已调到 " +
-                        (nowVol * 100 / max.coerceAtLeast(1)) + "%")
+                    val nowPct = nowVol * 100 / max.coerceAtLeast(1)
+                    if (nowVol == target) ToolResult(true,
+                        "媒体音量已调到 " + nowPct + "%")
+                    else ToolResult(false,
+                        "想把媒体音量调到 " +
+                            (target * 100 / max.coerceAtLeast(1)) +
+                            "%，回读实际是 " + nowPct +
+                            "%（系统限制或音量键档位对不齐），未调到目标")
                 })),
             pack("calc", "计算换算", listOf(SimpleTool("计算", "calculator",
                 "四则运算和常用单位换算", listOf("计算", "等于多少", "换算"),
@@ -1310,19 +1701,30 @@ object BuiltinPlugins {
                 "记一句话/看最近记录", listOf("记一下", "随手记", "看记录")) { ctx, t ->
                 val f = File(ctx.filesDir, "quick-notes.txt")
                 if ("看记录" in t) {
-                    val lines = if (f.exists()) f.readLines()
-                        .filter { it.isNotBlank() }.takeLast(10) else emptyList()
-                    if (lines.isEmpty()) ToolResult(true, "还没有记录")
-                    else ToolResult(true, "最近记录：\n" + lines.joinToString("\n"))
+                    val all = readLinesOrNull(f)
+                    if (all == null) ToolResult(false,
+                        "记录文件读不了，未读取（没动原文件）")
+                    else {
+                        val lines = all.filter { it.isNotBlank() }
+                        if (lines.isEmpty()) ToolResult(true, "还没有记录")
+                        else ToolResult(true, "最近记录（共 " + lines.size +
+                            " 条，只看最后10条）：\n" +
+                            lines.takeLast(10).joinToString("\n"))
+                    }
                 } else {
                     val body = t.replace("记一下", "").replace("随手记", "")
                         .trim().trim('：', ':', ' ')
+                        .replace("\n", " ").replace("\r", " ")
                     if (body.isEmpty()) ToolResult(false, "说清记什么")
                     else {
                         val stamp = SimpleDateFormat("MM-dd HH:mm", Locale.CHINA)
                             .format(Date())
-                        f.appendText(stamp + " " + body.take(500) + "\n")
-                        ToolResult(true, "已记下：" + body.take(60) +
+                        if (!appendTextVerified(f,
+                                stamp + " " + body.take(500) + "\n"))
+                            ToolResult(false,
+                                "没记上，记录文件写失败（原记录没动）")
+                        else ToolResult(true, "已记下：" + body.take(60) +
+                            (if (body.length > 60) "…" else "") +
                             if (body.length > 500) "（只存前500字）" else "")
                     }
                 }
@@ -1450,11 +1852,39 @@ object BuiltinPlugins {
                     code != android.view.KeyEvent.KEYCODE_MEDIA_PLAY)
                     ToolResult(false, "现在没在放音乐，未执行")
                 else {
+                    val wasActive = am.isMusicActive
                     am.dispatchMediaKeyEvent(android.view.KeyEvent(
                         android.view.KeyEvent.ACTION_DOWN, code))
                     am.dispatchMediaKeyEvent(android.view.KeyEvent(
                         android.view.KeyEvent.ACTION_UP, code))
-                    ToolResult(true, "已发送音乐控制：" + t.trim().take(20))
+                    when (code) {
+                        android.view.KeyEvent.KEYCODE_MEDIA_PAUSE -> {
+                            runCatching { Thread.sleep(400) }
+                            if (!am.isMusicActive)
+                                ToolResult(true, "音乐已暂停（已核对没在放）")
+                            else ToolResult(false,
+                                "已发送暂停键，但回读音乐还在放，" +
+                                    "没暂停成，去播放器里暂停")
+                        }
+                        android.view.KeyEvent.KEYCODE_MEDIA_PLAY ->
+                            if (wasActive) ToolResult(true,
+                                "音乐本来就在放，已发送继续播放")
+                            else {
+                                runCatching { Thread.sleep(600) }
+                                if (am.isMusicActive) ToolResult(true,
+                                    "音乐已开始播放（已核对在放）")
+                                else ToolResult(false,
+                                    "已发送播放键，但没检测到音乐在放，" +
+                                        "不能确认播起来了；" +
+                                        "先打开音乐应用选好歌再试")
+                            }
+                        else -> ToolResult(true,
+                            "已发送" +
+                                (if (code ==
+                                    android.view.KeyEvent.KEYCODE_MEDIA_NEXT)
+                                    "下一首" else "上一首") +
+                                "键，切没切以播放器为准")
+                    }
                 }
             })),
             pack("screenshot", "截屏保存", listOf(SimpleTool("截屏保存", "screenshot_save",
@@ -1464,31 +1894,18 @@ object BuiltinPlugins {
                     com.xlm.aperiolite.core.ChannelPolicy.tryRestoreRoot(ctx)
                 val bytes = com.xlm.aperiolite.core.ChannelPolicy
                     .captureScreenPng()?.second
-                if (bytes == null) ToolResult(false,
+                if (bytes == null || bytes.isEmpty()) ToolResult(false,
                     "截不了屏：根/Shizuku 任一去设置→权限开启，未保存")
                 else try {
                     val name = "Aperio-" + SimpleDateFormat("MMdd-HHmmss",
                         Locale.CHINA).format(Date()) + ".png"
-                    if (Build.VERSION.SDK_INT >= 29) {
-                        val values = ContentValues().apply {
-                            put(MediaStore.Images.Media.DISPLAY_NAME, name)
-                            put(MediaStore.Images.Media.MIME_TYPE, "image/png")
-                            put(MediaStore.Images.Media.RELATIVE_PATH,
-                                Environment.DIRECTORY_PICTURES + "/Aperio")
-                        }
-                        val uri = ctx.contentResolver.insert(
-                            MediaStore.Images.Media.EXTERNAL_CONTENT_URI, values)
-                            ?: throw IllegalStateException("insert")
-                        ctx.contentResolver.openOutputStream(uri)?.use {
-                            it.write(bytes) } ?: throw IllegalStateException("write")
-                    } else {
-                        val dir = File(Environment
-                            .getExternalStoragePublicDirectory(
-                                Environment.DIRECTORY_PICTURES), "Aperio")
-                            .apply { mkdirs() }
-                        File(dir, name).writeBytes(bytes)
-                    }
-                    ToolResult(true, "截屏已存到相册 Aperio 文件夹：" + name)
+                    val saved = saveBytesPublic(ctx,
+                        MediaStore.Images.Media.EXTERNAL_CONTENT_URI,
+                        Environment.DIRECTORY_PICTURES, "Aperio", name,
+                        "image/png", bytes)
+                    ToolResult(true, "截屏已存到相册 Aperio 文件夹：" +
+                        saved.name + "（" + (saved.size / 1024) +
+                        "KB，已回读核对）")
                 } catch (_: Exception) { ToolResult(false, "截屏没存上，检查存储权限") }
             })),
             pack("webread", "读链接", listOf(SimpleTool("读链接", "read_url",
@@ -1564,9 +1981,13 @@ object BuiltinPlugins {
                             .replace("&gt;", ">").replace("&quot;", "\"")
                             .replace("&#39;", "'").replace("&nbsp;", " ")
                             .lines().map { it.trim() }.filter { it.length > 1 }
-                            .distinct().joinToString("\n").take(3500)
+                            .distinct().joinToString("\n")
                         if (text.isBlank()) ToolResult(false, "链接里没读到正文")
-                        else ToolResult(true, "链接正文：\n" + text)
+                        else ToolResult(true, "链接正文：\n" +
+                            text.take(3500) +
+                            if (text.length > 3500)
+                                "\n…（正文共 " + text.length +
+                                    " 字，只显示前3500字）" else "")
                     }
                 } catch (_: SecurityException) { ToolResult(false,
                     "内网/本机地址不读，未执行")
@@ -1597,8 +2018,10 @@ object BuiltinPlugins {
                         // 与删文件共用同一套扫描边界，列得出的就删得掉
                         val r = if (ext.isEmpty() && kw.isEmpty()) {
                             val kids = download?.listFiles()
-                                ?.filter { it.isFile } ?: emptyList()
-                            ScanResult(kids, false, true)
+                            if (kids == null)
+                                ScanResult(emptyList(), false, false)
+                            else ScanResult(
+                                kids.filter { it.isFile }, false, true)
                         } else scanStorage(root,
                             if (ext.isNotEmpty()) setOf(ext) else emptySet(),
                             kw)
@@ -1609,11 +2032,18 @@ object BuiltinPlugins {
                             kw.isNotEmpty() -> "带「" + kw + "」的文件"
                             else -> "最近下载"
                         }
-                        if (sorted.isEmpty()) ToolResult(true,
-                            "手机存储里没找到" + label +
-                                "（已扫下载、文档等常用目录）")
-                        else ToolResult(true,
-                            "找到 " + sorted.size + " 个" + label +
+                        if (sorted.isEmpty()) {
+                            if (!r.readable || r.truncated) ToolResult(false,
+                                "没扫完（读不了或文件太多），不能确定有没有" +
+                                    label + "，再试一次或说清目录")
+                            else ToolResult(true,
+                                (if (ext.isEmpty() && kw.isEmpty())
+                                    "下载目录里没有文件"
+                                else "手机存储里没找到" + label +
+                                    "（隐藏目录和应用私有目录没扫）"))
+                        } else ToolResult(true,
+                            (if (r.truncated) "已扫到的有 " else "找到 ") +
+                                sorted.size + " 个" + label +
                                 "，最近的在前：\n" +
                                 sorted.take(30).joinToString("\n") { f ->
                                     f.name + "（" + fmtFileSize(f.length()) +
@@ -1621,6 +2051,8 @@ object BuiltinPlugins {
                                 } + (if (sorted.size > 30)
                                     "\n…还有 " + (sorted.size - 30) +
                                         " 个没列" else "") +
+                                (if (r.truncated)
+                                    "\n没扫完，可能还有漏的" else "") +
                                 if (ext.isNotEmpty())
                                     "\n要删就说「删除全部" + ext +
                                         "」，我直接删" else "")
@@ -1628,11 +2060,12 @@ object BuiltinPlugins {
                 },
                 SimpleTool("删文件", "delete_files",
                     "删除手机存储里的文件：按类型批量删（如删除下载目录里全部apk安装包）、" +
-                        "按路径删（如删除 /Download/a.apk）、按名字删（如删除文件 报告.pdf）。" +
+                        "按路径删（如删除 /Download/a.apk）、按名字删（如删除文件 报告.pdf）、" +
+                        "删带序号的重复下载副本（如删除下载目录里 AP2.apk 带序号的副本）。" +
                         "用户刚列完文件说「全部删除」时，把范围写进 text，如「删除下载目录里全部apk」。" +
-                        "删文件用这个，不要把中文句子丢给终端",
+                        "删文件用这个，不要把中文句子丢给终端，也不要在正文里仿冒直达标注假报已删",
                     listOf("删除文件", "删掉文件", "删除安装包", "清理安装包",
-                        "删除apk", "删掉apk")) { ctx, t ->
+                        "删除apk", "删掉apk", "删除副本", "清理副本")) { ctx, t ->
                     runDeleteFiles(ctx, t)
                 },
                 SimpleTool("列目录", "list_files",
@@ -1648,31 +2081,49 @@ object BuiltinPlugins {
                     else if (!dir.isDirectory)
                         ToolResult(false, relPath(dir) + " 不是目录")
                     else {
-                        val kids = (dir.listFiles() ?: emptyArray())
-                            .filter { !it.name.startsWith(".") }
-                            .sortedWith(compareByDescending<File> {
-                                it.isDirectory }
-                                .thenByDescending { it.lastModified() })
-                        if (kids.isEmpty())
-                            ToolResult(true, relPath(dir) + " 是空的")
-                        else ToolResult(true,
-                            relPath(dir) + " 里有 " + kids.size + " 项：\n" +
-                                kids.take(50).joinToString("\n") { f ->
-                                    if (f.isDirectory) "📁 " + f.name + "/"
-                                    else f.name + "（" +
-                                        fmtFileSize(f.length()) + "）"
-                                } + if (kids.size > 50)
-                                    "\n…还有 " + (kids.size - 50) +
-                                        " 项没列" else "")
+                        val listed = dir.listFiles()
+                        if (listed == null) ToolResult(false,
+                            "读不了 " + relPath(dir) +
+                                " 里面有什么，不能说它是空的")
+                        else {
+                            val hidden = listed.count {
+                                it.name.startsWith(".") }
+                            val kids = listed
+                                .filter { !it.name.startsWith(".") }
+                                .sortedWith(compareByDescending<File> {
+                                    it.isDirectory }
+                                    .thenByDescending { it.lastModified() })
+                            val hiddenNote = if (hidden > 0)
+                                "（另有 " + hidden + " 个隐藏项没列）" else ""
+                            if (kids.isEmpty()) ToolResult(true,
+                                relPath(dir) +
+                                    if (hidden > 0)
+                                        " 里没有非隐藏项" + hiddenNote
+                                    else " 是空的")
+                            else ToolResult(true,
+                                relPath(dir) + " 里有 " + kids.size +
+                                    " 项" + hiddenNote + "：\n" +
+                                    kids.take(50).joinToString("\n") { f ->
+                                        if (f.isDirectory) "📁 " + f.name + "/"
+                                        else f.name + "（" +
+                                            fmtFileSize(f.length()) + "）"
+                                    } + if (kids.size > 50)
+                                        "\n…还有 " + (kids.size - 50) +
+                                            " 项没列" else "")
+                        }
                     }
                 },
                 SimpleTool("读文件", "read_file",
                     "读取手机存储里一个文本文件的内容，如读文件 报告.txt、读文件 /Download/a.txt",
                     listOf("读文件", "读取文件", "查看文件内容", "看文件内容"),
                     Risk.SAFE) { _, t ->
-                    val f = locateFile(t)
-                    if (f == null || !f.isFile) ToolResult(false,
-                        "没找到这个文件，说清名字或路径，如「读文件 报告.txt」")
+                    val scan = locateFileScan(t)
+                    val f = scan.files.firstOrNull()
+                    if (f == null) ToolResult(false,
+                        locateMissText(scan, "这个文件") +
+                            "，如「读文件 报告.txt」")
+                    else if (!f.isFile) ToolResult(false,
+                        relPath(f) + " 不是文件，读不了内容")
                     else {
                         // 只读前 256KB：大文件全量进内存会爆，
                         // 展示本就只取前 8000 字
@@ -1698,12 +2149,19 @@ object BuiltinPlugins {
                                     fmtFileSize(f.length()) + "）")
                             else -> {
                                 val text = String(bytes, Charsets.UTF_8)
+                                val fileTruncated = f.length() > bytes.size
                                 ToolResult(true, relPath(f) + " 内容：\n" +
-                                    text.take(8000) +
-                                    if (text.length > 8000)
-                                        "\n…后面还有 " +
-                                            (text.length - 8000) +
-                                            " 字没显示" else "")
+                                    text.take(8000) + when {
+                                        fileTruncated ->
+                                            "\n…文件共 " +
+                                                fmtFileSize(f.length()) +
+                                                "，只读了前256KB、只显示前8000字，后面没读"
+                                        text.length > 8000 ->
+                                            "\n…后面还有 " +
+                                                (text.length - 8000) +
+                                                " 字没显示"
+                                        else -> ""
+                                    })
                             }
                         }
                     }
@@ -1725,15 +2183,28 @@ object BuiltinPlugins {
                         val dir = dirWordInText(t) ?: downloadDir() ?: root
                         val f = pathsInText(t).firstNotNullOfOrNull {
                             resolveStoragePath(it) } ?: File(dir, name)
-                        try {
-                            f.parentFile?.mkdirs()
-                            if ("追加" in t) f.appendText(content)
-                            else f.writeText(content)
-                            ToolResult(true, "已写入 " + relPath(f) +
-                                "（" + fmtFileSize(f.length()) + "）")
-                        } catch (_: Exception) {
-                            ToolResult(false, "写不进去 " + relPath(f) +
-                                "，检查文件访问权限，未写入")
+                        val parent = f.parentFile
+                        when {
+                            f.isDirectory -> ToolResult(false,
+                                relPath(f) + " 是文件夹，写不进去，未写入")
+                            parent != null && !parent.exists() &&
+                                !parent.mkdirs() -> ToolResult(false,
+                                "建不了目录 " + relPath(parent) + "，未写入")
+                            "追加" in t ->
+                                if (appendTextVerified(f, content))
+                                    ToolResult(true, "已追加写入 " +
+                                        relPath(f) + "（" +
+                                        fmtFileSize(f.length()) +
+                                        "，已回读核对）")
+                                else ToolResult(false, "追加失败 " +
+                                    relPath(f) + "，原文件已恢复原长度")
+                            atomicWriteText(f, content) ->
+                                ToolResult(true, "已写入 " + relPath(f) +
+                                    "（" + fmtFileSize(f.length()) +
+                                    "，已回读核对）")
+                            else -> ToolResult(false, "写不进去 " +
+                                relPath(f) +
+                                "，检查文件访问权限，原文件没动")
                         }
                     }
                 },
@@ -1741,66 +2212,98 @@ object BuiltinPlugins {
                     "移动或重命名手机存储里的文件，如把 a.txt 移动到下载目录、" +
                         "移动文件 /Download/a.txt 到 /Documents/",
                     listOf("移动文件", "移走文件")) { ctx, t ->
-                    val src = locateFile(t)
+                    val scan = locateFileScan(t)
+                    val src = scan.files.firstOrNull()
                     val destDir = pathsInText(t).mapNotNull {
                         resolveStoragePath(it) }
                         .firstOrNull { it != src && it.isDirectory }
                         ?: dirWordInText(t)
                     if (src == null || !src.exists())
                         ToolResult(false,
-                            "没找到要移动的文件，说清名字或路径")
+                            locateMissText(scan, "要移动的文件"))
                     else if (destDir == null)
                         ToolResult(false,
                             "说清移动到哪，如「把 " + src.name +
                                 " 移动到下载目录」")
+                    else if (destDir.exists() && !destDir.isDirectory)
+                        ToolResult(false, relPath(destDir) +
+                            " 不是文件夹，移动不了，未移动")
+                    else if (!destDir.exists() && !destDir.mkdirs())
+                        ToolResult(false, "建不了目标目录 " +
+                            relPath(destDir) + "，未移动")
                     else try {
-                        destDir.mkdirs()
                         val dest = uniqueDest(destDir, src.name)
-                        // 跨目录 rename 不成时复制后删源
-                        val ok = src.renameTo(dest) || runCatching {
-                            src.copyTo(dest, overwrite = false)
-                            deleteOneFile(ctx, src)
-                        }.getOrDefault(false)
-                        if (ok && dest.exists() && !src.exists())
-                            ToolResult(true, "已移动到 " + relPath(dest))
-                        else if (dest.exists()) {
-                            // 复制成功但源还在：删源，删不掉明说变成复制
-                            val gone = runCatching { src.delete() }
-                                .getOrDefault(false)
-                            if (gone) ToolResult(true,
-                                "已移动到 " + relPath(dest))
-                            else ToolResult(false, "已复制到 " +
+                        val srcLen = if (src.isFile) src.length() else -1L
+                        // 先 rename；不成再复制，复制核长度+哈希
+                        // 通过了才删源，失败清残缺目标、源不动
+                        val renamed = runCatching { src.renameTo(dest) }
+                            .getOrDefault(false)
+                        when {
+                            renamed && dest.exists() && !src.exists() &&
+                                (srcLen < 0 || dest.length() == srcLen) ->
+                                ToolResult(true, "已移动到 " + relPath(dest))
+                            renamed -> ToolResult(false,
+                                "移动结果核对不上（目标 " + relPath(dest) +
+                                    "，源" +
+                                    (if (src.exists()) "还在" else "已不在") +
+                                    "），不能确认移动成功")
+                            src.isDirectory -> ToolResult(false,
+                                "文件夹跨目录移动失败，可能没权限，未移动")
+                            !copyVerified(src, dest) -> ToolResult(false,
+                                if (dest.exists())
+                                    "复制到目标时失败，残缺文件还在 " +
+                                        relPath(dest) + " 且清不掉；" +
+                                        "源文件没动，未移动"
+                                else "复制到目标时失败，残缺文件已清理；" +
+                                    "源文件没动，未移动")
+                            deleteOneFile(ctx, src) -> ToolResult(true,
+                                "已移动到 " + relPath(dest) +
+                                    "（复制已核长度和哈希）")
+                            else -> ToolResult(false, "已复制到 " +
                                 relPath(dest) + "，但源文件删不掉，" +
-                                "现在两处都有")
-                        } else ToolResult(false,
-                            "移动失败，可能没权限，未移动")
+                                "现在两处都有，未算移动成功")
+                        }
                     } catch (_: Exception) {
-                        ToolResult(false, "移动失败，可能没权限，未移动")
+                        ToolResult(false, "移动失败，可能没权限，源文件未删")
                     }
                 },
                 SimpleTool("复制文件", "copy_file",
                     "复制手机存储里的文件到另一个目录，如把 a.txt 复制到下载目录",
                     listOf("复制文件", "拷贝文件")) { _, t ->
-                    val src = locateFile(t)
+                    val scan = locateFileScan(t)
+                    val src = scan.files.firstOrNull()
                     val destDir = pathsInText(t).mapNotNull {
                         resolveStoragePath(it) }
                         .firstOrNull { it != src && it.isDirectory }
                         ?: dirWordInText(t)
-                    if (src == null || !src.isFile)
+                    if (src == null)
                         ToolResult(false,
-                            "没找到要复制的文件，说清名字或路径")
+                            locateMissText(scan, "要复制的文件"))
+                    else if (!src.isFile)
+                        ToolResult(false, relPath(src) +
+                            " 不是文件，复制不了，未复制")
                     else if (destDir == null)
                         ToolResult(false,
                             "说清复制到哪，如「把 " + src.name +
                                 " 复制到下载目录」")
-                    else try {
-                        destDir.mkdirs()
+                    else if (destDir.exists() && !destDir.isDirectory)
+                        ToolResult(false, relPath(destDir) +
+                            " 不是文件夹，复制不了，未复制")
+                    else if (!destDir.exists() && !destDir.mkdirs())
+                        ToolResult(false, "建不了目标目录 " +
+                            relPath(destDir) + "，未复制")
+                    else {
                         val dest = uniqueDest(destDir, src.name)
-                        src.copyTo(dest, overwrite = false)
-                        ToolResult(true, "已复制到 " + relPath(dest) +
-                            "（" + fmtFileSize(dest.length()) + "）")
-                    } catch (_: Exception) {
-                        ToolResult(false, "复制失败，可能没权限，未复制")
+                        if (copyVerified(src, dest) &&
+                            dest.length() == src.length())
+                            ToolResult(true, "已复制到 " + relPath(dest) +
+                                "（" + fmtFileSize(dest.length()) +
+                                "，已核长度和哈希）")
+                        else ToolResult(false,
+                            if (dest.exists())
+                                "复制失败，残缺文件还在 " + relPath(dest) +
+                                    " 且清不掉；源文件没动"
+                            else "复制失败，可能没权限，残缺文件已清理，未复制")
                     }
                 },
                 SimpleTool("新建文件夹", "make_directory",
@@ -1825,29 +2328,43 @@ object BuiltinPlugins {
                     when {
                         dir == null -> ToolResult(false,
                             "说清文件夹名，如「新建文件夹 资料」")
-                        dir.exists() -> ToolResult(true,
-                            relPath(dir) + " 已经有了")
-                        dir.mkdirs() -> ToolResult(true,
+                        dir.isDirectory -> ToolResult(true,
+                            relPath(dir) + " 这个文件夹已经有了")
+                        dir.exists() -> ToolResult(false,
+                            relPath(dir) + " 已经有个同名文件，不是文件夹，" +
+                                "没新建；换个名字或先处理这个文件")
+                        dir.mkdirs() && dir.isDirectory -> ToolResult(true,
                             "已新建文件夹 " + relPath(dir))
                         else -> ToolResult(false,
                             "建不了 " + relPath(dir) +
-                                "，检查文件访问权限")
+                                "，检查文件访问权限，未新建")
                     }
                 },
                 SimpleTool("文件信息", "file_info",
                     "查手机存储里一个文件的大小、修改时间，如文件信息 报告.pdf",
                     listOf("文件信息", "查看文件信息"), Risk.SAFE) { _, t ->
-                    val f = locateFile(t) ?: pathsInText(t)
+                    val scan = locateFileScan(t)
+                    val f = scan.files.firstOrNull() ?: pathsInText(t)
                         .firstNotNullOfOrNull { resolveStoragePath(it) }
                     if (f == null || !f.exists()) ToolResult(false,
-                        "没找到这个文件，说清名字或路径")
+                        locateMissText(scan, "这个文件"))
                     else {
                         val time = SimpleDateFormat("yyyy-MM-dd HH:mm",
                             Locale.CHINA).format(Date(f.lastModified()))
-                        if (f.isDirectory) ToolResult(true,
-                            relPath(f) + " 是文件夹，里面 " +
-                                (f.listFiles()?.size ?: 0) +
-                                " 项，修改于 " + time)
+                        if (f.isDirectory) {
+                            val kids = f.listFiles()
+                            ToolResult(true,
+                                relPath(f) + " 是文件夹，" +
+                                    (if (kids == null)
+                                        "里面读不了，项数不知道"
+                                    else "里面 " + kids.size + " 项" +
+                                        (kids.count {
+                                            it.name.startsWith(".") }
+                                            .takeIf { it > 0 }?.let {
+                                                "（含 " + it + " 个隐藏项）"
+                                            } ?: "")) +
+                                    "，修改于 " + time)
+                        }
                         else ToolResult(true,
                             relPath(f) + "，" + fmtFileSize(f.length()) +
                                 "，修改于 " + time)
@@ -1878,12 +2395,19 @@ object BuiltinPlugins {
                         if (labels == null) ToolResult(false,
                             "应用列表读不了，查不了装没装")
                         else {
-                        val hits = labels.filter {
+                        val allHits = labels.filter {
                             name.lowercase() in it.lowercase()
-                        }.take(8)
-                        if (hits.isEmpty()) ToolResult(true, "没装带「" + name + "」的应用")
+                        }
+                        val hits = allHits.take(8)
+                        if (hits.isEmpty()) ToolResult(false,
+                            "在系统让本应用看到的应用列表里没找到带「" + name +
+                                "」的：可能没装，也可能装了但系统没让" +
+                                "本应用看到全部应用，不能确定没装")
                         else ToolResult(true, "已装：" + hits.joinToString("、") +
-                            if (hits.size == 1)
+                            (if (allHits.size > hits.size)
+                                "（共匹配 " + allHits.size +
+                                    " 个，只列前8个）" else "") +
+                            if (allHits.size == 1)
                                 "。说「打开" + hits[0] + "」就能打开" else "")
                         }
                     }
@@ -2013,29 +2537,17 @@ object BuiltinPlugins {
                     val name = "二维码-" + SimpleDateFormat("MMdd-HHmmss",
                         Locale.CHINA).format(Date()) + ".png"
                     val out = java.io.ByteArrayOutputStream()
-                    bmp.compress(android.graphics.Bitmap.CompressFormat.PNG,
-                        100, out); bmp.recycle()
-                    if (Build.VERSION.SDK_INT >= 29) {
-                        val values = ContentValues().apply {
-                            put(MediaStore.Images.Media.DISPLAY_NAME, name)
-                            put(MediaStore.Images.Media.MIME_TYPE, "image/png")
-                            put(MediaStore.Images.Media.RELATIVE_PATH,
-                                Environment.DIRECTORY_PICTURES + "/Aperio")
-                        }
-                        val uri = ctx.contentResolver.insert(
-                            MediaStore.Images.Media.EXTERNAL_CONTENT_URI, values)
-                            ?: throw IllegalStateException("insert")
-                        ctx.contentResolver.openOutputStream(uri)?.use {
-                            it.write(out.toByteArray()) }
-                            ?: throw IllegalStateException("write")
-                    } else {
-                        val dir = File(Environment
-                            .getExternalStoragePublicDirectory(
-                                Environment.DIRECTORY_PICTURES), "Aperio")
-                            .apply { mkdirs() }
-                        File(dir, name).writeBytes(out.toByteArray())
-                    }
-                    ToolResult(true, "二维码已存到相册 Aperio 文件夹：" + name)
+                    val compressed = bmp.compress(
+                        android.graphics.Bitmap.CompressFormat.PNG, 100, out)
+                    bmp.recycle()
+                    if (!compressed || out.size() == 0)
+                        throw IllegalStateException("compress")
+                    val saved = saveBytesPublic(ctx,
+                        MediaStore.Images.Media.EXTERNAL_CONTENT_URI,
+                        Environment.DIRECTORY_PICTURES, "Aperio", name,
+                        "image/png", out.toByteArray())
+                    ToolResult(true, "二维码已存到相册 Aperio 文件夹：" +
+                        saved.name + "（已回读核对）")
                 } catch (_: Exception) {
                     ToolResult(false, "二维码没生成，内容可能太长")
                 }
@@ -2046,19 +2558,36 @@ object BuiltinPlugins {
                 if ("看账本" in t) {
                     val month = SimpleDateFormat("yyyy-MM", Locale.CHINA)
                         .format(Date())
-                    val lines = if (f.exists()) f.readLines()
-                        .filter { it.startsWith(month) } else emptyList()
-                    if (lines.isEmpty()) ToolResult(true, "本月还没有账")
+                    val allLines = readLinesOrNull(f)
+                    if (allLines == null) ToolResult(false,
+                        "账本文件读不了，未读取（没动原文件）")
                     else {
-                        val sum = lines.sumOf {
-                            Regex("(-?\\d+(?:\\.\\d+)?)\\s*$").find(it)
-                                ?.groupValues?.get(1)?.toDoubleOrNull() ?: 0.0 }
-                        ToolResult(true, "本月共 " + lines.size + " 笔，合计 " +
-                            String.format(Locale.CHINA, "%.2f", sum) + " 元：\n" +
-                            lines.takeLast(15).joinToString("\n"))
+                        val lines = allLines.filter { it.startsWith(month) }
+                        if (lines.isEmpty()) ToolResult(true, "本月还没有账")
+                        else {
+                            val sum = lines.sumOf {
+                                Regex("(-?\\d+(?:\\.\\d+)?)\\s*$").find(it)
+                                    ?.groupValues?.get(1)?.toDoubleOrNull()
+                                    ?: 0.0 }
+                            val unparsed = lines.count {
+                                Regex("(-?\\d+(?:\\.\\d+)?)\\s*$")
+                                    .find(it) == null }
+                            ToolResult(true, "本月共 " + lines.size +
+                                " 笔，合计 " +
+                                String.format(Locale.CHINA, "%.2f", sum) +
+                                " 元" +
+                                (if (unparsed > 0)
+                                    "（其中 " + unparsed +
+                                        " 笔金额读不出来，没算进合计）"
+                                else "") + "：\n" +
+                                lines.takeLast(15).joinToString("\n") +
+                                if (lines.size > 15)
+                                    "\n（只列最近15笔）" else "")
+                        }
                     }
                 } else {
                     val body = t.replace("记账", "").trim().trim('：', ':', ' ')
+                        .replace("\n", " ").replace("\r", " ")
                     val amt = Regex("(-?\\d+(?:\\.\\d+)?)")
                         .findAll(body).lastOrNull()
                         ?.groupValues?.get(1)?.toDoubleOrNull()
@@ -2067,15 +2596,33 @@ object BuiltinPlugins {
                     else {
                         val stamp = SimpleDateFormat("yyyy-MM-dd HH:mm",
                             Locale.CHINA).format(Date())
-                        f.appendText(stamp + " " + body.take(80) + " " + amt + "\n")
-                        // 账本别无限长：超过 2000 行只留最近 1500 行
-                        runCatching {
-                            val all = f.readLines()
-                            if (all.size > 2000)
-                                f.writeText(all.takeLast(1500)
-                                    .joinToString("\n") + "\n")
+                        if (!appendTextVerified(f, stamp + " " +
+                                body.take(80) + " " + amt + "\n"))
+                            ToolResult(false,
+                                "没记上，账本文件写失败（原账本没动）")
+                        else {
+                            // 账本别无限长：超过 2000 行只留最近 1500 行；
+                            // 原子写，清理失败原账本还在，要明说
+                            val all = readLinesOrNull(f)
+                            val trimOk = when {
+                                all == null -> false
+                                all.size > 2000 -> atomicWriteText(f,
+                                    all.takeLast(1500)
+                                        .joinToString("\n") + "\n")
+                                else -> true
+                            }
+                            val note = (if (body.length > 80)
+                                "（账目太长，只存前80字）" else "") +
+                                if (all != null && all.size > 2000 && trimOk)
+                                    "（账本太长，已只留最近1500行）" else ""
+                            if (!trimOk) ToolResult(false,
+                                "已记账：" + body.take(40) + note +
+                                    "，但清理旧账失败，账没丢，" +
+                                    "账本会先留着全部记录")
+                            else ToolResult(true,
+                                "已记账：" + body.take(40) +
+                                    (if (body.length > 40) "…" else "") + note)
                         }
-                        ToolResult(true, "已记账：" + body.take(40))
                     }
                 }
             })),
@@ -2088,6 +2635,8 @@ object BuiltinPlugins {
                 if (dateM != null) {
                     val name = t.replace("倒数日", "")
                         .replace(dateM.value, "").trim().trim('：', ':', ' ')
+                        .replace("|", " ").replace("\n", " ")
+                        .replace("\r", " ").trim()
                         .ifEmpty { "重要日子" }
                     val parsed = runCatching {
                         java.time.LocalDate.of(
@@ -2099,22 +2648,40 @@ object BuiltinPlugins {
                         "日期不对，如「倒数日 2027-01-01 元旦」")
                     else {
                         val date = parsed.toString()
-                        val kept = if (f.exists()) f.readLines()
-                            .filter {
+                        val existing = readLinesOrNull(f)
+                        if (existing == null) ToolResult(false,
+                            "倒数日文件读不了，没敢覆盖写，未保存")
+                        else {
+                            // 格式不对的旧行也原样留着，不顺手清掉
+                            val kept = existing.filter {
                                 it.isNotBlank() && !it.endsWith("|" + name)
-                            } else emptyList()
-                        f.writeText((kept + (date + "|" + name))
-                            .joinToString("\n") + "\n")
-                        ToolResult(true, "已记倒数日：" + name + " " + date)
+                            }
+                            if (atomicWriteText(f,
+                                    (kept + (date + "|" + name))
+                                        .joinToString("\n") + "\n"))
+                                ToolResult(true,
+                                    "已记倒数日：" + name + " " + date)
+                            else ToolResult(false,
+                                "倒数日没存上，原文件没动")
+                        }
                     }
                 } else {
-                    val lines = if (f.exists()) f.readLines()
-                        .filter { "|" in it } else emptyList()
+                    val allLines = readLinesOrNull(f)
+                    if (allLines == null) ToolResult(false,
+                        "倒数日文件读不了，未读取")
+                    else {
+                    val lines = allLines.filter { "|" in it }
+                    val malformed = allLines.count {
+                        it.isNotBlank() && "|" !in it }
                     if (lines.isEmpty()) ToolResult(true,
-                        "还没有倒数日，如「倒数日 2027-01-01 元旦」")
+                        "还没有倒数日，如「倒数日 2027-01-01 元旦」" +
+                            if (malformed > 0)
+                                "（另有 " + malformed +
+                                    " 行格式不对的旧记录没显示，也没删）"
+                            else "")
                     else {
                         val today = java.time.LocalDate.now()
-                        ToolResult(true, lines.mapNotNull { line ->
+                        val shown = lines.mapNotNull { line ->
                             val parts = line.split("|", limit = 2)
                             runCatching {
                                 val d = java.time.LocalDate.parse(parts[0])
@@ -2126,7 +2693,19 @@ object BuiltinPlugins {
                                     else -> "已过 " + (-days) + " 天"
                                 }
                             }.getOrNull()
-                        }.joinToString("\n"))
+                        }
+                        if (shown.isEmpty()) ToolResult(false,
+                            "倒数日记录格式不对，读不出来（原文件没动）")
+                        else ToolResult(true, shown.joinToString("\n") +
+                            (if (shown.size < lines.size)
+                                "\n（有 " + (lines.size - shown.size) +
+                                    " 条日期格式不对没显示，也没删）"
+                            else "") +
+                            if (malformed > 0)
+                                "\n（另有 " + malformed +
+                                    " 行格式不对的旧记录没显示，也没删）"
+                            else "")
+                    }
                     }
                 }
             })),
@@ -2151,13 +2730,15 @@ object BuiltinPlugins {
                     val pwd = buildString {
                         repeat(len) { append(chars[rnd.nextInt(chars.length)]) }
                     }
-                    val cm = ctx.getSystemService(Context.CLIPBOARD_SERVICE)
-                        as android.content.ClipboardManager
-                    cm.setPrimaryClip(android.content.ClipData
-                        .newPlainText("Aperio", pwd))
-                    // 明文不进聊天历史/备份,只进剪贴板
-                    ToolResult(true, "随机密码已生成并复制到剪贴板（" +
-                        len + " 位，粘贴使用；不在聊天里显示）")
+                    // 明文不进聊天历史/备份,只进剪贴板，并回读核对
+                    if (clipboardWriteVerified(ctx, pwd))
+                        ToolResult(true, "随机密码已生成并复制到剪贴板（" +
+                            len + " 位，已回读核对，粘贴使用；" +
+                            "不在聊天里显示）")
+                    else ToolResult(false,
+                        "随机密码已生成并尝试复制，但回读剪贴板对不上，" +
+                            "不能确认剪贴板里就是它；先粘贴看看，" +
+                            "不对就重新生成（明文不在聊天里显示）")
                 },
                 SimpleTool("随机数", "random_number", "抽一个随机数/掷骰子",
                     listOf("随机数", "掷骰子", "抽个号"), Risk.SAFE) { _, t ->
@@ -2248,15 +2829,24 @@ object BuiltinPlugins {
                 "加待办/看清单/完成/删除待办",
                 listOf("加待办", "待办清单", "看待办", "完成待办", "删除待办")) action@{ ctx, t ->
                 val f = File(ctx.filesDir, "todo.txt")
-                fun load() = if (f.exists()) f.readLines()
-                    .filter { "|" in it }.map {
-                        it.substringBefore("|") to it.substringAfter("|")
-                    } else emptyList()
-                fun save(list: List<Pair<String, String>>) {
-                    f.writeText(list.joinToString("\n") { it.first + "|" + it.second } +
-                        if (list.isEmpty()) "" else "\n")
+                val rawLines = readLinesOrNull(f)
+                    ?: return@action ToolResult(false,
+                        "待办文件读不了，未改动（没动原文件）")
+                val malformed = rawLines.count {
+                    it.isNotBlank() && "|" !in it }
+                fun save(list: List<Pair<String, String>>): Boolean {
+                    // 格式不对的旧行原样保留在文件尾，不顺手清掉
+                    val kept = rawLines.filter {
+                        it.isNotBlank() && "|" !in it }
+                    return atomicWriteText(f,
+                        (list.map { it.first + "|" + it.second } + kept)
+                            .joinToString("\n") +
+                            if (list.isEmpty() && kept.isEmpty()) ""
+                            else "\n")
                 }
-                val items = load().toMutableList()
+                val items = rawLines.filter { "|" in it }.map {
+                    it.substringBefore("|") to it.substringAfter("|")
+                }.toMutableList()
                 fun pick(arg: String): Int {
                     val n = arg.trim().toIntOrNull()
                     if (n != null) return if (n in 1..items.size) n - 1 else -1
@@ -2272,43 +2862,74 @@ object BuiltinPlugins {
                         if (i < 0) return@action ToolResult(false,
                             "没找到这条待办，未改动")
                         if ("删除" in t) {
-                            val gone = items.removeAt(i).second; save(items)
-                            ToolResult(true, "已删除待办：" + gone)
+                            val gone = items.removeAt(i).second
+                            if (save(items))
+                                ToolResult(true, "已删除待办：" + gone)
+                            else ToolResult(false,
+                                "删除待办没存上，原清单没动")
                         } else {
-                            items[i] = "1" to items[i].second; save(items)
-                            ToolResult(true, "已完成：" + items[i].second)
+                            items[i] = "1" to items[i].second
+                            if (save(items))
+                                ToolResult(true, "已完成：" + items[i].second)
+                            else ToolResult(false,
+                                "完成待办没存上，原清单没动")
                         }
                     }
                     "加待办" in t -> {
-                        val body = t.replace("加待办", "").trim()
-                            .trim('：', ':', ' ').replace("|", " ").take(120)
+                        val rawBody = t.replace("加待办", "").trim()
+                            .trim('：', ':', ' ').replace("|", " ")
+                        val body = rawBody.take(120)
                         if (body.isEmpty()) ToolResult(false,
                             "说清待办，如「加待办 明天交电费」")
                         else {
-                            items += "0" to body; save(items)
-                            ToolResult(true, "已加待办（第" + items.size +
-                                "条）：" + body)
+                            items += "0" to body
+                            if (save(items))
+                                ToolResult(true, "已加待办（第" + items.size +
+                                    "条）：" + body +
+                                    if (rawBody.length > 120)
+                                        "（太长，只存前120字）" else "")
+                            else ToolResult(false,
+                                "待办没存上，原清单没动")
                         }
                     }
                     else -> if (items.isEmpty()) ToolResult(true,
-                        "待办清单是空的，如「加待办 明天交电费」")
+                        "待办清单是空的，如「加待办 明天交电费」" +
+                            if (malformed > 0)
+                                "（另有 " + malformed +
+                                    " 行格式不对的旧记录没显示，也没删）"
+                            else "")
                     else ToolResult(true, "待办清单：\n" + items.mapIndexed { i, it ->
                         (i + 1).toString() + ". " +
                             (if (it.first == "1") "☑ " else "☐ ") + it.second
-                    }.joinToString("\n"))
+                    }.joinToString("\n") +
+                        if (malformed > 0)
+                            "\n（另有 " + malformed +
+                                " 行格式不对的旧记录没显示，也没删）"
+                        else "")
                 }
             })),
             pack("habit", "习惯打卡", listOf(SimpleTool("习惯打卡", "habit_check",
                 "给习惯打卡/看连续天数", listOf("打卡", "看打卡记录")) action@{ ctx, t ->
                 val f = File(ctx.filesDir, "habit.txt")
+                val rawLines = readLinesOrNull(f)
+                    ?: return@action ToolResult(false,
+                        "打卡文件读不了，未改动（没动原文件）")
+                val malformed = rawLines.count {
+                    it.isNotBlank() && "|" !in it }
                 val map = LinkedHashMap<String, MutableSet<String>>()
-                if (f.exists()) f.readLines().filter { "|" in it }.forEach {
+                rawLines.filter { "|" in it }.forEach {
                     map[it.substringBefore("|")] = it.substringAfter("|")
                         .split(",").filter { d -> d.isNotBlank() }.toMutableSet()
                 }
-                fun save() = f.writeText(map.entries.joinToString("\n") {
-                    it.key + "|" + it.value.sorted().joinToString(",")
-                } + if (map.isEmpty()) "" else "\n")
+                fun save(): Boolean {
+                    val kept = rawLines.filter {
+                        it.isNotBlank() && "|" !in it }
+                    return atomicWriteText(f,
+                        (map.entries.map {
+                            it.key + "|" + it.value.sorted().joinToString(",")
+                        } + kept).joinToString("\n") +
+                            if (map.isEmpty() && kept.isEmpty()) "" else "\n")
+                }
                 val today = java.time.LocalDate.now()
                 fun streak(days: Set<String>): Int {
                     var d = if (today.toString() in days) today
@@ -2319,16 +2940,23 @@ object BuiltinPlugins {
                 }
                 if ("看打卡" in t) {
                     if (map.isEmpty()) ToolResult(true,
-                        "还没打过卡，如「打卡 跑步」")
+                        "还没打过卡，如「打卡 跑步」" +
+                            if (malformed > 0)
+                                "（另有 " + malformed +
+                                    " 行格式不对的旧记录没显示，也没删）"
+                            else "")
                     else ToolResult(true, map.entries.joinToString("\n") {
                         it.key + "：共打卡 " + it.value.size + " 天，连续 " +
                             streak(it.value) + " 天" +
                             if (today.toString() in it.value) "，今天已打"
                             else "，今天还没打"
-                    })
+                    } + if (malformed > 0)
+                        "\n（另有 " + malformed +
+                            " 行格式不对的旧记录没显示，也没删）" else "")
                 } else {
-                    val name = t.replace("打卡", "").trim()
-                        .trim('：', ':', ' ').replace("|", " ").take(30)
+                    val rawName = t.replace("打卡", "").trim()
+                        .trim('：', ':', ' ').replace("|", " ")
+                    val name = rawName.take(30)
                     if (name.isEmpty()) ToolResult(false,
                         "说清打什么卡，如「打卡 跑步」")
                     else {
@@ -2336,9 +2964,14 @@ object BuiltinPlugins {
                         if (today.toString() in days) ToolResult(true,
                             name + "今天已经打过卡了，连续 " + streak(days) + " 天")
                         else {
-                            days += today.toString(); save()
-                            ToolResult(true, name + "打卡成功，连续 " +
-                                streak(days) + " 天，共 " + days.size + " 天")
+                            days += today.toString()
+                            if (save()) ToolResult(true,
+                                name + "打卡成功，连续 " + streak(days) +
+                                    " 天，共 " + days.size + " 天" +
+                                    if (rawName.length > 30)
+                                        "（名字太长，只存前30字）" else "")
+                            else ToolResult(false,
+                                "打卡没存上，原记录没动")
                         }
                     }
                 }
@@ -2401,11 +3034,20 @@ object BuiltinPlugins {
                             429 -> "免费额度太频繁，稍后再试"
                             else -> "智谱服务暂时出问题，稍后再试" })
                     else {
-                        val out = JSONObject(resp).optJSONArray("choices")
-                            ?.optJSONObject(0)?.optJSONObject("message")
+                        val choice = JSONObject(resp)
+                            .optJSONArray("choices")?.optJSONObject(0)
+                        val out = choice?.optJSONObject("message")
                             ?.optString("content").orEmpty().trim()
+                        val inputNote = if (body.length > 6000)
+                            "\n（原文 " + body.length +
+                                " 字，只译了前6000字，后面没译）" else ""
                         if (out.isEmpty()) ToolResult(false, "翻译失败：模型没返回译文")
-                        else ToolResult(true, "译文（" + target + "）：\n" + out)
+                        else if (choice?.optString("finish_reason") ==
+                            "length") ToolResult(false,
+                            "译文被长度上限截断了，下面只是前半段" +
+                                "（" + target + "）：\n" + out + inputNote)
+                        else ToolResult(true,
+                            "译文（" + target + "）：\n" + out + inputNote)
                     }
                 } catch (_: Exception) {
                     ToolResult(false, "翻译失败，检查网络")
@@ -2647,9 +3289,11 @@ object BuiltinPlugins {
                     Environment.getExternalStoragePublicDirectory(
                         Environment.DIRECTORY_DOWNLOADS))
                 var readable = false
+                var unreadable = 0
                 val candidates = mutableListOf<File>()
                 fun scan(dir: File, depth: Int) {
-                    val kids = dir.listFiles() ?: return
+                    val kids = dir.listFiles()
+                    if (kids == null) { unreadable++; return }
                     readable = true
                     kids.forEach { f ->
                         if (f.isFile && f.extension.lowercase() in
@@ -2662,9 +3306,16 @@ object BuiltinPlugins {
                 }
                 roots.forEach { scan(it, 0) }
                 val src = candidates.maxByOrNull { it.lastModified() }
-                    ?: return@action ToolResult(false, if (!readable)
-                        "读不了照片目录：去设置→权限开「文件访问」再试，未压缩"
-                    else "没找到图片" + if (kw.isNotEmpty()) "（带「" + kw + "」）" else "")
+                    ?: return@action ToolResult(false, when {
+                        !readable ->
+                            "读不了照片目录：去设置→权限开「文件访问」再试，未压缩"
+                        unreadable > 0 ->
+                            "有 " + unreadable + " 处照片目录读不了，没扫全，" +
+                                "不能确定有没有图片，未压缩"
+                        else -> "没找到图片" +
+                            (if (kw.isNotEmpty()) "（带「" + kw + "」）" else "") +
+                            "（只扫了相册/DCIM/下载目录前几层）"
+                    })
                 try {
                     val bounds = android.graphics.BitmapFactory.Options()
                         .apply { inJustDecodeBounds = true }
@@ -2690,35 +3341,25 @@ object BuiltinPlugins {
                         if (scaled !== bmp) { bmp.recycle(); bmp = scaled }
                     }
                     val out = java.io.ByteArrayOutputStream()
-                    bmp.compress(android.graphics.Bitmap.CompressFormat.JPEG,
-                        80, out)
+                    val compressed = bmp.compress(
+                        android.graphics.Bitmap.CompressFormat.JPEG, 80, out)
                     val w = bmp.width; val h = bmp.height; bmp.recycle()
+                    if (!compressed || out.size() == 0)
+                        throw IllegalStateException("compress")
                     val name = "压缩-" + SimpleDateFormat("MMdd-HHmmss",
                         Locale.CHINA).format(Date()) + ".jpg"
-                    if (Build.VERSION.SDK_INT >= 29) {
-                        val values = ContentValues().apply {
-                            put(MediaStore.Images.Media.DISPLAY_NAME, name)
-                            put(MediaStore.Images.Media.MIME_TYPE, "image/jpeg")
-                            put(MediaStore.Images.Media.RELATIVE_PATH,
-                                Environment.DIRECTORY_PICTURES + "/Aperio")
-                        }
-                        val uri = ctx.contentResolver.insert(
-                            MediaStore.Images.Media.EXTERNAL_CONTENT_URI, values)
-                            ?: throw IllegalStateException("insert")
-                        ctx.contentResolver.openOutputStream(uri)?.use {
-                            it.write(out.toByteArray()) }
-                            ?: throw IllegalStateException("write")
-                    } else {
-                        val dir = File(Environment
-                            .getExternalStoragePublicDirectory(
-                                Environment.DIRECTORY_PICTURES), "Aperio")
-                            .apply { mkdirs() }
-                        File(dir, name).writeBytes(out.toByteArray())
-                    }
+                    val saved = saveBytesPublic(ctx,
+                        MediaStore.Images.Media.EXTERNAL_CONTENT_URI,
+                        Environment.DIRECTORY_PICTURES, "Aperio", name,
+                        "image/jpeg", out.toByteArray())
                     ToolResult(true, "已压缩 " + src.name + "（" +
-                        (src.length() / 1024) + "KB）→ " + name + "（" +
-                        (out.size() / 1024) + "KB，" + w + "×" + h +
-                        "），在相册 Aperio 文件夹")
+                        (src.length() / 1024) + "KB）→ " + saved.name + "（" +
+                        (saved.size / 1024) + "KB，" + w + "×" + h +
+                        "），在相册 Aperio 文件夹，已回读核对" +
+                        if (unreadable > 0)
+                            "（另有 " + unreadable +
+                                " 处目录读不了，只在能读的目录里找的）"
+                        else "")
                 } catch (_: Exception) {
                     ToolResult(false, "图片压缩失败，未保存")
                 }
@@ -2841,14 +3482,23 @@ object BuiltinPlugins {
                 listOf("收藏网址", "我的网址收藏", "打开收藏网址",
                     "删网址收藏")) action@{ ctx, t ->
                 val f = File(ctx.filesDir, "bookmarks.txt")
-                fun load() = if (f.exists()) f.readLines()
-                    .filter { "|" in it }.map {
-                        it.substringBefore("|") to it.substringAfter("|") }
-                    else emptyList()
-                fun save(list: List<Pair<String, String>>) = f.writeText(
-                    list.joinToString("\n") { it.first + "|" + it.second } +
-                        if (list.isEmpty()) "" else "\n")
-                val items = load().toMutableList()
+                val rawLines = readLinesOrNull(f)
+                    ?: return@action ToolResult(false,
+                        "收藏文件读不了，未改动（没动原文件）")
+                val malformed = rawLines.count {
+                    it.isNotBlank() && "|" !in it }
+                fun save(list: List<Pair<String, String>>): Boolean {
+                    val kept = rawLines.filter {
+                        it.isNotBlank() && "|" !in it }
+                    return atomicWriteText(f,
+                        (list.map { it.first + "|" + it.second } + kept)
+                            .joinToString("\n") +
+                            if (list.isEmpty() && kept.isEmpty()) ""
+                            else "\n")
+                }
+                val items = rawLines.filter { "|" in it }.map {
+                    it.substringBefore("|") to it.substringAfter("|")
+                }.toMutableList()
                 fun pick(arg: String): Int {
                     val n = arg.trim().toIntOrNull()
                     if (n != null) return if (n in 1..items.size) n - 1 else -1
@@ -2871,8 +3521,11 @@ object BuiltinPlugins {
                         val i = if (arg.isEmpty()) -1 else pick(arg)
                         if (i < 0) ToolResult(false, "没找到这个收藏，未删")
                         else {
-                            val gone = items.removeAt(i).first; save(items)
-                            ToolResult(true, "已删收藏：" + gone)
+                            val gone = items.removeAt(i).first
+                            if (save(items))
+                                ToolResult(true, "已删收藏：" + gone)
+                            else ToolResult(false,
+                                "删收藏没存上，原收藏没动")
                         }
                     }
                     "收藏网址" in t && "我的" !in t -> {
@@ -2889,16 +3542,27 @@ object BuiltinPlugins {
                                     java.net.URI(url).host.orEmpty() }
                                     .getOrDefault("网址") }
                             items.removeAll { it.second == url }
-                            items += name to url; save(items)
-                            ToolResult(true, "已收藏「" + name + "」" + url)
+                            items += name to url
+                            if (save(items))
+                                ToolResult(true, "已收藏「" + name + "」" + url)
+                            else ToolResult(false,
+                                "收藏没存上，原收藏没动")
                         }
                     }
                     else -> if (items.isEmpty()) ToolResult(true,
-                        "还没收藏网址，如「收藏网址 官网 https://…」")
+                        "还没收藏网址，如「收藏网址 官网 https://…」" +
+                            if (malformed > 0)
+                                "（另有 " + malformed +
+                                    " 行格式不对的旧记录没显示，也没删）"
+                            else "")
                     else ToolResult(true, "网址收藏：\n" +
                         items.mapIndexed { i, it ->
                             (i + 1).toString() + ". " + it.first + " " + it.second
-                        }.joinToString("\n"))
+                        }.joinToString("\n") +
+                        if (malformed > 0)
+                            "\n（另有 " + malformed +
+                                " 行格式不对的旧记录没显示，也没删）"
+                        else "")
                 }
             })),
             pack("quickreply", "快捷回复", listOf(SimpleTool("快捷回复",
@@ -2906,14 +3570,23 @@ object BuiltinPlugins {
                 listOf("存回复模板", "我的回复模板", "快捷回复",
                     "删回复模板")) action@{ ctx, t ->
                 val f = File(ctx.filesDir, "quick-reply.txt")
-                fun load() = if (f.exists()) f.readLines()
-                    .filter { "|" in it }.map {
-                        it.substringBefore("|") to it.substringAfter("|") }
-                    else emptyList()
-                fun save(list: List<Pair<String, String>>) = f.writeText(
-                    list.joinToString("\n") { it.first + "|" + it.second } +
-                        if (list.isEmpty()) "" else "\n")
-                val items = load().toMutableList()
+                val rawLines = readLinesOrNull(f)
+                    ?: return@action ToolResult(false,
+                        "回复模板文件读不了，未改动（没动原文件）")
+                val malformed = rawLines.count {
+                    it.isNotBlank() && "|" !in it }
+                fun save(list: List<Pair<String, String>>): Boolean {
+                    val kept = rawLines.filter {
+                        it.isNotBlank() && "|" !in it }
+                    return atomicWriteText(f,
+                        (list.map { it.first + "|" + it.second } + kept)
+                            .joinToString("\n") +
+                            if (list.isEmpty() && kept.isEmpty()) ""
+                            else "\n")
+                }
+                val items = rawLines.filter { "|" in it }.map {
+                    it.substringBefore("|") to it.substringAfter("|")
+                }.toMutableList()
                 fun pick(arg: String): Int {
                     val n = arg.trim().toIntOrNull()
                     if (n != null) return if (n in 1..items.size) n - 1 else -1
@@ -2936,8 +3609,11 @@ object BuiltinPlugins {
                                 "模板内容是空的，未存")
                             else {
                                 items.removeAll { it.first == name }
-                                items += name to body; save(items)
-                                ToolResult(true, "已存回复模板「" + name + "」")
+                                items += name to body
+                                if (save(items)) ToolResult(true,
+                                    "已存回复模板「" + name + "」")
+                                else ToolResult(false,
+                                    "模板没存上，原模板没动")
                             }
                         }
                     }
@@ -2947,32 +3623,43 @@ object BuiltinPlugins {
                         val i = if (arg.isEmpty()) -1 else pick(arg)
                         if (i < 0) ToolResult(false, "没找到这个模板，未删")
                         else {
-                            val gone = items.removeAt(i).first; save(items)
-                            ToolResult(true, "已删模板：" + gone)
+                            val gone = items.removeAt(i).first
+                            if (save(items))
+                                ToolResult(true, "已删模板：" + gone)
+                            else ToolResult(false,
+                                "删模板没存上，原模板没动")
                         }
                     }
                     "我的回复模板" in t -> if (items.isEmpty())
-                        ToolResult(true, "还没存模板，如「存回复模板 地址：…」")
+                        ToolResult(true, "还没存模板，如「存回复模板 地址：…」" +
+                            if (malformed > 0)
+                                "（另有 " + malformed +
+                                    " 行格式不对的旧记录没显示，也没删）"
+                            else "")
                     else ToolResult(true, "回复模板：\n" +
                         items.mapIndexed { i, it ->
                             (i + 1).toString() + ". " + it.first + "：" +
-                                it.second.take(40)
-                        }.joinToString("\n"))
+                                it.second.take(40) +
+                                if (it.second.length > 40) "…" else ""
+                        }.joinToString("\n") +
+                        if (malformed > 0)
+                            "\n（另有 " + malformed +
+                                " 行格式不对的旧记录没显示，也没删）"
+                        else "")
                     else -> {
                         val arg = t.replace("快捷回复", "").trim()
                             .trim('：', ':', ' ')
                         val i = if (arg.isEmpty()) -1 else pick(arg)
                         if (i < 0) ToolResult(false,
                             "没找到这个模板，先说「我的回复模板」看编号")
-                        else {
-                            val cm = ctx.getSystemService(
-                                Context.CLIPBOARD_SERVICE)
-                                as android.content.ClipboardManager
-                            cm.setPrimaryClip(android.content.ClipData
-                                .newPlainText("Aperio", items[i].second))
+                        else if (clipboardWriteVerified(ctx, items[i].second))
                             ToolResult(true, "模板「" + items[i].first +
-                                "」已复制到剪贴板，去聊天里粘贴发送")
-                        }
+                                "」已复制到剪贴板（已回读核对），" +
+                                "去聊天里粘贴发送")
+                        else ToolResult(false,
+                            "尝试复制模板「" + items[i].first +
+                                "」，但回读剪贴板对不上，" +
+                                "不能确认复制成功；粘贴看看，不对再试")
                     }
                 }
             })),
@@ -3059,10 +3746,19 @@ object BuiltinPlugins {
                         ?: return@action ToolResult(false,
                             "下载目录没找到 zip 文件" +
                                 if (kw.isNotEmpty()) "（带「" + kw + "」）" else "")
+                    val outDir = File(dir, src.nameWithoutExtension)
+                    if (outDir.exists() && !outDir.isDirectory)
+                        return@action ToolResult(false,
+                            "下载目录里已有同名文件「" + outDir.name +
+                                "」，不是文件夹，未解压；先改名或移走它")
+                    // 先解到临时文件夹核完，再移入目标：中途失败
+                    // 删临时残缺，原有同名文件一个不动
+                    val tempDir = File(dir, "." + outDir.name +
+                        ".tmp-" + System.nanoTime())
                     try {
-                        val outDir = File(dir, src.nameWithoutExtension)
-                            .apply { mkdirs() }
-                        val base = outDir.canonicalPath
+                        if (!tempDir.mkdirs())
+                            throw IllegalStateException("mkdir")
+                        val base = tempDir.canonicalPath
                         var count = 0; var total = 0L
                         java.util.zip.ZipInputStream(
                             java.io.FileInputStream(src)).use { zip ->
@@ -3070,36 +3766,125 @@ object BuiltinPlugins {
                             while (e != null) {
                                 if (++count > 500)
                                     throw IllegalStateException("too many")
-                                val target = File(outDir, e.name)
+                                val target = File(tempDir, e.name)
                                 // 防压缩包路径穿越，不写到文件夹外
                                 if (!target.canonicalPath.startsWith(
                                         base + File.separator) &&
                                     target.canonicalPath != base)
                                     throw IllegalStateException("path")
-                                if (e.isDirectory) target.mkdirs()
-                                else {
+                                if (e.isDirectory) {
+                                    if (!target.exists() &&
+                                        !target.mkdirs())
+                                        throw IllegalStateException("mkdir")
+                                } else {
                                     target.parentFile?.mkdirs()
+                                    var written = 0L
                                     java.io.FileOutputStream(target).use { out ->
                                         val buf = ByteArray(8192)
                                         while (true) {
                                             val n = zip.read(buf)
                                             if (n < 0) break
-                                            total += n
+                                            total += n; written += n
                                             if (total > 200L * 1024 * 1024)
                                                 throw IllegalStateException("big")
                                             out.write(buf, 0, n)
                                         }
                                     }
+                                    if (e.size >= 0 && written != e.size)
+                                        throw IllegalStateException("size")
                                 }
                                 zip.closeEntry(); e = zip.nextEntry
                             }
                         }
-                        if (count == 0) ToolResult(false,
-                            "这个 zip 是空的或已损坏：" + src.name)
-                        else ToolResult(true, "已解压 " + src.name + "（" +
-                            count + " 项）到下载目录/" + outDir.name)
+                        if (count == 0) {
+                            tempDir.delete()
+                            ToolResult(false,
+                                "这个 zip 是空的或已损坏：" + src.name +
+                                    "，未解压")
+                        } else if (!outDir.exists()) {
+                            if (tempDir.renameTo(outDir) &&
+                                outDir.isDirectory)
+                                ToolResult(true, "已解压 " + src.name +
+                                    "（" + count + " 项）到下载目录/" +
+                                    outDir.name)
+                            else {
+                                tempDir.walkBottomUp()
+                                    .forEach { runCatching { it.delete() } }
+                                ToolResult(false,
+                                    "解压内容移入目标文件夹失败，" +
+                                        "残缺文件已清理，未解压")
+                            }
+                        } else {
+                            // 目标已存在：逐个移入，同名覆盖要计数明说
+                            var moved = 0; var overwritten = 0
+                            val failed = mutableListOf<String>()
+                            val tempFiles = tempDir.walkTopDown()
+                                .filter { it.isFile }.toList()
+                            for (tf in tempFiles) {
+                                val rel = tf.relativeTo(tempDir).path
+                                val target = File(outDir, rel)
+                                target.parentFile?.mkdirs()
+                                val tfLen = tf.length()
+                                val existed = target.exists()
+                                val okMove = if (!existed)
+                                    runCatching { tf.renameTo(target) }
+                                        .getOrDefault(false) &&
+                                        target.exists()
+                                else {
+                                    // 覆盖也走临时+备份换名，失败旧文件还在
+                                    val staging = File(
+                                        target.parentFile,
+                                        "." + target.name + ".tmp-" +
+                                            System.nanoTime())
+                                    copyVerified(tf, staging) &&
+                                        replaceWithTemp(staging, target)
+                                            .also {
+                                                if (!it) runCatching {
+                                                    staging.delete() }
+                                            }
+                                }
+                                if (okMove && target.length() == tfLen) {
+                                    moved++
+                                    if (existed) overwritten++
+                                    runCatching { tf.delete() }
+                                } else failed += rel
+                            }
+                            // 清临时目录（失败的残留留在临时目录里明说）
+                            tempDir.walkBottomUp().forEach {
+                                if (it.isDirectory) runCatching { it.delete() }
+                            }
+                            when {
+                                failed.isNotEmpty() -> ToolResult(false,
+                                    "只解压移入 " + moved + "/" +
+                                        tempFiles.size + " 个文件到下载目录/" +
+                                        outDir.name +
+                                        (if (overwritten > 0)
+                                            "，其中覆盖了 " + overwritten +
+                                                " 个同名旧文件" else "") +
+                                        "；失败：" +
+                                        failed.take(5).joinToString("、") +
+                                        (if (tempDir.exists())
+                                            "；没移入的还在临时文件夹 " +
+                                                tempDir.name + " 里"
+                                        else ""))
+                                else -> ToolResult(true,
+                                    "已解压 " + src.name + "（" + count +
+                                        " 项）到下载目录/" + outDir.name +
+                                        if (overwritten > 0)
+                                            "，其中覆盖了 " + overwritten +
+                                                " 个同名旧文件"
+                                        else "")
+                            }
+                        }
                     } catch (_: Exception) {
-                        ToolResult(false, "解压失败，压缩包可能损坏或过大")
+                        tempDir.walkBottomUp()
+                            .forEach { runCatching { it.delete() } }
+                        ToolResult(false,
+                            "解压失败，压缩包可能损坏或过大；" +
+                                if (tempDir.exists())
+                                    "残缺文件还在临时文件夹 " + tempDir.name +
+                                        " 里清不掉，原有文件没动"
+                                else "残缺文件已清理，原有文件没动")
                     }
                 },
                 SimpleTool("压缩文件", "file_zip",
@@ -3123,20 +3908,51 @@ object BuiltinPlugins {
                     }.maxByOrNull { it.lastModified() }
                         ?: return@action ToolResult(false,
                             "下载目录没找到带「" + kw + "」的文件")
+                    val outFile = File(dir, src.nameWithoutExtension + ".zip")
+                    val hadOld = outFile.exists()
+                    // 先写临时 zip 并回读校验，再顶替旧 zip：
+                    // 失败时旧 zip 不被截断、残缺临时文件清掉
+                    val temp = File(dir, "." + outFile.name + ".tmp-" +
+                        System.nanoTime())
                     try {
-                        val outFile = File(dir, src.nameWithoutExtension + ".zip")
+                        val srcLen = src.length()
                         java.util.zip.ZipOutputStream(
-                            java.io.FileOutputStream(outFile)).use { zip ->
+                            java.io.FileOutputStream(temp)).use { zip ->
                             zip.putNextEntry(
                                 java.util.zip.ZipEntry(src.name))
                             java.io.FileInputStream(src).use { it.copyTo(zip) }
                             zip.closeEntry()
                         }
+                        // 回读校验：条目在、大小对、内容能完整读出（CRC）
+                        var verified = false
+                        java.util.zip.ZipFile(temp).use { zf ->
+                            val entry = zf.getEntry(src.name)
+                            if (entry != null && entry.size == srcLen) {
+                                var read = 0L
+                                zf.getInputStream(entry).use { input ->
+                                    val buf = ByteArray(65536)
+                                    while (true) {
+                                        val n = input.read(buf)
+                                        if (n < 0) break
+                                        read += n
+                                    }
+                                }
+                                verified = read == srcLen &&
+                                    src.length() == srcLen
+                            }
+                        }
+                        if (!verified) throw IllegalStateException("verify")
+                        if (!replaceWithTemp(temp, outFile))
+                            throw IllegalStateException("replace")
                         ToolResult(true, "已打包 " + src.name + " → " +
                             outFile.name + "（" + (outFile.length() / 1024) +
-                            "KB），在下载目录")
+                            "KB，已回读校验），在下载目录" +
+                            if (hadOld) "，覆盖了原来的同名 zip" else "")
                     } catch (_: Exception) {
-                        ToolResult(false, "打包失败，未生成 zip")
+                        runCatching { temp.delete() }
+                        ToolResult(false, "打包失败，未生成新 zip" +
+                            if (hadOld) "，原来的同名 zip 还在，没被动过"
+                            else "")
                     }
                 })),
             pack("displayctl", "亮度勿扰", listOf(
@@ -3160,16 +3976,49 @@ object BuiltinPlugins {
                         }
                     } else try {
                         val cr = ctx.contentResolver
-                        android.provider.Settings.System.putInt(cr,
-                            android.provider.Settings.System
-                                .SCREEN_BRIGHTNESS_MODE,
-                            android.provider.Settings.System
-                                .SCREEN_BRIGHTNESS_MODE_MANUAL)
-                        android.provider.Settings.System.putInt(cr,
-                            android.provider.Settings.System.SCREEN_BRIGHTNESS,
-                            (pct.coerceIn(1, 100) * 255 / 100).coerceAtLeast(1))
-                        ToolResult(true, "亮度已调到 " + pct.coerceIn(1, 100) +
-                            "%（手动亮度，自动亮度已关）")
+                        val targetPct = pct.coerceIn(1, 100)
+                        val targetVal = (targetPct * 255 / 100)
+                            .coerceAtLeast(1)
+                        val modeOk = android.provider.Settings.System
+                            .putInt(cr,
+                                android.provider.Settings.System
+                                    .SCREEN_BRIGHTNESS_MODE,
+                                android.provider.Settings.System
+                                    .SCREEN_BRIGHTNESS_MODE_MANUAL)
+                        val valueOk = android.provider.Settings.System
+                            .putInt(cr,
+                                android.provider.Settings.System
+                                    .SCREEN_BRIGHTNESS, targetVal)
+                        if (!modeOk || !valueOk) ToolResult(false,
+                            "系统拒绝写入亮度设置，未调亮度")
+                        else {
+                            // 回读核对：写成功不等于真生效
+                            val actualMode = android.provider.Settings
+                                .System.getInt(cr,
+                                    android.provider.Settings.System
+                                        .SCREEN_BRIGHTNESS_MODE, -1)
+                            val actualVal = android.provider.Settings
+                                .System.getInt(cr,
+                                    android.provider.Settings.System
+                                        .SCREEN_BRIGHTNESS, -1)
+                            val actualPct = actualVal * 100 / 255
+                            if (actualMode == android.provider.Settings
+                                    .System.SCREEN_BRIGHTNESS_MODE_MANUAL &&
+                                actualVal == targetVal)
+                                ToolResult(true, "亮度已调到 " + targetPct +
+                                    "%（手动亮度，自动亮度已关，已回读核对）")
+                            else ToolResult(false,
+                                "想把亮度调到 " + targetPct +
+                                    "%，回读实际是 " +
+                                    (if (actualVal >= 0)
+                                        actualPct.toString() + "%"
+                                    else "读不到") +
+                                    (if (actualMode != android.provider
+                                            .Settings.System
+                                            .SCREEN_BRIGHTNESS_MODE_MANUAL)
+                                        "，且还是自动亮度" else "") +
+                                    "，未调到目标")
+                        }
                     } catch (_: Exception) {
                         ToolResult(false, "亮度没调上，未执行")
                     }
@@ -3201,7 +4050,22 @@ object BuiltinPlugins {
                                         .INTERRUPTION_FILTER_PRIORITY
                                 else android.app.NotificationManager
                                     .INTERRUPTION_FILTER_ALL)
-                                ToolResult(true, if (on) "勿扰已打开" else "勿扰已关闭")
+                                // 回读当前过滤状态核对真开关了
+                                Thread.sleep(200)
+                                val now = nm.currentInterruptionFilter
+                                val isOn = now != android.app
+                                    .NotificationManager
+                                    .INTERRUPTION_FILTER_ALL &&
+                                    now != android.app.NotificationManager
+                                        .INTERRUPTION_FILTER_UNKNOWN
+                                if (isOn == on) ToolResult(true,
+                                    (if (on) "勿扰已打开" else "勿扰已关闭") +
+                                        "（已回读核对）")
+                                else ToolResult(false,
+                                    "已请求" + (if (on) "打开" else "关闭") +
+                                        "勿扰，但回读状态还是" +
+                                        (if (isOn) "开着" else "关着") +
+                                        "，未开关成功")
                             } catch (_: Exception) {
                                 ToolResult(false, "勿扰没开关成功，未执行")
                             }
@@ -3219,8 +4083,9 @@ object BuiltinPlugins {
                                     android.bluetooth.BluetoothAdapter
                                         .ACTION_REQUEST_ENABLE)
                                     .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
-                                ToolResult(true,
-                                    "已弹出系统蓝牙开启确认，点允许就开")
+                                ToolResult(false,
+                                    "蓝牙还没开：已弹出系统开启确认，" +
+                                        "点允许后才算开，未完成")
                             }
                         } catch (_: Exception) {
                             ToolResult(false, "蓝牙开启弹窗打不开，未执行")
@@ -3230,8 +4095,9 @@ object BuiltinPlugins {
                             ctx.startActivity(Intent(
                                 android.provider.Settings.ACTION_BLUETOOTH_SETTINGS)
                                 .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
-                            ToolResult(true,
-                                "新系统不让应用直接关蓝牙，已打开蓝牙设置，手动关一下")
+                            ToolResult(false,
+                                "蓝牙还没关：新系统不让应用直接关，" +
+                                    "已打开蓝牙设置，手动关一下，未完成")
                         } catch (_: Exception) {
                             ToolResult(false, "蓝牙设置打不开，未执行")
                         }
@@ -3255,21 +4121,30 @@ object BuiltinPlugins {
                     return@action ToolResult(false,
                         "准时提醒权限没开，计时没设上。请在系统设置→应用→" +
                             "Aperio→闹钟和提醒里打开")
+                // 复用提醒的到点通知通路（同一接收器/清单），不另造一套。
+                // 先存清单并回读核对，再设定时；任一步失败都回滚，
+                // 不出现「闹钟设了但清单没存」还报没设上/已设上的错位
+                val at = System.currentTimeMillis() + mins * 60_000L
+                val code = ReminderStore.uniqueCode(ctx)
+                var saved = false
+                var fire: android.app.PendingIntent? = null
+                var alarmSet = false
                 try {
-                    // 复用提醒的到点通知通路（同一接收器/清单），不另造一套
-                    val at = System.currentTimeMillis() + mins * 60_000L
-                    val fire = android.app.PendingIntent.getBroadcast(
-                        ctx, (at % Int.MAX_VALUE).toInt(),
+                    saved = ReminderStore.add(ctx, at, "计时结束",
+                        mins.toString() + " 分钟到了", code)
+                    if (!saved) throw IllegalStateException("save")
+                    fire = android.app.PendingIntent.getBroadcast(
+                        ctx, code,
                         Intent(ctx, AlarmReceiver::class.java)
                             .putExtra("title", "计时结束")
                             .putExtra("at", at)
+                            .putExtra("code", code)
                             .putExtra("label", mins.toString() + " 分钟到了"),
                         android.app.PendingIntent.FLAG_UPDATE_CURRENT or
                             android.app.PendingIntent.FLAG_IMMUTABLE)
                     am.setExactAndAllowWhileIdle(
                         android.app.AlarmManager.RTC_WAKEUP, at, fire)
-                    ReminderStore.add(ctx, at, "计时结束",
-                        mins.toString() + " 分钟到了")
+                    alarmSet = true
                     val warn = if (Build.VERSION.SDK_INT >= 33 &&
                         ctx.checkSelfPermission(
                             android.Manifest.permission.POST_NOTIFICATIONS) !=
@@ -3279,7 +4154,13 @@ object BuiltinPlugins {
                         SimpleDateFormat("HH:mm", Locale.CHINA)
                             .format(Date(at)) + " 到点提醒" + warn)
                 } catch (_: Exception) {
-                    ToolResult(false, "计时没设上，检查提醒权限")
+                    val pending = fire
+                    if (alarmSet && pending != null) runCatching {
+                        am.cancel(pending); pending.cancel()
+                    }
+                    if (saved) runCatching { ReminderStore.remove(ctx, at, code) }
+                    ToolResult(false,
+                        "计时没设上（已回滚，不会到点乱响），检查提醒权限")
                 }
             })),
             pack("lifecalc", "生活计算", listOf(SimpleTool("生活计算",
@@ -3369,18 +4250,32 @@ object BuiltinPlugins {
                             list.first()) }
                         .filter { kw.isEmpty() || kw in it.first }
                         .sortedByDescending { it.second }
+                    val shownCount = groups.sumOf { it.second }
+                    val scopeNote = "（只统计本应用保存的最近通知，" +
+                        "最多50条" +
+                        (if (all.size >= 50) "，已满，更早的没算" else "") +
+                        "）"
                     when {
                         all.isEmpty() -> ToolResult(true,
-                            "最近没有通知，没什么可汇总的")
+                            "最近没有通知，没什么可汇总的" + scopeNote)
                         groups.isEmpty() -> ToolResult(true,
-                            "最近通知里没有「" + kw + "」的")
-                        else -> ToolResult(true, "通知摘要（最近 " +
-                            all.size + " 条，" + groups.size + " 个应用）：\n" +
+                            "保存的最近 " + all.size + " 条通知里没有「" +
+                                kw + "」的" + scopeNote)
+                        else -> ToolResult(true, "通知摘要（" +
+                            (if (kw.isEmpty())
+                                "最近 " + all.size + " 条"
+                            else "带「" + kw + "」的 " + shownCount +
+                                " 条，保存的最近共 " + all.size + " 条") +
+                            "，" + groups.size + " 个应用）" + scopeNote +
+                            "：\n" +
                             groups.joinToString("\n") { g ->
+                                val latest = listOf(
+                                    g.third.second, g.third.third)
+                                    .filter { it.isNotBlank() }
+                                    .joinToString(" ")
                                 g.first + " " + g.second + " 条，最新：" +
-                                    listOf(g.third.second, g.third.third)
-                                        .filter { it.isNotBlank() }
-                                        .joinToString(" ").take(80)
+                                    latest.take(80) +
+                                    if (latest.length > 80) "…" else ""
                             } + "\n看原文说「最近通知」")
                     }
                 }
@@ -3406,6 +4301,7 @@ object BuiltinPlugins {
                     Environment.DIRECTORY_DOCUMENTS).map {
                     Environment.getExternalStoragePublicDirectory(it) }
                 var readable = false
+                var unreadable = 0
                 var scanned = 0
                 var capped = false
                 val big = mutableListOf<File>()
@@ -3415,7 +4311,8 @@ object BuiltinPlugins {
                     180L * 24 * 3600 * 1000
                 fun scan(dir: File, depth: Int) {
                     if (capped) return
-                    val kids = dir.listFiles() ?: return
+                    val kids = dir.listFiles()
+                    if (kids == null) { unreadable++; return }
                     readable = true
                     for (f in kids) {
                         if (capped) return
@@ -3444,9 +4341,15 @@ object BuiltinPlugins {
                         .take(8)
                     ToolResult(true, "存储共 " + fmt(stat.totalBytes) +
                         "，可用 " + fmt(stat.availableBytes) + "。扫了 " +
-                        scanned + " 个文件" +
-                        (if (capped) "（太多，只扫前4000个）" else "") +
-                        "：\n" +
+                        minOf(scanned, 4000) + " 个文件" +
+                        (if (capped) "（太多，只扫前4000个，没扫完）"
+                        else "") +
+                        "（只扫下载/DCIM/图片/视频/文档目录前3层，" +
+                        "不含隐藏目录" +
+                        (if (unreadable > 0)
+                            "，另有 " + unreadable +
+                                " 处读不了，统计可能漏" else "") +
+                        "）：\n" +
                         (if (top.isEmpty()) "没找到 10MB 以上的大文件"
                         else "大文件排行：\n" + top.joinToString("\n") {
                             it.name + "（" + fmt(it.length()) + "，在 " +
@@ -3474,9 +4377,11 @@ object BuiltinPlugins {
                     Environment.getExternalStoragePublicDirectory(
                         Environment.DIRECTORY_DOWNLOADS))
                 var readable = false
+                var unreadable = 0
                 val candidates = mutableListOf<File>()
                 fun scan(dir: File, depth: Int) {
-                    val kids = dir.listFiles() ?: return
+                    val kids = dir.listFiles()
+                    if (kids == null) { unreadable++; return }
                     readable = true
                     kids.forEach { f ->
                         if (f.isFile && f.extension.lowercase() in
@@ -3489,10 +4394,16 @@ object BuiltinPlugins {
                 }
                 roots.forEach { scan(it, 0) }
                 val src = candidates.maxByOrNull { it.lastModified() }
-                    ?: return@action ToolResult(false, if (!readable)
-                        "读不了图片目录：去设置→权限开「文件访问」再试"
-                    else "没找到图片" +
-                        if (kw.isNotEmpty()) "（带「" + kw + "」）" else "")
+                    ?: return@action ToolResult(false, when {
+                        !readable ->
+                            "读不了图片目录：去设置→权限开「文件访问」再试"
+                        unreadable > 0 ->
+                            "有 " + unreadable + " 处图片目录读不了，没扫全，" +
+                                "不能确定有没有图片"
+                        else -> "没找到图片" +
+                            (if (kw.isNotEmpty()) "（带「" + kw + "」）"
+                            else "") + "（只扫了图片/DCIM/下载目录前几层）"
+                    })
                 var bmp: android.graphics.Bitmap? = null
                 try {
                     val bounds = android.graphics.BitmapFactory.Options()
@@ -3539,6 +4450,13 @@ object BuiltinPlugins {
                     else ToolResult(true, "「" + src.name + "」识别到" +
                         result.barcodeFormat.name + "：\n" +
                         result.text.take(2000) +
+                        (if (result.text.length > 2000)
+                            "\n…（内容共 " + result.text.length +
+                                " 字，只显示前2000字）" else "") +
+                        (if (unreadable > 0)
+                            "\n（另有 " + unreadable +
+                                " 处目录读不了，只在能读的目录里找的）"
+                        else "") +
                         (if (result.text.startsWith("http"))
                             "\n要打开就说「读链接 " + result.text.take(200) +
                                 "」，没自动打开" else ""))
@@ -3634,14 +4552,27 @@ object BuiltinPlugins {
                                     engine?.setOnUtteranceProgressListener(
                                         object : android.speech.tts
                                             .UtteranceProgressListener() {
-                                            override fun onStart(id: String?) {}
+                                            override fun onStart(id: String?) {
+                                                // 真开始出声才算朗读成功，
+                                                // speak 入队成功不算
+                                                okRef.set(true)
+                                                latch.countDown()
+                                            }
                                             override fun onDone(id: String?) {
+                                                if (!okRef.get()) {
+                                                    okRef.set(true)
+                                                    latch.countDown()
+                                                }
                                                 engine?.shutdown()
                                                 if (readAloudTts === engine)
                                                     readAloudTts = null
                                             }
                                             @Deprecated("旧回调")
                                             override fun onError(id: String?) {
+                                                if (!okRef.get()) {
+                                                    errRef.set("朗读出错")
+                                                    latch.countDown()
+                                                }
                                                 engine?.shutdown()
                                                 if (readAloudTts === engine)
                                                     readAloudTts = null
@@ -3650,10 +4581,11 @@ object BuiltinPlugins {
                                     val r = engine?.speak(speakText,
                                         android.speech.tts.TextToSpeech
                                             .QUEUE_FLUSH, null, "ap2-read")
-                                    if (r == android.speech.tts.TextToSpeech
-                                            .SUCCESS) okRef.set(true)
-                                    else errRef.set("语音引擎拒绝朗读")
-                                    latch.countDown()
+                                    if (r != android.speech.tts.TextToSpeech
+                                            .SUCCESS) {
+                                        errRef.set("语音引擎拒绝朗读")
+                                        latch.countDown()
+                                    }
                                 }
                             }
                         }
@@ -3662,18 +4594,20 @@ object BuiltinPlugins {
                         return@action ToolResult(false,
                             "朗读启动失败，未朗读")
                     }
-                    val finished = latch.await(4,
+                    val finished = latch.await(6,
                         java.util.concurrent.TimeUnit.SECONDS)
                     when {
                         !finished -> {
-                            readAloudTts?.shutdown(); readAloudTts = null
+                            // 可能只是引擎迟迟没回调开始：不掐掉，
+                            // 但也不能报已朗读
                             ToolResult(false,
-                                "朗读引擎没响应，未朗读，稍后再试")
+                                "已交给语音引擎，但没确认开始出声，" +
+                                    "不能确定朗读了；没声音就再试一次")
                         }
-                        okRef.get() -> ToolResult(true, "正在朗读（" +
+                        okRef.get() -> ToolResult(true, "已开始朗读（" +
                             speakText.length + " 字" +
                             (if (body.length > 600) "，只读前600字" else "") +
-                            "）")
+                            "，已收到开始出声的确认）")
                         else -> {
                             readAloudTts?.shutdown(); readAloudTts = null
                             ToolResult(false, errRef.get()
@@ -3838,9 +4772,11 @@ object BuiltinPlugins {
                     Environment.getExternalStoragePublicDirectory(
                         Environment.DIRECTORY_DOWNLOADS))
                 var readable = false
+                var unreadable = 0
                 val candidates = mutableListOf<File>()
                 fun scan(dir: File, depth: Int) {
-                    val kids = dir.listFiles() ?: return
+                    val kids = dir.listFiles()
+                    if (kids == null) { unreadable++; return }
                     readable = true
                     kids.forEach { f ->
                         if (f.isFile && f.extension.lowercase() in
@@ -3855,10 +4791,16 @@ object BuiltinPlugins {
                 }
                 roots.forEach { scan(it, 0) }
                 val src = candidates.maxByOrNull { it.lastModified() }
-                    ?: return@action ToolResult(false, if (!readable)
-                        "读不了图片目录：去设置→权限开「文件访问」再试"
-                    else "没找到图片" +
-                        if (kw.isNotEmpty()) "（带「" + kw + "」）" else "")
+                    ?: return@action ToolResult(false, when {
+                        !readable ->
+                            "读不了图片目录：去设置→权限开「文件访问」再试"
+                        unreadable > 0 ->
+                            "有 " + unreadable + " 处图片目录读不了，没扫全，" +
+                                "不能确定有没有图片"
+                        else -> "没找到图片" +
+                            (if (kw.isNotEmpty()) "（带「" + kw + "」）"
+                            else "") + "（只扫了相册/DCIM/下载目录前几层）"
+                    })
                 val bounds = android.graphics.BitmapFactory.Options()
                     .apply { inJustDecodeBounds = true }
                 android.graphics.BitmapFactory.decodeFile(src.path, bounds)
@@ -3903,7 +4845,11 @@ object BuiltinPlugins {
                     (w / g) + ":" + (h / g) + "），" + sizeText + "，" +
                     (bounds.outMimeType ?: "格式未知") + "，修改于 " +
                     SimpleDateFormat("yyyy-MM-dd HH:mm", Locale.CHINA)
-                        .format(Date(src.lastModified())) + exifText)
+                        .format(Date(src.lastModified())) + exifText +
+                    if (unreadable > 0)
+                        "（另有 " + unreadable +
+                            " 处目录读不了，只在能读的目录里找的）"
+                    else "")
             })),
             // 生态再补一批（v0.53.83）：编码/时间/文本/颜色/图片格式/
             // 传感器/公网IP/域名解析，全部真实现，不新增权限/依赖；
@@ -3933,11 +4879,17 @@ object BuiltinPlugins {
                                 out.take(4000) +
                                 if (out.length > 4000) "\n…（太长只显示前4000字）" else "")
                         }
-                        "base64" in lower && "解码" in t -> ToolResult(true,
-                            "Base64 解码结果：\n" + String(
+                        "base64" in lower && "解码" in t -> {
+                            val decoded = String(
                                 java.util.Base64.getMimeDecoder()
                                     .decode(body.replace(Regex("\\s"), "")),
-                                Charsets.UTF_8).take(4000))
+                                Charsets.UTF_8)
+                            ToolResult(true, "Base64 解码结果：\n" +
+                                decoded.take(4000) +
+                                if (decoded.length > 4000)
+                                    "\n…（共 " + decoded.length +
+                                        " 字，只显示前4000字）" else "")
+                        }
                         "base64" in lower -> ToolResult(true,
                             "Base64 编码结果：\n" + java.util.Base64.getEncoder()
                                 .encodeToString(body.toByteArray(Charsets.UTF_8)))
@@ -4037,7 +4989,10 @@ object BuiltinPlugins {
                             .findAll(body).map { it.value }.distinct().toList()
                         if (hits.isEmpty()) ToolResult(false, "没找到链接")
                         else ToolResult(true, "找到 " + hits.size + " 个链接：\n" +
-                            hits.take(30).joinToString("\n"))
+                            hits.take(30).joinToString("\n") +
+                            if (hits.size > 30)
+                                "\n…还有 " + (hits.size - 30) + " 个没列"
+                            else "")
                     }
                     "提取邮箱" in t -> {
                         val hits = Regex(
@@ -4045,34 +5000,52 @@ object BuiltinPlugins {
                             .findAll(body).map { it.value }.distinct().toList()
                         if (hits.isEmpty()) ToolResult(false, "没找到邮箱")
                         else ToolResult(true, "找到 " + hits.size + " 个邮箱：\n" +
-                            hits.take(30).joinToString("\n"))
+                            hits.take(30).joinToString("\n") +
+                            if (hits.size > 30)
+                                "\n…还有 " + (hits.size - 30) + " 个没列"
+                            else "")
                     }
                     "提取手机号" in t -> {
                         val hits = Regex("(?<!\\d)1[3-9]\\d{9}(?!\\d)")
                             .findAll(body).map { it.value }.distinct().toList()
                         if (hits.isEmpty()) ToolResult(false, "没找到手机号")
                         else ToolResult(true, "找到 " + hits.size + " 个手机号：\n" +
-                            hits.take(30).joinToString("\n"))
+                            hits.take(30).joinToString("\n") +
+                            if (hits.size > 30)
+                                "\n…还有 " + (hits.size - 30) + " 个没列"
+                            else "")
                     }
                     "排序" in t -> {
                         val lines = body.lines().map { it.trim() }
                             .filter { it.isNotEmpty() }.sorted()
+                        val joined = lines.joinToString("\n")
                         ToolResult(true, "排序后 " + lines.size + " 行：\n" +
-                            lines.joinToString("\n").take(4000))
+                            joined.take(4000) +
+                            if (joined.length > 4000)
+                                "\n…（共 " + joined.length +
+                                    " 字，只显示前4000字）" else "")
                     }
                     "去重" in t -> {
                         val lines = body.lines().map { it.trim() }
                             .filter { it.isNotEmpty() }
                         val dedup = lines.distinct()
+                        val joined = dedup.joinToString("\n")
                         ToolResult(true, "去重后 " + dedup.size + " 行（去掉 " +
                             (lines.size - dedup.size) + " 行重复）：\n" +
-                            dedup.joinToString("\n").take(4000))
+                            joined.take(4000) +
+                            if (joined.length > 4000)
+                                "\n…（共 " + joined.length +
+                                    " 字，只显示前4000字）" else "")
                     }
                     else -> {
                         val lines = body.lines().map { it.trim() }
                             .filter { it.isNotEmpty() }
+                        val joined = lines.joinToString("\n")
                         ToolResult(true, "清理后 " + lines.size + " 行：\n" +
-                            lines.joinToString("\n").take(4000))
+                            joined.take(4000) +
+                            if (joined.length > 4000)
+                                "\n…（共 " + joined.length +
+                                    " 字，只显示前4000字）" else "")
                     }
                 }
             })),
@@ -4133,9 +5106,11 @@ object BuiltinPlugins {
                     Environment.getExternalStoragePublicDirectory(
                         Environment.DIRECTORY_DOWNLOADS))
                 var readable = false
+                var unreadable = 0
                 val candidates = mutableListOf<File>()
                 fun scan(dir: File, depth: Int) {
-                    val kids = dir.listFiles() ?: return
+                    val kids = dir.listFiles()
+                    if (kids == null) { unreadable++; return }
                     readable = true
                     kids.forEach { f ->
                         if (f.isFile && f.extension.lowercase() in
@@ -4148,10 +5123,17 @@ object BuiltinPlugins {
                 }
                 roots.forEach { scan(it, 0) }
                 val src = candidates.maxByOrNull { it.lastModified() }
-                    ?: return@action ToolResult(false, if (!readable)
-                        "读不了图片目录：去设置→权限开「文件访问」再试，未转换"
-                    else "没找到图片" +
-                        if (kw.isNotEmpty()) "（带「" + kw + "」）" else "")
+                    ?: return@action ToolResult(false, when {
+                        !readable ->
+                            "读不了图片目录：去设置→权限开「文件访问」再试，未转换"
+                        unreadable > 0 ->
+                            "有 " + unreadable + " 处图片目录读不了，没扫全，" +
+                                "不能确定有没有图片，未转换"
+                        else -> "没找到图片" +
+                            (if (kw.isNotEmpty()) "（带「" + kw + "」）"
+                            else "") +
+                            "（只扫了相册/DCIM/下载目录前几层），未转换"
+                    })
                 var bmp: android.graphics.Bitmap? = null
                 try {
                     val bounds = android.graphics.BitmapFactory.Options()
@@ -4182,38 +5164,20 @@ object BuiltinPlugins {
                     val mime = if (toWebp) "image/webp" else "image/png"
                     val name = "转换-" + SimpleDateFormat("MMdd-HHmmss",
                         Locale.CHINA).format(Date()) + "." + ext
-                    if (Build.VERSION.SDK_INT >= 29) {
-                        val values = ContentValues().apply {
-                            put(MediaStore.Images.Media.DISPLAY_NAME, name)
-                            put(MediaStore.Images.Media.MIME_TYPE, mime)
-                            put(MediaStore.Images.Media.RELATIVE_PATH,
-                                Environment.DIRECTORY_PICTURES + "/Aperio")
-                            put(MediaStore.Images.Media.IS_PENDING, 1)
-                        }
-                        val uri = ctx.contentResolver.insert(
-                            MediaStore.Images.Media.EXTERNAL_CONTENT_URI, values)
-                            ?: throw IllegalStateException("insert")
-                        try {
-                            ctx.contentResolver.openOutputStream(uri)?.use {
-                                it.write(out.toByteArray())
-                            } ?: throw IllegalStateException("write")
-                            values.clear()
-                            values.put(MediaStore.Images.Media.IS_PENDING, 0)
-                            ctx.contentResolver.update(uri, values, null, null)
-                        } catch (e: Exception) {
-                            runCatching { ctx.contentResolver.delete(uri, null, null) }
-                            throw e
-                        }
-                    } else {
-                        val dir = File(Environment
-                            .getExternalStoragePublicDirectory(
-                                Environment.DIRECTORY_PICTURES), "Aperio")
-                            .apply { mkdirs() }
-                        File(dir, name).writeBytes(out.toByteArray())
-                    }
+                    if (out.size() == 0)
+                        return@action ToolResult(false, "转换失败，未保存")
+                    val saved = saveBytesPublic(ctx,
+                        MediaStore.Images.Media.EXTERNAL_CONTENT_URI,
+                        Environment.DIRECTORY_PICTURES, "Aperio", name,
+                        mime, out.toByteArray())
                     ToolResult(true, "已把 " + src.name + " 转成 " +
-                        ext.uppercase() + "：" + name + "（" +
-                        (out.size() / 1024) + "KB），在相册 Aperio 文件夹")
+                        ext.uppercase() + "：" + saved.name + "（" +
+                        (saved.size / 1024) +
+                        "KB），在相册 Aperio 文件夹，已回读核对" +
+                        if (unreadable > 0)
+                            "（另有 " + unreadable +
+                                " 处目录读不了，只在能读的目录里找的）"
+                        else "")
                 } catch (_: Exception) {
                     ToolResult(false, "图片转格式失败，未保存")
                 } finally {
@@ -4223,7 +5187,7 @@ object BuiltinPlugins {
             pack("sensor", "传感器", listOf(SimpleTool("传感器数据",
                 "sensor_read", "指南针方向、气压、光线强度（本机传感器实测）",
                 listOf("指南针", "气压多少", "光线强度", "传感器数据"),
-                Risk.SAFE) action@{ ctx, _ ->
+                Risk.SAFE) action@{ ctx, t ->
                 val sm = ctx.getSystemService(Context.SENSOR_SERVICE)
                     as android.hardware.SensorManager
                 val wanted = listOf(
@@ -4293,17 +5257,56 @@ object BuiltinPlugins {
                     parts += String.format(Locale.CHINA,
                         "方向 %.0f°（%s，手机顶部朝向）", deg, dir)
                 }
-                values[android.hardware.Sensor.TYPE_PRESSURE]
-                    ?.firstOrNull()?.let {
-                        parts += String.format(Locale.CHINA, "气压 %.1f hPa", it)
-                    }
-                values[android.hardware.Sensor.TYPE_LIGHT]
-                    ?.firstOrNull()?.let {
-                        parts += String.format(Locale.CHINA, "光线 %.0f lux", it)
-                    }
-                if (parts.isEmpty()) ToolResult(false,
-                    "传感器数据不完整，没测出方向/气压/光线")
-                else ToolResult(true, parts.joinToString("，"))
+                val pressure = values[
+                    android.hardware.Sensor.TYPE_PRESSURE]?.firstOrNull()
+                if (pressure != null) parts += String.format(
+                    Locale.CHINA, "气压 %.1f hPa", pressure)
+                val light = values[
+                    android.hardware.Sensor.TYPE_LIGHT]?.firstOrNull()
+                if (light != null) parts += String.format(
+                    Locale.CHINA, "光线 %.0f lux", light)
+                // 哪项没测到明说：没这个传感器和有传感器没返回分开
+                fun missing(type: Int, label: String): String? = when {
+                    type == android.hardware.Sensor.TYPE_ROTATION_VECTOR &&
+                        azimuth != null -> null
+                    type == android.hardware.Sensor.TYPE_PRESSURE &&
+                        pressure != null -> null
+                    type == android.hardware.Sensor.TYPE_LIGHT &&
+                        light != null -> null
+                    sm.getDefaultSensor(type) == null &&
+                        !(type == android.hardware.Sensor
+                            .TYPE_ROTATION_VECTOR &&
+                            sm.getDefaultSensor(android.hardware.Sensor
+                                .TYPE_MAGNETIC_FIELD) != null) ->
+                        label + "没测到（这台没这个传感器）"
+                    else -> label + "没测到（传感器没返回数据）"
+                }
+                val missingParts = listOfNotNull(
+                    missing(android.hardware.Sensor.TYPE_ROTATION_VECTOR,
+                        "方向"),
+                    missing(android.hardware.Sensor.TYPE_PRESSURE, "气压"),
+                    missing(android.hardware.Sensor.TYPE_LIGHT, "光线"))
+                val askedMissing = when {
+                    "指南针" in t && azimuth == null -> "方向"
+                    "气压" in t && pressure == null -> "气压"
+                    "光线" in t && light == null -> "光线"
+                    else -> ""
+                }
+                when {
+                    parts.isEmpty() -> ToolResult(false,
+                        "传感器数据不完整，没测出方向/气压/光线（" +
+                            missingParts.joinToString("；") + "）")
+                    askedMissing.isNotEmpty() -> ToolResult(false,
+                        askedMissing + "没测到（" +
+                            missingParts.joinToString("；") + "）" +
+                            if (parts.isNotEmpty())
+                                "；测到的有：" + parts.joinToString("，")
+                            else "")
+                    else -> ToolResult(true, parts.joinToString("，") +
+                        if (missingParts.isNotEmpty())
+                            "（" + missingParts.joinToString("；") + "）"
+                        else "")
+                }
             })),
             pack("publicip", "公网IP", listOf(SimpleTool("公网IP",
                 "public_ip", "查当前网络的公网 IP 地址",
@@ -4468,31 +5471,73 @@ object BuiltinPlugins {
             if (r.ok || "已注册" in r.text) PluginRegistry.setEnabled(m.id, m.id !in disabled)
             else failures += r.text
         }
-        // 旧版自加插件一次性转成真实 JS 代码（内容不丢，可看可改可删），
-        // 转完清空旧存储；开关状态沿用原来的，不擅自改用户开关
-        runCatching {
+        // 旧版自加插件一次性转成真实 JS 代码（内容不丢，可看可改可删）；
+        // 全部转完才清空旧存储，有跳过/失败就保留旧数据并明说，
+        // 不吞异常、不把跳过项悄悄清掉；开关状态沿用原来的
+        var migrationNotice = ""
+        try {
             val legacy = JSONArray(store.legacyPluginsJson())
             if (legacy.length() > 0) {
                 val current = codePlugins(store).toMutableList()
                 var converted = 0
+                var already = 0
+                val skipped = mutableListOf<String>()
                 for (i in 0 until legacy.length()) {
-                    val o = legacy.optJSONObject(i) ?: continue
+                    val o = legacy.optJSONObject(i)
+                    if (o == null) {
+                        skipped += "第" + (i + 1) + "项格式不对"
+                        continue
+                    }
                     val id = o.optString("id"); val name = o.optString("name")
                     val keyword = o.optString("keyword")
                     val reply = o.optString("reply")
-                    if (id.isBlank() || name.isBlank() || keyword.isBlank()) continue
-                    if (current.any { it.id == id }) continue
-                    current += CodePluginStore.legacyToCode(id, name, keyword, reply)
-                    converted++
+                    if (id.isBlank() || name.isBlank() ||
+                        keyword.isBlank()) {
+                        skipped += (name.ifBlank { "第" + (i + 1) + "项" }) +
+                            "缺名字/触发词"
+                        continue
+                    }
+                    val asCode = CodePluginStore
+                        .legacyToCode(id, name, keyword, reply)
+                    when {
+                        // 上次已转过且内容一模一样：算已完成，可清旧数据
+                        current.any { it == asCode } -> already++
+                        current.any { it.id == id } ->
+                            skipped += name + "与现有插件重名(id相同)"
+                        else -> { current += asCode; converted++ }
+                    }
                 }
                 if (converted > 0) {
                     saveCodePlugins(store, current)
-                    store.scriptMigrationNotice =
+                    // 回读核对真存上了，存不上不清除旧数据
+                    val savedIds = codePlugins(store).map { it.id }.toSet()
+                    if (!current.all { it.id in savedIds })
+                        throw IllegalStateException("save verify")
+                }
+                if (skipped.isEmpty()) {
+                    store.clearLegacyPlugins()
+                    if (converted > 0) migrationNotice =
                         "旧插件已转成代码插件 " + converted +
                             " 个，在下面可查看/编辑/删除"
+                } else {
+                    // 跳过项还在旧存储里没清，下次启动会再提示，
+                    // 直到处理掉；已转的不会重复转
+                    migrationNotice = "旧插件转了 " + converted +
+                        " 个" +
+                        (if (already > 0) "（另有 " + already +
+                            " 个之前已转）" else "") +
+                        "，还有 " + skipped.size + " 个没转：" +
+                        skipped.take(3).joinToString("、") +
+                        (if (skipped.size > 3) "等" else "") +
+                        "。没转的旧数据还留着，没清除"
                 }
-                store.clearLegacyPlugins()
+                if (migrationNotice.isNotEmpty())
+                    store.scriptMigrationNotice = migrationNotice
             }
+        } catch (e: Exception) {
+            migrationNotice = "旧插件转换失败，旧数据没清除，" +
+                "下次启动再试（" + (e.message ?: "未知错误") + "）"
+            runCatching { store.scriptMigrationNotice = migrationNotice }
         }
         // 用户代码插件恢复注册（删掉的已从清单移除，不会复活）
         codePlugins(store).forEach { cp ->
@@ -4507,8 +5552,12 @@ object BuiltinPlugins {
         // 不让上次失败的提示一直挂着吓人；旧插件转代码的提示保留
         when {
             failures.isNotEmpty() -> store.scriptMigrationNotice =
-                failures.first() + if (failures.size > 1)
-                    "（另有 " + (failures.size - 1) + " 个插件未加载）" else ""
+                (if (migrationNotice.isNotEmpty())
+                    migrationNotice + "；" else "") +
+                    failures.first() + if (failures.size > 1)
+                        "（另有 " + (failures.size - 1) +
+                            " 个插件未加载）" else ""
+            migrationNotice.isNotEmpty() -> Unit // 上面已写入，保留
             "未加载" in store.scriptMigrationNotice ->
                 store.scriptMigrationNotice = ""
         }

@@ -7,8 +7,13 @@ import android.service.notification.StatusBarNotification
 import android.graphics.Path
 import android.graphics.Rect
 import android.accessibilityservice.GestureDescription
+import android.os.Handler
+import android.os.HandlerThread
+import android.os.Looper
 import android.view.accessibility.AccessibilityEvent
 import android.view.accessibility.AccessibilityNodeInfo
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
 
 /**
  * 无障碍服务：用户在系统设置里开启后，记录当前前台应用，
@@ -22,9 +27,14 @@ class ApAccessibilityService : AccessibilityService() {
 
     override fun onAccessibilityEvent(event: AccessibilityEvent?) {
         val pkg = event?.packageName?.toString() ?: return
-        if (pkg.isNotEmpty()) {
+        if (pkg.isEmpty()) return
+        eventCount++
+        // 前台包名只认窗口切换事件：内容变化事件来自输入法/
+        // 系统界面时也会报包名，拿它当前台会误判应用没打开
+        if (event.eventType == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED &&
+            pkg != "com.android.systemui") {
             lastPackage = pkg
-            eventCount++
+            lastPackageAt = System.currentTimeMillis()
         }
     }
 
@@ -36,68 +46,149 @@ class ApAccessibilityService : AccessibilityService() {
         super.onDestroy()
     }
 
-    /** 读当前屏幕可见文字（去重、限量），没开无障碍返回空。 */
+    /**
+     * 读当前屏幕可见文字（去重、限量），没开无障碍返回空。
+     * 只收用户真看得见的节点文字；截断（条数/单条长度/遍历预算）
+     * 必须在结果里明说，不拿前 80 条冒充整屏。
+     */
     fun screenText(): List<String> {
         val root = rootInActiveWindow ?: return emptyList()
         val out = linkedSetOf<String>()
         var budget = 2000
+        var truncated = false
         fun walk(n: AccessibilityNodeInfo?, depth: Int) {
-            if (n == null || depth > 40 || out.size >= 80 ||
-                budget-- <= 0) return
-            listOf(n.text, n.contentDescription).forEach { v ->
-                val t = v?.toString()?.trim().orEmpty()
-                if (t.isNotEmpty()) out += t.take(120)
+            if (n == null || depth > 40) return
+            if (budget-- <= 0) { truncated = true; return }
+            if (n.isVisibleToUser) {
+                listOf(n.text, n.contentDescription).forEach { v ->
+                    val t = v?.toString()?.trim().orEmpty()
+                    if (t.isEmpty()) return@forEach
+                    if (t.length > 120) truncated = true
+                    val item = t.take(120)
+                    if (item !in out) {
+                        if (out.size >= 80) truncated = true else out += item
+                    }
+                }
             }
             for (i in 0 until n.childCount) walk(n.getChild(i), depth + 1)
         }
         walk(root, 0)
-        return out.toList()
+        val lines = out.toList()
+        return if (truncated && lines.isNotEmpty())
+            lines + "…（屏幕文字太多，只显示前 ${lines.size} 条，单条最长 120 字）"
+        else lines
     }
 
-    /** 按文字点击：先找可点节点，找不到就点文字所在位置。 */
-    fun clickText(target: String): Boolean {
-        val root = rootInActiveWindow ?: return false
+    /**
+     * 按文字点击，返回 null=已确认界面有变化，字符串=没点成的原因。
+     * 子串命中不再取第一个就点：先全等、后包含；只认用户看得见、
+     * 在屏幕内、可用（enabled）的目标；同档多个不同位置不猜，
+     * 明说有几个。performAction 返回 true 只是请求被接受，
+     * 还要等界面真有变化（窗口/前台包/可见文字变了）才算点成，
+     * 没变化明说没确认生效，不假报已点击。
+     */
+    fun clickTextDetailed(target: String): String? {
+        val root = rootInActiveWindow ?: return "无障碍读不到当前窗口，未点击"
         val q = target.trim()
-        if (q.isEmpty()) return false
-        var fallback: Rect? = null
+        if (q.isEmpty()) return "没说清点什么，未点击"
+        val dm = resources.displayMetrics
+        val screen = Rect(0, 0, dm.widthPixels, dm.heightPixels)
+        // (是否全等, 可点祖先或 null, 点击位置)
+        val hits = mutableListOf<Triple<Boolean, AccessibilityNodeInfo?, Rect>>()
         var budget = 2000
-        fun walk(n: AccessibilityNodeInfo?, depth: Int): Boolean {
-            if (n == null || depth > 40 || budget-- <= 0) return false
-            val label = listOf(n.text, n.contentDescription)
-                .joinToString(" ") { it?.toString().orEmpty() }
-            if (q in label) {
-                var cur: AccessibilityNodeInfo? = n
-                while (cur != null) {
-                    if (cur.isClickable && cur.isEnabled &&
-                        cur.performAction(AccessibilityNodeInfo.ACTION_CLICK)) return true
-                    cur = cur.parent
-                }
+        fun walk(n: AccessibilityNodeInfo?, depth: Int) {
+            if (n == null || depth > 40 || budget-- <= 0) return
+            val labels = listOf(n.text, n.contentDescription)
+                .map { it?.toString()?.trim().orEmpty() }.filter { it.isNotEmpty() }
+            val exact = labels.any { it == q }
+            if ((exact || labels.any { q in it }) && n.isVisibleToUser) {
                 val r = Rect(); n.getBoundsInScreen(r)
-                if (!r.isEmpty && fallback == null) fallback = r
+                if (!r.isEmpty && Rect.intersects(r, screen)) {
+                    var cur: AccessibilityNodeInfo? = n
+                    var clickable: AccessibilityNodeInfo? = null
+                    while (cur != null) {
+                        if (cur.isClickable && cur.isEnabled &&
+                            cur.isVisibleToUser) { clickable = cur; break }
+                        cur = cur.parent
+                    }
+                    val cr = Rect()
+                    clickable?.getBoundsInScreen(cr)
+                    hits += Triple(exact, clickable,
+                        if (!cr.isEmpty && Rect.intersects(cr, screen)) cr else r)
+                }
             }
-            for (i in 0 until n.childCount) if (walk(n.getChild(i), depth + 1)) return true
-            return false
+            for (i in 0 until n.childCount) walk(n.getChild(i), depth + 1)
         }
-        if (walk(root, 0)) return true
-        val r = fallback ?: return false
-        return tap(r.centerX().toFloat(), r.centerY().toFloat())
+        walk(root, 0)
+        if (hits.isEmpty()) return "当前屏幕没找到看得见的「$q」，未点击"
+        val best = hits.filter { it.first }.ifEmpty { hits }
+        // 同一位置的父子节点算一个目标；不同位置多个就不猜
+        val targets = best.distinctBy {
+            it.third.centerX() / 8 to it.third.centerY() / 8 }
+        if (targets.size > 1)
+            return "当前屏幕有 ${targets.size} 处都像「$q」，分不清点哪个，未点击，说得更具体些"
+        val (_, clickable, bounds) = targets[0]
+        val before = screenFingerprint()
+        val dispatched = clickable?.performAction(
+            AccessibilityNodeInfo.ACTION_CLICK) == true ||
+            tap(bounds.centerX().toFloat(), bounds.centerY().toFloat())
+        if (!dispatched) return "点击「$q」没发出去，未点击"
+        // 主线程调用不能睡等（虚拟屏等入口）；派发成功只能算发出
+        if (Looper.myLooper() == Looper.getMainLooper())
+            return "点击「$q」已发出，但没确认界面变化"
+        val deadline = System.currentTimeMillis() + 600
+        while (System.currentTimeMillis() < deadline) {
+            Thread.sleep(80)
+            if (screenFingerprint() != before) return null
+        }
+        return "已发出点击「$q」，但界面没变化，没确认生效"
     }
 
-    fun tap(x: Float, y: Float): Boolean {
-        val path = Path().apply { moveTo(x, y) }
-        return dispatchGesture(
+    /** 界面指纹：窗口+前台包+可见文字，判断点击后真有没有变化。 */
+    private fun screenFingerprint(): String =
+        (rootInActiveWindow?.windowId?.toString().orEmpty()) + "|" +
+            lastPackage + "|" + screenText().joinToString("\n")
+
+    fun clickText(target: String): Boolean = clickTextDetailed(target) == null
+
+    // 手势回调专用线程：调用方可能在主线程（虚拟屏），
+    // 回调若投主线程又在主线程等它就死等到超时
+    private val gestureHandler: Handler get() = companionGestureHandler
+
+    /**
+     * 真等手势完成回调：dispatchGesture 返回 true 只是派发成功，
+     * 被系统取消/超时都不算做成。等不到完成明说失败。
+     */
+    private fun dispatchAndWait(path: Path, durationMs: Long): Boolean {
+        val latch = CountDownLatch(1)
+        var completed = false
+        val sent = dispatchGesture(
             GestureDescription.Builder()
-                .addStroke(GestureDescription.StrokeDescription(path, 0, 80)).build(),
-            null, null)
+                .addStroke(GestureDescription.StrokeDescription(
+                    path, 0, durationMs)).build(),
+            object : GestureResultCallback() {
+                override fun onCompleted(g: GestureDescription?) {
+                    completed = true; latch.countDown()
+                }
+                override fun onCancelled(g: GestureDescription?) {
+                    latch.countDown()
+                }
+            }, gestureHandler)
+        if (!sent) return false
+        val done = try {
+            latch.await(durationMs + 1500, TimeUnit.MILLISECONDS)
+        } catch (_: InterruptedException) {
+            Thread.currentThread().interrupt(); false
+        }
+        return done && completed
     }
 
-    fun swipe(x1: Float, y1: Float, x2: Float, y2: Float): Boolean {
-        val path = Path().apply { moveTo(x1, y1); lineTo(x2, y2) }
-        return dispatchGesture(
-            GestureDescription.Builder()
-                .addStroke(GestureDescription.StrokeDescription(path, 0, 260)).build(),
-            null, null)
-    }
+    fun tap(x: Float, y: Float): Boolean =
+        dispatchAndWait(Path().apply { moveTo(x, y) }, 80)
+
+    fun swipe(x1: Float, y1: Float, x2: Float, y2: Float): Boolean =
+        dispatchAndWait(
+            Path().apply { moveTo(x1, y1); lineTo(x2, y2) }, 260)
 
     fun global(action: Int): Boolean = performGlobalAction(action)
 
@@ -124,8 +215,13 @@ class ApAccessibilityService : AccessibilityService() {
     }
 
     companion object {
+        // 全局共用一条回调线程，服务重建不漏线程
+        private val companionGestureHandler: Handler by lazy {
+            Handler(HandlerThread("ap-gesture").apply { start() }.looper)
+        }
         @Volatile var running = false
         @Volatile var lastPackage = ""
+        @Volatile var lastPackageAt = 0L
         @Volatile var eventCount = 0
         @Volatile var instance: ApAccessibilityService? = null
     }

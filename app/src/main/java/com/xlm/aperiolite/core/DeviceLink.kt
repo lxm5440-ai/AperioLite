@@ -170,12 +170,17 @@ object DeviceLink {
             .header("X-AP2-Device-Token", peer.token)
     }
 
-    /** 解析服务端 JSON 回复：ok 才算成功，失败带服务端明说的原因。 */
+    /**
+     * 解析服务端 JSON 回复：必须是 JSON 且 ok 严格等于布尔 true
+     * 才算成功。以前 200 + 看不懂/没 ok 字段/ok 是字符串都算成功。
+     */
     private fun parse(resp: okhttp3.Response): Pair<Boolean, JSONObject> {
         val text = SharedHttp.limitedTruncate(resp, 2 * 1024 * 1024)
         val o = runCatching { JSONObject(text) }.getOrNull()
-            ?: JSONObject().put("error", "对方回复看不懂（" + resp.code + "）")
-        return (resp.isSuccessful && o.optBoolean("ok", resp.isSuccessful)) to o
+            ?: return false to JSONObject().put("error",
+                "对方回复看不懂（" + resp.code + "），未确认成功")
+        return (resp.isSuccessful && o.opt("ok") is Boolean &&
+            o.optBoolean("ok")) to o
     }
 
     private fun touchPeer(store: Store, peer: PeerDevice) {
@@ -208,8 +213,10 @@ object DeviceLink {
                 val (ok, o) = parse(resp)
                 if (!ok) return false to o.optString("error")
                     .ifEmpty { "连接失败（" + resp.code + "）" }
+                if (o.optString("id").isEmpty())
+                    return false to "对方没报设备编号，连接未完成"
                 val peer = PeerDevice(
-                    o.optString("id").ifEmpty { addr },
+                    o.optString("id"),
                     o.optString("name").ifEmpty { "对方设备" },
                     addr, o.optString("token"),
                     System.currentTimeMillis(),
@@ -286,7 +293,7 @@ object DeviceLink {
                 else {
                     touchPeer(store, peer)
                     true to "「" + peer.name + "」在线" +
-                        if (o.has("battery")) " · 电量 " +
+                        if (o.optInt("battery", -1) >= 0) " · 电量 " +
                             o.optInt("battery") + "%" else ""
                 }
             }
@@ -295,24 +302,40 @@ object DeviceLink {
         }
     }
 
-    /** 控制对方：kind 见 executeCommand。后台线程调用。 */
+    /**
+     * 控制对方：kind 见 executeCommand。后台线程调用。
+     * 带 requestId 幂等键：网络异常自动用同一请求号重试一次，
+     * 服务端去重回放，不会把同一命令执行两遍。
+     */
     fun sendCommand(store: Store, peer: PeerDevice, kind: String,
                     text: String): Pair<Boolean, String> {
         if (peerExpired(peer)) return false to expiredText(peer)
-        return try {
+        if (kind == "shell" && text.length > 2000)
+            return false to "命令超过 2000 字，未发送（截断后执行会变义）"
+        val truncated = text.length > 2000
         val body = JSONObject().put("kind", kind)
-            .put("text", text.take(2000)).toString()
-        client(20).newCall(req(peer, "/device/command")
-            .post(body.toRequestBody("application/json".toMediaType()))
-            .build()).execute().use { resp ->
-            val (ok, o) = parse(resp)
-            if (ok) touchPeer(store, peer)
-            ok to o.optString(if (ok) "result" else "error")
-                .ifEmpty { if (ok) "对方已执行" else "对方拒绝执行" }
+            .put("text", text.take(2000))
+            .put("requestId", java.util.UUID.randomUUID().toString())
+            .toString()
+        repeat(2) {
+            try {
+                return client(20).newCall(req(peer, "/device/command")
+                    .post(body.toRequestBody(
+                        "application/json".toMediaType()))
+                    .build()).execute().use { resp ->
+                    val (ok, o) = parse(resp)
+                    if (ok) touchPeer(store, peer)
+                    val msg = o.optString(if (ok) "result" else "error")
+                        .ifEmpty { if (ok) "对方已执行" else "对方拒绝执行" }
+                    if (truncated && ok) false to msg +
+                        "（内容超过 2000 字，只发了前 2000 字，部分完成）"
+                    else ok to msg
+                }
+            } catch (_: Exception) { }
         }
-        } catch (_: Exception) {
-            false to "发不到「" + peer.name + "」：同一 WiFi、对方开着互连再试"
-        }
+        return false to "发不到「" + peer.name +
+            "」：同一 WiFi、对方开着互连再试（已用同一请求号重试，" +
+            "不会重复执行）"
     }
 
     /** 传文件给对方（先落临时文件再流式发，不整包进内存，上限 50MB）。 */
@@ -358,7 +381,8 @@ object DeviceLink {
                 .build()).execute().use { resp ->
                 val (ok, o) = parse(resp)
                 if (ok) touchPeer(store, peer)
-                ok to if (ok) "已传到「" + peer.name + "」：" + name +
+                ok to if (ok) "已传到「" + peer.name + "」：" +
+                    o.optString("name").ifEmpty { name } +
                     "（对方在下载/Aperio互连）"
                 else o.optString("error").ifEmpty { "对方拒收，未传到" }
             }
@@ -377,7 +401,8 @@ object DeviceLink {
                 .execute().use { resp ->
                     val (ok, o) = parse(resp)
                     if (!ok) return false to emptyList()
-                    val arr = o.optJSONArray("files") ?: JSONArray()
+                    val arr = o.optJSONArray("files")
+                        ?: return false to emptyList()
                     true to (0 until arr.length()).mapNotNull { i ->
                         val f = arr.optJSONObject(i) ?: return@mapNotNull null
                         f.optString("name") to f.optLong("size")
@@ -431,7 +456,13 @@ object DeviceLink {
                 if (total == 0L) {
                     dest.delete(); return false to "对方发来的是空文件，未保存"
                 }
-                exportToDownloads(ctx, dest)
+                if (!dest.isFile || dest.length() != total) {
+                    dest.delete()
+                    return false to "文件没写完整，未保存，再试一次"
+                }
+                if (!exportToDownloads(ctx, dest))
+                    return false to "文件已下到应用内，但没导出到" +
+                        "下载/Aperio互连（部分完成），检查存储权限"
                 true to "已下载「" + dest.name + "」到下载/Aperio互连"
             }
         } catch (_: Exception) {
@@ -443,19 +474,33 @@ object DeviceLink {
     fun sendText(peer: PeerDevice, text: String): Pair<Boolean, String> {
         if (peerExpired(peer)) return false to expiredText(peer)
         if (text.isBlank()) return false to "先写要发的内容"
-        return try {
-            val body = JSONObject().put("what", "text")
-                .put("text", text.take(2000)).toString()
-            client(10).newCall(req(peer, "/device/sync")
-                .post(body.toRequestBody("application/json".toMediaType()))
-                .build()).execute().use { resp ->
-                    val (ok, o) = parse(resp)
-                    ok to if (ok) "已发到「" + peer.name + "」"
-                    else o.optString("error").ifEmpty { "对方拒绝接收" }
-                }
-        } catch (_: Exception) {
-            false to "发不到「" + peer.name + "」：同一 WiFi、对方开着互连再试"
+        val truncated = text.length > 2000
+        // requestId 幂等：网络异常同号重试，服务端去重不重复入队
+        val body = JSONObject().put("what", "text")
+            .put("text", text.take(2000))
+            .put("requestId", java.util.UUID.randomUUID().toString())
+            .toString()
+        repeat(2) {
+            try {
+                return client(10).newCall(req(peer, "/device/sync")
+                    .post(body.toRequestBody(
+                        "application/json".toMediaType()))
+                    .build()).execute().use { resp ->
+                        val (ok, o) = parse(resp)
+                        when {
+                            ok && truncated -> false to
+                                "已发到「" + peer.name + "」，但内容超过 " +
+                                    "2000 字，只发了前 2000 字（部分完成）"
+                            ok -> true to "已发到「" + peer.name + "」"
+                            else -> false to o.optString("error")
+                                .ifEmpty { "对方拒绝接收" }
+                        }
+                    }
+            } catch (_: Exception) { }
         }
+        return false to "发不到「" + peer.name +
+            "」：同一 WiFi、对方开着互连再试（已用同一请求号重试，" +
+            "不会重复发送）"
     }
 
     /** 同步：把我的剪贴板发给对方 / 取对方剪贴板到我的。 */
@@ -476,8 +521,16 @@ object DeviceLink {
                         "application/json".toMediaType())).build())
                     .execute().use { resp ->
                         val (ok, o) = parse(resp)
-                        ok to if (ok) "剪贴板已同步到「" + peer.name + "」"
-                        else o.optString("error").ifEmpty { "对方拒绝同步" }
+                        when {
+                            ok && text.length > 8000 -> false to
+                                "剪贴板已同步到「" + peer.name +
+                                    "」，但超过 8000 字，只同步了前 " +
+                                    "8000 字（部分完成）"
+                            ok -> true to
+                                "剪贴板已同步到「" + peer.name + "」"
+                            else -> false to o.optString("error")
+                                .ifEmpty { "对方拒绝同步" }
+                        }
                     }
             } else {
                 client(10).newCall(req(peer, "/device/sync?what=clipboard")
@@ -495,7 +548,22 @@ object DeviceLink {
                                 Context.CLIPBOARD_SERVICE) as ClipboardManager
                             cm.setPrimaryClip(
                                 ClipData.newPlainText("Aperio", text))
-                            true to "已取「" + peer.name + "」的剪贴板，可直接粘贴"
+                            val back = cm.primaryClip
+                                ?.takeIf { it.itemCount > 0 }
+                                ?.getItemAt(0)?.coerceToText(ctx)
+                                ?.toString()
+                            when {
+                                back != text -> false to
+                                    "取到了对方剪贴板但没写进我的剪贴板" +
+                                        "（回读对不上），未确认"
+                                o.optBoolean("truncated", false) ->
+                                    false to "已取「" + peer.name +
+                                        "」的剪贴板，但对方内容超过 " +
+                                        "8000 字，只取了前 8000 字" +
+                                        "（部分完成）"
+                                else -> true to "已取「" + peer.name +
+                                    "」的剪贴板，可直接粘贴"
+                            }
                         }
                     }
                 }
@@ -525,9 +593,11 @@ object DeviceLink {
                     .put("data", mine).toString()
                     .toRequestBody("application/json".toMediaType()))
                 .build()).execute().use { resp -> parse(resp).first }
-            true to "收藏+快捷已同步：我新增收藏 " + favAdded +
-                "、快捷 " + scAdded +
-                if (pushed) "，合并结果已推回对方" else "（推回对方失败，对方稍后再同步一次）"
+            pushed to (if (pushed) "收藏+快捷已同步："
+                else "部分同步：") +
+                "我新增收藏 " + favAdded + "、快捷 " + scAdded +
+                if (pushed) "，合并结果已推回对方"
+                else "，但推回对方失败，未完全同步，对方稍后再同步一次"
         } catch (_: Exception) {
             false to "同步失败：连不上「" + peer.name + "」"
         }
@@ -584,10 +654,17 @@ object DeviceLink {
     // ---------- 本机执行（服务端调用） ----------
     @Volatile private var ringing: Ringtone? = null
 
-    fun notify(ctx: Context, title: String, text: String) {
-        try {
+    /** 发通知，返回是否真发出去（没权限/开关关着返回 false）。 */
+    fun notify(ctx: Context, title: String, text: String): Boolean {
+        return try {
+            if (Build.VERSION.SDK_INT >= 33 &&
+                ctx.checkSelfPermission(
+                    android.Manifest.permission.POST_NOTIFICATIONS) !=
+                    android.content.pm.PackageManager.PERMISSION_GRANTED)
+                return false
             val nm = ctx.getSystemService(Context.NOTIFICATION_SERVICE)
                 as NotificationManager
+            if (!nm.areNotificationsEnabled()) return false
             if (Build.VERSION.SDK_INT >= 26) {
                 nm.createNotificationChannel(NotificationChannel(
                     "ap2_device", "设备互连",
@@ -601,8 +678,12 @@ object DeviceLink {
                     .bigText(text.take(1000)))
                 .setPriority(NotificationCompat.PRIORITY_HIGH)
                 .setAutoCancel(true).build()
+            if (Build.VERSION.SDK_INT >= 26 &&
+                nm.getNotificationChannel("ap2_device")?.importance ==
+                    NotificationManager.IMPORTANCE_NONE) return false
             nm.notify((System.currentTimeMillis() % 100000).toInt(), n)
-        } catch (_: Exception) { }
+            true
+        } catch (_: Exception) { false }
     }
 
     /**
@@ -615,19 +696,38 @@ object DeviceLink {
             when (kind) {
                 "notify" -> {
                     if (text.isBlank()) false to "通知内容是空的"
-                    else {
-                        notify(ctx, "来自「" + fromName + "」", text)
-                        true to "已在对方通知栏显示"
-                    }
+                    else if (notify(ctx, "来自「" + fromName + "」", text))
+                        true to "已在对方通知栏显示" +
+                            if (text.length > 1000)
+                                "（内容太长，通知里只显示前 1000 字）"
+                            else ""
+                    else false to "对方通知没发出去" +
+                        "（通知权限/开关未开），未显示"
                 }
                 "clipboard" -> {
                     if (text.isBlank()) false to "内容是空的"
                     else {
                         val cm = ctx.getSystemService(
                             Context.CLIPBOARD_SERVICE) as ClipboardManager
+                        val wanted = text.take(8000)
                         cm.setPrimaryClip(
-                            ClipData.newPlainText("Aperio", text.take(8000)))
-                        true to "已复制到对方剪贴板"
+                            ClipData.newPlainText("Aperio", wanted))
+                        // 回读校验：后台读剪贴板被系统限制时
+                        // 读不到就明说未确认，不假报已复制
+                        val back = runCatching {
+                            cm.primaryClip?.takeIf { it.itemCount > 0 }
+                                ?.getItemAt(0)?.coerceToText(ctx)
+                                ?.toString()
+                        }.getOrNull()
+                        when {
+                            back != wanted -> false to
+                                "已写入对方剪贴板但回读不到" +
+                                    "（系统限制），未确认复制成功"
+                            text.length > 8000 -> false to
+                                "已复制到对方剪贴板，但超过 8000 字，" +
+                                    "只复制了前 8000 字（部分完成）"
+                            else -> true to "已复制到对方剪贴板"
+                        }
                     }
                 }
                 "flashlight-on", "flashlight-off" -> {
@@ -638,9 +738,34 @@ object DeviceLink {
                             android.hardware.camera2.CameraCharacteristics
                                 .FLASH_INFO_AVAILABLE) == true
                     } ?: return false to "对方手机没闪光灯"
-                    cm.setTorchMode(id, kind == "flashlight-on")
-                    true to if (kind == "flashlight-on") "对方手电筒已打开"
-                        else "对方手电筒已关闭"
+                    // 等系统回调确认手电真变了状态才报成功
+                    val wantOn = kind == "flashlight-on"
+                    val latch = java.util.concurrent.CountDownLatch(1)
+                    val callback = object :
+                        android.hardware.camera2.CameraManager
+                            .TorchCallback() {
+                        override fun onTorchModeChanged(
+                            cameraId: String, enabled: Boolean
+                        ) {
+                            if (cameraId == id && enabled == wantOn)
+                                latch.countDown()
+                        }
+                    }
+                    cm.registerTorchCallback(callback,
+                        android.os.Handler(
+                            android.os.Looper.getMainLooper()))
+                    try {
+                        cm.setTorchMode(id, wantOn)
+                        if (latch.await(1500,
+                                java.util.concurrent.TimeUnit.MILLISECONDS))
+                            true to if (wantOn) "对方手电筒已打开"
+                                else "对方手电筒已关闭"
+                        else false to "已发手电筒开关指令，" +
+                            "但没收到状态确认，未确认" +
+                            if (wantOn) "已打开" else "已关闭"
+                    } finally {
+                        runCatching { cm.unregisterTorchCallback(callback) }
+                    }
                 }
                 "volume-up", "volume-down", "volume-mute",
                 "volume-unmute" -> {
@@ -656,9 +781,12 @@ object DeviceLink {
                         else -> max / 2
                     }
                     am.setStreamVolume(stream, target, 0)
-                    true to "对方媒体音量 " +
-                        (am.getStreamVolume(stream) * 100 /
-                            max.coerceAtLeast(1)) + "%"
+                    val actual = am.getStreamVolume(stream)
+                    (actual == target) to "对方媒体音量 " +
+                        (actual * 100 / max.coerceAtLeast(1)) + "%" +
+                        if (actual != target)
+                            "（没调到目标值，可能被勿扰/策略限制）"
+                        else ""
                 }
                 "media-play-pause", "media-next", "media-prev",
                 "media-stop" -> {
@@ -680,7 +808,26 @@ object DeviceLink {
                             KeyEvent(KeyEvent.ACTION_DOWN, code))
                         am.dispatchMediaKeyEvent(
                             KeyEvent(KeyEvent.ACTION_UP, code))
-                        true to "已发送媒体控制到对方"
+                        // 播放/暂停能用 isMusicActive 回查；
+                        // 上一首/下一首/停止查不了，明说未确认
+                        when (code) {
+                            KeyEvent.KEYCODE_MEDIA_PAUSE -> {
+                                Thread.sleep(400)
+                                if (!am.isMusicActive)
+                                    true to "对方已暂停播放"
+                                else false to "已发暂停键，" +
+                                    "但对方还在播放，未确认暂停"
+                            }
+                            KeyEvent.KEYCODE_MEDIA_PLAY -> {
+                                Thread.sleep(400)
+                                if (am.isMusicActive)
+                                    true to "对方已开始播放"
+                                else false to "已发播放键，" +
+                                    "但对方没开始播放，未确认"
+                            }
+                            else -> true to "已发送媒体控制到对方" +
+                                "（切歌/停止效果未确认）"
+                        }
                     }
                 }
                 "ring" -> {
@@ -716,23 +863,52 @@ object DeviceLink {
                     if (q.isEmpty()) false to "说清打开哪个应用"
                     else {
                         val pm = ctx.packageManager
-                        val pkg = if (q.contains(".")) q else {
-                            pm.getInstalledApplications(0).firstOrNull {
-                                pm.getApplicationLabel(it).toString()
-                                    .equals(q, true) ||
-                                    pm.getApplicationLabel(it).toString()
-                                        .contains(q)
-                            }?.packageName
+                        val apps = pm.getInstalledApplications(0)
+                        fun labelOf(pkg: String): String =
+                            apps.firstOrNull { it.packageName == pkg }
+                                ?.let { pm.getApplicationLabel(it)
+                                    .toString() } ?: pkg
+                        // 精确名优先；包含匹配多个时明说候选，
+                        // 不拿第一个冒充用户要的那个
+                        val exact = apps.filter {
+                            pm.getApplicationLabel(it).toString()
+                                .equals(q, true) }
+                        val contains = apps.filter {
+                            pm.getApplicationLabel(it).toString()
+                                .contains(q, true) }
+                        val pkg = when {
+                            q.contains(".") &&
+                                apps.any { it.packageName == q } -> q
+                            exact.size == 1 -> exact[0].packageName
+                            exact.size > 1 -> null
+                            contains.size == 1 ->
+                                contains[0].packageName
+                            else -> null
                         }
                         val intent = pkg?.let {
                             pm.getLaunchIntentForPackage(it)
                         }
-                        if (intent == null)
-                            false to "对方没装「" + q + "」或打不开"
-                        else {
-                            intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                            ctx.startActivity(intent)
-                            true to "已在对方打开「" + q + "」"
+                        when {
+                            pkg == null && (exact.size > 1 ||
+                                contains.size > 1) -> false to
+                                "对方有多个名字带「" + q + "」的应用：" +
+                                    (exact.ifEmpty { contains })
+                                        .take(5).joinToString("、") {
+                                            pm.getApplicationLabel(it)
+                                                .toString() } +
+                                    "，说清全名，未打开"
+                            intent == null || pkg == null ->
+                                false to "对方没装「" + q + "」或打不开"
+                            else -> {
+                                intent.addFlags(
+                                    Intent.FLAG_ACTIVITY_NEW_TASK)
+                                ctx.startActivity(intent)
+                                // 后台启动可能被系统拦截，查不到
+                                // 是否真显示，明说并报实际应用名
+                                true to "已发出打开「" + labelOf(pkg) +
+                                    "」的指令（对方在后台时系统可能" +
+                                    "拦截，未确认已显示）"
+                            }
                         }
                     }
                 }
@@ -754,7 +930,19 @@ object DeviceLink {
                         }
                         notify(ctx, "「" + fromName + "」发来命令待确认",
                             text.take(120))
-                        true to "已送到对方待确认（对方点确认才执行）"
+                        // 回查入队真的落盘了才报送达
+                        val queued = store.loadNodeInbox().let { arr ->
+                            (0 until arr.length()).any {
+                                arr.optJSONObject(it)
+                                    ?.optString("text") ==
+                                    text.take(2000) &&
+                                    arr.optJSONObject(it)
+                                        ?.optString("status") == "待处理"
+                            }
+                        }
+                        if (queued)
+                            true to "已送到对方待确认（对方点确认才执行）"
+                        else false to "命令没能送进对方待确认队列，未送达"
                     }
                 }
                 else -> false to "不支持的控制命令：" + kind
@@ -818,13 +1006,36 @@ object DeviceLink {
             val uri = ctx.contentResolver.insert(
                 MediaStore.Downloads.EXTERNAL_CONTENT_URI, values)
                 ?: return false
-            ctx.contentResolver.openOutputStream(uri)?.use { out ->
-                file.inputStream().use { it.copyTo(out) }
-            } ?: return false
-            values.clear()
-            values.put(MediaStore.Downloads.IS_PENDING, 0)
-            ctx.contentResolver.update(uri, values, null, null)
-            true
+            try {
+                val copied = ctx.contentResolver.openOutputStream(uri)
+                    ?.use { out ->
+                        file.inputStream().use { it.copyTo(out) }
+                    } ?: return false
+                if (copied != file.length()) {
+                    ctx.contentResolver.delete(uri, null, null)
+                    return false
+                }
+                values.clear()
+                values.put(MediaStore.Downloads.IS_PENDING, 0)
+                if (ctx.contentResolver.update(
+                        uri, values, null, null) != 1) {
+                    ctx.contentResolver.delete(uri, null, null)
+                    return false
+                }
+                var verified = false
+                ctx.contentResolver.query(uri, arrayOf(
+                    MediaStore.Downloads.SIZE), null, null, null)
+                    ?.use { c ->
+                        if (c.moveToFirst())
+                            verified = c.getLong(0) == file.length()
+                    }
+                if (!verified)
+                    ctx.contentResolver.delete(uri, null, null)
+                verified
+            } catch (_: Exception) {
+                runCatching { ctx.contentResolver.delete(uri, null, null) }
+                false
+            }
         } catch (_: Exception) { false }
     }
 }

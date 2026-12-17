@@ -502,6 +502,7 @@ object BrowserAutomation {
           try{el=document.querySelector(wantSel);}
           catch(e){return fail('选择器写错了：'+wantSel);}
           if(!el)return fail('页面上没有这个选择器：'+wantSel);
+          if(!vis(el))return fail('选择器指向的元素现在不可见，未点击：'+wantSel);
         }else{
           var cands=Array.prototype.slice.call(document.querySelectorAll(
             'a,button,[role="button"],input[type="submit"],' +
@@ -510,9 +511,10 @@ object BrowserAutomation {
           var pool=exact.length?exact:cands.filter(function(c){
             return labelOf(c).indexOf(wantText)>=0;});
           if(!pool.length)return fail('页面上没找到写着「'+wantText+'」的可点元素');
-          if(exact.length>1)return fail('页面上有 '+exact.length+
-            ' 个都叫「'+wantText+'」，分不清点哪个，用快照里的选择器再点：'+
-            exact.slice(0,5).map(selOf).join(' / '));
+          if(pool.length>1)return fail('页面上有 '+pool.length+
+            ' 个可点元素都带「'+wantText+'」（'+
+            pool.slice(0,5).map(function(c){return labelOf(c);}).join(' / ')+
+            '），分不清点哪个，说全名或用快照里的选择器再点，未点击');
           el=pool[0];
         }
         if(el.disabled)return fail('「'+labelOf(el)+'」现在是禁用状态，点不了');
@@ -532,6 +534,8 @@ object BrowserAutomation {
           try{el=document.querySelector(wantSel);}
           catch(e){return fail('选择器写错了：'+wantSel);}
           if(!el)return fail('页面上没有这个选择器：'+wantSel);
+          if(!vis(el)||(el.type||'').toLowerCase()==='hidden')
+            return fail('选择器指向的输入框现在不可见，未填写：'+wantSel);
         }else{
           var fields=Array.prototype.slice.call(document.querySelectorAll(
             'input,textarea,select,[contenteditable="true"]'))
@@ -542,9 +546,10 @@ object BrowserAutomation {
             return hintOf(f).indexOf(wantField)>=0;});
           if(!pool.length)return fail('页面上没找到「'+wantField+
             '」这个输入框，看快照里的输入框清单换个说法或用选择器');
-          if(exact.length>1)return fail('页面上有 '+exact.length+
-            ' 个都叫「'+wantField+'」的输入框，用快照里的选择器再填：'+
-            exact.slice(0,5).map(selOf).join(' / '));
+          if(pool.length>1)return fail('页面上有 '+pool.length+
+            ' 个输入框都带「'+wantField+'」（'+
+            pool.slice(0,5).map(function(f){return hintOf(f);}).join(' / ')+
+            '），分不清填哪个，说全名或用快照里的选择器再填，未填写');
           el=pool[0];
         }
         var type=(el.type||el.tagName||'text').toLowerCase();
@@ -557,15 +562,23 @@ object BrowserAutomation {
           new Event(name,{bubbles:true}));};
         if(el.tagName==='SELECT'){
           var opts=Array.prototype.slice.call(el.options);
-          var hit=opts.filter(function(o){
-            return o.value===val||norm(o.text)===val;})[0]||
-            opts.filter(function(o){
-              return norm(o.text).indexOf(val)>=0;})[0];
-          if(!hit)return fail('下拉框「'+hintOf(el)+'」里没有「'+val+'」这个选项');
+          var exactOpt=opts.filter(function(o){
+            return o.value===val||norm(o.text)===val;});
+          var partOpt=opts.filter(function(o){
+            return norm(o.text).indexOf(val)>=0;});
+          var poolOpt=exactOpt.length?exactOpt:partOpt;
+          if(!poolOpt.length)return fail('下拉框「'+hintOf(el)+'」里没有「'+val+'」这个选项');
+          if(poolOpt.length>1)return fail('下拉框「'+hintOf(el)+'」里有 '+
+            poolOpt.length+' 个选项都带「'+val+'」，说全名再选，未填写');
+          var hit=poolOpt[0];
           el.selectedIndex=hit.index;fire('input');fire('change');
+          if(el.selectedIndex!==hit.index)
+            return fail('下拉框「'+hintOf(el)+'」没选上「'+val+'」，页面可能拦了');
         }else if(type==='checkbox'||type==='radio'){
           var want=/^(true|1|yes|勾选|选中|开|是)$/i.test(val.trim());
           if(!!el.checked!==want)el.click();
+          if(!!el.checked!==want)
+            return fail('「'+hintOf(el)+'」没改成想要的状态，页面可能拦了');
         }else if(el.isContentEditable){
           el.textContent=val;fire('input');
         }else{
@@ -577,7 +590,8 @@ object BrowserAutomation {
           else el.value=val;
           fire('input');fire('change');
         }
-        var now=(el.value==null?'':String(el.value));
+        var now=el.isContentEditable?String(el.textContent||''):
+          (el.value==null?'':String(el.value));
         var filled=type==='checkbox'||type==='radio'?true:now.length>0;
         if(val.length>0&&!filled&&el.tagName!=='SELECT')
           return fail('「'+hintOf(el)+'」没填进去，页面可能拦了输入');
@@ -601,13 +615,20 @@ object BrowserAutomation {
         var dir=$direction;var amt=$amount;
         var page=Math.round(window.innerHeight*0.85);
         var step=amt>0?amt:page;
+        var beforeY=Math.round(window.scrollY);
         if(dir==='top')window.scrollTo(0,0);
         else if(dir==='bottom')window.scrollTo(0,
           document.documentElement.scrollHeight);
         else if(dir==='up')window.scrollBy(0,-step);
         else window.scrollBy(0,step);
-        return {ok:true,scrollY:Math.round(window.scrollY),
-          maxScroll:Math.max(0,document.documentElement.scrollHeight-
-            window.innerHeight),snapshot:snap()};
+        var afterY=Math.round(window.scrollY);
+        var maxY=Math.max(0,document.documentElement.scrollHeight-
+          window.innerHeight);
+        if(afterY===beforeY&&
+            !((dir==='top'&&afterY===0)||(dir==='bottom'&&afterY>=maxY)))
+          return fail('页面没滚动（可能已到头，或滚动在页面内层容器里），' +
+            '当前位置 '+afterY+' / '+maxY);
+        return {ok:true,scrollY:afterY,beforeY:beforeY,
+          maxScroll:maxY,snapshot:snap()};
     """.trimIndent()
 }

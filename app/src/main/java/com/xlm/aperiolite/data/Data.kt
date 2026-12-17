@@ -3902,57 +3902,266 @@ object ModelToolSupport {
 }
 
 /**
- * 假工具调用拦截：纯聊天模型（或忽略 tools 的接口）会把「工具·网页搜索」
- * 这类调用过程写进正文，看起来像在执行，其实什么都没跑、也没拿到结果。
- * 这里只认明确的冒充形状；用户真在问工具原理/清单时不拦，
- * 模型老实说「不能调用工具」也不拦。
- */
+* 假工具调用拦截：纯聊天模型（或忽略 tools 的接口）会把「工具·网页搜索」
+* 这类调用过程写进正文，看起来像在执行，其实什么都没跑、也没拿到结果。
+* 这里只认明确的冒充形状；用户真在问工具原理/清单时不拦，
+* 模型老实说「不能调用工具」也不拦。
+*/
 object FakeToolCallGuard {
     const val replacement: String =
         "这条回复只是把工具写成了文字，没有真正执行，也没有拿到结果。" +
-            "请说直达触发词（如「搜索…」「打开…」「查看附近的酒店」），" +
-            "或切换支持工具的模型再问。"
+        "请说直达触发词（如「搜索…」「打开…」「查看附近的酒店」），" +
+        "或切换支持工具的模型再问。"
 
     private val toolMarker = Regex(
         "(?m)^\\s*[-*•]?\\s*工具[·:：]\\s*\\S+")
     private val textualCall = Regex(
         "(?is)(<tool_call>|\"tool_calls\"\\s*:|" +
-            "\\{\\s*\"name\"\\s*:\\s*\"[a-z][a-z0-9_]*\"\\s*," +
-            "\\s*\"arguments\"\\s*:)")
+        "\\{\\s*\"name\"\\s*:\\s*\"[a-z][a-z0-9_]*\"\\s*," +
+        "\\s*\"arguments\"\\s*:)")
     private val fakeIntent = Regex(
         "(我需要使用|我将使用|我会使用|现在我将使用|我来使用|" +
-            "正在调用|马上调用|我来调用|我将进行搜索|我来搜索一下|" +
-            "正在搜索|正在查询)")
+        "正在调用|马上调用|我来调用|我将进行搜索|我来搜索一下|" +
+        "正在搜索|正在查询)")
+    // 直达标注是系统在工具真跑完后才加的，模型正文里
+    // 出现必然是仿冒。变体也要认：空格/零宽/半角括号/冒号分隔、
+    // 「直 达 执 行」拆字、失败标注。归一化时去掉全部空白和零宽
+    // 字符再匹配；用户话里含「直达执行」也不整体放行——讨论这个
+    // 标注时模型照样不许把标签写进正文冒充系统记录。
+    private val directLabel = Regex(
+        "[【\\[〔（(]直达执行(失败|有失败)?[^】\\]）)]{0,24}[】\\]）)]" +
+        "|直达执行(失败)?[·:：]")
+    private val directLabelStrip = Regex(
+        "[【\\[〔（(]\\s*直\\s*达\\s*执\\s*行\\s*(失败|有失败)?" +
+        "\\s*[·:：|｜\\-—/、,，]?[^】\\]）)]*[】\\]）)]")
+    private val zeroWidth = Regex("[\\u200B-\\u200D\\uFEFF\\u2060]")
 
-    fun looksLike(text: String, userText: String = ""): Boolean {
+    /** 去零宽+全部空白后的紧凑形，只用于认仿冒标注。 */
+    private fun compact(text: String): String =
+        text.replace(zeroWidth, "").replace(Regex("\\s+"), "")
+
+    fun hasDirectLabel(text: String): Boolean =
+        directLabel.containsMatchIn(compact(text))
+
+    /** 剥掉正文里的直达标注（含变体），其余原文保留。 */
+    fun stripDirectLabels(text: String): String =
+        text.replace(zeroWidth, "").replace(directLabelStrip, "")
+
+    /** 系统给真直达结果加的标注：失败必须带失败字样，不与成功同形。 */
+    fun directLabel(name: String, ok: Boolean): String =
+        if (ok) "【直达执行·" + name + "】"
+        else "【直达执行失败·" + name + "】"
+
+    /** 队列标注按真实成败改写：有失败就不许只写「直达执行」。 */
+    fun queueLabel(label: String, okCount: Int, failCount: Int): String =
+        if (label.isEmpty() || failCount <= 0) label
+    else label.replaceFirst("【直达执行·", "【直达执行·有失败·") +
+        "（成功 " + okCount + " 件，失败 " + failCount + " 件）"
+
+    /** 「前面 N 件」按成败分开报，失败件不许混进「已办完」。 */
+    fun doneCountsText(results: List<Triple<String, Boolean, String>>):
+    String {
+        val real = results.filter { it.first.isNotEmpty()}
+        if (real.isEmpty()) return ""
+        val ok = real.count { it.second}
+        val fail = real.size - ok
+        return "前面成功 " + ok + " 件" +
+            (if (fail > 0) "，失败 " + fail + " 件" else "") + "。"
+    }
+
+    // 无工具调用却声称已办成：用户刚让办事，模型正文直接
+    // 「已删除…12 个」「删好了」「已发送微信」「已打开微信」。
+    // 完成式扩到常见动作，但逐个匹配核上下文防误伤：否定
+    // （未删除/没删）、假设（如果已打开…）、教程（已打开后点…）、
+    // 复述他人（你已删除）、引用原话、问词义/翻译，都不拦。
+    private val claimVerbs =
+        "删除|删掉|清理|清除|打开|发送|发给|设好|设置好|设置|移动|" +
+        "复制|保存到|保存|新建|创建|关闭|关掉|启动|拨打|提醒好|" +
+        "下载好|安装好|卸载|改好|写好|记好"
+    private val fakeClaim = Regex(
+        "(已|已经)(" + claimVerbs + ")|" +
+        "(删|清理|清除|发送|发|打开|关闭|设置|保存|移动|复制|" +
+        "新建|创建|下载|安装)(好了|完了|成功了)|" +
+        "(删除|发送|打开|清理|设置|保存)成功")
+    private val claimDetail = Regex(
+        "\\d+\\s*(个|项|条|MB|GB|KB|mb|gb|kb|%)|腾出|共\\s*\\d")
+    private val userActionHints = listOf(
+        "删", "清理", "清除", "打开", "发送", "发给", "发微信",
+        "移动", "复制", "保存", "新建", "创建", "提醒", "设置",
+        "关闭", "关掉", "启动", "拨", "下载", "安装", "卸载",
+        "改", "写", "记", "全部", "都办", "办好", "搞定")
+
+    /** 正文里有没有「已办成」式声称（逐个匹配核上下文）。 */
+    fun containsCompletionClaim(text: String, userText: String = ""):
+    Boolean {
+        val u = userText.trim()
+        // 问词义/翻译/解释时复述完成式是正常回答
+        if (listOf("什么意思", "翻译", "怎么读", "解释一下这句",
+            "这句话").any { it in u}) return false
+        // 问过去发生没有（上次删了吗）是查历史，不是让现在办事
+        val askingPast = listOf("上次", "昨天", "之前", "刚才删",
+            "有没有删", "删了没", "是否已", "是不是已")
+        .any { it in u}
+        val userAsked = userActionHints.any { it in u} &&!askingPast
+        for (m in fakeClaim.findAll(text)) {
+            // 用户原话里就有这句：多半在复述/讨论，不拦
+            if (u.isNotEmpty() && m.value in u) continue
+            val before = text.substring(
+                maxOf(0, m.range.first - 16), m.range.first)
+            val after = text.substring(m.range.last + 1,
+                minOf(text.length, m.range.last + 9))
+            // 否定/假设/引用/复述他人：不是声称自己办成了
+            if (listOf("如果", "假如", "假设", "要是", "比如",
+                    "例如", "所谓", "「", "“", "『")
+                    .any { it in before } ||
+                listOf("未", "没", "没有", "无法", "不能", "办不了",
+                    "未执行", "没有真正", "你", "他", "她")
+                    .any { before.endsWith(it) })
+                continue
+            // 教程式「已打开微信后，点击…」不是声称已打开
+            if (after.startsWith("后") || after.startsWith("之后") ||
+                after.startsWith("的情况下") ||
+                Regex("^.{0,6}(后|之后)[，,]").containsMatchIn(after))
+                continue
+            if (userAsked || m.range.first <= 12 ||
+                claimDetail.containsMatchIn(text)) return true
+        }
+        return false
+    }
+
+    /**
+    * [allowClaim] 只给「真工具结果汇总解读」用：复述已删除 N 个
+    * 是真的，不按假声称拦；但仿冒直达标注照样拦，不整体放行。
+    */
+    fun looksLike(text: String, userText: String = "",
+        allowClaim: Boolean = false): Boolean {
         if (text.isBlank()) return false
         val u = userText.trim()
+        if (hasDirectLabel(text)) return true
+        if (!allowClaim && containsCompletionClaim(text, u)) return true
         // 用户真在问工具/能力本身，列清单或讲原理不是假调用
-        if (listOf("工具", "功能", "能力").any { it in u } &&
-            listOf("什么", "哪些", "清单", "能做", "原理", "怎么", "例子", "区别")
-                .any { it in u }) return false
+        if (listOf("工具", "功能", "能力").any { it in u} &&
+            listOf("什么", "哪些", "清单", "能做", "原理", "怎么",
+            "例子", "区别").any { it in u}) return false
         if (toolMarker.containsMatchIn(text) ||
             textualCall.containsMatchIn(text)) return true
         // 老实交代办不了的不是假调用
         if (listOf("不能调用工具", "无法调用工具", "没有真正调用",
-                "办不了", "纯聊天模型").any { it in text }) return false
+            "办不了", "纯聊天模型").any { it in text}) return false
         return fakeIntent.containsMatchIn(text) &&
             ("工具" in text || "请稍等" in text)
     }
 
     /** 发给模型前清洗旧助手回复，断掉假调用的模仿链。 */
     fun sanitizeAssistantHistory(text: String): String {
-        val lines = text.lines()
-        val markerLines = lines.count { toolMarker.containsMatchIn(it) }
+        // 真直达结果的标注也剥掉再喂模型：标注格式留在历史里，
+        // 模型会照着仿冒假报完成。剥标注保留正文；但无来源的
+        // 「已删除 N 个」式正文降级未核实，不替它担保（真结果
+        // 正文不毁，只加未核实前缀）；假形状整条替换。
+        val hadLabel = hasDirectLabel(text)
+        val noLabel = stripDirectLabels(text).trim()
+        val lines = noLabel.lines()
+        val markerLines = lines.count { toolMarker.containsMatchIn(it)}
         if (markerLines >= 2) {
-            val kept = lines.filterNot { toolMarker.containsMatchIn(it) }
-                .joinToString("\n").replace(Regex("\n{3,}"), "\n\n").trim()
+            val kept = lines.filterNot { toolMarker.containsMatchIn(it)}
+            .joinToString("\n").replace(Regex("\n{3,}"), "\n\n").trim()
             return kept.ifBlank {
                 "（上一条只是工具清单文字，没有真正调用工具。）"
             }
         }
-        if (looksLike(text))
-            return "（上一条只是把工具写成文字，没有真正调用，也没有拿到结果。）"
-        return text
+        if (textualCall.containsMatchIn(noLabel) ||
+            (toolMarker.containsMatchIn(noLabel) &&
+            fakeIntent.containsMatchIn(noLabel)))
+        return "（上一条只是把工具写成文字，没有真正调用，也没有拿到结果。）"
+        if (containsCompletionClaim(noLabel) &&
+            claimDetail.containsMatchIn(noLabel)) {
+            return if (hadLabel)
+            "（未核实：以下声称已办成，但没有可核对的工具结果来源）\n" +
+                noLabel
+            else "（上一条声称已办成，但没有真正调用工具，未核实。）"
+        }
+        if (hadLabel && containsCompletionClaim(noLabel))
+        return "（未核实：以下声称已办成，但没有可核对的工具结果来源）\n" +
+            noLabel
+        if (looksLike(noLabel))
+        return "（上一条只是把工具写成文字，没有真正调用，也没有拿到结果。）"
+        return noLabel
+    }
+}
+
+/**
+* 短句确认删除的意图判断（主/通话/唤醒三处共用）：
+* 「好删/删了它/把这些删了/上面那些全删」这类没范围的短句，
+* 范围从上一条助手回复取（contextualDeleteText 合成真指令）。
+* 这里只判意图和给规范说法；取不出范围/插件关闭时调用方必须
+* 系统明说未执行，不许落回模型让它假报。否定（不要全删）不合成。
+*/
+object ContextualDelete {
+    private val cleanRe = Regex("[\\s，。！？、,.!?~～]")
+    private val intentRe = Regex(
+        "^(好|好的|嗯|行|可以|那就)?(现在就|现在)?(把)?" +
+        "(上面那些|上面这些|刚才那些|刚才这些|这些|那些|它们|它)?" +
+        "(全部|全都|全|都)?(给我)?" +
+        "(删|删除|删掉|清理|清除)(了|掉|吧|了它|了它们)?$|" +
+        "^(删了它|删了它们|就删这些|就删那些|确认删除|确认删)$")
+
+    fun isShortIntent(userText: String): Boolean {
+        val clean = userText.trim().replace(cleanRe, "")
+        if (clean.isEmpty() || clean.length > 12) return false
+        // 否定不合成：「不要全删/别删/先别删/保留」走正常聊天
+        if (listOf("不要", "别", "不用", "先不", "不删", "保留",
+            "等等", "等一下").any { it in clean}) return false
+        return intentRe.matches(clean)
+    }
+
+    /** 喂给 contextualDeleteText 的规范短句（它只认固定说法）。 */
+    fun canonical(userText: String): String {
+        val clean = userText.trim().replace(cleanRe, "")
+        return if (listOf("全", "都", "这些", "那些", "它们")
+        .any { it in clean}) "全部删除" else "删除"
+    }
+
+    /**
+    * 上一条是直达失败时允许重试：剥掉标注把失败正文喂回去取
+    * 范围；上一条是直达成功返回 null（已删过，不重复删）；
+    * 不是直达结果原样返回。上一条明确说别删/不能删也返回
+    * null，不拿模型散文里的范围硬删。
+    */
+    fun prevForRetry(lastAssistant: String?): String? {
+        val prev = lastAssistant?.trim().orEmpty()
+        if (prev.isEmpty()) return null
+        if (listOf("不要删除", "别删", "不建议删", "不能删",
+            "不要全删").any { it in prev}) return null
+        if (!FakeToolCallGuard.hasDirectLabel(prev) &&
+            !prev.startsWith("【直达执行")) return prev
+        val body = FakeToolCallGuard.stripDirectLabels(prev).trim()
+        val failed = listOf("失败", "未执行", "没删", "未删除",
+            "无法", "不能", "报错", "没找到", "不存在", "已停止",
+            "已取消", "没有返回结果").any { it in body}
+        val succeeded = FakeToolCallGuard
+        .containsCompletionClaim(body) ||
+            listOf("已删除", "删好了", "删除完成", "清理完成")
+        .any { it in body}
+        return if (failed &&!succeeded) body else null
+    }
+
+    /** 短句删除没真执行时的系统明说（不落模型）。 */
+    fun notExecutedText(lastAssistant: String?,
+        pluginOff: Boolean): String {
+        val prev = lastAssistant?.trim().orEmpty()
+        return when {
+            pluginOff ->
+                "没删：删文件插件现在是关的，未执行。" +
+                "去设置里打开文件管理插件，或说清要删哪个文件。"
+            (FakeToolCallGuard.hasDirectLabel(prev) ||
+                prev.startsWith("【直达执行")) &&
+                prevForRetry(prev) == null ->
+                "没重复删：上一条已经是直达执行结果，未再执行。" +
+                "还要删别的请说清文件名或范围。"
+            else ->
+                "没删：这句没说清删什么，上一条里也取不出明确范围，" +
+                "未执行。请说清要删哪个文件或哪类文件" +
+                "（如「删除下载目录全部apk」）。"
+        }
     }
 }

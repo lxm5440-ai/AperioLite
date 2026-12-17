@@ -190,13 +190,42 @@ object MediaGen {
                 "任务留着，说「继续生成视频」接着等，不重复扣费。"
             else "\n生成后直接显示在对话里，也存相册 Aperio 文件夹。"
 
+    // 生成锁：并发两次生成会重复提交扣费，一次只跑一条
+    private val generating = java.util.concurrent.atomic.AtomicBoolean(false)
+
     fun generate(ctx: Context, video: Boolean, prompt: String): Outcome {
-        // 已有没等完的视频任务先接着等它，别又提交一条重复扣费
-        if (video && loadPending(ctx) != null) return resumePending(ctx)
+        if (!generating.compareAndSet(false, true))
+            return Outcome(false,
+                "已有一条生成在进行，这次未提交（防重复扣费）；" +
+                    "等它完成或点停止后再试")
+        return try {
+            generateLocked(ctx, video, prompt)
+        } finally {
+            generating.set(false)
+        }
+    }
+
+    private fun generateLocked(
+        ctx: Context, video: Boolean, prompt: String
+    ): Outcome {
+        // 已有没等完的视频任务先接着等它，别又提交一条重复扣费；
+        // 但这次是新描述时必须明说新描述未提交，不能拿旧任务
+        // 的结果冒充新请求成功
+        if (video) loadPending(ctx)?.let { pending ->
+            val resumed = resumePendingLocked(ctx)
+            val asked = prompt.trim()
+            return if (asked.isNotEmpty() && asked != pending.prompt)
+                Outcome(false, "注意：有一条旧视频还在生成，这次的新描述" +
+                    "「" + asked.take(80) + "」未提交（防重复扣费）。" +
+                    "接着等的是旧任务「" + pending.prompt.take(80) +
+                    "」。\n" + resumed.text)
+            else resumed
+        }
         val store = Store(ctx)
         val route = pickRoute(store, video)
             ?: return Outcome(false, noRouteText(video))
-        val cleanPrompt = prompt.trim().take(2000)
+        val trimmed = prompt.trim()
+        val cleanPrompt = trimmed.take(2000)
         val outcome = try {
             if (video) generateVideo(ctx, route, cleanPrompt)
             else generateImage(ctx, route, cleanPrompt)
@@ -208,7 +237,10 @@ object MediaGen {
             else Outcome(false, "生成失败，检查网络后重试，未生成")
         }
         recordOutcome(store, route, video, outcome)
-        return outcome
+        return if (trimmed.length > 2000)
+            Outcome(outcome.ok, outcome.text +
+                "\n（描述超过 2000 字，已截断到前 2000 字提交）")
+        else outcome
     }
 
     private fun stoppedOutcome(video: Boolean) = Outcome(false,
@@ -232,8 +264,9 @@ object MediaGen {
         if (cur == newState && old.checked) return
         val caps = if (video) old.copy(videoGen = newState)
             else old.copy(imageGen = newState)
+        // 只回写生成能力；聊天能力没实证过不顺带标成功
         store.recordProfileCapabilities(route.profileId,
-            old.chat == ModelCapabilities.YES || outcome.ok,
+            old.chat == ModelCapabilities.YES,
             prof.testMsg.ifEmpty { "生成实证" },
             caps.copy(checkedAt = if (old.checked) old.checkedAt
                 else System.currentTimeMillis()))
@@ -311,7 +344,7 @@ object MediaGen {
                 }.getOrNull()?.takeIf { it.isNotEmpty() }
                     ?: return Outcome(false, "生成失败：图片数据解不开，未保存")
                 File(ctx.cacheDir, "mediagen-img-" +
-                    System.currentTimeMillis() + ".bin")
+                    java.util.UUID.randomUUID() + ".bin")
                     .apply { writeBytes(bytes) }
             }
             else -> return Outcome(false,
@@ -324,7 +357,24 @@ object MediaGen {
     private fun finishImage(
         ctx: Context, route: Route, prompt: String, tmp: File
     ): Outcome = try {
-        val ext = sniffImageExt(tmp)
+        // 验真：任意字节（错误页/半截文件）不许存相册报成功，
+        // 能解出宽高才算图片，扩展名按真实类型
+        val bounds = android.graphics.BitmapFactory.Options()
+            .apply { inJustDecodeBounds = true }
+        android.graphics.BitmapFactory.decodeFile(tmp.absolutePath, bounds)
+        if (tmp.length() == 0L || bounds.outWidth <= 0 ||
+            bounds.outHeight <= 0) {
+            Outcome(false,
+                "生成内容不是有效图片（解不开），未保存；换个说法再试")
+        } else {
+        val ext = when (bounds.outMimeType?.lowercase()) {
+            "image/jpeg" -> "jpg"
+            "image/png" -> "png"
+            "image/webp" -> "webp"
+            "image/gif" -> "gif"
+            "image/bmp", "image/x-ms-bmp" -> "bmp"
+            else -> sniffImageExt(tmp)
+        }
         progress("正在存到相册…")
         val saved = saveToGallery(ctx, tmp, video = false, ext = ext)
         if (saved == null) Outcome(false, "图片生成了但没存上，检查存储权限")
@@ -332,6 +382,7 @@ object MediaGen {
             "，存到相册 Aperio 文件夹：" + saved.first +
             "\n描述：" + prompt.take(120) +
             marker(false, saved.second))
+        }
     } finally {
         runCatching { tmp.delete() }
     }
@@ -368,8 +419,13 @@ object MediaGen {
             var (code, text) = postNative(
                 nativeBase + "/models/" + model + ":predict",
                 route.key, body(true))
+            // 只在错误明确指向版式参数时才去参重试：400 也可能
+            // 是内容被拒，盲目重试可能重复建任务扣费
             if (code in listOf(400, 422) && aspectRatio != null &&
-                !aborted()) {
+                !aborted() && errorDetail(text).lowercase().let {
+                    "aspectratio" in it || "aspect_ratio" in it ||
+                        "unknown parameter" in it ||
+                        "unexpected parameter" in it }) {
                 progress("接口不认版式参数，去掉后重试…")
                 val retry = postNative(
                     nativeBase + "/models/" + model + ":predict",
@@ -408,7 +464,10 @@ object MediaGen {
                 nativeBase + "/models/" + model + ":generateContent",
                 route.key, body(true))
             if (code in listOf(400, 422) && aspectRatio != null &&
-                !aborted()) {
+                !aborted() && errorDetail(text).lowercase().let {
+                    "aspectratio" in it || "imageconfig" in it ||
+                        "unknown parameter" in it ||
+                        "unexpected parameter" in it }) {
                 progress("接口不认版式参数，去掉后重试…")
                 val retry = postNative(
                     nativeBase + "/models/" + model + ":generateContent",
@@ -461,7 +520,7 @@ object MediaGen {
         }.getOrNull()?.takeIf { it.isNotEmpty() }
             ?: return Outcome(false, "生成失败：图片数据解不开，未保存")
         val tmp = File(ctx.cacheDir, "mediagen-img-" +
-            System.currentTimeMillis() + ".bin")
+            java.util.UUID.randomUUID() + ".bin")
             .apply { writeBytes(bytes) }
         return finishImage(ctx, route, prompt, tmp)
     }
@@ -472,10 +531,56 @@ object MediaGen {
             file.inputStream().use { it.read(head) }
         }.getOrDefault(0)
         return when {
-            n > 3 && head[0] == 0xFF.toByte() &&
+            n >= 3 && head[0] == 0xFF.toByte() &&
                 head[1] == 0xD8.toByte() -> "jpg"
-            n > 12 && String(head, 8, 4) == "WEBP" -> "webp"
+            // 以前写 n > 12 但缓冲只有 12 字节，webp 永远判不出
+            n >= 12 && String(head, 0, 4) == "RIFF" &&
+                String(head, 8, 4) == "WEBP" -> "webp"
+            n >= 6 && String(head, 0, 3) == "GIF" -> "gif"
+            n >= 8 && head[0] == 0x89.toByte() &&
+                String(head, 1, 3) == "PNG" -> "png"
             else -> "png"
+        }
+    }
+
+    /** 视频扩展名按魔数，不写死 mp4（webm/mov 套 mp4 壳播放器打不开）。 */
+    private fun sniffVideoExt(file: File): String {
+        val head = ByteArray(12)
+        val n = runCatching {
+            file.inputStream().use { it.read(head) }
+        }.getOrDefault(0)
+        return when {
+            n >= 4 && head[0] == 0x1A.toByte() &&
+                head[1] == 0x45.toByte() && head[2] == 0xDF.toByte() &&
+                head[3] == 0xA3.toByte() -> "webm"
+            n >= 12 && String(head, 0, 4) == "RIFF" &&
+                String(head, 8, 3) == "AVI" -> "avi"
+            n >= 12 && String(head, 4, 4) == "ftyp" &&
+                String(head, 8, 4).startsWith("qt") -> "mov"
+            else -> "mp4"
+        }
+    }
+
+    /** 视频验真：能读出时长和视频轨道才算成品，任意字节不报成功。 */
+    private fun isValidVideo(file: File): Boolean {
+        if (file.length() == 0L) return false
+        val retriever = android.media.MediaMetadataRetriever()
+        return try {
+            retriever.setDataSource(file.absolutePath)
+            val duration = retriever.extractMetadata(
+                android.media.MediaMetadataRetriever
+                    .METADATA_KEY_DURATION)?.toLongOrNull() ?: 0L
+            val hasVideo = retriever.extractMetadata(
+                android.media.MediaMetadataRetriever
+                    .METADATA_KEY_HAS_VIDEO)
+            val width = retriever.extractMetadata(
+                android.media.MediaMetadataRetriever
+                    .METADATA_KEY_VIDEO_WIDTH)?.toIntOrNull() ?: 0
+            duration > 0 && hasVideo == "yes" && width > 0
+        } catch (_: Exception) {
+            false
+        } finally {
+            runCatching { retriever.release() }
         }
     }
 
@@ -497,7 +602,9 @@ object MediaGen {
             .putString("mediagen_pending_task", p.taskId)
             .putString("mediagen_pending_prompt", p.prompt)
             .putLong("mediagen_pending_at", p.createdAt)
-            .apply()
+            // 同步落盘：apply 异步时杀进程会丢任务号，
+            // 再生成就重复提交扣费
+            .commit()
     }
 
     private fun loadPending(ctx: Context): PendingVideo? {
@@ -521,7 +628,7 @@ object MediaGen {
             .remove("mediagen_pending_task")
             .remove("mediagen_pending_prompt")
             .remove("mediagen_pending_at")
-            .apply()
+            .commit()
     }
 
     /** 有没等完的视频任务时给确认卡/工具说明用；没有返回空。 */
@@ -536,6 +643,17 @@ object MediaGen {
 
     /** 接着等上次没等完的视频任务；没有任务明说。 */
     fun resumePending(ctx: Context): Outcome {
+        if (!generating.compareAndSet(false, true))
+            return Outcome(false,
+                "已有一条生成在进行，未重复查任务；等它完成后再试")
+        return try {
+            resumePendingLocked(ctx)
+        } finally {
+            generating.set(false)
+        }
+    }
+
+    private fun resumePendingLocked(ctx: Context): Outcome {
         val p = loadPending(ctx)
             ?: return Outcome(false,
                 "没有正在生成的视频。说「生成视频 海边日落」新建一条")
@@ -761,7 +879,11 @@ object MediaGen {
         var (code, text) = postNative(
             nativeBase + "/models/" + model + ":predictLongRunning",
             route.key, body(true))
-        if (code in listOf(400, 422) && hasParams && !aborted()) {
+        if (code in listOf(400, 422) && hasParams && !aborted() &&
+            errorDetail(text).lowercase().let {
+                "aspectratio" in it || "durationseconds" in it ||
+                    "unknown parameter" in it ||
+                    "unexpected parameter" in it }) {
             progress("接口不认版式/时长参数，去掉后重试…")
             val retry = postNative(
                 nativeBase + "/models/" + model + ":predictLongRunning",
@@ -898,8 +1020,12 @@ object MediaGen {
                 "视频生成了但下载不下来（太大或链接过期）；" +
                     "说「继续生成视频」可重试下载")
         try {
+            if (!isValidVideo(tmp)) return Outcome(false,
+                "下载到的内容不是有效视频（读不出时长/轨道），未保存；" +
+                    "说「继续生成视频」可重试下载")
             progress("正在存到相册…")
-            val saved = saveToGallery(ctx, tmp, video = true, ext = "mp4")
+            val saved = saveToGallery(ctx, tmp, video = true,
+                ext = sniffVideoExt(tmp))
                 ?: return Outcome(false,
                     "视频生成了但没存上，检查存储权限；" +
                         "说「继续生成视频」可重试")
@@ -991,10 +1117,13 @@ object MediaGen {
         if (first.first in listOf(400, 422) && optionalKeys.isNotEmpty() &&
             !aborted()) {
             val detail = errorDetail(first.second).lowercase()
-            val paramIssue = detail.isEmpty() || listOf(
-                "parameter", "param", "unknown", "unexpected", "invalid",
-                "not supported", "unsupported", "参数", "不支持"
-            ).any { it in detail } || optionalKeys.any { it in detail }
+            // 只在错误明确指向可选参数时去参重试：400 也可能
+            // 内容被拒/任务已建，盲目重试可能重复建任务扣费。
+            // 以前 detail 为空也重试，最危险
+            val paramIssue = optionalKeys.any { it.lowercase() in detail } ||
+                listOf("unknown parameter", "unexpected parameter",
+                    "unrecognized parameter", "未知参数", "参数不认识")
+                    .any { it in detail }
             if (paramIssue) {
                 val retry = JSONObject(body.toString())
                 optionalKeys.forEach { retry.remove(it) }
@@ -1074,7 +1203,7 @@ object MediaGen {
         if (!url.startsWith("https://") && !url.startsWith("http://"))
             return null
         val tmp = File(ctx.cacheDir, "mediagen-dl-" +
-            System.currentTimeMillis() + ".bin")
+            java.util.UUID.randomUUID() + ".bin")
         return try {
             // Veo 成品 uri 要带 x-goog-api-key 下载，但它会重定向到
             // 签名存储域名：手动跟重定向，密钥只发给 Google 自家
@@ -1130,6 +1259,13 @@ object MediaGen {
                 resp.use { r ->
                     if (!r.isSuccessful) return null
                     val body = r.body ?: return null
+                    // 错误页（HTML/JSON）不是成品，别存进相册报成功；
+                    // octet-stream/无类型放行，靠后面的验真兜底
+                    val contentType = body.contentType()?.toString()
+                        ?.lowercase().orEmpty()
+                    if (contentType.startsWith("text/") ||
+                        "application/json" in contentType ||
+                        "application/xml" in contentType) return null
                     val total = body.contentLength()
                     if (total > maxBytes) return null
                     var done = 0L
@@ -1156,7 +1292,9 @@ object MediaGen {
                             }
                         }
                     }
-                    if (done == 0L) null else tmp
+                    // 声明长度与实收对不上=半截文件，不当成品
+                    if (done == 0L || (total > 0 && done != total) ||
+                        tmp.length() != done) null else tmp
                 }
             } finally {
                 unregister()
@@ -1172,10 +1310,14 @@ object MediaGen {
     ): Pair<String, String>? = try {
         val name = "Aperio-" + (if (video) "视频-" else "图片-") +
             SimpleDateFormat("MMdd-HHmmss", Locale.CHINA).format(Date()) +
-            "-" + (100..999).random() + "." + ext
+            "-" + java.util.UUID.randomUUID().toString().take(8) +
+            "." + ext
         val mime = when (ext) {
             "jpg" -> "image/jpeg"; "webp" -> "image/webp"
-            "mp4" -> "video/mp4"; else -> "image/png"
+            "gif" -> "image/gif"; "bmp" -> "image/bmp"
+            "mp4" -> "video/mp4"; "webm" -> "video/webm"
+            "mov" -> "video/quicktime"; "avi" -> "video/x-msvideo"
+            else -> "image/png"
         }
         if (Build.VERSION.SDK_INT >= 29) {
             val collection = if (video)
@@ -1192,26 +1334,58 @@ object MediaGen {
             }
             val uri = ctx.contentResolver.insert(collection, values)
                 ?: throw IllegalStateException("insert")
+            var actualName = name
             try {
-                ctx.contentResolver.openOutputStream(uri)?.use { out ->
-                    file.inputStream().use { it.copyTo(out) }
-                } ?: throw IllegalStateException("write")
-                ctx.contentResolver.update(uri, ContentValues().apply {
-                    put(MediaStore.MediaColumns.IS_PENDING, 0)
-                }, null, null)
+                val copied = ctx.contentResolver.openOutputStream(uri)
+                    ?.use { out ->
+                        file.inputStream().use { it.copyTo(out) }
+                    } ?: throw IllegalStateException("write")
+                if (copied != file.length())
+                    throw IllegalStateException("copy")
+                if (ctx.contentResolver.update(uri, ContentValues().apply {
+                        put(MediaStore.MediaColumns.IS_PENDING, 0)
+                    }, null, null) != 1)
+                    throw IllegalStateException("publish")
+                // 回查实际文件名/大小，系统改名/写半截都不假报
+                var verified = false
+                ctx.contentResolver.query(uri, arrayOf(
+                    MediaStore.MediaColumns.DISPLAY_NAME,
+                    MediaStore.MediaColumns.SIZE), null, null, null)
+                    ?.use { c ->
+                        if (c.moveToFirst()) {
+                            actualName = c.getString(0) ?: name
+                            verified = c.getLong(1) == file.length()
+                        }
+                    }
+                if (!verified) throw IllegalStateException("verify")
             } catch (e: Exception) {
                 runCatching { ctx.contentResolver.delete(uri, null, null) }
                 throw e
             }
-            name to uri.toString()
+            actualName to uri.toString()
         } else {
             @Suppress("DEPRECATION")
             val dir = File(Environment.getExternalStoragePublicDirectory(
                 if (video) Environment.DIRECTORY_MOVIES
                 else Environment.DIRECTORY_PICTURES), "Aperio")
                 .apply { mkdirs() }
-            file.copyTo(File(dir, name), overwrite = true)
-            name to ""
+            // 旧系统不覆盖同名旧文件，另起名字并回查大小
+            var dest = File(dir, name)
+            var n = 1
+            while (dest.exists()) {
+                dest = File(dir, name.substringBeforeLast('.') +
+                    " (" + n + ")." + ext)
+                n++
+            }
+            val copied = file.inputStream().use { input ->
+                dest.outputStream().use { input.copyTo(it) }
+            }
+            if (copied != file.length() ||
+                dest.length() != file.length()) {
+                dest.delete()
+                throw IllegalStateException("copy")
+            }
+            dest.name to ""
         }
     } catch (_: Exception) { null }
 }

@@ -44,6 +44,34 @@ internal fun readCapped(input: java.io.InputStream, max: Int): ByteArray? {
     return out.toByteArray()
 }
 
+/**
+ * am/pm/settings/input/appops 这类命令失败也常退出码 0，
+ * 只看退出码上层就误报成功。命令里含这类子命令、且输出
+ * 出现明确失败字样时，按失败算。任意命令的普通输出里
+ * 偶然有 Error 字样不误伤（只查这类子命令）。
+ */
+internal fun shellOutputFailure(cmd: String, out: String): Boolean {
+    if (out.isBlank()) return false
+    val sub = Regex("(^|[;&|\n]\\s*)(am|pm|settings|input|appops|svc|cmd)\\s")
+    if (!sub.containsMatchIn(cmd)) return false
+    val fail = Regex(
+        "activity not started|permission denial|failure \\[|" +
+            "exception occurred|java\\.lang\\.[\\w.]*exception|" +
+            "error:|failed to|unknown package|does not exist|" +
+            "invalid (argument|option|command)|no such (file|package)|" +
+            "not found|usage:",
+        RegexOption.IGNORE_CASE)
+    return fail.containsMatchIn(out)
+}
+
+/** 退出码 0 但输出显示失败：改判失败并明说，不让上层误报。 */
+internal fun checkedShellResult(
+    cmd: String, result: Pair<Boolean, String>): Pair<Boolean, String> =
+    if (result.first && shellOutputFailure(cmd, result.second))
+        false to (result.second.trim() +
+            "\n（命令退出码 0，但输出显示失败，未算成功）")
+    else result
+
 object ChannelPolicy {
     const val SHIZUKU_PACKAGE = "moe.shizuku.privileged.api"
 
@@ -72,7 +100,7 @@ object ChannelPolicy {
 
     /** 已授权的命令通道择优：根 → Shizuku；都没授权返回 null，不弹窗。 */
     fun bestShellChannel(): Channel? = when {
-        rootGranted -> Channel.ROOT
+        isRootGranted() -> Channel.ROOT
         ShizukuChannel.authorized() -> Channel.SHIZUKU
         else -> null
     }
@@ -84,9 +112,10 @@ object ChannelPolicy {
      * 与 [runShellBytes] 的重跑语义统一说明（同一条规矩，不是分裂）：
      * 「能不能换通道重跑」只看命令幂不幂等——任意/写命令（本函数）
      * 绝不重跑；只读命令（截屏/读界面树，runShellBytes 且
-     * retryOnEmpty=true）首选通道没拿到数据才可换下一条，因为
-     * 重跑不改变系统状态。runShellBytes 默认 retryOnEmpty=false，
-     * 与本函数一致：空输出/超限都算已执行，不重跑。
+     * retryOnEmpty=true）首选通道失败/超时/没拿到数据才可换
+     * 下一条，因为重跑不改变系统状态。runShellBytes 默认
+     * retryOnEmpty=false，与本函数一致：根真跑过就不换通道
+     * 重跑，失败/超时/空输出/超限都一样。
      */
     fun runShell(cmd: String): Pair<Boolean, String> = when (bestShellChannel()) {
         Channel.ROOT -> runRoot(cmd)
@@ -116,7 +145,9 @@ object ChannelPolicy {
      * 刚验失败 30 秒内不重复验，免得一次操作连弹两次授权框。
      */
     fun tryRestoreRoot(ctx: Context): Boolean {
-        if (rootGranted) return true
+        // 记着可用但很久没实测的不算数：复验一次，真被撤销
+        // 就别再假装可用（复验失败有下面 30 秒冷却防连弹框）
+        if (isRootGranted()) return true
         if (!rootEnvironmentPresent(ctx)) return false
         val now = System.currentTimeMillis()
         if (now - lastRootRestoreFailAt < 30_000) return false
@@ -127,14 +158,13 @@ object ChannelPolicy {
 
     /**
      * 二进制命令输出（截屏 PNG、界面树 XML）：根 → Shizuku。
-     * 截屏/读界面是只读操作，首选通道拿不到有效数据时可安全换下一条。
      * 返回实际用的通道和原始字节；都没有/都失败返回 null。
-     */
-    /**
-     * retryOnEmpty 只给只读命令（截屏/读界面树）：空输出算没拿到，
-     * 可换下一条。默认空输出也是真执行成功（退出码 0），绝不换通道
-     * 把同一条命令再跑一遍——非幂等命令会重复执行。输出超限同样
-     * 已执行，不重跑。
+     *
+     * [retryOnEmpty] 是调用方的只读断言（截屏/读界面树才许 true）：
+     * 只有只读命令，根失败/超时/空输出才可换 Shizuku 重跑——
+     * 重跑不改变系统状态。默认 false：根一旦真跑过（不管成败、
+     * 超时还是空输出），绝不换通道把同一条命令再跑一遍，
+     * 非幂等命令会重复执行、副作用翻倍。输出超限同样不重跑。
      */
     fun runShellBytes(cmd: String,
                       timeoutSec: Long = ShellTimeouts.SHELL_BYTES_SEC,
@@ -142,11 +172,13 @@ object ChannelPolicy {
         val deadline = System.currentTimeMillis() + timeoutSec * 1000
         fun remaining(): Long =
             ((deadline - System.currentTimeMillis()) / 1000).coerceAtLeast(0)
-        if (rootGranted && remaining() > 0) {
+        if (isRootGranted() && remaining() > 0) {
             val rootBudget = (timeoutSec * 3 / 5).coerceAtLeast(2)
             val (ok, bytes) = runRootBytes(cmd, minOf(rootBudget, remaining()))
             if (ok && (bytes?.isNotEmpty() == true || !retryOnEmpty))
                 return Channel.ROOT to (bytes ?: ByteArray(0))
+            // 非只读：根已跑过就到此为止，失败/超时也绝不换通道重跑
+            if (!retryOnEmpty) return null
             if (ok && bytes == null) return null // 已执行但输出超限，不重跑
         }
         if (ShizukuChannel.authorized() && remaining() > 0) {
@@ -189,7 +221,10 @@ object ChannelPolicy {
             false to null
         } else {
             reader.join(ShellTimeouts.READER_JOIN_MS)
-            if (proc.exitValue() == 0) true to bytes else false to null
+            // 读线程还没收尾 = 输出尾巴没读全（子进程占着管道等），
+            // 字节不完整不算拿到数据，明说失败不拿半截冒充
+            if (reader.isAlive) false to null
+            else if (proc.exitValue() == 0) true to bytes else false to null
         }
     } catch (_: Exception) { false to null }
 
@@ -241,7 +276,8 @@ object ChannelPolicy {
                     false
                 } else {
                     reader.join(ShellTimeouts.READER_JOIN_TINY_MS)
-                    proc.exitValue() == 0 && outRef[0].trim() == "0"
+                    !reader.isAlive && proc.exitValue() == 0 &&
+                        outRef[0].trim() == "0"
                 }
             } catch (_: Exception) { false }
             if (ok) {
@@ -282,7 +318,12 @@ object ChannelPolicy {
             ctx.packageManager.getLaunchIntentForPackage(it)
         }?.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
 
-    fun isRootGranted(): Boolean = rootGranted
+    /**
+     * root 授权有没有过期：实测成功后 30 分钟没再验过，
+     * 就不再报可用（期间可能已被撤销），等守护/tryRestoreRoot
+     * 复验成功才恢复。rootStale 供守护判断要不要复验。
+     */
+    fun isRootGranted(): Boolean = rootGranted && !rootStale()
 
     /**
      * 应用小窗打开（抖音等浮在 Aperio 上滑动观看）：
@@ -307,9 +348,10 @@ object ChannelPolicy {
                 "[A-Za-z0-9_.$]+$").matches(comp)) {
             val (ok, out) = runShell(
                 "am start --windowingMode 5 --activity-multiple-task -n '$comp'")
-            // am 失败也常退出码 0，输出里有 Error/Exception 才算没打开
-            if (ok && !out.contains("Error", true) &&
-                !out.contains("Exception", true))
+            // am 失败也常退出码 0（Activity not started / Error /
+            // Exception 都在输出里），runShell 已按输出改判，
+            // 这里再查一遍 detector 兜底，没真打开就落普通打开
+            if (ok && !shellOutputFailure("am start", out))
                 return true to "已用小窗打开 $label，可滑动观看；系统若不支持会全屏"
         }
         val freeform = pm.hasSystemFeature(
@@ -372,20 +414,31 @@ object ChannelPolicy {
         if (!finished) {
             proc.destroy()
             runCatching { proc.destroyForcibly() }
-            proc.waitFor(ShellTimeouts.KILL_GRACE_SEC,
-                        java.util.concurrent.TimeUnit.SECONDS)
-            false to "根命令超时，已停（命令可能已部分执行）"
+            val stopped = proc.waitFor(ShellTimeouts.KILL_GRACE_SEC,
+                java.util.concurrent.TimeUnit.SECONDS)
+            false to if (stopped) "根命令超时，已停（命令可能已部分执行）"
+            else "根命令超时，已发停止但没确认停下，" +
+                "命令可能还在跑或已部分执行"
         } else {
             reader.join(ShellTimeouts.READER_JOIN_SHORT_MS)
+            // 读线程超时还没收尾：尾巴可能丢了，明说输出不完整，
+            // 不拿半截输出当完整结果（失败字样可能正在尾巴里）
+            val tailLost = reader.isAlive
             val full = synchronized(sb) { sb.toString() }.trim()
-            val out = if (full.length > 2000)
+            var out = if (full.length > 2000)
                 full.take(2000) + "\n…（输出太长，已截断）" else full
-            if (proc.exitValue() != 0) noteRootDenied(out)
-            (proc.exitValue() == 0) to out.ifBlank {
-                if (proc.exitValue() == 0) "已执行，无输出"
-                else "执行失败，退出码 " + proc.exitValue() +
-                    "（没授权就去设置→权限请求根授权）"
-            }
+            if (tailLost) out += (if (out.isEmpty()) "" else "\n") +
+                "…（输出没读全，尾巴可能丢失）"
+            noteRootDenied(out)
+            val result = (proc.exitValue() == 0 && !tailLost) to
+                out.ifBlank {
+                    if (proc.exitValue() == 0)
+                        "命令已结束（退出码 0），无输出"
+                    else "执行失败，退出码 " + proc.exitValue() +
+                        "（没授权就去设置→权限请求根授权）"
+                }
+            // am/pm/settings/input 失败也退 0：输出显示失败就改判
+            checkedShellResult(cmd, result)
         }
     } catch (_: Exception) {
         false to "根执行失败：没授权或没有根，去设置→权限请求授权"
@@ -420,7 +473,7 @@ object ChannelPolicy {
             try { File(it).exists() } catch (_: Exception) { false }
         }
         return when {
-            rootGranted ->
+            isRootGranted() ->
                 ChannelStatus(Channel.ROOT, ChannelState.READY, "已授权，可用")
             manager || found || userConfirmed ->
                 ChannelStatus(Channel.ROOT, ChannelState.INSTALLED_NEED_ENABLE,

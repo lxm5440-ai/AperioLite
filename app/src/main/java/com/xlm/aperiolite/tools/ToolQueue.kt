@@ -4,7 +4,6 @@ import android.content.Context
 import com.xlm.aperiolite.core.Stop
 import com.xlm.aperiolite.data.RestoreGate
 import java.util.concurrent.TimeUnit
-import java.util.concurrent.locks.ReentrantLock
 
 /**
  * 多工具顺序执行队列（主聊天/工作/通话/唤醒窗/自动路由共用）。
@@ -22,16 +21,12 @@ import java.util.concurrent.locks.ReentrantLock
  */
 const val MAX_TOOL_CALLS = 8
 
-/**
- * 全局工具串行锁：主聊天/工作/通话/唤醒窗等不同路径的队列
- * 不能并发跑工具（同开两个应用、同时写文件会互相打架），
- * 先到的队列整段跑完，后到的排队。公平锁，先排先跑。
- * 例外：队列暂停等支付类确认时先释放锁再回调界面，确认期间
- * 别的队列能跑；用户确认后带着剩余队列重新进本函数重新排队，
- * 不会拿着锁堵死确认后的续跑。可重入：工具内部同线程嵌套
- * 跑队列不会自锁。
- */
-private val toolExecLock = ReentrantLock(true)
+private val TOOL_TARGET_RE = Regex(
+    "[^\\s，。；、\"']*(?:/[^\\s，。；、\"']+|\\.[A-Za-z0-9]{2,5})")
+
+// 全局串行锁在 Tools.kt 的 toolExecutionLock：队列整段持锁，
+// 单工具直达/通话/唤醒窗/工作流也进同一把锁，不再绕过队列
+// 并发写同一文件。支付确认暂停时释放，确认后续跑重新排队。
 
 sealed class ToolQueueItem {
     data class Run(val tool: Tool, val arg: String) : ToolQueueItem()
@@ -41,6 +36,67 @@ sealed class ToolQueueItem {
 
 /** 一条结果：(工具名， 成败， 结果文字)；工具名空 = 队列说明行。 */
 typealias ToolQueueResult = Triple<String, Boolean, String>
+
+/**
+ * 防绕圈硬停止（套 AP1 anti_loop）：同一工具+同一目标失败 2 次，
+ * 90 秒内再来直接明说未执行，不让模型原样重跑同一件办不成的事、
+ * 更不许它转头在正文里假报已办成。成功即清零；纯读 SAFE 工具
+ * 不计数（查不到再查一次无害）。跨轮保留，进程内有效。
+ */
+object ToolAntiLoop {
+    private class Entry(var fails: Int, var lastFailAt: Long,
+                        var blockedUntil: Long)
+    private val entries = HashMap<String, Entry>()
+    const val BLOCK_MS = 90_000L
+    const val MAX_FAILS = 2
+
+    fun keyFor(tool: Tool, arg: String): String =
+        tool.nameEn + "|" + arg.trim()
+            .replace(Regex("\\s+"), " ").take(200)
+
+    /** 还被封多少秒；0 = 没封。 */
+    @Synchronized
+    fun blockedSecondsLeft(key: String,
+                           now: Long = System.currentTimeMillis()): Long {
+        val e = entries[key] ?: return 0
+        if (now >= e.blockedUntil) return 0
+        return ((e.blockedUntil - now) / 1000).coerceAtLeast(1)
+    }
+
+    @Synchronized
+    fun record(key: String, ok: Boolean,
+               now: Long = System.currentTimeMillis()) {
+        if (ok) { entries.remove(key); return }
+        val e = entries.getOrPut(key) { Entry(0, now, 0) }
+        // 封锁过期且距上次失败已久：重新计数，不拿旧账一击封死
+        if (now >= e.blockedUntil && now - e.lastFailAt > BLOCK_MS)
+            e.fails = 0
+        e.fails++
+        e.lastFailAt = now
+        if (e.fails >= MAX_FAILS) e.blockedUntil = now + BLOCK_MS
+        if (entries.size > 200) entries.entries
+            .removeAll { now - it.value.lastFailAt > BLOCK_MS &&
+                now >= it.value.blockedUntil }
+    }
+
+    /** 失败恢复提示（套 AP1 failure_recovery_hint）：按错误分类
+     *  告诉模型下一步怎么做，核心一条：不许假报成功。 */
+    fun failureHint(text: String): String {
+        val advice = when {
+            listOf("权限", "没授权", "未授权", "拒绝").any { it in text } ->
+                "先引导用户去设置→权限开启对应权限，不要原样重试"
+            listOf("没找到", "不存在", "找不到", "没有这个").any { it in text } ->
+                "先用查找/列表类工具确认目标真存在、名字写对，再改参数重试一次"
+            listOf("参数", "没给清", "格式", "不认识的工具").any { it in text } ->
+                "改对参数或换清单里真有的工具，只重试一次，不要原样重跑"
+            listOf("网络", "超时", "连接", "离线").any { it in text } ->
+                "网络问题稍后再试，不要连续重试"
+            else -> "换个办法或改参数只重试一次，不要原样重跑"
+        }
+        return "\n【失败恢复】这件没办成：" + advice +
+            "；向用户明说没办成和卡在哪，禁止声称已完成。"
+    }
+}
 
 data class ToolQueueOutcome(
     val results: List<ToolQueueResult>,
@@ -53,12 +109,14 @@ data class ToolQueueOutcome(
 /** 模型 tool_calls → 队列项：不认识/禁止变失败占位，其余真执行项。 */
 fun toolQueueItemsFromCalls(
     tools: List<Tool>, calls: List<Pair<String, String>>, userText: String
-): List<ToolQueueItem> = calls.map { (nameEn, args) ->
-    val hit = toolFromModelCall(tools, nameEn, args, userText)
+): List<ToolQueueItem> {
+    // 一批调用共用一个工具索引，不再每条调用全表扫三遍
+    val index = ToolIndex(tools)
+    return calls.map { (nameEn, args) ->
+    val hit = toolFromModelCall(index, nameEn, args, userText)
     // 已有的工具只是参数没给清时不许报「不认识」误导排查
-    val knownName = normalizeModelToolName(tools, nameEn)
-    val known = tools.map { it.safe() }
-        .firstOrNull { it.nameEn == knownName }
+    val known = if (hit == null)
+        index.tool(index.normalize(nameEn)) else null
     when {
         hit == null && known != null -> ToolQueueItem.Failed(known.name,
             "模型调用了「" + known.name + "」（" + nameEn +
@@ -69,7 +127,13 @@ fun toolQueueItemsFromCalls(
             "「" + hit.first.name + "」属于禁止操作，未执行")
         else -> ToolQueueItem.Run(hit.first, hit.second)
     }
+    }
 }
+
+/** 本段队列还能跑几件：确认暂停续跑时已跑的也算进上限，
+ *  不因续跑重新计数而一次实际执行超过 [MAX_TOOL_CALLS] 件。 */
+internal fun toolQueueAllowed(priorRealCount: Int): Int =
+    (MAX_TOOL_CALLS - priorRealCount).coerceAtLeast(0)
 
 /**
  * 同步顺序跑队列（放后台线程）。[onNeedConfirm] 在本线程被调用，
@@ -100,13 +164,16 @@ fun runToolQueueSequential(
     // 剩余工具全部作废明说，不拿旧上下文继续执行
     val epoch = RestoreGate.capture()
     val results = priorResults.toMutableList()
-    val total = priorResults.count { it.first.isNotEmpty() } + items.size
-    val capped = items.take(MAX_TOOL_CALLS)
+    val priorReal = priorResults.count { it.first.isNotEmpty() }
+    val total = priorReal + items.size
+    val capped = items.take(toolQueueAllowed(priorReal))
     val overCap = items.size - capped.size
     if (items.isEmpty()) return ToolQueueOutcome(results)
     // 排队等全局串行锁；等待期间被停止就直接明说未执行，
     // 不傻等别的队列跑完才发现自己已被取消
     var locked = false
+    var waitedMs = 0L
+    var waitingNotified = false
     while (!locked) {
         if (abortedNow()) {
             results += ToolQueueResult("", false,
@@ -114,17 +181,25 @@ fun runToolQueueSequential(
             return ToolQueueOutcome(results, aborted = true)
         }
         locked = try {
-            toolExecLock.tryLock(200, TimeUnit.MILLISECONDS)
+            toolExecutionLock.tryLock(200, TimeUnit.MILLISECONDS)
         } catch (_: InterruptedException) {
             Thread.currentThread().interrupt()
             results += ToolQueueResult("", false,
                 "已停止，剩余 " + items.size + " 个工具未执行")
             return ToolQueueOutcome(results, aborted = true)
         }
+        if (!locked) {
+            waitedMs += 200
+            if (!waitingNotified && waitedMs >= 1000) {
+                waitingNotified = true
+                com.xlm.aperiolite.core.ToolProgress.report(
+                    "前面还有工具在执行，本批工具排队中…")
+            }
+        }
     }
     try {
     var firstConfirmed = confirmedFirst
-    var doneCount = priorResults.count { it.first.isNotEmpty() }
+    var doneCount = priorReal
     for ((i, item) in capped.withIndex()) {
         if (!RestoreGate.check(epoch)) {
             val left = capped.size - i + overCap
@@ -141,22 +216,48 @@ fun runToolQueueSequential(
         }
         when (item) {
             is ToolQueueItem.Failed -> {
-                results += ToolQueueResult(item.name, false, item.text)
+                results += ToolQueueResult(item.name, false,
+                    item.text + ToolAntiLoop.failureHint(item.text))
                 doneCount++
             }
             is ToolQueueItem.Run -> {
-                val tool = item.tool
+                // 调用方可能传未包装的坏插件：统一安全包装，
+                // 名字/风险/说明抛异常只影响它自己
+                val safeItem = try {
+                    item.copy(tool = item.tool.safe())
+                } catch (e: OutOfMemoryError) {
+                    throw e
+                } catch (_: Throwable) {
+                    results += ToolQueueResult(item.tool.name, false,
+                        "工具插件异常，未执行" +
+                            ToolAntiLoop.failureHint("插件异常"))
+                    doneCount++
+                    firstConfirmed = false
+                    continue
+                }
+                val tool = safeItem.tool
                 when {
                     tool.risk == Risk.BLOCK -> {
                         results += ToolQueueResult(tool.name, false,
                             "「" + tool.name + "」属于禁止操作，未执行")
                         doneCount++
                     }
-                    gateDecision(tool) == GateDecision.NEED_CONFIRM &&
+                    (try {
+                        gateDecision(tool)
+                    } catch (_: Throwable) {
+                        GateDecision.RUN_DIRECT
+                    }) == GateDecision.NEED_CONFIRM &&
                         !firstConfirmed -> {
                         // 没配好/没说清的生成确认了也办不了：
-                        // 直接记失败接着跑其余，不弹确认卡
-                        val desc = tool.describe(item.arg)
+                        // 直接记失败接着跑其余，不弹确认卡；
+                        // describe 抛异常只记这一件失败，不杀队列
+                        val desc = try {
+                            tool.describe(safeItem.arg)
+                        } catch (e: OutOfMemoryError) {
+                            throw e
+                        } catch (_: Throwable) {
+                            "工具插件异常，未执行"
+                        }
                         if (desc.startsWith("现在没有能") ||
                             desc.startsWith("还没说清")) {
                             results += ToolQueueResult(
@@ -164,26 +265,94 @@ fun runToolQueueSequential(
                             doneCount++
                         } else {
                             // 暂停等确认：先释放串行锁再回调，
-                            // 确认期间别的队列能跑，确认后剩余
-                            // 队列重新进本函数重新排队续跑
-                            toolExecLock.unlock()
-                            locked = false
-                            onNeedConfirm(item,
-                                capped.drop(i + 1) +
-                                    items.drop(MAX_TOOL_CALLS),
-                                results.toList())
+                            // 确认期间别的工具能跑，确认后剩余
+                            // 队列重新进本函数重新排队续跑。
+                            // 嵌套队列（持锁层数>1）只退本层，
+                            // 不把外层工具的锁也放掉。
+                            val remaining = capped.drop(i + 1) +
+                                items.drop(capped.size)
+                            if (toolExecutionLock.holdCount == 1) {
+                                toolExecutionLock.unlock()
+                                locked = false
+                            }
+                            val callbackOk = try {
+                                onNeedConfirm(safeItem, remaining,
+                                    results.toList())
+                                true
+                            } catch (e: OutOfMemoryError) {
+                                throw e
+                            } catch (_: Throwable) {
+                                false
+                            }
+                            if (!callbackOk) {
+                                // 确认界面没打开：明说未执行，
+                                // 不让队列线程死掉界面一直忙
+                                results += ToolQueueResult(
+                                    tool.name, false,
+                                    "确认界面打开失败，「" + tool.name +
+                                        "」未执行")
+                                if (remaining.isNotEmpty()) {
+                                    results += ToolQueueResult(
+                                        "", false,
+                                        "剩余 " + remaining.size +
+                                            " 个工具未执行")
+                                }
+                                return ToolQueueOutcome(results)
+                            }
                             return ToolQueueOutcome(results,
                                 paused = true)
                         }
                     }
                     else -> {
-                        onProgress(tool, item.arg, doneCount + 1, total)
-                        val r = runToolSafely(tool, ctx, item.arg, token)
-                        onEach(tool, item.arg, r)
-                        results += ToolQueueResult(tool.name, r.ok,
-                            r.text.ifBlank {
-                                if (r.ok) "办好了" else "没办成" })
+                      // 防绕圈：同一件非纯读事失败 2 次封 90 秒，
+                      // 封锁期内明说未执行，不真跑、不假报
+                      val loopKey = if (tool.risk == Risk.SAFE) null
+                          else ToolAntiLoop.keyFor(tool, safeItem.arg)
+                      val blockedLeft = loopKey?.let {
+                          ToolAntiLoop.blockedSecondsLeft(it) } ?: 0
+                      if (blockedLeft > 0) {
+                        results += ToolQueueResult(tool.name, false,
+                            "「" + tool.name + "」同一件事刚失败过 " +
+                                ToolAntiLoop.MAX_FAILS + " 次，先停 " +
+                                blockedLeft + " 秒防绕圈，未执行；" +
+                                "换个办法或等会儿再说" +
+                                ToolAntiLoop.failureHint("防绕圈"))
                         doneCount++
+                      } else {
+                        // 界面进度/日志回调坏了只丢回调，不拖死
+                        // 队列线程让界面一直忙、剩余工具不跑
+                        try {
+                            onProgress(tool, safeItem.arg,
+                                doneCount + 1, total)
+                        } catch (e: OutOfMemoryError) {
+                            throw e
+                        } catch (_: Throwable) { }
+                        // runToolSafely 之外再兜一层：插件异常只
+                        // 记这一件失败，队列线程不死、其余照跑。
+                        // 同步执行没法安全硬超时（强杀线程会留
+                        // 半截写入），超时靠工具自身/停止令牌。
+                        val r = try {
+                            runToolSafely(tool, ctx, safeItem.arg, token)
+                        } catch (e: OutOfMemoryError) {
+                            throw e
+                        } catch (_: Throwable) {
+                            ToolResult(false, "工具插件异常，未确认办成")
+                        }
+                        try {
+                            onEach(tool, safeItem.arg, r)
+                        } catch (e: OutOfMemoryError) {
+                            throw e
+                        } catch (_: Throwable) { }
+                        if (loopKey != null)
+                            ToolAntiLoop.record(loopKey, r.ok)
+                        val body = r.text.ifBlank {
+                            "「" + tool.name +
+                                "」没有返回结果，未确认办成" }
+                        results += ToolQueueResult(tool.name, r.ok,
+                            if (r.ok) body
+                            else body + ToolAntiLoop.failureHint(body))
+                        doneCount++
+                      }
                     }
                 }
             }
@@ -195,7 +364,7 @@ fun runToolQueueSequential(
             overCap + " 个未执行；需要的话再说一次")
     return ToolQueueOutcome(results)
     } finally {
-        if (locked) toolExecLock.unlock()
+        if (locked) toolExecutionLock.unlock()
     }
 }
 
@@ -207,7 +376,13 @@ fun formatToolQueueResults(results: List<ToolQueueResult>): String {
     if (results.isEmpty()) return "没有工具结果，未执行"
     val real = results.filter { it.first.isNotEmpty() }
     if (real.size == 1 && results.size == 1) {
-        val text = results[0].third
+        val raw = results[0].third
+        // 单件失败也要带失败前缀：原文可能是「已删除…」式
+        // 文案，不带前缀会被当成办成了
+        val text = if (!results[0].second &&
+            !raw.startsWith("失败") && !raw.startsWith("未执行") &&
+            "未执行" !in raw.take(30) && "失败" !in raw.take(30))
+            "失败：" + raw else raw
         return if (text.length <= 8000) text
         else text.take(8000) + "\n…（结果太长，只显示前 8000 字）"
     }
@@ -277,8 +452,7 @@ fun toolActionLabel(tool: Tool, arg: String = ""): String {
         "read_file", "write_file", "delete_files", "move_file",
         "copy_file", "make_directory", "file_info", "file_unzip",
         "file_zip") || "文件" in t.name
-    val target = if (!fileTool) "" else Regex(
-        "[^\\s，。；、\"']*(?:/[^\\s，。；、\"']+|\\.[A-Za-z0-9]{2,5})")
+    val target = if (!fileTool) "" else TOOL_TARGET_RE
         .find(arg)?.value?.substringAfterLast('/')
         ?.take(40).orEmpty()
     return action + (if (target.isEmpty()) "" else "「" + target + "」") + "…"

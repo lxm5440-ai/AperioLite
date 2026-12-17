@@ -2253,8 +2253,8 @@ class MainActivity : ComponentActivity() {
                             TaskLearning.record(tool.name, heard, r.ok, r.text)
                             // 直达标注只进记录，念的时候不念标注
                             msgs = msgs + Msg("assistant",
-                                (if (direct) "【直达执行·" +
-                                    tool.name + "】" else "") + r.text)
+                                (if (direct) FakeToolCallGuard.directLabel(
+                                    tool.name, r.ok) else "") + r.text)
                             store.saveHistory(msgs)
                             callSpeakThenListen(r.text)
                         }
@@ -2350,10 +2350,8 @@ class MainActivity : ComponentActivity() {
                             pendingCallTool = item.tool to item.arg
                             pendingCallHeard = heard
                             busy = false
-                            val done = results.count {
-                                it.first.isNotEmpty() }
-                            val msg = (if (done > 0)
-                                "前面 " + done + " 件已办完。" else "") +
+                            val msg = FakeToolCallGuard
+                                .doneCountsText(results) +
                                 item.tool.describe(item.arg) +
                                 "\n确认请说「确认执行」，取消请说「取消」" +
                                 if (rest.isNotEmpty())
@@ -2374,7 +2372,12 @@ class MainActivity : ComponentActivity() {
                     pendingCallQueueRest = emptyList()
                     pendingCallQueueResults = emptyList()
                     busy = false
-                    val summary = pendingCallDirectLabel +
+                    val summary = FakeToolCallGuard.queueLabel(
+                        pendingCallDirectLabel,
+                        outcome.results.count {
+                            it.first.isNotEmpty() && it.second },
+                        outcome.results.count {
+                            it.first.isNotEmpty() && !it.second }) +
                         formatToolQueueResults(outcome.results)
                     pendingCallDirectLabel = ""
                     msgs = msgs + Msg("assistant", summary)
@@ -2512,8 +2515,13 @@ class MainActivity : ComponentActivity() {
                     }
                     speaker.stop()
                     // 模型挑的工具在通话里逐个真办（几个都办），
-                    // 办完念汇总接着听；不认识/禁止的记失败不吞其余
-                    if (reply.isNotBlank())
+                    // 办完念汇总接着听；不认识/禁止的记失败不吞其余。
+                    // 带 tool_calls 的前言若已声称办成（预先假报），
+                    // 丢弃不落盘，只留真结果汇总
+                    if (reply.isNotBlank() &&
+                        !FakeToolCallGuard.looksLike(reply, heard) &&
+                        !FakeToolCallGuard
+                            .containsCompletionClaim(reply, heard))
                         msgs = msgs + Msg("assistant", reply)
                     callRunToolQueue(
                         toolQueueItemsFromCalls(tools, calls, heard), heard)
@@ -2637,13 +2645,42 @@ class MainActivity : ComponentActivity() {
                     ToolQueueItem.Run(it.first, it.second) }, heard,
                     directLabel = "【直达执行·" +
                         directAll.joinToString("、") { it.first.name } +
-                        "】")
+                        "】" +
+                        DirectRouter.routeAllDuplicateCount(heard, tools)
+                            .let { if (it > 0) "（重复 " + it +
+                                " 件已合并，只办一次）" else "" })
                 return
             }
             val direct = if (screenQuestion) null
                 else DirectRouter.route(heard, tools)
             if (direct != null) {
                 callRunTool(direct, heard, heard, direct = true); return }
+            // 通话里短句删除同样带上文范围真直达，不绕模型假报；
+            // 取不出范围/插件关闭系统明说未执行，不落回模型
+            val lastAssistant = msgs.lastOrNull {
+                it.role == "assistant" }?.text
+            val deleteIntent = !screenQuestion &&
+                ContextualDelete.isShortIntent(heard)
+            val contextDelete = if (!deleteIntent) null
+                else contextualDeleteText(
+                    ContextualDelete.canonical(heard),
+                    ContextualDelete.prevForRetry(lastAssistant))
+            if (deleteIntent) {
+                val delTool = tools.firstOrNull {
+                    it.nameEn == "delete_files" }
+                if (contextDelete != null && delTool != null) {
+                    callRunTool(delTool, contextDelete, heard,
+                        direct = true); return
+                }
+                val msg = ContextualDelete.notExecutedText(
+                    lastAssistant,
+                    pluginOff = contextDelete != null &&
+                        delTool == null) + "接着听"
+                msgs = msgs + Msg("assistant", msg)
+                store.saveHistory(msgs)
+                callSpeakThenListen(msg)
+                return
+            }
             if (screenQuestion) {
                 if (useMuse) {
                     val msg = "Muse 网页看不了当前屏。切回普通看图模型，" +
@@ -3468,10 +3505,14 @@ class MainActivity : ComponentActivity() {
                 return
             }
             // 超长上下文到上限：先让用户选，不静默截断；直达工具不靠上下文，不拦
+            // 「现在删」这类带上文范围的短句也算直达，不被上下文上限拦下
             val directHit = if (pendingImageData.isEmpty() &&
                 pendingAttachData.isEmpty() && pendingFileText.isEmpty())
                 DirectRouter.route(text, tools) else null
-            if (!isRetry && !useLocal && directHit == null && ContextBudget.atLimit(msgs, model) &&
+            val contextDeleteHit = directHit == null &&
+                ContextualDelete.isShortIntent(text)
+            if (!isRetry && !useLocal && directHit == null &&
+                !contextDeleteHit && ContextBudget.atLimit(msgs, model) &&
                 ContextBudget.usageChars(msgs) > contextBypassChars
             ) {
                 showContextLimit = true
@@ -3574,8 +3615,27 @@ class MainActivity : ComponentActivity() {
             // 结果汇总一条；单件走原路
             val directAll = if (imageData.isEmpty())
                 DirectRouter.routeAll(text, tools) else emptyList()
-            val tool = if (imageData.isEmpty() && directAll.size <= 1)
+            val routedTool = if (imageData.isEmpty() && directAll.size <= 1)
                 DirectRouter.route(text, tools) else null
+            // 「现在删/全部删除」没范围：从上一条助手回复取刚提过的
+            // 删除范围，合成明确指令真直达删文件，不交给模型续演——
+            // 模型曾仿冒【直达执行·删文件】假报已删，文件根本没删。
+            // 取不出明确范围就照常走模型，不猜着删。
+            val lastAssistantText = msgs.lastOrNull {
+                it.role == "assistant" }?.text
+            val deleteIntent = routedTool == null &&
+                imageData.isEmpty() && directAll.size <= 1 &&
+                ContextualDelete.isShortIntent(text)
+            val contextDelete = if (deleteIntent)
+                contextualDeleteText(
+                    ContextualDelete.canonical(text),
+                    ContextualDelete.prevForRetry(lastAssistantText))
+            else null
+            val tool = routedTool ?: if (contextDelete != null)
+                tools.firstOrNull { it.nameEn == "delete_files" } else null
+            val directText = if (routedTool == null &&
+                contextDelete != null && tool != null) contextDelete
+            else text
             // 直达工具走 pendingWorkId 跟踪；模型路径用 activeWorkId，停止时回写
             if (tool != null || directAll.size > 1) activeWorkId = null
             if (directAll.size > 1) {
@@ -3584,7 +3644,10 @@ class MainActivity : ComponentActivity() {
                 }, workId, text, fromVoice, epoch = sendEpoch,
                     directLabel = "【直达执行·" +
                         directAll.joinToString("、") { it.first.name } +
-                        "】")
+                        "】" +
+                        DirectRouter.routeAllDuplicateCount(text, tools)
+                            .let { if (it > 0) "（重复 " + it +
+                                " 件已合并，只办一次）" else "" })
             } else if (tool != null && tool.risk == Risk.BLOCK) {
                 // 禁止级工具直接拒绝并明说，不弹确认也不执行
                 traceStep("直达命中禁止工具「" + tool.name + "」（" +
@@ -3597,11 +3660,11 @@ class MainActivity : ComponentActivity() {
                 (gateDecision(tool) == GateDecision.RUN_DIRECT ||
                     // 没配好/没说清的生成请求确认了也办不了，直接明说
                     (tool.nameEn in listOf("generate_image", "generate_video") &&
-                        (tool.describe(text).startsWith("现在没有能") ||
-                            tool.describe(text).startsWith("还没说清"))))) {
-                busy = true; activity = toolActionLabel(tool, text)
+                        (tool.describe(directText).startsWith("现在没有能") ||
+                            tool.describe(directText).startsWith("还没说清"))))) {
+                busy = true; activity = toolActionLabel(tool, directText)
                 traceStep("直达调用工具「" + tool.name + "」（" + tool.nameEn +
-                    "），参数：" + text.take(100))
+                    "），参数：" + directText.take(100))
                 // gen 即本任务开始（上面 Stop.reset 后）领的停止
                 // 令牌（Stop.token() 就是当前代次），传给执行层
                 val gen = Stop.generation
@@ -3612,7 +3675,7 @@ class MainActivity : ComponentActivity() {
                     }
                 }
                 Thread {
-                    val r = runToolSafely(tool, this@MainActivity, text, gen)
+                    val r = runToolSafely(tool, this@MainActivity, directText, gen)
                     runOnUiThread {
                         unlisten()
                         busy = false
@@ -3620,12 +3683,12 @@ class MainActivity : ComponentActivity() {
                                 "工具结果")) {
                             return@runOnUiThread
                         }
-                        TaskLog.log("$text -> " + if (r.ok) "成功" else "失败")
-                        TaskLearning.record(tool.name, text, r.ok, r.text)
+                        TaskLog.log("$directText -> " + if (r.ok) "成功" else "失败")
+                        TaskLearning.record(tool.name, directText, r.ok, r.text)
                         // 直达命中在回复正文标注走的是哪条路：
                         // 关键词误命中时用户一眼能看出不是模型答的
                         msgs = msgs + assistantMsg(
-                            "【直达执行·" + tool.name + "】" +
+                            FakeToolCallGuard.directLabel(tool.name, r.ok) +
                                 if (gen != Stop.generation)
                                     "已停止（工具已执行完）：\n" + r.text
                                 else r.text,
@@ -3639,8 +3702,17 @@ class MainActivity : ComponentActivity() {
                 pendingRestoreEpoch = sendEpoch
                 traceStep("调用「" + tool.name + "」（" + tool.nameEn +
                     "）可能扣费，等你确认")
-                pending = tool to text; armPendingTimeout()
+                pending = tool to directText; armPendingTimeout()
                 activity = "等你确认：" + tool.name
+            } else if (deleteIntent) {
+                // 短句删除取不出范围/插件关闭：系统明说未执行，
+                // 不落回模型让它假报已删
+                val msg = ContextualDelete.notExecutedText(
+                    lastAssistantText,
+                    pluginOff = contextDelete != null)
+                traceStep("短句删除未执行：" + msg.take(60))
+                msgs = msgs + assistantMsg(msg, "未执行")
+                store.saveHistory(msgs); syncWorkPage()
             } else {
                 busy = true
                 val replyBuf = StringBuilder()
@@ -3677,7 +3749,8 @@ class MainActivity : ComponentActivity() {
                             if (fromVoice) HeardText.MODEL_HINT else "",
                             CapabilityScanner.summaryForModel(capabilities,
                                 canCallTools = imageData.isEmpty() &&
-                                    (route != null || store.modelToolsAuto())),
+                                    route == null && !useLocal &&
+                                    store.modelToolsAuto()),
                             TaskLearning.hintFor(text).let {
                                 if (it.isEmpty()) "" else "任务经验：$it"
                             },
@@ -3689,12 +3762,20 @@ class MainActivity : ComponentActivity() {
                         onChunk = { chunk ->
                             // streamChat 已把片段合并成批，这里只刷流式
                             // 气泡一格，不换整个消息列表、不逐片存盘。
-                            // 恢复后旧回复的片不再上屏/朗读，收尾丢弃明说
+                            // 恢复后旧回复的片不再上屏/朗读，收尾丢弃明说。
+                            // 带真工具汇总时模型文字只是未核实解读：
+                            // 不朗读、不盖过真结果，气泡先显示真汇总
                             if (store.canWriteAfterRestore(sendEpoch)) {
                                 replyBuf.append(chunk)
-                                if (autoRead && !Stop.stopped)
-                                    speaker.feed(chunk)
-                                streamingText = replyBuf.toString()
+                                if (fallbackText.isNotEmpty()) {
+                                    streamingText = fallbackText +
+                                        "\n\n（模型解读中，未核实，" +
+                                        "以上真结果为准）"
+                                } else {
+                                    if (autoRead && !Stop.stopped)
+                                        speaker.feed(chunk)
+                                    streamingText = replyBuf.toString()
+                                }
                             }
                         },
                         onDone = {
@@ -3718,15 +3799,31 @@ class MainActivity : ComponentActivity() {
                                 failedRetryMsgText =
                                     "模型没返回内容，换个说法或检查模型配置"
                             }
-                            msgs = msgs + assistantMsg(
-                                if (reply.isNotBlank()) reply
-                                else fallbackText.ifBlank {
-                                    "模型没返回内容，换个说法或检查模型配置"
-                                },
-                                if (reply.isNotBlank()) "回复生成完成"
+                            // 真汇总原文为主体，模型解读分开标注，
+                            // 模型翻案/改数字也盖不住真结果
+                            val shown = when {
+                                fallbackText.isNotEmpty() &&
+                                    reply.isNotBlank() &&
+                                    reply.trim() != fallbackText.trim() ->
+                                    fallbackText +
+                                        "\n\n模型解读（未核实，以上" +
+                                        "真结果为准）：\n" + reply
+                                fallbackText.isNotEmpty() -> fallbackText
+                                reply.isNotBlank() -> reply
+                                else -> "模型没返回内容，换个说法或检查模型配置"
+                            }
+                            msgs = msgs + assistantMsg(shown,
+                                if (reply.isNotBlank() ||
+                                    fallbackText.isNotEmpty())
+                                    "回复生成完成"
                                 else "模型没返回内容")
                             busy = false; activeWorkId = null
-                            if (autoRead && !Stop.stopped) speaker.flush() else speaker.stop()
+                            if (autoRead && !Stop.stopped) {
+                                // 汇总路径朗读真结果，不念未核实解读
+                                if (fallbackText.isNotEmpty())
+                                    speaker.feed(fallbackText.take(600))
+                                speaker.flush()
+                            } else speaker.stop()
                             store.saveHistory(msgs); syncWorkPage()
                         },
                         onErr = { err ->
@@ -3769,7 +3866,12 @@ class MainActivity : ComponentActivity() {
                             traceStep("模型决定调用 " + calls.size +
                                 " 个工具：" + calls.joinToString("、") {
                                     it.first })
-                            if (reply.isNotBlank())
+                            // 带 tool_calls 的前言若已声称办成是
+                            // 预先假报：丢弃不落盘，只留真结果
+                            if (reply.isNotBlank() &&
+                                !FakeToolCallGuard.looksLike(reply, text) &&
+                                !FakeToolCallGuard
+                                    .containsCompletionClaim(reply, text))
                                 msgs = msgs + Msg("assistant", reply,
                                     at = System.currentTimeMillis())
                             store.saveHistory(msgs); syncWorkPage()
@@ -3874,7 +3976,10 @@ class MainActivity : ComponentActivity() {
                                             startChat(route,
                                                 extraHint =
                                                     "以下工具已逐个真正" +
-                                                        "执行，结果汇总" +
+                                                        "执行（成功/失败" +
+                                                        "计数见汇总末行，" +
+                                                        "失败件没有办" +
+                                                        "成），结果汇总" +
                                                         "如下：\n" +
                                                         summary +
                                                         "\n请基于这些真" +
@@ -3888,8 +3993,9 @@ class MainActivity : ComponentActivity() {
                                                         "果里没有的不要编。",
                                                 policyOverride =
                                                     "工具已由自动路由" +
-                                                        "真正执行并拿到" +
-                                                        "结果：只基于结" +
+                                                        "逐个尝试，结果" +
+                                                        "如上（失败件未" +
+                                                        "办成）：只基于结" +
                                                         "果回答，禁止再" +
                                                         "写「工具·…」或" +
                                                         "声称还要调用工具。",
@@ -4525,7 +4631,10 @@ class MainActivity : ComponentActivity() {
                         pendingWorkId = null
                     } else {
                         busy = false
-                        msgs = msgs + assistantMsg(r.text,
+                        msgs = msgs + assistantMsg(
+                            if (r.ok || r.text.startsWith("失败") ||
+                                "未执行" in r.text.take(30)) r.text
+                            else "失败：" + r.text,
                             "工具「" + tool.name + "」" +
                                 if (r.ok) "执行完成" else "执行失败")
                         store.saveHistory(msgs)
@@ -4632,6 +4741,10 @@ class MainActivity : ComponentActivity() {
                         }
                     },
                     onEach = { tool, _, r ->
+                        traceStep("工具「" + tool.name + "」（" +
+                            tool.nameEn + "）" +
+                            if (r.ok) "完成" else
+                            "失败：" + r.text.take(100))
                         TaskLog.log(pendingQueueLog + " -> " +
                             if (r.ok) "成功" else "失败")
                         TaskLearning.record(tool.name, pendingQueueLog,
@@ -4670,8 +4783,12 @@ class MainActivity : ComponentActivity() {
         fun finishToolQueue(outcome: ToolQueueOutcome, gen: Int) {
             val directLabel = pendingQueueDirectLabel
             pendingQueueDirectLabel = ""
-            val summary = (if (directLabel.isEmpty()) ""
-                else directLabel) +
+            val okCount = outcome.results.count {
+                it.first.isNotEmpty() && it.second }
+            val failCount = outcome.results.count {
+                it.first.isNotEmpty() && !it.second }
+            val summary = FakeToolCallGuard.queueLabel(
+                directLabel, okCount, failCount) +
                 formatToolQueueResults(outcome.results)
             val onDone = pendingQueueOnDone
             val wid = pendingWorkId
@@ -4721,10 +4838,14 @@ class MainActivity : ComponentActivity() {
                     it.first.isNotEmpty() && !it.second })
                 "工具执行完，有失败，看结果" else "工具执行完成"
             if (onDone != null) {
-                traceStep("工具全部跑完，汇总结果交给下一步")
-                onDone(summary)
+                traceStep("工具跑完：成功 " + okCount + " 件，失败 " +
+                    failCount + " 件，汇总结果交给下一步")
+                onDone(summary + "\n（系统计数：成功 " + okCount +
+                    " 件，失败 " + failCount + " 件）")
             } else {
-                msgs = msgs + assistantMsg(summary, "全部工具执行完")
+                msgs = msgs + assistantMsg(summary,
+                    "工具执行完：成功 " + okCount + " 件，失败 " +
+                        failCount + " 件")
                 store.saveHistory(msgs); syncWorkPageById(wid)
             }
         }
@@ -5275,14 +5396,28 @@ class MainActivity : ComponentActivity() {
                     val existing = BuiltinPlugins.codePlugins(store)
                     val outcome = PluginFileIo.importMany(inputs, existing)
                     val merged = PluginFileIo.mergeInto(existing, outcome)
-                    if (merged.size != existing.size ||
-                        merged.any { m -> existing.none { it.id == m.id && it.code == m.code } }) {
+                    val changed = merged.size != existing.size ||
+                        merged.any { m -> existing.none { it.id == m.id && it.code == m.code } }
+                    var saveNote = ""
+                    if (changed) {
                         BuiltinPlugins.saveCodePlugins(store, merged)
+                        // 落盘回读：存完再读回来对数量/代码，
+                        // 对不上明说没保存，不拿解析计数冒充已导入
+                        val back = BuiltinPlugins.codePlugins(store)
+                        saveNote = if (back.size == merged.size &&
+                            merged.all { m -> back.any { it.id == m.id && it.code == m.code } })
+                            "\n" + PluginFileIo.mergeReport(existing, outcome) +
+                                "，已保存"
+                        else "\n保存后回读对不上，未确认导入成功，重新导入一次"
                         BuiltinPlugins.registerAll(this@MainActivity, 145)
+                    } else if (outcome.plugins.isNotEmpty()) {
+                        saveNote = "\n" +
+                            PluginFileIo.mergeReport(existing, outcome) +
+                            "（与现有相同或超上限，未改动）"
                     }
                     runOnUiThread {
                         capabilityTick++
-                        notice = outcome.summaryText() +
+                        notice = outcome.summaryText() + saveNote +
                             if (unreadable > 0) "；" + unreadable + " 个文件读不了或超过4MB已跳过" else ""
                     }
                 }.start()
@@ -6123,7 +6258,7 @@ class MainActivity : ComponentActivity() {
         with(s) {
             SectionCard("版本与更新", "") {
             Row(verticalAlignment = Alignment.CenterVertically) {
-            Text("Aperio v0.53.101（176）", color = Ink, fontSize = 15.sp,
+            Text("Aperio v0.53.103（178）", color = Ink, fontSize = 15.sp,
                 modifier = Modifier.weight(1f))
             Text(if (updateChecking) "检查中…" else "检查更新",
                 color = if (updateChecking) SubInk else Accent,
@@ -8689,7 +8824,7 @@ class MainActivity : ComponentActivity() {
                                                 NodeServer.lanAddresses()
                                                     .joinToString("、") +
                                                 " 配对码：" + store.pcPairCode +
-                                                " 接口：GET /status，POST /task {text}，POST /result {id,text}，POST /upload?filename=，请求头 X-AP2-Pair-Code"
+                                                " 接口：GET /status，POST /task {text}，POST /result {id,ok,text}，POST /upload?filename=，请求头 X-AP2-Pair-Code"
                                             copyClip(text,
                                                 forceSensitive = true)
                                             notice = "已复制地址和配对码" +
@@ -12176,7 +12311,7 @@ class MainActivity : ComponentActivity() {
                                     ),
                                     "其他" to listOf(
                                         Triple("log", "日志", ""),
-                                        Triple("about", "关于", "v0.53.101")
+                                        Triple("about", "关于", "v0.53.103")
                                     )
                                 ).forEach { (group, rows) ->
                                   androidx.compose.runtime.key(group) {
@@ -16363,32 +16498,69 @@ class MainActivity : ComponentActivity() {
             val localPending = StringBuilder()
             var localLastFlushMs = 0L
             var localTotalLen = 0
+            // 本地模型主路径共用假调用拦截：以前只有唤醒窗查，
+            // 主聊天本地模型仿冒标注/假报完成直接上屏落盘
+            val localFull = StringBuilder()
+            var localFake = false
+            var localEmitted = false
+            var localHold = true
+            val localLastUser = history.lastOrNull {
+                it.role == "user" }?.text.orEmpty()
             fun flushLocal() {
-                if (localPending.isEmpty()) return
+                if (localPending.isEmpty() || localFake) return
                 val text = localPending.toString()
                 localPending.setLength(0)
                 localLastFlushMs = System.currentTimeMillis()
+                localEmitted = true
                 runOnUiThread { if (gen == streamGen) onChunk(text) }
             }
             LocalEngine.chat(store.localModelPath, cleanHistory, system,
                 onChunk = { chunk ->
-                    localPending.append(chunk)
-                    localTotalLen += chunk.length
-                    val interval = when {
-                        localTotalLen < 1500 -> 66L
-                        localTotalLen < 6000 -> 120L
-                        localTotalLen < 15000 -> 200L
-                        else -> 320L
+                    localFull.append(chunk)
+                    if (!localFake && FakeToolCallGuard.looksLike(
+                            localFull.toString(), localLastUser)) {
+                        localFake = true
+                        localPending.setLength(0)
                     }
-                    if (System.currentTimeMillis() - localLastFlushMs >=
-                        interval) flushLocal()
+                    if (!localFake) {
+                        localPending.append(chunk)
+                        localTotalLen += chunk.length
+                        if (localHold &&
+                            (localFull.length >= 240 ||
+                                (localFull.length >= 30 &&
+                                    chunk.any { it in "。！？\n" })))
+                            localHold = false
+                        val interval = when {
+                            localTotalLen < 1500 -> 66L
+                            localTotalLen < 6000 -> 120L
+                            localTotalLen < 15000 -> 200L
+                            else -> 320L
+                        }
+                        if (!localHold &&
+                            System.currentTimeMillis() -
+                                localLastFlushMs >= interval)
+                            flushLocal()
+                    }
                 },
                 onDone = {
-                    flushLocal()
-                    runOnUiThread { if (gen == streamGen) onDone() }
+                    if (localFake) {
+                        val correction = if (localEmitted)
+                            "\n\n更正：上一段只是把工具写成文字，" +
+                                "没有真正执行，也没有拿到结果。"
+                        else FakeToolCallGuard.replacement
+                        runOnUiThread {
+                            if (gen == streamGen) {
+                                onChunk(correction); onDone()
+                            }
+                        }
+                    } else {
+                        flushLocal()
+                        runOnUiThread {
+                            if (gen == streamGen) onDone() }
+                    }
                 },
                 onErr = { err ->
-                    flushLocal()
+                    if (!localFake) flushLocal()
                     runOnUiThread { if (gen == streamGen) onErr(err) }
                 })
             return
@@ -16454,6 +16626,8 @@ class MainActivity : ComponentActivity() {
             toolPolicyOverride.isNotEmpty() -> toolPolicyOverride
             withTools -> "需要办事时只能通过接口的 tool_calls 真正调用工具，" +
                 "禁止在正文里写「工具·…」或声称正在调用来冒充；" +
+                "禁止写「【直达执行·…】」标注，那是系统在工具真跑完后才加的；" +
+                "删文件有 delete_files 工具真调用，不要说没有删文件工具；" +
                 "没拿到工具结果前不要声称已完成。" +
                 "用户一句话里有几件互相独立的事，就在同一次回复里" +
                 "把几个工具都调用上（最多 8 个），不要只调用第一个" +
@@ -16624,23 +16798,34 @@ class MainActivity : ComponentActivity() {
                         else emptyList()
                     if (toolCalls.isNotEmpty() && chatProfile == null)
                         store.learnToolSupport(true)
-                    val lastUser = history.lastOrNull { it.role == "user" }
-                        ?.text.orEmpty()
+                    // 带真工具结果汇总时模型复述「已删除 N 个」是
+                    // 真的，不按假声称拦（传豁免标记给检测）
+                    val summaryMode =
+                        "工具已逐个真正执行" in contextHint
+                    val lastUser = history.lastOrNull {
+                        it.role == "user" }?.text.orEmpty()
                     runOnUiThread {
                         if (gen != streamGen) return@runOnUiThread
                         when {
                             Stop.stopped || c.isCanceled() -> onDone()
                             toolCalls.isNotEmpty() -> {
+                                // 带 tool_calls 的前言含完成式是
+                                // 预先假报，丢弃不上屏
                                 if (content.isNotBlank() &&
                                     !FakeToolCallGuard.looksLike(
-                                        content, lastUser)) onChunk(content)
+                                        content, lastUser) &&
+                                    !FakeToolCallGuard
+                                        .containsCompletionClaim(
+                                            content, lastUser))
+                                    onChunk(content)
                                 onToolCall(toolCalls)
                             }
                             content.isBlank() -> onErr(
                                 nativeParsed?.error?.takeIf {
                                     it.isNotBlank()
                                 } ?: "模型没返回内容，换个说法或检查模型配置")
-                            FakeToolCallGuard.looksLike(content, lastUser) ->
+                            FakeToolCallGuard.looksLike(content,
+                                lastUser, allowClaim = summaryMode) ->
                                 onChunk(FakeToolCallGuard.replacement)
                             else -> { onChunk(content); onDone() }
                         }
@@ -16667,9 +16852,13 @@ class MainActivity : ComponentActivity() {
                 var fakeToolText = false
                 var nextFakeCheckAt = 0
                 var emittedChunk = false
-                var holdInitialChunk = !withTools
-                val lastUserText = history.lastOrNull { it.role == "user" }
-                    ?.text.orEmpty()
+                // 带工具的模型也会仿冒【直达执行·…】假报完成，
+                // 首片一律先扣一小段查过再上屏（见下面放行条件）
+                var holdInitialChunk = true
+                val summaryMode =
+                    "工具已逐个真正执行" in contextHint
+                val lastUserText = history.lastOrNull {
+                    it.role == "user" }?.text.orEmpty()
                 fun flushChunk() {
                     if (pendingChunk.isEmpty()) return
                     val text = pendingChunk.toString()
@@ -16717,13 +16906,17 @@ class MainActivity : ComponentActivity() {
                                     // 全查兜底）：以前逐 token 对尾巴
                                     // 800 字跑三组正则，白吃 CPU
                                     if (!fakeToolText &&
-                                        fullReply.length >= nextFakeCheckAt) {
+                                        (fullReply.length >= nextFakeCheckAt ||
+                                            // 【开头可能是仿冒直达标注，
+                                            // 逐片查，不等 32 字抽查间隔
+                                            fullReply.startsWith("【"))) {
                                         nextFakeCheckAt =
                                             fullReply.length + 32
                                         if (FakeToolCallGuard.looksLike(
-                                                fullReply.takeLast(800)
+                                                fullReply.takeLast(1600)
                                                     .toString(),
-                                                lastUserText)) {
+                                                lastUserText,
+                                                allowClaim = summaryMode)) {
                                             fakeToolText = true
                                             pendingChunk.setLength(0)
                                         }
@@ -16734,6 +16927,14 @@ class MainActivity : ComponentActivity() {
                                         // 不为防假调用把正常回复攒成整段
                                         if (holdInitialChunk &&
                                             (fullReply.length >= 240 ||
+                                                // 带 tools 时前言可能
+                                                // 预先假报完成，扣到
+                                                // 第一句说完查过再放行；
+                                                // 无 tools 攒够 12 字且
+                                                // 不是标注开头就放行
+                                                (!withTools &&
+                                                    fullReply.length >= 12 &&
+                                                    !fullReply.startsWith("【")) ||
                                                 (fullReply.length >= 30 &&
                                                     content.any {
                                                         it in "。！？\n"
@@ -16863,7 +17064,8 @@ class MainActivity : ComponentActivity() {
                         ?: (message?.opt("content") as? String).orEmpty()
                     if (content.isNotEmpty()) {
                         fullReply.append(content)
-                        if (FakeToolCallGuard.looksLike(content, lastUserText))
+                        if (FakeToolCallGuard.looksLike(content,
+                                lastUserText, allowClaim = summaryMode))
                             fakeToolText = true
                         else pendingChunk.append(content)
                     }
@@ -16891,10 +17093,12 @@ class MainActivity : ComponentActivity() {
                         .filter { it.value.isNotEmpty() }
                         .map { it.value to
                             streamCallArgs[it.key]?.toString().orEmpty() }
-                // 结束全查一次假调用（流中是抽查，尾巴不能漏）
+                // 结束全量查一次假调用（流中是窗口抽查，
+                // 只查尾巴会漏掉前段的假标注/假完成式）
                 if (!fakeToolText && fullReply.isNotEmpty() &&
                     FakeToolCallGuard.looksLike(
-                        fullReply.takeLast(800).toString(), lastUserText))
+                        fullReply.toString(), lastUserText,
+                        allowClaim = summaryMode))
                     fakeToolText = true
                 // 真 tool_calls 到了才算模型支持工具；带了 tools 却只回
                 // 假调用文字的未知模型，记住不支持，下次不再带工具试错。
