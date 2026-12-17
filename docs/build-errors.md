@@ -254,3 +254,10 @@
   再 encoder 单文件；中间提交 CI 会因缺 encoder 失败，以最后
   一批提交的 CI 为准。教训：快照整包大小要控制在约 5MB 内，
   大文本资产分批推。
+
+## v0.53.125+200 CI 失败：build.gradle.kts 里 java.util.* 未解析（2026-12-17）
+- 报错：`app/build.gradle.kts:42-43 Unresolved reference: util`，出在 decodeWakeKwsModel 任务的 `java.util.Base64.getDecoder()` 与 `java.util.zip.GZIPInputStream(...)` 两处。
+- 根因：Gradle Kotlin DSL 里 `java` 是 Project 的 Java 扩展访问器（`java {}` 配置块），会遮蔽 JDK 的 `java` 包名；写全限定名 `java.util.*` 时编译器先把 `java` 解析成扩展，`util` 自然未解析。普通 Kotlin 源码里这样写没问题，构建脚本里不行——本地只验了模型解码逻辑（python 等价解码哈希一致），没验脚本编译，漏了这一层。
+- 修复（v0.53.126+201）：脚本顶部 `import java.util.Base64` + `import java.util.zip.GZIPInputStream`，任务里用短名 `Base64.getDecoder()` / `GZIPInputStream(...)`；文件头留警示注释。版本号递增 200→201 / 0.53.125→0.53.126。
+- 同类排查：全仓三个 .gradle.kts（根/settings/app）grep `java.(util|io|net|nio|lang).`，除顶部 import 与警示注释外无残留全限定引用；`org.jetbrains.kotlin.gradle.dsl.JvmTarget`（org 未被遮蔽、历版 CI 已过）保留。模型三件套本地等价解码 SHA-256 与 docs/wake-word-research.md / OfflineWakeTest 锁死值一致（encoder 408bbd74…ae48、decoder 63a22dd6…2c21、joiner 190d4067…dc1），解码逻辑本身无误。
+- 教训：构建脚本用 JDK 类一律顶部 import + 短名，绝不写 `java.*` 全限定名；同理小心 `kotlin`/`android`/`dependencies` 等 DSL 访问器名。新增构建脚本逻辑（任务/doLast）本地无 Gradle 时，至少逐个符号核对是不是 DSL 遮蔽名，不能只验业务逻辑等价。

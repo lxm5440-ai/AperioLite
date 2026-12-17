@@ -1,9 +1,14 @@
+// 注意：构建脚本里不能写 java.util.* 全限定名——Kotlin DSL 的
+// java 是 Gradle 扩展访问器，会遮蔽 java 包，报 Unresolved
+// reference: util（v0.53.125 CI 踩过）。JDK 类一律顶部 import 后用短名。
+import java.util.Base64
+import java.util.zip.GZIPInputStream
 plugins{id("com.android.application");id("org.jetbrains.kotlin.android");id("org.jetbrains.kotlin.plugin.compose")}
 android{namespace="com.xlm.aperiolite";compileSdk=35
  defaultConfig{applicationId="com.xlm.aperiolite";minSdk=28;targetSdk=34
   // 侧载无影响；上架前升 35 须真机过一遍 edge-to-edge 与前台服务类型，不盲升
   // 注意：versionCode/versionName 绝不能跟在 // 注释后面，会被整行吞掉（v0.53.113 踩过）
-  versionCode=200;versionName="0.53.125"
+  versionCode=201;versionName="0.53.126"
   // 只留中文+英文资源，砍掉各依赖库自带的其他语言包，减小包体积。
   // 注意：localeFilters 是 AGP 8.8 才有的 DSL，本仓 AGP 8.7.2+Gradle 8.9 用了 CI 直接失败
   //（v0.53.114 踩过）；升级 AGP 须连 Gradle 一起升（8.8 要 Gradle 8.10.2+），到时再换 localeFilters。
@@ -39,8 +44,8 @@ val decodeWakeKwsModel by tasks.registering{
   for(name in listOf("encoder.int8.onnx","decoder.onnx","joiner.int8.onnx")){
    val b64=wakeKwsModelDir.file("$name.gz.b64").asFile.readText()
     .replace("\\s".toRegex(),"")
-   val gz=java.util.Base64.getDecoder().decode(b64)
-   java.util.zip.GZIPInputStream(gz.inputStream()).use{input->
+   val gz=Base64.getDecoder().decode(b64)
+   GZIPInputStream(gz.inputStream()).use{input->
     out.resolve(name).outputStream().use{input.copyTo(it)}
    }
   }
