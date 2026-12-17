@@ -939,11 +939,15 @@ object BuiltinPlugins {
     }
 
     fun registerAll(ctx: Context, hostVersionCode: Int) {
-        // 宿主版本号以已装包为准，调用方传的旧数字不算数
-        val hostCode = runCatching {
+        // 宿主版本号以已装包为准，调用方传的旧数字不算数；
+        // 读不到/读出 0 时退回调用方数字，绝不拿 0 去卡全部插件
+        // （曾出现整页包都没了、提示「需要更新的 Aperio」）
+        val actualCode = runCatching {
             ctx.packageManager.getPackageInfo(ctx.packageName, 0)
                 .longVersionCode.toInt()
-        }.getOrDefault(hostVersionCode)
+        }.getOrDefault(0)
+        val hostCode = maxOf(actualCode, hostVersionCode).takeIf { it > 0 } ?: 1
+        val failures = mutableListOf<String>()
         val store = Store(ctx)
         val packs = PcControlTools.packs() + listOf(
             pack("daily", "日常生活", listOf(
@@ -953,22 +957,6 @@ object BuiltinPlugins {
                     ToolResult(true,
                         SimpleDateFormat("yyyy年M月d日 EEEE HH:mm", Locale.CHINA)
                             .format(Date()))
-                },
-                // 问能力走本机直达真清单，不让纯聊天模型凭提示词编一份
-                SimpleTool("能力清单", "capability_list",
-                    "列出当前已启用的工具和直达说法",
-                    listOf("你有什么功能", "你能做什么", "有哪些工具",
-                        "有什么工具", "工具清单", "能力清单", "你会什么"),
-                    Risk.SAFE) { _, _ ->
-                    val names = (defaultTools().map { it.safe().name } +
-                        PluginRegistry.activeTools().map { it.safe().name })
-                        .distinct()
-                    ToolResult(true, "当前已启用 " + names.size + " 个工具：\n" +
-                        names.chunked(6).joinToString("\n") {
-                            it.joinToString("、")
-                        } + "\n直接说触发词就能用，如「搜索新闻」" +
-                        "「打开微信」「查看附近的酒店」。" +
-                        "纯聊天模型不会自己调用工具，直达说法照常用。")
                 })),
             pack("web", "网页搜索", listOf(SimpleTool("网页搜索", "web_search",
                 "联网搜索并返回结果摘要",
@@ -4474,10 +4462,11 @@ object BuiltinPlugins {
                     description = withExample.description +
                         " · 必要插件，只能开关不能删除")
             else withExample
-            val r = PluginRegistry.register(m, plugin, hostCode)
+            val r = runCatching { PluginRegistry.register(m, plugin, hostCode) }
+                .getOrElse { ToolResult(false, "插件「" + m.name + "」注册异常，未加载") }
             // 注册失败不假装成功:不去开关同名包,原因留到插件页明说
             if (r.ok || "已注册" in r.text) PluginRegistry.setEnabled(m.id, m.id !in disabled)
-            else store.scriptMigrationNotice = r.text
+            else failures += r.text
         }
         // 旧版自加插件一次性转成真实 JS 代码（内容不丢，可看可改可删），
         // 转完清空旧存储；开关状态沿用原来的，不擅自改用户开关
@@ -4509,10 +4498,19 @@ object BuiltinPlugins {
         codePlugins(store).forEach { cp ->
             if (cp.id in removed) return@forEach
             val (m, plugin) = codePack(cp)
-            val r = PluginRegistry.register(m, plugin, hostCode)
+            val r = runCatching { PluginRegistry.register(m, plugin, hostCode) }
+                .getOrElse { ToolResult(false, "插件「" + cp.name + "」注册异常，未加载") }
             if (r.ok || "已注册" in r.text) PluginRegistry.setEnabled(cp.id, cp.id !in disabled)
-            else store.scriptMigrationNotice = r.text +
-                "（在脚本与包里改名或删除这个插件）"
+            else failures += r.text + "（在脚本与包里改名或删除这个插件）"
+        }
+        // 提示只反映本轮结果：全注册成功就清掉旧的「未加载」残留，
+        // 不让上次失败的提示一直挂着吓人；旧插件转代码的提示保留
+        when {
+            failures.isNotEmpty() -> store.scriptMigrationNotice =
+                failures.first() + if (failures.size > 1)
+                    "（另有 " + (failures.size - 1) + " 个插件未加载）" else ""
+            "未加载" in store.scriptMigrationNotice ->
+                store.scriptMigrationNotice = ""
         }
     }
 }

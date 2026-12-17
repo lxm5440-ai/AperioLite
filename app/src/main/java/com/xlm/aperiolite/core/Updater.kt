@@ -70,6 +70,11 @@ object Updater {
             return Result.Failed("正在检查更新，等这次完再点")
         return try {
             checkAndDownloadInternal(ctx, onProgress)
+        } catch (e: Exception) {
+            // 任何没料到的异常都明说失败，不让调用线程静默死掉、
+            // 界面停在「正在检查」像点了没反应
+            Result.Failed("检查更新失败：" +
+                (e.message ?: e.javaClass.simpleName))
         } finally {
             busy.set(false)
         }

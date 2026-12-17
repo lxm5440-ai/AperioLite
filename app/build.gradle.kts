@@ -1,6 +1,6 @@
 plugins{id("com.android.application");id("org.jetbrains.kotlin.android");id("org.jetbrains.kotlin.plugin.compose")}
 android{namespace="com.xlm.aperiolite";compileSdk=35
- defaultConfig{applicationId="com.xlm.aperiolite";minSdk=28;targetSdk=34 // 侧载无影响；上架前升 35 须真机过一遍 edge-to-edge 与前台服务类型，不盲升;versionCode=172;versionName="0.53.97"
+ defaultConfig{applicationId="com.xlm.aperiolite";minSdk=28;targetSdk=34 // 侧载无影响；上架前升 35 须真机过一遍 edge-to-edge 与前台服务类型，不盲升;versionCode=176;versionName="0.53.101"
   ndk{abiFilters+="arm64-v8a"} // 取舍：本地模型 .so 只有 arm64，真机够用；x86_64 模拟器装不上，调试用真机
   // 只留中文+英文资源，砍掉各依赖库自带的其他语言包，减小包体积
   resConfigs("zh","en")}

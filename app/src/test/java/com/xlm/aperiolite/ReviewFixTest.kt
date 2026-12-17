@@ -16,6 +16,10 @@ import com.xlm.aperiolite.data.Msg
 import com.xlm.aperiolite.data.historyForModel
 import com.xlm.aperiolite.data.msgTraceDurationMs
 import com.xlm.aperiolite.data.msgTraceSteps
+import com.xlm.aperiolite.tools.defaultTools
+import com.xlm.aperiolite.tools.isCapabilityListRequest
+import com.xlm.aperiolite.tools.normalizeModelToolName
+import com.xlm.aperiolite.tools.toolFromModelCall
 import com.xlm.aperiolite.voice.HeardText
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -139,5 +143,41 @@ class ReviewFixTest {
         assertEquals("喝酒", AutoMemory.negationSubject("我不再喝酒了"))
         assertTrue(AutoMemory.isInstruction("以后不要用英文"))
         assertFalse(AutoMemory.isInstruction("我住在杭州"))
+    }
+
+    @Test fun screenEmptyArgsAndCapabilityListNotUnknown() {
+        val tools = defaultTools()
+        // 截图原句必须直达能力清单，不让模型乱选 screen
+        assertTrue(isCapabilityListRequest("你检查下现在有什么工具"))
+        assertTrue(isCapabilityListRequest("现在有哪些工具？"))
+        assertFalse(isCapabilityListRequest("这个工具怎么用"))
+        val cap = toolFromModelCall(tools, "screen", "",
+            "你检查下现在有什么工具")
+        assertEquals("capability_list", cap?.first?.nameEn)
+        // screen 是真工具：空参数/{} 默认读当前屏幕，不报不认识
+        assertEquals("读当前屏幕",
+            toolFromModelCall(tools, "screen", "", "看看屏幕")?.second)
+        assertEquals("读当前屏幕",
+            toolFromModelCall(tools, "screen", "{}", "看看屏幕")?.second)
+        assertEquals("screen",
+            toolFromModelCall(tools, "read_screen", "{}", "看看屏幕")
+                ?.first?.nameEn)
+        // 功能问法变体也直达真清单
+        assertTrue(isCapabilityListRequest("你能干什么"))
+        assertTrue(isCapabilityListRequest("列一下你的功能"))
+        assertTrue(isCapabilityListRequest("现在能用哪些功能"))
+        // 幻觉名归一：前缀/驼峰/连字符/中文名/别名；真对不上不冒充
+        assertEquals("screen",
+            normalizeModelToolName(tools, "functions.readScreen"))
+        assertEquals("screen",
+            normalizeModelToolName(tools, "current-screen"))
+        assertEquals("capability_list",
+            normalizeModelToolName(tools, "能力清单"))
+        assertEquals("capability_list",
+            normalizeModelToolName(tools, "listCapabilities"))
+        assertEquals("", normalizeModelToolName(tools, "weather_magic"))
+        assertEquals("capability_list",
+            toolFromModelCall(tools, "weather_magic", "{}",
+                "你有什么功能")?.first?.nameEn)
     }
 }

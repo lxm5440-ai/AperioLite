@@ -55,7 +55,14 @@ fun toolQueueItemsFromCalls(
     tools: List<Tool>, calls: List<Pair<String, String>>, userText: String
 ): List<ToolQueueItem> = calls.map { (nameEn, args) ->
     val hit = toolFromModelCall(tools, nameEn, args, userText)
+    // 已有的工具只是参数没给清时不许报「不认识」误导排查
+    val knownName = normalizeModelToolName(tools, nameEn)
+    val known = tools.map { it.safe() }
+        .firstOrNull { it.nameEn == knownName }
     when {
+        hit == null && known != null -> ToolQueueItem.Failed(known.name,
+            "模型调用了「" + known.name + "」（" + nameEn +
+                "），但参数没给清，未执行")
         hit == null -> ToolQueueItem.Failed(nameEn.ifBlank { "未知工具" },
             "模型想调用不认识的工具（" + nameEn + "），未执行")
         hit.first.risk == Risk.BLOCK -> ToolQueueItem.Failed(hit.first.name,

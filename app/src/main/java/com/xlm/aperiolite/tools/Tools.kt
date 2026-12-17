@@ -143,10 +143,74 @@ fun toolsJson(tools: List<Tool>): JSONArray {
     return arr
 }
 
+/** 问当前有什么工具/功能：走本机真清单，不让模型乱选别的工具。 */
+fun isCapabilityListRequest(text: String): Boolean {
+    val s = text.trim().replace(Regex("[\\s，。！？!?、：:]"), "")
+    if (s.isEmpty() || s.length > 40) return false
+    if (listOf("怎么用", "为什么", "教程", "区别", "坏了", "删除", "删掉")
+            .any { it in s }) return false
+    if (listOf("有什么工具", "有哪些工具", "什么工具", "工具清单", "工具列表",
+            "列出工具", "查看工具", "检查工具", "可用工具", "能用什么工具",
+            "你有什么功能", "有什么功能", "有哪些功能", "什么功能",
+            "功能清单", "功能列表", "你能做什么", "你能干什么", "能干什么",
+            "你有什么本事", "有什么本事", "能力清单", "你会什么", "你会干什么")
+            .any { it in s }) return true
+    return Regex("^(你|请|帮我|麻烦)?(检查|查看|查|看|列出|列一下|列|告诉我)?" +
+        "(下|一下)?(你|你的)?(现在|当前)?(有|可用|能用|能)?(什么|哪些)?" +
+        "(工具|功能|能力|本事)(清单|列表)?$").matches(s)
+}
+
+/**
+ * 模型幻觉工具名归一：大小写、连字符/空格、驼峰、functions. 前缀、
+ * 中文名、常见近义别名都先对回真工具；对不上仍返回空由上层明说未执行，
+ * 不拿相近工具冒充。别名目标不在当前清单时同样对不上。
+ */
+fun normalizeModelToolName(tools: List<Tool>, rawNameEn: String): String {
+    val raw = rawNameEn.trim().trim('`', '"', '\'', '「', '」')
+        .takeUnless { it.equals("null", true) }.orEmpty()
+    if (raw.isEmpty()) return ""
+    val safeTools = tools.map { it.safe() }
+    safeTools.firstOrNull { it.name == raw }?.let { return it.nameEn }
+    val noPrefix = raw.substringAfterLast('.').substringAfterLast(':')
+        .substringAfterLast('/')
+    val snake = noPrefix
+        .replace(Regex("([a-z0-9])([A-Z])"), "$1_$2")
+        .replace(Regex("[\\s\\-]+"), "_")
+        .lowercase().trim('_')
+        .replace(Regex("_+"), "_")
+    safeTools.firstOrNull { it.nameEn.lowercase() == snake }
+        ?.let { return it.nameEn }
+    val alias = mapOf(
+        "read_screen" to "screen", "current_screen" to "screen",
+        "screen_read" to "screen", "check_screen" to "screen",
+        "screenshot" to "screen", "screen_reader" to "screen",
+        "get_screen" to "screen", "view_screen" to "screen",
+        "list_tools" to "capability_list", "tools" to "capability_list",
+        "capabilities" to "capability_list",
+        "list_capabilities" to "capability_list",
+        "get_capabilities" to "capability_list",
+        "capability" to "capability_list",
+        "list_functions" to "capability_list",
+        "open_application" to "open_app", "launch_app" to "open_app",
+        "start_app" to "open_app",
+        "operate_app" to "app_operate", "app_operation" to "app_operate",
+        "reminder" to "set_reminder", "create_reminder" to "set_reminder",
+        "add_reminder" to "set_reminder",
+        "search" to "web_search", "websearch" to "web_search",
+        "search_web" to "web_search", "google_search" to "web_search",
+        "bing_search" to "web_search")
+    val target = alias[snake] ?: return ""
+    return if (safeTools.any { it.nameEn == target }) target else ""
+}
+
 /** 模型工具调用转回直达文本，走同一道执行闸门。识别不了返回 null。 */
 fun toolFromModelCall(tools: List<Tool>, rawNameEn: String, argsJson: String,
                       userText: String = ""): Pair<Tool, String>? {
-    val nameEn = rawNameEn.trim().takeUnless { it == "null" }.orEmpty()
+    // 用户明明问工具清单，模型却乱选 screen/幻觉名时改走真清单；
+    // 其余幻觉名先归一（大小写/驼峰/前缀/中文名/别名），对不上不执行。
+    val nameEn = if (isCapabilityListRequest(userText) &&
+        tools.any { it.safe().nameEn == "capability_list" })
+        "capability_list" else normalizeModelToolName(tools, rawNameEn)
     if (nameEn.isEmpty()) return null
     // 说「闹钟」不触发任何东西：模型想转成内部提醒也硬拦，不靠描述软约束
     if (nameEn == "set_reminder" && "闹钟" in userText) return null
@@ -177,13 +241,32 @@ fun toolFromModelCall(tools: List<Tool>, rawNameEn: String, argsJson: String,
             val day = when (offset) { 1 -> "明天"; 2 -> "后天"; else -> "" }
             "$repeatWord$day${hour}点${minute}分提醒我"
         }
+        // 当前屏幕：模型常只给工具名不给参数（空串/{}），
+        // 这不是「不认识的工具」，默认就是读当前屏幕
+        "screen" -> {
+            val raw = listOf("text", "query", "input", "action", "operation")
+                .firstNotNullOfOrNull {
+                    clean(a.cleanToolString(it), 200)
+                        .takeIf { v -> v.isNotEmpty() && v != "{}" }
+                }.orEmpty()
+            when (raw.lowercase()) {
+                "", "read", "check", "list", "screenshot", "screen",
+                "read_screen", "current_screen" -> "读当前屏幕"
+                else -> raw
+            }
+        }
+        "capability_list" -> "有什么工具"
         // 插件工具走通用形状：优先取 text/query/input 字段，没有就把参数原文交给插件自己解析
         // 浏览器自动化参数是结构化 JSON（selector/steps），原文直通不截断
         else -> if (nameEn.startsWith("browser_"))
             argsJson.trim().take(20000)
         else listOf("text", "query", "input")
             .firstNotNullOfOrNull { clean(a.cleanToolString(it), 2000).takeIf { s -> s.isNotEmpty() } }
+            // 空参数/{} 不是不认识：退回用户原话让工具自己解析，
+            // 不把 "{}" 当指令塞给工具（同 screen 空参数一类）
             ?: argsJson.trim().take(2000)
+                .takeUnless { it.isEmpty() || it == "{}" || it == "[]" }
+            ?: clean(userText, 2000)
     }
     if (text.isBlank() || text == "打开") return null
     return tool to text
@@ -882,6 +965,49 @@ class ReminderBootReceiver : BroadcastReceiver() {
 }
 
 /**
+ * 能力清单放核心工具，不放插件包：插件注册那一轮若为空，
+ * 问「有什么工具」也必须直达真清单，不能让模型在仅剩的
+ * 核心工具里乱选一个 screen 再报不认识。
+ */
+class CapabilityListTool : Tool {
+    override val name = "能力清单"
+    override val nameEn = "capability_list"
+    override val description = "列出当前已启用的工具和直达说法"
+    override val paramsSchema =
+        "{\"type\":\"object\",\"properties\":{\"text\":{\"type\":\"string\"}}}"
+    override val risk: Risk get() = Risk.SAFE
+    override fun match(t: String): Boolean = isCapabilityListRequest(t)
+    override fun describe(t: String): String = "列出当前工具"
+    override fun run(ctx: Context, t: String): ToolResult {
+        // 注册表整表为空（冷启动/首帧注册没跑完/注册失败）时当场补注册，
+        // 不拿仅剩核心工具冒充全部；已有清单但用户关了开关则尊重开关不重开。
+        if (com.xlm.aperiolite.core.PluginRegistry.manifests().isEmpty()) {
+            val hostCode = runCatching {
+                ctx.packageManager.getPackageInfo(ctx.packageName, 0)
+                    .longVersionCode.toInt()
+            }.getOrDefault(1)
+            runCatching { BuiltinPlugins.registerAll(ctx, hostCode) }
+        }
+        val core = defaultTools().map { it.safe() }
+            .filter { it.available() }
+        val plugins = com.xlm.aperiolite.core.PluginRegistry.activeTools()
+            .map { it.safe() }.filter { it.available() }
+        val all = (core + plugins).distinctBy { it.nameEn }
+        val names = all.map { it.name }
+        val pluginNote = if (plugins.isEmpty())
+            "\n插件包当前没有已启用工具（可能还没注册完或开关没开），" +
+                "上面只列核心工具，不冒充全部。"
+        else ""
+        return ToolResult(true, "当前已启用 " + names.size + " 个工具：\n" +
+            names.chunked(6).joinToString("\n") { it.joinToString("、") } +
+            pluginNote +
+            "\n直接说触发词就能用，如「搜索新闻」「打开微信」" +
+            "「查看附近的酒店」。纯聊天模型不会自己调用工具，" +
+            "直达说法照常用。")
+    }
+}
+
+/**
  * 当前屏幕：通道按需择优，不强制无障碍。
  * 虚拟屏/返回/回桌面：根 → Shizuku → 无障碍；
  * 读文字/按文字点击：无障碍最准，没开时根/Shizuku 读界面树兜底。
@@ -894,7 +1020,8 @@ class ScreenTool : Tool {
         "读当前屏幕、点击文字、打开/关闭虚拟屏接管、返回或回桌面" +
             "（通道自动择优：根/Shizuku/无障碍任一已授权即可）"
     override val paramsSchema =
-        "{\"type\":\"object\",\"properties\":{\"text\":{\"type\":\"string\"}},\"required\":[\"text\"]}"
+        "{\"type\":\"object\",\"properties\":{\"text\":{\"type\":\"string\"," +
+            "\"description\":\"读当前屏幕/点击某文字/返回/回桌面；不填默认读当前屏幕\"}}}"
     override val risk: Risk get() = Risk.CONFIRM
     private fun clickTarget(t: String): String? =
         Regex("^(?:点击|点一下|点)(.{1,30})$").find(t.trim())
@@ -1017,7 +1144,8 @@ class ScreenTool : Tool {
 }
 
 fun defaultTools(): List<Tool> =
-    listOf(OpenAppTool(), AppOperateTool(), ReminderTool(), ScreenTool())
+    listOf(OpenAppTool(), AppOperateTool(), ReminderTool(), ScreenTool(),
+        CapabilityListTool())
 
 /**
  * 工具执行统一入口（最后一道闸，界面漏判也不真执行）：

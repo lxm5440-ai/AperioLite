@@ -1253,6 +1253,10 @@ class MainActivity : ComponentActivity() {
         var memoryToDelete by mutableStateOf<MemoryItem?>(null)
         var showClearMemories by mutableStateOf(false)
         var notice by mutableStateOf("")
+        // 检查更新状态单独存：离开设置页再回来还看得到进度/结果，
+        // 不只靠 notice 胶囊（胶囊会自动消失）
+        var updateStatus by mutableStateOf("")
+        var updateChecking by mutableStateOf(false)
         // 提醒弹窗：关了到点只发普通通知，不全屏/不横幅弹窗
         var reminderPopupOn by mutableStateOf(store.reminderPopup)
         // 上下文占用：已用按当前区对话估算，上限只认当前模型
@@ -5334,9 +5338,11 @@ class MainActivity : ComponentActivity() {
             }
             // 内置插件首帧后注册，不挡启动；注册完刷新工具/能力清单
             LaunchedEffect(Unit) {
-                BuiltinPlugins.registerAll(this@MainActivity, 145)
+                // 注册异常不能静默吞掉整页包：明说并照样刷新清单
+                runCatching { BuiltinPlugins.registerAll(this@MainActivity, 145) }
+                    .onFailure { notice = "插件注册失败：" + (it.message ?: "未知错误") }
                 capabilityTick++
-                WorkflowTools.rescheduleAll(this@MainActivity)
+                runCatching { WorkflowTools.rescheduleAll(this@MainActivity) }
             }
             // 自动备份后台周期任务排期（长期不开应用也跑）；下面打开应用检查只作兜底
             LaunchedEffect(Unit) {
@@ -6117,50 +6123,79 @@ class MainActivity : ComponentActivity() {
         with(s) {
             SectionCard("版本与更新", "") {
             Row(verticalAlignment = Alignment.CenterVertically) {
-            Text("Aperio v0.53.97（172）", color = Ink, fontSize = 15.sp,
+            Text("Aperio v0.53.101（176）", color = Ink, fontSize = 15.sp,
                 modifier = Modifier.weight(1f))
-            Text("检查更新", color = Accent, fontSize = 14.sp,
+            Text(if (updateChecking) "检查中…" else "检查更新",
+                color = if (updateChecking) SubInk else Accent,
+                fontSize = 14.sp,
                 modifier = Modifier.clickable {
+                    if (updateChecking) {
+                        notice = "正在检查更新，等这次完再点"
+                        return@clickable
+                    }
                     // 增量更新：清单对得上只下差分包合成本地装，
-                    // 对不上自动整包；进度和结果都走 notice
+                    // 对不上自动整包；进度同时写卡片状态行和
+                    // notice 胶囊，点了立刻有反应，不再像没点
+                    updateChecking = true
+                    updateStatus = "正在检查更新…"
                     notice = "正在检查更新…"
                     Thread {
-                        val result = Updater.checkAndDownload(
-                            this@MainActivity) { msg ->
-                            runOnUiThread { notice = msg }
+                        // 线程里任何异常都变成明说失败：
+                        // 以前没兜底，线程死了界面毫无反应
+                        val result = try {
+                            Updater.checkAndDownload(
+                                this@MainActivity) { msg ->
+                                runOnUiThread {
+                                    updateStatus = msg; notice = msg
+                                }
+                            }
+                        } catch (e: Exception) {
+                            Updater.Result.Failed(
+                                "检查更新失败：" +
+                                    (e.message ?: e.javaClass.simpleName))
                         }
                         runOnUiThread {
-                            when (result) {
+                            updateChecking = false
+                            val text = when (result) {
                                 is Updater.Result.Latest ->
-                                    notice = "已是最新版 v" +
-                                        result.versionName
-                                is Updater.Result.Ready -> {
-                                    notice = "新版 v" +
-                                        result.versionName +
+                                    "已是最新版 v" + result.versionName
+                                is Updater.Result.Ready ->
+                                    "新版 v" + result.versionName +
                                         (if (result.viaPatch)
                                             " 已增量下载合成，"
                                         else " 已下载，") +
                                         "点安装覆盖即可"
+                                is Updater.Result.NewerNoManifest ->
+                                    "有新版 v" + result.versionName +
+                                        "，已打开构建页"
+                                is Updater.Result.Failed ->
+                                    result.message
+                            }
+                            updateStatus = text; notice = text
+                            if (result is Updater.Result.Ready) {
+                                try {
                                     Updater.install(
                                         this@MainActivity,
                                         result.apk)?.let {
-                                        notice = it
+                                        updateStatus = it; notice = it
                                     }
+                                } catch (e: Exception) {
+                                    val msg = "打不开系统安装器：" +
+                                        (e.message
+                                            ?: e.javaClass.simpleName)
+                                    updateStatus = msg; notice = msg
                                 }
-                                is Updater.Result
-                                    .NewerNoManifest -> {
-                                    notice = "有新版 v" +
-                                        result.versionName +
-                                        "，已打开构建页"
-                                    browserUrl =
-                                        "https://github.com/lxm5440-ai/AperioLite/actions"
-                                }
-                                is Updater.Result.Failed ->
-                                    notice = result.message
+                            } else if (result is
+                                Updater.Result.NewerNoManifest) {
+                                browserUrl =
+                                    "https://github.com/lxm5440-ai/AperioLite/actions"
                             }
                         }
                     }.start()
                 }.padding(horizontal = 8.dp, vertical = 6.dp))
+            }
+            if (updateStatus.isNotEmpty()) {
+                Text(updateStatus, color = SubInk, fontSize = 13.sp)
             }
             }
         }
@@ -7748,6 +7783,22 @@ class MainActivity : ComponentActivity() {
             // 脚本与包分区
             val settingsScripts: @Composable ColumnScope.() -> Unit = {
                             if (settingsSection == "scripts") {
+                                // 订阅 capabilityTick：注册完/开关变化后本页跟着刷新，
+                                // 不停在注册前的空清单（曾整页显示还没有脚本或包）
+                                capabilityTick
+                                // 进页时注册表还是空的就当场补注册一次再刷新
+                                LaunchedEffect(Unit) {
+                                    if (PluginRegistry.manifests().isEmpty()) {
+                                        runCatching {
+                                            BuiltinPlugins.registerAll(
+                                                this@MainActivity, 145)
+                                        }.onFailure {
+                                            notice = "插件注册失败：" +
+                                                (it.message ?: "未知错误")
+                                        }
+                                        capabilityTick++
+                                    }
+                                }
                                 // 脚本与包只在这里管：内置包 + 用户真代码插件
                                 val migrationNotice = store.scriptMigrationNotice
                                 if (migrationNotice.isNotEmpty()) {
@@ -12125,7 +12176,7 @@ class MainActivity : ComponentActivity() {
                                     ),
                                     "其他" to listOf(
                                         Triple("log", "日志", ""),
-                                        Triple("about", "关于", "v0.53.97")
+                                        Triple("about", "关于", "v0.53.101")
                                     )
                                 ).forEach { (group, rows) ->
                                   androidx.compose.runtime.key(group) {
@@ -15046,6 +15097,36 @@ class MainActivity : ComponentActivity() {
                 }
 
 
+                // notice 提示胶囊：全应用共用这一处渲染。
+                // 以前 notice 只赋值从不显示（300 处赋值零渲染），
+                // 点检查更新等操作看起来毫无反应；现在顶部浮出，
+                // 按长度自动消失，点一下立刻关，进度更新会续时。
+                if (notice.isNotEmpty()) {
+                    val shownNotice = notice
+                    LaunchedEffect(shownNotice) {
+                        kotlinx.coroutines.delay(
+                            (6000L + shownNotice.length * 80L)
+                                .coerceAtMost(15000L))
+                        if (notice == shownNotice) notice = ""
+                    }
+                    Box(
+                        Modifier.align(Alignment.TopCenter)
+                            .fillMaxWidth()
+                            .padding(horizontal = 24.dp)
+                            .padding(top = 104.dp),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Text(shownNotice, color = Color.White,
+                            fontSize = 13.sp,
+                            modifier = Modifier
+                                .shadow(6.dp, RoundedCornerShape(999.dp))
+                                .clip(RoundedCornerShape(999.dp))
+                                .background(Color(0xE62E3A4A))
+                                .clickable { notice = "" }
+                                .padding(horizontal = 16.dp,
+                                    vertical = 9.dp))
+                    }
+                }
                 // 语音/通话胶囊浮在对话页底部浮岛上方，不挡气泡流
                 if ((voiceListening || callActive) && !showSettings) {
                     Box(
