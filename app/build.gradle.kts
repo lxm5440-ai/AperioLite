@@ -3,7 +3,7 @@ android{namespace="com.xlm.aperiolite";compileSdk=35
  defaultConfig{applicationId="com.xlm.aperiolite";minSdk=28;targetSdk=34
   // 侧载无影响；上架前升 35 须真机过一遍 edge-to-edge 与前台服务类型，不盲升
   // 注意：versionCode/versionName 绝不能跟在 // 注释后面，会被整行吞掉（v0.53.113 踩过）
-  versionCode=197;versionName="0.53.122"
+  versionCode=200;versionName="0.53.125"
   // 只留中文+英文资源，砍掉各依赖库自带的其他语言包，减小包体积。
   // 注意：localeFilters 是 AGP 8.8 才有的 DSL，本仓 AGP 8.7.2+Gradle 8.9 用了 CI 直接失败
   //（v0.53.114 踩过）；升级 AGP 须连 Gradle 一起升（8.8 要 Gradle 8.10.2+），到时再换 localeFilters。
@@ -23,6 +23,31 @@ android{namespace="com.xlm.aperiolite";compileSdk=35
   resources{excludes+=setOf("META-INF/*.version","META-INF/LICENSE*",
    "META-INF/NOTICE*","META-INF/DEPENDENCIES")}}}
 kotlin{compilerOptions{jvmTarget.set(org.jetbrains.kotlin.gradle.dsl.JvmTarget.JVM_17)}}
+// 离线唤醒模型三件套在仓里存 gzip+base64 文本
+//（app/wake-kws-model/*.gz.b64），构建时解码进生成 assets 的
+// wake-kws/，与 tokens/keywords 同目录打包。
+// 原因：本仓推送通道只收 UTF-8 文本且请求体有大小上限，二进制
+// .onnx 直接进仓会被整包拒绝、纯 base64 整包推又超限（413）；
+// gzip+base64 解码后与官方模型逐字节一致（SHA-256 见
+// docs/wake-word-research.md），不依赖 CI 联网下载模型。
+val wakeKwsModelDir=layout.projectDirectory.dir("wake-kws-model")
+val wakeKwsGenDir=layout.buildDirectory.dir("generated/wakeKwsAssets")
+val decodeWakeKwsModel by tasks.registering{
+ inputs.dir(wakeKwsModelDir);outputs.dir(wakeKwsGenDir)
+ doLast{
+  val out=wakeKwsGenDir.get().dir("wake-kws").asFile;out.mkdirs()
+  for(name in listOf("encoder.int8.onnx","decoder.onnx","joiner.int8.onnx")){
+   val b64=wakeKwsModelDir.file("$name.gz.b64").asFile.readText()
+    .replace("\\s".toRegex(),"")
+   val gz=java.util.Base64.getDecoder().decode(b64)
+   java.util.zip.GZIPInputStream(gz.inputStream()).use{input->
+    out.resolve(name).outputStream().use{input.copyTo(it)}
+   }
+  }
+ }
+}
+android{sourceSets{getByName("main"){assets.srcDir(wakeKwsGenDir)}}}
+tasks.named("preBuild"){dependsOn(decodeWakeKwsModel)}
 dependencies{
  implementation(platform("androidx.compose:compose-bom:2025.02.00"))
  implementation("androidx.activity:activity-compose:1.10.1")
@@ -42,5 +67,11 @@ dependencies{
  implementation("com.google.mlkit:text-recognition-chinese:16.0.1")
  // 自动备份后台周期任务：长期不开应用也到期备份，打开应用检查只作兜底
  implementation("androidx.work:work-runtime-ktx:2.10.0")
+ // 离线唤醒 sherpa-onnx（官方 JitPack AAR，含 arm64 原生库；
+ // 模型 base64 存仓、构建解码进 assets 打包。用户 2026-12-17 改定装入，
+ // 包大小先不管、先稳再优化）
+ // 固定版本不跟 latest：升级须单独一版真机验唤醒，
+ // AAR 校验值记 docs/wake-word-research.md
+ implementation("com.github.k2-fsa.sherpa-onnx:sherpa-onnx:v2.0.4")
  testImplementation("junit:junit:4.13.2")
 }

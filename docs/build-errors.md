@@ -231,3 +231,26 @@
 - 修复 v0.53.115+190：退回 `defaultConfig{resConfigs("zh","en")}`（AGP 8.7.2 合法、效果相同，只留中英文资源），注释写明 localeFilters 要等升级 AGP 后再换。没顺手升 AGP：AGP 8.8 要 Gradle 8.10.2+，CI 现在 Gradle 8.9，单升 AGP 会换一种挂法；真要升须 AGP+Gradle+Kotlin 匹配表一起核、单独一版验。
 - 同类排查：全仓构建脚本（根/ app build.gradle.kts、settings、gradle.properties、CI workflow）逐项核对 DSL 年代——namespace/compileSdk35（AGP 8.7 支持）、packaging.jniLibs.useLegacyPackaging、resources.excludes、buildFeatures.compose、ndk.abiFilters、isMinifyEnabled/isShrinkResources、kotlin compilerOptions（Kotlin 2.1.21）均为当前版本合法 DSL，且 v0.53.103 已用同一套 CI 构建成功；localeFilters 是唯一超版本项，已清除（grep 全仓无残留调用，只剩注释/记录里的说明）。
 - 教训：外部修复包/新文档给的 DSL 换法，先核对本仓 AGP/Gradle/Kotlin 版本支不支持再抄；「已废弃」不等于「当前版本不能用」，废弃替代物往往要更高版本才有。构建脚本改动本地无 Gradle 时至少做版本对照+同类 grep，不能只看语法像对的。
+
+## v0.53.125 推送前拦截：离线唤醒 .onnx 二进制进不了仓（2026-12-17）
+- 现象：v0.53.124 起模型三件套 .onnx 直接放 assets/wake-kws/，
+  本仓推送通道（快照推送）只收 UTF-8 文本、整包校验，二进制
+  文件会让整次推送被拒（不是 CI 失败，是根本推不上去）。
+- 修复（同版 v0.53.125+200，构建前）：三件套转 gzip+base64 文本存
+  app/wake-kws-model/*.gz.b64，app/build.gradle.kts 新增
+  decodeWakeKwsModel 任务构建时解码进生成 assets 的 wake-kws/，
+  preBuild 依赖它；tokens/keywords 仍在 src assets。解码后
+  SHA-256 与官方模型逐字节一致，OfflineWakeTest 锁死三件套
+  哈希。不选 CI 联网下载模型：多一个网络失败点，gzip+base64 仓内
+  自包含更稳，代价仓体积 +约 7MB 文本。
+- 同类排查：全仓文件逐个 UTF-8 校验，除三件套 .onnx 外只有
+  tools/__pycache__/*.pyc（推送时排除，不进仓）和
+  .github/workflows/build.yml（推送通道不收 workflow，排除，
+  远端已有）。以后任何二进制资产（模型/.so/图片）进仓前先想
+  推送通道收不收：要么 base64 文本+构建解码，要么走依赖下载。
+- 续：纯 base64 整包快照 11.3MB 推送被 HTTP 413 拒（请求体
+  太大，用户已批准但没推成，远端无变化）。改 gzip+base64
+  （模型文本 7.4MB→5.5MB）并分两批推：先代码+decoder/joiner，
+  再 encoder 单文件；中间提交 CI 会因缺 encoder 失败，以最后
+  一批提交的 CI 为准。教训：快照整包大小要控制在约 5MB 内，
+  大文本资产分批推。

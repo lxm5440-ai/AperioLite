@@ -48,6 +48,19 @@ class WakeVadTest {
         assertTrue(triggered)
     }
 
+    @Test fun hangoverKeepsScoreAcrossSyllableGap() {
+        // 「小欧」字间停顿约 100ms：攒的分不散，第二个字
+        // 一到就触发；停顿太久（>hangover+衰减）照样散光
+        val w = WakeVad.Window()
+        assertFalse(w.feed(0.84, loud = true))
+        repeat(5) { assertFalse(w.feed(0.0, loud = false)) }
+        assertTrue(w.feed(0.84, loud = true))
+        val w2 = WakeVad.Window()
+        w2.feed(0.60, loud = true)
+        repeat(20) { w2.feed(0.0, loud = false) }
+        assertTrue(w2.score == 0.0)
+    }
+
     @Test fun silenceDecaysScore() {
         val w = WakeVad.Window()
         w.feed(0.60, loud = true)

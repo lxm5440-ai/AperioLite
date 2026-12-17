@@ -34,6 +34,7 @@ import android.speech.SpeechRecognizer
 import android.util.Log
 import java.util.concurrent.atomic.AtomicBoolean
 import androidx.core.app.NotificationCompat
+import com.xlm.aperiolite.core.AppExecutors
 import com.xlm.aperiolite.core.AudioSourceMemory
 import com.xlm.aperiolite.core.InternalIntent
 import com.xlm.aperiolite.core.PermissionGuard
@@ -44,9 +45,14 @@ import com.xlm.aperiolite.ui.MainActivity
 /**
  * 唤醒「小欧小欧」。
  *
- * 在线唤醒（用户 2026-12-17 定：离线唤醒不用了，不加原生库/模型）：
- * 待命本机 VAD 筛人声，确认识别走系统在线识别，要联网；
- * 断网明说不启动识别器，联网报错不记误触发惩罚。
+ * 离线唤醒待命（用户 2026-12-17 改定装入 sherpa-onnx，
+ * 包大小先不管、先稳再优化）：待命录音每帧喂本机流式
+ * 关键词模型（OfflineWake）边听边判，命中才唤醒——待命
+ * 阶段不联网、不启动系统识别器、没有提示音，根治在线
+ * 路线在真机上没完没了启动识别又失败的连环响。离线引擎
+ * 建不起来才退回旧待命（本机 VAD 筛人声+系统在线确认
+ * 识别，断网明说不启动识别器）。唤醒后听指令仍走底部窗
+ * 在线识别，通话/语音输入不动。
  * 待命按 AP1 的做法：AudioRecord(MIC) 本机听，不请求音频焦点、
  * 不切蓝牙通话通道，耳机放歌不受影响。只有听到有人说话
  * （音量门限），才短暂启动系统识别确认是不是唤醒词，
@@ -237,6 +243,9 @@ class WakeService : Service() {
     @Volatile private var standbySuppressUntil = 0L
     @Volatile private var lastWakeAt = 0L
     private var lastPartialHeard = ""
+    // 弱命中复核门：只剩尾音「欧」的临时文字闪一下不唤醒，
+    // 连续两次弱命中或最终结果才唤醒（见 WakeWordMatcher.score）
+    private val wakeHitGate = WakeWordMatcher.WakeHitGate()
     private var checkRetryCount = 0
     // 引擎报过语言不支持（12/13）后放宽语言参数并记住：
     // 只给偏好不硬指定，后续每轮直接放宽，不先失败一轮
@@ -376,6 +385,16 @@ class WakeService : Service() {
         if (!checking.get()) unmuteEarcon()
         // 预建识别器：喊唤醒词那一刻再建要等绑定，尾音都过去了
         ensureRecognizer()
+        // 离线唤醒引擎后台预载：模型加载别堵待命线程第一帧，
+        // 喊词时已经边听边判；失败只记账，待命自动退回在线
+        AppExecutors.launch("offline-wake-preload") {
+            val store = runCatching { Store(applicationContext) }
+                .getOrNull()
+            if (store?.wakeOfflineEnabled != false) {
+                OfflineWake.ensure(applicationContext,
+                    store?.wakeSensitivity ?: 1)
+            }
+        }
         // 已经在跑也重新拉一次待命：以前 running=true 就直接返回，
         // 待命线程死了/被惩罚挡住时用户再开开关、守护再拉都毫无反应。
         // 显式启动视为用户想用，清掉误触发惩罚和屏蔽期
@@ -466,6 +485,9 @@ class WakeService : Service() {
         runCatching { record?.stop() }
         destroyRecognizer()
         unmuteEarcon()
+        // 重置连离线引擎一起清：失败冷却清掉立刻重试，
+        // 下次待命重新建，不用等 10 分钟冷却
+        OfflineWake.resetAll()
         wakeLog("reset", "heldForCall=$standbyHeldForCall")
     }
 
@@ -760,6 +782,9 @@ class WakeService : Service() {
             }
             record = rec
             var triggered = false
+            var offlineTriggered = false
+            var offlineKeyword = ""
+            var offlineMode = false
             var readFailed = false
             var readErrorCode = 0
             try {
@@ -796,7 +821,14 @@ class WakeService : Service() {
                 // 灵敏度三档：低=门限抬高少误触发，高=门限降低小声也能喊。
                 // 每约 2 秒重读一次，设置里改完不用重启唤醒
                 var sensFactor = 1.0
+                var sensLevel = 1
                 var sensTick = 0
+                var offlineEnabled = true
+                // 离线把关门+前置缓冲：静默不喂模型省电，
+                // 开门先补喂约 600ms 缓冲不吃首字
+                val wakeGate = WakeVad.Gate()
+                val preRoll = WakeVad.PreRollRing(30)
+                var lastSuppressedSeen = OfflineWake.suppressedCount
                 while (running && !checking.get() && !standbyHeldForCall &&
                     gen == standbyGen &&
                     System.currentTimeMillis() >= standbySuppressUntil) {
@@ -813,19 +845,142 @@ class WakeService : Service() {
                             System.currentTimeMillis() >= standbySuppressUntil
                         break
                     }
-                    val frame = WakeVad.analyze(buf, n, rate)
-                    val rms = frame.rms
-                    // 门限比以前低一截（750→320 起）：正常说话不用喊。
-                    // 环境噪声自适应：安静时快降、嘈杂时慢升，不被歌声带跑
+                    // 灵敏度约每 2 秒重读（离线阈值/在线门限共用）：
+                    // 设置里改完不用重启唤醒
                     if (sensTick++ % 100 == 0) {
-                        sensFactor = when (runCatching {
-                            Store(this@WakeService).wakeSensitivity
-                        }.getOrDefault(1)) {
+                        val storeNow = runCatching {
+                            Store(this@WakeService)
+                        }.getOrNull()
+                        sensLevel = storeNow?.wakeSensitivity ?: 1
+                        offlineEnabled =
+                            storeNow?.wakeOfflineEnabled ?: true
+                        sensFactor = when (sensLevel) {
                             0 -> 1.45
                             2 -> 0.68
                             else -> 1.0
                         }
                     }
+                    // 离线待命优先（设置可切回旧在线待命）：
+                    // VAD 把关门开着才喂关键词模型边听边判，
+                    // 命中才唤醒，待命阶段绝不启动系统识别器——
+                    // 在线确认那条路在真机上没完没了启动又失败，
+                    // 这是根治点。引擎建不起来（原生库/模型故障）
+                    // 才落到下面旧 VAD+在线确认待命，不装聋。
+                    if (offlineEnabled &&
+                        OfflineWake.ensure(this@WakeService, sensLevel)) {
+                        if (!offlineMode) {
+                            offlineMode = true
+                            wakeLog("standby_offline_mode")
+                            main.post {
+                                updateStandbyNotice(
+                                    "离线唤醒待命，说「小欧小欧」")
+                            }
+                        }
+                        if (System.currentTimeMillis() < triggerBlankUntil) {
+                            // 播报尾音/提示音屏蔽期不喂帧并清流，
+                            // 不让自己的声音拼出唤醒词
+                            OfflineWake.resetStream()
+                            wakeGate.reset()
+                            preRoll.clear()
+                            continue
+                        }
+                        // 把关门判定：便宜特征先行，静默不喂模型
+                        val gateFrame = WakeVad.analyze(buf, n, rate)
+                        val gateThreshold = (maxOf(160.0,
+                            noiseFloor * 1.6).coerceAtMost(900.0)) *
+                            sensFactor
+                        noiseFloor = when {
+                            gateFrame.rms < noiseFloor ->
+                                noiseFloor * 0.92 + gateFrame.rms * 0.08
+                            gateFrame.rms < gateThreshold * 1.6 ->
+                                noiseFloor * 0.997 + gateFrame.rms * 0.003
+                            else -> noiseFloor * 0.9992 +
+                                gateFrame.rms * 0.0008
+                        }.coerceIn(40.0, 500.0)
+                        lastNoiseFloor = noiseFloor
+                        lastNoiseFloorAt = System.currentTimeMillis()
+                        val decision = wakeGate.feed(
+                            WakeVad.speechProbability(
+                                gateFrame, gateThreshold),
+                            gateFrame.rms,
+                            System.currentTimeMillis())
+                        var hit: String? = null
+                        when (decision) {
+                            WakeVad.Gate.Decision.SKIP -> preRoll.push(buf, n)
+                            WakeVad.Gate.Decision.CLOSE_RESET -> {
+                                OfflineWake.resetStream()
+                                preRoll.push(buf, n)
+                            }
+                            WakeVad.Gate.Decision.OPEN_FLUSH -> {
+                                // 先补喂开门前约 600ms，首字不丢
+                                for (f in preRoll.drain()) {
+                                    hit = OfflineWake.feed(f, f.size)
+                                    if (hit != null) break
+                                }
+                                if (hit == null) {
+                                    preRoll.push(buf, n)
+                                    hit = OfflineWake.feed(buf, n)
+                                }
+                            }
+                            WakeVad.Gate.Decision.FEED -> {
+                                preRoll.push(buf, n)
+                                hit = OfflineWake.feed(buf, n)
+                            }
+                        }
+                        if (hit != null) {
+                            if (checking.compareAndSet(false, true)) {
+                                if (running && gen == standbyGen &&
+                                    !standbyHeldForCall) {
+                                    triggered = true
+                                    offlineTriggered = true
+                                    offlineKeyword = hit
+                                    wakeLog("standby_offline_triggered",
+                                        "keyword=$hit gen=$gen")
+                                } else {
+                                    checking.compareAndSet(true, false)
+                                }
+                            }
+                            break
+                        }
+                        if (OfflineWake.suppressedCount >
+                            lastSuppressedSeen) {
+                            lastSuppressedSeen =
+                                OfflineWake.suppressedCount
+                            runCatching {
+                                Store(this@WakeService)
+                                    .incWakeOfflineSuppressed()
+                            }
+                        }
+                        continue
+                    } else if (offlineMode) {
+                        offlineMode = false
+                        wakeGate.reset()
+                        preRoll.clear()
+                        if (offlineEnabled) {
+                            runCatching {
+                                Store(this@WakeService)
+                                    .incWakeOfflineFallback()
+                            }
+                            wakeLog("standby_offline_fallback",
+                                "error=${OfflineWake.lastFailure}",
+                                warn = true)
+                            main.post {
+                                updateStandbyNotice(
+                                    "离线唤醒没起来，先用在线唤醒；" +
+                                        "通知栏点重置可重试离线")
+                            }
+                        } else {
+                            wakeLog("standby_offline_switched_off")
+                            main.post {
+                                updateStandbyNotice(
+                                    "在线唤醒待命，说「小欧小欧」")
+                            }
+                        }
+                    }
+                    val frame = WakeVad.analyze(buf, n, rate)
+                    val rms = frame.rms
+                    // 门限比以前低一截（750→320 起）：正常说话不用喊。
+                    // 环境噪声自适应：安静时快降、嘈杂时慢升，不被歌声带跑
                     val now = System.currentTimeMillis()
                     // 提示音/尾音屏蔽期：只读帧不计分、不抬底噪，
                     // 识别结束那声响完之前绝不自己触发自己
@@ -962,7 +1117,10 @@ class WakeService : Service() {
             // 两边同时占麦克风，识别会直接报错/听不到（麦有反应、AP 没反应）
             val restartPending = standbyRestartPending
             standbyRestartPending = false
-            if (triggered && running) main.post { checkWakeWord() }
+            if (triggered && running) main.post {
+                if (offlineTriggered) offlineWakeHit(offlineKeyword)
+                else checkWakeWord()
+            }
             else if (running && !checking.get()) {
                 thread = null
                 when {
@@ -1017,12 +1175,8 @@ class WakeService : Service() {
     /** 多候选里优先取命中唤醒词的那条（同等命中取最长，指令更全）。
      *  以前只看第一条：第一条没认出、第二条认出时虽判唤醒，
      *  交出去的却是第一条，指令被串错或整句当指令发。 */
-    private fun bestHeardText(bundle: Bundle?): String {
-        val candidates = heardCandidates(bundle).map { it.trim() }
-        return candidates.filter { isWakeWord(it) }
-            .maxByOrNull { it.length }
-            ?: candidates.firstOrNull().orEmpty()
-    }
+    private fun bestHeardText(bundle: Bundle?): String =
+        WakeWordMatcher.bestCandidate(heardCandidates(bundle))
 
     private fun anyWake(bundle: Bundle?): Boolean =
         heardCandidates(bundle).any { isWakeWord(it) }
@@ -1033,6 +1187,44 @@ class WakeService : Service() {
             getSystemService(NotificationManager::class.java)
                 .notify(NOTIFICATION_ID, buildStandbyNotice(text))
         }
+    }
+
+    /**
+     * 离线模型命中唤醒词：不走在线确认识别那一轮（没提示音、
+     * 不联网、不等引擎），直接弹底部窗听指令。指令仍走底部窗
+     * 在线识别；连着喊的指令若在窗起来前说完可能没听全，
+     * 喊完词稍停再说指令最稳（真机验收重点）。
+     */
+    private fun offlineWakeHit(keyword: String) {
+        if (!running) {
+            checking.compareAndSet(true, false)
+            wakeLog("offline_hit_abort", "reason=not_running", warn = true)
+            return
+        }
+        if (!checking.get()) {
+            wakeLog("offline_hit_abort",
+                "reason=already_finished", warn = true)
+            return
+        }
+        wokeThisCheck = true
+        wakePanelShown = false
+        runCatching { Store(this).incWakeOfflineHit(keyword) }
+        // 唤醒提示音（默认关，设置里开）：短响一声知道它
+        // 听见了；待命已停、屏蔽期盖着，不会自己触发自己
+        if (runCatching { Store(this).wakeHitToneEnabled }
+                .getOrDefault(false)) {
+            runCatching {
+                val tone = android.media.ToneGenerator(
+                    AudioManager.STREAM_MUSIC, 40)
+                tone.startTone(
+                    android.media.ToneGenerator.TONE_PROP_BEEP, 120)
+                main.postDelayed({ runCatching { tone.release() } },
+                    250L)
+            }
+        }
+        snapshotAudioRoute()
+        finishCheck(0)
+        wakeUpFinal(keyword.ifBlank { "小欧小欧" })
     }
 
     private fun checkWakeWord() {
@@ -1056,7 +1248,7 @@ class WakeService : Service() {
         lastSpeechActivityAt = checkStartedAt
         lastPartialHeard = ""
         checkRetryCount = 0
-        // 在线识别（离线唤醒已取消）：断网别启动识别器，
+        // 在线确认识别（离线引擎故障时的退回路）：断网别启动识别器，
         // 启动了也只会报错响提示音；明说没网，屏蔽几秒防环境声连环触发，
         // 网络回来马上喊就能用，不记误触发惩罚
         if (!VoiceInput.online(this)) {
@@ -1068,7 +1260,7 @@ class WakeService : Service() {
             // 同样等声音停顿再重新布防，连上网停顿后喊就能用
             awaitingQuietDip = true
             awaitingQuietDipSince = System.currentTimeMillis()
-            updateStandbyNotice("没网，唤醒要联网识别；连上网再喊「小欧小欧」")
+            updateStandbyNotice("离线唤醒没起来且没网，在线唤醒用不了；连上网或通知栏点重置重试离线")
             main.postDelayed({ startStandby() }, 300L)
             return
         }
@@ -1147,6 +1339,8 @@ class WakeService : Service() {
     private fun startCheckRound() {
         val round = ++recognizerRoundGen
         recognizerReady = false
+        // 新一轮/重试换流：弱命中计数清零，不带上一轮残音
+        wakeHitGate.reset()
         // 复用识别器实例：每轮销毁重建要重新绑定识别服务，
         // 喊完唤醒词它还没就绪，听到的只有尾音/静默
         // 按当前网络选引擎创建（VPN 优先谷歌、直连优先国内、
@@ -1348,7 +1542,12 @@ class WakeService : Service() {
                     speechBegan = true
                     lastSpeechActivityAt = System.currentTimeMillis()
                 }
-                if (!wokeThisCheck && anyWake(partialResults)) {
+                // 强命中（原字/连说两遍/尾音带指令）临时文字即唤醒；
+                // 弱命中（只剩尾音「欧」）要连续两次才唤醒，电视/
+                // 旁人说话闪出的单个「欧」不再误触发；最终结果
+                // 弱命中在 onResults 照常唤醒，不把真喊挡在外面
+                if (!wokeThisCheck &&
+                    wakeHitGate.feed(WakeWordMatcher.score(heard))) {
                     wokeThisCheck = true
                     wakeUpLive()
                 } else if (wokeThisCheck && wakePanelShown) {
@@ -1372,6 +1571,17 @@ class WakeService : Service() {
                 putExtra(RecognizerIntent.EXTRA_LANGUAGE_PREFERENCE, "zh-CN")
                 putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, true)
                 putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 5)
+                // 热词偏置（学 sherpa-onnx keywords boosting score：
+                // 给唤醒词加分，让它在识别候选里更容易胜出，首字
+                // 被启动延迟吃掉时也更容易补全成「小欧」）。
+                // API 33+ 的 EXTRA_BIASING_STRINGS，不支持的引擎
+                // 自动忽略；只在唤醒确认这一轮加，指令识别不加，
+                // 免得把指令往唤醒词上带偏
+                if (Build.VERSION.SDK_INT >= 33) {
+                    putStringArrayListExtra(
+                        RecognizerIntent.EXTRA_BIASING_STRINGS,
+                        arrayListOf("小欧", "小欧小欧", "小欧同学"))
+                }
                 // 不要 EXTRA_PREFER_OFFLINE：本机没下离线中文包时
                 // 识别会直接失败/无结果，且以前是静默失败——
                 // 麦克风有反应、AP 一点反应都没有就是这个。

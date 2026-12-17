@@ -15,9 +15,12 @@ import kotlin.math.sqrt
  *   300~3400Hz，低频轰鸣和高频电流声占比高的一看就不是人声；
  * - 峰值因数（peak/rms）：敲击/爆点峰值极高但不持续，因数过大降分；
  * - 过零率：人声在中间段，纯低音太低、嘶声太高。
- * 这不是神经网络 VAD（要带模型+运行时），是零依赖近似；
- * 离线唤醒已取消（用户 2026-12-17 定），确认识别走在线，
- * 路线见 docs/wake-word-research.md。
+ * 这不是神经网络 VAD，是零依赖近似。待命主路是离线
+ * sherpa-onnx 关键词模型（OfflineWake），本 VAD 两处用：
+ * ①离线待命的把关门（Gate）——静默/稳态噪声不喂模型
+ * 省电少误触发，有人声才开门并补喂前置缓冲不吃首字；
+ * ②离线引擎故障时退回待命的第一级。路线见
+ * docs/wake-word-research.md。
  */
 object WakeVad {
     data class Frame(
@@ -168,9 +171,17 @@ object WakeVad {
         // 没响过门限的稳态环境声攒再久也不进确认识别；
         // 真人声 rms 帧间起伏大，喊唤醒词总有几帧过门限。
         private var loudFrames = 0
+        // Hangover（学 Silero/TEN VAD 后处理：起始门限高、结束
+        // 门限低，语音帧后留一段不衰减的尾巴）：「小欧」两字间
+        // 的停顿/擦音帧概率掉下去时，旧版攒的分立刻开始散，
+        // 第二个字还没到分就散光。像人声的帧把 hangover 补满，
+        // 静默帧先消耗 hangover 再衰减；敲击单帧攒的分小，
+        // hangover 过后照样散掉，不给环境声开后门。
+        private var hangoverFrames = 0
 
         fun feed(probability: Double, loud: Boolean): Boolean {
             if (loud && probability >= 0.20) loudFrames++
+            if (probability >= 0.35) hangoverFrames = HANGOVER_FRAMES
             score = when {
                 probability >= 0.70 -> {
                     strongFrames++
@@ -182,6 +193,10 @@ object WakeVad {
                 }
                 probability >= 0.35 -> score + 0.5
                 probability >= 0.20 -> score + 0.18
+                hangoverFrames > 0 -> {
+                    hangoverFrames--
+                    score
+                }
                 else -> maxOf(0.0, score - 0.35)
             }
             // 分数封顶：环境声攒一晚上也不能攒出天文数字，
@@ -190,6 +205,7 @@ object WakeVad {
             if (score == 0.0) {
                 strongFrames = 0
                 loudFrames = 0
+                hangoverFrames = 0
             }
             // 快线：约 40~80ms 像人声就进确认，赶在「小欧」说完前
             // 启动识别；弱线：持续够响约 200ms 也进确认兜底，
@@ -202,10 +218,99 @@ object WakeVad {
             score = 0.0
             strongFrames = 0
             loudFrames = 0
+            hangoverFrames = 0
         }
 
         private companion object {
             const val WEAK_TRIGGER_SCORE = 5.0
+            // 6 帧 × 20ms = 120ms 字间停顿不散分
+            const val HANGOVER_FRAMES = 6
+        }
+    }
+
+
+    /**
+     * 离线 KWS 把关门（学 openWakeWord 的 VAD 并行门控 +
+     * 成熟唤醒的前置缓冲）：模型不必每帧都跑——静默和稳态
+     * 噪声帧不喂（省电、少误触发），判定有人声才开门，
+     * 调用方把开门前缓冲的约 600ms 音频先补喂进去，首字
+     * 不被门控吃掉；人声停后留 900ms 尾巴继续喂真帧，
+     * 给模型词后空白确认的时间（连喊指令也不截断）；
+     * 尾巴过完关门并清流，远隔的两段声音不拼成唤醒词。
+     * 门槛故意放宽（概率 0.35、rms 90）：把关只挡静默，
+     * 真假唤醒词仍由模型判，宁可多喂不可装聋。
+     */
+    class Gate {
+        enum class Decision { SKIP, OPEN_FLUSH, FEED, CLOSE_RESET }
+        private var open = false
+        private var lastSpeechAt = 0L
+        val isOpen: Boolean get() = open
+
+        fun feed(probability: Double, rms: Double,
+                 nowMs: Long): Decision {
+            val speech = probability >= 0.35 && rms >= 90.0
+            if (speech) {
+                lastSpeechAt = nowMs
+                if (!open) {
+                    open = true
+                    return Decision.OPEN_FLUSH
+                }
+                return Decision.FEED
+            }
+            if (open) {
+                if (nowMs - lastSpeechAt < HANGOVER_MS)
+                    return Decision.FEED
+                open = false
+                return Decision.CLOSE_RESET
+            }
+            return Decision.SKIP
+        }
+
+        fun reset() {
+            open = false
+            lastSpeechAt = 0L
+        }
+
+        private companion object {
+            const val HANGOVER_MS = 900L
+        }
+    }
+
+
+    /**
+     * 前置缓冲环形队列：固定容量帧环，满了覆盖最旧。
+     * 把关门开门时 drain 出开门前约 600ms 音频补喂模型，
+     * 首字不丢；不用 ArrayDeque 无界增长/逐帧分配节点。
+     * push 存副本（调用方帧缓冲会被下一帧覆写）。
+     */
+    class PreRollRing(private val capacityFrames: Int = 30) {
+        private val ring = arrayOfNulls<ShortArray>(capacityFrames)
+        private var head = 0
+        private var size = 0
+        val frameCount: Int get() = size
+
+        fun push(frame: ShortArray, n: Int) {
+            ring[head] = frame.copyOf(n)
+            head = (head + 1) % capacityFrames
+            if (size < capacityFrames) size++
+        }
+
+        /** 按时间顺序取出全部并清空。 */
+        fun drain(): List<ShortArray> {
+            if (size == 0) return emptyList()
+            val out = ArrayList<ShortArray>(size)
+            val start = (head - size + capacityFrames) % capacityFrames
+            for (i in 0 until size) {
+                ring[(start + i) % capacityFrames]?.let { out.add(it) }
+            }
+            clear()
+            return out
+        }
+
+        fun clear() {
+            ring.fill(null)
+            head = 0
+            size = 0
         }
     }
 

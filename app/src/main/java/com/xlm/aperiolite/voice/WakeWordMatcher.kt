@@ -47,7 +47,25 @@ object WakeWordMatcher {
         return Triple(count, hasExact, rest)
     }
 
-    fun isWakeWord(heard: String): Boolean {
+    fun isWakeWord(heard: String): Boolean = score(heard) > 0.0
+
+    /**
+     * 命中分级（学 sherpa-onnx 每关键词 boosting score + trigger
+     * threshold、openWakeWord threshold + trigger_level 的平衡法：
+     * 不是所有命中同等可信，不该同等速度触发）：
+     * - 1.00 原字句首（小欧/小欧同学/小欧欧）：强命中，临时文字
+     *   一出现就立刻唤醒，不等整句（低延迟）；
+     * - 0.95 连说两遍（同音任意组合）：强命中同上；
+     * - 0.80 尾音残段连着指令（欧小欧打开微信）：首字被识别
+     *   启动延迟吃掉的典型形态，强命中；
+     * - 0.55 只剩尾音（欧/欧欧/欧小欧/小欧小）：弱命中——电视/
+     *   旁人说话的临时文字也常闪出单个「欧」，旧版一闪就唤醒
+     *   是误触发来源。弱命中走 WakeHitGate 复核（连续两次
+     *   临时文字都弱命中、或最终结果确认才唤醒），对应 sherpa
+     *   的 num_trailing_blanks（词后要跟空白才确认触发）；
+     * - 0 同音字单次/句中出现/无关文本：不唤醒。
+     */
+    fun score(heard: String): Double {
         var text = clean(heard)
         // 句首语气词不挡唤醒（「嗯小欧小欧」「喂小欧」）
         while (text.isNotEmpty() && text[0] in "嗯啊喂嘿") text = text.drop(1)
@@ -56,14 +74,69 @@ object WakeWordMatcher {
         // 同音字单次绝不算——哪怕整句只有它（「小优」一个人名/
         // 日常词就会误唤醒，与文件头原则一致；旧版 count==1 且
         // 剩余为空就放行，把单次同音字也放了进来）。
-        if (count >= 2 || (count == 1 && hasExact)) return true
+        if (hasExact && count >= 1) return 1.0
+        if (count >= 2) return 0.95
         // 确认识别启动有延迟，第一个「小欧」常被吃掉，只听到尾巴。
         // 只剩尾音形态（欧/欧小欧等，见下）才算唤醒残段。
         if (text in setOf("欧", "鸥", "欧欧", "鸥鸥", "欧小欧", "小欧小")) {
-            return true
+            return 0.55
         }
         // 尾音形态后面连着指令（「欧小欧打开微信」「小欧小打开微信」）
-        return text.startsWith("欧小欧") || text.startsWith("小欧小")
+        if (text.startsWith("欧小欧") || text.startsWith("小欧小")) return 0.80
+        return 0.0
+    }
+
+    /** 强命中线：达到就不用复核、临时文字即唤醒。 */
+    const val STRONG_SCORE = 0.80
+
+    /**
+     * 多候选挑最佳（学 sherpa beam search max_active_paths 保留
+     * 多条假设、按分取胜，不只看第一条）：先比命中分，分同取
+     * 更长的（指令更全）；全没命中退回第一条供上层显示/判定。
+     */
+    fun bestCandidate(candidates: List<String>): String {
+        val cleaned = candidates.map { it.trim() }.filter { it.isNotEmpty() }
+        if (cleaned.isEmpty()) return ""
+        return cleaned.maxWithOrNull(
+            compareBy<String> { score(it) }.thenBy { it.length })
+            ?.takeIf { score(it) > 0.0 } ?: cleaned.first()
+    }
+
+    /**
+     * 弱命中复核门（纯逻辑）：强命中立刻放行；弱命中要连续
+     * [weakNeeded] 次临时文字都弱命中以上才放行，中间出现
+     * 不命中就清零重数（闪一下的「欧」不算）；最终结果
+     * （isFinal）弱命中直接放行——整句说完识别器已定稿，
+     * 不再等。每轮确认识别开始/重试换流时 reset（学
+     * openWakeWord/sherpa 命中后 reset stream 防残音重触发）。
+     */
+    class WakeHitGate(private val weakNeeded: Int = 2) {
+        private var weakStreak = 0
+
+        fun feed(score: Double, isFinal: Boolean = false): Boolean {
+            if (score >= STRONG_SCORE) {
+                weakStreak = 0
+                return true
+            }
+            if (score <= 0.0) {
+                weakStreak = 0
+                return false
+            }
+            if (isFinal) {
+                weakStreak = 0
+                return true
+            }
+            weakStreak++
+            if (weakStreak >= weakNeeded) {
+                weakStreak = 0
+                return true
+            }
+            return false
+        }
+
+        fun reset() {
+            weakStreak = 0
+        }
     }
 
     /** 连着唤醒词一起说（「小欧小欧打开抖音」）时去掉开头唤醒词，只留指令。

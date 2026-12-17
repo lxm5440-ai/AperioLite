@@ -1567,6 +1567,47 @@ class Store(ctx: Context) {
         get() = int("wake_sensitivity", 1).coerceIn(0, 2)
         set(v) { sp.edit().putInt("wake_sensitivity", v.coerceIn(0, 2)).apply() }
 
+    /** 离线唤醒计数（只记数字不记音频/正文）：真机调阈值
+     *  的数据闭环，设置页唤醒区显示。命中=离线模型真唤醒，
+     *  退回=离线引擎没起来切在线待命的次数。 */
+    val wakeOfflineHits: Int get() = int("wake_offline_hits", 0)
+    val wakeOfflineFallbacks: Int
+        get() = int("wake_offline_fallbacks", 0)
+    fun incWakeOfflineHit(keyword: String = "") {
+        sp.edit().putInt("wake_offline_hits",
+            wakeOfflineHits + 1)
+            .putLong("wake_last_hit_at", System.currentTimeMillis())
+            .putString("wake_last_keyword", keyword.take(16))
+            .apply()
+    }
+    val wakeLastHitAt: Long get() = long("wake_last_hit_at", 0L)
+    val wakeLastKeyword: String get() = str("wake_last_keyword", "")
+
+    /** 新旧唤醒切换：开=离线模型待命（默认），关=旧在线
+     *  确认待命。真机对比/离线异常时一键切回，不用等新版。 */
+    var wakeOfflineEnabled: Boolean
+        get() = bool("wake_offline_enabled", true)
+        set(v) {
+            sp.edit().putBoolean("wake_offline_enabled", v).apply()
+        }
+
+    /** 唤醒提示音：默认关（用户被提示音连环响折腾过）；
+     *  开了离线命中时短响一声，知道它听见了再说指令。 */
+    var wakeHitToneEnabled: Boolean
+        get() = bool("wake_hit_tone", false)
+        set(v) { sp.edit().putBoolean("wake_hit_tone", v).apply() }
+    fun incWakeOfflineFallback() {
+        sp.edit().putInt("wake_offline_fallbacks",
+            wakeOfflineFallbacks + 1).apply()
+    }
+    /** 三计数之三：命中后防重复窗压掉的次数。 */
+    val wakeOfflineSuppressed: Int
+        get() = int("wake_offline_suppressed", 0)
+    fun incWakeOfflineSuppressed() {
+        sp.edit().putInt("wake_offline_suppressed",
+            wakeOfflineSuppressed + 1).apply()
+    }
+
     /**
      * 云端中转统一走 GitHub。旧版本存的其它 provider 读到直接忽略，
      * 不迁移、不报错；写入也一律落成 github，旧配对码扫进来不会跑偏。

@@ -6,6 +6,9 @@
 # 本地模型 llama.cpp JNI（native 方法名不能改）
 -keep class net.ladenthin.llama.** { *; }
 
+# 离线唤醒 sherpa-onnx JNI（native 方法名/配置字段不能改）
+-keep class com.k2fsa.sherpa.onnx.** { *; }
+
 # Shizuku：通道里反射调 rikka.shizuku.Shizuku，只 keep 这个入口类；
 # provider 在库清单声明，AAPT2 生成规则会保留
 -keep class rikka.shizuku.Shizuku { *; }

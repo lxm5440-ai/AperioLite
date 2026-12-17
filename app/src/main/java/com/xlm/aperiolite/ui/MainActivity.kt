@@ -6843,9 +6843,66 @@ class MainActivity : ComponentActivity() {
                                 })
                             }
                             wakeSensitivityRow(s)
+                            // 新旧唤醒切换：离线异常/想对比时一键
+                            // 切回旧在线待命，约 2 秒内生效不用重启
+                            var wakeOfflineOn by remember(resumeTick) {
+                                mutableStateOf(store.wakeOfflineEnabled)
+                            }
+                            Row(verticalAlignment =
+                                Alignment.CenterVertically) {
+                                Column(Modifier.weight(1f)) {
+                                    Text("离线唤醒（新）", color = Ink,
+                                        fontSize = 15.sp)
+                                    Text(
+                                        if (wakeOfflineOn)
+                                            "本机模型待命，不联网不起识别器"
+                                        else
+                                            "已切旧在线待命，喊词走联网确认",
+                                        color = SubInk, fontSize = 12.sp)
+                                }
+                                CompactSwitch(checked = wakeOfflineOn,
+                                    onCheckedChange = { on ->
+                                        wakeOfflineOn = on
+                                        store.wakeOfflineEnabled = on
+                                    })
+                            }
+                            var wakeToneOn by remember(resumeTick) {
+                                mutableStateOf(store.wakeHitToneEnabled)
+                            }
+                            Row(verticalAlignment =
+                                Alignment.CenterVertically) {
+                                Text("唤醒提示音", color = Ink,
+                                    fontSize = 15.sp,
+                                    modifier = Modifier.weight(1f))
+                                CompactSwitch(checked = wakeToneOn,
+                                    onCheckedChange = { on ->
+                                        wakeToneOn = on
+                                        store.wakeHitToneEnabled = on
+                                    })
+                            }
+                            // 触发数据记录：调灵敏度看真数不靠体感
+                            val wakeStats = remember(resumeTick) {
+                                val last = store.wakeLastHitAt
+                                val lastText = if (last > 0L) {
+                                    " · 上次 " +
+                                        java.text.SimpleDateFormat(
+                                            "MM-dd HH:mm",
+                                            java.util.Locale.CHINA)
+                                            .format(java.util.Date(last)) +
+                                        "「" + store.wakeLastKeyword + "」"
+                                } else ""
+                                "离线已唤醒 " + store.wakeOfflineHits +
+                                    " 次 · 防重复压掉 " +
+                                    store.wakeOfflineSuppressed +
+                                    " 次 · 退回在线 " +
+                                    store.wakeOfflineFallbacks +
+                                    " 次" + lastText
+                            }
+                            Text(wakeStats, color = SubInk,
+                                fontSize = 12.sp)
                             // 待命听声时系统会一直显示麦克风指示点，先说清
                             // 不是偷听；通知栏「暂停唤醒」不用进应用就能关
-                            Text("在线识别要联网；待命本机听声会显示麦克风指示点，听到说话才联网识别，通知栏可暂停",
+                            Text("唤醒待命本机听声，会显示麦克风指示点；喊醒后听指令要联网，通知栏可暂停",
                                 color = SubInk, fontSize = 12.sp)
                             // Android 14 起全屏通知要手动授予：没开锁屏唤醒
                             // 可能弹不出来，给直达系统设置页的入口，回前台自动重检

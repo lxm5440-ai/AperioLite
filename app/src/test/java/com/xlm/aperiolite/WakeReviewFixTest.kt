@@ -57,6 +57,44 @@ class WakeReviewFixTest {
             WakeWordMatcher.stripWakePrefix("小欧：打开微信"))
     }
 
+    @Test fun wakeScoreTiersAndWeakHitGate() {
+        // 强命中：原字/连说两遍/尾音带指令，临时文字即唤醒
+        assertTrue(WakeWordMatcher.score("小欧打开微信") >=
+            WakeWordMatcher.STRONG_SCORE)
+        assertTrue(WakeWordMatcher.score("小优小优") >=
+            WakeWordMatcher.STRONG_SCORE)
+        assertTrue(WakeWordMatcher.score("欧小欧打开微信") >=
+            WakeWordMatcher.STRONG_SCORE)
+        // 弱命中：只剩尾音；不命中：同音单次/句中
+        assertTrue(WakeWordMatcher.score("欧") in 0.01..0.79)
+        assertTrue(WakeWordMatcher.score("小优") == 0.0)
+        assertTrue(WakeWordMatcher.score("我想小欧") == 0.0)
+        // 弱命中复核：闪一次不唤醒，连续两次唤醒，
+        // 中间断掉重数，最终结果弱命中直接唤醒
+        val gate = WakeWordMatcher.WakeHitGate()
+        assertFalse(gate.feed(0.55))
+        assertFalse(gate.feed(0.0))
+        assertFalse(gate.feed(0.55))
+        assertTrue(gate.feed(0.55))
+        assertTrue(gate.feed(1.0))
+        assertTrue(gate.feed(0.55, isFinal = true))
+        gate.reset()
+        assertFalse(gate.feed(0.55))
+    }
+
+    @Test fun bestCandidatePicksHighestScoreThenLongest() {
+        // 多候选按命中分取胜，不只看第一条
+        assertEquals("小欧打开微信", WakeWordMatcher.bestCandidate(
+            listOf("小优打开微信", "欧", "小欧打开微信")))
+        // 分同取更长的（指令更全）
+        assertEquals("小欧打开微信", WakeWordMatcher.bestCandidate(
+            listOf("小欧", "小欧打开微信")))
+        // 全没命中退回第一条
+        assertEquals("今天天气", WakeWordMatcher.bestCandidate(
+            listOf("今天天气", "明天天气")))
+        assertEquals("", WakeWordMatcher.bestCandidate(emptyList()))
+    }
+
     @Test fun unmuteWhenStreamVolumeReadsZeroAfterMute() {
         // ADJUST_MUTE 后 getStreamVolume 返回 0 的机型：必须能恢复
         assertTrue(WakeEarconMuteManager.shouldRestoreMute(
