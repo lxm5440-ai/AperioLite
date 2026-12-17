@@ -215,6 +215,8 @@ object DeviceLink {
                     .ifEmpty { "连接失败（" + resp.code + "）" }
                 if (o.optString("id").isEmpty())
                     return false to "对方没报设备编号，连接未完成"
+                if (o.optString("id") == store.deviceId)
+                    return false to "对方报的编号和本机一样，连接未完成"
                 val peer = PeerDevice(
                     o.optString("id"),
                     o.optString("name").ifEmpty { "对方设备" },
@@ -430,6 +432,12 @@ object DeviceLink {
                 if (body.contentLength() > MAX_FILE_BYTES)
                     return false to "文件超过 50MB，未下载"
                 val dir = receivedDir(ctx)
+                // 接收目录总配额（与 NodeServer 上传共用 500MB）
+                val used = dir.listFiles()?.sumOf { it.length() } ?: 0L
+                if (used + maxOf(body.contentLength(), 0L) >
+                    500L * 1024 * 1024)
+                    return false to "接收目录已满（配额 500MB），" +
+                        "先清理旧文件，未下载"
                 val dest = uniqueFile(dir, safeName(name))
                 var total = 0L
                 body.byteStream().use { input ->
@@ -622,8 +630,14 @@ object DeviceLink {
         val theirFav = data.optJSONArray("favorites")?.let { a ->
             (0 until a.length()).mapNotNull { a.opt(it) as? String }
         } ?: emptyList()
-        val mergedFav = (myFav + theirFav).distinct().takeLast(200)
-        store.saveFavorites(mergedFav)
+        // 本机收藏一条不挤掉：以前合并后 takeLast(200)，
+        // 对方塞满时本机靠前的收藏被悄悄挤没。先保本机，
+        // 对方新增只填剩余名额。
+        val mySet = myFav.toSet()
+        val room = (200 - myFav.size).coerceAtLeast(0)
+        val mergedFav = myFav + theirFav
+            .filter { it !in mySet }.distinct().take(room)
+        if (mergedFav.size != myFav.size) store.saveFavorites(mergedFav)
         val mySc = store.loadShortcuts()
         val known = mySc.map { it.kind + "|" + it.target + "|" + it.title }
             .toSet()
@@ -643,8 +657,10 @@ object DeviceLink {
             }
         } ?: emptyList()
         // 快捷总数封顶：同步权限的设备也不能一次塞几千条进来
+        val knownIds = mySc.map { it.id }.toSet()
         val added = theirSc.filter {
-            (it.kind + "|" + it.target + "|" + it.title) !in known
+            (it.kind + "|" + it.target + "|" + it.title) !in known &&
+                it.id !in knownIds
         }.distinctBy { it.id }
             .take((100 - mySc.size).coerceAtLeast(0))
         if (added.isNotEmpty()) store.saveShortcuts(mySc + added)
@@ -653,6 +669,9 @@ object DeviceLink {
 
     // ---------- 本机执行（服务端调用） ----------
     @Volatile private var ringing: Ringtone? = null
+    private val notifySeq =
+        java.util.concurrent.atomic.AtomicInteger(
+            (System.currentTimeMillis() % 100000).toInt() + 100000)
 
     /** 发通知，返回是否真发出去（没权限/开关关着返回 false）。 */
     fun notify(ctx: Context, title: String, text: String): Boolean {
@@ -681,7 +700,9 @@ object DeviceLink {
             if (Build.VERSION.SDK_INT >= 26 &&
                 nm.getNotificationChannel("ap2_device")?.importance ==
                     NotificationManager.IMPORTANCE_NONE) return false
-            nm.notify((System.currentTimeMillis() % 100000).toInt(), n)
+            // 通知 id 全局递增不撞：以前按毫秒取模，
+            // 同一时刻两条通知互相覆盖
+            nm.notify(notifySeq.incrementAndGet(), n)
             true
         } catch (_: Exception) { false }
     }
@@ -825,8 +846,8 @@ object DeviceLink {
                                 else false to "已发播放键，" +
                                     "但对方没开始播放，未确认"
                             }
-                            else -> true to "已发送媒体控制到对方" +
-                                "（切歌/停止效果未确认）"
+                            else -> false to "已发送媒体控制到对方，" +
+                                "但切歌/停止效果未确认"
                         }
                     }
                 }
@@ -855,8 +876,12 @@ object DeviceLink {
                     else false to "对方响铃失败（可能静音/勿扰）"
                 }
                 "ring-stop" -> {
+                    val was = ringing
                     ringing?.stop(); ringing = null
-                    true to "对方已停响铃"
+                    if (was == null) false to "对方本来没在响铃"
+                    else if (was.isPlaying)
+                        false to "已发停响铃，但对方还在响，未确认停下"
+                    else true to "对方已停响铃"
                 }
                 "open-app" -> {
                     val q = text.trim()
@@ -904,10 +929,10 @@ object DeviceLink {
                                     Intent.FLAG_ACTIVITY_NEW_TASK)
                                 ctx.startActivity(intent)
                                 // 后台启动可能被系统拦截，查不到
-                                // 是否真显示，明说并报实际应用名
-                                true to "已发出打开「" + labelOf(pkg) +
-                                    "」的指令（对方在后台时系统可能" +
-                                    "拦截，未确认已显示）"
+                                // 是否真显示：未确认就不报成功
+                                false to "已发出打开「" + labelOf(pkg) +
+                                    "」的指令，但未确认已显示" +
+                                    "（对方在后台时系统可能拦截）"
                             }
                         }
                     }
@@ -920,8 +945,8 @@ object DeviceLink {
                         MuseRelay.locked {
                             val arr = store.loadNodeInbox()
                             arr.put(JSONObject()
-                                .put("id", System.currentTimeMillis()
-                                    .toString() + "-dev")
+                                .put("id", java.util.UUID.randomUUID()
+                                    .toString())
                                 .put("type", "cmd")
                                 .put("text", text.take(2000))
                                 .put("status", "待处理")
@@ -980,17 +1005,25 @@ object DeviceLink {
             .trim('.', ' ').ifEmpty { "ap2-file" }
     }
 
+    /**
+     * 原子占名：createNewFile 抢到才算自己的，并发同名
+     * 不会选到同一文件互相覆盖。返回的文件已存在（空文件），
+     * 调用方直接写/改名覆盖它即可。
+     */
     fun uniqueFile(dir: File, name: String): File {
-        var f = File(dir, name)
-        if (!f.exists()) return f
+        dir.mkdirs()
         val dot = name.lastIndexOf('.')
         val stem = if (dot > 0) name.substring(0, dot) else name
         val ext = if (dot > 0) name.substring(dot) else ""
-        var i = 1
-        while (f.exists()) {
-            f = File(dir, stem + " (" + i + ")" + ext); i++
+        var i = 0
+        while (true) {
+            val f = if (i == 0) File(dir, name)
+                else File(dir, stem + " (" + i + ")" + ext)
+            if (runCatching { f.createNewFile() }.getOrDefault(false))
+                return f
+            i++
+            if (i > 10000) return f
         }
-        return f
     }
 
     /** 收到的文件再导出一份到系统下载/Aperio互连，用户在文件管理器能直接看到。 */

@@ -214,3 +214,13 @@
   ④给函数在 lambda 参数后面再加参数（stream），所有尾随 lambda
   调用点都要改具名，否则静默绑错参数。本地桩编译掩盖不了这四类，
   以后大改后先本地真依赖全仓实编再推。
+
+## v0.53.113 版本号被 // 注释吞掉（2026-12-17，Gemini P0/P1 包指出，本地核实属实）
+- `app/build.gradle.kts` 第 3 行：`targetSdk=34 // 注释...;versionCode=188;versionName="0.53.113"`，
+  // 后整行都是注释，versionCode/versionName 实际没写进 defaultConfig。
+  照此构建版本号丢失（默认 versionCode=1），覆盖安装会被判降级装不上，
+  增量更新也对不上。本地 grep 能搜到字面量，容易误判已升版。
+- 修复 v0.53.114+189：注释单独成行，versionCode/versionName 独立一行，
+  并留警示注释；resConfigs 换 androidResources{localeFilters}。
+- 教训：升版后核对版本号不能只 grep 字面量，要看它在不在注释里；
+  一行多语句的 build.gradle.kts 里绝不在语句中间写 // 注释。

@@ -92,15 +92,28 @@ import java.io.IOException
 import java.util.concurrent.TimeUnit
 import com.xlm.aperiolite.voice.WakeService
 import com.xlm.aperiolite.voice.HeardText
+import com.xlm.aperiolite.voice.VoiceInput
 import kotlin.math.abs
 import kotlin.math.max
 import kotlin.math.min
+
+/** 光点拖到屏幕中松手自动圈选的区域判定（纯逻辑，可单测）。
+ *  横向中间 20%–80%、纵向 15%–80% 才算；贴边挪位置、
+ *  底部取消区、顶部状态栏附近都不触发，免得正常拖动误进圈选。 */
+object CircleDropLogic {
+    fun isInZone(rawX: Float, rawY: Float, screenW: Int, screenH: Int): Boolean {
+        if (screenW <= 0 || screenH <= 0) return false
+        return rawX >= screenW * 0.20f && rawX <= screenW * 0.80f &&
+            rawY >= screenH * 0.15f && rawY <= screenH * 0.80f
+    }
+}
 
 /**
  * 流光玻璃悬浮光点，三段状态：
  * 贴边半隐藏（只露一小条）→ 点一下弹出完整小光点 → 再点打开小窗。
  * 小窗可收回边缘；不操作自动贴边。拖动时底部出现取消区，拖进去松手隐藏，
  * 之后可从通知或设置重新开启。长按说话，任务状态在小窗里看。
+ * 把光点拖到屏幕中间松手，直接进圈选翻译/搜索（拖动中顶部有提示）。
  */
 class FloatingDotService : Service() {
     private enum class Mode { EDGE, DOT, PANEL, WAKE, CALL }
@@ -116,6 +129,7 @@ class FloatingDotService : Service() {
     private var chatScroll: ScrollView? = null
     private var inputView: EditText? = null
     private var cancelZone: TextView? = null
+    private var circleHint: TextView? = null
     private var params: WindowManager.LayoutParams? = null
     private var cancelParams: WindowManager.LayoutParams? = null
     private var mode = Mode.EDGE
@@ -124,6 +138,8 @@ class FloatingDotService : Service() {
     private var appForeground = false
     private var animator: ValueAnimator? = null
     private var recognizer: SpeechRecognizer? = null
+    // 本实例识别引擎包名：失败/成功记账传它，不靠全局猜
+    private var recognizerEngine: String? = null
     private var listening = false
     private var listenGen = 0
     private var lastListenPartial = ""
@@ -239,9 +255,12 @@ class FloatingDotService : Service() {
                     if (mode != Mode.CALL) stopListening()
                     root?.visibility = View.GONE
                     hideCancelZone()
+                    hideCircleHint()
                 }
             } else {
                 root?.visibility = View.VISIBLE
+                // 切回后台立刻刷真实状态，不显示切走前的旧状态
+                refreshStatus()
                 when {
                     mode == Mode.CALL -> showCallSheet()
                     // 回后台先贴边半隐藏，不挡当前应用；唤醒窗展开中不收
@@ -1311,6 +1330,7 @@ class FloatingDotService : Service() {
         var moved = false
         var longPressed = false
         var inCancel = false
+        var inCircleDrop = false
         val longPress = Runnable {
             longPressed = true
             if (!fromPanel) {
@@ -1325,6 +1345,7 @@ class FloatingDotService : Service() {
                     downRawX = e.rawX; downRawY = e.rawY
                     startX = lp.x; startY = lp.y
                     moved = false; longPressed = false; inCancel = false
+                    inCircleDrop = false
                     handler.removeCallbacks(idleRunnable)
                     animator?.cancel()
                     if (!fromPanel) handler.postDelayed(longPress, 480)
@@ -1355,14 +1376,27 @@ class FloatingDotService : Service() {
                         root?.let { runCatching { wm?.updateViewLayout(it, lp) } }
                         inCancel = isInCancelZone(e.rawX, e.rawY)
                         updateCancelZone(inCancel)
+                        // 拖到屏幕中间：松手自动圈选。长按已进语音、
+                        // 正在听、小窗拖动、取消区里都不触发
+                        inCircleDrop = !fromPanel && !longPressed &&
+                            !listening && !inCancel &&
+                            CircleDropLogic.isInZone(
+                                e.rawX, e.rawY, screenW, screenH)
+                        updateCircleHint(inCircleDrop)
                     }
                     true
                 }
                 MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
                     handler.removeCallbacks(longPress)
                     hideCancelZone()
+                    hideCircleHint()
                     if (e.actionMasked == MotionEvent.ACTION_UP && moved && inCancel) {
                         hideByDragCancel()
+                        return@setOnTouchListener true
+                    }
+                    if (e.actionMasked == MotionEvent.ACTION_UP && moved &&
+                        inCircleDrop) {
+                        startCircleFromDrop(lp)
                         return@setOnTouchListener true
                     }
                     if (!moved && !longPressed &&
@@ -1462,6 +1496,61 @@ class FloatingDotService : Service() {
         cancelZone?.let { runCatching { wm?.removeView(it) } }
         cancelZone = null
         cancelParams = null
+    }
+
+    // ---------- 拖到屏幕中：松手自动圈选 ----------
+    /** 拖进中间区域时顶部出提示，拖出/松手就消失，不挡手指。 */
+    private fun updateCircleHint(show: Boolean) {
+        if (!show) { hideCircleHint(); return }
+        if (circleHint != null) return
+        val manager = wm ?: return
+        val view = TextView(this).apply {
+            text = "◎ 松手圈选"
+            gravity = Gravity.CENTER
+            setTextColor(Color.WHITE)
+            textSize = 14f
+            typeface = Typeface.DEFAULT_BOLD
+            setPadding(dp(18), dp(9), dp(18), dp(9))
+            background = GradientDrawable().apply {
+                cornerRadius = dp(22).toFloat()
+                setColor(Color.argb(225, 52, 120, 198))
+                setStroke(max(1, dp(1)), Color.argb(210, 255, 255, 255))
+            }
+        }
+        val lp = WindowManager.LayoutParams(
+            WindowManager.LayoutParams.WRAP_CONTENT,
+            WindowManager.LayoutParams.WRAP_CONTENT,
+            WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
+            WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
+                WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE or
+                WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS,
+            PixelFormat.TRANSLUCENT
+        ).apply {
+            gravity = Gravity.TOP or Gravity.CENTER_HORIZONTAL
+            y = dp(56)
+        }
+        circleHint = view
+        runCatching { manager.addView(view, lp) }
+            .onFailure { circleHint = null }
+    }
+
+    private fun hideCircleHint() {
+        circleHint?.let { runCatching { wm?.removeView(it) } }
+        circleHint = null
+    }
+
+    /** 中间松手：先收回贴边免得光点被截进画面，再进圈选；
+     *  进不去（没悬浮窗权限等）明说，不假装开了。 */
+    private fun startCircleFromDrop(lp: WindowManager.LayoutParams) {
+        sideRight = lp.x + lp.width / 2 >= screenW / 2
+        anchorY = clampY(lp.y, edgeH)
+        saveAnchor()
+        showEdge(animated = true)
+        handler.postDelayed({
+            if (destroyed) return@postDelayed
+            val (ok, msg) = CircleTranslateService.start(this)
+            if (!ok) { showPanel(); setBody(msg) }
+        }, 450)
     }
 
     /** 拖到取消区松手：隐藏光点，发通知，点通知或去设置可重新开启。 */
@@ -1902,7 +1991,7 @@ class FloatingDotService : Service() {
                         if (gen != wakeGen || destroyed) return@post
                         wakeAnswer?.text = if (FakeToolCallGuard
                                 .looksLike(snapshot, clean))
-                            FakeToolCallGuard.replacement
+                            FakeToolCallGuard.replacementFor(snapshot)
                         else snapshot
                     }
                 },
@@ -1913,7 +2002,7 @@ class FloatingDotService : Service() {
                         finishWake(gen, clean, when {
                             text.isEmpty() -> "本地模型没返回内容，换个说法再试。"
                             FakeToolCallGuard.looksLike(text, clean) ->
-                                FakeToolCallGuard.replacement
+                                FakeToolCallGuard.replacementFor(text)
                             else -> text
                         })
                     }
@@ -2141,7 +2230,7 @@ class FloatingDotService : Service() {
                             content.isBlank() ->
                                 "模型没返回内容，换个说法或检查模型配置。"
                             FakeToolCallGuard.looksLike(content, clean) ->
-                                FakeToolCallGuard.replacement
+                                FakeToolCallGuard.replacementFor(content)
                             else -> content.trim()
                         }
                     }
@@ -2262,7 +2351,7 @@ class FloatingDotService : Service() {
         if (listening) {
             listenGen++
             runCatching { recognizer?.cancel() }
-            runCatching { recognizer?.destroy() }; recognizer = null
+            runCatching { recognizer?.destroy() }; recognizer = null; recognizerEngine = null
         }
         listening = true
         lastListenPartial = ""
@@ -2275,9 +2364,20 @@ class FloatingDotService : Service() {
         val myGen = ++listenGen
         // 复用识别器实例：每轮销毁重建要重新绑定，点说话后迟迟没反应；
         // 只有识别忙才销毁。唤醒确认刚取消的识别也留 250ms 让麦克风释放
+        // 按当前网络选引擎（VPN 优先谷歌、直连优先国内、
+        // 刚联网失败的排最后），和唤醒/通话同一套选择；
+        // 复用实例绑的引擎与当前选择不一致（VPN 开关/失败
+        // 冷却）就销毁重建，不然一直绑着连不上的那家
+        val wantEngine = VoiceInput.chosenEnginePkg(this)
+        if (recognizer != null && wantEngine != null &&
+            recognizerEngine != wantEngine) {
+            runCatching { recognizer?.destroy() }
+            recognizer = null; recognizerEngine = null
+        }
         val sr = recognizer ?: try {
-            SpeechRecognizer.createSpeechRecognizer(this)
-                .also { recognizer = it }
+            VoiceInput.createRecognizer(this).also {
+                recognizer = it.first; recognizerEngine = it.second
+            }.first
         } catch (_: Exception) {
             listening = false
             if (confirm) {
@@ -2298,6 +2398,7 @@ class FloatingDotService : Service() {
             scheduleIdle()
             return
         }
+        val roundEngine = recognizerEngine
         sr.setRecognitionListener(object : RecognitionListener {
             override fun onReadyForSpeech(params: Bundle?) {}
             override fun onBeginningOfSpeech() {}
@@ -2307,9 +2408,11 @@ class FloatingDotService : Service() {
             override fun onError(error: Int) {
                 if (myGen != listenGen) return
                 listening = false
+                // 联网失败记账：自动重试重建时换一家引擎
+                VoiceInput.noteFailure(this@FloatingDotService, error, roundEngine)
                 // 每轮结束就销毁识别器释放麦克风/会话：复用已取消的
                 // 实例下一轮常报忙/客户端错，就是再喊没反应的来源之一
-                runCatching { recognizer?.destroy() }; recognizer = null
+                runCatching { recognizer?.destroy() }; recognizer = null; recognizerEngine = null
                 // 临时文字已有了就当结果，不让用户重说
                 val partial = lastListenPartial.trim()
                 if (partial.isNotEmpty()) {
@@ -2321,13 +2424,17 @@ class FloatingDotService : Service() {
                 val retryable = error == SpeechRecognizer.ERROR_AUDIO ||
                     error == SpeechRecognizer.ERROR_RECOGNIZER_BUSY ||
                     error == SpeechRecognizer.ERROR_CLIENT
-                if (retryable && (wake || confirm) && wakeRetryLeft > 0) {
+                // 联网抖动也自动重试一次（在线识别，离线已取消）：
+                // 网络刚断又回来时不用用户重喊；真断网重试用完就明说
+                val onlineRetry = VoiceInput.isOnlineError(error)
+                if ((retryable || onlineRetry) && (wake || confirm) &&
+                    wakeRetryLeft > 0) {
                     val nextRetry = wakeRetryLeft - 1
                     handler.postDelayed({
                         if (!destroyed && myGen == listenGen &&
                             mode == Mode.WAKE) startListening(
                             wake = true, retry = nextRetry, confirm = confirm)
-                    }, 180L)
+                    }, if (onlineRetry) 600L else 180L)
                     return
                 }
                 val msg = when (error) {
@@ -2365,7 +2472,8 @@ class FloatingDotService : Service() {
             override fun onResults(results: Bundle?) {
                 if (myGen != listenGen) return
                 listening = false
-                runCatching { recognizer?.destroy() }; recognizer = null
+                VoiceInput.noteSuccess(this@FloatingDotService, roundEngine)
+                runCatching { recognizer?.destroy() }; recognizer = null; recognizerEngine = null
                 val text = HeardText.pickBest(
                     results?.getStringArrayList(
                         SpeechRecognizer.RESULTS_RECOGNITION) ?: emptyList(),
@@ -2405,6 +2513,8 @@ class FloatingDotService : Service() {
                         putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL,
                             RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
                         putExtra(RecognizerIntent.EXTRA_LANGUAGE, "zh-CN")
+                        putExtra(RecognizerIntent
+                            .EXTRA_LANGUAGE_PREFERENCE, "zh-CN")
                         putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, true)
                         putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 5)
                         // 说完停顿约 0.9 秒收尾，不等系统长静默（迟钝感来源）
@@ -2420,7 +2530,7 @@ class FloatingDotService : Service() {
             }.onFailure {
                 if (myGen == listenGen) {
                     listening = false
-                    runCatching { recognizer?.destroy() }; recognizer = null
+                    runCatching { recognizer?.destroy() }; recognizer = null; recognizerEngine = null
                     if (wakeConfirmListening) {
                         wakeMode = false; wakeConfirmListening = false
                         wakeAnswer?.text = (wakeAnswer?.text?.toString() ?: "") +
@@ -2510,7 +2620,7 @@ class FloatingDotService : Service() {
         listening = false
         wakeConfirmListening = false
         runCatching { recognizer?.cancel() }
-        runCatching { recognizer?.destroy() }; recognizer = null
+        runCatching { recognizer?.destroy() }; recognizer = null; recognizerEngine = null
         refreshWakeCapsuleBtn()
         if (wakeMode) {
             wakeMode = false
@@ -2621,8 +2731,9 @@ class FloatingDotService : Service() {
         wakeCall?.cancel(); wakeCall = null
         stopListening()
         recognizer?.destroy()
-        recognizer = null
+        recognizer = null; recognizerEngine = null
         hideCancelZone()
+        hideCircleHint()
         root?.let { runCatching { wm?.removeView(it) } }
         root = null
         orb = null

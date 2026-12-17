@@ -5,6 +5,7 @@ import android.content.Intent
 import android.net.Uri
 import android.provider.Settings
 import androidx.core.content.FileProvider
+import com.xlm.aperiolite.data.HostGuard
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import org.json.JSONObject
@@ -38,6 +39,55 @@ object Updater {
 
     private val http: OkHttpClient by lazy {
         SharedHttp.client(SharedHttp.Timeouts.UPDATE)
+    }
+
+    // 更新只从 GitHub 自家域名下：清单被改/地址被塞成别的
+    // 主机时不下（签名校验是最后防线，主机白名单是第一道）。
+    // 重定向手动跟，每一跳都过白名单+私网检查。
+    private val UPDATE_HOSTS = setOf(
+        "github.com", "raw.githubusercontent.com",
+        "objects.githubusercontent.com",
+        "release-assets.githubusercontent.com")
+
+    fun isAllowedUpdateUrl(url: String): Boolean {
+        val uri = runCatching { java.net.URI(url.trim()) }
+            .getOrNull() ?: return false
+        return uri.scheme.equals("https", ignoreCase = true) &&
+            uri.userInfo == null &&
+            HostGuard.hostOf(url) in UPDATE_HOSTS
+    }
+
+    private fun checkUpdateHost(url: String) {
+        check(isAllowedUpdateUrl(url)) { "更新地址不在 GitHub 白名单" }
+        check(!HostGuard.resolvesToPrivate(HostGuard.hostOf(url))) {
+            "更新地址解析到内网，已拒绝"
+        }
+    }
+
+    /** 手动跟重定向的 GET，每跳验主机；返回最终响应（调用方关闭）。 */
+    private fun getFollowing(url: String, rangeFrom: Long = 0,
+                             cacheControl: String? = null)
+        : okhttp3.Response {
+        val noRedirect = http.newBuilder()
+            .followRedirects(false).followSslRedirects(false).build()
+        var current = url
+        repeat(6) {
+            checkUpdateHost(current)
+            val builder = Request.Builder().url(current)
+            if (rangeFrom > 0)
+                builder.header("Range", "bytes=$rangeFrom-")
+            if (cacheControl != null)
+                builder.header("Cache-Control", cacheControl)
+            val resp = noRedirect.newCall(builder.build()).execute()
+            val location = resp.header("Location")
+            if (resp.code in 300..399 && !location.isNullOrBlank()) {
+                resp.close()
+                current = runCatching {
+                    java.net.URI(current).resolve(location).toString()
+                }.getOrElse { error("更新重定向地址不对") }
+            } else return resp
+        }
+        error("更新重定向次数太多")
     }
 
     sealed class Result {
@@ -132,7 +182,8 @@ object Updater {
                     if (sha256Hex(patchFile) != manifest.patchSha256) false
                     else {
                         onProgress("正在合成新版…")
-                        applyPatch(installed, patchFile, outApk) &&
+                        applyPatch(installed, patchFile, outApk,
+                            manifest.apkSize) &&
                             sha256Hex(outApk) == manifest.apkSha256
                     }
                 }
@@ -140,6 +191,7 @@ object Updater {
             // 半截增量包留着续传，下完/校验坏的才删
             if (patchFile.length() >= manifest.patchSize) patchFile.delete()
             if (viaPatch && verifyApk(ctx, outApk, manifest)) {
+                rememberExpected(ctx, manifest)
                 return Result.Ready(manifest.versionName, outApk,
                     viaPatch = true, downloadedBytes = manifest.patchSize)
             }
@@ -160,6 +212,7 @@ object Updater {
             if (outApk.length() >= manifest.apkSize) outApk.delete()
             return Result.Failed("更新包下载失败或校验不对，稍后再试")
         }
+        rememberExpected(ctx, manifest)
         return Result.Ready(manifest.versionName, outApk,
             viaPatch = false, downloadedBytes = manifest.apkSize)
     }
@@ -168,7 +221,57 @@ object Updater {
      * 弹系统覆盖安装。没开「安装未知应用」先跳系统设置让用户开，
      * 返回 false 并说明；开了返回 true（安装器已弹出，用户点安装即可）。
      */
+    private fun rememberExpected(ctx: Context, m: Manifest) {
+        runCatching {
+            ctx.applicationContext
+                .getSharedPreferences("lite", Context.MODE_PRIVATE)
+                .edit()
+                .putString("updater_expected_sha", m.apkSha256)
+                .putLong("updater_expected_code", m.versionCode)
+                .apply()
+        }
+    }
+
     fun install(ctx: Context, apk: File): String? {
+        // 安装前复验：文件可能在下载后被换/写坏。只装自己
+        // cache/update 里的包，包名/签名与已装一致、版本更新，
+        // 有清单校验码记录时逐字节对上才弹安装器。
+        val reverify = runCatching {
+            val updateDir = File(ctx.cacheDir, "update").canonicalFile
+            if (!apk.canonicalFile.path.startsWith(
+                    updateDir.path + File.separator) ||
+                !apk.isFile || apk.length() == 0L) {
+                return@runCatching "更新包不在预期位置，未安装；重新检查更新"
+            }
+            val prefs = ctx.applicationContext
+                .getSharedPreferences("lite", Context.MODE_PRIVATE)
+            val wantSha = prefs.getString(
+                "updater_expected_sha", "").orEmpty()
+            if (wantSha.isNotEmpty() && sha256Hex(apk) != wantSha) {
+                return@runCatching "更新包校验对不上（可能已损坏），" +
+                    "未安装；重新检查更新"
+            }
+            val pm = ctx.packageManager
+            val flags = android.content.pm.PackageManager
+                .GET_SIGNING_CERTIFICATES
+            val info = pm.getPackageArchiveInfo(apk.path, flags)
+                ?: return@runCatching "更新包读不了，未安装；重新检查更新"
+            val installed = pm.getPackageInfo(ctx.packageName, flags)
+            val a = info.signingInfo?.apkContentsSigners
+                ?.map { sha256Hex(it.toByteArray()) }?.toSet().orEmpty()
+            val b = installed.signingInfo?.apkContentsSigners
+                ?.map { sha256Hex(it.toByteArray()) }?.toSet().orEmpty()
+            when {
+                info.packageName != ctx.packageName ->
+                    "更新包不是 Aperio，未安装"
+                info.longVersionCode <= installed.longVersionCode ->
+                    "更新包版本不比当前新，未安装"
+                a.isEmpty() || a != b ->
+                    "更新包签名与当前不一致，未安装"
+                else -> null
+            }
+        }.getOrElse { "更新包复验失败，未安装；重新检查更新" }
+        if (reverify != null) return reverify
         if (!ctx.packageManager.canRequestPackageInstalls()) {
             runCatching {
                 ctx.startActivity(Intent(
@@ -192,10 +295,9 @@ object Updater {
 
     /** 返回清单和失败原因（二选一）：404=还没发布，别的明说哪种。 */
     private fun fetchManifest(): Pair<Manifest?, String?> {
-        val req = Request.Builder().url(MANIFEST_URL)
-            .header("Cache-Control", "no-cache").build()
         return try {
-            http.newCall(req).execute().use { r ->
+            getFollowing(MANIFEST_URL, cacheControl = "no-cache")
+                .use { r ->
                 if (!r.isSuccessful) {
                     return null to if (r.code == 404)
                         "更新清单还没发布（发版时要把 update.json 传到 Release）"
@@ -221,15 +323,24 @@ object Updater {
                     patchSha256 = patch?.optString("sha256")
                         ?.lowercase() ?: ""
                 )
-                val ok = m.versionCode > 0 &&
-                    m.apkUrl.startsWith("https://") &&
-                    m.apkSize in 1..(500L * 1024 * 1024) &&
-                    (m.patchUrl.isEmpty() ||
-                        m.patchSize in 1..(500L * 1024 * 1024)) &&
-                    m.apkSha256.length == 64 &&
-                    (m.patchUrl.isEmpty() ||
-                        m.patchUrl.startsWith("https://"))
-                if (ok) m to null else null to "更新清单字段不对"
+                val shaOk = { v: String ->
+                    v.length == 64 && v.all {
+                        it in '0'..'9' || it in 'a'..'f' }
+                }
+                // 差分包不该比整包还大、也不该超 100MB：
+                // 超了就当清单没差分，直接走整包，不整单失败
+                val patchUsable = m.patchUrl.isNotEmpty() &&
+                    isAllowedUpdateUrl(m.patchUrl) &&
+                    m.patchSize in 1..minOf(m.apkSize,
+                        100L * 1024 * 1024) &&
+                    shaOk(m.patchSha256) && shaOk(m.patchFromSha256)
+                val checked = if (patchUsable) m
+                    else m.copy(patchUrl = "", patchSize = 0)
+                val ok = checked.versionCode > 0 &&
+                    isAllowedUpdateUrl(checked.apkUrl) &&
+                    checked.apkSize in 1..(500L * 1024 * 1024) &&
+                    shaOk(checked.apkSha256)
+                if (ok) checked to null else null to "更新清单字段不对"
             }
         } catch (_: Exception) {
             null to "连不上 GitHub"
@@ -237,8 +348,7 @@ object Updater {
     }
 
     private fun fetchFallbackVersion(): String? = runCatching {
-        val req = Request.Builder().url(FALLBACK_GRADLE_URL).build()
-        http.newCall(req).execute().use { r ->
+        getFollowing(FALLBACK_GRADLE_URL).use { r ->
             if (!r.isSuccessful) null
             else SharedHttp.limited(r, 256 * 1024)?.let {
                 Regex("""versionName="(\d+\.\d+\.\d+)"""")
@@ -253,9 +363,7 @@ object Updater {
         // 200 截断重下；最终大小+SHA-256 校验兜底，拼坏不安装
         val existing = if (expectedSize > 0 && dest.exists() &&
             dest.length() in 1 until expectedSize) dest.length() else 0L
-        val reqBuilder = Request.Builder().url(url)
-        if (existing > 0) reqBuilder.header("Range", "bytes=$existing-")
-        http.newCall(reqBuilder.build()).execute().use { r ->
+        getFollowing(url, rangeFrom = existing).use { r ->
             check(r.isSuccessful) { "HTTP ${r.code}" }
             val body = r.body ?: error("空响应")
             val resume = existing > 0 && r.code == 206
@@ -313,7 +421,8 @@ object Updater {
      * 旧包 + 差分包 → 新包。头里旧/新大小和校验码先对上才动手，
      * 合成中边写边算校验码，最后大小或校验码不对就删掉返回 false。
      */
-    private fun applyPatch(oldApk: File, patchFile: File, outApk: File): Boolean {
+    private fun applyPatch(oldApk: File, patchFile: File, outApk: File,
+                           expectedNewSize: Long): Boolean {
         return runCatching {
             FileInputStream(patchFile).use { raw ->
                 val header = ByteArray(MAGIC.size + 16 + 64)
@@ -326,6 +435,11 @@ object Updater {
                 val newSize = readLongBE(header, p); p += 8
                 val oldSha = header.copyOfRange(p, p + 32); p += 32
                 val newSha = header.copyOfRange(p, p + 32)
+                check(oldSize in 1..(500L * 1024 * 1024) &&
+                    newSize == expectedNewSize &&
+                    newSize in 1..(500L * 1024 * 1024)) {
+                    "差分大小对不上清单"
+                }
                 check(oldApk.length() == oldSize) { "旧包大小对不上" }
                 check(sha256(oldApk).contentEquals(oldSha)) { "旧包校验不对" }
 
@@ -335,7 +449,13 @@ object Updater {
                     InflaterInputStream(BufferedInputStream(raw)).use { ops ->
                         FileOutputStream(outApk).use { out ->
                             val buf = ByteArray(64 * 1024)
+                            var opCount = 0L
                             while (true) {
+                                // 操作数上限：坏包用几百万条小
+                                // COPY 能把合成拖到天荒地老
+                                check(++opCount <= 2_000_000L) {
+                                    "差分操作太多"
+                                }
                                 when (val op = ops.read()) {
                                     0 -> { // COPY 旧包偏移 + 长度
                                         var off = readVarint(ops)

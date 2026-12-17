@@ -11,6 +11,7 @@ import android.util.Base64
 import com.xlm.aperiolite.tools.ApAccessibilityService
 import com.xlm.aperiolite.ui.FloatingDotService
 import java.io.ByteArrayOutputStream
+import java.util.concurrent.atomic.AtomicBoolean
 import kotlin.math.roundToInt
 
 /**
@@ -42,20 +43,18 @@ object CallScreenCapture {
 
     fun capture(ctx: Context, onDone: (Result) -> Unit) {
         val main = Handler(Looper.getMainLooper())
-        var callbackDone = false
-        var restored = false
+        val callbackDone = AtomicBoolean(false)
+        val restored = AtomicBoolean(false)
         FloatingDotService.withOverlayHidden { restore ->
             fun restoreOnce() {
-                if (restored) return
-                restored = true
+                if (!restored.compareAndSet(false, true)) return
                 restore()
             }
             // 回调只发一次；restoreNow=false 时先回话、胶囊继续藏着，
             // 等真截完再恢复，免得迟到截图截到自家胶囊
             fun finish(result: Result, restoreNow: Boolean = true) {
                 if (restoreNow) restoreOnce()
-                if (callbackDone) return
-                callbackDone = true
+                if (!callbackDone.compareAndSet(false, true)) return
                 main.post { onDone(result) }
             }
             // 通道卡住也不能把通话挂死：10 秒没结果先明说；

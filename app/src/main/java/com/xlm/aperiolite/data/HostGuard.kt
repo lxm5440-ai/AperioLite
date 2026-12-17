@@ -98,10 +98,29 @@ object HostGuard {
             h.endsWith(".intranet") || h.endsWith(".corp"))
             return true
         if (h.contains(':')) {
-            // IPv4 映射 ::ffff:a.b.c.d 按内嵌 IPv4 判
+            // IPv4 映射 ::ffff:a.b.c.d 按内嵌 IPv4 判；
+            // 十六进制形 ::ffff:7f00:1 同样是映射，不能漏
             val mapped = h.substringAfterLast(':')
             if (h.startsWith("::ffff:") && mapped.contains('.'))
                 return isPrivateOrLocalHost(mapped)
+            val mappedHex = Regex(
+                "^(::ffff:|0:0:0:0:0:ffff:)([0-9a-f]{1,4}):([0-9a-f]{1,4})$")
+                .find(h)
+            if (mappedHex != null) {
+                val hi = mappedHex.groupValues[2].toInt(16)
+                val lo = mappedHex.groupValues[3].toInt(16)
+                return isPrivateOrLocalHost(
+                    "${hi shr 8}.${hi and 0xff}.${lo shr 8}.${lo and 0xff}")
+            }
+            // NAT64 64:ff9b::/96 内嵌 IPv4，内嵌私网同样拦
+            val nat64 = Regex(
+                "^64:ff9b::([0-9a-f]{1,4}):([0-9a-f]{1,4})$").find(h)
+            if (nat64 != null) {
+                val hi = nat64.groupValues[1].toInt(16)
+                val lo = nat64.groupValues[2].toInt(16)
+                return isPrivateOrLocalHost(
+                    "${hi shr 8}.${hi and 0xff}.${lo shr 8}.${lo and 0xff}")
+            }
             if (h == "::" || h == "::1") return true
             val first = h.substringBefore(':')
                 .toIntOrNull(16) ?: return false

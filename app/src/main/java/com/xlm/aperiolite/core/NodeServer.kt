@@ -424,31 +424,126 @@ object NodeServer {
      * 内存缓存，10 分钟过期，最多留 200 条。
      */
     private data class DedupEntry(
-        val code: Int, val body: String, val at: Long)
+        val code: Int, val body: String, val at: Long,
+        val digest: String, val inProgress: Boolean = false)
     private val dedupCache =
         java.util.Collections.synchronizedMap(
             LinkedHashMap<String, DedupEntry>())
-    private fun dedupGet(key: String): DedupEntry? {
-        if (key.isEmpty()) return null
+
+    private enum class DedupClaim { CLAIMED, REPLAY, IN_PROGRESS, CONFLICT }
+
+    /**
+     * 原子占位：以前先查缓存、执行完再写缓存，两条同号并发
+     * 请求都能查到「没有」然后各执行一遍。改成先在锁里占位
+     * 再执行：同号同内容（摘要一致）第二条要么回放结果、
+     * 要么明说正在处理；同号不同内容直接冲突拒绝，不拿旧
+     * 结果冒充新请求。占位 3 分钟没完成视为执行方已死，
+     * 允许同号重新占位；完成结果留 10 分钟回放。
+     */
+    private fun dedupClaim(
+        key: String, digest: String
+    ): Pair<DedupClaim, DedupEntry?> {
+        if (key.isEmpty()) return DedupClaim.CLAIMED to null
         synchronized(dedupCache) {
-            val e = dedupCache[key] ?: return null
-            if (System.currentTimeMillis() - e.at > 10 * 60_000L) {
-                dedupCache.remove(key); return null
+            val now = System.currentTimeMillis()
+            val e = dedupCache[key]
+            if (e != null) {
+                val expired = if (e.inProgress)
+                    now - e.at > 3 * 60_000L
+                else now - e.at > 10 * 60_000L
+                if (!expired) {
+                    return when {
+                        e.digest != digest ->
+                            DedupClaim.CONFLICT to e
+                        e.inProgress -> DedupClaim.IN_PROGRESS to e
+                        else -> DedupClaim.REPLAY to e
+                    }
+                }
+                dedupCache.remove(key)
             }
-            return e
+            dedupCache[key] = DedupEntry(0, "", now, digest,
+                inProgress = true)
+            while (dedupCache.size > 200) {
+                val first = dedupCache.entries.firstOrNull {
+                    !it.value.inProgress
+                }?.key ?: break
+                dedupCache.remove(first)
+            }
+            return DedupClaim.CLAIMED to null
         }
     }
-    private fun dedupPut(key: String, code: Int, body: String) {
+
+    private fun dedupComplete(
+        key: String, digest: String, code: Int, body: String
+    ) {
         if (key.isEmpty()) return
         synchronized(dedupCache) {
             dedupCache[key] = DedupEntry(code, body,
-                System.currentTimeMillis())
-            while (dedupCache.size > 200) {
-                val first = dedupCache.keys.firstOrNull() ?: break
-                dedupCache.remove(first)
+                System.currentTimeMillis(), digest)
+        }
+    }
+
+    /** 执行抛异常时撤占位，同号重试还能真执行，不被假占位堵死。 */
+    private fun dedupAbandon(key: String, digest: String) {
+        if (key.isEmpty()) return
+        synchronized(dedupCache) {
+            val e = dedupCache[key]
+            if (e != null && e.inProgress && e.digest == digest)
+                dedupCache.remove(key)
+        }
+    }
+    // 上传目录配额：单文件 50MB 上限之外再封总盘，
+    // 否则有文件权限的设备反复传 50MB 能把手机存储写满。
+    // 预留量计入并发上传，两个同时传不互相绕过配额。
+    private const val UPLOAD_DIR_QUOTA = 500L * 1024 * 1024
+    private val uploadLock = Any()
+    private val uploadReserved = HashMap<String, Long>()
+
+    private fun reserveUpload(dir: File, bytes: Long): Boolean {
+        synchronized(uploadLock) {
+            val used = (dir.listFiles()?.sumOf { it.length() } ?: 0L) +
+                (uploadReserved[dir.absolutePath] ?: 0L)
+            if (used + bytes > UPLOAD_DIR_QUOTA) return false
+            uploadReserved[dir.absolutePath] =
+                (uploadReserved[dir.absolutePath] ?: 0L) + bytes
+            return true
+        }
+    }
+
+    private fun releaseUpload(dir: File?, bytes: Long) {
+        if (dir == null || bytes <= 0) return
+        synchronized(uploadLock) {
+            val left = (uploadReserved[dir.absolutePath] ?: 0L) - bytes
+            if (left <= 0) uploadReserved.remove(dir.absolutePath)
+            else uploadReserved[dir.absolutePath] = left
+        }
+    }
+
+    // 设备令牌猜测按来源 IP 计数锁定（全局锁会误伤真设备）
+    private val tokenFailsByIp = HashMap<String, LongArray>()
+
+    private fun tokenLocked(ip: String): Boolean =
+        synchronized(authLock) {
+            val e = tokenFailsByIp[ip] ?: return false
+            System.currentTimeMillis() < e[1]
+        }
+
+    private fun noteTokenFail(ip: String) {
+        synchronized(authLock) {
+            val now = System.currentTimeMillis()
+            if (tokenFailsByIp.size > 64) {
+                tokenFailsByIp.entries.removeAll { now >= it.value[1] }
+            }
+            val e = tokenFailsByIp.getOrPut(ip) {
+                longArrayOf(0, 0, now)
+            }
+            if (now - e[2] > 5 * 60_000L) { e[0] = 0; e[2] = now }
+            if (++e[0] >= 20) {
+                e[1] = now + 5 * 60_000L; e[0] = 0; e[2] = 0
             }
         }
     }
+
     private fun validRequestId(raw: String): String =
         raw.trim().takeIf {
             it.length in 8..80 &&
@@ -581,6 +676,12 @@ object NodeServer {
     private fun handle(ctx: Context, client: Socket) {
         currentClient.set(client)
         replied.set(false)
+        // 上传临时文件/配额预留：任何出口（异常/断线/拒收）
+        // 都在 finally 清理，不留半截文件、不漏预留量
+        var uploadTemp: File? = null
+        var uploadDir: File? = null
+        var uploadReservedBytes = 0L
+        var uploadCommitted = false
         try {
             client.soTimeout = 15000
             val input = java.io.BufferedInputStream(client.getInputStream())
@@ -616,6 +717,16 @@ object NodeServer {
             if (clRaw == null || pairCode == null ||
                 deviceToken == null || expect == null) {
                 replyError(out, 400, "请求头重复，未处理"); return
+            }
+            // 两种令牌不许混用：连接码对了就全通、设备令牌错了
+            // 也不计数，以前混带能绕过设备权限和猜码限流；
+            // 配对接口更不许带任何长期令牌
+            if (pairCode.isNotEmpty() && deviceToken.isNotEmpty()) {
+                replyError(out, 400, "两种令牌不能混用，未处理"); return
+            }
+            if (method == "POST" && path == "/device/pair" &&
+                (pairCode.isNotEmpty() || deviceToken.isNotEmpty())) {
+                replyError(out, 400, "配对不能带长期令牌，未处理"); return
             }
             // Transfer-Encoding（chunked 等）一律明拒：本服务只认
             // Content-Length 定长正文，不做分块解码猜长度
@@ -666,12 +777,23 @@ object NodeServer {
                 pairCode.isNotEmpty() &&
                 System.currentTimeMillis() >= legacyLockUntil &&
                 constEq(pairCode, store.pcPairCode)
-            val (hostDevice, tokenError) =
-                if (deviceToken.isEmpty()) null to "invalid"
-                else DeviceLink.verifyHostToken(store, deviceToken)
+            val clientIp = client.inetAddress.hostAddress ?: ""
+            val (hostDevice, tokenError) = when {
+                deviceToken.isEmpty() -> null to "invalid"
+                tokenLocked(clientIp) -> null to "locked"
+                else -> DeviceLink.verifyHostToken(store, deviceToken)
+            }
             if (!isPair && !legacyOk && hostDevice == null) {
-                // 连接码猜错计数限流：连错 5 次锁 5 分钟
-                if (pairCode.isNotEmpty()) synchronized(authLock) {
+                // 设备令牌猜错按 IP 计数（到期不算猜错）
+                if (deviceToken.isNotEmpty() && tokenError == "invalid")
+                    noteTokenFail(clientIp)
+                // 连接码猜错计数限流：连错 5 次锁 5 分钟。
+                // 锁定期间不重复计数延长锁定；码对但被锁也拒，
+                // 免得借锁定状态探出正确码
+                if (pairCode.isNotEmpty() &&
+                    System.currentTimeMillis() >= legacyLockUntil &&
+                    !constEq(pairCode, store.pcPairCode))
+                    synchronized(authLock) {
                     val nowMs = System.currentTimeMillis()
                     if (nowMs >= legacyLockUntil) {
                         if (nowMs - legacyFailWindowStart > 5 * 60_000) {
@@ -686,6 +808,8 @@ object NodeServer {
                     }
                 }
                 replyError(out, 401, when {
+                    tokenError == "locked" ->
+                        "令牌输错太多次，稍后再试"
                     tokenError == "expired" ->
                         "配对令牌已到期（90 天），重新扫码/输邀请码配对"
                     deviceToken.isNotEmpty() ->
@@ -765,11 +889,23 @@ object NodeServer {
             var uploadComplete = false
             var bodyComplete = true
             val bodyBytes = if (isUpload && contentLength > 0) {
-                val name = DeviceLink.safeName(query["filename"] ?: "file")
                 val dir = if (path == "/device/upload")
                     DeviceLink.receivedDir(ctx)
                 else File(ctx.filesDir, "node-files").apply { mkdirs() }
-                val f = DeviceLink.uniqueFile(dir, name)
+                // 配额先预留再收正文：目录已有+并发预留+本次
+                // 超 500MB 直接拒，不收一半才发现盘满
+                if (!reserveUpload(dir, contentLength)) {
+                    replyError(out, 413,
+                        "接收目录已满（配额 500MB），先清理旧文件再传")
+                    return
+                }
+                uploadDir = dir
+                uploadReservedBytes = contentLength
+                // 先写临时文件，收完整才原子改名成正式文件：
+                // 半截/断线不出现在文件列表、不能被下载走
+                val f = File(dir, ".upload-" +
+                    java.util.UUID.randomUUID() + ".tmp")
+                uploadTemp = f
                 uploadFile = f
                 f.outputStream().use { sink ->
                     val buf = ByteArray(64 * 1024)
@@ -835,15 +971,24 @@ object NodeServer {
                         val id = clientId.ifEmpty {
                             java.util.UUID.randomUUID().toString() }
                         var duplicate = false
+                        var conflict = false
                         MuseRelay.locked {
                             val arr = store.loadNodeInbox()
                             for (i in 0 until arr.length()) {
-                                if (arr.optJSONObject(i)
-                                        ?.optString("id") == id) {
-                                    duplicate = true; break
+                                val item = arr.optJSONObject(i)
+                                    ?: continue
+                                if (item.optString("id") == id) {
+                                    // 同号不同内容不是重试，是冲突：
+                                    // 不回放旧任务号冒充新任务已入队
+                                    if (item.optString("type") != type ||
+                                        item.optString("text") !=
+                                            text.take(4000))
+                                        conflict = true
+                                    else duplicate = true
+                                    break
                                 }
                             }
-                            if (!duplicate) {
+                            if (!duplicate && !conflict) {
                                 arr.put(JSONObject().put("id", id)
                                     .put("type", type)
                                     .put("text", text.take(4000))
@@ -866,7 +1011,9 @@ object NodeServer {
                                 store.saveNodeInbox(arr)
                             }
                         }
-                        reply(out, 200, JSONObject().put("ok", true)
+                        if (conflict) replyError(out, 409,
+                            "请求号已用于不同任务，未入队；换个请求号")
+                        else reply(out, 200, JSONObject().put("ok", true)
                             .put("id", id)
                             .put("duplicate", duplicate)
                             .put("truncated", text.length > 4000)
@@ -921,15 +1068,17 @@ object NodeServer {
                 }
                 method == "GET" && path == "/files" -> {
                     val dir = File(ctx.filesDir, "node-files").apply { mkdirs() }
-                    val names = dir.listFiles()?.map {
-                        it.name + " (" + it.length() + "B)"
-                    } ?: emptyList()
+                    val names = dir.listFiles()
+                        ?.filter { !it.name.startsWith(".upload-") }
+                        ?.map {
+                            it.name + " (" + it.length() + "B)"
+                        } ?: emptyList()
                     reply(out, 200, JSONObject().put("ok", true)
                         .put("files", JSONArray(names)).toString())
                 }
                 method == "POST" &&
                     (path == "/upload" || path == "/device/upload") -> {
-                    val f = uploadFile
+                    var f = uploadFile
                     if (path == "/device/upload" && permDenied("files")) {
                         f?.delete()
                     } else if (f == null || f.length() == 0L ||
@@ -938,15 +1087,53 @@ object NodeServer {
                         f?.delete()
                         reply(out, 400, JSONObject().put("ok", false)
                             .put("error", "文件没传完整，未保存").toString())
+                    } else if (!run {
+                            // 原子提交：锁里选唯一名+改名，
+                            // 并发同名上传不互相覆盖
+                            val tempFile = f
+                            val dir = uploadDir ?: tempFile.parentFile
+                            val name = DeviceLink.safeName(
+                                query["filename"] ?: "file")
+                            synchronized(uploadLock) {
+                                val dest = if (dir == null) null
+                                    else DeviceLink.uniqueFile(dir, name)
+                                val moved = dest != null &&
+                                    runCatching {
+                                        // dest 是 uniqueFile 原子
+                                        // 占下的空文件，替换它即可
+                                        java.nio.file.Files.move(
+                                            tempFile.toPath(), dest.toPath(),
+                                            java.nio.file.StandardCopyOption
+                                                .ATOMIC_MOVE,
+                                            java.nio.file.StandardCopyOption
+                                                .REPLACE_EXISTING)
+                                        true
+                                    }.getOrDefault(false) ||
+                                    (dest != null && !dest.exists() &&
+                                        tempFile.renameTo(dest))
+                                if (moved && dest != null) {
+                                    uploadFile = dest
+                                    uploadTemp = null
+                                    uploadCommitted = true
+                                    f = dest
+                                }
+                                moved
+                            }
+                        }) {
+                        f?.delete()
+                        reply(out, 500, JSONObject().put("ok", false)
+                            .put("error", "文件保存失败，未保存").toString())
                     } else {
+                        val committed = uploadFile
+                            ?: error("upload commit lost")
                         var exported = true
                         if (path == "/device/upload") {
                             exported =
-                                DeviceLink.exportToDownloads(ctx, f)
+                                DeviceLink.exportToDownloads(ctx, committed)
                             val from = hostDevice?.name ?: "对方设备"
                             DeviceLink.notify(ctx,
                                 "「" + from + "」传来文件",
-                                f.name + if (exported)
+                                committed.name + if (exported)
                                     "（下载/Aperio互连）"
                                 else "（已收到，但没导出到下载目录）")
                             MuseRelay.locked {
@@ -956,7 +1143,7 @@ object NodeServer {
                                         .randomUUID().toString())
                                     .put("type", "file")
                                     .put("text", "「" + from + "」传来：" +
-                                        f.name)
+                                        committed.name)
                                     .put("status", "已收到")
                                     .put("at", System.currentTimeMillis()))
                                 store.saveNodeInbox(arr)
@@ -966,12 +1153,12 @@ object NodeServer {
                         // 不通知下载目录假装都在那
                         if (exported) reply(out, 200,
                             JSONObject().put("ok", true)
-                                .put("name", f.name)
-                                .put("size", f.length()).toString())
+                                .put("name", committed.name)
+                                .put("size", committed.length()).toString())
                         else reply(out, 200,
                             JSONObject().put("ok", false)
-                                .put("name", f.name)
-                                .put("size", f.length())
+                                .put("name", committed.name)
+                                .put("size", committed.length())
                                 .put("error", "文件已收到，但没导出到" +
                                     "下载/Aperio互连（部分完成）")
                                 .toString())
@@ -1048,9 +1235,11 @@ object NodeServer {
                             val device = com.xlm.aperiolite.data.HostDevice(
                                 peerId, peerName,
                                 DeviceLink.newTokenHash(token),
-                                existing?.files ?: true,
-                                existing?.control ?: true,
-                                existing?.sync ?: true,
+                                // 新设备默认最小权限：三项全关，
+                                // 主机在设备空间逐项开；重连保留原权限
+                                existing?.files ?: false,
+                                existing?.control ?: false,
+                                existing?.sync ?: false,
                                 existing?.pairedAt ?: now, now,
                                 com.xlm.aperiolite.data.DeviceTokenHash
                                     .ALGO_DOMAIN_V2,
@@ -1095,24 +1284,44 @@ object NodeServer {
                                 else "cmd|" +
                                     (hostDevice?.id ?: "legacy") +
                                     "|" + requestId
-                            val cached = dedupGet(dedupKey)
-                            if (cached != null) {
-                                reply(out, cached.code, cached.body)
-                            } else {
-                                val (ok, result) =
-                                    DeviceLink.executeCommand(
-                                        ctx, store,
-                                        hostDevice?.name ?: "对方设备",
-                                        kind, o.optString("text"))
-                                val code = if (ok) 200 else 400
-                                val respBody = JSONObject()
-                                    .put("ok", ok)
-                                    .put(if (ok) "result" else "error",
-                                        result)
-                                    .put("requestId", requestId)
-                                    .toString()
-                                dedupPut(dedupKey, code, respBody)
-                                reply(out, code, respBody)
+                            val digest = DeviceLink.sha256(
+                                kind + "\n" + o.optString("text"))
+                            val (claim, cached) =
+                                dedupClaim(dedupKey, digest)
+                            when (claim) {
+                                DedupClaim.REPLAY ->
+                                    reply(out, cached!!.code, cached.body)
+                                DedupClaim.IN_PROGRESS -> replyError(
+                                    out, 409,
+                                    "同一请求正在处理，未重复执行；" +
+                                        "稍后用同请求号重试看结果")
+                                DedupClaim.CONFLICT -> replyError(
+                                    out, 409,
+                                    "请求号已用于不同命令，未执行；" +
+                                        "换个请求号")
+                                DedupClaim.CLAIMED -> {
+                                    try {
+                                        val (ok, result) =
+                                            DeviceLink.executeCommand(
+                                                ctx, store,
+                                                hostDevice?.name
+                                                    ?: "对方设备",
+                                                kind, o.optString("text"))
+                                        val code = if (ok) 200 else 400
+                                        val respBody = JSONObject()
+                                            .put("ok", ok)
+                                            .put(if (ok) "result"
+                                                else "error", result)
+                                            .put("requestId", requestId)
+                                            .toString()
+                                        dedupComplete(dedupKey, digest,
+                                            code, respBody)
+                                        reply(out, code, respBody)
+                                    } catch (e: Exception) {
+                                        dedupAbandon(dedupKey, digest)
+                                        throw e
+                                    }
+                                }
                             }
                         }
                     }
@@ -1121,9 +1330,11 @@ object NodeServer {
                     if (!permDenied("files")) {
                         val dir = DeviceLink.receivedDir(ctx)
                         val arr = JSONArray()
-                        (dir.listFiles()?.sortedByDescending {
-                            it.lastModified()
-                        } ?: emptyList()).take(100).forEach { f ->
+                        (dir.listFiles()
+                            ?.filter { !it.name.startsWith(".upload-") }
+                            ?.sortedByDescending {
+                                it.lastModified()
+                            } ?: emptyList()).take(100).forEach { f ->
                             arr.put(JSONObject().put("name", f.name)
                                 .put("size", f.length())
                                 .put("at", f.lastModified()))
@@ -1266,23 +1477,40 @@ object NodeServer {
                                         else "sync-text|" +
                                             (hostDevice?.id ?: "legacy") +
                                             "|" + requestId
-                                    val cached = dedupGet(dedupKey)
-                                    if (cached != null) {
-                                        reply(out, cached.code,
+                                    val digest =
+                                        DeviceLink.sha256(text)
+                                    val (claim, cached) =
+                                        dedupClaim(dedupKey, digest)
+                                    if (claim == DedupClaim.REPLAY) {
+                                        reply(out, cached!!.code,
                                             cached.body)
+                                    } else if (claim ==
+                                        DedupClaim.IN_PROGRESS) {
+                                        replyError(out, 409,
+                                            "同一请求正在处理，" +
+                                                "未重复发送")
+                                    } else if (claim ==
+                                        DedupClaim.CONFLICT) {
+                                        replyError(out, 409,
+                                            "请求号已用于不同内容，" +
+                                                "未发送；换个请求号")
                                     } else {
+                                      try {
                                         DeviceLink.notify(ctx,
                                             "来自「" + from + "」", text)
                                         MuseRelay.locked {
                                             val arr =
                                                 store.loadNodeInbox()
                                             arr.put(JSONObject()
+                                                // 入队 id 必须全局唯一：
+                                                // 请求号只在单设备内去重，
+                                                // 两台设备同号会撞 id
                                                 .put("id",
-                                                    requestId.ifEmpty {
-                                                        java.util.UUID
-                                                            .randomUUID()
-                                                            .toString()
-                                                    })
+                                                    java.util.UUID
+                                                        .randomUUID()
+                                                        .toString())
+                                                .put("requestId",
+                                                    requestId)
                                                 .put("type", "device-msg")
                                                 .put("text", "「" + from +
                                                     "」：" + text)
@@ -1295,8 +1523,13 @@ object NodeServer {
                                             .put("ok", true)
                                             .put("requestId", requestId)
                                             .toString()
-                                        dedupPut(dedupKey, 200, respBody)
+                                        dedupComplete(dedupKey, digest,
+                                            200, respBody)
                                         reply(out, 200, respBody)
+                                      } catch (e: Exception) {
+                                        dedupAbandon(dedupKey, digest)
+                                        throw e
+                                      }
                                     }
                                 }
                             }
@@ -1332,6 +1565,9 @@ object NodeServer {
                     "处理失败，未执行")
             }
         } finally {
+            // 未提交的上传临时文件必删、配额预留必释放
+            if (!uploadCommitted) runCatching { uploadTemp?.delete() }
+            releaseUpload(uploadDir, uploadReservedBytes)
             currentClient.remove()
             replied.remove()
             try { client.close() } catch (_: Exception) { }

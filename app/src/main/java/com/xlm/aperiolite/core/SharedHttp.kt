@@ -2,8 +2,11 @@ package com.xlm.aperiolite.core
 
 import okhttp3.ConnectionPool
 import okhttp3.Dispatcher
+import okhttp3.HttpUrl
+import okhttp3.Interceptor
 import okhttp3.OkHttpClient
 import okhttp3.Response
+import java.io.IOException
 import java.util.concurrent.TimeUnit
 
 /**
@@ -18,7 +21,71 @@ import java.util.concurrent.TimeUnit
  * newBuilder().build() 攒一堆等价对象。
  */
 object SharedHttp {
+    /**
+     * 带密钥/令牌的请求头。OkHttp 跨主机重定向只自动摘
+     * Authorization，x-goog-api-key、设备令牌这类自定义头
+     * 会原样跟到新主机——接口被攻破/填错地址回一个 302，
+     * 密钥就漏给第三方。下面两个拦截器堵这条：
+     * 应用拦截器记下原始来源（scheme/host/port），网络拦截器
+     * 每一跳核对：跨源（或 https 降 http）时 GET/HEAD 摘掉
+     * 全部敏感头再跟（GitHub 下载跳 CDN 这类正常场景不受影响），
+     * 带正文的方法直接拒绝跟随——正文（提示词/队列内容）也不许
+     * 被重定向送到别的源。派生客户端都继承 base 的拦截器，
+     * 各调用点不用各自处理。
+     */
+    private val SENSITIVE_HEADERS = setOf(
+        "authorization", "proxy-authorization", "cookie",
+        "x-goog-api-key", "x-api-key", "api-key",
+        "x-auth-token", "x-access-token", "auth-token",
+        "x-ap2-pair-code", "x-ap2-device-token", "x-ap2-queue")
+
+    fun isSensitiveHeader(name: String): Boolean =
+        name.lowercase() in SENSITIVE_HEADERS
+
+    /** 目标与原始来源不同源、或 https 降级 http：敏感头必须摘/拒。 */
+    fun redirectLeavesOrigin(
+        originScheme: String, originHost: String, originPort: Int,
+        target: HttpUrl
+    ): Boolean =
+        !target.host.equals(originHost, ignoreCase = true) ||
+            target.port != originPort ||
+            (originScheme.equals("https", ignoreCase = true) &&
+                !target.scheme.equals("https", ignoreCase = true)) ||
+            !target.scheme.equals(originScheme, ignoreCase = true)
+
+    private class OriginTag(
+        val scheme: String, val host: String, val port: Int)
+
+    private val tagOrigin = Interceptor { chain ->
+        val req = chain.request()
+        val hasSensitive = req.headers.names().any { isSensitiveHeader(it) }
+        if (!hasSensitive) chain.proceed(req)
+        else chain.proceed(req.newBuilder()
+            .tag(OriginTag::class.java,
+                OriginTag(req.url.scheme, req.url.host, req.url.port))
+            .build())
+    }
+
+    private val guardRedirect = Interceptor { chain ->
+        val req = chain.request()
+        val origin = req.tag(OriginTag::class.java)
+        if (origin == null ||
+            !redirectLeavesOrigin(origin.scheme, origin.host,
+                origin.port, req.url)) {
+            chain.proceed(req)
+        } else if (req.method == "GET" || req.method == "HEAD") {
+            val clean = req.newBuilder()
+            SENSITIVE_HEADERS.forEach { clean.removeHeader(it) }
+            chain.proceed(clean.build())
+        } else {
+            throw IOException(
+                "带密钥的请求被重定向到别的地址，已拒绝跟随，密钥未外发")
+        }
+    }
+
     val base: OkHttpClient = OkHttpClient.Builder()
+        .addInterceptor(tagOrigin)
+        .addNetworkInterceptor(guardRedirect)
         .connectionPool(ConnectionPool(8, 5, TimeUnit.MINUTES))
         .dispatcher(Dispatcher().apply {
             maxRequests = 32

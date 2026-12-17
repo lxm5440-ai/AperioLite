@@ -22,6 +22,9 @@ import android.graphics.RectF
 import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
 import android.os.Build
+import android.text.Layout
+import android.text.StaticLayout
+import android.text.TextPaint
 import android.os.Bundle
 import android.os.Handler
 import android.os.IBinder
@@ -44,8 +47,10 @@ import android.widget.TextView
 import android.widget.Toast
 import com.google.mlkit.vision.common.InputImage
 import com.google.mlkit.vision.text.TextRecognition
+import com.google.mlkit.vision.text.Text as MlText
 import com.google.mlkit.vision.text.chinese.ChineseTextRecognizerOptions
 import com.xlm.aperiolite.core.ChannelPolicy
+import com.xlm.aperiolite.data.HostGuard
 import com.xlm.aperiolite.data.Store
 import com.xlm.aperiolite.data.chatCompletionsUrl
 import com.xlm.aperiolite.tools.ApAccessibilityService
@@ -60,10 +65,14 @@ import java.net.URLEncoder
 
 /**
  * 圈选翻译：长按底部横条（把 Aperio 设为默认助手后）或悬浮球小窗触发。
- * 通道择优截当前屏（根 → Shizuku → 无障碍，不强制无障碍）→ 手指圈选 →
+ * 通道择优截当前屏（根 → Shizuku → 无障碍，不强制无障碍）→ 手指圈选
+ * 松手轨迹自动吸附成方框（四角拖动调大小、框内拖动移位、调完重识别，
+ * 框上方「选择文本」胶囊可选字复制）→
  * 本机 OCR 识别文字（图片不上传）→ 只把文字发给已配好的智谱免费模型
- * glm-4-flash 在线翻译（不走谷歌）→ 底部中文卡片显示原文+译文，
- * 卡片里还能搜原文、整页翻译。识别器截屏后预热、同次服务内复用、
+ * glm-4-flash 在线翻译（不走谷歌）→ 译文按 OCR 段落框原位盖回
+ * 原文位置（像谷歌翻译整页那样，底色取原气泡色，点屏幕切换原文），
+ * 底部只留复制/原文译文/再圈/搜索/关闭小条；没框可盖时才退回卡片。
+ * 识别器截屏后预热、同次服务内复用、
  * 销毁释放不常驻；网络连接共享、译文流式出字。
  * 没通道/没悬浮窗、没配智谱密钥都明说。
  */
@@ -96,6 +105,14 @@ class CircleTranslateService : Service() {
     private var hint: TextView? = null
     private var card: LinearLayout? = null
     private var cardBody: TextView? = null
+    private var cardScroll: ScrollView? = null
+    private var dimView: View? = null
+    private var overlay: InPlaceOverlayView? = null
+    private var drawView: CircleDrawView? = null
+    // 框内 OCR 原文（选择文本用，含中文行，不只是待翻段落）
+    private var lastOcrText = ""
+    private var showTranslated = true
+    @Volatile private var inPlaceSession = 0
     private var lastOriginal = ""
     private var lastTranslated = ""
     private var busy = false
@@ -234,13 +251,37 @@ class CircleTranslateService : Service() {
         frame.addView(img, FrameLayout.LayoutParams(
             FrameLayout.LayoutParams.MATCH_PARENT,
             FrameLayout.LayoutParams.MATCH_PARENT))
-        // 压暗一层，圈选轨迹看得清
-        frame.addView(View(this).apply {
+        // 压暗一层，圈选轨迹看得清；原位翻译出来后撤掉，整屏原亮度
+        val dim = View(this).apply {
             setBackgroundColor(Color.argb(70, 10, 25, 45))
-        }, FrameLayout.LayoutParams(
+        }
+        dimView = dim
+        frame.addView(dim, FrameLayout.LayoutParams(
             FrameLayout.LayoutParams.MATCH_PARENT,
             FrameLayout.LayoutParams.MATCH_PARENT))
-        val draw = CircleDrawView(this) { rect, vw, vh -> onCircled(rect, vw, vh) }
+        // 原位译文层盖在截图上、方框层之下；平时隐藏不挡圈选，
+        // 整页翻译没方框时点它切换原文/译文
+        val ov = InPlaceOverlayView(this) { toggleInPlace() }.apply {
+            visibility = View.GONE
+        }
+        overlay = ov
+        frame.addView(ov, FrameLayout.LayoutParams(
+            FrameLayout.LayoutParams.MATCH_PARENT,
+            FrameLayout.LayoutParams.MATCH_PARENT))
+        // 圈选/方框层在译文层之上：松手轨迹自动吸附成方框，
+        // 四角拖动调大小、框内拖动移位、框上方「选择文本」胶囊；
+        // 点框（不拖）切换原文/译文，框外落手直接重圈
+        val draw = CircleDrawView(
+            this,
+            onBoxSettled = { rect, vw, vh -> onCircled(rect, vw, vh) },
+            onSelectText = { selectText() },
+            onBoxTap = { toggleInPlace() },
+            isBusy = { busy },
+            isOverlayShown = {
+                overlay?.visibility == View.VISIBLE &&
+                    overlay?.items?.isNotEmpty() == true
+            })
+        drawView = draw
         frame.addView(draw, FrameLayout.LayoutParams(
             FrameLayout.LayoutParams.MATCH_PARENT,
             FrameLayout.LayoutParams.MATCH_PARENT))
@@ -330,10 +371,12 @@ class CircleTranslateService : Service() {
             setTextIsSelectable(true)
         }
         cardBody = body
-        box.addView(ScrollView(this).apply {
+        val scroll = ScrollView(this).apply {
             isVerticalScrollBarEnabled = false
             addView(body)
-        }, LinearLayout.LayoutParams(
+        }
+        cardScroll = scroll
+        box.addView(scroll, LinearLayout.LayoutParams(
             LinearLayout.LayoutParams.MATCH_PARENT,
             min(dp(300), resources.displayMetrics.heightPixels / 3)))
         val row = LinearLayout(this).apply {
@@ -347,7 +390,27 @@ class CircleTranslateService : Service() {
             cm?.setPrimaryClip(ClipData.newPlainText("译文", lastTranslated))
             toast("译文已复制")
         })
+        row.addView(chip("复制原文") {
+            val src = lastOcrText.ifEmpty { lastOriginal }
+            if (src.isEmpty()) return@chip
+            val cm = getSystemService(ClipboardManager::class.java)
+            cm?.setPrimaryClip(ClipData.newPlainText("原文", src))
+            toast("原文已复制")
+        }.apply {
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.WRAP_CONTENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT).apply { leftMargin = dp(8) }
+        })
+        row.addView(chip("原文/译文") { toggleInPlace() }.apply {
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.WRAP_CONTENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT).apply { leftMargin = dp(8) }
+        })
         row.addView(chip("再圈一次") {
+            if (busy) return@chip
+            clearInPlace()
+            drawView?.clearBox()
+            lastOcrText = ""
             card?.visibility = View.GONE
             hint?.text = "圈住文字，翻译或搜索"
         }.apply {
@@ -365,13 +428,60 @@ class CircleTranslateService : Service() {
                 LinearLayout.LayoutParams.WRAP_CONTENT,
                 LinearLayout.LayoutParams.WRAP_CONTENT).apply { leftMargin = dp(8) }
         })
-        box.addView(row)
+        // 五个按钮小屏放不下就横滑，不挤字
+        box.addView(android.widget.HorizontalScrollView(this).apply {
+            isHorizontalScrollBarEnabled = false
+            addView(row)
+        })
         return box
     }
 
     private fun showCard(text: String) {
         cardBody?.text = text
+        cardScroll?.visibility = View.VISIBLE
         card?.visibility = View.VISIBLE
+    }
+
+    /** 原位翻译时底部只剩按钮小条，不再占一大块卡片。 */
+    private fun showActionBar() {
+        cardScroll?.visibility = View.GONE
+        card?.visibility = View.VISIBLE
+    }
+
+    private fun toggleInPlace() {
+        val ov = overlay ?: return
+        if (ov.items.isEmpty()) return
+        showTranslated = !showTranslated
+        ov.showTranslated = showTranslated
+        ov.invalidate()
+        hint?.text = if (showTranslated) "已原位翻译 · 点屏幕看原文"
+            else "原文 · 点屏幕看译文"
+    }
+
+    /**
+     * 选择文本（框上方胶囊）：框内 OCR 原文进底部卡片，
+     * 卡片文字本身可长按选字复制（setTextIsSelectable），
+     * 也可点「复制原文」整段复制。没识别到就明说，不给空卡。
+     */
+    private fun selectText() {
+        if (busy) return
+        val text = lastOcrText.ifEmpty { lastOriginal }.trim()
+        if (text.isEmpty()) {
+            showCard("框里还没识别到文字。拖角把框调大一点，或再圈一次。")
+            return
+        }
+        hint?.text = "选择文本 · 长按选字复制"
+        showCard("选择文本（长按选字，或点复制原文）：\n\n" + text)
+    }
+
+    private fun clearInPlace() {
+        inPlaceSession++
+        showTranslated = true
+        overlay?.apply {
+            items = emptyList(); showTranslated = true
+            visibility = View.GONE; invalidate()
+        }
+        dimView?.visibility = View.VISIBLE
     }
 
     private fun onCircled(viewRect: RectF, viewW: Int, viewH: Int) {
@@ -399,6 +509,7 @@ class CircleTranslateService : Service() {
         right = right.coerceIn(left + 1, bmp.width)
         bottom = bottom.coerceIn(top + 1, bmp.height)
         busy = true
+        clearInPlace()
         startProgress("正在本机识别")
         showCard("正在本机识别文字…")
         // 裁剪+缩放挪后台：整屏大图在触摸回调里处理会卡住松手那一帧
@@ -420,16 +531,20 @@ class CircleTranslateService : Service() {
                     (crop.height * scale).toInt().coerceAtLeast(1), true) }
                     .getOrDefault(crop)
             } else crop
+            // OCR 图相对裁剪图的缩放，段落框要乘回去才对得上原位置
+            val ocrScale = if (ocrBmp.width > 0)
+                crop.width.toFloat() / ocrBmp.width else 1f
             main.post {
                 if (!running) { busy = false; return@post }
-                recognizeCircled(ocrBmp, left, top, right, bottom)
+                recognizeCircled(ocrBmp, left, top, right, bottom, ocrScale)
             }
         }.start()
     }
 
     private fun recognizeCircled(ocrBmp: Bitmap,
                                  left: Int, top: Int,
-                                 right: Int, bottom: Int) {
+                                 right: Int, bottom: Int,
+                                 ocrScale: Float) {
         recognizer.process(InputImage.fromBitmap(ocrBmp, 0))
             .addOnSuccessListener { result ->
                 val lines = result.textBlocks.flatMap { it.lines }
@@ -443,17 +558,263 @@ class CircleTranslateService : Service() {
                         ?.textInBounds(Rect(left, top, right, bottom))
                         .orEmpty().joinToString("\n").trim()
                 }
-                if (text.isEmpty()) {
-                    busy = false
-                    hint?.text = "圈住文字，翻译或搜索"
-                    showCard("没识别到文字。圈大一点，或圈文字本身再试。")
-                } else translate(text)
+                lastOcrText = text
+                val blocks = extractBlocks(result, ocrScale, left, top)
+                when {
+                    blocks.isNotEmpty() -> translateInPlace(blocks)
+                    text.isEmpty() -> {
+                        busy = false
+                        hint?.text = "圈住文字，翻译或搜索"
+                        showCard("没识别到文字。圈大一点，或圈文字本身再试。")
+                    }
+                    // 没框可盖（无障碍兜底）或基本是中文：退回卡片
+                    !InPlaceTranslateLogic.needsTranslation(text) -> {
+                        busy = false
+                        lastOriginal = text; lastTranslated = text
+                        hint?.text = "圈选翻译"
+                        showCard("原文：\n" + text + "\n\n基本是中文，不用翻。")
+                    }
+                    else -> translate(text)
+                }
             }
             .addOnFailureListener {
                 busy = false
                 hint?.text = "圈住文字，翻译或搜索"
                 showCard("本机识别失败，再圈一次试试。")
             }
+    }
+
+    /**
+     * OCR 段落框 → 原位块（截图坐标）。按段落不按视觉行：
+     * 一句话被折成两行时整段一起翻、一起盖，语序和排版都对。
+     * 基本是中文/纯数字时间的段落不盖，原文照常露着。
+     */
+    private fun extractBlocks(result: MlText, ocrScale: Float,
+                              offsetX: Int, offsetY: Int): List<InPlaceBlock> {
+        val bmp = shot ?: return emptyList()
+        val out = ArrayList<InPlaceBlock>()
+        for (block in result.textBlocks) {
+            val lines = block.lines.sortedWith(
+                compareBy({ it.boundingBox?.top ?: 0 },
+                    { it.boundingBox?.left ?: 0 }))
+            val original = lines.map { it.text.trim() }
+                .filter { it.isNotEmpty() }
+                .joinToString(" ").replace(Regex("\\s+"), " ").trim()
+            if (!InPlaceTranslateLogic.needsTranslation(original)) continue
+            // 段落框用行框并集，自己算不依赖段落框字段
+            var box: Rect? = null
+            for (l in lines) l.boundingBox?.let {
+                box = if (box == null) Rect(it) else box!!.apply { union(it) }
+            }
+            val boxRect = box ?: continue
+            val rect = RectF(
+                offsetX + boxRect.left * ocrScale,
+                offsetY + boxRect.top * ocrScale,
+                offsetX + boxRect.right * ocrScale,
+                offsetY + boxRect.bottom * ocrScale)
+            // 状态栏那截（时间/电量）不盖；太小的框盖了也看不清
+            if (rect.bottom < dp(36)) continue
+            if (rect.width() < dp(18) || rect.height() < dp(10)) continue
+            rect.left = rect.left.coerceIn(0f, bmp.width.toFloat())
+            rect.top = rect.top.coerceIn(0f, bmp.height.toFloat())
+            rect.right = rect.right.coerceIn(rect.left + 1, bmp.width.toFloat())
+            rect.bottom = rect.bottom.coerceIn(rect.top + 1, bmp.height.toFloat())
+            val heights = lines.mapNotNull { it.boundingBox?.height() }
+                .map { it * ocrScale }.sorted()
+            val lineH = if (heights.isEmpty())
+                rect.height() / max(1, lines.size)
+            else heights[heights.size / 2]
+            if (out.any { it.original == original &&
+                    kotlin.math.abs(it.box.top - rect.top) < dp(6) }) continue
+            out.add(InPlaceBlock(original, rect, lineH))
+            if (out.size >= 60) break
+        }
+        return out.sortedWith(compareBy({ it.box.top }, { it.box.left }))
+    }
+
+    /** 段落底色：沿框内侧边缘采样取中位，气泡什么色译文底就什么色。 */
+    private fun sampleBg(bmp: Bitmap, box: RectF): Int {
+        val inset = min(10f, box.height() * 0.18f).coerceAtLeast(2f)
+        val xs = ArrayList<Int>(); val ys = ArrayList<Int>()
+        var x = box.left + inset
+        while (x <= box.right - inset) { xs.add(x.toInt()); x += max(8f, box.width() / 12f) }
+        var y = box.top + inset
+        while (y <= box.bottom - inset) { ys.add(y.toInt()); y += max(8f, box.height() / 6f) }
+        if (xs.isEmpty()) xs.add(box.centerX().toInt())
+        if (ys.isEmpty()) ys.add(box.centerY().toInt())
+        val rs = ArrayList<Int>(); val gs = ArrayList<Int>(); val bs = ArrayList<Int>()
+        fun take(px: Int, py: Int) {
+            if (px !in 0 until bmp.width || py !in 0 until bmp.height) return
+            val c = runCatching { bmp.getPixel(px, py) }.getOrNull() ?: return
+            rs.add(Color.red(c)); gs.add(Color.green(c)); bs.add(Color.blue(c))
+        }
+        for (px in xs) {
+            take(px, (box.top + inset).toInt())
+            take(px, (box.bottom - inset).toInt())
+        }
+        for (py in ys) {
+            take((box.left + inset).toInt(), py)
+            take((box.right - inset).toInt(), py)
+        }
+        if (rs.isEmpty()) return Color.WHITE
+        fun med(v: List<Int>) = v.sorted()[v.size / 2]
+        return Color.rgb(med(rs), med(gs), med(bs))
+    }
+
+    /**
+     * 原位翻译：先把每段位置用原底色盖住（翻译中…），
+     * 编号批量发模型，流式回来一段盖一段；漏段拆半/逐段补，
+     * 不让一段没翻就整页退回卡片。全失败才退回卡片明说。
+     */
+    private fun translateInPlace(blocks: List<InPlaceBlock>) {
+        val bmp = shot ?: return
+        val session = ++inPlaceSession
+        for (b in blocks) {
+            b.bg = sampleBg(bmp, b.box)
+            b.fg = InPlaceTranslateLogic.textColorFor(b.bg)
+            b.translated = translateCache[b.original]
+        }
+        lastOriginal = blocks.joinToString("\n") { it.original }
+        lastTranslated = blocks.mapNotNull { it.translated }
+            .joinToString("\n")
+        busy = true
+        showTranslated = true
+        dimView?.visibility = View.GONE
+        overlay?.apply {
+            items = blocks; bmpW = bmp.width; bmpH = bmp.height
+            showTranslated = true; visibility = View.VISIBLE; invalidate()
+        }
+        showActionBar()
+        if (blocks.all { it.translated != null }) {
+            busy = false
+            hint?.text = "已原位翻译 · 点屏幕看原文"
+            return
+        }
+        startProgress("正在原位翻译")
+        Thread {
+            var error: String? = null
+            // 分批：每批最多 20 段 / 5000 字，编号对齐才不串段
+            val pending = blocks.filter { it.translated == null }
+            var i = 0
+            while (i < pending.size && error == null) {
+                if (session != inPlaceSession || !running) break
+                val chunk = ArrayList<InPlaceBlock>()
+                var chars = 0
+                while (i < pending.size && chunk.size < 20 &&
+                    chars + pending[i].original.length <= 5000) {
+                    chars += pending[i].original.length
+                    chunk.add(pending[i]); i++
+                }
+                if (chunk.isEmpty()) { chunk.add(pending[i]); i++ }
+                error = translateChunk(chunk, session, 0)
+            }
+            main.post {
+                if (session != inPlaceSession || !running) return@post
+                busy = false
+                stopProgress()
+                val done = blocks.count { it.translated != null }
+                for (b in blocks) b.translated?.let {
+                    translateCache[b.original] = it
+                }
+                lastTranslated = blocks.mapNotNull { it.translated }
+                    .joinToString("\n")
+                overlay?.invalidate()
+                when {
+                    done == 0 -> {
+                        clearInPlace()
+                        hint?.text = "圈住文字，翻译或搜索"
+                        showCard("原文：\n" + lastOriginal + "\n\n" +
+                            (error ?: "翻译失败，再试一次"))
+                    }
+                    done < blocks.size -> hint?.text =
+                        "原位翻译 " + done + "/" + blocks.size +
+                            " 段 · 点屏幕看原文"
+                    else -> hint?.text = "已原位翻译 · 点屏幕看原文"
+                }
+            }
+        }.start()
+    }
+
+    /** 一批编号翻译；返回错误文案，null=这批都翻到了。后台线程调用。 */
+    private fun translateChunk(chunk: List<InPlaceBlock>,
+                               session: Int, depth: Int): String? {
+        if (chunk.isEmpty()) return null
+        if (chunk.size == 1) {
+            val one = chunk[0]
+            val (text, failed) = runCatching {
+                chatSync(
+                    "你是翻译。把用户给的文字译成简体中文，只输出译文，不要解释、不要加引号。人名、专有名词、链接、数字保留原文。原文已是中文就原样输出。",
+                    one.original, 1024)
+            }.getOrElse {
+                ("翻译失败：" + ErrorText.of(it, "网络不通，检查网络再试")) to true
+            }
+            if (failed) return text
+            applyTranslated(session, one, text)
+            return null
+        }
+        val (raw, failed) = runCatching {
+            chatSync(
+                "你是翻译。用户给多段文字，每段以【编号】开头。逐段译成简体中文，严格按原编号逐段输出，每段一行、只输出【编号】译文，不要解释、不要合并或拆分段落。人名、专有名词、链接、数字保留原文。原文已是中文就原样输出。",
+                InPlaceTranslateLogic.numberedPrompt(chunk.map { it.original }),
+                3072,
+                onPartial = { partial ->
+                    val parsed = InPlaceTranslateLogic.parseNumbered(partial)
+                    main.post {
+                        if (session != inPlaceSession || !running)
+                            return@post
+                        for ((n, t) in parsed) {
+                            chunk.getOrNull(n - 1)?.let {
+                                if (it.translated == null && t.isNotBlank())
+                                    it.translated = t
+                            }
+                        }
+                        lastTranslated = overlay?.items
+                            ?.mapNotNull { it.translated }
+                            ?.joinToString("\n").orEmpty()
+                        overlay?.invalidate()
+                    }
+                })
+        }.getOrElse {
+            ("翻译失败：" + ErrorText.of(it, "网络不通，检查网络再试")) to true
+        }
+        if (failed) return raw
+        val parsed = InPlaceTranslateLogic.parseNumbered(raw)
+        for ((n, t) in parsed) chunk.getOrNull(n - 1)?.let {
+            if (t.isNotBlank()) applyTranslated(session, it, t, post = false)
+        }
+        main.post { if (session == inPlaceSession) overlay?.invalidate() }
+        val missing = chunk.filter { it.translated == null }
+        if (missing.isEmpty()) return null
+        // 编号全没对上多半是模型没照格式：拆半重试，别整批放弃
+        if (missing.size == chunk.size && depth < 3) {
+            val mid = chunk.size / 2
+            val e1 = translateChunk(chunk.subList(0, mid), session, depth + 1)
+            val e2 = translateChunk(
+                chunk.subList(mid, chunk.size), session, depth + 1)
+            return e1 ?: e2
+        }
+        var error: String? = null
+        for (b in missing) {
+            if (session != inPlaceSession || !running) break
+            translateChunk(listOf(b), session, depth + 1)?.let {
+                if (error == null) error = it
+            }
+        }
+        return if (chunk.all { it.translated != null }) null
+            else error ?: "有几段没翻成"
+    }
+
+    private fun applyTranslated(session: Int, block: InPlaceBlock,
+                                text: String, post: Boolean = true) {
+        val clean = text.trim().trim('"', '“', '”')
+        if (clean.isEmpty()) return
+        if (post) {
+            main.post {
+                if (session != inPlaceSession || !running) return@post
+                block.translated = clean
+                overlay?.invalidate()
+            }
+        } else block.translated = clean
     }
 
     /** 只把识别出的文字发给已配智谱免费模型 glm-4-flash，不上传图片、不走谷歌。 */
@@ -495,33 +856,48 @@ class CircleTranslateService : Service() {
     }
 
     private fun translateSync(original: String,
+        onPartial: (String) -> Unit = {}): String =
+        chatSync(
+            "你是翻译。把用户给的文字译成简体中文，只输出译文，不要解释、不要加引号。原文已是中文就原样输出。",
+            original.take(6000), 2048, onPartial).first
+
+    /** 智谱免费模型一次请求；返回 (正文或错误文案, 是否失败)。 */
+    private fun chatSync(system: String, user: String, maxTokens: Int,
         onPartial: (String) -> Unit = {},
-        stream: Boolean = true): String {
+        stream: Boolean = true): Pair<String, Boolean> {
         val store = Store(this)
         // 优先用已配好的智谱配置（哪怕当前选的是别的模型），密钥不外泄
+        // 智谱主机精确匹配：子串冒充（evil/bigmodel.cn 等）不认，密钥不外泄
         val zhipu = store.profiles().firstOrNull {
-            "bigmodel.cn" in it.baseUrl &&
+            HostGuard.isZhipu(it.baseUrl) &&
                 store.profileApiKey(it.id).isNotBlank()
         }
         val base: String
         val key: String
         if (zhipu != null) {
             base = zhipu.baseUrl; key = store.profileApiKey(zhipu.id)
-        } else if ("bigmodel.cn" in store.baseUrl && store.apiKey.isNotBlank()) {
+        } else if (HostGuard.isZhipu(store.baseUrl) &&
+            store.apiKey.isNotBlank()) {
             base = store.baseUrl; key = store.apiKey
         } else {
-            return "还没配智谱密钥：打开 Aperio→模型配置，填智谱免费密钥后再圈选翻译"
+            return "还没配智谱密钥：打开 Aperio→模型配置，填智谱免费密钥后再圈选翻译" to true
+        }
+        // https 密钥闸门：地址不是真 https 就不带密钥发
+        if (!HostGuard.requireHttpsForKey(
+                chatCompletionsUrl(base), key)) {
+            return ("翻译失败：" + HostGuard.KEY_NOT_SENT_TEXT +
+                "，去模型配置把智谱地址改成 https") to true
         }
         val body = JSONObject()
             .put("model", "glm-4-flash")
             .put("stream", stream)
             .put("temperature", 0.2)
-            .put("max_tokens", 2048)
+            .put("max_tokens", maxTokens)
             .put("messages", JSONArray()
-                .put(JSONObject().put("role", "system").put("content",
-                    "你是翻译。把用户给的文字译成简体中文，只输出译文，不要解释、不要加引号。原文已是中文就原样输出。"))
+                .put(JSONObject().put("role", "system")
+                    .put("content", system))
                 .put(JSONObject().put("role", "user")
-                    .put("content", original.take(6000))))
+                    .put("content", user)))
         val req = Request.Builder()
             .url(chatCompletionsUrl(base))
             .header("Authorization", "Bearer " + key.trim())
@@ -538,22 +914,22 @@ class CircleTranslateService : Service() {
                 // 不让「不支持流式」这类 400 直接变翻译失败
                 if (stream && r.code == 400 &&
                     ("stream" in detail.lowercase())) {
-                    return translateSync(original, onPartial,
-                        stream = false)
+                    return chatSync(system, user, maxTokens,
+                        onPartial, stream = false)
                 }
-                return "翻译失败（" + r.code + "）：" + when (r.code) {
+                return ("翻译失败（" + r.code + "）：" + when (r.code) {
                     401, 403 -> "智谱密钥不对或没权限，去模型配置检查"
                     429 -> "免费额度太频繁，稍后再试"
                     404 -> "智谱地址不对，去模型配置检查"
                     else -> "智谱服务暂时出问题，稍后再试"
-                }
+                }) to true
             }
             // 流式返回：逐行读增量，攒出译文并实时回调显示；
             // 服务端若没走流式（整段 JSON），同样能解析出译文
             val sb = StringBuilder()
             var lastShown = 0L
             val source = r.body?.source()
-                ?: return "翻译失败：模型没返回译文，再圈一次"
+                ?: return "翻译失败：模型没返回译文，再圈一次" to true
             while (!source.exhausted()) {
                 val line = source.readUtf8Line() ?: break
                 val data = line.trim().removePrefix("data:").trim()
@@ -575,7 +951,9 @@ class CircleTranslateService : Service() {
                 }
             }
             val content = sb.toString().trim()
-            return content.ifEmpty { "翻译失败：模型没返回译文，再圈一次" }
+            return if (content.isEmpty())
+                "翻译失败：模型没返回译文，再圈一次" to true
+            else content to false
         }
     }
 
@@ -621,11 +999,13 @@ class CircleTranslateService : Service() {
         }.start()
     }
 
-    /** 整页翻译：不圈选，直接识别当前整屏文字并翻译。 */
+    /** 整页翻译：不圈选，直接识别当前整屏，译文逐段原位盖回。 */
     private fun wholePage() {
         if (busy) return
         val bmp = shot ?: return
         busy = true
+        clearInPlace()
+        drawView?.clearBox()
         startProgress("正在识别整页")
         showCard("正在识别整页文字…")
         // 整屏缩小到宽 1400 识别（后台缩放），速度和清晰度平衡；
@@ -637,14 +1017,16 @@ class CircleTranslateService : Service() {
                     (bmp.height * scale).toInt().coerceAtLeast(1), true) }
                     .getOrDefault(bmp)
             } else bmp
+            val ocrScale = if (ocrBmp.width > 0)
+                bmp.width.toFloat() / ocrBmp.width else 1f
             main.post {
                 if (!running) { busy = false; return@post }
-                recognizeWholePage(ocrBmp)
+                recognizeWholePage(ocrBmp, ocrScale)
             }
         }.start()
     }
 
-    private fun recognizeWholePage(ocrBmp: Bitmap) {
+    private fun recognizeWholePage(ocrBmp: Bitmap, ocrScale: Float) {
         recognizer.process(InputImage.fromBitmap(ocrBmp, 0))
             .addOnSuccessListener { result ->
                 val lines = result.textBlocks.flatMap { it.lines }
@@ -656,11 +1038,23 @@ class CircleTranslateService : Service() {
                     text = ApAccessibilityService.instance?.screenText()
                         .orEmpty().joinToString("\n").trim()
                 }
-                if (text.isEmpty()) {
-                    busy = false
-                    hint?.text = "圈住文字，翻译或搜索"
-                    showCard("整页没识别到文字，圈选局部再试。")
-                } else translate(text.take(6000))
+                lastOcrText = text
+                val blocks = extractBlocks(result, ocrScale, 0, 0)
+                when {
+                    blocks.isNotEmpty() -> translateInPlace(blocks)
+                    text.isEmpty() -> {
+                        busy = false
+                        hint?.text = "圈住文字，翻译或搜索"
+                        showCard("整页没识别到文字，圈选局部再试。")
+                    }
+                    !InPlaceTranslateLogic.needsTranslation(text) -> {
+                        busy = false
+                        lastOriginal = text; lastTranslated = text
+                        hint?.text = "整页翻译"
+                        showCard("这页基本是中文，不用翻。")
+                    }
+                    else -> translate(text.take(6000))
+                }
             }
             .addOnFailureListener {
                 busy = false
@@ -680,7 +1074,9 @@ class CircleTranslateService : Service() {
         stopProgress()
         main.removeCallbacksAndMessages(null)
         root?.let { runCatching { wm?.removeView(it) } }
+        inPlaceSession++
         root = null; card = null; cardBody = null; hint = null
+        cardScroll = null; dimView = null; overlay = null; drawView = null
         shot?.recycle(); shot = null
         // 只关真建过的识别器：没用过就别在销毁时反而把它建出来
         if (recognizerDelegate.isInitialized()) {
@@ -690,13 +1086,300 @@ class CircleTranslateService : Service() {
     }
 }
 
-/** 手指圈选层：画轨迹，松手把轨迹外框交出去。 */
-private class CircleDrawView(
-    ctx: Context, private val onCircled: (RectF, Int, Int) -> Unit
+/** 一段原位译文：框是截图坐标，底色/字色按原气泡采样。 */
+internal class InPlaceBlock(
+    val original: String,
+    val box: RectF,
+    val lineHeight: Float,
+    var translated: String? = null,
+    var bg: Int = Color.WHITE,
+    var fg: Int = Color.BLACK
+)
+
+/** 原位翻译纯逻辑：要不要翻、编号批量拼/拆、底色配字色。 */
+internal object InPlaceTranslateLogic {
+    /** 基本是中文、纯数字时间、纯符号的不盖，原文露着更清楚。 */
+    fun needsTranslation(text: String): Boolean {
+        val t = text.trim()
+        // 话题标签、文件名盖了只会遮住原样信息，不翻
+        if (t.startsWith("#") && !t.contains(' ')) return false
+        if (Regex("(?i)^[\\w.\\- ]+\\.(rar|zip|apk|xapk|pdf|docx?|xlsx?|pptx?|mp4|mp3|jpg|png)$")
+                .matches(t)) return false
+        var latin = 0; var cjk = 0
+        for (c in text) {
+            when {
+                c in 'A'..'Z' || c in 'a'..'z' ||
+                    c in 'À'..'ɏ' -> latin++
+                c in '一'..'鿿' -> cjk++
+            }
+        }
+        return latin >= 2 && latin * 2 >= cjk
+    }
+
+    fun numberedPrompt(texts: List<String>): String =
+        texts.mapIndexed { i, t -> "【" + (i + 1) + "】" + t }
+            .joinToString("\n")
+
+    /** 拆【编号】译文；编号对不上/没编号的段不编造，留给上层补翻。 */
+    fun parseNumbered(raw: String): Map<Int, String> {
+        val marks = Regex("(?:【|\\[)\\s*(\\d{1,3})\\s*(?:】|\\])")
+            .findAll(raw).toList()
+        if (marks.isEmpty()) return emptyMap()
+        val out = LinkedHashMap<Int, String>()
+        for ((idx, m) in marks.withIndex()) {
+            val n = m.groupValues[1].toIntOrNull() ?: continue
+            val from = m.range.last + 1
+            val to = if (idx + 1 < marks.size) marks[idx + 1].range.first
+                else raw.length
+            val t = raw.substring(from, to).trim()
+                .trim('"', '“', '”').trim()
+            if (t.isNotEmpty() && n !in out) out[n] = t
+        }
+        return out
+    }
+
+    fun luminance(color: Int): Double {
+        val r = (color shr 16) and 0xFF
+        val g = (color shr 8) and 0xFF
+        val b = color and 0xFF
+        return (0.299 * r + 0.587 * g + 0.114 * b) / 255.0
+    }
+
+    fun textColorFor(bg: Int): Int =
+        if (luminance(bg) > 0.6) 0xFF1B2733.toInt()
+        else 0xFFFFFFFF.toInt()
+}
+
+/**
+ * 原位译文层：每段译文盖回原文框，底色取原气泡色，
+ * 字号按原行高、放不下自动缩小并在框内折行；
+ * 点一下切换原文/译文（由服务处理）。
+ */
+private class InPlaceOverlayView(
+    ctx: Context, private val onTap: () -> Unit
 ) : View(ctx) {
+    var items: List<InPlaceBlock> = emptyList()
+    var bmpW = 1
+    var bmpH = 1
+    var showTranslated = true
+    private val fill = Paint(Paint.ANTI_ALIAS_FLAG)
+    private val stroke = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        style = Paint.Style.STROKE; strokeWidth = 1f
+    }
+    private val textPaint = TextPaint(Paint.ANTI_ALIAS_FLAG)
+    private var downX = 0f; private var downY = 0f; private var downAt = 0L
+
+    override fun onTouchEvent(e: MotionEvent): Boolean {
+        when (e.actionMasked) {
+            MotionEvent.ACTION_DOWN -> {
+                downX = e.x; downY = e.y
+                downAt = System.currentTimeMillis()
+            }
+            MotionEvent.ACTION_UP -> {
+                val moved = kotlin.math.hypot(e.x - downX, e.y - downY)
+                if (moved < 28f &&
+                    System.currentTimeMillis() - downAt < 450) onTap()
+            }
+        }
+        return true
+    }
+
+    override fun onDraw(canvas: Canvas) {
+        super.onDraw(canvas)
+        if (!showTranslated || items.isEmpty() ||
+            width == 0 || height == 0) return
+        val sx = width.toFloat() / max(1, bmpW)
+        val sy = height.toFloat() / max(1, bmpH)
+        val density = resources.displayMetrics.density
+        val padX = 5f * density
+        val padY = 3f * density
+        for (item in items) {
+            val translated = item.translated
+            // 译文和原文一样（人名等）不盖，原文照常露着
+            if (translated != null && translated == item.original) continue
+            val rect = RectF(
+                item.box.left * sx, item.box.top * sy,
+                item.box.right * sx, item.box.bottom * sy)
+            val text = translated ?: "…"
+            var size = (item.lineHeight * sy * 0.80f)
+                .coerceIn(11f * density, 30f * density)
+            val availW = max(24, (rect.width()).toInt())
+            var layout = buildLayout(text, size, availW, item.fg,
+                translated == null)
+            // 译文比原文长：先缩字，缩到下限还高就把底框撑高一点
+            while (layout.height > rect.height() * 1.30f &&
+                size > 10f * density) {
+                size *= 0.88f
+                layout = buildLayout(text, size, availW, item.fg,
+                    translated == null)
+            }
+            val drawH = max(rect.height(),
+                min(layout.height + padY * 2, rect.height() * 1.9f))
+            val bgRect = RectF(
+                rect.left - padX, rect.centerY() - drawH / 2f,
+                rect.right + padX, rect.centerY() + drawH / 2f)
+            fill.color = item.bg
+            fill.alpha = if (translated == null) 205 else 246
+            canvas.drawRoundRect(bgRect, 8f * density, 8f * density, fill)
+            stroke.color = item.fg; stroke.alpha = 36
+            canvas.drawRoundRect(bgRect, 8f * density, 8f * density, stroke)
+            canvas.save()
+            canvas.translate(rect.left,
+                rect.centerY() - layout.height / 2f)
+            layout.draw(canvas)
+            canvas.restore()
+        }
+    }
+
+    private fun buildLayout(text: String, size: Float, widthPx: Int,
+                            color: Int, center: Boolean): StaticLayout {
+        textPaint.textSize = size
+        textPaint.color = color
+        textPaint.typeface = Typeface.DEFAULT
+        return StaticLayout.Builder
+            .obtain(text, 0, text.length, textPaint, widthPx)
+            .setAlignment(
+                if (center) Layout.Alignment.ALIGN_CENTER
+                else Layout.Alignment.ALIGN_NORMAL)
+            .setLineSpacing(0f, 1.05f)
+            .setIncludePad(false)
+            .build()
+    }
+}
+
+/** 方框坐标（纯逻辑用，不依赖 Android RectF，方便单测）。 */
+internal data class BoxF(val left: Float, val top: Float,
+                         val right: Float, val bottom: Float) {
+    val width get() = right - left
+    val height get() = bottom - top
+    fun contains(x: Float, y: Float) =
+        x in left..right && y in top..bottom
+}
+
+/** 自动方框纯逻辑：轨迹吸附、拖角缩放、框内移位、胶囊定位。 */
+internal object SelectionBoxLogic {
+    /**
+     * 轨迹外框 → 方框：四边外扩 pad 让文字不贴边；
+     * 只是点了一下/圈太小就以中心扩到最小框；最后夹进屏幕。
+     */
+    fun snap(bounds: BoxF, pad: Float, minW: Float, minH: Float,
+             viewW: Float, viewH: Float): BoxF {
+        var l = bounds.left - pad; var t = bounds.top - pad
+        var r = bounds.right + pad; var b = bounds.bottom + pad
+        if (r - l < minW) {
+            val cx = (l + r) / 2; l = cx - minW / 2; r = cx + minW / 2
+        }
+        if (b - t < minH) {
+            val cy = (t + b) / 2; t = cy - minH / 2; b = cy + minH / 2
+        }
+        return clamp(BoxF(l, t, r, b), viewW, viewH)
+    }
+
+    /** 夹进屏幕：先平移保大小，实在比屏幕大才裁边。 */
+    fun clamp(box: BoxF, viewW: Float, viewH: Float): BoxF {
+        var l = box.left; var t = box.top
+        var r = box.right; var b = box.bottom
+        if (r - l >= viewW) { l = 0f; r = viewW }
+        else {
+            if (l < 0f) { r -= l; l = 0f }
+            if (r > viewW) { l -= r - viewW; r = viewW }
+        }
+        if (b - t >= viewH) { t = 0f; b = viewH }
+        else {
+            if (t < 0f) { b -= t; t = 0f }
+            if (b > viewH) { t -= b - viewH; b = viewH }
+        }
+        return BoxF(l, t, r, b)
+    }
+
+    /** 落点在哪个角的把手内：0左上 1右上 2左下 3右下，-1不在。 */
+    fun cornerAt(box: BoxF, x: Float, y: Float, radius: Float): Int {
+        val corners = listOf(
+            box.left to box.top, box.right to box.top,
+            box.left to box.bottom, box.right to box.bottom)
+        var best = -1; var bestD = radius
+        for ((i, c) in corners.withIndex()) {
+            val d = kotlin.math.hypot(x - c.first, y - c.second)
+            if (d <= bestD) { bestD = d; best = i }
+        }
+        return best
+    }
+
+    /** 拖角缩放：对应两边跟手指走，最小尺寸和屏幕边界都守住。 */
+    fun resize(box: BoxF, corner: Int, x: Float, y: Float,
+               minW: Float, minH: Float,
+               viewW: Float, viewH: Float): BoxF {
+        var l = box.left; var t = box.top
+        var r = box.right; var b = box.bottom
+        when (corner) {
+            0 -> { l = x; t = y }
+            1 -> { r = x; t = y }
+            2 -> { l = x; b = y }
+            3 -> { r = x; b = y }
+        }
+        l = l.coerceIn(0f, viewW); r = r.coerceIn(0f, viewW)
+        t = t.coerceIn(0f, viewH); b = b.coerceIn(0f, viewH)
+        if (r - l < minW) {
+            if (corner == 0 || corner == 2) l = r - minW else r = l + minW
+        }
+        if (b - t < minH) {
+            if (corner == 0 || corner == 1) t = b - minH else b = t + minH
+        }
+        return clamp(BoxF(l, t, r, b), viewW, viewH)
+    }
+
+    /** 框内拖动移位：大小不变，夹进屏幕。 */
+    fun move(box: BoxF, dx: Float, dy: Float,
+             viewW: Float, viewH: Float): BoxF =
+        clamp(BoxF(box.left + dx, box.top + dy,
+            box.right + dx, box.bottom + dy), viewW, viewH)
+
+    /**
+     * 「选择文本」胶囊位置：居中贴在框上方，框太靠顶就放框下方；
+     * 左右夹进屏幕不溢出。
+     */
+    fun pillRect(box: BoxF, pillW: Float, pillH: Float, gap: Float,
+                 viewW: Float, viewH: Float): BoxF {
+        val cx = (box.left + box.right) / 2
+        var l = cx - pillW / 2
+        l = l.coerceIn(4f, max(4f, viewW - pillW - 4f))
+        var t = box.top - gap - pillH
+        if (t < 4f) t = box.bottom + gap
+        t = t.coerceIn(4f, max(4f, viewH - pillH - 4f))
+        return BoxF(l, t, l + pillW, t + pillH)
+    }
+}
+
+/**
+ * 手指圈选层（像谷歌即圈即搜）：手指画圈，松手轨迹自动吸附成
+ * 方框并立刻识别翻译；方框四角把手拖动调大小、框内拖动移位，
+ * 调完松手按新框重新识别；框上方「选择文本」胶囊点开可选字复制；
+ * 点框不拖切换原文/译文；框外落手直接重圈。
+ * 识别/翻译忙时不接受调整，免得框和内容对不上。
+ * 整页翻译没方框时不挡译文层点按（返回 false 交给下层）。
+ */
+private class CircleDrawView(
+    ctx: Context,
+    private val onBoxSettled: (RectF, Int, Int) -> Unit,
+    private val onSelectText: () -> Unit,
+    private val onBoxTap: () -> Unit,
+    private val isBusy: () -> Boolean,
+    private val isOverlayShown: () -> Boolean
+) : View(ctx) {
+    private val density = resources.displayMetrics.density
+    private fun dp(v: Float) = v * density
+
     private val path = Path()
     private val bounds = RectF()
     private var drawing = false
+    private var box: BoxF? = null
+    // 拖动状态：-2 没拖，-1 移位，0..3 拖角
+    private var dragCorner = -2
+    private var downX = 0f; private var downY = 0f
+    private var lastX = 0f; private var lastY = 0f
+    private var downAt = 0L
+    private var boxAtDown: BoxF? = null
+
     private val paint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         style = Paint.Style.STROKE
         strokeWidth = 7f
@@ -711,27 +1394,143 @@ private class CircleDrawView(
         strokeJoin = Paint.Join.ROUND
         color = Color.argb(90, 255, 255, 255)
     }
+    private val boxStroke = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        style = Paint.Style.STROKE
+        strokeWidth = dp(2f)
+        color = Color.argb(230, 255, 255, 255)
+    }
+    private val handlePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        style = Paint.Style.STROKE
+        strokeWidth = dp(5f)
+        strokeCap = Paint.Cap.ROUND
+        color = Color.WHITE
+    }
+    private val handleGlow = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        style = Paint.Style.STROKE
+        strokeWidth = dp(9f)
+        strokeCap = Paint.Cap.ROUND
+        color = Color.argb(140, 64, 170, 255)
+    }
+    private val pillFill = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        color = Color.argb(245, 255, 255, 255)
+    }
+    private val pillText = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        color = Color.rgb(36, 52, 71)
+        textSize = dp(14f)
+        typeface = Typeface.DEFAULT_BOLD
+        textAlign = Paint.Align.CENTER
+    }
+
+    fun clearBox() {
+        box = null; drawing = false; dragCorner = -2
+        path.reset(); invalidate()
+    }
+
+    private fun pillRectOf(b: BoxF): BoxF {
+        val tw = pillText.measureText("选择文本")
+        return SelectionBoxLogic.pillRect(
+            b, tw + dp(36f), dp(36f), dp(10f),
+            width.toFloat(), height.toFloat())
+    }
 
     override fun onTouchEvent(e: MotionEvent): Boolean {
+        val b = box
+        // 整页原位翻译没方框：不挡译文层点按切换原文
+        if (b == null && !drawing && isOverlayShown()) return false
         when (e.actionMasked) {
             MotionEvent.ACTION_DOWN -> {
-                drawing = true
+                if (isBusy()) return true
+                downX = e.x; downY = e.y; lastX = e.x; lastY = e.y
+                downAt = System.currentTimeMillis()
+                boxAtDown = b
+                if (b != null) {
+                    if (pillRectOf(b).contains(e.x, e.y)) {
+                        dragCorner = -3 // 点胶囊，松手触发选择文本
+                        return true
+                    }
+                    val corner = SelectionBoxLogic.cornerAt(
+                        b, e.x, e.y, dp(36f))
+                    if (corner >= 0) { dragCorner = corner; return true }
+                    if (b.contains(e.x, e.y)) { dragCorner = -1; return true }
+                }
+                // 框外（或还没框）：开始画圈，旧框先撤
+                box = null; dragCorner = -2; drawing = true
                 path.reset(); path.moveTo(e.x, e.y)
                 bounds.set(e.x, e.y, e.x, e.y)
                 invalidate()
             }
             MotionEvent.ACTION_MOVE -> {
-                if (!drawing) return true
-                path.lineTo(e.x, e.y)
-                bounds.union(e.x, e.y)
-                invalidate()
+                val cur = box
+                when {
+                    drawing -> {
+                        path.lineTo(e.x, e.y)
+                        bounds.union(e.x, e.y)
+                        invalidate()
+                    }
+                    cur != null && dragCorner >= 0 -> {
+                        box = SelectionBoxLogic.resize(
+                            cur, dragCorner, e.x, e.y,
+                            dp(72f), dp(40f),
+                            width.toFloat(), height.toFloat())
+                        invalidate()
+                    }
+                    cur != null && dragCorner == -1 -> {
+                        box = SelectionBoxLogic.move(
+                            cur, e.x - lastX, e.y - lastY,
+                            width.toFloat(), height.toFloat())
+                        invalidate()
+                    }
+                }
+                lastX = e.x; lastY = e.y
             }
             MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
-                if (!drawing) return true
-                drawing = false
-                val rect = RectF(bounds)
-                // 轨迹留着当选中框，翻译完再圈时重画
-                if (e.actionMasked == MotionEvent.ACTION_UP) onCircled(rect, width, height)
+                val cancelled =
+                    e.actionMasked == MotionEvent.ACTION_CANCEL
+                when {
+                    drawing -> {
+                        drawing = false
+                        if (!cancelled) {
+                            // 轨迹自动吸附成方框，立刻按框识别
+                            val snapped = SelectionBoxLogic.snap(
+                                BoxF(bounds.left, bounds.top,
+                                    bounds.right, bounds.bottom),
+                                dp(8f), dp(240f), dp(96f),
+                                width.toFloat(), height.toFloat())
+                            box = snapped
+                            path.reset()
+                            invalidate()
+                            onBoxSettled(
+                                RectF(snapped.left, snapped.top,
+                                    snapped.right, snapped.bottom),
+                                width, height)
+                        } else {
+                            path.reset(); invalidate()
+                        }
+                    }
+                    dragCorner == -3 -> {
+                        if (!cancelled) onSelectText()
+                    }
+                    dragCorner >= 0 || dragCorner == -1 -> {
+                        val cur = box; val before = boxAtDown
+                        val moved = kotlin.math.hypot(
+                            e.x - downX, e.y - downY)
+                        when {
+                            cancelled -> { box = before; invalidate() }
+                            cur != null && before != null &&
+                                cur != before && moved > dp(6f) ->
+                                // 调完松手按新框重新识别翻译
+                                onBoxSettled(
+                                    RectF(cur.left, cur.top,
+                                        cur.right, cur.bottom),
+                                    width, height)
+                            // 点框不拖：切换原文/译文
+                            dragCorner == -1 &&
+                                System.currentTimeMillis() - downAt < 450 ->
+                                onBoxTap()
+                        }
+                    }
+                }
+                dragCorner = -2; boxAtDown = null
             }
         }
         return true
@@ -739,8 +1538,45 @@ private class CircleDrawView(
 
     override fun onDraw(canvas: Canvas) {
         super.onDraw(canvas)
-        canvas.drawPath(path, glow)
-        canvas.drawPath(path, paint)
+        if (drawing) {
+            canvas.drawPath(path, glow)
+            canvas.drawPath(path, paint)
+        }
+        val b = box ?: return
+        val rect = RectF(b.left, b.top, b.right, b.bottom)
+        // 框外轻压暗，框内保持原亮度，选中范围一眼看清
+        val dimPaint = Paint().apply {
+            color = Color.argb(46, 10, 25, 45)
+        }
+        canvas.drawRect(0f, 0f, width.toFloat(), b.top, dimPaint)
+        canvas.drawRect(0f, b.bottom, width.toFloat(),
+            height.toFloat(), dimPaint)
+        canvas.drawRect(0f, b.top, b.left, b.bottom, dimPaint)
+        canvas.drawRect(b.right, b.top, width.toFloat(), b.bottom,
+            dimPaint)
+        canvas.drawRoundRect(rect, dp(10f), dp(10f), boxStroke)
+        // 四角 L 形把手（谷歌同款样式）：蓝光晕垫底、白把手在上
+        val arm = dp(26f)
+        val corners = listOf(
+            Triple(b.left, b.top, 1f to 1f),
+            Triple(b.right, b.top, -1f to 1f),
+            Triple(b.left, b.bottom, 1f to -1f),
+            Triple(b.right, b.bottom, -1f to -1f))
+        for ((cx, cy, dir) in corners) {
+            for (p in listOf(handleGlow, handlePaint)) {
+                canvas.drawLine(cx, cy, cx + dir.first * arm, cy, p)
+                canvas.drawLine(cx, cy, cx, cy + dir.second * arm, p)
+            }
+        }
+        // 「选择文本」胶囊
+        val pill = pillRectOf(b)
+        val pillRectF = RectF(pill.left, pill.top, pill.right, pill.bottom)
+        canvas.drawRoundRect(pillRectF, pill.height / 2,
+            pill.height / 2, pillFill)
+        val baseline = pill.top + pill.height / 2 -
+            (pillText.descent() + pillText.ascent()) / 2
+        canvas.drawText("选择文本",
+            (pill.left + pill.right) / 2, baseline, pillText)
     }
 }
 

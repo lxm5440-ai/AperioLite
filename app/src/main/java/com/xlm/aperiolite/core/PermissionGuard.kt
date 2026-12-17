@@ -49,6 +49,7 @@ object PermissionGuard {
     private const val KEY_LAST_SUMMARY = "perm_guard_last_summary"
     private const val KEY_ROOT_NEXT_PROBE = "perm_guard_root_next_probe"
     private const val KEY_MIGRATED = "perm_guard_migrated"
+    private const val KEY_ROOT_REVOKED = "perm_guard_root_revoked_suspected"
     private const val KEY_FLOATING_DESIRED = "perm_guard_floating_desired"
     private const val KEY_WAKE_DESIRED = "perm_guard_wake_desired"
 
@@ -107,6 +108,7 @@ object PermissionGuard {
         prefs(ctx).edit()
             .putBoolean(wantKey("root"), true)
             .remove(KEY_ROOT_NEXT_PROBE)
+            .remove(KEY_ROOT_REVOKED)
             .apply()
     }
 
@@ -177,11 +179,29 @@ object PermissionGuard {
     fun checkAsync(
         ctx: Context,
         force: Boolean = false,
+        manual: Boolean = force,
         onDone: ((Result) -> Unit)? = null
     ) {
         val app = ctx.applicationContext
+        // 守护关着：开机/回前台等自动路径一律不跑（以前开机广播
+        // 传 force=true 把关闭开关绕过去了）；只有用户在权限页
+        // 手动点检测（manual=true）才跑一次。关着时也不记
+        // 「想要的状态」，免得关期间开的权限日后被自动恢复。
+        if (!enabled(app) && !manual) {
+            onDone?.let { cb ->
+                Handler(Looper.getMainLooper()).post {
+                    runCatching {
+                        cb(Result(ChannelPolicy.isRootGranted(),
+                            ChannelPolicy.bestShellChannel() != null,
+                            freeformReady(app), emptyList(), emptyList(),
+                            "权限守护已关闭，未自动恢复",
+                            System.currentTimeMillis()))
+                    }
+                }
+            }
+            return
+        }
         rememberGranted(app)
-        if (!enabled(app) && !force) return
         val now = System.currentTimeMillis()
         val last = runCatching { prefs(app).getLong(KEY_LAST_CHECK, 0L) }
             .getOrDefault(0L)
@@ -198,9 +218,11 @@ object PermissionGuard {
             checking = true
             if (onDone != null) pendingCallbacks += onDone
         }
-        Thread {
-            val result = try {
-                checkAndRestore(app, force)
+        val worker = Thread {
+            var result: Result? = null
+            try {
+                result = try {
+                checkAndRestore(app, force, manual = manual)
             } catch (_: Exception) {
                 val snap = snapshot(app)
                 val missing = WANTED.filter { (k, _) ->
@@ -214,20 +236,45 @@ object PermissionGuard {
                     else "掉了：" + missing.joinToString("、"),
                     System.currentTimeMillis()
                 )
-            } finally {
-                checkedThisProcess = true
             }
-            restoreServices(app)
+            } finally {
+                // 无论检测/恢复服务/回调哪一步抛异常，checking
+                // 必须复位：以前 restoreServices 一抛，checking
+                // 永远 true，之后所有检测都只排队不跑、按钮转圈。
+                checkedThisProcess = true
+                val callbacks = synchronized(lock) {
+                    checking = false
+                    pendingCallbacks.toList()
+                        .also { pendingCallbacks.clear() }
+                }
+                runCatching { restoreServices(app) }
+                val done = result
+                if (done != null && callbacks.isNotEmpty()) {
+                    Handler(Looper.getMainLooper()).post {
+                        callbacks.forEach { runCatching { it(done) } }
+                    }
+                }
+            }
+        }.apply { isDaemon = true; name = "perm-guard" }
+        try {
+            worker.start()
+        } catch (_: Exception) {
+            // 线程起不来也要复位并放行排队回调，不挂死
             val callbacks = synchronized(lock) {
                 checking = false
                 pendingCallbacks.toList().also { pendingCallbacks.clear() }
             }
+            val fallback = Result(ChannelPolicy.isRootGranted(),
+                ChannelPolicy.bestShellChannel() != null,
+                freeformReady(app), emptyList(), emptyList(),
+                "权限检测没跑起来，稍后再点一次",
+                System.currentTimeMillis())
             if (callbacks.isNotEmpty()) {
                 Handler(Looper.getMainLooper()).post {
-                    callbacks.forEach { runCatching { it(result) } }
+                    callbacks.forEach { runCatching { it(fallback) } }
                 }
             }
-        }.apply { isDaemon = true; name = "perm-guard" }.start()
+        }
     }
 
     /** 同步版（后台线程调用）：开小窗前先把 root/自由窗口恢复好再打开。 */
@@ -235,8 +282,7 @@ object PermissionGuard {
         val app = ctx.applicationContext
         markFreeformDesired(app)
         if (!enabled(app)) {
-            if (ChannelPolicy.bestShellChannel() == null)
-                ChannelPolicy.tryRestoreRoot(app)
+            // 守护关着就不自动验 su/补开关，只用现成的通道状态
             return ChannelPolicy.bestShellChannel() != null || freeformReady(app)
         }
         val result = checkAndRestore(app, force = false, windowOnly = true)
@@ -246,15 +292,17 @@ object PermissionGuard {
     private fun checkAndRestore(
         ctx: Context,
         force: Boolean,
-        windowOnly: Boolean = false
+        windowOnly: Boolean = false,
+        manual: Boolean = force
     ): Result = synchronized(restoreLock) {
-        checkAndRestoreLocked(ctx, force, windowOnly)
+        checkAndRestoreLocked(ctx, force, windowOnly, manual)
     }
 
     private fun checkAndRestoreLocked(
         ctx: Context,
         force: Boolean,
-        windowOnly: Boolean = false
+        windowOnly: Boolean = false,
+        manual: Boolean = force
     ): Result {
         rememberGranted(ctx)
         val before = snapshot(ctx)
@@ -273,19 +321,28 @@ object PermissionGuard {
         val rootWanted = wanted(ctx, "root")
         val nextProbe = runCatching { p.getLong(KEY_ROOT_NEXT_PROBE, 0L) }
             .getOrDefault(0L)
-        val shouldProbeRoot = !rootReady &&
+        val revokedSuspected = runCatching {
+            p.getBoolean(KEY_ROOT_REVOKED, false)
+        }.getOrDefault(false)
+        // 只在用户真授权过（rootWanted）时才静默验 su：首次安装/
+        // 旧版迁移没授权过的不主动弹 KernelSU 框。自动验失败过
+        // 一次就当「可能被用户主动撤销」，自动路径不再反复验
+        // （撤销后每回前台弹一次框、甚至被管理器记住又恢复，
+        // 都跟用户对着干）；用户手动点检测/请求授权才再验。
+        val shouldProbeRoot = !rootReady && rootWanted &&
             ChannelPolicy.rootEnvironmentPresent(ctx) &&
-            (force || System.currentTimeMillis() >= nextProbe) &&
-            (rootWanted || !migrated)
+            (manual || !revokedSuspected) &&
+            (force || System.currentTimeMillis() >= nextProbe)
         if (shouldProbeRoot) {
             rootReady = ChannelPolicy.requestRootAccess(ctx, ShellTimeouts.ROOT_RESTORE_SEC)
             if (rootReady) {
                 markRootDesired(ctx)
             } else {
-                val cooldown = if (rootWanted) 30 * 60_000L else 24 * 3600_000L
-                p.edit().putLong(
-                    KEY_ROOT_NEXT_PROBE,
-                    System.currentTimeMillis() + cooldown).apply()
+                p.edit()
+                    .putBoolean(KEY_ROOT_REVOKED, true)
+                    .putLong(KEY_ROOT_NEXT_PROBE,
+                        System.currentTimeMillis() + 30 * 60_000L)
+                    .apply()
             }
         }
         if (!migrated) p.edit().putBoolean(KEY_MIGRATED, true).apply()
@@ -293,7 +350,7 @@ object PermissionGuard {
         // 2) 有命令通道（root/Shizuku）就把掉掉的补回去，一条脚本跑完
         val shellReady = ChannelPolicy.bestShellChannel() != null
         if (shellReady) {
-            val script = restoreScript(ctx, before, windowOnly)
+            val script = restoreScript(ctx, before, windowOnly, manual)
             if (script.isNotBlank()) {
                 ChannelPolicy.runShell(script)
                 // appops/settings 写完系统要一小会儿才反映到检测接口
@@ -317,8 +374,13 @@ object PermissionGuard {
                     "；还掉着：" + missing.joinToString("、") +
                     "（去权限页点开）"
             else -> "掉了：" + missing.joinToString("、") +
-                if (shellReady) "（自动补没成功，去权限页点开）"
-                else "（root/Shizuku 都没通，补不了，去权限页开启一条）"
+                when {
+                    !manual ->
+                        "（敏感权限不自动补回：是自己关的就不用管，" +
+                            "想恢复去权限页点检测）"
+                    shellReady -> "（自动补没成功，去权限页点开）"
+                    else -> "（root/Shizuku 都没通，补不了，去权限页开启一条）"
+                }
         }
         val now = System.currentTimeMillis()
         if (!windowOnly) {
@@ -342,11 +404,21 @@ object PermissionGuard {
     private fun restoreScript(
         ctx: Context,
         before: Map<String, Boolean>,
-        windowOnly: Boolean
+        windowOnly: Boolean,
+        manual: Boolean = false
     ): String {
         val pkg = ctx.packageName
         val cmds = mutableListOf<String>()
-        fun dropped(key: String) = wanted(ctx, key) && before[key] != true
+        // 敏感权限（无障碍/通知读取/悬浮窗/文件/安装/麦克风/
+        // 通知/使用情况）只在用户手动点检测时才补：分不清是被
+        // 系统清掉还是用户自己在设置里撤销的，自动静默补回等于
+        // 撤销无效。自动路径只校准保活/小窗这类非敏感项，
+        // 敏感项掉了在摘要里明说、等用户点检测或去权限页开。
+        val sensitive = setOf("overlay", "accessibility",
+            "notification_listener", "usage", "install", "files",
+            "mic", "notifications")
+        fun dropped(key: String) = wanted(ctx, key) &&
+            before[key] != true && (manual || key !in sensitive)
 
         if (!windowOnly) {
             if (dropped("overlay")) {
@@ -485,7 +557,8 @@ class PermissionBootReceiver : BroadcastReceiver() {
             action != Intent.ACTION_MY_PACKAGE_REPLACED &&
             action != "android.intent.action.QUICKBOOT_POWERON") return
         val pending = goAsync()
-        PermissionGuard.checkAsync(context, force = true) {
+        // 开机/覆盖安装是自动路径：守护关着不跑、敏感权限不静默补
+        PermissionGuard.checkAsync(context, force = true, manual = false) {
             runCatching { pending.finish() }
         }
         // 守护关着时 checkAsync 不回调，兜底放行，免得广播挂住

@@ -412,9 +412,12 @@ object ModelCapabilityProbe {
         return try {
             val nativeGemini = GeminiNative.isNative(b, k, m)
             if (nativeGemini) {
-                val text = fetch(GeminiNative.modelsRequest(b, k))
-                    ?: return 0L
-                return GeminiNative.contextTokens(text, m)
+                // 分页拉全：模型不在第一页时以前查不到上下文
+                for (page in GeminiNative.modelPages(b, k) { fetch(it) }) {
+                    val ctx = GeminiNative.contextTokens(page, m)
+                    if (ctx > 0) return ctx
+                }
+                return 0L
             }
             val base = normalizeModelBaseUrl(b)
             if (!HostGuard.requireHttpsForKey(base + "/models", k)) {

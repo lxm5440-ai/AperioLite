@@ -42,10 +42,23 @@ object BrowserAutomationTools {
 
     /** 模型参数 JSON（text 以 { 开头）或 null（用户原话直达）。 */
     internal fun params(text: String): JSONObject? {
-        val s = text.trim()
+        val s = stripPaymentMarker(text)
         if (!s.startsWith("{")) return null
         return runCatching { JSONObject(s) }.getOrNull()
     }
+
+    /**
+     * 付款闸门复查：直达/模型没走确认就碰付款关键词，直接拦下
+     * 明说，不点下去。确认过的带标记（队列追加）或用户原话写
+     * 「确认付款」才放行。返回非空 = 拒绝结果。
+     */
+    internal fun paymentRefusal(nameEn: String, text: String):
+        ToolResult? =
+        if (paymentConfirmNeeded(nameEn, text)) ToolResult(false,
+            "这一步碰到付款/支付/下单类操作，未执行，先确认。" +
+                "确认要做就带上「确认付款」再说一次，如" +
+                "「网页点击 付款（确认付款）」")
+        else null
 
     internal fun isSensitiveField(field: String, explicit: Boolean): Boolean =
         explicit || listOf("密码", "password", "passwd", "pwd")
@@ -87,7 +100,7 @@ class BrowserOpenTool : Tool {
         val p = BrowserAutomationTools.params(text)
         if (p != null) return p.optString("url").trim()
         val m = Regex("""https?://[^\s，。；]+|[a-zA-Z0-9-]+(\.[a-zA-Z0-9-]+)+(/[^\s，。；]*)?""")
-            .find(text) ?: return ""
+            .find(stripPaymentMarker(text)) ?: return ""
         return m.value.trimEnd('。', '，', '；', ')', '）')
     }
 
@@ -107,6 +120,7 @@ class BrowserOpenTool : Tool {
     }
 
     override fun run(ctx: Context, text: String): ToolResult {
+        BrowserAutomationTools.paymentRefusal(nameEn, text)?.let { return it }
         val url = urlOf(text)
         if (url.isEmpty())
             return ToolResult(false, "没说清网址，如「在浏览器打开 example.com」")
@@ -152,14 +166,16 @@ class BrowserClickTool : Tool {
         if (p != null) return p.optString("text").trim() to
             p.optString("selector").trim()
         val m = Regex("""^(?:在)?网页(?:里|上)?(?:点击|点一下|点)\s*(.+)$""")
-            .find(text.trim()) ?: return "" to ""
+            .find(stripPaymentMarker(text)) ?: return "" to ""
         return m.groupValues[1].trim().trim('「', '」', '"', '。') to ""
     }
 
     override fun match(text: String): Boolean {
         val s = text.trim()
         return s.length <= 80 && targetOf(s).first.isNotEmpty() &&
-            listOf("怎么", "为什么", "如何").none { it in s }
+            listOf("怎么", "为什么", "如何").none { it in s } &&
+            !com.xlm.aperiolite.core.DirectRouter.isQuestionForm(s) &&
+            !com.xlm.aperiolite.core.DirectRouter.isNegated(s)
     }
 
     override fun describe(text: String): String {
@@ -172,6 +188,8 @@ class BrowserClickTool : Tool {
     }
 
     override fun run(ctx: Context, text: String): ToolResult {
+        BrowserAutomationTools.paymentRefusal(nameEn, text)
+            ?.let { return it }
         val (t, sel) = targetOf(text)
         if (t.isEmpty() && sel.isEmpty())
             return ToolResult(false, "没说清点哪个，如「网页点击 登录」")
@@ -204,7 +222,8 @@ class BrowserFillTool : Tool {
                 p.optBoolean("submit"))
         }
         val m = Regex("""^(?:在)?网页(?:里|上)?填写?\s*(.+?)[:：]\s*(.+)$""")
-            .find(text.trim()) ?: return listOf("", "", "", false, false)
+            .find(stripPaymentMarker(text))
+            ?: return listOf("", "", "", false, false)
         val field = m.groupValues[1].trim()
         return listOf(field, "", m.groupValues[2].trim(),
             BrowserAutomationTools.isSensitiveField(field, false), false)
@@ -213,6 +232,8 @@ class BrowserFillTool : Tool {
     override fun match(text: String): Boolean {
         val s = text.trim()
         if (s.length > 300) return false
+        if (com.xlm.aperiolite.core.DirectRouter.isNegated(s))
+            return false
         val parsed = parse(s)
         return (parsed[0] as String).isNotEmpty() &&
             (parsed[2] as String).isNotEmpty()
@@ -231,6 +252,8 @@ class BrowserFillTool : Tool {
     }
 
     override fun run(ctx: Context, text: String): ToolResult {
+        BrowserAutomationTools.paymentRefusal(nameEn, text)
+            ?.let { return it }
         val parsed = parse(text)
         val field = parsed[0] as String
         val selector = parsed[1] as String
@@ -311,6 +334,8 @@ class BrowserStepsTool : Tool {
     override fun describe(text: String) = "在网页里连做多步（内容不回显）"
 
     override fun run(ctx: Context, text: String): ToolResult {
+        BrowserAutomationTools.paymentRefusal(nameEn, text)
+            ?.let { return it }
         val p = BrowserAutomationTools.params(
             text.trim().removePrefix("网页多步").trim())
             ?: return ToolResult(false,

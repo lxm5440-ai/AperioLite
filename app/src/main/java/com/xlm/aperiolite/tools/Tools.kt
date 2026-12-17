@@ -103,6 +103,43 @@ enum class GateDecision { RUN_DIRECT, NEED_CONFIRM, REFUSED }
 fun needsPaymentConfirm(tool: Tool): Boolean =
     tool.safe().nameEn in listOf("generate_image", "generate_video")
 
+/**
+ * 付款类关键词：浏览器/电脑操作一旦碰到付款、支付、下单、
+ * 结账这类字样就走确认，不许模型/直达一句话直接点下去。
+ * 已带确认标记（队列确认后追加，或用户原话写了「确认付款」）
+ * 不再重复确认。标记在工具解析前会被剥掉，不污染参数。
+ */
+const val PAYMENT_CONFIRMED_MARKER = "[已确认付款]"
+private val PAYMENT_KEYWORDS = listOf(
+    "付款", "支付", "购买", "下单", "结账", "结算",
+    "确认订单", "提交订单", "提交", "立即购买", "去支付", "确认支付",
+    "确认付款", "pay now", "checkout", "place order",
+    "buy now", "confirm payment")
+private val PAYMENT_GATED_PREFIXES = listOf("browser_", "pc_")
+
+fun paymentConfirmNeeded(tool: Tool, arg: String): Boolean =
+    paymentConfirmNeeded(tool.safe().nameEn, arg)
+
+fun paymentConfirmNeeded(nameEn: String, arg: String): Boolean {
+    if (nameEn == "generate_image" || nameEn == "generate_video")
+        return true
+    if (PAYMENT_GATED_PREFIXES.none { nameEn.startsWith(it) })
+        return false
+    if (PAYMENT_CONFIRMED_MARKER in arg ||
+        "（确认付款）" in arg || "(确认付款)" in arg) return false
+    val lower = arg.lowercase()
+    if (PAYMENT_KEYWORDS.any { it in lower }) return true
+    // 浏览器填表直接提交（submit=true）也走确认，防绕过关键词
+    if (nameEn in listOf("browser_fill", "browser_steps") &&
+        Regex(""""submit"\s*:\s*true""").containsMatchIn(lower))
+        return true
+    return false
+}
+
+/** 带参数版：生成扣费 + 浏览器/电脑付款关键词都要确认。 */
+fun needsPaymentConfirm(tool: Tool, arg: String): Boolean =
+    paymentConfirmNeeded(tool, arg)
+
 fun gateDecision(tool: Tool): GateDecision {
     val t = tool.safe()
     return when {
@@ -112,6 +149,22 @@ fun gateDecision(tool: Tool): GateDecision {
         else -> GateDecision.RUN_DIRECT
     }
 }
+
+/** 带参数版闸门：队列/工作流用这个，付款关键词不漏。 */
+fun gateDecision(tool: Tool, arg: String): GateDecision {
+    val t = tool.safe()
+    return when {
+        t.risk == Risk.BLOCK -> GateDecision.REFUSED
+        paymentConfirmNeeded(t, arg) -> GateDecision.NEED_CONFIRM
+        else -> GateDecision.RUN_DIRECT
+    }
+}
+
+/** 剥掉付款确认标记，工具解析参数前调用。 */
+fun stripPaymentMarker(text: String): String = text
+    .replace(PAYMENT_CONFIRMED_MARKER, "")
+    .replace("（确认付款）", "").replace("(确认付款)", "")
+    .trim()
 
 
 /**
@@ -146,11 +199,21 @@ fun JSONObject?.toolCallParts(): Pair<String, String> {
 }
 
 private val TOOL_NAME_EN_RE = Regex("[a-zA-Z0-9_-]{1,64}")
-private val CAPABILITY_STRIP_RE = Regex("[\\s，。！？!?、：:]")
+private val CAPABILITY_STRIP_RE =
+    Regex("[\\s，。！？!?、：:；;／/＋+]")
 private val CAPABILITY_REQUEST_RE = Regex(
-    "^(你|请|帮我|麻烦)?(检查|查看|查|看|列出|列一下|列|告诉我)?" +
-        "(下|一下)?(你|你的)?(现在|当前)?(有|可用|能用|能)?(什么|哪些)?" +
-        "(工具|功能|能力|本事)(清单|列表)?$")
+    "^(你|请|帮我|麻烦|给我)?" +
+        "(检查|查看|查一下|查|看一下|看看|看|列出|列一下|列|" +
+        "盘点|清点|统计|告诉我|显示|展示)?" +
+        "(下|一下)?(你|你的|现在|当前|本机|手机里|应用里|AP2|aperio)?" +
+        "(现在|当前)?(有|可用|能用|能|已启用|启用了|装了|安装了)?" +
+        "(所有|全部|全都|每个|各)?(的)?(什么|哪些)?" +
+        "(工具插件|插件工具|工具和插件|插件和工具|工具|插件|功能|能力|本事)" +
+        "(清单|列表|情况|状态)?" +
+        "(有哪些|有什么|有多少|都有什么|都有哪些|都有些什么)?$|" +
+        "^(把)?(所有|全部|全都)?(的)?" +
+        "(工具插件|插件工具|工具和插件|插件和工具|工具|插件|功能|能力)" +
+        "(都)?(列出来|列一下|列出|报一下|说一下)$")
 private val CAMEL_BOUNDARY_RE = Regex("([a-z0-9])([A-Z])")
 private val TOOL_NAME_SEPARATOR_RE = Regex("[\\s\\-]+")
 private val TOOL_NAME_UNDERSCORE_RE = Regex("_+")
@@ -221,10 +284,16 @@ fun toolsJson(tools: List<Tool>, compact: Boolean = false): JSONArray {
 fun isCapabilityListRequest(text: String): Boolean {
     val s = text.trim().replace(CAPABILITY_STRIP_RE, "")
     if (s.isEmpty() || s.length > 40) return false
-    if (listOf("怎么用", "为什么", "教程", "区别", "坏了", "删除", "删掉")
+    if (listOf("怎么用", "为什么", "教程", "区别", "坏了", "删除", "删掉",
+            "安装插件", "更新插件", "关闭插件", "禁用插件", "启用插件",
+            "打开插件", "配置插件", "插件怎么", "工具怎么",
+            "有哪些问题", "有什么问题", "故障", "报错", "不能用", "没反应")
             .any { it in s }) return false
     if (listOf("有什么工具", "有哪些工具", "什么工具", "工具清单", "工具列表",
             "列出工具", "查看工具", "检查工具", "可用工具", "能用什么工具",
+            "检查所有工具", "检查全部工具", "所有工具插件", "全部工具插件",
+            "工具插件有哪些", "插件有哪些", "插件有什么", "查看插件",
+            "检查插件", "列出插件", "插件清单", "插件列表", "可用插件",
             "你有什么功能", "有什么功能", "有哪些功能", "什么功能",
             "功能清单", "功能列表", "你能做什么", "你能干什么", "能干什么",
             "你有什么本事", "有什么本事", "能力清单", "你会什么", "你会干什么")
@@ -310,15 +379,59 @@ fun toolFromModelCall(tools: List<Tool>, rawNameEn: String, argsJson: String,
                       userText: String = ""): Pair<Tool, String>? =
     toolFromModelCall(ToolIndex(tools), rawNameEn, argsJson, userText)
 
+/**
+ * 只读查询类工具：用户用疑问句问（「电量多少」「现在几点」）
+ * 模型调这些是正当查询，不拦。其余动作类工具，用户原话是
+ * 否定/疑问时硬拦——模型再怎么想调也不执行。
+ */
+private val READ_ONLY_MODEL_TOOLS = setOf(
+    "capability_list", "datetime", "system_status", "web_search",
+    "github_query", "read_url", "find_file", "list_files",
+    "read_file", "file_info", "recent_notifications",
+    "notification_digest", "device_info", "check_app",
+    "calculator", "currency_convert", "lunar_date",
+    "holiday_countdown", "wifi_info", "bluetooth_devices",
+    "app_usage", "net_speed", "word_count", "random_number",
+    "random_decide", "life_calc", "date_interval", "file_hash",
+    "image_info", "encode_decode", "timestamp_tz", "text_clean",
+    "color_convert", "sensor_read", "public_ip", "dns_lookup",
+    "pc_status", "pc_window_list", "pc_processes", "pc_files",
+    "browser_read", "local_summary", "qr_decode",
+    "clipboard_read", "resume_video")
+
+/**
+ * 模型调用硬闸门：用户原话是否定（不要/别/不用…，例外词除外）
+ * 一律不执行任何工具；是疑问句（能不能/是否/…吗/？）只许
+ * 只读查询。返回拦截原因，空 = 放行。队列用它明说未执行原因，
+ * 不把否定/疑问误报成「参数没给清」。
+ */
+fun modelCallBlockReason(userText: String, toolNameEn: String): String {
+    val t = userText.trim()
+    if (t.isEmpty()) return ""
+    if (com.xlm.aperiolite.core.DirectRouter.isNegated(t))
+        return "你说了不要/别做这件事，未执行"
+    if (com.xlm.aperiolite.core.DirectRouter.isQuestionForm(t) &&
+        toolNameEn !in READ_ONLY_MODEL_TOOLS)
+        return "你是在问能不能/是不是，不是下令，未执行；要做就直接说做什么"
+    return ""
+}
+
 internal fun toolFromModelCall(index: ToolIndex, rawNameEn: String,
                                argsJson: String,
                                userText: String = ""): Pair<Tool, String>? {
+    // 否定硬闸门先于一切：连能力清单改道也不许（「不要列工具」）
+    if (userText.isNotBlank() &&
+        com.xlm.aperiolite.core.DirectRouter.isNegated(userText))
+        return null
     // 用户明明问工具清单，模型却乱选 screen/幻觉名时改走真清单；
     // 其余幻觉名先归一（大小写/驼峰/前缀/中文名/别名），对不上不执行。
     val nameEn = if (isCapabilityListRequest(userText) &&
         index.tool("capability_list") != null)
         "capability_list" else index.normalize(rawNameEn)
     if (nameEn.isEmpty()) return null
+    // 疑问硬闸门：问能不能/是不是/…吗 只许只读查询，动作类不执行
+    if (modelCallBlockReason(userText, nameEn).isNotEmpty())
+        return null
     // 说「闹钟」不触发任何东西：模型想转成内部提醒也硬拦，不靠描述软约束
     if (nameEn == "set_reminder" && "闹钟" in userText) return null
     val tool = index.tool(nameEn) ?: return null
@@ -352,7 +465,18 @@ internal fun toolFromModelCall(index: ToolIndex, rawNameEn: String,
             "打开$app"
         }
         "set_reminder" -> {
-            if (!a.has("hour")) return null
+            if (!a.has("hour")) {
+                // 相对提醒：模型给 text「10分钟后提醒我喝水」也认，
+                // 原话直达同理；都没有就参数没给清
+                val relText = listOf("text", "label", "title", "content")
+                    .firstNotNullOfOrNull {
+                        clean(a.cleanToolString(it), 60)
+                            .takeIf { v -> v.isNotEmpty() }
+                    } ?: clean(userText, 60)
+                if (parseRelativeReminderMinutes(relText) != null &&
+                    isInternalReminder(relText)) relText
+                else return null
+            } else {
             val hour = a.optInt("hour", -1); val minute = a.optInt("minute", 0)
             val offset = a.optInt("day_offset", 0)
             // 日期偏移超范围不默默当今天，识别不了就明说未执行
@@ -374,6 +498,7 @@ internal fun toolFromModelCall(index: ToolIndex, rawNameEn: String,
                 }.orEmpty()
             "$repeatWord$day${hour}点${minute}分提醒我" +
                 if (label.isEmpty()) "" else label
+            }
         }
         // 当前屏幕：模型常只给工具名不给参数（空串/{}），
         // 这不是「不认识的工具」，默认就是读当前屏幕
@@ -418,14 +543,22 @@ internal fun toolFromModelCall(index: ToolIndex, rawNameEn: String,
                         .takeIf { v -> v.isNotEmpty() }
                 } ?: boundedArgs.trim().take(20000)
                     .takeUnless { it.isEmpty() || it == "{}" || it == "[]" }
+                // 空参退回原话的前提：原话真命中这个工具的触发说法。
+                // 否定/疑问已在上面硬拦；原话跟工具无关时不拿它当
+                // 指令硬塞（模型空参乱调删文件这类直接未执行）。
                 ?: clean(userText, 20000)
+                    .takeIf { it.isNotEmpty() && tool.match(it) }
+                    .orEmpty()
         else listOf("text", "query", "input")
             .firstNotNullOfOrNull { clean(a.cleanToolString(it), 2000).takeIf { s -> s.isNotEmpty() } }
-            // 空参数/{} 不是不认识：退回用户原话让工具自己解析，
-            // 不把 "{}" 当指令塞给工具（同 screen 空参数一类）
+            // 空参数/{} 不是不认识：原话真命中触发说法才退回原话
+            // 让工具自己解析，不把 "{}" 当指令塞给工具；原话是
+            // 否定/疑问/无关闲聊时不退回，宁可明说未执行。
             ?: boundedArgs.trim().take(2000)
                 .takeUnless { it.isEmpty() || it == "{}" || it == "[]" }
             ?: clean(userText, 2000)
+                .takeIf { it.isNotEmpty() && tool.match(it) }
+                .orEmpty()
     }
     if (text.isBlank() || text == "打开") return null
     return tool to text
@@ -496,10 +629,12 @@ class OpenAppTool : Tool {
         """{"type":"object","properties":{"app":{"type":"string","description":"应用名字"}},"required":["app"]}"""
 
     override fun match(t: String): Boolean {
-        // 问原理/问方式/否定句不是开应用，别乱弹确认
+        // 问原理/问方式/否定/疑问句不是开应用，别乱开
         if (t.trim().length > 40) return false
         if (CONCEPT_WORDS.any { it in t } || "方式" in t) return false
         if (listOf("不要", "别打开", "不用", "无需", "取消").any { it in t }) return false
+        if (com.xlm.aperiolite.core.DirectRouter.isQuestionForm(t))
+            return false
         return appName(t).isNotEmpty()
     }
 
@@ -515,6 +650,18 @@ class OpenAppTool : Tool {
             ).forEach {
                 if (s.startsWith(it)) { s = s.removePrefix(it).trim(); changed = true }
             }
+        }
+        // 「把微信打开」：把+应用名+打开/开启/启动
+        val baMatch = Regex("^把(.{1,20}?)(打开|开启|启动)(一下)?$")
+            .matchEntire(s.trimEnd('。', '！', '!', '吧'))
+        if (baMatch != null) {
+            val n = baMatch.groupValues[1].trim()
+            if (n.isNotEmpty() && n.none { it in "，。；：、？?！! " } &&
+                listOf("的", "打开", "开启", "启动").none { it in n } &&
+                n !in listOf("相机", "相册", "日历", "下载目录",
+                    "文件管理器", "设置", "系统设置"))
+                return n
+            return ""
         }
         val verb = listOf("打开", "开启", "启动").firstOrNull { s.startsWith(it) }
             ?: return ""
@@ -782,6 +929,28 @@ fun isInternalReminder(t: String): Boolean =
     "闹钟" !in t &&
         listOf("提醒我", "叫我", "喊我", "叫醒我").any { it in t }
 
+/**
+ * 相对提醒：「10分钟后提醒我喝水」「半小时后叫我」「两小时后提醒我」。
+ * 返回多少分钟后；认不出/超范围（1 分钟~7 天）返回 null。
+ * 「10分钟后开会」没说提醒我不算（调用方再验提醒词）。
+ */
+fun parseRelativeReminderMinutes(t: String): Int? {
+    val s = t.trim()
+    if ("半小时后" in s || "半个小时后" in s) return 30
+    if ("一刻钟后" in s) return 15
+    val m = Regex(
+        "([0-9]{1,4}|[零一二两三四五六七八九十百]{1,4})\\s*" +
+            "(分钟|分|小时|钟头|天)后").find(s) ?: return null
+    val n = cnNum(m.groupValues[1]) ?: m.groupValues[1].toIntOrNull()
+        ?: return null
+    val minutes = when (m.groupValues[2]) {
+        "分钟", "分" -> n
+        "小时", "钟头" -> n * 60
+        else -> n * 24 * 60
+    }
+    return minutes.takeIf { it in 1..7 * 24 * 60 }
+}
+
 /** 重复规律识别：提醒只设一次，识别到重复时明说。null = 没说重复。 */
 fun alarmRepeatDays(t: String): List<Int>? {
     if (listOf("每天", "每日", "天天").any { it in t }) return listOf(
@@ -825,7 +994,9 @@ class ReminderTool : Tool {
         if (s.startsWith("新建日程") || s.startsWith("加日程")) return false
         if (s in listOf("查看提醒", "我的提醒", "有哪些提醒", "提醒列表",
                 "取消提醒", "删除提醒", "取消全部提醒")) return true
-        if (s.length > 40 || parseAlarm(s) == null) return false
+        if (s.length > 40) return false
+        if (parseAlarm(s) == null &&
+            parseRelativeReminderMinutes(s) == null) return false
         if ("闹钟" in s) return false
         if (listOf(
                 "取消", "删除", "关掉", "关闭", "停掉", "不要", "别定", "别设",
@@ -841,6 +1012,11 @@ class ReminderTool : Tool {
             return "取消全部未到提醒"
         if (t.trim() in listOf("查看提醒", "我的提醒", "有哪些提醒", "提醒列表"))
             return "查看提醒"
+        parseRelativeReminderMinutes(t)?.let { mins ->
+            val target = Calendar.getInstance()
+                .apply { add(Calendar.MINUTE, mins) }
+            return "设置提醒：${fmtTime(target)}（$mins 分钟后）"
+        }
         val spec = parseAlarm(t) ?: return "设置提醒：$t（时间没听清）"
         val once = if (alarmRepeatDays(t) != null) "（提醒只设这一次，不重复）" else ""
         return "设置提醒：${fmtTime(alarmTarget(spec))}$once"
@@ -874,6 +1050,13 @@ class ReminderTool : Tool {
                 else -> ToolResult(true, "已取消 $n 个提醒")
             }
         }
+        parseRelativeReminderMinutes(t)?.let { mins ->
+            if (!isInternalReminder(t)) return ToolResult(false,
+                "没听清提醒什么，请说「" + mins + "分钟后提醒我…」")
+            val target = Calendar.getInstance()
+                .apply { add(Calendar.MINUTE, mins) }
+            return runInternalReminderAt(ctx, t, target)
+        }
         val spec = parseAlarm(t) ?: return ToolResult(false, "没听清时间，请说清几点几分")
         return runInternalReminder(ctx, t, spec)
     }
@@ -882,8 +1065,11 @@ class ReminderTool : Tool {
      * 提醒真通路：AP2 内部精确定时，到点发通知。
      * 没授权精确提醒就明说没设上。
      */
-    private fun runInternalReminder(ctx: Context, t: String, spec: AlarmSpec): ToolResult {
-        val target = alarmTarget(spec)
+    private fun runInternalReminder(ctx: Context, t: String, spec: AlarmSpec): ToolResult =
+        runInternalReminderAt(ctx, t, alarmTarget(spec))
+
+    private fun runInternalReminderAt(ctx: Context, t: String,
+                                      target: Calendar): ToolResult {
         val am = ctx.getSystemService(Context.ALARM_SERVICE) as? AlarmManager
             ?: return ToolResult(false, "系统提醒服务不可用，提醒没设上")
         if (Build.VERSION.SDK_INT >= 31 && !am.canScheduleExactAlarms())
@@ -946,6 +1132,9 @@ internal fun reminderMatter(t: String): String {
         "晚上", "凌晨", "提醒我", "叫我", "喊我", "叫醒我", "提醒",
         "记得", "别忘了", "不要忘了").forEach { s = s.replace(it, " ") }
     s = s.replace(Regex("每(?:周|星期|礼拜)[日天一二三四五六]"), " ")
+    s = s.replace(Regex(
+        "(半个?小时|一刻钟|[0-9零一二两三四五六七八九十百]+\\s*" +
+            "(?:分钟|分|小时|钟头|天))后"), " ")
     s = s.replace(Regex(
         "[0-9零一二三四五六七八九十百两]+\\s*(?:点|时)(?:\\s*[0-9零一二三四五六七八九十]+\\s*分?|\\s*半)?"),
         " ")
@@ -1310,10 +1499,17 @@ class CapabilityListTool : Tool {
         }
         val core = defaultTools().map { it.safe() }
             .filter { it.available() }
-        val plugins = com.xlm.aperiolite.core.PluginRegistry.activeTools()
-            .map { it.safe() }.filter { it.available() }
-        val all = (core + plugins).distinctBy { it.nameEn }
-        val names = all.map { it.name }
+        val activePlugins =
+            com.xlm.aperiolite.core.PluginRegistry.activeTools()
+                .map { it.safe() }
+        val plugins = activePlugins.filter { it.available() }
+            .distinctBy { it.nameEn }
+        val manifests =
+            com.xlm.aperiolite.core.PluginRegistry.manifests()
+        val enabledPackages = manifests.count {
+            com.xlm.aperiolite.core.PluginRegistry.isEnabled(it.id)
+        }
+        val unavailablePlugins = activePlugins.size - plugins.size
         val pluginNote = when {
             registerError != null ->
                 "\n插件补注册失败（$registerError），上面只列核心工具，" +
@@ -1323,9 +1519,22 @@ class CapabilityListTool : Tool {
                     "上面只列核心工具，不冒充全部。"
             else -> ""
         }
+        fun nameLines(tools: List<Tool>): String =
+            tools.map { it.name }.chunked(6)
+                .joinToString("\n") { it.joinToString("、") }
         return ToolResult(registerError == null,
-            "当前已启用 " + names.size + " 个工具：\n" +
-            names.chunked(6).joinToString("\n") { it.joinToString("、") } +
+            "当前可用 " + (core.size + plugins.size) + " 个工具：" +
+            "核心 " + core.size + " 个，插件工具 " + plugins.size +
+            " 个（插件包已启用 " + enabledPackages + "/" +
+            manifests.size + " 个" +
+            if (unavailablePlugins > 0)
+                "，另有 " + unavailablePlugins +
+                    " 个插件工具当前不可用" else "" +
+            "）。核心和插件工具都在同一份工具清单里，" +
+            "支持工具的模型都能真调用，不是只有核心几个。\n" +
+            "核心工具：\n" + nameLines(core) +
+            (if (plugins.isEmpty()) "" else
+                "\n插件工具：\n" + nameLines(plugins)) +
             pluginNote +
             "\n直接说触发词就能用，如「搜索新闻」「打开微信」" +
             "「查看附近的酒店」。纯聊天模型不会自己调用工具，" +

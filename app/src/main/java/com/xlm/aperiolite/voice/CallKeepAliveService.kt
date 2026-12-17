@@ -10,7 +10,15 @@ import android.content.Intent
 import android.content.pm.ServiceInfo
 import android.os.Build
 import android.os.IBinder
+import com.xlm.aperiolite.core.AppLog
 import com.xlm.aperiolite.ui.MainActivity
+
+/** 多久没界面心跳算保活孤儿：远大于 5 分钟静默自动挂断。 */
+internal const val CALL_STALE_ALIVE_MS = 30 * 60_000L
+
+/** 纯判定：没心跳记录（0）不算超时，刚启动别误杀。 */
+internal fun callAliveStale(lastAliveAt: Long, now: Long): Boolean =
+    lastAliveAt > 0L && now - lastAliveAt > CALL_STALE_ALIVE_MS
 
 /**
  * 通话保活：用户切到别的应用边找边问时，麦克风识别、播报和模型请求
@@ -21,15 +29,32 @@ class CallKeepAliveService : Service() {
     override fun onBind(intent: Intent?): IBinder? = null
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
-        instance = this
-        if (intent?.action == ACTION_HANGUP) {
-            val cb = onHangup
-            onHangup = null
-            runCatching { cb?.invoke() }
-            stopForeground(STOP_FOREGROUND_REMOVE)
+        // 无通话自停：进程被杀后系统重启服务（intent 为空）或
+        // 通话已挂断后迟到的启动，onHangup 已不在，说明没有
+        // 真通话在跑——立刻停，不挂着麦克风前台服务不走
+        if (intent?.action != ACTION_HANGUP &&
+            (intent == null || onHangup == null)) {
+            // 还没 startForeground 过时个别 ROM 会抛，提前退出
+            // 分支不许被它拖住，stopSelf 必须走到
+            runCatching { stopForeground(STOP_FOREGROUND_REMOVE) }
             stopSelf()
             return START_NOT_STICKY
         }
+        instance = this
+        lastAliveAt = System.currentTimeMillis()
+        scheduleAliveCheck()
+        if (intent?.action == ACTION_HANGUP) {
+            CallBargeIn.stop(this)
+            val cb = onHangup
+            onHangup = null
+            runCatching { cb?.invoke() }
+                .onFailure { logFailure("hangup_callback_failed", it) }
+            runCatching { stopForeground(STOP_FOREGROUND_REMOVE) }
+            stopSelf()
+            return START_NOT_STICKY
+        }
+        // 通话音频模式+打断监听：播报中说话立刻停播转听（半双工改全双工）
+        CallBargeIn.start(this)
         screenOn = intent?.getBooleanExtra(EXTRA_SCREEN_ON, screenOn) ?: screenOn
         status = intent?.getStringExtra(EXTRA_STATUS)?.takeIf { it.isNotBlank() }
             ?: status
@@ -44,13 +69,45 @@ class CallKeepAliveService : Service() {
         }.onFailure {
             // 个别 ROM 不给麦克风前台服务时不拖垮通话：主界面里仍能聊，
             // 切后台可能被系统清掉，状态文案会由主界面照常显示。
+            logFailure("start_foreground_failed", it)
             stopSelf()
             return START_NOT_STICKY
         }
-        return START_STICKY
+        // 不 sticky：进程死了通话对象也没了，重启保活只会
+        // 挂一个没通话的麦克风前台服务
+        return START_NOT_STICKY
+    }
+
+    private val aliveHandler =
+        android.os.Handler(android.os.Looper.getMainLooper())
+    private val aliveCheck = Runnable {
+        // 通话对象没了（挂断回调被清）就自停，不等界面来 stop
+        if (onHangup == null) {
+            runCatching { stopForeground(STOP_FOREGROUND_REMOVE) }
+            stopSelf()
+        } else if (callAliveStale(lastAliveAt,
+                System.currentTimeMillis())) {
+            // 界面长时间没再 update（状态同步）多半是界面已被
+            // 销毁、只剩保活孤儿挂着麦克风前台服务：清掉挂断
+            // 回调免得 isCallActive 假报通话中，再自停。超时
+            // 取 30 分钟远大于静默自动挂断的 5 分钟，真通话
+            // 每轮听/想/说都会 update，不会误杀。
+            logFailure("alive_stale_self_stop")
+            onHangup = null
+            CallBargeIn.stop(this)
+            runCatching { stopForeground(STOP_FOREGROUND_REMOVE) }
+            stopSelf()
+        } else scheduleAliveCheck()
+    }
+
+    private fun scheduleAliveCheck() {
+        aliveHandler.removeCallbacks(aliveCheck)
+        aliveHandler.postDelayed(aliveCheck, 60_000L)
     }
 
     override fun onDestroy() {
+        CallBargeIn.stop(this)
+        aliveHandler.removeCallbacks(aliveCheck)
         if (instance === this) instance = null
         super.onDestroy()
     }
@@ -87,6 +144,7 @@ class CallKeepAliveService : Service() {
             .setContentIntent(open)
             .setOngoing(true)
             .setOnlyAlertOnce(true)
+            .setVisibility(Notification.VISIBILITY_PRIVATE)
             .addAction(android.R.drawable.ic_menu_close_clear_cancel,
                 "挂断", hangup)
             .build()
@@ -103,12 +161,34 @@ class CallKeepAliveService : Service() {
         @Volatile private var onHangup: (() -> Unit)? = null
         @Volatile private var screenOn = false
         @Volatile private var status = ""
+        // 界面最近一次 start/update 的时刻，aliveCheck 超时自检用
+        @Volatile private var lastAliveAt = 0L
+
+        // 失败日志节流：同事件 60 秒最多一条，只记事件名/异常
+        // 类名，不记通话状态文案等正文
+        private val logLock = Any()
+        private val lastLogAt = HashMap<String, Long>()
+
+        private fun logFailure(event: String, error: Throwable? = null) {
+            val now = System.currentTimeMillis()
+            synchronized(logLock) {
+                if (now - (lastLogAt[event] ?: 0L) < 60_000L) return
+                lastLogAt[event] = now
+            }
+            AppLog.log("通话保活", "event=" + event +
+                (error?.let { " error=" + it.javaClass.simpleName } ?: ""))
+        }
+
+        /** 真通话在不在：挂断回调还在就是通话没结束。
+         *  唤醒待命靠它区分「真让开」和「卡住的让开残留」。 */
+        fun isCallActive(): Boolean = onHangup != null
 
         fun start(ctx: Context, screenOn: Boolean, status: String,
                   onHangup: () -> Unit) {
             this.onHangup = onHangup
             this.screenOn = screenOn
             this.status = status
+            lastAliveAt = System.currentTimeMillis()
             val intent = Intent(ctx, CallKeepAliveService::class.java)
                 .putExtra(EXTRA_SCREEN_ON, screenOn)
                 .putExtra(EXTRA_STATUS, status)
@@ -116,7 +196,7 @@ class CallKeepAliveService : Service() {
                 if (Build.VERSION.SDK_INT >= 26) {
                     ctx.startForegroundService(intent)
                 } else ctx.startService(intent)
-            }
+            }.onFailure { logFailure("service_start_failed", it) }
         }
 
         fun update(ctx: Context, screenOn: Boolean, status: String) {
@@ -124,14 +204,16 @@ class CallKeepAliveService : Service() {
             this.status = status
             // 已在跑就直接刷新通知，不反复 startForegroundService 抢时序；
             // 没跑起来（被 ROM 拦过）也不在这里硬拉，免得后台启动被拒刷日志。
+            lastAliveAt = System.currentTimeMillis()
             val inst = instance ?: return
             runCatching {
                 inst.getSystemService(NotificationManager::class.java)
                     ?.notify(NOTIFICATION_ID, inst.buildNotice())
-            }
+            }.onFailure { logFailure("notice_update_failed", it) }
         }
 
         fun stop(ctx: Context) {
+            CallBargeIn.stop(ctx)
             onHangup = null
             runCatching {
                 ctx.stopService(Intent(ctx, CallKeepAliveService::class.java))

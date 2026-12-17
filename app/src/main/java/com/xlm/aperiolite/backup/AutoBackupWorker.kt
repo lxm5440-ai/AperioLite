@@ -31,7 +31,13 @@ class AutoBackupWorker(ctx: Context, params: WorkerParameters) :
         val store = Store(applicationContext)
         if (!GithubBackup.isDue(store.cloudLastAt, store.cloudAutoDays))
             return Result.success()
-        if (store.backupPassword.length < 10) return Result.success()
+        // 到期但没就绪绝不假成功：状态明说没备、返回 failure
+        // （本周期失败，下个周期还会再查），不更新成功时间
+        if (store.backupPassword.length < 10) {
+            store.cloudLastStatus =
+                "自动备份未执行：还没设备份密码（至少 10 位），未备份"
+            return Result.failure()
+        }
         val route = store.backupTarget.ifEmpty {
             if (MuseRelay.hasPairing(store) ||
                 !store.accountConfigured("github")) "muse" else "github"
@@ -41,7 +47,14 @@ class AutoBackupWorker(ctx: Context, params: WorkerParameters) :
             "github" -> store.accountConfigured("github")
             else -> false
         }
-        if (!ready) return Result.success()
+        if (!ready) {
+            store.cloudLastStatus = "自动备份未执行：" + when (route) {
+                "muse" -> "Muse 中转还没配对好，未备份"
+                "github" -> "GitHub 还没填好令牌，未备份"
+                else -> "备份方式是本地文件，后台自动备份不了，未备份"
+            }
+            return Result.failure()
+        }
         if (!RestoreGate.check(epoch)) return Result.retry()
         val r = backupWithFallback(store, route,
             store.exportBackup(), store.backupPassword) {

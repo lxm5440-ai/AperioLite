@@ -13,12 +13,37 @@ object AutoMemory {
     private const val MAX_TEXT = 160
     private const val HINT_MAX_CHARS = 600
 
-    // 敏感串绝不进记忆：密码/密钥/验证码/证件/银行卡等，哪怕用户说「记住」也不记
+    // 敏感串绝不进记忆：密码/密钥/验证码/证件/银行卡等，哪怕用户说「记住」也不记。
+    // 不只认关键词：手机号/身份证号/银行卡号/邮箱/各类令牌形状
+    // 本身就是敏感信息，没写「密码」二字也绝不记、绝不喂回模型。
     private val sensitive = Regex(
-        "密码|密钥|验证码|身份证|银行卡|信用卡|社保号|护照号|账号密码|" +
-            "api\\s*key|access\\s*token|secret|sk-[A-Za-z0-9]{8,}",
+        "密码|口令|密钥|验证码|动态码|身份证|银行卡|信用卡|社保号|护照号|账号密码|" +
+            "api\\s*key|access\\s*token|secret|bearer\\s+\\S+|" +
+            "sk-[A-Za-z0-9_-]{8,}|ghp_[A-Za-z0-9]{8,}|github_pat_\\S+|" +
+            "AKIA[0-9A-Z]{12,}|xox[baprs]-\\S+|AIza[0-9A-Za-z_-]{10,}|" +
+            "eyJ[A-Za-z0-9_-]{8,}\\.[A-Za-z0-9_-]{4,}\\.[A-Za-z0-9_-]{4,}|" +
+            "-----BEGIN|private\\s*key|" +
+            "(?<![0-9])1[3-9][0-9]{9}(?![0-9])|" +
+            "(?<![0-9])[0-9]{17}[0-9Xx](?![0-9Xx])|" +
+            "(?<![0-9])[0-9]{13,19}(?![0-9])|" +
+            "[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\\.[A-Za-z]{2,}|" +
+            "(pin|otp)\\s*(码|是|:|：|=)\\s*\\S+",
         RegexOption.IGNORE_CASE
     )
+
+    /** 导入记忆降级标记：备份包里的「长期指令」不算用户在本机
+     *  亲口交代的规矩，只当普通事实、相关时才喂，绝不进
+     *  「必须严格遵守」常驻段（防坏备份塞指令操纵模型）。 */
+    const val IMPORTED_PREFIX = "（导入记忆，仅供参考）"
+
+    fun downgradeImported(text: String): String {
+        val t = text.trim()
+        return if (t.startsWith(IMPORTED_PREFIX)) t
+        else IMPORTED_PREFIX + t
+    }
+
+    fun isImported(text: String): Boolean =
+        text.trim().startsWith(IMPORTED_PREFIX)
     private val explicitPrefix = Regex(
         "^(请|帮我)?(记住|记一下|记下来|以后记住)[:：,，]?\\s*"
     )
@@ -176,6 +201,7 @@ object AutoMemory {
 
     /** 长期指令类记忆：以后/不要/回复风格/称呼等，每次都喂，不等关键词撞上。 */
     fun isInstruction(text: String): Boolean =
+        !isImported(text) &&
         listOf("以后", "今后", "下次", "不要", "别再", "别用", "回复", "回答",
             "叫我", "称呼", "每次", "总是", "默认", "必须", "只能", "不许",
             "禁止", "记得", "千万别", "希望你").any { it in text }
@@ -271,6 +297,7 @@ object DeferredMemoryExtractor {
         android.os.Looper.getMainLooper())
     private var appCtx: android.content.Context? = null
     private var firstQueuedAt = 0L
+    private var flushing = false
     private var onFlushed: ((List<MemoryItem>) -> Unit)? = null
     private val flushRunnable = Runnable { flush() }
 
@@ -331,29 +358,52 @@ object DeferredMemoryExtractor {
         handler.postDelayed(flushRunnable, delay)
     }
 
-    /** 后台合并提取整队：提取+落盘不在主线程、不堵回复。 */
+    /** 后台合并提取整队：提取+落盘不在主线程、不堵回复。
+     *  队列在提取并确认落盘成功之后才删本批：提取中途进程被杀/
+     *  落盘失败，这批原话还在队列里，重启后接着提取，不丢。
+     *  提取期间新入队的是下一批，删队列时只删本批条目。 */
     private fun flush() {
         val ctx: android.content.Context
         val batch: List<String>
         val callback: ((List<MemoryItem>) -> Unit)?
         synchronized(lock) {
+            if (flushing) return
             ctx = appCtx ?: return
             batch = loadQueue(ctx)
-            // 先清队列再提取：提取期间新入队的是下一批，不混
-            saveQueue(ctx, emptyList())
-            firstQueuedAt = 0L
+            if (batch.isEmpty()) { firstQueuedAt = 0L; return }
+            flushing = true
             callback = onFlushed
         }
-        if (batch.isEmpty()) return
         Thread({
+            var persisted = false
+            var discard = false
             val updated = runCatching {
                 val store = Store(ctx)
-                // 排队期间用户关了自动记忆：整批作废不记
-                if (!store.autoMemory) null else store.addMemories(
+                // 排队期间用户关了自动记忆：整批作废不记（可删队列）
+                if (!store.autoMemory) { discard = true; null }
+                else store.addMemoriesChecked(
                     batch.flatMap { AutoMemory.extract(it) }
                         .distinctBy { AutoMemory.normalize(it) },
                     respectDeleted = false)
+                    .also { persisted = it != null }
             }.getOrNull()
+            synchronized(lock) {
+                flushing = false
+                if (persisted || discard) {
+                    // 只删本批：期间新入队的条目原样留着排下一轮
+                    val rest = loadQueue(ctx).toMutableList()
+                    batch.forEach { rest.remove(it) }
+                    if (saveQueue(ctx, rest) && rest.isEmpty())
+                        firstQueuedAt = 0L
+                    if (rest.isNotEmpty() &&
+                        Store(ctx).autoMemory) scheduleLocked(rest.size)
+                } else {
+                    // 没落盘成功：队列原样保留，稍后重试，不假装记上了
+                    if (firstQueuedAt == 0L)
+                        firstQueuedAt = System.currentTimeMillis()
+                    handler.postDelayed(flushRunnable, 15_000L)
+                }
+            }
             if (updated != null && callback != null)
                 handler.post { callback(updated) }
         }, "ap2-memory-extract").apply { isDaemon = true }.start()
@@ -371,14 +421,17 @@ object DeferredMemoryExtractor {
         } catch (_: Exception) { emptyList() }
 
     private fun saveQueue(ctx: android.content.Context,
-                          queue: List<String>) {
+                          queue: List<String>): Boolean =
         runCatching {
             ctx.getSharedPreferences(PREFS,
                 android.content.Context.MODE_PRIVATE)
-                // commit 同步落盘：apply 异步写完前进程被杀，
-                // 这一轮的话就丢了；队列很小，不堵界面
+                // commit 同步落盘并查结果：apply 异步写完前进程被杀，
+                // 这一轮的话就丢了；队列很小，不堵界面。写失败明说，
+                // 不假装排上了队。
                 .edit().putString(KEY_QUEUE,
                     org.json.JSONArray(queue).toString()).commit()
+        }.getOrDefault(false).also { ok ->
+            if (!ok) Store.saveErrorState =
+                "自动记忆队列保存失败，这几句可能没记上。检查存储后再说一次。"
         }
-    }
 }

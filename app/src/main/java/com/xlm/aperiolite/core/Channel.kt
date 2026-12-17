@@ -31,17 +31,74 @@ data class ChannelStatus(val channel: Channel, val state: ChannelState, val note
 /** 任务需要的能力等级，决定通道优先顺序。 */
 enum class Need { BASIC, READ_SCREEN, UI_ACTION, VIRTUAL_SCREEN, SHELL }
 
-/** 限长读进程输出：超限返回 null，命令狂喷输出不 OOM。 */
+/**
+ * 限长读进程输出：超限返回 null，命令狂喷输出不 OOM。
+ * 超限后继续排空丢弃（上限 256MB）：以前一超限就停读，
+ * 管道塞满后子进程堵在 write 上，只能等超时杀，
+ * 截屏/界面树这类只读命令白白卡满预算。
+ */
 internal fun readCapped(input: java.io.InputStream, max: Int): ByteArray? {
     val out = java.io.ByteArrayOutputStream()
     val buf = ByteArray(64 * 1024)
+    var total = 0L
+    var over = false
     while (true) {
         val n = input.read(buf)
         if (n < 0) break
-        if (out.size() + n > max) return null
-        out.write(buf, 0, n)
+        total += n
+        if (total > 256L * 1024 * 1024) return null
+        if (!over) {
+            if (out.size() + n > max) over = true
+            else out.write(buf, 0, n)
+        }
     }
-    return out.toByteArray()
+    return if (over) null else out.toByteArray()
+}
+
+/**
+ * 文本输出限长收集：只留前 maxBytes 字节，其余排空丢弃。
+ * 以前 forEachLine 读：一条没有换行的无限长行会把整行
+ * 读进内存才轮到截断，狂喷输出的命令能 OOM。
+ */
+internal class CappedTextSink(private val maxBytes: Int = 16 * 1024) {
+    private val buf = java.io.ByteArrayOutputStream()
+    @Volatile var truncated = false
+        private set
+    fun drain(input: java.io.InputStream?) {
+        if (input == null) return
+        val chunk = ByteArray(8192)
+        while (true) {
+            val n = try { input.read(chunk) } catch (_: Exception) { -1 }
+            if (n < 0) break
+            synchronized(buf) {
+                val room = maxBytes - buf.size()
+                if (room > 0) buf.write(chunk, 0, minOf(n, room))
+                if (n > room) truncated = true
+            }
+        }
+    }
+    fun text(): String = synchronized(buf) {
+        String(buf.toByteArray(), Charsets.UTF_8)
+    }
+}
+
+/** 杀进程树：只 destroy su/sh 本体，子命令可能还在跑。 */
+internal fun killProcessTree(proc: Process) {
+    runCatching {
+        val handle = proc.javaClass.getMethod("toHandle").invoke(proc)
+        val descendants = handle.javaClass
+            .getMethod("descendants").invoke(handle)
+        val list = descendants.javaClass.getMethod("toList")
+            .invoke(descendants) as? List<*>
+        list?.forEach { child ->
+            runCatching {
+                child?.javaClass?.getMethod("destroyForcibly")
+                    ?.invoke(child)
+            }
+        }
+    }
+    runCatching { proc.destroyForcibly() }
+    runCatching { proc.destroy() }
 }
 
 /**
@@ -146,11 +203,28 @@ object ChannelPolicy {
      */
     fun tryRestoreRoot(ctx: Context): Boolean {
         // 记着可用但很久没实测的不算数：复验一次，真被撤销
-        // 就别再假装可用（复验失败有下面 30 秒冷却防连弹框）
+        // 就别再假装可用（复验失败有下面冷却防连弹框）
         if (isRootGranted()) return true
         if (!rootEnvironmentPresent(ctx)) return false
+        // 从没授权过不主动 su：首次授权走设置→权限的明确入口，
+        // 不在工具执行半路突然弹 KernelSU 框。授权成功过会记
+        // perm_guard_want_root，之后进程死了才在这里静默恢复。
+        val wantedBefore = runCatching {
+            ctx.applicationContext
+                .getSharedPreferences("lite", Context.MODE_PRIVATE)
+                .getBoolean("perm_guard_want_root", false)
+        }.getOrDefault(false)
+        if (!wantedBefore && rootSu == null) return false
+        // 被撤销嫌疑（守护自动验失败过）同样不静默复测，
+        // 等用户手动请求授权
+        val revoked = runCatching {
+            ctx.applicationContext
+                .getSharedPreferences("lite", Context.MODE_PRIVATE)
+                .getBoolean("perm_guard_root_revoked_suspected", false)
+        }.getOrDefault(false)
+        if (revoked) return false
         val now = System.currentTimeMillis()
-        if (now - lastRootRestoreFailAt < 30_000) return false
+        if (now - lastRootRestoreFailAt < 5 * 60_000L) return false
         val ok = requestRootAccess(ctx, ShellTimeouts.ROOT_RESTORE_SEC)
         if (!ok) lastRootRestoreFailAt = System.currentTimeMillis()
         return ok
@@ -202,6 +276,8 @@ object ChannelPolicy {
     /** (是否真执行成功, 输出字节)；成功但输出超限时字节为 null。 */
     private fun runRootBytes(cmd: String, timeoutSec: Long): Pair<Boolean, ByteArray?> = try {
         val proc = ProcessBuilder(rootSu ?: "su", "-c", cmd).start()
+        // 点停止立刻杀进程，不等超时（截屏卡住时停止必须真停）
+        val unregisterStop = Stop.addListener { killProcessTree(proc) }
         var bytes: ByteArray? = null
         val reader = Thread {
             bytes = runCatching {
@@ -213,9 +289,11 @@ object ChannelPolicy {
             val buf = ByteArray(8192)
             while (proc.errorStream.read(buf) >= 0) { }
         } }.apply { isDaemon = true; start() }
-        val finished = proc.waitFor(timeoutSec, java.util.concurrent.TimeUnit.SECONDS)
+        val finished = try {
+            proc.waitFor(timeoutSec, java.util.concurrent.TimeUnit.SECONDS)
+        } finally { unregisterStop() }
         if (!finished) {
-            proc.destroy(); runCatching { proc.destroyForcibly() }
+            killProcessTree(proc)
             proc.waitFor(ShellTimeouts.KILL_GRACE_SEC,
                         java.util.concurrent.TimeUnit.SECONDS)
             false to null
@@ -260,24 +338,28 @@ object ChannelPolicy {
             val ok = try {
                 val proc = ProcessBuilder(su, "-c", "id -u")
                     .redirectErrorStream(true).start()
-                // 输出放线程读：先 waitFor 再 readText，输出塞满管道会互相死等
-                val outRef = arrayOf("")
+                val unregisterStop = Stop.addListener {
+                    killProcessTree(proc)
+                }
+                // 输出放线程限长读：先 waitFor 再读，输出塞满管道会死等；
+                // readText 不限长，su 异常狂喷也能撑内存
+                val sink = CappedTextSink(4096)
                 val reader = Thread {
-                    outRef[0] = runCatching {
-                        proc.inputStream.bufferedReader().readText()
-                    }.getOrDefault("")
+                    sink.drain(proc.inputStream)
                 }.apply { isDaemon = true; start() }
-                val finished = proc.waitFor(timeoutSec,
-                    java.util.concurrent.TimeUnit.SECONDS)
+                val finished = try {
+                    proc.waitFor(timeoutSec,
+                        java.util.concurrent.TimeUnit.SECONDS)
+                } finally { unregisterStop() }
                 if (!finished) {
-                    proc.destroy(); runCatching { proc.destroyForcibly() }
+                    killProcessTree(proc)
                     proc.waitFor(ShellTimeouts.KILL_GRACE_SEC,
                         java.util.concurrent.TimeUnit.SECONDS)
                     false
                 } else {
                     reader.join(ShellTimeouts.READER_JOIN_TINY_MS)
                     !reader.isAlive && proc.exitValue() == 0 &&
-                        outRef[0].trim() == "0"
+                        sink.text().trim() == "0"
                 }
             } catch (_: Exception) { false }
             if (ok) {
@@ -297,6 +379,9 @@ object ChannelPolicy {
             }
         }
         rootGranted = false
+        // 验失败（被拒/超时）记冷却：tryRestoreRoot 短期内
+        // 不再复测弹框；用户手动点请求授权走本函数不受冷却限制
+        lastRootRestoreFailAt = System.currentTimeMillis()
         return false
     }
 
@@ -308,8 +393,14 @@ object ChannelPolicy {
     private fun noteRootDenied(out: String) {
         val low = out.lowercase()
         if ("permission denied" in low || "not allowed" in low ||
-            "su: " in low && "denied" in low) {
+            "operation not permitted" in low ||
+            "su: " in low && ("denied" in low || "not allowed" in low ||
+                "permission" in low) ||
+            "access denied" in low || "root access denied" in low) {
             rootGranted = false
+            // 明确被拒：冷却期内 tryRestoreRoot 不复测，
+            // 免得每条命令都弹一次授权框
+            lastRootRestoreFailAt = System.currentTimeMillis()
         }
     }
 
@@ -397,23 +488,30 @@ object ChannelPolicy {
     fun runRoot(cmd: String): Pair<Boolean, String> = try {
         val proc = ProcessBuilder(rootSu ?: "su", "-c", cmd)
             .redirectErrorStream(true).start()
-        // 读输出放线程:无输出长命令(sleep)也要能超时杀掉,
-        // 输出无限大也不全量进内存,只留前 4000 字
-        val sb = StringBuilder()
-        val reader = Thread {
-            runCatching {
-                proc.inputStream.bufferedReader().forEachLine {
-                    synchronized(sb) {
-                        if (sb.length < 4000) sb.append(it).append('\n')
-                    }
-                }
-            }
-        }.apply { isDaemon = true; start() }
-        val finished = proc.waitFor(ShellTimeouts.ROOT_CMD_SEC,
-            java.util.concurrent.TimeUnit.SECONDS)
-        if (!finished) {
-            proc.destroy()
-            runCatching { proc.destroyForcibly() }
+        // 点停止立刻杀进程树，不等 15 秒超时；停止后进程退出
+        // 也不能报成功（命令可能只跑了一半）
+        val stopHit = java.util.concurrent.atomic.AtomicBoolean(false)
+        val unregisterStop = Stop.addListener {
+            stopHit.set(true); killProcessTree(proc)
+        }
+        // 读输出放线程限长排空：无换行无限长行也不进内存，
+        // 超限部分丢弃但继续读，管道不塞满
+        val sink = CappedTextSink()
+        val reader = Thread { sink.drain(proc.inputStream) }
+            .apply { isDaemon = true; start() }
+        val finished = try {
+            proc.waitFor(ShellTimeouts.ROOT_CMD_SEC,
+                java.util.concurrent.TimeUnit.SECONDS)
+        } finally { unregisterStop() }
+        if (stopHit.get()) {
+            killProcessTree(proc)
+            val stopped = proc.waitFor(ShellTimeouts.KILL_GRACE_SEC,
+                java.util.concurrent.TimeUnit.SECONDS)
+            false to if (stopped)
+                "已停止（命令可能已部分执行）"
+            else "已发停止但没确认停下，命令可能还在跑或已部分执行"
+        } else if (!finished) {
+            killProcessTree(proc)
             val stopped = proc.waitFor(ShellTimeouts.KILL_GRACE_SEC,
                 java.util.concurrent.TimeUnit.SECONDS)
             false to if (stopped) "根命令超时，已停（命令可能已部分执行）"
@@ -424,8 +522,8 @@ object ChannelPolicy {
             // 读线程超时还没收尾：尾巴可能丢了，明说输出不完整，
             // 不拿半截输出当完整结果（失败字样可能正在尾巴里）
             val tailLost = reader.isAlive
-            val full = synchronized(sb) { sb.toString() }.trim()
-            var out = if (full.length > 2000)
+            val full = sink.text().trim()
+            var out = if (full.length > 2000 || sink.truncated)
                 full.take(2000) + "\n…（输出太长，已截断）" else full
             if (tailLost) out += (if (out.isEmpty()) "" else "\n") +
                 "…（输出没读全，尾巴可能丢失）"

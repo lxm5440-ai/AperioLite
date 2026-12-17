@@ -12,12 +12,15 @@ val name: String,
 val totalChars: Int,
 val totalLines: Int,
 val structure: String,
-val segments: List<FileSegment>
+val segments: List<FileSegment>,
+val truncated: Boolean = false
 ) {
 val isLarge: Boolean get() = segments.size > 1
 fun coverageText(): String =
-if (segments.size <= 1) "共 $totalLines 行、$totalChars 字，一遍直接分析"
-else "共 $totalLines 行、$totalChars 字，分 ${segments.size} 段逐段汇总后合并"
+(if (segments.size <= 1) "共 $totalLines 行、$totalChars 字，一遍直接分析"
+else "共 $totalLines 行、$totalChars 字，分 ${segments.size} 段逐段汇总后合并") +
+if (truncated) "（文件太长，只取了前 " +
+segments.sumOf { it.text.length } + " 字，后面未分析）" else ""
 }
 
 object LargeFileSegmenter {
@@ -49,15 +52,28 @@ return ext in textExts
 
 /** 结构速览：标题行/章节行优先，帮模型先知道全貌再读段。 */
 fun structureOf(text: String): String {
-val lines = text.lineSequence().map { it.trim()}.filter { it.isNotEmpty()}.toList()
-val heads = lines.filter {
-it.startsWith("#") || Regex("^第[0-9零一二三四五六七八九十百千]+[章节卷回]").containsMatchIn(it) ||
-(it.length in 2..30 && (it.endsWith("：") || it.endsWith(":")))
-}.take(20)
+// 流式扫行，不把全部行物化成列表（大文件省一份内存）
+var first: String? = null
+var last: String? = null
+val heads = mutableListOf<String>()
+text.lineSequence().forEach { raw ->
+val line = raw.trim()
+if (line.isEmpty()) return@forEach
+if (first == null) first = line
+last = line
+if (heads.size < 20 && (line.startsWith("#") ||
+Regex("^第[0-9零一二三四五六七八九十百千]+[章节卷回]")
+.containsMatchIn(line) ||
+(line.length in 2..30 &&
+(line.endsWith("：") || line.endsWith(":"))))) {
+heads += line
+}
+}
 return buildString {
-append("开头：").append(lines.firstOrNull()?.take(80)?: "（空）")
-if (heads.isNotEmpty()) append("\n章节/标题：").append(heads.joinToString("；") { it.take(40)})
-append("\n结尾：").append(lines.lastOrNull()?.take(80)?: "（空）")
+append("开头：").append(first?.take(80) ?: "（空）")
+if (heads.isNotEmpty()) append("\n章节/标题：")
+.append(heads.joinToString("；") { it.take(40) })
+append("\n结尾：").append(last?.take(80) ?: "（空）")
 }
 }
 
@@ -66,8 +82,13 @@ append("\n结尾：").append(lines.lastOrNull()?.take(80)?: "（空）")
 * 保证整份都被覆盖而不是悄悄丢尾巴。
 */
 fun plan(name: String, text: String): LargeFilePlan {
-val lines = text.split("\n")
-val segLimit = minOf(SEGMENT_MAX, maxOf(SEGMENT_LIMIT, (text.length + MAX_SEGMENTS - 1) / MAX_SEGMENTS))
+// 总量封顶边切边截：超过 40 段上限的部分不切、不复制，
+// coverageText 明说只取了前面，不假装整份都分析了
+val cap = MAX_SEGMENTS * SEGMENT_MAX
+val truncated = text.length > cap
+val body = if (truncated) text.take(cap) else text
+val lines = body.split("\n")
+val segLimit = minOf(SEGMENT_MAX, maxOf(SEGMENT_LIMIT, (body.length + MAX_SEGMENTS - 1) / MAX_SEGMENTS))
 val raw = mutableListOf<String>()
 val cur = StringBuilder()
 for (line in lines) {
@@ -87,7 +108,8 @@ cur.append(rest)
 if (cur.isNotEmpty()) raw += cur.toString()
 if (raw.isEmpty()) raw += ""
 val segments = raw.mapIndexed { i, t -> FileSegment(i + 1, raw.size, t)}
-return LargeFilePlan(name, text.length, lines.size, structureOf(text), segments)
+return LargeFilePlan(name, text.length, lines.size,
+structureOf(body), segments, truncated)
 }
 
 /** 每段给模型的指令：只汇总本段，注明段号，方便最后合并对齐。 */

@@ -20,8 +20,9 @@ import java.net.URLEncoder
  *
  * 触发规则：
  * - 地址是 generativelanguage.googleapis.com 的原生地址（/v1beta 等）；
- * - 或密钥是 AQ. 开头且模型是 Gemini（哪怕用户误填了 /openai
- *   兼容地址或自定义地址，也自动改走 Google 原生地址）。
+ * - 或密钥是 AQ. 开头且模型是 Gemini：走原生形状，但地址
+ *   尊重用户填的（官方就官方、自定义代理就发自定义代理，
+ *   不静默把密钥和提示词改道 Google 官方）。
  * 旧 AIza 密钥填 OpenAI 兼容地址时保持原路，不强行改变。
  */
 object GeminiNative {
@@ -65,25 +66,35 @@ object GeminiNative {
             (m.startsWith("gemini") || "gemini" in m)
     }
 
-    /** 原生基础地址：保留用户填的 v1/v1beta，去掉 openai/chat 后缀。 */
+    /**
+     * 原生基础地址：保留用户填的地址（官方/自定义代理都尊重，
+     * 不静默改官方），去掉 openai/chat 后缀。只填了密钥没填
+     * 地址（空）才用官方默认。http 地址升 https，密钥不明文；
+     * 本机回环代理（127.0.0.1/localhost）保留 http 不升，
+     * 本地代理没证书、流量不出本机。
+     */
     fun nativeBase(baseUrl: String): String {
         val raw = baseUrl.trim().trimEnd('/')
-        if (!HostGuard.isGemini(raw)) {
-            return NATIVE_BASE
-        }
-        // 原生地址强制 https：用户填 http 也不把密钥明文发出去
-        var clean = if (raw.startsWith("http://", ignoreCase = true))
-            "https://" + raw.substring(7) else raw
+        if (raw.isEmpty()) return NATIVE_BASE
+        val host = HostGuard.hostOf(raw)
+        val loopback = host == "127.0.0.1" || host == "localhost" ||
+            host == "::1"
+        var clean = if (raw.startsWith("http://", ignoreCase = true) &&
+            !loopback) "https://" + raw.substring(7) else raw
+        if (!clean.contains("://")) clean = "https://" + clean
         listOf("/chat/completions", "/openai/chat/completions", "/openai")
             .forEach { suffix ->
                 if (clean.lowercase().endsWith(suffix)) {
                     clean = clean.dropLast(suffix.length).trimEnd('/')
                 }
             }
-        // 只填到域名时补 v1beta；已填 v1/v1beta 的原样保留。
+        // 官方地址只填到域名时补 v1beta；自定义代理路径
+        // 原样保留（代理自己的路径规则不猜），已填 v1/v1beta
+        // 的也原样保留。
         val path = runCatching { URI(clean).path.orEmpty() }
             .getOrDefault("").trimEnd('/')
-        return if (path.isEmpty()) clean + "/v1beta" else clean
+        return if (path.isEmpty() && HostGuard.isGemini(clean))
+            clean + "/v1beta" else clean
     }
 
     /**
@@ -108,12 +119,44 @@ object GeminiNative {
     }
 
     /** 原生模型列表：GET /v1beta/models，同样只用 x-goog-api-key。 */
-    fun modelsRequest(baseUrl: String, key: String): Request =
-        Request.Builder()
-            .url(nativeBase(baseUrl) + "/models?pageSize=1000")
+    fun modelsRequest(
+        baseUrl: String, key: String, pageToken: String = ""
+    ): Request {
+        var url = nativeBase(baseUrl) + "/models?pageSize=1000"
+        if (pageToken.isNotBlank()) url += "&pageToken=" +
+            URLEncoder.encode(pageToken, "UTF-8")
+        return Request.Builder()
+            .url(url)
             .header("x-goog-api-key", key.trim())
             .header("Accept", "application/json")
             .build()
+    }
+
+    /** 模型列表下一页令牌，没有返回空。 */
+    fun nextPageToken(text: String): String =
+        runCatching { JSONObject(text).optString("nextPageToken") }
+            .getOrDefault("").trim()
+
+    /**
+     * 拉全部分页模型列表（最多 5 页防死循环），返回每页原文。
+     * fetch 由调用方提供（走它自己的客户端/限长），某页失败
+     * 就停在已拿到的页，不整单失败。
+     */
+    fun modelPages(
+        baseUrl: String, key: String,
+        fetch: (Request) -> String?
+    ): List<String> {
+        val pages = mutableListOf<String>()
+        var token = ""
+        repeat(5) {
+            val text = fetch(modelsRequest(baseUrl, key, token))
+                ?: return pages
+            pages += text
+            token = nextPageToken(text)
+            if (token.isEmpty()) return pages
+        }
+        return pages
+    }
 
     /** 解析原生模型列表，只留能 generateContent 的聊天/多模态模型。 */
     fun parseModels(text: String): List<Pair<String, String>> {
@@ -343,15 +386,45 @@ object GeminiNative {
         val block = json.optJSONObject("promptFeedback")
             ?.optString("blockReason").orEmpty()
         val finish = candidate?.optString("finishReason").orEmpty()
+        // 顶层 error 对象（配额/参数/服务错误）以前被吞成空回复
+        val apiError = json.optJSONObject("error")
+            ?.optString("message").orEmpty()
+        val safetyFinish = finish in listOf("SAFETY",
+            "PROHIBITED_CONTENT", "BLOCKLIST", "SPII", "RECITATION")
+        var outText = text.toString()
+        var outCalls: List<ToolCall> = calls
         val error = when {
+            apiError.isNotBlank() && outText.isEmpty() &&
+                calls.isEmpty() ->
+                "Gemini 接口错误：" + apiError.take(200)
             block.isNotBlank() && block != "BLOCK_REASON_UNSPECIFIED" ->
                 "Gemini 拦截了这次请求（$block），换个说法再试"
-            finish in listOf("SAFETY", "PROHIBITED_CONTENT", "BLOCKLIST",
-                "SPII") && text.isEmpty() && calls.isEmpty() ->
+            safetyFinish && outText.isEmpty() && calls.isEmpty() ->
                 "Gemini 拦截了这次回复（$finish），换个说法再试"
+            finish == "MAX_TOKENS" && calls.isNotEmpty() -> {
+                // 工具调用被截断：参数可能不完整，绝不执行半截调用
+                outCalls = emptyList()
+                "Gemini 回复被长度上限截断，工具调用不完整，未执行；" +
+                    "把任务拆小再试"
+            }
+            finish in listOf("OTHER", "LANGUAGE",
+                "FINISH_REASON_UNSPECIFIED") &&
+                outText.isEmpty() && calls.isEmpty() &&
+                candidate != null ->
+                "Gemini 这次没生成回复（$finish），换个说法再试"
             else -> ""
         }
-        return Parsed(text.toString(), reasoning.toString(), calls, error)
+        // 有正文但被截断/拦截收尾：正文保留并明说不完整，
+        // 不拿半截回复冒充完整答复
+        if (error.isEmpty() && outText.isNotEmpty()) {
+            when {
+                finish == "MAX_TOKENS" ->
+                    outText += "\n（回复被长度上限截断，未说完）"
+                safetyFinish ->
+                    outText += "\n（回复被安全过滤截断，未说完）"
+            }
+        }
+        return Parsed(outText, reasoning.toString(), outCalls, error)
     }
 
     fun contentOf(json: JSONObject?): String = parseResponse(json).text
@@ -404,8 +477,8 @@ object GeminiNative {
         model.trim().removePrefix("models/").trim()
 
     private fun encodePathSegment(value: String): String =
-        URLEncoder.encode(value, "UTF-8")
-            .replace("+", "%20").replace("%2F", "/")
+        // 斜杠也编码：模型名里的 / 不许变成路径层级改道
+        URLEncoder.encode(value, "UTF-8").replace("+", "%20")
 
     private fun partsText(parts: JSONArray): String = buildString {
         for (i in 0 until parts.length()) {

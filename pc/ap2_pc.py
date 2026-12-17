@@ -3,8 +3,9 @@
 # 不用 VPN、不用端口映射。速度分级：局域网直连 > 点对点打洞 > 云端中转。
 # 首次运行按提示配对（粘贴 AP2 复制的配对信息，或本机生成二维码给 AP2 扫）。
 # 全部 kind、text 格式、确认要求见同目录 README.md 的能力表。
-import base64, csv, hashlib, hmac, json, os, platform, re, secrets, shutil
-import socket, subprocess, sys, threading, time, urllib.request, urllib.error
+import base64, csv, hashlib, hmac, ipaddress, json, os, platform, re
+import secrets, shutil, signal, socket, subprocess, sys, threading, time
+import urllib.request, urllib.error
 import zipfile
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import urlparse, parse_qs
@@ -135,14 +136,98 @@ def decode_bytes(raw):
     return raw.decode("utf-8", errors="replace")
 
 
+RUN_OUTPUT_CAP = 2_000_000  # 单路输出最多留 2MB，其余排空丢弃
+
+
+def _kill_tree(proc):
+    """杀整棵进程树：只杀 shell 本体，子命令还会继续跑。"""
+    try:
+        if IS_WIN:
+            subprocess.run(["taskkill", "/T", "/F", "/PID", str(proc.pid)],
+                           capture_output=True, timeout=5)
+        else:
+            try:
+                os.killpg(proc.pid, signal.SIGTERM)
+            except Exception:
+                proc.terminate()
+            try:
+                proc.wait(timeout=2)
+                return
+            except Exception:
+                pass
+            try:
+                os.killpg(proc.pid, signal.SIGKILL)
+            except Exception:
+                proc.kill()
+    except Exception:
+        try:
+            proc.kill()
+        except Exception:
+            pass
+
+
 def run_cmd(cmd, timeout=20, input_text=None, shell=False, cwd=None):
-    """跑命令拿 (退出码, 合并输出文本)。超时抛 TimeoutExpired。"""
+    """跑命令拿 (退出码, 合并输出文本)。超时杀进程树并抛
+    TimeoutExpired。输出限长排空：狂喷输出不撑爆内存，
+    管道也不塞满把命令堵死。"""
     env = dict(os.environ, PYTHONIOENCODING="utf-8")
-    r = subprocess.run(
-        cmd, shell=shell, timeout=timeout, capture_output=True,
-        input=input_text.encode("utf-8") if input_text is not None else None,
-        cwd=cwd or home_dir(), env=env)
-    return r.returncode, (decode_bytes(r.stdout) + decode_bytes(r.stderr))
+    kwargs = {}
+    if IS_WIN:
+        kwargs["creationflags"] = subprocess.CREATE_NEW_PROCESS_GROUP
+    else:
+        kwargs["start_new_session"] = True
+    proc = subprocess.Popen(
+        cmd, shell=shell, stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        stdin=subprocess.PIPE if input_text is not None
+        else subprocess.DEVNULL,
+        cwd=cwd or home_dir(), env=env, **kwargs)
+    bufs = {0: bytearray(), 1: bytearray()}
+    truncated = [False]
+
+    def drain(stream, idx):
+        try:
+            while True:
+                chunk = stream.read(65536)
+                if not chunk:
+                    break
+                room = RUN_OUTPUT_CAP - len(bufs[idx])
+                if room > 0:
+                    bufs[idx] += chunk[:room]
+                if len(chunk) > room:
+                    truncated[0] = True
+        except Exception:
+            pass
+
+    readers = [threading.Thread(target=drain, args=(proc.stdout, 0),
+                                 daemon=True),
+               threading.Thread(target=drain, args=(proc.stderr, 1),
+                                 daemon=True)]
+    for t in readers:
+        t.start()
+    if input_text is not None:
+        def feed():
+            try:
+                proc.stdin.write(input_text.encode("utf-8"))
+                proc.stdin.close()
+            except Exception:
+                pass
+        threading.Thread(target=feed, daemon=True).start()
+    try:
+        rc = proc.wait(timeout=timeout)
+    except subprocess.TimeoutExpired:
+        _kill_tree(proc)
+        try:
+            proc.wait(timeout=5)
+        except Exception:
+            pass
+        raise subprocess.TimeoutExpired(cmd, timeout)
+    for t in readers:
+        t.join(timeout=2)
+    out = decode_bytes(bytes(bufs[0])) + decode_bytes(bytes(bufs[1]))
+    if truncated[0]:
+        out += "\n…（输出太长已截断）"
+    return rc, out
 
 
 def run_ps(script, timeout=20, input_text=None, sta=False):
@@ -301,11 +386,26 @@ def decrypt(envelope):
                                base64.b64decode(o["data"]), None).decode()
 
 
+class _GithubRedirectHandler(urllib.request.HTTPRedirectHandler):
+    """带 GitHub 令牌的请求只许在 api.github.com 内重定向：
+    urllib 默认会把 Authorization 头带到重定向目标。"""
+
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        host = (urlparse(newurl).hostname or "").lower()
+        if not newurl.startswith("https://") or host != "api.github.com":
+            raise urllib.error.HTTPError(
+                newurl, code, "重定向到非 GitHub 地址，已拒绝",
+                headers, fp)
+        return super().redirect_request(req, fp, code, msg,
+                                        headers, newurl)
+
+
 def http(method, url, body=None, headers=None):
     req = urllib.request.Request(url, data=body, method=method,
                                  headers=headers or {})
+    opener = urllib.request.build_opener(_GithubRedirectHandler())
     try:
-        with urllib.request.urlopen(req, timeout=15) as r:
+        with opener.open(req, timeout=15) as r:
             return r.status, r.read().decode()
     except urllib.error.HTTPError as e:
         return e.code, e.read().decode(errors="ignore")
@@ -323,7 +423,11 @@ def fetch_queue():
         raise RuntimeError("GitHub 读取失败 %s" % code)
     o = json.loads(text)
     raw = base64.b64decode(o["content"]).decode()
-    return json.loads(decrypt(raw)), o["sha"]
+    queue = json.loads(decrypt(raw))
+    if not isinstance(queue, list):
+        # 云端队列损坏：抛错走重试，绝不当空队列覆盖回去
+        raise RuntimeError("云端队列已损坏，未覆盖")
+    return queue, o["sha"]
 
 
 def push_queue(queue, sha):
@@ -2172,6 +2276,55 @@ def _do_reveal(text):
     return False, "这台 Linux 没装 xdg-open，打不开文件管理器"
 
 
+# ---------- 下载私网拦截 ----------
+def _host_is_private(host):
+    """主机名/IP 是否指向本机/内网/保留地址（SSRF 闸门）。
+    解析结果里有任一私网地址就拦；解析失败也拦（查不清不下）。
+    注：校验与连接两次解析之间仍有 DNS 重绑定窗口，这里挡
+    静态指向内网的地址。"""
+    host = (host or "").strip().strip("[]").rstrip(".").lower()
+    if not host or host == "localhost" or host.endswith(
+            (".localhost", ".local", ".lan", ".home", ".internal",
+             ".intranet", ".corp")):
+        return True
+    try:
+        infos = socket.getaddrinfo(host, None)
+    except Exception:
+        return True
+    if not infos:
+        return True
+    for info in infos:
+        ip = info[4][0]
+        try:
+            addr = ipaddress.ip_address(ip.split("%")[0])
+        except Exception:
+            return True
+        if (addr.is_private or addr.is_loopback or
+                addr.is_link_local or addr.is_multicast or
+                addr.is_reserved or addr.is_unspecified):
+            return True
+    return False
+
+
+def _validate_download_url(url):
+    parsed = urlparse(url)
+    if parsed.scheme not in ("http", "https") or not parsed.hostname:
+        raise ValueError("下载地址不对")
+    if parsed.username or parsed.password:
+        raise ValueError("下载地址带账号信息，已拒绝")
+    if _host_is_private(parsed.hostname):
+        raise ValueError("下载地址指向本机/内网，已拒绝")
+
+
+class _DownloadRedirectHandler(urllib.request.HTTPRedirectHandler):
+    """重定向每一跳都过私网检查，不许公网地址跳进内网。"""
+
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        _validate_download_url(newurl)
+        return super().redirect_request(req, fp, code, msg,
+                                        headers, newurl)
+
+
 # ---------- execute：统一入口，确认门 + 异常兜底 + 日志 ----------
 def execute(kind, text, confirmed=False):
     kind = (kind or "").strip()
@@ -2331,27 +2484,44 @@ def _execute_inner(kind, text, confirmed):
         url = text.strip()
         if not url.startswith(("http://", "https://")):
             return False, "给电脑一个 http/https 下载地址"
+        try:
+            _validate_download_url(url)
+        except ValueError as e:
+            return False, "电脑下载已拒绝：%s，未下载" % e
         name = os.path.basename(urlparse(url).path) or "ap2-download"
-        path = unique_path(os.path.join(recv_dir(), name))
+        name = re.sub(r"[\x00-\x1f]", "_", name).strip(" .")
+        if not name:
+            name = "ap2-download"
+        dest_dir = recv_dir()
+        used = sum(os.path.getsize(os.path.join(dest_dir, f))
+                   for f in os.listdir(dest_dir)
+                   if os.path.isfile(os.path.join(dest_dir, f)))
+        if used >= 500_000_000:
+            return False, "接收目录已满（配额 500MB），先清理旧文件，未下载"
+        path = unique_path(os.path.join(dest_dir, name))
+        tmp = os.path.join(dest_dir, ".download-%s.tmp"
+                           % secrets.token_hex(8))
         req = urllib.request.Request(url, headers={"User-Agent": "AP2-PC"})
+        opener = urllib.request.build_opener(_DownloadRedirectHandler())
         total = 0
         try:
-            with urllib.request.urlopen(req, timeout=30) as r, \
-                    open(path, "wb") as f:
+            with opener.open(req, timeout=30) as r, \
+                    open(tmp, "wb") as f:
                 while True:
                     chunk = r.read(1024 * 256)
                     if not chunk:
                         break
                     total += len(chunk)
-                    if total > DOWNLOAD_MAX:
+                    if total > DOWNLOAD_MAX or \
+                            used + total > 500_000_000:
                         f.close()
-                        os.remove(path)
-                        return False, "文件太大（超过 %s），已停止下载" % (
-                            human_size(DOWNLOAD_MAX))
+                        os.remove(tmp)
+                        return False, "文件太大（超过上限/配额），已停止下载"
                     f.write(chunk)
+            os.replace(tmp, path)
         except Exception as e:
-            if os.path.exists(path):
-                os.remove(path)
+            if os.path.exists(tmp):
+                os.remove(tmp)
             return False, "电脑下载失败（已删半截文件）：" + str(e)
         return True, "电脑已下载到 %s（%s）" % (path, human_size(total))
     if kind == "file-put":
@@ -2359,6 +2529,9 @@ def _execute_inner(kind, text, confirmed):
         if "|" not in text:
             return False, "发法：文件名|base64"
         name, b64 = text.split("|", 1)
+        if len(b64) > FILE_PUT_MAX * 4 // 3 + 1024:
+            return False, "文件太大，远程只传 %s 内小文件" % human_size(
+                FILE_PUT_MAX)
         try:
             data = base64.b64decode(b64, validate=True)
         except Exception:
@@ -2465,6 +2638,8 @@ def _execute_inner(kind, text, confirmed):
     if kind == "shell":
         if not text.strip():
             return False, "命令是空的"
+        if len(text) > 20000:
+            return False, "命令太长（超过 20000 字），未执行"
         if any(d in text.lower() for d in DANGEROUS) and not confirmed:
             return False, "危险命令未在 AP2 确认，已拒绝执行"
         rc, out = run_cmd(text, shell=True, timeout=SHELL_TIMEOUT)
@@ -2566,7 +2741,8 @@ def udp_server():
             if not _nonce_fresh(nonce):
                 continue
             ok, result = execute(kind, cmd, confirmed)
-            result = result[:60000]
+            if len(result) > 60000:
+                result = result[:59900] + "…（结果太长已截断，共 %d 字）" % len(result)
             udp.sendto(json.dumps({
                 "ok": ok, "result": result, "version": PC_VERSION,
                 "capabilities": capabilities(),
@@ -2583,6 +2759,57 @@ LAN_UPLOAD_MAX = 100_000_000
 
 _lan_fails = [0, 0.0, 0.0]  # 失败次数, 锁定截止, 窗口起点
 _lan_lock = threading.Lock()
+# LAN 命令去重：requestId -> [摘要, 状态, ok, result, 时刻]
+_lan_dedup = {}
+_lan_dedup_lock = threading.Lock()
+# LAN 上传配额预留（并发上传不互相绕过总配额）
+_lan_upload_reserved = [0]
+LAN_RECV_QUOTA = 500_000_000
+
+
+def _lan_dedup_claim(request_id, digest):
+    """原子占位，返回 (状态, 缓存条目)：claimed/replay/
+    in_progress/conflict。同号不同内容冲突拒绝。"""
+    if not request_id:
+        return "claimed", None
+    now = time.time()
+    with _lan_dedup_lock:
+        e = _lan_dedup.get(request_id)
+        if e is not None:
+            expired = now - e[4] > (180 if e[1] == "in_progress"
+                                     else 600)
+            if not expired:
+                if e[0] != digest:
+                    return "conflict", e
+                return ("in_progress" if e[1] == "in_progress"
+                        else "replay"), e
+            del _lan_dedup[request_id]
+        _lan_dedup[request_id] = [digest, "in_progress",
+                                  False, "", now]
+        while len(_lan_dedup) > 200:
+            done_keys = [k for k, v in _lan_dedup.items()
+                         if v[1] != "in_progress"]
+            if not done_keys:
+                break
+            del _lan_dedup[done_keys[0]]
+        return "claimed", None
+
+
+def _lan_dedup_complete(request_id, digest, ok, result):
+    if not request_id:
+        return
+    with _lan_dedup_lock:
+        _lan_dedup[request_id] = [digest, "done", ok, result,
+                                  time.time()]
+
+
+def _lan_dedup_abandon(request_id, digest):
+    if not request_id:
+        return
+    with _lan_dedup_lock:
+        e = _lan_dedup.get(request_id)
+        if e and e[1] == "in_progress" and e[0] == digest:
+            del _lan_dedup[request_id]
 
 
 def _lan_client_ok(addr):
@@ -2598,6 +2825,44 @@ def _lan_client_ok(addr):
     return (a in (10, 127) or (a == 172 and 16 <= b <= 31) or
             (a == 192 and b == 168) or (a == 169 and b == 254) or
             (a == 100 and 64 <= b <= 127))
+
+
+class LanServer(ThreadingHTTPServer):
+    """有界并发：以前每连接一线程无上限，慢连接能把线程
+    开爆。全局最多 8 个、单 IP 最多 4 个，超了直接关连接。"""
+    daemon_threads = True
+    _sem = threading.BoundedSemaphore(8)
+    _per_ip = {}
+    _per_ip_lock = threading.Lock()
+
+    def process_request(self, request, client_address):
+        ip = client_address[0]
+        with self._per_ip_lock:
+            if self._per_ip.get(ip, 0) >= 4:
+                request.close()
+                return
+            self._per_ip[ip] = self._per_ip.get(ip, 0) + 1
+        if not self._sem.acquire(blocking=False):
+            with self._per_ip_lock:
+                self._per_ip[ip] -= 1
+            request.close()
+            return
+        try:
+            super().process_request(request, client_address)
+        except Exception:
+            self._sem.release()
+            with self._per_ip_lock:
+                self._per_ip[ip] -= 1
+            raise
+
+    def process_request_thread(self, request, client_address):
+        try:
+            super().process_request_thread(request, client_address)
+        finally:
+            self._sem.release()
+            with self._per_ip_lock:
+                ip = client_address[0]
+                self._per_ip[ip] = max(0, self._per_ip.get(ip, 1) - 1)
 
 
 class LanHandler(BaseHTTPRequestHandler):
@@ -2687,30 +2952,59 @@ class LanHandler(BaseHTTPRequestHandler):
             return
         try:
             if path == "/upload":
-                # 流式落盘，不把 100MB 全读进内存；没传完整删残件
+                # 流式落临时文件，收完整才原子改名；配额先预留
                 name = parse_qs(urlparse(self.path).query).get(
                     "filename", ["ap2-file"])[0]
                 name = os.path.basename(name) or "ap2-file"
-                dest = unique_path(os.path.join(recv_dir(), name))
+                name = re.sub(r"[\x00-\x1f]", "_", name).strip(" .") \
+                    or "ap2-file"
+                dest_dir = recv_dir()
+                with _lan_lock:
+                    used = sum(
+                        os.path.getsize(os.path.join(dest_dir, f))
+                        for f in os.listdir(dest_dir)
+                        if os.path.isfile(os.path.join(dest_dir, f)))
+                    if used + _lan_upload_reserved[0] + length > \
+                            LAN_RECV_QUOTA:
+                        self._send(413, "接收目录已满（配额 500MB），"
+                                   "先清理旧文件")
+                        return
+                    _lan_upload_reserved[0] += length
+                tmp = os.path.join(dest_dir, ".upload-%s.tmp"
+                                   % secrets.token_hex(8))
                 written = 0
-                with open(dest, "wb") as f:
-                    while written < length:
-                        chunk = self.rfile.read(
-                            min(1024 * 256, length - written))
-                        if not chunk:
-                            break
-                        f.write(chunk)
-                        written += len(chunk)
-                if written != length:
-                    try:
-                        os.remove(dest)
-                    except OSError:
-                        pass
-                    self._send(400, "内容没传完整，未保存")
+                try:
+                    with open(tmp, "wb") as f:
+                        while written < length:
+                            chunk = self.rfile.read(
+                                min(1024 * 256, length - written))
+                            if not chunk:
+                                break
+                            f.write(chunk)
+                            written += len(chunk)
+                    if written != length:
+                        os.remove(tmp)
+                        self._send(400, "内容没传完整，未保存")
+                        return
+                    with _lan_lock:
+                        dest = unique_path(os.path.join(dest_dir, name))
+                        # 原子占名后替换，避免并发同名互相覆盖
+                        fd = os.open(dest, os.O_CREAT | os.O_EXCL
+                                     | os.O_WRONLY)
+                        os.close(fd)
+                        os.replace(tmp, dest)
+                    self._send(200, "已收到 %s（%s）" % (
+                        os.path.basename(dest), human_size(written)))
                     return
-                self._send(200, "已收到 %s（%s）" % (
-                    os.path.basename(dest), human_size(written)))
-                return
+                finally:
+                    with _lan_lock:
+                        _lan_upload_reserved[0] = max(
+                            0, _lan_upload_reserved[0] - length)
+                    if os.path.exists(tmp):
+                        try:
+                            os.remove(tmp)
+                        except OSError:
+                            pass
             raw = self.rfile.read(length) if length > 0 else b""
             if len(raw) != length:
                 self._send(400, "内容没传完整，未执行")
@@ -2721,10 +3015,47 @@ class LanHandler(BaseHTTPRequestHandler):
                 except Exception:
                     self._send(400, "命令格式不对（要 JSON）")
                     return
-                ok, result = execute(o.get("kind", "shell"),
-                                     o.get("text", ""),
-                                     bool(o.get("confirmed")))
-                self._send(200 if ok else 500, result)
+                kind = str(o.get("kind", "shell"))
+                text = str(o.get("text", ""))
+                confirmed = bool(o.get("confirmed"))
+                request_id = str(o.get("requestId") or "")
+                if not re.fullmatch(r"[A-Za-z0-9._-]{8,80}",
+                                    request_id):
+                    request_id = ""
+                digest = hashlib.sha256(
+                    (kind + "\n" + text + "\n" +
+                     str(confirmed)).encode()).hexdigest()
+                claim, cached = _lan_dedup_claim(request_id, digest)
+                if claim == "replay":
+                    ok, result = cached[2], cached[3]
+                elif claim == "in_progress":
+                    self._send(409, json.dumps(
+                        {"ok": False,
+                         "result": "同一请求正在处理，未重复执行；"
+                                   "稍后用同请求号重试看结果",
+                         "requestId": request_id},
+                        ensure_ascii=False))
+                    return
+                elif claim == "conflict":
+                    self._send(409, json.dumps(
+                        {"ok": False,
+                         "result": "请求号已用于不同命令，未执行；"
+                                   "换个请求号",
+                         "requestId": request_id},
+                        ensure_ascii=False))
+                    return
+                else:
+                    try:
+                        ok, result = execute(kind, text, confirmed)
+                    except Exception:
+                        _lan_dedup_abandon(request_id, digest)
+                        raise
+                    _lan_dedup_complete(request_id, digest, ok, result)
+                # 结构化回执 {ok,result}：手机以 ok 字段为准，
+                # 不拿 HTTP 状态码猜成功（状态码保留兼容旧版）
+                self._send(200 if ok else 500, json.dumps(
+                    {"ok": ok, "result": result,
+                     "requestId": request_id}, ensure_ascii=False))
             else:
                 self._send(404, "没有这个地址")
         except Exception as e:
@@ -2750,8 +3081,7 @@ def main():
               "AP2 填同一个。")
     threading.Thread(target=udp_server, daemon=True).start()
     try:
-        lan = ThreadingHTTPServer(("0.0.0.0", 8765), LanHandler)
-        lan.daemon_threads = True
+        lan = LanServer(("0.0.0.0", 8765), LanHandler)
         threading.Thread(target=lan.serve_forever, daemon=True).start()
         print("局域网直连已开：本机地址:8765（AP2 扫码或手填）")
     except Exception as e:
@@ -2828,6 +3158,9 @@ def main():
                 changed = True
             if changed:
                 push_queue(queue, sha)
+            # done 集合只留队列里还存在的 id，防常驻几个月无限涨
+            live_ids = {i.get("id") for i in queue}
+            done.intersection_update(live_ids | set(results_cache))
             fail_streak = 0
             time.sleep(5)
         except KeyboardInterrupt:

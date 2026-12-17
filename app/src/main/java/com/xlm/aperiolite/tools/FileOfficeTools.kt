@@ -357,15 +357,64 @@ private fun foTimeStamp(): String =
 private fun foMakeBackup(f: File, tag: String): File? {
     val dir = foBackupDir(f)
     if (!dir.exists() && !dir.mkdirs()) return null
-    val bak = File(dir, f.name + "." + foTimeStamp() + "." + tag + ".bak")
+    // 备份名唯一：同毫秒两次备份不许互相覆盖（覆盖了撤销就
+    // 回到错的版本）；已存在就加序号换名
+    var bak = File(dir, f.name + "." + foTimeStamp() + "." + tag + ".bak")
+    var seq = 1
+    while (bak.exists()) {
+        bak = File(dir, f.name + "." + foTimeStamp() + "-" + seq +
+            "." + tag + ".bak")
+        seq++
+    }
     if (!foCopyFile(f, bak)) { bak.delete(); return null }
     runCatching {
-        val mine = dir.listFiles { x ->
-            x.name.startsWith(f.name + ".") && x.name.endsWith(".bak")
-        }?.sortedByDescending { it.lastModified() } ?: emptyList()
+        val mine = foListBackups(f)
         mine.drop(10).forEach { it.delete() }
     }
     return bak
+}
+
+/** 某文件的备份清单（新到旧）：严格匹配
+ *  「原名.时间戳[-序号].标签.bak」形状。以前只认前缀+.bak，
+ *  同目录里名字相近的别的文件备份/手工放的 .bak 会被误认成
+ *  这个文件的备份，撤销时恢复错文件。 */
+internal fun foListBackups(f: File): List<File> {
+    val dir = foBackupDir(f)
+    if (!dir.isDirectory) return emptyList()
+    val pattern = Regex("^" + Regex.escape(f.name) +
+        "\\.\\d{8}-\\d{6}-\\d{3}(-\\d+)?\\.(office|pdf|undo)\\.bak$")
+    return dir.listFiles { x -> pattern.matches(x.name) }
+        ?.sortedWith(compareByDescending<File> { it.lastModified() }
+            .thenByDescending { it.name })
+        ?: emptyList()
+}
+
+/** 文件指纹（大小+修改时间+SHA-256）：改前拍、换入前复查，
+ *  源文件被别的软件改过就中止，不拿旧内容盖新版本。 */
+internal data class FoFingerprint(
+    val length: Long, val modified: Long, val sha256: String
+)
+
+internal fun foFingerprint(f: File): FoFingerprint? = try {
+    val md = java.security.MessageDigest.getInstance("SHA-256")
+    FileInputStream(f).use { input ->
+        val buf = ByteArray(64 * 1024)
+        while (true) {
+            if (Stop.shouldAbort()) return null
+            val n = input.read(buf)
+            if (n < 0) break
+            md.update(buf, 0, n)
+        }
+    }
+    FoFingerprint(f.length(), f.lastModified(),
+        md.digest().joinToString("") { "%02x".format(it) })
+} catch (_: Exception) { null }
+
+/** 内容是否还是拍指纹时那份（只比大小+哈希，mtime 抖动不算改）。 */
+internal fun foUnchanged(f: File, fp: FoFingerprint?): Boolean {
+    if (fp == null) return false
+    val now = foFingerprint(f) ?: return false
+    return now.length == fp.length && now.sha256 == fp.sha256
 }
 
 /** 变更记录追加一行到备份目录，office_undo 可查看。 */
@@ -1122,6 +1171,11 @@ internal fun foRewriteZip(
         throw FoException("这个文件打不开（可能已损坏或不是真 Office 文件），未修改") }
     zip.use {
         val entries = it.entries().toList()
+        // 重名条目拒绝改：getEntry/阅读器取哪份不确定，
+        // 改完可能正文是另一份，宁可明说未改
+        if (entries.map { e -> e.name.lowercase() }.distinct().size !=
+            entries.size)
+            throw FoException("文件内部有重名部件，结构异常，未修改")
         if (entries.size > 3000)
             throw FoException("文件内部条目太多（" + entries.size + " 个），未修改")
         var totalOut = 0L
@@ -1186,11 +1240,57 @@ internal fun foRewriteZip(
     }
 }
 
-/** 校验重写后的 zip 能打开、条目数没变。 */
-private fun foVerifyZip(tmp: File, expectEntries: Int): Boolean =
-    runCatching {
-        ZipFile(tmp).use { it.entries().toList().size == expectEntries }
-    }.getOrDefault(false)
+/**
+ * 校验重写后的 zip：逐条读完验 CRC，未改条目与源文件
+ * 大小/CRC 必须一致，改过的条目能完整读出。以前只数条目数，
+ * 条目内容损坏/被截断也报改成功。
+ */
+internal fun foVerifyZip(
+    src: File, tmp: File, changedParts: Set<String>
+): Boolean = runCatching {
+    ZipFile(src).use { srcZip ->
+        ZipFile(tmp).use { tmpZip ->
+            val srcEntries = srcZip.entries().toList()
+            val tmpEntries = tmpZip.entries().toList()
+            if (srcEntries.size != tmpEntries.size) return@runCatching false
+            for ((se, te) in srcEntries.zip(tmpEntries)) {
+                if (se.name != te.name) return@runCatching false
+                if (te.isDirectory) continue
+                // 逐条读完：CRC 对不上 ZipFile 会抛错
+                var total = 0L
+                tmpZip.getInputStream(te).use { input ->
+                    val buf = ByteArray(64 * 1024)
+                    while (true) {
+                        val n = input.read(buf)
+                        if (n < 0) break
+                        total += n
+                        if (total > 512L * 1024 * 1024)
+                            return@runCatching false
+                    }
+                }
+                if (te.size >= 0 && total != te.size)
+                    return@runCatching false
+                if (se.name !in changedParts &&
+                    (se.size != te.size || se.crc != te.crc))
+                    return@runCatching false
+            }
+            true
+        }
+    }
+}.getOrDefault(false)
+
+/** Office 数字签名检测：_xmlsignatures 部件在就是签过名，
+ *  改文字会让签名失效，结果里必须明说。 */
+internal fun foHasOfficeSignature(f: File): Boolean = runCatching {
+    ZipFile(f).use { zip ->
+        zip.entries().toList().any { e ->
+            val n = e.name.lowercase()
+            n.startsWith("_xmlsignatures/") ||
+                n.contains("/_xmlsignatures/") ||
+                n == "meta-inf/signature.xml"
+        }
+    }
+}.getOrDefault(false)
 
 /* ===== Office 改字工具 ===== */
 
@@ -1293,6 +1393,9 @@ private fun foRunOfficeEdit(ctx: Context, t: String): ToolResult {
             " 里的「旧文字」替换成「新文字」」或「给 " + f.name +
             " 追加一段：要加的内容」")
     val deadline = System.currentTimeMillis() + 60_000
+    val srcFp = foFingerprint(f) ?: return ToolResult(false,
+        "读取「" + f.name + "」失败，未修改")
+    val signed = foHasOfficeSignature(f)
     val tmp = File(f.parentFile,
         "." + f.name + ".ap2tmp-" + System.currentTimeMillis())
     var replacements = 0
@@ -1339,14 +1442,29 @@ private fun foRunOfficeEdit(ctx: Context, t: String): ToolResult {
                 op.replaceOld + "」，未修改（可能文字被拆开或写法不同，" +
                 "照原文一字不差再说一次）")
         }
-        if (!foVerifyZip(tmp, entries)) {
+        val changedSet = if (appendPart != null) setOf(appendPart)
+            else changedParts.toSet()
+        if (!foVerifyZip(f, tmp, changedSet)) {
             tmp.delete()
-            return ToolResult(false, "改完校验没通过，原文件没动，未修改")
+            return ToolResult(false, "改完逐条校验没通过，原文件没动，未修改")
         }
-        // 先备份再换入：备份失败就不改，绝不裸改
+        // 源文件复查：改的过程中被别的软件改过就中止，
+        // 不拿基于旧内容的结果盖掉新版本
+        if (!foUnchanged(f, srcFp)) {
+            tmp.delete()
+            return ToolResult(false,
+                "「" + f.name + "」在修改期间被改过，未修改，请再说一次")
+        }
+        // 先备份再换入：备份失败就不改，绝不裸改；
+        // 备份内容也要和源指纹一致才算备份对了版本
         val bak = foMakeBackup(f, "office") ?: run {
             tmp.delete()
             return ToolResult(false, "备份原文件失败，为安全起见未修改")
+        }
+        if (!foUnchanged(bak, srcFp) || !foUnchanged(f, srcFp)) {
+            tmp.delete()
+            return ToolResult(false,
+                "「" + f.name + "」在修改期间被改过，未修改，请再说一次")
         }
         if (!foAtomicReplace(tmp, f)) {
             tmp.delete()
@@ -1377,6 +1495,10 @@ private fun foRunOfficeEdit(ctx: Context, t: String): ToolResult {
         foLogChange(f, summary.replace("\n", " ") +
             "；备份 " + bak.name)
         return ToolResult(true, summary +
+            (if (signed)
+                "\n注意：原文件带数字签名，修改后签名已失效，" +
+                    "需要重新签名；撤销恢复可回到签名版。"
+            else "") +
             "\n原文件已备份到 " + foRelPath(bak) +
             "，说「撤销上次修改 " + f.name + "」可恢复")
     } catch (e: FoException) {
@@ -1419,30 +1541,41 @@ private fun foRunOfficeUndo(ctx: Context, t: String): ToolResult {
         else ToolResult(true, "「" + f.name + "」修改记录（最近 " +
             lines.size + " 条）：\n" + lines.joinToString("\n"))
     }
-    val backups = if (dir.isDirectory) dir.listFiles { x ->
-        x.name.startsWith(f.name + ".") && x.name.endsWith(".bak")
-    }?.sortedByDescending { it.lastModified() } ?: emptyList()
-    else emptyList()
+    val backups = foListBackups(f)
     if (backups.isEmpty()) return ToolResult(false,
         "「" + f.name + "」没有 Aperio 的备份，恢复不了，未改动" +
             "（只有 Aperio 改过的文件才有备份）")
     val bak = backups[0]
+    val srcFp = foFingerprint(f)
+    val bakFp = foFingerprint(bak)
+    if (srcFp == null || bakFp == null) return ToolResult(false,
+        "读取文件失败，未恢复，原文件没动")
     // 撤销前把当前版本也备份，撤销本身可再撤销
     val curBak = foMakeBackup(f, "undo") ?: return ToolResult(false,
         "备份当前版本失败，为安全起见未恢复")
+    if (!foUnchanged(curBak, srcFp) || !foUnchanged(f, srcFp) ||
+        !foUnchanged(bak, bakFp)) {
+        return ToolResult(false,
+            "文件在恢复期间被改过，未恢复，原文件没动，请再说一次")
+    }
     val tmp = File(f.parentFile,
         "." + f.name + ".ap2tmp-" + System.currentTimeMillis())
     if (!foCopyFile(bak, tmp)) {
         tmp.delete()
         return ToolResult(false, "读取备份失败，未恢复，原文件没动")
     }
+    if (!foUnchanged(f, srcFp) || !foUnchanged(bak, bakFp)) {
+        tmp.delete()
+        return ToolResult(false,
+            "文件在恢复期间被改过，未恢复，原文件没动，请再说一次")
+    }
     if (!foAtomicReplace(tmp, f)) {
         tmp.delete()
         return ToolResult(false, "恢复换入失败，原文件没动，未恢复")
     }
-    if (f.length() != bak.length()) return ToolResult(false,
-        "恢复后大小对不上（备份 " + bak.length() + " 字节，现在 " +
-            f.length() + " 字节），未确认恢复成功；撤销前版本备份在 " +
+    // 恢复后逐字节核对哈希，不只比大小
+    if (!foUnchanged(f, bakFp)) return ToolResult(false,
+        "恢复后内容校验对不上，未确认恢复成功；撤销前版本备份在 " +
             curBak.name)
     foScanMedia(ctx, f)
     val whenText = SimpleDateFormat("yyyy-MM-dd HH:mm", Locale.CHINA)
@@ -1465,48 +1598,109 @@ private fun foRunOfficeUndo(ctx: Context, t: String): ToolResult {
  * 抛 FoException 明说未改，不硬来。
  * 返回追加后的总页数。
  */
+/** PDF 数字签名检测（流式扫，不整份读内存）：签过名的 PDF
+ *  追加页后签名校验会显示修改过，结果里必须明说。 */
+internal fun foPdfHasSignature(src: File): Boolean = try {
+    val needles = listOf("/ByteRange", "/SigFlags", "/Type/Sig",
+        "/Type /Sig")
+    FileInputStream(src).use { input ->
+        val buf = ByteArray(64 * 1024)
+        var carry = ""
+        while (true) {
+            if (Stop.shouldAbort()) return false
+            val n = input.read(buf)
+            if (n < 0) break
+            val chunk = carry + String(buf, 0, n, Charsets.ISO_8859_1)
+            if (needles.any { it in chunk }) return true
+            carry = chunk.takeLast(32)
+        }
+        false
+    }
+} catch (_: Exception) { false }
+
+/** 流式找对象体（最后一处定义）：扫文件记位置，只把对象体
+ *  本身（封顶 1MB）读进内存，不整份 PDF 读进来。 */
+private fun foPdfObjectBody(src: File, num: Int, gen: Int): String? {
+    val pattern = Regex("(?:^|\\n)" + num + "\\s+" + gen + "\\s+obj\\b")
+    var lastEnd = -1L
+    FileInputStream(src).use { input ->
+        val buf = ByteArray(64 * 1024)
+        var carry = ""
+        var carryBase = 0L
+        var pos = 0L
+        while (true) {
+            if (Stop.shouldAbort()) return null
+            val n = input.read(buf)
+            if (n < 0) break
+            val chunk = carry + String(buf, 0, n, Charsets.ISO_8859_1)
+            pattern.findAll(chunk).forEach { m ->
+                lastEnd = carryBase + m.range.last + 1
+            }
+            val keep = minOf(chunk.length, 64)
+            carry = chunk.takeLast(keep)
+            carryBase = pos + n - keep
+            pos += n
+        }
+    }
+    if (lastEnd < 0) return null
+    return RandomAccessFile(src, "r").use { raf ->
+        val len = minOf(1024L * 1024, raf.length() - lastEnd)
+        if (len <= 0) return@use null
+        val body = ByteArray(len.toInt())
+        raf.seek(lastEnd)
+        raf.readFully(body)
+        val text = String(body, Charsets.ISO_8859_1)
+        val end = text.indexOf("endobj")
+        if (end < 0) null else text.substring(0, end)
+    }
+}
+
 internal fun foPdfAppendImagePages(
     src: File, tmp: File, jpegs: List<ByteArray>, imgW: Int, imgH: Int
 ): Int {
     if (jpegs.isEmpty()) throw FoException("追加内容是空的")
-    if (src.length() > 60L * 1024 * 1024)
+    val srcLen = src.length()
+    if (srcLen > 60L * 1024 * 1024)
         throw FoException("PDF 太大（超过 60MB），未修改")
-    val bytes = src.readBytes()
-    if (bytes.size < 8 || String(bytes, 0, 5, Charsets.ISO_8859_1) != "%PDF-")
-        throw FoException("这个文件不是 PDF，未修改")
-    val text = String(bytes, Charsets.ISO_8859_1)
-    val tail = text.substring(maxOf(0, text.length - 16384))
+    // 流式/随机读解析：只读头尾和目录对象，不整份读内存
+    // （以前 readBytes+整串 String，60MB 文件吃 120MB+ 内存）
+    val tail = RandomAccessFile(src, "r").use { raf ->
+        if (raf.length() < 8)
+            throw FoException("这个文件不是 PDF，未修改")
+        val head = ByteArray(5)
+        raf.readFully(head)
+        if (String(head, Charsets.ISO_8859_1) != "%PDF-")
+            throw FoException("这个文件不是 PDF，未修改")
+        val tailLen = minOf(raf.length(), 256L * 1024).toInt()
+        val tailBuf = ByteArray(tailLen)
+        raf.seek(raf.length() - tailLen)
+        raf.readFully(tailBuf)
+        String(tailBuf, Charsets.ISO_8859_1)
+    }
     if ("/Encrypt" in tail)
         throw FoException("这个 PDF 有加密/权限保护，不能追加页，未修改")
-    val rootM = Regex("/Root\\s+(\\d+)\\s+(\\d+)\\s+R").findAll(text)
+    val rootM = Regex("/Root\\s+(\\d+)\\s+(\\d+)\\s+R").findAll(tail)
         .lastOrNull() ?: throw FoException(
             "这个 PDF 结构特殊（找不到目录），未修改")
     val rootNum = rootM.groupValues[1].toInt()
     val rootGen = rootM.groupValues[2].toInt()
-    val size = Regex("/Size\\s+(\\d+)").findAll(text).lastOrNull()
+    val size = Regex("/Size\\s+(\\d+)").findAll(tail).lastOrNull()
         ?.groupValues?.get(1)?.toIntOrNull()
         ?: throw FoException("这个 PDF 结构特殊（找不到对象表），未修改")
-    val prevXref = Regex("startxref\\s+(\\d+)").findAll(text).lastOrNull()
+    val prevXref = Regex("startxref\\s+(\\d+)").findAll(tail).lastOrNull()
         ?.groupValues?.get(1)?.toLongOrNull()
         ?: throw FoException("这个 PDF 结构特殊（找不到交叉引用），未修改")
     val idPart = Regex("/ID\\s*\\[[^\\]]*\\]").findAll(tail).lastOrNull()
         ?.value.orEmpty()
 
-    fun objectBody(num: Int, gen: Int): String? {
-        val head = Regex("(?m)(?:^|\\n)" + num + "\\s+" + gen + "\\s+obj\\b")
-            .findAll(text).lastOrNull() ?: return null
-        val end = text.indexOf("endobj", head.range.last)
-        if (end < 0) return null
-        return text.substring(head.range.last + 1, end)
-    }
-    val catalog = objectBody(rootNum, rootGen)
+    val catalog = foPdfObjectBody(src, rootNum, rootGen)
         ?: throw FoException(
             "这个 PDF 的目录被压缩存放，解析不了，未修改")
     val pagesM = Regex("/Pages\\s+(\\d+)\\s+(\\d+)\\s+R").find(catalog)
         ?: throw FoException("这个 PDF 结构特殊（找不到页面树），未修改")
     val pagesNum = pagesM.groupValues[1].toInt()
     val pagesGen = pagesM.groupValues[2].toInt()
-    val pagesBody = objectBody(pagesNum, pagesGen)
+    val pagesBody = foPdfObjectBody(src, pagesNum, pagesGen)
         ?: throw FoException(
             "这个 PDF 的页面树被压缩存放，解析不了，未修改")
     if ("stream" in pagesBody)
@@ -1530,88 +1724,92 @@ internal fun foPdfAppendImagePages(
         if (d == d.toLong().toDouble()) d.toLong().toString()
         else String.format(Locale.US, "%.2f", d)
 
-    // 组装追加部分，逐对象记偏移
-    val appended = ByteArrayOutputStream()
-    val offsets = sortedMapOf<Int, Pair<Long, Int>>() // 对象号 to (偏移, 代次)
-    val base = bytes.size.toLong()
-    fun writeAscii(s: String) {
-        appended.write(s.toByteArray(Charsets.ISO_8859_1)) }
-    writeAscii("\n")
+    // 原文件流式复制到临时文件，追加部分直接边组装边写，
+    // 不在内存里攒整份追加字节
+    val offsets = sortedMapOf<Int, Pair<Long, Int>>()
+    var xrefAt = 0L
     var nextNum = size
-    val newPageNums = mutableListOf<Int>()
-    for (jpeg in jpegs) {
-        val imageNum = nextNum++
-        val contentNum = nextNum++
-        val pageNum = nextNum++
-        newPageNums += pageNum
-        offsets[imageNum] = (base + appended.size()) to 0
-        writeAscii(imageNum.toString() + " 0 obj\n" +
-            "<< /Type /XObject /Subtype /Image /Width " + imgW +
-            " /Height " + imgH +
-            " /ColorSpace /DeviceRGB /BitsPerComponent 8" +
-            " /Filter /DCTDecode /Length " + jpeg.size + " >>\nstream\n")
-        appended.write(jpeg)
-        writeAscii("\nendstream\nendobj\n")
-        val content = "q\n" + fmtNum(pageW) + " 0 0 " + fmtNum(pageH) +
-            " 0 0 cm\n/Im0 Do\nQ\n"
-        offsets[contentNum] = (base + appended.size()) to 0
-        writeAscii(contentNum.toString() + " 0 obj\n" +
-            "<< /Length " + content.length + " >>\nstream\n" +
-            content + "endstream\nendobj\n")
-        offsets[pageNum] = (base + appended.size()) to 0
-        writeAscii(pageNum.toString() + " 0 obj\n" +
-            "<< /Type /Page /Parent " + pagesNum + " " + pagesGen + " R" +
-            " /MediaBox [0 0 " + fmtNum(pageW) + " " + fmtNum(pageH) + "]" +
-            " /Resources << /XObject << /Im0 " + imageNum + " 0 R >> >>" +
-            " /Contents " + contentNum + " 0 R >>\nendobj\n")
-    }
-    // 重写 Pages 对象：页数增加、Kids 尾部加上新页，其余键原样保留
-    val newKids = kidsM.groupValues[1].trim() +
-        newPageNums.joinToString("") { " " + it + " 0 R" }
-    var newPagesBody = pagesBody.replace(countM.value,
-        "/Count " + (oldCount + jpegs.size))
-    newPagesBody = newPagesBody.replace(kidsM.value,
-        "/Kids [" + newKids + " ]")
-    offsets[pagesNum] = (base + appended.size()) to pagesGen
-    writeAscii(pagesNum.toString() + " " + pagesGen + " obj" +
-        newPagesBody + "endobj\n")
-    // xref：连续对象号合并成段
-    val xrefAt = base + appended.size()
-    writeAscii("xref\n")
-    val nums = offsets.keys.sorted()
-    var i = 0
-    while (i < nums.size) {
-        var j = i
-        while (j + 1 < nums.size && nums[j + 1] == nums[j] + 1) j++
-        writeAscii(nums[i].toString() + " " + (j - i + 1) + "\n")
-        for (k in i..j) {
-            val (off, gen) = offsets.getValue(nums[k])
-            writeAscii(String.format(Locale.US, "%010d %05d n \n", off, gen))
-        }
-        i = j + 1
-    }
-    writeAscii("trailer\n<< /Size " + nextNum + " /Root " + rootNum +
-        " " + rootGen + " R /Prev " + prevXref +
-        (if (idPart.isNotEmpty()) " " + idPart else "") +
-        " >>\nstartxref\n" + xrefAt + "\n%%EOF\n")
-
-    // 原文件流式复制到临时文件，再追加新部分
     FileOutputStream(tmp).use { fos ->
         FileInputStream(src).use { input ->
-            if (foStreamCopy(input, fos) != src.length())
+            if (foStreamCopy(input, fos) != srcLen)
                 throw FoException("复制原 PDF 失败，未修改") }
-        fos.write(appended.toByteArray())
+        var written = srcLen
+        fun writeBytes(b: ByteArray) { fos.write(b); written += b.size }
+        fun writeAscii(str: String) =
+            writeBytes(str.toByteArray(Charsets.ISO_8859_1))
+        writeAscii("\n")
+        val newPageNums = mutableListOf<Int>()
+        for (jpeg in jpegs) {
+            val imageNum = nextNum++
+            val contentNum = nextNum++
+            val pageNum = nextNum++
+            newPageNums += pageNum
+            offsets[imageNum] = written to 0
+            writeAscii(imageNum.toString() + " 0 obj\n" +
+                "<< /Type /XObject /Subtype /Image /Width " + imgW +
+                " /Height " + imgH +
+                " /ColorSpace /DeviceRGB /BitsPerComponent 8" +
+                " /Filter /DCTDecode /Length " + jpeg.size +
+                " >>\nstream\n")
+            writeBytes(jpeg)
+            writeAscii("\nendstream\nendobj\n")
+            val content = "q\n" + fmtNum(pageW) + " 0 0 " +
+                fmtNum(pageH) + " 0 0 cm\n/Im0 Do\nQ\n"
+            offsets[contentNum] = written to 0
+            writeAscii(contentNum.toString() + " 0 obj\n" +
+                "<< /Length " + content.length + " >>\nstream\n" +
+                content + "endstream\nendobj\n")
+            offsets[pageNum] = written to 0
+            writeAscii(pageNum.toString() + " 0 obj\n" +
+                "<< /Type /Page /Parent " + pagesNum + " " +
+                pagesGen + " R" +
+                " /MediaBox [0 0 " + fmtNum(pageW) + " " +
+                fmtNum(pageH) + "]" +
+                " /Resources << /XObject << /Im0 " + imageNum +
+                " 0 R >> >>" +
+                " /Contents " + contentNum + " 0 R >>\nendobj\n")
+        }
+        // 重写 Pages 对象：页数增加、Kids 尾部加上新页，其余键保留
+        val newKids = kidsM.groupValues[1].trim() +
+            newPageNums.joinToString("") { " " + it + " 0 R" }
+        var newPagesBody = pagesBody.replace(countM.value,
+            "/Count " + (oldCount + jpegs.size))
+        newPagesBody = newPagesBody.replace(kidsM.value,
+            "/Kids [" + newKids + " ]")
+        offsets[pagesNum] = written to pagesGen
+        writeAscii(pagesNum.toString() + " " + pagesGen + " obj" +
+            newPagesBody + "endobj\n")
+        xrefAt = written
+        writeAscii("xref\n")
+        val nums = offsets.keys.sorted()
+        var i = 0
+        while (i < nums.size) {
+            var j = i
+            while (j + 1 < nums.size && nums[j + 1] == nums[j] + 1) j++
+            writeAscii(nums[i].toString() + " " + (j - i + 1) + "\n")
+            for (k in i..j) {
+                val (off, gen) = offsets.getValue(nums[k])
+                writeAscii(String.format(Locale.US,
+                    "%010d %05d n \n", off, gen))
+            }
+            i = j + 1
+        }
+        writeAscii("trailer\n<< /Size " + nextNum + " /Root " +
+            rootNum + " " + rootGen + " R /Prev " + prevXref +
+            (if (idPart.isNotEmpty()) " " + idPart else "") +
+            " >>\nstartxref\n" + xrefAt + "\n%%EOF\n")
         fos.flush()
         runCatching { fos.fd.sync() }
     }
     // 校验：新 startxref 真指向 xref，尾部有 %%EOF
     val ok = runCatching {
         RandomAccessFile(tmp, "r").use { raf ->
-            if (raf.length() <= src.length()) return@use false
+            if (raf.length() <= srcLen) return@use false
             raf.seek(xrefAt)
             val buf = ByteArray(4)
             raf.readFully(buf)
-            if (String(buf, Charsets.ISO_8859_1) != "xref") return@use false
+            if (String(buf, Charsets.ISO_8859_1) != "xref")
+                return@use false
             raf.seek(maxOf(0, raf.length() - 64))
             val tailBuf = ByteArray((raf.length() -
                 maxOf(0, raf.length() - 64)).toInt())
@@ -1706,10 +1904,24 @@ private fun foRunPdfAppend(ctx: Context, t: String): ToolResult {
         val (jpegs, neededPages) = foRenderTextPages(content)
         if (jpegs.isEmpty()) return ToolResult(false,
             "追加内容是空的，未修改")
+        val srcFp = foFingerprint(f) ?: return ToolResult(false,
+            "读取「" + f.name + "」失败，未修改")
+        val signed = foPdfHasSignature(f)
         val totalPages = foPdfAppendImagePages(f, tmp, jpegs, 1240, 1754)
+        // 源文件复查：追加期间被别的软件改过就中止不覆盖
+        if (!foUnchanged(f, srcFp)) {
+            tmp.delete()
+            return ToolResult(false,
+                "「" + f.name + "」在追加期间被改过，未修改，请再说一次")
+        }
         val bak = foMakeBackup(f, "pdf") ?: run {
             tmp.delete()
             return ToolResult(false, "备份原文件失败，为安全起见未修改")
+        }
+        if (!foUnchanged(bak, srcFp) || !foUnchanged(f, srcFp)) {
+            tmp.delete()
+            return ToolResult(false,
+                "「" + f.name + "」在追加期间被改过，未修改，请再说一次")
         }
         if (!foAtomicReplace(tmp, f)) {
             tmp.delete()
@@ -1730,6 +1942,10 @@ private fun foRunPdfAppend(ctx: Context, t: String): ToolResult {
         ToolResult(true, summary +
             "\n说明：只在末尾加页，原有页面文字没动；追加页是图片形式" +
             "（保证中文能显示），文字不可选中复制。" +
+            (if (signed)
+                "\n注意：原 PDF 带数字签名，追加后签名校验会显示" +
+                    "文件被修改过；撤销恢复可回到签名版。"
+            else "") +
             "\n原文件已备份到 " + foRelPath(bak) +
             "，说「撤销上次修改 " + f.name + "」可恢复")
     } catch (e: FoException) {

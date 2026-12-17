@@ -439,7 +439,10 @@ object MuseRelay {
             }
             val remote = if (remoteText.isNullOrBlank()) JSONArray() else {
                 val plain = decrypt(secret, remoteText) ?: return false
-                runCatching { JSONArray(plain) }.getOrElse { JSONArray() }
+                // 解密成功但不是队列数组 = 云端队列已损坏：
+                // 当空队列合并会把对方任务全冲掉，宁可不合并
+                runCatching { JSONArray(plain) }.getOrNull()
+                    ?: return false
             }
             store.saveNodeInbox(merge(store.loadNodeInbox(), remote))
             lastPullFingerprint = fp
@@ -484,8 +487,12 @@ object MuseRelay {
                     val plain = decrypt(secret, remoteText)
                         ?: return false to
                             "中转队列解不开：配对对不上，重新扫码连接一次"
-                    runCatching { JSONArray(plain) }
-                        .getOrElse { JSONArray() }
+                    // 损坏的云端队列不覆盖：当空队列上传会冲掉
+                    // Muse 已回传/待处理的内容，明说等修复
+                    runCatching { JSONArray(plain) }.getOrNull()
+                        ?: return false to
+                            "云端中转队列已损坏，未覆盖它；稍后再试，" +
+                            "还不行重新扫码连接"
                 }
                 val merged = merge(localNow, remote)
                 if (!remoteText.isNullOrBlank() &&

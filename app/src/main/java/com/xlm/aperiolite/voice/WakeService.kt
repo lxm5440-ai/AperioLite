@@ -6,6 +6,7 @@ import android.app.NotificationManager
 import android.app.PendingIntent
 import android.app.Service
 import android.Manifest
+import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.content.pm.ServiceInfo
@@ -30,6 +31,8 @@ import android.widget.TextView
 import android.speech.RecognitionListener
 import android.speech.RecognizerIntent
 import android.speech.SpeechRecognizer
+import android.util.Log
+import java.util.concurrent.atomic.AtomicBoolean
 import androidx.core.app.NotificationCompat
 import com.xlm.aperiolite.core.InternalIntent
 import com.xlm.aperiolite.core.PermissionGuard
@@ -40,6 +43,9 @@ import com.xlm.aperiolite.ui.MainActivity
 /**
  * 唤醒「小欧小欧」。
  *
+ * 在线唤醒（用户 2026-12-17 定：离线唤醒不用了，不加原生库/模型）：
+ * 待命本机 VAD 筛人声，确认识别走系统在线识别，要联网；
+ * 断网明说不启动识别器，联网报错不记误触发惩罚。
  * 待命按 AP1 的做法：AudioRecord(MIC) 本机听，不请求音频焦点、
  * 不切蓝牙通话通道，耳机放歌不受影响。只有听到有人说话
  * （音量门限），才短暂启动系统识别确认是不是唤醒词，
@@ -50,26 +56,44 @@ class WakeService : Service() {
         private const val NOTIFICATION_ID = 7
         private const val RECOVERY_NOTIFICATION_ID = 72
         private const val ACTION_PAUSE = "com.xlm.aperiolite.WAKE_PAUSE"
+        private const val ACTION_RESET = "com.xlm.aperiolite.WAKE_RESET"
 
         @Volatile var running = false
         @Volatile private var instance: WakeService? = null
+
+        /**
+         * 「通话中，待命让开」是进程级状态，不再存在服务实例里：
+         * 通话开始时服务还没起来、或通话中途服务被系统重启，
+         * 新实例一启动就先看它，绝不回来抢通话的麦。
+         * 以前标志在实例里，服务没起来时 hold 直接什么都不做，
+         * 服务重启后标志变回「没让开」，待命抢麦、通话卡在一直听。
+         */
+        @Volatile var standbyHeldForCall = false
+            private set
+        @Volatile private var standbyHeldAt = 0L
+
+        /** 待命心跳：待命线程每读到一帧音频就更新（进程级，
+         *  实例重启也不丢）。看门狗靠它发现线程死了/读卡住。 */
+        @Volatile var lastStandbyFrameAt = 0L
+            private set
+        @Volatile private var standbyStartedAt = 0L
 
         /** 底部窗听完/答完/出错后叫待命回来，不等抑制期自然过期
          *  （以前听完拉 AP 又没人叫恢复，15 秒内再喊没反应）。 */
         fun resumeStandby() {
             val inst = instance ?: return
             inst.main.post {
-                if (inst.standbyHeldForCall) return@post
+                if (standbyHeldForCall) return@post
                 // 答完/听完的播报尾音、识别提示音别被待命当成说话再触发一轮
                 inst.triggerBlankUntil =
                     maxOf(inst.triggerBlankUntil, System.currentTimeMillis() + 350L)
                 inst.keepMusicRoute()
                 inst.standbySuppressUntil = 0L
-                if (running && !inst.checking) inst.startStandby()
+                if (running && !inst.checking.get()) inst.startStandby()
                 // 待命线程可能正在退出（刚被 pause 停录音）：稍后再试一次，
                 // 不等它自己 5 秒后重启，答完马上能再喊
                 inst.main.postDelayed({
-                    if (running && !inst.checking) inst.startStandby()
+                    if (running && !inst.checking.get()) inst.startStandby()
                 }, 700L)
             }
         }
@@ -81,34 +105,73 @@ class WakeService : Service() {
             inst.main.post {
                 inst.standbySuppressUntil =
                     System.currentTimeMillis() + 15000L
-                if (!inst.checking) runCatching { inst.record?.stop() }
+                if (!inst.checking.get()) runCatching { inst.record?.stop() }
             }
         }
 
         /** 通话期间待命整段让开：通话一直听，唤醒再抢麦只会互相打断。
-         *  挂断时 releaseStandbyForCall 叫回来。 */
+         *  进程级标志先落，实例在不在都算数；挂断时
+         *  releaseStandbyForCall 叫回来。 */
         fun holdStandbyForCall() {
+            standbyHeldForCall = true
+            standbyHeldAt = System.currentTimeMillis()
             val inst = instance ?: return
             inst.main.post {
-                inst.standbyHeldForCall = true
-                if (inst.checking) inst.finishCheck()
+                if (inst.checking.get()) inst.finishCheck()
                 runCatching { inst.record?.stop() }
+                inst.updateStandbyNotice("通话一直听，唤醒先让开")
             }
         }
 
-        fun releaseStandbyForCall() {
-            val inst = instance ?: return
-            inst.main.post {
-                inst.standbyHeldForCall = false
-                inst.triggerBlankUntil =
-                    maxOf(inst.triggerBlankUntil, System.currentTimeMillis() + 450L)
-                inst.keepMusicRoute()
-                inst.standbySuppressUntil = 0L
-                if (running && !inst.checking) inst.startStandby()
-                inst.main.postDelayed({
-                    if (running && !inst.checking &&
-                        !inst.standbyHeldForCall) inst.startStandby()
-                }, 700L)
+        /**
+         * 挂断叫待命回来。以前只在服务实例还在、running 为真时才恢复，
+         * 通话期间服务被杀过，挂断就没人把它拉起来，唤醒一直不回来。
+         * 现在：进程级标志先清；唤醒开关开着但服务没在跑就重新启动；
+         * 3 秒后再核对一次，还没回来再拉一次（不靠用户关开开关）。
+         */
+        fun releaseStandbyForCall(ctx: Context? = null) {
+            standbyHeldForCall = false
+            standbyHeldAt = 0L
+            val app = ctx?.applicationContext
+            val inst = instance
+            if (inst != null) {
+                inst.main.post {
+                    inst.triggerBlankUntil =
+                        maxOf(inst.triggerBlankUntil,
+                            System.currentTimeMillis() + 450L)
+                    inst.keepMusicRoute()
+                    inst.standbySuppressUntil = 0L
+                    if (running && !inst.checking.get()) inst.startStandby()
+                    inst.main.postDelayed({
+                        if (running && !inst.checking.get() &&
+                            !standbyHeldForCall) inst.startStandby()
+                    }, 700L)
+                }
+            }
+            if (app != null) {
+                ensureWakeServiceRunning(app)
+                Handler(Looper.getMainLooper()).postDelayed({
+                    // 3 秒复核：服务还没起来/待命还没听上，再拉一次；
+                    // 又进新通话（标志重新置上）就不许拉
+                    if (!standbyHeldForCall) {
+                        ensureWakeServiceRunning(app)
+                        val cur = instance
+                        if (cur != null && running && !cur.checking.get())
+                            cur.main.post { cur.startStandby() }
+                    }
+                }, 3000L)
+            }
+        }
+
+        /** 唤醒开关开着、服务却没在跑：重新启动（挂断恢复/重置共用）。
+         *  用户自己关的唤醒（desired=false）绝不拉起。 */
+        private fun ensureWakeServiceRunning(app: Context) {
+            if (standbyHeldForCall) return
+            if (!PermissionGuard.wakeDesired(app)) return
+            if (running && instance != null) return
+            runCatching {
+                app.startForegroundService(
+                    Intent(app, WakeService::class.java))
             }
         }
 
@@ -117,21 +180,48 @@ class WakeService : Service() {
         fun cancelWakeSession() {
             val inst = instance ?: return
             inst.main.post {
-                if (inst.checking) inst.finishCheck()
+                if (inst.checking.get()) inst.finishCheck()
                 inst.triggerBlankUntil =
                     maxOf(inst.triggerBlankUntil, System.currentTimeMillis() + 450L)
                 inst.keepMusicRoute()
                 inst.standbySuppressUntil = 0L
-                if (running && !inst.standbyHeldForCall) inst.startStandby()
+                if (running && !standbyHeldForCall) inst.startStandby()
             }
         }
     }
 
     private val main = Handler(Looper.getMainLooper())
+
+    /** 低频结构化日志：只记状态跳转/错误码/引擎包名，
+     *  绝不记音频与识别正文。静默失败（建识别器失败、录音起不来、
+     *  换引擎、静音没恢复）靠它在 logcat 里定位，不再靠猜。 */
+    private fun wakeLog(event: String, detail: String = "",
+                        warn: Boolean = false) {
+        val msg = if (detail.isEmpty()) "event=$event"
+            else "event=$event $detail"
+        if (warn) Log.w("AP2Wake", msg) else Log.i("AP2Wake", msg)
+    }
+
+    // 提示音静音管理抽到 WakeEarconMuteManager（职责单一、可单测判定）
+    private val earconMute by lazy {
+        WakeEarconMuteManager(applicationContext, main) { event, detail ->
+            wakeLog(event, detail, warn = event.endsWith("_failed") ||
+                event.endsWith("_skip"))
+        }
+    }
     private var recognizer: SpeechRecognizer? = null
-    private var record: AudioRecord? = null
-    private var thread: Thread? = null
-    @Volatile private var checking = false
+    // 当前实例绑的识别引擎：网络变了（VPN 开关/失败冷却）要换
+    private var recognizerEngine: String? = null
+    // record 由待命线程创建/释放、主线程只 stop() 逼 read 返回，
+    // 跨线程可见性靠 @Volatile（释放竞态见 onDestroy 注释）
+    @Volatile private var record: AudioRecord? = null
+    @Volatile private var thread: Thread? = null
+    // 确认识别开关：待命线程触发置位、主线程 finishCheck/暂停清位，
+    // 必须原子切换——普通 Boolean 两边同时写会互相覆盖：
+    // 暂停刚清掉、待命线程又置位（暂停后还弹窗），或 finishCheck
+    // 与新一轮触发交叉把新一轮的 checking 清掉（喊了没反应）。
+    // 置位/清位一律 CAS，谁抢到谁负责收尾。
+    private val checking = AtomicBoolean(false)
     @Volatile private var checkGen = 0
     // 识别器每一轮的代次：旧一轮销毁后迟到的 onError/onResults
     // 不能再作用到新一轮（以前没有代次，迟到回调会把刚开始的
@@ -141,7 +231,6 @@ class WakeService : Service() {
     private var wakeCard: TextView? = null
     // 唤醒后主界面要听一句：这段时间待命录音不许回来抢麦克风
     @Volatile private var standbySuppressUntil = 0L
-    @Volatile private var standbyHeldForCall = false
     @Volatile private var lastWakeAt = 0L
     private var lastPartialHeard = ""
     private var checkRetryCount = 0
@@ -179,6 +268,10 @@ class WakeService : Service() {
     @Volatile private var standbyRestartPending = false
     @Volatile private var standbyRetryScheduled = false
     @Volatile private var standbyFailureStreak = 0
+    // 待命线程代次：重置/看门狗重建时递增，旧线程读到下一帧就退出，
+    // 不和新线程同时占麦
+    @Volatile private var standbyGen = 0
+    private var lastNoticeState = ""
 
     override fun onBind(intent: Intent?): IBinder? = null
 
@@ -189,25 +282,65 @@ class WakeService : Service() {
         if (intent?.action == ACTION_PAUSE) {
             PermissionGuard.setWakeDesired(this, false)
             running = false
-            checking = false
-            checkGen++; recognizerRoundGen++
+            checking.set(false)
+            // standbyGen++ 作废旧待命线程：它就算刚过完循环条件
+            // 也不能再 CAS 置位触发确认（暂停后还弹窗的来源）
+            checkGen++; recognizerRoundGen++; standbyGen++
+            wakeLog("pause")
             wokeThisCheck = false
             runCatching { record?.stop() }
             runCatching { recognizer?.cancel() }
-            runCatching { recognizer?.destroy() }; recognizer = null
+            runCatching { recognizer?.destroy() }; recognizer = null; recognizerEngine = null
             unmuteEarcon()
+            main.removeCallbacks(standbyWatchdog)
             runCatching { stopForeground(STOP_FOREGROUND_REMOVE) }
             foregroundStarted = false
             stopSelf()
             return START_NOT_STICKY
+        }
+        // 待命通知「重置」：状态标志全清、待命重建，不用进设置
+        // 也不用强制停止。真通话还在（保活回调在）就保留让开，
+        // 不抢通话的麦；没真通话的让开标志是卡住的残留，一并清掉
+        if (intent?.action == ACTION_RESET) {
+            PermissionGuard.setWakeDesired(this, true)
+            val nm0 = getSystemService(NotificationManager::class.java)
+            nm0.createNotificationChannel(NotificationChannel(
+                "ap2_wake", "Aperio 唤醒", NotificationManager.IMPORTANCE_LOW))
+            running = true
+            resetStandbyState()
+            if (!startForegroundSafely(buildStandbyNotice(
+                    if (standbyHeldForCall) "已重置，通话中先让开"
+                    else "已重置，待命重建中"))) {
+                running = false
+                postRecoveryNotice()
+                stopSelf(startId)
+                return START_NOT_STICKY
+            }
+            ensureRecognizer()
+            scheduleStandbyWatchdog()
+            main.postDelayed({ startStandby() }, 300L)
+            main.postDelayed({ startStandby() }, 1000L)
+            return START_STICKY
+        }
+        // 让开标志挂了很久又没有真通话（挂断没走完/通话对象没了）：
+        // 是卡住的残留，清掉免得唤醒永远让开。刚 hold 的几秒内
+        // 保活服务还没接上，不许误清（isStaleHold 留了宽限）
+        if (WakeStandbyLogic.isStaleHold(
+                standbyHeldForCall, standbyHeldAt,
+                CallKeepAliveService.isCallActive(),
+                System.currentTimeMillis())) {
+            standbyHeldForCall = false
+            standbyHeldAt = 0L
         }
         val nm = getSystemService(NotificationManager::class.java)
         nm.createNotificationChannel(NotificationChannel(
             "ap2_wake", "Aperio 唤醒", NotificationManager.IMPORTANCE_LOW))
         // Android 14 起系统重启服务时从后台调麦克风前台服务会被拒并抛异常，
         // 以前没包 try/catch 会直接崩；失败就停服+发一条点开重开的恢复通知
-        if (!startForegroundSafely(
-                buildStandbyNotice("说「小欧小欧」唤醒"))) {
+        running = true
+        if (!startForegroundSafely(buildStandbyNotice(
+                if (standbyHeldForCall) "通话一直听，唤醒先让开"
+                else "说「小欧小欧」唤醒"))) {
             running = false
             postRecoveryNotice()
             stopSelf(startId)
@@ -215,18 +348,18 @@ class WakeService : Service() {
         }
         // 上次识别中途被杀可能留下媒体静音，启动时先恢复；
         // 正在确认识别中途被重复启动则别打断本轮静音
-        if (!checking) unmuteEarcon()
+        if (!checking.get()) unmuteEarcon()
         // 预建识别器：喊唤醒词那一刻再建要等绑定，尾音都过去了
         ensureRecognizer()
         // 已经在跑也重新拉一次待命：以前 running=true 就直接返回，
         // 待命线程死了/被惩罚挡住时用户再开开关、守护再拉都毫无反应。
         // 显式启动视为用户想用，清掉误触发惩罚和屏蔽期
-        running = true
         falseStreak = 0
         speechFalseStreak = 0
         penaltyUntil = 0L
         triggerBlankUntil = 0L
         keepMusicRoute()
+        scheduleStandbyWatchdog()
         startStandby()
         main.postDelayed({ startStandby() }, 900L)
         return START_STICKY
@@ -241,14 +374,127 @@ class WakeService : Service() {
         val pause = PendingIntent.getService(this, 73,
             Intent(this, WakeService::class.java).setAction(ACTION_PAUSE),
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)
+        // 重置走前台服务 PendingIntent：服务已被系统杀掉时点它也能拉起
+        val resetIntent =
+            Intent(this, WakeService::class.java).setAction(ACTION_RESET)
+        val reset = if (Build.VERSION.SDK_INT >= 26)
+            PendingIntent.getForegroundService(this, 76, resetIntent,
+                PendingIntent.FLAG_UPDATE_CURRENT or
+                    PendingIntent.FLAG_IMMUTABLE)
+        else PendingIntent.getService(this, 76, resetIntent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)
+        // 通知文字先报当前状态（待命/确认中/通话让开/暂停到几点），
+        // 卡住时一眼看出卡在哪一步，再跟具体说明
+        val state = currentStateLabel()
+        lastNoticeState = state
         return NotificationCompat.Builder(this, "ap2_wake")
             .setSmallIcon(android.R.drawable.ic_btn_speak_now)
             .setContentTitle("Aperio 待命")
-            .setContentText(text)
+            .setContentText("$state · $text")
             .setContentIntent(open).setOngoing(true)
             .setOnlyAlertOnce(true)
+            .setVisibility(NotificationCompat.VISIBILITY_PRIVATE)
             .addAction(android.R.drawable.ic_media_pause, "暂停唤醒", pause)
+            .addAction(android.R.drawable.ic_menu_rotate, "重置", reset)
             .build()
+    }
+
+    /** 当前状态一句话（通知栏显示）：待命/确认中/通话让开/暂停到几点。 */
+    private fun currentStateLabel(): String =
+        WakeStandbyLogic.stateLabel(
+            running = running, checking = checking.get(),
+            heldForCall = standbyHeldForCall,
+            suppressUntil = standbySuppressUntil,
+            penaltyUntil = penaltyUntil,
+            threadAlive = thread?.isAlive == true,
+            now = System.currentTimeMillis())
+
+    /** 重置：所有状态标志清零、旧待命线程作废、识别器销毁重建。
+     *  真通话还在时保留让开（不抢麦），其余一律清。 */
+    private fun resetStandbyState() {
+        checking.set(false)
+        checkGen++; recognizerRoundGen++; standbyGen++
+        wokeThisCheck = false
+        standbySuppressUntil = 0L
+        suppressScheduledFor = 0L
+        triggerBlankUntil = 0L
+        penaltyUntil = 0L
+        penaltyFactor = 1.0
+        falseStreak = 0
+        speechFalseStreak = 0
+        standbyFailureStreak = 0
+        standbyRestartPending = false
+        standbyRetryScheduled = false
+        nearMissPeak = 0.0
+        lastStandbyFrameAt = 0L
+        standbyStartedAt = 0L
+        if (!CallKeepAliveService.isCallActive()) {
+            standbyHeldForCall = false
+            standbyHeldAt = 0L
+        }
+        runCatching { record?.stop() }
+        runCatching { recognizer?.cancel() }
+        runCatching { recognizer?.destroy() }
+        recognizer = null; recognizerEngine = null
+        unmuteEarcon()
+        wakeLog("reset", "heldForCall=$standbyHeldForCall")
+    }
+
+    /**
+     * 待命心跳看门狗（每 5 秒）：该待命时待命线程死了、或超过
+     * 10 秒没读到音频帧（录音被系统抢走/读卡住），就重建录音，
+     * 不再靠「5 秒后重启」那一条路——重启条件被标志位卡住时
+     * 以前就一直不回来，通知还显示待命。顺带清卡住的让开残留、
+     * 状态变了刷新通知文字。
+     */
+    private val standbyWatchdog = object : Runnable {
+        override fun run() {
+            if (!running) return
+            val now = System.currentTimeMillis()
+            if (WakeStandbyLogic.isStaleHold(
+                    standbyHeldForCall, standbyHeldAt,
+                    CallKeepAliveService.isCallActive(), now)) {
+                standbyHeldForCall = false
+                standbyHeldAt = 0L
+                standbySuppressUntil = 0L
+                updateStandbyNotice("通话已结束，唤醒恢复待命")
+                startStandby()
+            }
+            val shouldStandby = running && !checking.get() &&
+                !standbyHeldForCall && now >= standbySuppressUntil &&
+                checkSelfPermission(Manifest.permission.RECORD_AUDIO) ==
+                    PackageManager.PERMISSION_GRANTED
+            if (WakeStandbyLogic.shouldRebuild(
+                    shouldStandby = shouldStandby,
+                    threadAlive = thread?.isAlive == true,
+                    lastFrameAt = lastStandbyFrameAt,
+                    standbyStartedAt = standbyStartedAt,
+                    now = now)) {
+                // 旧线程作废+停录音逼它退出，再补拉新待命；
+                // 它退出时还会走 restartPending 补拉，双保险
+                standbyGen++
+                standbyRestartPending = true
+                standbyRetryScheduled = false
+                suppressScheduledFor = 0L
+                runCatching { record?.stop() }
+                wakeLog("standby_rebuild",
+                    "threadAlive=${thread?.isAlive == true}", warn = true)
+                updateStandbyNotice("待命中断，正在重建")
+                main.postDelayed({ startStandby() }, 700L)
+            } else if (currentStateLabel() != lastNoticeState) {
+                // 状态变了（进/出确认、暂停到期等）刷新通知，
+                // 不每 5 秒刷一次打扰
+                updateStandbyNotice(
+                    if (standbyHeldForCall) "通话一直听，唤醒先让开"
+                    else "说「小欧小欧」唤醒")
+            }
+            main.postDelayed(this, 5000L)
+        }
+    }
+
+    private fun scheduleStandbyWatchdog() {
+        main.removeCallbacks(standbyWatchdog)
+        main.postDelayed(standbyWatchdog, 5000L)
     }
 
     /** 进前台失败不崩：已在前台时失败只刷新通知保待命；
@@ -266,6 +512,10 @@ class WakeService : Service() {
             foregroundStarted = true
             return true
         }
+        wakeLog("foreground_failed",
+            "alreadyForeground=$foregroundStarted " +
+                "error=${result.exceptionOrNull()?.javaClass?.simpleName}",
+            warn = true)
         if (foregroundStarted) {
             runCatching {
                 getSystemService(NotificationManager::class.java)
@@ -304,71 +554,70 @@ class WakeService : Service() {
         }
     }
 
-    /** 待命不抢音频：普通模式、不开蓝牙通话通道。 */
-    private fun keepMusicRoute() {
+    // 确认识别开始前的音频状态：只恢复自己这一轮改掉的，
+    // 别人（通话/VoIP/音乐）正在用的模式和 SCO 绝不抢
+    private var audioModeBeforeCheck = AudioManager.MODE_NORMAL
+    private var scoBeforeCheck = false
+
+    private fun snapshotAudioRoute() {
         runCatching {
             val am = getSystemService(AudioManager::class.java)
-            // 正在打电话时不抢音频模式；其余情况识别留下的
-            // 通话模式/蓝牙通话通道要清掉，不然声音一直从听筒出
-            if (am.mode == AudioManager.MODE_IN_CALL) return
-            if (am.mode != AudioManager.MODE_NORMAL) am.mode = AudioManager.MODE_NORMAL
+            audioModeBeforeCheck = am.mode
             @Suppress("DEPRECATION")
-            if (am.isBluetoothScoOn) {
+            scoBeforeCheck = am.isBluetoothScoOn
+        }
+    }
+
+    /** 待命不抢音频：平时什么都不动；只有自己确认识别这一轮
+     *  把模式切成了通话模式/开了 SCO，结束时才恢复到识别前。
+     *  识别前就是通话模式/SCO 开着（别人在用）一律不碰。 */
+    private fun keepMusicRoute(afterOwnCheck: Boolean = false) {
+        if (!afterOwnCheck) return
+        runCatching {
+            val am = getSystemService(AudioManager::class.java)
+            if (am.mode == AudioManager.MODE_IN_CALL ||
+                am.mode == AudioManager.MODE_RINGTONE) return
+            if (audioModeBeforeCheck == AudioManager.MODE_NORMAL &&
+                am.mode == AudioManager.MODE_IN_COMMUNICATION) {
+                am.mode = AudioManager.MODE_NORMAL
+            }
+            @Suppress("DEPRECATION")
+            if (!scoBeforeCheck && am.isBluetoothScoOn &&
+                audioModeBeforeCheck == AudioManager.MODE_NORMAL) {
                 am.stopBluetoothSco()
                 am.isBluetoothScoOn = false
             }
         }
     }
 
-    // 识别提示音静音（吸收克劳德版 WakeService 的做法）：系统识别
-    // 开始/结束各响一声，环境声反复触发时就「叮叮叮」不停，听筒
-    // 一直响也有它一份。识别期间把媒体流临时静音，结束后 0.7 秒
-    // 再恢复（盖住结束提示音）。正在放歌/打电话/用户自己已静音时
-    // 不动，不打断歌也不抢通话。静音标记落盘：识别中途进程被杀，
-    // 下次启动服务会恢复，不会一直静音。注意只静音媒体流：提示音
-    // 若走别的流（如通知/通话流）这一招不生效，靠屏蔽期+误触发
-    // 退避兜底（triggerBlankUntil / finishCheck 惩罚）。
-    private var earconMuted = false
-    private val unmuteRunnable = Runnable { unmuteEarcon() }
-
-    private fun muteEarcon() {
-        main.removeCallbacks(unmuteRunnable)
-        if (earconMuted) return
-        runCatching {
-            val am = getSystemService(AudioManager::class.java)
-            if (am.mode == AudioManager.MODE_IN_CALL ||
-                am.mode == AudioManager.MODE_IN_COMMUNICATION) return
-            if (am.isMusicActive ||
-                am.isStreamMute(AudioManager.STREAM_MUSIC)) return
-            am.adjustStreamVolume(
-                AudioManager.STREAM_MUSIC, AudioManager.ADJUST_MUTE, 0)
-            earconMuted = true
-            // commit 同步落盘：apply 异步，刚静音就被杀标记可能没写上，
-            // 那样下次启动恢复不了、媒体一直静音
-            getSharedPreferences("wake_earcon", MODE_PRIVATE)
-                .edit().putBoolean("muted", true).commit()
-        }
-    }
-
-    private fun unmuteEarcon() {
-        main.removeCallbacks(unmuteRunnable)
-        val prefs = getSharedPreferences("wake_earcon", MODE_PRIVATE)
-        if (!earconMuted && !prefs.getBoolean("muted", false)) return
-        earconMuted = false
-        runCatching {
-            getSystemService(AudioManager::class.java)
-                .adjustStreamVolume(
-                    AudioManager.STREAM_MUSIC,
-                    AudioManager.ADJUST_UNMUTE, 0)
-        }
-        prefs.edit().putBoolean("muted", false).commit()
-    }
+    // 识别提示音静音：实现抽到 WakeEarconMuteManager
+    // （含 ADJUST_MUTE 后 curVol==0 也能恢复的判定），这里只转发。
+    private fun muteEarcon() = earconMute.mute()
+    private fun unmuteEarcon() = earconMute.unmute()
 
     /** 识别器预建（主线程）：每轮确认完销毁，待命期间先建好下一个，
      *  喊词时不用等绑定，也不用复用已取消的旧实例（再喊没反应来源）。 */
     private fun ensureRecognizer() {
+        // 网络变了选择引擎不同：预建的旧实例绑的是连不上那家，
+        // 销毁换新，别等喊了才发现（断网时 chosen 为 null，
+        // 不动现有实例，连上网下轮待命再换）
+        val want = VoiceInput.chosenEnginePkg(this)
+        if (recognizer != null && want != null &&
+            recognizerEngine != want) {
+            wakeLog("recognizer_engine_switch",
+                "from=$recognizerEngine to=$want")
+            runCatching { recognizer?.destroy() }
+            recognizer = null; recognizerEngine = null
+        }
         if (recognizer == null) runCatching {
-            recognizer = SpeechRecognizer.createSpeechRecognizer(this)
+            VoiceInput.createRecognizer(this).also {
+                recognizer = it.first; recognizerEngine = it.second
+            }
+        }.onFailure {
+            // 预建失败以前静默吞掉，喊词时才发现没识别器
+            wakeLog("recognizer_create_failed",
+                "where=ensure engine=$want " +
+                    "error=${it.javaClass.simpleName}", warn = true)
         }
     }
 
@@ -383,7 +632,7 @@ class WakeService : Service() {
     }
 
     private fun startStandby() {
-        if (!running || checking || standbyHeldForCall) return
+        if (!running || checking.get() || standbyHeldForCall) return
         if (thread?.isAlive == true) {
             // 旧线程可能正要退出（暂停/抑制/路由切换）：记下待重启，
             // 它退出时补拉，不让这次恢复请求丢失后待命静默死亡
@@ -411,6 +660,9 @@ class WakeService : Service() {
             }
             return
         }
+        val gen = standbyGen
+        standbyStartedAt = System.currentTimeMillis()
+        wakeLog("standby_start", "gen=$gen")
         thread = Thread {
             val rate = 16000
             val minBuf = AudioRecord.getMinBufferSize(
@@ -438,6 +690,9 @@ class WakeService : Service() {
                 } catch (_: Exception) { null }
             }
             if (rec == null || rec.state != AudioRecord.STATE_INITIALIZED) {
+                wakeLog("standby_record_create_failed",
+                    "state=${rec?.state} streak=${standbyFailureStreak + 1}",
+                    warn = true)
                 runCatching { rec?.release() }
                 // 麦克风暂时不可用：退避重试并明说，不假装待命
                 standbyFailureStreak++
@@ -452,6 +707,7 @@ class WakeService : Service() {
             record = rec
             var triggered = false
             var readFailed = false
+            var readErrorCode = 0
             try {
                 rec.startRecording()
                 if (rec.recordingState !=
@@ -466,19 +722,29 @@ class WakeService : Service() {
                 var noiseFloor = 110.0
                 // 第一级 VAD 滑动窗口（WakeVad）：持续像人声才进确认识别
                 val vadWindow = WakeVad.Window()
+                // 持续声源判定（成熟唤醒的 onset 门控）：电视/音乐是
+                // 连说不停的声源，唤醒词是短促一句。记下本轮人声
+                // 起点，持续超过 1.4 秒还没触发的多半不是喊唤醒词，
+                // 不进确认识别（少响提示音）；真人先说一句再喊，
+                // 窗口重置后下一句重新计时，不会被永久挡住
+                var speechOnsetAt = 0L
                 // 灵敏度三档：低=门限抬高少误触发，高=门限降低小声也能喊。
                 // 每约 2 秒重读一次，设置里改完不用重启唤醒
                 var sensFactor = 1.0
                 var sensTick = 0
-                while (running && !checking && !standbyHeldForCall &&
+                while (running && !checking.get() && !standbyHeldForCall &&
+                    gen == standbyGen &&
                     System.currentTimeMillis() >= standbySuppressUntil) {
                     val n = rec.read(buf, 0, buf.size)
+                    if (n > 0) lastStandbyFrameAt =
+                        System.currentTimeMillis()
                     if (n <= 0) {
+                        readErrorCode = n
                         // 主动暂停/抑制/通话让开时 stop() 也会让 read
                         // 返回错误，那不是故障；其余情况记为真失败，
                         // 退出后明说并退避，不静默装待命
-                        readFailed = running && !checking &&
-                            !standbyHeldForCall &&
+                        readFailed = running && !checking.get() &&
+                            !standbyHeldForCall && gen == standbyGen &&
                             System.currentTimeMillis() >= standbySuppressUntil
                         break
                     }
@@ -500,6 +766,7 @@ class WakeService : Service() {
                     // 识别结束那声响完之前绝不自己触发自己
                     if (now < triggerBlankUntil) {
                         vadWindow.reset()
+                        speechOnsetAt = 0L
                         continue
                     }
                     // v0.53.78 门限整体下调（320→200 起、倍数 2.3→2.0、
@@ -551,15 +818,46 @@ class WakeService : Service() {
                         }
                     }
                     if (vadWindow.score == 0.0) nearMissPeak = 0.0
+                    if (vadWindow.score > 0.0 && speechOnsetAt == 0L)
+                        speechOnsetAt = now
+                    if (vadWindow.score == 0.0) speechOnsetAt = 0L
+                    // 持续声源（电视/旁人长聊）不进确认：大声贴近喊
+                    // 的 loudBypass 不受影响，正常音量喊唤醒词是
+                    // 1 秒内的短句，也不受影响
+                    if (triggeredNow && !loudBypass &&
+                        speechOnsetAt > 0L &&
+                        now - speechOnsetAt > 1400L) {
+                        vadWindow.reset()
+                        speechOnsetAt = 0L
+                        nearMissPeak = 0.0
+                        continue
+                    }
                     // 约 60ms 人声就触发（很响时 40ms），不等整句喊完
                     if (triggeredNow) {
-                        checking = true
-                        triggered = true
+                        // 原子置位：暂停/通话让开刚清过 checking 时，
+                        // 只有 CAS 成功才算本轮触发；置位后再复核
+                        // running/代次，暂停恰好插在中间就回滚置位，
+                        // 不让暂停后还启动确认识别弹窗
+                        if (checking.compareAndSet(false, true)) {
+                            if (running && gen == standbyGen &&
+                                !standbyHeldForCall) {
+                                triggered = true
+                                wakeLog("standby_triggered", "gen=$gen")
+                            } else {
+                                checking.compareAndSet(true, false)
+                            }
+                        }
                         break
                     }
                 }
-            } catch (_: Exception) {
+            } catch (e: Exception) {
+                if (readFailed) wakeLog("standby_record_not_recording",
+                    "error=${e.javaClass.simpleName}", warn = true)
             } finally {
+                // 录音只由待命线程自己 stop+release：主线程
+                // （onDestroy/暂停/看门狗）只 stop() 逼 read 返回，
+                // 绝不跨线程 release——read 还在 native 层跑时
+                // release 会崩（use-after-free）
                 runCatching { rec.stop() }
                 runCatching { rec.release() }
                 if (record === rec) record = null
@@ -569,10 +867,14 @@ class WakeService : Service() {
             val restartPending = standbyRestartPending
             standbyRestartPending = false
             if (triggered && running) main.post { checkWakeWord() }
-            else if (running && !checking) {
+            else if (running && !checking.get()) {
                 thread = null
                 when {
                     readFailed -> {
+                        wakeLog("standby_read_failed",
+                            "code=$readErrorCode " +
+                                "streak=${standbyFailureStreak + 1}",
+                            warn = true)
                         standbyFailureStreak++
                         main.post {
                             updateStandbyNotice(
@@ -588,6 +890,10 @@ class WakeService : Service() {
                     // 主动暂停/抑制退出：恢复由 pause/resume 的延时负责；
                     // 若没人排恢复（抑制期已过），这里补拉一次防静默死亡
                     System.currentTimeMillis() >= standbySuppressUntil &&
+                        !standbyHeldForCall ->
+                        main.postDelayed({ startStandby() }, 300L)
+                    // 被重置/看门狗作废的旧线程：新待命还没拉起就补拉
+                    gen != standbyGen && running && !checking.get() &&
                         !standbyHeldForCall ->
                         main.postDelayed({ startStandby() }, 300L)
                 }
@@ -634,7 +940,17 @@ class WakeService : Service() {
     }
 
     private fun checkWakeWord() {
-        if (!running) { checking = false; return }
+        if (!running) {
+            checking.compareAndSet(true, false)
+            wakeLog("check_abort", "reason=not_running", warn = true)
+            return
+        }
+        // 触发已排队、暂停/通话让开先 finishCheck 清了 checking：
+        // 这一轮已经收尾，绝不复活识别器抢麦
+        if (!checking.get()) {
+            wakeLog("check_abort", "reason=already_finished", warn = true)
+            return
+        }
         wokeThisCheck = false
         wakePanelShown = false
         speechBegan = false
@@ -644,14 +960,28 @@ class WakeService : Service() {
         lastSpeechActivityAt = checkStartedAt
         lastPartialHeard = ""
         checkRetryCount = 0
+        // 在线识别（离线唤醒已取消）：断网别启动识别器，
+        // 启动了也只会报错响提示音；明说没网，屏蔽几秒防环境声连环触发，
+        // 网络回来马上喊就能用，不记误触发惩罚
+        if (!VoiceInput.online(this)) {
+            checking.compareAndSet(true, false)
+            wakeLog("check_abort", "reason=offline", warn = true)
+            triggerBlankUntil =
+                System.currentTimeMillis() + 6000L
+            updateStandbyNotice("没网，唤醒要联网识别；连上网再喊「小欧小欧」")
+            main.postDelayed({ startStandby() }, 300L)
+            return
+        }
         if (!SpeechRecognizer.isRecognitionAvailable(this)) {
-            checking = false
+            checking.compareAndSet(true, false)
+            wakeLog("check_abort", "reason=no_recognizer", warn = true)
             updateStandbyNotice("本机没有语音识别服务，唤醒用不了")
             // 没识别服务就别每句说话都触发一轮空转，歇 20 秒再试
             standbySuppressUntil = System.currentTimeMillis() + 20000L
             main.postDelayed({ startStandby() }, 5000L)
             return
         }
+        snapshotAudioRoute()
         val gen = ++checkGen
         startCheckRound()
         scheduleCheckWatchdog(gen)
@@ -668,7 +998,7 @@ class WakeService : Service() {
      */
     private fun scheduleCheckWatchdog(gen: Int) {
         main.postDelayed({
-            if (!checking || gen != checkGen || wokeThisCheck) {
+            if (!checking.get() || gen != checkGen || wokeThisCheck) {
                 return@postDelayed
             }
             val now = System.currentTimeMillis()
@@ -683,8 +1013,7 @@ class WakeService : Service() {
                         now - checkStartedAt > 9000L) {
                         finishCheck(2)
                         if (lastPartialHeard.isNotBlank()) {
-                            updateStandbyNotice(
-                                "听到「$lastPartialHeard」，不是唤醒词")
+                            updateStandbyNotice("听到说话，但不是唤醒词")
                         }
                     } else scheduleCheckWatchdog(gen)
                 }
@@ -694,10 +1023,13 @@ class WakeService : Service() {
                 }
                 now - checkStartedAt > 4200L -> {
                     if (checkRetryCount < 2 && running) {
+                        wakeLog("recognizer_watchdog_retry",
+                            "engine=$recognizerEngine " +
+                                "retry=${checkRetryCount + 1}", warn = true)
                         checkRetryCount++
                         runCatching { recognizer?.cancel() }
                         runCatching { recognizer?.destroy() }
-                        recognizer = null
+                        recognizer = null; recognizerEngine = null
                         recognizerReady = false
                         checkStartedAt = now
                         lastSpeechActivityAt = now
@@ -719,20 +1051,33 @@ class WakeService : Service() {
         recognizerReady = false
         // 复用识别器实例：每轮销毁重建要重新绑定识别服务，
         // 喊完唤醒词它还没就绪，听到的只有尾音/静默
+        // 按当前网络选引擎创建（VPN 优先谷歌、直连优先国内、
+        // 刚联网失败的排最后）；预建实例在 ensureRecognizer
+        // 已按同一规则对齐，这里直接复用
         val sr = recognizer ?: try {
-            SpeechRecognizer.createSpeechRecognizer(this)
-                .also { recognizer = it }
-        } catch (_: Exception) {
+            VoiceInput.createRecognizer(this).also {
+                recognizer = it.first; recognizerEngine = it.second
+            }.first
+        } catch (e: Exception) {
+            wakeLog("recognizer_create_failed",
+                "where=check_round round=$round " +
+                    "error=${e.javaClass.simpleName}", warn = true)
             finishCheck(3); return
         }
+        wakeLog("check_round_start",
+            "round=$round engine=$recognizerEngine retry=$checkRetryCount")
+        // 本轮引擎快照：重试/销毁会清空 recognizerEngine，
+        // 回调记账认快照，不记到下一家头上（Gemini 版同法）
+        val roundEngine = recognizerEngine
         sr.setRecognitionListener(object : RecognitionListener {
             override fun onResults(results: Bundle?) {
                 if (round != recognizerRoundGen) return
+                VoiceInput.noteSuccess(this@WakeService, roundEngine)
                 val heard = bestHeardText(results).ifEmpty { lastPartialHeard }
                 if (wokeThisCheck) {
                     // 唤醒后同一轮继续听的指令听完了：交底部窗展开回答，
                     // 不再另起一轮识别（少一次提示音、少等一截）
-                    if (!checking) return
+                    if (!checking.get()) return
                     finishCheck()
                     val cmd = HeardText.normalize(stripWakePrefix(heard))
                     if (cmd.isNotBlank())
@@ -741,16 +1086,24 @@ class WakeService : Service() {
                     return
                 }
                 val hit = anyWake(results) || isWakeWord(heard)
+                wakeLog("check_result", "hit=$hit round=$round")
                 if (hit) wokeThisCheck = true
                 finishCheck(if (hit) 0 else if (heard.isBlank() && !speechBegan) 1 else 2)
                 if (hit) wakeUpFinal(heard)
                 else if (heard.isNotBlank())
-                    updateStandbyNotice("听到「$heard」，不是唤醒词")
+                    updateStandbyNotice("听到说话，但不是唤醒词")
             }
             override fun onError(error: Int) {
                 if (round != recognizerRoundGen) return
+                wakeLog("recognizer_error",
+                    "code=$error round=$round engine=$recognizerEngine " +
+                        "retry=$checkRetryCount woke=$wokeThisCheck",
+                    warn = true)
+                // 联网失败先记账：下面的重试重建时自动换一家引擎，
+                // 不在连不上的那家原地重试
+                VoiceInput.noteFailure(this@WakeService, error, roundEngine)
                 if (wokeThisCheck) {
-                    if (!checking) return
+                    if (!checking.get()) return
                     finishCheck()
                     val cmd = stripWakePrefix(lastPartialHeard)
                     if (cmd.isNotBlank())
@@ -769,13 +1122,41 @@ class WakeService : Service() {
                 val retryable = error == SpeechRecognizer.ERROR_AUDIO ||
                     error == SpeechRecognizer.ERROR_RECOGNIZER_BUSY ||
                     error == SpeechRecognizer.ERROR_CLIENT
-                if (retryable && checkRetryCount < 2 && running && checking) {
+                // 联网类错误（网络抖动/服务端断开）：只重试一次，
+                // 还不行就明说连不上；绝不记误触发惩罚——以前这类
+                // 错误按「听到说话不是唤醒词」轻罚，网络差时越喊
+                // 门限越高、越喊越没反应
+                val onlineErr = VoiceInput.isOnlineError(error)
+                if (onlineErr && checkRetryCount < 1 && running && checking.get()) {
                     checkRetryCount++
-                    runCatching { recognizer?.destroy() }; recognizer = null
+                    runCatching { recognizer?.destroy() }; recognizer = null; recognizerEngine = null
                     recognizerReady = false
-                    val retryRound = round
+                    // 先递增代次再排延时：旧识别器已销毁，它迟到的
+                    // onError/onResults 带旧 round，进来就被代次挡掉，
+                    // 不能穿透到重试轮（旧版延时期间代次没变，
+                    // 迟到回调会误杀/重复重试刚排好的这一轮）
+                    val retryRound = ++recognizerRoundGen
                     main.postDelayed({
-                        if (running && checking && !wokeThisCheck &&
+                        if (running && checking.get() && !wokeThisCheck &&
+                            retryRound == recognizerRoundGen) {
+                            checkStartedAt = System.currentTimeMillis()
+                            lastSpeechActivityAt = checkStartedAt
+                            startCheckRound()
+                        }
+                    }, 500L)
+                    return
+                }
+                if (retryable && checkRetryCount < 2 && running && checking.get()) {
+                    checkRetryCount++
+                    runCatching { recognizer?.destroy() }; recognizer = null; recognizerEngine = null
+                    recognizerReady = false
+                    // 先递增代次再排延时：旧识别器已销毁，它迟到的
+                    // onError/onResults 带旧 round，进来就被代次挡掉，
+                    // 不能穿透到重试轮（旧版延时期间代次没变，
+                    // 迟到回调会误杀/重复重试刚排好的这一轮）
+                    val retryRound = ++recognizerRoundGen
+                    main.postDelayed({
+                        if (running && checking.get() && !wokeThisCheck &&
                             retryRound == recognizerRoundGen) {
                             checkStartedAt = System.currentTimeMillis()
                             lastSpeechActivityAt = checkStartedAt
@@ -784,7 +1165,12 @@ class WakeService : Service() {
                     }, if (checkRetryCount == 1) 180L else 350L)
                     return
                 }
+                // 联网失败屏蔽几秒：网络没回来前环境声别反复启动识别连环响；
+                // 用户贴近大声喊仍可绕过屏蔽后的惩罚线（屏蔽期本身只有几秒）
+                if (onlineErr) triggerBlankUntil = maxOf(
+                    triggerBlankUntil, System.currentTimeMillis() + 4000L)
                 finishCheck(when {
+                    onlineErr -> 3
                     speechBegan || lastPartialHeard.isNotBlank() -> 2
                     retryable -> 3
                     else -> 1
@@ -795,7 +1181,9 @@ class WakeService : Service() {
                         "没听清，再喊「小欧小欧」"
                     SpeechRecognizer.ERROR_NETWORK,
                     SpeechRecognizer.ERROR_NETWORK_TIMEOUT ->
-                        "识别要联网，这会儿连不上"
+                        "识别要联网，这会儿连不上，连上再喊"
+                    SpeechRecognizer.ERROR_SERVER, 10, 11 ->
+                        "识别服务忙或连不上，稍等再喊"
                     SpeechRecognizer.ERROR_INSUFFICIENT_PERMISSIONS ->
                         "没给麦克风权限，唤醒用不了"
                     else -> "识别没成功（$error），再喊一次"
@@ -854,6 +1242,7 @@ class WakeService : Service() {
                 putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL,
                     RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
                 putExtra(RecognizerIntent.EXTRA_LANGUAGE, "zh-CN")
+                putExtra(RecognizerIntent.EXTRA_LANGUAGE_PREFERENCE, "zh-CN")
                 putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, true)
                 putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 5)
                 // 不要 EXTRA_PREFER_OFFLINE：本机没下离线中文包时
@@ -869,6 +1258,9 @@ class WakeService : Service() {
                 putExtra(RecognizerIntent.EXTRA_CALLING_PACKAGE, packageName)
             })
         }.onFailure {
+            wakeLog("recognizer_start_failed",
+                "round=$round engine=$recognizerEngine " +
+                    "error=${it.javaClass.simpleName}", warn = true)
             if (round == recognizerRoundGen) finishCheck(3)
         }
     }
@@ -908,7 +1300,7 @@ class WakeService : Service() {
         // 没指令就让底部胶囊另听一句，不无限占麦克风
         val gen = ++checkGen
         main.postDelayed({
-            if (checking && gen == checkGen && wokeThisCheck) {
+            if (checking.get() && gen == checkGen && wokeThisCheck) {
                 finishCheck()
                 val heardCmd = HeardText.normalize(stripWakePrefix(lastPartialHeard))
                 if (heardCmd.isNotBlank())
@@ -986,8 +1378,8 @@ class WakeService : Service() {
                 .setSmallIcon(android.R.drawable.ic_btn_speak_now)
                 .setContentTitle("小欧在听…")
                 .setContentText(when {
-                    cmd.isNotBlank() ->
-                        "听到了「" + cmd.take(30) + "」，点开发送"
+                    // 通知不露指令原文（锁屏/旁人可见），只说听到了
+                    cmd.isNotBlank() -> "听到了指令，点开发送"
                     fullScreenOk -> "说吧，听完自动发"
                     else -> "说吧，听完自动发（全屏通知未开，锁屏可能弹不出来）"
                 })
@@ -995,6 +1387,7 @@ class WakeService : Service() {
                 .setPriority(NotificationCompat.PRIORITY_HIGH)
                 .setContentIntent(wakeIntent(cmd))
                 .setAutoCancel(true)
+                .setVisibility(NotificationCompat.VISIBILITY_PRIVATE)
                 .setTimeoutAfter(15000L)
             if (fullScreenOk) {
                 builder.setFullScreenIntent(wakeIntent(cmd), true)
@@ -1093,8 +1486,11 @@ class WakeService : Service() {
      * 贴近大声喊还能绕过惩罚（见待命 loudBypass）。
      */
     private fun finishCheck(falseKind: Int = 0) {
-        if (!checking) return
-        checking = false
+        // CAS 抢收尾权：finishCheck/ACTION_PAUSE/待命触发交叉时
+        // 只有抢到 true->false 的那方收尾，另一方直接返回，
+        // 不重复销毁识别器、也不清掉新一轮刚置位的 checking
+        if (!checking.compareAndSet(true, false)) return
+        wakeLog("check_finish", "falseKind=$falseKind")
         wakePanelShown = false
         checkGen++
         recognizerRoundGen++
@@ -1103,12 +1499,11 @@ class WakeService : Service() {
         // 喊了没反应；下一个在待命开始时预建（ensureRecognizer）
         runCatching { recognizer?.cancel() }
         runCatching { recognizer?.destroy() }
-        recognizer = null
-        keepMusicRoute()
+        recognizer = null; recognizerEngine = null
+        keepMusicRoute(afterOwnCheck = true)
         // 0.7 秒后恢复媒体音量（盖住结束提示音）；下一轮确认识别
         // 若更早开始，muteEarcon 会取消这个延时保持静音
-        main.removeCallbacks(unmuteRunnable)
-        main.postDelayed(unmuteRunnable, 700L)
+        earconMute.scheduleUnmute(700L)
         // 识别结束提示音屏蔽：待命马上恢复也先不计分，
         // 不让听筒里那声响把下一轮识别自己触发出来
         triggerBlankUntil =
@@ -1165,15 +1560,74 @@ class WakeService : Service() {
         unmuteEarcon()
         hideWakeCard()
         running = false
-        checking = false
+        checking.set(false)
+        // 只递增代次 + stop() 逼待命线程的 read 返回，由待命线程
+        // 自己在 finally 里 release。旧版主线程直接 release：
+        // read 还堵在 native 层时释放录音对象会崩（竞态）。
+        // 线程已退出时 record 本就是 null；read 若死活不返回，
+        // 录音对象宁可晚释放也不能跨线程强拆。
+        standbyGen++
+        wakeLog("destroy")
         foregroundStarted = false
+        main.removeCallbacks(standbyWatchdog)
         main.removeCallbacksAndMessages(null)
         runCatching { record?.stop() }
-        runCatching { record?.release() }
-        record = null
         runCatching { recognizer?.destroy() }
-        recognizer = null
-        keepMusicRoute()
+        recognizer = null; recognizerEngine = null
+        keepMusicRoute(afterOwnCheck = true)
         super.onDestroy()
+    }
+}
+
+/**
+ * 待命状态纯逻辑（可单测）：心跳重建、让开残留、状态文案。
+ * 规则来自真机卡住推断：让开标志没跟上、挂断没人拉起、
+ * 待命线程死了没人发现。
+ */
+object WakeStandbyLogic {
+    /** 让开宽限：hold 后保活服务接上要一小会儿，宽限内不清。 */
+    const val STALE_HOLD_GRACE_MS = 15_000L
+    /** 心跳超时：该待命却这么久没读到帧，判定线程死/读卡住。 */
+    const val HEARTBEAT_TIMEOUT_MS = 10_000L
+
+    /** 让开标志挂着、又没有真通话、且过了宽限 = 卡住的残留。 */
+    fun isStaleHold(held: Boolean, heldAt: Long,
+                    callActive: Boolean, now: Long): Boolean =
+        held && !callActive && heldAt > 0L &&
+            now - heldAt > STALE_HOLD_GRACE_MS
+
+    /**
+     * 该待命时是否要重建：线程不在了直接重建；线程在但心跳
+     * 超时（且待命已启动超过超时窗，给启动留时间）也重建。
+     */
+    fun shouldRebuild(shouldStandby: Boolean, threadAlive: Boolean,
+                      lastFrameAt: Long, standbyStartedAt: Long,
+                      now: Long): Boolean {
+        if (!shouldStandby) return false
+        if (!threadAlive) return true
+        val reference = maxOf(lastFrameAt, standbyStartedAt)
+        return reference > 0L && now - reference > HEARTBEAT_TIMEOUT_MS
+    }
+
+    /** 通知栏状态一句话。 */
+    fun stateLabel(running: Boolean, checking: Boolean,
+                   heldForCall: Boolean, suppressUntil: Long,
+                   penaltyUntil: Long, threadAlive: Boolean,
+                   now: Long): String = when {
+        heldForCall -> "通话让开"
+        checking -> "确认中"
+        !running -> "启动中"
+        suppressUntil > now -> "暂停到" + clock(suppressUntil)
+        penaltyUntil > now -> "歇一会儿到" + clock(penaltyUntil)
+        !threadAlive -> "待命重建中"
+        else -> "待命"
+    }
+
+    private fun clock(at: Long): String {
+        val c = java.util.Calendar.getInstance()
+        c.timeInMillis = at
+        return "%02d:%02d".format(
+            c.get(java.util.Calendar.HOUR_OF_DAY),
+            c.get(java.util.Calendar.MINUTE))
     }
 }

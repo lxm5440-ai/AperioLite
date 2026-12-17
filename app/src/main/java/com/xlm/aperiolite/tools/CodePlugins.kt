@@ -137,8 +137,52 @@ object CodePluginStore {
     /** 中高风险权限：没声明就用，导入/自检必须明说。 */
     private val SENSITIVE_PERMISSIONS = setOf(
         "read_file", "open_app", "set_reminder", "write_file", "http_get")
+    // 通用词触发词：日常一句话里到处都是，拿它直达必误触发。
+    // 自检警告 + 运行时不直达（只能说「运行插件名」或模型调用）。
     private val GENERIC_MATCH_WORDS = setOf(
-        "打开", "运行", "执行", "你好", "帮我", "时间", "提醒", "看看", "一下")
+        "打开", "运行", "执行", "你好", "帮我", "时间", "提醒",
+        "看看", "一下", "搜索", "查一下", "删除", "发送", "文件",
+        "天气", "电量", "翻译", "播放", "暂停", "继续", "设置",
+        "应用", "手机", "电脑", "今天", "明天", "现在", "什么",
+        "怎么", "为什么", "请", "谢谢", "好的", "可以", "取消",
+        "确认", "关闭", "开启", "启动", "查看", "检查", "记录",
+        "笔记", "待办", "音乐", "照片", "图片", "视频", "新闻",
+        "电话", "短信", "导航", "计算", "生成", "创建", "新建",
+        "添加", "保存", "导出", "导入", "拍照", "打卡", "下一首",
+        "上一首", "音量", "亮度", "截屏", "截图", "画", "记一下")
+
+    fun isGenericMatchWord(word: String): Boolean =
+        word.trim() in GENERIC_MATCH_WORDS
+
+    /**
+     * 直摸宿主桥的混淆写法静态识别：AP2Host 明文、拆字拼接
+     * （'AP2'+'Host'）、转义写法、
+     * globalThis/window/self/this 取桥、constructor.constructor
+     * 拿 Function、eval/Function 动态拼。运行时还会删掉全局桥，
+     * 这里先在导入/自检/校验时明说拒绝，尽量堵在门外。
+     */
+    fun touchesBridgeObfuscated(code: String): Boolean {
+        if ("AP2Host" in code) return true
+        // 去掉引号/加号/空白/反引号后拼起来的桥名
+        val squashed = code.replace(Regex("""[\s'"`+]"""), "")
+        if ("AP2Host" in squashed) return true
+        // 转义写法解一层再看
+        val unescaped = Regex("""\\(?:x([0-9a-fA-F]{2})|u([0-9a-fA-F]{4}))""")
+            .replace(code) { m ->
+                val hex = m.groupValues[1].ifEmpty { m.groupValues[2] }
+                hex.toIntOrNull(16)?.toChar()?.toString() ?: ""
+            }.replace(Regex("""[\s'"`+]"""), "")
+        if ("AP2Host" in unescaped) return true
+        if (Regex("""(globalThis|window|self|this)\s*\[""")
+                .containsMatchIn(code)) return true
+        if (Regex("""constructor\s*(?:\.|\[)""").containsMatchIn(code) &&
+            Regex("""constructor""").findAll(code).count() >= 2)
+            return true
+        if ("__proto__" in code &&
+            listOf("constructor", "globalThis", "window", "AP2")
+                .any { it in code }) return true
+        return false
+    }
 
     fun permissionLabel(id: String): String = KNOWN_PERMISSIONS[id] ?: id
 
@@ -163,6 +207,12 @@ object CodePluginStore {
             .findAll(code).forEach {
                 HOST_METHOD_TO_PERMISSION[it.groupValues[1]]?.let(found::add)
             }
+        // 拼接混淆：host['http'+'Get'] 去引号加号空白后也能认
+        val squashed = code.replace(Regex("""[\s'"`+]"""), "")
+        for ((method, perm) in HOST_METHOD_TO_PERMISSION) {
+            if ("host[$method]" in squashed ||
+                "host.$method" in squashed) found += perm
+        }
         return sortPermissions(found)
     }
 
@@ -615,7 +665,8 @@ object CodePluginStore {
         val undeclared = detected.filter { it !in declared }
         val unused = declared.filter { it !in detected }
         val warnings = mutableListOf<String>()
-        val touchesBridge = "AP2Host" in code || "globalThis" in code
+        val touchesBridge = touchesBridgeObfuscated(code) ||
+            "globalThis" in code
         if (touchesBridge)
             warnings += "代码直摸宿主桥（AP2Host/globalThis），不允许，会被拒绝"
         if (Regex("""\beval\s*\(""").containsMatchIn(code) ||
@@ -695,8 +746,8 @@ object CodePluginStore {
             errors += "这是 AP1 高级 ToolPkg 接口，Aperio 暂不兼容"
         if (plugin.code.isNotBlank() && !hasRunEntry(plugin.code))
             errors += "代码里没有 exports.run 入口"
-        if ("AP2Host" in plugin.code)
-            errors += "代码直摸宿主桥 AP2Host，不允许，请用 host 接口"
+        if (touchesBridgeObfuscated(plugin.code))
+            errors += "代码直摸宿主桥 AP2Host（含拼接/转义混淆），不允许，请用 host 接口"
         val risk = riskReport(plugin)
         if (unknownDeclaredPermissions(plugin.code).isNotEmpty())
             errors += "声明了未知权限：" +
@@ -1073,8 +1124,8 @@ object CodePluginStore {
         if (looksAdvancedToolPkg(p.code))
             return null to "这是 AP1 高级 ToolPkg 包（注册子包/UI/WASM 接口），" +
                 "Aperio 暂不兼容，未添加；exports.run 形式的脚本可以导入"
-        if ("AP2Host" in p.code)
-            return null to "代码直摸宿主桥 AP2Host，不允许，未添加；" +
+        if (touchesBridgeObfuscated(p.code))
+            return null to "代码直摸宿主桥 AP2Host（含拼接/转义混淆），不允许，未添加；" +
                 "请用 host 接口（log/now/openApp/setReminder/httpGet/readFile/writeFile）"
         if (!hasRunEntry(p.code))
             return null to "代码里没有 exports.run 入口，未添加；" +
@@ -1201,8 +1252,12 @@ class CodePluginTool(private val plugin: CodePlugin) : Tool {
     override fun match(text: String): Boolean {
         val t = text.trim()
         if (t.isEmpty() || t.length > 500) return false
-        // 单字触发词不直达，防一句话里带个字就误触发脚本
-        if (plugin.matchWords.any { it.length >= 2 && it in t }) return true
+        // 单字/通用词触发词不直达，防日常一句话误触发脚本
+        // （「打开微信」不许被触发词「打开」的插件抢走）
+        if (plugin.matchWords.any {
+                it.length >= 2 &&
+                    !CodePluginStore.isGenericMatchWord(it) && it in t
+            }) return true
         return t == plugin.name || t.startsWith("运行" + plugin.name) ||
             t.startsWith("执行" + plugin.name)
     }
@@ -1274,9 +1329,23 @@ object ScriptEngine {
             latch.countDown()
         }
 
+        /** 无权限声明默认拒宿主能力：log/now 也要声明了才给。 */
+        private fun hostAllowed(action: String): Boolean =
+            action in CodePluginStore.declaredPermissions(plugin.code)
+
+        private fun noteDenied(action: String) {
+            synchronized(hostFailures) {
+                val note = CodePluginStore.permissionLabel(action) +
+                    "：没声明 @permissions 权限，未执行"
+                if (hostFailures.size < 10 && note !in hostFailures)
+                    hostFailures += note
+            }
+        }
+
         @JavascriptInterface
         fun log(message: String) {
             if (frozen.get()) return
+            if (!hostAllowed("log")) { noteDenied("log"); return }
             synchronized(logs) {
                 val line = message.take(200)
                 if (logs.size < 20 && logChars + line.length <= 2_000) {
@@ -1286,8 +1355,11 @@ object ScriptEngine {
         }
 
         @JavascriptInterface
-        fun now(): String = SimpleDateFormat(
-            "yyyy年M月d日 EEEE HH:mm:ss", Locale.CHINA).format(Date())
+        fun now(): String {
+            if (!hostAllowed("now")) { noteDenied("now"); return "" }
+            return SimpleDateFormat(
+                "yyyy年M月d日 EEEE HH:mm:ss", Locale.CHINA).format(Date())
+        }
 
         @JavascriptInterface
         fun call(action: String, argsJson: String): String {
@@ -1387,12 +1459,10 @@ object ScriptEngine {
     private fun hostCall(
         ctx: Context, plugin: CodePlugin, action: String, args: JSONObject
     ): ToolResult {
-        // 运行时权限闸门：声明了 @permissions 的脚本只能用声明过的
-        // 能力。以前只在导入时静态扫描，host['http'+'Get'] 这类
-        // 拼写绕过扫描后运行时照样联网/开应用/写文件。
-        // 没声明的旧脚本（导入时已自动补声明）暂不拦，免得误伤
-        if (CodePluginStore.hasPermissionDeclaration(plugin.code) &&
-            action !in CodePluginStore.declaredPermissions(plugin.code)) {
+        // 运行时权限闸门：只能用 @permissions 声明过的能力。
+        // 没声明默认全拒（导入时已自动补声明，没声明的多半是
+        // 手改/绕过导入的代码）；拼接混淆调用也在这里被拦。
+        if (action !in CodePluginStore.declaredPermissions(plugin.code)) {
             return ToolResult(false, "代码插件没声明「" +
                 CodePluginStore.permissionLabel(action) +
                 "」权限，未执行；在代码头 @permissions 里补上再运行")
@@ -1547,6 +1617,16 @@ object ScriptEngine {
         return """
             (function () {
               var bridge = AP2Host;
+              // 桥只留闭包：删掉/封死全局 AP2Host，脚本用
+              // globalThis/window/拼接/constructor 绕回来也拿不到
+              try { delete window.AP2Host; } catch (e) {}
+              try {
+                Object.defineProperty(window, 'AP2Host',
+                  { value: undefined, writable: false,
+                    configurable: false });
+              } catch (e) {
+                try { window.AP2Host = undefined; } catch (e2) {}
+              }
               try {
                 var exports = {};
                 var module = { exports: exports };
@@ -1576,11 +1656,17 @@ object ScriptEngine {
                 };
                 if (Object.freeze) Object.freeze(host);
                 var params = JSON.parse(${JSONObject.quote(params)});
-                var fn = (function (AP2Host) {
+                var fn = (function (AP2Host, window, globalThis,
+                    self, document, location, navigator, fetch,
+                    XMLHttpRequest, WebSocket, EventSource,
+                    localStorage, sessionStorage, indexedDB) {
                 ${plugin.code}
                 return exports.run || module.exports.run ||
                   (typeof run !== 'undefined' ? run : null);
-                })(undefined);
+                })(undefined, undefined, undefined, undefined,
+                  undefined, undefined, undefined, undefined,
+                  undefined, undefined, undefined, undefined,
+                  undefined, undefined);
                 if (typeof fn !== 'function')
                   throw new Error('代码里没有 exports.run 函数');
                 Promise.resolve(fn(params, host)).then(function (r) {
@@ -1726,9 +1812,9 @@ object ScriptEngine {
                     "请写 exports.run = function (params, host) { return \"结果\"; }"))
             return
         }
-        if ("AP2Host" in code) {
+        if (CodePluginStore.touchesBridgeObfuscated(code)) {
             done(ToolResult(false,
-                "代码直摸宿主桥 AP2Host，不允许，未添加；请用 host 接口"))
+                "代码直摸宿主桥 AP2Host（含拼接/转义混淆），不允许，未添加；请用 host 接口"))
             return
         }
         if (listOf("ToolPkg.", "registerPackage", "registerToolPkg",

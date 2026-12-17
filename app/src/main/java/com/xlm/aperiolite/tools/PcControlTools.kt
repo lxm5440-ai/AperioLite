@@ -132,19 +132,30 @@ private fun stripPolite(text: String): String {
 private fun isQuestionOrNegation(s: String): Boolean =
     listOf("怎么", "为什么", "如何", "能不能", "可不可以", "是什么",
         "教程", "区别", "原理", "不要", "别", "不用", "无需")
-        .any { it in s }
+        .any { it in s } ||
+        com.xlm.aperiolite.core.DirectRouter.isQuestionForm(s) ||
+        com.xlm.aperiolite.core.DirectRouter.isNegated(s)
+
+/** 只读 kind：疑问句问这些是正当查询（「电脑在线吗」），不拦。 */
+private val PC_READ_KINDS = setOf(
+    "ping", "sysinfo", "disk", "battery", "wifi", "network",
+    "uptime", "status", "window-list", "processes",
+    "process-info", "list", "file-search", "recent-files",
+    "dir-size", "file-hash", "clipboard-get")
+/** 内容型 kind：内容原样带入，内容里的问句/否定词不算指令否定。 */
+private val PC_CONTENT_KINDS = setOf("type-text", "clipboard-set", "notify")
 
 /** 模型工具调用可能把参数塞成 JSON，取 text 字段；不是 JSON 原样返回。 */
 private fun unwrapModelText(text: String): String {
-    val s = text.trim()
-    if (!s.startsWith("{")) return text
-    val o = runCatching { JSONObject(s) }.getOrNull() ?: return text
+    val s = stripPaymentMarker(text)
+    if (!s.startsWith("{")) return s
+    val o = runCatching { JSONObject(s) }.getOrNull() ?: return s
     for (key in listOf("text", "query", "input", "content", "path",
         "target", "keys", "combo")) {
         val v = if (o.isNull(key)) "" else o.optString(key)
         if (v.isNotBlank() && v != "null") return v
     }
-    return text
+    return s
 }
 
 private abstract class PcToolBase(
@@ -169,13 +180,30 @@ private abstract class PcToolBase(
         if (s.isEmpty() || s.length > 2000) return false
         // 拒绝（毁灭性/不合规）也算命中：run 里明说拒绝，
         // 不落回聊天让模型假装办了或乱答
-        return parse(s, strict = true) != null
+        val cmd = parse(s, strict = true) ?: return false
+        // 电脑问句/否定句不误触发动作：「电脑关机了吗」
+        // 「电脑重启了吗」「不要锁屏电脑」都不是下令。
+        // 只读查询（在线吗/电量多少）和内容型（打字内容里
+        // 带问句/否定词）放行；音量/亮度空参数是查询也放行。
+        if (cmd.refusal.isEmpty() && cmd.kind !in PC_READ_KINDS &&
+            (cmd.kind !in PC_CONTENT_KINDS ||
+                cmd.payload == "clear") &&
+            !(cmd.kind in listOf("volume", "brightness") &&
+                cmd.payload.isEmpty()) &&
+            isQuestionOrNegation(s)) return false
+        return true
     }
 
     override fun describe(text: String): String =
         parse(unwrapModelText(text), strict = false)?.label ?: usage
 
     override fun run(ctx: Context, text: String): ToolResult {
+        // 付款闸门复查：没走确认就碰付款/支付/下单关键词，
+        // 不发给电脑；确认过的带标记或原话写「确认付款」放行
+        if (paymentConfirmNeeded(nameEn, text))
+            return ToolResult(false,
+                "这一步碰到付款/支付/下单类操作，未发给电脑，先确认。" +
+                    "确认要做就带上「确认付款」再说一次")
         val cmd = parse(unwrapModelText(text), strict = false)
             ?: return ToolResult(false, usage)
         return sendPc(ctx, cmd)

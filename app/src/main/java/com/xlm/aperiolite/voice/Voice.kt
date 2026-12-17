@@ -1,15 +1,90 @@
 package com.xlm.aperiolite.voice
 
+import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
+import android.net.ConnectivityManager
+import android.net.NetworkCapabilities
 import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
 import android.speech.RecognitionListener
+import android.speech.RecognitionService
 import android.speech.RecognizerIntent
 import android.speech.SpeechRecognizer
 import android.speech.tts.TextToSpeech
+import com.xlm.aperiolite.core.AppLog
 import com.xlm.aperiolite.core.Stop
 import java.util.Locale
 import java.util.concurrent.atomic.AtomicInteger
+
+/**
+ * 语音关键失败的低频结构化日志节流：同一事件+错误码+引擎
+ * 1 分钟最多记一条，识别连环报错时不刷爆日志。只记事件名/
+ * 错误码/引擎包名这类结构化字段，绝不记识别或播报正文。
+ */
+class VoiceLogThrottle(private val intervalMs: Long = 60_000L) {
+    private val lastAt = mutableMapOf<String, Long>()
+
+    @Synchronized
+    fun shouldLog(key: String, now: Long): Boolean {
+        val last = lastAt[key]
+        if (last != null && now - last in 0 until intervalMs)
+            return false
+        lastAt[key] = now
+        return true
+    }
+}
+
+private val voiceLogThrottle = VoiceLogThrottle()
+
+/** detail 只许放 reason=/retry= 这类结构化短字段，不放正文。 */
+private fun voiceFailureLog(
+    event: String, code: Int?, enginePkg: String?,
+    detail: String = ""
+) {
+    val key = event + "|" + (code ?: "-") + "|" + (enginePkg ?: "-")
+    if (!voiceLogThrottle.shouldLog(key, System.currentTimeMillis()))
+        return
+    AppLog.log("语音", "event=" + event + " code=" + (code ?: "-") +
+        " engine=" + (enginePkg ?: "-") +
+        if (detail.isEmpty()) "" else " " + detail)
+}
+
+/**
+ * 流式文本按句切分（纯逻辑，单测覆盖）：有句末标点按句切，
+ * 一直没标点又太长就在逗号/空格处切段，余下残句留给下个片段。
+ * 返回（切出的整句，剩余残句）。
+ */
+object SentenceChunker {
+    fun drain(buf: String, maxSentence: Int): Pair<List<String>, String> {
+        var rest = buf
+        val out = mutableListOf<String>()
+        while (true) {
+            val i = rest.indexOfFirst { it in "。！？；…\n" }
+            if (i >= 0 && i < maxSentence) {
+                val s = rest.substring(0, i + 1).trim()
+                rest = rest.substring(i + 1)
+                if (s.isNotEmpty()) out += s
+                continue
+            }
+            // 一直没句号又太长：在逗号/空格处切一刀先读，
+            // 别整段被系统丢弃
+            if (rest.length > maxSentence) {
+                val window = rest.substring(0, maxSentence)
+                var cut = window.lastIndexOfAny(
+                    charArrayOf('，', '、', '：', ' '))
+                if (cut < maxSentence / 3) cut = maxSentence - 1
+                val s = rest.substring(0, cut + 1).trim()
+                rest = rest.substring(cut + 1)
+                if (s.isNotEmpty()) out += s
+                continue
+            }
+            break
+        }
+        return out to rest
+    }
+}
 
 /**
  * 流式按句播报：边回复边读，停止立即停并清队列。
@@ -23,18 +98,39 @@ import java.util.concurrent.atomic.AtomicInteger
  */
 class SentenceSpeaker(ctx: Context) {
     private val appCtx = ctx.applicationContext
-    private var tts: TextToSpeech? = null
-    @Volatile private var ttsStarted = false
-    private var buf = ""
-    // 播报引擎还没就绪时先排队，别把开头几句吞掉；封顶防无限堆
+    // 状态锁：buf/ttsStarted/initRetries 的检查与修改都在它里面
+    // 一步完成（feed/flush/stop/初始化失败/关闭共用同一把），
+    // 锁内只做状态读写和快照，TTS/回调一律锁外执行防死锁
+    private val stateLock = Any()
+    @Volatile private var tts: TextToSpeech? = null
+    private var ttsStarted = false // stateLock 保护
+    private var buf = "" // stateLock 保护
+    // 播报引擎还没就绪时先排队，别把开头几句吞掉；封顶防无限堆，
+    // 超上限/失败丢弃的句数明说（statusText），不静默吞句
     private val pending = mutableListOf<String>()
+    // 多线程同时丢句时计数不丢更新
+    private val droppedPending = AtomicInteger(0)
     @Volatile private var ready = false
     @Volatile private var failed = false
     @Volatile private var closed = false
+    private var initRetries = 0 // stateLock 保护，检查+自增同锁
     private val utteranceSeq = AtomicInteger(0)
-    // 还没念完的句子编号：通话靠它判断真念完了再开听，
-    // 不再按字数猜时长（猜短了录进自己的声音，猜长了像停了）
-    private val speakingIds = mutableSetOf<String>()
+    private val mainHandler = Handler(Looper.getMainLooper())
+    // 还没念完的句子：id -> (原文, 已重试次数, 是否已开始播放)。
+    // 通话靠它判断真念完了再开听。看门狗从 onStart（真开始
+    // 播放）起算，不从入队起算——排队靠后的句子以前入队就
+    // 倒计时，还没轮到念就被清掉，通话提前开听录进自己声音。
+    // 没开始的只给队首一个启动看门狗。
+    private data class Utterance(
+        val text: String, var retries: Int = 0,
+        var started: Boolean = false,
+        // 入队时的停止代次：stop() 后迟到的失败回调靠它识别，
+        // 不把用户已停掉的句子重试念回来
+        val gen: Int = 0
+    )
+    private val speaking = linkedMapOf<String, Utterance>()
+    private val watchdogs = mutableMapOf<String, Runnable>()
+    private val speakGen = AtomicInteger(0)
 
     // 与 core 停止代次打通：任何入口点停止（主界面/通话/唤醒窗）
     // 都立刻停播报清队列，不靠各调用方记得再调一次 stop()；
@@ -42,60 +138,202 @@ class SentenceSpeaker(ctx: Context) {
     // 正在念的和已排队的。shutdown 时注销，不留监听泄漏
     private val unlistenStop = Stop.addListener { stop() }
 
-    fun isSpeaking(): Boolean = synchronized(speakingIds) {
-        speakingIds.isNotEmpty()
+    init {
+        // 通话打断监听靠注册表找到当前播报器，命中真人声停播转听
+        CallBargeIn.registerSpeaker(this)
+    }
+
+    fun isSpeaking(): Boolean = synchronized(speaking) {
+        speaking.isNotEmpty()
     } || synchronized(pending) { pending.isNotEmpty() }
 
     // 引擎懒初始化：打开应用不绑定 TTS（启动少一截等待），
     // 第一次真要播报/查状态时才建；stop() 不触发初始化。
+    // 初始化失败自动重试（最多 2 次），重试期间 pending 保留；
+    // 耗尽才明说不可用并清队列（丢句数计入明说）。
     private fun ensureTts() {
-        if (ttsStarted || closed) return
-        synchronized(this) {
-            if (ttsStarted || closed) return
+        synchronized(stateLock) {
+            if (ttsStarted || closed || failed) return
             ttsStarted = true
         }
-        tts = TextToSpeech(appCtx) { status ->
-            if (!closed && status == TextToSpeech.SUCCESS) {
-                val lang = try {
-                    tts?.setLanguage(Locale.CHINA)
-                } catch (_: Exception) { TextToSpeech.LANG_NOT_SUPPORTED }
-                // 本机没有中文语音包就不假装能读，界面只看文字
-                ready = lang != TextToSpeech.LANG_MISSING_DATA &&
-                    lang != TextToSpeech.LANG_NOT_SUPPORTED && lang != null
-                if (ready) {
-                    tts?.setOnUtteranceProgressListener(
-                        object : android.speech.tts.UtteranceProgressListener() {
-                            override fun onStart(id: String?) {}
-                            override fun onDone(id: String?) {
-                                synchronized(speakingIds) {
-                                    speakingIds.remove(id)
-                                }
-                            }
-                            @Deprecated("旧回调")
-                            override fun onError(id: String?) {
-                                synchronized(speakingIds) {
-                                    speakingIds.remove(id)
-                                }
-                            }
-                            override fun onError(id: String?, code: Int) {
-                                synchronized(speakingIds) {
-                                    speakingIds.remove(id)
-                                }
-                            }
-                        })
-                    synchronized(pending) {
-                        pending.forEach { s -> speakNow(s) }
-                        pending.clear()
+        val engine = try {
+            TextToSpeech(appCtx) { status -> onTtsInit(status) }
+        } catch (_: Exception) {
+            voiceFailureLog("tts_create_failed", null, null)
+            onInitFailed("create", -1)
+            return
+        }
+        // 构造期间被 shutdown() 关闭：新引擎没人接管，
+        // 锁内判定、锁外关掉，不留绑定泄漏
+        val discard = synchronized(stateLock) {
+            if (closed) true else { tts = engine; false }
+        }
+        if (discard) runCatching { engine.shutdown() }
+    }
+
+    private fun onTtsInit(status: Int) {
+        if (closed) return
+        if (status != TextToSpeech.SUCCESS) {
+            onInitFailed("init_status", status)
+            return
+        }
+        val engine = tts
+        if (engine == null) {
+            onInitFailed("init_no_engine", status)
+            return
+        }
+        val lang = try {
+            engine.setLanguage(Locale.CHINA)
+        } catch (_: Exception) { TextToSpeech.LANG_NOT_SUPPORTED }
+        // 本机没有中文语音包就不假装能读，界面只看文字
+        if (lang == TextToSpeech.LANG_MISSING_DATA ||
+            lang == TextToSpeech.LANG_NOT_SUPPORTED) {
+            onInitFailed("lang", lang)
+            return
+        }
+        synchronized(stateLock) {
+            if (closed) return
+            failed = false
+            initRetries = 0
+        }
+        engine.setOnUtteranceProgressListener(
+            object : android.speech.tts.UtteranceProgressListener() {
+                override fun onStart(id: String?) {
+                    if (id == null) return
+                    val len = synchronized(speaking) {
+                        speaking[id]?.started = true
+                        speaking[id]?.text?.length ?: 0
                     }
-                } else {
-                    failed = true
-                    synchronized(pending) { pending.clear() }
+                    // 真开始播放才起看门狗（按句长给足），
+                    // 引擎死掉不回 onDone 时回收，
+                    // 通话不会永久不开听
+                    if (len > 0) armWatchdog(id,
+                        (len * 350L + 20_000L)
+                            .coerceAtMost(180_000L))
                 }
-            } else if (!closed) {
-                failed = true
-                synchronized(pending) { pending.clear() }
+                override fun onDone(id: String?) {
+                    finishUtterance(id, retry = false)
+                }
+                @Deprecated("旧回调")
+                override fun onError(id: String?) {
+                    finishUtterance(id, retry = true)
+                }
+                override fun onError(id: String?, code: Int) {
+                    finishUtterance(id, retry = true, code = code)
+                }
+            })
+        // ready 在 pending 锁内与排空快照一起置：speak() 的
+        // 「直读还是排队」判定也在同一把锁里，不会出现句子
+        // 排进已排空的队列再没人读；真正开读在锁外
+        val queued = synchronized(pending) {
+            val q = pending.toList()
+            pending.clear()
+            ready = true
+            q
+        }
+        queued.forEach { s -> speakNow(s) }
+    }
+
+    /**
+     * 初始化失败记账：重试次数的检查与自增、状态重置都在
+     * stateLock 内与 shutdown() 串行（谁先拿到锁谁定状态，
+     * 引擎快照归谁谁关）；关引擎/排重试/清队列都在锁外。
+     */
+    private fun onInitFailed(reason: String, code: Int) {
+        var engineToClose: TextToSpeech? = null
+        var willRetry = false
+        var willFail = false
+        var retryNo = 0
+        synchronized(stateLock) {
+            ready = false
+            when {
+                // 已关闭：引擎归 shutdown() 关，这里只把
+                // started 复位，不抢快照、不排重试
+                closed -> ttsStarted = false
+                initRetries < 2 -> {
+                    initRetries++
+                    retryNo = initRetries
+                    ttsStarted = false
+                    engineToClose = tts
+                    tts = null
+                    willRetry = true
+                }
+                else -> {
+                    failed = true
+                    ttsStarted = false
+                    engineToClose = tts
+                    tts = null
+                    willFail = true
+                }
             }
         }
+        voiceFailureLog("tts_init_failed", code, null,
+            "reason=" + reason + " retry=" + retryNo +
+                " final=" + willFail)
+        engineToClose?.let { runCatching { it.shutdown() } }
+        if (willRetry) {
+            mainHandler.postDelayed({ ensureTts() }, 1000L)
+        } else if (willFail) {
+            val dropped = synchronized(pending) {
+                val n = pending.size
+                pending.clear()
+                n
+            }
+            if (dropped > 0) droppedPending.addAndGet(dropped)
+        }
+    }
+
+    private fun armWatchdog(id: String, delayMs: Long) {
+        val gen = speakGen.get()
+        // 身份校验：并发重装看门狗时旧任务可能已摘不掉，
+        // 它醒来发现表里不是自己就作废，不误杀还在念的句子
+        lateinit var r: Runnable
+        r = Runnable {
+            val current = synchronized(watchdogs) { watchdogs[id] }
+            if (current === r && gen == speakGen.get())
+                finishUtterance(id, retry = true,
+                    reason = "watchdog")
+        }
+        // 锁内只换表，摘旧回调/排新回调都在锁外
+        val old = synchronized(watchdogs) { watchdogs.put(id, r) }
+        if (old != null) mainHandler.removeCallbacks(old)
+        mainHandler.postDelayed(r, delayMs)
+    }
+
+    private fun disarmWatchdog(id: String) {
+        val old = synchronized(watchdogs) { watchdogs.remove(id) }
+        if (old != null) mainHandler.removeCallbacks(old)
+    }
+
+    /** 队首未开始句的启动看门狗：引擎卡住不开始时回收，
+     *  后面的句子不提前倒计时。 */
+    private fun armHeadStartWatchdog() {
+        val head = synchronized(speaking) {
+            speaking.entries.firstOrNull { !it.value.started }?.key
+        } ?: return
+        armWatchdog(head, 25_000L)
+    }
+
+    private fun finishUtterance(
+        id: String?, retry: Boolean, code: Int? = null,
+        reason: String = "utterance"
+    ) {
+        if (id == null) return
+        disarmWatchdog(id)
+        val utt = synchronized(speaking) { speaking.remove(id) }
+            ?: return
+        // stop() 之后迟到的失败回调不重试、不计丢句：
+        // 那是用户主动停的，不是引擎丢的
+        if (utt.gen != speakGen.get()) return
+        if (retry && !closed && !Stop.stopped && utt.retries < 1) {
+            // 播放失败重试一次，不静默丢句
+            speakNow(utt.text, utt.retries + 1, utt.gen)
+        } else if (retry) {
+            droppedPending.incrementAndGet()
+            voiceFailureLog("tts_utterance_failed", code, null,
+                "reason=" + reason)
+        }
+        armHeadStartWatchdog()
     }
 
     /** 界面层可据此明说播报状态，不让用户对着哑巴开关猜。 */
@@ -103,39 +341,73 @@ class SentenceSpeaker(ctx: Context) {
     fun isFailed(): Boolean = failed || closed
     fun statusText(): String { ensureTts(); return when {
         closed -> "语音播报已关闭"
-        failed -> "本机语音播报不可用（缺中文语音包或引擎失败），只看文字"
-        ready -> "语音播报可用"
+        failed -> "本机语音播报不可用（缺中文语音包或引擎失败），只看文字" +
+            (if (droppedPending.get() > 0)
+                "；有 " + droppedPending.get() + " 句没能播报" else "")
+        ready -> "语音播报可用" + (if (droppedPending.get() > 0)
+            "（有 " + droppedPending.get() + " 句排队超限/失败未播报）" else "")
         else -> "语音播报准备中"
     } }
 
-    private fun speakNow(s: String) {
+    private fun speakNow(
+        s: String, retries: Int = 0, gen: Int = speakGen.get()
+    ) {
+        if (closed || gen != speakGen.get()) return
         // 每句给唯一编号，重复句子也不会互相顶掉
         val id = "ap2-" + utteranceSeq.incrementAndGet()
-        synchronized(speakingIds) { speakingIds += id }
+        synchronized(speaking) {
+            speaking[id] = Utterance(s, retries, gen = gen)
+        }
+        val engine = tts
+        if (engine == null || closed || gen != speakGen.get()) {
+            synchronized(speaking) { speaking.remove(id) }
+            // 引擎还没发布/刚被关：没停就回队首等就绪排空，
+            // 已失败/已关闭就计丢句明说，不塞进没人排的队列
+            if (!closed && gen == speakGen.get()) {
+                synchronized(pending) {
+                    when {
+                        closed || failed ->
+                            droppedPending.incrementAndGet()
+                        pending.size < MAX_PENDING ->
+                            pending.add(0, s)
+                        else -> droppedPending.incrementAndGet()
+                    }
+                }
+            }
+            return
+        }
         try {
-            val engine = tts
-            if (engine == null || closed) {
-                synchronized(speakingIds) { speakingIds.remove(id) }; return
-            }
             val r = engine.speak(s, TextToSpeech.QUEUE_ADD, null, id)
-            // 引擎死掉不回 onDone 时看门狗回收，通话不会永久不开听
-            android.os.Handler(android.os.Looper.getMainLooper()).postDelayed({
-                synchronized(speakingIds) { speakingIds.remove(id) }
-            }, (s.length * 350L + 30_000L).coerceAtMost(180_000L))
             if (r == TextToSpeech.ERROR) {
-                synchronized(speakingIds) { speakingIds.remove(id) }
+                finishUtterance(id, retry = true, code = r,
+                    reason = "speak_error")
+                return
             }
+            armHeadStartWatchdog()
         } catch (_: Exception) {
-            synchronized(speakingIds) { speakingIds.remove(id) }
+            finishUtterance(id, retry = true,
+                reason = "speak_exception")
         }
     }
 
     private fun speak(s: String) {
         ensureTts()
         val clean = cleanForSpeech(s)
-        if (clean.isEmpty() || closed || failed) return
-        if (ready) speakNow(clean)
-        else synchronized(pending) { if (pending.size < 20) pending += clean }
+        if (clean.isEmpty()) return
+        // 直读/排队/丢弃的判定在 pending 锁内一次定完，
+        // 与就绪排空、失败清队列串行，不丢句不卡队；
+        // 真正调用 TTS 在锁外
+        var speakDirect = false
+        synchronized(pending) {
+            when {
+                closed -> Unit
+                failed -> droppedPending.incrementAndGet()
+                ready -> speakDirect = true
+                pending.size < MAX_PENDING -> pending += clean
+                else -> droppedPending.incrementAndGet()
+            }
+        }
+        if (speakDirect) speakNow(clean)
     }
 
     /** 念之前洗一遍：链接念成「链接」，标记符号不念，多余空白压掉。 */
@@ -150,53 +422,81 @@ class SentenceSpeaker(ctx: Context) {
 
     fun feed(chunk: String) {
         if (closed || failed || Stop.stopped) return
-        buf += chunk
-        while (true) {
-            val i = buf.indexOfFirst { it in "。！？；…\n" }
-            if (i >= 0 && i < MAX_SENTENCE) {
-                val s = buf.substring(0, i + 1).trim()
-                buf = buf.substring(i + 1)
-                if (s.isNotEmpty()) speak(s)
-                continue
-            }
-            // 一直没句号又太长：在逗号/空格处切一刀先读，别整段被系统丢弃
-            if (buf.length > MAX_SENTENCE) {
-                val window = buf.substring(0, MAX_SENTENCE)
-                var cut = window.lastIndexOfAny(charArrayOf('，', '、', '：', ' '))
-                if (cut < MAX_SENTENCE / 3) cut = MAX_SENTENCE - 1
-                val s = buf.substring(0, cut + 1).trim()
-                buf = buf.substring(cut + 1)
-                if (s.isNotEmpty()) speak(s)
-                continue
-            }
-            break
+        val gen = speakGen.get()
+        // buf 拼接与切句在 stateLock 内，整句快照拿出来
+        // 锁外再念：流式片段多线程喂进来不串句、不丢字
+        val sentences = synchronized(stateLock) {
+            if (closed || failed) return
+            buf += chunk
+            val (out, rest) = SentenceChunker.drain(buf, MAX_SENTENCE)
+            buf = rest
+            out
+        }
+        for (s in sentences) {
+            // 切句后被 stop() 抢先：剩下的整句不许再开口
+            if (closed || Stop.stopped || gen != speakGen.get())
+                break
+            speak(s)
         }
     }
 
     /** 回复结束把残句读完；已停止/已关闭就不读残句。 */
     fun flush() {
-        val s = buf.trim()
-        buf = ""
-        if (s.isNotEmpty() && !closed && !Stop.stopped) speak(s)
+        val gen = speakGen.get()
+        val s = synchronized(stateLock) {
+            val t = buf.trim()
+            buf = ""
+            t
+        }
+        if (s.isNotEmpty() && !closed && !Stop.stopped &&
+            gen == speakGen.get()) speak(s)
     }
 
     fun stop() {
-        try { tts?.stop() } catch (_: Exception) { }
-        buf = ""
+        // 先递增代次作废在飞的句子/看门狗/迟到回调，
+        // 再清各队列，最后锁外停引擎
+        speakGen.incrementAndGet()
+        synchronized(stateLock) { buf = "" }
         synchronized(pending) { pending.clear() }
-        synchronized(speakingIds) { speakingIds.clear() }
+        synchronized(speaking) { speaking.clear() }
+        val wds = synchronized(watchdogs) {
+            val v = watchdogs.values.toList()
+            watchdogs.clear()
+            v
+        }
+        wds.forEach { mainHandler.removeCallbacks(it) }
+        try { tts?.stop() } catch (_: Exception) { }
     }
 
     fun shutdown() {
-        closed = true
+        // 与 onInitFailed 同一把 stateLock 定状态、抢引擎
+        // 快照：谁抢到谁关，不重复关、不漏关
+        val engine = synchronized(stateLock) {
+            closed = true
+            ready = false
+            val e = tts
+            tts = null
+            ttsStarted = false
+            e
+        }
+        // ready 的置位在 pending 锁内（onTtsInit），
+        // 复位也在同一把锁里串行，关后不许再变回可用
+        synchronized(pending) {
+            pending.clear()
+            ready = false
+        }
         unlistenStop()
         stop()
-        try { tts?.shutdown() } catch (_: Exception) { }
-        tts = null
-        ready = false
+        engine?.let {
+            runCatching { it.stop() }
+            runCatching { it.shutdown() }
+        }
     }
 
-    private companion object { const val MAX_SENTENCE = 160 }
+    private companion object {
+        const val MAX_SENTENCE = 160
+        const val MAX_PENDING = 20
+    }
 }
 
 /**
@@ -209,8 +509,244 @@ object VoiceInput {
         SpeechRecognizer.isRecognitionAvailable(ctx)
     } catch (_: Exception) { false }
 
+    /**
+     * 在线识别（用户 2026-12-17 定：离线唤醒不用了，只走在线）：
+     * 断网时根本别启动识别器——启动了也只会报错响提示音、白等。
+     * 只看有没有带 INTERNET 能力的网络，不要求 VALIDATED：
+     * 代理/Clash 环境下系统验证常不通过，要求验证会误判没网。
+     * 查不到状态按有网处理，宁可试一次也不装聋。
+     */
+    fun online(ctx: Context): Boolean = try {
+        val cm = ctx.getSystemService(ConnectivityManager::class.java)
+        val net = cm?.activeNetwork
+        if (net == null) false
+        else cm.getNetworkCapabilities(net)
+            ?.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
+            ?: true
+    } catch (_: Exception) { true }
+
+    /** 联网类识别错误（网络/超时/服务端断开/限流）：不是用户没喊对，
+     *  不许记误触发惩罚，退避也要拉长，别高频重试连环响。
+     *  10/11 是 API 31 的 TOO_MANY_REQUESTS/SERVER_DISCONNECTED，
+     *  用字面量兼容低版本。 */
+    fun isOnlineError(error: Int): Boolean = error in setOf(
+        SpeechRecognizer.ERROR_NETWORK,
+        SpeechRecognizer.ERROR_NETWORK_TIMEOUT,
+        SpeechRecognizer.ERROR_SERVER, 10, 11)
+
+    /** 通话里识别失败后隔多久再听：联网类 3→6→10 秒封顶，
+     *  没听清保持短退避，答话节奏不被拖慢。 */
+    fun callRelistenDelayMs(error: Int, streak: Int): Long =
+        if (isOnlineError(error))
+            (3000L * streak.coerceAtLeast(1)).coerceAtMost(10_000L)
+        else (700L * streak.coerceAtLeast(1)).coerceAtMost(8000L)
+
     fun unavailableText(): String =
         "本机没有可用的语音识别服务（系统语音组件缺失或被禁用），先打字吧"
+
+    // ---- 按网络自动选识别引擎（用户 2026-12-17 定：先谷歌，
+    // 后面能加别的，根据网络自动选）----
+    // 候选 = 本机已装的全部 RecognitionService（谷歌/讯飞/百度/
+    // 三星等输入法或系统语音组件自带的），不新注册、不下模型；
+    // 以后装了新的中文识别服务会自动进候选，不用改代码。
+    // 选法：开着 VPN（Clash）优先谷歌（外网通，中文识别准）；
+    // 直连优先国内引擎（谷歌直连多半连不上），没有国内引擎
+    // 才退回谷歌。刚联网失败过的引擎 10 分钟内排最后，
+    // 重试自动换另一家，不在同一家连环失败。断网不选，
+    // 调用方按没网明说（online() 已先挡）。
+    data class SpeechEngine(
+        val pkg: String, val cls: String, val label: String
+    )
+
+    enum class EngineKind { GOOGLE, DOMESTIC, OTHER }
+
+    fun engineKind(pkg: String): EngineKind = when {
+        pkg.startsWith("com.google.") -> EngineKind.GOOGLE
+        DOMESTIC_MARKERS.any { pkg.contains(it) } ->
+            EngineKind.DOMESTIC
+        else -> EngineKind.OTHER
+    }
+
+    private val DOMESTIC_MARKERS = listOf(
+        "iflytek", "baidu", "sogou", "tencent", "samsung",
+        "com.sec.", "xiaomi", "huawei", "honor", "oppo",
+        "vivo", "realme", "oneplus", "meizu", "coolpad")
+
+    // 国内引擎内部排序：讯飞/百度中文最稳，三星自带兜底
+    private fun domesticRank(pkg: String): Int = when {
+        pkg.contains("iflytek") -> 0
+        pkg.contains("baidu") -> 1
+        pkg.contains("sogou") -> 2
+        pkg.contains("tencent") -> 3
+        pkg.contains("samsung") || pkg.contains("com.sec.") -> 4
+        else -> 5
+    }
+
+    /** 纯选引擎逻辑（单测覆盖）：ownPkg 是自己注册的识别服务，
+     *  必须排除，选了它会自己调自己。 */
+    fun pickEngine(
+        candidates: List<SpeechEngine>, ownPkg: String,
+        online: Boolean, vpn: Boolean,
+        failedPkg: String?, failedAt: Long, now: Long
+    ): SpeechEngine? {
+        if (!online) return null
+        val pool = candidates.filter { it.pkg != ownPkg }
+            .distinctBy { it.pkg + "/" + it.cls }
+        if (pool.isEmpty()) return null
+        val kindOrder = if (vpn) listOf(
+            EngineKind.GOOGLE, EngineKind.DOMESTIC, EngineKind.OTHER)
+        else listOf(
+            EngineKind.DOMESTIC, EngineKind.GOOGLE, EngineKind.OTHER)
+        val failedFresh = failedPkg != null &&
+            now - failedAt in 0 until FAILED_COOLDOWN_MS &&
+            pool.size > 1
+        return pool.sortedWith(compareBy(
+            { if (failedFresh && it.pkg == failedPkg) 1 else 0 },
+            { kindOrder.indexOf(engineKind(it.pkg)) },
+            { domesticRank(it.pkg) },
+            { it.pkg })).first()
+    }
+
+    private const val FAILED_COOLDOWN_MS = 10 * 60_000L
+
+    /** 本机已装的识别服务清单（不含自己的）。 */
+    fun engines(ctx: Context): List<SpeechEngine> = try {
+        ctx.packageManager.queryIntentServices(
+            Intent(RecognitionService.SERVICE_INTERFACE), 0)
+            .mapNotNull { ri ->
+                val si = ri.serviceInfo ?: return@mapNotNull null
+                if (si.packageName == ctx.packageName)
+                    return@mapNotNull null
+                SpeechEngine(si.packageName, si.name,
+                    ri.loadLabel(ctx.packageManager)
+                        ?.toString()?.ifBlank { si.packageName }
+                        ?: si.packageName)
+            }
+    } catch (_: Exception) { emptyList() }
+
+    /** 有没有开着 VPN（Clash 的 TUN 也算）：任一带 INTERNET
+     *  能力的网络带 VPN 通道即算，不只看默认网络——默认网络
+     *  有时报 WiFi、VPN 是并行网络，只看默认会误判直连。 */
+    fun vpnOn(ctx: Context): Boolean = try {
+        val cm = ctx.getSystemService(ConnectivityManager::class.java)
+        cm?.allNetworks?.any { net ->
+            val caps = cm.getNetworkCapabilities(net)
+            caps != null &&
+                caps.hasTransport(NetworkCapabilities.TRANSPORT_VPN) &&
+                caps.hasCapability(
+                    NetworkCapabilities.NET_CAPABILITY_INTERNET)
+        } ?: false
+    } catch (_: Exception) { false }
+
+    private fun prefs(ctx: Context) =
+        ctx.getSharedPreferences("speech_engine", Context.MODE_PRIVATE)
+
+    /** 当前网络下该用哪家；查不到候选返回 null，调用方走
+     *  系统默认识别（清单 queries 已声明，一般查得到）。 */
+    fun choose(ctx: Context): SpeechEngine? {
+        val p = prefs(ctx)
+        return pickEngine(
+            engines(ctx), ctx.packageName,
+            online(ctx), vpnOn(ctx),
+            p.getString("failed_pkg", null),
+            p.getLong("failed_at", 0L),
+            System.currentTimeMillis())
+    }
+
+    // 最近一次创建的引擎显示名（仅界面展示参考）。
+    // 失败记账/成功清账不再认全局「最近引擎」：唤醒/通话/光点
+    // 多个识别器并存时，后创建的会顶掉先创建的，失败会记到
+    // 别人头上；记账一律由调用方传自己实例的 recognizerEngine
+    @Volatile private var lastEngineLabel: String? = null
+
+    fun lastEngineLabel(): String? = lastEngineLabel
+
+    /**
+     * 按当前网络创建识别器：选中的引擎优先，创建失败退回
+     * 系统默认，不因为指定引擎抽风就整轮没识别。
+     * 返回识别器 + 引擎包名（"default"=系统默认），
+     * 调用方必须把包名存进自己实例的 recognizerEngine，
+     * 复用比对和失败记账都认它。
+     */
+    fun createRecognizer(ctx: Context): Pair<SpeechRecognizer, String> {
+        val choice = choose(ctx)
+        if (choice != null) {
+            try {
+                val sr = SpeechRecognizer.createSpeechRecognizer(
+                    ctx, ComponentName(choice.pkg, choice.cls))
+                lastEngineLabel = choice.label
+                return sr to choice.pkg
+            } catch (_: Exception) {
+                // 指定引擎建不起来：记失败冷却，退回系统默认
+                voiceFailureLog("asr_create_failed", null, choice.pkg)
+                noteEngineFailure(ctx, choice.pkg)
+            }
+        }
+        val sr = try {
+            SpeechRecognizer.createSpeechRecognizer(ctx)
+        } catch (e: Exception) {
+            voiceFailureLog("asr_create_failed", null, DEFAULT_ENGINE)
+            throw e
+        }
+        lastEngineLabel = "系统默认识别"
+        return sr to DEFAULT_ENGINE
+    }
+
+    const val DEFAULT_ENGINE = "default"
+
+    /** 当前选择对应的引擎包名（复用实例比对用）；断网返回
+     *  null，调用方本就不该启动识别。 */
+    fun chosenEnginePkg(ctx: Context): String? =
+        if (!online(ctx)) null
+        else choose(ctx)?.pkg ?: DEFAULT_ENGINE
+
+    /** 纯记账判定（单测覆盖）：只有联网类错误、且是具体引擎
+     *  （非系统默认、非未知）才记失败冷却。 */
+    fun shouldNoteFailure(error: Int, enginePkg: String?): Boolean =
+        isOnlineError(error) && !enginePkg.isNullOrBlank() &&
+            enginePkg != DEFAULT_ENGINE
+
+    /** 纯清账判定（单测覆盖）：只有成功的那家正是记了账的
+     *  那家才清，别家成功不许替它销账。 */
+    fun shouldClearFailure(
+        failedPkg: String?, enginePkg: String?
+    ): Boolean = !enginePkg.isNullOrBlank() &&
+        enginePkg != DEFAULT_ENGINE && failedPkg == enginePkg
+
+    /**
+     * 联网类失败记账：10 分钟内这家排最后，重试自动换家。
+     * enginePkg 必须传调用方自己实例的 recognizerEngine
+     * （本轮开始时快照），不许再靠全局最近引擎猜。
+     * 没听清/没权限不是引擎的锅，不记。
+     */
+    fun noteFailure(ctx: Context, error: Int, enginePkg: String?) {
+        if (!shouldNoteFailure(error, enginePkg)) return
+        voiceFailureLog("asr_failure", error, enginePkg)
+        noteEngineFailure(ctx, enginePkg!!)
+    }
+
+    private fun noteEngineFailure(ctx: Context, pkg: String) {
+        try {
+            prefs(ctx).edit().putString("failed_pkg", pkg)
+                .putLong("failed_at", System.currentTimeMillis())
+                .apply()
+        } catch (_: Exception) { }
+    }
+
+    /** 识别成功清失败账：enginePkg 传自己实例的
+     *  recognizerEngine，网络恢复后这家立刻恢复优先。 */
+    fun noteSuccess(ctx: Context, enginePkg: String?) {
+        if (enginePkg.isNullOrBlank() ||
+            enginePkg == DEFAULT_ENGINE) return
+        try {
+            val p = prefs(ctx)
+            if (shouldClearFailure(
+                    p.getString("failed_pkg", null), enginePkg)) {
+                p.edit().remove("failed_pkg")
+                    .remove("failed_at").apply()
+            }
+        } catch (_: Exception) { }
+    }
 }
 
 /**
@@ -227,16 +763,34 @@ class InAppRecognizer(
     private val onPartial: (String) -> Unit,
     private val onFinal: (String) -> Unit,
     private val onError: (String) -> Unit,
+    // 识别错误码（通话退避分类用）：文字版 onError 之前先给码，
+    // 不靠子串猜是联网失败还是没听清
+    private val onErrorCode: (Int) -> Unit = {},
     // 通话静默计时用：真听到声音/开始说话就回调（节流），
     // 长时间没声音才自动挂断，不靠识别报错次数猜。
     private val onSound: () -> Unit = {}
 ) {
     private var recognizer: SpeechRecognizer? = null
+    // 当前实例绑的识别引擎包名：网络变了（VPN 开/关、某家刚
+    // 联网失败进冷却）选择结果会变，复用旧实例等于没切换
+    private var recognizerEngine: String? = null
     private var gen = 0
     private var lastPartial = ""
     private var lastSoundAt = 0L
     @Volatile var listening = false
         private set
+    // finish() 超时收尾的延时任务：成员 Handler + 成员 Runnable，
+    // 取消/销毁/出结果时 removeCallbacks 摘掉，不用临时 Handler
+    // 闭包把整个识别器（连同界面回调）钉在消息队列里等超时
+    private val mainHandler = Handler(Looper.getMainLooper())
+    private var finishTimeoutRunnable: Runnable? = null
+
+    private fun cancelFinishTimeout() {
+        finishTimeoutRunnable?.let {
+            mainHandler.removeCallbacks(it)
+        }
+        finishTimeoutRunnable = null
+    }
 
     /**
      * 开始听一句。识别器实例复用（每轮销毁重建是点麦克风后迟迟没反应的
@@ -244,17 +798,38 @@ class InAppRecognizer(
      * 只有 destroy()/识别忙报错才真销毁，下轮重建。
      */
     fun start() {
+        cancelFinishTimeout()
         val myGen = ++gen
         lastPartial = ""
+        // 在线识别断网不启动：直接报联网错误，通话按联网退避等网络回来，
+        // 不响提示音、不白占麦克风
+        if (!VoiceInput.online(ctx)) {
+            listening = false
+            onErrorCode(SpeechRecognizer.ERROR_NETWORK)
+            onError(errorText(SpeechRecognizer.ERROR_NETWORK))
+            return
+        }
         // 上一轮还在听就销毁重建（cancel 后立刻复用个别机型报识别忙）；
-        // 上一轮正常结束/已取消的实例直接复用，省重建等待
+        // 上一轮正常结束/已取消的实例直接复用，省重建等待；
+        // 但网络变了选择引擎不同（VPN 开关/失败冷却）必须换实例，
+        // 不然通话里一直绑着连不上的那家
         if (listening) destroyRecognizer()
+        if (recognizer != null &&
+            recognizerEngine != VoiceInput.chosenEnginePkg(ctx)) {
+            destroyRecognizer()
+        }
         val sr = recognizer ?: try {
-            SpeechRecognizer.createSpeechRecognizer(ctx)
-                .also { recognizer = it }
+            VoiceInput.createRecognizer(ctx).also {
+                recognizer = it.first; recognizerEngine = it.second
+            }.first
         } catch (_: Exception) {
+            voiceFailureLog("asr_start_failed", null, recognizerEngine,
+                "reason=create")
             onError(VoiceInput.unavailableText()); return
         }
+        // 本轮引擎快照：记账认它。识别忙销毁实例会把
+        // recognizerEngine 清空，回调里现读会记丢/记错
+        val roundEngine = recognizerEngine
         sr.setRecognitionListener(object : RecognitionListener {
             override fun onReadyForSpeech(params: Bundle?) {}
             override fun onBeginningOfSpeech() {
@@ -278,7 +853,9 @@ class InAppRecognizer(
             }
             override fun onResults(results: Bundle?) {
                 if (myGen != gen) return
+                cancelFinishTimeout()
                 listening = false
+                VoiceInput.noteSuccess(ctx, roundEngine)
                 // 最终结果为空但临时文字已有，就用临时文字，不白说
                 val text = bestText(results).ifEmpty { lastPartial }
                 if (text.isEmpty()) onError("没听清，再说一次")
@@ -286,7 +863,10 @@ class InAppRecognizer(
             }
             override fun onError(error: Int) {
                 if (myGen != gen) return
+                cancelFinishTimeout()
                 listening = false
+                // 联网失败记账（认本轮引擎）：下一轮自动换一家
+                VoiceInput.noteFailure(ctx, error, roundEngine)
                 // 识别忙说明实例状态卡住，销毁重建，下一轮不带着病复用
                 if (error == SpeechRecognizer.ERROR_RECOGNIZER_BUSY) {
                     destroyRecognizer()
@@ -298,7 +878,10 @@ class InAppRecognizer(
                         SpeechRecognizer.ERROR_SPEECH_TIMEOUT,
                         SpeechRecognizer.ERROR_CLIENT)) {
                     onFinal(lastPartial)
-                } else onError(errorText(error))
+                } else {
+                    onErrorCode(error)
+                    onError(errorText(error))
+                }
             }
             override fun onEvent(eventType: Int, params: Bundle?) {}
         })
@@ -311,6 +894,8 @@ class InAppRecognizer(
                         RecognizerIntent.LANGUAGE_MODEL_FREE_FORM
                     )
                     putExtra(RecognizerIntent.EXTRA_LANGUAGE, "zh-CN")
+                    putExtra(RecognizerIntent.EXTRA_LANGUAGE_PREFERENCE,
+                        "zh-CN")
                     putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, true)
                     putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 5)
                     // 说完停顿约0.9秒就收尾出结果，不等系统默认的长静默；
@@ -330,6 +915,8 @@ class InAppRecognizer(
             )
         } catch (_: Exception) {
             listening = false
+            voiceFailureLog("asr_start_failed", null, roundEngine,
+                "reason=start_listening")
             if (myGen == gen) onError(VoiceInput.unavailableText())
         }
     }
@@ -345,27 +932,39 @@ class InAppRecognizer(
     fun finish() {
         if (!listening) return
         val myGen = gen
+        val roundEngine = recognizerEngine
         try { recognizer?.stopListening() } catch (_: Exception) { }
-        // 个别机型停听后不回结果：超时用临时文字收尾，不卡在听状态
-        android.os.Handler(android.os.Looper.getMainLooper())
-            .postDelayed({
-                if (myGen == gen && listening) {
-                    listening = false
-                    runCatching { recognizer?.cancel() }
-                    if (lastPartial.isNotEmpty()) onFinal(lastPartial)
-                    else onError("没听清，再说一次")
-                }
-            }, 1800L)
+        // 个别机型停听后不回结果：超时用临时文字收尾，不卡在听状态。
+        // 成员 Runnable 排队，重复 finish 先摘旧的只留一个；
+        // 出结果/报错/取消/销毁都会摘掉它，不留闭包持有
+        cancelFinishTimeout()
+        lateinit var timeout: Runnable
+        timeout = Runnable {
+            if (finishTimeoutRunnable === timeout)
+                finishTimeoutRunnable = null
+            if (myGen == gen && listening) {
+                listening = false
+                voiceFailureLog("asr_finish_timeout", null,
+                    roundEngine)
+                runCatching { recognizer?.cancel() }
+                if (lastPartial.isNotEmpty()) onFinal(lastPartial)
+                else onError("没听清，再说一次")
+            }
+        }
+        finishTimeoutRunnable = timeout
+        mainHandler.postDelayed(timeout, 1800L)
     }
 
     /** 取消这一轮：不交结果，迟到回调一律丢弃；实例留着下轮复用。 */
     fun cancel() {
+        cancelFinishTimeout()
         gen++
         listening = false
         try { recognizer?.cancel() } catch (_: Exception) { }
     }
 
     fun destroy() {
+        cancelFinishTimeout()
         gen++
         listening = false
         destroyRecognizer()
@@ -374,6 +973,7 @@ class InAppRecognizer(
     private fun destroyRecognizer() {
         try { recognizer?.destroy() } catch (_: Exception) { }
         recognizer = null
+        recognizerEngine = null
     }
 
     /**
@@ -400,6 +1000,9 @@ class InAppRecognizer(
         SpeechRecognizer.ERROR_NETWORK,
         SpeechRecognizer.ERROR_NETWORK_TIMEOUT ->
             "语音识别要联网，这会儿连不上，先打字吧"
+        SpeechRecognizer.ERROR_SERVER, 10, 11 ->
+            "语音识别服务忙或连不上，稍等再说"
+        12, 13 -> "本机识别不支持中文语音包，先打字吧"
         SpeechRecognizer.ERROR_AUDIO -> "麦克风没声音，检查一下再说"
         SpeechRecognizer.ERROR_CLIENT -> "语音识别被打断了，再说一次"
         else -> "语音识别没成功，再说一次"

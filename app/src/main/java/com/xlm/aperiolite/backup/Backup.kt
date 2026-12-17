@@ -52,6 +52,25 @@ class GithubBackup(
         const val MAX_ENVELOPE_BYTES = 20L * 1024 * 1024
 
         /** 自动备份是否到期：days<=0 关闭；从未备份视为到期。打开应用时检查。 */
+        /** 信封里的备份时间（明文头，解密前可读）；读不出按 0。 */
+        internal fun envelopeCreatedAt(envelope: String): Long =
+            try {
+                JSONObject(envelope).optLong("createdAt", 0L)
+                    .coerceAtLeast(0L)
+            } catch (_: Exception) { 0L }
+
+        /** 多个仓库都有备份时选最新的一份（时间相同按候选顺序，
+         *  中转仓库优先）。以前中转仓库有旧备份就直接恢复旧的，
+         *  ap2-backup 里更新的那份永远轮不到。 */
+        internal fun pickLatestBackup(
+            candidates: List<Pair<String, String>>
+        ): Pair<String, String>? =
+            candidates.withIndex().maxWithOrNull(
+                compareBy<IndexedValue<Pair<String, String>>> {
+                    envelopeCreatedAt(it.value.second)
+                }.thenBy { -it.index }
+            )?.value
+
         fun isDue(lastAtMillis: Long, days: Int, now: Long = System.currentTimeMillis()): Boolean {
             if (days <= 0) return false
             if (lastAtMillis <= 0) return true
@@ -346,15 +365,18 @@ class GithubBackup(
             val login = loginOf(tok, error)
                 ?: return (error[0]
                     ?: ToolResult(false, "GitHub 验证失败，未恢复")) to null
-            // 候选仓库逐个找备份文件：中转仓库优先，ap2-backup 兜底；
+            // 候选仓库都查一遍，按信封时间选最新备份恢复；
             // 恢复不建仓库、不要求私有（旧备份在哪就从哪读，读的只是密文）
-            var envelope: String? = null
-            var foundRepo = ""
+            val found = mutableListOf<Pair<String, String>>()
+            var uncheckedRepo = ""
+            var downloadFailedRepo = ""
             for (candidate in candidates(login)) {
-                val meta = fileMeta(tok, candidate) ?: continue
+                val meta = fileMeta(tok, candidate)
+                if (meta == null) { uncheckedRepo = candidate; continue }
                 if (meta.second < 0) continue
                 if (meta.second > MAX_ENVELOPE_BYTES)
-                    return ToolResult(false, "备份包异常大，未恢复") to null
+                    return ToolResult(false,
+                        "备份包异常大（" + candidate + "），未恢复") to null
                 // 原始内容接口下载：文件超过 1MB 时普通接口不给内容
                 val raw = http.newCall(
                     request(API + "/repos/" + candidate + "/contents/" + FILE, tok)
@@ -363,17 +385,37 @@ class GithubBackup(
                 ).execute().use { r ->
                     if (r.isSuccessful) SharedHttp.limited(r, MAX_ENVELOPE_BYTES + 1024) else null
                 }
-                if (!raw.isNullOrBlank()) {
-                    envelope = raw
-                    foundRepo = candidate
-                    break
-                }
+                if (!raw.isNullOrBlank()) found += candidate to raw
+                else downloadFailedRepo = candidate
             }
-            val text = envelope ?: return ToolResult(
-                false,
-                "GitHub 里还没有 Aperio 备份，先备份一次" +
-                    "（备份在中转仓库的话，先在设备空间填好中转仓库名）"
-            ) to null
+            val picked = pickLatestBackup(found)
+            if (picked == null) {
+                return ToolResult(false, when {
+                    downloadFailedRepo.isNotEmpty() ->
+                        "GitHub 备份下载失败（" + downloadFailedRepo +
+                            "），未恢复，稍后再试"
+                    uncheckedRepo.isNotEmpty() ->
+                        "查不到 GitHub 备份状态（" + uncheckedRepo +
+                            "），未恢复，稍后再试"
+                    else -> "GitHub 里还没有 Aperio 备份，先备份一次" +
+                        "（备份在中转仓库的话，先在设备空间填好中转仓库名）"
+                }) to null
+            }
+            val (foundRepo, text) = picked
+            val pickedAt = envelopeCreatedAt(text)
+            val olderNote = if (found.size > 1)
+                "（共 " + found.size + " 处有备份，已选最新的一份）"
+            else ""
+            val uncheckedNote = if (uncheckedRepo.isNotEmpty() &&
+                uncheckedRepo != foundRepo)
+                "（注意：" + uncheckedRepo +
+                    " 没查到状态，那里若有更新备份这次没用上）"
+            else ""
+            val timeNote = if (pickedAt > 0) {
+                val fmt = java.text.SimpleDateFormat(
+                    "yyyy-MM-dd HH:mm", java.util.Locale.CHINA)
+                "，备份时间 " + fmt.format(java.util.Date(pickedAt))
+            } else ""
             if (text.toByteArray(Charsets.UTF_8).size > MAX_ENVELOPE_BYTES)
                 return ToolResult(false, "备份包异常大，未恢复") to null
             val (plain, decryptError, shaVerified) =
@@ -385,7 +427,9 @@ class GithubBackup(
                         "（文件损坏或被改过），未恢复"
                     else -> "解密失败：备份密码不对，未恢复"
                 }
-                return ToolResult(false, msg) to null
+                // 最新一份解不开不悄悄退回旧备份冒充恢复成功
+                return ToolResult(false, msg + "（这是 " + foundRepo +
+                    " 的最新备份" + timeNote + "）") to null
             }
             // 解出来的内容也先验明是 Aperio 备份，再报成功
             val plainOk = try {
@@ -394,7 +438,8 @@ class GithubBackup(
             if (!plainOk)
                 return ToolResult(false, "备份包内容不对，未恢复") to null
             ToolResult(
-                true, "已从 GitHub 私有仓库 " + foundRepo + " 下载并解密备份" +
+                true, "已从 GitHub 私有仓库 " + foundRepo +
+                    " 下载并解密备份" + timeNote + olderNote + uncheckedNote +
                     if (shaVerified) "（完整性校验通过）"
                     else "（旧备份包没有完整性校验字段，" +
                         "未做 SHA-256 校验，仅靠加密本身校验）"

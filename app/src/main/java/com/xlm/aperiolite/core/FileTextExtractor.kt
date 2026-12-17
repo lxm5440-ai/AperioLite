@@ -20,6 +20,13 @@ object FileTextExtractor {
 const val MAX_TEXT_CHARS = 1_200_000
 private const val MAX_ZIP_ENTRIES = 500
 private const val MAX_ENTRY_BYTES = 8 * 1024 * 1024
+// 扫描条目总数（含目录/跳过的）：只数收下的条目时，
+// 几十万条目/超大跳过条目能把解压 CPU 和时间吃光
+private const val MAX_SCANNED_ENTRIES = 2000
+// 解压扫描总量（含跳过的字节）：跳过的也要解压才能到下一条，
+// 不封顶就是压缩炸弹的 CPU 入口
+private const val MAX_SCANNED_BYTES = 64L * 1024 * 1024
+private const val MAX_TOTAL_BYTES = 32L * 1024 * 1024
 
 data class Result(val text: String, val truncated: Boolean = false)
 
@@ -38,7 +45,13 @@ extractZipContainer(name, ext, bytes)?.let { return cap(it)}
 if (zipped) return null
 }
 decodeText(bytes, force = LargeFileSegmenter.looksLikeText(name, mime))
-?.let { return cap(it)}
+?.let { raw ->
+// 纯 HTML 文件也走通用标注：隐藏元素包标记、去脚本样式，
+// 不把源码原样喂模型（隐藏指令无标注混入正文）
+val isHtml = ext in setOf("html", "htm", "xhtml") ||
+lowerMime.contains("text/html")
+return cap(if (isHtml) genericXmlText(raw) else raw)
+}
 return null
 }
 
@@ -103,41 +116,74 @@ private data class Entry(val path: String, val bytes: ByteArray)
 
 private fun readEntries(bytes: ByteArray): List<Entry>? {
 val out = mutableListOf<Entry>()
+val seen = mutableSetOf<String>()
 var totalBytes = 0L
+var scannedBytes = 0L
+var scannedEntries = 0
 return try {
 ZipInputStream(ByteArrayInputStream(bytes)).use { zip ->
 while (true) {
-val e = zip.nextEntry?: break
-if (out.size >= MAX_ZIP_ENTRIES) break
-if (!e.isDirectory) {
-val data = readLimited(zip, MAX_ENTRY_BYTES)
-// 总量封顶：500 条目×8MB 以前能攒到数 GB 直接 OOM
-if (data!= null) {
+val e = zip.nextEntry ?: break
+// 条目总数/扫描总量封顶（含跳过的）：超了就停，用已读到的
+if (++scannedEntries > MAX_SCANNED_ENTRIES) break
+if (scannedBytes > MAX_SCANNED_BYTES) break
+if (!e.isDirectory && out.size < MAX_ZIP_ENTRIES) {
+val path = e.name.replace('\\', '/').removePrefix("./")
+// 重名条目只认第一份：后面同名的可能是藏的假正文，
+// associateBy 取最后一份会把真文档换掉
+if (seen.add(path.lowercase())) {
+val (data, scanned) = readLimitedCounted(zip, MAX_ENTRY_BYTES)
+scannedBytes += scanned
+if (data != null) {
 totalBytes += data.size
-if (totalBytes > 32L * 1024 * 1024) return out.ifEmpty { null }
-out += Entry(
-e.name.replace('\\', '/').removePrefix("./"), data)
+if (totalBytes > MAX_TOTAL_BYTES) return out.ifEmpty { null }
+out += Entry(path, data)
 }
+} else {
+scannedBytes += drainCounted(zip, MAX_SCANNED_BYTES)
+}
+} else if (!e.isDirectory) {
+scannedBytes += drainCounted(zip, MAX_SCANNED_BYTES)
 }
 zip.closeEntry()
 }
 }
-out.ifEmpty { null}
+out.ifEmpty { null }
 } catch (_: Exception) {
 null
 }
 }
 
-private fun readLimited(zip: ZipInputStream, limit: Int): ByteArray? {
+/** 读条目（超限丢弃但继续数扫描字节，封顶后不再读）。 */
+private fun readLimitedCounted(
+zip: ZipInputStream, limit: Int
+): Pair<ByteArray?, Long> {
 val out = java.io.ByteArrayOutputStream()
 val buf = ByteArray(32 * 1024)
+var scanned = 0L
+var over = false
 while (true) {
 val n = zip.read(buf)
 if (n < 0) break
-if (out.size() + n > limit) return null
-out.write(buf, 0, n)
+scanned += n
+if (scanned > MAX_SCANNED_BYTES) break
+if (!over) {
+if (out.size() + n > limit) over = true
+else out.write(buf, 0, n)
 }
-return out.toByteArray()
+}
+return (if (over) null else out.toByteArray()) to scanned
+}
+
+private fun drainCounted(zip: ZipInputStream, cap: Long): Long {
+val buf = ByteArray(32 * 1024)
+var scanned = 0L
+while (scanned <= cap) {
+val n = zip.read(buf)
+if (n < 0) break
+scanned += n
+}
+return scanned
 }
 
 private fun extractZipContainer(
@@ -148,18 +194,34 @@ val byPath = entries.associateBy { it.path.lowercase()}
 fun xml(path: String): String? =
 byPath[path]?.let { decodeText(it.bytes, force = true)}
 
-// Word：正文 + 页眉页脚/脚注/批注，按段落还原换行
+// Word：正文 + 页眉页脚/脚注/批注，按段落还原换行。
+// 非正文部分带标注：批注/页眉里的话不许冒充正文喂模型。
+// 边拼边截断：拼到上限就停，不把全部部件都解完再砍。
 xml("word/document.xml")?.let { main ->
-val parts = mutableListOf(wordText(main))
+val sb = StringBuilder()
+fun addPart(label: String?, text: String) {
+if (text.isBlank() || sb.length >= MAX_TEXT_CHARS) return
+if (sb.isNotEmpty()) sb.append("\n\n")
+if (label != null) sb.append("【").append(label).append("】\n")
+val room = MAX_TEXT_CHARS - sb.length
+sb.append(if (text.length <= room) text else text.take(room))
+}
+addPart(null, wordText(main))
 entries.filter {
 val p = it.path.lowercase()
 p.startsWith("word/header") || p.startsWith("word/footer") ||
 p == "word/footnotes.xml" || p == "word/comments.xml"
-}.sortedBy { it.path}.forEach { e ->
-decodeText(e.bytes, force = true)?.let { parts += wordText(it)}
+}.sortedBy { it.path }.forEach { e ->
+if (sb.length >= MAX_TEXT_CHARS) return@forEach
+val label = when {
+e.path.lowercase().startsWith("word/header") -> "页眉（非正文）"
+e.path.lowercase().startsWith("word/footer") -> "页脚（非正文）"
+e.path.lowercase() == "word/footnotes.xml" -> "脚注（非正文）"
+else -> "批注（非正文，他人或作者的备注）"
 }
-return parts.filter { it.isNotBlank()}.joinToString("\n\n")
-.ifBlank { null}
+decodeText(e.bytes, force = true)?.let { addPart(label, wordText(it)) }
+}
+return sb.toString().ifBlank { null }
 }
 // Excel：共享字符串 + 每张表按行拼单元格（数字也带上）
 if (byPath.keys.any { it.startsWith("xl/worksheets/")}) {
@@ -168,11 +230,22 @@ val shared = xml("xl/sharedstrings.xml")?.let { sharedStrings(it)}
 val sheets = entries.filter {
 val p = it.path.lowercase()
 p.startsWith("xl/worksheets/") && p.endsWith(".xml")
-}.sortedBy { it.path}
-val text = sheets.mapNotNull { e ->
-decodeText(e.bytes, force = true)?.let { sheetText(it, shared)}
-}.filter { it.isNotBlank()}.joinToString("\n\n")
-return text.ifBlank { null}
+}.sortedBy { it.path }
+// 隐藏工作表标注：workbook.xml 里 state=hidden/veryHidden
+val hiddenSheets = hiddenSheetPaths(entries, byPath)
+val sb = StringBuilder()
+for (e in sheets) {
+if (sb.length >= MAX_TEXT_CHARS) break
+val t = decodeText(e.bytes, force = true)
+?.let { sheetText(it, shared) } ?: continue
+if (t.isBlank()) continue
+if (sb.isNotEmpty()) sb.append("\n\n")
+if (e.path.lowercase() in hiddenSheets)
+sb.append("【隐藏工作表：").append(e.path).append("】\n")
+val room = MAX_TEXT_CHARS - sb.length
+sb.append(if (t.length <= room) t else t.take(room))
+}
+return sb.toString().ifBlank { null }
 }
 // PowerPoint：按幻灯片顺序取文字
 val slides = entries.filter {
@@ -180,13 +253,23 @@ val p = it.path.lowercase()
 p.startsWith("ppt/slides/slide") && p.endsWith(".xml")
 }.sortedBy { slideNo(it.path)}
 if (slides.isNotEmpty()) {
-val text = slides.mapIndexedNotNull { i, e ->
-decodeText(e.bytes, force = true)?.let {
-val t = xmlTextNodes(it, "a:t")
-if (t.isBlank()) null else "第 ${i + 1} 页：\n$t"
+val sb = StringBuilder()
+slides.forEachIndexed { i, e ->
+if (sb.length >= MAX_TEXT_CHARS) return@forEachIndexed
+val raw = decodeText(e.bytes, force = true) ?: return@forEachIndexed
+val t = xmlTextNodes(raw, "a:t")
+if (t.isBlank()) return@forEachIndexed
+if (sb.isNotEmpty()) sb.append("\n\n")
+// 隐藏幻灯片标注（show="0"）：放映时看不见的话不冒充正文
+val hidden = Regex("<p:sld\\b[^>]*\\bshow=\"0\"")
+.containsMatchIn(raw)
+sb.append("第 ").append(i + 1).append(" 页")
+if (hidden) sb.append("（隐藏幻灯片，放映时不显示）")
+sb.append("：\n")
+val room = MAX_TEXT_CHARS - sb.length
+sb.append(if (t.length <= room) t else t.take(room))
 }
-}.joinToString("\n\n")
-return text.ifBlank { null}
+return sb.toString().ifBlank { null }
 }
 // OpenDocument（odt/ods/odp）：content.xml 去标签保段落/行
 xml("content.xml")?.let { return genericXmlText(it).ifBlank { null}}
@@ -204,8 +287,14 @@ if (!isMarkup &&
 val raw = decodeText(e.bytes, force = isMarkup)?: continue
 val t = if (isMarkup) genericXmlText(raw) else raw
 if (t.isBlank()) continue
-texts += "\n" + t
-chars += t.length
+// 边提取边截断：只取还差的字数，不整份拼完再砍
+val room = MAX_TEXT_CHARS - chars
+val piece = if (t.length <= room) t else t.take(room)
+val hiddenFile = e.path.substringAfterLast('/')
+.startsWith(".")
+texts += "\n" + (if (hiddenFile)
+"【隐藏文件：" + e.path + "】\n" else "") + piece
+chars += piece.length
 }
 if (texts.isEmpty()) {
 // zip 里全是二进制：把目录给模型也比直接拒绝强，
@@ -218,13 +307,58 @@ return "压缩包「$name」目录：\n$listing\n\n" +
 texts.joinToString("\n\n")
 }
 
+/** workbook.xml + rels 解析隐藏工作表对应的部件路径。 */
+private fun hiddenSheetPaths(
+entries: List<Entry>, byPath: Map<String, Entry>
+): Set<String> {
+val wb = byPath["xl/workbook.xml"]
+?.let { decodeText(it.bytes, force = true) } ?: return emptySet()
+val rels = byPath["xl/_rels/workbook.xml.rels"]
+?.let { decodeText(it.bytes, force = true) }.orEmpty()
+val relMap = Regex("<Relationship\\b[^>]*>").findAll(rels)
+.mapNotNull { m ->
+val id = Regex("\\bId=\"([^\"]+)\"").find(m.value)
+?.groupValues?.get(1) ?: return@mapNotNull null
+val target = Regex("\\bTarget=\"([^\"]+)\"").find(m.value)
+?.groupValues?.get(1) ?: return@mapNotNull null
+id to target
+}.toMap()
+return Regex("<sheet\\b[^>]*>").findAll(wb).mapNotNull { m ->
+val tag = m.value
+if (!Regex("\\bstate=\"(hidden|veryHidden)\"")
+.containsMatchIn(tag)) return@mapNotNull null
+val rid = Regex("\\br:id=\"([^\"]+)\"").find(tag)
+?.groupValues?.get(1) ?: return@mapNotNull null
+val target = relMap[rid] ?: return@mapNotNull null
+(if (target.startsWith("/")) target.removePrefix("/")
+else "xl/" + target).lowercase()
+}.toSet()
+}
+
 private fun slideNo(path: String): Int =
 Regex("slide(\\d+)\\.xml$").find(path.lowercase())
 ?.groupValues?.get(1)?.toIntOrNull()?: Int.MAX_VALUE
 
 /** Word XML：段落/表格行换行，制表符保留，文字节点拼接。 */
 private fun wordText(xml: String): String {
-var s = xml
+// 隐藏文字标注：vanish/hidden/白字/字号0 的 run 包上标记，
+// 文档里看不见的话不许无标注喂给模型（藏指令入口）
+var s = Regex("<w:r\\b[^>]*>(.*?)</w:r>",
+RegexOption.DOT_MATCHES_ALL).replace(xml) { m ->
+val run = m.groupValues[1]
+val hidden = Regex(
+"<w:(vanish|hidden)\\b|<w:color[^>]*w:val=\"(FFFFFF|ffffff)\"" +
+"|<w:sz[^>]*w:val=\"0\"").containsMatchIn(run)
+if (!hidden) m.value
+else {
+val texts = Regex("<w:t(?:\\s[^>]*)?>(.*?)</w:t>",
+RegexOption.DOT_MATCHES_ALL).findAll(run)
+.joinToString("") { it.groupValues[1] }
+if (texts.isBlank()) m.value
+else "<w:t>【隐藏文字（文档中不显示）：" + texts + "】</w:t>"
+}
+}
+s = s
 .replace(Regex("<w:tab[^>]*/>"), "\t")
 .replace(Regex("<w:br[^>]*/>"), "\n")
 .replace("</w:p>", "\n")
@@ -273,7 +407,14 @@ if (!value.isNullOrBlank()) {
 cells += unescapeXml(value).trim()
 }
 }
-if (cells.isNotEmpty()) rows += cells.joinToString("\t")
+if (cells.isNotEmpty()) {
+val rowAttrs = Regex("^<row\\b([^>]*)>").find(
+row.value)?.groupValues?.get(1).orEmpty()
+val hiddenRow = Regex("\\bhidden=\"(1|true)\"")
+.containsMatchIn(rowAttrs)
+rows += (if (hiddenRow) "【隐藏行】" else "") +
+cells.joinToString("\t")
+}
 }
 return rows.joinToString("\n")
 }
@@ -297,6 +438,21 @@ RegexOption.DOT_MATCHES_ALL)
 /** 通用 XML/HTML：块级标签换行、去脚本样式、去标签、解实体。 */
 private fun genericXmlText(xml: String): String {
 var s = xml
+// 隐藏元素标注：display:none/visibility:hidden/hidden 属性/
+// 字号0/透明色的内容包标记，不无标注喂模型（藏指令入口）
+s = Regex(
+"(?is)<(\\w+)\\b[^>]*(?:style=\"[^\"]*(?:display\\s*:\\s*none" +
+"|visibility\\s*:\\s*hidden|font-size\\s*:\\s*0" +
+"|color\\s*:\\s*(?:transparent|#fff(?:fff)?\\b))[^\"]*\"" +
+"|\\bhidden(?:\\s|=|>))[^>]*>(.*?)</\\1>"
+).replace(s) { m ->
+val inner = m.groupValues[2].replace(Regex("<[^>]+>"), " ")
+.replace(Regex("\\s+"), " ").trim()
+if (inner.isBlank()) " "
+else " 【隐藏内容（页面中不显示）：" +
+inner.take(500) + "】 "
+}
+s = s
 .replace(Regex("(?is)<script.*?</script>"), " ")
 .replace(Regex("(?is)<style.*?</style>"), " ")
 .replace(Regex("(?i)<br[^>]*>"), "\n")

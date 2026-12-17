@@ -50,6 +50,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -236,6 +237,32 @@ private fun parseShortcutImport(
 /** Muse/电脑专用对话页的一条记录：我说的话 + 对方回复。 */
 private data class PeerMsg(val mine: String, val reply: String,
     val status: String, val at: Long)
+
+/** 系统返回分层：先关最上层，返回要关的层名；空串=不拦截（退出应用）。 */
+internal fun auditBackLayer(showSidebar: Boolean, peerChat: String?,
+    showSettings: Boolean, settingsSection: String, callActive: Boolean,
+    zone: String, openWorkId: Long?): String = when {
+    showSidebar -> "sidebar"
+    peerChat != null -> "peer"
+    showSettings && settingsSection != "settings" -> "settingsSection"
+    showSettings -> "settings"
+    callActive -> "call"
+    zone == "work" && openWorkId != null -> "workPage"
+    zone == "work" -> "workZone"
+    else -> ""
+}
+
+/** 本轮没带 tools 时模型返回的 tool_calls 一律不执行。 */
+internal fun auditToolCallsExecutable(withTools: Boolean,
+    callCount: Int): Boolean = withTools && callCount > 0
+
+internal const val AUDIT_MAX_TOOL_ARG_CHARS = 16_000
+internal const val AUDIT_MAX_STREAM_CHARS = 200_000
+internal const val AUDIT_MAX_STREAM_MS = 10 * 60_000L
+
+/** 工具参数超限：明说不执行，绝不截断后猜着跑。 */
+internal fun auditToolArgTooLong(args: String): Boolean =
+    args.length > AUDIT_MAX_TOOL_ARG_CHARS
 private val PinkNode = Color(0xFFF49AC1)
 private val ChipColors = listOf(
     Color(0xFFFFD9E2), Color(0xFFFFE9B8), Color(0xFFD6EBFF), Color(0xFFCDEEDD)
@@ -355,7 +382,7 @@ private const val ABOUT_DOC = """# Aperio 使用说明
 - 听懂优化：语音识别的同音错字（威信/斗音/高得地图这类）会先保守纠正再理解，多候选选最像指令的一条；实在听不懂会反问确认，不乱猜执行。
 - 工作区：重任务单独一页跑，进度和结果都留在这页。
 - 通话：点右上「通话」后一直听，答完自动接着听，不用一句一点；5 分钟没声音才自动挂（先提醒一次）。点胶囊「看屏」或说「打开看屏」，切到别的应用边找边问：问这个页面时才截一次当前屏给模型，不用自己截图；右下角小胶囊可关看屏/挂断。看图要用看图模型（如 glm-4v-flash），纯聊天模型只按屏幕文字答。问时间/打开应用这类直接办并念结果，危险操作也直接办；只有可能扣费的生成图片/视频会念清再等你说「确认执行」，说「取消」作废，不用挂断。切出去时小胶囊会显示听到的字和回答。
-- 唤醒：喊「小欧小欧」底部弹出倾听胶囊，接着说指令，听完在底部窗里展开回答、就在窗里办完，不拉起 AP；答完马上能再喊。灵敏度在设置→权限里调；待命时会显示麦克风指示点，通知栏「暂停唤醒」不用进应用就能关；锁屏弹不出来多半是全屏通知没开，设置→权限唤醒区有开启入口。
+- 唤醒：喊「小欧小欧」底部弹出倾听胶囊，接着说指令，听完在底部窗里展开回答、就在窗里办完，不拉起 AP；答完马上能再喊。唤醒走在线识别、要联网，断网会明说没网不会装聋；灵敏度在设置→权限里调；待命时会显示麦克风指示点，通知栏「暂停唤醒」不用进应用就能关；锁屏弹不出来多半是全屏通知没开，设置→权限唤醒区有开启入口。
 
 ## 模型
 - 顶部胶囊切换模型与思考程度。
@@ -365,7 +392,7 @@ private const val ABOUT_DOC = """# Aperio 使用说明
 - 生成图片/视频：说「生成图片 一只猫在窗边」「生成竖版壁纸 山水」「生成视频 海边日落」，按已配模型能力走（检测里生图/生视频△表示账号可调生成模型，智谱 cogview/cogvideo 有免费档），生成前确认卡写明用哪个模型、可能扣额度（语音说的就说「确认」，不用手点）；生成进度实时显示，图片直接在对话里看、视频点开播放，也存相册 Aperio 文件夹。视频等太久可点停止先停等，说「继续生成视频」接着等，不重复扣费；没配支持生成的供应商会明说。
 
 ## 圈选与小组件
-- 圈选翻译/搜索：悬浮云朵或长按底部横条触发，圈住文字翻译，也能搜原文；还能整页翻译。
+- 圈选翻译/搜索：悬浮云朵或长按底部横条触发，圈住文字或整页翻译，译文直接盖回原文位置（点屏幕看原文），也能搜原文。
 - 桌面小组件：长按桌面添加，可输入文字、说话、圈选、打开 AP，快捷指令可编辑。
 
 ## 设备空间与备份
@@ -404,6 +431,15 @@ class MainActivity : ComponentActivity() {
     private var externalBlockedTick by mutableStateOf(0)
     // 回到前台就让能力扫描失效重扫：用户刚在系统设置里开完悬浮窗/权限，状态要立刻对
     private var resumeTick by mutableStateOf(0)
+
+    /** 版本号读系统包信息，不硬编码（升版不用改界面字符串）。 */
+    @Suppress("DEPRECATION")
+    private fun appVersionText(): String = runCatching {
+        val info = packageManager.getPackageInfo(packageName, 0)
+        val code = if (android.os.Build.VERSION.SDK_INT >= 28)
+            info.longVersionCode else info.versionCode.toLong()
+        "v" + (info.versionName ?: "?") + "（" + code + "）"
+    }.getOrDefault("v?")
 
     override fun onCreate(b: Bundle?) {
         super.onCreate(b)
@@ -704,7 +740,6 @@ class MainActivity : ComponentActivity() {
         var transferIndex by mutableStateOf<Int?>(null)
         // 超长上下文到上限：弹选择（核心导入工作区作前导 / 重新新对话 / 继续截断）
         var showContextLimit by mutableStateOf(false)
-        var showAttach by mutableStateOf(false)
         var voiceModel by mutableStateOf(store.voiceModel)
         var theme by mutableStateOf(store.theme)
         // 外观自定义：壁纸背景（统一/分别）+ 头像，图片已复制到应用目录
@@ -880,9 +915,6 @@ class MainActivity : ComponentActivity() {
         // 手机终端配置（设置列表独立子页）：方式/超时
         var terminalMode by mutableStateOf(store.terminalMode)
         var terminalTimeout by mutableStateOf(store.terminalTimeoutSec)
-        var terminalTestCmd by mutableStateOf("pwd")
-        var terminalTestResult by mutableStateOf("")
-        var terminalTestBusy by mutableStateOf(false)
         var terminalInput by mutableStateOf("")
         var terminalOutput by mutableStateOf("Aperio 内置终端\n输入 help 看可用命令\n")
         var terminalBusy by mutableStateOf(false)
@@ -946,8 +978,10 @@ class MainActivity : ComponentActivity() {
         var peerChat by mutableStateOf<String?>(null) // "muse" / "pc"
         var peerInput by mutableStateOf("")
         var peerBusy by mutableStateOf(false)
+        var peerGen = 0
         var peerError by mutableStateOf("")
         fun openPeerChat(kind: String) {
+            if (callActive) { notice = "通话中，先挂断再打开对话页"; return }
             peerChat = kind; peerInput = ""; peerError = ""
             settingsSection = "device"; showSettings = true
             showSidebar = false; nodeInboxTick++
@@ -973,6 +1007,12 @@ class MainActivity : ComponentActivity() {
                 pcAddress.isNotBlank() -> false to "离线 · 未连通"
                 else -> false to "离线 · 未配对"
             }
+        /** 停止等待 peer 回复：代次作废旧回调，对方可能仍在处理，结果进记录。 */
+        fun stopPeerWait() {
+            if (!peerBusy) return
+            peerGen++; peerBusy = false
+            peerError = "已停止等待（对方可能仍在处理，结果回来会显示在记录里）"
+        }
         fun sendPeerChat() {
             val kind = peerChat ?: return
             val typed = peerInput.trim()
@@ -993,6 +1033,7 @@ class MainActivity : ComponentActivity() {
             doSendPeer(kind, text, true)
         }
         fun doSendPeer(kind: String, text: String, confirmed: Boolean) {
+            val gen = ++peerGen
             peerInput = ""; peerError = ""; peerBusy = true
             // 附件在主线程先取走清掉，后台只拿这一份
             val attachment = if (kind == "muse") when {
@@ -1024,7 +1065,7 @@ class MainActivity : ComponentActivity() {
                             if (!MuseRelay.isPaired(store)) {
                                 MuseRelay.sync(store)
                             }
-                            MuseRelay.ask(store, text, { false },
+                            MuseRelay.ask(store, text, { gen != peerGen },
                                 onProgress = {
                                     runOnUiThread { nodeInboxTick++ }
                                 }, attachment = attachment)
@@ -1050,7 +1091,7 @@ class MainActivity : ComponentActivity() {
                         runOnUiThread { nodeInboxTick++ }
                         var got: String? = null
                         val deadline = System.currentTimeMillis() + 10 * 60_000L
-                        while (got == null &&
+                        while (got == null && gen == peerGen &&
                             System.currentTimeMillis() < deadline) {
                             Thread.sleep(1_000)
                             val inbox = store.loadNodeInbox()
@@ -1073,6 +1114,7 @@ class MainActivity : ComponentActivity() {
                     }
                 }
                 runOnUiThread {
+                    if (gen != peerGen) return@runOnUiThread
                     peerBusy = false; nodeInboxTick++
                     if (!ok) {
                         peerError = msg
@@ -1107,6 +1149,7 @@ class MainActivity : ComponentActivity() {
         // 通话识别连续失败次数：没听清自动再听，退避拉长防空转；
         // 不再失败几次就停下等点继续，只有长时间没声音才自动挂。
         var callErrStreak = 0
+        var callLastErrCode = 0
         var callLastSoundAt = 0L
         var callSilenceWarned = false
         // 通话里待语音确认的只有可能扣费的生成：念清后说「确认执行」
@@ -1168,6 +1211,7 @@ class MainActivity : ComponentActivity() {
                 onPartial = { onVoicePartial(it) },
                 onFinal = { onVoiceFinal(it) },
                 onError = { onVoiceError(it) },
+                onErrorCode = { callLastErrCode = it },
                 onSound = { onVoiceSound() })
         var contextBypassChars by mutableStateOf(0)
         var base by mutableStateOf(store.baseUrl)
@@ -1203,11 +1247,17 @@ class MainActivity : ComponentActivity() {
         var localName by mutableStateOf(store.localModelName)
         var localTick by mutableStateOf(0)
         var localBusyId by mutableStateOf("")
+        var localDownloadGen = 0
         var localProgress by mutableStateOf(0)
         var modelTestBusyId by mutableStateOf("")
+        var modelTestGen = 0
+        var modelTestAllGen = 0
+        var modelTestAllActive by mutableStateOf(false)
         var modelTestResult by mutableStateOf("")
         // 服务商模型列表（AP1 同步模型）：拉真实 ID 点选，不手填展示名
         var modelListBusy by mutableStateOf(false)
+        var modelListGen = 0
+        var modelListCall: Call? = null
         var modelList by mutableStateOf<List<Pair<String, String>>>(emptyList())
         // 拉列表时一并读到的每个模型上下文（id -> tokens），列表里直接显示
         var modelContexts by mutableStateOf<Map<String, Long>>(emptyMap())
@@ -1252,11 +1302,17 @@ class MainActivity : ComponentActivity() {
         var autoMemoryOn by mutableStateOf(store.autoMemory)
         var memoryToDelete by mutableStateOf<MemoryItem?>(null)
         var showClearMemories by mutableStateOf(false)
-        var notice by mutableStateOf("")
+        // notice 序号：同文案重复赋值也续时（进度条反复报同一句不被旧计时关掉）
+        private val noticeState = mutableStateOf("")
+        var noticeSeq by mutableStateOf(0)
+        var notice: String
+            get() = noticeState.value
+            set(value) { noticeState.value = value; noticeSeq++ }
         // 检查更新状态单独存：离开设置页再回来还看得到进度/结果，
         // 不只靠 notice 胶囊（胶囊会自动消失）
         var updateStatus by mutableStateOf("")
         var updateChecking by mutableStateOf(false)
+        var updateGen = 0
         // 提醒弹窗：关了到点只发普通通知，不全屏/不横幅弹窗
         var reminderPopupOn by mutableStateOf(store.reminderPopup)
         // 上下文占用：已用按当前区对话估算，上限只认当前模型
@@ -1378,6 +1434,7 @@ class MainActivity : ComponentActivity() {
 
         // 切换/添加/复制/删除/恢复配置后，把界面字段整套换成当前配置
         fun refreshModelState() {
+            cancelModelListFetch()
             profiles = store.profiles()
             currentProfileId = store.currentProfile().id
             profileName = store.profileName
@@ -1414,6 +1471,7 @@ class MainActivity : ComponentActivity() {
         // 网页直接显示在对话界面，不扫码、不配对、不走 GitHub 中转；
         // 第一次在网页里登录一次，之后记住不用每次登
         fun switchToMuseChat() {
+            if (callActive) { notice = "通话中，先挂断再切 Muse 网页"; return }
             if (busy) { notice = "正忙着，先点停止再切换"; return }
             if (useMuse) return
             museReturnLocal = useLocal
@@ -1515,6 +1573,23 @@ class MainActivity : ComponentActivity() {
             if (store.restoreSource.isNotEmpty()) {
                 restoreSource = store.restoreSource
             }
+            // 恢复后整套 UI 状态重读：终端/字号/连接/草稿等不留恢复前旧值
+            terminalMode = store.terminalMode
+            terminalTimeout = store.terminalTimeoutSec
+            chatFontScale = store.chatFontScale
+            museLinkMode = store.museLinkMode
+            museRelayRepo = store.museRelayRepo
+            pcPairCode = store.pcPairCode
+            pcLinkMode = store.pcLinkMode
+            deviceNameInput = store.deviceName
+            cloudStatus = store.cloudLastStatus
+            nodeServerOn = NodeServer.running
+            openWorkId = null; peerChat = null
+            draftPreset = null; draftName = ""; draftBase = ""
+            draftKey = ""; draftModel = ""; draftVoice = ""
+            modelTestLatencyMs = emptyMap()
+            modelTestAllResults = emptyList()
+            updateStatus = ""; localTick++; channelTick++
             acctId = store.accountId(acctType)
             acctServer = store.accountServer(acctType)
             acctSecret = ""
@@ -2719,6 +2794,7 @@ class MainActivity : ComponentActivity() {
             callModel(heard)
         }
         fun startCall() {
+            if (callActive) { notice = "已经在通话中，直接说话就行"; return }
             if (busy || pending != null) { notice = "正忙着，办完再通话"; return }
             if (checkSelfPermission(android.Manifest.permission.RECORD_AUDIO) !=
                 android.content.pm.PackageManager.PERMISSION_GRANTED) {
@@ -2728,7 +2804,13 @@ class MainActivity : ComponentActivity() {
                 notice = VoiceInput.unavailableText(); return
             }
             // 通话胶囊浮在对话页：先回对话页再开始，不弹大窗
-            zone = "chat"; showSettings = false
+            zone = "chat"; showSettings = false; peerChat = null
+            if (useMuse) { // 通话不叠在 Muse 网页上，先切回普通模型
+                store.useMuseModel = false; useMuse = false
+                if (museReturnLocal) {
+                    store.useLocalModel = true; useLocal = true
+                }
+            }
             showSidebar = false; showZoneChooser = false
             callGen++; callErrStreak = 0
             callScreenOn = false
@@ -2785,7 +2867,7 @@ class MainActivity : ComponentActivity() {
             busy = false
             FloatingDotService.hideCallOverlay()
             CallKeepAliveService.stop(this@MainActivity)
-            WakeService.releaseStandbyForCall()
+            WakeService.releaseStandbyForCall(this@MainActivity)
         }
         // 识别回调接线：上面函数都声明完了再赋值，胶囊和气泡共用
         init {
@@ -2836,9 +2918,17 @@ class MainActivity : ComponentActivity() {
                             callStatus = err + "（点继续听重试，或挂断）"
                             syncCallSurfaces()
                         } else {
-                            val delay = (700L * callErrStreak)
-                                .coerceAtMost(8000L)
-                            callRelisten(delay, err + "，接着听…")
+                            // 联网失败退避拉长（3→6→10 秒）：在线识别
+                            // 网络没回来前高频重试只会连环响提示音；
+                            // 没听清保持短退避。连上后自动接着听，
+                            // 不用挂断重开
+                            val delay = VoiceInput.callRelistenDelayMs(
+                                callLastErrCode, callErrStreak)
+                            val status = if (VoiceInput.isOnlineError(
+                                    callLastErrCode))
+                                "识别要联网，连上自动接着听…"
+                            else err + "，接着听…"
+                            callRelisten(delay, status)
                         }
                     }
                 } else notice = if (pending != null)
@@ -4090,6 +4180,7 @@ class MainActivity : ComponentActivity() {
             if (invalid.isNotEmpty()) {
                 finish(false, invalid); onDone?.invoke(false, 0L); return
             }
+            val testGen = ++modelTestGen
             modelTestBusyId = targetId
             modelTestResult = "检测中 1/5：聊天和流式…" +
                 if (oldCaps.checked)
@@ -4099,11 +4190,13 @@ class MainActivity : ComponentActivity() {
                 val testStartedAt = System.currentTimeMillis()
                 val result = ModelCapabilityProbe.probe(b, k, m) { progress ->
                     runOnUiThread {
-                        if (modelTestBusyId == targetId)
+                        if (testGen == modelTestGen &&
+                            modelTestBusyId == targetId)
                             modelTestResult = progress
                     }
                 }
                 runOnUiThread {
+                    if (testGen != modelTestGen) return@runOnUiThread
                     val latencyMs = System.currentTimeMillis() - testStartedAt
                     modelTestLatencyMs =
                         modelTestLatencyMs + (targetId to latencyMs)
@@ -4175,12 +4268,16 @@ class MainActivity : ComponentActivity() {
             if (modelTestBusyId.isNotEmpty()) {
                 notice = "正在检测，等测完再测试全部"; return
             }
+            val allGen = ++modelTestAllGen
+            modelTestAllActive = true
             notice = "开始测试全部 " + list.size + " 个模型，逐个测"
             modelTestAllResults = emptyList()
             val collected =
                 mutableListOf<Triple<String, String, Long>>()
             fun next(i: Int) {
+                if (allGen != modelTestAllGen) return
                 if (i >= list.size) {
+                    modelTestAllActive = false
                     val fastest = collected
                         .filter { it.third > 0 }
                         .minByOrNull { it.third }
@@ -4193,6 +4290,7 @@ class MainActivity : ComponentActivity() {
                 val fresh = profiles.firstOrNull { it.id == list[i].id }
                     ?: list[i]
                 testModelConfig(fresh) { ok, latencyMs ->
+                    if (allGen != modelTestAllGen) return@testModelConfig
                     collected += Triple(
                         fresh.model.ifBlank { fresh.name },
                         if (ok) "✓成功" else "✕失败", latencyMs)
@@ -4336,15 +4434,34 @@ class MainActivity : ComponentActivity() {
             pool.shutdown()
         }
 
+        /** 取消拉模型列表：代次作废+取消在飞请求，旧结果不回写新配置。 */
+        fun cancelModelListFetch() {
+            modelListGen++
+            runCatching { modelListCall?.cancel() }
+            modelListCall = null
+            if (modelListBusy) modelListBusy = false
+        }
+        /** 停止模型检测/测试全部：代次作废，迟到结果不写卡、不续跑下一份。 */
+        fun stopModelTest() {
+            modelTestGen++; modelTestAllGen++
+            modelTestAllActive = false
+            if (modelTestBusyId.isNotEmpty()) {
+                modelTestBusyId = ""
+                modelTestResult = "已停止检测（在飞请求回来也不会写回）"
+                notice = "已停止模型检测"
+            }
+        }
+
         // 拉服务商模型列表（AP1 同步模型）：GET /models，点选真实 ID；
         // 拉完自动检测每个模型能不能用，默认只显示能用的
         fun fetchModelList() {
             if (modelListBusy) return
             val b = base.trim(); val k = key.trim()
             val m = model.trim()
-            if (!b.startsWith("https://")) {
-                modelTestResult = "失败：地址要以 https:// 开头"; return
+            if (!HostGuard.isHttpsUrl(b)) {
+                modelTestResult = "失败：" + HostGuard.KEY_NOT_SENT_TEXT; return
             }
+            val listGen = ++modelListGen
             stopModelAvailCheck()
             modelAvail = emptyMap(); modelAvailDone = 0; modelAvailTotal = 0
             modelListBusy = true; modelTestResult = "正在拉取模型列表…"
@@ -4367,10 +4484,12 @@ class MainActivity : ComponentActivity() {
                                 }
                             }
                     }
-                    httpClient.newBuilder()
+                    val call = httpClient.newBuilder()
                         .connectTimeout(15, TimeUnit.SECONDS)
                         .readTimeout(30, TimeUnit.SECONDS).build()
-                        .newCall(reqBuilder.build()).execute().use { r ->
+                        .newCall(reqBuilder.build())
+                    modelListCall = call
+                    call.execute().use { r ->
                             val text = SharedHttp.limitedTruncate(r, 2 * 1024 * 1024)
                             if (!r.isSuccessful) {
                                 result = if ((r.code == 401 || r.code == 403) &&
@@ -4425,6 +4544,11 @@ class MainActivity : ComponentActivity() {
                     result = "失败：网络不通或地址不对"
                 }
                 runOnUiThread {
+                    // 代次/地址/密钥变了：旧列表不回写（防切配置后串列表）
+                    if (listGen != modelListGen ||
+                        base.trim() != b || key.trim() != k)
+                        return@runOnUiThread
+                    modelListCall = null
                     modelListBusy = false; modelList = fetched
                     modelContexts = fetchedContexts
                     modelTestResult = result
@@ -4939,6 +5063,7 @@ class MainActivity : ComponentActivity() {
 
         // 原 App 里每轮重组现算；改 getter 后由读取处订阅状态，值不变
         val statusText: String get() = when {
+            callActive -> callStatus.ifBlank { "通话中" }
             pending != null -> activity
             busy -> activity
             cloudBusy -> "正在备份/恢复…"
@@ -4955,6 +5080,37 @@ class MainActivity : ComponentActivity() {
     @Composable
     private fun initLaunchersAndEffects(s: AppState) {
         with(s) {
+            // 草稿/分区 rememberSaveable：旋转/进程重建后恢复输入与所在分区
+            // （密钥不进保存状态；超长草稿不存，防保存包过大）
+            var savedInput by rememberSaveable { mutableStateOf<String?>(null) }
+            var savedPeerInput by rememberSaveable { mutableStateOf<String?>(null) }
+            var savedSection by rememberSaveable { mutableStateOf<String?>(null) }
+            var savedZone by rememberSaveable { mutableStateOf<String?>(null) }
+            var savedDraft by rememberSaveable {
+                mutableStateOf<String?>(null) }
+            LaunchedEffect(Unit) {
+                savedInput?.let { if (input.isEmpty()) input = it }
+                savedPeerInput?.let { if (peerInput.isEmpty()) peerInput = it }
+                savedSection?.let { settingsSection = it }
+                savedZone?.let { if (it == "chat" || it == "work") zone = it }
+                savedDraft?.let { raw ->
+                    val d = raw.split("\u0001")
+                    if (draftName.isEmpty() && d.size >= 4) {
+                        draftName = d[0]; draftBase = d[1]
+                        draftModel = d[2]; draftVoice = d[3]
+                    }
+                }
+            }
+            LaunchedEffect(input) {
+                savedInput = input.takeIf { it.length <= 20_000 } }
+            LaunchedEffect(peerInput) {
+                savedPeerInput = peerInput.takeIf { it.length <= 20_000 } }
+            LaunchedEffect(settingsSection) { savedSection = settingsSection }
+            LaunchedEffect(zone) { savedZone = zone }
+            LaunchedEffect(draftName, draftBase, draftModel, draftVoice) {
+                savedDraft = listOf(draftName, draftBase, draftModel,
+                    draftVoice).joinToString("\u0001")
+            }
             micPermission = rememberLauncherForActivityResult(
                 ActivityResultContracts.RequestPermission()
             ) { granted ->
@@ -5410,6 +5566,16 @@ class MainActivity : ComponentActivity() {
                                 "，已保存"
                         else "\n保存后回读对不上，未确认导入成功，重新导入一次"
                         BuiltinPlugins.registerAll(this@MainActivity, 145)
+                        // 批量导入默认禁用：新代码没看过不自动启用，
+                        // 覆盖旧插件同样先禁用，看过再开
+                        outcome.plugins.forEach { cp ->
+                            PluginRegistry.setEnabled(cp.id, false)
+                            store.setPluginDisabled(cp.id, true)
+                            store.setPluginRemoved(cp.id, false)
+                        }
+                        if (outcome.plugins.isNotEmpty())
+                            saveNote += "；导入的插件已默认禁用，" +
+                                "去脚本与包看过代码再启用"
                     } else if (outcome.plugins.isNotEmpty()) {
                         saveNote = "\n" +
                             PluginFileIo.mergeReport(existing, outcome) +
@@ -5562,6 +5728,7 @@ class MainActivity : ComponentActivity() {
             // 底部唤醒窗答完会把一问一答存进历史：回前台时补进来，
             // 不然主界面拿旧列表存盘会把唤醒那轮覆盖掉
             LaunchedEffect(resumeTick) {
+                if (resumeTick > 0) nodeServerOn = NodeServer.running
                 if (resumeTick > 0 && !busy && pending == null) {
                     val h = store.loadHistory()
                     if (h.size > msgs.size) msgs = h
@@ -6258,19 +6425,23 @@ class MainActivity : ComponentActivity() {
         with(s) {
             SectionCard("版本与更新", "") {
             Row(verticalAlignment = Alignment.CenterVertically) {
-            Text("Aperio v0.53.103（178）", color = Ink, fontSize = 15.sp,
+            Text("Aperio " + appVersionText(), color = Ink, fontSize = 15.sp,
                 modifier = Modifier.weight(1f))
-            Text(if (updateChecking) "检查中…" else "检查更新",
+            Text(if (updateChecking) "停止" else "检查更新",
                 color = if (updateChecking) SubInk else Accent,
                 fontSize = 14.sp,
                 modifier = Modifier.clickable {
                     if (updateChecking) {
-                        notice = "正在检查更新，等这次完再点"
+                        updateGen++; updateChecking = false
+                        updateStatus = "已停止等待检查更新" +
+                            "（后台下载可能继续，完成不自动安装）"
+                        notice = updateStatus
                         return@clickable
                     }
                     // 增量更新：清单对得上只下差分包合成本地装，
                     // 对不上自动整包；进度同时写卡片状态行和
                     // notice 胶囊，点了立刻有反应，不再像没点
+                    val updGen = ++updateGen
                     updateChecking = true
                     updateStatus = "正在检查更新…"
                     notice = "正在检查更新…"
@@ -6281,7 +6452,9 @@ class MainActivity : ComponentActivity() {
                             Updater.checkAndDownload(
                                 this@MainActivity) { msg ->
                                 runOnUiThread {
-                                    updateStatus = msg; notice = msg
+                                    if (updGen == updateGen) {
+                                        updateStatus = msg; notice = msg
+                                    }
                                 }
                             }
                         } catch (e: Exception) {
@@ -6290,6 +6463,7 @@ class MainActivity : ComponentActivity() {
                                     (e.message ?: e.javaClass.simpleName))
                         }
                         runOnUiThread {
+                            if (updGen != updateGen) return@runOnUiThread
                             updateChecking = false
                             val text = when (result) {
                                 is Updater.Result.Latest ->
@@ -6786,15 +6960,13 @@ class MainActivity : ComponentActivity() {
                                     optionChip("内置终端", terminalMode == "builtin") {
                                         terminalMode = "builtin"
                                         store.terminalMode = "builtin"
-                                        terminalTestResult = ""
                                     }
                                     if (termuxInstalled) {
                                         optionChip("Termux（可选）",
                                             terminalMode == "termux") {
                                             terminalMode = "termux"
                                             store.terminalMode = "termux"
-                                            terminalTestResult = ""
-                                        }
+                                            }
                                     }
                                 }
                                 if (!termuxInstalled) {
@@ -6941,7 +7113,7 @@ class MainActivity : ComponentActivity() {
                                             "不弹窗"
                                     })
                             }
-                            var wakeOn by remember { mutableStateOf(
+                            var wakeOn by remember(resumeTick) { mutableStateOf(
                                 com.xlm.aperiolite.voice.WakeService.running ||
                                     PermissionGuard.wakeDesired(this@MainActivity)) }
                             Row(verticalAlignment = Alignment.CenterVertically) {
@@ -6971,7 +7143,7 @@ class MainActivity : ComponentActivity() {
                             wakeSensitivityRow(s)
                             // 待命听声时系统会一直显示麦克风指示点，先说清
                             // 不是偷听；通知栏「暂停唤醒」不用进应用就能关
-                            Text("待命时会显示麦克风指示点，通知栏可暂停唤醒",
+                            Text("在线识别要联网；待命显示麦克风指示点，通知栏可暂停",
                                 color = SubInk, fontSize = 12.sp)
                             // Android 14 起全屏通知要手动授予：没开锁屏唤醒
                             // 可能弹不出来，给直达系统设置页的入口，回前台自动重检
@@ -7064,7 +7236,7 @@ class MainActivity : ComponentActivity() {
                                 Text("悬浮窗", color = Ink, fontSize = 15.sp,
                                     modifier = Modifier.weight(1f))
                                 if (OverlayReserve.canDraw(this@MainActivity)) {
-                                    var dotOn by remember {
+                                    var dotOn by remember(resumeTick) {
                                         mutableStateOf(FloatingDotService.running ||
                                             PermissionGuard.floatingDesired(
                                                 this@MainActivity))
@@ -9805,6 +9977,7 @@ class MainActivity : ComponentActivity() {
                                 factory = { ctx ->
                                     WebView(ctx).apply {
                                         settings.javaScriptEnabled = true
+                                        settings.allowFileAccess = false
                                         settings.domStorageEnabled = true
                                         settings.loadWithOverviewMode = true
                                         settings.useWideViewPort = true
@@ -9883,6 +10056,7 @@ class MainActivity : ComponentActivity() {
                             Modifier.verticalScroll(rememberScrollState()).padding(22.dp),
                             verticalArrangement = Arrangement.spacedBy(9.dp)
                         ) {
+                            noticeInDialog(s)
                             // 选模型弹窗：标题与供应商胶囊
                             val modelMenuHeader: @Composable ColumnScope.() -> Unit = {
                             Row(verticalAlignment = Alignment.CenterVertically) {
@@ -11234,46 +11408,6 @@ class MainActivity : ComponentActivity() {
                 }
             }
             }
-            // 加号菜单
-            val dialogAttach: @Composable () -> Unit = {
-
-            // 加号菜单：相机/照片/文件
-            if (showAttach) {
-                Dialog(onDismissRequest = { showAttach = false }) {
-                    Surface(shape = RoundedCornerShape(28.dp), color = Color.White,
-                        modifier = Modifier.widthIn(max = 560.dp)) {
-                        Column(
-                            Modifier.padding(22.dp),
-                            verticalArrangement = Arrangement.spacedBy(10.dp)
-                        ) {
-                            Text("添加", color = Ink, fontSize = 18.sp,
-                                fontWeight = FontWeight.Bold)
-                            listOf("◎ 相机", "▣ 照片", "▶ 视频", "▤ 文件").forEach { label ->
-                                Text(label, color = Ink, fontSize = 16.sp,
-                                    modifier = Modifier.fillMaxWidth().clickable {
-                                        showAttach = false
-                                        when (label) {
-                                            "◎ 相机" -> launchCamera()
-                                            "▣ 照片" -> runCatching {
-                                                photoLauncher.launch(arrayOf("image/*"))
-                                            }.onFailure { notice = "打不开相册选择器" }
-                                            "▶ 视频" -> runCatching {
-                                                videoLauncher.launch(arrayOf("video/*"))
-                                            }.onFailure { notice = "打不开视频选择器" }
-                                            else -> runCatching {
-                                                fileLauncher.launch(arrayOf("*/*"))
-                                            }.onFailure { notice = "打不开文件选择器" }
-                                        }
-                                    }.padding(vertical = 10.dp))
-                            }
-                            Text("取消", color = SubInk, fontSize = 14.sp,
-                                modifier = Modifier.clickable { showAttach = false }
-                                    .padding(vertical = 4.dp))
-                        }
-                    }
-                }
-            }
-            }
             // 超长上下文处理选择
             val dialogContextLimit: @Composable () -> Unit = {
 
@@ -11536,7 +11670,6 @@ class MainActivity : ComponentActivity() {
             dialogFavorites()
             dialogMessageActions()
             dialogAppearanceCrop()
-            dialogAttach()
             dialogContextLimit()
             dialogPendingConfirm()
             dialogOnboarding()
@@ -11709,6 +11842,22 @@ class MainActivity : ComponentActivity() {
         }
     }
 
+    /** Dialog 内 notice 共用条：弹窗是独立窗口，主界面胶囊被挡住，
+     *  主要弹窗（模型窗/顶胶囊选模型）顶部共用这一条，点一下关。 */
+    @Composable
+    private fun noticeInDialog(s: AppState) {
+        with(s) {
+            if (notice.isNotEmpty()) {
+                Text(notice, color = Color.White, fontSize = 13.sp,
+                    modifier = Modifier.fillMaxWidth()
+                        .clip(RoundedCornerShape(14.dp))
+                        .background(Color(0xE62E3A4A))
+                        .clickable { notice = "" }
+                        .padding(horizontal = 14.dp, vertical = 9.dp))
+            }
+        }
+    }
+
     // 模型页流光玻璃窗口：供应商/模型/参数/本地模型分窗口，
     // 主页面只留当前摘要和供应商入口，不再把所有配置塞一页翻。
     // 窗口外壳：半透明流光渐变 + 细白边 + 大圆角，内容区自己滚动。
@@ -11846,15 +11995,18 @@ class MainActivity : ComponentActivity() {
                             fontWeight = FontWeight.Bold)
                     }
                     OutlinedButton(
-                        onClick = { testModelConfig() },
-                        enabled = modelTestBusyId.isEmpty(),
+                        onClick = {
+                            if (modelTestBusyId.isNotEmpty()) stopModelTest()
+                            else testModelConfig()
+                        },
+                        enabled = true,
                         shape = RoundedCornerShape(14.dp),
                         modifier = Modifier.weight(1f).heightIn(min = 40.dp),
                         contentPadding = PaddingValues(
                             horizontal = 8.dp, vertical = 4.dp)
                     ) {
-                        Text(if (modelTestBusyId == currentProfileId)
-                            "检测中…" else "◎ 测能力",
+                        Text(if (modelTestBusyId.isNotEmpty())
+                            "停止检测" else "◎ 测能力",
                             color = Accent, fontSize = 14.sp,
                             fontWeight = FontWeight.Bold)
                     }
@@ -11969,6 +12121,7 @@ class MainActivity : ComponentActivity() {
                 subtitle = "点「切换」激活，参数点「编辑」进窗口改",
                 onClose = { modelProviderWindow = null }
             ) {
+                noticeInDialog(s)
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     Button(
                         onClick = {
@@ -11999,15 +12152,18 @@ class MainActivity : ComponentActivity() {
                             fontWeight = FontWeight.Bold)
                     }
                     OutlinedButton(
-                        onClick = { testAllModelConfigs(list) },
-                        enabled = modelTestBusyId.isEmpty(),
+                        onClick = {
+                            if (modelTestBusyId.isNotEmpty()) stopModelTest()
+                            else testAllModelConfigs(list)
+                        },
+                        enabled = true,
                         shape = RoundedCornerShape(14.dp),
                         modifier = Modifier.weight(1f).heightIn(min = 40.dp),
                         contentPadding = PaddingValues(
                             horizontal = 8.dp, vertical = 4.dp)
                     ) {
                         Text(if (modelTestBusyId.isNotEmpty())
-                            "测试中…" else "◎ 测试全部",
+                            "停止测试" else "◎ 测试全部",
                             color = Accent, fontSize = 14.sp,
                             fontWeight = FontWeight.Bold)
                     }
@@ -12163,11 +12319,14 @@ class MainActivity : ComponentActivity() {
                                         vertical = 6.dp))
                             }
                             Text(if (modelTestBusyId == prof.id)
-                                "检测中…" else "测能力",
+                                "停止" else "测能力",
                                 color = Accent, fontSize = 14.sp,
                                 modifier = Modifier.clickable {
-                                    if (modelTestBusyId.isEmpty())
+                                    if (modelTestBusyId == prof.id)
+                                        stopModelTest()
+                                    else if (modelTestBusyId.isEmpty())
                                         testModelConfig(prof)
+                                    else notice = "正在检测另一个模型，先点停止"
                                 }.padding(horizontal = 9.dp, vertical = 6.dp))
                             Text("编辑", color = Accent, fontSize = 14.sp,
                                 modifier = Modifier.clickable {
@@ -12229,7 +12388,7 @@ class MainActivity : ComponentActivity() {
                 subtitle = model.ifBlank { "未填模型" } + " · " +
                     ModelPresets.providerOf(profileName, base),
                 onClose = { closeModelEditWindow() }
-            ) { content() }
+            ) { noticeInDialog(s); content() }
         }
     }
 
@@ -12244,7 +12403,7 @@ class MainActivity : ComponentActivity() {
                 title = "本地模型",
                 subtitle = "下载后断网可用 · 不支持工具调用",
                 onClose = { showLocalModelWindow = false }
-            ) { content() }
+            ) { noticeInDialog(s); content() }
         }
     }
 
@@ -12276,9 +12435,7 @@ class MainActivity : ComponentActivity() {
                                 },
                                 color = Ink, fontSize = 22.sp, fontWeight = FontWeight.Bold)
                             // 设置列表式：一行一项、分组清楚、点进子页
-                            if (settingsSection != "settings" &&
-                                settingsSection != "model" &&
-                                settingsSection != "device") {
+                            if (settingsSection != "settings") {
                                 Text("‹ 设置", color = Accent, fontSize = 15.sp,
                                     fontWeight = FontWeight.Bold,
                                     modifier = Modifier.clickable {
@@ -12311,7 +12468,7 @@ class MainActivity : ComponentActivity() {
                                     ),
                                     "其他" to listOf(
                                         Triple("log", "日志", ""),
-                                        Triple("about", "关于", "v0.53.103")
+                                        Triple("about", "关于", appVersionText())
                                     )
                                 ).forEach { (group, rows) ->
                                   androidx.compose.runtime.key(group) {
@@ -12395,7 +12552,7 @@ class MainActivity : ComponentActivity() {
                             Column(verticalArrangement =
                                 Arrangement.spacedBy(6.dp)) {
                             CompactModelField("接口地址（OpenAI 兼容）", base,
-                                { base = it; stopModelAvailCheck()
+                                { base = it; cancelModelListFetch(); stopModelAvailCheck()
                                     modelList = emptyList()
                                     modelContexts = emptyMap()
                                     showModelListWindow = false
@@ -12403,7 +12560,7 @@ class MainActivity : ComponentActivity() {
                                     modelTestResult = "" },
                                 placeholder = "https://…")
                             CompactModelField("API 密钥（加密存）", key,
-                                { key = it; stopModelAvailCheck()
+                                { key = it; cancelModelListFetch(); stopModelAvailCheck()
                                     modelList = emptyList()
                                     modelContexts = emptyMap()
                                     showModelListWindow = false
@@ -12415,11 +12572,16 @@ class MainActivity : ComponentActivity() {
                             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                                 Button(
                                     onClick = {
-                                        showModelListWindow = true
-                                        if (modelList.isEmpty())
-                                            fetchModelList()
+                                        if (modelListBusy) {
+                                            cancelModelListFetch()
+                                            modelTestResult = "已停止拉取模型列表"
+                                        } else {
+                                            showModelListWindow = true
+                                            if (modelList.isEmpty())
+                                                fetchModelList()
+                                        }
                                     },
-                                    enabled = !modelListBusy,
+                                    enabled = true,
                                     colors = ButtonDefaults.buttonColors(
                                         containerColor = Accent),
                                     shape = RoundedCornerShape(14.dp),
@@ -12428,7 +12590,7 @@ class MainActivity : ComponentActivity() {
                                     contentPadding = PaddingValues(
                                         horizontal = 8.dp, vertical = 4.dp)
                                 ) {
-                                    Text(if (modelListBusy) "拉取中…"
+                                    Text(if (modelListBusy) "停止拉取"
                                         else if (modelList.isNotEmpty())
                                             "① 选择模型"
                                         else "① 拉取模型列表",
@@ -12437,17 +12599,20 @@ class MainActivity : ComponentActivity() {
                                         maxLines = 1)
                                 }
                                 OutlinedButton(
-                                    onClick = { testModelConfig() },
-                                    enabled = modelTestBusyId.isEmpty(),
+                                    onClick = {
+                                        if (modelTestBusyId.isNotEmpty())
+                                            stopModelTest()
+                                        else testModelConfig()
+                                    },
+                                    enabled = true,
                                     shape = RoundedCornerShape(14.dp),
                                     modifier = Modifier.weight(1f)
                                         .heightIn(min = 42.dp),
                                     contentPadding = PaddingValues(
                                         horizontal = 8.dp, vertical = 4.dp)
                                 ) {
-                                    Text(if (modelTestBusyId ==
-                                            currentProfileId)
-                                        "检测中…" else "② 检测能力",
+                                    Text(if (modelTestBusyId.isNotEmpty())
+                                        "停止检测" else "② 检测能力",
                                         color = Accent, fontSize = 15.sp,
                                         fontWeight = FontWeight.Bold,
                                         maxLines = 1)
@@ -12904,6 +13069,14 @@ class MainActivity : ComponentActivity() {
                                     if (localBusyId == info.id) {
                                         Text("下载中 " + localProgress + "%",
                                             color = Accent, fontSize = 13.sp)
+                                        Text("停止", color = Coral,
+                                            fontSize = 13.sp,
+                                            modifier = Modifier.clickable {
+                                                localDownloadGen++
+                                                localBusyId = ""
+                                                notice = "已停止等待下载" +
+                                                    "（后台可能继续，下完不自动选用）"
+                                            }.padding(8.dp))
                                     } else if (!has) {
                                         Text("下载", color = Accent, fontSize = 14.sp,
                                             modifier = Modifier.clickable {
@@ -12912,15 +13085,23 @@ class MainActivity : ComponentActivity() {
                                                 } else {
                                                     localBusyId = info.id
                                                     localProgress = 0
+                                                    val dlGen = ++localDownloadGen
                                                     LocalModels.download(
                                                         this@MainActivity, info,
                                                         onProgress = { pct ->
                                                             runOnUiThread {
-                                                                localProgress = pct
+                                                                if (dlGen ==
+                                                                    localDownloadGen)
+                                                                    localProgress = pct
                                                             }
                                                         },
                                                         onDone = { r ->
                                                             runOnUiThread {
+                                                                if (dlGen !=
+                                                                    localDownloadGen) {
+                                                                    localTick++
+                                                                    return@runOnUiThread
+                                                                }
                                                                 localBusyId = ""
                                                                 localTick++
                                                                 notice = if (r == "成功")
@@ -13473,8 +13654,12 @@ class MainActivity : ComponentActivity() {
                             }
                             }
             }
+                        val settingsScroll = remember(settingsSection) {
+                            androidx.compose.foundation.ScrollState(0)
+                        }
                         Column(
-                            Modifier.fillMaxSize().verticalScroll(rememberScrollState()),
+                            Modifier.fillMaxSize()
+                                .verticalScroll(settingsScroll),
                             verticalArrangement = Arrangement.spacedBy(8.dp)
                         ) {
                             settingsHeader()
@@ -13937,6 +14122,16 @@ class MainActivity : ComponentActivity() {
                             imeAction = ImeAction.Send),
                         keyboardActions = KeyboardActions(
                             onSend = { sendPeerChat() }))
+                    if (peerBusy) {
+                        OutlinedButton(onClick = { stopPeerWait() },
+                            shape = RoundedCornerShape(999.dp),
+                            modifier = Modifier.heightIn(min = 48.dp),
+                            contentPadding = PaddingValues(
+                                horizontal = 14.dp, vertical = 6.dp)) {
+                            Text("停止等待", color = Coral,
+                                fontWeight = FontWeight.Bold)
+                        }
+                    }
                     Button(onClick = { sendPeerChat() },
                         enabled = !peerBusy && (peerInput.isNotBlank() ||
                             (isMuse && (pendingAttachData.isNotEmpty() ||
@@ -14206,6 +14401,21 @@ class MainActivity : ComponentActivity() {
                                             showSettings = false; showSidebar = false
                                             showZoneChooser = false
                                         }.padding(horizontal = 12.dp, vertical = 8.dp))
+                        }
+                      }
+                      if (workPages.size > 8) {
+                        item {
+                            Text("查看全部工作页（" + workPages.size + "）›",
+                                color = Accent, fontSize = 14.sp,
+                                fontWeight = FontWeight.Bold,
+                                modifier = Modifier.fillMaxWidth()
+                                    .clip(RoundedCornerShape(14.dp))
+                                    .background(Color.White.copy(alpha = 0.55f))
+                                    .clickable {
+                                        showSidebar = false
+                                        showWorkList = true
+                                    }.padding(horizontal = 12.dp,
+                                        vertical = 10.dp))
                         }
                       }
                       item {
@@ -14496,6 +14706,21 @@ class MainActivity : ComponentActivity() {
     private fun mainRoot(s: AppState) {
         with(s) {
             MaterialTheme {
+              // 系统返回分层：侧栏→peer→设置子页→设置→通话→工作页→工作区；
+              // 都没有才退出。Muse 网页历史的 BackHandler 在舞台内后注册优先。
+              val backLayer = auditBackLayer(showSidebar, peerChat,
+                  showSettings, settingsSection, callActive, zone, openWorkId)
+              BackHandler(enabled = backLayer.isNotEmpty()) {
+                  when (backLayer) {
+                      "sidebar" -> showSidebar = false
+                      "peer" -> peerChat = null
+                      "settingsSection" -> settingsSection = "settings"
+                      "settings" -> { showSettings = false; peerChat = null }
+                      "call" -> endCall()
+                      "workPage" -> openWorkId = null
+                      "workZone" -> zone = "chat"
+                  }
+              }
               // 平板铺满整宽（不缩成手机窄栏），只加边距和列数；横屏矮屏收起大标题不挤台面
               BoxWithConstraints(
                   Modifier.fillMaxSize()
@@ -14592,7 +14817,16 @@ class MainActivity : ComponentActivity() {
                             // 上限未知只画灰环不编；点胶囊看详情
                             ContextRing(contextRatio, contextUsageText)
                             Spacer(Modifier.width(8.dp))
-                            Text(if (useMuse)
+                            if (busy || pending != null || callActive) {
+                                CircularProgressIndicator(
+                                    modifier = Modifier.size(14.dp),
+                                    color = Accent, strokeWidth = 2.dp)
+                                Spacer(Modifier.width(6.dp))
+                            }
+                            // 忙碌/通话时进度优先：状态放最前，不被模型名挤掉
+                            Text(if (busy || pending != null || callActive)
+                                "Aperio · " + statusText
+                                else if (useMuse)
                                 "Aperio · Muse 网页 · " + statusText
                                 else if (useLocal)
                                 "Aperio · 本地 " + localName.ifBlank { "模型" } +
@@ -14618,10 +14852,15 @@ class MainActivity : ComponentActivity() {
                             Box(
                                 Modifier.clip(RoundedCornerShape(999.dp))
                                     .background(Color.White.copy(alpha = 0.85f))
-                                    .semantics { contentDescription = "实时通话" }
-                                    .clickable { startCall() }
+                                    .semantics { contentDescription =
+                                        if (callActive) "挂断通话" else "实时通话" }
+                                    .clickable {
+                                        if (callActive) endCall()
+                                        else startCall()
+                                    }
                                     .padding(horizontal = 14.dp, vertical = 6.dp)
-                            ) { Text("📞 通话", color = Ink, fontSize = 13.sp) }
+                            ) { Text(if (callActive) "📞 通话中·挂断"
+                                else "📞 通话", color = Ink, fontSize = 13.sp) }
                         }
                     }
                     if (!showSettings) {
@@ -14868,7 +15107,8 @@ class MainActivity : ComponentActivity() {
                                                 trace = streamingTrace),
                                             chatFontScale,
                                             avatarBitmap = avatarBmp,
-                                            userAvatarBitmap = userAvatarBmp)
+                                            userAvatarBitmap = userAvatarBmp,
+                                            live = true)
                                     }
                                 }
                             }
@@ -15238,11 +15478,12 @@ class MainActivity : ComponentActivity() {
                 // 按长度自动消失，点一下立刻关，进度更新会续时。
                 if (notice.isNotEmpty()) {
                     val shownNotice = notice
-                    LaunchedEffect(shownNotice) {
+                    val shownSeq = noticeSeq
+                    LaunchedEffect(shownSeq) {
                         kotlinx.coroutines.delay(
                             (6000L + shownNotice.length * 80L)
                                 .coerceAtMost(15000L))
-                        if (notice == shownNotice) notice = ""
+                        if (noticeSeq == shownSeq) notice = ""
                     }
                     Box(
                         Modifier.align(Alignment.TopCenter)
@@ -16081,6 +16322,9 @@ class MainActivity : ComponentActivity() {
     private fun TimelineMsg(m: Msg, fontScale: Float = 1f,
         avatarBitmap: androidx.compose.ui.graphics.ImageBitmap? = null,
         userAvatarBitmap: androidx.compose.ui.graphics.ImageBitmap? = null,
+        // live=正在回复的流式气泡：过程摘要的用时要实时走秒，
+        // 不能只算首末步时间差（等模型时没有新步，秒数会定死）
+        live: Boolean = false,
         selected: Boolean = false,
         index: Int = -1,
         onClick: ((Int) -> Unit)? = null,
@@ -16251,9 +16495,18 @@ class MainActivity : ComponentActivity() {
                                 "HH:mm:ss", java.util.Locale.CHINA)
                                 .format(java.util.Date(m.at))
                         }
-                        val durMs = if (steps.size >= 2)
-                            (steps.last().first - steps.first().first)
-                                .coerceAtLeast(0L) else 0L
+                        // 正在回复时每 100ms 刷一次当前时刻，
+                        // 用时 = 现在 - 第一步，秒数实时走；
+                        // liveNow 只在下面摘要 Row 里读，重组只限那一行
+                        var liveNow by remember(firstAt) {
+                            mutableStateOf(System.currentTimeMillis()) }
+                        if (live && steps.isNotEmpty())
+                            LaunchedEffect(firstAt) {
+                                while (true) {
+                                    liveNow = System.currentTimeMillis()
+                                    kotlinx.coroutines.delay(100L)
+                                }
+                            }
                         Spacer(Modifier.height(7.dp))
                         Row(
                             Modifier.clip(RoundedCornerShape(999.dp))
@@ -16264,12 +16517,21 @@ class MainActivity : ComponentActivity() {
                                 .padding(horizontal = 10.dp, vertical = 5.dp),
                             verticalAlignment = Alignment.CenterVertically
                         ) {
+                            val durMs = when {
+                                live && steps.isNotEmpty() ->
+                                    (liveNow - firstAt).coerceAtLeast(0L)
+                                steps.size >= 2 ->
+                                    (steps.last().first -
+                                        steps.first().first)
+                                        .coerceAtLeast(0L)
+                                else -> 0L
+                            }
                             Text(
                                 (if (clock.isEmpty()) "" else "🕐 " + clock) +
                                     if (steps.isEmpty()) ""
                                     else (if (clock.isEmpty()) "" else " · ") +
                                         "过程 " + steps.size + " 步" +
-                                        if (durMs > 0L) " · 用时 " +
+                                        if (durMs > 0L || live) " · 用时 " +
                                             formatTraceDuration(durMs) else "",
                                 color = SubInk, fontSize = 12.sp)
                             if (steps.isNotEmpty()) Text(
@@ -16506,6 +16768,7 @@ class MainActivity : ComponentActivity() {
             var localHold = true
             val localLastUser = history.lastOrNull {
                 it.role == "user" }?.text.orEmpty()
+            var localTooLong = false
             fun flushLocal() {
                 if (localPending.isEmpty() || localFake) return
                 val text = localPending.toString()
@@ -16516,7 +16779,9 @@ class MainActivity : ComponentActivity() {
             }
             LocalEngine.chat(store.localModelPath, cleanHistory, system,
                 onChunk = { chunk ->
-                    localFull.append(chunk)
+                    if (localFull.length > AUDIT_MAX_STREAM_CHARS)
+                        localTooLong = true
+                    else localFull.append(chunk)
                     if (!localFake && FakeToolCallGuard.looksLike(
                             localFull.toString(), localLastUser)) {
                         localFake = true
@@ -16543,11 +16808,20 @@ class MainActivity : ComponentActivity() {
                     }
                 },
                 onDone = {
-                    if (localFake) {
+                    if (localTooLong) {
+                        flushLocal()
+                        runOnUiThread {
+                            if (gen == streamGen) {
+                                onChunk("\n\n（回复超过长度上限，已停止接收）")
+                                onDone()
+                            }
+                        }
+                    } else if (localFake) {
                         val correction = if (localEmitted)
                             "\n\n更正：上一段只是把工具写成文字，" +
                                 "没有真正执行，也没有拿到结果。"
-                        else FakeToolCallGuard.replacement
+                        else FakeToolCallGuard.replacementFor(
+                            localFull.toString())
                         runOnUiThread {
                             if (gen == streamGen) {
                                 onChunk(correction); onDone()
@@ -16570,8 +16844,9 @@ class MainActivity : ComponentActivity() {
                 (chatProfile?.profile?.name ?: store.profileName) + "）"); return
         }
         if (effModel.isBlank()) { onErr("请先在模型配置填模型名"); return }
-        if (!effBase.startsWith("https://")) {
-            onErr("接口地址要以 https:// 开头（加密连接），请在模型配置检查"); return
+        // https 混淆地址（https://a@b 等）用 HostGuard 拦，密钥不发
+        if (!HostGuard.requireHttpsForKey(effBase, effKey)) {
+            onErr(HostGuard.KEY_NOT_SENT_TEXT + "，请在模型配置检查"); return
         }
         val gen = ++streamGen
         // 自动判断：支持/未知带工具，纯聊天不带；未知模型报错说不支持就自动关重试一次并记住。
@@ -16796,7 +17071,8 @@ class MainActivity : ComponentActivity() {
                             .map { calls.optJSONObject(it).toolCallParts() }
                             .filter { it.first.isNotEmpty() }
                         else emptyList()
-                    if (toolCalls.isNotEmpty() && chatProfile == null)
+                    if (toolCalls.isNotEmpty() && withTools &&
+                        chatProfile == null)
                         store.learnToolSupport(true)
                     // 带真工具结果汇总时模型复述「已删除 N 个」是
                     // 真的，不按假声称拦（传豁免标记给检测）
@@ -16808,6 +17084,18 @@ class MainActivity : ComponentActivity() {
                         if (gen != streamGen) return@runOnUiThread
                         when {
                             Stop.stopped || c.isCanceled() -> onDone()
+                            toolCalls.isNotEmpty() &&
+                                !auditToolCallsExecutable(withTools,
+                                    toolCalls.size) -> onErr(
+                                "本轮没带工具，模型却返回了 tool_calls，" +
+                                    "未执行；需要办事请切换支持工具的模型" +
+                                    "或说直达触发词")
+                            toolCalls.any {
+                                auditToolArgTooLong(it.second) } -> onErr(
+                                "模型返回的工具参数超过 " +
+                                    AUDIT_MAX_TOOL_ARG_CHARS +
+                                    " 字上限，未截断、未执行；" +
+                                    "把要求拆小一点再试")
                             toolCalls.isNotEmpty() -> {
                                 // 带 tool_calls 的前言含完成式是
                                 // 预先假报，丢弃不上屏
@@ -16826,7 +17114,7 @@ class MainActivity : ComponentActivity() {
                                 } ?: "模型没返回内容，换个说法或检查模型配置")
                             FakeToolCallGuard.looksLike(content,
                                 lastUser, allowClaim = summaryMode) ->
-                                onChunk(FakeToolCallGuard.replacement)
+                                onChunk(FakeToolCallGuard.replacementFor(content))
                             else -> { onChunk(content); onDone() }
                         }
                     }
@@ -16839,6 +17127,9 @@ class MainActivity : ComponentActivity() {
                 // index；LinkedHashMap 保持到达顺序即执行顺序
                 val streamCallNames = mutableMapOf<String, String>()
                 val streamCallArgs = mutableMapOf<String, StringBuilder>()
+                val streamCallArgsOverflow = mutableSetOf<String>()
+                val streamStartedAt = System.currentTimeMillis()
+                var streamLimitError = ""
                 val nativeCalls = mutableListOf<Pair<String, String>>()
                 // 片段合并：50~140ms 一批再抛给界面，所有调用路径
                 // （聊天/工作/通话/浮窗）都不再逐 token 换整个列表；
@@ -16875,7 +17166,18 @@ class MainActivity : ComponentActivity() {
                 try {
                     r.body?.source()?.let { src ->
                         while (!src.exhausted() && !Stop.stopped && gen == streamGen) {
+                            if (System.currentTimeMillis() - streamStartedAt >
+                                AUDIT_MAX_STREAM_MS) {
+                                streamLimitError = "回复超过时长上限（10 分钟），" +
+                                    "已停止接收，未执行工具"
+                                break
+                            }
                             val line = src.readUtf8Line() ?: break
+                            if (line.length > 1024 * 1024) {
+                                streamLimitError = "模型返回单行数据过大，" +
+                                    "已停止接收，未执行工具"
+                                break
+                            }
                             if (!line.startsWith("data:")) {
                                 if (line.isNotBlank() &&
                                     rawJson.length < 2 * 1024 * 1024)
@@ -16901,6 +17203,14 @@ class MainActivity : ComponentActivity() {
                                 val content = nativeParsed?.text
                                     ?: delta?.opt("content") as? String ?: ""
                                 if (content.isNotEmpty()) {
+                                    if (fullReply.length + content.length >
+                                        AUDIT_MAX_STREAM_CHARS) {
+                                        streamLimitError =
+                                            "回复超过长度上限（" +
+                                                AUDIT_MAX_STREAM_CHARS +
+                                                " 字），已停止接收，未执行工具"
+                                        break
+                                    }
                                     fullReply.append(content)
                                     // 假调用检测每攒 32 字查一次（结束再
                                     // 全查兜底）：以前逐 token 对尾巴
@@ -17008,7 +17318,13 @@ class MainActivity : ComponentActivity() {
                                         // 拼上，累积整段就替换不重复拼
                                         val curArgs = argsBuf.toString()
                                         if (a.isNotEmpty() &&
-                                            argsBuf.length < 16000) when {
+                                            argsBuf.length + a.length >
+                                                AUDIT_MAX_TOOL_ARG_CHARS &&
+                                            !a.startsWith(curArgs))
+                                            streamCallArgsOverflow += idx
+                                        if (a.isNotEmpty() &&
+                                            argsBuf.length <
+                                                AUDIT_MAX_TOOL_ARG_CHARS) when {
                                             curArgs.isEmpty() ->
                                                 argsBuf.append(a)
                                             a == curArgs ||
@@ -17102,9 +17418,12 @@ class MainActivity : ComponentActivity() {
                     fakeToolText = true
                 // 真 tool_calls 到了才算模型支持工具；带了 tools 却只回
                 // 假调用文字的未知模型，记住不支持，下次不再带工具试错。
-                if (toolCalls.isNotEmpty() && chatProfile == null) store.learnToolSupport(true)
+                if (toolCalls.isNotEmpty() && withTools &&
+                    chatProfile == null) store.learnToolSupport(true)
                 else if (fakeToolText && withTools && chatProfile == null &&
-                    toolVerdict == ModelToolSupport.Verdict.UNKNOWN)
+                    toolVerdict == ModelToolSupport.Verdict.UNKNOWN &&
+                    !FakeToolCallGuard.hasFalseToolScope(
+                        fullReply.toString()))
                     store.learnToolSupport(false)
                 if (toolCalls.isNotEmpty()) {
                     // 真调用已到：假文字前言扣下不展示，正常前言照常上屏
@@ -17113,10 +17432,11 @@ class MainActivity : ComponentActivity() {
                     pendingChunk.setLength(0)
                     if (!Stop.stopped && !c.isCanceled()) {
                         val correction = if (emittedChunk)
-                            "\n\n更正：上一段只是把工具写成文字，没有真正执行，" +
-                                "也没有拿到结果。请说直达触发词（如「搜索…」" +
-                                "「打开…」「查看附近的酒店」），或切换支持工具的模型。"
-                        else FakeToolCallGuard.replacement
+                            "\n\n更正：" +
+                                FakeToolCallGuard.replacementFor(
+                                    fullReply.toString())
+                        else FakeToolCallGuard.replacementFor(
+                            fullReply.toString())
                         runOnUiThread {
                             if (gen == streamGen) onChunk(correction)
                         }
@@ -17125,6 +17445,23 @@ class MainActivity : ComponentActivity() {
                 runOnUiThread {
                     if (gen == streamGen) when {
                         Stop.stopped || c.isCanceled() -> onDone()
+                        streamLimitError.isNotEmpty() -> {
+                            onChunk("\n\n（" + streamLimitError + "）")
+                            onDone()
+                        }
+                        toolCalls.isNotEmpty() &&
+                            !auditToolCallsExecutable(withTools,
+                                toolCalls.size) -> onErr(
+                            "本轮没带工具，模型却返回了 tool_calls，" +
+                                "未执行；需要办事请切换支持工具的模型" +
+                                "或说直达触发词")
+                        streamCallArgsOverflow.isNotEmpty() ||
+                            toolCalls.any {
+                                auditToolArgTooLong(it.second) } -> onErr(
+                            "模型返回的工具参数超过 " +
+                                AUDIT_MAX_TOOL_ARG_CHARS +
+                                " 字上限，未截断、未执行；" +
+                                "把要求拆小一点再试")
                         toolCalls.isNotEmpty() -> onToolCall(toolCalls)
                         nativeError.isNotBlank() &&
                             fullReply.isEmpty() -> onErr(nativeError)

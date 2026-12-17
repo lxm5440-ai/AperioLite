@@ -48,13 +48,14 @@ object WakeWordMatcher {
         var text = clean(heard)
         // 句首语气词不挡唤醒（「嗯小欧小欧」「喂小欧」）
         while (text.isNotEmpty() && text[0] in "嗯啊喂嘿") text = text.drop(1)
-        val (count, hasExact, rest) = consumeLeading(text)
-        // 连说两遍（原字/同音任意组合）算；原字一次也算
+        val (count, hasExact, _) = consumeLeading(text)
+        // 连说两遍（原字/同音任意组合）算；原字一次也算。
+        // 同音字单次绝不算——哪怕整句只有它（「小优」一个人名/
+        // 日常词就会误唤醒，与文件头原则一致；旧版 count==1 且
+        // 剩余为空就放行，把单次同音字也放了进来）。
         if (count >= 2 || (count == 1 && hasExact)) return true
         // 确认识别启动有延迟，第一个「小欧」常被吃掉，只听到尾巴。
-        // 整句只剩尾音形态且后面没别的话，多半是唤醒词残段，算唤醒；
-        // 「小优来了」这类后面带话的日常句仍不触发。
-        if (count == 1 && rest.isEmpty()) return true
+        // 只剩尾音形态（欧/欧小欧等，见下）才算唤醒残段。
         if (text in setOf("欧", "鸥", "欧欧", "鸥鸥", "欧小欧", "小欧小")) {
             return true
         }
@@ -67,7 +68,16 @@ object WakeWordMatcher {
     fun stripWakePrefix(heard: String): String {
         var text = heard.trim()
             .replace("小O", "小欧").replace("小o", "小欧")
-        while (text.isNotEmpty() && text[0] in "嗯啊喂嘿") text = text.drop(1).trim()
+        // 先剥句首标点/空白与语气词（可交替出现：「，小欧…」
+        // 「嗯，小欧…」），不剥的话 startsWith 唤醒词永远对不上，
+        // 整句会连唤醒词一起当指令发出去
+        while (true) {
+            val t = text.trimStart(
+                ' ', '\t', '\n', '，', '。', '！', '？', '、',
+                ',', '.', '!', '?', '~', '～', '：', ':', '；', ';')
+            text = if (t.isNotEmpty() && t[0] in "嗯啊喂嘿") t.drop(1) else t
+            if (text == t) break
+        }
         // 只听到尾音形态时整句就是唤醒残段，不当指令发出去
         if (clean(text) in setOf("欧", "鸥", "欧欧", "鸥鸥", "欧小欧", "小欧小")) {
             return ""

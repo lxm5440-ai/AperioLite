@@ -58,7 +58,9 @@ class NodeService : Service() {
             return START_NOT_STICKY
         }
         hosting = true
-        return START_STICKY
+        // 不粘性重启：进程被杀后系统别自己把节点服务拉回来
+        // （节点监听要用户明确开启，重启后 NodeServer 也没跑）
+        return START_NOT_STICKY
     }
 
     /** NodeServer 状态变化：还活着刷新地址通知，停了/失效了自停。 */
@@ -75,13 +77,21 @@ class NodeService : Service() {
         }
     }
 
+    override fun onTaskRemoved(rootIntent: Intent?) {
+        // 用户划掉应用：节点一并停，不留没人管的监听
+        if (hosting && NodeServer.running) NodeServer.stop()
+        stopSelf()
+        super.onTaskRemoved(rootIntent)
+    }
+
     override fun onDestroy() {
         if (instance === this) instance = null
         NodeServer.onHostedStateChanged = null
         NodeServer.setHostedByService(false)
         // 服务被系统回收/用户划掉时节点一并停，不留没通知的监听
-        if (hosting && NodeServer.running) NodeServer.stop()
+        val wasHosting = hosting
         hosting = false
+        if (wasHosting && NodeServer.running) NodeServer.stop()
         super.onDestroy()
     }
 

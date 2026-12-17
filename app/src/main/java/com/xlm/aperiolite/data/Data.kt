@@ -774,6 +774,20 @@ class Store(ctx: Context) {
         // 密钥发到 B 地址
         @Volatile private var cachedKeyPair: Pair<String, String>? = null
         private val profileLock = Any()
+        // 记忆全局锁：Store 到处新建，@Synchronized 只锁单个实例，
+        // 延后提取/界面删除/备份导入并发时会互相覆盖、删掉的复活。
+        // 所有记忆读写共用这一把进程级锁。
+        private val memoryLock = Any()
+        // 对话页 dirty 跟踪：异步落盘失败的页记在这里，下次 persist
+        // 必须重写，不能因 cache 已是新值就当写成功了（重启丢页/
+        // 删掉的页复活）。indexDirty 同理管名册。
+        private val dirtyChatPages = mutableMapOf<Long, ChatPage>()
+        @Volatile private var chatIndexDirty = false
+        // 对话页名册日志（SP commit 同步落盘）：页文件异步写，
+        // 进程被杀时靠它知道哪些页该在/当前页/标题，删掉的页
+        // 不因旧页文件还在就复活，新页/改名也不丢。只在名册
+        // 变化时 commit，纯消息保存不写。
+        @Volatile private var lastChatJournal: String? = null
         fun invalidateProfileCache() {
             cachedProfiles = null; cachedKeyPair = null
             synchronized(dataLock) {
@@ -836,7 +850,7 @@ class Store(ctx: Context) {
         val stored = int("schema_version", 0)
         if (stored < CURRENT_SCHEMA_VERSION) {
             sp.edit().putInt("schema_version", CURRENT_SCHEMA_VERSION)
-                .apply()
+                .commit()
             storedSchemaVersion = CURRENT_SCHEMA_VERSION
         } else {
             storedSchemaVersion = stored
@@ -907,6 +921,17 @@ class Store(ctx: Context) {
 
     private fun int(key: String, def: Int): Int =
         runCatching { sp.getInt(key, def) }.getOrDefault(def)
+
+    /** 密钥类写入一律 commit 并查结果：apply 异步落盘前进程被杀，
+     *  密钥会丢或旧密钥残留；失败明说，不假装存上了。 */
+    private fun commitSecret(
+        editor: android.content.SharedPreferences.Editor, what: String
+    ): Boolean {
+        val ok = runCatching { editor.commit() }.getOrDefault(false)
+        if (!ok) saveErrorState =
+            what + "保存失败，可能没存上。检查存储后重新保存。"
+        return ok
+    }
 
     private fun long(key: String, def: Long): Long =
         runCatching { sp.getLong(key, def) }.getOrDefault(def)
@@ -1083,14 +1108,20 @@ class Store(ctx: Context) {
         else e.remove("key_enc")
         e.remove("key")
         // 切换/改名/改模型这类非密钥变更走 apply 异步落盘，界面立刻响应；
-        // 已有配置的密钥被改/删才同步 commit，防进程被杀丢密钥或明文残留。
+        // 密钥集合有任何变化（新增带密钥的配置/复制/改/删掉带密钥的
+        // 配置/切换导致 key_enc 镜像变化/冷启动无缓存）一律同步
+        // commit 并查结果，防进程被杀丢密钥、旧密钥残留或镜像串号。
         val oldKeys = cachedProfiles?.associate { it.id to it.keyEnc }
-        val secretChanged = oldKeys != null && clean.any {
-            val old = oldKeys[it.id]; old != null && old != it.keyEnc
-        }
+        val secretChanged = oldKeys == null ||
+            oldKeys != clean.associate { it.id to it.keyEnc } ||
+            str("key_enc", "") != cur.keyEnc
         if (secretChanged) {
-            if (!e.commit()) saveErrorState =
-                "模型配置保存失败，密钥可能没存上。检查存储后重新保存。"
+            if (!e.commit()) {
+                // 没落盘就别更新缓存假装存上了，界面读回还是旧值
+                saveErrorState =
+                    "模型配置保存失败，密钥可能没存上。检查存储后重新保存。"
+                return
+            }
         } else e.apply()
         cachedProfiles = clean
     }
@@ -1138,8 +1169,14 @@ class Store(ctx: Context) {
     }
 
     private fun updateCurrent(transform: (RawProfile) -> RawProfile) {
-        val list = rawProfiles(); val cur = currentRaw()
-        saveProfiles(list.map { if (it.id == cur.id) transform(it) else it }, cur.id)
+        // 读-改-写整段同锁：只锁最后写入时，两处并发改配置
+        // （界面改模型+后台记测试结果）会互相覆盖丢一份
+        synchronized(profileLock) {
+            val list = rawProfiles(); val cur = currentRaw()
+            saveProfilesLocked(
+                list.map { if (it.id == cur.id) transform(it) else it },
+                cur.id)
+        }
     }
 
     fun profiles(): List<ModelProfile> = rawProfiles().map { it.pub() }
@@ -1153,7 +1190,10 @@ class Store(ctx: Context) {
         rawProfiles().firstOrNull { it.id == id }?.keyEnc?.isNotEmpty() == true
 
     /** 记录某份配置的测试结果，配置卡上显示成功/失败、时间和原因。 */
-    fun recordProfileTest(id: String, ok: Boolean, msg: String) {
+    fun recordProfileTest(id: String, ok: Boolean, msg: String) =
+        synchronized(profileLock) { recordProfileTestLocked(id, ok, msg) }
+
+    private fun recordProfileTestLocked(id: String, ok: Boolean, msg: String) {
         val list = rawProfiles()
         if (list.none { it.id == id }) return
         saveProfiles(list.map {
@@ -1166,6 +1206,12 @@ class Store(ctx: Context) {
 
     /** 记录能力检测结果（工具/看图/思考/流式/上下文），配置卡和选模型都显示。 */
     fun recordProfileCapabilities(
+        id: String, ok: Boolean, msg: String, caps: ModelCapabilities
+    ) = synchronized(profileLock) {
+        recordProfileCapabilitiesLocked(id, ok, msg, caps)
+    }
+
+    private fun recordProfileCapabilitiesLocked(
         id: String, ok: Boolean, msg: String, caps: ModelCapabilities
     ) {
         val list = rawProfiles()
@@ -1205,7 +1251,10 @@ class Store(ctx: Context) {
             (rawProfiles().size + 1).toString()
 
     /** 按预设添加并切换过去（只填地址/模型建议，密钥留空用户自己填）。 */
-    fun addProfile(preset: ModelPreset): ModelProfile? {
+    fun addProfile(preset: ModelPreset): ModelProfile? =
+        synchronized(profileLock) { addProfileLocked(preset) }
+
+    private fun addProfileLocked(preset: ModelPreset): ModelProfile? {
         val list = rawProfiles()
         if (list.size >= 20) return null
         val baseName = preset.name
@@ -1218,7 +1267,10 @@ class Store(ctx: Context) {
     }
 
     /** 复制一份（含已填密钥的加密串）并切换到副本，方便改地址/模型。 */
-    fun duplicateProfile(id: String): ModelProfile? {
+    fun duplicateProfile(id: String): ModelProfile? =
+        synchronized(profileLock) { duplicateProfileLocked(id) }
+
+    private fun duplicateProfileLocked(id: String): ModelProfile? {
         val list = rawProfiles()
         if (list.size >= 20) return null
         val src = list.firstOrNull { it.id == id } ?: return null
@@ -1229,17 +1281,21 @@ class Store(ctx: Context) {
         return copy.pub()
     }
 
-    fun switchProfile(id: String): Boolean {
-        val list = rawProfiles()
-        if (list.none { it.id == id }) return false
-        saveProfiles(list, id); return true
-    }
+    fun switchProfile(id: String): Boolean =
+        synchronized(profileLock) {
+            val list = rawProfiles()
+            if (list.none { it.id == id }) false
+            else { saveProfilesLocked(list, id); true }
+        }
 
     /**
      * 删除一份配置：至少保留一个（删到只剩一个返回 null 不删）。
      * 删的是当前就自动切到剩下第一份，返回被删名和现在当前名，界面明说。
      */
-    fun deleteProfile(id: String): Pair<String, String>? {
+    fun deleteProfile(id: String): Pair<String, String>? =
+        synchronized(profileLock) { deleteProfileLocked(id) }
+
+    private fun deleteProfileLocked(id: String): Pair<String, String>? {
         val list = rawProfiles()
         if (list.size <= 1) return null
         val target = list.firstOrNull { it.id == id } ?: return null
@@ -1290,6 +1346,11 @@ class Store(ctx: Context) {
     var apiKey: String
         get() = decryptKey(currentRaw().keyEnc)
         set(v) {
+            // 判变+写入同锁，防并发切换配置把密钥写到另一份上
+            synchronized(profileLock) { setApiKeyLocked(v) }
+        }
+
+    private fun setApiKeyLocked(v: String) {
             val value = v.trim()
             val changed = value != apiKey
             if (value.isEmpty()) {
@@ -1310,7 +1371,7 @@ class Store(ctx: Context) {
                         caps = if (changed) "" else it.caps)
                 }
             }
-        }
+    }
 
     var model: String
         get() = currentRaw().model
@@ -1501,12 +1562,12 @@ class Store(ctx: Context) {
         set(v) {
             val value = v.trim().take(32)
             if (value.isEmpty()) {
-                sp.edit().remove("pc_pair_code_enc")
-                    .remove("pc_pair_code").apply()
+                commitSecret(sp.edit().remove("pc_pair_code_enc")
+                    .remove("pc_pair_code"), "电脑连接码")
             } else SecretStore.encrypt(value)?.let {
-                sp.edit().putString("pc_pair_code_enc", it)
-                    .remove("pc_pair_code").apply()
-            }
+                commitSecret(sp.edit().putString("pc_pair_code_enc", it)
+                    .remove("pc_pair_code"), "电脑连接码")
+            } ?: run { saveErrorState = "电脑连接码加密失败，未保存。" }
         }
 
     /** 电脑连接方式：lan 局域网直连（同网最快）/ remote 不同网：先点对点打洞，失败切云端中转。 */
@@ -1520,10 +1581,12 @@ class Store(ctx: Context) {
         get() = str("pc_relay_secret", "")
             .takeIf { it.isNotEmpty() }?.let { SecretStore.decrypt(it) } ?: ""
         set(v) {
-            if (v.isEmpty()) sp.edit().remove("pc_relay_secret").apply()
+            if (v.isEmpty())
+                commitSecret(sp.edit().remove("pc_relay_secret"), "电脑中转密钥")
             else SecretStore.encrypt(v)?.let {
-                sp.edit().putString("pc_relay_secret", it).apply()
-            }
+                commitSecret(sp.edit().putString("pc_relay_secret", it),
+                    "电脑中转密钥")
+            } ?: run { saveErrorState = "电脑中转密钥加密失败，未保存。" }
         }
 
     var pcRelayLastSync: Long
@@ -1622,7 +1685,8 @@ class Store(ctx: Context) {
                 .put("lastSeen", d.lastSeen)
                 .put("expiresAt", d.expiresAt))
         }
-        sp.edit().putString("peer_devices", a.toString()).apply()
+        commitSecret(sp.edit().putString("peer_devices", a.toString()),
+            "设备配对信息")
     }
 
     fun loadHostDevices(): List<HostDevice> = try {
@@ -1692,10 +1756,12 @@ class Store(ctx: Context) {
         get() = str("muse_relay_secret", "")
             .takeIf { it.isNotEmpty() }?.let { SecretStore.decrypt(it) } ?: ""
         set(v) {
-            if (v.isEmpty()) sp.edit().remove("muse_relay_secret").apply()
+            if (v.isEmpty())
+                commitSecret(sp.edit().remove("muse_relay_secret"), "中转配对密钥")
             else SecretStore.encrypt(v)?.let {
-                sp.edit().putString("muse_relay_secret", it).apply()
-            }
+                commitSecret(sp.edit().putString("muse_relay_secret", it),
+                    "中转配对密钥")
+            } ?: run { saveErrorState = "中转配对密钥加密失败，未保存。" }
         }
 
     /**
@@ -1707,10 +1773,12 @@ class Store(ctx: Context) {
             .takeIf { it.isNotEmpty() }?.let { SecretStore.decrypt(it) } ?: ""
         set(v) {
             val value = v.trim()
-            if (value.isEmpty()) sp.edit().remove("muse_relay_endpoint_enc").apply()
+            if (value.isEmpty())
+                commitSecret(sp.edit().remove("muse_relay_endpoint_enc"), "中转地址")
             else SecretStore.encrypt(value)?.let {
-                sp.edit().putString("muse_relay_endpoint_enc", it).apply()
-            }
+                commitSecret(sp.edit().putString("muse_relay_endpoint_enc", it),
+                    "中转地址")
+            } ?: run { saveErrorState = "中转地址加密失败，未保存。" }
         }
 
     /** 扫码连接带回的队列名：中转地址下区分不同队列，可空。 */
@@ -1730,10 +1798,12 @@ class Store(ctx: Context) {
             .takeIf { it.isNotEmpty() }?.let { SecretStore.decrypt(it) } ?: ""
         set(v) {
             val value = v.trim()
-            if (value.isEmpty()) sp.edit().remove("muse_relay_token_enc").apply()
+            if (value.isEmpty())
+                commitSecret(sp.edit().remove("muse_relay_token_enc"), "中转令牌")
             else SecretStore.encrypt(value)?.let {
-                sp.edit().putString("muse_relay_token_enc", it).apply()
-            }
+                commitSecret(sp.edit().putString("muse_relay_token_enc", it),
+                    "中转令牌")
+            } ?: run { saveErrorState = "中转令牌加密失败，未保存。" }
         }
 
     var museRelayLastSync: Long
@@ -1996,8 +2066,9 @@ class Store(ctx: Context) {
     // 全部页整串序列化塞 SharedPreferences。落盘走 IO 线程异步，
     // cache 同步更新，save 后立刻 load 读到的就是新数据；文件
     // 写盘一律临时文件 + fsync + 原子改名，失败不毁旧文件。
-    // 旧版 chat_pages 整串保留不删：没文件时从它迁移，迁移后
-    // 它只作备份兼容（导出格式不变），不再更新。
+    // 旧版 chat_pages 整串只在真旧数据（schema 0）时迁移读一次，
+    // per-page 写成功后删除，不留复活入口。名册日志
+    // （chat_index_journal，SP commit）是删页/改名/切页的提交点。
 
     var currentChatId: Long
         get() = long("chat_current", 0L)
@@ -2133,7 +2204,14 @@ class Store(ctx: Context) {
         for (pg in changed) {
             val ok = atomicWriteFile(chatPageFile(pg.id),
                 chatPageToJson(pg).toString().toByteArray(Charsets.UTF_8))
-            if (!ok) return false
+            if (!ok) {
+                // 写失败的页记 dirty，下次 persist 强制重写
+                synchronized(dirtyChatPages) {
+                    changed.forEach { dirtyChatPages[it.id] = it }
+                }
+                chatIndexDirty = true
+                return false
+            }
         }
         val indexObj = JSONObject()
             .put("schemaVersion", CURRENT_SCHEMA_VERSION)
@@ -2141,6 +2219,10 @@ class Store(ctx: Context) {
             .put("ids", JSONArray().apply { keptIds.forEach { put(it) } })
         if (!atomicWriteFile(chatIndexFile(),
                 indexObj.toString().toByteArray(Charsets.UTF_8))) {
+            synchronized(dirtyChatPages) {
+                changed.forEach { dirtyChatPages[it.id] = it }
+            }
+            chatIndexDirty = true
             return false
         }
         val keep = keptIds.toSet()
@@ -2151,6 +2233,20 @@ class Store(ctx: Context) {
                 .removeSuffix(".json").toLongOrNull()
             if (id == null || id !in keep) f.delete()
         }
+        synchronized(dirtyChatPages) {
+            // 已写成功的 dirty 清掉；不在名册里的（删页）也清掉，
+            // 孤儿文件上面已删，不许下次又把删掉的页写回来
+            dirtyChatPages.keys.retainAll(keptIds.toSet())
+            changed.forEach { pg ->
+                if (dirtyChatPages[pg.id] == pg)
+                    dirtyChatPages.remove(pg.id)
+            }
+        }
+        chatIndexDirty = false
+        // per-page 文件已是权威：旧整串 chat_pages 删除，
+        // 以后页文件缺失/损坏也不许旧整串复活出已删对话
+        if (sp.contains("chat_pages"))
+            sp.edit().remove("chat_pages").commit()
         stampSchemaVersion()
         return true
     }
@@ -2161,6 +2257,10 @@ class Store(ctx: Context) {
     ) {
         val gen = chatIoGeneration.get()
         val keptIds = kept.map { it.id }
+        synchronized(dirtyChatPages) {
+            changed.forEach { dirtyChatPages[it.id] = it }
+        }
+        chatIndexDirty = true
         pendingChatWrites.incrementAndGet()
         chatIo.execute {
             try {
@@ -2219,14 +2319,80 @@ class Store(ctx: Context) {
                 }.filter { it.msgs.isNotEmpty() || it.id == cur }
             }
             val prevById = cachedChatPages?.associateBy { it.id }
+            val dirtyIds = synchronized(dirtyChatPages) {
+                dirtyChatPages.keys.toSet()
+            }
+            // 上次没写成功的 dirty 页哪怕 cache 没变也必须重写
             val changed = if (prevById == null) kept
-                else kept.filter { prevById[it.id] != it }
+                else kept.filter {
+                    prevById[it.id] != it || it.id in dirtyIds
+                }
             cachedChatPages = kept
-            // 当前页 id 同步进 SP；页文件/名册异步写变动部分
-            sp.edit().putLong("chat_current", cur).apply()
+            // 名册日志 commit：删页/新页/改名/切页在进程被杀后
+            // 也以它为准；纯消息变化名册没变，不重复 commit
+            val journal = JSONObject()
+                .put("ids", JSONArray().apply { kept.forEach { put(it.id) } })
+                .put("current", cur)
+                .put("titles", JSONObject().apply {
+                    kept.forEach { pg ->
+                        put(pg.id.toString(), JSONObject()
+                            .put("t", pg.title).put("r", pg.renamed))
+                    }
+                }).toString()
+            if (journal != lastChatJournal) {
+                val ok = sp.edit().putLong("chat_current", cur)
+                    .putString("chat_index_journal", journal).commit()
+                if (ok) lastChatJournal = journal
+                else saveErrorState =
+                    "对话列表保存失败，删页/改名可能没存上。检查存储后重试。"
+            } else {
+                sp.edit().putLong("chat_current", cur).apply()
+            }
             enqueueChatPagesWrite(kept, changed, cur)
             kept
         }
+
+    /** 按名册日志组装页列表：日志 ids 顺序/标题为准，页内容
+     *  取文件（或 dirty/cache），日志里有但文件没有的当前页
+     *  用 history 镜像补，其余缺失页跳过。无日志返回 null。 */
+    private fun applyChatJournal(
+        filePages: List<ChatPage>?
+    ): List<ChatPage>? {
+        val raw = str("chat_index_journal", "")
+        if (raw.isBlank()) return null
+        lastChatJournal = raw
+        return try {
+            val o = JSONObject(raw)
+            val idsArr = o.optJSONArray("ids") ?: return null
+            val titles = o.optJSONObject("titles") ?: JSONObject()
+            val byId = (filePages ?: emptyList()).associateBy { it.id }
+            val dirty = synchronized(dirtyChatPages) {
+                dirtyChatPages.toMap()
+            }
+            val cur = o.optLong("current", 0L)
+            val out = mutableListOf<ChatPage>()
+            for (i in 0 until idsArr.length()) {
+                val id = idsArr.optLong(i)
+                if (id == 0L || out.any { it.id == id }) continue
+                val base = dirty[id] ?: byId[id] ?: if (id == cur) {
+                    ChatPage(id, "", System.currentTimeMillis(),
+                        loadHistory())
+                } else continue
+                val tObj = titles.optJSONObject(id.toString())
+                out += if (tObj != null) base.copy(
+                    title = tObj.optString("t", base.title).take(100),
+                    renamed = tObj.optBoolean("r", base.renamed))
+                else base
+            }
+            if (cur != 0L && out.any { it.id == cur } &&
+                currentChatId != cur) {
+                // 日志的当前页是 commit 过的，以它为准
+                sp.edit().putLong("chat_current", cur).apply()
+            }
+            out.sortedByDescending { it.updatedAt }
+                .take(MAX_CHAT_PAGES).ifEmpty { null }
+        } catch (_: Exception) { null }
+    }
 
     /**
      * 读对话页列表（最近在前）。顺序：cache → per-page 文件 →
@@ -2243,6 +2409,45 @@ class Store(ctx: Context) {
         }
         val fromFiles = synchronized(chatFileLock) {
             readChatPagesFromFiles()
+        }
+        // 名册日志优先于页文件目录：日志里没有的页是已删的，
+        // 旧页文件还在也不复活；日志标题覆盖文件里的旧标题
+        val journalPages = applyChatJournal(fromFiles?.first)
+        if (journalPages != null && journalPages.isNotEmpty()) {
+            val pages = journalPages
+            cachedChatPages = pages
+            val want = currentChatId.takeIf { id ->
+                pages.any { it.id == id }
+            } ?: pages.first().id
+            if (want != currentChatId) {
+                currentChatId = want
+                writeHistoryMirror(pages.first { it.id == want }.msgs)
+            }
+            stampSchemaVersion()
+            if (pendingChatWrites.get() == 0) {
+                // 按日志重写名册清孤儿；dirty 页一并补写
+                val dirty = synchronized(dirtyChatPages) {
+                    dirtyChatPages.values.filter { d ->
+                        pages.any { it.id == d.id }
+                    }
+                }
+                enqueueChatPagesWrite(pages, dirty, want)
+            }
+            return@synchronized pages
+        }
+        if (fromFiles != null && fromFiles.first.isEmpty() &&
+            chatIndexFile().isFile) {
+            // 名册在但页文件全没了：已删/损坏就是没了，
+            // 绝不回头读旧整串 chat_pages 把旧对话复活；
+            // 只用 history 镜像保住当前页
+            val hist = loadHistory()
+            val page = ChatPage(
+                id = maxOf(System.currentTimeMillis(), 1L),
+                title = "", updatedAt = System.currentTimeMillis(),
+                msgs = hist)
+            currentChatId = page.id
+            cachedChatPages = null
+            return@synchronized persistChatPages(listOf(page))
         }
         if (fromFiles != null && fromFiles.first.isNotEmpty()) {
             val pages = fromFiles.first
@@ -2265,12 +2470,15 @@ class Store(ctx: Context) {
             }
             return@synchronized pages
         }
-        val raw = str("chat_pages", "")
+        // 已迁移到 per-page（schema>=1）后旧整串只是残留，
+        // 不再拿它迁移复活；只有真旧数据（schema 0）才读
+        val raw = if (int("schema_version", 0) >= CURRENT_SCHEMA_VERSION)
+            "" else str("chat_pages", "")
         val legacy = if (raw.isBlank()) emptyList()
             else parseChatPages(raw)
         if (legacy.isNotEmpty()) {
             // 旧整串迁移：cache 置空让 persist 把全部页写成文件；
-            // 旧整串保留在 SP 作备份兼容，不删、不再更新
+            // 写成功后旧整串删除，不留复活入口
             if (legacy.none { it.id == currentChatId }) {
                 currentChatId = legacy.first().id
                 writeHistoryMirror(legacy.first().msgs)
@@ -2468,8 +2676,8 @@ class Store(ctx: Context) {
      * API 不变：save 传全量快照、load 返回最近 100 条。
      * [replace]=true 整份换掉（备份导入用），不走增量。
      */
-    fun saveTaskLog(list: List<String>, replace: Boolean = false) {
-        try {
+    fun saveTaskLog(list: List<String>, replace: Boolean = false): Boolean {
+        return try {
             val clean = list.filter { it.isNotBlank() }
                 .map { LogRedact.redact(it).take(500) }.takeLast(100)
             synchronized(taskLogLock) {
@@ -2481,15 +2689,15 @@ class Store(ctx: Context) {
                     runCatching { old.delete() }
                     sp.edit().remove("task_log").apply()
                     lastTaskLogSnapshot = emptyList()
-                    return
+                    return true
                 }
                 val last = lastTaskLogSnapshot
                 if (replace || last == null) {
                     if (replace) runCatching { old.delete() }
-                    atomicWriteFile(cur, taskLogLines(clean)
+                    val ok = atomicWriteFile(cur, taskLogLines(clean)
                         .toByteArray(Charsets.UTF_8))
-                    lastTaskLogSnapshot = clean
-                    return
+                    if (ok) lastTaskLogSnapshot = clean
+                    return ok
                 }
                 // 增量：快照 = (上次快照 + 新条目) 截尾 100，
                 // 上次后缀与本次前缀的最大重叠之后就是新条目
@@ -2499,7 +2707,7 @@ class Store(ctx: Context) {
                     overlap--
                 val fresh = clean.drop(overlap)
                 lastTaskLogSnapshot = clean
-                if (fresh.isEmpty()) return
+                if (fresh.isEmpty()) return true
                 if (cur.length() > TASK_LOG_MAX_BYTES)
                     rotateTaskLogLocked()
                 FileOutputStream(cur, true).use { out ->
@@ -2511,7 +2719,8 @@ class Store(ctx: Context) {
                 if (cur.length() > TASK_LOG_MAX_BYTES)
                     rotateTaskLogLocked()
             }
-        } catch (_: Exception) { }
+            true
+        } catch (_: Exception) { false }
     }
 
     fun loadTaskLog(): List<String> = try {
@@ -2574,9 +2783,15 @@ class Store(ctx: Context) {
     /** 自动记忆开关：默认开；关了不再提取也不喂回，已记的保留可删。 */
     var autoMemory: Boolean
         get() = bool("auto_memory", true)
-        set(v) { sp.edit().putBoolean("auto_memory", v).apply() }
+        set(v) {
+            if (!sp.edit().putBoolean("auto_memory", v).commit())
+                saveErrorState = "自动记忆开关保存失败，检查存储后重试。"
+        }
 
-    fun loadMemories(): List<MemoryItem> = try {
+    fun loadMemories(): List<MemoryItem> =
+        synchronized(memoryLock) { loadMemoriesLocked() }
+
+    private fun loadMemoriesLocked(): List<MemoryItem> = try {
         val a = JSONArray(str("memories", "[]"))
         val out = mutableListOf<MemoryItem>()
         // 一条坏了只跳过一条，不让整份记忆陪葬
@@ -2593,15 +2808,21 @@ class Store(ctx: Context) {
         emptyList()
     }
 
-    fun saveMemories(list: List<MemoryItem>) {
-        try {
-            val a = JSONArray()
-            AutoMemory.cleanList(list).forEach { m ->
-                a.put(JSONObject().put("id", m.id).put("t", m.text).put("at", m.createdAt))
-            }
-            sp.edit().putString("memories", a.toString()).apply()
-        } catch (_: Exception) { }
-    }
+    /** 保存记忆并确认落盘（commit 查结果）：延后提取队列靠它
+     *  判断能不能删队列，假成功会把没记上的话也删掉。 */
+    fun saveMemories(list: List<MemoryItem>): Boolean =
+        synchronized(memoryLock) { saveMemoriesLocked(list) }
+
+    private fun saveMemoriesLocked(list: List<MemoryItem>): Boolean = try {
+        val a = JSONArray()
+        AutoMemory.cleanList(list).forEach { m ->
+            a.put(JSONObject().put("id", m.id).put("t", m.text).put("at", m.createdAt))
+        }
+        val ok = sp.edit().putString("memories", a.toString()).commit()
+        if (!ok) saveErrorState =
+            "记忆保存失败，可能没记上。检查存储后再说一次。"
+        ok
+    } catch (_: Exception) { false }
 
     // 删除墓碑：只存指纹，用户删过的记忆不被历史重扫复活
     private fun loadDeletedMemoryHashes(): MutableSet<String> = try {
@@ -2613,13 +2834,11 @@ class Store(ctx: Context) {
         out
     } catch (_: Exception) { mutableSetOf() }
 
-    private fun saveDeletedMemoryHashes(hashes: Set<String>) {
-        try {
-            val a = JSONArray()
-            hashes.toList().takeLast(300).forEach { a.put(it) }
-            sp.edit().putString("memory_deleted", a.toString()).apply()
-        } catch (_: Exception) { }
-    }
+    private fun saveDeletedMemoryHashes(hashes: Set<String>): Boolean = try {
+        val a = JSONArray()
+        hashes.toList().takeLast(300).forEach { a.put(it) }
+        sp.edit().putString("memory_deleted", a.toString()).commit()
+    } catch (_: Exception) { false }
 
     /**
      * 加入提取到的记忆并返回完整清单。
@@ -2627,9 +2846,14 @@ class Store(ctx: Context) {
      * false 是用户刚亲口又说了一遍：以新话为准，重新记上。
      * 已有更完整的说法时不重复记；新说法更完整时替换旧的短说法。
      */
-    @Synchronized
-    fun addMemories(candidates: List<String>, respectDeleted: Boolean): List<MemoryItem> {
-        val current = loadMemories().toMutableList()
+    fun addMemories(candidates: List<String>, respectDeleted: Boolean): List<MemoryItem> =
+        addMemoriesChecked(candidates, respectDeleted) ?: loadMemories()
+
+    /** 同 addMemories，但落盘失败返回 null（队列不删、稍后重试）。 */
+    fun addMemoriesChecked(
+        candidates: List<String>, respectDeleted: Boolean
+    ): List<MemoryItem>? = synchronized(memoryLock) {
+        val current = loadMemoriesLocked().toMutableList()
         val deleted = loadDeletedMemoryHashes()
         var changed = false
         var deletedChanged = false
@@ -2669,33 +2893,49 @@ class Store(ctx: Context) {
             changed = true
         }
         val result = AutoMemory.cleanList(current)
-        if (changed) saveMemories(result)
-        if (deletedChanged) saveDeletedMemoryHashes(deleted)
-        return result
+        // 墓碑和记忆都要确认落盘，任一失败整批算没记上
+        if (deletedChanged && !saveDeletedMemoryHashes(deleted))
+            return@synchronized null
+        if (changed && !saveMemoriesLocked(result))
+            return@synchronized null
+        result
     }
 
     /** 删除一条记忆（聊天历史不动），并记墓碑防历史重扫复活。 */
-    @Synchronized
-    fun deleteMemory(id: Long): List<MemoryItem> {
-        val current = loadMemories()
-        val target = current.firstOrNull { it.id == id } ?: return current
-        val deleted = loadDeletedMemoryHashes()
-        deleted += AutoMemory.fingerprint(target.text)
-        saveDeletedMemoryHashes(deleted)
-        val result = current.filter { it.id != id }
-        saveMemories(result)
-        return result
-    }
+    fun deleteMemory(id: Long): List<MemoryItem> =
+        synchronized(memoryLock) {
+            val current = loadMemoriesLocked()
+            val target = current.firstOrNull { it.id == id }
+                ?: return@synchronized current
+            val deleted = loadDeletedMemoryHashes()
+            deleted += AutoMemory.fingerprint(target.text)
+            // 墓碑先落盘再删记忆：顺序反了进程被杀会复活
+            if (!saveDeletedMemoryHashes(deleted)) {
+                saveErrorState = "删除记忆失败，未删除。检查存储后重试。"
+                return@synchronized current
+            }
+            val result = current.filter { it.id != id }
+            if (!saveMemoriesLocked(result)) {
+                saveErrorState = "删除记忆失败，可能没删掉。检查存储后重试。"
+                return@synchronized loadMemoriesLocked()
+            }
+            result
+        }
 
     /** 清空全部记忆（聊天历史不动），全部记墓碑防复活。 */
-    @Synchronized
-    fun clearMemories(): List<MemoryItem> {
-        val deleted = loadDeletedMemoryHashes()
-        loadMemories().forEach { deleted += AutoMemory.fingerprint(it.text) }
-        saveDeletedMemoryHashes(deleted)
-        saveMemories(emptyList())
-        return emptyList()
-    }
+    fun clearMemories(): List<MemoryItem> =
+        synchronized(memoryLock) {
+            val deleted = loadDeletedMemoryHashes()
+            loadMemoriesLocked().forEach {
+                deleted += AutoMemory.fingerprint(it.text)
+            }
+            if (!saveDeletedMemoryHashes(deleted) ||
+                !saveMemoriesLocked(emptyList())) {
+                saveErrorState = "清空记忆失败，可能没清掉。检查存储后重试。"
+                return@synchronized loadMemoriesLocked()
+            }
+            emptyList()
+        }
 
     // ---- 账号只留 GitHub：应用内能登录的就这一类 ----
     // GitHub（令牌，中转+云备份）。
@@ -2722,7 +2962,12 @@ class Store(ctx: Context) {
      * 且不半写入：绝不出现新账号配旧密钥。密钥传空 = 不改已保存的，
      * 但标识换了人还留空，旧密钥不属于新账号，必须清掉逼重填。
      */
-    fun saveAccount(type: String, identifier: String, server: String, secret: String?): Boolean {
+    fun saveAccount(type: String, identifier: String, server: String, secret: String?): Boolean =
+        synchronized(profileLock) {
+            saveAccountLocked(type, identifier, server, secret)
+        }
+
+    private fun saveAccountLocked(type: String, identifier: String, server: String, secret: String?): Boolean {
         if (type !in ACCOUNT_TYPES) return false
         val id = identifier.trim()
         if (!accountIdValid(type, id)) return false
@@ -2758,8 +3003,9 @@ class Store(ctx: Context) {
 
     fun clearAccount(type: String) {
         if (type !in ACCOUNT_TYPES) return
-        sp.edit().remove("acct_${type}_id").remove("acct_${type}_server")
-            .remove("acct_${type}_secret_enc").commit()
+        commitSecret(sp.edit().remove("acct_${type}_id")
+            .remove("acct_${type}_server")
+            .remove("acct_${type}_secret_enc"), "账号清除")
     }
 
     // ---- 云备份设置：自动周期 + 上次状态；备份密码加密存（自动备份要用）----
@@ -2794,11 +3040,14 @@ class Store(ctx: Context) {
             ?.let { SecretStore.decrypt(it) } ?: ""
         set(v) {
             val value = v.trim()
-            if (value.isEmpty()) sp.edit().remove("backup_pw_enc").commit()
+            if (value.isEmpty())
+                commitSecret(sp.edit().remove("backup_pw_enc"), "备份密码")
             else SecretStore.encrypt(value)?.let {
-                sp.edit().putString("backup_pw_enc", it).commit()
+                commitSecret(sp.edit().putString("backup_pw_enc", it), "备份密码")
+            } ?: run {
+                // 加密失败不动旧密码并明说，不假装已换新密码
+                saveErrorState = "备份密码加密失败，未保存，仍是旧密码。"
             }
-            // 加密失败不动旧密码，界面读回核对后明说，不假装已换新密码
         }
 
     // ---- 任务学习记录持久化（JSON 字符串进出，核心不碰存储）----
@@ -2840,7 +3089,14 @@ class Store(ctx: Context) {
     }
 
     /** 本地备份导出：设置（不含明文密钥，只带加密串）+ 历史 + 工作页 + 任务日志。 */
-    fun exportBackup(): String {
+    fun exportBackup(): String =
+        // 与导入/配置/记忆同锁：导出的是某一时刻的完整快照，
+        // 不导出半新半旧（恢复中途导出还会盖掉云端旧备份）
+        synchronized(profileLock) {
+            synchronized(memoryLock) { exportBackupLocked() }
+        }
+
+    private fun exportBackupLocked(): String {
         // 先迁移旧历史，备份里对话页和 history 才对得上；
         // 对话页从 cache 序列化（文件异步落盘中也一致），
         // 不再读旧整串 chat_pages（迁移后它只是备份兼容）
@@ -2874,7 +3130,13 @@ class Store(ctx: Context) {
         .put("codePlugins", codePluginsJson())
         .put("pluginDisabled", JSONArray(pluginDisabled().toList()).toString())
         .put("pluginRemoved", JSONArray(removedPlugins().toList()).toString())
-        .put("memories", str("memories", "[]"))
+        // 记忆导出走清洗后的清单：敏感串/坏条目不进备份包
+        .put("memories", JSONArray().apply {
+            loadMemoriesLocked().forEach { m ->
+                put(JSONObject().put("id", m.id)
+                    .put("t", m.text).put("at", m.createdAt))
+            }
+        }.toString())
         .put("sidebarShortcuts", str("sidebar_shortcuts", "[]"))
         .put("connectedApps", str("connected_apps", "[]"))
         .put("memoryDeleted", str("memory_deleted", "[]"))
@@ -2891,7 +3153,9 @@ class Store(ctx: Context) {
         .put("toolSupport", JSONObject().apply {
             // 模型工具支持的学习结果也带走，恢复后不用再试错一次；键是摘要，不含密钥
             sp.all.forEach { (k, v) ->
-                if ((k.startsWith("tool_support_") || k.startsWith("thinking_off_")) && v is Boolean) put(k, v)
+                if ((k.startsWith("tool_support_") ||
+                        k.startsWith("thinking_off_") ||
+                        k.startsWith("stream_off_")) && v is Boolean) put(k, v)
             }
         })
         .put("accounts", JSONObject().apply {
@@ -2915,13 +3179,20 @@ class Store(ctx: Context) {
         // 恢复前后 epoch 各推进一次，旧操作捕获的代次全部作废
         val token = RestoreGate.beginRestore() ?: return false
         return try {
-            importBackupLocked(json)
+            // 与配置/记忆写入同锁：恢复整段不被并发改配置/加记忆
+            // 插队覆盖，恢复完的数据就是备份里的数据
+            synchronized(profileLock) {
+                synchronized(memoryLock) { importBackupLocked(json) }
+            }
         } finally {
             RestoreGate.endRestore(token)
         }
     }
 
-    private fun importBackupLocked(json: String): Boolean = try {
+    private fun importBackupLocked(json: String): Boolean {
+        var rollback: (() -> Unit)? = null
+        var mutationStarted = false
+        return try {
         if (json.length > 20_000_000) false else {
             val o = JSONObject(json)
             // 版本比本机新说明格式可能变了，宁可明说失败也不瞎恢复
@@ -3262,7 +3533,13 @@ class Store(ctx: Context) {
                     val keys = toolSupport.keys()
                     while (keys.hasNext()) {
                         val k = keys.next()
-                        if (!k.startsWith("tool_support_") ||
+                        // thinking_off_/stream_off_ 与 tool_support_
+                        // 同为按地址+模型的学习结果，导出带了导入
+                        // 必须认（以前只认 tool_support_，带思考
+                        // 学习结果的备份整包恢复失败）
+                        if (!k.matches(Regex(
+                                "(tool_support_|thinking_off_|stream_off_)" +
+                                    "[0-9a-f]{32}")) ||
                             toolSupport.opt(k) !is Boolean
                         ) throw IllegalArgumentException("toolSupport")
                     }
@@ -3280,7 +3557,14 @@ class Store(ctx: Context) {
                             memOut += MemoryItem(m.optLong("id"), text, m.optLong("at"))
                         }
                     }
-                    AutoMemory.cleanList(memOut)
+                    // 导入的指令类记忆降级为普通事实：备份包里的
+                    // 「以后必须…」不是用户在本机亲口交代的规矩，
+                    // 不进常驻指令段，防坏备份塞指令操纵模型
+                    AutoMemory.cleanList(memOut.map { m ->
+                        if (AutoMemory.isInstruction(m.text))
+                            m.copy(text = AutoMemory.downgradeImported(m.text))
+                        else m
+                    })
                 }
                 val importedDeleted = if (!o.has("memoryDeleted")) null else {
                     val delArr = JSONArray(o.optString("memoryDeleted", "[]"))
@@ -3340,7 +3624,62 @@ class Store(ctx: Context) {
 
                 val importedCurrent = importedProfiles
                     .first { it.id == importedCurrentId }
+                // 动本机数据前先拍快照：后面任一步失败（外观写图/
+                // 对话页文件/SP commit/任务日志）都尽量回滚，
+                // 不留一半新一半旧还报恢复失败让人猜现状
+                val snapSp = sp.all.toMap()
+                val snapChatPages = runCatching { loadChatPages() }
+                    .getOrDefault(emptyList())
+                val snapChatId = currentChatId
+                val snapTaskLog = loadTaskLog()
+                val snapAppearance = listOf(
+                    "all", "chat", "sidebar", "settings",
+                    "avatar", "userAvatar").associateWith { target ->
+                    runCatching { appearanceFile(target)?.readBytes() }
+                        .getOrNull()
+                }
+                rollback = {
+                    val e = sp.edit().clear()
+                    snapSp.forEach { (k, v) ->
+                        when (v) {
+                            is String -> e.putString(k, v)
+                            is Boolean -> e.putBoolean(k, v)
+                            is Int -> e.putInt(k, v)
+                            is Long -> e.putLong(k, v)
+                            is Float -> e.putFloat(k, v)
+                            is Set<*> -> e.putStringSet(k,
+                                v.filterIsInstance<String>().toSet())
+                        }
+                    }
+                    e.commit()
+                    lastChatJournal = snapSp["chat_index_journal"] as? String
+                    if (snapChatPages.isNotEmpty())
+                        writeChatPagesSync(snapChatPages, snapChatId)
+                    saveTaskLog(snapTaskLog, replace = true)
+                    snapAppearance.forEach { (target, bytes) ->
+                        if (bytes == null) clearAppearanceImage(target)
+                        else saveAppearanceImage(target, bytes)
+                    }
+                    invalidateProfileCache()
+                    synchronized(dataLock) {
+                        cachedChatPages = snapChatPages.ifEmpty { null }
+                        cachedHistoryRaw = null; cachedHistory = null
+                        cachedWorkRaw = null; cachedWorkPages = null
+                    }
+                }
+                val importedJournal = JSONObject()
+                    .put("ids", JSONArray().apply {
+                        importedChatPages.forEach { put(it.id) }
+                    })
+                    .put("current", importedChatId)
+                    .put("titles", JSONObject().apply {
+                        importedChatPages.forEach { pg ->
+                            put(pg.id.toString(), JSONObject()
+                                .put("t", pg.title).put("r", pg.renamed))
+                        }
+                    }).toString()
                 val editor = sp.edit()
+                    .putString("chat_index_journal", importedJournal)
                     .putString("model_profiles", JSONArray().apply {
                         importedProfiles.forEach { r ->
                             put(JSONObject().put("id", r.id).put("name", r.name)
@@ -3357,10 +3696,10 @@ class Store(ctx: Context) {
                     .putBoolean("auto_read", o.optBoolean("autoRead", true))
                     .putString("history",
                         msgsToJson(importedHistory).toString())
-                    // 旧整串一并写：降级旧版/备份兼容还能读；
-                    // 本版以 per-page 文件为准（下面同步写）
-                    .putString("chat_pages",
-                        chatPagesToJson(importedChatPages).toString())
+                    // 旧整串不写并清掉：本版以 per-page 文件+名册
+                    // 日志为准，留着旧整串会在页文件损坏时复活
+                    // 恢复前的旧对话
+                    .remove("chat_pages")
                     .putLong("chat_current", importedChatId)
                     .putInt("schema_version", CURRENT_SCHEMA_VERSION)
                     .putString("work_pages", JSONArray().apply {
@@ -3410,8 +3749,12 @@ class Store(ctx: Context) {
                     when {
                         importedUsable ->
                             editor.putString("acct_${t}_secret_enc", a.secretEnc)
-                        // 跨机备份的加密串本机解不开：本机已有可用凭据就保留，不冲掉
-                        accountConfigured(t) -> Unit
+                        // 跨机备份的加密串本机解不开：本机已有可用凭据
+                        // 且账号标识是同一个人就保留不冲掉；标识换了人
+                        // 绝不把旧令牌配到新账号上，清掉逼重填
+                        a.id.isNotEmpty() &&
+                            sameAccountId(t, accountId(t), a.id) &&
+                            accountConfigured(t) -> Unit
                         else -> editor.remove("acct_${t}_secret_enc")
                     }
                 }
@@ -3463,8 +3806,11 @@ class Store(ctx: Context) {
                     editor.putString("plugins_removed", importedPluginRemoved)
                 }
                 if (toolSupport != null) {
-                    sp.all.keys.filter { it.startsWith("tool_support_") }
-                        .forEach { editor.remove(it) }
+                    sp.all.keys.filter {
+                        it.startsWith("tool_support_") ||
+                            it.startsWith("thinking_off_") ||
+                            it.startsWith("stream_off_")
+                    }.forEach { editor.remove(it) }
                     val keys = toolSupport.keys()
                     while (keys.hasNext()) {
                         val k = keys.next()
@@ -3472,6 +3818,7 @@ class Store(ctx: Context) {
                     }
                 }
                 if (importedAppearance != null) {
+                    mutationStarted = true
                     val (ao, include, images) = importedAppearance
                     editor.putString("wallpaper_mode",
                         if (ao.optString("mode") == "separate") "separate" else "unified")
@@ -3494,13 +3841,22 @@ class Store(ctx: Context) {
                 }
                 // 对话页文件同步写（并作废排队中的异步写），
                 // 写失败整包拒绝，不留一半新一半旧
+                mutationStarted = true
                 if (!writeChatPagesSync(importedChatPages, importedChatId)) {
                     throw IllegalArgumentException("chatPages")
                 }
                 storedSchemaVersion = CURRENT_SCHEMA_VERSION
-                editor.commit()
-                // 任务日志整份换成备份里的（jsonl 文件，不走增量）
-                saveTaskLog(logs, replace = true)
+                // commit 结果必须查：以前不管成败都报恢复成功，
+                // SP 没落盘时重启就变回旧数据还以为恢复好了
+                if (!editor.commit()) {
+                    throw IllegalStateException("commit")
+                }
+                lastChatJournal = importedJournal
+                // 任务日志整份换成备份里的（jsonl 文件，不走增量）；
+                // 写失败也算恢复没完全成功，回滚明说
+                if (!saveTaskLog(logs, replace = true)) {
+                    throw IllegalStateException("taskLog")
+                }
                 // 备份导入直写了存储，进程内缓存失效/换新；
                 // 只清配置缓存会让历史/对话页/工作页还停在导入前的旧数据。
                 // 对话页/历史 cache 直接换成导入值，save 后 load 一致
@@ -3515,7 +3871,17 @@ class Store(ctx: Context) {
                 true
             }
         }
-    } catch (_: Exception) { false }
+        } catch (_: Exception) {
+            if (mutationStarted) {
+                // 已动过本机数据又失败：尽量回滚到恢复前，
+                // 并明说，不假装没恢复也没说清现状
+                runCatching { rollback?.invoke() }
+                saveErrorState = "恢复失败：写入中途出错，已尽量回滚" +
+                    "到恢复前的数据。请检查存储空间后重新恢复确认。"
+            }
+            false
+        }
+    }
 }
 
 /**
@@ -3913,6 +4279,11 @@ object FakeToolCallGuard {
         "请说直达触发词（如「搜索…」「打开…」「查看附近的酒店」），" +
         "或切换支持工具的模型再问。"
 
+    const val falseToolScopeReplacement: String =
+        "刚才那句工具范围说错了：核心工具和插件工具都在本机同一份" +
+        "工具清单里，支持工具的模型都能真调用，不是只有核心几个。" +
+        "问「检查所有工具插件」会直接列本机真清单。"
+
     private val toolMarker = Regex(
         "(?m)^\\s*[-*•]?\\s*工具[·:：]\\s*\\S+")
     private val textualCall = Regex(
@@ -3935,6 +4306,32 @@ object FakeToolCallGuard {
         "[【\\[〔（(]\\s*直\\s*达\\s*执\\s*行\\s*(失败|有失败)?" +
         "\\s*[·:：|｜\\-—/、,，]?[^】\\]）)]*[】\\]）)]")
     private val zeroWidth = Regex("[\\u200B-\\u200D\\uFEFF\\u2060]")
+    // 模型曾把核心工具误说成「服务端本轮只给 4 个」，又把其余
+    // 插件工具说成不在会话/中转接口里、调不了。实际 tools 参数
+    // 给的是核心+已启用插件同一份清单；这类假分层正文要拦，
+    // 历史里也要换成纠正说明，不能继续喂回去让它照着说。
+    private val falseToolScope = Regex(
+        "(只有|仅有|就只有|只能调用|能真正调用的工具只有|真正能调用的工具只有)" +
+            "[^。！？\\n]{0,40}(4|四)\\s*个|" +
+            "(其余|其他|剩下)[^。！？\\n]{0,30}(插件|工具)" +
+            "[^。！？\\n]{0,50}(调不了|不能调用|无法调用|不在[^。！？\\n]{0,20}" +
+            "(清单|接口|会话|中转)|直达层|没挂|未接入)|" +
+            "(插件工具|插件)[^。！？\\n]{0,40}" +
+            "(不在[^。！？\\n]{0,20}(清单|接口|会话|中转)|没挂|未接入|" +
+            "调不了|不能调用|无法调用)")
+
+    fun hasFalseToolScope(text: String): Boolean =
+        falseToolScope.findAll(text).any { m ->
+            val before = text.substring(
+                maxOf(0, m.range.first - 12), m.range.first)
+            // 「不是只有 4 个」是在纠正假说法，不拦
+            listOf("不是", "并非", "不止", "不只有", "并非只有")
+                .none { it in before }
+        }
+
+    fun replacementFor(text: String): String =
+        if (hasFalseToolScope(text)) falseToolScopeReplacement
+        else replacement
 
     /** 去零宽+全部空白后的紧凑形，只用于认仿冒标注。 */
     private fun compact(text: String): String =
@@ -3979,17 +4376,25 @@ object FakeToolCallGuard {
         "复制|保存到|保存|新建|创建|关闭|关掉|启动|拨打|提醒好|" +
         "下载好|安装好|卸载|改好|写好|记好"
     private val fakeClaim = Regex(
-        "(已|已经)(" + claimVerbs + ")|" +
+        "(已|已经)(为您|为你|帮您|帮你)?(" + claimVerbs + ")|" +
         "(删|清理|清除|发送|发|打开|关闭|设置|保存|移动|复制|" +
         "新建|创建|下载|安装)(好了|完了|成功了)|" +
-        "(删除|发送|打开|清理|设置|保存)成功")
+        "(删除|发送|打开|清理|设置|保存)成功|" +
+        // 口语完成式：搞定了/办好了/删除完毕/文件都删了/
+        // 全部清理完了/删干净了——没调工具说这些同样是假报
+        "(搞定|办好|弄好|处理好|办完|弄完|处理完)(了|啦)|" +
+        "(删除|清理|清除|发送|打开|保存|设置|移动|复制|下载|" +
+        "安装|卸载|关闭)(完毕|完成)|" +
+        "(都|全都|全部)(删|清理|清除|打开|关)(了|完了|好了|掉)|" +
+        "(删|清理)(光了|干净了)")
     private val claimDetail = Regex(
         "\\d+\\s*(个|项|条|MB|GB|KB|mb|gb|kb|%)|腾出|共\\s*\\d")
     private val userActionHints = listOf(
         "删", "清理", "清除", "打开", "发送", "发给", "发微信",
         "移动", "复制", "保存", "新建", "创建", "提醒", "设置",
         "关闭", "关掉", "启动", "拨", "下载", "安装", "卸载",
-        "改", "写", "记", "全部", "都办", "办好", "搞定")
+        "改", "写", "记", "全部", "都办", "办好", "搞定",
+        "处理", "弄好", "办完")
 
     /** 正文里有没有「已办成」式声称（逐个匹配核上下文）。 */
     fun containsCompletionClaim(text: String, userText: String = ""):
@@ -4014,14 +4419,22 @@ object FakeToolCallGuard {
             if (listOf("如果", "假如", "假设", "要是", "比如",
                     "例如", "所谓", "「", "“", "『")
                     .any { it in before } ||
-                listOf("未", "没", "没有", "无法", "不能", "办不了",
-                    "未执行", "没有真正", "你", "他", "她")
+                listOf("未", "没", "没有", "还没", "尚未", "无法", "不能",
+                    "办不了", "未执行", "没有真正", "你", "他", "她",
+                    "等", "等我", "等你")
                     .any { before.endsWith(it) })
                 continue
             // 教程式「已打开微信后，点击…」不是声称已打开
             if (after.startsWith("后") || after.startsWith("之后") ||
                 after.startsWith("的情况下") ||
                 Regex("^.{0,6}(后|之后)[，,]").containsMatchIn(after))
+                continue
+            // 疑问/条件式不是声称办成：「搞定了吗」「搞定了就告诉我」
+            // 「文件都删了的话…」是问句/假设，不拦
+            if (after.startsWith("吗") || after.startsWith("么") ||
+                after.startsWith("？") || after.startsWith("?") ||
+                after.startsWith("就") || after.startsWith("的话") ||
+                after.startsWith("再"))
                 continue
             if (userAsked || m.range.first <= 12 ||
                 claimDetail.containsMatchIn(text)) return true
@@ -4038,6 +4451,7 @@ object FakeToolCallGuard {
         if (text.isBlank()) return false
         val u = userText.trim()
         if (hasDirectLabel(text)) return true
+        if (hasFalseToolScope(text)) return true
         if (!allowClaim && containsCompletionClaim(text, u)) return true
         // 用户真在问工具/能力本身，列清单或讲原理不是假调用
         if (listOf("工具", "功能", "能力").any { it in u} &&
@@ -4060,6 +4474,10 @@ object FakeToolCallGuard {
         // 正文不毁，只加未核实前缀）；假形状整条替换。
         val hadLabel = hasDirectLabel(text)
         val noLabel = stripDirectLabels(text).trim()
+        if (hasFalseToolScope(noLabel))
+            return "（上一条关于工具范围的说法不准确，已纠正：" +
+                "核心和插件工具都在同一份清单里，支持工具的模型" +
+                "都能真调用；具体数量以本机能力清单为准。）"
         val lines = noLabel.lines()
         val markerLines = lines.count { toolMarker.containsMatchIn(it)}
         if (markerLines >= 2) {

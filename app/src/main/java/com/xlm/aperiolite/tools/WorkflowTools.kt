@@ -12,6 +12,7 @@ import android.os.Build
 import androidx.core.app.NotificationCompat
 import com.xlm.aperiolite.core.Plugin
 import com.xlm.aperiolite.core.PluginManifest
+import com.xlm.aperiolite.core.DirectRouter
 import com.xlm.aperiolite.core.PluginRegistry
 import com.xlm.aperiolite.core.Stop
 import com.xlm.aperiolite.data.Store
@@ -281,6 +282,38 @@ internal object WorkflowPlanStore {
     }
 }
 
+/**
+ * 无人值守危险工具判定：定时到点没人看着，删文件/终端/发送/
+ * 付款/浏览器提交/电脑动作/代码插件这类一律不跑，明说跳过。
+ * 返回拦截原因，空 = 可以无人值守跑。手动立即运行是有人在场，
+ * 只拦付款类（工作流里没有确认通道），其余照常。
+ */
+internal fun workflowDangerReason(tool: Tool, cmd: String,
+                                  manual: Boolean): String {
+    val nameEn = tool.safe().nameEn
+    if (needsPaymentConfirm(tool, cmd))
+        return "可能扣费/付款，工作流里没有确认通道，不执行，要用时当面说"
+    if (manual) return ""
+    val danger = nameEn in setOf(
+        "delete_files", "pc_delete_file", "terminal", "root_cmd",
+        "shizuku_cmd", "sms_compose", "dial", "share_text",
+        "browser_click", "browser_fill", "browser_steps",
+        "pc_type_text", "pc_key", "pc_mouse", "pc_kill_process",
+        "pc_file_ops", "pc_control", "write_file", "move_file",
+        "office_edit", "file_unzip", "file_zip", "image_compress",
+        "image_convert", "plugin_file_io", "workflow_manage",
+        "long_task_plan", "screen", "app_operate") ||
+        nameEn.startsWith("script_") || "send" in nameEn ||
+        listOf("删除文件", "删掉文件", "删除apk", "删除副本",
+            "终端执行", "运行命令", "根执行", "发短信",
+            "付款", "支付", "下单", "提交订单", "关机",
+            "重启电脑", "锁屏电脑").any { it in cmd }
+    return if (danger)
+        "属于危险操作（删文件/终端/发送/付款/浏览器提交/电脑动作/" +
+            "代码插件等），无人值守不执行；要做就当面说，或手动立即运行"
+    else ""
+}
+
 object WorkflowTools {
     const val PACK_ID = "workflow"
     const val PLAN_PACK_ID = "longtask"
@@ -536,7 +569,7 @@ object WorkflowTools {
             }
             val lateMin = if (!manual && scheduledAt > 0)
                 (now - scheduledAt) / 60000 else 0L
-            val (commandsOk, summary) = executeCommands(app, wf)
+            val (commandsOk, summary) = executeCommands(app, wf, manual)
             val head = when {
                 manual -> "工作流「${wf.name}」立即运行"
                 lateMin >= 5 -> "工作流「${wf.name}」补跑（迟到约 $lateMin 分钟）"
@@ -567,7 +600,8 @@ object WorkflowTools {
      * 进程刚被闹钟拉起时插件注册表是空的，先恢复注册（尊重用户开关）。
      * 单条超时 90 秒：超时明说并停下后面的，不排队假装继续。
      */
-    private fun executeCommands(ctx: Context, wf: WorkflowDef):
+    private fun executeCommands(ctx: Context, wf: WorkflowDef,
+                                manual: Boolean = false):
             Pair<Boolean, String> {
         if (PluginRegistry.activeTools().isEmpty()) {
             val hostCode = runCatching {
@@ -590,17 +624,24 @@ object WorkflowTools {
         }
         try {
             for ((idx, cmd) in wf.commands.withIndex()) {
-                val tool = tools.firstOrNull { it.available() && it.match(cmd) }
+                // 复用直达路由同一套否定/疑问/句首优先级，
+                // 不再 firstOrNull 乱抢（正文 SAFE 子串、否定句
+                // 以前在工作流里都会误办）
+                val tool = DirectRouter.route(cmd, tools)
                 if (tool == null) {
-                    lines += "✗ $cmd：没找到能直达执行的工具，未执行"
+                    lines += "✗ $cmd：" +
+                        if (DirectRouter.isNegated(cmd))
+                            "带否定说法，未执行"
+                        else "没找到能直达执行的工具，未执行"
                     continue
                 }
                 if (tool.risk == Risk.BLOCK) {
                     lines += "✗ $cmd：属于禁止操作，未执行"
                     continue
                 }
-                if (needsPaymentConfirm(tool)) {
-                    lines += "✗ $cmd：可能扣费，无人值守不执行，要用时当面说"
+                val danger = workflowDangerReason(tool, cmd, manual)
+                if (danger.isNotEmpty()) {
+                    lines += "✗ $cmd：$danger"
                     continue
                 }
                 val future = exec.submit<ToolResult> {
@@ -879,6 +920,23 @@ class WorkflowTool : Tool {
         }?.let {
             return ToolResult(false, "指令「$it」不能放进工作流" +
                 "（生成图片/视频可能扣费，工作流/计划不能套娃），未创建")
+        }
+        // 无人值守危险指令创建时就拦明说，不等到点才跳过：
+        // 删文件/终端/发送/付款/浏览器提交/电脑动作等
+        p.commands.firstOrNull { cmd ->
+            DirectRouter.isNegated(cmd) ||
+                listOf("删除文件", "删掉文件", "删除apk", "删除副本",
+                    "清理安装包", "终端执行", "运行命令",
+                    "根执行", "发短信", "付款", "支付",
+                    "下单", "提交订单", "网页点击", "网页填写",
+                    "网页多步", "关机", "重启电脑", "锁屏电脑",
+                    "在电脑上打字", "电脑快捷键", "电脑鼠标",
+                    "结束电脑进程", "删除电脑文件")
+                    .any { it in cmd }
+        }?.let {
+            return ToolResult(false, "指令「$it」不能放进定时工作流" +
+                "（删文件/终端/发送/付款/浏览器提交/电脑动作/否定说法" +
+                "无人值守不执行），未创建；要做就当面说")
         }
         val now = System.currentTimeMillis()
         val nextAt = if (p.days.isEmpty()) {

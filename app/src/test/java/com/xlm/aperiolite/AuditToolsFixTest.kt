@@ -1,0 +1,222 @@
+package com.xlm.aperiolite
+
+import android.content.Context
+import com.xlm.aperiolite.core.DirectRouter
+import com.xlm.aperiolite.tools.BrowserClickTool
+import com.xlm.aperiolite.tools.CodePlugin
+import com.xlm.aperiolite.tools.CodePluginStore
+import com.xlm.aperiolite.tools.CodePluginTool
+import com.xlm.aperiolite.tools.GateDecision
+import com.xlm.aperiolite.tools.OpenAppTool
+import com.xlm.aperiolite.tools.PcControlTools
+import com.xlm.aperiolite.tools.PluginFileTool
+import com.xlm.aperiolite.tools.ReminderTool
+import com.xlm.aperiolite.tools.Risk
+import com.xlm.aperiolite.tools.Tool
+import com.xlm.aperiolite.tools.ToolResult
+import com.xlm.aperiolite.tools.defaultTools
+import com.xlm.aperiolite.tools.gateDecision
+import com.xlm.aperiolite.tools.isNaturalDraw
+import com.xlm.aperiolite.tools.isNaturalTranslate
+import com.xlm.aperiolite.tools.modelCallBlockReason
+import com.xlm.aperiolite.tools.parseRelativeReminderMinutes
+import com.xlm.aperiolite.tools.parseSmsCompose
+import com.xlm.aperiolite.tools.paymentConfirmNeeded
+import com.xlm.aperiolite.tools.pickUniqueIndex
+import com.xlm.aperiolite.tools.toolFromModelCall
+import com.xlm.aperiolite.tools.workflowDangerReason
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+/** 审计高优先修复回归：直达优先级/误触发、模型硬闸门、付款确认等。 */
+class AuditToolsFixTest {
+
+    private fun fakeTool(nameEn: String, risk: Risk,
+                         vararg keys: String): Tool = object : Tool {
+        override val name = nameEn
+        override val nameEn = nameEn
+        override val description = ""
+        override val paramsSchema = "{}"
+        override val risk = risk
+        override fun match(text: String) = keys.any { it in text }
+        override fun describe(text: String) = nameEn
+        override fun run(ctx: Context, text: String) =
+            ToolResult(true, nameEn)
+    }
+
+    @Test fun contentHeadBeatsSafeSubstring() {
+        val tools = listOf(
+            fakeTool("system_status", Risk.SAFE, "电量"),
+            fakeTool("datetime", Risk.SAFE, "现在几点"),
+            fakeTool("translate_text", Risk.CONFIRM, "翻译"),
+            fakeTool("web_search", Risk.SAFE, "搜索"),
+            fakeTool("pc_type_text", Risk.CONFIRM, "在电脑上打字"),
+            fakeTool("pc_status", Risk.SAFE, "电脑", "电量"),
+            fakeTool("set_reminder", Risk.CONFIRM, "提醒我"))
+        assertEquals("translate_text",
+            DirectRouter.route("翻译电量", tools)?.nameEn)
+        assertEquals("web_search",
+            DirectRouter.route("搜索现在几点", tools)?.nameEn)
+        assertEquals("pc_type_text",
+            DirectRouter.route("在电脑上打字 电量", tools)?.nameEn)
+        assertEquals("set_reminder",
+            DirectRouter.route("明天7点提醒我查电量", tools)?.nameEn)
+        assertEquals("system_status",
+            DirectRouter.route("电量多少", tools)?.nameEn)
+    }
+
+    @Test fun questionAndNegationDoNotDirectAction() {
+        val tools = listOf(
+            fakeTool("open_camera", Risk.CONFIRM, "拍照"),
+            fakeTool("media_control", Risk.CONFIRM, "下一首"),
+            fakeTool("system_status", Risk.SAFE, "电量"))
+        assertNull(DirectRouter.route("拍照吗", tools))
+        assertNull(DirectRouter.route("能不能下一首", tools))
+        assertNull(DirectRouter.route("不要拍照", tools))
+        assertEquals("system_status",
+            DirectRouter.route("电量多少吗", tools)?.nameEn)
+        assertEquals("open_camera",
+            DirectRouter.route("拍照", tools)?.nameEn)
+    }
+
+    @Test fun modelCallNegationQuestionHardGate() {
+        val tools = defaultTools()
+        assertNull(toolFromModelCall(tools, "open_app",
+            "{\"app\":\"微信\"}", "不要打开微信"))
+        assertTrue(modelCallBlockReason("不要打开微信", "open_app")
+            .isNotEmpty())
+        assertNull(toolFromModelCall(tools, "open_app",
+            "{\"app\":\"微信\"}", "能不能打开微信"))
+        assertNull(toolFromModelCall(tools, "open_app",
+            "{\"app\":\"微信\"}", "打开微信吗"))
+        assertNull(toolFromModelCall(tools, "open_app", "{}",
+            "不要打开微信"))
+        assertNull(toolFromModelCall(tools, "screen", "{}",
+            "不要看屏幕"))
+        assertEquals("open_app", toolFromModelCall(tools, "open_app",
+            "{\"app\":\"微信\"}", "打开微信")?.first?.nameEn)
+    }
+
+    @Test fun paymentKeywordsNeedConfirm() {
+        val click = BrowserClickTool()
+        assertTrue(paymentConfirmNeeded(click, "网页点击 付款"))
+        assertTrue(paymentConfirmNeeded("pc_mouse", "电脑鼠标点击支付"))
+        assertEquals(GateDecision.NEED_CONFIRM,
+            gateDecision(click, "网页点击 立即购买"))
+        assertFalse(paymentConfirmNeeded(click,
+            "网页点击 付款（确认付款）"))
+        assertFalse(paymentConfirmNeeded(click, "网页点击 登录"))
+        assertEquals(GateDecision.RUN_DIRECT,
+            gateDecision(click, "网页点击 登录"))
+    }
+
+    @Test fun workflowDangerUnattended() {
+        val del = fakeTool("delete_files", Risk.CONFIRM, "删除")
+        val term = fakeTool("terminal", Risk.CONFIRM, "终端")
+        val sms = fakeTool("sms_compose", Risk.CONFIRM, "短信")
+        val browser = fakeTool("browser_click", Risk.CONFIRM, "网页")
+        val status = fakeTool("system_status", Risk.SAFE, "电量")
+        assertTrue(workflowDangerReason(del, "删除文件 a.txt", false)
+            .isNotEmpty())
+        assertTrue(workflowDangerReason(term, "终端执行 ls", false)
+            .isNotEmpty())
+        assertTrue(workflowDangerReason(sms, "发短信给10086", false)
+            .isNotEmpty())
+        assertTrue(workflowDangerReason(browser, "网页点击 提交订单",
+            false).isNotEmpty())
+        assertTrue(workflowDangerReason(status, "电量", false).isEmpty())
+        assertTrue(workflowDangerReason(del, "删除文件 a.txt", true)
+            .isEmpty())
+        assertTrue(workflowDangerReason(browser, "网页点击 付款", true)
+            .isNotEmpty())
+    }
+
+    @Test fun smsSeparatedNumberAndBody() {
+        assertEquals("13800138000" to "晚上见",
+            parseSmsCompose("发短信给138 0013 8000 晚上见"))
+        assertEquals("13800138000" to "晚上7点见",
+            parseSmsCompose("发短信给138-0013-8000：晚上7点见"))
+        assertEquals("10086" to "余额100",
+            parseSmsCompose("发短信给10086 余额100"))
+        assertEquals("10086" to "",
+            parseSmsCompose("发短信给10086"))
+        assertNull(parseSmsCompose("发短信给张三"))
+    }
+
+    @Test fun pickUniqueMultiHit() {
+        val labels = listOf("买菜", "买菜做饭", "交电费")
+        assertEquals(0, pickUniqueIndex(labels, "1"))
+        assertEquals(2, pickUniqueIndex(labels, "交电费"))
+        // 精确命中一条优先于包含命中多条
+        assertEquals(0, pickUniqueIndex(labels, "买菜"))
+        assertEquals(-2, pickUniqueIndex(labels, "买"))
+        assertEquals(-1, pickUniqueIndex(labels, "不存在"))
+        assertEquals(-2, pickUniqueIndex(listOf("官网", "官网"), "官网"))
+    }
+
+    @Test fun pluginExportQuestionNoTrigger() {
+        val tool = PluginFileTool()
+        assertTrue(tool.match("导出全部插件到文件"))
+        assertFalse(tool.match("导出全部插件到文件吗"))
+        assertFalse(tool.match("导出插件有什么用"))
+        assertFalse(tool.match("能不能导出全部插件到文件"))
+        assertFalse(tool.match("不要导出全部插件到文件"))
+    }
+
+    @Test fun codePluginGenericTriggerAndBridgeObfuscation() {
+        val generic = CodePluginTool(CodePlugin(
+            id = "s1", name = "测试脚本",
+            matchWords = listOf("打开"),
+            code = "// @permissions log\n" +
+                "exports.run=function(p,h){return 'x'}"))
+        assertFalse(generic.match("打开微信"))
+        assertTrue(generic.match("运行测试脚本"))
+        val specific = CodePluginTool(CodePlugin(
+            id = "s2", name = "天气脚本",
+            matchWords = listOf("查天气脚本"),
+            code = "// @permissions log\n" +
+                "exports.run=function(p,h){return 'x'}"))
+        assertTrue(specific.match("查天气脚本"))
+        assertTrue(CodePluginStore.touchesBridgeObfuscated(
+            "var b=globalThis['AP2'+'Host'];"))
+        assertTrue(CodePluginStore.touchesBridgeObfuscated(
+            "var b=window['AP2Host'];"))
+        assertTrue(CodePluginStore.touchesBridgeObfuscated(
+            "x.constructor.constructor('return this')()"))
+        assertFalse(CodePluginStore.touchesBridgeObfuscated(
+            "exports.run=function(p,host){host.log('hi');return 'x'}"))
+        assertTrue("http_get" in CodePluginStore.detectedPermissions(
+            "host['http'+'Get']('https://example.com')"))
+    }
+
+    @Test fun naturalPhrases() {
+        assertTrue(OpenAppTool().match("把微信打开"))
+        assertFalse(OpenAppTool().match("把微信打开吗"))
+        assertEquals(10, parseRelativeReminderMinutes("10分钟后提醒我喝水"))
+        assertEquals(30, parseRelativeReminderMinutes("半小时后叫我"))
+        assertEquals(120, parseRelativeReminderMinutes("两小时后提醒我"))
+        assertNull(parseRelativeReminderMinutes("明天提醒我"))
+        assertTrue(ReminderTool().match("10分钟后提醒我喝水"))
+        assertTrue(isNaturalTranslate("翻译hello"))
+        assertTrue(isNaturalTranslate("把hello翻译成中文"))
+        assertFalse(isNaturalTranslate("翻译软件哪个好"))
+        assertTrue(isNaturalDraw("画猫"))
+        assertTrue(isNaturalDraw("画个猫"))
+        assertFalse(isNaturalDraw("画家是谁"))
+        assertFalse(isNaturalDraw("画画技巧"))
+    }
+
+    @Test fun pcQuestionNoTrigger() {
+        val tools = PcControlTools.tools()
+        fun routed(text: String) =
+            DirectRouter.route(text, tools)?.nameEn
+        assertNull(routed("电脑关机了吗"))
+        assertNull(routed("电脑重启了吗"))
+        assertNull(routed("不要锁屏电脑"))
+        assertEquals("pc_status", routed("电脑在线吗"))
+        assertEquals("pc_control", routed("锁屏电脑"))
+    }
+}

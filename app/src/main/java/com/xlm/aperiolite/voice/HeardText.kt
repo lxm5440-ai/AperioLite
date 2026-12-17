@@ -38,7 +38,12 @@ object HeardText {
         "截屏" to "截屏", "结屏" to "截屏", "节屏" to "截屏",
         "圈选翻译" to "圈选翻译", "全选翻译" to "圈选翻译",
         "圈选" to "圈选", "全选" to "圈选",
-        "删掉" to "删除", "删了" to "删除", "删去" to "删除",
+        // 只留祈使同义「删掉/删去」：删去在命令分类里没人认，
+        // 不改写就识别不了；「删了」是完成式（文件都删了/删了它），
+        // 改成删除会改掉口语原文时态，还会让短句删除意图
+        // （ContextualDelete 认「删了它」）对不上，故保留原文，
+        // 命令分类那边 deleteVerbs/ContextualDelete 本就认删了。
+        "删掉" to "删除", "删去" to "删除",
         "全部删掉" to "全部删除", "全删掉" to "全部删除",
         "安装包" to "安装包", "安转包" to "安装包",
         "下载目录" to "下载目录", "下栽" to "下载",
@@ -59,8 +64,27 @@ object HeardText {
         "确认直行" to "确认执行"
     ).filter { it.first != it.second }
 
+    // 长词先纠的排序只算一次：normalize 是识别回调高频路径，
+    // 不许每次调用重新 sortedByDescending 整张词表
+    private val fixesByLengthDesc: List<Pair<String, String>> =
+        fixes.sortedByDescending { it.first.length }
+
+    // 正则全部预编译为 object 级常量，normalize 不再每次建 Regex
+    private val cjkSpaceRe =
+        Regex("(?<=[\\u4e00-\\u9fff])\\s+(?=[\\u4e00-\\u9fff])")
+    private val apkRe = Regex("(?i)\\ba\\s*p\\s*k\\b")
+    private val wifiRe = Regex("(?i)\\bw\\s*i\\s*-?\\s*f\\s*i\\b")
+    private val qqRe = Regex("(?i)\\bq\\s*q\\b")
+    private val fillerPrefixRe = Regex(
+        "^(嗯+|啊+|呃+|那个|就是说|就是|然后|帮我一下|麻烦你|请你|请)[，,、\\s]*")
+    private val wakePrefixRe = Regex(
+        "^(小欧|小优|小由|小鸥|晓欧)(小欧|小优|小由|小鸥|晓欧)?[，,、\\s]*")
+    private val dakaOpenRe = Regex(
+        "打卡(?=微信|抖音|支付宝|淘宝|设置|相册|相机|文件|应用|软件|高德|美团|小红书|哔哩)")
+    private val quanxuanCircleRe = Regex("全选(?=翻译|搜索|一下)")
+
     private val appAndCommandWords = listOf(
-        "打开", "关闭", "删除", "全部", "搜索", "搜一下", "翻译",
+        "打开", "关闭", "删除", "删了", "全部", "搜索", "搜一下", "翻译",
         "微信", "抖音", "高德", "支付宝", "淘宝", "拼多多", "美团",
         "哔哩哔哩", "小红书", "QQ", "设置", "相册", "相机", "文件",
         "下载", "截屏", "手电筒", "蓝牙", "提醒", "几点了", "电量",
@@ -78,32 +102,26 @@ object HeardText {
         if (text.isEmpty()) return text
         // 中文之间多余空格去掉（识别常把「微 信」拆开），
         // 中英之间的空格保留（QQ 音乐这类不粘连）
-        text = text.replace(Regex("(?<=[\\u4e00-\\u9fff])\\s+(?=[\\u4e00-\\u9fff])"), "")
+        text = text.replace(cjkSpaceRe, "")
         // 英文缩写拆字：a p k / w i f i
-        text = text.replace(Regex("(?i)\\ba\\s*p\\s*k\\b"), "apk")
-            .replace(Regex("(?i)\\bw\\s*i\\s*-?\\s*f\\s*i\\b"), "WiFi")
-            .replace(Regex("(?i)\\bq\\s*q\\b"), "QQ")
+        text = text.replace(apkRe, "apk")
+            .replace(wifiRe, "WiFi")
+            .replace(qqRe, "QQ")
         // 句首语气词/口头禅去掉，不挡指令匹配
-        text = text.replace(
-            Regex("^(嗯+|啊+|呃+|那个|就是说|就是|然后|帮我一下|麻烦你|请你|请)[，,、\\s]*"),
-            "")
+        text = text.replace(fillerPrefixRe, "")
         // 句首唤醒词（原字/同音，连说或单说）去掉
-        text = text.replace(
-            Regex("^(小欧|小优|小由|小鸥|晓欧)(小欧|小优|小由|小鸥|晓欧)?[，,、\\s]*"),
-            "")
+        text = text.replace(wakePrefixRe, "")
         // 同音错字纠正（长词先纠，避免短词先吃掉一部分）；
         // 打卡/全选这类要看上下文的最后纠，先把威信纠成微信，
         // 「打卡微信」才认得出是打开
-        for ((wrong, right) in fixes.sortedByDescending { it.first.length }) {
+        for ((wrong, right) in fixesByLengthDesc) {
             if (wrong.isEmpty() || wrong == "打卡" || wrong == "全选") continue
             if (wrong in text) text = text.replace(wrong, right)
         }
         // 「打卡」只在后面跟应用/功能名时才是打开（打卡上班不动）
-        text = text.replace(
-            Regex("打卡(?=微信|抖音|支付宝|淘宝|设置|相册|相机|文件|应用|软件|高德|美团|小红书|哔哩)"),
-            "打开")
+        text = text.replace(dakaOpenRe, "打开")
         // 「全选」只在翻译/搜索语境纠圈选（全选文字不动）
-        text = text.replace(Regex("全选(?=翻译|搜索|一下)"), "圈选")
+        text = text.replace(quanxuanCircleRe, "圈选")
         return text.trim().trim('，', ',', '、', ' ')
     }
 

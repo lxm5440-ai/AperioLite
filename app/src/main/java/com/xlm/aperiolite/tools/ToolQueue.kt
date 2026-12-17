@@ -114,10 +114,16 @@ fun toolQueueItemsFromCalls(
     val index = ToolIndex(tools)
     return calls.map { (nameEn, args) ->
     val hit = toolFromModelCall(index, nameEn, args, userText)
-    // 已有的工具只是参数没给清时不许报「不认识」误导排查
+    // 已有的工具只是参数没给清时不许报「不认识」误导排查；
+    // 否定/疑问被硬闸门拦下的要明说原因，不冒充参数问题
     val known = if (hit == null)
         index.tool(index.normalize(nameEn)) else null
+    val blockReason = if (hit == null && known != null)
+        modelCallBlockReason(userText, known.nameEn) else ""
     when {
+        hit == null && known != null && blockReason.isNotEmpty() ->
+            ToolQueueItem.Failed(known.name,
+                "模型想调用「" + known.name + "」，但" + blockReason)
         hit == null && known != null -> ToolQueueItem.Failed(known.name,
             "模型调用了「" + known.name + "」（" + nameEn +
                 "），但参数没给清，未执行")
@@ -243,7 +249,8 @@ fun runToolQueueSequential(
                         doneCount++
                     }
                     (try {
-                        gateDecision(tool)
+                        // 带参数判：浏览器/电脑付款关键词也要确认
+                        gateDecision(tool, safeItem.arg)
                     } catch (_: Throwable) {
                         GateDecision.RUN_DIRECT
                     }) == GateDecision.NEED_CONFIRM &&
@@ -331,8 +338,16 @@ fun runToolQueueSequential(
                         // 记这一件失败，队列线程不死、其余照跑。
                         // 同步执行没法安全硬超时（强杀线程会留
                         // 半截写入），超时靠工具自身/停止令牌。
+                        // 已确认的付款类带标记进工具，工具内复查
+                        // 时认标记不重复拦（直达未确认的会被工具拦下）
+                        val runArg = if (firstConfirmed &&
+                            (tool.nameEn.startsWith("browser_") ||
+                                tool.nameEn.startsWith("pc_")) &&
+                            paymentConfirmNeeded(tool, safeItem.arg))
+                            safeItem.arg + "\n" + PAYMENT_CONFIRMED_MARKER
+                        else safeItem.arg
                         val r = try {
-                            runToolSafely(tool, ctx, safeItem.arg, token)
+                            runToolSafely(tool, ctx, runArg, token)
                         } catch (e: OutOfMemoryError) {
                             throw e
                         } catch (_: Throwable) {

@@ -170,6 +170,28 @@ class ReviewFixTest {
         assertTrue(isCapabilityListRequest("你能干什么"))
         assertTrue(isCapabilityListRequest("列一下你的功能"))
         assertTrue(isCapabilityListRequest("现在能用哪些功能"))
+        // 截图原句：带「所有/插件」也必须直达真清单，
+        // 不能落模型编「只有 4 个、其余插件调不了」
+        assertTrue(isCapabilityListRequest("检查所有工具插件"))
+        assertTrue(isCapabilityListRequest("检查全部插件"))
+        assertTrue(isCapabilityListRequest("工具插件都有哪些"))
+        assertTrue(isCapabilityListRequest("插件都有哪些"))
+        assertTrue(isCapabilityListRequest("把所有工具列出来"))
+        assertFalse(isCapabilityListRequest("删除所有插件"))
+        assertFalse(isCapabilityListRequest("这个插件怎么用"))
+        assertEquals("capability_list",
+            toolFromModelCall(tools, "screen", "{}",
+                "检查所有工具插件")?.first?.nameEn)
+        val falseScope = "我这边能真正调用的工具只有服务端本轮" +
+            "提供给会话的 4 个。其余 119 个是 AP2 直达层的插件工具，" +
+            "不在我这个中转接口的清单里，我调不了。"
+        assertTrue(FakeToolCallGuard.looksLike(
+            falseScope, "检查所有工具插件"))
+        assertTrue(FakeToolCallGuard.sanitizeAssistantHistory(falseScope)
+            .contains("同一份清单"))
+        assertFalse(FakeToolCallGuard.looksLike(
+            "不是只有 4 个，核心和插件工具都能调用",
+            "检查所有工具插件"))
         // 幻觉名归一：前缀/驼峰/连字符/中文名/别名；真对不上不冒充
         assertEquals("screen",
             normalizeModelToolName(tools, "functions.readScreen"))
@@ -227,6 +249,24 @@ class ReviewFixTest {
         assertEquals("删除下载目录里全部apk",
             contextualDeleteText("全部删除",
                 "下载目录里有 22 个 apk，要删除全部apk吗？"))
+        // 截图原句：清单+「删副本那步没动它们」+最后问全部这11个，
+        // 「删除」指的是最后的全部 apk，不能回头按清单第一个
+        // Alienation.apk 当副本前缀去删带序号副本
+        assertEquals("删除下载目录里全部apk",
+            contextualDeleteText("删除",
+                "- Alienation.apk（59.0MB）\n- 小山日记.apk（13.0MB）\n" +
+                    "上面那批是普通的 .apk 文件，删 AP2 副本那一步没动它们。" +
+                    "要一起删就说“删除下载目录里全部这11个apk”。"))
+        // 前缀只认和副本绑在一起的名字，清单里的普通 apk 不算
+        assertEquals("删除下载目录里AP2.apk 带序号的副本",
+            contextualDeleteText("现在删",
+                "下载目录里有 Alienation.apk、AP2.apk (12)、" +
+                    "AP2.apk (11) 这些带序号副本，要删除吗？"))
+        // 多个前缀的副本就不带前缀，按范围删
+        assertEquals("删除下载目录里带序号的副本",
+            contextualDeleteText("现在删",
+                "下载目录里有 AP2.apk (12) 和 Foo.apk (3) " +
+                    "两个带序号副本，要删除吗？"))
         // 没上文/上文没提删除/已删完：不猜着删
         assertEquals(null, contextualDeleteText("现在删", null))
         assertEquals(null, contextualDeleteText("现在删", "今天天气不错"))

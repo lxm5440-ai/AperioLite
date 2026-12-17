@@ -44,6 +44,14 @@
         <intent>
             <action android:name="android.speech.action.RECOGNIZE_SPEECH"/>
         </intent>
+        <!-- Android 11+ 包可见性：不声明识别服务，isRecognitionAvailable
+             可能误报无服务，唤醒/通话直接罢工 -->
+        <intent>
+            <action android:name="android.speech.RecognitionService"/>
+        </intent>
+        <intent>
+            <action android:name="android.intent.action.TTS_SERVICE"/>
+        </intent>
         <intent>
             <action android:name="android.media.action.IMAGE_CAPTURE"/>
         </intent>

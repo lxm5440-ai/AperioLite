@@ -173,6 +173,8 @@ object MuseWeb {
             builtInZoomControls = false
             displayZoomControls = false
             mediaPlaybackRequiresUserGesture = false
+            allowFileAccess = false
+            // allowContentAccess 保持默认开：文件选择器上传附件走 content://，关掉可能断上传
             mixedContentMode = WebSettings.MIXED_CONTENT_COMPATIBILITY_MODE
             cacheMode = WebSettings.LOAD_DEFAULT
             @Suppress("DEPRECATION")
@@ -210,6 +212,9 @@ object MuseWeb {
                 val url = request?.url?.toString().orEmpty()
                 if (url.startsWith("http://") ||
                     url.startsWith("https://")) return false
+                // 非主框架/无手势的 intent 跳转一律拦（广告/脚本偷唤起应用）
+                if (request?.isForMainFrame != true ||
+                    request.hasGesture() != true) return true
                 val intent = safeExternalIntent(context, url)
                 if (intent == null ||
                     !runCatching { context.startActivity(intent) }.isSuccess) {
@@ -490,6 +495,13 @@ abstract class BaseBrowserActivity : ComponentActivity() {
             ?: return
         val value = intent.getStringExtra(
             BrowserAutomation.EXTRA_SENSITIVE_VALUE) ?: return
+        // 用完立刻从 Intent 摘掉，防重投递/保存状态里留敏感值
+        intent.removeExtra(BrowserAutomation.EXTRA_SENSITIVE_VALUE)
+        intent.removeExtra(BrowserAutomation.EXTRA_CMD_ID)
+        // 只认队列里真存在的敏感命令，外部塞的 intent 不种值
+        val pending = BrowserAutomation.peekPending(this)
+        if (pending == null || pending.id != id || !pending.sensitive)
+            return
         if (sensitiveValues.size > 8) sensitiveValues.clear()
         sensitiveValues[id] = value
     }
@@ -578,6 +590,7 @@ abstract class BaseBrowserActivity : ComponentActivity() {
             settings.builtInZoomControls = trustedMicHost == null
             settings.displayZoomControls = false
             settings.mediaPlaybackRequiresUserGesture = false
+            settings.allowFileAccess = false
             settings.mixedContentMode =
                 WebSettings.MIXED_CONTENT_COMPATIBILITY_MODE
             settings.saveFormData = false
@@ -643,6 +656,9 @@ abstract class BaseBrowserActivity : ComponentActivity() {
             if (url.startsWith("http://") || url.startsWith("https://")) {
                 return false
             }
+            // 非主框架/无手势的 intent 跳转一律拦（自动化/脚本偷唤起应用）
+            if (request?.isForMainFrame != true ||
+                request.hasGesture() != true) return true
             // 电话/邮件/唤起应用等交给系统（净化后）；打不开就明说
             val intent = safeExternalIntent(
                 this@BaseBrowserActivity, url)
@@ -948,9 +964,15 @@ abstract class BaseBrowserActivity : ComponentActivity() {
         automationBusy = true
         val finish = { ok: Boolean, text: String,
                        url: String, title: String ->
-            BrowserAutomation.writeResult(this, cmd.id, ok, text, url, title)
+            // 敏感值不落盘：结果文本里若混入原值先打码，表单数据清掉
+            val secret = sensitiveValues[cmd.id]
+            val safeText = if (cmd.sensitive && !secret.isNullOrEmpty())
+                text.replace(secret, "***") else text
+            BrowserAutomation.writeResult(this, cmd.id, ok, safeText,
+                url, title)
             BrowserAutomation.finishClaim(this, cmd.id)
             sensitiveValues.remove(cmd.id)
+            if (cmd.sensitive) runCatching { web?.clearFormData() }
             automationBusy = false
         }
         if (BrowserAutomation.isCancelled(this, cmd.id)) {

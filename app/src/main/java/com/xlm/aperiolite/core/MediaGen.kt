@@ -78,6 +78,9 @@ object MediaGen {
 
     data class Outcome(val ok: Boolean, val text: String)
 
+    /** 提交请求发出后断线/超时：服务端可能已受理扣费，结果未知。 */
+    private class SubmitUnknown : Exception()
+
     private val client: OkHttpClient by lazy {
         SharedHttp.client(SharedHttp.Timeouts.MEDIA)
     }
@@ -212,6 +215,11 @@ object MediaGen {
         // 但这次是新描述时必须明说新描述未提交，不能拿旧任务
         // 的结果冒充新请求成功
         if (video) loadPending(ctx)?.let { pending ->
+            // 过期任务直接放弃走新提交：以前 pending 永远留着，
+            // 旧任务查不到了还堵住所有新视频
+            if (pendingExpired(pending)) {
+                clearPending(ctx)
+            } else {
             val resumed = resumePendingLocked(ctx)
             val asked = prompt.trim()
             return if (asked.isNotEmpty() && asked != pending.prompt)
@@ -220,6 +228,7 @@ object MediaGen {
                     "接着等的是旧任务「" + pending.prompt.take(80) +
                     "」。\n" + resumed.text)
             else resumed
+            }
         }
         val store = Store(ctx)
         val route = pickRoute(store, video)
@@ -229,9 +238,20 @@ object MediaGen {
         val outcome = try {
             if (video) generateVideo(ctx, route, cleanPrompt)
             else generateImage(ctx, route, cleanPrompt)
+        } catch (_: SubmitUnknown) {
+            if (aborted()) stoppedOutcome(video)
+            else Outcome(false,
+                "提交结果未知：请求已发出但没收到回复，服务端" +
+                    "可能已受理并扣费。没有自动重提（防重复扣费）；" +
+                    if (video) "过会儿说「继续生成视频」看状态，" +
+                        "不要立刻重新提交同一条"
+                    else "先去供应商后台看有没有生成记录，" +
+                        "确认没生成再重试")
         } catch (_: java.net.SocketTimeoutException) {
             if (aborted()) stoppedOutcome(video)
-            else Outcome(false, "生成超时，未完成；稍后再试，或换个说法")
+            else Outcome(false,
+                "生成超时，结果未知（可能已提交扣费），" +
+                    "未自动重提；确认没生成再重试")
         } catch (_: Exception) {
             if (aborted()) stoppedOutcome(video)
             else Outcome(false, "生成失败，检查网络后重试，未生成")
@@ -330,6 +350,13 @@ object MediaGen {
         val url = first?.optString("url").orEmpty()
             .ifBlank { json.optString("url") }
         val b64 = first?.optString("b64_json").orEmpty()
+        // base64 限长：超限不解码（响应本身也限长截断过，
+        // 截断的 base64 解出半截图不能当成品）
+        if (b64.length > 36_000_000) return Outcome(false,
+            "生成失败：图片数据太大，未保存")
+        if (text.length >= 8 * 1024 * 1024 && b64.isNotBlank())
+            return Outcome(false,
+                "生成失败：图片数据被响应上限截断，未保存")
         val tmp = when {
             url.isNotBlank() -> {
                 progress("图片好了，正在下载…")
@@ -417,7 +444,7 @@ object MediaGen {
                             put("aspectRatio", aspectRatio)
                     })
             var (code, text) = postNative(
-                nativeBase + "/models/" + model + ":predict",
+                nativeBase + "/models/" + encodeSegment(model) + ":predict",
                 route.key, body(true))
             // 只在错误明确指向版式参数时才去参重试：400 也可能
             // 是内容被拒，盲目重试可能重复建任务扣费
@@ -428,7 +455,7 @@ object MediaGen {
                         "unexpected parameter" in it }) {
                 progress("接口不认版式参数，去掉后重试…")
                 val retry = postNative(
-                    nativeBase + "/models/" + model + ":predict",
+                    nativeBase + "/models/" + encodeSegment(model) + ":predict",
                     route.key, body(false))
                 code = retry.first; text = retry.second
             }
@@ -461,7 +488,7 @@ object MediaGen {
                     .put("generationConfig", config)
             }
             var (code, text) = postNative(
-                nativeBase + "/models/" + model + ":generateContent",
+                nativeBase + "/models/" + encodeSegment(model) + ":generateContent",
                 route.key, body(true))
             if (code in listOf(400, 422) && aspectRatio != null &&
                 !aborted() && errorDetail(text).lowercase().let {
@@ -470,7 +497,7 @@ object MediaGen {
                         "unexpected parameter" in it }) {
                 progress("接口不认版式参数，去掉后重试…")
                 val retry = postNative(
-                    nativeBase + "/models/" + model + ":generateContent",
+                    nativeBase + "/models/" + encodeSegment(model) + ":generateContent",
                     route.key, body(false))
                 code = retry.first; text = retry.second
             }
@@ -524,6 +551,11 @@ object MediaGen {
             .apply { writeBytes(bytes) }
         return finishImage(ctx, route, prompt, tmp)
     }
+
+    /** 路径段编码：模型名/任务号里的 / ? # 不许改变请求路径。 */
+    private fun encodeSegment(value: String): String =
+        java.net.URLEncoder.encode(value, "UTF-8")
+            .replace("+", "%20")
 
     private fun sniffImageExt(file: File): String {
         val head = ByteArray(12)
@@ -631,9 +663,27 @@ object MediaGen {
             .commit()
     }
 
+    private const val PENDING_TTL_MS = 2 * 3600_000L
+    private const val UNKNOWN_TTL_MS = 30 * 60_000L
+    private const val UNKNOWN_TASK = "__submit_unknown__"
+
+    private fun pendingExpired(p: PendingVideo): Boolean {
+        if (p.createdAt <= 0) return true
+        val ttl = if (p.taskId == UNKNOWN_TASK) UNKNOWN_TTL_MS
+            else PENDING_TTL_MS
+        return System.currentTimeMillis() - p.createdAt > ttl
+    }
+
     /** 有没等完的视频任务时给确认卡/工具说明用；没有返回空。 */
     fun pendingText(ctx: Context): String {
         val p = loadPending(ctx) ?: return ""
+        if (pendingExpired(p)) {
+            clearPending(ctx)
+            return ""
+        }
+        if (p.taskId == UNKNOWN_TASK) return "有一条视频提交" +
+            "结果未知（可能已受理扣费）：「" + p.prompt.take(80) +
+            "」。先别重复提交，过会儿说「继续生成视频」看状态。"
         val mins = ((System.currentTimeMillis() - p.createdAt) / 60_000L)
             .coerceAtLeast(0)
         return "有一条视频还在生成（" + p.model + "，任务号 " + p.taskId +
@@ -657,6 +707,16 @@ object MediaGen {
         val p = loadPending(ctx)
             ?: return Outcome(false,
                 "没有正在生成的视频。说「生成视频 海边日落」新建一条")
+        if (pendingExpired(p)) {
+            clearPending(ctx)
+            return Outcome(false,
+                "旧视频任务已过期，已放弃（任务号 " + p.taskId +
+                    "）；重新说「生成视频…」新建一条")
+        }
+        if (p.taskId == UNKNOWN_TASK) return Outcome(false,
+            "上次提交结果未知：服务端可能已受理扣费，但没拿到" +
+                "任务号查不了。先别重复提交同一条；30 分钟后" +
+                "自动放弃这条记录，或去供应商后台确认")
         val store = Store(ctx)
         val prof = store.profiles().firstOrNull { it.id == p.profileId }
         val key = prof?.let { store.profileApiKey(it.id) }.orEmpty()
@@ -747,18 +807,37 @@ object MediaGen {
             }
         }
         progress("正在提交视频任务（" + route.model + "）…")
-        val (code, text) = postJson(submitUrl, route.key, body, optional)
+        // 提交前先落「结果未知」标记：提交中杀进程/断线，
+        // 下次不会当没提交过又交一条重复扣费
+        savePending(ctx, PendingVideo(route.profileId, route.base,
+            route.model, UNKNOWN_TASK, prompt,
+            System.currentTimeMillis()))
+        val (code, text) = try {
+            postJson(submitUrl, route.key, body, optional)
+        } catch (e: SubmitUnknown) {
+            throw e // 保留未知标记
+        }
         if (aborted()) return stoppedOutcome(true)
-        if (code !in 200..299) return httpFail(code, text, "视频")
+        if (code !in 200..299) {
+            clearPending(ctx) // 接口明确拒绝，没受理
+            return httpFail(code, text, "视频")
+        }
         val json = runCatching { JSONObject(text) }.getOrNull()
-            ?: return Outcome(false, "生成失败：接口返回看不懂，未生成")
+            ?: return Outcome(false,
+                "提交结果未知：接口回复看不懂，可能已受理扣费，" +
+                    "未自动重提；过会儿说「继续生成视频」")
         // 有的接口直接给成品链接，不用轮询
-        extractVideoUrl(json)?.let { return saveVideo(ctx, route, prompt, it) }
+        extractVideoUrl(json)?.let {
+            clearPending(ctx)
+            return saveVideo(ctx, route, prompt, it)
+        }
         val taskId = json.optString("id").ifBlank {
             json.optString("task_id")
         }
-        if (taskId.isBlank())
-            return Outcome(false, "生成失败：接口没给任务号，未生成")
+        if (taskId.isBlank() || taskId.length > 500)
+            return Outcome(false,
+                "提交结果未知：接口没给有效任务号，可能已受理" +
+                    "扣费，未自动重提；过会儿说「继续生成视频」")
         // 先把任务号存下再轮询：停掉/杀进程/超时都能接着等，不重复扣费
         savePending(ctx, PendingVideo(route.profileId, route.base,
             route.model, taskId, prompt, System.currentTimeMillis()))
@@ -769,10 +848,12 @@ object MediaGen {
         ctx: Context, route: Route, prompt: String, taskId: String
     ): Outcome {
         val base = normalizeModelBaseUrl(route.base)
+        val encodedTask = encodeSegment(taskId)
         val pollUrl = when {
-            HostGuard.isArk(base) -> base + "/contents/generations/tasks/" + taskId
-            HostGuard.isOpenAi(base) -> base + "/videos/" + taskId
-            else -> base + "/async-result/" + taskId
+            HostGuard.isArk(base) ->
+                base + "/contents/generations/tasks/" + encodedTask
+            HostGuard.isOpenAi(base) -> base + "/videos/" + encodedTask
+            else -> base + "/async-result/" + encodedTask
         }
         val startedAt = loadPending(ctx)?.createdAt
             ?.takeIf { it > 0 } ?: System.currentTimeMillis()
@@ -829,7 +910,8 @@ object MediaGen {
                 // OpenAI 形状：成品要去 /content 下
                 if (HostGuard.isOpenAi(base))
                     return saveVideo(ctx, route, prompt,
-                        base + "/videos/" + taskId + "/content", route.key)
+                        base + "/videos/" + encodedTask + "/content",
+                        route.key)
                 clearPending(ctx)
                 return Outcome(false,
                     "视频说生成好了但没给链接，未保存；任务号 " + taskId)
@@ -876,8 +958,11 @@ object MediaGen {
         val hasParams = aspect == Aspect.PORTRAIT ||
             aspect == Aspect.LANDSCAPE || duration != null
         progress("正在提交视频任务（" + model + "）…")
+        savePending(ctx, PendingVideo(route.profileId, route.base,
+            route.model, UNKNOWN_TASK, prompt,
+            System.currentTimeMillis()))
         var (code, text) = postNative(
-            nativeBase + "/models/" + model + ":predictLongRunning",
+            nativeBase + "/models/" + encodeSegment(model) + ":predictLongRunning",
             route.key, body(true))
         if (code in listOf(400, 422) && hasParams && !aborted() &&
             errorDetail(text).lowercase().let {
@@ -886,18 +971,24 @@ object MediaGen {
                     "unexpected parameter" in it }) {
             progress("接口不认版式/时长参数，去掉后重试…")
             val retry = postNative(
-                nativeBase + "/models/" + model + ":predictLongRunning",
+                nativeBase + "/models/" + encodeSegment(model) + ":predictLongRunning",
                 route.key, body(false))
             code = retry.first; text = retry.second
         }
         if (aborted()) return stoppedOutcome(true)
-        if (code !in 200..299) return httpFail(code, text, "视频")
+        if (code !in 200..299) {
+            clearPending(ctx)
+            return httpFail(code, text, "视频")
+        }
         val json = runCatching { JSONObject(text) }.getOrNull()
-            ?: return Outcome(false, "生成失败：接口返回看不懂，未生成")
+            ?: return Outcome(false,
+                "提交结果未知：接口回复看不懂，可能已受理扣费，" +
+                    "未自动重提；过会儿说「继续生成视频」")
         val operation = json.optString("name").trim()
         if (operation.isBlank() || operation.length > 500)
             return Outcome(false,
-                "生成失败：接口没给任务号（operation），未生成")
+                "提交结果未知：接口没给有效任务号（operation），" +
+                    "可能已受理扣费，未自动重提")
         savePending(ctx, PendingVideo(route.profileId, route.base,
             route.model, operation, prompt, System.currentTimeMillis()))
         return pollVideoNative(ctx, route, prompt, operation)
@@ -1108,7 +1199,9 @@ object MediaGen {
                     it.code to SharedHttp.limitedTruncate(it, 8 * 1024 * 1024)
                 }
             } catch (_: Exception) {
-                if (aborted()) 0 to "" else throw RuntimeException("network")
+                // 请求已发出后失败：可能已受理，结果未知，
+                // 上层不许自动重提
+                if (aborted()) 0 to "" else throw SubmitUnknown()
             } finally {
                 unregister()
             }
@@ -1155,8 +1248,9 @@ object MediaGen {
     private fun postNative(
         url: String, key: String, body: JSONObject
     ): Pair<Int, String> {
-        if (!HostGuard.requireHttpsForKey(url, key) ||
-            !HostGuard.isGemini(url)) {
+        // 地址是用户自己配的（官方或自定义代理）就发到那里，
+        // 不静默改官方；但必须是 https，密钥不明文出门
+        if (!HostGuard.requireHttpsForKey(url, key)) {
             return 0 to JSONObject().put("error", JSONObject()
                 .put("message", HostGuard.KEY_NOT_SENT_TEXT)).toString()
         }
@@ -1179,8 +1273,7 @@ object MediaGen {
     }
 
     private fun getNative(url: String, key: String): Pair<Int, String> {
-        if (!HostGuard.requireHttpsForKey(url, key) ||
-            !HostGuard.isGemini(url)) return 0 to ""
+        if (!HostGuard.requireHttpsForKey(url, key)) return 0 to ""
         val req = Request.Builder().url(url)
             .header("x-goog-api-key", key.trim()).build()
         val call = client.newCall(req)
@@ -1208,15 +1301,21 @@ object MediaGen {
             // Veo 成品 uri 要带 x-goog-api-key 下载，但它会重定向到
             // 签名存储域名：手动跟重定向，密钥只发给 Google 自家
             // 域名，跳到第三方立刻摘掉，不把密钥漏出去
-            val dlClient = if (googleKey.isNotBlank())
-                downloadClient.newBuilder().followRedirects(false)
-                    .followSslRedirects(false).build()
-            else downloadClient
+            // 全部手动跟重定向：每一跳都过私网检查，
+            // 密钥也只发给供应商自家域名
+            val dlClient = downloadClient.newBuilder()
+                .followRedirects(false).followSslRedirects(false)
+                .build()
             var currentUrl = url
             var response: okhttp3.Response? = null
             var redirects = 0
             while (response == null) {
                 if (aborted()) return null
+                // 成品链接是供应商回的：指向本机/内网地址一律
+                // 不下（防借下载打局域网设备），重定向每一跳都查
+                val host = HostGuard.hostOf(currentUrl)
+                if (host.isEmpty() ||
+                    HostGuard.resolvesToPrivate(host)) return null
                 val b = Request.Builder().url(currentUrl)
                     .header("User-Agent", "Mozilla/5.0 Aperio")
                 // 密钥只发给接口自家域名，成品链接的第三方域名不带
@@ -1239,7 +1338,7 @@ object MediaGen {
                     unregister()
                 }
                 val location = r.header("Location")
-                if (googleKey.isNotBlank() && r.code in 300..399 &&
+                if (r.code in 300..399 &&
                     !location.isNullOrBlank() && redirects < 5) {
                     r.close()
                     redirects++

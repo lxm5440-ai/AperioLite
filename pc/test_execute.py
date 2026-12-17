@@ -363,7 +363,16 @@ class TestEcosystemKinds(unittest.TestCase):
             self.assertIn("回收站", out)
         ok, _ = ap2_pc.execute("reveal", "/no/such/path")
         self.assertFalse(ok)
-        with mock.patch.object(ap2_pc.subprocess, "Popen") as popen, \
+        import io as _io
+        fake_proc = mock.Mock()
+        fake_proc.stdout = _io.BytesIO(b"")
+        fake_proc.stderr = _io.BytesIO(b"")
+        fake_proc.stdin = _io.BytesIO()
+        fake_proc.wait.return_value = 0
+        fake_proc.poll.return_value = 0
+        fake_proc.pid = 424242
+        with mock.patch.object(ap2_pc.subprocess, "Popen",
+                               return_value=fake_proc) as popen, \
                 mock.patch.object(ap2_pc.shutil, "which",
                                   return_value="/usr/bin/xdg-open"):
             ok, out = ap2_pc.execute("reveal", self.file)
@@ -519,6 +528,81 @@ class TestConfigRecovery(unittest.TestCase):
             cfg = ap2_pc.load_config()
         self.assertEqual(cfg["secret"], "keepme")
         self.assertEqual(cfg["token"], "newtok")
+
+
+
+class TestAuditFix(unittest.TestCase):
+    """审计高优先修复：下载私网拦截、输出限长、LAN 去重、队列损坏。"""
+
+    def test_private_hosts_blocked(self):
+        for host in ("localhost", "127.0.0.1", "10.0.0.5",
+                     "192.168.1.1", "172.16.0.1", "::1",
+                     "169.254.1.1", "printer.local", "nas.lan"):
+            self.assertTrue(ap2_pc._host_is_private(host), host)
+
+    def test_download_url_validation(self):
+        for bad in ("ftp://example.com/a", "https://user:pw@example.com/a",
+                    "http://127.0.0.1/a", "http://10.1.2.3/a",
+                    "https://[::1]/a", "example.com/a"):
+            with self.assertRaises(ValueError, msg=bad):
+                ap2_pc._validate_download_url(bad)
+        ok, msg = ap2_pc.execute("download", "http://127.0.0.1:9/x.bin")
+        self.assertFalse(ok)
+
+    def test_run_cmd_output_capped_and_drained(self):
+        import sys as _sys
+        code = "import sys; sys.stdout.write('a' * 3000000)"
+        rc, out = ap2_pc.run_cmd([_sys.executable, "-c", code], timeout=30)
+        self.assertEqual(rc, 0)
+        self.assertLess(len(out), 2_200_000)
+        self.assertIn("截断", out)
+
+    def test_run_cmd_timeout_kills(self):
+        import subprocess as _sp
+        import sys as _sys
+        with self.assertRaises(_sp.TimeoutExpired):
+            ap2_pc.run_cmd(
+                [_sys.executable, "-c", "import time; time.sleep(30)"],
+                timeout=1)
+
+    def test_lan_dedup_claim_replay_conflict(self):
+        rid = "test-req-audit-0001"
+        state, _ = ap2_pc._lan_dedup_claim(rid, "digest-a")
+        self.assertEqual(state, "claimed")
+        state, _ = ap2_pc._lan_dedup_claim(rid, "digest-a")
+        self.assertEqual(state, "in_progress")
+        state, _ = ap2_pc._lan_dedup_claim(rid, "digest-b")
+        self.assertEqual(state, "conflict")
+        ap2_pc._lan_dedup_complete(rid, "digest-a", True, "结果")
+        state, entry = ap2_pc._lan_dedup_claim(rid, "digest-a")
+        self.assertEqual(state, "replay")
+        self.assertTrue(entry[2])
+        self.assertEqual(entry[3], "结果")
+        # 非法 requestId 不参与去重
+        state, _ = ap2_pc._lan_dedup_claim("短", "digest-a")
+        self.assertEqual(state, "claimed")
+
+    def test_fetch_queue_corrupt_not_overwritten(self):
+        body = json.dumps({"content": base64.b64encode(
+            b"cipher").decode(), "sha": "abc"})
+        with mock.patch.object(ap2_pc, "CFG",
+                               {"repo": "u/r", "token": "t"}), \
+                mock.patch.object(ap2_pc, "http",
+                               return_value=(200, body)), \
+                mock.patch.object(ap2_pc, "decrypt",
+                                  return_value='{"不是": "数组"}'):
+            with self.assertRaises(RuntimeError):
+                ap2_pc.fetch_queue()
+
+    def test_shell_too_long_rejected(self):
+        ok, msg = ap2_pc.execute("shell", "echo " + "x" * 20001)
+        self.assertFalse(ok)
+        self.assertIn("太长", msg)
+
+    def test_file_put_oversize_base64_precheck(self):
+        big = "A" * (ap2_pc.FILE_PUT_MAX * 2)
+        ok, msg = ap2_pc.execute("file-put", "x.txt|" + big)
+        self.assertFalse(ok)
 
 
 if __name__ == "__main__":

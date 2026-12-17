@@ -19,6 +19,7 @@ import android.os.StatFs
 import com.xlm.aperiolite.core.Plugin
 import com.xlm.aperiolite.core.PluginManifest
 import com.xlm.aperiolite.core.PluginRegistry
+import com.xlm.aperiolite.core.Stop
 import com.xlm.aperiolite.data.HostGuard
 import com.xlm.aperiolite.data.Store
 import org.json.JSONArray
@@ -35,6 +36,136 @@ import java.util.Locale
 import java.util.concurrent.TimeUnit
 
 /** AP1 能力逐项补回 Aperio：以插件包形式接入，开关在设置→插件，用户自己管。 */
+
+/** 正文可带否定词的内容型工具（记一下不要迟到这类不算否定指令）。 */
+private val CONTENT_BODY_TOOLS = setOf(
+    "quick_note", "translate_text", "clipboard_write", "share_text",
+    "make_doc", "text_encrypt", "text_decrypt", "read_aloud",
+    "local_summary", "ledger", "todo_list", "bookmarks",
+    "quick_reply", "sms_compose", "web_search", "generate_image",
+    "generate_video", "write_file", "word_count", "text_clean",
+    "encode_decode", "habit_check")
+/** 疑问句不触发的动作类工具。 */
+private val QUESTION_BLOCKED_TOOLS = setOf(
+    "flashlight", "volume", "media_control", "open_camera",
+    "open_gallery", "open_calendar", "open_downloads",
+    "open_settings", "screenshot_save", "dial", "sms_compose",
+    "navigate", "share_text", "delete_files", "move_file",
+    "copy_file", "write_file", "make_directory", "habit_check",
+    "generate_image", "generate_video", "terminal", "root_cmd",
+    "shizuku_cmd", "dnd_bluetooth", "screen_brightness",
+    "pomodoro_timer", "clipboard_write", "make_doc",
+    "add_calendar", "make_qr", "random_password",
+    "image_compress", "image_convert", "file_zip", "file_unzip",
+    "translate_text")
+/** 只认明确指令形状、不认子串的日常易误触发工具。 */
+private val SHAPE_ONLY_TOOLS = setOf(
+    "habit_check", "media_control", "open_camera", "flashlight",
+    "screenshot_save")
+
+/** 「翻译hello」「翻译一下 hello」「把hello翻译成中文」；翻译软件/功能不算。 */
+internal fun isNaturalTranslate(head: String): Boolean {
+    val s = head.trim()
+    if (listOf("翻译软件", "翻译功能", "翻译工具", "翻译器",
+            "翻译app", "翻译 App").any { s.startsWith(it) })
+        return false
+    if (Regex("^把.+翻译成(中文|英文|日文|韩文)$").matches(s))
+        return true
+    if (!s.startsWith("翻译")) return false
+    val rest = s.removePrefix("翻译")
+        .removePrefix("成中文").removePrefix("成英文")
+        .removePrefix("一下").removePrefix("这段")
+        .trim().trim('：', ':', ' ')
+    return rest.isNotEmpty() &&
+        listOf("怎么", "为什么", "如何", "能不能", "教程")
+            .none { it in s }
+}
+
+/** 「画猫」「画个猫」「画一只猫」；画画/画家/画展/画面等不算。 */
+internal fun isNaturalDraw(head: String): Boolean {
+    val s = head.trim()
+    if (!s.startsWith("画")) return false
+    if (listOf("画画", "画家", "画展", "画面", "画笔", "画框",
+            "画布", "画质", "画风", "画像", "画册", "画廊", "画重点",
+            "画圈", "画线", "画叉", "画勾", "画饼", "画蛇",
+            "画图软件", "画蛇添足").any { s.startsWith(it) })
+        return false
+    val rest = s.removePrefix("画").trim()
+    return rest.isNotEmpty() && rest.length <= 60 &&
+        listOf("怎么", "为什么", "如何", "能不能", "教程", "吗")
+            .none { it in s }
+}
+
+/**
+ * 短信号码/正文分离：「发短信给138 0013 8000 晚上见」
+ * 「发短信给138-0013-8000：晚上7点见」「给号码发短信10086 余额」。
+ * 号码可带空格/横线分隔，正文是号码后面的话，不把正文数字
+ * 并进号码、也不把整句当正文。返回 (号码, 正文)，认不出 null。
+ */
+internal fun parseSmsCompose(t: String): Pair<String, String>? {
+    val s = t.trim()
+    val start = s.indexOfFirst { it.isDigit() || it == '+' }
+    if (start < 0) return null
+    var i = start
+    val num = StringBuilder()
+    if (s[i] == '+') { num.append('+'); i++ }
+    var digits = 0
+    var firstGroup = true
+    while (i < s.length) {
+        val groupStart = i
+        while (i < s.length && s[i].isDigit()) i++
+        val group = s.substring(groupStart, i)
+        if (group.isEmpty()) break
+        // 第一组已经够长（完整号码）就停，后面空格后的是正文；
+        // 分组号码（138 0013 8000）逐组并到 11 位左右停
+        if (!firstGroup && digits >= 11) { i = groupStart; break }
+        if (!firstGroup && digits + group.length > 15) {
+            i = groupStart; break
+        }
+        num.append(group); digits += group.length
+        firstGroup = false
+        if (group.length >= 5) break
+        // 分隔符后还是数字才继续并组，否则号码到此为止
+        if (i < s.length && (s[i] == ' ' || s[i] == '-') &&
+            i + 1 < s.length && s[i + 1].isDigit()) {
+            i++
+        } else break
+    }
+    if (digits !in 3..15) return null
+    var body = s.substring(i).trim()
+        .trim('：', ':', '，', ',', ' ', '。')
+    // 正文前的「说/内容是」口头词剥掉
+    for (w in listOf("内容是", "内容", "说")) {
+        if (body.startsWith(w)) {
+            body = body.removePrefix(w).trim()
+                .trim('：', ':', '，', ',', ' ')
+            break
+        }
+    }
+    return num.toString() to body
+}
+
+/**
+ * 清单条目唯一挑选：编号直达；名字精确优先；多个精确/多个
+ * 包含都返回 -2 表示分不清（调用方列出来，未改动），
+ * 不删/不完成第一条。-1 = 没找到。
+ */
+internal fun pickUniqueIndex(labels: List<String>, arg: String): Int {
+    val a = arg.trim()
+    if (a.isEmpty()) return -1
+    val n = a.toIntOrNull()
+    if (n != null) return if (n in 1..labels.size) n - 1 else -1
+    val exact = labels.indices.filter { labels[it] == a }
+    if (exact.size == 1) return exact[0]
+    if (exact.size > 1) return -2
+    val partial = labels.indices.filter { a in labels[it] }
+    return when (partial.size) {
+        0 -> -1
+        1 -> partial[0]
+        else -> -2
+    }
+}
+
 private class SimpleTool(
     override val name: String, override val nameEn: String,
     override val description: String, private val keys: List<String>,
@@ -46,11 +177,72 @@ private class SimpleTool(
         """{"type":"object","properties":{"text":{"type":"string","description":"用户原话，如「记账 午饭35」「导航到火车站」；不要只填英文动作词"}},"required":["text"]}"""
     override fun match(text: String): Boolean {
         val s = text.trim()
+        if (s.isEmpty()) return false
+        // 否定句不直达：句首否定全拦；非内容型工具句中否定也拦
+        // （「打开手电筒，不要关」这类落回模型）。内容型工具
+        // （记一下不要迟到/翻译不要…）正文里的否定不算。
+        val head = s.removePrefix("请帮我").removePrefix("帮我")
+            .removePrefix("麻烦你").removePrefix("请").trim()
+        if (listOf("不要", "别", "不用", "无需", "禁止", "不许",
+                "不想").any { head.startsWith(it) }) return false
+        if (nameEn !in CONTENT_BODY_TOOLS &&
+            com.xlm.aperiolite.core.DirectRouter.isNegated(s))
+            return false
+        // 疑问句不触发动作类：「拍照吗」「下一首吗」「开灯吗」
+        // 是在问，不是在下令；只读 SAFE 查询照常
+        if (nameEn in QUESTION_BLOCKED_TOOLS &&
+            com.xlm.aperiolite.core.DirectRouter.isQuestionForm(s))
+            return false
         // 附近找地点走地图直达，不让网页搜索抢走（搜索拿不到本机位置）
         if (nameEn == "web_search" && isNearbyPlaceRequest(s)) return false
         val naturalDirect = when (nameEn) {
             "navigate" -> isNearbyPlaceRequest(s)
             "check_app" -> appPossessionName(s).isNotEmpty()
+            // 自然说法漏直达补齐（都带形状约束防日常误触发）
+            "datetime" -> Regex(
+                "^(现在|今天)?(几点了?|几点啦|什么时间|现在时间)" +
+                    "[？?。！!]?$").matches(head) ||
+                head in listOf("今天星期几", "今天周几", "星期几了")
+            "system_status" -> Regex(
+                "^(手机)?(还剩多少电|还有多少电|电量还剩多少|" +
+                    "电量多少|剩余电量|电池电量|存储还剩多少|" +
+                    "内存还剩多少)[？?。！!]?$").matches(head)
+            "web_search" -> Regex(
+                "^(查一下|查查|看看|看一下|搜一下|搜索)?" +
+                    "(新闻|热点新闻|今日新闻|今天的新闻)[？?。！!]?$")
+                .matches(head) || head in listOf(
+                    "今天有什么新闻", "有什么新闻", "看看新闻")
+            "flashlight" -> Regex(
+                "^(开灯|关灯|打开灯|关掉灯|把灯打开|把灯关掉|" +
+                    "打开手电筒|关闭手电筒|开手电筒|关手电筒)" +
+                    "(吧|一下)?[。！!]?$").matches(head)
+            "volume" -> Regex(
+                "^(音量|声音)(调大|调小|大一点|小一点|大点|小点|" +
+                    "调到\\d{1,3}|最大|最小)(吧|一下)?[。！!]?$")
+                .matches(head) || head in listOf(
+                    "音量调大", "音量调小", "声音大一点", "声音小一点")
+            "screenshot_save" -> Regex(
+                "^(截个屏|截一下屏|截屏|截图|截个图|截屏保存|" +
+                    "截图保存|保存截屏)(吧|一下)?[。！!]?$")
+                .matches(head)
+            "translate_text" -> isNaturalTranslate(head)
+            "generate_image" -> isNaturalDraw(head)
+            // 日常误触发防护：打卡/下一首/拍照只认明确指令形状，
+            // 「打卡上班了」「下一首歌叫什么」「拍照技巧」不触发
+            "habit_check" -> head.startsWith("看打卡") ||
+                (Regex("^打卡([\\s：:]\\S+|(?!上班|下班|考勤|成功|记录)\\S{1,12}$)").containsMatchIn(head) &&
+                    !head.endsWith("了") && !head.endsWith("吗") &&
+                    listOf("打卡 上班", "打卡 下班", "打卡 考勤",
+                        "打卡：上班", "打卡：下班")
+                        .none { head.startsWith(it) })
+            "media_control" -> Regex(
+                "^(播放|切到|换到|换)?(下一首|上一首)(歌|曲)?" +
+                    "(吧|一下)?[。！!]?$").matches(head) ||
+                Regex("^(暂停音乐|继续播放|播放音乐|暂停播放)" +
+                    "(吧|一下)?[。！!]?$").matches(head)
+            "open_camera" -> Regex(
+                "^(打开相机|拍照|我想拍照|帮我拍照|打开照相机)" +
+                    "(吧|一下)?[。！!]?$").matches(head)
             // 「找出手机里的 apk 文件包」这类没说「找文件」也直达，不绕模型；
             // 带删除词的不抢，删文件有自己的直达（AP1 有 delete_file，AP2 以前缺）
             "find_file" -> !isDeleteFileRequest(s) &&
@@ -74,6 +266,10 @@ private class SimpleTool(
             else -> false
         }
         if (!naturalDirect && keys.none { it in s }) return false
+        // 这几个工具只认上面的明确形状，子串命中不算
+        // （防「我今天打卡上班了」「下一首歌叫什么」误触发）
+        if (!naturalDirect && nameEn in SHAPE_ONLY_TOOLS)
+            return false
         // 问原理/问方式不是办事指令，不直达误触发（同核心工具防误触发）；
         // 带 GitHub 链接问「这是什么」是真要查这个仓库，放行
         if (nameEn != "web_search" &&
@@ -236,14 +432,36 @@ fun contextualDeleteText(userText: String, lastAssistant: String?): String? {
     if (!mentionsDelete) return null
     val inDownload = "下载" in prev || "download" in lower
     val scope = if (inDownload) "下载目录里" else ""
+    // 范围按上文里最后提到的那个选，不是谁出现过谁优先：
+    // 上文先列 apk 清单、提一句「删副本那步没动它们」，最后才
+    // 问「要一起删就说删除下载目录里全部这11个apk」，用户回
+    // 「删除」指的是最后这个全部 apk，不是回头再删副本。
+    val copyPos = maxOf(
+        listOf("副本", "带序号", "(*)").maxOf { prev.lastIndexOf(it) },
+        Regex("\\(\\d+\\)").findAll(prev)
+            .maxOfOrNull { it.range.first } ?: -1)
+    val allApkPos = Regex(
+        "(全部|所有|全都|一起删)[^。！？\\n]{0,12}?(apk|安装包)" +
+            "|这\\d+个\\s*apk", RegexOption.IGNORE_CASE)
+        .findAll(prev).maxOfOrNull { it.range.first } ?: -1
+    if (allApkPos > copyPos && allApkPos >= 0)
+        return "删除" + scope + "全部apk"
     // 带序号副本：如 AP2.apk (12) 这类重名下载副本，扩展名不在末尾，
-    // 按 apk 类型删会删错（删到正常 .apk、漏掉副本），必须单独认
-    if (listOf("副本", "带序号", "(*)").any { it in prev } ||
-        Regex("\\(\\d+\\)").containsMatchIn(prev)) {
-        val prefix = Regex("([A-Za-z][A-Za-z0-9_\\-]*)\\.apk")
-            .find(prev)?.groupValues?.get(1)
+    // 按 apk 类型删会删错（删到正常 .apk、漏掉副本），必须单独认。
+    // 前缀只认和副本绑在一起的名字（X.apk (12) / X.apk 带序号 /
+    // X.apk 开头…），清单里排第一的普通 apk 不能拿来当副本前缀；
+    // 绑了多个不同前缀就不带前缀，按范围删全部带序号副本。
+    if (copyPos >= 0) {
+        val prefixes = Regex(
+            "([A-Za-z][A-Za-z0-9_\\-]*\\.apk)" +
+                "(?:\\s*\\(\\d+\\)|\\s*\\(\\*\\)|\\s*带序号" +
+                "|\\s*的?副本|\\s*开头)",
+            RegexOption.IGNORE_CASE)
+            .findAll(prev).map { it.groupValues[1] }
+            .distinctBy { it.lowercase() }.toList()
+        val prefix = prefixes.singleOrNull()
         return "删除" + scope +
-            (if (prefix != null) prefix + ".apk " else "") +
+            (if (prefix != null) prefix + " " else "") +
             "带序号的副本"
     }
     if ("apk" in lower || "安装包" in prev)
@@ -328,9 +546,10 @@ private fun scanStorage(
                 truncated = true; stack.clear(); break
             }
             if (f.isDirectory) {
-                // 符号链接目录规范路径在存储外就不进，防扫/删穿越；
+                // 符号链接目录一律不进：指向存储内也会把目标
+                // 文件当成本目录的扫出来删掉，防扫/删穿越；
                 // 到深度上限没进去的目录算没扫完，要声明
-                if (!f.name.startsWith(".") &&
+                if (!f.name.startsWith(".") && !isSymlink(f) &&
                     insideStorageCanon(f, rootCanon)) {
                     if (depth < 6) stack.addLast(f to depth + 1)
                     else truncated = true
@@ -380,6 +599,31 @@ private fun resolveStoragePath(raw: String): File? {
     return canon
 }
 
+/**
+ * 路径原文对应的文件（不 canonical 化最后一截）：
+ * 删符号链接时要删链接本身，resolveStoragePath 返回的是
+ * 目标文件，拿它删会删到目标。父目录仍验 canonical 在存储内。
+ */
+private fun rawStorageFile(raw: String): File? {
+    val root = storageRoot() ?: return null
+    var p = raw.trim().trim('「', '」', '"', '\'', '，', ',', '。', ' ')
+    p = p.removePrefix("/storage/emulated/0").removePrefix("/sdcard")
+    if (p.isEmpty() || p == "/") return null
+    if (p.split('/').any { it == ".." }) return null
+    val f = if (p.startsWith("/")) File(root, p.removePrefix("/"))
+        else File(root, p)
+    val rootCanon = runCatching { root.canonicalFile }.getOrNull()
+        ?: return null
+    val parentCanon = f.parentFile?.let {
+        runCatching { it.canonicalFile }.getOrNull() } ?: return null
+    if (parentCanon.path != rootCanon.path &&
+        !parentCanon.path.startsWith(rootCanon.path + "/")) return null
+    val rel = parentCanon.path.removePrefix(rootCanon.path)
+    if (rel.startsWith("/Android/data") ||
+        rel.startsWith("/Android/obb")) return null
+    return f
+}
+
 /** 从一句话里抽路径样子的片段。 */
 private fun pathsInText(t: String): List<String> =
     Regex("(?:/storage/emulated/0|/sdcard)?/[\\w\\-./\\u4e00-\\u9fa5]+|" +
@@ -395,6 +639,57 @@ private fun findByName(name: String, scope: File): ScanResult {
     // truncated/readable 一起带回：没扫完时「没找到」不能报成「没有」
     return ScanResult(if (exact.isNotEmpty()) exact else r.files,
         r.truncated, r.readable)
+}
+
+/** 是不是符号链接（链接本身和目标要分开对待，删链接不删目标）。 */
+internal fun isSymlink(f: File): Boolean = try {
+    java.nio.file.Files.isSymbolicLink(f.toPath())
+} catch (_: Exception) {
+    runCatching {
+        f.canonicalPath != f.absoluteFile.normalize().path
+    }.getOrDefault(false)
+}
+
+/**
+ * 递归删目录：逐项查停止、逐项验 canonical 还在目标目录内；
+ * 子项是符号链接只删链接本身，绝不钻进去删目标。
+ * 返回 (全删完没, 删掉字节数)。
+ */
+private fun deleteTreeChecked(ctx: Context, dir: File):
+    Pair<Boolean, Long> {
+    val dirCanon = runCatching { dir.canonicalFile }.getOrNull()
+        ?: return false to 0L
+    var freed = 0L
+    var allOk = true
+    fun walk(f: File): Boolean {
+        if (Stop.shouldAbort()) return false
+        if (isSymlink(f)) {
+            // 只删链接本身，不碰目标
+            return runCatching { f.delete() }.getOrDefault(false) &&
+                !f.exists()
+        }
+        val canon = runCatching { f.canonicalFile }.getOrNull()
+            ?: return false
+        if (canon.path != dirCanon.path &&
+            !canon.path.startsWith(dirCanon.path + "/")) return false
+        if (f.isDirectory) {
+            val kids = f.listFiles() ?: return false
+            var ok = true
+            for (kid in kids) {
+                if (Stop.shouldAbort()) { ok = false; break }
+                if (!walk(kid)) ok = false
+            }
+            if (!ok) return false
+            return runCatching { f.delete() }.getOrDefault(false) &&
+                !f.exists()
+        }
+        val size = f.length()
+        val ok = deleteOneFile(ctx, f)
+        if (ok) freed += size
+        return ok
+    }
+    allOk = walk(dir)
+    return (allOk && !dir.exists()) to freed
 }
 
 /** 真删一个文件并核实；顺手清媒体库残留记录（清不掉不影响结果）。 */
@@ -458,13 +753,18 @@ private fun runDeleteFiles(ctx: Context, t: String): ToolResult {
                 (if (prefix != null) "「" + prefix + "」开头的" else "") +
                 "带序号副本（隐藏目录和应用私有目录没扫），未删除任何文件")
         var done = 0; var freed = 0L; val failed = mutableListOf<String>()
+        var stopped = false
         for (f in hits) {
+            if (Stop.shouldAbort()) { stopped = true; break }
             val size = f.length()
             if (deleteOneFile(ctx, f)) { done++; freed += size }
             else failed += f.name
         }
-        return ToolResult(failed.isEmpty() && !scanTruncated,
+        return ToolResult(failed.isEmpty() && !scanTruncated && !stopped,
             (when {
+                stopped -> "已停止，只删了 " + done + "/" + hits.size +
+                    " 个带序号副本，腾出 " + fmtFileSize(freed) +
+                    "，其余未删"
                 failed.isNotEmpty() -> "只删了 " + done + "/" + hits.size +
                     " 个带序号副本，腾出 " + fmtFileSize(freed)
                 scanTruncated -> "删了已扫到的 " + done +
@@ -480,21 +780,38 @@ private fun runDeleteFiles(ctx: Context, t: String): ToolResult {
                 else "")
     }
 
-    // 1) 说了具体路径：逐个删，目录只删空的或明确说整个文件夹的
+    // 1) 说了具体路径：逐个删。目录非空只认明确递归语义
+    // （整个文件夹/连同里面/递归删除…），光说「删除文件夹 X」
+    // 只是称呼类型，不算连里面一起删。符号链接只删链接本身。
     val paths = pathsInText(t)
     if (paths.isNotEmpty()) {
         var done = 0; var freed = 0L
         val failed = mutableListOf<String>()
+        val recursive = listOf(
+            "整个文件夹", "整个目录", "连同里面", "连里面一起",
+            "包括里面", "递归删除", "全部内容", "连同内容")
+            .any { it in t }
         for (p in paths) {
+            if (Stop.shouldAbort()) {
+                failed += p + "（已停止，未删）"; continue
+            }
+            val raw = rawStorageFile(p)
+            if (raw == null) {
+                failed += p + "（不在手机存储内，不碰）"; continue
+            }
+            if (isSymlink(raw)) {
+                // 删链接本身，目标不动
+                if (runCatching { raw.delete() }.getOrDefault(false) &&
+                    !raw.exists()) done++
+                else failed += p + "（链接删除失败，可能没权限）"
+                continue
+            }
             val f = resolveStoragePath(p)
             if (f == null) { failed += p + "（不在手机存储内，不碰）"; continue }
             if (!f.exists()) { failed += p + "（不存在）"; continue }
             if (f.isDirectory) {
                 val rel = relPath(f).trim('/')
-                val recursive = listOf("整个", "连同", "全部", "文件夹", "目录")
-                    .any { it in t }
-                if (rel in protectedTopDirs || "/" !in rel &&
-                    rel in protectedTopDirs) {
+                if (rel in protectedTopDirs) {
                     failed += p + "（系统常用目录，不删）"; continue
                 }
                 val listedKids = f.listFiles()
@@ -507,15 +824,10 @@ private fun runDeleteFiles(ctx: Context, t: String): ToolResult {
                         " 项，说「删除整个文件夹 " + p + "」才连里面一起删）"
                     continue
                 }
-                val size = f.walkBottomUp().sumOf {
-                    if (it.isFile) it.length() else 0L }
-                // 不用 all{} 短路：一个失败也要把其余的都试完再汇总
-                val ok = f.walkBottomUp().map {
-                    if (it.isFile) deleteOneFile(ctx, it)
-                    else runCatching { it.delete() }.getOrDefault(false)
-                }.toList().all { it }
-                if (ok && !f.exists()) { done++; freed += size }
-                else failed += p + "（没删干净，可能没权限）"
+                val (ok, size) = deleteTreeChecked(ctx, f)
+                if (ok) { done++; freed += size }
+                else failed += p + if (Stop.shouldAbort())
+                    "（已停止，没删干净）" else "（没删干净，可能没权限）"
             } else {
                 val size = f.length()
                 if (deleteOneFile(ctx, f)) { done++; freed += size }
@@ -530,29 +842,54 @@ private fun runDeleteFiles(ctx: Context, t: String): ToolResult {
                     failed.joinToString("；") else "")
     }
 
-    // 2) 指定文件名（带扩展名的完整名字）：按名字找全删
-    val fileName = Regex("[\\w\\-\\u4e00-\\u9fa5]+\\.[a-zA-Z0-9]{2,5}\\b")
+    // 2) 指定完整文件名：只删名字完全一致的，不拿包含匹配
+    // 凑数（删「报告.pdf」不许删到「我的报告.pdf」）；
+    // 多个同名没说全部就不猜，列路径让用户说清哪个。
+    val quotedName = Regex("「([^」]{1,120})」").find(t)
+        ?.groupValues?.get(1)?.trim()
+        ?.takeIf { "." in it && "/" !in it }
+    val fileName = quotedName ?: Regex(
+        "[\\w\\-\\u4e00-\\u9fa5]+(?:\\.[a-zA-Z0-9]{1,10})+\\b")
         .findAll(t).map { it.value }
         .firstOrNull { !it.startsWith("全部") && !it.startsWith("所有") }
     val exts = extsForText(t)
-    if (fileName != null && listOf("全部", "所有", "都删", "全删")
-            .none { it in t }) {
+    val explicitAll = listOf("全部", "所有", "都删", "全删")
+        .any { it in t }
+    if (fileName != null) {
         val found = findByName(fileName, scope)
-        val hits = found.files
-        if (hits.isEmpty()) return ToolResult(false,
+        val exact = found.files.filter {
+            it.name.equals(fileName, ignoreCase = true) }
+        if (exact.isEmpty()) return ToolResult(false,
             if (!found.readable || found.truncated)
                 "没扫完" + scopeLabel + "（读不了或文件太多），" +
                     "不能确定有没有「" + fileName + "」，未删除"
+            else if (found.files.isNotEmpty())
+                scopeLabel + "里没有名字完全叫「" + fileName +
+                    "」的文件，只有名字带它的：" +
+                    found.files.take(5).joinToString("、") { it.name } +
+                    "，没敢删；说完整名字或路径再删，未删除"
             else scopeLabel + "里没找到「" + fileName +
                 "」（隐藏目录和应用私有目录没扫），未删除")
+        if (exact.size > 1 && !explicitAll) return ToolResult(false,
+            "有 " + exact.size + " 个同名文件「" + fileName + "」：" +
+                exact.take(5).joinToString("、") { relPath(it) } +
+                (if (exact.size > 5) " 等" else "") +
+                "，分不清删哪个，未删除；说路径删一个，" +
+                "或说「删除全部" + fileName + "」全删")
+        val hits = exact
         var done = 0; var freed = 0L; val failed = mutableListOf<String>()
+        var stopped = false
         for (f in hits) {
+            if (Stop.shouldAbort()) { stopped = true; break }
             val size = f.length()
             if (deleteOneFile(ctx, f)) { done++; freed += size }
             else failed += relPath(f)
         }
-        return ToolResult(failed.isEmpty() && !found.truncated,
+        return ToolResult(
+            failed.isEmpty() && !found.truncated && !stopped,
             (when {
+                stopped -> "已停止，只删了 " + done + "/" + hits.size +
+                    " 个「" + fileName + "」，其余未删"
                 failed.isNotEmpty() -> "只删了 " + done + "/" + hits.size +
                     " 个「" + fileName + "」，腾出 " + fmtFileSize(freed)
                 found.truncated -> "删了已扫到的 " + done + " 个「" +
@@ -580,13 +917,18 @@ private fun runDeleteFiles(ctx: Context, t: String): ToolResult {
             scopeLabel + "里没有 " + exts.joinToString("/") +
                 " 文件（隐藏目录和应用私有目录没扫），没什么可删的")
         var done = 0; var freed = 0L; val failed = mutableListOf<String>()
+        var stopped = false
         for (f in r.files) {
+            if (Stop.shouldAbort()) { stopped = true; break }
             val size = f.length()
             if (deleteOneFile(ctx, f)) { done++; freed += size }
             else failed += f.name
         }
-        return ToolResult(failed.isEmpty() && !r.truncated,
+        return ToolResult(failed.isEmpty() && !r.truncated && !stopped,
             (when {
+                stopped -> "已停止，只删了 " + done + "/" +
+                    r.files.size + " 个 " + exts.joinToString("/") +
+                    " 文件，腾出 " + fmtFileSize(freed) + "，其余未删"
                 failed.isNotEmpty() -> "只删了 " + done + "/" +
                     r.files.size + " 个 " + exts.joinToString("/") +
                     " 文件，腾出 " + fmtFileSize(freed)
@@ -620,22 +962,29 @@ private fun runDeleteFiles(ctx: Context, t: String): ToolResult {
                     "不能确定有没有带「" + kw + "」的文件，未删除"
             else scopeLabel + "里没找到带「" + kw +
                 "」的文件（隐藏目录和应用私有目录没扫），未删除")
-        if (hits.size > 20 && listOf("全部", "所有").none { it in t })
+        // 多命中不猜：没说全部就列出来，未删除
+        if (hits.size > 1 && listOf("全部", "所有").none { it in t })
             return ToolResult(false,
                 "带「" + kw + "」的文件" +
                     (if (found.truncated) "至少" else "有") + " " +
-                    hits.size + " 个" +
-                    (if (found.truncated) "（还没扫完）" else "") +
-                    "，太多了没敢全删；说「全部删除带" + kw +
-                    "的文件」就全删，未删除")
+                    hits.size + " 个：" +
+                    hits.take(5).joinToString("、") { relPath(it) } +
+                    (if (hits.size > 5) " 等" else "") +
+                    "，分不清删哪个，未删除；说完整名字/路径删一个，" +
+                    "或说「全部删除带" + kw + "的文件」全删")
         var done = 0; var freed = 0L; val failed = mutableListOf<String>()
+        var stopped = false
         for (f in hits) {
+            if (Stop.shouldAbort()) { stopped = true; break }
             val size = f.length()
             if (deleteOneFile(ctx, f)) { done++; freed += size }
             else failed += f.name
         }
-        return ToolResult(failed.isEmpty() && !found.truncated,
+        return ToolResult(
+            failed.isEmpty() && !found.truncated && !stopped,
             (when {
+                stopped -> "已停止，只删了 " + done + "/" + hits.size +
+                    " 个带「" + kw + "」的文件，其余未删"
                 failed.isNotEmpty() -> "只删了 " + done + "/" + hits.size +
                     " 个带「" + kw + "」的文件，腾出 " + fmtFileSize(freed)
                 found.truncated -> "删了已扫到的 " + done + " 个带「" +
@@ -684,8 +1033,17 @@ private fun locateFileScan(t: String): ScanResult {
     val root = storageRoot()
         ?: return ScanResult(emptyList(), false, false)
     val found = findByName(name, root)
-    return ScanResult(found.files.take(1), found.truncated, found.readable)
+    // 多同名全带回，调用方明说分不清，不猜第一个
+    return ScanResult(found.files, found.truncated, found.readable)
 }
+
+/** 多同名定位：列路径明说分不清，调用方不猜第一个。 */
+private fun ambiguousLocateText(scan: ScanResult): String? =
+    if (scan.files.size <= 1) null
+    else "有 " + scan.files.size + " 个同名/相近文件：" +
+        scan.files.take(5).joinToString("、") { relPath(it) } +
+        (if (scan.files.size > 5) " 等" else "") +
+        "，分不清是哪个，未执行；说完整路径再试"
 
 /** 没定位到时的话：没扫完就不能说「没找到」，只能说不能确定。 */
 private fun locateMissText(scan: ScanResult, what: String): String =
@@ -725,19 +1083,41 @@ private fun sha256Hex(f: File): String? = runCatching {
     md.digest().joinToString("") { String.format(Locale.CHINA, "%02x", it) }
 }.getOrNull()
 
-/** 复制并核长度+哈希；中途失败/核对不过删残缺目标，源文件不动。 */
+/**
+ * 复制并核长度+哈希。目标本来就存在时直接失败、绝不删它
+ * （以前 copyTo 抛异常后 catch 删目标，既有文件会被误删）；
+ * 只有这次新建的残缺目标才清理，源文件不动。
+ */
 private fun copyVerified(src: File, dest: File): Boolean {
     if (!src.isFile) return false
+    if (dest.exists()) return false
+    if (runCatching { src.canonicalPath == dest.canonicalPath }
+            .getOrDefault(false)) return false
+    // 先复制到同目录临时文件核对，再改名到目标：
+    // 失败只删临时文件，既有目标和源文件都不动
+    val parent = dest.parentFile ?: return false
+    val temp = File(parent, "." + dest.name + ".copy-" +
+        System.nanoTime())
     return try {
         val srcLen = src.length()
-        src.copyTo(dest, overwrite = false)
+        src.copyTo(temp, overwrite = false)
         val srcHash = sha256Hex(src)
-        val ok = dest.isFile && dest.length() == srcLen &&
-            srcHash != null && srcHash == sha256Hex(dest)
-        if (!ok) runCatching { dest.delete() }
-        ok && dest.exists()
+        val ok = temp.isFile && temp.length() == srcLen &&
+            srcHash != null && srcHash == sha256Hex(temp)
+        if (!ok) {
+            runCatching { temp.delete() }
+            false
+        } else if (dest.exists()) {
+            runCatching { temp.delete() }
+            false
+        } else {
+            val moved = runCatching { temp.renameTo(dest) }
+                .getOrDefault(false)
+            if (!moved) runCatching { temp.delete() }
+            moved && dest.isFile && dest.length() == srcLen
+        }
     } catch (_: Exception) {
-        runCatching { dest.delete() }
+        runCatching { temp.delete() }
         false
     }
 }
@@ -1314,7 +1694,8 @@ object BuiltinPlugins {
                 var q = t.trim()
                 listOf("帮我搜索", "帮我搜一下", "帮我搜", "联网搜索",
                     "网上搜索", "联网查一下", "网上查一下", "联网查",
-                    "网上查", "搜一下", "搜索", "查一下")
+                    "网上查", "搜一下", "搜索", "查一下", "查查",
+                    "看看", "看一下", "今天有什么", "有什么")
                     .forEach { q = q.replace(it, "") }
                 q = q.trim().trim('：', ':', ' ')
                 val cached = searchCache?.takeIf { it.first == q &&
@@ -1539,7 +1920,8 @@ object BuiltinPlugins {
                 })),
             pack("devicectl", "设备控制", listOf(
                 SimpleTool("手电筒", "flashlight", "开关手电筒",
-                    listOf("打开手电筒", "关闭手电筒", "开手电筒", "关手电筒")) action@{ ctx, t ->
+                    listOf("打开手电筒", "关闭手电筒", "开手电筒", "关手电筒",
+                        "开灯", "关灯")) action@{ ctx, t ->
                     try {
                         val cm = ctx.getSystemService(Context.CAMERA_SERVICE)
                             as android.hardware.camera2.CameraManager
@@ -1589,20 +1971,29 @@ object BuiltinPlugins {
                     }
                 },
                 SimpleTool("音量", "volume", "调媒体音量大小/静音",
-                    listOf("音量调到", "音量最大", "静音", "取消静音")) action@{ ctx, t ->
+                    listOf("音量调到", "音量最大", "静音", "取消静音",
+                        "音量调大", "音量调小", "声音大一点",
+                        "声音小一点")) action@{ ctx, t ->
                     val am = ctx.getSystemService(Context.AUDIO_SERVICE)
                         as android.media.AudioManager
                     val stream = android.media.AudioManager.STREAM_MUSIC
                     val max = am.getStreamMaxVolume(stream)
                     val pct = Regex("(\\d{1,3})").find(t)?.groupValues?.get(1)
                         ?.toIntOrNull()
+                    val current = am.getStreamVolume(stream)
+                    val step = maxOf(1, max / 5)
                     val target = when {
                         "取消静音" in t -> max / 2
                         "静音" in t -> 0
                         "最大" in t -> max
+                        "最小" in t -> 0
+                        listOf("调大", "大一点", "大点").any { it in t } ->
+                            (current + step).coerceAtMost(max)
+                        listOf("调小", "小一点", "小点").any { it in t } ->
+                            (current - step).coerceAtLeast(0)
                         pct != null -> (max * pct.coerceIn(0, 100) / 100)
                         else -> return@action ToolResult(false,
-                            "说清音量，如「音量调到50」")
+                            "说清音量，如「音量调到50」「音量调大」")
                     }
                     am.setStreamVolume(stream, target, 0)
                     val nowVol = am.getStreamVolume(stream)
@@ -1742,19 +2133,19 @@ object BuiltinPlugins {
                 },
                 SimpleTool("发短信", "sms_compose", "打开短信界面填好号码，不直接发出",
                     listOf("发短信给", "给号码发短信")) { ctx, t ->
-                    val num = Regex("[0-9+]{3,20}").find(
-                        t.replace(" ", "").replace("-", ""))?.value.orEmpty()
-                    if (num.isEmpty()) ToolResult(false, "说清号码，如「发短信给10086」")
+                    val parsed = parseSmsCompose(t)
+                    if (parsed == null) ToolResult(false,
+                        "说清号码，如「发短信给10086」" +
+                            "「发短信给138 0013 8000 晚上见」")
                     else {
-                        // 号码后面的话当短信正文带过去,不让人重打
-                        val body = t.substringAfter(num).trim()
-                            .trim('：', ':', '，', ',', ' ')
+                        val (num, body) = parsed
                         val uri = "smsto:" + num + if (body.isNotEmpty())
                             "?body=" + URLEncoder.encode(body, "UTF-8")
                             .replace("+", "%20") else ""
                         openUrl(ctx, uri,
-                            "已打开短信界面" +
-                                if (body.isNotEmpty()) "，正文已填好，确认再发"
+                            "已打开短信界面，号码 " + num +
+                                if (body.isNotEmpty())
+                                    "，正文已填好，确认再发"
                                 else "，写好确认再发",
                             "短信界面打不开，未执行")
                     }
@@ -1889,7 +2280,8 @@ object BuiltinPlugins {
             })),
             pack("screenshot", "截屏保存", listOf(SimpleTool("截屏保存", "screenshot_save",
                 "截当前屏存到相册 Aperio 文件夹（通道择优）",
-                listOf("截屏保存", "保存截屏", "截图保存")) { ctx, _ ->
+                listOf("截屏保存", "保存截屏", "截图保存", "截个屏",
+                        "截屏", "截图")) { ctx, _ ->
                 if (com.xlm.aperiolite.core.ChannelPolicy.bestShellChannel() == null)
                     com.xlm.aperiolite.core.ChannelPolicy.tryRestoreRoot(ctx)
                 val bytes = com.xlm.aperiolite.core.ChannelPolicy
@@ -2119,7 +2511,9 @@ object BuiltinPlugins {
                     Risk.SAFE) { _, t ->
                     val scan = locateFileScan(t)
                     val f = scan.files.firstOrNull()
-                    if (f == null) ToolResult(false,
+                    if (ambiguousLocateText(scan) != null)
+                        ToolResult(false, ambiguousLocateText(scan)!!)
+                    else if (f == null) ToolResult(false,
                         locateMissText(scan, "这个文件") +
                             "，如「读文件 报告.txt」")
                     else if (!f.isFile) ToolResult(false,
@@ -2218,7 +2612,9 @@ object BuiltinPlugins {
                         resolveStoragePath(it) }
                         .firstOrNull { it != src && it.isDirectory }
                         ?: dirWordInText(t)
-                    if (src == null || !src.exists())
+                    if (ambiguousLocateText(scan) != null)
+                        ToolResult(false, ambiguousLocateText(scan)!!)
+                    else if (src == null || !src.exists())
                         ToolResult(false,
                             locateMissText(scan, "要移动的文件"))
                     else if (destDir == null)
@@ -2276,7 +2672,9 @@ object BuiltinPlugins {
                         resolveStoragePath(it) }
                         .firstOrNull { it != src && it.isDirectory }
                         ?: dirWordInText(t)
-                    if (src == null)
+                    if (ambiguousLocateText(scan) != null)
+                        ToolResult(false, ambiguousLocateText(scan)!!)
+                    else if (src == null)
                         ToolResult(false,
                             locateMissText(scan, "要复制的文件"))
                     else if (!src.isFile)
@@ -2346,7 +2744,9 @@ object BuiltinPlugins {
                     val scan = locateFileScan(t)
                     val f = scan.files.firstOrNull() ?: pathsInText(t)
                         .firstNotNullOfOrNull { resolveStoragePath(it) }
-                    if (f == null || !f.exists()) ToolResult(false,
+                    if (ambiguousLocateText(scan) != null)
+                        ToolResult(false, ambiguousLocateText(scan)!!)
+                    else if (f == null || !f.exists()) ToolResult(false,
                         locateMissText(scan, "这个文件"))
                     else {
                         val time = SimpleDateFormat("yyyy-MM-dd HH:mm",
@@ -2847,11 +3247,8 @@ object BuiltinPlugins {
                 val items = rawLines.filter { "|" in it }.map {
                     it.substringBefore("|") to it.substringAfter("|")
                 }.toMutableList()
-                fun pick(arg: String): Int {
-                    val n = arg.trim().toIntOrNull()
-                    if (n != null) return if (n in 1..items.size) n - 1 else -1
-                    return items.indexOfFirst { arg.trim() in it.second }
-                }
+                fun pick(arg: String): Int =
+                    pickUniqueIndex(items.map { it.second }, arg)
                 when {
                     "完成待办" in t || "删除待办" in t -> {
                         val arg = t.replace("完成待办", "").replace("删除待办", "")
@@ -2859,6 +3256,13 @@ object BuiltinPlugins {
                         if (arg.isEmpty()) return@action ToolResult(false,
                             "说清哪一条，如「完成待办1」或「删除待办 买菜」")
                         val i = pick(arg)
+                        if (i == -2) return@action ToolResult(false,
+                            "有几条待办都对上「" + arg + "」：" +
+                                items.mapIndexed { idx, it ->
+                                    (idx + 1).toString() + "." + it.second
+                                }.filter { arg in it }
+                                    .joinToString("、") +
+                                "，分不清哪条，未改动；说编号，如「删除待办1」")
                         if (i < 0) return@action ToolResult(false,
                             "没找到这条待办，未改动")
                         if ("删除" in t) {
@@ -2980,8 +3384,12 @@ object BuiltinPlugins {
                 "translate_text", "把文字译成中文/英文（用已配智谱免费模型）",
                 listOf("翻译成中文", "翻译成英文", "翻译一下", "翻译这段"))
             action@{ ctx, t ->
-                val body = t.replace("翻译成中文", "").replace("翻译成英文", "")
+                val ba = Regex("^把(.+)翻译成(中文|英文|日文|韩文)$")
+                    .matchEntire(t.trim())
+                val body = (ba?.groupValues?.get(1) ?: t
+                    .replace("翻译成中文", "").replace("翻译成英文", "")
                     .replace("翻译一下", "").replace("翻译这段", "")
+                    .replace("翻译", ""))
                     .trim().trim('：', ':', ' ')
                 if (body.isEmpty()) return@action ToolResult(false,
                     "把要翻译的文字发我，如「翻译一下 hello」")
@@ -2989,6 +3397,8 @@ object BuiltinPlugins {
                 val target = when {
                     "翻译成英文" in t -> "英文"
                     "翻译成中文" in t -> "简体中文"
+                    "翻译成日文" in t -> "日文"
+                    "翻译成韩文" in t -> "韩文"
                     han * 2 > body.length -> "英文"
                     else -> "简体中文"
                 }
@@ -3499,17 +3909,18 @@ object BuiltinPlugins {
                 val items = rawLines.filter { "|" in it }.map {
                     it.substringBefore("|") to it.substringAfter("|")
                 }.toMutableList()
-                fun pick(arg: String): Int {
-                    val n = arg.trim().toIntOrNull()
-                    if (n != null) return if (n in 1..items.size) n - 1 else -1
-                    return items.indexOfFirst { arg.trim() in it.first }
-                }
+                fun pick(arg: String): Int =
+                    pickUniqueIndex(items.map { it.first }, arg)
                 when {
                     "打开收藏网址" in t -> {
                         val arg = t.replace("打开收藏网址", "").trim()
                             .trim('：', ':', ' ')
                         val i = if (arg.isEmpty()) -1 else pick(arg)
-                        if (i < 0) ToolResult(false,
+                        if (i == -2) ToolResult(false,
+                            "有几个收藏都对上「" + arg +
+                                "」，分不清打开哪个，未打开；" +
+                                "先说「我的网址收藏」看编号")
+                        else if (i < 0) ToolResult(false,
                             "没找到这个收藏，先说「我的网址收藏」看编号")
                         else openUrl(ctx, items[i].second,
                             "已打开收藏「" + items[i].first + "」",
@@ -3519,7 +3930,11 @@ object BuiltinPlugins {
                         val arg = t.replace("删网址收藏", "").trim()
                             .trim('：', ':', ' ')
                         val i = if (arg.isEmpty()) -1 else pick(arg)
-                        if (i < 0) ToolResult(false, "没找到这个收藏，未删")
+                        if (i == -2) ToolResult(false,
+                            "有几个收藏都对上「" + arg +
+                                "」，分不清删哪个，未删；" +
+                                "先说「我的网址收藏」看编号，说编号删")
+                        else if (i < 0) ToolResult(false, "没找到这个收藏，未删")
                         else {
                             val gone = items.removeAt(i).first
                             if (save(items))
@@ -3587,11 +4002,8 @@ object BuiltinPlugins {
                 val items = rawLines.filter { "|" in it }.map {
                     it.substringBefore("|") to it.substringAfter("|")
                 }.toMutableList()
-                fun pick(arg: String): Int {
-                    val n = arg.trim().toIntOrNull()
-                    if (n != null) return if (n in 1..items.size) n - 1 else -1
-                    return items.indexOfFirst { arg.trim() in it.first }
-                }
+                fun pick(arg: String): Int =
+                    pickUniqueIndex(items.map { it.first }, arg)
                 when {
                     "存回复模板" in t -> {
                         val rest = t.replace("存回复模板", "").trim()
@@ -3621,7 +4033,11 @@ object BuiltinPlugins {
                         val arg = t.replace("删回复模板", "").trim()
                             .trim('：', ':', ' ')
                         val i = if (arg.isEmpty()) -1 else pick(arg)
-                        if (i < 0) ToolResult(false, "没找到这个模板，未删")
+                        if (i == -2) ToolResult(false,
+                            "有几个模板都对上「" + arg +
+                                "」，分不清删哪个，未删；" +
+                                "先说「我的回复模板」看编号，说编号删")
+                        else if (i < 0) ToolResult(false, "没找到这个模板，未删")
                         else {
                             val gone = items.removeAt(i).first
                             if (save(items))
@@ -3650,7 +4066,11 @@ object BuiltinPlugins {
                         val arg = t.replace("快捷回复", "").trim()
                             .trim('：', ':', ' ')
                         val i = if (arg.isEmpty()) -1 else pick(arg)
-                        if (i < 0) ToolResult(false,
+                        if (i == -2) ToolResult(false,
+                            "有几个模板都对上「" + arg +
+                                "」，分不清用哪个，未复制；" +
+                                "先说「我的回复模板」看编号")
+                        else if (i < 0) ToolResult(false,
                             "没找到这个模板，先说「我的回复模板」看编号")
                         else if (clipboardWriteVerified(ctx, items[i].second))
                             ToolResult(true, "模板「" + items[i].first +

@@ -98,8 +98,11 @@ object PcRelay {
                     val plain = MuseRelay.decrypt(secret, remoteText)
                         ?: return false to
                             "电脑队列解不开：配对密钥不一致，先重新配对"
-                    runCatching { JSONArray(plain) }
-                        .getOrElse { JSONArray() }
+                    // 损坏的云端队列不覆盖：当空队列上传会冲掉
+                    // 电脑已执行/待执行的记录，明说等修复
+                    runCatching { JSONArray(plain) }.getOrNull()
+                        ?: return false to
+                            "云端电脑队列已损坏，未覆盖它；稍后再试"
                 }
                 val merged = MuseRelay.merge(store.loadPcQueue(), remote)
                 val outcome = if (!remoteText.isNullOrBlank() &&
@@ -186,7 +189,9 @@ object PcRelay {
                 .put("type", "pc").put("kind", kind)
                 .put("text", text.take(4000)).put("confirmed", confirmed)
                 .put("status", if (ok) "已执行" else "执行失败")
-                .put("result", result.take(8000))
+                .put("result", if (result.length > 8000)
+                    result.take(8000) + "…（结果太长已截断，共 " +
+                        result.length + " 字）" else result)
                 .put("at", System.currentTimeMillis()))
             store.savePcQueue(arr)
         }
@@ -201,7 +206,8 @@ object PcRelay {
                 if (o.optString("id") == id &&
                     o.optString("status") == "待电脑处理") {
                     o.put("status", "执行失败")
-                        .put("result", "已取消，未执行")
+                        .put("result", "已尝试取消（同步失败时电脑" +
+                            "可能已收到并执行，未确认）")
                         .put("at", System.currentTimeMillis())
                 }
             }
@@ -258,8 +264,12 @@ object PcRelay {
             store.pcRoute = "none"; store.pcRouteLatencyMs = -1
             return false to "局域网连不上，云端远程也没配对：先在设备空间扫码配对电脑"
         }
-        // 2 点对点打洞：探活收到校验回包才算通
-        val p2p = tryP2p(store)
+        // 2 点对点打洞：探活收到校验回包才算通。
+        // 超长内容（file-put 的 base64 等）云端队列只装 4000 字，
+        // 以前静默截断发过去，电脑收到半截命令/坏文件还报执行；
+        // 现在超长只走局域网/打洞（打洞包上限约 6 万字），
+        // 两条都不通就明说未发送，不截断凑合。
+        val p2p = if (text.length <= 55_000) tryP2p(store) else null
         if (p2p != null) {
             val r = udpCommand(store, p2p, kind, text, confirmed)
             if (r != null) {
@@ -268,6 +278,11 @@ object PcRelay {
                 return finish(store, kind, r)
             }
             p2pEndpoint = ""
+        }
+        if (text.length > 4000) {
+            return false to "内容太长（" + text.length +
+                " 字），云端队列装不下，未发送（没截断）；" +
+                "连同一 WiFi 走局域网直连再试"
         }
         // 3 云端中转兜底
         store.pcRoute = "cloud"
@@ -279,8 +294,13 @@ object PcRelay {
             // 没同步上去就作废本地这条再试同步一次取消标记；
             // 还失败也有过期时间兜底，电脑开机后不会执行旧命令
             cancelQueued(store, id)
-            sync(store)
-            return false to msg + "；这条命令已取消，不会事后执行"
+            val cancelSynced = sync(store).first
+            return false to msg + if (cancelSynced)
+                "；取消标记已同步，电脑还没执行的不会再执行" +
+                    "（已执行的无法撤销）"
+            else "；已尝试取消但取消标记没同步上去，电脑可能" +
+                "已收到并执行，未确认；命令 3 分钟后过期，" +
+                "过期后不会再执行"
         }
         val deadline = System.currentTimeMillis() + 120_000L
         while (System.currentTimeMillis() < deadline) {
@@ -319,7 +339,10 @@ object PcRelay {
         if (!pingOk) return null
         val latency = System.currentTimeMillis() - t0
         val body = JSONObject().put("kind", kind).put("text", text)
-            .put("confirmed", confirmed).toString()
+            .put("confirmed", confirmed)
+            // 请求号去重：电脑端同号重试回放结果不重复执行
+            .put("requestId", java.util.UUID.randomUUID().toString())
+            .toString()
         return runCatching {
             client.newCall(req("/command")
                 .post(body.toRequestBody(
@@ -328,6 +351,20 @@ object PcRelay {
                     val out = SharedHttp.limitedTruncate(resp, 2 * 1024 * 1024)
                     store.pcRoute = "lan"
                     store.pcRouteLatencyMs = latency
+                    // 结构化回执 {ok,result}：以 ok 字段为准，
+                    // 不拿 HTTP 200 猜成功。旧电脑端纯文本回执
+                    // 兼容按状态码判（升级电脑端后走结构化）。
+                    val structured = runCatching {
+                        JSONObject(out)
+                    }.getOrNull()?.takeIf { it.opt("ok") is Boolean }
+                    if (structured != null) {
+                        val ok = structured.optBoolean("ok")
+                        val result = structured.optString("result")
+                        return@use ok to result.ifBlank {
+                            if (ok) "电脑已执行（无结果文本）"
+                            else "电脑端执行失败（无原因文本）"
+                        }
+                    }
                     // 电脑已收到并明确拒绝/失败（500 等）：如实报，
                     // 不再切云端重复执行同一条
                     if (!resp.isSuccessful) {

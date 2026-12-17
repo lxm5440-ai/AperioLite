@@ -115,8 +115,11 @@ object CapabilityScanner {
     ): String {
         if (!canCallTools) return "当前模型不能调用工具：不要列工具清单，" +
             "不要写「工具·…」，不要声称正在搜索、打开应用或执行。" +
-            "用户要办事或查实时信息时，明说当前模型办不了，请他说直达触发词" +
-            "（如「搜索…」「打开…」「查看附近的酒店」）或切换支持工具的模型。"
+            "也不要编造「只有核心 4 个工具、插件不在接口里」之类分层；" +
+            "核心和插件工具都在本机同一份清单里，只是当前纯聊天模型" +
+            "没有真调用通道。用户要办事或查实时信息时，明说当前模型办不了，" +
+            "请他说直达触发词（如「搜索…」「打开…」「查看附近的酒店」）" +
+            "或切换支持工具的模型。"
         // 工具清单已经在接口 tools 参数里逐个给了，系统提示再列
         // 一遍上百个中文名纯属重复占上下文，还给模型正文仿冒
         // 「工具·…」提供素材。这里只报数量、通道/账号等非工具
@@ -140,9 +143,11 @@ object CapabilityScanner {
             notReady.take(12).joinToString("、").ifEmpty { "无" } +
             (if (notReady.size > 12)
                 " 等 " + notReady.size + " 项" else "") +
-            "。需要工具时只能通过接口 tool_calls 真调用，" +
-            "禁止在正文写工具名冒充调用；不可用的不要假装能办，" +
-            "说明卡在哪、怎么开启。"
+            "。接口清单里的核心工具和插件工具同等可通过 tool_calls " +
+            "真调用，不存在只有核心几个、插件只能直达或不在会话接口里" +
+            "这回事；禁止编造服务端/中转分层。需要工具时只能通过接口 " +
+            "tool_calls 真调用，禁止在正文写工具名冒充调用；" +
+            "不可用的不要假装能办，说明卡在哪、怎么开启。"
     }
 }
 
@@ -179,6 +184,182 @@ object DirectRouter {
             "不客气", "别客气")
     private val PART_SPLIT_RE =
         Regex("[；;。\\n，,、]|然后|接着|顺便|还有")
+    // 疑问句式：问能不能/是不是/…吗 是在问，不是在下令。
+    // 这类句子只许只读 SAFE 工具直达（查电量/搜索），动作类
+    // （打开/拍照/下一首/电脑关机…）落回模型理解，不误执行。
+    private val QUESTION_WORDS = listOf(
+        "能不能", "可不可以", "是否", "会不会", "是不是",
+        "为什么", "为何", "怎么回事", "什么意思", "有什么用")
+    // 内容型/动作型句首触发词 -> 工具：句首已经说清办什么，
+    // 正文里再出现「电量/现在几点」这类 SAFE 子串也不能抢。
+    // 如「翻译电量」是翻译、「搜索现在几点」是搜索、
+    // 「在电脑上打字 电量」是打字、「明天7点提醒我查电量」是提醒。
+    // 长词在前，免得「打开」先于「打开手电筒」命中。
+    private val HEAD_TOOLS: List<Pair<String, String>> = listOf(
+        "导出全部插件" to "plugin_file_io",
+        "导出所有插件" to "plugin_file_io",
+        "在浏览器打开" to "browser_open",
+        "浏览器打开" to "browser_open",
+        "网页填写" to "browser_fill",
+        "网页点击" to "browser_click",
+        "网页多步" to "browser_steps",
+        "删除下载目录" to "delete_files",
+        "删除文件" to "delete_files", "删掉文件" to "delete_files",
+        "删除安装包" to "delete_files", "清理安装包" to "delete_files",
+        "删除apk" to "delete_files", "删掉apk" to "delete_files",
+        "删除副本" to "delete_files", "清理副本" to "delete_files",
+        "移动文件" to "move_file", "复制文件" to "copy_file",
+        "拷贝文件" to "copy_file", "写文件" to "write_file",
+        "写入文件" to "write_file", "新建文件夹" to "make_directory",
+        "创建文件夹" to "make_directory",
+        "终端执行" to "terminal", "运行命令" to "terminal",
+        "Shizuku执行" to "shizuku_cmd", "shizuku执行" to "shizuku_cmd",
+        "根执行" to "root_cmd", "用根执行" to "root_cmd",
+        "创建工作流" to "workflow_manage",
+        "新建工作流" to "workflow_manage",
+        "新建自动化" to "workflow_manage",
+        "建计划" to "long_task_plan", "新建计划" to "long_task_plan",
+        "新建日程" to "add_calendar", "加日程" to "add_calendar",
+        "发短信给" to "sms_compose", "给号码发短信" to "sms_compose",
+        "打电话给" to "dial", "拨打" to "dial",
+        "导航到" to "navigate", "导航去" to "navigate",
+        "带我去" to "navigate",
+        "生成图片" to "generate_image", "生成一张图" to "generate_image",
+        "生成壁纸" to "generate_image", "画壁纸" to "generate_image",
+        "生成视频" to "generate_video", "生成短视频" to "generate_video",
+        "做个视频" to "generate_video", "拍个视频" to "generate_video",
+        "生成文档" to "make_doc", "存成文件" to "make_doc",
+        "复制到剪贴板" to "clipboard_write",
+        "分享文字" to "share_text", "分享这段" to "share_text",
+        "加密文字" to "text_encrypt", "加密这段" to "text_encrypt",
+        "解密文字" to "text_decrypt", "解密这段" to "text_decrypt",
+        "朗读这段" to "read_aloud", "念一下这段" to "read_aloud",
+        "本地摘要" to "local_summary", "摘要这段" to "local_summary",
+        "总结这段" to "local_summary",
+        "加待办" to "todo_list", "完成待办" to "todo_list",
+        "删除待办" to "todo_list",
+        "收藏网址" to "bookmarks", "删网址收藏" to "bookmarks",
+        "打开收藏网址" to "bookmarks",
+        "存回复模板" to "quick_reply", "删回复模板" to "quick_reply",
+        "快捷回复" to "quick_reply",
+        "记账" to "ledger", "记一下" to "quick_note",
+        "随手记" to "quick_note", "打卡" to "habit_check",
+        "翻译成中文" to "translate_text",
+        "翻译成英文" to "translate_text",
+        "翻译一下" to "translate_text", "翻译这段" to "translate_text",
+        "翻译" to "translate_text",
+        "搜索" to "web_search", "搜一下" to "web_search",
+        "网上查" to "web_search", "联网查" to "web_search",
+        "查一下新闻" to "web_search", "查新闻" to "web_search",
+        "看新闻" to "web_search", "看看新闻" to "web_search",
+        "打开手电筒" to "flashlight", "关闭手电筒" to "flashlight",
+        "开手电筒" to "flashlight", "关手电筒" to "flashlight",
+        "开灯" to "flashlight", "关灯" to "flashlight",
+        "音量调到" to "volume", "音量调大" to "volume",
+        "音量调小" to "volume", "音量大一点" to "volume",
+        "音量小一点" to "volume", "取消静音" to "volume",
+        "静音" to "volume",
+        "亮度调到" to "screen_brightness",
+        "屏幕亮度" to "screen_brightness",
+        "打开勿扰" to "dnd_bluetooth", "关闭勿扰" to "dnd_bluetooth",
+        "打开蓝牙" to "dnd_bluetooth", "关闭蓝牙" to "dnd_bluetooth",
+        "暂停音乐" to "media_control", "继续播放" to "media_control",
+        "播放音乐" to "media_control", "下一首" to "media_control",
+        "上一首" to "media_control",
+        "截屏保存" to "screenshot_save", "截图保存" to "screenshot_save",
+        "截个屏" to "screenshot_save", "截屏" to "screenshot_save",
+        "截图" to "screenshot_save",
+        "打开相机" to "open_camera", "拍照" to "open_camera",
+        "打开相册" to "open_gallery", "看相册" to "open_gallery",
+        "打开日历" to "open_calendar", "看日历" to "open_calendar",
+        "打开下载目录" to "open_downloads",
+        "打开文件管理器" to "open_downloads",
+        "打开WiFi设置" to "open_settings",
+        "打开wifi设置" to "open_settings",
+        "打开蓝牙设置" to "open_settings",
+        "打开显示设置" to "open_settings",
+        "打开声音设置" to "open_settings",
+        "打开电池设置" to "open_settings",
+        "打开系统设置" to "open_settings",
+        "打开设置" to "open_settings",
+        "找文件" to "find_file", "读文件" to "read_file",
+        "读取文件" to "read_file", "列目录" to "list_files",
+        "列出目录" to "list_files",
+        "画一张" to "generate_image", "画一幅" to "generate_image",
+        "画一个" to "generate_image", "画一只" to "generate_image",
+        "画只" to "generate_image", "画个" to "generate_image",
+        "帮我画" to "generate_image", "画" to "generate_image"
+    )
+    private val POLITE_PREFIXES = listOf(
+        "请帮我", "麻烦你", "帮我", "请你", "麻烦", "请",
+        "我想", "我要", "帮忙", "给我", "替我", "现在",
+        "马上", "立刻", "对了")
+
+    /** 疑问句式判定（供工作流等复用同一道闸门）。 */
+    fun isQuestionForm(text: String): Boolean {
+        val t = text.trim().trimEnd('。', '！', '!', ' ')
+        if (t.isEmpty()) return false
+        if (t.endsWith("吗") || t.endsWith("？") || t.endsWith("?"))
+            return true
+        return QUESTION_WORDS.any { it in t }
+    }
+
+    /** 否定判定：例外词先摘掉（供工作流/模型闸门复用）。 */
+    fun isNegated(text: String): Boolean {
+        var s = text
+        for (ex in NEGATIVE_EXCEPTIONS) s = s.replace(ex, "")
+        return NEGATIVE_WORDS.any { it in s }
+    }
+
+    private fun stripPoliteHead(t: String): String {
+        var s = t.trim().trimStart('，', ',', '、', ' ')
+        var changed = true
+        while (changed) {
+            changed = false
+            for (p in POLITE_PREFIXES) {
+                if (s.startsWith(p)) {
+                    s = s.removePrefix(p).trim()
+                        .trimStart('，', ',', '、', ' ')
+                    changed = true
+                }
+            }
+        }
+        return s
+    }
+
+    /**
+     * 句首已说清的工具（内容型优先）：返回候选 nameEn 列表，
+     * 调用方再验它真 match 才用。电脑/提醒这类句首形状特殊，
+     * 单独认：带「电脑」开头的动作句先给电脑工具（正文里的
+     * 电量/剪贴板等手机 SAFE 子串不许抢），带时间的提醒句
+     * 先给提醒（正文里的电量不许抢）。
+     */
+    private fun headCandidates(t: String): List<String> {
+        val s = stripPoliteHead(t)
+        val out = mutableListOf<String>()
+        // 提醒：时间/相对时间 + 提醒我/叫我，事项里有什么都不抢
+        if (listOf("提醒我", "叫我", "喊我", "叫醒我").any { it in s } &&
+            (Regex("[0-9零一二两三四五六七八九十]{1,3}\\s*[:：点时]")
+                .containsMatchIn(s) ||
+                Regex("(分钟|小时|半小时|一刻钟)后").containsMatchIn(s)))
+            out += "set_reminder"
+        // 电脑动作句：句首带电脑/把…电脑/锁屏电脑/给电脑…
+        if (s.startsWith("电脑") || s.startsWith("在电脑") ||
+            s.startsWith("给电脑") || s.startsWith("锁屏电脑") ||
+            s.startsWith("结束电脑") || s.startsWith("删除电脑") ||
+            (s.startsWith("把") && "电脑" in s.take(30)))
+            out += listOf("pc_type_text", "pc_key", "pc_mouse",
+                "pc_window_list", "pc_processes", "pc_kill_process",
+                "pc_delete_file", "pc_files", "pc_file_ops",
+                "pc_status", "pc_clipboard", "pc_control")
+        for ((phrase, nameEn) in HEAD_TOOLS) {
+            if (s.startsWith(phrase)) { out += nameEn; break }
+        }
+        // 「把微信打开」句式：开应用优先于正文子串
+        if (Regex("^把.{1,20}(打开|开启|启动)(一下)?[。！!]?$")
+                .matches(s)) out += "open_app"
+        return out
+    }
 
     fun route(text: String, tools: List<Tool>): Tool? =
         routePrepared(text, prepare(tools))
@@ -197,13 +378,22 @@ object DirectRouter {
         // 否定不只在句首：「打开微信，不要删除文件」整句直达会
         // 误办被否定的那件。句中出现否定词就整句不直达，落回
         // 模型/自动路由理解；「别忘了打开微信」这类例外先摘掉。
-        var negCheck = t
-        for (ex in NEGATIVE_EXCEPTIONS)
-            negCheck = negCheck.replace(ex, "")
-        if (NEGATIVE_WORDS.any { it in negCheck }) return null
+        if (isNegated(t)) return null
+        val question = isQuestionForm(t)
+        // 句首内容型工具优先于正文 SAFE 子串（见 HEAD_TOOLS）。
+        // 疑问句不给动作类句首工具（「拍照吗」不打开相机），
+        // 只读句首（搜索/找文件等 SAFE）照常。
+        for (nameEn in headCandidates(t)) {
+            val tool = prepared.firstOrNull { it.nameEn == nameEn }
+                ?: continue
+            if (tool.risk == Risk.BLOCK) continue
+            if (question && tool.risk != Risk.SAFE) continue
+            if (tool.match(t)) return tool
+        }
         // 单次扫描定优先级，与旧「SAFE 在前、其余注册顺序」一致：
         // 第一个 SAFE 命中即定，不再扫后面上百个工具；没 SAFE
         // 用第一个非禁止命中；全是禁止才返回禁止让界面明说拒绝。
+        // 疑问句只认 SAFE：动作类命中跳过，不误执行。
         var firstNonBlock: Tool? = null
         var firstBlock: Tool? = null
         for (tool in prepared) {
@@ -211,8 +401,8 @@ object DirectRouter {
             when (tool.risk) {
                 Risk.SAFE -> return tool
                 Risk.BLOCK -> if (firstBlock == null) firstBlock = tool
-                Risk.CONFIRM ->
-                    if (firstNonBlock == null) firstNonBlock = tool
+                Risk.CONFIRM -> if (!question &&
+                    firstNonBlock == null) firstNonBlock = tool
             }
         }
         return firstNonBlock ?: firstBlock

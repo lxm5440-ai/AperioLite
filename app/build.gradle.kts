@@ -1,9 +1,14 @@
 plugins{id("com.android.application");id("org.jetbrains.kotlin.android");id("org.jetbrains.kotlin.plugin.compose")}
 android{namespace="com.xlm.aperiolite";compileSdk=35
- defaultConfig{applicationId="com.xlm.aperiolite";minSdk=28;targetSdk=34 // 侧载无影响；上架前升 35 须真机过一遍 edge-to-edge 与前台服务类型，不盲升;versionCode=178;versionName="0.53.103"
-  ndk{abiFilters+="arm64-v8a"} // 取舍：本地模型 .so 只有 arm64，真机够用；x86_64 模拟器装不上，调试用真机
-  // 只留中文+英文资源，砍掉各依赖库自带的其他语言包，减小包体积
-  resConfigs("zh","en")}
+ defaultConfig{applicationId="com.xlm.aperiolite";minSdk=28;targetSdk=34
+  // 侧载无影响；上架前升 35 须真机过一遍 edge-to-edge 与前台服务类型，不盲升
+  // 注意：versionCode/versionName 绝不能跟在 // 注释后面，会被整行吞掉（v0.53.113 踩过）
+  versionCode=189;versionName="0.53.114"
+  // 取舍：本地模型 .so 只有 arm64，真机够用；x86_64 模拟器装不上，调试用真机
+  ndk{abiFilters+="arm64-v8a"}
+ }
+ // 只留中文+英文资源，砍掉各依赖库自带的其他语言包，减小包体积（替代已废弃的 resConfigs）
+ androidResources{localeFilters+=listOf("zh","en")}
  buildTypes{release{
    // 正式包开代码混淆压缩+无用资源删除；保留规则见 proguard-rules.pro
    // （本地模型 JNI/OCR/Shizuku 反射不能被混淆掉）。调试包不变。
