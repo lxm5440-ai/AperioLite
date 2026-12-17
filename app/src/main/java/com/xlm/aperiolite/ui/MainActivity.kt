@@ -6928,8 +6928,34 @@ class MainActivity : ComponentActivity() {
                                     }.padding(horizontal = 12.dp,
                                         vertical = 8.dp))
                             }
-                            Text("国产系统还要在自启动/后台管理里放行 Aperio，" +
-                                "并在最近任务里锁定，保活才稳。",
+                            // ROM 家族引导：按本机系统给厂商私有页直达
+                            // （自启动/后台省电/锁屏弹窗），跳不过去退
+                            // 应用设置并明说手动路径；能力摘要全是实测
+                            val caps = remember(resumeTick) {
+                                CapabilityProbe.probe(this@MainActivity)
+                            }
+                            Text(CapabilityProbe.summary(caps),
+                                color = SubInk, fontSize = 12.sp)
+                            listOf(
+                                GuideTarget.AUTO_START,
+                                GuideTarget.VENDOR_BATTERY,
+                                GuideTarget.LOCK_POPUP
+                            ).forEach { target ->
+                                Row(verticalAlignment =
+                                    Alignment.CenterVertically) {
+                                    Text(target.label, color = Ink,
+                                        fontSize = 15.sp,
+                                        modifier = Modifier.weight(1f))
+                                    Text("去设置", color = Accent,
+                                        fontSize = 14.sp,
+                                        modifier = Modifier.clickable {
+                                            notice = RomGuide.open(
+                                                this@MainActivity, target)
+                                        }.padding(horizontal = 12.dp,
+                                            vertical = 8.dp))
+                                }
+                            }
+                            Text("再在最近任务里锁定 Aperio，保活才稳。",
                                 color = SubInk, fontSize = 12.sp)
                             }
                             // 权限卡：悬浮窗/应用权限/Shizuku

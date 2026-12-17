@@ -75,7 +75,20 @@ object CallScreenCapture {
                     svc?.screenText().orEmpty()
                 }.getOrDefault(emptyList()))
                 val pkg = ApAccessibilityService.lastPackage
-                val shot = runCatching {
+                // 通道健康记忆：根/Shizuku 刚截失败且无障碍可用时，
+                // 本轮直接走无障碍，不在卡死通道上再耗一轮超时；
+                // 冷却 10 分钟后自动再试根/Shizuku，成功即恢复优先
+                val preferA11y = svc != null &&
+                    Build.VERSION.SDK_INT >= 30 &&
+                    ChannelHealthLogic.preferAccessibility(
+                        ChannelHealth.lastFailAt(ctx, "shot_shell"),
+                        ChannelHealth.lastOkAt(ctx, "shot_shell"),
+                        ChannelHealth.lastFailAt(ctx, "shot_a11y"),
+                        ChannelHealth.lastOkAt(ctx, "shot_a11y"),
+                        System.currentTimeMillis())
+                val shellAvailable =
+                    ChannelPolicy.bestShellChannel() != null
+                val shot = if (preferA11y) null else runCatching {
                     ChannelPolicy.captureScreenPng(
                         timeoutSec = ShellTimeouts.CALL_SCREENSHOT_SEC)
                 }.onFailure { AppLog.log("通话看屏",
@@ -84,10 +97,14 @@ object CallScreenCapture {
                 if (shot != null) {
                     val uri = pngToJpegDataUri(shot.second)
                     if (uri.isNotEmpty()) {
+                        ChannelHealth.record(ctx, "shot_shell", true)
                         finish(Result(uri, text, pkg, shot.first.label))
                         return@launch
                     }
                 }
+                if (!preferA11y && shellAvailable) ChannelHealth.record(
+                    ctx, "shot_shell", false,
+                    if (shot == null) "截屏无数据/超时" else "图片解码失败")
                 // 根/Shizuku 截不到再走无障碍截图（Android 11+），
                 // 回调在主线程，拿到图再压缩回传。
                 if (svc != null && Build.VERSION.SDK_INT >= 30) {
@@ -114,6 +131,11 @@ object CallScreenCapture {
                                             val uri = bmp?.let {
                                                 bitmapToJpegDataUri(it)
                                             }.orEmpty()
+                                            ChannelHealth.record(ctx,
+                                                "shot_a11y",
+                                                uri.isNotEmpty(),
+                                                if (uri.isEmpty())
+                                                    "截图转图失败" else "")
                                             if (uri.isNotEmpty() ||
                                                 text.isNotBlank()) {
                                                 finish(Result(uri, text, pkg,
@@ -127,6 +149,8 @@ object CallScreenCapture {
                                     }
 
                                     override fun onFailure(errorCode: Int) {
+                                        ChannelHealth.record(ctx, "shot_a11y",
+                                            false, "系统拒绝截图 code=$errorCode")
                                         if (text.isNotBlank()) {
                                             finish(Result(screenText = text,
                                                 packageName = pkg,

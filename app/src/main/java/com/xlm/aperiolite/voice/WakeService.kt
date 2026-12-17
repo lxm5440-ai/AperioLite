@@ -34,6 +34,7 @@ import android.speech.SpeechRecognizer
 import android.util.Log
 import java.util.concurrent.atomic.AtomicBoolean
 import androidx.core.app.NotificationCompat
+import com.xlm.aperiolite.core.AudioSourceMemory
 import com.xlm.aperiolite.core.InternalIntent
 import com.xlm.aperiolite.core.PermissionGuard
 import com.xlm.aperiolite.data.Store
@@ -667,14 +668,14 @@ class WakeService : Service() {
             val rate = 16000
             val minBuf = AudioRecord.getMinBufferSize(
                 rate, AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT)
-            // 音频源换回 MIC 优先（v0.53.78）：v0.53.77 改走
-            // VOICE_RECOGNITION 后真机「一点反应都没」——该通路在
-            // 用户 ROM 上增益明显更低（无 MIC 的自动增益），正常
-            // 说话 rms 过不了门限，确认识别从不启动。MIC 是这台
-            // 机器上验证过能触发的通路，VOICE_RECOGNITION 只作兜底
-            val rec = listOf(
+            // 音频源默认 MIC 优先（v0.53.78 真机教训：VOICE_RECOGNITION
+            // 在用户 ROM 上增益明显更低，正常说话过不了门限），但顺序
+            // 不写死：AudioSourceMemory 记上次真能录的源排第一、刚
+            // 创建/启动失败的源冷却 30 分钟排后，换机/换 ROM 自动适配
+            var chosenSource = -1
+            val rec = AudioSourceMemory.order(this@WakeService, listOf(
                 MediaRecorder.AudioSource.MIC,
-                MediaRecorder.AudioSource.VOICE_RECOGNITION)
+                MediaRecorder.AudioSource.VOICE_RECOGNITION))
                 .firstNotNullOfOrNull { src ->
                 try {
                     AudioRecord(src, rate,
@@ -684,10 +685,17 @@ class WakeService : Service() {
                         // 线程稍有卡顿就会读到过期声音，触发时唤醒词
                         // 已经说完，确认识别只能听到尾巴。约 200ms 够用
                         maxOf(minBuf, 6400)).also {
-                        if (it.state != AudioRecord.STATE_INITIALIZED)
+                        if (it.state != AudioRecord.STATE_INITIALIZED) {
                             runCatching { it.release() }
+                            AudioSourceMemory.recordBad(
+                                this@WakeService, src)
+                        }
                     }.takeIf { it.state == AudioRecord.STATE_INITIALIZED }
-                } catch (_: Exception) { null }
+                        ?.also { chosenSource = src }
+                } catch (_: Exception) {
+                    AudioSourceMemory.recordBad(this@WakeService, src)
+                    null
+                }
             }
             if (rec == null || rec.state != AudioRecord.STATE_INITIALIZED) {
                 wakeLog("standby_record_create_failed",
@@ -715,8 +723,13 @@ class WakeService : Service() {
                     // 构造成功不等于真在录：麦被占/权限被收时这里会停住，
                     // 以前 read 一直出错静默退避，通知还显示待命
                     readFailed = true
+                    if (chosenSource >= 0) AudioSourceMemory.recordBad(
+                        this@WakeService, chosenSource)
                     throw IllegalStateException("AudioRecord not recording")
                 }
+                // 真录起来才记好源：下次待命它排第一
+                if (chosenSource >= 0) AudioSourceMemory.recordGood(
+                    this@WakeService, chosenSource)
                 standbyFailureStreak = 0
                 val buf = ShortArray(320) // 20ms 一帧，触发反应快一截
                 var noiseFloor = 110.0
