@@ -95,9 +95,18 @@ object PermissionGuard {
         prefs(ctx).edit().putBoolean(KEY_WAKE_DESIRED, on).apply()
     }
 
-    fun floatingDesired(ctx: Context): Boolean =
-        runCatching { prefs(ctx).getBoolean(KEY_FLOATING_DESIRED, false) }
-            .getOrDefault(false)
+    /**
+     * 悬浮云朵默认开启（学 Mimir 主屏悬浮球默认开）：从未设置过
+     * 且已有悬浮窗权限时默认想要开启；用户明确关过（键存在且为
+     * false）就尊重关闭，守护不跟用户对着干。没权限不假装开。
+     */
+    fun floatingDesired(ctx: Context): Boolean = runCatching {
+        val p = prefs(ctx)
+        if (p.contains(KEY_FLOATING_DESIRED))
+            p.getBoolean(KEY_FLOATING_DESIRED, false)
+        else Build.VERSION.SDK_INT < 23 ||
+            Settings.canDrawOverlays(ctx.applicationContext)
+    }.getOrDefault(false)
 
     fun wakeDesired(ctx: Context): Boolean =
         runCatching { prefs(ctx).getBoolean(KEY_WAKE_DESIRED, false) }

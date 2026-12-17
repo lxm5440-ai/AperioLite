@@ -306,6 +306,83 @@ class ApAccessibilityService : AccessibilityService() {
         }.distinct().take(20)
     }.getOrDefault(emptyList())
 
+    /**
+     * 编号看屏：把可见、可操作（可点/可输入）或带文字的元素
+     * 编成 #1 #2…。同位置同名去重，上限 40 个；密码框不读
+     * 内容、只报「密码框」不报文字。没无障碍/读不到返回空。
+     */
+    fun numberedElements(limit: Int = 40): List<NumberedElement> {
+        val root = rootInActiveWindow ?: return emptyList()
+        val dm = resources.displayMetrics
+        val screen = Rect(0, 0, dm.widthPixels, dm.heightPixels)
+        val out = mutableListOf<NumberedElement>()
+        val seen = mutableSetOf<String>()
+        var budget = 2500
+        fun walk(n: AccessibilityNodeInfo?, depth: Int) {
+            if (n == null || depth > 40 || budget-- <= 0 ||
+                out.size >= limit) return
+            if (n.isVisibleToUser && n.isEnabled) {
+                val r = Rect(); n.getBoundsInScreen(r)
+                val label = when {
+                    n.isPassword -> "密码框"
+                    else -> listOf(n.text, n.contentDescription)
+                        .map { it?.toString()?.trim().orEmpty() }
+                        .firstOrNull { it.isNotEmpty() }.orEmpty()
+                }
+                val kind = when {
+                    n.isEditable -> "输入框"
+                    n.isClickable -> "可点"
+                    n.isLongClickable -> "可长按"
+                    else -> "文字"
+                }
+                val interesting = n.isClickable || n.isEditable ||
+                    n.isLongClickable || label.isNotEmpty()
+                if (interesting && !r.isEmpty &&
+                    Rect.intersects(r, screen) &&
+                    (label.isNotEmpty() || n.isEditable)) {
+                    val name = label.ifEmpty { "输入框" }.take(60)
+                    val key = name + "|" + (r.centerX() / 8) +
+                        "|" + (r.centerY() / 8)
+                    if (seen.add(key)) out += NumberedElement(
+                        out.size + 1, name, kind,
+                        r.centerX(), r.centerY(),
+                        r.left, r.top, r.right, r.bottom)
+                }
+            }
+            for (i in 0 until n.childCount) walk(n.getChild(i), depth + 1)
+        }
+        walk(root, 0)
+        return out
+    }
+
+    /**
+     * 点编号元素：点之前重读界面，同名元素还在原位（容差内）
+     * 才点；没了/挪了拒绝并明说，不盲点旧坐标。
+     * 返回 null=已确认界面变化，字符串=没点成的原因。
+     */
+    fun clickNumbered(target: NumberedElement): String? {
+        if (target.label == "密码框")
+            return "「密码框」不代点，密码自己输，未点击"
+        val now = numberedElements(limit = 80)
+        val candidates = now.map { Triple(it.label, it.cx, it.cy) }
+        if (!FreefallLogic.elementStillThere(
+                target.label, target.cx, target.cy, candidates))
+            return "「" + target.label + "」已经不在原位了" +
+                "（界面变了），未点击。重新说「编号看屏」"
+        val before = screenFingerprint()
+        if (!tap(target.cx.toFloat(), target.cy.toFloat()))
+            return "点击「" + target.label + "」没发出去，未点击"
+        if (Looper.myLooper() == Looper.getMainLooper())
+            return "点击「" + target.label + "」已发出，但没确认界面变化"
+        val deadline = System.currentTimeMillis() + 600
+        while (System.currentTimeMillis() < deadline) {
+            Thread.sleep(80)
+            if (screenFingerprint() != before) return null
+        }
+        return "已发出点击「" + target.label +
+            "」，但界面没变化，没确认生效"
+    }
+
     companion object {
         // 全局共用一条回调线程，服务重建不漏线程
         private val companionGestureHandler: Handler by lazy {

@@ -42,6 +42,15 @@ object CallScreenCapture {
             ApAccessibilityService.instance != null
 
     fun capture(ctx: Context, onDone: (Result) -> Unit) {
+        // 截图排除名单：当前应用在名单里就不截，明说不偷偷截
+        if (com.xlm.aperiolite.tools.FreefallState.isCaptureExcluded(
+                ctx, ApAccessibilityService.lastPackage)) {
+            Handler(Looper.getMainLooper()).post {
+                onDone(Result(error = "当前应用在截图排除名单里，" +
+                    "没看屏。要看先切到别的应用或取消排除"))
+            }
+            return
+        }
         val main = Handler(Looper.getMainLooper())
         val callbackDone = AtomicBoolean(false)
         val restored = AtomicBoolean(false)

@@ -1,0 +1,302 @@
+package com.xlm.aperiolite.ui
+
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.width
+import androidx.compose.ui.Modifier
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+
+/**
+ * 详细步骤进度推导（纯逻辑，无 Android 依赖，可单测）。
+ *
+ * 背景：过程记录以前只报「过程 N 步 · 用时 X」，默认收起，
+ * 用户不知道现在进行到哪一步、这步等了多久、下一步干什么。
+ * 这里从已记录的步骤文字推导：当前阶段、当前步、工具进度
+ * （第几个/共几个）、每步耗时、下一步提示。
+ *
+ * 诚实边界：模型生成总步数事先不知道，不编百分比；
+ * 只有工具队列这种总数已知时才报 i/n 和进度条。
+ * 下一步提示只写流水线确定会走的方向，带条件措辞，
+ * 不假装已经决定。
+ */
+object StepProgress {
+
+    /** 一步的阶段名：给摘要和当前步卡片用。 */
+    fun stageOf(what: String): String = when {
+        // 收尾先判：完成/失败/停止字样出现在最后一步
+        listOf("生成完成", "执行完成", "执行失败", "已停止",
+            "你点了停止", "你说了停止",
+            "没返回内容", "未正常回答", "调用失败", "已拒绝",
+            "未执行", "你取消了", "自动取消", "已丢弃")
+            .any { it in what } -> "收尾"
+        // 选工具要在生成回复前判：选工具模型也带「模型」二字
+        listOf("选工具", "自动工具路由", "判断要不要调用工具",
+            "直达命中", "跳过选工具", "决定调用")
+            .any { it in what } -> "判断怎么做"
+        listOf("等你确认", "确认超时").any { it in what } -> "等你确认"
+        listOf("汇总", "生成回复", "开始返回", "看图回复",
+            "调用模型", "调用聊天模型", "正在想", "分析第",
+            "分析文件", "收到文件")
+            .any { it in what } -> "生成回复"
+        listOf("工具", "直达调用", "调用「", "执行")
+            .any { it in what } -> "执行工具"
+        listOf("收到你的话", "重试上一条", "收到补充",
+            "你确认了").any { it in what } -> "收到任务"
+        else -> "处理中"
+    }
+
+    /**
+     * 下一步提示：只说流水线接下来确定/大概率的方向。
+     * toolDone/toolTotal 已知时报还剩几个工具。
+     */
+    fun nextHint(what: String, toolDone: Int, toolTotal: Int): String =
+        when (stageOf(what)) {
+            "收到任务" -> "下一步：判断直接办还是先选工具"
+            "判断怎么做" -> "下一步：执行选中的工具，或直接生成回复"
+            "等你确认" -> "下一步：你确认后继续执行，取消就不办"
+            "执行工具" -> when {
+                toolTotal > 1 && toolDone < toolTotal ->
+                    "下一步：继续第 " + (toolDone + 1) + "/" +
+                        toolTotal + " 个工具，全部跑完再汇总"
+                toolTotal > 1 ->
+                    "下一步：工具跑完，汇总结果生成回复"
+                else -> "下一步：这个工具跑完就出结果"
+            }
+            "生成回复" -> "下一步：生成完显示完整回复"
+            "收尾" -> "已结束"
+            else -> "下一步：继续处理，完成后出结果"
+        }
+
+    /**
+     * 工具进度（已完成数, 总数）；总数未知返回 0 to 0。
+     * 来源都是过程里真记过的数字：准备调用 N 个、
+     * 决定调用 N 个、（i/n）进度、工具跑完成功+失败计数。
+     * 已完成数按「工具「x」完成/失败」步数数，不猜。
+     */
+    fun toolProgress(steps: List<Pair<Long, String>>): Pair<Int, Int> {
+        var total = 0
+        var done = 0
+        val totalRe = Regex("(?:准备调用|决定调用|选中) (\\d+) 个工具")
+        val fracRe = Regex("[（(](\\d+)/(\\d+)[）)]")
+        val finishRe = Regex("工具跑完：成功 (\\d+) 件，失败 (\\d+) 件")
+        for ((_, what) in steps) {
+            totalRe.find(what)?.let {
+                total = maxOf(total, it.groupValues[1].toInt())
+            }
+            fracRe.find(what)?.let {
+                total = maxOf(total, it.groupValues[2].toInt())
+            }
+            finishRe.find(what)?.let {
+                val n = it.groupValues[1].toInt() +
+                    it.groupValues[2].toInt()
+                total = maxOf(total, n); done = maxOf(done, n)
+            }
+            if (what.startsWith("工具「") &&
+                ("完成" in what || "失败" in what)) done++
+        }
+        if (total <= 0) return 0 to 0
+        return done.coerceAtMost(total) to total
+    }
+
+    /** 第 i 步耗时：到下一步为止；最后一步 live 时算到现在。 */
+    fun stepDurationMs(steps: List<Pair<Long, String>>, i: Int,
+        nowMs: Long, live: Boolean): Long {
+        if (i !in steps.indices) return 0L
+        val end = when {
+            i + 1 < steps.size -> steps[i + 1].first
+            live -> nowMs
+            else -> steps[i].first
+        }
+        return (end - steps[i].first).coerceAtLeast(0L)
+    }
+
+    /** 摘要行：运行时报第几步+阶段，完成报共几步。 */
+    fun summary(steps: List<Pair<Long, String>>, live: Boolean,
+        elapsedText: String): String {
+        if (steps.isEmpty()) return ""
+        val stage = stageOf(steps.last().second)
+        return if (live)
+            "● 第 " + steps.size + " 步 · " + stage +
+                " · 已用时 " + elapsedText
+        else
+            "过程共 " + steps.size + " 步" +
+                if (elapsedText.isNotEmpty() && elapsedText != "0秒")
+                    " · 用时 " + elapsedText else ""
+    }
+}
+
+/**
+ * 步骤进度块（气泡底部）：运行时自动展开，不用点；
+ * 摘要报第几步+阶段+已用时，当前步卡片报正在干什么、
+ * 这步等了多久、下一步干什么，工具队列带 i/n 进度条；
+ * 展开列表每步带 ✓/● 和单步耗时。完成后默认收起，
+ * 点摘要仍可展开看全过程。计时只在本块内重组，
+ * 不拖着整条回复逐 tick 重排。
+ */
+@androidx.compose.runtime.Composable
+internal fun StepProgressBlock(steps: List<Pair<Long, String>>,
+    live: Boolean, clock: String) {
+    if (steps.isEmpty()) {
+        if (clock.isNotEmpty()) androidx.compose.material3.Text(
+            "🕐 " + clock, color = SubInk, fontSize = 12.sp)
+        return
+    }
+    val firstAt = steps.first().first
+    var expanded by androidx.compose.runtime.remember(firstAt, live) {
+        androidx.compose.runtime.mutableStateOf(live) }
+    var now by androidx.compose.runtime.remember(firstAt) {
+        androidx.compose.runtime.mutableStateOf(System.currentTimeMillis()) }
+    if (live) androidx.compose.runtime.LaunchedEffect(firstAt) {
+        while (true) {
+            now = System.currentTimeMillis()
+            kotlinx.coroutines.delay(200L)
+        }
+    }
+    val durMs = if (live) (now - firstAt).coerceAtLeast(0L)
+        else if (steps.size >= 2)
+            (steps.last().first - firstAt).coerceAtLeast(0L) else 0L
+    val (toolDone, toolTotal) =
+        androidx.compose.runtime.remember(steps) {
+            StepProgress.toolProgress(steps) }
+    val current = steps.last().second
+    androidx.compose.foundation.layout.Column {
+        androidx.compose.foundation.layout.Row(
+            androidx.compose.ui.Modifier
+                .clip(androidx.compose.foundation.shape
+                    .RoundedCornerShape(999.dp))
+                .background(AccentLight.copy(alpha = 0.30f))
+                .clickable { expanded = !expanded }
+                .padding(horizontal = 10.dp, vertical = 5.dp),
+            verticalAlignment =
+                androidx.compose.ui.Alignment.CenterVertically
+        ) {
+            androidx.compose.material3.Text(
+                (if (clock.isEmpty()) "" else "🕐 " + clock + " · ") +
+                    StepProgress.summary(steps, live,
+                        formatTraceDuration(durMs)),
+                color = SubInk, fontSize = 12.sp)
+            androidx.compose.material3.Text(
+                if (expanded) "  收起 ⌄" else "  展开 ›",
+                color = Accent, fontSize = 12.sp,
+                fontWeight = androidx.compose.ui.text.font.FontWeight.Bold)
+        }
+        if (live) {
+            // 当前步卡片：收起列表时也在，一眼知道进行到哪
+            androidx.compose.foundation.layout.Column(
+                androidx.compose.ui.Modifier.padding(top = 7.dp)
+                    .fillMaxWidth()
+                    .clip(androidx.compose.foundation.shape
+                        .RoundedCornerShape(12.dp))
+                    .background(AccentLight.copy(alpha = 0.18f))
+                    .border(1.dp, AccentLight.copy(alpha = 0.7f),
+                        androidx.compose.foundation.shape
+                            .RoundedCornerShape(12.dp))
+                    .padding(horizontal = 10.dp, vertical = 8.dp),
+                verticalArrangement =
+                    androidx.compose.foundation.layout.Arrangement
+                        .spacedBy(4.dp)
+            ) {
+                androidx.compose.material3.Text(
+                    "正在：" + current,
+                    color = Ink, fontSize = 13.sp,
+                    lineHeight = 18.sp,
+                    fontWeight =
+                        androidx.compose.ui.text.font.FontWeight.Bold)
+                androidx.compose.material3.Text(
+                    "这步已 " + formatTraceDuration(
+                        StepProgress.stepDurationMs(
+                            steps, steps.lastIndex, now, true)) +
+                        " · " + StepProgress.nextHint(
+                            current, toolDone, toolTotal),
+                    color = SubInk, fontSize = 12.sp,
+                    lineHeight = 16.sp)
+                if (toolTotal > 1) {
+                    androidx.compose.material3.Text(
+                        "工具进度 " + toolDone + "/" + toolTotal,
+                        color = Accent, fontSize = 12.sp,
+                        fontWeight = androidx.compose.ui.text.font
+                            .FontWeight.Bold)
+                    androidx.compose.foundation.layout.Box(
+                        androidx.compose.ui.Modifier.fillMaxWidth()
+                            .height(6.dp)
+                            .clip(androidx.compose.foundation.shape
+                                .RoundedCornerShape(999.dp))
+                            .background(
+                                AccentLight.copy(alpha = 0.35f))) {
+                        androidx.compose.foundation.layout.Box(
+                            androidx.compose.ui.Modifier
+                                .fillMaxWidth(
+                                    toolDone.toFloat() / toolTotal)
+                                .height(6.dp)
+                                .clip(androidx.compose.foundation.shape
+                                    .RoundedCornerShape(999.dp))
+                                .background(Accent))
+                    }
+                }
+            }
+        }
+        androidx.compose.animation.AnimatedVisibility(
+            visible = expanded) {
+            androidx.compose.foundation.layout.Column(
+                androidx.compose.ui.Modifier.padding(top = 7.dp)
+                    .clip(androidx.compose.foundation.shape
+                        .RoundedCornerShape(12.dp))
+                    .background(
+                        androidx.compose.ui.graphics.Color.White
+                            .copy(alpha = 0.65f))
+                    .border(1.dp, AccentLight.copy(alpha = 0.6f),
+                        androidx.compose.foundation.shape
+                            .RoundedCornerShape(12.dp))
+                    .padding(horizontal = 10.dp, vertical = 8.dp),
+                verticalArrangement =
+                    androidx.compose.foundation.layout.Arrangement
+                        .spacedBy(5.dp)
+            ) {
+                val fmt = java.text.SimpleDateFormat(
+                    "HH:mm:ss", java.util.Locale.CHINA)
+                steps.forEachIndexed { i, (stepAt, what) ->
+                    val isCurrent = live && i == steps.lastIndex
+                    androidx.compose.foundation.layout.Row {
+                        androidx.compose.material3.Text(
+                            (if (isCurrent) "● " else "✓ ") +
+                                (i + 1).toString() + ". " +
+                                fmt.format(java.util.Date(stepAt)),
+                            color = Accent, fontSize = 11.sp,
+                            fontWeight = androidx.compose.ui.text.font
+                                .FontWeight.Bold)
+                        androidx.compose.foundation.layout.Spacer(
+                            androidx.compose.ui.Modifier.width(7.dp))
+                        androidx.compose.foundation.layout.Column(
+                            androidx.compose.ui.Modifier.weight(1f)) {
+                            androidx.compose.material3.Text(what,
+                                color = Ink, fontSize = 12.sp,
+                                lineHeight = 16.sp,
+                                fontWeight = if (isCurrent)
+                                    androidx.compose.ui.text.font
+                                        .FontWeight.Bold
+                                else androidx.compose.ui.text.font
+                                    .FontWeight.Normal)
+                            androidx.compose.material3.Text(
+                                if (isCurrent) "进行中 · 已 " +
+                                    formatTraceDuration(
+                                        StepProgress.stepDurationMs(
+                                            steps, i, now, true))
+                                else "耗时 " + formatTraceDuration(
+                                    StepProgress.stepDurationMs(
+                                        steps, i, now, live)),
+                                color = SubInk, fontSize = 11.sp)
+                        }
+                    }
+                }
+            }
+        }
+    }
+}

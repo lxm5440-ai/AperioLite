@@ -61,7 +61,12 @@ import com.xlm.aperiolite.core.AppLog
 import com.xlm.aperiolite.core.ChannelHealth
 import com.xlm.aperiolite.core.ChannelHealthLogic
 import com.xlm.aperiolite.core.ChannelPolicy
+import com.xlm.aperiolite.core.OneShotChat
+import com.xlm.aperiolite.core.OneShotException
+import com.xlm.aperiolite.core.translateFailureText
 import com.xlm.aperiolite.data.HostGuard
+import com.xlm.aperiolite.data.ModelRole
+import com.xlm.aperiolite.data.ModelRoles
 import com.xlm.aperiolite.data.Store
 import com.xlm.aperiolite.data.chatCompletionsUrl
 import com.xlm.aperiolite.tools.ApAccessibilityService
@@ -79,8 +84,10 @@ import java.net.URLEncoder
  * 通道择优截当前屏（根 → Shizuku → 无障碍，不强制无障碍）→ 手指圈选
  * 松手轨迹自动吸附成方框（四角拖动调大小、框内拖动移位、调完重识别，
  * 框上方「选择文本」胶囊可选字复制）→
- * 本机 OCR 识别文字（图片不上传）→ 只把文字发给已配好的智谱免费模型
- * glm-4-flash 在线翻译（不走谷歌）→ 译文按 OCR 段落框原位盖回
+ * 本机 OCR 识别文字（图片不上传）→ 只把文字发给翻译模型在线
+ * 翻译（不走谷歌）：绑了翻译角色且不是智谱免费路就走绑定模型
+ * （分批并行不变、每批整段返回），没绑定走已配好的智谱免费
+ * glm-4-flash 流式出字 → 译文按 OCR 段落框原位盖回
  * 原文位置（像谷歌翻译整页那样，底色取原气泡色，点屏幕切换原文），
  * 底部只留复制/原文译文/再圈/搜索/关闭小条；没框可盖时才退回卡片。
  * 识别器截屏后预热、同次服务内复用、
@@ -121,6 +128,12 @@ class CircleTranslateService : Service() {
     private var shot: Bitmap? = null
     private var hint: TextView? = null
     private var card: LinearLayout? = null
+    private var topBar: LinearLayout? = null
+    // 卡片放哪头：方框在下半屏时卡片去顶部，免得盖住方框下沿
+    // 和底下按钮（真机反馈方框下面的点不了）；上半屏照旧放底部
+    private var cardAtTop = false
+    // 无原位译文时「原文/译文」在卡片里来回切，别点了没反应
+    private var cardShowingOriginal = false
     private var cardBody: TextView? = null
     private var cardScroll: ScrollView? = null
     private var copySearchChip: TextView? = null
@@ -147,6 +160,9 @@ class CircleTranslateService : Service() {
     private var wholePagePending = false
     // 智谱地址/密钥本次服务内缓存：分批并行翻译不每批重读配置解密
     @Volatile private var cachedZhipu: Pair<String, String>? = null
+    // 翻译绑定路由判定本次服务内缓存：分批并行不每批重解析，
+    // 一次圈选/整页全程走同一条路（改绑定要关掉圈选层重开）
+    @Volatile private var cachedBoundRoute: Boolean? = null
     private var lastOverlayInvalidateAt = 0L
     private var progressLabel = ""
     private var progressTick = 0
@@ -383,7 +399,10 @@ class CircleTranslateService : Service() {
             gravity = Gravity.CENTER_VERTICAL
             setPadding(dp(16), dp(10), dp(10), dp(10))
             background = glassBg()
+            // 吃掉顶栏空白处的触摸，别穿透到圈选层误起一圈
+            isClickable = true
         }
+        topBar = top
         val h = TextView(this).apply {
             text = "圈住文字，翻译或搜索"
             setTextColor(Color.rgb(36, 52, 71)); textSize = 15f
@@ -411,7 +430,9 @@ class CircleTranslateService : Service() {
             FrameLayout.LayoutParams.MATCH_PARENT,
             FrameLayout.LayoutParams.WRAP_CONTENT).apply {
             gravity = Gravity.BOTTOM
-            leftMargin = dp(12); rightMargin = dp(12); bottomMargin = dp(26)
+            leftMargin = dp(12); rightMargin = dp(12)
+            // 抬离底部手势横条，按钮别贴着手势区点不动
+            bottomMargin = dp(36)
         })
 
         root = frame
@@ -448,7 +469,10 @@ class CircleTranslateService : Service() {
         gravity = Gravity.CENTER
         setTextColor(Color.rgb(47, 120, 190)); textSize = 13f
         typeface = Typeface.DEFAULT_BOLD
-        setPadding(dp(12), dp(7), dp(12), dp(7))
+        // 触摸高度至少 44dp，底下按钮好点中
+        minHeight = dp(44)
+        isClickable = true
+        setPadding(dp(8), dp(10), dp(8), dp(10))
         background = GradientDrawable().apply {
             cornerRadius = dp(16).toFloat()
             setColor(Color.argb(190, 255, 255, 255))
@@ -457,13 +481,17 @@ class CircleTranslateService : Service() {
         setOnClickListener { onClick() }
     }
 
-    /** 底部中文卡片：原文+译文，可复制、再圈、关闭。 */
+    /** 中文卡片：原文+译文，可复制、再圈、关闭。
+     *  按钮两排等宽全露出来——旧版一排横滑，搜索原文只露半个、
+     *  关闭整个挤出屏幕外，看着像点不了；卡片本体吃触摸，
+     *  点卡片空白不再穿透到圈选层误起一圈。 */
     private fun buildCard(): LinearLayout {
         val box = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            setPadding(dp(16), dp(12), dp(16), dp(12))
+            setPadding(dp(14), dp(12), dp(14), dp(12))
             background = glassBg()
             visibility = View.GONE
+            isClickable = true
         }
         val body = TextView(this).apply {
             setTextColor(Color.rgb(36, 52, 71)); textSize = 15f
@@ -471,84 +499,93 @@ class CircleTranslateService : Service() {
             setTextIsSelectable(true)
         }
         cardBody = body
-        val scroll = ScrollView(this).apply {
+        // 正文多高卡多高（封顶可滚）：旧版固定 300dp 高，
+        // 短译文也占一大块，把方框下半截全盖住
+        val scroll = MaxHeightScrollView(this,
+            min(dp(260), resources.displayMetrics.heightPixels / 3)).apply {
             isVerticalScrollBarEnabled = false
             addView(body)
         }
         cardScroll = scroll
         box.addView(scroll, LinearLayout.LayoutParams(
             LinearLayout.LayoutParams.MATCH_PARENT,
-            min(dp(300), resources.displayMetrics.heightPixels / 3)))
-        val row = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER_VERTICAL
-            setPadding(0, dp(10), 0, 0)
+            LinearLayout.LayoutParams.WRAP_CONTENT))
+        fun rowOf(vararg chips: TextView): LinearLayout {
+            val row = LinearLayout(this).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.CENTER_VERTICAL
+                setPadding(0, dp(8), 0, 0)
+            }
+            chips.forEachIndexed { i, c ->
+                c.layoutParams = LinearLayout.LayoutParams(
+                    0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
+                    .apply { if (i > 0) leftMargin = dp(8) }
+                row.addView(c)
+            }
+            return row
         }
-        row.addView(chip("复制译文") {
-            if (lastTranslated.isEmpty()) return@chip
-            val cm = getSystemService(ClipboardManager::class.java)
-            cm?.setPrimaryClip(ClipData.newPlainText("译文", lastTranslated))
-            toast("译文已复制")
-        })
-        row.addView(chip("复制原文") {
-            val src = lastOcrText.ifEmpty { lastOriginal }
-            if (src.isEmpty()) return@chip
-            val cm = getSystemService(ClipboardManager::class.java)
-            cm?.setPrimaryClip(ClipData.newPlainText("原文", src))
-            toast("原文已复制")
-        }.apply {
-            layoutParams = LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.WRAP_CONTENT,
-                LinearLayout.LayoutParams.WRAP_CONTENT).apply { leftMargin = dp(8) }
-        })
-        row.addView(chip("原文/译文") { toggleInPlace() }.apply {
-            layoutParams = LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.WRAP_CONTENT,
-                LinearLayout.LayoutParams.WRAP_CONTENT).apply { leftMargin = dp(8) }
-        })
-        row.addView(chip("再圈一次") {
-            if (busy) return@chip
-            clearInPlace()
-            drawView?.clearBox()
-            lastOcrText = ""
-            lastSearchText = ""
-            copySearchChip?.visibility = View.GONE
-            card?.visibility = View.GONE
-            hint?.text = "圈住文字，翻译或搜索"
-        }.apply {
-            layoutParams = LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.WRAP_CONTENT,
-                LinearLayout.LayoutParams.WRAP_CONTENT).apply { leftMargin = dp(8) }
-        })
-        row.addView(chip("搜索原文") { searchOriginal() }.apply {
-            layoutParams = LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.WRAP_CONTENT,
-                LinearLayout.LayoutParams.WRAP_CONTENT).apply { leftMargin = dp(8) }
-        })
+        box.addView(rowOf(
+            chip("复制译文") {
+                if (lastTranslated.isEmpty()) {
+                    toast("还没有译文，先圈住文字"); return@chip
+                }
+                val cm = getSystemService(ClipboardManager::class.java)
+                cm?.setPrimaryClip(
+                    ClipData.newPlainText("译文", lastTranslated))
+                toast("译文已复制")
+            },
+            chip("复制原文") {
+                val src = lastOcrText.ifEmpty { lastOriginal }
+                if (src.isEmpty()) {
+                    toast("还没有原文，先圈住文字"); return@chip
+                }
+                val cm = getSystemService(ClipboardManager::class.java)
+                cm?.setPrimaryClip(ClipData.newPlainText("原文", src))
+                toast("原文已复制")
+            },
+            chip("原文/译文") { toggleInPlace() },
+            chip("再圈一次") {
+                if (busy) { toast("正在处理，等一下再圈"); return@chip }
+                clearInPlace()
+                drawView?.clearBox()
+                lastOcrText = ""
+                lastSearchText = ""
+                copySearchChip?.visibility = View.GONE
+                card?.visibility = View.GONE
+                hint?.text = "圈住文字，翻译或搜索"
+            }))
         val copySearch = chip("复制结果") {
-            if (lastSearchText.isEmpty()) return@chip
+            if (lastSearchText.isEmpty()) {
+                toast("还没有搜索结果"); return@chip
+            }
             val cm = getSystemService(ClipboardManager::class.java)
-            cm?.setPrimaryClip(ClipData.newPlainText("搜索结果", lastSearchText))
+            cm?.setPrimaryClip(
+                ClipData.newPlainText("搜索结果", lastSearchText))
             toast("搜索结果已复制")
-        }.apply {
-            visibility = View.GONE
-            layoutParams = LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.WRAP_CONTENT,
-                LinearLayout.LayoutParams.WRAP_CONTENT).apply { leftMargin = dp(8) }
-        }
+        }.apply { visibility = View.GONE }
         copySearchChip = copySearch
-        row.addView(copySearch)
-        row.addView(chip("关闭") { stopSelf() }.apply {
-            layoutParams = LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.WRAP_CONTENT,
-                LinearLayout.LayoutParams.WRAP_CONTENT).apply { leftMargin = dp(8) }
-        })
-        // 按钮小屏放不下就横滑，不挤字
-        box.addView(android.widget.HorizontalScrollView(this).apply {
-            isHorizontalScrollBarEnabled = false
-            addView(row)
-        })
+        box.addView(rowOf(
+            chip("搜索原文") { searchOriginal() },
+            copySearch,
+            chip("关闭") { stopSelf() }))
         return box
+    }
+
+    /** 卡片放方框对面那头：框在下半屏卡去顶部（顶栏下方），
+     *  框在上半屏卡回底部；按钮永远不被方框/手势条压住。 */
+    private fun placeCard() {
+        val c = card ?: return
+        val lp = c.layoutParams as? FrameLayout.LayoutParams ?: return
+        if (cardAtTop) {
+            lp.gravity = Gravity.TOP
+            lp.topMargin = dp(104); lp.bottomMargin = 0
+        } else {
+            lp.gravity = Gravity.BOTTOM
+            lp.topMargin = 0; lp.bottomMargin = dp(36)
+        }
+        c.layoutParams = lp
+        c.bringToFront()
+        topBar?.bringToFront()
     }
 
     private fun showCard(text: String) {
@@ -558,6 +595,7 @@ class CircleTranslateService : Service() {
         cardBody?.text = text
         cardScroll?.visibility = View.VISIBLE
         card?.visibility = View.VISIBLE
+        placeCard()
     }
 
     /** 打开搜索结果链接：先关圈选层免得悬浮层盖住浏览器；
@@ -632,18 +670,36 @@ class CircleTranslateService : Service() {
         cardBody?.text = sb
         cardScroll?.visibility = View.VISIBLE
         card?.visibility = View.VISIBLE
+        placeCard()
         cardScroll?.scrollTo(0, 0)
     }
 
-    /** 原位翻译时底部只剩按钮小条，不再占一大块卡片。 */
+    /** 原位翻译时只剩按钮小条，不再占一大块卡片。 */
     private fun showActionBar() {
         cardScroll?.visibility = View.GONE
         card?.visibility = View.VISIBLE
+        placeCard()
     }
 
     private fun toggleInPlace() {
-        val ov = overlay ?: return
-        if (ov.items.isEmpty()) return
+        val ov = overlay
+        if (ov == null || ov.items.isEmpty()) {
+            // 没原位译文（基本中文/卡片翻译）：卡片里切原文/译文，
+            // 以前直接返回，按钮看着像点不了
+            val orig = lastOriginal.ifEmpty { lastOcrText }
+            if (orig.isEmpty() && lastTranslated.isEmpty()) {
+                toast("先圈住文字，再切原文/译文"); return
+            }
+            cardShowingOriginal = !cardShowingOriginal
+            if (cardShowingOriginal)
+                showCard("原文：\n" + orig)
+            else if (lastTranslated.isEmpty() ||
+                lastTranslated == orig)
+                showCard("原文：\n" + orig + "\n\n基本是中文，不用翻。")
+            else showCard("译文：\n" + lastTranslated)
+            hint?.text = if (cardShowingOriginal) "原文" else "译文"
+            return
+        }
         showTranslated = !showTranslated
         ov.showTranslated = showTranslated
         ov.invalidate()
@@ -657,7 +713,7 @@ class CircleTranslateService : Service() {
      * 也可点「复制原文」整段复制。没识别到就明说，不给空卡。
      */
     private fun selectText() {
-        if (busy) return
+        if (busy) { toast("正在识别，等一下"); return }
         val text = lastOcrText.ifEmpty { lastOriginal }.trim()
         if (text.isEmpty()) {
             showCard("框里还没识别到文字。拖角把框调大一点，或再圈一次。")
@@ -680,6 +736,10 @@ class CircleTranslateService : Service() {
     private fun onCircled(viewRect: RectF, viewW: Int, viewH: Int) {
         if (busy) return
         val bmp = shot ?: return
+        // 框在下半屏：卡片去顶部，别盖方框下沿和底下按钮
+        cardAtTop = CircleCardLogic.cardAtTop(
+            viewRect.centerY(), viewH.toFloat())
+        cardShowingOriginal = false
         val dm = resources.displayMetrics
         // 按圈选层实际尺寸映射回截图（截图含导航栏时 displayMetrics
         // 可能不含，用层尺寸才不偏）；层尺寸拿不到才退回 displayMetrics
@@ -1077,7 +1137,7 @@ class CircleTranslateService : Service() {
         } else block.translated = clean
     }
 
-    /** 只把识别出的文字发给已配智谱免费模型 glm-4-flash，不上传图片、不走谷歌。 */
+    /** 只把识别出的文字发给翻译模型（绑定优先，没绑定智谱免费），不上传图片、不走谷歌。 */
     private fun translate(original: String) {
         lastOriginal = original
         lastTranslated = ""
@@ -1121,10 +1181,56 @@ class CircleTranslateService : Service() {
             "你是翻译。把用户给的文字译成简体中文，只输出译文，不要解释、不要加引号。原文已是中文就原样输出。",
             original.take(6000), 2048, onPartial).first
 
-    /** 智谱免费模型一次请求；返回 (正文或错误文案, 是否失败)。 */
+    /**
+     * 这次圈选/整页走不走绑定模型：绑了翻译角色且绑定配置
+     * 不是智谱免费路（glm-4-flash）才走绑定；没绑定、绑的
+     * 就是智谱免费、绑定失效退自动选，都走原智谱流式路，
+     * 行为与改版前一致。判定结果本次服务内缓存；走绑定或
+     * 绑定失效退回时记一行日志明说，不悄悄换路。后台线程调用。
+     */
+    private fun useBoundTranslateRoute(): Boolean {
+        cachedBoundRoute?.let { return it }
+        val resolution = Store(this)
+            .resolveModelRole(ModelRole.TRANSLATE)
+        val use = InPlaceTranslateLogic.useBoundRoute(
+            resolution.source,
+            resolution.candidate?.baseUrl.orEmpty(),
+            resolution.effectiveModel)
+        if (use || resolution.note.isNotEmpty()) {
+            AppLog.log("圈选翻译", resolution.statusText() +
+                if (use) "；圈选/整页走绑定模型分批翻译（每批整段返回）"
+                else "；圈选/整页走智谱免费流式路")
+        }
+        cachedBoundRoute = use
+        return use
+    }
+
+    /**
+     * 翻译模型一次请求；返回 (正文或错误文案, 是否失败)。
+     * 绑定路走 OneShotChat 按翻译角色解析（Claude/Gemini 原生
+     * 协议也接），提示词/编号分批/maxTokens 与免费路同一套，
+     * 只是非流式每批整段返回（分批并行不变，首批小先出）；
+     * 失败明说原因，不悄悄退回免费路假装用了绑定。
+     * 没绑定走下面原智谱 glm-4-flash 流式路，完全不变。
+     */
     private fun chatSync(system: String, user: String, maxTokens: Int,
         onPartial: (String) -> Unit = {},
         stream: Boolean = true): Pair<String, Boolean> {
+        if (useBoundTranslateRoute()) {
+            return try {
+                // token 传 null：圈选是独立入口，不吃主聊天任务的
+                // 停止标记；关圈选层靠 session 作废结果
+                OneShotChat.chat(Store(this), user, null,
+                    system = system, maxTokens = maxTokens,
+                    role = ModelRole.TRANSLATE,
+                    temperature = 0.2) to false
+            } catch (e: OneShotException) {
+                translateFailureText(e.message) to true
+            } catch (e: Exception) {
+                translateFailureText(ErrorText.of(e,
+                    "检查网络再试")) to true
+            }
+        }
         // 本次服务内缓存：整页分批并行不每批重读配置/解密密钥
         val found = cachedZhipu ?: run {
             val store = Store(this)
@@ -1228,9 +1334,10 @@ class CircleTranslateService : Service() {
     /** 搜圈住的文字：必应结果显示在卡片里，标题/链接可点开、
      *  单条可复制链接、整份可复制结果；不走谷歌。 */
     private fun searchOriginal() {
-        val q = lastOriginal.replace("\n", " ").trim().take(120)
+        val q = lastOriginal.ifEmpty { lastOcrText }
+            .replace("\n", " ").trim().take(120)
         if (q.isEmpty()) { showCard("先圈住文字，再点搜索原文"); return }
-        if (busy) return
+        if (busy) { toast("正在处理，等一下再搜"); return }
         busy = true
         startProgress("正在搜索")
         showCard("搜索「" + q + "」中…")
@@ -1264,8 +1371,10 @@ class CircleTranslateService : Service() {
      * 点这里通常直接拿结果进翻译，不再等识别那几秒。
      */
     private fun wholePage() {
-        if (busy) return
+        if (busy) { toast("正在处理，等一下"); return }
         val bmp = shot ?: return
+        cardAtTop = false
+        cardShowingOriginal = false
         busy = true
         clearInPlace()
         drawView?.clearBox()
@@ -1418,8 +1527,22 @@ internal class InPlaceBlock(
     var cachedDrawH = 0f
 }
 
-/** 原位翻译纯逻辑：要不要翻、编号批量拼/拆、底色配字色。 */
+/** 原位翻译纯逻辑：要不要翻、编号批量拼/拆、底色配字色、绑定路由判定。 */
 internal object InPlaceTranslateLogic {
+    /**
+     * 圈选/整页走不走绑定模型：只有真绑了翻译角色、且绑定
+     * 配置不是智谱免费路（智谱地址 + glm-4-flash）才走绑定
+     * 非流式分批；没绑定（自动选智谱免费）、绑的就是智谱
+     * 免费、绑定失效退自动选，都走原智谱流式路不退化速度。
+     * 智谱主机精确匹配，冒充域名不算免费路。
+     */
+    fun useBoundRoute(source: ModelRoles.Source, baseUrl: String,
+                      effectiveModel: String): Boolean =
+        source == ModelRoles.Source.BOUND &&
+            !(HostGuard.isZhipu(baseUrl) &&
+                effectiveModel.trim() == "glm-4-flash")
+
+
     /** 基本是中文、纯数字时间、纯符号的不盖，原文露着更清楚。 */
     fun needsTranslation(text: String): Boolean {
         val t = text.trim()
@@ -1611,6 +1734,23 @@ private class InPlaceOverlayView(
             .setLineSpacing(0f, 1.05f)
             .setIncludePad(false)
             .build()
+    }
+}
+
+/** 卡片放哪头（纯逻辑）：方框中心在下半屏，卡片去顶部，
+ *  不盖方框下沿/底下按钮；框在上半屏或尺寸未知，卡回底部。 */
+internal object CircleCardLogic {
+    fun cardAtTop(boxCenterY: Float, viewH: Float): Boolean =
+        viewH > 0f && boxCenterY > viewH * 0.55f
+}
+
+/** 正文限高滚动：短文卡片跟着矮，长文封顶在里面滚，
+ *  不再固定占 300dp 把方框下半截盖住。 */
+private class MaxHeightScrollView(
+    ctx: Context, private val maxH: Int) : ScrollView(ctx) {
+    override fun onMeasure(widthSpec: Int, heightSpec: Int) {
+        super.onMeasure(widthSpec,
+            MeasureSpec.makeMeasureSpec(maxH, MeasureSpec.AT_MOST))
     }
 }
 

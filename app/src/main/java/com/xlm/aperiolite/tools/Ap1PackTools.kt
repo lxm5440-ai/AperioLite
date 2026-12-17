@@ -148,6 +148,8 @@ object Ap1State {
                     }
             }
         }
+        // Freefall：操作模式规矩+每应用说明（只注入命中的）
+        parts += FreefallState.hintForModel(ctx, query)
         if (codingMode(ctx)) parts += codingHint(ctx)
         parts += skillHint(ctx, query)
         parts += worldbookHint(ctx, query)
@@ -246,6 +248,7 @@ internal val PLAN_READONLY_TOOLS = setOf(
     "capability_list", "datetime", "system_status", "web_search",
     "read_url", "screen", "check_screen", "screen_read", "current_screen",
     "list_files", "find_file", "read_file", "file_info", "file_hash",
+    "workspace_files",
     "office_read", "goal_plan",
     "context_limiter",
     "search_sources", "crossref_search",
@@ -254,7 +257,8 @@ internal val PLAN_READONLY_TOOLS = setOf(
     "notification_digest",
     "recent_notifications", "github_query", "dns_lookup", "public_ip",
     "net_speed", "wifi_info", "device_info", "app_usage", "sensor_read",
-    "clipboard_read", "bookmarks", "todo_list", "reminders"
+    "clipboard_read", "bookmarks", "todo_list", "reminders",
+    "agent_mode", "screen_elements", "action_timing"
 )
 
 internal fun planModeRefusal(ctx: Context, nameEn: String): String? {
@@ -936,7 +940,7 @@ private fun chatManageTool() = Ap1Tool(
 
 /* ================= 变更审阅（快照/diff/撤销） ================= */
 
-private object ChangeReview {
+internal object ChangeReview {
     private fun dir(ctx: Context) =
         File(ctx.filesDir, "ap1-change-review").apply { mkdirs() }
 
@@ -1964,6 +1968,9 @@ object Ap1PackTools {
         ap1Pack("ap1_change_review", "变更审阅",
             listOf(changeReviewTool()),
             "AP1变更审阅：快照/差异/撤销"),
+        // stdio 包排在 HTTP 包前：直达路由按注册顺序认，
+        // 「本地MCP…」先被 stdio 工具接住，不落到 HTTP 工具
+        McpStdioTool.pack(),
         ap1Pack("ap1_mcp", "MCP客户端", listOf(mcpTool()),
             "AP1 MCP：连接服务器、看工具、调用工具"),
         ap1Pack("ap1_subagent", "子代理与第二模型",

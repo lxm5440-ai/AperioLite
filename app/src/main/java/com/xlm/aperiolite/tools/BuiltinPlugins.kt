@@ -16,17 +16,18 @@ import android.net.Uri
 import android.os.BatteryManager
 import android.os.Environment
 import android.os.StatFs
+import com.xlm.aperiolite.core.OneShotChat
+import com.xlm.aperiolite.core.OneShotException
 import com.xlm.aperiolite.core.Plugin
 import com.xlm.aperiolite.core.PluginManifest
 import com.xlm.aperiolite.core.PluginRegistry
 import com.xlm.aperiolite.core.Stop
+import com.xlm.aperiolite.core.translateFailureText
 import com.xlm.aperiolite.data.HostGuard
 import com.xlm.aperiolite.data.Store
 import org.json.JSONArray
 import okhttp3.OkHttpClient
 import okhttp3.Request
-import okhttp3.MediaType.Companion.toMediaType
-import okhttp3.RequestBody.Companion.toRequestBody
 import org.json.JSONObject
 import java.io.File
 import java.net.URLEncoder
@@ -74,12 +75,60 @@ internal fun isNaturalTranslate(head: String): Boolean {
     if (!s.startsWith("翻译")) return false
     val rest = s.removePrefix("翻译")
         .removePrefix("成中文").removePrefix("成英文")
+        .removePrefix("成日文").removePrefix("成韩文")
         .removePrefix("一下").removePrefix("这段")
         .trim().trim('：', ':', ' ')
     return rest.isNotEmpty() &&
         listOf("怎么", "为什么", "如何", "能不能", "教程")
             .none { it in s }
 }
+
+/**
+ * 「翻译文本」工具纯逻辑：从用户原话拆出待译正文 + 目标语言。
+ * 明说目标（翻译成中/英/日/韩文、「把…翻译成X」）优先；没明说
+ * 按正文汉字占比猜：汉字过半译英文，否则译简体中文（日/韩文
+ * 原文汉字占比低，自然落到译中文）。正文为空时目标照常返回，
+ * 调用方先拦空正文、不发请求。
+ */
+internal fun translateToolParse(text: String): Pair<String, String> {
+    val t = text.trim()
+    val ba = Regex("^把(.+)翻译成(中文|英文|日文|韩文)$")
+        .matchEntire(t)
+    if (ba != null) {
+        val body = ba.groupValues[1].trim().trim('：', ':', ' ')
+        val target = when (ba.groupValues[2]) {
+            "中文" -> "简体中文"
+            "英文" -> "英文"
+            "日文" -> "日文"
+            else -> "韩文"
+        }
+        return body to target
+    }
+    val body = t
+        .replace("翻译成中文", "").replace("翻译成英文", "")
+        .replace("翻译成日文", "").replace("翻译成韩文", "")
+        .replace("翻译一下", "").replace("翻译这段", "")
+        .replace("翻译", "")
+        .trim().trim('：', ':', ' ')
+    val han = body.count { it in '一'..'鿿' }
+    val target = when {
+        "翻译成英文" in t -> "英文"
+        "翻译成中文" in t -> "简体中文"
+        "翻译成日文" in t -> "日文"
+        "翻译成韩文" in t -> "韩文"
+        han * 2 > body.length -> "英文"
+        else -> "简体中文"
+    }
+    return body to target
+}
+
+/** 翻译成功文案：原文超 OneShotChat.translate 的 6000 字上限时明说只译了前段。 */
+internal fun translateSuccessText(target: String, out: String,
+                                  bodyLength: Int): String =
+    "译文（" + target + "）：\n" + out.trim() +
+        if (bodyLength > 6000)
+            "\n（原文 " + bodyLength + " 字，只译了前6000字，后面没译）"
+        else ""
 
 /** 「画猫」「画个猫」「画一只猫」；画画/画家/画展/画面等不算。
  *  口语说法也要直达（2026-12-17 真机：看图模型没带工具清单，
@@ -2646,86 +2695,33 @@ object BuiltinPlugins {
                 }
             })),
             pack("translate", "翻译文本", listOf(SimpleTool("翻译文本",
-                "translate_text", "把文字译成中文/英文（用已配智谱免费模型）",
-                listOf("翻译成中文", "翻译成英文", "翻译一下", "翻译这段"))
+                "translate_text",
+                "把文字译成中文/英文/日文/韩文（用翻译绑定模型，" +
+                    "没绑定自动智谱免费 glm-4-flash）",
+                listOf("翻译成中文", "翻译成英文", "翻译成日文",
+                    "翻译成韩文", "翻译一下", "翻译这段"))
             action@{ ctx, t ->
-                val ba = Regex("^把(.+)翻译成(中文|英文|日文|韩文)$")
-                    .matchEntire(t.trim())
-                val body = (ba?.groupValues?.get(1) ?: t
-                    .replace("翻译成中文", "").replace("翻译成英文", "")
-                    .replace("翻译一下", "").replace("翻译这段", "")
-                    .replace("翻译", ""))
-                    .trim().trim('：', ':', ' ')
+                val (body, target) = translateToolParse(t)
                 if (body.isEmpty()) return@action ToolResult(false,
                     "把要翻译的文字发我，如「翻译一下 hello」")
-                val han = body.count { it in '\u4e00'..'\u9fff' }
-                val target = when {
-                    "翻译成英文" in t -> "英文"
-                    "翻译成中文" in t -> "简体中文"
-                    "翻译成日文" in t -> "日文"
-                    "翻译成韩文" in t -> "韩文"
-                    han * 2 > body.length -> "英文"
-                    else -> "简体中文"
-                }
-                // 复用圈选翻译的取配置方式：优先已配智谱档案，不外泄密钥
-                val store = Store(ctx)
-                val zhipu = store.profiles().firstOrNull {
-                    HostGuard.isZhipu(it.baseUrl) &&
-                        store.profileApiKey(it.id).isNotBlank()
-                }
-                val base: String; val key: String
-                if (zhipu != null) {
-                    base = zhipu.baseUrl; key = store.profileApiKey(zhipu.id)
-                } else if (HostGuard.isZhipu(store.baseUrl) &&
-                    store.apiKey.isNotBlank()) {
-                    base = store.baseUrl; key = store.apiKey
-                } else return@action ToolResult(false,
-                    "还没配智谱密钥：去模型配置填智谱免费密钥后再翻译，未发送")
-                if (!HostGuard.requireHttpsForKey(
-                        com.xlm.aperiolite.data.chatCompletionsUrl(base),
-                        key)) {
-                    return@action ToolResult(false,
-                        HostGuard.KEY_NOT_SENT_TEXT + "，未翻译")
-                }
+                // 走 OneShotChat.translate 按翻译角色解析：绑了用
+                // 绑定的，没绑自动智谱免费，不再自己找智谱档案手写
+                // HTTP（原生协议/密钥闸门/失败文案都在那一条路里）。
+                // 令牌照其他工具拿法：本任务绑定的优先，点停止能取消。
                 try {
-                    val payload = JSONObject().put("model", "glm-4-flash")
-                        .put("temperature", 0.2).put("max_tokens", 2048)
-                        .put("messages", JSONArray()
-                            .put(JSONObject().put("role", "system").put("content",
-                                "你是翻译。把用户文字译成" + target +
-                                    "，只输出译文，不要解释、不要加引号。"))
-                            .put(JSONObject().put("role", "user")
-                                .put("content", body.take(6000))))
-                    val req = Request.Builder()
-                        .url(com.xlm.aperiolite.data.chatCompletionsUrl(base))
-                        .header("Authorization", "Bearer " + key.trim())
-                        .post(payload.toString().toRequestBody(
-                            "application/json".toMediaType())).build()
-                    val (code, resp) = sharedHttp.newCall(req).execute().use {
-                        it.code to SharedHttp.limitedTruncate(it, 512 * 1024) }
-                    if (code !in 200..299) ToolResult(false, "翻译失败（" + code +
-                        "）：" + when (code) {
-                            401, 403 -> "智谱密钥不对或没权限，去模型配置检查"
-                            429 -> "免费额度太频繁，稍后再试"
-                            else -> "智谱服务暂时出问题，稍后再试" })
-                    else {
-                        val choice = JSONObject(resp)
-                            .optJSONArray("choices")?.optJSONObject(0)
-                        val out = choice?.optJSONObject("message")
-                            ?.optString("content").orEmpty().trim()
-                        val inputNote = if (body.length > 6000)
-                            "\n（原文 " + body.length +
-                                " 字，只译了前6000字，后面没译）" else ""
-                        if (out.isEmpty()) ToolResult(false, "翻译失败：模型没返回译文")
-                        else if (choice?.optString("finish_reason") ==
-                            "length") ToolResult(false,
-                            "译文被长度上限截断了，下面只是前半段" +
-                                "（" + target + "）：\n" + out + inputNote)
-                        else ToolResult(true,
-                            "译文（" + target + "）：\n" + out + inputNote)
-                    }
-                } catch (_: Exception) {
-                    ToolResult(false, "翻译失败，检查网络")
+                    val out = OneShotChat.translate(Store(ctx), body,
+                        target, Stop.boundToken() ?: Stop.token())
+                    if (out.isBlank()) ToolResult(false,
+                        translateFailureText(null))
+                    else ToolResult(true,
+                        translateSuccessText(target, out, body.length))
+                } catch (e: OneShotException) {
+                    // 没配密钥/绑定失效/网络/模型没返回都明说原因，
+                    // 不假成功、也不悄悄换别的模型重翻
+                    ToolResult(false, translateFailureText(e.message))
+                } catch (e: Exception) {
+                    ToolResult(false, translateFailureText(
+                        ErrorText.of(e, "检查网络再试")))
                 }
             })),
             pack("mediagen", "生成图片视频", listOf(
@@ -5082,7 +5078,8 @@ object BuiltinPlugins {
                 } })),
         ) + FileOfficeTools.packs() + BrowserAutomationTools.packs() +
             WorkflowTools.packs() + PluginFileIo.packs() +
-            Ap1PackTools.packs() + Ap1CoreTools.packs()
+            Ap1PackTools.packs() + Ap1CoreTools.packs() +
+            DshPackTools.packs() + FreefallPackTools.packs()
         // 插件清单里给一句"这样说",用户不用猜触发词
         val examples = mapOf(
             "daily" to "这样说：现在几点 / 你有什么功能", "web" to "这样说：搜索新闻 / 搜一下…",
@@ -5109,6 +5106,11 @@ object BuiltinPlugins {
             "deviceinfo" to "这样说：设备信息",
             "shizuku" to "这样说：Shizuku执行 id",
             "root" to "这样说：根执行 id",
+            "agentmode" to "这样说：演练模式 / 指导模式 / 直接模式 / 演练演示",
+            "perappnotes" to "这样说：设置应用说明 微信：回复前先问我",
+            "captureprivacy" to "这样说：截图排除 微信 / 查看截图排除",
+            "screenelements" to "这样说：编号看屏 / 点第3个",
+            "actiontiming" to "这样说：动作耗时",
             "todo" to "这样说：加待办 明天交电费 / 待办清单",
             "habit" to "这样说：打卡 跑步 / 看打卡记录",
             "translate" to "这样说：翻译一下 hello / 翻译成英文 你好",

@@ -61,11 +61,12 @@ object OfflineWake {
 
     /** 词后空白确认数。三个关键词互相重叠（「小欧」是
      *  「小欧小欧/小欧同学」的前缀），sherpa-onnx 官方
-     *  文档明确说重叠关键词应加大到如 8：等词后空白够多
-     *  才定触发，避免喊长形时在第一个「小欧」处就抢先
-     *  触发、把第二个「小欧/同学」留给指令识别听成指令，
-     *  也避免半截误判。代价是触发稍晚一点，换判定稳。 */
-    internal const val NUM_TRAILING_BLANKS = 8
+     *  文档说重叠关键词应加大（如 8）等词后空白够多才定
+     *  触发。真机反馈唤醒慢，8 的等待太明显，改 5 折中：
+     *  单个「小欧」阈值本就比长形高 0.15 挡抢先，就算
+     *  长形在第一个「小欧」处触发，指令识别听到剩下的
+     *  「小欧+指令」也会被剥唤醒词前缀兜住，不串成指令。 */
+    internal const val NUM_TRAILING_BLANKS = 5
 
     /** 退回防死循环：连续失败重试间隔指数退避
      *  10→20→40→60 分钟封顶。引擎真坏了就安心用在线
@@ -258,7 +259,7 @@ object OfflineWake {
             // 时的兜底，保持官方默认不叠加乱加
             keywordsScore = 1.5f,
             keywordsThreshold = thresholdFor(sensitivity),
-            // 词后空白确认：重叠关键词按官方建议取 8，
+            // 词后空白确认：重叠关键词取 5 折中速度，
             // 见 NUM_TRAILING_BLANKS 注释
             numTrailingBlanks = NUM_TRAILING_BLANKS,
         )

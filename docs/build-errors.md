@@ -11,7 +11,7 @@
 - [ ] 全仓 grep `.toString()`，逐处确认接收者是非空具体类型（JSONObject/JSONArray/StringBuilder 等），不是 Unit/nullable/链式 put 结果；备份代码先赋变量再 toString。
 - [ ] 备份错误文案用显式拼接，不用字符串模板。
 - [ ] 括号平衡为 0；版本号 versionCode 递增、versionName 同步。
-- [ ] Gradle 固定 8.9；不加 org.json 依赖（系统自带）。
+- [ ] Gradle 固定 8.9；不加 org.json 的 implementation 依赖（系统自带，加了与系统类重复打包）；testImplementation("org.json:json:20240303") 是例外且必须保留——本地单测在普通 JVM 跑、android.jar 里 org.json 只是 not mocked 桩，test 依赖只进单测运行时、不进 APK（2026-12-17 Colab 实测 testDebugUnitTest 8 败全是此因）。
 - [ ] 先快速检查/小构建验证，再交付；失败先全仓排查同类再修，不只改报错处。
 - [ ] 固定签名 CN=Operit2 Fork，apksigner verify 通过再交付，覆盖安装不卸载。
 - [ ] 备份导入：校验段不提前用 editor 写入，新增字段只加正式写入区，查重复块。

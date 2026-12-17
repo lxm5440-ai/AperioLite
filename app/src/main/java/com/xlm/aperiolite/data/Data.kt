@@ -33,7 +33,10 @@ import javax.crypto.spec.GCMParameterSpec
  * trace 只给用户看，绝不喂回模型（historyForModel 会剥掉）。
  */
 data class Msg(val role: String, val text: String,
-    val at: Long = 0L, val trace: String = "")
+    val at: Long = 0L, val trace: String = "",
+    // 结构化附件记录（名称/类型/大小/来源/引用，本体不进历史）；
+    // 旧记录没有时从正文标记迁移，见 Attachments.kt
+    val attachments: List<MsgAttachment> = emptyList())
 
 /** 过程记录封顶：步数和字数都有限，免得长任务把历史撑爆。 */
 const val MAX_TRACE_CHARS = 6_000
@@ -420,12 +423,16 @@ private fun cleanMsgs(list: List<Msg>): List<Msg> {
         .takeLast(MAX_HISTORY_MSGS)
         .map { it.copy(text = capText(it.text, MAX_MSG_CHARS),
                 at = it.at.coerceAtLeast(0L),
-                trace = it.trace.take(MAX_TRACE_CHARS)) }
+                trace = it.trace.take(MAX_TRACE_CHARS),
+                attachments = sanitizeAttachments(it.attachments)) }
     // 过程记录也占存盘体积，一并计入封顶，免得 500 条×6000 字撑爆存储
-    var total = cleaned.sumOf { it.text.length + it.trace.length }
+    var total = cleaned.sumOf { it.text.length + it.trace.length +
+        it.attachments.sumOf { a -> a.name.length + a.ref.length + 40 } }
     var start = 0
     while (start < cleaned.size - 1 && total > MAX_HISTORY_CHARS) {
-        total -= cleaned[start].text.length + cleaned[start].trace.length
+        total -= cleaned[start].text.length + cleaned[start].trace.length +
+            cleaned[start].attachments.sumOf {
+                a -> a.name.length + a.ref.length + 40 }
         start++
     }
     return cleaned.drop(start)
@@ -437,19 +444,59 @@ private fun msgsToJson(list: List<Msg>): JSONArray {
         val o = JSONObject().put("r", it.role).put("t", it.text)
         if (it.at > 0L) o.put("at", it.at)
         if (it.trace.isNotBlank()) o.put("tr", it.trace.take(MAX_TRACE_CHARS))
+        val atts = sanitizeAttachments(it.attachments)
+        if (atts.isNotEmpty()) {
+            val arr = JSONArray()
+            atts.forEach { att ->
+                arr.put(JSONObject()
+                    .put("id", att.id).put("n", att.name)
+                    .put("m", att.mime).put("s", att.sizeBytes)
+                    .put("src", att.source).put("ref", att.ref)
+                    .put("k", att.kind))
+            }
+            o.put("att", arr)
+        }
         a.put(o)
     }
     return a
 }
 
-/** 从存盘 JSON 还原一条消息（含回复时间/过程）；角色或正文坏了返回 null。 */
+/**
+ * 从存盘 JSON 还原附件记录：att 数组坏项逐个跳过不整条陪葬；
+ * 没有 att 的旧记录从正文标记迁移（大小未知记 0 不编数）。
+ */
+internal fun attachmentsFromJson(o: JSONObject,
+                                 text: String): List<MsgAttachment> {
+    val arr = o.optJSONArray("att")
+    if (arr != null) {
+        val out = mutableListOf<MsgAttachment>()
+        for (i in 0 until arr.length()) {
+            val a = arr.optJSONObject(i) ?: continue
+            val name = a.opt("n") as? String ?: continue
+            out += MsgAttachment(
+                id = (a.opt("id") as? String).orEmpty(),
+                name = name,
+                mime = (a.opt("m") as? String).orEmpty(),
+                sizeBytes = a.optLong("s", 0L).coerceAtLeast(0L),
+                source = (a.opt("src") as? String).orEmpty(),
+                ref = (a.opt("ref") as? String).orEmpty(),
+                kind = (a.opt("k") as? String).orEmpty())
+        }
+        val clean = sanitizeAttachments(out)
+        if (clean.isNotEmpty()) return clean
+    }
+    return legacyAttachmentsFromText(text)
+}
+
+/** 从存盘 JSON 还原一条消息（含回复时间/过程/附件）；角色或正文坏了返回 null。 */
 private fun msgFromJson(o: JSONObject): Msg? {
     val role = o.opt("r") as? String ?: return null
     val text = o.opt("t") as? String ?: return null
     if (role !in VALID_ROLES || text.isBlank()) return null
     return Msg(role, text,
         at = o.optLong("at", 0L).coerceAtLeast(0L),
-        trace = (o.opt("tr") as? String)?.take(MAX_TRACE_CHARS) ?: "")
+        trace = (o.opt("tr") as? String)?.take(MAX_TRACE_CHARS) ?: "",
+        attachments = attachmentsFromJson(o, text))
 }
 
 /** API 密钥用 Android Keystore（系统保险柜）AES-GCM 加密存放，从第一天就不明文。 */
@@ -1011,6 +1058,57 @@ class Store(ctx: Context) {
     /** 某份配置有没有填密钥（只看加密串在不在，不解密，配对判断/界面显示用）。 */
     fun profileHasKey(id: String): Boolean =
         rawProfiles().firstOrNull { it.id == id }?.keyEnc?.isNotEmpty() == true
+
+    // ---- 功能模型绑定（翻译/看图/总结/选工具指定用哪份配置）----
+    // 只存 role=profileId 映射（ModelRoles.encode），密钥不进绑定串；
+    // 判定全在 ModelRoles 纯逻辑，这里只负责存取和把配置转候选。
+
+    /** 当前全部角色绑定（角色 -> 配置 id）；没绑定的角色不在表里。 */
+    fun modelRoleBindings(): Map<ModelRole, String> =
+        ModelRoles.decode(str("model_role_bindings", ""))
+
+    /**
+     * 绑定/解绑一个角色。profileId 空=解绑（回到自动选）；
+     * 非空必须配置存在且能力合这个角色，否则返回人话原因、
+     * 原绑定不动。成功返回 null。绑定失效（后来删配置/清密钥）
+     * 不在这里偷偷清，解析时明说并退回自动选（见 resolveModelRole）。
+     */
+    fun setModelRoleBinding(role: ModelRole, profileId: String?): String? =
+        synchronized(profileLock) {
+            val id = profileId?.trim().orEmpty()
+            val next = modelRoleBindings().toMutableMap()
+            if (id.isEmpty()) {
+                next.remove(role)
+            } else {
+                val prof = profiles().firstOrNull { it.id == id }
+                    ?: return@synchronized "这份模型配置不存在，未绑定"
+                val why = ModelRoles.ineligibleReason(
+                    role, roleCandidate(prof))
+                if (why.isNotEmpty())
+                    return@synchronized why + "，未绑定"
+                next[role] = id
+            }
+            // 绑定是用户明确选择，同步落盘查结果，不假装存上了
+            val ok = runCatching {
+                sp.edit().putString("model_role_bindings",
+                    ModelRoles.encode(next)).commit()
+            }.getOrDefault(false)
+            if (ok) null else "绑定保存失败，可能没存上，检查存储后重试"
+        }
+
+    private fun roleCandidate(p: ModelProfile): RoleCandidate =
+        RoleCandidate(p.id, p.name, p.baseUrl, p.model,
+            profileHasKey(p.id), p.caps.chat, p.caps.tools,
+            p.caps.vision)
+
+    /**
+     * 解析一个角色现在用哪份配置（绑定优先、失效明说退自动、
+     * 没绑定自动选，规则见 ModelRoles）。只看配置形状和有没有
+     * 密钥，不解密、不发请求，界面每帧调用也便宜。
+     */
+    fun resolveModelRole(role: ModelRole): ModelRoles.Resolution =
+        ModelRoles.resolve(role, profiles().map { roleCandidate(it) },
+            currentProfile().id, modelRoleBindings()[role])
 
     /** 记录某份配置的测试结果，配置卡上显示成功/失败、时间和原因。 */
     fun recordProfileTest(id: String, ok: Boolean, msg: String) =
@@ -3010,6 +3108,8 @@ class Store(ctx: Context) {
             }
         })
         .put("currentProfileId", currentRaw().id)
+        // 功能模型绑定只带 role=profileId 映射，不带密钥
+        .put("modelRoleBindings", str("model_role_bindings", ""))
         .put("history", str("history", "[]"))
         .put("chatPages", chatPagesToJson(chatPages).toString())
         .put("currentChatId", currentChatId)
@@ -3110,7 +3210,8 @@ class Store(ctx: Context) {
                         if (text.isNotBlank()) out += Msg(role, text,
                             at = m.optLong("at", 0L).coerceAtLeast(0L),
                             trace = (m.opt("tr") as? String)
-                                ?.take(MAX_TRACE_CHARS) ?: "")
+                                ?.take(MAX_TRACE_CHARS) ?: "",
+                            attachments = attachmentsFromJson(m, text))
                     }
                     return cleanMsgs(out)
                 }
@@ -3139,7 +3240,8 @@ class Store(ctx: Context) {
                         if (text.isNotBlank()) ctx += Msg(role, text,
                             at = m.optLong("at", 0L).coerceAtLeast(0L),
                             trace = (m.opt("tr") as? String)
-                                ?.take(MAX_TRACE_CHARS) ?: "")
+                                ?.take(MAX_TRACE_CHARS) ?: "",
+                            attachments = attachmentsFromJson(m, text))
                     }
                     val (createdText, createdMs) = workCreatedPair(
                         p.opt("created"), p.optLong("createdMs"))
@@ -3180,7 +3282,8 @@ class Store(ctx: Context) {
                             if (text.isNotBlank()) ms += Msg(role, text,
                                 at = m.optLong("at", 0L).coerceAtLeast(0L),
                                 trace = (m.opt("tr") as? String)
-                                    ?.take(MAX_TRACE_CHARS) ?: "")
+                                    ?.take(MAX_TRACE_CHARS) ?: "",
+                                attachments = attachmentsFromJson(m, text))
                         }
                         parsed += ChatPage(
                             pg.optLong("id"),
@@ -3689,6 +3792,14 @@ class Store(ctx: Context) {
                 }
                 if (importedCodePlugins != null) {
                     editor.putString("plugins_code", importedCodePlugins)
+                }
+                // 功能模型绑定：备份里有就整套换（坏条目逐条丢，
+                // 不因绑定串坏整包拒绝；指向不存在配置的绑定留着，
+                // 解析时明说失效退自动选）；旧备份没有就保留本机
+                if (o.has("modelRoleBindings")) {
+                    val raw = o.opt("modelRoleBindings") as? String
+                    editor.putString("model_role_bindings",
+                        ModelRoles.encode(ModelRoles.decode(raw)))
                 }
                 if (importedPluginDisabled != null) {
                     editor.putString("plugins_disabled", importedPluginDisabled)

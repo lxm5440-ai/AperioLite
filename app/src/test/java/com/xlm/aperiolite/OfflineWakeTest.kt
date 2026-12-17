@@ -103,9 +103,10 @@ class OfflineWakeTest {
 
     @Test
     fun overlappingKeywordsUseOfficialTrailingBlanks() {
-        // 「小欧」是长形前缀，三词互相重叠：官方建议
-        // num_trailing_blanks 加大到 8，别改回小值抢先触发
-        assertTrue(OfflineWake.NUM_TRAILING_BLANKS == 8)
+        // 「小欧」是长形前缀，三词互相重叠：词后空白取 5
+        // 折中（官方建议加大如 8，真机嫌慢；单字阈值更高
+        // +指令剥前缀兜底），别改回 2 抢先触发
+        assertTrue(OfflineWake.NUM_TRAILING_BLANKS == 5)
     }
 
     @Test

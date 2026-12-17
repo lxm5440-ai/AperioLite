@@ -302,9 +302,11 @@ internal fun workflowDangerReason(tool: Tool, cmd: String,
         "browser_click", "browser_fill", "browser_steps",
         "pc_type_text", "pc_key", "pc_mouse", "pc_kill_process",
         "pc_file_ops", "pc_control", "write_file", "move_file",
-        "office_edit", "file_unzip", "file_zip", "image_compress",
+        "office_edit", "workspace_edit", "file_unzip", "file_zip",
+        "image_compress",
         "image_convert", "plugin_file_io", "workflow_manage",
-        "long_task_plan", "screen", "app_operate") ||
+        "long_task_plan", "screen", "app_operate",
+        "mcp_stdio", "mcp_client") ||
         nameEn.startsWith("script_") || "send" in nameEn ||
         listOf("删除文件", "删掉文件", "删除apk", "删除副本",
             "终端执行", "运行命令", "根执行", "发短信",

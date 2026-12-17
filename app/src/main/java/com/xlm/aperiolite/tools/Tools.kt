@@ -119,7 +119,9 @@ private val PAYMENT_KEYWORDS = listOf(
     "确认订单", "提交订单", "提交", "立即购买", "去支付", "确认支付",
     "确认付款", "pay now", "checkout", "place order",
     "buy now", "confirm payment")
-private val PAYMENT_GATED_PREFIXES = listOf("browser_", "pc_")
+// mcp_：MCP 工具（HTTP/本地 stdio）是外部服务，调用参数碰到
+// 付款类关键词同样先确认，不许模型一句话直接下单
+private val PAYMENT_GATED_PREFIXES = listOf("browser_", "pc_", "mcp_")
 
 fun paymentConfirmNeeded(tool: Tool, arg: String): Boolean =
     paymentConfirmNeeded(tool.safe().nameEn, arg)
@@ -393,7 +395,8 @@ fun toolFromModelCall(tools: List<Tool>, rawNameEn: String, argsJson: String,
 private val READ_ONLY_MODEL_TOOLS = setOf(
     "capability_list", "datetime", "system_status", "web_search",
     "github_query", "read_url", "find_file", "list_files",
-    "read_file", "file_info", "recent_notifications",
+    "read_file", "file_info", "workspace_files",
+    "recent_notifications",
     "notification_digest", "device_info", "check_app",
     "calculator", "currency_convert", "lunar_date",
     "holiday_countdown", "wifi_info", "bluetooth_devices",
@@ -1854,10 +1857,29 @@ internal fun normalizeToolResult(toolName: String,
         else "\n" + marker)
 }
 
+/** 读屏/截屏类工具：截图排除名单命中时硬拦。 */
+private val CAPTURE_TOOLS = setOf(
+    "screen", "screenshot_save", "screen_elements")
+
 private fun toolPrecheck(t: Tool, token: Long,
                          ctx: Context? = null): ToolResult? = when {
     RestoreGate.isRestoring ->
         ToolResult(false, RestoreGate.BLOCKED_TEXT)
+    // 演练/指导模式硬闸（Freefall 三档）：只读+模式开关放行
+    ctx != null && FreefallLogic.modeRefusal(
+        FreefallState.mode(ctx), t.nameEn,
+        PLAN_READONLY_TOOLS + setOf(
+            "screen_elements", "action_timing")) != null ->
+        ToolResult(false, FreefallLogic.modeRefusal(
+            FreefallState.mode(ctx), t.nameEn,
+            PLAN_READONLY_TOOLS + setOf(
+                "screen_elements", "action_timing"))!!)
+    // 截图排除：名单里的应用在前台时不读屏不截屏
+    ctx != null && t.nameEn in CAPTURE_TOOLS &&
+        FreefallState.isCaptureExcluded(
+            ctx, ApAccessibilityService.lastPackage) ->
+        ToolResult(false, "当前应用在截图排除名单里，未读屏未截屏。" +
+            "要截先说「取消截图排除」或切到别的应用")
     // 计划模式硬闸：只读工具放行，写工具一律拦（AP1 计划模式）
     ctx != null && planModeRefusal(ctx, t.nameEn) != null ->
         ToolResult(false, planModeRefusal(ctx, t.nameEn)!!)
@@ -1916,6 +1938,7 @@ fun runToolSafely(tool: Tool, ctx: Context, text: String,
         // 等锁期间状态可能变了，拿到锁再查一遍才真执行
         toolPrecheck(t, token, ctx)?.let { return it }
         Stop.bindToken(token)
+        val runStart = System.currentTimeMillis()
         val r = try {
             t.run(ctx, text)
         } catch (e: OutOfMemoryError) {
@@ -1926,6 +1949,11 @@ fun runToolSafely(tool: Tool, ctx: Context, text: String,
             else ToolResult(false,
                 "「${t.name}」执行失败，未完成，稍后再试")
         }
+        // 动作耗时账（Freefall 六时钟的本机版）：排队/执行分开记
+        ToolTiming.record(t.name, waitedMs,
+            System.currentTimeMillis() - runStart, r.ok)
+        AppLog.log("耗时", FreefallLogic.formatTiming(t.name, waitedMs,
+            System.currentTimeMillis() - runStart, r.ok))
         // 执行后复查作废：跑的过程中被停/被取代，结果不采用、
         // 不喂回模型、不记成功；副作用可能已发生，明说不假装撤销
         return if (Stop.isStopped(token))

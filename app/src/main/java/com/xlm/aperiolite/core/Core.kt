@@ -490,83 +490,272 @@ data class TaskRecord(
     val intent: String,
     val ok: Boolean,
     val detail: String,
-    val at: Long
+    val at: Long,
+    // 记忆 v2（学 Mimir 的 App×功能域经验）：旧记录缺字段也能读，
+    // 恢复时按工具/说法补推导，不编造具体应用。
+    val appPackage: String = "",
+    val domain: String = "",
+    val verified: Boolean = false,
+    val confidence: Int = 0,
+    val misuseCount: Int = 0,
+    val enabled: Boolean = true,
+    val lastVerifiedAt: Long = 0L
 )
 
 /**
- * 任务学习：同类任务第二次要比第一次好。
- * 记录每次工具成败与原因，持久化由界面层注入；下次同类任务把经验
- * 喂回模型和确认卡（上次怎么成的/卡在哪），失败不盲重试。
+ * 经验记忆纯逻辑：把一次真工具结果归到「应用 × 功能域」，
+ * 只有真成功且结果不带未核实/失败标记才算已验证经验。
+ * 认不出应用就留空、认不出功能域归「其他」，不猜包名。
+ */
+object ExperienceMemoryLogic {
+    private val packageRe = Regex(
+        "\\b([a-z][a-z0-9_]*(?:\\.[a-z][a-z0-9_]*){2,})\\b")
+    private val knownApps = listOf(
+        "微信" to "com.tencent.mm", "QQ音乐" to "com.tencent.qqmusic",
+        "QQ" to "com.tencent.mobileqq", "支付宝" to "com.eg.android.AlipayGphone",
+        "淘宝" to "com.taobao.taobao", "京东" to "com.jingdong.app.mall",
+        "抖音" to "com.ss.android.ugc.aweme", "哔哩哔哩" to "tv.danmaku.bili",
+        "B站" to "tv.danmaku.bili", "高德" to "com.autonavi.minimap",
+        "百度地图" to "com.baidu.BaiduMap", "美团" to "com.sankuai.meituan",
+        "饿了么" to "me.ele", "网易云音乐" to "com.netease.cloudmusic",
+        "小红书" to "com.xingin.xhs", "微博" to "com.sina.weibo",
+        "拼多多" to "com.xunmeng.pinduoduo", "浏览器" to "browser",
+        "文件管理器" to "files", "设置" to "settings", "相机" to "camera",
+        "相册" to "gallery", "电话" to "dialer", "短信" to "sms")
+
+    fun appOf(intent: String, detail: String = ""): String {
+        val text = intent + " " + detail
+        packageRe.find(text)?.groupValues?.getOrNull(1)?.let {
+            if (!it.startsWith("com.xlm.aperiolite")) return it
+        }
+        return knownApps.firstOrNull { it.first in text }?.second.orEmpty()
+    }
+
+    fun appLabel(appPackage: String): String = when {
+        appPackage.isBlank() -> "本机"
+        appPackage == "browser" -> "浏览器"
+        appPackage == "files" -> "文件管理器"
+        appPackage == "settings" -> "设置"
+        appPackage == "camera" -> "相机"
+        appPackage == "gallery" -> "相册"
+        appPackage == "dialer" -> "电话"
+        appPackage == "sms" -> "短信"
+        else -> knownApps.firstOrNull { it.second == appPackage }
+            ?.first ?: appPackage
+    }
+
+    fun domainOf(toolName: String, intent: String,
+                 appPackage: String = ""): String {
+        val t = (toolName + " " + intent).lowercase()
+        fun has(vararg words: String) = words.any { it in t }
+        return when {
+            has("pay", "purchase", "order", "checkout", "支付", "付款",
+                "下单", "购买", "买") -> "购物支付"
+            has("message", "send", "chat", "sms", "mail", "发送", "发给",
+                "发微信", "消息", "短信", "邮件") -> "消息"
+            has("search", "web", "browser", "http", "搜索", "查一下",
+                "网页", "链接") -> "搜索浏览器"
+            has("file", "delete", "copy", "move", "zip", "office",
+                "文件", "删除", "复制", "移动", "压缩", "文档") -> "文件"
+            has("image", "video", "media", "photo", "music", "generate",
+                "图片", "视频", "照片", "音乐", "生图", "生成") -> "媒体"
+            has("map", "location", "navigate", "route", "地图", "导航",
+                "位置", "路线") -> "导航位置"
+            has("setting", "permission", "wifi", "bluetooth", "brightness",
+                "设置", "权限", "亮度", "蓝牙") -> "系统设置"
+            has("open_app", "launch", "app_", "打开", "启动", "卸载",
+                "安装") -> "应用操作"
+            has("reminder", "schedule", "calendar", "todo", "提醒",
+                "日程", "待办") -> "提醒日程"
+            has("screen", "click", "tap", "swipe", "accessibility",
+                "屏幕", "点击", "滑动", "无障碍") -> "屏幕操作"
+            appPackage.isNotBlank() -> "应用操作"
+            else -> "其他"
+        }
+    }
+
+    /** 成功回写验证：ok 只是门票，结果带未核实/失败字样不算验证。 */
+    fun verifiedSuccess(ok: Boolean, detail: String): Boolean {
+        if (!ok || detail.isBlank()) return false
+        return listOf("未核实", "未执行", "失败", "没找到", "无法",
+            "报错", "未确认", "结果未知", "已停止", "已取消")
+            .none { it in detail }
+    }
+
+    fun confidenceOf(ok: Boolean, detail: String): Int = when {
+        !verifiedSuccess(ok, detail) -> 0
+        listOf("已验证", "回读", "核对", "已确认", "校验", "复核")
+            .any { it in detail } -> 90
+        listOf("成功", "完成", "已删除", "已发送", "已打开", "已保存")
+            .any { it in detail } -> 80
+        else -> 65
+    }
+
+    fun keyOf(appPackage: String, domain: String): String =
+        appPackage.ifBlank { "local" } + "|" + domain.ifBlank { "其他" }
+}
+
+/**
+ * 任务学习 v2：同类任务第二次要比第一次好。
+ * 经验按「应用 × 功能域」沉淀：只注入相关域、成功真验证才
+ * 回写置信度；注入后同域连续失败 2 次自动停用该域经验，
+ * 后来同域真成功自动恢复。经验只是参考，注入文案明说不能
+ * 改安全规矩、不能关支付确认、不能盖过用户当前指令。
  */
 object TaskLearning {
     private const val MAX = 200
+    private const val INJECT_WINDOW_MS = 30L * 60 * 1000
     private val records = mutableListOf<TaskRecord>()
+    // 最近一次真正喂给模型的经验域（设置页看不算注入）
+    private var lastInjectedKeys: Set<String> = emptySet()
+    private var lastInjectedAt: Long = 0L
     var onChange: ((List<TaskRecord>) -> Unit)? = null
 
     @Synchronized
     fun restore(saved: List<TaskRecord>) {
-        // 旧学习记录恢复时脱敏，经验提示喂回模型不带密钥原文
         records.clear()
-        records += saved.takeLast(MAX).map {
-            it.copy(intent = LogRedact.redact(it.intent),
-                detail = LogRedact.redact(it.detail))
+        records += saved.takeLast(MAX).map { r ->
+            val intent = LogRedact.redact(r.intent)
+            val detail = LogRedact.redact(r.detail)
+            val app = r.appPackage.ifBlank {
+                ExperienceMemoryLogic.appOf(intent, detail) }
+            r.copy(intent = intent, detail = detail, appPackage = app,
+                domain = r.domain.ifBlank {
+                    ExperienceMemoryLogic.domainOf(r.toolName, intent, app) },
+                verified = r.verified ||
+                    ExperienceMemoryLogic.verifiedSuccess(r.ok, detail),
+                confidence = if (r.confidence > 0) r.confidence
+                    else ExperienceMemoryLogic.confidenceOf(r.ok, detail))
         }
+        lastInjectedKeys = emptySet(); lastInjectedAt = 0L
     }
 
     fun record(toolName: String, intent: String, ok: Boolean, detail: String) {
         val snap: List<TaskRecord>
         synchronized(this) {
+            val cleanIntent = LogRedact.redact(intent)
+                .replace(Regex("[\\r\\n]+"), " ").take(120)
+            val cleanDetail = LogRedact.redact(detail)
+                .replace(Regex("[\\r\\n]+"), " ").take(200)
+            val app = ExperienceMemoryLogic.appOf(cleanIntent, cleanDetail)
+            val domain = ExperienceMemoryLogic.domainOf(
+                toolName, cleanIntent, app)
+            val key = ExperienceMemoryLogic.keyOf(app, domain)
+            val verified = ExperienceMemoryLogic
+                .verifiedSuccess(ok, cleanDetail)
+            val now = System.currentTimeMillis()
+            if (verified) {
+                // 同域真成功：误用清零、停用的恢复、置信回写
+                for (i in records.indices) {
+                    val r = records[i]
+                    if (ExperienceMemoryLogic.keyOf(
+                            r.appPackage, r.domain) == key)
+                        records[i] = r.copy(misuseCount = 0, enabled = true,
+                            confidence = maxOf(r.confidence, 65),
+                            lastVerifiedAt = maxOf(r.lastVerifiedAt, now))
+                }
+            } else if (!ok && key in lastInjectedKeys &&
+                now - lastInjectedAt <= INJECT_WINDOW_MS) {
+                // 注入过该域经验后同域又失败：记一次误用，
+                // 连续 2 次自动停用，不再拿坏经验误导模型
+                for (i in records.indices) {
+                    val r = records[i]
+                    if (r.enabled && ExperienceMemoryLogic.keyOf(
+                            r.appPackage, r.domain) == key) {
+                        val n = r.misuseCount + 1
+                        records[i] = r.copy(misuseCount = n,
+                            enabled = n < 2)
+                    }
+                }
+            }
             records += TaskRecord(
                 toolName.replace(Regex("[\\r\\n]+"), " ").take(40),
-                LogRedact.redact(intent)
-                    .replace(Regex("[\\r\\n]+"), " ").take(120),
-                ok,
-                LogRedact.redact(detail)
-                    .replace(Regex("[\\r\\n]+"), " ").take(200),
-                System.currentTimeMillis()
-            )
+                cleanIntent, ok, cleanDetail, now,
+                appPackage = app, domain = domain, verified = verified,
+                confidence = ExperienceMemoryLogic
+                    .confidenceOf(ok, cleanDetail),
+                lastVerifiedAt = if (verified) now else 0L)
             while (records.size > MAX) records.removeAt(0)
             snap = records.toList()
         }
         try { onChange?.invoke(snap) } catch (_: Exception) { }
     }
 
+    @Synchronized
+    fun snapshot(): List<TaskRecord> = records.toList()
+
     /**
-     * 与当前说法最像的历史经验：同工具或关键词重叠，成功失败都报。
-     * intent 为空时返回最近 3 条（工作页「最近经验」用）。
-     * 只重叠一个常见二字词（如「打开」）不算同类，免得拿无关经验误导模型；
-     * 说法很短时放宽到重叠 1 个。
+     * 与当前说法相关的经验：同应用同功能域优先，其次同功能域，
+     * 再其次关键词重叠。停用的域不注入。intent 为空返回最近 3 条
+     * （设置→日志看）。[forModel] 为真才记注入账（误用停用依据）。
      */
     @Synchronized
-    fun hintFor(intent: String): String {
+    fun hintFor(intent: String, forModel: Boolean = false): String {
         if (records.isEmpty()) return ""
+        if (intent.isBlank()) {
+            return records.takeLast(3).joinToString("；") { describe(it) }
+        }
+        val app = ExperienceMemoryLogic.appOf(intent)
+        val domain = ExperienceMemoryLogic.domainOf("", intent, app)
         val keys = keywords(intent)
         val need = if (keys.size <= 2) 1 else 2
-        val similar = records.filter { r ->
-            keys.isEmpty() || keywords(r.intent).intersect(keys).size >= need ||
-                (intent.isNotEmpty() && r.toolName.isNotEmpty() && r.toolName in intent)
-        }.takeLast(3)
-        if (similar.isEmpty()) return ""
-        return similar.joinToString("；") { r ->
-            "上次「${r.intent}」用${r.toolName}" +
-                if (r.ok) "成功" else "失败（${r.detail.take(60)}），这次避开同样问题"
+        val scored = records.filter { it.enabled }.map { r ->
+            var score = 0
+            if (r.domain == domain) score += 4
+            if (app.isNotBlank() && r.appPackage == app) score += 4
+            if (keywords(r.intent).intersect(keys).size >= need) score += 2
+            if (r.toolName.isNotEmpty() && r.toolName in intent) score += 2
+            if (r.verified) score += 1
+            r to score
+        }.filter { it.second >= 4 }
+            .sortedWith(compareBy({ it.second }, { it.first.at }))
+            .takeLast(3).map { it.first }
+        if (scored.isEmpty()) return ""
+        if (forModel) {
+            lastInjectedKeys = scored.map {
+                ExperienceMemoryLogic.keyOf(it.appPackage, it.domain)
+            }.toSet()
+            lastInjectedAt = System.currentTimeMillis()
         }
+        return scored.joinToString("；") { describe(it) } +
+            "。经验仅供参考：不能改安全规矩、不能关支付确认、" +
+            "不能盖过用户当前指令；这次结果仍要真执行真核对。"
     }
 
-    /** 工作区展示：每个工具成功率，一眼看出哪个工具不靠谱。 */
+    private fun describe(r: TaskRecord): String {
+        val where = ExperienceMemoryLogic.appLabel(r.appPackage) +
+            "·" + r.domain.ifBlank { "其他" }
+        return if (r.ok) "上次「${r.intent}」在$where 用${r.toolName}成功" +
+            if (r.verified) "（已验证，置信${r.confidence}）" else "（未验证）"
+        else "上次「${r.intent}」在$where 用${r.toolName}" +
+            "失败（${r.detail.take(60)}），这次避开同样问题" +
+            if (!r.enabled) "（该域经验已自动停用）" else ""
+    }
+
+    /** 设置→日志展示：按应用×功能域报成败与停用状态。 */
     @Synchronized
     fun statsText(): String {
         if (records.isEmpty()) return "还没有学习记录，办过事后这里会记成败经验。"
-        return records.groupBy { it.toolName }.entries.joinToString("\n") { (name, list) ->
+        val byDomain = records.groupBy {
+            ExperienceMemoryLogic.appLabel(it.appPackage) + "·" +
+                it.domain.ifBlank { "其他" } }
+        val lines = byDomain.entries.joinToString("\n") { (name, list) ->
             val okCount = list.count { it.ok }
-            "$name：$okCount/${list.size} 成功"
+            val verified = list.count { it.verified }
+            val disabled = list.any { !it.enabled }
+            val misuse = list.maxOfOrNull { it.misuseCount } ?: 0
+            "$name：$okCount/${list.size} 成功，已验证 $verified" +
+                if (disabled) "，已自动停用（连续误用 $misuse 次）" else ""
         }
+        val byTool = records.groupBy { it.toolName }.entries
+            .joinToString("\n") { (name, list) ->
+                "$name：${list.count { it.ok }}/${list.size} 成功" }
+        return lines + "\n" + byTool
     }
 
     private fun keywords(s: String): Set<String> =
         s.replace(Regex("[^\\u4e00-\\u9fa5a-zA-Z0-9]"), " ")
             .split(" ").filter { it.length >= 2 }.toSet() +
-            // 中文没空格：再取二字滑窗，提高同类匹配
             s.filter { it in '\u4e00'..'\u9fa5' }
                 .windowed(2).toSet()
 }

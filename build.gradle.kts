@@ -1,1 +1,1 @@
-plugins{id("com.android.application") version "8.7.2" apply false; id("org.jetbrains.kotlin.android") version "2.1.21" apply false; id("org.jetbrains.kotlin.plugin.compose") version "2.1.21" apply false}
+plugins{id("com.android.application") version "8.7.2" apply false; id("org.jetbrains.kotlin.android") version "2.1.21" apply false; id("org.jetbrains.kotlin.plugin.compose") version "2.1.21" apply false; id("io.github.takahirom.roborazzi") version "1.82.0" apply false}

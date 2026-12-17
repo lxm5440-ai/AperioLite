@@ -723,7 +723,15 @@ private fun selfManageTool() = Ap1Tool(
                 Ap1State.jsonArray(ctx, "ap1_worldbook").length())
             .append(" 条；MCP：").append(
                 Ap1State.jsonArray(ctx, "ap1_mcp_servers").length())
-            .append(" 个\n")
+            .append(" 个网络+").append(
+                runCatching {
+                    mcpStdioServersFromJson(
+                        ctx.applicationContext.getSharedPreferences(
+                            "lite", android.content.Context.MODE_PRIVATE)
+                            .getString("ap2_mcp_stdio_servers", "")
+                            .orEmpty()).size
+                }.getOrDefault(0))
+            .append(" 个本地\n")
         append("- 主动消息：").append(
             if (ProactiveMessages.enabled(ctx)) "开" else "关")
         append("\n开关在脚本与包/设置里改，这里只查看不乱动")

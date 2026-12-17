@@ -317,11 +317,18 @@ class MainActivity : ComponentActivity() {
         // streamingActive 是派生布尔，只在开始/结束变，台面不逐片重组。
         var streamingText by mutableStateOf<String?>(null)
         var streamingRole by mutableStateOf("assistant")
+        // 工具执行进度气泡：只显示步骤、不是模型回复正文；
+        // 中途补充不能按「打断回复重答」处理，要走合并路径
+        var streamingToolProgress by mutableStateOf(false)
         val streamingActive by derivedStateOf { streamingText != null }
-        fun beginStreaming(role: String, initial: String = "") {
+        fun beginStreaming(role: String, initial: String = "",
+            toolProgress: Boolean = false) {
             streamingRole = role; streamingText = initial
+            streamingToolProgress = toolProgress
         }
-        fun clearStreaming() { streamingText = null }
+        fun clearStreaming() {
+            streamingText = null; streamingToolProgress = false
+        }
         // 回复详细过程：每一步带时刻记下来，随回复存盘；气泡底部
         // 一行摘要默认收起，点开才全展开（时间/流程/调用了什么）。
         // streamingTrace 只在步数变化时更新，不逐片刷，流式不卡。
@@ -395,6 +402,8 @@ class MainActivity : ComponentActivity() {
         // 回复/执行中直接发的补充：不排队等整轮，AI 合并理解（见 send 忙时分支）
         var mergeSupplement by mutableStateOf("")
         var mergeFromVoice by mutableStateOf(false)
+        // 当前这一轮是不是语音发起：中途打字补充合并后回复仍朗读
+        var activeFromVoice = false
         var nextMergeHint by mutableStateOf("")
         var activity by mutableStateOf("待命")
         // pending 只剩可能扣费的生成图片/视频（支付购买类保留确认）；
@@ -797,6 +806,14 @@ class MainActivity : ComponentActivity() {
                     pendingImageData.isNotEmpty() ||
                     pendingFileText.isNotEmpty())
             if ((typed.isEmpty() && !hasAttach) || peerBusy) return
+            // Muse 中转协议一次只带一个附件：多附件不静默丢，
+            // 明说并保留待发，去主聊天可多附件一起发
+            if (kind == "muse" && pendingAttRecords.size > 1) {
+                peerError = "Muse 中转一次只能带一个附件（现在 " +
+                    pendingAttRecords.size + " 个），附件没丢：" +
+                    "点移除清掉重选一个，或回主聊天多附件一起发"
+                return
+            }
             val text = typed.ifEmpty {
                 when {
                     pendingImageData.isNotEmpty() -> "看看这张照片"
@@ -1072,6 +1089,10 @@ class MainActivity : ComponentActivity() {
         var browserUrl by mutableStateOf<String?>(null)
         var profileToDelete by mutableStateOf<ModelProfile?>(null)
         var autoRead by mutableStateOf(store.autoRead)
+        // 功能模型绑定：展开选哪一角色 + 变更计数（Store 不是
+        // Compose 状态，靠计数触发重组刷新解析结果）
+        var modelRolePicker by mutableStateOf<ModelRole?>(null)
+        var modelRoleTick by mutableStateOf(0)
         // 自动记忆：本机清单，用户可看可删
         var memories by mutableStateOf(store.loadMemories())
         var autoMemoryOn by mutableStateOf(store.autoMemory)
@@ -1157,11 +1178,21 @@ class MainActivity : ComponentActivity() {
                 .getMimeTypeFromExtension(ext)
                 ?: mime ?: "application/octet-stream"
         }
+        // 待发附件的结构化记录（多附件：照片+多份提取文件可共存；
+        // 二进制附件单槽新替旧）。发送时随消息存盘，重启还在
+        var pendingAttRecords by mutableStateOf<List<MsgAttachment>>(
+            emptyList())
         fun clearPendingAttachments() {
             pendingImageName = ""; pendingImageData = ""
             pendingAttachName = ""; pendingAttachMime = ""
             pendingAttachData = ""; pendingAttachSize = 0L
             pendingFileName = ""; pendingFileText = ""; pendingFileSize = 0L
+            pendingAttRecords = emptyList()
+        }
+        fun upsertPendingRecord(att: MsgAttachment,
+                                replaceKinds: Set<String>) {
+            pendingAttRecords = mergePendingAttachments(
+                pendingAttRecords, att, replaceKinds)
         }
         // 账号两类：每类一个应用内登录入口，密钥加密存
         var acctType by mutableStateOf("github")
@@ -1505,7 +1536,9 @@ class MainActivity : ComponentActivity() {
         // 大文件分段：云端 3 段并发汇总、本地逐段，再合并；明说覆盖范围，停止立即停
         fun summarizePlan(plan: LargeFilePlan, fromWork: Boolean = false,
                           instruction: String = "",
-                          epoch: Long = store.restoreEpoch()) {
+                          epoch: Long = store.restoreEpoch(),
+                          attachments: List<MsgAttachment> = emptyList(),
+                          fromVoice: Boolean = false) {
             if (busy) { notice = "正忙着，等这一件办完再分析文件"; return }
             // 切段期间恢复过：旧文件分析作废，不往恢复后的历史里写
             if (discardStaleReply(epoch, "文件分析")) return
@@ -1518,7 +1551,13 @@ class MainActivity : ComponentActivity() {
                 if (instruction.isBlank()) "" else "；要求：" + instruction.take(80))
             msgs = msgs + Msg("user",
                 (if (instruction.isBlank()) "分析文件「${plan.name}」"
-                 else instruction + "\n[附文件：" + plan.name + "]")) +
+                 else instruction + "\n[附文件：" + plan.name + "]"),
+                at = System.currentTimeMillis(),
+                attachments = attachments.ifEmpty {
+                    listOf(MsgAttachment(name = plan.name,
+                        mime = attachmentMimeForName(plan.name),
+                        source = "extracted",
+                        ref = "extracted-text")) }) +
                 Msg("assistant", "正在分析：${plan.coverageText()}…")
             store.saveHistory(msgs)
             // 在工作区发起的文件分析是重任务：同样建工作页跟踪，不只聊天区有一条
@@ -1562,7 +1601,10 @@ class MainActivity : ComponentActivity() {
                 }
                 if (Stop.stopped) { speaker.stop(); fail("已停止"); return }
                 val wid = activeWorkId; activeWorkId = null
-                if (autoRead) speaker.flush() else speaker.stop()
+                // 语音发起的这一轮回复自动朗读（自动播报关也读），
+                // 打字发起只认自动播报开关
+                if (autoRead || fromVoice) speaker.flush()
+                else speaker.stop()
                 clearStreaming()
                 msgs = msgs + assistantMsg(
                     if (reply.isNotBlank()) reply
@@ -1599,7 +1641,8 @@ class MainActivity : ComponentActivity() {
                             replyBuf.append(chunk)
                             if (activity != "正在回复…")
                                 activity = "正在回复…"
-                            if (autoRead && !Stop.stopped)
+                            if ((autoRead || fromVoice) &&
+                                !Stop.stopped)
                                 speaker.feed(chunk)
                             streamingText = replyBuf.toString()
                         }
@@ -1646,7 +1689,9 @@ class MainActivity : ComponentActivity() {
             // 不拿单飞的 streamChat 并发互相顶掉）；本地模型
             // 不能并发，保留上面 step 逐段。合并仍走 merge 流式。
             fun stepConcurrent() {
-                traceStep("调用模型（" + model + "）并发分析 " +
+                traceStep("调用" +
+                    store.resolveModelRole(ModelRole.SUMMARY)
+                        .statusText() + "并发分析 " +
                     plan.segments.size + " 段（3 段同时）")
                 AppExecutors.launch {
                     try {
@@ -1669,7 +1714,8 @@ class MainActivity : ComponentActivity() {
                                         "正在分析：已完成 $doneCount/$total 段…")
                                 }
                             }) { prompt ->
-                            OneShotChat.chat(store, prompt, stopToken)
+                            // 分段汇总是总结活：吃总结模型绑定/自动选
+                            OneShotChat.summarize(store, prompt, stopToken)
                         }
                         runOnUiThread {
                             // 点了停止：停止钮已就地收尾占位，
@@ -1702,7 +1748,9 @@ class MainActivity : ComponentActivity() {
 
         fun analyzeText(name: String, text: String,
                         instruction: String = "",
-                        epoch: Long = store.restoreEpoch()) {
+                        epoch: Long = store.restoreEpoch(),
+                        attachments: List<MsgAttachment> = emptyList(),
+                        fromVoice: Boolean = false) {
             if (text.isBlank()) { notice = "文件是空的，没什么可分析"; return }
             if (store.isRestoring()) {
                 notice = "正在恢复备份，未开始分析；恢复完成后再发"
@@ -1715,7 +1763,8 @@ class MainActivity : ComponentActivity() {
             AppExecutors.launch {
                 val plan = LargeFileSegmenter.plan(name, text)
                 runOnUiThread {
-                    summarizePlan(plan, fromWork, instruction, epoch)
+                    summarizePlan(plan, fromWork, instruction, epoch,
+                        attachments, fromVoice)
                 }
             }
         }
@@ -1782,13 +1831,33 @@ class MainActivity : ComponentActivity() {
                     val extracted = FileTextExtractor.extract(name, mime, bytes)
                     if (extracted != null && extracted.text.isNotBlank()) {
                         runOnUiThread {
-                            clearPendingAttachments()
-                            pendingFileName = name
-                            pendingFileText = extracted.text
-                            pendingFileSize = bytes.size.toLong()
-                            notice = "已添加文件「" + name + "」，写一句要求再发送" +
-                                if (extracted.truncated) "（文字太长，只取前一部分）"
-                                else ""
+                            // 多附件：提取文件可多份累加，不清照片；
+                            // 二进制附件与提取文件互斥（发送链路不同）
+                            pendingAttachName = ""; pendingAttachMime = ""
+                            pendingAttachData = ""; pendingAttachSize = 0L
+                            pendingAttRecords = pendingAttRecords
+                                .filter { it.source != "picker" ||
+                                    it.kind == "image" }
+                            val first = pendingFileText.isEmpty()
+                            pendingFileName = if (first) name
+                                else pendingFileName + "、" + name
+                            pendingFileText = if (first) extracted.text
+                                else pendingFileText +
+                                    "\n\n[附文件「" + name + "」内容]\n" +
+                                    extracted.text
+                            pendingFileSize += bytes.size.toLong()
+                            upsertPendingRecord(MsgAttachment(
+                                name = name, mime = mime,
+                                sizeBytes = bytes.size.toLong(),
+                                source = "extracted",
+                                ref = "extracted-text:" +
+                                    extracted.text.length + "字"),
+                                emptySet())
+                            notice = "已添加文件「" + name +
+                                "」（共 " + pendingAttRecords.size +
+                                " 个附件），写一句要求再发送" +
+                                if (extracted.truncated)
+                                    "（文字太长，只取前一部分）" else ""
                         }
                     } else if (extracted != null) {
                         runOnUiThread {
@@ -1799,11 +1868,15 @@ class MainActivity : ComponentActivity() {
                         val data = android.util.Base64.encodeToString(
                             bytes, android.util.Base64.NO_WRAP)
                         runOnUiThread {
-                            clearPendingAttachments()
                             pendingAttachName = name
                             pendingAttachMime = mime
                             pendingAttachData = data
                             pendingAttachSize = bytes.size.toLong()
+                            upsertPendingRecord(MsgAttachment(
+                                name = name, mime = mime,
+                                sizeBytes = bytes.size.toLong(),
+                                source = "picker", ref = "inline:" + mime),
+                                setOf("video", "audio", "file"))
                             notice = "已添加文件「" + name +
                                 "」；普通模型读不了这类文件，" +
                                 "去设备空间 Muse 对话页发送，或换文本/Word/Excel"
@@ -3015,8 +3088,14 @@ class MainActivity : ComponentActivity() {
                     val data = "data:image/jpeg;base64," + android.util.Base64.encodeToString(
                         out.toByteArray(), android.util.Base64.NO_WRAP)
                     runOnUiThread {
-                        clearPendingAttachments()
+                        // 多附件：照片与提取文件可共存一起发
                         pendingImageName = name; pendingImageData = data
+                        upsertPendingRecord(MsgAttachment(
+                            name = name.ifBlank { "照片.jpg" },
+                            mime = "image/jpeg",
+                            sizeBytes = data.length * 3L / 4,
+                            source = "picker", ref = "inline:image/jpeg",
+                            kind = "image"), setOf("image"))
                         notice = when {
                             peerChat == "muse" -> "已附照片，写一句发给 Muse"
                             store.currentCapabilities().vision ==
@@ -3085,11 +3164,14 @@ class MainActivity : ComponentActivity() {
                     val data = android.util.Base64.encodeToString(
                         out.toByteArray(), android.util.Base64.NO_WRAP)
                     runOnUiThread {
-                        clearPendingAttachments()
                         pendingAttachName = name
                         pendingAttachMime = mime
                         pendingAttachData = data
                         pendingAttachSize = total
+                        upsertPendingRecord(MsgAttachment(
+                            name = name, mime = mime, sizeBytes = total,
+                            source = "picker", ref = "inline:" + mime),
+                            setOf("video", "audio", "file"))
                         notice = "已附" +
                             (if (mime.startsWith("video/")) "视频" else "文件") +
                             "「" + name + "」，写一句发给 Muse"
@@ -3288,7 +3370,8 @@ class MainActivity : ComponentActivity() {
                 if (autoMemoryOn) DeferredMemoryExtractor.enqueue(
                     this@MainActivity, text) { memories = it }
                 val streamingReply = streamingActive &&
-                    streamingRole == "assistant"
+                    streamingRole == "assistant" &&
+                    !streamingToolProgress
                 val thinkingOnly = !streamingReply &&
                     (activity.startsWith("正在想") ||
                         activity.startsWith("正在自动选工具") ||
@@ -3315,14 +3398,14 @@ class MainActivity : ComponentActivity() {
                     // 照片附件留给合并这一轮一起发
                     pendingFileText = ""; pendingFileName = ""
                     pendingFileSize = 0L
-                    send(fromVoice)
+                    send(fromVoice || activeFromVoice)
                     return
                 }
                 // 工具/文件分析执行中：记下补充，当前步一完自动合并发送；
                 // 工具队列在下一步前会停下剩余并带结果一起合并
                 mergeSupplement = if (mergeSupplement.isEmpty()) supplement
                     else mergeSupplement + "\n" + supplement
-                mergeFromVoice = fromVoice
+                mergeFromVoice = activeFromVoice || fromVoice
                 input = ""
                 pendingFileText = ""; pendingFileName = ""; pendingFileSize = 0L
                 notice = "已收到补充，当前这步做完立刻合并处理"
@@ -3344,24 +3427,60 @@ class MainActivity : ComponentActivity() {
             }
             // 已添加的文本类文件：带用户要求一起分析，文件不进普通
             // 聊天上下文硬塞，长文件自动分段（summarizePlan）
-            if (!isRetry && pendingFileText.isNotEmpty()) {
+            if (!isRetry && pendingFileText.isNotEmpty() &&
+                pendingImageData.isEmpty()) {
                 val fileName = pendingFileName.ifBlank { "文件" }
                 val fileText = pendingFileText
+                val fileRecords = pendingAttRecords
                 input = ""; notice = ""
                 showSettings = false; showZoneChooser = false
                 clearPendingAttachments()
                 analyzeText(fileName, fileText,
                     if (typed.isEmpty()) "" else typed.take(2000),
-                    epoch = sendEpoch)
+                    epoch = sendEpoch, attachments = fileRecords,
+                    fromVoice = fromVoice)
                 return
             }
-            // 实测看不了图的模型附照片：提前明说，附件和输入都保留，
-            // 不白发一次等接口报错（切图片模型或 Muse 再发）
-            if (!isRetry && pendingImageData.isNotEmpty() && !useLocal &&
-                store.currentCapabilities().vision == ModelCapabilities.NO) {
-                notice = "当前模型实测看不了图，切图片模型（如 glm-4v-flash）" +
-                    "或 Muse 网页再发（附件和输入不会丢）"
-                return
+            // 附照片看图接线：当前配置能看图（实测✓，或没判✕且
+            // 模型名像多模态）行为不变；不能看图（实测✕/纯文本/
+            // 本地模型/选工具专用）按「看图」角色解析改走绑定或
+            // 自动选的看图配置发这一轮，不切换当前配置。解析不到
+            // 可用看图配置明说并保留附件/输入，不假装看了图。
+            // 借的配置在 streamChat 里按它自己的地址/密钥/模型名
+            // 发，Anthropic/Gemini 原生与 OpenAI 兼容两路都对。
+            var visionProfile: AutoToolRouter.Resolved? = null
+            var visionNote = ""
+            if (!isRetry && pendingImageData.isNotEmpty()) {
+                val curProf = store.currentProfile()
+                val curCaps = store.currentCapabilities()
+                val curCand = RoleCandidate(curProf.id, curProf.name,
+                    curProf.baseUrl, curProf.model,
+                    store.profileHasKey(curProf.id), curCaps.chat,
+                    curCaps.tools, curCaps.vision)
+                val currentCanSee = !useLocal &&
+                    !curCand.isToolOnly && !curCand.isNonChatModel &&
+                    (curCaps.vision == ModelCapabilities.YES ||
+                        (curCaps.vision != ModelCapabilities.NO &&
+                            ModelRoles.looksVision(curCand)))
+                if (!currentCanSee) {
+                    val res = store.resolveModelRole(ModelRole.VISION)
+                    val cand = res.candidate
+                    val prof = cand?.let { c ->
+                        store.profiles().firstOrNull { it.id == c.id } }
+                    if (cand == null || prof == null) {
+                        notice = "当前模型「" +
+                            (if (useLocal) localName.ifBlank { "本地模型" }
+                             else curProf.model.ifBlank { curProf.name }) +
+                            "」看不了图，也没有能看图的模型配置：" +
+                            res.note +
+                            "（附件和输入不会丢）"
+                        return
+                    }
+                    visionProfile = AutoToolRouter.Resolved(prof)
+                    visionNote = res.statusText() +
+                        "；当前模型看不了图，这轮改走它看图，" +
+                        "不切换当前配置"
+                }
             }
             // 视频/文件附件普通模型收不了：明说明说，附件和输入都保留
             if (!isRetry && pendingAttachData.isNotEmpty()) {
@@ -3395,7 +3514,15 @@ class MainActivity : ComponentActivity() {
             // 粘贴的长文本也走大文件分段，不整段塞给模型
             if (!isRetry && text.length > LargeFileSegmenter.DIRECT_LIMIT) {
                 input = ""
-                analyzeText("粘贴的长文本", text, epoch = sendEpoch)
+                analyzeText("粘贴的长文本", text, epoch = sendEpoch,
+                    fromVoice = fromVoice,
+                    attachments = listOf(MsgAttachment(
+                        name = "粘贴的长文本", mime = "text/plain",
+                        sizeBytes = text.toByteArray(Charsets.UTF_8)
+                            .size.toLong(),
+                        source = "pasted",
+                        ref = "pasted-text:" + text.length + "字",
+                        kind = "text")))
                 return
             }
             // 自动记忆：只入队，回复后空闲时合并多轮延后提取
@@ -3410,14 +3537,23 @@ class MainActivity : ComponentActivity() {
             val isWork = if (isRetry) retryWorkPage != null
                 else zone == "work"
             if (!isRetry) input = ""
-            Stop.reset(); zone = if (isWork) "work" else "chat"
+            Stop.reset(); activeFromVoice = fromVoice
+            zone = if (isWork) "work" else "chat"
             if (retryWorkPage != null) openWorkId = retryWorkPage.id
             // 重试只发文字：不消费后来新挂的照片/附件，也不清它们
             val imageData = if (isRetry) "" else pendingImageData
+            // 多附件：照片+提取文件一起发，文件内容带进这一轮
+            // （上限 6000 字与补充合并同一规矩），记录随消息存盘
+            val attRecords = if (isRetry) emptyList()
+                else pendingAttRecords
             val shownText = text + when {
                 pendingAttachData.isNotEmpty() -> "\n[附" +
                     (if (pendingAttachMime.startsWith("video/"))
                         "视频" else "文件") + "：" + pendingAttachName + "]"
+                imageData.isNotEmpty() && pendingFileText.isNotEmpty() ->
+                    "\n[附照片：" + pendingImageName + "]" +
+                        "\n[附文件「" + pendingFileName + "」内容]\n" +
+                        pendingFileText.take(6000)
                 imageData.isNotEmpty() -> "\n[附照片：" + pendingImageName + "]"
                 else -> ""
             }
@@ -3425,10 +3561,13 @@ class MainActivity : ComponentActivity() {
                 pendingImageData = ""; pendingImageName = ""
                 pendingAttachData = ""; pendingAttachName = ""
                 pendingAttachMime = ""; pendingAttachSize = 0L
+                pendingFileName = ""; pendingFileText = ""
+                pendingFileSize = 0L; pendingAttRecords = emptyList()
                 // 发了新话，旧的失败重试入口作废，不留过期按钮
                 failedRetryText = ""; failedRetryMsgText = ""
                 msgs = msgs + Msg("user", shownText,
-                    at = System.currentTimeMillis()); store.saveHistory(msgs)
+                    at = System.currentTimeMillis(),
+                    attachments = attRecords); store.saveHistory(msgs)
             } else if (failedRetryMsgText.isNotEmpty() &&
                 msgs.lastOrNull()?.role == "assistant" &&
                 msgs.lastOrNull()?.text == failedRetryMsgText) {
@@ -3446,6 +3585,10 @@ class MainActivity : ComponentActivity() {
                     if (imageData.isNotEmpty())
                         "；附照片「" + pendingImageName + "」" else ""
             })
+            if (visionNote.isNotEmpty()) {
+                traceStep(visionNote)
+                notice = visionNote
+            }
             var workId: Long? = null
             if (retryWorkPage != null) {
                 workId = retryWorkPage.id; activeWorkId = retryWorkPage.id
@@ -3521,6 +3664,11 @@ class MainActivity : ComponentActivity() {
                     "「${tool.name}」属于禁止操作，Aperio 不执行",
                     "已拒绝，未执行")
                 store.saveHistory(msgs); syncWorkPage()
+                if (autoRead || fromVoice) {
+                    speaker.feed("「" + tool.name +
+                        "」属于禁止操作，未执行")
+                    speaker.flush()
+                }
             } else if (tool != null &&
                 (gateDecision(tool) == GateDecision.RUN_DIRECT ||
                     // 没配好/没说清的生成请求确认了也办不了，直接明说
@@ -3528,6 +3676,9 @@ class MainActivity : ComponentActivity() {
                         (tool.describe(directText).startsWith("现在没有能") ||
                             tool.describe(directText).startsWith("还没说清"))))) {
                 busy = true; activity = toolActionLabel(tool, directText)
+                // 直达工具也要有实时步骤气泡：以前只有顶栏一行字，
+                // 不知道进行到哪一步、这步等了多久
+                beginStreaming("assistant", toolProgress = true)
                 traceStep("直达调用工具「" + tool.name + "」（" + tool.nameEn +
                     "），参数：" + directText.take(100))
                 // gen 即本任务开始（上面 Stop.reset 后）领的停止
@@ -3548,6 +3699,7 @@ class MainActivity : ComponentActivity() {
                                 "工具结果")) {
                             return@runOnUiThread
                         }
+                        clearStreaming()
                         TaskLog.log("$directText -> " + if (r.ok) "成功" else "失败")
                         TaskLearning.record(tool.name, directText, r.ok, r.text)
                         // 直达命中在回复正文标注走的是哪条路：
@@ -3560,6 +3712,13 @@ class MainActivity : ComponentActivity() {
                             "工具「" + tool.name + "」" +
                                 if (r.ok) "执行完成" else "执行失败")
                         store.saveHistory(msgs); syncWorkPage()
+                        // 语音说的这一轮结果自动朗读（自动播报关
+                        // 也读）；已停止不读，标注不念
+                        if ((autoRead || fromVoice) &&
+                            gen == Stop.generation) {
+                            speaker.feed(r.text.take(600))
+                            speaker.flush()
+                        }
                     }
                 }
             } else if (tool != null) {
@@ -3568,6 +3727,7 @@ class MainActivity : ComponentActivity() {
                 traceStep("调用「" + tool.name + "」（" + tool.nameEn +
                     "）可能扣费，等你确认")
                 pending = tool to directText; armPendingTimeout()
+                beginStreaming("assistant", toolProgress = true)
                 activity = "等你确认：" + tool.name
             } else if (deleteIntent) {
                 // 短句删除取不出范围/插件关闭：系统明说未执行，
@@ -3578,6 +3738,9 @@ class MainActivity : ComponentActivity() {
                 traceStep("短句删除未执行：" + msg.take(60))
                 msgs = msgs + assistantMsg(msg, "未执行")
                 store.saveHistory(msgs); syncWorkPage()
+                if (autoRead || fromVoice) {
+                    speaker.feed(msg.take(600)); speaker.flush()
+                }
             } else {
                 busy = true
                 val replyBuf = StringBuilder()
@@ -3595,19 +3758,28 @@ class MainActivity : ComponentActivity() {
                     if (discardStaleReply(sendEpoch, "旧回复")) {
                         busy = false; activeWorkId = null; return
                     }
+                    // 工具进度气泡切回回复气泡：汇总正文接着在
+                    // 同一气泡里长出来，中途补充按打断回复处理
+                    if (streamingActive) streamingToolProgress = false
+                    else beginStreaming("assistant")
                     // 带工具结果汇总时明说在汇总，不笼统思考中
                     activity = if (fallbackText.isNotEmpty())
                         "正在汇总工具结果…" else "正在想…"
                     traceStep(if (fallbackText.isNotEmpty())
                         "调用聊天模型（" + (route?.chat?.label ?: model) +
                             "）汇总工具结果组织回复"
-                        else "调用模型（" + (route?.chat?.label ?: model) +
+                        else "调用模型（" +
+                            (route?.chat?.label
+                                ?: visionProfile?.label ?: model) +
                             "）" + if (imageData.isNotEmpty()) "看图回复"
                             else "生成回复")
                     streamChat(store, tools, msgs, heavy = isWork,
                         imageDataUri = imageData,
-                        chatProfile = route?.chat,
-                        suppressTools = route != null,
+                        // 看图改走的配置只发这一轮，不切换当前配置；
+                        // 附照片本就不带工具，suppressTools 再兜一层
+                        chatProfile = route?.chat ?: visionProfile,
+                        suppressTools = route != null ||
+                            visionProfile != null,
                         toolPolicyOverride = policyOverride,
                         contextHint = listOf(
                             nextMergeHint.also { nextMergeHint = "" },
@@ -3616,7 +3788,7 @@ class MainActivity : ComponentActivity() {
                                 canCallTools = imageData.isEmpty() &&
                                     route == null && !useLocal &&
                                     store.modelToolsAuto()),
-                            TaskLearning.hintFor(text).let {
+                            TaskLearning.hintFor(text, forModel = true).let {
                                 if (it.isEmpty()) "" else "任务经验：$it"
                             },
                             // 相关记忆才喂回，不相关不硬塞
@@ -3631,13 +3803,21 @@ class MainActivity : ComponentActivity() {
                             // 带真工具汇总时模型文字只是未核实解读：
                             // 不朗读、不盖过真结果，气泡先显示真汇总
                             if (store.canWriteAfterRestore(sendEpoch)) {
+                                // 首字到达单独记一步：分清「等模型」
+                                // 和「正在生成」，不用盯着空白猜
+                                if (replyBuf.isEmpty() &&
+                                    fallbackText.isEmpty())
+                                    traceStep("模型开始返回，正在生成回复…")
                                 replyBuf.append(chunk)
                                 if (fallbackText.isNotEmpty()) {
                                     streamingText = fallbackText +
                                         "\n\n（模型解读中，未核实，" +
                                         "以上真结果为准）"
                                 } else {
-                                    if (autoRead && !Stop.stopped)
+                                    // 语音输入这一轮回复自动朗读，
+                                    // 自动播报关也读；打字只认开关
+                                    if ((autoRead || fromVoice) &&
+                                        !Stop.stopped)
                                         speaker.feed(chunk)
                                     streamingText = replyBuf.toString()
                                 }
@@ -3696,10 +3876,14 @@ class MainActivity : ComponentActivity() {
                                     else -> "模型没返回内容"
                                 })
                             busy = false; activeWorkId = null
-                            if (autoRead && !Stop.stopped) {
-                                // 汇总路径朗读真结果，不念未核实解读
+                            if ((autoRead || fromVoice) &&
+                                !Stop.stopped) {
+                                // 汇总路径朗读真结果，不念未核实解读；
+                                // 没返回内容把提示念出来，不静默
                                 if (fallbackText.isNotEmpty())
                                     speaker.feed(fallbackText.take(600))
+                                else if (reply.isBlank())
+                                    speaker.feed(shown.take(600))
                                 speaker.flush()
                             } else speaker.stop()
                             store.saveHistory(msgs); syncWorkPage()
@@ -3725,7 +3909,13 @@ class MainActivity : ComponentActivity() {
                                 else fallbackText +
                                     "\n（聊天模型汇总失败：" + err + "）",
                                 "模型调用失败：" + err.take(100))
-                            busy = false; activeWorkId = null; speaker.stop()
+                            busy = false; activeWorkId = null
+                            // 语音这一轮失败也念明原因，不静默
+                            if ((autoRead || fromVoice) &&
+                                !Stop.stopped) {
+                                speaker.feed(err.take(600))
+                                speaker.flush()
+                            } else speaker.stop()
                             store.saveHistory(msgs); syncWorkPage()
                         },
                         onToolCall = { calls ->
@@ -4460,6 +4650,7 @@ class MainActivity : ComponentActivity() {
                 }
                 return
             }
+            clearStreaming()
             msgs = msgs + assistantMsg(
                 if (timeout)
                     "确认超时（120秒无人确认），已自动取消执行「" +
@@ -4475,7 +4666,8 @@ class MainActivity : ComponentActivity() {
          *  禁止级仍拒绝；进度、停止代次、结果留痕和以前确认卡执行一致。 */
         fun executeToolNow(tool: Tool, text: String, workId: Long?,
                            logText: String = text,
-                           epoch: Long = store.restoreEpoch()) {
+                           epoch: Long = store.restoreEpoch(),
+                           fromVoice: Boolean = false) {
             pending = null; pendingFromVoice = false
             if (voiceListening && !callActive) cancelListening()
             // 恢复中/恢复前确认的工具不执行并明说
@@ -4501,6 +4693,8 @@ class MainActivity : ComponentActivity() {
             }
             pendingWorkId = workId
             Stop.reset(); busy = true
+            if (!callActive)
+                beginStreaming("assistant", toolProgress = true)
             // 本函数入口就是任务开始（确认后/模型调用都从这里进，
             // 上面刚 reset 开新任务），在这里领令牌传给执行层
             val stopToken = Stop.token()
@@ -4544,6 +4738,7 @@ class MainActivity : ComponentActivity() {
                             deferredRestoreEpoch = epoch
                             deferredTrace = traceFinish("已停止，工具结果寄存").second
                         } else {
+                            clearStreaming()
                             msgs = msgs + assistantMsg(note,
                                 "已停止，工具「" + tool.name + "」结果如上")
                             store.saveHistory(msgs)
@@ -4551,7 +4746,7 @@ class MainActivity : ComponentActivity() {
                         }
                         pendingWorkId = null
                     } else {
-                        busy = false
+                        busy = false; clearStreaming()
                         msgs = msgs + assistantMsg(
                             if (r.ok || r.text.startsWith("失败") ||
                                 "未执行" in r.text.take(30)) r.text
@@ -4561,6 +4756,11 @@ class MainActivity : ComponentActivity() {
                         store.saveHistory(msgs)
                         syncWorkPageById(pendingWorkId)
                         pendingWorkId = null
+                        if ((autoRead || fromVoice) &&
+                            !Stop.stopped) {
+                            speaker.feed(r.text.take(600))
+                            speaker.flush()
+                        }
                     }
                 }
             }
@@ -4617,6 +4817,10 @@ class MainActivity : ComponentActivity() {
                          priorResults: List<ToolQueueResult>) {
             if (voiceListening && !callActive) cancelListening()
             busy = true
+            // 队列执行全程挂实时步骤气泡（第几个/共几个、当前步
+            // 计时、下一步）；汇总生成时同一气泡接着显示回复
+            if (!callActive)
+                beginStreaming("assistant", toolProgress = true)
             val total = priorResults.count { it.first.isNotEmpty() } +
                 items.size
             activity = if (total > 1)
@@ -4683,6 +4887,10 @@ class MainActivity : ComponentActivity() {
                             pendingQueueResults = results
                             pending = item.tool to item.arg
                             armPendingTimeout()
+                            traceStep("等你确认：" + item.tool.name +
+                                if (rest.isNotEmpty())
+                                    "（后面还有 " + rest.size + " 个）"
+                                else "")
                             pendingFromVoice = pendingQueueFromVoice
                             busy = false
                             activity = "等你确认：" + item.tool.name +
@@ -4702,6 +4910,7 @@ class MainActivity : ComponentActivity() {
         }
 
         fun finishToolQueue(outcome: ToolQueueOutcome, gen: Int) {
+            val queueFromVoice = pendingQueueFromVoice
             val directLabel = pendingQueueDirectLabel
             pendingQueueDirectLabel = ""
             val okCount = outcome.results.count {
@@ -4730,7 +4939,7 @@ class MainActivity : ComponentActivity() {
                 mergeSupplement.isNotEmpty() && !Stop.stopped) {
                 // 用户中途补充：已完成结果进历史，剩余停下，
                 // 补充随即合并发送，模型结合结果+补充接着办
-                busy = false
+                busy = false; clearStreaming()
                 msgs = msgs + assistantMsg(
                     summary + "\n（收到补充，剩余先停下合并处理）",
                     "工具执行中收到补充，合并处理")
@@ -4747,7 +4956,7 @@ class MainActivity : ComponentActivity() {
                     deferredRestoreEpoch = pendingQueueRestoreEpoch
                     deferredTrace = traceFinish("已停止，剩余工具未执行").second
                 } else {
-                    busy = false
+                    busy = false; clearStreaming()
                     msgs = msgs + assistantMsg(note,
                         "已停止，剩余工具未执行")
                     store.saveHistory(msgs); syncWorkPageById(wid)
@@ -4764,10 +4973,16 @@ class MainActivity : ComponentActivity() {
                 onDone(summary + "\n（系统计数：成功 " + okCount +
                     " 件，失败 " + failCount + " 件）")
             } else {
+                clearStreaming()
                 msgs = msgs + assistantMsg(summary,
                     "工具执行完：成功 " + okCount + " 件，失败 " +
                         failCount + " 件")
                 store.saveHistory(msgs); syncWorkPageById(wid)
+                // 语音这一轮工具结果自动朗读；有 onDone 的汇总
+                // 由聊天模型那步朗读，这里不重复念
+                if ((autoRead || queueFromVoice) && !Stop.stopped) {
+                    speaker.feed(summary.take(600)); speaker.flush()
+                }
             }
         }
 
@@ -4807,7 +5022,8 @@ class MainActivity : ComponentActivity() {
                 return
             }
             executeToolNow(p.first, p.second, pendingWorkId,
-                epoch = pendingRestoreEpoch)
+                epoch = pendingRestoreEpoch,
+                fromVoice = pendingFromVoice)
         }
 
         /** 等扣费确认时的一句回复：说/打「确认」真执行，「取消」作废，
@@ -5765,6 +5981,19 @@ class MainActivity : ComponentActivity() {
                         lastScrollAt = now; lastScrolledLen = len
                     }
                 }
+            }
+
+            // 步骤变化贴底：工具执行时正文不长，只靠流式跟随
+            // 看不到新步骤；本来在底部才贴，上翻/滑动不拽
+            LaunchedEffect(streamingTrace) {
+                if (streamingTrace.isEmpty() || !streamingActive)
+                    return@LaunchedEffect
+                val total = historyListLastIndex(1) + 1
+                val visibleLast = listState.layoutInfo
+                    .visibleItemsInfo.lastOrNull()?.index ?: -1
+                if (!listState.isScrollInProgress &&
+                    visibleLast >= total - 2)
+                    listState.scrollToItem(total - 1, 100_000)
             }
 
             // 语音说完自动发（打字仍手动）
@@ -11857,6 +12086,177 @@ class MainActivity : ComponentActivity() {
         }
     }
 
+    // 功能模型绑定区：翻译/看图/总结/选工具各指定一份配置，
+    // 不用每次手动切当前模型。点一行展开选「自动」或任一配置；
+    // 不合格的显示原因、点了明说未绑定；绑定失效（配置被删/
+    // 没密钥/能力不合）行上明说并显示退回自动选的结果。
+    @Composable
+    private fun ColumnScope.modelRolesSection(s: AppState) {
+        with(s) {
+            modelRoleTick // 读变更计数，绑定改完重组刷新解析
+            Column(
+                Modifier.fillMaxWidth()
+                    .shadow(3.dp, RoundedCornerShape(20.dp))
+                    .clip(RoundedCornerShape(20.dp))
+                    .background(ModelGlassBrush)
+                    .border(1.dp, Color.White.copy(alpha = 0.95f),
+                        RoundedCornerShape(20.dp))
+                    .padding(horizontal = 14.dp, vertical = 10.dp),
+                verticalArrangement = Arrangement.spacedBy(2.dp)
+            ) {
+                Text("功能模型", color = Ink, fontSize = 15.sp,
+                    fontWeight = FontWeight.Bold)
+                for (role in ModelRole.values()) {
+                    val res = store.resolveModelRole(role)
+                    val boundId = store.modelRoleBindings()[role]
+                    val expanded = modelRolePicker == role
+                    Row(
+                        Modifier.fillMaxWidth()
+                            .clickable {
+                                modelRolePicker =
+                                    if (expanded) null else role
+                            }
+                            .padding(vertical = 6.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column(Modifier.weight(1f)) {
+                            Text(role.label + " · " + when {
+                                    boundId.isNullOrBlank() -> "自动"
+                                    res.source ==
+                                        ModelRoles.Source.BOUND ->
+                                        "已绑定"
+                                    else -> "绑定失效"
+                                },
+                                color = Ink, fontSize = 14.sp,
+                                fontWeight = FontWeight.Bold)
+                            Text(res.statusText().removePrefix(
+                                    role.label + "模型："),
+                                color = if (res.candidate == null)
+                                    Coral else SubInk,
+                                fontSize = 12.sp, maxLines = 2,
+                                overflow = TextOverflow.Ellipsis)
+                        }
+                        Text(if (expanded) "▴" else "›",
+                            color = SubInk, fontSize = 18.sp)
+                    }
+                    if (expanded) {
+                        if (!boundId.isNullOrBlank() &&
+                            profiles.none { it.id == boundId }) {
+                            Text("绑定的配置已不存在（可能被删了），" +
+                                "选自动或重新绑定",
+                                color = Coral, fontSize = 12.sp,
+                                modifier = Modifier.padding(
+                                    start = 10.dp, bottom = 4.dp))
+                        }
+                        Row(
+                            Modifier.fillMaxWidth()
+                                .clip(RoundedCornerShape(12.dp))
+                                .background(Color.White.copy(
+                                    alpha = 0.75f))
+                                .clickable {
+                                    val err = store.setModelRoleBinding(
+                                        role, null)
+                                    if (err != null) notice = err
+                                    else {
+                                        modelRoleTick++
+                                        modelRolePicker = null
+                                        notice = role.label +
+                                            "已改回自动选：" +
+                                            store.resolveModelRole(role)
+                                                .statusText()
+                                    }
+                                }
+                                .padding(horizontal = 10.dp,
+                                    vertical = 7.dp),
+                            verticalAlignment =
+                                Alignment.CenterVertically
+                        ) {
+                            Text("自动", color = Ink, fontSize = 14.sp,
+                                modifier = Modifier.weight(1f))
+                            if (boundId.isNullOrBlank())
+                                Text("● 当前", color =
+                                    Color(0xFF1E9E57), fontSize = 12.sp,
+                                    fontWeight = FontWeight.Bold)
+                        }
+                        for (prof in profiles) {
+                            val cand = RoleCandidate(prof.id,
+                                prof.name, prof.baseUrl, prof.model,
+                                store.profileHasKey(prof.id),
+                                prof.caps.chat, prof.caps.tools,
+                                prof.caps.vision)
+                            val why = ModelRoles.ineligibleReason(
+                                role, cand)
+                            val selected = boundId == prof.id
+                            Spacer(Modifier.height(4.dp))
+                            Row(
+                                Modifier.fillMaxWidth()
+                                    .clip(RoundedCornerShape(12.dp))
+                                    .background(Color.White.copy(
+                                        alpha = 0.75f))
+                                    .border(1.dp, if (selected)
+                                        Color(0xFF1E9E57)
+                                        else Color.Transparent,
+                                        RoundedCornerShape(12.dp))
+                                    .clickable {
+                                        if (why.isNotEmpty()) {
+                                            notice = why + "，未绑定"
+                                        } else {
+                                            val err = store
+                                                .setModelRoleBinding(
+                                                    role, prof.id)
+                                            if (err != null)
+                                                notice = err
+                                            else {
+                                                modelRoleTick++
+                                                modelRolePicker = null
+                                                notice = role.label +
+                                                    "已绑定「" +
+                                                    prof.model.ifBlank {
+                                                        prof.name } + "」"
+                                            }
+                                        }
+                                    }
+                                    .padding(horizontal = 10.dp,
+                                        vertical = 7.dp),
+                                verticalAlignment =
+                                    Alignment.CenterVertically
+                            ) {
+                                Column(Modifier.weight(1f)) {
+                                    Text(prof.model.ifBlank {
+                                            prof.name } +
+                                        if (prof.id ==
+                                            currentProfileId)
+                                            "（当前模型）" else "",
+                                        color = if (why.isEmpty())
+                                            Ink else SubInk,
+                                        fontSize = 14.sp, maxLines = 1,
+                                        overflow =
+                                            TextOverflow.Ellipsis)
+                                    Text(if (why.isNotEmpty()) why
+                                        else prof.name,
+                                        color = if (why.isNotEmpty())
+                                            Coral else SubInk,
+                                        fontSize = 11.sp, maxLines = 2)
+                                }
+                                if (selected)
+                                    Text("● 已绑", color =
+                                        Color(0xFF1E9E57),
+                                        fontSize = 12.sp,
+                                        fontWeight = FontWeight.Bold)
+                            }
+                        }
+                        Spacer(Modifier.height(4.dp))
+                    }
+                    if (role != ModelRole.values().last()) {
+                        Box(Modifier.fillMaxWidth().height(1.dp)
+                            .background(AccentLight.copy(
+                                alpha = 0.6f)))
+                    }
+                }
+            }
+        }
+    }
+
     // 模型主页面：当前摘要卡 + 供应商窗口入口 + 添加供应商/本地模型，
     // 一屏看完；每个供应商的模型、参数都在各自窗口里。
     @Composable
@@ -11967,6 +12367,7 @@ class MainActivity : ComponentActivity() {
                         })
                 }
             }
+            modelRolesSection(s)
             // 供应商窗口入口：一家一个玻璃行，点开看它下面的模型
             val providers = profiles.groupBy {
                 ModelPresets.providerOf(it.name, it.baseUrl) }
@@ -13703,6 +14104,16 @@ class MainActivity : ComponentActivity() {
                                     existing.url == "about:blank") {
                                     museWebLoading = true
                                     existing.loadUrl(MuseWeb.HOME_URL)
+                                } else {
+                                    // 离开期间可能半死成只剩外壳
+                                    // （标题+输入框在、消息区空白）：
+                                    // 查一次，健康不重载不丢位置
+                                    MuseWeb.healIfShellOnly(
+                                        existing,
+                                        onNotice = { notice = it },
+                                        onLoadError = {
+                                            museWebError = it
+                                        })
                                 }
                                 existing
                             } else {
@@ -15222,9 +15633,19 @@ class MainActivity : ComponentActivity() {
                 }
                 // 主界面：底部输入浮岛
                 val mainInputIsland: @Composable ColumnScope.() -> Unit = {
+                    // 朗读状态不是 Compose 状态，轮询镜像：回复念完前
+                    // 忙碌已结束，停止钮也要留着能停朗读
+                    var speakingNow by remember {
+                        mutableStateOf(false) }
+                    LaunchedEffect(Unit) {
+                        while (true) {
+                            speakingNow = speaker.isSpeaking()
+                            kotlinx.coroutines.delay(400L)
+                        }
+                    }
                     // 设置里收起输入浮岛腾地方，但忙碌时必须留着：停止钮任何时候都要够得着；
                     // Muse 网页自带输入框和附件按钮，AP2 输入浮岛收起不重复
-                    if ((!showSettings || busy) &&
+                    if ((!showSettings || busy || speakingNow) &&
                         !(useMuse && !showSettings && peerChat == null)) {
                     Spacer(Modifier.height(8.dp))
                     // 相机/照片/视频/文件四格等宽铺满：同一套浅蓝玻璃+同色图标圆
@@ -15286,6 +15707,8 @@ class MainActivity : ComponentActivity() {
                             Text("移除", color = Coral, fontSize = 13.sp,
                                 modifier = Modifier.clickable {
                                     pendingImageData = ""; pendingImageName = ""
+                                    pendingAttRecords = pendingAttRecords
+                                        .filter { it.kind != "image" }
                                 }.padding(6.dp))
                         }
                         Spacer(Modifier.height(8.dp))
@@ -15301,7 +15724,10 @@ class MainActivity : ComponentActivity() {
                             Text("已附" +
                                 (if (pendingAttachMime.startsWith("video/"))
                                     "视频" else "文件") + "：" +
-                                pendingAttachName.ifBlank { pendingFileName } +
+                                pendingAttRecords.joinToString("、") {
+                                    it.name }.ifBlank {
+                                    pendingAttachName
+                                        .ifBlank { pendingFileName } } +
                                 "（" +
                                 ((if (pendingAttachData.isNotEmpty())
                                     pendingAttachSize else pendingFileSize) /
@@ -15328,13 +15754,19 @@ class MainActivity : ComponentActivity() {
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
-                        if (busy) Box(
+                        if (busy || speakingNow) Box(
                             Modifier.size(44.dp).clip(CircleShape)
                                 .background(Coral)
                                 .semantics { contentDescription = "停止" }
                                 .clickable {
-                                    // 没在忙时点停止什么都不做，免得把停止标记留给下一件事
-                                    if (!busy) return@clickable
+                                    // 只在朗读、没在忙：只停朗读，不动
+                                    // 停止标记/历史，下一件事不受影响
+                                    if (!busy) {
+                                        speaker.stop()
+                                        speakingNow = false
+                                        notice = "已停止朗读"
+                                        return@clickable
+                                    }
                                     Stop.stop(); speaker.stop(); cancelStream(); toolGen++
                                     busy = false
                                     // 正在流的那条就地收尾并入历史，
@@ -16030,96 +16462,27 @@ class MainActivity : ComponentActivity() {
                                         vertical = 7.dp))
                         }
                     }
-                    // 回复时间+详细过程：底部一行摘要默认收起，
-                    // 不点不全展开；点开看每步时刻/相对耗时/调用了什么
+                    // 结构化附件记录：重启后仍显示这条带了什么
+                    if (m.attachments.isNotEmpty()) {
+                        Spacer(Modifier.height(6.dp))
+                        Text(attachmentsSummary(m.attachments),
+                            color = SubInk, fontSize = 12.sp,
+                            lineHeight = 16.sp)
+                    }
+                    // 回复时间+详细步骤进度：运行时自动展开，
+                    // 当前步/这步耗时/下一步/工具 i/n 都在气泡里；
+                    // 完成后收起，点摘要展开看每步时刻与耗时
                     if (!isUser && (m.at > 0L || m.trace.isNotBlank())) {
-                        val steps = remember(m.trace) { msgTraceSteps(m.trace) }
-                        val firstAt = steps.firstOrNull()?.first ?: m.at
-                        var traceExpanded by remember(firstAt) {
-                            mutableStateOf(false) }
+                        val steps = remember(m.trace) {
+                            msgTraceSteps(m.trace) }
                         val clock = remember(m.at) {
-                            if (m.at <= 0L) "" else java.text.SimpleDateFormat(
+                            if (m.at <= 0L) ""
+                            else java.text.SimpleDateFormat(
                                 "HH:mm:ss", java.util.Locale.CHINA)
                                 .format(java.util.Date(m.at))
                         }
-                        // 正在回复时每 100ms 刷一次当前时刻，
-                        // 用时 = 现在 - 第一步，秒数实时走；
-                        // liveNow 只在下面摘要 Row 里读，重组只限那一行
-                        var liveNow by remember(firstAt) {
-                            mutableStateOf(System.currentTimeMillis()) }
-                        if (live && steps.isNotEmpty())
-                            LaunchedEffect(firstAt) {
-                                while (true) {
-                                    liveNow = System.currentTimeMillis()
-                                    kotlinx.coroutines.delay(100L)
-                                }
-                            }
                         Spacer(Modifier.height(7.dp))
-                        Row(
-                            Modifier.clip(RoundedCornerShape(999.dp))
-                                .background(AccentLight.copy(alpha = 0.30f))
-                                .clickable(enabled = steps.isNotEmpty()) {
-                                    traceExpanded = !traceExpanded
-                                }
-                                .padding(horizontal = 10.dp, vertical = 5.dp),
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            val durMs = when {
-                                live && steps.isNotEmpty() ->
-                                    (liveNow - firstAt).coerceAtLeast(0L)
-                                steps.size >= 2 ->
-                                    (steps.last().first -
-                                        steps.first().first)
-                                        .coerceAtLeast(0L)
-                                else -> 0L
-                            }
-                            Text(
-                                (if (clock.isEmpty()) "" else "🕐 " + clock) +
-                                    if (steps.isEmpty()) ""
-                                    else (if (clock.isEmpty()) "" else " · ") +
-                                        "过程 " + steps.size + " 步" +
-                                        if (durMs > 0L || live) " · 用时 " +
-                                            formatTraceDuration(durMs) else "",
-                                color = SubInk, fontSize = 12.sp)
-                            if (steps.isNotEmpty()) Text(
-                                if (traceExpanded) "  收起 ⌄" else "  展开 ›",
-                                color = Accent, fontSize = 12.sp,
-                                fontWeight = FontWeight.Bold)
-                        }
-                        AnimatedVisibility(visible = traceExpanded &&
-                            steps.isNotEmpty()) {
-                            Column(
-                                Modifier.padding(top = 7.dp)
-                                    .clip(RoundedCornerShape(12.dp))
-                                    .background(Color.White.copy(alpha = 0.65f))
-                                    .border(1.dp,
-                                        AccentLight.copy(alpha = 0.6f),
-                                        RoundedCornerShape(12.dp))
-                                    .padding(horizontal = 10.dp,
-                                        vertical = 8.dp),
-                                verticalArrangement =
-                                    Arrangement.spacedBy(5.dp)
-                            ) {
-                                val fmt = java.text.SimpleDateFormat(
-                                    "HH:mm:ss", java.util.Locale.CHINA)
-                                steps.forEachIndexed { i, (stepAt, what) ->
-                                    Row {
-                                        Text((i + 1).toString() + ". " +
-                                            fmt.format(java.util.Date(stepAt)) +
-                                            " (+" + formatTraceDuration(
-                                                (stepAt - firstAt)
-                                                    .coerceAtLeast(0L)) + ")",
-                                            color = Accent, fontSize = 11.sp,
-                                            fontWeight = FontWeight.Bold)
-                                        Spacer(Modifier.width(7.dp))
-                                        Text(what, color = Ink,
-                                            fontSize = 12.sp,
-                                            lineHeight = 16.sp,
-                                            modifier = Modifier.weight(1f))
-                                    }
-                                }
-                            }
-                        }
+                        StepProgressBlock(steps, live, clock)
                     }
                 }
                 if (isUser) {
@@ -16245,7 +16608,13 @@ class MainActivity : ComponentActivity() {
         val a = JSONArray()
         records.forEach {
             a.put(JSONObject().put("tool", it.toolName).put("intent", it.intent)
-                .put("ok", it.ok).put("detail", it.detail).put("at", it.at))
+                .put("ok", it.ok).put("detail", it.detail).put("at", it.at)
+                .put("app", it.appPackage).put("domain", it.domain)
+                .put("verified", it.verified)
+                .put("confidence", it.confidence)
+                .put("misuse", it.misuseCount)
+                .put("enabled", it.enabled)
+                .put("lastVerifiedAt", it.lastVerifiedAt))
         }
         return a.toString()
     }
@@ -16255,7 +16624,14 @@ class MainActivity : ComponentActivity() {
         List(a.length()) {
             val o = a.getJSONObject(it)
             TaskRecord(o.optString("tool"), o.optString("intent"),
-                o.optBoolean("ok"), o.optString("detail"), o.optLong("at"))
+                o.optBoolean("ok"), o.optString("detail"), o.optLong("at"),
+                appPackage = o.optString("app"),
+                domain = o.optString("domain"),
+                verified = o.optBoolean("verified"),
+                confidence = o.optInt("confidence"),
+                misuseCount = o.optInt("misuse"),
+                enabled = o.optBoolean("enabled", true),
+                lastVerifiedAt = o.optLong("lastVerifiedAt"))
         }
     } catch (_: Exception) { emptyList() }
 
@@ -16413,7 +16789,9 @@ class MainActivity : ComponentActivity() {
         fun attempt(withTools: Boolean, withThinking: Boolean = true,
             stream: Boolean = true, toolsRetryDone: Boolean = false,
             streamRetryDone: Boolean = false,
-            transientRetryDone: Boolean = false) {
+            transientRetryDone: Boolean = false,
+            zeroRetryDone: Boolean = false,
+            correctiveHint: String = "") {
         // 429/超时/连接失败且尚未输出任何 chunk/toolcall 时，
         // 退避约 2 秒自动重试一次（Retry-After 封顶 10 秒）；
         // 与 tools/stream/thinking 降级重试共用预算标记、互不无限循环；
@@ -16425,7 +16803,9 @@ class MainActivity : ComponentActivity() {
                     attempt(withTools, withThinking, stream,
                         toolsRetryDone = toolsRetryDone,
                         streamRetryDone = streamRetryDone,
-                        transientRetryDone = true)
+                        transientRetryDone = true,
+                        zeroRetryDone = zeroRetryDone,
+                        correctiveHint = correctiveHint)
                 }
             }
         }
@@ -16519,7 +16899,8 @@ class MainActivity : ComponentActivity() {
                 "多件事逐件办完逐件核对再汇报，哪件没办成明说哪件和原因，不许笼统说都好了。" +
                 "听不懂或有两种理解且结果差别大时，先问一句确认，不要猜着执行；" +
                 "差别不大时按最合理理解直接办并在回复里说明。用户中途补充或改口时，" +
-                "把原要求和补充合并理解，以最新说法为准，不重复已完成的部分。" + 
+                "把原要求和补充合并理解，以最新说法为准，不重复已完成的部分。" +
+                (if (correctiveHint.isEmpty()) "" else " " + correctiveHint) +
                 toolPolicy))
         val ap1Layers = runCatching {
             Ap1State.contextLayers(store.appContext())
@@ -16592,7 +16973,9 @@ class MainActivity : ComponentActivity() {
                         attempt(false, withThinking, stream,
                             toolsRetryDone = true,
                             streamRetryDone = streamRetryDone,
-                            transientRetryDone = transientRetryDone)
+                            transientRetryDone = transientRetryDone,
+                            zeroRetryDone = zeroRetryDone,
+                            correctiveHint = correctiveHint)
                         return
                     }
                     // toolcall 这类必须带 tools：带上重试一次，不误报模型不对
@@ -16602,7 +16985,9 @@ class MainActivity : ComponentActivity() {
                         attempt(true, withThinking, stream,
                             toolsRetryDone = true,
                             streamRetryDone = streamRetryDone,
-                            transientRetryDone = transientRetryDone)
+                            transientRetryDone = transientRetryDone,
+                            zeroRetryDone = zeroRetryDone,
+                            correctiveHint = correctiveHint)
                         return
                     }
                     // 接口不支持流式：关流式重试一次，整段 JSON 照样解析
@@ -16614,7 +16999,9 @@ class MainActivity : ComponentActivity() {
                         attempt(withTools, withThinking, stream = false,
                             toolsRetryDone = toolsRetryDone,
                             streamRetryDone = true,
-                            transientRetryDone = transientRetryDone)
+                            transientRetryDone = transientRetryDone,
+                            zeroRetryDone = zeroRetryDone,
+                            correctiveHint = correctiveHint)
                         return
                     }
                     // 思考参数被接口拒绝：记住并停传重试一次，不让档位把聊天弄坏
@@ -16625,7 +17012,9 @@ class MainActivity : ComponentActivity() {
                         attempt(withTools, false, stream,
                             toolsRetryDone = toolsRetryDone,
                             streamRetryDone = streamRetryDone,
-                            transientRetryDone = transientRetryDone)
+                            transientRetryDone = transientRetryDone,
+                            zeroRetryDone = zeroRetryDone,
+                            correctiveHint = correctiveHint)
                         return
                     }
                     runOnUiThread {
@@ -16672,6 +17061,23 @@ class MainActivity : ComponentActivity() {
                         "工具已逐个真正执行" in contextHint
                     val lastUser = history.lastOrNull {
                         it.role == "user" }?.text.orEmpty()
+                    val zeroVerdict = ZeroActionGuard.verdict(
+                        lastUser, content, toolCalls.size,
+                        summaryMode = summaryMode,
+                        alreadyRetried = zeroRetryDone,
+                        withTools = withTools)
+                    if (zeroVerdict ==
+                        ZeroActionGuard.Verdict.REJECT_RETRY &&
+                        !Stop.stopped && !c.isCanceled()) {
+                        // 零动作假完成第一次：不上屏，带纠正令真重试一次
+                        attempt(withTools, withThinking, stream,
+                            toolsRetryDone = toolsRetryDone,
+                            streamRetryDone = streamRetryDone,
+                            transientRetryDone = transientRetryDone,
+                            zeroRetryDone = true,
+                            correctiveHint = ZeroActionGuard.retryHint)
+                        return
+                    }
                     runOnUiThread {
                         if (gen != streamGen) return@runOnUiThread
                         when {
@@ -16704,6 +17110,10 @@ class MainActivity : ComponentActivity() {
                                 nativeParsed?.error?.takeIf {
                                     it.isNotBlank()
                                 } ?: "模型没返回内容，换个说法或检查模型配置")
+                            zeroVerdict ==
+                                ZeroActionGuard.Verdict.HANDOFF ->
+                                onChunk(ZeroActionGuard.handoffText(
+                                    zeroRetryDone, withTools))
                             FakeToolCallGuard.looksLike(content,
                                 lastUser, allowClaim = summaryMode) ->
                                 onChunk(FakeToolCallGuard.replacementFor(content))
@@ -17023,9 +17433,41 @@ class MainActivity : ComponentActivity() {
                 else if (fakeToolText && withTools && chatProfile == null &&
                     toolVerdict == ModelToolSupport.Verdict.UNKNOWN &&
                     !FakeToolCallGuard.hasFalseToolScope(
-                        fullReply.toString()))
+                        fullReply.toString()) && !zeroRetryDone)
                     store.learnToolSupport(false)
-                if (toolCalls.isNotEmpty()) {
+                val zeroVerdict = ZeroActionGuard.verdict(
+                    lastUserText, fullReply.toString(), toolCalls.size,
+                    summaryMode = summaryMode,
+                    alreadyRetried = zeroRetryDone,
+                    withTools = withTools)
+                if (zeroVerdict ==
+                    ZeroActionGuard.Verdict.REJECT_RETRY &&
+                    !emittedChunk && !Stop.stopped && !c.isCanceled() &&
+                    streamLimitError.isEmpty() &&
+                    anthropicFinishError.isBlank()) {
+                    // 还没上屏的零动作假完成：整段扣下，带纠正令重试
+                    pendingChunk.setLength(0)
+                    attempt(withTools, withThinking, stream,
+                        toolsRetryDone = toolsRetryDone,
+                        streamRetryDone = streamRetryDone,
+                        transientRetryDone = transientRetryDone,
+                        zeroRetryDone = true,
+                        correctiveHint = ZeroActionGuard.retryHint)
+                    return
+                }
+                if (zeroVerdict == ZeroActionGuard.Verdict.HANDOFF &&
+                    toolCalls.isEmpty() && !Stop.stopped &&
+                    !c.isCanceled()) {
+                    pendingChunk.setLength(0)
+                    val correction = if (emittedChunk)
+                        "\n\n更正：" + ZeroActionGuard.handoffText(
+                            zeroRetryDone, withTools)
+                    else ZeroActionGuard.handoffText(
+                        zeroRetryDone, withTools)
+                    runOnUiThread {
+                        if (gen == streamGen) onChunk(correction)
+                    }
+                } else if (toolCalls.isNotEmpty()) {
                     // 真调用已到：假文字前言扣下不展示，正常前言照常上屏
                     if (fakeToolText) pendingChunk.setLength(0) else flushChunk()
                 } else if (fakeToolText) {

@@ -21,10 +21,12 @@ fun historyForModel(list: List<Msg>, maxMsgs: Int = 400, maxChars: Int = 120_000
         val noMarker = m.text.replace(
             Regex("\\[生成(图片|视频)：[^\\]]+\\]"), "[已生成$1]")
         // 过程记录只给用户看：喂模型前剥掉时间和过程，不占上下文
+        // 附件记录只给界面看，喂模型前剥掉（正文标记已说明带了什么）
         if (m.role == "assistant")
             m.copy(text = FakeToolCallGuard.sanitizeAssistantHistory(noMarker),
-                at = 0L, trace = "")
-        else m.copy(text = noMarker, at = 0L, trace = "")
+                at = 0L, trace = "", attachments = emptyList())
+        else m.copy(text = noMarker, at = 0L, trace = "",
+            attachments = emptyList())
     }.filter { it.text.isNotBlank() }
     // 同角色连发合并成一条（工具结果+回复、连发几句都常见）
     val merged = mutableListOf<Msg>()
@@ -673,6 +675,84 @@ object FakeToolCallGuard {
         return "（上一条只是把工具写成文字，没有真正调用，也没有拿到结果。）"
         return noLabel
     }
+}
+
+/**
+ * 零动作假完成拦截（学 Mimir）：写任务模型一个 tool_calls 都没发，
+ * 只回「好的/没问题/我来处理」或声称已办成——第一次驳回重试并
+ * 明令真调用工具或明说办不了，第二次仍零动作转人工明说未执行。
+ * 澄清提问、明说办不了、教程/问词义、真工具结果汇总都放行，
+ * 不为套概念误伤正常聊天。
+ */
+object ZeroActionGuard {
+    enum class Verdict { ALLOW, REJECT_RETRY, HANDOFF }
+
+    private val writeHints = listOf(
+        "删除", "删掉", "清理", "清除", "打开", "启动", "关闭", "关掉",
+        "发送", "发给", "发微信", "设置", "提醒我", "下载", "安装",
+        "卸载", "移动", "复制到", "保存到", "新建", "创建文件",
+        "拨打", "打电话给", "生成图片", "生成视频", "生图", "生视频",
+        "画一张", "来一张", "来个", "改成", "换成", "开启", "关掉")
+    private val notWrite = listOf(
+        "什么意思", "怎么", "如何", "为什么", "教程", "解释", "翻译",
+        "不要", "别删", "别打开", "先不", "不用删", "写一首", "写一篇",
+        "写个故事", "讲个", "上次", "昨天", "有没有", "删了没")
+    private val shortAck = Regex(
+        "^(好的|好|没问题|收到|明白|知道了|可以|行|嗯|哦|ok|OK)" +
+            "[，。！!~～ ]*$")
+    private val promise = Regex(
+        "(我来|我这就|马上|这就|稍等|请稍等|正在为你|正在为您)" +
+            "[^。！？\\n]{0,24}(处理|删除|打开|发送|设置|清理|生成|下载|安装|办|弄)")
+    private val honestBlock = listOf(
+        "办不了", "不能", "无法", "没权限", "没有权限", "需要你",
+        "请问", "哪一个", "哪个", "哪件", "说清", "确认一下",
+        "未执行", "没有真正", "纯聊天模型", "切换支持工具")
+
+    fun isWriteTask(userText: String): Boolean {
+        val u = userText.trim()
+        if (u.isEmpty()) return false
+        if (notWrite.any { it in u }) return false
+        return writeHints.any { it in u }
+    }
+
+    fun verdict(userText: String, reply: String, toolCount: Int,
+                summaryMode: Boolean = false,
+                alreadyRetried: Boolean = false,
+                withTools: Boolean = true): Verdict {
+        if (toolCount > 0 || summaryMode) return Verdict.ALLOW
+        if (!isWriteTask(userText)) return Verdict.ALLOW
+        val r = reply.trim()
+        if (r.isEmpty()) return Verdict.ALLOW
+        val claim = FakeToolCallGuard.looksLike(r, userText) ||
+            FakeToolCallGuard.containsCompletionClaim(r, userText)
+        val emptyPromise = shortAck.matches(r) || promise.containsMatchIn(r)
+        if (!claim && !emptyPromise) return Verdict.ALLOW
+        // 明说办不了/问清缺口是诚实回答，不驳回；但已声称办成的除外
+        if (!claim && honestBlock.any { it in r }) return Verdict.ALLOW
+        if (r.contains('?') || r.contains('？')) {
+            if (!claim) return Verdict.ALLOW
+        }
+        return if (alreadyRetried || !withTools) Verdict.HANDOFF
+            else Verdict.REJECT_RETRY
+    }
+
+    /** 驳回重试时加进系统提示的纠正令。 */
+    const val retryHint: String =
+        "上一条回复被系统驳回：这是要真办事的任务，你没有调用任何工具，" +
+        "只回了确认/承诺/完成式。这次必须通过 tool_calls 真正调用工具办，" +
+        "或明说办不了并指出缺什么、问清关键缺口；禁止只回「好的」，" +
+        "禁止声称已完成，禁止把工具写成文字。"
+
+    fun handoffText(alreadyRetried: Boolean, withTools: Boolean): String =
+        if (alreadyRetried)
+            "已驳回一次，模型仍零动作，未执行。" +
+                "请换个说法、说直达触发词，或换支持工具的模型再试；" +
+                "也可以点停止后自己接管。"
+        else if (!withTools)
+            "这条没有真正执行：当前这轮没有工具可用。" +
+                "请说直达触发词（如「搜索…」「打开…」「生成图片 一只猫」），" +
+                "或切换支持工具的模型再试。"
+        else FakeToolCallGuard.replacement
 }
 
 /**

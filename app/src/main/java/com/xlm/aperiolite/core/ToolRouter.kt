@@ -3,8 +3,11 @@ package com.xlm.aperiolite.core
 import com.xlm.aperiolite.data.HostGuard
 import com.xlm.aperiolite.data.ModelCapabilities
 import com.xlm.aperiolite.data.ModelProfile
+import com.xlm.aperiolite.data.ModelRole
+import com.xlm.aperiolite.data.ModelRoles
 import com.xlm.aperiolite.data.ModelToolSupport
 import com.xlm.aperiolite.data.Msg
+import com.xlm.aperiolite.data.RoleCandidate
 import com.xlm.aperiolite.data.Store
 import com.xlm.aperiolite.data.FakeToolCallGuard
 import com.xlm.aperiolite.data.chatCompletionsUrl
@@ -37,6 +40,18 @@ import org.json.JSONObject
  * 真工具清单、不执行。一句话几件独立的事它可以一次选多个工具，
  * 调用方逐个真执行、结果一起汇总（上限在执行队列里封顶）。
  * 请求不带 stream（toolcall 不支持流式，实测带 stream 直接 400）。
+ *
+ * 功能绑定（ModelRoles）：用户可把「选工具」绑到任意支持工具的
+ * 配置（Claude/Gemini 原生、GLM-4.7 等），绑定了就由它选工具
+ * （当前聊天模型自己支持工具也照绑定的走，这是明确选择；
+ * 绑的正好是当前模型且它自己能选工具时不配对，免得一句发两次）。
+ * 没绑定才走上面的 ScaleDown 自动配对，不自动征用普通聊天模型
+ * 逐句选工具花额度。绑定失效（删了/没密钥/纯聊天）明说并退回
+ * 自动配对，见 Route.bindingNote / bindingProblem。
+ * 选工具请求按路由器自己的协议发：Anthropic/Gemini 原生走
+ * 原生通道（x-api-key / x-goog-api-key + tool_choice 强制选），
+ * 其余走 OpenAI 兼容；聊天那侧借哪份配置说话由调用方按配置
+ * 自己的协议发（主聊天/唤醒窗已接原生），两边协议互不影响。
  */
 object AutoToolRouter {
 
@@ -53,10 +68,18 @@ object AutoToolRouter {
         val label: String get() = profile.model.ifBlank { profile.name }
     }
 
-    data class Route(val chat: Resolved, val router: Resolved) {
+    data class Route(
+        val chat: Resolved, val router: Resolved,
+        /** 绑定失效退回自动配对等要明说的话，空=没事。 */
+        val bindingNote: String = "",
+        /** 路由器是用户绑定的（不是 ScaleDown 自动配对的）。 */
+        val routerBound: Boolean = false
+    ) {
         fun statusText(): String =
             "自动工具路由：" + chat.label + " 聊天 + " +
-                router.label + " 自动选工具（不用切换）"
+                router.label + " 自动选工具（不用切换" +
+                (if (routerBound) "，选工具已绑定" else "") + "）" +
+                if (bindingNote.isEmpty()) "" else "；" + bindingNote
     }
 
     sealed class Pick {
@@ -73,54 +96,82 @@ object AutoToolRouter {
     fun resolve(store: Store): Route? = resolveFrom(
         store.profiles(), store.currentProfile().id,
         currentVerdict = store.modelToolVerdict(),
-        hasKey = { store.profileHasKey(it) })
+        hasKey = { store.profileHasKey(it) },
+        boundRouterId = store.modelRoleBindings()[ModelRole.TOOL_PICK])
+
+    /**
+     * 选工具绑定的失效明说（没绑/绑定正常返回空串）：配对不成
+     * （resolve 返回 null）时界面也能把这句显示出来，不让用户
+     * 以为绑定还在生效。配对成了则同一句在 Route.bindingNote 里。
+     */
+    fun bindingProblem(store: Store): String {
+        if (store.modelRoleBindings()[ModelRole.TOOL_PICK]
+                .isNullOrBlank()) return ""
+        val r = store.resolveModelRole(ModelRole.TOOL_PICK)
+        return if (r.source == ModelRoles.Source.BOUND) "" else r.note
+    }
 
     /** 配对纯逻辑（可单测）：见类头规则。currentVerdict 带上学到的
-     *  「不支持」，未知模型被接口拒过工具后也能自动配对。 */
+     *  「不支持」，未知模型被接口拒过工具后也能自动配对。
+     *  boundRouterId 是用户给选工具绑的配置 id，没绑传 null。 */
     fun resolveFrom(profiles: List<ModelProfile>, currentId: String,
                     currentVerdict: ModelToolSupport.Verdict,
-                    hasKey: (String) -> Boolean): Route? {
+                    hasKey: (String) -> Boolean,
+                    boundRouterId: String? = null): Route? {
         val usable = profiles.filter {
             it.model.isNotBlank() && HostGuard.isHttpsUrl(it.baseUrl) &&
                 hasKey(it.id)
         }
         if (usable.size < 2) return null
-        val routers = usable.filter {
-            ModelToolSupport.isToolOnlyModel(it.baseUrl, it.model)
+        // 路由器由角色解析定：绑定可用用绑定，失效明说退自动
+        // （自动只认选工具专用模型），没绑定直接自动
+        val resolution = ModelRoles.resolve(ModelRole.TOOL_PICK,
+            profiles.map { candidateOf(it, hasKey) },
+            currentId, boundRouterId)
+        val routerId = resolution.candidate?.id ?: return null
+        val router = usable.firstOrNull { it.id == routerId }
+            ?: return null
+        val bound = resolution.source == ModelRoles.Source.BOUND
+        val chats = usable.filter {
+            it.id != router.id && candidateOf(it, hasKey).isChatCandidate
         }
-        if (routers.isEmpty()) return null
-        // 当前是 toolcall 就用它选工具；否则用第一份 toolcall 配置
-        val router = routers.firstOrNull { it.id == currentId }
-            ?: routers.first()
-        val chats = usable.filter { it.id != router.id && isChatCandidate(it) }
         if (chats.isEmpty()) return null
-        // 当前是聊天模型就用它说话；当前是 toolcall 时优先纯聊天模型
+        // 当前是聊天模型就用它说话；当前是路由器时优先纯聊天模型
         // （glm-4-flash 这类最需要路由补工具），其次任意能聊天的
         val chat = chats.firstOrNull { it.id == currentId }
             ?: chats.firstOrNull { toolVerdict(it) ==
                 ModelToolSupport.Verdict.UNSUPPORTED }
             ?: chats.first()
-        // 聊天模型自己支持工具就不用路由多此一举；未知先自己试，
-        // 只有明确纯聊天、或当前选中的是 toolcall（借聊天模型说话）才配对。
         val currentIsRouter = currentId == router.id
-        val chatVerdict = if (chat.id == currentId) currentVerdict
-            else toolVerdict(chat)
-        if (!currentIsRouter &&
-            chatVerdict != ModelToolSupport.Verdict.UNSUPPORTED
-        ) return null
-        return Route(Resolved(chat), Resolved(router))
+        if (currentIsRouter) {
+            // 当前选中的就是路由器：toolcall 不能聊天，必须借
+            // 聊天模型说话；绑定的普通模型自己能聊也能选工具，
+            // 主聊天带 tools 就够了，配对等于一句发两次请求，
+            // 不配对（它自己选工具，不降级、不假装路由在跑）
+            val routerIsToolOnly = ModelToolSupport
+                .isToolOnlyModel(router.baseUrl, router.model)
+            if (!routerIsToolOnly &&
+                currentVerdict !=
+                    ModelToolSupport.Verdict.UNSUPPORTED
+            ) return null
+        } else if (!bound) {
+            // 自动配对：聊天模型自己支持工具就不用路由多此一举；
+            // 未知先自己试，只有明确纯聊天才配对。绑定配对不
+            // 受此限——用户明确指定了谁选工具，照绑定的走。
+            val chatVerdict = if (chat.id == currentId) currentVerdict
+                else toolVerdict(chat)
+            if (chatVerdict != ModelToolSupport.Verdict.UNSUPPORTED)
+                return null
+        }
+        return Route(Resolved(chat), Resolved(router),
+            bindingNote = resolution.note, routerBound = bound)
     }
 
-    /** 能当聊天嘴巴的配置：不是选工具专用、不是生成/嵌入类、实测没判聊天✕。 */
-    private fun isChatCandidate(p: ModelProfile): Boolean {
-        if (ModelToolSupport.isToolOnlyModel(p.baseUrl, p.model)) return false
-        if (p.caps.checked && p.caps.chat == ModelCapabilities.NO) return false
-        val m = p.model.lowercase()
-        if (listOf("embedding", "rerank", "whisper", "tts", "cogview",
-                "cogvideo", "dall-e", "stable-diffusion", "seedream",
-                "seedance").any { it in m }) return false
-        return true
-    }
+    private fun candidateOf(
+        p: ModelProfile, hasKey: (String) -> Boolean
+    ): RoleCandidate = RoleCandidate(p.id, p.name, p.baseUrl,
+        p.model, hasKey(p.id), p.caps.chat, p.caps.tools,
+        p.caps.vision)
 
     private fun toolVerdict(p: ModelProfile): ModelToolSupport.Verdict =
         when (p.caps.tools) {
@@ -201,10 +252,18 @@ object AutoToolRouter {
         val key = runCatching { route.router.apiKey(store).trim() }
             .getOrDefault("")
         if (key.isEmpty()) return Pick.Failed("选工具模型没填密钥")
-        if (!HostGuard.requireHttpsForKey(
-                chatCompletionsUrl(route.router.profile.baseUrl), key)) {
+        val routerProfile = route.router.profile
+        if (!HostGuard.requireHttpsForKey(routerProfile.baseUrl, key)) {
             return Pick.Failed(HostGuard.KEY_NOT_SENT_TEXT + "，已直接聊天")
         }
+        // 路由器按自己的协议发：绑定 Claude/Gemini 原生配置时
+        // 走原生通道（请求体仍是内部 OpenAI 形状，原生层转换
+        // tools/tool_choice=required），不再拼 /chat/completions
+        // + Bearer 必然失败；中转/ScaleDown 保持兼容路
+        val nativeGemini = GeminiNative.isNative(
+            routerProfile.baseUrl, key, routerProfile.model)
+        val nativeAnthropic = !nativeGemini && AnthropicNative
+            .isNative(routerProfile.baseUrl, key, routerProfile.model)
         // 没有可用真工具就别发选工具请求，清单里只剩「不用工具」
         // 假工具时问了也白问，还费一次往返和额度
         val compactTools = toolsJson(tools, compact = true)
@@ -219,12 +278,20 @@ object AutoToolRouter {
         // 路径上等太久用户感知就是卡死；超时降级直接聊天（调用方
         // 界面明说「正在选工具，最多等 12 秒」），不堵死聊天
         val client = SharedHttp.client(SharedHttp.Timeouts.ROUTER)
-        val req = runCatching { Request.Builder()
-            .url(chatCompletionsUrl(route.router.profile.baseUrl))
-            .header("Authorization", "Bearer " + key)
-            .post(body.toString()
-                .toRequestBody("application/json".toMediaType()))
-            .build() }.getOrElse {
+        val req = runCatching {
+            when {
+                nativeGemini -> GeminiNative.request(
+                    routerProfile.baseUrl, key, body)
+                nativeAnthropic -> AnthropicNative.request(
+                    routerProfile.baseUrl, key, body)
+                else -> Request.Builder()
+                    .url(chatCompletionsUrl(routerProfile.baseUrl))
+                    .header("Authorization", "Bearer " + key)
+                    .post(body.toString()
+                        .toRequestBody("application/json".toMediaType()))
+                    .build()
+            }
+        }.getOrElse {
             return Pick.Failed("选工具地址不对，已直接聊天") }
         val call = client.newCall(req)
         // 点停止立刻取消选工具请求，不等 12 秒超时白费额度；
@@ -243,7 +310,9 @@ object AutoToolRouter {
                 } else {
                     val raw = SharedHttp.limited(r, 512L * 1024)
                         ?: return Pick.Failed("选工具模型返回太大，已直接聊天")
-                    parsePick(raw)
+                    if (nativeGemini || nativeAnthropic)
+                        parseNativePick(raw, nativeAnthropic)
+                    else parsePick(raw)
                 }
             }
         } catch (_: Exception) {
@@ -342,5 +411,35 @@ object AutoToolRouter {
         }
         if (calls.isEmpty()) return Pick.NoTool
         return Pick.Tools(calls)
+    }
+
+    /**
+     * 解析原生通道（Anthropic tool_use / Gemini functionCall）的
+     * 选工具回复，口径与 [parsePick] 一致：选了真工具全收下，
+     * 选「不用工具」或只回文字按 NoTool 直接聊天；截断/拦截/
+     * 接口错误按 Failed 明说降级，半截调用绝不执行（原生层
+     * parseResponse 已把截断的调用清掉并给出 error）。
+     */
+    fun parseNativePick(raw: String, anthropic: Boolean): Pick {
+        val json = runCatching { JSONObject(raw) }.getOrNull()
+            ?: return Pick.Failed("选工具模型返回看不懂，已直接聊天")
+        val calls: List<Pair<String, String>>
+        val error: String
+        if (anthropic) {
+            val p = AnthropicNative.parseResponse(json)
+            calls = p.calls.map { it.name to it.argsJson }
+            error = p.error
+        } else {
+            val p = GeminiNative.parseResponse(json)
+            calls = p.calls.map { it.name to it.argsJson }
+            error = p.error
+        }
+        val real = calls.filter {
+            it.first.isNotEmpty() && it.first != NO_TOOL
+        }.take(32).map { it.first to it.second.ifBlank { "{}" } }
+        if (real.isNotEmpty()) return Pick.Tools(real)
+        if (error.isNotBlank())
+            return Pick.Failed(error + "，已直接聊天")
+        return Pick.NoTool
     }
 }

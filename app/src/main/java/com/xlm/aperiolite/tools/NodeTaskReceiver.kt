@@ -70,6 +70,7 @@ class NodeTaskReceiver : BroadcastReceiver() {
                             !sigOk -> AppLog.log("节点任务",
                                 "节点回执签名不对或没签名，" +
                                     "未确认送达")
+                            else -> Unit // 验签通过，送达确认
                         }
                     }
                 } else {

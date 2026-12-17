@@ -111,6 +111,21 @@ internal fun safeDownloadName(name: String): String =
         .ifEmpty { "download" }.take(120)
 
 /**
+ * Muse 页「只剩外壳」判定（纯逻辑，方便单测）。
+ * 2026-12-17 真机截图：标题卡（Muse+对话名）和输入框都在，
+ * 中间消息区一片空白——正文文字只剩十几个字。旧自愈只认
+ * 正文为 0，这种半死状态永远不触发、加载又已报完成，
+ * 连重载按钮都不出现，用户只能对着空白干等。
+ * 正常对话页（哪怕只有一问一答）正文都远超这个数；
+ * 新对话的问候+建议也超过。阈值压低，宁可少误判。
+ */
+internal object MuseShellLogic {
+    const val SHELL_MAX_TEXT = 40
+    fun shellOnly(textLength: Int): Boolean =
+        textLength in 0..SHELL_MAX_TEXT
+}
+
+/**
  * Muse 网页的共用配置：对话界面内嵌和独立 Muse 网页入口同一份，
  * 同一数据目录、同一登录状态。对话页不再走 GitHub 中转，
  * 直接显示网页端，回复秒回、附件走网页自带上传。
@@ -128,6 +143,88 @@ object MuseWeb {
      */
     fun prepareProcess() {
         runCatching { WebView.setDataDirectorySuffix(DATA_SUFFIX) }
+    }
+
+    /** 外壳自愈状态挂在 WebView tag 上，复用实例时也能接着用。 */
+    private class ShellState {
+        var retried = false
+        var checkPending = false
+        var generation = 0
+        var errorPolls = 0
+    }
+
+    /**
+     * 外壳自愈：页面报完成几秒后正文仍只有标题/输入框那点字
+     * （消息区空白），清缓存自动重载一次；重载后还这样就明说
+     * 并让宿主出「重新加载/回主页」胶囊，不无限刷。之后继续
+     * 慢查几次，消息自己出来了就把报错胶囊撤掉（慢网络时
+     * 消息可能迟到，不能把人挡在胶囊后面）。
+     */
+    private fun scheduleShellCheck(
+        view: WebView,
+        state: ShellState,
+        onNotice: (String) -> Unit,
+        onLoadState: (Boolean) -> Unit,
+        onLoadError: (String) -> Unit,
+        delayMs: Long
+    ) {
+        if (state.checkPending) return
+        state.checkPending = true
+        val gen = state.generation
+        view.postDelayed({
+            state.checkPending = false
+            if (!view.isAttachedToWindow || gen != state.generation ||
+                !isMusePage(view.url)) return@postDelayed
+            view.evaluateJavascript(
+                "(document.body?document.body.innerText" +
+                    ".trim().length:0)") { r ->
+                val len = r?.trim()?.toIntOrNull() ?: -1
+                if (len < 0 || !view.isAttachedToWindow) {
+                    return@evaluateJavascript
+                }
+                when {
+                    !MuseShellLogic.shellOnly(len) -> {
+                        state.errorPolls = 0
+                        onLoadError("")
+                    }
+                    !state.retried -> {
+                        state.retried = true
+                        onNotice("Muse 页消息没出来，正在自动重载")
+                        onLoadState(true)
+                        view.clearCache(true)
+                        view.reload()
+                    }
+                    else -> {
+                        onLoadState(false)
+                        onLoadError("Muse 页消息没加载出来，" +
+                            "点重新加载或回主页")
+                        if (state.errorPolls < 3) {
+                            state.errorPolls++
+                            scheduleShellCheck(view, state, onNotice,
+                                onLoadState, onLoadError, 6_000)
+                        }
+                    }
+                }
+            }
+        }, delayMs)
+    }
+
+    /**
+     * 切回对话页复用旧实例时查一次：离开期间页面可能已半死
+     * （只剩外壳），只 onResume 不会自己好。给一次自愈机会，
+     * 健康页面什么都不做、不重载、不丢位置。
+     */
+    fun healIfShellOnly(
+        view: WebView,
+        onNotice: (String) -> Unit,
+        onLoadError: (String) -> Unit
+    ) {
+        val state = view.tag as? ShellState ?: return
+        state.retried = false
+        state.errorPolls = 0
+        view.requestLayout()
+        view.invalidate()
+        scheduleShellCheck(view, state, onNotice, {}, onLoadError, 2_500)
     }
 
     /**
@@ -151,6 +248,8 @@ object MuseWeb {
         val prefs = context.getSharedPreferences(
             PREFS_NAME, Context.MODE_PRIVATE)
         val web = WebView(context)
+        val shellState = ShellState()
+        web.tag = shellState
         // 干净全屏：无滚动条/边缘拉伸光晕，像应用内页面不像浏览器。
         // 底色必须不透明（与网页同为白）：透明底在部分 ROM 上动态内容
         // （消息列表）不重绘，只剩头像和输入框、中间一片空白，
@@ -159,7 +258,9 @@ object MuseWeb {
         web.isVerticalScrollBarEnabled = false
         web.isHorizontalScrollBarEnabled = false
         web.overScrollMode = View.OVER_SCROLL_NEVER
-        web.setLayerType(View.LAYER_TYPE_HARDWARE, null)
+        // 不强加硬件图层：WebView 本身已硬件加速，额外套一层
+        // 在部分 ROM 上大面积滚动层（消息列表）不绘制，
+        // 只剩固定的标题/输入框、中间空白（2026-12-17 真机）
         web.settings.apply {
             javaScriptEnabled = true
             domStorageEnabled = true
@@ -186,23 +287,24 @@ object MuseWeb {
         }
         // 旧版缓存的网页外壳可能与新版接口对不上、消息区空白：
         // 本版一次性清 HTTP 缓存（不清 Cookie/登录），之后照常缓存
-        if (!prefs.getBoolean("web_cache_fix_54", false)) {
+        if (!prefs.getBoolean("web_cache_fix_136", false)) {
             web.clearCache(true)
-            prefs.edit().putBoolean("web_cache_fix_54", true).apply()
+            prefs.edit().putBoolean("web_cache_fix_136", true).apply()
         }
         // JS 定时器/实时连接别处于暂停态，否则新消息不推、发了不显示
         web.resumeTimers()
         CookieManager.getInstance().setAcceptCookie(true)
         CookieManager.getInstance().setAcceptThirdPartyCookies(web, true)
         web.webViewClient = object : WebViewClient() {
-            // 空白自愈只自动重试一次，防坏页面/断网时无限刷新
-            var blankRetried = false
             var homeReloadAt = 0L
 
             override fun onPageStarted(
                 view: WebView?, url: String?,
                 favicon: android.graphics.Bitmap?
             ) {
+                // 新一页开始：旧页的外壳检查作废，别拿旧结果重载新页
+                shellState.generation++
+                shellState.checkPending = false
                 onLoadState(true)
             }
 
@@ -237,29 +339,12 @@ object MuseWeb {
                 view?.invalidate()
                 onNavChanged(view?.canGoBack() == true)
                 onLoadState(false)
-                // 整页空白自愈（2026-12-16 真机：连对话框都消失、
-                // 只剩白屏）：页面报完成 6 秒后正文仍为空，说明
-                // 网页脚本没跑起来，清缓存自动重载一次；再空白就
-                // 交给宿主显示「重新加载」，不无限刷、不假装在加载
+                // 外壳自愈：整页空白和「只剩标题+输入框、消息区
+                // 空白」都算（旧版只认正文为 0，后者永远不触发）
                 val v = view ?: return
-                if (!blankRetried && isMusePage(url)) {
-                    v.postDelayed({
-                        if (!v.isAttachedToWindow || blankRetried) {
-                            return@postDelayed
-                        }
-                        v.evaluateJavascript(
-                            "(document.body?document.body.innerText" +
-                                ".trim().length:0)") { r ->
-                            val len = r?.trim()?.toIntOrNull() ?: -1
-                            if (len == 0 && v.isAttachedToWindow) {
-                                blankRetried = true
-                                onNotice("Muse 页空白，正在自动重载")
-                                onLoadState(true)
-                                v.clearCache(true)
-                                v.reload()
-                            }
-                        }
-                    }, 6000)
+                if (isMusePage(url)) {
+                    scheduleShellCheck(v, shellState, onNotice,
+                        onLoadState, onLoadError, 6_000)
                 }
             }
 
@@ -604,9 +689,9 @@ abstract class BaseBrowserActivity : ComponentActivity() {
             if (trustedMicHost != null) {
                 // 与内嵌版同一份空白修复：旧缓存外壳一次性清掉
                 // （不清 Cookie/登录），JS 定时器确保在跑
-                if (!prefs.getBoolean("web_cache_fix_54", false)) {
+                if (!prefs.getBoolean("web_cache_fix_136", false)) {
                     clearCache(true)
-                    prefs.edit().putBoolean("web_cache_fix_54", true).apply()
+                    prefs.edit().putBoolean("web_cache_fix_136", true).apply()
                 }
                 resumeTimers()
             }
@@ -698,23 +783,29 @@ abstract class BaseBrowserActivity : ComponentActivity() {
                 view?.onResume()
                 view?.resumeTimers()
                 view?.invalidate()
-                // 整页空白自愈：完成 6 秒正文仍空，清缓存重载一次
+                // 外壳自愈（与内嵌版同一判定）：完成 6 秒正文仍
+                // 只有标题/输入框那点字，清缓存重载一次；还这样
+                // 就明说，工具栏 ↻/⌂ 在手边，不无限刷
                 val v = view
-                if (v != null && !blankRetried &&
-                    MuseWeb.isMusePage(url)) {
+                if (v != null && MuseWeb.isMusePage(url)) {
                     v.postDelayed({
-                        if (!v.isAttachedToWindow || blankRetried) {
-                            return@postDelayed
-                        }
+                        if (!v.isAttachedToWindow) return@postDelayed
                         v.evaluateJavascript(
                             "(document.body?document.body.innerText" +
                                 ".trim().length:0)") { r ->
-                            if ((r?.trim()?.toIntOrNull() ?: -1) == 0 &&
+                            val len = r?.trim()?.toIntOrNull() ?: -1
+                            if (MuseShellLogic.shellOnly(len) &&
                                 v.isAttachedToWindow) {
-                                blankRetried = true
-                                toast("Muse 页空白，正在自动重载")
-                                v.clearCache(true)
-                                v.reload()
+                                if (!blankRetried) {
+                                    blankRetried = true
+                                    toast("Muse 页消息没出来，" +
+                                        "正在自动重载")
+                                    v.clearCache(true)
+                                    v.reload()
+                                } else {
+                                    toast("Muse 页消息没加载出来，" +
+                                        "点右上 ↻ 或 ⌂")
+                                }
                             }
                         }
                     }, 6000)

@@ -1590,12 +1590,13 @@ class WakeService : Service() {
                 // 识别会直接失败/无结果，且以前是静默失败——
                 // 麦克风有反应、AP 一点反应都没有就是这个。
                 // 和主界面语音输入走同一条在线识别路。
-                // 静默收尾放宽：等第二个「小欧」说完再判定
+                // 静默收尾：等第二个「小欧」说完再判定，但别等
+                // 太久（旧 1000/700 是在线路唤醒慢感来源之一）
                 putExtra(RecognizerIntent
-                    .EXTRA_SPEECH_INPUT_COMPLETE_SILENCE_LENGTH_MILLIS, 1000L)
+                    .EXTRA_SPEECH_INPUT_COMPLETE_SILENCE_LENGTH_MILLIS, 800L)
                 putExtra(RecognizerIntent
                     .EXTRA_SPEECH_INPUT_POSSIBLY_COMPLETE_SILENCE_LENGTH_MILLIS,
-                    700L)
+                    500L)
                 putExtra(RecognizerIntent.EXTRA_CALLING_PACKAGE, packageName)
             })
         }.onFailure {

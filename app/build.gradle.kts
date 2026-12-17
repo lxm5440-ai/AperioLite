@@ -3,12 +3,12 @@
 // reference: util（v0.53.125 CI 踩过）。JDK 类一律顶部 import 后用短名。
 import java.util.Base64
 import java.util.zip.GZIPInputStream
-plugins{id("com.android.application");id("org.jetbrains.kotlin.android");id("org.jetbrains.kotlin.plugin.compose")}
+plugins{id("com.android.application");id("org.jetbrains.kotlin.android");id("org.jetbrains.kotlin.plugin.compose");id("io.github.takahirom.roborazzi")}
 android{namespace="com.xlm.aperiolite";compileSdk=35
  defaultConfig{applicationId="com.xlm.aperiolite";minSdk=28;targetSdk=34
   // 侧载无影响；上架前升 35 须真机过一遍 edge-to-edge 与前台服务类型，不盲升
   // 注意：versionCode/versionName 绝不能跟在 // 注释后面，会被整行吞掉（v0.53.113 踩过）
-  versionCode=207;versionName="0.53.132"
+  versionCode=214;versionName="0.53.139"
   // 只留中文+英文资源，砍掉各依赖库自带的其他语言包，减小包体积。
   // 注意：localeFilters 是 AGP 8.8 才有的 DSL，本仓 AGP 8.7.2+Gradle 8.9 用了 CI 直接失败
   //（v0.53.114 踩过）；升级 AGP 须连 Gradle 一起升（8.8 要 Gradle 8.10.2+），到时再换 localeFilters。
@@ -24,6 +24,10 @@ android{namespace="com.xlm.aperiolite";compileSdk=35
      "proguard-rules.pro")}}
  compileOptions{sourceCompatibility=JavaVersion.VERSION_17;targetCompatibility=JavaVersion.VERSION_17}
  buildFeatures{compose=true}
+ // Roborazzi/Robolectric 截图测试跑在 JVM 单测里：要真资源与
+ // 硬件 PixelCopy 渲染才像真机；test 依赖不进 APK、不增包体积。
+ testOptions{unitTests{isIncludeAndroidResources=true
+  all{it.systemProperty("robolectric.pixelCopyRenderMode","hardware")}}}
  packaging{jniLibs{useLegacyPackaging=true} // 取舍：llama JNI 靠解压 .so 加载，关掉可能本地模型起不来；代价是占空间/启动稍慢
   resources{excludes+=setOf("META-INF/*.version","META-INF/LICENSE*",
    "META-INF/NOTICE*","META-INF/DEPENDENCIES")}}}
@@ -79,4 +83,17 @@ dependencies{
  // AAR 校验值记 docs/wake-word-research.md
  implementation("com.github.k2-fsa.sherpa-onnx:sherpa-onnx:v2.0.4")
  testImplementation("junit:junit:4.13.2")
+ // 本地单测（testDebugUnitTest）在普通 JVM 上跑，android.jar 里的
+ // org.json 只是桩、调用即报 not mocked；真机/APK 里 org.json 是
+ // 系统自带，所以只加 testImplementation 补单测运行时，绝不加
+ // implementation（会与系统类重复打包）。test 依赖不进 APK。
+ testImplementation("org.json:json:20240303")
+ // Roborazzi 1.82.0：Compose 界面在电脑 JVM 里截图，
+ // record/compare/verify 三任务由插件生成；参考图只落 build
+ // 目录由 CI artifact 带回，本仓推送通道只收文本不存 PNG 金图，
+ // 有金图前不把 verify 设成硬门（见 docs/roborazzi.md）。
+ testImplementation("org.robolectric:robolectric:4.18.1")
+ testImplementation("io.github.takahirom.roborazzi:roborazzi:1.82.0")
+ testImplementation("io.github.takahirom.roborazzi:roborazzi-compose:1.82.0")
+ testImplementation("androidx.compose.ui:ui-test-junit4")
 }

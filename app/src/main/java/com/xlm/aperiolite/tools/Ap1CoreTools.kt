@@ -133,6 +133,110 @@ private fun workspaceBindTool() = Ap1Tool(
     }
 }
 
+/** 已绑定工作区目录；没绑定/目录没了返回 null 并由调用方明说。 */
+private fun boundWorkspace(ctx: Context): File? {
+    val dir = liteSp(ctx).getString("ap1_workspace_dir", "").orEmpty()
+    if (dir.isBlank()) return null
+    val f = File(dir)
+    return if (f.isDirectory) f else null
+}
+
+private const val NO_WORKSPACE =
+    "还没绑定工作区目录，先说「工作区目录 bind Download/项目名」绑定"
+
+/**
+ * 工作区文件树/读片段/搜索：只在绑定目录内活动，
+ * 读带行号分段，密钥类文件不读。改文件走 workspace_edit。
+ */
+private fun workspaceFilesTool() = Ap1Tool(
+    "工作区文件", "workspace_files",
+    "看绑定工作区的文件：例「工作区文件」列文件树、" +
+        "「工作区文件 src」列子目录、「工作区读 src/Main.kt 第10-40行」" +
+        "按行读片段、「工作区搜索 关键词」目录内搜文本。" +
+        "改文件用 workspace_edit，先读后改。",
+    listOf("工作区文件", "工作区读", "工作区搜索"), Risk.SAFE
+) { ctx, text ->
+    val root = boundWorkspace(ctx)
+    if (root == null) ToolResult(false, NO_WORKSPACE)
+    else {
+        val t = text.trim()
+        val r = when {
+            "工作区搜索" in t -> WorkspaceFiles.search(root,
+                t.substringAfter("工作区搜索").trim()
+                    .trim('「', '」', '：', ':'))
+            "工作区读" in t -> WorkspaceFiles.parseReadArgs(t).let { a ->
+                if (a.path.isEmpty()) WorkspaceFiles.WsResult(false,
+                    "没说清读哪个文件。例：「工作区读 src/Main.kt 第1-50行」")
+                else WorkspaceFiles.readSlice(
+                    root, a.path, a.startLine, a.maxLines)
+            }
+            else -> WorkspaceFiles.parseReadArgs(t).let { a ->
+                // 列的是目录走文件树，列到文件直接读开头一段
+                val target = WorkspaceFiles.resolveIn(root, a.path)
+                if (target != null && target.isFile)
+                    WorkspaceFiles.readSlice(
+                        root, a.path, a.startLine, a.maxLines)
+                else WorkspaceFiles.tree(root, a.path)
+            }
+        }
+        ToolResult(r.ok, r.text)
+    }
+}
+
+/**
+ * 工作区改文件带变更审阅：改前自动快照（快照号随结果返回，
+ * 可「查看变更 号」看差异、「撤销变更 号」恢复），
+ * 精确替换原文须恰好出现一次，对不上不改不猜。
+ */
+private fun workspaceEditTool() = Ap1Tool(
+    "工作区改文件", "workspace_edit",
+    "改绑定工作区里的文件（改前自动快照可撤销）。格式：" +
+        "第一行「工作区改文件 相对路径」，然后 <<<<<<< 换行原文" +
+        "（须恰好出现一次）换行 ======= 换行新文换行 >>>>>>>。" +
+        "改前先用 workspace_files 读准原文，不要整文件重写。",
+    listOf("工作区改文件", "工作区编辑"),
+    Risk.CONFIRM, contentBody = true
+) { ctx, text ->
+    val root = boundWorkspace(ctx)
+    val args = WorkspaceFiles.parseEditArgs(text)
+    when {
+        root == null -> ToolResult(false, NO_WORKSPACE)
+        args == null -> ToolResult(false,
+            "没看懂改法，未改。格式：第一行「工作区改文件 路径」，\n" +
+                "<<<<<<<\n原文\n=======\n新文\n>>>>>>>")
+        else -> {
+            val target = WorkspaceFiles.resolveIn(root, args.path)
+            when {
+                target == null -> ToolResult(false,
+                    "路径不在工作区内，未改：" + args.path)
+                !target.isFile -> ToolResult(false,
+                    "工作区里没有这个文件，未改：" + args.path)
+                WorkspaceFiles.isSecretFile(target.name) ->
+                    ToolResult(false, "「" + target.name +
+                        "」是密钥类文件，不改")
+                else -> {
+                    // 先快照再改：快照失败就不改，审阅/撤销链不断
+                    val snap = ChangeReview.snapshot(ctx, target)
+                    val snapId = Regex("\\d{4}-\\d{6}-\\d{3}")
+                        .find(snap.text)?.value
+                    if (!snap.ok || snapId == null) ToolResult(false,
+                        "改前快照失败，未改文件：" + snap.text)
+                    else {
+                        val r = WorkspaceFiles.editExact(
+                            root, args.path, args.oldText, args.newText)
+                        if (r.ok) ToolResult(true, r.text +
+                            "\n已留快照 " + snapId +
+                            "：说「查看变更 " + snapId + "」看差异，" +
+                            "「撤销变更 " + snapId + "」恢复改前")
+                        else ToolResult(false, r.text +
+                            "（快照 " + snapId + " 已留，文件未改）")
+                    }
+                }
+            }
+        }
+    }
+}
+
 /** 录音文件转文字：当前供应商 OpenAI 兼容转写接口。 */
 private fun transcribeTool() = Ap1Tool(
     "录音转文字", "transcribe_audio",
@@ -430,7 +534,9 @@ object Ap1CoreTools {
         ap1Pack("ap1_prompt", "自定义提示词",
             listOf(customPromptTool()), "AP1自定义系统提示词"),
         ap1Pack("ap1_workspace", "工作区目录",
-            listOf(workspaceBindTool()), "AP1工作区绑定目录+文件树"),
+            listOf(workspaceBindTool(), workspaceFilesTool(),
+                workspaceEditTool()),
+            "AP1工作区绑定目录+文件树/读片段/搜索/改文件审阅"),
         ap1Pack("ap1_transcribe", "录音转文字",
             listOf(transcribeTool()), "AP1云端STT：录音文件转写"),
         ap1Pack("ap1_tts", "朗读设置",
