@@ -101,6 +101,8 @@ import com.xlm.aperiolite.backup.LocalBackup
 import com.xlm.aperiolite.backup.MuseRelayBackup
 import com.xlm.aperiolite.local.*
 import com.xlm.aperiolite.voice.CallKeepAliveService
+import com.xlm.aperiolite.voice.EchoFilter
+import com.xlm.aperiolite.voice.SpokenTape
 import com.xlm.aperiolite.voice.HeardText
 import com.xlm.aperiolite.voice.InAppRecognizer
 import com.xlm.aperiolite.voice.SentenceSpeaker
@@ -1089,6 +1091,9 @@ class MainActivity : ComponentActivity() {
         var browserUrl by mutableStateOf<String?>(null)
         var profileToDelete by mutableStateOf<ModelProfile?>(null)
         var autoRead by mutableStateOf(store.autoRead)
+        // 说话声音弹窗：通话条点 ♪ 打开，通话中也能调语速/声音
+        var showVoiceSettings by mutableStateOf(false)
+        var voiceSettingsPausedCall = false
         // 功能模型绑定：展开选哪一角色 + 变更计数（Store 不是
         // Compose 状态，靠计数触发重组刷新解析结果）
         var modelRolePicker by mutableStateOf<ModelRole?>(null)
@@ -1914,6 +1919,27 @@ class MainActivity : ComponentActivity() {
             voiceListening = false
             clearVoiceDraft()
         }
+        // 通话中开声音调节：先停听，免得试听被录进去当指令；
+        // 关弹窗等试听念完自动接着听，不用再点继续听
+        fun openVoiceSettings() {
+            if (callActive && voiceListening) {
+                cancelListening()
+                voiceSettingsPausedCall = true
+            }
+            showVoiceSettings = true
+        }
+        fun previewVoiceSettings(): String =
+            if (busy && callActive)
+                "正在回复，先不试听打断；设置已保存，下一句按新声音念"
+            else speaker.previewVoice()
+        fun closeVoiceSettings() {
+            showVoiceSettings = false
+            if (voiceSettingsPausedCall) {
+                voiceSettingsPausedCall = false
+                if (callActive && !busy)
+                    callListenAfterSpeech("试听一句")
+            }
+        }
         lateinit var micPermission: ManagedActivityResultLauncher<String, Boolean>
         // 权限引导专用：只申请不顺带干活，申请完明说结果
         lateinit var micGuidePermission: ManagedActivityResultLauncher<String, Boolean>
@@ -2374,7 +2400,10 @@ class MainActivity : ComponentActivity() {
                     if (store.autoMemory)
                         AutoMemory.hintForModel(heard, store.loadMemories())
                     else "",
-                    "现在是实时通话：回复短、口语化，一两句说清，不要列表和符号。",
+                    "现在是实时通话，回复要念出来：先给结论，" +
+                        "最多两句、约60字说清，口语化，不要列表、" +
+                        "符号、抱歉套话和祝愉快之类收尾；" +
+                        "用户明确要求详细时才展开。",
                     screenHint
                 ).filter { it.isNotBlank() }.joinToString(" "),
                 imageDataUri = imageUri,
@@ -2459,6 +2488,26 @@ class MainActivity : ComponentActivity() {
             markCallSound()
             callErrStreak = 0 // 真听懂一句才清失败退避
             Stop.reset()
+            // 「再说一遍」重念播报磁带原句，不绕模型重新生成
+            // （重答可能变样还慢）；待确认时也能重念确认词，
+            // 待确认项留着，念完接着等确认/取消
+            if (EchoFilter.isReplayRequest(heard)) {
+                val tape = SpokenTape.lastRound(
+                    System.currentTimeMillis())
+                msgs = msgs + Msg("user", heard)
+                if (tape.isNotEmpty() && speaker.replayLast()) {
+                    msgs = msgs + Msg("assistant",
+                        "好，再说一遍：\n" + tape.joinToString(""))
+                    store.saveHistory(msgs)
+                    callListenAfterSpeech(tape.joinToString(""))
+                } else {
+                    val msg = "刚才没念过什么，没得重念，你直接问吧。接着听"
+                    msgs = msgs + Msg("assistant", msg)
+                    store.saveHistory(msgs)
+                    callSpeakThenListen(msg)
+                }
+                return
+            }
             val clean = heard.replace(Regex("[\\s，。！？、,.!?]"), "")
             // 待语音确认：说「确认执行」真跑，说「取消」作废，
             // 改说别的就取消待确认、按新的一句办，不把人困在确认里
@@ -2668,6 +2717,8 @@ class MainActivity : ComponentActivity() {
             pendingCallQueueResults = emptyList()
             callActive = true
             markCallSound()
+            // 预热播报引擎：第一句回答不用等 TTS 初始化
+            speaker.prewarm()
             // 通话一直听，唤醒待命整段让开麦克风；前台服务保活，
             // 切到别的应用边找边问也不会被系统清掉。
             WakeService.holdStandbyForCall()
@@ -2721,13 +2772,28 @@ class MainActivity : ComponentActivity() {
         init {
             onVoiceSound = { if (callActive) markCallSound() }
             onVoicePartial = { text ->
-                if (callActive) {
-                    markCallSound()
-                    syncCallOverlayText("听到了：" + text)
-                }
-                voicePartial = text
-                if (voiceDraftActive && streamingRole == "user") {
-                    streamingText = text
+                // 回声过滤（voiceloop 式按新词判定）：通话里
+                // 临时文字整段是自己刚念的尾音就不上屏、不算
+                // 用户在说话；混着新话只显示新话那截
+                val shown = if (callActive) {
+                    when (val v = EchoFilter.classify(text,
+                        SpokenTape.echoReference(
+                            System.currentTimeMillis()))) {
+                        is EchoFilter.Verdict.Echo -> null
+                        is EchoFilter.Verdict.Novel -> v.text
+                        else -> text
+                    }
+                } else text
+                if (shown != null) {
+                    if (callActive) {
+                        markCallSound()
+                        syncCallOverlayText("听到了：" + shown)
+                    }
+                    voicePartial = shown
+                    if (voiceDraftActive &&
+                        streamingRole == "user") {
+                        streamingText = shown
+                    }
                 }
             }
             onVoiceFinal = { heard ->
@@ -2735,7 +2801,22 @@ class MainActivity : ComponentActivity() {
                 voiceListening = false
                 clearVoiceDraft()
                 if (forCall) {
-                    if (callActive) callSend(heard)
+                    if (callActive) {
+                        // 整句是自己刚念的回声：丢掉接着听，
+                        // 不发给模型自己跟自己聊；混着新话
+                        // 只发新话那截（确认/取消短答永不丢，
+                        // 过滤器里已保护）
+                        when (val v = EchoFilter.classify(heard,
+                            SpokenTape.echoReference(
+                                System.currentTimeMillis()))) {
+                            is EchoFilter.Verdict.Echo ->
+                                callRelisten(350L,
+                                    "刚才是我自己的声音，已忽略，接着听…")
+                            is EchoFilter.Verdict.Novel ->
+                                callSend(v.text)
+                            else -> callSend(heard)
+                        }
+                    }
                 } else if (pending != null) {
                     // 扣费确认不用手点：说「确认」真生成，说「取消」作废
                     input = ""; notice = ""
@@ -5873,7 +5954,12 @@ class MainActivity : ComponentActivity() {
             }
             // 唤醒词命中：亮屏进应用后直接听一句，识别完自动发
             LaunchedEffect(wakeListenTick) {
-                if (wakeListenTick > 0) startVoice()
+                if (wakeListenTick > 0) {
+                    // 悬浮窗弹不出来走主界面兜底：至少文字应答
+                    // 「在的」，语音应答在悬浮胶囊那条路
+                    notice = "在的，请说…"
+                    startVoice()
+                }
             }
             // 分享进来的文字：预填输入框，不自动发
             LaunchedEffect(sharedText) {
@@ -7243,6 +7329,27 @@ class MainActivity : ComponentActivity() {
                                     onCheckedChange = { on ->
                                         wakeOfflineOn = on
                                         store.wakeOfflineEnabled = on
+                                    })
+                            }
+                            var wakeAckOn by remember(resumeTick) {
+                                mutableStateOf(store.wakeAckEnabled)
+                            }
+                            Row(verticalAlignment =
+                                Alignment.CenterVertically) {
+                                Column(Modifier.weight(1f)) {
+                                    Text("唤醒应答", color = Ink,
+                                        fontSize = 15.sp)
+                                    Text(
+                                        if (wakeAckOn)
+                                            "只喊唤醒词时先答「在的，请说」再听指令"
+                                        else
+                                            "喊醒后不说话，直接听指令",
+                                        color = SubInk, fontSize = 12.sp)
+                                }
+                                CompactSwitch(checked = wakeAckOn,
+                                    onCheckedChange = { on ->
+                                        wakeAckOn = on
+                                        store.wakeAckEnabled = on
                                     })
                             }
                             var wakeToneOn by remember(resumeTick) {
@@ -13698,6 +13805,9 @@ class MainActivity : ComponentActivity() {
                                     if (!it) speaker.stop()
                                 })
                             }
+                            Text("说话声音", color = Ink, fontSize = 15.sp,
+                                fontWeight = FontWeight.Bold)
+                            voiceSettingsControls(s)
                             Row(verticalAlignment = Alignment.CenterVertically) {
                                 Column(Modifier.weight(1f)) {
                                     Text("新手引导", color = Ink,
@@ -14944,6 +15054,161 @@ class MainActivity : ComponentActivity() {
         }
     }
 
+    // 说话声音调节：设置→通用和通话条 ♪ 共用同一套控件。
+    // 语速默认 1.15（比系统默认快一截）；改完下一句就生效，
+    // 试听真念一句，引擎没就绪明说准备中不假装出声。
+    @Composable
+    private fun voiceSettingsControls(s: AppState) {
+        with(s) {
+            var rate by remember(showVoiceSettings, resumeTick) {
+                mutableStateOf(store.ttsRate) }
+            var pitch by remember(showVoiceSettings, resumeTick) {
+                mutableStateOf(store.ttsPitch) }
+            var volume by remember(showVoiceSettings, resumeTick) {
+                mutableStateOf(store.ttsVolume) }
+            var voiceName by remember(showVoiceSettings, resumeTick) {
+                mutableStateOf(store.ttsVoiceName) }
+            var voiceTick by remember { mutableStateOf(0) }
+            // 引擎懒初始化：打开面板先唤醒它，声音名单出来
+            // 前几秒轮询刷新，出来就停，不无限刷
+            LaunchedEffect(showVoiceSettings) {
+                speaker.availableVoices()
+                repeat(5) {
+                    kotlinx.coroutines.delay(700L)
+                    voiceTick++
+                }
+            }
+            val voices = remember(voiceTick, showVoiceSettings) {
+                speaker.availableVoices()
+            }
+            val sliderRow: @Composable (
+                String, Float, ClosedFloatingPointRange<Float>,
+                Int, String, (Float) -> Unit) -> Unit =
+                { label, value, range, steps, valueText, onChange ->
+                    Row(verticalAlignment =
+                        Alignment.CenterVertically) {
+                        Text(label, color = Ink, fontSize = 14.sp,
+                            modifier = Modifier.width(44.dp))
+                        Slider(value = value,
+                            onValueChange = onChange,
+                            valueRange = range, steps = steps,
+                            modifier = Modifier.weight(1f))
+                        Text(valueText, color = SubInk,
+                            fontSize = 13.sp,
+                            modifier = Modifier.width(52.dp),
+                            textAlign = TextAlign.End)
+                    }
+                }
+            Text("语速快慢", color = SubInk, fontSize = 13.sp)
+            Row(horizontalArrangement =
+                Arrangement.spacedBy(8.dp)) {
+                listOf(1f to "正常", 1.15f to "快一点",
+                    1.3f to "更快", 1.5f to "很快")
+                    .forEach { (v, label) ->
+                        Box(
+                            Modifier.weight(1f)
+                                .clip(RoundedCornerShape(999.dp))
+                                .background(
+                                    if (kotlin.math.abs(rate - v) < 0.01f)
+                                        Accent
+                                    else Color.White.copy(alpha = 0.85f))
+                                .clickable {
+                                    rate = v; store.ttsRate = v
+                                    notice = previewVoiceSettings()
+                                }.padding(vertical = 8.dp),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Text(label, fontSize = 13.sp,
+                                color = if (
+                                    kotlin.math.abs(rate - v) < 0.01f)
+                                    Color.White else Ink)
+                        }
+                    }
+            }
+            sliderRow("语速", rate, 0.7f..1.8f, 21,
+                "%.2f".format(java.util.Locale.US, rate) + "×") {
+                rate = it; store.ttsRate = it
+            }
+            sliderRow("音调", pitch, 0.7f..1.4f, 13,
+                "%.2f".format(java.util.Locale.US, pitch)) {
+                pitch = it; store.ttsPitch = it
+            }
+            sliderRow("音量", volume, 0.2f..1f, 15,
+                (volume * 100).toInt().toString() + "%") {
+                volume = it; store.ttsVolume = it
+            }
+            Text("声音", color = SubInk, fontSize = 13.sp)
+            Column(
+                Modifier.fillMaxWidth().heightIn(max = 190.dp)
+                    .verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                val voiceRow: @Composable (String, String) -> Unit =
+                    { name, label ->
+                        Row(
+                            Modifier.fillMaxWidth()
+                                .clip(RoundedCornerShape(14.dp))
+                                .background(
+                                    if (voiceName == name) AccentLight
+                                    else Color.White.copy(alpha = 0.8f))
+                                .clickable {
+                                    voiceName = name
+                                    store.ttsVoiceName = name
+                                    notice = previewVoiceSettings()
+                                }.padding(horizontal = 12.dp,
+                                    vertical = 9.dp),
+                            verticalAlignment =
+                                Alignment.CenterVertically
+                        ) {
+                            Text(if (voiceName == name) "✓ " else "　",
+                                color = Accent, fontSize = 14.sp,
+                                fontWeight = FontWeight.Bold)
+                            Text(label, color = Ink, fontSize = 14.sp,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f))
+                        }
+                    }
+                voiceRow("", "系统默认声（推荐）")
+                voices.forEach { v -> voiceRow(v.name, v.label) }
+                if (voices.isEmpty()) Text(
+                    if (speaker.isFailed())
+                        "本机语音播报不可用，缺中文语音包或引擎失败"
+                    else "正在读取本机声音，稍等几秒…",
+                    color = SubInk, fontSize = 12.sp)
+            }
+            Row(horizontalArrangement =
+                Arrangement.spacedBy(8.dp)) {
+                OutlinedButton(onClick = {
+                    notice = previewVoiceSettings()
+                    voiceTick++
+                }, shape = RoundedCornerShape(16.dp),
+                    modifier = Modifier.weight(1f)
+                        .heightIn(min = 46.dp),
+                    contentPadding = PaddingValues(
+                        horizontal = 8.dp, vertical = 6.dp)) {
+                    Text("试听一句", color = Ink)
+                }
+                OutlinedButton(onClick = {
+                    store.resetTtsVoice()
+                    rate = store.ttsRate; pitch = store.ttsPitch
+                    volume = store.ttsVolume
+                    voiceName = store.ttsVoiceName
+                    notice = previewVoiceSettings()
+                }, shape = RoundedCornerShape(16.dp),
+                    modifier = Modifier.weight(1f)
+                        .heightIn(min = 46.dp),
+                    contentPadding = PaddingValues(
+                        horizontal = 8.dp, vertical = 6.dp)) {
+                    Text("恢复默认", color = Ink)
+                }
+            }
+            Text("改完下一句就按新声音念；音量最高 100%，" +
+                "还嫌小就调手机媒体音量。联网声断网可能念不出来。",
+                color = SubInk, fontSize = 12.sp)
+        }
+    }
+
     // 语音/通话流光玻璃小长条胶囊：浮在对话页底部浮岛上方。
     // 识别文字实时进临时气泡、回复流式进气泡，胶囊只报状态和
     // 回复尾巴，不再大弹窗挡对话，也没有系统识别大白框
@@ -14992,9 +15257,9 @@ class MainActivity : ComponentActivity() {
                         Modifier.clip(RoundedCornerShape(999.dp))
                             .background(bg)
                             .clickable { onClick() }
-                            .padding(horizontal = 12.dp, vertical = 7.dp)
+                            .padding(horizontal = 10.dp, vertical = 6.dp)
                     ) {
-                        Text(label, color = Color.White, fontSize = 13.sp,
+                        Text(label, color = Color.White, fontSize = 12.sp,
                             fontWeight = FontWeight.Bold, maxLines = 1)
                     }
                 }
@@ -15012,9 +15277,9 @@ class MainActivity : ComponentActivity() {
                     }
                     .border(1.5.dp, Color.White.copy(alpha = 0.95f),
                         RoundedCornerShape(24.dp))
-                    .padding(horizontal = 14.dp, vertical = 9.dp),
+                    .padding(horizontal = 12.dp, vertical = 7.dp),
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(9.dp)
+                horizontalArrangement = Arrangement.spacedBy(7.dp)
             ) {
                 Box(Modifier.size(10.dp).clip(CircleShape)
                     .background(
@@ -15023,9 +15288,11 @@ class MainActivity : ComponentActivity() {
                     Text(status, color = SubInk, fontSize = 11.sp,
                         maxLines = 1, overflow = TextOverflow.Ellipsis)
                     if (mainText.isNotBlank()) Text(mainText, color = Ink,
-                        fontSize = 14.sp, maxLines = 2,
+                        fontSize = 13.sp, maxLines = 1,
                         overflow = TextOverflow.Ellipsis)
                 }
+                // ♪ 声音调节：通话中也能调语速/音调/音量/声音
+                pill("♪", SubInk) { openVoiceSettings() }
                 if (voiceListening && !callActive) {
                     pill("取消", SubInk) { cancelListening() }
                     pill("说完了", Accent) { voiceRecognizer.finish() }
@@ -15230,7 +15497,8 @@ class MainActivity : ComponentActivity() {
                                 else "📞 通话", color = Ink, fontSize = 13.sp) }
                         }
                     }
-                    if (!showSettings) {
+                    // 通话中收起第二行腾地方给对话，挂断自动回来
+                    if (!showSettings && !callActive) {
                         Spacer(Modifier.height(4.dp))
                         // 第二行左 Muse 网页一键切换、右聊天/工作小胶囊：
                         // 对话页顶部直接切入内嵌 Muse 网页，不用跑设备空间、
@@ -15648,6 +15916,9 @@ class MainActivity : ComponentActivity() {
                     if ((!showSettings || busy || speakingNow) &&
                         !(useMuse && !showSettings && peerChat == null)) {
                     Spacer(Modifier.height(8.dp))
+                    // 通话中收起附件四格：通话条+附件+输入三层叠着
+                    // 把对话挤没了（2026-12-17 真机截图），挂断恢复
+                    if (!callActive) {
                     // 相机/照片/视频/文件四格等宽铺满：同一套浅蓝玻璃+同色图标圆
                     Row(Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -15695,6 +15966,7 @@ class MainActivity : ComponentActivity() {
                         }
                     }
                     Spacer(Modifier.height(8.dp))
+                    }
                     if (pendingImageData.isNotEmpty()) {
                         Row(
                             Modifier.fillMaxWidth().clip(RoundedCornerShape(16.dp))
@@ -15862,6 +16134,14 @@ class MainActivity : ComponentActivity() {
                 ) {
                     mainTopBar()
                     mainStage()
+                    // 语音/通话条占位排版，不再浮在对话上盖住
+                    // 最后一条消息：出现时聊天区自动缩短，
+                    // 视口变矮的贴底逻辑会把最新消息滚出来
+                    if ((voiceListening || callActive) &&
+                        !showSettings) {
+                        Spacer(Modifier.height(8.dp))
+                        voiceCapsule(s)
+                    }
                     mainInputIsland()
                 }
 
@@ -15897,14 +16177,6 @@ class MainActivity : ComponentActivity() {
                                     vertical = 9.dp))
                     }
                 }
-                // 语音/通话胶囊浮在对话页底部浮岛上方，不挡气泡流
-                if ((voiceListening || callActive) && !showSettings) {
-                    Box(
-                        Modifier.align(Alignment.BottomCenter).fillMaxWidth()
-                            .padding(horizontal = 16.dp)
-                            .padding(bottom = 142.dp)
-                    ) { voiceCapsule(s) }
-                }
                 // 对话页左边缘右滑开侧边栏：只占边缘一条，不抢滚动/缩放/点击
                 if (!showSidebar && !showSettings && zone == "chat" && !useMuse) {
                     Box(
@@ -15929,6 +16201,26 @@ class MainActivity : ComponentActivity() {
                 // 常驻调用，内部按 showSidebar 做滑入滑出动画
                 sidebarContent(s)
                 dialogContent(s)
+                // 说话声音弹窗：通话条 ♪ 打开，调完点完成回去接着聊
+                if (showVoiceSettings) {
+                    AlertDialog(
+                        onDismissRequest = { closeVoiceSettings() },
+                        title = { Text("说话声音") },
+                        text = {
+                            Column(
+                                Modifier.verticalScroll(
+                                    rememberScrollState()),
+                                verticalArrangement =
+                                    Arrangement.spacedBy(8.dp)
+                            ) { voiceSettingsControls(s) }
+                        },
+                        confirmButton = {
+                            TextButton(onClick = {
+                                closeVoiceSettings()
+                            }) { Text("完成") }
+                        }
+                    )
+                }
 
 
                 // 新建窗口：侧边栏单按钮点开选聊天/工作，选完弹窗隐藏

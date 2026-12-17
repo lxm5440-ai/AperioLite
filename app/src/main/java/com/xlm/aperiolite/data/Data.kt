@@ -1398,6 +1398,32 @@ class Store(ctx: Context) {
         get() = bool("auto_read", true)
         set(v) { sp.edit().putBoolean("auto_read", v).apply() }
 
+    /** 播报声音：语速默认 1.15（比系统默认快一截，
+     *  用户反馈说话慢）；音调/音量默认 1.0；声音名空=
+     *  系统中文默认声。键名与朗读设置工具共用，
+     *  SentenceSpeaker 每句现读，改完下一句生效。 */
+    var ttsRate: Float
+        get() = safeFloat("ap1_tts_rate", 1.15f, 0.7f, 1.8f)
+        set(v) { putSafeFloat("ap1_tts_rate", v, 1.15f, 0.7f, 1.8f) }
+    var ttsPitch: Float
+        get() = safeFloat("ap1_tts_pitch", 1f, 0.7f, 1.4f)
+        set(v) { putSafeFloat("ap1_tts_pitch", v, 1f, 0.7f, 1.4f) }
+    var ttsVolume: Float
+        get() = safeFloat("ap1_tts_volume", 1f, 0.2f, 1f)
+        set(v) { putSafeFloat("ap1_tts_volume", v, 1f, 0.2f, 1f) }
+    var ttsVoiceName: String
+        get() = str("ap1_tts_voice", "")
+        set(v) {
+            sp.edit().putString("ap1_tts_voice",
+                v.trim().take(160)).apply()
+        }
+    fun resetTtsVoice() {
+        sp.edit().remove("ap1_tts_rate")
+            .remove("ap1_tts_pitch")
+            .remove("ap1_tts_volume")
+            .remove("ap1_tts_voice").apply()
+    }
+
     /** 提醒弹窗开关：默认开（到点全屏/横幅弹窗）；关了只发
      *  普通通知（仍响铃震动），不全屏、不横幅打扰。持久化，
      *  提醒到点时由 postReminderNotification 读。 */
@@ -1709,6 +1735,12 @@ class Store(ctx: Context) {
         set(v) {
             sp.edit().putBoolean("wake_offline_enabled", v).apply()
         }
+
+    /** 唤醒应答：默认开。只喊唤醒词没带指令时先语音答
+     *  「在的，请说」再听指令；关了就只弹胶囊直接听。 */
+    var wakeAckEnabled: Boolean
+        get() = bool("wake_ack", true)
+        set(v) { sp.edit().putBoolean("wake_ack", v).apply() }
 
     /** 唤醒提示音：默认关（用户被提示音连环响折腾过）；
      *  开了离线命中时短响一声，知道它听见了再说指令。 */
@@ -3097,6 +3129,10 @@ class Store(ctx: Context) {
         .put("base", baseUrl).put("model", model)
         .put("voiceModel", voiceModel)
         .put("autoRead", autoRead)
+        .put("ttsRate", ttsRate.toDouble())
+        .put("ttsPitch", ttsPitch.toDouble())
+        .put("ttsVolume", ttsVolume.toDouble())
+        .put("ttsVoiceName", ttsVoiceName)
         .put("keyEnc", str("key_enc", ""))
         // 多模型配置整套带走：密钥只带加密串，绝不带明文
         .put("modelProfiles", JSONArray().apply {
@@ -3688,6 +3724,20 @@ class Store(ctx: Context) {
                     .putString("model", importedCurrent.model)
                     .putString("voice_model", importedCurrent.voiceModel)
                     .putBoolean("auto_read", o.optBoolean("autoRead", true))
+                    .putFloat("ap1_tts_rate",
+                        o.optDouble("ttsRate", 1.15).toFloat()
+                            .let { if (it.isNaN() || it.isInfinite())
+                                1.15f else it.coerceIn(0.7f, 1.8f) })
+                    .putFloat("ap1_tts_pitch",
+                        o.optDouble("ttsPitch", 1.0).toFloat()
+                            .let { if (it.isNaN() || it.isInfinite())
+                                1f else it.coerceIn(0.7f, 1.4f) })
+                    .putFloat("ap1_tts_volume",
+                        o.optDouble("ttsVolume", 1.0).toFloat()
+                            .let { if (it.isNaN() || it.isInfinite())
+                                1f else it.coerceIn(0.2f, 1f) })
+                    .putString("ap1_tts_voice",
+                        o.optString("ttsVoiceName", "").take(160))
                     .putString("history",
                         msgsToJson(importedHistory).toString())
                     // 旧整串不写并清掉：本版以 per-page 文件+名册

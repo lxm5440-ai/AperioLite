@@ -89,6 +89,9 @@ import java.util.concurrent.TimeUnit
 import com.xlm.aperiolite.voice.WakeService
 import com.xlm.aperiolite.voice.HeardText
 import com.xlm.aperiolite.voice.VoiceInput
+import com.xlm.aperiolite.voice.SentenceSpeaker
+import com.xlm.aperiolite.voice.EchoFilter
+import com.xlm.aperiolite.voice.SpokenTape
 import kotlin.math.abs
 import kotlin.math.max
 import kotlin.math.min
@@ -122,6 +125,39 @@ object WakeFollowUpLogic {
             Regex("[\\s，。！？、,.!?~～]"), "")
         return clean in STOP_WORDS
     }
+}
+
+/**
+ * 唤醒窗回答判定（纯逻辑，可单测）：语音问的要语音答，
+ * 打字问的只认自动播报开关；朗读文本剥掉直达标注/生成标记，
+ * 不把系统标注念出来。
+ */
+object WakeAnswerLogic {
+    fun shouldSpeak(voiceSession: Boolean, autoRead: Boolean): Boolean =
+        voiceSession || autoRead
+    fun speechText(answer: String): String = answer
+        .replace(Regex("^【直达执行·[^】]*】\\s*"), "")
+        .replace(Regex("\\n?\\[生成(图片|视频)：[^\\]]+\\]"), "")
+        .trim()
+}
+
+/**
+ * 唤醒应答判定（纯逻辑，可单测）：只喊唤醒词、还没带指令时
+ * 先答一句「在的」再听指令，用户知道它真醒了；喊词带指令
+ * （「小欧小欧现在几点」）直接办事不插话，免得答「在的」
+ * 把指令回答拖慢/叠声。应答轮换说法，不每次一模一样。
+ */
+object WakeAckLogic {
+    private val PHRASES = listOf(
+        "在的，请说", "在呢，你说", "嗯，我在听", "在的，说吧")
+    /** 应答念完才开麦的等待上限：TTS 冷启动/卡住不无限堵着
+     *  不听指令，超限停掉应答直接开麦，不录自己的声音。 */
+    const val MAX_WAIT_MS = 3500L
+    const val POLL_MS = 100L
+    fun phrase(index: Int): String =
+        PHRASES[((index % PHRASES.size) + PHRASES.size) % PHRASES.size]
+    fun shouldAck(hasCommand: Boolean, enabled: Boolean): Boolean =
+        enabled && !hasCommand
 }
 
 /**
@@ -188,6 +224,10 @@ class FloatingDotService : Service() {
     private var wakeContinuous = false
     private var wakeFollowUpListening = false
     private var wakeSilentLeft = 0
+    // 唤醒窗语音回复朗读器：懒建，服务销毁时 shutdown
+    private var wakeSpeaker: SentenceSpeaker? = null
+    // 唤醒应答轮换计数：「在的，请说/在呢，你说…」不每次同句
+    private var wakeAckCount = 0
     private var sending = false
     private var destroyed = false
     // 小 Bixby 底部胶囊窗：倾听时只有底部胶囊，听完向上展开气泡回答
@@ -361,7 +401,7 @@ class FloatingDotService : Service() {
             root?.visibility = View.VISIBLE
             when (intent?.action) {
                 ACTION_WAKE_PANEL -> showWakePanelInternal(pendingWakePartial)
-                ACTION_WAKE_LISTEN -> startListening(wake = true, retry = 2)
+                ACTION_WAKE_LISTEN -> ackThenListenInternal()
                 ACTION_WAKE_FINAL -> {
                     showWakePanelInternal(pendingWakePartial)
                     dispatchWakeFinalInternal(
@@ -1115,6 +1155,7 @@ class FloatingDotService : Service() {
     /** 收起唤醒窗：停听/取消请求、恢复待命，AP 前台就隐藏、后台贴边。 */
     private fun closeWakeSheet() {
         if (mode != Mode.WAKE) return
+        wakeSpeaker?.stop()
         wakeVoiceSession = false
         wakeContinuous = false
         wakeFollowUpListening = false
@@ -1146,6 +1187,7 @@ class FloatingDotService : Service() {
 
     /** ⏸：停听/停响应/停连续对话，窗留着看已听到的，不关窗。 */
     private fun pauseWake() {
+        wakeSpeaker?.stop()
         val wasContinuous = wakeContinuous
         wakeVoiceSession = false
         wakeContinuous = false
@@ -1748,16 +1790,77 @@ class FloatingDotService : Service() {
         handler.removeCallbacks(idleRunnable)
         wakeConfirmRow?.visibility = View.GONE
         wakeChipsRow?.visibility = View.GONE
-        wakeAnswer?.text = ""
+        // 只喊了词还没指令：胶囊先显示「在的，请说」应答
+        // （语音应答在 ackThenListenInternal 念，念完才开麦）；
+        // 已带指令片段就老实显示正在倾听，不假装等指令
+        val ackHint = if (partial.isBlank() &&
+            runCatching { Store(this).wakeAckEnabled }
+                .getOrDefault(true)) "在的，请说…" else "正在倾听..."
+        wakeAnswer?.text = if (ackHint.startsWith("在的")) "在的" else ""
         wakeUserBubble?.text = partial
         wakeInput?.apply {
             setText(partial)
-            hint = "正在倾听..."
+            hint = ackHint
             setSelection(text.length)
         }
         inputView?.setText(partial)
         showWakeSheet(expanded = false)
         refreshWakeCapsuleBtn()
+    }
+
+    /**
+     * 唤醒只喊了词、没带指令：先语音答「在的，请说」再开麦
+     * 听指令（用户 2026-12-17 要求唤醒要有应答）。念完才
+     * startListening，不把自己的应答录成指令；应答期间点
+     * 暂停/收窗/打字发送/新一轮唤醒都会换代次或清状态，
+     * 轮询发现就放弃开麦，不串话。没麦克风权限/没识别服务
+     * 不念应答，直接走 startListening 的明说报错。带指令
+     * 的唤醒不走这里（wakeCommandFinal 直接办事）。
+     */
+    private fun ackThenListenInternal() {
+        val ackOn = runCatching { Store(this).wakeAckEnabled }
+            .getOrDefault(true)
+        val canListen = checkSelfPermission(
+            Manifest.permission.RECORD_AUDIO) ==
+            PackageManager.PERMISSION_GRANTED &&
+            SpeechRecognizer.isRecognitionAvailable(this)
+        if (!WakeAckLogic.shouldAck(hasCommand = false, ackOn) ||
+            !canListen) {
+            startListening(wake = true, retry = 2)
+            return
+        }
+        showWakePanelInternal("")
+        val gen = wakeGen
+        val phrase = WakeAckLogic.phrase(wakeAckCount++)
+        wakeAnswer?.text = phrase
+        wakeInput?.apply { setText(""); hint = phrase + "…" }
+        // 上一轮点过停止会让播报器拒念新句；新一轮唤醒是
+        // 用户主动喊的，先复位停止标记应答才念得出来
+        Stop.reset()
+        val speaker = wakeSpeaker
+            ?: SentenceSpeaker(this).also { wakeSpeaker = it }
+        speaker.stop()
+        speaker.feed(phrase)
+        speaker.flush()
+        val startedAt = System.currentTimeMillis()
+        fun poll() {
+            handler.postDelayed({
+                if (destroyed || gen != wakeGen || mode != Mode.WAKE ||
+                    !wakeMode || !wakeVoiceSession || listening ||
+                    sending) return@postDelayed
+                val waited = System.currentTimeMillis() - startedAt
+                if (speaker.isSpeaking() &&
+                    waited < WakeAckLogic.MAX_WAIT_MS) {
+                    poll()
+                    return@postDelayed
+                }
+                // 超限还没念完（TTS 卡住）：停掉应答再开麦，
+                // 不录自己的声音，也不无限等
+                if (speaker.isSpeaking()) speaker.stop()
+                startListening(wake = true, retry = 2)
+            }, WakeAckLogic.POLL_MS)
+        }
+        poll()
     }
 
     private fun updateWakePartialInternal(text: String) {
@@ -1785,6 +1888,8 @@ class FloatingDotService : Service() {
      * 马上能再喊，不用等抑制期过期。
      */
     private fun dispatchWakeFinalInternal(text: String) {
+        // 新一句进来先停上一句朗读，不叠着念
+        wakeSpeaker?.stop()
         val clean = text.trim()
         wakeMode = false
         val gen = ++wakeGen
@@ -2432,6 +2537,13 @@ class FloatingDotService : Service() {
                 !wakeVoiceSession || mode != Mode.WAKE ||
                 listening || sending || pendingWakeTool != null)
                 return@postDelayed
+            // 还在朗读上一句回答就先等念完再开麦，
+            // 不把自己的声音录进去当指令；暂停/收窗会
+            // stop 朗读并清连续对话，这里自然停轮询
+            if (wakeSpeaker?.isSpeaking() == true) {
+                scheduleFollowUpListen(gen)
+                return@postDelayed
+            }
             startListening(wake = true, retry = 2, followUp = true)
         }, WakeFollowUpLogic.RESTART_DELAY_MS)
     }
@@ -2473,6 +2585,20 @@ class FloatingDotService : Service() {
             "\n（回 Aperio 对话里可直接看）")
         wakeChipsRow?.visibility = View.VISIBLE
         if (mode == Mode.WAKE) showWakeSheet(expanded = true)
+        // 语音问的语音答（自动播报关也读），打字问的只认
+        // 自动播报开关，和主聊天同一规矩；以前唤醒窗只出
+        // 文字不朗读，问完像没回答。续听等念完再开麦
+        val speech = WakeAnswerLogic.speechText(answer)
+        if (speech.isNotBlank() && WakeAnswerLogic.shouldSpeak(
+                wakeVoiceSession,
+                runCatching { Store(this).autoRead }
+                    .getOrDefault(true))) {
+            val speaker = wakeSpeaker
+                ?: SentenceSpeaker(this).also { wakeSpeaker = it }
+            speaker.stop()
+            speaker.feed(speech)
+            speaker.flush()
+        }
         if (wakeSavedGen != gen && userText.isNotBlank()) {
             wakeSavedGen = gen
             runCatching {
@@ -2531,7 +2657,12 @@ class FloatingDotService : Service() {
         wakeMode = wake || confirm
         wakeConfirmListening = confirm
         wakeFollowUpListening = followUp
-        if (wake && !confirm) wakeVoiceSession = true
+        if (wake && !confirm) {
+            wakeVoiceSession = true
+            // 预热播报引擎：应答/回答第一句不用等 TTS 初始化
+            (wakeSpeaker ?: SentenceSpeaker(this)
+                .also { wakeSpeaker = it }).prewarm()
+        }
         wakeRetryLeft = retry
         if (confirm) {
             // 听确认这一句：待命先停，不清待确认、不换代次
@@ -2614,7 +2745,12 @@ class FloatingDotService : Service() {
             wakeConfirmRow?.visibility = View.GONE
             wakeChipsRow?.visibility = View.GONE
             wakeAnswer?.text = ""
-            wakeInput?.apply { setText(""); hint = "正在倾听..." }
+            wakeInput?.apply {
+                setText("")
+                hint = if (runCatching { Store(this@FloatingDotService)
+                        .wakeAckEnabled }.getOrDefault(true))
+                    "在的，请说…" else "正在倾听..."
+            }
             showWakeSheet(expanded = false)
         } else showPanel()
         handler.removeCallbacks(idleRunnable)
@@ -2867,6 +3003,57 @@ class FloatingDotService : Service() {
                 return
             }
         }
+        // 回声过滤（voiceloop 式按新词判定）：唤醒窗听到的
+        // 整句是自己刚念的（应答/上一句回答尾音）就丢掉接着
+        // 听，不当指令发给模型；混着新话只留新话。确认轮
+        // 不过滤（确认/取消短答另有保护，不在这里搅）
+        if (wakeMode && !wakeConfirmListening &&
+            text.isNotEmpty()) {
+            when (val v = EchoFilter.classify(text,
+                SpokenTape.echoReference(
+                    System.currentTimeMillis()))) {
+                is EchoFilter.Verdict.Echo -> {
+                    if (wakeFollowUpListening) {
+                        if (wakeSilentLeft > 0 && wakeContinuous) {
+                            wakeSilentLeft--
+                            wakeInput?.apply {
+                                setText(""); hint = "还在听，接着说…"
+                            }
+                            handler.postDelayed({
+                                if (!destroyed && wakeContinuous &&
+                                    mode == Mode.WAKE && !listening &&
+                                    !sending)
+                                    startListening(wake = true,
+                                        retry = 2, followUp = true)
+                            }, 200L)
+                        } else endWakeContinuous()
+                    } else if (wakeRetryLeft > 0) {
+                        handler.postDelayed({
+                            if (!destroyed && mode == Mode.WAKE &&
+                                !listening && !sending)
+                                startListening(wake = true,
+                                    retry = wakeRetryLeft - 1)
+                        }, 200L)
+                    } else endWakeContinuous(
+                        "刚才是我自己的声音，已忽略。再喊「小欧小欧」接着聊。")
+                    refreshWakeCapsuleBtn()
+                    return
+                }
+                is EchoFilter.Verdict.Novel -> text = v.text
+                else -> Unit
+            }
+            // 「再说一遍」重念播报磁带原句，不绕模型重答
+            if (EchoFilter.isReplayRequest(text)) {
+                val tape = SpokenTape.lastRound(
+                    System.currentTimeMillis())
+                wakeFollowUpListening = false
+                finishWake(wakeGen, text,
+                    if (tape.isEmpty())
+                        "刚才没念过什么，没得重念，你直接问吧。"
+                    else tape.joinToString(""))
+                return
+            }
+        }
         // 唤醒窗里说的长期事实/指令也记，和主界面同一套记忆；
         // 延后批量提取，只入队不堵唤醒回复（开关在提取器里核）
         if (text.isNotEmpty() && !wakeConfirmListening) {
@@ -3045,8 +3232,12 @@ class FloatingDotService : Service() {
     }
 
     private fun setBody(text: String) {
+        // 只写小窗正文，绝不顺手覆盖唤醒窗回答气泡：
+        // 以前续听 startListening 的「说吧，文字会实时
+        // 显示…」经这里把刚答完的时间盖掉，问现在几点
+        // 看着像没回答（2026-12-17 20:01 真机截图）。
+        // 唤醒窗文字一律由 wakeAnswer 显式写入。
         bodyView?.text = text
-        if (mode == Mode.WAKE) wakeAnswer?.text = text
     }
 
     override fun onConfigurationChanged(newConfig: Configuration) {
@@ -3067,6 +3258,7 @@ class FloatingDotService : Service() {
         handler.removeCallbacksAndMessages(null)
         animator?.cancel()
         wakeCall?.cancel(); wakeCall = null
+        wakeSpeaker?.shutdown(); wakeSpeaker = null
         stopListening()
         recognizer?.destroy()
         recognizer = null; recognizerEngine = null
@@ -3145,7 +3337,7 @@ class FloatingDotService : Service() {
                 // 第一次打开 AP 后再喊就没反应
                 inst.handler.post {
                     inst.root?.visibility = View.VISIBLE
-                    inst.startListening(wake = true, retry = 2)
+                    inst.ackThenListenInternal()
                 }
                 return true
             }

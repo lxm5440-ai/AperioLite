@@ -38,6 +38,44 @@ class VoiceLogThrottle(private val intervalMs: Long = 60_000L) {
 
 private val voiceLogThrottle = VoiceLogThrottle()
 
+/**
+ * 播报声音设置（纯逻辑，单测覆盖）：默认语速比系统默认
+ * 快一截（用户真机反馈说话慢），没调过的人直接受益；
+ * 调过的人保留自己的值。语速/音调/音量都夹在听得清的
+ * 范围里，坏值（NaN/无穷）回默认，不把引擎调哑。
+ */
+object TtsVoiceSettings {
+    const val DEFAULT_RATE = 1.15f
+    const val DEFAULT_PITCH = 1.0f
+    const val DEFAULT_VOLUME = 1.0f
+    const val MIN_RATE = 0.7f
+    const val MAX_RATE = 1.8f
+    const val MIN_PITCH = 0.7f
+    const val MAX_PITCH = 1.4f
+    const val MIN_VOLUME = 0.2f
+    const val MAX_VOLUME = 1.0f
+
+    fun rate(v: Float): Float =
+        if (v.isNaN() || v.isInfinite()) DEFAULT_RATE
+        else v.coerceIn(MIN_RATE, MAX_RATE)
+
+    fun pitch(v: Float): Float =
+        if (v.isNaN() || v.isInfinite()) DEFAULT_PITCH
+        else v.coerceIn(MIN_PITCH, MAX_PITCH)
+
+    fun volume(v: Float): Float =
+        if (v.isNaN() || v.isInfinite()) DEFAULT_VOLUME
+        else v.coerceIn(MIN_VOLUME, MAX_VOLUME)
+}
+
+/** 可选声音的一项：name 是引擎内部名（落盘用），
+ *  label 是给人看的（语言+本地/联网）。 */
+data class TtsVoiceOption(
+    val name: String,
+    val label: String,
+    val network: Boolean
+)
+
 /** detail 只许放 reason=/retry= 这类结构化短字段，不放正文。 */
 private fun voiceFailureLog(
     event: String, code: Int?, enginePkg: String?,
@@ -185,15 +223,10 @@ class SentenceSpeaker(ctx: Context) {
         val lang = try {
             engine.setLanguage(Locale.CHINA)
         } catch (_: Exception) { TextToSpeech.LANG_NOT_SUPPORTED }
-        // 朗读语速/音调（朗读设置工具写的，默认 1.0）
-        runCatching {
-            val sp = appCtx.getSharedPreferences(
-                "lite", Context.MODE_PRIVATE)
-            engine.setSpeechRate(
-                sp.getFloat("ap1_tts_rate", 1f).coerceIn(0.5f, 2f))
-            engine.setPitch(
-                sp.getFloat("ap1_tts_pitch", 1f).coerceIn(0.5f, 2f))
-        }
+        // 朗读语速/音调/声音：初始化先套一次，每句开念前
+        // 还会现读再套（applyVoiceSettings），设置页/工具
+        // 改完下一句就生效，不用重启应用等引擎重建
+        applyVoiceSettings(engine)
         // 本机没有中文语音包就不假装能读，界面只看文字
         if (lang == TextToSpeech.LANG_MISSING_DATA ||
             lang == TextToSpeech.LANG_NOT_SUPPORTED) {
@@ -209,10 +242,15 @@ class SentenceSpeaker(ctx: Context) {
             object : android.speech.tts.UtteranceProgressListener() {
                 override fun onStart(id: String?) {
                     if (id == null) return
-                    val len = synchronized(speaking) {
+                    val startedText = synchronized(speaking) {
                         speaking[id]?.started = true
-                        speaking[id]?.text?.length ?: 0
+                        speaking[id]?.text.orEmpty()
                     }
+                    val len = startedText.length
+                    // 真开始念才记进播报磁带（回声过滤/重念用）：
+                    // 排队没轮到的不算已念，用户抢话说中它不误杀
+                    if (len > 0) SpokenTape.noteStarted(
+                        startedText, System.currentTimeMillis())
                     // 真开始播放才起看门狗（按句长给足），
                     // 引擎死掉不回 onDone 时回收，
                     // 通话不会永久不开听
@@ -331,6 +369,9 @@ class SentenceSpeaker(ctx: Context) {
         disarmWatchdog(id)
         val utt = synchronized(speaking) { speaking.remove(id) }
             ?: return
+        // 念完/被停都记结束时刻：尾音回声窗口从这里算
+        if (utt.started) SpokenTape.noteEnded(
+            utt.text, System.currentTimeMillis())
         // stop() 之后迟到的失败回调不重试、不计丢句：
         // 那是用户主动停的，不是引擎丢的
         if (utt.gen != speakGen.get()) return
@@ -345,6 +386,30 @@ class SentenceSpeaker(ctx: Context) {
         armHeadStartWatchdog()
     }
 
+    /**
+     * 预热播报引擎（学 voiceloop prewarm）：通话/唤醒一开始
+     * 就把 TTS 绑好，第一句应答不用等引擎初始化那一截。
+     * 只绑定不出声，失败照常走重试/明说，不假装就绪。
+     */
+    fun prewarm() { ensureTts() }
+
+    /**
+     * 重念最近一轮（播报磁带）：用户说「再说一遍」时原样
+     * 再念，不绕模型重新生成。磁带空/太久以前返回 false，
+     * 调用方明说没得重念，不假装念了。
+     */
+    fun replayLast(): Boolean {
+        val round = SpokenTape.lastRound(
+            System.currentTimeMillis())
+        if (round.isEmpty()) return false
+        ensureTts()
+        if (failed || closed) return false
+        Stop.reset()
+        stop()
+        round.forEach { speak(it) }
+        return true
+    }
+
     /** 界面层可据此明说播报状态，不让用户对着哑巴开关猜。 */
     fun isReady(): Boolean = ready && !closed
     fun isFailed(): Boolean = failed || closed
@@ -357,6 +422,90 @@ class SentenceSpeaker(ctx: Context) {
             "（有 " + droppedPending.get() + " 句排队超限/失败未播报）" else "")
         else -> "语音播报准备中"
     } }
+
+    /**
+     * 把落盘的语速/音调/声音套到引擎上。声音名对不上
+     * （换了引擎/声音包被卸）就退回中文默认声，不哑掉；
+     * 选的声音还在就只在真变了时切换，不每句重设。
+     */
+    private fun applyVoiceSettings(engine: TextToSpeech) {
+        runCatching {
+            val sp = appCtx.getSharedPreferences(
+                "lite", Context.MODE_PRIVATE)
+            engine.setSpeechRate(TtsVoiceSettings.rate(
+                sp.getFloat("ap1_tts_rate",
+                    TtsVoiceSettings.DEFAULT_RATE)))
+            engine.setPitch(TtsVoiceSettings.pitch(
+                sp.getFloat("ap1_tts_pitch",
+                    TtsVoiceSettings.DEFAULT_PITCH)))
+            val wantVoice = sp.getString("ap1_tts_voice", "")
+                .orEmpty()
+            if (wantVoice.isNotBlank() &&
+                engine.voice?.name != wantVoice) {
+                val match = runCatching { engine.voices }
+                    .getOrNull()
+                    ?.firstOrNull { it.name == wantVoice }
+                if (match != null) engine.voice = match
+                else engine.setLanguage(Locale.CHINA)
+            }
+        }
+    }
+
+    private fun currentVolume(): Float = runCatching {
+        val sp = appCtx.getSharedPreferences(
+            "lite", Context.MODE_PRIVATE)
+        TtsVoiceSettings.volume(sp.getFloat("ap1_tts_volume",
+            TtsVoiceSettings.DEFAULT_VOLUME))
+    }.getOrDefault(TtsVoiceSettings.DEFAULT_VOLUME)
+
+    /**
+     * 本机可选声音（中文优先，本地声排联网声前面——
+     * 联网声断网可能念不出来）。引擎还没就绪时返回空，
+     * 界面明说准备中，不编造声音名单。
+     */
+    fun availableVoices(): List<TtsVoiceOption> {
+        ensureTts()
+        val engine = tts ?: return emptyList()
+        if (!ready) return emptyList()
+        return runCatching {
+            engine.voices.orEmpty()
+                .filter { it.locale?.language == "zh" }
+                .sortedWith(compareBy(
+                    { it.isNetworkConnectionRequired },
+                    { it.name }))
+                .map { v ->
+                    val lang = v.locale?.getDisplayName(
+                        Locale.CHINA).orEmpty()
+                        .ifBlank { "中文" }
+                    TtsVoiceOption(
+                        name = v.name,
+                        label = lang + (if (
+                            v.isNetworkConnectionRequired)
+                            " · 联网声" else " · 本地声") +
+                            " · " + v.name.substringAfterLast('-')
+                                .take(12),
+                        network = v.isNetworkConnectionRequired)
+                }
+                .distinctBy { it.name }
+                .take(24)
+        }.getOrDefault(emptyList())
+    }
+
+    /**
+     * 试听当前声音设置：停掉正在念的，用新语速/音调/
+     * 音量/声音念一句。返回给界面明说的话，引擎没就绪
+     * 就排队等就绪念，不假装已经出声。
+     */
+    fun previewVoice(): String {
+        ensureTts()
+        if (failed) return "本机语音播报不可用，" +
+            "缺中文语音包或引擎失败，试听不了"
+        Stop.reset()
+        stop()
+        speak("你好，我是小欧。以后就用这个声音跟你说话。")
+        return if (ready) "正在试听，听听语速和声音合不合适"
+        else "语音引擎准备中，好了会自动试听一句"
+    }
 
     private fun speakNow(
         s: String, retries: Int = 0, gen: Int = speakGen.get()
@@ -386,7 +535,15 @@ class SentenceSpeaker(ctx: Context) {
             return
         }
         try {
-            val r = engine.speak(s, TextToSpeech.QUEUE_ADD, null, id)
+            // 每句开念前现读设置：通话里刚调完语速/声音，
+            // 下一句就按新的念，不等引擎重建
+            applyVoiceSettings(engine)
+            val params = Bundle().apply {
+                putFloat(TextToSpeech.Engine.KEY_PARAM_VOLUME,
+                    currentVolume())
+            }
+            val r = engine.speak(
+                s, TextToSpeech.QUEUE_ADD, params, id)
             if (r == TextToSpeech.ERROR) {
                 finishUtterance(id, retry = true, code = r,
                     reason = "speak_error")

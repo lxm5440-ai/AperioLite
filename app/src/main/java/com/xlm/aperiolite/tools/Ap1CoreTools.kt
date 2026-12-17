@@ -323,25 +323,30 @@ private fun transcribeTool() = Ap1Tool(
     }
 }
 
-/** 朗读语速/音调：SentenceSpeaker 初始化时读 lite 偏好。 */
+/** 朗读语速/音调/音量：SentenceSpeaker 每句现读 lite 偏好。 */
 private fun ttsSettingsTool() = Ap1Tool(
     "朗读设置", "tts_settings",
-    "朗读语速/音调：例「朗读设置 rate 1.2」「朗读设置 pitch 0.9」、" +
-        "「朗读设置 查看」、「朗读设置 恢复默认」。改完下次朗读生效。",
+    "朗读语速/音调/音量：例「朗读设置 rate 1.2」「朗读设置 pitch 0.9」" +
+        "「朗读设置 volume 0.8」、「朗读设置 查看」、「朗读设置 恢复默认」。" +
+        "默认语速 1.15，改完下一句朗读生效；声音选择在设置→通用→说话声音。",
     listOf("朗读设置", "朗读语速"), Risk.SAFE
 ) { ctx, text ->
     val sp = liteSp(ctx)
     val arg = text.trim().removePrefix("朗读设置")
         .removePrefix("朗读语速").trim()
-    fun show() = "语速 " + sp.getFloat("ap1_tts_rate", 1f) +
-        "，音调 " + sp.getFloat("ap1_tts_pitch", 1f)
+    fun show() = "语速 " + sp.getFloat("ap1_tts_rate", 1.15f) +
+        "，音调 " + sp.getFloat("ap1_tts_pitch", 1f) +
+        "，音量 " + sp.getFloat("ap1_tts_volume", 1f)
     when {
         arg.isEmpty() || arg in listOf("show", "查看") ->
             ToolResult(true, show())
         arg in listOf("reset", "恢复默认") -> {
             sp.edit().remove("ap1_tts_rate")
-                .remove("ap1_tts_pitch").commit()
-            ToolResult(true, "已恢复默认（语速 1.0，音调 1.0）")
+                .remove("ap1_tts_pitch")
+                .remove("ap1_tts_volume")
+                .remove("ap1_tts_voice").commit()
+            ToolResult(true,
+                "已恢复默认（语速 1.15，音调 1.0，音量 1.0，系统默认声）")
         }
         else -> {
             val rate = Regex("""rate\s*([0-9.]+)""").find(arg)
@@ -353,18 +358,25 @@ private fun ttsSettingsTool() = Ap1Tool(
                 ?.groupValues?.get(1)?.toFloatOrNull()
             val pitchCn = Regex("""音调\s*([0-9.]+)""").find(arg)
                 ?.groupValues?.get(1)?.toFloatOrNull()
+            val volume = Regex("""volume\s*([0-9.]+)""").find(arg)
+                ?.groupValues?.get(1)?.toFloatOrNull()
+            val volumeCn = Regex("""音量\s*([0-9.]+)""").find(arg)
+                ?.groupValues?.get(1)?.toFloatOrNull()
             val r = rate ?: rateCn
             val p = pitch ?: pitchCn
-            if (r == null && p == null) ToolResult(false,
-                "没看懂，给 rate 1.2 或 pitch 0.9")
+            val v = volume ?: volumeCn
+            if (r == null && p == null && v == null) ToolResult(false,
+                "没看懂，给 rate 1.2、pitch 0.9 或 volume 0.8")
             else {
                 val ed = sp.edit()
                 r?.let { ed.putFloat("ap1_tts_rate",
-                    it.coerceIn(0.5f, 2f)) }
+                    it.coerceIn(0.7f, 1.8f)) }
                 p?.let { ed.putFloat("ap1_tts_pitch",
-                    it.coerceIn(0.5f, 2f)) }
+                    it.coerceIn(0.7f, 1.4f)) }
+                v?.let { ed.putFloat("ap1_tts_volume",
+                    it.coerceIn(0.2f, 1f)) }
                 ed.commit()
-                ToolResult(true, "已设置：" + show() + "，下次朗读生效")
+                ToolResult(true, "已设置：" + show() + "，下一句朗读生效")
             }
         }
     }

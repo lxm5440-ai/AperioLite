@@ -297,9 +297,11 @@ private class SimpleTool(
                     "[？?。！!]?$").matches(head) ||
                 head in listOf("今天星期几", "今天周几", "星期几了")
             "system_status" -> Regex(
-                "^(手机)?(还剩多少电|还有多少电|电量还剩多少|" +
-                    "电量多少|剩余电量|电池电量|存储还剩多少|" +
-                    "内存还剩多少)[？?。！!]?$").matches(head)
+                "^(现在)?(我的)?(手机)?(还剩多少电|还有多少电|" +
+                    "有多少电|电量还剩多少|电量还有多少|" +
+                    "还有多少电量|电量多少|剩余电量|电池电量|" +
+                    "存储还剩多少|内存还剩多少)[？?。！!]?$")
+                .matches(head)
             "web_search" -> Regex(
                 "^(查一下|查查|看看|看一下|搜一下|搜索)?" +
                     "(新闻|热点新闻|今日新闻|今天的新闻)[？?。！!]?$")
@@ -4269,9 +4271,43 @@ object BuiltinPlugins {
                                                     readAloudTts = null
                                             }
                                         })
+                                    // 与通话播报同一套声音设置：
+                                    // 默认语速 1.15，调过就按调的
+                                    val voiceSp = ctx.getSharedPreferences(
+                                        "lite", android.content.Context
+                                            .MODE_PRIVATE)
+                                    runCatching {
+                                        engine?.setSpeechRate(
+                                            voiceSp.getFloat(
+                                                "ap1_tts_rate", 1.15f)
+                                                .coerceIn(0.7f, 1.8f))
+                                        engine?.setPitch(
+                                            voiceSp.getFloat(
+                                                "ap1_tts_pitch", 1f)
+                                                .coerceIn(0.7f, 1.4f))
+                                        val wantVoice = voiceSp.getString(
+                                            "ap1_tts_voice", "").orEmpty()
+                                        if (wantVoice.isNotBlank()) {
+                                            engine?.voices
+                                                ?.firstOrNull {
+                                                    it.name == wantVoice
+                                                }?.let { engine?.voice = it }
+                                        }
+                                    }
+                                    val voiceParams =
+                                        android.os.Bundle().apply {
+                                            putFloat(
+                                                android.speech.tts
+                                                    .TextToSpeech.Engine
+                                                    .KEY_PARAM_VOLUME,
+                                                voiceSp.getFloat(
+                                                    "ap1_tts_volume", 1f)
+                                                    .coerceIn(0.2f, 1f))
+                                        }
                                     val r = engine?.speak(speakText,
                                         android.speech.tts.TextToSpeech
-                                            .QUEUE_FLUSH, null, "ap2-read")
+                                            .QUEUE_FLUSH, voiceParams,
+                                        "ap2-read")
                                     if (r != android.speech.tts.TextToSpeech
                                             .SUCCESS) {
                                         errRef.set("语音引擎拒绝朗读")
