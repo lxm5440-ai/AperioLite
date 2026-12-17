@@ -37,7 +37,12 @@ object SharedHttp {
         "authorization", "proxy-authorization", "cookie",
         "x-goog-api-key", "x-api-key", "api-key",
         "x-auth-token", "x-access-token", "auth-token",
-        "x-ap2-pair-code", "x-ap2-device-token", "x-ap2-queue")
+        "x-ap2-pair-code", "x-ap2-device-token", "x-ap2-queue",
+        // 局域网签名头不是秘密，但跨源重定向带过去只会让对方
+        // 拿到可重放形状的请求头，一并摘/拒（见 LanAuth）
+        "x-ap2-auth-version", "x-ap2-auth-mode", "x-ap2-timestamp",
+        "x-ap2-nonce", "x-ap2-body-sha256", "x-ap2-signature",
+        "x-ap2-signature-alt")
 
     fun isSensitiveHeader(name: String): Boolean =
         name.lowercase() in SENSITIVE_HEADERS

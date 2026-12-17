@@ -4,4 +4,4 @@
     android:recognitionService="com.xlm.aperiolite.ui.CircleRecognitionService"
     android:supportsAssist="true"
     android:supportsLaunchVoiceAssistFromKeyguard="false"
-    android:supportsLocalInteraction="true" />
+    android:supportsLocalInteraction="false" />

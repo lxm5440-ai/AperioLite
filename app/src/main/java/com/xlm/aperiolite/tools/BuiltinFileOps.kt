@@ -6,6 +6,7 @@ import android.net.Uri
 import android.os.Build
 import android.os.Environment
 import android.provider.MediaStore
+import com.xlm.aperiolite.core.ChannelPolicy
 import com.xlm.aperiolite.core.Stop
 import java.io.File
 import java.util.Locale
@@ -33,6 +34,20 @@ private fun extsForText(t: String): Set<String> {
         out += it.groupValues[1]
     }
     return out
+}
+
+/** 文件名是不是这类文件：正常扩展名 + 浏览器重名副本
+ *  「AP2.apk (12)」都算——副本扩展名不在末尾，旧版按
+ *  substringAfterLast 判会把它们全漏掉，用户在文件管理器里
+ *  明明看得到 apk、AP 却报「没有 apk」。 */
+internal fun nameMatchesExts(name: String, exts: Set<String>): Boolean {
+    if (exts.isEmpty()) return true
+    val lower = name.lowercase()
+    return exts.any { ext ->
+        lower.endsWith("." + ext) ||
+            Regex("\\." + Regex.escape(ext) + "\\s*\\(\\d+\\)$")
+                .containsMatchIn(lower)
+    }
 }
 
 internal data class ScanResult(
@@ -93,14 +108,167 @@ internal fun scanStorage(
                     else truncated = true
                 }
             } else if (insideStorageCanon(f, rootCanon) && when {
-                    exts.isNotEmpty() ->
-                        f.name.substringAfterLast('.', "").lowercase() in exts
+                    exts.isNotEmpty() -> nameMatchesExts(f.name, exts)
                     kw.isNotEmpty() -> kw.lowercase() in f.name.lowercase()
                     else -> true
                 }) hits += f
         }
     }
     return ScanResult(hits, truncated, readable)
+}
+
+
+/** shell 单引号转义：路径/关键词拼进命令前必过这里。 */
+internal fun shellQuote(raw: String): String =
+    "'" + raw.replace("'", "'\\''") + "'"
+
+/** 只读 find 命令（根/Shizuku 兜底发现）：含隐藏目录、不限深度，
+ *  只剪掉 Android/data、Android/obb 应用私有目录。
+ *  文件管理器能看到的 apk 多半在隐藏/深层目录或没开全部文件
+ *  访问时 File 扫描看不见的地方，光靠 scanStorage 会报「没有」。 */
+internal fun shellFindCommand(
+    scopePath: String, exts: Set<String>, kw: String, maxHits: Int
+): String {
+    val pats = when {
+        exts.isNotEmpty() -> exts.flatMap { ext ->
+            listOf("-iname " + shellQuote("*." + ext),
+                "-iname " + shellQuote("*." + ext + " (*)"))
+        }
+        kw.isNotEmpty() -> listOf("-iname " + shellQuote(
+            "*" + kw.replace("\\", "\\\\").replace("*", "\\*")
+                .replace("?", "\\?").replace("[", "\\[") + "*"))
+        else -> emptyList()
+    }
+    val match = if (pats.isEmpty()) "-type f"
+        else "-type f \\( " + pats.joinToString(" -o ") + " \\)"
+    return "find " + shellQuote(scopePath) +
+        " \\( -path '*/Android/data' -o -path '*/Android/obb' \\)" +
+        " -prune -o " + match + " -print 2>/dev/null | head -n " +
+        (maxHits + 1)
+}
+
+/** 发现结果过滤：必须真在 scope 内、不进应用私有目录、名字对得上。 */
+private fun discoveredFile(
+    path: String, scopeCanon: File, rootCanon: File,
+    exts: Set<String>, kw: String
+): File? {
+    val f = File(path.trim())
+    if (f.name.isEmpty()) return null
+    val canon = runCatching { f.canonicalFile }.getOrNull() ?: return null
+    if (canon.path != scopeCanon.path &&
+        !canon.path.startsWith(scopeCanon.path + "/")) return null
+    if (!insideStorageCanon(canon, rootCanon)) return null
+    if (exts.isNotEmpty() && !nameMatchesExts(canon.name, exts))
+        return null
+    if (exts.isEmpty() && kw.isNotEmpty() &&
+        kw.lowercase() !in canon.name.lowercase()) return null
+    return canon
+}
+
+/** 系统媒体索引里找：文件管理器「安装包」分类走的就是这类索引，
+ *  隐藏目录/深层目录里的 apk 也在里面。查不到不报错，返回空。 */
+private fun mediaStoreDiscover(
+    ctx: Context, scopeCanon: File, rootCanon: File,
+    exts: Set<String>, kw: String, maxHits: Int
+): List<File> {
+    val out = mutableListOf<File>()
+    runCatching {
+        val clauses = mutableListOf<String>()
+        val args = mutableListOf<String>()
+        if (exts.isNotEmpty()) {
+            for (ext in exts) {
+                clauses += MediaStore.MediaColumns.DISPLAY_NAME +
+                    " LIKE ?"
+                args += "%." + ext
+                clauses += MediaStore.MediaColumns.DISPLAY_NAME +
+                    " LIKE ?"
+                args += "%." + ext + " (%"
+            }
+            if ("apk" in exts) {
+                clauses += MediaStore.MediaColumns.MIME_TYPE + "=?"
+                args += "application/vnd.android.package-archive"
+            }
+        } else if (kw.isNotEmpty()) {
+            clauses += MediaStore.MediaColumns.DISPLAY_NAME + " LIKE ?"
+            args += "%" + kw.replace("%", "\\%")
+                .replace("_", "\\_") + "%"
+        }
+        val selection = if (clauses.isEmpty()) null
+            else clauses.joinToString(" OR ") { "(" + it + ")" }
+        ctx.contentResolver.query(
+            MediaStore.Files.getContentUri("external"),
+            arrayOf(MediaStore.MediaColumns.DATA),
+            selection, args.toTypedArray(), null)?.use { c ->
+            val col = c.getColumnIndex(MediaStore.MediaColumns.DATA)
+            if (col >= 0) while (c.moveToNext() &&
+                out.size <= maxHits) {
+                if (Stop.shouldAbort()) break
+                val path = c.getString(col) ?: continue
+                discoveredFile(path, scopeCanon, rootCanon, exts, kw)
+                    ?.let { out += it }
+            }
+        }
+    }
+    return out
+}
+
+/**
+ * 三路合并发现（找文件/删文件共用，列得出的就删得掉）：
+ * ① File 扫描 ② 系统媒体索引 ③ 已授权根/Shizuku 只读 find。
+ * 旧版只有①：没开全部文件访问时扫描几乎看不见别人下载的
+ * apk、隐藏/深层目录又被跳过，0.2 秒就报「没有 apk」。
+ * 没开全部文件访问、又没有 shell 通道时，扫不全就标 truncated，
+ * 绝不把「看不见」报成「没有」。
+ */
+internal fun discoverFiles(
+    ctx: Context?, scope: File, exts: Set<String>, kw: String,
+    maxHits: Int = 300, timeoutMs: Long = 15000
+): ScanResult {
+    val base = scanStorage(scope, exts, kw, maxHits, timeoutMs)
+    val root = storageRoot() ?: return base
+    val rootCanon = runCatching { root.canonicalFile }.getOrNull()
+        ?: return base
+    val scopeCanon = runCatching { scope.canonicalFile }.getOrNull()
+        ?: return base
+    val byPath = LinkedHashMap<String, File>()
+    base.files.forEach { byPath[it.absolutePath] = it }
+    var truncated = base.truncated
+    if (ctx != null && byPath.size <= maxHits) {
+        mediaStoreDiscover(ctx, scopeCanon, rootCanon, exts, kw,
+            maxHits).forEach { byPath.putIfAbsent(it.absolutePath, it) }
+    }
+    // shell 只读 find：已授权才走；以前授权过根的静默恢复一次
+    var shellOk = false
+    if (ctx != null && !Stop.shouldAbort()) {
+        if (ChannelPolicy.bestShellChannel() == null)
+            ChannelPolicy.tryRestoreRoot(ctx)
+        if (ChannelPolicy.bestShellChannel() != null) {
+            val cmd = shellFindCommand(
+                scopeCanon.absolutePath, exts, kw, maxHits)
+            val got = ChannelPolicy.runShellBytes(
+                cmd, timeoutSec = 20, retryOnEmpty = true)
+            if (got != null) {
+                shellOk = true
+                val lines = String(got.second, Charsets.UTF_8)
+                    .lines().filter { it.isNotBlank() }
+                if (lines.size > maxHits) truncated = true
+                lines.take(maxHits).forEach { line ->
+                    discoveredFile(line, scopeCanon, rootCanon,
+                        exts, kw)?.let {
+                        byPath.putIfAbsent(it.absolutePath, it) }
+                }
+            }
+        }
+    }
+    val allFiles = Build.VERSION.SDK_INT < 30 ||
+        Environment.isExternalStorageManager()
+    // 媒体索引+File 扫描都可能漏（没全部文件访问时尤其），
+    // 没有 shell 兜底扫全时不能断言「没有」
+    if (!shellOk && !allFiles) truncated = true
+    if (byPath.size > maxHits) truncated = true
+    return ScanResult(
+        byPath.values.take(maxHits), truncated,
+        base.readable || byPath.isNotEmpty() || shellOk)
 }
 
 internal fun fmtFileSize(bytes: Long): String {
@@ -171,8 +339,9 @@ internal fun pathsInText(t: String): List<String> =
         .filter { it.length > 1 }.toList()
 
 /** 按名字在存储里找文件（精确名优先，其次包含），找不到返回空。 */
-private fun findByName(name: String, scope: File): ScanResult {
-    val r = scanStorage(scope, emptySet(), name, maxHits = 200)
+private fun findByName(
+    ctx: Context?, name: String, scope: File): ScanResult {
+    val r = discoverFiles(ctx, scope, emptySet(), name, maxHits = 200)
     val exact = r.files.filter { it.name.equals(name, ignoreCase = true) }
     // truncated/readable 一起带回：没扫完时「没找到」不能报成「没有」
     return ScanResult(if (exact.isNotEmpty()) exact else r.files,
@@ -242,6 +411,71 @@ internal fun deleteOneFile(ctx: Context, f: File): Boolean {
     return ok
 }
 
+
+internal data class DeleteOutcome(
+    val done: Int, val freed: Long,
+    val failed: List<File>, val stopped: Boolean)
+
+/**
+ * 批量真删并逐个核实：先 File.delete，删不掉的（没全部文件
+ * 访问、文件是别的的应用下载的）再走已授权根/Shizuku 批量 rm，
+ * 删完用 shell 回查还剩哪些——只认核实没了的，不假报已删。
+ * 发现得到却删不掉，正是「文件管理器里有、AP 删不了」的后半截。
+ */
+internal fun deleteFilesVerified(
+    ctx: Context, hits: List<File>): DeleteOutcome {
+    val sizes = hits.associateWith { it.length() }
+    var done = 0; var freed = 0L; var stopped = false
+    val remaining = mutableListOf<File>()
+    for (f in hits) {
+        if (Stop.shouldAbort()) { stopped = true; remaining += f; continue }
+        if (deleteOneFile(ctx, f)) { done++; freed += sizes[f] ?: 0L }
+        else remaining += f
+    }
+    if (remaining.isEmpty() || stopped)
+        return DeleteOutcome(done, freed, remaining, stopped)
+    if (ChannelPolicy.bestShellChannel() == null)
+        ChannelPolicy.tryRestoreRoot(ctx)
+    if (ChannelPolicy.bestShellChannel() == null)
+        return DeleteOutcome(done, freed, remaining, stopped)
+    val stillThere = mutableSetOf<String>()
+    var shellVerified = true
+    for (chunk in remaining.chunked(50)) {
+        if (Stop.shouldAbort()) { stopped = true; shellVerified = false; break }
+        val quoted = chunk.joinToString(" ") {
+            shellQuote(it.absolutePath) }
+        ChannelPolicy.runShell("rm -f -- " + quoted)
+        val (ok, out) = ChannelPolicy.runShell(
+            "for p in " + quoted +
+                "; do [ -e \"\$p\" ] && printf '%s\\n' \"\$p\"; done; true")
+        if (!ok && out.isNotBlank() &&
+            chunk.none { it.absolutePath in out }) {
+            // 回查本身失败：不能断言删没了，整批算未核实
+            shellVerified = false
+            chunk.forEach { stillThere += it.absolutePath }
+        } else {
+            out.lines().map { it.trim() }.filter { it.isNotEmpty() }
+                .forEach { stillThere += it }
+        }
+    }
+    if (!shellVerified && stillThere.isEmpty())
+        remaining.forEach { stillThere += it.absolutePath }
+    val failed = mutableListOf<File>()
+    for (f in remaining) {
+        if (f.absolutePath in stillThere) failed += f
+        else {
+            done++; freed += sizes[f] ?: 0L
+            runCatching {
+                ctx.contentResolver.delete(
+                    MediaStore.Files.getContentUri("external"),
+                    MediaStore.MediaColumns.DATA + "=?",
+                    arrayOf(f.absolutePath))
+            }
+        }
+    }
+    return DeleteOutcome(done, freed, failed, stopped)
+}
+
 private val protectedTopDirs = setOf(
     "Download", "DCIM", "Pictures", "Movies", "Music", "Documents",
     "Android", "Alarms", "Notifications", "Podcasts", "Ringtones")
@@ -249,8 +483,10 @@ private val protectedTopDirs = setOf(
 /** 删文件主逻辑：路径 / 指定文件名 / 按类型批量 / 按名字关键词。 */
 internal fun runDeleteFiles(ctx: Context, t: String): ToolResult {
     val root = storageRoot()
-    if (root == null || !root.canRead()) return ToolResult(false,
-        "读不了手机存储：去设置→权限开「文件访问」再试，未删除")
+        ?: return ToolResult(false, "读不了手机存储，未删除")
+    // 没开全部文件访问时 root.canRead() 也可能为真却看不见别人
+    // 下载的 apk——不靠它判生死，discoverFiles 三路合并找，
+    // 找不全会明说没扫完，不假报「没有」
     val scope = if ("下载" in t) (downloadDir() ?: root) else root
     val scopeLabel = if ("下载" in t) "下载目录" else "手机存储"
 
@@ -270,7 +506,7 @@ internal fun runDeleteFiles(ctx: Context, t: String): ToolResult {
                     "不能确定有没有副本")
             listed.filter { it.isFile }
         } else {
-            val r = scanStorage(scope, emptySet(), "",
+            val r = discoverFiles(ctx, scope, emptySet(), "",
                 maxHits = 2000, timeoutMs = 15000)
             if (!r.readable) return ToolResult(false,
                 "读不了" + scopeLabel + "：去设置→权限开「文件访问」再试，未删除")
@@ -289,15 +525,11 @@ internal fun runDeleteFiles(ctx: Context, t: String): ToolResult {
         else ToolResult(true,
             scopeLabel + "里没有" +
                 (if (prefix != null) "「" + prefix + "」开头的" else "") +
-                "带序号副本（隐藏目录和应用私有目录没扫），未删除任何文件")
-        var done = 0; var freed = 0L; val failed = mutableListOf<String>()
-        var stopped = false
-        for (f in hits) {
-            if (Stop.shouldAbort()) { stopped = true; break }
-            val size = f.length()
-            if (deleteOneFile(ctx, f)) { done++; freed += size }
-            else failed += f.name
-        }
+                "带序号副本（应用私有目录没扫），未删除任何文件")
+        val outcome = deleteFilesVerified(ctx, hits)
+        val done = outcome.done; val freed = outcome.freed
+        val stopped = outcome.stopped
+        val failed = outcome.failed.map { it.name }
         return ToolResult(failed.isEmpty() && !scanTruncated && !stopped,
             (when {
                 stopped -> "已停止，只删了 " + done + "/" + hits.size +
@@ -394,7 +626,7 @@ internal fun runDeleteFiles(ctx: Context, t: String): ToolResult {
     val explicitAll = listOf("全部", "所有", "都删", "全删")
         .any { it in t }
     if (fileName != null) {
-        val found = findByName(fileName, scope)
+        val found = findByName(ctx, fileName, scope)
         val exact = found.files.filter {
             it.name.equals(fileName, ignoreCase = true) }
         if (exact.isEmpty()) return ToolResult(false,
@@ -407,7 +639,7 @@ internal fun runDeleteFiles(ctx: Context, t: String): ToolResult {
                     found.files.take(5).joinToString("、") { it.name } +
                     "，没敢删；说完整名字或路径再删，未删除"
             else scopeLabel + "里没找到「" + fileName +
-                "」（隐藏目录和应用私有目录没扫），未删除")
+                "」（应用私有目录没扫），未删除")
         if (exact.size > 1 && !explicitAll) return ToolResult(false,
             "有 " + exact.size + " 个同名文件「" + fileName + "」：" +
                 exact.take(5).joinToString("、") { relPath(it) } +
@@ -415,14 +647,10 @@ internal fun runDeleteFiles(ctx: Context, t: String): ToolResult {
                 "，分不清删哪个，未删除；说路径删一个，" +
                 "或说「删除全部" + fileName + "」全删")
         val hits = exact
-        var done = 0; var freed = 0L; val failed = mutableListOf<String>()
-        var stopped = false
-        for (f in hits) {
-            if (Stop.shouldAbort()) { stopped = true; break }
-            val size = f.length()
-            if (deleteOneFile(ctx, f)) { done++; freed += size }
-            else failed += relPath(f)
-        }
+        val outcome = deleteFilesVerified(ctx, hits)
+        val done = outcome.done; val freed = outcome.freed
+        val stopped = outcome.stopped
+        val failed = outcome.failed.map { relPath(it) }
         return ToolResult(
             failed.isEmpty() && !found.truncated && !stopped,
             (when {
@@ -444,7 +672,7 @@ internal fun runDeleteFiles(ctx: Context, t: String): ToolResult {
 
     // 3) 按类型批量：「删除下载目录里全部apk安装包」走这里
     if (exts.isNotEmpty()) {
-        val r = scanStorage(scope, exts, "", maxHits = 2000,
+        val r = discoverFiles(ctx, scope, exts, "", maxHits = 2000,
             timeoutMs = 15000)
         if (!r.readable) return ToolResult(false,
             "读不了" + scopeLabel + "：去设置→权限开「文件访问」再试，未删除")
@@ -453,15 +681,11 @@ internal fun runDeleteFiles(ctx: Context, t: String): ToolResult {
                 exts.joinToString("/") + " 文件，未删除。再说一次继续扫")
         else ToolResult(true,
             scopeLabel + "里没有 " + exts.joinToString("/") +
-                " 文件（隐藏目录和应用私有目录没扫），没什么可删的")
-        var done = 0; var freed = 0L; val failed = mutableListOf<String>()
-        var stopped = false
-        for (f in r.files) {
-            if (Stop.shouldAbort()) { stopped = true; break }
-            val size = f.length()
-            if (deleteOneFile(ctx, f)) { done++; freed += size }
-            else failed += f.name
-        }
+                " 文件（应用私有目录没扫），没什么可删的")
+        val outcome = deleteFilesVerified(ctx, r.files)
+        val done = outcome.done; val freed = outcome.freed
+        val stopped = outcome.stopped
+        val failed = outcome.failed.map { it.name }
         return ToolResult(failed.isEmpty() && !r.truncated && !stopped,
             (when {
                 stopped -> "已停止，只删了 " + done + "/" +
@@ -492,14 +716,14 @@ internal fun runDeleteFiles(ctx: Context, t: String): ToolResult {
         kw = kw.replace(w, "")
     kw = kw.trim().trim('：', ':', '，', ',', ' ', '「', '」')
     if (kw.length >= 2) {
-        val found = findByName(kw, scope)
+        val found = findByName(ctx, kw, scope)
         val hits = found.files
         if (hits.isEmpty()) return ToolResult(false,
             if (!found.readable || found.truncated)
                 "没扫完" + scopeLabel + "（读不了或文件太多），" +
                     "不能确定有没有带「" + kw + "」的文件，未删除"
             else scopeLabel + "里没找到带「" + kw +
-                "」的文件（隐藏目录和应用私有目录没扫），未删除")
+                "」的文件（应用私有目录没扫），未删除")
         // 多命中不猜：没说全部就列出来，未删除
         if (hits.size > 1 && listOf("全部", "所有").none { it in t })
             return ToolResult(false,
@@ -510,14 +734,10 @@ internal fun runDeleteFiles(ctx: Context, t: String): ToolResult {
                     (if (hits.size > 5) " 等" else "") +
                     "，分不清删哪个，未删除；说完整名字/路径删一个，" +
                     "或说「全部删除带" + kw + "的文件」全删")
-        var done = 0; var freed = 0L; val failed = mutableListOf<String>()
-        var stopped = false
-        for (f in hits) {
-            if (Stop.shouldAbort()) { stopped = true; break }
-            val size = f.length()
-            if (deleteOneFile(ctx, f)) { done++; freed += size }
-            else failed += f.name
-        }
+        val outcome = deleteFilesVerified(ctx, hits)
+        val done = outcome.done; val freed = outcome.freed
+        val stopped = outcome.stopped
+        val failed = outcome.failed.map { it.name }
         return ToolResult(
             failed.isEmpty() && !found.truncated && !stopped,
             (when {
@@ -560,7 +780,7 @@ internal fun dirWordInText(t: String): File? {
 }
 
 /** 从一句话定位一个已有文件：先路径，后文件名搜索。 */
-internal fun locateFileScan(t: String): ScanResult {
+internal fun locateFileScan(t: String, ctx: Context? = null): ScanResult {
     for (p in pathsInText(t)) {
         val f = resolveStoragePath(p)
         if (f != null && f.exists())
@@ -570,7 +790,7 @@ internal fun locateFileScan(t: String): ScanResult {
         .find(t)?.value ?: return ScanResult(emptyList(), false, true)
     val root = storageRoot()
         ?: return ScanResult(emptyList(), false, false)
-    val found = findByName(name, root)
+    val found = findByName(ctx, name, root)
     // 多同名全带回，调用方明说分不清，不猜第一个
     return ScanResult(found.files, found.truncated, found.readable)
 }

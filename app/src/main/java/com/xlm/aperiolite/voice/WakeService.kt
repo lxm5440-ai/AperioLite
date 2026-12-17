@@ -749,10 +749,12 @@ class WakeService : Service() {
                     AudioRecord(src, rate,
                         AudioFormat.CHANNEL_IN_MONO,
                         AudioFormat.ENCODING_PCM_16BIT,
-                        // 缓冲别太大：旧版 16000 字节=0.5 秒音频，
-                        // 线程稍有卡顿就会读到过期声音，触发时唤醒词
-                        // 已经说完，确认识别只能听到尾巴。约 200ms 够用
-                        maxOf(minBuf, 6400)).also {
+                        // 缓冲约 400ms：离线模型按 chunk 解码、
+                        // 线程偶尔被系统调度卡一下时，200ms 缓冲
+                        // 会溢出丢帧，唤醒词中间缺一块就再也判不
+                        // 出来；400ms 够吸收卡顿，又不至于读到
+                        // 太过期的声音把触发拖慢
+                        maxOf(minBuf * 2, 12800)).also {
                         if (it.state != AudioRecord.STATE_INITIALIZED) {
                             runCatching { it.release() }
                             AudioSourceMemory.recordBad(
@@ -903,7 +905,9 @@ class WakeService : Service() {
                             WakeVad.speechProbability(
                                 gateFrame, gateThreshold),
                             gateFrame.rms,
-                            System.currentTimeMillis())
+                            System.currentTimeMillis(),
+                            sensitivity = sensLevel,
+                            gateThreshold = gateThreshold)
                         var hit: String? = null
                         when (decision) {
                             WakeVad.Gate.Decision.SKIP -> preRoll.push(buf, n)

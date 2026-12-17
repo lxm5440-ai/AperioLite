@@ -32,6 +32,7 @@ object LogRedact {
         Regex("\\bgithub_pat_[A-Za-z0-9_]{8,}") to "[已隐藏]",
         Regex("\\bAQ\\.[A-Za-z0-9_-]{8,}") to "[已隐藏]",
         Regex("\\bAIza[A-Za-z0-9_-]{8,}") to "[已隐藏]",
+        Regex("\\btvly-[A-Za-z0-9_-]{8,}") to "[已隐藏]",
         // JWT 三段式
         Regex("\\beyJ[A-Za-z0-9_-]{8,}\\.[A-Za-z0-9_-]{8,}" +
             "\\.[A-Za-z0-9_-]{4,}") to "[已隐藏]",

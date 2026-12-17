@@ -192,6 +192,22 @@ class ReviewFixTest {
         assertFalse(FakeToolCallGuard.looksLike(
             "不是只有 4 个，核心和插件工具都能调用",
             "检查所有工具插件"))
+        // 真机截图：模型说生图/视频工具没挂进来，必须拦并纠正
+        val falseMedia = "可以，生图能办。但按我当前接到的这份" +
+            "接口清单，视频生成这条线路没挂进来——我没有可用的" +
+            "视频生成工具，所以视频做不了，不骗你。"
+        assertTrue(FakeToolCallGuard.hasFalseMediaScope(falseMedia))
+        assertTrue(FakeToolCallGuard.looksLike(falseMedia, "生成视频"))
+        assertTrue(FakeToolCallGuard.replacementFor(falseMedia)
+            .contains("generate_video"))
+        assertTrue(FakeToolCallGuard.sanitizeAssistantHistory(falseMedia)
+            .contains("同一份清单"))
+        // 没配好模型/额度是真话，不当假分层拦
+        assertFalse(FakeToolCallGuard.hasFalseMediaScope(
+            "还没配好生图模型，配好就能生成图片"))
+        // 没调工具声称图已生成，假完成拦截
+        assertTrue(FakeToolCallGuard.looksLike(
+            "图片已生成好了，在相册里", "来个蜡笔小新带墨镜啊"))
         // 幻觉名归一：前缀/驼峰/连字符/中文名/别名；真对不上不冒充
         assertEquals("screen",
             normalizeModelToolName(tools, "functions.readScreen"))
@@ -205,6 +221,25 @@ class ReviewFixTest {
         assertEquals("capability_list",
             toolFromModelCall(tools, "weather_magic", "{}",
                 "你有什么功能")?.first?.nameEn)
+    }
+
+    @Test fun stopMarkerNotFedBackToModel() {
+        // 真机截图：历史里系统写的「已停止」原样喂回 glm-4-flash，
+        // 它照着学、之后每句只回已停止。清洗后不能再带停止标记。
+        assertTrue(FakeToolCallGuard.isStopOnlyReply("已停止"))
+        assertTrue(FakeToolCallGuard.isStopOnlyReply("已停止。"))
+        assertFalse(FakeToolCallGuard.isStopOnlyReply("任务已停止，原因是超时"))
+        assertEquals("（上一条没有回复完。）",
+            FakeToolCallGuard.sanitizeAssistantHistory("已停止"))
+        assertEquals("答了一半",
+            FakeToolCallGuard.sanitizeAssistantHistory("答了一半\n（已停止）"))
+        assertEquals("答了一半",
+            FakeToolCallGuard.sanitizeAssistantHistory(
+                "答了一半\n（你中途补充，已合并处理）"))
+        val out = historyForModel(listOf(
+            Msg("user", "在吗"), Msg("assistant", "已停止"),
+            Msg("user", "??")), maxMsgs = 30, maxChars = 100_000)
+        assertTrue(out.none { it.text.trim() == "已停止" })
     }
 
     @Test fun fakeDirectLabelBlockedAndContextualDelete() {

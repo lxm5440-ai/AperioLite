@@ -72,6 +72,43 @@ class OfflineWakeTest {
     }
 
     @Test
+    fun vadGateSensitivityAndFailOpen() {
+        // 高灵敏度：小声（rms 70、概率 0.30）也开门，
+        // 中档同条件不开——灵敏度对把关门真生效
+        val high = WakeVad.Gate()
+        assertTrue(high.feed(0.30, 70.0, 0L, sensitivity = 2) ==
+            WakeVad.Gate.Decision.OPEN_FLUSH)
+        val mid = WakeVad.Gate()
+        assertTrue(mid.feed(0.30, 70.0, 0L, sensitivity = 1) ==
+            WakeVad.Gate.Decision.SKIP)
+        // fail-open：概率没过线但持续够响 5 帧（100ms），
+        // 第 5 帧开门给模型判，不让手写特征一票否决真喊
+        val g = WakeVad.Gate()
+        var decision = WakeVad.Gate.Decision.SKIP
+        for (i in 0 until 5) {
+            decision = g.feed(0.20, 300.0, i * 20L,
+                sensitivity = 1, gateThreshold = 160.0)
+            if (i < 4) assertTrue(decision ==
+                WakeVad.Gate.Decision.SKIP)
+        }
+        assertTrue(decision == WakeVad.Gate.Decision.OPEN_FLUSH)
+        // 单帧敲击（够响但只一帧）撑不满，不开门
+        val knock = WakeVad.Gate()
+        assertTrue(knock.feed(0.20, 900.0, 0L,
+            sensitivity = 1, gateThreshold = 160.0) ==
+            WakeVad.Gate.Decision.SKIP)
+        assertTrue(knock.feed(0.0, 30.0, 20L) ==
+            WakeVad.Gate.Decision.SKIP)
+    }
+
+    @Test
+    fun overlappingKeywordsUseOfficialTrailingBlanks() {
+        // 「小欧」是长形前缀，三词互相重叠：官方建议
+        // num_trailing_blanks 加大到 8，别改回小值抢先触发
+        assertTrue(OfflineWake.NUM_TRAILING_BLANKS == 8)
+    }
+
+    @Test
     fun preRollRingKeepsNewestInOrder() {
         val ring = WakeVad.PreRollRing(3)
         for (i in 1..5) ring.push(shortArrayOf(i.toShort()), 1)

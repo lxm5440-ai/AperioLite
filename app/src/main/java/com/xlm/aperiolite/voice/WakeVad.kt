@@ -237,19 +237,44 @@ object WakeVad {
      * 不被门控吃掉；人声停后留 900ms 尾巴继续喂真帧，
      * 给模型词后空白确认的时间（连喊指令也不截断）；
      * 尾巴过完关门并清流，远隔的两段声音不拼成唤醒词。
-     * 门槛故意放宽（概率 0.35、rms 90）：把关只挡静默，
-     * 真假唤醒词仍由模型判，宁可多喂不可装聋。
+     * 门槛故意放宽且跟灵敏度走：把关只挡静默，真假唤醒词
+     * 仍由模型判，宁可多喂不可装聋。另有 fail-open（故障
+     * 放行）：持续约 100ms 够响、特征又不完全不像人声时，
+     * 就算概率没过线也开门补喂——手写 DSP 特征在某些
+     * 麦克风/ROM 上会系统性偏科，不能让它一票否决模型，
+     * 把真喊挡在模型外面（这正是「喊了没反应」最难查的
+     * 一类）。电视/音乐持续声会因此多喂模型，误唤醒仍由
+     * KWS 阈值把关，代价只是多耗一点电。
      */
     class Gate {
         enum class Decision { SKIP, OPEN_FLUSH, FEED, CLOSE_RESET }
         private var open = false
         private var lastSpeechAt = 0L
+        private var loudishFrames = 0
         val isOpen: Boolean get() = open
 
         fun feed(probability: Double, rms: Double,
-                 nowMs: Long): Decision {
-            val speech = probability >= 0.35 && rms >= 90.0
-            if (speech) {
+                 nowMs: Long, sensitivity: Int = 1,
+                 gateThreshold: Double = 160.0): Decision {
+            val probabilityNeed = when (sensitivity) {
+                0 -> 0.45
+                2 -> 0.25
+                else -> 0.35
+            }
+            val rmsNeed = when (sensitivity) {
+                0 -> 110.0
+                2 -> 60.0
+                else -> 90.0
+            }
+            val speech = probability >= probabilityNeed &&
+                rms >= rmsNeed
+            // fail-open：够响且持续、特征没差到离谱，就放行
+            // 给模型判。单帧敲击撑不满 5 帧，不会因此常开门。
+            val loudish = !speech && probability >= 0.18 &&
+                rms >= maxOf(rmsNeed * 1.8, gateThreshold * 0.75)
+            loudishFrames = if (loudish) loudishFrames + 1 else 0
+            if (speech || loudishFrames >= FAIL_OPEN_FRAMES) {
+                loudishFrames = 0
                 lastSpeechAt = nowMs
                 if (!open) {
                     open = true
@@ -269,10 +294,13 @@ object WakeVad {
         fun reset() {
             open = false
             lastSpeechAt = 0L
+            loudishFrames = 0
         }
 
         private companion object {
             const val HANGOVER_MS = 900L
+            // 5 帧 × 20ms = 100ms 持续够响才 fail-open
+            const val FAIL_OPEN_FRAMES = 5
         }
     }
 

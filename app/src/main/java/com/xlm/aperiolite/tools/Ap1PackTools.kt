@@ -1,0 +1,1981 @@
+package com.xlm.aperiolite.tools
+
+import android.content.Context
+import android.os.Environment
+import com.xlm.aperiolite.core.AppExecutors
+import com.xlm.aperiolite.core.FileTextExtractor
+import com.xlm.aperiolite.core.OneShotChat
+import com.xlm.aperiolite.core.OneShotException
+import com.xlm.aperiolite.core.Plugin
+import com.xlm.aperiolite.core.PluginManifest
+import com.xlm.aperiolite.core.SharedHttp
+import com.xlm.aperiolite.core.Stop
+import com.xlm.aperiolite.data.HostGuard
+import com.xlm.aperiolite.data.MemoryItem
+import com.xlm.aperiolite.data.SecretStore
+import com.xlm.aperiolite.data.Store
+import okhttp3.MediaType.Companion.toMediaType
+import okhttp3.Request
+import okhttp3.RequestBody.Companion.toRequestBody
+import org.json.JSONArray
+import org.json.JSONObject
+import java.io.File
+import java.net.InetAddress
+import java.net.URLEncoder
+import java.security.MessageDigest
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
+import java.util.concurrent.Callable
+import java.util.concurrent.TimeUnit
+
+/**
+ * AP1 功能打包进 AP2（本地补齐批）：Skill / 世界书式知识条目 /
+ * 目标模式 / 计划模式 / 编程套装 / 上下文限层 / MCP 客户端 /
+ * 子代理 / 问另一个模型 / 模型侧记忆 / 对话管理 / 变更审阅 /
+ * 通用 HTTP / 搜索源扩展 / 学术检索 / Office 读取。
+ *
+ * 全部真代码、真落盘、真回读核实；不做空架子。
+ * 已定不回来的（闹钟/天气/口腔/Tailscale/角色卡本体）不在这里复活：
+ * 世界书只保留「关键词→知识条目注入」这一实用部分，不做角色扮演。
+ */
+internal class Ap1Tool(
+    override val name: String, override val nameEn: String,
+    override val description: String, private val keys: List<String>,
+    override val risk: Risk = Risk.CONFIRM,
+    private val contentBody: Boolean = false,
+    private val action: (Context, String) -> ToolResult
+) : Tool {
+    override val paramsSchema =
+        """{"type":"object","properties":{"text":{"type":"string","description":"完整指令原文，带清对象和参数，如「设定目标 把AP2唤醒修好」「添加知识条目 关键词：内容」；不要只填英文动作词"}},"required":["text"]}"""
+
+    override fun match(text: String): Boolean {
+        val s = text.trim()
+        if (s.isEmpty() || s.length > 20000) return false
+        val head = s.removePrefix("请帮我").removePrefix("帮我")
+            .removePrefix("麻烦你").removePrefix("请").trim()
+        if (listOf("不要", "别", "不用", "无需", "禁止", "不许", "不想")
+                .any { head.startsWith(it) }) return false
+        if (!contentBody &&
+            com.xlm.aperiolite.core.DirectRouter.isNegated(s)) return false
+        return keys.any { it in s }
+    }
+
+    override fun describe(text: String) = "执行「$name」：" +
+        text.take(160) + if (text.length > 160) "…" else ""
+
+    override fun run(ctx: Context, text: String) = action(ctx, text)
+}
+
+internal fun ap1Pack(
+    id: String, name: String, tools: List<Tool>, description: String
+): Pair<PluginManifest, Plugin> =
+    PluginManifest(id, name, "1.0.0", 1, 1, description = description) to
+        object : Plugin {
+            override val name = name
+            override fun tools() = tools
+        }
+
+/** AP1 包状态：全部存 lite 偏好，令牌类加密存。 */
+object Ap1State {
+    private fun sp(ctx: Context) = ctx.applicationContext
+        .getSharedPreferences("lite", Context.MODE_PRIVATE)
+
+    fun planMode(ctx: Context): Boolean =
+        sp(ctx).getBoolean("ap1_plan_mode", false)
+
+    fun setPlanMode(ctx: Context, on: Boolean): Boolean =
+        sp(ctx).edit().putBoolean("ap1_plan_mode", on).commit()
+
+    fun goal(ctx: Context): String =
+        sp(ctx).getString("ap1_goal", "").orEmpty()
+
+    fun setGoal(ctx: Context, goal: String): Boolean =
+        sp(ctx).edit().putString("ap1_goal", goal).commit()
+
+    fun codingMode(ctx: Context): Boolean =
+        sp(ctx).getBoolean("ap1_coding_mode", false)
+
+    fun setCodingMode(ctx: Context, on: Boolean): Boolean =
+        sp(ctx).edit().putBoolean("ap1_coding_mode", on).commit()
+
+    fun contextLayers(ctx: Context): Int =
+        sp(ctx).getInt("ap1_context_layers", 0)
+
+    fun setContextLayers(ctx: Context, n: Int): Boolean =
+        sp(ctx).edit().putInt("ap1_context_layers", n).commit()
+
+    fun injectOn(ctx: Context): Boolean =
+        sp(ctx).getBoolean("ap1_context_inject", true)
+
+    fun setInjectOn(ctx: Context, on: Boolean): Boolean =
+        sp(ctx).edit().putBoolean("ap1_context_inject", on).commit()
+
+    internal fun jsonArray(ctx: Context, key: String): JSONArray = try {
+        JSONArray(sp(ctx).getString(key, "[]").orEmpty())
+    } catch (_: Exception) { JSONArray() }
+
+    internal fun saveJsonArray(
+        ctx: Context, key: String, arr: JSONArray
+    ): Boolean = sp(ctx).edit().putString(key, arr.toString()).commit()
+
+    /**
+     * 每轮喂模型的 AP1 注入：目标/计划/编程/Skill/知识条目/环境。
+     * 只注入命中的、限长；没命中返回空，不占上下文。
+     */
+    fun hintForModel(ctx: Context, query: String): String {
+        val parts = mutableListOf<String>()
+        val goal = goal(ctx)
+        if (goal.isNotBlank()) parts += "当前目标模式目标：「" +
+            goal.take(300) + "」。每轮都朝这个目标推进，汇报进度；" +
+            "自报完成前逐项核实真做完，没核实不许说完成；" +
+            "目标没达成且用户没改口时，不要把话题带偏。"
+        if (planMode(ctx)) parts += "计划模式已开：只商量计划、" +
+            "只读查证，不改文件、不执行写操作（系统已硬拦写工具）；" +
+            "先给出分步计划和风险，等用户说「实施计划/退出计划模式」再动手。"
+        sp(ctx).getString("ap1_custom_prompt", "")?.takeIf {
+            it.isNotBlank() }?.let {
+            parts += "用户系统提示词：" + it.take(2000)
+        }
+        sp(ctx).getString("ap1_workspace_dir", "")?.takeIf {
+            it.isNotBlank() }?.let { dir ->
+            val f = File(dir, "AGENTS.md")
+            if (f.isFile && f.length() in 1..100_000) {
+                runCatching { f.readText() }.getOrNull()
+                    ?.takeIf { t -> t.isNotBlank() }?.let { t ->
+                        parts += "工作区 " + dir + " 的 AGENTS.md：" +
+                            t.take(3000)
+                    }
+            }
+        }
+        if (codingMode(ctx)) parts += codingHint(ctx)
+        parts += skillHint(ctx, query)
+        parts += worldbookHint(ctx, query)
+        if (injectOn(ctx)) parts += environmentHint(ctx)
+        return parts.filter { it.isNotBlank() }
+            .joinToString(" ").take(6000)
+    }
+
+    private fun codingHint(ctx: Context): String {
+        val sb = StringBuilder(
+            "编程套装模式：改代码前先读相关文件和项目说明，" +
+                "一次排查同类问题再改，改完说明改了哪些文件、" +
+                "怎么验证；没构建/没验收就明说，不假装通过。")
+        val agents = findAgentsMd()
+        if (agents != null) {
+            val text = runCatching {
+                agents.readText().take(3000)
+            }.getOrDefault("")
+            if (text.isNotBlank()) sb.append(" 项目 AGENTS.md（")
+                .append(agents.absolutePath).append("）：").append(text)
+        }
+        return sb.toString()
+    }
+
+    internal fun findAgentsMd(): File? {
+        val root = Environment.getExternalStorageDirectory() ?: return null
+        return listOf(
+            File(root, "Download/AGENTS.md"),
+            File(root, "Documents/AGENTS.md"),
+            File(root, "AGENTS.md"),
+            File(root, "Download/aperio-lite/AGENTS.md")
+        ).firstOrNull { it.isFile && it.length() in 1..200_000 }
+    }
+
+    private fun skillHint(ctx: Context, query: String): String {
+        val arr = jsonArray(ctx, "ap1_skills")
+        val hits = mutableListOf<String>()
+        for (i in 0 until arr.length()) {
+            val o = arr.optJSONObject(i) ?: continue
+            if (!o.optBoolean("enabled", true)) continue
+            val name = o.optString("name")
+            val desc = o.optString("desc")
+            val kws = o.optString("keywords")
+                .split(',', '，', '、', ' ').filter { it.isNotBlank() }
+            val hit = (name.isNotBlank() && name in query) ||
+                kws.any { it in query } ||
+                desc.split(' ', '，', '、')
+                    .filter { it.length >= 3 }.any { it in query }
+            if (hit) hits += "Skill「" + name + "」：" +
+                o.optString("body").take(1800)
+            if (hits.size >= 2) break
+        }
+        return if (hits.isEmpty()) "" else
+            "按下面 Skill 的做法办（与用户最新指令冲突时以用户为准）：" +
+                hits.joinToString(" ")
+    }
+
+    private fun worldbookHint(ctx: Context, query: String): String {
+        val arr = jsonArray(ctx, "ap1_worldbook")
+        val hits = mutableListOf<String>()
+        for (i in 0 until arr.length()) {
+            val o = arr.optJSONObject(i) ?: continue
+            if (!o.optBoolean("enabled", true)) continue
+            val kw = o.optString("keyword")
+            if (kw.isNotBlank() && kw in query)
+                hits += "「" + kw + "」：" +
+                    o.optString("content").take(800)
+            if (hits.size >= 4) break
+        }
+        return if (hits.isEmpty()) "" else
+            "知识条目（用户自己维护，答时参考）：" +
+                hits.joinToString("；")
+    }
+
+    private fun environmentHint(ctx: Context): String {
+        val now = SimpleDateFormat("yyyy年M月d日 EEEE HH:mm", Locale.CHINA)
+            .format(Date())
+        val bm = ctx.getSystemService(Context.BATTERY_SERVICE)
+            as? android.os.BatteryManager
+        val level = bm?.getIntProperty(
+            android.os.BatteryManager.BATTERY_PROPERTY_CAPACITY) ?: -1
+        val charging = bm?.isCharging == true
+        val fg = ApAccessibilityService.lastPackage
+        return buildString {
+            append("当前环境：").append(now)
+            if (level in 0..100) append("，电量").append(level)
+                .append("%").append(if (charging) "充电中" else "")
+            if (fg.isNotBlank()) append("，前台应用包名 ").append(fg)
+            append("。")
+        }
+    }
+}
+
+/** 计划模式只读放行表：其余工具一律硬拦（runToolSafely 中央闸）。 */
+internal val PLAN_READONLY_TOOLS = setOf(
+    "capability_list", "datetime", "system_status", "web_search",
+    "read_url", "screen", "check_screen", "screen_read", "current_screen",
+    "list_files", "find_file", "read_file", "file_info", "file_hash",
+    "office_read", "goal_plan",
+    "context_limiter",
+    "search_sources", "crossref_search",
+    "device_location",
+    "browser_read", "browser_console", "browser_wait",
+    "notification_digest",
+    "recent_notifications", "github_query", "dns_lookup", "public_ip",
+    "net_speed", "wifi_info", "device_info", "app_usage", "sensor_read",
+    "clipboard_read", "bookmarks", "todo_list", "reminders"
+)
+
+internal fun planModeRefusal(ctx: Context, nameEn: String): String? {
+    if (!Ap1State.planMode(ctx)) return null
+    if (nameEn in PLAN_READONLY_TOOLS) return null
+    return "计划模式已开，只商量计划不执行写操作，「" + nameEn +
+        "」未执行。先把计划说清，用户说「实施计划」或「退出计划模式」后再办。"
+}
+
+/* ================= 纯逻辑（单测覆盖） ================= */
+
+internal data class SkillDraft(
+    val name: String, val desc: String, val body: String)
+
+internal fun parseSkillMarkdown(md: String): SkillDraft {
+    var name = ""
+    var desc = ""
+    var body = md.trim()
+    if (body.startsWith("---")) {
+        val end = body.indexOf("\n---", 3)
+        if (end > 0) {
+            val fm = body.substring(3, end)
+            fm.lineSequence().forEach { line ->
+                val t = line.trim()
+                when {
+                    t.startsWith("name:") ->
+                        name = t.removePrefix("name:").trim()
+                            .trim('"', '\'')
+                    t.startsWith("description:") ->
+                        desc = t.removePrefix("description:").trim()
+                            .trim('"', '\'')
+                }
+            }
+            body = body.substring(end + 4).trim()
+        }
+    }
+    if (name.isBlank()) {
+        name = body.lineSequence()
+            .firstOrNull { it.trim().startsWith("#") }
+            ?.trim()?.trimStart('#')?.trim().orEmpty()
+    }
+    if (desc.isBlank()) {
+        desc = body.lineSequence().map { it.trim() }
+            .firstOrNull {
+                it.isNotBlank() && !it.startsWith("#") &&
+                    !it.startsWith("---")
+            }?.take(120).orEmpty()
+    }
+    return SkillDraft(name.take(80), desc.take(200), body.take(20000))
+}
+
+/** MCP 响应解析：纯 JSON 或 SSE（data: 行）都认，取带 result/error 的。 */
+internal fun parseMcpResponse(raw: String): JSONObject? {
+    val s = raw.trim()
+    if (s.isEmpty()) return null
+    runCatching { JSONObject(s) }.getOrNull()?.let { return it }
+    var last: JSONObject? = null
+    s.lineSequence().forEach { line ->
+        val t = line.trim()
+        if (t.startsWith("data:")) {
+            val payload = t.removePrefix("data:").trim()
+            runCatching { JSONObject(payload) }.getOrNull()?.let { o ->
+                if (o.has("result") || o.has("error")) last = o
+                else if (last == null) last = o
+            }
+        }
+    }
+    return last
+}
+
+/** 行级 diff 摘要：新增/删除行数 + 前若干处变化。 */
+internal fun diffSummary(oldText: String, newText: String): String {
+    if (oldText == newText) return "内容没变化"
+    val oldLines = oldText.lines()
+    val newLines = newText.lines()
+    val oldSet = oldLines.groupingBy { it }.eachCount().toMutableMap()
+    val added = mutableListOf<String>()
+    newLines.forEach { l ->
+        val c = oldSet[l] ?: 0
+        if (c > 0) oldSet[l] = c - 1 else added += l
+    }
+    val removed = mutableListOf<String>()
+    oldSet.forEach { (l, c) -> repeat(c) { removed += l } }
+    return buildString {
+        append("新增 ").append(added.size).append(" 行，删除 ")
+            .append(removed.size).append(" 行")
+        added.take(8).forEach { append("\n+ ").append(it.take(160)) }
+        removed.take(8).forEach { append("\n- ").append(it.take(160)) }
+        if (added.size > 8 || removed.size > 8)
+            append("\n…（变化较多，只列前几处）")
+    }
+}
+
+internal fun sha256Hex(bytes: ByteArray): String =
+    MessageDigest.getInstance("SHA-256").digest(bytes)
+        .joinToString("") { "%02x".format(it) }
+
+internal fun ap1StorageFile(rawPath: String): File? {
+    val root = Environment.getExternalStorageDirectory() ?: return null
+    val p = rawPath.trim().trim('「', '」', '"', '\'', '<', '>')
+        .removePrefix("/sdcard/").removePrefix("/storage/emulated/0/")
+        .removePrefix("手机存储/").trimStart('/')
+    if (p.isBlank()) return null
+    val f = if (rawPath.trim().startsWith("/storage/") ||
+        rawPath.trim().startsWith("/sdcard"))
+        File(root, p) else File(root, p)
+    val canon = runCatching { f.canonicalFile }.getOrNull() ?: return null
+    val rootCanon = runCatching { root.canonicalFile }.getOrNull()
+        ?: return null
+    if (canon.path != rootCanon.path &&
+        !canon.path.startsWith(rootCanon.path + "/")) return null
+    val rel = canon.path.removePrefix(rootCanon.path).trimStart('/')
+    if (rel == "Android/data" || rel.startsWith("Android/data/") ||
+        rel == "Android/obb" || rel.startsWith("Android/obb/"))
+        return null
+    return canon
+}
+
+internal fun ap1PathInText(text: String): String? =
+    Regex("(?:/storage/emulated/0|/sdcard)?/[\\w\\-./\\u4e00-\\u9fa5（）()]+|" +
+        "(?:Download|Documents|DCIM|Pictures|Movies|Music)/" +
+        "[\\w\\-./\\u4e00-\\u9fa5（）()]+")
+        .find(text)?.value?.trimEnd('.', '。')
+
+internal fun ap1FindByName(ctx: Context, name: String): File? {
+    val root = Environment.getExternalStorageDirectory() ?: return null
+    val dirs = listOf("Download", "Documents", "DCIM", "Pictures",
+        "Movies", "Music", "")
+    for (d in dirs) {
+        val f = if (d.isEmpty()) File(root, name) else File(root, "$d/$name")
+        if (f.isFile) return f
+    }
+    return null
+}
+
+/* ================= Skill / 知识条目 / 目标计划 ================= */
+
+private fun skillTool() = Ap1Tool(
+    "Skill管理", "skill_manage",
+    "管理 Skill（技能说明包）：添加/导入SKILL.md/列出/启用/停用/删除。" +
+        "启用的 Skill 在相关对话里自动注入做法。" +
+        "例：添加Skill 名称：做法内容；导入Skill Download/xxx/SKILL.md；列出Skill",
+    listOf("Skill", "skill", "技能包"),
+    Risk.SAFE, contentBody = true
+) { ctx, text ->
+    val arr = Ap1State.jsonArray(ctx, "ap1_skills")
+    fun save(): Boolean = Ap1State.saveJsonArray(ctx, "ap1_skills", arr)
+    fun find(name: String): Int {
+        for (i in 0 until arr.length())
+            if (arr.optJSONObject(i)?.optString("name") == name) return i
+        return -1
+    }
+    val t = text.trim()
+    when {
+        listOf("列出", "有哪些", "查看", "清单").any { it in t } &&
+            "添加" !in t && "导入" !in t -> {
+            if (arr.length() == 0) ToolResult(true,
+                "还没有 Skill。说「添加Skill 名称：做法」或" +
+                    "「导入Skill Download/xxx/SKILL.md」添加")
+            else ToolResult(true, "Skill 共 " + arr.length() + " 个：\n" +
+                (0 until arr.length()).joinToString("\n") { i ->
+                    val o = arr.optJSONObject(i) ?: JSONObject()
+                    "- " + o.optString("name") +
+                        if (o.optBoolean("enabled", true)) "（启用）"
+                        else "（停用）" +
+                        o.optString("desc").takeIf { it.isNotBlank() }
+                            ?.let { "：" + it.take(80) }.orEmpty()
+                })
+        }
+        "导入" in t -> {
+            val path = ap1PathInText(t)
+            val file = path?.let { ap1StorageFile(it) }
+                ?: Regex("[\\w\\-\\u4e00-\\u9fa5]+\\.md").find(t)
+                    ?.value?.let { ap1FindByName(ctx, it) }
+            when {
+                file == null || !file.isFile -> ToolResult(false,
+                    "没找到要导入的 SKILL.md 文件，未导入。" +
+                        "把文件放 Download 后说「导入Skill Download/SKILL.md」")
+                file.length() > 200_000 -> ToolResult(false,
+                    "Skill 文件太大（超过200KB），未导入")
+                else -> {
+                    val draft = parseSkillMarkdown(file.readText())
+                    if (draft.name.isBlank() || draft.body.isBlank())
+                        ToolResult(false,
+                            "这个文件里没读出 Skill 名称/内容，未导入")
+                    else {
+                        val idx = find(draft.name)
+                        val obj = JSONObject()
+                            .put("name", draft.name)
+                            .put("desc", draft.desc)
+                            .put("body", draft.body)
+                            .put("keywords", "")
+                            .put("enabled", true)
+                        if (idx >= 0) arr.put(idx, obj) else arr.put(obj)
+                        if (save()) ToolResult(true,
+                            "已导入并启用 Skill「" + draft.name + "」" +
+                                if (idx >= 0) "（覆盖旧的同名 Skill）" else "")
+                        else ToolResult(false, "Skill 保存失败，未导入")
+                    }
+                }
+            }
+        }
+        listOf("删除", "移除").any { it in t } -> {
+            val name = t.substringAfter("Skill", "")
+                .substringAfter("skill", "").trim()
+                .removePrefix("「").removeSuffix("」").trim()
+            val idx = (0 until arr.length()).firstOrNull { i ->
+                val n = arr.optJSONObject(i)?.optString("name").orEmpty()
+                n.isNotBlank() && (n == name || n in t)
+            } ?: -1
+            if (idx < 0) ToolResult(false, "没找到这个 Skill，未删除")
+            else {
+                val n = arr.optJSONObject(idx)?.optString("name")
+                arr.remove(idx)
+                if (save()) ToolResult(true, "已删除 Skill「$n」")
+                else ToolResult(false, "删除保存失败，Skill 还在")
+            }
+        }
+        listOf("停用", "禁用", "启用", "开启").any { it in t } -> {
+            val on = "启用" in t || "开启" in t
+            val idx = (0 until arr.length()).firstOrNull { i ->
+                val n = arr.optJSONObject(i)?.optString("name").orEmpty()
+                n.isNotBlank() && n in t
+            } ?: -1
+            if (idx < 0) ToolResult(false, "没找到这个 Skill，未改动")
+            else {
+                arr.optJSONObject(idx)?.put("enabled", on)
+                if (save()) ToolResult(true,
+                    "Skill「" + arr.optJSONObject(idx)?.optString("name") +
+                        "」已" + if (on) "启用" else "停用")
+                else ToolResult(false, "保存失败，未改动")
+            }
+        }
+        else -> {
+            // 添加Skill 名称：内容 / 添加Skill 名称 内容
+            var rest = t
+            listOf("添加Skill", "添加skill", "新建Skill", "加个Skill",
+                "添加技能包", "Skill", "skill").forEach {
+                rest = rest.replace(it, " ")
+            }
+            rest = rest.trim()
+            val sep = listOf('：', ':').firstOrNull { it in rest }
+            val name: String
+            val body: String
+            if (sep != null) {
+                name = rest.substringBefore(sep).trim()
+                body = rest.substringAfter(sep).trim()
+            } else {
+                name = rest.substringBefore(' ').trim()
+                body = rest.substringAfter(' ', "").trim()
+            }
+            if (name.isBlank() || body.length < 4) ToolResult(false,
+                "没说清 Skill 名称和做法，未添加。" +
+                    "例：「添加Skill 写周报：先列本周完成，再列下周计划」")
+            else {
+                val idx = find(name)
+                val obj = JSONObject().put("name", name.take(80))
+                    .put("desc", body.take(120)).put("body", body.take(20000))
+                    .put("keywords", name).put("enabled", true)
+                if (idx >= 0) arr.put(idx, obj) else arr.put(obj)
+                if (save()) ToolResult(true,
+                    "已添加并启用 Skill「$name」，相关对话会自动按它办")
+                else ToolResult(false, "Skill 保存失败，未添加")
+            }
+        }
+    }
+}
+
+private fun worldbookTool() = Ap1Tool(
+    "知识条目", "worldbook_manage",
+    "知识条目（世界书实用版）：关键词→内容，聊天提到关键词自动注入。" +
+        "例：添加知识条目 公司地址：xx路1号；列出知识条目；删除知识条目 公司地址",
+    listOf("知识条目", "世界书"),
+    Risk.SAFE, contentBody = true
+) { ctx, text ->
+    val arr = Ap1State.jsonArray(ctx, "ap1_worldbook")
+    fun save() = Ap1State.saveJsonArray(ctx, "ap1_worldbook", arr)
+    val t = text.trim()
+    when {
+        listOf("列出", "有哪些", "查看").any { it in t } &&
+            "添加" !in t -> {
+            if (arr.length() == 0) ToolResult(true,
+                "还没有知识条目。说「添加知识条目 关键词：内容」添加")
+            else ToolResult(true, "知识条目共 " + arr.length() + " 条：\n" +
+                (0 until arr.length()).joinToString("\n") { i ->
+                    val o = arr.optJSONObject(i) ?: JSONObject()
+                    "- " + o.optString("keyword") + "：" +
+                        o.optString("content").take(80)
+                })
+        }
+        listOf("删除", "移除").any { it in t } -> {
+            val idx = (0 until arr.length()).firstOrNull { i ->
+                val k = arr.optJSONObject(i)?.optString("keyword").orEmpty()
+                k.isNotBlank() && k in t
+            } ?: -1
+            if (idx < 0) ToolResult(false, "没找到这条知识条目，未删除")
+            else {
+                val k = arr.optJSONObject(idx)?.optString("keyword")
+                arr.remove(idx)
+                if (save()) ToolResult(true, "已删除知识条目「$k」")
+                else ToolResult(false, "删除保存失败，条目还在")
+            }
+        }
+        else -> {
+            var rest = t
+            listOf("添加知识条目", "新建知识条目", "知识条目", "世界书",
+                "添加", "记一下").forEach { rest = rest.replace(it, " ") }
+            rest = rest.trim()
+            val sep = listOf('：', ':', '=').firstOrNull { it in rest }
+            if (sep == null) ToolResult(false,
+                "没说清关键词和内容，未添加。例：「添加知识条目  wifi密码：12345678」")
+            else {
+                val kw = rest.substringBefore(sep).trim()
+                val content = rest.substringAfter(sep).trim()
+                if (kw.isBlank() || content.isBlank())
+                    ToolResult(false, "关键词或内容是空的，未添加")
+                else {
+                    val idx = (0 until arr.length()).firstOrNull { i ->
+                        arr.optJSONObject(i)?.optString("keyword") == kw
+                    } ?: -1
+                    val obj = JSONObject().put("keyword", kw.take(60))
+                        .put("content", content.take(2000))
+                        .put("enabled", true)
+                    if (idx >= 0) arr.put(idx, obj) else arr.put(obj)
+                    if (save()) ToolResult(true,
+                        "已保存知识条目「$kw」，以后提到它会自动想起")
+                    else ToolResult(false, "保存失败，未添加")
+                }
+            }
+        }
+    }
+}
+
+private fun goalPlanTool() = Ap1Tool(
+    "目标与计划模式", "goal_plan",
+    "目标模式（定目标持续推进）与计划模式（只商量不执行，写工具硬拦）。" +
+        "例：设定目标 把唤醒修好；查看目标；完成目标；开启计划模式；实施计划",
+    listOf("目标模式", "设定目标", "定个目标", "查看目标", "完成目标",
+        "取消目标", "计划模式", "实施计划", "退出计划"),
+    Risk.SAFE, contentBody = true
+) { ctx, text ->
+    val t = text.trim()
+    when {
+        "实施计划" in t || "退出计划" in t ||
+            ("计划模式" in t && listOf("关", "退出", "结束", "停")
+                .any { it in t }) ->
+            if (Ap1State.setPlanMode(ctx, false)) ToolResult(true,
+                "计划模式已关，可以按计划动手了")
+            else ToolResult(false, "计划模式关闭保存失败")
+        "计划模式" in t ->
+            if (Ap1State.setPlanMode(ctx, true)) ToolResult(true,
+                "计划模式已开：只商量计划、只读查证，写操作会被拦下。" +
+                    "说「实施计划」解除")
+            else ToolResult(false, "计划模式开启保存失败")
+        listOf("完成目标", "取消目标", "清除目标", "目标完成")
+            .any { it in t } -> {
+            val old = Ap1State.goal(ctx)
+            if (old.isBlank()) ToolResult(true, "当前没有设定目标")
+            else if (Ap1State.setGoal(ctx, ""))
+                ToolResult(true, "目标已" +
+                    if ("完成" in t) "标记完成并清除：「$old」"
+                    else "取消：「$old」")
+            else ToolResult(false, "目标清除保存失败")
+        }
+        listOf("查看目标", "当前目标", "目标是什么").any { it in t } -> {
+            val g = Ap1State.goal(ctx)
+            ToolResult(true, if (g.isBlank())
+                "当前没有设定目标。说「设定目标 …」定一个"
+            else "当前目标：「$g」" +
+                if (Ap1State.planMode(ctx)) "（计划模式开着）" else "")
+        }
+        else -> {
+            var goal = t
+            listOf("设定目标", "定个目标", "目标模式", "目标是", "目标：",
+                "目标:").forEach { goal = goal.replace(it, " ") }
+            goal = goal.trim().trim('：', ':', ' ')
+            if (goal.length < 2) ToolResult(false,
+                "没说清目标是什么，未设定。例：「设定目标 把AP2唤醒修好」")
+            else if (Ap1State.setGoal(ctx, goal.take(500)))
+                ToolResult(true, "目标已设定：「" + goal.take(200) +
+                    "」。之后每轮都会朝它推进并汇报进度，" +
+                    "说「完成目标」清除")
+            else ToolResult(false, "目标保存失败，未设定")
+        }
+    }
+}
+
+private fun codingTool() = Ap1Tool(
+    "编程套装", "coding_suite",
+    "编程模式开关 + 工作区 AGENTS.md 注入。例：开启编程模式；关闭编程模式；查看编程说明",
+    listOf("编程模式", "编程套装", "AGENTS.md"),
+    Risk.SAFE
+) { ctx, text ->
+    val t = text.trim()
+    when {
+        listOf("关", "退出", "结束").any { it in t } && "查看" !in t ->
+            if (Ap1State.setCodingMode(ctx, false))
+                ToolResult(true, "编程模式已关")
+            else ToolResult(false, "保存失败")
+        listOf("查看", "说明", "读").any { it in t } -> {
+            val f = Ap1State.findAgentsMd()
+            if (f == null) ToolResult(true,
+                "没找到 AGENTS.md（找过 Download/Documents/手机存储根目录）。" +
+                    "把项目说明放 Download/AGENTS.md，编程模式会自动带上")
+            else ToolResult(true, "AGENTS.md（" + f.absolutePath + "）：\n" +
+                runCatching { f.readText().take(4000) }
+                    .getOrDefault("读不出来"))
+        }
+        else ->
+            if (Ap1State.setCodingMode(ctx, true)) ToolResult(true,
+                "编程模式已开：改代码先读文件、排查同类、说明验证，" +
+                    "并自动带上 AGENTS.md（有的话）。说「关闭编程模式」关")
+            else ToolResult(false, "保存失败")
+    }
+}
+
+private fun contextTool() = Ap1Tool(
+    "上下文限层", "context_limiter",
+    "限制每轮带的历史轮数省额度，或开关环境注入（时间/电量/前台应用）。" +
+        "例：上下文只带最近10轮；取消上下文限制；关闭环境注入",
+    listOf("上下文只带", "上下文限", "环境注入", "只带最近"),
+    Risk.SAFE
+) { ctx, text ->
+    val t = text.trim()
+    when {
+        "环境注入" in t -> {
+            val on = !listOf("关", "停", "不要").any { it in t }
+            if (Ap1State.setInjectOn(ctx, on)) ToolResult(true,
+                "环境注入（时间/电量/前台应用）已" +
+                    if (on) "开" else "关")
+            else ToolResult(false, "保存失败")
+        }
+        listOf("取消", "不限", "恢复").any { it in t } ->
+            if (Ap1State.setContextLayers(ctx, 0))
+                ToolResult(true, "上下文限制已取消，按模型上限带历史")
+            else ToolResult(false, "保存失败")
+        else -> {
+            val n = Regex("(\\d+)\\s*轮").find(t)?.groupValues?.get(1)
+                ?.toIntOrNull()
+            if (n == null || n !in 1..200) ToolResult(false,
+                "没说清带几轮，未设置。例：「上下文只带最近10轮」")
+            else if (Ap1State.setContextLayers(ctx, n))
+                ToolResult(true, "已设置：每轮只带最近 $n 轮对话" +
+                    "（系统说明和长期记忆不受影响）。" +
+                    "说「取消上下文限制」恢复")
+            else ToolResult(false, "保存失败")
+        }
+    }
+}
+
+/* ================= 模型侧记忆 / 对话管理 ================= */
+
+private fun memoryTool() = Ap1Tool(
+    "记忆管理", "memory_tools",
+    "模型可调用的记忆增删改查：记住/忘掉/查记忆/列出记忆/改记忆。" +
+        "例：记住我喜欢喝茶；忘掉喝茶；查记忆 茶；列出全部记忆",
+    listOf("记住", "忘掉", "查记忆", "列出记忆", "全部记忆", "改记忆",
+        "删除记忆"),
+    Risk.SAFE, contentBody = true
+) { ctx, text ->
+    val store = Store(ctx)
+    val t = text.trim()
+    val memories = store.loadMemories()
+    when {
+        listOf("列出", "全部记忆", "有哪些记忆").any { it in t } -> {
+            if (memories.isEmpty()) ToolResult(true, "记忆库是空的")
+            else ToolResult(true, "记忆共 " + memories.size + " 条：\n" +
+                memories.sortedByDescending { it.createdAt }.take(50)
+                    .joinToString("\n") { "- " + it.text.take(160) } +
+                if (memories.size > 50) "\n…（只列最近50条）" else "")
+        }
+        listOf("忘掉", "删除记忆", "删掉记忆").any { it in t } -> {
+            var kw = t
+            listOf("忘掉", "删除记忆", "删掉记忆", "记忆").forEach {
+                kw = kw.replace(it, " ")
+            }
+            kw = kw.trim().trim('：', ':', '「', '」', ' ')
+            if (kw.isBlank()) ToolResult(false, "没说清忘掉什么，未删除")
+            else {
+                val hit = memories.filter { kw in it.text }
+                when {
+                    hit.isEmpty() -> ToolResult(false,
+                        "记忆里没找到带「$kw」的，未删除")
+                    hit.size > 5 -> ToolResult(false,
+                        "带「$kw」的记忆有 " + hit.size +
+                            " 条，太多了，说具体点再删，未删除")
+                    else -> {
+                        val left = memories.filter { it !in hit }
+                        if (store.saveMemories(left)) ToolResult(true,
+                            "已忘掉 " + hit.size + " 条：\n" +
+                                hit.joinToString("\n") {
+                                    "- " + it.text.take(120)
+                                })
+                        else ToolResult(false, "删除保存失败，记忆还在")
+                    }
+                }
+            }
+        }
+        listOf("查记忆", "记忆里").any { it in t } -> {
+            var kw = t
+            listOf("查记忆", "记忆里", "有没有", "记忆").forEach {
+                kw = kw.replace(it, " ")
+            }
+            kw = kw.trim().trim('：', ':', '「', '」', '？', '?', ' ')
+            val hit = if (kw.isBlank()) memories.take(20)
+                else memories.filter { kw in it.text }
+            if (hit.isEmpty()) ToolResult(true,
+                "记忆里没找到带「$kw」的内容")
+            else ToolResult(true, "找到 " + hit.size + " 条记忆：\n" +
+                hit.take(30).joinToString("\n") {
+                    "- " + it.text.take(200)
+                })
+        }
+        "改记忆" in t -> {
+            val parts = t.substringAfter("改记忆").trim()
+                .split("改成", "改为", "->", "→")
+            if (parts.size < 2) ToolResult(false,
+                "没说清改法。例：「改记忆 喜欢喝茶 改成 喜欢喝咖啡」")
+            else {
+                val from = parts[0].trim().trim('：', ':', '「', '」', ' ')
+                val to = parts[1].trim().trim('「', '」', ' ')
+                val hit = memories.filter { from in it.text }
+                when {
+                    hit.isEmpty() -> ToolResult(false,
+                        "记忆里没找到带「$from」的，未改")
+                    hit.size > 1 -> ToolResult(false,
+                        "带「$from」的有 " + hit.size + " 条，说具体点，未改")
+                    else -> {
+                        val updated = memories.map {
+                            if (it.id == hit[0].id)
+                                it.copy(text = to.take(1000),
+                                    createdAt = System.currentTimeMillis())
+                            else it
+                        }
+                        if (store.saveMemories(updated)) ToolResult(true,
+                            "记忆已改：「" + hit[0].text.take(100) +
+                                "」→「" + to.take(100) + "」")
+                        else ToolResult(false, "保存失败，未改")
+                    }
+                }
+            }
+        }
+        else -> {
+            var fact = t
+            listOf("记住", "记一下", "记着").forEach {
+                fact = fact.replace(it, " ")
+            }
+            fact = fact.trim().trim('：', ':', ' ')
+            when {
+                fact.length < 2 -> ToolResult(false,
+                    "没说清记住什么，未保存")
+                memories.any { it.text == fact } ->
+                    ToolResult(true, "这条已经记着了：「" +
+                        fact.take(120) + "」")
+                else -> {
+                    val item = MemoryItem(System.currentTimeMillis(),
+                        fact.take(1000), System.currentTimeMillis())
+                    if (store.saveMemories(memories + item))
+                        ToolResult(true, "记住了：「" +
+                            fact.take(160) + "」")
+                    else ToolResult(false, "记忆保存失败，未记住")
+                }
+            }
+        }
+    }
+}
+
+private fun chatManageTool() = Ap1Tool(
+    "对话管理", "chat_manage",
+    "模型侧对话管理：列出对话/找对话/读对话/重命名对话/删除对话。" +
+        "例：找对话 APK；列出对话；把对话「旧名」改名为「新名」",
+    listOf("列出对话", "找对话", "查找对话", "读对话", "重命名对话",
+        "删除对话", "对话改名"),
+    Risk.SAFE, contentBody = true
+) { ctx, text ->
+    val store = Store(ctx)
+    val pages = store.loadChatPages()
+    val t = text.trim()
+    fun fmt(p: com.xlm.aperiolite.data.ChatPage) =
+        "- 「" + p.title.take(60) + "」" + p.msgs.size + " 条 · " +
+            SimpleDateFormat("M月d日 HH:mm", Locale.CHINA)
+                .format(Date(p.updatedAt))
+    when {
+        "列出对话" in t -> ToolResult(true,
+            "对话共 " + pages.size + " 个：\n" +
+                pages.take(30).joinToString("\n") { fmt(it) })
+        listOf("删除对话").any { it in t } -> {
+            val kw = t.substringAfter("删除对话").trim()
+                .trim('「', '」', '：', ':', ' ')
+            val hit = pages.filter {
+                kw.isNotBlank() && (kw in it.title || it.title in kw)
+            }
+            when {
+                kw.isBlank() -> ToolResult(false,
+                    "没说清删哪个对话，未删除")
+                hit.isEmpty() -> ToolResult(false,
+                    "没找到标题带「$kw」的对话，未删除")
+                hit.size > 1 -> ToolResult(false,
+                    "标题带「$kw」的有 " + hit.size + " 个：\n" +
+                        hit.joinToString("\n") { fmt(it) } +
+                        "\n说全名再删，未删除")
+                else -> {
+                    store.deleteChatPage(hit[0].id)
+                    val left = store.loadChatPages()
+                    if (left.none { it.id == hit[0].id })
+                        ToolResult(true,
+                            "已删除对话「" + hit[0].title.take(60) + "」")
+                    else ToolResult(false, "删除后回读还在，未确认删除")
+                }
+            }
+        }
+        listOf("重命名对话", "对话改名", "改名为").any { it in t } -> {
+            val m = Regex("「(.+?)」.*(?:改名为|改为|改成)「?(.+?)」?$")
+                .find(t)
+            if (m == null) ToolResult(false,
+                "没说清改法。例：「把对话「旧名」改名为「新名」」")
+            else {
+                val from = m.groupValues[1].trim()
+                val to = m.groupValues[2].trim().trim('」', ' ')
+                val hit = pages.filter { from in it.title }
+                when {
+                    hit.isEmpty() -> ToolResult(false,
+                        "没找到标题带「$from」的对话，未改")
+                    hit.size > 1 -> ToolResult(false,
+                        "标题带「$from」的有 " + hit.size + " 个，说全名，未改")
+                    to.isBlank() -> ToolResult(false, "新名是空的，未改")
+                    else -> {
+                        store.renameChatPage(hit[0].id, to.take(80))
+                        val check = store.loadChatPages()
+                            .firstOrNull { it.id == hit[0].id }
+                        if (check?.title == to.take(80)) ToolResult(true,
+                            "对话已改名为「" + to.take(80) + "」")
+                        else ToolResult(false, "改名后回读对不上，未确认")
+                    }
+                }
+            }
+        }
+        listOf("读对话", "看对话").any { it in t } -> {
+            val kw = t.substringAfter("对话").trim()
+                .trim('「', '」', '：', ':', ' ')
+            val hit = pages.filter {
+                kw.isNotBlank() && (kw in it.title ||
+                    it.msgs.any { m -> kw in m.text })
+            }
+            when {
+                hit.isEmpty() -> ToolResult(false,
+                    "没找到带「$kw」的对话")
+                hit.size > 1 -> ToolResult(false,
+                    "带「$kw」的对话有 " + hit.size + " 个：\n" +
+                        hit.take(10).joinToString("\n") { fmt(it) } +
+                        "\n说标题再读")
+                else -> ToolResult(true,
+                    "对话「" + hit[0].title.take(60) + "」最近内容：\n" +
+                        hit[0].msgs.takeLast(20).joinToString("\n") { m ->
+                            (if (m.role == "user") "我：" else "AI：") +
+                                m.text.take(300)
+                        }.take(6000))
+            }
+        }
+        else -> {
+            var kw = t
+            listOf("找对话", "查找对话", "对话").forEach {
+                kw = kw.replace(it, " ")
+            }
+            kw = kw.trim().trim('「', '」', '：', ':', ' ')
+            if (kw.isBlank()) ToolResult(false, "没说清找什么对话")
+            else {
+                val hit = pages.filter {
+                    kw in it.title || it.msgs.any { m -> kw in m.text }
+                }
+                if (hit.isEmpty()) ToolResult(true,
+                    "没找到带「$kw」的对话")
+                else ToolResult(true, "找到 " + hit.size + " 个对话：\n" +
+                    hit.take(20).joinToString("\n") { fmt(it) })
+            }
+        }
+    }
+}
+
+/* ================= 变更审阅（快照/diff/撤销） ================= */
+
+private object ChangeReview {
+    private fun dir(ctx: Context) =
+        File(ctx.filesDir, "ap1-change-review").apply { mkdirs() }
+
+    private fun collect(root: File): List<File> {
+        if (root.isFile) return listOf(root)
+        val out = mutableListOf<File>()
+        root.walkTopDown().forEach { f ->
+            if (out.size >= 200) return@forEach
+            if (f.isFile) out += f
+        }
+        return out
+    }
+
+    fun snapshot(ctx: Context, target: File): ToolResult {
+        val files = collect(target)
+        if (files.isEmpty()) return ToolResult(false,
+            "「" + target.name + "」里没有文件，未快照")
+        val total = files.sumOf { it.length() }
+        if (total > 50L * 1024 * 1024) return ToolResult(false,
+            "文件太大（共 " + (total / 1048576) +
+                "MB，上限50MB），未快照")
+        val id = SimpleDateFormat("MMdd-HHmmss", Locale.CHINA)
+            .format(Date()) + "-" + (100..999).random()
+        val snapDir = File(dir(ctx), id)
+        val filesDir = File(snapDir, "files")
+        val metaFiles = JSONArray()
+        try {
+            files.forEach { f ->
+                val rel = if (target.isFile) f.name
+                    else f.relativeTo(target).path
+                val dest = File(filesDir, rel)
+                dest.parentFile?.mkdirs()
+                f.inputStream().use { input ->
+                    dest.outputStream().use { input.copyTo(it) }
+                }
+                val bytes = dest.readBytes()
+                if (sha256Hex(bytes) != sha256Hex(f.readBytes()))
+                    throw IllegalStateException("copy mismatch")
+                metaFiles.put(JSONObject().put("rel", rel)
+                    .put("sha", sha256Hex(bytes))
+                    .put("size", bytes.size))
+            }
+            val meta = JSONObject().put("id", id)
+                .put("path", target.absolutePath)
+                .put("isDir", target.isDirectory)
+                .put("at", System.currentTimeMillis())
+                .put("files", metaFiles)
+            File(snapDir, "meta.json").writeText(meta.toString())
+        } catch (e: Exception) {
+            snapDir.deleteRecursively()
+            return ToolResult(false, "快照失败，未保存：" +
+                (e.message ?: "复制出错"))
+        }
+        // 只留最近 20 份，旧的清掉防占满
+        dir(ctx).listFiles()?.filter { it.isDirectory }
+            ?.sortedByDescending { it.lastModified() }?.drop(20)
+            ?.forEach { it.deleteRecursively() }
+        return ToolResult(true, "已快照「" + target.name + "」" +
+            files.size + " 个文件，快照号 " + id +
+            "。改完说「查看变更 " + id + "」看差异，" +
+            "「撤销变更 " + id + "」恢复")
+    }
+
+    private fun loadMeta(ctx: Context, id: String): JSONObject? {
+        val f = File(dir(ctx), id + "/meta.json")
+        if (!f.isFile) return null
+        return runCatching { JSONObject(f.readText()) }.getOrNull()
+    }
+
+    fun list(ctx: Context): ToolResult {
+        val snaps = dir(ctx).listFiles()
+            ?.filter { it.isDirectory }
+            ?.sortedByDescending { it.lastModified() }.orEmpty()
+        if (snaps.isEmpty()) return ToolResult(true,
+            "还没有变更快照。改文件前说「快照 Download/文件名」留底")
+        return ToolResult(true, "变更快照共 " + snaps.size + " 份：\n" +
+            snaps.take(20).joinToString("\n") { s ->
+                val m = loadMeta(ctx, s.name)
+                "- " + s.name + " · " +
+                    (m?.optString("path")?.substringAfterLast('/')
+                        ?: "?") + " · " +
+                    (m?.optJSONArray("files")?.length() ?: 0) + " 个文件"
+            })
+    }
+
+    fun diff(ctx: Context, id: String): ToolResult {
+        val meta = loadMeta(ctx, id) ?: return ToolResult(false,
+            "没找到快照「$id」，说「列出快照」看有哪些")
+        val target = File(meta.optString("path"))
+        val snapFiles = File(dir(ctx), id + "/files")
+        val arr = meta.optJSONArray("files") ?: JSONArray()
+        val lines = mutableListOf<String>()
+        var changed = 0
+        for (i in 0 until arr.length()) {
+            val o = arr.optJSONObject(i) ?: continue
+            val rel = o.optString("rel")
+            val cur = if (meta.optBoolean("isDir")) File(target, rel)
+                else target
+            when {
+                !cur.isFile -> {
+                    changed++; lines += "- 已删除：" + rel
+                }
+                sha256Hex(cur.readBytes()) != o.optString("sha") -> {
+                    changed++
+                    lines += "- 已修改：" + rel
+                    val oldF = File(snapFiles, rel)
+                    if (oldF.length() < 200_000 && cur.length() < 200_000) {
+                        val oldT = runCatching { oldF.readText() }
+                            .getOrDefault("")
+                        val newT = runCatching { cur.readText() }
+                            .getOrDefault("")
+                        if (oldT.isNotEmpty() && newT.isNotEmpty() &&
+                            !oldT.contains('\u0000'))
+                            lines += diffSummary(oldT, newT)
+                                .lineSequence().map { "    " + it }
+                    }
+                }
+            }
+        }
+        if (meta.optBoolean("isDir") && target.isDirectory) {
+            val known = (0 until arr.length()).map {
+                arr.optJSONObject(it)?.optString("rel").orEmpty()
+            }.toSet()
+            collect(target).forEach { f ->
+                val rel = f.relativeTo(target).path
+                if (rel !in known) {
+                    changed++; lines += "- 新增：" + rel
+                }
+            }
+        }
+        return if (changed == 0) ToolResult(true,
+            "快照 " + id + " 对比完：「" + target.name + "」没变化")
+        else ToolResult(true, "快照 " + id + " 对比：「" + target.name +
+            "」有 " + changed + " 处变化\n" +
+            lines.joinToString("\n").take(6000) +
+            "\n说「撤销变更 " + id + "」恢复到快照时")
+    }
+
+    fun undo(ctx: Context, id: String): ToolResult {
+        val meta = loadMeta(ctx, id) ?: return ToolResult(false,
+            "没找到快照「$id」，未恢复")
+        val target = ap1StorageFile(meta.optString("path"))
+            ?: return ToolResult(false,
+                "快照路径不在手机存储内，拒绝恢复，未改动")
+        val snapFiles = File(dir(ctx), id + "/files")
+        val arr = meta.optJSONArray("files") ?: JSONArray()
+        var restored = 0
+        try {
+            for (i in 0 until arr.length()) {
+                val o = arr.optJSONObject(i) ?: continue
+                val rel = o.optString("rel")
+                if (rel.contains("..")) continue
+                val src = File(snapFiles, rel)
+                val dest = if (meta.optBoolean("isDir"))
+                    File(target, rel) else target
+                dest.parentFile?.mkdirs()
+                src.inputStream().use { input ->
+                    dest.outputStream().use { input.copyTo(it) }
+                }
+                if (sha256Hex(dest.readBytes()) != o.optString("sha"))
+                    return ToolResult(false,
+                        "恢复「" + rel + "」后校验对不上，未确认恢复完成")
+                restored++
+            }
+        } catch (e: Exception) {
+            return ToolResult(false, "恢复中断（已恢复 " + restored +
+                " 个）：" + (e.message ?: "复制出错"))
+        }
+        return ToolResult(true, "已撤销变更：恢复 " + restored +
+            " 个文件到快照 " + id + " 时的样子，校验通过")
+    }
+}
+
+private fun changeReviewTool() = Ap1Tool(
+    "变更审阅", "change_review",
+    "改文件前快照、改后看差异、一键撤销恢复。" +
+        "例：快照 Download/报告.docx；查看变更 快照号；撤销变更 快照号；列出快照",
+    listOf("快照", "查看变更", "撤销变更", "变更审阅"),
+    Risk.CONFIRM
+) { ctx, text ->
+    val t = text.trim()
+    val id = Regex("\\d{4}-\\d{6}-\\d{3}").find(t)?.value
+    when {
+        "列出" in t -> ChangeReview.list(ctx)
+        "撤销" in t || "恢复" in t ->
+            if (id == null) ToolResult(false,
+                "没说清快照号。说「列出快照」看号，再说「撤销变更 号」")
+            else ChangeReview.undo(ctx, id)
+        "查看变更" in t || "差异" in t || "diff" in t.lowercase() ->
+            if (id == null) ToolResult(false,
+                "没说清快照号。说「列出快照」看号")
+            else ChangeReview.diff(ctx, id)
+        else -> {
+            val path = ap1PathInText(t)
+            val file = path?.let { ap1StorageFile(it) }
+                ?: Regex("[\\w\\-\\u4e00-\\u9fa5（）()]+\\.[a-zA-Z][a-zA-Z0-9]{0,4}")
+                    .find(t)?.value?.let { ap1FindByName(ctx, it) }
+            if (file == null || !file.exists()) ToolResult(false,
+                "没找到要快照的文件，未快照。" +
+                    "例：「快照 Download/报告.docx」")
+            else ChangeReview.snapshot(ctx, file)
+        }
+    }
+}
+
+/* ================= MCP 客户端（streamable HTTP） ================= */
+
+private object McpClient {
+    data class Server(
+        val name: String, val url: String,
+        val tokenEnc: String, val enabled: Boolean)
+
+    fun servers(ctx: Context): List<Server> {
+        val arr = Ap1State.jsonArray(ctx, "ap1_mcp_servers")
+        return (0 until arr.length()).mapNotNull { i ->
+            val o = arr.optJSONObject(i) ?: return@mapNotNull null
+            Server(o.optString("name"), o.optString("url"),
+                o.optString("token"), o.optBoolean("enabled", true))
+        }.filter { it.name.isNotBlank() && it.url.isNotBlank() }
+    }
+
+    fun save(ctx: Context, list: List<Server>): Boolean {
+        val arr = JSONArray()
+        list.forEach { s ->
+            arr.put(JSONObject().put("name", s.name).put("url", s.url)
+                .put("token", s.tokenEnc).put("enabled", s.enabled))
+        }
+        return Ap1State.saveJsonArray(ctx, "ap1_mcp_servers", arr)
+    }
+
+    private fun rpc(
+        server: Server, method: String, params: JSONObject?,
+        sessionId: String?, id: Int
+    ): Pair<JSONObject?, String?> {
+        val body = JSONObject().put("jsonrpc", "2.0")
+            .put("id", id).put("method", method)
+        if (params != null) body.put("params", params)
+        val builder = Request.Builder().url(server.url)
+            .header("Accept", "application/json, text/event-stream")
+            .header("Content-Type", "application/json")
+            .post(body.toString()
+                .toRequestBody("application/json".toMediaType()))
+        if (sessionId != null)
+            builder.header("Mcp-Session-Id", sessionId)
+        val token = if (server.tokenEnc.isBlank()) ""
+            else SecretStore.decrypt(server.tokenEnc).orEmpty()
+        if (token.isNotBlank())
+            builder.header("Authorization", "Bearer " + token)
+        val http = SharedHttp.client(connectSec = 10, readSec = 60,
+            writeSec = 15, callSec = 90)
+        val call = http.newCall(builder.build())
+        val unlisten = Stop.addListener { runCatching { call.cancel() } }
+        try {
+            call.execute().use { r ->
+                val newSession = r.header("Mcp-Session-Id") ?: sessionId
+                val raw = SharedHttp.limitedTruncate(r, 2 * 1024 * 1024)
+                if (!r.isSuccessful) throw IllegalStateException(
+                    "MCP服务器返回 HTTP " + r.code + "：" +
+                        raw.take(200))
+                return parseMcpResponse(raw) to newSession
+            }
+        } finally {
+            unlisten()
+        }
+    }
+
+    private fun notify(server: Server, method: String, sessionId: String?) {
+        runCatching {
+            val body = JSONObject().put("jsonrpc", "2.0")
+                .put("method", method)
+            val builder = Request.Builder().url(server.url)
+                .header("Accept", "application/json, text/event-stream")
+                .header("Content-Type", "application/json")
+                .post(body.toString()
+                    .toRequestBody("application/json".toMediaType()))
+            if (sessionId != null)
+                builder.header("Mcp-Session-Id", sessionId)
+            val token = if (server.tokenEnc.isBlank()) ""
+                else SecretStore.decrypt(server.tokenEnc).orEmpty()
+            if (token.isNotBlank())
+                builder.header("Authorization", "Bearer " + token)
+            SharedHttp.client(connectSec = 10, readSec = 15,
+                writeSec = 10, callSec = 20)
+                .newCall(builder.build()).execute().use { }
+        }
+    }
+
+    /** initialize 握手后执行一个方法，返回 result 对象。 */
+    fun call(server: Server, method: String, params: JSONObject?): JSONObject {
+        val initParams = JSONObject()
+            .put("protocolVersion", "2024-11-05")
+            .put("capabilities", JSONObject())
+            .put("clientInfo", JSONObject()
+                .put("name", "Aperio").put("version", "1.0"))
+        val (initResp, session) = rpc(server, "initialize", initParams,
+            null, 1)
+        initResp?.optJSONObject("error")?.let {
+            throw IllegalStateException("MCP握手失败：" +
+                it.optString("message").take(200))
+        }
+        notify(server, "notifications/initialized", session)
+        val (resp, _) = rpc(server, method, params, session, 2)
+        val o = resp ?: throw IllegalStateException(
+            "MCP服务器没回内容")
+        o.optJSONObject("error")?.let {
+            throw IllegalStateException("MCP调用失败：" +
+                it.optString("message").take(300))
+        }
+        return o.optJSONObject("result") ?: JSONObject()
+    }
+}
+
+private fun mcpTool() = Ap1Tool(
+    "MCP客户端", "mcp_client",
+    "连接 MCP（模型上下文协议）服务器：添加/列出/看工具/调用工具/删除。" +
+        "例：添加MCP 名字 https://example.com/mcp；MCP工具 名字；" +
+        "调用MCP 名字 工具名 {\"参数\":\"值\"}",
+    listOf("MCP", "mcp"),
+    Risk.CONFIRM, contentBody = true
+) { ctx, text ->
+    val t = text.trim()
+    val servers = McpClient.servers(ctx)
+    try {
+        when {
+            listOf("列出", "有哪些", "查看").any { it in t } &&
+                "添加" !in t && "工具" !in t -> {
+                if (servers.isEmpty()) ToolResult(true,
+                    "还没有 MCP 服务器。说「添加MCP 名字 https://…/mcp」添加")
+                else ToolResult(true, "MCP 服务器共 " + servers.size +
+                    " 个：\n" + servers.joinToString("\n") {
+                        "- " + it.name + " · " + it.url +
+                            if (it.enabled) "" else "（停用）"
+                    })
+            }
+            "添加" in t || "新建" in t -> {
+                val url = Regex("https?://[^\\s，。]+").find(t)?.value
+                if (url == null) ToolResult(false,
+                    "没找到 MCP 服务器地址，未添加。" +
+                        "例：「添加MCP 我的服务 https://example.com/mcp」")
+                else {
+                    val host = HostGuard.hostOf(url)
+                    val isLocal = HostGuard.isPrivateOrLocalHost(host)
+                    val token = Regex("(?:token|令牌|密钥)[:：\\s]+(\\S+)")
+                        .find(t)?.groupValues?.get(1).orEmpty()
+                    when {
+                        url.startsWith("http://") && !isLocal ->
+                            ToolResult(false,
+                                "公网 MCP 必须用 https 地址，未添加")
+                        token.isNotBlank() &&
+                            url.startsWith("http://") && !isLocal ->
+                            ToolResult(false,
+                                "带令牌不能走 http 明文，未添加")
+                        else -> {
+                            var name = t.substringBefore(url)
+                            listOf("添加MCP", "添加mcp", "新建MCP", "添加",
+                                "MCP", "mcp").forEach {
+                                name = name.replace(it, " ")
+                            }
+                            name = name.trim().trim('「', '」', '：', ':', ' ')
+                                .ifBlank { host }
+                            val tokenEnc = if (token.isBlank()) ""
+                                else SecretStore.encrypt(token) ?: ""
+                            if (token.isNotBlank() && tokenEnc.isBlank())
+                                ToolResult(false,
+                                    "令牌加密保存失败，未添加")
+                            else {
+                                val server = McpClient.Server(
+                                    name.take(60), url, tokenEnc, true)
+                                // 先真握手验活，死了不存假配置
+                                val result = McpClient.call(server,
+                                    "tools/list", JSONObject())
+                                val tools = result.optJSONArray("tools")
+                                val kept = servers.filter {
+                                    it.name != server.name
+                                } + server
+                                if (McpClient.save(ctx, kept))
+                                    ToolResult(true,
+                                        "已添加 MCP「" + server.name +
+                                            "」，握手成功，它有 " +
+                                            (tools?.length() ?: 0) +
+                                            " 个工具。说「MCP工具 " +
+                                            server.name + "」查看")
+                                else ToolResult(false,
+                                    "MCP 保存失败，未添加")
+                            }
+                        }
+                    }
+                }
+            }
+            listOf("删除", "移除").any { it in t } -> {
+                val hit = servers.firstOrNull { it.name in t }
+                if (hit == null) ToolResult(false,
+                    "没找到这个 MCP 服务器，未删除")
+                else if (McpClient.save(ctx,
+                        servers.filter { it.name != hit.name }))
+                    ToolResult(true, "已删除 MCP「" + hit.name + "」")
+                else ToolResult(false, "删除保存失败")
+            }
+            "调用" in t -> {
+                val server = servers.firstOrNull {
+                    it.enabled && it.name in t
+                } ?: return@Ap1Tool ToolResult(false,
+                    "没找到这个 MCP 服务器（或已停用），未调用。" +
+                        "说「列出MCP」看有哪些")
+                val after = t.substringAfter(server.name).trim()
+                val toolName = after.substringBefore(' ')
+                    .substringBefore('{').trim()
+                if (toolName.isBlank()) ToolResult(false,
+                    "没说清调用哪个工具。先说「MCP工具 " +
+                        server.name + "」看清单")
+                else {
+                    val argsJson = Regex("\\{.*\\}",
+                        RegexOption.DOT_MATCHES_ALL).find(after)?.value
+                    val args = if (argsJson == null) JSONObject()
+                        else runCatching { JSONObject(argsJson) }
+                            .getOrElse {
+                                return@Ap1Tool ToolResult(false,
+                                    "参数 JSON 写错了，未调用：" +
+                                        argsJson.take(120))
+                            }
+                    val result = McpClient.call(server, "tools/call",
+                        JSONObject().put("name", toolName)
+                            .put("arguments", args))
+                    val content = result.optJSONArray("content")
+                    val out = buildString {
+                        if (content != null) {
+                            for (i in 0 until content.length()) {
+                                val c = content.optJSONObject(i)
+                                    ?: continue
+                                val txt = c.optString("text")
+                                if (txt.isNotBlank()) append(txt)
+                                    .append("\n")
+                            }
+                        }
+                    }.trim()
+                    val isError = result.optBoolean("isError")
+                    ToolResult(!isError,
+                        (if (isError) "MCP工具「" + toolName +
+                            "」报错：" else "MCP工具「" + toolName +
+                            "」结果：") +
+                            out.ifBlank { result.toString().take(2000) }
+                                .take(6000))
+                }
+            }
+            else -> {
+                val server = servers.firstOrNull {
+                    it.enabled && it.name in t
+                } ?: servers.firstOrNull { it.enabled }
+                if (server == null) ToolResult(false,
+                    "还没有可用的 MCP 服务器。说「添加MCP 名字 https://…」")
+                else {
+                    val result = McpClient.call(server, "tools/list",
+                        JSONObject())
+                    val tools = result.optJSONArray("tools")
+                    if (tools == null || tools.length() == 0)
+                        ToolResult(true, "MCP「" + server.name +
+                            "」连上了，但它没报工具")
+                    else ToolResult(true, "MCP「" + server.name +
+                        "」的工具共 " + tools.length() + " 个：\n" +
+                        (0 until tools.length()).joinToString("\n") { i ->
+                            val o = tools.optJSONObject(i)
+                                ?: JSONObject()
+                            "- " + o.optString("name") + "：" +
+                                o.optString("description").take(120)
+                        }.take(6000))
+                }
+            }
+        }
+    } catch (e: Exception) {
+        if (Stop.shouldAbort()) ToolResult(false, "已停止，MCP未完成")
+        else ToolResult(false, "MCP操作失败，未完成：" +
+            (e.message ?: "连不上服务器").take(300))
+    }
+}
+
+/* ================= 子代理 / 问另一个模型 ================= */
+
+private fun subagentTool() = Ap1Tool(
+    "子代理", "subagent_run",
+    "派子代理并行干独立子任务（最多4个，用当前模型配置），结果汇总回来。" +
+        "例：派子代理 查APK签名方法；查增量更新做法",
+    listOf("子代理", "派子任务", "并行查", "并行做"),
+    Risk.SAFE, contentBody = true
+) { ctx, text ->
+    var rest = text.trim()
+    listOf("派子代理", "子代理", "派子任务", "并行查", "并行做")
+        .forEach { rest = rest.replace(it, " ") }
+    val tasks = rest.split('；', ';', '\n')
+        .map { it.trim().trim('：', ':', ' ') }
+        .filter { it.length >= 2 }.take(4)
+    if (tasks.isEmpty()) ToolResult(false,
+        "没说清子任务。例：「派子代理 查签名方法；查增量更新做法」")
+    else {
+        val store = Store(ctx)
+        val token = Stop.boundToken() ?: Stop.token()
+        val pool = AppExecutors.newFixed(
+            minOf(tasks.size, 4), "ap1-subagent")
+        try {
+            val futures = tasks.map { task ->
+                pool.submit(Callable {
+                    try {
+                        "【" + task.take(60) + "】\n" +
+                            OneShotChat.chat(store, task, token,
+                                system = "你是子代理，只做这一件子任务：" +
+                                    "用中文给出结论和依据，不编造，" +
+                                    "办不了明说。不要问用户问题。",
+                                maxTokens = 2000)
+                    } catch (e: OneShotException) {
+                        "【" + task.take(60) + "】失败：" + e.message
+                    }
+                })
+            }
+            val results = futures.map { f ->
+                try {
+                    f.get(180, TimeUnit.SECONDS)
+                } catch (e: Exception) {
+                    "子任务超时或失败：" + (e.message ?: "未知")
+                }
+            }
+            if (Stop.shouldAbort()) ToolResult(false,
+                "已停止，子代理结果作废")
+            else ToolResult(true, "子代理 " + tasks.size +
+                " 个任务结果：\n\n" +
+                results.joinToString("\n\n").take(12000))
+        } finally {
+            pool.shutdownNow()
+        }
+    }
+}
+
+private fun askModelTool() = Ap1Tool(
+    "问另一个模型", "ask_model",
+    "把问题发给已配置的另一份模型配置（第二意见）。" +
+        "例：问另一个模型 这个方案靠谱吗；列出可问的模型",
+    listOf("问另一个模型", "第二意见", "换个模型问"),
+    Risk.SAFE, contentBody = true
+) { ctx, text ->
+    val store = Store(ctx)
+    val profiles = runCatching { store.profiles() }
+        .getOrDefault(emptyList())
+    val t = text.trim()
+    if (listOf("列出", "有哪些").any { it in t }) {
+        if (profiles.isEmpty()) ToolResult(true,
+            "还没有多份模型配置，在模型配置里添加后可用")
+        else ToolResult(true, "已配置模型共 " + profiles.size +
+            " 份：\n" + profiles.joinToString("\n") {
+                "- " + it.name + " · " + it.model
+            })
+    } else {
+        var q = t
+        listOf("问另一个模型", "第二意见", "换个模型问").forEach {
+            q = q.replace(it, " ")
+        }
+        q = q.trim().trim('：', ':', ' ')
+        // 找一份不是当前模型、且填了密钥的配置
+        val other = profiles.firstOrNull {
+            it.model.isNotBlank() && it.model != store.model &&
+                runCatching { store.profileApiKey(it.id) }
+                    .getOrDefault("").isNotBlank()
+        }
+        when {
+            q.length < 2 -> ToolResult(false, "没说清问什么")
+            other == null -> ToolResult(false,
+                "没有另一份填好密钥的模型配置，未发送。" +
+                    "在模型配置里再加一份就能问第二意见")
+            else -> {
+                // 临时切换配置问一句，问完恢复；同步执行在工具线程，
+                // 与主聊天串行锁互斥，不会串话
+                val backup = runCatching {
+                    store.currentProfile().id
+                }.getOrDefault("")
+                try {
+                    store.switchProfile(other.id)
+                    val answer = OneShotChat.chat(store, q,
+                        Stop.boundToken() ?: Stop.token(),
+                        system = "你是另一个模型，给第二意见：" +
+                            "用中文直接答，不编造。",
+                        maxTokens = 2000)
+                    ToolResult(true, "「" + other.name + " · " +
+                        other.model + "」的回答：\n" + answer.take(6000))
+                } catch (e: OneShotException) {
+                    ToolResult(false, "问另一个模型失败：" + e.message)
+                } finally {
+                    if (backup.isNotBlank())
+                        runCatching { store.switchProfile(backup) }
+                }
+            }
+        }
+    }
+}
+
+/* ================= 通用 HTTP / 搜索源 / 学术 / Office读 ================= */
+
+private fun httpTool() = Ap1Tool(
+    "通用HTTP请求", "http_tools",
+    "通用 HTTP 请求：GET/POST/PUT/DELETE、带请求头和正文、ping测试。" +
+        "例：http请求 POST https://example.com/api {\"a\":1}；ping example.com",
+    listOf("http请求", "HTTP请求", "ping ", "Ping ", "发请求到"),
+    Risk.CONFIRM, contentBody = true
+) { ctx, text ->
+    val t = text.trim()
+    if (t.lowercase().startsWith("ping")) {
+        val host = t.substring(4).trim().trim('：', ':', ' ')
+            .substringBefore(' ').substringBefore('/')
+        if (host.isBlank()) ToolResult(false, "没说清 ping 哪个地址")
+        else {
+            val start = System.currentTimeMillis()
+            val ok = runCatching {
+                InetAddress.getByName(host).isReachable(3000)
+            }.getOrDefault(false)
+            val ms = System.currentTimeMillis() - start
+            val ip = runCatching {
+                InetAddress.getByName(host).hostAddress
+            }.getOrDefault("")
+            ToolResult(ok, if (ok)
+                "ping " + host + " 通（" + ip + "，" + ms + "ms）"
+            else "ping " + host + " 不通（3秒没回应" +
+                if (ip.isNotBlank()) "，解析到 " + ip else "，域名解析失败" +
+                "）")
+        }
+    } else {
+        val url = Regex("https?://[^\\s，。]+").find(t)?.value
+        if (url == null) ToolResult(false,
+            "没找到网址，未发送。例：「http请求 GET https://example.com」")
+        else {
+            val method = listOf("POST", "PUT", "DELETE", "PATCH", "GET")
+                .firstOrNull { it in t.uppercase() } ?: "GET"
+            val host = HostGuard.hostOf(url)
+            val isLocal = HostGuard.isPrivateOrLocalHost(host)
+            if (url.startsWith("http://") && !isLocal)
+                ToolResult(false, "公网地址必须用 https，未发送")
+            else if (!isLocal && HostGuard.resolvesToPrivate(host))
+                ToolResult(false,
+                    "这个域名解析到内网地址，已拦截未发送（防借道打内网）")
+            else {
+                val bodyJson = Regex("\\{.*\\}",
+                    RegexOption.DOT_MATCHES_ALL).find(t)?.value
+                val builder = Request.Builder().url(url)
+                    .header("User-Agent", "Aperio/1.0")
+                // 头：key: value 形式（在网址之后、正文之前）
+                Regex("([A-Za-z][A-Za-z0-9-]{1,40})[:：]\\s*([^\\s，。{]+)")
+                    .findAll(t.substringAfter(url)).forEach { m ->
+                        val k = m.groupValues[1]
+                        if (k.lowercase() !in listOf("http", "https"))
+                            runCatching {
+                                builder.header(k, m.groupValues[2])
+                            }
+                    }
+                when (method) {
+                    "GET", "DELETE" ->
+                        if (method == "DELETE") builder.delete()
+                    else -> builder.method(method,
+                        (bodyJson ?: "").toRequestBody(
+                            "application/json".toMediaType()))
+                }
+                val http = SharedHttp.client(connectSec = 10,
+                    readSec = 30, writeSec = 15, callSec = 60)
+                val call = http.newCall(builder.build())
+                val unlisten = Stop.addListener {
+                    runCatching { call.cancel() }
+                }
+                try {
+                    call.execute().use { r ->
+                        val raw = SharedHttp.limitedTruncate(r,
+                            512 * 1024)
+                        ToolResult(r.isSuccessful,
+                            method + " " + url + " → HTTP " + r.code +
+                                "\n" + raw.take(6000)
+                                    .ifBlank { "（无正文）" })
+                    }
+                } catch (e: Exception) {
+                    if (Stop.shouldAbort())
+                        ToolResult(false, "已停止，请求未完成")
+                    else ToolResult(false, "请求失败，未完成：" +
+                        (e.message ?: "连不上").take(200))
+                } finally {
+                    unlisten()
+                }
+            }
+        }
+    }
+}
+
+/**
+ * 搜索源密钥存/清命令：命中返回结果，没命中返回 null 走搜索。
+ * 密钥只进加密存储，结果和日志都不回显原文。
+ */
+private fun searchKeyCommand(ctx: Context, raw: String): ToolResult? {
+    val store = Store(ctx)
+    fun valueAfter(marker: String): String {
+        val idx = raw.indexOf(marker)
+        if (idx < 0) return ""
+        return raw.substring(idx + marker.length)
+            .trim().trim('：', ':', ' ', '是', '为')
+            .split(Regex("\\s+")).firstOrNull()
+            ?.trim('。', '，', ',', '；', ';') ?: ""
+    }
+    fun save(label: String, value: String,
+             save: (String) -> Boolean): ToolResult = when {
+        value.length < 6 -> ToolResult(false,
+            "没看清" + label + "的值，没存。例：「设置" + label + " …」" +
+                "把完整的值跟在后面")
+        save(value) -> ToolResult(true,
+            label + "已加密存好（不回显）。" +
+                SearchProviders.statusText(store).substringAfter("：\n"))
+        else -> ToolResult(false,
+            label + "没存上（加密存储不可用），没有明文保存，稍后再试")
+    }
+    return when {
+        "清除Tavily密钥" in raw || "删除Tavily密钥" in raw ->
+            if (store.saveSearchTavilyKey(""))
+                ToolResult(true, "Tavily 密钥已清除，Tavily 源停用")
+            else ToolResult(false, "Tavily 密钥清除失败，稍后再试")
+        "清除Google搜索密钥" in raw || "删除Google搜索密钥" in raw ->
+            if (store.saveSearchGoogleKey(""))
+                ToolResult(true, "Google CSE 密钥已清除")
+            else ToolResult(false, "Google CSE 密钥清除失败，稍后再试")
+        "清除Google搜索cx" in raw || "删除Google搜索cx" in raw ->
+            if (store.saveSearchGoogleCx(""))
+                ToolResult(true, "Google CSE 的 cx 已清除")
+            else ToolResult(false, "cx 清除失败，稍后再试")
+        "设置Tavily密钥" in raw || "保存Tavily密钥" in raw ->
+            save("Tavily密钥",
+                valueAfter("Tavily密钥")) { store.saveSearchTavilyKey(it) }
+        "设置Google搜索密钥" in raw || "保存Google搜索密钥" in raw ->
+            save("Google搜索密钥",
+                valueAfter("Google搜索密钥")) {
+                store.saveSearchGoogleKey(it) }
+        "设置Google搜索cx" in raw || "保存Google搜索cx" in raw ->
+            save("Google搜索cx",
+                valueAfter("Google搜索cx")) { store.saveSearchGoogleCx(it) }
+        else -> null
+    }
+}
+
+private fun searchSourcesTool() = Ap1Tool(
+    "多源搜索", "search_sources",
+    "多搜索源：DuckDuckGo免key、智谱搜索（用已有智谱key）、" +
+        "Tavily/Google CSE（有已存key才用，没key明说）。" +
+        "例：用DuckDuckGo搜 新闻；智谱搜索 人工智能；用Tavily搜 新闻；" +
+        "用Google搜 新闻；搜索源状态；设置Tavily密钥 tvly-…；" +
+        "设置Google搜索密钥 …；设置Google搜索cx …",
+    listOf("DuckDuckGo", "duckduckgo", "智谱搜索", "多源搜索",
+        "Tavily", "tavily", "Google搜索", "谷歌搜索",
+        "用Google搜", "用谷歌搜", "搜索源状态",
+        "设置Tavily", "设置Google", "清除Tavily", "清除Google"),
+    Risk.SAFE, contentBody = true
+) { ctx, text ->
+    val raw = text.trim()
+    // 搜索源密钥管理：存/清/看状态，密钥加密存、结果绝不回显
+    searchKeyCommand(ctx, raw)?.let { return@Ap1Tool it }
+    if ("搜索源状态" in raw)
+        return@Ap1Tool ToolResult(true,
+            SearchProviders.statusText(Store(ctx)))
+    var q = raw
+    // 哪个源的标记先出现就用哪个：「用DuckDuckGo搜 谷歌新闻」
+    // 是拿 DuckDuckGo 搜谷歌的新闻，不是切 Google 源
+    val lower = q.lowercase()
+    fun firstIdx(vararg markers: String): Int =
+        markers.map { lower.indexOf(it) }.filter { it >= 0 }
+            .minOrNull() ?: Int.MAX_VALUE
+    val sourceIdx = listOf(
+        "zhipu" to firstIdx("智谱"),
+        "duck" to firstIdx("duckduckgo"),
+        "tavily" to firstIdx("tavily"),
+        "google" to firstIdx("google", "谷歌"))
+    val source = sourceIdx.minByOrNull { it.second }
+        ?.takeIf { it.second != Int.MAX_VALUE }?.first ?: "duck"
+    val useZhipu = source == "zhipu"
+    val useTavily = source == "tavily"
+    val useGoogle = source == "google"
+    // 只剥选中的源标记，别家的名字可能是搜索词本身（如搜谷歌新闻）
+    val strip = mutableListOf("多源搜索", "搜一下", "搜索")
+    when (source) {
+        "zhipu" -> strip += listOf("智谱搜索", "用智谱搜", "智谱")
+        "tavily" -> strip += listOf("用Tavily搜", "Tavily搜",
+            "tavily搜", "Tavily", "tavily")
+        "google" -> strip += listOf("用Google搜", "Google搜索",
+            "google搜索", "用谷歌搜", "谷歌搜索",
+            "Google", "google", "谷歌")
+        else -> strip += listOf("用DuckDuckGo搜", "DuckDuckGo搜",
+            "duckduckgo搜", "DuckDuckGo", "duckduckgo")
+    }
+    strip.forEach { q = q.replace(it, " ") }
+    q = q.trim().trim('：', ':', ' ')
+    if (q.isBlank()) ToolResult(false, "没说清搜什么")
+    else if (useTavily) SearchProviders.searchTavily(ctx, q)
+    else if (useGoogle) SearchProviders.searchGoogle(ctx, q)
+    else try {
+        if (useZhipu) {
+            val store = Store(ctx)
+            val key = store.apiKey
+            if (key.isBlank() || !HostGuard.isZhipu(store.baseUrl))
+                ToolResult(false,
+                    "当前模型配置不是智谱或没填key，智谱搜索用不了。" +
+                        "换 DuckDuckGo 搜不用key")
+            else {
+                val body = JSONObject()
+                    .put("search_query", q)
+                    .put("search_engine", "search_std")
+                    .put("search_intent", false)
+                    .put("count", 8)
+                val req = Request.Builder()
+                    .url("https://open.bigmodel.cn/api/paas/v4/web_search")
+                    .header("Authorization", "Bearer " + key.trim())
+                    .post(body.toString().toRequestBody(
+                        "application/json".toMediaType()))
+                    .build()
+                SharedHttp.client(connectSec = 10, readSec = 30,
+                    writeSec = 10, callSec = 45)
+                    .newCall(req).execute().use { r ->
+                        val raw = SharedHttp.limitedTruncate(r,
+                            512 * 1024)
+                        if (!r.isSuccessful) ToolResult(false,
+                            "智谱搜索返回 HTTP " + r.code +
+                                "，这次没搜成")
+                        else {
+                            val arr = runCatching {
+                                JSONObject(raw)
+                                    .optJSONArray("search_result")
+                            }.getOrNull()
+                            if (arr == null || arr.length() == 0)
+                                ToolResult(false,
+                                    "智谱搜索没搜到「$q」")
+                            else ToolResult(true, "智谱搜索「$q」：\n" +
+                                (0 until minOf(arr.length(), 6))
+                                    .joinToString("\n\n") { i ->
+                                        val o = arr.optJSONObject(i)
+                                            ?: JSONObject()
+                                        o.optString("title") + "\n" +
+                                            o.optString("content")
+                                                .take(200) + "\n" +
+                                            o.optString("link")
+                                    })
+                        }
+                    }
+            }
+        } else {
+            val req = Request.Builder()
+                .url("https://html.duckduckgo.com/html/?q=" +
+                    URLEncoder.encode(q, "UTF-8"))
+                .header("User-Agent", "Mozilla/5.0 Aperio")
+                .build()
+            SharedHttp.client(connectSec = 10, readSec = 30,
+                writeSec = 10, callSec = 45)
+                .newCall(req).execute().use { r ->
+                    val raw = SharedHttp.limitedTruncate(r, 512 * 1024)
+                    if (!r.isSuccessful) ToolResult(false,
+                        "DuckDuckGo返回 HTTP " + r.code + "，没搜成")
+                    else {
+                        fun clean(x: String) = x
+                            .replace(Regex("<[^>]+>"), "")
+                            .replace("&amp;", "&").replace("&lt;", "<")
+                            .replace("&gt;", ">").replace("&quot;", "\"")
+                            .replace("&#39;", "'").trim()
+                        val items = Regex(
+                            "result__a\"[^>]*href=\"([^\"]+)\"[^>]*>(.*?)</a>" +
+                                "(?:.*?result__snippet\"[^>]*>(.*?)</a>)?",
+                            RegexOption.DOT_MATCHES_ALL)
+                            .findAll(raw).take(6).map { m ->
+                                clean(m.groupValues[2]) + "\n" +
+                                    clean(m.groupValues[3]).take(200) +
+                                    "\n" + clean(m.groupValues[1])
+                            }.toList()
+                        if (items.isEmpty()) ToolResult(false,
+                            "DuckDuckGo没搜到「$q」，换个说法或用普通搜索")
+                        else ToolResult(true,
+                            "DuckDuckGo搜「$q」：\n" +
+                                items.joinToString("\n\n"))
+                    }
+                }
+        }
+    } catch (e: Exception) {
+        if (Stop.shouldAbort()) ToolResult(false, "已停止，搜索未完成")
+        else ToolResult(false, "搜索失败，检查网络：" +
+            (e.message ?: "").take(120))
+    }
+}
+
+private fun crossrefTool() = Ap1Tool(
+    "学术检索", "crossref_search",
+    "Crossref 学术检索（免key）：按关键词/DOI查论文。" +
+        "例：学术检索 transformer；查DOI 10.1038/nature12373",
+    listOf("学术检索", "查论文", "查DOI", "doi", "DOI"),
+    Risk.SAFE, contentBody = true
+) { _, text ->
+    val t = text.trim()
+    val doi = Regex("10\\.\\d{4,9}/[^\\s，。]+").find(t)?.value
+    try {
+        if (doi != null) {
+            val req = Request.Builder()
+                .url("https://api.crossref.org/works/" +
+                    URLEncoder.encode(doi, "UTF-8"))
+                .header("User-Agent", "Aperio/1.0")
+                .build()
+            SharedHttp.client(connectSec = 10, readSec = 30,
+                writeSec = 10, callSec = 45)
+                .newCall(req).execute().use { r ->
+                    val raw = SharedHttp.limitedTruncate(r, 512 * 1024)
+                    if (!r.isSuccessful) ToolResult(false,
+                        "没查到 DOI " + doi + "（HTTP " + r.code + "）")
+                    else {
+                        val m = JSONObject(raw).optJSONObject("message")
+                            ?: JSONObject()
+                        ToolResult(true, formatCrossref(m))
+                    }
+                }
+        } else {
+            var q = t
+            listOf("学术检索", "查论文", "论文").forEach {
+                q = q.replace(it, " ")
+            }
+            q = q.trim().trim('：', ':', ' ')
+            if (q.isBlank()) ToolResult(false, "没说清检索什么")
+            else {
+                val req = Request.Builder()
+                    .url("https://api.crossref.org/works?rows=6&query=" +
+                        URLEncoder.encode(q, "UTF-8"))
+                    .header("User-Agent", "Aperio/1.0")
+                    .build()
+                SharedHttp.client(connectSec = 10, readSec = 30,
+                    writeSec = 10, callSec = 45)
+                    .newCall(req).execute().use { r ->
+                        val raw = SharedHttp.limitedTruncate(r,
+                            512 * 1024)
+                        if (!r.isSuccessful) ToolResult(false,
+                            "学术检索返回 HTTP " + r.code + "，没查成")
+                        else {
+                            val items = JSONObject(raw)
+                                .optJSONObject("message")
+                                ?.optJSONArray("items")
+                            if (items == null || items.length() == 0)
+                                ToolResult(false,
+                                    "没检索到带「$q」的论文")
+                            else ToolResult(true,
+                                "学术检索「$q」共 " + items.length() +
+                                    " 条：\n\n" +
+                                    (0 until items.length())
+                                        .joinToString("\n\n") { i ->
+                                            formatCrossref(
+                                                items.optJSONObject(i)
+                                                    ?: JSONObject())
+                                        }.take(8000))
+                        }
+                    }
+            }
+        }
+    } catch (e: Exception) {
+        if (Stop.shouldAbort()) ToolResult(false, "已停止，检索未完成")
+        else ToolResult(false, "学术检索失败，检查网络")
+    }
+}
+
+private fun formatCrossref(m: JSONObject): String {
+    val title = m.optJSONArray("title")?.optString(0).orEmpty()
+    val authors = m.optJSONArray("author")?.let { arr ->
+        (0 until minOf(arr.length(), 4)).joinToString("、") { i ->
+            val a = arr.optJSONObject(i) ?: JSONObject()
+            (a.optString("family") + " " + a.optString("given")).trim()
+        }
+    }.orEmpty()
+    val year = m.optJSONObject("published")
+        ?.optJSONArray("date-parts")?.optJSONArray(0)?.optInt(0) ?: 0
+    val container = m.optJSONArray("container-title")
+        ?.optString(0).orEmpty()
+    return buildString {
+        append(title.ifBlank { "（无标题）" })
+        if (authors.isNotBlank()) append("\n作者：").append(authors)
+        if (year > 0) append("\n年份：").append(year)
+        if (container.isNotBlank()) append("\n出处：").append(container)
+        append("\nDOI：").append(m.optString("DOI"))
+        append("\n被引：").append(m.optInt("is-referenced-by-count"))
+    }
+}
+
+private fun officeReadTool() = Ap1Tool(
+    "读文档", "office_read",
+    "读取手机存储里的文档文字（docx/xlsx/pptx/pdf文本层/txt等）。" +
+        "例：读文档 Download/报告.docx",
+    listOf("读文档", "读取文档", "看文档内容"),
+    Risk.SAFE
+) { ctx, text ->
+    val path = ap1PathInText(text)
+    val file = path?.let { ap1StorageFile(it) }
+        ?: Regex("[\\w\\-\\u4e00-\\u9fa5（）()]+\\.[a-zA-Z][a-zA-Z0-9]{0,4}")
+            .find(text)?.value?.let { ap1FindByName(ctx, it) }
+    when {
+        file == null || !file.isFile -> ToolResult(false,
+            "没找到这个文档。例：「读文档 Download/报告.docx」")
+        file.length() > 32L * 1024 * 1024 -> ToolResult(false,
+            "文档太大（超过32MB），读不了")
+        else -> {
+            val result = FileTextExtractor.extract(
+                file.name, null, file.readBytes())
+            if (result == null || result.text.isBlank())
+                ToolResult(false, "「" + file.name +
+                    "」里没提取到文字（可能是扫描件/图片型PDF）")
+            else ToolResult(true, "文档「" + file.name + "」内容：\n" +
+                result.text.take(12000) +
+                if (result.text.length > 12000)
+                    "\n…（太长，只显示前12000字，共 " +
+                        result.text.length + " 字）" else "")
+        }
+    }
+}
+
+/* ================= 组包 ================= */
+
+object Ap1PackTools {
+    fun packs(): List<Pair<PluginManifest, Plugin>> = listOf(
+        ap1Pack("ap1_skill", "Skill技能包", listOf(skillTool()),
+            "AP1 Skill：添加/导入/启停，相关对话自动注入"),
+        ap1Pack("ap1_worldbook", "知识条目", listOf(worldbookTool()),
+            "AP1世界书实用版：关键词知识条目自动注入"),
+        ap1Pack("ap1_goal_plan", "目标与计划", listOf(goalPlanTool()),
+            "AP1目标模式+计划模式（计划期写工具硬拦）"),
+        ap1Pack("ap1_coding", "编程套装", listOf(codingTool()),
+            "AP1编程套装：编程模式+AGENTS.md注入"),
+        ap1Pack("ap1_context", "上下文管理", listOf(contextTool()),
+            "AP1上下文限层+环境注入开关"),
+        ap1Pack("ap1_memory", "记忆管理", listOf(memoryTool()),
+            "AP1模型侧记忆增删改查"),
+        ap1Pack("ap1_chat", "对话管理", listOf(chatManageTool()),
+            "AP1模型侧对话查找/读取/改名/删除"),
+        ap1Pack("ap1_change_review", "变更审阅",
+            listOf(changeReviewTool()),
+            "AP1变更审阅：快照/差异/撤销"),
+        ap1Pack("ap1_mcp", "MCP客户端", listOf(mcpTool()),
+            "AP1 MCP：连接服务器、看工具、调用工具"),
+        ap1Pack("ap1_subagent", "子代理与第二模型",
+            listOf(subagentTool(), askModelTool()),
+            "AP1子代理并行+问另一个模型"),
+        ap1Pack("ap1_http", "通用HTTP", listOf(httpTool()),
+            "AP1通用HTTP请求+ping"),
+        ap1Pack("ap1_search", "多源搜索与学术",
+            listOf(searchSourcesTool(), crossrefTool()),
+            "搜索源扩展（DuckDuckGo/智谱/Tavily/Google CSE）+Crossref学术检索"),
+        ap1Pack("ap1_docs", "文档读取", listOf(officeReadTool()),
+            "AP1文档编辑器读取部分")
+    ) + Ap1DeviceTools.packs() +
+        Ap1ExtraTools.packs()
+}

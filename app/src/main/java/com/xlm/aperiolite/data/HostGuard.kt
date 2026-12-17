@@ -51,6 +51,9 @@ object HostGuard {
     fun isGemini(url: String): Boolean =
         hostMatches(url, "generativelanguage.googleapis.com")
 
+    fun isAnthropic(url: String): Boolean =
+        hostMatches(url, "api.anthropic.com")
+
     fun isScaleDown(url: String): Boolean =
         hostMatches(url, "api.scaledown.ai")
 

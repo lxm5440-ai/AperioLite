@@ -14,6 +14,9 @@ import com.xlm.aperiolite.tools.foPdfAppendImagePages
 import com.xlm.aperiolite.tools.foPdfHasSignature
 import com.xlm.aperiolite.tools.foUnchanged
 import com.xlm.aperiolite.tools.foVerifyZip
+import com.xlm.aperiolite.tools.nameMatchesExts
+import com.xlm.aperiolite.tools.shellFindCommand
+import com.xlm.aperiolite.tools.shellQuote
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -73,6 +76,25 @@ class AuditDataVoiceFileTest {
             "你搞定了就好", "我搞定了"))
         assertFalse(FakeToolCallGuard.looksLike(
             "文件都删了之后再清空回收站", "怎么清理"))
+    }
+
+    @Test fun apkDiscoveryMatchesCopiesAndShellFind() {
+        // 文件管理器里看得到的 apk：正常名、大写、重名副本都算
+        assertTrue(nameMatchesExts("AP2.apk", setOf("apk")))
+        assertTrue(nameMatchesExts("AP2.APK", setOf("apk")))
+        assertTrue(nameMatchesExts("AP2.apk (12)", setOf("apk")))
+        assertTrue(nameMatchesExts("AP2 (1).apk", setOf("apk")))
+        assertFalse(nameMatchesExts("AP2.apk.txt", setOf("apk")))
+        assertFalse(nameMatchesExts("apk", setOf("apk")))
+        // shell 兜底 find：含隐藏目录、剪应用私有、副本样式也在
+        val cmd = shellFindCommand(
+            "/storage/emulated/0", setOf("apk"), "", 300)
+        assertTrue("-iname '*.apk'" in cmd)
+        assertTrue("-iname '*.apk (*)'" in cmd)
+        assertTrue("Android/data" in cmd && "-prune" in cmd)
+        assertTrue("head -n 301" in cmd)
+        // 引号转义防路径里的单引号把命令撑破
+        assertEquals("'a'\\''b'", shellQuote("a'b"))
     }
 
     @Test fun hostGuardFakeIpNotPrivate() {

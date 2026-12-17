@@ -21,10 +21,13 @@ import android.graphics.Rect
 import android.graphics.RectF
 import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
+import android.net.Uri
 import android.os.Build
 import android.text.Layout
-import android.text.StaticLayout
+import android.text.Spannable
+import android.text.SpannableStringBuilder
 import android.text.TextPaint
+import android.text.StaticLayout
 import android.os.Bundle
 import android.os.Handler
 import android.os.IBinder
@@ -36,6 +39,10 @@ import android.service.voice.VoiceInteractionSessionService
 import android.speech.RecognitionService
 import android.speech.SpeechRecognizer
 import android.view.Gravity
+import android.text.method.ArrowKeyMovementMethod
+import android.text.method.LinkMovementMethod
+import android.text.style.ClickableSpan
+import android.text.style.StyleSpan
 import android.view.MotionEvent
 import android.view.View
 import android.view.WindowManager
@@ -116,6 +123,8 @@ class CircleTranslateService : Service() {
     private var card: LinearLayout? = null
     private var cardBody: TextView? = null
     private var cardScroll: ScrollView? = null
+    private var copySearchChip: TextView? = null
+    private var lastSearchText = ""
     private var dimView: View? = null
     private var overlay: InPlaceOverlayView? = null
     private var drawView: CircleDrawView? = null
@@ -502,6 +511,8 @@ class CircleTranslateService : Service() {
             clearInPlace()
             drawView?.clearBox()
             lastOcrText = ""
+            lastSearchText = ""
+            copySearchChip?.visibility = View.GONE
             card?.visibility = View.GONE
             hint?.text = "圈住文字，翻译或搜索"
         }.apply {
@@ -514,12 +525,25 @@ class CircleTranslateService : Service() {
                 LinearLayout.LayoutParams.WRAP_CONTENT,
                 LinearLayout.LayoutParams.WRAP_CONTENT).apply { leftMargin = dp(8) }
         })
+        val copySearch = chip("复制结果") {
+            if (lastSearchText.isEmpty()) return@chip
+            val cm = getSystemService(ClipboardManager::class.java)
+            cm?.setPrimaryClip(ClipData.newPlainText("搜索结果", lastSearchText))
+            toast("搜索结果已复制")
+        }.apply {
+            visibility = View.GONE
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.WRAP_CONTENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT).apply { leftMargin = dp(8) }
+        }
+        copySearchChip = copySearch
+        row.addView(copySearch)
         row.addView(chip("关闭") { stopSelf() }.apply {
             layoutParams = LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.WRAP_CONTENT,
                 LinearLayout.LayoutParams.WRAP_CONTENT).apply { leftMargin = dp(8) }
         })
-        // 五个按钮小屏放不下就横滑，不挤字
+        // 按钮小屏放不下就横滑，不挤字
         box.addView(android.widget.HorizontalScrollView(this).apply {
             isHorizontalScrollBarEnabled = false
             addView(row)
@@ -528,9 +552,87 @@ class CircleTranslateService : Service() {
     }
 
     private fun showCard(text: String) {
+        copySearchChip?.visibility = View.GONE
+        // 普通卡恢复可选字移动方式，搜索卡才用链接点击方式
+        cardBody?.movementMethod = ArrowKeyMovementMethod.getInstance()
         cardBody?.text = text
         cardScroll?.visibility = View.VISIBLE
         card?.visibility = View.VISIBLE
+    }
+
+    /** 打开搜索结果链接：先关圈选层免得悬浮层盖住浏览器；
+     *  没浏览器能打开就把链接复制下来明说，不假装跳了。 */
+    private fun openSearchUrl(url: String) {
+        val ok = runCatching {
+            startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url))
+                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+        }.isSuccess
+        if (ok) stopSelf() else {
+            val cm = getSystemService(ClipboardManager::class.java)
+            cm?.setPrimaryClip(ClipData.newPlainText("链接", url))
+            toast("打不开链接，已复制")
+        }
+    }
+
+    private fun copySearchUrl(url: String) {
+        val cm = getSystemService(ClipboardManager::class.java)
+        cm?.setPrimaryClip(ClipData.newPlainText("链接", url))
+        toast("链接已复制")
+    }
+
+    /**
+     * 搜索结果卡：标题和链接都能点开跳转，每条带「复制链接」，
+     * 底部「复制结果」整份复制；正文仍可长按选字。
+     * 以前整卡纯文本，链接看得见点不动、也复制不了单条。
+     */
+    private fun showSearchCard(q: String, hits: List<CircleSearchHit>) {
+        val sb = SpannableStringBuilder()
+        sb.append("搜索「").append(q).append("」：\n")
+        sb.append("点标题或链接打开 · 点「复制链接」复制单条\n")
+        for (hit in hits) {
+            sb.append("\n")
+            val titleStart = sb.length
+            sb.append(hit.title)
+            sb.setSpan(object : ClickableSpan() {
+                override fun onClick(w: View) = openSearchUrl(hit.url)
+                override fun updateDrawState(ds: TextPaint) {
+                    ds.color = Color.rgb(47, 120, 190)
+                    ds.isUnderlineText = false
+                }
+            }, titleStart, sb.length, Spannable.SPAN_EXCLUSIVE_EXCLUSIVE)
+            sb.setSpan(StyleSpan(Typeface.BOLD), titleStart, sb.length,
+                Spannable.SPAN_EXCLUSIVE_EXCLUSIVE)
+            if (hit.desc.isNotEmpty()) sb.append("\n").append(hit.desc)
+            sb.append("\n")
+            val urlStart = sb.length
+            sb.append(hit.url)
+            sb.setSpan(object : ClickableSpan() {
+                override fun onClick(w: View) = openSearchUrl(hit.url)
+                override fun updateDrawState(ds: TextPaint) {
+                    ds.color = Color.rgb(47, 120, 190)
+                    ds.isUnderlineText = true
+                }
+            }, urlStart, sb.length, Spannable.SPAN_EXCLUSIVE_EXCLUSIVE)
+            sb.append("  ")
+            val copyStart = sb.length
+            sb.append("复制链接")
+            sb.setSpan(object : ClickableSpan() {
+                override fun onClick(w: View) = copySearchUrl(hit.url)
+                override fun updateDrawState(ds: TextPaint) {
+                    ds.color = Color.rgb(47, 120, 190)
+                    ds.isUnderlineText = false
+                    ds.typeface = Typeface.DEFAULT_BOLD
+                }
+            }, copyStart, sb.length, Spannable.SPAN_EXCLUSIVE_EXCLUSIVE)
+            sb.append("\n")
+        }
+        lastSearchText = CircleSearchLogic.plainText(q, hits)
+        copySearchChip?.visibility = View.VISIBLE
+        cardBody?.movementMethod = LinkMovementMethod.getInstance()
+        cardBody?.text = sb
+        cardScroll?.visibility = View.VISIBLE
+        card?.visibility = View.VISIBLE
+        cardScroll?.scrollTo(0, 0)
     }
 
     /** 原位翻译时底部只剩按钮小条，不再占一大块卡片。 */
@@ -1123,7 +1225,8 @@ class CircleTranslateService : Service() {
         }
     }
 
-    /** 搜圈住的文字：必应结果直接显示在卡片里，不跳浏览器、不走谷歌。 */
+    /** 搜圈住的文字：必应结果显示在卡片里，标题/链接可点开、
+     *  单条可复制链接、整份可复制结果；不走谷歌。 */
     private fun searchOriginal() {
         val q = lastOriginal.replace("\n", " ").trim().take(120)
         if (q.isEmpty()) { showCard("先圈住文字，再点搜索原文"); return }
@@ -1132,7 +1235,7 @@ class CircleTranslateService : Service() {
         startProgress("正在搜索")
         showCard("搜索「" + q + "」中…")
         AppExecutors.launch("circle-search") {
-            val result = runCatching {
+            val hits = runCatching {
                 val req = Request.Builder()
                     .url("https://www.bing.com/search?format=rss&q=" +
                         URLEncoder.encode(q, "UTF-8"))
@@ -1140,27 +1243,17 @@ class CircleTranslateService : Service() {
                 val body = http.newCall(req).execute().use {
                     if (!it.isSuccessful) "" else SharedHttp.limitedTruncate(it, 512 * 1024)
                 }
-                fun clean(x: String) = x.replace(Regex("<[^>]+>"), "")
-                    .replace("&amp;", "&").replace("&lt;", "<")
-                    .replace("&gt;", ">").replace("&quot;", "\"")
-                    .replace("&#39;", "'").trim()
-                val items = Regex(
-                    "<item>.*?<title>(.*?)</title>.*?<link>(.*?)</link>" +
-                        "(?:.*?<description>(.*?)</description>)?",
-                    setOf(RegexOption.DOT_MATCHES_ALL))
-                    .findAll(body).take(5).map { m ->
-                        clean(m.groupValues[1]) + "\n" +
-                            clean(m.groupValues[3]).take(160) + "\n" +
-                            clean(m.groupValues[2])
-                    }.toList()
-                if (items.isEmpty()) "没搜到「" + q + "」，换个圈法再试"
-                else "搜索「" + q + "」：\n\n" + items.joinToString("\n\n")
-            }.getOrElse { "搜索失败，检查网络再试" }
+                CircleSearchLogic.parseHits(body)
+            }.getOrNull()
             main.post {
                 busy = false
                 if (!running) return@post
                 hint?.text = "圈选搜索"
-                showCard(result)
+                when {
+                    hits == null -> showCard("搜索失败，检查网络再试")
+                    hits.isEmpty() -> showCard("没搜到「" + q + "」，换个圈法再试")
+                    else -> showSearchCard(q, hits)
+                }
             }
         }
     }
@@ -1521,6 +1614,65 @@ private class InPlaceOverlayView(
     }
 }
 
+/** 搜索结果一条（纯逻辑，方便单测）。 */
+internal data class CircleSearchHit(
+    val title: String, val desc: String, val url: String)
+
+/** 必应 RSS 结果解析（纯逻辑）：只留 http/https 链接、按链接去重、
+ *  标题空了拿链接兜底，卡片上每条都能点开/复制。 */
+internal object CircleSearchLogic {
+    fun parseHits(body: String, limit: Int = 5): List<CircleSearchHit> {
+        fun clean(x: String): String {
+            var t = x.trim()
+            if (t.startsWith("<![CDATA[") && t.endsWith("]]>"))
+                t = t.removePrefix("<![CDATA[").removeSuffix("]]>")
+            // 先解实体再去标签：摘要里的 &lt;b&gt; 解完是标签，
+            // 顺序反了会把 <b> 原样显示在卡片上；&amp; 最后解，
+            // 免得 &amp;lt; 被二次解成 <
+            t = Regex("&#(\\d+);").replace(t) { m ->
+                m.groupValues[1].toIntOrNull()
+                    ?.takeIf { it in 32..0x10FFFF }
+                    ?.let { String(Character.toChars(it)) } ?: ""
+            }
+            t = t.replace("&lt;", "<").replace("&gt;", ">")
+                .replace("&quot;", "\"")
+                .replace("&#39;", "'").replace("&apos;", "'")
+                .replace("&amp;", "&")
+            return t.replace(Regex("<[^>]+>"), "")
+                .replace(Regex("\\s+"), " ").trim()
+        }
+        val seen = HashSet<String>()
+        // 先切单条再在条内取字段：整串一条正则时，没摘要的那条
+        // 会把下一条的摘要串过来
+        fun field(block: String, tag: String): String =
+            Regex("<" + tag + ">(.*?)</" + tag + ">",
+                setOf(RegexOption.DOT_MATCHES_ALL))
+                .find(block)?.groupValues?.get(1).orEmpty()
+        return Regex("<item>(.*?)</item>",
+            setOf(RegexOption.DOT_MATCHES_ALL))
+            .findAll(body)
+            .map { m ->
+                val block = m.groupValues[1]
+                val url = clean(field(block, "link"))
+                CircleSearchHit(
+                    title = clean(field(block, "title")).ifEmpty { url },
+                    desc = clean(field(block, "description")).take(160),
+                    url = url)
+            }
+            .filter { (it.url.startsWith("https://") ||
+                it.url.startsWith("http://")) && seen.add(it.url) }
+            .take(limit)
+            .toList()
+    }
+
+    /** 整份复制用的纯文本（标题/摘要/链接齐全）。 */
+    fun plainText(q: String, hits: List<CircleSearchHit>): String =
+        "搜索「" + q + "」：\n\n" + hits.joinToString("\n\n") { h ->
+            h.title + (if (h.desc.isNotEmpty()) "\n" + h.desc else "") +
+                "\n" + h.url
+        }
+}
+
 /** 方框坐标（纯逻辑用，不依赖 Android RectF，方便单测）。 */
 internal data class BoxF(val left: Float, val top: Float,
                          val right: Float, val bottom: Float) {
@@ -1669,8 +1821,8 @@ internal object SelectionBoxLogic {
 }
 
 /**
- * 手指圈选层（像谷歌即圈即搜）：手指画圈，画的过程中方框就实时
- * 跟着轨迹自适应（小圈小框、长条长条框），松手按同一轨迹定框
+ * 手指圈选层（像谷歌即圈即搜）：手指画圈时只显示轨迹、不出方框，
+ * 松手后才按全部轨迹自适应定框（小圈小框、长条长条框）
  * 并立刻识别翻译；方框四角把手拖动调大小、框内拖动移位，
  * 调完松手按新框重新识别；框上方「选择文本」胶囊点开可选字复制；
  * 点框不拖切换原文/译文；框外落手直接重圈。
@@ -1698,16 +1850,13 @@ private class CircleDrawView(
     private val points = ArrayList<Pair<Float, Float>>(256)
     private var drawing = false
     private var box: BoxF? = null
-    // 画圈中的实时预览框（跟轨迹走，松手定框与它同源）
-    private var preview: BoxF? = null
-    private var lastPreviewAt = 0L
     // 拖动状态：-2 没拖，-1 移位，0..3 拖角
     private var dragCorner = -2
     private var downX = 0f; private var downY = 0f
     private var lastX = 0f; private var lastY = 0f
     private var downAt = 0L
     private var boxAtDown: BoxF? = null
-    // 上一帧脏区：新脏区与它并集一起重绘，旧轨迹/旧预览框不残影
+    // 上一帧脏区：新脏区与它并集一起重绘，旧轨迹不残影
     private val dirty = Rect()
     private val tmpRect = RectF()
 
@@ -1729,13 +1878,6 @@ private class CircleDrawView(
         style = Paint.Style.STROKE
         strokeWidth = dp(2f)
         color = Color.argb(230, 255, 255, 255)
-    }
-    private val previewStroke = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        style = Paint.Style.STROKE
-        strokeWidth = dp(2f)
-        color = Color.argb(220, 64, 170, 255)
-        pathEffect = android.graphics.DashPathEffect(
-            floatArrayOf(dp(8f), dp(6f)), 0f)
     }
     private val dimPaint = Paint().apply {
         color = Color.argb(46, 10, 25, 45)
@@ -1766,7 +1908,7 @@ private class CircleDrawView(
     fun isDrawing(): Boolean = drawing
 
     fun clearBox() {
-        box = null; preview = null; drawing = false; dragCorner = -2
+        box = null; drawing = false; dragCorner = -2
         points.clear(); path.reset(); invalidate()
     }
 
@@ -1775,7 +1917,7 @@ private class CircleDrawView(
             b, pillW, dp(36f), dp(10f),
             width.toFloat(), height.toFloat())
 
-    /** 轨迹 → 自适应框（预览与定框同一套参数，不松手跳变）：
+    /** 轨迹 → 自适应框（只在松手时算，画圈中不出框）：
      *  pad 6dp、最小 52×40dp（只兜底，不撑大正常圈）、
      *  点按才扩 180×72dp。旧版最小 240×96dp 是框不跟圈的主因。 */
     private fun adaptiveBox(): BoxF = SelectionBoxLogic.adaptive(
@@ -1791,15 +1933,11 @@ private class CircleDrawView(
         lastX = x; lastY = y
     }
 
-    /** 只重绘轨迹+预览框脏区（与上一帧并集），不整屏重绘。 */
+    /** 只重绘轨迹脏区（与上一帧并集），不整屏重绘。 */
     private fun invalidateStroke() {
         val m = dp(14f)
         tmpRect.set(bounds.left - m, bounds.top - m,
             bounds.right + m, bounds.bottom + m)
-        preview?.let {
-            tmpRect.union(it.left - m, it.top - m,
-                it.right + m, it.bottom + m)
-        }
         val now = Rect(
             tmpRect.left.toInt(), tmpRect.top.toInt(),
             tmpRect.right.toInt(), tmpRect.bottom.toInt())
@@ -1829,13 +1967,12 @@ private class CircleDrawView(
                     if (b.contains(e.x, e.y)) { dragCorner = -1; return true }
                 }
                 // 框外（或还没框）：开始画圈，旧框先撤
-                box = null; preview = null; dragCorner = -2
+                box = null; dragCorner = -2
                 drawing = true
                 points.clear(); points.add(e.x to e.y)
                 path.reset(); path.moveTo(e.x, e.y)
                 bounds.set(e.x, e.y, e.x, e.y)
                 dirty.setEmpty()
-                lastPreviewAt = 0L
                 invalidate()
             }
             MotionEvent.ACTION_MOVE -> {
@@ -1848,15 +1985,9 @@ private class CircleDrawView(
                             addPoint(e.getHistoricalX(i),
                                 e.getHistoricalY(i))
                         addPoint(e.x, e.y)
-                        // 预览框节流更新（约 30fps 足够跟眼），
-                        // 轨迹本身每帧都画，不为算框拖慢跟手
-                        val now = System.currentTimeMillis()
-                        if (now - lastPreviewAt >= 32 &&
-                            (bounds.width() > dp(18f) ||
-                                bounds.height() > dp(18f))) {
-                            lastPreviewAt = now
-                            preview = adaptiveBox()
-                        }
+                        // 画圈中只画轨迹、不出方框（用户定），
+                        // 松手才按全部轨迹自适应定框；也不为算框
+                        // 拖慢跟手
                         invalidateStroke()
                     }
                     cur != null && dragCorner >= 0 -> {
@@ -1886,7 +2017,6 @@ private class CircleDrawView(
                             // 按全部轨迹自适应定框，立刻按框识别
                             val snapped = adaptiveBox()
                             box = snapped
-                            preview = null
                             path.reset()
                             invalidate()
                             onBoxSettled(
@@ -1894,7 +2024,6 @@ private class CircleDrawView(
                                     snapped.right, snapped.bottom),
                                 width, height)
                         } else {
-                            preview = null
                             path.reset(); invalidate()
                         }
                         points.clear()
@@ -1931,14 +2060,9 @@ private class CircleDrawView(
     override fun onDraw(canvas: Canvas) {
         super.onDraw(canvas)
         if (drawing) {
+            // 画圈中只有轨迹，方框松手后才出现
             canvas.drawPath(path, glow)
             canvas.drawPath(path, paint)
-            // 实时预览框：虚线框跟着圈自适应，松手就是这个框
-            preview?.let { pv ->
-                tmpRect.set(pv.left, pv.top, pv.right, pv.bottom)
-                canvas.drawRoundRect(tmpRect, dp(10f), dp(10f),
-                    previewStroke)
-            }
         }
         val b = box ?: return
         tmpRect.set(b.left, b.top, b.right, b.bottom)

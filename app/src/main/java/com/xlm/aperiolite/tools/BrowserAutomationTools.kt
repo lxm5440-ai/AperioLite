@@ -322,10 +322,10 @@ class BrowserStepsTool : Tool {
     override val description =
         "在通用浏览器连做多步（最多 8 步）：steps 每步 {action:open/read/click/" +
             "fill/scroll/back/reload, url, text, selector, field, value, " +
-            "sensitive, submit, direction}。如登录：open 登录页→fill 账号→" +
+            "sensitive, submit, direction, amount}。如登录：open 登录页→fill 账号→" +
             "fill 密码(sensitive=true)→click 登录。任一步失败停下明说。" + SEQ_HINT
     override val paramsSchema =
-        """{"type":"object","properties":{"steps":{"type":"array","items":{"type":"object","properties":{"action":{"type":"string"},"url":{"type":"string"},"text":{"type":"string"},"selector":{"type":"string"},"field":{"type":"string"},"value":{"type":"string"},"sensitive":{"type":"boolean"},"submit":{"type":"boolean"},"direction":{"type":"string"}},"required":["action"]}}},"required":["steps"]}"""
+        """{"type":"object","properties":{"steps":{"type":"array","items":{"type":"object","properties":{"action":{"type":"string"},"url":{"type":"string"},"text":{"type":"string"},"selector":{"type":"string"},"field":{"type":"string"},"value":{"type":"string"},"sensitive":{"type":"boolean"},"submit":{"type":"boolean"},"direction":{"type":"string"},"amount":{"type":"integer","description":"scroll像素，可选"}},"required":["action"]}}},"required":["steps"]}"""
     override val risk: Risk get() = Risk.CONFIRM
 
     override fun match(text: String): Boolean =

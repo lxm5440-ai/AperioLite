@@ -688,6 +688,11 @@ abstract class BaseBrowserActivity : ComponentActivity() {
             }
             // 登录 Cookie 立刻落盘，杀进程/重启也不丢
             CookieManager.getInstance().flush()
+            // 通用浏览器记控制台日志，供 browser_console 查报错
+            if (automationEnabled) {
+                view?.evaluateJavascript(
+                    BrowserAutomation.consoleHookJs(), null)
+            }
             if (trustedMicHost != null) {
                 // 与内嵌版一致：确保在跑并重绘一帧，防消息区空白
                 view?.onResume()
@@ -1050,6 +1055,31 @@ abstract class BaseBrowserActivity : ComponentActivity() {
                     }
                 }
             }
+            "wait" -> {
+                val target = cmd.targetText
+                val deadline = System.currentTimeMillis() + 20_000
+                fun check() {
+                    readSnapshot { snap ->
+                        val text = snap?.optString("text").orEmpty()
+                        when {
+                            target.isNotBlank() && target in text ->
+                                finish(true, BrowserAutomation
+                                    .formatSnapshot(snap,
+                                        "「" + target + "」已出现："),
+                                    snapUrl(snap), snapTitle(snap))
+                            System.currentTimeMillis() >= deadline ->
+                                finish(false, BrowserAutomation
+                                    .formatSnapshot(snap,
+                                        "等了20秒「" + target +
+                                            "」没出现，当前页面："),
+                                    snapUrl(snap), snapTitle(snap))
+                            else -> automationHandler.postDelayed(
+                                { check() }, 800)
+                        }
+                    }
+                }
+                check()
+            }
             else -> runJsCommand(cmd, finish)
         }
     }
@@ -1108,6 +1138,13 @@ abstract class BaseBrowserActivity : ComponentActivity() {
                         }
                         "scroll" -> "已滚动到 " + result.optInt("scrollY") +
                             " / " + result.optInt("maxScroll") + "。"
+                        "eval", "console" ->
+                            result.optString("evalResult")
+                                .ifBlank { "执行完成（无返回值）" } + "\n"
+                        "hover", "press" ->
+                            "已" + result.optString("clicked") + "。"
+                        "select" -> "已选择「" +
+                            result.optString("field") + "」。"
                         else -> "当前网页："
                     }
                     // 点击/提交可能跳转：等加载稳了复读，旧快照作废；

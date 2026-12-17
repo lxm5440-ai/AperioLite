@@ -208,6 +208,103 @@ object MediaGen {
         }
     }
 
+
+    /**
+     * 参考图生图（AP1 image_workbench 参考图部分）：把本地参考图
+     * + 修改要求发给 Gemini 原生生图模型，成品存相册带标记。
+     * 没有 Gemini 原生配置就明说，不拿纯文生图冒充参考图编辑。
+     */
+    fun generateWithReference(
+        ctx: Context, prompt: String, refFile: File
+    ): Outcome {
+        if (!generating.compareAndSet(false, true))
+            return Outcome(false,
+                "已有一条生成在进行，这次未提交（防重复扣费）")
+        try {
+            val store = Store(ctx)
+            val route = store.profiles().mapNotNull { p ->
+                val key = store.profileApiKey(p.id)
+                if (key.isBlank()) return@mapNotNull null
+                if (!GeminiNative.isNative(p.baseUrl, key, p.model))
+                    return@mapNotNull null
+                val model = if (isGeminiImageModel(p.model))
+                    p.model.trim().removePrefix("models/")
+                else GEMINI_IMAGE_MODEL
+                Route(p.id, p.name, p.baseUrl, key, model, "",
+                    nativeGemini = true)
+            }.firstOrNull() ?: return Outcome(false,
+                "参考图生图需要 Gemini 原生配置（AQ.密钥那份），" +
+                    "现在没有，未生成。普通生成图片不用参考图")
+            if (!refFile.isFile || refFile.length() == 0L)
+                return Outcome(false, "参考图文件不存在，未生成")
+            if (refFile.length() > 10L * 1024 * 1024)
+                return Outcome(false, "参考图太大（超过10MB），未生成")
+            val mime = when (sniffImageExt(refFile)) {
+                "jpg" -> "image/jpeg"
+                "webp" -> "image/webp"
+                "gif" -> "image/gif"
+                else -> "image/png"
+            }
+            val refB64 = android.util.Base64.encodeToString(
+                refFile.readBytes(), android.util.Base64.NO_WRAP)
+            val nativeBase = GeminiNative.nativeBase(route.base)
+            val body = JSONObject()
+                .put("contents", JSONArray().put(JSONObject()
+                    .put("role", "user").put("parts", JSONArray()
+                        .put(JSONObject().put("text",
+                            prompt.take(2000)))
+                        .put(JSONObject().put("inlineData",
+                            JSONObject().put("mimeType", mime)
+                                .put("data", refB64))))))
+                .put("generationConfig", JSONObject()
+                    .put("responseModalities",
+                        JSONArray().put("TEXT").put("IMAGE")))
+            progress("正在按参考图生成（" + route.model + "）…")
+            val (code, text) = try {
+                postNative(nativeBase + "/models/" +
+                    encodeSegment(route.model) + ":generateContent",
+                    route.key, body)
+            } catch (_: Exception) {
+                return if (aborted()) stoppedOutcome(false)
+                else Outcome(false,
+                    "参考图生成提交结果未知，未自动重提（防重复扣费）")
+            }
+            if (aborted()) return stoppedOutcome(false)
+            if (code !in 200..299) return httpFail(code, text, "图片")
+            val json = runCatching { JSONObject(text) }.getOrNull()
+                ?: return Outcome(false, "生成失败：接口返回看不懂，未生成")
+            val parts = json.optJSONArray("candidates")
+                ?.optJSONObject(0)?.optJSONObject("content")
+                ?.optJSONArray("parts")
+            var image = ""
+            if (parts != null) {
+                for (i in 0 until parts.length()) {
+                    val part = parts.optJSONObject(i) ?: continue
+                    val inline = part.optJSONObject("inlineData")
+                        ?: part.optJSONObject("inline_data")
+                    val data = inline?.optString("data").orEmpty()
+                    if (data.isNotBlank() && image.isEmpty())
+                        image = data
+                }
+            }
+            if (image.isBlank()) return Outcome(false,
+                "生成失败：Gemini 没返回图片，未生成")
+            if (image.length > 36_000_000) return Outcome(false,
+                "生成失败：图片数据太大，未保存")
+            val bytes = runCatching {
+                android.util.Base64.decode(image,
+                    android.util.Base64.DEFAULT)
+            }.getOrNull()?.takeIf { it.isNotEmpty() }
+                ?: return Outcome(false, "生成失败：图片数据解不开，未保存")
+            val tmp = File(ctx.cacheDir, "mediagen-ref-" +
+                java.util.UUID.randomUUID() + ".bin")
+                .apply { writeBytes(bytes) }
+            return finishImage(ctx, route, prompt, tmp)
+        } finally {
+            generating.set(false)
+        }
+    }
+
     private fun generateLocked(
         ctx: Context, video: Boolean, prompt: String
     ): Outcome {

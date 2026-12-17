@@ -127,6 +127,8 @@ class MainActivity : ComponentActivity() {
     }
     private var wakeListenTick by mutableStateOf(0)
     private var wakeText by mutableStateOf<String?>(null)
+    // 别的应用分享进来的文字：只预填输入框，用户自己决定发不发
+    private var sharedText by mutableStateOf<String?>(null)
     private var shortcutRunId by mutableStateOf<String?>(null)
     private var shortcutEditorTick by mutableStateOf(0)
     // 外部塞指令被拦的次数：界面据此明说只打开、没执行
@@ -181,6 +183,22 @@ class MainActivity : ComponentActivity() {
      */
     private fun handleInternalIntent(intent: android.content.Intent?) {
         if (intent == null) return
+        // 系统分享/划词：文字只预填，不自动发送（防外部注入）
+        if (intent.action == android.content.Intent.ACTION_SEND ||
+            intent.action ==
+                android.content.Intent.ACTION_PROCESS_TEXT) {
+            val shared = intent.getStringExtra(
+                android.content.Intent.EXTRA_TEXT)
+                ?: intent.getStringExtra(
+                    android.content.Intent.EXTRA_PROCESS_TEXT)
+            if (!shared.isNullOrBlank()) {
+                sharedText = shared.take(8000)
+                intent.removeExtra(android.content.Intent.EXTRA_TEXT)
+                intent.removeExtra(
+                    android.content.Intent.EXTRA_PROCESS_TEXT)
+            }
+            return
+        }
         val asked = intent.getBooleanExtra(EXTRA_WAKE_LISTEN, false) ||
             intent.hasExtra(EXTRA_WAKE_TEXT) ||
             intent.hasExtra(EXTRA_SHORTCUT_ID) ||
@@ -567,9 +585,8 @@ class MainActivity : ComponentActivity() {
         // 电脑连接测试：扫码和手填共用；只动电脑连接，不影响 Muse 云端中转
         fun testPcConnection(addrRaw: String, codeRaw: String) {
             val addr = addrRaw.trim()
-            val host = addr.substringBefore(":")
-            val port = addr.substringAfter(":", "").toIntOrNull()
-            if (host.isEmpty() || port == null) {
+            // 地址只认 主机:端口：塞 @/路径会把请求发到别的地址
+            if (!DeviceLink.isValidPeerAddress(addr)) {
                 pcStatus = "地址不对：填 地址:端口，如 192.168.1.10:8765"
                 return
             }
@@ -579,37 +596,69 @@ class MainActivity : ComponentActivity() {
             store.pcPairCode = pcPairCode
             pcBusy = true; pcStatus = "正在连接 " + addr + "…"
             AppExecutors.launch {
+                // 局域网只走 LanAuth HMAC 签名：连接码原文不上网，
+                // 成功回包还要响应验签；旧电脑端不支持签名就明说
+                // 更新，不降级发明文码（防中间人逼降级偷码）
+                val code = store.pcPairCode
+                if (code.length < 6) {
+                    runOnUiThread {
+                        pcBusy = false
+                        pcStatus = "连接码至少 6 位且两边一致才能连电脑" +
+                            "（没设码局域网直连已关闭防陌生人控制），未发送"
+                    }
+                    return@launch
+                }
                 val client = SharedHttp.base.newBuilder()
                     .connectTimeout(4, TimeUnit.SECONDS)
                     .readTimeout(4, TimeUnit.SECONDS)
                     .build()
-                fun pcReq(path: String): Request {
+                // 返回 请求 to nonce（验响应签名用）；GET 正文为空
+                fun pcReq(path: String): Pair<Request, String> {
+                    val nonce = LanAuth.newNonce()
                     val rb = Request.Builder().url("http://" + addr + path)
-                    if (store.pcPairCode.isNotEmpty()) {
-                        rb.header("X-AP2-Pair-Code", store.pcPairCode)
-                    }
-                    return rb.build()
+                    LanAuth.headers(code, LanAuth.MODE_PAIR, "GET", path,
+                        LanAuth.bodySha256Hex(ByteArray(0)),
+                        nonce = nonce)
+                        .forEach { (k, v) -> rb.header(k, v) }
+                    return rb.build() to nonce
+                }
+                fun respSigOk(resp: Response, path: String,
+                              nonce: String,
+                              bodyBytes: ByteArray): Boolean {
+                    val sig = resp.header(
+                        LanAuth.H_RESPONSE_SIGNATURE) ?: return false
+                    return LanAuth.verifyResponse(code,
+                        LanAuth.MODE_PAIR, "GET", path, nonce,
+                        resp.code, LanAuth.bodySha256Hex(bodyBytes), sig)
                 }
                 val ok = runCatching {
-                    client.newCall(pcReq("/ping")).execute()
-                        .use { it.isSuccessful }
+                    val (req, nonce) = pcReq("/ping")
+                    client.newCall(req).execute().use { resp ->
+                        val bytes = resp.peekBody(4097).bytes()
+                        resp.isSuccessful && bytes.size <= 4096 &&
+                            respSigOk(resp, "/ping", nonce, bytes)
+                    }
                 }.getOrDefault(false)
-                // 通了顺手拿能力清单，快捷键按它显示；拿不到不挡连接
+                // 通了顺手拿能力清单，快捷键按它显示；拿不到不挡连接。
+                // 能力清单只认验签通过的回包，冒充电脑的不采信
                 if (ok) runCatching {
-                    client.newCall(pcReq("/capabilities")).execute()
-                        .use { resp ->
-                            if (resp.isSuccessful) {
-                                PcRelay.saveCapabilitiesJson(store,
-                                    SharedHttp.limitedTruncate(resp,
-                                        64 * 1024))
-                            }
+                    val (req, nonce) = pcReq("/capabilities")
+                    client.newCall(req).execute().use { resp ->
+                        val bytes = resp.peekBody(64 * 1024 + 1L).bytes()
+                        if (resp.isSuccessful &&
+                            bytes.size <= 64 * 1024 &&
+                            respSigOk(resp, "/capabilities", nonce,
+                                bytes)) {
+                            PcRelay.saveCapabilitiesJson(store,
+                                String(bytes, Charsets.UTF_8))
                         }
+                    }
                 }
                 runOnUiThread {
                     pcBusy = false
                     nodeInboxTick++
                     pcStatus = if (ok) "已连通电脑端 " + addr + "，可以传文件"
-                        else "连不上 " + addr + "：检查电脑端服务开没开、地址端口对不对、同一网络，且两边连接码一致且至少6位（没设码局域网直连已关闭防陌生人控制）"
+                        else "连不上 " + addr + "：检查电脑端服务开没开、地址端口对不对、同一网络，两边连接码一致且至少6位，电脑端程序更新到支持签名鉴权的新版（旧版只认明文码的已不再降级连接）"
                 }
             }
         }
@@ -670,6 +719,30 @@ class MainActivity : ComponentActivity() {
             val m = msgs.getOrNull(i) ?: return
             if (m.text.isBlank()) notice = "这条还没内容"
             else transferIndex = i
+        }
+        // Markdown 链接点击：网页走系统浏览器页（复用已登录状态），
+        // 邮箱/电话交系统，其他协议不打开（解析层已只放行这几类）
+        fun onMarkdownLink(url: String) {
+            val lower = url.lowercase()
+            when {
+                lower.startsWith("http://") ||
+                    lower.startsWith("https://") ->
+                    if (!openCustomTab(url)) browserUrl = url
+                lower.startsWith("mailto:") ||
+                    lower.startsWith("tel:") ->
+                    runCatching {
+                        startActivity(android.content.Intent(
+                            android.content.Intent.ACTION_VIEW,
+                            Uri.parse(url)))
+                    }.onFailure { notice = "这个链接打不开" }
+                else -> notice = "这个链接打不开"
+            }
+        }
+        // Markdown 代码块复制：走同一剪贴板通路，敏感内容自动标记
+        fun onMarkdownCopyCode(code: String) {
+            notice = if (copyClip(code, "代码"))
+                "代码已复制（含敏感内容，已标记敏感；用完记得清剪贴板）"
+            else "代码已复制"
         }
         var nodeServerOn by mutableStateOf(NodeServer.running)
         var museLinkMode by mutableStateOf(store.museLinkMode)
@@ -1455,7 +1528,7 @@ class MainActivity : ComponentActivity() {
                     context = workContext(emptyList())
                 )
                 activeWorkId = page.id
-                workPages = (listOf(page) + workPages).take(20)
+                workPages = (listOf(page) + workPages).take(50)
                 store.saveWorkPages(workPages)
                 openWorkId = page.id
             }
@@ -3127,7 +3200,7 @@ class MainActivity : ComponentActivity() {
                 id = nextWorkId(), title = "新工作",
                 context = emptyList()
             )
-            workPages = (listOf(page) + workPages).take(20)
+            workPages = (listOf(page) + workPages).take(50)
             store.saveWorkPages(workPages)
             zone = "work"; openWorkId = page.id
             showSettings = false; showSidebar = false; showZoneChooser = false
@@ -3391,7 +3464,7 @@ class MainActivity : ComponentActivity() {
                     context = workContext(emptyList())
                 )
                 workId = page.id; activeWorkId = page.id
-                workPages = (listOf(page) + workPages).take(20)
+                workPages = (listOf(page) + workPages).take(50)
                 store.saveWorkPages(workPages)
                 openWorkId = page.id
             }
@@ -3579,7 +3652,13 @@ class MainActivity : ComponentActivity() {
                             }
                             val reply = replyBuf.toString()
                             clearStreaming()
-                            if (reply.isNotBlank()) {
+                            // 模型整条只回「已停止」不是正常回答：多半
+                            // 照着旧历史的停止标记学。按没返回处理留
+                            // 重试，且不把这句存进历史继续教它学。
+                            val stopOnly = fallbackText.isBlank() &&
+                                !Stop.stopped &&
+                                FakeToolCallGuard.isStopOnlyReply(reply)
+                            if (reply.isNotBlank() && !stopOnly) {
                                 failedRetryText = ""; failedRetryMsgText = ""
                             } else if (fallbackText.isBlank()) {
                                 // 没返回内容也算发送失败，留重试入口
@@ -3588,8 +3667,10 @@ class MainActivity : ComponentActivity() {
                                 failedRetryFromVoice = fromVoice
                                 failedRetryIsWork = isWork
                                 failedRetryWorkId = workId
-                                failedRetryMsgText =
-                                    "模型没返回内容，换个说法或检查模型配置"
+                                failedRetryMsgText = if (stopOnly)
+                                    "模型只回了「已停止」，没正常回答，" +
+                                        "点重试或换个模型"
+                                else "模型没返回内容，换个说法或检查模型配置"
                             }
                             // 真汇总原文为主体，模型解读分开标注，
                             // 模型翻案/改数字也盖不住真结果
@@ -3601,14 +3682,19 @@ class MainActivity : ComponentActivity() {
                                         "\n\n模型解读（未核实，以上" +
                                         "真结果为准）：\n" + reply
                                 fallbackText.isNotEmpty() -> fallbackText
+                                stopOnly -> "模型只回了「已停止」，没正常" +
+                                    "回答。点下面重试，或换个模型再发。"
                                 reply.isNotBlank() -> reply
                                 else -> "模型没返回内容，换个说法或检查模型配置"
                             }
                             msgs = msgs + assistantMsg(shown,
-                                if (reply.isNotBlank() ||
-                                    fallbackText.isNotEmpty())
-                                    "回复生成完成"
-                                else "模型没返回内容")
+                                when {
+                                    stopOnly -> "模型只回已停止，未正常回答"
+                                    reply.isNotBlank() ||
+                                        fallbackText.isNotEmpty() ->
+                                        "回复生成完成"
+                                    else -> "模型没返回内容"
+                                })
                             busy = false; activeWorkId = null
                             if (autoRead && !Stop.stopped) {
                                 // 汇总路径朗读真结果，不念未核实解读
@@ -4173,9 +4259,14 @@ class MainActivity : ComponentActivity() {
                 var fetchedContexts: Map<String, Long> = emptyMap()
                 try {
                     val nativeGemini = GeminiNative.isNative(b, k, m)
+                    val nativeAnthropic = !nativeGemini &&
+                        AnthropicNative.isNative(b, k, m)
                     val reqBuilder = if (nativeGemini) {
                         // Gemini 原生列表同样只用 x-goog-api-key
                         GeminiNative.modelsRequest(b, k).newBuilder()
+                    } else if (nativeAnthropic) {
+                        // Anthropic 原生列表只用 x-api-key+版本头
+                        AnthropicNative.modelsRequest(b, k).newBuilder()
                     } else {
                         Request.Builder()
                             .url(normalizeModelBaseUrl(b) + "/models")
@@ -4203,6 +4294,10 @@ class MainActivity : ComponentActivity() {
                                     fetchedContexts =
                                         GeminiNative.parseModelContexts(text)
                                     GeminiNative.parseModels(text)
+                                } else if (nativeAnthropic) {
+                                    fetchedContexts = AnthropicNative
+                                        .parseModelContexts(text)
+                                    AnthropicNative.parseModels(text)
                                 } else {
                                     val data = JSONObject(text)
                                         .optJSONArray("data")
@@ -5101,6 +5196,10 @@ class MainActivity : ComponentActivity() {
                 if (uri == null) return@rememberLauncherForActivityResult
                 val addr = pcAddress.trim()
                 if (addr.isEmpty()) { pcStatus = "先填电脑端地址，再传文件"; return@rememberLauncherForActivityResult }
+                if (!DeviceLink.isValidPeerAddress(addr)) {
+                    pcStatus = "电脑端地址不对：填 地址:端口，如 192.168.1.10:8765，未传"
+                    return@rememberLauncherForActivityResult
+                }
                 pcBusy = true; pcStatus = "正在传文件到 " + addr + "…"
                 AppExecutors.launch {
                     val result = runCatching {
@@ -5127,19 +5226,61 @@ class MainActivity : ComponentActivity() {
                         val client = SharedHttp.base.newBuilder()
                             .connectTimeout(10, TimeUnit.SECONDS)
                             .writeTimeout(60, TimeUnit.SECONDS).build()
-                        val body = bytes.toRequestBody(
-                            "application/octet-stream".toMediaType())
-                        val reqBuilder = Request.Builder()
-                            .url("http://" + addr + "/upload?filename=" +
-                                java.net.URLEncoder.encode(name, "UTF-8"))
-                            .post(body)
-                        if (store.pcPairCode.isNotEmpty()) {
-                            reqBuilder.header("X-AP2-Pair-Code", store.pcPairCode)
-                        }
-                        val req = reqBuilder.build()
-                        client.newCall(req).execute().use { resp ->
-                            if (resp.isSuccessful) "已传到电脑端：" + name
-                            else "电脑端拒收（" + resp.code + "），文件未传到；连接码要两边一致且至少6位"
+                        // 只走 LanAuth 签名：连接码原文不上网，
+                        // 签名覆盖正文哈希+带查询串的完整路径
+                        // （rawPath 取 OkHttp 规范化后的
+                        // encodedPath+查询，与电脑端请求行逐字一致）
+                        val code = store.pcPairCode
+                        if (code.length < 6) {
+                            "连接码至少 6 位且两边一致才能传文件，未传"
+                        } else {
+                            val body = bytes.toRequestBody(
+                                "application/octet-stream".toMediaType())
+                            val url = "http://" + addr +
+                                "/upload?filename=" +
+                                java.net.URLEncoder.encode(name, "UTF-8")
+                            val httpUrl = Request.Builder().url(url)
+                                .build().url
+                            val rawPath = httpUrl.encodedPath +
+                                (httpUrl.encodedQuery?.let {
+                                    "?" + it } ?: "")
+                            val nonce = LanAuth.newNonce()
+                            val reqBuilder = Request.Builder().url(url)
+                                .post(body)
+                            LanAuth.headers(code, LanAuth.MODE_PAIR,
+                                "POST", rawPath,
+                                LanAuth.bodySha256Hex(bytes),
+                                nonce = nonce)
+                                .forEach { (k, v) ->
+                                    reqBuilder.header(k, v) }
+                            client.newCall(reqBuilder.build()).execute()
+                                .use { resp ->
+                                    val respBytes =
+                                        resp.peekBody(4097).bytes()
+                                    val sig = resp.header(
+                                        LanAuth.H_RESPONSE_SIGNATURE)
+                                    when {
+                                        resp.isSuccessful && sig != null &&
+                                            respBytes.size <= 4096 &&
+                                            LanAuth.verifyResponse(code,
+                                                LanAuth.MODE_PAIR, "POST",
+                                                rawPath, nonce, resp.code,
+                                                LanAuth.bodySha256Hex(
+                                                    respBytes), sig) ->
+                                            "已传到电脑端：" + name
+                                        resp.isSuccessful ->
+                                            "电脑回执签名不对或没签名，" +
+                                                "未确认传到（可能不是真" +
+                                                "电脑，或电脑端程序太旧" +
+                                                "不支持签名鉴权，更新" +
+                                                "电脑端后再试）"
+                                        else -> "电脑端拒收（" +
+                                            resp.code +
+                                            "），文件未传到；连接码要" +
+                                            "两边一致且至少6位，电脑端" +
+                                            "更新到支持签名鉴权的新版"
+                                    }
+                                }
                         }
                     }.getOrElse {
                         if (it.message == "too large") "文件超过 50MB，未传"
@@ -5517,6 +5658,15 @@ class MainActivity : ComponentActivity() {
             // 唤醒词命中：亮屏进应用后直接听一句，识别完自动发
             LaunchedEffect(wakeListenTick) {
                 if (wakeListenTick > 0) startVoice()
+            }
+            // 分享进来的文字：预填输入框，不自动发
+            LaunchedEffect(sharedText) {
+                val t = sharedText?.trim().orEmpty()
+                if (t.isEmpty()) return@LaunchedEffect
+                sharedText = null
+                zone = "chat"; showSettings = false; showSidebar = false
+                input = t
+                notice = "分享的文字已放输入框，确认后再发送"
             }
             // 云朵窗唤醒听完交过来的指令：按当前模型自动发，忙时留输入框
             LaunchedEffect(wakeText) {
@@ -8492,21 +8642,13 @@ class MainActivity : ComponentActivity() {
                                                     "services")),
                                             listOf(
                                                 PcShortcut("锁屏", "lock",
-                                                    "lock", "",
-                                                    "锁屏电脑？",
-                                                    "电脑会立即锁屏。"),
+                                                    "lock"),
                                                 PcShortcut("睡眠", "sleep",
-                                                    "sleep", "",
-                                                    "让电脑睡眠？",
-                                                    "电脑睡眠后远程连接会断。"),
+                                                    "sleep"),
                                                 PcShortcut("关机", "shutdown",
-                                                    "shutdown", "",
-                                                    "关闭电脑？",
-                                                    "Windows 15 秒、Linux 1 分钟内可点取消关机（macOS 立即关机）。"),
+                                                    "shutdown"),
                                                 PcShortcut("重启", "restart",
-                                                    "restart", "",
-                                                    "重启电脑？",
-                                                    "Windows 15 秒、Linux 1 分钟内可点取消关机（macOS 立即重启）。"),
+                                                    "restart"),
                                                 PcShortcut("取消关机",
                                                     "shutdown-cancel",
                                                     "shutdown-cancel"))
@@ -8781,7 +8923,7 @@ class MainActivity : ComponentActivity() {
                                                 NodeServer.lanAddresses()
                                                     .joinToString("、") +
                                                 " 配对码：" + store.pcPairCode +
-                                                " 接口：GET /status，POST /task {text}，POST /result {id,ok,text}，POST /upload?filename=，请求头 X-AP2-Pair-Code"
+                                                " 接口：GET /status，POST /task {text}，POST /result {id,ok,text}，POST /upload?filename=，鉴权走 LanAuth HMAC 签名头（配对码派生密钥、时间窗防重放，配对码原文不要发明文头）"
                                             copyClip(text,
                                                 forceSensitive = true)
                                             notice = "已复制地址和配对码" +
@@ -9338,7 +9480,17 @@ class MainActivity : ComponentActivity() {
                                     Text("没启用脚本，先去设置→脚本与包开启",
                                         color = SubInk, fontSize = 13.sp)
                                 }
-                                scriptTools.take(30).forEach { tool ->
+                                OutlinedTextField(shortcutQuery,
+                                    { shortcutQuery = it },
+                                    label = { Text("搜工具（共 " +
+                                        scriptTools.size + " 个）") },
+                                    modifier = Modifier.fillMaxWidth(),
+                                    shape = RoundedCornerShape(16.dp))
+                                scriptTools.filter { tool ->
+                                    shortcutQuery.isBlank() ||
+                                        shortcutQuery.trim() in tool.name ||
+                                        shortcutQuery.trim() in tool.nameEn
+                                }.forEach { tool ->
                                     Row(
                                         Modifier.fillMaxWidth()
                                             .clip(RoundedCornerShape(14.dp))
@@ -10724,7 +10876,7 @@ class MainActivity : ComponentActivity() {
                                                                 context = contextMsgs)
                                                             workPages =
                                                                 (listOf(page) +
-                                                                    workPages).take(20)
+                                                                    workPages).take(50)
                                                             store.saveWorkPages(
                                                                 workPages)
                                                             openWorkId = page.id
@@ -11000,7 +11152,7 @@ class MainActivity : ComponentActivity() {
                                                                 context = msgs)
                                                             workPages =
                                                                 (listOf(page) +
-                                                                    workPages).take(20)
+                                                                    workPages).take(50)
                                                             store.saveWorkPages(
                                                                 workPages)
                                                             msgs = msgs.take(idx + 1)
@@ -11077,6 +11229,13 @@ class MainActivity : ComponentActivity() {
                                 else Triple("↻", "重生成", "重新生成"),
                                 Triple("♪", "朗读", "播放语音"),
                                 Triple("↩", "回复", "回复"),
+                                Triple("★", "收藏", "收藏消息"),
+                                Triple("译", "翻译", "翻译"),
+                                Triple("总", "总结", "插入总结"),
+                                Triple("⑂", "分支", "创建分支"),
+                                Triple("☑", "多选", "多选"),
+                                Triple("忆", "记忆", "修改记忆"),
+                                Triple("ⓘ", "信息", "消息信息"),
                                 Triple("✕", "删除", "删除"))
                             Column(Modifier.heightIn(max = 220.dp)
                                 .verticalScroll(rememberScrollState())) {
@@ -11227,7 +11386,7 @@ class MainActivity : ComponentActivity() {
                                         id = nextWorkId(), title = title,
                                         context = listOf(preamble) + recent
                                     )
-                                    workPages = (listOf(page) + workPages).take(20)
+                                    workPages = (listOf(page) + workPages).take(50)
                                     store.saveWorkPages(workPages)
                                     // 新的工作区对话只带前导引用，不带整段旧对话
                                     msgs = listOf(preamble, Msg("assistant",
@@ -11294,7 +11453,7 @@ class MainActivity : ComponentActivity() {
                     Triple("③ 直接说话办事",
                         "打字、点麦克风说话，或喊「小欧小欧」。" +
                             "侧边栏能搜对话，长按消息可重发/复制，" +
-                            "长按对话可导出。危险操作会先确认，点停止立刻停。",
+                            "长按对话可导出。只有支付/扣费生成会先确认，其他直接执行，点停止立刻停。",
                         "开始用"))
                 val step = onboardingStep.coerceIn(0, steps.lastIndex)
                 Dialog(onDismissRequest = {
@@ -12582,6 +12741,10 @@ class MainActivity : ComponentActivity() {
                                             true)) &&
                                         (!modelAvailOnlyUsable || usable)
                                 }.take(100)
+                                if (shownModels.size >= 100) {
+                                    Text("只显示前 100 个，搜索缩小范围",
+                                        color = SubInk, fontSize = 12.sp)
+                                }
                                 Column(
                                     Modifier.fillMaxWidth(),
                                     verticalArrangement =
@@ -13821,7 +13984,14 @@ class MainActivity : ComponentActivity() {
                                                 bottomEnd = 18.dp))
                                         .padding(horizontal = 14.dp,
                                             vertical = 10.dp)) {
-                                        SelectionContainer {
+                                        if (isMuse &&
+                                            m.reply.isNotEmpty()) {
+                                            MarkdownText(m.reply,
+                                                onOpenLink =
+                                                    ::onMarkdownLink,
+                                                onCopyCode =
+                                                    ::onMarkdownCopyCode)
+                                        } else SelectionContainer {
                                             Text(
                                                 if (m.reply.isNotEmpty())
                                                     m.reply
@@ -14401,7 +14571,8 @@ class MainActivity : ComponentActivity() {
                     "接着听" in callStatus || "点继续听" in callStatus ||
                     "没" in callStatus) ->
                     callStatus
-                replyTail.isNotBlank() -> replyTail.takeLast(90)
+                replyTail.isNotBlank() -> MarkdownParser.plainTail(
+                    replyTail, streamingActive, 90)
                 else -> callStatus
             }
             val pill: @Composable (String, Color, () -> Unit) -> Unit =
@@ -14761,6 +14932,8 @@ class MainActivity : ComponentActivity() {
                         else if (zone == "work") {
                             WorkZone(
                                 workPages, openWorkId,
+                                onOpenLink = ::onMarkdownLink,
+                                onCopyCode = ::onMarkdownCopyCode,
                                 avatarBitmap = appearanceImage("avatar"),
                                 userAvatarBitmap = appearanceImage("userAvatar"),
                                 onOpen = { openWorkId = it },
@@ -14879,7 +15052,9 @@ class MainActivity : ComponentActivity() {
                                             gi in selectedMsgs,
                                         index = gi,
                                         onClick = ::onTimelineClick,
-                                        onLongPress = ::onTimelineLongPress)
+                                        onLongPress = ::onTimelineLongPress,
+                                        onOpenLink = ::onMarkdownLink,
+                                        onCopyCode = ::onMarkdownCopyCode)
                                 }
                                 if (streamingActive) {
                                     item(key = "streaming",
@@ -14893,7 +15068,9 @@ class MainActivity : ComponentActivity() {
                                             chatFontScale,
                                             avatarBitmap = avatarBmp,
                                             userAvatarBitmap = userAvatarBmp,
-                                            live = true)
+                                            live = true,
+                                            onOpenLink = ::onMarkdownLink,
+                                            onCopyCode = ::onMarkdownCopyCode)
                                     }
                                 }
                             }
@@ -14979,7 +15156,7 @@ class MainActivity : ComponentActivity() {
                                         val page = WorkPage.create(
                                             id = nextWorkId(), title = "多选转入",
                                             context = ctxMsgs)
-                                        workPages = (listOf(page) + workPages).take(20)
+                                        workPages = (listOf(page) + workPages).take(50)
                                         store.saveWorkPages(workPages)
                                         multiSelect = false; selectedMsgs = emptySet()
                                         openWorkId = page.id; zone = "work"
@@ -15339,7 +15516,9 @@ class MainActivity : ComponentActivity() {
         onDelete: (Long) -> Unit,
         onResume: (WorkPage) -> Unit,
         avatarBitmap: androidx.compose.ui.graphics.ImageBitmap? = null,
-        userAvatarBitmap: androidx.compose.ui.graphics.ImageBitmap? = null
+        userAvatarBitmap: androidx.compose.ui.graphics.ImageBitmap? = null,
+        onOpenLink: ((String) -> Unit)? = null,
+        onCopyCode: ((String) -> Unit)? = null
     ) {
         val openPage = workPages.firstOrNull { it.id == openWorkId }
         var confirmDelete by remember { mutableStateOf(false) }
@@ -15370,7 +15549,9 @@ class MainActivity : ComponentActivity() {
                 Text("上下文 ${openPage.context.size} 条", color = SubInk, fontSize = 13.sp)
                 openPage.context.forEach { m ->
                     TimelineMsg(m, avatarBitmap = avatarBitmap,
-                        userAvatarBitmap = userAvatarBitmap)
+                        userAvatarBitmap = userAvatarBitmap,
+                        onOpenLink = onOpenLink,
+                        onCopyCode = onCopyCode)
                 }
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     OutlinedButton(
@@ -15679,7 +15860,9 @@ class MainActivity : ComponentActivity() {
         selected: Boolean = false,
         index: Int = -1,
         onClick: ((Int) -> Unit)? = null,
-        onLongPress: ((Int) -> Unit)? = null) {
+        onLongPress: ((Int) -> Unit)? = null,
+        onOpenLink: ((String) -> Unit)? = null,
+        onCopyCode: ((String) -> Unit)? = null) {
         val isUser = m.role == "user"
         val clickMod = if (onLongPress != null || onClick != null)
             Modifier.combinedClickable(
@@ -15754,13 +15937,26 @@ class MainActivity : ComponentActivity() {
                     val shownText = if (mediaMatch == null) m.text
                         else m.text.replace(GeneratedMediaStripRegex, "")
                     val chunkCache = remember { ReplyChunkCache() }
-                    for (chunk in chunkCache.chunksFor(
-                        shownText.ifEmpty { "…" })) {
-                        Text(chunk,
-                            color = if (isUser && !selected) Color.White
-                                else Ink,
-                            fontSize = (15 * fontScale).sp,
-                            lineHeight = (21 * fontScale).sp)
+                    if (isUser) {
+                        // 自己打的字原文照显，不把 ** 之类吃掉
+                        for (chunk in chunkCache.chunksFor(
+                            shownText.ifEmpty { "…" })) {
+                            Text(chunk,
+                                color = if (!selected) Color.White
+                                    else Ink,
+                                fontSize = (15 * fontScale).sp,
+                                lineHeight = (21 * fontScale).sp)
+                        }
+                    } else {
+                        // 回复富文本：标题/粗斜体/代码/列表/表格等
+                        // 真渲染，不再露 ** ## 符号；流式未闭合
+                        // 标记先按已生效显示不闪烁。选字复制仍在
+                        // 长按弹窗（原文拖选），不与长按菜单抢手势。
+                        MarkdownText(shownText.ifEmpty { "…" },
+                            fontScale = fontScale,
+                            streaming = live,
+                            onOpenLink = onOpenLink,
+                            onCopyCode = onCopyCode)
                     }
                     if (mediaMatch != null) {
                         val isVideo = mediaMatch.groupValues[1] == "视频"
@@ -15956,9 +16152,14 @@ class MainActivity : ComponentActivity() {
 
     private fun modelRequest(base: String, key: String, body: JSONObject): Request =
         // Gemini AQ. Auth Key / 原生地址走 generateContent +
-        // x-goog-api-key，绝不带 Bearer；其他供应商保持 OpenAI 兼容
+        // x-goog-api-key，绝不带 Bearer；Anthropic 官方地址/
+        // sk-ant- 密钥+Claude 模型走 /v1/messages + x-api-key，
+        // 同样不带 Bearer；其他供应商保持 OpenAI 兼容
         if (GeminiNative.isNative(base, key, body.optString("model"))) {
             GeminiNative.request(base, key, body)
+        } else if (AnthropicNative.isNative(
+                base, key, body.optString("model"))) {
+            AnthropicNative.request(base, key, body)
         } else {
             Request.Builder()
                 .url(chatCompletionsUrl(base))
@@ -16078,6 +16279,13 @@ class MainActivity : ComponentActivity() {
         // 调用方逐个真执行（队列封顶），不许只执行第一个
         onToolCall: (List<Pair<String, String>>) -> Unit
     ) {
+        // AP1 注入：目标/计划/编程/Skill/知识条目/环境（命中才带）
+        val ap1Hint = runCatching {
+            Ap1State.hintForModel(store.appContext(),
+                history.lastOrNull { it.role == "user" }?.text.orEmpty())
+        }.getOrDefault("")
+        val effContextHint = listOf(contextHint, ap1Hint)
+            .filter { it.isNotBlank() }.joinToString(" ")
         val effBase = chatProfile?.profile?.baseUrl ?: store.baseUrl
         val effKey = chatProfile?.apiKey(store) ?: store.apiKey
         val effModel = chatProfile?.profile?.model ?: store.model
@@ -16099,7 +16307,7 @@ class MainActivity : ComponentActivity() {
                 "你不能执行工具、不能打开应用、不能设提醒；用户要办事时" +
                 "告诉他直接说触发词（如「打开微信」「明天7点提醒我」），" +
                 "不要假装已经办了。" +
-                (if (contextHint.isEmpty()) "" else " " + contextHint)
+                (if (effContextHint.isEmpty()) "" else " " + effContextHint)
             // 本地模型同样不能被旧假调用历史带偏
             val cleanHistory = history.map { m ->
                 if (m.role == "assistant") m.copy(
@@ -16224,6 +16432,30 @@ class MainActivity : ComponentActivity() {
         val effectiveModel = modelOverride.ifBlank { effModel }
         val nativeGemini = GeminiNative.isNative(
             effBase, effKey, effectiveModel)
+        val nativeAnthropic = !nativeGemini &&
+            AnthropicNative.isNative(effBase, effKey, effectiveModel)
+        // Anthropic 流式逐行喂 StreamParser（tool_use 参数碎片
+        // 拼齐才给整条调用）；finish() 收尾判定在读完后查
+        val anthropicStream = if (nativeAnthropic)
+            AnthropicNative.StreamParser() else null
+        // 两家原生 Parsed 字段同形，统一映射成一份，
+        // 下面的正文/工具/错误处理只写一遍
+        fun nativeParsedOf(json: JSONObject?,
+                           streamEvent: Boolean):
+                GeminiNative.Parsed? = when {
+            nativeGemini -> GeminiNative.parseResponse(json)
+            nativeAnthropic -> {
+                val p = if (streamEvent)
+                    anthropicStream!!.feed(json)
+                else AnthropicNative.parseResponse(json)
+                GeminiNative.Parsed(p.text, p.reasoning,
+                    p.calls.map {
+                        GeminiNative.ToolCall(it.name, it.argsJson,
+                            it.id)
+                    }, p.error)
+            }
+            else -> null
+        }
         // 思考程度只作用于主模型请求；通话语音模型不带思考参数，保通话快。
         // 借聊天配置说话时用那份配置自己的思考档位，不串当前配置的
         val thinkingBody = JSONObject()
@@ -16254,6 +16486,9 @@ class MainActivity : ComponentActivity() {
                 "禁止在正文里写「工具·…」或声称正在调用来冒充；" +
                 "禁止写「【直达执行·…】」标注，那是系统在工具真跑完后才加的；" +
                 "删文件有 delete_files 工具真调用，不要说没有删文件工具；" +
+                "生图有 generate_image、生视频有 generate_video 真调用，" +
+                "用户要画图/来一张图/生成视频就调用它们，不要说生图/视频" +
+                "工具没挂进来，也不要只回描述词冒充已生成；" +
                 "没拿到工具结果前不要声称已完成。" +
                 "用户一句话里有几件互相独立的事，就在同一次回复里" +
                 "把几个工具都调用上（最多 8 个），不要只调用第一个" +
@@ -16263,7 +16498,9 @@ class MainActivity : ComponentActivity() {
                     "打开应用、读取本机状态或执行任何工具。禁止输出工具清单、" +
                     "禁止写「工具·…」、禁止声称正在调用或已经执行。" +
                     "用户要办事或查实时信息时，明说当前模型办不了，并请他说" +
-                    "直达触发词（如「搜索…」「打开…」「查看附近的酒店」）" +
+                    "直达触发词（如「搜索…」「打开…」「生成图片 一只猫」" +
+                    "「生成视频 海边日落」「查看附近的酒店」），" +
+                    "生图/生视频工具在本机清单里、直达能真走，不要说没挂进来；" +
                     "或切换支持工具的模型；普通聊天正常回答。" +
                     "历史里若有把工具写成文字的旧回复，那是没有真正执行的，不要延续。"
             else -> "本次请求没有提供工具：不要写「工具·…」冒充调用，" +
@@ -16275,7 +16512,7 @@ class MainActivity : ComponentActivity() {
             (if (heavy) "你是 Aperio，现在是工作区的重任务/长任务模式：先拆步骤，多步推进，每步验证结果，没完成就明说卡在哪，不要假装完成。工具直接执行，只有支付购买类、可能扣费的生成图片/视频等用户确认。"
             else if (withTools) "你是 Aperio，普通聊天全能力：能聊也能办事，需要时真调用工具，失败明说，不要假装成功。"
             else "你是 Aperio。用中文正常聊天，失败和办不了都明说，不要假装成功。") +
-                (if (contextHint.isEmpty()) "" else " $contextHint") +
+                (if (effContextHint.isEmpty()) "" else " $effContextHint") +
                 (if (thinkingHint.isEmpty()) "" else " $thinkingHint") +
                 " " + "严格执行用户指令：按用户说的原样办，对象/数量/时间/范围不擅自增删改，" +
                 "没让做的不要自作主张扩大；用户说只做某件、不要某件、别做某件，严格照办。" +
@@ -16284,7 +16521,11 @@ class MainActivity : ComponentActivity() {
                 "差别不大时按最合理理解直接办并在回复里说明。用户中途补充或改口时，" +
                 "把原要求和补充合并理解，以最新说法为准，不重复已完成的部分。" + 
                 toolPolicy))
-        val hist = historyForModel(history, maxMsgs = 400,
+        val ap1Layers = runCatching {
+            Ap1State.contextLayers(store.appContext())
+        }.getOrDefault(0)
+        val hist = historyForModel(history,
+            maxMsgs = if (ap1Layers > 0) ap1Layers * 2 else 400,
             maxChars = ContextBudget.limitChars(modelOverride.ifBlank { effModel }))
         hist.forEachIndexed { i, it ->
             if (imageDataUri.isNotEmpty() && i == hist.lastIndex && it.role == "user") {
@@ -16403,11 +16644,11 @@ class MainActivity : ComponentActivity() {
                     val raw = try {
                         SharedHttp.limitedTruncate(r, 2 * 1024 * 1024)
                     } catch (_: Exception) { "" }
-                    val nativeParsed = if (nativeGemini) {
-                        GeminiNative.parseResponse(
-                            runCatching { JSONObject(raw) }.getOrNull())
-                    } else null
-                    val message = if (nativeGemini) null else runCatching {
+                    val nativeParsed = nativeParsedOf(
+                        runCatching { JSONObject(raw) }.getOrNull(),
+                        streamEvent = false)
+                    val message = if (nativeGemini ||
+                        nativeAnthropic) null else runCatching {
                         JSONObject(raw).getJSONArray("choices")
                             .getJSONObject(0).getJSONObject("message")
                     }.getOrNull()
@@ -16539,14 +16780,14 @@ class MainActivity : ComponentActivity() {
                             if (data == "[DONE]") break
                             try {
                                 val dataJson = JSONObject(data)
-                                val nativeParsed = if (nativeGemini) {
-                                    GeminiNative.parseResponse(dataJson)
-                                } else null
+                                val nativeParsed = nativeParsedOf(
+                                    dataJson, streamEvent = true)
                                 if (nativeParsed != null &&
                                     nativeParsed.error.isNotBlank()) {
                                     nativeError = nativeParsed.error
                                 }
-                                val delta = if (nativeGemini) null else
+                                val delta = if (nativeGemini ||
+                                    nativeAnthropic) null else
                                     dataJson.getJSONArray("choices")
                                         .getJSONObject(0)
                                         .getJSONObject("delta")
@@ -16626,7 +16867,8 @@ class MainActivity : ComponentActivity() {
                                     // 几个全收；同一调用在后续片
                                     // 重复出现只算一次
                                     nativeParsed.calls.forEach { call ->
-                                        val signature = call.name + "\n" +
+                                        val signature = call.id + "\n" +
+                                            call.name + "\n" +
                                             call.argsJson
                                         if (!nativeCallSeen.add(signature)) {
                                             return@forEach
@@ -16714,16 +16956,15 @@ class MainActivity : ComponentActivity() {
                 if (nativeCalls.isEmpty() &&
                     streamCallNames.values.all { it.isEmpty() } &&
                     fullReply.isEmpty() && rawJson.isNotEmpty()) {
-                    val nativeParsed = if (nativeGemini) {
-                        GeminiNative.parseResponse(runCatching {
-                            JSONObject(rawJson.toString())
-                        }.getOrNull())
-                    } else null
+                    val nativeParsed = nativeParsedOf(runCatching {
+                        JSONObject(rawJson.toString())
+                    }.getOrNull(), streamEvent = false)
                     if (nativeParsed != null &&
                         nativeParsed.error.isNotBlank()) {
                         nativeError = nativeParsed.error
                     }
-                    val message = if (nativeGemini) null else runCatching {
+                    val message = if (nativeGemini ||
+                        nativeAnthropic) null else runCatching {
                         JSONObject(rawJson.toString()).getJSONArray("choices")
                             .getJSONObject(0).getJSONObject("message")
                     }.getOrNull()
@@ -16753,6 +16994,14 @@ class MainActivity : ComponentActivity() {
                         }
                     }
                 }
+                // Anthropic 流收尾判定：max_tokens 截断/refusal
+                // 拒绝/流中 error 时，已收到的工具调用可能不完整，
+                // 一律不执行并明说（finish error 判定）
+                val anthropicFinishError =
+                    anthropicStream?.finish()?.error.orEmpty()
+                if (anthropicFinishError.isNotBlank() &&
+                    nativeError.isBlank())
+                    nativeError = anthropicFinishError
                 // 本轮全部工具调用（按到达顺序），逐个执行
                 val toolCalls: List<Pair<String, String>> =
                     if (nativeCalls.isNotEmpty()) nativeCalls.toList()
@@ -16800,6 +17049,9 @@ class MainActivity : ComponentActivity() {
                             onChunk("\n\n（" + streamLimitError + "）")
                             onDone()
                         }
+                        anthropicFinishError.isNotBlank() &&
+                            toolCalls.isNotEmpty() ->
+                            onErr(anthropicFinishError)
                         toolCalls.isNotEmpty() &&
                             !auditToolCallsExecutable(withTools,
                                 toolCalls.size) -> onErr(
@@ -16816,6 +17068,13 @@ class MainActivity : ComponentActivity() {
                         toolCalls.isNotEmpty() -> onToolCall(toolCalls)
                         nativeError.isNotBlank() &&
                             fullReply.isEmpty() -> onErr(nativeError)
+                        anthropicFinishError.isNotBlank() -> {
+                            // 有正文但被截断/拒绝收尾：正文照常，
+                            // 尾巴明说没说完，不假装完整
+                            onChunk("\n\n（" + anthropicFinishError +
+                                "）")
+                            onDone()
+                        }
                         else -> onDone()
                     }
                 }

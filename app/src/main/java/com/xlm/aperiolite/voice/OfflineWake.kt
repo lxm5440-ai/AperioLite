@@ -59,6 +59,14 @@ object OfflineWake {
     private const val MODEL_DIR = "wake-kws"
     private const val RETRY_AFTER_MS = 10 * 60_000L
 
+    /** 词后空白确认数。三个关键词互相重叠（「小欧」是
+     *  「小欧小欧/小欧同学」的前缀），sherpa-onnx 官方
+     *  文档明确说重叠关键词应加大到如 8：等词后空白够多
+     *  才定触发，避免喊长形时在第一个「小欧」处就抢先
+     *  触发、把第二个「小欧/同学」留给指令识别听成指令，
+     *  也避免半截误判。代价是触发稍晚一点，换判定稳。 */
+    internal const val NUM_TRAILING_BLANKS = 8
+
     /** 退回防死循环：连续失败重试间隔指数退避
      *  10→20→40→60 分钟封顶。引擎真坏了就安心用在线
      *  待命，不每 10 分钟建一次失败一次刷通知/计数；
@@ -235,9 +243,10 @@ object OfflineWake {
                     joiner = "$MODEL_DIR/joiner.int8.onnx",
                 ),
                 tokens = "$MODEL_DIR/tokens.txt",
-                // 待命常驻只给 1 线程：3M 小模型够用，
-                // 不和主界面/通话抢 CPU，耗电先压住
-                numThreads = 1,
+                // 给 2 线程（官方 Python API 默认值）：把关门
+                // 开着时才真跑模型，静默不喂；解码快一截，
+                // 待命线程不被模型堵住丢帧，先稳再谈耗电
+                numThreads = 2,
                 debug = false,
                 provider = "cpu",
                 modelType = "zipformer2",
@@ -249,11 +258,9 @@ object OfflineWake {
             // 时的兜底，保持官方默认不叠加乱加
             keywordsScore = 1.5f,
             keywordsThreshold = thresholdFor(sensitivity),
-            // 词后空白确认：喊完稍停才触发，防半截误判；
-            // 官方 Kotlin API 默认 2。官方提示重叠关键词可
-            // 加大（如 8），但那会拖慢连喊指令的触发，
-            // 且单个小欧已用更高阈值收紧，保持 2 待真机数据
-            numTrailingBlanks = 2,
+            // 词后空白确认：重叠关键词按官方建议取 8，
+            // 见 NUM_TRAILING_BLANKS 注释
+            numTrailingBlanks = NUM_TRAILING_BLANKS,
         )
         val created = KeywordSpotter(
             assetManager = ctx.assets, config = config)

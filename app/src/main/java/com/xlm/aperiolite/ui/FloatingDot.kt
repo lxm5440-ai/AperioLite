@@ -40,6 +40,7 @@ import android.widget.LinearLayout
 import android.widget.ScrollView
 import android.widget.TextView
 import com.xlm.aperiolite.core.AutoToolRouter
+import com.xlm.aperiolite.core.AnthropicNative
 import com.xlm.aperiolite.core.GeminiNative
 import com.xlm.aperiolite.core.InternalIntent
 import com.xlm.aperiolite.core.DirectRouter
@@ -2134,8 +2135,14 @@ class FloatingDotService : Service() {
         val body = JSONObject().put("model", model)
             .put("messages", arr).put("stream", false)
             .put("max_tokens", 1024)
-        val req = if (GeminiNative.isNative(baseUrl, apiKey, model)) {
+        val nativeGemini = GeminiNative.isNative(baseUrl, apiKey, model)
+        val nativeAnthropic = !nativeGemini &&
+            AnthropicNative.isNative(baseUrl, apiKey, model)
+        val req = if (nativeGemini) {
             GeminiNative.request(baseUrl, apiKey, body)
+        } else if (nativeAnthropic) {
+            // Anthropic 原生 /v1/messages + x-api-key，不带 Bearer
+            AnthropicNative.request(baseUrl, apiKey, body)
         } else {
             Request.Builder()
                 .url(chatCompletionsUrl(baseUrl))
@@ -2211,12 +2218,24 @@ class FloatingDotService : Service() {
                         val raw = runCatching {
                             SharedHttp.limited(r, 2L * 1024 * 1024)
                         }.getOrNull()
-                        val nativeParsed = GeminiNative.parseResponse(
-                            runCatching { JSONObject(raw.orEmpty()) }
-                                .getOrNull())
-                        val content = if (nativeParsed.text.isNotEmpty() ||
-                            nativeParsed.error.isNotBlank()) {
-                            nativeParsed.text.ifBlank { nativeParsed.error }
+                        // 原生两家整段解析（Anthropic 截断/拒绝
+                        // 在 parseResponse 里已判 error）；非原生
+                        // 才落 OpenAI choices 解析
+                        val nativeJson = runCatching {
+                            JSONObject(raw.orEmpty()) }.getOrNull()
+                        val nativeTextError = when {
+                            nativeAnthropic -> AnthropicNative
+                                .parseResponse(nativeJson)
+                                .let { it.text to it.error }
+                            nativeGemini -> GeminiNative
+                                .parseResponse(nativeJson)
+                                .let { it.text to it.error }
+                            else -> "" to ""
+                        }
+                        val content = if (nativeGemini ||
+                            nativeAnthropic) {
+                            nativeTextError.first.ifBlank {
+                                nativeTextError.second }
                         } else runCatching {
                             val msg = JSONObject(raw.orEmpty())
                                 .getJSONArray("choices").getJSONObject(0)

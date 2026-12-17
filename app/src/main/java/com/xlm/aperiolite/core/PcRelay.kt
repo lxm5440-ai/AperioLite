@@ -22,6 +22,10 @@ import javax.crypto.spec.SecretKeySpec
  *   收到带密钥校验的回包才算通）
  * 3 打洞失败自动切云端中转加密队列（免 VPN、免端口映射）
  * 电脑端程序在仓库 pc/，常驻轮询队列并回心跳。
+ * 局域网直连走 LanAuth HMAC 签名（连接码派生密钥、时间窗、
+ * nonce 防重放），连接码原文不上网，电脑回执验签才认成功；
+ * 电脑端程序太旧不支持签名时局域网路线直接不用、落打洞/云端，
+ * 不自动降级发明文连接码（防中间人逼降级偷码）。
  */
 object PcRelay {
     @Volatile private var p2pEndpoint: String = ""
@@ -128,7 +132,6 @@ object PcRelay {
                                 o.optString("version"))
                         }
                     }
-                    store.pcRelayStatus = "已同步"
                     if (store.pcRoute == "cloud") {
                         store.pcRouteLatencyMs =
                             System.currentTimeMillis() - t0
@@ -251,8 +254,10 @@ object PcRelay {
     fun sendCommand(store: Store, kind: String, text: String,
                     confirmed: Boolean,
                     onProgress: () -> Unit = {}): Pair<Boolean, String> {
-        // 1 局域网直连：同网最快，ping 通才走
-        if (store.pcAddress.isNotBlank()) {
+        // 1 局域网直连：同网最快，ping 通才走。
+        // 用户选了「云端远程」就尊重选择，不偷偷先打局域网
+        if (store.pcLinkMode != "remote" &&
+            store.pcAddress.isNotBlank()) {
             val lan = lanCommand(store, kind, text, confirmed)
             if (lan != null) {
                 record(store, kind, text, lan.second, lan.first, confirmed)
@@ -323,37 +328,75 @@ object PcRelay {
         // 收到命令并回假成功。没码就落到云端中转（有密钥校验）
         if (store.pcPairCode.isEmpty()) return null
         val client = SharedHttp.client(SharedHttp.Timeouts.LAN_PC)
-        fun req(path: String) = Request.Builder()
-            .url("http://$addr$path").apply {
-                if (store.pcPairCode.isNotEmpty()) {
-                    header("X-AP2-Pair-Code", store.pcPairCode)
-                }
-            }
+        // 签名请求构造：返回 builder to nonce（验响应签名用）
+        fun signedReq(path: String, method: String,
+                      bodyBytes: ByteArray): Pair<Request.Builder, String> {
+            val nonce = LanAuth.newNonce()
+            val builder = Request.Builder().url("http://$addr$path")
+            LanAuth.headers(store.pcPairCode, LanAuth.MODE_PAIR,
+                method, path, LanAuth.bodySha256Hex(bodyBytes),
+                nonce = nonce).forEach { (k, v) -> builder.header(k, v) }
+            return builder to nonce
+        }
+        fun respSigOk(resp: okhttp3.Response, method: String,
+                      path: String, nonce: String,
+                      bodyBytes: ByteArray): Boolean {
+            val sig = resp.header(LanAuth.H_RESPONSE_SIGNATURE)
+                ?: return false
+            return LanAuth.verifyResponse(store.pcPairCode,
+                LanAuth.MODE_PAIR, method, path, nonce, resp.code,
+                LanAuth.bodySha256Hex(bodyBytes), sig)
+        }
         val t0 = System.currentTimeMillis()
         val pingOk = runCatching {
-            client.newCall(req("/ping").build()).execute()
-                .use { it.isSuccessful &&
-                    SharedHttp.limitedTruncate(it, 4096)
-                        .startsWith("电脑在线") }
+            val (builder, nonce) = signedReq("/ping", "GET",
+                ByteArray(0))
+            client.newCall(builder.build()).execute()
+                .use { resp ->
+                    val bytes = resp.peekBody(4097).bytes()
+                    resp.isSuccessful && bytes.size <= 4096 &&
+                        String(bytes, Charsets.UTF_8)
+                            .startsWith("电脑在线") &&
+                        // 冒充电脑的设备回假 ping 也过不了验签；
+                        // 旧电脑端不支持签名同样在这里落选，
+                        // 走打洞/云端，不降级发明文码
+                        respSigOk(resp, "GET", "/ping", nonce, bytes)
+                }
         }.getOrDefault(false)
         if (!pingOk) return null
         val latency = System.currentTimeMillis() - t0
-        val body = JSONObject().put("kind", kind).put("text", text)
+        val bodyBytes = JSONObject().put("kind", kind).put("text", text)
             .put("confirmed", confirmed)
             // 请求号去重：电脑端同号重试回放结果不重复执行
             .put("requestId", java.util.UUID.randomUUID().toString())
-            .toString()
+            .toString().toByteArray(Charsets.UTF_8)
         return runCatching {
-            client.newCall(req("/command")
-                .post(body.toRequestBody(
+            val (builder, nonce) = signedReq("/command", "POST",
+                bodyBytes)
+            client.newCall(builder
+                .post(bodyBytes.toRequestBody(
                     "application/json".toMediaType())).build())
                 .execute().use { resp ->
-                    val out = SharedHttp.limitedTruncate(resp, 2 * 1024 * 1024)
+                    val respBytes = resp.peekBody(2 * 1024 * 1024 + 1L)
+                        .bytes()
+                    val out = String(respBytes, Charsets.UTF_8)
+                    // 成功回执必须验签：伪造「已执行」不认。
+                    // 命令可能已真执行，不换路线重发，明说未确认
+                    if (resp.isSuccessful &&
+                        (respBytes.size > 2 * 1024 * 1024 ||
+                            !respSigOk(resp, "POST", "/command",
+                                nonce, respBytes))) {
+                        store.pcRoute = "lan"
+                        store.pcRouteLatencyMs = latency
+                        return@use false to
+                            "电脑回执签名不对或没签名，未确认是否执行；" +
+                                "为防重复执行，没有换路线重发" +
+                                "（更新电脑端程序后再试）"
+                    }
                     store.pcRoute = "lan"
                     store.pcRouteLatencyMs = latency
                     // 结构化回执 {ok,result}：以 ok 字段为准，
-                    // 不拿 HTTP 200 猜成功。旧电脑端纯文本回执
-                    // 兼容按状态码判（升级电脑端后走结构化）。
+                    // 不拿 HTTP 200 猜成功（成功已先验响应签名）。
                     val structured = runCatching {
                         JSONObject(out)
                     }.getOrNull()?.takeIf { it.opt("ok") is Boolean }

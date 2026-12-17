@@ -624,12 +624,38 @@ object WorkflowTools {
         val lines = mutableListOf<String>()
         val exec = AppExecutors.newSerial("aperio-workflow")
         try {
-            for ((idx, cmd) in wf.commands.withIndex()) {
+            var prevOk: Boolean? = null
+            for ((idx, rawCmd) in wf.commands.withIndex()) {
+                // 条件步（AP1 工作流条件分支）：「如果上一步成功：指令」
+                // /「如果上一步失败：指令」，条件不成立跳过并明说
+                var cmd = rawCmd
+                val cond = when {
+                    rawCmd.startsWith("如果上一步成功") -> true
+                    rawCmd.startsWith("如果上一步失败") -> false
+                    else -> null
+                }
+                if (cond != null) {
+                    cmd = rawCmd.substringAfter("：", "")
+                        .ifBlank { rawCmd.substringAfter(":", "") }
+                        .trim()
+                    if (cmd.isBlank()) {
+                        lines += "✗ $rawCmd：条件步没写指令，未执行"
+                        prevOk = false
+                        continue
+                    }
+                    if (prevOk != cond) {
+                        lines += "○ $cmd：条件不成立（上一步" +
+                            if (prevOk == true) "成功" else "失败/没跑" +
+                            "），跳过"
+                        continue
+                    }
+                }
                 // 复用直达路由同一套否定/疑问/句首优先级，
                 // 不再 firstOrNull 乱抢（正文 SAFE 子串、否定句
                 // 以前在工作流里都会误办）
                 val tool = DirectRouter.route(cmd, tools)
                 if (tool == null) {
+                    prevOk = false
                     lines += "✗ $cmd：" +
                         if (DirectRouter.isNegated(cmd))
                             "带否定说法，未执行"
@@ -637,11 +663,13 @@ object WorkflowTools {
                     continue
                 }
                 if (tool.risk == Risk.BLOCK) {
+                    prevOk = false
                     lines += "✗ $cmd：属于禁止操作，未执行"
                     continue
                 }
                 val danger = workflowDangerReason(tool, cmd, manual)
                 if (danger.isNotEmpty()) {
+                    prevOk = false
                     lines += "✗ $cmd：$danger"
                     continue
                 }
@@ -650,6 +678,7 @@ object WorkflowTools {
                 }
                 try {
                     val r = future.get(COMMAND_TIMEOUT_SEC, TimeUnit.SECONDS)
+                    prevOk = r.ok
                     lines += (if (r.ok) "✓ " else "✗ ") + cmd + "：" +
                         r.text.replace("\n", " ").take(200)
                 } catch (_: TimeoutException) {

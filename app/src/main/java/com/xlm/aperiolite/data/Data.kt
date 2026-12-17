@@ -827,13 +827,6 @@ class Store(ctx: Context) {
         set(v) { sp.edit().putInt("terminal_timeout_sec",
             v.coerceIn(3, 60)).apply() }
 
-    var terminalWorkDir: String
-        get() = str("terminal_work_dir", "app").let {
-            if (it in listOf("app", "termux_home", "download")) it else "app" }
-        set(v) { sp.edit().putString("terminal_work_dir",
-            if (v in listOf("app", "termux_home", "download")) v else "app")
-            .apply() }
-
     init {
         // 旧版明文密钥迁移进 Keystore 后删除明文
         val plain = runCatching { sp.getString("key", null) }.getOrNull()
@@ -870,6 +863,7 @@ class Store(ctx: Context) {
         HostGuard.isArk(base) -> "豆包"
         HostGuard.isSiliconFlow(base) -> "硅基流动"
         HostGuard.hostMatches(base, "api.deepseek.com") -> "DeepSeek"
+        HostGuard.isAnthropic(base) -> "Anthropic Claude"
         HostGuard.isScaleDown(base) -> "ScaleDown"
         HostGuard.isAmd(base) -> "AMD"
         else -> "我的模型"
@@ -905,7 +899,7 @@ class Store(ctx: Context) {
                 (o.opt("caps") as? String)?.take(1000) ?: ""
             )
         }
-        out.distinctBy { it.id }.take(20)
+        out.distinctBy { it.id }.take(50)
     } catch (_: Exception) {
         // 配置串坏了留底，ensureProfiles 迁移覆盖前不把原配置丢光
         stashBadRaw("model_profiles", str("model_profiles", ""))
@@ -917,7 +911,7 @@ class Store(ctx: Context) {
         synchronized(profileLock) { saveProfilesLocked(list, currentId) }
 
     private fun saveProfilesLocked(list: List<RawProfile>, currentId: String) {
-        val clean = list.distinctBy { it.id }.take(20)
+        val clean = list.distinctBy { it.id }.take(50)
         val cur = clean.firstOrNull { it.id == currentId } ?: clean.firstOrNull()
             ?: return
         val a = JSONArray()
@@ -1215,6 +1209,45 @@ class Store(ctx: Context) {
         get() = currentRaw().voiceModel
         set(v) { updateCurrent { it.copy(voiceModel = v.trim().take(100)) } }
 
+    // ---- 可选搜索源密钥（Tavily / Google CSE）：加密存，
+    // 没填就是没填，搜索工具明说不用、不假装有这个源。
+    // Google CSE 还要搜索引擎 ID（cx），key 和 cx 缺一不可。
+    private fun searchSecret(prefKey: String): String {
+        val enc = str(prefKey, "")
+        return if (enc.isEmpty()) ""
+            else SecretStore.decrypt(enc) ?: ""
+    }
+
+    /** 存搜索密钥：空串=清除；加密/落盘失败返回 false，不落明文。 */
+    private fun saveSearchSecret(prefKey: String, value: String): Boolean {
+        val v = value.trim()
+        if (v.isEmpty())
+            return commitSecret(sp.edit().remove(prefKey), "搜索密钥")
+        val enc = SecretStore.encrypt(v) ?: return false
+        return commitSecret(sp.edit().putString(prefKey, enc), "搜索密钥")
+    }
+
+    var searchTavilyKey: String
+        get() = searchSecret("search_tavily_key_enc")
+        set(v) { saveSearchSecret("search_tavily_key_enc", v) }
+
+    fun saveSearchTavilyKey(v: String): Boolean =
+        saveSearchSecret("search_tavily_key_enc", v)
+
+    var searchGoogleKey: String
+        get() = searchSecret("search_google_key_enc")
+        set(v) { saveSearchSecret("search_google_key_enc", v) }
+
+    fun saveSearchGoogleKey(v: String): Boolean =
+        saveSearchSecret("search_google_key_enc", v)
+
+    var searchGoogleCx: String
+        get() = searchSecret("search_google_cx_enc")
+        set(v) { saveSearchSecret("search_google_cx_enc", v) }
+
+    fun saveSearchGoogleCx(v: String): Boolean =
+        saveSearchSecret("search_google_cx_enc", v)
+
     /** 本地模型：选用后聊天走本机推理，不走云端接口。 */
     var useLocalModel: Boolean
         get() = bool("use_local_model", false)
@@ -1288,10 +1321,6 @@ class Store(ctx: Context) {
     var chatFontScale: Float
         get() = safeFloat("chat_font_scale", 1f, 0.8f, 1.6f)
         set(v) { putSafeFloat("chat_font_scale", v, 1f, 0.8f, 1.6f) }
-    var uiScale: Float
-        get() = safeFloat("ui_scale", 1f, 0.85f, 1.3f)
-        set(v) { putSafeFloat("ui_scale", v, 1f, 0.85f, 1.3f) }
-
     var theme: String
         get() = str("theme", "sky").ifEmpty { "sky" }
         set(v) { sp.edit().putString("theme", v.trim().take(20)).apply() }
@@ -1309,10 +1338,6 @@ class Store(ctx: Context) {
     var wallpaperDim: Float
         get() = safeFloat("wallpaper_dim", 0.12f, 0f, 0.65f)
         set(v) { putSafeFloat("wallpaper_dim", v, 0.12f, 0f, 0.65f) }
-    var appearanceInBackup: Boolean
-        get() = true
-        set(v) { sp.edit().putBoolean("appearance_in_backup", v).apply() }
-
     private fun appearanceDir(): File =
         File(appCtx.filesDir, "appearance").apply { mkdirs() }
     private fun appearanceKey(target: String): String? = when (target) {
@@ -1354,7 +1379,7 @@ class Store(ctx: Context) {
     }
     private fun appearanceBackupJson(): JSONObject {
         val images = JSONObject()
-        if (appearanceInBackup) {
+        if (true) { // 外观图恒含备份
             listOf("all", "chat", "sidebar", "settings", "avatar", "userAvatar").forEach { target ->
                 appearanceFile(target)?.let { f ->
                     if (f.length() in 1..3_000_000) {
@@ -1370,7 +1395,7 @@ class Store(ctx: Context) {
             .put("mode", wallpaperMode)
             .put("blur", wallpaperBlur.toDouble())
             .put("dim", wallpaperDim.toDouble())
-            .put("includeImages", appearanceInBackup)
+            .put("includeImages", true)
             .put("images", images)
     }
 
@@ -1422,10 +1447,6 @@ class Store(ctx: Context) {
         get() = runCatching { sp.getLong("pc_relay_last_sync", 0L) }
             .getOrNull() ?: 0L
         set(v) { sp.edit().putLong("pc_relay_last_sync", v).apply() }
-
-    var pcRelayStatus: String
-        get() = str("pc_relay_status", "")
-        set(v) { sp.edit().putString("pc_relay_status", v.take(80)).apply() }
 
     /** 电脑端最近心跳（云端队列里电脑写的），判断远程在线。 */
     var pcRemoteOnlineAt: Long

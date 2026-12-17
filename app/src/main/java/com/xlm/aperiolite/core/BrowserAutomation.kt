@@ -38,7 +38,8 @@ object BrowserAutomation {
     private const val MAX_RESULT_LEN = 8000
     private const val CLEANUP_AGE_MS = 10 * 60 * 1000L
 
-    val ACTIONS = setOf("open", "read", "click", "fill", "scroll", "back", "reload")
+    val ACTIONS = setOf("open", "read", "click", "fill", "scroll", "back", "reload",
+        "eval", "hover", "select", "wait", "press", "console")
 
     data class Outcome(
         val ok: Boolean, val text: String,
@@ -414,6 +415,13 @@ object BrowserAutomation {
                 JSONObject.quote(effectiveValue), cmd.submit))
             "scroll" -> jsWrap(scrollBody(
                 JSONObject.quote(cmd.direction), cmd.amount))
+            "eval" -> jsWrap(evalBody(JSONObject.quote(effectiveValue)))
+            "hover" -> jsWrap(hoverBody(target, selector))
+            "select" -> jsWrap(selectBody(target, selector,
+                JSONObject.quote(effectiveValue)))
+            "press" -> jsWrap(pressBody(JSONObject.quote(effectiveValue)))
+            "console" -> jsWrap(consoleBody())
+            "wait" -> snapshotJs()
             else -> null
         }
     }
@@ -630,5 +638,120 @@ object BrowserAutomation {
             '当前位置 '+afterY+' / '+maxY);
         return {ok:true,scrollY:afterY,beforeY:beforeY,
           maxScroll:maxY,snapshot:snap()};
+    """.trimIndent()
+
+    private fun evalBody(code: String): String = """
+        var code=$code;
+        var r;
+        try{r=eval(code);}catch(e){
+          return fail('JS执行出错：'+String(e&&e.message||e));}
+        var out;
+        try{out=typeof r==='string'?r:JSON.stringify(r);}
+        catch(e){out=String(r);}
+        if(out===undefined)out='(无返回值)';
+        return {ok:true,evalResult:String(out).slice(0,4000),
+          snapshot:snap()};
+    """.trimIndent()
+
+    private fun hoverBody(target: String, selector: String): String = """
+        var wantText=$target;var wantSel=$selector;
+        var el=null;
+        if(wantSel){
+          try{el=document.querySelector(wantSel);}
+          catch(e){return fail('选择器写错了：'+wantSel);}
+        }else{
+          var cands=Array.prototype.slice.call(
+            document.querySelectorAll('a,button,[role="button"],li,div,span'))
+            .filter(vis);
+          var pool=cands.filter(function(c){
+            return labelOf(c)===wantText;});
+          if(!pool.length)pool=cands.filter(function(c){
+            return labelOf(c).indexOf(wantText)>=0;});
+          if(pool.length)el=pool[0];
+        }
+        if(!el)return fail('页面上没找到要悬停的元素');
+        el.scrollIntoView({block:'center'});
+        ['mouseover','mouseenter','mousemove'].forEach(function(n){
+          el.dispatchEvent(new MouseEvent(n,
+            {bubbles:true,cancelable:true,view:window}));});
+        return {ok:true,clicked:'悬停 '+labelOf(el).slice(0,60),
+          snapshot:snap()};
+    """.trimIndent()
+
+    private fun selectBody(target: String, selector: String,
+                           value: String): String = """
+        var wantField=$target;var wantSel=$selector;var val=$value;
+        var sels=Array.prototype.slice.call(
+          document.querySelectorAll('select')).filter(vis);
+        var el=null;
+        if(wantSel){
+          try{el=document.querySelector(wantSel);}
+          catch(e){return fail('选择器写错了：'+wantSel);}
+        }else if(wantField){
+          var pool=sels.filter(function(f){
+            return hintOf(f).indexOf(wantField)>=0;});
+          if(pool.length===1)el=pool[0];
+          else if(pool.length>1)return fail('有 '+pool.length+
+            ' 个下拉框都带「'+wantField+'」，用选择器再选');
+        }else if(sels.length===1)el=sels[0];
+        if(!el||el.tagName!=='SELECT')
+          return fail('页面上没找到下拉框，未选择');
+        var opts=Array.prototype.slice.call(el.options);
+        var hit=opts.filter(function(o){
+          return o.value===val||norm(o.text)===val;})[0]||
+          opts.filter(function(o){
+            return norm(o.text).indexOf(val)>=0;})[0];
+        if(!hit)return fail('下拉框里没有「'+val+'」这个选项（有：'+
+          opts.slice(0,10).map(function(o){
+            return norm(o.text);}).join(' / ')+'）');
+        el.selectedIndex=hit.index;
+        el.dispatchEvent(new Event('input',{bubbles:true}));
+        el.dispatchEvent(new Event('change',{bubbles:true}));
+        if(el.selectedIndex!==hit.index)
+          return fail('没选上「'+val+'」，页面可能拦了');
+        return {ok:true,field:hintOf(el),submitted:false,
+          snapshot:snap()};
+    """.trimIndent()
+
+    private fun pressBody(key: String): String = """
+        var key=$key;
+        var el=document.activeElement||document.body;
+        ['keydown','keypress','keyup'].forEach(function(n){
+          el.dispatchEvent(new KeyboardEvent(n,
+            {key:key,code:key,bubbles:true,cancelable:true}));});
+        return {ok:true,clicked:'按键 '+key,snapshot:snap()};
+    """.trimIndent()
+
+    private fun consoleBody(): String = """
+        var logs=(window.__apConsole||[]).slice(-40);
+        var res=[];
+        try{res=performance.getEntriesByType('resource')
+          .slice(-30).map(function(e){
+            return e.initiatorType+' '+String(e.name).slice(0,160)+
+              ' '+Math.round(e.duration)+'ms';});}catch(e){}
+        return {ok:true,
+          evalResult:'控制台最近 '+logs.length+' 条：\n'+
+            (logs.join('\n')||'（无，页面加载后才开始记）')+
+            '\n\n最近网络请求 '+res.length+' 条：\n'+
+            (res.join('\n')||'（无）'),
+          snapshot:snap()};
+    """.trimIndent()
+
+    /** 控制台捕获钩子：通用浏览器页面加载完注入，只记级别+文字限长。 */
+    fun consoleHookJs(): String = """
+        (function(){if(window.__apConsole)return;
+        window.__apConsole=[];
+        ['log','warn','error','info'].forEach(function(lv){
+          var orig=console[lv];
+          console[lv]=function(){
+            try{window.__apConsole.push(lv+': '+
+              Array.prototype.map.call(arguments,function(a){
+                return String(a);}).join(' ').slice(0,300));
+              if(window.__apConsole.length>200)
+                window.__apConsole.shift();}catch(e){}
+            if(orig)orig.apply(console,arguments);};});
+        window.addEventListener('error',function(e){
+          try{window.__apConsole.push('error: '+
+            String(e.message||'').slice(0,300));}catch(x){}});})()
     """.trimIndent()
 }

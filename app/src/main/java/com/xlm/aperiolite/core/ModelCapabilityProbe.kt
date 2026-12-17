@@ -265,6 +265,8 @@ object ModelCapabilityProbe {
 
     private fun hasProbeCall(json: JSONObject?): Boolean {
         if (GeminiNative.hasToolCall(json, "capability_probe")) return true
+        if (AnthropicNative.hasToolCall(json, "capability_probe"))
+            return true
         val message = json?.optJSONArray("choices")?.optJSONObject(0)
             ?.optJSONObject("message") ?: return false
         val calls = message.optJSONArray("tool_calls") ?: return false
@@ -352,6 +354,11 @@ object ModelCapabilityProbe {
             ThinkingSupport.Kind.GEMINI -> listOf(
                 "reasoning_effort" to JSONObject()
                     .put("reasoning_effort", "low"))
+            // Anthropic 原生：reasoning_effort 转 thinking budget，
+            // 返回 thinking 块才算真思考
+            ThinkingSupport.Kind.ANTHROPIC -> listOf(
+                "reasoning_effort" to JSONObject()
+                    .put("reasoning_effort", "low"))
             else -> listOf(
                 "reasoning_effort" to JSONObject().put("reasoning_effort", "low"),
                 "thinking" to JSONObject().put("thinking",
@@ -394,6 +401,7 @@ object ModelCapabilityProbe {
 
     private fun hasReasoning(json: JSONObject?): Boolean {
         if (GeminiNative.hasReasoning(json)) return true
+        if (AnthropicNative.hasReasoning(json)) return true
         val message = json?.optJSONArray("choices")?.optJSONObject(0)
             ?.optJSONObject("message") ?: return false
         return listOf("reasoning_content", "reasoning", "thinking")
@@ -410,6 +418,11 @@ object ModelCapabilityProbe {
             }
         } catch (_: Exception) { null }
         return try {
+            if (AnthropicNative.isNative(b, k, m)) {
+                val text = fetch(AnthropicNative.modelsRequest(b, k))
+                    ?: return 0L
+                return AnthropicNative.contextTokens(text, m)
+            }
             val nativeGemini = GeminiNative.isNative(b, k, m)
             if (nativeGemini) {
                 // 分页拉全：模型不在第一页时以前查不到上下文
@@ -458,15 +471,20 @@ object ModelCapabilityProbe {
         JSONObject().put("role", role).put("content", content)
 
     private fun post(b: String, k: String, body: JSONObject): Resp {
-        // 带密钥发送统一过 https 闸门（Gemini 原生地址已强制 https）
-        if (!GeminiNative.isNative(b, k, body.optString("model")) &&
+        val model = body.optString("model")
+        val nativeGemini = GeminiNative.isNative(b, k, model)
+        val nativeAnthropic = !nativeGemini &&
+            AnthropicNative.isNative(b, k, model)
+        // 带密钥发送统一过 https 闸门（原生地址已强制 https）
+        if (!nativeGemini && !nativeAnthropic &&
             !HostGuard.requireHttpsForKey(chatCompletionsUrl(b), k)) {
             return Resp(0, "", null, HostGuard.KEY_NOT_SENT_TEXT)
         }
         return try {
-            val req = if (GeminiNative.isNative(
-                    b, k, body.optString("model"))) {
+            val req = if (nativeGemini) {
                 GeminiNative.request(b, k, body)
+            } else if (nativeAnthropic) {
+                AnthropicNative.request(b, k, body)
             } else {
                 Request.Builder().url(chatCompletionsUrl(b))
                     .header("Authorization", "Bearer " + k)
@@ -489,6 +507,8 @@ object ModelCapabilityProbe {
     private fun contentOf(json: JSONObject?): String {
         val nativeText = GeminiNative.contentOf(json)
         if (nativeText.isNotEmpty()) return nativeText
+        val anthropicText = AnthropicNative.contentOf(json)
+        if (anthropicText.isNotEmpty()) return anthropicText
         val message = json?.optJSONArray("choices")?.optJSONObject(0)
             ?.optJSONObject("message") ?: return ""
         val content = message.opt("content")
@@ -514,6 +534,13 @@ object ModelCapabilityProbe {
                 nativeParsed.calls.isNotEmpty()) {
                 return (nativeParsed.text + nativeParsed.reasoning) to false
             }
+            val anthropicParsed = AnthropicNative.parseResponse(json)
+            if (anthropicParsed.text.isNotEmpty() ||
+                anthropicParsed.reasoning.isNotEmpty() ||
+                anthropicParsed.calls.isNotEmpty()) {
+                return (anthropicParsed.text +
+                    anthropicParsed.reasoning) to false
+            }
             val reasoning = json?.optJSONArray("choices")?.optJSONObject(0)
                 ?.optJSONObject("message")
                 ?.optString("reasoning_content").orEmpty()
@@ -521,11 +548,23 @@ object ModelCapabilityProbe {
         }
         val sb = StringBuilder()
         var sawChunk = false
+        val anthropicStream = AnthropicNative.StreamParser()
         trimmed.lineSequence().forEach { line ->
             val data = line.trim().removePrefix("data:").trim()
             if (data.isEmpty() || data == "[DONE]") return@forEach
             val chunkJson = runCatching { JSONObject(data) }.getOrNull()
                 ?: return@forEach
+            if (AnthropicNative.isStreamEvent(chunkJson)) {
+                val piece = anthropicStream.feed(chunkJson)
+                if (piece.text.isNotEmpty() ||
+                    piece.reasoning.isNotEmpty() ||
+                    piece.calls.isNotEmpty()) {
+                    sawChunk = true
+                    sb.append(piece.text)
+                    sb.append(piece.reasoning)
+                }
+                return@forEach
+            }
             val nativeParsed = GeminiNative.parseResponse(chunkJson)
             if (nativeParsed.text.isNotEmpty() ||
                 nativeParsed.reasoning.isNotEmpty() ||

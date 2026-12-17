@@ -104,7 +104,8 @@ enum class GateDecision { RUN_DIRECT, NEED_CONFIRM, REFUSED }
 
 /** 要先确认的只有可能扣费的生成图片/视频（支付购买类）。 */
 fun needsPaymentConfirm(tool: Tool): Boolean =
-    tool.safe().nameEn in listOf("generate_image", "generate_video")
+    tool.safe().nameEn in listOf("generate_image", "generate_video",
+        "generate_image_ref")
 
 /**
  * 付款类关键词：浏览器/电脑操作一旦碰到付款、支付、下单、
@@ -124,7 +125,8 @@ fun paymentConfirmNeeded(tool: Tool, arg: String): Boolean =
     paymentConfirmNeeded(tool.safe().nameEn, arg)
 
 fun paymentConfirmNeeded(nameEn: String, arg: String): Boolean {
-    if (nameEn == "generate_image" || nameEn == "generate_video")
+    if (nameEn in listOf("generate_image", "generate_video",
+            "generate_image_ref"))
         return true
     if (PAYMENT_GATED_PREFIXES.none { nameEn.startsWith(it) })
         return false
@@ -147,7 +149,8 @@ fun gateDecision(tool: Tool): GateDecision {
     val t = tool.safe()
     return when {
         t.risk == Risk.BLOCK -> GateDecision.REFUSED
-        t.nameEn == "generate_image" || t.nameEn == "generate_video" ->
+        t.nameEn in listOf("generate_image", "generate_video",
+            "generate_image_ref") ->
             GateDecision.NEED_CONFIRM
         else -> GateDecision.RUN_DIRECT
     }
@@ -1851,9 +1854,13 @@ internal fun normalizeToolResult(toolName: String,
         else "\n" + marker)
 }
 
-private fun toolPrecheck(t: Tool, token: Long): ToolResult? = when {
+private fun toolPrecheck(t: Tool, token: Long,
+                         ctx: Context? = null): ToolResult? = when {
     RestoreGate.isRestoring ->
         ToolResult(false, RestoreGate.BLOCKED_TEXT)
+    // 计划模式硬闸：只读工具放行，写工具一律拦（AP1 计划模式）
+    ctx != null && planModeRefusal(ctx, t.nameEn) != null ->
+        ToolResult(false, planModeRefusal(ctx, t.nameEn)!!)
     t.risk == Risk.BLOCK ->
         ToolResult(false, "「${t.name}」属于禁止操作，Aperio 不执行")
     Stop.isStopped(token) ->
@@ -1879,7 +1886,7 @@ private fun toolPrecheck(t: Tool, token: Long): ToolResult? = when {
 fun runToolSafely(tool: Tool, ctx: Context, text: String,
                   token: Long): ToolResult {
     val t = tool.safe()
-    toolPrecheck(t, token)?.let { return it }
+    toolPrecheck(t, token, ctx)?.let { return it }
     var locked = false
     var waitedMs = 0L
     var waitingNotified = false
@@ -1907,7 +1914,7 @@ fun runToolSafely(tool: Tool, ctx: Context, text: String,
     val previousToken = Stop.boundToken()
     try {
         // 等锁期间状态可能变了，拿到锁再查一遍才真执行
-        toolPrecheck(t, token)?.let { return it }
+        toolPrecheck(t, token, ctx)?.let { return it }
         Stop.bindToken(token)
         val r = try {
             t.run(ctx, text)

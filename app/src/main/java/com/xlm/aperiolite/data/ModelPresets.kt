@@ -23,6 +23,11 @@ object ModelPresets {
             "https://generativelanguage.googleapis.com/v1beta",
             "gemini-3.8-flash",
             "https://aistudio.google.com/apikey", icon = "G"),
+        // Anthropic 原生通道：x-api-key + anthropic-version +
+        // /v1/messages，不走 OpenAI 兼容 Bearer（见 AnthropicNative）
+        ModelPreset("Anthropic Claude", "https://api.anthropic.com/v1",
+            "claude-sonnet-5-5",
+            "https://console.anthropic.com/settings/keys", icon = "C"),
         ModelPreset("通义千问", "https://dashscope.aliyuncs.com/compatible-mode/v1",
             "qwen-plus", icon = "通"),
         ModelPreset("腾讯混元", "https://api.hunyuan.cloud.tencent.com/v1", "", icon = "腾"),
@@ -63,6 +68,11 @@ object ModelPresets {
             name.contains("Gemini", ignoreCase = true)) {
             return "Google Gemini"
         }
+        if (HostGuard.isAnthropic(b) ||
+            name.contains("Anthropic", ignoreCase = true) ||
+            name.contains("Claude", ignoreCase = true)) {
+            return "Anthropic Claude"
+        }
         all.firstOrNull { it.baseUrl.isNotEmpty() &&
             normalizeModelBaseUrl(it.baseUrl) == b }?.let { return it.name }
         all.firstOrNull { it.name != "自定义" &&
@@ -92,7 +102,7 @@ object ThinkingLevel {
  * 只用系统提示差异（快速求简洁、深入先拆解核对）。
  */
 object ThinkingSupport {
-    enum class Kind { EFFORT, THINKING_TYPE, ENABLE_BUDGET, GEMINI, NONE, UNKNOWN }
+    enum class Kind { EFFORT, THINKING_TYPE, ENABLE_BUDGET, GEMINI, ANTHROPIC, NONE, UNKNOWN }
 
     fun kind(baseUrl: String, model: String): Kind {
         val m = model.trim().lowercase()
@@ -106,6 +116,9 @@ object ThinkingSupport {
                 .any { it in m }) return Kind.NONE
         if (HostGuard.isGemini(baseUrl) || m.startsWith("gemini"))
             return Kind.GEMINI
+        if (HostGuard.isAnthropic(baseUrl) || m.startsWith("claude") ||
+            "claude" in m)
+            return Kind.ANTHROPIC
         if (HostGuard.isArk(baseUrl) || m.startsWith("doubao"))
             return Kind.THINKING_TYPE
         if (listOf("glm-4.5", "glm-4.6", "glm-4.7", "glm-5").any { it in m })
@@ -131,6 +144,21 @@ object ThinkingSupport {
                         ThinkingLevel.DEEP -> "high"
                         else -> "medium"
                     }); return ""
+                }
+                Kind.ANTHROPIC -> {
+                    // 原生通道把 reasoning_effort 转 thinking budget；
+                    // 快速档官方地址直接关思考，中转只认 effort 就给 low
+                    when (lv) {
+                        ThinkingLevel.FAST ->
+                            if (HostGuard.isAnthropic(baseUrl))
+                                body.put("thinking", JSONObject()
+                                    .put("type", "disabled"))
+                            else body.put("reasoning_effort", "low")
+                        ThinkingLevel.DEEP ->
+                            body.put("reasoning_effort", "high")
+                        else -> body.put("reasoning_effort", "medium")
+                    }
+                    return ""
                 }
                 Kind.THINKING_TYPE -> {
                     body.put("thinking", JSONObject().put("type",
@@ -164,7 +192,7 @@ object ThinkingSupport {
         if (code !in listOf(400, 404, 422)) return false
         val d = (detail ?: "").lowercase()
         if (d.isEmpty()) return false
-        val keys = listOf("thinking", "reasoning_effort", "enable_thinking", "thinking_budget", "thinkinglevel", "thinkingconfig")
+        val keys = listOf("thinking", "reasoning_effort", "enable_thinking", "thinking_budget", "thinkinglevel", "thinkingconfig", "budget_tokens")
         if (keys.none { it in d }) return false
         return listOf("not supported", "unsupported", "unknown", "unrecognized",
             "unexpected", "invalid", "not allowed", "不支持").any { it in d }

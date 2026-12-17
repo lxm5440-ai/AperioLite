@@ -18,6 +18,8 @@ import com.xlm.aperiolite.tools.defaultTools
 import com.xlm.aperiolite.tools.gateDecision
 import com.xlm.aperiolite.tools.isNaturalDraw
 import com.xlm.aperiolite.tools.isNaturalTranslate
+import com.xlm.aperiolite.tools.isNaturalVideo
+import com.xlm.aperiolite.tools.mediaGenPrompt
 import com.xlm.aperiolite.tools.modelCallBlockReason
 import com.xlm.aperiolite.tools.parseRelativeReminderMinutes
 import com.xlm.aperiolite.tools.parseSmsCompose
@@ -207,6 +209,24 @@ class AuditToolsFixTest {
         assertTrue(isNaturalDraw("画个猫"))
         assertFalse(isNaturalDraw("画家是谁"))
         assertFalse(isNaturalDraw("画画技巧"))
+        // 真机截图：口语生图说法没命中、模型假装生成
+        assertTrue(isNaturalDraw("来个蜡笔小新带墨镜啊"))
+        assertTrue(isNaturalDraw("生成一张猫的图片"))
+        assertTrue(isNaturalDraw("来一张壁纸 山水"))
+        assertTrue(isNaturalDraw("给我来个机器人拿着花"))
+        assertFalse(isNaturalDraw("来个笑话"))
+        assertFalse(isNaturalDraw("来个电话"))
+        assertFalse(isNaturalDraw("生成图片怎么做"))
+        assertTrue(isNaturalVideo("生成个视频海边日落"))
+        assertTrue(isNaturalVideo("来一段猫跳舞的视频"))
+        assertTrue(isNaturalVideo("拍个短视频 海浪"))
+        assertFalse(isNaturalVideo("看视频"))
+        assertFalse(isNaturalVideo("视频会议几点"))
+        assertEquals("蜡笔小新带墨镜",
+            mediaGenPrompt("来个蜡笔小新带墨镜啊", false))
+        assertEquals("猫", mediaGenPrompt("生成一张猫的图片", false))
+        assertEquals("海边日落",
+            mediaGenPrompt("生成个视频海边日落", true))
     }
 
     @Test fun pcQuestionNoTrigger() {

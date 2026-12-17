@@ -1,0 +1,783 @@
+package com.xlm.aperiolite.tools
+
+import android.app.AlarmManager
+import android.app.NotificationChannel
+import android.app.NotificationManager
+import android.app.PendingIntent
+import android.content.BroadcastReceiver
+import android.content.Context
+import android.content.Intent
+import android.content.pm.PackageManager
+import android.location.LocationManager
+import android.os.Build
+import android.os.Environment
+import androidx.core.app.NotificationCompat
+import com.xlm.aperiolite.core.AppExecutors
+import com.xlm.aperiolite.core.OneShotChat
+import com.xlm.aperiolite.core.Plugin
+import com.xlm.aperiolite.core.PluginManifest
+import com.xlm.aperiolite.core.PluginRegistry
+import com.xlm.aperiolite.core.SharedHttp
+import com.xlm.aperiolite.core.Stop
+import com.xlm.aperiolite.core.onceFinisher
+import com.xlm.aperiolite.data.Store
+import okhttp3.FormBody
+import okhttp3.Request
+import org.json.JSONArray
+import org.json.JSONObject
+import java.io.File
+import java.net.URLEncoder
+import java.text.SimpleDateFormat
+import java.util.Calendar
+import java.util.Date
+import java.util.Locale
+import java.util.UUID
+
+/**
+ * AP1 生态补齐：工作流导入导出 / 主动消息 / 12306余票 /
+ * 附近地点 / 抖音视频保存 / 自我管理只读。
+ * 全部真接口、失败明说；不购票、不碰登录态。
+ */
+
+private fun workflowIoTool() = Ap1Tool(
+    "工作流导入导出", "workflow_io",
+    "导出工作流到 Download/ap2-workflows.json，或从文件导入。" +
+        "条件步写法：指令前加「如果上一步成功：」或「如果上一步失败：」。" +
+        "例：导出工作流；导入工作流 Download/ap2-workflows.json",
+    listOf("导出工作流", "导入工作流"),
+    Risk.CONFIRM
+) { ctx, text ->
+    val t = text.trim()
+    if ("导出" in t) {
+        val data = WorkflowPlanStore.load(ctx)
+        if (data.workflows.isEmpty())
+            ToolResult(true, "还没有工作流，没什么可导出")
+        else {
+            val arr = JSONArray()
+            data.workflows.forEach { w ->
+                arr.put(JSONObject().put("name", w.name)
+                    .put("hour", w.hour).put("minute", w.minute)
+                    .put("days", JSONArray(w.days.sorted()))
+                    .put("commands", JSONArray(w.commands))
+                    .put("enabled", w.enabled))
+            }
+            val dir = Environment.getExternalStoragePublicDirectory(
+                Environment.DIRECTORY_DOWNLOADS)
+            val file = File(dir, "ap2-workflows.json")
+            val ok = runCatching {
+                file.writeText(JSONObject()
+                    .put("version", 1).put("workflows", arr)
+                    .toString(2))
+                file.isFile && file.length() > 0
+            }.getOrDefault(false)
+            if (ok) ToolResult(true, "已导出 " + data.workflows.size +
+                " 个工作流到 Download/ap2-workflows.json")
+            else ToolResult(false, "导出失败，文件没写成")
+        }
+    } else {
+        val path = ap1PathInText(t)
+        val file = path?.let { ap1StorageFile(it) }
+            ?: ap1FindByName(ctx, "ap2-workflows.json")
+        when {
+            file == null || !file.isFile -> ToolResult(false,
+                "没找到工作流文件，未导入。" +
+                    "例：「导入工作流 Download/ap2-workflows.json」")
+            file.length() > 512 * 1024 -> ToolResult(false,
+                "工作流文件太大，未导入")
+            else -> {
+                val root = runCatching {
+                    JSONObject(file.readText())
+                }.getOrNull()
+                val arr = root?.optJSONArray("workflows")
+                if (arr == null) ToolResult(false,
+                    "这个文件不是工作流导出格式，未导入")
+                else {
+                    var imported = 0
+                    var skipped = 0
+                    val result = WorkflowPlanStore.update(ctx) { data ->
+                        for (i in 0 until arr.length()) {
+                            val o = arr.optJSONObject(i)
+                            val name = o?.optString("name")
+                                .orEmpty().take(40)
+                            val hour = o?.optInt("hour", -1) ?: -1
+                            val minute = o?.optInt("minute", -1) ?: -1
+                            val cmds = mutableListOf<String>()
+                            val cArr = o?.optJSONArray("commands")
+                            if (cArr != null) {
+                                for (j in 0 until minOf(
+                                    cArr.length(),
+                                    WorkflowPlanStore.MAX_COMMANDS)) {
+                                    val c = cArr.optString(j).trim()
+                                    if (c.isNotEmpty()) cmds += c
+                                }
+                            }
+                            if (name.isBlank() || hour !in 0..23 ||
+                                minute !in 0..59 || cmds.isEmpty() ||
+                                data.workflows.size >=
+                                WorkflowPlanStore.MAX_WORKFLOWS) {
+                                skipped++; continue
+                            }
+                            val days = mutableSetOf<Int>()
+                            val dArr = o?.optJSONArray("days")
+                            if (dArr != null) {
+                                for (j in 0 until dArr.length()) {
+                                    val d = dArr.optInt(j)
+                                    if (d in 1..7) days += d
+                                }
+                            }
+                            data.workflows.removeAll { it.name == name }
+                            data.workflows += WorkflowDef(
+                                UUID.randomUUID().toString(), name,
+                                hour, minute, days, cmds,
+                                o?.optBoolean("enabled", true) ?: true,
+                                System.currentTimeMillis())
+                            imported++
+                        }
+                        imported to skipped
+                    }
+                    if (result == null) ToolResult(false,
+                        "导入保存失败，未导入")
+                    else {
+                        runCatching {
+                            WorkflowTools.rescheduleAll(ctx)
+                        }
+                        ToolResult(true, "已导入 " + result.first +
+                            " 个工作流" +
+                            if (result.second > 0)
+                                "，跳过 " + result.second +
+                                    " 个不合规/超限的" else "")
+                    }
+                }
+            }
+        }
+    }
+}
+
+/* ================= 主动消息 ================= */
+
+object ProactiveMessages {
+    private fun sp(ctx: Context) = ctx.applicationContext
+        .getSharedPreferences("lite", Context.MODE_PRIVATE)
+
+    fun enabled(ctx: Context) =
+        sp(ctx).getBoolean("ap1_proactive_on", false)
+
+    fun intervalHours(ctx: Context) =
+        sp(ctx).getInt("ap1_proactive_hours", 6)
+
+    fun set(ctx: Context, on: Boolean, hours: Int): Boolean =
+        sp(ctx).edit().putBoolean("ap1_proactive_on", on)
+            .putInt("ap1_proactive_hours", hours).commit()
+
+    fun schedule(ctx: Context) {
+        val am = ctx.getSystemService(Context.ALARM_SERVICE)
+            as? AlarmManager ?: return
+        val intent = Intent(ctx, ProactiveReceiver::class.java)
+        val pi = PendingIntent.getBroadcast(ctx, 9137, intent,
+            PendingIntent.FLAG_UPDATE_CURRENT or
+                PendingIntent.FLAG_IMMUTABLE)
+        if (!enabled(ctx)) {
+            am.cancel(pi)
+            return
+        }
+        val at = System.currentTimeMillis() +
+            intervalHours(ctx).coerceIn(1, 72) * 3600_000L
+        runCatching {
+            if (Build.VERSION.SDK_INT >= 31 &&
+                am.canScheduleExactAlarms())
+                am.setExactAndAllowWhileIdle(
+                    AlarmManager.RTC_WAKEUP, at, pi)
+            else am.setAndAllowWhileIdle(
+                AlarmManager.RTC_WAKEUP, at, pi)
+        }
+    }
+}
+
+class ProactiveReceiver : BroadcastReceiver() {
+    override fun onReceive(context: Context, intent: Intent?) {
+        val pending = goAsync()
+        val finisher = pending.onceFinisher()
+        AppExecutors.launch("ap1-proactive") {
+            try {
+                if (!ProactiveMessages.enabled(context)) return@launch
+                val store = Store(context)
+                val goal = Ap1State.goal(context)
+                val text = runCatching {
+                    OneShotChat.chat(store,
+                        "现在主动给用户发一条简短消息（一两句中文）：结合" +
+                            (if (goal.isNotBlank())
+                                "当前目标「" + goal.take(120) + "」和"
+                            else "") +
+                            "当前时间，提醒或问候一句有用的，不编造" +
+                            "没发生的事，不要问太多问题。",
+                        Stop.token(), maxTokens = 200)
+                }.getOrDefault("")
+                if (text.isNotBlank()) {
+                    val nm = context.getSystemService(
+                        Context.NOTIFICATION_SERVICE)
+                        as? NotificationManager
+                    if (nm != null) {
+                        if (Build.VERSION.SDK_INT >= 26) {
+                            runCatching {
+                                nm.createNotificationChannel(
+                                    NotificationChannel(
+                                        "ap2_proactive_v1",
+                                        "Aperio 主动消息",
+                                        NotificationManager
+                                            .IMPORTANCE_DEFAULT))
+                            }
+                        }
+                        val launch = context.packageManager
+                            .getLaunchIntentForPackage(
+                                context.packageName)
+                            ?.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or
+                                Intent.FLAG_ACTIVITY_CLEAR_TOP)
+                        val open = launch?.let {
+                            PendingIntent.getActivity(context, 9138, it,
+                                PendingIntent.FLAG_UPDATE_CURRENT or
+                                    PendingIntent.FLAG_IMMUTABLE)
+                        }
+                        val notif = NotificationCompat.Builder(
+                            context, "ap2_proactive_v1")
+                            .setSmallIcon(
+                                android.R.drawable.ic_dialog_info)
+                            .setContentTitle("Aperio")
+                            .setContentText(text.take(160))
+                            .setStyle(NotificationCompat
+                                .BigTextStyle().bigText(text.take(800)))
+                            .setAutoCancel(true)
+                            .apply {
+                                if (open != null) setContentIntent(open)
+                            }
+                            .build()
+                        runCatching { nm.notify(9139, notif) }
+                    }
+                }
+                ProactiveMessages.schedule(context)
+            } finally {
+                finisher.finish()
+            }
+        }
+    }
+}
+
+private fun proactiveTool() = Ap1Tool(
+    "主动消息", "proactive_messages",
+    "AI 主动消息开关：按间隔主动发一条通知（默认关）。" +
+        "例：开启主动消息 每6小时；关闭主动消息",
+    listOf("主动消息", "主动找我", "主动发消息"),
+    Risk.SAFE
+) { ctx, text ->
+    val t = text.trim()
+    when {
+        listOf("关", "停", "不要").any { it in t } -> {
+            val ok = ProactiveMessages.set(ctx, false,
+                ProactiveMessages.intervalHours(ctx))
+            ProactiveMessages.schedule(ctx)
+            if (ok) ToolResult(true, "主动消息已关")
+            else ToolResult(false, "保存失败")
+        }
+        listOf("查看", "状态").any { it in t } -> ToolResult(true,
+            "主动消息：" + if (ProactiveMessages.enabled(ctx))
+                "开着，每 " + ProactiveMessages.intervalHours(ctx) +
+                    " 小时一条"
+            else "关着。说「开启主动消息 每6小时」打开")
+        else -> {
+            val hours = Regex("每\\s*(\\d+)\\s*小时").find(t)
+                ?.groupValues?.get(1)?.toIntOrNull()
+                ?.coerceIn(1, 72) ?: 6
+            if (Build.VERSION.SDK_INT >= 33 && ctx.checkSelfPermission(
+                    android.Manifest.permission.POST_NOTIFICATIONS) !=
+                PackageManager.PERMISSION_GRANTED)
+                ToolResult(false,
+                    "通知权限还没给，主动消息弹不出来。" +
+                        "先在系统设置→应用→Aperio→通知里打开")
+            else if (ProactiveMessages.set(ctx, true, hours)) {
+                ProactiveMessages.schedule(ctx)
+                ToolResult(true, "主动消息已开：每 " + hours +
+                    " 小时主动发一条（结合当前目标和时间）。" +
+                    "说「关闭主动消息」关")
+            } else ToolResult(false, "保存失败，未开启")
+        }
+    }
+}
+
+/* ================= 12306 余票 ================= */
+
+private fun stationCodes(ctx: Context): Map<String, String> {
+    val sp = ctx.applicationContext
+        .getSharedPreferences("lite", Context.MODE_PRIVATE)
+    val cached = sp.getString("ap1_station_codes", "").orEmpty()
+    val at = sp.getLong("ap1_station_codes_at", 0L)
+    if (cached.isNotBlank() &&
+        System.currentTimeMillis() - at < 7 * 24 * 3600_000L) {
+        return runCatching {
+            val o = JSONObject(cached)
+            o.keys().asSequence().associateWith { o.optString(it) }
+        }.getOrDefault(emptyMap())
+    }
+    val req = Request.Builder()
+        .url("https://kyfw.12306.cn/otn/resources/js/framework/" +
+            "station_name.js")
+        .header("User-Agent", "Mozilla/5.0 Aperio")
+        .build()
+    val raw = SharedHttp.client(connectSec = 10, readSec = 30,
+        writeSec = 10, callSec = 45)
+        .newCall(req).execute().use { r ->
+            if (!r.isSuccessful) "" else
+                SharedHttp.limitedTruncate(r, 2 * 1024 * 1024)
+        }
+    if (raw.isBlank()) return emptyMap()
+    val map = mutableMapOf<String, String>()
+    Regex("@[^|]+\\|([^|]+)\\|([A-Z]+)\\|").findAll(raw)
+        .forEach { m -> map[m.groupValues[1]] = m.groupValues[2] }
+    if (map.isNotEmpty()) {
+        val o = JSONObject()
+        map.forEach { (k, v) -> o.put(k, v) }
+        sp.edit().putString("ap1_station_codes", o.toString())
+            .putLong("ap1_station_codes_at",
+                System.currentTimeMillis()).apply()
+    }
+    return map
+}
+
+private fun trainTool() = Ap1Tool(
+    "火车票余票", "train_12306",
+    "查 12306 火车余票（只查不购票）。例：查火车票 北京到上海 明天",
+    listOf("火车票", "余票", "12306", "查火车"),
+    Risk.SAFE, contentBody = true
+) { ctx, text ->
+    val t = text.trim()
+    val route = Regex("([\\u4e00-\\u9fa5]{2,10})到([\\u4e00-\\u9fa5]{2,10})")
+        .find(t)
+    if (route == null) ToolResult(false,
+        "没说清从哪到哪。例：「查火车票 北京到上海 明天」")
+    else {
+        val fromName = route.groupValues[1]
+            .replace(Regex(".*?(查火车票|火车票|余票|查火车)"), "")
+            .trim()
+        val toName = route.groupValues[2]
+            .replace(Regex("(明天|后天|今天).*"), "").trim()
+        val cal = Calendar.getInstance()
+        when {
+            "后天" in t -> cal.add(Calendar.DAY_OF_YEAR, 2)
+            "明天" in t -> cal.add(Calendar.DAY_OF_YEAR, 1)
+        }
+        Regex("(\\d{4})-(\\d{1,2})-(\\d{1,2})").find(t)?.let { m ->
+            cal.set(m.groupValues[1].toInt(),
+                m.groupValues[2].toInt() - 1,
+                m.groupValues[3].toInt())
+        }
+        Regex("(\\d{1,2})月(\\d{1,2})[日号]").find(t)?.let { m ->
+            cal.set(Calendar.MONTH, m.groupValues[1].toInt() - 1)
+            cal.set(Calendar.DAY_OF_MONTH, m.groupValues[2].toInt())
+        }
+        val date = SimpleDateFormat("yyyy-MM-dd", Locale.CHINA)
+            .format(cal.time)
+        try {
+            val codes = stationCodes(ctx)
+            val from = codes[fromName] ?: codes.entries
+                .firstOrNull { fromName in it.key }?.value
+            val to = codes[toName] ?: codes.entries
+                .firstOrNull { toName in it.key }?.value
+            if (from == null || to == null) ToolResult(false,
+                "车站名没对上（" + fromName + "→" + toName +
+                    "），换城市名或车站全名再查")
+            else {
+                val url = "https://kyfw.12306.cn/otn/leftTicket/query" +
+                    "?leftTicketDTO.train_date=" + date +
+                    "&leftTicketDTO.from_station=" + from +
+                    "&leftTicketDTO.to_station=" + to +
+                    "&purpose_codes=ADULT"
+                val req = Request.Builder().url(url)
+                    .header("User-Agent", "Mozilla/5.0 Aperio")
+                    .header("Referer",
+                        "https://kyfw.12306.cn/otn/leftTicket/init")
+                    .build()
+                SharedHttp.client(connectSec = 10, readSec = 30,
+                    writeSec = 10, callSec = 45)
+                    .newCall(req).execute().use { r ->
+                        val raw = SharedHttp.limitedTruncate(r,
+                            1024 * 1024)
+                        if (!r.isSuccessful) ToolResult(false,
+                            "12306 返回 HTTP " + r.code +
+                                "，余票没查成，稍后再试或用12306应用")
+                        else {
+                            val result = runCatching {
+                                JSONObject(raw).optJSONObject("data")
+                                    ?.optJSONArray("result")
+                            }.getOrNull()
+                            if (result == null || result.length() == 0)
+                                ToolResult(true, date + " " + fromName +
+                                    "→" + toName +
+                                    " 没查到车次（可能还没开售或无直达）")
+                            else {
+                                val seatNames = listOf(
+                                    32 to "商务", 31 to "一等",
+                                    30 to "二等", 23 to "软卧",
+                                    28 to "硬卧", 29 to "硬座",
+                                    26 to "无座")
+                                val lines = (0 until minOf(
+                                    result.length(), 15))
+                                    .mapNotNull { i ->
+                                        val f = result.optString(i)
+                                            .split('|')
+                                        if (f.size < 33) null
+                                        else {
+                                            val seats = seatNames
+                                                .mapNotNull { (idx, n) ->
+                                                    val v = f[idx]
+                                                    if (v.isBlank() ||
+                                                        v == "无" ||
+                                                        v == "--") null
+                                                    else n + v
+                                                }
+                                            f[3] + " " + f[8] + "→" +
+                                                f[9] + "（" + f[10] +
+                                                "）" +
+                                                if (seats.isEmpty())
+                                                    " 无票"
+                                                else " " + seats
+                                                    .joinToString(" ")
+                                        }
+                                    }
+                                ToolResult(true, date + " " + fromName +
+                                    "→" + toName + " 共 " +
+                                    result.length() + " 趟：\n" +
+                                    lines.joinToString("\n") +
+                                    if (result.length() > 15)
+                                        "\n…（只列前15趟）" else "")
+                            }
+                        }
+                    }
+            }
+        } catch (e: Exception) {
+            if (Stop.shouldAbort())
+                ToolResult(false, "已停止，余票未查完")
+            else ToolResult(false,
+                "余票查询失败（12306 可能拦了），稍后再试或用12306应用")
+        }
+    }
+}
+
+/* ================= 附近地点 ================= */
+
+private fun nearbyTool() = Ap1Tool(
+    "附近地点", "nearby_poi",
+    "查附近地点（药店/餐厅/医院/银行/超市/停车场等，OpenStreetMap）。" +
+        "例：附近的药店；天安门附近的餐厅",
+    listOf("附近的", "附近有", "周边"),
+    Risk.SAFE, contentBody = true
+) { ctx, text ->
+    val t = text.trim()
+    val amenityMap = mapOf(
+        "药店" to "pharmacy", "餐厅" to "restaurant",
+        "饭店" to "restaurant", "医院" to "hospital",
+        "银行" to "bank", "超市" to "supermarket",
+        "停车场" to "parking", "加油站" to "fuel",
+        "厕所" to "toilets", "咖啡" to "cafe",
+        "学校" to "school", "酒店" to "hotel",
+        "便利店" to "convenience", "市场" to "marketplace")
+    val kind = amenityMap.keys.firstOrNull { it in t }
+    if (kind == null) ToolResult(false,
+        "没说清找什么。例：「附近的药店」「附近的餐厅」")
+    else {
+        try {
+            var lat: Double? = null
+            var lon: Double? = null
+            var centerLabel = "当前位置"
+            val place = Regex("([\\u4e00-\\u9fa5A-Za-z0-9]{2,20})附近")
+                .find(t)?.groupValues?.get(1)
+                ?.replace(Regex("^(查|找|看看|看)"), "")?.trim()
+            if (!place.isNullOrBlank() && place !in listOf("我", "这里")) {
+                val req = Request.Builder()
+                    .url("https://nominatim.openstreetmap.org/search" +
+                        "?format=json&limit=1&q=" +
+                        URLEncoder.encode(place, "UTF-8"))
+                    .header("User-Agent", "Aperio/1.0 (personal assistant)")
+                    .build()
+                SharedHttp.client(connectSec = 10, readSec = 20,
+                    writeSec = 10, callSec = 30)
+                    .newCall(req).execute().use { r ->
+                        val raw = SharedHttp.limitedTruncate(r,
+                            256 * 1024)
+                        val arr = runCatching { JSONArray(raw) }
+                            .getOrNull()
+                        val o = arr?.optJSONObject(0)
+                        lat = o?.optString("lat")?.toDoubleOrNull()
+                        lon = o?.optString("lon")?.toDoubleOrNull()
+                        centerLabel = place
+                    }
+            }
+            if (lat == null) {
+                val granted = ctx.checkSelfPermission(
+                    android.Manifest.permission.ACCESS_FINE_LOCATION) ==
+                    PackageManager.PERMISSION_GRANTED ||
+                    ctx.checkSelfPermission(
+                        android.Manifest.permission
+                            .ACCESS_COARSE_LOCATION) ==
+                    PackageManager.PERMISSION_GRANTED
+                if (!granted) return@Ap1Tool ToolResult(false,
+                    "没给定位权限，也没说清以哪为中心。" +
+                        "例：「天安门附近的餐厅」，或先给定位权限")
+                val lm = ctx.getSystemService(Context.LOCATION_SERVICE)
+                    as? LocationManager
+                val loc = listOf(LocationManager.GPS_PROVIDER,
+                    LocationManager.NETWORK_PROVIDER)
+                    .mapNotNull { p ->
+                        runCatching { lm?.getLastKnownLocation(p) }
+                            .getOrNull()
+                    }.maxByOrNull { it.time }
+                lat = loc?.latitude; lon = loc?.longitude
+            }
+            if (lat == null || lon == null) ToolResult(false,
+                "拿不到中心位置，未查。说清地点，如「天安门附近的餐厅」")
+            else {
+                val amenity = amenityMap[kind]
+                val query = "[out:json][timeout:20];" +
+                    "(node[\"amenity\"=\"$amenity\"](around:2000," +
+                    "$lat,$lon);" +
+                    "way[\"amenity\"=\"$amenity\"](around:2000," +
+                    "$lat,$lon););out center 20;"
+                val req = Request.Builder()
+                    .url("https://overpass-api.de/api/interpreter")
+                    .header("User-Agent", "Aperio/1.0")
+                    .post(FormBody.Builder()
+                        .add("data", query).build())
+                    .build()
+                SharedHttp.client(connectSec = 10, readSec = 40,
+                    writeSec = 10, callSec = 60)
+                    .newCall(req).execute().use { r ->
+                        val raw = SharedHttp.limitedTruncate(r,
+                            1024 * 1024)
+                        if (!r.isSuccessful) ToolResult(false,
+                            "地点服务返回 HTTP " + r.code + "，没查成")
+                        else {
+                            val elements = runCatching {
+                                JSONObject(raw).optJSONArray("elements")
+                            }.getOrNull()
+                            val items = mutableListOf<Pair<Double, String>>()
+                            if (elements != null) {
+                                for (i in 0 until elements.length()) {
+                                    val e = elements.optJSONObject(i)
+                                        ?: continue
+                                    val tags = e.optJSONObject("tags")
+                                        ?: JSONObject()
+                                    val name = tags.optString("name")
+                                    if (name.isBlank()) continue
+                                    val elat = e.optDouble("lat",
+                                        e.optJSONObject("center")
+                                            ?.optDouble("lat") ?: lat!!)
+                                    val elon = e.optDouble("lon",
+                                        e.optJSONObject("center")
+                                            ?.optDouble("lon") ?: lon!!)
+                                    val dist = haversine(
+                                        lat!!, lon!!, elat, elon)
+                                    val addr = listOf(
+                                        tags.optString("addr:street"),
+                                        tags.optString("addr:housenumber"))
+                                        .filter { it.isNotBlank() }
+                                        .joinToString(" ")
+                                    items += dist to (name + "（约" +
+                                        dist.toInt() + "米）" +
+                                        if (addr.isNotBlank())
+                                            " " + addr else "")
+                                }
+                            }
+                            if (items.isEmpty()) ToolResult(true,
+                                centerLabel + "附近2公里没查到" + kind +
+                                    "（地图数据可能不全，打开地图应用再看）")
+                            else ToolResult(true, centerLabel +
+                                "附近的" + kind + "共 " + items.size +
+                                " 个：\n" + items.sortedBy { it.first }
+                                    .take(12).joinToString("\n") {
+                                        "- " + it.second
+                                    })
+                        }
+                    }
+            }
+        } catch (e: Exception) {
+            if (Stop.shouldAbort())
+                ToolResult(false, "已停止，未查完")
+            else ToolResult(false, "附近地点查询失败，检查网络")
+        }
+    }
+}
+
+private fun haversine(
+    lat1: Double, lon1: Double, lat2: Double, lon2: Double
+): Double {
+    val r = 6371000.0
+    val dLat = Math.toRadians(lat2 - lat1)
+    val dLon = Math.toRadians(lon2 - lon1)
+    val a = Math.sin(dLat / 2) * Math.sin(dLat / 2) +
+        Math.cos(Math.toRadians(lat1)) *
+        Math.cos(Math.toRadians(lat2)) *
+        Math.sin(dLon / 2) * Math.sin(dLon / 2)
+    return r * 2 * Math.atan2(Math.sqrt(a), Math.sqrt(1 - a))
+}
+
+/* ================= 抖音保存 / 自我管理 ================= */
+
+private fun douyinTool() = Ap1Tool(
+    "保存抖音视频", "douyin_download",
+    "把抖音分享链接的视频保存到 Download（只处理你发的链接）。" +
+        "例：保存抖音 https://v.douyin.com/xxxx",
+    listOf("保存抖音", "下载抖音", "抖音视频保存"),
+    Risk.CONFIRM, contentBody = true
+) { _, text ->
+    val url = Regex("https?://[^\\s，。]+").find(text)?.value
+    if (url == null) ToolResult(false,
+        "没找到抖音链接。把分享链接发给我，如「保存抖音 https://v.douyin.com/…」")
+    else try {
+        val http = SharedHttp.client(connectSec = 10, readSec = 30,
+            writeSec = 10, callSec = 60)
+        val pageReq = Request.Builder().url(url)
+            .header("User-Agent",
+                "Mozilla/5.0 (Linux; Android 13) AppleWebKit/537.36 " +
+                    "Chrome/120 Mobile Safari/537.36")
+            .build()
+        val html = http.newCall(pageReq).execute().use { r ->
+            if (!r.isSuccessful) "" else
+                SharedHttp.limitedTruncate(r, 2 * 1024 * 1024)
+        }
+        val playUrl = listOf(
+            Regex("\"play_addr\"\\s*:\\s*\\{[^}]*\"url_list\"\\s*:\\s*" +
+                "\\[\"([^\"]+)\""),
+            Regex("\"playAddr\"\\s*:\\s*\"([^\"]+)\""),
+            Regex("https://[^\"'\\\\ ]+\\.mp4[^\"'\\\\ ]*")
+        ).firstNotNullOfOrNull { re ->
+            re.find(html)?.let { m ->
+                (m.groupValues.getOrNull(1) ?: m.value)
+                    .replace("\\u002F", "/").replace("\\/", "/")
+                    .replace("&amp;", "&")
+            }
+        }
+        if (playUrl.isNullOrBlank()) ToolResult(false,
+            "这个链接里没解析出视频地址（抖音改版或需要登录），未保存")
+        else {
+            val dir = Environment.getExternalStoragePublicDirectory(
+                Environment.DIRECTORY_DOWNLOADS)
+            val file = File(dir, "douyin-" +
+                SimpleDateFormat("MMdd-HHmmss", Locale.CHINA)
+                    .format(Date()) + ".mp4")
+            val dlReq = Request.Builder().url(playUrl)
+                .header("User-Agent", "Mozilla/5.0 Aperio")
+                .header("Referer", "https://www.douyin.com/")
+                .build()
+            val ok = http.newCall(dlReq).execute().use { r ->
+                if (!r.isSuccessful) false
+                else {
+                    val body = r.body ?: return@use false
+                    file.outputStream().use { out ->
+                        body.byteStream().copyTo(out)
+                    }
+                    file.isFile && file.length() > 100_000
+                }
+            }
+            if (ok) ToolResult(true, "抖音视频已保存到 Download/" +
+                file.name + "（" + (file.length() / 1048576) + "MB）")
+            else {
+                file.delete()
+                ToolResult(false, "视频下载失败，未保存")
+            }
+        }
+    } catch (e: Exception) {
+        if (Stop.shouldAbort()) ToolResult(false, "已停止，未保存")
+        else ToolResult(false, "抖音视频保存失败：" +
+            (e.message ?: "网络问题").take(160))
+    }
+}
+
+private fun selfManageTool() = Ap1Tool(
+    "自我管理", "self_manage",
+    "查看 Aperio 自身状态：插件/模型/模式开关/MCP/Skill 数量（只读）。" +
+        "例：查看自身状态",
+    listOf("自身状态", "自我管理", "你的状态"),
+    Risk.SAFE
+) { ctx, _ ->
+    val store = Store(ctx)
+    val manifests = PluginRegistry.manifests()
+    val enabled = manifests.count { PluginRegistry.isEnabled(it.id) }
+    val profiles = runCatching { store.profiles() }
+        .getOrDefault(emptyList())
+    ToolResult(true, buildString {
+        append("Aperio 自身状态：\n")
+        append("- 插件包：").append(manifests.size).append(" 个，启用 ")
+            .append(enabled).append(" 个\n")
+        append("- 当前模型：").append(store.model.ifBlank { "未填" })
+            .append("（共 ").append(profiles.size).append(" 份配置）\n")
+        append("- 目标：").append(
+            Ap1State.goal(ctx).ifBlank { "未设定" }).append("\n")
+        append("- 计划模式：").append(
+            if (Ap1State.planMode(ctx)) "开" else "关")
+            .append("；编程模式：").append(
+                if (Ap1State.codingMode(ctx)) "开" else "关")
+            .append("；上下文限层：").append(
+                Ap1State.contextLayers(ctx).let {
+                    if (it > 0) it.toString() + "轮" else "不限"
+                }).append("\n")
+        append("- Skill：").append(
+            Ap1State.jsonArray(ctx, "ap1_skills").length())
+            .append(" 个；知识条目：").append(
+                Ap1State.jsonArray(ctx, "ap1_worldbook").length())
+            .append(" 条；MCP：").append(
+                Ap1State.jsonArray(ctx, "ap1_mcp_servers").length())
+            .append(" 个\n")
+        append("- 主动消息：").append(
+            if (ProactiveMessages.enabled(ctx)) "开" else "关")
+        append("\n开关在脚本与包/设置里改，这里只查看不乱动")
+    })
+}
+
+
+private fun referenceImageTool() = Ap1Tool(
+    "参考图生图", "generate_image_ref",
+    "按参考图生成/修改图片（Gemini原生，确认后可能扣额度）。" +
+        "例：参考图 Download/cat.jpg 把背景换成海边",
+    listOf("参考图", "按这张图", "图生图"),
+    Risk.CONFIRM, contentBody = true
+) { ctx, text ->
+    val path = ap1PathInText(text)
+    val file = path?.let { ap1StorageFile(it) }
+        ?: Regex("[\\w\\-\\u4e00-\\u9fa5（）()]+\\.(jpg|jpeg|png|webp)",
+            RegexOption.IGNORE_CASE).find(text)?.value
+            ?.let { ap1FindByName(ctx, it) }
+    if (file == null || !file.isFile) ToolResult(false,
+        "没找到参考图。例：「参考图 Download/cat.jpg 把背景换成海边」")
+    else {
+        var prompt = text.replace(path ?: file.name, " ")
+        listOf("参考图", "按这张图", "图生图").forEach {
+            prompt = prompt.replace(it, " ")
+        }
+        prompt = prompt.trim().trim('：', ':', ' ')
+        if (prompt.length < 2) ToolResult(false,
+            "没说清要怎么改这张图，未生成")
+        else {
+            val out = com.xlm.aperiolite.core.MediaGen
+                .generateWithReference(ctx, prompt, file)
+            ToolResult(out.ok, out.text)
+        }
+    }
+}
+
+object Ap1ExtraTools {
+    fun packs(): List<Pair<PluginManifest, Plugin>> = listOf(
+        ap1Pack("ap1_workflow_io", "工作流导入导出",
+            listOf(workflowIoTool()),
+            "AP1工作流导入导出+条件步"),
+        ap1Pack("ap1_proactive", "主动消息",
+            listOf(proactiveTool()), "AP1 AI主动消息（默认关）"),
+        ap1Pack("ap1_train", "火车票余票", listOf(trainTool()),
+            "AP1 12306余票查询（只查不购）"),
+        ap1Pack("ap1_nearby", "附近地点", listOf(nearbyTool()),
+            "AP1地图POI：附近地点查询"),
+        ap1Pack("ap1_douyin", "保存抖音视频", listOf(douyinTool()),
+            "AP1抖音下载：分享链接保存视频"),
+        ap1Pack("ap1_self", "自我管理", listOf(selfManageTool()),
+            "AP1自我管理只读状态"),
+        ap1Pack("ap1_ref_image", "参考图生图",
+            listOf(referenceImageTool()),
+            "AP1参考图编辑（Gemini原生）")
+    )
+}

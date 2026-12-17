@@ -30,6 +30,12 @@ import java.util.concurrent.TimeUnit
  * 安全边界：只绑定局域网私有 IPv4（WiFi/热点/有线），不监听蜂窝、
  * VPN、公网 IPv6；传输是局域网明文 HTTP，只应在可信 WiFi 开启，
  * 用完关闭。连接码/令牌靠限流+可撤销，不当公网服务用。
+ * 鉴权（LanAuth）：新客户端只发 HMAC 签名（配对秘密派生密钥、
+ * ±5 分钟时间窗、nonce 防重放），连接码/令牌/邀请码原文不上网，
+ * 响应也签名防伪造回执。旧客户端明文码/令牌仍接受但明确降级：
+ * 回包头 X-AP2-Auth: legacy-plaintext 明标+记日志，不假装安全；
+ * 签名与明文混带、签名残缺一律拒绝，不自动降级。明文 HTTP
+ * 正文同网仍可见，签名保真实性+防重放，不保保密性。
  */
 object NodeServer {
     const val PORT = 8765
@@ -432,6 +438,48 @@ object NodeServer {
     private val replied = ThreadLocal<Boolean>()
 
     /**
+     * 本请求鉴权上下文（响应签名/降级明标用）：verified 非空=
+     * HMAC 签名通过，响应带 X-AP2-Response-Signature；legacy=
+     * 旧客户端明文降级，响应只明标不签名（没有可信密钥语境，
+     * 签了反而假装安全）。handle 的 finally 必清，不串请求。
+     */
+    private class RespAuth(
+        val verified: LanAuth.Verified?,
+        val method: String, val rawPath: String,
+        val legacy: Boolean
+    )
+    private val respAuth = ThreadLocal<RespAuth?>()
+    // 降级日志节流：旧客户端轮询 /tasks 每几秒一条会冲掉日志环
+    @Volatile private var lastLegacyLogAt = 0L
+
+    private fun noteLegacyDowngrade(what: String, path: String) {
+        val now = System.currentTimeMillis()
+        synchronized(authLock) {
+            if (now - lastLegacyLogAt < 10 * 60_000L) return
+            lastLegacyLogAt = now
+        }
+        AppLog.log("节点", "旧客户端明文" + what + "降级通道 " + path +
+            "（无签名防重放，更新对方版本后自动走 HMAC 签名）")
+    }
+
+    /** 响应鉴权头：签名通过带响应签名，明文降级明标，未鉴权标 none。 */
+    private fun authResponseHeaders(code: Int, bodySha256Hex: String): String {
+        val ctx = respAuth.get()
+            ?: return LanAuth.H_AUTH + ": " + LanAuth.AUTH_NONE + "\r\n"
+        val verified = ctx.verified
+        if (verified == null) {
+            return LanAuth.H_AUTH + ": " +
+                (if (ctx.legacy) LanAuth.AUTH_LEGACY
+                 else LanAuth.AUTH_NONE) + "\r\n"
+        }
+        val sig = LanAuth.signResponse(verified.secret,
+            verified.mode, ctx.method, ctx.rawPath,
+            verified.nonce, code, bodySha256Hex)
+        return LanAuth.H_AUTH + ": " + LanAuth.AUTH_HMAC + "\r\n" +
+            LanAuth.H_RESPONSE_SIGNATURE + ": " + sig + "\r\n"
+    }
+
+    /**
      * 客户端 requestId 去重回放：同一请求号重试（网络异常后
      * 同号重发）直接回放上次结果，不重复执行命令/入队。
      * 内存缓存，10 分钟过期，最多留 200 条。
@@ -583,6 +631,9 @@ object NodeServer {
             "Content-Type: application/octet-stream\r\n" +
             "Content-Disposition: attachment; filename*=UTF-8''" +
             java.net.URLEncoder.encode(name, "UTF-8") + "\r\n" +
+            LanAuth.H_BODY_SHA256 + ": " +
+            LanAuth.bodySha256Hex(bytes) + "\r\n" +
+            authResponseHeaders(code, LanAuth.bodySha256Hex(bytes)) +
             "Content-Length: ${bytes.size}\r\nConnection: close\r\n\r\n"
         writeGuarded {
             out.write(head.toByteArray()); out.write(bytes); out.flush()
@@ -593,6 +644,7 @@ object NodeServer {
         replied.set(true)
         val bytes = body.toByteArray(Charsets.UTF_8)
         val head = "HTTP/1.1 $code ${reason(code)}\r\nContent-Type: application/json; charset=utf-8\r\n" +
+            authResponseHeaders(code, LanAuth.bodySha256Hex(bytes)) +
             "Content-Length: ${bytes.size}\r\nConnection: close\r\n\r\n"
         writeGuarded {
             out.write(head.toByteArray()); out.write(bytes); out.flush()
@@ -689,6 +741,7 @@ object NodeServer {
     private fun handle(ctx: Context, client: Socket) {
         currentClient.set(client)
         replied.set(false)
+        respAuth.remove()
         // 上传临时文件/配额预留：任何出口（异常/断线/拒收）
         // 都在 finally 清理，不留半截文件、不漏预留量
         var uploadTemp: File? = null
@@ -727,9 +780,51 @@ object NodeServer {
             val pairCode = singleHeader("x-ap2-pair-code")
             val deviceToken = singleHeader("x-ap2-device-token")
             val expect = singleHeader("expect")
+            // HMAC 签名头（LanAuth）：重复出现同样一律 400
+            val sigVersion = singleHeader("x-ap2-auth-version")
+            val sigMode = singleHeader("x-ap2-auth-mode")
+            val sigTimestamp = singleHeader("x-ap2-timestamp")
+            val sigNonce = singleHeader("x-ap2-nonce")
+            val sigBodyHash = singleHeader("x-ap2-body-sha256")
+            val signature = singleHeader("x-ap2-signature")
+            val signatureAlt = singleHeader("x-ap2-signature-alt")
             if (clRaw == null || pairCode == null ||
-                deviceToken == null || expect == null) {
+                deviceToken == null || expect == null ||
+                sigVersion == null || sigMode == null ||
+                sigTimestamp == null || sigNonce == null ||
+                sigBodyHash == null || signature == null ||
+                signatureAlt == null) {
                 replyError(out, 400, "请求头重复，未处理"); return
+            }
+            val signed = listOf(sigVersion, sigMode, sigTimestamp,
+                sigNonce, sigBodyHash, signature, signatureAlt)
+                .any { it.isNotEmpty() }
+            // 签名头残缺（带了部分）明拒，不猜、不降级到明文：
+            // 降级必须由旧客户端整套明文来，中间人摘掉签名头
+            // 也变不成明文放行（明文码它没有）
+            if (signed && (sigVersion.isEmpty() || sigMode.isEmpty() ||
+                    sigTimestamp.isEmpty() || sigNonce.isEmpty() ||
+                    sigBodyHash.isEmpty() || signature.isEmpty())) {
+                replyError(out, 400, "签名头不全，未处理"); return
+            }
+            if (signed && sigMode !in LanAuth.MODES) {
+                replyError(out, 400, "签名模式不对，未处理"); return
+            }
+            // 签名与明文秘密不许混带：混带形状只会来自改包或
+            // 旧新逻辑打架，明拒不取其一
+            if (signed && (pairCode.isNotEmpty() ||
+                    deviceToken.isNotEmpty())) {
+                replyError(out, 400,
+                    "签名与明文令牌不能混用，未处理"); return
+            }
+            // 签名模式与接口对位：invite 只配对、device 只设备
+            // 接口、pair 不进配对接口，错位明拒不验签
+            if (signed && ((sigMode == LanAuth.MODE_INVITE) !=
+                    (method == "POST" && path == "/device/pair") ||
+                    (sigMode == LanAuth.MODE_DEVICE &&
+                        !path.startsWith("/device/")))) {
+                replyError(out, 403, "签名模式与接口不对位，未处理")
+                return
             }
             // 两种令牌不许混用：连接码对了就全通、设备令牌错了
             // 也不计数，以前混带能绕过设备权限和猜码限流；
@@ -772,41 +867,31 @@ object NodeServer {
             if (!client.inetAddress.isSiteLocalAddress) {
                 replyError(out, 403, "只接受局域网连接"); return
             }
+            // /ping 只是未鉴权发现探活（回包 X-AP2-Auth: none），
+            // 带签名头也不验、不当已鉴权；真鉴权走 /device/status
             if (path == "/ping") {
                 reply(out, 200, JSONObject().put("ok", true)
                     .put("app", "AP2").put("kind", "device")
                     .put("id", store.deviceId)
                     .put("name", DeviceLink.myName(store))
+                    // 明说支持签名鉴权，旧客户端明文仍是降级
+                    .put("lanAuth", LanAuth.AUTH_HMAC)
                     .put("capabilities",
                         JSONArray(DeviceLink.CAPS)).toString()); return
             }
             // 设备互连配对：邀请码换长期令牌（正文在下面统一读，
-            // 这里先放行到正文读取，校验在 when 里做）
+            // 明文邀请码在 when 里校验；签名邀请码在这里先验）
             val isPair = method == "POST" && path == "/device/pair"
-            // 两种授权：电脑/Muse 长期连接码，或设备令牌（按权限放行）
-            // 令牌比较全走常量时间（连接码 constEq、设备令牌
-            // verifyHostToken 逐个常量比+90 天到期校验）
-            val legacyOk = store.pcPairCode.isNotEmpty() &&
-                pairCode.isNotEmpty() &&
-                System.currentTimeMillis() >= legacyLockUntil &&
-                constEq(pairCode, store.pcPairCode)
             val clientIp = client.inetAddress.hostAddress ?: ""
-            val (hostDevice, tokenError) = when {
-                deviceToken.isEmpty() -> null to "invalid"
-                tokenLocked(clientIp) -> null to "locked"
-                else -> DeviceLink.verifyHostToken(store, deviceToken)
-            }
-            if (!isPair && !legacyOk && hostDevice == null) {
-                // 设备令牌猜错按 IP 计数（到期不算猜错）
-                if (deviceToken.isNotEmpty() && tokenError == "invalid")
-                    noteTokenFail(clientIp)
-                // 连接码猜错计数限流：连错 5 次锁 5 分钟。
-                // 锁定期间不重复计数延长锁定；码对但被锁也拒，
-                // 免得借锁定状态探出正确码
-                if (pairCode.isNotEmpty() &&
-                    System.currentTimeMillis() >= legacyLockUntil &&
-                    !constEq(pairCode, store.pcPairCode))
-                    synchronized(authLock) {
+            // legacyOk=全权通道（连接码明文或 pair 签名），
+            // hostDevice=设备身份（令牌明文或 device 签名）
+            var legacyOk = false
+            var hostDevice: com.xlm.aperiolite.data.HostDevice? = null
+            // 签名配对验过的邀请码：when 里原子领取时与当前码核对，
+            // 防验签后邀请码被刷新还拿旧码领令牌
+            var inviteVerifiedSecret = ""
+            fun countLegacyFail() {
+                synchronized(authLock) {
                     val nowMs = System.currentTimeMillis()
                     if (nowMs >= legacyLockUntil) {
                         if (nowMs - legacyFailWindowStart > 5 * 60_000) {
@@ -820,15 +905,179 @@ object NodeServer {
                         }
                     }
                 }
-                replyError(out, 401, when {
-                    tokenError == "locked" ->
-                        "令牌输错太多次，稍后再试"
-                    tokenError == "expired" ->
-                        "配对令牌已到期（90 天），重新扫码/输邀请码配对"
-                    deviceToken.isNotEmpty() ->
-                        "设备授权已撤销或令牌不对，重新配对"
-                    else -> "配对码不对"
-                }); return
+            }
+            fun countInviteFail() {
+                synchronized(authLock) {
+                    val nowMs = System.currentTimeMillis()
+                    if (nowMs - pairFailWindowStart > 5 * 60_000) {
+                        pairFailWindowStart = nowMs
+                        pairFails = 0
+                    }
+                    if (++pairFails >= 5) {
+                        pairLockUntil = nowMs + 5 * 60_000
+                        pairFails = 0
+                        pairFailWindowStart = 0L
+                    }
+                }
+            }
+            fun sigFailText(fail: LanAuth.Fail, badSig: String): String =
+                when (fail) {
+                    LanAuth.Fail.STALE ->
+                        "签名已过期或两台设备时间差太多（±5分钟），" +
+                            "对时后重试，未处理"
+                    LanAuth.Fail.REPLAY, LanAuth.Fail.CACHE_FULL ->
+                        "这个请求已用过（防重放），未重复处理"
+                    LanAuth.Fail.BAD_FORMAT -> "签名格式不对，未处理"
+                    else -> badSig
+                }
+            if (signed) {
+                // HMAC 签名优先：秘密原文不上网。验签用请求头
+                // 声明的正文哈希，正文收完后再核实际哈希（下面）。
+                val nowMs = System.currentTimeMillis()
+                fun verifyWith(
+                    candidates: List<LanAuth.Candidate>
+                ): Pair<LanAuth.Verified?, LanAuth.Fail> =
+                    LanAuth.verify(candidates, sigMode, method, rawPath,
+                        sigVersion, sigTimestamp, sigNonce, sigBodyHash,
+                        signature, signatureAlt, nowMs)
+                when (sigMode) {
+                    LanAuth.MODE_PAIR -> {
+                        if (nowMs < legacyLockUntil) {
+                            replyError(out, 401,
+                                "配对码输错太多次，稍后再试"); return
+                        }
+                        val candidates = if (store.pcPairCode.isEmpty())
+                            emptyList() else listOf(LanAuth.Candidate(
+                                "pair", store.pcPairCode))
+                        val (verified, fail) = verifyWith(candidates)
+                        if (verified == null) {
+                            // 签名不对按猜码计数同明文；过期/重放
+                            // 不是猜码，不计数免误锁真客户端
+                            if (fail == LanAuth.Fail.BAD_SIGNATURE)
+                                countLegacyFail()
+                            replyError(out, 401,
+                                sigFailText(fail, "配对码不对")); return
+                        }
+                        legacyOk = true
+                        respAuth.set(RespAuth(verified, method, rawPath,
+                            legacy = false))
+                    }
+                    LanAuth.MODE_DEVICE -> {
+                        if (tokenLocked(clientIp)) {
+                            replyError(out, 401,
+                                "令牌输错太多次，稍后再试"); return
+                        }
+                        // 主机只存令牌哈希：签名材料就是哈希本身，
+                        // 客户端由令牌算同一哈希；旧裸哈希配对走
+                        // alt 签名兼容。逐台候选验，不提前退出。
+                        val candidates = store.loadHostDevices()
+                            .mapNotNull { d ->
+                                when (d.tokenHashAlgo) {
+                                    com.xlm.aperiolite.data
+                                        .DeviceTokenHash.ALGO_DOMAIN_V2 ->
+                                        LanAuth.Candidate(d.id, d.tokenHash)
+                                    com.xlm.aperiolite.data
+                                        .DeviceTokenHash.ALGO_LEGACY ->
+                                        LanAuth.Candidate(d.id, d.tokenHash,
+                                            alt = true)
+                                    else -> null
+                                }
+                            }
+                        val (verified, fail) = verifyWith(candidates)
+                        if (verified == null) {
+                            if (fail == LanAuth.Fail.BAD_SIGNATURE)
+                                noteTokenFail(clientIp)
+                            replyError(out, 401, sigFailText(fail,
+                                "设备授权已撤销或令牌不对，重新配对"))
+                            return
+                        }
+                        val device = store.loadHostDevices()
+                            .firstOrNull { it.id == verified.candidateId }
+                        if (device == null) {
+                            replyError(out, 401,
+                                "设备授权已撤销，重新配对"); return
+                        }
+                        val expiry = device.effectiveExpiresAt()
+                        if (expiry > 0 && nowMs > expiry) {
+                            replyError(out, 401,
+                                "配对令牌已到期（90 天），" +
+                                    "重新扫码/输邀请码配对"); return
+                        }
+                        hostDevice = device
+                        respAuth.set(RespAuth(verified, method, rawPath,
+                            legacy = false))
+                    }
+                    else -> { // MODE_INVITE，模式/接口对位已保证 isPair
+                        if (nowMs < pairLockUntil) {
+                            reply(out, 429, JSONObject().put("ok", false)
+                                .put("error", "邀请码输错太多次，稍后再试" +
+                                    "（主机可刷新邀请码）").toString())
+                            return
+                        }
+                        if (!DeviceLink.inviteValid(store)) {
+                            reply(out, 401, JSONObject().put("ok", false)
+                                .put("error", "邀请码过期了，" +
+                                    "让对方刷新邀请码再连").toString())
+                            return
+                        }
+                        val (verified, fail) = verifyWith(listOf(
+                            LanAuth.Candidate("invite",
+                                store.deviceInviteCode)))
+                        if (verified == null) {
+                            if (fail == LanAuth.Fail.BAD_SIGNATURE)
+                                countInviteFail()
+                            replyError(out, 401,
+                                sigFailText(fail, "邀请码不对")); return
+                        }
+                        inviteVerifiedSecret = verified.secret
+                        respAuth.set(RespAuth(verified, method, rawPath,
+                            legacy = false))
+                    }
+                }
+            } else {
+                // 旧客户端明文降级：连接码/设备令牌/邀请码原文。
+                // 仍接受保兼容，但回包明标+记日志，不假装安全。
+                // 令牌比较全走常量时间（连接码 constEq、设备令牌
+                // verifyHostToken 逐个常量比+90 天到期校验）
+                legacyOk = store.pcPairCode.isNotEmpty() &&
+                    pairCode.isNotEmpty() &&
+                    System.currentTimeMillis() >= legacyLockUntil &&
+                    constEq(pairCode, store.pcPairCode)
+                val (device, tokenError) = when {
+                    deviceToken.isEmpty() -> null to "invalid"
+                    tokenLocked(clientIp) -> null to "locked"
+                    else -> DeviceLink.verifyHostToken(store, deviceToken)
+                }
+                hostDevice = device
+                if (!isPair && !legacyOk && hostDevice == null) {
+                    // 设备令牌猜错按 IP 计数（到期不算猜错）
+                    if (deviceToken.isNotEmpty() &&
+                        tokenError == "invalid")
+                        noteTokenFail(clientIp)
+                    // 连接码猜错计数限流：连错 5 次锁 5 分钟。
+                    // 锁定期间不重复计数延长锁定；码对但被锁也拒，
+                    // 免得借锁定状态探出正确码
+                    if (pairCode.isNotEmpty() &&
+                        System.currentTimeMillis() >= legacyLockUntil &&
+                        !constEq(pairCode, store.pcPairCode))
+                        countLegacyFail()
+                    replyError(out, 401, when {
+                        tokenError == "locked" ->
+                            "令牌输错太多次，稍后再试"
+                        tokenError == "expired" ->
+                            "配对令牌已到期（90 天），重新扫码/输邀请码配对"
+                        deviceToken.isNotEmpty() ->
+                            "设备授权已撤销或令牌不对，重新配对"
+                        else -> "配对码不对"
+                    }); return
+                }
+                respAuth.set(RespAuth(null, method, rawPath,
+                    legacy = true))
+                noteLegacyDowngrade(when {
+                    isPair -> "邀请码"
+                    hostDevice != null -> "设备令牌"
+                    else -> "连接码"
+                }, path)
             }
             // legacyOk 不清失败计数（见 legacyFails 注释）：
             // 窗口过期自然清，防借真客户端成功续猜
@@ -901,6 +1150,10 @@ object NodeServer {
             var uploadFile: File? = null
             var uploadComplete = false
             var bodyComplete = true
+            // 签名请求正文实际哈希（上传流式算）：验签用的是
+            // 头里声明值，收完必须核实际值，声明与实发不一致
+            // 说明正文被换过，整请求作废不执行/不落盘
+            val uploadDigest = LanAuth.BodyDigest()
             val bodyBytes = if (isUpload && contentLength > 0) {
                 val dir = if (path == "/device/upload")
                     DeviceLink.receivedDir(ctx)
@@ -931,7 +1184,9 @@ object NodeServer {
                                 minOf(buf.size.toLong(), left).toInt())
                         } catch (_: Exception) { -1 }
                         if (n < 0) break
-                        sink.write(buf, 0, n); left -= n
+                        sink.write(buf, 0, n)
+                        if (signed) uploadDigest.update(buf, 0, n)
+                        left -= n
                     }
                     uploadComplete = left == 0L
                     bodyComplete = uploadComplete
@@ -957,10 +1212,21 @@ object NodeServer {
                 uploadFile?.delete()
                 replyError(out, 400, "内容没传完整，未处理"); return
             }
+            if (signed) {
+                val actualHash = if (isUpload && contentLength > 0)
+                    uploadDigest.hex()
+                else LanAuth.bodySha256Hex(bodyBytes)
+                if (!LanAuth.bodyHashMatches(sigBodyHash, actualHash)) {
+                    uploadFile?.delete()
+                    replyError(out, 400,
+                        "签名与正文对不上，未处理"); return
+                }
+            }
             val body = if (isUpload) "" else String(bodyBytes, Charsets.UTF_8)
             when {
                 method == "GET" && path == "/status" -> reply(out, 200,
                     JSONObject().put("ok", true).put("app", "AP2")
+                        .put("lanAuth", LanAuth.AUTH_HMAC)
                         .put("addresses", JSONArray(addresses()))
                         .put("tasks", store.loadNodeInbox().length())
                         .toString())
@@ -1185,7 +1451,16 @@ object NodeServer {
                     val peerId = o?.optString("id")?.trim() ?: ""
                     val peerName = o?.optString("name")?.trim()
                         ?.take(32)?.ifEmpty { "对方设备" } ?: "对方设备"
+                    // 签名配对正文不带邀请码，领取核对验签时的码；
+                    // 明文配对（降级）用正文里的码
+                    val effectiveCode = inviteVerifiedSecret
+                        .ifEmpty { code }
                     when {
+                        inviteVerifiedSecret.isNotEmpty() &&
+                            code.isNotEmpty() -> reply(out, 400,
+                            JSONObject().put("ok", false).put("error",
+                                "签名配对正文不能再带邀请码，未处理")
+                                .toString())
                         now < pairLockUntil -> reply(out, 429,
                             JSONObject().put("ok", false).put("error",
                                 "邀请码输错太多次，稍后再试（主机可刷新邀请码）")
@@ -1194,19 +1469,9 @@ object NodeServer {
                             JSONObject().put("ok", false).put("error",
                                 "邀请码过期了，让对方刷新邀请码再连")
                                 .toString())
-                        !constEq(code, store.deviceInviteCode) -> {
-                            synchronized(authLock) {
-                                if (now - pairFailWindowStart >
-                                    5 * 60_000) {
-                                    pairFailWindowStart = now
-                                    pairFails = 0
-                                }
-                                if (++pairFails >= 5) {
-                                    pairLockUntil = now + 5 * 60_000
-                                    pairFails = 0
-                                    pairFailWindowStart = 0L
-                                }
-                            }
+                        inviteVerifiedSecret.isEmpty() &&
+                            !constEq(code, store.deviceInviteCode) -> {
+                            countInviteFail()
                             reply(out, 401, JSONObject().put("ok", false)
                                 .put("error", "邀请码不对").toString())
                         }
@@ -1222,7 +1487,7 @@ object NodeServer {
                                 if (cur.isEmpty() ||
                                     System.currentTimeMillis() >=
                                         store.deviceInviteExpiry ||
-                                    !constEq(code, cur)) false
+                                    !constEq(effectiveCode, cur)) false
                                 else {
                                     store.deviceInviteCode = ""
                                     store.deviceInviteExpiry = 0
@@ -1268,6 +1533,7 @@ object NodeServer {
                                 .put("name", DeviceLink.myName(store))
                                 .put("token", token)
                                 .put("expiresAt", expiresAt)
+                                .put("lanAuth", LanAuth.AUTH_HMAC)
                                 .put("capabilities",
                                     JSONArray(DeviceLink.CAPS))
                                 .toString())
@@ -1279,6 +1545,7 @@ object NodeServer {
                         .put("id", store.deviceId)
                         .put("name", DeviceLink.myName(store))
                         .put("battery", DeviceLink.batteryPercent(ctx))
+                        .put("lanAuth", LanAuth.AUTH_HMAC)
                         .put("capabilities", JSONArray(DeviceLink.CAPS))
                         .toString())
                 method == "POST" && path == "/device/command" -> {
@@ -1368,13 +1635,35 @@ object NodeServer {
                             reply(out, 404, JSONObject().put("ok", false)
                                 .put("error", "没有这个文件").toString())
                         } else {
+                            // 签名请求先流式预哈希（≤50MB），正文
+                            // 哈希进响应签名，客户端下完核对防换文件；
+                            // 明文降级不多付这次 IO，只明标降级
+                            val fileHash = if (respAuth.get()
+                                    ?.verified == null) ""
+                            else {
+                                val digest = LanAuth.BodyDigest()
+                                f.inputStream().use { input ->
+                                    val buf = ByteArray(64 * 1024)
+                                    while (true) {
+                                        val n = input.read(buf)
+                                        if (n < 0) break
+                                        digest.update(buf, 0, n)
+                                    }
+                                }
+                                digest.hex()
+                            }
                             // 流式发，不把 50MB 整包读进内存
                             val head = "HTTP/1.1 200 OK\r\n" +
                                 "Content-Type: application/octet-stream\r\n" +
                                 "Content-Disposition: attachment; " +
                                 "filename*=UTF-8''" +
                                 java.net.URLEncoder.encode(f.name, "UTF-8") +
-                                "\r\nContent-Length: ${f.length()}" +
+                                "\r\n" +
+                                (if (fileHash.isEmpty()) ""
+                                 else LanAuth.H_BODY_SHA256 + ": " +
+                                     fileHash + "\r\n") +
+                                authResponseHeaders(200, fileHash) +
+                                "Content-Length: ${f.length()}" +
                                 "\r\nConnection: close\r\n\r\n"
                             writeGuarded {
                                 out.write(head.toByteArray())
@@ -1583,6 +1872,7 @@ object NodeServer {
             releaseUpload(uploadDir, uploadReservedBytes)
             currentClient.remove()
             replied.remove()
+            respAuth.remove()
             try { client.close() } catch (_: Exception) { }
         }
     }

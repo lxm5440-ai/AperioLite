@@ -214,6 +214,98 @@ class ApAccessibilityService : AccessibilityService() {
             .map { it.third }.distinct()
     }
 
+    /** 长按坐标（手势等完成回调，不只派发）。 */
+    fun longPress(x: Float, y: Float): Boolean =
+        dispatchAndWait(Path().apply { moveTo(x, y) }, 650)
+
+    /** 找带这段文字的可见节点范围；多个命中取文字最短的那个。 */
+    fun findBounds(target: String): Rect? {
+        val root = rootInActiveWindow ?: return null
+        val q = target.trim()
+        if (q.isEmpty()) return null
+        var best: Pair<Int, Rect>? = null
+        var budget = 2500
+        fun walk(n: AccessibilityNodeInfo?, depth: Int) {
+            if (n == null || depth > 40 || budget-- <= 0) return
+            val labels = listOf(n.text, n.contentDescription)
+                .map { it?.toString()?.trim().orEmpty() }
+                .filter { it.isNotEmpty() }
+            val hit = labels.firstOrNull { it == q || q in it }
+            if (hit != null) {
+                val r = Rect(); n.getBoundsInScreen(r)
+                if (!r.isEmpty && (best == null ||
+                        hit.length < best!!.first))
+                    best = hit.length to r
+            }
+            for (i in 0 until n.childCount) walk(n.getChild(i), depth + 1)
+        }
+        walk(root, 0)
+        return best?.second
+    }
+
+    /**
+     * 往当前聚焦的输入框写文字并回读核对。
+     * 没聚焦输入框/写不进/回读对不上都返回 false，不假装输入成功。
+     */
+    fun setFocusedText(value: String): Boolean {
+        val root = rootInActiveWindow ?: return false
+        var target: AccessibilityNodeInfo? = null
+        var budget = 2500
+        fun walk(n: AccessibilityNodeInfo?, depth: Int) {
+            if (n == null || depth > 40 || budget-- <= 0 ||
+                target != null) return
+            if (n.isEditable && n.isFocused) { target = n; return }
+            for (i in 0 until n.childCount) walk(n.getChild(i), depth + 1)
+        }
+        walk(root, 0)
+        val node = target ?: run {
+            // 没聚焦的：找唯一可见可编辑框并聚焦它
+            var only: AccessibilityNodeInfo? = null
+            var count = 0
+            var b2 = 2500
+            fun walk2(n: AccessibilityNodeInfo?, depth: Int) {
+                if (n == null || depth > 40 || b2-- <= 0) return
+                if (n.isEditable && n.isVisibleToUser) {
+                    count++; only = n
+                }
+                for (i in 0 until n.childCount)
+                    walk2(n.getChild(i), depth + 1)
+            }
+            walk2(root, 0)
+            if (count != 1) return false
+            only?.performAction(
+                AccessibilityNodeInfo.ACTION_FOCUS)
+            only
+        } ?: return false
+        val args = android.os.Bundle()
+        args.putCharSequence(
+            AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE,
+            value)
+        val ok = node.performAction(
+            AccessibilityNodeInfo.ACTION_SET_TEXT, args)
+        if (!ok) return false
+        Thread.sleep(250)
+        val back = node.text?.toString().orEmpty()
+        return back == value || value in back
+    }
+
+    /** 当前窗口列表（标题/包名），读不到返回空。 */
+    fun windowTitles(): List<String> = runCatching {
+        windows.mapNotNull { w ->
+            val title = w.title?.toString()?.trim().orEmpty()
+            val pkg = runCatching {
+                w.root?.packageName?.toString().orEmpty()
+            }.getOrDefault("")
+            when {
+                title.isNotBlank() && pkg.isNotBlank() ->
+                    title + "（" + pkg + "）"
+                title.isNotBlank() -> title
+                pkg.isNotBlank() -> pkg
+                else -> null
+            }
+        }.distinct().take(20)
+    }.getOrDefault(emptyList())
+
     companion object {
         // 全局共用一条回调线程，服务重建不漏线程
         private val companionGestureHandler: Handler by lazy {

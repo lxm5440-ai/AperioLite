@@ -2827,6 +2827,148 @@ def _lan_client_ok(addr):
             (a == 100 and 64 <= b <= 127))
 
 
+# ---------- 局域网 HMAC 签名防重放（与手机 LanAuth.kt 同协议） ----------
+# 新客户端只发签名不发连接码原文：密钥由连接码 PBKDF2-HMAC-SHA256
+# 12 万轮派生（连接码熵低，裸 HMAC 抓一次就能离线爆破），签名覆盖
+# 模式+方法+原始路径+时间戳+nonce+正文哈希，时间窗 ±5 分钟，
+# nonce 窗内只许用一次，比较全走 hmac.compare_digest，响应也签名
+# 防伪造回执。旧客户端明文连接码仍接受但明确降级：回包头
+# X-AP2-Auth: legacy-plaintext 明标+记日志，不假装安全；签名与
+# 明文混带、签名残缺一律拒绝。明文 HTTP 正文同网仍可见，签名
+# 保真实性+防重放，不保保密性。
+LAN_AUTH_WINDOW_MS = 5 * 60 * 1000
+LAN_AUTH_ITERATIONS = 120_000
+LAN_AUTH_HEADERS = ("X-AP2-Auth-Version", "X-AP2-Auth-Mode",
+                    "X-AP2-Timestamp", "X-AP2-Nonce",
+                    "X-AP2-Body-SHA256", "X-AP2-Signature",
+                    "X-AP2-Signature-Alt")
+_lan_key_cache = {}
+_lan_key_lock = threading.Lock()
+_lan_nonce_seen = {}  # scope\nnonce -> 过期时刻(ms)
+_lan_nonce_lock = threading.Lock()
+_lan_legacy_log_at = [0.0]
+
+
+def _lan_derive_key(secret, mode="pair"):
+    cache_id = hashlib.sha256(
+        (mode + "\n" + secret).encode()).hexdigest()
+    with _lan_key_lock:
+        key = _lan_key_cache.get(cache_id)
+    if key is not None:
+        return key
+    key = hashlib.pbkdf2_hmac(
+        "sha256", secret.encode(),
+        ("AP2-LAN-v1\n" + mode).encode(),
+        LAN_AUTH_ITERATIONS, 32)
+    with _lan_key_lock:
+        if len(_lan_key_cache) >= 32:
+            _lan_key_cache.clear()
+        _lan_key_cache[cache_id] = key
+    return key
+
+
+def _lan_canonical(mode, method, raw_path, ts_ms, nonce, body_sha256):
+    return "\n".join(["AP2-LAN-v1", mode, method, raw_path,
+                      str(ts_ms), nonce, body_sha256.lower()])
+
+
+def _lan_sign(secret, method, raw_path, ts_ms, nonce, body_sha256,
+              mode="pair"):
+    return hmac.new(
+        _lan_derive_key(secret, mode),
+        _lan_canonical(mode, method, raw_path, ts_ms, nonce,
+                       body_sha256).encode(),
+        hashlib.sha256).hexdigest()
+
+
+def _lan_sign_response(secret, method, raw_path, nonce, status,
+                       body_sha256, mode="pair"):
+    canon = "\n".join(["AP2-LAN-v1-resp", mode, method, raw_path,
+                        nonce, str(status), body_sha256.lower()])
+    return hmac.new(_lan_derive_key(secret, mode), canon.encode(),
+                    hashlib.sha256).hexdigest()
+
+
+def _lan_headers(secret, method, raw_path, body=b"", ts_ms=None,
+                 nonce=None):
+    """客户端签名头全套（自测/将来电脑主动连手机用），不含秘密原文。"""
+    if ts_ms is None:
+        ts_ms = int(time.time() * 1000)
+    if nonce is None:
+        nonce = secrets.token_hex(16)
+    body_hash = hashlib.sha256(body).hexdigest()
+    return {
+        "X-AP2-Auth-Version": "1",
+        "X-AP2-Auth-Mode": "pair",
+        "X-AP2-Timestamp": str(ts_ms),
+        "X-AP2-Nonce": nonce,
+        "X-AP2-Body-SHA256": body_hash,
+        "X-AP2-Signature": _lan_sign(secret, method, raw_path, ts_ms,
+                                     nonce, body_hash),
+    }
+
+
+def _lan_nonce_record(scope, nonce, ts_ms, now_ms):
+    """验签通过后才记：未授权请求占不了缓存也烧不掉真 nonce。
+    满了先清过期、还满就拒（fail-closed）。"""
+    with _lan_nonce_lock:
+        for k in [k for k, v in _lan_nonce_seen.items() if now_ms > v]:
+            del _lan_nonce_seen[k]
+        key = scope + "\n" + nonce
+        if key in _lan_nonce_seen or len(_lan_nonce_seen) >= 4096:
+            return False
+        _lan_nonce_seen[key] = ts_ms + LAN_AUTH_WINDOW_MS
+    return True
+
+
+def _lan_verify(secret, method, raw_path, headers, now_ms=None):
+    """返回 (失败种类或 None, nonce)。失败种类：
+    bad_format/stale/bad_signature/replay。"""
+    if now_ms is None:
+        now_ms = int(time.time() * 1000)
+    version = headers.get("X-AP2-Auth-Version") or ""
+    mode = headers.get("X-AP2-Auth-Mode") or ""
+    ts_raw = headers.get("X-AP2-Timestamp") or ""
+    nonce = headers.get("X-AP2-Nonce") or ""
+    body_hash = headers.get("X-AP2-Body-SHA256") or ""
+    signature = headers.get("X-AP2-Signature") or ""
+    if (version != "1" or mode != "pair"
+            or not re.fullmatch(r"[A-Z]{1,16}", method or "")
+            or not (raw_path or "").startswith("/")
+            or any(ord(c) <= 32 or ord(c) == 127
+                   for c in (raw_path or ""))
+            or not re.fullmatch(r"[0-9]{1,16}", ts_raw)
+            or not re.fullmatch(r"[A-Za-z0-9_-]{16,64}", nonce)
+            or not re.fullmatch(r"[0-9a-fA-F]{64}", body_hash)
+            or not re.fullmatch(r"[0-9a-fA-F]{64}", signature)):
+        return "bad_format", nonce
+    ts_ms = int(ts_raw)
+    if abs(now_ms - ts_ms) > LAN_AUTH_WINDOW_MS:
+        return "stale", nonce
+    expected = _lan_sign(secret, method, raw_path, ts_ms, nonce,
+                         body_hash, mode)
+    if not hmac.compare_digest(expected, signature.lower()):
+        return "bad_signature", nonce
+    if not _lan_nonce_record(mode, nonce, ts_ms, now_ms):
+        return "replay", nonce
+    return None, nonce
+
+
+def _lan_note_fail():
+    """连接码/签名猜错计数：5 分钟窗错 10 次锁 5 分钟。
+    成功不清计数，防借真客户端成功清零续猜。"""
+    now = time.time()
+    with _lan_lock:
+        if now - _lan_fails[2] > 300:
+            _lan_fails[2] = now
+            _lan_fails[0] = 0
+        _lan_fails[0] += 1
+        if _lan_fails[0] >= 10:
+            _lan_fails[0] = 0
+            _lan_fails[2] = 0.0
+            _lan_fails[1] = now + 300
+
+
 class LanServer(ThreadingHTTPServer):
     """有界并发：以前每连接一线程无上限，慢连接能把线程
     开爆。全局最多 8 个、单 IP 最多 4 个，超了直接关连接。"""
@@ -2875,42 +3017,84 @@ class LanHandler(BaseHTTPRequestHandler):
         # 重复关键头/分块传输一律拒：防请求走私式歧义解析
         if self.headers.get("Transfer-Encoding") is not None:
             return False
-        for name in ("Content-Length", "X-AP2-Pair-Code"):
+        for name in (("Content-Length", "X-AP2-Pair-Code")
+                     + LAN_AUTH_HEADERS):
             if len(self.headers.get_all(name) or []) > 1:
                 return False
         return True
 
-    def _auth_ok(self):
+    def _auth(self):
+        """返回 (是否放行, HTTP 状态码, 失败文案)。
+        签名优先；旧客户端明文连接码明确降级放行（回包明标
+        +记日志）。放行后 self._auth_state/nonce/body_hash
+        供响应签名与正文哈希核对用。"""
+        self._auth_state = "none"
+        self._auth_nonce = ""
+        self._auth_body_hash = ""
         # 没设连接码（或太短）局域网直连直接关闭：以前空码全放行，
         # 同 WiFi 任何设备都能 POST /command 跑 shell
         code = str(CFG.get("pair_code") or "")
         if len(code) < 6:
-            return False
+            return False, 403, "局域网连接码不对"
+        signed = any(self.headers.get(name) for name in LAN_AUTH_HEADERS)
+        given = self.headers.get("X-AP2-Pair-Code") or ""
+        if signed and given:
+            return False, 400, "签名与明文令牌不能混用，未处理"
         now = time.time()
         with _lan_lock:
             if now < _lan_fails[1]:
-                return False
-        given = self.headers.get("X-AP2-Pair-Code") or ""
-        if hmac.compare_digest(given, code):
-            # 成功不清失败计数：防猜 9 次等真客户端成功清零续猜，
-            # 失败只随 5 分钟窗口过期
+                return False, 403, "局域网连接码不对"
+        if signed:
+            fail, nonce = _lan_verify(code, self.command, self.path,
+                                      self.headers)
+            if fail is None:
+                self._auth_state = "hmac-v1"
+                self._auth_nonce = nonce
+                self._auth_body_hash = (
+                    self.headers.get("X-AP2-Body-SHA256") or "").lower()
+                return True, 200, ""
+            if fail == "bad_signature":
+                _lan_note_fail()
+            return False, (400 if fail == "bad_format" else 401), {
+                "bad_format": "签名头不全或格式不对，未处理",
+                "stale": "签名已过期或两台设备时间差太多（±5分钟），"
+                         "对时后重试，未处理",
+                "replay": "这个请求已用过（防重放），未重复处理",
+            }.get(fail, "局域网连接码不对")
+        # 旧客户端明文降级：成功不清失败计数（防借真客户端
+        # 成功清零续猜），日志节流防轮询冲掉日志
+        if given and hmac.compare_digest(given, code):
+            self._auth_state = "legacy-plaintext"
+            if now - _lan_legacy_log_at[0] >= 600:
+                _lan_legacy_log_at[0] = now
+                log("旧客户端明文连接码降级通道 %s（无签名防重放，"
+                    "更新手机 AP2 后自动走 HMAC 签名）" % self.path)
+            return True, 200, ""
+        if given:
+            _lan_note_fail()
+        return False, 403, "局域网连接码不对"
+
+    def _body_hash_ok(self, actual_hex):
+        """签名请求正文实际哈希与声明值常量时间核对；
+        明文降级无此校验（本来就没有签名覆盖）。"""
+        if getattr(self, "_auth_state", "none") != "hmac-v1":
             return True
-        with _lan_lock:
-            if now - _lan_fails[2] > 300:
-                _lan_fails[2] = now
-                _lan_fails[0] = 0
-            _lan_fails[0] += 1
-            if _lan_fails[0] >= 10:
-                _lan_fails[0] = 0
-                _lan_fails[2] = 0.0
-                _lan_fails[1] = now + 300
-        return False
+        return hmac.compare_digest(self._auth_body_hash, actual_hex)
 
     def _send(self, code, body):
         if isinstance(body, str):
             body = body.encode()
         self.send_response(code)
         self.send_header("X-AP2-PC-Version", PC_VERSION)
+        state = getattr(self, "_auth_state", "none")
+        self.send_header("X-AP2-Auth", state)
+        if state == "hmac-v1":
+            self.send_header(
+                "X-AP2-Response-Signature",
+                _lan_sign_response(
+                    str(CFG.get("pair_code") or ""), self.command,
+                    self.path, self._auth_nonce, code,
+                    hashlib.sha256(body).hexdigest()))
         self.send_header("Content-Length", str(len(body)))
         self.end_headers()
         self.wfile.write(body)
@@ -2919,10 +3103,18 @@ class LanHandler(BaseHTTPRequestHandler):
         path = urlparse(self.path).path
         if not _lan_client_ok(self.client_address[0]):
             self._send(403, "只接受局域网连接")
-        elif not self._headers_ok():
+            return
+        if not self._headers_ok():
             self._send(400, "请求头不对，未处理")
-        elif not self._auth_ok():
-            self._send(403, "局域网连接码不对")
+            return
+        ok, code, msg = self._auth()
+        if not ok:
+            self._send(code, msg)
+            return
+        # 签名 GET 正文必须为空：声明哈希不是空哈希说明签名
+        # 覆盖的正文没发/被换，明拒不猜
+        if not self._body_hash_ok(hashlib.sha256(b"").hexdigest()):
+            self._send(400, "签名与正文对不上，未处理")
         elif path == "/ping":
             self._send(200, "电脑在线：" + platform.node())
         elif path == "/capabilities":
@@ -2938,8 +3130,9 @@ class LanHandler(BaseHTTPRequestHandler):
         if not self._headers_ok():
             self._send(400, "请求头不对，未处理")
             return
-        if not self._auth_ok():
-            self._send(403, "局域网连接码不对")
+        ok, code, msg = self._auth()
+        if not ok:
+            self._send(code, msg)
             return
         cl_raw = (self.headers.get("Content-Length") or "0").strip()
         if not re.fullmatch(r"[0-9]{1,10}", cl_raw):
@@ -2973,6 +3166,7 @@ class LanHandler(BaseHTTPRequestHandler):
                 tmp = os.path.join(dest_dir, ".upload-%s.tmp"
                                    % secrets.token_hex(8))
                 written = 0
+                digest = hashlib.sha256()
                 try:
                     with open(tmp, "wb") as f:
                         while written < length:
@@ -2980,11 +3174,17 @@ class LanHandler(BaseHTTPRequestHandler):
                                 min(1024 * 256, length - written))
                             if not chunk:
                                 break
+                            digest.update(chunk)
                             f.write(chunk)
                             written += len(chunk)
                     if written != length:
                         os.remove(tmp)
                         self._send(400, "内容没传完整，未保存")
+                        return
+                    # 签名覆盖正文哈希：实发与声明对不上整文件作废
+                    if not self._body_hash_ok(digest.hexdigest()):
+                        os.remove(tmp)
+                        self._send(400, "签名与正文对不上，未保存")
                         return
                     with _lan_lock:
                         dest = unique_path(os.path.join(dest_dir, name))
@@ -3008,6 +3208,9 @@ class LanHandler(BaseHTTPRequestHandler):
             raw = self.rfile.read(length) if length > 0 else b""
             if len(raw) != length:
                 self._send(400, "内容没传完整，未执行")
+                return
+            if not self._body_hash_ok(hashlib.sha256(raw).hexdigest()):
+                self._send(400, "签名与正文对不上，未执行")
                 return
             if path == "/command":
                 try:
@@ -3083,7 +3286,8 @@ def main():
     try:
         lan = LanServer(("0.0.0.0", 8765), LanHandler)
         threading.Thread(target=lan.serve_forever, daemon=True).start()
-        print("局域网直连已开：本机地址:8765（AP2 扫码或手填）")
+        print("局域网直连已开：本机地址:8765（AP2 扫码或手填；"
+              "新版 AP2 走 HMAC 签名，旧版明文连接码为降级通道）")
     except Exception as e:
         print("局域网服务没开起来（不影响云端远程）：", e)
         log("lan bind failed: %s" % e)

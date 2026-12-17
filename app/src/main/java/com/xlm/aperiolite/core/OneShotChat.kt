@@ -58,8 +58,12 @@ object OneShotChat {
                     .put("content", prompt)))
         if (maxTokens > 0) body.put("max_tokens", maxTokens)
 
-        val native = GeminiNative.isNative(base, key, model)
-        val req = if (native) GeminiNative.request(base, key, body)
+        val nativeGemini = GeminiNative.isNative(base, key, model)
+        val nativeAnthropic = !nativeGemini &&
+            AnthropicNative.isNative(base, key, model)
+        val req = if (nativeGemini) GeminiNative.request(base, key, body)
+        else if (nativeAnthropic)
+            AnthropicNative.request(base, key, body)
         else Request.Builder()
             .url(chatCompletionsUrl(base))
             .header("Authorization", "Bearer " + key.trim())
@@ -80,11 +84,16 @@ object OneShotChat {
                         ErrorText.http(r.code, "模型接口"))
                 }
                 val raw = SharedHttp.limitedTruncate(r, 2 * 1024 * 1024)
-                if (native) {
-                    val parsed = GeminiNative.parseResponse(
-                        runCatching { JSONObject(raw) }.getOrNull())
-                    parsed.text.ifBlank {
-                        throw OneShotException(parsed.error
+                if (nativeGemini || nativeAnthropic) {
+                    val json = runCatching { JSONObject(raw) }
+                        .getOrNull()
+                    val (nativeText, nativeError) = if (nativeAnthropic)
+                        AnthropicNative.parseResponse(json)
+                            .let { it.text to it.error }
+                    else GeminiNative.parseResponse(json)
+                        .let { it.text to it.error }
+                    nativeText.ifBlank {
+                        throw OneShotException(nativeError
                             .takeIf { it.isNotBlank() }
                             ?: "模型没返回内容，换个说法或检查模型配置")
                     }

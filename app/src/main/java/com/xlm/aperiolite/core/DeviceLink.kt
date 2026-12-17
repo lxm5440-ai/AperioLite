@@ -44,6 +44,10 @@ import java.security.SecureRandom
  * 令牌主机端只存哈希。服务端在 NodeServer 的 device 接口，
  * 这里是客户端 + 本机执行（控制命令/收文件/同步合并）。
  * 不同网络（不在同一 WiFi）连不上，明说不假装。
+ * 鉴权走 LanAuth HMAC 签名：令牌/邀请码原文不上网，响应验签
+ * 才认成功；对方版本太旧不支持签名会明说拒绝，不自动降级
+ * 发明文令牌（防中间人逼降级偷令牌）。服务端对旧客户端的
+ * 明文降级策略见 NodeServer。
  */
 object DeviceLink {
     const val DISCOVER_PORT = 8766
@@ -164,23 +168,89 @@ object DeviceLink {
         addr.matches(Regex("[A-Za-z0-9.\\-]+:[0-9]{1,5}")) &&
             addr.substringAfter(":").toIntOrNull() in 1..65535
 
-    private fun req(peer: PeerDevice, path: String): Request.Builder {
+    /** 一次签名请求：builder 发请求，其余字段验响应签名。 */
+    private class SignedReq(
+        val builder: Request.Builder, val secret: String,
+        val mode: String, val method: String, val rawPath: String,
+        val nonce: String
+    )
+
+    /**
+     * 构造签名请求。rawPath 取 OkHttp 规范化后的 encodedPath+
+     * 查询，和服务端请求行逐字一致（文件名等编码不靠猜）；
+     * 每次调用新 nonce，重试必须重新签名，旧签名重发会被
+     * 对方防重放拒绝。
+     */
+    private fun signedReq(
+        url: String, secret: String, mode: String, method: String,
+        bodySha256Hex: String, altSecret: String? = null
+    ): SignedReq {
+        val httpUrl = Request.Builder().url(url).build().url
+        val rawPath = httpUrl.encodedPath +
+            (httpUrl.encodedQuery?.let { "?" + it } ?: "")
+        val nonce = LanAuth.newNonce()
+        val builder = Request.Builder().url(url)
+        LanAuth.headers(secret, mode, method, rawPath, bodySha256Hex,
+            nonce = nonce, altSecret = altSecret)
+            .forEach { (k, v) -> builder.header(k, v) }
+        return SignedReq(builder, secret, mode, method, rawPath, nonce)
+    }
+
+    /** 设备签名请求：材料=令牌域分隔哈希，alt=旧裸哈希兼容。 */
+    private fun deviceReq(
+        peer: PeerDevice, method: String, path: String, body: ByteArray
+    ): SignedReq {
         require(isValidPeerAddress(peer.address)) { "对方地址不对" }
-        return Request.Builder().url("http://" + peer.address + path)
-            .header("X-AP2-Device-Token", peer.token)
+        return signedReq("http://" + peer.address + path,
+            newTokenHash(peer.token), LanAuth.MODE_DEVICE, method,
+            LanAuth.bodySha256Hex(body),
+            altSecret = tokenHash(peer.token,
+                DeviceTokenHash.ALGO_LEGACY))
     }
 
     /**
      * 解析服务端 JSON 回复：必须是 JSON 且 ok 严格等于布尔 true
-     * 才算成功。以前 200 + 看不懂/没 ok 字段/ok 是字符串都算成功。
+     * 才算成功，成功还必须带对得上的响应签名（中间人伪造
+     * 「已执行」/假令牌验不过）。失败回复不要求签名——伪造
+     * 失败只会让这次不成功，不会冒充成功；401/403 且无签名
+     * 时补一句对方可能版本太旧。以前 200 + 看不懂/没 ok
+     * 字段/ok 是字符串都算成功。
      */
-    private fun parse(resp: okhttp3.Response): Pair<Boolean, JSONObject> {
-        val text = SharedHttp.limitedTruncate(resp, 2 * 1024 * 1024)
-        val o = runCatching { JSONObject(text) }.getOrNull()
-            ?: return false to JSONObject().put("error",
-                "对方回复看不懂（" + resp.code + "），未确认成功")
-        return (resp.isSuccessful && o.opt("ok") is Boolean &&
-            o.optBoolean("ok")) to o
+    private fun parse(
+        resp: okhttp3.Response, req: SignedReq?
+    ): Pair<Boolean, JSONObject> {
+        val limit = 2 * 1024 * 1024
+        val bytes = runCatching { resp.peekBody(limit + 1L).bytes() }
+            .getOrNull() ?: return false to JSONObject().put("error",
+                "对方回复读不了（" + resp.code + "），未确认成功")
+        if (bytes.size > limit) return false to JSONObject().put(
+            "error", "对方回复太大，未确认成功")
+        val o = runCatching {
+            JSONObject(String(bytes, Charsets.UTF_8))
+        }.getOrNull() ?: return false to JSONObject().put("error",
+            "对方回复看不懂（" + resp.code + "），未确认成功")
+        val successShape = resp.isSuccessful &&
+            o.opt("ok") is Boolean && o.optBoolean("ok")
+        if (!successShape) {
+            val err = o.optString("error")
+            if (err.isNotEmpty() && resp.code in listOf(401, 403) &&
+                resp.header(LanAuth.H_RESPONSE_SIGNATURE) == null) {
+                o.put("error", err +
+                    "（对方版本太旧不支持签名鉴权时也会这样，" +
+                    "更新对方 AP2 再试）")
+            }
+            return false to o
+        }
+        val sig = resp.header(LanAuth.H_RESPONSE_SIGNATURE)
+        if (req == null || sig == null || !LanAuth.verifyResponse(
+                req.secret, req.mode, req.method, req.rawPath,
+                req.nonce, resp.code, LanAuth.bodySha256Hex(bytes),
+                sig)) {
+            return false to JSONObject().put("error",
+                "对方回执签名不对或没签名，未确认成功" +
+                    "（可能不是真对方，或对方版本太旧）")
+        }
+        return true to o
     }
 
     private fun touchPeer(store: Store, peer: PeerDevice) {
@@ -203,14 +273,20 @@ object DeviceLink {
         if (!addr.contains(":")) addr += ":" + NodeServer.PORT
         if (!isValidPeerAddress(addr))
             return false to "对方地址不对：填对方的 IP 或 IP:8765"
-        val body = JSONObject().put("code", code.trim())
-            .put("id", store.deviceId).put("name", myName(store)).toString()
+        // 邀请码只用来派生签名密钥，正文不带码原文；回包令牌
+        // 必须响应验签通过才存（parse 已保证）
+        val bodyBytes = JSONObject()
+            .put("id", store.deviceId).put("name", myName(store))
+            .toString().toByteArray(Charsets.UTF_8)
+        val signed = signedReq("http://$addr/device/pair",
+            code.trim(), LanAuth.MODE_INVITE, "POST",
+            LanAuth.bodySha256Hex(bodyBytes))
         return try {
-            client(10).newCall(Request.Builder()
-                .url("http://$addr/device/pair")
-                .post(body.toRequestBody("application/json".toMediaType()))
+            client(10).newCall(signed.builder
+                .post(bodyBytes.toRequestBody(
+                    "application/json".toMediaType()))
                 .build()).execute().use { resp ->
-                val (ok, o) = parse(resp)
+                val (ok, o) = parse(resp, signed)
                 if (!ok) return false to o.optString("error")
                     .ifEmpty { "连接失败（" + resp.code + "）" }
                 if (o.optString("id").isEmpty())
@@ -287,9 +363,11 @@ object DeviceLink {
     fun ping(store: Store, peer: PeerDevice): Pair<Boolean, String> {
         if (peerExpired(peer)) return false to expiredText(peer)
         return try {
-        client(6).newCall(req(peer, "/device/status").build())
+        val signed = deviceReq(peer, "GET", "/device/status",
+            ByteArray(0))
+        client(6).newCall(signed.builder.build())
             .execute().use { resp ->
-                val (ok, o) = parse(resp)
+                val (ok, o) = parse(resp, signed)
                 if (!ok) false to o.optString("error")
                     .ifEmpty { "对方拒绝（" + resp.code + "），可能已被撤销" }
                 else {
@@ -319,13 +397,18 @@ object DeviceLink {
             .put("text", text.take(2000))
             .put("requestId", java.util.UUID.randomUUID().toString())
             .toString()
+        val bodyBytes = body.toByteArray(Charsets.UTF_8)
         repeat(2) {
             try {
-                return client(20).newCall(req(peer, "/device/command")
-                    .post(body.toRequestBody(
+                // 重试同 requestId 但重新签名（新 nonce）：
+                // 原签名重发会被对方防重放拒绝
+                val signed = deviceReq(peer, "POST", "/device/command",
+                    bodyBytes)
+                return client(20).newCall(signed.builder
+                    .post(bodyBytes.toRequestBody(
                         "application/json".toMediaType()))
                     .build()).execute().use { resp ->
-                    val (ok, o) = parse(resp)
+                    val (ok, o) = parse(resp, signed)
                     if (ok) touchPeer(store, peer)
                     val msg = o.optString(if (ok) "result" else "error")
                         .ifEmpty { if (ok) "对方已执行" else "对方拒绝执行" }
@@ -374,14 +457,27 @@ object DeviceLink {
                 }
             } ?: return false to "这个文件读不了，未传"
             if (total == 0L) return false to "文件是空的，未传"
+            // 签名覆盖文件正文哈希：先流式算临时文件哈希
+            val digest = LanAuth.BodyDigest()
+            tmp.inputStream().use { input ->
+                val buf = ByteArray(64 * 1024)
+                while (true) {
+                    val n = input.read(buf)
+                    if (n < 0) break
+                    digest.update(buf, 0, n)
+                }
+            }
             val url = "http://" + peer.address + "/device/upload?filename=" +
                 java.net.URLEncoder.encode(name, "UTF-8")
-            return client(120).newCall(Request.Builder().url(url)
-                .header("X-AP2-Device-Token", peer.token)
+            val signed = signedReq(url, newTokenHash(peer.token),
+                LanAuth.MODE_DEVICE, "POST", digest.hex(),
+                altSecret = tokenHash(peer.token,
+                    DeviceTokenHash.ALGO_LEGACY))
+            return client(120).newCall(signed.builder
                 .post(tmp.asRequestBody(
                     "application/octet-stream".toMediaType()))
                 .build()).execute().use { resp ->
-                val (ok, o) = parse(resp)
+                val (ok, o) = parse(resp, signed)
                 if (ok) touchPeer(store, peer)
                 ok to if (ok) "已传到「" + peer.name + "」：" +
                     o.optString("name").ifEmpty { name } +
@@ -399,9 +495,11 @@ object DeviceLink {
     fun listFiles(peer: PeerDevice): Pair<Boolean, List<Pair<String, Long>>> {
         if (peerExpired(peer)) return false to emptyList()
         return try {
-            client(10).newCall(req(peer, "/device/files").build())
+            val signed = deviceReq(peer, "GET", "/device/files",
+                ByteArray(0))
+            client(10).newCall(signed.builder.build())
                 .execute().use { resp ->
-                    val (ok, o) = parse(resp)
+                    val (ok, o) = parse(resp, signed)
                     if (!ok) return false to emptyList()
                     val arr = o.optJSONArray("files")
                         ?: return false to emptyList()
@@ -422,12 +520,30 @@ object DeviceLink {
         return try {
         val url = "http://" + peer.address + "/device/file?name=" +
             java.net.URLEncoder.encode(name, "UTF-8")
-        client(120).newCall(Request.Builder().url(url)
-            .header("X-AP2-Device-Token", peer.token).build())
+        val signed = signedReq(url, newTokenHash(peer.token),
+            LanAuth.MODE_DEVICE, "GET",
+            LanAuth.bodySha256Hex(ByteArray(0)),
+            altSecret = tokenHash(peer.token,
+                DeviceTokenHash.ALGO_LEGACY))
+        client(120).newCall(signed.builder.build())
             .execute().use { resp ->
                 if (!resp.isSuccessful)
                     return false to "下载失败（" + resp.code +
-                        "），对方可能已删这个文件"
+                        "），对方可能已删这个文件" +
+                        if (resp.code in listOf(401, 403))
+                            "（对方版本太旧不支持签名鉴权时也会这样，" +
+                                "更新对方 AP2 再试）" else ""
+                // 成功必须带响应签名+正文哈希，先验签名再收文件，
+                // 下完再核实际哈希，中间人换文件过不了
+                val claimedHash = resp.header(LanAuth.H_BODY_SHA256)
+                val respSig = resp.header(
+                    LanAuth.H_RESPONSE_SIGNATURE)
+                if (claimedHash == null || respSig == null ||
+                    !LanAuth.verifyResponse(signed.secret, signed.mode,
+                        signed.method, signed.rawPath, signed.nonce,
+                        resp.code, claimedHash, respSig))
+                    return false to "对方文件回执签名不对或没签名，" +
+                        "未下载（可能不是真对方，或对方版本太旧）"
                 val body = resp.body ?: return false to "对方没发文件内容"
                 if (body.contentLength() > MAX_FILE_BYTES)
                     return false to "文件超过 50MB，未下载"
@@ -440,6 +556,7 @@ object DeviceLink {
                         "先清理旧文件，未下载"
                 val dest = uniqueFile(dir, safeName(name))
                 var total = 0L
+                val digest = LanAuth.BodyDigest()
                 body.byteStream().use { input ->
                     dest.outputStream().use { out ->
                         val buf = ByteArray(64 * 1024)
@@ -448,9 +565,16 @@ object DeviceLink {
                             if (n < 0) break
                             total += n
                             if (total > MAX_FILE_BYTES) break
+                            digest.update(buf, 0, n)
                             out.write(buf, 0, n)
                         }
                     }
+                }
+                if (total <= MAX_FILE_BYTES &&
+                    !LanAuth.bodyHashMatches(claimedHash, digest.hex())) {
+                    dest.delete()
+                    return false to "下载文件哈希对不上，未保存" +
+                        "（内容可能被换过），再试一次"
                 }
                 if (total > MAX_FILE_BYTES) {
                     dest.delete(); return false to "文件超过 50MB，未下载"
@@ -488,13 +612,16 @@ object DeviceLink {
             .put("text", text.take(2000))
             .put("requestId", java.util.UUID.randomUUID().toString())
             .toString()
+        val bodyBytes = body.toByteArray(Charsets.UTF_8)
         repeat(2) {
             try {
-                return client(10).newCall(req(peer, "/device/sync")
-                    .post(body.toRequestBody(
+                val signed = deviceReq(peer, "POST", "/device/sync",
+                    bodyBytes)
+                return client(10).newCall(signed.builder
+                    .post(bodyBytes.toRequestBody(
                         "application/json".toMediaType()))
                     .build()).execute().use { resp ->
-                        val (ok, o) = parse(resp)
+                        val (ok, o) = parse(resp, signed)
                         when {
                             ok && truncated -> false to
                                 "已发到「" + peer.name + "」，但内容超过 " +
@@ -522,13 +649,16 @@ object DeviceLink {
                 val text = cm.primaryClip?.takeIf { it.itemCount > 0 }
                     ?.getItemAt(0)?.coerceToText(ctx)?.toString().orEmpty()
                 if (text.isBlank()) return false to "我的剪贴板是空的，没发"
-                val body = JSONObject().put("what", "clipboard")
+                val bodyBytes = JSONObject().put("what", "clipboard")
                     .put("text", text.take(8000)).toString()
-                client(10).newCall(req(peer, "/device/sync")
-                    .post(body.toRequestBody(
+                    .toByteArray(Charsets.UTF_8)
+                val signed = deviceReq(peer, "POST", "/device/sync",
+                    bodyBytes)
+                client(10).newCall(signed.builder
+                    .post(bodyBytes.toRequestBody(
                         "application/json".toMediaType())).build())
                     .execute().use { resp ->
-                        val (ok, o) = parse(resp)
+                        val (ok, o) = parse(resp, signed)
                         when {
                             ok && text.length > 8000 -> false to
                                 "剪贴板已同步到「" + peer.name +
@@ -541,9 +671,11 @@ object DeviceLink {
                         }
                     }
             } else {
-                client(10).newCall(req(peer, "/device/sync?what=clipboard")
+                val signed = deviceReq(peer, "GET",
+                    "/device/sync?what=clipboard", ByteArray(0))
+                client(10).newCall(signed.builder
                     .build()).execute().use { resp ->
-                    val (ok, o) = parse(resp)
+                    val (ok, o) = parse(resp, signed)
                     val text = o.optString("text")
                     when {
                         !ok -> false to o.optString("error")
@@ -586,21 +718,29 @@ object DeviceLink {
                                peer: PeerDevice): Pair<Boolean, String> {
         if (peerExpired(peer)) return false to expiredText(peer)
         return try {
+            val pullReq = deviceReq(peer, "GET",
+                "/device/sync?what=favorites-shortcuts", ByteArray(0))
             val pulled = client(15)
-                .newCall(req(peer, "/device/sync?what=favorites-shortcuts")
+                .newCall(pullReq.builder
                     .build()).execute().use { resp ->
-                    val (ok, o) = parse(resp)
+                    val (ok, o) = parse(resp, pullReq)
                     if (!ok) return false to o.optString("error")
                         .ifEmpty { "对方拒绝同步" }
                     o
                 }
             val (favAdded, scAdded) = mergeFavoritesShortcuts(store, pulled)
             val mine = favoritesShortcutsJson(store)
-            val pushed = client(15).newCall(req(peer, "/device/sync")
-                .post(JSONObject().put("what", "favorites-shortcuts")
-                    .put("data", mine).toString()
+            val pushBytes = JSONObject()
+                .put("what", "favorites-shortcuts")
+                .put("data", mine).toString()
+                .toByteArray(Charsets.UTF_8)
+            val pushReq = deviceReq(peer, "POST", "/device/sync",
+                pushBytes)
+            val pushed = client(15).newCall(pushReq.builder
+                .post(pushBytes
                     .toRequestBody("application/json".toMediaType()))
-                .build()).execute().use { resp -> parse(resp).first }
+                .build()).execute().use { resp ->
+                    parse(resp, pushReq).first }
             pushed to (if (pushed) "收藏+快捷已同步："
                 else "部分同步：") +
                 "我新增收藏 " + favAdded + "、快捷 " + scAdded +

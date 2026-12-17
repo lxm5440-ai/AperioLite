@@ -9,6 +9,9 @@
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS"/>
     <!-- 语音输入：系统语音识别要用麦克风，用户点麦克风时才申请 -->
     <uses-permission android:name="android.permission.RECORD_AUDIO"/>
+    <uses-permission android:name="android.permission.ACCESS_FINE_LOCATION"/>
+    <uses-permission android:name="android.permission.ACCESS_COARSE_LOCATION"/>
+    <uses-permission android:name="android.permission.BLUETOOTH_CONNECT"/>
     <!-- 悬浮光点：用户在系统设置里自己开 -->
     <uses-permission android:name="android.permission.SYSTEM_ALERT_WINDOW"/>
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE"/>
@@ -71,6 +74,13 @@
             <intent-filter>
                 <action android:name="android.intent.action.MAIN"/>
                 <category android:name="android.intent.category.LAUNCHER"/>
+            </intent-filter>
+            <!-- 从别的应用分享文字进来：只预填输入框，不自动发送 -->
+            <intent-filter>
+                <action android:name="android.intent.action.SEND"/>
+                <action android:name="android.intent.action.PROCESS_TEXT"/>
+                <category android:name="android.intent.category.DEFAULT"/>
+                <data android:mimeType="text/plain"/>
             </intent-filter>
         </activity>
         <!-- 通用浏览器独立进程+自己数据目录；Muse 网页在主进程，
@@ -135,6 +145,7 @@
                 android:resource="@xml/aperio_widget_info"/>
         </receiver>
         <receiver android:name=".tools.NodeTaskReceiver" android:exported="false"/>
+        <receiver android:name=".tools.ProactiveReceiver" android:exported="false"/>
         <service android:name=".voice.WakeService" android:exported="false"
             android:foregroundServiceType="microphone"/>
         <!-- 通话保活：切到别的应用边找边问时保住麦克风/播报/看屏，

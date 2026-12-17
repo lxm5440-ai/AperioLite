@@ -400,6 +400,13 @@ object FakeToolCallGuard {
         "工具清单里，支持工具的模型都能真调用，不是只有核心几个。" +
         "问「检查所有工具插件」会直接列本机真清单。"
 
+    const val falseMediaScopeReplacement: String =
+        "刚才那句说错了：生图/生视频工具在本机清单里" +
+        "（generate_image / generate_video），不是没挂进来。" +
+        "直接说「生成图片 一只猫」或「生成视频 海边日落」" +
+        "就会真走生成（可能扣额度，会先确认）；" +
+        "没配好生图/视频模型时系统会明说缺什么。"
+
     private val toolMarker = Regex(
         "(?m)^\\s*[-*•]?\\s*工具[·:：]\\s*\\S+")
     private val textualCall = Regex(
@@ -435,8 +442,31 @@ object FakeToolCallGuard {
             "(插件工具|插件)[^。！？\\n]{0,40}" +
             "(不在[^。！？\\n]{0,20}(清单|接口|会话|中转)|没挂|未接入|" +
             "调不了|不能调用|无法调用)")
+    // 生图/视频版假分层（2026-12-17 真机截图：模型说「视频生成
+    // 这条线路没挂进来——我没有可用的视频生成工具」，其实
+    // mediagen 包 generate_image/generate_video 一直在清单里，
+    // 只是当前看图模型没带工具/它没认出来）。只认明确否认
+    // 工具存在的形状；「没配好生图模型/额度不够」是真话不拦。
+    private val falseMediaScope = Regex(
+        "(生图|生成图片|图片生成|生视频|生成视频|视频生成)" +
+            "[^。！？\\n]{0,30}(没挂|未挂|没接入|未接入|不在[^。！？\\n]{0,16}" +
+            "(清单|接口|会话)|没有[^。！？\\n]{0,12}工具|做不了|办不了)|" +
+            "(没有|没|无)(可用|能用)?的?(生图|生成图片|生视频|" +
+            "生成视频|视频生成|图片生成)工具|" +
+            "接口清单[^。！？\\n]{0,30}(没有|没|无)[^。！？\\n]{0,16}" +
+            "(生图|生成图片|生视频|生成视频|视频生成)")
+
+    fun hasFalseMediaScope(text: String): Boolean =
+        falseMediaScope.findAll(text).any { m ->
+            val before = text.substring(
+                maxOf(0, m.range.first - 12), m.range.first)
+            listOf("不是", "并非", "不止", "不只有", "并非只有",
+                "没配", "未配", "额度", "密钥")
+                .none { it in before }
+        }
 
     fun hasFalseToolScope(text: String): Boolean =
+        hasFalseMediaScope(text) ||
         falseToolScope.findAll(text).any { m ->
             val before = text.substring(
                 maxOf(0, m.range.first - 12), m.range.first)
@@ -445,9 +475,11 @@ object FakeToolCallGuard {
                 .none { it in before }
         }
 
-    fun replacementFor(text: String): String =
-        if (hasFalseToolScope(text)) falseToolScopeReplacement
-        else replacement
+    fun replacementFor(text: String): String = when {
+        hasFalseMediaScope(text) -> falseMediaScopeReplacement
+        hasFalseToolScope(text) -> falseToolScopeReplacement
+        else -> replacement
+    }
 
     /** 去零宽+全部空白后的紧凑形，只用于认仿冒标注。 */
     private fun compact(text: String): String =
@@ -499,6 +531,10 @@ object FakeToolCallGuard {
         // 口语完成式：搞定了/办好了/删除完毕/文件都删了/
         // 全部清理完了/删干净了——没调工具说这些同样是假报
         "(搞定|办好|弄好|处理好|办完|弄完|处理完)(了|啦)|" +
+        // 生图/视频假完成：没调 generate_image/video 说图好了
+        "(已|已经)(为您|为你|帮您|帮你)?生成[^。！？\\n]{0,16}" +
+        "(图片|图|视频|壁纸|插画)|" +
+        "(图片|图|视频|壁纸)(已|已经)?(生成好了|生成完成|做好了|画好了)|" +
         "(删除|清理|清除|发送|打开|保存|设置|移动|复制|下载|" +
         "安装|卸载|关闭)(完毕|完成)|" +
         "(都|全都|全部)(删|清理|清除|打开|关)(了|完了|好了|掉)|" +
@@ -510,7 +546,8 @@ object FakeToolCallGuard {
         "移动", "复制", "保存", "新建", "创建", "提醒", "设置",
         "关闭", "关掉", "启动", "拨", "下载", "安装", "卸载",
         "改", "写", "记", "全部", "都办", "办好", "搞定",
-        "处理", "弄好", "办完")
+        "处理", "弄好", "办完", "生图", "生成图片", "生成视频",
+        "画", "来个", "来一张")
 
     /** 正文里有没有「已办成」式声称（逐个匹配核上下文）。 */
     fun containsCompletionClaim(text: String, userText: String = ""):
@@ -582,8 +619,23 @@ object FakeToolCallGuard {
             ("工具" in text || "请稍等" in text)
     }
 
+    /** 模型整条只回系统停止标记：不是正常回答（真停止由系统写，不经模型）。 */
+    fun isStopOnlyReply(text: String): Boolean =
+        text.trim().trim('。', '！', '!', '…') in
+            setOf("已停止", "（已停止）", "(已停止)")
+
     /** 发给模型前清洗旧助手回复，断掉假调用的模仿链。 */
     fun sanitizeAssistantHistory(text: String): String {
+        // 系统停止标记不能原样喂回模型：弱模型（如 glm-4-flash）会
+        // 照着学，之后每句都只回「已停止」且越学越像（2026-12-17
+        // 真机截图：问在吗/??/? 全回已停止、过程却显示回复生成完成）。
+        // 整条只有停止标记换中性说法；半截回复只剥尾巴标记留正文。
+        if (isStopOnlyReply(text)) return "（上一条没有回复完。）"
+        val noStopMark = text
+            .replace(Regex("\\n?（已停止）\\s*$"), "")
+            .replace(Regex("\\n?（你中途补充，已合并处理）\\s*$"), "")
+            .trim()
+        if (noStopMark != text.trim()) return sanitizeAssistantHistory(noStopMark)
         // 真直达结果的标注也剥掉再喂模型：标注格式留在历史里，
         // 模型会照着仿冒假报完成。剥标注保留正文；但无来源的
         // 「已删除 N 个」式正文降级未核实，不替它担保（真结果

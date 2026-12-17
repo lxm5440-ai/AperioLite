@@ -185,6 +185,15 @@ class SentenceSpeaker(ctx: Context) {
         val lang = try {
             engine.setLanguage(Locale.CHINA)
         } catch (_: Exception) { TextToSpeech.LANG_NOT_SUPPORTED }
+        // 朗读语速/音调（朗读设置工具写的，默认 1.0）
+        runCatching {
+            val sp = appCtx.getSharedPreferences(
+                "lite", Context.MODE_PRIVATE)
+            engine.setSpeechRate(
+                sp.getFloat("ap1_tts_rate", 1f).coerceIn(0.5f, 2f))
+            engine.setPitch(
+                sp.getFloat("ap1_tts_pitch", 1f).coerceIn(0.5f, 2f))
+        }
         // 本机没有中文语音包就不假装能读，界面只看文字
         if (lang == TextToSpeech.LANG_MISSING_DATA ||
             lang == TextToSpeech.LANG_NOT_SUPPORTED) {

@@ -81,19 +81,63 @@ internal fun isNaturalTranslate(head: String): Boolean {
             .none { it in s }
 }
 
-/** 「画猫」「画个猫」「画一只猫」；画画/画家/画展/画面等不算。 */
+/** 「画猫」「画个猫」「画一只猫」；画画/画家/画展/画面等不算。
+ *  口语说法也要直达（2026-12-17 真机：看图模型没带工具清单，
+ *  用户说「来个蜡笔小新带墨镜啊」没命中触发词，模型把描述词
+ *  当回复假装生成）：「生成一张猫的图片」「来一张壁纸 山水」
+ *  「来个蜡笔小新带墨镜」都算；「来个笑话/来个电话」这类
+ *  没视觉对象的日常话不算，免得误触发生图扣费确认。 */
 internal fun isNaturalDraw(head: String): Boolean {
-    val s = head.trim()
-    if (!s.startsWith("画")) return false
-    if (listOf("画画", "画家", "画展", "画面", "画笔", "画框",
-            "画布", "画质", "画风", "画像", "画册", "画廊", "画重点",
-            "画圈", "画线", "画叉", "画勾", "画饼", "画蛇",
-            "画图软件", "画蛇添足").any { s.startsWith(it) })
+    var s = head.trim()
+    for (p in listOf("给我", "帮我", "请帮我", "麻烦你", "请")) {
+        if (s.startsWith(p)) { s = s.removePrefix(p).trim(); break }
+    }
+    if (s.isEmpty() || s.length > 80) return false
+    if (listOf("怎么", "为什么", "如何", "能不能", "教程", "吗",
+            "区别", "原理").any { it in s }) return false
+    if (s.startsWith("画")) {
+        if (listOf("画画", "画家", "画展", "画面", "画笔", "画框",
+                "画布", "画质", "画风", "画像", "画册", "画廊",
+                "画重点", "画圈", "画线", "画叉", "画勾", "画饼",
+                "画蛇", "画图软件", "画蛇添足")
+                .any { s.startsWith(it) }) return false
+        val rest = s.removePrefix("画").trim()
+        return rest.isNotEmpty() && rest.length <= 60
+    }
+    // 生成/做/来/整 + 量词 + 视觉名词：「生成一张图」「来张壁纸」
+    if (Regex("^(生成|做|来|整|出)(一[张幅个]|张|幅|个)?" +
+            "(图片|图画|插画|壁纸|海报|头像|照片|图)")
+            .containsMatchIn(s)) return true
+    // 动词 + 主体 + 的图片/的图/壁纸：「生成一张猫的图片」
+    if (Regex("^(生成|做|来|整|画)(一[张幅个]|张|幅|个)?.+" +
+            "(的图片|的图|的壁纸|的插画|的海报|的头像)[啊吧。！!]?$")
+            .matches(s)) return true
+    // 来个 + 主体 + 视觉修饰：「来个蜡笔小新带墨镜啊」
+    // 只认带/戴/穿/拿着/站在/坐在等画面修饰，日常「来个笑话」不进
+    if (Regex("^来(一)?个?.{1,30}" +
+            "(带|戴|穿|拿着|抱着|站在|坐在|躺在|的图片|的图)")
+            .containsMatchIn(s)) return true
+    return false
+}
+
+/** 「生成个视频海边日落」「来一段猫跳舞的视频」「拍个短视频…」；
+ *  「视频会议/看视频」这类日常话不算。 */
+internal fun isNaturalVideo(head: String): Boolean {
+    var s = head.trim()
+    for (p in listOf("给我", "帮我", "请帮我", "麻烦你", "请")) {
+        if (s.startsWith(p)) { s = s.removePrefix(p).trim(); break }
+    }
+    if (s.isEmpty() || s.length > 80) return false
+    if (listOf("怎么", "为什么", "如何", "能不能", "教程", "吗",
+            "区别", "原理", "会议", "通话").any { it in s })
         return false
-    val rest = s.removePrefix("画").trim()
-    return rest.isNotEmpty() && rest.length <= 60 &&
-        listOf("怎么", "为什么", "如何", "能不能", "教程", "吗")
-            .none { it in s }
+    if (Regex("^(生成|做|拍|来|整|出)(一[条段个]|条|段|个)?" +
+            "(短视频|视频|影片|片子)")
+            .containsMatchIn(s)) return true
+    if (Regex("^(生成|做|拍|来|整)(一[条段个]|条|段|个)?.+" +
+            "(的短视频|的视频|的影片)[啊吧。！!]?$").matches(s))
+        return true
+    return false
 }
 
 /**
@@ -227,6 +271,7 @@ private class SimpleTool(
                 .matches(head)
             "translate_text" -> isNaturalTranslate(head)
             "generate_image" -> isNaturalDraw(head)
+            "generate_video" -> isNaturalVideo(head)
             // 日常误触发防护：打卡/下一首/拍照只认明确指令形状，
             // 「打卡上班了」「下一首歌叫什么」「拍照技巧」不触发
             "habit_check" -> head.startsWith("看打卡") ||
@@ -357,16 +402,17 @@ private fun navigationDest(text: String): String {
 /** 生成图片/视频的描述词：剥掉触发说法，剩下真描述。
  *  「帮我画只猫」「生成一张猫的图片」「拍个视频海边日落」都要剥得对，
  *  量词留给描述（画一只猫→一只猫），版式词（竖版壁纸）保留给参数解析。 */
-private fun mediaGenPrompt(text: String, video: Boolean): String {
+internal fun mediaGenPrompt(text: String, video: Boolean): String {
     var s = text.trim()
-    for (p in listOf("请帮我", "帮我", "麻烦你", "麻烦", "请")) {
+    for (p in listOf("请帮我", "给我", "帮我", "麻烦你", "麻烦", "请")) {
         if (s.startsWith(p)) { s = s.removePrefix(p).trim(); break }
     }
     val noun = if (video) "(?:短视频|视频|影片|片子)"
-        else "(?:图片|图画|画|图)"
-    val verb = if (video) "(?:生成|做|拍|来|生)"
-        else "(?:生成|做|画|来|生)"
-    // 动词 + 可选量词 + 可选名词：生成一张图片/画一张/做个视频/拍一段
+        else "(?:图片|图画|插画|照片|画|图)"
+    val verb = if (video) "(?:生成|做|拍|来|整|出|生)"
+        else "(?:生成|做|画|来|整|出|生)"
+    // 动词 + 可选量词 + 可选名词：生成一张图片/画一张/做个视频/
+    // 来个蜡笔小新（名词不在紧后面时只剥动词+量词，主体留下）
     val head = Regex("^" + verb +
         "(?:一[张幅个条段]|个|张|幅|条|段)?" + noun + "?")
     val m = head.find(s)
@@ -375,8 +421,17 @@ private fun mediaGenPrompt(text: String, video: Boolean): String {
         // 只剥触发词时剩下的就是描述；剥完为空说明用户没说画什么
         s = rest
     }
-    return s.trim('：', ':', '，', ',', ' ')
-        .trimEnd('。', '！', '？', '.', '!', '?').take(1000)
+    s = s.trim('：', ':', '，', ',', ' ')
+        .trimEnd('。', '！', '？', '.', '!', '?', '啊', '吧', '呀')
+    // 「猫的图片/海边日落的视频」尾巴名词不是描述的一部分
+    for (tail in if (video) listOf("的短视频", "的视频", "的影片")
+        else listOf("的图片", "的图", "的壁纸", "的插画",
+            "的海报", "的头像")) {
+        if (s.endsWith(tail) && s.length > tail.length) {
+            s = s.removeSuffix(tail).trim(); break
+        }
+    }
+    return s.take(1000)
 }
 
 
@@ -1598,7 +1653,7 @@ object BuiltinPlugins {
             pack("files", "文件管理", listOf(
                 SimpleTool("找文件", "find_file",
                     "在手机存储里按名字或类型找文件，如找 apk 安装包、找文件 名字、最近下载",
-                    listOf("找文件", "下载目录有什么", "最近下载"), Risk.SAFE) { _, t ->
+                    listOf("找文件", "下载目录有什么", "最近下载"), Risk.SAFE) { ctx, t ->
                     // 类型词：说 apk/安装包就按扩展名找全机，不只下载目录顶层
                     val lower = t.lowercase()
                     val ext = when {
@@ -1624,7 +1679,7 @@ object BuiltinPlugins {
                                 ScanResult(emptyList(), false, false)
                             else ScanResult(
                                 kids.filter { it.isFile }, false, true)
-                        } else scanStorage(root,
+                        } else discoverFiles(ctx, root,
                             if (ext.isNotEmpty()) setOf(ext) else emptySet(),
                             kw)
                         val sorted = r.files.sortedByDescending {
@@ -1642,7 +1697,7 @@ object BuiltinPlugins {
                                 (if (ext.isEmpty() && kw.isEmpty())
                                     "下载目录里没有文件"
                                 else "手机存储里没找到" + label +
-                                    "（隐藏目录和应用私有目录没扫）"))
+                                    "（应用私有目录没扫）"))
                         } else ToolResult(true,
                             (if (r.truncated) "已扫到的有 " else "找到 ") +
                                 sorted.size + " 个" + label +
@@ -1718,8 +1773,8 @@ object BuiltinPlugins {
                 SimpleTool("读文件", "read_file",
                     "读取手机存储里一个文本文件的内容，如读文件 报告.txt、读文件 /Download/a.txt",
                     listOf("读文件", "读取文件", "查看文件内容", "看文件内容"),
-                    Risk.SAFE) { _, t ->
-                    val scan = locateFileScan(t)
+                    Risk.SAFE) { ctx, t ->
+                    val scan = locateFileScan(t, ctx)
                     val f = scan.files.firstOrNull()
                     if (ambiguousLocateText(scan) != null)
                         ToolResult(false, ambiguousLocateText(scan)!!)
@@ -1816,7 +1871,7 @@ object BuiltinPlugins {
                     "移动或重命名手机存储里的文件，如把 a.txt 移动到下载目录、" +
                         "移动文件 /Download/a.txt 到 /Documents/",
                     listOf("移动文件", "移走文件")) { ctx, t ->
-                    val scan = locateFileScan(t)
+                    val scan = locateFileScan(t, ctx)
                     val src = scan.files.firstOrNull()
                     val destDir = pathsInText(t).mapNotNull {
                         resolveStoragePath(it) }
@@ -1875,8 +1930,8 @@ object BuiltinPlugins {
                 },
                 SimpleTool("复制文件", "copy_file",
                     "复制手机存储里的文件到另一个目录，如把 a.txt 复制到下载目录",
-                    listOf("复制文件", "拷贝文件")) { _, t ->
-                    val scan = locateFileScan(t)
+                    listOf("复制文件", "拷贝文件")) { ctx, t ->
+                    val scan = locateFileScan(t, ctx)
                     val src = scan.files.firstOrNull()
                     val destDir = pathsInText(t).mapNotNull {
                         resolveStoragePath(it) }
@@ -1950,8 +2005,8 @@ object BuiltinPlugins {
                 },
                 SimpleTool("文件信息", "file_info",
                     "查手机存储里一个文件的大小、修改时间，如文件信息 报告.pdf",
-                    listOf("文件信息", "查看文件信息"), Risk.SAFE) { _, t ->
-                    val scan = locateFileScan(t)
+                    listOf("文件信息", "查看文件信息"), Risk.SAFE) { ctx, t ->
+                    val scan = locateFileScan(t, ctx)
                     val f = scan.files.firstOrNull() ?: pathsInText(t)
                         .firstNotNullOfOrNull { resolveStoragePath(it) }
                     if (ambiguousLocateText(scan) != null)
@@ -2675,10 +2730,15 @@ object BuiltinPlugins {
             })),
             pack("mediagen", "生成图片视频", listOf(
                 SimpleTool("生成图片", "generate_image",
-                    "按已配模型能力生成图片，显示在对话里并存相册（确认后，可能扣额度）",
-                    listOf("生成图片", "生成一张图", "生成图", "画一张", "画一幅",
-                        "画一个", "画一只", "画只", "画个", "帮我画", "生图",
-                        "做一张图", "做张图", "来一张图", "生成壁纸", "画壁纸"),
+                    "真生成图片并显示在对话里、存相册。用户要画图/生图/" +
+                        "来一张图/壁纸/插画时必须调用本工具，不要只回描述词、" +
+                        "不要说没有生图工具（确认后执行，可能扣额度）",
+                    listOf("生成图片", "生成一张图", "生成一张", "生成图",
+                        "画一张", "画一幅", "画张", "画一个", "画一只",
+                        "画只", "画个", "帮我画", "给我画", "生图",
+                        "做一张图", "做张图", "来一张图", "来张图",
+                        "来个图", "整一张图", "生成壁纸", "画壁纸",
+                        "生成插画", "生成海报", "生成头像"),
                     describeFn = { t ->
                         val prompt = mediaGenPrompt(t, false)
                         val route = com.xlm.aperiolite.core.MediaGen
@@ -2701,9 +2761,14 @@ object BuiltinPlugins {
                         .let { ToolResult(it.ok, it.text) }
                 },
                 SimpleTool("生成视频", "generate_video",
-                    "按已配模型能力生成视频存相册（确认后，可能扣额度；可停可续）",
-                    listOf("生成视频", "生成一段视频", "生成短视频", "做个视频",
-                        "做一段视频", "做条视频", "拍个视频", "拍一段视频",
+                    "真生成视频并存相册。用户要生成/拍一段视频时必须" +
+                        "调用本工具，不要说视频工具没挂进来/没有视频工具" +
+                        "（确认后执行，可能扣额度；可停可续）",
+                    listOf("生成视频", "生成一段视频", "生成个视频",
+                        "生成短视频", "做个视频", "做一段视频",
+                        "做条视频", "做个短视频", "拍个视频",
+                        "拍一段视频", "拍个短视频", "来个视频",
+                        "来一段视频", "来条视频", "整一段视频",
                         "生视频"),
                     describeFn = { t ->
                         val prompt = mediaGenPrompt(t, true)
@@ -5016,7 +5081,8 @@ object BuiltinPlugins {
                     ToolResult(ok, out)
                 } })),
         ) + FileOfficeTools.packs() + BrowserAutomationTools.packs() +
-            WorkflowTools.packs() + PluginFileIo.packs()
+            WorkflowTools.packs() + PluginFileIo.packs() +
+            Ap1PackTools.packs() + Ap1CoreTools.packs()
         // 插件清单里给一句"这样说",用户不用猜触发词
         val examples = mapOf(
             "daily" to "这样说：现在几点 / 你有什么功能", "web" to "这样说：搜索新闻 / 搜一下…",
