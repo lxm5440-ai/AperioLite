@@ -12,6 +12,7 @@ import androidx.core.app.NotificationCompat
 import com.xlm.aperiolite.core.AppExecutors
 import com.xlm.aperiolite.core.AppLog
 import com.xlm.aperiolite.core.ChannelPolicy
+import com.xlm.aperiolite.core.onceFinisher
 import com.xlm.aperiolite.core.Stop
 import com.xlm.aperiolite.data.RestoreGate
 import com.xlm.aperiolite.data.Store
@@ -1453,7 +1454,7 @@ class ReminderBootReceiver : BroadcastReceiver() {
             action != Intent.ACTION_MY_PACKAGE_REPLACED &&
             action != "android.intent.action.QUICKBOOT_POWERON") return
         val app = ctx.applicationContext
-        val pending = goAsync()
+        val finisher = goAsync().onceFinisher()
         AppExecutors.launch("reminder-boot") {
             try {
                 ReminderStore.rescheduleAll(app)
@@ -1461,7 +1462,7 @@ class ReminderBootReceiver : BroadcastReceiver() {
                 AppLog.log("提醒", "开机恢复失败：" +
                     e.javaClass.simpleName)
             } finally {
-                runCatching { pending.finish() }
+                finisher.finish()
             }
         }
     }

@@ -564,14 +564,15 @@ class PermissionBootReceiver : BroadcastReceiver() {
         if (action != Intent.ACTION_BOOT_COMPLETED &&
             action != Intent.ACTION_MY_PACKAGE_REPLACED &&
             action != "android.intent.action.QUICKBOOT_POWERON") return
-        val pending = goAsync()
-        // 开机/覆盖安装是自动路径：守护关着不跑、敏感权限不静默补
+        // 只放行一次：回调与兜底超时谁先到谁 finish，后到的是空操作。
+        // 以前两边各 finish 一次（兜底还排 20 秒、越过系统广播超时），
+        // 第二次在系统 queued-work 线程抛 Broadcast already finished
+        // 直接崩进程，runCatching 兜不住异步抛的那次。
+        val finisher = goAsync().onceFinisher()
+        // 开机/覆盖安装是自动路径：守护关着不跑、敏感权限不静默补。
+        // 检测拖过 8 秒兜底先放行广播，检测在共享池里继续跑完。
         PermissionGuard.checkAsync(context, force = true, manual = false) {
-            runCatching { pending.finish() }
+            finisher.finish()
         }
-        // 守护关着时 checkAsync 不回调，兜底放行，免得广播挂住
-        Handler(Looper.getMainLooper()).postDelayed({
-            runCatching { pending.finish() }
-        }, 20_000)
     }
 }

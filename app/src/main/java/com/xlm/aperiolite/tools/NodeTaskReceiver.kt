@@ -3,6 +3,7 @@ package com.xlm.aperiolite.tools
 import com.xlm.aperiolite.core.AppExecutors
 import com.xlm.aperiolite.core.AppLog
 import com.xlm.aperiolite.core.SharedHttp
+import com.xlm.aperiolite.core.onceFinisher
 
 import android.content.BroadcastReceiver
 import android.content.Context
@@ -19,7 +20,9 @@ import java.util.concurrent.TimeUnit
 class NodeTaskReceiver : BroadcastReceiver() {
     override fun onReceive(ctx: Context, intent: Intent) {
         val cmd = intent.getStringExtra("cmd")?.take(500) ?: return
-        val pending = goAsync()
+        // 网络最长等 30 秒，远超广播超时：8 秒兜底先放行，
+        // 发送在共享池里继续，不等系统先 finish 再崩第二次
+        val finisher = goAsync().onceFinisher()
         AppExecutors.launch("node-task") {
             try {
                 val store = Store(ctx)
@@ -49,7 +52,7 @@ class NodeTaskReceiver : BroadcastReceiver() {
                 AppLog.log("节点任务", "发送失败：" +
                     e.javaClass.simpleName)
             } finally {
-                pending.finish()
+                finisher.finish()
             }
         }
     }

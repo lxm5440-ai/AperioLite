@@ -16,6 +16,7 @@ import com.xlm.aperiolite.core.Plugin
 import com.xlm.aperiolite.core.PluginManifest
 import com.xlm.aperiolite.core.DirectRouter
 import com.xlm.aperiolite.core.PluginRegistry
+import com.xlm.aperiolite.core.onceFinisher
 import com.xlm.aperiolite.core.Stop
 import com.xlm.aperiolite.data.Store
 import org.json.JSONArray
@@ -1424,7 +1425,7 @@ class WorkflowReceiver : BroadcastReceiver() {
         val token = intent.getStringExtra("token") ?: return
         val app = ctx.applicationContext
         if (token != WorkflowPlanStore.load(app).token) return
-        val pending = goAsync()
+        val finisher = goAsync().onceFinisher()
         AppExecutors.launch("workflow-receiver") {
             try {
                 WorkflowTools.claimAndRun(app, id, scheduledAt, manual = false)
@@ -1432,7 +1433,7 @@ class WorkflowReceiver : BroadcastReceiver() {
                 AppLog.log("工作流", "定时触发执行失败：" +
                     e.javaClass.simpleName)
             } finally {
-                runCatching { pending.finish() }
+                finisher.finish()
             }
         }
     }
@@ -1457,7 +1458,7 @@ class WorkflowBootReceiver : BroadcastReceiver() {
             action != Intent.ACTION_MY_PACKAGE_REPLACED &&
             action != "android.intent.action.QUICKBOOT_POWERON") return
         val app = ctx.applicationContext
-        val pending = goAsync()
+        val finisher = goAsync().onceFinisher()
         AppExecutors.launch("workflow-boot") {
             try {
                 WorkflowTools.rescheduleAllBlocking(app)
@@ -1465,7 +1466,7 @@ class WorkflowBootReceiver : BroadcastReceiver() {
                 AppLog.log("工作流", "开机恢复排期失败：" +
                     e.javaClass.simpleName)
             } finally {
-                runCatching { pending.finish() }
+                finisher.finish()
             }
         }
     }
