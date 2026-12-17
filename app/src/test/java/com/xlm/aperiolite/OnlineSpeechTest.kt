@@ -29,6 +29,18 @@ class OnlineSpeechTest {
             SpeechRecognizer.ERROR_INSUFFICIENT_PERMISSIONS))
     }
 
+    @Test fun languageErrorsAreEngineFaultNotUserFault() {
+        // 12=语言不支持、13=语言包不可用
+        assertTrue(VoiceInput.isLanguageError(12))
+        assertTrue(VoiceInput.isLanguageError(13))
+        assertFalse(VoiceInput.isLanguageError(
+            SpeechRecognizer.ERROR_NO_MATCH))
+        assertFalse(VoiceInput.isOnlineError(12))
+        // 通话退避与联网类同档，下一轮已换引擎不连环失败
+        assertEquals(3000L, VoiceInput.callRelistenDelayMs(12, 1))
+        assertEquals(10_000L, VoiceInput.callRelistenDelayMs(13, 9))
+    }
+
     @Test fun callRelistenBackoffLongerForOnlineErrors() {
         val net = SpeechRecognizer.ERROR_NETWORK
         assertEquals(3000L, VoiceInput.callRelistenDelayMs(net, 1))

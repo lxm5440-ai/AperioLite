@@ -11,8 +11,11 @@ package com.xlm.aperiolite.voice
  * - 删除「小二」「小儿」，单个「欧/鸥」不再算唤醒。
  */
 object WakeWordMatcher {
-    // 原字及识别合并写法（小欧欧/小欧儿多半是「小欧小欧」被识别粘连）
-    private val exact = listOf("小欧欧", "小欧儿", "小欧")
+    // 原字及识别合并写法（小欧欧/小欧儿多半是「小欧小欧」被识别粘连）；
+    // 「小欧同学」长形排前面整段吃掉，不然剥前缀只吃「小欧」，
+    // 剩下的「同学打开微信」会被当指令发出去（外部方案此点可取，
+    // 但只认句首，不学它句中子串命中）
+    private val exact = listOf("小欧同学", "小欧欧", "小欧儿", "小欧")
     // 同音字：只在连说两遍时认
     private val homophones = listOf(
         "小鸥", "小偶", "小哦", "小喔", "晓欧", "晓鸥", "小优", "小由")
@@ -21,7 +24,7 @@ object WakeWordMatcher {
     private fun clean(heard: String): String = heard
         // 识别偶尔把「欧」出成拉丁字母 O，按原字处理
         .replace("小O", "小欧").replace("小o", "小欧")
-        .replace(Regex("[\\s，。！？、,.!?~～]"), "")
+        .replace(Regex("[\\s，。！？、,.!?~～；：;:\"'“”‘’]"), "")
 
     /** 从句首连续吃掉唤醒词，返回 (吃掉几个, 其中是否含原字, 剩余文本)。
      *  两遍之间夹语气词（「小欧啊小欧」）也连续吃掉，不把第二遍
@@ -74,7 +77,8 @@ object WakeWordMatcher {
         while (true) {
             val t = text.trimStart(
                 ' ', '\t', '\n', '，', '。', '！', '？', '、',
-                ',', '.', '!', '?', '~', '～', '：', ':', '；', ';')
+                ',', '.', '!', '?', '~', '～', '：', ':', '；', ';',
+                '"', '\'', '“', '”', '‘', '’')
             text = if (t.isNotEmpty() && t[0] in "嗯啊喂嘿") t.drop(1) else t
             if (text == t) break
         }
@@ -92,7 +96,7 @@ object WakeWordMatcher {
                 if (text.startsWith(tail) &&
                     all.none { text.startsWith("小欧$it") }) {
                     return text.removePrefix(tail)
-                        .trimStart(' ', '，', '。', '！', '？', '、', ',', '.', '!', '?')
+                        .trimStart(' ', '，', '。', '！', '？', '、', ',', '.', '!', '?', '；', ';', '：', ':', '"', '\'', '“', '”', '‘', '’')
                         .trim()
                 }
             }
@@ -101,12 +105,14 @@ object WakeWordMatcher {
         while (stripped < 2) {
             val hit = all.firstOrNull { text.startsWith(it) } ?: break
             text = text.removePrefix(hit)
-                .trimStart(' ', '，', '。', '！', '？', '、', ',', '.', '!', '?', '~', '～')
+                .trimStart(' ', '，', '。', '！', '？', '、', ',', '.', '!', '?', '~', '～',
+                    '；', ';', '：', ':', '"', '\'', '“', '”', '‘', '’')
             stripped++
             if (stripped == 1) {
                 while (text.isNotEmpty() && text[0] in "嗯啊喂嘿") {
                     text = text.drop(1).trimStart(
-                        ' ', '，', '。', '！', '？', '、', ',', '.', '!', '?', '~', '～')
+                        ' ', '，', '。', '！', '？', '、', ',', '.', '!', '?', '~', '～',
+                        '；', ';', '：', ':', '"', '\'', '“', '”', '‘', '’')
                 }
             }
         }

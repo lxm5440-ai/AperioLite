@@ -393,6 +393,9 @@ class FloatingDotService : Service() {
                 mode = Mode.EDGE
                 applyModeVisuals()
                 refreshStatus()
+                // 预建取消区/圈选提示窗并藏好，拖动中不建窗
+                showCancelZone(); hideCancelZone()
+                updateCircleHint(true); hideCircleHint()
             }
             .isSuccess
     }
@@ -564,12 +567,13 @@ class FloatingDotService : Service() {
             setPadding(0, dp(8), 0, 0)
         }
         circleRow.addView(actionButton("◎ 圈选翻译/搜索") {
-            // 先收回贴边，免得小窗被截进圈选画面
-            showEdge(animated = true)
-            handler.postDelayed({
-                val (ok, msg) = CircleTranslateService.start(this)
-                if (!ok) { showPanel(); setBody(msg) }
-            }, 450)
+            // 瞬间贴边+立刻进圈选：旧版等 450ms 动画再等截屏
+            // 180ms，点了半秒多没反应；贴边一帧就落位，
+            // fastCapture 只等一帧截，不把小窗截进去
+            showEdge(animated = false)
+            val (ok, msg) = CircleTranslateService.start(this,
+                fastCapture = true)
+            if (!ok) { showPanel(); setBody(msg) }
         }, LinearLayout.LayoutParams(
             LinearLayout.LayoutParams.MATCH_PARENT, dp(38)))
         box.addView(circleRow)
@@ -1348,7 +1352,7 @@ class FloatingDotService : Service() {
                 MotionEvent.ACTION_MOVE -> {
                     val dx = e.rawX - downRawX
                     val dy = e.rawY - downRawY
-                    if (abs(dx) + abs(dy) > dp(7)) {
+                    if (abs(dx) + abs(dy) > dp(5)) { // 阈值小一点，光点早点跟手
                         if (!moved) {
                             moved = true
                             handler.removeCallbacks(longPress)
@@ -1420,8 +1424,18 @@ class FloatingDotService : Service() {
     }
 
     // ---------- 底部取消区 ----------
+    /** 取消区/圈选提示窗建一次常驻复用、只切可见性：
+     *  拖动中 addView/removeView 建窗拆窗正是拖动发涩的一截。 */
     private fun showCancelZone() {
-        if (cancelZone != null) return
+        cancelZone?.let { view ->
+            cancelParams?.let { lp ->
+                lp.x = (screenW - lp.width) / 2
+                lp.y = screenH - lp.height - dp(28)
+                runCatching { wm?.updateViewLayout(view, lp) }
+            }
+            view.visibility = View.VISIBLE
+            return
+        }
         val manager = wm ?: return
         val size = dp(76)
         val view = TextView(this).apply {
@@ -1487,16 +1501,15 @@ class FloatingDotService : Service() {
 
     private fun hideCancelZone() {
         lastCancelActive = null
-        cancelZone?.let { runCatching { wm?.removeView(it) } }
-        cancelZone = null
-        cancelParams = null
+        // 只藏不拆，下次拖动直接显示；服务销毁时才真 remove
+        cancelZone?.visibility = View.INVISIBLE
     }
 
     // ---------- 拖到屏幕中：松手自动圈选 ----------
     /** 拖进中间区域时顶部出提示，拖出/松手就消失，不挡手指。 */
     private fun updateCircleHint(show: Boolean) {
         if (!show) { hideCircleHint(); return }
-        if (circleHint != null) return
+        circleHint?.let { it.visibility = View.VISIBLE; return }
         val manager = wm ?: return
         val view = TextView(this).apply {
             text = "◎ 松手圈选"
@@ -1529,22 +1542,22 @@ class FloatingDotService : Service() {
     }
 
     private fun hideCircleHint() {
-        circleHint?.let { runCatching { wm?.removeView(it) } }
-        circleHint = null
+        if (circleHint?.visibility == View.VISIBLE)
+            circleHint?.visibility = View.INVISIBLE
     }
 
-    /** 中间松手：先收回贴边免得光点被截进画面，再进圈选；
-     *  进不去（没悬浮窗权限等）明说，不假装开了。 */
+    /** 中间松手：瞬间贴边免得光点被截进画面，立刻进圈选；
+     *  进不去（没悬浮窗权限等）明说，不假装开了。
+     *  旧版先播 240ms 贴边动画又固定等 450ms、截屏前再等
+     *  180ms，松手到出圈选层光等就 630ms，是反应慢的主因。 */
     private fun startCircleFromDrop(lp: WindowManager.LayoutParams) {
         sideRight = lp.x + lp.width / 2 >= screenW / 2
         anchorY = clampY(lp.y, edgeH)
         saveAnchor()
-        showEdge(animated = true)
-        handler.postDelayed({
-            if (destroyed) return@postDelayed
-            val (ok, msg) = CircleTranslateService.start(this)
-            if (!ok) { showPanel(); setBody(msg) }
-        }, 450)
+        showEdge(animated = false)
+        val (ok, msg) = CircleTranslateService.start(this,
+            fastCapture = true)
+        if (!ok) { showPanel(); setBody(msg) }
     }
 
     /** 拖到取消区松手：隐藏光点，发通知，点通知或去设置可重新开启。 */
@@ -2726,8 +2739,10 @@ class FloatingDotService : Service() {
         stopListening()
         recognizer?.destroy()
         recognizer = null; recognizerEngine = null
-        hideCancelZone()
-        hideCircleHint()
+        cancelZone?.let { runCatching { wm?.removeView(it) } }
+        cancelZone = null; cancelParams = null
+        circleHint?.let { runCatching { wm?.removeView(it) } }
+        circleHint = null
         root?.let { runCatching { wm?.removeView(it) } }
         root = null
         orb = null

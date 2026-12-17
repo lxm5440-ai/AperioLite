@@ -156,36 +156,52 @@ object WakeVad {
     class Window(private val triggerScore: Double = 2.2) {
         var score = 0.0
             private set
-        // 本轮攒分里出现过的高质量人声帧（p>=0.50）。快触发要求至少
-        // 一帧真像人声；全是被封顶的弱帧则走长线，避免持续轰鸣
-        // 100ms 就启动确认识别，也避免真人声特征偏科时永远不触发。
+        // 本轮攒分里出现过的高质量人声帧。快触发要求至少一帧真像
+        // 人声；全是被封顶的弱帧则走长线，避免持续轰鸣 100ms 就
+        // 启动确认识别，也避免真人声特征偏科时永远不触发。
+        // p 在 0.50~0.70 的帧只有真响过门限（loud）才算高质量：
+        // 环境稳态噪声（风扇/街道/电流声）rms 没到门限、特征又
+        // 凑得出 p≈0.52 时，旧版每帧都算强帧，60ms 就启动一轮
+        // 联网确认识别，失败回来再启动——麦克风/提示音连环响。
         private var strongFrames = 0
+        // 本轮真响过门限的帧数：弱线触发也要求至少两帧真响过，
+        // 没响过门限的稳态环境声攒再久也不进确认识别；
+        // 真人声 rms 帧间起伏大，喊唤醒词总有几帧过门限。
+        private var loudFrames = 0
 
         fun feed(probability: Double, loud: Boolean): Boolean {
+            if (loud && probability >= 0.20) loudFrames++
             score = when {
                 probability >= 0.70 -> {
                     strongFrames++
                     score + if (loud) 1.6 else 1.2
                 }
                 probability >= 0.50 -> {
-                    strongFrames++
+                    if (loud) strongFrames++
                     score + 0.9
                 }
                 probability >= 0.35 -> score + 0.5
                 probability >= 0.20 -> score + 0.18
                 else -> maxOf(0.0, score - 0.35)
             }
-            if (score == 0.0) strongFrames = 0
+            // 分数封顶：环境声攒一晚上也不能攒出天文数字，
+            // 后面一个响动就瞬间触发；封顶后真喊仍是快触发。
+            if (score > WEAK_TRIGGER_SCORE) score = WEAK_TRIGGER_SCORE
+            if (score == 0.0) {
+                strongFrames = 0
+                loudFrames = 0
+            }
             // 快线：约 40~80ms 像人声就进确认，赶在「小欧」说完前
             // 启动识别；弱线：持续够响约 200ms 也进确认兜底，
             // 宁可让第二级识别判一次，也不能待命层直接装聋。
             return (score >= triggerScore && strongFrames >= 1) ||
-                score >= WEAK_TRIGGER_SCORE
+                (score >= WEAK_TRIGGER_SCORE && loudFrames >= 2)
         }
 
         fun reset() {
             score = 0.0
             strongFrames = 0
+            loudFrames = 0
         }
 
         private companion object {

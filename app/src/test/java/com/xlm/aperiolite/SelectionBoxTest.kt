@@ -87,4 +87,57 @@ class SelectionBoxTest {
             viewW = 1080f, viewH = 2400f)
         assertTrue(clamped.left >= 0f)
     }
+
+    // ---- 按圈自适应：小圈小框、长条长条、尾巴不撑框 ----
+
+    private fun adaptive(points: List<Pair<Float, Float>>) =
+        SelectionBoxLogic.adaptive(points, pad = 6f, minW = 52f,
+            minH = 40f, tapW = 180f, tapH = 72f,
+            viewW = 1080f, viewH = 2400f)
+
+    private fun loop(cx: Float, cy: Float, rx: Float, ry: Float,
+                     n: Int = 80): List<Pair<Float, Float>> =
+        (0 until n).map {
+            val a = it * 2 * Math.PI / n
+            (cx + rx * kotlin.math.cos(a)).toFloat() to
+                (cy + ry * kotlin.math.sin(a)).toFloat()
+        }
+
+    @Test fun smallCircleStaysSmall() {
+        // 圈一个词约 90×44 的圈：框跟着圈，不撑到旧版 240×96
+        val box = adaptive(loop(540f, 1200f, 45f, 22f))
+        assertTrue("宽=${box.width}", box.width in 80f..115f)
+        assertTrue("高=${box.height}", box.height in 40f..65f)
+    }
+
+    @Test fun longThinAndTallNarrowKeepAspect() {
+        val wide = adaptive(loop(540f, 1200f, 300f, 30f))
+        assertTrue(wide.width > 560f && wide.height < 90f)
+        val tall = adaptive(loop(540f, 1200f, 40f, 260f))
+        assertTrue(tall.height > 480f && tall.width < 110f)
+    }
+
+    @Test fun entryTailDoesNotStretchBox() {
+        // 起笔从远处拖进来一小截尾巴，框不被尾巴撑大
+        val pts = listOf(60f to 1200f, 180f to 1200f) +
+            loop(540f, 1200f, 120f, 50f)
+        val box = adaptive(pts)
+        assertTrue("左=${box.left}", box.left > 380f)
+        assertTrue(box.width < 300f)
+    }
+
+    @Test fun underlineExpandsOnlyHeight() {
+        // 下划线：宽照线长，高只扩到一行字
+        val pts = (0..40).map { (200f + it * 12f) to 1200f }
+        val box = adaptive(pts)
+        assertTrue(box.width > 460f)
+        assertEquals(40f, box.height, 0.01f)
+    }
+
+    @Test fun tapExpandsAroundPoint() {
+        val box = adaptive(listOf(540f to 1200f, 543f to 1202f))
+        assertEquals(180f, box.width, 0.01f)
+        assertEquals(72f, box.height, 0.01f)
+        assertEquals(541.5f, (box.left + box.right) / 2, 1f)
+    }
 }

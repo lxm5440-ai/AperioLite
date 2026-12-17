@@ -172,6 +172,32 @@ object HostGuard {
      * TOCTOU 窗口：校验与连接两次解析可能不同，彻底防要
      * 在连接层钉 IP，这里先把静态解析到私网的挡住。
      */
+    /**
+     * 198.18.0.0/15 是基准测试段，Clash/Surge 等代理的
+     * fake-ip 模式拿它给公网域名发假地址（默认池
+     * 198.18.0.1/16）：开着代理时 github.com 之类公网域名
+     * 解析出来全是 198.18.x，连接被 TUN 接走按域名转发，
+     * 并不是真打到局域网设备。以前这里把解析结果里的
+     * 198.18 一律判私网，开代理检查更新/读链接/脚本联网/
+     * 成品下载全被自己拦死，还只报「连不上」。域名解析
+     * 结果里这一段放行；网址里直接写 198.18.x 字面量仍由
+     * [isPrivateOrLocalHost] 拦（那是明确冲着这个地址去）。
+     */
+    fun isFakeIpAddress(raw: String): Boolean {
+        val v4 = parseIpv4Loose(
+            raw.trim().lowercase().trim('[', ']').trimEnd('.'))
+            ?: return false
+        val a = (v4 ushr 24).toInt()
+        val b = (v4 ushr 16).toInt() and 0xff
+        return a == 198 && (b == 18 || b == 19)
+    }
+
+    /** 解析出的一组地址里有没有真私网（fake-ip 段不算）。 */
+    fun resolvedSetIsPrivate(addresses: List<String>): Boolean =
+        addresses.any {
+            !isFakeIpAddress(it) && isPrivateOrLocalHost(it)
+        }
+
     fun resolvesToPrivate(host: String): Boolean {
         if (isPrivateOrLocalHost(host)) return true
         val addrs = runCatching {
@@ -179,10 +205,12 @@ object HostGuard {
         }.getOrNull() ?: return true
         if (addrs.isEmpty()) return true
         return addrs.any { a ->
-            a.isLoopbackAddress || a.isSiteLocalAddress ||
-                a.isLinkLocalAddress || a.isMulticastAddress ||
-                a.isAnyLocalAddress ||
-                a.hostAddress?.let { isPrivateOrLocalHost(it) } == true
+            val text = a.hostAddress ?: return@any true
+            !isFakeIpAddress(text) &&
+                (a.isLoopbackAddress || a.isSiteLocalAddress ||
+                    a.isLinkLocalAddress || a.isMulticastAddress ||
+                    a.isAnyLocalAddress ||
+                    isPrivateOrLocalHost(text))
         }
     }
 }

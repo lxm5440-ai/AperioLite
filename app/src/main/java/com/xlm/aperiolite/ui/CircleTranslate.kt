@@ -51,6 +51,8 @@ import com.google.mlkit.vision.text.Text as MlText
 import com.google.mlkit.vision.text.chinese.ChineseTextRecognizerOptions
 import com.xlm.aperiolite.core.AppExecutors
 import com.xlm.aperiolite.core.AppLog
+import com.xlm.aperiolite.core.ChannelHealth
+import com.xlm.aperiolite.core.ChannelHealthLogic
 import com.xlm.aperiolite.core.ChannelPolicy
 import com.xlm.aperiolite.data.HostGuard
 import com.xlm.aperiolite.data.Store
@@ -81,7 +83,12 @@ import java.net.URLEncoder
 class CircleTranslateService : Service() {
     companion object {
         @Volatile var running = false
-        fun start(ctx: Context): Pair<Boolean, String> {
+        const val EXTRA_FAST_CAPTURE = "fast_capture"
+        /** [fastCapture] 光点松手/小窗按钮入口：触发界面已瞬间收起，
+         *  只等一帧就截，不再固定等 180ms；助手/桌面入口界面退下
+         *  需要时间，保持原等待免得把触发界面截进去。 */
+        fun start(ctx: Context, fastCapture: Boolean = false):
+            Pair<Boolean, String> {
             if (Build.VERSION.SDK_INT >= 23 && !Settings.canDrawOverlays(ctx))
                 return false to "悬浮窗没开，圈选层浮不出来：先去设置→权限开启悬浮窗"
             val hasChannel = ChannelPolicy.bestShellChannel() != null ||
@@ -94,7 +101,8 @@ class CircleTranslateService : Service() {
                 !ChannelPolicy.rootEnvironmentPresent(ctx))
                 return false to "这台系统太旧且根/Shizuku 没授权，截不了屏"
             return runCatching {
-                ctx.startService(Intent(ctx, CircleTranslateService::class.java))
+                ctx.startService(Intent(ctx, CircleTranslateService::class.java)
+                    .putExtra(EXTRA_FAST_CAPTURE, fastCapture))
                 true to "圈住文字，翻译或搜索"
             }.getOrElse { false to "圈选翻译启动失败，未打开" }
         }
@@ -121,6 +129,16 @@ class CircleTranslateService : Service() {
     // OCR 预热标记 + 进度提示（识别/翻译/搜索期间顶栏文案动起来，
     // 用户知道在干活不是卡死；忙完自动停，不覆盖最终文案）
     @Volatile private var ocrWarmed = false
+    // 整页 OCR 预跑缓存：圈选层出来后空闲时先识别整屏，
+    // 用户点「整页翻译」直接用，不再点了才等 OCR
+    private var wholeOcrResult: MlText? = null
+    private var wholeOcrScale = 1f
+    private var wholeOcrFor: Bitmap? = null
+    private var wholeOcrInFlight = false
+    private var wholePagePending = false
+    // 智谱地址/密钥本次服务内缓存：分批并行翻译不每批重读配置解密
+    @Volatile private var cachedZhipu: Pair<String, String>? = null
+    private var lastOverlayInvalidateAt = 0L
     private var progressLabel = ""
     private var progressTick = 0
     private val progressRunnable = object : Runnable {
@@ -191,16 +209,41 @@ class CircleTranslateService : Service() {
         if (running) return START_STICKY
         running = true
         wm = getSystemService(WindowManager::class.java)
-        // 截屏成功、圈选层出来后才预热识别器（见 prewarmOcr）：
-        // 截屏失败/取消不白加载；用完随服务销毁释放，不常驻
-        // 稍等触发界面（悬浮小窗/助手层）退下再截，免得把自己截进去；
-        // 180ms 足够小窗收起，比原来 380ms 快一截
-        main.postDelayed({ capture() }, 180)
+        // OCR 预热与截屏并行：模型加载不占松手到出层的时间，
+        // 用户圈完直接识别；用完随服务销毁释放，不常驻
+        prewarmOcr()
+        // 光点入口已瞬间贴边，只等一帧（40ms）让窗口更新落到
+        // 画面上就截；其它入口等触发界面退下（180ms）免得截进自己。
+        // 以前光点还要先等 450ms 动画+180ms，松手半秒多没反应
+        val fast = intent?.getBooleanExtra(EXTRA_FAST_CAPTURE, false) == true
+        main.postDelayed({ capture() }, if (fast) 40L else 180L)
         return START_STICKY
     }
 
+    /**
+     * 截屏择快：无障碍截图是系统直出位图，不起 su 进程、不编解
+     * PNG，通常比根/Shizuku 的 screencap 快一截，圈选优先走它；
+     * 它刚失败过（冷却期）且有 shell 通道时先走 shell。
+     * 任一通道失败自动退另一条，不因为择快把截屏弄没。
+     * 成败记 ChannelHealth，与通话看屏共用同一份记忆。
+     */
     private fun capture() {
-        // 通道择优：根 → Shizuku 先截（后台线程），都没有/失败才无障碍截
+        val a11y = ApAccessibilityService.instance
+        val a11yUsable = a11y != null && Build.VERSION.SDK_INT >= 30
+        val shellUsable = ChannelPolicy.bestShellChannel() != null ||
+            ChannelPolicy.rootEnvironmentPresent(this)
+        val now = System.currentTimeMillis()
+        val a11yCooling = ChannelHealthLogic.shouldSkip(
+            ChannelHealth.lastFailAt(this, "shot_a11y"),
+            ChannelHealth.lastOkAt(this, "shot_a11y"), now)
+        if (a11yUsable && !(a11yCooling && shellUsable)) {
+            captureByAccessibility(fallbackToShell = shellUsable)
+        } else {
+            captureByShell(fallbackToA11y = a11yUsable)
+        }
+    }
+
+    private fun captureByShell(fallbackToA11y: Boolean) {
         AppExecutors.launch("circle-capture") {
           try {
             if (ChannelPolicy.bestShellChannel() == null &&
@@ -211,27 +254,44 @@ class CircleTranslateService : Service() {
                 runCatching { BitmapFactory.decodeByteArray(it, 0, it.size) }
                     .getOrNull()
             }
+            ChannelHealth.record(this, "shot_shell", bmp != null,
+                if (bmp == null) "截屏无数据/解码失败" else "")
             main.post {
                 if (bmp != null) {
                     shot = bmp; showCircleLayer(bmp)
-                } else captureByAccessibility()
+                } else if (fallbackToA11y) {
+                    captureByAccessibility(fallbackToShell = false)
+                } else captureFailed()
             }
           } catch (e: Exception) {
             // 以前抛异常杀进程；现在记日志并退无障碍截，不挂死在无界面
             AppLog.log("圈选翻译", "截屏异常：" +
                 e.javaClass.simpleName)
-            main.post { captureByAccessibility() }
+            ChannelHealth.record(this, "shot_shell", false,
+                e.javaClass.simpleName)
+            main.post {
+                if (fallbackToA11y)
+                    captureByAccessibility(fallbackToShell = false)
+                else captureFailed()
+            }
           }
         }
     }
 
-    private fun captureByAccessibility() {
-        val svc = ApAccessibilityService.instance ?: run {
-            toast("没有已授权通道：根/Shizuku/无障碍任一去设置→权限开启")
-            stopSelf(); return
-        }
-        if (Build.VERSION.SDK_INT < 30) {
-            toast("这台系统太旧且根/Shizuku 没授权，截不了屏"); stopSelf(); return
+    private fun captureFailed() {
+        toast("截图失败，再试一次；不行检查根/Shizuku/无障碍授权")
+        stopSelf()
+    }
+
+    private fun captureByAccessibility(fallbackToShell: Boolean) {
+        val svc = ApAccessibilityService.instance
+        if (svc == null || Build.VERSION.SDK_INT < 30) {
+            if (fallbackToShell) captureByShell(fallbackToA11y = false)
+            else {
+                toast("没有已授权通道：根/Shizuku/无障碍任一去设置→权限开启")
+                stopSelf()
+            }
+            return
         }
         svc.takeScreenshot(0, mainExecutor,
             object : AccessibilityService.TakeScreenshotCallback {
@@ -243,14 +303,24 @@ class CircleTranslateService : Service() {
                             ?.copy(Bitmap.Config.ARGB_8888, false)
                     }.getOrNull()
                     runCatching { result.hardwareBuffer.close() }
+                    ChannelHealth.record(this@CircleTranslateService,
+                        "shot_a11y", bmp != null,
+                        if (bmp == null) "截图转图失败" else "")
                     if (bmp == null) {
-                        toast("截图失败，再试一次"); stopSelf(); return
+                        if (fallbackToShell)
+                            captureByShell(fallbackToA11y = false)
+                        else captureFailed()
+                        return
                     }
                     shot = bmp
                     showCircleLayer(bmp)
                 }
                 override fun onFailure(errorCode: Int) {
-                    toast("截图失败（系统拒绝），再试一次"); stopSelf()
+                    ChannelHealth.record(this@CircleTranslateService,
+                        "shot_a11y", false, "系统拒绝截图 code=$errorCode")
+                    if (fallbackToShell)
+                        captureByShell(fallbackToA11y = false)
+                    else captureFailed()
                 }
             })
     }
@@ -344,7 +414,15 @@ class CircleTranslateService : Service() {
             PixelFormat.TRANSLUCENT)
         runCatching { wm?.addView(frame, params) }
             .onFailure { toast("圈选层打不开，检查悬浮窗权限"); stopSelf() }
-            .onSuccess { prewarmOcr() }
+            .onSuccess {
+                prewarmOcr()
+                // 层出来 900ms 还没忙（没在圈/没在翻）就预跑整页
+                // OCR：点了整页直接出段落；正在圈选就不抢 CPU
+                main.postDelayed({
+                    if (running && !busy && drawView?.isDrawing() != true)
+                        prepareWholePageOcr()
+                }, 900L)
+            }
     }
 
     private fun glassBg() = GradientDrawable(
@@ -511,11 +589,15 @@ class CircleTranslateService : Service() {
         var top = (viewRect.top * sy).toInt()
         var right = (viewRect.right * sx).toInt()
         var bottom = (viewRect.bottom * sy).toInt()
-        // 圈太小/只是点了一下：以落点为中心扩一框
-        if (right - left < dp(40) || bottom - top < dp(24)) {
-            val cx = (left + right) / 2; val cy = (top + bottom) / 2
-            left = cx - dp(130); right = cx + dp(130)
-            top = cy - dp(60); bottom = cy + dp(60)
+        // 框已按轨迹自适应，这里只兜底贴边裁剩的极小框：
+        // 哪维太小扩哪维，不再两维一起撑成 260×120dp 把邻字圈进来
+        if (right - left < dp(36)) {
+            val cx = (left + right) / 2
+            left = cx - dp(70); right = cx + dp(70)
+        }
+        if (bottom - top < dp(24)) {
+            val cy = (top + bottom) / 2
+            top = cy - dp(32); bottom = cy + dp(32)
         }
         left = left.coerceIn(0, bmp.width - 1)
         top = top.coerceIn(0, bmp.height - 1)
@@ -715,22 +797,59 @@ class CircleTranslateService : Service() {
         startProgress("正在原位翻译")
         AppExecutors.launch("circle-inplace") {
           try {
-            var error: String? = null
-            // 分批：每批最多 20 段 / 5000 字，编号对齐才不串段
+            // 重复原文（同名按钮等）只翻一次，翻完同步给同文段
             val pending = blocks.filter { it.translated == null }
-            var i = 0
-            while (i < pending.size && error == null) {
-                if (session != inPlaceSession || !running) break
-                val chunk = ArrayList<InPlaceBlock>()
-                var chars = 0
-                while (i < pending.size && chunk.size < 20 &&
-                    chars + pending[i].original.length <= 5000) {
-                    chars += pending[i].original.length
-                    chunk.add(pending[i]); i++
+                .distinctBy { it.original }
+            // 分批并行：旧版一批等完才发下一批，整页 40 段要等
+            // 三轮请求串行；现在最多 3 批同时发（首批小、顶部
+            // 先出），流式回来一段盖一段。免费接口限流（429）
+            // 的批等 800ms 单独重试一次，不整页失败
+            val ranges = InPlaceTranslateLogic.planChunks(
+                pending.map { it.original.length })
+            val errors = java.util.Collections
+                .synchronizedList(ArrayList<String>())
+            val latch = java.util.concurrent.CountDownLatch(ranges.size)
+            val gate = java.util.concurrent.Semaphore(3)
+            for (range in ranges) {
+                AppExecutors.launch("circle-inplace-chunk") {
+                    try {
+                        gate.acquire()
+                        try {
+                            if (session == inPlaceSession && running) {
+                                val chunk = pending.subList(
+                                    range.first, range.last + 1)
+                                var err = translateChunk(
+                                    chunk, session, 0)
+                                if (err != null &&
+                                    "太频繁" in err &&
+                                    session == inPlaceSession &&
+                                    running) {
+                                    Thread.sleep(800)
+                                    // 重试只发还没翻到的段
+                                    val left = chunk.filter {
+                                        it.translated == null }
+                                    if (left.isNotEmpty())
+                                        err = translateChunk(
+                                            left, session, 0)
+                                    else err = null
+                                }
+                                if (err != null) errors.add(err)
+                            }
+                        } finally { gate.release() }
+                    } catch (e: InterruptedException) {
+                        Thread.currentThread().interrupt()
+                    } finally { latch.countDown() }
                 }
-                if (chunk.isEmpty()) { chunk.add(pending[i]); i++ }
-                error = translateChunk(chunk, session, 0)
             }
+            latch.await()
+            var error: String? = errors.firstOrNull()
+            // 同文段同步译文（重复段没单独发请求）
+            val byOriginal = blocks.mapNotNull { b ->
+                b.translated?.let { b.original to it }
+            }.toMap()
+            for (b in blocks) if (b.translated == null)
+                b.translated = byOriginal[b.original]
+            if (blocks.all { it.translated != null }) error = null
             main.post {
                 if (session != inPlaceSession || !running) return@post
                 busy = false
@@ -804,7 +923,13 @@ class CircleTranslateService : Service() {
                         lastTranslated = overlay?.items
                             ?.mapNotNull { it.translated }
                             ?.joinToString("\n").orEmpty()
-                        overlay?.invalidate()
+                        // 并行多批流式回调合并重绘：100ms 内只画
+                        // 一次，终局有无条件 invalidate 兜底
+                        val nowMs = System.currentTimeMillis()
+                        if (nowMs - lastOverlayInvalidateAt >= 100) {
+                            lastOverlayInvalidateAt = nowMs
+                            overlay?.invalidate()
+                        }
                     }
                 })
         }.getOrElse {
@@ -898,23 +1023,31 @@ class CircleTranslateService : Service() {
     private fun chatSync(system: String, user: String, maxTokens: Int,
         onPartial: (String) -> Unit = {},
         stream: Boolean = true): Pair<String, Boolean> {
-        val store = Store(this)
-        // 优先用已配好的智谱配置（哪怕当前选的是别的模型），密钥不外泄
-        // 智谱主机精确匹配：子串冒充（evil/bigmodel.cn 等）不认，密钥不外泄
-        val zhipu = store.profiles().firstOrNull {
-            HostGuard.isZhipu(it.baseUrl) &&
-                store.profileApiKey(it.id).isNotBlank()
+        // 本次服务内缓存：整页分批并行不每批重读配置/解密密钥
+        val found = cachedZhipu ?: run {
+            val store = Store(this)
+            // 优先用已配好的智谱配置（哪怕当前选的是别的模型），密钥不外泄
+            // 智谱主机精确匹配：子串冒充（evil/bigmodel.cn 等）不认
+            val zhipu = store.profiles().firstOrNull {
+                HostGuard.isZhipu(it.baseUrl) &&
+                    store.profileApiKey(it.id).isNotBlank()
+            }
+            val pair = when {
+                zhipu != null ->
+                    zhipu.baseUrl to store.profileApiKey(zhipu.id)
+                HostGuard.isZhipu(store.baseUrl) &&
+                    store.apiKey.isNotBlank() ->
+                    store.baseUrl to store.apiKey
+                else -> null
+            }
+            if (pair != null) cachedZhipu = pair
+            pair
         }
-        val base: String
-        val key: String
-        if (zhipu != null) {
-            base = zhipu.baseUrl; key = store.profileApiKey(zhipu.id)
-        } else if (HostGuard.isZhipu(store.baseUrl) &&
-            store.apiKey.isNotBlank()) {
-            base = store.baseUrl; key = store.apiKey
-        } else {
+        if (found == null) {
             return "还没配智谱密钥：打开 Aperio→模型配置，填智谱免费密钥后再圈选翻译" to true
         }
+        val base = found.first
+        val key = found.second
         // https 密钥闸门：地址不是真 https 就不带密钥发
         if (!HostGuard.requireHttpsForKey(
                 chatCompletionsUrl(base), key)) {
@@ -1032,7 +1165,11 @@ class CircleTranslateService : Service() {
         }
     }
 
-    /** 整页翻译：不圈选，直接识别当前整屏，译文逐段原位盖回。 */
+    /**
+     * 整页翻译：不圈选，直接识别当前整屏，译文逐段原位盖回。
+     * OCR 已在圈选层空闲时预跑（prepareWholePageOcr），
+     * 点这里通常直接拿结果进翻译，不再等识别那几秒。
+     */
     private fun wholePage() {
         if (busy) return
         val bmp = shot ?: return
@@ -1041,68 +1178,108 @@ class CircleTranslateService : Service() {
         drawView?.clearBox()
         startProgress("正在识别整页")
         showCard("正在识别整页文字…")
-        // 整屏缩小到宽 1400 识别（后台缩放），速度和清晰度平衡；
-        // 识别不到再用无障碍读屏兜底
+        val cached = wholeOcrResult
+        if (cached != null && wholeOcrFor === bmp) {
+            handleWholeOcrResult(cached, wholeOcrScale)
+        } else {
+            wholePagePending = true
+            prepareWholePageOcr()
+        }
+    }
+
+    /**
+     * 预跑/实跑整页 OCR（同一条路）：整屏缩到宽 1200 识别
+     * （旧 1400，ML Kit 在 1200 宽小字仍够清、快一截；
+     * 缩放关过滤，OCR 不吃平滑质量）。结果按截图缓存，
+     * 没点整页时失败静默（用户可能在圈选，不打扰），
+     * 点了整页在等时失败才明说。
+     */
+    private fun prepareWholePageOcr() {
+        val bmp = shot ?: return
+        if (wholeOcrInFlight) return
+        if (wholeOcrResult != null && wholeOcrFor === bmp) return
+        wholeOcrInFlight = true
         AppExecutors.launch("circle-wholepage") {
           try {
-            val ocrBmp = if (bmp.width > 1400) {
-                val scale = 1400f / bmp.width
-                runCatching { Bitmap.createScaledBitmap(bmp, 1400,
-                    (bmp.height * scale).toInt().coerceAtLeast(1), true) }
+            val ocrBmp = if (bmp.width > 1200) {
+                val scale = 1200f / bmp.width
+                runCatching { Bitmap.createScaledBitmap(bmp, 1200,
+                    (bmp.height * scale).toInt().coerceAtLeast(1), false) }
                     .getOrDefault(bmp)
             } else bmp
             val ocrScale = if (ocrBmp.width > 0)
                 bmp.width.toFloat() / ocrBmp.width else 1f
             main.post {
-                if (!running) { busy = false; return@post }
-                recognizeWholePage(ocrBmp, ocrScale)
+                if (!running) {
+                    wholeOcrInFlight = false; return@post
+                }
+                recognizer.process(InputImage.fromBitmap(ocrBmp, 0))
+                    .addOnSuccessListener { result ->
+                        wholeOcrInFlight = false
+                        wholeOcrResult = result
+                        wholeOcrScale = ocrScale
+                        wholeOcrFor = bmp
+                        if (wholePagePending) {
+                            wholePagePending = false
+                            handleWholeOcrResult(result, ocrScale)
+                        }
+                    }
+                    .addOnFailureListener {
+                        wholeOcrInFlight = false
+                        if (wholePagePending) {
+                            wholePagePending = false
+                            busy = false
+                            stopProgress()
+                            hint?.text = "圈住文字，翻译或搜索"
+                            showCard("整页识别失败，再试一次。")
+                        }
+                    }
             }
           } catch (e: Exception) {
             AppLog.log("圈选翻译", "整页识别准备异常：" +
                 e.javaClass.simpleName)
             main.post {
-                busy = false
-                if (running) showCard("整页识别失败，再试一次")
+                wholeOcrInFlight = false
+                if (wholePagePending) {
+                    wholePagePending = false
+                    busy = false
+                    stopProgress()
+                    if (running) showCard("整页识别失败，再试一次")
+                }
             }
           }
         }
     }
 
-    private fun recognizeWholePage(ocrBmp: Bitmap, ocrScale: Float) {
-        recognizer.process(InputImage.fromBitmap(ocrBmp, 0))
-            .addOnSuccessListener { result ->
-                val lines = result.textBlocks.flatMap { it.lines }
-                    .sortedWith(compareBy({ it.boundingBox?.top ?: 0 },
-                        { it.boundingBox?.left ?: 0 }))
-                    .map { it.text.trim() }.filter { it.isNotEmpty() }
-                var text = lines.joinToString("\n").trim()
-                if (text.isEmpty()) {
-                    text = ApAccessibilityService.instance?.screenText()
-                        .orEmpty().joinToString("\n").trim()
-                }
-                lastOcrText = text
-                val blocks = extractBlocks(result, ocrScale, 0, 0)
-                when {
-                    blocks.isNotEmpty() -> translateInPlace(blocks)
-                    text.isEmpty() -> {
-                        busy = false
-                        hint?.text = "圈住文字，翻译或搜索"
-                        showCard("整页没识别到文字，圈选局部再试。")
-                    }
-                    !InPlaceTranslateLogic.needsTranslation(text) -> {
-                        busy = false
-                        lastOriginal = text; lastTranslated = text
-                        hint?.text = "整页翻译"
-                        showCard("这页基本是中文，不用翻。")
-                    }
-                    else -> translate(text.take(6000))
-                }
-            }
-            .addOnFailureListener {
+    private fun handleWholeOcrResult(result: MlText, ocrScale: Float) {
+        val lines = result.textBlocks.flatMap { it.lines }
+            .sortedWith(compareBy({ it.boundingBox?.top ?: 0 },
+                { it.boundingBox?.left ?: 0 }))
+            .map { it.text.trim() }.filter { it.isNotEmpty() }
+        var text = lines.joinToString("\n").trim()
+        if (text.isEmpty()) {
+            text = ApAccessibilityService.instance?.screenText()
+                .orEmpty().joinToString("\n").trim()
+        }
+        lastOcrText = text
+        val blocks = extractBlocks(result, ocrScale, 0, 0)
+        when {
+            blocks.isNotEmpty() -> translateInPlace(blocks)
+            text.isEmpty() -> {
                 busy = false
+                stopProgress()
                 hint?.text = "圈住文字，翻译或搜索"
-                showCard("整页识别失败，再试一次。")
+                showCard("整页没识别到文字，圈选局部再试。")
             }
+            !InPlaceTranslateLogic.needsTranslation(text) -> {
+                busy = false
+                stopProgress()
+                lastOriginal = text; lastTranslated = text
+                hint?.text = "整页翻译"
+                showCard("这页基本是中文，不用翻。")
+            }
+            else -> translate(text.take(6000))
+        }
     }
 
     private fun toast(text: String) {
@@ -1119,6 +1296,8 @@ class CircleTranslateService : Service() {
         inPlaceSession++
         root = null; card = null; cardBody = null; hint = null
         cardScroll = null; dimView = null; overlay = null; drawView = null
+        wholeOcrResult = null; wholeOcrFor = null
+        wholeOcrInFlight = false; wholePagePending = false
         shot?.recycle(); shot = null
         // 只关真建过的识别器：没用过就别在销毁时反而把它建出来
         if (recognizerDelegate.isInitialized()) {
@@ -1136,7 +1315,15 @@ internal class InPlaceBlock(
     var translated: String? = null,
     var bg: Int = Color.WHITE,
     var fg: Int = Color.BLACK
-)
+) {
+    // 排版缓存：流式刷新整层重绘时，没变的段不重建 StaticLayout
+    // （整页几十段每帧重排是主线程发涩的主因）
+    var cachedLayout: StaticLayout? = null
+    var cachedText: String? = null
+    var cachedAvailW = -1
+    var cachedRectH = -1f
+    var cachedDrawH = 0f
+}
 
 /** 原位翻译纯逻辑：要不要翻、编号批量拼/拆、底色配字色。 */
 internal object InPlaceTranslateLogic {
@@ -1156,6 +1343,30 @@ internal object InPlaceTranslateLogic {
             }
         }
         return latin >= 2 && latin * 2 >= cjk
+    }
+
+    /**
+     * 整页翻译分批计划（纯逻辑）：首批小（页面顶部先出译文），
+     * 后续批大一点减请求数；每批段数/字数双上限。
+     * 返回每批的 [start, end) 下标区间，覆盖全部不重不漏。
+     */
+    fun planChunks(lengths: List<Int>, firstMaxBlocks: Int = 8,
+                   maxBlocks: Int = 14, maxChars: Int = 3000):
+        List<IntRange> {
+        val out = ArrayList<IntRange>()
+        var i = 0
+        while (i < lengths.size) {
+            val limit = if (out.isEmpty()) firstMaxBlocks else maxBlocks
+            var chars = 0
+            var j = i
+            while (j < lengths.size && j - i < limit &&
+                (j == i || chars + lengths[j] <= maxChars)) {
+                chars += lengths[j]; j++
+            }
+            out.add(i until j)
+            i = j
+        }
+        return out
     }
 
     fun numberedPrompt(texts: List<String>): String =
@@ -1210,6 +1421,8 @@ private class InPlaceOverlayView(
     }
     private val textPaint = TextPaint(Paint.ANTI_ALIAS_FLAG)
     private var downX = 0f; private var downY = 0f; private var downAt = 0L
+    private val tmpRect = RectF()
+    private val tmpBg = RectF()
 
     override fun onTouchEvent(e: MotionEvent): Boolean {
         when (e.actionMasked) {
@@ -1239,27 +1452,46 @@ private class InPlaceOverlayView(
             val translated = item.translated
             // 译文和原文一样（人名等）不盖，原文照常露着
             if (translated != null && translated == item.original) continue
-            val rect = RectF(
-                item.box.left * sx, item.box.top * sy,
-                item.box.right * sx, item.box.bottom * sy)
-            val text = translated ?: "…"
-            var size = (item.lineHeight * sy * 0.80f)
-                .coerceIn(11f * density, 30f * density)
-            val availW = max(24, (rect.width()).toInt())
-            var layout = buildLayout(text, size, availW, item.fg,
-                translated == null)
-            // 译文比原文长：先缩字，缩到下限还高就把底框撑高一点
-            while (layout.height > rect.height() * 1.30f &&
-                size > 10f * density) {
-                size *= 0.88f
-                layout = buildLayout(text, size, availW, item.fg,
-                    translated == null)
+            val rect = tmpRect.apply {
+                set(item.box.left * sx, item.box.top * sy,
+                    item.box.right * sx, item.box.bottom * sy)
             }
-            val drawH = max(rect.height(),
-                min(layout.height + padY * 2, rect.height() * 1.9f))
-            val bgRect = RectF(
-                rect.left - padX, rect.centerY() - drawH / 2f,
-                rect.right + padX, rect.centerY() + drawH / 2f)
+            val text = translated ?: "…"
+            val availW = max(24, (rect.width()).toInt())
+            // 排版缓存命中（文字/框宽/框高没变）直接复用
+            val cached = item.cachedLayout
+            val layout: StaticLayout
+            val drawH: Float
+            if (cached != null && item.cachedText == text &&
+                item.cachedAvailW == availW &&
+                item.cachedRectH == rect.height()) {
+                layout = cached
+                drawH = item.cachedDrawH
+            } else {
+                var size = (item.lineHeight * sy * 0.80f)
+                    .coerceIn(11f * density, 30f * density)
+                var built = buildLayout(text, size, availW, item.fg,
+                    translated == null)
+                // 译文比原文长：先缩字，缩到下限还高就把底框撑高
+                while (built.height > rect.height() * 1.30f &&
+                    size > 10f * density) {
+                    size *= 0.88f
+                    built = buildLayout(text, size, availW, item.fg,
+                        translated == null)
+                }
+                layout = built
+                drawH = max(rect.height(),
+                    min(layout.height + padY * 2, rect.height() * 1.9f))
+                item.cachedLayout = layout
+                item.cachedText = text
+                item.cachedAvailW = availW
+                item.cachedRectH = rect.height()
+                item.cachedDrawH = drawH
+            }
+            val bgRect = tmpBg.apply {
+                set(rect.left - padX, rect.centerY() - drawH / 2f,
+                    rect.right + padX, rect.centerY() + drawH / 2f)
+            }
             fill.color = item.bg
             fill.alpha = if (translated == null) 205 else 246
             canvas.drawRoundRect(bgRect, 8f * density, 8f * density, fill)
@@ -1315,6 +1547,50 @@ internal object SelectionBoxLogic {
             val cy = (t + b) / 2; t = cy - minH / 2; b = cy + minH / 2
         }
         return clamp(BoxF(l, t, r, b), viewW, viewH)
+    }
+
+    /**
+     * 按用户圈的轨迹自适应方框（纯逻辑）：
+     * - 框大小/长宽比跟着圈走：小圈小框、长条圈长条框、高窄圈
+     *   高窄框，不再一律撑到旧版写死的 240×96dp 最小框；
+     * - 轨迹点够多时用 IQR 围栏剔离群点，起笔/收笔拖出的一小截
+     *   尾巴（少数离群点）不把框撑大一截；
+     * - 只是点了一下（轨迹几乎没展开）才以落点扩 [tapW]×[tapH]；
+     * - 划线/下划线（一维展开、一维没展开）只把没展开的那维
+     *   扩到 [minW]/[minH]，另一维照轨迹，不整框放大。
+     */
+    fun adaptive(points: List<Pair<Float, Float>>, pad: Float,
+                 minW: Float, minH: Float, tapW: Float, tapH: Float,
+                 viewW: Float, viewH: Float): BoxF {
+        if (points.isEmpty())
+            return snap(BoxF(viewW / 2, viewH / 2, viewW / 2, viewH / 2),
+                0f, tapW, tapH, viewW, viewH)
+        // 离群尾巴剔除（IQR 围栏）：起笔/收笔拖出的一小截在
+        // 主圈分布之外，剔掉不撑框；正常圈/矩形/划线的点都在
+        // 围栏内，边界照轨迹极值不缩水。点太少不剔。
+        fun axisBounds(values: List<Float>): Pair<Float, Float> {
+            val sorted = values.sorted()
+            if (sorted.size < 24) return sorted.first() to sorted.last()
+            fun q(f: Float) = sorted[((sorted.size - 1) * f).toInt()]
+            val q1 = q(0.25f); val q3 = q(0.75f)
+            val iqr = q3 - q1
+            if (iqr <= 0f) return sorted.first() to sorted.last()
+            val lo = q1 - 1.5f * iqr; val hi = q3 + 1.5f * iqr
+            val kept = sorted.filter { it in lo..hi }
+            return if (kept.isEmpty()) sorted.first() to sorted.last()
+                else kept.first() to kept.last()
+        }
+        val (l, r) = axisBounds(points.map { it.first })
+        val (t, b) = axisBounds(points.map { it.second })
+        val bounds = BoxF(l, t, r, b)
+        // 点按：两维都没展开，按落点扩一框找字
+        if (bounds.width < minW * 0.35f && bounds.height < minH * 0.5f) {
+            val cx = (bounds.left + bounds.right) / 2
+            val cy = (bounds.top + bounds.bottom) / 2
+            return clamp(BoxF(cx - tapW / 2, cy - tapH / 2,
+                cx + tapW / 2, cy + tapH / 2), viewW, viewH)
+        }
+        return snap(bounds, pad, minW, minH, viewW, viewH)
     }
 
     /** 夹进屏幕：先平移保大小，实在比屏幕大才裁边。 */
@@ -1393,12 +1669,17 @@ internal object SelectionBoxLogic {
 }
 
 /**
- * 手指圈选层（像谷歌即圈即搜）：手指画圈，松手轨迹自动吸附成
- * 方框并立刻识别翻译；方框四角把手拖动调大小、框内拖动移位，
+ * 手指圈选层（像谷歌即圈即搜）：手指画圈，画的过程中方框就实时
+ * 跟着轨迹自适应（小圈小框、长条长条框），松手按同一轨迹定框
+ * 并立刻识别翻译；方框四角把手拖动调大小、框内拖动移位，
  * 调完松手按新框重新识别；框上方「选择文本」胶囊点开可选字复制；
  * 点框不拖切换原文/译文；框外落手直接重圈。
  * 识别/翻译忙时不接受调整，免得框和内容对不上。
  * 整页翻译没方框时不挡译文层点按（返回 false 交给下层）。
+ *
+ * 跟手速度：MOVE 收全部历史采样点（快圈不丢极值点、框不缩水），
+ * 画圈时只重绘轨迹脏区不整屏 invalidate（底下是整屏截图，
+ * 整屏重绘是画圈发涩的主因）；onDraw 不新建 Paint/集合。
  */
 private class CircleDrawView(
     ctx: Context,
@@ -1413,14 +1694,22 @@ private class CircleDrawView(
 
     private val path = Path()
     private val bounds = RectF()
+    // 全部轨迹点（历史采样也在内）：松手按它算自适应框
+    private val points = ArrayList<Pair<Float, Float>>(256)
     private var drawing = false
     private var box: BoxF? = null
+    // 画圈中的实时预览框（跟轨迹走，松手定框与它同源）
+    private var preview: BoxF? = null
+    private var lastPreviewAt = 0L
     // 拖动状态：-2 没拖，-1 移位，0..3 拖角
     private var dragCorner = -2
     private var downX = 0f; private var downY = 0f
     private var lastX = 0f; private var lastY = 0f
     private var downAt = 0L
     private var boxAtDown: BoxF? = null
+    // 上一帧脏区：新脏区与它并集一起重绘，旧轨迹/旧预览框不残影
+    private val dirty = Rect()
+    private val tmpRect = RectF()
 
     private val paint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         style = Paint.Style.STROKE
@@ -1440,6 +1729,16 @@ private class CircleDrawView(
         style = Paint.Style.STROKE
         strokeWidth = dp(2f)
         color = Color.argb(230, 255, 255, 255)
+    }
+    private val previewStroke = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        style = Paint.Style.STROKE
+        strokeWidth = dp(2f)
+        color = Color.argb(220, 64, 170, 255)
+        pathEffect = android.graphics.DashPathEffect(
+            floatArrayOf(dp(8f), dp(6f)), 0f)
+    }
+    private val dimPaint = Paint().apply {
+        color = Color.argb(46, 10, 25, 45)
     }
     private val handlePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         style = Paint.Style.STROKE
@@ -1462,17 +1761,51 @@ private class CircleDrawView(
         typeface = Typeface.DEFAULT_BOLD
         textAlign = Paint.Align.CENTER
     }
+    private val pillW by lazy { pillText.measureText("选择文本") + dp(36f) }
+
+    fun isDrawing(): Boolean = drawing
 
     fun clearBox() {
-        box = null; drawing = false; dragCorner = -2
-        path.reset(); invalidate()
+        box = null; preview = null; drawing = false; dragCorner = -2
+        points.clear(); path.reset(); invalidate()
     }
 
-    private fun pillRectOf(b: BoxF): BoxF {
-        val tw = pillText.measureText("选择文本")
-        return SelectionBoxLogic.pillRect(
-            b, tw + dp(36f), dp(36f), dp(10f),
+    private fun pillRectOf(b: BoxF): BoxF =
+        SelectionBoxLogic.pillRect(
+            b, pillW, dp(36f), dp(10f),
             width.toFloat(), height.toFloat())
+
+    /** 轨迹 → 自适应框（预览与定框同一套参数，不松手跳变）：
+     *  pad 6dp、最小 52×40dp（只兜底，不撑大正常圈）、
+     *  点按才扩 180×72dp。旧版最小 240×96dp 是框不跟圈的主因。 */
+    private fun adaptiveBox(): BoxF = SelectionBoxLogic.adaptive(
+        points, pad = dp(6f), minW = dp(52f), minH = dp(40f),
+        tapW = dp(180f), tapH = dp(72f),
+        viewW = width.toFloat(), viewH = height.toFloat())
+
+    private fun addPoint(x: Float, y: Float) {
+        points.add(x to y)
+        bounds.union(x, y)
+        // 中点二次曲线平滑，快画不折线
+        path.quadTo(lastX, lastY, (lastX + x) / 2, (lastY + y) / 2)
+        lastX = x; lastY = y
+    }
+
+    /** 只重绘轨迹+预览框脏区（与上一帧并集），不整屏重绘。 */
+    private fun invalidateStroke() {
+        val m = dp(14f)
+        tmpRect.set(bounds.left - m, bounds.top - m,
+            bounds.right + m, bounds.bottom + m)
+        preview?.let {
+            tmpRect.union(it.left - m, it.top - m,
+                it.right + m, it.bottom + m)
+        }
+        val now = Rect(
+            tmpRect.left.toInt(), tmpRect.top.toInt(),
+            tmpRect.right.toInt(), tmpRect.bottom.toInt())
+        if (!dirty.isEmpty) now.union(dirty)
+        dirty.set(now)
+        invalidate(now)
     }
 
     override fun onTouchEvent(e: MotionEvent): Boolean {
@@ -1496,23 +1829,40 @@ private class CircleDrawView(
                     if (b.contains(e.x, e.y)) { dragCorner = -1; return true }
                 }
                 // 框外（或还没框）：开始画圈，旧框先撤
-                box = null; dragCorner = -2; drawing = true
+                box = null; preview = null; dragCorner = -2
+                drawing = true
+                points.clear(); points.add(e.x to e.y)
                 path.reset(); path.moveTo(e.x, e.y)
                 bounds.set(e.x, e.y, e.x, e.y)
+                dirty.setEmpty()
+                lastPreviewAt = 0L
                 invalidate()
             }
             MotionEvent.ACTION_MOVE -> {
                 val cur = box
                 when {
                     drawing -> {
-                        path.lineTo(e.x, e.y)
-                        bounds.union(e.x, e.y)
-                        invalidate()
+                        // 历史采样全收：快圈时系统把多个点打包在一个
+                        // MOVE 里，只取当前点会丢圈的极值、框缩水
+                        for (i in 0 until e.historySize)
+                            addPoint(e.getHistoricalX(i),
+                                e.getHistoricalY(i))
+                        addPoint(e.x, e.y)
+                        // 预览框节流更新（约 30fps 足够跟眼），
+                        // 轨迹本身每帧都画，不为算框拖慢跟手
+                        val now = System.currentTimeMillis()
+                        if (now - lastPreviewAt >= 32 &&
+                            (bounds.width() > dp(18f) ||
+                                bounds.height() > dp(18f))) {
+                            lastPreviewAt = now
+                            preview = adaptiveBox()
+                        }
+                        invalidateStroke()
                     }
                     cur != null && dragCorner >= 0 -> {
                         box = SelectionBoxLogic.resize(
                             cur, dragCorner, e.x, e.y,
-                            dp(72f), dp(40f),
+                            dp(52f), dp(36f),
                             width.toFloat(), height.toFloat())
                         invalidate()
                     }
@@ -1523,7 +1873,7 @@ private class CircleDrawView(
                         invalidate()
                     }
                 }
-                lastX = e.x; lastY = e.y
+                if (!drawing) { lastX = e.x; lastY = e.y }
             }
             MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
                 val cancelled =
@@ -1532,13 +1882,11 @@ private class CircleDrawView(
                     drawing -> {
                         drawing = false
                         if (!cancelled) {
-                            // 轨迹自动吸附成方框，立刻按框识别
-                            val snapped = SelectionBoxLogic.snap(
-                                BoxF(bounds.left, bounds.top,
-                                    bounds.right, bounds.bottom),
-                                dp(8f), dp(240f), dp(96f),
-                                width.toFloat(), height.toFloat())
+                            points.add(e.x to e.y)
+                            // 按全部轨迹自适应定框，立刻按框识别
+                            val snapped = adaptiveBox()
                             box = snapped
+                            preview = null
                             path.reset()
                             invalidate()
                             onBoxSettled(
@@ -1546,8 +1894,10 @@ private class CircleDrawView(
                                     snapped.right, snapped.bottom),
                                 width, height)
                         } else {
+                            preview = null
                             path.reset(); invalidate()
                         }
+                        points.clear()
                     }
                     dragCorner == -3 -> {
                         if (!cancelled) onSelectText()
@@ -1583,42 +1933,46 @@ private class CircleDrawView(
         if (drawing) {
             canvas.drawPath(path, glow)
             canvas.drawPath(path, paint)
+            // 实时预览框：虚线框跟着圈自适应，松手就是这个框
+            preview?.let { pv ->
+                tmpRect.set(pv.left, pv.top, pv.right, pv.bottom)
+                canvas.drawRoundRect(tmpRect, dp(10f), dp(10f),
+                    previewStroke)
+            }
         }
         val b = box ?: return
-        val rect = RectF(b.left, b.top, b.right, b.bottom)
+        tmpRect.set(b.left, b.top, b.right, b.bottom)
         // 框外轻压暗，框内保持原亮度，选中范围一眼看清
-        val dimPaint = Paint().apply {
-            color = Color.argb(46, 10, 25, 45)
-        }
         canvas.drawRect(0f, 0f, width.toFloat(), b.top, dimPaint)
         canvas.drawRect(0f, b.bottom, width.toFloat(),
             height.toFloat(), dimPaint)
         canvas.drawRect(0f, b.top, b.left, b.bottom, dimPaint)
         canvas.drawRect(b.right, b.top, width.toFloat(), b.bottom,
             dimPaint)
-        canvas.drawRoundRect(rect, dp(10f), dp(10f), boxStroke)
+        canvas.drawRoundRect(tmpRect, dp(10f), dp(10f), boxStroke)
         // 四角 L 形把手（谷歌同款样式）：蓝光晕垫底、白把手在上
         val arm = dp(26f)
-        val corners = listOf(
-            Triple(b.left, b.top, 1f to 1f),
-            Triple(b.right, b.top, -1f to 1f),
-            Triple(b.left, b.bottom, 1f to -1f),
-            Triple(b.right, b.bottom, -1f to -1f))
-        for ((cx, cy, dir) in corners) {
-            for (p in listOf(handleGlow, handlePaint)) {
-                canvas.drawLine(cx, cy, cx + dir.first * arm, cy, p)
-                canvas.drawLine(cx, cy, cx, cy + dir.second * arm, p)
-            }
-        }
+        drawHandle(canvas, b.left, b.top, arm, arm)
+        drawHandle(canvas, b.right, b.top, -arm, arm)
+        drawHandle(canvas, b.left, b.bottom, arm, -arm)
+        drawHandle(canvas, b.right, b.bottom, -arm, -arm)
         // 「选择文本」胶囊
         val pill = pillRectOf(b)
-        val pillRectF = RectF(pill.left, pill.top, pill.right, pill.bottom)
-        canvas.drawRoundRect(pillRectF, pill.height / 2,
+        tmpRect.set(pill.left, pill.top, pill.right, pill.bottom)
+        canvas.drawRoundRect(tmpRect, pill.height / 2,
             pill.height / 2, pillFill)
         val baseline = pill.top + pill.height / 2 -
             (pillText.descent() + pillText.ascent()) / 2
         canvas.drawText("选择文本",
             (pill.left + pill.right) / 2, baseline, pillText)
+    }
+
+    private fun drawHandle(canvas: Canvas, cx: Float, cy: Float,
+                           dx: Float, dy: Float) {
+        canvas.drawLine(cx, cy, cx + dx, cy, handleGlow)
+        canvas.drawLine(cx, cy, cx, cy + dy, handleGlow)
+        canvas.drawLine(cx, cy, cx + dx, cy, handlePaint)
+        canvas.drawLine(cx, cy, cx, cy + dy, handlePaint)
     }
 }
 

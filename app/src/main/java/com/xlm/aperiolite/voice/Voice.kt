@@ -534,10 +534,18 @@ object VoiceInput {
         SpeechRecognizer.ERROR_NETWORK_TIMEOUT,
         SpeechRecognizer.ERROR_SERVER, 10, 11)
 
-    /** 通话里识别失败后隔多久再听：联网类 3→6→10 秒封顶，
+    /** 语言类识别错误：12=这家引擎不支持所请求的语言，
+     *  13=语言包不可用（API 33 字面量兼容低版本）。是引擎的
+     *  问题不是用户没喊对：不许记误触发惩罚（旧版不认识 12，
+     *  按噪声误触发连环罚，通知「歇一会儿」越喊越歇），
+     *  要记引擎失败账换一家，并放宽语言参数重试。 */
+    fun isLanguageError(error: Int): Boolean = error in setOf(12, 13)
+
+    /** 通话里识别失败后隔多久再听：联网/语言类 3→6→10 秒封顶
+     *  （下一轮已换引擎/放宽参数，不高频连环失败），
      *  没听清保持短退避，答话节奏不被拖慢。 */
     fun callRelistenDelayMs(error: Int, streak: Int): Long =
-        if (isOnlineError(error))
+        if (isOnlineError(error) || isLanguageError(error))
             (3000L * streak.coerceAtLeast(1)).coerceAtMost(10_000L)
         else (700L * streak.coerceAtLeast(1)).coerceAtMost(8000L)
 
@@ -700,10 +708,12 @@ object VoiceInput {
         if (!online(ctx)) null
         else choose(ctx)?.pkg ?: DEFAULT_ENGINE
 
-    /** 纯记账判定（单测覆盖）：只有联网类错误、且是具体引擎
-     *  （非系统默认、非未知）才记失败冷却。 */
+    /** 纯记账判定（单测覆盖）：联网类/语言类错误、且是具体
+     *  引擎（非系统默认、非未知）才记失败冷却——语言不支持
+     *  的那家 10 分钟内排最后，下一轮自动换支持中文的。 */
     fun shouldNoteFailure(error: Int, enginePkg: String?): Boolean =
-        isOnlineError(error) && !enginePkg.isNullOrBlank() &&
+        (isOnlineError(error) || isLanguageError(error)) &&
+            !enginePkg.isNullOrBlank() &&
             enginePkg != DEFAULT_ENGINE
 
     /** 纯清账判定（单测覆盖）：只有成功的那家正是记了账的
@@ -714,7 +724,7 @@ object VoiceInput {
         enginePkg != DEFAULT_ENGINE && failedPkg == enginePkg
 
     /**
-     * 联网类失败记账：10 分钟内这家排最后，重试自动换家。
+     * 联网类/语言类失败记账：10 分钟内这家排最后，重试自动换家。
      * enginePkg 必须传调用方自己实例的 recognizerEngine
      * （本轮开始时快照），不许再靠全局最近引擎猜。
      * 没听清/没权限不是引擎的锅，不记。
@@ -774,6 +784,10 @@ class InAppRecognizer(
     // 当前实例绑的识别引擎包名：网络变了（VPN 开/关、某家刚
     // 联网失败进冷却）选择结果会变，复用旧实例等于没切换
     private var recognizerEngine: String? = null
+    // 引擎报过语言不支持（12/13）后放宽：只给语言偏好、
+    // 不再硬指定 EXTRA_LANGUAGE，有些引擎认偏好不认硬指定，
+    // 硬指定每轮必报 12。记住不复位，后续轮次直接放宽。
+    private var languageRelaxed = false
     private var gen = 0
     private var lastPartial = ""
     private var lastSoundAt = 0L
@@ -865,8 +879,14 @@ class InAppRecognizer(
                 if (myGen != gen) return
                 cancelFinishTimeout()
                 listening = false
-                // 联网失败记账（认本轮引擎）：下一轮自动换一家
+                // 联网/语言失败记账（认本轮引擎）：下一轮自动换一家
                 VoiceInput.noteFailure(ctx, error, roundEngine)
+                // 语言不支持：放宽语言参数并销毁实例，下一轮
+                // 换引擎+放宽参数，不原样连环报 12
+                if (VoiceInput.isLanguageError(error)) {
+                    languageRelaxed = true
+                    destroyRecognizer()
+                }
                 // 识别忙说明实例状态卡住，销毁重建，下一轮不带着病复用
                 if (error == SpeechRecognizer.ERROR_RECOGNIZER_BUSY) {
                     destroyRecognizer()
@@ -893,7 +913,8 @@ class InAppRecognizer(
                         RecognizerIntent.EXTRA_LANGUAGE_MODEL,
                         RecognizerIntent.LANGUAGE_MODEL_FREE_FORM
                     )
-                    putExtra(RecognizerIntent.EXTRA_LANGUAGE, "zh-CN")
+                    if (!languageRelaxed)
+                        putExtra(RecognizerIntent.EXTRA_LANGUAGE, "zh-CN")
                     putExtra(RecognizerIntent.EXTRA_LANGUAGE_PREFERENCE,
                         "zh-CN")
                     putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, true)

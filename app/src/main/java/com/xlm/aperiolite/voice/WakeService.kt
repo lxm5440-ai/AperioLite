@@ -90,6 +90,9 @@ class WakeService : Service() {
                     maxOf(inst.triggerBlankUntil, System.currentTimeMillis() + 350L)
                 inst.keepMusicRoute()
                 inst.standbySuppressUntil = 0L
+                // 答完恢复待命：上一轮失败留下的停顿门控不许挡住
+                // 用户马上再喊（答完马上能再喊是既定体验）
+                inst.awaitingQuietDip = false
                 if (running && !inst.checking.get()) inst.startStandby()
                 // 待命线程可能正在退出（刚被 pause 停录音）：稍后再试一次，
                 // 不等它自己 5 秒后重启，答完马上能再喊
@@ -235,6 +238,9 @@ class WakeService : Service() {
     @Volatile private var lastWakeAt = 0L
     private var lastPartialHeard = ""
     private var checkRetryCount = 0
+    // 引擎报过语言不支持（12/13）后放宽语言参数并记住：
+    // 只给偏好不硬指定，后续每轮直接放宽，不先失败一轮
+    @Volatile private var languageRelaxed = false
     private var speechBegan = false
     private var recognizerReady = false
     private var checkStartedAt = 0L
@@ -251,6 +257,25 @@ class WakeService : Service() {
     // 以前识别结束的提示音从听筒出来又被麦克风听见，立刻再启动一轮
     // 识别、再响一声，自己跟自己连环响，喊唤醒词也挤不进去
     @Volatile private var triggerBlankUntil = 0L
+    // 失败后等声音停顿再重新触发（dip 重新布防）：一轮确认识别
+    // 失败后，持续的环境声/电视/旁人聊天不许立刻再触发下一轮——
+    // 旧版惩罚/屏蔽一过、待命一恢复，同一片持续声音马上再启动
+    // 识别，麦克风指示/提示音连环响。等 rms 真掉下去停顿约
+    // 120ms（人喊唤醒词前天然有停顿）或贴近大声喊的起始跳变
+    // 才重新布防；最长等 25 秒自动布防，不在嘈杂环境装聋到底。
+    @Volatile private var awaitingQuietDip = false
+    @Volatile private var awaitingQuietDipSince = 0L
+    // 识别器故障连环次数（kind=3）：引擎连不上/不支持中文时
+    // 环境声每停顿一次就再启动一轮报错，屏蔽期逐次拉长停响；
+    // 识别真跑通一轮（kind 0/1/2）或用户重开开关就清零。
+    @Volatile private var faultStreak = 0
+    @Volatile private var lastFaultAt = 0L
+    // 底噪跨待命重启保留：旧版每轮待命线程都从 110 重新学，
+    // 确认识别失败回来门限又掉回低位，同一片环境声立刻再触发，
+    // 底噪永远学不上去。保留上轮学到的底噪，2 分钟内的直接用；
+    // 环境变安静时待命循环里底噪下降很快，不会把人挡在外面。
+    @Volatile private var lastNoiseFloor = 110.0
+    @Volatile private var lastNoiseFloorAt = 0L
     // 听到真人说话但不是唤醒词的连环次数（电视/旁人聊天）：单独计数，
     // 不和噪声误触发混在一起，免得用户重喊一次就被长惩罚挡住
     @Volatile private var speechFalseStreak = 0
@@ -290,8 +315,7 @@ class WakeService : Service() {
             wakeLog("pause")
             wokeThisCheck = false
             runCatching { record?.stop() }
-            runCatching { recognizer?.cancel() }
-            runCatching { recognizer?.destroy() }; recognizer = null; recognizerEngine = null
+            destroyRecognizer()
             unmuteEarcon()
             main.removeCallbacks(standbyWatchdog)
             runCatching { stopForeground(STOP_FOREGROUND_REMOVE) }
@@ -359,6 +383,8 @@ class WakeService : Service() {
         speechFalseStreak = 0
         penaltyUntil = 0L
         triggerBlankUntil = 0L
+        awaitingQuietDip = false
+        faultStreak = 0
         keepMusicRoute()
         scheduleStandbyWatchdog()
         startStandby()
@@ -419,6 +445,10 @@ class WakeService : Service() {
         standbySuppressUntil = 0L
         suppressScheduledFor = 0L
         triggerBlankUntil = 0L
+        awaitingQuietDip = false
+        faultStreak = 0
+        lastNoiseFloor = 110.0
+        lastNoiseFloorAt = 0L
         penaltyUntil = 0L
         penaltyFactor = 1.0
         falseStreak = 0
@@ -434,9 +464,7 @@ class WakeService : Service() {
             standbyHeldAt = 0L
         }
         runCatching { record?.stop() }
-        runCatching { recognizer?.cancel() }
-        runCatching { recognizer?.destroy() }
-        recognizer = null; recognizerEngine = null
+        destroyRecognizer()
         unmuteEarcon()
         wakeLog("reset", "heldForCall=$standbyHeldForCall")
     }
@@ -596,6 +624,25 @@ class WakeService : Service() {
     private fun muteEarcon() = earconMute.mute()
     private fun unmuteEarcon() = earconMute.unmute()
 
+    /**
+     * 销毁识别器统一入口（主线程）：先摘监听再 cancel/destroy。
+     * 外部方案此点可取——旧实例迟到的 onError/onResults 除了靠
+     * 代次挡，源头摘掉监听更干净，不让已销毁实例的回调再进门；
+     * 全服务销毁点都走这里，不再各处散写 cancel/destroy。
+     * cancelFirst=false 用于预建未听/已报错的实例，保持原行为
+     * （不对没在听的识别器发 cancel，免得平白触发一轮错误回调）。
+     */
+    private fun destroyRecognizer(cancelFirst: Boolean = true) {
+        val sr = recognizer ?: run {
+            recognizerEngine = null
+            return
+        }
+        recognizer = null; recognizerEngine = null
+        runCatching { sr.setRecognitionListener(null) }
+        if (cancelFirst) runCatching { sr.cancel() }
+        runCatching { sr.destroy() }
+    }
+
     /** 识别器预建（主线程）：每轮确认完销毁，待命期间先建好下一个，
      *  喊词时不用等绑定，也不用复用已取消的旧实例（再喊没反应来源）。 */
     private fun ensureRecognizer() {
@@ -607,8 +654,7 @@ class WakeService : Service() {
             recognizerEngine != want) {
             wakeLog("recognizer_engine_switch",
                 "from=$recognizerEngine to=$want")
-            runCatching { recognizer?.destroy() }
-            recognizer = null; recognizerEngine = null
+            destroyRecognizer(cancelFirst = false)
         }
         if (recognizer == null) runCatching {
             VoiceInput.createRecognizer(this).also {
@@ -732,7 +778,13 @@ class WakeService : Service() {
                     this@WakeService, chosenSource)
                 standbyFailureStreak = 0
                 val buf = ShortArray(320) // 20ms 一帧，触发反应快一截
-                var noiseFloor = 110.0
+                // 底噪接着上轮学到的用（2 分钟内）：确认识别失败
+                // 回来不再从低门限重新被同一片环境声触发
+                var noiseFloor = if (lastNoiseFloorAt > 0L &&
+                    System.currentTimeMillis() - lastNoiseFloorAt < 120_000L)
+                    lastNoiseFloor.coerceIn(40.0, 500.0) else 110.0
+                var prevRms = 0.0
+                var quietDipFrames = 0
                 // 第一级 VAD 滑动窗口（WakeVad）：持续像人声才进确认识别
                 val vadWindow = WakeVad.Window()
                 // 持续声源判定（成熟唤醒的 onset 门控）：电视/音乐是
@@ -780,6 +832,7 @@ class WakeService : Service() {
                     if (now < triggerBlankUntil) {
                         vadWindow.reset()
                         speechOnsetAt = 0L
+                        prevRms = rms
                         continue
                     }
                     // v0.53.78 门限整体下调（320→200 起、倍数 2.3→2.0、
@@ -799,6 +852,8 @@ class WakeService : Service() {
                         else -> noiseFloor * 0.9992 + rms * 0.0008
                     }
                     noiseFloor = noiseFloor.coerceIn(40.0, 500.0)
+                    lastNoiseFloor = noiseFloor
+                    lastNoiseFloorAt = now
                     val threshold = if (now < penaltyUntil)
                         baseThreshold * penaltyFactor else baseThreshold
                     // 第一级 VAD 概率：响度+人声频带占比+过零率+峰值因数
@@ -806,17 +861,45 @@ class WakeService : Service() {
                     // 不再启动联网确认识别（少响提示音、少送音频出去）
                     val probability =
                         WakeVad.speechProbability(frame, threshold)
-                    // 惩罚期里贴近大声喊仍能唤醒：明显高过基础门限
-                    // 且像人声的直接计满分，不被防误触发挡住；
-                    // 环境声/音乐到不了这个量级，停响效果不受影响
-                    val loudBypass = now < penaltyUntil &&
-                        rms > baseThreshold * 1.8 &&
+                    // 贴近大声喊的起始帧：明显高过基础门限、像人声，
+                    // 且是声音刚起来的跳变（上一帧还低/明显更小）。
+                    // 只认起始跳变不认持续大声：电视/音乐一直大声
+                    // 时旧版每轮都绕过惩罚再启动识别，连环响；
+                    // 用户贴近喊的第一帧天然是跳变，照样绕过。
+                    val loudOnset = rms > baseThreshold * 1.8 &&
                         frame.peak > baseThreshold * 2.6 &&
+                        (prevRms < baseThreshold ||
+                            rms > prevRms * 1.6) &&
                         WakeVad.speechProbability(frame, baseThreshold) >= 0.35
+                    prevRms = rms
+                    // 失败后等停顿重新布防（见 awaitingQuietDip）：
+                    // 持续声音没停顿就不计分、不触发，只继续学底噪；
+                    // 停顿约 120ms、等满 25 秒、或贴近大声喊起始，
+                    // 才重新布防。喊唤醒词前天然有停顿，不受影响。
+                    if (awaitingQuietDip && !loudOnset) {
+                        if (rms < baseThreshold * 0.75) quietDipFrames++
+                        else quietDipFrames = 0
+                        if (quietDipFrames >= 6 ||
+                            now - awaitingQuietDipSince > 25_000L) {
+                            awaitingQuietDip = false
+                            quietDipFrames = 0
+                            vadWindow.reset()
+                            speechOnsetAt = 0L
+                        } else {
+                            vadWindow.reset()
+                            speechOnsetAt = 0L
+                            nearMissPeak = 0.0
+                            continue
+                        }
+                    }
+                    if (loudOnset) awaitingQuietDip = false
+                    // 惩罚期里贴近大声喊仍能唤醒：起始帧直接计满分，
+                    // 不被防误触发挡住
+                    val loudBypass = now < penaltyUntil && loudOnset
                     val triggeredNow = if (loudBypass)
                         vadWindow.feed(1.0, loud = true)
                     else vadWindow.feed(
-                        probability, loud = rms > threshold * 1.5)
+                        probability, loud = rms > threshold * 1.15)
                     // 差一点触发的留痕：攒过分又散掉且没进确认识别时，
                     // 待命通知明说卡在哪（15 秒最多一次），用户喊了
                     // 没反应时不用猜是没听见还是判定没过
@@ -981,6 +1064,10 @@ class WakeService : Service() {
             wakeLog("check_abort", "reason=offline", warn = true)
             triggerBlankUntil =
                 System.currentTimeMillis() + 6000L
+            // 断网时持续环境声也不许每 6 秒空触发一轮刷通知：
+            // 同样等声音停顿再重新布防，连上网停顿后喊就能用
+            awaitingQuietDip = true
+            awaitingQuietDipSince = System.currentTimeMillis()
             updateStandbyNotice("没网，唤醒要联网识别；连上网再喊「小欧小欧」")
             main.postDelayed({ startStandby() }, 300L)
             return
@@ -1040,9 +1127,7 @@ class WakeService : Service() {
                             "engine=$recognizerEngine " +
                                 "retry=${checkRetryCount + 1}", warn = true)
                         checkRetryCount++
-                        runCatching { recognizer?.cancel() }
-                        runCatching { recognizer?.destroy() }
-                        recognizer = null; recognizerEngine = null
+                        destroyRecognizer()
                         recognizerReady = false
                         checkStartedAt = now
                         lastSpeechActivityAt = now
@@ -1140,9 +1225,33 @@ class WakeService : Service() {
                 // 错误按「听到说话不是唤醒词」轻罚，网络差时越喊
                 // 门限越高、越喊越没反应
                 val onlineErr = VoiceInput.isOnlineError(error)
+                // 语言不支持（12/13）：这家引擎不认中文硬指定。
+                // noteFailure 已记账，销毁重建自动换一家，并放宽
+                // 语言参数（只给偏好）再听一轮，用户再喊一次即可；
+                // 旧版不认识 12，按噪声误触发连环惩罚「歇一会儿」，
+                // 越喊门限越高。只重试一次，仍不行按故障收尾不惩罚。
+                if (VoiceInput.isLanguageError(error) &&
+                    checkRetryCount < 1 && running && checking.get()) {
+                    checkRetryCount++
+                    languageRelaxed = true
+                    destroyRecognizer(cancelFirst = false)
+                    recognizerReady = false
+                    val retryRound = ++recognizerRoundGen
+                    updateStandbyNotice(
+                        "识别引擎不支持中文，已换一家再听，再喊「小欧小欧」")
+                    main.postDelayed({
+                        if (running && checking.get() && !wokeThisCheck &&
+                            retryRound == recognizerRoundGen) {
+                            checkStartedAt = System.currentTimeMillis()
+                            lastSpeechActivityAt = checkStartedAt
+                            startCheckRound()
+                        }
+                    }, 350L)
+                    return
+                }
                 if (onlineErr && checkRetryCount < 1 && running && checking.get()) {
                     checkRetryCount++
-                    runCatching { recognizer?.destroy() }; recognizer = null; recognizerEngine = null
+                    destroyRecognizer(cancelFirst = false)
                     recognizerReady = false
                     // 先递增代次再排延时：旧识别器已销毁，它迟到的
                     // onError/onResults 带旧 round，进来就被代次挡掉，
@@ -1161,7 +1270,7 @@ class WakeService : Service() {
                 }
                 if (retryable && checkRetryCount < 2 && running && checking.get()) {
                     checkRetryCount++
-                    runCatching { recognizer?.destroy() }; recognizer = null; recognizerEngine = null
+                    destroyRecognizer(cancelFirst = false)
                     recognizerReady = false
                     // 先递增代次再排延时：旧识别器已销毁，它迟到的
                     // onError/onResults 带旧 round，进来就被代次挡掉，
@@ -1178,16 +1287,17 @@ class WakeService : Service() {
                     }, if (checkRetryCount == 1) 180L else 350L)
                     return
                 }
-                // 联网失败屏蔽几秒：网络没回来前环境声别反复启动识别连环响；
-                // 用户贴近大声喊仍可绕过屏蔽后的惩罚线（屏蔽期本身只有几秒）
-                if (onlineErr) triggerBlankUntil = maxOf(
-                    triggerBlankUntil, System.currentTimeMillis() + 4000L)
-                finishCheck(when {
-                    onlineErr -> 3
-                    speechBegan || lastPartialHeard.isNotBlank() -> 2
-                    retryable -> 3
-                    else -> 1
-                })
+                // 服务类故障（联网/语言/权限/未知码）只短屏蔽防
+                // 环境声连环启动识别，绝不进误触发惩罚抬门限：
+                // 屏蔽几秒后正常音量喊就能进，不「歇一会儿」
+                val finishKind = WakeStandbyLogic.errorFinishKind(
+                    error, speechBegan || lastPartialHeard.isNotBlank())
+                if (finishKind == 3) triggerBlankUntil = maxOf(
+                    triggerBlankUntil, System.currentTimeMillis() +
+                        if (error ==
+                            SpeechRecognizer.ERROR_INSUFFICIENT_PERMISSIONS)
+                            15000L else 4000L)
+                finishCheck(finishKind)
                 updateStandbyNotice(when (error) {
                     SpeechRecognizer.ERROR_NO_MATCH,
                     SpeechRecognizer.ERROR_SPEECH_TIMEOUT ->
@@ -1197,6 +1307,8 @@ class WakeService : Service() {
                         "识别要联网，这会儿连不上，连上再喊"
                     SpeechRecognizer.ERROR_SERVER, 10, 11 ->
                         "识别服务忙或连不上，稍等再喊"
+                    12, 13 ->
+                        "识别引擎不支持中文，已标记换一家，稍后再喊"
                     SpeechRecognizer.ERROR_INSUFFICIENT_PERMISSIONS ->
                         "没给麦克风权限，唤醒用不了"
                     else -> "识别没成功（$error），再喊一次"
@@ -1254,7 +1366,9 @@ class WakeService : Service() {
             sr.startListening(Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
                 putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL,
                     RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
-                putExtra(RecognizerIntent.EXTRA_LANGUAGE, "zh-CN")
+                // 报过语言不支持就只给偏好不硬指定（见 languageRelaxed）
+                if (!languageRelaxed)
+                    putExtra(RecognizerIntent.EXTRA_LANGUAGE, "zh-CN")
                 putExtra(RecognizerIntent.EXTRA_LANGUAGE_PREFERENCE, "zh-CN")
                 putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, true)
                 putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 5)
@@ -1510,9 +1624,7 @@ class WakeService : Service() {
         recognizerReady = false
         // 取消后销毁：复用已取消的识别器下一轮常报忙/客户端错，
         // 喊了没反应；下一个在待命开始时预建（ensureRecognizer）
-        runCatching { recognizer?.cancel() }
-        runCatching { recognizer?.destroy() }
-        recognizer = null; recognizerEngine = null
+        destroyRecognizer()
         keepMusicRoute(afterOwnCheck = true)
         // 0.7 秒后恢复媒体音量（盖住结束提示音）；下一轮确认识别
         // 若更早开始，muteEarcon 会取消这个延时保持静音
@@ -1522,6 +1634,35 @@ class WakeService : Service() {
         triggerBlankUntil =
             maxOf(triggerBlankUntil, System.currentTimeMillis() + 500L)
         val now = System.currentTimeMillis()
+        if (falseKind == 0) {
+            // 唤醒成功/主动取消：停顿门控和故障连环都清零，
+            // 答完恢复待命马上能再喊
+            awaitingQuietDip = false
+            faultStreak = 0
+        } else {
+            // 失败后等声音停顿再重新触发：持续环境声/电视不许
+            // 屏蔽一过就立刻再启动一轮识别连环响（见字段注释）
+            awaitingQuietDip = true
+            awaitingQuietDipSince = now
+            if (falseKind == 3) {
+                // 识别器故障连环：屏蔽逐次拉长（4→10→20→30 秒），
+                // 引擎连不上/不支持中文时不再每停顿一次就报错一轮；
+                // 不抬门限、不记误触发，屏蔽过后正常音量仍能喊，
+                // 用户关开开关/重置立即清零
+                faultStreak = if (now - lastFaultAt < 180_000L)
+                    faultStreak + 1 else 1
+                lastFaultAt = now
+                triggerBlankUntil = maxOf(triggerBlankUntil,
+                    now + WakeStandbyLogic.faultBlankMs(faultStreak))
+                wakeLog("check_fault_blank",
+                    "streak=$faultStreak " +
+                        "blankMs=${WakeStandbyLogic.faultBlankMs(faultStreak)}",
+                    warn = true)
+            } else {
+                // 识别真跑通了（没匹配/听到不是唤醒词）：故障清零
+                faultStreak = 0
+            }
+        }
         when (falseKind) {
             1 -> {
                 falseStreak = if (now - lastFalseAt < 120000L)
@@ -1585,8 +1726,7 @@ class WakeService : Service() {
         main.removeCallbacks(standbyWatchdog)
         main.removeCallbacksAndMessages(null)
         runCatching { record?.stop() }
-        runCatching { recognizer?.destroy() }
-        recognizer = null; recognizerEngine = null
+        destroyRecognizer(cancelFirst = false)
         keepMusicRoute(afterOwnCheck = true)
         super.onDestroy()
     }
@@ -1598,6 +1738,36 @@ class WakeService : Service() {
  * 待命线程死了没人发现。
  */
 object WakeStandbyLogic {
+    /**
+     * 识别报错的收尾分类（finishCheck 的 falseKind）：
+     * 只有「没匹配/说话超时」才算没喊对——听到说话记 2（轻罚），
+     * 没听到记 1（噪声误触发）。其余一律 3（识别器故障不惩罚）：
+     * 联网/服务端/语言不支持（12/13）/权限/麦克风/忙/未知码
+     * 都不是用户或环境声的错。旧版未知码落 else 记 1，
+     * 引擎连环报 12 就连环惩罚、门限翻倍「歇一会儿」。
+     */
+    fun errorFinishKind(error: Int, speechHeard: Boolean): Int =
+        when (error) {
+            SpeechRecognizer.ERROR_NO_MATCH,
+            SpeechRecognizer.ERROR_SPEECH_TIMEOUT ->
+                if (speechHeard) 2 else 1
+            else -> 3
+        }
+
+    /**
+     * 识别器故障连环的屏蔽时长：第一次只屏蔽 4 秒（网络抖动
+     * 马上重喊就能进，不「歇一会儿」）；连环故障说明引擎真
+     * 连不上/不支持中文，逐次拉长到 30 秒封顶，停掉环境声
+     * 每停顿一次就启动一轮报错的连环响。只屏蔽不抬门限，
+     * 屏蔽过后正常音量喊仍能触发；关开开关/重置清零。
+     */
+    fun faultBlankMs(consecutiveFaults: Int): Long = when {
+        consecutiveFaults <= 1 -> 4_000L
+        consecutiveFaults == 2 -> 10_000L
+        consecutiveFaults == 3 -> 20_000L
+        else -> 30_000L
+    }
+
     /** 让开宽限：hold 后保活服务接上要一小会儿，宽限内不清。 */
     const val STALE_HOLD_GRACE_MS = 15_000L
     /** 心跳超时：该待命却这么久没读到帧，判定线程死/读卡住。 */

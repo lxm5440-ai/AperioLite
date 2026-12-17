@@ -58,10 +58,12 @@ object Updater {
     }
 
     private fun checkUpdateHost(url: String) {
+        // 只查白名单+https，不查解析是否私网：主机已精确限定
+        // GitHub 自家域名，TLS 证书按域名校验，解析被劫到
+        // 局域网也过不了证书；反过来开 Clash fake-ip 时
+        // github.com 解析成 198.18.x 假地址，查私网会把
+        // 正常更新全拦死（真机报「连不上 GitHub」就是这个）。
         check(isAllowedUpdateUrl(url)) { "更新地址不在 GitHub 白名单" }
-        check(!HostGuard.resolvesToPrivate(HostGuard.hostOf(url))) {
-            "更新地址解析到内网，已拒绝"
-        }
     }
 
     /** 手动跟重定向的 GET，每跳验主机；返回最终响应（调用方关闭）。 */
@@ -342,8 +344,23 @@ object Updater {
                     shaOk(checked.apkSha256)
                 if (ok) checked to null else null to "更新清单字段不对"
             }
-        } catch (_: Exception) {
-            null to "连不上 GitHub"
+        } catch (e: Exception) {
+            // 明说哪种连不上，不再全混成一句「连不上 GitHub」，
+            // 不然真机没法判断是代理/DNS/证书/超时哪一环
+            null to when (e) {
+                is java.net.UnknownHostException ->
+                    "连不上 GitHub（域名解析失败，检查网络/代理）"
+                is java.net.SocketTimeoutException ->
+                    "连不上 GitHub（超时，代理节点可能不通）"
+                is javax.net.ssl.SSLException ->
+                    "连不上 GitHub（证书校验失败）"
+                is java.net.ConnectException ->
+                    "连不上 GitHub（连接被拒，检查代理是否开着）"
+                is IllegalStateException ->
+                    e.message ?: "连不上 GitHub"
+                else -> "连不上 GitHub（" +
+                    (e.message ?: e.javaClass.simpleName) + "）"
+            }
         }
     }
 

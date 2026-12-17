@@ -6845,7 +6845,7 @@ class MainActivity : ComponentActivity() {
                             wakeSensitivityRow(s)
                             // 待命听声时系统会一直显示麦克风指示点，先说清
                             // 不是偷听；通知栏「暂停唤醒」不用进应用就能关
-                            Text("在线识别要联网；待命显示麦克风指示点，通知栏可暂停",
+                            Text("在线识别要联网；待命本机听声会显示麦克风指示点，听到说话才联网识别，通知栏可暂停",
                                 color = SubInk, fontSize = 12.sp)
                             // Android 14 起全屏通知要手动授予：没开锁屏唤醒
                             // 可能弹不出来，给直达系统设置页的入口，回前台自动重检

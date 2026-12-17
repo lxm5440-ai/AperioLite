@@ -75,6 +75,22 @@ class AuditDataVoiceFileTest {
             "文件都删了之后再清空回收站", "怎么清理"))
     }
 
+    @Test fun hostGuardFakeIpNotPrivate() {
+        // Clash fake-ip:公网域名解析成 198.18.x 不判私网,
+        // 不然开代理检查更新/读链接全被自己拦死
+        assertTrue(HostGuard.isFakeIpAddress("198.18.0.23"))
+        assertTrue(HostGuard.isFakeIpAddress("198.19.255.1"))
+        assertFalse(HostGuard.isFakeIpAddress("198.20.0.1"))
+        assertFalse(HostGuard.resolvedSetIsPrivate(
+            listOf("198.18.1.2")))
+        assertFalse(HostGuard.resolvedSetIsPrivate(
+            listOf("140.82.114.4", "198.18.1.2")))
+        // 混进真私网仍拦;字面量写 198.18 仍拦
+        assertTrue(HostGuard.resolvedSetIsPrivate(
+            listOf("198.18.1.2", "192.168.1.1")))
+        assertTrue(HostGuard.isPrivateOrLocalHost("198.18.1.2"))
+    }
+
     @Test fun hostGuardMappedPrivate() {
         assertTrue(HostGuard.isPrivateOrLocalHost("::ffff:7f00:1"))
         assertTrue(HostGuard.isPrivateOrLocalHost("64:ff9b::a9fe:a9fe"))

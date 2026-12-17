@@ -47,4 +47,21 @@ InPlaceTranslateLogic.textColorFor(0xFFFFFFFF.toInt()))
 assertEquals(0xFFFFFFFF.toInt(),
 InPlaceTranslateLogic.textColorFor(0xFF22303C.toInt()))
 }
+
+@Test fun planChunksFirstSmallAndCoversAll() {
+// 40 段：首批 8（顶部先出），后续每批至多 14，不重不漏
+val ranges = InPlaceTranslateLogic.planChunks(List(40) { 50 })
+assertEquals(0..7, ranges.first())
+assertTrue(ranges.all { it.last - it.first + 1 <= 14 })
+assertEquals((0 until 40).toList(), ranges.flatMap { it.toList() })
+}
+
+@Test fun planChunksRespectsCharLimitAndLongBlock() {
+// 字数上限切批；单段超长也自成一批不丢
+val ranges = InPlaceTranslateLogic.planChunks(
+listOf(2000, 2000, 5000, 100))
+assertEquals((0 until 4).toList(), ranges.flatMap { it.toList() })
+assertTrue(ranges.any { it == 2..2 })
+assertTrue(InPlaceTranslateLogic.planChunks(emptyList()).isEmpty())
+}
 }

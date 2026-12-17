@@ -59,6 +59,11 @@ class VoiceReviewFixTest {
             net, "com.google.android.googlequicksearchbox"))
         assertTrue(VoiceInput.shouldNoteFailure(
             SpeechRecognizer.ERROR_SERVER, "com.iflytek.speechcloud"))
+        // 语言不支持也记账：这家排最后，下一轮换支持中文的
+        assertTrue(VoiceInput.shouldNoteFailure(
+            12, "com.samsung.android.bixby.agent"))
+        assertTrue(VoiceInput.shouldNoteFailure(
+            13, "com.google.android.googlequicksearchbox"))
         // 系统默认/未知引擎不记：记了也换不了家
         assertFalse(VoiceInput.shouldNoteFailure(
             net, VoiceInput.DEFAULT_ENGINE))

@@ -38,6 +38,25 @@ class WakeReviewFixTest {
             WakeWordMatcher.stripWakePrefix("小欧小欧打开微信"))
     }
 
+    @Test fun longFormAndQuotedWakeWord() {
+        // 外部方案可取点：「小欧同学」长形整段认、整段剥，
+        // 不把「同学打开微信」当指令；仍只认句首，不学句中子串命中
+        assertTrue(WakeWordMatcher.isWakeWord("小欧同学"))
+        assertTrue(WakeWordMatcher.isWakeWord("小欧同学打开微信"))
+        assertEquals("打开微信",
+            WakeWordMatcher.stripWakePrefix("小欧同学，打开微信"))
+        assertEquals("",
+            WakeWordMatcher.stripWakePrefix("小欧同学"))
+        assertFalse(WakeWordMatcher.isWakeWord("我想小欧打开微信"))
+        assertFalse(WakeWordMatcher.isWakeWord("我想小欧同学打开微信"))
+        // 识别带引号/分号冒号标点也认、也剥干净
+        assertTrue(WakeWordMatcher.isWakeWord("“小欧”，打开微信"))
+        assertEquals("打开微信",
+            WakeWordMatcher.stripWakePrefix("“小欧”；打开微信"))
+        assertEquals("打开微信",
+            WakeWordMatcher.stripWakePrefix("小欧：打开微信"))
+    }
+
     @Test fun unmuteWhenStreamVolumeReadsZeroAfterMute() {
         // ADJUST_MUTE 后 getStreamVolume 返回 0 的机型：必须能恢复
         assertTrue(WakeEarconMuteManager.shouldRestoreMute(

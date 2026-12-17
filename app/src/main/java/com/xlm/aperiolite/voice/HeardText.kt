@@ -78,7 +78,7 @@ object HeardText {
     private val fillerPrefixRe = Regex(
         "^(嗯+|啊+|呃+|那个|就是说|就是|然后|帮我一下|麻烦你|请你|请)[，,、\\s]*")
     private val wakePrefixRe = Regex(
-        "^(小欧|小优|小由|小鸥|晓欧)(小欧|小优|小由|小鸥|晓欧)?[，,、\\s]*")
+        "^(小欧同学|小欧|小优|小由|小鸥|晓欧)(小欧|小优|小由|小鸥|晓欧)?[，,、\\s]*")
     private val dakaOpenRe = Regex(
         "打卡(?=微信|抖音|支付宝|淘宝|设置|相册|相机|文件|应用|软件|高德|美团|小红书|哔哩)")
     private val quanxuanCircleRe = Regex("全选(?=翻译|搜索|一下)")

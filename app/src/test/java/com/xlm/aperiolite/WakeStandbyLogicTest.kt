@@ -1,5 +1,6 @@
 package com.xlm.aperiolite
 
+import android.speech.SpeechRecognizer
 import com.xlm.aperiolite.voice.WakeStandbyLogic
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -54,5 +55,39 @@ class WakeStandbyLogicTest {
         assertTrue(WakeStandbyLogic.stateLabel(
             true, false, false, t + 60_000L, 0L, true, t)
             .startsWith("暂停到"))
+    }
+
+    @Test fun serviceErrorsNeverCountAsNoisePenalty() {
+        // 语言不支持 12/13（真机截图连环「歇一会儿」真因）：
+        // 没听到说话也记故障 3，不记噪声误触发 1
+        assertEquals(3, WakeStandbyLogic.errorFinishKind(12, false))
+        assertEquals(3, WakeStandbyLogic.errorFinishKind(13, false))
+        assertEquals(3, WakeStandbyLogic.errorFinishKind(12, true))
+        // 联网/权限/未知码同理不惩罚
+        assertEquals(3, WakeStandbyLogic.errorFinishKind(
+            SpeechRecognizer.ERROR_NETWORK, false))
+        assertEquals(3, WakeStandbyLogic.errorFinishKind(
+            SpeechRecognizer.ERROR_INSUFFICIENT_PERMISSIONS, false))
+        assertEquals(3, WakeStandbyLogic.errorFinishKind(99, false))
+        // 只有没匹配/说话超时算没喊对
+        assertEquals(1, WakeStandbyLogic.errorFinishKind(
+            SpeechRecognizer.ERROR_NO_MATCH, false))
+        assertEquals(2, WakeStandbyLogic.errorFinishKind(
+            SpeechRecognizer.ERROR_NO_MATCH, true))
+        assertEquals(1, WakeStandbyLogic.errorFinishKind(
+            SpeechRecognizer.ERROR_SPEECH_TIMEOUT, false))
+        assertEquals(2, WakeStandbyLogic.errorFinishKind(
+            SpeechRecognizer.ERROR_SPEECH_TIMEOUT, true))
+    }
+
+    @Test fun faultBlankEscalatesOnlyOnRepeatedFaults() {
+        // 第一次故障只屏蔽 4 秒：网络抖动马上重喊就能进
+        assertEquals(4_000L, WakeStandbyLogic.faultBlankMs(1))
+        // 连环故障（引擎连不上/不支持中文）逐次拉长停响，
+        // 不再每停顿一次就启动一轮报错；30 秒封顶不装聋到底
+        assertEquals(10_000L, WakeStandbyLogic.faultBlankMs(2))
+        assertEquals(20_000L, WakeStandbyLogic.faultBlankMs(3))
+        assertEquals(30_000L, WakeStandbyLogic.faultBlankMs(4))
+        assertEquals(30_000L, WakeStandbyLogic.faultBlankMs(99))
     }
 }
