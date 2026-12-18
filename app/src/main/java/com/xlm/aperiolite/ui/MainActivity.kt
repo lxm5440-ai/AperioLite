@@ -6185,6 +6185,7 @@ class MainActivity : ComponentActivity() {
             }
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Text("唤醒灵敏度", color = Ink, fontSize = 15.sp,
+                    maxLines = 1, overflow = TextOverflow.Ellipsis,
                     modifier = Modifier.weight(1f))
                 for ((v, label) in listOf(0 to "低", 1 to "中", 2 to "高")) {
                         Box(
@@ -6197,10 +6198,11 @@ class MainActivity : ComponentActivity() {
                                     wakeSens = v
                                     store.wakeSensitivity = v
                                 }
-                                .padding(horizontal = 14.dp,
+                                .padding(horizontal = 10.dp,
                                     vertical = 6.dp)
                         ) {
                             Text(label, fontSize = 13.sp,
+                                maxLines = 1, softWrap = false,
                                 color = if (wakeSens == v)
                                     Color.White else Ink)
                         }
@@ -6436,8 +6438,9 @@ class MainActivity : ComponentActivity() {
                         shape = RoundedCornerShape(999.dp),
                         modifier = Modifier.heightIn(min = 48.dp),
                         contentPadding = PaddingValues(
-                            horizontal = 16.dp, vertical = 6.dp)) {
-                        Text(if (peerLinkBusy) "连接中…" else "连接")
+                            horizontal = 10.dp, vertical = 6.dp)) {
+                        Text(if (peerLinkBusy) "连接中…" else "连接",
+                            maxLines = 1, softWrap = false)
                     }
                 }
                 // 已连接设备：传文件/控制/同步
@@ -6613,8 +6616,11 @@ class MainActivity : ComponentActivity() {
                             Text("📱 " + host.name, color = Ink,
                                 fontSize = 14.sp,
                                 fontWeight = FontWeight.Bold,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
                                 modifier = Modifier.weight(1f))
                             Text("撤销", color = Coral, fontSize = 13.sp,
+                                maxLines = 1, softWrap = false,
                                 modifier = Modifier.clickable {
                                     store.saveHostDevices(
                                         store.loadHostDevices()
@@ -6667,8 +6673,10 @@ class MainActivity : ComponentActivity() {
             SectionCard("版本与更新", "") {
             Row(verticalAlignment = Alignment.CenterVertically) {
             Text("Aperio " + appVersionText(), color = Ink, fontSize = 15.sp,
+                maxLines = 1, overflow = TextOverflow.Ellipsis,
                 modifier = Modifier.weight(1f))
             Text(if (updateChecking) "停止" else "检查更新",
+                maxLines = 1, softWrap = false,
                 color = if (updateChecking) SubInk else Accent,
                 fontSize = 14.sp,
                 modifier = Modifier.clickable {
@@ -7158,6 +7166,7 @@ class MainActivity : ComponentActivity() {
                                             shape = RoundedCornerShape(10.dp),
                                             modifier = Modifier.weight(1f))
                                         Text("↑", color = Color(0xFF9FB3C8), fontSize = 18.sp,
+                                            maxLines = 1, softWrap = false,
                                             modifier = Modifier
                                                 .clip(RoundedCornerShape(999.dp))
                                                 .clickable {
@@ -7170,6 +7179,7 @@ class MainActivity : ComponentActivity() {
                                                     }
                                                 }.padding(horizontal = 6.dp, vertical = 4.dp))
                                         Text("↓", color = Color(0xFF9FB3C8), fontSize = 18.sp,
+                                            maxLines = 1, softWrap = false,
                                             modifier = Modifier
                                                 .clip(RoundedCornerShape(999.dp))
                                                 .clickable {
@@ -7187,8 +7197,9 @@ class MainActivity : ComponentActivity() {
                                                 containerColor = Color(0xFF1F6FEB)),
                                             shape = RoundedCornerShape(10.dp),
                                             contentPadding = PaddingValues(
-                                                horizontal = 14.dp, vertical = 8.dp)) {
-                                            Text("运行", fontSize = 14.sp)
+                                                horizontal = 10.dp, vertical = 8.dp)) {
+                                            Text("运行", fontSize = 14.sp,
+                                                maxLines = 1, softWrap = false)
                                         }
                                     }
                                 }
@@ -7235,8 +7246,12 @@ class MainActivity : ComponentActivity() {
                                                 "allow-external-apps=true",
                                                 label = "termux")
                                             notice = "已复制配置行，去 Termux 粘贴"
-                                        }, shape = RoundedCornerShape(999.dp), contentPadding = PaddingValues(horizontal = 8.dp, vertical = 6.dp)) {
-                                            Text("复制配置行", color = Accent)
+                                        }, shape = RoundedCornerShape(999.dp),
+                                            modifier = Modifier.weight(1f),
+                                            contentPadding = PaddingValues(horizontal = 4.dp, vertical = 6.dp)) {
+                                            Text("复制配置行", color = Accent,
+                                                maxLines = 1, softWrap = false,
+                                                overflow = TextOverflow.Ellipsis)
                                         }
                                         OutlinedButton(onClick = {
                                             val intent = packageManager
@@ -7248,8 +7263,12 @@ class MainActivity : ComponentActivity() {
                                             }.onFailure {
                                                 termuxStatus = "打不开 Termux，检查它是否被停用"
                                             }
-                                        }, shape = RoundedCornerShape(999.dp), contentPadding = PaddingValues(horizontal = 8.dp, vertical = 6.dp)) {
-                                            Text("打开 Termux", color = Accent)
+                                        }, shape = RoundedCornerShape(999.dp),
+                                            modifier = Modifier.weight(1f),
+                                            contentPadding = PaddingValues(horizontal = 4.dp, vertical = 6.dp)) {
+                                            Text("打开 Termux", color = Accent,
+                                                maxLines = 1, softWrap = false,
+                                                overflow = TextOverflow.Ellipsis)
                                         }
                                     }
                                     if (termuxStatus.isNotEmpty()) {
@@ -7612,14 +7631,18 @@ class MainActivity : ComponentActivity() {
                             }
                             Row(verticalAlignment = Alignment.CenterVertically) {
                                 Text("圈选翻译", color = Ink, fontSize = 15.sp,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
                                     modifier = Modifier.weight(1f))
                                 Text("立即圈选", color = Accent, fontSize = 14.sp,
+                                    maxLines = 1, softWrap = false,
                                     modifier = Modifier.clickable {
                                         notice =
                                             CircleTranslateService.start(
                                                 this@MainActivity).second
                                     }.padding(horizontal = 8.dp, vertical = 8.dp))
-                                Text("长按横条设置", color = Accent, fontSize = 14.sp,
+                                Text("横条设置", color = Accent, fontSize = 14.sp,
+                                    maxLines = 1, softWrap = false,
                                     modifier = Modifier.clickable {
                                         // 设为默认助手后，长按底部横条直接圈选翻译
                                         val done = runCatching {
@@ -7779,7 +7802,9 @@ class MainActivity : ComponentActivity() {
                             ).forEach { (label, installed, url) ->
                                 Row(verticalAlignment = Alignment.CenterVertically) {
                                     Column(Modifier.weight(1f)) {
-                                        Text(label, color = Ink, fontSize = 15.sp)
+                                        Text(label, color = Ink, fontSize = 15.sp,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis)
                                         Text(shizukuStatus.note,
                                             color = SubInk, fontSize = 13.sp)
                                     }
@@ -7789,6 +7814,7 @@ class MainActivity : ComponentActivity() {
                                             else -> "请求授权"
                                         },
                                         color = Accent, fontSize = 14.sp,
+                                        maxLines = 1, softWrap = false,
                                         modifier = Modifier.clickable {
                                             val pkg =
                                                 ChannelPolicy.SHIZUKU_PACKAGE
@@ -8236,8 +8262,8 @@ class MainActivity : ComponentActivity() {
                                 horizontalArrangement = Arrangement.spacedBy(6.dp),
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
-                                Text("备份到", color = Ink, fontSize = 14.sp,
-                                    modifier = Modifier.width(52.dp))
+                                Text("备份到", color = Ink, fontSize = 14.sp, maxLines = 1, softWrap = false,
+                                    modifier = Modifier.widthIn(min = 52.dp))
                                 listOf("muse" to "Muse 中转",
                                     "github" to "GitHub",
                                     "local" to "本地文件")
@@ -8267,8 +8293,8 @@ class MainActivity : ComponentActivity() {
                                 horizontalArrangement = Arrangement.spacedBy(6.dp),
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
-                                Text("恢复自", color = Ink, fontSize = 14.sp,
-                                    modifier = Modifier.width(52.dp))
+                                Text("恢复自", color = Ink, fontSize = 14.sp, maxLines = 1, softWrap = false,
+                                    modifier = Modifier.widthIn(min = 52.dp))
                                 listOf("muse" to "Muse 中转",
                                     "github" to "GitHub",
                                     "local" to "本地文件")
@@ -8316,6 +8342,7 @@ class MainActivity : ComponentActivity() {
                                 Alignment.CenterVertically) {
                                 Text("复制密码", color = Accent,
                                     fontSize = 13.sp,
+                                    maxLines = 1, softWrap = false,
                                     modifier = Modifier.clickable {
                                         if (backupPw.isEmpty()) {
                                             notice = "备份密码还没填"
@@ -8332,14 +8359,15 @@ class MainActivity : ComponentActivity() {
                                         horizontal = 2.dp))
                                 Text("　复制后尽快粘贴到密码管理器，" +
                                     "不要留在剪贴板里",
-                                    color = SubInk, fontSize = 12.sp)
+                                    color = SubInk, fontSize = 12.sp,
+                                    modifier = Modifier.weight(1f))
                             }
                             Row(
                                 horizontalArrangement = Arrangement.spacedBy(6.dp),
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
-                                Text("自动备份", color = Ink, fontSize = 14.sp,
-                                    modifier = Modifier.width(64.dp))
+                                Text("自动备份", color = Ink, fontSize = 14.sp, maxLines = 1, softWrap = false,
+                                    modifier = Modifier.widthIn(min = 64.dp))
                                 listOf(0 to "关", 1 to "每天", 7 to "每周", 30 to "每月")
                                     .forEach { (days, label) ->
                                         Box(
@@ -8488,7 +8516,10 @@ class MainActivity : ComponentActivity() {
                                                 Column(Modifier.weight(1f)) {
                                                     Row(verticalAlignment = Alignment.CenterVertically) {
                                                         Text(m.name, color = Ink, fontSize = 15.sp,
-                                                            fontWeight = FontWeight.Bold)
+                                                            fontWeight = FontWeight.Bold,
+                                                            maxLines = 1,
+                                                            overflow = TextOverflow.Ellipsis,
+                                                            modifier = Modifier.weight(1f, fill = false))
                                                         Spacer(Modifier.width(8.dp))
                                                         Box(
                                                             Modifier.clip(RoundedCornerShape(999.dp))
@@ -8498,7 +8529,8 @@ class MainActivity : ComponentActivity() {
                                                                 .padding(horizontal = 8.dp, vertical = 2.dp)
                                                         ) {
                                                             Text(if (m.essential) "必要" else "可选",
-                                                                color = Ink, fontSize = 11.sp)
+                                                                color = Ink, fontSize = 11.sp,
+                                                                maxLines = 1, softWrap = false)
                                                         }
                                                     }
                                                     Text(
@@ -8511,9 +8543,10 @@ class MainActivity : ComponentActivity() {
                                                 }
                                                 if (!m.essential) {
                                                     Text("删除", color = Coral, fontSize = 14.sp,
+                                                        maxLines = 1, softWrap = false,
                                                         modifier = Modifier
                                                             .clickable { pluginToDelete = m }
-                                                            .padding(horizontal = 10.dp, vertical = 8.dp))
+                                                            .padding(horizontal = 6.dp, vertical = 8.dp))
                                                 }
                                                 CompactSwitch(
                                                     checked = PluginRegistry.isEnabled(m.id),
@@ -8525,21 +8558,30 @@ class MainActivity : ComponentActivity() {
                                                     })
                                             }
                                             if (cp != null) {
-                                                Row(horizontalArrangement = Arrangement.spacedBy(16.dp)) {
-                                                    Text("查看 / 编辑代码", color = Accent,
+                                                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                                    Text("编辑代码", color = Accent,
                                                         fontSize = 13.sp,
-                                                        modifier = Modifier.clickable {
+                                                        maxLines = 1, softWrap = false,
+                                                        overflow = TextOverflow.Ellipsis,
+                                                        textAlign = TextAlign.Center,
+                                                        modifier = Modifier.weight(1f).clickable {
                                                             openScriptEditor(cp)
                                                         }.padding(vertical = 6.dp))
                                                     Text("测试运行", color = Accent,
                                                         fontSize = 13.sp,
-                                                        modifier = Modifier.clickable {
+                                                        maxLines = 1, softWrap = false,
+                                                        overflow = TextOverflow.Ellipsis,
+                                                        textAlign = TextAlign.Center,
+                                                        modifier = Modifier.weight(1f).clickable {
                                                             openScriptEditor(cp)
                                                             notice = "在编辑器里点「测试运行」"
                                                         }.padding(vertical = 6.dp))
                                                     Text("导出复制", color = Accent,
                                                         fontSize = 13.sp,
-                                                        modifier = Modifier.clickable {
+                                                        maxLines = 1, softWrap = false,
+                                                        overflow = TextOverflow.Ellipsis,
+                                                        textAlign = TextAlign.Center,
+                                                        modifier = Modifier.weight(1f).clickable {
                                                             val sensitive = copyClip(
                                                                 CodePluginStore
                                                                     .exportJson(cp),
@@ -8647,7 +8689,7 @@ class MainActivity : ComponentActivity() {
                                     listOf(Color(0xFFF4FAFF), Color(0xFFD6EBFF),
                                         Color(0xFFFFE3EC))) {
                                     Row(verticalAlignment = Alignment.CenterVertically) {
-                                        DeviceSpaceIcon(56.dp)
+                                        DeviceSpaceIcon(48.dp)
                                         Spacer(Modifier.width(14.dp))
                                         Column(Modifier.weight(1f),
                                             verticalArrangement =
@@ -8656,7 +8698,9 @@ class MainActivity : ComponentActivity() {
                                                 if (pcStatus.contains("已连通电脑端")) "电脑端已连通"
                                                 else "未连接 · 待电脑端开启",
                                                 color = Ink, fontSize = 16.sp,
-                                                fontWeight = FontWeight.Bold)
+                                                fontWeight = FontWeight.Bold,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis)
                                             val routeTick = nodeInboxTick
                                             DeviceStatusLine(
                                                 "电脑局域网：" +
@@ -8724,7 +8768,7 @@ class MainActivity : ComponentActivity() {
                                                 Text(if (pcStatus.contains("已连通电脑端")) "已连接" else "未连接",
                                                     color = Ink, fontSize = 12.sp,
                                                     fontWeight = FontWeight.Bold,
-                                                    maxLines = 1)
+                                                    maxLines = 1, softWrap = false)
                                             }
                                         }
                                     }
@@ -8969,10 +9013,13 @@ class MainActivity : ComponentActivity() {
                                             else "",
                                             color = Ink, fontSize = 14.sp,
                                             fontWeight = FontWeight.Bold,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
                                             modifier = Modifier.weight(1f))
                                         Text(if (pcRemoteBusy) "等待…" else
                                             "刷新能力", color = Accent,
                                             fontSize = 13.sp,
+                                            maxLines = 1, softWrap = false,
                                             modifier = Modifier.clickable(
                                                 enabled = pcCanSend) {
                                                 sendPcCommand(
@@ -9112,9 +9159,11 @@ class MainActivity : ComponentActivity() {
                                                         .heightIn(min = 44.dp),
                                                     contentPadding =
                                                         PaddingValues(
-                                                            horizontal = 14.dp,
+                                                            horizontal = 10.dp,
                                                             vertical = 6.dp)) {
-                                                    Text("发通知")
+                                                    Text("发通知",
+                                                        maxLines = 1,
+                                                        softWrap = false)
                                                 }
                                             }
                                         }
@@ -9398,6 +9447,8 @@ class MainActivity : ComponentActivity() {
                                                     Text("确认执行",
                                                         color = Accent,
                                                         fontSize = 13.sp,
+                                                        maxLines = 1,
+                                                        softWrap = false,
                                                         modifier = Modifier
                                                             .clickable {
                                                                 val cmd =
@@ -9445,6 +9496,8 @@ class MainActivity : ComponentActivity() {
                                                 }
                                                 Text("删除", color = Coral,
                                                     fontSize = 13.sp,
+                                                    maxLines = 1,
+                                                    softWrap = false,
                                                     modifier = Modifier.clickable {
                                                         // 等锁可能要等同步传完，
                                                         // 放后台线程免得卡界面
@@ -9774,9 +9827,11 @@ class MainActivity : ComponentActivity() {
                                         Column(Modifier.weight(1f)) {
                                             Text(page.title, color = Ink,
                                                 fontSize = 15.sp, maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis,
                                                 fontWeight = FontWeight.Bold)
                                             Text(page.createdAtText(), color = SubInk,
-                                                fontSize = 12.sp, maxLines = 1)
+                                                fontSize = 12.sp, maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis)
                                         }
                                         Text("›", color = SubInk, fontSize = 20.sp)
                                     }
@@ -9875,12 +9930,15 @@ class MainActivity : ComponentActivity() {
                                             verticalAlignment = Alignment.CenterVertically
                                         ) {
                                             Text(conn.label, color = Ink, fontSize = 15.sp,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis,
                                                 modifier = Modifier.weight(1f))
                                             Text(when (conn.level) {
                                                 "operate" -> "可操作"
                                                 "window" -> "小窗"
                                                 else -> "只打开"
-                                            }, color = SubInk, fontSize = 12.sp)
+                                            }, color = SubInk, fontSize = 12.sp,
+                                                maxLines = 1, softWrap = false)
                                         }
                                     }
                                 }
@@ -9913,7 +9971,10 @@ class MainActivity : ComponentActivity() {
                                             }.padding(horizontal = 12.dp,
                                                 vertical = 10.dp)
                                     ) {
-                                        Text(tool.name, color = Ink, fontSize = 15.sp)
+                                        Text(tool.name, color = Ink, fontSize = 15.sp,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                            modifier = Modifier.weight(1f))
                                     }
                                 }
                                 OutlinedTextField(shortcutArg, { shortcutArg = it },
@@ -10298,7 +10359,9 @@ class MainActivity : ComponentActivity() {
                                         webRef?.reload()
                                     }.padding(8.dp))
                                 Text(currentUrl, color = SubInk, fontSize = 12.sp,
-                                    maxLines = 1, modifier = Modifier.weight(1f))
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.weight(1f))
                                 Text("✕", fontSize = 18.sp, color = Ink,
                                     modifier = Modifier.clickable {
                                         browserUrl = null
@@ -10311,9 +10374,12 @@ class MainActivity : ComponentActivity() {
                             ) {
                                 Text("临时登录窗，与 Muse 网页共用登录；被拦时用系统浏览器",
                                     color = SubInk, fontSize = 12.sp,
+                                    maxLines = 2,
+                                    overflow = TextOverflow.Ellipsis,
                                     modifier = Modifier.weight(1f))
-                                Text("用系统浏览器打开", color = Accent,
+                                Text("系统浏览器打开", color = Accent,
                                     fontSize = 13.sp,
+                                    maxLines = 1, softWrap = false,
                                     modifier = Modifier.clickable {
                                         if (!openCustomTab(currentUrl)) {
                                             notice = "打不开系统浏览器"
@@ -10407,10 +10473,10 @@ class MainActivity : ComponentActivity() {
                             // 选模型弹窗：标题与供应商胶囊
                             val modelMenuHeader: @Composable ColumnScope.() -> Unit = {
                             Row(verticalAlignment = Alignment.CenterVertically) {
-                                Text("选择模型", color = Ink, fontSize = 22.sp,
+                                Text("选择模型", color = Ink, fontSize = 22.sp, maxLines = 1, overflow = TextOverflow.Ellipsis,
                                     fontWeight = FontWeight.Bold,
                                     modifier = Modifier.weight(1f))
-                                Text("配置管理", color = Accent, fontSize = 15.sp,
+                                Text("配置管理", color = Accent, fontSize = 15.sp, maxLines = 1, softWrap = false,
                                     modifier = Modifier.clickable {
                                         showTopMenu = false
                                         settingsSection = "model"
@@ -10550,6 +10616,8 @@ class MainActivity : ComponentActivity() {
                                                         prof.name },
                                                     color = Ink, fontSize = 16.sp,
                                                     fontWeight = FontWeight.Bold,
+                                                    maxLines = 1,
+                                                    overflow = TextOverflow.Ellipsis,
                                                     modifier = Modifier.weight(1f))
                                                 if (cur) Text("✓", color = Accent,
                                                     fontSize = 18.sp,
@@ -10648,11 +10716,12 @@ class MainActivity : ComponentActivity() {
                                     .let { if (it < 0) 1 else it }
                                 Row(verticalAlignment =
                                     Alignment.CenterVertically) {
-                                    Text("思考程度：", color = SubInk,
+                                    Text("思考程度：", color = SubInk, maxLines = 1, softWrap = false,
                                         fontSize = 14.sp)
                                     Text(levels[idx].second, color = Ink,
                                         fontSize = 14.sp,
-                                        modifier = Modifier.width(52.dp))
+                                        maxLines = 1, softWrap = false,
+                                        modifier = Modifier.widthIn(min = 52.dp))
                                     Slider(
                                         value = idx.toFloat(),
                                         onValueChange = { v ->
@@ -10740,7 +10809,9 @@ class MainActivity : ComponentActivity() {
                                                 }
                                                 Spacer(Modifier.width(10.dp))
                                                 Text(preset.name, color = Ink,
-                                                    fontSize = 15.sp, maxLines = 1)
+                                                    fontSize = 15.sp, maxLines = 1,
+                                                    overflow = TextOverflow.Ellipsis,
+                                                    modifier = Modifier.weight(1f))
                                             }
                                         }
                                         if (rowPresets.size == 1) {
@@ -10801,9 +10872,12 @@ class MainActivity : ComponentActivity() {
                             ) {
                                 Column(Modifier.weight(1f)) {
                                     Text("供应商类型", color = SubInk,
-                                        fontSize = 12.sp)
+                                        fontSize = 12.sp, maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis)
                                     Text(preset.icon + "  " + preset.name,
-                                        color = Ink, fontSize = 16.sp)
+                                        color = Ink, fontSize = 16.sp,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis)
                                 }
                                 Text("⌄", color = SubInk, fontSize = 18.sp)
                             }
@@ -10884,8 +10958,10 @@ class MainActivity : ComponentActivity() {
                                 OutlinedButton(
                                     onClick = { draftPreset = null },
                                     shape = RoundedCornerShape(16.dp),
-                                    modifier = Modifier.heightIn(min = 46.dp)
-                                , contentPadding = PaddingValues(horizontal = 8.dp, vertical = 6.dp)) { Text("取消", color = Ink) }
+                                    modifier = Modifier.weight(1f).heightIn(min = 46.dp)
+                                , contentPadding = PaddingValues(horizontal = 4.dp, vertical = 6.dp)) {
+                                    Text("取消", color = Ink,
+                                        maxLines = 1, softWrap = false) }
                                 Button(
                                     onClick = {
                                         val b = draftBase.trim()
@@ -11271,9 +11347,12 @@ class MainActivity : ComponentActivity() {
                             favorites.asReversed().forEach { fav ->
                                 Row(verticalAlignment = Alignment.CenterVertically) {
                                     Text(fav, color = Ink, fontSize = 14.sp,
+                                        maxLines = 2,
+                                        overflow = TextOverflow.Ellipsis,
                                         modifier = Modifier.weight(1f)
                                             .clickable { input = fav })
                                     Text("删除", color = Coral, fontSize = 13.sp,
+                                        maxLines = 1, softWrap = false,
                                         modifier = Modifier.clickable {
                                             favorites = favorites - fav
                                             store.saveFavorites(favorites)
@@ -11707,7 +11786,9 @@ class MainActivity : ComponentActivity() {
                                             modifier = Modifier.width(24.dp))
                                         Text(short, fontSize = 13.sp,
                                             color = if (label == "删除")
-                                                Coral else Ink, maxLines = 1)
+                                                Coral else Ink, maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                            modifier = Modifier.weight(1f))
                                     }
                                 }
                             }
@@ -11759,7 +11840,7 @@ class MainActivity : ComponentActivity() {
                             }
                             Row(verticalAlignment = Alignment.CenterVertically) {
                                 Text("缩放", color = Ink, fontSize = 14.sp,
-                                    modifier = Modifier.width(48.dp))
+                                    maxLines = 1, softWrap = false, modifier = Modifier.widthIn(min = 48.dp))
                                 Slider(value = cropZoom,
                                     onValueChange = { cropZoom = it },
                                     valueRange = 1f..3f,
@@ -11767,7 +11848,7 @@ class MainActivity : ComponentActivity() {
                             }
                             Row(verticalAlignment = Alignment.CenterVertically) {
                                 Text("左右", color = Ink, fontSize = 14.sp,
-                                    modifier = Modifier.width(48.dp))
+                                    maxLines = 1, softWrap = false, modifier = Modifier.widthIn(min = 48.dp))
                                 Slider(value = cropOffsetX,
                                     onValueChange = { cropOffsetX = it },
                                     valueRange = -1f..1f,
@@ -11775,7 +11856,7 @@ class MainActivity : ComponentActivity() {
                             }
                             Row(verticalAlignment = Alignment.CenterVertically) {
                                 Text("上下", color = Ink, fontSize = 14.sp,
-                                    modifier = Modifier.width(48.dp))
+                                    maxLines = 1, softWrap = false, modifier = Modifier.widthIn(min = 48.dp))
                                 Slider(value = cropOffsetY,
                                     onValueChange = { cropOffsetY = it },
                                     valueRange = -1f..1f,
@@ -11963,6 +12044,7 @@ class MainActivity : ComponentActivity() {
                                 modifier = Modifier.fillMaxWidth()) {
                                 Text("跳过引导", color = SubInk,
                                     fontSize = 14.sp,
+                                    maxLines = 1, softWrap = false,
                                     modifier = Modifier.clickable {
                                         store.onboardingSeen = true
                                         showOnboarding = false
@@ -11970,6 +12052,7 @@ class MainActivity : ComponentActivity() {
                                 if (step < steps.lastIndex) {
                                     Text("下一步 ›", color = Accent,
                                         fontSize = 14.sp,
+                                        maxLines = 1, softWrap = false,
                                         fontWeight = FontWeight.Bold,
                                         modifier = Modifier.clickable {
                                             onboardingStep = step + 1
@@ -12017,26 +12100,28 @@ class MainActivity : ComponentActivity() {
                                     onClick = { cancelPending() },
                                     shape = RoundedCornerShape(16.dp),
                                     modifier = Modifier.weight(1f).heightIn(min = 44.dp)
-                                , contentPadding = PaddingValues(horizontal = 8.dp, vertical = 6.dp)) { Text("取消", color = Ink) }
+                                , contentPadding = PaddingValues(horizontal = 4.dp, vertical = 6.dp)) {
+                                    Text("取消", color = Ink, maxLines = 1, softWrap = false) }
                                 if (voiceListening && !callActive) {
                                     OutlinedButton(
                                         onClick = { cancelListening() },
                                         shape = RoundedCornerShape(16.dp),
                                         modifier = Modifier.weight(1f).heightIn(min = 44.dp)
-                                    , contentPadding = PaddingValues(horizontal = 8.dp, vertical = 6.dp)) { Text("取消聆听", color = Ink) }
+                                    , contentPadding = PaddingValues(horizontal = 8.dp, vertical = 6.dp)) { Text("取消聆听", color = Ink, maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis) }
                                 } else {
                                     OutlinedButton(
                                         onClick = { startVoice() },
                                         shape = RoundedCornerShape(16.dp),
                                         modifier = Modifier.weight(1f).heightIn(min = 44.dp)
-                                    , contentPadding = PaddingValues(horizontal = 8.dp, vertical = 6.dp)) { Text("🎙 说确认", color = Ink) }
+                                    , contentPadding = PaddingValues(horizontal = 8.dp, vertical = 6.dp)) { Text("🎙 说确认", color = Ink, maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis) }
                                 }
                                 Button(
                                     onClick = { executePending() },
                                     colors = ButtonDefaults.buttonColors(containerColor = Accent),
                                     shape = RoundedCornerShape(16.dp),
                                     modifier = Modifier.weight(1f).heightIn(min = 44.dp)
-                                , contentPadding = PaddingValues(horizontal = 8.dp, vertical = 6.dp)) { Text("执行") }
+                                , contentPadding = PaddingValues(horizontal = 4.dp, vertical = 6.dp)) {
+                                    Text("执行", maxLines = 1, softWrap = false) }
                             }
                         }
                     }
@@ -12182,14 +12267,18 @@ class MainActivity : ComponentActivity() {
                         Alignment.CenterVertically) {
                         Text((i + 1).toString() + ". " + sc.title,
                             color = Ink, fontSize = 14.sp,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
                             modifier = Modifier.weight(1f))
                         Text(when (sc.kind) {
                             "app" -> "应用"
                             "script" -> "脚本"
                             else -> "命令"
-                        }, color = SubInk, fontSize = 12.sp)
+                        }, color = SubInk, fontSize = 12.sp,
+                            maxLines = 1, softWrap = false)
                         Text("编辑", color = Accent,
                             fontSize = 14.sp,
+                            maxLines = 1, softWrap = false,
                             modifier = Modifier.clickable {
                                 shortcutEdit = sc
                                 shortcutKind = sc.kind
@@ -12348,7 +12437,9 @@ class MainActivity : ComponentActivity() {
                                     else -> "绑定失效"
                                 },
                                 color = Ink, fontSize = 14.sp,
-                                fontWeight = FontWeight.Bold)
+                                fontWeight = FontWeight.Bold,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis)
                             Text(res.statusText().removePrefix(
                                     role.label + "模型："),
                                 color = if (res.candidate == null)
@@ -12396,7 +12487,8 @@ class MainActivity : ComponentActivity() {
                             if (boundId.isNullOrBlank())
                                 Text("● 当前", color =
                                     Color(0xFF1E9E57), fontSize = 12.sp,
-                                    fontWeight = FontWeight.Bold)
+                                    fontWeight = FontWeight.Bold,
+                                    maxLines = 1, softWrap = false)
                         }
                         for (prof in profiles) {
                             val cand = RoleCandidate(prof.id,
@@ -12456,13 +12548,15 @@ class MainActivity : ComponentActivity() {
                                         else prof.name,
                                         color = if (why.isNotEmpty())
                                             Coral else SubInk,
-                                        fontSize = 11.sp, maxLines = 2)
+                                        fontSize = 11.sp, maxLines = 2,
+                                        overflow = TextOverflow.Ellipsis)
                                 }
                                 if (selected)
                                     Text("● 已绑", color =
                                         Color(0xFF1E9E57),
                                         fontSize = 12.sp,
-                                        fontWeight = FontWeight.Bold)
+                                        fontWeight = FontWeight.Bold,
+                                        maxLines = 1, softWrap = false)
                             }
                         }
                         Spacer(Modifier.height(4.dp))
@@ -12529,9 +12623,11 @@ class MainActivity : ComponentActivity() {
                                 else -> "当前激活 · " + curProvider +
                                     " · 思考" + ThinkingLevel.label(thinking)
                             },
-                            color = SubInk, fontSize = 12.sp, maxLines = 1)
+                            color = SubInk, fontSize = 12.sp, maxLines = 1,
+                            overflow = TextOverflow.Ellipsis)
                     }
-                    Text("●", color = Color(0xFF1E9E57), fontSize = 14.sp)
+                    Text("●", color = Color(0xFF1E9E57), fontSize = 14.sp,
+                        maxLines = 1, softWrap = false)
                 }
                 if (!useMuse && !useLocal && cur != null) {
                     if (cur.caps.checked) {
@@ -12653,6 +12749,7 @@ class MainActivity : ComponentActivity() {
                     if (hasCurrent) {
                         Text("当前激活", color = Color(0xFF1E9E57),
                             fontSize = 11.sp, fontWeight = FontWeight.Bold,
+                            maxLines = 1, softWrap = false,
                             modifier = Modifier
                                 .border(1.dp,
                                     Color(0xFF1E9E57).copy(alpha = 0.55f),
@@ -12836,6 +12933,7 @@ class MainActivity : ComponentActivity() {
                                 Text("● 当前激活", color = Color(0xFF1E9E57),
                                     fontSize = 11.sp,
                                     fontWeight = FontWeight.Bold,
+                                    maxLines = 1, softWrap = false,
                                     modifier = Modifier
                                         .border(1.dp,
                                             Color(0xFF1E9E57)
@@ -12901,13 +12999,16 @@ class MainActivity : ComponentActivity() {
                                 FontWeight.Bold else FontWeight.Normal)
                         Row(
                             Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.End,
+                            horizontalArrangement = Arrangement.spacedBy(2.dp),
                             verticalAlignment = Alignment.CenterVertically
                         ) {
                             if (!isCurrent) {
                                 Text("切换", color = Accent, fontSize = 14.sp,
                                     fontWeight = FontWeight.Bold,
-                                    modifier = Modifier.clickable {
+                                    maxLines = 1, softWrap = false,
+                                overflow = TextOverflow.Ellipsis,
+                                textAlign = TextAlign.Center,
+                                modifier = Modifier.weight(1f).clickable {
                                         if (busy) {
                                             notice = "正忙着，先点停止再切换模型"
                                         } else if (store.switchProfile(
@@ -12919,21 +13020,27 @@ class MainActivity : ComponentActivity() {
                                                 prof.model.ifBlank { prof.name } +
                                                 "」"
                                         }
-                                    }.padding(horizontal = 9.dp,
+                                    }.padding(horizontal = 2.dp,
                                         vertical = 6.dp))
                             }
                             Text(if (modelTestBusyId == prof.id)
                                 "停止" else "测能力",
                                 color = Accent, fontSize = 14.sp,
-                                modifier = Modifier.clickable {
+                                maxLines = 1, softWrap = false,
+                                overflow = TextOverflow.Ellipsis,
+                                textAlign = TextAlign.Center,
+                                modifier = Modifier.weight(1f).clickable {
                                     if (modelTestBusyId == prof.id)
                                         stopModelTest()
                                     else if (modelTestBusyId.isEmpty())
                                         testModelConfig(prof)
                                     else notice = "正在检测另一个模型，先点停止"
-                                }.padding(horizontal = 9.dp, vertical = 6.dp))
+                                }.padding(horizontal = 2.dp, vertical = 6.dp))
                             Text("编辑", color = Accent, fontSize = 14.sp,
-                                modifier = Modifier.clickable {
+                                maxLines = 1, softWrap = false,
+                                overflow = TextOverflow.Ellipsis,
+                                textAlign = TextAlign.Center,
+                                modifier = Modifier.weight(1f).clickable {
                                     if (busy) {
                                         notice = "正忙着，先点停止再编辑模型"
                                     } else {
@@ -12948,9 +13055,12 @@ class MainActivity : ComponentActivity() {
                                         }
                                         showModelEditWindow = true
                                     }
-                                }.padding(horizontal = 9.dp, vertical = 6.dp))
+                                }.padding(horizontal = 2.dp, vertical = 6.dp))
                             Text("复制", color = Accent, fontSize = 14.sp,
-                                modifier = Modifier.clickable {
+                                maxLines = 1, softWrap = false,
+                                overflow = TextOverflow.Ellipsis,
+                                textAlign = TextAlign.Center,
+                                modifier = Modifier.weight(1f).clickable {
                                     if (busy) {
                                         notice = "正忙着，先点停止再复制模型"
                                     } else {
@@ -12965,16 +13075,19 @@ class MainActivity : ComponentActivity() {
                                                 "」并切换过去，改完记得保存"
                                         }
                                     }
-                                }.padding(horizontal = 9.dp, vertical = 6.dp))
+                                }.padding(horizontal = 2.dp, vertical = 6.dp))
                             Text("删除", color = Coral, fontSize = 14.sp,
-                                modifier = Modifier.clickable {
+                                maxLines = 1, softWrap = false,
+                                overflow = TextOverflow.Ellipsis,
+                                textAlign = TextAlign.Center,
+                                modifier = Modifier.weight(1f).clickable {
                                     if (profiles.size <= 1 &&
                                         ModelProfileDelete
                                             .isUnconfigured(prof))
                                         notice = "已经是未配置状态，" +
                                             "没有可删的模型配置"
                                     else profileToDelete = prof
-                                }.padding(horizontal = 9.dp, vertical = 6.dp))
+                                }.padding(horizontal = 2.dp, vertical = 6.dp))
                         }
                     }
                 }
@@ -13101,7 +13214,7 @@ class MainActivity : ComponentActivity() {
                                             modifier = Modifier.weight(1f))
                                         Text(if (groupExpanded) "收起 ⌄" else "展开 ›",
                                             color = Accent, fontSize = 13.sp,
-                                            fontWeight = FontWeight.Bold)
+                                            fontWeight = FontWeight.Bold, maxLines = 1, softWrap = false)
                                     }
                                     AnimatedVisibility(
                                         visible = groupExpanded,
@@ -13133,10 +13246,14 @@ class MainActivity : ComponentActivity() {
                                                 NavBadge(id)
                                                 Spacer(Modifier.width(10.dp))
                                                 Text(label, color = Ink, fontSize = 15.sp,
+                                                    maxLines = 1,
+                                                    overflow = TextOverflow.Ellipsis,
                                                     modifier = Modifier.weight(1f))
                                                 if (value.isNotEmpty()) {
                                                     Text(value, color = SubInk,
-                                                        fontSize = 13.sp)
+                                                        fontSize = 13.sp,
+                                                        maxLines = 1,
+                                                        softWrap = false)
                                                     Spacer(Modifier.width(6.dp))
                                                 }
                                                 Text("›", color = SubInk, fontSize = 20.sp)
@@ -13302,10 +13419,13 @@ class MainActivity : ComponentActivity() {
                                             modelAvail[it.first] == "ok" } +
                                         " 个",
                                         color = Ink, fontSize = 13.sp,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
                                         modifier = Modifier.weight(1f))
                                     Text("选择模型 ›", color = Accent,
                                         fontSize = 13.sp,
-                                        fontWeight = FontWeight.Bold)
+                                        fontWeight = FontWeight.Bold,
+                                        maxLines = 1, softWrap = false)
                                 }
                             }
                             if (showModelListWindow) {
@@ -13366,13 +13486,15 @@ class MainActivity : ComponentActivity() {
                                                         modelAvailOnlyUsable =
                                                             only
                                                     }
-                                                    .padding(horizontal = 10.dp,
+                                                    .padding(horizontal = 8.dp,
                                                         vertical = 4.dp)
                                             ) {
                                                 Text(label + if (only)
                                                     " " + okCount
                                                     else " " + modelList.size,
                                                     fontSize = 12.sp,
+                                                    maxLines = 1,
+                                                    softWrap = false,
                                                     color = if (sel)
                                                         Color.White else Ink)
                                             }
@@ -13383,10 +13505,13 @@ class MainActivity : ComponentActivity() {
                                                 "/" + modelAvailTotal
                                         else "能用 " + okCount + " 个",
                                         color = SubInk, fontSize = 12.sp,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
                                         modifier = Modifier.weight(1f))
                                     if (modelAvailBusy) {
                                         Text("停止检测", color = Accent,
                                             fontSize = 12.sp,
+                                            maxLines = 1, softWrap = false,
                                             modifier = Modifier.clickable {
                                                 stopModelAvailCheck()
                                             }.padding(4.dp))
@@ -13481,6 +13606,8 @@ class MainActivity : ComponentActivity() {
                                                     fontSize = 11.sp,
                                                     fontWeight =
                                                         FontWeight.Bold,
+                                                    maxLines = 1,
+                                                    softWrap = false,
                                                     modifier = Modifier
                                                         .border(1.dp,
                                                             badge.second.copy(
@@ -13671,15 +13798,20 @@ class MainActivity : ComponentActivity() {
                                         Text(info.name +
                                             if (selected) " · 已选用" else "",
                                             color = Ink, fontSize = 15.sp,
-                                            fontWeight = FontWeight.Bold)
+                                            fontWeight = FontWeight.Bold,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis)
                                         Text(info.note + " · " +
                                             LocalModels.sizeText(info.sizeBytes) +
                                             if (has) " · 已下载" else "",
-                                            color = SubInk, fontSize = 12.sp)
+                                            color = SubInk, fontSize = 12.sp,
+                                            maxLines = 2,
+                                            overflow = TextOverflow.Ellipsis)
                                     }
                                     if (localBusyId == info.id) {
                                         Text("下载中 " + localProgress + "%",
-                                            color = Accent, fontSize = 13.sp)
+                                            color = Accent, fontSize = 13.sp,
+                                            maxLines = 1, softWrap = false)
                                         Text("停止", color = Coral,
                                             fontSize = 13.sp,
                                             modifier = Modifier.clickable {
@@ -13767,10 +13899,14 @@ class MainActivity : ComponentActivity() {
                                         Text(f.name +
                                             if (selected) " · 已选用" else "",
                                             color = Ink, fontSize = 15.sp,
-                                            fontWeight = FontWeight.Bold)
+                                            fontWeight = FontWeight.Bold,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis)
                                         Text("导入 · " +
                                             LocalModels.sizeText(f.length()),
-                                            color = SubInk, fontSize = 12.sp)
+                                            color = SubInk, fontSize = 12.sp,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis)
                                     }
                                     if (!selected) {
                                         Text("选用", color = Accent, fontSize = 14.sp,
@@ -13834,6 +13970,8 @@ class MainActivity : ComponentActivity() {
                                         contentAlignment = Alignment.Center
                                     ) {
                                         Text(label, fontSize = 13.sp,
+                                            maxLines = 1, softWrap = false,
+                                            overflow = TextOverflow.Ellipsis,
                                             color = if (theme == id) Color.White else Ink)
                                     }
                                 }
@@ -13853,6 +13991,8 @@ class MainActivity : ComponentActivity() {
                                         contentAlignment = Alignment.Center
                                     ) {
                                         Text(label, fontSize = 13.sp,
+                                            maxLines = 1, softWrap = false,
+                                            overflow = TextOverflow.Ellipsis,
                                             color = if (wallpaperMode == id)
                                                 Color.White else Ink)
                                     }
@@ -13887,7 +14027,7 @@ class MainActivity : ComponentActivity() {
                                 })
                             Row(verticalAlignment = Alignment.CenterVertically) {
                                 Text("模糊", color = Ink, fontSize = 14.sp,
-                                    modifier = Modifier.width(48.dp))
+                                    maxLines = 1, softWrap = false, modifier = Modifier.widthIn(min = 48.dp))
                                 Slider(value = wallpaperBlur,
                                     onValueChange = {
                                         wallpaperBlur = it; store.wallpaperBlur = it
@@ -13896,12 +14036,12 @@ class MainActivity : ComponentActivity() {
                                     modifier = Modifier.weight(1f))
                                 Text(wallpaperBlur.toInt().toString(),
                                     color = SubInk, fontSize = 13.sp,
-                                    modifier = Modifier.width(28.dp),
+                                    maxLines = 1, softWrap = false, modifier = Modifier.widthIn(min = 28.dp),
                                     textAlign = TextAlign.End)
                             }
                             Row(verticalAlignment = Alignment.CenterVertically) {
                                 Text("暗度", color = Ink, fontSize = 14.sp,
-                                    modifier = Modifier.width(48.dp))
+                                    maxLines = 1, softWrap = false, modifier = Modifier.widthIn(min = 48.dp))
                                 Slider(value = wallpaperDim,
                                     onValueChange = {
                                         wallpaperDim = it; store.wallpaperDim = it
@@ -13910,7 +14050,7 @@ class MainActivity : ComponentActivity() {
                                     modifier = Modifier.weight(1f))
                                 Text((wallpaperDim * 100).toInt().toString() + "%",
                                     color = SubInk, fontSize = 13.sp,
-                                    modifier = Modifier.width(40.dp),
+                                    maxLines = 1, softWrap = false, modifier = Modifier.widthIn(min = 40.dp),
                                     textAlign = TextAlign.End)
                             }
                             OutlinedButton(onClick = {
@@ -13947,6 +14087,8 @@ class MainActivity : ComponentActivity() {
                                         contentAlignment = Alignment.Center
                                     ) {
                                         Text(label, fontSize = 13.sp,
+                                            maxLines = 1, softWrap = false,
+                                            overflow = TextOverflow.Ellipsis,
                                             color = if (chatFontScale == v)
                                                 Color.White else Ink)
                                     }
@@ -14017,7 +14159,9 @@ class MainActivity : ComponentActivity() {
                                 memories.asReversed().forEach { m ->
                                     Row(verticalAlignment = Alignment.CenterVertically) {
                                         Column(Modifier.weight(1f)) {
-                                            Text(m.text, color = Ink, fontSize = 14.sp)
+                                            Text(m.text, color = Ink, fontSize = 14.sp,
+                                                maxLines = 3,
+                                                overflow = TextOverflow.Ellipsis)
                                             if (m.createdAt > 0) {
                                                 Text(
                                                     java.text.SimpleDateFormat(
@@ -14028,9 +14172,10 @@ class MainActivity : ComponentActivity() {
                                             }
                                         }
                                         Text("删除", color = Coral, fontSize = 14.sp,
+                                            maxLines = 1, softWrap = false,
                                             modifier = Modifier
                                                 .clickable { memoryToDelete = m }
-                                                .padding(horizontal = 12.dp, vertical = 8.dp))
+                                                .padding(horizontal = 8.dp, vertical = 8.dp))
                                     }
                                 }
                                 OutlinedButton(
@@ -14089,19 +14234,23 @@ class MainActivity : ComponentActivity() {
                                     if (qualifierImpPick == im) {
                                         Button(onClick = {},
                                             shape = RoundedCornerShape(14.dp),
+                                            modifier = Modifier.weight(1f),
                                             contentPadding = PaddingValues(
-                                                horizontal = 10.dp,
+                                                horizontal = 4.dp,
                                                 vertical = 4.dp)) {
-                                            Text(im.label, fontSize = 13.sp)
+                                            Text(im.label, fontSize = 13.sp,
+                                                maxLines = 1, softWrap = false)
                                         }
                                     } else {
                                         OutlinedButton(onClick = {
                                             qualifierImpPick = im },
                                             shape = RoundedCornerShape(14.dp),
+                                            modifier = Modifier.weight(1f),
                                             contentPadding = PaddingValues(
-                                                horizontal = 10.dp,
+                                                horizontal = 4.dp,
                                                 vertical = 4.dp)) {
-                                            Text(im.label, fontSize = 13.sp)
+                                            Text(im.label, fontSize = 13.sp,
+                                                maxLines = 1, softWrap = false)
                                         }
                                     }
                                 }
@@ -14109,19 +14258,23 @@ class MainActivity : ComponentActivity() {
                                     if (qualifierExpPick == ex) {
                                         Button(onClick = {},
                                             shape = RoundedCornerShape(14.dp),
+                                            modifier = Modifier.weight(1f),
                                             contentPadding = PaddingValues(
-                                                horizontal = 10.dp,
+                                                horizontal = 4.dp,
                                                 vertical = 4.dp)) {
-                                            Text(ex.label, fontSize = 13.sp)
+                                            Text(ex.label, fontSize = 13.sp,
+                                                maxLines = 1, softWrap = false)
                                         }
                                     } else {
                                         OutlinedButton(onClick = {
                                             qualifierExpPick = ex },
                                             shape = RoundedCornerShape(14.dp),
+                                            modifier = Modifier.weight(1f),
                                             contentPadding = PaddingValues(
-                                                horizontal = 10.dp,
+                                                horizontal = 4.dp,
                                                 vertical = 4.dp)) {
-                                            Text(ex.label, fontSize = 13.sp)
+                                            Text(ex.label, fontSize = 13.sp,
+                                                maxLines = 1, softWrap = false)
                                         }
                                     }
                                 }
@@ -14154,16 +14307,25 @@ class MainActivity : ComponentActivity() {
                                     } else {
                                         notice = "限定词保存失败，未生效"
                                     }
-                                }, shape = RoundedCornerShape(16.dp)) {
+                                }, shape = RoundedCornerShape(16.dp),
+                                    modifier = Modifier.weight(1f),
+                                    contentPadding = PaddingValues(
+                                        horizontal = 8.dp, vertical = 6.dp)) {
                                     Text(if (qualifierEditingId != null)
-                                        "保存修改" else "添加限定词")
+                                        "保存修改" else "添加限定词",
+                                        maxLines = 1, softWrap = false,
+                                        overflow = TextOverflow.Ellipsis)
                                 }
                                 if (qualifierEditingId != null) {
                                     OutlinedButton(onClick = {
                                         qualifierEditingId = null
                                         qualifierInput = ""
-                                    }, shape = RoundedCornerShape(16.dp)) {
-                                        Text("取消编辑")
+                                    }, shape = RoundedCornerShape(16.dp),
+                                        modifier = Modifier.weight(1f),
+                                        contentPadding = PaddingValues(
+                                            horizontal = 8.dp, vertical = 6.dp)) {
+                                        Text("取消编辑", maxLines = 1,
+                                            softWrap = false)
                                     }
                                 }
                             }
@@ -14179,7 +14341,9 @@ class MainActivity : ComponentActivity() {
                                         Text(q.text,
                                             color = if (q.enabled) Ink
                                             else SubInk,
-                                            fontSize = 14.sp)
+                                            fontSize = 14.sp,
+                                            maxLines = 3,
+                                            overflow = TextOverflow.Ellipsis)
                                         Text(q.scope.label + " · " +
                                             q.importance.label + " · " +
                                             q.expiry.label + " · " +
@@ -14187,9 +14351,11 @@ class MainActivity : ComponentActivity() {
                                             if (!q.enabled) " · 关着"
                                             else "",
                                             color = SubInk,
-                                            fontSize = 12.sp)
+                                            fontSize = 12.sp,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis)
                                     }
-                                    Switch(q.enabled, { on ->
+                                    CompactSwitch(q.enabled, { on ->
                                         val next = qualifiers.map {
                                             if (it.id == q.id)
                                                 it.copy(enabled = on,
@@ -14206,6 +14372,7 @@ class MainActivity : ComponentActivity() {
                                     })
                                     Text("编辑", color = Accent,
                                         fontSize = 14.sp,
+                                        maxLines = 1, softWrap = false,
                                         modifier = Modifier.clickable {
                                             qualifierEditingId = q.id
                                             qualifierInput = q.text
@@ -14217,6 +14384,7 @@ class MainActivity : ComponentActivity() {
                                             vertical = 8.dp))
                                     Text("删除", color = Coral,
                                         fontSize = 14.sp,
+                                        maxLines = 1, softWrap = false,
                                         modifier = Modifier.clickable {
                                             val next = qualifiers
                                                 .filter { it.id != q.id }
@@ -14313,9 +14481,11 @@ class MainActivity : ComponentActivity() {
                                         Spacer(Modifier.width(10.dp))
                                         Column(Modifier.weight(1f)) {
                                             Text(label, color = Ink, fontSize = 15.sp,
-                                                fontWeight = FontWeight.Bold, maxLines = 1)
+                                                fontWeight = FontWeight.Bold, maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis)
                                             Text(pkg, color = SubInk, fontSize = 11.sp,
-                                                maxLines = 1)
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis)
                                         }
                                         CompactSwitch(checked = conn != null, onCheckedChange = { on ->
                                             connectedApps = if (on) {
@@ -14348,6 +14518,8 @@ class MainActivity : ComponentActivity() {
                                                     contentAlignment = Alignment.Center
                                                 ) {
                                                     Text(text, fontSize = 12.sp,
+                                                        maxLines = 1, softWrap = false,
+                                                        overflow = TextOverflow.Ellipsis,
                                                         color = if (conn.level == lv)
                                                             Color.White else Ink)
                                                 }
@@ -14658,19 +14830,25 @@ class MainActivity : ComponentActivity() {
                             Arrangement.spacedBy(10.dp)) {
                             Text("重新加载", color = Color.White,
                                 fontSize = 14.sp,
-                                modifier = Modifier
+                                maxLines = 1, softWrap = false,
+                                overflow = TextOverflow.Ellipsis,
+                                textAlign = TextAlign.Center,
+                                modifier = Modifier.weight(1f)
                                     .clip(RoundedCornerShape(18.dp))
                                     .background(Color(0xFF4AA3E8))
                                     .clickable { reloadMuse(false) }
-                                    .padding(horizontal = 18.dp,
+                                    .padding(horizontal = 8.dp,
                                         vertical = 9.dp))
                             Text("回 Muse 主页", color = Ink,
                                 fontSize = 14.sp,
-                                modifier = Modifier
+                                maxLines = 1, softWrap = false,
+                                overflow = TextOverflow.Ellipsis,
+                                textAlign = TextAlign.Center,
+                                modifier = Modifier.weight(1f)
                                     .clip(RoundedCornerShape(18.dp))
                                     .background(Color(0xFFE3F0FC))
                                     .clickable { reloadMuse(true) }
-                                    .padding(horizontal = 18.dp,
+                                    .padding(horizontal = 8.dp,
                                         vertical = 9.dp))
                         }
                     }
@@ -14761,13 +14939,16 @@ class MainActivity : ComponentActivity() {
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Text("‹ 设备空间", color = Accent, fontSize = 15.sp,
                         fontWeight = FontWeight.Bold,
+                        maxLines = 1, softWrap = false,
                         modifier = Modifier.clickable { peerChat = null }
                             .padding(vertical = 6.dp, horizontal = 4.dp))
                     Spacer(Modifier.width(8.dp))
                     Column(Modifier.weight(1f)) {
                         Text(if (isMuse) "Muse 对话" else "电脑对话",
                             color = Ink, fontSize = 18.sp,
-                            fontWeight = FontWeight.Bold)
+                            fontWeight = FontWeight.Bold,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis)
                         Row(verticalAlignment = Alignment.CenterVertically) {
                             Box(Modifier.size(9.dp).clip(CircleShape)
                                 .background(if (online) Color(0xFF58C98B)
@@ -14780,6 +14961,7 @@ class MainActivity : ComponentActivity() {
                     }
                     Text("刷新", color = Accent, fontSize = 14.sp,
                         fontWeight = FontWeight.Bold,
+                        maxLines = 1, softWrap = false,
                         modifier = Modifier.clickable {
                             AppExecutors.launch {
                                 if (isMuse) {
@@ -14958,9 +15140,10 @@ class MainActivity : ComponentActivity() {
                             shape = RoundedCornerShape(999.dp),
                             modifier = Modifier.heightIn(min = 48.dp),
                             contentPadding = PaddingValues(
-                                horizontal = 14.dp, vertical = 6.dp)) {
-                            Text("停止等待", color = Coral,
-                                fontWeight = FontWeight.Bold)
+                                horizontal = 10.dp, vertical = 6.dp)) {
+                            Text("停止", color = Coral,
+                                fontWeight = FontWeight.Bold,
+                                maxLines = 1, softWrap = false)
                         }
                     }
                     Button(onClick = { sendPeerChat() },
@@ -14973,9 +15156,10 @@ class MainActivity : ComponentActivity() {
                         shape = RoundedCornerShape(999.dp),
                         modifier = Modifier.heightIn(min = 48.dp),
                         contentPadding = PaddingValues(
-                            horizontal = 18.dp, vertical = 6.dp)) {
+                            horizontal = 12.dp, vertical = 6.dp)) {
                         Text(if (peerBusy) "等待…" else "发送",
-                            fontWeight = FontWeight.Bold)
+                            fontWeight = FontWeight.Bold,
+                            maxLines = 1, softWrap = false)
                     }
                 }
             }
@@ -15172,7 +15356,8 @@ class MainActivity : ComponentActivity() {
                                             modifier = Modifier.weight(1f))
                                         if (isCurrent) Text("当前",
                                             color = Accent, fontSize = 11.sp,
-                                            fontWeight = FontWeight.Bold)
+                                            fontWeight = FontWeight.Bold,
+                                            maxLines = 1, softWrap = false)
                                     }
                                     Text(run {
                                         if (chatQuery.isEmpty())
@@ -15323,7 +15508,9 @@ class MainActivity : ComponentActivity() {
                                                 .padding(top = 7.dp),
                                             textAlign = TextAlign.Center)
                                         Text(sc.title, color = Ink, fontSize = 11.sp,
-                                            maxLines = 1, textAlign = TextAlign.Center)
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                            textAlign = TextAlign.Center)
                                     }
                                 }
                                 repeat(4 - rowItems.size) {
@@ -15489,14 +15676,16 @@ class MainActivity : ComponentActivity() {
                     Row(verticalAlignment =
                         Alignment.CenterVertically) {
                         Text(label, color = Ink, fontSize = 14.sp,
-                            modifier = Modifier.width(44.dp))
+                            maxLines = 1, softWrap = false,
+                            modifier = Modifier.widthIn(min = 44.dp))
                         Slider(value = value,
                             onValueChange = onChange,
                             valueRange = range, steps = steps,
                             modifier = Modifier.weight(1f))
                         Text(valueText, color = SubInk,
                             fontSize = 13.sp,
-                            modifier = Modifier.width(52.dp),
+                            maxLines = 1, softWrap = false,
+                            modifier = Modifier.widthIn(min = 52.dp),
                             textAlign = TextAlign.End)
                     }
                 }
@@ -15533,7 +15722,9 @@ class MainActivity : ComponentActivity() {
                     color = Accent, fontSize = 14.sp,
                     fontWeight = FontWeight.Bold)
                 Text("系统默认声（兜底）", color = Ink,
-                    fontSize = 14.sp, modifier = Modifier.weight(1f))
+                    fontSize = 14.sp, maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f))
             }
             profiles.forEach { p ->
                 Row(
@@ -15564,10 +15755,12 @@ class MainActivity : ComponentActivity() {
                             overflow = TextOverflow.Ellipsis)
                     }
                     Text("编辑", color = Accent, fontSize = 14.sp,
+                        maxLines = 1, softWrap = false,
                         modifier = Modifier.clickable {
                             openForm(p)
-                        }.padding(horizontal = 8.dp, vertical = 8.dp))
+                        }.padding(horizontal = 6.dp, vertical = 8.dp))
                     Text("删除", color = Coral, fontSize = 14.sp,
+                        maxLines = 1, softWrap = false,
                         modifier = Modifier.clickable {
                             if (store.deleteCustomVoice(p.id)) {
                                 refreshVoices()
@@ -15647,9 +15840,12 @@ class MainActivity : ComponentActivity() {
                         enabled = !testBusy,
                         shape = RoundedCornerShape(16.dp),
                         modifier = Modifier.weight(1f)
-                            .heightIn(min = 46.dp)) {
+                            .heightIn(min = 46.dp),
+                        contentPadding = PaddingValues(
+                            horizontal = 4.dp, vertical = 6.dp)) {
                         Text(if (testBusy) "试听中…" else "测试试听",
-                            color = Ink)
+                            color = Ink, maxLines = 1, softWrap = false,
+                            overflow = TextOverflow.Ellipsis)
                     }
                     Button(onClick = {
                         val result = store.saveCustomVoice(
@@ -15665,8 +15861,12 @@ class MainActivity : ComponentActivity() {
                         }
                     }, shape = RoundedCornerShape(16.dp),
                         modifier = Modifier.weight(1f)
-                            .heightIn(min = 46.dp)) {
-                        Text("保存并使用")
+                            .heightIn(min = 46.dp),
+                        contentPadding = PaddingValues(
+                            horizontal = 4.dp, vertical = 6.dp)) {
+                        Text("保存并使用", maxLines = 1,
+                            softWrap = false,
+                            overflow = TextOverflow.Ellipsis)
                     }
                     OutlinedButton(onClick = {
                         formOpen = false
@@ -15674,8 +15874,11 @@ class MainActivity : ComponentActivity() {
                         fKey = ""
                     }, shape = RoundedCornerShape(16.dp),
                         modifier = Modifier.weight(1f)
-                            .heightIn(min = 46.dp)) {
-                        Text("取消", color = Ink)
+                            .heightIn(min = 46.dp),
+                        contentPadding = PaddingValues(
+                            horizontal = 4.dp, vertical = 6.dp)) {
+                        Text("取消", color = Ink, maxLines = 1,
+                            softWrap = false)
                     }
                 }
             }
@@ -15754,10 +15957,12 @@ class MainActivity : ComponentActivity() {
                         Modifier.clip(RoundedCornerShape(999.dp))
                             .background(bg)
                             .clickable { onClick() }
-                            .padding(horizontal = 10.dp, vertical = 6.dp)
+                            .padding(horizontal = 8.dp, vertical = 6.dp)
                     ) {
                         Text(label, color = Color.White, fontSize = 12.sp,
-                            fontWeight = FontWeight.Bold, maxLines = 1)
+                            fontWeight = FontWeight.Bold, maxLines = 1,
+                            softWrap = false,
+                            overflow = TextOverflow.Ellipsis)
                     }
                 }
             Row(
@@ -15776,7 +15981,7 @@ class MainActivity : ComponentActivity() {
                         RoundedCornerShape(24.dp))
                     .padding(horizontal = 12.dp, vertical = 7.dp),
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(7.dp)
+                horizontalArrangement = Arrangement.spacedBy(5.dp)
             ) {
                 Box(Modifier.size(10.dp).clip(CircleShape)
                     .background(
@@ -15792,14 +15997,14 @@ class MainActivity : ComponentActivity() {
                 pill("♪", SubInk) { openVoiceSettings() }
                 if (voiceListening && !callActive) {
                     pill("取消", SubInk) { cancelListening() }
-                    pill("说完了", Accent) { voiceRecognizer.finish() }
+                    pill("说完", Accent) { voiceRecognizer.finish() }
                 } else if (callActive) {
                     // 按钮按状态分开，不再一个「打断/继续听」让人猜：
                     // 在听=说完了；想/办=打断（打断后自动接着听）；
                     // 停下等着=继续听（明确大按钮，一直都在）
                     when {
                         voiceListening ->
-                            pill("说完了", Accent) { voiceRecognizer.finish() }
+                            pill("说完", Accent) { voiceRecognizer.finish() }
                         busy -> pill("打断", Accent) {
                             Stop.stop(); speaker.stop(); cancelStream()
                             // 打断时半截回复并入历史，不悬空
@@ -15819,7 +16024,7 @@ class MainActivity : ComponentActivity() {
                             Stop.reset(); speaker.stop(); callListen()
                         }
                     }
-                    pill(if (callScreenOn) "👁 看屏开" else "看屏",
+                    pill(if (callScreenOn) "👁看屏" else "看屏",
                         if (callScreenOn) Accent else SubInk) {
                         setCallScreen(!callScreenOn)
                     }
@@ -15914,7 +16119,9 @@ class MainActivity : ComponentActivity() {
                                 .semantics { contentDescription = "打开侧边栏" }
                                 .clickable { showSidebar = true }
                                 .padding(horizontal = 14.dp, vertical = 6.dp)
-                        ) { Text("☰", color = Ink, fontSize = 16.sp, fontWeight = FontWeight.Bold) }
+                        ) { Text("☰", color = Ink, fontSize = 16.sp,
+                            fontWeight = FontWeight.Bold,
+                            maxLines = 1, softWrap = false) }
                         Spacer(Modifier.width(10.dp))
                         // 原底部玻璃 Aperio 搬到顶部中间：胶囊显示模型+状态，点开模型配置/管理
                         // 顶部胶囊流光改静态渐变：常驻无限动画每帧重组+重绘
@@ -15967,7 +16174,8 @@ class MainActivity : ComponentActivity() {
                                 ThinkingLevel.label(thinking) + " · " + statusText,
                                 color = Ink,
                                 fontSize = 12.sp, fontWeight = FontWeight.Bold, maxLines = 1,
-                                overflow = TextOverflow.Ellipsis)
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f, fill = false))
                         }
                         Spacer(Modifier.width(10.dp))
                         if (showSettings) {
@@ -15978,7 +16186,8 @@ class MainActivity : ComponentActivity() {
                                         showSettings = false; peerChat = null
                                     }
                                     .padding(horizontal = 16.dp, vertical = 6.dp)
-                            ) { Text("回台面", color = Ink, fontSize = 13.sp) }
+                            ) { Text("回台面", color = Ink, fontSize = 13.sp,
+                                maxLines = 1, softWrap = false) }
                         } else {
                             Box(
                                 Modifier.clip(RoundedCornerShape(999.dp))
@@ -15989,9 +16198,9 @@ class MainActivity : ComponentActivity() {
                                         if (callActive) endCall()
                                         else startCall()
                                     }
-                                    .padding(horizontal = 14.dp, vertical = 6.dp)
-                            ) { Text(if (callActive) "📞 通话中·挂断"
-                                else "📞 通话", color = Ink, fontSize = 13.sp) }
+                                    .padding(horizontal = 10.dp, vertical = 6.dp)
+                            ) { Text(if (callActive) "📞 挂断"
+                                else "📞 通话", color = Ink, fontSize = 13.sp, maxLines = 1, softWrap = false) }
                         }
                     }
                     // 通话中收起第二行腾地方给对话，挂断自动回来
@@ -16004,7 +16213,8 @@ class MainActivity : ComponentActivity() {
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.SpaceBetween) {
                             Box(
-                                Modifier.shadow(4.dp, RoundedCornerShape(999.dp))
+                                Modifier.weight(1f, fill = false)
+                                    .shadow(4.dp, RoundedCornerShape(999.dp))
                                     .clip(RoundedCornerShape(999.dp))
                                     .background(if (useMuse)
                                         Brush.horizontalGradient(
@@ -16038,15 +16248,18 @@ class MainActivity : ComponentActivity() {
                                             else Color(0xFF58C98B)))
                                     Spacer(Modifier.width(6.dp))
                                     Text(if (useMuse)
-                                        "☁ Muse 网页中 · 点回普通"
+                                        "☁ Muse 中 · 回普通"
                                         else "☁ 切到 Muse 网页",
                                         color = if (useMuse) Color.White
                                             else Ink,
                                         fontSize = 13.sp,
                                         fontWeight = FontWeight.Bold,
-                                        maxLines = 1)
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                        modifier = Modifier.weight(1f, fill = false))
                                 }
                             }
+                            Spacer(Modifier.width(8.dp))
                             Box(
                                 Modifier.shadow(4.dp, RoundedCornerShape(999.dp))
                                     .clip(RoundedCornerShape(999.dp))
@@ -16066,7 +16279,8 @@ class MainActivity : ComponentActivity() {
                             ) {
                                 Text(if (zone == "chat") "工作" else "聊天",
                                     color = Color.White, fontSize = 13.sp,
-                                    fontWeight = FontWeight.Bold)
+                                    fontWeight = FontWeight.Bold,
+                                    maxLines = 1, softWrap = false)
                             }
                         }
                     }
@@ -16266,8 +16480,11 @@ class MainActivity : ComponentActivity() {
                             Text(ContextBudget.usageText(msgs, model) +
                                 "，到上限可把核心导入工作区作前导，或重新新对话",
                                 color = Ink, fontSize = 13.sp,
+                                maxLines = 3,
+                                overflow = TextOverflow.Ellipsis,
                                 modifier = Modifier.weight(1f))
                             Text("选择处理", color = Accent, fontSize = 13.sp,
+                                maxLines = 1, softWrap = false,
                                 fontWeight = FontWeight.Bold,
                                 modifier = Modifier.clickable {
                                     if (busy || pending != null)
@@ -16292,6 +16509,7 @@ class MainActivity : ComponentActivity() {
                                 fontSize = 13.sp,
                                 modifier = Modifier.weight(1f))
                             Text("知道了", color = Accent, fontSize = 13.sp,
+                                maxLines = 1, softWrap = false,
                                 fontWeight = FontWeight.Bold,
                                 modifier = Modifier.clickable {
                                     store.clearLastSaveError()
@@ -16306,11 +16524,14 @@ class MainActivity : ComponentActivity() {
                                 .background(Color.White.copy(alpha = 0.95f))
                                 .padding(horizontal = 12.dp, vertical = 8.dp),
                             verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(9.dp)
+                            horizontalArrangement = Arrangement.spacedBy(5.dp)
                         ) {
                             Text("已选 " + selectedMsgs.size + " 条", color = Ink,
-                                fontSize = 13.sp, modifier = Modifier.weight(1f))
+                                fontSize = 13.sp, maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f))
                             Text("复制", color = Accent, fontSize = 13.sp,
+                                maxLines = 1, softWrap = false,
                                 modifier = Modifier.clickable {
                                     val text = selectedMsgs.sorted()
                                         .mapNotNull { msgs.getOrNull(it)?.text }
@@ -16320,7 +16541,8 @@ class MainActivity : ComponentActivity() {
                                             "用完记得清剪贴板）"
                                     else "已复制所选"
                                 }.padding(4.dp))
-                            Text("转工作区", color = Accent, fontSize = 13.sp,
+                            Text("转工作", color = Accent, fontSize = 13.sp,
+                                maxLines = 1, softWrap = false,
                                 modifier = Modifier.clickable {
                                     if (busy || pending != null) {
                                         notice = "正忙着，办完再转工作区"
@@ -16339,6 +16561,7 @@ class MainActivity : ComponentActivity() {
                                     }
                                 }.padding(4.dp))
                             Text("删除", color = Coral, fontSize = 13.sp,
+                                maxLines = 1, softWrap = false,
                                 modifier = Modifier.clickable {
                                     if (busy || pending != null) {
                                         notice = "正忙着，办完再删除"
@@ -16351,6 +16574,7 @@ class MainActivity : ComponentActivity() {
                                     }
                                 }.padding(4.dp))
                             Text("退出", color = Ink, fontSize = 13.sp,
+                                maxLines = 1, softWrap = false,
                                 modifier = Modifier.clickable {
                                     multiSelect = false; selectedMsgs = emptySet()
                                 }.padding(4.dp))
@@ -16450,15 +16674,17 @@ class MainActivity : ComponentActivity() {
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
                                 Box(
-                                    Modifier.size(26.dp).clip(CircleShape)
+                                    Modifier.size(22.dp).clip(CircleShape)
                                         .background(Brush.linearGradient(
                                             listOf(AccentLight, Accent))),
                                     contentAlignment = Alignment.Center
                                 ) { Text(icon, color = Color.White, fontSize = 14.sp,
                                     fontWeight = FontWeight.Bold) }
-                                Spacer(Modifier.width(7.dp))
+                                Spacer(Modifier.width(4.dp))
                                 Text(label, color = Ink, fontSize = 13.sp,
-                                    fontWeight = FontWeight.Bold)
+                                    fontWeight = FontWeight.Bold,
+                                    maxLines = 1, softWrap = false,
+                                    overflow = TextOverflow.Ellipsis)
                             }
                         }
                     }
@@ -16472,8 +16698,11 @@ class MainActivity : ComponentActivity() {
                             verticalAlignment = Alignment.CenterVertically
                         ) {
                             Text("已附照片：" + pendingImageName, color = Ink,
-                                fontSize = 13.sp, modifier = Modifier.weight(1f))
+                                fontSize = 13.sp, maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f))
                             Text("移除", color = Coral, fontSize = 13.sp,
+                                maxLines = 1, softWrap = false,
                                 modifier = Modifier.clickable {
                                     pendingImageData = ""; pendingImageName = ""
                                     pendingAttRecords = pendingAttRecords
@@ -16762,9 +16991,11 @@ class MainActivity : ComponentActivity() {
                 // 工作页详情：带入的上下文原样在页里
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Text("‹ 工作区", color = Accent, fontSize = 15.sp,
+                        maxLines = 1, softWrap = false,
                         modifier = Modifier.clickable { onBack() }.padding(horizontal = 4.dp, vertical = 8.dp))
                     Spacer(Modifier.weight(1f))
-                    Text(openPage.createdAtText(), color = SubInk, fontSize = 12.sp)
+                    Text(openPage.createdAtText(), color = SubInk, fontSize = 12.sp,
+                        maxLines = 1, softWrap = false)
                 }
                 Text(openPage.title, color = Ink, fontSize = 20.sp, fontWeight = FontWeight.Bold)
                 Text("上下文 ${openPage.context.size} 条", color = SubInk, fontSize = 13.sp)
@@ -16824,14 +17055,17 @@ class MainActivity : ComponentActivity() {
             }
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Text("工作页（重任务 / 长任务）", color = Ink, fontSize = 16.sp,
-                    fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f))
+                    fontWeight = FontWeight.Bold, maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f))
                 Box(
                     Modifier.clip(RoundedCornerShape(999.dp))
                         .background(Brush.horizontalGradient(listOf(AccentLight, Accent)))
                         .clickable { onNew() }
-                        .padding(horizontal = 16.dp, vertical = 8.dp)
+                        .padding(horizontal = 12.dp, vertical = 8.dp)
                 ) { Text("＋ 新建工作", color = Color.White, fontSize = 13.sp,
-                    fontWeight = FontWeight.Bold) }
+                    fontWeight = FontWeight.Bold,
+                    maxLines = 1, softWrap = false) }
             }
             Text("点「新建工作」直接开一页，或在底部发一句话；聊天里强度大的也可长按转进来。",
                 color = SubInk, fontSize = 13.sp)
@@ -16852,10 +17086,13 @@ class MainActivity : ComponentActivity() {
                                     .clickable { onOpen(page.id) }.padding(12.dp)
                             ) {
                                 Text(page.title, color = Ink, fontSize = 16.sp,
-                                    fontWeight = FontWeight.Bold, maxLines = 2)
+                                    fontWeight = FontWeight.Bold, maxLines = 2,
+                                    overflow = TextOverflow.Ellipsis)
                                 Spacer(Modifier.height(4.dp))
                                 Text("${page.createdAtText()} · 上下文 ${page.context.size} 条",
-                                    color = SubInk, fontSize = 13.sp)
+                                    color = SubInk, fontSize = 13.sp,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis)
                             }
                         }
                         repeat(columns - rowPages.size) { Spacer(Modifier.weight(1f)) }
@@ -16913,8 +17150,10 @@ class MainActivity : ComponentActivity() {
                 )
                 Spacer(Modifier.width(9.dp))
                 Text(title, color = Ink, fontSize = 16.sp,
-                    fontWeight = FontWeight.Bold)
-                Spacer(Modifier.weight(1f))
+                    fontWeight = FontWeight.Bold, maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f))
+                Spacer(Modifier.width(8.dp))
                 // 光轨小弧：和台面/图标同语言，只做点缀
                 Canvas(Modifier.size(width = 44.dp, height = 14.dp)) {
                     drawArc(
@@ -16930,7 +17169,7 @@ class MainActivity : ComponentActivity() {
                 Spacer(Modifier.width(8.dp))
                 Text(if (deviceExpanded) "收起 ⌄" else "展开 ›",
                     color = Accent, fontSize = 13.sp,
-                    fontWeight = FontWeight.Bold)
+                    fontWeight = FontWeight.Bold, maxLines = 1, softWrap = false)
             }
             AnimatedVisibility(
                 visible = deviceExpanded,
@@ -16989,9 +17228,12 @@ class MainActivity : ComponentActivity() {
             ) {
                 Column(Modifier.weight(1f).padding(start = 2.dp)) {
                     Text(title, color = Ink, fontSize = 15.sp,
-                        fontWeight = FontWeight.Bold)
+                        fontWeight = FontWeight.Bold, maxLines = 1,
+                        overflow = TextOverflow.Ellipsis)
                     if (expanded && subtitle.isNotEmpty()) {
-                        Text(subtitle, color = SubInk, fontSize = 12.sp)
+                        Text(subtitle, color = SubInk, fontSize = 12.sp,
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis)
                     }
                 }
                 Box(
@@ -17003,7 +17245,7 @@ class MainActivity : ComponentActivity() {
                 ) {
                     Text(if (expanded) "收起 ⌄" else "展开 ›",
                         color = Accent, fontSize = 13.sp,
-                        fontWeight = FontWeight.Bold)
+                        fontWeight = FontWeight.Bold, maxLines = 1, softWrap = false)
                 }
             }
             AnimatedVisibility(

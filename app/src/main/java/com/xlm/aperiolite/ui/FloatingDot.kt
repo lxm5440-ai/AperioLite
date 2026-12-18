@@ -302,17 +302,26 @@ class FloatingDotService : Service() {
     private val dotH get() = dp(38)
     private val edgeW get() = dp(16)
     private val edgeH get() = dp(34)
-    private val panelW get() = min(dp(308), screenW - dp(24))
-    private val panelH get() = min(dp(372), screenH - dp(110))
+    // 含文字的固定高按系统字体缩放放大（封顶1.4倍），
+    // 大字体下按钮/胶囊不再把字裁掉；纯图形尺寸仍用 dp
+    private val fontScale get() =
+        resources.configuration.fontScale.coerceIn(1f, 1.4f)
+    private fun textDp(v: Int): Int = (v * density * fontScale).toInt()
+    private val panelW get() = max(dp(240), min(dp(308), screenW - dp(24)))
+    private val panelH get() =
+        min(textDp(372), max(dp(280), screenH - dp(110)))
     private val wakeW get() = screenW - dp(16)
-    private val wakeCapsuleH get() = dp(94)
+    // 旧94dp装不下胶囊2行输入（实需约101dp），底部被裁；
+    // 106dp起步再随字体放大
+    private val wakeCapsuleH get() = textDp(106)
     private val wakeExpandedH get() =
-        min(dp(440), max(dp(300), screenH * 46 / 100))
+        min(textDp(440), max(dp(300), screenH * 46 / 100))
+            .coerceAtMost(max(dp(220), screenH - dp(48)))
     private fun wakeH() = if (wakeExpanded) wakeExpandedH else wakeCapsuleH
     private fun wakeY(h: Int): Int =
         max(dp(36), screenH - h - dp(12) - imeBottomInset)
     private val callW get() = min(dp(316), screenW - dp(16))
-    private val callH get() = dp(58)
+    private val callH get() = textDp(58)
 
     private val idleRunnable = Runnable {
         if (listening || sending || pendingWakeTool != null) return@Runnable
@@ -531,6 +540,8 @@ class FloatingDotService : Service() {
             text = "小云朵"
             setTextColor(Color.rgb(36, 52, 71))
             textSize = 16f
+            maxLines = 1
+            ellipsize = android.text.TextUtils.TruncateAt.END
             typeface = Typeface.DEFAULT_BOLD
         })
         val status = TextView(this).apply {
@@ -538,6 +549,7 @@ class FloatingDotService : Service() {
             setTextColor(Color.rgb(90, 140, 110))
             textSize = 11f
             maxLines = 1
+            ellipsize = android.text.TextUtils.TruncateAt.END
         }
         statusView = status
         titleBox.addView(status)
@@ -606,7 +618,7 @@ class FloatingDotService : Service() {
                 inputView?.setText(t)
                 sendFromPanel()
             }, LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.WRAP_CONTENT, dp(30)).apply {
+                0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply {
                 if (i > 0) leftMargin = dp(6)
             })
         }
@@ -618,6 +630,7 @@ class FloatingDotService : Service() {
             setHintTextColor(Color.argb(150, 90, 120, 150))
             textSize = 14f
             maxLines = 2
+            ellipsize = android.text.TextUtils.TruncateAt.END
             setPadding(dp(12), dp(8), dp(12), dp(8))
             background = GradientDrawable().apply {
                 cornerRadius = dp(22).toFloat()
@@ -651,15 +664,18 @@ class FloatingDotService : Service() {
             setPadding(0, dp(9), 0, 0)
         }
         actions.addView(actionButton("🎙 说话") { startListening() },
-            LinearLayout.LayoutParams(0, dp(38), 1f))
+            LinearLayout.LayoutParams(0,
+                LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
         actions.addView(actionButton("发送") { sendFromPanel() },
-            LinearLayout.LayoutParams(0, dp(38), 1f).apply {
+            LinearLayout.LayoutParams(0,
+                LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply {
                 leftMargin = dp(8)
             })
         actions.addView(actionButton("打开 Aperio") {
             startActivity(Intent(this, MainActivity::class.java)
                 .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
-        }, LinearLayout.LayoutParams(0, dp(38), 1.15f).apply {
+        }, LinearLayout.LayoutParams(0,
+            LinearLayout.LayoutParams.WRAP_CONTENT, 1.15f).apply {
             leftMargin = dp(8)
         })
         box.addView(actions)
@@ -675,20 +691,23 @@ class FloatingDotService : Service() {
             clearPanelPreview()
             inputView?.setText(t)
             sendFromPanel()
-        }, LinearLayout.LayoutParams(0, dp(38), 1.2f))
+        }, LinearLayout.LayoutParams(0,
+            LinearLayout.LayoutParams.WRAP_CONTENT, 1.2f))
         previewRow.addView(actionButton("改字") {
             inputView?.apply {
                 requestFocus(); setSelection(text.length)
             }
             setBody("直接改输入框里的字，气泡会跟着变，改完点「发送这句」。")
-        }, LinearLayout.LayoutParams(0, dp(38), 0.8f).apply {
+        }, LinearLayout.LayoutParams(0,
+            LinearLayout.LayoutParams.WRAP_CONTENT, 0.8f).apply {
             leftMargin = dp(6)
         })
         previewRow.addView(actionButton("重说") {
             panelRespeaking = true
             setBody("重新听…没听清会保留刚才这句，不丢字。")
             startListening()
-        }, LinearLayout.LayoutParams(0, dp(38), 0.8f).apply {
+        }, LinearLayout.LayoutParams(0,
+            LinearLayout.LayoutParams.WRAP_CONTENT, 0.8f).apply {
             leftMargin = dp(6)
         })
         previewRow.addView(actionButton("取消") {
@@ -697,7 +716,8 @@ class FloatingDotService : Service() {
             userBubble?.visibility = View.GONE
             setBody("已取消这句，没发送。")
             scheduleIdle()
-        }, LinearLayout.LayoutParams(0, dp(38), 0.8f).apply {
+        }, LinearLayout.LayoutParams(0,
+            LinearLayout.LayoutParams.WRAP_CONTENT, 0.8f).apply {
             leftMargin = dp(6)
         })
         panelPreviewRow = previewRow
@@ -715,7 +735,8 @@ class FloatingDotService : Service() {
                 fastCapture = true)
             if (!ok) { showPanel(); setBody(msg) }
         }, LinearLayout.LayoutParams(
-            LinearLayout.LayoutParams.MATCH_PARENT, dp(38)))
+            LinearLayout.LayoutParams.MATCH_PARENT,
+            LinearLayout.LayoutParams.WRAP_CONTENT))
         box.addView(circleRow)
         return box
     }
@@ -849,7 +870,8 @@ class FloatingDotService : Service() {
             disarmWakePendingTimeout()
             confirmRow.visibility = View.GONE
             if (pending != null) cancelWakePending(pending)
-        }, LinearLayout.LayoutParams(0, dp(40), 1f))
+        }.apply { minHeight = dp(40) }, LinearLayout.LayoutParams(0,
+            LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
         confirmRow.addView(actionButton("确认执行") {
             if (listening) stopListening()
             wakeConfirmListening = false
@@ -858,7 +880,8 @@ class FloatingDotService : Service() {
             disarmWakePendingTimeout()
             confirmRow.visibility = View.GONE
             confirmWakePending(pending)
-        }, LinearLayout.LayoutParams(0, dp(40), 1.4f).apply {
+        }.apply { minHeight = dp(40) }, LinearLayout.LayoutParams(0,
+            LinearLayout.LayoutParams.WRAP_CONTENT, 1.4f).apply {
             leftMargin = dp(8)
         })
         content.addView(confirmRow)
@@ -873,11 +896,11 @@ class FloatingDotService : Service() {
         chips.addView(smallButton("🎙 再说一句") {
             // 连续对话续听中已经在听了，点它别重开一轮清回答
             if (!listening) startListening(wake = true, retry = 2)
-        }, LinearLayout.LayoutParams(
-            LinearLayout.LayoutParams.WRAP_CONTENT, dp(34)))
+        }, LinearLayout.LayoutParams(0,
+            LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
         chips.addView(smallButton("打开 Aperio") { openAperioFromWake() },
-            LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.WRAP_CONTENT, dp(34)).apply {
+            LinearLayout.LayoutParams(0,
+                LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply {
                 leftMargin = dp(8)
             })
         content.addView(chips)
@@ -916,6 +939,7 @@ class FloatingDotService : Service() {
             setHintTextColor(Color.argb(170, 90, 120, 150))
             textSize = 16f
             maxLines = 2
+            ellipsize = android.text.TextUtils.TruncateAt.END
             setPadding(dp(8), dp(6), dp(8), dp(6))
             background = GradientDrawable().apply {
                 cornerRadius = dp(22).toFloat()
@@ -957,6 +981,10 @@ class FloatingDotService : Service() {
             gravity = Gravity.CENTER
             setTextColor(Color.rgb(52, 70, 92))
             textSize = 16f
+            maxLines = 1
+            ellipsize = android.text.TextUtils.TruncateAt.END
+            minWidth = dp(52); minHeight = dp(40)
+            setPadding(dp(8), dp(6), dp(8), dp(6))
             background = GradientDrawable().apply {
                 cornerRadius = dp(20).toFloat()
                 setColor(Color.argb(170, 255, 255, 255))
@@ -972,7 +1000,9 @@ class FloatingDotService : Service() {
             }
         }
         wakeCapsuleBtn = btn
-        capsule.addView(btn, LinearLayout.LayoutParams(dp(52), dp(40)))
+        capsule.addView(btn, LinearLayout.LayoutParams(
+            LinearLayout.LayoutParams.WRAP_CONTENT,
+            LinearLayout.LayoutParams.WRAP_CONTENT))
         box.addView(capsule, LinearLayout.LayoutParams(
             LinearLayout.LayoutParams.MATCH_PARENT,
             LinearLayout.LayoutParams.WRAP_CONTENT).apply { topMargin = dp(8) })
@@ -1012,6 +1042,7 @@ class FloatingDotService : Service() {
             setTextColor(Color.rgb(36, 52, 71))
             textSize = 12f
             maxLines = 2
+            ellipsize = android.text.TextUtils.TruncateAt.END
             setPadding(dp(6), 0, dp(6), 0)
         }
         callStatusView = status
@@ -1020,6 +1051,9 @@ class FloatingDotService : Service() {
         val screenBtn = TextView(this).apply {
             gravity = Gravity.CENTER
             textSize = 12f
+            maxLines = 1
+            ellipsize = android.text.TextUtils.TruncateAt.END
+            maxWidth = dp(96)
             typeface = Typeface.DEFAULT_BOLD
             setPadding(dp(9), dp(7), dp(9), dp(7))
             setOnClickListener { runCatching { onCallToggleScreen?.invoke() } }
@@ -1031,6 +1065,9 @@ class FloatingDotService : Service() {
             gravity = Gravity.CENTER
             setTextColor(Color.WHITE)
             textSize = 12f
+            maxLines = 1
+            ellipsize = android.text.TextUtils.TruncateAt.END
+            maxWidth = dp(72)
             typeface = Typeface.DEFAULT_BOLD
             setPadding(dp(10), dp(7), dp(10), dp(7))
             background = GradientDrawable().apply {
@@ -1069,7 +1106,7 @@ class FloatingDotService : Service() {
         refreshCallSheet()
         root?.visibility = View.VISIBLE
         moveTo(max(dp(8), screenW - callW - dp(8)),
-            max(dp(36), screenH - callH - dp(14)), callW, callH, true)
+            max(dp(36), screenH - callH - dp(28)), callW, callH, true)
         applyModeVisuals()
     }
 
@@ -1147,6 +1184,8 @@ class FloatingDotService : Service() {
         if (root == null) return
         mode = Mode.WAKE
         wakeExpanded = expanded
+        // 旋转/分屏后按当前屏宽刷新，旧maxWidth会把暂停键挤出窗
+        wakeUserBubble?.maxWidth = max(dp(160), wakeW - dp(120))
         wakeContent?.visibility = if (expanded) View.VISIBLE else View.GONE
         handler.removeCallbacks(idleRunnable)
         val h = wakeH()
@@ -1335,7 +1374,9 @@ class FloatingDotService : Service() {
             gravity = Gravity.CENTER
             setTextColor(Color.rgb(47, 120, 190))
             textSize = 13f
-            setPadding(dp(8), dp(5), dp(8), dp(5))
+            maxLines = 1; ellipsize = android.text.TextUtils.TruncateAt.END
+            minHeight = dp(30)
+            setPadding(dp(8), dp(6), dp(8), dp(6))
             background = GradientDrawable().apply {
                 cornerRadius = dp(14).toFloat()
                 setColor(Color.argb(150, 255, 255, 255))
@@ -1351,6 +1392,9 @@ class FloatingDotService : Service() {
             setTextColor(Color.WHITE)
             textSize = 13f
             typeface = Typeface.DEFAULT_BOLD
+            maxLines = 1; ellipsize = android.text.TextUtils.TruncateAt.END
+            minHeight = dp(38)
+            setPadding(dp(6), dp(8), dp(6), dp(8))
             background = GradientDrawable(
                 GradientDrawable.Orientation.LEFT_RIGHT,
                 intArrayOf(Color.argb(235, 91, 168, 230),
@@ -1615,12 +1659,15 @@ class FloatingDotService : Service() {
             return
         }
         val manager = wm ?: return
-        val size = dp(76)
+        val size = textDp(76)
         val view = TextView(this).apply {
             text = "×\n松手隐藏"
             gravity = Gravity.CENTER
             setTextColor(Color.WHITE)
             textSize = 12f
+            maxLines = 2
+            ellipsize = android.text.TextUtils.TruncateAt.END
+            includeFontPadding = false
             typeface = Typeface.DEFAULT_BOLD
             background = cancelBg(active = false)
         }
@@ -1694,6 +1741,9 @@ class FloatingDotService : Service() {
             gravity = Gravity.CENTER
             setTextColor(Color.WHITE)
             textSize = 14f
+            maxLines = 1
+            ellipsize = android.text.TextUtils.TruncateAt.END
+            maxWidth = max(dp(160), screenW - dp(32))
             typeface = Typeface.DEFAULT_BOLD
             setPadding(dp(18), dp(9), dp(18), dp(9))
             background = GradientDrawable().apply {

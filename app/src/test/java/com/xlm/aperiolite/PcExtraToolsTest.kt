@@ -1,0 +1,63 @@
+package com.xlm.aperiolite
+
+import com.xlm.aperiolite.core.DirectRouter
+import com.xlm.aperiolite.tools.PcControlTools
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNull
+import org.junit.Test
+
+/** 手机电脑相互适配：电脑 73 种 kind 手机端都有入口，路由不抢。 */
+class PcExtraToolsTest {
+    private val tools = PcControlTools.tools()
+    private fun routed(text: String) =
+        DirectRouter.route(text, tools)?.nameEn
+
+    @Test fun helpAndCapabilities() {
+        assertEquals("pc_help", routed("电脑帮助"))
+        assertEquals("pc_help", routed("电脑能力清单"))
+    }
+
+    @Test fun downloadAndTransfer() {
+        assertEquals("pc_download",
+            routed("电脑下载 https://example.com/a.zip"))
+        assertEquals("pc_file_transfer",
+            routed("取电脑文件 ~/Downloads/a.txt"))
+        assertEquals("pc_file_transfer", routed("电脑剪贴板图片"))
+    }
+
+    @Test fun netAndService() {
+        assertEquals("pc_net", routed("电脑测网络 192.168.1.1"))
+        assertEquals("pc_net",
+            routed("电脑唤醒设备 aa:bb:cc:dd:ee:ff"))
+        assertEquals("pc_service", routed("电脑服务列表"))
+        assertEquals("pc_service", routed("启动电脑服务 Spooler"))
+        // 重启服务不能被重启电脑抢走
+        assertEquals("pc_service", routed("重启电脑服务 Spooler"))
+    }
+
+    @Test fun uiAndBrowser() {
+        assertEquals("pc_ui", routed("电脑界面元素"))
+        assertEquals("pc_ui", routed("点击电脑界面 确定"))
+        assertEquals("pc_ui", routed("电脑界面填字 搜索框|天气"))
+        assertEquals("pc_ui", routed("读电脑界面"))
+        assertEquals("pc_browser", routed("电脑浏览器搜索 天气"))
+        assertEquals("pc_browser",
+            routed("电脑抓网页 https://example.com"))
+    }
+
+    @Test fun voiceAndSync() {
+        assertEquals("pc_voice", routed("电脑语音指令 打开记事本"))
+        assertEquals("pc_voice", routed("电脑唤醒状态"))
+        assertEquals("pc_voice", routed("开始电脑语音通话"))
+        assertEquals("pc_voice", routed("让电脑说话 你好"))
+        assertEquals("pc_sync", routed("同步记忆到电脑 喜欢简洁"))
+        assertEquals("pc_sync", routed("电脑插件列表"))
+        // 截屏翻译不能被普通截屏抢走
+        assertEquals("pc_sync", routed("电脑截屏翻译"))
+    }
+
+    @Test fun questionsDoNotTrigger() {
+        assertNull(routed("电脑下载怎么用"))
+        assertNull(routed("不要启动电脑服务 Spooler"))
+    }
+}

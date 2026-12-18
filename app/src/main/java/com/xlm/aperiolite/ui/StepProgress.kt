@@ -206,15 +206,23 @@ internal fun StepProgressBlock(steps: List<Pair<Long, String>>,
             verticalAlignment =
                 androidx.compose.ui.Alignment.CenterVertically
         ) {
+            // 摘要占满剩余宽单行省略，展开固定不被挤竖排
             androidx.compose.material3.Text(
                 (if (clock.isEmpty()) "" else "🕐 " + clock + " · ") +
                     StepProgress.summary(steps, live,
                         formatTraceDuration(durMs)),
-                color = SubInk, fontSize = 12.sp)
+                color = SubInk, fontSize = 12.sp,
+                maxLines = 1, softWrap = false,
+                overflow = androidx.compose.ui.text.style
+                    .TextOverflow.Ellipsis,
+                modifier = androidx.compose.ui.Modifier.weight(1f))
             androidx.compose.material3.Text(
-                if (expanded) "  收起 ⌄" else "  展开 ›",
+                if (expanded) "收起 ⌄" else "展开 ›",
                 color = Accent, fontSize = 12.sp,
-                fontWeight = androidx.compose.ui.text.font.FontWeight.Bold)
+                maxLines = 1, softWrap = false,
+                fontWeight = androidx.compose.ui.text.font.FontWeight.Bold,
+                modifier = androidx.compose.ui.Modifier
+                    .padding(start = 8.dp))
         }
         if (live) {
             // 当前步卡片：收起列表时也在，一眼知道进行到哪

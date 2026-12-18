@@ -142,8 +142,10 @@ object SharedHttp {
         val MEDIA_DOWNLOAD = longArrayOf(15, 120, 30, 600)
         /** 更新包下载（断点续传，读放宽）。 */
         val UPDATE = longArrayOf(15, 120, 30, 0)
-        /** 局域网电脑命令（连不上要快失败落中转）。 */
-        val LAN_PC = longArrayOf(2, 30, 30, 45)
+        /** 局域网电脑命令：连接 2 秒快失败落中转；读等 75 秒，
+         *  覆盖电脑端最长命令（shell/朗读 60 秒），不然命令
+         *  还在跑手机先报未确认。 */
+        val LAN_PC = longArrayOf(2, 75, 30, 90)
     }
 
     /** 按命名预设取共享派生客户端。 */

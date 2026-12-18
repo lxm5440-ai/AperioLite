@@ -22,8 +22,8 @@ import org.json.JSONObject
  *   直接拒绝，那不是确认、是不做。
  * - 没配对明说去设备空间配对；电脑端能力清单里没有的 kind 明说
  *   不支持（版本旧/缺组件），不假装发了。
- * - 不接 shell 和 service-control：任意命令在电脑对话页已有，
- *   聊天直达只给形状明确的操作，免得一句话误执行任意命令。
+ * - 不接 shell：任意命令在电脑对话页已有，聊天直达只给形状明确
+ *   的操作；service-control 只认启停/重启+服务名的固定形状。
  */
 object PcControlTools {
 
@@ -33,7 +33,8 @@ object PcControlTools {
             "pccontrol", "电脑远程控制", "1.0.0", 1, 1,
             essential = false,
             description = "聊天里直接操控已配对的电脑：打字、快捷键、鼠标、" +
-                "窗口/进程、文件、剪贴板、音量媒体、锁屏关机。" +
+                "窗口/进程、文件、剪贴板、音量媒体、锁屏关机、" +
+                "下载、服务、界面元素、浏览器、语音、记忆同步。" +
                 "这样说：「在电脑上打字 你好」「电脑快捷键 ctrl+s」" +
                 "「电脑鼠标移到500,300点击」「电脑窗口列表」" +
                 "「结束电脑进程 chrome」「删除电脑文件 ~/Downloads/a.txt」。" +
@@ -47,8 +48,13 @@ object PcControlTools {
     fun tools(): List<Tool> = listOf(
         PcTypeTextTool(), PcKeyTool(), PcMouseTool(), PcWindowTool(),
         PcProcessesTool(), PcKillProcessTool(), PcDeleteFileTool(),
-        PcFilesTool(), PcFileOpsTool(), PcStatusTool(),
-        PcClipboardTool(), PcControlTool()
+        PcFilesTool(), PcFileOpsTool(),
+        // 新入口排在状态/剪贴板/快捷控制前：测网络、截屏翻译、
+        // 重启服务、剪贴板图片不能被网络状态/截屏/重启抢走
+        PcHelpTool(), PcFileTransferTool(), PcDownloadTool(),
+        PcNetTool(), PcServiceTool(), PcUiTool(), PcBrowserPcTool(),
+        PcVoicePcTool(), PcSyncTool(),
+        PcStatusTool(), PcClipboardTool(), PcControlTool()
     )
 }
 
@@ -65,7 +71,8 @@ private data class PcCmd(
 /** 电脑端要求 confirmed=true 的 kind（与 ap2_pc.py CONFIRM_REQUIRED 一致）。 */
 private val PC_CONFIRM_KINDS = setOf(
     "type-text", "key", "mouse", "kill-process", "shutdown", "restart",
-    "delete-file", "lock", "sleep", "service-control", "trash-file"
+    "delete-file", "lock", "sleep", "service-control", "trash-file",
+    "ui-click", "ui-set-text", "plugin-run"
 )
 
 private fun sendPc(ctx: Context, cmd: PcCmd): ToolResult {
@@ -141,9 +148,15 @@ private val PC_READ_KINDS = setOf(
     "ping", "sysinfo", "disk", "battery", "wifi", "network",
     "uptime", "status", "window-list", "processes",
     "process-info", "list", "file-search", "recent-files",
-    "dir-size", "file-hash", "clipboard-get")
+    "dir-size", "file-hash", "clipboard-get", "help", "capabilities",
+    "services", "net-ping", "ui-tree", "ui-read", "browser-fetch",
+    "voice-wake-status", "voice-call-status", "memory-get",
+    "memory-list", "plugin-list", "model-config-export",
+    "file-get", "clipboard-image")
 /** 内容型 kind：内容原样带入，内容里的问句/否定词不算指令否定。 */
-private val PC_CONTENT_KINDS = setOf("type-text", "clipboard-set", "notify")
+private val PC_CONTENT_KINDS = setOf("type-text", "clipboard-set", "notify",
+    "voice-speak", "browser-search", "memory-put", "voice-command",
+    "ui-set-text", "model-config-import", "file-put")
 
 /** 模型工具调用可能把参数塞成 JSON，取 text 字段；不是 JSON 原样返回。 */
 private fun unwrapModelText(text: String): String {
@@ -977,5 +990,424 @@ private class PcControlTool : PcToolBase(
                 PcCmd("media", "play-pause", "电脑切换播放/暂停")
             else -> null
         }
+    }
+}
+
+// ---------- 帮助 / 能力清单 ----------
+
+private class PcHelpTool : PcToolBase(
+    "电脑帮助", "pc_help",
+    "看已配对电脑能做什么：命令帮助或能力清单，如「电脑帮助」" +
+        "「电脑能做什么」「电脑能力清单」",
+    Risk.SAFE,
+    "说「电脑帮助」或「电脑能力清单」"
+) {
+    override fun parse(text: String, strict: Boolean): PcCmd? {
+        val s = stripPolite(text)
+        if (strict && "电脑" !in s) return null
+        return when {
+            listOf("能力清单", "支持什么", "有哪些能力").any { it in s } ->
+                PcCmd("capabilities", "", "看电脑能力清单")
+            listOf("帮助", "能做什么", "命令列表", "有什么命令",
+                "怎么用").any { it in s } ->
+                PcCmd("help", "", "看电脑命令帮助")
+            else -> null
+        }
+    }
+}
+
+// ---------- 下载到电脑 ----------
+
+private class PcDownloadTool : PcToolBase(
+    "电脑下载", "pc_download",
+    "让已配对电脑下载网址文件到电脑接收目录，如" +
+        "「电脑下载 https://example.com/a.zip」",
+    Risk.CONFIRM,
+    "说清网址，如「电脑下载 https://example.com/a.zip」"
+) {
+    override fun parse(text: String, strict: Boolean): PcCmd? {
+        val s = stripPolite(text)
+        if (strict && ("电脑" !in s || "下载" !in s)) return null
+        val url = Regex("""https?://[^\s，。；]+""").find(s)?.value
+            ?.trimEnd('。', '，', ',', '）', ')')
+        // 没网址不抢：「下载电脑文件 路径」是取文件，走传输工具
+        if (url == null) return null
+        if (url.length > 2000) return PcCmd.refuse(
+            "网址太长，未执行")
+        return PcCmd("download", url, "让电脑下载：" + url.take(80))
+    }
+}
+
+// ---------- 测网络 / 唤醒设备 ----------
+
+private class PcNetTool : PcToolBase(
+    "电脑网络工具", "pc_net",
+    "让已配对电脑测网络通不通、或唤醒同网设备，如" +
+        "「电脑测网络 192.168.1.1」「电脑唤醒设备 aa:bb:cc:dd:ee:ff」",
+    Risk.SAFE,
+    "说「电脑测网络 主机」或「电脑唤醒设备 MAC地址」"
+) {
+    override fun parse(text: String, strict: Boolean): PcCmd? {
+        val s = stripPolite(text)
+        if (strict && "电脑" !in s) return null
+        // 唤醒状态是语音工具的，不抢
+        if ("唤醒状态" in s || "离线唤醒" in s) return null
+        if ("唤醒" in s) {
+            val mac = Regex(
+                """([0-9a-fA-F]{2}[:-]){5}[0-9a-fA-F]{2}""")
+                .find(s)?.value
+            if (mac == null) return PcCmd.refuse(
+                "说清设备 MAC 地址，如「电脑唤醒设备 aa:bb:cc:dd:ee:ff」")
+            return PcCmd("wake", mac.lowercase().replace('-', ':'),
+                "让电脑唤醒同网设备：" + mac)
+        }
+        if (listOf("测网络", "ping", "通不通").any { it in s.lowercase() }) {
+            val host = Regex("""[A-Za-z0-9][A-Za-z0-9._-]*\.[A-Za-z0-9._-]+""")
+                .findAll(s).map { it.value }
+                .firstOrNull { it.lowercase() != "ping" }
+            if (host == null) return PcCmd.refuse(
+                "说清测哪个主机，如「电脑测网络 192.168.1.1」")
+            val count = Regex("""(\d{1,2})\s*次""").find(s)
+                ?.groupValues?.get(1)?.toIntOrNull()
+            val payload = if (count != null && count in 1..10)
+                "$host|$count" else host
+            return PcCmd("net-ping", payload, "让电脑测网络：" + host)
+        }
+        return null
+    }
+}
+
+// ---------- 系统服务 ----------
+
+private class PcServiceTool : PcToolBase(
+    "电脑服务", "pc_service",
+    "看/启停已配对电脑的系统服务，如「电脑服务列表」" +
+        "「启动电脑服务 Spooler」「停止电脑服务 Spooler」",
+    Risk.CONFIRM,
+    "说「电脑服务列表」或「启动电脑服务 服务名」"
+) {
+    override fun parse(text: String, strict: Boolean): PcCmd? {
+        val s = stripPolite(text)
+        if (strict && ("电脑" !in s || "服务" !in s)) return null
+        val action = when {
+            listOf("启动", "开启", "打开").any { it in s } -> "start"
+            listOf("停止", "停掉", "关闭").any { it in s } -> "stop"
+            "重启" in s -> "restart"
+            else -> null
+        }
+        if (action != null) {
+            var name = s.replace("电脑上", "").replace("电脑", "")
+                .replace("服务", "")
+            for (w in listOf("启动", "开启", "打开", "停止", "停掉",
+                "关闭", "重启")) name = name.replace(w, "")
+            name = name.trim().trim('：', ':', ' ')
+                .trimEnd('。', '吧', '了')
+            if (name.isEmpty()) return PcCmd.refuse(
+                "说清服务名，如「启动电脑服务 Spooler」；" +
+                    "不知道名字先说「电脑服务列表」")
+            if (!Regex("""[A-Za-z0-9_.\- ]{1,80}""").matches(name))
+                return PcCmd.refuse(
+                    "服务名只能字母数字和 _.- 空格，未执行；" +
+                        "先说「电脑服务列表」看 Name 列")
+            val verb = when (action) {
+                "start" -> "启动"; "stop" -> "停止"; else -> "重启"
+            }
+            return PcCmd("service-control", "$action|$name",
+                verb + "电脑服务：" + name)
+        }
+        if (listOf("列表", "有哪些", "看看", "查看").any { it in s } ||
+            s.endsWith("服务")) {
+            var kw = s.replace("电脑上", "").replace("电脑", "")
+                .replace("服务列表", "").replace("服务", "")
+                .replace("有哪些", "").replace("看看", "")
+                .replace("查看", "").trim().trim('：', ':', ' ')
+            if (kw in listOf("什么", "哪些", "全部")) kw = ""
+            return PcCmd("services", kw.take(60),
+                "看电脑服务列表" +
+                    if (kw.isEmpty()) "" else "（过滤：" + kw + "）")
+        }
+        return null
+    }
+}
+
+// ---------- 文件传输 / 剪贴板图片 ----------
+
+private class PcFileTransferTool : PcToolBase(
+    "电脑文件传输", "pc_file_transfer",
+    "取已配对电脑的小文件内容、传文件到电脑、取/设电脑剪贴板图片，" +
+        "如「取电脑文件 ~/Downloads/a.txt」「电脑剪贴板图片」" +
+        "「把电脑图片 ~/Pictures/a.png 设为剪贴板」",
+    Risk.CONFIRM,
+    "说「取电脑文件 路径」或「电脑剪贴板图片」"
+) {
+    override fun parse(text: String, strict: Boolean): PcCmd? {
+        val s = stripPolite(text)
+        if (strict && "电脑" !in s) return null
+        // 剪贴板图片：设（带图片路径）/ 取（存到电脑接收目录）
+        if ("剪贴板" in s && "图片" in s) {
+            val path = pcPathInText(s)
+            return if (path != null && listOf("设为", "设置为", "放进",
+                    "复制到").any { it in s })
+                PcCmd("clipboard-image", path,
+                    "把电脑图片设为剪贴板图片：" + path)
+            else PcCmd("clipboard-image", "",
+                "取电脑剪贴板图片（存到电脑接收目录）")
+        }
+        // 传文件到电脑：文件名|base64（模型工具调用给）
+        if (listOf("传文件到电脑", "发送文件到电脑", "上传文件到电脑")
+                .any { it in s }) {
+            val body = s.substringAfter("电脑").trim()
+                .trim('：', ':', ' ')
+            if ("|" !in body) return PcCmd.refuse(
+                "传文件要给 文件名|base64 内容，未执行；" +
+                    "大文件走设备空间文件传输")
+            val name = body.substringBefore("|").trim()
+            val b64 = body.substringAfter("|").trim()
+            if (name.isEmpty() || '/' in name || '\\' in name)
+                return PcCmd.refuse("文件名不对，未执行")
+            if (b64.length > 2_800_000) return PcCmd.refuse(
+                "文件太大（电脑端上限 2MB），未执行")
+            return PcCmd("file-put", "$name|$b64",
+                "传文件到电脑：" + name)
+        }
+        // 取电脑文件内容（≤200KB，电脑回 base64）
+        if (listOf("取电脑文件", "拿电脑文件", "读电脑文件",
+                "下载电脑文件").any { it in s }) {
+            val path = pcPathInText(s) ?: return PcCmd.refuse(
+                "说清路径，如「取电脑文件 ~/Downloads/a.txt」")
+            return PcCmd("file-get", path, "取电脑文件：" + path)
+        }
+        return null
+    }
+}
+
+// ---------- 无障碍树界面操作 ----------
+
+private class PcUiTool : PcToolBase(
+    "电脑界面操作", "pc_ui",
+    "按无障碍树操作已配对电脑界面（Windows）：列元素、按名字点击、" +
+        "填字、读文本，如「电脑界面元素」「点击电脑界面 确定」" +
+        "「电脑界面填字 搜索框|天气」「读电脑界面」",
+    Risk.CONFIRM,
+    "说「电脑界面元素」先看名字，再「点击电脑界面 名字」"
+) {
+    override fun parse(text: String, strict: Boolean): PcCmd? {
+        val s = stripPolite(text)
+        if (strict && "电脑" !in s) return null
+        if (listOf("界面元素", "无障碍树", "界面列表").any { it in s }) {
+            var kw = s.replace("电脑上", "").replace("电脑", "")
+                .replace("界面元素", "").replace("无障碍树", "")
+                .replace("界面列表", "").replace("看看", "")
+                .trim().trim('：', ':', ' ')
+            if (kw in listOf("什么", "全部")) kw = ""
+            return PcCmd("ui-tree", kw.take(60),
+                "看电脑界面元素" +
+                    if (kw.isEmpty()) "" else "（窗口含：" + kw + "）")
+        }
+        if ("填字" in s || "填写" in s) {
+            val body = s.replace("电脑上", "").replace("电脑", "")
+                .replace("界面填字", "").replace("界面填写", "")
+                .replace("填字", "").replace("填写", "")
+                .trim().trim('：', ':', ' ')
+            val parts = when {
+                "|" in body -> body.split("|", limit = 2)
+                "填" in body -> body.split("填", limit = 2)
+                else -> emptyList()
+            }
+            if (parts.size != 2 || parts.any { it.isBlank() })
+                return PcCmd.refuse(
+                    "说清元素名和内容，如「电脑界面填字 搜索框|天气」")
+            return PcCmd("ui-set-text",
+                parts[0].trim() + "|" + parts[1].trim().take(1000),
+                "向电脑界面「" + parts[0].trim() + "」填字")
+        }
+        if (listOf("点击电脑界面", "点电脑界面", "电脑界面点击")
+                .any { it in s }) {
+            var name = s.replace("点击电脑界面", "")
+                .replace("点电脑界面", "").replace("电脑界面点击", "")
+                .trim().trim('：', ':', ' ', '「', '」')
+                .trimEnd('。', '吧')
+            if (name.isEmpty()) return PcCmd.refuse(
+                "说清点哪个元素，如「点击电脑界面 确定」；" +
+                    "不知道名字先说「电脑界面元素」")
+            return PcCmd("ui-click", name.take(80),
+                "点击电脑界面元素：" + name.take(40))
+        }
+        if (listOf("读电脑界面", "电脑界面文本", "电脑界面写了什么")
+                .any { it in s }) {
+            var name = s.replace("读电脑界面", "")
+                .replace("电脑界面文本", "")
+                .replace("电脑界面写了什么", "")
+                .trim().trim('：', ':', ' ').trimEnd('。', '？', '?')
+            if (name in listOf("什么", "全部", "内容")) name = ""
+            return PcCmd("ui-read", name.take(80),
+                "读电脑界面文本" +
+                    if (name.isEmpty()) "" else "：" + name)
+        }
+        return null
+    }
+}
+
+// ---------- 电脑浏览器 ----------
+
+private class PcBrowserPcTool : PcToolBase(
+    "电脑浏览器", "pc_browser",
+    "让已配对电脑的浏览器打开网址、搜索、抓网页正文，如" +
+        "「电脑浏览器打开 https://example.com」「电脑浏览器搜索 天气」" +
+        "「电脑抓网页 https://example.com」",
+    Risk.SAFE,
+    "说「电脑浏览器搜索 关键词」或「电脑抓网页 网址」"
+) {
+    override fun parse(text: String, strict: Boolean): PcCmd? {
+        val s = stripPolite(text)
+        if (strict && "电脑" !in s) return null
+        val url = Regex("""https?://[^\s，。；]+""").find(s)?.value
+            ?.trimEnd('。', '，', ',', '）', ')')
+        if (listOf("抓网页", "抓取网页", "网页正文").any { it in s }) {
+            if (url == null) return PcCmd.refuse(
+                "说清网址，如「电脑抓网页 https://example.com」")
+            return PcCmd("browser-fetch", url,
+                "让电脑抓网页正文：" + url.take(80))
+        }
+        if ("浏览器" in s && listOf("搜索", "搜一下", "搜")
+                .any { it in s }) {
+            var kw = s.replace("电脑上", "").replace("电脑", "")
+                .replace("浏览器", "").replace("搜索", "")
+                .replace("搜一下", "").replace("搜", "")
+                .trim().trim('：', ':', ' ').trimEnd('。', '吧')
+            if (kw.isEmpty()) return PcCmd.refuse(
+                "说清搜什么，如「电脑浏览器搜索 天气」")
+            return PcCmd("browser-search", kw.take(200),
+                "让电脑浏览器搜索：" + kw.take(40))
+        }
+        if ("浏览器" in s && "打开" in s) {
+            val target = url ?: s.replace("电脑上", "")
+                .replace("电脑", "").replace("浏览器", "")
+                .replace("打开", "").trim().trim('：', ':', ' ')
+                .trimEnd('。', '吧')
+            if (target.isEmpty()) return PcCmd.refuse(
+                "说清打开什么网址，如「电脑浏览器打开 example.com」")
+            return PcCmd("browser-open", target.take(2000),
+                "让电脑浏览器打开：" + target.take(80))
+        }
+        return null
+    }
+}
+
+// ---------- 电脑语音：唤醒指令 / 通话 / 朗读 ----------
+
+private class PcVoicePcTool : PcToolBase(
+    "电脑语音", "pc_voice",
+    "已配对电脑的语音唤醒指令、语音通话、朗读，如" +
+        "「电脑语音指令 打开记事本」「电脑唤醒状态」" +
+        "「开始电脑语音通话」「让电脑说话 你好」",
+    Risk.CONFIRM,
+    "说「电脑语音指令 打开记事本」或「让电脑说话 你好」"
+) {
+    override fun parse(text: String, strict: Boolean): PcCmd? {
+        val s = stripPolite(text)
+        if (strict && "电脑" !in s) return null
+        if ("唤醒状态" in s || "离线唤醒" in s)
+            return PcCmd("voice-wake-status", "", "看电脑离线唤醒状态")
+        if ("语音通话" in s) {
+            return when {
+                listOf("开始", "开启", "打开").any { it in s } ->
+                    PcCmd("voice-call-start", "", "开始电脑语音通话")
+                listOf("结束", "停止", "关闭", "挂断").any { it in s } ->
+                    PcCmd("voice-call-stop", "", "结束电脑语音通话")
+                else -> PcCmd("voice-call-status", "",
+                    "看电脑语音通话状态")
+            }
+        }
+        if (listOf("让电脑说话", "电脑朗读", "电脑说")
+                .any { it in s }) {
+            var body = s.replace("让电脑说话", "")
+                .replace("电脑朗读", "").replace("电脑说", "")
+                .trim().trim('：', ':', ' ')
+            if (body.startsWith("话")) body = body.drop(1).trim()
+            if (body.isEmpty()) return PcCmd.refuse(
+                "说清让电脑说什么，如「让电脑说话 你好」")
+            if (body.length > 500) return PcCmd.refuse(
+                "一次最多让电脑说 500 字，未执行，分段说")
+            return PcCmd("voice-speak", body,
+                "让电脑朗读「" + body.take(40) + "」")
+        }
+        if ("语音指令" in s) {
+            var body = s.replace("电脑语音指令", "")
+                .replace("语音指令", "").trim().trim('：', ':', ' ')
+            if (body.isEmpty()) return PcCmd.refuse(
+                "说清指令，如「电脑语音指令 打开记事本」")
+            // 电脑端认唤醒词开头，没带就补上
+            if (listOf("小欧小欧", "小欧同学", "小欧")
+                    .none { body.startsWith(it) })
+                body = "小欧小欧 " + body
+            return PcCmd("voice-command", body.take(500),
+                "向电脑发语音指令：" + body.take(40))
+        }
+        return null
+    }
+}
+
+// ---------- 同步：记忆/插件/模型配置/截屏翻译 ----------
+
+private class PcSyncTool : PcToolBase(
+    "电脑同步", "pc_sync",
+    "手机电脑同步：记忆/限定词同步到电脑、看电脑记忆、电脑插件、" +
+        "模型配置导出导入、电脑截屏翻译，如「同步记忆到电脑 喜欢简洁」" +
+        "「电脑插件列表」「电脑截屏翻译」",
+    Risk.CONFIRM,
+    "说「同步记忆到电脑 内容」或「电脑插件列表」"
+) {
+    override fun parse(text: String, strict: Boolean): PcCmd? {
+        val s = stripPolite(text)
+        if (strict && "电脑" !in s) return null
+        if ("截屏翻译" in s || "截图翻译" in s)
+            return PcCmd("screenshot-translate", "", "让电脑截屏翻译")
+        if ("插件列表" in s)
+            return PcCmd("plugin-list", "", "看电脑插件列表")
+        if (listOf("运行电脑插件", "电脑插件运行").any { it in s }) {
+            var body = s.replace("运行电脑插件", "")
+                .replace("电脑插件运行", "")
+                .trim().trim('：', ':', ' ')
+            if (body.isEmpty()) return PcCmd.refuse(
+                "说清插件名，如「运行电脑插件 hello」；" +
+                    "不知道先说「电脑插件列表」")
+            return PcCmd("plugin-run", body.take(500),
+                "运行电脑插件：" + body.substringBefore("|").take(40))
+        }
+        if ("模型配置" in s && "导出" in s)
+            return PcCmd("model-config-export", "",
+                "导出电脑模型配置（密钥打码）")
+        if ("模型配置" in s && "导入" in s) {
+            val json = s.substringAfter("导入").trim()
+                .trim('：', ':', ' ')
+            if (!json.startsWith("{")) return PcCmd.refuse(
+                "导入要给 JSON 配置，如「导入电脑模型配置 {…}」")
+            if (json.length > 20000) return PcCmd.refuse(
+                "配置太长，未执行")
+            return PcCmd("model-config-import", json,
+                "导入电脑模型配置（密钥不明文同步）")
+        }
+        if (listOf("同步记忆到电脑", "同步限定词到电脑",
+                "记忆同步到电脑", "限定词同步到电脑")
+                .any { it in s }) {
+            val qualifier = "限定词" in s
+            var body = s
+            for (w in listOf("同步记忆到电脑", "同步限定词到电脑",
+                "记忆同步到电脑", "限定词同步到电脑"))
+                body = body.replace(w, "")
+            body = body.trim().trim('：', ':', ' ')
+            if (body.isEmpty()) return PcCmd.refuse(
+                "说清同步什么，如「同步记忆到电脑 喜欢简洁回复」")
+            return PcCmd("memory-put",
+                (if (qualifier) "qualifier|" else "memory|") +
+                    body.take(500),
+                "同步" + (if (qualifier) "限定词" else "记忆") +
+                    "到电脑：" + body.take(40))
+        }
+        if (listOf("电脑记忆", "电脑限定词").any { it in s } &&
+            listOf("列表", "看看", "有什么", "查看").any { it in s })
+            return PcCmd("memory-list", "", "看电脑已同步的记忆/限定词")
+        return null
     }
 }

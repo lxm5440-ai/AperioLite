@@ -405,6 +405,8 @@ class CircleTranslateService : Service() {
         val h = TextView(this).apply {
             text = "圈住文字，翻译或搜索"
             setTextColor(Color.rgb(36, 52, 71)); textSize = 15f
+            maxLines = 1
+            ellipsize = android.text.TextUtils.TruncateAt.END
             typeface = Typeface.DEFAULT_BOLD
         }
         hint = h
@@ -420,7 +422,8 @@ class CircleTranslateService : Service() {
             FrameLayout.LayoutParams.MATCH_PARENT,
             FrameLayout.LayoutParams.WRAP_CONTENT).apply {
             gravity = Gravity.TOP
-            leftMargin = dp(14); rightMargin = dp(14); topMargin = dp(42)
+            leftMargin = dp(14); rightMargin = dp(14)
+            topMargin = topBarTopMargin()
         })
 
         val bottom = buildCard()
@@ -454,6 +457,15 @@ class CircleTranslateService : Service() {
             }
     }
 
+    /** 顶栏上边距：至少42dp，状态栏/挖孔更高时再往下让，
+     *  不和状态栏挤在一起。 */
+    private fun topBarTopMargin(): Int {
+        val id = resources.getIdentifier(
+            "status_bar_height", "dimen", "android")
+        val h = if (id > 0) resources.getDimensionPixelSize(id) else 0
+        return max(dp(42), h + dp(10))
+    }
+
     private fun glassBg() = GradientDrawable(
         GradientDrawable.Orientation.TL_BR,
         intArrayOf(Color.argb(238, 244, 250, 255),
@@ -471,7 +483,8 @@ class CircleTranslateService : Service() {
         // 触摸高度至少 44dp，底下按钮好点中
         minHeight = dp(44)
         isClickable = true
-        setPadding(dp(8), dp(10), dp(8), dp(10))
+        maxLines = 1; ellipsize = android.text.TextUtils.TruncateAt.END
+        setPadding(dp(10), dp(10), dp(10), dp(10))
         background = GradientDrawable().apply {
             cornerRadius = dp(16).toFloat()
             setColor(Color.argb(190, 255, 255, 255))
@@ -577,7 +590,11 @@ class CircleTranslateService : Service() {
         val lp = c.layoutParams as? FrameLayout.LayoutParams ?: return
         if (cardAtTop) {
             lp.gravity = Gravity.TOP
-            lp.topMargin = dp(104); lp.bottomMargin = 0
+            // 按顶栏实际高度让位：旧固定104dp在顶栏变高
+            // （大字体/高状态栏）时会和顶栏重叠
+            lp.topMargin = topBarTopMargin() +
+                (topBar?.height?.takeIf { it > 0 } ?: dp(64)) + dp(8)
+            lp.bottomMargin = 0
         } else {
             lp.gravity = Gravity.BOTTOM
             lp.topMargin = 0; lp.bottomMargin = dp(36)
@@ -1722,40 +1739,78 @@ private class InPlaceOverlayView(
                     item.box.right * sx, item.box.bottom * sy)
             }
             val text = translated ?: "…"
-            val availW = max(24, (rect.width()).toInt())
+            // 缓存键用原框宽；实际排版宽窄框会加宽（见下）
+            val baseAvailW = max(24, (rect.width()).toInt())
             // 排版缓存命中（文字/框宽/框高没变）直接复用
             val cached = item.cachedLayout
             val layout: StaticLayout
             val drawH: Float
             if (cached != null && item.cachedText == text &&
-                item.cachedAvailW == availW &&
+                item.cachedAvailW == baseAvailW &&
                 item.cachedRectH == rect.height()) {
                 layout = cached
                 drawH = item.cachedDrawH
             } else {
                 var size = (item.lineHeight * sy * 0.80f)
                     .coerceIn(11f * density, 30f * density)
+                // 窄框先加宽再排：旧版按原框宽排，30dp宽的框
+                // 中文一字一行竖排、底框封顶后文字溢出盖邻段。
+                // 短译文按字数估宽（封顶76dp），长译文在窄框里
+                // 逐步加宽到至多2.4倍框宽/140dp起步上限内，
+                // 都不超过屏宽留边
+                val viewCapW = max(baseAvailW,
+                    width - (16f * density).toInt())
+                val maxAvailW = if (rect.width() < 140f * density)
+                    min(viewCapW, max((140f * density).toInt(),
+                        (rect.width() * 2.4f).toInt()))
+                else baseAvailW
+                var availW = max(baseAvailW, min(maxAvailW,
+                    min((76f * density).toInt(),
+                        (text.length * size).toInt())))
                 var built = buildLayout(text, size, availW, item.fg,
                     translated == null)
-                // 译文比原文长：先缩字，缩到下限还高就把底框撑高
                 while (built.height > rect.height() * 1.30f &&
-                    size > 10f * density) {
-                    size *= 0.88f
+                    availW < maxAvailW) {
+                    availW = min(maxAvailW, max(
+                        availW + (24f * density).toInt(),
+                        (availW * 1.5f).toInt()))
                     built = buildLayout(text, size, availW, item.fg,
                         translated == null)
                 }
+                // 加宽到顶还高：再缩字，缩到下限还高就把底框撑高
+                while (built.height > rect.height() * 1.30f &&
+                    size > 10f * density) {
+                    size = max(10f * density, size * 0.88f)
+                    built = buildLayout(text, size, availW, item.fg,
+                        translated == null)
+                }
+                // 仍超出底框上限：限行省略号收尾，不溢出盖邻段；
+                // 全文在复制译文/点看原文里都在
+                val maxLines = max(1,
+                    (rect.height() * 1.9f / (size * 1.18f)).toInt())
+                if (built.lineCount > maxLines)
+                    built = buildLayout(text, size, availW, item.fg,
+                        translated == null, maxLines)
                 layout = built
                 drawH = max(rect.height(),
                     min(layout.height + padY * 2, rect.height() * 1.9f))
                 item.cachedLayout = layout
                 item.cachedText = text
-                item.cachedAvailW = availW
+                item.cachedAvailW = baseAvailW
                 item.cachedRectH = rect.height()
                 item.cachedDrawH = drawH
             }
+            // 底框按实际排版宽撑开并夹回屏内（贴边段不半截出屏），
+            // 文字跟底框走，不再按原框左沿画到框外
+            val bgW = layout.width + padX * 2
+            val bgLeft = (rect.centerX() - bgW / 2f).coerceIn(
+                2f * density,
+                max(2f * density, width - bgW - 2f * density))
+            val bgTop = (rect.centerY() - drawH / 2f).coerceIn(
+                2f * density,
+                max(2f * density, height - drawH - 2f * density))
             val bgRect = tmpBg.apply {
-                set(rect.left - padX, rect.centerY() - drawH / 2f,
-                    rect.right + padX, rect.centerY() + drawH / 2f)
+                set(bgLeft, bgTop, bgLeft + bgW, bgTop + drawH)
             }
             fill.color = item.bg
             fill.alpha = if (translated == null) 205 else 246
@@ -1763,26 +1818,31 @@ private class InPlaceOverlayView(
             stroke.color = item.fg; stroke.alpha = 36
             canvas.drawRoundRect(bgRect, 8f * density, 8f * density, stroke)
             canvas.save()
-            canvas.translate(rect.left,
-                rect.centerY() - layout.height / 2f)
+            canvas.translate(bgLeft + padX,
+                bgTop + (drawH - layout.height) / 2f)
             layout.draw(canvas)
             canvas.restore()
         }
     }
 
     private fun buildLayout(text: String, size: Float, widthPx: Int,
-                            color: Int, center: Boolean): StaticLayout {
+                            color: Int, center: Boolean,
+                            maxLines: Int = 0): StaticLayout {
         textPaint.textSize = size
         textPaint.color = color
         textPaint.typeface = Typeface.DEFAULT
-        return StaticLayout.Builder
+        val builder = StaticLayout.Builder
             .obtain(text, 0, text.length, textPaint, widthPx)
             .setAlignment(
                 if (center) Layout.Alignment.ALIGN_CENTER
                 else Layout.Alignment.ALIGN_NORMAL)
+            // 均衡断行：窄框末行不剩单个字孤零零竖着
+            .setBreakStrategy(Layout.BREAK_STRATEGY_BALANCED)
             .setLineSpacing(0f, 1.05f)
             .setIncludePad(false)
-            .build()
+        if (maxLines > 0) builder.setMaxLines(maxLines)
+            .setEllipsize(android.text.TextUtils.TruncateAt.END)
+        return builder.build()
     }
 }
 
