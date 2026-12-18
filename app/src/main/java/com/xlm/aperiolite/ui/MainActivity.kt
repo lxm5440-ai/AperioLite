@@ -105,6 +105,8 @@ import com.xlm.aperiolite.voice.EchoFilter
 import com.xlm.aperiolite.voice.SpokenTape
 import com.xlm.aperiolite.voice.HeardText
 import com.xlm.aperiolite.voice.InAppRecognizer
+import com.xlm.aperiolite.voice.CustomVoiceClient
+import com.xlm.aperiolite.voice.CustomVoiceNotice
 import com.xlm.aperiolite.voice.SentenceSpeaker
 import com.xlm.aperiolite.voice.VoiceInput
 import com.xlm.aperiolite.voice.WakeService
@@ -306,6 +308,12 @@ class MainActivity : ComponentActivity() {
         var capabilityTick by mutableStateOf(0)
         val store = Store(this@MainActivity)
         val speaker = SentenceSpeaker(this@MainActivity)
+        init {
+            // 自定义声音失败明说：回退系统声时弹提示，不静默
+            CustomVoiceNotice.setListener { text ->
+                runOnUiThread { notice = text }
+            }
+        }
         // 核心工具 + 已启用插件工具一起进路由/模型清单，能力扫描报的和真能用的保持一致
         // 流式每片都会重组界面，工具清单只在能力变化/回前台时重建，不逐片重造
         val tools by derivedStateOf {
@@ -1359,8 +1367,9 @@ class MainActivity : ComponentActivity() {
         // 必须在主线程调用（改 Compose 状态），且调用方已
         // beginRestoreGate 包住下载/解密、收尾 endRestoreGate。
         fun applyRestoredBackup(plain: String): String {
-            if (!store.importBackup(plain)) {
-                return "备份包校验失败，未覆盖本地数据"
+            val outcome = store.importBackup(plain)
+            if (!outcome.ok) {
+                return outcome.message()
             }
             store.backupPassword = backupPw
             theme = store.theme
@@ -1419,7 +1428,9 @@ class MainActivity : ComponentActivity() {
             BuiltinPlugins.registerAll(this@MainActivity, 145)
             CapabilityScanner.invalidate()
             capabilityTick++
-            return "已一键恢复，密钥如失效请重填"
+            // 换机解不开的密钥逐项列清（outcome.message），
+            // 不再一句「如失效请重填」让用户猜哪几份失效
+            return outcome.message()
         }
 
         fun openScriptEditor(cp: CodePlugin?) {
@@ -1647,7 +1658,10 @@ class MainActivity : ComponentActivity() {
                 val prompt = if (plan.isLarge) LargeFileSegmenter.mergePrompt(
                     plan, summaries.map { it.take(350) }, instruction
                 ) else LargeFileSegmenter.directPrompt(plan, instruction)
+                // 汇总只组织文字，模型调工具算失败：不带整份
+                // 工具清单，首字不用先消化上百个工具说明
                 streamChat(store, tools, listOf(Msg("user", prompt)), heavy = true,
+                    suppressTools = true,
                     onChunk = { chunk ->
                         // 恢复后旧分析的流式片不再上屏/朗读，
                         // 收尾时 discardStaleReply 明说丢弃
@@ -1676,6 +1690,7 @@ class MainActivity : ComponentActivity() {
                         LargeFileSegmenter.segmentPrompt(plan, plan.segments[i],
                             instruction))),
                     heavy = true,
+                    suppressTools = true,
                     onChunk = { reply += it },
                     onDone = {
                         if (discardStaleReply(epoch, "文件分析结果")) {
@@ -3881,8 +3896,13 @@ class MainActivity : ComponentActivity() {
                             nextMergeHint.also { nextMergeHint = "" },
                             if (fromVoice) HeardText.MODEL_HINT else "",
                             CapabilityScanner.summaryForModel(capabilities,
+                                // 纯聊天问候句不带工具清单（见
+                                // streamChat），能力摘要也要按
+                                // 无工具说，不然两边自相矛盾
                                 canCallTools = imageData.isEmpty() &&
                                     route == null && !useLocal &&
+                                    !AutoToolRouter
+                                        .pureChatSkipsTools(text) &&
                                     store.modelToolsAuto()),
                             TaskLearning.hintFor(text, forModel = true).let {
                                 if (it.isEmpty()) "" else "任务经验：$it"
@@ -10831,6 +10851,14 @@ class MainActivity : ComponentActivity() {
                                     label = { Text("模型（真实 ID）") },
                                     modifier = Modifier.fillMaxWidth(),
                                     shape = RoundedCornerShape(16.dp))
+                                if (preset.needsModelList &&
+                                    draftModel.isBlank()) {
+                                    Text("这家模型名不预填（写死容易" +
+                                        "过时或写错）：填好密钥先保存，" +
+                                        "再到参数编辑点「① 拉取模型" +
+                                        "列表」选真实模型；选好前不能聊天",
+                                        color = SubInk, fontSize = 13.sp)
+                                }
                                 OutlinedTextField(draftVoice,
                                     { draftVoice = it },
                                     label = { Text("通话模型（可空）") },
@@ -10869,7 +10897,12 @@ class MainActivity : ComponentActivity() {
                                             k.isEmpty() -> "✕ 失败：没填密钥"
                                             m.isEmpty() -> {
                                                 draftAdvanced = true
-                                                "✕ 失败：没填模型，在高级设置里填"
+                                                if (preset.needsModelList)
+                                                    "✕ 还没选模型：先保存，" +
+                                                        "再到参数编辑点①拉取" +
+                                                        "模型列表选真实模型后测试"
+                                                else
+                                                    "✕ 失败：没填模型，在高级设置里填"
                                             }
                                             else -> ""
                                         }
@@ -10980,7 +11013,8 @@ class MainActivity : ComponentActivity() {
                                                 "✕ 失败：地址要以 https:// 开头，未保存"
                                             return@Button
                                         }
-                                        if (draftModel.isBlank()) {
+                                        if (draftModel.isBlank() &&
+                                            !preset.needsModelList) {
                                             draftAdvanced = true
                                             draftTestResult =
                                                 "✕ 失败：模型不能为空，在高级设置里填"
@@ -11000,11 +11034,20 @@ class MainActivity : ComponentActivity() {
                                         store.useMuseModel = false
                                         draftPreset = null
                                         refreshModelState()
-                                        notice = if (draftKey.isNotBlank() &&
-                                            store.apiKey != draftKey.trim())
-                                            "密钥加密保存失败，其余已保存，稍后再填密钥"
-                                        else "已保存「" + profileName +
-                                            "」并切换过去"
+                                        notice = when {
+                                            draftKey.isNotBlank() &&
+                                                store.apiKey !=
+                                                    draftKey.trim() ->
+                                                "密钥加密保存失败，其余已保存，稍后再填密钥"
+                                            draftModel.isBlank() ->
+                                                "已保存「" + profileName +
+                                                    "」的地址和密钥，还没选" +
+                                                    "模型：点参数编辑→①拉取" +
+                                                    "模型列表选真实模型，" +
+                                                    "选好前不能聊天"
+                                            else -> "已保存「" + profileName +
+                                                "」并切换过去"
+                                        }
                                     },
                                     colors = ButtonDefaults.buttonColors(
                                         containerColor = Accent),
@@ -11037,11 +11080,19 @@ class MainActivity : ComponentActivity() {
                         ) {
                             Text("删除模型配置", color = Ink, fontSize = 18.sp,
                                 fontWeight = FontWeight.Bold)
-                            Text("删除「" + prof.name + "」？这份的接口、模型和密钥" +
-                                "都会删掉。" +
-                                if (prof.id == currentProfileId)
-                                    "这是当前配置，删后自动切到剩下第一份。"
-                                else "",
+                            Text("删除「" + prof.name +
+                                (if (prof.model.isNotBlank())
+                                    " · " + prof.model else "") +
+                                "」？只删这一份，它的接口、模型和密钥" +
+                                "都会删掉，其他配置和聊天记录不受影响。" +
+                                when {
+                                    profiles.size <= 1 ->
+                                        "这是最后一份，删后回到未配置状态，" +
+                                            "要重新添加供应商才能聊天。"
+                                    prof.id == currentProfileId ->
+                                        "这是当前配置，删后自动切到另一份可用配置。"
+                                    else -> ""
+                                },
                                 color = SubInk, fontSize = 15.sp)
                             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                                 OutlinedButton(
@@ -11055,13 +11106,17 @@ class MainActivity : ComponentActivity() {
                                         if (busy) {
                                             notice = "正忙着，先点停止再删除模型配置"
                                         } else {
+                                            val wasCurrent =
+                                                prof.id == currentProfileId
                                             val r = store.deleteProfile(prof.id)
                                             if (r == null) {
-                                                notice = "至少保留一个模型配置，不能删"
+                                                notice = "已经是未配置状态，" +
+                                                    "没有可删的模型配置"
                                             } else {
                                                 refreshModelState()
-                                                notice = "已删除「" + r.first +
-                                                    "」，现在当前是「" + r.second + "」"
+                                                notice = ModelProfileDelete
+                                                    .notice(r.first, r.second,
+                                                        wasCurrent)
                                             }
                                         }
                                     },
@@ -11470,10 +11525,14 @@ class MainActivity : ComponentActivity() {
                                                                 label)
                                                             val replyBuf =
                                                                 StringBuilder()
+                                                            // 翻译/总结只出文字，
+                                                            // 调工具算未执行：
+                                                            // 不带工具清单
                                                             streamChat(
                                                                 store, tools,
                                                                 listOf(Msg(
                                                                     "user", prompt)),
+                                                                suppressTools = true,
                                                                 onChunk = { c ->
                                                                     replyBuf
                                                                         .append(c)
@@ -12420,6 +12479,8 @@ class MainActivity : ComponentActivity() {
 
     // 模型主页面：当前摘要卡 + 供应商窗口入口 + 添加供应商/本地模型，
     // 一屏看完；每个供应商的模型、参数都在各自窗口里。
+    // 长按供应商行：只有一份配置直接进删除确认，多份先开窗长按具体卡。
+    @OptIn(ExperimentalFoundationApi::class)
     @Composable
     private fun ColumnScope.modelProviderWindows(s: AppState) {
         with(s) {
@@ -12452,6 +12513,8 @@ class MainActivity : ComponentActivity() {
                         Text(when {
                                 useMuse -> "Muse 网页"
                                 useLocal -> localName.ifBlank { "本地模型" }
+                                cur != null && ModelProfileDelete
+                                    .isUnconfigured(cur) -> "未配置模型"
                                 else -> model.ifBlank { "未填模型" }
                             },
                             color = Ink, fontSize = 16.sp,
@@ -12460,6 +12523,9 @@ class MainActivity : ComponentActivity() {
                         Text(when {
                                 useMuse -> "当前激活 · 网页版"
                                 useLocal -> "当前激活 · 本地模型"
+                                cur != null && ModelProfileDelete
+                                    .isUnconfigured(cur) ->
+                                    "还没有模型配置，点下方「添加供应商」配一份"
                                 else -> "当前激活 · " + curProvider +
                                     " · 思考" + ThinkingLevel.label(thinking)
                             },
@@ -12542,7 +12608,25 @@ class MainActivity : ComponentActivity() {
                         .border(1.dp, if (hasCurrent) Accent
                             else Color.White.copy(alpha = 0.95f),
                             RoundedCornerShape(20.dp))
-                        .clickable { modelProviderWindow = prov }
+                        .combinedClickable(
+                            onClick = { modelProviderWindow = prov },
+                            onLongClick = {
+                                when {
+                                    list.size == 1 &&
+                                        ModelProfileDelete.isUnconfigured(
+                                            list.first()) ->
+                                        notice = "已经是未配置状态，" +
+                                            "点「添加供应商」配一份"
+                                    list.size == 1 ->
+                                        profileToDelete = list.first()
+                                    else -> {
+                                        modelProviderWindow = prov
+                                        notice = "「" + prov + "」有 " +
+                                            list.size +
+                                            " 份配置，长按要删的那张卡"
+                                    }
+                                }
+                            })
                         .padding(horizontal = 14.dp, vertical = 11.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
@@ -12611,6 +12695,8 @@ class MainActivity : ComponentActivity() {
 
     // 供应商窗口：这家下面的模型逐个列，切换/测能力/编辑/复制/删除
     // 都在这窗口里；添加模型=复制这家一份（含密钥）再改模型 ID。
+    // 长按某张配置卡 = 删除入口（进二次确认），与卡内按钮不冲突。
+    @OptIn(ExperimentalFoundationApi::class)
     @Composable
     private fun modelProviderWindowDialog(s: AppState) {
         with(s) {
@@ -12624,7 +12710,7 @@ class MainActivity : ComponentActivity() {
             ModelGlassWindow(
                 title = ModelPresets.iconOf(prov) + " " + prov +
                     " · " + list.size + " 个模型",
-                subtitle = "点「切换」激活，参数点「编辑」进窗口改",
+                subtitle = "点「切换」激活，参数点「编辑」改，长按卡片删除",
                 onClose = { modelProviderWindow = null }
             ) {
                 noticeInDialog(s)
@@ -12725,6 +12811,18 @@ class MainActivity : ComponentActivity() {
                                 prof.testState == "fail" -> Color(0xFFD93A2B)
                                 else -> AccentLight
                             }, RoundedCornerShape(18.dp))
+                            // 长按整卡删除（进二次确认）；卡内切换/编辑/
+                            // 复制等按钮各自消费点击，不受长按影响
+                            .combinedClickable(
+                                onClick = {},
+                                onLongClick = {
+                                    if (profiles.size <= 1 &&
+                                        ModelProfileDelete
+                                            .isUnconfigured(prof))
+                                        notice = "已经是未配置状态，" +
+                                            "没有可删的模型配置"
+                                    else profileToDelete = prof
+                                })
                             .padding(horizontal = 12.dp, vertical = 9.dp),
                         verticalArrangement = Arrangement.spacedBy(5.dp)
                     ) {
@@ -12870,9 +12968,12 @@ class MainActivity : ComponentActivity() {
                                 }.padding(horizontal = 9.dp, vertical = 6.dp))
                             Text("删除", color = Coral, fontSize = 14.sp,
                                 modifier = Modifier.clickable {
-                                    if (profiles.size <= 1) {
-                                        notice = "至少保留一个模型配置，不能删"
-                                    } else profileToDelete = prof
+                                    if (profiles.size <= 1 &&
+                                        ModelProfileDelete
+                                            .isUnconfigured(prof))
+                                        notice = "已经是未配置状态，" +
+                                            "没有可删的模型配置"
+                                    else profileToDelete = prof
                                 }.padding(horizontal = 9.dp, vertical = 6.dp))
                         }
                     }
@@ -14065,21 +14166,10 @@ class MainActivity : ComponentActivity() {
                                         Text("取消编辑")
                                     }
                                 }
-                                OutlinedButton(onClick = {
-                                    val restored = Qualifiers
-                                        .restorePresets(qualifiers,
-                                            System.currentTimeMillis())
-                                    if (store.saveQualifiers(restored)) {
-                                        qualifiers = restored
-                                        notice = "预置限定词已恢复默认，" +
-                                            "你自己加的没动"
-                                    } else {
-                                        notice = "恢复失败，未保存"
-                                    }
-                                }, shape = RoundedCornerShape(16.dp)) {
-                                    Text("恢复预置")
-                                }
                             }
+                            if (qualifiers.isEmpty()) Text(
+                                "还没有限定词，自己加一条吧",
+                                color = SubInk, fontSize = 13.sp)
                             qualifiers.forEach { q ->
                                 Row(verticalAlignment =
                                     Alignment.CenterVertically,
@@ -14355,7 +14445,7 @@ class MainActivity : ComponentActivity() {
                                         return@Button
                                     }
                                     if (model.isBlank()) {
-                                        notice = "模型名不能为空，未保存"
+                                        notice = "模型名不能为空，未保存：点①拉取模型列表选一个真实模型"
                                         return@Button
                                     }
                                     store.updateCurrentProfile(
@@ -15319,9 +15409,10 @@ class MainActivity : ComponentActivity() {
         }
     }
 
-    // 说话声音调节：设置→通用和通话条 ♪ 共用同一套控件。
-    // 语速默认 1.15（比系统默认快一截）；改完下一句就生效，
-    // 试听真念一句，引擎没就绪明说准备中不假装出声。
+    // 说话声音：设置→通用和通话条 ♪ 共用同一处。
+    // 不预置声音清单（用户定：自己自由添加）；没选自定义
+    // 声音就系统默认声兜底。语速/音量对在线声音也生效，
+    // 音调只对系统声生效。
     @Composable
     private fun voiceSettingsControls(s: AppState) {
         with(s) {
@@ -15331,21 +15422,66 @@ class MainActivity : ComponentActivity() {
                 mutableStateOf(store.ttsPitch) }
             var volume by remember(showVoiceSettings, resumeTick) {
                 mutableStateOf(store.ttsVolume) }
-            var voiceName by remember(showVoiceSettings, resumeTick) {
-                mutableStateOf(store.ttsVoiceName) }
-            var voiceTick by remember { mutableStateOf(0) }
-            // 引擎懒初始化：打开面板先唤醒它，声音名单出来
-            // 前几秒轮询刷新，出来就停，不无限刷
-            LaunchedEffect(showVoiceSettings) {
-                speaker.availableVoices()
-                repeat(5) {
-                    kotlinx.coroutines.delay(700L)
-                    voiceTick++
+            var profiles by remember(showVoiceSettings, resumeTick) {
+                mutableStateOf(store.customVoices()) }
+            var selectedId by remember(showVoiceSettings, resumeTick) {
+                mutableStateOf(store.selectedCustomVoiceId()) }
+            var editingId by remember { mutableStateOf<String?>(null) }
+            var formOpen by remember { mutableStateOf(false) }
+            var fName by remember { mutableStateOf("") }
+            var fBase by remember { mutableStateOf("") }
+            var fModel by remember { mutableStateOf("") }
+            var fVoice by remember { mutableStateOf("") }
+            var fKey by remember { mutableStateOf("") }
+            var fClearKey by remember { mutableStateOf(false) }
+            var testBusy by remember { mutableStateOf(false) }
+            var testResult by remember { mutableStateOf("") }
+
+            fun refreshVoices() {
+                profiles = store.customVoices()
+                selectedId = store.selectedCustomVoiceId()
+            }
+            fun openForm(p: CustomVoiceProfile?) {
+                editingId = p?.id
+                fName = p?.name ?: ""
+                fBase = p?.baseUrl ?: ""
+                fModel = p?.model ?: ""
+                fVoice = p?.voice ?: ""
+                fKey = ""
+                fClearKey = false
+                testResult = ""
+                formOpen = true
+            }
+            fun testDraft() {
+                if (testBusy) return
+                val old = editingId?.let { id ->
+                    profiles.firstOrNull { it.id == id } }
+                val key = when {
+                    fClearKey -> ""
+                    fKey.isNotBlank() -> fKey.trim()
+                    old != null -> store.customVoiceApiKey(old.id)
+                    else -> ""
+                }
+                if (old?.hasKey == true && !fClearKey &&
+                    fKey.isBlank() && key.isEmpty()) {
+                    testResult = "已存的密钥解不开，重填密钥再试听"
+                    return
+                }
+                testBusy = true
+                testResult = "正在真发请求试听，接口慢会等几秒…"
+                speaker.stop()
+                AppExecutors.launch("custom-voice-preview") {
+                    CustomVoiceClient.preview(
+                        this@MainActivity, fBase, fModel, fVoice,
+                        key, rate, volume) { result ->
+                        runOnUiThread {
+                            testBusy = false
+                            testResult = result
+                        }
+                    }
                 }
             }
-            val voices = remember(voiceTick, showVoiceSettings) {
-                speaker.availableVoices()
-            }
+
             val sliderRow: @Composable (
                 String, Float, ClosedFloatingPointRange<Float>,
                 Int, String, (Float) -> Unit) -> Unit =
@@ -15364,32 +15500,6 @@ class MainActivity : ComponentActivity() {
                             textAlign = TextAlign.End)
                     }
                 }
-            Text("语速快慢", color = SubInk, fontSize = 13.sp)
-            Row(horizontalArrangement =
-                Arrangement.spacedBy(8.dp)) {
-                listOf(1f to "正常", 1.15f to "快一点",
-                    1.3f to "更快", 1.5f to "很快")
-                    .forEach { (v, label) ->
-                        Box(
-                            Modifier.weight(1f)
-                                .clip(RoundedCornerShape(999.dp))
-                                .background(
-                                    if (kotlin.math.abs(rate - v) < 0.01f)
-                                        Accent
-                                    else Color.White.copy(alpha = 0.85f))
-                                .clickable {
-                                    rate = v; store.ttsRate = v
-                                    notice = previewVoiceSettings()
-                                }.padding(vertical = 8.dp),
-                            contentAlignment = Alignment.Center
-                        ) {
-                            Text(label, fontSize = 13.sp,
-                                color = if (
-                                    kotlin.math.abs(rate - v) < 0.01f)
-                                    Color.White else Ink)
-                        }
-                    }
-            }
             sliderRow("语速", rate, 0.7f..1.8f, 21,
                 "%.2f".format(java.util.Locale.US, rate) + "×") {
                 rate = it; store.ttsRate = it
@@ -15402,74 +15512,196 @@ class MainActivity : ComponentActivity() {
                 (volume * 100).toInt().toString() + "%") {
                 volume = it; store.ttsVolume = it
             }
-            Text("声音", color = SubInk, fontSize = 13.sp)
-            Column(
-                Modifier.fillMaxWidth().heightIn(max = 190.dp)
-                    .verticalScroll(rememberScrollState()),
-                verticalArrangement = Arrangement.spacedBy(6.dp)
+            Text("声音（自己添加，不预置）", color = SubInk,
+                fontSize = 13.sp)
+            // 系统默认声兜底一行
+            Row(
+                Modifier.fillMaxWidth()
+                    .clip(RoundedCornerShape(14.dp))
+                    .background(
+                        if (selectedId.isEmpty()) AccentLight
+                        else Color.White.copy(alpha = 0.8f))
+                    .clickable {
+                        if (store.selectCustomVoice("")) {
+                            selectedId = ""
+                            notice = previewVoiceSettings()
+                        } else notice = "声音选择保存失败，未生效"
+                    }.padding(horizontal = 12.dp, vertical = 9.dp),
+                verticalAlignment = Alignment.CenterVertically
             ) {
-                val voiceRow: @Composable (String, String) -> Unit =
-                    { name, label ->
-                        Row(
-                            Modifier.fillMaxWidth()
-                                .clip(RoundedCornerShape(14.dp))
-                                .background(
-                                    if (voiceName == name) AccentLight
-                                    else Color.White.copy(alpha = 0.8f))
-                                .clickable {
-                                    voiceName = name
-                                    store.ttsVoiceName = name
-                                    notice = previewVoiceSettings()
-                                }.padding(horizontal = 12.dp,
-                                    vertical = 9.dp),
-                            verticalAlignment =
-                                Alignment.CenterVertically
-                        ) {
-                            Text(if (voiceName == name) "✓ " else "　",
-                                color = Accent, fontSize = 14.sp,
-                                fontWeight = FontWeight.Bold)
-                            Text(label, color = Ink, fontSize = 14.sp,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                                modifier = Modifier.weight(1f))
-                        }
+                Text(if (selectedId.isEmpty()) "✓ " else "　",
+                    color = Accent, fontSize = 14.sp,
+                    fontWeight = FontWeight.Bold)
+                Text("系统默认声（兜底）", color = Ink,
+                    fontSize = 14.sp, modifier = Modifier.weight(1f))
+            }
+            profiles.forEach { p ->
+                Row(
+                    Modifier.fillMaxWidth()
+                        .clip(RoundedCornerShape(14.dp))
+                        .background(
+                            if (selectedId == p.id) AccentLight
+                            else Color.White.copy(alpha = 0.8f))
+                        .padding(horizontal = 12.dp, vertical = 9.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Column(Modifier.weight(1f).clickable {
+                        if (store.selectCustomVoice(p.id)) {
+                            selectedId = p.id
+                            notice = previewVoiceSettings()
+                        } else notice = "声音选择保存失败，未生效"
+                    }) {
+                        Text(
+                            (if (selectedId == p.id) "✓ " else "") +
+                                p.name,
+                            color = Ink, fontSize = 14.sp,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis)
+                        Text(p.model + " · " + p.voice +
+                            if (p.hasKey) " · 已存密钥" else " · 无密钥",
+                            color = SubInk, fontSize = 12.sp,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis)
                     }
-                voiceRow("", "系统默认声（推荐）")
-                voices.forEach { v -> voiceRow(v.name, v.label) }
-                if (voices.isEmpty()) Text(
-                    if (speaker.isFailed())
-                        "本机语音播报不可用，缺中文语音包或引擎失败"
-                    else "正在读取本机声音，稍等几秒…",
+                    Text("编辑", color = Accent, fontSize = 14.sp,
+                        modifier = Modifier.clickable {
+                            openForm(p)
+                        }.padding(horizontal = 8.dp, vertical = 8.dp))
+                    Text("删除", color = Coral, fontSize = 14.sp,
+                        modifier = Modifier.clickable {
+                            if (store.deleteCustomVoice(p.id)) {
+                                refreshVoices()
+                                if (editingId == p.id) {
+                                    formOpen = false
+                                    editingId = null
+                                }
+                                notice = "已删除声音「" + p.name + "」" +
+                                    if (selectedId.isEmpty())
+                                        "，已回到系统默认声" else ""
+                            } else notice = "删除声音失败，未删除"
+                        }.padding(horizontal = 8.dp, vertical = 8.dp))
+                }
+            }
+            if (profiles.isEmpty()) Text(
+                "还没有自己加的声音，点下面添加；不加就用系统默认声",
+                color = SubInk, fontSize = 12.sp)
+            if (!formOpen) {
+                OutlinedButton(onClick = { openForm(null) },
+                    shape = RoundedCornerShape(16.dp),
+                    modifier = Modifier.fillMaxWidth()
+                        .heightIn(min = 46.dp)) {
+                    Text("＋ 自由添加声音", color = Ink)
+                }
+            } else {
+                Text(if (editingId == null) "添加声音" else "编辑声音",
+                    color = Ink, fontSize = 14.sp,
+                    fontWeight = FontWeight.Bold)
+                OutlinedTextField(fName, { fName = it },
+                    label = { Text("名称（自己起）") },
+                    modifier = Modifier.fillMaxWidth(),
+                    shape = RoundedCornerShape(16.dp),
+                    singleLine = true)
+                OutlinedTextField(fBase, { fBase = it },
+                    label = { Text("接口地址（基础地址）") },
+                    placeholder = {
+                        Text("https://api.example.com/v1") },
+                    modifier = Modifier.fillMaxWidth(),
+                    shape = RoundedCornerShape(16.dp),
+                    singleLine = true)
+                OutlinedTextField(fModel, { fModel = it },
+                    label = { Text("模型名") },
+                    placeholder = { Text("如 tts-1") },
+                    modifier = Modifier.fillMaxWidth(),
+                    shape = RoundedCornerShape(16.dp),
+                    singleLine = true)
+                OutlinedTextField(fVoice, { fVoice = it },
+                    label = { Text("声音名") },
+                    placeholder = { Text("如 alloy") },
+                    modifier = Modifier.fillMaxWidth(),
+                    shape = RoundedCornerShape(16.dp),
+                    singleLine = true)
+                OutlinedTextField(fKey, { fKey = it },
+                    label = { Text(
+                        if (editingId == null) "密钥（可空）"
+                        else "密钥（留空不改，不回显）") },
+                    modifier = Modifier.fillMaxWidth(),
+                    shape = RoundedCornerShape(16.dp),
+                    singleLine = true,
+                    visualTransformation =
+                        PasswordVisualTransformation())
+                if (editingId != null) Row(
+                    verticalAlignment = Alignment.CenterVertically) {
+                    Switch(fClearKey, { fClearKey = it })
+                    Text(" 清除已存密钥", color = Ink,
+                        fontSize = 13.sp)
+                }
+                Text("走 OpenAI 兼容 /audio/speech；地址填基础地址" +
+                    "就行，完整地址也认。密钥加密保存、不回显；" +
+                    "http 只许局域网且不能带密钥。",
                     color = SubInk, fontSize = 12.sp)
+                if (testResult.isNotEmpty()) Text(testResult,
+                    color = SubInk, fontSize = 12.sp)
+                Row(horizontalArrangement =
+                    Arrangement.spacedBy(8.dp)) {
+                    OutlinedButton(onClick = { testDraft() },
+                        enabled = !testBusy,
+                        shape = RoundedCornerShape(16.dp),
+                        modifier = Modifier.weight(1f)
+                            .heightIn(min = 46.dp)) {
+                        Text(if (testBusy) "试听中…" else "测试试听",
+                            color = Ink)
+                    }
+                    Button(onClick = {
+                        val result = store.saveCustomVoice(
+                            editingId, fName, fBase, fModel,
+                            fVoice, fKey, fClearKey,
+                            selectAfter = true)
+                        notice = result
+                        if (result.startsWith("已保存")) {
+                            refreshVoices()
+                            formOpen = false
+                            editingId = null
+                            fKey = ""
+                        }
+                    }, shape = RoundedCornerShape(16.dp),
+                        modifier = Modifier.weight(1f)
+                            .heightIn(min = 46.dp)) {
+                        Text("保存并使用")
+                    }
+                    OutlinedButton(onClick = {
+                        formOpen = false
+                        editingId = null
+                        fKey = ""
+                    }, shape = RoundedCornerShape(16.dp),
+                        modifier = Modifier.weight(1f)
+                            .heightIn(min = 46.dp)) {
+                        Text("取消", color = Ink)
+                    }
+                }
             }
             Row(horizontalArrangement =
                 Arrangement.spacedBy(8.dp)) {
                 OutlinedButton(onClick = {
                     notice = previewVoiceSettings()
-                    voiceTick++
                 }, shape = RoundedCornerShape(16.dp),
                     modifier = Modifier.weight(1f)
-                        .heightIn(min = 46.dp),
-                    contentPadding = PaddingValues(
-                        horizontal = 8.dp, vertical = 6.dp)) {
+                        .heightIn(min = 46.dp)) {
                     Text("试听一句", color = Ink)
                 }
                 OutlinedButton(onClick = {
                     store.resetTtsVoice()
                     rate = store.ttsRate; pitch = store.ttsPitch
                     volume = store.ttsVolume
-                    voiceName = store.ttsVoiceName
+                    refreshVoices()
                     notice = previewVoiceSettings()
                 }, shape = RoundedCornerShape(16.dp),
                     modifier = Modifier.weight(1f)
-                        .heightIn(min = 46.dp),
-                    contentPadding = PaddingValues(
-                        horizontal = 8.dp, vertical = 6.dp)) {
+                        .heightIn(min = 46.dp)) {
                     Text("恢复默认", color = Ink)
                 }
             }
-            Text("改完下一句就按新声音念；音量最高 100%，" +
-                "还嫌小就调手机媒体音量。联网声断网可能念不出来。",
+            Text("改完下一句生效；音调只对系统声有效。" +
+                "自定义声音失败会明说原因并改用系统声念这一句。",
                 color = SubInk, fontSize = 12.sp)
         }
     }
@@ -17298,15 +17530,12 @@ class MainActivity : ComponentActivity() {
                                 (localFull.length >= 30 &&
                                     chunk.any { it in "。！？\n" })))
                             localHold = false
-                        val interval = when {
-                            localTotalLen < 1500 -> 66L
-                            localTotalLen < 6000 -> 120L
-                            localTotalLen < 15000 -> 200L
-                            else -> 320L
-                        }
                         if (!localHold &&
-                            System.currentTimeMillis() -
-                                localLastFlushMs >= interval)
+                            StreamFlushPolicy.shouldFlush(
+                                localTotalLen, localPending.length,
+                                System.currentTimeMillis() -
+                                    localLastFlushMs,
+                                localLastFlushMs))
                             flushLocal()
                     }
                 },
@@ -17352,6 +17581,25 @@ class MainActivity : ComponentActivity() {
             onErr(HostGuard.KEY_NOT_SENT_TEXT + "，请在模型配置检查"); return
         }
         val gen = ++streamGen
+        // 纯聊天问候句不带整份工具清单（保守判定，办事/疑问
+        // 照常带）：上百个工具说明是请求体最大一块，问候句
+        // 白等首字。工作区/带工具结果汇总/已有准话术不跳。
+        val pureChatSkip = !heavy && !suppressTools &&
+            toolPolicyOverride.isEmpty() &&
+            imageDataUri.isEmpty() &&
+            "工具已逐个真正执行" !in contextHint &&
+            AutoToolRouter.pureChatSkipsTools(lastUserText)
+        // 历史组装只算一次：attempt 的各种降级/退避重试以前
+        // 每轮都重扫历史、重清洗、重建工具清单 JSON，首字
+        // 前和重试时都白等。工具清单懒算（不带工具不建）。
+        val ap1Layers = runCatching {
+            Ap1State.contextLayers(store.appContext())
+        }.getOrDefault(0)
+        val histPrepared = historyForModel(history,
+            maxMsgs = if (ap1Layers > 0) ap1Layers * 2 else 400,
+            maxChars = ContextBudget.limitChars(
+                modelOverride.ifBlank { effModel }))
+        val toolsJsonPrepared by lazy { toolsJson(tools) }
         // 自动判断：支持/未知带工具，纯聊天不带；未知模型报错说不支持就自动关重试一次并记住。
         // 反过来 toolcall 这类必须带 tools、或接口不支持流式，也各重试一次，不来回循环。
         fun attempt(withTools: Boolean, withThinking: Boolean = true,
@@ -17430,6 +17678,9 @@ class MainActivity : ComponentActivity() {
             // 自动路由已选过/已执行工具时由调用方给准话术，
             // 不再套「纯聊天办不了」那套误导模型
             toolPolicyOverride.isNotEmpty() -> toolPolicyOverride
+            pureChatSkip && !withTools ->
+                "这句是问候/闲聊，直接正常回答。禁止写「工具·…」" +
+                    "冒充调用，禁止声称正在搜索、打开或执行任何操作。"
             withTools -> "需要办事时只能通过接口的 tool_calls 真正调用工具，" +
                 "禁止在正文里写「工具·…」或声称正在调用来冒充；" +
                 "禁止写「【直达执行·…】」标注，那是系统在工具真跑完后才加的；" +
@@ -17470,12 +17721,7 @@ class MainActivity : ComponentActivity() {
                 "把原要求和补充合并理解，以最新说法为准，不重复已完成的部分。" +
                 (if (correctiveHint.isEmpty()) "" else " " + correctiveHint) +
                 toolPolicy))
-        val ap1Layers = runCatching {
-            Ap1State.contextLayers(store.appContext())
-        }.getOrDefault(0)
-        val hist = historyForModel(history,
-            maxMsgs = if (ap1Layers > 0) ap1Layers * 2 else 400,
-            maxChars = ContextBudget.limitChars(modelOverride.ifBlank { effModel }))
+        val hist = histPrepared
         hist.forEachIndexed { i, it ->
             if (imageDataUri.isNotEmpty() && i == hist.lastIndex && it.role == "user") {
                 // 附照片：文字+图片一起给图片模型（OpenAI 兼容 image_url 格式）
@@ -17495,7 +17741,7 @@ class MainActivity : ComponentActivity() {
         while (thinkingKeys.hasNext()) {
             val k = thinkingKeys.next(); bodyObj.put(k, thinkingBody.opt(k))
         }
-        if (withTools) bodyObj.put("tools", toolsJson(tools))
+        if (withTools) bodyObj.put("tools", toolsJsonPrepared)
         val req = modelRequest(effBase, effKey, bodyObj)
         val call = httpClient.newCall(req)
         currentCall = call
@@ -17820,23 +18066,17 @@ class MainActivity : ComponentActivity() {
                                                         it in "。！？\n"
                                                     })))
                                             holdInitialChunk = false
-                                        // 合并间隔随回复变长放宽：
-                                        // 短回复 50ms 跟手，长回复
-                                        // 90/140ms，少刷整段文本布局
-                                        // 间隔对齐帧节奏并随长度放宽：
-                                        // 50ms 一刷长文排版跟不上帧，
-                                        // 66/120/200ms 肉眼仍是流式，
-                                        // 主线程少一半排版+滚动测量
-                                        val flushInterval = when {
-                                            fullReply.length < 1500 -> 66L
-                                            fullReply.length < 6000 -> 120L
-                                            fullReply.length < 15000 -> 200L
-                                            else -> 320L
-                                        }
+                                        // 时间+字数双门槛节流（见
+                                        // StreamFlushPolicy）：长回复
+                                        // 不为两三个字整段重排版，
+                                        // 滑动时主线程少抢帧
                                         if (!holdInitialChunk &&
-                                            System.currentTimeMillis() -
-                                                lastChunkFlushMs >=
-                                                flushInterval)
+                                            StreamFlushPolicy.shouldFlush(
+                                                fullReply.length,
+                                                pendingChunk.length,
+                                                System.currentTimeMillis() -
+                                                    lastChunkFlushMs,
+                                                lastChunkFlushMs))
                                             flushChunk()
                                     }
                                 }
@@ -18094,7 +18334,8 @@ class MainActivity : ComponentActivity() {
         }
         // 附照片时不带工具：图片模型多半不支持工具调用，带了只会报错。
         // 自动路由聊天步 suppressTools：工具已由选工具模型选过，不再带。
-        attempt(!suppressTools && modelOverride.isBlank() &&
+        attempt(!suppressTools && !pureChatSkip &&
+            modelOverride.isBlank() &&
             imageDataUri.isEmpty() &&
             if (chatProfile != null)
                 ModelToolSupport.verdict(effModel, null) !=

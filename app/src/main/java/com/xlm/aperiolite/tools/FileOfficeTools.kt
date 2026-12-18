@@ -52,9 +52,9 @@ import java.util.zip.ZipOutputStream
  * 不改原有页面文字；加密或目录结构被压缩的 PDF 明说未改。
  *
  * 集成：BuiltinPlugins.registerAll 的 packs 列表尾部 `+ FileOfficeTools.packs()`；
- * 打开/分享外部存储文件最好在 res/xml/file_paths.xml 加
- * <external-path name="storage" path="."/>，没加时本文件自动把文件
- * 流式复制到 cache/camera/ap2share/ 再交给 FileProvider（有大小上限）。
+ * 打开/分享外部存储文件一律先流式复制到 cache/share/ 再交给
+ * FileProvider（有大小上限），file_paths.xml 不再开整个外部
+ * 存储，共享授权只覆盖这一份副本。
  */
 
 /** 本文件自带工具形状（BuiltinPlugins 的 SimpleTool 是 private）。 */
@@ -571,31 +571,45 @@ private fun foMimeOf(f: File): String {
     }
 }
 
+/** 分享副本文件名（纯逻辑，可单测）：时间戳前缀防撞，名字里的路径分隔符洗掉。 */
+internal fun shareCopyName(original: String, stamp: Long): String {
+    val clean = original.replace(Regex("[/\\\\:*?\"<>|]"), "_")
+        .trim().trim('.').take(120).ifBlank { "file" }
+    return stamp.toString() + "-" + clean
+}
+
 /**
- * 给其他应用的 Uri：优先 FileProvider 直达原文件；
- * file_paths.xml 没配 external-path 时 getUriForFile 会抛异常，
- * 退而流式复制一份到 cache/camera/ap2share/（已配的 cache-path 内），
- * 上限 300MB，旧副本超过一天顺手清。返回 (Uri, 是否副本)。
+ * 给其他应用的 Uri（打开/分享/装 APK 共用）：文件已在
+ * FileProvider 允许的 cache 子目录里就直达；手机存储里的
+ * 文件流式复制一份到 cache/share/ 再共享副本——file_paths
+ * 不再开整个外部存储，授权只覆盖这一份副本，别的路径
+ * 顺不过去。有大小上限，旧副本超过一天顺手清。
+ * 返回 (Uri, 是否副本)，超限/复制失败返回 null 明说。
  */
-private fun foUriFor(ctx: Context, f: File): Pair<Uri, Boolean>? {
+internal fun shareUriForFile(
+    ctx: Context, f: File,
+    maxBytes: Long = 300L * 1024 * 1024,
+    deadlineMs: Long = 120_000
+): Pair<Uri, Boolean>? {
     try {
         return FileProvider.getUriForFile(
             ctx, ctx.packageName + ".fileprovider", f) to false
     } catch (_: IllegalArgumentException) {
-        // 落到副本路线
+        // 不在允许目录里（手机存储文件）：落到副本路线
     } catch (_: Exception) {
         return null
     }
-    if (f.length() > 300L * 1024 * 1024) return null
-    val dir = File(ctx.cacheDir, "camera/ap2share").apply { mkdirs() }
+    if (f.length() > maxBytes) return null
+    val dir = File(ctx.cacheDir, "share").apply { mkdirs() }
     runCatching {
         val cutoff = System.currentTimeMillis() - 24 * 3600 * 1000L
         dir.listFiles()?.filter { it.lastModified() < cutoff }
             ?.forEach { it.delete() }
     }
-    val copy = File(dir, System.currentTimeMillis().toString() + "-" + f.name)
-    if (!foCopyFile(f, copy, limit = 300L * 1024 * 1024,
-            deadline = System.currentTimeMillis() + 120_000)) {
+    val copy = File(dir, shareCopyName(f.name,
+        System.currentTimeMillis()))
+    if (!foCopyFile(f, copy, limit = maxBytes,
+            deadline = System.currentTimeMillis() + deadlineMs)) {
         copy.delete(); return null
     }
     return try {
@@ -604,6 +618,8 @@ private fun foUriFor(ctx: Context, f: File): Pair<Uri, Boolean>? {
     } catch (_: Exception) { copy.delete(); null }
 }
 
+private fun foUriFor(ctx: Context, f: File): Pair<Uri, Boolean>? =
+    shareUriForFile(ctx, f)
 private fun foIsOpenFileRequest(t: String): Boolean {
     val s = t.trim()
     if ("下载目录" in s && foFileNamesIn(s).isEmpty()) return false

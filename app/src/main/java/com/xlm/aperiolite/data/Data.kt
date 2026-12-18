@@ -255,6 +255,48 @@ data class ModelProfile(
 )
 
 /**
+ * 长按删除模型配置的纯逻辑：删当前切到哪份、删光落到什么状态、
+ * 删完怎么明说。Store 只负责落盘，判定全在这里可单测。
+ * 删光不留空列表（全应用按「总有一份当前配置」写）：落一份
+ * 地址/模型/密钥全空的「未配置」占位，聊天会因没填接口明说，
+ * 用户点添加供应商或编辑就能重新配，不假装还有模型可用。
+ */
+object ModelProfileDelete {
+    const val UNCONFIGURED_NAME = "未配置"
+
+    /** 地址和模型都空 = 未配置占位（删光后落的那份）。 */
+    fun isUnconfigured(p: ModelProfile): Boolean =
+        p.baseUrl.isBlank() && p.model.isBlank()
+
+    /**
+     * 删当前后切到哪份：优先地址+模型+密钥齐全的可用配置，
+     * 其次地址+模型齐全（可能免密钥），再不行剩下第一份；
+     * 一份不剩返回 null（走未配置占位）。
+     */
+    fun pickNextId(
+        rest: List<ModelProfile>, hasKey: (String) -> Boolean
+    ): String? =
+        rest.firstOrNull {
+            it.baseUrl.isNotBlank() && it.model.isNotBlank() && hasKey(it.id)
+        }?.id ?: rest.firstOrNull {
+            it.baseUrl.isNotBlank() && it.model.isNotBlank()
+        }?.id ?: rest.firstOrNull()?.id
+
+    /**
+     * 删完的人话提示。nextName 空 = 已无其他配置、回到未配置；
+     * wasCurrent=false 时当前没变，只报删了哪份。
+     */
+    fun notice(deletedName: String, nextName: String,
+               wasCurrent: Boolean): String = when {
+        nextName.isEmpty() -> "已删除「" + deletedName +
+            "」，现在没有模型配置了，点「添加供应商」重新配一份"
+        wasCurrent -> "已删除「" + deletedName +
+            "」，已自动切到「" + nextName + "」"
+        else -> "已删除「" + deletedName + "」，当前配置不变"
+    }
+}
+
+/**
  * 一份模型配置实测出的能力范围（AP1 式检测，点「测试」真发小请求测）。
  * 每项 yes 支持 / no 不支持 / partial 部分 / unknown 未证实；
  * checkedAt=0 表示还没检测过。结果真影响聊天：工具 no 就不带工具、
@@ -373,6 +415,50 @@ data class ModelCapabilities(
 
 /** 恢复时解析出的一类账号（密钥仍是加密串）。 */
 private data class ParsedAccount(val id: String, val server: String, val secretEnc: String)
+
+/**
+ * 恢复结果：成功与否 + 哪些密钥本机解不开、必须重填。
+ * 备份里的密钥是原机 Keystore（系统保险柜）加密串，换机
+ * 必然解不开；以前恢复只报「已一键恢复，密钥如失效请重填」，
+ * 用户不知道哪几份失效、界面还把坏密文当已填密钥。恢复
+ * 成功但有待重填项时必须逐项列出，不假成功。
+ */
+data class RestoreOutcome(
+    val ok: Boolean,
+    val needsRefill: List<String> = emptyList()
+) {
+    /** 给用户看的恢复结果话：待重填逐项列清并指路去哪填。 */
+    fun message(): String = when {
+        !ok -> "备份包校验失败，未覆盖本地数据"
+        needsRefill.isEmpty() -> "已一键恢复，密钥在本机都能解开，不用重填"
+        else -> "已恢复，但有 " + needsRefill.size +
+            " 项密钥在本机解不开（换机恢复的加密串只能在原机解），" +
+            "需要重新填写：" + needsRefill.joinToString("；") +
+            "。去设置→模型配置/账号里逐项重填，填好前这些配置不能用"
+    }
+}
+
+/** 一份密钥恢复后存什么、要不要重填（纯逻辑，可单测）。 */
+internal data class SecretRestorePlan(
+    val storedEnc: String, val needsRefill: Boolean)
+
+/**
+ * 密钥恢复决策：备份里没带密钥→不存、不算待重填（本来就
+ * 没填）；带了且本机能解→原样存；带了但解不开→本机同项
+ * 有可用密钥就保留本机的（重恢复不冲掉已重填的），没有
+ * 就清掉坏密文并标待重填，绝不把解不开的密文存回去冒充
+ * 已填。
+ */
+internal fun planSecretRestore(
+    importedEnc: String, importedUsable: Boolean,
+    localUsableEnc: String?
+): SecretRestorePlan = when {
+    importedEnc.isEmpty() -> SecretRestorePlan("", false)
+    importedUsable -> SecretRestorePlan(importedEnc, false)
+    !localUsableEnc.isNullOrEmpty() ->
+        SecretRestorePlan(localUsableEnc, false)
+    else -> SecretRestorePlan("", true)
+}
 
 private val VALID_ROLES = setOf("user", "assistant", "system")
 private const val MAX_HISTORY_MSGS = 1000
@@ -1210,19 +1296,43 @@ class Store(ctx: Context) {
         }
 
     /**
-     * 删除一份配置：至少保留一个（删到只剩一个返回 null 不删）。
-     * 删的是当前就自动切到剩下第一份，返回被删名和现在当前名，界面明说。
+     * 删除一份配置（长按卡片/删除按钮共用，界面先二次确认）：
+     * 只删这一份，不动其他配置和聊天记录；指向它的功能模型
+     * 绑定一并清掉，不留失效绑定。删的是当前就自动切到另一份
+     * 可用配置（判定见 ModelProfileDelete.pickNextId）；删光
+     * 落一份全空的「未配置」占位。返回被删名和现在当前名，
+     * 当前名为空串 = 已无配置回到未配置；配置不存在返回 null。
      */
     fun deleteProfile(id: String): Pair<String, String>? =
         synchronized(profileLock) { deleteProfileLocked(id) }
 
     private fun deleteProfileLocked(id: String): Pair<String, String>? {
         val list = rawProfiles()
-        if (list.size <= 1) return null
         val target = list.firstOrNull { it.id == id } ?: return null
+        // 只剩未配置占位本身：已经是未配置状态，没什么可删
+        if (list.size == 1 &&
+            ModelProfileDelete.isUnconfigured(target.pub())) return null
         val rest = list.filter { it.id != id }
+        // 角色绑定指向被删配置的清掉，其余绑定原样保留
+        val bindings = modelRoleBindings()
+        if (bindings.values.contains(id)) {
+            sp.edit().putString("model_role_bindings",
+                ModelRoles.encode(bindings.filterValues { it != id }))
+                .commit()
+        }
+        if (rest.isEmpty()) {
+            val blank = RawProfile(newProfileId(),
+                ModelProfileDelete.UNCONFIGURED_NAME, "", "", "",
+                ThinkingLevel.AUTO, "")
+            saveProfiles(listOf(blank), blank.id)
+            return target.name to ""
+        }
         val curId = str("model_profile_current", "")
-        val nextId = if (curId == id) rest.first().id else curId
+        val nextId = if (curId == id || rest.none { it.id == curId })
+            ModelProfileDelete.pickNextId(rest.map { it.pub() }) { pid ->
+                rest.firstOrNull { it.id == pid }?.keyEnc?.isNotEmpty() == true
+            } ?: rest.first().id
+        else curId
         saveProfiles(rest, nextId)
         return target.name to currentRaw().name
     }
@@ -1421,7 +1531,107 @@ class Store(ctx: Context) {
         sp.edit().remove("ap1_tts_rate")
             .remove("ap1_tts_pitch")
             .remove("ap1_tts_volume")
-            .remove("ap1_tts_voice").apply()
+            .remove("ap1_tts_voice")
+            .remove("custom_voice_current").apply()
+    }
+
+    // ---- 用户自加在线声音：不预置清单，没选走系统默认声 ----
+    // 密钥只存 Keystore 加密串，界面不回显；备份只带加密串。
+    fun customVoices(): List<CustomVoiceProfile> =
+        CustomVoices.decode(str("custom_voices", "[]"))
+
+    fun selectedCustomVoiceId(): String =
+        str("custom_voice_current", "")
+
+    fun selectedCustomVoice(): CustomVoiceProfile? {
+        val id = selectedCustomVoiceId()
+        if (id.isEmpty()) return null
+        return customVoices().firstOrNull { it.id == id }
+    }
+
+    fun selectCustomVoice(id: String): Boolean {
+        val clean = id.trim()
+        if (clean.isNotEmpty() &&
+            customVoices().none { it.id == clean }) return false
+        val ok = sp.edit().putString(
+            "custom_voice_current", clean).commit()
+        if (!ok) saveErrorState = "声音选择保存失败，未生效。检查存储后重试。"
+        return ok
+    }
+
+    fun customVoiceApiKey(id: String): String {
+        val enc = customVoices().firstOrNull { it.id == id }
+            ?.keyEnc.orEmpty()
+        return if (enc.isEmpty()) ""
+        else SecretStore.decrypt(enc) ?: ""
+    }
+
+    /**
+     * 新增/编辑一份自定义声音。plainKey 空且编辑旧份=不改密钥，
+     * clearKey=true 才清掉；新填密钥加密失败明说未保存。
+     * 返回人话结果，成功以「已保存」开头。
+     */
+    fun saveCustomVoice(
+        id: String?, name: String, baseUrl: String,
+        model: String, voice: String, plainKey: String,
+        clearKey: Boolean, selectAfter: Boolean
+    ): String {
+        val list = customVoices()
+        val old = id?.let { oid -> list.firstOrNull { it.id == oid } }
+        if (id != null && old == null) return "这份声音已经不在了，未保存"
+        if (old == null && list.size >= CustomVoices.MAX_PROFILES)
+            return "自定义声音已满 " + CustomVoices.MAX_PROFILES +
+                " 份，先删几份再加。未保存"
+        val key = plainKey.trim()
+        val hasKey = when {
+            clearKey -> false
+            key.isNotEmpty() -> true
+            else -> old?.hasKey == true
+        }
+        val problem = CustomVoices.fieldProblem(
+            name, baseUrl, model, voice, hasKey)
+        if (problem.isNotEmpty()) return problem + "。未保存"
+        val keyEnc = when {
+            clearKey -> ""
+            key.isEmpty() -> old?.keyEnc.orEmpty()
+            else -> SecretStore.encrypt(key)
+                ?: return "密钥加密保存失败，未保存，旧设置没动"
+        }
+        val now = System.currentTimeMillis()
+        val item = CustomVoiceProfile(
+            id = old?.id ?: ("cv-" + now + "-" +
+                (name + baseUrl + voice).hashCode().toString(16)),
+            name = name.trim().take(40),
+            baseUrl = CustomVoices.normalizeBase(baseUrl),
+            model = model.trim().take(100),
+            voice = voice.trim().take(100),
+            keyEnc = keyEnc,
+            createdAt = old?.createdAt ?: now,
+            updatedAt = now)
+        val next = if (old == null) list + item
+        else list.map { if (it.id == old.id) item else it }
+        val editor = sp.edit().putString(
+            "custom_voices", CustomVoices.encode(next))
+        if (selectAfter) editor.putString(
+            "custom_voice_current", item.id)
+        if (!editor.commit()) {
+            saveErrorState = "自定义声音保存失败，未生效。检查存储后重试。"
+            return "自定义声音保存失败，未生效"
+        }
+        return "已保存声音「" + item.name + "」" +
+            if (selectAfter) "，已设为当前声音" else ""
+    }
+
+    fun deleteCustomVoice(id: String): Boolean {
+        val list = customVoices()
+        if (list.none { it.id == id }) return false
+        val editor = sp.edit().putString("custom_voices",
+            CustomVoices.encode(list.filter { it.id != id }))
+        if (selectedCustomVoiceId() == id)
+            editor.putString("custom_voice_current", "")
+        val ok = editor.commit()
+        if (!ok) saveErrorState = "删除声音失败，未删除。检查存储后重试。"
+        return ok
     }
 
     /** 提醒弹窗开关：默认开（到点全屏/横幅弹窗）；关了只发
@@ -2959,19 +3169,21 @@ class Store(ctx: Context) {
         }
 
     // ---- 限定词：用户亲手定的短规矩，记忆界面里管 ----
-    // 首次没有存过就落预置；存过（含删光存空清单）尊重现状，
-    // 不把用户删掉的预置偷偷塞回来，恢复走界面/说话命令。
+    // 2026-12-18 用户定：预置清零、自己加。新装默认空清单；
+    // 升级时清掉来源=预置的旧条目，用户自己加的保留。
     fun loadQualifiers(): List<Qualifier> =
         synchronized(memoryLock) { loadQualifiersLocked() }
 
     private fun loadQualifiersLocked(): List<Qualifier> {
         val raw = sp.getString("qualifiers", null)
         if (raw == null) {
-            val seeded = Qualifiers.presets(System.currentTimeMillis())
-            saveQualifiersLocked(seeded)
-            return seeded
+            saveQualifiersLocked(emptyList())
+            return emptyList()
         }
-        return Qualifiers.decode(raw)
+        val decoded = Qualifiers.decode(raw)
+        val kept = Qualifiers.withoutPresets(decoded)
+        if (kept.size != decoded.size) saveQualifiersLocked(kept)
+        return kept
     }
 
     fun saveQualifiers(list: List<Qualifier>): Boolean =
@@ -3164,6 +3376,9 @@ class Store(ctx: Context) {
         .put("ttsPitch", ttsPitch.toDouble())
         .put("ttsVolume", ttsVolume.toDouble())
         .put("ttsVoiceName", ttsVoiceName)
+        // 自定义声音整套带走：密钥只带加密串，绝不带明文
+        .put("customVoices", CustomVoices.encode(customVoices()))
+        .put("customVoiceCurrent", selectedCustomVoiceId())
         .put("wakeSensitivity", wakeSensitivity)
         .put("wakeOfflineEnabled", wakeOfflineEnabled)
         .put("wakeAckEnabled", wakeAckEnabled)
@@ -3235,14 +3450,17 @@ class Store(ctx: Context) {
 
     /**
      * 导入本地备份：先把每段校验、清洗、封顶，全部过关才一次性写入；
-     * 坏文件/未来版本/地址不安全一律返回 false，不覆盖现有数据。
+     * 坏文件/未来版本/地址不安全一律失败，不覆盖现有数据。
      * 覆盖语义：备份里没有的密钥和账号清掉旧的，免得新地址/新账号配旧密钥。
+     * 返回 RestoreOutcome：换机解不开的密钥逐项列进 needsRefill，
+     * 坏密文清掉不存，恢复成功也不假装密钥能用。
      */
-    fun importBackup(json: String): Boolean {
+    fun importBackup(json: String): RestoreOutcome {
         // 恢复门闩：抢不到说明已有恢复在跑，直接失败不并发覆盖；
         // 恢复期间 saveHistory/工具/自动备份都被门闩拦下，
         // 恢复前后 epoch 各推进一次，旧操作捕获的代次全部作废
-        val token = RestoreGate.beginRestore() ?: return false
+        val token = RestoreGate.beginRestore()
+            ?: return RestoreOutcome(false)
         return try {
             // 与配置/记忆写入同锁：恢复整段不被并发改配置/加记忆
             // 插队覆盖，恢复完的数据就是备份里的数据
@@ -3254,11 +3472,11 @@ class Store(ctx: Context) {
         }
     }
 
-    private fun importBackupLocked(json: String): Boolean {
+    private fun importBackupLocked(json: String): RestoreOutcome {
         var rollback: (() -> Unit)? = null
         var mutationStarted = false
         return try {
-        if (json.length > 20_000_000) false else {
+        if (json.length > 20_000_000) RestoreOutcome(false) else {
             val o = JSONObject(json)
             // 版本比本机新说明格式可能变了，宁可明说失败也不瞎恢复
             val versionOk = !o.has("version") || o.optInt("version", 0) == 1
@@ -3270,7 +3488,9 @@ class Store(ctx: Context) {
                 schemaRaw.toDouble() == schemaRaw.toInt().toDouble() &&
                 schemaRaw.toInt() in 0..CURRENT_SCHEMA_VERSION
             if (o.optString("app") != "AP2" || !versionOk || !schemaOk)
-                false else {
+                RestoreOutcome(false) else {
+                // 换机解不开、需重填的密钥逐项收集，恢复结果明说
+                val needsRefill = mutableListOf<String>()
                 fun strictMsgs(key: String): List<Msg> {
                     val a = JSONArray(o.optString(key, "[]"))
                     val out = mutableListOf<Msg>()
@@ -3482,6 +3702,27 @@ class Store(ctx: Context) {
                     importedProfiles = listOf(only)
                     importedCurrentId = only.id
                 }
+                // 模型密钥跨机检测：备份带了密钥但本机解不开的，
+                // 同 id 本机有可用密钥就保留（重恢复不冲掉已重填
+                // 的），没有就清掉坏密文并列进待重填，界面不再
+                // 把坏密文当已填、恢复结果也不假成功
+                val localProfilesById = rawProfiles()
+                    .associateBy { it.id }
+                val cleanedProfiles = importedProfiles.map { prof ->
+                    val localEnc = localProfilesById[prof.id]?.keyEnc
+                        ?.takeIf {
+                            it.isNotEmpty() &&
+                                SecretStore.decrypt(it) != null
+                        }
+                    val plan = planSecretRestore(
+                        prof.keyEnc,
+                        prof.keyEnc.isNotEmpty() &&
+                            SecretStore.decrypt(prof.keyEnc) != null,
+                        localEnc)
+                    if (plan.needsRefill) needsRefill +=
+                        "模型配置「" + prof.name + "」的 API 密钥"
+                    prof.copy(keyEnc = plan.storedEnc)
+                }
 
                 // 代码插件：新备份整套换（逐条校验，坏包整包拒绝）；
                 // 旧备份没有这一段，保留本机代码插件不丢
@@ -3657,11 +3898,49 @@ class Store(ctx: Context) {
                         ?: throw IllegalArgumentException("qualifiers")
                     if (raw.length > 200_000)
                         throw IllegalArgumentException("qualifiers")
-                    Qualifiers.decode(raw).map {
+                    Qualifiers.withoutPresets(
+                        Qualifiers.decode(raw)).map {
                         it.copy(enabled = false,
                             source = QualifierSource.IMPORTED)
                     }
                 }
+                // 自定义声音：备份里有就整套换，没有（旧备份）保留本机。
+                // 密钥只认加密串；跨机解不开时同 id 本机可用密钥保留，
+                // 否则清掉逼重填，不把坏密文当能用。
+                val importedVoices: Pair<List<CustomVoiceProfile>, String>? =
+                    if (!o.has("customVoices")) null else {
+                        val raw = o.opt("customVoices") as? String
+                            ?: throw IllegalArgumentException("customVoices")
+                        if (raw.length > 200_000)
+                            throw IllegalArgumentException("customVoices")
+                        val local = customVoices()
+                        val parsed = CustomVoices.decode(raw).map { p ->
+                            when {
+                                p.keyEnc.isEmpty() -> p
+                                !SecretStore.isValidFormat(p.keyEnc) ->
+                                    throw IllegalArgumentException(
+                                        "customVoices")
+                                SecretStore.decrypt(p.keyEnc) != null -> p
+                                else -> {
+                                    val mine = local.firstOrNull {
+                                        it.id == p.id }
+                                    if (mine != null && mine.hasKey &&
+                                        SecretStore.decrypt(
+                                            mine.keyEnc) != null)
+                                        p.copy(keyEnc = mine.keyEnc)
+                                    else {
+                                        needsRefill += "自定义声音「" +
+                                            p.name + "」的密钥"
+                                        p.copy(keyEnc = "")
+                                    }
+                                }
+                            }
+                        }
+                        val want = o.optString(
+                            "customVoiceCurrent", "").trim()
+                        parsed to if (parsed.any { it.id == want })
+                            want else ""
+                    }
                 if (o.has("reminderPopup") &&
                     o.opt("reminderPopup") !is Boolean) {
                     throw IllegalArgumentException("reminderPopup")
@@ -3705,7 +3984,7 @@ class Store(ctx: Context) {
                     Triple(ao, include, parsedImages)
                 }
 
-                val importedCurrent = importedProfiles
+                val importedCurrent = cleanedProfiles
                     .first { it.id == importedCurrentId }
                 // 动本机数据前先拍快照：后面任一步失败（外观写图/
                 // 对话页文件/SP commit/任务日志）都尽量回滚，
@@ -3764,7 +4043,7 @@ class Store(ctx: Context) {
                 val editor = sp.edit()
                     .putString("chat_index_journal", importedJournal)
                     .putString("model_profiles", JSONArray().apply {
-                        importedProfiles.forEach { r ->
+                        cleanedProfiles.forEach { r ->
                             put(JSONObject().put("id", r.id).put("name", r.name)
                                 .put("base", r.baseUrl).put("model", r.model)
                                 .put("voice", r.voiceModel)
@@ -3846,6 +4125,22 @@ class Store(ctx: Context) {
                     o.optString("goalPlan", "").take(2000))
                 if (o.has("workflowPlan")) editor.putString("workflow",
                     o.optString("workflowPlan", "").take(2000))
+                // 账号令牌跨机检测：备份带了账号但令牌本机解不开、
+                // 且本机同账号没有可用令牌可保留的，列进待重填
+                //（下面写入时清掉坏密文，不冒充已登录）
+                parsedAccts.forEach { (t, a) ->
+                    val importedUsable = a.secretEnc.isNotEmpty() &&
+                        SecretStore.decrypt(a.secretEnc) != null
+                    val localKept = a.id.isNotEmpty() &&
+                        sameAccountId(t, accountId(t), a.id) &&
+                        accountConfigured(t)
+                    if (a.id.isNotEmpty() && !importedUsable &&
+                        !localKept) {
+                        needsRefill +=
+                            if (t == "github") "GitHub 账号令牌"
+                            else t + " 账号令牌"
+                    }
+                }
                 parsedAccts.forEach { (t, a) ->
                     editor.putString("acct_${t}_id", a.id)
                         .putString("acct_${t}_server", a.server)
@@ -3882,6 +4177,12 @@ class Store(ctx: Context) {
                 if (importedQualifiers != null) {
                     editor.putString("qualifiers",
                         Qualifiers.encode(importedQualifiers))
+                }
+                if (importedVoices != null) {
+                    editor.putString("custom_voices",
+                        CustomVoices.encode(importedVoices.first))
+                        .putString("custom_voice_current",
+                            importedVoices.second)
                 }
                 // 旧备份没有提醒弹窗开关：保留本机设置，不冲掉
                 if (o.has("reminderPopup")) {
@@ -3985,7 +4286,7 @@ class Store(ctx: Context) {
                         msgsToJson(importedHistory).toString()
                     cachedWorkRaw = null; cachedWorkPages = null
                 }
-                true
+                RestoreOutcome(true, needsRefill.distinct())
             }
         }
         } catch (_: Exception) {
@@ -3996,7 +4297,7 @@ class Store(ctx: Context) {
                 saveErrorState = "恢复失败：写入中途出错，已尽量回滚" +
                     "到恢复前的数据。请检查存储空间后重新恢复确认。"
             }
-            false
+            RestoreOutcome(false)
         }
     }
 }

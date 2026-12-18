@@ -25,6 +25,8 @@ import com.xlm.aperiolite.core.Stop
 import com.xlm.aperiolite.core.translateFailureText
 import com.xlm.aperiolite.data.HostGuard
 import com.xlm.aperiolite.data.Store
+import com.xlm.aperiolite.voice.CustomVoiceClient
+import com.xlm.aperiolite.voice.CustomVoiceNotice
 import org.json.JSONArray
 import okhttp3.OkHttpClient
 import okhttp3.Request
@@ -955,6 +957,15 @@ private fun githubQuery(ctx: Context, text: String): ToolResult {
             "。没查到结果，不代表「" + target.label + "」不存在")
     }
 }
+
+/**
+ * 必要插件范围（评估后维持最小集，不扩）：只有 daily
+ * （时间日期）与 system（系统状态）两包。essential 只
+ * 意味着不能删除、免得助手残废；开关仍是用户的，想关
+ * 照样关（PluginRegistry.setEnabled 不拦 essential），
+ * 不锁死任何插件开关。其余包一律可删可关，不擅自扩围。
+ */
+internal val ESSENTIAL_BUILTIN_IDS = setOf("daily", "system")
 
 object BuiltinPlugins {
     private fun pack(
@@ -4209,7 +4220,7 @@ object BuiltinPlugins {
                     }
                 },
                 SimpleTool("朗读文字", "read_aloud",
-                    "用系统语音朗读一段文字（前600字）",
+                    "朗读一段文字（前600字）；选了自定义声音走它，失败明说并回退系统声",
                     listOf("朗读这段", "念一下这段", "读出这段文字"))
                 action@{ ctx, t ->
                     var body = t
@@ -4219,6 +4230,49 @@ object BuiltinPlugins {
                     if (body.isEmpty()) return@action ToolResult(false,
                         "把要朗读的文字发我，如「朗读这段：……」")
                     val speakText = body.take(600)
+                    var fallbackNote = ""
+                    val customVoice =
+                        CustomVoiceClient.selected(ctx)
+                    if (customVoice != null) {
+                        val voiceSp0 = ctx.getSharedPreferences(
+                            "lite", Context.MODE_PRIVATE)
+                        val rate0 = voiceSp0.getFloat(
+                            "ap1_tts_rate", 1.15f).coerceIn(0.7f, 1.8f)
+                        val vol0 = voiceSp0.getFloat(
+                            "ap1_tts_volume", 1f).coerceIn(0.2f, 1f)
+                        val synth = CustomVoiceClient
+                            .synthesizeSelected(ctx, customVoice,
+                                speakText, rate0)
+                        if (synth.ok) {
+                            val started =
+                                java.util.concurrent.CountDownLatch(1)
+                            val playErr = java.util.concurrent.atomic
+                                .AtomicReference("")
+                            CustomVoiceClient.playBytes(
+                                ctx, synth.audio!!, vol0,
+                                onStart = { started.countDown() },
+                                onDone = { },
+                                onError = { err ->
+                                    playErr.set(err)
+                                    started.countDown()
+                                })
+                            val began = started.await(10,
+                                java.util.concurrent.TimeUnit.SECONDS)
+                            if (began && playErr.get().isEmpty()) {
+                                return@action ToolResult(true,
+                                    "已开始用自定义声音「" +
+                                        customVoice.name + "」朗读（" +
+                                        speakText.length + " 字" +
+                                        (if (body.length > 600)
+                                            "，只读前600字" else "") + "）")
+                            }
+                            fallbackNote = playErr.get()
+                                .ifEmpty { "自定义声音没确认开始出声" }
+                        } else fallbackNote = synth.problem
+                        CustomVoiceNotice.show(fallbackNote +
+                            "，已改用系统声音朗读")
+                        fallbackNote += "，已改用系统声音朗读。"
+                    }
                     val latch = java.util.concurrent.CountDownLatch(1)
                     val okRef = java.util.concurrent.atomic.AtomicBoolean(false)
                     val errRef = java.util.concurrent.atomic
@@ -4330,17 +4384,20 @@ object BuiltinPlugins {
                             // 可能只是引擎迟迟没回调开始：不掐掉，
                             // 但也不能报已朗读
                             ToolResult(false,
-                                "已交给语音引擎，但没确认开始出声，" +
+                                fallbackNote +
+                                    "已交给语音引擎，但没确认开始出声，" +
                                     "不能确定朗读了；没声音就再试一次")
                         }
-                        okRef.get() -> ToolResult(true, "已开始朗读（" +
+                        okRef.get() -> ToolResult(true, fallbackNote +
+                            "已开始朗读（" +
                             speakText.length + " 字" +
                             (if (body.length > 600) "，只读前600字" else "") +
                             "，已收到开始出声的确认）")
                         else -> {
                             readAloudTts?.shutdown(); readAloudTts = null
-                            ToolResult(false, errRef.get()
-                                .ifEmpty { "朗读失败" } + "，未朗读")
+                            ToolResult(false, fallbackNote +
+                                errRef.get().ifEmpty { "朗读失败" } +
+                                "，未朗读")
                         }
                     }
                 })),
@@ -5188,7 +5245,7 @@ object BuiltinPlugins {
             "workflow" to "这样说：创建工作流 晨间 每天7点半：系统状态；电量 / 查看工作流",
             "longtask" to "这样说：建计划 搬家：打包；找车；退租 / 查看计划",
             "pluginfile" to "这样说：导出全部插件到文件")
-        val essentialIds = setOf("daily", "system")
+        val essentialIds = ESSENTIAL_BUILTIN_IDS
         val removed = store.removedPlugins()
         val disabled = store.pluginDisabled()
         packs.forEach { (manifest, plugin) ->

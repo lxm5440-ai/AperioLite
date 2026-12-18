@@ -334,6 +334,148 @@ internal fun parseMcpResponse(raw: String): JSONObject? {
     return last
 }
 
+/**
+ * HTTP MCP tools/list 分页合并（纯逻辑，可单测）：服务端回
+ * nextCursor 就带 cursor 接着拉，直到没有下一页。以前只取
+ * 第一页，工具多的服务器后半截被静默吞掉、计数还报成总数。
+ * 防死循环：cursor 重复、页数/工具数超上限一律抛错明说
+ * 「没列全」，不拿半截清单冒充完整。fetchPage 由调用方
+ * 在同一会话里发 tools/list（参数 cursor，首个传 null）。
+ */
+internal fun mcpCollectTools(
+    maxPages: Int = 20, maxTools: Int = 2000,
+    fetchPage: (cursor: String?) -> JSONObject
+): JSONObject {
+    val merged = JSONArray()
+    val seenNames = mutableSetOf<String>()
+    val seenCursors = mutableSetOf<String>()
+    var cursor: String? = null
+    var pages = 0
+    while (true) {
+        if (++pages > maxPages) throw IllegalStateException(
+            "MCP 工具分页超过 " + maxPages + " 页还没拉完，" +
+                "清单没列全，未按完整清单处理")
+        val result = fetchPage(cursor)
+        val tools = result.optJSONArray("tools")
+        if (tools != null) {
+            for (i in 0 until tools.length()) {
+                val tool = tools.optJSONObject(i) ?: continue
+                val name = tool.optString("name").trim()
+                // 同名工具跨页重复只留第一份，计数报真数
+                if (name.isNotEmpty() && !seenNames.add(name)) continue
+                merged.put(tool)
+                if (merged.length() > maxTools) throw IllegalStateException(
+                    "MCP 工具超过 " + maxTools + " 个，清单没列全，" +
+                        "未按完整清单处理")
+            }
+        }
+        val next = result.opt("nextCursor") as? String
+        cursor = next?.trim()?.takeIf { it.isNotEmpty() }
+            ?: return JSONObject().put("tools", merged)
+        if (!seenCursors.add(cursor)) throw IllegalStateException(
+            "MCP 工具分页游标重复，清单没列全，未按完整清单处理")
+    }
+}
+
+/** base64 串的大概字节数（只报大小，绝不把原文塞进结果）。 */
+private fun mcpBase64ApproxBytes(data: String): Long {
+    val clean = data.filter { !it.isWhitespace() }
+    if (clean.isEmpty()) return 0
+    val padding = clean.takeLastWhile { it == '=' }.length
+    return maxOf(0L, clean.length * 3L / 4 - padding)
+}
+
+private fun mcpFmtBytes(bytes: Long): String = when {
+    bytes >= 1024 * 1024 ->
+        String.format(Locale.CHINA, "%.1fMB", bytes / 1048576.0)
+    bytes >= 1024 ->
+        String.format(Locale.CHINA, "%.1fKB", bytes / 1024.0)
+    else -> bytes.toString() + "B"
+}
+
+/**
+ * MCP tools/call 结果转文字（纯逻辑，可单测）：text 原样带；
+ * image/audio/resource/resource_link/未知类型一律明说类型+
+ * 摘要（格式/大小/地址），绝不静默丢弃、也不把 base64 原文
+ * 灌进对话。structuredContent 一并摘要。以前只挑 text，
+ * 工具回图片/资源时用户只看到一串原始 JSON 或空结果。
+ */
+internal fun mcpContentSummary(result: JSONObject): String {
+    val parts = mutableListOf<String>()
+    val content = result.optJSONArray("content")
+    if (content != null) {
+        for (i in 0 until content.length()) {
+            val c = content.optJSONObject(i)
+            if (c == null) {
+                parts += "[MCP 返回了一项读不懂的内容，已跳过这一项]"
+                continue
+            }
+            when (val type = c.optString("type").trim()
+                .ifEmpty { "未知" }) {
+                "text" -> c.optString("text").takeIf {
+                    it.isNotBlank()
+                }?.let { parts += it }
+                    ?: parts.add("[MCP 返回了空文本]")
+                "image", "audio" -> {
+                    val label = if (type == "image") "图片" else "音频"
+                    val mime = c.optString("mimeType").trim()
+                        .ifEmpty { "格式未说明" }
+                    val size = mcpBase64ApproxBytes(
+                        c.optString("data"))
+                    parts += "[MCP 返回了" + label + "：" + mime +
+                        "，约 " + mcpFmtBytes(size) +
+                        "；当前对话里不能直接显示这份" + label +
+                        "，未丢弃说明，内容未展开]"
+                }
+                "resource" -> {
+                    val res = c.optJSONObject("resource")
+                    val uri = res?.optString("uri")?.trim().orEmpty()
+                    val mime = res?.optString("mimeType")?.trim()
+                        .orEmpty()
+                    val text = res?.optString("text").orEmpty()
+                    val blob = res?.optString("blob").orEmpty()
+                    parts += buildString {
+                        append("[MCP 返回了资源")
+                        if (uri.isNotEmpty()) append("：").append(uri)
+                        if (mime.isNotEmpty()) append("（")
+                            .append(mime).append("）")
+                        append("]")
+                        if (text.isNotBlank()) append("\n")
+                            .append(text.take(4000))
+                        if (blob.isNotEmpty()) append("\n[资源是二进制内容，约 ")
+                            .append(mcpFmtBytes(
+                                mcpBase64ApproxBytes(blob)))
+                            .append("，未展开]")
+                    }
+                }
+                "resource_link" -> {
+                    val uri = c.optString("uri").trim()
+                    val name = c.optString("name").trim()
+                        .ifEmpty { c.optString("title").trim() }
+                    val mime = c.optString("mimeType").trim()
+                    parts += "[MCP 返回了资源链接" +
+                        (if (name.isNotEmpty()) "「" + name + "」" else "") +
+                        (if (uri.isNotEmpty()) "：" + uri else "") +
+                        (if (mime.isNotEmpty()) "（" + mime + "）" else "") +
+                        "]"
+                }
+                else -> {
+                    val keys = c.keys().asSequence()
+                        .filter { it != "data" && it != "blob" }
+                        .take(8).joinToString("、")
+                    parts += "[MCP 返回了「" + type + "」类型内容" +
+                        (if (keys.isNotEmpty()) "（含字段：" + keys + "）"
+                        else "") + "，当前不能直接显示，未展开原文]"
+                }
+            }
+        }
+    }
+    result.optJSONObject("structuredContent")?.let { sc ->
+        parts += "[结构化结果] " + sc.toString().take(4000)
+    }
+    return parts.joinToString("\n").trim()
+}
+
 /** 行级 diff 摘要：新增/删除行数 + 前若干处变化。 */
 internal fun diffSummary(oldText: String, newText: String): String {
     if (oldText == newText) return "内容没变化"
@@ -833,7 +975,7 @@ private fun memoryTool() = Ap1Tool(
 
 /**
  * 限定词说话增删：记住这条限定/加一条限定词/删掉限定词X/
- * 关掉限定词X/列出限定词/恢复默认限定词。解析与执行走
+ * 关掉限定词X/列出限定词（无预置，自己加）。解析与执行走
  * Qualifiers 纯逻辑：疑问句/否定句不误触发，不确定指哪条
  * 列候选一条不动，保存失败明说未生效不假成功。
  */
@@ -841,7 +983,7 @@ private fun qualifierTool() = Ap1Tool(
     "限定词管理", "qualifier_tools",
     "用户亲手定的规矩（限定词）增删开关：记住这条限定：…；" +
         "加一条限定词…；删掉限定词某条；关掉/打开限定词某条；" +
-        "列出限定词；恢复默认限定词。限定词每次注入模型，" +
+        "列出限定词。没有预置、自己自由添加。限定词每次注入模型，" +
         "优先级高于自动记忆，但关不掉付款确认等硬规矩",
     listOf("限定词", "记住这条限定", "记一条限定"),
     Risk.SAFE, contentBody = true
@@ -1212,24 +1354,48 @@ private object McpClient {
         return Ap1State.saveJsonArray(ctx, "ap1_mcp_servers", arr)
     }
 
+    /**
+     * 令牌：没填返回空；填了但本机解不开（换机恢复/保险柜
+     * 作废）直接抛错明说重填，不静默当没令牌去撞 401，
+     * 更不把坏密文当能用。
+     */
+    private fun tokenOf(server: Server): String {
+        if (server.tokenEnc.isBlank()) return ""
+        return SecretStore.decrypt(server.tokenEnc)?.takeIf {
+            it.isNotBlank()
+        } ?: throw IllegalStateException(
+            "MCP「" + server.name + "」的令牌在本机解不开" +
+                "（多半是换机恢复的），未调用；删除后重新添加并填令牌")
+    }
+
+    private fun requestBuilder(
+        server: Server, sessionId: String?, protocolVersion: String
+    ): Request.Builder {
+        val builder = Request.Builder().url(server.url)
+            .header("Accept", "application/json, text/event-stream")
+        if (sessionId != null)
+            builder.header("Mcp-Session-Id", sessionId)
+        // 握手后按协商出的协议版本带头（2025-03-26 起规范要求）；
+        // initialize 本身不带，免得老服务器不认
+        if (protocolVersion.isNotBlank())
+            builder.header("MCP-Protocol-Version", protocolVersion)
+        val token = tokenOf(server)
+        if (token.isNotBlank())
+            builder.header("Authorization", "Bearer " + token)
+        return builder
+    }
+
     private fun rpc(
         server: Server, method: String, params: JSONObject?,
-        sessionId: String?, id: Int
+        sessionId: String?, id: Int, protocolVersion: String = ""
     ): Pair<JSONObject?, String?> {
         val body = JSONObject().put("jsonrpc", "2.0")
             .put("id", id).put("method", method)
         if (params != null) body.put("params", params)
-        val builder = Request.Builder().url(server.url)
-            .header("Accept", "application/json, text/event-stream")
+        val builder = requestBuilder(server, sessionId, protocolVersion)
             .header("Content-Type", "application/json")
             .post(body.toString()
                 .toRequestBody("application/json".toMediaType()))
-        if (sessionId != null)
-            builder.header("Mcp-Session-Id", sessionId)
-        val token = if (server.tokenEnc.isBlank()) ""
-            else SecretStore.decrypt(server.tokenEnc).orEmpty()
-        if (token.isNotBlank())
-            builder.header("Authorization", "Bearer " + token)
         val http = SharedHttp.client(connectSec = 10, readSec = 60,
             writeSec = 15, callSec = 90)
         val call = http.newCall(builder.build())
@@ -1248,49 +1414,100 @@ private object McpClient {
         }
     }
 
-    private fun notify(server: Server, method: String, sessionId: String?) {
+    private fun notify(
+        server: Server, method: String, sessionId: String?,
+        protocolVersion: String
+    ) {
         runCatching {
             val body = JSONObject().put("jsonrpc", "2.0")
                 .put("method", method)
-            val builder = Request.Builder().url(server.url)
-                .header("Accept", "application/json, text/event-stream")
+            val builder = requestBuilder(server, sessionId,
+                protocolVersion)
                 .header("Content-Type", "application/json")
                 .post(body.toString()
                     .toRequestBody("application/json".toMediaType()))
-            if (sessionId != null)
-                builder.header("Mcp-Session-Id", sessionId)
-            val token = if (server.tokenEnc.isBlank()) ""
-                else SecretStore.decrypt(server.tokenEnc).orEmpty()
-            if (token.isNotBlank())
-                builder.header("Authorization", "Bearer " + token)
             SharedHttp.client(connectSec = 10, readSec = 15,
                 writeSec = 10, callSec = 20)
                 .newCall(builder.build()).execute().use { }
         }
     }
 
-    /** initialize 握手后执行一个方法，返回 result 对象。 */
+    /**
+     * 会话终止：streamable HTTP 规范要求客户端不用会话时发
+     * DELETE 带 Mcp-Session-Id，请服务端释放会话；服务端可以
+     * 回 405 表示不支持终止，那是合法的。尽力而为：失败/超时
+     * 都不盖掉正事的结果或报错，以前从不发，服务端会话只能
+     * 等自己超时回收，反复调用会攒一堆僵尸会话。
+     */
+    private fun terminate(
+        server: Server, sessionId: String?, protocolVersion: String
+    ) {
+        if (sessionId.isNullOrBlank()) return
+        runCatching {
+            val builder = requestBuilder(server, sessionId,
+                protocolVersion).delete()
+            SharedHttp.client(connectSec = 5, readSec = 10,
+                writeSec = 5, callSec = 15)
+                .newCall(builder.build()).execute().use { }
+        }
+    }
+
+    private fun resultOf(resp: JSONObject?, what: String): JSONObject {
+        val o = resp ?: throw IllegalStateException(
+            "MCP服务器没回内容")
+        o.optJSONObject("error")?.let {
+            throw IllegalStateException(what + "：" +
+                it.optString("message").take(300))
+        }
+        return o.optJSONObject("result") ?: JSONObject()
+    }
+
+    /**
+     * initialize 握手后执行一个方法，返回 result 对象。
+     * tools/list 自动翻页合并（见 mcpCollectTools）；无论
+     * 成败，最后都发 DELETE 终止会话（无会话号的无状态
+     * 服务器跳过）。
+     */
     fun call(server: Server, method: String, params: JSONObject?): JSONObject {
+        // 先验令牌能解开，解不开在握手前就明说，不白跑一趟
+        tokenOf(server)
         val initParams = JSONObject()
             .put("protocolVersion", "2024-11-05")
             .put("capabilities", JSONObject())
             .put("clientInfo", JSONObject()
                 .put("name", "Aperio").put("version", "1.0"))
-        val (initResp, session) = rpc(server, "initialize", initParams,
-            null, 1)
-        initResp?.optJSONObject("error")?.let {
-            throw IllegalStateException("MCP握手失败：" +
-                it.optString("message").take(200))
+        var session: String? = null
+        var protocolVersion = ""
+        try {
+            val (initResp, initSession) = rpc(server, "initialize",
+                initParams, null, 1)
+            session = initSession
+            val initResult = resultOf(initResp, "MCP握手失败")
+            // 只对协商出新版协议的服务器带版本头；老版
+            // （2024-11-05）不带，免得严格的老服务器挑刺。
+            // DELETE 终止会话两种都发，不支持的回 405 即可。
+            protocolVersion = initResult
+                .optString("protocolVersion").trim()
+                .takeIf { it != "2024-11-05" }.orEmpty()
+            notify(server, "notifications/initialized", session,
+                protocolVersion)
+            var nextId = 2
+            fun oneCall(m: String, p: JSONObject?): JSONObject {
+                val (resp, newSession) = rpc(server, m, p, session,
+                    nextId++, protocolVersion)
+                if (newSession != null) session = newSession
+                return resultOf(resp, "MCP调用失败")
+            }
+            return if (method == "tools/list") {
+                mcpCollectTools { cursor ->
+                    val p = JSONObject()
+                    if (cursor != null) p.put("cursor", cursor)
+                    oneCall("tools/list", p)
+                }
+            } else oneCall(method, params)
+        } finally {
+            terminate(server, session, protocolVersion)
         }
-        notify(server, "notifications/initialized", session)
-        val (resp, _) = rpc(server, method, params, session, 2)
-        val o = resp ?: throw IllegalStateException(
-            "MCP服务器没回内容")
-        o.optJSONObject("error")?.let {
-            throw IllegalStateException("MCP调用失败：" +
-                it.optString("message").take(300))
-        }
-        return o.optJSONObject("result") ?: JSONObject()
     }
 }
 
@@ -1405,25 +1622,17 @@ private fun mcpTool() = Ap1Tool(
                     val result = McpClient.call(server, "tools/call",
                         JSONObject().put("name", toolName)
                             .put("arguments", args))
-                    val content = result.optJSONArray("content")
-                    val out = buildString {
-                        if (content != null) {
-                            for (i in 0 until content.length()) {
-                                val c = content.optJSONObject(i)
-                                    ?: continue
-                                val txt = c.optString("text")
-                                if (txt.isNotBlank()) append(txt)
-                                    .append("\n")
-                            }
-                        }
-                    }.trim()
+                    // 非文本内容（图片/音频/资源/链接/结构化）
+                    // 明说类型+摘要，不静默丢弃（见 mcpContentSummary）
+                    val out = mcpContentSummary(result)
                     val isError = result.optBoolean("isError")
                     ToolResult(!isError,
                         (if (isError) "MCP工具「" + toolName +
                             "」报错：" else "MCP工具「" + toolName +
                             "」结果：") +
-                            out.ifBlank { result.toString().take(2000) }
-                                .take(6000))
+                            out.ifBlank {
+                                "（工具没返回可显示的内容）"
+                            }.take(6000))
                 }
             }
             else -> {

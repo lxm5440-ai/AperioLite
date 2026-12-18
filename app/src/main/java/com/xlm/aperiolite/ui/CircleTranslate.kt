@@ -220,10 +220,9 @@ class CircleTranslateService : Service() {
     private val http by lazy {
         SharedHttp.client(connectSec = 10, readSec = 60, writeSec = 30)
     }
-    // 同一段文字再圈直接出译文，不重复等网络
-    private val translateCache = object : LinkedHashMap<String, String>(16, 0.75f, true) {
-        override fun removeEldestEntry(e: MutableMap.MutableEntry<String, String>) = size > 24
-    }
+    // 同一段文字再圈直接出译文，不重复等网络（键归一+
+    // 条数/字数双封顶，见 CircleTranslateCache）
+    private val translateCache = CircleTranslateCache()
 
     private val density get() = resources.displayMetrics.density
     private fun dp(v: Int): Int = (v * density).toInt()
@@ -961,17 +960,19 @@ class CircleTranslateService : Service() {
           try {
             // 重复原文（同名按钮等）只翻一次，翻完同步给同文段
             val pending = blocks.filter { it.translated == null }
-                .distinctBy { it.original }
+                .distinctBy {
+                    InPlaceTranslateLogic.cacheKey(it.original) }
             // 分批并行：旧版一批等完才发下一批，整页 40 段要等
-            // 三轮请求串行；现在最多 3 批同时发（首批小、顶部
-            // 先出），流式回来一段盖一段。免费接口限流（429）
-            // 的批等 800ms 单独重试一次，不整页失败
+            // 三轮请求串行；现在最多 4 批同时发（40 段切 4 批
+            // 一波发完，首批小、顶部先出），流式回来一段盖
+            // 一段。免费接口限流（429）的批等 800ms 单独重试
+            // 一次，不整页失败
             val ranges = InPlaceTranslateLogic.planChunks(
                 pending.map { it.original.length })
             val errors = java.util.Collections
                 .synchronizedList(ArrayList<String>())
             val latch = java.util.concurrent.CountDownLatch(ranges.size)
-            val gate = java.util.concurrent.Semaphore(3)
+            val gate = java.util.concurrent.Semaphore(4)
             for (range in ranges) {
                 AppExecutors.launch("circle-inplace-chunk") {
                     try {
@@ -1007,10 +1008,12 @@ class CircleTranslateService : Service() {
             var error: String? = errors.firstOrNull()
             // 同文段同步译文（重复段没单独发请求）
             val byOriginal = blocks.mapNotNull { b ->
-                b.translated?.let { b.original to it }
+                b.translated?.let {
+                    InPlaceTranslateLogic.cacheKey(b.original) to it }
             }.toMap()
             for (b in blocks) if (b.translated == null)
-                b.translated = byOriginal[b.original]
+                b.translated = byOriginal[
+                    InPlaceTranslateLogic.cacheKey(b.original)]
             if (blocks.all { it.translated != null }) error = null
             main.post {
                 if (session != inPlaceSession || !running) return@post
@@ -1527,8 +1530,54 @@ internal class InPlaceBlock(
     var cachedDrawH = 0f
 }
 
+/**
+ * 圈选译文缓存（纯逻辑可单测）：访问序 LRU，条数+总字数
+ * 双封顶。旧版只留 24 条，整页 40 段翻完前面的已被挤掉，
+ * 再圈同一页大半重翻；现在 160 条够整页几轮复用，长文
+ * 单条再大也被总字数封顶挤出，不无限涨内存。
+ * 键先归一（见 cacheKey）：OCR 两次识别同一句常差空格/
+ * 换行，原文逐字当键命中率白白漏掉一截。
+ */
+internal class CircleTranslateCache(
+    private val maxEntries: Int = 160,
+    private val maxChars: Int = 120_000
+) {
+    private val map = LinkedHashMap<String, String>(16, 0.75f, true)
+    private var totalChars = 0
+
+    val size: Int get() = map.size
+
+    operator fun get(original: String): String? =
+        map[InPlaceTranslateLogic.cacheKey(original)]
+
+    operator fun set(original: String, translated: String) {
+        val key = InPlaceTranslateLogic.cacheKey(original)
+        if (key.isEmpty() || translated.isEmpty()) return
+        map.remove(key)?.let { totalChars -= key.length + it.length }
+        map[key] = translated
+        totalChars += key.length + translated.length
+        val it = map.entries.iterator()
+        while ((map.size > maxEntries || totalChars > maxChars) &&
+            it.hasNext()) {
+            val e = it.next()
+            // 刚放进去的这条不挤（单条超封顶也留着用一次）
+            if (e.key == key && map.size == 1) break
+            totalChars -= e.key.length + e.value.length
+            it.remove()
+        }
+    }
+}
+
 /** 原位翻译纯逻辑：要不要翻、编号批量拼/拆、底色配字色、绑定路由判定。 */
 internal object InPlaceTranslateLogic {
+    private val cacheKeyWsRe = Regex("\\s+")
+    private val numberedMarkRe =
+        Regex("(?:【|\\[)\\s*(\\d{1,3})\\s*(?:】|\\])")
+
+    /** 缓存键归一：首尾空白去掉、内部空白/换行压成一个空格。 */
+    fun cacheKey(original: String): String =
+        original.trim().replace(cacheKeyWsRe, " ")
+
     /**
      * 圈选/整页走不走绑定模型：只有真绑了翻译角色、且绑定
      * 配置不是智谱免费路（智谱地址 + glm-4-flash）才走绑定
@@ -1591,8 +1640,8 @@ internal object InPlaceTranslateLogic {
 
     /** 拆【编号】译文；编号对不上/没编号的段不编造，留给上层补翻。 */
     fun parseNumbered(raw: String): Map<Int, String> {
-        val marks = Regex("(?:【|\\[)\\s*(\\d{1,3})\\s*(?:】|\\])")
-            .findAll(raw).toList()
+        // 流式每 120ms 解析一次：正则提为常量不逐次编译
+        val marks = numberedMarkRe.findAll(raw).toList()
         if (marks.isEmpty()) return emptyMap()
         val out = LinkedHashMap<Int, String>()
         for ((idx, m) in marks.withIndex()) {

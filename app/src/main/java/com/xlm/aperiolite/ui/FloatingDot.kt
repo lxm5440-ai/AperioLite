@@ -115,9 +115,11 @@ object CircleDropLogic {
 object WakeFollowUpLogic {
     /** 答完自动续听时，没说话最多再续听几轮就停。 */
     const val SILENT_ROUNDS = 2
-    /** 答完到自动续听的间隔：太短识别器/麦克风没释放易报忙，
-     *  太长用户以为还要点；250ms 兼顾。 */
-    const val RESTART_DELAY_MS = 250L
+    /** 答完到自动续听的轮询间隔：还在朗读就等下一轮，
+     *  念完最多再等这一截就开麦。120ms（旧 250ms 是念完
+     *  后干等的大头）；开麦本身不再另加等麦延迟，上一轮
+     *  识别器早已销毁、待命也暂停着。 */
+    const val RESTART_DELAY_MS = 120L
     private val STOP_WORDS = setOf(
         "没事了", "没事", "不用了", "算了", "结束", "结束吧",
         "停止", "停", "先这样", "就这样吧", "好了不用了",
@@ -155,7 +157,9 @@ object WakeAckLogic {
     /** 应答念完才开麦的等待上限：TTS 冷启动/卡住不无限堵着
      *  不听指令，超限停掉应答直接开麦，不录自己的声音。 */
     const val MAX_WAIT_MS = 3500L
-    const val POLL_MS = 100L
+    /** 应答念完的轮询间隔：40ms，念完到开麦最多干等这一截
+     *  （旧 100ms 轮询+80ms 等麦，固定多等近两百毫秒）。 */
+    const val POLL_MS = 40L
     fun phrase(index: Int): String =
         PHRASES[((index % PHRASES.size) + PHRASES.size) % PHRASES.size]
     fun shouldAck(hasCommand: Boolean, enabled: Boolean): Boolean =
@@ -1832,6 +1836,9 @@ class FloatingDotService : Service() {
             return
         }
         showWakePanelInternal("")
+        // 应答期间先把识别器建好绑上：念完直接 startListening，
+        // 不把绑定服务的等待串在应答后面
+        prepareRecognizer()
         val gen = wakeGen
         val phrase = WakeAckLogic.phrase(wakeAckCount++)
         wakeAnswer?.text = phrase
@@ -1859,7 +1866,9 @@ class FloatingDotService : Service() {
                 // 超限还没念完（TTS 卡住）：停掉应答再开麦，
                 // 不录自己的声音，也不无限等
                 if (speaker.isSpeaking()) speaker.stop()
-                startListening(wake = true, retry = 2)
+                // 待命早暂停、识别器已预建：不等麦直接开听
+                startListening(wake = true, retry = 2,
+                    micSettleMs = 0L)
             }, WakeAckLogic.POLL_MS)
         }
         poll()
@@ -2552,10 +2561,13 @@ class FloatingDotService : Service() {
             // 不把自己的声音录进去当指令；暂停/收窗会
             // stop 朗读并清连续对话，这里自然停轮询
             if (wakeSpeaker?.isSpeaking() == true) {
+                // 等朗读时先把识别器建好，念完直接开麦
+                prepareRecognizer()
                 scheduleFollowUpListen(gen)
                 return@postDelayed
             }
-            startListening(wake = true, retry = 2, followUp = true)
+            startListening(wake = true, retry = 2, followUp = true,
+                micSettleMs = 0L)
         }, WakeFollowUpLogic.RESTART_DELAY_MS)
     }
 
@@ -2661,9 +2673,27 @@ class FloatingDotService : Service() {
         panelPreviewRow?.visibility = View.GONE
     }
 
+    /**
+     * 预建识别器（唤醒应答期间调用）：绑定识别服务与应答
+     * 朗读并行，念完开麦只剩 startListening 本身。引擎
+     * 选择与 startListening 同一套；建失败不吭声，开麦时
+     * 照常重试并明说。已在听/已有实例不重复建。
+     */
+    private fun prepareRecognizer() {
+        if (destroyed || listening || recognizer != null) return
+        runCatching {
+            VoiceInput.createRecognizer(this).also {
+                recognizer = it.first; recognizerEngine = it.second
+            }
+        }
+    }
+
     private fun startListening(wake: Boolean = false, retry: Int = 0,
                                confirm: Boolean = false,
-                               followUp: Boolean = false) {
+                               followUp: Boolean = false,
+                               // 唤醒刚命中时等待命释放麦克风的
+                               // 延迟；应答/续听时麦早空着，传 0
+                               micSettleMs: Long = 80L) {
         if (sending && !confirm) return
         wakeMode = wake || confirm
         wakeConfirmListening = confirm
@@ -2997,7 +3027,8 @@ class FloatingDotService : Service() {
                 }
             }
         }
-        if (wake) handler.postDelayed(start, 80L) else start.run()
+        if (wake && micSettleMs > 0) handler.postDelayed(
+            start, micSettleMs) else start.run()
     }
 
     private fun onListenFinal(raw: String) {
