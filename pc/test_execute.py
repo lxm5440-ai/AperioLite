@@ -646,6 +646,40 @@ class TestWake(unittest.TestCase):
         self.assertTrue(ok); self.assertIn("唤醒", r)
         self.assertIn("voice-command", m.capabilities())
 
+
+class TestAdapt(unittest.TestCase):
+    def test_memory_plugin_model(self):
+        import ap2_pc as m
+        ok, r = m.execute("memory-put", "qualifier|回答简短")
+        self.assertTrue(ok, r)
+        ok, r = m.execute("memory-get", "")
+        self.assertTrue(ok); self.assertIn("回答简短", r)
+        self.assertFalse(m.execute("memory-put", "bad")[0])
+        ok, r = m.execute("plugin-list", "")
+        self.assertTrue(ok)
+        ok, r = m.execute("plugin-run", "不存在")
+        self.assertFalse(ok)
+        ok, r = m.execute("model-config-export", "")
+        self.assertTrue(ok)
+        self.assertFalse(m.execute("model-config-import", "notjson")[0])
+        ok, r = m.execute("model-config-import", '{"model":"glm"}')
+        self.assertTrue(ok)
+        for c in ("memory-put", "plugin-list", "screenshot-translate"):
+            self.assertIn(c, m.capabilities())
+
+
+class TestVoiceCall(unittest.TestCase):
+    def test_call(self):
+        import ap2_pc as m
+        ok, r = m.execute("voice-call-start", "")
+        self.assertTrue(ok); self.assertIn("常听", r)
+        ok, r = m.execute("voice-call-status", "")
+        self.assertTrue(ok); self.assertIn("进行中", r)
+        self.assertFalse(m.execute("voice-speak", "")[0])
+        ok, r = m.execute("voice-call-stop", "")
+        self.assertTrue(ok)
+        self.assertIn("voice-call-start", m.capabilities())
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)
 

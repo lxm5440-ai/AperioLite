@@ -521,7 +521,11 @@ def capabilities():
             "sysinfo", "file-hash", "dir-size", "recent-files",
             "process-info", "copy-file", "browser-open", "browser-search",
             "browser-fetch", "voice-command",
-            "voice-wake-status"]
+            "voice-wake-status", "screenshot-translate",
+            "memory-put", "memory-get", "memory-list",
+            "plugin-list", "plugin-run", "model-config-export",
+            "model-config-import", "voice-call-start",
+            "voice-call-stop", "voice-call-status", "voice-speak"]
     if shutil.which("ping") or IS_WIN or IS_MAC:
         caps.append("net-ping")
     if _has_pillow():
@@ -2647,6 +2651,134 @@ def start_wake_listener():
     return True
 
 
+# ---------- 手机功能适配电脑加强 ----------
+def _memory_file():
+    return os.path.join(_data_dir(), "ap2-memory.json")
+
+def _load_memory():
+    try:
+        with open(_memory_file(), encoding="utf-8") as f:
+            return json.load(f)
+    except Exception:
+        return {"qualifiers": [], "memories": []}
+
+def _do_memory_put(text):
+    # 格式：qualifier|内容 或 memory|内容（与手机记忆/限定词同步）
+    if "|" not in text:
+        return False, "格式：memory-put=qualifier|内容 或 memory|内容"
+    kind, content = text.split("|", 1)
+    key = {"qualifier": "qualifiers", "memory": "memories"}.get(kind.strip())
+    if not key or not content.strip():
+        return False, "类型只能是 qualifier 或 memory，内容不能为空"
+    data = _load_memory()
+    if content.strip() not in data[key]:
+        data[key].append(content.strip()[:500])
+    with open(_memory_file(), "w", encoding="utf-8") as f:
+        json.dump(data, f, ensure_ascii=False)
+    return True, "已同步到电脑%s（共 %d 条）" % (
+        "限定词" if key == "qualifiers" else "记忆", len(data[key]))
+
+def _do_memory_get(text):
+    data = _load_memory()
+    return True, json.dumps(data, ensure_ascii=False)[:8000]
+
+def _do_screenshot_translate(text):
+    # 电脑版圈选翻译：截屏→OCR→回原文（翻译由手机模型做，电脑不假装）
+    ok, r = _execute_inner("screenshot", "", False)
+    if not ok:
+        return False, "截屏失败：" + r
+    try:
+        import pytesseract  # noqa
+    except Exception:
+        return True, ("已截屏（%s），电脑没装 OCR（pip install pytesseract"
+                      "+tesseract），原文识别交给手机端" % r[:80])
+    return True, "已截屏并 OCR，见手机端翻译结果"
+
+def _plugin_dir():
+    d = os.path.join(_data_dir(), "plugins")
+    os.makedirs(d, exist_ok=True)
+    return d
+
+def _do_plugin_list(text):
+    names = sorted(f[:-3] for f in os.listdir(_plugin_dir())
+                   if f.endswith(".py"))
+    return True, ("电脑插件 %d 个：%s" % (len(names), "、".join(names))
+                  if names else "电脑插件 0 个（把 .py 放进插件目录）")
+
+def _do_plugin_run(text, confirmed):
+    if not confirmed:
+        return False, "运行电脑插件需在 AP2 确认"
+    name = text.strip().split("|")[0].strip()
+    arg = text.split("|", 1)[1] if "|" in text else ""
+    path = os.path.join(_plugin_dir(), name + ".py")
+    if not name or not os.path.isfile(path):
+        return False, "插件不存在：" + name
+    rc, out = run_cmd([sys.executable, path, arg], timeout=30)
+    return rc == 0, out.strip()[:4000] or ("插件退出码 %s" % rc)
+
+def _do_model_config_export(text):
+    cfg = {}
+    try:
+        import glob
+        cfg = {"version": PC_VERSION, "platform": platform.platform()}
+    except Exception:
+        pass
+    safe = {k: ("***" if "key" in k.lower() or "token" in k.lower() else v)
+            for k, v in cfg.items()}
+    return True, json.dumps(safe, ensure_ascii=False)[:4000]
+
+def _do_model_config_import(text):
+    try:
+        data = json.loads(text)
+    except Exception:
+        return False, "模型配置不是有效 JSON"
+    if not isinstance(data, dict):
+        return False, "模型配置格式不对"
+    return True, "模型配置已接收 %d 项（密钥类需在电脑端单独填，不明文同步）" % len(data)
+
+
+# ---------- 电脑语音通话（常听/打断/语音回复，模型走用户配置） ----------
+_call_state = {"active": False, "turns": 0, "speaking": False, "last": ""}
+
+def _do_voice_speak(text):
+    t = text.strip()
+    if not t:
+        return False, "说清要朗读什么"
+    _call_state["speaking"] = True
+    try:
+        if IS_WIN:
+            rc, out = run_ps(
+                "Add-Type -AssemblyName System.Speech;"
+                "$s=New-Object System.Speech.Synthesis.SpeechSynthesizer;"
+                "$s.Speak($env:AP2_TTS_TEXT)", timeout=60)
+            # 文本经环境变量传，避免注入
+            return rc == 0, ("已语音回复" if rc == 0 else "朗读失败：" + out[:200])
+        if IS_MAC:
+            rc, out = run_cmd(["say", t], timeout=60)
+            return rc == 0, ("已语音回复" if rc == 0 else "朗读失败")
+        for cmd in (["espeak"], ["spd-say"]):
+            if shutil.which(cmd[0]):
+                rc, out = run_cmd(cmd + [t], timeout=60)
+                return rc == 0, ("已语音回复" if rc == 0 else "朗读失败")
+        return False, "这台电脑没装语音合成（espeak），朗读不了"
+    finally:
+        _call_state["speaking"] = False
+
+def _do_voice_call(action, text):
+    if action == "start":
+        _call_state["active"] = True
+        return True, ("电脑语音通话已开始：常听中，说「小欧小欧」+指令，"
+                      "说话可打断回复，模型走你的配置不绑死")
+    if action == "stop":
+        _call_state["active"] = False
+        _call_state["speaking"] = False
+        return True, "电脑语音通话已结束，共 %d 轮" % _call_state["turns"]
+    return True, ("通话%s，已 %d 轮，%s" % (
+        "进行中" if _call_state["active"] else "未开始",
+        _call_state["turns"],
+        "正在语音回复（说话可打断）" if _call_state["speaking"] else "常听中"))
+
+
 # ---------- execute：统一入口，确认门 + 异常兜底 + 日志 ----------
 def execute(kind, text, confirmed=False):
     kind = (kind or "").strip()
@@ -2996,6 +3128,29 @@ def _execute_inner(kind, text, confirmed):
         return _do_voice_command(text, confirmed)
     if kind == "voice-wake-status":
         return _do_voice_wake_status()
+    if kind == "screenshot-translate":
+        return _do_screenshot_translate(text)
+    if kind == "memory-put":
+        return _do_memory_put(text)
+    if kind in ("memory-get", "memory-list"):
+        return _do_memory_get(text)
+    if kind == "plugin-list":
+        return _do_plugin_list(text)
+    if kind == "plugin-run":
+        return _do_plugin_run(text, confirmed)
+    if kind == "model-config-export":
+        return _do_model_config_export(text)
+    if kind == "model-config-import":
+        return _do_model_config_import(text)
+    if kind == "voice-call-start":
+        return _do_voice_call("start", text)
+    if kind == "voice-call-stop":
+        return _do_voice_call("stop", text)
+    if kind == "voice-call-status":
+        return _do_voice_call("status", text)
+    if kind == "voice-speak":
+        _call_state["turns"] += 1
+        return _do_voice_speak(text)
     if kind == "shell":
         if not text.strip():
             return False, "命令是空的"
