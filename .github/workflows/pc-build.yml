@@ -1,0 +1,30 @@
+name: PC Build
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - 'pc/**'
+      - '.github/workflows/pc-build.yml'
+jobs:
+  build:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Install deps
+        run: pip install cryptography Pillow qrcode pyinstaller
+      - name: Test
+        working-directory: pc
+        run: |
+          python test_execute.py
+          python test_lan_auth.py
+      - name: Package exe
+        working-directory: pc
+        run: pyinstaller --onefile --name AP2-PC --hidden-import qrcode --hidden-import PIL.ImageGrab ap2_pc.py
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ap2-pc-exe
+          path: pc/dist/AP2-PC.exe
+          retention-days: 3
