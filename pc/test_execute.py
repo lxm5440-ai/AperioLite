@@ -609,5 +609,43 @@ class TestAuditFix(unittest.TestCase):
         self.assertFalse(ok)
 
 
+
+class TestV13(unittest.TestCase):
+    def test_ui_and_browser(self):
+        import ap2_pc as m
+        ok, r = m.execute("ui-tree", "")
+        if not m.IS_WIN:
+            self.assertFalse(ok); self.assertIn("Windows", r)
+        ok, r = m.execute("ui-click", "确定")
+        self.assertFalse(ok); self.assertIn("确认", r)
+        ok, r = m.execute("ui-set-text", "无竖线", confirmed=True)
+        self.assertFalse(ok)
+        self.assertFalse(m.execute("browser-open", "")[0])
+        self.assertFalse(m.execute("browser-search", "")[0])
+        self.assertFalse(m.execute("browser-fetch", "http://127.0.0.1:9/x")[0])
+        caps = m.capabilities()
+        for c in ("browser-open", "browser-search", "browser-fetch"):
+            self.assertIn(c, caps)
+        self.assertIn("ui-click", m.CONFIRM_REQUIRED)
+        self.assertIn("ui-set-text", m.CONFIRM_REQUIRED)
+
+
+class TestWake(unittest.TestCase):
+    def test_parse(self):
+        import ap2_pc as m
+        self.assertIsNone(m.parse_voice_command("打开记事本"))
+        self.assertEqual(m.parse_voice_command("小欧小欧 截屏"), ("screenshot", ""))
+        self.assertEqual(m.parse_voice_command("小欧小欧，锁屏"), ("lock", ""))
+        self.assertEqual(m.parse_voice_command("小欧同学 搜天气"), ("browser-search", "天气"))
+        self.assertEqual(m.parse_voice_command("小欧小欧 打开记事本"), ("open", "记事本"))
+        ok, r = m.execute("voice-command", "随便说")
+        self.assertFalse(ok)
+        ok, r = m.execute("voice-command", "小欧小欧 锁屏")
+        self.assertFalse(ok); self.assertIn("确认", r)
+        ok, r = m.execute("voice-wake-status", "")
+        self.assertTrue(ok); self.assertIn("唤醒", r)
+        self.assertIn("voice-command", m.capabilities())
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)
+

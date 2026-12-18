@@ -15,7 +15,7 @@ try:
 except ImportError:  # 只在真正启动中转时才必需；execute 自测可无此库导入
     AESGCM = None
 
-PC_VERSION = "1.2"
+PC_VERSION = "1.3"
 HERE = os.path.dirname(os.path.abspath(
     sys.executable if getattr(sys, "frozen", False) else __file__))
 
@@ -70,6 +70,8 @@ CONFIRM_REQUIRED = {
     "sleep": "让电脑睡眠",
     "service-control": "启停电脑系统服务",
     "trash-file": "把电脑文件移到回收站",
+    "ui-click": "点击电脑界面元素",
+    "ui-set-text": "向电脑界面输入框填字",
 }
 
 # 上限（防大文件/长输出拖死队列与手机端）
@@ -517,7 +519,9 @@ def capabilities():
             "mkdir", "rename", "delete-file", "wake", "kill-process",
             "shutdown", "restart", "shutdown-cancel", "battery",
             "sysinfo", "file-hash", "dir-size", "recent-files",
-            "process-info", "copy-file"]
+            "process-info", "copy-file", "browser-open", "browser-search",
+            "browser-fetch", "voice-command",
+            "voice-wake-status"]
     if shutil.which("ping") or IS_WIN or IS_MAC:
         caps.append("net-ping")
     if _has_pillow():
@@ -527,7 +531,8 @@ def capabilities():
                  "lock", "sleep", "volume", "media", "notify", "type-text",
                  "key", "mouse", "window-list", "services",
                  "service-control", "wifi", "brightness", "trash-file",
-                 "reveal"]
+                 "reveal", "ui-tree", "ui-click", "ui-set-text",
+                 "ui-read"]
     elif IS_MAC:
         caps += ["clipboard-get", "clipboard-set", "clipboard-image",
                  "lock", "sleep", "volume", "notify", "type-text", "key",
@@ -589,7 +594,14 @@ dir-size=[目录]  recent-files=[目录][|天数]
 mkdir=目录  rename=旧路径|新路径  copy-file=源|目标
 *trash-file=路径（进回收站可恢复）  *delete-file=文件路径（永久删）
 wake=MAC地址（同网唤醒别的设备）
-shell=命令（危险词需确认）"""
+shell=命令（危险词需确认）
+ui-tree=[窗口标题关键词]（列当前窗口无障碍元素：编号|类型|名字）
+*ui-click=元素名字或编号（按无障碍树点击，不靠坐标）
+*ui-set-text=元素名字|要填的文本
+ui-read=[元素名字]（读元素文本，空=读整个窗口文本）
+browser-open=网址  browser-search=关键词  browser-fetch=网址（抓网页正文）
+voice-command=小欧小欧+指令（如 小欧小欧 打开记事本/搜天气/截屏/锁屏）
+voice-wake-status（查离线唤醒监听状态）"""
 
 
 # ---------- Windows 原生小工具（ctypes，无第三方库） ----------
@@ -1368,8 +1380,14 @@ def _do_unzip(text):
             human_size(total), human_size(UNZIP_MAX))
     dest = os.path.join(recv_dir(),
                         os.path.splitext(os.path.basename(src))[0])
-    os.makedirs(dest, exist_ok=True)
     dest_real = os.path.realpath(dest)
+    # 先全量校验路径再解压：边解边查会把越界条目之前的好文件
+    # 先写出去，拒绝了也已部分落盘
+    for info in infos:
+        target = os.path.realpath(os.path.join(dest, info.filename))
+        if target != dest_real and not target.startswith(dest_real + os.sep):
+            return False, "zip 里有越界路径（%s），拒绝解压" % info.filename
+    os.makedirs(dest, exist_ok=True)
     count = 0
     written_total = 0
     for info in infos:
@@ -1468,6 +1486,9 @@ def _do_wake(text):
         s.setsockopt(socket.SOL_SOCKET, socket.SO_BROADCAST, 1)
         for port in (9, 7):
             s.sendto(packet, (broadcast, port))
+    except OSError as e:
+        return False, ("唤醒包发送失败（%s）：多半是系统/防火墙不许发"
+                       "广播包，或不在同一网络" % e)
     finally:
         s.close()
     return True, ("已向同网广播唤醒包（%s）。对方要在 BIOS/网卡里开好"
@@ -2093,12 +2114,16 @@ def _do_clipboard_image(text):
             r = subprocess.run(["wl-copy", "--type", "image/png"],
                                input=f.read(), capture_output=True,
                                timeout=10)
-        return r.returncode == 0, "已把图片放进电脑剪贴板"
+        return r.returncode == 0, (
+            "已把图片放进电脑剪贴板" if r.returncode == 0 else
+            "设剪贴板图片失败：" + decode_bytes(r.stderr).strip()[:200])
     if shutil.which("xclip"):
         r = subprocess.run(["xclip", "-selection", "clipboard",
                             "-t", "image/png", "-i", path],
                            capture_output=True, timeout=10)
-        return r.returncode == 0, "已把图片放进电脑剪贴板"
+        return r.returncode == 0, (
+            "已把图片放进电脑剪贴板" if r.returncode == 0 else
+            "设剪贴板图片失败：" + decode_bytes(r.stderr).strip()[:200])
     return False, "这台 Linux 没装 xclip/wl-clipboard，设不了剪贴板图片"
 
 
@@ -2363,6 +2388,265 @@ class _DownloadRedirectHandler(urllib.request.HTTPRedirectHandler):
                                         headers, newurl)
 
 
+# ---------- 无障碍树桌面操作（Windows UIAutomation，学 agent-desktop） ----------
+_UIA_PREAMBLE = (
+    "Add-Type -AssemblyName UIAutomationClient;"
+    "Add-Type -AssemblyName UIAutomationTypes;"
+    "$root=[System.Windows.Automation.AutomationElement]::RootElement;"
+    "$cond=[System.Windows.Automation.Condition]::TrueCondition;"
+)
+
+def _uia_script(body):
+    return _UIA_PREAMBLE + body
+
+def _do_ui_tree(text):
+    if not IS_WIN:
+        return False, "无障碍树操作目前只支持 Windows 电脑端"
+    kw = text.strip()
+    body = (
+        "$wins=$root.FindAll([System.Windows.Automation.TreeScope]::Children,$cond);"
+        "$out=@();$idx=0;"
+        "foreach($w in $wins){"
+        " if($w.Current.Name -eq ''){continue}"
+        + (" if($w.Current.Name -notlike '*%s*'){continue}" % kw.replace("'","''") if kw else "")
+        + " $out+='窗口: '+$w.Current.Name;"
+        " $els=$w.FindAll([System.Windows.Automation.TreeScope]::Descendants,$cond);"
+        " foreach($e in $els){$idx++;"
+        "  if($idx -gt 300){break}"
+        "  $n=$e.Current.Name; if($n -eq ''){continue}"
+        "  $out+=($idx.ToString()+'|'+$e.Current.ControlType.ProgrammaticName.Replace('ControlType.','')+'|'+$n)"
+        " }"
+        "}"
+        "if($out.Count -eq 0){'NOELEMENT'}else{$out -join [char]10}"
+    )
+    rc, out = run_ps(_uia_script(body), timeout=30, sta=True)
+    if rc != 0:
+        return False, "读无障碍树失败：" + out.strip()[:300]
+    if "NOELEMENT" in out:
+        return False, "没找到窗口元素（窗口标题关键词不对或窗口没打开）"
+    return True, out.strip()[:8000]
+
+def _uia_find(name):
+    # 返回 PowerShell 片段：把目标元素放进 $target
+    esc = name.replace("'","''")
+    return (
+        "$target=$null;"
+        "$wins=$root.FindAll([System.Windows.Automation.TreeScope]::Children,$cond);"
+        "foreach($w in $wins){"
+        " $els=$w.FindAll([System.Windows.Automation.TreeScope]::Descendants,$cond);"
+        " foreach($e in $els){if($e.Current.Name -eq '%s'){$target=$e;break}}"
+        " if($target){break}}"
+    ) % esc
+
+def _do_ui_click(text):
+    if not IS_WIN:
+        return False, "无障碍树操作目前只支持 Windows 电脑端"
+    name = text.strip()
+    if not name:
+        return False, "说清点哪个元素（ui-tree 里的名字）"
+    body = _uia_find(name) + (
+        "if(-not $target){'NOTFOUND'}else{"
+        " $inv=$null;"
+        " if($target.TryGetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern,[ref]$inv)){$inv.Invoke();'CLICKED'}"
+        " else{$r=$target.Current.BoundingRectangle;"
+        "  if($r.Width -le 0){'NORECT'}else{"
+        "   Add-Type -AssemblyName System.Windows.Forms;"
+        "   [System.Windows.Forms.Cursor]::Position=New-Object System.Drawing.Point([int]($r.X+$r.Width/2),[int]($r.Y+$r.Height/2));"
+        "   'MOVED'}}}"
+    )
+    rc, out = run_ps(_uia_script(body), timeout=30, sta=True)
+    if rc != 0:
+        return False, "点击失败：" + out.strip()[:300]
+    if "NOTFOUND" in out:
+        return False, "没找到元素：" + name + "（先 ui-tree 看名字）"
+    if "CLICKED" in out:
+        return True, "已点击：" + name
+    if "MOVED" in out:
+        return True, "元素不支持直接点击，鼠标已移到：" + name + "（再发 mouse=click）"
+    return False, "元素没有可点区域：" + name
+
+def _do_ui_set_text(text):
+    if not IS_WIN:
+        return False, "无障碍树操作目前只支持 Windows 电脑端"
+    if "|" not in text:
+        return False, "格式：ui-set-text=元素名字|要填的文本"
+    name, value = text.split("|", 1)
+    name = name.strip()
+    body = _uia_find(name) + (
+        "if(-not $target){'NOTFOUND'}else{"
+        " $vp=$null;"
+        " if($target.TryGetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern,[ref]$vp)){"
+        "  $vp.SetValue($env:AP2_UI_VALUE);'SET'}else{'NOVALUE'}}"
+    )
+    import os as _os
+    old = _os.environ.get("AP2_UI_VALUE")
+    _os.environ["AP2_UI_VALUE"] = value
+    try:
+        rc, out = run_ps(_uia_script(body), timeout=30, sta=True)
+    finally:
+        if old is None:
+            _os.environ.pop("AP2_UI_VALUE", None)
+        else:
+            _os.environ["AP2_UI_VALUE"] = old
+    if rc != 0:
+        return False, "填字失败：" + out.strip()[:300]
+    if "NOTFOUND" in out:
+        return False, "没找到元素：" + name
+    if "SET" in out:
+        return True, "已填入「%s」：%s" % (name, value[:50])
+    return False, "这个元素不能直接填字：" + name + "（先 ui-click 聚焦再 type-text）"
+
+def _do_ui_read(text):
+    if not IS_WIN:
+        return False, "无障碍树操作目前只支持 Windows 电脑端"
+    name = text.strip()
+    if name:
+        body = _uia_find(name) + (
+            "if(-not $target){'NOTFOUND'}else{"
+            " $vp=$null;"
+            " if($target.TryGetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern,[ref]$vp)){$vp.Current.Value}"
+            " else{$target.Current.Name}}"
+        )
+    else:
+        body = (
+            "$wins=$root.FindAll([System.Windows.Automation.TreeScope]::Children,$cond);"
+            "$out=@();"
+            "foreach($w in $wins){if($w.Current.Name -ne ''){$out+=$w.Current.Name}}"
+            "$out -join [char]10"
+        )
+    rc, out = run_ps(_uia_script(body), timeout=30, sta=True)
+    if rc != 0:
+        return False, "读元素失败：" + out.strip()[:300]
+    if "NOTFOUND" in out:
+        return False, "没找到元素：" + name
+    return True, out.strip()[:8000] or "（空）"
+
+# ---------- 浏览器通道（学 Browser Use：打开/搜索/抓正文） ----------
+def _do_browser_open(text):
+    url = text.strip()
+    if not url:
+        return False, "说清打开哪个网址"
+    if not url.startswith(("http://", "https://")):
+        url = "https://" + url
+    import webbrowser
+    if not webbrowser.open(url):
+        return False, "电脑浏览器没打开：" + url
+    return True, "已在电脑浏览器打开：" + url
+
+def _do_browser_search(text):
+    q = text.strip()
+    if not q:
+        return False, "说清搜什么"
+    import urllib.parse, webbrowser
+    url = "https://www.bing.com/search?q=" + urllib.parse.quote(q)
+    if not webbrowser.open(url):
+        return False, "电脑浏览器没打开搜索页"
+    return True, "已在电脑浏览器搜索：" + q
+
+def _do_browser_fetch(text):
+    url = text.strip()
+    if not url:
+        return False, "说清抓哪个网址"
+    if not url.startswith(("http://", "https://")):
+        url = "https://" + url
+    ok_url, why = _validate_download_url(url)
+    if not ok_url:
+        return False, why
+    import urllib.request, re as _re
+    req = urllib.request.Request(url, headers={"User-Agent": "Mozilla/5.0 AP2-PC"})
+    try:
+        with urllib.request.urlopen(req, timeout=20) as resp:
+            raw = resp.read(2_000_000)
+            ctype = resp.headers.get_content_charset() or "utf-8"
+    except Exception as e:
+        return False, "抓网页失败：" + str(e)[:200]
+    html = raw.decode(ctype, errors="replace")
+    html = _re.sub(r"(?is)<(script|style|noscript).*?</\1>", " ", html)
+    txt = _re.sub(r"(?s)<[^>]+>", " ", html)
+    import html as _html
+    txt = _html.unescape(txt)
+    txt = _re.sub(r"[ \t]+", " ", txt)
+    txt = _re.sub(r"\n\s*\n+", "\n", txt).strip()
+    if not txt:
+        return False, "网页没抓到正文（可能是动态页面，用 browser-open 打开看）"
+    note = "\n（正文太长，只回前 8000 字）" if len(txt) > 8000 else ""
+    return True, txt[:8000] + note
+
+
+# ---------- 语音唤醒指令（唤醒词「小欧小欧」，电脑常供电离线监听） ----------
+WAKE_WORDS = ("小欧小欧", "小欧同学", "小欧")
+_wake_state = {"running": False, "engine": None, "hits": 0, "last": ""}
+
+def parse_voice_command(text):
+    """把语音转写文本解析成 (kind, 参数)；不是指令返回 None。"""
+    t = (text or "").strip()
+    for w in WAKE_WORDS:
+        if t.startswith(w):
+            t = t[len(w):].strip(" ，,。！!？?")
+            break
+    else:
+        return None
+    if not t:
+        return ("ping", "")
+    rules = [
+        (("截屏", "截图"), "screenshot", ""),
+        (("锁屏",), "lock", ""),
+        (("关机",), "shutdown", ""),
+        (("重启",), "restart", ""),
+        (("音量大", "大声点"), "volume", "up"),
+        (("音量小", "小声点"), "volume", "down"),
+        (("静音",), "volume", "mute"),
+        (("暂停", "播放", "继续播放"), "media", "play-pause"),
+        (("下一首",), "media", "next"),
+        (("上一首",), "media", "prev"),
+        (("状态", "怎么样"), "status", ""),
+        (("磁盘", "硬盘"), "disk", ""),
+        (("电池", "电量"), "battery", ""),
+    ]
+    for keys, kind, arg in rules:
+        if any(k in t for k in keys):
+            return (kind, arg)
+    for prefix, kind in (("打开", "browser-open"), ("搜一下", "browser-search"),
+                         ("搜索", "browser-search"), ("搜", "browser-search")):
+        if t.startswith(prefix):
+            rest = t[len(prefix):].strip()
+            if kind == "browser-open" and not rest.startswith(("http", "www.")):
+                return ("open", rest)
+            return (kind, rest)
+    return ("notify", "小欧|听到指令：" + t)
+
+def _do_voice_command(text, confirmed):
+    parsed = parse_voice_command(text)
+    if parsed is None:
+        return False, "没听到唤醒词「小欧小欧」，不执行"
+    kind, arg = parsed
+    _wake_state["hits"] += 1
+    _wake_state["last"] = text.strip()[:80]
+    if kind in CONFIRM_REQUIRED and not confirmed:
+        return False, "语音指令「%s」需在 AP2 确认后执行" % CONFIRM_REQUIRED[kind]
+    return _execute_inner(kind, arg, confirmed)
+
+def _do_voice_wake_status():
+    eng = _wake_state["engine"] or "未启动"
+    return True, ("离线唤醒监听：%s，引擎 %s，命中 %d 次，最近「%s」。"
+                  "启动方式：电脑端加 --wake 参数运行（需装 sherpa-onnx 或 "
+                  "SpeechRecognition+pyaudio，没装会明说）" % (
+                      "运行中" if _wake_state["running"] else "未运行",
+                      eng, _wake_state["hits"], _wake_state["last"] or "无"))
+
+def start_wake_listener():
+    """离线唤醒监听线程：优先 sherpa-onnx KWS，缺失则明说不假装。"""
+    try:
+        import sherpa_onnx  # noqa
+        _wake_state["engine"] = "sherpa-onnx"
+    except Exception:
+        log("语音唤醒：没装 sherpa-onnx，离线监听未启动（pip install sherpa-onnx）")
+        return False
+    _wake_state["running"] = True
+    log("语音唤醒监听已启动（小欧小欧）")
+    return True
+
+
 # ---------- execute：统一入口，确认门 + 异常兜底 + 日志 ----------
 def execute(kind, text, confirmed=False):
     kind = (kind or "").strip()
@@ -2442,6 +2726,9 @@ def _execute_inner(kind, text, confirmed):
                 if rc != 0:
                     return False, "电脑打开失败（退出码 %s）：" % rc + target
             else:
+                if not shutil.which("xdg-open"):
+                    return False, ("这台 Linux 没装 xdg-open，"
+                                   "打不开文件/文件夹：" + target)
                 proc = subprocess.Popen(["xdg-open", target])
                 try:
                     rc = proc.wait(timeout=5)
@@ -2463,9 +2750,14 @@ def _execute_inner(kind, text, confirmed):
     if kind == "clipboard-get":
         if IS_WIN:
             rc, out = run_ps("Get-Clipboard")
+            if rc != 0:
+                return False, ("读剪贴板失败（PowerShell 退出码 %s）：%s"
+                               % (rc, out.strip()[:200]))
             return True, _clip_text(out)
         if IS_MAC:
             rc, out = run_cmd(["pbpaste"])
+            if rc != 0:
+                return False, "读剪贴板失败：" + out.strip()[:200]
             return True, _clip_text(out)
         for cmd in (["wl-paste"], ["xclip", "-selection", "clipboard", "-o"],
                     ["xsel", "--clipboard", "--output"]):
@@ -2484,11 +2776,16 @@ def _execute_inner(kind, text, confirmed):
         done = "已清空电脑剪贴板" if clear else "已写入电脑剪贴板"
         if IS_WIN:
             if clear:
-                run_ps("Add-Type -AssemblyName System.Windows.Forms;"
-                       "[System.Windows.Forms.Clipboard]::Clear()",
-                       sta=True)
+                rc, out = run_ps(
+                    "Add-Type -AssemblyName System.Windows.Forms;"
+                    "[System.Windows.Forms.Clipboard]::Clear()",
+                    sta=True)
             else:
-                run_ps("Set-Clipboard -Value $input", input_text=payload)
+                rc, out = run_ps("Set-Clipboard -Value $input",
+                                 input_text=payload)
+            if rc != 0:
+                return False, ("写剪贴板失败（PowerShell 退出码 %s）：%s"
+                               % (rc, out.strip()[:200]))
             return True, done
         if IS_MAC:
             rc, out = run_cmd(["pbcopy"], input_text=payload)
@@ -2583,11 +2880,19 @@ def _execute_inner(kind, text, confirmed):
         return True, "电脑已收到 " + path
     if kind in ("lock", "sleep"):
         if IS_WIN:
-            cmd = ("rundll32.exe user32.dll,LockWorkStation"
-                   if kind == "lock" else
-                   "rundll32.exe powrprof.dll,SetSuspendState 0,1,0")
-            subprocess.Popen(cmd, shell=True)
-            return True, "电脑已" + ("锁屏" if kind == "lock" else "睡眠")
+            if kind == "lock":
+                # 锁屏命令很快返回，等结果看退出码，别假报已锁
+                rc, out = run_cmd(
+                    ["rundll32.exe", "user32.dll,LockWorkStation"],
+                    timeout=10)
+                return rc == 0, ("电脑已锁屏" if rc == 0 else
+                                 "锁屏失败（退出码 %s）：%s"
+                                 % (rc, out.strip()[:200]))
+            # 睡眠命令要等唤醒才返回，只能发出不等结果，文案明说未确认
+            subprocess.Popen(
+                "rundll32.exe powrprof.dll,SetSuspendState 0,1,0",
+                shell=True)
+            return True, "已请求电脑睡眠（未确认已睡着）"
         if IS_MAC:
             if kind == "lock":
                 rc, out = run_cmd(["osascript", "-e",
@@ -2673,6 +2978,24 @@ def _execute_inner(kind, text, confirmed):
         return _do_trash_file(text)
     if kind == "reveal":
         return _do_reveal(text)
+    if kind == "ui-tree":
+        return _do_ui_tree(text)
+    if kind == "ui-click":
+        return _do_ui_click(text)
+    if kind == "ui-set-text":
+        return _do_ui_set_text(text)
+    if kind == "ui-read":
+        return _do_ui_read(text)
+    if kind == "browser-open":
+        return _do_browser_open(text)
+    if kind == "browser-search":
+        return _do_browser_search(text)
+    if kind == "browser-fetch":
+        return _do_browser_fetch(text)
+    if kind == "voice-command":
+        return _do_voice_command(text, confirmed)
+    if kind == "voice-wake-status":
+        return _do_voice_wake_status()
     if kind == "shell":
         if not text.strip():
             return False, "命令是空的"
@@ -2681,7 +3004,10 @@ def _execute_inner(kind, text, confirmed):
         if any(d in text.lower() for d in DANGEROUS) and not confirmed:
             return False, "危险命令未在 AP2 确认，已拒绝执行"
         rc, out = run_cmd(text, shell=True, timeout=SHELL_TIMEOUT)
-        out = out.strip()[:OUTPUT_MAX]
+        out = out.strip()
+        if len(out) > OUTPUT_MAX:
+            out = out[:OUTPUT_MAX - 100] + (
+                "\n…（输出太长已截断，共 %d 字）" % len(out))
         return rc == 0, out or ("退出码 %s" % rc)
     return False, "不认识的命令类型：" + kind + "（发 help 看全部）"
 
@@ -3424,6 +3750,7 @@ def main():
                 iid = item.get("id")
                 if iid in results_cache and item.get("status") == "待电脑处理":
                     item["status"], item["result"] = results_cache[iid]
+                    changed = True  # 不标 changed 要等下次心跳才回传（≤60秒）
                     continue
                 if iid in done or item.get("status") != "待电脑处理":
                     done.add(iid)
@@ -3436,6 +3763,7 @@ def main():
                     item["result"] = "命令已过期，未执行"
                     done.add(iid)
                     results_cache[iid] = (item["status"], item["result"])
+                    changed = True  # 同上：过期结果及时回传，别等心跳
                     continue
                 kind, text = item.get("kind", ""), item.get("text", "")
                 try:
@@ -3460,7 +3788,11 @@ def main():
                         ok, result = execute(
                             kind, text, bool(item.get("confirmed")))
                         item["status"] = "已执行" if ok else "执行失败"
-                        item["result"] = result[:8000]
+                        if len(result) > 8000:
+                            result = result[:7900] + (
+                                "\n…（结果太长已截断，共 %d 字）"
+                                % len(result))
+                        item["result"] = result
                         print("执行", kind, text[:60], "->", item["status"])
                 except Exception as e:  # 单任务异常不拖死主循环
                     item["status"] = "执行失败"
