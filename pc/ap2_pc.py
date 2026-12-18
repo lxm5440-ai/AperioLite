@@ -3,7 +3,7 @@
 # 不用 VPN、不用端口映射。速度分级：局域网直连 > 点对点打洞 > 云端中转。
 # 首次运行按提示配对（粘贴 AP2 复制的配对信息，或本机生成二维码给 AP2 扫）。
 # 全部 kind、text 格式、确认要求见同目录 README.md 的能力表。
-import base64, csv, hashlib, hmac, ipaddress, json, os, platform, re
+import base64, csv, getpass, hashlib, hmac, ipaddress, json, os, platform, re
 import secrets, shutil, signal, socket, subprocess, sys, threading, time
 import urllib.request, urllib.error
 import zipfile
@@ -15,9 +15,34 @@ try:
 except ImportError:  # 只在真正启动中转时才必需；execute 自测可无此库导入
     AESGCM = None
 
-PC_VERSION = "1.1"
-HERE = os.path.dirname(os.path.abspath(__file__))
-CONFIG = os.path.join(HERE, "ap2_pc_config.json")
+PC_VERSION = "1.2"
+HERE = os.path.dirname(os.path.abspath(
+    sys.executable if getattr(sys, "frozen", False) else __file__))
+
+
+def _data_dir():
+    """配置/日志目录：打包 exe 后 __file__ 在临时解压目录，配置必须存用户目录。"""
+    env = os.environ.get("AP2_PC_DATA_DIR")
+    if env:
+        return env
+    if getattr(sys, "frozen", False):
+        if os.name == "nt":
+            base = os.environ.get("APPDATA") or os.path.expanduser("~")
+            return os.path.join(base, "AP2-PC")
+        return os.path.join(os.path.expanduser("~"), ".ap2-pc")
+    return HERE
+
+
+DATA_DIR = _data_dir()
+os.makedirs(DATA_DIR, exist_ok=True)
+CONFIG = os.path.join(DATA_DIR, "ap2_pc_config.json")
+# 旧版配置在程序目录：迁到用户目录，别让用户重配
+_legacy_cfg = os.path.join(HERE, "ap2_pc_config.json")
+if DATA_DIR != HERE and not os.path.exists(CONFIG) and os.path.exists(_legacy_cfg):
+    try:
+        shutil.copyfile(_legacy_cfg, CONFIG)
+    except Exception:
+        pass
 IS_WIN = os.name == "nt"
 IS_MAC = sys.platform == "darwin"
 HOME = os.path.expanduser("~")  # 仅作默认值；运行时用 home_dir() 取最新值
@@ -81,7 +106,7 @@ def log(msg):
     with _log_lock:
         try:
             path = os.environ.get("AP2_PC_LOG") or os.path.join(
-                HERE, "ap2_pc.log")
+                DATA_DIR, "ap2_pc.log")
             if os.path.exists(path) and os.path.getsize(path) > 512_000:
                 for i in (2, 1):
                     src = "%s.%d" % (path, i)
@@ -280,6 +305,20 @@ def _chmod_private(path):
         pass
 
 
+def ask_token():
+    """分步引导建 GitHub 令牌，输入不回显。"""
+    print("需要一个 GitHub 令牌（访问凭证，只存这台电脑）：")
+    print("1. 浏览器打开 https://github.com/settings/tokens?type=beta")
+    print("2. 点 Generate new token（生成新令牌）")
+    print("3. Repository access（仓库范围）选 Only select repositories，只勾中转仓库")
+    print("4. Permissions 里 Contents（内容）选 Read and write（读写），其他不用勾")
+    print("5. Expiration（有效期）选最长或 No expiration（不过期），生成后复制")
+    try:
+        return getpass.getpass("粘贴令牌（输入不显示，粘贴后回车）：").strip()
+    except Exception:
+        return input("粘贴令牌：").strip()
+
+
 def load_config():
     if os.path.exists(CONFIG):
         try:
@@ -303,8 +342,7 @@ def load_config():
                         cfg["repo"] = input(
                             "GitHub 中转仓库（用户名/仓库名）：").strip()
                     if "token" in missing:
-                        cfg["token"] = input(
-                            "GitHub 令牌（只存本机）：").strip()
+                        cfg["token"] = ask_token()
                     cfg.setdefault("pair_code", "")
                     with open(CONFIG, "w", encoding="utf-8") as f:
                         json.dump(cfg, f, ensure_ascii=False)
@@ -336,14 +374,14 @@ def load_config():
                                       "provider": cfg["provider"],
                                       "repo": cfg.get("repo", ""),
                                       "secret": cfg["secret"]})
-                _pair_path = os.path.join(HERE, "配对信息.txt")
+                _pair_path = os.path.join(DATA_DIR, "配对信息.txt")
                 with open(_pair_path, "w", encoding="utf-8") as f:
                     f.write(payload)
                 _chmod_private(_pair_path)
                 try:
                     import qrcode
                     qrcode.make(payload).save(
-                        os.path.join(HERE, "配对二维码.png"))
+                        os.path.join(DATA_DIR, "配对二维码.png"))
                     print("已生成 配对二维码.png，用 AP2 设备空间扫码配对")
                 except ImportError:
                     print("没装 qrcode 库（可选），配对信息在 配对信息.txt，"
@@ -358,7 +396,7 @@ def load_config():
         user = input("GitHub 用户名：").strip()
         cfg["repo"] = user + "/" + cfg.get("repo", "")
     cfg["account"] = cfg["repo"].split("/")[0]
-    cfg["token"] = input("GitHub 令牌（只存本机）：").strip()
+    cfg["token"] = ask_token()
     cfg["pair_code"] = input("局域网连接码（必填至少6位，AP2 填同一个；留空则不开局域网直连）：").strip()
     with open(CONFIG, "w", encoding="utf-8") as f:
         json.dump(cfg, f, ensure_ascii=False)
@@ -3269,8 +3307,72 @@ class LanHandler(BaseHTTPRequestHandler):
                 pass
 
 
+def lan_ips():
+    """本机局域网 IPv4 列表（私网优先）。"""
+    ips = []
+    try:
+        for info in socket.getaddrinfo(socket.gethostname(), None,
+                                       socket.AF_INET):
+            ip = info[4][0]
+            if ip not in ips and not ip.startswith("127."):
+                ips.append(ip)
+    except Exception:
+        pass
+    if not ips:
+        try:
+            sk = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+            sk.connect(("8.8.8.8", 80))
+            ips.append(sk.getsockname()[0])
+            sk.close()
+        except Exception:
+            pass
+    return ips
+
+
+def show_lan_qr(ip, pair_code):
+    """生成局域网配对二维码（手机扫码解析 kind=pc 已现成）。"""
+    payload = json.dumps({"app": "AP2", "kind": "pc",
+                          "address": "%s:8765" % ip, "code": pair_code})
+    try:
+        import qrcode
+        path = os.path.join(DATA_DIR, "局域网配对二维码.png")
+        qrcode.make(payload).save(path)
+        print("局域网二维码已生成：%s（AP2 设备空间扫码连接）" % path)
+        try:
+            if IS_WIN:
+                os.startfile(path)
+        except Exception:
+            pass
+    except ImportError:
+        print("没装 qrcode 库，在 AP2 里手填地址 %s:8765 和连接码" % ip)
+
+
+
+_lock_fh = None
+
+
+def acquire_single_instance():
+    """单实例锁：第二个进程明说已在运行并退出，防命令执行两遍。"""
+    global _lock_fh
+    path = os.path.join(DATA_DIR, "ap2_pc.lock")
+    try:
+        _lock_fh = open(path, "a+")
+        if IS_WIN:
+            import msvcrt
+            msvcrt.locking(_lock_fh.fileno(), msvcrt.LK_NBLCK, 1)
+        else:
+            import fcntl
+            fcntl.flock(_lock_fh, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        return True
+    except Exception:
+        return False
+
+
 def main():
     global CFG, SECRET
+    if not acquire_single_instance():
+        print("AP2 电脑端已在运行，不要开第二个。")
+        return 1
     if AESGCM is None:
         print("缺 cryptography 库，先运行：pip install cryptography")
         print("（可选：pip install Pillow qrcode，截屏和配对二维码用）")
@@ -3286,8 +3388,14 @@ def main():
     try:
         lan = LanServer(("0.0.0.0", 8765), LanHandler)
         threading.Thread(target=lan.serve_forever, daemon=True).start()
-        print("局域网直连已开：本机地址:8765（AP2 扫码或手填；"
-              "新版 AP2 走 HMAC 签名，旧版明文连接码为降级通道）")
+        ips = lan_ips()
+        if ips:
+            print("局域网直连已开：%s（AP2 扫码或手填这个地址）"
+                  % "、".join("%s:8765" % i for i in ips))
+            if len(str(CFG.get("pair_code") or "")) >= 6:
+                show_lan_qr(ips[0], CFG["pair_code"])
+        else:
+            print("局域网直连已开，但没取到本机 IP，AP2 里手填电脑 IP:8765")
     except Exception as e:
         print("局域网服务没开起来（不影响云端远程）：", e)
         log("lan bind failed: %s" % e)
@@ -3296,6 +3404,7 @@ def main():
     done = set()
     results_cache = {}  # id -> (status, result)：上传失败重试时不重复执行
     fail_streak = 0
+    last_hb_push = 0.0
     while True:
         try:
             queue, sha = fetch_queue()
@@ -3305,8 +3414,10 @@ def main():
                   "version": PC_VERSION, "platform": platform.platform(),
                   "capabilities": capabilities(),
                   "confirm_required": sorted(CONFIRM_REQUIRED)}
-            queue = merge(queue, [hb])
-            changed = True
+            hb_due = time.time() - last_hb_push >= 60
+            if hb_due:
+                queue = merge(queue, [hb])
+            changed = hb_due
             for item in queue:
                 if item.get("type") != "pc":
                     continue
@@ -3362,6 +3473,8 @@ def main():
                 changed = True
             if changed:
                 push_queue(queue, sha)
+                if hb_due:
+                    last_hb_push = time.time()
             # done 集合只留队列里还存在的 id，防常驻几个月无限涨
             live_ids = {i.get("id") for i in queue}
             done.intersection_update(live_ids | set(results_cache))

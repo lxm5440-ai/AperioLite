@@ -513,6 +513,8 @@ class TestConfigRecovery(unittest.TestCase):
                         json.dumps({"repo": "u/r", "secret": "s3cret"}),
                         "tok", ""])
         with mock.patch.object(ap2_pc, "CONFIG", cfg_path), \
+                mock.patch.object(ap2_pc.getpass, "getpass",
+                                  lambda *a: next(answers)), \
                 mock.patch("builtins.input", lambda *a: next(answers)):
             cfg = ap2_pc.load_config()
         self.assertEqual(cfg["secret"], "s3cret")
@@ -524,6 +526,8 @@ class TestConfigRecovery(unittest.TestCase):
         with open(cfg_path, "w", encoding="utf-8") as f:
             json.dump({"repo": "u/r", "secret": "keepme"}, f)
         with mock.patch.object(ap2_pc, "CONFIG", cfg_path), \
+                mock.patch.object(ap2_pc.getpass, "getpass",
+                                  lambda *a: "newtok"), \
                 mock.patch("builtins.input", lambda *a: "newtok"):
             cfg = ap2_pc.load_config()
         self.assertEqual(cfg["secret"], "keepme")
