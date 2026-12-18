@@ -11,4 +11,4 @@ jobs:
      with: {gradle-version: '8.9'}
    - run: gradle :app:assembleDebug --stacktrace
    - uses: actions/upload-artifact@v4
-     with: {name: aperio-lite-debug, path: app/build/outputs/apk/debug/*.apk}
+     with: {name: aperio-lite-debug, path: app/build/outputs/apk/debug/*.apk, retention-days: 3}
