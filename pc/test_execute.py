@@ -680,6 +680,71 @@ class TestVoiceCall(unittest.TestCase):
         self.assertTrue(ok)
         self.assertIn("voice-call-start", m.capabilities())
 
+class TestProtocolAlign(unittest.TestCase):
+    """手机电脑相互适配：两端协议一致性盯防。"""
+
+    def test_help_covers_all_capabilities(self):
+        # capabilities 声明的每个 kind，help 里都要有说明
+        for kind in ap2_pc.capabilities():
+            self.assertIn(kind, ap2_pc.HELP_TEXT, kind)
+
+    def test_phone_has_entry_for_every_kind(self):
+        # 手机端源码里每个电脑 kind 都要有入口字符串
+        import glob
+        phone = ""
+        root = os.path.join(os.path.dirname(os.path.abspath(__file__)),
+                            "..", "app", "src", "main", "java")
+        for f in glob.glob(root + "/**/*.kt", recursive=True):
+            with open(f, encoding="utf-8", errors="ignore") as fh:
+                phone += fh.read()
+        if not phone:
+            self.skipTest("手机源码不在旁边（打包环境）")
+        import re as _re
+        src = open(os.path.join(os.path.dirname(
+            os.path.abspath(__file__)), "ap2_pc.py"),
+            encoding="utf-8").read()
+        inner = src[src.index("def _execute_inner"):]
+        kinds = set(_re.findall(r'kind == "([a-z-]+)"', inner))
+        for t in _re.findall(r'kind in \(([^)]*)\)', inner):
+            kinds |= set(_re.findall(r'"([a-z-]+)"', t))
+        self.assertGreaterEqual(len(kinds), 70)
+        for kind in sorted(kinds):
+            self.assertIn('"%s"' % kind, phone, kind)
+
+    def test_confirm_kinds_match_phone(self):
+        # 手机 PC_CONFIRM_KINDS 必须与电脑 CONFIRM_REQUIRED 一致
+        import re as _re
+        f = os.path.join(os.path.dirname(os.path.abspath(__file__)),
+                         "..", "app", "src", "main", "java", "com",
+                         "xlm", "aperiolite", "tools",
+                         "PcControlTools.kt")
+        if not os.path.exists(f):
+            self.skipTest("手机源码不在旁边")
+        src = open(f, encoding="utf-8").read()
+        m = _re.search(r"PC_CONFIRM_KINDS = setOf\(([^)]*)\)", src)
+        phone = set(_re.findall(r'"([a-z-]+)"', m.group(1)))
+        self.assertEqual(phone, set(ap2_pc.CONFIRM_REQUIRED))
+
+    def test_voice_speak_passes_text_env(self):
+        # Windows 朗读文本必须经环境变量真传过去（以前没传，念空）
+        seen = {}
+        def fake_run_ps(script, timeout=20, input_text=None,
+                        sta=False, env_extra=None):
+            seen.update(env_extra or {})
+            return 0, ""
+        with mock.patch.object(ap2_pc, "IS_WIN", True), \
+                mock.patch.object(ap2_pc, "run_ps", fake_run_ps):
+            ok, _ = ap2_pc.execute("voice-speak", "你好世界")
+        self.assertTrue(ok)
+        self.assertEqual(seen.get("AP2_TTS_TEXT"), "你好世界")
+
+    def test_unknown_kind_wording(self):
+        ok, out = ap2_pc.execute("no-such-kind", "")
+        self.assertFalse(ok)
+        self.assertIn("不认识的命令类型", out)
+        self.assertIn("help", out)
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)
 

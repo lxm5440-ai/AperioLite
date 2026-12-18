@@ -15,7 +15,7 @@ try:
 except ImportError:  # 只在真正启动中转时才必需；execute 自测可无此库导入
     AESGCM = None
 
-PC_VERSION = "1.3"
+PC_VERSION = "1.4"
 HERE = os.path.dirname(os.path.abspath(
     sys.executable if getattr(sys, "frozen", False) else __file__))
 
@@ -72,7 +72,14 @@ CONFIRM_REQUIRED = {
     "trash-file": "把电脑文件移到回收站",
     "ui-click": "点击电脑界面元素",
     "ui-set-text": "向电脑界面输入框填字",
+    "plugin-run": "运行电脑插件",
 }
+
+# 两端协议常量（与手机 PcRelay/PcControlTools 对齐，改一处两边改）：
+# 配对码至少 6 位；局域网端口 8765；云端队列 text 上限 4000 字，
+# 超长只走局域网/打洞；命令 180 秒过期不执行，手机等回执 120 秒；
+# 结果回传上限 8000 字；确认类 kind 见 CONFIRM_REQUIRED，
+# 手机端 PC_CONFIRM_KINDS 必须与此一致（测试盯着）。
 
 # 上限（防大文件/长输出拖死队列与手机端）
 FILE_GET_MAX = 200_000          # file-get 单文件
@@ -193,11 +200,14 @@ def _kill_tree(proc):
             pass
 
 
-def run_cmd(cmd, timeout=20, input_text=None, shell=False, cwd=None):
+def run_cmd(cmd, timeout=20, input_text=None, shell=False, cwd=None,
+            env_extra=None):
     """跑命令拿 (退出码, 合并输出文本)。超时杀进程树并抛
     TimeoutExpired。输出限长排空：狂喷输出不撑爆内存，
     管道也不塞满把命令堵死。"""
     env = dict(os.environ, PYTHONIOENCODING="utf-8")
+    if env_extra:
+        env.update(env_extra)
     kwargs = {}
     if IS_WIN:
         kwargs["creationflags"] = subprocess.CREATE_NEW_PROCESS_GROUP
@@ -257,7 +267,7 @@ def run_cmd(cmd, timeout=20, input_text=None, shell=False, cwd=None):
     return rc, out
 
 
-def run_ps(script, timeout=20, input_text=None, sta=False):
+def run_ps(script, timeout=20, input_text=None, sta=False, env_extra=None):
     """Windows PowerShell，强制 UTF-8 输出防中文乱码。
     sta=True 给剪贴板/窗体类 COM 用（单线程套间，否则 Clipboard 报错）。"""
     full = "[Console]::OutputEncoding=[Text.Encoding]::UTF8; " + script
@@ -265,7 +275,8 @@ def run_ps(script, timeout=20, input_text=None, sta=False):
     if sta:
         cmd.append("-STA")
     cmd += ["-Command", full]
-    return run_cmd(cmd, timeout=timeout, input_text=input_text)
+    return run_cmd(cmd, timeout=timeout, input_text=input_text,
+                   env_extra=env_extra)
 
 
 def ps_quote(s):
@@ -605,7 +616,13 @@ ui-tree=[窗口标题关键词]（列当前窗口无障碍元素：编号|类型
 ui-read=[元素名字]（读元素文本，空=读整个窗口文本）
 browser-open=网址  browser-search=关键词  browser-fetch=网址（抓网页正文）
 voice-command=小欧小欧+指令（如 小欧小欧 打开记事本/搜天气/截屏/锁屏）
-voice-wake-status（查离线唤醒监听状态）"""
+voice-wake-status（查离线唤醒监听状态）
+screenshot-translate（截屏翻译，OCR 缺失明说）
+memory-put=qualifier|内容 或 memory|内容  memory-get / memory-list
+plugin-list  *plugin-run=插件名[|参数]
+model-config-export（密钥打码）  model-config-import=JSON（密钥不明文）
+voice-call-start / voice-call-stop / voice-call-status
+voice-speak=要朗读的文本（Windows 自带语音合成优先）"""
 
 
 # ---------- Windows 原生小工具（ctypes，无第三方库） ----------
@@ -2750,7 +2767,8 @@ def _do_voice_speak(text):
             rc, out = run_ps(
                 "Add-Type -AssemblyName System.Speech;"
                 "$s=New-Object System.Speech.Synthesis.SpeechSynthesizer;"
-                "$s.Speak($env:AP2_TTS_TEXT)", timeout=60)
+                "$s.Speak($env:AP2_TTS_TEXT)", timeout=60,
+                env_extra={"AP2_TTS_TEXT": t})
             # 文本经环境变量传，避免注入
             return rc == 0, ("已语音回复" if rc == 0 else "朗读失败：" + out[:200])
         if IS_MAC:
