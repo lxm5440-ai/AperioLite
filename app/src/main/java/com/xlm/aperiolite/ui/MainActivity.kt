@@ -80,7 +80,6 @@ import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.graphics.SolidColor
-import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
@@ -6426,8 +6425,11 @@ class MainActivity : ComponentActivity() {
                     shape = RoundedCornerShape(999.dp))
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp),
                     verticalAlignment = Alignment.CenterVertically) {
-                    OutlinedTextField(peerInviteCode, { peerInviteCode = it },
-                        label = { Text("对方邀请码") }, singleLine = true,
+                    SecretOutlinedTextField(peerInviteCode,
+                        { peerInviteCode = it },
+                        label = "对方邀请码",
+                        secretName = "邀请码",
+                        onNotice = { notice = it },
                         modifier = Modifier.weight(1f),
                         shape = RoundedCornerShape(999.dp))
                     Button(onClick = {
@@ -8011,13 +8013,16 @@ class MainActivity : ComponentActivity() {
                             OutlinedTextField(acctId, { acctId = it },
                                 label = { Text("GitHub 用户名（不是邮箱）") },
                                 modifier = Modifier.fillMaxWidth(), shape = RoundedCornerShape(16.dp))
-                            OutlinedTextField(acctSecret, { acctSecret = it },
-                                label = { Text(
-                                    if (store.accountConfigured(acctType))
-                                        "令牌（已保存）" else "令牌（粘贴回来）"
-                                ) },
-                                visualTransformation = PasswordVisualTransformation(),
-                                modifier = Modifier.fillMaxWidth(), shape = RoundedCornerShape(16.dp))
+                            SecretOutlinedTextField(acctSecret,
+                                { acctSecret = it },
+                                label = if (store.accountConfigured(acctType))
+                                    "令牌（已保存，点显示可看）"
+                                    else "令牌（粘贴回来）",
+                                secretName = "GitHub 令牌",
+                                onNotice = { notice = it },
+                                storedValue = {
+                                    store.accountSecret(acctType) },
+                                modifier = Modifier.fillMaxWidth())
                             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                                 OutlinedButton(onClick = {
                                     if (cloudBusy) {
@@ -8333,31 +8338,15 @@ class MainActivity : ComponentActivity() {
                                 "github" -> "恢复：从 GitHub 私有仓库下载"
                                 else -> "恢复：选之前保存的备份文件"
                             }, color = SubInk, fontSize = 12.sp)
-                            OutlinedTextField(backupPw, { backupPw = it },
-                                label = { Text("备份密码（至少 10 位，记住它）") },
-                                visualTransformation = PasswordVisualTransformation(),
-                                modifier = Modifier.fillMaxWidth(),
-                                shape = RoundedCornerShape(16.dp))
+                            SecretOutlinedTextField(backupPw,
+                                { backupPw = it },
+                                label = "备份密码（至少 10 位，记住它）",
+                                secretName = "备份密码",
+                                onNotice = { notice = it },
+                                modifier = Modifier.fillMaxWidth())
                             Row(verticalAlignment =
                                 Alignment.CenterVertically) {
-                                Text("复制密码", color = Accent,
-                                    fontSize = 13.sp,
-                                    maxLines = 1, softWrap = false,
-                                    modifier = Modifier.clickable {
-                                        if (backupPw.isEmpty()) {
-                                            notice = "备份密码还没填"
-                                        } else {
-                                            copyClip(backupPw,
-                                                label = "备份密码",
-                                                forceSensitive = true)
-                                            notice = "备份密码已复制" +
-                                                "（已标记敏感，预览隐藏）；" +
-                                                "粘贴保存后记得清剪贴板，" +
-                                                "别发给别人"
-                                        }
-                                    }.padding(vertical = 4.dp,
-                                        horizontal = 2.dp))
-                                Text("　复制后尽快粘贴到密码管理器，" +
+                                Text("点框内「复制」复制后尽快粘贴到密码管理器，" +
                                     "不要留在剪贴板里",
                                     color = SubInk, fontSize = 12.sp,
                                     modifier = Modifier.weight(1f))
@@ -8838,9 +8827,11 @@ class MainActivity : ComponentActivity() {
                                         label = { Text("电脑端地址，如 192.168.1.10:8765") },
                                         modifier = Modifier.fillMaxWidth(),
                                         shape = RoundedCornerShape(999.dp))
-                                    OutlinedTextField(pcPairCode,
+                                    SecretOutlinedTextField(pcPairCode,
                                         { pcPairCode = it; store.pcPairCode = it },
-                                        label = { Text("连接码（电脑端显示的码，可空）") },
+                                        label = "连接码（电脑端显示的码，可空）",
+                                        secretName = "连接码",
+                                        onNotice = { notice = it },
                                         modifier = Modifier.fillMaxWidth(),
                                         shape = RoundedCornerShape(999.dp))
                                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -10900,13 +10891,12 @@ class MainActivity : ComponentActivity() {
                                         }.padding(8.dp))
                                 }
                             }
-                            OutlinedTextField(draftKey,
+                            SecretOutlinedTextField(draftKey,
                                 { draftKey = it; draftTestResult = "" },
-                                label = { Text("API 密钥（加密存本机）") },
-                                visualTransformation =
-                                    PasswordVisualTransformation(),
-                                modifier = Modifier.fillMaxWidth(),
-                                shape = RoundedCornerShape(16.dp))
+                                label = "API 密钥（加密存本机）",
+                                secretName = "API 密钥",
+                                onNotice = { notice = it },
+                                modifier = Modifier.fillMaxWidth())
                             Row(
                                 Modifier.fillMaxWidth().clickable {
                                     draftAdvanced = !draftAdvanced
@@ -13291,7 +13281,9 @@ class MainActivity : ComponentActivity() {
                                     modelAvail = emptyMap()
                                     modelTestResult = "" },
                                 password = true,
-                                placeholder = "填好密钥先拉模型列表")
+                                placeholder = "填好密钥先拉模型列表",
+                                secretName = "API 密钥",
+                                onNotice = { notice = it })
                             // 顺序：①拉列表选模型 ②检测能力，不要反过来
                             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                                 Button(
@@ -15813,15 +15805,15 @@ class MainActivity : ComponentActivity() {
                     modifier = Modifier.fillMaxWidth(),
                     shape = RoundedCornerShape(16.dp),
                     singleLine = true)
-                OutlinedTextField(fKey, { fKey = it },
-                    label = { Text(
-                        if (editingId == null) "密钥（可空）"
-                        else "密钥（留空不改，不回显）") },
-                    modifier = Modifier.fillMaxWidth(),
-                    shape = RoundedCornerShape(16.dp),
-                    singleLine = true,
-                    visualTransformation =
-                        PasswordVisualTransformation())
+                SecretOutlinedTextField(fKey, { fKey = it },
+                    label = if (editingId == null) "密钥（可空）"
+                        else "密钥（留空不改，点显示可看已存）",
+                    secretName = "声音密钥",
+                    onNotice = { notice = it },
+                    storedValue = {
+                        editingId?.let { id ->
+                            store.customVoiceApiKey(id) } ?: "" },
+                    modifier = Modifier.fillMaxWidth())
                 if (editingId != null) Row(
                     verticalAlignment = Alignment.CenterVertically) {
                     Switch(fClearKey, { fClearKey = it })
@@ -15829,7 +15821,7 @@ class MainActivity : ComponentActivity() {
                         fontSize = 13.sp)
                 }
                 Text("走 OpenAI 兼容 /audio/speech；地址填基础地址" +
-                    "就行，完整地址也认。密钥加密保存、不回显；" +
+                    "就行，完整地址也认。密钥加密保存，点显示验证后可看；" +
                     "http 只许局域网且不能带密钥。",
                     color = SubInk, fontSize = 12.sp)
                 if (testResult.isNotEmpty()) Text(testResult,

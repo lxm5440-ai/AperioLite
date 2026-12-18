@@ -11,6 +11,11 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.material3.*
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.blur
@@ -225,13 +230,214 @@ internal fun CompactSwitch(checked: Boolean,
     }
 }
 
+
+/**
+ * 密钥查看门：显示/复制已存密钥前先过系统验证（指纹或锁屏
+ * 密码/图案）。指纹坏了也能走锁屏密码，系统弹窗自带入口。
+ * 手机没设任何锁屏时无从验证，直接放行并明说（设备本身没锁，
+ * 拦在这里没意义）。验证通过后 60 秒内同类操作不重复弹。
+ * 不加新库：用系统 BiometricPrompt（minSdk 28 正好支持）。
+ */
+internal object SecretGate {
+    @Volatile private var unlockedUntilMs = 0L
+
+    fun recentlyUnlocked(): Boolean =
+        System.currentTimeMillis() < unlockedUntilMs
+
+    /** onResult(是否放行, 给用户看的一句话或空)。 */
+    fun unlock(activity: android.app.Activity, what: String,
+               onResult: (Boolean, String) -> Unit) {
+        if (recentlyUnlocked()) { onResult(true, ""); return }
+        // 没设锁屏：BiometricManager 查得到就直接放行明说
+        if (android.os.Build.VERSION.SDK_INT >= 30) {
+            val bm = activity.getSystemService(
+                android.hardware.biometrics.BiometricManager::class.java)
+            val can = bm?.canAuthenticate(
+                android.hardware.biometrics.BiometricManager
+                    .Authenticators.BIOMETRIC_WEAK or
+                android.hardware.biometrics.BiometricManager
+                    .Authenticators.DEVICE_CREDENTIAL)
+            if (can == android.hardware.biometrics.BiometricManager
+                    .BIOMETRIC_ERROR_NONE_ENROLLED ||
+                can == android.hardware.biometrics.BiometricManager
+                    .BIOMETRIC_ERROR_NO_HARDWARE) {
+                unlockedUntilMs = System.currentTimeMillis() + 60_000
+                onResult(true,
+                    "手机没设锁屏密码，直接显示了；建议给手机设锁屏")
+                return
+            }
+        }
+        val prompt = android.hardware.biometrics.BiometricPrompt
+            .Builder(activity)
+            .setTitle("验证后查看" + what)
+            .setSubtitle("指纹或锁屏密码都可以")
+            .apply {
+                if (android.os.Build.VERSION.SDK_INT >= 30) {
+                    setAllowedAuthenticators(
+                        android.hardware.biometrics.BiometricManager
+                            .Authenticators.BIOMETRIC_WEAK or
+                        android.hardware.biometrics.BiometricManager
+                            .Authenticators.DEVICE_CREDENTIAL)
+                } else {
+                    @Suppress("DEPRECATION")
+                    setDeviceCredentialAllowed(true)
+                }
+            }.build()
+        prompt.authenticate(android.os.CancellationSignal(),
+            activity.mainExecutor,
+            object : android.hardware.biometrics.BiometricPrompt
+                .AuthenticationCallback() {
+                override fun onAuthenticationSucceeded(
+                    result: android.hardware.biometrics
+                        .BiometricPrompt.AuthenticationResult) {
+                    unlockedUntilMs =
+                        System.currentTimeMillis() + 60_000
+                    onResult(true, "")
+                }
+                override fun onAuthenticationError(
+                    errorCode: Int, errString: CharSequence) {
+                    // 没录指纹也没锁屏的老系统走这里：放行明说，
+                    // 其余（取消/失败）不放行
+                    if (errorCode == android.hardware.biometrics
+                            .BiometricPrompt
+                            .BIOMETRIC_ERROR_NO_DEVICE_CREDENTIAL ||
+                        errorCode == android.hardware.biometrics
+                            .BiometricPrompt
+                            .BIOMETRIC_ERROR_NO_BIOMETRICS) {
+                        unlockedUntilMs =
+                            System.currentTimeMillis() + 60_000
+                        onResult(true,
+                            "手机没设锁屏密码，直接显示了；" +
+                            "建议给手机设锁屏")
+                    } else {
+                        onResult(false, "没通过验证，未显示")
+                    }
+                }
+            })
+    }
+}
+
+internal fun findActivity(ctx: android.content.Context):
+        android.app.Activity? {
+    var c: android.content.Context? = ctx
+    while (c is android.content.ContextWrapper) {
+        if (c is android.app.Activity) return c
+        c = c.baseContext
+    }
+    return c as? android.app.Activity
+}
+
+/** 复制密钥：打敏感标记，系统剪贴板预览隐藏（Android 13+）。 */
+internal fun copySecretClip(ctx: android.content.Context,
+                            text: String, label: String) {
+    val clip = android.content.ClipData.newPlainText(label, text)
+    if (android.os.Build.VERSION.SDK_INT >= 33) {
+        clip.description.extras = android.os.PersistableBundle()
+            .apply {
+                putBoolean(android.content.ClipDescription
+                    .EXTRA_IS_SENSITIVE, true)
+            }
+    }
+    val cm = ctx.getSystemService(
+        android.content.Context.CLIPBOARD_SERVICE)
+        as android.content.ClipboardManager
+    cm.setPrimaryClip(clip)
+}
+
+/**
+ * 密钥栏右侧「显示/隐藏 + 复制」：统一入口，所有密钥/令牌/
+ * 密码/配对码栏共用。栏里没字但有已存值（storedValue）时，
+ * 验证后把已存值填回栏里显示；复制同理可直接复制已存值。
+ */
+@Composable
+internal fun SecretTrailingActions(
+    value: String, visible: Boolean,
+    onVisibleChange: (Boolean) -> Unit,
+    secretName: String,
+    onNotice: (String) -> Unit,
+    storedValue: () -> String = { "" },
+    onLoadStored: (String) -> Unit = {}
+) {
+    val ctx = LocalContext.current
+    fun withAuth(action: () -> Unit) {
+        val act = findActivity(ctx)
+        if (act == null) { onNotice("验证窗口打不开，未显示"); return }
+        SecretGate.unlock(act, secretName) { ok, msg ->
+            if (msg.isNotEmpty()) onNotice(msg)
+            if (ok) action()
+        }
+    }
+    Row(verticalAlignment = Alignment.CenterVertically) {
+        Text(if (visible) "隐藏" else "显示", color = Accent,
+            fontSize = 13.sp, maxLines = 1, softWrap = false,
+            modifier = Modifier.clickable {
+                if (visible) { onVisibleChange(false); return@clickable }
+                withAuth {
+                    if (value.isEmpty()) {
+                        val stored = storedValue()
+                        if (stored.isEmpty()) {
+                            onNotice(secretName + "还没填，没有可显示的")
+                            return@withAuth
+                        }
+                        onLoadStored(stored)
+                    }
+                    onVisibleChange(true)
+                }
+            }.padding(horizontal = 6.dp, vertical = 8.dp))
+        Text("复制", color = Accent,
+            fontSize = 13.sp, maxLines = 1, softWrap = false,
+            modifier = Modifier.clickable {
+                withAuth {
+                    val text = value.ifEmpty { storedValue() }
+                    if (text.isEmpty()) {
+                        onNotice(secretName + "还没填，没有可复制的")
+                    } else {
+                        copySecretClip(ctx, text, secretName)
+                        onNotice(secretName + "已复制" +
+                            "（预览隐藏）；用完记得清剪贴板")
+                    }
+                }
+            }.padding(horizontal = 6.dp, vertical = 8.dp))
+    }
+}
+
+/** 带显示/复制的密钥输入框（Outlined 形），全应用统一。 */
+@Composable
+internal fun SecretOutlinedTextField(
+    value: String, onValueChange: (String) -> Unit,
+    label: String, secretName: String,
+    onNotice: (String) -> Unit,
+    modifier: Modifier = Modifier,
+    shape: androidx.compose.ui.graphics.Shape =
+        RoundedCornerShape(16.dp),
+    storedValue: () -> String = { "" }
+) {
+    var visible by remember { mutableStateOf(false) }
+    OutlinedTextField(value, onValueChange,
+        label = { Text(label) },
+        singleLine = true,
+        visualTransformation = if (visible)
+            VisualTransformation.None
+            else PasswordVisualTransformation(),
+        trailingIcon = {
+            SecretTrailingActions(value, visible,
+                { visible = it }, secretName, onNotice,
+                storedValue, onValueChange)
+        },
+        modifier = modifier, shape = shape)
+}
+
 /** 紧凑输入框：小标签在上、矮框在下，比大号 OutlinedTextField 省一半高。 */
 @Composable
 internal fun CompactModelField(
     label: String, value: String, onValueChange: (String) -> Unit,
     modifier: Modifier = Modifier, password: Boolean = false,
-    placeholder: String = ""
+    placeholder: String = "",
+    secretName: String = "密钥",
+    onNotice: (String) -> Unit = {},
+    storedValue: () -> String = { "" }
 ) {
+    var secretVisible by remember { mutableStateOf(false) }
     Column(modifier, verticalArrangement = Arrangement.spacedBy(2.dp)) {
         Text(label, color = SubInk, fontSize = 11.sp)
         Box(
@@ -244,15 +450,23 @@ internal fun CompactModelField(
                 Text(placeholder, color = SubInk, fontSize = 13.sp,
                     maxLines = 1, overflow = TextOverflow.Ellipsis)
             }
-            BasicTextField(
-                value = value, onValueChange = onValueChange,
-                singleLine = true,
-                textStyle = TextStyle(color = Ink, fontSize = 14.sp),
-                cursorBrush = SolidColor(Accent),
-                visualTransformation = if (password)
-                    PasswordVisualTransformation()
-                    else VisualTransformation.None,
-                modifier = Modifier.fillMaxWidth())
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                BasicTextField(
+                    value = value, onValueChange = onValueChange,
+                    singleLine = true,
+                    textStyle = TextStyle(color = Ink, fontSize = 14.sp),
+                    cursorBrush = SolidColor(Accent),
+                    visualTransformation = if (password &&
+                        !secretVisible)
+                        PasswordVisualTransformation()
+                        else VisualTransformation.None,
+                    modifier = Modifier.weight(1f))
+                if (password) {
+                    SecretTrailingActions(value, secretVisible,
+                        { secretVisible = it }, secretName,
+                        onNotice, storedValue, onValueChange)
+                }
+            }
         }
     }
 }
