@@ -4,6 +4,9 @@
     <cache-path name="camera" path="camera/"/>
     <!-- 增量更新下载/合成好的新版包：交给系统安装器覆盖安装 -->
     <cache-path name="update" path="update/"/>
-    <!-- 打开/分享手机存储里的文件直达原文件 -->
-    <external-path name="storage" path="."/>
+    <!-- 打开/分享/安装手机存储里的文件：先复制一份到
+         cache/share 再共享副本，不再把整个外部存储
+         （external-path "."）都开给 FileProvider，
+         免得任一拿到授权的应用能顺路径读别的文件 -->
+    <cache-path name="share" path="share/"/>
 </paths>

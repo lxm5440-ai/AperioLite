@@ -59,6 +59,14 @@
             <action android:name="android.media.action.IMAGE_CAPTURE"/>
         </intent>
     </queries>
+    <!-- usesCleartextTraffic 保留 true 的取舍（评估过，收不干净）：
+         局域网设备互联/电脑中转走用户自填的内网 IP 明文 HTTP
+         （已加 HMAC 签名+时间窗防重放），Android 的
+         networkSecurityConfig 只能按域名放行、写不了内网 IP
+         网段，关掉会直接断掉设备互联；通用浏览器也要能开
+         用户主动访问的 http 页面。公网带密钥请求由应用层
+         HostGuard 强制 https（密钥不走明文），公网 MCP 也
+         强制 https，这两条不靠本开关兜底。 -->
     <application android:label="Aperio"
         android:icon="@mipmap/ic_launcher"
         android:roundIcon="@mipmap/ic_launcher_round"

@@ -128,8 +128,10 @@ object CapabilityScanner {
         val readyOther = mutableListOf<String>()
         val notReady = mutableListOf<String>()
         for (item in items) {
-            val name = item.name.replace(CAPABILITY_NEWLINE_RE, " ")
-                .take(40)
+            // 没换行不跑正则（上百项每发一句扫一遍）
+            val name = (if ('\n' in item.name || '\r' in item.name)
+                item.name.replace(CAPABILITY_NEWLINE_RE, " ")
+            else item.name).take(40)
             when {
                 item.ready && name.startsWith("工具·") -> readyTools++
                 item.ready -> readyOther += name

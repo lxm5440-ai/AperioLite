@@ -11,8 +11,8 @@ import org.json.JSONObject
  *   每次走模型都注入；
  * 3 自动记忆是事实/偏好参考，与限定词冲突时以限定词为准。
  * 不恢复角色卡扮演：限定词只管怎么做事、怎么回复，不演人设。
- * 用户可自由添加任意条（封顶防把上下文塞爆），预置条目可改
- * 可删可关、可恢复默认。
+ * 用户可自由添加任意条（封顶防把上下文塞爆）。
+ * 2026-12-18 用户定：不预置、清零自己加。
  */
 enum class QualifierScope(val label: String) {
     ALL("全部"), CHAT("聊天"), WORK("办事"),
@@ -100,61 +100,13 @@ object Qualifiers {
     fun normalize(text: String): String =
         text.lowercase().filter { it.isLetterOrDigit() }
 
-    /** 预置：用户已亲口定下的规矩，可改可删可关。
-     *  「除付款外不确认」与核心硬规矩同向，注入文案同时
-     *  明说限定词关不掉付款确认/安全拒绝。 */
-    fun presets(now: Long = 0L): List<Qualifier> = listOf(
-        Qualifier("preset-full-answer",
-            "说完整，不要只回几个字；一次说清现状、原因和下一步",
-            QualifierScope.ALL, QualifierImportance.MUST,
-            source = QualifierSource.PRESET,
-            presetKey = "full-answer", createdAt = now, updatedAt = now),
-        Qualifier("preset-chinese-gloss",
-            "用中文回复，英文术语第一次出现要解释中文意思",
-            QualifierScope.ALL, QualifierImportance.MUST,
-            source = QualifierSource.PRESET,
-            presetKey = "chinese-gloss", createdAt = now, updatedAt = now),
-        Qualifier("preset-direct-address",
-            "下载和地址给直达链接，并附可复制的纯文本地址，不要只让去应用商店搜",
-            QualifierScope.ALL, QualifierImportance.MUST,
-            source = QualifierSource.PRESET,
-            presetKey = "direct-address", createdAt = now, updatedAt = now),
-        Qualifier("preset-exact-counts",
-            "进度汇报给精确计数：已做、已有或不成立、故意不做、未做，不要含糊说差不多",
-            QualifierScope.WORK, QualifierImportance.MUST,
-            source = QualifierSource.PRESET,
-            presetKey = "exact-counts", createdAt = now, updatedAt = now),
-        Qualifier("preset-finish-before-build",
-            "先补完再构建：都加完优化完才构建，不半截交付、不突然说还差什么",
-            QualifierScope.BUILD, QualifierImportance.MUST,
-            source = QualifierSource.PRESET,
-            presetKey = "finish-before-build",
-            createdAt = now, updatedAt = now),
-        Qualifier("preset-stable-fast-strong",
-            "以稳、快、功能强为准；能直达就直达，不模拟一步步点界面",
-            QualifierScope.ALL, QualifierImportance.PREFER,
-            source = QualifierSource.PRESET,
-            presetKey = "stable-fast-strong",
-            createdAt = now, updatedAt = now),
-        Qualifier("preset-no-confirm-except-payment",
-            "除付款购买类外不确认、直接执行，语音也一样；付款购买和系统破坏仍按硬规矩",
-            QualifierScope.WORK, QualifierImportance.MUST,
-            source = QualifierSource.PRESET,
-            presetKey = "no-confirm-except-payment",
-            createdAt = now, updatedAt = now),
-        Qualifier("preset-think-three-steps",
-            "想一步想三步：提前想下游问题、备好退路、先验安装和验收路径",
-            QualifierScope.ALL, QualifierImportance.PREFER,
-            source = QualifierSource.PRESET,
-            presetKey = "think-three-steps",
-            createdAt = now, updatedAt = now),
-        Qualifier("preset-no-empty-shell",
-            "每个入口必须真能用，不做空架子；补不了就去掉并明说",
-            QualifierScope.BUILD, QualifierImportance.MUST,
-            source = QualifierSource.PRESET,
-            presetKey = "no-empty-shell",
-            createdAt = now, updatedAt = now)
-    )
+    /** 清掉旧预置条目（升级/导入时）：来源=预置或带
+     *  presetKey 的都清，用户自己加的原样保留。 */
+    fun withoutPresets(list: List<Qualifier>): List<Qualifier> =
+        list.filter {
+            it.source != QualifierSource.PRESET &&
+                it.presetKey.isBlank()
+        }
 
     /** 清洗清单：坏条目跳过、同文同范围去重留最新、封顶、
      *  编号撞车改号。一条坏不让整份陪葬。 */
@@ -215,21 +167,6 @@ object Qualifiers {
                 updatedAt = o.optLong("up"))
         }
         return cleanList(out)
-    }
-
-    /** 恢复预置：缺的补回、被改过的预置条目还原默认文案并
-     *  重新开启；用户自己加的原样保留。 */
-    fun restorePresets(
-        existing: List<Qualifier>, now: Long
-    ): List<Qualifier> {
-        val user = existing.filter { it.presetKey.isBlank() }
-        val restored = presets(now).map { p ->
-            val old = existing.firstOrNull {
-                it.presetKey == p.presetKey }
-            if (old == null) p
-            else p.copy(createdAt = old.createdAt, updatedAt = now)
-        }
-        return cleanList(restored + user)
     }
 
     private val buildHints = listOf(
@@ -306,7 +243,7 @@ object Qualifiers {
 
     /**
      * 解析「记住这条限定：…/加一条限定词…/删掉限定词X/
-     * 关掉限定词X/列出限定词/恢复默认限定词」。
+     * 关掉限定词X/列出限定词」；恢复默认只明说无预置。
      * 疑问句（怎么加限定词）和否定句（不要删掉限定词X）
      * 不误触发，返回 null 交回正常聊天/直达。
      */
@@ -554,12 +491,8 @@ object Qualifiers {
                             q.expiry.label + "] " + q.text
                     }.joinToString("\n"), false)
         }
-        is Command.Restore -> {
-            val restored = restorePresets(list, now)
-            Applied(restored,
-                "预置限定词已恢复默认（共 " + presets().size +
-                    " 条），你自己加的保留。现有 " +
-                    restored.size + " 条", true)
-        }
+        is Command.Restore -> Applied(list,
+            "限定词没有预置了，已清零由你自己加。现有 " +
+                list.size + " 条，未改动", false)
     }
 }

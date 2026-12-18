@@ -13,7 +13,6 @@ import android.net.Uri
 import android.os.Build
 import android.os.Looper
 import android.provider.Settings
-import androidx.core.content.FileProvider
 import com.xlm.aperiolite.core.ChannelPolicy
 import com.xlm.aperiolite.core.Plugin
 import com.xlm.aperiolite.core.PluginManifest
@@ -307,12 +306,14 @@ private fun appManagerTool() = Ap1Tool(
                             "允许后再说一次安装")
                 }
                 else -> {
-                    val uri = runCatching {
-                        FileProvider.getUriForFile(ctx,
-                            ctx.packageName + ".fileprovider", file)
-                    }.getOrNull()
+                    // FileProvider 不再开整个外部存储：APK 先
+                    // 复制到 cache/share 再交给安装器（上限放宽
+                    // 到 1.5GB、5 分钟，超限明说不假装）
+                    val uri = shareUriForFile(ctx, file,
+                        maxBytes = 1536L * 1024 * 1024,
+                        deadlineMs = 300_000)?.first
                     if (uri == null) ToolResult(false,
-                        "APK 文件共享失败，未安装")
+                        "APK 太大或复制失败，没法交给系统安装器，未安装")
                     else {
                         val intent = Intent(Intent.ACTION_VIEW)
                             .setDataAndType(uri,

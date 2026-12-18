@@ -13,8 +13,11 @@ import android.speech.RecognitionService
 import android.speech.RecognizerIntent
 import android.speech.SpeechRecognizer
 import android.speech.tts.TextToSpeech
+import android.media.MediaPlayer
+import com.xlm.aperiolite.core.AppExecutors
 import com.xlm.aperiolite.core.AppLog
 import com.xlm.aperiolite.core.Stop
+import com.xlm.aperiolite.data.CustomVoiceProfile
 import java.util.Locale
 import java.util.concurrent.atomic.AtomicInteger
 
@@ -167,6 +170,14 @@ class SentenceSpeaker(ctx: Context) {
         val gen: Int = 0
     )
     private val speaking = linkedMapOf<String, Utterance>()
+    // 用户自加在线声音：串行队列逐句合成播放，保序；
+    // 没选自定义声音时完全不走这里，系统声兜底不变
+    private val onlineExec = AppExecutors.newSerial("ap2-voice-online")
+    private val onlinePending = AtomicInteger(0)
+    @Volatile private var onlinePlayer: MediaPlayer? = null
+    @Volatile private var onlineLatch:
+        java.util.concurrent.CountDownLatch? = null
+    @Volatile private var lastCustomProblem: String = ""
     private val watchdogs = mutableMapOf<String, Runnable>()
     private val speakGen = AtomicInteger(0)
 
@@ -183,7 +194,8 @@ class SentenceSpeaker(ctx: Context) {
 
     fun isSpeaking(): Boolean = synchronized(speaking) {
         speaking.isNotEmpty()
-    } || synchronized(pending) { pending.isNotEmpty() }
+    } || synchronized(pending) { pending.isNotEmpty() } ||
+        onlinePending.get() > 0
 
     // 引擎懒初始化：打开应用不绑定 TTS（启动少一截等待），
     // 第一次真要播报/查状态时才建；stop() 不触发初始化。
@@ -402,8 +414,11 @@ class SentenceSpeaker(ctx: Context) {
         val round = SpokenTape.lastRound(
             System.currentTimeMillis())
         if (round.isEmpty()) return false
-        ensureTts()
-        if (failed || closed) return false
+        if (closed) return false
+        if (CustomVoiceClient.selected(appCtx) == null) {
+            ensureTts()
+            if (failed) return false
+        }
         Stop.reset()
         stop()
         round.forEach { speak(it) }
@@ -413,7 +428,14 @@ class SentenceSpeaker(ctx: Context) {
     /** 界面层可据此明说播报状态，不让用户对着哑巴开关猜。 */
     fun isReady(): Boolean = ready && !closed
     fun isFailed(): Boolean = failed || closed
-    fun statusText(): String { ensureTts(); return when {
+    fun statusText(): String {
+        val custom = CustomVoiceClient.selected(appCtx)
+        if (custom != null && !closed) return "自定义声音「" +
+            custom.name + "」" +
+            if (lastCustomProblem.isEmpty()) "可用"
+            else "上次失败：" + lastCustomProblem +
+                "（失败句已改用系统声音）"
+        ensureTts(); return when {
         closed -> "语音播报已关闭"
         failed -> "本机语音播报不可用（缺中文语音包或引擎失败），只看文字" +
             (if (droppedPending.get() > 0)
@@ -497,6 +519,13 @@ class SentenceSpeaker(ctx: Context) {
      * 就排队等就绪念，不假装已经出声。
      */
     fun previewVoice(): String {
+        val custom = CustomVoiceClient.selected(appCtx)
+        if (custom != null) {
+            Stop.reset(); stop()
+            speak("你好，我是小欧。以后就用这个声音跟你说话。")
+            return "正在用自定义声音「" + custom.name +
+                "」试听，接口慢会等几秒"
+        }
         ensureTts()
         if (failed) return "本机语音播报不可用，" +
             "缺中文语音包或引擎失败，试听不了"
@@ -557,9 +586,83 @@ class SentenceSpeaker(ctx: Context) {
     }
 
     private fun speak(s: String) {
-        ensureTts()
         val clean = cleanForSpeech(s)
         if (clean.isEmpty()) return
+        val custom = CustomVoiceClient.selected(appCtx)
+        if (custom != null) {
+            speakOnline(custom, clean)
+            return
+        }
+        speakSystem(clean)
+    }
+
+    /** 在线声音逐句：合成失败明说并回退系统声念这一句。 */
+    private fun speakOnline(
+        profile: CustomVoiceProfile, clean: String
+    ) {
+        if (closed) return
+        val gen = speakGen.get()
+        onlinePending.incrementAndGet()
+        runCatching {
+            onlineExec.execute {
+                try {
+                    if (closed || gen != speakGen.get() ||
+                        Stop.stopped) return@execute
+                    val sp = appCtx.getSharedPreferences(
+                        "lite", Context.MODE_PRIVATE)
+                    val rate = TtsVoiceSettings.rate(sp.getFloat(
+                        "ap1_tts_rate", TtsVoiceSettings.DEFAULT_RATE))
+                    val r = CustomVoiceClient.synthesizeSelected(
+                        appCtx, profile, clean, rate)
+                    if (closed || gen != speakGen.get() ||
+                        Stop.stopped) return@execute
+                    if (!r.ok) {
+                        lastCustomProblem = r.problem
+                        CustomVoiceNotice.show(r.problem +
+                            "，已改用系统声音念这一句")
+                        speakSystem(clean)
+                        return@execute
+                    }
+                    lastCustomProblem = ""
+                    val latch =
+                        java.util.concurrent.CountDownLatch(1)
+                    onlineLatch = latch
+                    val player = CustomVoiceClient.playBytes(
+                        appCtx, r.audio!!, currentVolume(),
+                        onStart = {
+                            SpokenTape.noteStarted(clean,
+                                System.currentTimeMillis())
+                        },
+                        onDone = {
+                            SpokenTape.noteEnded(clean,
+                                System.currentTimeMillis())
+                            latch.countDown()
+                        },
+                        onError = { err ->
+                            lastCustomProblem = err
+                            CustomVoiceNotice.show(err +
+                                "，已改用系统声音念这一句")
+                            if (gen == speakGen.get() &&
+                                !Stop.stopped) speakSystem(clean)
+                            latch.countDown()
+                        })
+                    onlinePlayer = player
+                    if (player == null) latch.countDown()
+                    // 播放上限按句长给足，卡住不堵死队列
+                    latch.await(
+                        (clean.length * 600L + 30_000L)
+                            .coerceAtMost(180_000L),
+                        java.util.concurrent.TimeUnit.MILLISECONDS)
+                    if (onlinePlayer === player) onlinePlayer = null
+                } finally {
+                    onlinePending.decrementAndGet()
+                }
+            }
+        }.onFailure { onlinePending.decrementAndGet() }
+    }
+
+    private fun speakSystem(clean: String) {
+        ensureTts()
         // 直读/排队/丢弃的判定在 pending 锁内一次定完，
         // 与就绪排空、失败清队列串行，不丢句不卡队；
         // 真正调用 TTS 在锁外
@@ -587,12 +690,12 @@ class SentenceSpeaker(ctx: Context) {
         .trim()
 
     fun feed(chunk: String) {
-        if (closed || failed || Stop.stopped) return
+        if (closed || Stop.stopped) return
         val gen = speakGen.get()
         // buf 拼接与切句在 stateLock 内，整句快照拿出来
         // 锁外再念：流式片段多线程喂进来不串句、不丢字
         val sentences = synchronized(stateLock) {
-            if (closed || failed) return
+            if (closed) return
             buf += chunk
             val (out, rest) = SentenceChunker.drain(buf, MAX_SENTENCE)
             buf = rest
@@ -631,6 +734,10 @@ class SentenceSpeaker(ctx: Context) {
             v
         }
         wds.forEach { mainHandler.removeCallbacks(it) }
+        try { onlinePlayer?.stop() } catch (_: Exception) { }
+        try { onlinePlayer?.release() } catch (_: Exception) { }
+        onlinePlayer = null
+        onlineLatch?.countDown()
         try { tts?.stop() } catch (_: Exception) { }
     }
 
@@ -653,6 +760,7 @@ class SentenceSpeaker(ctx: Context) {
         }
         unlistenStop()
         stop()
+        runCatching { onlineExec.shutdownNow() }
         engine?.let {
             runCatching { it.stop() }
             runCatching { it.shutdown() }

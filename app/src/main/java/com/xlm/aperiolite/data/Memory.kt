@@ -160,9 +160,24 @@ object AutoMemory {
         "现在", "今天", "我想", "我要", "有没有", "是不是", "的话"
     )
 
+    // 每发一句 relevant() 对每条记忆跑 keywords：正则和词表
+    // 提为常量，不逐条编译/新建（记忆几百条时是首字前开销）
+    private val latinWordRe = Regex("(?i)[a-z0-9]{2,}")
+    private val asksMemoryWords = listOf(
+        "记得", "记忆", "你了解我", "我是谁", "我的名字",
+        "我叫什么", "关于我", "怎么称呼我")
+    private val wantsAdviceWords = listOf(
+        "推荐", "吃什么", "喝什么", "选哪个", "哪个好", "适合我")
+    private val preferenceWords = listOf(
+        "喜欢", "不喜欢", "讨厌", "习惯", "过敏", "不吃", "偏好")
+    private val instructionWords = listOf(
+        "以后", "今后", "下次", "不要", "别再", "别用", "回复",
+        "回答", "叫我", "称呼", "每次", "总是", "默认", "必须",
+        "只能", "不许", "禁止", "记得", "千万别", "希望你")
+
     private fun keywords(s: String): Set<String> {
-        val latin = Regex("[a-z0-9]{2,}").findAll(s.lowercase())
-            .map { it.value }.toSet()
+        val latin = latinWordRe.findAll(s)
+            .map { it.value.lowercase() }.toSet()
         val cjk = s.filter { it in '\u4e00'..'\u9fa5' }
             .windowed(2).filter { it !in stopBigrams }.toSet()
         return latin + cjk
@@ -174,22 +189,18 @@ object AutoMemory {
      */
     fun relevant(query: String, memories: List<MemoryItem>, max: Int = 5): List<MemoryItem> {
         if (memories.isEmpty() || query.isBlank()) return emptyList()
-        val asksMemory = listOf(
-            "记得", "记忆", "你了解我", "我是谁", "我的名字", "我叫什么", "关于我", "怎么称呼我"
-        ).any { it in query }
+        val asksMemory = asksMemoryWords.any { it in query }
         if (asksMemory) {
             return memories.sortedByDescending { it.createdAt }.take(8)
         }
         val queryKeys = keywords(query)
         if (queryKeys.isEmpty()) return emptyList()
-        val wantsAdvice = listOf("推荐", "吃什么", "喝什么", "选哪个", "哪个好", "适合我")
-            .any { it in query }
+        val wantsAdvice = wantsAdviceWords.any { it in query }
         val need = if (queryKeys.size <= 3) 1 else 2
         return memories.map { item ->
             var score = keywords(item.text).intersect(queryKeys).size
-            if (wantsAdvice && listOf(
-                    "喜欢", "不喜欢", "讨厌", "习惯", "过敏", "不吃", "偏好"
-                ).any { it in item.text }
+            if (wantsAdvice &&
+                preferenceWords.any { it in item.text }
             ) score += 2
             item to score
         }.filter { it.second >= need }
@@ -203,9 +214,7 @@ object AutoMemory {
     /** 长期指令类记忆：以后/不要/回复风格/称呼等，每次都喂，不等关键词撞上。 */
     fun isInstruction(text: String): Boolean =
         !isImported(text) &&
-        listOf("以后", "今后", "下次", "不要", "别再", "别用", "回复", "回答",
-            "叫我", "称呼", "每次", "总是", "默认", "必须", "只能", "不许",
-            "禁止", "记得", "千万别", "希望你").any { it in text }
+        instructionWords.any { it in text }
 
     /**
      * 同槽位键：新说法替换旧说法，不并存喂模型（住址/名字/家人/生日等）。

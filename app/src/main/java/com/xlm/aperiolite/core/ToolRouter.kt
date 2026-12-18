@@ -190,6 +190,16 @@ object AutoToolRouter {
      * 逐段拼满才跳；带问号/疑问词/办事词/实时词、或稍长一点
      * 都不跳。调用方：resolve 出配对后先问它，true 就直接聊天。
      */
+    /**
+     * 单模型路的纯聊天判定：与跳过选工具同一套保守标准
+     * （整句只是问候/感谢/告别才算）。命中时请求不带整份
+     * tools 清单——上百个工具的说明+参数形状是首字前最大
+     * 的一块请求体，问候句带它纯属白等；办事/疑问/实时
+     * 信息一律不命中，照常带工具，不把真请求当闲聊吞掉。
+     */
+    fun pureChatSkipsTools(text: String): Boolean =
+        shouldSkipRouter(text)
+
     fun shouldSkipRouter(text: String): Boolean {
         val t = text.lowercase()
             .replace(SKIP_STRIP_RE, "")

@@ -3,9 +3,14 @@ package com.xlm.aperiolite.data
 import org.json.JSONObject
 
 /** 供应商预设（AP1 式图标网格）：只填地址和模型建议，绝不填密钥。
- * group: common 常用 / relay 中转；icon 是网格里的简字标记。 */
+ * group: common 常用 / relay 中转；icon 是网格里的简字标记。
+ * needsModelList=true 的预设模型名故意留空：这家模型名核实
+ * 不了/更新快，写死一个猜名只会让用户拿假名去撞接口；
+ * 界面引导填好密钥后拉模型列表选真实 ID（保存可先只存
+ * 地址+密钥，选好模型前明说不能聊天）。 */
 data class ModelPreset(val name: String, val baseUrl: String, val model: String,
-    val keyUrl: String = "", val group: String = "common", val icon: String = "")
+    val keyUrl: String = "", val group: String = "common", val icon: String = "",
+    val needsModelList: Boolean = false)
 
 object ModelPresets {
     val all = listOf(
@@ -21,13 +26,15 @@ object ModelPresets {
         // generateContent，不走 OpenAI 兼容 Bearer（见 GeminiNative）
         ModelPreset("Google Gemini",
             "https://generativelanguage.googleapis.com/v1beta",
-            "gemini-3.8-flash",
-            "https://aistudio.google.com/apikey", icon = "G"),
+            "",
+            "https://aistudio.google.com/apikey", icon = "G",
+            needsModelList = true),
         // Anthropic 原生通道：x-api-key + anthropic-version +
         // /v1/messages，不走 OpenAI 兼容 Bearer（见 AnthropicNative）
         ModelPreset("Anthropic Claude", "https://api.anthropic.com/v1",
-            "claude-sonnet-5-5",
-            "https://console.anthropic.com/settings/keys", icon = "C"),
+            "",
+            "https://console.anthropic.com/settings/keys", icon = "C",
+            needsModelList = true),
         ModelPreset("通义千问", "https://dashscope.aliyuncs.com/compatible-mode/v1",
             "qwen-plus", icon = "通"),
         ModelPreset("腾讯混元", "https://api.hunyuan.cloud.tencent.com/v1", "", icon = "腾"),

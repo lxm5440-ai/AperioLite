@@ -5,21 +5,40 @@ package com.xlm.aperiolite.data
  * 保留最近的连续一段（不跳段拼凑），最新一条单独超长就截头尾明说，
  * 同角色连发合并、开头不留没头没尾的助手回复，严格接口也不容易报错。
  */
+private val GENERATED_MEDIA_MARKER_RE =
+    Regex("\\[生成(图片|视频)：[^\\]]+\\]")
+
 fun historyForModel(list: List<Msg>, maxMsgs: Int = 400, maxChars: Int = 120_000): List<Msg> {
     if (maxMsgs <= 0 || maxChars <= 0) return emptyList()
+    // 一次倒扫同时取前导和最近 maxMsgs 条有效消息：以前全量
+    // filter 两遍（前导一遍、有效消息一遍）再 takeLast，对话
+    // 攒到几千条时每发一句都把整段历史扫两遍；倒扫凑满窗口
+    // 后只剩找前导的廉价角色/前缀检查，不再碰旧消息正文。
+    // 语义不变：窗口仍是「有效消息的最后 maxMsgs 条」，
+    // 前导仍取最后一条。
+    var preambleMsg: Msg? = null
+    val window = ArrayDeque<Msg>(minOf(maxMsgs, list.size))
+    for (i in list.indices.reversed()) {
+        val m = list[i]
+        if (preambleMsg == null && m.role == "system" &&
+            m.text.startsWith(ContextBudget.PREAMBLE_PREFIX))
+            preambleMsg = Msg("user", m.text)
+        if (window.size < maxMsgs && m.text.isNotBlank() &&
+            (m.role == "user" || m.role == "assistant"))
+            window.addFirst(m)
+        if (preambleMsg != null && window.size >= maxMsgs) break
+    }
     // 前导（上一段对话核心）永远优先保留，转换成用户引用发给模型，不被截断挤掉
-    val preamble = list.filter {
-        it.role == "system" && it.text.startsWith(ContextBudget.PREAMBLE_PREFIX)
-    }.takeLast(1).map { Msg("user", it.text) }
+    val preamble = listOfNotNull(preambleMsg)
     val preambleChars = preamble.sumOf { it.text.length }
-    val filtered = list.filter {
-        it.text.isNotBlank() && it.role in listOf("user", "assistant")
-    }.takeLast(maxMsgs).map { m ->
+    val filtered = window.map { m ->
         // 旧回复里把工具写成文字的假调用不能再喂回模型，否则它会照着续演；
         // 生成图片/视频的相册 URI 标记也剥掉，模型不需要也看不了本机地址。
         // 只清洗发给模型的历史，用户在界面里看到的原记录不动。
-        val noMarker = m.text.replace(
-            Regex("\\[生成(图片|视频)：[^\\]]+\\]"), "[已生成$1]")
+        // 没标记不扫正则（绝大多数消息没有生成标记）。
+        val noMarker = if ("[生成" in m.text)
+            m.text.replace(GENERATED_MEDIA_MARKER_RE, "[已生成$1]")
+        else m.text
         // 过程记录只给用户看：喂模型前剥掉时间和过程，不占上下文
         // 附件记录只给界面看，喂模型前剥掉（正文标记已说明带了什么）
         if (m.role == "assistant")
@@ -36,18 +55,20 @@ fun historyForModel(list: List<Msg>, maxMsgs: Int = 400, maxChars: Int = 120_000
             merged[merged.size - 1] = last.copy(text = last.text + "\n\n" + m.text)
         } else merged += m
     }
-    // 从最新往前装，装不下的旧消息整段舍掉，不跳过中间去捡更旧的
-    val picked = mutableListOf<Msg>()
+    // 从最新往前装，装不下的旧消息整段舍掉，不跳过中间去捡更旧的。
+    // ArrayDeque 头插 O(1)：以前 MutableList.add(0) 每装一条
+    // 整体后移，400 条窗口是平方级搬移。
+    val picked = ArrayDeque<Msg>()
     // 前导占的额度先扣掉，装不下时宁可少带旧消息也不丢前导
     var remaining = (maxChars - preambleChars).coerceAtLeast(0)
     for (m in merged.asReversed()) {
         when {
             m.text.length <= remaining -> {
-                picked.add(0, m)
+                picked.addFirst(m)
                 remaining -= m.text.length
             }
             picked.isEmpty() && remaining > 0 -> {
-                picked += m.copy(text = capText(m.text, remaining))
+                picked.addFirst(m.copy(text = capText(m.text, remaining)))
                 remaining = 0
             }
             else -> break
@@ -55,7 +76,8 @@ fun historyForModel(list: List<Msg>, maxMsgs: Int = 400, maxChars: Int = 120_000
     }
     // 开头是助手回复、后面还有用户消息时舍掉开头，免得严格接口拒收；
     // 只剩助手消息（续写场景）就保留
-    while (picked.size > 1 && picked.first().role == "assistant") picked.removeAt(0)
+    while (picked.size > 1 && picked.first().role == "assistant")
+        picked.removeFirst()
     return preamble + picked
 }
 
@@ -424,13 +446,10 @@ object FakeToolCallGuard {
     // 「直 达 执 行」拆字、失败标注。归一化时去掉全部空白和零宽
     // 字符再匹配；用户话里含「直达执行」也不整体放行——讨论这个
     // 标注时模型照样不许把标签写进正文冒充系统记录。
-    private val directLabel = Regex(
-        "[【\\[〔（(]直达执行(失败|有失败)?[^】\\]）)]{0,24}[】\\]）)]" +
-        "|直达执行(失败)?[·:：]")
     private val directLabelStrip = Regex(
         "[【\\[〔（(]\\s*直\\s*达\\s*执\\s*行\\s*(失败|有失败)?" +
         "\\s*[·:：|｜\\-—/、,，]?[^】\\]）)]*[】\\]）)]")
-    private val zeroWidth = Regex("[\\u200B-\\u200D\\uFEFF\\u2060]")
+    private val zeroWidth = Regex("[\u200B-\u200D\uFEFF\u2060]")
     // 模型曾把核心工具误说成「服务端本轮只给 4 个」，又把其余
     // 插件工具说成不在会话/中转接口里、调不了。实际 tools 参数
     // 给的是核心+已启用插件同一份清单；这类假分层正文要拦，
@@ -458,7 +477,23 @@ object FakeToolCallGuard {
             "接口清单[^。！？\\n]{0,30}(没有|没|无)[^。！？\\n]{0,16}" +
             "(生图|生成图片|生视频|生成视频|视频生成)")
 
+    // 子串预检：假说法正则的每个分支都必须含下列词之一，
+    // 一个都不含就不用跑 findAll。历史清洗每条助手消息都要
+    // 过这几道检查，正常回复绝大多数在这里就短路。
+    private fun anyIn(text: String, words: Array<String>): Boolean {
+        for (w in words) if (w in text) return true
+        return false
+    }
+
+    private val falseMediaTriggers = arrayOf(
+        "生图", "生成图片", "图片生成", "生视频", "生成视频",
+        "视频生成", "接口清单")
+    private val falseToolTriggers = arrayOf(
+        "只有", "仅有", "只能调用", "能真正调用", "其余",
+        "其他", "剩下", "插件")
+
     fun hasFalseMediaScope(text: String): Boolean =
+        anyIn(text, falseMediaTriggers) &&
         falseMediaScope.findAll(text).any { m ->
             val before = text.substring(
                 maxOf(0, m.range.first - 12), m.range.first)
@@ -469,13 +504,14 @@ object FakeToolCallGuard {
 
     fun hasFalseToolScope(text: String): Boolean =
         hasFalseMediaScope(text) ||
+        (anyIn(text, falseToolTriggers) &&
         falseToolScope.findAll(text).any { m ->
             val before = text.substring(
                 maxOf(0, m.range.first - 12), m.range.first)
             // 「不是只有 4 个」是在纠正假说法，不拦
             listOf("不是", "并非", "不止", "不只有", "并非只有")
                 .none { it in before }
-        }
+        })
 
     fun replacementFor(text: String): String = when {
         hasFalseMediaScope(text) -> falseMediaScopeReplacement
@@ -483,12 +519,62 @@ object FakeToolCallGuard {
         else -> replacement
     }
 
-    /** 去零宽+全部空白后的紧凑形，只用于认仿冒标注。 */
-    private fun compact(text: String): String =
-        text.replace(zeroWidth, "").replace(Regex("\\s+"), "")
-
-    fun hasDirectLabel(text: String): Boolean =
-        directLabel.containsMatchIn(compact(text))
+    /**
+     * 认仿冒直达标注：与旧「去零宽+全部空白再跑 directLabel
+     * 正则」同义，但逐字扫描不拼整段紧凑串。流式每攒 32 字
+     * 和历史每条助手消息都要查一遍，以前每次都对全文做两遍
+     * 正则替换再匹配，长回复/长历史白吃 CPU。空白/零宽可以
+     * 插在标注任意字之间（「直 达 执 行」变体照认）。
+     */
+    fun hasDirectLabel(text: String): Boolean {
+        fun skipWs(i: Int): Int {
+            var j = i
+            while (j < text.length &&
+                (text[j].isWhitespace() ||
+                    text[j] in "\u200B\u200C\u200D\uFEFF\u2060")) j++
+            return j
+        }
+        // 从 i 起（跳空白/零宽）逐字对 word，成功返回结束下标
+        fun matchWord(i: Int, word: String): Int? {
+            var j = i
+            for (c in word) {
+                j = skipWs(j)
+                if (j >= text.length || text[j] != c) return null
+                j++
+            }
+            return j
+        }
+        var i = text.indexOf('直')
+        while (i >= 0) {
+            val after = matchWord(i, "直达执行")
+            if (after != null) {
+                // 冒号形：直达执行（失败）?[·:：]
+                val colonAt = matchWord(after, "失败")
+                    ?.let { skipWs(it) } ?: skipWs(after)
+                if (colonAt < text.length &&
+                    text[colonAt] in "·:：") return true
+                // 括号形：[【[〔（(]直达执行（有失败|失败）?
+                // 24 字内有闭括号
+                var p = i - 1
+                while (p >= 0 && (text[p].isWhitespace() ||
+                        text[p] in "\u200B\u200C\u200D\uFEFF\u2060")) p--
+                if (p >= 0 && text[p] in "【[〔（(") {
+                    var body = matchWord(after, "有失败")
+                        ?: matchWord(after, "失败") ?: after
+                    var count = 0
+                    while (body < text.length && count <= 24) {
+                        val c = text[body]
+                        if (c.isWhitespace() ||
+                            c in "\u200B\u200C\u200D\uFEFF\u2060") { body++; continue }
+                        if (c in "】]）)") return true
+                        count++; body++
+                    }
+                }
+            }
+            i = text.indexOf('直', i + 1)
+        }
+        return false
+    }
 
     /** 剥掉正文里的直达标注（含变体），其余原文保留。 */
     fun stripDirectLabels(text: String): String =
@@ -552,8 +638,32 @@ object FakeToolCallGuard {
         "画", "来个", "来一张")
 
     /** 正文里有没有「已办成」式声称（逐个匹配核上下文）。 */
+    // fakeClaim 每个分支必含其一：已/好了/完了/成功/搞定类/
+    // 生成/完毕/完成/都删类/删光类。都不含直接放行不跑正则。
+    private val claimTriggers = arrayOf(
+        "已", "好了", "完了", "成功", "搞定", "办好", "弄好",
+        "处理好", "办完", "弄完", "处理完", "生成", "完毕",
+        "完成", "都删", "都清理", "都清除", "都打开", "都关",
+        "全删", "全部删", "全部清理", "全部清除", "全部打开",
+        "全部关", "删光", "删干净", "清理光", "清理干净")
+
+    private val textualTriggers = arrayOf(
+        "<tool_call", "\"tool_calls\"", "\"name\"")
+    private val fakeIntentTriggers = arrayOf(
+        "使用", "正在", "马上调用", "我来", "我将")
+    // sanitizeAssistantHistory 全部分支的触发词并集
+    private val sanitizeTriggers = arrayOf(
+        "直", "工具", "请稍等") + textualTriggers +
+        falseMediaTriggers + falseToolTriggers +
+        claimTriggers + fakeIntentTriggers
+    private val stopTailRe = Regex("\\n?（已停止）\\s*$")
+    private val mergeTailRe =
+        Regex("\\n?（你中途补充，已合并处理）\\s*$")
+    private val blankLinesRe = Regex("\n{3,}")
+
     fun containsCompletionClaim(text: String, userText: String = ""):
     Boolean {
+        if (!anyIn(text, claimTriggers)) return false
         val u = userText.trim()
         // 问词义/翻译/解释时复述完成式是正常回答
         if (listOf("什么意思", "翻译", "怎么读", "解释一下这句",
@@ -612,13 +722,17 @@ object FakeToolCallGuard {
         if (listOf("工具", "功能", "能力").any { it in u} &&
             listOf("什么", "哪些", "清单", "能做", "原理", "怎么",
             "例子", "区别").any { it in u}) return false
-        if (toolMarker.containsMatchIn(text) ||
-            textualCall.containsMatchIn(text)) return true
+        // 子串预检后再跑正则：toolMarker 必含「工具」，
+        // textualCall 必含 <tool_call/"tool_calls"/"name"
+        if (("工具" in text && toolMarker.containsMatchIn(text)) ||
+            (anyIn(text, textualTriggers) &&
+                textualCall.containsMatchIn(text))) return true
         // 老实交代办不了的不是假调用
         if (listOf("不能调用工具", "无法调用工具", "没有真正调用",
             "办不了", "纯聊天模型").any { it in text}) return false
-        return fakeIntent.containsMatchIn(text) &&
-            ("工具" in text || "请稍等" in text)
+        return ("工具" in text || "请稍等" in text) &&
+            anyIn(text, fakeIntentTriggers) &&
+            fakeIntent.containsMatchIn(text)
     }
 
     /** 模型整条只回系统停止标记：不是正常回答（真停止由系统写，不经模型）。 */
@@ -633,33 +747,52 @@ object FakeToolCallGuard {
         // 真机截图：问在吗/??/? 全回已停止、过程却显示回复生成完成）。
         // 整条只有停止标记换中性说法；半截回复只剥尾巴标记留正文。
         if (isStopOnlyReply(text)) return "（上一条没有回复完。）"
-        val noStopMark = text
-            .replace(Regex("\\n?（已停止）\\s*$"), "")
-            .replace(Regex("\\n?（你中途补充，已合并处理）\\s*$"), "")
-            .trim()
+        // 快路：假标注/假清单/假完成/假范围的触发词一个都不含、
+        // 也没零宽字符，整条就是正常回复，原样（去首尾空白）
+        // 返回。以前每条历史都要跑十几组全文正则+逐行扫描，
+        // 400 条窗口每发一句全量重跑，是首字前真开销之一。
+        if (!anyIn(text, sanitizeTriggers) &&
+            text.none { it in "\u200B\u200C\u200D\uFEFF\u2060" })
+            return text.trim()
+        val noStopMark = if ("（已停止）" in text ||
+            "（你中途补充" in text) text
+            .replace(stopTailRe, "")
+            .replace(mergeTailRe, "")
+            .trim() else text.trim()
         if (noStopMark != text.trim()) return sanitizeAssistantHistory(noStopMark)
         // 真直达结果的标注也剥掉再喂模型：标注格式留在历史里，
         // 模型会照着仿冒假报完成。剥标注保留正文；但无来源的
         // 「已删除 N 个」式正文降级未核实，不替它担保（真结果
         // 正文不毁，只加未核实前缀）；假形状整条替换。
         val hadLabel = hasDirectLabel(text)
-        val noLabel = stripDirectLabels(text).trim()
+        // 没标注也没零宽就不跑剥标注的两遍正则替换
+        val noLabel = if (hadLabel ||
+            text.any { it in "\u200B\u200C\u200D\uFEFF\u2060" })
+            stripDirectLabels(text).trim() else text.trim()
         if (hasFalseToolScope(noLabel))
             return "（上一条关于工具范围的说法不准确，已纠正：" +
                 "核心和插件工具都在同一份清单里，支持工具的模型" +
                 "都能真调用；具体数量以本机能力清单为准。）"
-        val lines = noLabel.lines()
-        val markerLines = lines.count { toolMarker.containsMatchIn(it)}
-        if (markerLines >= 2) {
-            val kept = lines.filterNot { toolMarker.containsMatchIn(it)}
-            .joinToString("\n").replace(Regex("\n{3,}"), "\n\n").trim()
-            return kept.ifBlank {
-                "（上一条只是工具清单文字，没有真正调用工具。）"
+        if ("工具" in noLabel) {
+            val lines = noLabel.lines()
+            val markerLines = lines.count {
+                toolMarker.containsMatchIn(it) }
+            if (markerLines >= 2) {
+                val kept = lines.filterNot {
+                    toolMarker.containsMatchIn(it) }
+                    .joinToString("\n")
+                    .replace(blankLinesRe, "\n\n").trim()
+                return kept.ifBlank {
+                    "（上一条只是工具清单文字，没有真正调用工具。）"
+                }
             }
         }
-        if (textualCall.containsMatchIn(noLabel) ||
-            (toolMarker.containsMatchIn(noLabel) &&
-            fakeIntent.containsMatchIn(noLabel)))
+        if ((anyIn(noLabel, textualTriggers) &&
+                textualCall.containsMatchIn(noLabel)) ||
+            ("工具" in noLabel &&
+                toolMarker.containsMatchIn(noLabel) &&
+                anyIn(noLabel, fakeIntentTriggers) &&
+                fakeIntent.containsMatchIn(noLabel)))
         return "（上一条只是把工具写成文字，没有真正调用，也没有拿到结果。）"
         if (containsCompletionClaim(noLabel) &&
             claimDetail.containsMatchIn(noLabel)) {

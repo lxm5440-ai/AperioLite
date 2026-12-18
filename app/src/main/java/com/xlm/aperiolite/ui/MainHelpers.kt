@@ -22,6 +22,7 @@ internal val AccentLight = Color(0xFF8FC7F2)
 internal val BusyAmber = Color(0xFFFFC46B)
 internal val Coral = Color(0xFFFF7A6B)
 internal val PinkCard = Color(0xFFFFE3EC)
+
 /** 电脑快捷键：cap 是 capabilities 里要有的能力，kind/text 是协议命令。
  *  免确认直接发（用户已定），危险类由电脑端协议层拦截。 */
 internal data class PcShortcut(val label: String, val cap: String,

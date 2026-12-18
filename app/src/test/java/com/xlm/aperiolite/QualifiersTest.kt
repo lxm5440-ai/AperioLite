@@ -31,29 +31,22 @@ importance = imp, expiry = expiry, enabled = enabled,
 source = source, presetKey = presetKey,
 createdAt = createdAt, updatedAt = createdAt)
 
-@Test fun presetsSeededNineAndRestorable() {
-val presets = Qualifiers.presets(5_000L)
-assertEquals(9, presets.size)
-assertTrue(presets.all { it.enabled &&
-it.source == QualifierSource.PRESET})
-// 用户删了两条、改了一条、关了一条，再自己加一条
+@Test fun presetsClearedUserKept() {
+// 升级清零：来源=预置/带 presetKey 的清掉，自己加的保留
 val mine = q("回复先给结论", createdAt = 9_000L)
-var list = presets.drop(2).mapIndexed { i, p ->
-when (i) {
-0 -> p.copy(text = "我改过的说法")
-1 -> p.copy(enabled = false)
-else -> p
-}
-} + mine
-list = Qualifiers.restorePresets(list, 10_000L)
-assertEquals(10, list.size)
-assertTrue(list.any { it.id == mine.id &&
-it.text == "回复先给结论"})
-val restored = list.filter {
-it.source == QualifierSource.PRESET}
-assertEquals(9, restored.size)
-assertTrue(restored.all { it.enabled})
-assertTrue(restored.none { it.text == "我改过的说法"})
+val imported = q("导入的规矩", createdAt = 9_500L,
+source = QualifierSource.IMPORTED)
+val old = listOf(
+q("旧预置一", source = QualifierSource.PRESET,
+presetKey = "full-answer"),
+q("改过文案的旧预置", source = QualifierSource.USER,
+presetKey = "chinese-gloss"),
+mine, imported)
+val kept = Qualifiers.withoutPresets(old)
+assertEquals(listOf(mine.id, imported.id), kept.map { it.id })
+// 新装默认空：空清单不注入
+assertEquals("", Qualifiers.hintForModel(
+emptyList(), QualifierScope.CHAT, "你好"))
 }
 
 @Test fun scopeFilterMustFirstAndBuildInChat() {
@@ -126,10 +119,10 @@ listOf(long), QualifierScope.CHAT, "你好").isNotEmpty())
 }
 
 @Test fun encodeDecodeRoundTripAndBadData() {
-val list = Qualifiers.presets(7_000L) + q(
+val list = listOf(q(
 "我加的规矩", QualifierScope.VOICE,
 QualifierImportance.MUST, enabled = false,
-createdAt = 8_000L, expiry = QualifierExpiry.SESSION)
+createdAt = 8_000L, expiry = QualifierExpiry.SESSION))
 val back = Qualifiers.decode(Qualifiers.encode(list))
 assertEquals(list.size, back.size)
 list.zip(back).forEach { (a, b) ->
@@ -162,12 +155,17 @@ assertEquals(1, dup.size)
 @Test fun backupImportDowngradeEquivalent() {
 // 与 Data.importBackup 同一套变换：导入关着+标来源，
 // 用户在记忆界面开启后才注入
-val exported = Qualifiers.encode(
-Qualifiers.presets(7_000L) + q("我加的规矩"))
-val imported = Qualifiers.decode(exported).map {
+val exported = Qualifiers.encode(listOf(
+q("旧预置", source = QualifierSource.PRESET,
+presetKey = "full-answer"),
+q("我加的规矩")))
+// 与 Data.importBackup 同变换：先清预置，再关着+标导入
+val imported = Qualifiers.withoutPresets(
+Qualifiers.decode(exported)).map {
 it.copy(enabled = false, source = QualifierSource.IMPORTED)
 }
-assertEquals(10, imported.size)
+assertEquals(1, imported.size)
+assertEquals("我加的规矩", imported[0].text)
 assertTrue(imported.all {!it.enabled &&
 it.source == QualifierSource.IMPORTED})
 assertEquals("", Qualifiers.hintForModel(
@@ -221,7 +219,7 @@ assertTrue(over.message.contains("满"))
 
 @Test fun spokenAddDeleteToggle() {
 val now = 30_000L
-var list = Qualifiers.presets(now)
+var list = emptyList<Qualifier>()
 val add = Qualifiers.parseCommand(
 "记住这条限定：回复先给结论，再说原因")
 assertTrue(add is Qualifiers.Command.Add)
@@ -229,7 +227,7 @@ var applied = Qualifiers.applyCommand(list, add!!, now)
 assertTrue(applied.changed)
 assertTrue(applied.message.contains("限定词已添加"))
 list = applied.list
-assertEquals(10, list.size)
+assertEquals(1, list.size)
 
 val add2 = Qualifiers.parseCommand(
 "加一条限定词 不要用表格")
@@ -258,17 +256,17 @@ assertTrue(applied.list.first {
 it.text.contains("先给结论")}.enabled)
 list = applied.list
 
-// 列出与恢复
+// 列出；恢复默认明说无预置、不改动
 val listed = Qualifiers.applyCommand(list,
 Qualifiers.parseCommand("列出限定词")!!, now)
 assertFalse(listed.changed)
 assertTrue(listed.message.contains("限定词共"))
 val restored = Qualifiers.applyCommand(
-list.drop(3),
+list,
 Qualifiers.parseCommand("恢复默认限定词")!!, now)
-assertTrue(restored.changed)
-assertEquals(9, restored.list.count {
-it.source == QualifierSource.PRESET})
+assertFalse(restored.changed)
+assertEquals(list.size, restored.list.size)
+assertTrue(restored.message.contains("没有预置"))
 }
 
 @Test fun spokenAmbiguousAndNotFound() {
