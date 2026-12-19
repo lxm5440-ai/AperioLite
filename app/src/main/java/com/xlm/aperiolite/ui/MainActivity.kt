@@ -1030,7 +1030,9 @@ class MainActivity : ComponentActivity() {
         var thinking by mutableStateOf(store.thinkingLevel)
         var showTopMenu by mutableStateOf(false)
         var useLocal by mutableStateOf(store.useLocalModel)
-        var useMuse by mutableStateOf(store.useMuseModel)
+        // Muse 网页内嵌入口已去掉（直控替代）：旧版停在网页模式的
+        // 升级后强制回普通模型，不再读 useMuseModel
+        var useMuse by mutableStateOf(false)
         // 对话页顶部一键切 Muse 网页：记住切入前是不是本地模型，
         // 切回时原样恢复。网页直接嵌在对话界面，不走 GitHub 中转，
         // 登录一次记住（与 Muse 网页入口共用登录状态）
@@ -1272,7 +1274,7 @@ class MainActivity : ComponentActivity() {
             base = store.baseUrl; key = store.apiKey
             model = store.model; voiceModel = store.voiceModel
             thinking = store.thinkingLevel
-            useLocal = store.useLocalModel; useMuse = store.useMuseModel
+            useLocal = store.useLocalModel; useMuse = false; store.useMuseModel = false
             localName = store.localModelName
             modelTestResult = ""; modelList = emptyList(); modelContexts = emptyMap(); showModelListWindow = false
             modelListQuery = ""
@@ -1302,16 +1304,8 @@ class MainActivity : ComponentActivity() {
         // 网页直接显示在对话界面，不扫码、不配对、不走 GitHub 中转；
         // 第一次在网页里登录一次，之后记住不用每次登
         fun switchToMuseChat() {
-            if (callActive) { notice = "通话中，先挂断再切 Muse 网页"; return }
-            if (busy) { notice = "正忙着，先点停止再切换"; return }
-            if (useMuse) return
-            museReturnLocal = useLocal
-            store.useMuseModel = true; store.useLocalModel = false
-            useMuse = true; useLocal = false
-            zone = "chat"; openWorkId = null
-            showSettings = false; peerChat = null
-            notice = "已切到 Muse 网页，直接在下面聊；" +
-                "登录一次会记住，点顶部胶囊切回普通模型"
+            // 入口已去掉：Muse 改走直控指令，不再内嵌网页
+            notice = "Muse 网页入口已去掉，直接跟 Muse 说，它会直控 AP 执行"
         }
 
         // 切回普通模型：切入前用本地模型就回本地，否则回当前云端配置
@@ -6863,7 +6857,7 @@ class MainActivity : ComponentActivity() {
                     horizontalArrangement = Arrangement.spacedBy(6.dp),
                     verticalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
-                    for (chip in listOf("唤醒说话", "圈选翻译/搜索", "Muse 网页",
+                    for (chip in listOf("唤醒说话", "圈选翻译/搜索", "Muse 直控",
                         "设备空间", "桌面小组件", "代码插件", "密钥本机加密")) {
                         Box(
                             Modifier.clip(RoundedCornerShape(999.dp))
@@ -9538,29 +9532,11 @@ class MainActivity : ComponentActivity() {
                                         }
                                     }
                                     }
-                                    // 设备空间 Muse 入口改走 Muse 网页浏览器
-                                    // （独立登录状态，登一次记住）；中转配对/
-                                    // 同步/局域网/任务队列保持不变
-                                    Button(onClick = {
-                                        runCatching {
-                                            startActivity(
-                                                android.content.Intent(
-                                                    this@MainActivity,
-                                                    MuseBrowserActivity::class.java))
-                                        }.onFailure {
-                                            notice = "Muse 网页打不开"
-                                        }
-                                    },
-                                        colors = ButtonDefaults.buttonColors(
-                                            containerColor = Accent),
-                                        shape = RoundedCornerShape(999.dp),
-                                        modifier = Modifier.fillMaxWidth()
-                                            .heightIn(min = 48.dp),
-                                        contentPadding = PaddingValues(
-                                            horizontal = 8.dp, vertical = 6.dp)) {
-                                        Text("打开 Muse 网页 ›", fontSize = 15.sp,
-                                            fontWeight = FontWeight.Bold)
-                                    }
+                                    // Muse 网页入口已去掉：直控替代，
+                                    // 配对后 Muse 发指令 AP 直接执行回执
+                                    Text("直控已启用：直接跟 Muse 说要办的事，" +
+                                        "它发指令 AP 执行并回执，不用打开网页、不用填 API",
+                                        color = SubInk, fontSize = 13.sp)
                                     museModeRow()
                                     museCloud()
                                     museLanTask()
@@ -10465,8 +10441,6 @@ class MainActivity : ComponentActivity() {
                 val selProvider = when {
                     // 点了 Muse 胶囊就切到 Muse 卡片，哪怕当前还没在用 Muse；
                     // 之前只认 useMuse 时的 Muse，普通模型下点它等于没点
-                    topProvider == "Muse" -> "Muse"
-                    useMuse && topProvider.isEmpty() -> "Muse"
                     topProvider in providerNames -> topProvider
                     else -> ModelPresets.providerOf(profileName, base)
                         .takeIf { it in providerNames }
@@ -10510,20 +10484,6 @@ class MainActivity : ComponentActivity() {
                                 Modifier.horizontalScroll(rememberScrollState()),
                                 horizontalArrangement = Arrangement.spacedBy(8.dp)
                             ) {
-                                val museSel = selProvider == "Muse"
-                                Box(
-                                    Modifier.clip(RoundedCornerShape(14.dp))
-                                        .background(if (museSel) Color(0xFFEAF3FF)
-                                            else Color.White)
-                                        .border(1.dp, if (museSel) Accent
-                                            else AccentLight, RoundedCornerShape(14.dp))
-                                        .semantics {
-                                            contentDescription = "选择 Muse"
-                                        }
-                                        .clickable { topProvider = "Muse" }
-                                        .padding(horizontal = 14.dp,
-                                            vertical = 10.dp)
-                                ) { Text("Muse", color = Ink, fontSize = 15.sp) }
                                 providerNames.forEach { prov ->
                                     val sel = prov == selProvider
                                     Box(
@@ -10548,39 +10508,7 @@ class MainActivity : ComponentActivity() {
                             }
                             // 选模型弹窗：模型卡片
                             val modelMenuCards: @Composable ColumnScope.() -> Unit = {
-                            if (selProvider == "Muse") {
-                                Column(
-                                    Modifier.fillMaxWidth()
-                                        .clip(RoundedCornerShape(18.dp))
-                                        .background(Color(0xFFEAF3FF))
-                                        .border(if (useMuse) 2.dp else 1.dp,
-                                            Accent, RoundedCornerShape(18.dp))
-                                        .clickable {
-                                            // 与对话页顶部胶囊同一入口：
-                                            // 直接切到内嵌 Muse 网页，
-                                            // 不扫码、不走中转
-                                            showTopMenu = false
-                                            if (useMuse) {
-                                                notice = "已在 Muse 对话，" +
-                                                    "点对话页顶部胶囊切回普通模型"
-                                            } else switchToMuseChat()
-                                        }.padding(16.dp),
-                                    verticalArrangement = Arrangement.spacedBy(6.dp)
-                                ) {
-                                    Row(verticalAlignment =
-                                        Alignment.CenterVertically) {
-                                        Text("Muse", color = Ink, fontSize = 17.sp,
-                                            fontWeight = FontWeight.Bold,
-                                            modifier = Modifier.weight(1f))
-                                        if (useMuse) Text("✓", color = Accent,
-                                            fontSize = 18.sp,
-                                            fontWeight = FontWeight.Bold)
-                                    }
-                                    Text("网页版直接嵌在对话界面 · " +
-                                        "登录一次记住，不用填 API",
-                                        color = SubInk, fontSize = 13.sp)
-                                }
-                            } else {
+                            run {
                                 FlowRow(
                                     horizontalArrangement =
                                         Arrangement.spacedBy(10.dp),
@@ -16222,60 +16150,11 @@ class MainActivity : ComponentActivity() {
                     // 通话中收起第二行腾地方给对话，挂断自动回来
                     if (!showSettings && !callActive) {
                         Spacer(Modifier.height(4.dp))
-                        // 第二行左 Muse 网页一键切换、右聊天/工作小胶囊：
-                        // 对话页顶部直接切入内嵌 Muse 网页，不用跑设备空间、
-                        // 不扫码不走中转；已在 Muse 时点它切回普通模型
+                        // 第二行只剩聊天/工作小胶囊（Muse 网页入口已去掉，
+                        // Muse 改走直控指令）
                         Row(Modifier.fillMaxWidth(),
                             verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.SpaceBetween) {
-                            Box(
-                                Modifier.weight(1f, fill = false)
-                                    .shadow(4.dp, RoundedCornerShape(999.dp))
-                                    .clip(RoundedCornerShape(999.dp))
-                                    .background(if (useMuse)
-                                        Brush.horizontalGradient(
-                                            listOf(AccentLight, Accent))
-                                        else Brush.horizontalGradient(listOf(
-                                            Color.White.copy(alpha = 0.88f),
-                                            Color.White.copy(alpha = 0.88f))))
-                                    .border(1.dp,
-                                        if (useMuse)
-                                            Color.White.copy(alpha = 0.9f)
-                                        else AccentLight,
-                                        RoundedCornerShape(999.dp))
-                                    .semantics {
-                                        contentDescription = if (useMuse)
-                                            "切回普通模型"
-                                            else "切到 Muse 网页"
-                                    }
-                                    .clickable {
-                                        if (useMuse) switchBackFromMuse()
-                                        else switchToMuseChat()
-                                    }.padding(horizontal = 14.dp,
-                                        vertical = 6.dp),
-                                contentAlignment = Alignment.Center
-                            ) {
-                                Row(verticalAlignment =
-                                    Alignment.CenterVertically) {
-                                    Box(Modifier.size(8.dp)
-                                        .clip(CircleShape)
-                                        .background(if (useMuse)
-                                            Color.White
-                                            else Color(0xFF58C98B)))
-                                    Spacer(Modifier.width(6.dp))
-                                    Text(if (useMuse)
-                                        "☁ Muse 中 · 回普通"
-                                        else "☁ 切到 Muse 网页",
-                                        color = if (useMuse) Color.White
-                                            else Ink,
-                                        fontSize = 13.sp,
-                                        fontWeight = FontWeight.Bold,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis,
-                                        modifier = Modifier.weight(1f, fill = false))
-                                }
-                            }
-                            Spacer(Modifier.width(8.dp))
+                            horizontalArrangement = Arrangement.End) {
                             Box(
                                 Modifier.shadow(4.dp, RoundedCornerShape(999.dp))
                                     .clip(RoundedCornerShape(999.dp))
