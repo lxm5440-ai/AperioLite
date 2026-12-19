@@ -772,6 +772,7 @@ class MainActivity : ComponentActivity() {
         var museRelayRepo by mutableStateOf(store.museRelayRepo)
         var museRelayBusy by mutableStateOf(false)
         var showPairQr by mutableStateOf(false)
+        var musePairText by mutableStateOf("")
         // Muse/电脑专用对话页：平常不显示在列表，只从设备空间对应卡片点开
         var peerChat by mutableStateOf<String?>(null) // "muse" / "pc"
         var peerInput by mutableStateOf("")
@@ -788,10 +789,10 @@ class MainActivity : ComponentActivity() {
         fun peerStatus(kind: String): Pair<Boolean, String> =
             if (kind == "muse") when {
                 MuseRelay.isPaired(store) -> true to "在线 · 云端中转"
-                MuseRelay.hasPairing(store) -> false to "离线 · 已扫码待同步"
+                MuseRelay.hasPairing(store) -> false to "离线 · 已配对待同步"
                 museLinkMode != "cloud" && nodeServerOn ->
                     true to "在线 · 局域网节点"
-                else -> false to "离线 · 未连接，先扫码配对"
+                else -> false to "离线 · 未连接，先粘贴配对码"
             } else when {
                 System.currentTimeMillis() - store.pcRemoteOnlineAt < 90_000 ->
                     true to "在线 · 远程" + when (store.pcRoute) {
@@ -866,7 +867,7 @@ class MainActivity : ComponentActivity() {
                 val (ok, msg) = if (kind == "muse") {
                     if (museLinkMode == "cloud") {
                         if (!MuseRelay.hasPairing(store)) {
-                            false to "Muse 还没连接：回设备空间扫码配对一次"
+                            false to "Muse 还没连接：回设备空间粘贴配对码连接一次"
                         } else {
                             if (!MuseRelay.isPaired(store)) {
                                 MuseRelay.sync(store)
@@ -8124,8 +8125,8 @@ class MainActivity : ComponentActivity() {
                                 if (backupTarget == "muse" &&
                                     !MuseRelay.hasPairing(store)) {
                                     cloudStatus =
-                                        "还没连接 Muse：扫码配对一次即可，不用填令牌"
-                                    launchPairScan("扫 Muse 连接码")
+                                        "还没连接 Muse：去设备空间粘贴配对码连接一次（同手机不用扫码）"
+                                    settingsSection = "device"
                                     return
                                 }
                                 if (backupTarget == "github" &&
@@ -8212,8 +8213,8 @@ class MainActivity : ComponentActivity() {
                                     restoreSource == "muse" &&
                                         !MuseRelay.hasPairing(store) -> {
                                         cloudStatus =
-                                            "还没连接 Muse：扫码配对一次即可，不用填令牌"
-                                        launchPairScan("扫 Muse 连接码")
+                                            "还没连接 Muse：去设备空间粘贴配对码连接一次（同手机不用扫码）"
+                                        settingsSection = "device"
                                     }
                                     restoreSource == "github" &&
                                         !store.accountConfigured("github") ->
@@ -8232,7 +8233,7 @@ class MainActivity : ComponentActivity() {
                                     "加密包经中转队列交给 Muse 保存/回传",
                                     color = SubInk, fontSize = 13.sp)
                             } else if (MuseRelay.hasPairing(store)) {
-                                Text("已扫码连接 Muse，还没同步成功：" +
+                                Text("已配对 Muse，还没同步成功：" +
                                     "点立即同步，通了就能一键备份/恢复",
                                     color = SubInk, fontSize = 13.sp)
                                 OutlinedButton(onClick = {
@@ -8260,12 +8261,12 @@ class MainActivity : ComponentActivity() {
                                     Text("立即同步", color = Accent)
                                 }
                             } else {
-                                Text("还没连接 Muse：扫码配对一次，之后备份/恢复" +
-                                    "一键完成，不用填 GitHub 令牌。" +
+                                Text("还没连接 Muse：去设备空间粘贴配对码连接一次" +
+                                    "（同手机不用扫码），之后备份/恢复一键完成。" +
                                     "也可以选 GitHub（已填令牌）或本地文件",
                                     color = SubInk, fontSize = 13.sp)
                                 Button(onClick = {
-                                    launchPairScan("扫 Muse 连接码")
+                                    settingsSection = "device"
                                 }, colors = ButtonDefaults.buttonColors(
                                     containerColor = Accent),
                                     shape = RoundedCornerShape(16.dp),
@@ -8273,7 +8274,7 @@ class MainActivity : ComponentActivity() {
                                         .heightIn(min = 48.dp),
                                     contentPadding = PaddingValues(
                                         horizontal = 8.dp, vertical = 6.dp)) {
-                                    Text("扫码连接 Muse", fontSize = 16.sp)
+                                    Text("去粘贴配对码连接 Muse", fontSize = 16.sp)
                                 }
                             }
                             Row(
@@ -8743,8 +8744,8 @@ class MainActivity : ComponentActivity() {
                                                     MuseRelay.isPaired(store) ->
                                                         "已连接 · 自动同步中"
                                                     MuseRelay.hasPairing(store) ->
-                                                        "已扫码，待同步"
-                                                    else -> "未连接 · 扫码配对"
+                                                        "已配对，待同步"
+                                                    else -> "未连接 · 粘贴配对码"
                                                 },
                                                 MuseRelay.isPaired(store))
                                         }
@@ -9239,22 +9240,98 @@ class MainActivity : ComponentActivity() {
                                             MuseRelay.isPaired(store) ->
                                                 "Muse 已连接 · 自动同步中，备份/恢复一键完成"
                                             MuseRelay.hasPairing(store) ->
-                                                "已扫码连接，点立即同步确认"
+                                                "已配对，点立即同步确认"
                                             else ->
-                                                "扫 Muse 给的连接码一次即可，不用填任何东西"
+                                                "同手机不用扫码：复制 Muse 给的配对码文字，粘贴到下面连接"
                                         }, color = SubInk, fontSize = 13.sp)
-                                        Button(onClick = {
+                                        OutlinedTextField(musePairText,
+                                            { musePairText = it },
+                                            label = { Text(
+                                                "粘贴 Muse 配对码文字（整串）") },
+                                            minLines = 2, maxLines = 4,
+                                            modifier = Modifier.fillMaxWidth(),
+                                            shape = RoundedCornerShape(16.dp))
+                                        Row(horizontalArrangement =
+                                            Arrangement.spacedBy(6.dp),
+                                            modifier = Modifier.fillMaxWidth()) {
+                                            OutlinedButton(onClick = {
+                                                val cm = getSystemService(
+                                                    android.content.Context
+                                                        .CLIPBOARD_SERVICE)
+                                                    as android.content
+                                                        .ClipboardManager
+                                                val clip = cm.primaryClip
+                                                    ?.takeIf { it.itemCount > 0 }
+                                                    ?.getItemAt(0)
+                                                    ?.coerceToText(
+                                                        this@MainActivity)
+                                                    ?.toString().orEmpty()
+                                                if (clip.isBlank()) {
+                                                    notice = "剪贴板是空的：" +
+                                                        "先复制 Muse 给的配对码文字"
+                                                } else {
+                                                    musePairText = clip
+                                                    notice = "已从剪贴板粘贴，" +
+                                                        "点连接"
+                                                }
+                                            }, shape = RoundedCornerShape(999.dp),
+                                                modifier = Modifier.weight(1f)
+                                                    .heightIn(min = 48.dp),
+                                                contentPadding = PaddingValues(
+                                                    horizontal = 8.dp,
+                                                    vertical = 6.dp)) {
+                                                Text("从剪贴板粘贴",
+                                                    color = Accent)
+                                            }
+                                            Button(onClick = {
+                                                val (paired, pairMsg) =
+                                                    MuseRelay.applyPairingText(
+                                                        store, musePairText)
+                                                if (!paired) {
+                                                    notice = pairMsg
+                                                } else {
+                                                    musePairText = ""
+                                                    museRelayRepo =
+                                                        store.museRelayRepo
+                                                    museLinkMode = "cloud"
+                                                    backupTarget = "muse"
+                                                    store.backupTarget = "muse"
+                                                    restoreSource = "muse"
+                                                    store.restoreSource = "muse"
+                                                    notice = pairMsg
+                                                    AppExecutors.launch {
+                                                        val (ok, msg) =
+                                                            MuseRelay.sync(store)
+                                                        runOnUiThread {
+                                                            nodeInboxTick++
+                                                            notice = msg
+                                                        }
+                                                    }
+                                                }
+                                            }, colors = ButtonDefaults
+                                                .buttonColors(
+                                                    containerColor = Accent),
+                                                shape = RoundedCornerShape(
+                                                    999.dp),
+                                                modifier = Modifier.weight(1f)
+                                                    .heightIn(min = 48.dp),
+                                                contentPadding = PaddingValues(
+                                                    horizontal = 8.dp,
+                                                    vertical = 6.dp)) {
+                                                Text("粘贴连接", fontSize = 16.sp)
+                                            }
+                                        }
+                                        OutlinedButton(onClick = {
                                             launchPairScan("扫 Muse 连接码")
-                                        }, colors = ButtonDefaults.buttonColors(
-                                            containerColor = Accent),
-                                            shape = RoundedCornerShape(999.dp),
+                                        }, shape = RoundedCornerShape(999.dp),
                                             modifier = Modifier.fillMaxWidth()
                                                 .heightIn(min = 44.dp),
                                             contentPadding = PaddingValues(
                                                 horizontal = 8.dp, vertical = 6.dp)) {
                                             Text(if (MuseRelay.hasPairing(store))
-                                                "重新扫码连接 Muse"
-                                                else "扫码连接 Muse", fontSize = 16.sp)
+                                                "用另一台设备扫码重新连接"
+                                                else "用另一台设备扫码连接",
+                                                color = Accent)
                                         }
                                         Row(horizontalArrangement =
                                             Arrangement.spacedBy(6.dp),
@@ -9275,7 +9352,7 @@ class MainActivity : ComponentActivity() {
                                             Button(onClick = {
                                                 if (!MuseRelay.hasPairing(store)) {
                                                     notice =
-                                                        "先扫码连接 Muse，再同步"
+                                                        "先粘贴配对码连接 Muse，再同步"
                                                 } else if (!museRelayBusy) {
                                                     museRelayBusy = true
                                                     AppExecutors.launch {
@@ -9302,34 +9379,45 @@ class MainActivity : ComponentActivity() {
                                             }
                                         }
                                         if (showPairQr) {
-                                            if (store.accountConfigured("github")) {
-                                                // 已填令牌兜底：截图给 Muse，
-                                                // Muse 用你的私有仓库中转
-                                                val payload = JSONObject()
-                                                    .put("app", "AP2")
-                                                    .put("kind", "muse-relay")
-                                                    .put("repo", museRelayRepo)
-                                                    .put("secret", MuseRelay
-                                                        .ensureSecret(store))
-                                                    .toString()
-                                                val qr = remember(payload) {
-                                                    pairQrBitmap(payload) }
-                                                if (qr != null) {
-                                                    Image(qr.asImageBitmap(),
-                                                        contentDescription =
-                                                            "Muse 配对二维码",
-                                                        modifier = Modifier
-                                                            .fillMaxWidth()
-                                                            .height(260.dp))
-                                                }
-                                                Text("已填令牌兜底：截图发给 Muse 配对",
-                                                    color = SubInk,
-                                                    fontSize = 13.sp)
-                                            } else {
-                                                Text("不用在这里填任何东西：" +
-                                                    "让 Muse 发连接码，扫一次就连好",
-                                                    color = SubInk,
-                                                    fontSize = 13.sp)
+                                            // 本机生成配对码文字：复制发给 Muse，
+                                            // 同手机不用截图扫码。手机访问仓库
+                                            // 还需已填 GitHub 令牌，明说不假装。
+                                            val payload = MuseRelay
+                                                .pairingText(store,
+                                                    museRelayRepo)
+                                            OutlinedButton(onClick = {
+                                                copyClip(payload,
+                                                    forceSensitive = true)
+                                                notice = "已复制我的配对码文字" +
+                                                    "（已标记敏感），粘贴发给 Muse，" +
+                                                    "用完清剪贴板"
+                                            }, shape = RoundedCornerShape(999.dp),
+                                                modifier = Modifier.fillMaxWidth()
+                                                    .heightIn(min = 48.dp),
+                                                contentPadding = PaddingValues(
+                                                    horizontal = 8.dp,
+                                                    vertical = 6.dp)) {
+                                                Text("复制我的配对码文字发给 Muse",
+                                                    color = Accent)
+                                            }
+                                            Text(if (store
+                                                    .accountConfigured("github"))
+                                                "已填 GitHub 令牌：把上面复制的文字发给 Muse，" +
+                                                    "Muse 配好后点立即同步"
+                                                else
+                                                "还差一步：手机访问中转仓库需要 GitHub 令牌。" +
+                                                    "先去设置→账号，网页登录生成令牌粘贴保存；" +
+                                                    "再把配对码文字发给 Muse，或粘贴 Muse 给的完整配对码",
+                                                color = SubInk, fontSize = 13.sp)
+                                            val qr = remember(payload) {
+                                                pairQrBitmap(payload) }
+                                            if (qr != null) {
+                                                Image(qr.asImageBitmap(),
+                                                    contentDescription =
+                                                        "Muse 配对二维码",
+                                                    modifier = Modifier
+                                                        .fillMaxWidth()
+                                                        .height(260.dp))
                                             }
                                         }
                                         if (store.accountConfigured("github") ||

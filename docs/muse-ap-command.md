@@ -6,7 +6,7 @@
 
 ## 通道
 
-复用 Muse 中转加密队列 `ap2-muse-queue.enc`（扫码配对的
+复用 Muse 中转加密队列 `ap2-muse-queue.enc`（粘贴配对码配对的
 secret 加密，见 docs/muse-relay-backup.md），不新开端口、
 不用模型 API。Muse 侧发送脚本：`tools/ap_command.py`
 （send/batch/wait/list），配对信息读

@@ -264,7 +264,7 @@ object MuseRelay {
         }
         val secret = o.optString("secret").trim()
         if (secret.length < 12) {
-            return false to "连接码不完整：让 Muse 重新发一张连接码再扫"
+            return false to "连接码不完整：让 Muse 重新发一串配对码文字，粘贴进来再连"
         }
         val endpoint = o.optString("endpoint").trim()
         val queue = o.optString("queue").trim().take(80)
@@ -274,7 +274,7 @@ object MuseRelay {
         if (endpoint.isNotEmpty()) {
             if (!HostGuard.isHttpsUrl(endpoint) ||
                 endpoint.any { it.isWhitespace() }) {
-                return false to "连接码里的中转地址不对：让 Muse 重新发一张连接码再扫"
+                return false to "连接码里的中转地址不对：让 Muse 重新发一串配对码文字再粘贴"
             }
         } else {
             // 走仓库中转：仓库名只认字母数字和 . _ -，不拼坏网址
@@ -284,7 +284,7 @@ object MuseRelay {
                     (repo.substringAfter("/").matches(Regex("[A-Za-z0-9._-]+")) &&
                         repo.substringAfter("/") !in listOf(".", "..")))
             if (!repoOk) {
-                return false to "连接码不完整：让 Muse 重新发一张连接码再扫"
+                return false to "连接码不完整：让 Muse 重新发一串配对码文字，粘贴进来再连"
             }
             if (user.isEmpty() && repo.contains("/")) {
                 user = repo.substringBefore("/")
@@ -293,21 +293,23 @@ object MuseRelay {
                 !store.accountConfigured("github")) {
                 // 旧码只有仓库+密钥、本机又没填令牌：不赶用户去填令牌，
                 // 让 Muse 发带齐信息的新连接码，扫一次就完
-                return false to "这张连接码不完整：让 Muse 重新发一张连接码，扫一次即可，不用填令牌"
+                return false to "这串配对码只有仓库和密钥，手机还缺访问仓库的凭据：" +
+                    "先去设置→账号用 GitHub 网页登录生成令牌粘贴保存，再回来粘贴配对码；" +
+                    "或让 Muse 发带令牌的完整配对码"
             }
             if (token.isNotEmpty() && user.isEmpty()) {
-                return false to "连接码不完整：让 Muse 重新发一张连接码再扫"
+                return false to "连接码不完整：让 Muse 重新发一串配对码文字，粘贴进来再连"
             }
         }
         // 全部校验过才写；密钥/地址/凭据加密存，写完读回核对，不假装配好
         store.museRelaySecret = secret
         if (store.museRelaySecret != secret) {
-            return false to "配对信息加密保存失败，稍后再扫一次"
+            return false to "配对信息加密保存失败，稍后再粘贴一次"
         }
         if (endpoint.isNotEmpty()) {
             store.museRelayEndpoint = endpoint
             if (store.museRelayEndpoint != endpoint) {
-                return false to "配对信息加密保存失败，稍后再扫一次"
+                return false to "配对信息加密保存失败，稍后再粘贴一次"
             }
         } else {
             // 切回仓库中转：清掉旧中转地址，免得还往旧地址同步
@@ -317,16 +319,78 @@ object MuseRelay {
                 store.museRelayToken = token
                 store.museRelayUser = user
                 if (store.museRelayToken != token) {
-                    return false to "配对信息加密保存失败，稍后再扫一次"
+                    return false to "配对信息加密保存失败，稍后再粘贴一次"
                 }
             }
         }
         store.museRelayQueue = queue
         store.museLinkMode = "cloud"
         store.museRelayLastSync = 0
-        store.museRelayStatus = "已扫码，待同步"
-        return true to "扫码配对完成，同步中…"
+        store.museRelayStatus = "已配对，待同步"
+        return true to "配对完成，同步中…"
     }
+
+    /**
+     * 文字配对码解析（同手机不能扫自己屏幕上的图，必须有粘贴入口）：
+     * 认三种形状——整段 JSON、夹在说明文字里的 JSON、base64 编码的
+     * JSON（可带 AP2PAIR: 前缀）。解析不出返回 null，不猜。
+     */
+    fun parsePairingText(raw: String): JSONObject? {
+        var text = raw.trim()
+        if (text.isEmpty()) return null
+        if (text.startsWith("AP2PAIR:", ignoreCase = true)) {
+            text = text.substring(8).trim()
+        }
+        // 说明文字里夹 JSON：取第一个 { 到最后一个 }
+        val start = text.indexOf('{')
+        val end = text.lastIndexOf('}')
+        if (start >= 0 && end > start) {
+            try {
+                return JSONObject(text.substring(start, end + 1))
+            } catch (_: Exception) { /* 落到 base64 再试 */ }
+        }
+        // base64 / base64url 编码的 JSON
+        val compact = text.filter { !it.isWhitespace() }
+        // java.util.Base64：单测可跑，minSdk 28 够用
+        for (decoder in listOf(java.util.Base64.getDecoder(),
+                java.util.Base64.getUrlDecoder(),
+                java.util.Base64.getMimeDecoder())) {
+            try {
+                val decoded = String(
+                    decoder.decode(compact), Charsets.UTF_8)
+                val ds = decoded.indexOf('{')
+                val de = decoded.lastIndexOf('}')
+                if (ds >= 0 && de > ds) {
+                    return JSONObject(decoded.substring(ds, de + 1))
+                }
+            } catch (_: Exception) { /* 换下一种编码 */ }
+        }
+        return null
+    }
+
+    /** 粘贴文字配对码连接：与扫码走同一校验写入，坏码不冲已有配对。 */
+    fun applyPairingText(store: Store, raw: String): Pair<Boolean, String> {
+        if (raw.isBlank()) {
+            return false to "先粘贴 Muse 给的配对码文字，再点连接"
+        }
+        val o = parsePairingText(raw)
+            ?: return false to "这串文字不是配对码：把 Muse 给的整串配对码" +
+                "原样粘贴进来，不要只粘一部分"
+        return applyPairing(store, o)
+    }
+
+    /**
+     * 本机生成配对码文字（复制发给 Muse 的方向）：仓库+本机密钥。
+     * 手机访问仓库仍需已填 GitHub 令牌（或 Muse 发带令牌的完整码），
+     * 界面必须把这句说清，不假装复制完就连好。
+     */
+    fun pairingText(store: Store, repo: String): String =
+        JSONObject()
+            .put("app", "AP2")
+            .put("kind", "muse-connect")
+            .put("repo", repo.trim().trim('/').ifBlank { "ap2-muse-relay" })
+            .put("secret", ensureSecret(store))
+            .toString()
 
     /**
      * 对话页发给 Muse：进同一任务队列，同步后轮询结果。
@@ -345,7 +409,7 @@ object MuseRelay {
             return false to RestoreGate.BLOCKED_TEXT
         }
         if (!isPaired(store)) {
-            return false to "Muse 还没连接好，先扫码配对一次（对话页顶部 Muse 胶囊）"
+            return false to "Muse 还没连接好，先在设备空间粘贴配对码连接一次（同手机不用扫码）"
         }
         if (attachment != null &&
                 (attachment.size > MAX_ATTACHMENT_BYTES ||
@@ -470,10 +534,10 @@ object MuseRelay {
 
     private fun syncLocked(store: Store): Pair<Boolean, String> {
         if (!hasPairing(store)) {
-            return false to "还没连接 Muse：扫码配对一次即可，不用填令牌"
+            return false to "还没连接 Muse：先在设备空间粘贴配对码连接一次"
         }
         val secret = store.museRelaySecret
-        var lastErr = "中转同步失败：检查网络后重试，还不行就重新扫码连接"
+        var lastErr = "中转同步失败：检查网络后重试，还不行就重新粘贴配对码连接"
         for (attempt in 1..MAX_ATTEMPTS) {
             try {
                 val transport = museTransport(store, QUEUE_FILE)
@@ -488,13 +552,13 @@ object MuseRelay {
                 val remote = if (remoteText.isNullOrBlank()) JSONArray() else {
                     val plain = decrypt(secret, remoteText)
                         ?: return false to
-                            "中转队列解不开：配对对不上，重新扫码连接一次"
+                            "中转队列解不开：配对对不上，重新粘贴配对码连接一次"
                     // 损坏的云端队列不覆盖：当空队列上传会冲掉
                     // Muse 已回传/待处理的内容，明说等修复
                     runCatching { JSONArray(plain) }.getOrNull()
                         ?: return false to
                             "云端中转队列已损坏，未覆盖它；稍后再试，" +
-                            "还不行重新扫码连接"
+                            "还不行重新粘贴配对码连接"
                 }
                 val merged = merge(localNow, remote)
                 if (!remoteText.isNullOrBlank() &&
@@ -531,7 +595,7 @@ object MuseRelay {
                     "稍后再发一次"
             } catch (_: Exception) {
                 lastErr = "中转同步失败：检查网络后重试，" +
-                    "还不行就重新扫码连接"
+                    "还不行就重新粘贴配对码连接"
                 if (attempt >= 2) return false to lastErr
             }
             if (attempt < MAX_ATTEMPTS) backoff(attempt)
@@ -594,7 +658,7 @@ object MuseRelay {
      */
     fun storeBackupFile(store: Store, envelope: String): Pair<Boolean, String> {
         if (!hasPairing(store)) {
-            return false to "还没连接 Muse：先扫码配对一次，再一键备份"
+            return false to "还没连接 Muse：先粘贴配对码连接一次，再一键备份"
         }
         return try {
             val err = uploadFile(store, BACKUP_FILE, envelope)
@@ -645,7 +709,7 @@ object MuseRelay {
      */
     fun fetchBackupFile(store: Store): Pair<String?, String> {
         if (!hasPairing(store)) {
-            return null to "还没连接 Muse：先扫码配对一次，再一键恢复"
+            return null to "还没连接 Muse：先粘贴配对码连接一次，再一键恢复"
         }
         return try {
             val id = "restore-" + java.util.UUID.randomUUID()
@@ -755,7 +819,7 @@ object MuseRelay {
                     it.code == 409 || it.code == 412 ->
                         UploadOutcome("冲突", conflict = true)
                     else -> UploadOutcome("Muse 中转上传失败（" + it.code +
-                        "），重新扫码连接一次再试")
+                        "），重新粘贴配对码连接一次再试")
                 }
             }
         }
@@ -834,7 +898,7 @@ object MuseRelay {
                         UploadOutcome("冲突", conflict = true)
                     scannedToken.isNotEmpty() ->
                         UploadOutcome("Muse 中转上传失败（" + it.code +
-                            "），重新扫码连接一次再试")
+                            "），重新粘贴配对码连接一次再试")
                     else -> UploadOutcome("GitHub 上传失败（" + it.code +
                         "），检查已填令牌权限和仓库名")
                 }
