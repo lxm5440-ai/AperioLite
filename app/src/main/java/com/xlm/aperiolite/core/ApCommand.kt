@@ -64,7 +64,8 @@ object ApCommand {
                 var delayMs = 15_000L
                 runCatching {
                     if (MuseRelay.hasPairing(store)) {
-                        val ok = MuseRelay.sync(store).first
+                        val (ok, msg) = MuseRelay.sync(store)
+                        if (!ok) store.museRelayStatus = msg
                         if (ok) {
                             val handled = processPending(appCtx, store)
                             if (handled > 0) MuseRelay.sync(store)

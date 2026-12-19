@@ -45,7 +45,9 @@ def load_pairing():
         pair = json.load(f)
     repo = pair.get("repo", "")
     secret = pair.get("secret", "")
-    if "/" not in repo or len(secret) < 12:
+    if "/" not in repo:
+        repo = "lxm5440-ai/" + repo
+    if len(secret) < 12:
         sys.exit("配对信息不完整：先在 AP 里扫码连接 Muse")
     owner, name = repo.split("/", 1)
     return owner, name, secret

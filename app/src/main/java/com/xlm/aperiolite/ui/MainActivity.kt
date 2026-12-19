@@ -160,6 +160,11 @@ class MainActivity : ComponentActivity() {
             setShowWhenLocked(true); setTurnScreenOn(true)
         }
         handleInternalIntent(intent)
+        // 直控轮询主界面也要起：只靠悬浮球/唤醒服务时，
+        // 用户装完打开 AP 没开那两个就收不到指令（真机已踩）
+        runCatching {
+            com.xlm.aperiolite.core.ApCommand.ensurePolling(this)
+        }
         // 刷新桌面小组件：旧版建的 PendingIntent 没带内部令牌，
         // 不刷的话升级后点小组件快捷会被当外部注入拦掉
         DesktopWidget.refresh(this)
