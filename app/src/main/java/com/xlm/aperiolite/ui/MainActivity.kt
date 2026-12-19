@@ -5904,7 +5904,8 @@ class MainActivity : ComponentActivity() {
                             val t = inbox.optJSONObject(i) ?: continue
                             if (t.optString("result").isEmpty() &&
                                 t.optString("status") !in
-                                listOf("已回传", "已执行", "执行失败")) {
+                                listOf("已回传", "已执行", "执行失败",
+                                    "需确认", "已拒绝", "已过期")) {
                                 pendingAt = maxOf(pendingAt, t.optLong("at"))
                             }
                         }
@@ -5915,6 +5916,19 @@ class MainActivity : ComponentActivity() {
                                 MuseRelay.pullOnly(store)
                             } else {
                                 MuseRelay.sync(store).first
+                            }
+                            // Muse 直控指令：拉到就直接执行工具
+                            // （不经本机模型），回执写回队列再同步
+                            // 回去；没指令时这一步零开销
+                            if (ok) {
+                                val handled = runCatching {
+                                    com.xlm.aperiolite.core.ApCommand
+                                        .processPending(
+                                            this@MainActivity, store)
+                                }.getOrDefault(0)
+                                if (handled > 0) {
+                                    MuseRelay.sync(store)
+                                }
                             }
                             // 内容没变不刷 UI：以前每轮都 tick，主线程
                             // 反复重解析收件箱、整表重组
@@ -14899,8 +14913,13 @@ class MainActivity : ComponentActivity() {
                     val arr = store.loadNodeInbox()
                     for (i in 0 until arr.length()) {
                         val t = arr.optJSONObject(i) ?: continue
-                        if (t.optString("type") != "muse") continue
-                        out.add(PeerMsg(t.optString("text"),
+                        if (t.optString("type") !in
+                            listOf("muse", "ap-command")) continue
+                        out.add(PeerMsg(
+                            t.optString("text").ifBlank {
+                                "直控指令：" + t.optString("tool")
+                                    .ifBlank { "批量工具" }
+                            },
                             t.optString("result"), t.optString("status"),
                             t.optLong("at")))
                     }

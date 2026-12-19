@@ -1,0 +1,196 @@
+#!/usr/bin/env python3
+"""Muse 直接操控 AP：结构化指令发送端。
+
+往加密中转队列（ap2-muse-queue.enc，与 AP 同一信封格式）发
+type=ap-command 指令，AP 轮询到直接执行工具（不经 AP 本机模型），
+回执写回同一条任务；本脚本等回执并打印，办没办成看回执不靠猜。
+
+用法：
+  ap_command.py send <工具英文名> '<参数JSON>' [--wait 秒]
+  ap_command.py batch '<JSON数组:[{"tool":..,"args":{..}},..]>' [--wait 秒]
+  ap_command.py wait <指令id> [--wait 秒]
+  ap_command.py list
+
+配对信息读 ~/.config/ap2-relay/pairing.json（secret+repo），
+密钥只在本机用，不打印、不进指令。协议见 docs/muse-ap-command.md。
+"""
+import argparse
+import base64
+import hashlib
+import json
+import os
+import subprocess
+import sys
+import tempfile
+import time
+import uuid
+
+try:
+    from cryptography.hazmat.primitives.ciphers.aead import AESGCM
+except ModuleNotFoundError:
+    # 系统 python 没加密库时切到中转 venv 重跑自己，不让用户装包
+    _venv = os.path.expanduser("~/.config/ap2-relay/venv/bin/python")
+    if os.path.exists(_venv) and sys.executable != _venv:
+        os.execv(_venv, [_venv] + sys.argv)
+    raise
+
+QUEUE_FILE = "ap2-muse-queue.enc"
+TERMINAL = ("已执行", "执行失败", "需确认", "已拒绝", "已过期")
+PAIRING = os.path.expanduser("~/.config/ap2-relay/pairing.json")
+GITHUB = "/opt/hatch/bin/github"
+
+
+def load_pairing():
+    with open(PAIRING) as f:
+        pair = json.load(f)
+    repo = pair.get("repo", "")
+    secret = pair.get("secret", "")
+    if "/" not in repo or len(secret) < 12:
+        sys.exit("配对信息不完整：先在 AP 里扫码连接 Muse")
+    owner, name = repo.split("/", 1)
+    return owner, name, secret
+
+
+def derive(secret, salt):
+    return hashlib.pbkdf2_hmac("sha256", secret.encode(), salt, 120000, 32)
+
+
+def decrypt(secret, envelope_text):
+    env = json.loads(envelope_text)
+    salt = base64.b64decode(env["salt"])
+    iv = base64.b64decode(env["iv"])
+    data = base64.b64decode(env["data"])
+    plain = AESGCM(derive(secret, salt)).decrypt(iv, data, None)
+    return plain.decode()
+
+
+def encrypt(secret, plain):
+    salt = os.urandom(16)
+    iv = os.urandom(12)
+    ct = AESGCM(derive(secret, salt)).encrypt(iv, plain.encode(), None)
+    return json.dumps({
+        "v": 1, "app": "AP2-Muse",
+        "salt": base64.b64encode(salt).decode(),
+        "iv": base64.b64encode(iv).decode(),
+        "data": base64.b64encode(ct).decode(),
+    })
+
+
+def fetch_queue(owner, repo, secret):
+    out = subprocess.check_output(
+        [GITHUB, "call-read-tool", "--name", "get_file_contents",
+         "--arguments-json", json.dumps(
+             {"owner": owner, "repo": repo, "path": QUEUE_FILE})],
+        text=True)
+    data = json.loads(out)
+    text = data["result"]["content"][1]["resource"]["text"]
+    return json.loads(decrypt(secret, text))
+
+
+def push_queue(owner, repo, secret, queue):
+    body = encrypt(secret, json.dumps(queue, ensure_ascii=False))
+    with tempfile.TemporaryDirectory() as d:
+        with open(os.path.join(d, QUEUE_FILE), "w") as f:
+            f.write(body)
+        paths = os.path.join(d, "paths")
+        with open(paths, "wb") as f:
+            f.write(QUEUE_FILE.encode() + b"\0")
+        subprocess.check_call(
+            [GITHUB, "push-files", "--owner", owner, "--repo", repo,
+             "--branch", "main", "--message", "ap-command",
+             "--source-dir", d, "--paths-file", paths],
+            stdout=subprocess.DEVNULL)
+
+
+def send(commands, ttl_ms=10 * 60_000):
+    """发一条指令（commands 为 [{tool,args},...]），返回指令 id。
+    推送撞车（AP 同时在同步）就重新拉队列合并再推，最多 3 次，
+    同 id 已在队列不重复发。"""
+    owner, repo, secret = load_pairing()
+    cmd_id = "cmd-" + uuid.uuid4().hex
+    now = int(time.time() * 1000)
+    task = {
+        "id": cmd_id, "type": "ap-command", "v": 1,
+        "status": "待 AP 执行", "at": now,
+        "expiresAt": now + ttl_ms, "stopOnError": True,
+    }
+    if len(commands) == 1:
+        task["tool"] = commands[0]["tool"]
+        task["args"] = commands[0].get("args", {})
+        task["text"] = "直控指令：" + commands[0]["tool"]
+    else:
+        task["commands"] = commands
+        task["text"] = "直控指令：批量 %d 件" % len(commands)
+    last_err = None
+    for _ in range(3):
+        try:
+            queue = fetch_queue(owner, repo, secret)
+            if any(t.get("id") == cmd_id for t in queue):
+                return cmd_id
+            queue.append(task)
+            push_queue(owner, repo, secret, queue)
+            return cmd_id
+        except subprocess.CalledProcessError as e:
+            last_err = e
+            time.sleep(2)
+    sys.exit("指令没发出去（中转推送失败）：%s" % last_err)
+
+
+def wait_receipt(cmd_id, timeout_s):
+    owner, repo, secret = load_pairing()
+    deadline = time.time() + timeout_s
+    while time.time() < deadline:
+        queue = fetch_queue(owner, repo, secret)
+        for t in queue:
+            if t.get("id") == cmd_id and t.get("status") in TERMINAL:
+                print(t.get("result", ""))
+                print(json.dumps(t.get("receipts", []),
+                                 ensure_ascii=False, indent=2))
+                return 0 if t.get("status") == "已执行" else 1
+        time.sleep(5)
+    print("等了 %d 秒没等到回执：AP 可能没开/没网，指令过期后不会执行"
+          % timeout_s)
+    return 2
+
+
+def main():
+    ap = argparse.ArgumentParser(description="Muse 直控 AP 指令")
+    sub = ap.add_subparsers(dest="cmd", required=True)
+    p = sub.add_parser("send")
+    p.add_argument("tool")
+    p.add_argument("args", nargs="?", default="{}")
+    p.add_argument("--wait", type=int, default=120)
+    p = sub.add_parser("batch")
+    p.add_argument("commands")
+    p.add_argument("--wait", type=int, default=180)
+    p = sub.add_parser("wait")
+    p.add_argument("id")
+    p.add_argument("--wait", type=int, default=120)
+    sub.add_parser("list")
+    a = ap.parse_args()
+
+    if a.cmd == "send":
+        cmd_id = send([{"tool": a.tool, "args": json.loads(a.args)}])
+        print("指令已发：" + cmd_id)
+        return wait_receipt(cmd_id, a.wait) if a.wait > 0 else 0
+    if a.cmd == "batch":
+        commands = json.loads(a.commands)
+        if not 1 <= len(commands) <= 8:
+            sys.exit("批量指令 1-8 件")
+        cmd_id = send(commands)
+        print("指令已发：" + cmd_id)
+        return wait_receipt(cmd_id, a.wait) if a.wait > 0 else 0
+    if a.cmd == "wait":
+        return wait_receipt(a.id, a.wait)
+    if a.cmd == "list":
+        owner, repo, secret = load_pairing()
+        for t in fetch_queue(owner, repo, secret):
+            if t.get("type") == "ap-command":
+                print(t.get("id"), t.get("status"),
+                      t.get("text", "")[:60])
+        return 0
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

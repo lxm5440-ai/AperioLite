@@ -1,0 +1,419 @@
+package com.xlm.aperiolite.core
+
+import android.content.Context
+import com.xlm.aperiolite.data.Store
+import com.xlm.aperiolite.tools.BuiltinPlugins
+import com.xlm.aperiolite.tools.GateDecision
+import com.xlm.aperiolite.tools.defaultTools
+import com.xlm.aperiolite.tools.gateDecision
+import com.xlm.aperiolite.tools.runToolSafely
+import com.xlm.aperiolite.tools.stripPaymentMarker
+import com.xlm.aperiolite.tools.toolFromModelCall
+import org.json.JSONArray
+import org.json.JSONObject
+import java.util.concurrent.atomic.AtomicBoolean
+
+/**
+ * Muse 直接操控 AP：结构化指令通道。
+ *
+ * Muse 不再只发自然语言等 AP 的模型慢慢想，而是往同一条加密中转队列
+ * （见 MuseRelay）发 type="ap-command" 的结构化指令：工具英文名 +
+ * 参数 JSON。AP 轮询到就直接走现有工具执行层（toolFromModelCall 解析
+ * 参数、gateDecision 闸门、runToolSafely 真执行），不经过 AP 本机模型，
+ * 执行完把回执写回同一条任务再同步回中转，Muse 读回执确认真办成。
+ *
+ * 规矩与用户定死的一致，不因为是指令通道就放宽：
+ * - 除支付/购买外不确认、直接执行；支付类不执行，回执明说需用户确认
+ *   （指令里自带「已确认付款」标记先剥掉再判闸，防绕过）。
+ * - 禁止级（Risk.BLOCK/毁系统）直接拒绝。
+ * - 停止真停：每件工具领 Stop 令牌，用户点停止后续件不再执行。
+ * - 防重放：指令带过期时间（默认 10 分钟、最长 60 分钟），过期不执行；
+ *   执行前先落盘「已收到」，崩溃/重启后不重复执行，结果未知明说。
+ * - 一条指令最多 8 件工具，顺序执行，默认一件失败就停后面的。
+ * 协议细节见 docs/muse-ap-command.md。后台线程调用。
+ */
+object ApCommand {
+    const val TYPE = "ap-command"
+    const val STATUS_PENDING = "待 AP 执行"
+    const val STATUS_RECEIVED = "已收到"
+    const val STATUS_DONE = "已执行"
+    const val STATUS_FAILED = "执行失败"
+    const val STATUS_NEED_CONFIRM = "需确认"
+    const val STATUS_REFUSED = "已拒绝"
+    const val STATUS_EXPIRED = "已过期"
+
+    val TERMINAL = listOf(STATUS_DONE, STATUS_FAILED,
+        STATUS_NEED_CONFIRM, STATUS_REFUSED, STATUS_EXPIRED)
+
+    private val running = AtomicBoolean(false)
+    private val polling = AtomicBoolean(false)
+
+    /**
+     * 后台常驻轮询：悬浮球/唤醒服务起来时调一次（幂等），
+     * AP 切后台、主界面没开也能收指令执行。空闲 15 秒拉一次
+     * （无变化不上传、不刷提交），有待执行指令 2 秒一轮；
+     * 没配对 Muse 时只睡不发请求。进程被系统杀掉就停，
+     * 不自己拉活（保活规矩不变），下次开 AP/服务恢复。
+     */
+    fun ensurePolling(ctx: Context) {
+        if (!polling.compareAndSet(false, true)) return
+        val appCtx = ctx.applicationContext
+        Thread {
+            val store = Store(appCtx)
+            while (true) {
+                var delayMs = 15_000L
+                runCatching {
+                    if (MuseRelay.hasPairing(store)) {
+                        val ok = MuseRelay.sync(store).first
+                        if (ok) {
+                            val handled = processPending(appCtx, store)
+                            if (handled > 0) MuseRelay.sync(store)
+                        }
+                        val inbox = store.loadNodeInbox()
+                        for (i in 0 until inbox.length()) {
+                            val t = inbox.optJSONObject(i) ?: continue
+                            if (t.optString("type") == TYPE &&
+                                t.optString("status") ==
+                                STATUS_PENDING) {
+                                delayMs = 2_000L
+                                break
+                            }
+                        }
+                    }
+                }
+                try {
+                    Thread.sleep(delayMs)
+                } catch (_: InterruptedException) {
+                    Thread.currentThread().interrupt()
+                    polling.set(false)
+                    return@Thread
+                }
+            }
+        }.apply {
+            name = "ap-command-poll"
+            isDaemon = true
+            start()
+        }
+    }
+
+    /**
+     * 处理收件箱里全部待执行的 ap-command，返回处理了几条。
+     * 调用方（中转轮询）随后 MuseRelay.sync 把回执推回中转。
+     * 并发调用只有一个真跑，其余直接返回 0，不重复执行。
+     */
+    fun processPending(ctx: Context, store: Store): Int {
+        if (!running.compareAndSet(false, true)) return 0
+        try {
+            var processed = 0
+            // 先收集 id 再逐条处理：执行中收件箱会被同步合并改写，
+            // 按 id 回查最新一条，不拿旧快照覆盖回执
+            val ids = mutableListOf<String>()
+            val inbox = store.loadNodeInbox()
+            for (i in 0 until inbox.length()) {
+                val t = inbox.optJSONObject(i) ?: continue
+                if (t.optString("type") != TYPE) continue
+                if (t.optString("status") in TERMINAL) continue
+                ids += t.optString("id")
+            }
+            for (id in ids) {
+                if (id.isEmpty()) continue
+                if (processOne(ctx, store, id)) processed++
+            }
+            return processed
+        } finally {
+            running.set(false)
+        }
+    }
+
+    /** 处理一条指令；真处理了（写了回执）返回 true。 */
+    private fun processOne(ctx: Context, store: Store, id: String): Boolean {
+        val task = findTask(store, id) ?: return false
+        val now = System.currentTimeMillis()
+        when (ApCommandLogic.classify(task, now)) {
+            ApCommandLogic.State.DONE -> return false
+            ApCommandLogic.State.EXPIRED -> {
+                finish(store, id, STATUS_EXPIRED,
+                    "指令已过期，未执行（发出后超过有效期，" +
+                        "要办请让 Muse 重新发）", JSONArray())
+                return true
+            }
+            ApCommandLogic.State.STALE_RECEIVED -> {
+                finish(store, id, STATUS_FAILED,
+                    "上次收到指令后中断，结果未知，为防重复执行" +
+                        "没有再跑；请先确认手机现状，要办让 Muse 重发",
+                    JSONArray())
+                return true
+            }
+            ApCommandLogic.State.INVALID -> {
+                finish(store, id, STATUS_FAILED,
+                    "指令格式不对，未执行：" +
+                        ApCommandLogic.invalidReason(task), JSONArray())
+                return true
+            }
+            ApCommandLogic.State.PENDING -> Unit
+        }
+        val commands = ApCommandLogic.commands(task)
+        if (commands.isEmpty()) {
+            finish(store, id, STATUS_FAILED,
+                "指令里没有工具，未执行", JSONArray())
+            return true
+        }
+        // 执行前先落盘「已收到」：中途崩溃/被杀，重启后 classify
+        // 会判结果未知、不重复执行，而不是把删文件这类再跑一遍
+        updateTask(store, id) {
+            it.put("status", STATUS_RECEIVED)
+            it.put("receivedAt", now)
+        }
+        var tools = defaultTools() + PluginRegistry.activeTools()
+        if (PluginRegistry.activeTools().isEmpty()) {
+            // 轮询可能抢在插件注册前：补注册一次再取，不报假「没这工具」
+            runCatching { BuiltinPlugins.registerAll(ctx, 0) }
+            tools = defaultTools() + PluginRegistry.activeTools()
+        }
+        val stopOnError = task.optBoolean("stopOnError", true)
+        val receipts = JSONArray()
+        var okCount = 0
+        var gateStatus: String? = null
+        // 上一轮聊天点过停止的残留标记不能误拦新指令（工作流同理
+        // 开跑先 reset）；没停过就不动代次，不打断正在跑的聊天任务。
+        // 执行中用户点停止仍立刻生效：代次推进，后续件全拦。
+        if (Stop.stopped) Stop.reset()
+        val token = Stop.token()
+        for ((index, cmd) in commands.withIndex()) {
+            val started = System.currentTimeMillis()
+            val receipt = JSONObject()
+                .put("index", index)
+                .put("tool", cmd.tool)
+                .put("startedAt", started)
+            if (Stop.isStopped(token)) {
+                receipt.put("ok", false)
+                    .put("text", "用户已停止，未执行")
+                    .put("durationMs", 0)
+                receipts.put(receipt)
+                if (stopOnError) break else continue
+            }
+            val parsed = toolFromModelCall(tools, cmd.tool, cmd.argsJson)
+            if (parsed == null) {
+                receipt.put("ok", false)
+                    .put("text", "不认识的工具或参数没给清，未执行：" +
+                        cmd.tool)
+                    .put("durationMs",
+                        System.currentTimeMillis() - started)
+                receipts.put(receipt)
+                if (stopOnError) break else continue
+            }
+            val (tool, rawText) = parsed
+            // 付款确认标记只能由用户确认注入，指令自带的一律剥掉再判闸
+            val text = stripPaymentMarker(rawText)
+            when (gateDecision(tool, text)) {
+                GateDecision.REFUSED -> {
+                    receipt.put("ok", false)
+                        .put("text", "禁止操作，已拒绝，未执行")
+                        .put("durationMs",
+                            System.currentTimeMillis() - started)
+                    receipts.put(receipt)
+                    if (commands.size == 1) gateStatus = STATUS_REFUSED
+                    if (stopOnError) break else continue
+                }
+                GateDecision.NEED_CONFIRM -> {
+                    receipt.put("ok", false)
+                        .put("text", "支付/购买类需用户确认，未执行；" +
+                            "请用户在手机上确认后再办")
+                        .put("durationMs",
+                            System.currentTimeMillis() - started)
+                    receipts.put(receipt)
+                    if (commands.size == 1) {
+                        gateStatus = STATUS_NEED_CONFIRM
+                    }
+                    if (stopOnError) break else continue
+                }
+                GateDecision.RUN_DIRECT -> Unit
+            }
+            val result = runToolSafely(tool, ctx, text, token)
+            if (result.ok) okCount++
+            receipt.put("ok", result.ok)
+                .put("text", result.text.take(4000))
+                .put("durationMs", System.currentTimeMillis() - started)
+            receipts.put(receipt)
+            // 每件落盘一次：进度和已办件数在队列里看得见，
+            // 中途被杀也知道办到第几件
+            updateTask(store, id) {
+                it.put("receipts", JSONArray(receipts.toString()))
+            }
+            if (!result.ok && stopOnError) break
+        }
+        val total = commands.size
+        val ran = receipts.length()
+        val allOk = okCount == total
+        val status = gateStatus
+            ?: if (allOk) STATUS_DONE else STATUS_FAILED
+        val summary = buildString {
+            append("AP 直控回执：共 ").append(total)
+                .append(" 件，执行 ").append(ran)
+                .append(" 件，成功 ").append(okCount).append(" 件")
+            if (ran < total) {
+                append("，其余 ").append(total - ran)
+                    .append(" 件未执行")
+            }
+            append("。")
+            for (i in 0 until receipts.length()) {
+                val r = receipts.optJSONObject(i) ?: continue
+                append("\n")
+                    .append(if (r.optBoolean("ok")) "✓ " else "✕ ")
+                    .append(r.optString("tool")).append("：")
+                    .append(r.optString("text").take(500))
+            }
+        }
+        finish(store, id, status, summary, receipts)
+        return true
+    }
+
+    private fun findTask(store: Store, id: String): JSONObject? {
+        val inbox = store.loadNodeInbox()
+        for (i in 0 until inbox.length()) {
+            val t = inbox.optJSONObject(i) ?: continue
+            if (t.optString("id") == id) return t
+        }
+        return null
+    }
+
+    /** 按 id 改最新一条并落盘；同步合并刚改过队列也不覆盖别人。 */
+    private fun updateTask(store: Store, id: String,
+                           edit: (JSONObject) -> Unit) {
+        MuseRelay.locked {
+            val inbox = store.loadNodeInbox()
+            for (i in 0 until inbox.length()) {
+                val t = inbox.optJSONObject(i) ?: continue
+                if (t.optString("id") == id) {
+                    edit(t)
+                    store.saveNodeInbox(inbox)
+                    return@locked
+                }
+            }
+        }
+    }
+
+    private fun finish(store: Store, id: String, status: String,
+                       result: String, receipts: JSONArray) {
+        updateTask(store, id) {
+            it.put("status", status)
+            it.put("result", result.take(8000))
+            it.put("receipts", receipts)
+            it.put("finishedAt", System.currentTimeMillis())
+        }
+    }
+}
+
+/**
+ * 指令校验纯逻辑（可单测）：状态判定、命令抽取、格式原因。
+ * 不碰 Android/工具执行，只看任务 JSON 本身。
+ */
+object ApCommandLogic {
+    const val MAX_COMMANDS = 8
+    const val MAX_ARGS_CHARS = 65536
+    const val DEFAULT_TTL_MS = 10 * 60_000L
+    const val MAX_TTL_MS = 60 * 60_000L
+    /** 已收到却迟迟没回执：超过这个时长判结果未知，不重复执行。 */
+    const val STALE_RECEIVED_MS = 10 * 60_000L
+    private const val CLOCK_SKEW_MS = 5 * 60_000L
+    private val TOOL_NAME_RE = Regex("[a-zA-Z0-9_-]{1,64}")
+
+    enum class State { PENDING, DONE, EXPIRED, STALE_RECEIVED, INVALID }
+
+    data class Command(val tool: String, val argsJson: String)
+
+    fun classify(task: JSONObject, now: Long): State {
+        if (task.optString("type") != ApCommand.TYPE) return State.INVALID
+        if (task.optString("status") in ApCommand.TERMINAL) {
+            return State.DONE
+        }
+        if (invalidReason(task).isNotEmpty()) return State.INVALID
+        val at = task.optLong("at")
+        if (at > now + CLOCK_SKEW_MS) return State.INVALID
+        if (task.optString("status") == ApCommand.STATUS_RECEIVED) {
+            val receivedAt = task.optLong("receivedAt")
+            return if (receivedAt > 0 &&
+                now - receivedAt > STALE_RECEIVED_MS) {
+                State.STALE_RECEIVED
+            } else {
+                // 刚收到、可能正在执行（或刚重启）：先不动，
+                // 等它自己写回执或超时判未知，不并发重跑
+                State.DONE
+            }
+        }
+        val expiresAt = expiresAt(task)
+        if (now > expiresAt) return State.EXPIRED
+        return State.PENDING
+    }
+
+    /** 过期时刻：指令给了 expiresAt 用它（封顶发出后 60 分钟），没给默认 10 分钟。 */
+    fun expiresAt(task: JSONObject): Long {
+        val at = task.optLong("at")
+        val given = task.optLong("expiresAt")
+        val cap = at + MAX_TTL_MS
+        return when {
+            given <= 0 -> at + DEFAULT_TTL_MS
+            given > cap -> cap
+            else -> given
+        }
+    }
+
+    /** 格式问题原因；空 = 格式没问题。 */
+    fun invalidReason(task: JSONObject): String {
+        if (task.optString("id").isEmpty()) return "缺指令编号 id"
+        if (task.optLong("at") <= 0) return "缺发出时间 at"
+        val v = task.optInt("v", 1)
+        if (v != 1) return "指令版本 v=$v 本机不认识"
+        val cmds = commands(task)
+        if (cmds.isEmpty()) return "缺 tool/commands"
+        if (cmds.size > MAX_COMMANDS) {
+            return "一件指令最多 $MAX_COMMANDS 件工具，给了 ${cmds.size} 件"
+        }
+        for (c in cmds) {
+            if (!TOOL_NAME_RE.matches(c.tool)) {
+                return "工具名不对：" + c.tool.take(40)
+            }
+            if (c.argsJson.length > MAX_ARGS_CHARS) {
+                return "工具 " + c.tool + " 参数太长"
+            }
+        }
+        return ""
+    }
+
+    /**
+     * 抽命令：单件 {tool, args} 或批量 {commands:[{tool,args},…]}。
+     * args 给对象转 JSON 字符串，给字符串原样，缺省空对象；
+     * 也认 text 字段（直达文本）包成 {text:…}。
+     */
+    fun commands(task: JSONObject): List<Command> {
+        val arr = task.optJSONArray("commands")
+        if (arr != null && arr.length() > 0) {
+            val out = mutableListOf<Command>()
+            for (i in 0 until arr.length()) {
+                val o = arr.optJSONObject(i) ?: continue
+                oneCommand(o)?.let { out += it }
+            }
+            return out
+        }
+        return listOfNotNull(oneCommand(task))
+    }
+
+    private fun oneCommand(o: JSONObject): Command? {
+        val tool = o.optString("tool").trim()
+        if (tool.isEmpty()) return null
+        val argsJson = when (val a = o.opt("args")) {
+            is JSONObject, is JSONArray -> a.toString()
+            is String -> a.ifBlank { "{}" }
+            null -> {
+                val text = o.optString("text")
+                if (text.isNotEmpty()) {
+                    JSONObject().put("text", text).toString()
+                } else {
+                    "{}"
+                }
+            }
+            else -> "{}"
+        }
+        return Command(tool, argsJson)
+    }
+}

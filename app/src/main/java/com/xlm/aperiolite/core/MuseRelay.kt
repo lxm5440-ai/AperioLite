@@ -205,7 +205,8 @@ object MuseRelay {
                         (if (o.optJSONObject("resultFile")
                                 ?.optString("content").isNullOrEmpty()) 0 else 2) +
                         (if (o.optString("status") in
-                            listOf("已回传", "已执行", "执行失败")) 1 else 0)
+                            listOf("已回传", "已执行", "执行失败", "需确认",
+                                "已拒绝", "已过期")) 1 else 0)
                 }
                 if (old == null || score(item) > score(old) ||
                         (score(item) == score(old) &&
@@ -233,7 +234,8 @@ object MuseRelay {
             !o.optJSONObject("resultFile")?.optString("content")
                 .isNullOrEmpty() ||
             o.optString("status") in
-                listOf("已回传", "已执行", "执行失败", "已收到")
+                listOf("已回传", "已执行", "执行失败", "需确认",
+                    "已拒绝", "已过期", "已收到")
 
     /** 中转通道齐不齐：扫码带回的地址，或仓库+凭据（扫码带回/已填令牌兜底）。 */
     fun hasTransport(store: Store): Boolean =
@@ -574,7 +576,8 @@ object MuseRelay {
     private fun finishedTask(store: Store, id: String): JSONObject? {
         val t = taskOf(store, id) ?: return null
         val done = t.optString("status") in
-            listOf("已回传", "已执行", "执行失败") ||
+            listOf("已回传", "已执行", "执行失败", "需确认",
+                "已拒绝", "已过期") ||
             t.optString("result").isNotEmpty() ||
             !t.optJSONObject("resultFile")?.optString("content").isNullOrEmpty()
         return if (done) t else null

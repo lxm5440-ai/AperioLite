@@ -340,6 +340,8 @@ class FloatingDotService : Service() {
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         instance = this
+        // Muse 直控指令后台轮询（幂等）：服务活着就能收指令
+        com.xlm.aperiolite.core.ApCommand.ensurePolling(this)
         if (intent?.action == ACTION_FOREGROUND) {
             appForeground = intent.getBooleanExtra(EXTRA_FOREGROUND, false)
             if (appForeground) {
