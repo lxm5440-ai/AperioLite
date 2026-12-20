@@ -1889,6 +1889,20 @@ private fun toolPrecheck(t: Tool, token: Long,
         ToolResult(false, "已停止，「${t.name}」未执行")
     !t.available() ->
         ToolResult(false, "「${t.name}」当前不可用，未执行")
+    // 分级熔断：同一写工具连败 3 次短暂熔断 30 秒，明说剩余秒数；
+    // 只读工具不熔断；不关插件、不动开关，到期自动恢复
+    ToolCircuitBreaker.openSecondsLeft(t.nameEn) > 0 ->
+        ToolResult(false, "「${t.name}」刚连续失败几次，先缓 " +
+            ToolCircuitBreaker.openSecondsLeft(t.nameEn) +
+            " 秒再试，未执行；插件没被关掉")
+    // 健康探针：真依赖操作通道的工具，通道全掉提前明说+恢复入口，
+    // 不跑进去静默失败；本地工具不拦
+    ctx != null && com.xlm.aperiolite.core.HealthProbe
+        .needsChannel(t.nameEn) &&
+        !com.xlm.aperiolite.core.HealthProbe.probe(ctx).channelReady ->
+        ToolResult(false, "「${t.name}」需要操作通道，未执行。" +
+            com.xlm.aperiolite.core.HealthProbe.probe(ctx)
+                .recoveryHint())
     else -> null
 }
 
@@ -1956,9 +1970,15 @@ fun runToolSafely(tool: Tool, ctx: Context, text: String,
             System.currentTimeMillis() - runStart, r.ok))
         // 执行后复查作废：跑的过程中被停/被取代，结果不采用、
         // 不喂回模型、不记成功；副作用可能已发生，明说不假装撤销
-        return if (Stop.isStopped(token))
-            ToolResult(false, "已停止，「${t.name}」结果已作废，未采用")
-        else normalizeToolResult(t.name, r)
+        if (Stop.isStopped(token)) {
+            // 被停止不算工具失败，不喂熔断
+            return ToolResult(false,
+                "已停止，「${t.name}」结果已作废，未采用")
+        }
+        val normalized = normalizeToolResult(t.name, r)
+        ToolCircuitBreaker.record(t.nameEn, normalized.ok,
+            ToolRiskLevels.levelOf(t) == ToolRiskLevel.READ)
+        return normalized
     } finally {
         Stop.restoreBound(previousToken)
         toolExecutionLock.unlock()

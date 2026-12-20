@@ -309,8 +309,25 @@ data class ModelCapabilities(
     val checkedAt: Long = 0L, val note: String = "",
     // 生图/生视频：检测时不真生成（防扣费），按模型族/供应商判定为 △，
     // 第一次真生成成功回写 ✓、被接口明确拒绝回写 ✕
-    val imageGen: String = UNKNOWN, val videoGen: String = UNKNOWN
+    val imageGen: String = UNKNOWN, val videoGen: String = UNKNOWN,
+    // 能力标签（第一批）：这份配置一轮最多带几个工具、请求超时
+    // 多少毫秒。0 = 未测/未定，按模型族给保守默认（见
+    // effectiveMaxTools），不拿猜的当实测写回。
+    val maxTools: Int = 0, val timeoutMs: Long = 0L
 ) {
+    /** 实际带工具上限：实测值优先，未测按工具能力保守给。 */
+    fun effectiveMaxTools(): Int = when {
+        tools == NO -> 0
+        maxTools > 0 -> maxTools.coerceIn(1, 64)
+        tools == YES -> 12
+        tools == PARTIAL -> 6
+        else -> 8
+    }
+
+    /** 实际请求超时：实测值优先，未测给 120 秒慢模型余量。 */
+    fun effectiveTimeoutMs(): Long =
+        if (timeoutMs > 0) timeoutMs.coerceIn(5_000L, 300_000L)
+        else 120_000L
     val checked: Boolean get() = checkedAt > 0L
 
     fun badges(): List<Pair<String, String>> = listOf(
@@ -332,7 +349,9 @@ data class ModelCapabilities(
         .put("thinking", thinking).put("stream", stream)
         .put("ctx", contextTokens).put("at", checkedAt)
         .put("note", note.take(220))
-        .put("img", imageGen).put("vid", videoGen).toString()
+        .put("img", imageGen).put("vid", videoGen)
+        .put("maxTools", maxTools).put("timeoutMs", timeoutMs)
+        .toString()
 
     companion object {
         const val YES = "yes"; const val NO = "no"
@@ -407,7 +426,11 @@ data class ModelCapabilities(
                     checkedAt = o.optLong("at", 0L).coerceAtLeast(0L),
                     note = o.optString("note").take(220),
                     imageGen = clean(o.optString("img")),
-                    videoGen = clean(o.optString("vid")))
+                    videoGen = clean(o.optString("vid")),
+                    maxTools = o.optInt("maxTools", 0)
+                        .coerceIn(0, 64),
+                    timeoutMs = o.optLong("timeoutMs", 0L)
+                        .coerceIn(0L, 300_000L))
             } catch (_: Exception) { ModelCapabilities() }
         }
     }
@@ -2045,6 +2068,22 @@ class Store(ctx: Context) {
     var museRelayStatus: String
         get() = str("muse_relay_status", "")
         set(v) { sp.edit().putString("muse_relay_status", v.take(80)).apply() }
+
+    /** 直通加速心跳：上次探活成功时刻（条件请求 304 也算活）。 */
+    var museRelayLastProbe: Long
+        get() = runCatching { sp.getLong("muse_relay_last_probe", 0L) }
+            .getOrNull() ?: 0L
+        set(v) { sp.edit().putLong("muse_relay_last_probe", v).apply() }
+
+    /** 已执行指令账本（防重复执行）：最近 200 条指令 id。 */
+    fun executedCommandIds(): List<String> =
+        str("ap_executed_ids", "").split(",").filter { it.isNotBlank() }
+    fun markCommandExecuted(id: String) {
+        val next = com.xlm.aperiolite.core.ExecutedLedger
+            .add(executedCommandIds(), id)
+        sp.edit().putString("ap_executed_ids", next.joinToString(","))
+            .apply()
+    }
 
     /** 已删除的内置插件编号：删了重启不复活（必要插件不在此列，根本删不掉）。 */
     fun removedPlugins(): Set<String> =

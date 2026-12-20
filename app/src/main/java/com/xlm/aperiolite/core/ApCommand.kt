@@ -47,41 +47,72 @@ object ApCommand {
 
     private val running = AtomicBoolean(false)
     private val polling = AtomicBoolean(false)
+    @Volatile private var foreground = false
+    @Volatile private var lastActivityAt = 0L
+
+    /** 界面层前台/后台告知（MainActivity onResume/onPause）：前台约 1 秒一轮。 */
+    fun setForeground(fg: Boolean) {
+        foreground = fg
+        if (fg) lastActivityAt = System.currentTimeMillis()
+    }
 
     /**
-     * 后台常驻轮询：悬浮球/唤醒服务起来时调一次（幂等），
-     * AP 切后台、主界面没开也能收指令执行。空闲 15 秒拉一次
-     * （无变化不上传、不刷提交），有待执行指令 2 秒一轮；
-     * 没配对 Muse 时只睡不发请求。进程被系统杀掉就停，
-     * 不自己拉活（保活规矩不变），下次开 AP/服务恢复。
+     * 后台常驻轮询（直通加速第一档）：自适应节奏见
+     * RelayPollSchedule——前台/刚执行完/有待执行约 1 秒一轮，
+     * 空闲逐步拉长到约 30 秒省电，断线指数退避封顶 60 秒。
+     * 条件请求 304 不重复下载整包（MuseRelay 缓存），心跳探活
+     * 就是这轮条件请求本身，成功时刻记 museRelayLastProbe；
+     * 不单独上传心跳刷提交。没配对只睡不发请求。进程被杀就停，
+     * 不自己拉活，下次开 AP/服务恢复。
      */
     fun ensurePolling(ctx: Context) {
         if (!polling.compareAndSet(false, true)) return
         val appCtx = ctx.applicationContext
         Thread {
             val store = Store(appCtx)
+            var idleStreak = 0
+            var failStreak = 0
             while (true) {
-                var delayMs = 15_000L
-                runCatching {
-                    if (MuseRelay.hasPairing(store)) {
+                var pending = false
+                var handled = 0
+                val paired = runCatching {
+                    MuseRelay.hasPairing(store)
+                }.getOrDefault(false)
+                if (paired) {
+                    val result = runCatching {
                         val (ok, msg) = MuseRelay.sync(store)
                         if (!ok) store.museRelayStatus = msg
                         if (ok) {
-                            val handled = processPending(appCtx, store)
+                            handled = processPending(appCtx, store)
                             if (handled > 0) MuseRelay.sync(store)
                         }
-                        val inbox = store.loadNodeInbox()
-                        for (i in 0 until inbox.length()) {
-                            val t = inbox.optJSONObject(i) ?: continue
-                            if (t.optString("type") == TYPE &&
-                                t.optString("status") ==
-                                STATUS_PENDING) {
-                                delayMs = 2_000L
-                                break
-                            }
+                        ok
+                    }
+                    if (result.getOrDefault(false)) {
+                        failStreak = 0
+                    } else {
+                        failStreak++
+                    }
+                    val inbox = store.loadNodeInbox()
+                    for (i in 0 until inbox.length()) {
+                        val t = inbox.optJSONObject(i) ?: continue
+                        if (t.optString("type") == TYPE &&
+                            t.optString("status") == STATUS_PENDING) {
+                            pending = true; break
                         }
                     }
                 }
+                if (handled > 0 || pending) {
+                    lastActivityAt = System.currentTimeMillis()
+                    idleStreak = 0
+                } else {
+                    idleStreak++
+                }
+                val delayMs = if (!paired) 30_000L
+                else RelayPollSchedule.nextDelayMs(
+                    foreground, pending,
+                    System.currentTimeMillis() - lastActivityAt,
+                    idleStreak, failStreak)
                 try {
                     Thread.sleep(delayMs)
                 } catch (_: InterruptedException) {
@@ -142,7 +173,7 @@ object ApCommand {
                 finish(store, id, STATUS_FAILED,
                     "上次收到指令后中断，结果未知，为防重复执行" +
                         "没有再跑；请先确认手机现状，要办让 Muse 重发",
-                    JSONArray())
+                    JSONArray(), ranTools = true)
                 return true
             }
             ApCommandLogic.State.INVALID -> {
@@ -152,6 +183,14 @@ object ApCommand {
                 return true
             }
             ApCommandLogic.State.PENDING -> Unit
+        }
+        // 防重复执行复查：账本里有这条 id = 以前真执行过，
+        // 即使队列合并把终局冲掉也不重跑，明说跳过
+        if (ExecutedLedger.contains(store.executedCommandIds(), id)) {
+            finish(store, id, STATUS_DONE,
+                "这条指令以前已执行过（账本复查命中），" +
+                    "为防重复执行跳过，未再跑", JSONArray())
+            return true
         }
         val commands = ApCommandLogic.commands(task)
         if (commands.isEmpty()) {
@@ -164,6 +203,7 @@ object ApCommand {
         updateTask(store, id) {
             it.put("status", STATUS_RECEIVED)
             it.put("receivedAt", now)
+            it.put("receiptStage", ReceiptStage.RECEIVED)
         }
         var tools = defaultTools() + PluginRegistry.activeTools()
         if (PluginRegistry.activeTools().isEmpty()) {
@@ -265,7 +305,7 @@ object ApCommand {
                     .append(r.optString("text").take(500))
             }
         }
-        finish(store, id, status, summary, receipts)
+        finish(store, id, status, summary, receipts, ranTools = true)
         return true
     }
 
@@ -294,13 +334,36 @@ object ApCommand {
         }
     }
 
+    /**
+     * 写终局回执并走完三态：已执行落盘后回读复查，状态与回执
+     * 条数对得上才标已验证；对不上停在已执行并写明，不假装。
+     * 真执行过的（已执行/执行失败）记入账本防重跑；过期/拒绝/
+     * 需确认没真执行，不进账本（重发同 id 仍可办）。
+     */
     private fun finish(store: Store, id: String, status: String,
-                       result: String, receipts: JSONArray) {
+                       result: String, receipts: JSONArray,
+                       ranTools: Boolean = false) {
         updateTask(store, id) {
             it.put("status", status)
             it.put("result", result.take(8000))
             it.put("receipts", receipts)
             it.put("finishedAt", System.currentTimeMillis())
+            it.put("executedAt", System.currentTimeMillis())
+            it.put("receiptStage", ReceiptStage.EXECUTED)
+        }
+        if (ranTools) store.markCommandExecuted(id)
+        val back = findTask(store, id)
+        val verified = back != null && ReceiptStage.verify(
+            status, receipts.length(), back.optString("status"),
+            back.optJSONArray("receipts")?.length() ?: -1)
+        updateTask(store, id) {
+            if (verified) {
+                it.put("receiptStage", ReceiptStage.VERIFIED)
+                it.put("verifiedAt", System.currentTimeMillis())
+            } else {
+                it.put("verifyNote",
+                    "回读复查没对上，回执停在已执行未验证")
+            }
         }
     }
 }

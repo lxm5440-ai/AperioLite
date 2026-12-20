@@ -885,6 +885,21 @@ object ToolProgress {
                                 val callback: (String) -> Unit)
 
     private val listeners = CopyOnWriteArrayList<Listener>()
+    // 进度节流：同任务 200ms 内中间进度合并丢弃，首条与终局
+    // （完成/失败/已停止/未执行）必达，不刷界面不丢结果
+    private val lastReportAt = java.util.concurrent
+        .ConcurrentHashMap<Long, Long>()
+    private val TERMINAL_WORDS = listOf(
+        "完成", "失败", "已停止", "未执行", "已办成")
+    internal fun shouldPass(token: Long, text: String,
+                            now: Long): Boolean {
+        if (TERMINAL_WORDS.any { text.contains(it) }) {
+            lastReportAt[token] = now; return true
+        }
+        val last = lastReportAt[token] ?: 0L
+        if (now - last < 200L) return false
+        lastReportAt[token] = now; return true
+    }
 
     /** 界面层执行工具前挂上；返回注销函数，执行完必须注销。 */
     fun listen(onProgress: (String) -> Unit): () -> Unit {
@@ -910,6 +925,8 @@ object ToolProgress {
         // 进度串到别的界面、原界面对着「正在做」干等。
         // 执行线程绑了任务令牌就按令牌对，没绑才按当前代次。
         val token = Stop.boundToken() ?: Stop.generation
+        if (!shouldPass(token, shown, System.currentTimeMillis()))
+            return
         for (listener in listeners) {
             if (listener.token != token) continue
             try { listener.callback(shown) } catch (_: Exception) { }

@@ -276,10 +276,12 @@ class MainActivity : ComponentActivity() {
         PermissionGuard.checkAsync(this) { resumeTick++ }
         // AP1 规则：光点只在后台出现，前台不挡内容
         FloatingDotService.setAppForeground(this, true)
+        com.xlm.aperiolite.core.ApCommand.setForeground(true)
     }
 
     override fun onPause() {
         FloatingDotService.setAppForeground(this, false)
+        com.xlm.aperiolite.core.ApCommand.setForeground(false)
         super.onPause()
     }
 
@@ -17824,7 +17826,17 @@ class MainActivity : ComponentActivity() {
             maxMsgs = if (ap1Layers > 0) ap1Layers * 2 else 400,
             maxChars = ContextBudget.limitChars(
                 modelOverride.ifBlank { effModel }))
-        val toolsJsonPrepared by lazy { toolsJson(tools) }
+        // 双层路由第一层（第一批）：本地先筛候选再给模型，
+        // 上限按这份配置的能力标签；没把握保留全量（见
+        // ToolCandidateSelector），工作区重任务不收窄防漏工具
+        val toolsJsonPrepared by lazy {
+            val caps = chatProfile?.profile?.caps
+                ?: store.currentProfile().caps
+            val limit = caps.effectiveMaxTools()
+            if (heavy || limit <= 0) toolsJson(tools)
+            else toolsJson(ToolCandidateSelector
+                .select(lastUserText, tools, limit).tools)
+        }
         // 自动判断：支持/未知带工具，纯聊天不带；未知模型报错说不支持就自动关重试一次并记住。
         // 反过来 toolcall 这类必须带 tools、或接口不支持流式，也各重试一次，不来回循环。
         fun attempt(withTools: Boolean, withThinking: Boolean = true,

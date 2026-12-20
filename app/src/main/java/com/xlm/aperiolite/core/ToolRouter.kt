@@ -276,10 +276,16 @@ object AutoToolRouter {
             .isNative(routerProfile.baseUrl, key, routerProfile.model)
         // 没有可用真工具就别发选工具请求，清单里只剩「不用工具」
         // 假工具时问了也白问，还费一次往返和额度
-        val compactTools = toolsJson(tools, compact = true)
+        // 双层路由：选工具小模型先看本地筛出的候选（上限按
+        // 路由器配置能力标签），没把握保留全量 compact 清单
+        val candidateTools = com.xlm.aperiolite.tools
+            .ToolCandidateSelector.select(userText, tools,
+                route.router.profile.caps.effectiveMaxTools()
+                    .coerceAtLeast(3)).tools
+        val compactTools = toolsJson(candidateTools, compact = true)
         if (compactTools.length() == 0) return Pick.NoTool
         val body = runCatching {
-            buildRequestBody(route.router.profile.model, tools,
+            buildRequestBody(route.router.profile.model, candidateTools,
                 history, userText, compactTools)
         }.getOrElse {
             return Pick.Failed("选工具请求组装失败，已直接聊天") }

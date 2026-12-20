@@ -103,7 +103,9 @@ data class ToolQueueOutcome(
     /** 暂停等支付类确认：界面确认/取消后带着剩余队列续跑。 */
     val paused: Boolean = false,
     /** 被停止中断：剩余已在结果里明说未执行。 */
-    val aborted: Boolean = false
+    val aborted: Boolean = false,
+    /** 本轮运行编号=Stop 令牌：进度/结果/停止同号对齐，不串轮。 */
+    val runId: Long = 0L
 )
 
 /** 模型 tool_calls → 队列项：不认识/禁止变失败占位，其余真执行项。 */
@@ -174,7 +176,7 @@ fun runToolQueueSequential(
     val total = priorReal + items.size
     val capped = items.take(toolQueueAllowed(priorReal))
     val overCap = items.size - capped.size
-    if (items.isEmpty()) return ToolQueueOutcome(results)
+    if (items.isEmpty()) return ToolQueueOutcome(results, runId = token)
     // 排队等全局串行锁；等待期间被停止就直接明说未执行，
     // 不傻等别的队列跑完才发现自己已被取消
     var locked = false
@@ -184,7 +186,7 @@ fun runToolQueueSequential(
         if (abortedNow()) {
             results += ToolQueueResult("", false,
                 "已停止，剩余 " + items.size + " 个工具未执行")
-            return ToolQueueOutcome(results, aborted = true)
+            return ToolQueueOutcome(results, aborted = true, runId = token)
         }
         locked = try {
             toolExecutionLock.tryLock(200, TimeUnit.MILLISECONDS)
@@ -192,7 +194,7 @@ fun runToolQueueSequential(
             Thread.currentThread().interrupt()
             results += ToolQueueResult("", false,
                 "已停止，剩余 " + items.size + " 个工具未执行")
-            return ToolQueueOutcome(results, aborted = true)
+            return ToolQueueOutcome(results, aborted = true, runId = token)
         }
         if (!locked) {
             waitedMs += 200
@@ -212,13 +214,13 @@ fun runToolQueueSequential(
             results += ToolQueueResult("", false,
                 RestoreGate.BLOCKED_TEXT + "，剩余 " + left +
                     " 个工具未执行")
-            return ToolQueueOutcome(results, aborted = true)
+            return ToolQueueOutcome(results, aborted = true, runId = token)
         }
         if (abortedNow()) {
             val left = capped.size - i + overCap
             results += ToolQueueResult("", false,
                 "已停止，剩余 " + left + " 个工具未执行")
-            return ToolQueueOutcome(results, aborted = true)
+            return ToolQueueOutcome(results, aborted = true, runId = token)
         }
         when (item) {
             is ToolQueueItem.Failed -> {
@@ -304,10 +306,10 @@ fun runToolQueueSequential(
                                         "剩余 " + remaining.size +
                                             " 个工具未执行")
                                 }
-                                return ToolQueueOutcome(results)
+                                return ToolQueueOutcome(results, runId = token)
                             }
                             return ToolQueueOutcome(results,
-                                paused = true)
+                                paused = true, runId = token)
                         }
                     }
                     else -> {
@@ -377,7 +379,7 @@ fun runToolQueueSequential(
     if (overCap > 0) results += ToolQueueResult("", false,
         "一次最多执行 " + MAX_TOOL_CALLS + " 个工具，其余 " +
             overCap + " 个未执行；需要的话再说一次")
-    return ToolQueueOutcome(results)
+    return ToolQueueOutcome(results, runId = token)
     } finally {
         if (locked) toolExecutionLock.unlock()
     }

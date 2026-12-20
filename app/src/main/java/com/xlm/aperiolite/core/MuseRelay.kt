@@ -77,8 +77,24 @@ object MuseRelay {
     )
 
     internal data class Transport(
-        val remote: String?, val upload: (String) -> UploadOutcome
+        val remote: String?, val upload: (String) -> UploadOutcome,
+        /** 条件请求 304：云端没变，remote 是本地缓存，未重复下载整包。 */
+        val unchanged: Boolean = false
     )
+
+    /** 条件请求缓存：ETag/Last-Modified + 上次正文（内存，进程重启重拉一次）。 */
+    private data class CachedRemote(
+        val etag: String?, val lastModified: String?,
+        val body: String?, val sha: String?)
+    private val remoteCache = java.util.concurrent
+        .ConcurrentHashMap<String, CachedRemote>()
+    private fun conditionalHeaders(b: Request.Builder,
+                                   c: CachedRemote?): Request.Builder {
+        if (c?.etag != null) b.header("If-None-Match", c.etag)
+        if (c?.lastModified != null)
+            b.header("If-Modified-Since", c.lastModified)
+        return b
+    }
 
     private const val MAX_ATTEMPTS = 5
 
@@ -169,7 +185,9 @@ object MuseRelay {
         val cipher = Cipher.getInstance("AES/GCM/NoPadding")
         cipher.init(Cipher.ENCRYPT_MODE, key(secret, salt))
         val ct = cipher.doFinal(plain.toByteArray(Charsets.UTF_8))
+        // hb=心跳时刻搭车上传（不单独刷提交）；旧端忽略未知字段
         val envelopeObj = JSONObject().put("v", 1).put("app", "AP2-Muse")
+            .put("hb", System.currentTimeMillis())
             .put("salt", Base64.encodeToString(salt, Base64.NO_WRAP))
             .put("iv", Base64.encodeToString(cipher.iv, Base64.NO_WRAP))
             .put("data", Base64.encodeToString(ct, Base64.NO_WRAP))
@@ -497,6 +515,7 @@ object MuseRelay {
             // 本地新任务本来就在本地队列里，不靠这次合并保留。
             val fp = sha256Hex(secret) + ":" +
                 sha256Hex(remoteText ?: "")
+            store.museRelayLastProbe = System.currentTimeMillis()
             if (fp == lastPullFingerprint) {
                 if (System.currentTimeMillis() - store.museRelayLastSync > 30_000) {
                     store.museRelayLastSync = System.currentTimeMillis()
@@ -546,6 +565,7 @@ object MuseRelay {
                 val syncFp = sha256Hex(secret) + ":" +
                     sha256Hex(remoteText ?: "") + ":" +
                     sha256Hex(localNow.toString())
+                store.museRelayLastProbe = System.currentTimeMillis()
                 if (syncFp == lastSyncFingerprint) {
                     return true to "Muse 已连接，同步完成"
                 }
@@ -801,14 +821,34 @@ object MuseRelay {
             }
             return b
         }
-        val remote = http.newCall(req().get().build()).execute().use { r ->
+        val cacheKey = "ep:" + sha256Hex(url + "|" +
+            store.museRelayQueue)
+        val cached = remoteCache[cacheKey]
+        var unchanged = false
+        val remote = http.newCall(
+            conditionalHeaders(req(), cached).get().build()
+        ).execute().use { r ->
             when {
-                r.isSuccessful -> SharedHttp.limited(r, 48L * 1024 * 1024)?.takeIf { it.isNotBlank() }
-                r.code == 404 -> null
+                r.code == 304 && cached != null -> {
+                    unchanged = true; cached.body
+                }
+                r.isSuccessful -> {
+                    val body = SharedHttp.limited(
+                        r, 48L * 1024 * 1024)
+                        ?.takeIf { it.isNotBlank() }
+                    remoteCache[cacheKey] = CachedRemote(
+                        r.header("ETag"), r.header("Last-Modified"),
+                        body, null)
+                    body
+                }
+                r.code == 404 -> {
+                    remoteCache.remove(cacheKey); null
+                }
                 else -> throw IllegalStateException("http")
             }
         }
-        return Transport(remote) { body ->
+        return Transport(remote, unchanged = unchanged,
+            upload = { body ->
             val put = http.newCall(
                 req().put(body.toRequestBody(
                     "text/plain; charset=utf-8".toMediaType())).build()
@@ -822,7 +862,7 @@ object MuseRelay {
                         "），重新粘贴配对码连接一次再试")
                 }
             }
-        }
+        })
     }
 
     private fun githubTransport(
@@ -852,12 +892,20 @@ object MuseRelay {
         fun req() = Request.Builder().url(url)
             .header("Authorization", "Bearer " + token)
             .header("Accept", "application/vnd.github+json")
-        var sha: String? = null
-        val get = http.newCall(req().build()).execute()
+        val cacheKey = "gh:" + repo + "/" + fileName
+        val cached = remoteCache[cacheKey]
+        var sha: String? = cached?.sha
+        var unchanged = false
+        val get = http.newCall(
+            conditionalHeaders(req(), cached).build()).execute()
         val remote = get.use {
             when {
+                it.code == 304 && cached != null -> {
+                    unchanged = true; cached.body
+                }
                 it.isSuccessful -> {
                     val o = JSONObject(SharedHttp.limited(it, 48L * 1024 * 1024) ?: "{}")
+                    val remote0 = run {
                     sha = o.optString("sha").ifEmpty { null }
                     val content = o.optString("content")
                         .replace("\n", "")
@@ -873,13 +921,20 @@ object MuseRelay {
                         raw?.takeIf { text -> text.isNotBlank() }
                     } else String(
                         Base64.decode(content, Base64.DEFAULT),
-                        Charsets.UTF_8)
+                        Charsets.UTF_8) }
+                    remoteCache[cacheKey] = CachedRemote(
+                        it.header("ETag"),
+                        it.header("Last-Modified"), remote0, sha)
+                    remote0
                 }
-                it.code == 404 -> null
+                it.code == 404 -> {
+                    remoteCache.remove(cacheKey); null
+                }
                 else -> throw IllegalStateException("http")
             }
         }
-        return Transport(remote) { body ->
+        return Transport(remote, unchanged = unchanged,
+            upload = { body ->
             val payloadObj = JSONObject()
                 .put("message", "Aperio relay")
                 .put("content", Base64.encodeToString(
@@ -903,6 +958,6 @@ object MuseRelay {
                         "），检查已填令牌权限和仓库名")
                 }
             }
-        }
+        })
     }
 }

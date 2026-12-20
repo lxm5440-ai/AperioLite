@@ -8,6 +8,28 @@ package com.xlm.aperiolite.data
 private val GENERATED_MEDIA_MARKER_RE =
     Regex("\\[生成(图片|视频)：[^\\]]+\\]")
 
+/**
+ * 两区上下文隔离（第一批）：工具原始输出只给用户看、进调试
+ * 日志，不整段回灌模型历史。带直达标注/队列编号的助手消息
+ * 喂模型前压成摘要（保留成败与开头，封顶 600 字），失败
+ * 堆栈行直接剥掉；普通聊天回复不动。界面原记录不改。
+ */
+internal fun compactToolHistory(text: String): String {
+    val isToolOutput = FakeToolCallGuard.hasDirectLabel(text) ||
+        Regex("(?m)^\\d+\\. 「[^」]+」").containsMatchIn(text) ||
+        "【失败恢复】" in text
+    if (!isToolOutput) return text
+    val noStack = text.lines().filterNot { line ->
+        val t = line.trim()
+        t.startsWith("at ") && ("(" in t) ||
+            t.startsWith("Caused by:") ||
+            Regex("^[\\w.$]+(Exception|Error)(:.*)?$").matches(t)
+    }.joinToString("\n").trim()
+    return if (noStack.length <= 600) noStack
+    else noStack.take(600) +
+        "\n…（工具原始输出已折叠，只保留摘要；完整结果在对话记录里）"
+}
+
 fun historyForModel(list: List<Msg>, maxMsgs: Int = 400, maxChars: Int = 120_000): List<Msg> {
     if (maxMsgs <= 0 || maxChars <= 0) return emptyList()
     // 一次倒扫同时取前导和最近 maxMsgs 条有效消息：以前全量
@@ -42,7 +64,8 @@ fun historyForModel(list: List<Msg>, maxMsgs: Int = 400, maxChars: Int = 120_000
         // 过程记录只给用户看：喂模型前剥掉时间和过程，不占上下文
         // 附件记录只给界面看，喂模型前剥掉（正文标记已说明带了什么）
         if (m.role == "assistant")
-            m.copy(text = FakeToolCallGuard.sanitizeAssistantHistory(noMarker),
+            m.copy(text = compactToolHistory(
+                FakeToolCallGuard.sanitizeAssistantHistory(noMarker)),
                 at = 0L, trace = "", attachments = emptyList())
         else m.copy(text = noMarker, at = 0L, trace = "",
             attachments = emptyList())
@@ -963,4 +986,61 @@ object ContextualDelete {
                 "（如「删除下载目录全部apk」）。"
         }
     }
+}
+
+/**
+ * 模型三级降级链（第一批）纯逻辑：工具调用模型失败
+ * （限流/超时/坏 JSON/工具不支持）先降到精简单工具，
+ * 再降到纯聊天兜底；每级只降一次，不来回循环、不假装
+ * 执行。主聊天 attempt 的既有降级（关工具/关流式/关思考/
+ * 退避重试）与此口径一致，这里定死顺序与终止条件可单测。
+ */
+object ModelDegradeChain {
+    enum class Stage { FULL_TOOLS, COMPACT_TOOLS, PLAIN_CHAT, GIVE_UP }
+
+    enum class Failure {
+        RATE_LIMIT, TIMEOUT, BAD_JSON, TOOLS_UNSUPPORTED,
+        STREAM_UNSUPPORTED, OTHER
+    }
+
+    fun classify(code: Int, detail: String?): Failure {
+        val d = (detail ?: "").lowercase()
+        return when {
+            code == 429 -> Failure.RATE_LIMIT
+            code == 408 || "timeout" in d || "timed out" in d ->
+                Failure.TIMEOUT
+            ModelToolSupport.looksLikeToolsUnsupported(code, detail) ->
+                Failure.TOOLS_UNSUPPORTED
+            ModelToolSupport.looksLikeStreamUnsupported(code, detail) ->
+                Failure.STREAM_UNSUPPORTED
+            "json" in d && listOf("parse", "invalid", "malformed",
+                "unexpected").any { it in d } -> Failure.BAD_JSON
+            else -> Failure.OTHER
+        }
+    }
+
+    /** 当前级失败后降到哪级；已是纯聊天还失败就明说放弃。 */
+    fun next(current: Stage, failure: Failure): Stage = when (current) {
+        Stage.FULL_TOOLS -> when (failure) {
+            // 工具不支持直接跳纯聊天，精简了也还是带工具
+            Failure.TOOLS_UNSUPPORTED -> Stage.PLAIN_CHAT
+            Failure.RATE_LIMIT, Failure.TIMEOUT,
+            Failure.BAD_JSON -> Stage.COMPACT_TOOLS
+            else -> Stage.GIVE_UP
+        }
+        Stage.COMPACT_TOOLS -> when (failure) {
+            Failure.TOOLS_UNSUPPORTED, Failure.RATE_LIMIT,
+            Failure.TIMEOUT, Failure.BAD_JSON -> Stage.PLAIN_CHAT
+            else -> Stage.GIVE_UP
+        }
+        Stage.PLAIN_CHAT, Stage.GIVE_UP -> Stage.GIVE_UP
+    }
+
+    /** 该级带多少工具：全量档按能力上限，精简档只带 3 个。 */
+    fun toolLimit(stage: Stage, caps: ModelCapabilities): Int =
+        when (stage) {
+            Stage.FULL_TOOLS -> caps.effectiveMaxTools()
+            Stage.COMPACT_TOOLS -> minOf(3, caps.effectiveMaxTools())
+            Stage.PLAIN_CHAT, Stage.GIVE_UP -> 0
+        }
 }
