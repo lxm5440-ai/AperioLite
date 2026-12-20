@@ -99,10 +99,6 @@
             android:process=":browser_general"
             android:configChanges="orientation|screenSize|keyboardHidden"
             android:windowSoftInputMode="adjustResize"/>
-        <activity android:name=".ui.MuseBrowserActivity" android:exported="false"
-            android:label="Muse 网页"
-            android:configChanges="orientation|screenSize|keyboardHidden"
-            android:windowSoftInputMode="adjustResize"/>
         <!-- 扫码竖屏：覆盖 ZXing 默认横屏 -->
         <activity android:name=".ui.PortraitCaptureActivity" android:exported="false"
             android:screenOrientation="portrait"

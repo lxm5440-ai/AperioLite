@@ -285,37 +285,64 @@ internal object WorkflowPlanStore {
 }
 
 /**
- * 无人值守危险工具判定：定时到点没人看着，删文件/终端/发送/
- * 付款/浏览器提交/电脑动作/代码插件这类一律不跑，明说跳过。
- * 返回拦截原因，空 = 可以无人值守跑。手动立即运行是有人在场，
- * 只拦付款类（工作流里没有确认通道），其余照常。
+ * 无人值守白名单（审计 2026-12-21：原危险名单漏了
+ * app_manager/ui_operate/browser_eval/http_tools/记忆与
+ * Skill 写入等一堆写工具，改白名单 fail-closed）。
+ * 定时到点没人看着，只放行纯只读查询 + 无害小动作
+ * （手电/音量/朗读/设提醒/打开应用）；其余一律不跑，
+ * 明说跳过。手动立即运行是有人在场，只拦付款类
+ * （工作流里没有确认通道），其余照常。
+ * 白名单与 ToolRiskLevels 对齐：DANGER 级即使误入名单
+ * 也不放行（双保险）；MUTATE 级里有手电/音量/提醒这类
+ * 无害动作，靠名单本身把关。screen/screen_elements 能
+ * 点击，不进名单。
  */
+internal val WORKFLOW_UNATTENDED_ALLOW = setOf(
+    // 纯只读查询
+    "capability_list", "datetime", "system_status", "web_search",
+    "search_sources", "crossref_search", "read_url",
+    "list_files", "find_file", "read_file",
+    "file_info", "file_hash", "workspace_files", "office_read",
+    "device_location", "browser_read", "browser_console",
+    "browser_wait", "notification_digest", "recent_notifications",
+    "github_query", "dns_lookup", "public_ip", "net_speed",
+    "wifi_info", "device_info", "app_usage", "sensor_read",
+    "clipboard_read", "action_timing", "check_app", "calculator",
+    "color_convert", "currency_convert", "date_interval",
+    "lunar_date", "timestamp_tz", "word_count", "text_clean",
+    "encode_decode", "image_info", "storage_advice", "local_summary",
+    "nearby_poi", "train_12306", "self_manage", "bluetooth_devices",
+    "translate_text", "qr_decode", "life_calc",
+    // 无害小动作（无人值守跑了也无副作用风险）
+    "flashlight", "volume", "screen_brightness", "read_aloud",
+    "set_reminder", "open_app", "open_calendar", "open_gallery",
+    "open_downloads", "navigate")
+
 internal fun workflowDangerReason(tool: Tool, cmd: String,
                                   manual: Boolean): String {
-    val nameEn = tool.safe().nameEn
+    val t = tool.safe()
+    val nameEn = t.nameEn
     if (needsPaymentConfirm(tool, cmd))
         return "可能扣费/付款，工作流里没有确认通道，不执行，要用时当面说"
     if (manual) return ""
-    val danger = nameEn in setOf(
-        "delete_files", "pc_delete_file", "terminal", "root_cmd",
-        "shizuku_cmd", "sms_compose", "dial", "share_text",
-        "browser_click", "browser_fill", "browser_steps",
-        "pc_type_text", "pc_key", "pc_mouse", "pc_kill_process",
-        "pc_file_ops", "pc_control", "write_file", "move_file",
-        "office_edit", "workspace_edit", "file_unzip", "file_zip",
-        "image_compress",
-        "image_convert", "plugin_file_io", "workflow_manage",
-        "long_task_plan", "screen", "app_operate",
-        "mcp_stdio", "mcp_client") ||
-        nameEn.startsWith("script_") || "send" in nameEn ||
-        listOf("删除文件", "删掉文件", "删除apk", "删除副本",
-            "终端执行", "运行命令", "根执行", "发短信",
-            "付款", "支付", "下单", "提交订单", "关机",
-            "重启电脑", "锁屏电脑").any { it in cmd }
-    return if (danger)
-        "属于危险操作（删文件/终端/发送/付款/浏览器提交/电脑动作/" +
-            "代码插件等），无人值守不执行；要做就当面说，或手动立即运行"
-    else ""
+    if (t.risk == Risk.BLOCK)
+        return "属于禁止操作，无人值守不执行"
+    // 指令原文带危险词也拦：同一工具按参数分读写时
+    // （如待办/收藏类不在白名单，本就是拦；这层防白名单
+    // 工具被塞进删除/发送类参数借道）
+    val cmdDanger = listOf("删除文件", "删掉文件", "删除apk",
+        "删除副本", "终端执行", "运行命令", "根执行", "发短信",
+        "付款", "支付", "下单", "提交订单", "关机", "重启电脑",
+        "锁屏电脑", "卸载", "强制停止").any { it in cmd }
+    if (cmdDanger)
+        return "指令带危险操作词，无人值守不执行；要做就当面说，或手动立即运行"
+    val level = ToolRiskLevels.levelOf(t, cmd)
+    if (nameEn in WORKFLOW_UNATTENDED_ALLOW &&
+        level != ToolRiskLevel.DANGER)
+        return ""
+    return "不在无人值守白名单（只放行只读查询和手电/音量/" +
+        "朗读/提醒/打开应用这类无害动作），「" + t.name +
+        "」未执行；要做就当面说，或手动立即运行"
 }
 
 object WorkflowTools {

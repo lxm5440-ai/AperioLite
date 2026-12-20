@@ -350,11 +350,28 @@ object DeferredMemoryExtractor {
         }
     }
 
+    /**
+     * 注销界面回调：静态持有界面 lambda 会拖住已销毁的界面，
+     * 界面销毁时调。传 [expected] 只清自己那份，不误清新界面
+     * 刚注册的；不传全清。
+     */
+    fun clearCallback(
+        expected: ((List<MemoryItem>) -> Unit)? = null
+    ) {
+        synchronized(lock) {
+            if (expected == null || onFlushed === expected)
+                onFlushed = null
+        }
+    }
+
     /** 关自动记忆时调：排队未提取的全部作废，不留尾巴。 */
     fun cancelPending(ctx: android.content.Context) {
         synchronized(lock) {
             handler.removeCallbacks(flushRunnable)
             firstQueuedAt = 0L
+            // 关了就不再提取，回调一并清掉不静态拖住界面；
+            // 重新打开后 enqueue/resume 会重新注册
+            onFlushed = null
             saveQueue(ctx, emptyList())
         }
     }

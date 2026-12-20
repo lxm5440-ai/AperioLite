@@ -31,6 +31,56 @@ object PcRelay {
     @Volatile private var p2pEndpoint: String = ""
     @Volatile private var p2pAt: Long = 0
 
+    // 云端队列轮询退避（秒）：以前固定每 2 秒全量 sync 一次，
+    // 等 120 秒就是 60 次拉队列；现在 2→3→5→8→12 封顶，
+    // 电脑回得快时前两轮就拿到，慢时不刷 GitHub/流量。
+    internal val POLL_BACKOFF_MS = longArrayOf(
+        2_000L, 3_000L, 5_000L, 8_000L, 12_000L)
+
+    internal fun pollBackoffMs(attempt: Int): Long =
+        POLL_BACKOFF_MS[attempt.coerceIn(0, POLL_BACKOFF_MS.lastIndex)]
+
+    // 单轮询者：同时几条命令在等结果时，只许一个线程真 sync
+    // 拉队列，其余只看本地队列（轮询者的 sync 会把大家的结果
+    // 一起带回来）；轮询者拿到自己的结果退出后，等待者下一轮
+    // 接棒 sync，不会没人拉、也不会 N 条命令 N 倍全量同步。
+    private val pollGate = java.util.concurrent.atomic.AtomicBoolean(false)
+
+    /**
+     * 轮询等结果：先查本地（结果已到立刻停，不白睡一轮），
+     * 再按退避睡、单轮询者 sync、复查。[check] 返回非 null
+     * 即停并返回它；到 [deadlineMs] 还没有返回 null。
+     * sync 失败不重置退避，越失败等得越久。
+     */
+    private fun <T> pollUntil(
+        store: Store, deadlineMs: Long,
+        onProgress: () -> Unit = {}, check: () -> T?
+    ): T? {
+        check()?.let { return it }
+        var attempt = 0
+        var holding = false
+        try {
+            while (System.currentTimeMillis() < deadlineMs) {
+                if (!holding) holding = pollGate.compareAndSet(false, true)
+                // 轮询者按退避等再 sync；等待者只短睡查本地，
+                // 结果被轮询者带回后 1 秒内就发现，不陪等长退避
+                val wait = minOf(
+                    if (holding) pollBackoffMs(attempt++) else 1_000L,
+                    (deadlineMs - System.currentTimeMillis())
+                        .coerceAtLeast(1L))
+                Thread.sleep(wait)
+                check()?.let { return it }
+                if (holding) {
+                    if (sync(store).first) onProgress()
+                    check()?.let { return it }
+                }
+            }
+            return check()
+        } finally {
+            if (holding) pollGate.set(false)
+        }
+    }
+
     fun ensureSecret(store: Store): String {
         if (store.pcRelaySecret.isNotEmpty()) return store.pcRelaySecret
         val bytes = ByteArray(24).also { SecureRandom().nextBytes(it) }
@@ -308,12 +358,9 @@ object PcRelay {
                 "过期后不会再执行"
         }
         val deadline = System.currentTimeMillis() + 120_000L
-        while (System.currentTimeMillis() < deadline) {
-            Thread.sleep(2_000)
-            if (!sync(store).first) continue
-            onProgress()
-            resultOf(store, id)?.let { return finish(store, kind, it) }
-        }
+        pollUntil(store, deadline, onProgress) {
+            resultOf(store, id)
+        }?.let { return finish(store, kind, it) }
         return false to "命令已发到云端队列，电脑还没回，未确认是否执行：" +
             "确认家里电脑开着、电脑端程序在运行；命令 3 分钟后过期，" +
             "过期后电脑不会再执行"
@@ -490,30 +537,31 @@ object PcRelay {
         enqueue(store, "p2p-offer", mine, true)
         if (!sync(store).first) return null
         val deadline = System.currentTimeMillis() + 25_000L
-        while (System.currentTimeMillis() < deadline) {
-            Thread.sleep(2_000)
-            if (!sync(store).first) continue
+        // 找到电脑地址就停轮询去探活；探不通返回 null 走云端，
+        // 不再继续轮询等下一条（与旧行为一致）
+        val found = pollUntil(store, deadline) {
             val arr = store.loadPcQueue()
+            var ep: String? = null
             for (i in 0 until arr.length()) {
                 val o = arr.optJSONObject(i) ?: continue
                 if (o.optString("type") == "p2p" &&
                     o.optLong("at") >= offerAt &&
                     o.optString("text").contains(":")) {
-                    val ep = o.optString("text").trim()
-                    // 两边同时发包打洞，多试几次
-                    repeat(5) {
-                        udpProbe(store, ep)?.let { ms ->
-                            p2pEndpoint = ep
-                            p2pAt = System.currentTimeMillis()
-                            store.pcRoute = "p2p"
-                            store.pcRouteLatencyMs = ms
-                            return ep
-                        }
-                        Thread.sleep(500)
-                    }
-                    return null
+                    ep = o.optString("text").trim(); break
                 }
             }
+            ep
+        } ?: return null
+        // 两边同时发包打洞，多试几次
+        repeat(5) {
+            udpProbe(store, found)?.let { ms ->
+                p2pEndpoint = found
+                p2pAt = System.currentTimeMillis()
+                store.pcRoute = "p2p"
+                store.pcRouteLatencyMs = ms
+                return found
+            }
+            Thread.sleep(500)
         }
         return null
     }

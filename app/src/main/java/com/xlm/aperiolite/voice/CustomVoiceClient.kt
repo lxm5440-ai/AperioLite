@@ -21,6 +21,14 @@ object CustomVoiceNotice {
 
     fun setListener(l: ((String) -> Unit)?) { listener = l }
 
+    /**
+     * 界面销毁时注销：静态持有界面 lambda 会拖住已销毁界面。
+     * 传 [expected] 只清自己那份，不误清新界面刚注册的。
+     */
+    fun clearListener(expected: ((String) -> Unit)? = null) {
+        if (expected == null || listener === expected) listener = null
+    }
+
     fun show(text: String) {
         last = text
         runCatching { listener?.invoke(text) }

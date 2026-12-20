@@ -115,6 +115,7 @@ internal fun DeviceSpaceIcon(size: Dp = 52.dp) {
 internal fun NavBadge(id: String) {
     val (symbol, colors) = when (id) {
         "model" -> "◎" to listOf(Color(0xFFD6EBFF), AccentLight)
+        "device" -> "▤" to listOf(Color(0xFFCDEEDD), Color(0xFF9ADBB8))
         "permissions" -> "⬡" to listOf(Color(0xFFFFE3EC), Color(0xFFF49AC1))
         "terminal" -> "⌘" to listOf(Color(0xFFD6EBFF), AccentLight)
         "scripts" -> "▦" to listOf(Color(0xFFCDEEDD), Color(0xFF9ADBB8))
@@ -532,7 +533,8 @@ internal fun WallpaperLayer(
     }
 }
 
-/** 设置列表一行：缩略图/＋、名称、状态、恢复默认，点行或＋选图。 */
+/** 设置列表一行：缩略图/＋、名称、状态、恢复默认。选图只认整行点按一处，
+ *  不再另放「更换」/右端＋重复入口（恢复默认是另一件事，保留）。 */
 @Composable
 internal fun AppearanceImageRow(label: String,
     bitmap: android.graphics.Bitmap?, avatar: Boolean,
@@ -568,64 +570,13 @@ internal fun AppearanceImageRow(label: String,
         Column(Modifier.weight(1f)) {
             Text(label, color = Ink, fontSize = 15.sp,
                 fontWeight = FontWeight.Bold)
-            Text(if (bitmap != null) "已选图片" else "点 ＋ 选择图片",
+            Text(if (bitmap != null) "已选图片，点这一行更换" else "点这一行选择图片",
                 color = SubInk, fontSize = 12.sp)
         }
         if (bitmap != null) {
             Text("恢复", color = Coral, fontSize = 13.sp,
                 modifier = Modifier.clickable { onClear() }.padding(8.dp))
-            Text("更换", color = Accent, fontSize = 13.sp,
-                fontWeight = FontWeight.Bold,
-                modifier = Modifier.clickable { onPick() }.padding(8.dp))
-        } else {
-            Text("＋", color = Accent, fontSize = 22.sp,
-                fontWeight = FontWeight.Bold,
-                modifier = Modifier.padding(horizontal = 8.dp))
         }
-    }
-}
-
-@Composable
-internal fun Orb(busy: Boolean, size: Dp = 84.dp,
-    avatarBitmap: androidx.compose.ui.graphics.ImageBitmap? = null) {
-    Box(contentAlignment = Alignment.Center) {
-        Box(
-            Modifier.size(size).clip(CircleShape)
-                .border(3.dp, Color.White.copy(alpha = 0.7f), CircleShape)
-        )
-        Box(
-            Modifier.size(size * 0.81f).clip(CircleShape)
-                .background(
-                    if (busy) Brush.linearGradient(listOf(BusyAmber, Coral))
-                    else Brush.linearGradient(listOf(AccentLight, Accent))
-                ),
-            contentAlignment = Alignment.Center
-        ) {
-            if (avatarBitmap != null) {
-                Image(avatarBitmap, contentDescription = "头像",
-                    contentScale = ContentScale.Crop,
-                    modifier = Modifier.fillMaxSize())
-            } else {
-                Text("A", color = Color.White,
-                    fontSize = if (size < 60.dp) 12.sp else 16.sp,
-                    fontWeight = FontWeight.Bold)
-            }
-        }
-    }
-}
-
-@Composable
-internal fun QuickCard(
-    title: String, desc: String, color: Color,
-    modifier: Modifier = Modifier, onClick: () -> Unit
-) {
-    Column(
-        modifier.fillMaxHeight().clip(RoundedCornerShape(20.dp)).background(color)
-            .clickable { onClick() }.padding(16.dp)
-    ) {
-        Text(title, color = Ink, fontSize = 17.sp, fontWeight = FontWeight.Bold)
-        Spacer(Modifier.height(4.dp))
-        Text(desc, color = SubInk, fontSize = 13.sp)
     }
 }
 
@@ -672,9 +623,6 @@ internal fun BubbleTail(isUser: Boolean, color: Color) {
         }
     }
 }
-
-internal fun replyChunks(text: String): List<String> =
-    replyChunksStatic(text)
 
 internal fun replyChunksStatic(text: String): List<String> {
     if (text.length <= 720) return listOf(text)

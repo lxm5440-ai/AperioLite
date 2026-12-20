@@ -603,8 +603,12 @@ class SentenceSpeaker(ctx: Context) {
         if (closed) return
         val gen = speakGen.get()
         onlinePending.incrementAndGet()
+        // 队列满主线程拒绝时任务根本没跑：明说并回退系统声，
+        // 不在主线程自跑合成；started 防后台自跑抛错时双减计数
+        val started = java.util.concurrent.atomic.AtomicBoolean(false)
         runCatching {
             onlineExec.execute {
+                started.set(true)
                 try {
                     if (closed || gen != speakGen.get() ||
                         Stop.stopped) return@execute
@@ -658,7 +662,16 @@ class SentenceSpeaker(ctx: Context) {
                     onlinePending.decrementAndGet()
                 }
             }
-        }.onFailure { onlinePending.decrementAndGet() }
+        }.onFailure {
+            if (!started.get()) {
+                onlinePending.decrementAndGet()
+                if (!closed && gen == speakGen.get() && !Stop.stopped) {
+                    CustomVoiceNotice.show(
+                        "在线声音队列满，这一句改用系统声音念")
+                    speakSystem(clean)
+                }
+            }
+        }
     }
 
     private fun speakSystem(clean: String) {
@@ -759,6 +772,8 @@ class SentenceSpeaker(ctx: Context) {
             ready = false
         }
         unlistenStop()
+        // 销毁注销打断注册表，不留已关播报器被打断判定停播
+        CallBargeIn.unregisterSpeaker(this)
         stop()
         runCatching { onlineExec.shutdownNow() }
         engine?.let {

@@ -183,7 +183,8 @@ object PermissionGuard {
     /**
      * 后台检测+恢复。回前台调用不卡界面；10 分钟内不重复跑，
      * force=true（手动点/开机/覆盖安装/开小窗前）立刻跑。
-     * onDone 在主线程回调，只在真跑了检测时回调。
+     * onDone 在主线程回调：节流没真跑也回调当前状态明说
+     * 「刚检测过」，不让按钮一直转圈等不到结果。
      */
     fun checkAsync(
         ctx: Context,
@@ -216,6 +217,26 @@ object PermissionGuard {
             .getOrDefault(0L)
         if (!force && checkedThisProcess && now - last < 10 * 60_000L) {
             restoreServices(app)
+            if (onDone != null) {
+                val snap = snapshot(app)
+                val missing = WANTED.filter { (k, _) ->
+                    wanted(app, k) && snap[k] != true
+                }.values.toList()
+                val mins = ((now - last) / 60_000L).coerceAtLeast(0)
+                val result = Result(
+                    ChannelPolicy.isRootGranted(),
+                    ChannelPolicy.bestShellChannel() != null,
+                    freeformReady(app), emptyList(), missing,
+                    "刚检测过（" + mins + " 分钟前），未重复检测" +
+                        if (missing.isEmpty()) "，权限都在"
+                        else "；掉了：" + missing.joinToString("、"),
+                    now)
+                Handler(Looper.getMainLooper()).post {
+                    runCatching { onDone(result) }.onFailure {
+                        AppLog.log("权限", "检测回调失败：" +
+                            it.javaClass.simpleName) }
+                }
+            }
             return
         }
         synchronized(lock) {

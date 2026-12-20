@@ -244,18 +244,31 @@ fun runToolQueueSequential(
                     continue
                 }
                 val tool = safeItem.tool
+                // 闸门判定抛异常 fail-closed（审计：原来 catch
+                // 成 RUN_DIRECT，付款确认能被异常绕过）。判不
+                // 出来就不执行这一件，明说，其余照跑。
+                val gate = try {
+                    gateDecision(tool, safeItem.arg)
+                } catch (e: OutOfMemoryError) {
+                    throw e
+                } catch (_: Throwable) {
+                    null
+                }
                 when {
-                    tool.risk == Risk.BLOCK -> {
+                    tool.risk == Risk.BLOCK ||
+                        gate == GateDecision.REFUSED -> {
                         results += ToolQueueResult(tool.name, false,
                             "「" + tool.name + "」属于禁止操作，未执行")
                         doneCount++
                     }
-                    (try {
-                        // 带参数判：浏览器/电脑付款关键词也要确认
-                        gateDecision(tool, safeItem.arg)
-                    } catch (_: Throwable) {
-                        GateDecision.RUN_DIRECT
-                    }) == GateDecision.NEED_CONFIRM &&
+                    gate == null -> {
+                        results += ToolQueueResult(tool.name, false,
+                            "「" + tool.name +
+                                "」执行闸门判定异常，未执行" +
+                                ToolAntiLoop.failureHint("闸门异常"))
+                        doneCount++
+                    }
+                    gate == GateDecision.NEED_CONFIRM &&
                         !firstConfirmed -> {
                         // 没配好/没说清的生成确认了也办不了：
                         // 直接记失败接着跑其余，不弹确认卡；
@@ -342,9 +355,16 @@ fun runToolQueueSequential(
                         // 半截写入），超时靠工具自身/停止令牌。
                         // 已确认的付款类带标记进工具，工具内复查
                         // 时认标记不重复拦（直达未确认的会被工具拦下）
+                        // 标记统一：凡付款闸门工具（browser_/
+                        // pc_/mcp_）确认后都带同一标记，工具内
+                        // 复查认标记不重复拦、解析前剥掉。生成
+                        // 类不带标记——它的确认只认队列的
+                        // firstConfirmed，标记写进参数会被模型
+                        // 伪造绕过扣费确认。
                         val runArg = if (firstConfirmed &&
-                            (tool.nameEn.startsWith("browser_") ||
-                                tool.nameEn.startsWith("pc_")) &&
+                            tool.nameEn !in listOf(
+                                "generate_image", "generate_video",
+                                "generate_image_ref") &&
                             paymentConfirmNeeded(tool, safeItem.arg))
                             safeItem.arg + "\n" + PAYMENT_CONFIRMED_MARKER
                         else safeItem.arg

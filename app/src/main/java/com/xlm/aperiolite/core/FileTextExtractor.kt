@@ -30,6 +30,72 @@ private const val MAX_TOTAL_BYTES = 32L * 1024 * 1024
 
 data class Result(val text: String, val truncated: Boolean = false)
 
+// 正则全部预编译成常量：以前每行/每单元格/每段落现编译一遍，
+// 大表格几万单元格就是几万次 Regex 编译，提取慢一大截。
+private val HIDDEN_SLIDE_RE = Regex("<p:sld\\b[^>]*\\bshow=\"0\"")
+private val RELATIONSHIP_RE = Regex("<Relationship\\b[^>]*>")
+private val REL_ID_RE = Regex("\\bId=\"([^\"]+)\"")
+private val REL_TARGET_RE = Regex("\\bTarget=\"([^\"]+)\"")
+private val SHEET_TAG_RE = Regex("<sheet\\b[^>]*>")
+private val SHEET_HIDDEN_RE = Regex("\\bstate=\"(hidden|veryHidden)\"")
+private val SHEET_RID_RE = Regex("\\br:id=\"([^\"]+)\"")
+private val SLIDE_NO_RE = Regex("slide(\\d+)\\.xml$")
+private val WORD_RUN_RE = Regex("<w:r\\b[^>]*>(.*?)</w:r>",
+    RegexOption.DOT_MATCHES_ALL)
+private val WORD_HIDDEN_RE = Regex(
+    "<w:(vanish|hidden)\\b|<w:color[^>]*w:val=\"(FFFFFF|ffffff)\"" +
+        "|<w:sz[^>]*w:val=\"0\"")
+private val WORD_TEXT_RE = Regex("<w:t(?:\\s[^>]*)?>(.*?)</w:t>",
+    RegexOption.DOT_MATCHES_ALL)
+private val WORD_TAB_RE = Regex("<w:tab[^>]*/>")
+private val WORD_BR_RE = Regex("<w:br[^>]*/>")
+private val ANY_TAG_RE = Regex("<[^>]+>")
+private val SHARED_ITEM_RE = Regex("<si>(.*?)</si>",
+    RegexOption.DOT_MATCHES_ALL)
+private val TEXT_NODE_RE = Regex("<t(?:\\s[^>]*)?>(.*?)</t>",
+    RegexOption.DOT_MATCHES_ALL)
+private val SHEET_ROW_RE = Regex("<row\\b[^>]*>(.*?)</row>",
+    RegexOption.DOT_MATCHES_ALL)
+private val SHEET_CELL_RE = Regex("<c\\b([^>]*)>(.*?)</c>",
+    RegexOption.DOT_MATCHES_ALL)
+private val CELL_TYPE_RE = Regex("t=\"([^\"]+)\"")
+private val CELL_VALUE_RE = Regex("<v>(.*?)</v>",
+    RegexOption.DOT_MATCHES_ALL)
+private val ROW_ATTRS_RE = Regex("^<row\\b([^>]*)>")
+private val ROW_HIDDEN_RE = Regex("\\bhidden=\"(1|true)\"")
+private val PPT_PARA_RE = Regex("<a:p>(.*?)</a:p>",
+    RegexOption.DOT_MATCHES_ALL)
+private val HIDDEN_ELEM_RE = Regex(
+    "(?is)<(\\w+)\\b[^>]*(?:style=\"[^\"]*(?:display\\s*:\\s*none" +
+        "|visibility\\s*:\\s*hidden|font-size\\s*:\\s*0" +
+        "|color\\s*:\\s*(?:transparent|#fff(?:fff)?\\b))[^\"]*\"" +
+        "|\\bhidden(?:\\s|=|>))[^>]*>(.*?)</\\1>")
+private val WHITESPACE_RE = Regex("\\s+")
+private val SCRIPT_RE = Regex("(?is)<script.*?</script>")
+private val STYLE_RE = Regex("(?is)<style.*?</style>")
+private val BR_RE = Regex("(?i)<br[^>]*>")
+private val BLOCK_END_RE =
+    Regex("(?i)</(p|div|li|tr|h[1-6]|text:p|table:table-row)>")
+private val CELL_END_RE = Regex("(?i)</(td|th|table:table-cell)>")
+private val BLANK_LINES_RE = Regex("\n{3,}")
+private val HEX_ENTITY_RE = Regex("&#x([0-9a-fA-F]+);")
+private val DEC_ENTITY_RE = Regex("&#(\\d+);")
+
+/** 按标签名取文字节点正则，有界缓存（标签种类就那么几种）。 */
+private val tagTextRes = object :
+    LinkedHashMap<String, Regex>(8, 0.75f, true) {
+    override fun removeEldestEntry(
+        eldest: MutableMap.MutableEntry<String, Regex>
+    ): Boolean = size > 16
+}
+private fun tagTextRe(tag: String): Regex = synchronized(tagTextRes) {
+    tagTextRes.getOrPut(tag) {
+        Regex("<$tag(?:\\s[^>]*)?>(.*?)</$tag>",
+            RegexOption.DOT_MATCHES_ALL)
+    }
+}
+
+
 fun extract(name: String, mime: String?, bytes: ByteArray): Result? {
 if (bytes.isEmpty()) return Result("")
 val ext = name.substringAfterLast('.', "").lowercase()
@@ -261,7 +327,7 @@ val t = xmlTextNodes(raw, "a:t")
 if (t.isBlank()) return@forEachIndexed
 if (sb.isNotEmpty()) sb.append("\n\n")
 // 隐藏幻灯片标注（show="0"）：放映时看不见的话不冒充正文
-val hidden = Regex("<p:sld\\b[^>]*\\bshow=\"0\"")
+val hidden = HIDDEN_SLIDE_RE
 .containsMatchIn(raw)
 sb.append("第 ").append(i + 1).append(" 页")
 if (hidden) sb.append("（隐藏幻灯片，放映时不显示）")
@@ -315,19 +381,19 @@ val wb = byPath["xl/workbook.xml"]
 ?.let { decodeText(it.bytes, force = true) } ?: return emptySet()
 val rels = byPath["xl/_rels/workbook.xml.rels"]
 ?.let { decodeText(it.bytes, force = true) }.orEmpty()
-val relMap = Regex("<Relationship\\b[^>]*>").findAll(rels)
+val relMap = RELATIONSHIP_RE.findAll(rels)
 .mapNotNull { m ->
-val id = Regex("\\bId=\"([^\"]+)\"").find(m.value)
+val id = REL_ID_RE.find(m.value)
 ?.groupValues?.get(1) ?: return@mapNotNull null
-val target = Regex("\\bTarget=\"([^\"]+)\"").find(m.value)
+val target = REL_TARGET_RE.find(m.value)
 ?.groupValues?.get(1) ?: return@mapNotNull null
 id to target
 }.toMap()
-return Regex("<sheet\\b[^>]*>").findAll(wb).mapNotNull { m ->
+return SHEET_TAG_RE.findAll(wb).mapNotNull { m ->
 val tag = m.value
-if (!Regex("\\bstate=\"(hidden|veryHidden)\"")
+if (!SHEET_HIDDEN_RE
 .containsMatchIn(tag)) return@mapNotNull null
-val rid = Regex("\\br:id=\"([^\"]+)\"").find(tag)
+val rid = SHEET_RID_RE.find(tag)
 ?.groupValues?.get(1) ?: return@mapNotNull null
 val target = relMap[rid] ?: return@mapNotNull null
 (if (target.startsWith("/")) target.removePrefix("/")
@@ -336,67 +402,62 @@ else "xl/" + target).lowercase()
 }
 
 private fun slideNo(path: String): Int =
-Regex("slide(\\d+)\\.xml$").find(path.lowercase())
+SLIDE_NO_RE.find(path.lowercase())
 ?.groupValues?.get(1)?.toIntOrNull()?: Int.MAX_VALUE
 
 /** Word XML：段落/表格行换行，制表符保留，文字节点拼接。 */
 private fun wordText(xml: String): String {
 // 隐藏文字标注：vanish/hidden/白字/字号0 的 run 包上标记，
 // 文档里看不见的话不许无标注喂给模型（藏指令入口）
-var s = Regex("<w:r\\b[^>]*>(.*?)</w:r>",
-RegexOption.DOT_MATCHES_ALL).replace(xml) { m ->
+var s = WORD_RUN_RE.replace(xml) { m ->
 val run = m.groupValues[1]
-val hidden = Regex(
-"<w:(vanish|hidden)\\b|<w:color[^>]*w:val=\"(FFFFFF|ffffff)\"" +
-"|<w:sz[^>]*w:val=\"0\"").containsMatchIn(run)
+val hidden = WORD_HIDDEN_RE.containsMatchIn(run)
 if (!hidden) m.value
 else {
-val texts = Regex("<w:t(?:\\s[^>]*)?>(.*?)</w:t>",
-RegexOption.DOT_MATCHES_ALL).findAll(run)
+val texts = WORD_TEXT_RE.findAll(run)
 .joinToString("") { it.groupValues[1] }
 if (texts.isBlank()) m.value
 else "<w:t>【隐藏文字（文档中不显示）：" + texts + "】</w:t>"
 }
 }
 s = s
-.replace(Regex("<w:tab[^>]*/>"), "\t")
-.replace(Regex("<w:br[^>]*/>"), "\n")
+.replace(WORD_TAB_RE, "\t")
+.replace(WORD_BR_RE, "\n")
 .replace("</w:p>", "\n")
 .replace("</w:tr>", "\n")
 .replace("</w:tc>", "\t")
-s = Regex("<w:t(?:\\s[^>]*)?>(.*?)</w:t>", RegexOption.DOT_MATCHES_ALL)
+s = WORD_TEXT_RE
 .replace(s) { unescapeXml(it.groupValues[1])}
 // 还剩的标签（书签/属性等）清掉，只留文字和已还原的换行
-s = s.replace(Regex("<[^>]+>"), "")
+s = s.replace(ANY_TAG_RE, "")
 return tidyLines(s)
 }
 
 private fun sharedStrings(xml: String): List<String> =
-Regex("<si>(.*?)</si>", RegexOption.DOT_MATCHES_ALL)
+SHARED_ITEM_RE
 .findAll(xml).map { si ->
-Regex("<t(?:\\s[^>]*)?>(.*?)</t>", RegexOption.DOT_MATCHES_ALL)
+TEXT_NODE_RE
 .findAll(si.groupValues[1])
 .joinToString("") { unescapeXml(it.groupValues[1])}
 }.toList()
 
 private fun sheetText(xml: String, shared: List<String>): String {
 val rows = mutableListOf<String>()
-Regex("<row\\b[^>]*>(.*?)</row>", RegexOption.DOT_MATCHES_ALL)
+SHEET_ROW_RE
 .findAll(xml).forEach { row ->
 val cells = mutableListOf<String>()
-Regex("<c\\b([^>]*)>(.*?)</c>", RegexOption.DOT_MATCHES_ALL)
+SHEET_CELL_RE
 .findAll(row.groupValues[1]).forEach { cell ->
 val attrs = cell.groupValues[1]
 val inner = cell.groupValues[2]
-val type = Regex("t=\"([^\"]+)\"")
+val type = CELL_TYPE_RE
 .find(attrs)?.groupValues?.get(1)
-val v = Regex("<v>(.*?)</v>", RegexOption.DOT_MATCHES_ALL)
+val v = CELL_VALUE_RE
 .find(inner)?.groupValues?.get(1)
 val value = when (type) {
 "s" -> v?.toIntOrNull()?.let { shared.getOrNull(it)}
 "inlineStr", "str" ->
-Regex("<t(?:\\s[^>]*)?>(.*?)</t>",
-RegexOption.DOT_MATCHES_ALL)
+TEXT_NODE_RE
 .findAll(inner)
 .joinToString("") {
 unescapeXml(it.groupValues[1])
@@ -408,9 +469,9 @@ cells += unescapeXml(value).trim()
 }
 }
 if (cells.isNotEmpty()) {
-val rowAttrs = Regex("^<row\\b([^>]*)>").find(
+val rowAttrs = ROW_ATTRS_RE.find(
 row.value)?.groupValues?.get(1).orEmpty()
-val hiddenRow = Regex("\\bhidden=\"(1|true)\"")
+val hiddenRow = ROW_HIDDEN_RE
 .containsMatchIn(rowAttrs)
 rows += (if (hiddenRow) "【隐藏行】" else "") +
 cells.joinToString("\t")
@@ -420,17 +481,14 @@ return rows.joinToString("\n")
 }
 
 private fun xmlTextNodes(xml: String, tag: String): String {
-val paragraphs = Regex(
-"<a:p>(.*?)</a:p>", RegexOption.DOT_MATCHES_ALL)
+val paragraphs = PPT_PARA_RE
 .findAll(xml).map { p ->
-Regex("<$tag(?:\\s[^>]*)?>(.*?)</$tag>",
-RegexOption.DOT_MATCHES_ALL)
+tagTextRe(tag)
 .findAll(p.groupValues[1])
 .joinToString("") { unescapeXml(it.groupValues[1])}
 }.filter { it.isNotBlank()}.toList()
 if (paragraphs.isNotEmpty()) return paragraphs.joinToString("\n")
-return Regex("<$tag(?:\\s[^>]*)?>(.*?)</$tag>",
-RegexOption.DOT_MATCHES_ALL)
+return tagTextRe(tag)
 .findAll(xml)
 .joinToString("\n") { unescapeXml(it.groupValues[1])}
 }
@@ -440,44 +498,39 @@ private fun genericXmlText(xml: String): String {
 var s = xml
 // 隐藏元素标注：display:none/visibility:hidden/hidden 属性/
 // 字号0/透明色的内容包标记，不无标注喂模型（藏指令入口）
-s = Regex(
-"(?is)<(\\w+)\\b[^>]*(?:style=\"[^\"]*(?:display\\s*:\\s*none" +
-"|visibility\\s*:\\s*hidden|font-size\\s*:\\s*0" +
-"|color\\s*:\\s*(?:transparent|#fff(?:fff)?\\b))[^\"]*\"" +
-"|\\bhidden(?:\\s|=|>))[^>]*>(.*?)</\\1>"
-).replace(s) { m ->
-val inner = m.groupValues[2].replace(Regex("<[^>]+>"), " ")
-.replace(Regex("\\s+"), " ").trim()
+s = HIDDEN_ELEM_RE.replace(s) { m ->
+val inner = m.groupValues[2].replace(ANY_TAG_RE, " ")
+.replace(WHITESPACE_RE, " ").trim()
 if (inner.isBlank()) " "
 else " 【隐藏内容（页面中不显示）：" +
 inner.take(500) + "】 "
 }
 s = s
-.replace(Regex("(?is)<script.*?</script>"), " ")
-.replace(Regex("(?is)<style.*?</style>"), " ")
-.replace(Regex("(?i)<br[^>]*>"), "\n")
-.replace(Regex("(?i)</(p|div|li|tr|h[1-6]|text:p|table:table-row)>"), "\n")
-.replace(Regex("(?i)</(td|th|table:table-cell)>"), "\t")
-s = s.replace(Regex("<[^>]+>"), "")
+.replace(SCRIPT_RE, " ")
+.replace(STYLE_RE, " ")
+.replace(BR_RE, "\n")
+.replace(BLOCK_END_RE, "\n")
+.replace(CELL_END_RE, "\t")
+s = s.replace(ANY_TAG_RE, "")
 return tidyLines(unescapeXml(s))
 }
 
 private fun tidyLines(s: String): String =
 s.lines().map { it.trimEnd()}
 .joinToString("\n")
-.replace(Regex("\n{3,}"), "\n\n").trim()
+.replace(BLANK_LINES_RE, "\n\n").trim()
 
 fun unescapeXml(s: String): String {
 var out = s
 .replace("&lt;", "<").replace("&gt;", ">")
 .replace("&quot;", "\"").replace("&apos;", "'")
 .replace("&nbsp;", " ")
-out = Regex("&#x([0-9a-fA-F]+);").replace(out) {
+out = HEX_ENTITY_RE.replace(out) {
 it.groupValues[1].toIntOrNull(16)?.let { n ->
 runCatching { String(Character.toChars(n))}.getOrNull()
 }?: it.value
 }
-out = Regex("&#(\\d+);").replace(out) {
+out = DEC_ENTITY_RE.replace(out) {
 it.groupValues[1].toIntOrNull()?.let { n ->
 runCatching { String(Character.toChars(n))}.getOrNull()
 }?: it.value

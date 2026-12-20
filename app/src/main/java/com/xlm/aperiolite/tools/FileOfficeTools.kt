@@ -18,6 +18,7 @@ import com.xlm.aperiolite.core.Plugin
 import com.xlm.aperiolite.core.PluginManifest
 import com.xlm.aperiolite.core.Stop
 import com.xlm.aperiolite.core.ToolProgress
+import com.xlm.aperiolite.data.LogRedact
 import java.io.ByteArrayOutputStream
 import java.io.File
 import java.io.FileInputStream
@@ -85,7 +86,8 @@ private class FoTool(
     }
 
     override fun describe(text: String) =
-        describeFn?.invoke(text) ?: ("执行「$name」：" + text.take(200) +
+        describeFn?.invoke(text) ?: ("执行「$name」：" +
+            LogRedact.redact(text).take(200) +
             if (text.length > 200) "…（共 " + text.length + " 字）" else "")
 
     override fun run(ctx: Context, text: String) = action(ctx, text)

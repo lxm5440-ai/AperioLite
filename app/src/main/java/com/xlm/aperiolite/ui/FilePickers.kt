@@ -79,7 +79,7 @@ object FilePickers {
         }.getOrDefault(false)
 
     /**
-     * 网页附件选择（Muse 网页/通用浏览器）：网页给的选择意图
+     * 网页附件选择（通用浏览器）：网页给的选择意图
      * 若在这台机器上没应用能接，换另一条路线再试，不直接失败。
      */
     fun webChooserIntent(

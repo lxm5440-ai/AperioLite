@@ -9,8 +9,12 @@ import com.xlm.aperiolite.tools.gateDecision
 import com.xlm.aperiolite.tools.runToolSafely
 import com.xlm.aperiolite.tools.stripPaymentMarker
 import com.xlm.aperiolite.tools.toolFromModelCall
+import okhttp3.OkHttpClient
+import okhttp3.Request
+import okhttp3.RequestBody.Companion.toRequestBody
 import org.json.JSONArray
 import org.json.JSONObject
+import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 
 /**
@@ -47,6 +51,8 @@ object ApCommand {
 
     private val running = AtomicBoolean(false)
     private val polling = AtomicBoolean(false)
+    private val wakeRequested = AtomicBoolean(false)
+    private val wakeStarted = AtomicBoolean(false)
     @Volatile private var foreground = false
     @Volatile private var lastActivityAt = 0L
 
@@ -68,6 +74,7 @@ object ApCommand {
     fun ensurePolling(ctx: Context) {
         if (!polling.compareAndSet(false, true)) return
         val appCtx = ctx.applicationContext
+        ensureWakeSubscriber(appCtx)
         Thread {
             val store = Store(appCtx)
             var idleStreak = 0
@@ -84,7 +91,10 @@ object ApCommand {
                         if (!ok) store.museRelayStatus = msg
                         if (ok) {
                             handled = processPending(appCtx, store)
-                            if (handled > 0) MuseRelay.sync(store)
+                            if (handled > 0) {
+                                MuseRelay.sync(store)
+                                publishWake(store, RelayWake.KIND_RECEIPT)
+                            }
                         }
                         ok
                     }
@@ -114,7 +124,15 @@ object ApCommand {
                     System.currentTimeMillis() - lastActivityAt,
                     idleStreak, failStreak)
                 try {
-                    Thread.sleep(delayMs)
+                    // 分片睡：长连接唤醒一到立刻醒来拉队列，
+                    // 不等满轮询间隔；唤醒失败则原节奏轮询兜底
+                    var slept = 0L
+                    while (slept < delayMs &&
+                        !wakeRequested.getAndSet(false)) {
+                        val chunk = minOf(200L, delayMs - slept)
+                        Thread.sleep(chunk)
+                        slept += chunk
+                    }
                 } catch (_: InterruptedException) {
                     Thread.currentThread().interrupt()
                     polling.set(false)
@@ -125,6 +143,85 @@ object ApCommand {
             name = "ap-command-poll"
             isDaemon = true
             start()
+        }
+    }
+
+    /**
+     * 长连接唤醒订阅（第二档）：一条 HTTPS 流式长连接挂在
+     * ntfy.sh 不可猜主题上，Muse 发指令后发唤醒信号，这里
+     * 收到立刻叫醒轮询线程拉加密队列执行。只收信号不收指令，
+     * 密钥不发出。断线指数退避重连，失败期间轮询兜底；
+     * 没配对只睡不连。进程被杀就停，不自己拉活、不加前台
+     * 服务（耗电/保活取舍：靠现有悬浮球/唤醒服务保进程，
+     * 长连接本身空闲只有 keepalive 心跳，耗电远低于高频轮询）。
+     */
+    private fun ensureWakeSubscriber(ctx: Context) {
+        if (!wakeStarted.compareAndSet(false, true)) return
+        Thread {
+            val store = Store(ctx)
+            val client = OkHttpClient.Builder()
+                .connectTimeout(15, TimeUnit.SECONDS)
+                .readTimeout(90, TimeUnit.SECONDS)
+                .build()
+            var failStreak = 0
+            while (true) {
+                val secret = runCatching {
+                    if (MuseRelay.hasPairing(store))
+                        store.museRelaySecret else ""
+                }.getOrDefault("")
+                if (secret.length < 12) {
+                    Thread.sleep(30_000L)
+                    continue
+                }
+                try {
+                    val req = Request.Builder()
+                        .url(RelayWake.subscribeUrl(
+                            secret, RelayWake.KIND_COMMAND))
+                        .build()
+                    client.newCall(req).execute().use { resp ->
+                        if (!resp.isSuccessful) {
+                            throw IllegalStateException(
+                                "wake http " + resp.code)
+                        }
+                        failStreak = 0
+                        val reader = resp.body?.charStream()
+                            ?.buffered() ?: return@use
+                        while (true) {
+                            val line = reader.readLine() ?: break
+                            if (RelayWake.isWakeLine(line)) {
+                                wakeRequested.set(true)
+                                lastActivityAt =
+                                    System.currentTimeMillis()
+                            }
+                        }
+                    }
+                    failStreak++
+                } catch (_: Exception) {
+                    failStreak++
+                }
+                Thread.sleep(RelayWake.reconnectDelayMs(failStreak))
+            }
+        }.apply {
+            name = "ap-command-wake"
+            isDaemon = true
+            start()
+        }
+    }
+
+    /** 发唤醒信号（回执已同步，叫 Muse 侧立刻来读）。失败静默，轮询兜底。 */
+    private fun publishWake(store: Store, kind: String) {
+        runCatching {
+            val secret = store.museRelaySecret
+            if (secret.length < 12) return
+            val client = OkHttpClient.Builder()
+                .connectTimeout(10, TimeUnit.SECONDS)
+                .readTimeout(10, TimeUnit.SECONDS)
+                .build()
+            val req = Request.Builder()
+                .url(RelayWake.publishUrl(secret, kind))
+                .post("w".toRequestBody())
+                .build()
+            client.newCall(req).execute().close()
         }
     }
 

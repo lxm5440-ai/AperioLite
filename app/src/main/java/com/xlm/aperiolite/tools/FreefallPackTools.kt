@@ -49,11 +49,19 @@ internal object FreefallLogic {
         AgentMode.GUIDE -> "指导模式（只讲解、指位置，不代点）"
     }
 
-    /** 演练/指导下除只读与模式开关本身外一律硬拦。 */
+    /**
+     * 演练/指导下除只读与模式开关本身外一律硬拦。
+     * screen/goal_plan 是读写混合工具，按参数放行纯读部分
+     * （读屏/查看目标/退出计划），点击/设定目标仍拦。
+     */
     fun modeRefusal(mode: AgentMode, nameEn: String,
-                    readonly: Set<String>): String? {
+                    readonly: Set<String>,
+                    arg: String = ""): String? {
         if (mode == AgentMode.DRIVE) return null
         if (nameEn in readonly || nameEn == "agent_mode") return null
+        if (nameEn == "screen" && screenReadOnlyArg(arg)) return null
+        if (nameEn == "goal_plan" && goalPlanAllowedInPlan(arg))
+            return null
         return if (mode == AgentMode.DRY_RUN)
             "演练模式开着，「" + nameEn + "」只演练未真执行。" +
                 "先把会点的每一步报给用户看，用户说「直接模式」再真办。"
@@ -360,7 +368,10 @@ private fun perAppNotesTool() = Ap1Tool(
                 val pkg = resolveAppPackage(ctx, label)
                 if (FreefallState.setNote(ctx, label, pkg, note))
                     ToolResult(true, "已记下「" + label + "」的说明：" +
-                        note + if (pkg.isBlank())
+                        note +
+                        (if (note.length >= 500)
+                            "（注意：说明只保存了前500字）" else "") +
+                        if (pkg.isBlank())
                             "（没认出这个应用的包名，话里提到「" + label +
                                 "」时生效；前台自动生效要名字和桌面上一致）"
                         else "（" + label + " 在前台时自动生效）")
@@ -439,11 +450,11 @@ private fun screenElementsTool() = Ap1Tool(
         }
         // 点编号是写操作：演练/指导/计划模式下只看不点
         FreefallLogic.modeRefusal(FreefallState.mode(ctx),
-            "screen_click", emptySet()) != null ->
+            "screen_elements", emptySet()) != null ->
             ToolResult(false, FreefallLogic.modeRefusal(
-                FreefallState.mode(ctx), "screen_click", emptySet())!!)
-        planModeRefusal(ctx, "screen_click") != null ->
-            ToolResult(false, planModeRefusal(ctx, "screen_click")!!)
+                FreefallState.mode(ctx), "screen_elements", emptySet())!!)
+        planModeRefusal(ctx, "screen_elements") != null ->
+            ToolResult(false, planModeRefusal(ctx, "screen_elements")!!)
         else -> {
             val snap = FreefallState.lastElements
             val target = snap.firstOrNull { it.index == idx }

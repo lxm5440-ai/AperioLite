@@ -136,8 +136,11 @@ object SharedHttp {
         val PROBE = longArrayOf(15, 45, 20, 60)
         /** Muse 中转（含附件上传，写放宽）。 */
         val RELAY = longArrayOf(15, 60, 120, 180)
-        /** 生成图片/视频提交与轮询。 */
+        /** 生成图片/视频提交（服务端受理慢，给足）。 */
         val MEDIA = longArrayOf(15, 120, 30, 180)
+        /** 视频任务轮询查询：小请求短超时，查一次挂住不许
+         *  占满 10 分钟轮询窗，超时算一次网络失败接着查。 */
+        val MEDIA_POLL = longArrayOf(10, 20, 10, 25)
         /** 生成结果下载（大文件，给足 10 分钟整请求）。 */
         val MEDIA_DOWNLOAD = longArrayOf(15, 120, 30, 600)
         /** 更新包下载（断点续传，读放宽）。 */

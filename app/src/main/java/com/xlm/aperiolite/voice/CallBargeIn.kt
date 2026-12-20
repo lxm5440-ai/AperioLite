@@ -62,6 +62,22 @@ internal class BargeInSessionGate {
  * 只在播报中录音（聆听阶段识别器占麦，不抢）；没权限/通路
  * 起不来就静默关掉打断，通话退回原来的半双工，不拖垮通话。
  */
+/**
+ * 打断监听失败退避：500ms 起翻倍封顶 5s；连续失败到上限
+ * 本通停用打断（退回半双工）并明说，不再忙循环反复建
+ * AudioRecord 烧电/抢麦。成功监听一段就清零计数。
+ */
+internal object BargeInBackoff {
+    const val MAX_FAILURES = 8
+    fun delayMs(consecutiveFailures: Int): Long {
+        var d = 500L
+        repeat((consecutiveFailures - 1).coerceIn(0, 10)) {
+            d = minOf(d * 2, 5_000L)
+        }
+        return d
+    }
+}
+
 object CallBargeIn {
     private val gate = BargeInSessionGate()
     // 音频模式的保存/恢复与 start/stop 共用一把锁：多线程同时
@@ -90,9 +106,24 @@ object CallBargeIn {
             (error?.let { " error=" + it.javaClass.simpleName } ?: ""))
     }
 
+    // 本通打断已因连续失败停用的人话原因，空=没停用；
+    // 界面/日志靠它明说，不静默退回半双工装没事
+    @Volatile private var disabledReason: String = ""
+
+    fun statusText(): String = disabledReason
+
     /** 播报器注册自己：打断判定命中时停它的播报。 */
     fun registerSpeaker(s: SentenceSpeaker?) {
         speaker = s
+    }
+
+    /**
+     * 播报器销毁时注销自己：只清自己那份，不误清新播报器。
+     * 通话 stop 不清——播报器跨通话存活、只在构造时注册，
+     * 清了下一通打断就找不到人停播。
+     */
+    fun unregisterSpeaker(s: SentenceSpeaker) {
+        if (speaker === s) speaker = null
     }
 
     /**
@@ -111,6 +142,7 @@ object CallBargeIn {
         // 并发的 stop 不会插进来恢复掉刚切好的模式
         synchronized(audioLock) {
             val gen = gate.tryStart() ?: return
+            disabledReason = ""
             applyCallAudioMode(app)
             thread = Thread { monitorLoop(app, gen) }.apply {
                 isDaemon = true
@@ -185,8 +217,13 @@ object CallBargeIn {
         }.onFailure { logFailure("audio_mode_restore_failed", it) }
     }
 
+    // listenWhileSpeaking 的结局：正常结束清零失败计数，
+    // 失败走统一退避，停用/被打断直接退出监听线程
+    private enum class ListenOutcome { NORMAL, FAILURE, EXIT }
+
     private fun monitorLoop(ctx: Context, gen: Long) {
         val rate = 16000
+        var failures = 0
         while (gate.isCurrent(gen)) {
             // 只在播报中占麦：聆听阶段让给识别器，思考阶段没必要录
             val sp = speaker
@@ -196,19 +233,45 @@ object CallBargeIn {
                 }
                 continue
             }
-            listenWhileSpeaking(ctx, rate, gen)
+            when (listenWhileSpeaking(ctx, rate, gen)) {
+                ListenOutcome.NORMAL -> failures = 0
+                ListenOutcome.EXIT -> return
+                ListenOutcome.FAILURE -> {
+                    failures++
+                    if (failures >= BargeInBackoff.MAX_FAILURES) {
+                        // 连续失败停用本通打断并明说：退回半双工，
+                        // 用户点「打断」按钮照常，不忙循环抢麦烧电
+                        disabledReason = "通话打断监听连续失败 " +
+                            failures + " 次，本通已停用打断，" +
+                            "退回半双工（点「打断」按钮照常）"
+                        AppLog.log("通话打断", disabledReason)
+                        if (gate.clearIfCurrent(gen)) {
+                            synchronized(audioLock) {
+                                if (!gate.isRunning())
+                                    restoreAudioMode(ctx)
+                            }
+                        }
+                        return
+                    }
+                    if (sleepInterrupted(
+                            BargeInBackoff.delayMs(failures))) {
+                        onInterrupted(ctx, gen); return
+                    }
+                }
+            }
         }
     }
 
     /** 一段播报期间的监听：播报结束/打断命中/通话结束就退出。 */
-    private fun listenWhileSpeaking(ctx: Context, rate: Int, gen: Long) {
+    private fun listenWhileSpeaking(
+        ctx: Context, rate: Int, gen: Long
+    ): ListenOutcome {
         val minBuf = AudioRecord.getMinBufferSize(
             rate, AudioFormat.CHANNEL_IN_MONO,
             AudioFormat.ENCODING_PCM_16BIT)
         if (minBuf <= 0) {
             logFailure("record_min_buffer_invalid")
-            if (sleepInterrupted(500L)) onInterrupted(ctx, gen)
-            return
+            return ListenOutcome.FAILURE
         }
         // VOICE_COMMUNICATION 是回声消除通路；个别 ROM 起不来退 MIC，
         // 判定门限会相应更严（见 sustainedSpeech 的底噪倍数）
@@ -232,13 +295,12 @@ object CallBargeIn {
                 } catch (_: Exception) { null }
             } ?: run {
                 logFailure("record_create_failed")
-                if (sleepInterrupted(500L)) onInterrupted(ctx, gen)
-                return
+                return ListenOutcome.FAILURE
             }
         // 创建期间通话可能已停/已换新一轮：别占麦、别覆盖新轮 record
         if (!gate.isCurrent(gen)) {
             runCatching { rec.release() }
-            return
+            return ListenOutcome.EXIT
         }
         record = rec
         // 硬件音效：回声消除是打断不误触发的关键，降噪/增益辅助
@@ -257,11 +319,14 @@ object CallBargeIn {
                     ?.also { it.enabled = true; effects += it }
             }
         }.onFailure { logFailure("audio_effects_failed", it) }
+        var readFailed = false
         try {
             rec.startRecording()
             if (rec.recordingState != AudioRecord.RECORDSTATE_RECORDING) {
+                // 以前这里直接 return，外层立刻重建 AudioRecord
+                // 忙循环；现在算失败走统一退避
                 logFailure("record_start_failed")
-                return
+                return ListenOutcome.FAILURE
             }
             val buf = ShortArray(320) // 20ms 一帧
             var noiseFloor = 140.0
@@ -271,7 +336,12 @@ object CallBargeIn {
             val graceUntil = System.currentTimeMillis() + 350L
             while (gate.isCurrent(gen) && speaker?.isSpeaking() == true) {
                 val n = rec.read(buf, 0, buf.size)
-                if (n <= 0) break
+                if (n <= 0) {
+                    // 还在播报却读不到：算失败退避，不立刻重建忙循环
+                    readFailed = speaker?.isSpeaking() == true &&
+                        gate.isCurrent(gen)
+                    break
+                }
                 val frame = WakeVad.analyze(buf, n, rate)
                 val rms = frame.rms
                 // 底噪自适应：播报回声残余会抬底噪，门限跟着走；
@@ -303,10 +373,16 @@ object CallBargeIn {
                     break
                 }
             }
+            return if (readFailed) ListenOutcome.FAILURE
+                else ListenOutcome.NORMAL
         } catch (e: Exception) {
-            // 监听失败只关打断，通话本身照常半双工
+            // 监听失败只关打断，通话本身照常半双工；退避在外层统一走
+            if (Thread.currentThread().isInterrupted) {
+                onInterrupted(ctx, gen)
+                return ListenOutcome.EXIT
+            }
             logFailure("listen_failed", e)
-            if (sleepInterrupted(500L)) onInterrupted(ctx, gen)
+            return ListenOutcome.FAILURE
         } finally {
             effects.forEach { runCatching { it.release() } }
             runCatching { rec.stop() }

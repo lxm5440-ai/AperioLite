@@ -17,6 +17,7 @@ import com.xlm.aperiolite.core.ChannelPolicy
 import com.xlm.aperiolite.core.Plugin
 import com.xlm.aperiolite.core.PluginManifest
 import com.xlm.aperiolite.core.Stop
+import com.xlm.aperiolite.data.LogRedact
 import com.xlm.aperiolite.data.Store
 import java.io.File
 import java.util.concurrent.ConcurrentHashMap
@@ -351,6 +352,10 @@ private fun appManagerTool() = Ap1Tool(
                 else ToolResult(false, "系统卸载页打不开，未卸载")
             }
         }
+        listOf("停止应用", "强制停止", "停掉", "停止").none {
+            it in t } -> ToolResult(false,
+            "没看懂要对应用做什么，未执行。例：「列出已装应用」" +
+                "「安装 Download/xxx.apk」「卸载 微信」「停止应用 微信」")
         else -> {
             var name = t
             listOf("停止应用", "强制停止", "停掉", "停止").forEach {
@@ -631,9 +636,29 @@ private object TerminalSessions {
 
     val sessions = ConcurrentHashMap<String, Session>()
 
+    /** 空闲超过 10 分钟的会话回收（进程+读线程），防长驻泄漏。 */
+    const val IDLE_MS = 10 * 60 * 1000L
+
+    fun reapIdle(now: Long = System.currentTimeMillis()): Int {
+        var reaped = 0
+        sessions.entries.removeAll { (_, sess) ->
+            val idle = now - sess.lastUse > IDLE_MS
+            if (idle || !sess.proc.isAlive) {
+                runCatching { sess.proc.destroyForcibly() }
+                reaped++
+                true
+            } else false
+        }
+        return reaped
+    }
+
     fun open(ctx: Context, name: String): Session? {
+        reapIdle()
         sessions[name]?.let {
-            if (it.proc.isAlive) return it
+            if (it.proc.isAlive) {
+                it.lastUse = System.currentTimeMillis()
+                return it
+            }
             sessions.remove(name)
         }
         if (sessions.size >= 3) return null
@@ -673,6 +698,38 @@ private object TerminalSessions {
             text
         }
     }
+
+    /**
+     * 等退出码标记出现（命令真跑完的证据）或超时/进程死。
+     * 返回 (标记前输出, 退出码)；退出码 null = 没等到，
+     * 调用方必须报未确认成功，不许假成功。
+     */
+    fun drainUntilExit(s: Session, marker: String,
+                       waitMs: Long): Pair<String, Int?> {
+        val deadline = System.currentTimeMillis() + waitMs
+        while (System.currentTimeMillis() < deadline) {
+            val snap = synchronized(s.out) { s.out.toString() }
+            val idx = snap.indexOf(marker)
+            if (idx >= 0) {
+                val tail = snap.substring(idx + marker.length)
+                val code = Regex("^(-?\\d+)").find(tail)
+                    ?.groupValues?.get(1)?.toIntOrNull()
+                if (code != null) {
+                    synchronized(s.out) { s.out.setLength(0) }
+                    return snap.substring(0, idx)
+                        .trimEnd('\n', '\r') to code
+                }
+            }
+            if (!s.proc.isAlive) break
+            Thread.sleep(150)
+        }
+        val rest = synchronized(s.out) {
+            val text = s.out.toString()
+            s.out.setLength(0)
+            text
+        }
+        return rest to null
+    }
 }
 
 private fun terminalSessionTool() = Ap1Tool(
@@ -686,6 +743,7 @@ private fun terminalSessionTool() = Ap1Tool(
     when {
         listOf("列", "有哪些").any { it in t } &&
             "执行" !in t -> {
+            TerminalSessions.reapIdle()
             val names = TerminalSessions.sessions.keys.toList()
             if (names.isEmpty()) ToolResult(true,
                 "没有开着的终端会话。说「开终端会话 工作」开一个")
@@ -727,26 +785,82 @@ private fun terminalSessionTool() = Ap1Tool(
                         "终端会话开不起来（最多同时3个）")
                     else {
                         s.lastUse = System.currentTimeMillis()
-                        TerminalSessions.drain(s, 100)
+                        // 上一条的后续输出不静默丢，带进本次结果
+                        val leftover = TerminalSessions.drain(s, 100)
+                        // 退出码标记：命令后 echo 标记+$?，等到
+                        // 标记才算真跑完并拿到退出码（审计：
+                        // 原来无输出也报成功，是假成功）
+                        val marker = "__AP_EXIT_" +
+                            System.nanoTime().toString(36) + "__"
                         val ok = runCatching {
                             s.proc.outputStream.write(
-                                (cmd + "\n").toByteArray())
+                                (cmd + "\necho " + marker +
+                                    "\$?\n").toByteArray())
                             s.proc.outputStream.flush()
                         }.isSuccess
-                        if (!ok) ToolResult(false,
-                            "命令没送进会话，会话可能已死，关掉重开")
-                        else {
-                            val out = TerminalSessions.drain(s, 8000)
-                            ToolResult(true, "会话「$name」执行「" +
-                                cmd.take(80) + "」输出：\n" +
-                                out.take(6000)
-                                    .ifBlank { "（无输出，命令可能还在跑，" +
-                                        "再执行一次空命令看后续）" })
+                        if (!ok) {
+                            TerminalSessions.sessions.remove(name)
+                            runCatching { s.proc.destroyForcibly() }
+                            ToolResult(false,
+                                "命令没送进会话，会话可能已死，" +
+                                    "已回收，重新开会话再试")
+                        } else {
+                            val (out, code) =
+                                TerminalSessions.drainUntilExit(
+                                    s, marker, 8000)
+                            s.lastUse = System.currentTimeMillis()
+                            val body = (if (leftover.isNotBlank())
+                                "（上一条后续输出）\n" +
+                                    leftover.take(2000) + "\n"
+                                else "") + out
+                            val shown = body.take(6000) +
+                                if (body.length > 6000)
+                                    "\n…（输出太长，只显示前6000字，" +
+                                        "共 " + body.length + " 字）"
+                                else ""
+                            when {
+                                code == null && !s.proc.isAlive -> {
+                                    TerminalSessions.sessions
+                                        .remove(name)
+                                    ToolResult(false,
+                                        "会话「$name」执行「" +
+                                            cmd.take(80) +
+                                            "」后进程已退出" +
+                                            "（可能执行了 exit），" +
+                                            "未确认成功，会话已回收。" +
+                                            "输出：\n" + shown
+                                                .ifBlank { "（无输出）" })
+                                }
+                                code == null -> ToolResult(false,
+                                    "会话「$name」执行「" +
+                                        cmd.take(80) +
+                                        "」8秒内没回退出码，" +
+                                        "可能还在跑，未确认成功；" +
+                                        "会话保留着，稍后再执行" +
+                                        "空命令看后续。输出：\n" +
+                                        shown.ifBlank { "（暂无输出）" })
+                                code == 0 -> ToolResult(true,
+                                    "会话「$name」执行「" +
+                                        cmd.take(80) +
+                                        "」完成（退出码 0）输出：\n" +
+                                        shown.ifBlank { "（无输出）" })
+                                else -> ToolResult(false,
+                                    "会话「$name」执行「" +
+                                        cmd.take(80) +
+                                        "」失败（退出码 " + code +
+                                        "）输出：\n" +
+                                        shown.ifBlank { "（无输出）" })
+                            }
                         }
                     }
                 }
             }
         }
+        listOf("开", "新建", "创建", "启动").none { it in t } ->
+            ToolResult(false,
+                "没看懂要对终端会话做什么，未执行。例：" +
+                    "「开终端会话 工作」「在会话工作里执行 pwd」" +
+                    "「关终端会话 工作」「列出终端会话」")
         else -> {
             val name = t.substringAfter("会话").trim()
                 .trim('「', '」', '：', ':', ' ')
@@ -766,8 +880,9 @@ object Ap1DeviceTools {
         ap1Pack("ap1_ui", "精细界面操作", listOf(uiTool()),
             "AP1自动操作：点/双击/长按/输入/等元素/滚动找"),
         ap1Pack("ap1_app_manager", "应用管理",
-            listOf(appManagerTool()),
-            "AP1系统工具：列应用/装APK/卸载/停止"),
+            listOf(appManagerTool(), appSnapshotWatchTool()),
+            "AP1系统工具：列应用/装APK/卸载/停止+" +
+                "应用快照对比/关注清单"),
         ap1Pack("ap1_location", "定位", listOf(locationTool()),
             "AP1定位：查当前位置"),
         ap1Pack("ap1_system_setting", "系统设置项",
@@ -803,18 +918,23 @@ private class BrowserExtraTool(
         return keys.any { it in s }
     }
 
+    // 网页填表/JS 原文可能带密码令牌，describe 先脱敏
     override fun describe(text: String) = "执行「$name」：" +
-        text.take(120)
+        LogRedact.redact(text).take(120)
 
     override fun run(ctx: Context, text: String): ToolResult {
         if (paymentConfirmNeeded(nameEn, text))
             return ToolResult(false,
                 "这一步碰到付款/下单，先确认付款再执行，未执行")
-        val params = if (text.trim().startsWith("{"))
-            runCatching { org.json.JSONObject(text.trim()) }.getOrNull()
+        // 已确认的付款标记不进参数解析（统一标记处理）
+        val cleanText = stripPaymentMarker(text)
+        val params = if (cleanText.trim().startsWith("{"))
+            runCatching {
+                org.json.JSONObject(cleanText.trim())
+            }.getOrNull()
         else null
         val targetText = params?.optString("text").orEmpty()
-            .ifBlank { text.trim() }
+            .ifBlank { cleanText.trim() }
         val selector = params?.optString("selector").orEmpty()
         var value = params?.optString("value").orEmpty()
         var target = targetText

@@ -50,14 +50,24 @@ private fun customPromptTool() = Ap1Tool(
                 ToolResult(true, "已清空，恢复默认提示词")
             else ToolResult(false, "清空后还在，未清掉")
         }
+        !(arg.startsWith("set") || arg.startsWith("设置") ||
+            arg.startsWith("设定") || arg.startsWith("设为")) ->
+            ToolResult(false,
+                "没看懂要对系统提示词做什么，未改动。例：" +
+                    "「系统提示词 set 你是简洁的助手」" +
+                    "「系统提示词 查看」「系统提示词 清空」")
         else -> {
-            val v = arg.removePrefix("set").trim().take(4000)
+            val raw = arg.removePrefix("set").removePrefix("设置")
+                .removePrefix("设定").removePrefix("设为")
+                .trim().trim('：', ':')
+            val v = raw.take(4000)
             if (v.isEmpty()) ToolResult(false, "内容是空的，未设置")
             else {
                 sp.edit().putString("ap1_custom_prompt", v).commit()
                 if (sp.getString("ap1_custom_prompt", "") == v)
                     ToolResult(true, "已设置系统提示词（" + v.length +
-                        " 字），下一轮起生效")
+                        " 字），下一轮起生效" +
+                        truncSaveNote(raw, 4000, "提示词"))
                 else ToolResult(false, "保存后读回不一致，未生效")
             }
         }
@@ -112,8 +122,14 @@ private fun workspaceBindTool() = Ap1Tool(
                 }
             }
         }
+        !(arg.startsWith("bind") || arg.startsWith("绑定")) ->
+            ToolResult(false,
+                "没看懂要对工作区目录做什么，未改动。例：" +
+                    "「工作区目录 bind Download/项目」" +
+                    "「工作区目录 查看」「工作区目录 解绑」")
         else -> {
-            val path = arg.removePrefix("bind").trim()
+            val path = arg.removePrefix("bind")
+                .removePrefix("绑定").trim()
             val f = ap1StorageFile(path)
             when {
                 f == null -> ToolResult(false,
@@ -134,14 +150,14 @@ private fun workspaceBindTool() = Ap1Tool(
 }
 
 /** 已绑定工作区目录；没绑定/目录没了返回 null 并由调用方明说。 */
-private fun boundWorkspace(ctx: Context): File? {
+internal fun boundWorkspace(ctx: Context): File? {
     val dir = liteSp(ctx).getString("ap1_workspace_dir", "").orEmpty()
     if (dir.isBlank()) return null
     val f = File(dir)
     return if (f.isDirectory) f else null
 }
 
-private const val NO_WORKSPACE =
+internal const val NO_WORKSPACE =
     "还没绑定工作区目录，先说「工作区目录 bind Download/项目名」绑定"
 
 /**
@@ -406,16 +422,24 @@ private fun userScriptTool() = Ap1Tool(
         }
         arg.startsWith("add") -> {
             val rest = arg.removePrefix("add").trim()
-            val name = rest.substringBefore("|").trim().take(40)
-            val js = rest.substringAfter("|", "").trim().take(20000)
+            val rawName = rest.substringBefore("|").trim()
+            val name = rawName.take(40)
+            val js = rest.substringAfter("|", "").trim()
+            // 脚本截断了运行会半截执行：超限直接明说未保存，
+            // 不静默 take 掉后半截还报保存成功（审计）
             if (name.isEmpty() || js.isEmpty())
                 ToolResult(false, "格式：add 名字|JS代码")
+            else if (js.length > 20000)
+                ToolResult(false, "脚本共 " + js.length +
+                    " 字，超过保存上限 20000 字，未保存；" +
+                    "精简或拆开再存")
             else {
                 all.put(name, js)
                 sp.edit().putString("ap1_userscripts",
                     all.toString()).commit()
                 if (load().optString(name) == js)
-                    ToolResult(true, "已保存用户脚本「" + name + "」")
+                    ToolResult(true, "已保存用户脚本「" + name + "」" +
+                        truncSaveNote(rawName, 40, "脚本名"))
                 else ToolResult(false, "保存后读回不一致，未保存")
             }
         }
@@ -424,13 +448,18 @@ private fun userScriptTool() = Ap1Tool(
                 .trim()
             val js = all.optString(name)
             if (js.isBlank()) ToolResult(false, "没有这个脚本：" + name)
+            else if (js.length > 4000)
+                // 只跑前4000字会半截执行，超限明说未运行
+                ToolResult(false, "脚本「" + name + "」共 " +
+                    js.length + " 字，超过单次运行上限 4000 字，" +
+                    "未运行（截断运行会半截执行）；精简到4000字内再跑")
             else {
                 val refusal = BrowserAutomationTools
                     .paymentRefusal("browser_eval", js)
                 if (refusal != null) refusal
                 else {
                     val out = com.xlm.aperiolite.core.BrowserAutomation
-                        .execute(ctx, "eval", value = js.take(4000))
+                        .execute(ctx, "eval", value = js)
                     ToolResult(out.ok, out.text)
                 }
             }
@@ -464,6 +493,10 @@ private fun branchTool() = Ap1Tool(
     val msgs = store.loadHistory()
     if (msgs.isEmpty()) ToolResult(false,
         "当前对话是空的，没什么可克隆/导出")
+    else if (listOf("克隆", "长图").none { it in text })
+        ToolResult(false,
+            "没看懂要克隆还是导长图，未执行。例：" +
+                "「会话分支 克隆」或「对话长图」")
     else if ("长图" in text) {
         runCatching { shareImage(msgs) }.getOrElse {
             ToolResult(false, "长图生成失败：" +
@@ -547,8 +580,9 @@ object Ap1CoreTools {
             listOf(customPromptTool()), "AP1自定义系统提示词"),
         ap1Pack("ap1_workspace", "工作区目录",
             listOf(workspaceBindTool(), workspaceFilesTool(),
-                workspaceEditTool()),
-            "AP1工作区绑定目录+文件树/读片段/搜索/改文件审阅"),
+                workspaceEditTool(), projectMemoryTool()),
+            "AP1工作区绑定目录+文件树/读片段/搜索/改文件审阅+" +
+                "项目记忆MEMORY.md写回"),
         ap1Pack("ap1_transcribe", "录音转文字",
             listOf(transcribeTool()), "AP1云端STT：录音文件转写"),
         ap1Pack("ap1_tts", "朗读设置",

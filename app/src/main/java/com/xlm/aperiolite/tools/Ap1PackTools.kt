@@ -11,6 +11,7 @@ import com.xlm.aperiolite.core.PluginManifest
 import com.xlm.aperiolite.core.SharedHttp
 import com.xlm.aperiolite.core.Stop
 import com.xlm.aperiolite.data.HostGuard
+import com.xlm.aperiolite.data.LogRedact
 import com.xlm.aperiolite.data.MemoryItem
 import com.xlm.aperiolite.data.Qualifiers
 import com.xlm.aperiolite.data.SecretStore
@@ -66,8 +67,11 @@ internal class Ap1Tool(
         return keys.any { it in s }
     }
 
+    // describe 会进确认卡/日志/进度，原文可能带密钥令牌
+    // （添加MCP token …/http请求带key），先脱敏再回显
     override fun describe(text: String) = "执行「$name」：" +
-        text.take(160) + if (text.length > 160) "…" else ""
+        LogRedact.redact(text).take(160) +
+        if (text.length > 160) "…" else ""
 
     override fun run(ctx: Context, text: String) = action(ctx, text)
 }
@@ -80,6 +84,18 @@ internal fun ap1Pack(
             override val name = name
             override fun tools() = tools
         }
+
+/**
+ * 保存截断统一声明（审计 2026-12-21）：存的时候被 take(N)
+ * 截掉的，回执必须明说只存了前 N 字、原文共多少字，
+ * 不许静默丢后半截还报保存成功。没截断返回空串。
+ */
+internal fun truncSaveNote(original: String, limit: Int,
+                           what: String = "内容"): String =
+    if (original.length <= limit) ""
+    else "（注意：" + what + "共 " + original.length +
+        " 字，只保存了前 " + limit + " 字，后面 " +
+        (original.length - limit) + " 字没存）"
 
 /** AP1 包状态：全部存 lite 偏好，令牌类加密存。 */
 object Ap1State {
@@ -151,6 +167,14 @@ object Ap1State {
                         parts += "工作区 " + dir + " 的 AGENTS.md：" +
                             t.take(3000)
                     }
+            }
+            // 项目记忆 MEMORY.md：与 AGENTS.md 同样截断
+            // 3000 字，取尾部（最新追加在最后）
+            val root = File(dir)
+            if (root.isDirectory) {
+                ProjectMemory.hint(root)
+                    .takeIf { it.isNotBlank() }
+                    ?.let { parts += it }
             }
         }
         // Freefall：操作模式规矩+每应用说明（只注入命中的）
@@ -248,27 +272,64 @@ object Ap1State {
     }
 }
 
-/** 计划模式只读放行表：其余工具一律硬拦（runToolSafely 中央闸）。 */
+/**
+ * 计划模式只读放行表（审计 2026-12-21 清理）：只留真只读
+ * 的真实 nameEn。已删掉死名字 check_screen/screen_read/
+ * current_screen/reminders（真实名 screen/set_reminder，
+ * 后者是写）和写工具 context_limiter/bookmarks/todo_list/
+ * agent_mode/screen_elements（能点编号）/goal_plan。
+ * goal_plan 单独按参数放行「查看目标/退出计划」——它既是
+ * 写工具又是退出计划模式的唯一说法，全拦会把用户锁死在
+ * 计划模式里；设定/完成目标在计划模式下仍拦。
+ * 演练/指导模式（Freefall）共用这张表，agent_mode 由
+ * FreefallLogic 自己放行（退出演练的入口）。
+ */
 internal val PLAN_READONLY_TOOLS = setOf(
     "capability_list", "datetime", "system_status", "web_search",
-    "read_url", "screen", "check_screen", "screen_read", "current_screen",
+    "read_url",
     "list_files", "find_file", "read_file", "file_info", "file_hash",
     "workspace_files",
-    "office_read", "goal_plan",
-    "context_limiter",
+    "office_read",
     "search_sources", "crossref_search",
     "device_location",
     "browser_read", "browser_console", "browser_wait",
     "notification_digest",
     "recent_notifications", "github_query", "dns_lookup", "public_ip",
     "net_speed", "wifi_info", "device_info", "app_usage", "sensor_read",
-    "clipboard_read", "bookmarks", "todo_list", "reminders",
-    "agent_mode", "screen_elements", "action_timing"
+    "clipboard_read", "action_timing", "check_app", "calculator",
+    "nearby_poi", "train_12306", "self_manage", "bluetooth_devices",
+    "bluetooth_manage"
 )
 
-internal fun planModeRefusal(ctx: Context, nameEn: String): String? {
+/** screen 能点击/返回/开虚拟屏，只放行纯读屏说法。 */
+internal fun screenReadOnlyArg(arg: String): Boolean {
+    val t = arg.trim()
+    if (t.isEmpty()) return true
+    // 模型调用 JSON 形状：text 字段是读屏说法才放行
+    val inner = if (t.startsWith("{"))
+        runCatching { JSONObject(t).optString("text") }
+            .getOrDefault("") else t
+    return inner.trim() in listOf("读当前屏幕", "当前屏幕有什么",
+        "屏幕上有什么", "看屏幕", "读屏幕", "当前屏幕")
+}
+
+/** goal_plan 在计划模式下只放行查看与退出，其余是写。 */
+internal fun goalPlanAllowedInPlan(arg: String): Boolean {
+    val t = arg.trim()
+    return listOf("实施计划", "退出计划", "查看目标", "当前目标",
+        "目标是什么").any { it in t } ||
+        ("计划模式" in t &&
+            listOf("关", "退出", "结束", "停").any { it in t })
+}
+
+internal fun planModeRefusal(ctx: Context, nameEn: String,
+                             arg: String = ""): String? {
     if (!Ap1State.planMode(ctx)) return null
     if (nameEn in PLAN_READONLY_TOOLS) return null
+    if (nameEn == "goal_plan" && goalPlanAllowedInPlan(arg))
+        return null
+    if (nameEn == "screen" && screenReadOnlyArg(arg))
+        return null
     return "计划模式已开，只商量计划不执行写操作，「" + nameEn +
         "」未执行。先把计划说清，用户说「实施计划」或「退出计划模式」后再办。"
 }
@@ -545,9 +606,10 @@ internal fun ap1FindByName(ctx: Context, name: String): File? {
 
 private fun skillTool() = Ap1Tool(
     "Skill管理", "skill_manage",
-    "管理 Skill（技能说明包）：添加/导入SKILL.md/列出/启用/停用/删除。" +
+    "管理 Skill（技能说明包）：添加/导入SKILL.md/从GitHub安装/列出/启用/停用/删除。" +
         "启用的 Skill 在相关对话里自动注入做法。" +
-        "例：添加Skill 名称：做法内容；导入Skill Download/xxx/SKILL.md；列出Skill",
+        "例：添加Skill 名称：做法内容；导入Skill Download/xxx/SKILL.md；" +
+        "从GitHub安装Skill https://github.com/作者/仓库；列出Skill",
     listOf("Skill", "skill", "技能包"),
     Risk.SAFE, contentBody = true
 ) { ctx, text ->
@@ -572,9 +634,28 @@ private fun skillTool() = Ap1Tool(
                         if (o.optBoolean("enabled", true)) "（启用）"
                         else "（停用）" +
                         o.optString("desc").takeIf { it.isNotBlank() }
-                            ?.let { "：" + it.take(80) }.orEmpty()
+                            ?.let { "：" + it.take(80) }.orEmpty() +
+                        o.optString("sourceUrl")
+                            .takeIf { it.isNotBlank() }
+                            ?.let { "\n  来源：" + it +
+                                o.optString("sha256")
+                                    .takeIf { s -> s.isNotBlank() }
+                                    ?.let { s ->
+                                        "（SHA-256 " +
+                                            s.take(12) + "…）"
+                                    }.orEmpty()
+                            }.orEmpty()
                 })
         }
+        // 从 GitHub 安装：仓库/blob/raw 链接或 owner/repo，
+        // 下载 SKILL.md 解析+自检后安装，不弹确认
+        (("github.com" in t.lowercase() ||
+            "raw.githubusercontent.com" in t.lowercase()) &&
+            listOf("安装", "导入", "添加", "install")
+                .any { it in t.lowercase() }) ||
+            "从github安装" in t.lowercase().replace(" ", "") ||
+            "github安装skill" in t.lowercase().replace(" ", "") ->
+            SkillGithubInstall.install(ctx, t)
         "导入" in t -> {
             val path = ap1PathInText(t)
             val file = path?.let { ap1StorageFile(it) }
@@ -602,7 +683,11 @@ private fun skillTool() = Ap1Tool(
                         if (idx >= 0) arr.put(idx, obj) else arr.put(obj)
                         if (save()) ToolResult(true,
                             "已导入并启用 Skill「" + draft.name + "」" +
-                                if (idx >= 0) "（覆盖旧的同名 Skill）" else "")
+                                (if (idx >= 0)
+                                    "（覆盖旧的同名 Skill）" else "") +
+                                if (draft.body.length >= 20000)
+                                    "（注意：内容只保存了前20000字）"
+                                else "")
                         else ToolResult(false, "Skill 保存失败，未导入")
                     }
                 }
@@ -639,6 +724,11 @@ private fun skillTool() = Ap1Tool(
                 else ToolResult(false, "保存失败，未改动")
             }
         }
+        listOf("添加", "新建", "加个", "创建").none { it in t } ->
+            ToolResult(false,
+                "没看懂要对 Skill 做什么，未改动。例：" +
+                    "「添加Skill 名称：做法」「列出Skill」" +
+                    "「导入Skill Download/SKILL.md」「删除Skill 名称」")
         else -> {
             // 添加Skill 名称：内容 / 添加Skill 名称 内容
             var rest = t
@@ -667,7 +757,12 @@ private fun skillTool() = Ap1Tool(
                     .put("keywords", name).put("enabled", true)
                 if (idx >= 0) arr.put(idx, obj) else arr.put(obj)
                 if (save()) ToolResult(true,
-                    "已添加并启用 Skill「$name」，相关对话会自动按它办")
+                    "已添加并启用 Skill「" + name.take(80) +
+                        "」，相关对话会自动按它办" +
+                        (if (idx >= 0) "（覆盖旧的同名 Skill）"
+                        else "") +
+                        truncSaveNote(name, 80, "Skill名") +
+                        truncSaveNote(body, 20000, "Skill内容"))
                 else ToolResult(false, "Skill 保存失败，未添加")
             }
         }
@@ -709,6 +804,11 @@ private fun worldbookTool() = Ap1Tool(
                 else ToolResult(false, "删除保存失败，条目还在")
             }
         }
+        listOf("添加", "新建", "记一下").none { it in t } ->
+            ToolResult(false,
+                "没看懂要对知识条目做什么，未改动。例：" +
+                    "「添加知识条目 关键词：内容」「列出知识条目」" +
+                    "「删除知识条目 关键词」")
         else -> {
             var rest = t
             listOf("添加知识条目", "新建知识条目", "知识条目", "世界书",
@@ -731,7 +831,12 @@ private fun worldbookTool() = Ap1Tool(
                         .put("enabled", true)
                     if (idx >= 0) arr.put(idx, obj) else arr.put(obj)
                     if (save()) ToolResult(true,
-                        "已保存知识条目「$kw」，以后提到它会自动想起")
+                        "已保存知识条目「" + kw.take(60) +
+                            "」，以后提到它会自动想起" +
+                            (if (idx >= 0) "（覆盖旧的同关键词条目）"
+                            else "") +
+                            truncSaveNote(kw, 60, "关键词") +
+                            truncSaveNote(content, 2000, "条目内容"))
                     else ToolResult(false, "保存失败，未添加")
                 }
             }
@@ -777,6 +882,11 @@ private fun goalPlanTool() = Ap1Tool(
             else "当前目标：「$g」" +
                 if (Ap1State.planMode(ctx)) "（计划模式开着）" else "")
         }
+        listOf("设定目标", "定个目标", "目标是", "目标：", "目标:")
+            .none { it in t } -> ToolResult(false,
+            "没看懂要对目标做什么，未改动。例：" +
+                "「设定目标 把唤醒修好」「查看目标」「完成目标」" +
+                "「开启计划模式」「实施计划」")
         else -> {
             var goal = t
             listOf("设定目标", "定个目标", "目标模式", "目标是", "目标：",
@@ -787,7 +897,8 @@ private fun goalPlanTool() = Ap1Tool(
             else if (Ap1State.setGoal(ctx, goal.take(500)))
                 ToolResult(true, "目标已设定：「" + goal.take(200) +
                     "」。之后每轮都会朝它推进并汇报进度，" +
-                    "说「完成目标」清除")
+                    "说「完成目标」清除" +
+                    truncSaveNote(goal, 500, "目标"))
             else ToolResult(false, "目标保存失败，未设定")
         }
     }
@@ -814,6 +925,10 @@ private fun codingTool() = Ap1Tool(
                 runCatching { f.readText().take(4000) }
                     .getOrDefault("读不出来"))
         }
+        listOf("开启", "打开", "启用", "进入", "开").none {
+            it in t } -> ToolResult(false,
+            "没看懂要开还是关编程模式，未改动。例：" +
+                "「开启编程模式」「关闭编程模式」「查看编程说明」")
         else ->
             if (Ap1State.setCodingMode(ctx, true)) ToolResult(true,
                 "编程模式已开：改代码先读文件、排查同类、说明验证，" +
@@ -942,12 +1057,18 @@ private fun memoryTool() = Ap1Tool(
                         }
                         if (store.saveMemories(updated)) ToolResult(true,
                             "记忆已改：「" + hit[0].text.take(100) +
-                                "」→「" + to.take(100) + "」")
+                                "」→「" + to.take(100) + "」" +
+                                truncSaveNote(to, 1000, "记忆内容"))
                         else ToolResult(false, "保存失败，未改")
                     }
                 }
             }
         }
+        listOf("记住", "记一下", "记着").none { it in t } ->
+            ToolResult(false,
+                "没看懂要对记忆做什么，未改动。例：" +
+                    "「记住我喜欢喝茶」「查记忆 茶」「忘掉喝茶」" +
+                    "「列出全部记忆」")
         else -> {
             var fact = t
             listOf("记住", "记一下", "记着").forEach {
@@ -965,7 +1086,8 @@ private fun memoryTool() = Ap1Tool(
                         fact.take(1000), System.currentTimeMillis())
                     if (store.saveMemories(memories + item))
                         ToolResult(true, "记住了：「" +
-                            fact.take(160) + "」")
+                            fact.take(160) + "」" +
+                            truncSaveNote(fact, 1000, "记忆内容"))
                     else ToolResult(false, "记忆保存失败，未记住")
                 }
             }
@@ -1073,7 +1195,8 @@ private fun chatManageTool() = Ap1Tool(
                         val check = store.loadChatPages()
                             .firstOrNull { it.id == hit[0].id }
                         if (check?.title == to.take(80)) ToolResult(true,
-                            "对话已改名为「" + to.take(80) + "」")
+                            "对话已改名为「" + to.take(80) + "」" +
+                                truncSaveNote(to, 80, "对话名"))
                         else ToolResult(false, "改名后回读对不上，未确认")
                     }
                 }
@@ -1145,8 +1268,16 @@ internal object ChangeReview {
         if (total > 50L * 1024 * 1024) return ToolResult(false,
             "文件太大（共 " + (total / 1048576) +
                 "MB，上限50MB），未快照")
-        val id = SimpleDateFormat("MMdd-HHmmss", Locale.CHINA)
+        // 快照号同秒多份（检查点一轮镜像多个文件）不能撞：
+        // 撞了就换随机尾巴重试，保持原号格式不变
+        var id = SimpleDateFormat("MMdd-HHmmss", Locale.CHINA)
             .format(Date()) + "-" + (100..999).random()
+        var guard = 0
+        while (File(dir(ctx), id).exists() && guard < 50) {
+            id = SimpleDateFormat("MMdd-HHmmss", Locale.CHINA)
+                .format(Date()) + "-" + (100..999).random()
+            guard++
+        }
         val snapDir = File(dir(ctx), id)
         val filesDir = File(snapDir, "files")
         val metaFiles = JSONArray()
@@ -1177,9 +1308,10 @@ internal object ChangeReview {
             return ToolResult(false, "快照失败，未保存：" +
                 (e.message ?: "复制出错"))
         }
-        // 只留最近 20 份，旧的清掉防占满
+        // 只留最近 60 份，旧的清掉防占满（检查点一轮可能
+        // 镜像多个文件，20 份会把本轮前半截镜像挤掉）
         dir(ctx).listFiles()?.filter { it.isDirectory }
-            ?.sortedByDescending { it.lastModified() }?.drop(20)
+            ?.sortedByDescending { it.lastModified() }?.drop(60)
             ?.forEach { it.deleteRecursively() }
         return ToolResult(true, "已快照「" + target.name + "」" +
             files.size + " 个文件，快照号 " + id +
@@ -1316,6 +1448,10 @@ private fun changeReviewTool() = Ap1Tool(
             if (id == null) ToolResult(false,
                 "没说清快照号。说「列出快照」看号")
             else ChangeReview.diff(ctx, id)
+        "快照" !in t -> ToolResult(false,
+            "没看懂要对变更审阅做什么，未执行。例：" +
+                "「快照 Download/报告.docx」「查看变更 快照号」" +
+                "「撤销变更 快照号」「列出快照」")
         else -> {
             val path = ap1PathInText(t)
             val file = path?.let { ap1StorageFile(it) }
@@ -1519,7 +1655,12 @@ private fun mcpTool() = Ap1Tool(
     listOf("MCP", "mcp"),
     Risk.CONFIRM, contentBody = true
 ) { ctx, text ->
-    val t = text.trim()
+    // MCP 是外部服务：参数碰付款类关键词先确认（与队列闸门
+    // 同一判定），已确认标记剥掉不进参数解析（统一标记）
+    if (paymentConfirmNeeded("mcp_client", text))
+        return@Ap1Tool ToolResult(false,
+            "这一步碰到付款/下单，先确认付款再执行，未调用")
+    val t = stripPaymentMarker(text).trim()
     val servers = McpClient.servers(ctx)
     try {
         when {
@@ -1580,7 +1721,9 @@ private fun mcpTool() = Ap1Tool(
                                             "」，握手成功，它有 " +
                                             (tools?.length() ?: 0) +
                                             " 个工具。说「MCP工具 " +
-                                            server.name + "」查看")
+                                            server.name + "」查看" +
+                                            truncSaveNote(name, 60,
+                                                "MCP名字"))
                                 else ToolResult(false,
                                     "MCP 保存失败，未添加")
                             }
@@ -1635,6 +1778,12 @@ private fun mcpTool() = Ap1Tool(
                             }.take(6000))
                 }
             }
+            listOf("工具", "有哪些工具", "看工具").none { it in t } ->
+                ToolResult(false,
+                    "没看懂要对 MCP 做什么，未执行。例：" +
+                        "「添加MCP 名字 https://…/mcp」「列出MCP」" +
+                        "「MCP工具 名字」「调用MCP 名字 工具名 {参数}」" +
+                        "「删除MCP 名字」")
             else -> {
                 val server = servers.firstOrNull {
                     it.enabled && it.name in t
@@ -1678,9 +1827,11 @@ private fun subagentTool() = Ap1Tool(
     var rest = text.trim()
     listOf("派子代理", "子代理", "派子任务", "并行查", "并行做")
         .forEach { rest = rest.replace(it, " ") }
-    val tasks = rest.split('；', ';', '\n')
+    val allTasks = rest.split('；', ';', '\n')
         .map { it.trim().trim('：', ':', ' ') }
-        .filter { it.length >= 2 }.take(4)
+        .filter { it.length >= 2 }
+    val tasks = allTasks.take(4)
+    val overTasks = allTasks.size - tasks.size
     if (tasks.isEmpty()) ToolResult(false,
         "没说清子任务。例：「派子代理 查签名方法；查增量更新做法」")
     else {
@@ -1692,14 +1843,15 @@ private fun subagentTool() = Ap1Tool(
             val futures = tasks.map { task ->
                 pool.submit(Callable {
                     try {
-                        "【" + task.take(60) + "】\n" +
+                        true to ("【" + task.take(60) + "】\n" +
                             OneShotChat.chat(store, task, token,
                                 system = "你是子代理，只做这一件子任务：" +
                                     "用中文给出结论和依据，不编造，" +
                                     "办不了明说。不要问用户问题。",
-                                maxTokens = 2000)
+                                maxTokens = 2000))
                     } catch (e: OneShotException) {
-                        "【" + task.take(60) + "】失败：" + e.message
+                        false to ("【" + task.take(60) +
+                            "】失败：" + e.message)
                     }
                 })
             }
@@ -1707,14 +1859,34 @@ private fun subagentTool() = Ap1Tool(
                 try {
                     f.get(180, TimeUnit.SECONDS)
                 } catch (e: Exception) {
-                    "子任务超时或失败：" + (e.message ?: "未知")
+                    false to ("子任务超时或失败：" +
+                        (e.message ?: "未知"))
                 }
             }
-            if (Stop.shouldAbort()) ToolResult(false,
-                "已停止，子代理结果作废")
-            else ToolResult(true, "子代理 " + tasks.size +
-                " 个任务结果：\n\n" +
-                results.joinToString("\n\n").take(12000))
+            val okCount = results.count { it.first }
+            val overNote = if (overTasks > 0)
+                "（共给了 " + allTasks.size + " 个子任务，" +
+                    "一次最多跑 4 个，其余 " + overTasks +
+                    " 个未跑）" else ""
+            val joined = results.joinToString("\n\n") { it.second }
+            val body = joined.take(12000) +
+                if (joined.length > 12000)
+                    "\n…（结果太长，只显示前12000字，共 " +
+                        joined.length + " 字）" else ""
+            when {
+                Stop.shouldAbort() -> ToolResult(false,
+                    "已停止，子代理结果作废")
+                // 全失败不许报成功（审计假成功）
+                okCount == 0 -> ToolResult(false,
+                    "子代理 " + tasks.size + " 个任务全失败" +
+                        overNote + "：\n\n" + body)
+                else -> ToolResult(true,
+                    "子代理 " + tasks.size + " 个任务结果（成功 " +
+                        okCount + " 个" +
+                        (if (okCount < tasks.size)
+                            "，失败 " + (tasks.size - okCount) + " 个"
+                        else "") + "）" + overNote + "：\n\n" + body)
+            }
         } finally {
             pool.shutdownNow()
         }
@@ -2202,7 +2374,7 @@ private fun officeReadTool() = Ap1Tool(
 object Ap1PackTools {
     fun packs(): List<Pair<PluginManifest, Plugin>> = listOf(
         ap1Pack("ap1_skill", "Skill技能包", listOf(skillTool()),
-            "AP1 Skill：添加/导入/启停，相关对话自动注入"),
+            "AP1 Skill：添加/导入/从GitHub安装/启停，相关对话自动注入"),
         ap1Pack("ap1_worldbook", "知识条目", listOf(worldbookTool()),
             "AP1世界书实用版：关键词知识条目自动注入"),
         ap1Pack("ap1_goal_plan", "目标与计划", listOf(goalPlanTool()),
@@ -2217,8 +2389,8 @@ object Ap1PackTools {
         ap1Pack("ap1_chat", "对话管理", listOf(chatManageTool()),
             "AP1模型侧对话查找/读取/改名/删除"),
         ap1Pack("ap1_change_review", "变更审阅",
-            listOf(changeReviewTool()),
-            "AP1变更审阅：快照/差异/撤销"),
+            listOf(changeReviewTool(), checkpointUndoTool()),
+            "AP1变更审阅：快照/差异/撤销+检查点撤销整轮"),
         // stdio 包排在 HTTP 包前：直达路由按注册顺序认，
         // 「本地MCP…」先被 stdio 工具接住，不落到 HTTP 工具
         McpStdioTool.pack(),

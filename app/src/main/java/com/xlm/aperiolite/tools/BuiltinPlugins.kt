@@ -24,6 +24,7 @@ import com.xlm.aperiolite.core.PluginRegistry
 import com.xlm.aperiolite.core.Stop
 import com.xlm.aperiolite.core.translateFailureText
 import com.xlm.aperiolite.data.HostGuard
+import com.xlm.aperiolite.data.LogRedact
 import com.xlm.aperiolite.data.Store
 import com.xlm.aperiolite.voice.CustomVoiceClient
 import com.xlm.aperiolite.voice.CustomVoiceNotice
@@ -377,8 +378,10 @@ private class SimpleTool(
             ).any { it in s }) return false
         return true
     }
+    // describe 进确认卡/日志，原文先脱敏（可能带密钥令牌）
     override fun describe(text: String) =
-        describeFn?.invoke(text) ?: ("执行「$name」：" + text.take(200) +
+        describeFn?.invoke(text) ?: ("执行「$name」：" +
+            LogRedact.redact(text).take(200) +
             if (text.length > 200) "…（共 " + text.length + " 字）" else "")
     override fun run(ctx: Context, text: String) = action(ctx, text)
 }
@@ -3237,15 +3240,19 @@ object BuiltinPlugins {
                         if (url.isEmpty()) ToolResult(false,
                             "把链接发我，如「收藏网址 官网 https://…」")
                         else {
-                            val name = rest.replace(url, "").trim()
-                                .replace("|", " ").take(30)
+                            val rawName = rest.replace(url, "").trim()
+                                .replace("|", " ")
+                            val name = rawName.take(30)
                                 .ifEmpty { runCatching {
                                     java.net.URI(url).host.orEmpty() }
                                     .getOrDefault("网址") }
                             items.removeAll { it.second == url }
                             items += name to url
                             if (save(items))
-                                ToolResult(true, "已收藏「" + name + "」" + url)
+                                ToolResult(true, "已收藏「" + name +
+                                    "」" + url +
+                                    truncSaveNote(rawName, 30,
+                                        "收藏名"))
                             else ToolResult(false,
                                 "收藏没存上，原收藏没动")
                         }
@@ -3298,18 +3305,24 @@ object BuiltinPlugins {
                         if (sep <= 0) ToolResult(false,
                             "这样存：「存回复模板 地址：我家在…」")
                         else {
-                            val name = rest.substring(0, sep).trim()
-                                .replace("|", " ").take(20)
-                            val body = rest.substring(sep + 1).trim()
-                                .replace("|", " ").replace("\n", " ")
-                                .take(500)
+                            val rawName = rest.substring(0, sep)
+                                .trim().replace("|", " ")
+                            val name = rawName.take(20)
+                            val rawBody = rest.substring(sep + 1)
+                                .trim().replace("|", " ")
+                                .replace("\n", " ")
+                            val body = rawBody.take(500)
                             if (body.isEmpty()) ToolResult(false,
                                 "模板内容是空的，未存")
                             else {
                                 items.removeAll { it.first == name }
                                 items += name to body
                                 if (save(items)) ToolResult(true,
-                                    "已存回复模板「" + name + "」")
+                                    "已存回复模板「" + name + "」" +
+                                        truncSaveNote(rawName, 20,
+                                            "模板名") +
+                                        truncSaveNote(rawBody, 500,
+                                            "模板内容"))
                                 else ToolResult(false,
                                     "模板没存上，原模板没动")
                             }

@@ -19,7 +19,12 @@ import java.security.MessageDigest
 import java.util.zip.InflaterInputStream
 
 /**
- * 增量更新：点「检查更新」先读 GitHub Release 里的 update.json 清单。
+ * 增量更新：点「检查更新」先双源读 update.json 清单比对——
+ * 一份是 GitHub Release 资产，一份是仓库 main 根目录的 raw
+ * 副本，两份的 versionCode 与 SHA-256（整包+差分）一致才
+ * 下载；不一致或缺一源无法比对就拒绝并明说哪边对不上，
+ * 不下任何包（单源被改/双发没同步时宁可不更，不误下）。
+ * 双发流程见 tools/make_update.py。不接第三方镜像源。
  * 手机上正好是差分包的上一版、且正在用的旧包校验码对得上，就只下
  * 几百 KB 差分包，拿旧包在本地合成新包，校验码对上才弹覆盖安装；
  * 任何一步对不上（跳了版本、旧包不是那个包、下载坏了）自动改下整包，
@@ -33,6 +38,10 @@ import java.util.zip.InflaterInputStream
 object Updater {
     private const val MANIFEST_URL =
         "https://github.com/lxm5440-ai/AperioLite/releases/latest/download/update.json"
+    // 第二源：仓库 main 根目录 update.json 的 raw 副本，
+    // 发版时与 Release 资产同内容双发（make_update.py 产出）
+    private const val MANIFEST_RAW_URL =
+        "https://raw.githubusercontent.com/lxm5440-ai/AperioLite/main/update.json"
     private const val FALLBACK_GRADLE_URL =
         "https://raw.githubusercontent.com/lxm5440-ai/AperioLite/main/app/build.gradle.kts"
     private val MAGIC = "AP2PATCH1".toByteArray(Charsets.US_ASCII)
@@ -111,6 +120,27 @@ object Updater {
     )
 
     /**
+     * 双源比对（纯判定）：versionCode、整包 SHA-256、差分
+     * SHA-256 三项全一致返回 null；任一不一致返回人话原因，
+     * 带两边的值（校验码只露前 8 位够核对），调用方拒绝下载。
+     */
+    internal fun manifestMismatch(
+        aCode: Long, aApkSha: String, aPatchSha: String,
+        bCode: Long, bApkSha: String, bPatchSha: String
+    ): String? = when {
+        aCode != bCode ->
+            "版本号对不上（Release 源 $aCode，仓库源 $bCode）"
+        !aApkSha.equals(bApkSha, ignoreCase = true) ->
+            "整包校验码对不上（Release 源 ${aApkSha.take(8)}…，" +
+                "仓库源 ${bApkSha.take(8)}…）"
+        !aPatchSha.equals(bPatchSha, ignoreCase = true) ->
+            "差分包校验码对不上（Release 源 " +
+                "${aPatchSha.take(8).ifBlank { "无" }}…，仓库源 " +
+                "${bPatchSha.take(8).ifBlank { "无" }}…）"
+        else -> null
+    }
+
+    /**
      * 检查并下载更新（后台线程调用）。onProgress 给界面显示的中文进度。
      * 差分失败自动整包，不把失败抛给用户；整包也失败才返回 Failed。
      */
@@ -140,19 +170,45 @@ object Updater {
         val currentCode = current.longVersionCode
         val currentName = current.versionName ?: ""
 
-        val (manifest, manifestErr) = fetchManifest()
-        if (manifest == null) {
-            // 清单没拿到：退回旧检查方式至少知道有没有新版，
-            // 失败原因明说（没发布/连不上/清单坏了），不混成一句
+        // 双源比对：Release 资产 + 仓库 raw 副本，两份都拿到
+        // 且 versionCode/SHA-256 一致才往下走下载
+        onProgress("正在双源比对更新清单…")
+        val (releaseManifest, releaseErr) = fetchManifest(MANIFEST_URL)
+        val (repoManifest, repoErr) = fetchManifest(MANIFEST_RAW_URL)
+        if (releaseManifest == null && repoManifest == null) {
+            // 双源都没拿到：退回旧检查方式至少知道有没有新版
+            // （只报新版、打开构建页，不下载任何包），失败
+            // 原因明说（没发布/连不上/清单坏了），不混成一句
             val latest = fetchFallbackVersion()
                 ?: return Result.Failed(
-                    "检查更新失败：" + (manifestErr ?: "连不上 GitHub"))
+                    "检查更新失败：" + (releaseErr ?: "连不上 GitHub"))
             return if (compareVersion(latest, currentName) > 0)
                 Result.NewerNoManifest(latest)
             else Result.Latest(currentName)
         }
+        if (releaseManifest == null || repoManifest == null) {
+            // 缺一源没法比对：拒绝下载并明说缺哪边，不单源放行
+            val missing = if (releaseManifest == null)
+                "Release 源没拿到（" + (releaseErr ?: "未知") + "）"
+            else "仓库源没拿到（" + (repoErr ?: "未知") +
+                "，发版要把 update.json 同步提交到仓库根目录）"
+            return Result.Failed(
+                "双源比对没通过：$missing，无法确认清单可信，" +
+                    "已拒绝下载；双发同步后再检查更新")
+        }
+        val mismatch = manifestMismatch(
+            releaseManifest.versionCode, releaseManifest.apkSha256,
+            releaseManifest.patchSha256,
+            repoManifest.versionCode, repoManifest.apkSha256,
+            repoManifest.patchSha256)
+        if (mismatch != null) {
+            return Result.Failed(
+                "双源清单不一致：$mismatch，已拒绝下载；" +
+                    "等发版双发同步后再检查更新")
+        }
+        val manifest = releaseManifest
         if (manifest.versionCode <= currentCode) return Result.Latest(currentName)
-        onProgress("有新版 v${manifest.versionName}，正在下载…")
+        onProgress("双源一致，有新版 v${manifest.versionName}，正在下载…")
 
         val dir = File(ctx.cacheDir, "update").apply { mkdirs() }
         val outApk = File(dir, "aperio-${manifest.versionCode}.apk")
@@ -296,13 +352,15 @@ object Updater {
     // ---------- 清单与下载 ----------
 
     /** 返回清单和失败原因（二选一）：404=还没发布，别的明说哪种。 */
-    private fun fetchManifest(): Pair<Manifest?, String?> {
+    private fun fetchManifest(url: String): Pair<Manifest?, String?> {
         return try {
-            getFollowing(MANIFEST_URL, cacheControl = "no-cache")
+            getFollowing(url, cacheControl = "no-cache")
                 .use { r ->
                 if (!r.isSuccessful) {
                     return null to if (r.code == 404)
-                        "更新清单还没发布（发版时要把 update.json 传到 Release）"
+                        if (url == MANIFEST_RAW_URL)
+                            "仓库根目录还没有 update.json 副本"
+                        else "更新清单还没发布（发版时要把 update.json 传到 Release）"
                     else "读更新清单失败（HTTP " + r.code + "）"
                 }
                 val body = SharedHttp.limited(r, 256 * 1024)

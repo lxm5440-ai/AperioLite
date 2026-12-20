@@ -627,13 +627,14 @@ object NodeServer {
     private fun replyBytes(out: java.io.OutputStream, code: Int,
                            bytes: ByteArray, name: String) {
         replied.set(true)
+        // 同一份 bytes 只算一次哈希，头和响应签名共用
+        val bodyHash = LanAuth.bodySha256Hex(bytes)
         val head = "HTTP/1.1 $code ${reason(code)}\r\n" +
             "Content-Type: application/octet-stream\r\n" +
             "Content-Disposition: attachment; filename*=UTF-8''" +
             java.net.URLEncoder.encode(name, "UTF-8") + "\r\n" +
-            LanAuth.H_BODY_SHA256 + ": " +
-            LanAuth.bodySha256Hex(bytes) + "\r\n" +
-            authResponseHeaders(code, LanAuth.bodySha256Hex(bytes)) +
+            LanAuth.H_BODY_SHA256 + ": " + bodyHash + "\r\n" +
+            authResponseHeaders(code, bodyHash) +
             "Content-Length: ${bytes.size}\r\nConnection: close\r\n\r\n"
         writeGuarded {
             out.write(head.toByteArray()); out.write(bytes); out.flush()

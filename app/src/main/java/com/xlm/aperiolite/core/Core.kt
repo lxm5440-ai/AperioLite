@@ -889,6 +889,7 @@ object ToolProgress {
     // （完成/失败/已停止/未执行）必达，不刷界面不丢结果
     private val lastReportAt = java.util.concurrent
         .ConcurrentHashMap<Long, Long>()
+    private val NEWLINE_RE = Regex("[\\r\\n]+")
     private val TERMINAL_WORDS = listOf(
         "完成", "失败", "已停止", "未执行", "已办成")
     internal fun shouldPass(token: Long, text: String,
@@ -898,21 +899,34 @@ object ToolProgress {
         }
         val last = lastReportAt[token] ?: 0L
         if (now - last < 200L) return false
-        lastReportAt[token] = now; return true
+        lastReportAt[token] = now
+        // 没注销干净的旧代次顺手清：只留最近一分钟的记录
+        if (lastReportAt.size > 64) {
+            lastReportAt.entries.removeIf {
+                it.key != token && now - it.value > 60_000L
+            }
+        }
+        return true
     }
 
     /** 界面层执行工具前挂上；返回注销函数，执行完必须注销。 */
     fun listen(onProgress: (String) -> Unit): () -> Unit {
         val listener = Listener(Stop.generation, onProgress)
         listeners += listener
-        return { listeners -= listener }
+        return {
+            listeners -= listener
+            // 本任务没监听者了就清节流记录：以前 lastReportAt
+            // 按任务代次只增不减，长期用一直涨
+            if (listeners.none { it.token == listener.token })
+                lastReportAt.remove(listener.token)
+        }
     }
 
     fun report(text: String) {
         if (Stop.shouldAbort()) return
         // 进度是任意插件文本：压成一行封顶；冒充直达标注/已办成
         // 的进度不许上屏（进度不是结果），换成中性说法
-        val clean = text.replace(Regex("[\\r\\n]+"), " ")
+        val clean = text.replace(NEWLINE_RE, " ")
             .trim().take(120)
         if (clean.isEmpty()) return
         val shown = if (com.xlm.aperiolite.data.FakeToolCallGuard

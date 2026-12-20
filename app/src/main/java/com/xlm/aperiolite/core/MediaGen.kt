@@ -89,6 +89,11 @@ object MediaGen {
         SharedHttp.client(SharedHttp.Timeouts.MEDIA_DOWNLOAD)
     }
 
+    /** 轮询查询专用短超时，不跟提交共用长超时。 */
+    private val pollClient: OkHttpClient by lazy {
+        SharedHttp.client(SharedHttp.Timeouts.MEDIA_POLL)
+    }
+
     private fun aborted() = Stop.shouldAbort()
     private fun progress(text: String) = ToolProgress.report(text)
 
@@ -723,7 +728,13 @@ object MediaGen {
     private fun prefs(ctx: Context) =
         ctx.applicationContext.getSharedPreferences("lite", Context.MODE_PRIVATE)
 
-    private fun savePending(ctx: Context, p: PendingVideo) {
+    /**
+     * 存待续任务，返回是否真落盘。提交前存不上就不提交
+     * （防杀进程丢任务号重复扣费）；拿到任务号后存不上
+     * 重试一次，仍失败明说并靠本轮轮询把结果等回来。
+     */
+    private fun savePending(ctx: Context, p: PendingVideo): Boolean =
+        runCatching {
         prefs(ctx).edit()
             .putString("mediagen_pending_profile", p.profileId)
             .putString("mediagen_pending_base", p.base)
@@ -734,7 +745,12 @@ object MediaGen {
             // 同步落盘：apply 异步时杀进程会丢任务号，
             // 再生成就重复提交扣费
             .commit()
-    }
+        }.getOrDefault(false)
+
+    /** 存两次还失败返回 false，调用方明说。 */
+    private fun savePendingRetried(
+        ctx: Context, p: PendingVideo
+    ): Boolean = savePending(ctx, p) || savePending(ctx, p)
 
     private fun loadPending(ctx: Context): PendingVideo? {
         val sp = prefs(ctx)
@@ -749,7 +765,8 @@ object MediaGen {
             sp.getLong("mediagen_pending_at", 0L))
     }
 
-    private fun clearPending(ctx: Context) {
+    private fun clearPending(ctx: Context): Boolean =
+        runCatching {
         prefs(ctx).edit()
             .remove("mediagen_pending_profile")
             .remove("mediagen_pending_base")
@@ -758,7 +775,7 @@ object MediaGen {
             .remove("mediagen_pending_prompt")
             .remove("mediagen_pending_at")
             .commit()
-    }
+        }.getOrDefault(false)
 
     private const val PENDING_TTL_MS = 2 * 3600_000L
     private const val UNKNOWN_TTL_MS = 30 * 60_000L
@@ -905,10 +922,15 @@ object MediaGen {
         }
         progress("正在提交视频任务（" + route.model + "）…")
         // 提交前先落「结果未知」标记：提交中杀进程/断线，
-        // 下次不会当没提交过又交一条重复扣费
-        savePending(ctx, PendingVideo(route.profileId, route.base,
-            route.model, UNKNOWN_TASK, prompt,
-            System.currentTimeMillis()))
+        // 下次不会当没提交过又交一条重复扣费。标记存不上
+        // 就不提交——没标记提交，丢任务号只能重复扣费重交
+        if (!savePendingRetried(ctx, PendingVideo(route.profileId,
+                route.base, route.model, UNKNOWN_TASK, prompt,
+                System.currentTimeMillis()))) {
+            return Outcome(false,
+                "视频任务记录保存失败，未提交（没扣费）；" +
+                    "检查存储空间后重新说「生成视频…」")
+        }
         val (code, text) = try {
             postJson(submitUrl, route.key, body, optional)
         } catch (e: SubmitUnknown) {
@@ -935,10 +957,18 @@ object MediaGen {
             return Outcome(false,
                 "提交结果未知：接口没给有效任务号，可能已受理" +
                     "扣费，未自动重提；过会儿说「继续生成视频」")
-        // 先把任务号存下再轮询：停掉/杀进程/超时都能接着等，不重复扣费
-        savePending(ctx, PendingVideo(route.profileId, route.base,
-            route.model, taskId, prompt, System.currentTimeMillis()))
-        return pollVideo(ctx, route, prompt, taskId)
+        // 先把任务号存下再轮询：停掉/杀进程/超时都能接着等，不重复扣费。
+        // 存不上重试一次仍失败：任务已提交扣费不能装没事，
+        // 本轮照常轮询等结果，结局文案明说任务号没存上
+        val saved = savePendingRetried(ctx, PendingVideo(
+            route.profileId, route.base, route.model, taskId,
+            prompt, System.currentTimeMillis()))
+        if (!saved) progress("任务号没能存到本机，本轮接着等结果…")
+        val outcome = pollVideo(ctx, route, prompt, taskId)
+        return if (saved) outcome else Outcome(outcome.ok,
+            outcome.text + "（提醒：任务号 " + taskId +
+                " 没能存到本机，停掉或杀进程后没法说「继续生成视频」" +
+                "接着等；检查存储后别重复提交同一条）")
     }
 
     private fun pollVideo(
@@ -1055,9 +1085,13 @@ object MediaGen {
         val hasParams = aspect == Aspect.PORTRAIT ||
             aspect == Aspect.LANDSCAPE || duration != null
         progress("正在提交视频任务（" + model + "）…")
-        savePending(ctx, PendingVideo(route.profileId, route.base,
-            route.model, UNKNOWN_TASK, prompt,
-            System.currentTimeMillis()))
+        if (!savePendingRetried(ctx, PendingVideo(route.profileId,
+                route.base, route.model, UNKNOWN_TASK, prompt,
+                System.currentTimeMillis()))) {
+            return Outcome(false,
+                "视频任务记录保存失败，未提交（没扣费）；" +
+                    "检查存储空间后重新说「生成视频…」")
+        }
         var (code, text) = postNative(
             nativeBase + "/models/" + encodeSegment(model) + ":predictLongRunning",
             route.key, body(true))
@@ -1086,9 +1120,15 @@ object MediaGen {
             return Outcome(false,
                 "提交结果未知：接口没给有效任务号（operation），" +
                     "可能已受理扣费，未自动重提")
-        savePending(ctx, PendingVideo(route.profileId, route.base,
-            route.model, operation, prompt, System.currentTimeMillis()))
-        return pollVideoNative(ctx, route, prompt, operation)
+        val saved = savePendingRetried(ctx, PendingVideo(
+            route.profileId, route.base, route.model, operation,
+            prompt, System.currentTimeMillis()))
+        if (!saved) progress("任务号没能存到本机，本轮接着等结果…")
+        val outcome = pollVideoNative(ctx, route, prompt, operation)
+        return if (saved) outcome else Outcome(outcome.ok,
+            outcome.text + "（提醒：任务号没能存到本机，停掉或" +
+                "杀进程后没法说「继续生成视频」接着等；检查存储后" +
+                "别重复提交同一条）")
     }
 
     /**
@@ -1328,7 +1368,7 @@ object MediaGen {
         if (!HostGuard.requireHttpsForKey(url, key)) return 0 to ""
         val req = Request.Builder().url(url)
             .header("Authorization", "Bearer " + key.trim()).build()
-        val call = client.newCall(req)
+        val call = pollClient.newCall(req)
         val unregister = Stop.addListener { runCatching { call.cancel() } }
         return try {
             call.execute().use {
@@ -1373,7 +1413,7 @@ object MediaGen {
         if (!HostGuard.requireHttpsForKey(url, key)) return 0 to ""
         val req = Request.Builder().url(url)
             .header("x-goog-api-key", key.trim()).build()
-        val call = client.newCall(req)
+        val call = pollClient.newCall(req)
         val unregister = Stop.addListener { runCatching { call.cancel() } }
         return try {
             call.execute().use {

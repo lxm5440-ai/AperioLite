@@ -67,7 +67,7 @@ object OneShotChat {
                 "，只输出译文，不要解释、不要加引号。" +
                 "人名、专有名词、链接、数字保留原文。",
             maxTokens = 2048, role = ModelRole.TRANSLATE,
-            temperature = 0.2)
+            temperature = 0.2, callTimeoutSec = 75)
 
     fun chat(
         store: Store,
@@ -77,7 +77,10 @@ object OneShotChat {
             "不要编造，没完成就明说。",
         maxTokens: Int = 0,
         role: ModelRole? = null,
-        temperature: Double? = null
+        temperature: Double? = null,
+        // 整请求上限：只有 read 超时时慢滴响应能无限挂
+        // （每来一字节就重置读计时）；翻译短、总结长
+        callTimeoutSec: Long = 180
     ): String {
         if (token != null && Stop.isStopped(token))
             throw OneShotException("已停止")
@@ -154,7 +157,8 @@ object OneShotChat {
             .build()
 
         val http = SharedHttp.client(connectSec = 15, readSec = 120,
-            writeSec = 30)
+            writeSec = 30,
+            callSec = callTimeoutSec.coerceIn(10, 600))
         val call = http.newCall(req)
         // 点停止立刻取消在飞请求，不等读超时；独立入口（token
         // 为 null）不挂监听，主任务的停止不连累它

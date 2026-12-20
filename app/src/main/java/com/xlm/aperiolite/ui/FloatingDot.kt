@@ -88,6 +88,7 @@ import org.json.JSONArray
 import org.json.JSONObject
 import java.io.IOException
 import java.util.concurrent.TimeUnit
+import com.xlm.aperiolite.voice.CallBargeIn
 import com.xlm.aperiolite.voice.WakeService
 import com.xlm.aperiolite.voice.HeardText
 import com.xlm.aperiolite.voice.VoiceInput
@@ -184,6 +185,20 @@ object PanelVoicePreviewLogic {
 }
 
 /**
+ * 任务停止常驻钮判定（纯逻辑，可单测）：主界面任务或悬浮窗
+ * 自有任务任一在跑、且还没点过停止、AP 不在前台（前台有
+ * 主界面停止钮）、不在唤醒窗/通话胶囊（各有暂停/挂断）时
+ * 才显示；空闲不显示，不常驻挡屏。
+ */
+object TaskStopLogic {
+    fun shouldShow(externalRunning: Boolean, ownSending: Boolean,
+                   stopped: Boolean, appForeground: Boolean,
+                   wakeOrCallMode: Boolean): Boolean =
+        (externalRunning || ownSending) && !stopped &&
+            !appForeground && !wakeOrCallMode
+}
+
+/**
  * 流光玻璃悬浮光点，三段状态：
  * 贴边半隐藏（只露一小条）→ 点一下弹出完整小光点 → 再点打开小窗。
  * 小窗可收回边缘；不操作自动贴边。拖动时底部出现取消区，拖进去松手隐藏，
@@ -208,6 +223,14 @@ class FloatingDotService : Service() {
     private var panelRespeaking: Boolean = false
     private var cancelZone: TextView? = null
     private var circleHint: TextView? = null
+    // 任务运行期间常驻的停止小窗（独立窗，不改光点拖动几何）：
+    // 建一次复用切可见性，空闲藏起；位置跟光点同侧下方
+    private var stopPill: TextView? = null
+    private var stopPillParams: WindowManager.LayoutParams? = null
+    private var lastPillShown = false
+    private var lastPillX = -1
+    private var lastPillY = -1
+    private var taskStopPolling = false
     private var params: WindowManager.LayoutParams? = null
     private var cancelParams: WindowManager.LayoutParams? = null
     private var mode = Mode.EDGE
@@ -335,6 +358,16 @@ class FloatingDotService : Service() {
             if (!destroyed) handler.postDelayed(this, 4_000)
         }
     }
+    // 停止钮/后台任务通知同步：sending 在多处翻转、主任务
+    // 状态由主界面上报，500ms 轮询统一收口，不逐处埋点漏改；
+    // 只读布尔+切可见性，空闲时零窗操作
+    private val taskStopRunnable = object : Runnable {
+        override fun run() {
+            if (destroyed) return
+            refreshTaskStopPill()
+            handler.postDelayed(this, 500)
+        }
+    }
 
     override fun onBind(intent: Intent?): IBinder? = null
 
@@ -342,6 +375,21 @@ class FloatingDotService : Service() {
         instance = this
         // Muse 直控指令后台轮询（幂等）：服务活着就能收指令
         com.xlm.aperiolite.core.ApCommand.ensurePolling(this)
+        if (intent?.action == ACTION_STOP_TASK) {
+            // 后台任务通知的「停止」动作：光点窗活着走窗内
+            // 同一套停止；窗没起（光点被隐藏）直接停令牌+
+            // 主界面回调，不为了停任务把光点窗拉起来
+            if (root != null) {
+                stopTaskFromOverlay()
+                return START_STICKY
+            }
+            if (externalTaskRunning) {
+                Stop.stop()
+                runCatching { onStopExternalTask?.invoke() }
+            }
+            stopSelf()
+            return START_NOT_STICKY
+        }
         if (intent?.action == ACTION_FOREGROUND) {
             appForeground = intent.getBooleanExtra(EXTRA_FOREGROUND, false)
             if (appForeground) {
@@ -400,6 +448,10 @@ class FloatingDotService : Service() {
             }
             running = true
             handler.post(statusRunnable)
+            if (!taskStopPolling) {
+                taskStopPolling = true
+                handler.post(taskStopRunnable)
+            }
         }
         if (callAction) {
             // 通话开始先把胶囊备好：AP 前台先藏着，切到别的应用
@@ -1086,7 +1138,11 @@ class FloatingDotService : Service() {
     }
 
     private fun refreshCallSheet() {
-        callStatusView?.text = callOverlayStatus.ifBlank { "通话中 · 听你说…" }
+        // 打断监听被停用时明说原因，不静默退回半双工装没事
+        val bargeNote = CallBargeIn.statusText()
+        callStatusView?.text =
+            callOverlayStatus.ifBlank { "通话中 · 听你说…" } +
+                if (bargeNote.isBlank()) "" else "\n$bargeNote"
         callScreenBtn?.apply {
             text = if (callOverlayScreenOn) "👁 看屏开" else "看屏关"
             setTextColor(if (callOverlayScreenOn)
@@ -1776,6 +1832,119 @@ class FloatingDotService : Service() {
             circleHint?.visibility = View.INVISIBLE
     }
 
+    // ---------- 任务停止常驻钮 + 后台任务通知同步 ----------
+
+    /**
+     * 任务运行期间在光点同侧下方常驻「■ 停止」，空闲藏起。
+     * 独立小窗不挤占光点/小窗几何，拖动逻辑零改动；位置随
+     * 当前窗下沿走，贴边/完整光点/小窗三种形态都看得见。
+     * 顺带把自有任务状态同步给后台任务通知（与主任务分开
+     * 记账，任一在跑通知就在，带停止动作）。
+     */
+    private fun refreshTaskStopPill() {
+        setOwnTaskState(this, sending && !Stop.stopped)
+        val show = TaskStopLogic.shouldShow(
+            externalTaskRunning, sending, Stop.stopped,
+            appForeground, mode == Mode.WAKE || mode == Mode.CALL)
+        if (!show) {
+            if (lastPillShown) {
+                stopPill?.visibility = View.INVISIBLE
+                lastPillShown = false
+            }
+            return
+        }
+        val pillW = textDp(76)
+        val pillH = textDp(38)
+        val x = if (sideRight) screenW - pillW - dp(8) else dp(8)
+        val belowY = (params?.y ?: anchorY) +
+            (params?.height ?: edgeH) + dp(6)
+        val y = belowY.coerceIn(dp(36),
+            max(dp(36), screenH - pillH - dp(12)))
+        val existing = stopPill
+        if (existing == null) {
+            val manager = wm ?: return
+            val view = TextView(this).apply {
+                text = "■ 停止"
+                gravity = Gravity.CENTER
+                setTextColor(Color.WHITE)
+                textSize = 14f
+                maxLines = 1
+                ellipsize = android.text.TextUtils.TruncateAt.END
+                includeFontPadding = false
+                typeface = Typeface.DEFAULT_BOLD
+                contentDescription = "停止当前任务"
+                background = GradientDrawable().apply {
+                    cornerRadius = dp(19).toFloat()
+                    setColor(Color.argb(238, 255, 92, 82))
+                    setStroke(max(1, dp(1)),
+                        Color.argb(220, 255, 255, 255))
+                }
+                elevation = dp(8).toFloat()
+                setOnClickListener { stopTaskFromOverlay() }
+            }
+            val lp = WindowManager.LayoutParams(
+                pillW, pillH,
+                WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
+                WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
+                    WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS,
+                PixelFormat.TRANSLUCENT
+            ).apply {
+                gravity = Gravity.TOP or Gravity.START
+                this.x = x; this.y = y
+            }
+            stopPill = view
+            stopPillParams = lp
+            runCatching { manager.addView(view, lp) }
+                .onFailure { stopPill = null; stopPillParams = null }
+                .onSuccess {
+                    lastPillShown = true; lastPillX = x; lastPillY = y
+                }
+            return
+        }
+        if (!lastPillShown || x != lastPillX || y != lastPillY) {
+            stopPillParams?.let { lp ->
+                lp.x = x; lp.y = y; lp.width = pillW; lp.height = pillH
+                runCatching { wm?.updateViewLayout(existing, lp) }
+            }
+            existing.visibility = View.VISIBLE
+            lastPillShown = true; lastPillX = x; lastPillY = y
+        }
+    }
+
+    /**
+     * 点停止钮/通知停止动作：复用现有停止令牌。悬浮窗自有
+     * 任务走暂停同款清理（作废代次、取消请求、停朗读）；
+     * 主界面任务调主界面注册的停止回调（与主界面停止钮
+     * 同一函数，含流式收尾）。两者都在跑就都停。
+     */
+    private fun stopTaskFromOverlay() {
+        val hadOwn = sending
+        val hadExternal = externalTaskRunning
+        if (!hadOwn && !hadExternal) return
+        if (hadOwn) {
+            wakeGen++
+            wakeCall?.cancel(); wakeCall = null
+            sending = false
+            wakeSpeaker?.stop()
+            wakeVoiceSession = false
+            wakeContinuous = false
+            wakeFollowUpListening = false
+            pendingWakeTool = null
+            disarmWakePendingTimeout()
+            wakeConfirmRow?.visibility = View.GONE
+            wakeAnswer?.text = "已停止。"
+            setBody("已停止。")
+            wakeInput?.hint = "输入文字…"
+            wakeChipsRow?.visibility = View.VISIBLE
+            refreshWakeCapsuleBtn()
+            WakeService.resumeStandby()
+        }
+        Stop.stop()
+        if (hadExternal) runCatching { onStopExternalTask?.invoke() }
+        refreshTaskStopPill()
+        scheduleIdle()
+    }
+
     /** 中间松手：瞬间贴边免得光点被截进画面，立刻进圈选；
      *  进不去（没悬浮窗权限等）明说，不假装开了。
      *  旧版先播 240ms 贴边动画又固定等 450ms、截屏前再等
@@ -1989,12 +2158,9 @@ class FloatingDotService : Service() {
         inputView?.setText(clean)
         showWakeSheet(expanded = true)
         refreshWakeCapsuleBtn()
-        val store = Store(this)
-        if (store.useMuseModel && MuseRelay.isPaired(store)) {
-            sendFromPanel(wakeGen = gen)
-        } else {
-            processWakeInSheet(clean, gen)
-        }
+        // Muse 网页模式已去掉：唤醒一律窗内直达/当前模型处理，
+        // 不再读旧版 useMuseModel 标记分流到中转
+        processWakeInSheet(clean, gen)
     }
 
     /** 窗内处理：先直达路由（纯聊天模型也能办事），命中直接执行
@@ -2272,15 +2438,9 @@ class FloatingDotService : Service() {
 
     /** 没命中直达：当前模型在窗里答。云端走已配接口（不带工具，
      *  直达已先筛过，模型不许把工具写成文字冒充执行），
-     *  本地模型走本机推理，Muse 网页明说去网页发。 */
+     *  本地模型走本机推理。 */
     private fun modelWakeChat(clean: String, gen: Int) {
         val store = Store(this)
-        if (store.useMuseModel) {
-            finishWake(gen, clean,
-                "现在选的是 Muse 网页，唤醒窗不能直接发到网页里。" +
-                    "点「打开 Aperio」在网页里发，或切回普通模型再喊我。")
-            return
-        }
         val system = "你是 Aperio，在手机底部小窗里用中文简洁回答。" +
             HeardText.MODEL_HINT +
             store.qualifierHint(QualifierScope.VOICE, clean) + " " +
@@ -3360,6 +3520,12 @@ class FloatingDotService : Service() {
         cancelZone = null; cancelParams = null
         circleHint?.let { runCatching { wm?.removeView(it) } }
         circleHint = null
+        stopPill?.let { runCatching { wm?.removeView(it) } }
+        stopPill = null; stopPillParams = null
+        lastPillShown = false
+        // 自有任务随服务销毁结束：清记账同步通知（主任务
+        // 还在跑则通知保留，停止动作能重新拉起服务处理）
+        setOwnTaskState(this, false)
         root?.let { runCatching { wm?.removeView(it) } }
         root = null
         orb = null
@@ -3380,6 +3546,106 @@ class FloatingDotService : Service() {
         private const val ACTION_WAKE_LISTEN = "com.xlm.aperiolite.DOT_WAKE_LISTEN"
         private const val ACTION_WAKE_FINAL = "com.xlm.aperiolite.DOT_WAKE_FINAL"
         private const val ACTION_CALL_OVERLAY = "com.xlm.aperiolite.DOT_CALL"
+        private const val ACTION_STOP_TASK = "com.xlm.aperiolite.DOT_STOP_TASK"
+        // 任务运行状态分开记账：主界面任务（busy 上报）与
+        // 悬浮窗自有任务（sending 轮询），任一在跑就显示
+        // 停止钮+后台任务通知，空闲全藏/取消
+        @Volatile private var externalTaskRunning = false
+        @Volatile private var externalTaskLabel = ""
+        @Volatile private var onStopExternalTask: (() -> Unit)? = null
+        @Volatile private var ownTaskRunning = false
+        @Volatile private var lastTaskNotifKey = ""
+        private const val TASK_CHANNEL_ID = "ap2_task"
+        private const val TASK_NOTIFICATION_ID = 4102
+
+        /**
+         * 主界面上报任务状态：busy 变 true 注册停止回调
+         * （与主界面停止钮同一函数），变 false 注销并收通知。
+         * 界面销毁时也要报 false，不静态拖住已销毁界面。
+         */
+        fun reportTaskState(ctx: Context, running: Boolean,
+                            label: String, onStop: (() -> Unit)?) {
+            externalTaskRunning = running
+            externalTaskLabel = if (running) label else ""
+            onStopExternalTask = if (running) onStop else null
+            syncTaskNotification(ctx)
+            instance?.let { inst ->
+                inst.handler.post { inst.refreshTaskStopPill() }
+            }
+        }
+
+        /** 悬浮窗自有任务状态（服务轮询同步，销毁时清）。 */
+        private fun setOwnTaskState(ctx: Context, running: Boolean) {
+            if (ownTaskRunning == running) return
+            ownTaskRunning = running
+            syncTaskNotification(ctx)
+        }
+
+        /**
+         * 后台任务通知：任务运行期间常驻（低重要性、不响），
+         * 带「停止」动作直达停止令牌/主界面回调；空闲取消，
+         * 不留僵尸通知。状态没变不重复 notify 刷通知栏。
+         */
+        private fun syncTaskNotification(ctx: Context) {
+            val running = externalTaskRunning || ownTaskRunning
+            val label = when {
+                externalTaskRunning ->
+                    externalTaskLabel.ifBlank { "任务运行中…" }
+                ownTaskRunning -> "悬浮窗任务运行中…"
+                else -> ""
+            }
+            val key = if (running) "run:$label" else "idle"
+            if (key == lastTaskNotifKey) return
+            lastTaskNotifKey = key
+            val app = ctx.applicationContext
+            val manager = app.getSystemService(
+                NotificationManager::class.java) ?: return
+            if (!running) {
+                runCatching { manager.cancel(TASK_NOTIFICATION_ID) }
+                return
+            }
+            if (Build.VERSION.SDK_INT >= 26) {
+                manager.createNotificationChannel(NotificationChannel(
+                    TASK_CHANNEL_ID, "Aperio 任务",
+                    NotificationManager.IMPORTANCE_LOW).apply {
+                    description = "任务运行中可从通知栏停止"
+                })
+            }
+            val openIntent = PendingIntent.getActivity(
+                app, 43,
+                InternalIntent.attach(app,
+                    Intent(app, MainActivity::class.java))
+                    .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or
+                        Intent.FLAG_ACTIVITY_CLEAR_TOP or
+                        Intent.FLAG_ACTIVITY_SINGLE_TOP),
+                PendingIntent.FLAG_UPDATE_CURRENT or
+                    PendingIntent.FLAG_IMMUTABLE)
+            val stopIntent = PendingIntent.getService(
+                app, 44,
+                Intent(app, FloatingDotService::class.java)
+                    .setAction(ACTION_STOP_TASK),
+                PendingIntent.FLAG_UPDATE_CURRENT or
+                    PendingIntent.FLAG_IMMUTABLE)
+            val builder = if (Build.VERSION.SDK_INT >= 26) {
+                Notification.Builder(app, TASK_CHANNEL_ID)
+            } else {
+                @Suppress("DEPRECATION") Notification.Builder(app)
+            }
+            val notification = builder
+                .setSmallIcon(android.R.drawable.ic_dialog_info)
+                .setContentTitle("Aperio 任务运行中")
+                .setContentText(label.take(80))
+                .setContentIntent(openIntent)
+                .setOngoing(true)
+                .setOnlyAlertOnce(true)
+                .addAction(
+                    android.R.drawable.ic_menu_close_clear_cancel,
+                    "停止", stopIntent)
+                .build()
+            runCatching {
+                manager.notify(TASK_NOTIFICATION_ID, notification)
+            }
+        }
         @Volatile private var callOverlayActive = false
         @Volatile private var callOverlayScreenOn = false
         @Volatile private var callOverlayStatus = ""

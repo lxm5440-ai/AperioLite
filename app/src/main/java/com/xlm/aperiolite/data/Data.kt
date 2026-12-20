@@ -825,7 +825,10 @@ class Store(ctx: Context) {
             storedSchemaVersion = int("schema_version", 0)
             schemaChecked = true
             if (storedSchemaVersion < CURRENT_SCHEMA_VERSION) {
-                chatIo.execute { runCatching { loadChatPages() } }
+                // 队列满主线程拒绝不崩：迁移预热丢了下次读时再载
+                runCatching {
+                    chatIo.execute { runCatching { loadChatPages() } }
+                }
             }
         }
     }
@@ -1062,14 +1065,22 @@ class Store(ctx: Context) {
         emptyList()
     }
 
-    /** 写全部配置+当前，并把当前一份镜像回旧单配置键（旧版覆盖/旧备份仍读得到）。 */
-    private fun saveProfiles(list: List<RawProfile>, currentId: String) =
+    /**
+     * 写全部配置+当前，并把当前一份镜像回旧单配置键（旧版覆盖/
+     * 旧备份仍读得到）。返回是否真存上：同步 commit 失败返回
+     * false 并写 [saveErrorState] 明说未保存，入口不许再报成功；
+     * 非密钥变更走 apply 异步落盘，内存已更新返回 true。
+     */
+    private fun saveProfiles(list: List<RawProfile>, currentId: String): Boolean =
         synchronized(profileLock) { saveProfilesLocked(list, currentId) }
 
-    private fun saveProfilesLocked(list: List<RawProfile>, currentId: String) {
+    private fun saveProfilesLocked(list: List<RawProfile>, currentId: String): Boolean {
         val clean = list.distinctBy { it.id }.take(50)
         val cur = clean.firstOrNull { it.id == currentId } ?: clean.firstOrNull()
-            ?: return
+            ?: run {
+                saveErrorState = "模型配置保存失败，未保存（配置为空）。"
+                return false
+            }
         val a = JSONArray()
         clean.forEach { r ->
             a.put(JSONObject().put("id", r.id).put("name", r.name)
@@ -1098,11 +1109,15 @@ class Store(ctx: Context) {
             if (!e.commit()) {
                 // 没落盘就别更新缓存假装存上了，界面读回还是旧值
                 saveErrorState =
-                    "模型配置保存失败，密钥可能没存上。检查存储后重新保存。"
-                return
+                    "模型配置保存失败，未保存，密钥可能没存上。" +
+                        "检查存储后重新保存。"
+                return false
             }
         } else e.apply()
         cachedProfiles = clean
+        if (saveErrorState.startsWith("模型配置保存失败"))
+            saveErrorState = ""
+        return true
     }
 
     /** 密钥解密缓存：同一份加密串只走一次 Keystore，切换来回不再重复解密。 */
@@ -1147,7 +1162,10 @@ class Store(ctx: Context) {
             ?: list.first()
     }
 
-    private fun updateCurrent(transform: (RawProfile) -> RawProfile) {
+    /** 改当前配置，返回是否真存上（失败已写 saveErrorState 明说）。 */
+    private fun updateCurrent(
+        transform: (RawProfile) -> RawProfile
+    ): Boolean =
         // 读-改-写整段同锁：只锁最后写入时，两处并发改配置
         // （界面改模型+后台记测试结果）会互相覆盖丢一份
         synchronized(profileLock) {
@@ -1156,7 +1174,6 @@ class Store(ctx: Context) {
                 list.map { if (it.id == cur.id) transform(it) else it },
                 cur.id)
         }
-    }
 
     fun profiles(): List<ModelProfile> = rawProfiles().map { it.pub() }
 
@@ -1220,13 +1237,15 @@ class Store(ctx: Context) {
             currentProfile().id, modelRoleBindings()[role])
 
     /** 记录某份配置的测试结果，配置卡上显示成功/失败、时间和原因。 */
-    fun recordProfileTest(id: String, ok: Boolean, msg: String) =
+    fun recordProfileTest(id: String, ok: Boolean, msg: String): Boolean =
         synchronized(profileLock) { recordProfileTestLocked(id, ok, msg) }
 
-    private fun recordProfileTestLocked(id: String, ok: Boolean, msg: String) {
+    private fun recordProfileTestLocked(
+        id: String, ok: Boolean, msg: String
+    ): Boolean {
         val list = rawProfiles()
-        if (list.none { it.id == id }) return
-        saveProfiles(list.map {
+        if (list.none { it.id == id }) return false
+        return saveProfiles(list.map {
             if (it.id == id) it.copy(
                 testState = if (ok) "ok" else "fail",
                 testAt = System.currentTimeMillis(), testMsg = msg.take(160)
@@ -1237,16 +1256,16 @@ class Store(ctx: Context) {
     /** 记录能力检测结果（工具/看图/思考/流式/上下文），配置卡和选模型都显示。 */
     fun recordProfileCapabilities(
         id: String, ok: Boolean, msg: String, caps: ModelCapabilities
-    ) = synchronized(profileLock) {
+    ): Boolean = synchronized(profileLock) {
         recordProfileCapabilitiesLocked(id, ok, msg, caps)
     }
 
     private fun recordProfileCapabilitiesLocked(
         id: String, ok: Boolean, msg: String, caps: ModelCapabilities
-    ) {
+    ): Boolean {
         val list = rawProfiles()
-        if (list.none { it.id == id }) return
-        saveProfiles(list.map {
+        if (list.none { it.id == id }) return false
+        return saveProfiles(list.map {
             if (it.id == id) {
                 // 生图/生视频 ✓ 是真生成成功的实证：重新检测的
                 // guess（最高 △）不许把实证盖回去；明确拒绝 ✕
@@ -1292,7 +1311,10 @@ class Store(ctx: Context) {
             else baseName + " " + (list.count { it.name.startsWith(baseName) } + 1)
         val r = RawProfile(newProfileId(), name, cleanBaseUrl(preset.baseUrl),
             preset.model, "", ThinkingLevel.AUTO, "")
-        saveProfiles(list + r, r.id)
+        if (!saveProfiles(list + r, r.id)) {
+            saveErrorState = "新增模型配置未保存，检查存储后重试。"
+            return null
+        }
         return r.pub()
     }
 
@@ -1307,7 +1329,10 @@ class Store(ctx: Context) {
         // 副本多半要改模型，旧模型的实测能力不能带过去冒充
         val copy = src.copy(id = newProfileId(), name = (src.name + " 副本").take(40),
             testState = "", testAt = 0L, testMsg = "", caps = "")
-        saveProfiles(list + copy, copy.id)
+        if (!saveProfiles(list + copy, copy.id)) {
+            saveErrorState = "复制模型配置未保存，检查存储后重试。"
+            return null
+        }
         return copy.pub()
     }
 
@@ -1315,7 +1340,7 @@ class Store(ctx: Context) {
         synchronized(profileLock) {
             val list = rawProfiles()
             if (list.none { it.id == id }) false
-            else { saveProfilesLocked(list, id); true }
+            else saveProfilesLocked(list, id)
         }
 
     /**
@@ -1336,33 +1361,47 @@ class Store(ctx: Context) {
         if (list.size == 1 &&
             ModelProfileDelete.isUnconfigured(target.pub())) return null
         val rest = list.filter { it.id != id }
-        // 角色绑定指向被删配置的清掉，其余绑定原样保留
-        val bindings = modelRoleBindings()
-        if (bindings.values.contains(id)) {
-            sp.edit().putString("model_role_bindings",
-                ModelRoles.encode(bindings.filterValues { it != id }))
-                .commit()
-        }
-        if (rest.isEmpty()) {
+        // 先存删后配置、存上了再清角色绑定：反过来配置没删成
+        // 绑定先没了，用户白丢一份绑定。绑定清失败只留失效
+        // 绑定（解析时明说退自动选），不把已删成的说成没删。
+        val curId = str("model_profile_current", "")
+        val (nextList, nextId) = if (rest.isEmpty()) {
             val blank = RawProfile(newProfileId(),
                 ModelProfileDelete.UNCONFIGURED_NAME, "", "", "",
                 ThinkingLevel.AUTO, "")
-            saveProfiles(listOf(blank), blank.id)
-            return target.name to ""
+            listOf(blank) to blank.id
+        } else {
+            val nid = if (curId == id || rest.none { it.id == curId })
+                ModelProfileDelete.pickNextId(rest.map { it.pub() }) { pid ->
+                    rest.firstOrNull { it.id == pid }?.keyEnc
+                        ?.isNotEmpty() == true
+                } ?: rest.first().id
+            else curId
+            rest to nid
         }
-        val curId = str("model_profile_current", "")
-        val nextId = if (curId == id || rest.none { it.id == curId })
-            ModelProfileDelete.pickNextId(rest.map { it.pub() }) { pid ->
-                rest.firstOrNull { it.id == pid }?.keyEnc?.isNotEmpty() == true
-            } ?: rest.first().id
-        else curId
-        saveProfiles(rest, nextId)
-        return target.name to currentRaw().name
+        if (!saveProfiles(nextList, nextId)) {
+            saveErrorState = "删除模型配置未保存，未删除，检查存储后重试。"
+            return null
+        }
+        val bindings = modelRoleBindings()
+        if (bindings.values.contains(id) &&
+            !sp.edit().putString("model_role_bindings",
+                ModelRoles.encode(bindings.filterValues { it != id }))
+                .commit()) {
+            saveErrorState = "配置已删除，但指向它的功能绑定没清掉；" +
+                "用到时会明说并退回自动选。"
+        }
+        return target.name to
+            if (rest.isEmpty()) "" else currentRaw().name
     }
 
-    /** 保存当前配置的名称/地址/模型/语音模型（密钥单独走 apiKey 加密）。 */
-    fun updateCurrentProfile(name: String, base: String, modelName: String, voice: String) {
-        updateCurrent {
+    /**
+     * 保存当前配置的名称/地址/模型/语音模型（密钥单独走 apiKey
+     * 加密）。返回是否真存上，失败已写 saveErrorState 明说未保存。
+     */
+    fun updateCurrentProfile(
+        name: String, base: String, modelName: String, voice: String
+    ): Boolean = updateCurrent {
             val newBase = cleanBaseUrl(base)
             val newModel = modelName.trim().take(100)
             val changed = newBase != it.baseUrl || newModel != it.model
@@ -1377,7 +1416,6 @@ class Store(ctx: Context) {
                 caps = if (changed) "" else it.caps
             )
         }
-    }
 
     var profileName: String
         get() = currentRaw().name
@@ -1399,31 +1437,36 @@ class Store(ctx: Context) {
     /** 当前配置的密钥，加密存；Keystore 不可用时不落明文、不动旧密钥，界面读回核对。 */
     var apiKey: String
         get() = decryptKey(currentRaw().keyEnc)
-        set(v) {
-            // 判变+写入同锁，防并发切换配置把密钥写到另一份上
-            synchronized(profileLock) { setApiKeyLocked(v) }
-        }
+        set(v) { saveApiKey(v) }
 
-    private fun setApiKeyLocked(v: String) {
+    /** 存当前配置密钥，返回是否真存上；加密/落盘失败明说未保存。 */
+    fun saveApiKey(v: String): Boolean =
+        // 判变+写入同锁，防并发切换配置把密钥写到另一份上
+        synchronized(profileLock) { setApiKeyLocked(v) }
+
+    private fun setApiKeyLocked(v: String): Boolean {
             val value = v.trim()
             val changed = value != apiKey
             if (value.isEmpty()) {
-                updateCurrent {
+                return updateCurrent {
                     it.copy(keyEnc = "",
                         testState = if (changed) "" else it.testState,
                         testAt = if (changed) 0L else it.testAt,
                         testMsg = if (changed) "" else it.testMsg,
                         caps = if (changed) "" else it.caps)
                 }
-            } else {
-                val enc = SecretStore.encrypt(value)
-                if (enc != null) updateCurrent {
-                    it.copy(keyEnc = enc,
-                        testState = if (changed) "" else it.testState,
-                        testAt = if (changed) 0L else it.testAt,
-                        testMsg = if (changed) "" else it.testMsg,
-                        caps = if (changed) "" else it.caps)
-                }
+            }
+            val enc = SecretStore.encrypt(value)
+            if (enc == null) {
+                saveErrorState = "密钥加密失败，未保存，仍是旧密钥。"
+                return false
+            }
+            return updateCurrent {
+                it.copy(keyEnc = enc,
+                    testState = if (changed) "" else it.testState,
+                    testAt = if (changed) 0L else it.testAt,
+                    testMsg = if (changed) "" else it.testMsg,
+                    caps = if (changed) "" else it.caps)
             }
     }
 
@@ -2532,7 +2575,12 @@ class Store(ctx: Context) {
         }
         chatIndexDirty = true
         pendingChatWrites.incrementAndGet()
+        // 队列满主线程绝不自跑文件写：拒绝就明说未保存，
+        // pending 计数照常回收，不假装排上了
+        val started = java.util.concurrent.atomic.AtomicBoolean(false)
+        runCatching {
         chatIo.execute {
+            started.set(true)
             try {
                 if (gen != chatIoGeneration.get()) return@execute
                 synchronized(chatFileLock) {
@@ -2545,6 +2593,13 @@ class Store(ctx: Context) {
                 }
             } finally {
                 pendingChatWrites.decrementAndGet()
+            }
+        }
+        }.onFailure {
+            if (!started.get()) {
+                pendingChatWrites.decrementAndGet()
+                saveErrorState = "聊天记录保存队列满，这次可能没存上；" +
+                    "稍后再发一条或重开应用确认。"
             }
         }
     }
@@ -2865,12 +2920,13 @@ class Store(ctx: Context) {
         emptyList()
     }
 
-    fun saveWorkPages(list: List<WorkPage>) {
+    /** 返回是否排上保存；失败写 saveErrorState 明说，不静默吞。 */
+    fun saveWorkPages(list: List<WorkPage>): Boolean {
         // 恢复中不写工作页，同 saveHistory 门闩
-        if (!RestoreGate.canWrite()) return
-        try {
+        if (!RestoreGate.canWrite()) return false
+        return try {
             synchronized(dataLock) {
-                if (cachedWorkPages == list) return
+                if (cachedWorkPages == list) return true
             }
             val a = JSONArray()
             // 工作页最新在前，封顶取前 20；同 id 只留一份
@@ -2894,7 +2950,12 @@ class Store(ctx: Context) {
                 cachedWorkRaw = raw
                 cachedWorkPages = list.distinctBy { it.id }.take(MAX_WORK_PAGES)
             }
-        } catch (_: Exception) { }
+            true
+        } catch (e: Exception) {
+            saveErrorState = "工作页保存失败，可能没存上（" +
+                e.javaClass.simpleName + "），检查存储后重试。"
+            false
+        }
     }
 
     fun loadWorkPages(): List<WorkPage> {
@@ -2954,9 +3015,12 @@ class Store(ctx: Context) {
                 val cur = taskLogFile()
                 val old = taskLogRotatedFile()
                 if (clean.isEmpty()) {
-                    // 清空连轮转旧文件和旧版 sp 一起清，不许复活
+                    // 清空连轮转旧文件和旧版 sp 一起清，不许复活；
+                    // 删不掉就如实报失败、快照不推进，免得下次
+                    // 增量计算以为已清、旧日志又冒出来对不上
                     runCatching { cur.delete() }
                     runCatching { old.delete() }
+                    if (cur.exists() || old.exists()) return false
                     sp.edit().remove("task_log").apply()
                     lastTaskLogSnapshot = emptyList()
                     return true
@@ -2976,8 +3040,10 @@ class Store(ctx: Context) {
                     last.takeLast(overlap) != clean.take(overlap))
                     overlap--
                 val fresh = clean.drop(overlap)
-                lastTaskLogSnapshot = clean
-                if (fresh.isEmpty()) return true
+                if (fresh.isEmpty()) {
+                    lastTaskLogSnapshot = clean
+                    return true
+                }
                 if (cur.length() > TASK_LOG_MAX_BYTES)
                     rotateTaskLogLocked()
                 FileOutputStream(cur, true).use { out ->
@@ -2986,6 +3052,10 @@ class Store(ctx: Context) {
                     out.flush()
                     runCatching { out.fd.sync() }
                 }
+                // 快照在追加写成功之后才推进：以前先推进再写，
+                // 写失败这批条目被当已存，下次增量算不出它们，
+                // 永久丢且无声
+                lastTaskLogSnapshot = clean
                 if (cur.length() > TASK_LOG_MAX_BYTES)
                     rotateTaskLogLocked()
             }
@@ -3354,8 +3424,9 @@ class Store(ctx: Context) {
         }
 
     // ---- 任务学习记录持久化（JSON 字符串进出，核心不碰存储）----
-    fun saveLearning(json: String) {
-        try {
+    /** 返回是否排上保存；失败写 saveErrorState 明说，不静默吞。 */
+    fun saveLearning(json: String): Boolean {
+        return try {
             val a = JSONArray(json)
             val out = JSONArray()
             val start = maxOf(0, a.length() - 200)
@@ -3364,7 +3435,12 @@ class Store(ctx: Context) {
                 out.put(capJsonStrings(o, 500))
             }
             sp.edit().putString("task_learning", out.toString()).apply()
-        } catch (_: Exception) { }
+            true
+        } catch (e: Exception) {
+            saveErrorState = "任务学习记录保存失败，可能没存上（" +
+                e.javaClass.simpleName + "）。"
+            false
+        }
     }
 
     fun loadLearning(): String = try {

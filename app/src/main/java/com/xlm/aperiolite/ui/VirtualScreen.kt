@@ -35,7 +35,8 @@ import kotlin.math.roundToInt
  * 通道按已授权自动择优：根 → Shizuku（screencap + input 注入）→ 无障碍
  * （takeScreenshot + 手势），不强制开无障碍；一条都没有明说，不显示假画面。
  * 截屏/点按/滑动/返回前先把小窗藏起来，免得截到自己、点到自己，完了再显示。
- * 按钮只留「返回 / 接管 / 停止」：接管和停止都关掉虚拟屏，用户自己操作。
+ * 按钮只留「返回 / 接管并关闭」：接管即关掉虚拟屏，用户自己操作
+ * （原「接管」「停止」做同一件事，已合并成一个，不放重复按钮）。
  */
 class VirtualScreenService : Service() {
     companion object {
@@ -56,7 +57,7 @@ class VirtualScreenService : Service() {
                     "去设置→权限开启一条，不用全开"
             return runCatching {
                 ctx.startService(Intent(ctx, VirtualScreenService::class.java))
-                true to "虚拟屏已打开：点画面真点按，接管就关掉它自己操作"
+                true to "虚拟屏已打开：点画面真点按，点「接管并关闭」关掉它自己操作"
             }.getOrElse { false to "虚拟屏启动失败，未打开" }
         }
         fun stop(ctx: Context) {
@@ -137,8 +138,7 @@ class VirtualScreenService : Service() {
         }
         val row = LinearLayout(this).apply {
             addView(btn("返回") { performBack() })
-            addView(btn("接管") { stopSelf() })
-            addView(btn("停止") { stopSelf() })
+            addView(btn("接管并关闭") { stopSelf() })
         }
         panel.addView(title); panel.addView(img); panel.addView(st)
         panel.addView(row)

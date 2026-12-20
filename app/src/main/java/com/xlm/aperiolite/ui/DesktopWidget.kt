@@ -123,17 +123,20 @@ class DesktopWidget : AppWidgetProvider() {
         private const val ACTION_CIRCLE =
             "com.xlm.aperiolite.WIDGET_CIRCLE_TRANSLATE"
 
-        /** 快捷保存后刷新所有桌面小组件，没添加时静默跳过。 */
-        fun refresh(context: Context) {
-            runCatching {
-                val manager = AppWidgetManager.getInstance(context)
-                val ids = manager.getAppWidgetIds(
-                    ComponentName(context, DesktopWidget::class.java))
-                if (ids.isNotEmpty()) {
-                    DesktopWidget().onUpdate(context, manager, ids)
-                }
+        /**
+         * 快捷保存后刷新所有桌面小组件。
+         * 返回真刷新到的小组件个数；0 = 桌面还没添加，-1 = 刷新失败。
+         * 调用方据此据实提示，不假报已刷新。
+         */
+        fun refresh(context: Context): Int = runCatching {
+            val manager = AppWidgetManager.getInstance(context)
+            val ids = manager.getAppWidgetIds(
+                ComponentName(context, DesktopWidget::class.java))
+            if (ids.isNotEmpty()) {
+                DesktopWidget().onUpdate(context, manager, ids)
             }
-        }
+            ids.size
+        }.getOrDefault(-1)
     }
 }
 

@@ -16,17 +16,21 @@ enum class ToolRiskLevel { READ, UI_NAV, MUTATE, DANGER}
 
 object ToolTiers {
 // L0 核心高频：日常办事最常用，候选筛选时优先保留
+// 名字必须是真实 nameEn（审计 2026-12-21 清死名字：battery/
+// weather/news/code_plugin/workflow/unpack_view 都不存在，
+// 天气是已删功能不复活；代码插件真实名是 script_<哈希>）
 private val L0 = setOf(
-"open_app", "web_search", "screen", "datetime", "battery",
+"open_app", "web_search", "screen", "datetime", "system_status",
 "set_reminder", "flashlight", "volume", "capability_list",
 "find_file", "list_files", "read_file", "delete_files",
 "generate_image", "generate_video", "translate_text",
-"app_operate", "screen_elements", "weather", "news")
+"app_operate", "screen_elements", "nearby_poi", "train_12306")
 // L2 低频/专业：不进默认候选，但用户点名或全量路照常可用
-private val L2_PREFIX = listOf("pc_", "mcp_", "browser_")
+private val L2_PREFIX = listOf("pc_", "mcp_", "browser_", "script_")
 private val L2 = setOf(
-"terminal", "root_cmd", "shizuku_cmd", "code_plugin",
-"workflow", "ssh_remote", "linux_env", "unpack_view")
+"terminal", "terminal_session", "root_cmd", "shizuku_cmd",
+"workflow_manage", "workflow_io", "ssh_remote", "linux_env",
+"archive_inspect", "userscript_manage", "http_tools")
 
 fun tierOf(nameEn: String): ToolTier = when {
 nameEn in L0 -> ToolTier.L0
@@ -40,15 +44,26 @@ fun tierOf(tool: Tool): ToolTier = tierOf(tool.safe().nameEn)
 
 object ToolRiskLevels {
 private val NAV_HINTS = listOf(
-"open_app", "app_operate", "screen_elements", "navigate",
-"browser_open", "browser_click", "pc_click", "pc_type")
+"open_app", "app_operate", "ui_operate", "screen_elements",
+"navigate", "browser_open", "browser_click", "browser_hover",
+"browser_scroll", "browser_press", "pc_mouse", "pc_type_text")
 private val DANGER_HINTS = listOf(
 "terminal", "root_cmd", "shizuku_cmd", "uninstall",
-"shutdown", "reboot", "factory", "wipe", "format")
+"shutdown", "reboot", "factory", "wipe", "format",
+"linux_env", "ssh_remote", "script_", "app_manager",
+"browser_eval", "userscript")
 private val MUTATE_HINTS = listOf(
 "delete", "move", "copy", "write", "edit", "send",
 "sms", "dial", "install", "set_", "create", "save",
-"upload", "download", "generate_")
+"upload", "download", "generate_", "manage", "import",
+"export", "branch", "rename", "_io", "habit", "ledger",
+"quick_note", "todo", "bookmarks", "countdown", "pomodoro",
+"proactive", "capture_privacy", "per_app_notes", "agent_mode",
+"context_limiter", "coding_suite", "goal_plan", "custom_prompt",
+"workspace_bind", "chat_manage", "memory_tools", "change_review",
+"project_memory", "app_snapshot_watch", "checkpoint_undo",
+"engine_control", "dnd_bluetooth", "bluetooth_manage",
+"system_setting", "clipboard_write", "screenshot_save")
 
 /**
 * 风险判定：禁止级恒 DANGER；只读 SAFE 且名字无写动作恒

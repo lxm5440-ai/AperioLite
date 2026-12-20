@@ -9,6 +9,7 @@ import android.webkit.JavascriptInterface
 import android.webkit.WebView
 import android.webkit.WebViewClient
 import com.xlm.aperiolite.core.Stop
+import com.xlm.aperiolite.data.LogRedact
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import org.json.JSONArray
@@ -1265,7 +1266,7 @@ class CodePluginTool(private val plugin: CodePlugin) : Tool {
     // 说明里带风险等级和实际用到的权限
     override fun describe(text: String): String =
         "运行代码插件「" + plugin.name + "」（" + report.summary +
-            "）：" + text.take(60)
+            "）：" + LogRedact.redact(text).take(60)
 
     override fun run(ctx: Context, text: String): ToolResult =
         ScriptEngine.run(ctx, plugin, text)

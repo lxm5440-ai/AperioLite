@@ -1862,18 +1862,18 @@ private val CAPTURE_TOOLS = setOf(
     "screen", "screenshot_save", "screen_elements")
 
 private fun toolPrecheck(t: Tool, token: Long,
-                         ctx: Context? = null): ToolResult? = when {
+                         ctx: Context? = null,
+                         text: String = ""): ToolResult? = when {
     RestoreGate.isRestoring ->
         ToolResult(false, RestoreGate.BLOCKED_TEXT)
-    // 演练/指导模式硬闸（Freefall 三档）：只读+模式开关放行
+    // 演练/指导模式硬闸（Freefall 三档）：只读+模式开关放行。
+    // screen_elements 能点编号，不再额外放行（审计清理）
     ctx != null && FreefallLogic.modeRefusal(
         FreefallState.mode(ctx), t.nameEn,
-        PLAN_READONLY_TOOLS + setOf(
-            "screen_elements", "action_timing")) != null ->
+        PLAN_READONLY_TOOLS, text) != null ->
         ToolResult(false, FreefallLogic.modeRefusal(
             FreefallState.mode(ctx), t.nameEn,
-            PLAN_READONLY_TOOLS + setOf(
-                "screen_elements", "action_timing"))!!)
+            PLAN_READONLY_TOOLS, text)!!)
     // 截图排除：名单里的应用在前台时不读屏不截屏
     ctx != null && t.nameEn in CAPTURE_TOOLS &&
         FreefallState.isCaptureExcluded(
@@ -1881,8 +1881,8 @@ private fun toolPrecheck(t: Tool, token: Long,
         ToolResult(false, "当前应用在截图排除名单里，未读屏未截屏。" +
             "要截先说「取消截图排除」或切到别的应用")
     // 计划模式硬闸：只读工具放行，写工具一律拦（AP1 计划模式）
-    ctx != null && planModeRefusal(ctx, t.nameEn) != null ->
-        ToolResult(false, planModeRefusal(ctx, t.nameEn)!!)
+    ctx != null && planModeRefusal(ctx, t.nameEn, text) != null ->
+        ToolResult(false, planModeRefusal(ctx, t.nameEn, text)!!)
     t.risk == Risk.BLOCK ->
         ToolResult(false, "「${t.name}」属于禁止操作，Aperio 不执行")
     Stop.isStopped(token) ->
@@ -1922,7 +1922,7 @@ private fun toolPrecheck(t: Tool, token: Long,
 fun runToolSafely(tool: Tool, ctx: Context, text: String,
                   token: Long): ToolResult {
     val t = tool.safe()
-    toolPrecheck(t, token, ctx)?.let { return it }
+    toolPrecheck(t, token, ctx, text)?.let { return it }
     var locked = false
     var waitedMs = 0L
     var waitingNotified = false
@@ -1950,8 +1950,13 @@ fun runToolSafely(tool: Tool, ctx: Context, text: String,
     val previousToken = Stop.boundToken()
     try {
         // 等锁期间状态可能变了，拿到锁再查一遍才真执行
-        toolPrecheck(t, token, ctx)?.let { return it }
+        toolPrecheck(t, token, ctx, text)?.let { return it }
         Stop.bindToken(token)
+        // 检查点 journal：写类工具执行前留 before 镜像并
+        // 记轮次（轮次号=Stop 令牌），「撤销整轮」按它回滚；
+        // journal 失败不拦执行，原因记进 journal 明说
+        val checkpointSeq = CheckpointJournal.before(
+            ctx, t, text, token)
         val runStart = System.currentTimeMillis()
         val r = try {
             t.run(ctx, text)
@@ -1968,6 +1973,8 @@ fun runToolSafely(tool: Tool, ctx: Context, text: String,
             System.currentTimeMillis() - runStart, r.ok)
         AppLog.log("耗时", FreefallLogic.formatTiming(t.name, waitedMs,
             System.currentTimeMillis() - runStart, r.ok))
+        CheckpointJournal.after(ctx, token, checkpointSeq,
+            r.ok && !Stop.isStopped(token))
         // 执行后复查作废：跑的过程中被停/被取代，结果不采用、
         // 不喂回模型、不记成功；副作用可能已发生，明说不假装撤销
         if (Stop.isStopped(token)) {

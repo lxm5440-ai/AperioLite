@@ -22,7 +22,9 @@ import os
 import subprocess
 import sys
 import tempfile
+import threading
 import time
+import urllib.request
 import uuid
 
 try:
@@ -51,6 +53,26 @@ def load_pairing():
         sys.exit("配对信息不完整：先在 AP 里扫码连接 Muse")
     owner, name = repo.split("/", 1)
     return owner, name, secret
+
+
+def wake_topic(secret, kind):
+    """长连接唤醒主题：与 AP 侧 RelayWake.topic 同算法，
+    secret 单向派生不可猜；只发信号不承载指令/密钥。"""
+    digest = hashlib.sha256(
+        ("%s|ap2-wake-v1|%s" % (secret, kind)).encode()).hexdigest()
+    return "ap2wake-" + digest[:32]
+
+
+def publish_wake(secret, kind="cmd"):
+    """发唤醒信号叫 AP 立刻拉队列；失败静默，轮询兜底。"""
+    try:
+        req = urllib.request.Request(
+            "https://ntfy.sh/" + wake_topic(secret, kind),
+            data=b"w", method="POST")
+        urllib.request.urlopen(req, timeout=10).close()
+        return True
+    except Exception:
+        return False
 
 
 def derive(secret, salt):
@@ -131,6 +153,7 @@ def send(commands, ttl_ms=10 * 60_000):
                 return cmd_id
             queue.append(task)
             push_queue(owner, repo, secret, queue)
+            publish_wake(secret, "cmd")
             return cmd_id
         except subprocess.CalledProcessError as e:
             last_err = e
@@ -141,6 +164,27 @@ def send(commands, ttl_ms=10 * 60_000):
 def wait_receipt(cmd_id, timeout_s):
     owner, repo, secret = load_pairing()
     deadline = time.time() + timeout_s
+    # 长连接等回执唤醒：AP 同步回执后发信号，这里立刻醒来读；
+    # 订阅失败/没信号则 5 秒轮询兜底，不比旧版慢
+    woke = threading.Event()
+
+    def listen():
+        try:
+            url = "https://ntfy.sh/%s/json" % wake_topic(secret, "rcpt")
+            with urllib.request.urlopen(
+                    url, timeout=max(10, timeout_s)) as resp:
+                for raw in resp:
+                    try:
+                        ev = json.loads(raw.decode()).get("event")
+                    except Exception:
+                        continue
+                    if ev == "message":
+                        woke.set()
+                        return
+        except Exception:
+            pass
+
+    threading.Thread(target=listen, daemon=True).start()
     while time.time() < deadline:
         queue = fetch_queue(owner, repo, secret)
         for t in queue:
@@ -149,7 +193,8 @@ def wait_receipt(cmd_id, timeout_s):
                 print(json.dumps(t.get("receipts", []),
                                  ensure_ascii=False, indent=2))
                 return 0 if t.get("status") == "已执行" else 1
-        time.sleep(5)
+        woke.wait(timeout=min(5, max(0.1, deadline - time.time())))
+        woke.clear()
     print("等了 %d 秒没等到回执：AP 可能没开/没网，指令过期后不会执行"
           % timeout_s)
     return 2

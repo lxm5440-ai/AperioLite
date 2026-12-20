@@ -332,13 +332,18 @@ class GithubBackup(
                 ).execute().use { it.code }
                 lastCode = code
                 if (code in 200..299) {
-                    // 上传后核对云端大小对不对，防服务器回成功却没存住
+                    // 上传后核对云端大小对不对，防服务器回成功却没存住；
+                    // 核对不了（查不到状态/大小未知）不报成功明说未确认
                     val after = fileMeta(tok, repo)
-                    if (after != null && after.second >= 0 &&
-                        after.second != envelopeBytes
-                    ) {
+                    if (after == null || after.second < 0) {
+                        return ToolResult(false,
+                            "备份已上传，但没能核对云端大小，未确认" +
+                                "是否存住；请稍后再备份一次确认")
+                    }
+                    if (after.second != envelopeBytes) {
                         return ToolResult(
-                            false, "备份已上传但校验对不上，请再备份一次确认"
+                            false, "备份已上传但校验对不上，未确认" +
+                                "是否存住，请再备份一次确认"
                         )
                     }
                     return ToolResult(

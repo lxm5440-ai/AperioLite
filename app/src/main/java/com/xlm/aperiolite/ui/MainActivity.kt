@@ -99,6 +99,7 @@ import com.xlm.aperiolite.backup.GithubBackup
 import com.xlm.aperiolite.backup.LocalBackup
 import com.xlm.aperiolite.backup.MuseRelayBackup
 import com.xlm.aperiolite.local.*
+import com.xlm.aperiolite.voice.CallBargeIn
 import com.xlm.aperiolite.voice.CallKeepAliveService
 import com.xlm.aperiolite.voice.EchoFilter
 import com.xlm.aperiolite.voice.SpokenTape
@@ -152,9 +153,6 @@ class MainActivity : ComponentActivity() {
         super.onCreate(b)
         // 崩溃日志最先装：后面任何一步崩了都能记下，下次启动提示导出
         runCatching { CrashLog.install(this) }
-        // Muse 网页数据目录必须在本进程建任何 WebView 之前定好：
-        // 对话内嵌与 Muse 网页入口共用同一目录、同一登录状态
-        MuseWeb.prepareProcess()
         // 锁屏唤醒：锁屏上显示并亮屏（有密码仍需解锁，系统规则）
         if (android.os.Build.VERSION.SDK_INT >= 27) {
             setShowWhenLocked(true); setTurnScreenOn(true)
@@ -314,11 +312,18 @@ class MainActivity : ComponentActivity() {
         var capabilityTick by mutableStateOf(0)
         val store = Store(this@MainActivity)
         val speaker = SentenceSpeaker(this@MainActivity)
+        // 静态注册的回调固定成同一实例：界面销毁时按实例
+        // 精确注销（clearCallback/clearListener 传 expected），
+        // 不误清新界面刚注册的，也不静态拖住已销毁界面。
+        // 以前每处内联 lambda 都是新实例，没法精确注销。
+        val memoryFlushedCallback: (List<MemoryItem>) -> Unit =
+            { memories = it }
+        val customVoiceListener: (String) -> Unit = { text ->
+            runOnUiThread { notice = text }
+        }
         init {
             // 自定义声音失败明说：回退系统声时弹提示，不静默
-            CustomVoiceNotice.setListener { text ->
-                runOnUiThread { notice = text }
-            }
+            CustomVoiceNotice.setListener(customVoiceListener)
         }
         // 核心工具 + 已启用插件工具一起进路由/模型清单，能力扫描报的和真能用的保持一致
         // 流式每片都会重组界面，工具清单只在能力变化/回前台时重建，不逐片重造
@@ -1033,28 +1038,9 @@ class MainActivity : ComponentActivity() {
         var thinking by mutableStateOf(store.thinkingLevel)
         var showTopMenu by mutableStateOf(false)
         var useLocal by mutableStateOf(store.useLocalModel)
-        // Muse 网页内嵌入口已去掉（直控替代）：旧版停在网页模式的
-        // 升级后强制回普通模型，不再读 useMuseModel
-        var useMuse by mutableStateOf(false)
-        // 对话页顶部一键切 Muse 网页：记住切入前是不是本地模型，
-        // 切回时原样恢复。网页直接嵌在对话界面，不走 GitHub 中转，
-        // 登录一次记住（与 Muse 网页入口共用登录状态）
-        var museReturnLocal by mutableStateOf(false)
-        // 内嵌网页的 WebView 切走再切回复用同一实例，不重加载页面；
-        // 只存引用不进 Compose 状态，导航可用性单独记
-        var museWebRef: WebView? = null
-        var museWebCanBack by mutableStateOf(false)
-        // Muse 页稳定性（2026-12-16 真机白屏、对话框消失）：
-        // 加载/出错状态驱动舞台上的小提示，代次变化强制重建 WebView
-        var museWebLoading by mutableStateOf(false)
-        var museWebError by mutableStateOf("")
-        var museWebGeneration by mutableStateOf(0)
-        var museWebMicRequest: android.webkit.PermissionRequest? = null
-        lateinit var museWebFileLauncher:
-            ManagedActivityResultLauncher<android.content.Intent,
-                androidx.activity.result.ActivityResult>
-        lateinit var museWebMicPermission:
-            ManagedActivityResultLauncher<String, Boolean>
+        // Muse 网页内嵌已去掉（直控替代）：不再有 useMuse 状态/舞台/
+        // 启动器，旧版停在网页模式的标记在 refreshModelState 里清掉，
+        // 界面一律按普通/本地模型走
         var localName by mutableStateOf(store.localModelName)
         var localTick by mutableStateOf(0)
         var localBusyId by mutableStateOf("")
@@ -1142,7 +1128,7 @@ class MainActivity : ComponentActivity() {
         // 提醒弹窗：关了到点只发普通通知，不全屏/不横幅弹窗
         var reminderPopupOn by mutableStateOf(store.reminderPopup)
         // 上下文占用：已用按当前区对话估算，上限只认当前模型
-        // 实测 contextTokens；Muse/本地/没测过上限未知，不编百分比
+        // 实测 contextTokens；本地/没测过上限未知，不编百分比
         // AppState 不是 @Composable，派生值一律 derivedStateOf
         // （读到的状态变了才重算），不能用 remember
         val contextMsgs by derivedStateOf {
@@ -1155,7 +1141,7 @@ class MainActivity : ComponentActivity() {
             ContextBudget.estimatedTokens(contextMsgs)
         }
         val contextLimitTokens by derivedStateOf {
-            if (useMuse || useLocal) 0L else
+            if (useLocal) 0L else
                 profiles.firstOrNull { it.id == currentProfileId }
                     ?.caps?.contextTokens ?: 0L
         }
@@ -1166,7 +1152,6 @@ class MainActivity : ComponentActivity() {
             else null
         }
         val contextUsageText by derivedStateOf { when {
-            useMuse -> "上下文：Muse 网页自己管，本机不估算"
             contextLimitTokens > 0L -> {
                 val pct = contextUsedTokens * 100.0 /
                     contextLimitTokens.toDouble()
@@ -1277,7 +1262,7 @@ class MainActivity : ComponentActivity() {
             base = store.baseUrl; key = store.apiKey
             model = store.model; voiceModel = store.voiceModel
             thinking = store.thinkingLevel
-            useLocal = store.useLocalModel; useMuse = false; store.useMuseModel = false
+            useLocal = store.useLocalModel; store.useMuseModel = false
             localName = store.localModelName
             modelTestResult = ""; modelList = emptyList(); modelContexts = emptyMap(); showModelListWindow = false
             modelListQuery = ""
@@ -1300,28 +1285,6 @@ class MainActivity : ComponentActivity() {
             } else {
                 refreshModelState()
                 showModelEditWindow = false
-            }
-        }
-
-        // 切入 Muse 网页（对话页顶部胶囊/选模型弹窗共用）：
-        // 网页直接显示在对话界面，不扫码、不配对、不走 GitHub 中转；
-        // 第一次在网页里登录一次，之后记住不用每次登
-        fun switchToMuseChat() {
-            // 入口已去掉：Muse 改走直控指令，不再内嵌网页
-            notice = "Muse 网页入口已去掉，直接跟 Muse 说，它会直控 AP 执行"
-        }
-
-        // 切回普通模型：切入前用本地模型就回本地，否则回当前云端配置
-        fun switchBackFromMuse() {
-            if (busy) { notice = "正忙着，先点停止再切换"; return }
-            if (!useMuse) return
-            store.useMuseModel = false; useMuse = false
-            if (museReturnLocal) {
-                store.useLocalModel = true; useLocal = true
-                notice = "已切回本地模型"
-            } else {
-                notice = "已切回普通模型：" +
-                    model.ifBlank { profileName }
             }
         }
 
@@ -2510,7 +2473,7 @@ class MainActivity : ComponentActivity() {
             // 通话里说的长期事实/指令也记，和打字同一套记忆；
             // 延后批量提取，只入队不堵通话回复
             if (autoMemoryOn) DeferredMemoryExtractor.enqueue(
-                this@MainActivity, heard) { memories = it }
+                this@MainActivity, heard, memoryFlushedCallback)
             markCallSound()
             callErrStreak = 0 // 真听懂一句才清失败退避
             Stop.reset()
@@ -2680,14 +2643,6 @@ class MainActivity : ComponentActivity() {
                 return
             }
             if (screenQuestion) {
-                if (useMuse) {
-                    val msg = "Muse 网页看不了当前屏。切回普通看图模型，" +
-                        "比如 glm-4v-flash，再问这个页面"
-                    msgs = msgs + Msg("assistant", msg)
-                    store.saveHistory(msgs)
-                    callSpeakThenListen(msg)
-                    return
-                }
                 busy = true; activity = "通话中，正在看当前屏…"
                 callStatus = "正在看当前屏…"
                 syncCallSurfaces()
@@ -2728,12 +2683,6 @@ class MainActivity : ComponentActivity() {
             }
             // 通话胶囊浮在对话页：先回对话页再开始，不弹大窗
             zone = "chat"; showSettings = false; peerChat = null
-            if (useMuse) { // 通话不叠在 Muse 网页上，先切回普通模型
-                store.useMuseModel = false; useMuse = false
-                if (museReturnLocal) {
-                    store.useLocalModel = true; useLocal = true
-                }
-            }
             showSidebar = false; showZoneChooser = false
             callGen++; callErrStreak = 0
             callScreenOn = false
@@ -3078,7 +3027,7 @@ class MainActivity : ComponentActivity() {
 
         /**
          * 用户消息一键重发：原文作为新的一条再发（不删旧记录），
-         * 附件标记剥掉只发文字；忙/等确认/Muse 网页时明说不发。
+         * 附件标记剥掉只发文字；忙/等确认时明说不发。
          */
         fun resendUserMsg(idx: Int) {
             val m = msgs.getOrNull(idx) ?: return
@@ -3091,9 +3040,6 @@ class MainActivity : ComponentActivity() {
                 notice = "正忙着，办完再重发"; return
             }
             if (callActive) { notice = "通话中直接说话就行"; return }
-            if (useMuse) {
-                notice = "现在是 Muse 网页，切回普通模型再重发"; return
-            }
             if (input.isNotBlank() || pendingImageData.isNotEmpty() ||
                 pendingAttachData.isNotEmpty() ||
                 pendingFileText.isNotEmpty()) {
@@ -3462,10 +3408,6 @@ class MainActivity : ComponentActivity() {
                     notice = "通话中直接说话就行，不用打字发"
                     return
                 }
-                if (useMuse) {
-                    notice = "现在是 Muse 网页，直接在网页里发补充"
-                    return
-                }
                 if (pendingAttachData.isNotEmpty()) {
                     notice = "这类文件普通模型读不了，附件和输入不会丢"
                     return
@@ -3475,7 +3417,7 @@ class MainActivity : ComponentActivity() {
                         pendingFileText.take(6000)
                 else text
                 if (autoMemoryOn) DeferredMemoryExtractor.enqueue(
-                    this@MainActivity, text) { memories = it }
+                    this@MainActivity, text, memoryFlushedCallback)
                 val streamingReply = streamingActive &&
                     streamingRole == "assistant" &&
                     !streamingToolProgress
@@ -3522,14 +3464,6 @@ class MainActivity : ComponentActivity() {
             if (pending != null) {
                 if (handlePendingReply(text)) { input = ""; return }
                 notice = "生成可能扣费，先确认或取消（说/打「确认」或「取消」）"
-                return
-            }
-            // Muse 已改网页直嵌：AP2 输入框不再经中转发送，
-            // 唤醒/小组件等旧路进来也明说去网页里发，不假装发了
-            if (useMuse) {
-                if (isRetry) failedRetryText = typed
-                notice = "现在是 Muse 网页，直接在网页里打字发送" +
-                    "（附件点网页里的附件按钮）；切回普通模型再用这里发"
                 return
             }
             // 已添加的文本类文件：带用户要求一起分析，文件不进普通
@@ -3635,7 +3569,7 @@ class MainActivity : ComponentActivity() {
             // 自动记忆：只入队，回复后空闲时合并多轮延后提取
             // 存本机（删过的重说才重记），不在回复前同步提取堵发送
             if (autoMemoryOn && !isRetry) DeferredMemoryExtractor.enqueue(
-                this@MainActivity, text) { memories = it }
+                this@MainActivity, text, memoryFlushedCallback)
             // 聊天区全能力日常用；工作区发出的算重任务长任务，先建工作页跟踪
             // 重试回原来的区/工作页（页还在才回，删了就回聊天区）
             val retryWorkPage = if (isRetry && failedRetryIsWork)
@@ -5230,6 +5164,41 @@ class MainActivity : ComponentActivity() {
             }
         }
 
+        /**
+         * 停止当前任务（最高权限）：主界面停止钮、悬浮球停止
+         * 钮、后台任务通知停止动作共用同一函数，复用现有
+         * 停止令牌（Stop.stop 推进代次+取消网络监听），
+         * 流式半截就地收尾并入历史。没在忙直接返回，
+         * 不误设停止标记毒化下一件事。
+         */
+        fun stopCurrentTask() {
+            if (!busy) return
+            Stop.stop(); speaker.stop(); cancelStream(); toolGen++
+            busy = false
+            // 正在流的那条就地收尾并入历史，旧回调已被代次
+            // 作废不会再改它；没在流时不动上一条回复（直达
+            // 工具执行中点停，旧逻辑会误改上一气泡）
+            if (streamingActive && streamingRole == "assistant") {
+                val last = streamingText.orEmpty()
+                clearStreaming()
+                msgs = msgs + assistantMsg(
+                    if (last.isBlank()) "已停止"
+                    else last + "\n（已停止）",
+                    "你点了停止")
+                store.saveHistory(msgs)
+            } else if (msgs.lastOrNull()?.role == "assistant" &&
+                msgs.last().text.startsWith("正在分析")) {
+                // 大文件分段阶段占位还在 msgs 里
+                val last = msgs.last().text
+                msgs = msgs.dropLast(1) +
+                    assistantMsg(
+                        last + "\n（已停止）",
+                        "你点了停止")
+                store.saveHistory(msgs)
+            }
+            syncWorkPageById(activeWorkId); activeWorkId = null
+        }
+
         // 原 App 里每轮重组现算；改 getter 后由读取处订阅状态，值不变
         val statusText: String get() = when {
             callActive -> callStatus.ifBlank { "通话中" }
@@ -5286,29 +5255,6 @@ class MainActivity : ComponentActivity() {
                 if (granted) beginListening(false)
                 else notice = "没给麦克风权限，语音输入用不了。想用去系统设置→应用→Aperio→权限里打开麦克风"
             }
-            // Muse 网页内嵌：文件上传选择 + 网页语音麦克风权限
-            museWebFileLauncher = rememberLauncherForActivityResult(
-                ActivityResultContracts.StartActivityForResult()
-            ) { result ->
-                val cb = MuseWeb.pendingFileCallback
-                MuseWeb.pendingFileCallback = null
-                cb?.onReceiveValue(
-                    android.webkit.WebChromeClient.FileChooserParams
-                        .parseResult(result.resultCode, result.data))
-            }
-            museWebMicPermission = rememberLauncherForActivityResult(
-                ActivityResultContracts.RequestPermission()
-            ) { granted ->
-                val req = museWebMicRequest
-                museWebMicRequest = null
-                if (granted) {
-                    req?.grant(arrayOf(android.webkit.PermissionRequest
-                        .RESOURCE_AUDIO_CAPTURE))
-                } else {
-                    req?.deny()
-                    notice = "没给麦克风权限，Muse 网页语音用不了"
-                }
-            }
             micGuidePermission = rememberLauncherForActivityResult(
                 ActivityResultContracts.RequestPermission()
             ) { granted ->
@@ -5323,14 +5269,9 @@ class MainActivity : ComponentActivity() {
                 OpenDocumentOrGetContent()
             ) { uri ->
                 if (uri != null) {
-                    // Muse 网页附件走网页自带上传；专用页仍走中转附件；
-                    // 普通模型保持原样分析
+                    // 专用页走中转附件；普通模型保持原样分析
                     when {
-                        // 专用页优先：以前 useMuse 在前，Muse 专用页
-                        // 点添加附件会被网页提示挡掉，文件加不进去
                         peerChat == "muse" -> attachFile(uri, "文件")
-                        useMuse -> notice =
-                            "Muse 网页里点附件按钮选文件发送"
                         else -> attachChatFile(uri)
                     }
                 }
@@ -5947,11 +5888,28 @@ class MainActivity : ComponentActivity() {
                     }
                 }.start()
             }
+            // 任务运行状态上报悬浮球：运行期间悬浮球常驻停止
+            // 钮+后台任务通知带停止动作，空闲全藏；停止回调
+            // 与主界面停止钮同一函数（stopCurrentTask）
+            LaunchedEffect(busy, activity) {
+                FloatingDotService.reportTaskState(
+                    this@MainActivity, busy, activity) {
+                    runOnUiThread { stopCurrentTask() }
+                }
+            }
             DisposableEffect(Unit) {
                 onDispose {
                     relayPollAlive = false
                     voiceRecognizer.destroy()
                     speaker.shutdown(); cancelStream()
+                    // 静态回调精确注销：不拖住已销毁界面，
+                    // 不误清新界面刚注册的那份
+                    DeferredMemoryExtractor.clearCallback(
+                        memoryFlushedCallback)
+                    CustomVoiceNotice.clearListener(
+                        customVoiceListener)
+                    FloatingDotService.reportTaskState(
+                        this@MainActivity, false, "", null)
                 }
             }
             // 底部唤醒窗答完会把一问一答存进历史：回前台时补进来，
@@ -5999,7 +5957,7 @@ class MainActivity : ComponentActivity() {
             }
             LaunchedEffect(busy, pending) {
                 if (!busy && pending == null &&
-                    mergeSupplement.isNotEmpty() && !callActive && !useMuse) {
+                    mergeSupplement.isNotEmpty() && !callActive) {
                     val supplement = mergeSupplement
                     mergeSupplement = ""
                     nextMergeHint = "用户在上一件执行中途补充了下面这句：" +
@@ -6033,7 +5991,7 @@ class MainActivity : ComponentActivity() {
             // 上次没提取完的记忆队列（进程被杀等）接着延后提取
             LaunchedEffect(Unit) {
                 DeferredMemoryExtractor.resume(
-                    this@MainActivity) { memories = it }
+                    this@MainActivity, memoryFlushedCallback)
             }
             // 外部塞指令被拦：明说只打开、没执行，不静默吞
             LaunchedEffect(externalBlockedTick) {
@@ -6912,7 +6870,7 @@ class MainActivity : ComponentActivity() {
                     }.padding(vertical = 4.dp))
             }
             if (showDoc) {
-                // 文件式说明：像打开一个说明文件，可选字复制，可导出
+                // 文件式说明：像打开一个说明文件，可选字复制
                 AlertDialog(
                     onDismissRequest = { showDoc = false },
                     title = { Text("Aperio使用说明.md", fontSize = 16.sp) },
@@ -6924,24 +6882,13 @@ class MainActivity : ComponentActivity() {
                                     .verticalScroll(rememberScrollState()))
                         }
                     },
+                    // 导出只留关于页「导出说明文件」一处，弹窗不再重复放
                     confirmButton = {
                         Button(
-                            onClick = {
-                                AppExecutors.launch {
-                                    val msg = exportAboutDoc()
-                                    runOnUiThread { notice = msg }
-                                }
-                            },
-                            contentPadding = PaddingValues(
-                                horizontal = 8.dp, vertical = 6.dp)
-                        ) { Text("导出文件") }
-                    },
-                    dismissButton = {
-                        OutlinedButton(
                             onClick = { showDoc = false },
                             contentPadding = PaddingValues(
                                 horizontal = 8.dp, vertical = 6.dp)
-                        ) { Text("关闭", color = Accent) }
+                        ) { Text("关闭") }
                     })
             }
         }
@@ -7826,36 +7773,52 @@ class MainActivity : ComponentActivity() {
                                         Text(shizukuStatus.note,
                                             color = SubInk, fontSize = 13.sp)
                                     }
+                                    // 已授权不可点（灰字），不误跳下载页；
+                                    // 请求发出后就停，不再 fallthrough 打开
+                                    // 应用/下载页；请求发不出去（服务没跑）
+                                    // 才打开 Shizuku 应用手动启动
                                     Text(when {
                                             !installed -> "去下载"
                                             shizukuStatus.ready -> "已授权"
                                             else -> "请求授权"
                                         },
-                                        color = Accent, fontSize = 14.sp,
+                                        color = if (shizukuStatus.ready)
+                                            SubInk else Accent,
+                                        fontSize = 14.sp,
                                         maxLines = 1, softWrap = false,
-                                        modifier = Modifier.clickable {
+                                        modifier = Modifier.clickable(
+                                            enabled = !shizukuStatus.ready) {
                                             val pkg =
                                                 ChannelPolicy.SHIZUKU_PACKAGE
-                                            if (installed && !shizukuStatus.ready &&
+                                            when {
+                                                !installed -> {
+                                                    if (!openCustomTab(url)) {
+                                                        browserUrl = url
+                                                    }
+                                                }
                                                 com.xlm.aperiolite.core
-                                                    .ShizukuChannel.requestPermission()) {
-                                                notice = "在 Shizuku 弹窗里点允许"
-                                                channelTick++
-                                            }
-                                            val intent = if (installed &&
-                                                !com.xlm.aperiolite.core
-                                                    .ShizukuChannel.ping())
-                                                packageManager
-                                                    .getLaunchIntentForPackage(pkg)
-                                                else null
-                                            if (intent != null) {
-                                                runCatching { startActivity(intent) }
-                                                    .onFailure {
-                                                        notice = "打不开 " + label +
+                                                    .ShizukuChannel
+                                                    .requestPermission() -> {
+                                                    notice = "在 Shizuku 弹窗里点允许"
+                                                    channelTick++
+                                                }
+                                                else -> {
+                                                    val intent = packageManager
+                                                        .getLaunchIntentForPackage(pkg)
+                                                    if (intent != null) {
+                                                        runCatching {
+                                                            startActivity(intent)
+                                                        }.onFailure {
+                                                            notice = "打不开 " +
+                                                                label +
+                                                                "，检查它是否被停用"
+                                                        }
+                                                    } else {
+                                                        notice = "打不开 " +
+                                                            label +
                                                             "，检查它是否被停用"
                                                     }
-                                            } else if (!openCustomTab(url)) {
-                                                browserUrl = url
+                                                }
                                             }
                                         }.padding(horizontal = 12.dp, vertical = 8.dp))
                                 }
@@ -8578,8 +8541,11 @@ class MainActivity : ComponentActivity() {
                                                         overflow = TextOverflow.Ellipsis,
                                                         textAlign = TextAlign.Center,
                                                         modifier = Modifier.weight(1f).clickable {
+                                                            // 直接真测：打开编辑器
+                                                            // 显示结果并立刻跑，
+                                                            // 不再只提示去里面点
                                                             openScriptEditor(cp)
-                                                            notice = "在编辑器里点「测试运行」"
+                                                            testScriptDraft()
                                                         }.padding(vertical = 6.dp))
                                                     Text("导出复制", color = Accent,
                                                         fontSize = 13.sp,
@@ -9024,7 +8990,10 @@ class MainActivity : ComponentActivity() {
                                             overflow = TextOverflow.Ellipsis,
                                             modifier = Modifier.weight(1f))
                                         Text(if (pcRemoteBusy) "等待…" else
-                                            "刷新能力", color = Accent,
+                                            "刷新能力",
+                                            // 禁用时置灰，不装能点
+                                            color = if (pcCanSend) Accent
+                                                else SubInk,
                                             fontSize = 13.sp,
                                             maxLines = 1, softWrap = false,
                                             modifier = Modifier.clickable(
@@ -10448,7 +10417,7 @@ class MainActivity : ComponentActivity() {
                                     horizontal = 12.dp, vertical = 2.dp),
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
-                                Text("临时登录窗，与 Muse 网页共用登录；被拦时用系统浏览器",
+                                Text("临时登录窗；被拦时用系统浏览器",
                                     color = SubInk, fontSize = 12.sp,
                                     maxLines = 2,
                                     overflow = TextOverflow.Ellipsis,
@@ -10529,8 +10498,6 @@ class MainActivity : ComponentActivity() {
                     .groupBy { ModelPresets.providerOf(it.name, it.baseUrl) }
                 val providerNames = providers.keys.toList()
                 val selProvider = when {
-                    // 点了 Muse 胶囊就切到 Muse 卡片，哪怕当前还没在用 Muse；
-                    // 之前只认 useMuse 时的 Muse，普通模型下点它等于没点
                     topProvider in providerNames -> topProvider
                     else -> ModelPresets.providerOf(profileName, base)
                         .takeIf { it in providerNames }
@@ -10557,8 +10524,7 @@ class MainActivity : ComponentActivity() {
                                         showSettings = true
                                     }.padding(8.dp))
                             }
-                            Text("当前：" + if (useMuse) "Muse 网页"
-                                else model.ifBlank { "未填模型" } + " · " +
+                            Text("当前：" + model.ifBlank { "未填模型" } + " · " +
                                     ModelPresets.providerOf(profileName, base),
                                 color = SubInk, fontSize = 14.sp)
                             Row(verticalAlignment =
@@ -10607,7 +10573,7 @@ class MainActivity : ComponentActivity() {
                                 ) {
                                     (providers[selProvider] ?: emptyList())
                                         .forEach { prof ->
-                                        val cur = !useMuse && !useLocal &&
+                                        val cur = !useLocal &&
                                             prof.id == currentProfileId
                                         Column(
                                             Modifier.width(168.dp)
@@ -12338,8 +12304,13 @@ class MainActivity : ComponentActivity() {
                     Text("＋ 添加快捷", color = Ink)
                 }
                 OutlinedButton(onClick = {
-                    DesktopWidget.refresh(this@MainActivity)
-                    notice = "已刷新桌面小组件（没添加时先长按桌面添加）"
+                    // 据实提示：真刷到几个/还没添加/失败分开说
+                    notice = when (val n = DesktopWidget
+                        .refresh(this@MainActivity)) {
+                        -1 -> "小组件刷新失败，稍后再试"
+                        0 -> "桌面还没添加小组件，先长按桌面添加 Aperio 小组件"
+                        else -> "已刷新桌面小组件（" + n + " 个）"
+                    }
                 }, shape = RoundedCornerShape(16.dp),
                     modifier = Modifier.weight(1f)
                 , contentPadding = PaddingValues(horizontal = 8.dp, vertical = 6.dp)) {
@@ -12632,7 +12603,6 @@ class MainActivity : ComponentActivity() {
                     Spacer(Modifier.width(10.dp))
                     Column(Modifier.weight(1f)) {
                         Text(when {
-                                useMuse -> "Muse 网页"
                                 useLocal -> localName.ifBlank { "本地模型" }
                                 cur != null && ModelProfileDelete
                                     .isUnconfigured(cur) -> "未配置模型"
@@ -12642,7 +12612,6 @@ class MainActivity : ComponentActivity() {
                             fontWeight = FontWeight.Bold, maxLines = 1,
                             overflow = TextOverflow.Ellipsis)
                         Text(when {
-                                useMuse -> "当前激活 · 网页版"
                                 useLocal -> "当前激活 · 本地模型"
                                 cur != null && ModelProfileDelete
                                     .isUnconfigured(cur) ->
@@ -12656,7 +12625,7 @@ class MainActivity : ComponentActivity() {
                     Text("●", color = Color(0xFF1E9E57), fontSize = 14.sp,
                         maxLines = 1, softWrap = false)
                 }
-                if (!useMuse && !useLocal && cur != null) {
+                if (!useLocal && cur != null) {
                     if (cur.caps.checked) {
                         CapabilityChips(cur.caps.badges(), prefix = "实测")
                         Text(if (cur.caps.contextTokens > 0)
@@ -12924,7 +12893,7 @@ class MainActivity : ComponentActivity() {
                 }
                 list.forEach { prof ->
                     val isCurrent = prof.id == currentProfileId &&
-                        !useLocal && !useMuse
+                        !useLocal
                     Column(
                         Modifier.fillMaxWidth()
                             .clip(RoundedCornerShape(18.dp))
@@ -12935,10 +12904,30 @@ class MainActivity : ComponentActivity() {
                                 prof.testState == "fail" -> Color(0xFFD93A2B)
                                 else -> AccentLight
                             }, RoundedCornerShape(18.dp))
-                            // 长按整卡删除（进二次确认）；卡内切换/编辑/
-                            // 复制等按钮各自消费点击，不受长按影响
+                            // 整卡点按切换到这份配置（与卡内「切换」同逻辑）；
+                            // 长按整卡删除（进二次确认）；卡内测能力/编辑/
+                            // 复制/删除按钮各自消费点击，不受整卡点按影响
                             .combinedClickable(
-                                onClick = {},
+                                onClick = {
+                                    when {
+                                        isCurrent ->
+                                            notice = "已经是当前模型「" +
+                                                prof.model.ifBlank { prof.name } +
+                                                "」"
+                                        busy ->
+                                            notice = "正忙着，先点停止再切换模型"
+                                        store.switchProfile(prof.id) -> {
+                                            store.useLocalModel = false
+                                            store.useMuseModel = false
+                                            refreshModelState()
+                                            notice = "已切换到「" +
+                                                prof.model.ifBlank { prof.name } +
+                                                "」"
+                                        }
+                                        else ->
+                                            notice = "切换失败，这份配置可能已被删"
+                                    }
+                                },
                                 onLongClick = {
                                     if (profiles.size <= 1 &&
                                         ModelProfileDelete
@@ -13195,6 +13184,12 @@ class MainActivity : ComponentActivity() {
                             if (settingsSection == "settings") {
                                 listOf(
                                     "常用" to listOf(
+                                        // 模型配置/设备空间也进设置列表，
+                                        // 不只靠顶部胶囊/侧边栏头像找
+                                        Triple("model", "模型配置",
+                                            if (useLocal) "本地模型"
+                                            else model.ifBlank { "未填模型" }),
+                                        Triple("device", "设备空间", ""),
                                         Triple("appearance", "外观", if (listOf("all", "chat", "sidebar", "settings", "avatar", "userAvatar")
                                             .any { store.appearanceFile(it) != null }) "自定义" else when (theme) { "cream" -> "奶油"; "mint" -> "薄荷"; "pink" -> "粉"; else -> "浅蓝" }),
                                         Triple("general", "通用", ""),
@@ -13896,7 +13891,7 @@ class MainActivity : ComponentActivity() {
                                                         store.localModelPath =
                                                             f.absolutePath
                                                         store.localModelName = info.name
-                                                        useLocal = true; useMuse = false
+                                                        useLocal = true
                                                         localName = info.name
                                                         notice = "已选用本地模型「" +
                                                             info.name + "」"
@@ -13910,7 +13905,7 @@ class MainActivity : ComponentActivity() {
                                                 } else {
                                                     if (selected) {
                                                         store.useLocalModel = false; store.useMuseModel = false
-                                                        useLocal = false; useMuse = false
+                                                        useLocal = false
                                                         LocalEngine.unload()
                                                     }
                                                     f.delete(); localTick++
@@ -13947,7 +13942,7 @@ class MainActivity : ComponentActivity() {
                                                     store.localModelPath =
                                                         f.absolutePath
                                                     store.localModelName = f.name
-                                                    useLocal = true; useMuse = false
+                                                    useLocal = true
                                                     localName = f.name
                                                     notice = "已选用本地模型"
                                                 }
@@ -13960,7 +13955,7 @@ class MainActivity : ComponentActivity() {
                                             } else {
                                                 if (selected) {
                                                     store.useLocalModel = false; store.useMuseModel = false
-                                                    useLocal = false; useMuse = false
+                                                    useLocal = false
                                                     LocalEngine.unload()
                                                 }
                                                 f.delete(); localTick++
@@ -14702,205 +14697,6 @@ class MainActivity : ComponentActivity() {
     }
 
 
-
-    /**
-     * 对话界面内嵌 Muse 网页：替代原来的 GitHub 中转对话。
-     * 网页干净全屏占满对话区：不显示浏览器边框/工具栏（无后退/刷新/主页
-     * 按钮行、无台面卡圆角边框），系统返回键仍先退网页历史。
-     * 登录一次记住（与 Muse 网页入口共用登录），
-     * 回复秒回，图片/视频/文件走网页自带附件按钮。
-     * WebView 实例复用：切回普通再切回来不重加载、页面位置还在；
-     * 离开舞台只暂停+落盘 Cookie，不销毁。
-     */
-    @Composable
-    private fun museWebStage(s: AppState) {
-        with(s) {
-            BackHandler(enabled = museWebCanBack) {
-                museWebRef?.goBack()
-            }
-            DisposableEffect(Unit) {
-                museWebRef?.onResume()
-                museWebRef?.resumeTimers()
-                onDispose {
-                    museWebRef?.onPause()
-                    android.webkit.CookieManager.getInstance().flush()
-                }
-            }
-            // 加载超过 12 秒还没好，多半卡住了：给个能点的重载，
-            // 不让人对着白屏干等（正常加载不显示，不加浏览器边框）
-            var slowLoad by remember { mutableStateOf(false) }
-            DisposableEffect(museWebLoading, museWebGeneration) {
-                slowLoad = false
-                val handler = android.os.Handler(
-                    android.os.Looper.getMainLooper())
-                val task = Runnable {
-                    if (museWebLoading) slowLoad = true
-                }
-                if (museWebLoading) handler.postDelayed(task, 12_000)
-                onDispose { handler.removeCallbacks(task) }
-            }
-            fun reloadMuse(home: Boolean) {
-                museWebError = ""
-                slowLoad = false
-                val v = museWebRef
-                if (v == null) {
-                    museWebGeneration++
-                } else {
-                    museWebLoading = true
-                    // 手动重载顺带清缓存（不清登录），旧外壳不残留
-                    v.clearCache(true)
-                    if (home) v.loadUrl(MuseWeb.HOME_URL) else v.reload()
-                }
-            }
-            Box(Modifier.fillMaxSize()) {
-                // 干净全屏：无工具栏、无圆角边框，网页直接铺满对话区。
-                // key(代次)：渲染进程崩了就整块重建，不复用死掉的白屏
-                key(museWebGeneration) {
-                    AndroidView(
-                        factory = { ctx ->
-                            val existing = museWebRef
-                            if (existing != null) {
-                                (existing.parent as? android.view.ViewGroup)
-                                    ?.removeView(existing)
-                                existing.onResume()
-                                existing.resumeTimers()
-                                // 复用的实例若停在空白/没地址，主动回主页，
-                                // 不把上次的白屏原样端回来
-                                if (existing.url.isNullOrEmpty() ||
-                                    existing.url == "about:blank") {
-                                    museWebLoading = true
-                                    existing.loadUrl(MuseWeb.HOME_URL)
-                                } else {
-                                    // 离开期间可能半死成只剩外壳
-                                    // （标题+输入框在、消息区空白）：
-                                    // 查一次，健康不重载不丢位置
-                                    MuseWeb.healIfShellOnly(
-                                        existing,
-                                        onNotice = { notice = it },
-                                        onLoadError = {
-                                            museWebError = it
-                                        })
-                                }
-                                existing
-                            } else {
-                                museWebLoading = true
-                                MuseWeb.create(
-                                    ctx,
-                                    onFileChooser = { intent ->
-                                        runCatching {
-                                            museWebFileLauncher.launch(intent)
-                                        }.isSuccess
-                                    },
-                                    onMicPermissionNeeded = { req ->
-                                        museWebMicRequest = req
-                                        museWebMicPermission.launch(
-                                            android.Manifest.permission
-                                                .RECORD_AUDIO)
-                                    },
-                                    onNotice = { notice = it },
-                                    onNavChanged = { museWebCanBack = it },
-                                    onLoadState = { loading ->
-                                        museWebLoading = loading
-                                        if (loading) museWebError = ""
-                                    },
-                                    onLoadError = { museWebError = it },
-                                    onRenderGone = {
-                                        // 旧实例已死：销毁并重建，登录不丢
-                                        val dead = museWebRef
-                                        museWebRef = null
-                                        museWebCanBack = false
-                                        runCatching {
-                                            (dead?.parent as?
-                                                android.view.ViewGroup)
-                                                ?.removeView(dead)
-                                            dead?.destroy()
-                                        }
-                                        notice = "Muse 页刚才崩了，正在自动重开"
-                                        museWebGeneration++
-                                    }
-                                ).also { museWebRef = it }
-                            }
-                        },
-                        update = { view ->
-                            view.onResume()
-                            view.resumeTimers()
-                        },
-                        onRelease = { view ->
-                            view.onPause()
-                            android.webkit.CookieManager.getInstance()
-                                .flush()
-                            (view.parent as? android.view.ViewGroup)
-                                ?.removeView(view)
-                        },
-                        modifier = Modifier.fillMaxSize()
-                    )
-                }
-                // 只在出错/卡住时出现的小胶囊，平时不挡页面、无边框感
-                if (museWebError.isNotEmpty() || slowLoad) {
-                    Column(
-                        Modifier.align(Alignment.Center)
-                            .padding(24.dp)
-                            .shadow(10.dp, RoundedCornerShape(24.dp))
-                            .clip(RoundedCornerShape(24.dp))
-                            .background(Color.White.copy(alpha = 0.94f))
-                            .border(1.dp, Color.White,
-                                RoundedCornerShape(24.dp))
-                            .padding(horizontal = 20.dp, vertical = 16.dp),
-                        horizontalAlignment =
-                            Alignment.CenterHorizontally
-                    ) {
-                        Text(
-                            if (museWebError.isNotEmpty()) museWebError
-                            else "Muse 页加载有点慢，可能卡住了",
-                            color = Ink, fontSize = 14.sp,
-                            textAlign = TextAlign.Center)
-                        Spacer(Modifier.height(12.dp))
-                        Row(horizontalArrangement =
-                            Arrangement.spacedBy(10.dp)) {
-                            Text("重新加载", color = Color.White,
-                                fontSize = 14.sp,
-                                maxLines = 1, softWrap = false,
-                                overflow = TextOverflow.Ellipsis,
-                                textAlign = TextAlign.Center,
-                                modifier = Modifier.weight(1f)
-                                    .clip(RoundedCornerShape(18.dp))
-                                    .background(Color(0xFF4AA3E8))
-                                    .clickable { reloadMuse(false) }
-                                    .padding(horizontal = 8.dp,
-                                        vertical = 9.dp))
-                            Text("回 Muse 主页", color = Ink,
-                                fontSize = 14.sp,
-                                maxLines = 1, softWrap = false,
-                                overflow = TextOverflow.Ellipsis,
-                                textAlign = TextAlign.Center,
-                                modifier = Modifier.weight(1f)
-                                    .clip(RoundedCornerShape(18.dp))
-                                    .background(Color(0xFFE3F0FC))
-                                    .clickable { reloadMuse(true) }
-                                    .padding(horizontal = 8.dp,
-                                        vertical = 9.dp))
-                        }
-                    }
-                } else if (museWebLoading) {
-                    // 正常加载中：底部小胶囊报状态，不再是无声白屏
-                    Row(
-                        Modifier.align(Alignment.BottomCenter)
-                            .padding(bottom = 18.dp)
-                            .clip(RoundedCornerShape(18.dp))
-                            .background(Color.White.copy(alpha = 0.88f))
-                            .padding(horizontal = 14.dp, vertical = 8.dp),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        CircularProgressIndicator(
-                            Modifier.size(14.dp), strokeWidth = 2.dp)
-                        Spacer(Modifier.width(8.dp))
-                        Text("Muse 页加载中…", color = Ink,
-                            fontSize = 13.sp)
-                    }
-                }
-            }
-        }
-    }
 
     // Muse/电脑专用对话页：只从设备空间对应卡片点开，平常不在列表里。
     // 气泡实时显示（队列同步/回传就刷新），发送走各自通道，顶部报在线/离线。
@@ -15974,6 +15770,18 @@ class MainActivity : ComponentActivity() {
                 callScreenOn -> "通话中 · 看屏开"
                 else -> "通话中"
             }
+            // 打断监听停用原因（CallBargeIn.statusText 非
+            // observable，通话中 1 秒轮询）：停用了明说退回
+            // 半双工，不静默装没事；没停用不占行
+            var bargeInNote by remember {
+                mutableStateOf(CallBargeIn.statusText()) }
+            LaunchedEffect(callActive) {
+                while (callActive) {
+                    bargeInNote = CallBargeIn.statusText()
+                    kotlinx.coroutines.delay(1000L)
+                }
+                bargeInNote = ""
+            }
             val mainText = when {
                 voiceListening -> voicePartial.ifBlank { "说吧，我听着" }
                 // 报错/没配模型这类提示优先于旧回复尾巴显示
@@ -16026,6 +15834,10 @@ class MainActivity : ComponentActivity() {
                     if (mainText.isNotBlank()) Text(mainText, color = Ink,
                         fontSize = 13.sp, maxLines = 1,
                         overflow = TextOverflow.Ellipsis)
+                    if (bargeInNote.isNotBlank())
+                        Text(bargeInNote, color = Coral,
+                            fontSize = 11.sp, maxLines = 2,
+                            overflow = TextOverflow.Ellipsis)
                 }
                 // ♪ 声音调节：通话中也能调语速/音调/音量/声音
                 pill("♪", SubInk) { openVoiceSettings() }
@@ -16077,7 +15889,7 @@ class MainActivity : ComponentActivity() {
         with(s) {
             MaterialTheme {
               // 系统返回分层：侧栏→peer→设置子页→设置→通话→工作页→工作区；
-              // 都没有才退出。Muse 网页历史的 BackHandler 在舞台内后注册优先。
+              // 都没有才退出。
               val backLayer = auditBackLayer(showSidebar, peerChat,
                   showSettings, settingsSection, callActive, zone, openWorkId)
               BackHandler(enabled = backLayer.isNotEmpty()) {
@@ -16101,15 +15913,12 @@ class MainActivity : ComponentActivity() {
                             else -> listOf(Cream, SkyBg)
                         }))
                       // 左右滑动：右滑开侧边栏；左滑关侧边栏/从设置返回/工作区回聊天
-                      .pointerInput(showSidebar, showSettings, zone, useMuse) {
+                      .pointerInput(showSidebar, showSettings, zone) {
                           var total = 0f
                           var fired = false
                           detectHorizontalDragGestures(
                               onDragStart = { total = 0f; fired = false },
                               onHorizontalDrag = { change, drag ->
-                                  // Muse 网页里横滑归网页，不抢手势
-                                  if (!(useMuse && !showSettings &&
-                                      peerChat == null)) {
                                   total += drag; change.consume()
                                   // 拖够距离立刻触发，不等松手：
                                   // 面板跟着手指节奏滑出来，不显得迟钝
@@ -16127,7 +15936,6 @@ class MainActivity : ComponentActivity() {
                                               zone = "chat"; openWorkId = null
                                           }
                                       }
-                                  }
                                   }
                               }
                           )
@@ -16198,8 +16006,6 @@ class MainActivity : ComponentActivity() {
                             // 忙碌/通话时进度优先：状态放最前，不被模型名挤掉
                             Text(if (busy || pending != null || callActive)
                                 "Aperio · " + statusText
-                                else if (useMuse)
-                                "Aperio · Muse 网页 · " + statusText
                                 else if (useLocal)
                                 "Aperio · 本地 " + localName.ifBlank { "模型" } +
                                     " · " + statusText
@@ -16274,14 +16080,10 @@ class MainActivity : ComponentActivity() {
                 val mainStage: @Composable ColumnScope.() -> Unit = {
                     Spacer(Modifier.height(4.dp))
                     // 台面卡：聊天/工作/设置都在大圆角半透明白卡里，光轨时间轴贴卡内
-                    val museCleanFull = useMuse && !showSettings &&
-                        peerChat == null
                     Box(
-                        if (museCleanFull) Modifier.weight(1f).fillMaxWidth()
-                        else Modifier.weight(1f).fillMaxWidth()
+                        Modifier.weight(1f).fillMaxWidth()
                             .shadow(8.dp, RoundedCornerShape(28.dp))
                             .clip(RoundedCornerShape(28.dp))
-                            .then(if (museCleanFull) Modifier else Modifier
                             .background(Brush.verticalGradient(listOf(
                                 Color.White.copy(alpha = when {
                                     currentWallpaper != null && showSettings -> 0.84f
@@ -16297,12 +16099,9 @@ class MainActivity : ComponentActivity() {
                                 }))))
                             .border(1.dp, Color.White.copy(alpha = 0.9f),
                                 RoundedCornerShape(28.dp))
-                            .padding(8.dp))
+                            .padding(8.dp)
                     ) {
-                        if (useMuse && !showSettings && peerChat == null) {
-                            museWebStage(s)
-                        }
-                        else if (peerChat != null) { peerChatPage(s) }
+                        if (peerChat != null) { peerChatPage(s) }
                         else if (showSettings) { settingsContent(s) }
                         else if (zone == "work") {
                             WorkZone(
@@ -16454,7 +16253,7 @@ class MainActivity : ComponentActivity() {
                     val nearContextLimit = remember(msgs, model) {
                         ContextBudget.nearLimit(msgs, model)
                     }
-                    if (!showSettings && !useMuse && nearContextLimit) {
+                    if (!showSettings && nearContextLimit) {
                         Spacer(Modifier.height(8.dp))
                         Row(
                             Modifier.fillMaxWidth().clip(RoundedCornerShape(14.dp))
@@ -16568,7 +16367,7 @@ class MainActivity : ComponentActivity() {
                     // 发送失败重试条：原文保留、不重复追加；忙时/等确认时
                     // 不显示，防重复点。照片附件已清除的明说只重试文字
                     if (failedRetryText.isNotEmpty() && !busy &&
-                        pending == null && !showSettings && !useMuse) {
+                        pending == null && !showSettings) {
                         Spacer(Modifier.height(8.dp))
                         Row(
                             Modifier.fillMaxWidth()
@@ -16617,10 +16416,8 @@ class MainActivity : ComponentActivity() {
                             kotlinx.coroutines.delay(400L)
                         }
                     }
-                    // 设置里收起输入浮岛腾地方，但忙碌时必须留着：停止钮任何时候都要够得着；
-                    // Muse 网页自带输入框和附件按钮，AP2 输入浮岛收起不重复
-                    if ((!showSettings || busy || speakingNow) &&
-                        !(useMuse && !showSettings && peerChat == null)) {
+                    // 设置里收起输入浮岛腾地方，但忙碌时必须留着：停止钮任何时候都要够得着
+                    if (!showSettings || busy || speakingNow) {
                     Spacer(Modifier.height(8.dp))
                     // 通话中收起附件四格：通话条+附件+输入三层叠着
                     // 把对话挤没了（2026-12-17 真机截图），挂断恢复
@@ -16750,33 +16547,7 @@ class MainActivity : ComponentActivity() {
                                         notice = "已停止朗读"
                                         return@clickable
                                     }
-                                    Stop.stop(); speaker.stop(); cancelStream(); toolGen++
-                                    busy = false
-                                    // 正在流的那条就地收尾并入历史，
-                                    // 旧回调已被代次作废不会再改它；
-                                    // 没在流时不动上一条回复（直达工具
-                                    // 执行中点停，旧逻辑会误改上一气泡）
-                                    if (streamingActive &&
-                                        streamingRole == "assistant") {
-                                        val last = streamingText.orEmpty()
-                                        clearStreaming()
-                                        msgs = msgs + assistantMsg(
-                                            if (last.isBlank()) "已停止"
-                                            else last + "\n（已停止）",
-                                            "你点了停止")
-                                        store.saveHistory(msgs)
-                                    } else if (msgs.lastOrNull()?.role ==
-                                        "assistant" &&
-                                        msgs.last().text.startsWith("正在分析")) {
-                                        // 大文件分段阶段占位还在 msgs 里
-                                        val last = msgs.last().text
-                                        msgs = msgs.dropLast(1) +
-                                            assistantMsg(
-                                                last + "\n（已停止）",
-                                                "你点了停止")
-                                        store.saveHistory(msgs)
-                                    }
-                                    syncWorkPageById(activeWorkId); activeWorkId = null
+                                    stopCurrentTask()
                                 },
                             contentAlignment = Alignment.Center
                         ) {
@@ -16889,7 +16660,7 @@ class MainActivity : ComponentActivity() {
                     }
                 }
                 // 对话页左边缘右滑开侧边栏：只占边缘一条，不抢滚动/缩放/点击
-                if (!showSidebar && !showSettings && zone == "chat" && !useMuse) {
+                if (!showSidebar && !showSettings && zone == "chat") {
                     Box(
                         Modifier.align(Alignment.CenterStart)
                             .fillMaxHeight().width(28.dp)

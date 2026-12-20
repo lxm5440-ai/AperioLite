@@ -20,6 +20,7 @@ import com.xlm.aperiolite.core.PluginRegistry
 import com.xlm.aperiolite.core.SharedHttp
 import com.xlm.aperiolite.core.Stop
 import com.xlm.aperiolite.core.onceFinisher
+import com.xlm.aperiolite.data.HostGuard
 import com.xlm.aperiolite.data.Store
 import okhttp3.FormBody
 import okhttp3.Request
@@ -48,6 +49,10 @@ private fun workflowIoTool() = Ap1Tool(
     Risk.CONFIRM
 ) { ctx, text ->
     val t = text.trim()
+    if ("导出" !in t && "导入" !in t)
+        return@Ap1Tool ToolResult(false,
+            "没看懂要导出还是导入工作流，未执行。例：" +
+                "「导出工作流」「导入工作流 Download/ap2-workflows.json」")
     if ("导出" in t) {
         val data = WorkflowPlanStore.load(ctx)
         if (data.workflows.isEmpty())
@@ -94,16 +99,22 @@ private fun workflowIoTool() = Ap1Tool(
                 else {
                     var imported = 0
                     var skipped = 0
+                    val overwritten = mutableListOf<String>()
+                    var cmdTruncated = 0
                     val result = WorkflowPlanStore.update(ctx) { data ->
                         for (i in 0 until arr.length()) {
                             val o = arr.optJSONObject(i)
-                            val name = o?.optString("name")
-                                .orEmpty().take(40)
+                            val rawName = o?.optString("name")
+                                .orEmpty()
+                            val name = rawName.take(40)
                             val hour = o?.optInt("hour", -1) ?: -1
                             val minute = o?.optInt("minute", -1) ?: -1
                             val cmds = mutableListOf<String>()
                             val cArr = o?.optJSONArray("commands")
                             if (cArr != null) {
+                                if (cArr.length() >
+                                    WorkflowPlanStore.MAX_COMMANDS)
+                                    cmdTruncated++
                                 for (j in 0 until minOf(
                                     cArr.length(),
                                     WorkflowPlanStore.MAX_COMMANDS)) {
@@ -125,6 +136,9 @@ private fun workflowIoTool() = Ap1Tool(
                                     if (d in 1..7) days += d
                                 }
                             }
+                            if (data.workflows.any {
+                                    it.name == name })
+                                overwritten += name
                             data.workflows.removeAll { it.name == name }
                             data.workflows += WorkflowDef(
                                 UUID.randomUUID().toString(), name,
@@ -133,19 +147,36 @@ private fun workflowIoTool() = Ap1Tool(
                                 System.currentTimeMillis())
                             imported++
                         }
-                        imported to skipped
+                        Triple(imported, skipped,
+                            overwritten.toList() to cmdTruncated)
                     }
                     if (result == null) ToolResult(false,
                         "导入保存失败，未导入")
+                    else if (result.first == 0) ToolResult(false,
+                        "一个工作流都没导入（文件里 " + arr.length() +
+                            " 个，跳过 " + result.second +
+                            " 个不合规/超限的），未导入；" +
+                            "检查名字/时间/指令是否齐全")
                     else {
                         runCatching {
                             WorkflowTools.rescheduleAll(ctx)
                         }
                         ToolResult(true, "已导入 " + result.first +
                             " 个工作流" +
-                            if (result.second > 0)
+                            (if (result.second > 0)
                                 "，跳过 " + result.second +
-                                    " 个不合规/超限的" else "")
+                                    " 个不合规/超限的" else "") +
+                            (if (result.third.first.isNotEmpty())
+                                "；同名覆盖了 " +
+                                    result.third.first.size + " 个旧的（" +
+                                    result.third.first
+                                        .joinToString("、") + "）"
+                            else "") +
+                            if (result.third.second > 0)
+                                "；" + result.third.second +
+                                    " 个工作流指令超上限，只导入前 " +
+                                    WorkflowPlanStore.MAX_COMMANDS +
+                                    " 条" else "")
                     }
                 }
             }
@@ -282,6 +313,11 @@ private fun proactiveTool() = Ap1Tool(
                 "开着，每 " + ProactiveMessages.intervalHours(ctx) +
                     " 小时一条"
             else "关着。说「开启主动消息 每6小时」打开")
+        listOf("开启", "打开", "启用", "开").none { it in t } ->
+            ToolResult(false,
+                "没看懂要开还是关主动消息，未改动。例：" +
+                    "「开启主动消息 每6小时」「关闭主动消息」" +
+                    "「查看主动消息状态」")
         else -> {
             val hours = Regex("每\\s*(\\d+)\\s*小时").find(t)
                 ?.groupValues?.get(1)?.toIntOrNull()
@@ -380,7 +416,9 @@ private fun trainTool() = Ap1Tool(
                 .firstOrNull { fromName in it.key }?.value
             val to = codes[toName] ?: codes.entries
                 .firstOrNull { toName in it.key }?.value
-            if (from == null || to == null) ToolResult(false,
+            if (codes.isEmpty()) ToolResult(false,
+                "12306 车站表没拉下来，余票没查成，稍后再试")
+            else if (from == null || to == null) ToolResult(false,
                 "车站名没对上（" + fromName + "→" + toName +
                     "），换城市名或车站全名再查")
             else {
@@ -407,7 +445,13 @@ private fun trainTool() = Ap1Tool(
                                 JSONObject(raw).optJSONObject("data")
                                     ?.optJSONArray("result")
                             }.getOrNull()
-                            if (result == null || result.length() == 0)
+                            if (result == null)
+                                // 解析不出 result 是接口形状变了/
+                                // 被拦，不是没车，不许报查无车次
+                                ToolResult(false,
+                                    "12306 返回解析失败，余票没查成，" +
+                                        "稍后再试或用12306应用")
+                            else if (result.length() == 0)
                                 ToolResult(true, date + " " + fromName +
                                     "→" + toName +
                                     " 没查到车次（可能还没开售或无直达）")
@@ -441,8 +485,12 @@ private fun trainTool() = Ap1Tool(
                                                     .joinToString(" ")
                                         }
                                     }
-                                ToolResult(true, date + " " + fromName +
-                                    "→" + toName + " 共 " +
+                                if (lines.isEmpty()) ToolResult(false,
+                                    "12306 返回了 " + result.length() +
+                                        " 条但一条都解析不出，" +
+                                        "余票没查成，稍后再试")
+                                else ToolResult(true, date + " " +
+                                    fromName + "→" + toName + " 共 " +
                                     result.length() + " 趟：\n" +
                                     lines.joinToString("\n") +
                                     if (result.length() > 15)
@@ -470,14 +518,23 @@ private fun nearbyTool() = Ap1Tool(
     Risk.SAFE, contentBody = true
 ) { ctx, text ->
     val t = text.trim()
+    // OSM 标签键各不同：酒店是 tourism=hotel、超市/便利店
+    // 是 shop=*，全塞 amenity 查不到（审计标签写错）
     val amenityMap = mapOf(
-        "药店" to "pharmacy", "餐厅" to "restaurant",
-        "饭店" to "restaurant", "医院" to "hospital",
-        "银行" to "bank", "超市" to "supermarket",
-        "停车场" to "parking", "加油站" to "fuel",
-        "厕所" to "toilets", "咖啡" to "cafe",
-        "学校" to "school", "酒店" to "hotel",
-        "便利店" to "convenience", "市场" to "marketplace")
+        "药店" to ("amenity" to "pharmacy"),
+        "餐厅" to ("amenity" to "restaurant"),
+        "饭店" to ("amenity" to "restaurant"),
+        "医院" to ("amenity" to "hospital"),
+        "银行" to ("amenity" to "bank"),
+        "超市" to ("shop" to "supermarket"),
+        "停车场" to ("amenity" to "parking"),
+        "加油站" to ("amenity" to "fuel"),
+        "厕所" to ("amenity" to "toilets"),
+        "咖啡" to ("amenity" to "cafe"),
+        "学校" to ("amenity" to "school"),
+        "酒店" to ("tourism" to "hotel"),
+        "便利店" to ("shop" to "convenience"),
+        "市场" to ("amenity" to "marketplace"))
     val kind = amenityMap.keys.firstOrNull { it in t }
     if (kind == null) ToolResult(false,
         "没说清找什么。例：「附近的药店」「附近的餐厅」")
@@ -509,6 +566,12 @@ private fun nearbyTool() = Ap1Tool(
                         centerLabel = place
                     }
             }
+            if (!place.isNullOrBlank() &&
+                place !in listOf("我", "这里") &&
+                (lat == null || lon == null))
+                return@Ap1Tool ToolResult(false,
+                    "「" + place + "」这个地点没定位到，未查；" +
+                        "换个地名或说「我附近的" + kind + "」")
             if (lat == null) {
                 val granted = ctx.checkSelfPermission(
                     android.Manifest.permission.ACCESS_FINE_LOCATION) ==
@@ -533,11 +596,11 @@ private fun nearbyTool() = Ap1Tool(
             if (lat == null || lon == null) ToolResult(false,
                 "拿不到中心位置，未查。说清地点，如「天安门附近的餐厅」")
             else {
-                val amenity = amenityMap[kind]
+                val (tagKey, tagVal) = amenityMap[kind]!!
                 val query = "[out:json][timeout:20];" +
-                    "(node[\"amenity\"=\"$amenity\"](around:2000," +
+                    "(node[\"$tagKey\"=\"$tagVal\"](around:2000," +
                     "$lat,$lon);" +
-                    "way[\"amenity\"=\"$amenity\"](around:2000," +
+                    "way[\"$tagKey\"=\"$tagVal\"](around:2000," +
                     "$lat,$lon););out center 20;"
                 val req = Request.Builder()
                     .url("https://overpass-api.de/api/interpreter")
@@ -584,7 +647,9 @@ private fun nearbyTool() = Ap1Tool(
                                             " " + addr else "")
                                 }
                             }
-                            if (items.isEmpty()) ToolResult(true,
+                            if (elements == null) ToolResult(false,
+                                "地点服务返回解析失败，没查成，稍后再试")
+                            else if (items.isEmpty()) ToolResult(true,
                                 centerLabel + "附近2公里没查到" + kind +
                                     "（地图数据可能不全，打开地图应用再看）")
                             else ToolResult(true, centerLabel +
@@ -619,6 +684,23 @@ private fun haversine(
 
 /* ================= 抖音保存 / 自我管理 ================= */
 
+/**
+ * 抖音域名白名单（审计 2026-12-21：原下载无上限，任意
+ * 链接/任意 playUrl 都下）。分享页只认抖音域名，视频直链
+ * 只认抖音及其 CDN 域名后缀，https only。
+ */
+internal fun douyinHostAllowed(url: String,
+                               video: Boolean): Boolean {
+    if (!url.startsWith("https://")) return false
+    val host = HostGuard.hostOf(url)
+    if (host.isEmpty()) return false
+    val suffixes = if (video) listOf(
+        "douyin.com", "iesdouyin.com", "douyinvod.com",
+        "zjcdn.com", "snssdk.com", "bytecdn.cn", "pstatp.com")
+    else listOf("douyin.com", "iesdouyin.com")
+    return suffixes.any { host == it || host.endsWith("." + it) }
+}
+
 private fun douyinTool() = Ap1Tool(
     "保存抖音视频", "douyin_download",
     "把抖音分享链接的视频保存到 Download（只处理你发的链接）。" +
@@ -629,6 +711,10 @@ private fun douyinTool() = Ap1Tool(
     val url = Regex("https?://[^\\s，。]+").find(text)?.value
     if (url == null) ToolResult(false,
         "没找到抖音链接。把分享链接发给我，如「保存抖音 https://v.douyin.com/…」")
+    else if (!douyinHostAllowed(url, video = false))
+        ToolResult(false,
+            "这不是抖音的 https 链接，未下载。只处理 " +
+                "v.douyin.com / www.douyin.com 这类分享链接")
     else try {
         val http = SharedHttp.client(connectSec = 10, readSec = 30,
             writeSec = 10, callSec = 60)
@@ -637,8 +723,13 @@ private fun douyinTool() = Ap1Tool(
                 "Mozilla/5.0 (Linux; Android 13) AppleWebKit/537.36 " +
                     "Chrome/120 Mobile Safari/537.36")
             .build()
+        // 重定向后的最终地址也必须还在抖音域名内
+        var pageOk = false
         val html = http.newCall(pageReq).execute().use { r ->
-            if (!r.isSuccessful) "" else
+            pageOk = r.isSuccessful &&
+                douyinHostAllowed(r.request.url.toString(),
+                    video = false)
+            if (!pageOk) "" else
                 SharedHttp.limitedTruncate(r, 2 * 1024 * 1024)
         }
         val playUrl = listOf(
@@ -653,33 +744,98 @@ private fun douyinTool() = Ap1Tool(
                     .replace("&amp;", "&")
             }
         }
-        if (playUrl.isNullOrBlank()) ToolResult(false,
-            "这个链接里没解析出视频地址（抖音改版或需要登录），未保存")
-        else {
-            val dir = Environment.getExternalStoragePublicDirectory(
-                Environment.DIRECTORY_DOWNLOADS)
-            val file = File(dir, "douyin-" +
-                SimpleDateFormat("MMdd-HHmmss", Locale.CHINA)
-                    .format(Date()) + ".mp4")
-            val dlReq = Request.Builder().url(playUrl)
-                .header("User-Agent", "Mozilla/5.0 Aperio")
-                .header("Referer", "https://www.douyin.com/")
-                .build()
-            val ok = http.newCall(dlReq).execute().use { r ->
-                if (!r.isSuccessful) false
-                else {
-                    val body = r.body ?: return@use false
-                    file.outputStream().use { out ->
-                        body.byteStream().copyTo(out)
+        when {
+            !pageOk -> ToolResult(false,
+                "抖音分享页打不开或跳到了非抖音地址，未保存")
+            playUrl.isNullOrBlank() -> ToolResult(false,
+                "这个链接里没解析出视频地址（抖音改版或需要登录），未保存")
+            !douyinHostAllowed(playUrl, video = true) ->
+                ToolResult(false,
+                    "解析出的视频地址不在抖音域名内，未下载")
+            else -> {
+                val dir = Environment.getExternalStoragePublicDirectory(
+                    Environment.DIRECTORY_DOWNLOADS)
+                val file = File(dir, "douyin-" +
+                    SimpleDateFormat("MMdd-HHmmss", Locale.CHINA)
+                        .format(Date()) + ".mp4")
+                val dlReq = Request.Builder().url(playUrl)
+                    .header("User-Agent", "Mozilla/5.0 Aperio")
+                    .header("Referer", "https://www.douyin.com/")
+                    .build()
+                // 大小上限 200MB 流式计数，超了停下删掉；
+                // 类型必须是视频，落盘后再验 mp4 文件头
+                val maxBytes = 200L * 1024 * 1024
+                var failReason = ""
+                val ok = http.newCall(dlReq).execute().use { r ->
+                    val type = r.header("Content-Type")
+                        ?.substringBefore(';')?.trim()?.lowercase()
+                        .orEmpty()
+                    when {
+                        !r.isSuccessful -> {
+                            failReason = "视频地址返回 HTTP " +
+                                r.code
+                            false
+                        }
+                        !douyinHostAllowed(
+                            r.request.url.toString(),
+                            video = true) -> {
+                            failReason =
+                                "视频重定向到了非抖音域名"
+                            false
+                        }
+                        type.isNotEmpty() &&
+                            !type.startsWith("video/") &&
+                            type != "application/octet-stream" -> {
+                            failReason = "返回的不是视频（" +
+                                type + "）"
+                            false
+                        }
+                        (r.body?.contentLength() ?: -1) >
+                            maxBytes -> {
+                            failReason = "视频超过 200MB 上限"
+                            false
+                        }
+                        else -> {
+                            val body = r.body ?: return@use false
+                            var total = 0L
+                            var over = false
+                            body.byteStream().use { input ->
+                                file.outputStream().use { out ->
+                                    val buf = ByteArray(64 * 1024)
+                                    while (true) {
+                                        if (Stop.shouldAbort()) {
+                                            over = true
+                                            failReason = "已停止"
+                                            break
+                                        }
+                                        val n = input.read(buf)
+                                        if (n < 0) break
+                                        total += n
+                                        if (total > maxBytes) {
+                                            over = true
+                                            failReason =
+                                                "视频超过 200MB 上限"
+                                            break
+                                        }
+                                        out.write(buf, 0, n)
+                                    }
+                                }
+                            }
+                            !over && file.isFile &&
+                                file.length() > 100_000 &&
+                                isMp4File(file)
+                        }
                     }
-                    file.isFile && file.length() > 100_000
                 }
-            }
-            if (ok) ToolResult(true, "抖音视频已保存到 Download/" +
-                file.name + "（" + (file.length() / 1048576) + "MB）")
-            else {
-                file.delete()
-                ToolResult(false, "视频下载失败，未保存")
+                if (ok) ToolResult(true, "抖音视频已保存到 Download/" +
+                    file.name + "（" + (file.length() / 1048576) +
+                    "MB）")
+                else {
+                    file.delete()
+                    ToolResult(false, "视频下载失败，未保存" +
+                        if (failReason.isNotEmpty())
+                            "：" + failReason else "")
+                }
             }
         }
     } catch (e: Exception) {
@@ -688,6 +844,20 @@ private fun douyinTool() = Ap1Tool(
             (e.message ?: "网络问题").take(160))
     }
 }
+
+/** mp4 文件头校验：第 4-8 字节是 ftyp，不是就不是 mp4。 */
+internal fun isMp4File(file: File): Boolean = runCatching {
+    file.inputStream().use { input ->
+        val head = ByteArray(12)
+        var read = 0
+        while (read < head.size) {
+            val n = input.read(head, read, head.size - read)
+            if (n < 0) break
+            read += n
+        }
+        read >= 8 && String(head, 4, 4, Charsets.US_ASCII) == "ftyp"
+    }
+}.getOrDefault(false)
 
 private fun selfManageTool() = Ap1Tool(
     "自我管理", "self_manage",

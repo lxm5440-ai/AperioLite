@@ -9,10 +9,18 @@
       --patch-url https://github.com/lxm5440-ai/AperioLite/releases/download/v0.53.43/ap2-117-to-118.patch \
       --out-dir /tmp/ap2-update
 
-然后把 新版整包、.patch、update.json 三个文件一起传到 GitHub Release
-（该 Release 设为 latest）。AP2 点「检查更新」会读
-releases/latest/download/update.json：版本对得上只下差分包合成，
-对不上自动下整包。合成结果与新版整包逐字节一致，签名不变。
+然后双发 update.json（两份必须逐字节一致，手机双源比对
+versionCode/SHA-256，一致才下载，不一致/缺一源拒绝并明说）：
+  1. 新版整包、.patch、update.json 三个文件一起传到 GitHub
+     Release（该 Release 设为 latest）；
+  2. 同一份 update.json 提交到仓库 main 根目录（raw 副本：
+     https://raw.githubusercontent.com/lxm5440-ai/AperioLite/main/update.json），
+     可用 --repo-copy 直接写到仓库根目录再提交。
+两步紧接着做：双发没同步的窗口期手机会明说双源不一致并
+拒绝下载，不会误下旧/错清单。不接第三方镜像源。
+AP2 点「检查更新」双源读清单比对：版本对得上只下差分包
+合成，对不上自动下整包。合成结果与新版整包逐字节一致，
+签名不变。
 
 差分格式 AP2PATCH1（与 core/Updater.kt 的合成逻辑对应，改格式两边一起改）：
   头：魔数 "AP2PATCH1" + 旧大小/新大小（8 字节大端各一）
@@ -232,6 +240,9 @@ def main():
     ap.add_argument("--apk-url", required=True, help="新版整包在 Release 里的下载地址")
     ap.add_argument("--patch-url", required=True, help="差分包在 Release 里的下载地址")
     ap.add_argument("--out-dir", default=".")
+    ap.add_argument("--repo-copy", default="",
+                    help="仓库根目录 update.json 路径（如 ~/workspace/aperio-lite/update.json），"
+                         "写入与 Release 资产逐字节一致的第二源副本，之后提交到 main")
     args = ap.parse_args()
 
     if args.from_version_code >= args.version_code:
@@ -242,6 +253,11 @@ def main():
     for url in (args.apk_url, args.patch_url):
         if not url.startswith("https://"):
             raise SystemExit(f"下载地址必须是 https：{url}")
+        # 与手机端 Updater 主机白名单对齐：清单里塞别的域名
+        # 手机会整单拒绝，发版前先在这里拦下（不接第三方镜像）
+        host = url.split("/", 3)[2] if url.count("/") >= 3 else ""
+        if host != "github.com":
+            raise SystemExit(f"下载地址主机必须是 github.com：{url}")
     if not args.apk_url.endswith(".apk"):
         raise SystemExit("整包地址应以 .apk 结尾")
     if not args.patch_url.endswith(".patch"):
@@ -277,12 +293,36 @@ def main():
         },
     }
     manifest_path = os.path.join(args.out_dir, "update.json")
-    with open(manifest_path, "w", encoding="utf-8") as f:
-        json.dump(manifest, f, ensure_ascii=False, indent=2)
+    # 双源同一份字节：先序列化一次，两处写同一串，
+    # 不许两处各 dump 一次出现格式/字段漂移
+    manifest_bytes = (json.dumps(manifest, ensure_ascii=False,
+                                  indent=2) + "\n").encode("utf-8")
+    with open(manifest_path, "wb") as f:
+        f.write(manifest_bytes)
+    repo_copy_path = ""
+    if args.repo_copy:
+        repo_copy_path = os.path.expanduser(args.repo_copy)
+        if os.path.basename(repo_copy_path) != "update.json":
+            raise SystemExit("--repo-copy 必须指向仓库根目录的 update.json")
+        parent = os.path.dirname(os.path.abspath(repo_copy_path))
+        os.makedirs(parent, exist_ok=True)
+        with open(repo_copy_path, "wb") as f:
+            f.write(manifest_bytes)
+        # 写后回读核对：两份逐字节一致才算双发产出完成
+        if open(repo_copy_path, "rb").read() != manifest_bytes:
+            raise SystemExit("仓库副本回读与 Release 清单不一致，不产出")
     print(f"整包 {len(new)} 字节，差分包 {len(patch)} 字节"
           f"（整包的 {len(patch) * 100.0 / len(new):.1f}%），自检合成一致")
-    print(f"已写 {patch_path} 和 {manifest_path}")
-    print("把新版整包、差分包、update.json 一起传到 GitHub Release 并设为 latest。")
+    print(f"已写 {patch_path} 和 {manifest_path}"
+          f"（清单 SHA-256 {hashlib.sha256(manifest_bytes).hexdigest()[:16]}…）")
+    print("双发（紧接着做，缺一源手机拒绝下载）：")
+    print("  1. 把新版整包、差分包、update.json 一起传到 GitHub Release 并设为 latest。")
+    if repo_copy_path:
+        print(f"  2. 把 {repo_copy_path} 提交到仓库 main 根目录"
+              "（与 Release 那份逐字节一致，已回读核对）。")
+    else:
+        print("  2. 把同一份 update.json 提交到仓库 main 根目录"
+              "（下次可加 --repo-copy <仓库根>/update.json 直接写）。")
 
 
 if __name__ == "__main__":
