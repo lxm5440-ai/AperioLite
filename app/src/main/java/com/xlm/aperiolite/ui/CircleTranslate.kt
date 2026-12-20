@@ -989,12 +989,18 @@ class CircleTranslateService : Service() {
             val errors = java.util.Collections
                 .synchronizedList(ArrayList<String>())
             val latch = java.util.concurrent.CountDownLatch(ranges.size)
-            val gate = java.util.concurrent.Semaphore(4)
+            // 独立池跑分批：外层已占共享 io 池一条线程等 latch，
+            // 分批再投回同一池，4 条核心线程被外层/长活占满时
+            // 分批只能排队（队列没满不扩线程）互相等死。独立
+            // 固定 4 线程池与外层解耦，用完 finally 关池。
+            val chunkPool = AppExecutors.newFixed(
+                4, "circle-inplace-chunk")
+            try {
             for (range in ranges) {
-                AppExecutors.launch("circle-inplace-chunk") {
+                try {
+                chunkPool.execute {
                     try {
-                        gate.acquire()
-                        try {
+                        run {
                             if (session == inPlaceSession && running) {
                                 val chunk = pending.subList(
                                     range.first, range.last + 1)
@@ -1015,13 +1021,37 @@ class CircleTranslateService : Service() {
                                 }
                                 if (err != null) errors.add(err)
                             }
-                        } finally { gate.release() }
+                        }
                     } catch (e: InterruptedException) {
                         Thread.currentThread().interrupt()
+                    } catch (e: Exception) {
+                        // 分批内部异常明说成这批失败，不只靠
+                        // 线程池日志、界面还以为在翻
+                        errors.add("翻译失败：分批处理异常，再试一次")
                     } finally { latch.countDown() }
                 }
+                } catch (e: java.util.concurrent
+                    .RejectedExecutionException) {
+                    // 投递被拒（池已关等）：这批明说失败并计数，
+                    // 不让 latch 傻等到超时才发现没跑
+                    errors.add("翻译失败：分批任务未执行，再试一次")
+                    latch.countDown()
+                }
             }
-            latch.await()
+            // 有超时等：某批网络卡死（流式细水长流 readTimeout
+            // 不触发这类）不能把 busy/进度条永久挂住；超时先按
+            // 已翻到的段出结果，没翻到的明说超时。180 秒与
+            // OneShotChat 默认 callTimeout 同档，正常整页远用不到
+            val finished = latch.await(180,
+                java.util.concurrent.TimeUnit.SECONDS)
+            if (!finished) errors.add(
+                "翻译超时：有几段没翻完，稍后再试")
+            } finally {
+                // 正常跑完关池无副作用；超时中断排队/重试中的批，
+                // 已在网络读上的批靠 readTimeout 自行结束，
+                // 迟到结果仍受 session 校验，不串新一轮
+                chunkPool.shutdownNow()
+            }
             var error: String? = errors.firstOrNull()
             // 同文段同步译文（重复段没单独发请求）
             val byOriginal = blocks.mapNotNull { b ->

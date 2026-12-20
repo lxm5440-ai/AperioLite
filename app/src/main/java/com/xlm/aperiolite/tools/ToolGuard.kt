@@ -93,8 +93,13 @@ return ToolRiskLevel.MUTATE
 object ToolCircuitBreaker {
 const val MAX_CONSECUTIVE_FAILS = 3
 const val OPEN_MS = 30_000L
+/** 失败记录保鲜期：超过没再失败就当没发生过，条目可清、
+* 旧账不与新失败累计熔断（以前 fails 永不清零到可清理
+* 状态，清理条件 fails==0 永远不成立，表只进不出）。 */
+const val STALE_MS = 30 * 60_000L
 
-private class Entry(var fails: Int, var openUntil: Long)
+private class Entry(var fails: Int, var openUntil: Long,
+var lastFailAt: Long)
 private val entries = HashMap<String, Entry>()
 
 /** 还熔断多少秒；0 = 没熔断。 */
@@ -111,13 +116,19 @@ fun record(nameEn: String, ok: Boolean, readOnly: Boolean,
 now: Long = System.currentTimeMillis()) {
 if (readOnly) return
 if (ok) { entries.remove(nameEn); return}
-val e = entries.getOrPut(nameEn) { Entry(0, 0)}
+val e = entries.getOrPut(nameEn) { Entry(0, 0, now)}
 if (now >= e.openUntil && e.openUntil > 0) e.fails = 0
+// 上次失败已过期（且不在熔断中）：重新计数，不拿旧账
+// 一击熔断；时钟回拨 now<lastFailAt 时不误清
+if (now >= e.openUntil && now - e.lastFailAt > STALE_MS)
+e.fails = 0
 e.fails++
+e.lastFailAt = now
 if (e.fails >= MAX_CONSECUTIVE_FAILS)
 e.openUntil = now + OPEN_MS
 if (entries.size > 300) entries.entries.removeAll {
-now >= it.value.openUntil && it.value.fails == 0
+now >= it.value.openUntil &&
+now - it.value.lastFailAt > STALE_MS
 }
 }
 
@@ -138,6 +149,7 @@ const val CONFIDENT_SCORE = 4
 const val DEFAULT_LIMIT = 8
 
 private val SPLIT_RE = Regex("[\\s，。！？、；：,.!?;:'\"“”‘’~～…·\\-—_()（）\\[\\]/]+")
+private val NON_ALNUM_RE = Regex("[^a-z0-9]+")
 
 /** 中文二字组 + 英文词，词面重合打分用。 */
 internal fun grams(text: String): Set<String> {
@@ -153,7 +165,7 @@ if (cjk.length == 1) out += cjk
 for (i in 0 until cjk.length - 1)
 out += cjk.substring(i, i + 2)
 // 中英混排里的英文段也收
-part.split(Regex("[^a-z0-9]+")).forEach {
+part.split(NON_ALNUM_RE).forEach {
 if (it.length >= 2) out += it
 }
 }
@@ -161,9 +173,13 @@ if (it.length >= 2) out += it
 return out
 }
 
-internal fun score(userText: String, tool: Tool): Int {
+internal fun score(userText: String, tool: Tool): Int =
+score(grams(userText), tool)
+
+/** userGrams 由调用方算一次传入：select 对每个工具打分时
+* 不再把用户原话重复分词 N 遍（工具越多浪费越大）。 */
+internal fun score(userGrams: Set<String>, tool: Tool): Int {
 val t = tool.safe()
-val userGrams = grams(userText)
 if (userGrams.isEmpty()) return 0
 var s = 0
 // 名字命中权重最高，说明命中次之，英文名分词命中再次
@@ -199,7 +215,8 @@ t.risk!= Risk.BLOCK && t.available()
 val cap = limit.coerceIn(3, 16)
 if (usable.size <= cap || userText.isBlank())
 return Selection(usable, false, 0)
-val scored = usable.map { it to score(userText, it)}
+val userGrams = grams(userText)
+val scored = usable.map { it to score(userGrams, it)}
 .sortedByDescending { it.second}
 val top = scored.firstOrNull()?.second?: 0
 if (top < CONFIDENT_SCORE)

@@ -261,3 +261,7 @@
 - 修复（v0.53.126+201）：脚本顶部 `import java.util.Base64` + `import java.util.zip.GZIPInputStream`，任务里用短名 `Base64.getDecoder()` / `GZIPInputStream(...)`；文件头留警示注释。版本号递增 200→201 / 0.53.125→0.53.126。
 - 同类排查：全仓三个 .gradle.kts（根/settings/app）grep `java.(util|io|net|nio|lang).`，除顶部 import 与警示注释外无残留全限定引用；`org.jetbrains.kotlin.gradle.dsl.JvmTarget`（org 未被遮蔽、历版 CI 已过）保留。模型三件套本地等价解码 SHA-256 与 docs/wake-word-research.md / OfflineWakeTest 锁死值一致（encoder 408bbd74…ae48、decoder 63a22dd6…2c21、joiner 190d4067…dc1），解码逻辑本身无误。
 - 教训：构建脚本用 JDK 类一律顶部 import + 短名，绝不写 `java.*` 全限定名；同理小心 `kotlin`/`android`/`dependencies` 等 DSL 访问器名。新增构建脚本逻辑（任务/doLast）本地无 Gradle 时，至少逐个符号核对是不是 DSL 遮蔽名，不能只验业务逻辑等价。
+
+## v0.53.156 单测编译失败（2026-12-21）
+- MuseShellLogicTest 引用已删 MuseShellLogic 9 处；本地 UI 清理已删该测试，远程残留须 delete_file 删除，快照推送不删文件。
+- Roborazzi 1.82 Kotlin metadata 2.3 与 Kotlin 2.1.21 不兼容；降 Roborazzi 1.59.0、Robolectric 4.14.1。教训：测试依赖升级先核 metadata 与编译器版本。

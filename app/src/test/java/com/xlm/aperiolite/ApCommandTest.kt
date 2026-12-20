@@ -80,6 +80,29 @@ class ApCommandTest {
     }
 
     @Test
+    fun ledgerOnlyWhenToolReallyRan() {
+        // 全被拒绝/需确认：ran 全 false，终局不进已执行账本，
+        // 同 id 重发（用户确认后）还能办，不误判假成功
+        val gated = JSONArray()
+            .put(JSONObject().put("tool", "pay").put("ran", false)
+                .put("ok", false))
+            .put(JSONObject().put("tool", "wipe").put("ran", false)
+                .put("ok", false))
+        assertEquals(0, ApCommandLogic.ranCount(gated))
+        // 有一件真跑过（哪怕失败）：进账本防整条重跑
+        val mixed = JSONArray()
+            .put(JSONObject().put("tool", "datetime").put("ran", true)
+                .put("ok", false))
+            .put(JSONObject().put("tool", "pay").put("ran", false)
+                .put("ok", false))
+        assertEquals(1, ApCommandLogic.ranCount(mixed))
+        // 空回执 / 旧回执没 ran 字段：按没跑算
+        assertEquals(0, ApCommandLogic.ranCount(JSONArray()))
+        assertEquals(0, ApCommandLogic.ranCount(JSONArray()
+            .put(JSONObject().put("tool", "datetime").put("ok", true))))
+    }
+
+    @Test
     fun batchLimitAndTextArgs() {
         val arr = JSONArray()
         repeat(9) {

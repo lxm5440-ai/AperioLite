@@ -105,6 +105,38 @@ class Batch1GuardTest {
         ToolCircuitBreaker.clear()
     }
 
+    @Test fun circuitBreakerStaleFailsDoNotAccumulate() {
+        ToolCircuitBreaker.clear()
+        val now = 1_000_000L
+        // 2 次失败后隔超过保鲜期再失败 1 次：旧账过期重新
+        // 计数，不一击熔断（修复前 fails 永不清、清理条件
+        // fails==0 永不成立，表只进不出且旧账累计）
+        repeat(2) {
+            ToolCircuitBreaker.record("delete_files", false, false, now)
+        }
+        val later = now + ToolCircuitBreaker.STALE_MS + 1
+        ToolCircuitBreaker.record("delete_files", false, false, later)
+        assertEquals(0L, ToolCircuitBreaker
+            .openSecondsLeft("delete_files", later))
+        // 保鲜期内连续失败照常熔断
+        repeat(2) {
+            ToolCircuitBreaker.record("delete_files", false, false, later)
+        }
+        assertTrue(ToolCircuitBreaker
+            .openSecondsLeft("delete_files", later) > 0)
+        ToolCircuitBreaker.clear()
+    }
+
+    @Test fun selectorScoreWithPrecomputedGramsMatches() {
+        // userGrams 外提后打分结果与逐工具分词版完全一致
+        val tool = fakeTool("web_search", desc = "联网搜索网页新闻")
+        val userText = "帮我联网搜索今天的新闻"
+        assertEquals(
+            ToolCandidateSelector.score(userText, tool),
+            ToolCandidateSelector.score(
+                ToolCandidateSelector.grams(userText), tool))
+    }
+
     @Test fun healthSnapshotLogic() {
         val ok = HealthProbe.snapshotOf(true, true, false, true, true)
         assertTrue(ok.channelReady)

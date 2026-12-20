@@ -9,12 +9,10 @@ import com.xlm.aperiolite.tools.gateDecision
 import com.xlm.aperiolite.tools.runToolSafely
 import com.xlm.aperiolite.tools.stripPaymentMarker
 import com.xlm.aperiolite.tools.toolFromModelCall
-import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
 import org.json.JSONArray
 import org.json.JSONObject
-import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 
 /**
@@ -159,11 +157,22 @@ object ApCommand {
         if (!wakeStarted.compareAndSet(false, true)) return
         Thread {
             val store = Store(ctx)
-            val client = OkHttpClient.Builder()
-                .connectTimeout(15, TimeUnit.SECONDS)
-                .readTimeout(90, TimeUnit.SECONDS)
-                .build()
+            // 复用 SharedHttp 共享池/调度器，不再裸建 OkHttpClient；
+            // 派生客户端继承 base 的 pingInterval 30 秒（HTTP/2
+            // 探活帧）：OneUI 后台半开连接（NAT 映射悄悄过期、
+            // 进程被冻后解冻）靠 ping 不回包早发现，不傻等读超时。
+            // readTimeout 保持 90 秒：ntfy keepalive 约 45 秒一行，
+            // 90 秒 = 容忍漏一行再断，HTTP/1.1 没 ping 时靠它兜底
+            // 判死；再收紧会在后台网络被系统攒批时假断线反复重连。
+            val client = SharedHttp.client(
+                connectSec = 15, readSec = 90,
+                writeSec = 10, callSec = 0)
             var failStreak = 0
+            // 重连游标：最后一条 message 的 id，跨重连保留，
+            // 断线期间缓存的唤醒靠 ?since= 补发（见 RelayWake）；
+            // 换配对 secret = 换主题，旧游标作废重记
+            var lastEventId: String? = null
+            var cursorSecret = ""
             while (true) {
                 val secret = runCatching {
                     if (MuseRelay.hasPairing(store))
@@ -173,10 +182,15 @@ object ApCommand {
                     Thread.sleep(30_000L)
                     continue
                 }
+                if (secret != cursorSecret) {
+                    cursorSecret = secret
+                    lastEventId = null
+                }
                 try {
                     val req = Request.Builder()
                         .url(RelayWake.subscribeUrl(
-                            secret, RelayWake.KIND_COMMAND))
+                            secret, RelayWake.KIND_COMMAND,
+                            lastEventId))
                         .build()
                     client.newCall(req).execute().use { resp ->
                         if (!resp.isSuccessful) {
@@ -188,6 +202,9 @@ object ApCommand {
                             ?.buffered() ?: return@use
                         while (true) {
                             val line = reader.readLine() ?: break
+                            RelayWake.messageId(line)?.let {
+                                lastEventId = it
+                            }
                             if (RelayWake.isWakeLine(line)) {
                                 wakeRequested.set(true)
                                 lastActivityAt =
@@ -213,10 +230,11 @@ object ApCommand {
         runCatching {
             val secret = store.museRelaySecret
             if (secret.length < 12) return
-            val client = OkHttpClient.Builder()
-                .connectTimeout(10, TimeUnit.SECONDS)
-                .readTimeout(10, TimeUnit.SECONDS)
-                .build()
+            // SharedHttp 同参数返回缓存的同一派生客户端，
+            // 每请求直接取不攒新连接池（见 SharedHttp.client）
+            val client = SharedHttp.client(
+                connectSec = 10, readSec = 10,
+                writeSec = 10, callSec = 0)
             val req = Request.Builder()
                 .url(RelayWake.publishUrl(secret, kind))
                 .post("w".toRequestBody())
@@ -267,6 +285,8 @@ object ApCommand {
                 return true
             }
             ApCommandLogic.State.STALE_RECEIVED -> {
+                // 结果未知 = 可能已真执行，按已执行记账本防重跑；
+                // 状态是执行失败不是已执行，不冒充成功
                 finish(store, id, STATUS_FAILED,
                     "上次收到指令后中断，结果未知，为防重复执行" +
                         "没有再跑；请先确认手机现状，要办让 Muse 重发",
@@ -322,6 +342,9 @@ object ApCommand {
             val receipt = JSONObject()
                 .put("index", index)
                 .put("tool", cmd.tool)
+                // ran = 真调了工具执行层；停止/不认识/拒绝/需确认
+                // 都保持 false，终局靠它决定进不进已执行账本
+                .put("ran", false)
                 .put("startedAt", started)
             if (Stop.isStopped(token)) {
                 receipt.put("ok", false)
@@ -367,6 +390,8 @@ object ApCommand {
                 }
                 GateDecision.RUN_DIRECT -> Unit
             }
+            // 调下去就可能有副作用，哪怕随后失败/抛错也算真执行过
+            receipt.put("ran", true)
             val result = runToolSafely(tool, ctx, text, token)
             if (result.ok) okCount++
             receipt.put("ok", result.ok)
@@ -381,17 +406,19 @@ object ApCommand {
             if (!result.ok && stopOnError) break
         }
         val total = commands.size
-        val ran = receipts.length()
+        val handled = receipts.length()
+        val ranCount = ApCommandLogic.ranCount(receipts)
         val allOk = okCount == total
         val status = gateStatus
             ?: if (allOk) STATUS_DONE else STATUS_FAILED
         val summary = buildString {
             append("AP 直控回执：共 ").append(total)
-                .append(" 件，执行 ").append(ran)
+                .append(" 件，处理 ").append(handled)
+                .append(" 件，真执行 ").append(ranCount)
                 .append(" 件，成功 ").append(okCount).append(" 件")
-            if (ran < total) {
-                append("，其余 ").append(total - ran)
-                    .append(" 件未执行")
+            if (handled < total) {
+                append("，其余 ").append(total - handled)
+                    .append(" 件未处理")
             }
             append("。")
             for (i in 0 until receipts.length()) {
@@ -402,7 +429,11 @@ object ApCommand {
                     .append(r.optString("text").take(500))
             }
         }
-        finish(store, id, status, summary, receipts, ranTools = true)
+        // 只有真调过工具才进已执行账本：全被拒绝/需确认/停止/
+        // 不认识的指令不进账本，同 id 重发（用户确认后）还能办，
+        // 不会被账本复查误判成「以前已执行过」的假成功
+        finish(store, id, status, summary, receipts,
+            ranTools = ranCount > 0)
         return true
     }
 
@@ -557,6 +588,20 @@ object ApCommandLogic {
             return out
         }
         return listOfNotNull(oneCommand(task))
+    }
+
+    /**
+     * 回执里真调过工具执行层的件数（ran=true）。终局进不进
+     * 已执行账本看它：拒绝/需确认/停止/不认识的回执 ran=false，
+     * 一件都没真跑就不进账本，同 id 重发仍可办。旧回执没 ran
+     * 字段按没跑算。
+     */
+    fun ranCount(receipts: JSONArray): Int {
+        var n = 0
+        for (i in 0 until receipts.length()) {
+            if (receipts.optJSONObject(i)?.optBoolean("ran") == true) n++
+        }
+        return n
     }
 
     private fun oneCommand(o: JSONObject): Command? {

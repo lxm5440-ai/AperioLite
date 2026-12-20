@@ -55,6 +55,35 @@ class RelayWakeTest {
     }
 
     @Test
+    fun messageIdOnlyFromMessageEvent() {
+        assertEquals("nFS3knfcQ1xe", RelayWake.messageId(
+            """{"id":"nFS3knfcQ1xe","time":1,"event":"message","topic":"t","message":"w"}"""))
+        // open/keepalive 的 id 不是缓存消息 id，不能当 since 游标
+        assertEquals(null, RelayWake.messageId(
+            """{"id":"abc123","event":"open","topic":"t"}"""))
+        assertEquals(null, RelayWake.messageId(
+            """{"id":"abc123","event":"keepalive","topic":"t"}"""))
+        assertEquals(null, RelayWake.messageId(""))
+        assertEquals(null, RelayWake.messageId("not json"))
+        assertEquals(null, RelayWake.messageId(
+            """{"event":"message","topic":"t"}"""))
+    }
+
+    @Test
+    fun subscribeUrlCarriesSinceCursor() {
+        val withSince = RelayWake.subscribeUrl("test-secret-123",
+            RelayWake.KIND_COMMAND, "nFS3knfcQ1xe")
+        assertTrue(withSince.endsWith("/json?since=nFS3knfcQ1xe"))
+        // 没游标 / 游标形状不对：照常订阅，不带 since 也不堵死
+        assertTrue(RelayWake.subscribeUrl("test-secret-123",
+            RelayWake.KIND_COMMAND, null).endsWith("/json"))
+        assertTrue(RelayWake.subscribeUrl("test-secret-123",
+            RelayWake.KIND_COMMAND, "a b&poll=1").endsWith("/json"))
+        assertTrue(RelayWake.subscribeUrl("test-secret-123",
+            RelayWake.KIND_COMMAND, "").endsWith("/json"))
+    }
+
+    @Test
     fun urlsWellFormed() {
         val sub = RelayWake.subscribeUrl("test-secret-123",
             RelayWake.KIND_COMMAND)

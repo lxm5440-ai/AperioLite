@@ -8,8 +8,8 @@ android{namespace="com.xlm.aperiolite";compileSdk=35
  defaultConfig{applicationId="com.xlm.aperiolite";minSdk=28;targetSdk=34
   // 侧载无影响；上架前升 35 须真机过一遍 edge-to-edge 与前台服务类型，不盲升
   // 注意：versionCode/versionName 绝不能跟在 // 注释后面，会被整行吞掉（v0.53.113 踩过）
-  versionCode=231
-  versionName="0.53.156"
+  versionCode=232
+  versionName="0.53.157"
   // 只留中文+英文资源，砍掉各依赖库自带的其他语言包，减小包体积。
   // 注意：localeFilters 是 AGP 8.8 才有的 DSL，本仓 AGP 8.7.2+Gradle 8.9 用了 CI 直接失败
   //（v0.53.114 踩过）；升级 AGP 须连 Gradle 一起升（8.8 要 Gradle 8.10.2+），到时再换 localeFilters。
@@ -89,12 +89,12 @@ dependencies{
  // 系统自带，所以只加 testImplementation 补单测运行时，绝不加
  // implementation（会与系统类重复打包）。test 依赖不进 APK。
  testImplementation("org.json:json:20240303")
- // Roborazzi 1.82.0：Compose 界面在电脑 JVM 里截图，
+ // Roborazzi 1.59.0（1.82 metadata2.3 与 Kotlin2.1 不兼容，降版）：Compose 界面在电脑 JVM 里截图，
  // record/compare/verify 三任务由插件生成；参考图只落 build
  // 目录由 CI artifact 带回，本仓推送通道只收文本不存 PNG 金图，
  // 有金图前不把 verify 设成硬门（见 docs/roborazzi.md）。
- testImplementation("org.robolectric:robolectric:4.18.1")
- testImplementation("io.github.takahirom.roborazzi:roborazzi:1.82.0")
- testImplementation("io.github.takahirom.roborazzi:roborazzi-compose:1.82.0")
+ testImplementation("org.robolectric:robolectric:4.14.1")
+ testImplementation("io.github.takahirom.roborazzi:roborazzi:1.59.0")
+ testImplementation("io.github.takahirom.roborazzi:roborazzi-compose:1.59.0")
  testImplementation("androidx.compose.ui:ui-test-junit4")
 }
