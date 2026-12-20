@@ -365,14 +365,21 @@ object DirectRouter {
                 .containsMatchIn(s) ||
                 Regex("(分钟|小时|半小时|一刻钟)后").containsMatchIn(s)))
             out += "set_reminder"
-        // 电脑动作句：句首带电脑/把…电脑/锁屏电脑/给电脑…
-        if (s.startsWith("电脑") || s.startsWith("在电脑") ||
-            s.startsWith("给电脑") || s.startsWith("锁屏电脑") ||
-            s.startsWith("结束电脑") || s.startsWith("删除电脑") ||
+        // 电脑动作句：句首附近带电脑（电脑下载/取电脑文件/
+        // 启动电脑服务/同步记忆到电脑/让电脑说话…）。候选按
+        // PcControlTools 注册顺序全列，新入口（下载/传输/网络/
+        // 服务/界面/浏览器/语音/同步）排在状态/剪贴板/快捷控制
+        // 前，否则句首优先会让旧工具抢走（测网络被状态抢、
+        // 剪贴板图片被剪贴板抢、截屏翻译被截屏抢、重启服务
+        // 被重启电脑抢，PcExtraToolsTest 4 方法失败根因）。
+        if ("电脑" in s.take(14) ||
             (s.startsWith("把") && "电脑" in s.take(30)))
             out += listOf("pc_type_text", "pc_key", "pc_mouse",
                 "pc_window_list", "pc_processes", "pc_kill_process",
                 "pc_delete_file", "pc_files", "pc_file_ops",
+                "pc_help", "pc_file_transfer", "pc_download",
+                "pc_net", "pc_service", "pc_ui", "pc_browser",
+                "pc_voice", "pc_sync",
                 "pc_status", "pc_clipboard", "pc_control")
         for ((phrase, nameEn) in HEAD_TOOLS) {
             if (s.startsWith(phrase)) { out += nameEn; break }

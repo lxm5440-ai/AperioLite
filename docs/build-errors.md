@@ -265,3 +265,7 @@
 ## v0.53.156 单测编译失败（2026-12-21）
 - MuseShellLogicTest 引用已删 MuseShellLogic 9 处；本地 UI 清理已删该测试，远程残留须 delete_file 删除，快照推送不删文件。
 - Roborazzi 1.82 Kotlin metadata 2.3 与 Kotlin 2.1.21 不兼容；降 Roborazzi 1.59.0、Robolectric 4.14.1。教训：测试依赖升级先核 metadata 与编译器版本。
+
+## v0.53.157 Build127 单测 4 失败（2026-12-21）
+- PcExtraToolsTest 4 方法失败（downloadAndTransfer/netAndService/voiceAndSync/questionsDoNotTrigger），338 个中 4 个。根因实现回归非测试过期：DirectRouter.headCandidates 电脑候选名单漏新工具（pc_help/file_transfer/download/net/service/ui/browser/voice/sync），句首优先让 pc_status/pc_clipboard/pc_control 抢路由；且触发条件只认句首「电脑」，取电脑文件/启动电脑服务/同步记忆到电脑等不进候选，SAFE 工具扫描抢先。修复：候选按 PcControlTools 注册顺序全列、句首 14 字内带「电脑」即进候选；PcHelpTool「怎么用」只认整句问电脑本身，「电脑下载怎么用」不直达。
+- 教训：新增直达工具必须同步 DirectRouter 句首候选名单，名单与注册顺序一致；同类名单（READ_ONLY_MODEL_TOOLS）混合读写工具不整表放行。

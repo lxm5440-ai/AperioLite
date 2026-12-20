@@ -1008,8 +1008,13 @@ private class PcHelpTool : PcToolBase(
         return when {
             listOf("能力清单", "支持什么", "有哪些能力").any { it in s } ->
                 PcCmd("capabilities", "", "看电脑能力清单")
-            listOf("帮助", "能做什么", "命令列表", "有什么命令",
-                "怎么用").any { it in s } ->
+            // 「怎么用」只认整句问电脑本身：「电脑下载怎么用」
+            // 是问具体功能，不直达帮助，落回模型答（同类问法
+            // 「电脑服务怎么用」一样不抢）
+            listOf("帮助", "能做什么", "命令列表", "有什么命令")
+                .any { it in s } ||
+                s.trimEnd('。', '？', '?', '！', '!') in
+                listOf("电脑怎么用", "电脑版怎么用") ->
                 PcCmd("help", "", "看电脑命令帮助")
             else -> null
         }
