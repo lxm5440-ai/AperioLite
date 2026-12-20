@@ -548,10 +548,34 @@ object MuseRelay {
      * 最多试 5 次。合并结果和云端一样就不重复上传，空闲自动同步
      * 不再每 30 秒刷一个提交、也不制造冲突。后台线程调用。
      */
-    fun sync(store: Store): Pair<Boolean, String> =
-        locked { syncLocked(store) }
+    fun sync(store: Store, fresh: Boolean = false):
+            Pair<Boolean, String> =
+        locked { syncLocked(store, fresh) }
 
-    private fun syncLocked(store: Store): Pair<Boolean, String> {
+    /**
+     * 回执直推：执行完本地队列已是最新，不再 GET 拉一遍合并，
+     * 用缓存 sha 直接 PUT；冲突/失败回退完整 sync 重拉合并。
+     * 省一轮拉取（直控五段压缩，2026-12-21）。
+     */
+    fun pushLocal(store: Store): Pair<Boolean, String> = locked {
+        if (!hasPairing(store)) return@locked false to "还没连接 Muse"
+        try {
+            val t = museTransport(store, QUEUE_FILE, uploadOnly = true)
+            val out = t.upload(
+                encrypt(store.museRelaySecret,
+                    store.loadNodeInbox().toString()))
+            if (out.error == null) {
+                store.museRelayLastSync = System.currentTimeMillis()
+                true to "回执已直推"
+            } else syncLocked(store, fresh = true)
+        } catch (_: Exception) {
+            syncLocked(store, fresh = true)
+        }
+    }
+
+    private fun syncLocked(store: Store,
+                           fresh: Boolean = false):
+            Pair<Boolean, String> {
         if (!hasPairing(store)) {
             return false to "还没连接 Muse：先在设备空间粘贴配对码连接一次"
         }
@@ -559,7 +583,7 @@ object MuseRelay {
         var lastErr = "中转同步失败：检查网络后重试，还不行就重新粘贴配对码连接"
         for (attempt in 1..MAX_ATTEMPTS) {
             try {
-                val transport = museTransport(store, QUEUE_FILE)
+                val transport = museTransport(store, QUEUE_FILE, fresh = fresh)
                 val remoteText = transport.remote
                 val localNow = store.loadNodeInbox()
                 val syncFp = sha256Hex(secret) + ":" +
@@ -790,11 +814,14 @@ object MuseRelay {
     }
 
     /** Muse 中转文件通道：扫码带回的地址优先，其次仓库中转（扫码凭据/已填令牌）。 */
-    private fun museTransport(store: Store, fileName: String): Transport =
+    private fun museTransport(store: Store, fileName: String,
+                              fresh: Boolean = false,
+                              uploadOnly: Boolean = false): Transport =
         if (HostGuard.isHttpsUrl(store.museRelayEndpoint)) {
-            endpointTransport(store, fileName)
+            endpointTransport(store, fileName, fresh, uploadOnly)
         } else {
-            githubTransport(store, fileName, useScannedCreds = true)
+            githubTransport(store, fileName, useScannedCreds = true,
+                fresh = fresh, uploadOnly = uploadOnly)
         }
 
     /**
@@ -808,8 +835,9 @@ object MuseRelay {
      * 中转地址通道：GET 取文件（404/空 = 还没有），PUT 写文件覆盖。
      * 地址本身是连接码带回的访问凭据；队列加密密钥不随请求发出。
      */
-    private fun endpointTransport(store: Store,
-                                  fileName: String): Transport {
+    private fun endpointTransport(store: Store, fileName: String,
+                                  fresh: Boolean = false,
+                                  uploadOnly: Boolean = false): Transport {
         val base = store.museRelayEndpoint.trim()
         val sep = if (base.contains("?")) "&" else "?"
         val url = base + sep + "file=" + URLEncoder.encode(fileName, "UTF-8")
@@ -825,8 +853,10 @@ object MuseRelay {
             store.museRelayQueue)
         val cached = remoteCache[cacheKey]
         var unchanged = false
-        val remote = http.newCall(
-            conditionalHeaders(req(), cached).get().build()
+        // fresh=热档防缓存：不带条件头直拉，防中间缓存回旧队列
+        val remote = if (uploadOnly) cached?.body else http.newCall(
+            (if (fresh) req() else conditionalHeaders(req(), cached))
+                .get().build()
         ).execute().use { r ->
             when {
                 r.code == 304 && cached != null -> {
@@ -866,7 +896,8 @@ object MuseRelay {
     }
 
     private fun githubTransport(
-        store: Store, fileName: String, useScannedCreds: Boolean
+        store: Store, fileName: String, useScannedCreds: Boolean,
+        fresh: Boolean = false, uploadOnly: Boolean = false
     ): Transport {
         // Muse 通道优先用扫码带回的凭据；没有才用用户已填令牌兜底
         val scannedToken = if (useScannedCreds) store.museRelayToken else ""
@@ -896,8 +927,33 @@ object MuseRelay {
         val cached = remoteCache[cacheKey]
         var sha: String? = cached?.sha
         var unchanged = false
+        if (uploadOnly) {
+            // 回执直推：跳过 GET，用缓存 sha 直接 PUT（见 pushLocal）
+            return Transport(cached?.body, upload = { body ->
+                val payloadObj = JSONObject()
+                    .put("message", "Aperio relay")
+                    .put("content", Base64.encodeToString(
+                        body.toByteArray(Charsets.UTF_8),
+                        Base64.NO_WRAP))
+                sha?.let { payloadObj.put("sha", it) }
+                val put = http.newCall(req()
+                    .put(payloadObj.toString().toRequestBody(
+                        "application/json".toMediaType()))
+                    .build()).execute()
+                put.use {
+                    when {
+                        it.isSuccessful -> UploadOutcome(null)
+                        it.code == 409 || it.code == 422 ->
+                            UploadOutcome("冲突", conflict = true)
+                        else -> UploadOutcome("上传失败（" +
+                            it.code + "）")
+                    }
+                }
+            })
+        }
         val get = http.newCall(
-            conditionalHeaders(req(), cached).build()).execute()
+            (if (fresh) req() else conditionalHeaders(req(), cached))
+                .build()).execute()
         val remote = get.use {
             when {
                 it.code == 304 && cached != null -> {

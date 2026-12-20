@@ -86,12 +86,18 @@ object ApCommand {
                 }.getOrDefault(false)
                 if (paired) {
                     val result = runCatching {
-                        val (ok, msg) = MuseRelay.sync(store)
+                        // 热档/前台防缓存直拉，冷档条件请求省流量
+                        val hot = foreground ||
+                            System.currentTimeMillis() -
+                                lastActivityAt <
+                                RelayPollSchedule.HOT_WINDOW_MS
+                        val (ok, msg) = MuseRelay.sync(store, fresh = hot)
                         if (!ok) store.museRelayStatus = msg
                         if (ok) {
                             handled = processPending(appCtx, store)
                             if (handled > 0) {
-                                MuseRelay.sync(store)
+                                // 回执直推免二次拉取，冲突自动回退
+                                MuseRelay.pushLocal(store)
                                 publishWake(store, RelayWake.KIND_RECEIPT)
                             }
                         }

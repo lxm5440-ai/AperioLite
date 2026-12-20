@@ -206,13 +206,13 @@ class Batch1GuardTest {
 
     @Test fun relayPollSchedule() {
         // 双档自适应：待执行 1 秒；热档（前台/指令后 5 分钟内）3 秒
-        assertEquals(3_000L, RelayPollSchedule.nextDelayMs(
+        assertEquals(1_000L, RelayPollSchedule.nextDelayMs(
             true, false, 999_999, 9, 0))
         assertEquals(1_000L, RelayPollSchedule.nextDelayMs(
             false, true, 999_999, 9, 0))
-        assertEquals(3_000L, RelayPollSchedule.nextDelayMs(
+        assertEquals(1_000L, RelayPollSchedule.nextDelayMs(
             false, false, 5_000, 9, 0))
-        assertEquals(3_000L, RelayPollSchedule.nextDelayMs(
+        assertEquals(1_000L, RelayPollSchedule.nextDelayMs(
             false, false, 299_999, 9, 0))
         // 冷档：超过 5 分钟没动静 15→30 秒封顶
         assertEquals(15_000L, RelayPollSchedule.nextDelayMs(

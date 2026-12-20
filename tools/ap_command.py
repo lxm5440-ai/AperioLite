@@ -43,6 +43,12 @@ QUEUE_FILE = "ap2-muse-queue.enc"
 TERMINAL = ("已执行", "执行失败", "需确认", "已拒绝", "已过期")
 PAIRING = os.path.expanduser("~/.config/ap2-relay/pairing.json")
 GITHUB = "/opt/hatch/bin/github"
+# 本地队列缓存：send 时 10 分钟内免拉取直接合并推送，省一轮
+# 子进程（直连 GitHub 接口需令牌，配对信息无令牌、不可提取
+# 连接器凭据，故保留子进程但减调用次数）。AP 侧合并以本地
+# 收件箱为准，被覆盖的回执下轮同步会重新上传，不丢。
+CACHE = os.path.expanduser("~/.config/ap2-relay/queue-cache.json")
+TIMING = {}
 
 
 def load_pairing():
@@ -114,6 +120,25 @@ def encrypt(secret, plain):
     })
 
 
+def _cache_load():
+    try:
+        with open(CACHE) as f:
+            c = json.load(f)
+        if time.time() - c.get("at", 0) < 600:
+            return c["queue"]
+    except Exception:
+        pass
+    return None
+
+
+def _cache_save(queue):
+    try:
+        with open(CACHE, "w") as f:
+            json.dump({"at": time.time(), "queue": queue}, f)
+    except Exception:
+        pass
+
+
 def fetch_queue(owner, repo, secret):
     out = subprocess.check_output(
         [GITHUB, "call-read-tool", "--name", "get_file_contents",
@@ -122,7 +147,9 @@ def fetch_queue(owner, repo, secret):
         text=True)
     data = json.loads(out)
     text = data["result"]["content"][1]["resource"]["text"]
-    return json.loads(decrypt(secret, text))
+    queue = json.loads(decrypt(secret, text))
+    _cache_save(queue)
+    return queue
 
 
 def push_queue(owner, repo, secret, queue):
@@ -160,13 +187,18 @@ def send(commands, ttl_ms=10 * 60_000):
         task["commands"] = commands
         task["text"] = "直控指令：批量 %d 件" % len(commands)
     last_err = None
-    for _ in range(3):
+    TIMING["t0_send"] = time.time()
+    for attempt in range(3):
         try:
-            queue = fetch_queue(owner, repo, secret)
+            queue = _cache_load() if attempt == 0 else None
+            if queue is None:
+                queue = fetch_queue(owner, repo, secret)
             if any(t.get("id") == cmd_id for t in queue):
                 return cmd_id
             queue.append(task)
             push_queue(owner, repo, secret, queue)
+            _cache_save(queue)
+            TIMING["t1_pushed"] = time.time()
             publish_wake(secret, "cmd")
             return cmd_id
         except subprocess.CalledProcessError as e:
@@ -212,17 +244,41 @@ def wait_receipt(cmd_id, timeout_s, initial_delay_s=0.0):
             queue = fetch_queue(owner, repo, secret)
             for t in queue:
                 if t.get("id") == cmd_id and t.get("status") in TERMINAL:
+                    _print_timing(t)
                     print(t.get("result", ""))
                     print(json.dumps(t.get("receipts", []),
                                      ensure_ascii=False, indent=2))
                     return 0 if t.get("status") == "已执行" else 1
         except Exception:
             pass  # 单次拉取抖动不打断等待，继续等回执
-        woke.wait(timeout=min(1.0, max(0.1, deadline - time.time())))
+        woke.wait(timeout=min(0.2, max(0.05, deadline - time.time())))
         woke.clear()
     print("等了 %d 秒没等到回执：AP 可能没开/没网，指令过期后不会执行；"
           "不要重发同一条，用 wait %s 继续等回执" % (timeout_s, cmd_id))
     return 2
+
+
+def _print_timing(t):
+    """五点时间戳：发出/推完/AP收到/AP办完/回执到手。"""
+    now = time.time()
+    t0 = TIMING.get("t0_send")
+    t1 = TIMING.get("t1_pushed")
+    at = t.get("at", 0) / 1000
+    recv = t.get("receivedAt", 0) / 1000
+    fin = t.get("finishedAt", 0) / 1000
+    parts = []
+    if t0 and t1:
+        parts.append("推送%.1fs" % (t1 - t0))
+    if t1 and recv:
+        parts.append("送达%.1fs" % (recv - t1))
+    if recv and fin:
+        parts.append("执行%.1fs" % (fin - recv))
+    if fin:
+        parts.append("回执%.1fs" % (now - fin))
+    if t0:
+        parts.append("总%.1fs" % (now - t0))
+    if parts:
+        print("耗时：" + " / ".join(parts))
 
 
 def main():
@@ -244,14 +300,14 @@ def main():
     if a.cmd == "send":
         cmd_id = send([{"tool": a.tool, "args": json.loads(a.args)}])
         print("指令已发：" + cmd_id)
-        return wait_receipt(cmd_id, a.wait, initial_delay_s=1.5) if a.wait > 0 else 0
+        return wait_receipt(cmd_id, a.wait, initial_delay_s=0.8) if a.wait > 0 else 0
     if a.cmd == "batch":
         commands = json.loads(a.commands)
         if not 1 <= len(commands) <= 8:
             sys.exit("批量指令 1-8 件")
         cmd_id = send(commands)
         print("指令已发：" + cmd_id)
-        return wait_receipt(cmd_id, a.wait, initial_delay_s=1.5) if a.wait > 0 else 0
+        return wait_receipt(cmd_id, a.wait, initial_delay_s=0.8) if a.wait > 0 else 0
     if a.cmd == "wait":
         return wait_receipt(a.id, a.wait)
     if a.cmd == "list":

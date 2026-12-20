@@ -6,7 +6,7 @@ package com.xlm.aperiolite.core
  * 不碰网络/存储：调用方把状态喂进来，按返回节奏睡/探活/落盘。
  *
  * 节奏原则（双档自适应，2026-12-21 用户采纳）：热档——前台
- * 或收到/执行指令后 5 分钟内约 3 秒一轮，连续直控跟得上；
+ * 或收到/执行指令后 5 分钟内约 1 秒一轮（防缓存直拉），连续直控跟得上；
  * 冷档——超过 5 分钟没动静退到 15→30 秒省电省配额；已知有
  * 待执行指令仍 1 秒一轮尽快办。断线指数退避封顶 60 秒。
  * 轮询本身是 ETag/Last-Modified 条件请求（MuseRelay 缓存，
@@ -16,7 +16,7 @@ package com.xlm.aperiolite.core
  */
 object RelayPollSchedule {
     const val ACTIVE_MS = 1_000L
-    const val HOT_MS = 3_000L
+    const val HOT_MS = 1_000L
     const val HOT_WINDOW_MS = 5 * 60_000L
     // 兼容旧名：热档窗口（原 60 秒，2026-12-21 拉长到 5 分钟）
     const val RECENT_WINDOW_MS = HOT_WINDOW_MS
