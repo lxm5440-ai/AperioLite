@@ -1,0 +1,15 @@
+{
+  "versionName": "0.53.157",
+  "versionCode": 232,
+  "apkUrl": "https://github.com/lxm5440-ai/AperioLite/releases/download/v0.53.157/AP2-v0.53.157-signed.apk",
+  "apkSize": 80953357,
+  "apkSha256": "3c97b26e5dff8195831f667384312d428c387e42f00f2595052c3b3935ff77ba",
+  "patch": {
+    "fromVersionName": "0.53.155",
+    "fromVersionCode": 230,
+    "fromSha256": "8833fe6d10cb2a57c5fca59b133a92fbd3b705f14eb2a01891cd29fa4795f69b",
+    "url": "https://github.com/lxm5440-ai/AperioLite/releases/download/v0.53.157/ap2-230-to-232.patch",
+    "size": 2529004,
+    "sha256": "29c9732d464ce5d6622c4a32f1e974cd9a61649ca36d280d599ba9497c82d344"
+  }
+}
