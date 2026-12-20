@@ -36,6 +36,9 @@ except ModuleNotFoundError:
         os.execv(_venv, [_venv] + sys.argv)
     raise
 
+# Muse 侧出站策略已实测拦截 ntfy（403），唤醒默认关，避免同步
+# 白等；以后真有可达通道，AP2_WAKE=1 打开（发布仍走后台线程）。
+ENABLE_WAKE = os.environ.get("AP2_WAKE", "0") == "1"
 QUEUE_FILE = "ap2-muse-queue.enc"
 TERMINAL = ("已执行", "执行失败", "需确认", "已拒绝", "已过期")
 PAIRING = os.path.expanduser("~/.config/ap2-relay/pairing.json")
@@ -64,7 +67,18 @@ def wake_topic(secret, kind):
 
 
 def publish_wake(secret, kind="cmd"):
-    """发唤醒信号叫 AP 立刻拉队列；失败静默，轮询兜底。"""
+    """发唤醒信号叫 AP 立刻拉队列；失败静默，轮询兜底。
+    默认关（见 ENABLE_WAKE）；打开时也只在后台线程发，
+    网络丢包挂起不拖慢 send 主流程。"""
+    if not ENABLE_WAKE:
+        return False
+    threading.Thread(
+        target=_publish_wake_sync, args=(secret, kind),
+        daemon=True).start()
+    return True
+
+
+def _publish_wake_sync(secret, kind="cmd"):
     try:
         req = urllib.request.Request(
             "https://ntfy.sh/" + wake_topic(secret, kind),
@@ -161,11 +175,13 @@ def send(commands, ttl_ms=10 * 60_000):
     sys.exit("指令没发出去（中转推送失败）：%s" % last_err)
 
 
-def wait_receipt(cmd_id, timeout_s):
+def wait_receipt(cmd_id, timeout_s, initial_delay_s=0.0):
     owner, repo, secret = load_pairing()
     deadline = time.time() + timeout_s
     # 长连接等回执唤醒：AP 同步回执后发信号，这里立刻醒来读；
-    # 订阅失败/没信号则 5 秒轮询兜底，不比旧版慢
+    # 订阅失败/没信号则 1 秒轮询兜底（2026-12-21 双档压轮询）。
+    # 幂等兜底：等不到回执只报超时，绝不重发同一指令——
+    # AP 侧 ExecutedLedger 防重执行，重发只会制造假成功/重复办
     woke = threading.Event()
 
     def listen():
@@ -184,19 +200,28 @@ def wait_receipt(cmd_id, timeout_s):
         except Exception:
             pass
 
-    threading.Thread(target=listen, daemon=True).start()
-    while time.time() < deadline:
-        queue = fetch_queue(owner, repo, secret)
-        for t in queue:
-            if t.get("id") == cmd_id and t.get("status") in TERMINAL:
-                print(t.get("result", ""))
-                print(json.dumps(t.get("receipts", []),
-                                 ensure_ascii=False, indent=2))
-                return 0 if t.get("status") == "已执行" else 1
-        woke.wait(timeout=min(5, max(0.1, deadline - time.time())))
+    if ENABLE_WAKE:
+        threading.Thread(target=listen, daemon=True).start()
+    if initial_delay_s > 0:
+        # 刚推完队列 AP 多半还没轮询到，先等一小会儿，
+        # 不白烧一轮 2-4 秒的仓库拉取
+        woke.wait(timeout=min(initial_delay_s, timeout_s))
         woke.clear()
-    print("等了 %d 秒没等到回执：AP 可能没开/没网，指令过期后不会执行"
-          % timeout_s)
+    while time.time() < deadline:
+        try:
+            queue = fetch_queue(owner, repo, secret)
+            for t in queue:
+                if t.get("id") == cmd_id and t.get("status") in TERMINAL:
+                    print(t.get("result", ""))
+                    print(json.dumps(t.get("receipts", []),
+                                     ensure_ascii=False, indent=2))
+                    return 0 if t.get("status") == "已执行" else 1
+        except Exception:
+            pass  # 单次拉取抖动不打断等待，继续等回执
+        woke.wait(timeout=min(1.0, max(0.1, deadline - time.time())))
+        woke.clear()
+    print("等了 %d 秒没等到回执：AP 可能没开/没网，指令过期后不会执行；"
+          "不要重发同一条，用 wait %s 继续等回执" % (timeout_s, cmd_id))
     return 2
 
 
@@ -219,14 +244,14 @@ def main():
     if a.cmd == "send":
         cmd_id = send([{"tool": a.tool, "args": json.loads(a.args)}])
         print("指令已发：" + cmd_id)
-        return wait_receipt(cmd_id, a.wait) if a.wait > 0 else 0
+        return wait_receipt(cmd_id, a.wait, initial_delay_s=1.5) if a.wait > 0 else 0
     if a.cmd == "batch":
         commands = json.loads(a.commands)
         if not 1 <= len(commands) <= 8:
             sys.exit("批量指令 1-8 件")
         cmd_id = send(commands)
         print("指令已发：" + cmd_id)
-        return wait_receipt(cmd_id, a.wait) if a.wait > 0 else 0
+        return wait_receipt(cmd_id, a.wait, initial_delay_s=1.5) if a.wait > 0 else 0
     if a.cmd == "wait":
         return wait_receipt(a.id, a.wait)
     if a.cmd == "list":

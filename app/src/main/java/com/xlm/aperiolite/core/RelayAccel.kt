@@ -5,17 +5,24 @@ package com.xlm.aperiolite.core
  * 心跳是否到期、已执行指令账本裁剪、三态回执判定。
  * 不碰网络/存储：调用方把状态喂进来，按返回节奏睡/探活/落盘。
  *
- * 节奏原则：前台或刚执行完约 1 秒一轮（指令秒达），空闲逐步
- * 拉长到约 30 秒省电；断线指数退避封顶 60 秒，不狂打中转。
+ * 节奏原则（双档自适应，2026-12-21 用户采纳）：热档——前台
+ * 或收到/执行指令后 5 分钟内约 3 秒一轮，连续直控跟得上；
+ * 冷档——超过 5 分钟没动静退到 15→30 秒省电省配额；已知有
+ * 待执行指令仍 1 秒一轮尽快办。断线指数退避封顶 60 秒。
+ * 轮询本身是 ETag/Last-Modified 条件请求（MuseRelay 缓存，
+ * 304 不下载整包不解密），热档 3 秒的实际开销只是轻量探头。
  * 长连接推送（新外部服务）不在此档，见 docs/relay-accel.md
  * 待用户批准项。
  */
 object RelayPollSchedule {
     const val ACTIVE_MS = 1_000L
-    const val RECENT_WINDOW_MS = 60_000L
+    const val HOT_MS = 3_000L
+    const val HOT_WINDOW_MS = 5 * 60_000L
+    // 兼容旧名：热档窗口（原 60 秒，2026-12-21 拉长到 5 分钟）
+    const val RECENT_WINDOW_MS = HOT_WINDOW_MS
     const val MAX_IDLE_MS = 30_000L
     const val MAX_BACKOFF_MS = 60_000L
-    private val IDLE_RAMP = longArrayOf(2_000, 4_000, 8_000, 15_000, 30_000)
+    private val COLD_RAMP = longArrayOf(15_000, 30_000)
 
     /**
      * 下一轮睡多久。
@@ -34,12 +41,13 @@ object RelayPollSchedule {
             val shift = minOf(failStreak - 1, 5)
             return minOf(2_000L shl shift, MAX_BACKOFF_MS)
         }
-        if (pending || foreground ||
-            msSinceActivity in 0 until RECENT_WINDOW_MS) {
-            return ACTIVE_MS
+        if (pending) return ACTIVE_MS
+        if (foreground ||
+            msSinceActivity in 0 until HOT_WINDOW_MS) {
+            return HOT_MS
         }
-        val idx = idleStreak.coerceIn(0, IDLE_RAMP.lastIndex)
-        return IDLE_RAMP[idx]
+        val idx = idleStreak.coerceIn(0, COLD_RAMP.lastIndex)
+        return COLD_RAMP[idx]
     }
 
     /** 心跳探活间隔：前台 30 秒、后台 60 秒；探活=条件请求本身。 */

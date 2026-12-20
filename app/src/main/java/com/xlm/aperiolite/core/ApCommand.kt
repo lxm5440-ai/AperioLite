@@ -54,7 +54,7 @@ object ApCommand {
     @Volatile private var foreground = false
     @Volatile private var lastActivityAt = 0L
 
-    /** 界面层前台/后台告知（MainActivity onResume/onPause）：前台约 1 秒一轮。 */
+    /** 界面层前台/后台告知（MainActivity onResume/onPause）：前台热档约 3 秒一轮。 */
     fun setForeground(fg: Boolean) {
         foreground = fg
         if (fg) lastActivityAt = System.currentTimeMillis()
@@ -62,8 +62,9 @@ object ApCommand {
 
     /**
      * 后台常驻轮询（直通加速第一档）：自适应节奏见
-     * RelayPollSchedule——前台/刚执行完/有待执行约 1 秒一轮，
-     * 空闲逐步拉长到约 30 秒省电，断线指数退避封顶 60 秒。
+     * RelayPollSchedule 双档自适应——有待执行 1 秒一轮；热档
+     * （前台/收到或执行指令后 5 分钟内）约 3 秒一轮；冷档
+     * 15→30 秒省电省配额；断线指数退避封顶 60 秒。
      * 条件请求 304 不重复下载整包（MuseRelay 缓存），心跳探活
      * 就是这轮条件请求本身，成功时刻记 museRelayLastProbe；
      * 不单独上传心跳刷提交。没配对只睡不发请求。进程被杀就停，
@@ -110,17 +111,27 @@ object ApCommand {
                         }
                     }
                 }
+                val msSinceActivity =
+                    System.currentTimeMillis() - lastActivityAt
+                val cold = !foreground &&
+                    msSinceActivity >= RelayPollSchedule.HOT_WINDOW_MS
                 if (handled > 0 || pending) {
                     lastActivityAt = System.currentTimeMillis()
                     idleStreak = 0
-                } else {
-                    idleStreak++
+                } else if (!cold) {
+                    // 热档/前台期间不累加空闲轮数，否则热档一
+                    // 过期 idleStreak 已 ~100，冷档直接跳 30 秒、
+                    // 永远不经过 15 秒过渡档
+                    idleStreak = 0
                 }
                 val delayMs = if (!paired) 30_000L
                 else RelayPollSchedule.nextDelayMs(
                     foreground, pending,
                     System.currentTimeMillis() - lastActivityAt,
                     idleStreak, failStreak)
+                // 冷档第一轮先用 idleStreak=0 的 15 秒，算完
+                // 再累加，下一轮才进 30 秒（3→15→30 过渡）
+                if (cold && handled == 0 && !pending) idleStreak++
                 try {
                     // 分片睡：长连接唤醒一到立刻醒来拉队列，
                     // 不等满轮询间隔；唤醒失败则原节奏轮询兜底
@@ -225,8 +236,22 @@ object ApCommand {
         }
     }
 
-    /** 发唤醒信号（回执已同步，叫 Muse 侧立刻来读）。失败静默，轮询兜底。 */
+    /**
+     * 发唤醒信号（回执已同步，叫 Muse 侧立刻来读）。失败静默，
+     * 轮询兜底。异步守护线程发：ntfy/Clash 抖动超时（各 10 秒）
+     * 不阻塞 ap-command-poll 轮询线程拖慢下一条指令。
+     */
     private fun publishWake(store: Store, kind: String) {
+        Thread {
+            publishWakeSync(store, kind)
+        }.apply {
+            name = "ap-command-wake-publish"
+            isDaemon = true
+            start()
+        }
+    }
+
+    private fun publishWakeSync(store: Store, kind: String) {
         runCatching {
             val secret = store.museRelaySecret
             if (secret.length < 12) return
