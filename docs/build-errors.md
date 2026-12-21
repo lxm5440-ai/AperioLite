@@ -401,3 +401,22 @@
   @Composable 类型声明与注释，无其他误放。
 - 教训：给 AppState 加状态时 effect 一律去
   initLaunchersAndEffects，类里只放状态和普通函数。
+
+## 2026-12-21 视频横屏黑边/平面动漫（v0.53.167）
+- 现象：生成视频横屏带黑边、平面动漫非 3D 国漫，用户
+  「质量太差」「是不是工具的问题」。
+- 根因：MediaGen 智谱分支只给 cogvideox-2/3 传 size，
+  flash 免费档只靠提示词写「竖屏9:16」；风格词全靠用户
+  写，工具不补；无先图后视频，脸定不住。
+- 修复：flash 也真传 size=720x1280（默认竖屏，横/方
+  明说才改）+quality/fps/duration/watermark_enabled=false，
+  去参重试只去点名参数保 size；人物/漫剧自动补 3D 国漫
+  漫剧风词（真人/写实明说才走写实，非人物不强塞）；
+  人物默认先图后视频（定型图 base64 image_url，失败退
+  文生并明说，可说「不要先图」关）；prompt 限 512 字
+  截场景保风格；成品回报实际尺寸竖/横明说。
+- 同类扫：OpenAI 视频默认竖屏 size、方舟默认 --ratio
+  9:16、生图提示词同补风格+竖版。
+- 回归锁：AuditToolsFixTest.videoToolOptimization。
+- 未验证：真机 0；flash 图生视频主体锁定外部实测弱，
+  先图主要定风格/构图，不承诺锁脸。

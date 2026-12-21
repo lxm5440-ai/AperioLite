@@ -374,4 +374,31 @@ class AuditToolsFixTest {
         assertEquals("pc_status", routed("电脑在线吗"))
         assertEquals("pc_control", routed("锁屏电脑"))
     }
+
+    @Test fun videoToolOptimization() {
+        // v0.53.167：默认竖屏真传参、3D国漫自动补词、先图后视频
+        assertEquals("720x1280",
+            com.xlm.aperiolite.core.MediaGen.videoSize("国风美女回眸"))
+        assertEquals("1280x720",
+            com.xlm.aperiolite.core.MediaGen.videoSize("横屏海边"))
+        val e = com.xlm.aperiolite.core.MediaGen
+            .enhancePrompt("国风美女桃花树下回眸", true)
+        assertTrue("3D国漫漫剧风" in e && "精致五官" in e)
+        assertTrue("竖屏9:16" in e && "无黑边" in e)
+        val real = com.xlm.aperiolite.core.MediaGen
+            .enhancePrompt("真人美女回眸", true)
+        assertTrue("3D国漫" !in real)
+        val land = com.xlm.aperiolite.core.MediaGen
+            .enhancePrompt("海边日落", true)
+        assertTrue("3D国漫" !in land)
+        assertTrue(com.xlm.aperiolite.core.MediaGen
+            .wantsImageFirst("国风美女视频"))
+        assertTrue(!com.xlm.aperiolite.core.MediaGen
+            .wantsImageFirst("不要先图，国风美女视频"))
+        assertTrue(!com.xlm.aperiolite.core.MediaGen
+            .wantsImageFirst("海边日落视频"))
+        val long = com.xlm.aperiolite.core.MediaGen
+            .enhancePrompt("国风美女" + "桃花".repeat(400), true)
+        assertTrue(long.length <= 512 && "3D国漫" in long)
+    }
 }

@@ -171,6 +171,79 @@ object MediaGen {
         Regex("(\\d{1,2})\\s*秒").find(prompt)
             ?.groupValues?.get(1)?.toIntOrNull()?.coerceIn(1, 60)
 
+    // ---- 提示词优化（v0.53.167）：默认 3D 国漫漫剧风 ----
+    // 用户实测：只写「国风美女」出平面动漫/横屏黑边。工具自动
+    // 补风格词+真传 size 参数，不靠用户一板一眼写全。
+    private val MANJU_STYLE = "3D国漫漫剧风，虚幻引擎渲染，大眼睛长睫毛，" +
+        "精致五官，皮肤白皙有光泽，头发丝缕分明，电影光影，" +
+        "面部稳定不变形，五官不漂移，镜头稳定，高清细节"
+    private val REAL_STYLE = "写实高清，面部稳定不变形，五官不漂移，" +
+        "镜头稳定，电影光影，细节丰富"
+    private val CHARACTER_WORDS = listOf("美女", "少女", "女孩", "女子",
+        "姑娘", "女主", "人物", "角色", "汉服", "古风", "国风", "仙女",
+        "公主", "姐姐", "妹妹", "她")
+    private val MANJU_WORDS = listOf("国漫", "漫剧", "漫画", "动漫",
+        "二次元", "3d", "3D")
+    private val REAL_WORDS = listOf("真人", "写实", "实拍", "照片级",
+        "真人风", "不要漫画", "不要动漫", "不要国漫")
+
+    fun wantsRealStyle(prompt: String): Boolean =
+        REAL_WORDS.any { it in prompt }
+
+    fun isCharacterPrompt(prompt: String): Boolean =
+        CHARACTER_WORDS.any { it in prompt } ||
+            MANJU_WORDS.any { it in prompt }
+
+    /** 先图后视频：人物/漫剧默认开（脸先定型再动），可明说关。 */
+    fun wantsImageFirst(prompt: String): Boolean {
+        if (listOf("不要先图", "不用先图", "直接文生", "文生视频",
+                "不要图生", "不用图片").any { it in prompt }) return false
+        if (listOf("先图后视频", "先生成图片再", "图生视频",
+                "先出图").any { it in prompt }) return true
+        return isCharacterPrompt(prompt)
+    }
+
+    /**
+     * 优化生成提示词：剥模式词、自动补风格、限长。
+     * 人物默认 3D 国漫漫剧风；明说真人/写实才走写实；
+     * 风景/动物等非人物只补高清稳定词，不强塞漫剧风。
+     * 智谱视频 prompt 上限 512 字，超了截场景保风格尾巴。
+     */
+    fun enhancePrompt(prompt: String, video: Boolean): String {
+        var scene = prompt.trim()
+        listOf("先图后视频", "先生成图片再生成视频", "图生视频",
+            "先出图再做视频", "不要先图", "不用先图")
+            .forEach { scene = scene.replace(it, "") }
+        scene = scene.trim('，', ',', ' ', '：', ':')
+        val style = when {
+            wantsRealStyle(scene) ->
+                if ("面部稳定" in scene) "" else REAL_STYLE
+            isCharacterPrompt(scene) ->
+                if ("3D国漫" in scene && "精致五官" in scene) ""
+                else MANJU_STYLE
+            else -> if ("高清" in scene) "" else "高清细节，画面稳定"
+        }
+        val aspectWord = when (aspectOf(scene)) {
+            Aspect.LANDSCAPE -> "横屏16:9"
+            Aspect.SQUARE -> "方形1:1"
+            else -> if (video) "竖屏9:16，满屏无黑边" else "竖版9:16"
+        }
+        val suffix = listOf(style, aspectWord)
+            .filter { it.isNotBlank() }.joinToString("，")
+        val full = if (suffix.isBlank()) scene else "$scene，$suffix"
+        val cap = if (video) 512 else 1000
+        if (full.length <= cap) return full
+        val keep = (cap - suffix.length - 1).coerceAtLeast(50)
+        return scene.take(keep) + "，" + suffix
+    }
+
+    /** 视频尺寸：默认竖屏 720x1280（真传参，不只写提示词）。 */
+    fun videoSize(prompt: String): String = when (aspectOf(prompt)) {
+        Aspect.LANDSCAPE -> "1280x720"
+        Aspect.SQUARE -> "1024x1024"
+        else -> "720x1280"
+    }
+
     private fun aspectText(prompt: String, video: Boolean): String {
         val a = aspectOf(prompt)
         val d = if (video) durationOf(prompt) else null
@@ -336,9 +409,12 @@ object MediaGen {
         val route = pickRoute(store, video)
             ?: return Outcome(false, noRouteText(video))
         val trimmed = prompt.trim()
-        val cleanPrompt = trimmed.take(2000)
+        // 工具自动优化：补 3D 国漫风格词/竖屏词/限长，
+        // 用户不用一板一眼写全（v0.53.167）
+        val cleanPrompt = enhancePrompt(trimmed, video)
         val outcome = try {
-            if (video) generateVideo(ctx, route, cleanPrompt)
+            if (video) generateVideo(ctx, route, cleanPrompt,
+                imageFirst = wantsImageFirst(trimmed))
             else generateImage(ctx, route, cleanPrompt)
         } catch (_: SubmitUnknown) {
             if (aborted()) stoppedOutcome(video)
@@ -718,6 +794,30 @@ object MediaGen {
         }
     }
 
+    /** 成品实际尺寸文案：竖屏/横屏明说，不假装竖屏成功。 */
+    private fun videoDims(file: File): String {
+        val r = android.media.MediaMetadataRetriever()
+        return try {
+            r.setDataSource(file.absolutePath)
+            val w = r.extractMetadata(android.media
+                .MediaMetadataRetriever.METADATA_KEY_VIDEO_WIDTH)
+                ?.toIntOrNull() ?: 0
+            val h = r.extractMetadata(android.media
+                .MediaMetadataRetriever.METADATA_KEY_VIDEO_HEIGHT)
+                ?.toIntOrNull() ?: 0
+            val rot = r.extractMetadata(android.media
+                .MediaMetadataRetriever
+                .METADATA_KEY_VIDEO_ROTATION)?.toIntOrNull() ?: 0
+            if (w <= 0 || h <= 0) "" else {
+                val pw = if (rot == 90 || rot == 270) h else w
+                val ph = if (rot == 90 || rot == 270) w else h
+                "${pw}x$ph " + if (ph > pw) "竖屏" else "横屏"
+            }
+        } catch (_: Exception) { "" } finally {
+            runCatching { r.release() }
+        }
+    }
+
     // ---- 视频：提交任务 + 轮询（任务号持久化，可停可续） ----
 
     private data class PendingVideo(
@@ -854,10 +954,61 @@ object MediaGen {
         return outcome
     }
 
+    /** 读相册定型图转 base64（≤5MB，超了压缩成 JPEG）。 */
+    private fun readImageB64(ctx: Context, uri: String): String? =
+        runCatching {
+            val bytes = ctx.contentResolver
+                .openInputStream(android.net.Uri.parse(uri))
+                ?.use { it.readBytes() } ?: return null
+            if (bytes.isEmpty()) return null
+            val out = if (bytes.size <= 4_500_000) bytes else {
+                val bmp = android.graphics.BitmapFactory
+                    .decodeByteArray(bytes, 0, bytes.size)
+                    ?: return null
+                val scaled = if (bmp.width > 1080)
+                    android.graphics.Bitmap.createScaledBitmap(bmp,
+                        1080, bmp.height * 1080 / bmp.width, true)
+                    else bmp
+                val bos = java.io.ByteArrayOutputStream()
+                scaled.compress(android.graphics.Bitmap
+                    .CompressFormat.JPEG, 85, bos)
+                bos.toByteArray()
+            }
+            "data:image/jpeg;base64," + android.util.Base64
+                .encodeToString(out, android.util.Base64.NO_WRAP)
+        }.getOrNull()
+
     private fun generateVideo(
-        ctx: Context, route: Route, prompt: String
+        ctx: Context, route: Route, prompt: String,
+        imageFirst: Boolean = false
     ): Outcome {
         if (route.nativeGemini) return generateVideoNative(ctx, route, prompt)
+        // 先图后视频：先出一张定型图（脸/衣服/风格先定住），
+        // 再图生视频。图失败不整单失败，退回文生视频并明说。
+        var firstFrameB64: String? = null
+        var imageFirstNote = ""
+        if (imageFirst && !HostGuard.isArk(normalizeModelBaseUrl(route.base)) &&
+            !HostGuard.isOpenAi(normalizeModelBaseUrl(route.base))) {
+            progress("先生成定型图（3D国漫风），再让它动起来…")
+            val imgRoute = pickRoute(Store(ctx), false)
+            if (imgRoute != null) {
+                val img = generateImage(ctx, imgRoute, prompt)
+                if (aborted()) return stoppedOutcome(true)
+                val uri = Regex("\\[生成图片：([^\\]]+)\\]")
+                    .find(img.text)?.groupValues?.get(1)
+                if (img.ok && uri != null) {
+                    firstFrameB64 = readImageB64(ctx, uri)
+                    if (firstFrameB64 == null)
+                        imageFirstNote = "（定型图读不出来，已退回文生视频）"
+                } else {
+                    imageFirstNote = "（定型图没生成，已退回文生视频）"
+                }
+            } else {
+                imageFirstNote = "（没有生图配置，已退回文生视频）"
+            }
+            if (firstFrameB64 != null)
+                progress("定型图好了，正在图生视频…")
+        }
         val base = normalizeModelBaseUrl(route.base)
         val aspect = aspectOf(prompt)
         val duration = durationOf(prompt)
@@ -869,10 +1020,10 @@ object MediaGen {
                 submitUrl = base + "/contents/generations/tasks"
                 // 方舟把版式/时长写在文本参数里
                 var text = prompt
-                if (aspect != null) text += " --ratio " + when (aspect) {
-                    Aspect.PORTRAIT -> "9:16"
+                text += " --ratio " + when (aspect) {
                     Aspect.LANDSCAPE -> "16:9"
                     Aspect.SQUARE -> "1:1"
+                    else -> "9:16"
                 }
                 if (duration != null)
                     text += " --duration " + duration.coerceIn(2, 12)
@@ -884,13 +1035,8 @@ object MediaGen {
                 submitUrl = base + "/videos"
                 body = JSONObject().put("model", route.model)
                     .put("prompt", prompt)
-                if (aspect != null) {
-                    body.put("size", when (aspect) {
-                        Aspect.PORTRAIT -> "720x1280"
-                        Aspect.LANDSCAPE -> "1280x720"
-                        Aspect.SQUARE -> "1024x1024"
-                    }); optional += "size"
-                }
+                body.put("size", videoSize(prompt))
+                optional += "size"
                 if (duration != null) {
                     body.put("seconds", when {
                         duration <= 6 -> "4"
@@ -900,23 +1046,24 @@ object MediaGen {
                 }
             }
             else -> {
-                // 智谱及同形状供应商；flash 档参数不全，只给认的模型带
+                // 智谱及同形状供应商：flash 档也真传 size
+                // （官方文档 size 含 720x1280 竖屏；以前只给
+                // cogvideox-2/3 带，flash 只靠提示词写竖屏，
+                // 实测出横屏黑边）。不认的参数去参重试兜底。
                 submitUrl = base + "/videos/generations"
                 body = JSONObject().put("model", route.model)
-                    .put("prompt", prompt)
-                val fullParams = "cogvideox-3" in route.model ||
-                    "cogvideox-2" in route.model
-                if (fullParams && aspect != null) {
-                    body.put("size", when (aspect) {
-                        Aspect.PORTRAIT -> "720x1280"
-                        Aspect.LANDSCAPE -> "1280x720"
-                        Aspect.SQUARE -> "1024x1024"
-                    }); optional += "size"
-                }
-                if (fullParams && duration != null) {
-                    body.put("duration",
-                        if (duration >= 8) "10" else "5")
-                    optional += "duration"
+                    .put("prompt", prompt.take(512))
+                body.put("size", videoSize(prompt)); optional += "size"
+                body.put("quality", "quality"); optional += "quality"
+                body.put("fps", 30); optional += "fps"
+                body.put("watermark_enabled", false)
+                optional += "watermark_enabled"
+                body.put("duration",
+                    if ((duration ?: 5) >= 8) 10 else 5)
+                optional += "duration"
+                if (firstFrameB64 != null) {
+                    body.put("image_url", firstFrameB64)
+                    optional += "image_url"
                 }
             }
         }
@@ -948,7 +1095,9 @@ object MediaGen {
         // 有的接口直接给成品链接，不用轮询
         extractVideoUrl(json)?.let {
             clearPending(ctx)
-            return saveVideo(ctx, route, prompt, it)
+            val o = saveVideo(ctx, route, prompt, it)
+            return if (imageFirstNote.isEmpty()) o
+                else Outcome(o.ok, o.text + imageFirstNote)
         }
         val taskId = json.optString("id").ifBlank {
             json.optString("task_id")
@@ -964,7 +1113,9 @@ object MediaGen {
             route.profileId, route.base, route.model, taskId,
             prompt, System.currentTimeMillis()))
         if (!saved) progress("任务号没能存到本机，本轮接着等结果…")
-        val outcome = pollVideo(ctx, route, prompt, taskId)
+        val polled = pollVideo(ctx, route, prompt, taskId)
+        val outcome = if (imageFirstNote.isEmpty()) polled
+            else Outcome(polled.ok, polled.text + imageFirstNote)
         return if (saved) outcome else Outcome(outcome.ok,
             outcome.text + "（提醒：任务号 " + taskId +
                 " 没能存到本机，停掉或杀进程后没法说「继续生成视频」" +
@@ -1258,7 +1409,9 @@ object MediaGen {
                     "视频生成了但没存上，检查存储权限；" +
                         "说「继续生成视频」可重试")
             clearPending(ctx)
+            val dims = videoDims(tmp)
             return Outcome(true, "视频已生成，用 " + route.model +
+                (if (dims.isNotEmpty()) "（$dims）" else "") +
                 "，存到相册 Aperio 文件夹：" + saved.first +
                 "\n描述：" + prompt.take(120) +
                 marker(true, saved.second))
@@ -1356,8 +1509,13 @@ object MediaGen {
                     .any { it in detail }
             if (paramIssue) {
                 val retry = JSONObject(body.toString())
-                optionalKeys.forEach { retry.remove(it) }
-                progress("供应商不认版式参数，去掉后重试…")
+                // 只去掉报错点名的参数，保住 size 竖屏等其他
+                // 参数；泛指未知参数才全去
+                val named = optionalKeys.filter {
+                    it.lowercase() in detail }
+                (if (named.isNotEmpty()) named else optionalKeys)
+                    .forEach { retry.remove(it) }
+                progress("供应商不认某个参数，去掉后重试…")
                 return once(retry)
             }
         }
