@@ -205,7 +205,7 @@ class Batch1GuardTest {
     }
 
     @Test fun relayPollSchedule() {
-        // 双档自适应：待执行 1 秒；热档（前台/指令后 5 分钟内）3 秒
+        // 双档自适应：待执行 1 秒；热档（前台/指令后 5 分钟内）1 秒
         assertEquals(1_000L, RelayPollSchedule.nextDelayMs(
             true, false, 999_999, 9, 0))
         assertEquals(1_000L, RelayPollSchedule.nextDelayMs(
@@ -224,8 +224,6 @@ class Batch1GuardTest {
             true, true, 0, 0, 1))
         assertEquals(60_000L, RelayPollSchedule.nextDelayMs(
             true, true, 0, 0, 99))
-        assertTrue(RelayPollSchedule.heartbeatDue(0, 1000, false))
-        assertFalse(RelayPollSchedule.heartbeatDue(1000, 2000, false))
     }
 
     @Test fun executedLedgerAndReceiptVerify() {

@@ -32,8 +32,9 @@ import java.util.concurrent.TimeUnit
  * 用完关闭。连接码/令牌靠限流+可撤销，不当公网服务用。
  * 鉴权（LanAuth）：新客户端只发 HMAC 签名（配对秘密派生密钥、
  * ±5 分钟时间窗、nonce 防重放），连接码/令牌/邀请码原文不上网，
- * 响应也签名防伪造回执。旧客户端明文码/令牌仍接受但明确降级：
- * 回包头 X-AP2-Auth: legacy-plaintext 明标+记日志，不假装安全；
+ * 响应也签名防伪造回执。旧客户端明文码/令牌默认拒绝，用户在
+ * 设备空间开「明文兼容」才接受且明确降级：回包头
+ * X-AP2-Auth: legacy-plaintext 明标+记日志，不假装安全；
  * 签名与明文混带、签名残缺一律拒绝，不自动降级。明文 HTTP
  * 正文同网仍可见，签名保真实性+防重放，不保保密性。
  */
@@ -77,7 +78,7 @@ object NodeServer {
     private var pairFailWindowStart = 0L
     @Volatile private var pairLockUntil = 0L
     // 长期连接码猜码限流：5 分钟窗口内错 5 次锁 5 分钟（新自动
-    // 生成的码 8 位；用户已设的旧码不强改，避免电脑端突然连不上）。
+    // 生成的码 16 位；用户已设的旧码不强改，避免电脑端突然连不上）。
     // 成功不立刻清零：否则猜 4 次等真客户端成功清零可无限续猜，
     // 失败只随窗口过期。
     private var legacyFails = 0
@@ -271,8 +272,8 @@ object NodeServer {
         }
         val store = Store(ctx)
         if (store.pcPairCode.isEmpty()) {
-            store.pcPairCode = (10000000 + java.security.SecureRandom()
-                .nextInt(90000000)).toString()
+            store.pcPairCode = LanAuth.newPairCode()
+            store.pcPairCodeRotatedAt = System.currentTimeMillis()
         }
         val opened = mutableListOf<ServerSocket>()
         val bound = mutableListOf<String>()
@@ -1036,8 +1037,16 @@ object NodeServer {
                     }
                 }
             } else {
+                // 明文兼容默认关：没显式开就不接受原文码/令牌，
+                // 明说去哪开，不静默降级、不假装是码不对。
+                if (!store.allowLegacyPlaintext) {
+                    replyError(out, 403,
+                        "明文兼容未开启：旧客户端请更新到签名版，" +
+                            "或在手机设备空间打开「明文兼容」再连")
+                    return
+                }
                 // 旧客户端明文降级：连接码/设备令牌/邀请码原文。
-                // 仍接受保兼容，但回包明标+记日志，不假装安全。
+                // 开关开着才接受，回包明标+记日志，不假装安全。
                 // 令牌比较全走常量时间（连接码 constEq、设备令牌
                 // verifyHostToken 逐个常量比+90 天到期校验）
                 legacyOk = store.pcPairCode.isNotEmpty() &&

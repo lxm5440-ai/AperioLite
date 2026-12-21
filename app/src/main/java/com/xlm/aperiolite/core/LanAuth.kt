@@ -11,9 +11,11 @@ import javax.crypto.spec.SecretKeySpec
  * 背景：NodeServer/DeviceLink/PC 局域网是明文 HTTP，以前每请求把
  * 连接码/设备令牌原文放请求头，同 WiFi 抓包一次就能冒充重放。
  * 现在新客户端只发签名不发秘密原文：
- * - 密钥由配对秘密派生：PBKDF2-HMAC-SHA256 12 万轮（连接码只有
- *   8 位数字，裸 HMAC 抓一次就能离线爆破；12 万轮把爆破成本
- *   拉到不可行，派生结果缓存，正常请求不重复付这个成本）。
+ * - 密钥由配对秘密派生：PBKDF2-HMAC-SHA256 12 万轮（旧连接码
+ *   只有 8 位数字，裸 HMAC 抓一次就能离线爆破；12 万轮把爆破
+ *   成本拉到不可行，派生结果缓存，正常请求不重复付这个成本）。
+ *   新生成的连接码 16 位字母数字（见 newPairCode），旧 8 位码
+ *   不强制失效、界面提示轮换，免得电脑端没同步就连不上。
  * - 签名覆盖 模式+方法+原始路径(含查询)+时间戳+nonce+正文哈希，
  *   改任何一处（命令、确认标记在正文里、文件名在查询里）都验不过。
  * - 时间窗 ±5 分钟，nonce 在窗内只许用一次（防重放缓存，
@@ -30,9 +32,11 @@ import javax.crypto.spec.SecretKeySpec
  *   （材料=裸哈希）兼容，主机按存的算法选一份验。
  * - invite：临时邀请码（配对请求正文不再带邀请码原文）。
  *
- * 兼容策略（明确降级，不假装安全）：服务端仍接受旧客户端的
- * 明文连接码/令牌/邀请码，但回包头 X-AP2-Auth: legacy-plaintext
- * 明标降级并记日志；新客户端永不自动降级发原文，签名失败就
+ * 兼容策略（明确降级，不假装安全）：明文兼容默认关
+ * （Store.allowLegacyPlaintext，用户在设备空间显式开才接受旧
+ * 客户端的明文连接码/令牌/邀请码），开着时回包头
+ * X-AP2-Auth: legacy-plaintext 明标降级并记日志；新客户端
+ * 永不自动降级发原文，签名失败就
  * 明说失败/换路线，防中间人逼降级偷码。明文 HTTP 本身不加密：
  * 正文内容同网仍可见，签名只保真实性+防重放，不保保密性。
  */
@@ -55,6 +59,30 @@ object LanAuth {
     const val AUTH_HMAC = "hmac-v1"
     const val AUTH_LEGACY = "legacy-plaintext"
     const val AUTH_NONE = "none"
+
+    /** 新连接码长度：16 位 × 32 字符集 ≈ 80 bit，扫码带过去不用手打。 */
+    const val PAIR_CODE_LENGTH = 16
+    // 去掉 0/O/1/I 等易混字符，手填兜底也不容易抄错
+    private const val PAIR_CODE_ALPHABET =
+        "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"
+
+    /** 生成新长期连接码（手机自动生成/轮换、电脑端同算法）。 */
+    fun newPairCode(): String {
+        val rnd = SecureRandom()
+        return buildString(PAIR_CODE_LENGTH) {
+            repeat(PAIR_CODE_LENGTH) {
+                append(PAIR_CODE_ALPHABET[
+                    rnd.nextInt(PAIR_CODE_ALPHABET.length)])
+            }
+        }
+    }
+
+    /** 弱连接码判定：太短或纯数字短码，界面提示轮换（不强制失效）。 */
+    fun isWeakPairCode(code: String): Boolean {
+        val c = code.trim()
+        return c.length < 12 ||
+            (c.length <= 8 && c.all { it.isDigit() })
+    }
 
     const val WINDOW_MS = 5 * 60_000L
     const val ITERATIONS = 120_000

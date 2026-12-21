@@ -3,6 +3,9 @@ package com.xlm.aperiolite
 import com.xlm.aperiolite.core.MuseRelay
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Assert.assertFalse
+import org.json.JSONObject
 import org.junit.Test
 import java.util.Base64
 
@@ -34,6 +37,25 @@ class MusePairingTextTest {
         assertEquals("muse-connect",
             MuseRelay.parsePairingText("AP2PAIR:" + b64)!!
                 .optString("kind"))
+    }
+
+    @Test
+    fun protocolVersionBackwardCompat() {
+        // 旧版无版本字段：放行不误杀
+        assertTrue(MuseRelay.protocolVersionOk(JSONObject(code)))
+        assertTrue(MuseRelay.protocolVersionOk(
+            JSONObject("{\"v\":1}")))
+        assertTrue(MuseRelay.protocolVersionOk(
+            JSONObject("{\"proto\":\"1\"}")))
+        // 更新版本/坏值：拒绝明说，不硬解
+        assertFalse(MuseRelay.protocolVersionOk(
+            JSONObject("{\"v\":2}")))
+        assertFalse(MuseRelay.protocolVersionOk(
+            JSONObject("{\"v\":0}")))
+        assertFalse(MuseRelay.protocolVersionOk(
+            JSONObject("{\"v\":\"x\"}")))
+        assertFalse(MuseRelay.protocolVersionOk(
+            JSONObject("{\"v\":1.5}")))
     }
 
     @Test

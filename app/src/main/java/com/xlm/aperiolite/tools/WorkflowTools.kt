@@ -643,7 +643,8 @@ object WorkflowTools {
             runCatching { BuiltinPlugins.registerAll(ctx, hostCode) }
         }
         // 定时触发是用户自己的自动化；聊天里按过的停止不该悄悄废掉它。
-        // reset 只换代次，旧任务令牌仍失效，不会复活被停的任务。
+        // reset 只在停过时换代次，被停旧任务令牌仍失效、不复活；
+        // 没停过时不动代次，不打断聊天/通话正在跑的任务。
         Stop.reset()
         val token = Stop.token()
         val tools = (defaultTools() + PluginRegistry.activeTools())

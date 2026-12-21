@@ -35,13 +35,17 @@ AP 侧收指令三处（任一活着即可，执行有全局防重入）：
 {"id":"cmd-<uuid>","type":"ap-command","v":1,
  "status":"待 AP 执行","at":<ms>,"expiresAt":<ms>,
  "commands":[{"tool":"screen","args":{"action":"read"}},
-             {"tool":"datetime","args":{}}],
+             {"tool":"datetime","args":{"text":"现在几点"}}],
  "text":"直控指令：批量 2 件"}
 ```
 
 - `args` 是工具参数 JSON，与模型 tool_calls 的 arguments
   同形状，AP 用 `toolFromModelCall` 同一解析转直达文本；
-  也可给 `text` 直达文本代替 args。
+  也可给 `text` 直达文本代替 args。`params` 是 `args` 的
+  兼容别名，单件与批量同一认法（发送端与 AP 端都认），
+  正式写法仍用 `args`。各工具参数形状见
+  docs/ap-command-catalog.md（浏览器类是结构化参数，
+  不是通用 text）。
 - 工具名用英文名（nameEn），核心 5 件 + 全部已启用插件工具，
   与聊天里模型能调的是同一份清单、同一开关（用户关的插件
   指令也调不了，不绕开关）。

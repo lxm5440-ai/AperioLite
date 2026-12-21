@@ -50,11 +50,14 @@ object ApCommand {
     private val running = AtomicBoolean(false)
     private val polling = AtomicBoolean(false)
     private val wakeRequested = AtomicBoolean(false)
+    // 唤醒刚到：下一轮防缓存直拉（fresh），其余热档走条件请求
+    private val wakeFresh = AtomicBoolean(false)
+    private val wakePublishing = AtomicBoolean(false)
     private val wakeStarted = AtomicBoolean(false)
     @Volatile private var foreground = false
     @Volatile private var lastActivityAt = 0L
 
-    /** 界面层前台/后台告知（MainActivity onResume/onPause）：前台热档约 3 秒一轮。 */
+    /** 界面层前台/后台告知（MainActivity onResume/onPause）：前台热档约 1 秒一轮。 */
     fun setForeground(fg: Boolean) {
         foreground = fg
         if (fg) lastActivityAt = System.currentTimeMillis()
@@ -63,7 +66,7 @@ object ApCommand {
     /**
      * 后台常驻轮询（直通加速第一档）：自适应节奏见
      * RelayPollSchedule 双档自适应——有待执行 1 秒一轮；热档
-     * （前台/收到或执行指令后 5 分钟内）约 3 秒一轮；冷档
+     * （前台/收到或执行指令后 5 分钟内）约 1 秒一轮；冷档
      * 15→30 秒省电省配额；断线指数退避封顶 60 秒。
      * 条件请求 304 不重复下载整包（MuseRelay 缓存），心跳探活
      * 就是这轮条件请求本身，成功时刻记 museRelayLastProbe；
@@ -86,12 +89,13 @@ object ApCommand {
                 }.getOrDefault(false)
                 if (paired) {
                     val result = runCatching {
-                        // 热档/前台防缓存直拉，冷档条件请求省流量
-                        val hot = foreground ||
-                            System.currentTimeMillis() -
-                                lastActivityAt <
-                                RelayPollSchedule.HOT_WINDOW_MS
-                        val (ok, msg) = MuseRelay.sync(store, fresh = hot)
+                        // 防缓存直拉只用在唤醒刚到这一轮：热档每秒
+                        // 全量直拉会烧 GitHub 配额（约 3600 次/时）
+                        // 且整包下载；条件请求 ETag 变了照样立刻
+                        // 拿到新队列，304 不计配额不下载（核查
+                        // 2026-12-21 收窄，五段压缩的送达速度不变）
+                        val fresh = wakeFresh.getAndSet(false)
+                        val (ok, msg) = MuseRelay.sync(store, fresh = fresh)
                         if (!ok) store.museRelayStatus = msg
                         if (ok) {
                             handled = processPending(appCtx, store)
@@ -136,7 +140,7 @@ object ApCommand {
                     System.currentTimeMillis() - lastActivityAt,
                     idleStreak, failStreak)
                 // 冷档第一轮先用 idleStreak=0 的 15 秒，算完
-                // 再累加，下一轮才进 30 秒（3→15→30 过渡）
+                // 再累加，下一轮才进 30 秒（1→15→30 过渡）
                 if (cold && handled == 0 && !pending) idleStreak++
                 try {
                     // 分片睡：长连接唤醒一到立刻醒来拉队列，
@@ -214,16 +218,21 @@ object ApCommand {
                             throw IllegalStateException(
                                 "wake http " + resp.code)
                         }
-                        failStreak = 0
                         val reader = resp.body?.charStream()
                             ?.buffered() ?: return@use
                         while (true) {
                             val line = reader.readLine() ?: break
+                            // 收到真数据行（open/keepalive/message）
+                            // 才算连通清退避：只回 200 就断的假连接
+                            // 若在 200 处清零，会 2 秒一轮无限重连
+                            // 刷 ntfy（核查 2026-12-21）
+                            failStreak = 0
                             RelayWake.messageId(line)?.let {
                                 lastEventId = it
                             }
                             if (RelayWake.isWakeLine(line)) {
                                 wakeRequested.set(true)
+                                wakeFresh.set(true)
                                 lastActivityAt =
                                     System.currentTimeMillis()
                             }
@@ -248,8 +257,15 @@ object ApCommand {
      * 不阻塞 ap-command-poll 轮询线程拖慢下一条指令。
      */
     private fun publishWake(store: Store, kind: String) {
+        // 单飞：上一条唤醒还没发完不叠新线程（连发指令时
+        // 不攒一排守护线程打 ntfy），漏发的由轮询兜底
+        if (!wakePublishing.compareAndSet(false, true)) return
         Thread {
-            publishWakeSync(store, kind)
+            try {
+                publishWakeSync(store, kind)
+            } finally {
+                wakePublishing.set(false)
+            }
         }.apply {
             name = "ap-command-wake-publish"
             isDaemon = true
@@ -638,7 +654,12 @@ object ApCommandLogic {
     private fun oneCommand(o: JSONObject): Command? {
         val tool = o.optString("tool").trim()
         if (tool.isEmpty()) return null
-        val argsJson = when (val a = o.opt("args")) {
+        // args 为协议字段，params 为兼容别名（手写批量常用）；
+        // 单件与批量同一认法。args/params 给了 null 当没给，
+        // 继续回退 params/text，不把 null 当空参吞掉真参数
+        fun argOf(key: String): Any? =
+            o.opt(key).takeUnless { it == null || it == JSONObject.NULL }
+        val argsJson = when (val a = argOf("args") ?: argOf("params")) {
             is JSONObject, is JSONArray -> a.toString()
             is String -> a.ifBlank { "{}" }
             null -> {

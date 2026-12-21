@@ -8,7 +8,9 @@
 
 1. 同一网络：局域网直连（HTTP 8765），最快
 2. 不同网络：先点对点打洞直连（UDP），通了走直连
-3. 打洞失败：自动切云端中转加密队列（GitHub 私有仓库，AES-GCM 密文）
+3. 打洞失败：自动切云端中转加密队列（GitHub 私有仓库，AES-GCM 密文）；
+   自适应轮询闲时 2 秒、刚执行过命令后 60 秒内 1 秒，ETag 条件请求
+   命中 304 不计 GitHub 限额（旧版固定 5 秒）
 
 通没通以实测为准，不假装直连成功。
 
@@ -89,6 +91,19 @@
 | delete-file | 文件路径 | **确认** | 只删用户目录内单个文件；文件夹/系统目录/电脑端自身目录拒绝 |
 | wake | `MAC地址`（可加 `\|广播地址`） | | 同网唤醒别的设备（WoL 魔术包）；对方需开网络唤醒 |
 | shell | 命令 | 危险词需确认 | 60 秒超时，输出截 8000 字，Windows 中文输出自动按 GBK 解码防乱码 |
+| ui-tree / ui-read | [窗口/元素名] | | Windows 无障碍树列元素/读文本，非 Windows 明说不支持 |
+| ui-click / ui-set-text | 元素名或编号 / 元素名\|文本 | **确认** | 按无障碍树点击/填字，不靠坐标 |
+| browser-open / browser-search / browser-fetch | 网址 / 关键词 / 网址 | | 打开/搜索/抓网页正文 |
+| voice-command / voice-wake-status | 小欧小欧+指令 / 空 | | 语音指令解析（危险动作仍走确认）/ 查唤醒监听状态 |
+| screenshot-translate | 空 | | 截屏+OCR（没装 OCR 明说，翻译交手机模型） |
+| memory-put / memory-get / memory-list | qualifier\|内容或memory\|内容 / 空 / 空 | | 与手机记忆/限定词同步 |
+| plugin-list / plugin-run | 空 / 插件名[\|参数] | plugin-run **确认** | 电脑端插件 |
+| model-config-export / model-config-import | 空 / JSON | | 模型配置同步，密钥打码不明文 |
+| voice-call-start / voice-call-stop / voice-call-status | 空 | | 电脑端语音通话常听开关/状态 |
+| voice-speak | 要朗读的文本 | | Windows 自带语音合成优先 |
+
+Windows 全量 73 种（基础 49 + net-ping + screenshot + Windows 专属 22）；
+Linux/macOS 按本机工具实际探测声明，capabilities 里没有的手机端别显示。
 
 ## 安全
 
@@ -133,5 +148,7 @@
       reveal 在资源管理器里选中文件
 - [ ] download/file-put 同名文件第二次自动改名，旧文件还在
 
-自测（不联网）：`python3 test_execute.py`，29 项，危险分支只测未确认被拒，
-文件操作在临时目录里跑；Windows 分支用 mock 验解析逻辑，真机仍按上面清单验收。
+自测（不联网）：`python3 -m unittest test_execute test_lan_auth`，70 项
+（execute 51 + 局域网签名 19），73 种 kind 全部有测试提及，危险分支
+只测未确认被拒或 mock，文件操作在临时目录里跑；Windows 分支用 mock
+验解析逻辑，真机仍按上面清单验收。

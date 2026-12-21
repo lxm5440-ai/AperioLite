@@ -2,15 +2,15 @@ package com.xlm.aperiolite.core
 
 /**
  * 直通加速第一档纯逻辑（可单测）：自适应轮询节奏、断线退避、
- * 心跳是否到期、已执行指令账本裁剪、三态回执判定。
+ * 已执行指令账本裁剪、三态回执判定。
  * 不碰网络/存储：调用方把状态喂进来，按返回节奏睡/探活/落盘。
  *
  * 节奏原则（双档自适应，2026-12-21 用户采纳）：热档——前台
- * 或收到/执行指令后 5 分钟内约 1 秒一轮（防缓存直拉），连续直控跟得上；
+ * 或收到/执行指令后 5 分钟内约 1 秒一轮，连续直控跟得上；
  * 冷档——超过 5 分钟没动静退到 15→30 秒省电省配额；已知有
  * 待执行指令仍 1 秒一轮尽快办。断线指数退避封顶 60 秒。
  * 轮询本身是 ETag/Last-Modified 条件请求（MuseRelay 缓存，
- * 304 不下载整包不解密），热档 3 秒的实际开销只是轻量探头。
+ * 304 不下载整包不解密），热档 1 秒的实际开销只是轻量探头。
  * 长连接推送（新外部服务）不在此档，见 docs/relay-accel.md
  * 待用户批准项。
  */
@@ -18,9 +18,6 @@ object RelayPollSchedule {
     const val ACTIVE_MS = 1_000L
     const val HOT_MS = 1_000L
     const val HOT_WINDOW_MS = 5 * 60_000L
-    // 兼容旧名：热档窗口（原 60 秒，2026-12-21 拉长到 5 分钟）
-    const val RECENT_WINDOW_MS = HOT_WINDOW_MS
-    const val MAX_IDLE_MS = 30_000L
     const val MAX_BACKOFF_MS = 60_000L
     private val COLD_RAMP = longArrayOf(15_000, 30_000)
 
@@ -50,14 +47,8 @@ object RelayPollSchedule {
         return COLD_RAMP[idx]
     }
 
-    /** 心跳探活间隔：前台 30 秒、后台 60 秒；探活=条件请求本身。 */
-    fun heartbeatIntervalMs(foreground: Boolean): Long =
-        if (foreground) 30_000L else 60_000L
-
-    fun heartbeatDue(lastProbeAt: Long, now: Long,
-                     foreground: Boolean): Boolean =
-        lastProbeAt <= 0 || now - lastProbeAt >=
-            heartbeatIntervalMs(foreground)
+    // 心跳探活就是每轮条件请求本身（成功时刻记
+    // museRelayLastProbe），不再单独留心跳到期判定函数。
 }
 
 /**

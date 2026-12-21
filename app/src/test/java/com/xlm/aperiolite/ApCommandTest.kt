@@ -128,4 +128,31 @@ class ApCommandTest {
         assertTrue(cmds[0].argsJson.contains("微信"))
         assertTrue(cmds[1].argsJson.contains("读当前屏幕"))
     }
+
+    @Test
+    fun paramsAliasSameForSingleAndBatch() {
+        // params 是 args 别名：单件、批量同一认法，不丢参数
+        val single = task {
+            remove("args")
+            put("params", JSONObject().put("text", "现在几点"))
+        }
+        assertTrue(ApCommandLogic.commands(single)[0].argsJson
+            .contains("现在几点"))
+        val batch = task {
+            remove("tool"); remove("args")
+            put("commands", JSONArray()
+                .put(JSONObject().put("tool", "datetime")
+                    .put("params",
+                        JSONObject().put("text", "现在几点"))))
+        }
+        assertTrue(ApCommandLogic.commands(batch)[0].argsJson
+            .contains("现在几点"))
+        // args 给 null 当没给，回退 params/text，不吞真参数
+        val nullArgs = task {
+            put("args", JSONObject.NULL)
+            put("params", JSONObject().put("text", "现在几点"))
+        }
+        assertTrue(ApCommandLogic.commands(nullArgs)[0].argsJson
+            .contains("现在几点"))
+    }
 }

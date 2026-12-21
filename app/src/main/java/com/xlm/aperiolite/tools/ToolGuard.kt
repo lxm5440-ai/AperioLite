@@ -233,3 +233,79 @@ val rest = usable.filter { it!in picked}
 return Selection(filled, true, top)
 }
 }
+
+/**
+ * 注入触发确认（2026-12-21 用户拍板窄例外）：外部内容（网页/
+ * 屏幕/文件/MCP 返回）触发的发送、删除先确认；用户本人指令
+ * 仍直接执行。来源追踪做法：外部读取类工具真执行成功后打
+ * 污染标记（10 分钟），标记期内模型队列里的发送/删除类工具
+ * 走确认暂停，除非用户原话开头就是明确的发送/删除指令。
+ * 直达路由（用户原话匹配工具）不进队列、不受影响；
+ * Muse 直控（ApCommand）是用户授权通道，不在此列。
+ * 残留：用户粘贴的外部文本里带发送/删除指令、且模型隔了
+ * 10 分钟以上才动手，标记已过期——确认卡文案明说来源，
+ * 其余靠支付确认/破坏性拒绝兜底，不假装全覆盖。
+ */
+object ExternalTaint {
+    const val TAINT_MS = 10 * 60_000L
+    @Volatile private var markedAt = 0L
+    @Volatile private var sourceTool = ""
+
+    /** 外部读取类工具：结果里带网页/屏幕/文件等外部内容。 */
+    fun isExternalRead(nameEn: String): Boolean {
+        val n = nameEn.lowercase()
+        return n in setOf("screen", "screen_elements", "screenshot",
+            "screenshot_save", "read_file", "web_search",
+            "workspace_files") ||
+            n.startsWith("browser_") || n.startsWith("mcp_") ||
+            n.startsWith("http_") || n.startsWith("search_")
+    }
+
+    /** 发送/删除类：名字带 delete/remove/send，或管理类工具参数里明说删/发。 */
+    fun isSendOrDelete(nameEn: String, arg: String = ""): Boolean {
+        val n = nameEn.lowercase()
+        if (n == "sms_compose") return false // 只打开编辑框，不发送
+        if (listOf("delete", "remove", "send").any { it in n }) return true
+        if (n in setOf("sms", "share_text", "share_file")) return true
+        if ((n.endsWith("_manage") || n.endsWith("_io") ||
+                n.endsWith("_ops") || n == "memory_tools" ||
+                n == "chat_manage") &&
+            listOf("删除", "删掉", "发送", "发给").any { it in arg })
+            return true
+        return false
+    }
+
+    /**
+     * 用户原话前段就是明确发送/删除指令才算本人指令豁免
+     * （「删除X」「把X删了」都算）；粘贴长文本中后段出现的
+     * 删/发不算。疑问/否定不豁免。直达路由多工具也走队列，
+     * 这条豁免保证用户本人指令不被注入确认误拦。
+     */
+    fun userAskedSendOrDelete(userText: String): Boolean {
+        val head = userText.trim().take(40)
+        if (listOf("不要", "别删", "别发", "不用", "为什么", "怎么",
+                "如何").any { it in head }) return false
+        return listOf("删除", "删掉", "删了", "发送", "发给",
+            "发消息", "发短信", "发邮件", "转发").any { it in head }
+    }
+
+    fun mark(nameEn: String, now: Long = System.currentTimeMillis()) {
+        if (!isExternalRead(nameEn)) return
+        markedAt = now
+        sourceTool = nameEn
+    }
+
+    fun active(now: Long = System.currentTimeMillis()): Boolean =
+        markedAt > 0 && now - markedAt in 0..TAINT_MS
+
+    fun source(): String = sourceTool
+
+    /** 测试/重置用。 */
+    fun clear() { markedAt = 0L; sourceTool = "" }
+
+    /** 队列闸门判定：污染期内 + 发送/删除 + 非用户本人指令 = 要确认。 */
+    fun needsConfirm(nameEn: String, arg: String, userText: String,
+                     tainted: Boolean): Boolean =
+        tainted && isSendOrDelete(nameEn, arg) &&
+            !userAskedSendOrDelete(userText)
+}

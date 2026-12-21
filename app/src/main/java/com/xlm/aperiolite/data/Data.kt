@@ -1824,6 +1824,22 @@ class Store(ctx: Context) {
             } ?: run { saveErrorState = "电脑连接码加密失败，未保存。" }
         }
 
+    /**
+     * 明文兼容开关（默认关）：开着才接受旧客户端把连接码/设备
+     * 令牌/邀请码原文放请求头（NodeServer 明文降级）。新客户端
+     * 全走 LanAuth 签名，不需要开；只有连不上签名的旧电脑端/
+     * 旧设备时才临时开，用完关掉。
+     */
+    var allowLegacyPlaintext: Boolean
+        get() = bool("allow_legacy_plaintext", false)
+        set(v) { sp.edit().putBoolean("allow_legacy_plaintext", v).apply() }
+
+    /** 连接码最近一次生成/轮换时间（0=没记过），超 90 天提示轮换。 */
+    var pcPairCodeRotatedAt: Long
+        get() = runCatching { sp.getLong("pc_pair_code_rotated_at", 0L) }
+            .getOrNull() ?: 0L
+        set(v) { sp.edit().putLong("pc_pair_code_rotated_at", v).apply() }
+
     /** 电脑连接方式：lan 局域网直连（同网最快）/ remote 不同网：先点对点打洞，失败切云端中转。 */
     var pcLinkMode: String
         get() = str("pc_link_mode", "lan")

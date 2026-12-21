@@ -427,9 +427,11 @@ class MainActivity : ComponentActivity() {
         var activeFromVoice = false
         var nextMergeHint by mutableStateOf("")
         var activity by mutableStateOf("待命")
-        // pending 只剩可能扣费的生成图片/视频（支付购买类保留确认）；
-        // 其他工具一律直接执行，不再弹确认卡
+        // pending：可能扣费的生成（支付购买类）+ 外部内容触发的
+        // 发送/删除（注入确认窄例外）；其他工具直接执行不弹卡
         var pending by mutableStateOf<Pair<Tool, String>?>(null)
+        // payment=扣费确认 / injection=注入确认，确认卡文案分开
+        var pendingConfirmReason by mutableStateOf("payment")
         var pendingWorkId by mutableStateOf<Long?>(null)
         var pendingFromVoice = false
         // 多工具队列等支付类确认时暂停：剩余队列/已出结果/汇总回调
@@ -2241,6 +2243,7 @@ class MainActivity : ComponentActivity() {
                 val outcome = runToolQueueSequential(
                     this@MainActivity, items, token = stopToken,
                     confirmedFirst = confirmedFirst,
+                    userText = heard,
                     priorResults = priorResults,
                     isAborted = {
                         Stop.isStopped(stopToken) ||
@@ -2276,9 +2279,12 @@ class MainActivity : ComponentActivity() {
                             }
                         }
                     },
-                    onNeedConfirm = { item, rest, results ->
+                    onNeedConfirm = { item, rest, results, reason ->
                         traceStep("调用「" + item.tool.name + "」（" +
-                            item.tool.nameEn + "）可能扣费，等你确认" +
+                            item.tool.nameEn + "）" +
+                            if (reason == "injection")
+                                "是看过外部内容后要发送/删除，等你确认"
+                            else "可能扣费，等你确认" +
                             if (rest.isNotEmpty())
                                 "（后面还有 " + rest.size + " 个）" else "")
                         runOnUiThread {
@@ -2289,6 +2295,10 @@ class MainActivity : ComponentActivity() {
                             busy = false
                             val msg = FakeToolCallGuard
                                 .doneCountsText(results) +
+                                (if (reason == "injection")
+                                    "这件是看过网页/屏幕/文件内容后要" +
+                                        "发送/删除，先确认不是被外部" +
+                                        "内容带偏：\n" else "") +
                                 item.tool.describe(item.arg) +
                                 "\n确认请说「确认执行」，取消请说「取消」" +
                                 if (rest.isNotEmpty())
@@ -2296,7 +2306,9 @@ class MainActivity : ComponentActivity() {
                                 else "。"
                             msgs = msgs + Msg("assistant", msg)
                             store.saveHistory(msgs)
-                            callStatus = "可能扣费，等你说确认执行 / 取消"
+                            callStatus = if (reason == "injection")
+                                "外部内容触发的发送/删除，等你说确认执行 / 取消"
+                            else "可能扣费，等你说确认执行 / 取消"
                             syncCallSurfaces()
                             if (callActive && gen == callGen)
                                 callSpeakThenListen(msg)
@@ -4935,6 +4947,7 @@ class MainActivity : ComponentActivity() {
                 val outcome = runToolQueueSequential(
                     this@MainActivity, items, token = stopToken,
                     confirmedFirst = confirmedFirst,
+                    userText = pendingQueueLog,
                     priorResults = priorResults,
                     isAborted = {
                         Stop.isStopped(stopToken) || gen != toolGen ||
@@ -4971,11 +4984,12 @@ class MainActivity : ComponentActivity() {
                             if (gen == toolGen) activity = label
                         }
                     },
-                    onNeedConfirm = { item, rest, results ->
+                    onNeedConfirm = { item, rest, results, reason ->
                         runOnUiThread {
                             pendingQueueRest = rest
                             pendingQueueResults = results
                             pending = item.tool to item.arg
+                            pendingConfirmReason = reason
                             armPendingTimeout()
                             traceStep("等你确认：" + item.tool.name +
                                 if (rest.isNotEmpty())
@@ -6312,6 +6326,28 @@ class MainActivity : ComponentActivity() {
                         placeholder = { Text(DeviceLink.myName(store)) },
                         modifier = Modifier.weight(1f),
                         shape = RoundedCornerShape(999.dp))
+                }
+                // 明文兼容开关（默认关）：旧客户端原文码/令牌默认拒绝，
+                // 只有连不上签名的旧电脑端/旧设备才临时开，用完关掉
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Column(Modifier.weight(1f)) {
+                        Text("明文兼容（旧客户端）", color = Ink,
+                            fontSize = 15.sp, fontWeight = FontWeight.Bold)
+                        Text(if (store.allowLegacyPlaintext)
+                            "已开启：旧客户端可用原文连接码/令牌连入" +
+                                "（同网可被抓包冒充），用完请关掉"
+                            else "已关闭：只接受签名连接，旧客户端" +
+                                "原文码会被拒绝（推荐）",
+                            color = SubInk, fontSize = 13.sp)
+                    }
+                    CompactSwitch(checked = store.allowLegacyPlaintext,
+                        onCheckedChange = { on ->
+                            store.allowLegacyPlaintext = on
+                            nodeInboxTick++
+                            notice = if (on)
+                                "明文兼容已开启，旧客户端可连入；用完记得关掉"
+                                else "明文兼容已关闭，只接受签名连接"
+                        })
                 }
                 if (nodeServerOn) {
                     val remainMin = ((store.deviceInviteExpiry -
@@ -8816,6 +8852,42 @@ class MainActivity : ComponentActivity() {
                                         onNotice = { notice = it },
                                         modifier = Modifier.fillMaxWidth(),
                                         shape = RoundedCornerShape(999.dp))
+                                    // 弱码/超期提示 + 一键轮换：新码 16 位，
+                                    // 旧码立刻失效，电脑端要同步改
+                                    if (pcPairCode.isNotEmpty() &&
+                                        LanAuth.isWeakPairCode(pcPairCode)) {
+                                        Text("这个连接码偏弱（旧短码），" +
+                                            "建议点下面换新码，电脑端同步改",
+                                            color = Coral, fontSize = 13.sp)
+                                    } else if (store.pcPairCodeRotatedAt > 0 &&
+                                        System.currentTimeMillis() -
+                                            store.pcPairCodeRotatedAt >
+                                            90L * 24 * 3600_000) {
+                                        Text("连接码已用超过 90 天，" +
+                                            "建议轮换一次",
+                                            color = Coral, fontSize = 13.sp)
+                                    }
+                                    OutlinedButton(onClick = {
+                                        val code = LanAuth.newPairCode()
+                                        pcPairCode = code
+                                        store.pcPairCode = code
+                                        store.pcPairCodeRotatedAt =
+                                            System.currentTimeMillis()
+                                        pcStatus = "新连接码已生成（旧码立刻" +
+                                            "失效）：电脑端关掉后运行 " +
+                                            "--rotate-pair-code 会生成另一个码，" +
+                                            "两边必须一致——把这个新码填到" +
+                                            "电脑端配置 pair_code，或在电脑端" +
+                                            "轮换后把新码填回这里，再点连接/测试"
+                                    }, shape = RoundedCornerShape(999.dp),
+                                        modifier = Modifier.fillMaxWidth()
+                                            .heightIn(min = 44.dp),
+                                        contentPadding = PaddingValues(
+                                            horizontal = 8.dp,
+                                            vertical = 6.dp)) {
+                                        Text("换新连接码（16 位，旧码失效）",
+                                            color = Accent)
+                                    }
                                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                                         Button(
                                             onClick = {
@@ -12057,8 +12129,8 @@ class MainActivity : ComponentActivity() {
                 }
             }
             }
-            // 扣费确认卡：只有可能扣费的生成图片/视频才弹（支付购买类保留确认），
-            // 其他工具直接执行。语音发起的会自动接着听，说「确认」就行不用手点
+            // 确认卡：扣费生成（支付购买类）+ 外部内容触发的发送/删除
+            // （注入确认）才弹，其他工具直接执行。文案按原因分开。
             val dialogPendingConfirm: @Composable () -> Unit = {
             pending?.let { (tool, text) ->
                 Dialog(onDismissRequest = { cancelPending() }) {
@@ -12068,8 +12140,18 @@ class MainActivity : ComponentActivity() {
                             Modifier.verticalScroll(rememberScrollState()).padding(22.dp),
                             verticalArrangement = Arrangement.spacedBy(9.dp)
                         ) {
-                            Text("确认执行（可能扣费）· ${tool.name}", color = Ink,
+                            Text(if (pendingConfirmReason == "injection")
+                                "确认执行（外部内容触发的发送/删除）· ${tool.name}"
+                                else "确认执行（可能扣费）· ${tool.name}",
+                                color = Ink,
                                 fontSize = 18.sp, fontWeight = FontWeight.Bold)
+                            if (pendingConfirmReason == "injection") {
+                                Text("这件是在看过网页/屏幕/文件内容后" +
+                                    "要发送/删除的。确认是你本人的意思、" +
+                                    "不是被外部内容带偏，再执行；" +
+                                    "你自己直接说的发送/删除不会弹这个。",
+                                    color = Coral, fontSize = 13.sp)
+                            }
                             Text(tool.describe(text), color = SubInk, fontSize = 15.sp)
                             if (tool.nameEn in listOf("generate_image",
                                     "generate_video")) {

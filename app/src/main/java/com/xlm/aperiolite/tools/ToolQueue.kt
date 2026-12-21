@@ -156,21 +156,29 @@ fun runToolQueueSequential(
     // 默认现领只为兼容还没传的主界面调用（防不住排队复活，主界面待改传）
     token: Long = Stop.token(),
     confirmedFirst: Boolean = false,
+    // 用户本轮原话：注入确认判定用（本人明确删/发指令豁免）
+    userText: String = "",
     priorResults: List<ToolQueueResult> = emptyList(),
     isAborted: () -> Boolean = { Stop.stopped },
     onProgress: (tool: Tool, arg: String, index: Int, total: Int) -> Unit =
         { _, _, _, _ -> },
     onEach: (tool: Tool, arg: String, result: ToolResult) -> Unit =
         { _, _, _ -> },
+    // reason: "payment"=支付/扣费确认；"injection"=外部内容
+    // 触发的发送/删除确认（界面文案分开说，不混成扣费）
     onNeedConfirm: (item: ToolQueueItem.Run,
                     remaining: List<ToolQueueItem>,
-                    resultsSoFar: List<ToolQueueResult>) -> Unit
+                    resultsSoFar: List<ToolQueueResult>,
+                    reason: String) -> Unit
 ): ToolQueueOutcome {
     // 令牌作废同样算中断：排队/等确认期间停了又发新任务，剩余不许复活
     val abortedNow = { isAborted() || Stop.isStopped(token) }
     // 恢复门闩代次：队列开跑时捕获，期间恢复过（epoch 变）
     // 剩余工具全部作废明说，不拿旧上下文继续执行
     val epoch = RestoreGate.capture()
+    // 注入污染：本批之前读过外部内容（标记期内）或本批里
+    // 先读后删/发，后面的发送/删除要先确认（见 ExternalTaint）
+    var tainted = ExternalTaint.active()
     val results = priorResults.toMutableList()
     val priorReal = priorResults.count { it.first.isNotEmpty() }
     val total = priorReal + items.size
@@ -254,6 +262,10 @@ fun runToolQueueSequential(
                 } catch (_: Throwable) {
                     null
                 }
+                val injectionConfirm = gate != null &&
+                    gate != GateDecision.REFUSED &&
+                    ExternalTaint.needsConfirm(tool.nameEn,
+                        safeItem.arg, userText, tainted)
                 when {
                     tool.risk == Risk.BLOCK ||
                         gate == GateDecision.REFUSED -> {
@@ -268,7 +280,8 @@ fun runToolQueueSequential(
                                 ToolAntiLoop.failureHint("闸门异常"))
                         doneCount++
                     }
-                    gate == GateDecision.NEED_CONFIRM &&
+                    (gate == GateDecision.NEED_CONFIRM ||
+                        injectionConfirm) &&
                         !firstConfirmed -> {
                         // 没配好/没说清的生成确认了也办不了：
                         // 直接记失败接着跑其余，不弹确认卡；
@@ -299,7 +312,10 @@ fun runToolQueueSequential(
                             }
                             val callbackOk = try {
                                 onNeedConfirm(safeItem, remaining,
-                                    results.toList())
+                                    results.toList(),
+                                    if (injectionConfirm &&
+                                        gate != GateDecision.NEED_CONFIRM)
+                                        "injection" else "payment")
                                 true
                             } catch (e: OutOfMemoryError) {
                                 throw e
@@ -382,6 +398,9 @@ fun runToolQueueSequential(
                         } catch (_: Throwable) { }
                         if (loopKey != null)
                             ToolAntiLoop.record(loopKey, r.ok)
+                        // 本批读了外部内容，后面的发送/删除进注入确认
+                        if (r.ok && ExternalTaint.isExternalRead(
+                                tool.nameEn)) tainted = true
                         val body = r.text.ifBlank {
                             "「" + tool.name +
                                 "」没有返回结果，未确认办成" }

@@ -41,7 +41,10 @@ interface Tool {
     val nameEn: String
     val description: String
     val paramsSchema: String
-    val risk: Risk get() = Risk.CONFIRM
+    // 强制声明（ToolGuard）：每个工具必须显式写 risk，不给默认值。
+    // 以前默认 CONFIRM，新工具忘了声明也能注册、风险分级全靠名字猜；
+    // 现在漏写编译不过，声明与实际行为对不上在审查时一眼可见。
+    val risk: Risk
     fun available(): Boolean = true
     fun match(text: String): Boolean
     fun describe(text: String): String
@@ -633,6 +636,7 @@ private fun openedResult(label: String, pkg: String, msg: String): ToolResult =
 class OpenAppTool : Tool {
     override val name = "开应用"
     override val nameEn = "open_app"
+    override val risk = Risk.CONFIRM
     override val description = "打开用户已在应用接入里授权的应用，未接入不操作"
     override val paramsSchema =
         """{"type":"object","properties":{"app":{"type":"string","description":"应用名字"}},"required":["app"]}"""
@@ -759,6 +763,7 @@ class OpenAppTool : Tool {
 class AppOperateTool : Tool {
     override val name = "操作接入应用"
     override val nameEn = "app_operate"
+    override val risk = Risk.CONFIRM
     override val description =
         "在用户已接入并授权操作的应用里上滑/下滑/左滑/右滑/点中间/返回，如抖音刷下一个"
     override val paramsSchema =
@@ -991,6 +996,7 @@ fun alarmRepeatDays(t: String): List<Int>? {
 class ReminderTool : Tool {
     override val name = "提醒"
     override val nameEn = "set_reminder"
+    override val risk = Risk.CONFIRM
     override val description =
         "设置 AP2 内部提醒，hour 为 24 小时制，day_offset 0 今天 1 明天 2 后天；" +
             "只设一次，带重复规律也只设这一次并明说，不能设置闹钟"
@@ -1911,7 +1917,7 @@ private fun toolPrecheck(t: Tool, token: Long,
  * 禁止级拒绝、当前不可用拒绝、令牌已作废拒绝、全局串行执行。
  * [token] 必传：任务开始时 Stop.token() 领的令牌，一路传到执行。
  * 不能在执行那一刻现领——旧任务排队/等确认期间用户停了又发
- * 新任务（reset 推进代次），现领会让旧工具顶着新令牌「复活」。
+ * 新任务（stop 推进代次），现领会让旧工具顶着新令牌「复活」。
  * 排队等锁期间被停止/恢复立刻明说未执行，不傻等前一个跑完；
  * 拿到锁后再复查一遍状态。执行线程绑这个令牌，工具内部
  * Stop.shouldAbort() 自查；嵌套执行恢复外层令牌不串任务。
@@ -1983,6 +1989,9 @@ fun runToolSafely(tool: Tool, ctx: Context, text: String,
                 "已停止，「${t.name}」结果已作废，未采用")
         }
         val normalized = normalizeToolResult(t.name, r)
+        // 外部内容污染标记：读了网页/屏幕/文件后 10 分钟内，
+        // 模型队列的发送/删除要先确认（见 ExternalTaint）
+        if (normalized.ok) ExternalTaint.mark(t.nameEn)
         ToolCircuitBreaker.record(t.nameEn, normalized.ok,
             ToolRiskLevels.levelOf(t) == ToolRiskLevel.READ)
         return normalized

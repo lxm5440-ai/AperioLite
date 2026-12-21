@@ -200,6 +200,17 @@ def _kill_tree(proc):
             pass
 
 
+def _close_proc_pipes(proc):
+    """关子进程三条管道：常驻几个月每命令漏 2 个 fd 会撞上限，
+    ResourceWarning 刷屏也是它。重复关/已关都无害。"""
+    for stream in (proc.stdin, proc.stdout, proc.stderr):
+        try:
+            if stream is not None:
+                stream.close()
+        except Exception:
+            pass
+
+
 def run_cmd(cmd, timeout=20, input_text=None, shell=False, cwd=None,
             env_extra=None):
     """跑命令拿 (退出码, 合并输出文本)。超时杀进程树并抛
@@ -258,9 +269,13 @@ def run_cmd(cmd, timeout=20, input_text=None, shell=False, cwd=None,
             proc.wait(timeout=5)
         except Exception:
             pass
+        for t in readers:
+            t.join(timeout=2)
+        _close_proc_pipes(proc)
         raise subprocess.TimeoutExpired(cmd, timeout)
     for t in readers:
         t.join(timeout=2)
+    _close_proc_pipes(proc)
     out = decode_bytes(bytes(bufs[0])) + decode_bytes(bytes(bufs[1]))
     if truncated[0]:
         out += "\n…（输出太长已截断）"
@@ -330,6 +345,66 @@ def ask_token():
         return getpass.getpass("粘贴令牌（输入不显示，粘贴后回车）：").strip()
     except Exception:
         return input("粘贴令牌：").strip()
+
+
+PAIR_CODE_ALPHABET = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"
+
+
+def new_pair_code():
+    """新长期连接码：16 位字母数字（去易混字符），与手机端同算法。"""
+    return "".join(secrets.choice(PAIR_CODE_ALPHABET) for _ in range(16))
+
+
+def is_weak_pair_code(code):
+    code = str(code or "").strip()
+    return len(code) < 12 or (len(code) <= 8 and code.isdigit())
+
+
+def _save_config(cfg):
+    with open(CONFIG, "w", encoding="utf-8") as f:
+        json.dump(cfg, f, ensure_ascii=False)
+    _chmod_private(CONFIG)
+
+
+def rotate_pair_code():
+    """轮换局域网连接码：旧码立刻失效，手机端要填/扫新码。"""
+    if not os.path.exists(CONFIG):
+        print("还没配对，先正常启动一次完成配对再轮换。")
+        return 1
+    with open(CONFIG, encoding="utf-8") as f:
+        cfg = json.load(f)
+    cfg["pair_code"] = new_pair_code()
+    cfg["pair_code_rotated_at"] = int(time.time())
+    _save_config(cfg)
+    print("新连接码：" + cfg["pair_code"])
+    print("旧码已失效。手机 AP2 设备空间把连接码改成这个新码"
+          "（或重启电脑端后扫局域网二维码），再点连接/测试。")
+    return 0
+
+
+def rotate_secret():
+    """轮换云端中转配对密钥：旧密钥立刻失效，手机要重新扫码配对。"""
+    if not os.path.exists(CONFIG):
+        print("还没配对，先正常启动一次完成配对再轮换。")
+        return 1
+    with open(CONFIG, encoding="utf-8") as f:
+        cfg = json.load(f)
+    cfg["secret"] = base64.urlsafe_b64encode(
+        secrets.token_bytes(24)).decode().rstrip("=")
+    cfg["secret_rotated_at"] = int(time.time())
+    _save_config(cfg)
+    payload = json.dumps({"app": "AP2", "kind": "pc-relay",
+                          "provider": cfg.get("provider", "github"),
+                          "repo": cfg.get("repo", ""),
+                          "secret": cfg["secret"]})
+    pair_path = os.path.join(DATA_DIR, "配对信息.txt")
+    with open(pair_path, "w", encoding="utf-8") as f:
+        f.write(payload)
+    _chmod_private(pair_path)
+    print("中转密钥已轮换，旧密钥已失效。")
+    print("手机 AP2 设备空间重新扫码/粘贴配对（新配对信息在 "
+          "配对信息.txt），配对前云端远程连不上，局域网直连不受影响。")
+    return 0
 
 
 def load_config():
@@ -410,7 +485,17 @@ def load_config():
         cfg["repo"] = user + "/" + cfg.get("repo", "")
     cfg["account"] = cfg["repo"].split("/")[0]
     cfg["token"] = ask_token()
-    cfg["pair_code"] = input("局域网连接码（必填至少6位，AP2 填同一个；留空则不开局域网直连）：").strip()
+    cfg["pair_code"] = input(
+        "局域网连接码（留空自动生成 16 位强码，推荐；"
+        "自己填至少 12 位，AP2 填同一个）：").strip()
+    if not cfg["pair_code"]:
+        cfg["pair_code"] = new_pair_code()
+        cfg["pair_code_rotated_at"] = int(time.time())
+        print("已生成连接码：" + cfg["pair_code"] +
+              "（AP2 设备空间填同一个，或启动后扫二维码）")
+    elif is_weak_pair_code(cfg["pair_code"]):
+        print("提醒：这个连接码偏弱（太短），建议留空自动生成，"
+              "或之后运行 --rotate-pair-code 轮换。")
     with open(CONFIG, "w", encoding="utf-8") as f:
         json.dump(cfg, f, ensure_ascii=False)
     _chmod_private(CONFIG)
@@ -451,24 +536,49 @@ class _GithubRedirectHandler(urllib.request.HTTPRedirectHandler):
                                         headers, newurl)
 
 
-def http(method, url, body=None, headers=None):
+_gh_opener = None
+
+
+def http(method, url, body=None, headers=None, return_headers=False):
+    global _gh_opener
     req = urllib.request.Request(url, data=body, method=method,
                                  headers=headers or {})
-    opener = urllib.request.build_opener(_GithubRedirectHandler())
+    if _gh_opener is None:  # opener 复用，免每轮询重建 handler 链
+        _gh_opener = urllib.request.build_opener(_GithubRedirectHandler())
     try:
-        with opener.open(req, timeout=15) as r:
-            return r.status, r.read().decode()
+        with _gh_opener.open(req, timeout=15) as r:
+            text = r.read().decode()
+            if return_headers:
+                return r.status, text, dict(r.headers.items())
+            return r.status, text
     except urllib.error.HTTPError as e:
-        return e.code, e.read().decode(errors="ignore")
+        text = e.read().decode(errors="ignore")
+        if return_headers:
+            return e.code, text, dict(e.headers.items()) if e.headers else {}
+        return e.code, text
+
+
+# 队列 ETag 缓存：If-None-Match 命中回 304，GitHub 对授权的
+# 条件请求 304 不计入限额，轮询可从 5 秒提到 2 秒不烧额度。
+_queue_cache = {"etag": None, "queue": None, "sha": None}
 
 
 def fetch_queue():
     url = ("https://api.github.com/repos/%s/contents/%s"
            % (CFG["repo"], QUEUE_FILE))
-    code, text = http("GET", url, headers={
-        "Authorization": "Bearer " + CFG["token"],
-        "Accept": "application/vnd.github+json"})
+    headers = {"Authorization": "Bearer " + CFG["token"],
+               "Accept": "application/vnd.github+json"}
+    if _queue_cache["etag"]:
+        headers["If-None-Match"] = _queue_cache["etag"]
+    res = http("GET", url, headers=headers, return_headers=True)
+    code, text = res[0], res[1]
+    resp_headers = res[2] if len(res) > 2 else {}
+    if code == 304 and _queue_cache["queue"] is not None:
+        # 深拷贝：主循环会改 item 状态，不能污染缓存原件
+        return (json.loads(json.dumps(_queue_cache["queue"])),
+                _queue_cache["sha"])
     if code == 404:
+        _queue_cache.update(etag=None, queue=None, sha=None)
         return [], None
     if code != 200:
         raise RuntimeError("GitHub 读取失败 %s" % code)
@@ -478,6 +588,15 @@ def fetch_queue():
     if not isinstance(queue, list):
         # 云端队列损坏：抛错走重试，绝不当空队列覆盖回去
         raise RuntimeError("云端队列已损坏，未覆盖")
+    etag = None
+    for k, v in resp_headers.items():
+        if k.lower() == "etag":
+            etag = v
+            break
+    _queue_cache.update(
+        etag=etag,
+        queue=json.loads(json.dumps(queue)) if etag else None,
+        sha=o["sha"])
     return queue, o["sha"]
 
 
@@ -523,7 +642,15 @@ def _has_pillow():
         return False
 
 
+_caps_cache = {"at": 0.0, "caps": None}
+
+
 def capabilities():
+    # 60 秒缓存：心跳/局域网反复问能力时免重复 which 扫 PATH+试导入；
+    # 装了新工具最多 1 分钟后能力表自动跟上。返回拷贝防调用方改缓存。
+    now = time.time()
+    if _caps_cache["caps"] is not None and now - _caps_cache["at"] < 60:
+        return list(_caps_cache["caps"])
     caps = ["ping", "status", "capabilities", "help", "list", "file-get",
             "open", "processes", "download", "file-put", "shell",
             "disk", "network", "uptime", "file-search", "zip", "unzip",
@@ -583,7 +710,9 @@ def capabilities():
             caps.append("trash-file")
         if shutil.which("xdg-open"):
             caps.append("reveal")
-    return sorted(set(caps))
+    result = sorted(set(caps))
+    _caps_cache.update(at=now, caps=list(result))
+    return result
 
 
 HELP_TEXT = """可用命令（kind=text格式，*需在AP2确认）：
@@ -3562,8 +3691,8 @@ class LanHandler(BaseHTTPRequestHandler):
 
     def _auth(self):
         """返回 (是否放行, HTTP 状态码, 失败文案)。
-        签名优先；旧客户端明文连接码明确降级放行（回包明标
-        +记日志）。放行后 self._auth_state/nonce/body_hash
+        签名优先；旧客户端明文连接码默认拒绝，配置打开
+        allow_legacy_plaintext 才降级放行（回包明标+记日志）。放行后 self._auth_state/nonce/body_hash
         供响应签名与正文哈希核对用。"""
         self._auth_state = "none"
         self._auth_nonce = ""
@@ -3598,6 +3727,12 @@ class LanHandler(BaseHTTPRequestHandler):
                          "对时后重试，未处理",
                 "replay": "这个请求已用过（防重放），未重复处理",
             }.get(fail, "局域网连接码不对")
+        # 明文兼容默认关：配置 allow_legacy_plaintext=true 才接受
+        # 旧客户端原文码；新手机全走签名，不需要开。
+        if given and not CFG.get("allow_legacy_plaintext"):
+            return False, 403, ("明文兼容未开启：请更新手机 AP2 到"
+                                "签名版，或在电脑端配置里打开 "
+                                "allow_legacy_plaintext 再连")
         # 旧客户端明文降级：成功不清失败计数（防借真客户端
         # 成功清零续猜），日志节流防轮询冲掉日志
         if given and hmac.compare_digest(given, code):
@@ -3869,6 +4004,15 @@ def acquire_single_instance():
 
 def main():
     global CFG, SECRET
+    # 轮换命令：电脑端运行中先关掉再轮换，避免两份配置打架
+    if "--rotate-pair-code" in sys.argv[1:] or \
+            "--rotate-secret" in sys.argv[1:]:
+        if not acquire_single_instance():
+            print("AP2 电脑端正在运行，先关掉它再轮换密钥。")
+            return 1
+        if "--rotate-pair-code" in sys.argv[1:]:
+            return rotate_pair_code()
+        return rotate_secret()
     if not acquire_single_instance():
         print("AP2 电脑端已在运行，不要开第二个。")
         return 1
@@ -3881,8 +4025,12 @@ def main():
     log("ap2_pc v%s start, node=%s" % (PC_VERSION, platform.node()))
     if len(str(CFG.get("pair_code") or "")) < 6:
         print("提醒：没设局域网连接码（至少6位），局域网直连已关闭，"
-              "只走云端中转。想开就改 ap2_pc_config.json 的 pair_code，"
+              "只走云端中转。想开就运行 --rotate-pair-code 生成新码，"
               "AP2 填同一个。")
+    elif is_weak_pair_code(CFG.get("pair_code")):
+        print("提醒：局域网连接码偏弱（旧短码）。关掉电脑端运行 "
+              "--rotate-pair-code 换 16 位新码，手机端同步改，"
+              "旧码立刻失效。")
     threading.Thread(target=udp_server, daemon=True).start()
     try:
         lan = LanServer(("0.0.0.0", 8765), LanHandler)
@@ -3904,19 +4052,22 @@ def main():
     results_cache = {}  # id -> (status, result)：上传失败重试时不重复执行
     fail_streak = 0
     last_hb_push = 0.0
+    busy_until = 0.0  # 刚执行过命令后 60 秒快轮询，连发指令不等
     while True:
         try:
             queue, sha = fetch_queue()
-            now = int(time.time() * 1000)
-            hb = {"id": "pc-heartbeat", "type": "heartbeat",
-                  "result": platform.node(), "status": "已回传", "at": now,
-                  "version": PC_VERSION, "platform": platform.platform(),
-                  "capabilities": capabilities(),
-                  "confirm_required": sorted(CONFIRM_REQUIRED)}
             hb_due = time.time() - last_hb_push >= 60
-            if hb_due:
+            if hb_due:  # 心跳只在到期时构建，免每轮白算 capabilities
+                hb = {"id": "pc-heartbeat", "type": "heartbeat",
+                      "result": platform.node(), "status": "已回传",
+                      "at": int(time.time() * 1000),
+                      "version": PC_VERSION,
+                      "platform": platform.platform(),
+                      "capabilities": capabilities(),
+                      "confirm_required": sorted(CONFIRM_REQUIRED)}
                 queue = merge(queue, [hb])
             changed = hb_due
+            acted = False  # 本轮真处理了命令（区别于纯心跳）
             for item in queue:
                 if item.get("type") != "pc":
                     continue
@@ -3976,6 +4127,7 @@ def main():
                 if len(results_cache) > 100:
                     results_cache.pop(next(iter(results_cache)))
                 changed = True
+                acted = True
             if changed:
                 push_queue(queue, sha)
                 if hb_due:
@@ -3984,7 +4136,12 @@ def main():
             live_ids = {i.get("id") for i in queue}
             done.intersection_update(live_ids | set(results_cache))
             fail_streak = 0
-            time.sleep(5)
+            if acted:
+                busy_until = time.time() + 60
+            # 自适应轮询：闲时 2 秒（ETag 304 不计限额），刚干过活
+            # 60 秒内 1 秒，连发指令平均等待从原固定 5 秒的 2.5 秒
+            # 降到 0.5~1 秒；失败退避不变（下方 5→60 秒）。
+            time.sleep(1 if time.time() < busy_until else 2)
         except KeyboardInterrupt:
             print("已停止")
             return 0

@@ -2358,6 +2358,7 @@ class FloatingDotService : Service() {
                 this, items,
                 token = stopToken,
                 confirmedFirst = confirmedFirst,
+                userText = clean,
                 priorResults = priorResults,
                 isAborted = {
                     Stop.isStopped(stopToken) || gen != wakeGen ||
@@ -2378,7 +2379,7 @@ class FloatingDotService : Service() {
                             wakeAnswer?.text = label
                     }
                 },
-                onNeedConfirm = { item, rest, results ->
+                onNeedConfirm = { item, rest, results, reason ->
                     handler.post {
                         if (gen != wakeGen || destroyed) return@post
                         pendingWakeQueueRest = rest
@@ -2389,7 +2390,10 @@ class FloatingDotService : Service() {
                         sending = false
                         wakeAnswer?.text = FakeToolCallGuard
                             .doneCountsText(results) +
-                            "需要你确认（可能扣费）：" +
+                            (if (reason == "injection")
+                                "需要你确认（看过外部内容后要发送/删除，" +
+                                    "确认不是被带偏）："
+                             else "需要你确认（可能扣费）：") +
                             item.tool.describe(item.arg) +
                             "\n说「确认」执行，说「取消」作废" +
                             if (rest.isNotEmpty())

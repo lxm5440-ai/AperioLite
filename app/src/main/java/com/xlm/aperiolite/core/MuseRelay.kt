@@ -41,6 +41,28 @@ object MuseRelay {
     const val QUEUE_FILE = "ap2-muse-queue.enc"
     const val BACKUP_FILE = "ap2-backup.json"
 
+    /** 直控协议版本（endpoint 中转地址/配对码/加密信封共用）：
+     * 当前只认 1。旧版没写版本字段的一律按 1 放行，不误杀；
+     * 写了比 1 新的版本说明对方协议更新，本机先明说不硬解。 */
+    const val PROTOCOL_VERSION = 1
+
+    /** 版本字段是否可接受：缺失=旧版放行；数字<=当前放行；
+     * 更大/非数字/<=0 拒绝。字段名认 v 与 proto 两种。 */
+    internal fun protocolVersionOk(o: JSONObject): Boolean {
+        val raw = when {
+            o.has("v") && !o.isNull("v") -> o.opt("v")
+            o.has("proto") && !o.isNull("proto") -> o.opt("proto")
+            else -> return true // 旧版无版本字段，向后兼容放行
+        }
+        val n = when (raw) {
+            is Number -> raw.toDouble()
+            is String -> raw.trim().toDoubleOrNull() ?: return false
+            else -> return false
+        }
+        return n >= 1.0 && n <= PROTOCOL_VERSION &&
+            n == kotlin.math.floor(n)
+    }
+
     /** 附件上限：图片已压缩远小于此；视频/文件超过就明说拆小，不硬传。 */
     const val MAX_ATTACHMENT_BYTES = 20L * 1024 * 1024
 
@@ -186,7 +208,7 @@ object MuseRelay {
         cipher.init(Cipher.ENCRYPT_MODE, key(secret, salt))
         val ct = cipher.doFinal(plain.toByteArray(Charsets.UTF_8))
         // hb=心跳时刻搭车上传（不单独刷提交）；旧端忽略未知字段
-        val envelopeObj = JSONObject().put("v", 1).put("app", "AP2-Muse")
+        val envelopeObj = JSONObject().put("v", PROTOCOL_VERSION).put("app", "AP2-Muse")
             .put("hb", System.currentTimeMillis())
             .put("salt", Base64.encodeToString(salt, Base64.NO_WRAP))
             .put("iv", Base64.encodeToString(cipher.iv, Base64.NO_WRAP))
@@ -196,6 +218,8 @@ object MuseRelay {
 
     internal fun decrypt(secret: String, envelope: String): String? = try {
         val o = JSONObject(envelope)
+        // 信封版本校验：旧信封无 v 放行，v=1 放行，更新版本不硬解
+        if (!protocolVersionOk(o)) throw IllegalStateException("proto")
         val salt = Base64.decode(o.getString("salt"), Base64.NO_WRAP)
         val iv = Base64.decode(o.getString("iv"), Base64.NO_WRAP)
         val data = Base64.decode(o.getString("data"), Base64.NO_WRAP)
@@ -279,6 +303,10 @@ object MuseRelay {
         val kind = o.optString("kind")
         if (kind != "muse-connect" && kind != "muse-relay") {
             return false to "这不是 Muse 连接码"
+        }
+        if (!protocolVersionOk(o)) {
+            return false to "这串配对码协议版本比本机新，先更新 AP 再粘贴；" +
+                "旧配对码不受影响"
         }
         val secret = o.optString("secret").trim()
         if (secret.length < 12) {
@@ -405,6 +433,7 @@ object MuseRelay {
     fun pairingText(store: Store, repo: String): String =
         JSONObject()
             .put("app", "AP2")
+            .put("v", PROTOCOL_VERSION)
             .put("kind", "muse-connect")
             .put("repo", repo.trim().trim('/').ifBlank { "ap2-muse-relay" })
             .put("secret", ensureSecret(store))
@@ -561,10 +590,17 @@ object MuseRelay {
         if (!hasPairing(store)) return@locked false to "还没连接 Muse"
         try {
             val t = museTransport(store, QUEUE_FILE, uploadOnly = true)
-            val out = t.upload(
-                encrypt(store.museRelaySecret,
-                    store.loadNodeInbox().toString()))
+            val localText = store.loadNodeInbox().toString()
+            val sentText = encrypt(store.museRelaySecret, localText)
+            val out = t.upload(sentText)
             if (out.error == null) {
+                // 指纹按刚推上去的密文记：下一轮拉回同一份
+                // 直接命中早退，不再白解密合并一遍
+                lastSyncFingerprint = sha256Hex(store.museRelaySecret) +
+                    ":" + sha256Hex(sentText) + ":" +
+                    sha256Hex(localText)
+                lastPullFingerprint = sha256Hex(store.museRelaySecret) +
+                    ":" + sha256Hex(sentText)
                 store.museRelayLastSync = System.currentTimeMillis()
                 true to "回执已直推"
             } else syncLocked(store, fresh = true)
@@ -619,15 +655,18 @@ object MuseRelay {
                     }
                     return true to "Muse 已连接，同步完成"
                 }
-                val outcome =
-                    transport.upload(encrypt(secret, merged.toString()))
+                val sentText = encrypt(secret, merged.toString())
+                val outcome = transport.upload(sentText)
                 if (outcome.error == null) {
                     store.saveNodeInbox(merged)
+                    // 指纹记刚上传的密文（云端下一轮拉回的就是
+                    // 它），不记上传前的旧 remoteText，否则每
+                    // 次上传后下一轮必白解密合并一遍才早退
                     lastSyncFingerprint = sha256Hex(secret) + ":" +
-                        sha256Hex(remoteText ?: "") + ":" +
+                        sha256Hex(sentText) + ":" +
                         sha256Hex(store.loadNodeInbox().toString())
                     lastPullFingerprint = sha256Hex(secret) + ":" +
-                        sha256Hex(remoteText ?: "")
+                        sha256Hex(sentText)
                     store.museRelayLastSync = System.currentTimeMillis()
                     if (store.museRelayStatus != "已同步") {
                         store.museRelayStatus = "已同步"
@@ -844,6 +883,8 @@ object MuseRelay {
         fun req(): Request.Builder {
             val b = Request.Builder().url(url)
                 .header("Accept", "text/plain")
+                // 协议版本头：旧中转不认此头直接忽略，不影响旧版
+                .header("X-AP2-Proto", PROTOCOL_VERSION.toString())
             if (store.museRelayQueue.isNotBlank()) {
                 b.header("X-AP2-Queue", store.museRelayQueue)
             }
@@ -885,7 +926,14 @@ object MuseRelay {
             ).execute()
             put.use {
                 when {
-                    it.isSuccessful -> UploadOutcome(null)
+                    it.isSuccessful -> {
+                        // 上传后缓存换成刚写的正文并丢旧 ETag：
+                        // 不换的话下一次直推/条件请求拿旧缓存
+                        // 对照，轻则白拉整包、重则误判未变
+                        remoteCache[cacheKey] = CachedRemote(
+                            null, null, body, null)
+                        UploadOutcome(null)
+                    }
                     it.code == 409 || it.code == 412 ->
                         UploadOutcome("冲突", conflict = true)
                     else -> UploadOutcome("Muse 中转上传失败（" + it.code +
@@ -927,6 +975,26 @@ object MuseRelay {
         val cached = remoteCache[cacheKey]
         var sha: String? = cached?.sha
         var unchanged = false
+        // 上传成功后把新 sha/正文写回缓存：不写的话缓存 sha
+        // 停在上传前，紧接着的第二次回执直推必拿旧 sha 撞
+        // 409/422 回退完整同步，五段压缩对连续指令失效
+        // （核查 2026-12-21）。PUT 响应带 content.sha；
+        // 抽不到就清缓存，下轮全量拉，不拿旧 sha 硬推。
+        fun recordUpload(body: String, resp: okhttp3.Response) {
+            val newSha = runCatching {
+                JSONObject(SharedHttp.limited(
+                    resp, 1024L * 1024) ?: "{}")
+                    .optJSONObject("content")
+                    ?.optString("sha")?.ifEmpty { null }
+            }.getOrNull()
+            if (newSha != null) {
+                sha = newSha
+                remoteCache[cacheKey] = CachedRemote(
+                    null, null, body, newSha)
+            } else {
+                remoteCache.remove(cacheKey)
+            }
+        }
         if (uploadOnly) {
             // 回执直推：跳过 GET，用缓存 sha 直接 PUT（见 pushLocal）
             return Transport(cached?.body, upload = { body ->
@@ -942,7 +1010,10 @@ object MuseRelay {
                     .build()).execute()
                 put.use {
                     when {
-                        it.isSuccessful -> UploadOutcome(null)
+                        it.isSuccessful -> {
+                            recordUpload(body, it)
+                            UploadOutcome(null)
+                        }
                         it.code == 409 || it.code == 422 ->
                             UploadOutcome("冲突", conflict = true)
                         else -> UploadOutcome("上传失败（" +
@@ -1002,7 +1073,10 @@ object MuseRelay {
                 .build()).execute()
             put.use {
                 when {
-                    it.isSuccessful -> UploadOutcome(null)
+                    it.isSuccessful -> {
+                        recordUpload(body, it)
+                        UploadOutcome(null)
+                    }
                     // 409/422：对方刚写过、sha 过期，重拉合并重试，
                     // 不再误报成令牌权限问题
                     it.code == 409 || it.code == 422 ->

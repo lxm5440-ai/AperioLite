@@ -17,8 +17,17 @@ _TMP = tempfile.mkdtemp(prefix="ap2-pc-lanauth-test-")
 os.environ["HOME"] = _TMP
 os.environ["USERPROFILE"] = _TMP
 os.environ["AP2_PC_LOG"] = os.path.join(_TMP, "ap2_pc.log")
+os.environ["AP2_PC_DATA_DIR"] = _TMP  # 记忆/插件别写进真实 pc 目录
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import ap2_pc  # noqa: E402
+
+
+def setUpModule():
+    # 与 test_execute 同进程跑时互相改 HOME：开跑前切回自己的临时目录
+    os.environ["HOME"] = _TMP
+    os.environ["USERPROFILE"] = _TMP
+    os.environ["AP2_PC_LOG"] = os.path.join(_TMP, "ap2_pc.log")
+    os.environ["AP2_PC_DATA_DIR"] = _TMP
 
 SECRET = "12345678"
 TS = 1_700_000_000_000
@@ -210,12 +219,34 @@ class TestLanHandlerHttp(unittest.TestCase):
         self.assertEqual(status, 400)
         self.assertIn("签名与正文对不上", data.decode())
 
-    def test_legacy_plaintext_explicit_downgrade(self):
-        status, hdrs, data = self._req(
+    def test_legacy_plaintext_off_by_default(self):
+        # 明文兼容默认关：原文码对了也不放行，明说去哪开
+        status, _, data = self._req(
             "GET", "/ping", headers={"X-AP2-Pair-Code": SECRET})
+        self.assertEqual(status, 403)
+        self.assertIn("明文兼容未开启", data.decode())
+
+    def test_legacy_plaintext_explicit_downgrade(self):
+        ap2_pc.CFG["allow_legacy_plaintext"] = True
+        try:
+            status, hdrs, data = self._req(
+                "GET", "/ping", headers={"X-AP2-Pair-Code": SECRET})
+        finally:
+            ap2_pc.CFG.pop("allow_legacy_plaintext", None)
         self.assertEqual(status, 200)
         self.assertEqual(hdrs.get("x-ap2-auth"), "legacy-plaintext")
         self.assertNotIn("x-ap2-response-signature", hdrs)
+
+    def test_new_pair_code_strong_and_weak_detection(self):
+        for _ in range(20):
+            code = ap2_pc.new_pair_code()
+            self.assertEqual(len(code), 16)
+            self.assertTrue(all(c in ap2_pc.PAIR_CODE_ALPHABET
+                                for c in code))
+            self.assertFalse(ap2_pc.is_weak_pair_code(code))
+        self.assertTrue(ap2_pc.is_weak_pair_code("12345678"))
+        self.assertTrue(ap2_pc.is_weak_pair_code("abc123"))
+        self.assertFalse(ap2_pc.is_weak_pair_code("ABCD2345EFGH6789"))
 
     def test_mixed_signed_and_plaintext_rejected(self):
         headers = self._signed("GET", "/ping")

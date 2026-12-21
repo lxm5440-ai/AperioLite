@@ -9,8 +9,18 @@ _TMP = tempfile.mkdtemp(prefix="ap2-pc-test-")
 os.environ["HOME"] = _TMP
 os.environ["USERPROFILE"] = _TMP  # Windows 的 expanduser 看这个
 os.environ["AP2_PC_LOG"] = os.path.join(_TMP, "ap2_pc.log")
+os.environ["AP2_PC_DATA_DIR"] = _TMP  # 记忆/插件别写进真实 pc 目录
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import ap2_pc  # noqa: E402
+
+
+def setUpModule():
+    # 与 test_lan_auth 同进程跑时后导入者会改 HOME：每模块开跑前
+    # 把 HOME 切回自己的临时目录，防文件类用例串目录（曾 4 项假失败）
+    os.environ["HOME"] = _TMP
+    os.environ["USERPROFILE"] = _TMP
+    os.environ["AP2_PC_LOG"] = os.path.join(_TMP, "ap2_pc.log")
+    os.environ["AP2_PC_DATA_DIR"] = _TMP
 
 
 class TestBasic(unittest.TestCase):
@@ -700,9 +710,10 @@ class TestProtocolAlign(unittest.TestCase):
         if not phone:
             self.skipTest("手机源码不在旁边（打包环境）")
         import re as _re
-        src = open(os.path.join(os.path.dirname(
-            os.path.abspath(__file__)), "ap2_pc.py"),
-            encoding="utf-8").read()
+        with open(os.path.join(os.path.dirname(
+                os.path.abspath(__file__)), "ap2_pc.py"),
+                encoding="utf-8") as fh:
+            src = fh.read()
         inner = src[src.index("def _execute_inner"):]
         kinds = set(_re.findall(r'kind == "([a-z-]+)"', inner))
         for t in _re.findall(r'kind in \(([^)]*)\)', inner):
@@ -720,7 +731,8 @@ class TestProtocolAlign(unittest.TestCase):
                          "PcControlTools.kt")
         if not os.path.exists(f):
             self.skipTest("手机源码不在旁边")
-        src = open(f, encoding="utf-8").read()
+        with open(f, encoding="utf-8") as fh:
+            src = fh.read()
         m = _re.search(r"PC_CONFIRM_KINDS = setOf\(([^)]*)\)", src)
         phone = set(_re.findall(r'"([a-z-]+)"', m.group(1)))
         self.assertEqual(phone, set(ap2_pc.CONFIRM_REQUIRED))
@@ -743,6 +755,82 @@ class TestProtocolAlign(unittest.TestCase):
         self.assertFalse(ok)
         self.assertIn("不认识的命令类型", out)
         self.assertIn("help", out)
+
+
+class TestCoverageAndSpeed(unittest.TestCase):
+    """73 种能力里此前测试没提到的 4 种 + 速度/稳定优化回归。"""
+
+    def test_memory_list_and_ui_read(self):
+        ok, _ = ap2_pc.execute("memory-put", "memory|复跑标记")
+        self.assertTrue(ok)
+        ok, out = ap2_pc.execute("memory-list", "")
+        self.assertTrue(ok)
+        self.assertIn("复跑标记", out)
+        ok, out = ap2_pc.execute("ui-read", "")
+        if not ap2_pc.IS_WIN:
+            self.assertFalse(ok)
+            self.assertIn("Windows", out)
+
+    def test_clipboard_get_and_shutdown_cancel_mocked(self):
+        # 剪贴板：mock 掉系统命令，不碰真剪贴板
+        with mock.patch.object(ap2_pc, "IS_WIN", True), \
+                mock.patch.object(ap2_pc, "run_ps",
+                                  return_value=(0, "剪贴板文字")):
+            ok, out = ap2_pc.execute("clipboard-get", "")
+        self.assertTrue(ok)
+        self.assertIn("剪贴板文字", out)
+        # shutdown-cancel：mock run_cmd，绝不真发关机取消到本机以外
+        with mock.patch.object(ap2_pc, "IS_WIN", True), \
+                mock.patch.object(ap2_pc, "run_cmd",
+                                  return_value=(0, "")) as rc:
+            ok, out = ap2_pc.execute("shutdown-cancel", "")
+        self.assertTrue(ok)
+        self.assertEqual(rc.call_args[0][0], ["shutdown", "/a"])
+
+    def test_fetch_queue_etag_304_reuses_cache(self):
+        payload = json.dumps({"content": base64.b64encode(
+            b"cipher").decode(), "sha": "sha1"})
+        calls = []
+
+        def fake_http(method, url, body=None, headers=None,
+                      return_headers=False):
+            calls.append(dict(headers or {}))
+            if len(calls) == 1:
+                return 200, payload, {"ETag": '"v1"'}
+            return 304, "", {"ETag": '"v1"'}
+
+        ap2_pc._queue_cache.update(etag=None, queue=None, sha=None)
+        try:
+            with mock.patch.object(ap2_pc, "CFG",
+                                   {"repo": "u/r", "token": "t"}), \
+                    mock.patch.object(ap2_pc, "http", fake_http), \
+                    mock.patch.object(
+                        ap2_pc, "decrypt",
+                        return_value='[{"id": "1", "status": "待电脑处理"}]'):
+                q1, sha1 = ap2_pc.fetch_queue()
+                q1[0]["status"] = "已执行"  # 主循环改动不能污染缓存
+                q2, sha2 = ap2_pc.fetch_queue()
+            self.assertEqual((sha1, sha2), ("sha1", "sha1"))
+            self.assertEqual(calls[1].get("If-None-Match"), '"v1"')
+            self.assertEqual(q2[0]["status"], "待电脑处理")
+        finally:
+            ap2_pc._queue_cache.update(etag=None, queue=None, sha=None)
+
+    def test_capabilities_cached_and_copied(self):
+        caps = ap2_pc.capabilities()
+        caps.append("bogus-kind")
+        self.assertNotIn("bogus-kind", ap2_pc.capabilities())
+
+    def test_run_cmd_closes_pipes(self):
+        import warnings
+        with warnings.catch_warnings():
+            warnings.simplefilter("error", ResourceWarning)
+            rc, out = ap2_pc.run_cmd(
+                [sys.executable, "-c", "print('ok')"])
+            self.assertEqual(rc, 0)
+            self.assertIn("ok", out)
+            import gc
+            gc.collect()  # 漏关管道会在这里抛 ResourceWarning
 
 
 if __name__ == "__main__":

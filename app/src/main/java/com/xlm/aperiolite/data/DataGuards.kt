@@ -994,6 +994,11 @@ object ContextualDelete {
  * 再降到纯聊天兜底；每级只降一次，不来回循环、不假装
  * 执行。主聊天 attempt 的既有降级（关工具/关流式/关思考/
  * 退避重试）与此口径一致，这里定死顺序与终止条件可单测。
+ * 未接线（2026-12-21 核查故意留）：attempt 已有同级退避重试
+ * 一次，再叠精简档会在 429 限流时多发 1~2 个请求烧配额，
+ * 且要改巨型 MainActivity 的 attempt 递归 7 处、本地无
+ * Kotlin 编译验证。最小接法见 docs/roadmap.md 第十二节，
+ * 构建批编译+真机限流场景验过再接，不盲接。
  */
 object ModelDegradeChain {
     enum class Stage { FULL_TOOLS, COMPACT_TOOLS, PLAIN_CHAT, GIVE_UP }

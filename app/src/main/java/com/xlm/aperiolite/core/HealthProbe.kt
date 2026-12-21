@@ -88,8 +88,9 @@ object HealthProbe {
     /** 依赖操作通道的工具名（读屏/点击/命令类）。 */
     private val CHANNEL_TOOLS = setOf(
         "screen", "screenshot_save", "screen_elements",
-        "app_operate", "terminal", "root_cmd", "shizuku_cmd",
-        "virtual_screen", "tap_text", "swipe_screen")
+        "app_operate", "terminal", "root_cmd", "shizuku_cmd")
+        // 核查 2026-12-21：virtual_screen/tap_text/swipe_screen
+        // 不是真实工具名（全仓零注册），已删，不留死名单
 
     fun needsChannel(nameEn: String): Boolean =
         nameEn in CHANNEL_TOOLS

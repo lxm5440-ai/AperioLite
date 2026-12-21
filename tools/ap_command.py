@@ -120,21 +120,31 @@ def encrypt(secret, plain):
     })
 
 
-def _cache_load():
+def _cache_key(owner, repo, secret):
+    # 缓存必须绑当前配对：换配对/换仓库后旧队列推上去会
+    # 覆盖新队列（核查 2026-12-21）；只存指纹不存密钥
+    return hashlib.sha256(
+        ("%s/%s|%s" % (owner, repo, secret)).encode()).hexdigest()
+
+
+def _cache_load(owner, repo, secret):
     try:
         with open(CACHE) as f:
             c = json.load(f)
-        if time.time() - c.get("at", 0) < 600:
+        if (c.get("key") == _cache_key(owner, repo, secret)
+                and time.time() - c.get("at", 0) < 600):
             return c["queue"]
     except Exception:
         pass
     return None
 
 
-def _cache_save(queue):
+def _cache_save(queue, owner, repo, secret):
     try:
         with open(CACHE, "w") as f:
-            json.dump({"at": time.time(), "queue": queue}, f)
+            json.dump({"at": time.time(),
+                       "key": _cache_key(owner, repo, secret),
+                       "queue": queue}, f)
     except Exception:
         pass
 
@@ -148,7 +158,7 @@ def fetch_queue(owner, repo, secret):
     data = json.loads(out)
     text = data["result"]["content"][1]["resource"]["text"]
     queue = json.loads(decrypt(secret, text))
-    _cache_save(queue)
+    _cache_save(queue, owner, repo, secret)
     return queue
 
 
@@ -167,10 +177,39 @@ def push_queue(owner, repo, secret, queue):
             stdout=subprocess.DEVNULL)
 
 
+def normalize_commands(commands):
+    """统一单发/批量参数形状：每件 {tool,args}。
+    params 是 args 的兼容别名（手写批量常用），只给 text
+    直达文本的包成 {text:…}，args 给 JSON 字符串的解一层；
+    与 AP 端 ApCommandLogic.oneCommand 同一认法，单件走
+    send() 直发也不丢 params/text（以前单件只取 args，
+    params/text 会被默默丢掉变成空参）。"""
+    if not isinstance(commands, list) or not 1 <= len(commands) <= 8:
+        sys.exit("指令要给 1-8 件工具")
+    out = []
+    for c in commands:
+        if not isinstance(c, dict) or not c.get("tool"):
+            sys.exit("每件指令要给 tool 工具名：%r" % (c,))
+        args = c.get("args", c.get("params"))
+        if isinstance(args, str):
+            try:
+                args = json.loads(args)
+            except ValueError:
+                args = {"text": args}
+        if args is None:
+            text = c.get("text", "")
+            args = {"text": text} if text else {}
+        if not isinstance(args, dict):
+            sys.exit("工具 %s 的参数要是 JSON 对象" % c["tool"])
+        out.append({"tool": c["tool"], "args": args})
+    return out
+
+
 def send(commands, ttl_ms=10 * 60_000):
     """发一条指令（commands 为 [{tool,args},...]），返回指令 id。
     推送撞车（AP 同时在同步）就重新拉队列合并再推，最多 3 次，
     同 id 已在队列不重复发。"""
+    commands = normalize_commands(commands)
     owner, repo, secret = load_pairing()
     cmd_id = "cmd-" + uuid.uuid4().hex
     now = int(time.time() * 1000)
@@ -190,14 +229,15 @@ def send(commands, ttl_ms=10 * 60_000):
     TIMING["t0_send"] = time.time()
     for attempt in range(3):
         try:
-            queue = _cache_load() if attempt == 0 else None
+            queue = (_cache_load(owner, repo, secret)
+                     if attempt == 0 else None)
             if queue is None:
                 queue = fetch_queue(owner, repo, secret)
             if any(t.get("id") == cmd_id for t in queue):
                 return cmd_id
             queue.append(task)
             push_queue(owner, repo, secret, queue)
-            _cache_save(queue)
+            _cache_save(queue, owner, repo, secret)
             TIMING["t1_pushed"] = time.time()
             publish_wake(secret, "cmd")
             return cmd_id
@@ -211,7 +251,8 @@ def wait_receipt(cmd_id, timeout_s, initial_delay_s=0.0):
     owner, repo, secret = load_pairing()
     deadline = time.time() + timeout_s
     # 长连接等回执唤醒：AP 同步回执后发信号，这里立刻醒来读；
-    # 订阅失败/没信号则 1 秒轮询兜底（2026-12-21 双档压轮询）。
+    # 订阅失败/没信号则 0.2 秒间隔轮询兜底（实际节奏由
+    # 每轮仓库拉取耗时决定，0.2 秒只是拉取间的最小间隔）。
     # 幂等兜底：等不到回执只报超时，绝不重发同一指令——
     # AP 侧 ExecutedLedger 防重执行，重发只会制造假成功/重复办
     woke = threading.Event()
@@ -302,10 +343,9 @@ def main():
         print("指令已发：" + cmd_id)
         return wait_receipt(cmd_id, a.wait, initial_delay_s=0.8) if a.wait > 0 else 0
     if a.cmd == "batch":
-        commands = json.loads(a.commands)
-        if not 1 <= len(commands) <= 8:
-            sys.exit("批量指令 1-8 件")
-        cmd_id = send(commands)
+        # params 别名/text 直达在 send() 里统一成协议 args，
+        # 单发批量同一认法，这里不重复转
+        cmd_id = send(json.loads(a.commands))
         print("指令已发：" + cmd_id)
         return wait_receipt(cmd_id, a.wait, initial_delay_s=0.8) if a.wait > 0 else 0
     if a.cmd == "wait":
