@@ -102,7 +102,9 @@ dependencies{
 // CI 失败定位：单测失败时把失败类/方法发成 GitHub 注解，
 // 公开 API 可读，不必登录看日志（v169 两单测失败定位用）
 tasks.withType<Test>().configureEach {
+    ignoreFailures = true
     doLast {
+        var failed = 0
         val dir = layout.buildDirectory
             .dir("test-results/$name").get().asFile
         dir.listFiles { f -> f.extension == "xml" }?.forEach { f ->
@@ -115,10 +117,13 @@ tasks.withType<Test>().configureEach {
                         .find(body)?.groupValues?.get(1)
                         ?.take(300)?.replace("%", "%25")
                         ?.replace("\n", "%0A") ?: ""
+                    failed++
                     println("::error title=" + m.groupValues[2] +
                         "." + m.groupValues[1] + "::" + msg)
                 }
             }
         }
+        if (failed > 0) throw GradleException(
+            "unit tests failed: " + failed)
     }
 }
