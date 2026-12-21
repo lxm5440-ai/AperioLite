@@ -255,7 +255,9 @@ object ModelRoles {
                 ?: usable.firstOrNull { it.isToolOnly }
                     ?.let { it to "" }
             ModelRole.SUMMARY ->
-                (usable.firstOrNull { it.id == currentId }
+                (pickFastChat(candidates, currentId)
+                    ?.let { f -> usable.firstOrNull { it.id == f.id } }
+                    ?: usable.firstOrNull { it.id == currentId }
                     ?: usable.firstOrNull())?.let { it to "" }
             ModelRole.VISION -> {
                 val proven = usable.filter {
@@ -280,12 +282,15 @@ object ModelRoles {
         val m = model.trim().lowercase()
         if (m.isEmpty()) return 0
         var score = 50
+        val tokens = m.split(Regex("[^a-z0-9.]+")).toSet()
         if (listOf("flash", "turbo", "mini", "lite", "fast",
-                "haiku", "air", "small").any { it in m }) score += 35
+                "haiku", "air", "small").any { it in tokens ||
+                m.contains("-" + it) }) score += 35
         if ("glm-4.7-flash" in m || "glm-4-flash" in m) score += 10
         if ("doubao-seed" in m && "turbo" in m) score += 10
         if (listOf("pro", "max", "opus", "reasoner", "thinking",
-                "ultra", "large").any { it in m }) score -= 25
+                "ultra", "large").any { it in tokens ||
+                m.contains("-" + it) }) score -= 25
         if (Regex("glm-[5-9]").containsMatchIn(m)) score -= 20
         if (Regex("gpt-[5-9]").containsMatchIn(m) &&
             "mini" !in m && "nano" !in m) score -= 10
@@ -303,7 +308,8 @@ object ModelRoles {
                      currentId: String): RoleCandidate? {
         val usable = candidates.filter {
             it.isChatCandidate && it.model.isNotBlank() &&
-                it.hasKey && HostGuard.isHttpsUrl(it.baseUrl)
+                it.hasKey && HostGuard.isHttpsUrl(it.baseUrl) &&
+                !looksVision(it)
         }
         val current = usable.firstOrNull { it.id == currentId }
             ?: return null

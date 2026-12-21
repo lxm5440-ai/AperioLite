@@ -28,7 +28,10 @@ class ManifestPermissionTest {
             "android.permission.ACCESS_WIFI_STATE",
             "android.permission.MODIFY_AUDIO_SETTINGS",
             "android.permission.VIBRATE",
-            "android.permission.BLUETOOTH_CONNECT")) {
+            "android.permission.BLUETOOTH_CONNECT",
+            "android.permission.WRITE_SETTINGS",
+            "android.permission.REQUEST_IGNORE_BATTERY_OPTIMIZATIONS",
+            "android.permission.ACCESS_NOTIFICATION_POLICY")) {
             assertTrue("清单漏声明 $perm", perm in m)
         }
     }

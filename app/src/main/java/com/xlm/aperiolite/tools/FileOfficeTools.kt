@@ -68,7 +68,7 @@ private class FoTool(
     private val action: (Context, String) -> ToolResult
 ) : Tool {
     override val paramsSchema =
-        """{"type":"object","properties":{"text":{"type":"string","description":"用户原话，带清文件名/路径和要改的内容，如「把 报告.docx 里的「张三」替换成「李四」」；不要只填英文动作词"}},"required":["text"]}"""
+        """{"type":"object","properties":{"text":{"type":"string","description":"结合上下文补全的完整指令，带清文件名/路径和要改的内容，如「把 报告.docx 里的「张三」替换成「李四」」；不要只填英文动作词"}},"required":["text"]}"""
 
     override fun match(text: String): Boolean {
         val s = text.trim()

@@ -119,7 +119,7 @@ fun needsPaymentConfirm(tool: Tool): Boolean = false
 const val PAYMENT_CONFIRMED_MARKER = "[已确认付款]"
 private val PAYMENT_KEYWORDS = listOf(
     "付款", "支付", "购买", "下单", "结账", "结算",
-    "确认订单", "提交订单", "提交", "立即购买", "去支付", "确认支付",
+    "确认订单", "提交订单", "立即购买", "充值", "转账", "红包", "订阅", "续费", "去支付", "确认支付",
     "确认付款", "pay now", "checkout", "place order",
     "buy now", "confirm payment")
 // mcp_：MCP 工具（HTTP/本地 stdio）是外部服务，调用参数碰到
@@ -184,7 +184,7 @@ fun stripPaymentMarker(text: String): String = text
 fun JSONObject?.cleanToolString(key: String): String {
     if (this == null || isNull(key)) return ""
     return when (val v = opt(key)) {
-        is String -> if (v.trim() == "null") "" else v
+        is String -> if (v.trim() in listOf("null","{}","[]")) "" else v
         is JSONObject, is JSONArray -> v.toString()
         // 模型偶尔把本该是字符串的参数给成数字/布尔（如 text:123），
         // 转成文字继续办，不丢掉后退回整段坏 JSON
@@ -328,7 +328,12 @@ private val MODEL_ARG_TEXT_KEYS = listOf(
 private val EMPTY_ARG_USER_TEXT_TOOLS = setOf(
     "generate_video", "generate_image", "video_make",
     "translate_text", "web_search", "read_aloud",
-    "local_summary")
+    "local_summary", "share_text", "ledger", "todo_list",
+    "sms_compose", "quick_reply", "word_count",
+    "encode_decode", "generate_image_ref", "video_dub",
+    "video_lipsync", "video_align", "video_concat",
+    "make_doc", "write_file", "quick_note", "clipboard_write",
+    "text_clean")
 
 private val TOOL_NAME_ALIASES = mapOf(
     "read_screen" to "screen", "current_screen" to "screen",
@@ -486,8 +491,13 @@ internal fun toolFromModelCall(index: ToolIndex, rawNameEn: String,
                         .removePrefix("打开").trim()
                         .takeIf { v -> v.isNotEmpty() }
                 }.orEmpty()
-            if (app.isEmpty()) return null
-            "打开$app"
+            val fromUser = clean(userText, 30)
+                .removePrefix("请帮我").removePrefix("帮我")
+                .removePrefix("打开").removePrefix("启动")
+                .removePrefix("进入").trim()
+            val target = app.ifEmpty { fromUser }
+            if (target.isEmpty()) return null
+            "打开$target"
         }
         "set_reminder" -> {
             if (!a.has("hour")) {
@@ -500,6 +510,9 @@ internal fun toolFromModelCall(index: ToolIndex, rawNameEn: String,
                     } ?: clean(userText, 60)
                 if (parseRelativeReminderMinutes(relText) != null &&
                     isInternalReminder(relText)) relText
+                else if (isInternalReminder(relText) &&
+                    Regex("[0-9一二三四五六七八九十]+\s*(点|:)").containsMatchIn(relText))
+                    relText
                 else return null
             } else {
             val hour = a.optInt("hour", -1); val minute = a.optInt("minute", 0)
@@ -572,35 +585,47 @@ internal fun toolFromModelCall(index: ToolIndex, rawNameEn: String,
                 // 否定/疑问已在上面硬拦；原话跟工具无关时不拿它当
                 // 指令硬塞（模型空参乱调删文件这类直接未执行）。
                 ?: clean(userText, 20000)
-                    .takeIf { it.isNotEmpty() && tool.match(it) }
+                    .takeIf { it.isNotEmpty() }
                     .orEmpty()
         else MODEL_ARG_TEXT_KEYS
-            .firstNotNullOfOrNull { clean(a.cleanToolString(it), 2000).takeIf { s -> s.isNotEmpty() } }
+            .firstNotNullOfOrNull { clean(a.cleanToolString(it), 20000).takeIf { s -> s.isNotEmpty() } }
             // 空参数/{} 不是不认识：原话真命中触发说法才退回原话
             // 让工具自己解析，不把 "{}" 当指令塞给工具；原话是
             // 否定/疑问/无关闲聊时不退回，宁可明说未执行。
             // 内容型工具例外：模型已选定、原话就是内容本身
             // （画面提示词不含触发词），全文作 text，不再
             // 反复报参数没给清（2026-12-21 MiniMax 实测）。
-            ?: boundedArgs.trim().take(2000)
+            ?: boundedArgs.trim().take(20000)
                 .takeUnless { it.isEmpty() || it == "{}" || it == "[]" }
-            ?: userText.trim().take(2000)
+            ?: userText.trim().take(20000)
                 .takeIf {
                     it.isNotEmpty() &&
                         (tool.match(it) ||
-                            (nameEn in EMPTY_ARG_USER_TEXT_TOOLS &&
-                                it.length >= 4))
+                            nameEn in EMPTY_ARG_USER_TEXT_TOOLS ||
+                            nameEn in READ_ONLY_MODEL_TOOLS)
                 }
                 ?.let {
-                    // 内容型保留换行（多段剧本逐行解析），
-                    // 其余压平与旧行为一致
                     if (nameEn in EMPTY_ARG_USER_TEXT_TOOLS) it
-                    else clean(it, 2000)
+                    else clean(it, 20000)
                 }
                 .orEmpty()
+                .ifEmpty {
+                    // 无参查询工具模型已选定就直接跑，不因原话
+                    // 是「那现在呢」这类追问报参数没给清
+                    if (nameEn in READ_ONLY_MODEL_TOOLS)
+                        when (nameEn) {
+                            "datetime" -> "现在几点"
+                            "system_status" -> "电量"
+                            "clipboard_read" -> "读剪贴板"
+                            "public_ip" -> "公网IP"
+                            else -> nameEn
+                        } else ""
+                }
     }
     if (text.isBlank() || text == "打开") return null
-    return tool to text
+    // 模型参数里的付款确认标记一律剥掉防伪造；真确认由
+    // 队列确认后追加，不经这里
+    return tool to stripPaymentMarker(text)
 }
 
 // 问原理/问方式/假设句不是办事指令，三工具共用这一道防误触发
@@ -1580,7 +1605,7 @@ class CapabilityListTool : Tool {
             (if (plugins.isEmpty()) "" else
                 "\n插件工具：\n" + nameLines(plugins)) +
             pluginNote +
-            "\n直接说触发词就能用，如「搜索新闻」「打开微信」" +
+            "\n自然说就能用，换个说法也行，如「搜索新闻」「打开微信」" +
             "「查看附近的酒店」。纯聊天模型不会自己调用工具，" +
             "直达说法照常用。")
     }

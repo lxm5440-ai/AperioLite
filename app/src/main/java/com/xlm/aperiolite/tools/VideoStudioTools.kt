@@ -538,7 +538,7 @@ private abstract class StudioTool(
     override val risk: Risk
 ) : Tool {
     override val paramsSchema =
-        """{"type":"object","properties":{"text":{"type":"string","description":"用户原话，含剧本/文件路径/偏移量，不要只填英文动作词"}},"required":["text"]}"""
+        """{"type":"object","properties":{"text":{"type":"string","description":"结合上下文补全的完整指令，含剧本/文件路径/偏移量，不要只填英文动作词"}},"required":["text"]}"""
     override fun match(text: String): Boolean {
         val s = text.trim()
         if (s.isEmpty()) return false

@@ -208,6 +208,10 @@ val topScore: Int
 
 fun select(userText: String, tools: List<Tool>,
 limit: Int = DEFAULT_LIMIT): Selection {
+if (userText.length <= 12 || listOf("这个","那个","它","刚才",
+"继续","再来","上一条","上面").any { it in userText })
+return Selection(tools.filter { it.safe().risk != Risk.BLOCK &&
+it.safe().available() }, false, 0)
 val usable = tools.filter {
 val t = it.safe()
 t.risk!= Risk.BLOCK && t.available()
@@ -256,7 +260,10 @@ object ExternalTaint {
         val n = nameEn.lowercase()
         return n in setOf("screen", "screen_elements", "screenshot",
             "screenshot_save", "read_file", "web_search",
-            "workspace_files") ||
+            "workspace_files", "read_url", "github_query",
+            "clipboard_read", "terminal", "app_operate",
+            "ui_operate") ||
+            n.startsWith("pc_") ||
             n.startsWith("browser_") || n.startsWith("mcp_") ||
             n.startsWith("http_") || n.startsWith("search_")
     }
@@ -266,6 +273,12 @@ object ExternalTaint {
         val n = nameEn.lowercase()
         if (n == "sms_compose") return false // 只打开编辑框，不发送
         if (listOf("delete", "remove", "send").any { it in n }) return true
+        if (n in setOf("app_operate", "ui_operate", "browser_click",
+                "pc_type_text", "terminal", "root_cmd") &&
+            listOf("删除", "发送", "发给", "rm ", "rm -").any {
+                it in arg }) return true
+        if (n.startsWith("script_") &&
+            listOf("删除", "发送").any { it in arg }) return true
         if (n in setOf("sms", "share_text", "share_file")) return true
         if ((n.endsWith("_manage") || n.endsWith("_io") ||
                 n.endsWith("_ops") || n == "memory_tools" ||
@@ -285,8 +298,9 @@ object ExternalTaint {
         val head = userText.trim().take(40)
         if (listOf("不要", "别删", "别发", "不用", "为什么", "怎么",
                 "如何").any { it in head }) return false
-        return listOf("删除", "删掉", "删了", "发送", "发给",
-            "发消息", "发短信", "发邮件", "转发").any { it in head }
+        return listOf("删除", "删掉", "删了", "清理", "清除",
+            "发送", "发给", "发微信", "发消息", "发短信",
+            "发邮件", "转发").any { it in head }
     }
 
     fun mark(nameEn: String, now: Long = System.currentTimeMillis()) {

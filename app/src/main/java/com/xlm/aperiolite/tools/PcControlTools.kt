@@ -179,7 +179,7 @@ private abstract class PcToolBase(
     private val usage: String
 ) : Tool {
     override val paramsSchema =
-        """{"type":"object","properties":{"text":{"type":"string","description":"用户原话，必须带「电脑」，如「在电脑上打字 你好」「电脑快捷键 ctrl+s」"}},"required":["text"]}"""
+        """{"type":"object","properties":{"text":{"type":"string","description":"结合上下文补全的完整指令，必须带「电脑」，如「在电脑上打字 你好」「电脑快捷键 ctrl+s」"}},"required":["text"]}"""
 
     /**
      * 解析触发说法。strict=true 是直达匹配（必须带「电脑」且形状对）；

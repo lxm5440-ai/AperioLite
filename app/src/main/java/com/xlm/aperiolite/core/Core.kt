@@ -118,7 +118,7 @@ object CapabilityScanner {
             "也不要编造「只有核心 4 个工具、插件不在接口里」之类分层；" +
             "核心和插件工具都在本机同一份清单里，只是当前纯聊天模型" +
             "没有真调用通道。用户要办事或查实时信息时，明说当前模型办不了，" +
-            "请他说直达触发词（如「搜索…」「打开…」「查看附近的酒店」）" +
+            "先结合上下文理解他的意思，能答先答；真执行不了明说并给换支持工具模型的出路，例子只作参考不要求照说（如「搜索…」「打开…」「查看附近的酒店」）" +
             "或切换支持工具的模型。"
         // 工具清单已经在接口 tools 参数里逐个给了，系统提示再列
         // 一遍上百个中文名纯属重复占上下文，还给模型正文仿冒
@@ -663,9 +663,11 @@ object DirectRouter {
         s = s.removePrefix("把它").removePrefix("把这个")
             .removePrefix("把那个").removePrefix("把")
         val off = s in listOf("关闭", "关掉", "关上", "关了", "关了它",
-            "关掉它", "关", "关了吧", "关掉吧", "关闭它", "关一下")
+            "关掉它", "关", "关了吧", "关掉吧", "关闭它", "关一下",
+            "关闭这个", "关掉这个", "关这个", "关它", "关闭那个")
         val on = s in listOf("打开", "开启", "开开", "开了", "开了它",
-            "打开它", "开启它", "开", "开一下", "打开吧")
+            "打开它", "开启它", "开", "开一下", "打开吧",
+            "打开这个", "开启这个", "开这个", "开它", "打开那个")
         if (!off && !on) return null
         // 最近 6 条里从新到旧找对象；当前这句本身不算历史，
         // 调用方传的是发这句之前的记录（或含本句也无妨，
@@ -688,6 +690,21 @@ object DirectRouter {
             }
         }
         return null
+    }
+
+    /** 再来一次/继续承接：取上一条用户指令重做/续做，
+     *  不反问句式；否定疑问不承接。 */
+    fun contextualRepeatText(text: String,
+                             history: List<String>): String? {
+        val s = stripPoliteHead(text).trim()
+            .trim('。','！','!','？','?','，',',',' ','吧','呀')
+        if (s !in listOf("再来一次","再来一遍","再试一次","重来",
+                "照刚才再做一次","继续","接着","继续吧","接着来"))
+            return null
+        if (isNegated(text) || isQuestionForm(text)) return null
+        return history.asReversed().firstOrNull {
+            it.isNotBlank() && it.trim() != text.trim() &&
+            !it.startsWith("【") && it.length in 2..500 }
     }
 
     private fun routeAllInternal(text: String, tools: List<Tool>):

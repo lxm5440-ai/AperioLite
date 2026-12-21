@@ -513,7 +513,7 @@ object ModelToolSupport {
 object FakeToolCallGuard {
     const val replacement: String =
         "这条回复只是把工具写成了文字，没有真正执行，也没有拿到结果。" +
-        "请说直达触发词（如「搜索…」「打开…」「查看附近的酒店」），" +
+        "换个自然说法也行，我会结合上下文理解；例子只作参考（如「搜索…」「打开…」「查看附近的酒店」），" +
         "或切换支持工具的模型再问。"
 
     const val falseToolScopeReplacement: String =
@@ -976,11 +976,11 @@ object ZeroActionGuard {
     fun handoffText(alreadyRetried: Boolean, withTools: Boolean): String =
         if (alreadyRetried)
             "已驳回一次，模型仍零动作，未执行。" +
-                "请换个说法、说直达触发词，或换支持工具的模型再试；" +
+                "自然说就行，我会结合上下文理解，或换支持工具的模型再试；" +
                 "也可以点停止后自己接管。"
         else if (!withTools)
             "这条没有真正执行：当前这轮没有工具可用。" +
-                "请说直达触发词（如「搜索…」「打开…」「生成图片 一只猫」），" +
+                "换个自然说法也行，我会结合上下文理解；例子只作参考（如「搜索…」「打开…」「生成图片 一只猫」），" +
                 "或切换支持工具的模型再试。"
         else FakeToolCallGuard.replacement
 }
@@ -996,10 +996,10 @@ object ContextualDelete {
     private val cleanRe = Regex("[\\s，。！？、,.!?~～]")
     private val intentRe = Regex(
         "^(好|好的|嗯|行|可以|那就)?(现在就|现在)?(把)?" +
-        "(上面那些|上面这些|刚才那些|刚才这些|这些|那些|它们|它)?" +
+        "(上面那些|上面这些|刚才那些|刚才这些|刚才那个|这些|那些|它们|它|这个|那个)?" +
         "(全部|全都|全|都)?(给我)?" +
         "(删|删除|删掉|清理|清除)(了|掉|吧|了它|了它们)?$|" +
-        "^(删了它|删了它们|就删这些|就删那些|确认删除|确认删)$")
+        "^(删了它|删掉它|把它删了|删这个|删那个|删了它们|就删这些|就删那些|确认删除|确认删)$")
 
     fun isShortIntent(userText: String): Boolean {
         val clean = userText.trim().replace(cleanRe, "")
@@ -1147,9 +1147,13 @@ object ContextualSave {
         if (listOf("不要", "别保存", "不用保存", "先不", "吗", "？", "?",
                 "怎么保存", "如何保存").any { it in t }) return false
         val verb = listOf("保存", "存成", "存为", "存到", "写成",
-            "导出", "落盘").any { it in t }
+            "导出", "落盘", "存一下", "存起来", "存好", "记下来",
+            "收藏").any { it in t }
         if (!verb) return false
         // 必须指向上一条/文件/代码，避免「保存联系人」误触发
+        if (t.trim('。','！','!','吧','呀') in
+            listOf("保存", "存一下", "存起来", "存好", "记下来"))
+            return true
         return listOf("上一条", "刚才", "上面", "这个", "它", "代码",
             "文件", "html", "txt", "md").any { it.lowercase() in t.lowercase() }
     }

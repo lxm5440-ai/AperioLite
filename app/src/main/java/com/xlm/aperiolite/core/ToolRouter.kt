@@ -284,7 +284,7 @@ object AutoToolRouter {
         // 双层路由：选工具小模型先看本地筛出的候选（上限按
         // 路由器配置能力标签），没把握保留全量 compact 清单
         val candidateTools = com.xlm.aperiolite.tools
-            .ToolCandidateSelector.select(userText, tools,
+            .ToolCandidateSelector.select((history.takeLast(2).joinToString(" ") { it.text } + " " + userText), tools,
                 route.router.profile.caps.effectiveMaxTools()
                     .coerceAtLeast(3)).tools
         val compactTools = toolsJson(candidateTools, compact = true)
@@ -360,8 +360,11 @@ object AutoToolRouter {
                 "一句话里有几件互相独立的事，就一次选几个工具" +
                 "（最多 8 个），每件一件，不要只选第一件；" +
                 "只有一件事就只选一个。" +
-                "参数按工具说明填，text/query/input 类参数填用户原话里" +
-                "与办事相关的完整内容，不要改写关键数字和名字。" +
+                "参数按工具说明填，text/query/input 类参数填结合" +
+                "上下文补全后的完整指令：指代换成真对象（如把" +
+                "「保存这个」补成保存上一条内容为文件名），" +
+                "不完整指令也要理解执行，不要反问句式；" +
+                "关键数字和名字不许改，内容正文保持原文。" +
                 "闲聊、打招呼、知识问答、写作翻译解释、观点讨论、" +
                 "问原理，或现有工具办不了的事，选 " + NO_TOOL + "，" +
                 "表示直接用聊天模型回答。拿不准要不要办事时选 " + NO_TOOL +

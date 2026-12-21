@@ -87,7 +87,7 @@ internal fun isNaturalTranslate(head: String): Boolean {
 }
 
 /**
- * 「翻译文本」工具纯逻辑：从用户原话拆出待译正文 + 目标语言。
+ * 「翻译文本」工具纯逻辑：从结合上下文补全的完整指令拆出待译正文 + 目标语言。
  * 明说目标（翻译成中/英/日/韩文、「把…翻译成X」）优先；没明说
  * 按正文汉字占比猜：汉字过半译英文，否则译简体中文（日/韩文
  * 原文汉字占比低，自然落到译中文）。正文为空时目标照常返回，
@@ -277,7 +277,7 @@ private class SimpleTool(
     private val action: (Context, String) -> ToolResult
 ) : Tool {
     override val paramsSchema =
-        """{"type":"object","properties":{"text":{"type":"string","description":"用户原话，如「记账 午饭35」「导航到火车站」；不要只填英文动作词"}},"required":["text"]}"""
+        """{"type":"object","properties":{"text":{"type":"string","description":"结合上下文补全的完整指令，如「记账 午饭35」「导航到火车站」；不要只填英文动作词"}},"required":["text"]}"""
     override fun match(text: String): Boolean {
         val s = text.trim()
         if (s.isEmpty()) return false
@@ -561,7 +561,7 @@ private fun isDeleteFileRequest(text: String): Boolean {
  * 上一条助手回复里刚提过删什么（带序号副本/全部 apk/某文件），
  * 就合成一条范围明确的删文件指令走真直达；取不出明确范围返回
  * null，不猜着删。上一条已是直达真结果（已删完）不重复删。
- * 返回的是喂给 delete_files 的规范说法，不是用户原话。
+ * 返回的是喂给 delete_files 的规范说法，不是结合上下文补全的完整指令。
  */
 fun contextualDeleteText(userText: String, lastAssistant: String?): String? {
     val clean = userText.trim()

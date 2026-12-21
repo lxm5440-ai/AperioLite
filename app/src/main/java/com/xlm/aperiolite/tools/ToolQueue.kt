@@ -430,10 +430,12 @@ fun runToolQueueSequential(
  * 给用户/朗读/落盘的汇总一律剥掉，喂模型时才保留。
  */
 fun stripInternalHints(text: String): String {
-    var t = text
-    val idx = t.indexOf("【失败恢复】")
-    if (idx >= 0) t = t.substring(0, idx).trimEnd()
-    return t
+    // 逐段剥：多件汇总里每件的内部提示只删该段，
+    // 不截掉后面几件结果；系统计数同样不给用户看
+    var t = text.replace(
+        Regex("【失败恢复】[^\n]*(\n(?!\\d+\\. 「)[^\n]*)*"), "")
+    t = t.replace(Regex("\n?（系统计数：[^）]*）"), "")
+    return t.replace(Regex("\n{3,}"), "\n\n").trim()
 }
 
 /**

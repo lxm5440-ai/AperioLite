@@ -491,4 +491,15 @@ class AuditToolsFixTest {
         assertNull(ModelRoles.pickFastChat(
             listOf(slow, cand("c", "glm-4-flash")), "a"))
     }
+
+    @Test fun auditNaturalUnderstanding() {
+        assertEquals("关闭手电筒", DirectRouter.contextualToggleText(
+            "关闭这个", listOf("打开手电筒")))
+        assertTrue(ContextualSave.isIntent("保存"))
+        assertTrue(ContextualSave.isIntent("存一下"))
+        assertEquals("打开微信", DirectRouter.contextualRepeatText(
+            "再来一次", listOf("打开微信")))
+        assertTrue(ModelRoles.speedScore("gemini-2.5-pro") < 70)
+        assertTrue(ModelRoles.speedScore("glm-4.7-flash") >= 70)
+    }
 }

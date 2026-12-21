@@ -44,6 +44,9 @@
     <!-- 唤醒弹界面：后台拉不起界面时靠全屏通知顶到前面 -->
     <uses-permission android:name="android.permission.USE_FULL_SCREEN_INTENT"/>
     <uses-permission android:name="android.permission.DISABLE_KEYGUARD"/>
+    <uses-permission android:name="android.permission.WRITE_SETTINGS" />
+    <uses-permission android:name="android.permission.REQUEST_IGNORE_BATTERY_OPTIMIZATIONS" />
+    <uses-permission android:name="android.permission.ACCESS_NOTIFICATION_POLICY" />
     <uses-permission android:name="moe.shizuku.manager.permission.API_V23"/>
     <!-- 自用：Android 11+ 查全部已安装应用靠它，否则「打开微信」找不到 -->
     <uses-permission android:name="android.permission.QUERY_ALL_PACKAGES"
