@@ -120,7 +120,8 @@ internal object FreefallLogic {
 data class NumberedElement(
     val index: Int, val label: String, val kind: String,
     val cx: Int, val cy: Int,
-    val left: Int, val top: Int, val right: Int, val bottom: Int
+    val left: Int, val top: Int, val right: Int, val bottom: Int,
+    val pos: String = ""
 )
 
 /** 动作耗时账：内存环形最近 30 件，进程重启清空（不落盘）。 */
@@ -309,7 +310,9 @@ private fun agentModeTool() = Ap1Tool(
                         els.size + " 个，我会这样下手：\n" +
                         els.take(12).joinToString("\n") {
                             "#" + it.index + " " + it.label +
-                                "（" + it.kind + "）"
+                                "（" + it.kind +
+                                (if (it.pos.isEmpty()) "" else "·" + it.pos) +
+                                "）"
                         } +
                         "\n真要我办就说「直接模式」再说要办的事；" +
                         "想先看计划就开演练模式。")
@@ -445,7 +448,9 @@ private fun screenElementsTool() = Ap1Tool(
                 "当前屏可操作元素（说「点第N个」）：\n" +
                     els.joinToString("\n") {
                         "#" + it.index + " " + it.label +
-                            "（" + it.kind + "）"
+                            "（" + it.kind +
+                            (if (it.pos.isEmpty()) "" else "·" + it.pos) +
+                            "）"
                     })
         }
         // 点编号是写操作：演练/指导/计划模式下只看不点

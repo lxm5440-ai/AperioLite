@@ -312,3 +312,31 @@
   设备 xyz+可以吗不直达，命令式唤醒格式拒绝仍命中 pc_net。
 - 教训：拒绝也是直达触发，闸门不能按 refusal 豁免；写入口挂
   SAFE 工具时，格式拒绝路径要和成功路径一起过问句/否定测试。
+
+## USE_BIOMETRIC 漏声明真机崩（2026-12-21 19:19）
+- 现象：点密钥栏「显示/复制」崩，`SecurityException: Must have
+  USE_BIOMETRIC permission`，栈 SecretGate.unlock
+  (MainUiComponents.kt:256) `BiometricManager.canAuthenticate`。
+- 根因：用系统 BiometricPrompt 时只写了代码、清单漏
+  `USE_BIOMETRIC`；普通权限不声明编译不报错、真机才抛，且
+  canAuthenticate/authenticate 都没兜底，异常直穿点击处理崩界面。
+  minSdk 28 不用旧 USE_FINGERPRINT。
+- 修复（本地，未构建）：清单补 USE_BIOMETRIC；SecretGate
+  canAuthenticate 改 runCatching 查不到当未知继续走弹窗，弹窗
+  构建/拉起包 try/catch 失败关门（不显示、明说「系统验证
+  打不开，未显示」），绝不因验证打不开就放行密钥。
+- 同类扫（未声明普通权限、被 runCatching 吞成静默失败）：
+  ACCESS_WIFI_STATE（connectionInfo 读不到）、
+  MODIFY_AUDIO_SETTINGS（通话 am.mode/isSpeakerphoneOn 切不动）、
+  VIBRATE（提醒通知不震）、BLUETOOTH/BLUETOOTH_ADMIN
+  maxSdkVersion=30（Android 11 以下配对列表，12+ 已有
+  BLUETOOTH_CONNECT），一并补清单。已核无同类：前台服务类型
+  dataSync/microphone 权限齐、SCHEDULE_EXACT_ALARM/
+  USE_FULL_SCREEN_INTENT/POST_NOTIFICATIONS/WAKE_LOCK 已声明、
+  蓝牙配对列表两处已 catch SecurityException、手电筒
+  setTorchMode 不用 CAMERA、无 Vibrator/NFC/电话/短信直调。
+- 回归锁：新增 ManifestPermissionTest 读清单断言上述普通权限
+  齐全，下次删/漏清单 CI 单测先红。
+- 教训：新用系统服务 API 先查它要的清单权限（普通权限最容易
+  漏，编译和模拟都不报）；验证类入口异常必须失败关门+明说，
+  不能崩也不能放行。

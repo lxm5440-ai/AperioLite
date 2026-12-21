@@ -253,11 +253,14 @@ internal object SecretGate {
         if (android.os.Build.VERSION.SDK_INT >= 30) {
             val bm = activity.getSystemService(
                 android.hardware.biometrics.BiometricManager::class.java)
-            val can = bm?.canAuthenticate(
+            // 权限被系统/ROM 剥掉时 canAuthenticate 会抛
+            // SecurityException（2026-12-21 漏声明 USE_BIOMETRIC
+            // 实崩）：查不到就当未知，继续走弹窗，绝不崩界面
+            val can = runCatching { bm?.canAuthenticate(
                 android.hardware.biometrics.BiometricManager
                     .Authenticators.BIOMETRIC_WEAK or
                 android.hardware.biometrics.BiometricManager
-                    .Authenticators.DEVICE_CREDENTIAL)
+                    .Authenticators.DEVICE_CREDENTIAL) }.getOrNull()
             if (can == android.hardware.biometrics.BiometricManager
                     .BIOMETRIC_ERROR_NONE_ENROLLED ||
                 can == android.hardware.biometrics.BiometricManager
@@ -268,53 +271,59 @@ internal object SecretGate {
                 return
             }
         }
-        val prompt = android.hardware.biometrics.BiometricPrompt
-            .Builder(activity)
-            .setTitle("验证后查看" + what)
-            .setSubtitle("指纹或锁屏密码都可以")
-            .apply {
-                if (android.os.Build.VERSION.SDK_INT >= 30) {
-                    setAllowedAuthenticators(
-                        android.hardware.biometrics.BiometricManager
-                            .Authenticators.BIOMETRIC_WEAK or
-                        android.hardware.biometrics.BiometricManager
-                            .Authenticators.DEVICE_CREDENTIAL)
-                } else {
-                    @Suppress("DEPRECATION")
-                    setDeviceCredentialAllowed(true)
-                }
-            }.build()
-        prompt.authenticate(android.os.CancellationSignal(),
-            activity.mainExecutor,
-            object : android.hardware.biometrics.BiometricPrompt
-                .AuthenticationCallback() {
-                override fun onAuthenticationSucceeded(
-                    result: android.hardware.biometrics
-                        .BiometricPrompt.AuthenticationResult) {
-                    unlockedUntilMs =
-                        System.currentTimeMillis() + 60_000
-                    onResult(true, "")
-                }
-                override fun onAuthenticationError(
-                    errorCode: Int, errString: CharSequence) {
-                    // 没录指纹也没锁屏的老系统走这里：放行明说，
-                    // 其余（取消/失败）不放行
-                    if (errorCode == android.hardware.biometrics
-                            .BiometricPrompt
-                            .BIOMETRIC_ERROR_NO_DEVICE_CREDENTIAL ||
-                        errorCode == android.hardware.biometrics
-                            .BiometricPrompt
-                            .BIOMETRIC_ERROR_NO_BIOMETRICS) {
+        // 弹窗构建/拉起同步抛错（权限缺失/ROM 怪癖）时
+        // 失败关门：不显示、不崩，明说未显示
+        try {
+            val prompt = android.hardware.biometrics.BiometricPrompt
+                .Builder(activity)
+                .setTitle("验证后查看" + what)
+                .setSubtitle("指纹或锁屏密码都可以")
+                .apply {
+                    if (android.os.Build.VERSION.SDK_INT >= 30) {
+                        setAllowedAuthenticators(
+                            android.hardware.biometrics.BiometricManager
+                                .Authenticators.BIOMETRIC_WEAK or
+                            android.hardware.biometrics.BiometricManager
+                                .Authenticators.DEVICE_CREDENTIAL)
+                    } else {
+                        @Suppress("DEPRECATION")
+                        setDeviceCredentialAllowed(true)
+                    }
+                }.build()
+            prompt.authenticate(android.os.CancellationSignal(),
+                activity.mainExecutor,
+                object : android.hardware.biometrics.BiometricPrompt
+                    .AuthenticationCallback() {
+                    override fun onAuthenticationSucceeded(
+                        result: android.hardware.biometrics
+                            .BiometricPrompt.AuthenticationResult) {
                         unlockedUntilMs =
                             System.currentTimeMillis() + 60_000
-                        onResult(true,
-                            "手机没设锁屏密码，直接显示了；" +
-                            "建议给手机设锁屏")
-                    } else {
-                        onResult(false, "没通过验证，未显示")
+                        onResult(true, "")
                     }
-                }
-            })
+                    override fun onAuthenticationError(
+                        errorCode: Int, errString: CharSequence) {
+                        // 没录指纹也没锁屏的老系统走这里：放行明说，
+                        // 其余（取消/失败）不放行
+                        if (errorCode == android.hardware.biometrics
+                                .BiometricPrompt
+                                .BIOMETRIC_ERROR_NO_DEVICE_CREDENTIAL ||
+                            errorCode == android.hardware.biometrics
+                                .BiometricPrompt
+                                .BIOMETRIC_ERROR_NO_BIOMETRICS) {
+                            unlockedUntilMs =
+                                System.currentTimeMillis() + 60_000
+                            onResult(true,
+                                "手机没设锁屏密码，直接显示了；" +
+                                "建议给手机设锁屏")
+                        } else {
+                            onResult(false, "没通过验证，未显示")
+                        }
+                    }
+                })
+        } catch (_: Exception) {
+            onResult(false, "系统验证打不开，未显示")
+        }
     }
 }
 

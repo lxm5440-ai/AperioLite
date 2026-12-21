@@ -12,8 +12,63 @@ import android.os.HandlerThread
 import android.os.Looper
 import android.view.accessibility.AccessibilityEvent
 import android.view.accessibility.AccessibilityNodeInfo
+import android.view.accessibility.AccessibilityWindowInfo
+import com.xlm.aperiolite.data.Store
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
+
+/**
+ * 小窗选窗纯逻辑（可单测）：候选窗口排序、位置说法、
+ * 同名多处时右侧竖排优先。2026-12-21 现场：抖音小窗+
+ * Muse 前台时只读活动窗口读不到抖音，改遍历全部窗口。
+ */
+internal object WindowPickLogic {
+    data class Win(
+        val pkg: String, val area: Long, val active: Boolean,
+        val connected: Boolean
+    )
+
+    /** 已接入应用优先，其次活动窗口，再按面积大到小。 */
+    fun order(wins: List<Win>): List<Win> = wins.sortedWith(
+        compareByDescending<Win> { it.connected }
+            .thenByDescending { it.active }
+            .thenByDescending { it.area })
+
+    /** 坐标位置说法：右下/右侧/左上/中间等，给人选。 */
+    fun positionLabel(cx: Int, cy: Int, w: Int, h: Int): String {
+        if (w <= 0 || h <= 0) return "位置不明"
+        val x = when {
+            cx > w * 3 / 4 -> "右"
+            cx < w / 4 -> "左"
+            else -> "中"
+        }
+        val y = when {
+            cy > h * 3 / 4 -> "下"
+            cy < h / 4 -> "上"
+            else -> ""
+        }
+        return when {
+            x == "中" && y.isEmpty() -> "中间"
+            y.isEmpty() -> x + "侧"
+            x == "中" -> y + "方"
+            else -> x + y
+        }
+    }
+
+    /**
+     * 同名多处消歧：恰好一个在右侧竖排（抖音评论/点赞那种
+     * 右边一列，x 在右四分之一、y 在中下段）就选它；
+     * 否则返回 -1 不猜，调用方报位置让人选。
+     */
+    fun railPick(points: List<Pair<Int, Int>>, w: Int, h: Int): Int {
+        if (w <= 0 || h <= 0) return -1
+        val rail = points.indices.filter { i ->
+            val (cx, cy) = points[i]
+            cx > w * 3 / 4 && cy > h * 3 / 10 && cy < h * 9 / 10
+        }
+        return if (rail.size == 1) rail[0] else -1
+    }
+}
 
 /**
  * 无障碍服务：用户在系统设置里开启后，记录当前前台应用，
@@ -46,13 +101,63 @@ class ApAccessibilityService : AccessibilityService() {
         super.onDestroy()
     }
 
+    /** 一个候选窗口：根节点+包名+显示名（已接入应用用接入名）。 */
+    private data class Cand(
+        val root: AccessibilityNodeInfo, val pkg: String,
+        val label: String, val active: Boolean
+    )
+
+    /**
+     * 全部可交互应用窗口，按 WindowPickLogic 排序：
+     * 已接入应用（抖音/微信小窗）优先，其次活动窗口，
+     * 再面积大的。排除自家、系统界面；输入法窗口类型
+     * 不是 TYPE_APPLICATION 天然排除。拿不到窗口列表
+     * （旧系统/没开 flagRetrieveInteractiveWindows）退回
+     * 活动窗口，不假装读到了小窗。
+     */
+    private fun candidateWindows(): List<Cand> {
+        val connected = runCatching {
+            Store(applicationContext).loadConnectedApps()
+                .associate { it.pkg to it.label }
+        }.getOrDefault(emptyMap())
+        val wins = runCatching { windows }.getOrDefault(emptyList())
+        val raw = mutableListOf<Pair<WindowPickLogic.Win, Cand>>()
+        for (w in wins) {
+            if (w.type != AccessibilityWindowInfo.TYPE_APPLICATION)
+                continue
+            val root = runCatching { w.root }.getOrNull() ?: continue
+            val pkg = root.packageName?.toString().orEmpty()
+            if (pkg.isEmpty() || pkg == packageName ||
+                pkg == "com.android.systemui") continue
+            val b = Rect(); w.getBoundsInScreen(b)
+            val area = b.width().toLong() * b.height().toLong()
+            raw += WindowPickLogic.Win(
+                pkg, area, w.isActive, pkg in connected) to
+                Cand(root, pkg, connected[pkg] ?: pkg, w.isActive)
+        }
+        if (raw.isEmpty()) {
+            val root = rootInActiveWindow ?: return emptyList()
+            val pkg = root.packageName?.toString().orEmpty()
+            return listOf(Cand(root, pkg,
+                connected[pkg] ?: pkg, true))
+        }
+        val ordered = WindowPickLogic.order(raw.map { it.first })
+        val byPkg = raw.groupBy { it.first.pkg }
+            .mapValues { ArrayDeque(it.value) }
+        return ordered.map { byPkg.getValue(it.pkg).removeFirst().second }
+    }
+
     /**
      * 读当前屏幕可见文字（去重、限量），没开无障碍返回空。
-     * 只收用户真看得见的节点文字；截断（条数/单条长度/遍历预算）
-     * 必须在结果里明说，不拿前 80 条冒充整屏。
+     * 读排序第一的窗口（已接入应用小窗优先于 Muse 前台），
+     * 首行标明来自哪个应用，不混。只收用户真看得见的节点
+     * 文字；截断（条数/单条长度/遍历预算）必须在结果里
+     * 明说，不拿前 80 条冒充整屏。
      */
     fun screenText(): List<String> {
-        val root = rootInActiveWindow ?: return emptyList()
+        val cand = candidateWindows().firstOrNull()
+            ?: return emptyList()
+        val root = cand.root
         val out = linkedSetOf<String>()
         var budget = 2000
         var truncated = false
@@ -74,7 +179,10 @@ class ApAccessibilityService : AccessibilityService() {
         }
         walk(root, 0)
         val lines = out.toList()
-        return if (truncated && lines.isNotEmpty())
+        if (lines.isEmpty()) return lines
+        val head = if (cand.label.isNotBlank())
+            listOf("（来自「" + cand.label + "」窗口）") else emptyList()
+        return head + if (truncated)
             lines + "…（屏幕文字太多，只显示前 ${lines.size} 条，单条最长 120 字）"
         else lines
     }
@@ -88,7 +196,8 @@ class ApAccessibilityService : AccessibilityService() {
      * 没变化明说没确认生效，不假报已点击。
      */
     fun clickTextDetailed(target: String): String? {
-        val root = rootInActiveWindow ?: return "无障碍读不到当前窗口，未点击"
+        val cands = candidateWindows()
+        if (cands.isEmpty()) return "无障碍读不到当前窗口，未点击"
         val q = target.trim()
         if (q.isEmpty()) return "没说清点什么，未点击"
         val dm = resources.displayMetrics
@@ -119,17 +228,38 @@ class ApAccessibilityService : AccessibilityService() {
             }
             for (i in 0 until n.childCount) walk(n.getChild(i), depth + 1)
         }
-        walk(root, 0)
+        // 逐窗找：第一个有命中的窗口为准（已接入小窗优先），
+        // 不把 Muse 聊天里的同名文字和抖音的混在一起数
+        var hitActive = true
+        for (cand in cands) {
+            hits.clear(); budget = 2000
+            walk(cand.root, 0)
+            if (hits.isNotEmpty()) { hitActive = cand.active; break }
+        }
         if (hits.isEmpty()) return "当前屏幕没找到看得见的「$q」，未点击"
         val best = hits.filter { it.first }.ifEmpty { hits }
-        // 同一位置的父子节点算一个目标；不同位置多个就不猜
+        // 同一位置的父子节点算一个目标；不同位置多个先看
+        // 右侧竖排（评论图标那种）恰好一个就点它，还分不清
+        // 报各处位置让人选，不猜
         val targets = best.distinctBy {
             it.third.centerX() / 8 to it.third.centerY() / 8 }
-        if (targets.size > 1)
-            return "当前屏幕有 ${targets.size} 处都像「$q」，分不清点哪个，未点击，说得更具体些"
-        val (_, clickable, bounds) = targets[0]
+        val picked = if (targets.size == 1) targets[0] else {
+            val rail = WindowPickLogic.railPick(
+                targets.map { it.third.centerX() to it.third.centerY() },
+                dm.widthPixels, dm.heightPixels)
+            if (rail >= 0) targets[rail] else return "当前屏幕有 " +
+                "${targets.size} 处都像「$q」（" + targets.joinToString("、") {
+                    WindowPickLogic.positionLabel(
+                        it.third.centerX(), it.third.centerY(),
+                        dm.widthPixels, dm.heightPixels)
+                } + "），分不清点哪个，未点击，说位置如「右下那个」"
+        }
+        val (_, clickable, bounds) = picked
         val before = screenFingerprint()
-        val dispatched = clickable?.performAction(
+        // 非活动小窗 performAction 常被系统吞，优先坐标手势点
+        val dispatched = if (!hitActive)
+            tap(bounds.centerX().toFloat(), bounds.centerY().toFloat())
+        else clickable?.performAction(
             AccessibilityNodeInfo.ACTION_CLICK) == true ||
             tap(bounds.centerX().toFloat(), bounds.centerY().toFloat())
         if (!dispatched) return "点击「$q」没发出去，未点击"
@@ -146,8 +276,12 @@ class ApAccessibilityService : AccessibilityService() {
 
     /** 界面指纹：窗口+前台包+可见文字，判断点击后真有没有变化。 */
     private fun screenFingerprint(): String =
-        (rootInActiveWindow?.windowId?.toString().orEmpty()) + "|" +
-            lastPackage + "|" + screenText().joinToString("\n")
+        candidateWindows().joinToString("|") { c ->
+            c.pkg + ":" + runCatching {
+                c.root.windowId.toString()
+            }.getOrDefault("")
+        } + "|" + lastPackage + "|" +
+            screenText().joinToString("\n")
 
     fun clickText(target: String): Boolean = clickTextDetailed(target) == null
 
@@ -194,7 +328,8 @@ class ApAccessibilityService : AccessibilityService() {
 
     /** 圈选翻译兜底：读圈选框内界面文字（按位置排序、去重），只在本机用。 */
     fun textInBounds(area: Rect): List<String> {
-        val root = rootInActiveWindow ?: return emptyList()
+        val cands = candidateWindows()
+        if (cands.isEmpty()) return emptyList()
         val hits = mutableListOf<Triple<Int, Int, String>>()
         var budget = 2000
         fun walk(n: AccessibilityNodeInfo?, depth: Int) {
@@ -209,7 +344,8 @@ class ApAccessibilityService : AccessibilityService() {
             }
             for (i in 0 until n.childCount) walk(n.getChild(i), depth + 1)
         }
-        walk(root, 0)
+        // 圈选框可能圈的是小窗：全部候选窗口都扫，按位置合并
+        for (cand in cands) { budget = 2000; walk(cand.root, 0) }
         return hits.sortedWith(compareBy({ it.first }, { it.second }))
             .map { it.third }.distinct()
     }
@@ -220,7 +356,8 @@ class ApAccessibilityService : AccessibilityService() {
 
     /** 找带这段文字的可见节点范围；多个命中取文字最短的那个。 */
     fun findBounds(target: String): Rect? {
-        val root = rootInActiveWindow ?: return null
+        val cands = candidateWindows()
+        if (cands.isEmpty()) return null
         val q = target.trim()
         if (q.isEmpty()) return null
         var best: Pair<Int, Rect>? = null
@@ -239,7 +376,10 @@ class ApAccessibilityService : AccessibilityService() {
             }
             for (i in 0 until n.childCount) walk(n.getChild(i), depth + 1)
         }
-        walk(root, 0)
+        for (cand in cands) {
+            budget = 2500; walk(cand.root, 0)
+            if (best != null) break
+        }
         return best?.second
     }
 
@@ -248,7 +388,10 @@ class ApAccessibilityService : AccessibilityService() {
      * 没聚焦输入框/写不进/回读对不上都返回 false，不假装输入成功。
      */
     fun setFocusedText(value: String): Boolean {
-        val root = rootInActiveWindow ?: return false
+        // 输入焦点在活动窗口：活动窗优先，其余候选兜底
+        val cands = candidateWindows()
+            .sortedByDescending { it.active }
+        val root = cands.firstOrNull()?.root ?: return false
         var target: AccessibilityNodeInfo? = null
         var budget = 2500
         fun walk(n: AccessibilityNodeInfo?, depth: Int) {
@@ -257,7 +400,10 @@ class ApAccessibilityService : AccessibilityService() {
             if (n.isEditable && n.isFocused) { target = n; return }
             for (i in 0 until n.childCount) walk(n.getChild(i), depth + 1)
         }
-        walk(root, 0)
+        for (cand in cands) {
+            budget = 2500; walk(cand.root, 0)
+            if (target != null) break
+        }
         val node = target ?: run {
             // 没聚焦的：找唯一可见可编辑框并聚焦它
             var only: AccessibilityNodeInfo? = null
@@ -312,7 +458,8 @@ class ApAccessibilityService : AccessibilityService() {
      * 内容、只报「密码框」不报文字。没无障碍/读不到返回空。
      */
     fun numberedElements(limit: Int = 40): List<NumberedElement> {
-        val root = rootInActiveWindow ?: return emptyList()
+        val root = candidateWindows().firstOrNull()?.root
+            ?: return emptyList()
         val dm = resources.displayMetrics
         val screen = Rect(0, 0, dm.widthPixels, dm.heightPixels)
         val out = mutableListOf<NumberedElement>()
@@ -346,7 +493,10 @@ class ApAccessibilityService : AccessibilityService() {
                     if (seen.add(key)) out += NumberedElement(
                         out.size + 1, name, kind,
                         r.centerX(), r.centerY(),
-                        r.left, r.top, r.right, r.bottom)
+                        r.left, r.top, r.right, r.bottom,
+                        WindowPickLogic.positionLabel(
+                            r.centerX(), r.centerY(),
+                            dm.widthPixels, dm.heightPixels))
                 }
             }
             for (i in 0 until n.childCount) walk(n.getChild(i), depth + 1)
