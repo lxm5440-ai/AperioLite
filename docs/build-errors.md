@@ -488,3 +488,8 @@
   承接词不收窄。②总结自动选快后当前慢旗舰借快配置，
   autoSummaryCurrentFirst 旧断言仍锁当前优先；更新断言
   为借快（glm-4.7-flash），当前已快则尊重当前。
+- 更正：第二条实为 contextualSaveAndFastChat:476，
+  保存承接文件名裸匹配把「把代码存成美女.html」前缀
+  吞进文件名；改先认存成/保存为/命名为后文件名。
+  CI 注解定位法：build.gradle.kts 单测失败发 ::error
+  注解，公开 annotations API 可读失败类/行号。

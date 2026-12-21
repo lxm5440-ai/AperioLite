@@ -1179,8 +1179,19 @@ object ContextualSave {
             else -> fences.maxByOrNull { it.second.length }!!.second
         }
         if (content.isBlank()) return null
-        val named = fileRe.find(text)?.groupValues?.get(1)
+        // 文件名提取：先认「存成/保存为/命名为 X.ext」，
+        // 否则裸匹配会把「把代码存成美女.html」整段中文
+        // 前缀吞进文件名（v169 单测失败根因）
+        val namedRe = Regex(
+            "(?:存成|保存为|保存成|命名为|叫做|名为|叫)\\s*" +
+                "([\\w\\-\\u4e00-\\u9fa5]+\\.[a-zA-Z0-9]{1,5})")
+        val named = namedRe.find(text)?.groupValues?.get(1)
+            ?: namedRe.find(body)?.groupValues?.get(1)
+            ?: fileRe.find(text)?.groupValues?.get(1)
             ?: fileRe.find(body)?.groupValues?.get(1)
+                ?.replace(Regex(
+                    "^(把代码|把内容|代码|内容|文件|存成|保存为)+"),
+                    "")
         val name = when {
             named != null && (ext == null ||
                 named.substringAfterLast('.').lowercase() == ext) -> named
