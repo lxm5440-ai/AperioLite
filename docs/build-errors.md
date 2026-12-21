@@ -297,3 +297,18 @@
   job 日志第一处报错再修，不盲改。教训：新入口（尤其写操作挂
   SAFE 工具）同批补路由回归测试，别等 CI 红了才发现没覆盖；
   annotations 无源码行时先用公开 API 定失败 step，再谈根因。
+
+## PcExtraToolsTest.batchEntry 第66行失败（2026-12-21 续）
+- 推送回归测试后 CI 红在 batchEntry 第 66 行：
+  `电脑批量 [{"kind":"status"}] 可以吗` 期望不直达，实际命中 pc_help。
+  根因：尾巴「可以吗」让 JSON 不以 `]` 结尾，PcHelpTool 走格式
+  拒绝（refusal 非空）；PcToolBase.match 旧版 `refusal.isEmpty()`
+  豁免问句/否定闸门，拒绝分支绕过闸门直达。不是偶发，是新测试
+  真抓到闸门漏网，Build #152 同类风险成立。
+- 修复：PcToolBase.match 去掉 refusal 豁免，拒绝分支同样受
+  问句/否定闸门管；命令式拒绝（无问句/否定）照常命中明说，
+  只读/内容型 kind 豁免不变。同类扫：全仓 refusal.isEmpty 只有
+  这一处；新增断言关机 batch+可以吗、格式错+可以吗、电脑唤醒
+  设备 xyz+可以吗不直达，命令式唤醒格式拒绝仍命中 pc_net。
+- 教训：拒绝也是直达触发，闸门不能按 refusal 豁免；写入口挂
+  SAFE 工具时，格式拒绝路径要和成功路径一起过问句/否定测试。

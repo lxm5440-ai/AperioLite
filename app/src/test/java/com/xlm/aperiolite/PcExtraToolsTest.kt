@@ -62,9 +62,16 @@ class PcExtraToolsTest {
             routed("电脑批量 [{\"kind\":\"status\"}]"))
         // 格式不对也命中 pc_help 明说拒绝，不落回模型假装办了
         assertEquals("pc_help", routed("电脑批量 status"))
-        // batch 是写操作：疑问/否定句不直达执行
+        // batch 是写操作：疑问/否定句不直达执行。尾巴「可以吗」
+        // 让 JSON 不以 ] 结尾走格式拒绝，拒绝分支也受问句闸门管
         assertNull(routed("电脑批量 [{\"kind\":\"status\"}] 可以吗"))
+        assertNull(routed("电脑批量 [{\"kind\":\"shutdown\"}] 可以吗"))
+        assertNull(routed("电脑批量 status 可以吗"))
         assertNull(routed("不要电脑批量 [{\"kind\":\"shutdown\"}]"))
+        // 同类：别的电脑工具格式拒绝+疑问句也不直达，
+        // 命令式格式拒绝照常命中明说
+        assertNull(routed("电脑唤醒设备 xyz 可以吗"))
+        assertEquals("pc_net", routed("电脑唤醒设备 xyz"))
     }
 
     @Test fun questionsDoNotTrigger() {

@@ -192,13 +192,18 @@ private abstract class PcToolBase(
         val s = text.trim()
         if (s.isEmpty() || s.length > 2000) return false
         // 拒绝（毁灭性/不合规）也算命中：run 里明说拒绝，
-        // 不落回聊天让模型假装办了或乱答
+        // 不落回聊天让模型假装办了或乱答。但拒绝分支同样
+        // 受下面问句/否定闸门管：疑问句不是下令，格式拒绝
+        // 也不直达（如「电脑批量 [{...}] 可以吗」尾巴让 JSON
+        // 不以 ] 结尾走格式拒绝，旧版 refusal 豁免闸门被
+        // PcExtraToolsTest.batchEntry 第 66 行抓出）；命令式
+        // 的拒绝（无问句/否定）照常命中明说。
         val cmd = parse(s, strict = true) ?: return false
         // 电脑问句/否定句不误触发动作：「电脑关机了吗」
         // 「电脑重启了吗」「不要锁屏电脑」都不是下令。
         // 只读查询（在线吗/电量多少）和内容型（打字内容里
         // 带问句/否定词）放行；音量/亮度空参数是查询也放行。
-        if (cmd.refusal.isEmpty() && cmd.kind !in PC_READ_KINDS &&
+        if (cmd.kind !in PC_READ_KINDS &&
             (cmd.kind !in PC_CONTENT_KINDS ||
                 cmd.payload == "clear") &&
             !(cmd.kind in listOf("volume", "brightness") &&
