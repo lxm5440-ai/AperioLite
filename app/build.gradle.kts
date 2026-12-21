@@ -98,3 +98,27 @@ dependencies{
  testImplementation("io.github.takahirom.roborazzi:roborazzi-compose:1.59.0")
  testImplementation("androidx.compose.ui:ui-test-junit4")
 }
+
+// CI 失败定位：单测失败时把失败类/方法发成 GitHub 注解，
+// 公开 API 可读，不必登录看日志（v169 两单测失败定位用）
+tasks.withType<Test>().configureEach {
+    doLast {
+        val dir = layout.buildDirectory
+            .dir("test-results/$name").get().asFile
+        dir.listFiles { f -> f.extension == "xml" }?.forEach { f ->
+            val text = f.readText()
+            Regex("""<testcase name="([^"]+)" classname="([^"]+)"[^>]*>(.*?)</testcase>""",
+                RegexOption.DOT_MATCHES_ALL).findAll(text).forEach { m ->
+                val body = m.groupValues[3]
+                if ("<failure" in body || "<error" in body) {
+                    val msg = Regex("""message="([^"]*)"""")
+                        .find(body)?.groupValues?.get(1)
+                        ?.take(300)?.replace("%", "%25")
+                        ?.replace("\n", "%0A") ?: ""
+                    println("::error title=" + m.groupValues[2] +
+                        "." + m.groupValues[1] + "::" + msg)
+                }
+            }
+        }
+    }
+}
