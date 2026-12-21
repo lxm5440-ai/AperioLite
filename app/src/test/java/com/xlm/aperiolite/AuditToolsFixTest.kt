@@ -432,4 +432,37 @@ class AuditToolsFixTest {
         assertTrue(sup.qualityScore(
             "doubao-seedance-1-0-lite-t2v-250428", true) < 76)
     }
+
+    @Test fun contextualToggleAndInternalHint() {
+        // v0.53.168：打开手电筒后只说关闭要承接上文，
+        // 失败恢复内部提示不外露给用户
+        val hist = listOf("打开手电筒",
+            "【直达执行·手电筒】手电筒已打开（已收到状态确认）")
+        assertEquals("关闭手电筒",
+            DirectRouter.contextualToggleText("关闭", hist))
+        assertEquals("关闭手电筒",
+            DirectRouter.contextualToggleText("关了它", hist))
+        assertEquals("打开手电筒",
+            DirectRouter.contextualToggleText("打开", hist))
+        assertEquals("关闭蓝牙",
+            DirectRouter.contextualToggleText("关掉",
+                listOf("打开蓝牙", "蓝牙已打开")))
+        assertNull(DirectRouter.contextualToggleText("关闭",
+            listOf("今天天气怎么样", "晴天")))
+        assertNull(DirectRouter.contextualToggleText("别关", hist))
+        assertNull(DirectRouter.contextualToggleText("关了吗", hist))
+        assertNull(DirectRouter.contextualToggleText(
+            "关闭微信", hist))
+        val fail = listOf(Triple("手电筒", false,
+            "说清「打开手电筒」还是「关闭手电筒」" +
+                "\n【失败恢复】这件没办成：改对参数只重试一次；" +
+                "向用户明说没办成，禁止声称已完成。"))
+        val userText = com.xlm.aperiolite.tools
+            .formatToolQueueResults(fail)
+        assertTrue("失败恢复" !in userText &&
+            "禁止声称" !in userText)
+        val modelText = com.xlm.aperiolite.tools
+            .formatToolQueueResults(fail, forModel = true)
+        assertTrue("【失败恢复】" in modelText)
+    }
 }

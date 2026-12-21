@@ -425,14 +425,29 @@ fun runToolQueueSequential(
 }
 
 /**
+ * 剥内部提示：【失败恢复】是给模型看的下一步指导，
+ * 不是给用户看的话（2026-12-21 真机漏到界面）。
+ * 给用户/朗读/落盘的汇总一律剥掉，喂模型时才保留。
+ */
+fun stripInternalHints(text: String): String {
+    var t = text
+    val idx = t.indexOf("【失败恢复】")
+    if (idx >= 0) t = t.substring(0, idx).trimEnd()
+    return t
+}
+
+/**
  * 结果汇总限长：单件保持原文（和以前单工具一致），多件编号逐条，
  * 每件按总预算截断并明说截断，不让长结果把汇总/模型上下文撑爆。
+ * [forModel]=true 才保留【失败恢复】内部提示，默认给用户看剥掉。
  */
-fun formatToolQueueResults(results: List<ToolQueueResult>): String {
+fun formatToolQueueResults(results: List<ToolQueueResult>,
+                           forModel: Boolean = false): String {
     if (results.isEmpty()) return "没有工具结果，未执行"
     val real = results.filter { it.first.isNotEmpty() }
     if (real.size == 1 && results.size == 1) {
-        val raw = results[0].third
+        val raw = if (forModel) results[0].third
+            else stripInternalHints(results[0].third)
         // 单件失败也要带失败前缀：原文可能是「已删除…」式
         // 文案，不带前缀会被当成办成了
         val text = if (!results[0].second &&
@@ -444,7 +459,9 @@ fun formatToolQueueResults(results: List<ToolQueueResult>): String {
     }
     val perItem = (6000 / maxOf(real.size, 1)).coerceIn(500, 2000)
     var n = 0
-    return results.joinToString("\n") { (name, ok, text) ->
+    return results.joinToString("\n") { (name, ok, rawText) ->
+        val text = if (forModel) rawText
+            else stripInternalHints(rawText)
         if (name.isEmpty()) text
         else {
             n++

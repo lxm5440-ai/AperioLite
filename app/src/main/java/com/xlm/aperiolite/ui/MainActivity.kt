@@ -2656,6 +2656,17 @@ class MainActivity : ComponentActivity() {
                 else DirectRouter.route(heard, tools)
             if (direct != null) {
                 callRunTool(direct, heard, heard, direct = true); return }
+            // 通话里只说「关闭/打开」同样承接上文对象
+            val callToggle = if (screenQuestion) null
+                else DirectRouter.contextualToggleText(heard,
+                    msgs.map { it.text })
+            if (callToggle != null) {
+                val tTool = DirectRouter.route(callToggle, tools)
+                if (tTool != null) {
+                    callRunTool(tTool, callToggle, heard,
+                        direct = true); return
+                }
+            }
             // 通话里短句删除同样带上文范围真直达，不绕模型假报；
             // 取不出范围/插件关闭系统明说未执行，不落回模型
             val lastAssistant = msgs.lastOrNull {
@@ -3720,10 +3731,21 @@ class MainActivity : ComponentActivity() {
                     ContextualDelete.canonical(text),
                     ContextualDelete.prevForRetry(lastAssistantText))
             else null
+            // 上下文承接开关：打开手电筒后只说「关闭/关了它」
+            // 从最近对话取对象合成明确指令，不反问说清
+            val contextToggle = if (routedTool == null &&
+                contextDelete == null && imageData.isEmpty())
+                DirectRouter.contextualToggleText(text,
+                    msgs.map { it.text }) else null
             val tool = routedTool ?: if (contextDelete != null)
-                tools.firstOrNull { it.nameEn == "delete_files" } else null
+                tools.firstOrNull { it.nameEn == "delete_files" }
+            else if (contextToggle != null)
+                DirectRouter.route(contextToggle, tools)
+            else null
             val directText = if (routedTool == null &&
                 contextDelete != null && tool != null) contextDelete
+            else if (routedTool == null &&
+                contextToggle != null && tool != null) contextToggle
             else text
             // 直达工具走 pendingWorkId 跟踪；模型路径用 activeWorkId，停止时回写
             if (tool != null || directAll.size > 1) activeWorkId = null
@@ -5102,7 +5124,12 @@ class MainActivity : ComponentActivity() {
             if (onDone != null) {
                 traceStep("工具跑完：成功 " + okCount + " 件，失败 " +
                     failCount + " 件，汇总结果交给下一步")
-                onDone(summary + "\n（系统计数：成功 " + okCount +
+                // 喂模型保留【失败恢复】内部提示，用户汇总已剥
+                onDone(FakeToolCallGuard.queueLabel(
+                    directLabel, okCount, failCount) +
+                    formatToolQueueResults(outcome.results,
+                        forModel = true) +
+                    "\n（系统计数：成功 " + okCount +
                     " 件，失败 " + failCount + " 件）")
             } else {
                 clearStreaming()

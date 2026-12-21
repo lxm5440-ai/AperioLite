@@ -2198,11 +2198,24 @@ class FloatingDotService : Service() {
                         ContextualDelete.canonical(clean),
                         ContextualDelete.prevForRetry(lastAssistant))
                 }.getOrNull()
+            // 上下文承接开关：只说「关闭/关了它」从历史取对象；
+            // 只在短开关句时读历史，不拖慢普通指令
+            val contextToggle = if (routed == null &&
+                contextDelete == null && clean.length <= 8 &&
+                ("关" in clean || "开" in clean))
+                runCatching {
+                    DirectRouter.contextualToggleText(clean,
+                        Store(this).loadHistory().map { it.text })
+                }.getOrNull() else null
             val tool = routed ?: if (contextDelete != null)
                 allTools.firstOrNull { it.nameEn == "delete_files" }
+            else if (contextToggle != null)
+                DirectRouter.route(contextToggle, allTools)
             else null
             val argText = if (routed == null && contextDelete != null &&
-                tool != null) contextDelete else clean
+                tool != null) contextDelete
+            else if (routed == null && contextToggle != null &&
+                tool != null) contextToggle else clean
             handler.post {
                 if (gen != wakeGen || destroyed) return@post
                 when {

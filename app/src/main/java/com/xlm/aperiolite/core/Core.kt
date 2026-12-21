@@ -644,6 +644,52 @@ object DirectRouter {
     fun routeAllDuplicateCount(text: String, tools: List<Tool>): Int =
         routeAllInternal(text, tools).second
 
+    /**
+     * 上下文承接开关（2026-12-21 真机：打开手电筒后只说
+     * 「关闭」，AP 反问说清）。只认光秃秃的开关短句
+     * （关闭/关了它/关掉/打开/开启/开了它…），从最近几条
+     * 对话里找刚提过的可开关对象，合成明确指令真直达；
+     * 历史里没有对象就返回 null 落回模型，不猜。否定/
+     * 疑问不承接（「别关」是叫停、「关了吗」是提问）。
+     * 对象只认有真工具的：手电筒/蓝牙/勿扰/静音。
+     */
+    fun contextualToggleText(text: String,
+                             history: List<String>): String? {
+        var s = stripPoliteHead(text).trim()
+            .trim('。', '！', '!', '？', '?', '，', ',', ' ', '～', '~')
+        if (s.isEmpty() || s.length > 8) return null
+        if (isNegated(text) || isQuestionForm(text)) return null
+        // 「把它关了/把这个关掉」先剥把字结构
+        s = s.removePrefix("把它").removePrefix("把这个")
+            .removePrefix("把那个").removePrefix("把")
+        val off = s in listOf("关闭", "关掉", "关上", "关了", "关了它",
+            "关掉它", "关", "关了吧", "关掉吧", "关闭它", "关一下")
+        val on = s in listOf("打开", "开启", "开开", "开了", "开了它",
+            "打开它", "开启它", "开", "开一下", "打开吧")
+        if (!off && !on) return null
+        // 最近 6 条里从新到旧找对象；当前这句本身不算历史，
+        // 调用方传的是发这句之前的记录（或含本句也无妨，
+        // 本句不含对象词）
+        val subjects = listOf(
+            listOf("手电筒", "手电") to "手电筒",
+            listOf("蓝牙") to "蓝牙",
+            listOf("勿扰") to "勿扰",
+            listOf("静音") to "静音")
+        for (h in history.takeLast(6).asReversed()) {
+            for ((words, name) in subjects) {
+                if (words.any { it in h }) {
+                    return when {
+                        name == "静音" ->
+                            if (off) "取消静音" else "静音"
+                        off -> "关闭" + name
+                        else -> "打开" + name
+                    }
+                }
+            }
+        }
+        return null
+    }
+
     private fun routeAllInternal(text: String, tools: List<Tool>):
         Pair<List<Pair<Tool, String>>, Int> {
         val t = text.trim()
