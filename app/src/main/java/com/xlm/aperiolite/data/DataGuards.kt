@@ -326,7 +326,7 @@ object MediaGenSupport {
         // 代次：名字里的首个版本号数字越大越新（cogvideox-3>2、
         // veo-3.1>3>2、kling-v2>v1、cogview-4>3）；封顶防日期串
         // （250428 这类）把分数顶爆，只认 1~9 的小代次。
-        val gen = Regex("(?:^|[-_v.])([1-9])(?:\.([0-9]))?(?:$|[-_.])")
+        val gen = Regex("(?:^|[-_v.])([1-9])(?:\\.([0-9]))?(?:$|[-_.])")
             .find(m)
         if (gen != null) {
             score += gen.groupValues[1].toInt() * 2

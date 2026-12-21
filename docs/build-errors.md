@@ -440,3 +440,7 @@
 - 回归锁：AuditToolsFixTest.mediaAutoPickBestQuality。
 - 未验证：真机 0；只有免费档时仍是免费档画质上限，
   只是会明说，不假装变好。
+- v168 首推 CI 编译红：DataGuards.kt:329 正则里写了
+  单反斜杠加点，Kotlin 普通字符串非法转义；改双反斜杠。
+  同类扫全仓 Regex 字符串，其余均为双反斜杠或原始字符串，
+  只此一处。
