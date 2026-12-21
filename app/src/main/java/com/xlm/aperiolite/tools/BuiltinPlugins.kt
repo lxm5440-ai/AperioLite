@@ -1008,7 +1008,7 @@ object BuiltinPlugins {
         val hostCode = maxOf(actualCode, hostVersionCode).takeIf { it > 0 } ?: 1
         val failures = mutableListOf<String>()
         val store = Store(ctx)
-        val packs = PcControlTools.packs() + listOf(
+        val packs = PcControlTools.packs() + VideoStudioTools.packs() + listOf(
             pack("daily", "日常生活", listOf(
                 SimpleTool("时间日期", "datetime",
                     "查当前时间和日期", listOf("现在几点", "今天几号", "星期几"),

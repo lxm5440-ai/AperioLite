@@ -108,7 +108,7 @@ enum class GateDecision { RUN_DIRECT, NEED_CONFIRM, REFUSED }
 /** 要先确认的只有可能扣费的生成图片/视频（支付购买类）。 */
 fun needsPaymentConfirm(tool: Tool): Boolean =
     tool.safe().nameEn in listOf("generate_image", "generate_video",
-        "generate_image_ref")
+        "generate_image_ref", "video_make", "video_lipsync")
 
 /**
  * 付款类关键词：浏览器/电脑操作一旦碰到付款、支付、下单、
@@ -131,7 +131,7 @@ fun paymentConfirmNeeded(tool: Tool, arg: String): Boolean =
 
 fun paymentConfirmNeeded(nameEn: String, arg: String): Boolean {
     if (nameEn in listOf("generate_image", "generate_video",
-            "generate_image_ref"))
+            "generate_image_ref", "video_make", "video_lipsync"))
         return true
     if (PAYMENT_GATED_PREFIXES.none { nameEn.startsWith(it) })
         return false
@@ -155,7 +155,7 @@ fun gateDecision(tool: Tool): GateDecision {
     return when {
         t.risk == Risk.BLOCK -> GateDecision.REFUSED
         t.nameEn in listOf("generate_image", "generate_video",
-            "generate_image_ref") ->
+            "generate_image_ref", "video_make", "video_lipsync") ->
             GateDecision.NEED_CONFIRM
         else -> GateDecision.RUN_DIRECT
     }
