@@ -138,7 +138,12 @@ object AutoToolRouter {
         if (chats.isEmpty()) return null
         // 当前是聊天模型就用它说话；当前是路由器时优先纯聊天模型
         // （glm-4-flash 这类最需要路由补工具），其次任意能聊天的
-        val chat = chats.firstOrNull { it.id == currentId }
+        // 聊天嘴巴也自动选快：当前慢旗舰时借已有快聊天配置
+        val fastChat = ModelRoles.pickFastChat(
+            chats.map { candidateOf(it, hasKey) }, currentId)
+            ?.let { c -> chats.firstOrNull { it.id == c.id } }
+        val chat = fastChat
+            ?: chats.firstOrNull { it.id == currentId }
             ?: chats.firstOrNull { toolVerdict(it) ==
                 ModelToolSupport.Verdict.UNSUPPORTED }
             ?: chats.first()

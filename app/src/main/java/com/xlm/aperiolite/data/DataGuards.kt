@@ -1123,3 +1123,70 @@ object ModelDegradeChain {
             Stage.PLAIN_CHAT, Stage.GIVE_UP -> 0
         }
 }
+
+
+/**
+ * 保存上一条承接（2026-12-21 真机：助手给了代码并说存成
+ * 美女.html，用户说「你给我保存为html文件」，AP 却反问
+ * 固定句式还等慢模型 15.7 秒）。识别保存/存成/导出上一条、
+ * 刚才代码、这个文件等说法，从上一条助手回复提取代码块
+ * （优先与目标扩展名匹配的）或全文，合成 write_file 直达
+ * 指令真落盘；否定/疑问/上一条为空不承接，不猜。
+ */
+object ContextualSave {
+    private val fileRe = Regex(
+        "([\\w\\-\\u4e00-\\u9fa5]+\\.[a-zA-Z0-9]{1,5})\\b")
+    private val extRe = Regex(
+        "(?i)(html?|txt|md|json|csv|xml|kt|java|py|js|css|yaml|yml)\\s*(文件|格式)?")
+    private val fenceRe = Regex(
+        "```([a-zA-Z0-9+#-]*)\\s*\\n([\\s\\S]*?)```")
+
+    fun isIntent(text: String): Boolean {
+        val t = text.trim()
+        if (t.isEmpty() || t.length > 40) return false
+        if (listOf("不要", "别保存", "不用保存", "先不", "吗", "？", "?",
+                "怎么保存", "如何保存").any { it in t }) return false
+        val verb = listOf("保存", "存成", "存为", "存到", "写成",
+            "导出", "落盘").any { it in t }
+        if (!verb) return false
+        // 必须指向上一条/文件/代码，避免「保存联系人」误触发
+        return listOf("上一条", "刚才", "上面", "这个", "它", "代码",
+            "文件", "html", "txt", "md").any { it.lowercase() in t.lowercase() }
+    }
+
+    /** 合成 write_file 指令；取不到内容返回 null 明说不落模型假报。 */
+    fun directText(text: String, lastAssistant: String?): String? {
+        if (!isIntent(text)) return null
+        val prev = lastAssistant?.trim().orEmpty()
+        if (prev.isEmpty()) return null
+        val body = FakeToolCallGuard.stripDirectLabels(prev).trim()
+        if (body.isEmpty()) return null
+        val ext = extRe.find(text)?.groupValues?.get(1)?.lowercase()
+            ?.let { if (it == "htm") "html" else it }
+        val fences = fenceRe.findAll(body).map {
+            it.groupValues[1].lowercase() to it.groupValues[2].trim()
+        }.filter { it.second.isNotEmpty() }.toList()
+        val content = when {
+            fences.isEmpty() -> body
+            ext != null -> fences.firstOrNull {
+                it.first == ext || (ext == "html" && it.first in
+                    listOf("html", "htm", "xml")) }?.second
+                ?: fences.maxByOrNull { it.second.length }!!.second
+            else -> fences.maxByOrNull { it.second.length }!!.second
+        }
+        if (content.isBlank()) return null
+        val named = fileRe.find(text)?.groupValues?.get(1)
+            ?: fileRe.find(body)?.groupValues?.get(1)
+        val name = when {
+            named != null && (ext == null ||
+                named.substringAfterLast('.').lowercase() == ext) -> named
+            named != null && ext != null ->
+                named.substringBeforeLast('.') + "." + ext
+            ext != null -> "上一条." + ext
+            fences.isNotEmpty() -> "上一条." +
+                fences.first().first.ifBlank { "txt" }
+            else -> "上一条.txt"
+        }
+        return "写文件 " + name + "：" + content
+    }
+}

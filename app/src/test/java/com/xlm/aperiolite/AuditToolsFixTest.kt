@@ -2,6 +2,9 @@ package com.xlm.aperiolite
 
 import android.content.Context
 import com.xlm.aperiolite.core.DirectRouter
+import com.xlm.aperiolite.data.ContextualSave
+import com.xlm.aperiolite.data.ModelRoles
+import com.xlm.aperiolite.data.RoleCandidate
 import com.xlm.aperiolite.tools.BrowserClickTool
 import com.xlm.aperiolite.tools.CodePlugin
 import com.xlm.aperiolite.tools.CodePluginStore
@@ -464,5 +467,28 @@ class AuditToolsFixTest {
         val modelText = com.xlm.aperiolite.tools
             .formatToolQueueResults(fail, forModel = true)
         assertTrue("【失败恢复】" in modelText)
+    }
+
+    @Test fun contextualSaveAndFastChat() {
+        val prev = "用法：把代码存成美女.html\n```html\n<html>hi</html>\n```\n先说清楚"
+        val direct = ContextualSave.directText(
+            "你给我保存为html文件", prev)
+        assertTrue(direct!!.startsWith("写文件 美女.html："))
+        assertTrue("<html>hi</html>" in direct)
+        assertTrue("先说清楚" !in direct)
+        assertNull(ContextualSave.directText("保存联系人", prev))
+        assertNull(ContextualSave.directText("怎么保存为html文件", prev))
+        assertNull(ContextualSave.directText("保存上一条", ""))
+        fun cand(id: String, model: String) = RoleCandidate(
+            id, id, "https://api.example.com/v1", model, true)
+        val slow = cand("a", "glm-5.4")
+        val fast = cand("b", "glm-4.7-flash")
+        assertEquals("b", ModelRoles.pickFastChat(
+            listOf(slow, fast), "a")?.id)
+        // 当前已是快档不抢用户选择
+        assertNull(ModelRoles.pickFastChat(listOf(slow, fast), "b"))
+        // 纯聊天不抢支持工具的慢模型
+        assertNull(ModelRoles.pickFastChat(
+            listOf(slow, cand("c", "glm-4-flash")), "a"))
     }
 }

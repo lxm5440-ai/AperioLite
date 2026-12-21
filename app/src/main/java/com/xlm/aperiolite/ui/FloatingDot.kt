@@ -54,6 +54,7 @@ import com.xlm.aperiolite.data.AutoMemory
 import com.xlm.aperiolite.data.QualifierScope
 import com.xlm.aperiolite.data.DeferredMemoryExtractor
 import com.xlm.aperiolite.data.ContextualDelete
+import com.xlm.aperiolite.data.ContextualSave
 import com.xlm.aperiolite.data.FakeToolCallGuard
 import com.xlm.aperiolite.data.ZeroActionGuard
 import com.xlm.aperiolite.data.ModelToolSupport
@@ -2207,13 +2208,24 @@ class FloatingDotService : Service() {
                     DirectRouter.contextualToggleText(clean,
                         Store(this).loadHistory().map { it.text })
                 }.getOrNull() else null
+            val saveIntent = routed == null &&
+                ContextualSave.isIntent(clean)
+            val contextSave = if (saveIntent) runCatching {
+                ContextualSave.directText(clean, Store(this)
+                    .loadHistory().lastOrNull {
+                        it.role == "assistant" }?.text)
+            }.getOrNull() else null
             val tool = routed ?: if (contextDelete != null)
                 allTools.firstOrNull { it.nameEn == "delete_files" }
+            else if (contextSave != null)
+                allTools.firstOrNull { it.nameEn == "write_file" }
             else if (contextToggle != null)
                 DirectRouter.route(contextToggle, allTools)
             else null
             val argText = if (routed == null && contextDelete != null &&
                 tool != null) contextDelete
+            else if (routed == null && contextSave != null &&
+                tool != null) contextSave
             else if (routed == null && contextToggle != null &&
                 tool != null) contextToggle else clean
             handler.post {

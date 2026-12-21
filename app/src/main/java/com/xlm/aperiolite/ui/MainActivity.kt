@@ -2667,6 +2667,17 @@ class MainActivity : ComponentActivity() {
                         direct = true); return
                 }
             }
+            // 通话里保存上一条同样承接上文真落盘
+            if (!screenQuestion && ContextualSave.isIntent(heard)) {
+                val saveText = ContextualSave.directText(heard,
+                    msgs.lastOrNull { it.role == "assistant" }?.text)
+                val wTool = tools.firstOrNull {
+                    it.nameEn == "write_file" }
+                if (saveText != null && wTool != null) {
+                    callRunTool(wTool, saveText, heard,
+                        direct = true); return
+                }
+            }
             // 通话里短句删除同样带上文范围真直达，不绕模型假报；
             // 取不出范围/插件关闭系统明说未执行，不落回模型
             val lastAssistant = msgs.lastOrNull {
@@ -3737,13 +3748,25 @@ class MainActivity : ComponentActivity() {
                 contextDelete == null && imageData.isEmpty())
                 DirectRouter.contextualToggleText(text,
                     msgs.map { it.text }) else null
+            // 保存上一条承接：助手刚给代码，用户说保存为html
+            // 文件就提取上一条代码块真落盘，不反问固定句式、
+            // 不等慢模型（2026-12-21 真机首字 15.7 秒还没办成）
+            val saveIntent = routedTool == null &&
+                imageData.isEmpty() && ContextualSave.isIntent(text)
+            val contextSave = if (saveIntent)
+                ContextualSave.directText(text, lastAssistantText)
+            else null
             val tool = routedTool ?: if (contextDelete != null)
                 tools.firstOrNull { it.nameEn == "delete_files" }
+            else if (contextSave != null)
+                tools.firstOrNull { it.nameEn == "write_file" }
             else if (contextToggle != null)
                 DirectRouter.route(contextToggle, tools)
             else null
             val directText = if (routedTool == null &&
                 contextDelete != null && tool != null) contextDelete
+            else if (routedTool == null &&
+                contextSave != null && tool != null) contextSave
             else if (routedTool == null &&
                 contextToggle != null && tool != null) contextToggle
             else text
@@ -3832,6 +3855,15 @@ class MainActivity : ComponentActivity() {
                 pending = tool to directText; armPendingTimeout()
                 beginStreaming("assistant", toolProgress = true)
                 activity = "等你确认：" + tool.name
+            } else if (saveIntent) {
+                val msg = "没保存：上一条里取不到可保存的内容，未执行。" +
+                    "先让我生成内容，再说「保存上一条为文件」。"
+                traceStep("保存上一条未执行：上一条无内容")
+                msgs = msgs + assistantMsg(msg, "未执行")
+                store.saveHistory(msgs); syncWorkPage()
+                if (autoRead || fromVoice) {
+                    speaker.feed(msg.take(600)); speaker.flush()
+                }
             } else if (deleteIntent) {
                 // 短句删除取不出范围/插件关闭：系统明说未执行，
                 // 不落回模型让它假报已删
@@ -3852,6 +3884,27 @@ class MainActivity : ComponentActivity() {
                 // 聊天这一步（单模型原路 / 自动路由借聊天模型说话共用）：
                 // extraHint 带工具结果时让聊天模型基于真结果汇总，
                 // 汇总失败也不丢工具结果（fallbackText 兜底显示）
+                // 日常聊天自动选快：当前慢旗舰（如 glm-5.4 首字
+                // 15.7 秒）且已有明显更快的聊天配置时借它说话，
+                // 不切换当前配置；工作区重任务/看图/本地不换。
+                val fastProfile = if (!isWork &&
+                    imageData.isEmpty() && !useLocal) {
+                    val cand = ModelRoles.pickFastChat(
+                        store.profiles().map { prof ->
+                            RoleCandidate(prof.id, prof.name,
+                                prof.baseUrl, prof.model,
+                                store.profileHasKey(prof.id),
+                                prof.caps.chat, prof.caps.tools,
+                                prof.caps.vision) },
+                        store.currentProfile().id)
+                    cand?.let { c -> store.profiles()
+                        .firstOrNull { it.id == c.id } }
+                        ?.let { AutoToolRouter.Resolved(it) }
+                } else null
+                if (fastProfile != null) traceStep(
+                    "日常聊天自动选快：当前「" + model + "」偏慢，" +
+                        "这轮借「" + fastProfile.label +
+                        "」说话，不切换当前配置")
                 fun startChat(route: AutoToolRouter.Route? = null,
                               extraHint: String = "",
                               policyOverride: String = "",
@@ -3877,7 +3930,8 @@ class MainActivity : ComponentActivity() {
                             "）汇总工具结果组织回复"
                         else "调用模型（" +
                             (route?.chat?.label
-                                ?: visionProfile?.label ?: model) +
+                                ?: visionProfile?.label
+                                ?: fastProfile?.label ?: model) +
                             "）" + if (imageData.isNotEmpty()) "看图回复"
                             else "生成回复") +
                         "，等待模型第一个字…")
@@ -3885,7 +3939,8 @@ class MainActivity : ComponentActivity() {
                         imageDataUri = imageData,
                         // 看图改走的配置只发这一轮，不切换当前配置；
                         // 附照片本就不带工具，suppressTools 再兜一层
-                        chatProfile = route?.chat ?: visionProfile,
+                        chatProfile = route?.chat ?: visionProfile
+                            ?: fastProfile,
                         suppressTools = route != null ||
                             visionProfile != null,
                         toolPolicyOverride = policyOverride,

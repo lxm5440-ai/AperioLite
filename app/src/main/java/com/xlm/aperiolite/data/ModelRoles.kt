@@ -270,6 +270,57 @@ object ModelRoles {
         }
     }
 
+    /**
+     * 聊天速度分（只按模型名形状，不发请求）：flash/turbo/
+     * mini/lite/haiku 是快档，pro/max/opus/reasoner/大代次
+     * 旗舰（如 glm-5.4，2026-12-21 真机首字 15.7 秒）是慢档。
+     * 日常聊天自动选快只在明显更快时换，不抢用户已选的快模型。
+     */
+    fun speedScore(model: String): Int {
+        val m = model.trim().lowercase()
+        if (m.isEmpty()) return 0
+        var score = 50
+        if (listOf("flash", "turbo", "mini", "lite", "fast",
+                "haiku", "air", "small").any { it in m }) score += 35
+        if ("glm-4.7-flash" in m || "glm-4-flash" in m) score += 10
+        if ("doubao-seed" in m && "turbo" in m) score += 10
+        if (listOf("pro", "max", "opus", "reasoner", "thinking",
+                "ultra", "large").any { it in m }) score -= 25
+        if (Regex("glm-[5-9]").containsMatchIn(m)) score -= 20
+        if (Regex("gpt-[5-9]").containsMatchIn(m) &&
+            "mini" !in m && "nano" !in m) score -= 10
+        if ("claude" in m && "haiku" !in m) score -= 10
+        return score.coerceIn(0, 100)
+    }
+
+    /**
+     * 日常聊天自动选快：当前已是快档就尊重用户不换；当前慢
+     * 且已有配置明显更快（差 >=25 且本身 >=70）才借它说话，
+     * 不切换当前配置。纯聊天模型不抢支持工具的当前模型，
+     * 免得快了却办不了事；生成/嵌入/toolcall 不选。
+     */
+    fun pickFastChat(candidates: List<RoleCandidate>,
+                     currentId: String): RoleCandidate? {
+        val usable = candidates.filter {
+            it.isChatCandidate && it.model.isNotBlank() &&
+                it.hasKey && HostGuard.isHttpsUrl(it.baseUrl)
+        }
+        val current = usable.firstOrNull { it.id == currentId }
+            ?: return null
+        val curScore = speedScore(current.model)
+        if (curScore >= 70) return null
+        val best = usable.filter { it.id != currentId }
+            .filter {
+                current.toolVerdict ==
+                    ModelToolSupport.Verdict.UNSUPPORTED ||
+                    it.toolVerdict !=
+                        ModelToolSupport.Verdict.UNSUPPORTED
+            }
+            .maxByOrNull { speedScore(it.model) } ?: return null
+        return if (speedScore(best.model) >= 70 &&
+            speedScore(best.model) - curScore >= 25) best else null
+    }
+
     /** 模型名像不像多模态（预计口径，与能力徽章的看图预计同源思路）。 */
     fun looksVision(c: RoleCandidate): Boolean {
         if (c.visionState == ModelCapabilities.YES) return true
