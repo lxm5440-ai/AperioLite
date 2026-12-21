@@ -449,13 +449,10 @@ class MainActivity : ComponentActivity() {
         // 前台新到立刻弹、通知点开/回前台补弹，点执行真办
         var apPendingConfirm by mutableStateOf<
             com.xlm.aperiolite.core.ApCommand.PendingConfirm?>(null)
-        LaunchedEffect(Unit) {
-            com.xlm.aperiolite.core.ApCommand.onPendingConfirm =
-                { c -> runOnUiThread { apPendingConfirm = c } }
-            apPendingConfirm = com.xlm.aperiolite.core.ApCommand
-                .pendingConfirms(this@MainActivity).firstOrNull()
-        }
-        LaunchedEffect(apConfirmTick, resumeTick) {
+        // AppState 不是 @Composable，不能在这里调 LaunchedEffect
+        // （v166 CI 在 452 行报语法/组合错误）；effect 统一放
+        // initLaunchersAndEffects，这里只留普通刷新函数供它调用。
+        fun refreshApPendingConfirm() {
             if (apPendingConfirm == null) {
                 apPendingConfirm =
                     com.xlm.aperiolite.core.ApCommand
@@ -5293,6 +5290,16 @@ class MainActivity : ComponentActivity() {
             LaunchedEffect(draftName, draftBase, draftModel, draftVoice) {
                 savedDraft = listOf(draftName, draftBase, draftModel,
                     draftVoice).joinToString("\u0001")
+            }
+            // 直控待确认：前台新到立刻弹（回调），通知点开/
+            // 回前台（tick 变）补弹落盘清单里还没处理的第一件
+            LaunchedEffect(Unit) {
+                com.xlm.aperiolite.core.ApCommand.onPendingConfirm =
+                    { c -> runOnUiThread { apPendingConfirm = c } }
+                refreshApPendingConfirm()
+            }
+            LaunchedEffect(apConfirmTick, resumeTick) {
+                refreshApPendingConfirm()
             }
             micPermission = rememberLauncherForActivityResult(
                 ActivityResultContracts.RequestPermission()

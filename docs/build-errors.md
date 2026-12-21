@@ -389,3 +389,15 @@
   空参兜底（已有内容型全文兜底）、权限清单
   ManifestPermissionTest 已锁普通权限。
 - 回归锁：AuditToolsFixTest.generationNoConfirmNaturalPhrasing。
+
+## MainActivity:452 LaunchedEffect 放进 AppState（v166 CI 红）
+- 现象：v0.53.166 推送后 CI 编译失败，MainActivity.kt:452。
+- 根因：直控待确认的两个 LaunchedEffect 写进了普通类
+  AppState（非 @Composable），组合函数不能在类初始化里调。
+- 修复：AppState 只留 refreshApPendingConfirm() 普通函数，
+  两个 LaunchedEffect 挪到 @Composable
+  initLaunchersAndEffects（回调注册+tick 补弹语义不变）。
+- 同类扫：AppState 范围内 LaunchedEffect/remember 只剩
+  @Composable 类型声明与注释，无其他误放。
+- 教训：给 AppState 加状态时 effect 一律去
+  initLaunchersAndEffects，类里只放状态和普通函数。
