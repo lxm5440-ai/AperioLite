@@ -482,3 +482,9 @@
   扩、再来一次/继续承接、速度分分词防 gemini 误判、
   看图模型不借聊天、总结选快、权限补 3 并扩回归锁。
 - v169 CI 编译红：Tools.kt:514 正则单反斜杠 s 非法转义，改双反斜杠；同类扫全仓 Kotlin 字符串非法转义只此一处（原始字符串除外）。
+- v169 CI 两单测失败：①ToolCandidateSelector 按长度
+  <=12 不收窄，误伤明确短指令「帮我联网搜索今天的
+  新闻」，selectorNarrowsWhenConfident 红；改只对指代/
+  承接词不收窄。②总结自动选快后当前慢旗舰借快配置，
+  autoSummaryCurrentFirst 旧断言仍锁当前优先；更新断言
+  为借快（glm-4.7-flash），当前已快则尊重当前。

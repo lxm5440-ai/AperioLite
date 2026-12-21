@@ -116,9 +116,15 @@ class ModelRolesTest {
     }
 
     @Test fun autoSummaryCurrentFirstAndVisionProvenFirst() {
+        // v169：总结自动选快，当前慢旗舰（Claude）时借已有
+        // 快聊天配置（glm-4.7-flash）总结，不等慢模型
         val summary = ModelRoles.resolve(ModelRole.SUMMARY, all,
             currentId = "p3", boundId = null)
-        assertEquals("p3", summary.candidate?.id)
+        assertEquals("p1", summary.candidate?.id)
+        // 当前已是快档则尊重当前选择
+        val summaryFast = ModelRoles.resolve(ModelRole.SUMMARY, all,
+            currentId = "p1", boundId = null)
+        assertEquals("p1", summaryFast.candidate?.id)
         // 当前正选中 toolcall：总结借第一份能聊天的，不拿 toolcall 总结
         val borrowed = ModelRoles.resolve(ModelRole.SUMMARY, all,
             currentId = "p5", boundId = null)

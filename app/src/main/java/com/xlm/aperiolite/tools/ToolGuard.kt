@@ -208,7 +208,10 @@ val topScore: Int
 
 fun select(userText: String, tools: List<Tool>,
 limit: Int = DEFAULT_LIMIT): Selection {
-if (userText.length <= 12 || listOf("这个","那个","它","刚才",
+// 只对指代/承接短句不收窄（对象在上文，收窄会漏工具）；
+// 明确的短指令（如「联网搜索新闻」）照常收窄提速，
+// 不能按长度一刀切（v169 CI 两单测失败之一）
+if (listOf("这个","那个","它","刚才",
 "继续","再来","上一条","上面").any { it in userText })
 return Selection(tools.filter { it.safe().risk != Risk.BLOCK &&
 it.safe().available() }, false, 0)
