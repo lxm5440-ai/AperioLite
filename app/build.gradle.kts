@@ -113,10 +113,10 @@ tasks.withType<Test>().configureEach {
                 RegexOption.DOT_MATCHES_ALL).findAll(text).forEach { m ->
                 val body = m.groupValues[3]
                 if ("<failure" in body || "<error" in body) {
-                    val msg = Regex("""message="([^"]*)"""")
-                        .find(body)?.groupValues?.get(1)
-                        ?.take(300)?.replace("%", "%25")
-                        ?.replace("\n", "%0A") ?: ""
+                    val msg = body.replace(Regex("<[^>]+>"), " ")
+                        .replace(Regex("\\s+"), " ").trim()
+                        .take(500).replace("%", "%25")
+                        .replace("\n", "%0A")
                     failed++
                     println("::error title=" + m.groupValues[2] +
                         "." + m.groupValues[1] + "::" + msg)
