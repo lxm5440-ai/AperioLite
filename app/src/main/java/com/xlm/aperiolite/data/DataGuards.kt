@@ -284,6 +284,80 @@ object MediaGenSupport {
                 model.trim()
             else -> providerDefault(baseUrl, video)
         }
+
+    /**
+     * 画质分（越大越好）：在用户现有配置里自动选最好时排序用。
+     * 只按模型名判档位：家族基线 + 代次/Pro 等加分，
+     * flash/lite/fast/mini 等低档减分。名字看不出的给中档，
+     * 不编造。免费档 cogvideox-flash 必须明显低于 cogvideox-3，
+     * lite 必须明显低于同族非 lite（用户实测免费档画质差，
+     * 要求「根据我现有模型自动选最好」，不能同档乱选落回低档）。
+     */
+    fun qualityScore(model: String, video: Boolean): Int {
+        val m = model.trim().lowercase().removePrefix("models/")
+        if (m.isEmpty()) return 0
+        var score = if (video) when {
+            "veo" in m -> 90
+            "sora" in m -> 88
+            "kling" in m -> 85
+            "runway" in m -> 84
+            "seedance" in m -> 82
+            "cogvideo" in m -> 78
+            "hailuo" in m || "minimax" in m -> 76
+            "wan" in m -> 74
+            "luma" in m || "pika" in m -> 72
+            "ltx" in m -> 65
+            else -> 60
+        } else when {
+            "imagen" in m -> 88
+            "gpt-image" in m -> 86
+            "seedream" in m -> 84
+            "nano-banana" in m -> 84
+            "gemini" in m && "image" in m -> 84
+            "flux" in m -> 82
+            "qwen-image" in m -> 80
+            "dall-e" in m -> 78
+            "cogview" in m -> 76
+            "kolors" in m -> 70
+            "wanx" in m -> 72
+            "sdxl" in m || "stable-diffusion" in m -> 68
+            else -> 60
+        }
+        // 代次：名字里的首个版本号数字越大越新（cogvideox-3>2、
+        // veo-3.1>3>2、kling-v2>v1、cogview-4>3）；封顶防日期串
+        // （250428 这类）把分数顶爆，只认 1~9 的小代次。
+        val gen = Regex("(?:^|[-_v.])([1-9])(?:\.([0-9]))?(?:$|[-_.])")
+            .find(m)
+        if (gen != null) {
+            score += gen.groupValues[1].toInt() * 2
+            if (gen.groupValues[2].isNotEmpty())
+                score += gen.groupValues[2].toInt().coerceAtMost(9) / 3
+        }
+        if (listOf("pro", "max", "ultra", "master", "plus")
+                .any { it in m }) score += 10
+        if ("preview" in m) score -= 1
+        // 低档词大减分：同族里 flash/lite 永远排在正档后面
+        if ("flash" in m) score -= 28
+        if ("lite" in m) score -= 24
+        if ("mini" in m) score -= 16
+        if ("fast" in m) score -= 16
+        if ("turbo" in m) score -= 10
+        if ("free" in m) score -= 20
+        return score
+    }
+
+    /** 档位人话：结果里明示实际模型时带上，用户一眼知道
+     *  这次是免费低档还是高画质档，不再悄悄落回 flash。 */
+    fun qualityLabel(model: String, video: Boolean): String {
+        val m = model.trim().lowercase()
+        return when {
+            "flash" in m || "free" in m -> "免费档"
+            "lite" in m || "mini" in m || "fast" in m -> "低档"
+            qualityScore(model, video) >= 88 -> "高画质档"
+            qualityScore(model, video) >= 76 -> "标准档"
+            else -> "低档"
+        }
+    }
 }
 
 /** 模型是否支持工具调用的自动判断。直达路由（第一层）永远不受影响。 */

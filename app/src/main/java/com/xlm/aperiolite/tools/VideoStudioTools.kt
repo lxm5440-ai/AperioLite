@@ -597,7 +597,8 @@ private class VideoMakeTool : StudioTool(
                 if (Stop.shouldAbort()) return ToolResult(false,
                     "已停止，未成片（已生成 ${clips.size} 段在相册）")
                 ToolProgress.report(
-                    "第 ${i + 1}/${segs.size} 段生成画面…")
+                    "第 ${i + 1}/${segs.size} 段生成画面，自动选模型：" +
+                        route.modelLabel() + "…")
                 val prompt = seg.scene + "，竖版，约" +
                     VideoStudioLogic.estimateSeconds(seg.line) +
                     "秒，人物说话口型自然，无字幕"

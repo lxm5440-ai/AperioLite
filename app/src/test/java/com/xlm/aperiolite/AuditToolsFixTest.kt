@@ -401,4 +401,35 @@ class AuditToolsFixTest {
             .enhancePrompt("国风美女" + "桃花".repeat(400), true)
         assertTrue(long.length <= 512 && "3D国漫" in long)
     }
+
+    @Test fun mediaAutoPickBestQuality() {
+        // v0.53.168：按现有模型自动选最好，flash/lite 不能
+        // 排在同族正档前面；档位明示免费档
+        val sup = com.xlm.aperiolite.data.MediaGenSupport
+        assertTrue(sup.qualityScore("cogvideox-3", true) >
+            sup.qualityScore("cogvideox-flash", true))
+        assertTrue(sup.qualityScore("cogvideox-2", true) >
+            sup.qualityScore("cogvideox-flash", true))
+        assertTrue(sup.qualityScore(
+            "doubao-seedance-1-0-pro-250528", true) >
+            sup.qualityScore(
+                "doubao-seedance-1-0-lite-t2v-250428", true))
+        assertTrue(sup.qualityScore("kling-v2-1", true) >
+            sup.qualityScore("cogvideox-flash", true))
+        assertTrue(sup.qualityScore("veo-3.1-generate-preview",
+            true) > sup.qualityScore("veo-2.0-generate-001", true))
+        assertTrue(sup.qualityScore("sora-2-pro", true) >
+            sup.qualityScore("sora-2", true))
+        assertTrue(sup.qualityScore("cogview-4", false) >
+            sup.qualityScore("cogview-3-flash", false))
+        assertTrue(sup.qualityScore("gpt-image-1", false) >
+            sup.qualityScore("cogview-3-flash", false))
+        assertEquals("免费档",
+            sup.qualityLabel("cogvideox-flash", true))
+        assertEquals("低档", sup.qualityLabel(
+            "doubao-seedance-1-0-lite-t2v-250428", true))
+        // 日期串不能把低档顶成高分
+        assertTrue(sup.qualityScore(
+            "doubao-seedance-1-0-lite-t2v-250428", true) < 76)
+    }
 }

@@ -24,9 +24,12 @@ import java.util.Locale
 /**
  * 生成图片/视频：按模型能力检测的结果走，不假装。
  *
- * 路由：扫全部已配配置（有密钥的），优先模型本身就是生成模型的，
- * 其次当前配置的供应商默认生成模型（如智谱密钥调 cogview-3-flash），
- * 再其次其他配置的默认生成模型（智谱免费优先）。
+ * 路由：扫全部已配配置（有密钥的），按用户现有模型自动选最好：
+ * 已配的生成模型按画质分排序（Pro/新代次在前，flash/lite 低档
+ * 在后，见 MediaGenSupport.qualityScore），其次供应商默认生成
+ * 模型（如智谱密钥调 cogvideox-flash 免费档），最后 Gemini 原生
+ * 默认模型兜底。实际用的模型+档位在进度和结果里明示，
+ * 不再悄悄落回免费档让用户不知道。
  * 检测标 ✕ 的配置不走；没检测过但供应商有默认生成模型的照样能试，
  * 生成成功回写能力 ✓、被接口明确拒绝回写 ✕，下次检测/生成都以实证为准。
  *
@@ -59,8 +62,20 @@ object MediaGen {
         val base: String, val key: String, val model: String,
         val capsState: String,
         /** Gemini 原生通道：x-goog-api-key + 原生形状，不走 Bearer。 */
-        val nativeGemini: Boolean = false
-    )
+        val nativeGemini: Boolean = false,
+        /** 模型来源人话：已配模型自动选最优/供应商默认/原生默认，
+         *  结果里明示，用户知道这次到底用的什么。 */
+        val sourceLabel: String = "",
+        /** 画质档人话（免费档/低档/标准档/高画质档）。 */
+        val qualityLabel: String = ""
+    ) {
+        /** 明示实际模型的一句话，进度/结果/确认卡共用。 */
+        fun modelLabel(): String =
+            "「" + profileName + "」的 " + model +
+                (if (qualityLabel.isNotEmpty()) "（" + qualityLabel +
+                    (if (sourceLabel.isNotEmpty()) "，" +
+                        sourceLabel else "") + "）" else "")
+    }
 
     // Gemini 原生默认生成模型：聊天配置没填生成模型时用它们。
     // 生图用 Flash Image（generateContent，有免费额度机会），
@@ -129,19 +144,34 @@ object MediaGen {
             // 那多半是旧检测误判，值得再试一次）
             if (state == ModelCapabilities.NO && !selfGen)
                 return@mapNotNull null
-            val score = when {
+            // 自动选最好：先分来源组——用户已配的生成模型最优先
+            // （那是他现有模型），其次供应商默认生成模型，最后
+            // Gemini 原生默认（多半要开计费/免费额度为 0，兜底）。
+            // 组内按画质分从高到低：配了 cogvideox-3/可灵/Seedance
+            // 非 lite 就自动用它，不再落回 flash/lite；同分时
+            // 实证成功过的在前，再当前配置。
+            val group = when {
                 selfGen -> 0
-                // 原生默认模型多半要开计费/免费额度为 0，排在
-                // 免费路由后面兜底；只有它时照样能生成
-                native -> 4
-                p.id == currentId -> 1
-                HostGuard.isZhipu(p.baseUrl) -> 2
-                else -> 3
+                native -> 2
+                else -> 1
             }
-            score to Route(p.id, p.name, p.baseUrl, key, model, state,
-                nativeGemini = native)
+            val quality = MediaGenSupport.qualityScore(model, video)
+            val proven = if (state == ModelCapabilities.YES) 0 else 1
+            val current = if (p.id == currentId) 0 else 1
+            val source = when {
+                selfGen -> "已配模型，自动选最优"
+                native -> "Gemini 原生默认"
+                else -> "供应商默认"
+            }
+            Triple(group, -quality, proven * 2 + current) to
+                Route(p.id, p.name, p.baseUrl, key, model, state,
+                    nativeGemini = native, sourceLabel = source,
+                    qualityLabel = MediaGenSupport
+                        .qualityLabel(model, video))
         }
-        return candidates.minByOrNull { it.first }?.second
+        return candidates.minWithOrNull(
+            compareBy({ it.first.first }, { it.first.second },
+                { it.first.third }))?.second
     }
 
     /** 没路由时的明说原因（不假装能生成）。 */
@@ -259,7 +289,7 @@ object MediaGen {
 
     /** 确认卡文案：用哪家哪个模型、什么版式、可能扣费，先说清再确认。 */
     fun describe(route: Route, video: Boolean, prompt: String): String =
-        "用「" + route.profileName + "」的 " + route.model +
+        "自动选模型：用" + route.modelLabel() +
             (if (video) " 生成视频" else " 生成图片") +
             aspectText(prompt, video) +
             "（可能扣额度/费用，免费档除外" +
@@ -412,6 +442,8 @@ object MediaGen {
         // 工具自动优化：补 3D 国漫风格词/竖屏词/限长，
         // 用户不用一板一眼写全（v0.53.167）
         val cleanPrompt = enhancePrompt(trimmed, video)
+        progress("自动选模型：" + route.modelLabel() + "，正在" +
+            (if (video) "生成视频" else "生成图片") + "…")
         val outcome = try {
             if (video) generateVideo(ctx, route, cleanPrompt,
                 imageFirst = wantsImageFirst(trimmed))
@@ -492,16 +524,19 @@ object MediaGen {
             }
             HostGuard.isSiliconFlow(base) -> {
                 body.put("image_size", when (aspect) {
-                    Aspect.PORTRAIT -> "768x1024"
-                    Aspect.LANDSCAPE -> "1024x768"
+                    Aspect.PORTRAIT -> "720x1280"
+                    Aspect.LANDSCAPE -> "1280x720"
                     else -> "1024x1024"
                 }); optional += "image_size"
             }
             HostGuard.isZhipu(base) -> {
                 if (aspect != null) {
+                    // 智谱生图尺寸档里 768x1344 最接近 9:16
+                    // （原 768x1024 是 3:4，作定型图喂 9:16
+                    // 视频会被拉伸/裁切，脸比例变形）
                     body.put("size", when (aspect) {
-                        Aspect.PORTRAIT -> "768x1024"
-                        Aspect.LANDSCAPE -> "1024x768"
+                        Aspect.PORTRAIT -> "768x1344"
+                        Aspect.LANDSCAPE -> "1344x768"
                         Aspect.SQUARE -> "1024x1024"
                     }); optional += "size"
                 }
@@ -509,8 +544,8 @@ object MediaGen {
             HostGuard.isArk(base) -> Unit // 方舟尺寸形状不一，只靠描述词
             else -> if (aspect != null) {
                 body.put("size", when (aspect) {
-                    Aspect.PORTRAIT -> "768x1024"
-                    Aspect.LANDSCAPE -> "1024x768"
+                    Aspect.PORTRAIT -> "720x1280"
+                    Aspect.LANDSCAPE -> "1280x720"
                     Aspect.SQUARE -> "1024x1024"
                 }); optional += "size"
             }
@@ -583,7 +618,8 @@ object MediaGen {
         progress("正在存到相册…")
         val saved = saveToGallery(ctx, tmp, video = false, ext = ext)
         if (saved == null) Outcome(false, "图片生成了但没存上，检查存储权限")
-        else Outcome(true, "图片已生成，用 " + route.model +
+        else Outcome(true, "图片已生成，实际模型 " +
+            route.modelLabel() +
             "，存到相册 Aperio 文件夹：" + saved.first +
             "\n描述：" + prompt.take(120) +
             marker(false, saved.second))
@@ -954,29 +990,77 @@ object MediaGen {
         return outcome
     }
 
-    /** 读相册定型图转 base64（≤5MB，超了压缩成 JPEG）。 */
-    private fun readImageB64(ctx: Context, uri: String): String? =
-        runCatching {
-            val bytes = ctx.contentResolver
-                .openInputStream(android.net.Uri.parse(uri))
-                ?.use { it.readBytes() } ?: return null
-            if (bytes.isEmpty()) return null
-            val out = if (bytes.size <= 4_500_000) bytes else {
-                val bmp = android.graphics.BitmapFactory
-                    .decodeByteArray(bytes, 0, bytes.size)
-                    ?: return null
-                val scaled = if (bmp.width > 1080)
-                    android.graphics.Bitmap.createScaledBitmap(bmp,
-                        1080, bmp.height * 1080 / bmp.width, true)
-                    else bmp
-                val bos = java.io.ByteArrayOutputStream()
-                scaled.compress(android.graphics.Bitmap
-                    .CompressFormat.JPEG, 85, bos)
-                bos.toByteArray()
+    /**
+     * 读相册定型图转 base64，喂图生视频前先把比例裁正：
+     * 视频默认 9:16，定型图若是 3:4/方形，服务端会拉伸或
+     * 补边、脸变形——这里居中裁到目标比例（只裁不拉伸），
+     * 裁后 JPEG 质量 92 不压糊；比例已对的原样透传，
+     * MIME 按真实字节拼（以前全标 jpeg，PNG 字节标错格式）。
+     */
+    private fun readImageB64(
+        ctx: Context, uri: String, aspect: Aspect?
+    ): String? = runCatching {
+        val bytes = ctx.contentResolver
+            .openInputStream(android.net.Uri.parse(uri))
+            ?.use { it.readBytes() } ?: return null
+        if (bytes.isEmpty()) return null
+        val target = when (aspect) {
+            Aspect.LANDSCAPE -> 16f / 9f
+            Aspect.SQUARE -> 1f
+            else -> 9f / 16f
+        }
+        val bmp = android.graphics.BitmapFactory
+            .decodeByteArray(bytes, 0, bytes.size)
+        if (bmp == null) {
+            // 解不开就原样透传（小图），不假装处理过
+            if (bytes.size > 4_500_000) return null
+            return@runCatching "data:" + sniffImageMime(bytes) +
+                ";base64," + android.util.Base64
+                .encodeToString(bytes, android.util.Base64.NO_WRAP)
+        }
+        val ratio = bmp.width.toFloat() / bmp.height.toFloat()
+        val needCrop = kotlin.math.abs(ratio - target) / target > 0.02f
+        if (!needCrop && bytes.size <= 4_500_000) {
+            return@runCatching "data:" + sniffImageMime(bytes) +
+                ";base64," + android.util.Base64
+                .encodeToString(bytes, android.util.Base64.NO_WRAP)
+        }
+        var out = bmp
+        if (needCrop) {
+            val cw: Int
+            val ch: Int
+            if (ratio > target) {
+                ch = bmp.height
+                cw = (bmp.height * target).toInt().coerceAtLeast(1)
+            } else {
+                cw = bmp.width
+                ch = (bmp.width / target).toInt().coerceAtLeast(1)
             }
-            "data:image/jpeg;base64," + android.util.Base64
-                .encodeToString(out, android.util.Base64.NO_WRAP)
-        }.getOrNull()
+            out = android.graphics.Bitmap.createBitmap(bmp,
+                (bmp.width - cw) / 2, (bmp.height - ch) / 2, cw, ch)
+        }
+        if (out.width > 1080) {
+            out = android.graphics.Bitmap.createScaledBitmap(out,
+                1080, out.height * 1080 / out.width, true)
+        }
+        val bos = java.io.ByteArrayOutputStream()
+        out.compress(android.graphics.Bitmap
+            .CompressFormat.JPEG, 92, bos)
+        "data:image/jpeg;base64," + android.util.Base64
+            .encodeToString(bos.toByteArray(),
+                android.util.Base64.NO_WRAP)
+    }.getOrNull()
+
+    /** 按文件头认图片 MIME，不把 PNG 字节标成 jpeg。 */
+    private fun sniffImageMime(b: ByteArray): String = when {
+        b.size >= 3 && b[0] == 0xFF.toByte() &&
+            b[1] == 0xD8.toByte() -> "image/jpeg"
+        b.size >= 4 && b[0] == 0x89.toByte() &&
+            b[1] == 0x50.toByte() -> "image/png"
+        b.size >= 12 && b[8] == 0x57.toByte() &&
+            b[9] == 0x45.toByte() -> "image/webp"
+        else -> "image/jpeg"
+    }
 
     private fun generateVideo(
         ctx: Context, route: Route, prompt: String,
@@ -989,15 +1073,18 @@ object MediaGen {
         var imageFirstNote = ""
         if (imageFirst && !HostGuard.isArk(normalizeModelBaseUrl(route.base)) &&
             !HostGuard.isOpenAi(normalizeModelBaseUrl(route.base))) {
-            progress("先生成定型图（3D国漫风），再让它动起来…")
             val imgRoute = pickRoute(Store(ctx), false)
+            progress("先生成定型图（3D国漫风），再让它动起来…" +
+                (if (imgRoute != null) "定型图模型：" +
+                    imgRoute.modelLabel() else ""))
             if (imgRoute != null) {
                 val img = generateImage(ctx, imgRoute, prompt)
                 if (aborted()) return stoppedOutcome(true)
                 val uri = Regex("\\[生成图片：([^\\]]+)\\]")
                     .find(img.text)?.groupValues?.get(1)
                 if (img.ok && uri != null) {
-                    firstFrameB64 = readImageB64(ctx, uri)
+                    firstFrameB64 = readImageB64(ctx, uri,
+                        aspectOf(prompt))
                     if (firstFrameB64 == null)
                         imageFirstNote = "（定型图读不出来，已退回文生视频）"
                 } else {
@@ -1006,8 +1093,12 @@ object MediaGen {
             } else {
                 imageFirstNote = "（没有生图配置，已退回文生视频）"
             }
-            if (firstFrameB64 != null)
+            if (firstFrameB64 != null) {
                 progress("定型图好了，正在图生视频…")
+                imageFirstNote = "（定型图：" +
+                    (imgRoute?.modelLabel() ?: "未知模型") +
+                    "，已按视频比例裁正）"
+            }
         }
         val base = normalizeModelBaseUrl(route.base)
         val aspect = aspectOf(prompt)
@@ -1410,7 +1501,8 @@ object MediaGen {
                         "说「继续生成视频」可重试")
             clearPending(ctx)
             val dims = videoDims(tmp)
-            return Outcome(true, "视频已生成，用 " + route.model +
+            return Outcome(true, "视频已生成，实际模型 " +
+                route.modelLabel() +
                 (if (dims.isNotEmpty()) "（$dims）" else "") +
                 "，存到相册 Aperio 文件夹：" + saved.first +
                 "\n描述：" + prompt.take(120) +
