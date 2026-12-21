@@ -17,6 +17,7 @@ type=ap-command 指令，AP 轮询到直接执行工具（不经 AP 本机模型
 import argparse
 import base64
 import hashlib
+import hmac
 import json
 import os
 import subprocess
@@ -24,6 +25,8 @@ import sys
 import tempfile
 import threading
 import time
+import http.client
+import urllib.error
 import urllib.request
 import uuid
 
@@ -49,6 +52,15 @@ GITHUB = "/opt/hatch/bin/github"
 # 收件箱为准，被覆盖的回执下轮同步会重新上传，不丢。
 CACHE = os.path.expanduser("~/.config/ap2-relay/queue-cache.json")
 TIMING = {}
+# Altare 长轮询中转（主通道）：AP 长轮询挂着，指令秒送达、
+# 回执秒回，预期总耗时 1-3 秒；GitHub 加密队列降为兜底。
+# AP2_RELAY=0 关中转只走队列；AP2_RELAY_GRACE=秒：中转等
+# 回执的宽限，超了同 id 落队列兜底（AP 旧版没长轮询/
+# 中转抖动时不丢指令，同 id 只执行一次不重复办）。
+RELAY_BASE = os.environ.get(
+    "AP2_RELAY", "https://ap-relay.go.altare.global").rstrip("/")
+RELAY_GRACE = float(os.environ.get("AP2_RELAY_GRACE", "30"))
+LAST_TASK = {}  # 本进程刚发的任务，队列兜底同 id 重发用
 
 
 def load_pairing():
@@ -62,6 +74,87 @@ def load_pairing():
         sys.exit("配对信息不完整：先在 AP 里扫码连接 Muse")
     owner, name = repo.split("/", 1)
     return owner, name, secret
+
+
+def relay_headers(secret, method, path, body: bytes):
+    """中转签名：与 relay.py sign()/AP RelaySign 三方一致，
+    path 含 query 逐字签，密钥不发出。"""
+    ts, nonce = str(int(time.time())), uuid.uuid4().hex
+    msg = b"\n".join([method.encode(), path.encode(),
+                      ts.encode(), nonce.encode(), body])
+    sig = hmac.new(secret.encode(), msg, hashlib.sha256).hexdigest()
+    return {"X-AP-Timestamp": ts, "X-AP-Nonce": nonce,
+            "X-AP-Signature": sig,
+            "Content-Type": "application/json; charset=utf-8",
+            # 默认 Python-urllib UA 被出站代理 403（实测），
+            # 带正常 UA 才放行到中转域名
+            "User-Agent": "AP2-Relay/1.0"}
+
+
+def relay_request(secret, method, path, obj=None, timeout=10):
+    """调中转，返回 (状态码, JSON或None)；网络错抛异常。"""
+    body = b"" if obj is None else json.dumps(
+        obj, ensure_ascii=False).encode()
+    req = urllib.request.Request(
+        RELAY_BASE + path, data=body if method == "POST" else None,
+        method=method, headers=relay_headers(secret, method, path, body))
+    def read_all(resp):
+        # Altare 反代偶发截断响应（Content-Length 对不上，
+        # 实测 IncompleteRead）：拿到多少算多少，JSON 解析
+        # 失败上层按失败处理重试，不让异常打断等待
+        try:
+            return resp.read()
+        except http.client.IncompleteRead as e:
+            return e.partial or b""
+    try:
+        with urllib.request.urlopen(req, timeout=timeout) as resp:
+            raw = read_all(resp)
+            try:
+                return resp.status, (json.loads(raw) if raw else None)
+            except ValueError:
+                return resp.status, None
+    except urllib.error.HTTPError as e:
+        raw = read_all(e)
+        try:
+            return e.code, (json.loads(raw) if raw else None)
+        except ValueError:
+            return e.code, None
+
+
+def relay_send(task, secret):
+    """指令发中转，成功 True。任务形状与队列任务一致，
+    AP 进收件箱走同一执行层；ttlSec 给中转算过期。"""
+    if not RELAY_BASE or RELAY_BASE == "0":
+        return False
+    body = dict(task)
+    body["ttlSec"] = max(
+        60, int((task["expiresAt"] - task["at"]) / 1000))
+    try:
+        code, _ = relay_request(secret, "POST", "/cmd", body, timeout=10)
+        return code == 202
+    except Exception:
+        return False
+
+
+def relay_wait_receipt(cmd_id, secret, timeout_s):
+    """中转长轮询等回执，拿到终局回执 dict，超时/出错 None。
+    单次挂最长 25 秒（中转上限 30，避反代超时），204 再挂。"""
+    if not RELAY_BASE or RELAY_BASE == "0":
+        return None
+    deadline = time.time() + timeout_s
+    while time.time() < deadline:
+        wait = max(1, min(25, int(deadline - time.time())))
+        path = "/receipt?id=%s&timeout=%d" % (cmd_id, wait)
+        try:
+            code, obj = relay_request(
+                secret, "GET", path, timeout=wait + 10)
+        except Exception:
+            return None
+        if code == 200 and obj and obj.get("status") in TERMINAL:
+            return obj
+        if code not in (200, 204):
+            return None
+    return None
 
 
 def wake_topic(secret, kind):
@@ -205,12 +298,8 @@ def normalize_commands(commands):
     return out
 
 
-def send(commands, ttl_ms=10 * 60_000):
-    """发一条指令（commands 为 [{tool,args},...]），返回指令 id。
-    推送撞车（AP 同时在同步）就重新拉队列合并再推，最多 3 次，
-    同 id 已在队列不重复发。"""
+def build_task(commands, ttl_ms=10 * 60_000):
     commands = normalize_commands(commands)
-    owner, repo, secret = load_pairing()
     cmd_id = "cmd-" + uuid.uuid4().hex
     now = int(time.time() * 1000)
     task = {
@@ -225,8 +314,15 @@ def send(commands, ttl_ms=10 * 60_000):
     else:
         task["commands"] = commands
         task["text"] = "直控指令：批量 %d 件" % len(commands)
+    return task
+
+
+def send_queue(task, owner, repo, secret):
+    """指令落 GitHub 加密队列（兜底通道）。推送撞车
+    （AP 同时在同步）就重新拉队列合并再推，最多 3 次，
+    同 id 已在队列不重复发。"""
+    cmd_id = task["id"]
     last_err = None
-    TIMING["t0_send"] = time.time()
     for attempt in range(3):
         try:
             queue = (_cache_load(owner, repo, secret)
@@ -247,8 +343,58 @@ def send(commands, ttl_ms=10 * 60_000):
     sys.exit("指令没发出去（中转推送失败）：%s" % last_err)
 
 
+def send(commands, ttl_ms=10 * 60_000):
+    """发一条指令（commands 为 [{tool,args},...]），返回指令 id。
+    Altare 中转优先（秒送达），发不出去立刻落队列兜底；
+    中转发出但宽限内没回执，wait_receipt 里同 id 落队列。"""
+    task = build_task(commands, ttl_ms)
+    owner, repo, secret = load_pairing()
+    TIMING["t0_send"] = time.time()
+    LAST_TASK.clear()
+    LAST_TASK.update(task)
+    if relay_send(task, secret):
+        TIMING["mode"] = "relay"
+        TIMING["t1_pushed"] = time.time()
+        return task["id"]
+    TIMING["mode"] = "queue"
+    return send_queue(task, owner, repo, secret)
+
+
+def _print_receipt(t):
+    _print_timing(t)
+    print(t.get("result", ""))
+    print(json.dumps(t.get("receipts", []),
+                     ensure_ascii=False, indent=2))
+    return 0 if t.get("status") == "已执行" else 1
+
+
 def wait_receipt(cmd_id, timeout_s, initial_delay_s=0.0):
     owner, repo, secret = load_pairing()
+    # 中转优先等回执：本进程中转发的等宽限秒数，单独 wait
+    # 的先短等 6 秒探中转有没有；拿到终局直接报。没拿到且
+    # 本进程有任务存底，同 id 落队列兜底再走队列等待——
+    # AP 旧版没长轮询、中转抖动、工具执行超宽限都走这条，
+    # 同 id 只执行一次，队列回执与中转回执同形状。
+    # 宽限不能吃满总等待：至少留一半给队列兜底，
+    # 否则等满了才发现没时间落队列（实测踩过）
+    relay_wait = (min(RELAY_GRACE,
+                      max(5, timeout_s - min(60, timeout_s // 2)))
+                  if TIMING.get("mode") == "relay"
+                  else min(6, timeout_s))
+    if relay_wait > 0:
+        t = relay_wait_receipt(cmd_id, secret, relay_wait)
+        if t is not None:
+            return _print_receipt(t)
+        timeout_s = max(0, timeout_s - relay_wait)
+        if TIMING.get("mode") == "relay" and LAST_TASK.get("id") == cmd_id:
+            if timeout_s <= 0:
+                print("中转等了 %d 秒没等到回执：AP 可能没开/没网，"
+                      "指令过期后不会执行；不要重发同一条，"
+                      "用 wait %s 继续等回执" % (relay_wait, cmd_id))
+                return 2
+            print("中转宽限内没回执，同 id 落队列兜底…")
+            TIMING["mode"] = "queue"
+            send_queue(dict(LAST_TASK), owner, repo, secret)
     deadline = time.time() + timeout_s
     # 长连接等回执唤醒：AP 同步回执后发信号，这里立刻醒来读；
     # 订阅失败/没信号则 0.2 秒间隔轮询兜底（实际节奏由
@@ -285,11 +431,7 @@ def wait_receipt(cmd_id, timeout_s, initial_delay_s=0.0):
             queue = fetch_queue(owner, repo, secret)
             for t in queue:
                 if t.get("id") == cmd_id and t.get("status") in TERMINAL:
-                    _print_timing(t)
-                    print(t.get("result", ""))
-                    print(json.dumps(t.get("receipts", []),
-                                     ensure_ascii=False, indent=2))
-                    return 0 if t.get("status") == "已执行" else 1
+                    return _print_receipt(t)
         except Exception:
             pass  # 单次拉取抖动不打断等待，继续等回执
         woke.wait(timeout=min(0.2, max(0.05, deadline - time.time())))

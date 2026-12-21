@@ -6,11 +6,23 @@
 
 ## 通道
 
-复用 Muse 中转加密队列 `ap2-muse-queue.enc`（粘贴配对码配对的
-secret 加密，见 docs/muse-relay-backup.md），不新开端口、
-不用模型 API。Muse 侧发送脚本：`tools/ap_command.py`
+主通道 Altare 长轮询中转 `https://ap-relay.go.altare.global`
+（2026-12-21 接入，本地未构建）：Muse POST /cmd，AP
+`core/RelayClient.kt` GET /poll?timeout=25 长轮询秒收，
+指令进收件箱走同一执行层，终局回执 POST /receipt 直推，
+Muse 长轮询等回执。鉴权配对密钥 HMAC-SHA256 签名
+（METHOD\nPATH\nTS\nNONCE\nBODY，三方同算法），密钥不发出；
+中转见指令明文（HTTPS 反代），指令不放密钥类参数。
+兜底通道 Muse 中转加密队列 `ap2-muse-queue.enc`（粘贴配对码
+配对的 secret 加密，见 docs/muse-relay-backup.md）：中转发不出
+或宽限（默认 30 秒，AP2_RELAY_GRACE 可调）内没回执，
+ap_command.py 同 id 落队列，AP 同 id 只执行一次不重复办。
+AP2_RELAY=0 只走队列。Muse 侧发送脚本：`tools/ap_command.py`
 （send/batch/wait/list），配对信息读
 `~/.config/ap2-relay/pairing.json`，密钥不打印不进指令。
+注意：出站代理拦默认 Python-urllib UA（403），脚本已带
+AP2-Relay UA；反代偶发截断响应，脚本容错读、AP 侧重试+
+中转重投兜底。
 
 AP 侧收指令三处（任一活着即可，执行有全局防重入）：
 主界面中转轮询、悬浮球服务、唤醒服务（后两处后台 15 秒

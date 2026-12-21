@@ -76,6 +76,9 @@ object ApCommand {
     fun ensurePolling(ctx: Context) {
         if (!polling.compareAndSet(false, true)) return
         val appCtx = ctx.applicationContext
+        // Altare 长轮询主通道（秒级送达）；下面的队列轮询
+        // 降为兜底，中转断线时指令仍能进来，同 id 只办一次
+        RelayClient.ensureStarted(appCtx)
         ensureWakeSubscriber(appCtx)
         Thread {
             val store = Store(appCtx)
