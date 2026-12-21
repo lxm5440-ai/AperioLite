@@ -100,6 +100,23 @@ class AuditToolsFixTest {
             "不要看屏幕"))
         assertEquals("open_app", toolFromModelCall(tools, "open_app",
             "{\"app\":\"微信\"}", "打开微信")?.first?.nameEn)
+        // 停止词只看首句：粘贴模板正文的「不要旁白」是内容约束，
+        // 不是用户叫停（2026-12-21 视频分镜模板误拦回归）
+        val template = "# AP 视频工坊 · 指令分镜模板\n" +
+            "用途：写剧本时照这个填。不要旁白独白，别转脸，不要编剧情。"
+        assertTrue(modelCallBlockReason(template, "video_make")
+            .isEmpty())
+        assertEquals("open_app", toolFromModelCall(tools, "open_app",
+            "{\"app\":\"微信\"}",
+            "打开微信。不要旁白，不要独白")?.first?.nameEn)
+        // 首句否定仍硬拦，后面再说做也不放行
+        assertTrue(modelCallBlockReason("不要打开微信。打开微信",
+            "open_app").isNotEmpty())
+        assertNull(toolFromModelCall(tools, "open_app",
+            "{\"app\":\"微信\"}", "不要打开微信。打开微信"))
+        // 首句内逗号后的否定仍拦（同句被否定的那件不误办）
+        assertTrue(modelCallBlockReason("打开微信，不要删除文件",
+            "open_app").isNotEmpty())
     }
 
     @Test fun paymentKeywordsNeedConfirm() {

@@ -326,9 +326,22 @@ object DirectRouter {
         return QUESTION_WORDS.any { it in t }
     }
 
-    /** 否定判定：例外词先摘掉（供工作流/模型闸门复用）。 */
+    /**
+     * 用户原话首句：到第一个句末标点/分号/换行为止。
+     * 停止词只看首句——粘贴的模板/长指令正文里「不要旁白」
+     * 「别转脸」是内容约束，不是用户叫停，整篇扫描会误拦
+     * （2026-12-21 视频分镜模板被判「你说了不要」实测）。
+     * 首句内的否定仍全拦：「打开微信，不要删除文件」不直达。
+     */
+    private fun firstSentence(text: String): String {
+        val t = text.trim()
+        val idx = t.indexOfFirst { it in "。！？!?；;\n" }
+        return if (idx < 0) t else t.substring(0, idx)
+    }
+
+    /** 否定判定：只看首句，例外词先摘掉（供工作流/模型闸门复用）。 */
     fun isNegated(text: String): Boolean {
-        var s = text
+        var s = firstSentence(text)
         for (ex in NEGATIVE_EXCEPTIONS) s = s.replace(ex, "")
         return NEGATIVE_WORDS.any { it in s }
     }
@@ -404,9 +417,10 @@ object DirectRouter {
                               prepared: List<Tool>): Tool? {
         val t = text.trim()
         if (t.isEmpty() || t.length > 2000) return null
-        // 否定不只在句首：「打开微信，不要删除文件」整句直达会
-        // 误办被否定的那件。句中出现否定词就整句不直达，落回
-        // 模型/自动路由理解；「别忘了打开微信」这类例外先摘掉。
+        // 首句内否定不直达：「打开微信，不要删除文件」整句直达会
+        // 误办被否定的那件，落回模型/自动路由理解；首句之后的
+        // 「不要…」多是粘贴模板的内容约束，不当叫停（见 isNegated）。
+        // 「别忘了打开微信」这类例外先摘掉。
         if (isNegated(t)) return null
         // 「取消删除…/先不删…」是叫停不是下令：整句不直达，
         // 落回模型理解（取消提醒这类真动作也由模型走工具，
