@@ -269,3 +269,31 @@
 ## v0.53.157 Build127 单测 4 失败（2026-12-21）
 - PcExtraToolsTest 4 方法失败（downloadAndTransfer/netAndService/voiceAndSync/questionsDoNotTrigger），338 个中 4 个。根因实现回归非测试过期：DirectRouter.headCandidates 电脑候选名单漏新工具（pc_help/file_transfer/download/net/service/ui/browser/voice/sync），句首优先让 pc_status/pc_clipboard/pc_control 抢路由；且触发条件只认句首「电脑」，取电脑文件/启动电脑服务/同步记忆到电脑等不进候选，SAFE 工具扫描抢先。修复：候选按 PcControlTools 注册顺序全列、句首 14 字内带「电脑」即进候选；PcHelpTool「怎么用」只认整句问电脑本身，「电脑下载怎么用」不直达。
 - 教训：新增直达工具必须同步 DirectRouter 句首候选名单，名单与注册顺序一致；同类名单（READ_ONLY_MODEL_TOOLS）混合读写工具不整表放行。
+
+## Build #152 CI 失败（2026-12-21，commit ec9ff7e，run 50744771293）
+- 现象：手机端 Build job 2分18秒失败；公开 API 查 steps：失败在
+  `gradle :app:testDebugUnitTest`（94 秒），assembleDebug 被跳过；
+  3 条 annotations 为 Node20 弃用、setup-java v4 弃用、
+  Process completed with exit code 1，无源码行。job 日志公开访问
+  403（需登录），拿不到第一处报错原文。
+- 排查证据：该提交 5 文件中手机端只有 PcControlTools.kt +9 行
+  （PcHelpTool 新增「电脑批量」batch 入口），本地文件与远端
+  blob SHA 一致（e7e39b38…）；新分支等价片段本地 Kotlin 实编+
+  运行正确（合法 JSON→batch、格式错→refuse、能力清单不变）；
+  现有单测无一引用「电脑批量」，PcExtraToolsTest/AuditToolsFixTest
+  的电脑路由断言逻辑上不受影响；上一提交 Build #151 同一棵树
+  （除这 5 文件）test 步 98 秒成功，本次 94 秒失败，耗时接近，
+  更像单测偶发失败/CI 环境问题，而非新代码编译错。真因未证实，
+  不冒充已定位。
+- 本地处理（未推送、未构建、未装机）：PcExtraToolsTest 新增
+  batchEntry 回归测试 4 断言（合法直达 pc_help、格式错命中拒绝、
+  疑问句不直达、否定句不直达），注释 kind 数 73→74。同类扫：
+  8 个 Risk.SAFE 电脑工具（窗口/进程/文件/状态/剪贴板/帮助/
+  网络/浏览器）的写分支（batch/wake/clipboard-set 等）都经
+  PcToolBase.match 的 kind 问句闸门（非 PC_READ_KINDS/
+  PC_CONTENT_KINDS 且疑问/否定→不命中），pc_help 不在
+  READ_ONLY_MODEL_TOOLS，模型疑问句也拦得住，无同类漏网。
+- 下一步：等用户点头推送后看 CI 是否复现；若再红，必须登录读
+  job 日志第一处报错再修，不盲改。教训：新入口（尤其写操作挂
+  SAFE 工具）同批补路由回归测试，别等 CI 红了才发现没覆盖；
+  annotations 无源码行时先用公开 API 定失败 step，再谈根因。

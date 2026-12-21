@@ -6,7 +6,7 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
 import org.junit.Test
 
-/** 手机电脑相互适配：电脑 73 种 kind 手机端都有入口，路由不抢。 */
+/** 手机电脑相互适配：电脑 74 种 kind 手机端都有入口，路由不抢。 */
 class PcExtraToolsTest {
     private val tools = PcControlTools.tools()
     private fun routed(text: String) =
@@ -54,6 +54,17 @@ class PcExtraToolsTest {
         assertEquals("pc_sync", routed("电脑插件列表"))
         // 截屏翻译不能被普通截屏抢走
         assertEquals("pc_sync", routed("电脑截屏翻译"))
+    }
+
+    @Test fun batchEntry() {
+        // 电脑端 v1.5 batch：合法 JSON 数组直达 pc_help 转发
+        assertEquals("pc_help",
+            routed("电脑批量 [{\"kind\":\"status\"}]"))
+        // 格式不对也命中 pc_help 明说拒绝，不落回模型假装办了
+        assertEquals("pc_help", routed("电脑批量 status"))
+        // batch 是写操作：疑问/否定句不直达执行
+        assertNull(routed("电脑批量 [{\"kind\":\"status\"}] 可以吗"))
+        assertNull(routed("不要电脑批量 [{\"kind\":\"shutdown\"}]"))
     }
 
     @Test fun questionsDoNotTrigger() {
