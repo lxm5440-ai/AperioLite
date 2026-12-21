@@ -137,6 +137,9 @@ class MainActivity : ComponentActivity() {
     private var shortcutEditorTick by mutableStateOf(0)
     // 外部塞指令被拦的次数：界面据此明说只打开、没执行
     private var externalBlockedTick by mutableStateOf(0)
+    // 直控待确认送达：通知点开/冷启动带 confirm id 进来，
+    // 界面据此弹确认框（ApCommand 落盘清单为准）
+    private var apConfirmTick by mutableStateOf(0)
     // 回到前台就让能力扫描失效重扫：用户刚在系统设置里开完悬浮窗/权限，状态要立刻对
     private var resumeTick by mutableStateOf(0)
 
@@ -206,6 +209,8 @@ class MainActivity : ComponentActivity() {
             return
         }
         val asked = intent.getBooleanExtra(EXTRA_WAKE_LISTEN, false) ||
+            intent.hasExtra(
+                com.xlm.aperiolite.core.ApCommand.EXTRA_CONFIRM_ID) ||
             intent.hasExtra(EXTRA_WAKE_TEXT) ||
             intent.hasExtra(EXTRA_SHORTCUT_ID) ||
             intent.getBooleanExtra(EXTRA_EDIT_SHORTCUTS, false) ||
@@ -217,6 +222,7 @@ class MainActivity : ComponentActivity() {
         }
         if (!InternalIntent.isValid(this, intent)) {
             listOf(EXTRA_WAKE_LISTEN, EXTRA_WAKE_TEXT,
+                com.xlm.aperiolite.core.ApCommand.EXTRA_CONFIRM_ID,
                 EXTRA_SHORTCUT_ID, EXTRA_EDIT_SHORTCUTS,
                 FloatingDotService.EXTRA_REOPEN_DOT,
                 InternalIntent.EXTRA_TOKEN)
@@ -225,6 +231,13 @@ class MainActivity : ComponentActivity() {
             return
         }
         intent.removeExtra(InternalIntent.EXTRA_TOKEN)
+        if (intent.hasExtra(
+                com.xlm.aperiolite.core.ApCommand.EXTRA_CONFIRM_ID)) {
+            intent.removeExtra(
+                com.xlm.aperiolite.core.ApCommand.EXTRA_CONFIRM_ID)
+            apConfirmTick++
+            dismissSwipeLock()
+        }
         if (intent.getBooleanExtra(EXTRA_WAKE_LISTEN, false)) {
             intent.removeExtra(EXTRA_WAKE_LISTEN); wakeListenTick++
             dismissSwipeLock()
@@ -432,6 +445,24 @@ class MainActivity : ComponentActivity() {
         var pending by mutableStateOf<Pair<Tool, String>?>(null)
         // payment=扣费确认 / injection=注入确认，确认卡文案分开
         var pendingConfirmReason by mutableStateOf("payment")
+        // 直控待确认（Muse 直控扣费类）：ApCommand 落盘清单，
+        // 前台新到立刻弹、通知点开/回前台补弹，点执行真办
+        var apPendingConfirm by mutableStateOf<
+            com.xlm.aperiolite.core.ApCommand.PendingConfirm?>(null)
+        LaunchedEffect(Unit) {
+            com.xlm.aperiolite.core.ApCommand.onPendingConfirm =
+                { c -> runOnUiThread { apPendingConfirm = c } }
+            apPendingConfirm = com.xlm.aperiolite.core.ApCommand
+                .pendingConfirms(this@MainActivity).firstOrNull()
+        }
+        LaunchedEffect(apConfirmTick, resumeTick) {
+            if (apPendingConfirm == null) {
+                apPendingConfirm =
+                    com.xlm.aperiolite.core.ApCommand
+                        .pendingConfirms(this@MainActivity)
+                        .firstOrNull()
+            }
+        }
         var pendingWorkId by mutableStateOf<Long?>(null)
         var pendingFromVoice = false
         // 多工具队列等支付类确认时暂停：剩余队列/已出结果/汇总回调
@@ -12048,7 +12079,7 @@ class MainActivity : ComponentActivity() {
                     Triple("③ 直接说话办事",
                         "打字、点麦克风说话，或喊「小欧小欧」。" +
                             "侧边栏能搜对话，长按消息可重发/复制，" +
-                            "长按对话可导出。只有支付/扣费生成会先确认，其他直接执行，点停止立刻停。",
+                            "长按对话可导出。只有真支付购买会先确认，生成图片/视频也直接执行，点停止立刻停。",
                         "开始用"))
                 val step = onboardingStep.coerceIn(0, steps.lastIndex)
                 Dialog(onDismissRequest = {
@@ -12224,6 +12255,93 @@ class MainActivity : ComponentActivity() {
             dialogMessageActions()
             dialogAppearanceCrop()
             dialogContextLimit()
+            // 直控确认框：与本机确认卡同形状，执行/取消都
+            // 回 ApCommand 真办/明说未执行并回推回执
+            apPendingConfirm?.let { c ->
+                Dialog(onDismissRequest = {
+                    // 点外面不算取消：待确认保留，下次回前台再弹；
+                    // 明确取消点取消按钮（防误触作废生成）
+                    apPendingConfirm = null
+                }) {
+                    Surface(shape = RoundedCornerShape(28.dp),
+                        color = Color.White,
+                        modifier = Modifier.widthIn(max = 560.dp)) {
+                        Column(
+                            Modifier.verticalScroll(
+                                rememberScrollState()).padding(22.dp),
+                            verticalArrangement =
+                                Arrangement.spacedBy(9.dp)
+                        ) {
+                            Text("确认执行（可能扣费）· " + c.toolName,
+                                color = Ink, fontSize = 18.sp,
+                                fontWeight = FontWeight.Bold)
+                            Text("这是 Muse 直控发来的指令，" +
+                                "还没执行。点执行才真办，" +
+                                "结果会回推给 Muse。",
+                                color = SubInk, fontSize = 13.sp)
+                            Text(c.describe, color = SubInk,
+                                fontSize = 15.sp)
+                            Text("10分钟内无人确认将过期、未执行",
+                                color = SubInk, fontSize = 13.sp)
+                            Row(horizontalArrangement =
+                                Arrangement.spacedBy(8.dp)) {
+                                OutlinedButton(
+                                    onClick = {
+                                        com.xlm.aperiolite.core
+                                            .ApCommand
+                                            .resolvePendingConfirm(
+                                                this@MainActivity,
+                                                c.id, false)
+                                        apPendingConfirm =
+                                            com.xlm.aperiolite.core
+                                                .ApCommand
+                                                .pendingConfirms(
+                                                    this@MainActivity)
+                                                .firstOrNull()
+                                        notice = "已取消「" +
+                                            c.toolName + "」，未执行"
+                                    },
+                                    shape = RoundedCornerShape(16.dp),
+                                    modifier = Modifier.weight(1f)
+                                        .heightIn(min = 44.dp)
+                                ) {
+                                    Text("取消", color = Ink,
+                                        maxLines = 1, softWrap = false)
+                                }
+                                Button(
+                                    onClick = {
+                                        val ok = com.xlm.aperiolite
+                                            .core.ApCommand
+                                            .resolvePendingConfirm(
+                                                this@MainActivity,
+                                                c.id, true)
+                                        apPendingConfirm =
+                                            com.xlm.aperiolite.core
+                                                .ApCommand
+                                                .pendingConfirms(
+                                                    this@MainActivity)
+                                                .firstOrNull()
+                                        notice = if (ok)
+                                            "已确认，正在执行「" +
+                                                c.toolName + "」…"
+                                        else "确认已过期，未执行；" +
+                                            "让 Muse 重发"
+                                    },
+                                    colors = ButtonDefaults
+                                        .buttonColors(
+                                            containerColor = Accent),
+                                    shape = RoundedCornerShape(16.dp),
+                                    modifier = Modifier.weight(1f)
+                                        .heightIn(min = 44.dp)
+                                ) {
+                                    Text("执行", maxLines = 1,
+                                        softWrap = false)
+                                }
+                            }
+                        }
+                    }
+                }
+            }
             dialogPendingConfirm()
             dialogOnboarding()
             // 上次异常退出：启动读一次、只弹一次（重组不重复弹）；
@@ -17798,7 +17916,7 @@ class MainActivity : ComponentActivity() {
         }
         val arr = JSONArray()
         arr.put(JSONObject().put("role", "system").put("content",
-            (if (heavy) "你是 Aperio，现在是工作区的重任务/长任务模式：先拆步骤，多步推进，每步验证结果，没完成就明说卡在哪，不要假装完成。工具直接执行，只有支付购买类、可能扣费的生成图片/视频等用户确认。"
+            (if (heavy) "你是 Aperio，现在是工作区的重任务/长任务模式：先拆步骤，多步推进，每步验证结果，没完成就明说卡在哪，不要假装完成。工具直接执行，只有真支付购买类等用户确认，生成图片/视频直接执行不确认。"
             else if (withTools) "你是 Aperio，普通聊天全能力：能聊也能办事，需要时真调用工具，失败明说，不要假装成功。"
             else "你是 Aperio。用中文正常聊天，失败和办不了都明说，不要假装成功。") +
                 (if (effContextHint.isEmpty()) "" else " $effContextHint") +

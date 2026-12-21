@@ -140,6 +140,9 @@ internal fun translateSuccessText(target: String, out: String,
  *  「来个蜡笔小新带墨镜」都算；「来个笑话/来个电话」这类
  *  没视觉对象的日常话不算，免得误触发生图扣费确认。 */
 internal fun isNaturalDraw(head: String): Boolean {
+    if (com.xlm.aperiolite.core.DirectRouter
+            .naturalMediaGenTool(head) == "generate_image")
+        return true
     var s = head.trim()
     for (p in listOf("给我", "帮我", "请帮我", "麻烦你", "请")) {
         if (s.startsWith(p)) { s = s.removePrefix(p).trim(); break }
@@ -175,6 +178,10 @@ internal fun isNaturalDraw(head: String): Boolean {
 /** 「生成个视频海边日落」「来一段猫跳舞的视频」「拍个短视频…」；
  *  「视频会议/看视频」这类日常话不算。 */
 internal fun isNaturalVideo(head: String): Boolean {
+    if (com.xlm.aperiolite.core.DirectRouter
+            .naturalMediaGenTool(head) in
+            listOf("generate_video", "video_make"))
+        return true
     var s = head.trim()
     for (p in listOf("给我", "帮我", "请帮我", "麻烦你", "请")) {
         if (s.startsWith(p)) { s = s.removePrefix(p).trim(); break }
@@ -289,6 +296,16 @@ private class SimpleTool(
         if (nameEn in QUESTION_BLOCKED_TOOLS &&
             com.xlm.aperiolite.core.DirectRouter.isQuestionForm(s))
             return false
+        // 画面提示词直达生成视频：全文就是提示词，不要求
+        // 原话含「生成视频」触发词（见 DirectRouter 注释）
+        if (nameEn == "generate_video" &&
+            com.xlm.aperiolite.core.DirectRouter
+                .isVideoScenePrompt(s)) return true
+        // 句首已明说生成图片/视频且正文够长：正文里的
+        // 「怎么/如何」是画面内容，不是问原理，不拦
+        if (nameEn in listOf("generate_image", "generate_video") &&
+            keys.any { head.startsWith(it) } &&
+            head.length >= 8) return true
         // 附近找地点走地图直达，不让网页搜索抢走（搜索拿不到本机位置）
         if (nameEn == "web_search" && isNearbyPlaceRequest(s)) return false
         val naturalDirect = when (nameEn) {
@@ -463,6 +480,17 @@ internal fun mediaGenPrompt(text: String, video: Boolean): String {
     for (p in listOf("请帮我", "给我", "帮我", "麻烦你", "麻烦", "请")) {
         if (s.startsWith(p)) { s = s.removePrefix(p).trim(); break }
     }
+    // 自然说法头剥掉：「把这段做成视频：…」「照这个画面
+    // 来一段：…」剩下的才是真提示词
+    s = s.replace(Regex("^把.{0,40}?(?:做成|拍成|画成|生成|弄成|变成)" +
+        "(?:一)?(?:个|条|段|张|幅)?" +
+        "(?:短视频|视频|影片|片子|图片|图画|插画|壁纸|海报|头像|照片|图)" +
+        "[：:，,\\s]*"), "")
+    s = s.replace(Regex("^(?:照着|照|按着|按|根据)" +
+        "(?:.{0,8}?(?:画面|描述|提示词|样子|这个|这段|上面|刚才).{0,8}?)" +
+        "(?:来|做|拍|生成|画)(?:一)?(?:个|条|段|张|幅)?" +
+        "(?:短视频|视频|影片|片子|图片|图画|插画|壁纸|海报|头像|照片|图)?" +
+        "[：:，,\\s]*"), "")
     val noun = if (video) "(?:短视频|视频|影片|片子)"
         else "(?:图片|图画|插画|照片|画|图)"
     val verb = if (video) "(?:生成|做|拍|来|整|出|生)"
@@ -477,16 +505,26 @@ internal fun mediaGenPrompt(text: String, video: Boolean): String {
         // 只剥触发词时剩下的就是描述；剥完为空说明用户没说画什么
         s = rest
     }
+    // 「画面：…」/「生成视频\n画面：…」剥掉画面标签，
+    // 剩下的才是真提示词（台词部分保留，生成时带上）
+    s = s.trim().removePrefix("画面：").removePrefix("画面:")
+        .trim()
     s = s.trim('：', ':', '，', ',', ' ')
         .trimEnd('。', '！', '？', '.', '!', '?', '啊', '吧', '呀')
     // 「猫的图片/海边日落的视频」尾巴名词不是描述的一部分
-    for (tail in if (video) listOf("的短视频", "的视频", "的影片")
+    for (tail in if (video) listOf("的短视频", "的视频", "的影片",
+            "短视频", "视频", "影片", "片子")
         else listOf("的图片", "的图", "的壁纸", "的插画",
-            "的海报", "的头像")) {
+            "的海报", "的头像", "图片", "插画", "壁纸",
+            "海报", "头像")) {
         if (s.endsWith(tail) && s.length > tail.length) {
             s = s.removeSuffix(tail).trim(); break
         }
     }
+    // 「来个国风美女图」尾巴 bare 图剥掉；地图/截图/拼图不剥
+    if (!video && s.endsWith("图") && s.length > 3 &&
+        s[s.length - 2] !in listOf('地', '截', '拼', '动'))
+        s = s.dropLast(1).trim()
     return s.take(1000)
 }
 
@@ -2746,7 +2784,7 @@ object BuiltinPlugins {
                 SimpleTool("生成图片", "generate_image",
                     "真生成图片并显示在对话里、存相册。用户要画图/生图/" +
                         "来一张图/壁纸/插画时必须调用本工具，不要只回描述词、" +
-                        "不要说没有生图工具（确认后执行，可能扣额度）",
+                        "不要说没有生图工具（直接执行不确认，可能扣额度）",
                     listOf("生成图片", "生成一张图", "生成一张", "生成图",
                         "画一张", "画一幅", "画张", "画一个", "画一只",
                         "画只", "画个", "帮我画", "给我画", "生图",
@@ -2777,7 +2815,7 @@ object BuiltinPlugins {
                 SimpleTool("生成视频", "generate_video",
                     "真生成视频并存相册。用户要生成/拍一段视频时必须" +
                         "调用本工具，不要说视频工具没挂进来/没有视频工具" +
-                        "（确认后执行，可能扣额度；可停可续）",
+                        "（直接执行不确认，可能扣额度；可停可续）",
                     listOf("生成视频", "生成一段视频", "生成个视频",
                         "生成短视频", "做个视频", "做一段视频",
                         "做条视频", "做个短视频", "拍个视频",
@@ -2792,7 +2830,7 @@ object BuiltinPlugins {
                             .pickRoute(store, true)
                         when {
                             pending.isNotEmpty() -> pending +
-                                "\n确认后接着等这条，不新建、不重复扣费。"
+                                "\n接着等这条，不新建、不重复扣费。"
                             prompt.isEmpty() ->
                                 "还没说清拍什么，未生成。说「生成视频 海边日落」" +
                                     "（可带竖版/横版/几秒）"

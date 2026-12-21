@@ -248,7 +248,9 @@ object DirectRouter {
         "带我去" to "navigate",
         "生成图片" to "generate_image", "生成一张图" to "generate_image",
         "生成壁纸" to "generate_image", "画壁纸" to "generate_image",
+        "制作视频" to "video_make", "视频一条龙" to "video_make",
         "生成视频" to "generate_video", "生成短视频" to "generate_video",
+        "生成一段视频" to "generate_video",
         "做个视频" to "generate_video", "拍个视频" to "generate_video",
         "生成文档" to "make_doc", "存成文件" to "make_doc",
         "复制到剪贴板" to "clipboard_write",
@@ -374,6 +376,145 @@ object DirectRouter {
         return s
     }
 
+    /** 剧本里「画面：」开头的行数（多段剧本判定用）。 */
+    fun videoSceneLineCount(text: String): Int =
+        text.lines().count {
+            val l = it.trim()
+            l.startsWith("画面：") || l.startsWith("画面:")
+        }
+
+    /**
+     * 画面提示词直达判定（2026-12-21 真机：用户粘贴
+     * 「画面：二十五岁国风美女…| 角色：…」或「帮我生成\n
+     * 长提示词」，原话不含「生成视频」触发词，直达不命中，
+     * 落到 MiniMax 模型调 generate_video 又不填 text，
+     * 空参兜底还要求原话命中触发词，双重落空报参数没给清）。
+     * 认三种形状：①首行「画面：…」；②首行生成/制作视频
+     * 且正文含「画面：」行；③「生成+长视觉提示词」（带
+     * 竖屏/电影/镜头等视觉词，生成文章/代码等文字活不算）；
+     * ④含「| 角色：」的分镜单行。讨论提示词的句子
+     * （「这段画面：…怎么改」首行不是画面：）不进，
+     * 生成类已免确认直执行，讨论/提问靠本判定与疑问闸门拦。
+     */
+    fun isVideoScenePrompt(text: String): Boolean {
+        val s = stripPoliteHead(text)
+        if (s.isEmpty()) return false
+        val lines = s.lines().map { it.trim() }.filter { it.isNotEmpty() }
+        if (lines.isEmpty()) return false
+        val sceneLines = lines.filter {
+            it.startsWith("画面：") || it.startsWith("画面:")
+        }
+        val sceneBody = sceneLines.joinToString("") {
+            it.removePrefix("画面").trim('：', ':', ' ')
+        }
+        if (sceneLines.isNotEmpty() && sceneBody.length >= 6 &&
+            (lines.first().startsWith("画面：") ||
+                lines.first().startsWith("画面:") ||
+                sceneLines.size >= 2 ||
+                listOf("生成视频", "生成一段视频", "生成短视频",
+                    "制作视频", "做个视频", "拍个视频")
+                    .any { lines.first().startsWith(it) }))
+            return true
+        // 单行分镜：「…竖屏9:16 | 角色：台词」
+        if (s.length >= 30 && ("|" in s || "｜" in s) &&
+            Regex("角色[：:]").containsMatchIn(s)) return true
+        // 「帮我生成\n二十五岁国风美女…电影柔光竖屏」：
+        // 没写视频二字，但正文是长视觉提示词
+        if (s.startsWith("生成") && s.length >= 32 &&
+            listOf("生成图片", "生成一张", "生成图", "生成文档",
+                "生成文章", "生成作文", "生成代码", "生成小说",
+                "生成故事", "生成方案", "生成总结", "生成回复",
+                "生成表格", "生成歌词", "生成诗歌", "生成标题",
+                "生成名字", "生成壁纸", "生成海报", "生成头像",
+                "生成一篇", "生成一首", "生成一段文字", "生成一份")
+                .none { s.startsWith(it) } &&
+            listOf("竖屏", "横屏", "9:16", "16:9", "电影",
+                "镜头", "画面", "光影", "汉服", "美女",
+                "少女", "场景", "回眸", "转身")
+                .any { it in s }) return true
+        return false
+    }
+
+    /**
+     * 自然说法生成直达（用户 2026-12-21：必须说的一板一眼
+     * 才能执行很麻烦）。不要求「生成视频/生成图片」固定句式：
+     * 「来个国风美女视频」「把这段做成视频」「照这个画面
+     * 来一段」「来个国风美女图」「把这段画成图」都直达。
+     * 讨论/提问不误触发：首段带怎么/为什么/如何/能不能/
+     * 教程/区别/原理/怎么样/吗/？直接不认；否定不认；
+     * 看视频/视频会议/来个电话/来个笑话不认（动词+媒体
+     * 名词形状才算）。多段剧本走 video_make，单段视频走
+     * generate_video，图片走 generate_image。
+     */
+    fun naturalMediaGenTool(text: String): String? {
+        val s = stripPoliteHead(text)
+        if (s.isEmpty() || s.length > 2000) return null
+        if (isNegated(s) || isQuestionForm(s)) return null
+        // 只看指令头（冒号/换行前、最多 60 字）：正文提示词里
+        // 的「怎么/吗」是画面内容，不当讨论拦
+        val head = s.substringBefore("\n").substringBefore("：")
+            .substringBefore(":").take(60)
+        if (listOf("怎么", "为什么", "如何", "能不能", "可不可以",
+                "教程", "区别", "原理", "怎么样", "是什么",
+                "会议", "通话", "直播", "吗", "？", "?")
+                .any { it in head }) return null
+        val videoNoun = "(?:短视频|视频|影片|片子)"
+        val imageNoun = "(?:图片|图画|插画|壁纸|海报|头像|照片|图)"
+        // 照这个画面来一段/来一张：量词定媒体，没量词默认视频
+        Regex("^(?:照着|照|按着|按|根据)" +
+            "(?:.{0,8}?(?:画面|描述|提示词|样子|这个|这段|上面|刚才).{0,8}?)" +
+            "(?:来|做|拍|生成|画)(一)?(个|条|段|张|幅)?" +
+            "($videoNoun|$imageNoun)?")
+            .find(head)?.let { m ->
+                val unit = m.groupValues[2]
+                val noun = m.groupValues[3]
+                return when {
+                    noun.isNotEmpty() &&
+                        Regex(imageNoun).matches(noun) ->
+                        "generate_image"
+                    unit in listOf("张", "幅") -> "generate_image"
+                    else -> if (videoSceneLineCount(s) >= 2)
+                        "video_make" else "generate_video"
+                }
+            }
+        // 把这段/这个…做成视频/画成图
+        if (Regex("^把.{0,40}?(?:做成|拍成|生成|弄成|变成)" +
+                "(?:一)?(?:个|条|段)?$videoNoun")
+                .containsMatchIn(head))
+            return if (videoSceneLineCount(s) >= 2)
+                "video_make" else "generate_video"
+        if (Regex("^把.{0,40}?(?:做成|画成|生成|弄成|变成)" +
+                "(?:一)?(?:个|张|幅)?$imageNoun")
+                .containsMatchIn(head))
+            return "generate_image"
+        // 来个国风美女视频 / 整一段猫跳舞视频 / 做个海边日落短视频
+        if (Regex("^(?:来|整|做|拍|生成|出|要)" +
+                "(?:一)?(?:个|条|段)?.{0,40}?" +
+                "(?:的)?$videoNoun(?:吧|啊|呀)?[。！!]?$")
+                .matches(head) ||
+            Regex("^(?:来|整|做|拍|生成|出|要)" +
+                "(?:一)?(?:个|条|段)?.{0,40}?(?:的)?$videoNoun[，,]")
+                .containsMatchIn(s.take(80)))
+            return "generate_video"
+        // 来一段猫跳舞（没说视频二字）：段是视频量词，
+        // 文字/相声/音乐类不算
+        if (Regex("^(?:来|整|做|拍)(?:一)?段.{2,40}$")
+                .matches(head) &&
+            listOf("文字", "相声", "音乐", "歌", "话", "故事",
+                "朗读", "配音").none { it in head })
+            return "generate_video"
+        // 来个国风美女图 / 整张山水壁纸 / 做个猫头像
+        if (Regex("^(?:来|整|做|画|生成|出|要)" +
+                "(?:一)?(?:个|张|幅)?.{0,40}?" +
+                "(?:的)?$imageNoun(?:吧|啊|呀)?[。！!]?$")
+                .matches(head) ||
+            Regex("^(?:来|整|做|画|生成|出|要)" +
+                "(?:一)?(?:个|张|幅)?.{0,40}?(?:的)?$imageNoun[，,]")
+                .containsMatchIn(s.take(80)))
+            return "generate_image"
+        return null
+    }
+
     /**
      * 句首已说清的工具（内容型优先）：返回候选 nameEn 列表，
      * 调用方再验它真 match 才用。电脑/提醒这类句首形状特殊，
@@ -406,6 +547,19 @@ object DirectRouter {
                 "pc_net", "pc_service", "pc_ui", "pc_browser",
                 "pc_voice", "pc_sync",
                 "pc_status", "pc_clipboard", "pc_control")
+        // 画面提示词直达：多段剧本走视频工坊一条龙，
+        // 单段走生成视频，全文作 text 不经模型填参
+        // （模型空参是 2026-12-21 反复失败根因）。
+        // 明说制作视频的单段也走工坊，不被单段规则抢。
+        if (isVideoScenePrompt(t)) {
+            if (videoSceneLineCount(t) >= 2 ||
+                listOf("制作视频", "视频一条龙", "做个短剧")
+                    .any { s.startsWith(it) })
+                out += "video_make"
+            else out += "generate_video"
+        }
+        // 自然说法生成：来个…视频/把这段做成视频/照画面来一段
+        naturalMediaGenTool(t)?.let { out += it }
         for ((phrase, nameEn) in HEAD_TOOLS) {
             if (s.startsWith(phrase)) { out += nameEn; break }
         }
@@ -493,6 +647,11 @@ object DirectRouter {
         Pair<List<Pair<Tool, String>>, Int> {
         val t = text.trim()
         if (t.isEmpty() || t.length > 2000) return emptyList<Pair<Tool, String>>() to 0
+        // 画面提示词/多段剧本是整件生成，不按逗号拆成多件
+        // （两行剧本曾会被拆成两次 generate_video）
+        if (isVideoScenePrompt(t) ||
+            naturalMediaGenTool(t) != null)
+            return emptyList<Pair<Tool, String>>() to 0
         val rawParts = t.split(PART_SPLIT_RE)
             .map { it.trim().trim('，', ',', '、', '；', ';', ' ', '。')
                 .removePrefix("再").trim() }

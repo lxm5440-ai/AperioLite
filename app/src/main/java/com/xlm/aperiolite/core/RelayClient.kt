@@ -180,6 +180,13 @@ object RelayClient {
         return null
     }
 
+    /** 确认后终局回执直推（ApCommand 确认执行完调用）。 */
+    fun pushReceipt(store: Store, task: JSONObject) {
+        val secret = runCatching { store.museRelaySecret }
+            .getOrDefault("")
+        if (secret.length >= 12) postReceipt(store, secret, task)
+    }
+
     /** 回执直推中转，失败重试 3 次；再失败靠队列同步兜底。 */
     private fun postReceipt(store: Store, secret: String,
                             task: JSONObject) {

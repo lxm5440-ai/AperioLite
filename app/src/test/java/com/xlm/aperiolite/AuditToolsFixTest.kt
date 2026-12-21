@@ -153,6 +153,60 @@ class AuditToolsFixTest {
             gateDecision(click, "网页点击 登录"))
     }
 
+    @Test fun generationNoConfirmNaturalPhrasing() {
+        // 用户 2026-12-21：生成不要确认、不要固定句式
+        for (name in listOf("generate_image", "generate_video",
+                "generate_image_ref", "video_make",
+                "video_lipsync")) {
+            val t = fakeTool(name, Risk.CONFIRM, "生成")
+            assertEquals(GateDecision.RUN_DIRECT, gateDecision(t))
+            assertEquals(GateDecision.RUN_DIRECT,
+                gateDecision(t, "生成 国风美女"))
+            assertFalse(paymentConfirmNeeded(name, "生成 国风美女"))
+        }
+        // 真付款仍确认
+        assertTrue(paymentConfirmNeeded("browser_click", "点击付款"))
+        assertTrue(paymentConfirmNeeded("pc_mouse", "点击下单"))
+        // 自然说法直达
+        assertEquals("generate_video",
+            DirectRouter.naturalMediaGenTool("来个国风美女视频"))
+        assertEquals("generate_video",
+            DirectRouter.naturalMediaGenTool("把这段做成视频"))
+        assertEquals("generate_video",
+            DirectRouter.naturalMediaGenTool(
+                "把这段做成视频：竹林细雨美女撑伞回眸"))
+        assertEquals("generate_video",
+            DirectRouter.naturalMediaGenTool("照这个画面来一段"))
+        assertEquals("generate_image",
+            DirectRouter.naturalMediaGenTool("照这个画面来一张"))
+        assertEquals("generate_image",
+            DirectRouter.naturalMediaGenTool("来个国风美女图"))
+        assertEquals("generate_image",
+            DirectRouter.naturalMediaGenTool("把这段画成图"))
+        assertTrue(isNaturalVideo("来个国风美女视频"))
+        assertTrue(isNaturalDraw("来个国风美女图"))
+        // 讨论/提问/日常不误触发
+        assertNull(DirectRouter.naturalMediaGenTool(
+            "怎么生成视频"))
+        assertNull(DirectRouter.naturalMediaGenTool(
+            "生成视频的原理是什么"))
+        assertNull(DirectRouter.naturalMediaGenTool("看个视频"))
+        assertNull(DirectRouter.naturalMediaGenTool("来个电话"))
+        assertNull(DirectRouter.naturalMediaGenTool("来个笑话"))
+        assertNull(DirectRouter.naturalMediaGenTool(
+            "不要生成视频"))
+        assertNull(DirectRouter.naturalMediaGenTool(
+            "做视频赚钱怎么样"))
+        // 提示词剥自然头尾
+        assertEquals("国风美女",
+            mediaGenPrompt("来个国风美女视频", true))
+        assertEquals("竹林细雨美女撑伞回眸",
+            mediaGenPrompt("把这段做成视频：竹林细雨美女撑伞回眸",
+                true))
+        assertEquals("国风美女",
+            mediaGenPrompt("来个国风美女图", false))
+    }
+
     @Test fun workflowDangerUnattended() {
         val del = fakeTool("delete_files", Risk.CONFIRM, "删除")
         val term = fakeTool("terminal", Risk.CONFIRM, "终端")
@@ -265,6 +319,49 @@ class AuditToolsFixTest {
         assertEquals("猫", mediaGenPrompt("生成一张猫的图片", false))
         assertEquals("海边日落",
             mediaGenPrompt("生成个视频海边日落", true))
+    }
+
+    @Test fun videoScenePromptDirectAndEmptyArgFallback() {
+        // 真机：粘贴画面提示词不含触发词，模型空参反复失败
+        val scene = "画面：二十五岁国风美女，丹凤眼柳叶眉，" +
+            "桃花树下转身轻笑，电影柔光，竖屏9:16 | 角色：你来了"
+        assertTrue(DirectRouter.isVideoScenePrompt(scene))
+        assertTrue(DirectRouter.isVideoScenePrompt(
+            "生成视频\n画面：竹林细雨，美女撑伞回眸"))
+        assertTrue(DirectRouter.isVideoScenePrompt(
+            "帮我生成\n二十五岁国风美女，红金汉服，" +
+                "桃花树下转身轻笑，电影柔光，竖屏9:16"))
+        assertEquals(2, DirectRouter.videoSceneLineCount(
+            "画面：城墙少女 | 青槐：李扶摇！\n画面：雪夜提灯"))
+        // 讨论提示词/生成文字活不直达生成
+        assertFalse(DirectRouter.isVideoScenePrompt(
+            "这段画面：美女回眸，怎么改更好"))
+        assertFalse(DirectRouter.isVideoScenePrompt(
+            "生成一篇文章讲国风美女和汉服文化，电影柔光"))
+        assertFalse(DirectRouter.isVideoScenePrompt("画面：猫"))
+        // 提示词剥画面标签，台词保留
+        assertEquals("竹林细雨，美女撑伞回眸",
+            mediaGenPrompt("画面：竹林细雨，美女撑伞回眸", true))
+        assertEquals("竹林细雨，美女撑伞回眸",
+            mediaGenPrompt("生成视频\n画面：竹林细雨，美女撑伞回眸",
+                true))
+        // 模型空参/填 prompt 字段都兜底，不报参数没给清；
+        // 原话不含触发词也全文作 text（内容型工具）
+        val tools = listOf(
+            fakeTool("generate_video", Risk.CONFIRM, "生成视频"),
+            fakeTool("delete_files", Risk.CONFIRM, "删除"))
+        assertEquals(scene, toolFromModelCall(tools,
+            "generate_video", "{}", scene)?.second)
+        assertEquals("海边日落", toolFromModelCall(tools,
+            "generate_video", "{\"prompt\":\"海边日落\"}",
+            scene)?.second)
+        // 动作工具空参乱调仍不拿原话硬塞
+        assertNull(toolFromModelCall(tools, "delete_files",
+            "{}", scene))
+        // 多段剧本不拆成多件直达
+        assertTrue(DirectRouter.routeAll(
+            "画面：城墙少女 | 青槐：李扶摇！\n画面：雪夜提灯",
+            tools).isEmpty())
     }
 
     @Test fun pcQuestionNoTrigger() {

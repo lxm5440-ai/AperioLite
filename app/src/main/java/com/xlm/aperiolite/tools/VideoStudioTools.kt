@@ -13,6 +13,7 @@ import android.os.Environment
 import android.provider.MediaStore
 import android.speech.tts.TextToSpeech
 import android.speech.tts.UtteranceProgressListener
+import com.xlm.aperiolite.core.DirectRouter
 import com.xlm.aperiolite.core.MediaGen
 import com.xlm.aperiolite.core.Plugin
 import com.xlm.aperiolite.core.PluginManifest
@@ -65,8 +66,17 @@ object VideoStudioLogic {
      *   城墙上少女喊人            （没冒号整行当画面+无台词）
      */
     fun parseScript(text: String): List<Segment> {
-        val body = text.replace(Regex("^(制作视频|做视频|视频一条龙|拍视频)"),
+        var body = text.replace(Regex("^(制作视频|做视频|视频一条龙|拍视频)"),
             "").trim().trim('：', ':', ' ')
+        // 自然说法头：「把这段做成视频：」「照这个画面来一段」
+        // 不是剧本一段，剥掉再解析
+        body = body.replace(Regex("^把.{0,40}?(?:做成|拍成|生成|弄成|变成)" +
+            "(?:一)?(?:个|条|段)?(?:短视频|视频|影片|片子)[：:\\s]*"), "")
+            .replace(Regex("^(?:照着|照|按着|按|根据)" +
+                "(?:.{0,8}?(?:画面|描述|提示词|样子|这个|这段|上面|刚才).{0,8}?)" +
+                "(?:来|做|拍|生成)(?:一)?(?:个|条|段)?" +
+                "(?:短视频|视频|影片|片子)?[：:\\s]*"), "")
+            .trim()
         return body.lines().map { it.trim() }.filter { it.isNotEmpty() }
             .map { raw ->
                 val parts = raw.split("|", "｜").map { it.trim() }
@@ -551,6 +561,15 @@ private class VideoMakeTool : StudioTool(
     listOf("制作视频", "做视频", "视频一条龙", "拍视频", "做个短剧"),
     Risk.CONFIRM
 ) {
+    // 多段「画面：…」剧本粘贴直达，不要求先写制作视频
+    override fun match(text: String): Boolean {
+        if (super.match(text)) return true
+        val s = text.trim()
+        if (listOf("不要", "别", "不用").any {
+                s.startsWith(it) }) return false
+        return DirectRouter.videoSceneLineCount(s) >= 2 ||
+            DirectRouter.naturalMediaGenTool(s) == "video_make"
+    }
     override fun describe(text: String): String {
         val segs = VideoStudioLogic.parseScript(text)
         return "按剧本做视频共 ${segs.size} 段：逐段生成画面" +

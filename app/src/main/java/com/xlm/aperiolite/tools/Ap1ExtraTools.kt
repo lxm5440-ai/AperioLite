@@ -911,7 +911,7 @@ private fun selfManageTool() = Ap1Tool(
 
 private fun referenceImageTool() = Ap1Tool(
     "参考图生图", "generate_image_ref",
-    "按参考图生成/修改图片（Gemini原生，确认后可能扣额度）。" +
+    "按参考图生成/修改图片（Gemini原生，直接执行不确认，可能扣额度）。" +
         "例：参考图 Download/cat.jpg 把背景换成海边",
     listOf("参考图", "按这张图", "图生图"),
     Risk.CONFIRM, contentBody = true

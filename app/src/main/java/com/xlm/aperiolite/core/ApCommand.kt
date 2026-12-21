@@ -1,6 +1,12 @@
 package com.xlm.aperiolite.core
 
+import android.app.NotificationChannel
+import android.app.NotificationManager
+import android.app.PendingIntent
 import android.content.Context
+import android.content.Intent
+import android.os.Build
+import androidx.core.app.NotificationCompat
 import com.xlm.aperiolite.data.Store
 import com.xlm.aperiolite.tools.BuiltinPlugins
 import com.xlm.aperiolite.tools.GateDecision
@@ -25,7 +31,9 @@ import java.util.concurrent.atomic.AtomicBoolean
  * 执行完把回执写回同一条任务再同步回中转，Muse 读回执确认真办成。
  *
  * 规矩与用户定死的一致，不因为是指令通道就放宽：
- * - 除支付/购买外不确认、直接执行；支付类不执行，回执明说需用户确认
+ * - 除支付/购买外不确认、直接执行；支付类先落盘待确认并真
+ *   送达手机（前台弹窗、后台高优先通知点开弹窗），用户点
+ *   执行才真办并回推终局回执，取消/超时明说未执行
  *   （指令里自带「已确认付款」标记先剥掉再判闸，防绕过）。
  * - 禁止级（Risk.BLOCK/毁系统）直接拒绝。
  * - 停止真停：每件工具领 Stop 令牌，用户点停止后续件不再执行。
@@ -293,6 +301,257 @@ object ApCommand {
         }
     }
 
+    /** 直控待确认：扣费类指令送达手机等用户点执行/取消。
+     *  落盘存活（进程被杀重开 AP 还能弹），10 分钟过期。 */
+    data class PendingConfirm(
+        val id: String, val taskId: String, val index: Int,
+        val toolNameEn: String, val toolName: String,
+        val text: String, val describe: String,
+        val createdAt: Long)
+    const val EXTRA_CONFIRM_ID = "ap_confirm_id"
+    private const val CONFIRM_PREFS = "ap_pending_confirms"
+    private const val CONFIRM_TTL_MS = 10 * 60_000L
+    /** 界面层注册：新待确认立刻弹窗（后台线程回调，界面切主线程）。 */
+    @Volatile var onPendingConfirm: ((PendingConfirm) -> Unit)? = null
+
+    private fun loadConfirms(ctx: Context): MutableList<PendingConfirm> {
+        val raw = ctx.applicationContext
+            .getSharedPreferences(CONFIRM_PREFS, Context.MODE_PRIVATE)
+            .getString("list", "[]") ?: "[]"
+        val arr = runCatching { JSONArray(raw) }
+            .getOrDefault(JSONArray())
+        val now = System.currentTimeMillis()
+        val out = mutableListOf<PendingConfirm>()
+        for (i in 0 until arr.length()) {
+            val o = arr.optJSONObject(i) ?: continue
+            val c = PendingConfirm(
+                o.optString("id"), o.optString("taskId"),
+                o.optInt("index"), o.optString("toolNameEn"),
+                o.optString("toolName"), o.optString("text"),
+                o.optString("describe"), o.optLong("createdAt"))
+            if (c.id.isNotEmpty() && now - c.createdAt <= CONFIRM_TTL_MS)
+                out += c
+        }
+        return out
+    }
+
+    private fun saveConfirms(ctx: Context,
+                             list: List<PendingConfirm>) {
+        val arr = JSONArray()
+        list.forEach { c ->
+            arr.put(JSONObject()
+                .put("id", c.id).put("taskId", c.taskId)
+                .put("index", c.index)
+                .put("toolNameEn", c.toolNameEn)
+                .put("toolName", c.toolName).put("text", c.text)
+                .put("describe", c.describe)
+                .put("createdAt", c.createdAt))
+        }
+        ctx.applicationContext
+            .getSharedPreferences(CONFIRM_PREFS, Context.MODE_PRIVATE)
+            .edit().putString("list", arr.toString()).commit()
+    }
+
+    /** 当前待确认清单（过期自动清掉，不再弹）。 */
+    fun pendingConfirms(ctx: Context): List<PendingConfirm> {
+        val list = loadConfirms(ctx)
+        saveConfirms(ctx, list)
+        return list
+    }
+
+    /** 需确认指令送达：落盘 + 通知 + 界面回调弹窗。
+     *  返回通知是否真发出去（前台弹窗不靠通知权限）。 */
+    private fun enqueueConfirm(ctx: Context, taskId: String,
+                               index: Int,
+                               tool: com.xlm.aperiolite.tools.Tool,
+                               text: String): Boolean {
+        val c = PendingConfirm(
+            id = taskId + "#" + index, taskId = taskId,
+            index = index, toolNameEn = tool.nameEn,
+            toolName = tool.name, text = text,
+            describe = runCatching { tool.describe(text) }
+                .getOrDefault(tool.name),
+            createdAt = System.currentTimeMillis())
+        synchronized(this) {
+            val list = loadConfirms(ctx)
+                .filter { it.id != c.id }.toMutableList()
+            list += c
+            saveConfirms(ctx, list)
+        }
+        val notified = notifyConfirm(ctx, c)
+        runCatching { onPendingConfirm?.invoke(c) }
+        return notified
+    }
+
+    private fun notifyConfirm(ctx: Context,
+                              c: PendingConfirm): Boolean {
+        return try {
+            if (Build.VERSION.SDK_INT >= 33 &&
+                ctx.checkSelfPermission(
+                    android.Manifest.permission.POST_NOTIFICATIONS) !=
+                    android.content.pm.PackageManager.PERMISSION_GRANTED)
+                return false
+            val nm = ctx.getSystemService(Context.NOTIFICATION_SERVICE)
+                as NotificationManager
+            if (!nm.areNotificationsEnabled()) return false
+            if (Build.VERSION.SDK_INT >= 26) {
+                nm.createNotificationChannel(NotificationChannel(
+                    "ap2_confirm", "直控确认",
+                    NotificationManager.IMPORTANCE_HIGH))
+                if (nm.getNotificationChannel("ap2_confirm")
+                        ?.importance ==
+                    NotificationManager.IMPORTANCE_NONE) return false
+            }
+            val intent = Intent().setClassName(ctx.packageName,
+                "com.xlm.aperiolite.ui.MainActivity")
+                .putExtra(EXTRA_CONFIRM_ID, c.id)
+                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or
+                    Intent.FLAG_ACTIVITY_SINGLE_TOP)
+            InternalIntent.attach(ctx, intent)
+            val pi = PendingIntent.getActivity(ctx,
+                c.id.hashCode(), intent,
+                PendingIntent.FLAG_UPDATE_CURRENT or
+                    PendingIntent.FLAG_IMMUTABLE)
+            val b = NotificationCompat.Builder(ctx, "ap2_confirm")
+                .setSmallIcon(android.R.drawable.stat_notify_chat)
+                .setContentTitle("确认执行（可能扣费）· " + c.toolName)
+                .setContentText(c.describe.take(200))
+                .setStyle(NotificationCompat.BigTextStyle()
+                    .bigText(c.describe.take(1000)))
+                .setPriority(NotificationCompat.PRIORITY_HIGH)
+                .setCategory(NotificationCompat.CATEGORY_CALL)
+                .setContentIntent(pi)
+                .setAutoCancel(true)
+            // 后台/锁屏时全屏拉起确认框；前台靠界面弹窗，
+            // 不抢正在用的界面
+            if (!foreground) b.setFullScreenIntent(pi, true)
+            nm.notify(c.id.hashCode(), b.build())
+            true
+        } catch (_: Exception) { false }
+    }
+
+    /**
+     * 用户在确认框点了执行/取消：一次性消费待确认，
+     * 执行真跑工具、取消明说未执行，都更新原指令回执
+     * 并回推中转+队列。找不到/已过期返回 false。
+     */
+    fun resolvePendingConfirm(ctx: Context, confirmId: String,
+                              confirmed: Boolean): Boolean {
+        val appCtx = ctx.applicationContext
+        val c = synchronized(this) {
+            val list = loadConfirms(appCtx)
+            val hit = list.firstOrNull { it.id == confirmId }
+            if (hit != null) saveConfirms(appCtx,
+                list.filter { it.id != confirmId })
+            hit
+        } ?: return false
+        runCatching {
+            val nm = appCtx.getSystemService(
+                Context.NOTIFICATION_SERVICE) as NotificationManager
+            nm.cancel(confirmId.hashCode())
+        }
+        Thread {
+            val store = Store(appCtx)
+            val started = System.currentTimeMillis()
+            var ran = false
+            var ok = false
+            var text = "用户已取消确认，未执行"
+            if (confirmed) {
+                var tools = defaultTools() +
+                    PluginRegistry.activeTools()
+                if (PluginRegistry.activeTools().isEmpty()) {
+                    runCatching {
+                        BuiltinPlugins.registerAll(appCtx, 0) }
+                    tools = defaultTools() +
+                        PluginRegistry.activeTools()
+                }
+                val tool = tools.firstOrNull {
+                    it.nameEn == c.toolNameEn }
+                if (tool == null) {
+                    text = "工具「" + c.toolName + "」现在不在清单里，未执行"
+                } else if (gateDecision(tool, c.text) ==
+                    GateDecision.REFUSED) {
+                    text = "禁止操作，已拒绝，未执行"
+                } else {
+                    if (Stop.stopped) Stop.reset()
+                    ran = true
+                    val r = runToolSafely(tool, appCtx, c.text,
+                        Stop.token())
+                    ok = r.ok; text = r.text
+                }
+            }
+            updateConfirmReceipt(store, c, ran, ok, text, started)
+            if (ran) store.markCommandExecuted(c.taskId)
+            findTask(store, c.taskId)?.let { task ->
+                runCatching { RelayClient.pushReceipt(store, task) }
+            }
+            runCatching { MuseRelay.pushLocal(store) }
+            publishWake(store, RelayWake.KIND_RECEIPT)
+        }.apply { isDaemon = true; start() }
+        return true
+    }
+
+    /** 确认结果写回原指令对应那件回执并重算终局状态。 */
+    private fun updateConfirmReceipt(store: Store,
+                                     c: PendingConfirm,
+                                     ran: Boolean, ok: Boolean,
+                                     text: String, started: Long) {
+        updateTask(store, c.taskId) { task ->
+            val receipts = task.optJSONArray("receipts")
+                ?: JSONArray()
+            val receipt = JSONObject()
+                .put("index", c.index).put("tool", c.toolNameEn)
+                .put("ran", ran).put("startedAt", started)
+                .put("ok", ok).put("text", text.take(4000))
+                .put("durationMs",
+                    System.currentTimeMillis() - started)
+            val merged = JSONArray()
+            var replaced = false
+            for (i in 0 until receipts.length()) {
+                val r = receipts.optJSONObject(i) ?: continue
+                if (r.optInt("index", i) == c.index) {
+                    merged.put(receipt); replaced = true
+                } else merged.put(r)
+            }
+            if (!replaced) merged.put(receipt)
+            var okCount = 0; var ranCount = 0
+            var stillConfirm = false
+            for (i in 0 until merged.length()) {
+                val r = merged.optJSONObject(i) ?: continue
+                if (r.optBoolean("ok")) okCount++
+                if (r.optBoolean("ran")) ranCount++
+                if (!r.optBoolean("ran") &&
+                    "确认" in r.optString("text") &&
+                    "取消" !in r.optString("text") &&
+                    "超时" !in r.optString("text"))
+                    stillConfirm = true
+            }
+            val status = when {
+                stillConfirm -> STATUS_NEED_CONFIRM
+                okCount == merged.length() -> STATUS_DONE
+                else -> STATUS_FAILED
+            }
+            val summary = buildString {
+                append("AP 直控回执：共 ").append(merged.length())
+                    .append(" 件，真执行 ").append(ranCount)
+                    .append(" 件，成功 ").append(okCount).append(" 件。")
+                for (i in 0 until merged.length()) {
+                    val r = merged.optJSONObject(i) ?: continue
+                    append("\n")
+                        .append(if (r.optBoolean("ok")) "✓ " else "✕ ")
+                        .append(r.optString("tool")).append("：")
+                        .append(r.optString("text").take(500))
+                }
+            }
+            task.put("status", status)
+                .put("result", summary.take(8000))
+                .put("receipts", merged)
+                .put("finishedAt", System.currentTimeMillis())
+                .put("executedAt", System.currentTimeMillis())
+                .put("receiptStage", ReceiptStage.EXECUTED)
+        }
+    }
+
     /**
      * 处理收件箱里全部待执行的 ap-command，返回处理了几条。
      * 调用方（中转轮询）随后 MuseRelay.sync 把回执推回中转。
@@ -427,9 +686,19 @@ object ApCommand {
                     if (stopOnError) break else continue
                 }
                 GateDecision.NEED_CONFIRM -> {
+                    // 真送达确认：落盘待确认+通知+前台弹窗，
+                    // 用户点执行后 resolvePendingConfirm 真办
+                    // 并回推终局回执，不再只写一句需确认
+                    val notified = enqueueConfirm(
+                        ctx, id, index, tool, text)
                     receipt.put("ok", false)
-                        .put("text", "支付/购买类需用户确认，未执行；" +
-                            "请用户在手机上确认后再办")
+                        .put("text", "支付/购买类需用户确认，已在" +
+                            "手机弹出确认框" +
+                            (if (notified) "并发出通知" else
+                                "（通知没发出去，打开 AP 能看到" +
+                                    "确认框）") +
+                            "，未执行；用户点执行后真办并" +
+                            "回推回执，取消/10分钟超时未执行")
                         .put("durationMs",
                             System.currentTimeMillis() - started)
                     receipts.put(receipt)

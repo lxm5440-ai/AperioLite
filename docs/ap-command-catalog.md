@@ -80,9 +80,9 @@
 | file_zip | 压缩文件 | `{"text":"<完整中文指令>"}` | 把下载目录里的文件打包成 zip | BuiltinPlugins.kt |
 | find_file | 找文件 | `{"text":"<完整中文指令>"}` | 在手机存储里按名字或类型找文件，如找 apk 安装包、找文件 名字、最近下载 | BuiltinPlugins.kt |
 | flashlight | 手电筒 | `{"text":"打开手电筒"}` / `{"text":"关闭手电筒"}` | 开关手电筒 | BuiltinPlugins.kt |
-| generate_image | 生成图片 | `{"text":"<完整中文指令>"}` | 真生成图片并显示在对话里、存相册。用户要画图/生图/来一张图/壁纸/插画时必须调用本工具，不要只回描述词、不要说没有生图工具（确认后执行，可能扣额度） | BuiltinPlugins.kt |
-| generate_image_ref | 参考图生图 | `{"text":"<完整中文指令>"}` | 按参考图生成/修改图片（Gemini原生，确认后可能扣额度）。例：参考图 Download/cat.jpg 把背景换成海边 | Ap1ExtraTools.kt |
-| generate_video | 生成视频 | `{"text":"<完整中文指令>"}` | 真生成视频并存相册。用户要生成/拍一段视频时必须调用本工具，不要说视频工具没挂进来/没有视频工具（确认后执行，可能扣额度；可停可续） | BuiltinPlugins.kt |
+| generate_image | 生成图片 | `{"text":"<完整中文指令>"}` | 真生成图片并显示在对话里、存相册。用户要画图/生图/来一张图/壁纸/插画时必须调用本工具，不要只回描述词、不要说没有生图工具（直接执行不确认，可能扣额度） | BuiltinPlugins.kt |
+| generate_image_ref | 参考图生图 | `{"text":"<完整中文指令>"}` | 按参考图生成/修改图片（Gemini原生，直接执行不确认，可能扣额度）。例：参考图 Download/cat.jpg 把背景换成海边 | Ap1ExtraTools.kt |
+| generate_video | 生成视频 | `{"text":"<完整中文指令>"}` | 真生成视频并存相册。用户要生成/拍一段视频时必须调用本工具，不要说视频工具没挂进来/没有视频工具（直接执行不确认，可能扣额度；可停可续） | BuiltinPlugins.kt |
 | github_query | GitHub查询 | `{"text":"<完整中文指令>"}` | 查询 GitHub 用户/仓库/问题/发布/文件：发 github.com 链接（带路径锚点也行）、api.github.com 或 raw 链接、owner/repo、用户名都行；填了令牌就带令牌查 | BuiltinPlugins.kt |
 | goal_plan | 目标与计划模式 | `{"text":"<完整中文指令>"}` | 目标模式（定目标持续推进）与计划模式（只商量不执行，写工具硬拦）。例：设定目标 把唤醒修好；查看目标；完成目标；开启计划模式；实施计划 | Ap1PackTools.kt |
 | habit_check | 习惯打卡 | `{"text":"<完整中文指令>"}` | 给习惯打卡/看连续天数 | BuiltinPlugins.kt |
@@ -203,7 +203,7 @@
 | video_concat | 拼接视频 | `{"text":"<完整中文指令>"}` | 多段视频按顺序拼接，格式须一致。例「拼接视频 路径1 路径2」 | VideoStudioTools.kt |
 | video_dub | 视频配音 | `{"text":"<完整中文指令>"}` | 本地 TTS 配音换原声轨。例「视频配音 /storage/.../a.mp4 台词：你好」 | VideoStudioTools.kt |
 | video_lipsync | 口型对齐 | `{"text":"<完整中文指令>"}` | sync.so 免费档真改嘴型（需密钥，没密钥明说）。例「口型对齐 视频路径 音频路径」 | VideoStudioTools.kt |
-| video_make | 制作视频 | `{"text":"<完整中文指令>"}` | 剧本一条龙：逐段生成+配音+对齐+拼接（确认后执行，可能扣生成额度）。每行「画面：… | 角色：台词」 | VideoStudioTools.kt |
+| video_make | 制作视频 | `{"text":"<完整中文指令>"}` | 剧本一条龙：逐段生成+配音+对齐+拼接（直接执行不确认，可能扣生成额度）。每行「画面：… | 角色：台词」 | VideoStudioTools.kt |
 | workspace_bind | 工作区目录 | `{"text":"<完整中文指令>"}` | 绑定工作区目录：例「工作区目录 bind Download/项目」绑定、「工作区目录 查看」看文件树、「工作区目录 解绑」。绑定后该目录 AGENTS.md 自动带给模型。 | Ap1CoreTools.kt |
 | workspace_edit | 工作区改文件 | `{"text":"<完整中文指令>"}` | 改绑定工作区里的文件（改前自动快照可撤销）。格式：第一行「工作区改文件 相对路径」，然后 <<<<<<< 换行原文（须恰好出现一次）换行 ======= 换行新文换行 >>>>>>>。改前先用 workspace_files 读准原文，不要整文件重写。 | Ap1CoreTools.kt |
 | workspace_files | 工作区文件 | `{"text":"<完整中文指令>"}` | 看绑定工作区的文件：例「工作区文件」列文件树、「工作区文件 src」列子目录、「工作区读 src/Main.kt 第10-40行」按行读片段、「工作区搜索 关键词」目录内搜文本。改文件用 workspace_edit，先读后改。 | Ap1CoreTools.kt |

@@ -451,7 +451,7 @@ object FakeToolCallGuard {
         "刚才那句说错了：生图/生视频工具在本机清单里" +
         "（generate_image / generate_video），不是没挂进来。" +
         "直接说「生成图片 一只猫」或「生成视频 海边日落」" +
-        "就会真走生成（可能扣额度，会先确认）；" +
+        "就会真走生成（直接执行不确认，可能扣额度）；" +
         "没配好生图/视频模型时系统会明说缺什么。"
 
     private val toolMarker = Regex(

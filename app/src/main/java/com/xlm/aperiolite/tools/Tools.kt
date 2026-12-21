@@ -98,17 +98,17 @@ fun Tool.safe(): Tool = if (this is SafeTool) this else SafeTool(this)
  * 除支付/购买类要先确认，其他一律直接执行——危险操作
  * （删文件、终端/root/Shizuku 命令、关机重启、代码插件等）
  * 也不再弹确认，语音说完就办，不用手点。
- * 本机没有真正的支付/购买工具；最接近花钱的是生成图片/视频
- * （可能扣额度/费用），只保留这两项确认（语音说「确认」也行）。
+ * 生成图片/视频/制作视频/参考图生图/口型对齐也不确认、
+ * 直接执行（用户 2026-12-21 定：不要这样子确认，可能扣
+ * 额度也照办）；只保留真付款/购买（浏览器/电脑/MCP 参数
+ * 碰付款下单关键词）确认。
  * 禁止级（毁系统命令等）仍直接拒绝，那不是确认、是不做。
  * 执行层 runToolSafely 还会再复查一遍禁止/可用/停止。
  */
 enum class GateDecision { RUN_DIRECT, NEED_CONFIRM, REFUSED }
 
-/** 要先确认的只有可能扣费的生成图片/视频（支付购买类）。 */
-fun needsPaymentConfirm(tool: Tool): Boolean =
-    tool.safe().nameEn in listOf("generate_image", "generate_video",
-        "generate_image_ref", "video_make", "video_lipsync")
+/** 无参数版：单个工具本身不构成付款，生成类也不确认。 */
+fun needsPaymentConfirm(tool: Tool): Boolean = false
 
 /**
  * 付款类关键词：浏览器/电脑操作一旦碰到付款、支付、下单、
@@ -130,9 +130,8 @@ fun paymentConfirmNeeded(tool: Tool, arg: String): Boolean =
     paymentConfirmNeeded(tool.safe().nameEn, arg)
 
 fun paymentConfirmNeeded(nameEn: String, arg: String): Boolean {
-    if (nameEn in listOf("generate_image", "generate_video",
-            "generate_image_ref", "video_make", "video_lipsync"))
-        return true
+    // 生成类（generate_image/video、video_make、参考图生图、
+    // 口型对齐）直接执行不确认，用户 2026-12-21 定。
     if (PAYMENT_GATED_PREFIXES.none { nameEn.startsWith(it) })
         return false
     if (PAYMENT_CONFIRMED_MARKER in arg ||
@@ -146,7 +145,7 @@ fun paymentConfirmNeeded(nameEn: String, arg: String): Boolean {
     return false
 }
 
-/** 带参数版：生成扣费 + 浏览器/电脑付款关键词都要确认。 */
+/** 带参数版：只有浏览器/电脑/MCP 真付款关键词才确认。 */
 fun needsPaymentConfirm(tool: Tool, arg: String): Boolean =
     paymentConfirmNeeded(tool, arg)
 
@@ -154,9 +153,6 @@ fun gateDecision(tool: Tool): GateDecision {
     val t = tool.safe()
     return when {
         t.risk == Risk.BLOCK -> GateDecision.REFUSED
-        t.nameEn in listOf("generate_image", "generate_video",
-            "generate_image_ref", "video_make", "video_lipsync") ->
-            GateDecision.NEED_CONFIRM
         else -> GateDecision.RUN_DIRECT
     }
 }
@@ -316,6 +312,23 @@ private val MULTILINE_TEXT_TOOLS = setOf(
     "make_doc", "write_file", "quick_note", "clipboard_write",
     "office_edit", "pdf_append_page", "text_encrypt", "text_decrypt",
     "text_clean")
+
+/** 模型填参数的字段名五花八门：text 之外 prompt/scene/
+ *  description/content 等都认，别把整段 JSON 当指令文本
+ *  塞给工具（MiniMax 生视频常填 prompt 或干脆不填）。 */
+private val MODEL_ARG_TEXT_KEYS = listOf(
+    "text", "prompt", "scene", "description", "query",
+    "input", "content", "message", "instruction", "value")
+
+/** 空参兜底认原话的内容型工具：模型已选定工具、只是没填
+ *  text 时，用户原话本身就是内容（画面提示词/待译文/搜索词），
+ *  全文作 text 继续办。否定/疑问已在前面硬拦；生成类还有
+ *  扣费确认闸门，误判先弹确认。删文件/终端这类动作工具
+ *  不在此列，空参乱调仍明说未执行。 */
+private val EMPTY_ARG_USER_TEXT_TOOLS = setOf(
+    "generate_video", "generate_image", "video_make",
+    "translate_text", "web_search", "read_aloud",
+    "local_summary")
 
 private val TOOL_NAME_ALIASES = mapOf(
     "read_screen" to "screen", "current_screen" to "screen",
@@ -549,7 +562,7 @@ internal fun toolFromModelCall(index: ToolIndex, rawNameEn: String,
         else if (nameEn in MULTILINE_TEXT_TOOLS)
             // 写文档/文件/随手记/剪贴板/改 Office 这类内容工具：
             // 保留换行和格式，上限与浏览器同级，不压平不静默截 2000
-            listOf("text", "query", "input", "content")
+            MODEL_ARG_TEXT_KEYS
                 .firstNotNullOfOrNull {
                     a.cleanToolString(it).trim().take(20000)
                         .takeIf { v -> v.isNotEmpty() }
@@ -561,15 +574,29 @@ internal fun toolFromModelCall(index: ToolIndex, rawNameEn: String,
                 ?: clean(userText, 20000)
                     .takeIf { it.isNotEmpty() && tool.match(it) }
                     .orEmpty()
-        else listOf("text", "query", "input")
+        else MODEL_ARG_TEXT_KEYS
             .firstNotNullOfOrNull { clean(a.cleanToolString(it), 2000).takeIf { s -> s.isNotEmpty() } }
             // 空参数/{} 不是不认识：原话真命中触发说法才退回原话
             // 让工具自己解析，不把 "{}" 当指令塞给工具；原话是
             // 否定/疑问/无关闲聊时不退回，宁可明说未执行。
+            // 内容型工具例外：模型已选定、原话就是内容本身
+            // （画面提示词不含触发词），全文作 text，不再
+            // 反复报参数没给清（2026-12-21 MiniMax 实测）。
             ?: boundedArgs.trim().take(2000)
                 .takeUnless { it.isEmpty() || it == "{}" || it == "[]" }
-            ?: clean(userText, 2000)
-                .takeIf { it.isNotEmpty() && tool.match(it) }
+            ?: userText.trim().take(2000)
+                .takeIf {
+                    it.isNotEmpty() &&
+                        (tool.match(it) ||
+                            (nameEn in EMPTY_ARG_USER_TEXT_TOOLS &&
+                                it.length >= 4))
+                }
+                ?.let {
+                    // 内容型保留换行（多段剧本逐行解析），
+                    // 其余压平与旧行为一致
+                    if (nameEn in EMPTY_ARG_USER_TEXT_TOOLS) it
+                    else clean(it, 2000)
+                }
                 .orEmpty()
     }
     if (text.isBlank() || text == "打开") return null
