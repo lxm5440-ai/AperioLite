@@ -833,6 +833,34 @@ class TestCoverageAndSpeed(unittest.TestCase):
             gc.collect()  # 漏关管道会在这里抛 ResourceWarning
 
 
+class TestV15Batch(unittest.TestCase):
+    def test_batch_ok_and_partial(self):
+        import json as _j
+        ok, out = ap2_pc.execute("batch", _j.dumps(
+            [{"kind": "ping"}, {"kind": "uptime"}]))
+        self.assertTrue(ok); self.assertIn("成功 2 件", out)
+        ok, out = ap2_pc.execute("batch", _j.dumps(
+            [{"kind": "ping"}, {"kind": "shutdown"}]))
+        self.assertFalse(ok); self.assertIn("成功 1 件", out)
+    def test_batch_limits(self):
+        import json as _j
+        self.assertFalse(ap2_pc.execute("batch", "[]")[0])
+        self.assertFalse(ap2_pc.execute("batch", "not json")[0])
+        self.assertFalse(ap2_pc.execute("batch", _j.dumps(
+            [{"kind": "ping"}] * 9))[0])
+        ok, out = ap2_pc.execute("batch", _j.dumps(
+            [{"kind": "batch", "text": "[]"}]))
+        self.assertFalse(ok)
+    def test_capabilities_protocol_fields(self):
+        import json as _j
+        ok, out = ap2_pc.execute("capabilities", "")
+        d = _j.loads(out)
+        self.assertEqual(d["version"], "1.5")
+        self.assertEqual(d["protocol"], 2)
+        self.assertIn("batch", d["capabilities"])
+        self.assertEqual(d["batch_max"], 8)
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)
 

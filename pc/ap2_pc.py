@@ -15,7 +15,7 @@ try:
 except ImportError:  # 只在真正启动中转时才必需；execute 自测可无此库导入
     AESGCM = None
 
-PC_VERSION = "1.4"
+PC_VERSION = "1.5"
 HERE = os.path.dirname(os.path.abspath(
     sys.executable if getattr(sys, "frozen", False) else __file__))
 
@@ -651,7 +651,8 @@ def capabilities():
     now = time.time()
     if _caps_cache["caps"] is not None and now - _caps_cache["at"] < 60:
         return list(_caps_cache["caps"])
-    caps = ["ping", "status", "capabilities", "help", "list", "file-get",
+    caps = ["ping", "status", "capabilities", "help", "batch",
+            "list", "file-get",
             "open", "processes", "download", "file-put", "shell",
             "disk", "network", "uptime", "file-search", "zip", "unzip",
             "mkdir", "rename", "delete-file", "wake", "kill-process",
@@ -717,6 +718,7 @@ def capabilities():
 
 HELP_TEXT = """可用命令（kind=text格式，*需在AP2确认）：
 ping / status / capabilities / help
+batch=JSON数组[{kind,text,confirmed}]最多8件逐件执行
 list=[目录]  file-get=文件路径(≤200KB)  open=文件/文件夹/网址/程序
 reveal=路径（在资源管理器里定位）
 clipboard-get / clipboard-set=文本(或clear清空)
@@ -2950,8 +2952,39 @@ def _execute_inner(kind, text, confirmed):
         return True, json.dumps(
             {"version": PC_VERSION, "platform": platform.platform(),
              "node": platform.node(), "capabilities": capabilities(),
+             "protocol": 2, "routes": ["lan", "p2p", "cloud"],
+             "batch_max": 8, "result_max": 8000,
              "confirm_required": sorted(CONFIRM_REQUIRED)},
             ensure_ascii=False)
+    if kind == "batch":
+        # 手机端一次发多件（对齐手机直控 batch≤8）：text 是 JSON 数组
+        # [{"kind":"status","text":""},...]，逐件执行、逐件过确认闸门，
+        # 一件失败不拖后面的；确认类没带 confirmed 的那件单独拒绝。
+        try:
+            items = json.loads(text or "[]")
+        except Exception:
+            return False, "batch 格式不对：text 要是 JSON 数组"
+        if not isinstance(items, list) or not items:
+            return False, "batch 是空的，未执行"
+        if len(items) > 8:
+            return False, "batch 一次最多 8 件，这次 %d 件，未执行" % len(items)
+        lines, ok_count = [], 0
+        for i, it in enumerate(items, 1):
+            if not isinstance(it, dict):
+                lines.append("%d. ✕ 格式不对" % i)
+                continue
+            k = str(it.get("kind") or "").strip()
+            if k == "batch":
+                lines.append("%d. ✕ batch 里不能套 batch" % i)
+                continue
+            ok, res = execute(k, str(it.get("text") or ""),
+                              bool(it.get("confirmed")))
+            ok_count += 1 if ok else 0
+            lines.append("%d. %s %s：%s" % (i, "✓" if ok else "✕", k,
+                                            str(res)[:600]))
+        return ok_count == len(items), (
+            "batch 共 %d 件，成功 %d 件\n" % (len(items), ok_count)
+            + "\n".join(lines))
     if kind == "help":
         return True, HELP_TEXT
     if kind == "status":
@@ -4048,6 +4081,8 @@ def main():
         log("lan bind failed: %s" % e)
     print("AP2 电脑端 v%s 运行中，出门在外也能远程操控。关窗口即停止。"
           % PC_VERSION)
+    print("手机配对：AP 设备空间→连接电脑→扫码，或复制配对信息粘贴到本窗口；"
+          "同 WiFi 走局域网最快，不同网自动走云端中转。")
     done = set()
     results_cache = {}  # id -> (status, result)：上传失败重试时不重复执行
     fail_streak = 0
@@ -4117,7 +4152,7 @@ def main():
                                 "\n…（结果太长已截断，共 %d 字）"
                                 % len(result))
                         item["result"] = result
-                        print("执行", kind, text[:60], "->", item["status"])
+                        print("执行", kind, "->", item["status"])  # 原文不打印，防密码令牌上屏
                 except Exception as e:  # 单任务异常不拖死主循环
                     item["status"] = "执行失败"
                     item["result"] = "电脑端执行出错：" + str(e)

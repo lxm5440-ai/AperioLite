@@ -1,4 +1,4 @@
-# AP2 电脑端（v1.1）
+# AP2 电脑端（v1.5）
 
 家里电脑开着这个程序，出门在外也能用 AP2 操控：发命令、看状态、管文件、调音量/亮度、弹通知、
 查进程/服务/WiFi、算文件哈希、看哪个文件夹占地方。
@@ -43,6 +43,7 @@
 | kind | text 格式 | 确认 | 说明 / 平台 |
 |---|---|---|---|
 | ping | 空 | | 在线 + 电脑端版本 |
+| batch | JSON 数组 [{kind,text,confirmed}] ≤8 | 逐件 | 一次多件逐件执行，确认类逐件把关，一件失败不拖后面（v1.5 对齐手机直控 batch） |
 | status | 空 | | 主机名/系统/用户目录/磁盘剩余/版本 |
 | capabilities | 空 | | JSON：version/platform/capabilities/confirm_required |
 | help | 空 | | 命令简表 |
@@ -102,7 +103,7 @@
 | voice-call-start / voice-call-stop / voice-call-status | 空 | | 电脑端语音通话常听开关/状态 |
 | voice-speak | 要朗读的文本 | | Windows 自带语音合成优先 |
 
-Windows 全量 73 种（基础 49 + net-ping + screenshot + Windows 专属 22）；
+Windows 全量 74 种（基础 49 + net-ping + screenshot + Windows 专属 22）；
 Linux/macOS 按本机工具实际探测声明，capabilities 里没有的手机端别显示。
 
 ## 安全
@@ -120,7 +121,7 @@ Linux/macOS 按本机工具实际探测声明，capabilities 里没有的手机�
 
 ## 验收清单（真机逐项打勾）
 
-- [ ] 双击启动脚本：无 Python/缺库时给中文提示；正常启动显示 v1.1
+- [ ] 双击启动脚本：无 Python/缺库时给中文提示；正常启动显示 v1.5
 - [ ] 配对后 AP2 发 ping/status，看到版本号；capabilities 返回能力清单
 - [ ] 音量：查、设 30、up/down、mute/unmute 都对
 - [ ] 媒体：播放中 play-pause/next/prev 有效
@@ -148,7 +149,7 @@ Linux/macOS 按本机工具实际探测声明，capabilities 里没有的手机�
       reveal 在资源管理器里选中文件
 - [ ] download/file-put 同名文件第二次自动改名，旧文件还在
 
-自测（不联网）：`python3 -m unittest test_execute test_lan_auth`，70 项
-（execute 51 + 局域网签名 19），73 种 kind 全部有测试提及，危险分支
+自测（不联网）：`python3 -m unittest test_execute test_lan_auth`，73 项
+（execute 54 + 局域网签名 19），74 种 kind 全部有测试提及，危险分支
 只测未确认被拒或 mock，文件操作在临时目录里跑；Windows 分支用 mock
 验解析逻辑，真机仍按上面清单验收。
