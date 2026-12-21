@@ -317,13 +317,25 @@ object DirectRouter {
         "我想", "我要", "帮忙", "给我", "替我", "现在",
         "马上", "立刻", "对了")
 
-    /** 疑问句式判定（供工作流等复用同一道闸门）。 */
+    /**
+     * 疑问句式判定（供工作流等复用同一道闸门）。
+     * 只看首句：粘贴的模板/剧本正文里「是否…」「能不能…」
+     * 是内容，不是用户在问，整篇扫描会误拦动作工具
+     * （2026-12-21 视频分镜模板继否定误拦后又被疑问误拦）。
+     * 长文本（>120 字）一律不算疑问——真疑问一句话问完，
+     * 长的是指令+内容，交给模型理解执行。
+     * 首句疑问仍全拦：「能不能打开微信。打开微信」不执行。
+     */
     fun isQuestionForm(text: String): Boolean {
-        val t = text.trim().trimEnd('。', '！', '!', ' ')
-        if (t.isEmpty()) return false
-        if (t.endsWith("吗") || t.endsWith("？") || t.endsWith("?"))
-            return true
-        return QUESTION_WORDS.any { it in t }
+        val t = text.trim()
+        if (t.isEmpty() || t.length > 120) return false
+        val idx = t.indexOfFirst { it in "。！？!?；;\n" }
+        val first = (if (idx < 0) t else t.substring(0, idx + 1))
+            .trimEnd('。', '！', '!', '；', ';', ' ')
+        if (first.isEmpty()) return false
+        if (first.endsWith("吗") || first.endsWith("？") ||
+            first.endsWith("?")) return true
+        return QUESTION_WORDS.any { it in first }
     }
 
     /**

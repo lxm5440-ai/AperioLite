@@ -117,6 +117,27 @@ class AuditToolsFixTest {
         // 首句内逗号后的否定仍拦（同句被否定的那件不误办）
         assertTrue(modelCallBlockReason("打开微信，不要删除文件",
             "open_app").isNotEmpty())
+        // 疑问只看首句：模板正文的「是否/能不能」是内容不误拦
+        val qTemplate = "# AP 视频工坊 · 指令分镜模板\n" +
+            "检查是否竖屏、台词能不能念完、是不是一段一句。"
+        assertTrue(modelCallBlockReason(qTemplate, "video_make")
+            .isEmpty())
+        // 长文本不算疑问：指令+剧本内容交给模型执行
+        val longCmd = "能不能按这个剧本制作视频：" +
+            "画面竖屏雪夜城墙少女望向远方等待剑光落下，".repeat(6) +
+            "台词只有一句喊名字"
+        assertTrue(longCmd.length > 120)
+        assertTrue(modelCallBlockReason(longCmd, "video_make")
+            .isEmpty())
+        // 首句疑问仍硬拦，后面再下令也不放行
+        assertTrue(modelCallBlockReason("能不能打开微信。打开微信",
+            "open_app").isNotEmpty())
+        assertTrue(modelCallBlockReason("打开微信吗？打开微信",
+            "open_app").isNotEmpty())
+        // 命令在首句、疑问在后面：放行首句那件
+        assertEquals("open_app", toolFromModelCall(tools, "open_app",
+            "{\"app\":\"微信\"}",
+            "打开微信。能不能顺便看看消息")?.first?.nameEn)
     }
 
     @Test fun paymentKeywordsNeedConfirm() {
