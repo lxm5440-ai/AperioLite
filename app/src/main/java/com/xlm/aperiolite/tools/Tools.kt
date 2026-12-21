@@ -511,7 +511,7 @@ internal fun toolFromModelCall(index: ToolIndex, rawNameEn: String,
                 if (parseRelativeReminderMinutes(relText) != null &&
                     isInternalReminder(relText)) relText
                 else if (isInternalReminder(relText) &&
-                    Regex("[0-9一二三四五六七八九十]+\s*(点|:)").containsMatchIn(relText))
+                    Regex("[0-9一二三四五六七八九十]+\\s*(点|:)").containsMatchIn(relText))
                     relText
                 else return null
             } else {
