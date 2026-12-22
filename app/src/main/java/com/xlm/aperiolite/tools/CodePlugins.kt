@@ -2,7 +2,14 @@ package com.xlm.aperiolite.tools
 
 import com.xlm.aperiolite.core.SharedHttp
 
+import android.Manifest
+import android.app.Activity
 import android.content.Context
+import android.content.Intent
+import android.content.pm.PackageManager
+import android.net.Uri
+import android.os.Build
+import android.provider.Settings
 import android.os.Environment
 import android.os.Handler
 import android.os.Looper
@@ -1304,11 +1311,11 @@ class CodePluginTool(private val plugin: CodePlugin) : Tool {
             "）：" + LogRedact.redact(text).take(60)
 
     override fun run(ctx: Context, text: String): ToolResult =
-        // 共享收件箱插件要等对方回执轮询，8 秒不够，给 20 秒
+        // 共享收件箱插件要等对方回执+自救打开对方应用轮询，给 30 秒
         ScriptEngine.run(ctx, plugin, text,
             if (CodePluginStore.declaredPermissions(plugin.code)
                     .any { it.endsWith("shared_file") })
-                20_000L else 8_000L)
+                30_000L else 8_000L)
 }
 
 /**
@@ -1522,7 +1529,7 @@ object ScriptEngine {
         "http_get" -> httpGet(args.optString("url").trim())
         "read_file", "write_file" -> scriptFile(ctx, plugin, action, args)
         "read_shared_file", "write_shared_file" ->
-            sharedFile(action, args)
+            sharedFile(ctx, action, args)
         else -> ToolResult(false,
             "宿主不提供「" + action.take(30) + "」能力" +
                 "（删除/发送/付款/终端命令都不给脚本），未执行")
@@ -1654,57 +1661,125 @@ object ScriptEngine {
     /**
      * 共享收件箱文件（2026-12-22 口腔插件转 AP 版需要）：
      * 脚本只能读写下载文件夹根目录下 .json 文件，靠它与
-     * 另一个应用直连握手/回执（如口腔登记 oral-inbox.json）。
-     * 最小范围：不许子目录、不许别后缀、限 256KB、写后
-     * 回读校验；权限须在 @permissions 明说声明才给用。
-     * 读不到多半是握手文件没建或所有文件访问没开，明说。
+     * 另一个应用直连。最小范围：不许子目录、限 256KB、
+     * 写后回读校验；权限须在 @permissions 明说声明。
+     * 卡点分清并自救（真机：用户在普通应用权限页根本
+     * 找不到「所有文件访问」，它是特殊访问）：
+     * ①没开所有文件访问→直接拉起系统特殊访问授权页
+     * （带本包名），不让用户自己找；麦克风/通知也没开
+     * 的一并请求。②权限齐但文件不在→对方应用还没准备
+     * 好，插件据标记自动打开对方应用等它建好再重试。
+     * 标记放文案尾部 [shared:xxx] 给插件分辨，不上屏。
      */
-    private fun sharedFile(action: String, args: JSONObject): ToolResult {
+    @Volatile private var lastAllFilesPromptAt = 0L
+
+    private fun sharedFile(ctx: Context, action: String,
+                           args: JSONObject): ToolResult {
         val rawName = args.optString("name").trim()
         val name = rawName.substringAfterLast('/')
             .substringAfterLast('\\')
         if (!Regex("[A-Za-z0-9][A-Za-z0-9._-]{0,59}\\.json")
                 .matches(name) || ".." in name)
             return ToolResult(false,
-                "共享文件名不对（只许下载文件夹里的 .json 文件名），未执行")
+                "共享文件名不对，未执行 [shared:bad-name]")
+        if (Build.VERSION.SDK_INT >= 30 &&
+            !Environment.isExternalStorageManager()) {
+            val opened = openAllFilesAccess(ctx)
+            val extra = requestMicNotifIfMissing(ctx)
+            return ToolResult(false,
+                "Aperio 还没开「所有文件访问」，没法和对方" +
+                    "应用直连。" + (if (opened)
+                        "已帮你打开系统授权页，点开开关后" +
+                        "回来把这句话再发一次就直接办。"
+                    else "去系统设置「特殊访问」里给 " +
+                        "Aperio 打开「所有文件访问」后" +
+                        "再发一次。") + extra +
+                    " [shared:no-permission]")
+        }
         val dir = try {
             Environment.getExternalStoragePublicDirectory(
                 Environment.DIRECTORY_DOWNLOADS)
         } catch (_: Exception) { null } ?: File("/sdcard/Download")
-        val file = File(dir, name)
+        // 对方用 MediaStore 建文件可能落成 oral-inbox (1).json
+        // 这类副本名： exact 不在时认最新副本，两边对齐同一份
+        val file = SharedInboxLogic.resolve(dir, name)
         return try {
             if (file.canonicalFile.parentFile?.canonicalPath !=
                 dir.canonicalPath)
-                return ToolResult(false, "共享文件路径不对，未执行")
+                return ToolResult(false,
+                    "共享文件路径不对，未执行 [shared:bad-name]")
             if (action == "write_shared_file") {
                 val content = args.optString("content")
                 if (content.length > 256 * 1024)
                     return ToolResult(false,
-                        "共享文件内容太长（超 256KB），未写入")
+                        "内容太长，未写入 [shared:too-big]")
                 file.writeText(content)
                 val back = runCatching { file.readText() }
                     .getOrNull()
                 if (back != content) ToolResult(false,
-                    "共享文件 " + name + " 没写完整，未确认写入")
-                else ToolResult(true,
-                    "已写入下载文件夹共享文件 " + name +
-                        "（已回读校验）")
+                    "没写完整，未确认送达 [shared:io]")
+                else ToolResult(true, "已送达（已回读校验）")
             } else {
                 when {
                     !file.exists() -> ToolResult(false,
-                        "下载文件夹里没有共享文件 " + name +
-                            "（对方应用还没建好，或所有文件访问没开）")
+                        "对方应用还没准备好直连" +
+                            " [shared:not-found]")
                     file.length() > 256 * 1024 ->
                         ToolResult(false,
-                            "共享文件 " + name + " 太大，未读取")
+                            "对方直连文件太大，未读取" +
+                                " [shared:too-big]")
                     else -> ToolResult(true, file.readText())
                 }
             }
         } catch (_: Exception) {
             ToolResult(false,
-                "共享文件 " + name + " 读写失败：多半是 Aperio " +
-                    "的所有文件访问权限没开，去系统设置开启后重试")
+                "直连文件读写失败 [shared:io]")
         }
+    }
+
+    /** 拉起「所有文件访问」特殊访问授权页（带本包名），
+     *  1 分钟内不重复拉，防插件轮询连环弹窗。 */
+    private fun openAllFilesAccess(ctx: Context): Boolean {
+        val now = System.currentTimeMillis()
+        if (now - lastAllFilesPromptAt < 60_000) return true
+        val ok = runCatching {
+            ctx.startActivity(Intent(
+                Settings.ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION,
+                Uri.parse("package:" + ctx.packageName))
+                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+        }.isSuccess || runCatching {
+            ctx.startActivity(Intent(
+                Settings.ACTION_MANAGE_ALL_FILES_ACCESS_PERMISSION)
+                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+        }.isSuccess
+        if (ok) lastAllFilesPromptAt = now
+        return ok
+    }
+
+    /** 麦克风/通知也没开时一并请求（真机截图两项不允许，
+     *  唤醒/提醒都要用），只在前台 Activity 上请求。 */
+    private fun requestMicNotifIfMissing(ctx: Context): String {
+        val act = ctx as? Activity ?: return ""
+        val missing = mutableListOf<String>()
+        val labels = mutableListOf<String>()
+        if (act.checkSelfPermission(Manifest.permission.RECORD_AUDIO) !=
+            PackageManager.PERMISSION_GRANTED) {
+            missing += Manifest.permission.RECORD_AUDIO
+            labels += "麦克风"
+        }
+        if (Build.VERSION.SDK_INT >= 33 &&
+            act.checkSelfPermission(
+                Manifest.permission.POST_NOTIFICATIONS) !=
+            PackageManager.PERMISSION_GRANTED) {
+            missing += Manifest.permission.POST_NOTIFICATIONS
+            labels += "通知"
+        }
+        if (missing.isEmpty()) return ""
+        runCatching {
+            act.requestPermissions(missing.toTypedArray(), 4711)
+        }
+        return "另外" + labels.joinToString("和") +
+            "也没开，已一并请求，顺手允许一下，唤醒和提醒要用。"
     }
 
     private fun wrapper(plugin: CodePlugin, input: String): String {
@@ -2010,4 +2085,27 @@ object ScriptEngine {
             }
         }
     }
+}
+
+/** 共享收件箱文件名对齐：exact 优先；对方 MediaStore 建出
+ *  「name (1).json」副本时认最新那份，不两边各写各的。 */
+object SharedInboxLogic {
+    fun resolve(dir: File, name: String): File {
+        val exact = File(dir, name)
+        if (exact.exists()) return exact
+        val base = name.removeSuffix(".json")
+        val variants = runCatching {
+            dir.listFiles()?.filter {
+                it.isFile && Regex(
+                    Regex.escape(base) + " \\([0-9]+\\)\\.json")
+                    .matches(it.name)
+            }.orEmpty()
+        }.getOrDefault(emptyList())
+        return variants.maxByOrNull { it.lastModified() } ?: exact
+    }
+
+    /** 宿主失败标记：no-permission/not-found/io/…，无标记回空。 */
+    fun failureKind(text: String): String =
+        Regex("\\[shared:([a-z-]+)]").find(text)
+            ?.groupValues?.get(1).orEmpty()
 }

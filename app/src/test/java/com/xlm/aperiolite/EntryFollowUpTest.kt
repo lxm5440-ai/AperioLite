@@ -7,6 +7,7 @@ import com.xlm.aperiolite.core.RecordEntryRouter
 import com.xlm.aperiolite.tools.CodePlugin
 import com.xlm.aperiolite.tools.CodePluginStore
 import com.xlm.aperiolite.tools.CodePluginTool
+import com.xlm.aperiolite.tools.SharedInboxLogic
 import com.xlm.aperiolite.tools.Risk
 import com.xlm.aperiolite.tools.Tool
 import com.xlm.aperiolite.tools.ToolQueueItem
@@ -28,6 +29,8 @@ import org.robolectric.RobolectricTestRunner
 import org.robolectric.RuntimeEnvironment
 import org.robolectric.annotation.Config
 import java.io.ByteArrayOutputStream
+import java.io.File
+import java.nio.file.Files
 import java.util.zip.ZipEntry
 import java.util.zip.ZipOutputStream
 
@@ -261,5 +264,45 @@ class EntryFollowUpTest {
         assertFalse(badErr.contains("ToolPkg"))
         assertFalse(badErr.contains("WASM"))
         assertFalse(badErr.contains("exports.run"))
+    }
+
+    @Test fun sharedInboxFailureKindsDistinguished() {
+        // 权限缺失与对方没准备好必须分清，插件据此分别自救
+        assertEquals("no-permission", SharedInboxLogic.failureKind(
+            "Aperio 还没开「所有文件访问」 [shared:no-permission]"))
+        assertEquals("not-found", SharedInboxLogic.failureKind(
+            "对方应用还没准备好直连 [shared:not-found]"))
+        assertEquals("", SharedInboxLogic.failureKind("已送达"))
+    }
+
+    @Test fun sharedInboxResolvesMediaStoreVariant() {
+        val dir = Files.createTempDirectory("shared-inbox").toFile()
+        try {
+            // exact 不在、只有副本名时认副本，两边对齐同一份
+            val variant = File(dir, "oral-inbox (1).json")
+            variant.writeText("{}")
+            assertEquals(variant,
+                SharedInboxLogic.resolve(dir, "oral-inbox.json"))
+            // exact 在时优先 exact
+            val exact = File(dir, "oral-inbox.json")
+            exact.writeText("{}")
+            assertEquals(exact,
+                SharedInboxLogic.resolve(dir, "oral-inbox.json"))
+            // 都不在回 exact（上层报对方没准备好）
+            exact.delete(); variant.delete()
+            assertEquals(exact,
+                SharedInboxLogic.resolve(dir, "oral-inbox.json"))
+        } finally { dir.deleteRecursively() }
+    }
+
+    @Test fun followUpRepeatedFailureNotVerbatim() {
+        val fail = "没填入「口腔就诊登记」：还没连上"
+        val prev = "【直达执行失败·口腔就诊登记】" + fail
+        val shown = FollowUpLogic.escalateIfRepeated(prev, fail)
+        assertTrue(shown.contains("自动重试"))
+        assertTrue(shown != fail)
+        // 不同结果不乱加话
+        assertEquals("已录入", FollowUpLogic.escalateIfRepeated(
+            prev, "已录入"))
     }
 }

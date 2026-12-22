@@ -489,6 +489,25 @@ object FollowUpLogic {
         return t in EXACT || MARKERS.any { it in lower }
     }
 
+    /**
+     * 追问重试后还是同一失败：不原样复读。说明已自动
+     * 重试自救、仍卡同一步，把原失败里的一步出路保留
+     * 但换说法领起（真机：追问「？」原样重复失败文案）。
+     */
+    fun escalateIfRepeated(prevAssistant: String?,
+                           newText: String): String {
+        val prev = prevAssistant.orEmpty()
+        val core = newText.trim()
+        if (core.isEmpty() || prev.isEmpty()) return newText
+        val repeated = core in prev ||
+            prev.replace(Regex("^【[^】]*】"), "").trim() == core
+        if (!repeated) return newText
+        return "刚才那件我已经自动重试并自救过一遍，还是" +
+            "卡在同一步，没办成。卡点是：" + core +
+            "\n按上面那一步处理完，把原话再发一次就" +
+            "直接办，不用换说法。"
+    }
+
     /** 追问时要重试的上一条任务原话；不是追问返回 null。 */
     fun retryText(text: String,
                   userHistory: List<String>): String? {

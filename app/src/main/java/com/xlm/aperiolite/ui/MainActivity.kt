@@ -4073,11 +4073,18 @@ class MainActivity : ComponentActivity() {
                         TaskLearning.record(tool.name, directText, r.ok, r.text)
                         // 直达命中在回复正文标注走的是哪条路：
                         // 关键词误命中时用户一眼能看出不是模型答的
+                        // 追问重试仍同一失败不复读：升级说法
+                        val shownText = if (!r.ok &&
+                            followUpText != null)
+                            com.xlm.aperiolite.core.FollowUpLogic
+                                .escalateIfRepeated(
+                                    lastAssistantText, r.text)
+                        else r.text
                         msgs = msgs + assistantMsg(
                             FakeToolCallGuard.directLabel(tool.name, r.ok) +
                                 if (gen != Stop.generation)
-                                    "已停止（工具已执行完）：\n" + r.text
-                                else r.text,
+                                    "已停止（工具已执行完）：\n" + shownText
+                                else shownText,
                             "工具「" + tool.name + "」" +
                                 if (r.ok) "执行完成" else "执行失败")
                         store.saveHistory(msgs); syncWorkPage()
