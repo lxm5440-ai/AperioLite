@@ -234,9 +234,27 @@ object VideoStudioTools {
 /** 重封装：视频轨原样拷贝，音频轨可换源/加偏移。返回时长毫秒。 */
 internal object VideoMux {
     fun remux(video: File, audio: File?, offsetMs: Long,
-        out: File): Long {
+        out: File, orientationHint: Int = 0): Long =
+        remuxCore(video, audio?.let { f ->
+            { MediaExtractor().apply {
+                setDataSource(f.absolutePath) } }
+        }, audio == null, offsetMs, out, orientationHint)
+
+    /** 音频源是附视频 uri（视频去水印合回原声音用）。 */
+    fun remuxWithAudioUri(ctx: Context, video: File,
+        audioUri: Uri, offsetMs: Long, out: File,
+        orientationHint: Int = 0): Long =
+        remuxCore(video, {
+            MediaExtractor().apply {
+                setDataSource(ctx, audioUri, null) }
+        }, false, offsetMs, out, orientationHint)
+
+    private fun remuxCore(video: File,
+        openAudio: (() -> MediaExtractor)?,
+        useOrigAudio: Boolean, offsetMs: Long,
+        out: File, orientationHint: Int): Long {
         val vEx = MediaExtractor()
-        val aEx = if (audio != null) MediaExtractor() else null
+        var aEx: MediaExtractor? = null
         val muxer = MediaMuxer(out.absolutePath,
             MediaMuxer.OutputFormat.MUXER_OUTPUT_MPEG_4)
         try {
@@ -254,8 +272,8 @@ internal object VideoMux {
             val outV = muxer.addTrack(vEx.getTrackFormat(vTrack))
             var outA = -1
             var aTrack = -1
-            if (aEx != null && audio != null) {
-                aEx.setDataSource(audio.absolutePath)
+            if (openAudio != null) {
+                aEx = openAudio()
                 for (i in 0 until aEx.trackCount) {
                     val mime = aEx.getTrackFormat(i)
                         .getString(MediaFormat.KEY_MIME) ?: ""
@@ -263,10 +281,13 @@ internal object VideoMux {
                 }
                 require(aTrack >= 0) { "配音文件没有音频轨" }
                 outA = muxer.addTrack(aEx.getTrackFormat(aTrack))
-            } else if (origAudio >= 0) {
+            } else if (useOrigAudio && origAudio >= 0) {
                 outA = muxer.addTrack(vEx.getTrackFormat(origAudio))
                 aTrack = origAudio
             }
+            // 旋转标记保留方向（竖屏视频不歪），须在 start 前设
+            if (orientationHint in listOf(90, 180, 270))
+                muxer.setOrientationHint(orientationHint)
             muxer.start()
             val buf = ByteBuffer.allocate(1024 * 1024)
             val info = android.media.MediaCodec.BufferInfo()

@@ -152,10 +152,35 @@ object WatermarkLogic {
         return out
     }
 
-    /** 从指令里拆文件名关键词（带扩展名才认，不猜）。 */
-    fun fileKeyword(text: String): String =
-        Regex("[\\w\\-\\u4e00-\\u9fa5（）()]+\\.(jpg|jpeg|png|webp)",
+    /** 从指令里拆文件名关键词（带扩展名才认，不猜；
+     *  「去掉海边.jpg」把指令词剥掉，只留文件名）。 */
+    fun fileKeyword(text: String): String {
+        var name = Regex(
+            "[\\w\\-\\u4e00-\\u9fa5（）()]+\\.(jpg|jpeg|png|webp)",
             RegexOption.IGNORE_CASE).find(text)?.value.orEmpty()
+        var changed = true
+        while (changed) {
+            changed = false
+            for (p in listOf("帮我把", "帮我", "请把", "去掉",
+                    "去除", "把", "这张", "这个", "那个", "照片",
+                    "图片", "处理", "的", "里")) {
+                if (name.startsWith(p) &&
+                    name.length > p.length + 4) {
+                    name = name.removePrefix(p); changed = true
+                }
+            }
+        }
+        return name
+    }
+
+    /**
+     * 图片去水印指令：明说视频/刚附视频的归视频工具，
+     * 图片工具不抢；无「视频」且附图时照常走图片工具。
+     */
+    fun isImageRequest(text: String,
+                       hasAttachedVideo: Boolean = false): Boolean =
+        isRequest(text) &&
+            !VideoWatermarkLogic.isRequest(text, hasAttachedVideo)
 }
 
 /**
@@ -621,8 +646,10 @@ object ImageFxLogic {
                       hasAttached: Boolean = false): Boolean {
         val s = text.trim()
         if (s.isEmpty() || s.length > 300 || concept(s)) return false
-        // 去水印归 remove_watermark，不抢
+        // 去水印归 remove_watermark，不抢；给视频加文字本地
+        // 没这工具，不拿最近图片冒充
         if (WatermarkLogic.isRequest(s)) return false
+        if ("视频" in s) return false
         return listOf("加文字", "加上文字", "加个文字", "写上",
             "加水印", "加上水印", "加个水印", "打上水印",
             "加一行字", "加字").any { it in s }
@@ -798,7 +825,9 @@ private class RemoveWatermarkTool : Tool {
     override val risk = Risk.CONFIRM
 
     override fun match(text: String): Boolean {
-        if (!WatermarkLogic.isRequest(text)) return false
+        // 明说视频/刚附视频的归 remove_video_watermark，不抢
+        if (!WatermarkLogic.isImageRequest(text,
+                AttachedVideoHolder.hasFresh())) return false
         if (DirectRouter.isNegated(text)) return false
         if (DirectRouter.isQuestionForm(text)) return false
         return true
@@ -1278,9 +1307,10 @@ private class ImageTextTool : LocalImageTool(
 object ImageEditTools {
     fun packs(): List<Pair<PluginManifest, Plugin>> = listOf(
         ap1Pack("imageedit", "本地改图",
-            listOf(RemoveWatermarkTool(), ImageCropTool(),
+            listOf(RemoveWatermarkTool(),
+                VideoWatermarkTools.tool(), ImageCropTool(),
                 ImageRotateTool(), ImageFilterTool(),
                 ImageTextTool()),
-            "本地改图：去水印/裁剪/去界面/去贴纸/旋转/滤镜/" +
-                "加文字走手机本机处理，不经模型拒绝"))
+            "本地改图：去水印/视频去水印/裁剪/去界面/去贴纸/" +
+                "旋转/滤镜/加文字走手机本机处理，不经模型拒绝"))
 }

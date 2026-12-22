@@ -248,6 +248,17 @@ object DirectRouter {
         "打电话给" to "dial", "拨打" to "dial",
         "导航到" to "navigate", "导航去" to "navigate",
         "带我去" to "navigate",
+        // 视频去水印句首登记排图片去水印前：明说视频的不被
+        // 图片工具抢（长词在前，免得短词先命中）
+        "视频去水印" to "remove_video_watermark",
+        "去掉视频水印" to "remove_video_watermark",
+        "去除视频水印" to "remove_video_watermark",
+        "把视频里的水印去掉" to "remove_video_watermark",
+        "去掉视频里的水印" to "remove_video_watermark",
+        "把视频水印去掉" to "remove_video_watermark",
+        "视频水印去掉" to "remove_video_watermark",
+        "这个视频去水印" to "remove_video_watermark",
+        "这条视频去水印" to "remove_video_watermark",
         "去水印" to "remove_watermark", "去除水印" to "remove_watermark",
         "去掉水印" to "remove_watermark", "把水印去掉" to "remove_watermark",
         "照片去水印" to "remove_watermark", "图片去水印" to "remove_watermark",

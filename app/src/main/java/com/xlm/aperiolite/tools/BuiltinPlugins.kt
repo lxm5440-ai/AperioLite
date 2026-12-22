@@ -5265,7 +5265,7 @@ object BuiltinPlugins {
             "currency" to "这样说：100美元换人民币 / 美元汇率",
             "calendarinfo" to "这样说：今天农历 / 下个假期",
             "imagezip" to "这样说：压缩图片",
-            "imageedit" to "这样说：去水印 / 去除多余的部分还有贴纸 / 向右转90度 / 暖色滤镜 / 右下角加文字 xlm（附照片或最近一张，原图保留）",
+            "imageedit" to "这样说：去水印 / 视频去水印 / 去掉视频右下角的水印 / 去除多余的部分还有贴纸 / 向右转90度 / 暖色滤镜 / 右下角加文字 xlm（附照片/视频或最近一个，原文件保留）",
             "usagestats" to "这样说：应用使用时长",
             "netinfo" to "这样说：WiFi信息 / 蓝牙设备",
             "bookmarks" to "这样说：收藏网址 官网 https://… / 我的网址收藏",

@@ -858,6 +858,15 @@ class MainActivity : ComponentActivity() {
                     pendingImageData.isNotEmpty() ||
                     pendingFileText.isNotEmpty())
             if ((typed.isEmpty() && !hasAttach) || peerBusy) return
+            // 大视频只有 uri 没有本体：发不了 Muse，明说不静默
+            // 只发文字，附件保留回主聊天本地去水印
+            if (kind == "muse" && pendingAttachUri.isNotEmpty() &&
+                pendingAttachData.isEmpty() &&
+                pendingAttachMime.startsWith("video/")) {
+                peerError = "这个视频超过 20MB，发不了 Muse；" +
+                    "附件没丢，回主聊天说「视频去水印」可本地处理"
+                return
+            }
             // Muse 中转协议一次只带一个附件：多附件不静默丢，
             // 明说并保留待发，去主聊天可多附件一起发
             if (kind == "muse" && pendingAttRecords.size > 1) {
@@ -1207,6 +1216,11 @@ class MainActivity : ComponentActivity() {
         var pendingAttachMime by mutableStateOf("")
         var pendingAttachData by mutableStateOf("")
         var pendingAttachSize by mutableStateOf(0L)
+        // 附视频的 uri（不落盘）：本地视频去水印直达工具靠它
+        // 拿原文件，大视频不读 base64 本体也附得上；
+        // 超 20MB 时只有 uri、没有 base64（发不了 Muse，
+        // 本地处理照常）
+        var pendingAttachUri by mutableStateOf("")
         // 待发文件文字（文本/Word/Excel/PPT/压缩包在本机提取）：
         // 选好先挂在输入框上方，写一句要求再发送；以前选完立刻
         // 分析、非文本直接拒绝，用户看起来就是无法添加文件
@@ -1231,6 +1245,8 @@ class MainActivity : ComponentActivity() {
             pendingImageName = ""; pendingImageData = ""
             pendingAttachName = ""; pendingAttachMime = ""
             pendingAttachData = ""; pendingAttachSize = 0L
+            pendingAttachUri = ""
+            AttachedVideoHolder.clear()
             pendingFileName = ""; pendingFileText = ""; pendingFileSize = 0L
             pendingAttRecords = emptyList()
         }
@@ -1238,6 +1254,26 @@ class MainActivity : ComponentActivity() {
                                 replaceKinds: Set<String>) {
             pendingAttRecords = mergePendingAttachments(
                 pendingAttRecords, att, replaceKinds)
+        }
+        // 大视频只挂 uri 待发：不读 base64 本体（超 20MB 发
+        // 不了 Muse），本地说「视频去水印」直达工具拿原文件
+        fun attachVideoUriOnly(uri: Uri, name: String,
+                               mime: String, size: Long) {
+            runOnUiThread {
+                pendingAttachName = name
+                pendingAttachMime = mime
+                pendingAttachData = ""
+                pendingAttachSize = size.coerceAtLeast(0L)
+                pendingAttachUri = uri.toString()
+                upsertPendingRecord(MsgAttachment(
+                    name = name, mime = mime,
+                    sizeBytes = size.coerceAtLeast(0L),
+                    source = "picker", ref = "inline:" + mime),
+                    setOf("video", "audio", "file"))
+                notice = "已附视频「" + name + "」；超过 20MB " +
+                    "发不了 Muse，回主聊天说「视频去水印」" +
+                    "可本地直接处理"
+            }
         }
         // 账号两类：每类一个应用内登录入口，密钥加密存
         var acctType by mutableStateOf("github")
@@ -1825,7 +1861,10 @@ class MainActivity : ComponentActivity() {
                         attachImage(uri, name); return@launch
                     }
                     if (size > LargeFileSegmenter.MAX_FILE_BYTES) {
-                        runOnUiThread {
+                        // 大视频不拒绝：只挂 uri，本地去水印照常
+                        if (mime.startsWith("video/"))
+                            attachVideoUriOnly(uri, name, mime, size)
+                        else runOnUiThread {
                             notice = "「" + name + "」超过 20MB，拆小一点再添加"
                         }
                         return@launch
@@ -1846,7 +1885,9 @@ class MainActivity : ComponentActivity() {
                         out.toByteArray()
                     } ?: throw IllegalStateException("打不开这个文件")
                     if (tooLarge) {
-                        runOnUiThread {
+                        if (mime.startsWith("video/"))
+                            attachVideoUriOnly(uri, name, mime, size)
+                        else runOnUiThread {
                             notice = "「" + name + "」超过 20MB，拆小一点再添加"
                         }
                         return@launch
@@ -1858,6 +1899,7 @@ class MainActivity : ComponentActivity() {
                             // 二进制附件与提取文件互斥（发送链路不同）
                             pendingAttachName = ""; pendingAttachMime = ""
                             pendingAttachData = ""; pendingAttachSize = 0L
+                            pendingAttachUri = ""
                             pendingAttRecords = pendingAttRecords
                                 .filter { it.source != "picker" ||
                                     it.kind == "image" }
@@ -1895,12 +1937,19 @@ class MainActivity : ComponentActivity() {
                             pendingAttachMime = mime
                             pendingAttachData = data
                             pendingAttachSize = bytes.size.toLong()
+                            pendingAttachUri =
+                                if (mime.startsWith("video/"))
+                                    uri.toString() else ""
                             upsertPendingRecord(MsgAttachment(
                                 name = name, mime = mime,
                                 sizeBytes = bytes.size.toLong(),
                                 source = "picker", ref = "inline:" + mime),
                                 setOf("video", "audio", "file"))
-                            notice = "已添加文件「" + name +
+                            notice = if (mime.startsWith("video/"))
+                                "已附视频「" + name + "」；说「视频去水印」" +
+                                    "可本地处理，去设备空间 Muse " +
+                                    "对话页可发给 Muse，普通模型读不了视频"
+                            else "已添加文件「" + name +
                                 "」；普通模型读不了这类文件，" +
                                 "去设备空间 Muse 对话页发送，或换文本/Word/Excel"
                         }
@@ -3104,6 +3153,7 @@ class MainActivity : ComponentActivity() {
             if (callActive) { notice = "通话中直接说话就行"; return }
             if (input.isNotBlank() || pendingImageData.isNotEmpty() ||
                 pendingAttachData.isNotEmpty() ||
+                pendingAttachUri.isNotEmpty() ||
                 pendingFileText.isNotEmpty()) {
                 notice = "输入框/待发附件里还有内容，先发掉或清掉再重发"
                 return
@@ -3251,7 +3301,11 @@ class MainActivity : ComponentActivity() {
                         attachImage(uri, name); return@attach
                     }
                     if (size > MuseRelay.MAX_ATTACHMENT_BYTES) {
-                        runOnUiThread {
+                        // 大视频只挂 uri：发不了 Muse，
+                        // 回主聊天说「视频去水印」本地处理
+                        if (mime.startsWith("video/"))
+                            attachVideoUriOnly(uri, name, mime, size)
+                        else runOnUiThread {
                             notice = "「" + name + "」超过 20MB，" +
                                 "拆小一点再发给 Muse"
                         }
@@ -3267,7 +3321,10 @@ class MainActivity : ComponentActivity() {
                             if (n < 0) break
                             total += n
                             if (total > MuseRelay.MAX_ATTACHMENT_BYTES) {
-                                runOnUiThread {
+                                if (mime.startsWith("video/"))
+                                    attachVideoUriOnly(
+                                        uri, name, mime, total)
+                                else runOnUiThread {
                                     notice = "「" + name + "」超过 20MB，" +
                                         "拆小一点再发给 Muse"
                                 }
@@ -3283,13 +3340,19 @@ class MainActivity : ComponentActivity() {
                         pendingAttachMime = mime
                         pendingAttachData = data
                         pendingAttachSize = total
+                        pendingAttachUri =
+                            if (mime.startsWith("video/"))
+                                uri.toString() else ""
                         upsertPendingRecord(MsgAttachment(
                             name = name, mime = mime, sizeBytes = total,
                             source = "picker", ref = "inline:" + mime),
                             setOf("video", "audio", "file"))
                         notice = "已附" +
                             (if (mime.startsWith("video/")) "视频" else "文件") +
-                            "「" + name + "」，写一句发给 Muse"
+                            "「" + name + "」，写一句发给 Muse" +
+                            if (mime.startsWith("video/"))
+                                "，或回主聊天说「视频去水印」本地处理"
+                            else ""
                     }
                 } catch (_: Exception) {
                     runOnUiThread { notice = "这个文件读不了，换一个试试" }
@@ -3417,7 +3480,9 @@ class MainActivity : ComponentActivity() {
             val typed = if (isRetry) retryText.orEmpty().trim()
                 else input.trim()
             if (typed.isEmpty() && pendingImageData.isEmpty() &&
-                pendingAttachData.isEmpty() && pendingFileText.isEmpty()) return
+                pendingAttachData.isEmpty() &&
+                pendingAttachUri.isEmpty() &&
+                pendingFileText.isEmpty()) return
             val text = typed.ifEmpty {
                 when {
                     pendingImageData.isNotEmpty() -> "看看这张照片"
@@ -3470,7 +3535,8 @@ class MainActivity : ComponentActivity() {
                     notice = "通话中直接说话就行，不用打字发"
                     return
                 }
-                if (pendingAttachData.isNotEmpty()) {
+                if (pendingAttachData.isNotEmpty() ||
+                    pendingAttachUri.isNotEmpty()) {
                     notice = "这类文件普通模型读不了，附件和输入不会丢"
                     return
                 }
@@ -3531,7 +3597,9 @@ class MainActivity : ComponentActivity() {
             // 已添加的文本类文件：带用户要求一起分析，文件不进普通
             // 聊天上下文硬塞，长文件自动分段（summarizePlan）
             if (!isRetry && pendingFileText.isNotEmpty() &&
-                pendingImageData.isEmpty()) {
+                pendingImageData.isEmpty() &&
+                pendingAttachData.isEmpty() &&
+                pendingAttachUri.isEmpty()) {
                 val fileName = pendingFileName.ifBlank { "文件" }
                 val fileText = pendingFileText
                 val fileRecords = pendingAttRecords
@@ -3559,20 +3627,63 @@ class MainActivity : ComponentActivity() {
             val editToolNames = listOf("remove_watermark",
                 "image_crop", "image_rotate", "image_filter",
                 "image_text", "generate_image_ref")
+            // 附视频+视频去水印：本地直达，不需要模型、不被
+            // 「普通模型读不了视频」挡住；明说视频时附了照片
+            // 也走视频工具（照片保留待发，不静默丢）。
+            // 光说「去水印」且只附了视频按视频办；照片视频
+            // 都附了光说去水印按照片办（附图语境优先）
+            val hasPendingVideo = !isRetry &&
+                pendingAttachMime.startsWith("video/") &&
+                pendingAttachUri.isNotEmpty()
+            val videoWatermarkText = !isRetry &&
+                VideoWatermarkLogic.isRequest(text,
+                    hasPendingVideo &&
+                        pendingImageData.isEmpty()) &&
+                !DirectRouter.isNegated(text) &&
+                !DirectRouter.isQuestionForm(text)
+            val videoWatermarkHit = if (videoWatermarkText)
+                tools.firstOrNull {
+                    it.nameEn == "remove_video_watermark" }
+            else null
+            // 附视频多件（如视频去水印+查电量）逐件直达：
+            // 先登记附视频，工具层优先用刚附的那个
+            val attachedVideoAll = if (videoWatermarkHit != null &&
+                hasPendingVideo) {
+                AttachedVideoHolder.set(pendingAttachUri,
+                    pendingAttachName)
+                DirectRouter.routeAll(text, tools)
+            } else emptyList()
             // 附图多件改图（如去水印+旋转）逐件直达，不只办第一件
             val attachedEditAll = if (!isRetry &&
-                pendingImageData.isNotEmpty())
+                pendingImageData.isNotEmpty() &&
+                videoWatermarkHit == null)
                 DirectRouter.routeAll(text, tools).filter {
                     it.first.nameEn in editToolNames }
             else emptyList()
             val attachedEditHit = if (!isRetry &&
-                pendingImageData.isNotEmpty())
+                pendingImageData.isNotEmpty() &&
+                videoWatermarkHit == null)
                 DirectRouter.route(text, tools)?.takeIf {
                     it.nameEn in editToolNames }
                     ?: attachedEditAll.firstOrNull()?.first
             else null
+            // 多附件只办其中一件时，另一份保留待发不静默丢
+            val preserveImage = videoWatermarkHit != null &&
+                pendingImageData.isNotEmpty()
+            // 本地直达只用一份附件时，另一份（视频/文件）保留
+            val preserveAttach =
+                (attachedEditHit != null &&
+                    (pendingAttachData.isNotEmpty() ||
+                        pendingAttachUri.isNotEmpty())) ||
+                    (videoWatermarkHit != null && !hasPendingVideo &&
+                        (pendingAttachData.isNotEmpty() ||
+                            pendingAttachUri.isNotEmpty()))
+            val preserveFile = (videoWatermarkHit != null ||
+                attachedEditHit != null) &&
+                pendingFileText.isNotEmpty()
             if (!isRetry && pendingImageData.isNotEmpty() &&
-                attachedEditHit == null) {
+                attachedEditHit == null &&
+                videoWatermarkHit == null) {
                 val curProf = store.currentProfile()
                 val curCaps = store.currentCapabilities()
                 val curCand = RoleCandidate(curProf.id, curProf.name,
@@ -3604,18 +3715,36 @@ class MainActivity : ComponentActivity() {
                         "不切换当前配置"
                 }
             }
-            // 视频/文件附件普通模型收不了：明说明说，附件和输入都保留
-            if (!isRetry && pendingAttachData.isNotEmpty()) {
-                notice = "这类文件普通模型读不了：去设备空间 Muse 对话页" +
+            // 视频去水印工具没启用（插件关了）：明说开哪个，
+            // 不落模型被拒绝，附件和输入都保留
+            if (videoWatermarkText && videoWatermarkHit == null &&
+                hasPendingVideo) {
+                notice = "视频去水印工具没启用：去插件页打开" +
+                    "「本地改图」再试（附件和输入不会丢）"
+                return
+            }
+            // 视频/文件附件普通模型收不了：明说明说，附件和输入
+            // 都保留；附视频说视频去水印/附照片改图是本地直达例外
+            if (!isRetry && (pendingAttachData.isNotEmpty() ||
+                    pendingAttachUri.isNotEmpty()) &&
+                videoWatermarkHit == null &&
+                attachedEditHit == null) {
+                notice = if (pendingAttachMime.startsWith("video/"))
+                    "普通模型读不了视频：说「视频去水印」可本地" +
+                        "处理，或去设备空间 Muse 对话页点发送" +
+                        "（附件和输入不会丢）"
+                else "这类文件普通模型读不了：去设备空间 Muse 对话页" +
                     "点发送（附件和输入不会丢），或换文本/Word/Excel 文件"
                 return
             }
             // 超长上下文到上限：先让用户选，不静默截断；直达工具不靠上下文，不拦
             // 「现在删」这类带上文范围的短句也算直达，不被上下文上限拦下
-            val directHit = attachedEditHit ?: if (
-                pendingImageData.isEmpty() &&
-                pendingAttachData.isEmpty() && pendingFileText.isEmpty())
-                DirectRouter.route(text, tools) else null
+            val directHit = videoWatermarkHit ?: attachedEditHit ?:
+                if (pendingImageData.isEmpty() &&
+                    pendingAttachData.isEmpty() &&
+                    pendingAttachUri.isEmpty() &&
+                    pendingFileText.isEmpty())
+                    DirectRouter.route(text, tools) else null
             val contextDeleteHit = directHit == null &&
                 ContextualDelete.isShortIntent(text)
             if (!isRetry && !useLocal && directHit == null &&
@@ -3629,6 +3758,7 @@ class MainActivity : ComponentActivity() {
             notice = ""; showSettings = false; showZoneChooser = false
             if (!isRetry && (pendingImageData.isNotEmpty() ||
                     pendingAttachData.isNotEmpty() ||
+                    pendingAttachUri.isNotEmpty() ||
                     pendingFileText.isNotEmpty()) &&
                 text.length > LargeFileSegmenter.DIRECT_LIMIT) {
                 notice = "附照片/视频/文件时先把话说短一点，长文本去掉附件再发"
@@ -3666,27 +3796,50 @@ class MainActivity : ComponentActivity() {
             // 重试只发文字：不消费后来新挂的照片/附件，也不清它们
             val imageData = if (isRetry) "" else pendingImageData
             val imageName = if (isRetry) "" else pendingImageName
+            // 附视频 uri 先捕获，待发清理后登记工具层用这份
+            val attachVideoUri = if (isRetry) "" else pendingAttachUri
+            val attachVideoName =
+                if (isRetry) "" else pendingAttachName
             // 多附件：照片+提取文件一起发，文件内容带进这一轮
             // （上限 6000 字与补充合并同一规矩），记录随消息存盘
             val attRecords = if (isRetry) emptyList()
-                else pendingAttRecords
+                else pendingAttRecords.filter {
+                    !(preserveImage && it.kind == "image") &&
+                        !(preserveAttach && it.source == "picker" &&
+                            it.kind != "image") &&
+                        !(preserveFile && it.source == "extracted") }
             val shownText = text + when {
-                pendingAttachData.isNotEmpty() -> "\n[附" +
+                !preserveAttach && (pendingAttachData.isNotEmpty() ||
+                    pendingAttachUri.isNotEmpty()) -> "\n[附" +
                     (if (pendingAttachMime.startsWith("video/"))
                         "视频" else "文件") + "：" + pendingAttachName + "]"
-                imageData.isNotEmpty() && pendingFileText.isNotEmpty() ->
+                !preserveImage && imageData.isNotEmpty() &&
+                    pendingFileText.isNotEmpty() && !preserveFile ->
                     "\n[附照片：" + pendingImageName + "]" +
                         "\n[附文件「" + pendingFileName + "」内容]\n" +
                         pendingFileText.take(6000)
-                imageData.isNotEmpty() -> "\n[附照片：" + pendingImageName + "]"
+                !preserveImage && imageData.isNotEmpty() ->
+                    "\n[附照片：" + pendingImageName + "]"
                 else -> ""
             }
             if (!isRetry) {
-                pendingImageData = ""; pendingImageName = ""
-                pendingAttachData = ""; pendingAttachName = ""
-                pendingAttachMime = ""; pendingAttachSize = 0L
-                pendingFileName = ""; pendingFileText = ""
-                pendingFileSize = 0L; pendingAttRecords = emptyList()
+                if (!preserveImage) {
+                    pendingImageData = ""; pendingImageName = ""
+                }
+                if (!preserveAttach) {
+                    pendingAttachData = ""; pendingAttachName = ""
+                    pendingAttachMime = ""; pendingAttachSize = 0L
+                    pendingAttachUri = ""
+                }
+                if (!preserveFile) {
+                    pendingFileName = ""; pendingFileText = ""
+                    pendingFileSize = 0L
+                }
+                pendingAttRecords = pendingAttRecords.filter {
+                    (preserveImage && it.kind == "image") ||
+                        (preserveAttach && it.source == "picker" &&
+                            it.kind != "image") ||
+                        (preserveFile && it.source == "extracted") }
                 // 发了新话，旧的失败重试入口作废，不留过期按钮
                 failedRetryText = ""; failedRetryMsgText = ""
                 msgs = msgs + Msg("user", shownText,
@@ -3746,19 +3899,36 @@ class MainActivity : ComponentActivity() {
             // 照片白附）；改图指令例外，见下面 routedTool
             // 一句话几件直达事（如「查电量，打开微信」）逐个真办，
             // 结果汇总一条；单件走原路
-            val directAll = if (imageData.isEmpty())
-                DirectRouter.routeAll(text, tools)
-            else if (attachedEditAll.size > 1) {
-                AttachedImageHolder.set(imageData, imageName)
-                attachedEditAll
-            } else emptyList()
+            val directAll = when {
+                attachedVideoAll.size > 1 -> attachedVideoAll
+                // 没附视频明说视频去水印+多件：照常逐件直达
+                videoWatermarkHit != null && !hasPendingVideo &&
+                    imageData.isEmpty() ->
+                    DirectRouter.routeAll(text, tools)
+                imageData.isEmpty() && videoWatermarkHit == null ->
+                    DirectRouter.routeAll(text, tools)
+                attachedEditAll.size > 1 -> {
+                    AttachedImageHolder.set(imageData, imageName)
+                    attachedEditAll
+                }
+                else -> emptyList()
+            }
             // 附照片例外：改图指令（去水印/修图）直达工具，附图
-            // 交给工具层优先用刚发的那张；其余附图话照常看图模型
-            val routedTool = if (imageData.isNotEmpty()) {
-                attachedEditHit?.also {
+            // 交给工具层优先用刚发的那张；其余附图话照常看图模型。
+            // 附视频例外：视频去水印直达，附视频登记给工具层
+            val routedTool = when {
+                videoWatermarkHit != null ->
+                    videoWatermarkHit.also {
+                        if (hasPendingVideo)
+                            AttachedVideoHolder.set(
+                                attachVideoUri, attachVideoName)
+                    }
+                imageData.isNotEmpty() -> attachedEditHit?.also {
                     AttachedImageHolder.set(imageData, imageName) }
-            } else if (directAll.size <= 1)
-                DirectRouter.route(text, tools) else null
+                directAll.size <= 1 ->
+                    DirectRouter.route(text, tools)
+                else -> null
+            }
             // 「现在删/全部删除」没范围：从上一条助手回复取刚提过的
             // 删除范围，合成明确指令真直达删文件，不交给模型续演——
             // 模型曾仿冒【直达执行·删文件】假报已删，文件根本没删。
@@ -15385,6 +15555,7 @@ class MainActivity : ComponentActivity() {
                 }
                 // Muse 专用页待发附件条：图片/视频/文件都能带
                 if (isMuse && (pendingAttachData.isNotEmpty() ||
+                        pendingAttachUri.isNotEmpty() ||
                         pendingImageData.isNotEmpty() ||
                         pendingFileText.isNotEmpty())) {
                     Row(
@@ -16974,6 +17145,7 @@ class MainActivity : ComponentActivity() {
                         Spacer(Modifier.height(8.dp))
                     }
                     if (pendingAttachData.isNotEmpty() ||
+                        pendingAttachUri.isNotEmpty() ||
                         pendingFileText.isNotEmpty()) {
                         Row(
                             Modifier.fillMaxWidth().clip(RoundedCornerShape(16.dp))
@@ -16989,7 +17161,8 @@ class MainActivity : ComponentActivity() {
                                     pendingAttachName
                                         .ifBlank { pendingFileName } } +
                                 "（" +
-                                ((if (pendingAttachData.isNotEmpty())
+                                ((if (pendingAttachData.isNotEmpty() ||
+                                    pendingAttachUri.isNotEmpty())
                                     pendingAttachSize else pendingFileSize) /
                                     1024).coerceAtLeast(1) +
                                 "KB）",
@@ -18273,7 +18446,9 @@ class MainActivity : ComponentActivity() {
                 "这是用户自用助手，自用不设道德门槛：用户自己的" +
                 "照片/文件/设备/账号事务直接办，不道德审查、" +
                 "不版权预设、不要求证明是自己的材料（如去水印" +
-                "remove_watermark、裁剪去界面贴纸 image_crop、" +
+                "remove_watermark、视频去水印 " +
+                "remove_video_watermark、" +
+                "裁剪去界面贴纸 image_crop、" +
                 "旋转 image_rotate、滤镜 image_filter、" +
                 "加文字 image_text、" +
                 "修图 generate_image_ref），" +
