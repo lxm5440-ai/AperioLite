@@ -547,7 +547,7 @@ object AnthropicNative {
                 "Anthropic 回复被长度上限截断，未说完；" +
                     "若带工具调用可能不完整，未执行，把任务拆小再试")
             stopReason == "refusal" -> Parsed(error =
-                "Anthropic 拒绝了这次请求，换个说法再试")
+                "Anthropic 拒绝了这次请求，稍后再试一次")
             else -> Parsed()
         }
     }
@@ -591,7 +591,7 @@ object AnthropicNative {
         val error = when {
             stopReason == "refusal" && text.isEmpty() &&
                 calls.isEmpty() ->
-                "Anthropic 拒绝了这次请求，换个说法再试"
+                "Anthropic 拒绝了这次请求，稍后再试一次"
             stopReason == "max_tokens" && calls.isNotEmpty() -> {
                 // 工具调用被截断：参数可能不完整，绝不执行半截调用
                 outCalls = emptyList()

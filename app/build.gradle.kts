@@ -8,8 +8,8 @@ android{namespace="com.xlm.aperiolite";compileSdk=35
  defaultConfig{applicationId="com.xlm.aperiolite";minSdk=28;targetSdk=34
   // 侧载无影响；上架前升 35 须真机过一遍 edge-to-edge 与前台服务类型，不盲升
   // 注意：versionCode/versionName 绝不能跟在 // 注释后面，会被整行吞掉（v0.53.113 踩过）
-  versionCode=249
-  versionName="0.53.174"
+  versionCode=250
+  versionName="0.53.175"
   // 只留中文+英文资源，砍掉各依赖库自带的其他语言包，减小包体积。
   // 注意：localeFilters 是 AGP 8.8 才有的 DSL，本仓 AGP 8.7.2+Gradle 8.9 用了 CI 直接失败
   //（v0.53.114 踩过）；升级 AGP 须连 Gradle 一起升（8.8 要 Gradle 8.10.2+），到时再换 localeFilters。
@@ -25,6 +25,17 @@ android{namespace="com.xlm.aperiolite";compileSdk=35
      "proguard-rules.pro")}}
  compileOptions{sourceCompatibility=JavaVersion.VERSION_17;targetCompatibility=JavaVersion.VERSION_17}
  buildFeatures{compose=true}
+ // lint 基线锁增量（2026-12-22 评审）：19 处旧错进基线后
+ // 新错才拦 CI。基线文件不存在时不启用（本机无 Gradle，
+ // 首次由 CI 跑 updateLintBaseline 生成并提交 app/lint-baseline.xml，
+ // 生成前先看 19 错，权限/API 类直接修不进基线）
+ lint{
+  if(file("lint-baseline.xml").exists()){
+   baseline=file("lint-baseline.xml");abortOnError=true
+  } else {
+   abortOnError=false
+  }
+ }
  // Roborazzi/Robolectric 截图测试跑在 JVM 单测里：要真资源与
  // 硬件 PixelCopy 渲染才像真机；test 依赖不进 APK、不增包体积。
  testOptions{unitTests{isIncludeAndroidResources=true

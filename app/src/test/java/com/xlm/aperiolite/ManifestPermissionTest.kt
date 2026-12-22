@@ -29,10 +29,18 @@ class ManifestPermissionTest {
             "android.permission.MODIFY_AUDIO_SETTINGS",
             "android.permission.VIBRATE",
             "android.permission.BLUETOOTH_CONNECT",
+            "android.permission.BLUETOOTH_SCAN",
             "android.permission.WRITE_SETTINGS",
             "android.permission.REQUEST_IGNORE_BATTERY_OPTIMIZATIONS",
             "android.permission.ACCESS_NOTIFICATION_POLICY")) {
             assertTrue("清单漏声明 $perm", perm in m)
         }
+    }
+
+    @Test fun bluetoothScanNeverForLocation() {
+        // 漏 neverForLocation 扫描会被系统按定位用途管，
+        // 没定位权限扫不到设备；锁住声明别被顺手删掉
+        assertTrue("BLUETOOTH_SCAN 必须带 neverForLocation",
+            "neverForLocation" in manifest())
     }
 }

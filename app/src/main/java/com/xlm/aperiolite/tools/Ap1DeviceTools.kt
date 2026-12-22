@@ -2,8 +2,6 @@ package com.xlm.aperiolite.tools
 
 import android.Manifest
 import android.accessibilityservice.AccessibilityService
-import android.bluetooth.BluetoothAdapter
-import android.bluetooth.BluetoothManager
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
@@ -19,6 +17,9 @@ import com.xlm.aperiolite.core.PluginManifest
 import com.xlm.aperiolite.core.Stop
 import com.xlm.aperiolite.data.LogRedact
 import com.xlm.aperiolite.data.Store
+import com.xlm.aperiolite.device.BluetoothHub
+import com.xlm.aperiolite.device.BluetoothLogic
+import com.xlm.aperiolite.device.BtIntent
 import java.io.File
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.CountDownLatch
@@ -569,46 +570,59 @@ private fun systemSettingTool() = Ap1Tool(
     }
 }
 
-private fun bluetoothTool() = Ap1Tool(
-    "蓝牙管理", "bluetooth_manage",
-    "蓝牙：看已配对设备/连接状态/打开蓝牙设置。" +
-        "例：蓝牙配对了哪些；耳机连上了吗",
-    listOf("蓝牙配对", "配对了哪些", "连上了吗", "蓝牙状态"),
-    Risk.SAFE
-) { ctx, text ->
-    val bm = ctx.getSystemService(Context.BLUETOOTH_SERVICE)
-        as? BluetoothManager
-    val adapter: BluetoothAdapter? = bm?.adapter
-    when {
-        adapter == null -> ToolResult(false, "这台手机读不到蓝牙")
-        !adapter.isEnabled -> ToolResult(false,
-            "蓝牙现在关着，打开蓝牙后再查")
-        Build.VERSION.SDK_INT >= 31 && ctx.checkSelfPermission(
-            Manifest.permission.BLUETOOTH_CONNECT) !=
-            PackageManager.PERMISSION_GRANTED -> {
+/**
+ * 蓝牙管理（升级现有工具，不另造）：扫描附近设备（15 秒自动停）/
+ * 连接耳机等设备 / 已配对列表 / 连接状态，真执行走 BluetoothHub。
+ * 标 Risk.SAFE 是为了「耳机连上了吗」这类查询疑问句能直达；
+ * 扫描/连接是动作，靠 BluetoothLogic.parseIntent 在 match 层
+ * 拦纯疑问/否定（怎么连接/连接耳机吗/不要扫蓝牙都不触发），
+ * 模型层 bluetooth_manage 不在只读白名单、计划模式只读名单
+ * 已移除，疑问句模型调用同样拦。打开/关闭蓝牙仍归开关工具。
+ */
+private class BluetoothTool : Tool {
+    override val name = "蓝牙管理"
+    override val nameEn = "bluetooth_manage"
+    override val description =
+        "蓝牙：扫描附近设备（15秒自动停）/连接蓝牙耳机等设备/" +
+            "看已配对列表/连接状态。例：扫蓝牙；连接蓝牙耳机；" +
+            "蓝牙配对了哪些；耳机连上了吗"
+    override val paramsSchema =
+        "{\"type\":\"object\",\"properties\":{\"text\":" +
+            "{\"type\":\"string\",\"description\":" +
+            "\"完整中文指令，如「扫蓝牙」「连接蓝牙耳机」" +
+            "「连接蓝牙 小米耳机」\"}},\"required\":[\"text\"]}"
+    override val risk = Risk.SAFE
+
+    override fun match(text: String): Boolean =
+        BluetoothLogic.parseIntent(text) != BtIntent.None
+
+    override fun describe(text: String) = "执行「$name」：" +
+        LogRedact.redact(text).take(120)
+
+    override fun run(ctx: Context, text: String): ToolResult {
+        // 模型可能传 JSON 形状，取 text 字段再解析意图
+        val inner = if (text.trim().startsWith("{")) {
             runCatching {
-                ctx.startActivity(Intent(
-                    Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
-                    Uri.parse("package:" + ctx.packageName))
-                    .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
-            }
-            ToolResult(false,
-                "还没给 Aperio 蓝牙权限，已打开应用设置页，" +
-                    "在权限里打开「附近的设备」后再查")
-        }
-        else -> {
-            val bonded = runCatching { adapter.bondedDevices }
-                .getOrDefault(emptySet())
-            if (bonded.isEmpty()) ToolResult(true,
-                "蓝牙开着，还没有配对过的设备")
-            else ToolResult(true, "蓝牙开着，已配对 " + bonded.size +
-                " 个设备：\n" + bonded.joinToString("\n") { d ->
-                    "- " + runCatching { d.name }.getOrDefault("未知设备") +
-                        "（" + d.address + "）"
-                } + "\n连接状态以系统蓝牙页为准，耳机没声先看它在不在列表里")
+                org.json.JSONObject(text.trim()).optString("text")
+            }.getOrDefault(text)
+        } else text
+        return when (val intent = BluetoothLogic.parseIntent(inner)) {
+            BtIntent.Scan -> BluetoothHub.scan(ctx)
+                .let { ToolResult(it.ok, it.text) }
+            is BtIntent.Connect -> BluetoothHub.connect(ctx, intent.target)
+                .let { ToolResult(it.ok, it.text) }
+            BtIntent.ListBonded -> BluetoothHub.bondedDevices(ctx)
+                .let { ToolResult(it.ok, it.text) }
+            BtIntent.Status -> BluetoothHub.statusText(ctx)
+                .let { ToolResult(it.ok, it.text) }
+            BtIntent.None -> ToolResult(false,
+                "没听清蓝牙要办什么，未执行。例：「扫蓝牙」" +
+                    "「连接蓝牙耳机」「蓝牙配对了哪些」")
         }
     }
 }
+
+private fun bluetoothTool(): Tool = BluetoothTool()
 
 /* ================= 交互式终端会话 ================= */
 
@@ -889,7 +903,7 @@ object Ap1DeviceTools {
             listOf(systemSettingTool()),
             "AP1系统设置白名单：息屏/字体/旋转"),
         ap1Pack("ap1_bluetooth", "蓝牙管理", listOf(bluetoothTool()),
-            "AP1蓝牙：配对列表与状态"),
+            "AP1蓝牙：扫描附近设备/连接耳机/配对列表与状态"),
         ap1Pack("ap1_terminal_session", "终端会话",
             listOf(terminalSessionTool()),
             "AP1交互式终端：长驻会话保留目录与变量"),

@@ -36,7 +36,11 @@ data class Msg(val role: String, val text: String,
     val at: Long = 0L, val trace: String = "",
     // 结构化附件记录（名称/类型/大小/来源/引用，本体不进历史）；
     // 旧记录没有时从正文标记迁移，见 Attachments.kt
-    val attachments: List<MsgAttachment> = emptyList())
+    val attachments: List<MsgAttachment> = emptyList(),
+    // 消息变体：同一回复多版，正文恒等于当前选中版，
+    // 见 MessageVariants.kt；老数据为空=单版
+    val variants: List<MsgVariant> = emptyList(),
+    val variantIndex: Int = 0)
 
 /** 过程记录封顶：步数和字数都有限，免得长任务把历史撑爆。 */
 const val MAX_TRACE_CHARS = 6_000
@@ -485,7 +489,7 @@ internal fun planSecretRestore(
 
 private val VALID_ROLES = setOf("user", "assistant", "system")
 private const val MAX_HISTORY_MSGS = 1000
-private const val MAX_MSG_CHARS = 20_000
+internal const val MAX_MSG_CHARS = 20_000
 private const val MAX_HISTORY_CHARS = 900_000
 private const val MAX_WORK_PAGES = 20
 private const val MAX_CHAT_PAGES = 50
@@ -533,13 +537,18 @@ private fun cleanMsgs(list: List<Msg>): List<Msg> {
         .map { it.copy(text = capText(it.text, MAX_MSG_CHARS),
                 at = it.at.coerceAtLeast(0L),
                 trace = it.trace.take(MAX_TRACE_CHARS),
-                attachments = sanitizeAttachments(it.attachments)) }
+                attachments = sanitizeAttachments(it.attachments),
+                variants = sanitizeVariants(it.variants),
+                variantIndex = it.currentVariantIndex()) }
+        .map { it.alignVariant() }
     // 过程记录也占存盘体积，一并计入封顶，免得 500 条×6000 字撑爆存储
     var total = cleaned.sumOf { it.text.length + it.trace.length +
+        it.variants.sumOf { v -> v.text.length + v.trace.length } +
         it.attachments.sumOf { a -> a.name.length + a.ref.length + 40 } }
     var start = 0
     while (start < cleaned.size - 1 && total > MAX_HISTORY_CHARS) {
         total -= cleaned[start].text.length + cleaned[start].trace.length +
+            cleaned[start].variants.sumOf { v -> v.text.length + v.trace.length } +
             cleaned[start].attachments.sumOf {
                 a -> a.name.length + a.ref.length + 40 }
         start++
@@ -564,6 +573,9 @@ private fun msgsToJson(list: List<Msg>): JSONArray {
                     .put("k", att.kind))
             }
             o.put("att", arr)
+        }
+        variantsToJson(it)?.let { arr ->
+            o.put("var", arr).put("vi", it.currentVariantIndex())
         }
         a.put(o)
     }
@@ -602,10 +614,12 @@ private fun msgFromJson(o: JSONObject): Msg? {
     val role = o.opt("r") as? String ?: return null
     val text = o.opt("t") as? String ?: return null
     if (role !in VALID_ROLES || text.isBlank()) return null
+    val (vars, vi) = variantsFromJson(o)
     return Msg(role, text,
         at = o.optLong("at", 0L).coerceAtLeast(0L),
         trace = (o.opt("tr") as? String)?.take(MAX_TRACE_CHARS) ?: "",
-        attachments = attachmentsFromJson(o, text))
+        attachments = attachmentsFromJson(o, text),
+        variants = vars, variantIndex = vi).alignVariant()
 }
 
 /** API 密钥用 Android Keystore（系统保险柜）AES-GCM 加密存放，从第一天就不明文。 */

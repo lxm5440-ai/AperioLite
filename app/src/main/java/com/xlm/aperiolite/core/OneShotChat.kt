@@ -188,7 +188,7 @@ object OneShotChat {
                     nativeText.ifBlank {
                         throw OneShotException(nativeError
                             .takeIf { it.isNotBlank() }
-                            ?: "模型没返回内容，换个说法或检查模型配置")
+                            ?: "模型没返回内容，稍后再试，或检查模型配置")
                     }
                 } else {
                     val message = runCatching {
@@ -207,7 +207,7 @@ object OneShotChat {
                     }
                     content.ifBlank {
                         throw OneShotException(
-                            "模型没返回内容，换个说法或检查模型配置")
+                            "模型没返回内容，稍后再试，或检查模型配置")
                     }
                 }
             }

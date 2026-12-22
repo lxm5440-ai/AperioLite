@@ -39,9 +39,52 @@ import android.widget.TextView
 import android.widget.Toast
 import androidx.activity.ComponentActivity
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color as ComposeColor
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import androidx.compose.ui.platform.ComposeView
+import com.xlm.aperiolite.browser.BrowserHistory
+import com.xlm.aperiolite.browser.BrowserStateCodec
+import com.xlm.aperiolite.browser.BrowserTab
+import com.xlm.aperiolite.browser.TabManager
+import com.xlm.aperiolite.browser.HistoryEntry
+import com.xlm.aperiolite.browser.tabDisplayTitle
 import com.xlm.aperiolite.core.BrowserAutomation
 import org.json.JSONObject
 import java.net.URLEncoder
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
 
 /**
  * 通用内置浏览器：独立进程 + 自己的 WebView 数据目录，登录不串。
@@ -117,6 +160,20 @@ abstract class BaseBrowserActivity : ComponentActivity() {
             automationHandler.postDelayed(this, 500)
         }
     }
+    // 多标签/历史（单 WebView 切标签重载，活上限逻辑在
+    // TabManager；状态存现有 prefs，重启恢复标签与历史）
+    private var tabManager = TabManager()
+    private var browserHistory = BrowserHistory()
+    private var tabStateVersion by mutableStateOf(0)
+    private fun saveBrowserState() {
+        prefs.edit().putString(KEY_BROWSER_STATE,
+            BrowserStateCodec.encode(tabManager, browserHistory))
+            .apply()
+        tabStateVersion++
+    }
+    private fun loadTabUrl(url: String) {
+        web?.loadUrl(if (url.startsWith("http")) url else homeUrl)
+    }
     private var addressBar: EditText? = null
     private var progressBar: ProgressBar? = null
     private var backBtn: TextView? = null
@@ -141,11 +198,21 @@ abstract class BaseBrowserActivity : ComponentActivity() {
         // 两个浏览器进程各用各的目录，登录状态才真正分开
         runCatching { WebView.setDataDirectorySuffix(dataSuffix) }
         title = titleText
+        val decoded = BrowserStateCodec.decode(
+            prefs.getString(KEY_BROWSER_STATE, null))
+        tabManager = decoded.first
+        browserHistory = decoded.second
+        if (tabManager.tabs().isEmpty())
+            tabManager.newTab(homeUrl)
         setContentView(buildUi())
         // 回到上次停留的页面；没记录（第一次）打开主页
+        val cur = tabManager.currentTab()?.url.orEmpty()
         val last = prefs.getString(KEY_LAST_URL, "").orEmpty()
-        val restore = last.startsWith("http")
-        web?.loadUrl(if (restore) last else homeUrl)
+        web?.loadUrl(when {
+            cur.startsWith("http") -> cur
+            last.startsWith("http") -> last
+            else -> homeUrl
+        })
         if (automationEnabled) {
             captureAutomationIntent(intent)
             BrowserAutomation.cleanup(this)
@@ -240,6 +307,37 @@ abstract class BaseBrowserActivity : ComponentActivity() {
         bar.addView(navButton("⌂") { web?.loadUrl(homeUrl) })
         bar.addView(navButton("⋯") { showMenu() })
         bar.addView(navButton("✕") { finish() })
+        val strip = ComposeView(this).apply {
+            setContent {
+                @Suppress("UNUSED_EXPRESSION") tabStateVersion
+                BrowserTabStrip(
+                    tabs = tabManager.tabs(),
+                    currentId = tabManager.currentTab()?.id,
+                    onSelect = { id ->
+                        tabManager.switchTo(id)?.let {
+                            loadTabUrl(it.tab.url)
+                            saveBrowserState()
+                        }
+                    },
+                    onClose = { id ->
+                        val out = tabManager.closeTab(id)
+                        if (out?.newCurrentId == null) {
+                            tabManager.newTab(homeUrl)
+                            loadTabUrl(homeUrl)
+                        } else {
+                            tabManager.currentTab()?.let {
+                                loadTabUrl(it.url) }
+                        }
+                        saveBrowserState()
+                    },
+                    onNewTab = {
+                        tabManager.newTab(homeUrl)
+                        loadTabUrl(homeUrl)
+                        saveBrowserState()
+                    })
+            }
+        }
+        root.addView(strip)
         root.addView(bar)
 
         val progress = ProgressBar(
@@ -340,6 +438,12 @@ abstract class BaseBrowserActivity : ComponentActivity() {
             if (!url.isNullOrEmpty()) {
                 addressBar?.setText(url)
                 prefs.edit().putString(KEY_LAST_URL, url).apply()
+                tabManager.currentTab()?.let { t ->
+                    tabManager.updatePage(t.id,
+                        view?.title.orEmpty(), url)
+                }
+                browserHistory.record(url, view?.title.orEmpty())
+                saveBrowserState()
             }
             // 登录 Cookie 立刻落盘，杀进程/重启也不丢
             CookieManager.getInstance().flush()
@@ -440,28 +544,59 @@ abstract class BaseBrowserActivity : ComponentActivity() {
     }
 
     private fun showMenu() {
-        val items = arrayOf("复制当前链接", "用系统浏览器打开", "清除登录与缓存")
+        val items = arrayOf("浏览历史", "复制当前链接",
+            "用系统浏览器打开", "清除登录与缓存")
         AlertDialog.Builder(this)
             .setTitle(titleText)
             .setItems(items) { _, which ->
                 when (which) {
-                    0 -> {
+                    0 -> showHistory()
+                    1 -> {
                         val url = web?.url.orEmpty()
                         val cm = getSystemService(
                             Context.CLIPBOARD_SERVICE) as? ClipboardManager
                         cm?.setPrimaryClip(ClipData.newPlainText("链接", url))
                         toast("链接已复制")
                     }
-                    1 -> {
+                    2 -> {
                         val url = web?.url.orEmpty()
                         val ok = url.isNotEmpty() && runCatching {
                             startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)))
                         }.isSuccess
                         if (!ok) toast("打不开系统浏览器")
                     }
-                    2 -> confirmClear()
+                    3 -> confirmClear()
                 }
             }
+            .show()
+    }
+
+    /** 浏览历史：点条目在当前标签打开，可清除。 */
+    private fun showHistory() {
+        val view = ComposeView(this).apply {
+            setContent {
+                @Suppress("UNUSED_EXPRESSION") tabStateVersion
+                BrowserHistoryList(
+                    entries = browserHistory.entries(),
+                    onOpen = { e ->
+                        tabManager.currentTab()?.let { t ->
+                            tabManager.updatePage(t.id,
+                                e.title, e.url)
+                        }
+                        loadTabUrl(e.url)
+                        saveBrowserState()
+                    },
+                    onClear = {
+                        browserHistory.clear()
+                        saveBrowserState()
+                        toast("浏览历史已清除")
+                    })
+            }
+        }
+        AlertDialog.Builder(this)
+            .setTitle("浏览历史")
+            .setView(view)
+            .setNegativeButton("关闭", null)
             .show()
     }
 
@@ -478,7 +613,9 @@ abstract class BaseBrowserActivity : ComponentActivity() {
                     clearHistory()
                     clearFormData()
                 }
+                browserHistory.clear()
                 prefs.edit().remove(KEY_LAST_URL).apply()
+                saveBrowserState()
                 // 等 Cookie 真清完再回主页，不读到旧登录态假装清了
                 CookieManager.getInstance().removeAllCookies {
                     CookieManager.getInstance().flush()
@@ -853,5 +990,184 @@ abstract class BaseBrowserActivity : ComponentActivity() {
 
     companion object {
         private const val KEY_LAST_URL = "last_url"
+        private const val KEY_BROWSER_STATE = "browser_state"
+    }
+}
+
+// ---------- 多标签/历史 Compose 组件（逻辑在 browser/TabManager.kt） ----------
+
+/**
+ * 标签条 + 历史列表：已接进
+ * BaseBrowserActivity。未接线原因：现有浏览器是传统 View 单
+ * WebView，自动化/下载/文件选择/渲染进程崩溃重建/onPause/
+ * onDestroy 全绑在单个 `web` 字段上；真多标签要改成每标签一个
+ * WebView 的池（活上限 5、回收销毁、自动化只认当前标签、
+ * 崩溃只重建当前标签），攒批阶段没构建没真机验，贸然改
+ * buildUi/onDestroy 容易把能用的浏览器改崩。接线时宿主需要：
+ * 1) buildUi 顶部加 ComposeView 放 [BrowserTabStrip]，状态来自
+ *    TabManager.tabs()/currentId，回调分别接 switchTo/closeTab/
+ *    newTab，recycledIds 里的 WebView 立刻销毁；
+ * 2) 每标签 WebView 按现有 buildUi 里那套 WebSettings 创建
+ *    （JS 开、allowFileAccess=false 等，见 TabManager.kt 头注，
+ *    不放宽），只显示当前标签的，其余 GONE；
+ * 3) onPageFinished 时 updatePage + BrowserHistory.record，
+ *    onReceivedTitle 时 updateTitle；状态用 BrowserStateCodec
+ *    存进现有 prefs，打开时 decode 恢复；
+ * 4) 菜单加「浏览历史」入口弹 [BrowserHistoryList]，点条目在
+ *    当前标签打开；「清除登录与缓存」时一并 history.clear()。
+ * 组件本身无状态（历史搜索词除外），截图测试可直接渲染。
+ */
+
+/** 标签条：横向可滑，标题截断，当前标签高亮，每标签可关，
+ *  末尾「＋」新建。只剩一个标签时也显示关闭钮，关掉最后一个
+ *  后怎么办（关浏览器/开主页）由宿主决定。 */
+@Composable
+fun BrowserTabStrip(
+    tabs: List<BrowserTab>,
+    currentId: Long?,
+    onSelect: (Long) -> Unit,
+    onClose: (Long) -> Unit,
+    onNewTab: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val ink = ComposeColor(0xFF243447)
+    val sub = ComposeColor(0xFF6E8298)
+    val accent = ComposeColor(0xFF2F7FD6)
+    Row(
+        modifier.fillMaxWidth()
+            .background(ComposeColor(0xFFEEF6FF))
+            .horizontalScroll(rememberScrollState())
+            .padding(horizontal = 6.dp, vertical = 5.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(6.dp)
+    ) {
+        for (tab in tabs) {
+            val selected = tab.id == currentId
+            Row(
+                Modifier.clip(RoundedCornerShape(14.dp))
+                    .background(
+                        if (selected) ComposeColor.White
+                        else ComposeColor(0xFFDCECFB))
+                    .border(
+                        1.dp,
+                        if (selected) accent
+                        else ComposeColor(0xFFBEDCF8),
+                        RoundedCornerShape(14.dp))
+                    .clickable { onSelect(tab.id) }
+                    .padding(start = 10.dp, end = 4.dp,
+                        top = 5.dp, bottom = 5.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    tabDisplayTitle(tab),
+                    fontSize = 13.sp,
+                    color = if (selected) ink else sub,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.widthIn(max = 110.dp))
+                Box(
+                    Modifier.size(22.dp)
+                        .clip(RoundedCornerShape(11.dp))
+                        .clickable { onClose(tab.id) },
+                    contentAlignment = Alignment.Center
+                ) {
+                    Text("✕", fontSize = 11.sp, color = sub)
+                }
+            }
+        }
+        Box(
+            Modifier.size(30.dp)
+                .clip(RoundedCornerShape(15.dp))
+                .background(ComposeColor.White)
+                .border(1.dp, ComposeColor(0xFFBEDCF8),
+                    RoundedCornerShape(15.dp))
+                .clickable { onNewTab() },
+            contentAlignment = Alignment.Center
+        ) {
+            Text("＋", fontSize = 16.sp, color = accent)
+        }
+    }
+}
+
+/** 历史列表：顶部搜索框（按标题/网址过滤，规则与
+ *  BrowserHistory.search 一致），条目最新在前由宿主传入顺序
+ *  保证；点条目回调 onOpen，底部「清除历史」回调 onClear
+ *  （确认弹窗由宿主负责，组件不自作主张删）。 */
+@Composable
+fun BrowserHistoryList(
+    entries: List<HistoryEntry>,
+    onOpen: (HistoryEntry) -> Unit,
+    onClear: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val ink = ComposeColor(0xFF243447)
+    val sub = ComposeColor(0xFF6E8298)
+    val accent = ComposeColor(0xFF2F7FD6)
+    var query by remember { mutableStateOf("") }
+    val shown = remember(entries, query) {
+        val q = query.trim()
+        if (q.isEmpty()) entries else entries.filter {
+            it.title.contains(q, ignoreCase = true) ||
+                it.url.contains(q, ignoreCase = true)
+        }
+    }
+    val timeFormat = remember {
+        SimpleDateFormat("MM-dd HH:mm", Locale.CHINA)
+    }
+    Column(modifier.fillMaxWidth().padding(14.dp)) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Text("浏览历史", fontSize = 17.sp, color = ink,
+                modifier = Modifier.weight(1f))
+            if (entries.isNotEmpty()) {
+                Text("清除历史", fontSize = 14.sp, color = accent,
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(10.dp))
+                        .clickable { onClear() }
+                        .padding(horizontal = 8.dp, vertical = 4.dp))
+            }
+        }
+        Spacer(Modifier.height(10.dp))
+        OutlinedTextField(
+            value = query,
+            onValueChange = { query = it },
+            placeholder = { Text("搜标题或网址", fontSize = 14.sp) },
+            singleLine = true,
+            modifier = Modifier.fillMaxWidth())
+        Spacer(Modifier.height(8.dp))
+        if (shown.isEmpty()) {
+            Text(
+                if (entries.isEmpty()) "还没有浏览记录"
+                else "没搜到，换个词试试",
+                fontSize = 14.sp, color = sub,
+                modifier = Modifier.padding(vertical = 18.dp))
+        } else {
+            Column(
+                Modifier.heightIn(max = 420.dp)
+                    .verticalScroll(rememberScrollState())
+            ) {
+                for (entry in shown) {
+                    Column(
+                        Modifier.fillMaxWidth()
+                            .clip(RoundedCornerShape(10.dp))
+                            .clickable { onOpen(entry) }
+                            .padding(horizontal = 8.dp, vertical = 7.dp)
+                    ) {
+                        Text(entry.displayTitle, fontSize = 15.sp,
+                            color = ink, maxLines = 1,
+                            overflow = TextOverflow.Ellipsis)
+                        Row {
+                            Text(entry.url, fontSize = 12.sp,
+                                color = sub, maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f))
+                            Spacer(Modifier.width(8.dp))
+                            Text(
+                                timeFormat.format(Date(entry.visitedAt)),
+                                fontSize = 12.sp, color = sub)
+                        }
+                    }
+                }
+            }
+        }
     }
 }

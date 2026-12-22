@@ -613,7 +613,7 @@ object MediaGen {
         if (tmp.length() == 0L || bounds.outWidth <= 0 ||
             bounds.outHeight <= 0) {
             Outcome(false,
-                "生成内容不是有效图片（解不开），未保存；换个说法再试")
+                "生成内容不是有效图片（解不开），未保存；稍后再试一次")
         } else {
         val ext = when (bounds.outMimeType?.lowercase()) {
             "image/jpeg" -> "jpg"
@@ -733,7 +733,7 @@ object MediaGen {
                 block != "BLOCK_REASON_UNSPECIFIED") {
                 return Outcome(false,
                     "生成失败：Gemini 拦截了这次请求（" + block +
-                        "），换个说法再试，未生成")
+                        "），稍后再试一次，未生成")
             }
             val parts = json.optJSONArray("candidates")
                 ?.optJSONObject(0)?.optJSONObject("content")

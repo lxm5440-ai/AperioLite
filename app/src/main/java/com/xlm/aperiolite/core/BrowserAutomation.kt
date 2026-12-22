@@ -553,7 +553,7 @@ object BrowserAutomation {
           var pool=exact.length?exact:fields.filter(function(f){
             return hintOf(f).indexOf(wantField)>=0;});
           if(!pool.length)return fail('页面上没找到「'+wantField+
-            '」这个输入框，看快照里的输入框清单换个说法或用选择器');
+            '」这个输入框，看快照里的输入框清单或直接点那个输入框');
           if(pool.length>1)return fail('页面上有 '+pool.length+
             ' 个输入框都带「'+wantField+'」（'+
             pool.slice(0,5).map(function(f){return hintOf(f);}).join(' / ')+

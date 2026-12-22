@@ -405,9 +405,9 @@ object GeminiNative {
                 calls.isEmpty() ->
                 "Gemini 接口错误：" + apiError.take(200)
             block.isNotBlank() && block != "BLOCK_REASON_UNSPECIFIED" ->
-                "Gemini 拦截了这次请求（$block），换个说法再试"
+                "Gemini 拦截了这次请求（$block），稍后再试一次"
             safetyFinish && outText.isEmpty() && calls.isEmpty() ->
-                "Gemini 拦截了这次回复（$finish），换个说法再试"
+                "Gemini 拦截了这次回复（$finish），稍后再试一次"
             finish == "MAX_TOKENS" && calls.isNotEmpty() -> {
                 // 工具调用被截断：参数可能不完整，绝不执行半截调用
                 outCalls = emptyList()
@@ -418,7 +418,7 @@ object GeminiNative {
                 "FINISH_REASON_UNSPECIFIED") &&
                 outText.isEmpty() && calls.isEmpty() &&
                 candidate != null ->
-                "Gemini 这次没生成回复（$finish），换个说法再试"
+                "Gemini 这次没生成回复（$finish），稍后再试一次"
             else -> ""
         }
         // 有正文但被截断/拦截收尾：正文保留并明说不完整，

@@ -66,9 +66,11 @@ fun historyForModel(list: List<Msg>, maxMsgs: Int = 400, maxChars: Int = 120_000
         if (m.role == "assistant")
             m.copy(text = compactToolHistory(
                 FakeToolCallGuard.sanitizeAssistantHistory(noMarker)),
-                at = 0L, trace = "", attachments = emptyList())
+                at = 0L, trace = "", attachments = emptyList(),
+                variants = emptyList(), variantIndex = 0)
         else m.copy(text = noMarker, at = 0L, trace = "",
-            attachments = emptyList())
+            attachments = emptyList(),
+            variants = emptyList(), variantIndex = 0)
     }.filter { it.text.isNotBlank() }
     // 同角色连发合并成一条（工具结果+回复、连发几句都常见）
     val merged = mutableListOf<Msg>()

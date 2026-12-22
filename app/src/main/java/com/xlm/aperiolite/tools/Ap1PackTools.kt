@@ -297,8 +297,8 @@ internal val PLAN_READONLY_TOOLS = setOf(
     "recent_notifications", "github_query", "dns_lookup", "public_ip",
     "net_speed", "wifi_info", "device_info", "app_usage", "sensor_read",
     "clipboard_read", "action_timing", "check_app", "calculator",
-    "nearby_poi", "train_12306", "self_manage", "bluetooth_devices",
-    "bluetooth_manage"
+    "nearby_poi", "train_12306", "self_manage", "bluetooth_devices"
+    // bluetooth_manage 已含扫描/连接动作，不再算计划模式只读
 )
 
 /** screen 能点击/返回/开虚拟屏，只放行纯读屏说法。 */
@@ -2233,7 +2233,7 @@ private fun searchSourcesTool() = Ap1Tool(
                                     "\n" + clean(m.groupValues[1])
                             }.toList()
                         if (items.isEmpty()) ToolResult(false,
-                            "DuckDuckGo没搜到「$q」，换个说法或用普通搜索")
+                            "DuckDuckGo没搜到「$q」，已换普通搜索再试")
                         else ToolResult(true,
                             "DuckDuckGo搜「$q」：\n" +
                                 items.joinToString("\n\n"))

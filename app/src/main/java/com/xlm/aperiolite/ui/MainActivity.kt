@@ -982,7 +982,7 @@ class MainActivity : ComponentActivity() {
             }
         }
         // 代码插件编辑器（侧边栏→脚本与包）：导入/粘贴/模板都先进编辑器，
-        // 看过代码点保存才添加，默认不自动执行、不自动启用
+        // 点保存才添加、不自动执行；顶部开关决定保存后是否启用
         var pluginToDelete by mutableStateOf<PluginManifest?>(null)
         // 包管理精简：低频包默认收起隐藏，展开才显示
         var showHiddenPacks by mutableStateOf(false)
@@ -995,6 +995,10 @@ class MainActivity : ComponentActivity() {
         var scriptCode by mutableStateOf("")
         var scriptTestResult by mutableStateOf("")
         var scriptBusy by mutableStateOf(false)
+        // 导入长代码默认折叠，顶部开关决定保存后是否立刻启用，
+        // 不用滑完整份代码找底部保存（2026-12-22 真机反馈）
+        var scriptCodeExpanded by mutableStateOf(false)
+        var scriptEnableOnSave by mutableStateOf(false)
         var callActive by mutableStateOf(false)
         var callStatus by mutableStateOf("")
         var callGen by mutableStateOf(0)
@@ -1465,7 +1469,8 @@ class MainActivity : ComponentActivity() {
             return outcome.message()
         }
 
-        fun openScriptEditor(cp: CodePlugin?) {
+        fun openScriptEditor(cp: CodePlugin?,
+                             enableOnSave: Boolean? = null) {
             scriptDraftId = cp?.id ?: ""
             scriptName = cp?.name ?: ""
             scriptVersion = cp?.version ?: "1.0.0"
@@ -1474,6 +1479,12 @@ class MainActivity : ComponentActivity() {
             scriptMatch = cp?.matchWords?.joinToString("，") ?: ""
             scriptCode = cp?.code ?: ""
             scriptTestResult = ""
+            // 新建/粘贴/模板直接展开方便填；导入和已装的长代码
+            // 默认折叠只露摘要，短代码照常展开
+            scriptCodeExpanded = cp == null || scriptCode.length <= 1200
+            scriptEnableOnSave = enableOnSave
+                ?: (cp != null && cp.id.isNotEmpty() &&
+                    PluginRegistry.isEnabled(cp.id))
         }
 
         fun draftCodePlugin(): CodePlugin = CodePlugin(
@@ -1517,8 +1528,13 @@ class MainActivity : ComponentActivity() {
                     BuiltinPlugins.saveCodePlugins(store,
                         BuiltinPlugins.codePlugins(store)
                             .map { if (it.id == draft.id) draft else it })
-                    PluginRegistry.setEnabled(draft.id, wasEnabled)
-                    notice = "已保存代码插件「" + draft.name + "」"
+                    PluginRegistry.setEnabled(draft.id,
+                        scriptEnableOnSave)
+                    store.setPluginDisabled(draft.id,
+                        !scriptEnableOnSave)
+                    notice = "已保存代码插件「" + draft.name + "」" +
+                        if (scriptEnableOnSave) "，已启用"
+                        else "，未启用"
                 } else if (BuiltinPlugins.codePlugins(store).size >= 50) {
                     notice = "代码插件已满 50 个，先删一个再添加，未添加"
                     return@validate
@@ -1528,12 +1544,16 @@ class MainActivity : ComponentActivity() {
                     if (!r.ok) { notice = r.text; return@validate }
                     BuiltinPlugins.saveCodePlugins(store,
                         BuiltinPlugins.codePlugins(store) + draft)
-                    // 导入/新建默认不启用，用户看过代码自己打开开关
-                    PluginRegistry.setEnabled(draft.id, false)
-                    store.setPluginDisabled(draft.id, true)
+                    // 启用与否由编辑器顶部开关决定：导入时默认打开，
+                    // 用户保存前可关；不再保存后还要去列表里找开关
+                    PluginRegistry.setEnabled(draft.id,
+                        scriptEnableOnSave)
+                    store.setPluginDisabled(draft.id,
+                        !scriptEnableOnSave)
                     store.setPluginRemoved(draft.id, false)
-                    notice = "已添加代码插件「" + draft.name +
-                        "」，默认未启用，打开开关后可用"
+                    notice = "已添加代码插件「" + draft.name + "」" +
+                        if (scriptEnableOnSave) "，已启用，可以用了"
+                        else "，未启用，打开开关后可用"
                 }
                 scriptDraftId = null
                 CapabilityScanner.invalidate(); capabilityTick++
@@ -3985,14 +4005,28 @@ class MainActivity : ComponentActivity() {
             // 追问但直达重试不了时给模型的承接提示（内部，
             // 不上屏）：先解释卡点再办，不查同名应用
             val followUpHint = if (followUpText != null &&
-                followUpTool == null)
-                "用户这句是追问上一件没办成的事（上一条：" +
-                    followUpText.take(120) +
-                    "）。承接上文：先通俗说明卡在哪，再用正确" +
-                    "工具重试办成；不要把追问当新指令去查同名" +
-                    "应用，不要列能力清单，不要教用户换说法，" +
-                    "内部排查过程不要写给用户看。"
-            else ""
+                followUpTool == null) {
+                com.xlm.aperiolite.core.GuardArbitrator.logRoute(
+                    com.xlm.aperiolite.core.GuardRoute
+                        .FOLLOW_UP_CONTEXT, "追问承接注入模型")
+                when (val r = com.xlm.aperiolite.core
+                    .FollowUpResolver.resolve(text,
+                        com.xlm.aperiolite.core.LastTurnSummary(
+                            userText = followUpText,
+                            assistantText =
+                                lastAssistantText.orEmpty(),
+                            lastErrorReason =
+                                lastAssistantText?.take(160)))) {
+                    is com.xlm.aperiolite.core.FollowUpResolver
+                        .Resolution.ModelPrompt -> r.prompt
+                    is com.xlm.aperiolite.core.FollowUpResolver
+                        .Resolution.DirectReply -> r.text
+                    else -> "用户这句是追问上一件没办成的事（上一条：" +
+                        followUpText.take(120) +
+                        "）。承接上文办成，不要查同名应用，" +
+                        "不要列能力清单，不要教用户换说法。"
+                }
+            } else ""
             val tool = routedTool ?: if (contextDelete != null)
                 tools.firstOrNull { it.nameEn == "delete_files" }
             else if (contextSave != null)
@@ -4076,8 +4110,8 @@ class MainActivity : ComponentActivity() {
                         // 追问重试仍同一失败不复读：升级说法
                         val shownText = if (!r.ok &&
                             followUpText != null)
-                            com.xlm.aperiolite.core.FollowUpLogic
-                                .escalateIfRepeated(
+                            com.xlm.aperiolite.core.FollowUpResolver
+                                .ensureNotRepeated(
                                     lastAssistantText, r.text)
                         else r.text
                         msgs = msgs + assistantMsg(
@@ -4273,7 +4307,7 @@ class MainActivity : ComponentActivity() {
                                 failedRetryMsgText = if (stopOnly)
                                     "模型只回了「已停止」，没正常回答，" +
                                         "点重试或换个模型"
-                                else "模型没返回内容，换个说法或检查模型配置"
+                                else "模型没返回内容，稍后再试，或检查模型配置"
                             }
                             // 真汇总原文为主体，模型解读分开标注，
                             // 模型翻案/改数字也盖不住真结果
@@ -4288,7 +4322,7 @@ class MainActivity : ComponentActivity() {
                                 stopOnly -> "模型只回了「已停止」，没正常" +
                                     "回答。点下面重试，或换个模型再发。"
                                 reply.isNotBlank() -> reply
-                                else -> "模型没返回内容，换个说法或检查模型配置"
+                                else -> "模型没返回内容，稍后再试，或检查模型配置"
                             }
                             msgs = msgs + assistantMsg(shown,
                                 when {
@@ -6046,14 +6080,17 @@ class MainActivity : ComponentActivity() {
                             val cp = outcome.plugin
                             if (cp == null) notice = outcome.error
                             else {
-                                openScriptEditor(cp.copy(id = ""))
+                                // 导入成功直接给顶部启用开关（默认开），
+                                // 代码折叠，点顶部保存即添加并启用
+                                openScriptEditor(cp.copy(id = ""),
+                                    enableOnSave = true)
                                 scriptDraftId = cp.id
                                 notice = "已读入「" + cp.name + "」· " +
                                     outcome.versionNote + " · " +
                                     (outcome.risk?.summary ?: "") +
                                     (if (outcome.warnings.isEmpty()) ""
                                      else "；" + outcome.warnings.joinToString("；")) +
-                                    "。看过代码点保存才添加，未自动运行"
+                                    "。点顶部保存即添加并启用，未自动运行"
                             }
                         }
                     }
@@ -9164,8 +9201,8 @@ class MainActivity : ComponentActivity() {
                                         color = SubInk, fontSize = 13.sp)
                                 }
                                 SectionCard("添加代码插件",
-                                    "真 JS 代码：exports.run(params, host) 返回结果；" +
-                                        "导入不自动运行，保存后默认未启用",
+                                    "导入插件文件就能用；" +
+                                        "导入后代码默认折叠，点顶部保存并启用",
                                     listOf(Color.White.copy(alpha = 0.92f), Color(0xFFCDEEDD))) {
                                     Button(
                                         onClick = {
@@ -9205,7 +9242,8 @@ class MainActivity : ComponentActivity() {
                                             modifier = Modifier.weight(1f).heightIn(min = 44.dp)
                                         , contentPadding = PaddingValues(horizontal = 8.dp, vertical = 6.dp)) { Text("导出全部插件", color = Ink) }
                                     }
-                                    Text("支持 .js 脚本、.json 代码包、.toolpkg 包" +
+                                    Text("插件包、代码包、脚本都能导入，" +
+                                        "下载时后缀被改了也按内容认；" +
                                         "旧版格式的插件包装不了会明说并给新版出路",
                                         color = SubInk, fontSize = 12.sp)
                                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -10531,11 +10569,10 @@ class MainActivity : ComponentActivity() {
             if (showShortcutAdd) {
                 Dialog(onDismissRequest = { showShortcutAdd = false }) {
                     Surface(shape = RoundedCornerShape(28.dp), color = Color.White,
-                        modifier = Modifier.widthIn(max = 560.dp)) {
-                        Column(
-                            Modifier.verticalScroll(rememberScrollState()).padding(22.dp),
-                            verticalArrangement = Arrangement.spacedBy(8.dp)
-                        ) {
+                        modifier = Modifier.fillMaxWidth()
+                            .widthIn(max = 560.dp)
+                            .heightIn(max = 820.dp)) {
+                        // 长列表只滚中间，保存/取消固定底部不用滑到底
                             // 快捷弹窗：表单
                             val shortcutForm: @Composable ColumnScope.() -> Unit = {
                             Text(if (shortcutEdit == null) "添加快捷" else "编辑快捷",
@@ -10750,9 +10787,10 @@ class MainActivity : ComponentActivity() {
                                 }
                             }
                             }
-                            shortcutForm()
-                            shortcutActions()
-                        }
+                            StickyFormColumn(
+                                footer = { shortcutActions() }) {
+                                shortcutForm()
+                            }
                     }
                 }
             }
@@ -10760,62 +10798,39 @@ class MainActivity : ComponentActivity() {
             // 代码插件编辑器
             val dialogScriptEditor: @Composable () -> Unit = {
 
-            // 代码插件编辑器：看代码、改代码、测试运行、保存
+            // 代码插件编辑器：顶部固定保存/启用开关，长代码默认折叠，
+            // 底部固定测试/取消/保存，不用滑完整份代码找保存
             if (scriptDraftId != null) {
-                Dialog(onDismissRequest = { if (!scriptBusy) scriptDraftId = null }) {
-                    Surface(shape = RoundedCornerShape(28.dp), color = Color.White,
-                        modifier = Modifier.widthIn(max = 640.dp)) {
-                        Column(
-                            Modifier.verticalScroll(rememberScrollState()).padding(22.dp),
-                            verticalArrangement = Arrangement.spacedBy(8.dp)
-                        ) {
-                            Text("代码插件", color = Ink, fontSize = 18.sp,
-                                fontWeight = FontWeight.Bold)
-                            Text("来源：" + scriptSource + " · 版本 " + scriptVersion +
-                                "。代码在本机 JS 引擎运行，聊天调用直接执行；" +
-                                "host 可用 log/now/openApp/setReminder/httpGet/readFile/writeFile，" +
-                                "删除/发送/付款/终端不提供。",
-                                color = SubInk, fontSize = 13.sp)
-                            OutlinedTextField(scriptName, { scriptName = it },
-                                label = { Text("插件名字") },
-                                modifier = Modifier.fillMaxWidth(),
-                                shape = RoundedCornerShape(16.dp))
-                            OutlinedTextField(scriptMatch, { scriptMatch = it },
-                                label = { Text("直达说法（多个用逗号分开，可空）") },
-                                modifier = Modifier.fillMaxWidth(),
-                                shape = RoundedCornerShape(16.dp))
-                            OutlinedTextField(scriptDesc, { scriptDesc = it },
-                                label = { Text("一句话说明（给模型看，可空）") },
-                                modifier = Modifier.fillMaxWidth(),
-                                shape = RoundedCornerShape(16.dp))
-                            OutlinedTextField(scriptCode, { scriptCode = it },
-                                label = { Text("JS 代码（exports.run 入口）") },
-                                modifier = Modifier.fillMaxWidth().heightIn(min = 220.dp),
-                                shape = RoundedCornerShape(16.dp))
-                            if (scriptTestResult.isNotEmpty()) {
-                                Text(scriptTestResult, color = Ink, fontSize = 13.sp)
-                            }
-                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                OutlinedButton(
-                                    onClick = { testScriptDraft() },
-                                    enabled = !scriptBusy,
-                                    shape = RoundedCornerShape(16.dp),
-                                    modifier = Modifier.weight(1f).heightIn(min = 44.dp)
-                                , contentPadding = PaddingValues(horizontal = 8.dp, vertical = 6.dp)) { Text("测试运行", color = Ink) }
-                                Button(
-                                    onClick = { saveScriptDraft() },
-                                    enabled = !scriptBusy,
-                                    colors = ButtonDefaults.buttonColors(
-                                        containerColor = Accent),
-                                    shape = RoundedCornerShape(16.dp),
-                                    modifier = Modifier.weight(1f).heightIn(min = 44.dp)
-                                , contentPadding = PaddingValues(horizontal = 8.dp, vertical = 6.dp)) { Text(if (scriptBusy) "处理中…" else "保存") }
-                            }
-                            Text("取消", color = SubInk, fontSize = 14.sp,
-                                modifier = Modifier.clickable {
-                                    if (!scriptBusy) scriptDraftId = null
-                                }.padding(vertical = 6.dp))
-                        }
+                Dialog(onDismissRequest = {
+                    if (!scriptBusy) scriptDraftId = null }) {
+                    Surface(shape = RoundedCornerShape(28.dp),
+                        color = Color.White,
+                        modifier = Modifier.fillMaxWidth()
+                            .widthIn(max = 640.dp)
+                            .heightIn(max = 820.dp)) {
+                        PluginEditorPanel(
+                            name = scriptName,
+                            source = scriptSource,
+                            version = scriptVersion,
+                            matchWords = scriptMatch,
+                            description = scriptDesc,
+                            code = scriptCode,
+                            codeExpanded = scriptCodeExpanded,
+                            enableOnSave = scriptEnableOnSave,
+                            busy = scriptBusy,
+                            testResult = scriptTestResult,
+                            onNameChange = { scriptName = it },
+                            onMatchWordsChange = { scriptMatch = it },
+                            onDescriptionChange = { scriptDesc = it },
+                            onCodeChange = { scriptCode = it },
+                            onCodeExpandedChange = {
+                                scriptCodeExpanded = it },
+                            onEnableOnSaveChange = {
+                                scriptEnableOnSave = it },
+                            onTest = { testScriptDraft() },
+                            onSave = { saveScriptDraft() },
+                            onCancel = {
+                                if (!scriptBusy) scriptDraftId = null })
                     }
                 }
             }
@@ -11460,12 +11475,10 @@ class MainActivity : ComponentActivity() {
                 Dialog(onDismissRequest = { draftPreset = null }) {
                     Surface(shape = RoundedCornerShape(28.dp),
                         color = Color(0xFFEAF4FF),
-                        modifier = Modifier.widthIn(max = 560.dp)) {
-                        Column(
-                            Modifier.verticalScroll(rememberScrollState())
-                                .padding(22.dp),
-                            verticalArrangement = Arrangement.spacedBy(9.dp)
-                        ) {
+                        modifier = Modifier.fillMaxWidth()
+                            .widthIn(max = 560.dp)
+                            .heightIn(max = 820.dp)) {
+                        // 长表单只滚中间，测试/保存固定底部不用滑到底
                             // 创建供应商：表单与高级设置
                             val providerCreateForm: @Composable ColumnScope.() -> Unit = {
                             Row(verticalAlignment = Alignment.CenterVertically) {
@@ -11754,9 +11767,10 @@ class MainActivity : ComponentActivity() {
                                 }
                             }
                             }
-                            providerCreateForm()
-                            providerCreateActions()
-                        }
+                            StickyFormColumn(
+                                footer = { providerCreateActions() }) {
+                                providerCreateForm()
+                            }
                     }
                 }
             }
@@ -12063,9 +12077,11 @@ class MainActivity : ComponentActivity() {
                                                                 val history =
                                                                     msgs.take(
                                                                         userIdx + 1)
-                                                                msgs = history
-                                                                store.saveHistory(
-                                                                    msgs)
+                                                                // 变体：旧版不删，
+                                                                // 新版回来追加成
+                                                                // 同一条的下一版
+                                                                val regenIdx = idx
+                                                                val regenOld = msg
                                                                 beginStreaming(
                                                                     "assistant")
                                                                 traceBegin(
@@ -12095,12 +12111,26 @@ class MainActivity : ComponentActivity() {
                                                                             replyBuf
                                                                                 .toString()
                                                                         clearStreaming()
-                                                                        msgs = msgs +
+                                                                        val fresh =
                                                                             assistantMsg(
                                                                                 reply.ifBlank {
                                                                                     "模型没返回内容，再试一次"
                                                                                 },
                                                                                 "重新生成完成")
+                                                                        msgs = if (
+                                                                            regenIdx in
+                                                                            msgs.indices)
+                                                                            msgs.mapIndexed {
+                                                                                i, mm ->
+                                                                                if (i ==
+                                                                                    regenIdx)
+                                                                                    regenOld
+                                                                                        .withVariantAppended(
+                                                                                            fresh.text,
+                                                                                            fresh.at,
+                                                                                            fresh.trace)
+                                                                                else mm }
+                                                                        else msgs + fresh
                                                                         busy = false
                                                                         store
                                                                             .saveHistory(
@@ -12109,14 +12139,14 @@ class MainActivity : ComponentActivity() {
                                                                     onErr = { err ->
                                                                         clearStreaming()
                                                                         busy = false
-                                                                        msgs = msgs +
-                                                                            assistantMsg(
-                                                                                err,
-                                                                                "重新生成失败：" +
-                                                                                    err.take(100))
-                                                                        store
-                                                                            .saveHistory(
-                                                                                msgs)
+                                                                        // 失败保留旧版，
+                                                                        // 不拿错误顶掉
+                                                                        notice =
+                                                                            "重新生成失败，旧版还在：" +
+                                                                            err.take(80)
+                                                                        traceFinish(
+                                                                            "重新生成失败：" +
+                                                                                err.take(100))
                                                                     },
                                                                     onToolCall =
                                                                         { calls ->
@@ -16952,7 +16982,17 @@ class MainActivity : ComponentActivity() {
                                         onClick = ::onTimelineClick,
                                         onLongPress = ::onTimelineLongPress,
                                         onOpenLink = ::onMarkdownLink,
-                                        onCopyCode = ::onMarkdownCopyCode)
+                                        onCopyCode = ::onMarkdownCopyCode,
+                                        onVariantStep = { gi2, d ->
+                                            if (gi2 in msgs.indices) {
+                                                msgs = msgs.mapIndexed {
+                                                    i, mm ->
+                                                    if (i == gi2)
+                                                        mm.stepVariant(d)
+                                                    else mm }
+                                                store.saveHistory(msgs)
+                                            }
+                                        })
                                 }
                                 if (streamingActive) {
                                     item(key = "streaming",
@@ -17807,7 +17847,9 @@ class MainActivity : ComponentActivity() {
         onClick: ((Int) -> Unit)? = null,
         onLongPress: ((Int) -> Unit)? = null,
         onOpenLink: ((String) -> Unit)? = null,
-        onCopyCode: ((String) -> Unit)? = null) {
+        onCopyCode: ((String) -> Unit)? = null,
+        // 消息变体切换：(下标, ±1)，无变体不显示切换条
+        onVariantStep: ((Int, Int) -> Unit)? = null) {
         val isUser = m.role == "user"
         val clickMod = if (onLongPress != null || onClick != null)
             Modifier.combinedClickable(
@@ -17981,6 +18023,15 @@ class MainActivity : ComponentActivity() {
                         Text(attachmentsSummary(m.attachments),
                             color = SubInk, fontSize = 12.sp,
                             lineHeight = 16.sp)
+                    }
+                    // 消息变体切换条：多版才显示，‹ 2/3 ›
+                    if (!isUser && m.variantCount() > 1 &&
+                        onVariantStep != null) {
+                        Spacer(Modifier.height(6.dp))
+                        MessageVariantBar(
+                            m.currentVariantIndex(),
+                            m.variantCount(), Accent, SubInk) { d ->
+                            onVariantStep(index, d) }
                     }
                     // 回复时间+详细步骤进度：运行时自动展开，
                     // 当前步/这步耗时/下一步/工具 i/n 都在气泡里；
@@ -18371,13 +18422,36 @@ class MainActivity : ComponentActivity() {
         // 双层路由第一层（第一批）：本地先筛候选再给模型，
         // 上限按这份配置的能力标签；没把握保留全量（见
         // ToolCandidateSelector），工作区重任务不收窄防漏工具
-        val toolsJsonPrepared by lazy {
+        // Top1 分层暴露：核心+上一轮锁定+关键词 Top12-20，
+        // 能力清单对模型隐藏，绝不回全量（重任务放宽到 20）；
+        // 模型说没工具/零动作时单轮扩召回一次再重试
+        var expandToolsOnce = false
+        var toolsJsonCache: org.json.JSONArray? = null
+        var toolsJsonExpandedCache: org.json.JSONArray? = null
+        fun toolsJsonPrepared(): org.json.JSONArray {
             val caps = chatProfile?.profile?.caps
                 ?: store.currentProfile().caps
             val limit = caps.effectiveMaxTools()
-            if (heavy || limit <= 0) toolsJson(tools)
-            else toolsJson(ToolCandidateSelector
-                .select(lastUserText, tools, limit).tools)
+            val base = toolsJsonCache ?: run {
+                val sel = com.xlm.aperiolite.core.ToolExposure
+                    .select(lastUserText, tools,
+                        com.xlm.aperiolite.core.RecentToolLock
+                            .locked(),
+                        if (heavy) 20 else limit)
+                toolsJson(sel.tools).also { toolsJsonCache = it }
+            }
+            if (!expandToolsOnce) return base
+            return toolsJsonExpandedCache ?: run {
+                val sel = com.xlm.aperiolite.core.ToolExposure
+                    .select(lastUserText, tools,
+                        com.xlm.aperiolite.core.RecentToolLock
+                            .locked(), 20)
+                val extra = com.xlm.aperiolite.core.ToolExposure
+                    .expandOnce(lastUserText, tools,
+                        sel.tools.map { it.nameEn }.toSet())
+                toolsJson(sel.tools + extra)
+                    .also { toolsJsonExpandedCache = it }
+            }
         }
         // 自动判断：支持/未知带工具，纯聊天不带；未知模型报错说不支持就自动关重试一次并记住。
         // 反过来 toolcall 这类必须带 tools、或接口不支持流式，也各重试一次，不来回循环。
@@ -18567,7 +18641,7 @@ class MainActivity : ComponentActivity() {
         while (thinkingKeys.hasNext()) {
             val k = thinkingKeys.next(); bodyObj.put(k, thinkingBody.opt(k))
         }
-        if (withTools) bodyObj.put("tools", toolsJsonPrepared)
+        if (withTools) bodyObj.put("tools", toolsJsonPrepared())
         val req = modelRequest(effBase, effKey, bodyObj)
         val call = httpClient.newCall(req)
         currentCall = call
@@ -18741,7 +18815,10 @@ class MainActivity : ComponentActivity() {
                                     onChunk(local); onDone()
                                 }
                             }
-                        } else attempt(
+                        } else {
+                            // 单轮扩召回：先扩工具再带纠正令重试
+                            expandToolsOnce = true
+                            attempt(
                             withTools || imageDataUri.isEmpty(),
                             withThinking, stream,
                             toolsRetryDone = toolsRetryDone,
@@ -18750,6 +18827,7 @@ class MainActivity : ComponentActivity() {
                             zeroRetryDone = zeroRetryDone,
                             refusalRetryDone = true,
                             correctiveHint = RefusalGuard.retryHint)
+                        }
                         return
                     }
                     runOnUiThread {
@@ -18790,7 +18868,7 @@ class MainActivity : ComponentActivity() {
                             content.isBlank() -> onErr(
                                 nativeParsed?.error?.takeIf {
                                     it.isNotBlank()
-                                } ?: "模型没返回内容，换个说法或检查模型配置")
+                                } ?: "模型没返回内容，稍后再试，或检查模型配置")
                             zeroVerdict ==
                                 ZeroActionGuard.Verdict.HANDOFF ->
                                 onChunk(ZeroActionGuard.handoffText(
@@ -19160,6 +19238,7 @@ class MainActivity : ComponentActivity() {
                         refusalVerdict = RefusalGuard.Verdict.HANDOFF
                     } else if (!emittedChunk) {
                         pendingChunk.setLength(0)
+                        expandToolsOnce = true
                         attempt(withTools || imageDataUri.isEmpty(),
                             withThinking, stream,
                             toolsRetryDone = toolsRetryDone,

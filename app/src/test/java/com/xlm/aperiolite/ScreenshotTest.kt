@@ -10,7 +10,11 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -19,14 +23,20 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.github.takahirom.roborazzi.RoborazziOptions
 import com.github.takahirom.roborazzi.captureRoboImage
+import com.xlm.aperiolite.browser.BrowserTab
+import com.xlm.aperiolite.browser.HistoryEntry
 import com.xlm.aperiolite.data.ModelCapabilities
+import com.xlm.aperiolite.ui.BrowserHistoryList
+import com.xlm.aperiolite.ui.BrowserTabStrip
 import com.xlm.aperiolite.ui.CapabilityChips
 import com.xlm.aperiolite.ui.CompactSwitch
 import com.xlm.aperiolite.ui.ContextRing
 import com.xlm.aperiolite.ui.DeviceSpaceIcon
 import com.xlm.aperiolite.ui.DeviceStatusLine
 import com.xlm.aperiolite.ui.MarkdownText
+import com.xlm.aperiolite.ui.MessageVariantBar
 import com.xlm.aperiolite.ui.NavBadge
+import com.xlm.aperiolite.ui.PluginEditorPanel
 import com.xlm.aperiolite.ui.StepProgressBlock
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -140,6 +150,87 @@ class ScreenshotTest {
                     fontSize = 14.sp, color = Color(0xFF2F7FD6))
                 Text("已启用脚本/包工具若干个，和核心工具一样直接执行。",
                     fontSize = 13.sp, color = Color(0xFF5A6B7D))
+            }
+        }
+    }
+
+    @Test
+    fun pluginEditorImport() {
+        // 导入长代码：顶部保存/启用开关固定，代码默认折叠，
+        // 底部测试/取消/保存并启用同屏，不用滑完整份代码
+        val longCode = buildString {
+            append("// @name 口腔就诊登记\n")
+            append("exports.run = async function(params, host) {\n")
+            repeat(120) { append("  // 录入逻辑第 " + it + " 行\n") }
+            append("};\n")
+        }
+        capture("plugin-editor-import") {
+            Surface(shape = RoundedCornerShape(28.dp),
+                color = Color.White,
+                modifier = Modifier.width(360.dp).height(640.dp)) {
+                PluginEditorPanel(
+                    name = "口腔就诊登记",
+                    source = "导入包 oral-register.toolpkg",
+                    version = "1.4.1",
+                    matchWords = "口腔就诊登记，填入口腔",
+                    description = "说一句话录入就诊记录",
+                    code = longCode,
+                    codeExpanded = false,
+                    enableOnSave = true,
+                    busy = false,
+                    testResult = "",
+                    onNameChange = {},
+                    onMatchWordsChange = {},
+                    onDescriptionChange = {},
+                    onCodeChange = {},
+                    onCodeExpandedChange = {},
+                    onEnableOnSaveChange = {},
+                    onTest = {},
+                    onSave = {},
+                    onCancel = {},
+                    modifier = Modifier.fillMaxWidth())
+            }
+        }
+    }
+    @Test
+    fun messageVariantBar() {
+        capture("message-variant-bar") {
+            Column(Modifier.width(360.dp)) {
+                Text("这是重新生成的第二版回复，旧版还在。",
+                    fontSize = 15.sp)
+                Spacer(Modifier.height(6.dp))
+                MessageVariantBar(current = 1, total = 3,
+                    accent = Color(0xFF2E7CF6),
+                    muted = Color(0xFF6B7A90)) { }
+            }
+        }
+    }
+
+    @Test
+    fun browserTabStripAndHistory() {
+        // 多标签条：当前高亮/长标题截断/关闭钮/新建钮；
+        // 历史列表：搜索框+条目+清除入口。固定时间戳，
+        // 不带随机与网络（时区差异只影响显示的时分）。
+        capture("browser-tabs-history") {
+            Column(Modifier.width(360.dp)) {
+                BrowserTabStrip(
+                    tabs = listOf(
+                        BrowserTab(1, "必应搜索",
+                            "https://www.bing.com/"),
+                        BrowserTab(2, "这是一个特别特别长的网页标题啊",
+                            "https://news.example.com/"),
+                        BrowserTab(3, "",
+                            "https://docs.example.com/")),
+                    currentId = 2,
+                    onSelect = {}, onClose = {}, onNewTab = {})
+                Spacer(Modifier.height(12.dp))
+                BrowserHistoryList(
+                    entries = listOf(
+                        HistoryEntry("https://news.example.com/a",
+                            "今日新闻", 1_767_225_600_000L),
+                        HistoryEntry("https://www.bing.com/",
+                            "必应搜索", 1_767_222_000_000L)),
+                    onOpen = {}, onClear = {})
             }
         }
     }

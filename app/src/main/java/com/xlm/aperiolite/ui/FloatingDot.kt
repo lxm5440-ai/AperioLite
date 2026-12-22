@@ -2573,7 +2573,7 @@ class FloatingDotService : Service() {
                         if (gen != wakeGen || destroyed) return@post
                         val text = reply.toString().trim()
                         finishWake(gen, clean, when {
-                            text.isEmpty() -> "本地模型没返回内容，换个说法再试。"
+                            text.isEmpty() -> "本地模型没返回内容，稍后再试一次。"
                             ZeroActionGuard.verdict(clean, text, 0,
                                 withTools = false) ==
                                 ZeroActionGuard.Verdict.HANDOFF ->
@@ -2837,7 +2837,7 @@ class FloatingDotService : Service() {
                         }.getOrDefault("")
                         when {
                             content.isBlank() ->
-                                "模型没返回内容，换个说法或检查模型配置。"
+                                "模型没返回内容，稍后再试，或检查模型配置。"
                             ZeroActionGuard.verdict(clean, content, 0,
                                 withTools = false) ==
                                 ZeroActionGuard.Verdict.HANDOFF ->

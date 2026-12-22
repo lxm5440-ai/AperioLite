@@ -266,6 +266,55 @@ class EntryFollowUpTest {
         assertFalse(badErr.contains("exports.run"))
     }
 
+    @Test fun importSniffsContentNotSuffix() {
+        // 下载时后缀被改：按内容认，不看后缀（真机反复拒收）
+        val code = """
+            // @name 改名插件
+            // @version 1.0.0
+            // @description 改后缀也能导入
+            // @match 改名插件
+            // @permissions none
+            exports.run = async function (params, host) {
+              return { ok: true, text: "好" };
+            };
+        """.trimIndent()
+        // 1) 插件包改成 .bin：PK 魔数认包
+        val zip = ByteArrayOutputStream()
+        ZipOutputStream(zip).use { z ->
+            z.putNextEntry(ZipEntry("manifest.json"))
+            z.write(("{\"toolpkg_id\":\"com.example.renamed\"," +
+                "\"display_name\":{\"zh\":\"改名插件\"}," +
+                "\"version\":\"1.0.0\",\"main\":\"main.js\"," +
+                "\"permissions\":[]}")
+                .toByteArray(Charsets.UTF_8))
+            z.closeEntry()
+            z.putNextEntry(ZipEntry("main.js"))
+            z.write(code.toByteArray(Charsets.UTF_8))
+            z.closeEntry()
+        }
+        val (pkg, pkgErr) = CodePluginStore.parseImported(
+            "oral-register.bin", zip.toByteArray())
+        assertEquals(pkgErr, "", pkgErr)
+        assertEquals("改名插件", pkg!!.name)
+        // 2) JSON 代码包无后缀：{ 开头认代码包
+        val json = "{\"name\":\"改名插件\",\"version\":\"1.0.0\"," +
+            "\"code\":" + org.json.JSONObject.quote(code) + "}"
+        val (jp, jsonErr) = CodePluginStore.parseImported(
+            "oral-register", json.toByteArray(Charsets.UTF_8))
+        assertEquals(jsonErr, "", jsonErr)
+        assertEquals("改名插件", jp!!.name)
+        // 3) 脚本改成 .zip：不是 PK 魔数就按脚本文本认
+        val (sp, scriptErr) = CodePluginStore.parseImported(
+            "oral-register.zip", code.toByteArray(Charsets.UTF_8))
+        assertEquals(scriptErr, "", scriptErr)
+        assertEquals("改名插件", sp!!.name)
+        // 批量入口同样不看后缀：合集改名照常整批导入
+        val many = CodePluginStore.parseImportedMany(
+            "plugins.bin", ("[" + json + "]")
+                .toByteArray(Charsets.UTF_8), emptyList())
+        assertEquals(many.errors.toString(), 1, many.plugins.size)
+    }
+
     @Test fun sharedInboxFailureKindsDistinguished() {
         // 权限缺失与对方没准备好必须分清，插件据此分别自救
         assertEquals("no-permission", SharedInboxLogic.failureKind(

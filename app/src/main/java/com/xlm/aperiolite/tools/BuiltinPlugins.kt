@@ -1133,7 +1133,7 @@ object BuiltinPlugins {
                                 clean(m.groupValues[2])
                         }.toList()
                     if (items.isEmpty())
-                        ToolResult(false, "没搜到「$q」，换个说法再试")
+                        ToolResult(false, "没搜到「$q」，稍后再试一次")
                     else {
                         val out = "搜索「$q」：\n" +
                             items.take(5).joinToString("\n\n") +

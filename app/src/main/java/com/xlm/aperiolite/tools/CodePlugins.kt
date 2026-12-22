@@ -951,51 +951,60 @@ object CodePluginStore {
     }
 
     /**
-     * 解析导入文件：.js/.mjs/.txt 单脚本、.json 代码包、.toolpkg/.zip 包
-     * （manifest.json + main.js）。解析只读不执行；格式不对明说未添加。
+     * 解析导入文件：按内容识别，不看后缀（下载时后缀常被改成
+     * .bin/无扩展/多一截，后缀只作参考）。PK 魔数=插件包
+     * （manifest.json + main.js），{ 开头=JSON 代码包，
+     * [ 开头=合集（走批量），其余文本=单脚本。
+     * 解析只读不执行；格式不对明说未添加。
      * 严格校验：大小、UTF-8、名字/编号/版本格式、权限声明与实际
      * host.* 调用对账、导出包校验和。没声明权限的脚本导入时自动
      * 把实际用到的权限补进代码头，编辑器里看得见，不静默放行。
      */
     fun parseImported(fileName: String, bytes: ByteArray): Pair<CodePlugin?, String> {
-        val lower = fileName.lowercase()
         if (bytes.isEmpty()) return null to "文件是空的，未添加"
         if (bytes.size > 2 * 1024 * 1024)
             return null to "文件超过 2MB，未添加"
         return try {
-            when {
-                lower.endsWith(".toolpkg") || lower.endsWith(".zip") ->
-                    parseZip(fileName, bytes)
-                lower.endsWith(".json") -> {
-                    val text = strictUtf8(bytes)
-                        ?: return null to "文件不是 UTF-8 文本，未添加"
-                    if (text.trimStart().startsWith("["))
+            if (isZipMagic(bytes)) {
+                parseZip(fileName, bytes)
+            } else {
+                val text = strictUtf8(bytes)
+                    ?: return null to "文件不是插件包也不是文本代码，未添加"
+                val head = text.trimStart('\uFEFF', ' ', '\t', '\r', '\n')
+                when {
+                    head.startsWith("[") ->
                         null to "这是多个插件的合集文件，请用批量导入，未添加"
-                    else importJsonObject(JSONObject(text), fileName)
-                }
-                lower.endsWith(".js") || lower.endsWith(".mjs") ||
-                    lower.endsWith(".txt") -> {
-                    val code = strictUtf8(bytes)
-                        ?: return null to "文件不是 UTF-8 文本，未添加"
-                    val name = meta(code, "name").ifEmpty {
-                        fileName.substringBeforeLast(".").take(40)
+                    head.startsWith("{") ->
+                        importJsonObject(JSONObject(text), fileName)
+                    else -> {
+                        val code = text
+                        val name = meta(code, "name").ifEmpty {
+                            fileName.substringBeforeLast(".").take(40)
+                        }
+                        val match = meta(code, "match")
+                            .split(",", "，").map { it.trim() }
+                            .filter { it.isNotEmpty() }
+                        checkEntry(CodePlugin(
+                            newId(), name.ifEmpty { "导入脚本" },
+                            meta(code, "version").ifEmpty { "1.0.0" },
+                            "导入文件 " + fileName,
+                            meta(code, "description").take(120),
+                            sanitizeMatchWords(match), code))
                     }
-                    val match = meta(code, "match")
-                        .split(",", "，").map { it.trim() }
-                        .filter { it.isNotEmpty() }
-                    checkEntry(CodePlugin(
-                        newId(), name.ifEmpty { "导入脚本" },
-                        meta(code, "version").ifEmpty { "1.0.0" },
-                        "导入文件 " + fileName,
-                        meta(code, "description").take(120),
-                        sanitizeMatchWords(match), code))
                 }
-                else -> null to "只支持 .js 脚本、.json 代码包、.toolpkg 插件包，未添加"
             }
         } catch (_: Exception) {
             null to "文件读不懂（格式不对或已损坏），未添加"
         }
     }
+
+    /** zip 魔数 PK\x03\x04（普通包）/PK\x05\x06（空包）/PK\x07\x08（分卷）。 */
+    private fun isZipMagic(bytes: ByteArray): Boolean =
+        bytes.size >= 4 && bytes[0] == 'P'.code.toByte() &&
+            bytes[1] == 'K'.code.toByte() &&
+            ((bytes[2] == 3.toByte() && bytes[3] == 4.toByte()) ||
+                (bytes[2] == 5.toByte() && bytes[3] == 6.toByte()) ||
+                (bytes[2] == 7.toByte() && bytes[3] == 8.toByte()))
 
     private fun importJsonObject(o: JSONObject, fileName: String):
         Pair<CodePlugin?, String> {
@@ -1070,19 +1079,14 @@ object CodePluginStore {
     fun parseImportedMany(fileName: String, bytes: ByteArray,
                           existing: List<CodePlugin>):
         PluginImportManyOutcome {
-        if (!fileName.lowercase().endsWith(".json")) {
-            val outcome = parseImportedChecked(fileName, bytes, existing)
-            return if (outcome.plugin == null)
-                PluginImportManyOutcome(emptyList(), listOf(outcome.error))
-            else PluginImportManyOutcome(listOf(outcome.plugin),
-                emptyList(), outcome.warnings)
-        }
+        // 同样按内容识别不看后缀：只有 [ 开头的合集走整批，
+        // 插件包/代码包/脚本改了后缀也照常单件导入
         if (bytes.isEmpty() || bytes.size > 2 * 1024 * 1024)
             return PluginImportManyOutcome(emptyList(),
                 listOf("文件是空的或超过 2MB，未添加"))
-        val text = strictUtf8(bytes) ?: return PluginImportManyOutcome(
-            emptyList(), listOf("文件不是 UTF-8 文本，未添加"))
-        if (!text.trimStart().startsWith("[")) {
+        val text = if (isZipMagic(bytes)) null else strictUtf8(bytes)
+        if (text == null ||
+            !text.trimStart('\uFEFF', ' ', '\t', '\r', '\n').startsWith("[")) {
             val outcome = parseImportedChecked(fileName, bytes, existing)
             return if (outcome.plugin == null)
                 PluginImportManyOutcome(emptyList(), listOf(outcome.error))
@@ -1151,11 +1155,11 @@ object CodePluginStore {
                 "出路：找这个插件的 AP 版新包导入（口腔就诊登记已有 AP 版包），" +
                 "或让插件作者转成新版脚本格式再导入"
         if (touchesBridgeObfuscated(p.code))
-            return null to "代码直摸宿主桥 AP2Host（含拼接/转义混淆），不允许，未添加；" +
-                "请用 host 接口（log/now/openApp/setReminder/httpGet/readFile/writeFile）"
+            return null to "这个插件用了不允许的内部接口，未添加；" +
+                "请用正规插件接口"
         if (!hasRunEntry(p.code))
-            return null to "代码里没有 exports.run 入口，未添加；" +
-                "请写 exports.run = function (params, host) { return \"结果\"; }"
+            return null to "这个文件不是能用的插件，未添加；" +
+                "请导入完整的插件包"
         val unknown = unknownDeclaredPermissions(p.code)
         if (unknown.isNotEmpty())
             return null to "代码声明了未知权限：" +
@@ -1235,8 +1239,37 @@ object CodePluginStore {
                 " 不对（应是包内 .js 文件），未添加"
         val mainBytes = entries[mainPath]
             ?: return null to "插件包清单指向的入口 " + mainPath + " 不在包里，未添加"
-        val code = strictUtf8(mainBytes)
+        var code = strictUtf8(mainBytes)
             ?: return null to "插件包入口代码不是 UTF-8 文本，未添加"
+        // 旧版高级包兼容（自补）：清单带 subpackages 子包时，把子包
+        // 代码拼进来并补一个统一入口，子包导出的函数按名字分发；
+        // 带界面/WASM 的仍在 checkEntry 明说装不了，不假装兼容。
+        val subs = m.optJSONArray("subpackages")
+        if (subs != null && subs.length() > 0) {
+            val parts = mutableListOf<String>()
+            for (i in 0 until subs.length()) {
+                val entry = subs.optJSONObject(i)?.optString("entry")
+                    ?.trim().orEmpty()
+                if (entry.isEmpty() || entry.contains('\\') ||
+                    entry.split('/').any { it == ".." }) continue
+                val subBytes = entries[entry] ?: continue
+                strictUtf8(subBytes)?.let { parts += it }
+            }
+            if (parts.isNotEmpty()) {
+                code = parts.joinToString("\n") + "\n" +
+                    "exports.run = async function (params, host) {" +
+                    " var names = Object.keys(exports).filter(function (k) {" +
+                    " return typeof exports[k] === 'function' &&" +
+                    " k !== 'run' && k.indexOf('register') !== 0 &&" +
+                    " k.indexOf('test') !== 0 && k.indexOf('parse') !== 0; });" +
+                    " var pick = (params && params.tool && exports[params.tool])" +
+                    " ? params.tool : names[0];" +
+                    " if (!pick) return { ok: false, text: '这个插件没有能用的功能' };" +
+                    " var r = await exports[pick](params || {});" +
+                    " return { ok: !!(r && r.ok !== false)," +
+                    " text: (r && (r.message || r.text)) || String(r) }; };"
+            }
+        }
         val checksum = m.optString("checksum").trim().lowercase()
         if (checksum.isNotEmpty() && checksum != sha256Hex(code))
             return null to "插件包校验和对不上（包可能损坏或被改过），未添加"
@@ -1990,13 +2023,13 @@ object ScriptEngine {
         if (!("exports.run" in code || "module.exports" in code ||
                 Regex("""function\s+run\s*\(""").containsMatchIn(code))) {
             done(ToolResult(false,
-                "代码里没有 exports.run 入口，未添加；" +
-                    "请写 exports.run = function (params, host) { return \"结果\"; }"))
+                "这个文件不是能用的插件，未添加；" +
+                    "请导入完整的插件包"))
             return
         }
         if (CodePluginStore.touchesBridgeObfuscated(code)) {
             done(ToolResult(false,
-                "代码直摸宿主桥 AP2Host（含拼接/转义混淆），不允许，未添加；请用 host 接口"))
+                "这个插件用了不允许的内部接口，未添加；请用 host 接口"))
             return
         }
         if (listOf("ToolPkg.", "registerPackage", "registerToolPkg",

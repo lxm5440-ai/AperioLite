@@ -12,6 +12,11 @@
     <uses-permission android:name="android.permission.ACCESS_FINE_LOCATION"/>
     <uses-permission android:name="android.permission.ACCESS_COARSE_LOCATION"/>
     <uses-permission android:name="android.permission.BLUETOOTH_CONNECT"/>
+    <!-- 扫附近蓝牙设备（Android 12+）：neverForLocation 声明
+         扫描结果不用来推定位，免定位权限也能扫；与 CONNECT
+         同在系统「附近的设备」权限组，用户说扫蓝牙时才申请引导 -->
+    <uses-permission android:name="android.permission.BLUETOOTH_SCAN"
+        android:usesPermissionFlags="neverForLocation"/>
     <!-- 密钥查看门 SecretGate：BiometricManager.canAuthenticate /
          BiometricPrompt 必须声明，漏了真机直接 SecurityException 崩
          （2026-12-21 19:19 实崩）。普通权限，装时给、不弹窗；
