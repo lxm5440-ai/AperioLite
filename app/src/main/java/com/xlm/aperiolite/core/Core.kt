@@ -215,6 +215,18 @@ object RecordEntryRouter {
             .replace(Regex("\\s+"), "")
         for (p in listOf("我的", "这个", "那个"))
             s = s.removePrefix(p)
+        // 动作词不进目标名：「填入口腔登记」目标是口腔登记，
+        // 不是「填入登记」；长动词先剥，剥完至少剩 2 字
+        var verbStripped = true
+        while (verbStripped) {
+            verbStripped = false
+            for (v in (STRONG_VERBS + WEAK_VERBS)
+                    .sortedByDescending { it.length }) {
+                if (s.length > v.length + 1 && s.startsWith(v)) {
+                    s = s.removePrefix(v); verbStripped = true
+                }
+            }
+        }
         var changed = true
         while (changed) {
             changed = false
@@ -300,6 +312,13 @@ object RecordEntryRouter {
         return null
     }
 
+    /** needle 的字按顺序全在 hay 里（简称抽字对全名）。 */
+    private fun isSubsequence(needle: String, hay: String): Boolean {
+        var i = 0
+        for (c in hay) if (i < needle.length && needle[i] == c) i++
+        return i == needle.length
+    }
+
     /** 在已装工具里找对应录入工具：名字对上优先，外装
      *  代码插件（script_）与带登记/录入字样的加分。 */
     fun findTool(tools: List<Tool>, target: String): Tool? {
@@ -319,6 +338,13 @@ object RecordEntryRouter {
                 nameCore.length >= 2 &&
                     (nameCore.contains(core) ||
                         core.contains(nameCore)) -> 80
+                // 简称对全名：「口腔登记」是「口腔就诊登记」
+                // 抽掉中间字，用户口头都这么叫，必须命中
+                // 同一插件；至少 3 字防「登记」乱认
+                core.length >= 3 &&
+                    isSubsequence(core, nameCore) -> 85
+                nameCore.length >= 3 &&
+                    isSubsequence(nameCore, core) -> 85
                 tool.name.contains(core) -> 70
                 tool.description.contains(core) -> 40
                 else -> 0

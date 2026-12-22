@@ -23,6 +23,10 @@ import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.RuntimeEnvironment
+import org.robolectric.annotation.Config
 import java.io.ByteArrayOutputStream
 import java.util.zip.ZipEntry
 import java.util.zip.ZipOutputStream
@@ -32,7 +36,12 @@ import java.util.zip.ZipOutputStream
  * 追问「？？接入app」不承接、内部排查上屏、口腔插件
  * 旧版包被拒。假名测试，不用真患者信息。
  */
+@RunWith(RobolectricTestRunner::class)
+@Config(sdk = [35])
 class EntryFollowUpTest {
+
+    // 真 Context（Robolectric），不拿 null 强转——Kotlin 非空类型会 NPE
+    private val ctx: Context get() = RuntimeEnvironment.getApplication()
 
     private class FakeTool(
         override val name: String,
@@ -71,7 +80,10 @@ class EntryFollowUpTest {
             "把李四女6岁左上乳5拔乳牙80填入口腔登记",
             "填入口腔就诊登记：王五 35岁 右上1补牙200",
             "录入到口腔登记 赵六 12月10日全瓷冠3000欠1000",
-            "300元 左下6根管治疗 张三44岁 记入口腔就诊登记"
+            "300元 左下6根管治疗 张三44岁 记入口腔就诊登记",
+            "张三44岁左下6根管治疗300登记到口腔登记",
+            "把王五35岁右上1补牙200录入口腔就诊登记工具",
+            "填入口腔登记：李四女6岁左上乳5拔乳牙80"
         )) {
             val hit = DirectRouter.route(text, tools)
             assertEquals(text, "口腔就诊登记", hit?.name)
@@ -94,9 +106,7 @@ class EntryFollowUpTest {
         val hit = DirectRouter.route(
             "张三 男 44岁 左下6根管治疗 300元 填入口腔就诊登记工具",
             listOf(plugin))!!
-        // run 不碰 Context，传 null 桩（Kotlin 平台类型）
-        @Suppress("UNCHECKED_CAST")
-        val r = hit.run(null as Context, "整句原话不该进插件")
+        val r = hit.run(ctx, "整句原话不该进插件")
         assertTrue(r.ok)
         assertTrue(received.contains("张三"))
         assertFalse(received.contains("填入"))
@@ -110,8 +120,7 @@ class EntryFollowUpTest {
             listOf(capability))
         assertNotNull(hit)
         assertEquals("record_entry_missing", hit!!.nameEn)
-        @Suppress("UNCHECKED_CAST")
-        val r = hit.run(null as Context, "")
+        val r = hit.run(ctx, "")
         assertFalse(r.ok)
         assertTrue(r.text.contains("没装"))
         assertTrue(r.text.contains("插件"))
@@ -119,8 +128,7 @@ class EntryFollowUpTest {
 
     @Test fun missingContentAsksOnlyWhatsMissing() {
         val hit = DirectRouter.route("填入口腔就诊登记", tools)!!
-        @Suppress("UNCHECKED_CAST")
-        val r = hit.run(null as Context, "")
+        val r = hit.run(ctx, "")
         assertFalse(r.ok)
         assertTrue(r.text.contains("缺要填的信息"))
     }

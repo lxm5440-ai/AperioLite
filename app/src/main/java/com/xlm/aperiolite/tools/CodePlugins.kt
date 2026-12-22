@@ -1286,6 +1286,14 @@ class CodePluginTool(private val plugin: CodePlugin) : Tool {
         if (core.length >= 3 && core in t &&
             listOf("填入", "填到", "录入", "记入", "登记到",
                 "登记进", "存入").any { it in t }) return true
+        // 简称也认：「填入口腔登记」对插件「口腔就诊登记」
+        // 抽字简称，解析出目标后按同一套别名匹配判定
+        com.xlm.aperiolite.core.RecordEntryRouter.parse(t)
+            ?.let { p ->
+                if (com.xlm.aperiolite.core.RecordEntryRouter
+                        .findTool(listOf(this), p.target) != null)
+                    return true
+            }
         return t == plugin.name || t.startsWith("运行" + plugin.name) ||
             t.startsWith("执行" + plugin.name)
     }

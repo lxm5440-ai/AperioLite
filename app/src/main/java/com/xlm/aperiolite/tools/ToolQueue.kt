@@ -124,9 +124,15 @@ fun toolQueueItemsFromCalls(
     // 找文件搜原话/查同名应用时，拦截那几件，换成原话
     // 直达命中的真工具办原任务；直达也没有就明说没办成，
     // 内部排查细节不上屏
+    // 误调判定不要求工具在清单里：模型幻觉出 find_file
+    // 这类元工具名、清单里没有时，照样是误调要转回原
+    // 任务，不能多出一件「没有能办它的工具」失败占位
+    fun misuseName(nameEn: String): String =
+        index.normalize(nameEn).ifEmpty {
+            nameEn.trim().substringAfterLast('.').lowercase()
+        }
     val misuse = distinctCalls.filter { (nameEn, args) ->
-        val norm = index.normalize(nameEn)
-        norm.isNotEmpty() && modelMetaMisuse(norm, args, userText)
+        modelMetaMisuse(misuseName(nameEn), args, userText)
     }
     val directBack = if (misuse.isNotEmpty())
         com.xlm.aperiolite.core.DirectRouter.route(userText, tools)
@@ -134,8 +140,8 @@ fun toolQueueItemsFromCalls(
     else null
     var substituted = false
     return distinctCalls.mapNotNull { (nameEn, args) ->
-    val norm = index.normalize(nameEn)
-    if (norm.isNotEmpty() && modelMetaMisuse(norm, args, userText)) {
+    val norm = misuseName(nameEn)
+    if (modelMetaMisuse(norm, args, userText)) {
         if (directBack != null && !substituted) {
             substituted = true
             return@mapNotNull ToolQueueItem.Run(directBack, userText)
