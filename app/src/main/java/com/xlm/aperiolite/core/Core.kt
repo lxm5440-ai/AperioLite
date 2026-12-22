@@ -191,7 +191,8 @@ object DirectRouter {
     // （打开/拍照/下一首/电脑关机…）落回模型理解，不误执行。
     private val QUESTION_WORDS = listOf(
         "能不能", "可不可以", "是否", "会不会", "是不是",
-        "为什么", "为何", "怎么回事", "什么意思", "有什么用")
+        "为什么", "为何", "怎么回事", "什么意思", "有什么用",
+        "是什么")
     // 标 Risk.SAFE 但含写分支的工具：疑问句不许直达真执行
     // （2026-12-17 全功能模拟审计发现：「删除对话…吗」会真删）。
     private val QUESTION_WRITE_TOOLS = setOf(
@@ -345,8 +346,7 @@ object DirectRouter {
         val request = listOf("能不能帮我", "可不可以帮我",
             "可以帮我", "能帮我", "帮我", "麻烦你", "请你")
             .any { first.startsWith(it) } ||
-            (listOf("可以", "能不能", "可不可以", "能")
-                .any { first.startsWith(it) } &&
+            (first.startsWith("可以") &&
                 listOf("打开", "关闭", "关掉", "关上", "关了",
                     "关一下", "开一下", "开了", "删除", "删掉",
                     "发送", "发给", "生成", "保存", "搜索",

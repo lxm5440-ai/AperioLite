@@ -505,7 +505,7 @@ class AuditToolsFixTest {
         // 请求式疑问是办事不是提问
         assertTrue(!DirectRouter.isQuestionForm("能不能帮我打开微信"))
         assertTrue(!DirectRouter.isQuestionForm("可以把灯关了吗"))
-        assertTrue(!DirectRouter.isQuestionForm("能不能把水印去掉"))
+        assertTrue(!DirectRouter.isQuestionForm("可以把水印去掉吗"))
         assertTrue(DirectRouter.isQuestionForm("微信是什么"))
         assertTrue(DirectRouter.isQuestionForm("可以关心一下吗"))
         // 视频版式否定优先、时长抓生成档
