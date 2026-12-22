@@ -174,7 +174,7 @@ object ScreenshotBarDetector {
         if (left > 0) parts += "左边约" + pct(left, w) +
             "%（按像素检测到侧边按钮带边界）"
         val missed = listOf("上边" to top, "下边" to bottom,
-            "右边" to right).filter { it.second == 0 }
+            "右边" to right, "左边" to left).filter { it.second == 0 }
             .map { it.first }
         if (missed.isNotEmpty()) parts +=
             missed.joinToString("、") +
@@ -604,9 +604,20 @@ class EditSessionStore(private val dir: File) {
             if (tmp.length() != bytes.size.toLong()) {
                 tmp.delete(); return false
             }
-            if (target.exists()) target.delete()
-            val ok = tmp.renameTo(target)
-            if (!ok) { tmp.delete() }
+            // 先覆盖重命名（不先删旧档，失败旧档还在）；
+            // 重命名失败再复制覆盖，最后删临时文件
+            var ok = tmp.renameTo(target)
+            if (!ok) {
+                try {
+                    tmp.inputStream().use { ins ->
+                        target.outputStream().use { outs ->
+                            ins.copyTo(outs)
+                        }
+                    }
+                    ok = target.length() == bytes.size.toLong()
+                } catch (_: Exception) { ok = false }
+                tmp.delete()
+            }
             ok && target.length() == bytes.size.toLong()
         } catch (_: Exception) { false }
     }
@@ -616,8 +627,14 @@ class EditSessionStore(private val dir: File) {
     fun saveDraft(draft: EditDraft, imageBytes: ByteArray): Boolean {
         if (imageBytes.isEmpty()) return false
         if (!writeAtomic(draftImageFile, imageBytes)) return false
-        return writeAtomic(draftMetaFile,
+        val metaOk = writeAtomic(draftMetaFile,
             draft.encodeMeta().toByteArray(Charsets.UTF_8))
+        if (!metaOk) {
+            // 元数据没写成清孤立图片，不留半份草稿
+            try { draftImageFile.delete() } catch (_: Exception) {}
+            try { draftMetaFile.delete() } catch (_: Exception) {}
+        }
+        return metaOk
     }
 
     /**

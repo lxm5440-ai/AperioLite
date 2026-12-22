@@ -724,6 +724,10 @@ private object VideoTranscoder {
                             ?: throw VideoWatermarkException(
                                 "解码器输入拿不到，未保存，原视频没动")
                         buf.clear()
+                        if (extractor.sampleSize > buf.capacity())
+                            throw VideoWatermarkException(
+                                "视频帧数据超过解码缓冲，未保存，" +
+                                    "原视频没动")
                         val size = extractor.readSampleData(buf, 0)
                         if (size < 0) {
                             decoder.queueInputBuffer(inIdx, 0, 0, 0,
@@ -946,7 +950,10 @@ private object VideoTranscoder {
             val ey0 = if (b < planeH) 1 else 0
             val sw = rw + sx0 + ex0
             val sh = rh + sy0 + ey0
-            if (sw * sh > scratch.size) continue
+            if (sw * sh > scratch.size)
+                throw VideoWatermarkException(
+                    "逐帧处理缓冲不够（区域" + sw + "×" + sh +
+                        "），未保存，原视频没动")
             // 抽区域+边框到 scratch
             for (row in 0 until sh) {
                 val srcY = dstOffY + t - sy0 + row

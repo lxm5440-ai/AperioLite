@@ -155,6 +155,14 @@ object WatermarkLogic {
             flat.toDouble() / total > 0.85
     }
 
+    /** 修复+色块自检小函数：填坏返回 null，调用方降级。 */
+    fun repairChecked(pixels: IntArray, width: Int, height: Int,
+                      region: Region): IntArray? {
+        val fixed = inpaint(pixels, width, height, region)
+        return if (hasBlockArtifact(pixels, fixed, width,
+                height, region)) null else fixed
+    }
+
     /**
      * 区域扩散填充：区域内像素按到边界的距离逐层用已填/原图
      * 邻居平均填充（近似 Telea 修复的平滑效果），区域外原样。
@@ -596,7 +604,7 @@ object ImageFxLogic {
         }
         val (kind, label) = when {
             listOf("磨皮", "美颜").any { it in s } ->
-                FilterKind.BEAUTY to "磨皮美颜（轻度柔化+提亮）"
+                FilterKind.BEAUTY to "轻度柔化美颜（保边柔化+提亮，本地轻度）"
             "黑白" in s -> FilterKind.GRAY to "黑白"
             listOf("暖色", "暖一点", "变暖").any { it in s } ->
                 FilterKind.WARM to "暖色"
@@ -622,9 +630,12 @@ object ImageFxLogic {
     /** 逐像素调色；美颜/柔光先 3x3 柔化再提亮。 */
     fun applyFilter(pixels: IntArray, width: Int, height: Int,
                     plan: FilterPlan): IntArray {
-        val src = if (plan.kind == FilterKind.BEAUTY ||
-            plan.kind == FilterKind.SOFT)
-            boxBlur(pixels, width, height) else pixels
+        val src = when (plan.kind) {
+            FilterKind.BEAUTY ->
+                edgeAwareSmooth(pixels, width, height)
+            FilterKind.SOFT -> boxBlur(pixels, width, height)
+            else -> pixels
+        }
         val k = plan.strength
         val out = IntArray(pixels.size)
         for (i in pixels.indices) {
@@ -671,6 +682,37 @@ object ImageFxLogic {
                 }
             }
             out[i] = (0xFF shl 24) or (r shl 16) or (g shl 8) or b
+        }
+        return out
+    }
+
+    /** 保边柔化：只和颜色接近的邻居平均，边缘不糊。 */
+    private fun edgeAwareSmooth(pixels: IntArray, w: Int,
+                                h: Int): IntArray {
+        if (w < 3 || h < 3) return pixels.copyOf()
+        val out = pixels.copyOf()
+        for (y in 1 until h - 1) for (x in 1 until w - 1) {
+            val o = pixels[y * w + x]
+            val orr = (o shr 16) and 0xFF
+            val og = (o shr 8) and 0xFF
+            val ob = o and 0xFF
+            var sr = 0; var sg = 0; var sb = 0; var n = 0
+            for (dy in -1..1) for (dx in -1..1) {
+                val p = pixels[(y + dy) * w + x + dx]
+                val r = (p shr 16) and 0xFF
+                val g = (p shr 8) and 0xFF
+                val b = p and 0xFF
+                val diff = kotlin.math.abs(r - orr) +
+                    kotlin.math.abs(g - og) +
+                    kotlin.math.abs(b - ob)
+                if (diff <= 90) { sr += r; sg += g; sb += b; n++ }
+            }
+            if (n == 0) continue
+            val r = (orr + sr / n) / 2
+            val g = (og + sg / n) / 2
+            val b = (ob + sb / n) / 2
+            out[y * w + x] = (0xFF shl 24) or
+                (r shl 16) or (g shl 8) or b
         }
         return out
     }
@@ -998,9 +1040,8 @@ private class RemoveWatermarkTool : Tool {
             val pixels = IntArray(w * h)
             image.getPixels(pixels, 0, w, 0, 0, w, h)
             image.recycle()
-            val fixed = WatermarkLogic.inpaint(pixels, w, h, region)
-            if (WatermarkLogic.hasBlockArtifact(
-                    pixels, fixed, w, h, region))
+            val fixed = WatermarkLogic.repairChecked(pixels, w, h, region)
+            if (fixed == null)
                 return ToolResult(false,
                     "本地修复检出色块异常，已丢弃未保存、原图没动。" +
                         "复杂消除需云端改图")
@@ -1009,18 +1050,15 @@ private class RemoveWatermarkTool : Tool {
             outBmp.setPixels(fixed, 0, w, 0, 0, w, h)
             autosaveDraft(ctx, outBmp, sourceName,
                 DraftStage.PROCESSED, wmSteps[0].label)
-            val out = ByteArrayOutputStream()
-            val okCompress = outBmp.compress(
-                Bitmap.CompressFormat.JPEG, 92, out)
+            val draftSavedW = autosaveDraft(ctx, outBmp,
+                sourceName, DraftStage.PROCESSED, wmSteps[0].label)
+            val saved = saveEditedJpeg(ctx, outBmp, "去水印")
             outBmp.recycle()
-            if (!okCompress || out.size() == 0)
-                return ToolResult(false, "修复后图片生成失败，未保存")
-            val name = "去水印-" + SimpleDateFormat("MMdd-HHmmss",
-                Locale.CHINA).format(Date()) + ".jpg"
-            val saved = saveBytesPublic(ctx,
-                MediaStore.Images.Media.EXTERNAL_CONTENT_URI,
-                Environment.DIRECTORY_PICTURES, "Aperio", name,
-                "image/jpeg", out.toByteArray())
+            if (saved == null) return ToolResult(false,
+                "修复后图片生成失败，未保存到相册（原图没动）" +
+                    if (draftSavedW)
+                        "；处理结果已自动存草稿，说「恢复草稿」可找回"
+                    else "")
             val defaultNote = if (region.defaulted)
                 "（你没说位置，先按最常见的右下角处理；" +
                     "水印不在右下就说清位置再来一次，如「去水印 左上角」）"
@@ -1352,10 +1390,8 @@ private fun applyEditSteps(bmp: Bitmap, steps: List<EditStep>):
                         CloudImageEditSpec.unavailableNotice()
                 } else {
                     val pixels = pixelsOfBitmap(cur)
-                    val fixed = WatermarkLogic.inpaint(
-                        pixels, w, h, region)
-                    if (WatermarkLogic.hasBlockArtifact(
-                            pixels, fixed, w, h, region)) {
+                    val fixed = WatermarkLogic.repairChecked(pixels, w, h, region)
+                    if (fixed == null) {
                         notes += "去水印修复检出色块异常，已丢弃" +
                             "这步；" +
                             CloudImageEditSpec.unavailableNotice()
@@ -1376,10 +1412,8 @@ private fun applyEditSteps(bmp: Bitmap, steps: List<EditStep>):
                         CloudImageEditSpec.unavailableNotice()
                 } else {
                     val pixels = pixelsOfBitmap(cur)
-                    val fixed = WatermarkLogic.inpaint(
-                        pixels, w, h, region)
-                    if (WatermarkLogic.hasBlockArtifact(
-                            pixels, fixed, w, h, region)) {
+                    val fixed = WatermarkLogic.repairChecked(pixels, w, h, region)
+                    if (fixed == null) {
                         notes += "贴纸修复检出色块异常，已丢弃这步；" +
                             CloudImageEditSpec.unavailableNotice()
                     } else {
@@ -1506,8 +1540,10 @@ private class ImageCropTool : Tool {
                 val verdict = WatermarkLogic.assessInpaint(
                     sRegion, cw, ch)
                 if (!verdict.allowed) {
-                    notes += "贴纸" + verdict.reason +
-                        "，本地不做填充（硬填会出色块）" +
+                    notes += "贴纸在画面中间面积大，本地补不了" +
+                        "（" + verdict.reason +
+                        "，硬填会出色块）。建议裁切掉贴纸所在" +
+                        "区域，或用云端改图消除" +
                         if (plan.crop != null)
                             "，这次只裁了界面边框" else ""
                     notes += "复杂消除需云端改图；" +
@@ -1516,10 +1552,8 @@ private class ImageCropTool : Tool {
                 } else {
                     val pixels = IntArray(cw * ch)
                     cur.getPixels(pixels, 0, cw, 0, 0, cw, ch)
-                    val fixed = WatermarkLogic.inpaint(
-                        pixels, cw, ch, sRegion)
-                    if (WatermarkLogic.hasBlockArtifact(
-                            pixels, fixed, cw, ch, sRegion)) {
+                    val fixed = WatermarkLogic.repairChecked(pixels, cw, ch, sRegion)
+                    if (fixed == null) {
                         notes += "贴纸修复检出色块异常，已丢弃" +
                             "只保留裁剪结果；复杂消除需云端改图"
                     } else {
@@ -1533,7 +1567,7 @@ private class ImageCropTool : Tool {
                 }
             }
             // 3) 顺带水印（组合说法带水印时按位置词修）
-            if (plan.watermark && !plan.sticker) {
+            if (plan.watermark) {
                 val cw = cur.width; val ch = cur.height
                 val region = WatermarkLogic.parseRegion(text, cw, ch)
                 val verdict = WatermarkLogic.assessInpaint(
@@ -1544,10 +1578,8 @@ private class ImageCropTool : Tool {
                 } else {
                     val pixels = IntArray(cw * ch)
                     cur.getPixels(pixels, 0, cw, 0, 0, cw, ch)
-                    val fixed = WatermarkLogic.inpaint(
-                        pixels, cw, ch, region)
-                    if (WatermarkLogic.hasBlockArtifact(
-                            pixels, fixed, cw, ch, region)) {
+                    val fixed = WatermarkLogic.repairChecked(pixels, cw, ch, region)
+                    if (fixed == null) {
                         notes += "水印修复检出色块异常，已丢弃" +
                             "只保留裁剪结果；复杂消除需云端改图"
                     } else {

@@ -12,6 +12,7 @@ import com.xlm.aperiolite.tools.EditDraft
 import com.xlm.aperiolite.tools.EditPlanRecord
 import com.xlm.aperiolite.tools.EditReuseLogic
 import com.xlm.aperiolite.tools.EditSessionStore
+import com.xlm.aperiolite.tools.ImageEditLogic
 import com.xlm.aperiolite.tools.EditStep
 import com.xlm.aperiolite.tools.EditStepKind
 import com.xlm.aperiolite.tools.LastEditPlan
@@ -314,6 +315,26 @@ class ImageEditEnhanceTest {
                 "b.jpg", 999L)
             assertTrue(store.saveLastPlan(record))
             assertEquals(record, store.loadLastPlan())
+        } finally { dir.deleteRecursively() }
+    }
+
+    @Test fun stickerAndWatermarkBothPlanned() {
+        val plan = ImageEditLogic.parsePlan(
+            "去除多余的部分，还有贴纸和右下角水印", 1080, 2400)
+        assertTrue(plan.sticker)
+        assertTrue(plan.watermark)
+    }
+
+    @Test fun saveDraftMetaFailClearsOrphanImage() {
+        val dir = Files.createTempDirectory("draft-fail").toFile()
+        try {
+            // meta 路径占成目录，写 meta 必失败
+            java.io.File(dir, "draft.meta").mkdirs()
+            val store = EditSessionStore(dir)
+            val draft = EditDraft("a.jpg", DraftStage.SOURCE,
+                1000L, 1000L, 100, 200, "去贴纸")
+            assertFalse(store.saveDraft(draft, byteArrayOf(1, 2)))
+            assertFalse(store.draftImage().exists())
         } finally { dir.deleteRecursively() }
     }
 }
