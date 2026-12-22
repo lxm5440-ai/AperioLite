@@ -1,5 +1,17 @@
 name: Build
-on: [push, workflow_dispatch]
+on:
+  push:
+    # 只改电脑端时不触发手机构建（手机批攒批、用户说构建才构建）
+    paths-ignore:
+      - 'pc/**'
+      - '.github/workflows/pc-build.yml'
+      - '.github/workflows/build.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: build-${{ github.ref }}
+  cancel-in-progress: true
 jobs:
  build:
   runs-on: ubuntu-latest
@@ -10,6 +22,17 @@ jobs:
    - uses: gradle/actions/setup-gradle@v4
      with: {gradle-version: '8.9'}
    - run: gradle :app:testDebugUnitTest --stacktrace
+   # lint 存量问题先报告不挡构建，清零后再去掉 continue-on-error
+   - run: gradle :app:lintDebug --stacktrace
+     continue-on-error: true
+   # 界面截图证据：record 生成 PNG+UI 树随 artifact 带回，
+   # 改界面先在电脑看图再装手机；金图未进仓前不跑 verify 硬门，
+   # 截图测试本身的渲染/语义断言已在 testDebugUnitTest 里把关。
+   - run: gradle :app:recordRoborazziDebug --stacktrace
+   - uses: actions/upload-artifact@v4
+     if: always()
+     # 保留 3 天：默认 90 天会把免费 0.5GB 构建包存储堆满（2026-12-18 已满）
+     with: {name: aperio-lite-screenshots, path: 'app/build/outputs/roborazzi/**', if-no-files-found: ignore, retention-days: 3}
    - run: gradle :app:assembleDebug --stacktrace
    - uses: actions/upload-artifact@v4
      with: {name: aperio-lite-debug, path: app/build/outputs/apk/debug/*.apk, retention-days: 3}
