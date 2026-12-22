@@ -210,7 +210,8 @@ object RecordEntryRouter {
 
     /** 目标名归一：剥「工具/app/应用/插件」后缀与标点空格。 */
     fun targetCore(raw: String): String {
-        var s = raw.trim().trim('，。！？!?、：:；;「」""'' ')
+        var s = raw.trim().trim('，', '。', '！', '？', '!', '?',
+                '、', '：', ':', '；', ';', '「', '」', '"', '\'', ' ')
             .replace(Regex("\\s+"), "")
         for (p in listOf("我的", "这个", "那个"))
             s = s.removePrefix(p)
@@ -228,10 +229,10 @@ object RecordEntryRouter {
     }
 
     private fun cleanContent(raw: String): String =
-        raw.trim().trim('，。；;、 ')
+        raw.trim().trim('，', '。', '；', ';', '、', ' ')
             .removePrefix("请帮我").removePrefix("帮我")
             .removePrefix("麻烦你").removePrefix("请")
-            .trim().trim('，。；;、 ')
+            .trim().trim('，', '。', '；', ';', '、', ' ')
 
     /**
      * 解析填入类说法。认三种形状（字段顺序乱也认，内容
