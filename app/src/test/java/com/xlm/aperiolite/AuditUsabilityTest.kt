@@ -46,5 +46,27 @@ class AuditUsabilityTest {
         val (plugin, err) = CodePluginStore.parseImported(
             "download.bin", code.toByteArray(Charsets.UTF_8))
         assertNotNull("改后缀脚本应能导入: $err", plugin)
+        // 没声明且无敏感调用：自动补 none，不让用户改代码头
+        assertTrue(plugin!!.code.startsWith("// @permissions none"))
+    }
+
+    @Test
+    fun undeclaredSensitiveCallStillRejected() {
+        val code = "// @name 联网脚本\n" +
+            "exports.run = function (params, host) { return host.httpGet('https://example.com'); };"
+        val (plugin, err) = CodePluginStore.parseImported(
+            "net.js", code.toByteArray(Charsets.UTF_8))
+        assertTrue("敏感调用没声明应拦: $plugin", plugin == null)
+        assertTrue(err.contains("要紧能力"))
+    }
+
+    @Test
+    fun undeclaredLogOnlyAutoDeclared() {
+        val code = "// @name 日志脚本\n" +
+            "exports.run = function (params, host) { host.log('hi'); return '好'; };"
+        val (plugin, err) = CodePluginStore.parseImported(
+            "log.js", code.toByteArray(Charsets.UTF_8))
+        assertNotNull("只写日志应自动补声明导入: $err", plugin)
+        assertTrue(plugin!!.code.startsWith("// @permissions log"))
     }
 }

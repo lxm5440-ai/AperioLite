@@ -242,6 +242,10 @@ object CodePluginStore {
     fun hasPermissionDeclaration(code: String): Boolean =
         meta(code, "permissions").isNotEmpty()
 
+    /** 扫描到的敏感调用（联网/读写文件/打开应用/设提醒等）。 */
+    fun sensitiveDetected(code: String): List<String> =
+        detectedPermissions(code).filter { it in SENSITIVE_PERMISSIONS }
+
     /** 解析权限列表文本/数组元素，返回 (已知, 未知原文)。 */
     fun parsePermissionList(raw: String): Pair<List<String>, List<String>> {
         val known = mutableSetOf<String>()
@@ -1138,7 +1142,8 @@ object CodePluginStore {
 
     /**
      * 导入严格校验。declaredExtra 是 JSON/manifest 里声明的权限；
-     * 声明必须覆盖实际调用；没声明直接拒绝并列出实际权限，不自动补。
+     * 声明必须覆盖实际调用；没声明且无敏感调用自动补声明放行，
+     * 有敏感调用才拒绝并说人话。
      */
     private fun checkEntry(p: CodePlugin,
                            declaredExtra: List<String> = emptyList()):
@@ -1167,22 +1172,34 @@ object CodePluginStore {
         val declared = sortPermissions(
             declaredPermissions(p.code) + declaredExtra)
         val detected = detectedPermissions(p.code)
-        val hasDeclaration = hasPermissionDeclaration(p.code) ||
-            declaredExtra.isNotEmpty()
-        // 强制声明：没声明不导入、不自动补。把实际用到的列出来，
-        // 作者核对后在代码头写明再导入（清单 permissions 字段也算声明）。
-        if (!hasDeclaration)
-            return null to "代码没声明 @permissions，未添加；在代码头写 " +
-                "// @permissions " +
-                (if (detected.isEmpty()) "none"
-                 else detected.joinToString(", ")) +
-                "（这是按实际调用扫出来的，核对无误再写）"
-        val undeclared = detected.filter { it !in declared }
-        if (undeclared.isNotEmpty())
-            return null to "代码用了没声明的权限：" +
-                undeclared.joinToString("、") { permissionLabel(it) } +
-                "，在代码头 @permissions 里补上再导入，未添加"
+        // 没写声明不让用户改代码头：扫描无敏感调用（联网/读写文件/
+        // 打开应用/设提醒等）就自动补声明放行——没用到宿主能力补
+        // none，只用日志/时间这类低风险的按实际补，编辑器里看得见。
+        // 有敏感调用又没声明才拦，说人话讲清要补什么。
+        var code = p.code
+        if (!hasPermissionDeclaration(p.code)) {
+            val sensitiveUndeclared = detected.filter {
+                it in SENSITIVE_PERMISSIONS && it !in declaredExtra }
+            if (sensitiveUndeclared.isNotEmpty())
+                return null to "这个插件会用到要紧能力（" +
+                    sensitiveUndeclared.joinToString("、") {
+                        permissionLabel(it) } +
+                    "），但没声明，未添加。让插件作者在代码头写 " +
+                    "// @permissions " +
+                    detected.joinToString(", ") + " 再导入"
+            val auto = sortPermissions(declaredExtra + detected)
+            code = "// @permissions " +
+                (if (auto.isEmpty()) "none" else auto.joinToString(", ")) +
+                "\n" + p.code
+        } else {
+            val undeclared = detected.filter { it !in declared }
+            if (undeclared.isNotEmpty())
+                return null to "代码用了没声明的权限：" +
+                    undeclared.joinToString("、") { permissionLabel(it) } +
+                    "，在代码头 @permissions 里补上再导入，未添加"
+        }
         val normalized = p.copy(
+            code = code,
             version = normalizeVersion(p.version),
             matchWords = sanitizeMatchWords(p.matchWords))
         return normalized to ""
@@ -2045,20 +2062,26 @@ object ScriptEngine {
                 unknown.joinToString("、") + "，未添加"))
             return
         }
-        // 强制声明（保存路径同导入）：没写 @permissions 不保存，
-        // 把实际用到的列出来供核对，不自动补。
+        // 没写声明同导入口径：无敏感调用自动按 none/低风险放行，
+        // 不让用户改代码头；有敏感调用才拦并说清要补什么。
         if (!CodePluginStore.hasPermissionDeclaration(code)) {
-            val detected = CodePluginStore.detectedPermissions(code)
-            done(ToolResult(false,
-                "代码没声明 @permissions，未添加；在代码头写 " +
-                    "// @permissions " +
-                    (if (detected.isEmpty()) "none"
-                     else detected.joinToString(", ")) +
-                    "（按实际调用扫出来的，核对无误再写）"))
-            return
+            val sensitive = CodePluginStore.sensitiveDetected(code)
+            if (sensitive.isNotEmpty()) {
+                done(ToolResult(false,
+                    "这个插件会用到要紧能力（" +
+                        sensitive.joinToString("、") {
+                            CodePluginStore.permissionLabel(it) } +
+                        "），但没声明，未添加。在代码头写 " +
+                        "// @permissions " +
+                        CodePluginStore.detectedPermissions(code)
+                            .joinToString(", ") + " 再保存"))
+                return
+            }
         }
-        val undeclared = CodePluginStore.detectedPermissions(code)
-            .filter { it !in CodePluginStore.declaredPermissions(code) }
+        val undeclared = if (!CodePluginStore
+                .hasPermissionDeclaration(code)) emptyList()
+            else CodePluginStore.detectedPermissions(code)
+                .filter { it !in CodePluginStore.declaredPermissions(code) }
         if (undeclared.isNotEmpty()) {
             done(ToolResult(false, "代码用了没声明的权限：" +
                 undeclared.joinToString("、") {
