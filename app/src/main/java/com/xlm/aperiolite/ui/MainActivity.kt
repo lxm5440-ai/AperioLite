@@ -18882,7 +18882,7 @@ class MainActivity : ComponentActivity() {
                             transientRetryDone = transientRetryDone,
                             zeroRetryDone = true,
                             refusalRetryDone = refusalRetryDone,
-                            correctiveHint = ZeroActionGuard.oneRetryHint)
+                            correctiveHint = ZeroActionGuard.retryHint)
                         return
                     }
                     // 道德拒绝/没工具断言：不原样上屏。先本地直达
@@ -18914,7 +18914,7 @@ class MainActivity : ComponentActivity() {
                             transientRetryDone = transientRetryDone,
                             zeroRetryDone = zeroRetryDone,
                             refusalRetryDone = true,
-                            correctiveHint = RefusalGuard.oneRetryHint)
+                            correctiveHint = RefusalGuard.retryHint)
                         }
                         return
                     }
@@ -19315,7 +19315,7 @@ class MainActivity : ComponentActivity() {
                         transientRetryDone = transientRetryDone,
                         zeroRetryDone = true,
                         refusalRetryDone = refusalRetryDone,
-                        correctiveHint = ZeroActionGuard.oneRetryHint)
+                        correctiveHint = ZeroActionGuard.retryHint)
                     return
                 }
                 // 道德拒绝/没工具断言（流式）：没上屏先本地直达/
@@ -19347,7 +19347,7 @@ class MainActivity : ComponentActivity() {
                             transientRetryDone = transientRetryDone,
                             zeroRetryDone = zeroRetryDone,
                             refusalRetryDone = true,
-                            correctiveHint = RefusalGuard.oneRetryHint)
+                            correctiveHint = RefusalGuard.retryHint)
                         return
                     } else {
                         refusalVerdict = RefusalGuard.Verdict.HANDOFF
