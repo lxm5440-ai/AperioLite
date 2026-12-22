@@ -115,10 +115,16 @@ class ModelRolesTest {
         assertEquals("p4", bound.candidate?.id)
     }
 
-    @Test fun autoSummaryCurrentFirstAndVisionProvenFirst() {
+    @Test fun autoSummaryFastBorrowAndVisionProvenFirst() {
+        // 当前是慢旗舰且已有明显更快的配置：总结借快模型
+        // 说话（v0.53.169 定），不切换当前配置
         val summary = ModelRoles.resolve(ModelRole.SUMMARY, all,
             currentId = "p3", boundId = null)
-        assertEquals("p3", summary.candidate?.id)
+        assertEquals("p1", summary.candidate?.id)
+        // 当前已是快档：尊重当前，不借
+        val currentFast = ModelRoles.resolve(ModelRole.SUMMARY,
+            all, currentId = "p1", boundId = null)
+        assertEquals("p1", currentFast.candidate?.id)
         // 当前正选中 toolcall：总结借第一份能聊天的，不拿 toolcall 总结
         val borrowed = ModelRoles.resolve(ModelRole.SUMMARY, all,
             currentId = "p5", boundId = null)

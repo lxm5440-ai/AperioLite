@@ -345,9 +345,13 @@ object DirectRouter {
         val request = listOf("能不能帮我", "可不可以帮我",
             "可以帮我", "能帮我", "帮我", "麻烦你", "请你")
             .any { first.startsWith(it) } ||
-            (first.startsWith("可以") && listOf("打开", "关闭",
-                "关掉", "删除", "发送", "生成", "保存", "搜索")
-                .any { it in first })
+            (listOf("可以", "能不能", "可不可以", "能")
+                .any { first.startsWith(it) } &&
+                listOf("打开", "关闭", "关掉", "关上", "关了",
+                    "关一下", "开一下", "开了", "删除", "删掉",
+                    "发送", "发给", "生成", "保存", "搜索",
+                    "去掉", "去除", "播放", "暂停")
+                    .any { it in first })
         if (request) return false
         if (first.endsWith("吗") || first.endsWith("？") ||
             first.endsWith("?")) return true
