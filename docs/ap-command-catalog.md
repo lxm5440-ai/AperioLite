@@ -44,7 +44,7 @@
 | browser_steps | 网页多步操作 | `{"steps":[{"action":"open","url":"https://example.com"},{"action":"click","text":"登录"}]}`（最多 8 步，只给 text 会失败） | 在通用浏览器连做多步（最多 8 步）：steps 每步 {action:open/read/click/fill/scroll/back/reload, url, text, selector, field, value, sensitive, submit, direction, amount}。如登录：open 登录页→fill 账号→fill 密码(sensitive=true)→click 登录。任一步失败停下明说。操作顺序：先 browser_open 打开并看返回的输入框/按钮清单，再 browser_fill 填、browser_click 点，最后 browser_read 确认结果。通用浏览器会到前台，用户看得见可接管；登录态保留，登过一次不用重登。验证码/扫码/短信码模型过不了，要让用户在前台手动完成后再继续。 | BrowserAutomationTools.kt |
 | browser_wait | 等网页元素 | `{"text":"等网页「加载完成」出现"}` | 等网页文字出现（最多20秒）。例：等网页「加载完成」出现 | Ap1DeviceTools.kt |
 | calculator | 计算 | `{"text":"<完整中文指令>"}` | 四则运算和常用单位换算 | BuiltinPlugins.kt |
-| capability_list | 能力清单 | `{}` 或 `{"text":"有什么工具"}` | 列出当前已启用的工具和直达说法 | Tools.kt |
+| capability_list | 能力清单 | `{}` 或 `{"text":"有什么工具"}` | 简洁分类列已启用工具；说「列出全部工具」才全列。任务句不许调它 | Tools.kt |
 | capture_privacy | 截图排除 | `{"text":"<完整中文指令>"}` | 把应用加入截图排除名单：它在前台时读屏/截屏/编号看屏/通话看屏都不截。例：截图排除 微信 / 取消截图排除 微信 / 查看截图排除 | FreefallPackTools.kt |
 | change_review | 变更审阅 | `{"text":"<完整中文指令>"}` | 改文件前快照、改后看差异、一键撤销恢复。例：快照 Download/报告.docx；查看变更 快照号；撤销变更 快照号；列出快照 | Ap1PackTools.kt |
 | chat_branch | 会话分支 | `{"text":"<完整中文指令>"}` | 例「会话分支 克隆」把当前对话克隆成新分支页（原对话不动）；「对话长图」把当前对话导出成长图存 Download。 | Ap1CoreTools.kt |

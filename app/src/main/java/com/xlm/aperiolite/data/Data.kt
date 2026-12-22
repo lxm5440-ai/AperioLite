@@ -2215,6 +2215,18 @@ class Store(ctx: Context) {
         sp.edit().putString("plugins_disabled", s.joinToString(",")).apply()
     }
 
+    /** 用户手动开过的低频包：精简后默认关的包，手动开一次就记住，
+     *  重启不被默认关闭冲掉（尊重已有选择）。 */
+    fun pluginForceEnabled(): Set<String> =
+        str("plugins_force_enabled", "").split(",")
+            .filter { it.isNotBlank() }.toSet()
+    fun setPluginForceEnabled(id: String, on: Boolean) {
+        val s = pluginForceEnabled().toMutableSet()
+        if (on) s += id else s -= id
+        sp.edit().putString("plugins_force_enabled",
+            s.joinToString(",")).apply()
+    }
+
     /** 旧版自加插件原始 JSON，只用于一次性转成代码插件，之后清空不再读。 */
     fun legacyPluginsJson(): String = str("plugins_custom", "[]")
     fun clearLegacyPlugins() {
@@ -3591,6 +3603,7 @@ class Store(ctx: Context) {
         .put("codePlugins", codePluginsJson())
         .put("pluginDisabled", JSONArray(pluginDisabled().toList()).toString())
         .put("pluginRemoved", JSONArray(removedPlugins().toList()).toString())
+        .put("pluginForceEnabled", JSONArray(pluginForceEnabled().toList()).toString())
         // 记忆导出走清洗后的清单：敏感串/坏条目不进备份包
         .put("memories", JSONArray().apply {
             loadMemoriesLocked().forEach { m ->
@@ -3941,6 +3954,8 @@ class Store(ctx: Context) {
                 }
                 val importedPluginDisabled = importedIdSet("pluginDisabled")
                 val importedPluginRemoved = importedIdSet("pluginRemoved")
+                val importedPluginForceEnabled =
+                    importedIdSet("pluginForceEnabled")
 
                 // 侧边栏快捷模块：有就整套换并校验，旧备份没有就保留本机
                 val importedShortcuts = if (!o.has("sidebarShortcuts")) null else {
@@ -4406,6 +4421,10 @@ class Store(ctx: Context) {
                 }
                 if (importedPluginRemoved != null) {
                     editor.putString("plugins_removed", importedPluginRemoved)
+                }
+                if (importedPluginForceEnabled != null) {
+                    editor.putString("plugins_force_enabled",
+                        importedPluginForceEnabled)
                 }
                 if (toolSupport != null) {
                     sp.all.keys.filter {

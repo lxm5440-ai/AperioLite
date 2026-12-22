@@ -2225,10 +2225,24 @@ class FloatingDotService : Service() {
             }.getOrNull() else null
             val repeatTool = repeatText?.let {
                 DirectRouter.route(it, allTools) }
+            // 追问承接与主聊天一致：？？接入app/为什么没填
+            // 承接上一条任务重试，不查同名应用
+            val followUpText = if (routed == null &&
+                contextDelete == null && contextSave == null &&
+                clean.length <= 24) runCatching {
+                com.xlm.aperiolite.core.FollowUpLogic.retryText(
+                    clean,
+                    Store(this).loadHistory()
+                        .filter { it.role == "user" }
+                        .map { it.text })
+            }.getOrNull() else null
+            val followUpTool = followUpText?.let {
+                DirectRouter.route(it, allTools) }
             val tool = routed ?: if (contextDelete != null)
                 allTools.firstOrNull { it.nameEn == "delete_files" }
             else if (contextSave != null)
                 allTools.firstOrNull { it.nameEn == "write_file" }
+            else if (followUpTool != null) followUpTool
             else if (repeatTool != null) repeatTool
             else if (contextToggle != null)
                 DirectRouter.route(contextToggle, allTools)
@@ -2237,6 +2251,8 @@ class FloatingDotService : Service() {
                 tool != null) contextDelete
             else if (routed == null && contextSave != null &&
                 tool != null) contextSave
+            else if (routed == null && followUpText != null &&
+                tool != null) followUpText
             else if (routed == null && repeatText != null &&
                 tool != null) repeatText
             else if (routed == null && contextToggle != null &&

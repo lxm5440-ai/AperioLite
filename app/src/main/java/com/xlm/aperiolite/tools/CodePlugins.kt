@@ -3,6 +3,7 @@ package com.xlm.aperiolite.tools
 import com.xlm.aperiolite.core.SharedHttp
 
 import android.content.Context
+import android.os.Environment
 import android.os.Handler
 import android.os.Looper
 import android.webkit.JavascriptInterface
@@ -119,6 +120,8 @@ object CodePluginStore {
         "open_app" to "打开应用",
         "set_reminder" to "设提醒",
         "write_file" to "写脚本自己的文件",
+        "read_shared_file" to "读下载文件夹里的共享文件",
+        "write_shared_file" to "写下载文件夹里的共享文件",
         "http_get" to "联网读取 https 网页"
     )
     private val PERMISSION_ALIASES = mapOf(
@@ -128,16 +131,21 @@ object CodePluginStore {
         "network" to "http_get", "internet" to "http_get",
         "readfile" to "read_file", "file_read" to "read_file",
         "writefile" to "write_file", "file_write" to "write_file",
+        "readsharedfile" to "read_shared_file",
+        "writesharedfile" to "write_shared_file",
         "time" to "now", "date" to "now"
     )
     private val HOST_METHOD_TO_PERMISSION = mapOf(
         "log" to "log", "now" to "now", "openApp" to "open_app",
         "setReminder" to "set_reminder", "httpGet" to "http_get",
-        "readFile" to "read_file", "writeFile" to "write_file"
+        "readFile" to "read_file", "writeFile" to "write_file",
+        "readSharedFile" to "read_shared_file",
+        "writeSharedFile" to "write_shared_file"
     )
     /** 中高风险权限：没声明就用，导入/自检必须明说。 */
     private val SENSITIVE_PERMISSIONS = setOf(
-        "read_file", "open_app", "set_reminder", "write_file", "http_get")
+        "read_file", "open_app", "set_reminder", "write_file",
+        "read_shared_file", "write_shared_file", "http_get")
     // 通用词触发词：日常一句话里到处都是，拿它直达必误触发。
     // 自检警告 + 运行时不直达（只能说「运行插件名」或模型调用）。
     private val GENERIC_MATCH_WORDS = setOf(
@@ -200,11 +208,11 @@ object CodePluginStore {
     /** 代码里实际调用的 host.* 权限（静态扫描，只读不执行）。 */
     fun detectedPermissions(code: String): List<String> {
         val found = mutableSetOf<String>()
-        Regex("""host\s*\.\s*(log|now|openApp|setReminder|httpGet|readFile|writeFile)\b""")
+        Regex("""host\s*\.\s*(log|now|openApp|setReminder|httpGet|readFile|writeFile|readSharedFile|writeSharedFile)\b""")
             .findAll(code).forEach {
                 HOST_METHOD_TO_PERMISSION[it.groupValues[1]]?.let(found::add)
             }
-        Regex("""host\s*\[\s*['"](log|now|openApp|setReminder|httpGet|readFile|writeFile)['"]\s*]""")
+        Regex("""host\s*\[\s*['"](log|now|openApp|setReminder|httpGet|readFile|writeFile|readSharedFile|writeSharedFile)['"]\s*]""")
             .findAll(code).forEach {
                 HOST_METHOD_TO_PERMISSION[it.groupValues[1]]?.let(found::add)
             }
@@ -744,9 +752,9 @@ object CodePluginStore {
                 errors += "代码超过 20 万字"
         }
         if (looksAdvancedToolPkg(plugin.code))
-            errors += "这是 AP1 高级 ToolPkg 接口，Aperio 暂不兼容"
+            errors += "这个插件是旧版 Aperio 的格式，现在这个版本装不了；找它的 AP 版新包，或转成新版脚本格式"
         if (plugin.code.isNotBlank() && !hasRunEntry(plugin.code))
-            errors += "代码里没有 exports.run 入口"
+            errors += "代码里没有新版脚本入口，旧版格式装不了"
         if (touchesBridgeObfuscated(plugin.code))
             errors += "代码直摸宿主桥 AP2Host（含拼接/转义混淆），不允许，请用 host 接口"
         val risk = riskReport(plugin)
@@ -1132,8 +1140,9 @@ object CodePluginStore {
         if (p.code.isBlank() || p.code.length > MAX_CODE_CHARS)
             return null to "代码为空或超过 20 万字，未添加"
         if (looksAdvancedToolPkg(p.code))
-            return null to "这是 AP1 高级 ToolPkg 包（注册子包/UI/WASM 接口），" +
-                "Aperio 暂不兼容，未添加；exports.run 形式的脚本可以导入"
+            return null to "这个插件包是旧版 Aperio 的格式，现在这个版本装不了，未添加。" +
+                "出路：找这个插件的 AP 版新包导入（口腔就诊登记已有 AP 版包），" +
+                "或让插件作者转成新版脚本格式再导入"
         if (touchesBridgeObfuscated(p.code))
             return null to "代码直摸宿主桥 AP2Host（含拼接/转义混淆），不允许，未添加；" +
                 "请用 host 接口（log/now/openApp/setReminder/httpGet/readFile/writeFile）"
@@ -1269,6 +1278,14 @@ class CodePluginTool(private val plugin: CodePlugin) : Tool {
                 it.length >= 2 &&
                     !CodePluginStore.isGenericMatchWord(it) && it in t
             }) return true
+        // 点名插件+录入动作也直达：「<信息>填入口腔就诊
+        // 登记工具」里插件名在句中，不靠触发词配置
+        // （2026-12-22 真机没路由到登记插件回了能力清单）
+        val core = com.xlm.aperiolite.core.RecordEntryRouter
+            .targetCore(plugin.name)
+        if (core.length >= 3 && core in t &&
+            listOf("填入", "填到", "录入", "记入", "登记到",
+                "登记进", "存入").any { it in t }) return true
         return t == plugin.name || t.startsWith("运行" + plugin.name) ||
             t.startsWith("执行" + plugin.name)
     }
@@ -1279,7 +1296,11 @@ class CodePluginTool(private val plugin: CodePlugin) : Tool {
             "）：" + LogRedact.redact(text).take(60)
 
     override fun run(ctx: Context, text: String): ToolResult =
-        ScriptEngine.run(ctx, plugin, text)
+        // 共享收件箱插件要等对方回执轮询，8 秒不够，给 20 秒
+        ScriptEngine.run(ctx, plugin, text,
+            if (CodePluginStore.declaredPermissions(plugin.code)
+                    .any { it.endsWith("shared_file") })
+                20_000L else 8_000L)
 }
 
 /**
@@ -1292,11 +1313,12 @@ object ScriptEngine {
     private const val TIMEOUT_MS = 8_000L
     private const val MAX_INPUT_CHARS = 10_000
     private const val MAX_OUTPUT_CHARS = 4_000
-    private const val MAX_HOST_CALLS = 30
+    private const val MAX_HOST_CALLS = 80
     // 单次运行各宿主能力的次数上限：脚本循环调用也打不爆
     private val HOST_CALL_LIMITS = mapOf(
         "open_app" to 3, "set_reminder" to 5, "http_get" to 5,
-        "read_file" to 20, "write_file" to 10)
+        "read_file" to 20, "write_file" to 10,
+        "read_shared_file" to 60, "write_shared_file" to 5)
     private val runningGuard = AtomicBoolean(false)
 
     class Bridge(
@@ -1491,6 +1513,8 @@ object ScriptEngine {
         }
         "http_get" -> httpGet(args.optString("url").trim())
         "read_file", "write_file" -> scriptFile(ctx, plugin, action, args)
+        "read_shared_file", "write_shared_file" ->
+            sharedFile(action, args)
         else -> ToolResult(false,
             "宿主不提供「" + action.take(30) + "」能力" +
                 "（删除/发送/付款/终端命令都不给脚本），未执行")
@@ -1619,6 +1643,62 @@ object ScriptEngine {
         }
     }
 
+    /**
+     * 共享收件箱文件（2026-12-22 口腔插件转 AP 版需要）：
+     * 脚本只能读写下载文件夹根目录下 .json 文件，靠它与
+     * 另一个应用直连握手/回执（如口腔登记 oral-inbox.json）。
+     * 最小范围：不许子目录、不许别后缀、限 256KB、写后
+     * 回读校验；权限须在 @permissions 明说声明才给用。
+     * 读不到多半是握手文件没建或所有文件访问没开，明说。
+     */
+    private fun sharedFile(action: String, args: JSONObject): ToolResult {
+        val rawName = args.optString("name").trim()
+        val name = rawName.substringAfterLast('/')
+            .substringAfterLast('\\')
+        if (!Regex("[A-Za-z0-9][A-Za-z0-9._-]{0,59}\\.json")
+                .matches(name) || ".." in name)
+            return ToolResult(false,
+                "共享文件名不对（只许下载文件夹里的 .json 文件名），未执行")
+        val dir = try {
+            Environment.getExternalStoragePublicDirectory(
+                Environment.DIRECTORY_DOWNLOADS)
+        } catch (_: Exception) { null } ?: File("/sdcard/Download")
+        val file = File(dir, name)
+        return try {
+            if (file.canonicalFile.parentFile?.canonicalPath !=
+                dir.canonicalPath)
+                return ToolResult(false, "共享文件路径不对，未执行")
+            if (action == "write_shared_file") {
+                val content = args.optString("content")
+                if (content.length > 256 * 1024)
+                    return ToolResult(false,
+                        "共享文件内容太长（超 256KB），未写入")
+                file.writeText(content)
+                val back = runCatching { file.readText() }
+                    .getOrNull()
+                if (back != content) ToolResult(false,
+                    "共享文件 " + name + " 没写完整，未确认写入")
+                else ToolResult(true,
+                    "已写入下载文件夹共享文件 " + name +
+                        "（已回读校验）")
+            } else {
+                when {
+                    !file.exists() -> ToolResult(false,
+                        "下载文件夹里没有共享文件 " + name +
+                            "（对方应用还没建好，或所有文件访问没开）")
+                    file.length() > 256 * 1024 ->
+                        ToolResult(false,
+                            "共享文件 " + name + " 太大，未读取")
+                    else -> ToolResult(true, file.readText())
+                }
+            }
+        } catch (_: Exception) {
+            ToolResult(false,
+                "共享文件 " + name + " 读写失败：多半是 Aperio " +
+                    "的所有文件访问权限没开，去系统设置开启后重试")
+        }
+    }
+
     private fun wrapper(plugin: CodePlugin, input: String): String {
         val params = JSONObject().put("text", input).put("input", input).toString()
         // 桥只留在闭包里：用户代码在内层函数跑，参数 AP2Host 被
@@ -1662,6 +1742,14 @@ object ScriptEngine {
                   },
                   writeFile: function (n, c) {
                     return JSON.parse(bridge.call('write_file',
+                      JSON.stringify({ name: String(n), content: String(c) })));
+                  },
+                  readSharedFile: function (n) {
+                    return JSON.parse(bridge.call('read_shared_file',
+                      JSON.stringify({ name: String(n) })));
+                  },
+                  writeSharedFile: function (n, c) {
+                    return JSON.parse(bridge.call('write_shared_file',
                       JSON.stringify({ name: String(n), content: String(c) })));
                   }
                 };
@@ -1831,7 +1919,8 @@ object ScriptEngine {
         if (listOf("ToolPkg.", "registerPackage", "registerToolPkg",
                 "composeDsl", "wasm.open").any { it in code }) {
             done(ToolResult(false,
-                "这是 AP1 高级 ToolPkg 接口，Aperio 暂不兼容，未添加"))
+                "这个插件是旧版 Aperio 的格式，现在这个版本装不了，未添加；" +
+                    "找它的 AP 版新包导入，或转成新版脚本格式"))
             return
         }
         val unknown = CodePluginStore.unknownDeclaredPermissions(code)

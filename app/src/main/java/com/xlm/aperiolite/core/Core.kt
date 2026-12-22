@@ -172,6 +172,307 @@ object OverlayReserve {
 }
 
 /**
+ * 填入/录入类指令直达（2026-12-22 真机大病：用户说
+ * 「<信息> 填入口腔就诊登记工具」，AP 回整屏能力清单、
+ * 还去找文件搜原话，就是没路由到已装的登记插件）。
+ * 规矩：说「填入/录入/记入/登记到 X」+结构化信息时，
+ * 先在已装工具（尤其外装代码插件 toolpkg）里按名字找
+ * 对应录入工具，找到直接把信息交给它真填并回读确认；
+ * 找不到且目标是具体登记类工具时明说没装对应插件给
+ * 出路，不落模型乱调能力清单/找文件。内置口腔已删
+ * 不加回——这里只路由到用户外装插件，不复活内置功能。
+ * 泛目标（表格/文档/备忘录…）不劫持，落回模型理解。
+ */
+object RecordEntryRouter {
+    data class Parsed(val target: String, val content: String,
+                      val strongVerb: Boolean)
+
+    private val STRONG_VERBS = listOf(
+        "填入", "填到", "录入到", "录入", "记入",
+        "登记到", "登记进", "填进")
+    private val WEAK_VERBS = listOf("存入", "添加到", "加到", "记到")
+    private val GENERIC_TARGETS = setOf(
+        "表格", "文档", "文件", "备忘录", "记事本", "笔记",
+        "剪贴板", "日历", "待办", "清单", "列表", "表单",
+        "输入框", "网页", "网站", "相册", "收藏", "文件夹",
+        "桌面", "手机", "电脑", "这里", "里面", "系统")
+    private val KNOWN_APPS = setOf(
+        "微信", "qq", "支付宝", "淘宝", "京东", "抖音",
+        "美团", "微博", "小红书", "浏览器", "设置", "相机")
+    private val ENTRY_WORDS = listOf(
+        "登记", "录入", "台账", "档案", "病历", "就诊",
+        "账本", "库存", "考勤", "会员", "客户", "订单",
+        "记录", "名册", "花名册")
+    private val META_TOOLS = setOf(
+        "capability_list", "check_app", "find_file",
+        "list_files", "open_app", "app_operate", "screen",
+        "web_search", "read_file", "file_info")
+
+    /** 目标名归一：剥「工具/app/应用/插件」后缀与标点空格。 */
+    fun targetCore(raw: String): String {
+        var s = raw.trim().trim('，。！？!?、：:；;「」""'' ')
+            .replace(Regex("\\s+"), "")
+        for (p in listOf("我的", "这个", "那个"))
+            s = s.removePrefix(p)
+        var changed = true
+        while (changed) {
+            changed = false
+            for (suf in listOf("工具", "app", "App", "APP",
+                    "应用", "插件", "软件", "程序")) {
+                if (s.length > suf.length && s.endsWith(suf)) {
+                    s = s.removeSuffix(suf); changed = true
+                }
+            }
+        }
+        return s
+    }
+
+    private fun cleanContent(raw: String): String =
+        raw.trim().trim('，。；;、 ')
+            .removePrefix("请帮我").removePrefix("帮我")
+            .removePrefix("麻烦你").removePrefix("请")
+            .trim().trim('，。；;、 ')
+
+    /**
+     * 解析填入类说法。认三种形状（字段顺序乱也认，内容
+     * 原样交给插件解析）：「把<信息>填入<X>」、
+     * 「<信息> 填入<X>」、「填入<X>：<信息>」。
+     * 疑问/讨论（怎么填入/填入是什么意思/…吗）不认；
+     * 请求式疑问（能不能帮我填入…）照办。
+     */
+    fun parse(text: String): Parsed? {
+        val t = text.trim()
+        if (t.isEmpty() || t.length > 500) return null
+        if (DirectRouter.isNegated(t)) return null
+        val head = t.take(30)
+        if (listOf("怎么", "如何", "为什么", "是什么",
+                "教程", "区别", "原理").any { it in head })
+            return null
+        if (t.endsWith("吗") || t.endsWith("吗？") ||
+            t.endsWith("吗?")) return null
+        val verbs = STRONG_VERBS + WEAK_VERBS
+        val verbAlt = verbs.joinToString("|")
+        // 形状一：把<信息><动词><目标>
+        Regex("^把(.+?)($verbAlt)([^，。；;]+)$")
+            .find(t)?.let { m ->
+                val target = m.groupValues[3].trim()
+                if (target.length in 1..24)
+                    return Parsed(target,
+                        cleanContent(m.groupValues[1]),
+                        m.groupValues[2] in STRONG_VERBS)
+            }
+        // 形状三：<动词><目标>[:：，, ]<信息> 或只有目标
+        for (v in verbs) {
+            if (!t.startsWith(v)) continue
+            val rest = t.removePrefix(v).trim()
+            if (rest.isEmpty()) return null
+            val sep = rest.indexOfFirst {
+                it in "：:，,、；;\n" }
+            return if (sep > 0) {
+                val target = rest.substring(0, sep).trim()
+                if (target.length !in 1..24) null
+                else Parsed(target,
+                    cleanContent(rest.substring(sep + 1)),
+                    v in STRONG_VERBS)
+            } else {
+                // 「填入口腔登记 张三 男」：空格分目标与信息；
+                // 没空格整段是目标、信息缺失（后面只问缺的）
+                val sp = rest.indexOf(' ')
+                if (sp > 0 && rest.substring(0, sp).length <= 24)
+                    Parsed(rest.substring(0, sp).trim(),
+                        cleanContent(rest.substring(sp + 1)),
+                        v in STRONG_VERBS)
+                else if (rest.length <= 24)
+                    Parsed(rest, "", v in STRONG_VERBS)
+                else null
+            }
+        }
+        // 形状二：<信息><动词><目标>（信息在前、目标收尾）
+        Regex("^(.+?)($verbAlt)([^，。；;]+)$")
+            .find(t)?.let { m ->
+                val target = m.groupValues[3].trim()
+                val content = cleanContent(m.groupValues[1])
+                if (target.length in 1..24 && content.isNotEmpty())
+                    return Parsed(target, content,
+                        m.groupValues[2] in STRONG_VERBS)
+            }
+        return null
+    }
+
+    /** 在已装工具里找对应录入工具：名字对上优先，外装
+     *  代码插件（script_）与带登记/录入字样的加分。 */
+    fun findTool(tools: List<Tool>, target: String): Tool? {
+        val core = targetCore(target)
+        if (core.length < 2) return null
+        var best: Tool? = null
+        var bestScore = 0
+        var secondScore = 0
+        for (raw in tools) {
+            val tool = raw.safe()
+            if (tool.nameEn in META_TOOLS ||
+                tool.risk == Risk.BLOCK || !tool.available())
+                continue
+            val nameCore = targetCore(tool.name)
+            var score = when {
+                nameCore == core -> 100
+                nameCore.length >= 2 &&
+                    (nameCore.contains(core) ||
+                        core.contains(nameCore)) -> 80
+                tool.name.contains(core) -> 70
+                tool.description.contains(core) -> 40
+                else -> 0
+            }
+            if (score == 0) continue
+            if (tool.nameEn.startsWith("script_")) score += 15
+            if (ENTRY_WORDS.any {
+                    it in tool.name || it in tool.description })
+                score += 10
+            if (score > bestScore) {
+                secondScore = bestScore
+                bestScore = score; best = tool
+            } else if (score > secondScore) secondScore = score
+        }
+        // 描述里提一句不算对上：要么名字对上，要么外装
+        // 插件+登记类字样双证据；两家咬太紧不乱选
+        if (bestScore < 65) return null
+        if (secondScore >= 70 && bestScore - secondScore < 5)
+            return null
+        return best
+    }
+
+    /** 目标是否具体到值得明说「没装对应插件」：登记类
+     *  字样、原话带工具/app 后缀，或信息带结构化字段。
+     *  泛目标与已知应用不劫持，落回模型/开应用路径。 */
+    fun isSpecificTarget(p: Parsed): Boolean {
+        val core = targetCore(p.target)
+        if (core.length < 2 || core in GENERIC_TARGETS ||
+            core.lowercase() in KNOWN_APPS) return false
+        if (!p.strongVerb &&
+            ENTRY_WORDS.none { it in core }) return false
+        return ENTRY_WORDS.any { it in core } ||
+            listOf("工具", "app", "App", "应用", "插件")
+                .any { p.target.endsWith(it) } ||
+            Regex("\\d").containsMatchIn(p.content)
+    }
+
+    /**
+     * 直达判定：找到插件→包装成真填工具（只传信息本体，
+     * 结果带回读确认）；没找到但目标具体→明说没装的
+     * 占位工具；其余返回 null 落回正常路由/模型。
+     */
+    fun route(text: String, tools: List<Tool>): Tool? {
+        val p = parse(text) ?: return null
+        val core = targetCore(p.target)
+        if (core in GENERIC_TARGETS ||
+            core.lowercase() in KNOWN_APPS) return null
+        findTool(tools, p.target)?.let {
+            return RecordEntryTool(it, p)
+        }
+        return if (isSpecificTarget(p))
+            RecordEntryMissingTool(p) else null
+    }
+}
+
+/** 真填包装：信息本体交给插件工具，结果回读确认；
+ *  信息缺失只问缺的，不把整句原话塞给插件乱解析。 */
+class RecordEntryTool(
+    private val delegate: Tool,
+    private val parsed: RecordEntryRouter.Parsed
+) : Tool {
+    override val name: String get() = delegate.name
+    override val nameEn: String get() = delegate.nameEn
+    override val description: String get() = delegate.description
+    override val paramsSchema: String get() = delegate.paramsSchema
+    override val risk: Risk get() = delegate.risk
+    override fun available(): Boolean = delegate.available()
+    override fun match(text: String): Boolean =
+        RecordEntryRouter.parse(text) != null
+    override fun describe(text: String): String =
+        "填入「" + delegate.name + "」：" +
+            parsed.content.take(40).ifEmpty { "（缺要填的信息）" }
+    override fun run(ctx: Context, text: String): ToolResult {
+        if (parsed.content.length < 2) return ToolResult(false,
+            "还没填入「" + delegate.name +
+                "」：缺要填的信息。把姓名、项目、金额这些发我，" +
+                "我直接填进去，不用换说法。")
+        val r = delegate.run(ctx, parsed.content)
+        return when {
+            r.ok && parsed.content.take(12) !in r.text ->
+                ToolResult(true, r.text.trimEnd() +
+                    "\n已填入「" + delegate.name + "」：" +
+                    parsed.content.take(60))
+            r.ok -> r
+            "没填" in r.text || "未填" in r.text -> r
+            else -> ToolResult(false,
+                "没填入「" + delegate.name + "」：" + r.text)
+        }
+    }
+}
+
+/** 没装对应插件时明说+出路，不落模型乱调清单找文件。 */
+class RecordEntryMissingTool(
+    private val parsed: RecordEntryRouter.Parsed
+) : Tool {
+    override val name = "填入登记"
+    override val nameEn = "record_entry_missing"
+    override val description = "填入类指令没找到对应插件时明说"
+    override val paramsSchema =
+        "{\"type\":\"object\",\"properties\":{}}"
+    override val risk: Risk get() = Risk.SAFE
+    override fun match(text: String): Boolean = false
+    override fun describe(text: String): String =
+        "填入「" + parsed.target + "」"
+    override fun run(ctx: Context, text: String): ToolResult =
+        ToolResult(false,
+            "没填入：本机没装能填入「" + parsed.target +
+                "」的插件工具。装好对应插件（插件页导入）后" +
+                "把这句话再发一次就直接填；或者打开那个应用，" +
+                "我帮你操作填进去。")
+
+}
+
+/**
+ * 上一轮任务没办成后的短句追问承接（2026-12-22 真机：
+ * 填入失败后用户问「？？接入app」，AP 把它当新指令去
+ * 查同名应用、还教用户换说法）。追问短句先承接上一条
+ * 用户任务重试正确路径，不查同名应用、不教换说法。
+ */
+object FollowUpLogic {
+    private val MARKERS = listOf(
+        "？？", "??", "为什么没", "怎么没", "咋没", "没填",
+        "没接入", "接入app", "接入应用", "没办成", "没成功",
+        "咋回事", "怎么回事", "没反应", "不行啊", "没进去",
+        "没弄好", "还没好")
+    private val EXACT = setOf(
+        "？", "?", "？？", "??", "然后呢", "所以呢", "呢",
+        "怎么了", "咋了")
+
+    fun isFollowUp(text: String, prevUserText: String?): Boolean {
+        val t = text.trim()
+        val prev = prevUserText?.trim().orEmpty()
+        if (t.isEmpty() || t.length > 24 || prev.length < 4)
+            return false
+        // 上一条本身是追问/问功能，不拿它当任务重试
+        if (prev.length <= 24 &&
+            (MARKERS.any { it in prev } || prev in EXACT))
+            return false
+        if (listOf("有什么工具", "有哪些工具", "有什么功能",
+                "你能做什么").any { it in prev }) return false
+        val lower = t.lowercase().replace(" ", "")
+        return t in EXACT || MARKERS.any { it in lower }
+    }
+
+    /** 追问时要重试的上一条任务原话；不是追问返回 null。 */
+    fun retryText(text: String,
+                  userHistory: List<String>): String? {
+        val prev = userHistory.lastOrNull {
+            it.isNotBlank() && it.trim() != text.trim()
+        } ?: return null
+        return if (isFollowUp(text, prev)) prev.trim() else null
+    }
+}
+
+/**
  * 第一层：直达路由，关键词命中直接走工具，不靠模型，纯聊天模型也能办事。
  * 单个工具 available/match 抛异常只跳过它；返回统一包 SafeTool，
  * 后面确认卡 describe、执行 run 都不会被坏插件拖闪退。
@@ -386,6 +687,14 @@ object DirectRouter {
                     "去掉", "去除", "播放", "暂停")
                     .any { it in first })
         if (request) return false
+        // 「？？接入app」是上一件没办成的追问，不是疑问句：
+        // 问号打头+短句、没问能不能/是不是，不按疑问拦动作
+        // （承接重试在界面层 FollowUpLogic 先办）
+        if ((first.startsWith("？？") || first.startsWith("??") ||
+                first.startsWith("？") || first.startsWith("?")) &&
+            first.length <= 24 &&
+            listOf("吗", "能不能", "可不可以", "是否", "是不是",
+                "为什么").none { it in first }) return false
         if (first.endsWith("吗") || first.endsWith("？") ||
             first.endsWith("?")) return true
         return QUESTION_WORDS.any { it in first }
@@ -648,6 +957,11 @@ object DirectRouter {
             headT.startsWith("停止删除") || headT.startsWith("别删"))
             return null
         val question = isQuestionForm(t)
+        // 填入/录入类先找已装插件工具真填（见 RecordEntryRouter）：
+        // 排在句首/子串扫描前，免得「…登记工具」被能力清单
+        // 或找文件之类子串抢走（2026-12-22 真机大病）。
+        if (!question) RecordEntryRouter.route(t, prepared)
+            ?.let { return it }
         // 句首内容型工具优先于正文 SAFE 子串（见 HEAD_TOOLS）。
         // 疑问句不给动作类句首工具（「拍照吗」不打开相机），
         // 只读句首（搜索/找文件等 SAFE）照常。
@@ -766,6 +1080,10 @@ object DirectRouter {
         // （两行剧本曾会被拆成两次 generate_video）
         if (isVideoScenePrompt(t) ||
             naturalMediaGenTool(t) != null)
+            return emptyList<Pair<Tool, String>>() to 0
+        // 填入类是整件录入，信息里的逗号不是多件事，
+        // 不拆段，退回单件 route 真填
+        if (RecordEntryRouter.parse(t) != null)
             return emptyList<Pair<Tool, String>>() to 0
         val rawParts = t.split(PART_SPLIT_RE)
             .map { it.trim().trim('，', ',', '、', '；', ';', ' ', '。')

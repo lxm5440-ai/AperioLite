@@ -114,10 +114,41 @@ fun toolQueueItemsFromCalls(
 ): List<ToolQueueItem> {
     // 一批调用共用一个工具索引，不再每条调用全表扫三遍
     val index = ToolIndex(tools)
-    return calls.map { (nameEn, args) ->
+    // 模型空转多步防线：同工具同参数重复调用只办一次，
+    // 不让一批 8/9 步全是内部排查空转（2026-12-22 真机）
+    val distinctCalls = calls.distinctBy {
+        index.normalize(it.first).ifEmpty { it.first } to
+            it.second.trim()
+    }
+    // 元工具误调转回原任务：任务句被模型调成能力清单/
+    // 找文件搜原话/查同名应用时，拦截那几件，换成原话
+    // 直达命中的真工具办原任务；直达也没有就明说没办成，
+    // 内部排查细节不上屏
+    val misuse = distinctCalls.filter { (nameEn, args) ->
+        val norm = index.normalize(nameEn)
+        norm.isNotEmpty() && modelMetaMisuse(norm, args, userText)
+    }
+    val directBack = if (misuse.isNotEmpty())
+        com.xlm.aperiolite.core.DirectRouter.route(userText, tools)
+            ?.takeIf { it.nameEn != "capability_list" }
+    else null
+    var substituted = false
+    return distinctCalls.mapNotNull { (nameEn, args) ->
+    val norm = index.normalize(nameEn)
+    if (norm.isNotEmpty() && modelMetaMisuse(norm, args, userText)) {
+        if (directBack != null && !substituted) {
+            substituted = true
+            return@mapNotNull ToolQueueItem.Run(directBack, userText)
+        }
+        if (directBack != null) return@mapNotNull null
+        return@mapNotNull ToolQueueItem.Failed(
+            index.tool(norm)?.name ?: "这件事",
+            "这件没办成：没找到能办它的工具，未执行")
+    }
     val hit = toolFromModelCall(index, nameEn, args, userText)
     // 已有的工具只是参数没给清时不许报「不认识」误导排查；
-    // 否定/疑问被硬闸门拦下的要明说原因，不冒充参数问题
+    // 否定/疑问被硬闸门拦下的要明说原因，不冒充参数问题。
+    // 失败文案说人话，不把「模型想调用…」内部过程丢给用户
     val known = if (hit == null)
         index.tool(index.normalize(nameEn)) else null
     val blockReason = if (hit == null && known != null)
@@ -125,12 +156,11 @@ fun toolQueueItemsFromCalls(
     when {
         hit == null && known != null && blockReason.isNotEmpty() ->
             ToolQueueItem.Failed(known.name,
-                "模型想调用「" + known.name + "」，但" + blockReason)
+                "「" + known.name + "」未执行：" + blockReason)
         hit == null && known != null -> ToolQueueItem.Failed(known.name,
-            "模型调用了「" + known.name + "」（" + nameEn +
-                "），但参数没给清，未执行")
+            "「" + known.name + "」没办成：要办的信息没给全，未执行")
         hit == null -> ToolQueueItem.Failed(nameEn.ifBlank { "未知工具" },
-            "模型想调用不认识的工具（" + nameEn + "），未执行")
+            "这件没办成：没有能办它的工具，未执行")
         hit.first.risk == Risk.BLOCK -> ToolQueueItem.Failed(hit.first.name,
             "「" + hit.first.name + "」属于禁止操作，未执行")
         else -> ToolQueueItem.Run(hit.first, hit.second)

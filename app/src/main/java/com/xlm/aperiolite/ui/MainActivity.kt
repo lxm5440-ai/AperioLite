@@ -984,6 +984,8 @@ class MainActivity : ComponentActivity() {
         // 代码插件编辑器（侧边栏→脚本与包）：导入/粘贴/模板都先进编辑器，
         // 看过代码点保存才添加，默认不自动执行、不自动启用
         var pluginToDelete by mutableStateOf<PluginManifest?>(null)
+        // 包管理精简：低频包默认收起隐藏，展开才显示
+        var showHiddenPacks by mutableStateOf(false)
         var scriptDraftId by mutableStateOf<String?>(null)
         var scriptName by mutableStateOf("")
         var scriptVersion by mutableStateOf("1.0.0")
@@ -3966,10 +3968,36 @@ class MainActivity : ComponentActivity() {
             else null
             val repeatTool = repeatText?.let {
                 DirectRouter.route(it, tools) }
+            // 追问承接：上一件没办成后短句追问（？？接入app/
+            // 为什么没填）承接上一条任务重试正确路径，不把
+            // 追问当新指令查同名应用、不教换说法
+            // （2026-12-22 真机大病）
+            val followUpText = if (routedTool == null &&
+                contextDelete == null && contextSave == null &&
+                imageData.isEmpty())
+                com.xlm.aperiolite.core.FollowUpLogic.retryText(
+                    text,
+                    msgs.filter { it.role == "user" }
+                        .dropLast(1).map { it.text })
+            else null
+            val followUpTool = followUpText?.let {
+                DirectRouter.route(it, tools) }
+            // 追问但直达重试不了时给模型的承接提示（内部，
+            // 不上屏）：先解释卡点再办，不查同名应用
+            val followUpHint = if (followUpText != null &&
+                followUpTool == null)
+                "用户这句是追问上一件没办成的事（上一条：" +
+                    followUpText.take(120) +
+                    "）。承接上文：先通俗说明卡在哪，再用正确" +
+                    "工具重试办成；不要把追问当新指令去查同名" +
+                    "应用，不要列能力清单，不要教用户换说法，" +
+                    "内部排查过程不要写给用户看。"
+            else ""
             val tool = routedTool ?: if (contextDelete != null)
                 tools.firstOrNull { it.nameEn == "delete_files" }
             else if (contextSave != null)
                 tools.firstOrNull { it.nameEn == "write_file" }
+            else if (followUpTool != null) followUpTool
             else if (repeatTool != null) repeatTool
             else if (contextToggle != null)
                 DirectRouter.route(contextToggle, tools)
@@ -3978,6 +4006,8 @@ class MainActivity : ComponentActivity() {
                 contextDelete != null && tool != null) contextDelete
             else if (routedTool == null &&
                 contextSave != null && tool != null) contextSave
+            else if (routedTool == null &&
+                followUpText != null && tool != null) followUpText
             else if (routedTool == null &&
                 repeatText != null && tool != null) repeatText
             else if (routedTool == null &&
@@ -4367,8 +4397,9 @@ class MainActivity : ComponentActivity() {
                 val route = if (imageData.isEmpty() && !useLocal)
                     AutoToolRouter.resolve(store) else null
                 if (route == null) {
-                    startChat()
-                } else if (AutoToolRouter.shouldSkipRouter(text)) {
+                    startChat(extraHint = followUpHint)
+                } else if (followUpHint.isEmpty() &&
+                    AutoToolRouter.shouldSkipRouter(text)) {
                     // 短句闲聊跳过选工具：不问 toolcall、只发一次聊天请求，
                     // 不并行双请求防重复计费
                     activity = "短句闲聊，跳过选工具，直接聊天…"
@@ -4405,6 +4436,7 @@ class MainActivity : ComponentActivity() {
                                 is AutoToolRouter.Pick.NoTool -> {
                                     traceStep("选工具模型判断：这句不用工具，直接聊天")
                                     startChat(route,
+                                    extraHint = followUpHint,
                                     policyOverride =
                                         "工具路由已检查：这句不需要工具，" +
                                             "直接正常回答。禁止写「工具·…」" +
@@ -8987,7 +9019,26 @@ class MainActivity : ComponentActivity() {
                                     if (manifests.isEmpty()) {
                                         Text("还没有脚本或包。", color = SubInk, fontSize = 14.sp)
                                     }
-                                    manifests.forEach { m ->
+                                    // 精简展示：常用包+自加插件+已手动开的
+                                    // 低频包直接显示；其余低频包收起隐藏，
+                                    // 点开才列，不占整页（2026-12-22 用户）
+                                    val hiddenPacks = manifests.filter { m ->
+                                        m.id !in codeById &&
+                                            com.xlm.aperiolite.tools
+                                                .isDefaultOffBuiltin(m.id) &&
+                                            !PluginRegistry.isEnabled(m.id)
+                                    }
+                                    val shownPacks = manifests.filter {
+                                        it !in hiddenPacks } +
+                                        if (showHiddenPacks) hiddenPacks
+                                        else emptyList()
+                                    Text("常用 " + (manifests.size -
+                                        hiddenPacks.size) + " 包已显示" +
+                                        if (hiddenPacks.isNotEmpty())
+                                            "，低频 " + hiddenPacks.size +
+                                                " 包默认关闭收起" else "",
+                                        color = SubInk, fontSize = 13.sp)
+                                    shownPacks.forEach { m ->
                                         val cp = codeById[m.id]
                                         Column(
                                             Modifier.fillMaxWidth()
@@ -9038,6 +9089,9 @@ class MainActivity : ComponentActivity() {
                                                     onCheckedChange = { on ->
                                                         PluginRegistry.setEnabled(m.id, on)
                                                         store.setPluginDisabled(m.id, !on)
+                                                        // 手动开过的低频包记住，
+                                                        // 重启不被默认关闭冲掉
+                                                        store.setPluginForceEnabled(m.id, on)
                                                         CapabilityScanner.invalidate()
                                                         capabilityTick++
                                                     })
@@ -9086,6 +9140,18 @@ class MainActivity : ComponentActivity() {
                                             }
                                         }
                                     }
+                                    if (hiddenPacks.isNotEmpty()) {
+                                        Text(if (showHiddenPacks)
+                                                "收起低频包"
+                                            else "展开低频包（" +
+                                                hiddenPacks.size +
+                                                " 包，默认关闭，点开可逐个启用）",
+                                            color = Accent, fontSize = 14.sp,
+                                            modifier = Modifier.clickable {
+                                                showHiddenPacks =
+                                                    !showHiddenPacks
+                                            }.padding(vertical = 8.dp))
+                                    }
                                     Text("已启用脚本/包工具 " + PluginRegistry.activeTools().size +
                                         " 个，和核心工具一样直接执行。",
                                         color = SubInk, fontSize = 13.sp)
@@ -9133,7 +9199,7 @@ class MainActivity : ComponentActivity() {
                                         , contentPadding = PaddingValues(horizontal = 8.dp, vertical = 6.dp)) { Text("导出全部插件", color = Ink) }
                                     }
                                     Text("支持 .js 脚本、.json 代码包、.toolpkg 包" +
-                                        "（manifest.json + main.js）；AP1 高级包接口暂不兼容会明说",
+                                        "旧版格式的插件包装不了会明说并给新版出路",
                                         color = SubInk, fontSize = 12.sp)
                                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                                         OutlinedButton(
@@ -18419,7 +18485,15 @@ class MainActivity : ComponentActivity() {
                 "没拿到工具结果前不要声称已完成。" +
                 "用户一句话里有几件互相独立的事，就在同一次回复里" +
                 "把几个工具都调用上（最多 8 个），不要只调用第一个" +
-                "就停下；有先后依赖的才分步。"
+                "就停下；有先后依赖的才分步。" +
+                "任务句不要调能力清单，只有用户真问有什么功能/" +
+                "工具时才调；填入/录入/登记到某个工具或应用时，" +
+                "先在工具清单里找名字对上的插件工具真调用填入，" +
+                "不要拿用户原话去找文件、不要查同名应用。" +
+                "上一件没办成后用户短句追问（？？/为什么没…）" +
+                "要承接上一条任务解释卡点并重试，不要把追问当" +
+                "新指令。内部排查过程不要写给用户看，先真办，" +
+                "办不成通俗说卡点和出路，不教用户换说法。"
             toolVerdict == ModelToolSupport.Verdict.UNSUPPORTED ->
                 "当前模型是纯聊天模型，本次请求没有工具：你不能联网搜索、" +
                     "打开应用、读取本机状态或执行任何工具。禁止输出工具清单、" +

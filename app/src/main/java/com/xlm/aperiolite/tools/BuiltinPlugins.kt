@@ -1008,6 +1008,38 @@ private fun githubQuery(ctx: Context, text: String): ToolResult {
  */
 internal val ESSENTIAL_BUILTIN_IDS = setOf("daily", "system")
 
+/**
+ * 插件精简（2026-12-22 用户：插件太多了，精简或隐藏）：
+ * 113 个内置包里常用 47 包默认启用（改图/文件/应用操作/
+ * 搜索/语音/电脑直控/登记相关等真用的），下面 66 个低频/
+ * 重复包默认关闭并在包管理收起隐藏，可展开一键开、不丢
+ * 功能；真工具不删（删了找不回，隐藏已达到精简目的）。
+ * 模型工具清单只含已启用工具。用户自加代码插件不受影响；
+ * 手动开过的低频包记进 pluginForceEnabled 不被默认冲掉。
+ * 以前默认全开、没手动选过的，这次起低频包先关着。
+ */
+internal val DEFAULT_OFF_BUILTIN_IDS = setOf(
+    "ap1_bluetooth", "ap1_branch", "ap1_browser_deep", "ap1_change_review",
+    "ap1_coding", "ap1_context", "ap1_docs", "ap1_goal_plan",
+    "ap1_http", "ap1_location", "ap1_mcp", "ap1_proactive",
+    "ap1_prompt", "ap1_search", "ap1_self", "ap1_skill",
+    "ap1_subagent", "ap1_system_setting", "ap1_terminal_session", "ap1_train",
+    "ap1_userscript", "ap1_workflow_io", "ap1_workspace", "ap1_worldbook",
+    "bookmarks", "calendarinfo", "colorconv", "countdown",
+    "currency", "dateinterval", "deviceinfo", "dns",
+    "encode", "filehash", "habit", "imageinfo",
+    "lifecalc", "netinfo", "netspeed", "notifdigest",
+    "pomodoro", "publicip", "qr", "qrdecode",
+    "quickreply", "randomdecide", "sensor", "storageadvice",
+    "textclean", "textcrypto", "texttools", "timestamp",
+    "usagestats", "workflow", "longtask", "ap1_mcp_stdio",
+    "diagnostics", "archiveinspect", "encryptedshare", "linuxenv",
+    "enginectl", "sshremote", "agentmode", "perappnotes",
+    "captureprivacy", "actiontiming")
+
+fun isDefaultOffBuiltin(id: String): Boolean =
+    id in DEFAULT_OFF_BUILTIN_IDS
+
 object BuiltinPlugins {
     private fun pack(
         id: String, name: String, tools: List<Tool>,
@@ -5301,6 +5333,7 @@ object BuiltinPlugins {
         val essentialIds = ESSENTIAL_BUILTIN_IDS
         val removed = store.removedPlugins()
         val disabled = store.pluginDisabled()
+        val forceEnabled = store.pluginForceEnabled()
         packs.forEach { (manifest, plugin) ->
             if (manifest.id in removed) return@forEach
             val withExample = manifest.copy(
@@ -5314,7 +5347,9 @@ object BuiltinPlugins {
             val r = runCatching { PluginRegistry.register(m, plugin, hostCode) }
                 .getOrElse { ToolResult(false, "插件「" + m.name + "」注册异常，未加载") }
             // 注册失败不假装成功:不去开关同名包,原因留到插件页明说
-            if (r.ok || "已注册" in r.text) PluginRegistry.setEnabled(m.id, m.id !in disabled)
+            if (r.ok || "已注册" in r.text) PluginRegistry.setEnabled(m.id,
+                m.id !in disabled &&
+                    (!isDefaultOffBuiltin(m.id) || m.id in forceEnabled))
             else failures += r.text
         }
         // 旧版自加插件一次性转成真实 JS 代码（内容不丢，可看可改可删）；

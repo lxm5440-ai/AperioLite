@@ -291,6 +291,11 @@ fun toolsJson(tools: List<Tool>, compact: Boolean = false): JSONArray {
 fun isCapabilityListRequest(text: String): Boolean {
     val s = text.trim().replace(CAPABILITY_STRIP_RE, "")
     if (s.isEmpty() || s.length > 40) return false
+    // 任务句带「工具」字眼不是问清单：「<信息>填入口腔
+    // 就诊登记工具」是办事，绝不回能力清单（2026-12-22 真机）
+    if (listOf("填入", "填到", "录入", "记入", "登记到",
+            "登记进", "存入", "添加到", "加到")
+            .any { it in s }) return false
     if (listOf("怎么用", "为什么", "教程", "区别", "坏了", "删除", "删掉",
             "安装插件", "更新插件", "关闭插件", "禁用插件", "启用插件",
             "打开插件", "配置插件", "插件怎么", "工具怎么",
@@ -442,8 +447,45 @@ fun modelCallBlockReason(userText: String, toolNameEn: String): String {
         return "你说了不要/别做这件事，未执行"
     if (com.xlm.aperiolite.core.DirectRouter.isQuestionForm(t) &&
         toolNameEn !in READ_ONLY_MODEL_TOOLS)
-        return "你是在问能不能/是不是，不是下令，未执行；要做就直接说做什么"
+        // 只明说未执行，不教用户换说法（用户规矩）
+        return "这句是在问能不能/是不是，未执行"
     return ""
+}
+
+/**
+ * 模型误调元工具判定（2026-12-22 真机：填入指令被模型
+ * 调成能力清单、找文件搜原话、追问「接入app」被查同名
+ * 应用）。任务句里模型调清单/查应用/找文件这类排查
+ * 工具、参数还是用户原话或追问碎片时，判误调：队列层
+ * 拦截并转回原任务直达，不把内部排查当答复上屏。
+ * 用户真问功能、真找文件、真查应用不误伤。
+ */
+fun modelMetaMisuse(nameEn: String, argsJson: String,
+                    userText: String): Boolean {
+    val u = userText.trim()
+    if (u.isEmpty()) return false
+    return when (nameEn) {
+        "capability_list" -> !isCapabilityListRequest(u)
+        "find_file", "list_files", "read_file" -> {
+            // 参数把用户整句原话当文件名搜，且原话根本
+            // 没提文件——是模型在乱排查，不是真找文件
+            val core = u.replace(Regex("\\s+"), "")
+            core.length >= 8 &&
+                listOf("文件", "目录", "文件夹", "找一下",
+                    "打开").none { it in u } &&
+                argsJson.replace(Regex("\\s+"), "")
+                    .contains(core.take(24))
+        }
+        "check_app" -> {
+            // 把追问碎片/动作词当应用名查（「接入app」）
+            val a = argsJson.lowercase()
+            listOf("接入", "填入", "录入", "登记", "？", "?")
+                .any { it in a } &&
+                listOf("装没装", "有没有装", "查应用",
+                    "检查应用").none { it in u }
+        }
+        else -> false
+    }
 }
 
 internal fun toolFromModelCall(index: ToolIndex, rawNameEn: String,
@@ -461,6 +503,10 @@ internal fun toolFromModelCall(index: ToolIndex, rawNameEn: String,
     if (nameEn.isEmpty()) return null
     // 疑问硬闸门：问能不能/是不是/…吗 只许只读查询，动作类不执行
     if (modelCallBlockReason(userText, nameEn).isNotEmpty())
+        return null
+    // 元工具误调硬拦：任务句调能力清单/拿原话找文件/
+    // 拿追问碎片查应用，一律不执行，队列层转回原任务
+    if (modelMetaMisuse(nameEn, argsJson, userText))
         return null
     // 说「闹钟」不触发任何东西：模型想转成内部提醒也硬拦，不靠描述软约束
     if (nameEn == "set_reminder" && "闹钟" in userText) return null
@@ -1544,6 +1590,11 @@ class ReminderBootReceiver : BroadcastReceiver() {
  * 问「有什么工具」也必须直达真清单，不能让模型在仅剩的
  * 核心工具里乱选一个 screen 再报不认识。
  */
+/** 问清单时是否明说要全部：默认简洁分类，明说才全列。 */
+fun capabilityWantAll(text: String): Boolean =
+    listOf("全部", "所有", "详细", "完整", "都列", "全列")
+        .any { it in text }
+
 class CapabilityListTool : Tool {
     override val name = "能力清单"
     override val nameEn = "capability_list"
@@ -1598,23 +1649,61 @@ class CapabilityListTool : Tool {
         fun nameLines(tools: List<Tool>): String =
             tools.map { it.name }.chunked(6)
                 .joinToString("\n") { it.joinToString("、") }
-        return ToolResult(registerError == null,
-            "当前可用 " + (core.size + plugins.size) + " 个工具：" +
-            "核心 " + core.size + " 个，插件工具 " + plugins.size +
-            " 个（插件包已启用 " + enabledPackages + "/" +
-            manifests.size + " 个" +
+        val head = "当前可用 " + (core.size + plugins.size) +
+            " 个工具：核心 " + core.size + " 个，插件工具 " +
+            plugins.size + " 个（插件包已启用 " +
+            enabledPackages + "/" + manifests.size + " 个" +
             if (unavailablePlugins > 0)
                 "，另有 " + unavailablePlugins +
-                    " 个插件工具当前不可用" else "" +
-            "）。核心和插件工具都在同一份工具清单里，" +
-            "支持工具的模型都能真调用，不是只有核心几个。\n" +
-            "核心工具：\n" + nameLines(core) +
+                    " 个插件工具当前不可用" else "" + "）。"
+        // 默认简洁分类，不整屏罗列近两百个名字（2026-12-22
+        // 真机：任务句误回整屏清单）；明说全部/详细才全列
+        val wantAll = capabilityWantAll(t)
+        if (!wantAll) {
+            val buckets = linkedMapOf<String, MutableList<String>>()
+            fun bucketOf(tool: Tool): String {
+                val n = tool.name
+                return when {
+                    tool.nameEn.startsWith("script_") -> "外装插件"
+                    n.startsWith("电脑") -> "电脑互联"
+                    listOf("文件", "目录", "文档", "压缩")
+                        .any { it in n } -> "文件文档"
+                    listOf("图片", "视频", "照片", "水印", "滤镜",
+                        "音乐", "朗读", "语音").any { it in n } ->
+                        "图片视频声音"
+                    listOf("搜索", "网页", "浏览器", "新闻", "地图",
+                        "酒店", "导航").any { it in n } -> "搜索出行"
+                    listOf("提醒", "日程", "待办", "记账", "笔记",
+                        "登记", "记录").any { it in n } -> "生活记录"
+                    listOf("电量", "系统", "蓝牙", "亮度", "音量",
+                        "手电筒", "应用", "屏幕").any { it in n } ->
+                        "手机系统"
+                    else -> "其他"
+                }
+            }
+            for (tool in plugins)
+                buckets.getOrPut(bucketOf(tool)) { mutableListOf() }
+                    .add(tool.name)
+            val lines = buckets.entries.joinToString("\n") {
+                (cat, names) -> cat + " " + names.size + " 个：" +
+                    names.take(5).joinToString("、") +
+                    if (names.size > 5) " 等" else ""
+            }
+            return ToolResult(registerError == null,
+                head + "\n核心工具：" +
+                core.joinToString("、") { it.name } +
+                (if (lines.isEmpty()) "" else "\n" + lines) +
+                pluginNote +
+                "\n自然说就能用，如「搜索新闻」「打开微信」" +
+                "「查看附近的酒店」。想看完整名单说「列出全部工具」。")
+        }
+        return ToolResult(registerError == null,
+            head + "\n核心工具：\n" + nameLines(core) +
             (if (plugins.isEmpty()) "" else
                 "\n插件工具：\n" + nameLines(plugins)) +
             pluginNote +
-            "\n自然说就能用，换个说法也行，如「搜索新闻」「打开微信」" +
-            "「查看附近的酒店」。纯聊天模型不会自己调用工具，" +
-            "直达说法照常用。")
+            "\n自然说就能用，如「搜索新闻」「打开微信」" +
+            "「查看附近的酒店」。")
     }
 }
 

@@ -110,4 +110,37 @@ class ScreenshotTest {
             }
         }
     }
+
+    @Test
+    fun pluginSlimList() {
+        // 包管理精简：默认只显常用，低频收起可展开
+        capture("plugin-slim-list") {
+            Column(Modifier.width(360.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Text("已装脚本与包", fontSize = 17.sp,
+                    color = Color(0xFF243447))
+                Text("常用 47 包已显示，低频 66 包默认关闭收起",
+                    fontSize = 13.sp, color = Color(0xFF5A6B7D))
+                for ((name, desc) in listOf(
+                    "本地改图" to "去水印 / 裁剪 / 滤镜",
+                    "口腔就诊登记" to "自加插件 · 直连录入",
+                    "电脑远程控制" to "打字 / 文件 / 剪贴板")) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Column(Modifier.weight(1f)) {
+                            Text(name, fontSize = 15.sp,
+                                color = Color(0xFF243447))
+                            Text(desc, fontSize = 11.sp,
+                                color = Color(0xFF5A6B7D))
+                        }
+                        CompactSwitch(checked = true,
+                            onCheckedChange = {})
+                    }
+                }
+                Text("展开低频包（66 包，默认关闭，点开可逐个启用）",
+                    fontSize = 14.sp, color = Color(0xFF2F7FD6))
+                Text("已启用脚本/包工具若干个，和核心工具一样直接执行。",
+                    fontSize = 13.sp, color = Color(0xFF5A6B7D))
+            }
+        }
+    }
 }
