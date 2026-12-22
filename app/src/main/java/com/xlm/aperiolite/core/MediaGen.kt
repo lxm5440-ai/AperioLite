@@ -348,7 +348,9 @@ object MediaGen {
                     nativeGemini = true)
             }.firstOrNull() ?: return Outcome(false,
                 "参考图生图需要 Gemini 原生配置（AQ.密钥那份），" +
-                    "现在没有，未生成。普通生成图片不用参考图")
+                    "现在没有，未生成。本地能先办的：去水印、" +
+                    "裁剪、去界面/贴纸说一声就走本机工具；" +
+                    "换背景这类真改图要配好 Gemini 再来")
             if (!refFile.isFile || refFile.length() == 0L)
                 return Outcome(false, "参考图文件不存在，未生成")
             if (refFile.length() > 10L * 1024 * 1024)

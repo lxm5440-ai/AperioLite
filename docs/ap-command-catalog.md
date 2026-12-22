@@ -1,6 +1,6 @@
 # AP 直控工具目录（Muse 用）
 
-从源码注册自动提取并逐个核对，共 192 个工具（核心 5 + 全部插件工具；实际能调的以手机上插件开关为准，用户关掉的插件直控也调不了）。核对日期 2026-12-21，本地攒，未构建。
+从源码注册自动提取并逐个核对，共 196 个工具（核心 5 + 全部插件工具；实际能调的以手机上插件开关为准，用户关掉的插件直控也调不了）。核对日期 2026-12-22，本地攒，未构建。
 
 ## 用法
 
@@ -90,7 +90,11 @@
 | http_tools | 通用HTTP请求 | `{"text":"<完整中文指令>"}` | 通用 HTTP 请求：GET/POST/PUT/DELETE、带请求头和正文、ping测试。例：http请求 POST https://example.com/api {"a":1}；ping example.com | Ap1PackTools.kt |
 | image_compress | 压缩图片 | `{"text":"<完整中文指令>"}` | 把最近一张照片压缩成 JPG 存到相册 Aperio 文件夹 | BuiltinPlugins.kt |
 | image_convert | 图片转格式 | `{"text":"<完整中文指令>"}` | 把最近一张图片转成 PNG/WebP 存到相册 Aperio 文件夹 | BuiltinPlugins.kt |
+| image_crop | 裁剪图片 | `{"text":"<完整中文指令>"}` | 本地裁剪/去界面/去贴纸用户自己的图片（本机处理不经模型，直接执行）。去除多余的部分还有贴纸/去抖音界面只留画面/裁掉上边20%/四边裁5%/裁成正方形；附图优先没附图最近一张，原图保留新图另存相册 Aperio | ImageEditTools.kt |
+| image_filter | 图片滤镜 | `{"text":"<完整中文指令>"}` | 本地滤镜/美颜：暖色/冷色/黑白/调亮/调暗/鲜艳/磨皮美颜（轻度柔化），强度轻中重明说哪种；附图优先，原图保留 | ImageEditTools.kt |
 | image_info | 图片信息 | `{"text":"<完整中文指令>"}` | 最近一张图片（或带关键词）的尺寸/大小/拍摄信息 | BuiltinPlugins.kt |
+| image_rotate | 旋转图片 | `{"text":"<完整中文指令>"}` | 本地旋转/翻转：转正/向右转90度/向左转/左右翻转/上下颠倒，角度不清默认右转90并明说；附图优先，原图保留 | ImageEditTools.kt |
+| image_text | 图片加文字 | `{"text":"<完整中文指令>"}` | 本地加文字/加水印：右下角加文字 xlm/加个水印写 xlm，位置解析没说默认右下角，半透明可选；附图优先，原图保留 | ImageEditTools.kt |
 | ledger | 记账 | `{"text":"<完整中文指令>"}` | 记一笔账/看本月账本合计 | BuiltinPlugins.kt |
 | life_calc | 生活计算 | `{"text":"<完整中文指令>"}` | BMI/油耗/房贷月供 | BuiltinPlugins.kt |
 | linux_env | 本机Linux | `{"text":"<完整中文指令>"}` | 本机 Linux 环境（proot Ubuntu）：查状态，或在 Ubuntu 里跑命令。需要手机已装 Termux + proot-distro 并装好 ubuntu，没装会明说怎么装。例：Linux环境状态；Ubuntu里执行 uname -a | DshPackTools.kt |

@@ -118,8 +118,9 @@ object CapabilityScanner {
             "也不要编造「只有核心 4 个工具、插件不在接口里」之类分层；" +
             "核心和插件工具都在本机同一份清单里，只是当前纯聊天模型" +
             "没有真调用通道。用户要办事或查实时信息时，明说当前模型办不了，" +
-            "先结合上下文理解他的意思，能答先答；真执行不了明说并给换支持工具模型的出路，例子只作参考不要求照说（如「搜索…」「打开…」「查看附近的酒店」）" +
-            "或切换支持工具的模型。"
+            "先结合上下文理解他的意思，能答先答；本地直达工具已在" +
+            "你之前筛过，真执行不了只明说这次没办成、卡在哪，" +
+            "不许让用户换模型、不许教用户换说法。"
         // 工具清单已经在接口 tools 参数里逐个给了，系统提示再列
         // 一遍上百个中文名纯属重复占上下文，还给模型正文仿冒
         // 「工具·…」提供素材。这里只报数量、通道/账号等非工具
@@ -250,6 +251,27 @@ object DirectRouter {
         "去水印" to "remove_watermark", "去除水印" to "remove_watermark",
         "去掉水印" to "remove_watermark", "把水印去掉" to "remove_watermark",
         "照片去水印" to "remove_watermark", "图片去水印" to "remove_watermark",
+        // 去界面/贴纸/裁剪本地直达（2026-12-22 真机：附抖音截图
+        // 说「去除多余的部分，还有贴纸」没触发，落模型回没通道）
+        "去除多余的部分" to "image_crop", "去掉多余的部分" to "image_crop",
+        "去除多余部分" to "image_crop", "去掉多余部分" to "image_crop",
+        "去除贴纸" to "image_crop", "去掉贴纸" to "image_crop",
+        "删掉贴纸" to "image_crop", "去除抖音界面" to "image_crop",
+        "去掉抖音界面" to "image_crop", "去除截图边框" to "image_crop",
+        "去掉截图边框" to "image_crop", "只留中间" to "image_crop",
+        "只留画面" to "image_crop", "只保留画面" to "image_crop",
+        "裁剪图片" to "image_crop", "裁剪照片" to "image_crop",
+        "裁剪" to "image_crop", "裁掉" to "image_crop",
+        "向右转" to "image_rotate", "向左转" to "image_rotate",
+        "左右翻转" to "image_rotate", "上下翻转" to "image_rotate",
+        "上下颠倒" to "image_rotate", "旋转图片" to "image_rotate",
+        "旋转照片" to "image_rotate", "转正" to "image_rotate",
+        "加滤镜" to "image_filter", "暖色滤镜" to "image_filter",
+        "磨皮" to "image_filter", "美颜" to "image_filter",
+        "调亮" to "image_filter", "调暗" to "image_filter",
+        "加文字" to "image_text", "加上文字" to "image_text",
+        "加水印" to "image_text", "加上水印" to "image_text",
+        "加个水印" to "image_text",
         "修图" to "generate_image_ref", "改图" to "generate_image_ref",
         "换背景" to "generate_image_ref", "去背景" to "generate_image_ref",
         "生成图片" to "generate_image", "生成一张图" to "generate_image",

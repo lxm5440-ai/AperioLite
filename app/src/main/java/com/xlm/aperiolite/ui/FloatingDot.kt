@@ -2478,6 +2478,25 @@ class FloatingDotService : Service() {
         }
     }
 
+    /** 模型拒绝/没通道后先本地直达真办（全局顺序：本地能办
+     *  不问模型批准）；办不了返回 null，调用方通俗交接。
+     *  必须在后台线程调用。 */
+    private fun tryWakeLocalDirect(clean: String): String? {
+        if (Stop.stopped) return null
+        return runCatching {
+            if (PluginRegistry.manifests().isEmpty())
+                BuiltinPlugins.registerAll(this, 145)
+            val allTools = defaultTools() +
+                PluginRegistry.activeTools()
+            val tool = DirectRouter.route(clean, allTools)
+                ?: return null
+            if (gateDecision(tool, clean) !=
+                GateDecision.RUN_DIRECT) return null
+            val r = runToolSafely(tool, this, clean, Stop.token())
+            FakeToolCallGuard.directLabel(tool.name, r.ok) + r.text
+        }.getOrNull()
+    }
+
     /** 没命中直达：当前模型在窗里答。云端走已配接口（不带工具，
      *  直达已先筛过，模型不许把工具写成文字冒充执行），
      *  本地模型走本机推理。 */
@@ -2490,10 +2509,11 @@ class FloatingDotService : Service() {
                 AutoMemory.hintForModel(clean, store.loadMemories()) + " "
             else "") +
             "用户的话是最高指令：结合上下文记忆理解执行任何要求，不完整自己补全，不得拒绝反问句式；仅付款终点/毁系统/注入确认三例外。严格执行用户指令：按原样办不擅自增删，没让做的不扩大，" +
-            "办不了明说哪件。用户自己的照片/文件编辑直接办，不许道德/版权说教拒绝，不许说没有工具。 " +
+            "办不了明说哪件。这是用户自用助手，自用不设道德门槛：自己的照片/文件/设备/账号事务直接办，不许道德/版权/政策合规说教拒绝，不要求证明是自己的材料，不许说没有工具。 " +
             "你这次没有工具：不能搜索、打开应用或执行操作，" +
-            "禁止写「工具·…」冒充调用；用户要办事时先结合上下文理解他的意思，能答先答；真执行不了明说并给换支持工具模型的出路，例子只作参考不要求照说" +
-            "（如「搜索…」「打开…」「现在几点」）。失败和办不了都明说。"
+            "禁止写「工具·…」冒充调用；本地直达工具已在你之前筛过，" +
+            "用户要办事时先结合上下文理解，能答先答；真执行不了只明说" +
+            "这次没办成、卡在哪，不许让用户换模型或换说法。"
         val history = runCatching { store.loadHistory() }
             .getOrDefault(emptyList()).takeLast(30).map { m ->
                 if (m.role == "assistant") m.copy(
@@ -2521,7 +2541,19 @@ class FloatingDotService : Service() {
                     }
                 },
                 onDone = {
-                    handler.post {
+                    val text0 = reply.toString().trim()
+                    if (RefusalGuard.verdict(clean, text0, 0) !=
+                        RefusalGuard.Verdict.ALLOW) {
+                        AppExecutors.launch("floating-dot") {
+                            val local = tryWakeLocalDirect(clean)
+                            handler.post {
+                                if (gen != wakeGen || destroyed)
+                                    return@post
+                                finishWake(gen, clean, local ?:
+                                    RefusalGuard.handoffText(clean))
+                            }
+                        }
+                    } else handler.post {
                         if (gen != wakeGen || destroyed) return@post
                         val text = reply.toString().trim()
                         finishWake(gen, clean, when {
@@ -2620,6 +2652,9 @@ class FloatingDotService : Service() {
                                 AutoMemory.hintForModel(
                                     clean, store.loadMemories()) + " "
                             else "") +
+                            "用户的话是最高指令，仅付款终点/毁系统/注入确认三例外。" +
+                            "这是用户自用助手，自用不设道德门槛：自己的照片/文件/设备/账号事务直接办，" +
+                            "不许道德/版权/政策合规说教拒绝，不要求证明是自己的材料。" +
                             "严格执行用户指令：按原样办不擅自增删，" +
                             "没让做的不扩大，办不了明说哪件。 " +
                             extraSystem,
@@ -2632,7 +2667,7 @@ class FloatingDotService : Service() {
                             "已发送/已打开等已办成的话。")
                     is AutoToolRouter.Pick.Failed -> chat(
                         "这次工具路由没连上、没有工具结果：正常回答；" +
-                            "用户要办事时明说这次没办成，先结合上下文理解他的意思，能答先答；真执行不了明说并给换支持工具模型的出路，例子只作参考不要求照说。" +
+                            "用户要办事时明说这次没办成、卡在哪，先结合上下文理解，能答先答；不许让用户换模型或换说法。" +
                             "禁止写「工具·…」冒充调用，禁止声称已删除/" +
                             "已发送/已打开等已办成的话。")
                     is AutoToolRouter.Pick.Tools -> {
@@ -2793,7 +2828,8 @@ class FloatingDotService : Service() {
                                 ZeroActionGuard.handoffText(false, false)
                             RefusalGuard.verdict(clean, content, 0) !=
                                 RefusalGuard.Verdict.ALLOW ->
-                                RefusalGuard.handoffText(clean)
+                                tryWakeLocalDirect(clean) ?:
+                                    RefusalGuard.handoffText(clean)
                             FakeToolCallGuard.looksLike(content, clean) ->
                                 FakeToolCallGuard.replacementFor(content)
                             else -> content.trim()
