@@ -6,3 +6,7 @@ ap2_pc.log.*
 配对信息.txt
 配对二维码.png
 __pycache__/
+# Clash 本机数据：订阅链接/订阅配置/解包核心/日志，绝不入库
+# 核心包 zip 是 22MB 二进制不入库，CI 构建时下载官方包校验后打进 exe
+clash-core/*.zip
+clash/

@@ -1,4 +1,4 @@
-# AP2 电脑端（v1.5）
+# AP2 电脑端（v1.6）
 
 家里电脑开着这个程序，出门在外也能用 AP2 操控：发命令、看状态、管文件、调音量/亮度、弹通知、
 查进程/服务/WiFi、算文件哈希、看哪个文件夹占地方。
@@ -32,6 +32,33 @@
 
 日志在同目录 `ap2_pc.log`（512KB 轮转留 3 份）。配置损坏不会崩：
 会自动备份成 `ap2_pc_config.json.bad-时间` 并引导重新配对；只缺仓库/令牌时补填即可，不用重新配对。
+
+## 内置 Clash（代理上网，精简版：只要能上网）
+
+不用单独装 Clash。核心（mihomo v1.19.35 Windows amd64 兼容版）随电脑端包
+内置在 `clash-core/`（压缩包约 22MB，解压后约 61MB），离线解包即用——
+没代理时从 GitHub 下载核心可能下不动，所以在线下载只作更新/兜底。
+来源/校验码/许可证（GPL-3.0）见 `clash-core/NOTICE.md`。
+杀毒可能误报未签名的代理核心：被拦时放行解包出的 `clash/mihomo.exe`，
+不要关杀毒、不要下不明来源核心。
+
+首次使用（离线也能走完前两步）：
+
+1. 双击 `电脑Clash设置.bat`：自动离线解包核心
+2. 粘贴机场订阅链接（输入不显示，只存本机 `clash/clash_config.json`，
+   不发手机、不进日志）；订阅拉取一般直连机场域名，
+   拉不动就把订阅配置文件放电脑上运行
+   `python ap2_pc.py --clash import 文件路径` 本地导入
+3. 自动更新订阅并启动，本地代理 `127.0.0.1:7890`，
+   节点自动测速选最快（只用订阅里的节点，不用自带分组/规则，
+   免得 GEO 规则首次启动还要联网下数据）
+4. 按提示决定是否开系统代理：开之前存好原设置，
+   关/停止时原样恢复，不会把电脑弄断网
+
+以后：手机里说「启动电脑Clash」「停止电脑Clash」「电脑Clash状态」
+「电脑Clash更新订阅」「电脑Clash测连通」「开电脑系统代理」；
+或电脑上 `python ap2_pc.py --clash start|stop|status|update|test|proxy-on|proxy-off`。
+更新核心（兜底）：`python ap2_pc.py --clash update-core`，只认官方发布并校验。
 
 ## 能力表（kind 协议，手机端按此加按钮）
 
@@ -102,8 +129,9 @@
 | model-config-export / model-config-import | 空 / JSON | | 模型配置同步，密钥打码不明文 |
 | voice-call-start / voice-call-stop / voice-call-status | 空 | | 电脑端语音通话常听开关/状态 |
 | voice-speak | 要朗读的文本 | | Windows 自带语音合成优先 |
+| clash | status/start/stop/update/test/proxy-on/proxy-off/update-core/help | | 电脑内置 Clash 代理：状态/启停/更新订阅/测连通/系统代理开关（存原值可恢复）；订阅链接只在电脑上填，远程发链接会被拒绝 |
 
-Windows 全量 74 种（基础 49 + net-ping + screenshot + Windows 专属 22）；
+Windows 全量 75 种（基础 50 + net-ping + screenshot + Windows 专属 22）；
 Linux/macOS 按本机工具实际探测声明，capabilities 里没有的手机端别显示。
 
 ## 安全
@@ -121,7 +149,7 @@ Linux/macOS 按本机工具实际探测声明，capabilities 里没有的手机�
 
 ## 验收清单（真机逐项打勾）
 
-- [ ] 双击启动脚本：无 Python/缺库时给中文提示；正常启动显示 v1.5
+- [ ] 双击启动脚本：无 Python/缺库时给中文提示；正常启动显示 v1.6
 - [ ] 配对后 AP2 发 ping/status，看到版本号；capabilities 返回能力清单
 - [ ] 音量：查、设 30、up/down、mute/unmute 都对
 - [ ] 媒体：播放中 play-pause/next/prev 有效
@@ -149,7 +177,7 @@ Linux/macOS 按本机工具实际探测声明，capabilities 里没有的手机�
       reveal 在资源管理器里选中文件
 - [ ] download/file-put 同名文件第二次自动改名，旧文件还在
 
-自测（不联网）：`python3 -m unittest test_execute test_lan_auth`，73 项
-（execute 54 + 局域网签名 19），74 种 kind 全部有测试提及，危险分支
+自测（不联网）：`python3 -m unittest test_execute test_lan_auth test_clash_pc`，
+90 项（execute 54 + 局域网签名 19 + Clash 17），75 种 kind 全部有测试提及，危险分支
 只测未确认被拒或 mock，文件操作在临时目录里跑；Windows 分支用 mock
 验解析逻辑，真机仍按上面清单验收。

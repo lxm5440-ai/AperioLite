@@ -855,7 +855,7 @@ class TestV15Batch(unittest.TestCase):
         import json as _j
         ok, out = ap2_pc.execute("capabilities", "")
         d = _j.loads(out)
-        self.assertEqual(d["version"], "1.5")
+        self.assertEqual(d["version"], "1.6")
         self.assertEqual(d["protocol"], 2)
         self.assertIn("batch", d["capabilities"])
         self.assertEqual(d["batch_max"], 8)

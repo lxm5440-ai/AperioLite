@@ -15,7 +15,12 @@ try:
 except ImportError:  # 只在真正启动中转时才必需；execute 自测可无此库导入
     AESGCM = None
 
-PC_VERSION = "1.5"
+try:
+    import clash_pc  # 内置 Clash（精简版，只要能上网）；打包 exe 须带上
+except Exception:  # 单文件旧部署缺模块时不拖死主功能，能力表不声明
+    clash_pc = None
+
+PC_VERSION = "1.6"
 HERE = os.path.dirname(os.path.abspath(
     sys.executable if getattr(sys, "frozen", False) else __file__))
 
@@ -665,6 +670,8 @@ def capabilities():
             "plugin-list", "plugin-run", "model-config-export",
             "model-config-import", "voice-call-start",
             "voice-call-stop", "voice-call-status", "voice-speak"]
+    if clash_pc is not None:
+        caps.append("clash")
     if shutil.which("ping") or IS_WIN or IS_MAC:
         caps.append("net-ping")
     if _has_pillow():
@@ -753,7 +760,8 @@ memory-put=qualifier|内容 或 memory|内容  memory-get / memory-list
 plugin-list  *plugin-run=插件名[|参数]
 model-config-export（密钥打码）  model-config-import=JSON（密钥不明文）
 voice-call-start / voice-call-stop / voice-call-status
-voice-speak=要朗读的文本（Windows 自带语音合成优先）"""
+voice-speak=要朗读的文本（Windows 自带语音合成优先）
+clash=status/start/stop/update/test/proxy-on/proxy-off/update-core/help（电脑内置代理上网；订阅链接只在电脑上填，不远程发）"""
 
 
 # ---------- Windows 原生小工具（ctypes，无第三方库） ----------
@@ -2929,6 +2937,25 @@ def _do_voice_call(action, text):
 
 
 # ---------- execute：统一入口，确认门 + 异常兜底 + 日志 ----------
+_clash_mgr = None
+
+
+def _do_clash(text):
+    """电脑内置 Clash：远程只许状态/启停/更新订阅/测连通/系统代理。
+    订阅链接是秘密，只在电脑本机填，不走手机远程通道。"""
+    global _clash_mgr
+    if clash_pc is None:
+        return False, "电脑端缺 Clash 模块（clash_pc.py），更新电脑端程序"
+    action = (text or "").strip()
+    if "http://" in action or "https://" in action:
+        return False, ("订阅链接不要远程发，只在电脑上填："
+                       "双击「电脑Clash设置.bat」或运行 "
+                       "python ap2_pc.py --clash setup")
+    if _clash_mgr is None:
+        _clash_mgr = clash_pc.ClashManager(data_dir=DATA_DIR)
+    return _clash_mgr.handle(action or "status")
+
+
 def execute(kind, text, confirmed=False):
     kind = (kind or "").strip()
     text = text or ""
@@ -3331,6 +3358,8 @@ def _execute_inner(kind, text, confirmed):
     if kind == "voice-speak":
         _call_state["turns"] += 1
         return _do_voice_speak(text)
+    if kind == "clash":
+        return _do_clash(text)
     if kind == "shell":
         if not text.strip():
             return False, "命令是空的"
@@ -4037,6 +4066,13 @@ def acquire_single_instance():
 
 def main():
     global CFG, SECRET
+    # Clash 本机命令：不依赖配对/中转，电脑端运行中也能用
+    if "--clash" in sys.argv[1:]:
+        if clash_pc is None:
+            print("缺 clash_pc.py 模块，Clash 用不了，更新电脑端程序。")
+            return 1
+        # 数据目录与主程序一致（打包后在用户目录），订阅只存本机
+        return clash_pc.cli(sys.argv[1:], data_dir=DATA_DIR)
     # 轮换命令：电脑端运行中先关掉再轮换，避免两份配置打架
     if "--rotate-pair-code" in sys.argv[1:] or \
             "--rotate-secret" in sys.argv[1:]:
