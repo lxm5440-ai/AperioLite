@@ -54,6 +54,8 @@ object ModelShortlist {
         "read_file" to listOf("打开文件看", "读一下文件", "看文件内容"),
         "write_file" to listOf("保存为", "存成文件", "写到文件"),
         "delete_files" to listOf("删掉", "删除", "清掉"),
+        "storage_advice" to listOf("清除手机垃圾", "清理垃圾",
+            "扫描手机文件", "清理缓存", "存储概览", "大文件"),
         "system_status" to listOf("电量", "还剩多少电", "手机状态"),
         "datetime" to listOf("现在几点", "今天几号", "星期几"),
         "translate_text" to listOf("翻译", "译一下", "翻成中文", "翻成英文"),

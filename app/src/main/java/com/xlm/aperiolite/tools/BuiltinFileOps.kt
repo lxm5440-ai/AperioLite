@@ -715,6 +715,10 @@ internal fun runDeleteFiles(ctx: Context, t: String): ToolResult {
         "掉", "了", "的", "下载目录", "手机里", "里面"))
         kw = kw.replace(w, "")
     kw = kw.trim().trim('：', ':', '，', ',', ' ', '「', '」')
+    // 整句指令不是文件名：不拿整句搜，交回清理/扫描或模型理解
+    if (looksLikeSentenceKeyword(kw)) return ToolResult(false,
+        "这句不像具体文件名，没按整句搜，也没删任何文件。" +
+            "清垃圾说「清除手机垃圾」，删具体文件说文件名")
     if (kw.length >= 2) {
         val found = findByName(ctx, kw, scope)
         val hits = found.files

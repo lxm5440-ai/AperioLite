@@ -163,8 +163,15 @@ fun toolQueueItemsFromCalls(
         hit == null && known != null && blockReason.isNotEmpty() ->
             ToolQueueItem.Failed(known.name,
                 "「" + known.name + "」未执行：" + blockReason)
-        hit == null && known != null -> ToolQueueItem.Failed(known.name,
-            "「" + known.name + "」没办成：要办的信息没给全，未执行")
+        hit == null && known != null -> {
+            // 模型空参不报套话：原话能明确对应真工具就直接办
+            val rescue = com.xlm.aperiolite.core.DirectRouter
+                .route(userText, tools)
+                ?.takeIf { it.nameEn != "capability_list" }
+            if (rescue != null) ToolQueueItem.Run(rescue, userText)
+            else ToolQueueItem.Failed(known.name,
+                "「" + known.name + "」没办成：没说清具体要办什么，未执行")
+        }
         hit == null -> ToolQueueItem.Failed(nameEn.ifBlank { "未知工具" },
             "这件没办成：没有能办它的工具，未执行")
         hit.first.risk == Risk.BLOCK -> ToolQueueItem.Failed(hit.first.name,

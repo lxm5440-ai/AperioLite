@@ -310,7 +310,7 @@ internal val WORKFLOW_UNATTENDED_ALLOW = setOf(
     "clipboard_read", "action_timing", "check_app", "calculator",
     "color_convert", "currency_convert", "date_interval",
     "lunar_date", "timestamp_tz", "word_count", "text_clean",
-    "encode_decode", "image_info", "storage_advice", "local_summary",
+    "encode_decode", "image_info", "local_summary",
     "nearby_poi", "train_12306", "self_manage", "bluetooth_devices",
     "translate_text", "qr_decode", "life_calc",
     // 无害小动作（无人值守跑了也无副作用风险）

@@ -361,10 +361,14 @@ private class SimpleTool(
                     "(吧|一下)?[。！!]?$").matches(head)
             // 「找出手机里的 apk 文件包」这类没说「找文件」也直达，不绕模型；
             // 带删除词的不抢，删文件有自己的直达（AP1 有 delete_file，AP2 以前缺）
-            "find_file" -> !isDeleteFileRequest(s) &&
+            "find_file" -> storageIntent(s) == StorageIntent.NONE &&
+                !isDeleteFileRequest(s) &&
                 listOf("apk", "安装包").any { it in s.lowercase() } &&
                 listOf("找", "列", "有哪些", "文件包", "看看").any { it in s }
-            "delete_files" -> isDeleteFileRequest(s)
+            "delete_files" -> storageIntent(s) == StorageIntent.NONE &&
+                isDeleteFileRequest(s)
+            // 清理/扫描只认明确意图，其余交模型理解后调工具
+            "storage_advice" -> storageIntent(s) != StorageIntent.NONE
             "move_file" -> ("移动到" in s || "移到" in s) &&
                 ("/" in s || Regex("\\.[a-zA-Z0-9]{2,5}\\b").containsMatchIn(s) ||
                     "文件" in s)
@@ -545,6 +549,7 @@ internal val deleteVerbs = listOf(
  *  不再交给模型——模型曾仿冒直达标注假报已删（文件根本没删）。 */
 private fun isDeleteFileRequest(text: String): Boolean {
     val s = text.trim()
+    if (storageIntent(s) != StorageIntent.NONE) return false
     if (deleteVerbs.none { it in s }) return false
     if (listOf("待办", "笔记", "记录", "对话", "聊天", "提醒", "闹钟",
             "联系人", "短信", "插件", "模型", "记忆", "收藏", "模板")
@@ -1790,7 +1795,7 @@ object BuiltinPlugins {
             pack("files", "文件管理", listOf(
                 SimpleTool("找文件", "find_file",
                     "在手机存储里按名字或类型找文件，如找 apk 安装包、找文件 名字、最近下载",
-                    listOf("找文件", "下载目录有什么", "最近下载"), Risk.SAFE) { ctx, t ->
+                    listOf("找文件", "下载目录有什么", "最近下载"), Risk.SAFE) action@{ ctx, t ->
                     // 类型词：说 apk/安装包就按扩展名找全机，不只下载目录顶层
                     val lower = t.lowercase()
                     val ext = when {
@@ -1803,6 +1808,10 @@ object BuiltinPlugins {
                         .replace("最近下载", "")
                     if (ext.isNotEmpty()) kw = ""
                     else kw = kw.trim().trim('：', ':', ' ')
+                    if (ext.isEmpty() && looksLikeSentenceKeyword(kw))
+                        return@action ToolResult(false,
+                            "这句不像具体文件名，没按整句搜。" +
+                                "扫描存储说「扫描手机文件」，找具体文件说文件名")
                     val root = storageRoot()
                     val download = downloadDir()
                     if (root == null || !root.canRead()) {
@@ -4069,87 +4078,15 @@ object BuiltinPlugins {
                     }
                 }
             })),
-            pack("storageadvice", "存储清理建议", listOf(SimpleTool(
-                "存储清理建议", "storage_advice",
-                "分析大文件/安装包/久未动文件占多少，只分析不删",
-                listOf("存储清理建议", "清理建议", "哪些文件占空间",
-                    "大文件排行"), Risk.SAFE) { _, _ ->
-                val stat = StatFs(Environment.getDataDirectory().path)
-                fun fmt(bytes: Long): String = when {
-                    bytes >= 1024L * 1024 * 1024 -> String.format(
-                        Locale.CHINA, "%.2fGB", bytes / 1073741824.0)
-                    bytes >= 1024L * 1024 -> String.format(
-                        Locale.CHINA, "%.0fMB", bytes / 1048576.0)
-                    else -> (bytes / 1024).toString() + "KB"
-                }
-                val roots = listOf(
-                    Environment.DIRECTORY_DOWNLOADS,
-                    Environment.DIRECTORY_DCIM,
-                    Environment.DIRECTORY_PICTURES,
-                    Environment.DIRECTORY_MOVIES,
-                    Environment.DIRECTORY_DOCUMENTS).map {
-                    Environment.getExternalStoragePublicDirectory(it) }
-                var readable = false
-                var unreadable = 0
-                var scanned = 0
-                var capped = false
-                val big = mutableListOf<File>()
-                var archiveCount = 0; var archiveBytes = 0L
-                var oldCount = 0; var oldBytes = 0L
-                val oldBefore = System.currentTimeMillis() -
-                    180L * 24 * 3600 * 1000
-                fun scan(dir: File, depth: Int) {
-                    if (capped) return
-                    val kids = dir.listFiles()
-                    if (kids == null) { unreadable++; return }
-                    readable = true
-                    for (f in kids) {
-                        if (capped) return
-                        if (f.isFile) {
-                            if (++scanned > 4000) { capped = true; return }
-                            val size = f.length()
-                            if (size >= 10L * 1024 * 1024) {
-                                big += f
-                                if (f.lastModified() < oldBefore) {
-                                    oldCount++; oldBytes += size
-                                }
-                            }
-                            if (f.extension.lowercase() in listOf(
-                                    "apk", "zip", "rar", "7z")) {
-                                archiveCount++; archiveBytes += size
-                            }
-                        } else if (f.isDirectory && depth < 3 &&
-                            !f.name.startsWith(".")) scan(f, depth + 1)
-                    }
-                }
-                roots.forEach { scan(it, 0) }
-                if (!readable) ToolResult(false,
-                    "读不了存储目录：去设置→权限开「文件访问」再试，未分析")
-                else {
-                    val top = big.sortedByDescending { it.length() }
-                        .take(8)
-                    ToolResult(true, "存储共 " + fmt(stat.totalBytes) +
-                        "，可用 " + fmt(stat.availableBytes) + "。扫了 " +
-                        minOf(scanned, 4000) + " 个文件" +
-                        (if (capped) "（太多，只扫前4000个，没扫完）"
-                        else "") +
-                        "（只扫下载/DCIM/图片/视频/文档目录前3层，" +
-                        "不含隐藏目录" +
-                        (if (unreadable > 0)
-                            "，另有 " + unreadable +
-                                " 处读不了，统计可能漏" else "") +
-                        "）：\n" +
-                        (if (top.isEmpty()) "没找到 10MB 以上的大文件"
-                        else "大文件排行：\n" + top.joinToString("\n") {
-                            it.name + "（" + fmt(it.length()) + "，在 " +
-                                (it.parentFile?.name ?: "?") + "）" }) +
-                        "\n安装包/压缩包 " + archiveCount + " 个，占 " +
-                        fmt(archiveBytes) + "；半年没动的大文件 " +
-                        oldCount + " 个，占 " + fmt(oldBytes) +
-                        "。\n建议先清用完的安装包和压缩包，" +
-                        "大视频挪走或删。只分析，没删任何文件")
-                }
-            })),
+            pack("storageadvice", "存储清理", listOf(SimpleTool(
+                "存储清理", "storage_advice",
+                "扫描手机存储分类报告（缓存/临时/空文件/大文件/最近文件/按类型），" +
+                    "用户说清除手机垃圾/清理缓存时真删缓存临时空文件并核实回执，" +
+                    "大文件和最近文件只列不删。清理垃圾、扫描手机文件都用这个，" +
+                    "不要拿整句去搜文件名",
+                listOf("清除手机垃圾", "清理手机垃圾", "扫描手机文件",
+                    "存储概览", "大文件排行", "哪些文件占空间"),
+                Risk.SAFE) { ctx, t -> runStorageCleanup(ctx, t) })),
             pack("qrdecode", "二维码识别", listOf(SimpleTool("识别二维码",
                 "qr_decode", "识别最近一张图片（或带关键词）里的二维码/条形码",
                 listOf("识别二维码", "图片里的二维码", "扫图片二维码",
@@ -5308,7 +5245,7 @@ object BuiltinPlugins {
             "pomodoro" to "这样说：番茄钟25分钟 / 开始计时10分钟",
             "lifecalc" to "这样说：算BMI 身高170体重65 / 房贷月供 100万30年利率3.1%",
             "notifdigest" to "这样说：通知摘要",
-            "storageadvice" to "这样说：存储清理建议 / 大文件排行",
+            "storageadvice" to "这样说：清除手机垃圾 / 扫描手机文件",
             "qrdecode" to "这样说：识别二维码",
             "textdigest" to "这样说：本地摘要：长文… / 朗读这段：…",
             "dateinterval" to "这样说：日期间隔 2026-01-01 到 2026-12-16 / 30天后是几号",
