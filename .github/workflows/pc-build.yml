@@ -15,14 +15,31 @@ jobs:
           python-version: '3.12'
       - name: Install deps
         run: pip install cryptography Pillow qrcode pyinstaller
+      # 核心包是 22MB 二进制不进仓库；CI 构建机有网，在这里下载官方
+      # 原样包并校验 SHA256 后打进 exe，用户拿到 exe 离线解包即用，
+      # 不用自己联网下载核心（没代理时 GitHub 可能下不动）
+      - name: Fetch bundled Clash core
+        shell: pwsh
+        run: |
+          $url = 'https://github.com/MetaCubeX/mihomo/releases/download/v1.19.35/mihomo-windows-amd64-compatible-v1.19.35.zip'
+          $out = 'pc/clash-core/mihomo-windows-amd64.zip'
+          Invoke-WebRequest -Uri $url -OutFile $out
+          $hash = (Get-FileHash $out -Algorithm SHA256).Hash.ToLower()
+          if ($hash -ne 'ef7dd4dfd66a3c0f89325b6a69a946ca0962f5419c2e35df70d64647cde5dc6a') {
+            throw "core SHA256 mismatch: $hash"
+          }
+          Write-Host "core ok sha256=$hash size=$((Get-Item $out).Length)"
       - name: Test
         working-directory: pc
         run: |
           python test_execute.py
           python test_lan_auth.py
+          python test_clash_pc.py
       - name: Package exe
         working-directory: pc
-        run: pyinstaller --onefile --name AP2-PC --hidden-import qrcode --hidden-import PIL.ImageGrab ap2_pc.py
+        # clash_pc 模块 + 内置 Clash 核心包（离线解包）必须进 exe，
+        # 漏了等于没内置；exe 因此变大约 22MB
+        run: pyinstaller --onefile --name AP2-PC --hidden-import qrcode --hidden-import PIL.ImageGrab --hidden-import clash_pc --add-data "clash-core/mihomo-windows-amd64.zip;clash-core" --add-data "clash-core/NOTICE.md;clash-core" --add-data "clash-core/LICENSE-mihomo-GPL-3.0.txt;clash-core" ap2_pc.py
       - uses: actions/upload-artifact@v4
         with:
           name: ap2-pc-exe
