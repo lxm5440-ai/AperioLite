@@ -280,6 +280,13 @@ object ExternalTaint {
                 "pc_type_text", "terminal", "root_cmd") &&
             listOf("删除", "发送", "发给", "rm ", "rm -").any {
                 it in arg }) return true
+        // 填表直接提交等于发送：外部内容触发时先确认，
+        // 用户自己说提交的走 userAskedSendOrDelete 豁免
+        if (n in setOf("browser_fill", "browser_steps") &&
+            (Regex(""""submit"\s*:\s*true""")
+                .containsMatchIn(arg.lowercase()) ||
+                listOf("发送", "提交").any { it in arg }))
+            return true
         if (n.startsWith("script_") &&
             listOf("删除", "发送").any { it in arg }) return true
         if (n in setOf("sms", "share_text", "share_file")) return true
@@ -303,7 +310,7 @@ object ExternalTaint {
                 "如何").any { it in head }) return false
         return listOf("删除", "删掉", "删了", "清理", "清除",
             "发送", "发给", "发微信", "发消息", "发短信",
-            "发邮件", "转发").any { it in head }
+            "发邮件", "转发", "提交").any { it in head }
     }
 
     fun mark(nameEn: String, now: Long = System.currentTimeMillis()) {

@@ -345,6 +345,109 @@ object AutoToolRouter {
         }
     }
 
+    /**
+     * 重叠工具消歧（公开最佳实践：工具说明写清何时用/
+     * 何时不用、重叠的要消歧，否则模型在近义工具间乱选）。
+     * 各工具自己的说明在别处维护、长短不一，这里只在
+     * 一组近义工具**同场出现**时给每个追加一句边界，
+     * 单独出现不加、不白占上下文。追加在说明之后：
+     * compact 清单封顶长度小模型看得完，主模型全量
+     * 清单不截断原说明（见 applyDisambiguation）。
+     */
+    private val DISAMBIGUATION: List<Pair<Set<String>,
+        Map<String, String>>> = listOf(
+        setOf("remove_watermark", "remove_video_watermark",
+            "image_text") to mapOf(
+            "remove_watermark" to "只去图片水印；视频去水印不用它",
+            "remove_video_watermark" to "只去视频水印；图片不用它",
+            "image_text" to "给图片加文字/加水印，不是去水印"),
+        setOf("screen", "screenshot_save", "app_operate") to mapOf(
+            "screen" to "看当前屏幕内容，不保存截图、不点击",
+            "screenshot_save" to "把截图保存成文件，不读屏幕内容",
+            "app_operate" to "在应用界面里点击/填写，不只是看屏幕"),
+        setOf("open_app", "app_operate", "check_app") to mapOf(
+            "open_app" to "启动/打开一个应用",
+            "app_operate" to "应用已打开后在里面操作",
+            "check_app" to "只查应用装没装，不打开"),
+        setOf("find_file", "read_file", "list_files",
+            "write_file", "delete_files") to mapOf(
+            "find_file" to "找文件在哪，不读内容",
+            "read_file" to "读已知文件的内容",
+            "list_files" to "列某个目录里有什么",
+            "write_file" to "新建/保存文件内容",
+            "delete_files" to "删除文件；只是找/读不用它"),
+        setOf("web_search", "browser_open", "read_url") to mapOf(
+            "web_search" to "联网搜索关键词找信息",
+            "browser_open" to "打开一个具体网址/网页",
+            "read_url" to "读取一个已知链接的内容"),
+        setOf("ledger", "todo_list", "quick_note",
+            "set_reminder") to mapOf(
+            "ledger" to "记收支金额，不是待办/笔记",
+            "todo_list" to "记要做的事，不带到点提醒",
+            "quick_note" to "随手记一段文字备忘",
+            "set_reminder" to "到某个时间提醒用户"),
+        setOf("generate_image", "image_filter", "image_crop",
+            "image_rotate") to mapOf(
+            "generate_image" to "从无到有生成新图片",
+            "image_filter" to "改已有图片的滤镜/亮度/美颜",
+            "image_crop" to "裁剪已有图片/去贴纸",
+            "image_rotate" to "旋转/翻转已有图片"),
+        setOf("clipboard_read", "clipboard_write") to mapOf(
+            "clipboard_read" to "读剪贴板里已复制的内容",
+            "clipboard_write" to "把文字复制进剪贴板"),
+        setOf("bluetooth_manage", "bluetooth_devices",
+            "dnd_bluetooth") to mapOf(
+            "bluetooth_manage" to "扫描/连接/配对蓝牙设备",
+            "bluetooth_devices" to "只列已配对设备",
+            "dnd_bluetooth" to "勿扰/蓝牙开关切换"),
+        setOf("volume", "media_control", "read_aloud") to mapOf(
+            "volume" to "调系统音量大小/静音",
+            "media_control" to "播放/暂停/切歌",
+            "read_aloud" to "把文字朗读出来"))
+
+    /** 给同场的近义工具说明追加消歧句（原地改这份清单；
+     *  清单是每次请求现组的，不污染原工具）。主模型全量
+     *  清单（toolsJson 非 compact）与选工具小模型 compact
+     *  清单共用这一处注入：[descCap] 只封 compact 的短
+     *  说明，全量说明不截断、只在尾巴追加消歧句，免得
+     *  主模型看到的工具说明被砍掉后半截。重复调用幂等
+     *  （已带【消歧】的不再追加）。 */
+    internal fun applyDisambiguation(toolsArr: JSONArray,
+                                     descCap: Int? = 280) {
+        val present = mutableSetOf<String>()
+        for (i in 0 until toolsArr.length()) {
+            val fn = toolsArr.optJSONObject(i)
+                ?.optJSONObject("function") ?: continue
+            present += fn.optString("name")
+        }
+        if (present.size < 2) return
+        for (i in 0 until toolsArr.length()) {
+            val fn = toolsArr.optJSONObject(i)
+                ?.optJSONObject("function") ?: continue
+            val name = fn.optString("name")
+            val notes = DISAMBIGUATION
+                .filter { (group, _) ->
+                    name in group &&
+                        group.count { it in present } >= 2
+                }.mapNotNull { it.second[name] }.distinct()
+            if (notes.isEmpty()) continue
+            val desc = fn.optString("description")
+            if ("【消歧】" in desc) continue
+            val merged = desc + "【消歧】" +
+                notes.joinToString("；")
+            fn.put("description",
+                if (descCap == null) merged
+                else merged.take(descCap))
+        }
+    }
+
+    /** 历史每句截断保头尾：长回复的结论/提问常在结尾，
+     *  只留开头会把「刚才那个」指代的对象截掉。 */
+    internal fun headTail(text: String, max: Int = 500): String =
+        if (text.length <= max) text
+        else text.take(320) + "…（中间省略）…" +
+            text.takeLast(max - 340)
+
     /** 路由请求体：真工具清单 +「不用工具」假工具，强制选工具，不带 stream。 */
     fun buildRequestBody(routerModel: String, tools: List<Tool>,
                          history: List<Msg>, userText: String): JSONObject =
@@ -367,15 +470,24 @@ object AutoToolRouter {
                 "「保存这个」补成保存上一条内容为文件名），" +
                 "不完整指令也要理解执行，不要反问句式；" +
                 "关键数字和名字不许改，内容正文保持原文。" +
+                "工具说明里【消歧】写了不用它的情形就不要选它，" +
+                "在近义工具里按消歧选最对口的那个；" +
+                "参数缺一两个细节也先选工具、把已知的填上，" +
+                "不要因为缺细节就选不用工具。" +
                 "闲聊、打招呼、知识问答、写作翻译解释、观点讨论、" +
                 "问原理，或现有工具办不了的事，选 " + NO_TOOL + "，" +
                 "表示直接用聊天模型回答。拿不准但像办事就选最接近的工具，只有明显闲聊/讨论才选 " + NO_TOOL +
                 "，不要乱选工具。"))
         // 带最近几句上下文，方便理解「刚才那个」「再来一次」这类指代；
         // 每句截断，路由请求保持小、快
+        var lastHistKey = ""
         history.takeLast(6).forEach { m ->
             if (m.text.isBlank() ||
                 m.role !in listOf("user", "assistant")) return@forEach
+            // 连着重复的同一句只带一次，不白占路由上下文
+            val histKey = m.role + "\u0000" + m.text
+            if (histKey == lastHistKey) return@forEach
+            lastHistKey = histKey
             // 历史同样清洗：旧假调用/直达标注喂给选工具模型，
             // 它会照着再选/误判已办过
             val clean = if (m.role == "assistant")
@@ -383,9 +495,10 @@ object AutoToolRouter {
             else m.text
             if (clean.isBlank()) return@forEach
             arr.put(JSONObject().put("role", m.role)
-                .put("content", clean.take(500)))
+                .put("content", headTail(clean)))
         }
         arr.put(JSONObject().put("role", "user").put("content", userText))
+        applyDisambiguation(compactTools)
         val toolArr = compactTools
         toolArr.put(JSONObject().put("type", "function").put("function",
             JSONObject().put("name", NO_TOOL)
@@ -431,7 +544,10 @@ object AutoToolRouter {
         for (i in 0 until arr.length()) {
             val (name, argsRaw) = arr.optJSONObject(i).toolCallParts()
             if (name.isEmpty() || name == NO_TOOL) continue
-            calls += name to argsRaw.ifBlank { "{}" }
+            // 同一工具同参数重复选只执行一次（模型复读
+            // 不是两件事）；同工具不同参数是真多件，保留
+            val call = name to argsRaw.ifBlank { "{}" }
+            if (call !in calls) calls += call
             // 解析层先封顶防异常回复撑爆；执行队列还有更小的上限并明说
             if (calls.size >= 32) break
         }
@@ -462,7 +578,8 @@ object AutoToolRouter {
         }
         val real = calls.filter {
             it.first.isNotEmpty() && it.first != NO_TOOL
-        }.take(32).map { it.first to it.second.ifBlank { "{}" } }
+        }.map { it.first to it.second.ifBlank { "{}" } }
+            .distinct().take(32)
         if (real.isNotEmpty()) return Pick.Tools(real)
         if (error.isNotBlank())
             return Pick.Failed(error + "，已直接聊天")

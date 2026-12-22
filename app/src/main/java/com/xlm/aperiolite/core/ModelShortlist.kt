@@ -15,11 +15,16 @@ import com.xlm.aperiolite.tools.safe
  * 能办的事不会因为没进短名单就消失——用户原话直达、
  * 模型说不够用时单轮放宽（widenOnce）都还在。
  *
- * 短名单的构成，按顺序：
- * 1. 常驻的日常骨架（ALWAYS_SHOWN，存在才带）；
- * 2. 刚办成过的工具（JustUsedTools），多轮连续填下一条
+ * 短名单的构成，按顺序（总量封顶，见 pick 的预算口径，
+ * 正常一轮给模型看的工具总数不超过 20 个，公开最佳实践
+ * 也是工具越少选得越准；常驻骨架不再叠加在挑选数之上
+ * 把总量顶到 24–30 个）：
+ * 1. 刚办成过的工具（JustUsedTools），多轮连续填下一条
  *    时不把正在用的插件筛掉；
- * 3. 按用户原话打分挑的 12–20 个，口语说法命中最重。
+ * 2. 多意图每段最对的那个 + 按原话打分的强命中，
+ *    口语说法命中最重，明确说不要的降权；
+ * 3. 常驻的日常骨架（ALWAYS_SHOWN）填剩余名额，
+ *    强命中已经占满时骨架让位给更对口的工具。
  * 能力清单不在名单里：那是给用户看的总览，走本地精简
  * 摘要（briefCatalog），不许模型自由调出整屏名字。
  */
@@ -34,9 +39,11 @@ object ModelShortlist {
         "find_file", "read_file", "write_file", "system_status",
         "datetime", "translate_text")
 
-    /** 按原话挑的那部分，正常夹在这个区间里。 */
+    /** 按原话挑的那部分，正常夹在这个区间里。封顶 32：
+     *  能力实测 maxTools 给到 64 时原先被 20 吞掉，实测
+     *  能带多少就给多少（默认仍 14，不全量塞）。 */
     const val MIN_PICKED = 12
-    const val MAX_PICKED = 20
+    const val MAX_PICKED = 32
 
     /**
      * 用户口头怎么说（键是真实 nameEn）。模型认的是工具
@@ -55,13 +62,24 @@ object ModelShortlist {
         "write_file" to listOf("保存为", "存成文件", "写到文件"),
         "delete_files" to listOf("删掉", "删除", "清掉"),
         "storage_advice" to listOf("清除手机垃圾", "清理垃圾",
-            "扫描手机文件", "清理缓存", "存储概览", "大文件"),
-        "system_status" to listOf("电量", "还剩多少电", "手机状态"),
+            "扫描手机文件", "清理缓存", "存储概览", "大文件",
+            "清缓存", "清垃圾", "扫描手机", "垃圾文件",
+            "腾空间", "存储空间", "手机满了", "没空间了",
+            "空间不够", "内存满了"),
+        "system_status" to listOf("电量", "还剩多少电", "手机状态",
+            "快没电了", "没电了", "手机发烫", "是不是很烫"),
         "datetime" to listOf("现在几点", "今天几号", "星期几"),
         "translate_text" to listOf("翻译", "译一下", "翻成中文", "翻成英文"),
-        "set_reminder" to listOf("提醒我", "到点叫我", "记个提醒"),
-        "flashlight" to listOf("手电筒", "照一下", "开灯"),
-        "volume" to listOf("音量", "声音大点", "声音小点", "静音"),
+        "set_reminder" to listOf("提醒我", "到点叫我", "记个提醒",
+            "到时候叫我", "别忘了提醒"),
+        "flashlight" to listOf("手电筒", "照一下", "开灯",
+            "太黑了照", "照个亮"),
+        "volume" to listOf("音量", "声音大点", "声音小点", "静音",
+            "没声音", "听不见", "太吵了", "声音太小", "声音太大"),
+        "screen_brightness" to listOf("亮度", "太暗了", "太亮了",
+            "刺眼", "屏幕暗", "调亮屏幕", "调暗屏幕"),
+        "screenshot_save" to listOf("截个图", "截图保存",
+            "截屏保存", "保存截图"),
         "remove_watermark" to listOf("去水印", "去掉水印", "消水印"),
         "image_crop" to listOf("裁剪", "裁边", "去贴纸", "去除多余", "裁掉"),
         "image_rotate" to listOf("旋转", "转正", "翻转"),
@@ -70,14 +88,25 @@ object ModelShortlist {
         "remove_video_watermark" to listOf("视频去水印", "去视频水印"),
         "generate_image" to listOf("画一张", "生成图片", "做张图"),
         "generate_video" to listOf("生成视频", "做个视频"),
-        "bluetooth_manage" to listOf("蓝牙", "连耳机", "配对"),
+        "bluetooth_manage" to listOf("蓝牙", "连耳机", "配对",
+            "耳机连不上", "耳机没声音", "耳机断了"),
         "nearby_poi" to listOf("附近", "周边", "哪有"),
         "train_12306" to listOf("火车票", "高铁", "查车次"),
-        "ledger" to listOf("记账", "花了多少钱", "记一笔"),
+        "ledger" to listOf("记账", "花了多少钱", "记一笔",
+            "花了", "支出了", "收入了"),
         "todo_list" to listOf("待办", "记个事", "别忘了做"),
         "quick_note" to listOf("随手记", "记下来", "备忘"),
-        "read_aloud" to listOf("念出来", "读给我听", "朗读"),
-        "clipboard_read" to listOf("剪贴板", "刚复制的"),
+        "read_aloud" to listOf("念出来", "读给我听", "朗读",
+            "念给我听"),
+        "clipboard_read" to listOf("剪贴板", "刚复制的",
+            "复制了什么"),
+        "clipboard_write" to listOf("复制到剪贴板", "帮我复制"),
+        "navigate" to listOf("导航到", "怎么走", "带我去"),
+        "calculator" to listOf("算一下", "算算", "等于多少"),
+        "media_control" to listOf("暂停音乐", "下一首",
+            "继续播放", "放首歌"),
+        "wifi_info" to listOf("连的哪个wifi", "无线网信息",
+            "wifi信号"),
         "check_app" to listOf("装没装", "有没有装", "查应用"))
 
     /** 一个工具的口语说法：内置表优先；外装插件用中文名
@@ -105,19 +134,46 @@ object ModelShortlist {
      * 筛选早就定好的中文二字组+英文词口径），不在这里
      * 再抄一份，免得两处口径漂移。
      */
+    /** 一处说法命中值多少分：有正向出现给满分；只有被
+     *  「不要/别/不用/不是」否掉的出现则倒扣——「不要删
+     *  文件，帮我找文件」里删文件不该靠词面重合挤进
+     *  短名单抢话。说法本身以「别」开头（如别忘了做）
+     *  不是被否定，照常给分；同一说法一处被否、一处
+     *  正向（不要打开微信，打开支付宝）按正向算。 */
+    private fun occurrenceScore(userText: String, needle: String,
+                                weight: Int): Int {
+        if (needle.length < 2) return 0
+        var idx = userText.indexOf(needle)
+        if (idx < 0) return 0
+        var sawNegated = false
+        while (idx >= 0) {
+            val before = userText.substring(
+                maxOf(0, idx - 4), idx)
+            val negated = !needle.startsWith("别") &&
+                listOf("不要", "不用", "不是", "不许", "别",
+                    "无需", "禁止").any { it in before }
+            if (!negated) return weight
+            sawNegated = true
+            idx = userText.indexOf(needle, idx + 1)
+        }
+        return if (sawNegated) -weight else 0
+    }
+
     internal fun matchScore(userText: String,
                             userPieces: Set<String>,
                             tool: Tool): Int {
         val t = tool.safe()
         var s = 0
         for (spoken in spokenNames(t))
-            if (spoken.length >= 2 && spoken in userText) s += 12
-        if (t.name.length >= 2 && t.name in userText) s += 10
+            s += occurrenceScore(userText, spoken, 12)
+        s += occurrenceScore(userText, t.name, 10)
         s += userPieces.intersect(
             ToolCandidateSelector.grams(t.name)).size * 3
         s += userPieces.intersect(
             ToolCandidateSelector.grams(
-                t.description.take(200))).size
+                // 说明只看前 200 字会漏掉写在后半的触发说法，
+                // 本地打分不花额度，放宽到 600
+                t.description.take(600))).size
         val enParts = t.nameEn.lowercase().split("_")
             .filter { it.length >= 3 }.toSet()
         s += userPieces.intersect(enParts).size * 2
@@ -132,14 +188,74 @@ object ModelShortlist {
         val pickedCount: Int,
         val bestScore: Int)
 
+    /** 工具的大致用途分类（精简总览和零命中补位共用
+     *  一套口径，不各写一份漂移）。 */
+    internal fun categoryOf(tool: Tool): String {
+        val n = tool.name
+        return when {
+            tool.nameEn.startsWith("script_") -> "外装插件"
+            n.startsWith("电脑") -> "电脑互联"
+            listOf("文件", "目录", "文档", "压缩")
+                .any { it in n } -> "文件文档"
+            listOf("图片", "视频", "照片", "水印", "滤镜",
+                "音乐", "朗读", "语音").any { it in n } ->
+                "图片视频声音"
+            listOf("搜索", "网页", "浏览器", "新闻", "地图",
+                "酒店", "导航").any { it in n } -> "搜索出行"
+            listOf("提醒", "日程", "待办", "记账", "笔记",
+                "登记", "记录").any { it in n } -> "生活记录"
+            listOf("电量", "系统", "蓝牙", "亮度", "音量",
+                "手电筒", "应用", "屏幕").any { it in n } ->
+                "手机系统"
+            else -> "其他"
+        }
+    }
+
+    /** 零/低命中补位：按分类轮流拿，不按注册顺序拿
+     *  前几个同类工具——原话没对上时给模型几个不同
+     *  方向的候选，比三个同类噪声更可能蒙对方向，
+     *  也不会整屏都是同一类。 */
+    /** 补位永不塞破坏性/特权工具：原话没对上时把删文件、
+     *  终端这类摆到模型面前纯属诱导误选；真要删时它靠
+     *  强命中正常进来，不受这里影响。 */
+    private val FILL_EXCLUDED = setOf("delete_files",
+        "terminal", "root_cmd", "shizuku_cmd")
+
+    private fun diverseFill(candidates: List<Tool>,
+                            exclude: Set<String>): List<Tool> {
+        val byCat = candidates
+            .filter { it.nameEn !in exclude &&
+                it.nameEn !in FILL_EXCLUDED }
+            .groupBy { categoryOf(it) }.values
+            .map { it.toMutableList() }
+        val out = mutableListOf<Tool>()
+        var added = true
+        while (added) {
+            added = false
+            for (bucket in byCat) {
+                if (bucket.isNotEmpty()) {
+                    out += bucket.removeAt(0); added = true
+                }
+            }
+        }
+        return out
+    }
+
     /**
      * 挑这轮的短名单。入参 [tools] 是调用方已经按启用
      * 状态筛过的集合，这里再滤掉禁止级、当前不可用、
      * 只走本地的和重名的。
-     * [pickLimit] 是按原话挑的个数上限：正常夹在 12–20；
-     * 弱模型能力标签给得更小时尊重它（但不低于 3），
-     * 传 0/负数按默认 14。没命中也只给常驻+刚用过的+
-     * 少量补位，绝不回全量——模型真不够用走 widenOnce。
+     * [pickLimit] 是这轮给模型看的工具**总量**上限
+     * （调用方传的 effectiveMaxTools 本来就是「一轮
+     * 最多带几个」；以前常驻骨架叠加在挑选数之上，
+     * 弱模型上限 6 实际带 16、正常 16 实际带 26，
+     * 既超能力标签也超「工具<20 选得准」的经验线）。
+     * 传 0/负数按默认 14；低于 3 按 3；实测给得大时
+     * 按原话挑的那部分仍封顶 MAX_PICKED。组装顺序：
+     * 刚用过的 > 多意图每段最对的 > 强命中 > 常驻
+     * 骨架填空 > 弱命中 > 分类多样补位。没命中也只
+     * 给骨架+少量多样补位，绝不回全量——模型真不够
+     * 用走 widenOnce。
      */
     fun pick(userText: String, tools: List<Tool>,
              keepNames: Set<String> = emptySet(),
@@ -150,51 +266,107 @@ object ModelShortlist {
                 it.nameEn.isNotBlank()
         }.distinctBy { it.nameEn }
         val byName = usable.associateBy { it.nameEn }
-        val pinned = LinkedHashSet<Tool>()
-        for (n in ALWAYS_SHOWN) byName[n]?.let { pinned += it }
-        for (n in keepNames) byName[n]?.let { pinned += it }
-        val cap = when {
-            pickLimit <= 0 -> 14
-            pickLimit < MIN_PICKED -> pickLimit.coerceAtLeast(3)
-            else -> pickLimit.coerceAtMost(MAX_PICKED)
-        }
-        val rest = usable.filter { it !in pinned }
+        val budget = if (pickLimit <= 0) 14
+            else pickLimit.coerceAtLeast(3)
+        val pickedCap = minOf(MAX_PICKED, budget)
+        val keep = keepNames.mapNotNull { byName[it] }
+        val keepSet = keep.map { it.nameEn }.toSet()
+        val skeleton = ALWAYS_SHOWN.mapNotNull { byName[it] }
+        val skeletonSet = skeleton.map { it.nameEn }.toSet()
         val userPieces = ToolCandidateSelector.grams(userText)
-        val scored = rest.map {
+        val scored = usable.map {
             it to matchScore(userText, userPieces, it)
         }.sortedByDescending { it.second }
         val best = scored.firstOrNull()?.second ?: 0
-        val hits = scored.filter { it.second > 0 }
-            .take(cap).map { it.first }
-        // 命中太少时补几个常用位，模型至少有得选，不被迫
-        // 误报办不了；补位仍封顶，不回全量
-        val picked = if (hits.size >= minOf(3, cap)) hits else {
-            val fill = rest.filter { it !in hits }
-                .sortedBy { t ->
-                    val i = ALWAYS_SHOWN.indexOf(t.nameEn)
-                    if (i >= 0) i else ALWAYS_SHOWN.size
-                }
-            (hits + fill).take(minOf(3, cap))
+        // 多意图保名额：「查高铁，顺便记账，再清缓存」按整句
+        // 打分后半件事的工具容易被第一件事的噪声挤出短名单，
+        // 模型就只办一件。每段先保它最对的那个，再按整句补。
+        // 无标点的「再记账」也切（只切再+办事动词，不切
+        // 「再来一次」）；每段最对的须是真命中（>=6，口语/
+        // 名字级），1-2 分词面噪声不配占保名额的位置。
+        val clauses = userText
+            .split(Regex("[，,、；;。]|然后|接着|顺便|还有|另外|同时|" +
+                "再(?=帮|把|查|记|清|打开|搜|删|写|读|发|设|调|连|去)"))
+            .map { it.trim() }.filter { it.length >= 2 }
+        val clauseBest = if (clauses.size < 2) emptyList()
+        else clauses.mapNotNull { clause ->
+            val pieces = ToolCandidateSelector.grams(clause)
+            usable.filter { it.nameEn !in keepSet }
+                .map { it to matchScore(clause, pieces, it) }
+                .filter { it.second >= 6 }
+                .maxByOrNull { it.second }?.first
+        }.distinct().take(budget)
+        // 强命中（名字/口语级）先于骨架，弱命中（说明词面
+        // 零星重合）排骨架之后：弱噪声不许把日常骨架挤掉，
+        // 骨架也填不满时弱命中再补，召回不丢。
+        val strongHits = scored.filter { it.second >= 4 }
+            .map { it.first }
+        val weakHits = scored.filter { it.second in 1..3 }
+            .map { it.first }
+        val selected = LinkedHashSet<Tool>()
+        var pickedCount = 0
+        fun offer(candidates: List<Tool>,
+                  stopAtPicked: Int = pickedCap) {
+            for (t in candidates) {
+                if (selected.size >= budget) return
+                if (t in selected) continue
+                val isPicked = t.nameEn !in keepSet &&
+                    t.nameEn !in skeletonSet
+                if (isPicked && pickedCount >= stopAtPicked) continue
+                selected += t
+                if (isPicked) pickedCount++
+            }
         }
-        return Shortlist((pinned + picked).toList(),
-            picked.size, best)
+        offer(keep)
+        offer(clauseBest)
+        offer(strongHits)
+        // 整句最高分都只是弱命中时，弱命中就是这句最对口
+        // 的候选，排骨架前面不被常驻挤掉；有强命中时
+        // 弱噪声才排骨架之后
+        if (best < 4) {
+            offer(weakHits)
+            offer(skeleton)
+        } else {
+            offer(skeleton)
+            offer(weakHits)
+        }
+        // 命中太少（零命中/追问短句）：补到 3 个不同分类
+        // 的候选，模型至少有得选、不被迫误报办不了；
+        // 补位仍在总量预算内，不回全量
+        if (pickedCount < minOf(3, pickedCap)) {
+            offer(diverseFill(usable,
+                selected.map { it.nameEn }.toSet()),
+                stopAtPicked = minOf(3, pickedCap))
+        }
+        return Shortlist(selected.toList(), pickedCount, best)
     }
 
     /**
      * 模型说工具不够用时，单轮放宽一次：按同一句原话再
      * 挑一批没给过的。只放宽一轮由调用方保证，这里不
-     * 记状态；常驻骨架已经给过了，不重复带。
+     * 记状态。直接按分取没给过的下一批（强命中优先、
+     * 弱命中次之、还不够按分类多样补），不再走 pick
+     * 的骨架填充再把骨架滤掉白占名额——骨架这轮若没
+     * 给过且对口，放宽时照样能补进来，只认 alreadyShown。
      */
     fun widenOnce(userText: String, tools: List<Tool>,
                   alreadyShown: Set<String>,
                   extraCount: Int = 8): List<Tool> {
-        val rest = tools.filter {
-            it.safe().nameEn !in alreadyShown
-        }
-        return pick(userText, rest, emptySet(),
-            extraCount.coerceIn(3, MAX_PICKED)).tools
-            .filter { it.nameEn !in ALWAYS_SHOWN }
-            .take(extraCount.coerceIn(1, MAX_PICKED))
+        val usable = tools.map { it.safe() }.filter {
+            it.risk != Risk.BLOCK && it.available() &&
+                it.nameEn !in LOCAL_ONLY_TOOLS &&
+                it.nameEn.isNotBlank() &&
+                it.nameEn !in alreadyShown
+        }.distinctBy { it.nameEn }
+        val userPieces = ToolCandidateSelector.grams(userText)
+        val scored = usable.map {
+            it to matchScore(userText, userPieces, it)
+        }.sortedByDescending { it.second }
+        val ordered = LinkedHashSet<Tool>()
+        ordered += scored.filter { it.second > 0 }.map { it.first }
+        ordered += diverseFill(usable,
+            ordered.map { it.nameEn }.toSet())
+        return ordered.take(extraCount.coerceIn(1, MAX_PICKED))
     }
 
     /**
@@ -208,25 +380,8 @@ object ModelShortlist {
         }.distinctBy { it.nameEn }
         val buckets = linkedMapOf<String, MutableList<String>>()
         for (tool in usable) {
-            val n = tool.name
-            val cat = when {
-                tool.nameEn.startsWith("script_") -> "外装插件"
-                n.startsWith("电脑") -> "电脑互联"
-                listOf("文件", "目录", "文档", "压缩")
-                    .any { it in n } -> "文件文档"
-                listOf("图片", "视频", "照片", "水印", "滤镜",
-                    "音乐", "朗读", "语音").any { it in n } ->
-                    "图片视频声音"
-                listOf("搜索", "网页", "浏览器", "新闻", "地图",
-                    "酒店", "导航").any { it in n } -> "搜索出行"
-                listOf("提醒", "日程", "待办", "记账", "笔记",
-                    "登记", "记录").any { it in n } -> "生活记录"
-                listOf("电量", "系统", "蓝牙", "亮度", "音量",
-                    "手电筒", "应用", "屏幕").any { it in n } ->
-                    "手机系统"
-                else -> "其他"
-            }
-            buckets.getOrPut(cat) { mutableListOf() }.add(n)
+            buckets.getOrPut(categoryOf(tool)) { mutableListOf() }
+                .add(tool.name)
         }
         val lines = mutableListOf(
             "当前可用 " + usable.size + " 个工具，自然说就能用：")

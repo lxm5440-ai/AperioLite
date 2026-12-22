@@ -8,8 +8,8 @@ android{namespace="com.xlm.aperiolite";compileSdk=35
  defaultConfig{applicationId="com.xlm.aperiolite";minSdk=28;targetSdk=34
   // 侧载无影响；上架前升 35 须真机过一遍 edge-to-edge 与前台服务类型，不盲升
   // 注意：versionCode/versionName 绝不能跟在 // 注释后面，会被整行吞掉（v0.53.113 踩过）
-  versionCode=252
-  versionName="0.53.177"
+  versionCode=253
+  versionName="0.53.178"
   // 只留中文+英文资源，砍掉各依赖库自带的其他语言包，减小包体积。
   // 注意：localeFilters 是 AGP 8.8 才有的 DSL，本仓 AGP 8.7.2+Gradle 8.9 用了 CI 直接失败
   //（v0.53.114 踩过）；升级 AGP 须连 Gradle 一起升（8.8 要 Gradle 8.10.2+），到时再换 localeFilters。
@@ -86,6 +86,18 @@ dependencies{
  // 只用中文识别器（自带英文识别），不再打包拉丁模型，省一份 OCR 模型体积；
  // 中文包已传递依赖识别公共库，TextRecognition 类照常可用
  implementation("com.google.mlkit:text-recognition-chinese:16.0.1")
+ // LaMa 本地修复推理库（2026-12-22 评估后选最小）：
+ // LiteRT 是 TFLite 新名，2.x 保留 Interpreter API（CPU），
+ // 只加 litert 本体不加 litert-gpu（GPU 库再多约几 MB，
+ // 512 裁剪区 CPU 够用、真机待验）；arm64 原生库约 9MB
+ // （2.3.2 实测口径），本包只打 arm64-v8a 不带其它 ABI。
+ // minSdk 要求 24，本包 28 够。旧 org.tensorflow:tensorflow-lite
+ // 不用（维护模式、16KB 页对齐问题），两者绝不能同包
+ // （同名 org.tensorflow.lite 类重复）；现有依赖里没有
+ // tensorflow-lite 声明，ML Kit 走自带识别库不声明它，
+ // 若 CI 报 duplicate class，先查传递依赖再 exclude，
+ // 不要把两个推理库一起留。模型不进包，按需下载/导入。
+ implementation("com.google.ai.edge.litert:litert:2.4.1")
  // 自动备份后台周期任务：长期不开应用也到期备份，打开应用检查只作兜底
  implementation("androidx.work:work-runtime-ktx:2.10.0")
  // 离线唤醒 sherpa-onnx（官方 JitPack AAR，含 arm64 原生库；

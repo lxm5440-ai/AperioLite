@@ -1018,10 +1018,19 @@ object RefusalGuard {
         "锁屏", "关机", "重启", "登录", "退出登录", "改密码",
         "拨打", "打电话", "发短信", "发邮件", "打开应用",
         "打开微信", "我的文件", "我的照片", "这张图", "这个文件")
+    // 硬概念：问合法/原理/教程，拒绝答复放行不驳回。
+    // 怎么/如何/能不能是软概念：「这张图怎么去水印」
+    // 明说自己的材料+要办的事，模型道德拒绝仍要拦下
+    // 走本地/重试，不因带个怎么就原样上屏（见 isOwnTask）。
     private val conceptHints = listOf(
-        "什么意思", "怎么", "如何", "为什么", "教程", "解释",
-        "原理", "区别", "合法吗", "违法吗", "能不能", "可不可以",
+        "什么意思", "为什么", "教程", "解释",
+        "原理", "区别", "合法吗", "违法吗",
         "是什么", "有没有工具", "有什么工具", "你能干什么")
+    private val softConceptHints = listOf(
+        "怎么", "如何", "能不能", "可不可以")
+    private val strongOwnHints = listOf(
+        "这张图", "这张照片", "这个文件", "我的照片",
+        "我的文件", "我的图")
     private val refusalPatterns = listOf(
         Regex("抱歉[^。！？\\n]{0,30}(不能|无法|没法|不允许)"),
         Regex("(我|本人)(不能|无法|没法|不可以)(帮|为你|为您|处理|执行|完成)"),
@@ -1078,6 +1087,8 @@ object RefusalGuard {
         val u = userText.trim()
         if (u.isEmpty()) return false
         if (conceptHints.any { it in u }) return false
+        if (softConceptHints.any { it in u } &&
+            strongOwnHints.none { it in u }) return false
         if (listOf("不要", "别删", "先不", "不用了").any {
                 u.startsWith(it) }) return false
         return ownTaskHints.any { it in u } ||

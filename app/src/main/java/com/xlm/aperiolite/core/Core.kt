@@ -240,11 +240,33 @@ object RecordEntryRouter {
         return s
     }
 
-    private fun cleanContent(raw: String): String =
-        raw.trim().trim('，', '。', '；', ';', '、', ' ')
-            .removePrefix("请帮我").removePrefix("帮我")
-            .removePrefix("麻烦你").removePrefix("请")
-            .trim().trim('，', '。', '；', ';', '、', ' ')
+    private fun cleanContent(raw: String): String {
+        // 礼貌/请求头不进信息本体：「能不能帮我把张三…填入」
+        // 「请把张三…填入」交给插件的只能是张三那段，
+        // 不然插件解析姓名项目全错位
+        var s = raw.trim().trim('，', '。', '；', ';', '、', ' ')
+        var politeStripped = false
+        var changed = true
+        while (changed) {
+            changed = false
+            for (p in listOf("能不能帮我", "可不可以帮我",
+                    "可以帮我", "能帮我", "请帮我", "麻烦你",
+                    "帮我", "请")) {
+                if (s.length > p.length && s.startsWith(p)) {
+                    s = s.removePrefix(p).trim()
+                        .trim('，', '。', '；', ';', '、', ' ')
+                    politeStripped = true
+                    changed = true
+                }
+            }
+            // 只剥礼貌头后面的「把」结构，不剥信息本身的把字
+            if (politeStripped && s.length > 1 && s.startsWith("把")) {
+                s = s.removePrefix("把").trim()
+                changed = true
+            }
+        }
+        return s
+    }
 
     /**
      * 解析填入类说法。认三种形状（字段顺序乱也认，内容
@@ -263,11 +285,29 @@ object RecordEntryRouter {
             return null
         if (t.endsWith("吗") || t.endsWith("吗？") ||
             t.endsWith("吗?")) return null
+        // 请求式前缀剥掉再认形状：「能不能帮我填入口腔
+        // 登记：张三」以前形状三认不出、形状二把冒号后
+        // 信息吞进目标名，找不到插件。否定/概念检查已在
+        // 上面看过原话，剥前缀不会把疑问讨论放进来。
+        var body = t
+        var stripped = true
+        while (stripped) {
+            stripped = false
+            for (p in listOf("能不能帮我", "可不可以帮我",
+                    "可以帮我", "能帮我", "请帮我", "麻烦你",
+                    "帮我", "请")) {
+                if (body.length > p.length &&
+                    body.startsWith(p)) {
+                    body = body.removePrefix(p).trim()
+                    stripped = true
+                }
+            }
+        }
         val verbs = STRONG_VERBS + WEAK_VERBS
         val verbAlt = verbs.joinToString("|")
         // 形状一：把<信息><动词><目标>
         Regex("^把(.+?)($verbAlt)([^，。；;]+)$")
-            .find(t)?.let { m ->
+            .find(body)?.let { m ->
                 val target = m.groupValues[3].trim()
                 if (target.length in 1..24)
                     return Parsed(target,
@@ -276,8 +316,8 @@ object RecordEntryRouter {
             }
         // 形状三：<动词><目标>[:：，, ]<信息> 或只有目标
         for (v in verbs) {
-            if (!t.startsWith(v)) continue
-            val rest = t.removePrefix(v).trim()
+            if (!body.startsWith(v)) continue
+            val rest = body.removePrefix(v).trim()
             if (rest.isEmpty()) return null
             val sep = rest.indexOfFirst {
                 it in "：:，,、；;\n" }
@@ -302,7 +342,7 @@ object RecordEntryRouter {
         }
         // 形状二：<信息><动词><目标>（信息在前、目标收尾）
         Regex("^(.+?)($verbAlt)([^，。；;]+)$")
-            .find(t)?.let { m ->
+            .find(body)?.let { m ->
                 val target = m.groupValues[3].trim()
                 val content = cleanContent(m.groupValues[1])
                 if (target.length in 1..24 && content.isNotEmpty())
@@ -470,9 +510,15 @@ object FollowUpLogic {
         "没接入", "接入app", "接入应用", "没办成", "没成功",
         "咋回事", "怎么回事", "没反应", "不行啊", "没进去",
         "没弄好", "还没好")
+    // 与 RoutePriority 的追问形状对齐：换个办法/再试试/
+    // 不对/不行也是追问上一件。只认整句（可带语气尾巴），
+    // 不做子串匹配——「不对，是李四」是纠正新信息，
+    // 不能把上一条原样重试；「换个办法打开微信」是新指令。
     private val EXACT = setOf(
-        "？", "?", "？？", "??", "然后呢", "所以呢", "呢",
-        "怎么了", "咋了")
+        "？", "?", "？？", "??", "！？", "？！", "…",
+        "然后呢", "所以呢", "呢",
+        "怎么了", "咋了", "换个办法", "换一种办法",
+        "换个办法试试", "再试试", "试试别的", "不对", "不行")
 
     fun isFollowUp(text: String, prevUserText: String?): Boolean {
         val t = text.trim()
@@ -486,7 +532,10 @@ object FollowUpLogic {
         if (listOf("有什么工具", "有哪些工具", "有什么功能",
                 "你能做什么").any { it in prev }) return false
         val lower = t.lowercase().replace(" ", "")
-        return t in EXACT || MARKERS.any { it in lower }
+        // 语气尾巴不影响整句形状：「换个办法吧」「再试试啊」
+        val bare = t.trimEnd('吧', '啊', '呀', '。', '！', '!')
+        return t in EXACT || bare in EXACT ||
+            MARKERS.any { it in lower }
     }
 
     /**
@@ -528,10 +577,19 @@ object FollowUpLogic {
 object DirectRouter {
     private val NEGATIVE_WORDS =
         listOf("不要", "别", "不用", "不喜欢", "不想", "禁止", "不许")
-    // 这些含否定字但不是禁止办事，先摘掉再判
+    // 这些含否定字但不是禁止办事，先摘掉再判。「别」是
+    // 子串匹配，复合词不摘会误伤：「识别一下这张图」
+    // 「特别说明，打开微信」「区别在哪」曾被判成叫停，
+    // 直达不走、模型调任何工具都被硬闸门拦。「要不要」
+    // 是疑问不是不要，摘掉后由疑问守卫接（见 QUESTION_WORDS）。
+    // 真禁止仍拦：「别识别错了」摘掉识别后还剩「别」。
     private val NEGATIVE_EXCEPTIONS =
         listOf("不要紧", "别担心", "别忘了", "别忘记", "不用谢",
-            "不客气", "别客气")
+            "不客气", "别客气", "要不要",
+            "特别", "区别", "别人", "告别", "类别", "性别",
+            "识别", "别墅", "别致", "分别", "差别", "级别",
+            "别名", "派别", "别称", "送别", "久别", "别离",
+            "别扭")
     private val PART_SPLIT_RE =
         Regex("[；;。\\n，,、]|然后|接着|顺便|还有")
     // 疑问句式：问能不能/是不是/…吗 是在问，不是在下令。
@@ -540,7 +598,18 @@ object DirectRouter {
     private val QUESTION_WORDS = listOf(
         "能不能", "可不可以", "是否", "会不会", "是不是",
         "为什么", "为何", "怎么回事", "什么意思", "有什么用",
-        "是什么")
+        "是什么", "要不要", "行不行", "好不好", "对不对")
+    // 「怎么/如何」问方式也是疑问（「微信怎么打开」不误
+    // 执行），但只看句首附近：正文提示词里的「少女怎么
+    // 回眸」是画面内容，整句扫描会误拦生成。句首已是
+    // 明确动作（生成/打开…）时后面的怎么多半是内容/追问
+    // 细节，不按疑问拦；结尾「怎么办/怎么弄」仍是疑问。
+    private val HOW_WORDS = listOf("怎么", "如何")
+    private val HOW_ENDINGS = listOf(
+        "怎么办", "怎么弄", "怎么做", "怎么搞", "如何是好")
+    private val IMPERATIVE_HEADS = listOf(
+        "生成", "制作", "画", "打开", "删除", "删掉", "保存",
+        "发送", "翻译", "搜索", "填入", "录入", "登记")
     // 标 Risk.SAFE 但含写分支的工具：疑问句不许直达真执行
     // （2026-12-17 全功能模拟审计发现：「删除对话…吗」会真删）。
     private val QUESTION_WRITE_TOOLS = setOf(
@@ -549,7 +618,9 @@ object DirectRouter {
         "skill_manage", "goal_plan", "coding_suite",
         "context_limiter", "custom_prompt", "workspace_bind",
         "tts_settings", "chat_branch", "proactive_messages",
-        "agent_mode", "diagnostics_export", "browser_scroll")
+        "agent_mode", "diagnostics_export", "browser_scroll",
+        // 存储清理标 SAFE 但含真删分支：疑问句不许直达删
+        "storage_advice")
     // 内容型/动作型句首触发词 -> 工具：句首已经说清办什么，
     // 正文里再出现「电量/现在几点」这类 SAFE 子串也不能抢。
     // 如「翻译电量」是翻译、「搜索现在几点」是搜索、
@@ -664,7 +735,17 @@ object DirectRouter {
         "看新闻" to "web_search", "看看新闻" to "web_search",
         "打开手电筒" to "flashlight", "关闭手电筒" to "flashlight",
         "开手电筒" to "flashlight", "关手电筒" to "flashlight",
+        "把手电筒打开" to "flashlight", "把手电筒关掉" to "flashlight",
+        "把手电筒关闭" to "flashlight", "手电筒打开" to "flashlight",
+        "手电筒关掉" to "flashlight", "打开一下手电筒" to "flashlight",
+        "开一下手电筒" to "flashlight", "关一下手电筒" to "flashlight",
+        "打开闪光灯" to "flashlight", "关闭闪光灯" to "flashlight",
         "开灯" to "flashlight", "关灯" to "flashlight",
+        "打开WiFi" to "wifi_switch", "关闭WiFi" to "wifi_switch",
+        "打开wifi" to "wifi_switch", "关闭wifi" to "wifi_switch",
+        "开WiFi" to "wifi_switch", "关WiFi" to "wifi_switch",
+        "把WiFi打开" to "wifi_switch", "把WiFi关掉" to "wifi_switch",
+        "打开无线网" to "wifi_switch", "关闭无线网" to "wifi_switch",
         "音量调到" to "volume", "音量调大" to "volume",
         "音量调小" to "volume", "音量大一点" to "volume",
         "音量小一点" to "volume", "取消静音" to "volume",
@@ -672,7 +753,15 @@ object DirectRouter {
         "亮度调到" to "screen_brightness",
         "屏幕亮度" to "screen_brightness",
         "打开勿扰" to "dnd_bluetooth", "关闭勿扰" to "dnd_bluetooth",
+        "把勿扰打开" to "dnd_bluetooth", "把勿扰关掉" to "dnd_bluetooth",
         "打开蓝牙" to "dnd_bluetooth", "关闭蓝牙" to "dnd_bluetooth",
+        "开蓝牙" to "dnd_bluetooth", "关蓝牙" to "dnd_bluetooth",
+        "把蓝牙打开" to "dnd_bluetooth", "把蓝牙关掉" to "dnd_bluetooth",
+        "亮度调大" to "screen_brightness",
+        "亮度调小" to "screen_brightness",
+        "把亮度调到" to "screen_brightness",
+        "把音量调到" to "volume", "把音量调大" to "volume",
+        "把音量调小" to "volume",
         "暂停音乐" to "media_control", "继续播放" to "media_control",
         "播放音乐" to "media_control", "下一首" to "media_control",
         "上一首" to "media_control",
@@ -733,6 +822,18 @@ object DirectRouter {
                     "去掉", "去除", "播放", "暂停")
                     .any { it in first })
         if (request) return false
+        // 填入没办成的追问同理：「为什么没填进去」「怎么
+        // 没接入」是催承接重试，不是问原理。以前只有
+        // 「？？接入app」豁免，这类带为什么的追问进模型后
+        // 调插件又被疑问硬闸门拦死，承接提示白注入。
+        // 只认填入/接入失败形状，短句且不带吗；一般
+        // 「为什么没打开微信」仍是疑问不误执行。
+        if (first.length <= 24 && "吗" !in first &&
+            listOf("为什么没填", "怎么没填", "没填进去",
+                "没填入", "为什么没接入", "怎么没接入",
+                "没接入", "接入app", "接入应用")
+                .any { it in first.lowercase().replace(" ", "") })
+            return false
         // 「？？接入app」是上一件没办成的追问，不是疑问句：
         // 问号打头+短句、没问能不能/是不是，不按疑问拦动作
         // （承接重试在界面层 FollowUpLogic 先办）
@@ -743,7 +844,19 @@ object DirectRouter {
                 "为什么").none { it in first }) return false
         if (first.endsWith("吗") || first.endsWith("？") ||
             first.endsWith("?")) return true
-        return QUESTION_WORDS.any { it in first }
+        if (QUESTION_WORDS.any { it in first }) return true
+        // 问方式：「怎么打开微信」「微信怎么打开」「如何
+        // 填入口腔登记」是疑问不误触发；句首已明说动作的
+        // （「生成视频少女怎么回眸」）正文怎么是内容不拦。
+        if (HOW_ENDINGS.any { first.endsWith(it) }) return true
+        for (w in HOW_WORDS) {
+            val at = first.indexOf(w)
+            if (at in 0..8 &&
+                IMPERATIVE_HEADS.none {
+                    it in first.substring(0, at) })
+                return true
+        }
+        return false
     }
 
     /**
@@ -972,7 +1085,7 @@ object DirectRouter {
         }
         // 「把微信打开」句式：开应用优先于正文子串
         if (Regex("^把.{1,20}(打开|开启|启动)(一下)?[。！!]?$")
-                .matches(s)) out += "open_app"
+                .matches(s) && out.isEmpty()) out += "open_app"
         return out
     }
 

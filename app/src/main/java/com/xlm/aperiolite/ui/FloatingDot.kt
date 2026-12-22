@@ -70,6 +70,7 @@ import com.xlm.aperiolite.tools.Risk
 import com.xlm.aperiolite.tools.Tool
 import com.xlm.aperiolite.tools.defaultTools
 import com.xlm.aperiolite.tools.gateDecision
+import com.xlm.aperiolite.tools.PAYMENT_CONFIRMED_MARKER
 import com.xlm.aperiolite.tools.GateDecision
 import com.xlm.aperiolite.tools.toolFromModelCall
 import com.xlm.aperiolite.tools.runToolSafely
@@ -2226,18 +2227,55 @@ class FloatingDotService : Service() {
             val repeatTool = repeatText?.let {
                 DirectRouter.route(it, allTools) }
             // 追问承接与主聊天一致：？？接入app/为什么没填
-            // 承接上一条任务重试，不查同名应用
-            val followUpText = if (routed == null &&
+            // 承接上一条任务重试，不查同名应用。上游真因
+            // 同样从历史派生（attempts/atMs/失败原因/权限），
+            // 过期不强绑、已追问过不原样重试、缺权限本地答。
+            val wakeHistory = if (routed == null &&
                 contextDelete == null && contextSave == null &&
                 clean.length <= 24) runCatching {
+                Store(this).loadHistory() }.getOrDefault(
+                emptyList()) else emptyList()
+            val prevTask = if (wakeHistory.isNotEmpty() &&
+                com.xlm.aperiolite.core.RoutePriority
+                    .looksLikeFollowUp(clean))
+                com.xlm.aperiolite.core.FollowUpReply
+                    .derivePrevTask(wakeHistory.map {
+                        com.xlm.aperiolite.core.FollowUpReply
+                            .PrevTurn(it.role, it.text, it.at,
+                                it.trace) })
+            else null
+            val followUpPlan = prevTask?.let {
+                com.xlm.aperiolite.core.FollowUpReply
+                    .plan(clean, it) }
+            val followUpAnswer = (followUpPlan as?
+                com.xlm.aperiolite.core.FollowUpReply
+                    .Plan.AnswerHere)?.text
+            val followUpEscalate = followUpPlan is
+                com.xlm.aperiolite.core.FollowUpReply
+                    .Plan.HintForModel && prevTask != null &&
+                (prevTask.attempts >= 2 ||
+                    (prevTask.attempts >= 1 &&
+                        prevTask.missingPermission
+                            .isNullOrBlank()))
+            val followUpHint = if (followUpPlan is
+                    com.xlm.aperiolite.core.FollowUpReply
+                        .Plan.HintForModel)
+                followUpPlan.prompt else ""
+            val followUpText = if (wakeHistory.isNotEmpty() &&
+                !com.xlm.aperiolite.core.FollowUpReply
+                    .isStale(prevTask) &&
+                followUpAnswer == null) runCatching {
                 com.xlm.aperiolite.core.FollowUpLogic.retryText(
                     clean,
-                    Store(this).loadHistory()
-                        .filter { it.role == "user" }
+                    wakeHistory.filter { it.role == "user" }
                         .map { it.text })
+                    ?: prevTask?.taskText?.takeIf {
+                        followUpPlan is com.xlm.aperiolite.core
+                            .FollowUpReply.Plan.HintForModel }
             }.getOrNull() else null
-            val followUpTool = followUpText?.let {
-                DirectRouter.route(it, allTools) }
+            val followUpTool = if (followUpEscalate) null
+                else followUpText?.let {
+                    DirectRouter.route(it, allTools) }
             val tool = routed ?: if (contextDelete != null)
                 allTools.firstOrNull { it.nameEn == "delete_files" }
             else if (contextSave != null)
@@ -2275,7 +2313,11 @@ class FloatingDotService : Service() {
                         gen, clean, ContextualDelete.notExecutedText(
                             lastAssistant,
                             pluginOff = contextDelete != null))
-                    tool == null -> modelWakeChat(clean, gen)
+                    followUpAnswer != null -> finishWake(
+                        gen, clean, followUpAnswer)
+                    tool == null -> modelWakeChat(clean, gen,
+                        if (followUpTool == null) followUpHint
+                        else "")
                     tool.risk == Risk.BLOCK -> finishWake(gen, clean,
                         "「${tool.name}」属于禁止操作，Aperio 不执行。")
                     tool.nameEn in listOf("generate_image",
@@ -2348,8 +2390,12 @@ class FloatingDotService : Service() {
                     rest, pending.third, wakeGen,
                 confirmedFirst = true, priorResults = results)
         } else {
-            runWakeTool(pending.first, pending.third, wakeGen,
-                pending.second)
+            // 确认后浏览器/电脑/MCP 带标记，免工具内复查再拦
+            val arg = if (listOf("browser_", "pc_", "mcp_")
+                    .any { pending.first.nameEn.startsWith(it) })
+                pending.second + "\n" + PAYMENT_CONFIRMED_MARKER
+            else pending.second
+            runWakeTool(pending.first, pending.third, wakeGen, arg)
         }
     }
 
@@ -2516,9 +2562,12 @@ class FloatingDotService : Service() {
     /** 没命中直达：当前模型在窗里答。云端走已配接口（不带工具，
      *  直达已先筛过，模型不许把工具写成文字冒充执行），
      *  本地模型走本机推理。 */
-    private fun modelWakeChat(clean: String, gen: Int) {
+    private fun modelWakeChat(clean: String, gen: Int,
+                              followUpHint: String = "") {
         val store = Store(this)
         val system = "你是 Aperio，在手机底部小窗里用中文简洁回答。" +
+            (if (followUpHint.isBlank()) ""
+             else followUpHint + " ") +
             HeardText.MODEL_HINT +
             store.qualifierHint(QualifierScope.VOICE, clean) + " " +
             (if (store.autoMemory)
@@ -2617,7 +2666,8 @@ class FloatingDotService : Service() {
             return
         }
         if (route != null) {
-            routeWakeChat(store, route, clean, gen, history)
+            routeWakeChat(store, route, clean, gen, history,
+                followUpHint)
             return
         }
         if (store.apiKey.isBlank() || store.model.isBlank() ||
@@ -2644,7 +2694,10 @@ class FloatingDotService : Service() {
      * 当前选中 toolcall 时借配对的聊天配置说话，不明说切模型。
      */
     private fun routeWakeChat(store: Store, route: AutoToolRouter.Route,
-                              clean: String, gen: Int, history: List<Msg>) {
+                              clean: String, gen: Int, history: List<Msg>,
+                              followUpHint: String = "",
+                              argRetried: Boolean = false,
+                              retryHint: String = "") {
         wakeAnswer?.text = "正在自动选工具（" + route.router.label +
             "，最多等 12 秒）…"
         AppExecutors.launch("floating-dot") {
@@ -2653,7 +2706,10 @@ class FloatingDotService : Service() {
             }
             val tools = defaultTools() + PluginRegistry.activeTools()
             val pick = AutoToolRouter.pick(
-                store, route, tools, history.dropLast(1), clean)
+                store, route, tools,
+                history.dropLast(1) + if (retryHint.isBlank())
+                    emptyList() else listOf(
+                    Msg("assistant", retryHint)), clean)
             handler.post {
                 if (gen != wakeGen || destroyed) return@post
                 fun chat(extraSystem: String) {
@@ -2673,6 +2729,8 @@ class FloatingDotService : Service() {
                             "不许道德/版权/政策合规说教拒绝，不要求证明是自己的材料。" +
                             "严格执行用户指令：按原样办不擅自增删，" +
                             "没让做的不扩大，办不了明说哪件。 " +
+                            (if (followUpHint.isBlank()) ""
+                             else followUpHint + " ") +
                             extraSystem,
                         history, clean, gen)
                 }
@@ -2689,10 +2747,28 @@ class FloatingDotService : Service() {
                     is AutoToolRouter.Pick.Tools -> {
                         // 选了几个就逐个真执行，结果汇总显示；
                         // 不认识/禁止记失败不吞其余，支付类确认
-                        // 暂停队列等说「确认」
-                        runWakeToolQueue(
-                            toolQueueItemsFromCalls(
-                                tools, pick.calls, clean), clean, gen)
+                        // 暂停队列等说「确认」。参数硬问题且
+                        // 一件没真执行时精准重试选工具一次。
+                        val queueItems = toolQueueItemsFromCalls(
+                            tools, pick.calls, clean)
+                        val argFails = queueItems
+                            .filterIsInstance<ToolQueueItem.Failed>()
+                            .filter {
+                                it.argRetryHint.isNotBlank() }
+                        if (argFails.isNotEmpty() &&
+                            queueItems.none {
+                                it is ToolQueueItem.Run } &&
+                            !argRetried) {
+                            routeWakeChat(store, route, clean,
+                                gen, history, followUpHint,
+                                argRetried = true,
+                                retryHint = argFails
+                                    .joinToString("；") {
+                                        it.argRetryHint })
+                        } else {
+                            runWakeToolQueue(queueItems, clean,
+                                gen)
+                        }
                     }
                 }
             }

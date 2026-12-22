@@ -13,6 +13,10 @@
 # provider 在库清单声明，AAPT2 生成规则会保留
 -keep class rikka.shizuku.Shizuku { *; }
 
+# LaMa 本地修复 LiteRT：反射按类名调 Interpreter，
+# 混淆改名会让 Class.forName 找不到、降级误报没库
+-keep class org.tensorflow.lite.** { *; }
+
 # ML Kit / ZXing / Compose / WorkManager 自带 consumer rules，
 # 不再手动整包 keep（以前双重全 keep 白增体积）
 

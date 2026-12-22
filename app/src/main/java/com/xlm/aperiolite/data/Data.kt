@@ -319,13 +319,16 @@ data class ModelCapabilities(
     // effectiveMaxTools），不拿猜的当实测写回。
     val maxTools: Int = 0, val timeoutMs: Long = 0L
 ) {
-    /** 实际带工具上限：实测值优先，未测按工具能力保守给。 */
+    /** 实际带工具上限：实测值优先，未测按工具能力给。
+     *  审计放宽：测过支持工具的给 16、未测给 12（原 12/8
+     *  漏召回明显，模型看不到工具就说办不了）；弱模型
+     *  PARTIAL 仍 6，不拿弱模型冒险。 */
     fun effectiveMaxTools(): Int = when {
         tools == NO -> 0
         maxTools > 0 -> maxTools.coerceIn(1, 64)
-        tools == YES -> 12
+        tools == YES -> 16
         tools == PARTIAL -> 6
-        else -> 8
+        else -> 12
     }
 
     /** 实际请求超时：实测值优先，未测给 120 秒慢模型余量。 */

@@ -294,6 +294,15 @@ object ImageEditLogic {
             !imageContext.any { it in s }) return false
         val remove = removeVerbs.any { it in s }
         if (remove && "贴纸" in s) return true
+        // 「去贴纸」和「去水印」同形自然说法（去贴纸店不算）
+        if ("去贴纸" in s && "贴纸店" !in s &&
+            "贴纸铺" !in s) return true
+        // 「去水印，还有贴纸」：贴纸跟在别的去除动作后面，
+        // 同样是组合去除，不因没重复说去掉就丢掉贴纸那件
+        if (listOf("还有贴纸", "和贴纸", "跟贴纸", "贴纸也")
+                .any { it in s } &&
+            (remove || "去水印" in s || "去除水印" in s))
+            return true
         if (remove && listOf("抖音界面", "截图边框", "截图界面",
                 "视频界面").any { it in s }) return true
         if (listOf("只留中间", "只留画面", "只留视频",
@@ -450,7 +459,12 @@ object ImageEditLogic {
     /** 组合解析：「去除多余的部分，还有贴纸」=裁界面+修贴纸。 */
     fun parsePlan(text: String, width: Int, height: Int): Plan {
         val sticker = "贴纸" in text &&
-            removeVerbs.any { it in text }
+            (removeVerbs.any { it in text } ||
+                ("去贴纸" in text && "贴纸店" !in text &&
+                    "贴纸铺" !in text) ||
+                (listOf("还有贴纸", "和贴纸", "跟贴纸", "贴纸也")
+                    .any { it in text } &&
+                    WatermarkLogic.isRequest(text)))
         val watermark = WatermarkLogic.isRequest(text)
         val crop = if (isCleanupRequest(text, true) ||
             isCropRequest(text, true))
@@ -981,7 +995,9 @@ private class RemoveWatermarkTool : Tool {
                 return ToolResult(false,
                     "图片太小（" + w + "×" + h + "），没法修复，未处理")
             }
-            val region = WatermarkLogic.parseRegion(text, w, h)
+            // 框选界面选好的区域优先，没框选再按位置词
+            val region = LamaMaskHolder.consumeRegion(w, h)
+                ?: WatermarkLogic.parseRegion(text, w, h)
             // 记录计划供复用 + 原图自动存草稿
             val wmSteps = listOf(EditStep(
                 EditStepKind.WATERMARK, "去水印（" + region.label + "）",
@@ -990,14 +1006,53 @@ private class RemoveWatermarkTool : Tool {
                 DraftStage.SOURCE, wmSteps[0].label)
             val verdict = WatermarkLogic.assessInpaint(region, w, h)
             if (!verdict.allowed) {
+                // 简单填充做不了的大面积/中间水印先试 LaMa，
+                // 成了保全图；成不了再降级裁剪或明说
+                val lamaPixels = IntArray(w * h)
+                image.getPixels(lamaPixels, 0, w, 0, 0, w, h)
+                val lama = tryLamaRepair(ctx, lamaPixels, w, h,
+                    region)
+                if (lama.pixels != null) {
+                    image.recycle()
+                    val lamaBmp = Bitmap.createBitmap(w, h,
+                        Bitmap.Config.ARGB_8888)
+                    lamaBmp.setPixels(lama.pixels, 0, w, 0, 0,
+                        w, h)
+                    val draftSavedL = autosaveDraft(ctx, lamaBmp,
+                        sourceName, DraftStage.PROCESSED,
+                        wmSteps[0].label)
+                    val savedL = saveEditedJpeg(ctx, lamaBmp,
+                        "去水印")
+                    lamaBmp.recycle()
+                    if (savedL == null) return ToolResult(false,
+                        "修复后图片生成失败，未保存到相册" +
+                            "（原图没动）" +
+                            if (draftSavedL)
+                                "；处理结果已自动存草稿，" +
+                                    "说「恢复草稿」可找回"
+                            else "")
+                    clearDraftQuietly(ctx)
+                    rememberEditPlan(ctx, wmSteps, sourceName)
+                    return ToolResult(true,
+                        "已去水印：" + sourceName + " → " +
+                            savedL.name + "（" +
+                            (savedL.size / 1024) + "KB，" +
+                            w + "×" + h +
+                            "），在相册 Aperio 文件夹，" +
+                            "已回读核对；处理了" + region.label +
+                            "；" + lama.note +
+                            "；原图保留没动")
+                }
                 // 大面积贴边条降级只裁剪；中央大水印不填色块
                 val strip = region.label.endsWith("一条")
                 if (!strip) {
                     image.recycle()
                     return ToolResult(false,
                         "这处水印" + verdict.reason +
-                            "，本地做不了复杂消除（硬填会出色块），" +
-                            "未保存、原图没动。复杂消除需云端改图；" +
+                            "，简单填充做不了（硬填会出色块）；" +
+                            lama.note +
+                            "。未保存、原图没动。复杂消除也可" +
+                            "用云端改图；" +
                             CloudImageEditSpec.unavailableNotice(
                                 CloudImageEditSpec.parseStrength(text)))
                 }
@@ -1035,16 +1090,19 @@ private class RemoveWatermarkTool : Tool {
                         cw2 + "×" + ch2 + "），在相册 Aperio 文件夹，" +
                         "已回读核对；水印区" + verdict.reason +
                         "，降级只裁掉" + region.label +
-                        "不做填充；原图保留没动")
+                        "不做填充；" + lama.note +
+                        "；原图保留没动")
             }
             val pixels = IntArray(w * h)
             image.getPixels(pixels, 0, w, 0, 0, w, h)
             image.recycle()
-            val fixed = WatermarkLogic.repairChecked(pixels, w, h, region)
+            val (fixed, repairNote, _) =
+                repairWithLamaFallback(ctx, pixels, w, h, region)
             if (fixed == null)
                 return ToolResult(false,
-                    "本地修复检出色块异常，已丢弃未保存、原图没动。" +
-                        "复杂消除需云端改图")
+                    repairNote + "。未保存、原图没动。" +
+                        "复杂消除也可说「下载修复模型」装 " +
+                        "LaMa 后再试，或用云端改图")
             val outBmp = Bitmap.createBitmap(w, h,
                 Bitmap.Config.ARGB_8888)
             outBmp.setPixels(fixed, 0, w, 0, 0, w, h)
@@ -1063,8 +1121,7 @@ private class RemoveWatermarkTool : Tool {
                 "（你没说位置，先按最常见的右下角处理；" +
                     "水印不在右下就说清位置再来一次，如「去水印 左上角」）"
             else ""
-            val effectNote =
-                "处理区是按周围颜色修复填充的，复杂背景可能略糊"
+            val effectNote = repairNote
             clearDraftQuietly(ctx)
             rememberEditPlan(ctx, wmSteps, sourceName)
             return ToolResult(true,
@@ -1283,7 +1340,8 @@ private fun drawTextOnBitmap(bmp: Bitmap,
  * 云端档）明说跳过不假装。返回新图+逐项说明+真做成的步数。
  * 传入位图由本函数接管回收，调用方只用返回的图。
  */
-private fun applyEditSteps(bmp: Bitmap, steps: List<EditStep>):
+private fun applyEditSteps(ctx: Context, bmp: Bitmap,
+                           steps: List<EditStep>):
     Triple<Bitmap, List<String>, Int> {
     var cur = bmp
     val notes = mutableListOf<String>()
@@ -1381,46 +1439,32 @@ private fun applyEditSteps(bmp: Bitmap, steps: List<EditStep>):
             EditStepKind.WATERMARK -> {
                 val label = step.params["label"] ?: "右下角"
                 val region = WatermarkLogic.parseRegion(label, w, h)
-                val verdict = WatermarkLogic.assessInpaint(
-                    region, w, h)
-                if (!verdict.allowed) {
-                    notes += "去水印（" + label + "）：" +
-                        verdict.reason +
-                        "，本地不做填充，这步跳过；" +
+                val pixels = pixelsOfBitmap(cur)
+                val (fixed, note, _) = repairWithLamaFallback(
+                    ctx, pixels, w, h, region)
+                if (fixed == null) {
+                    notes += "去水印（" + label + "）：" + note +
+                        "，这步跳过；" +
                         CloudImageEditSpec.unavailableNotice()
                 } else {
-                    val pixels = pixelsOfBitmap(cur)
-                    val fixed = WatermarkLogic.repairChecked(pixels, w, h, region)
-                    if (fixed == null) {
-                        notes += "去水印修复检出色块异常，已丢弃" +
-                            "这步；" +
-                            CloudImageEditSpec.unavailableNotice()
-                    } else {
-                        replace(bitmapOfPixels(fixed, w, h))
-                        didWork++
-                        notes += "去水印（" + label + "）已修复填充"
-                    }
+                    replace(bitmapOfPixels(fixed, w, h))
+                    didWork++
+                    notes += "去水印（" + label + "）" + note
                 }
             }
             EditStepKind.STICKER -> {
-                val region = ImageEditLogic.stickerRegion(w, h)
-                val verdict = WatermarkLogic.assessInpaint(
-                    region, w, h)
-                if (!verdict.allowed) {
-                    notes += "去贴纸：" + verdict.reason +
-                        "，本地不做填充，这步跳过；" +
+                val region = LamaMaskHolder.consumeRegion(w, h)
+                    ?: ImageEditLogic.stickerRegion(w, h)
+                val pixels = pixelsOfBitmap(cur)
+                val (fixed, note, _) = repairWithLamaFallback(
+                    ctx, pixels, w, h, region)
+                if (fixed == null) {
+                    notes += "去贴纸：" + note + "，这步跳过；" +
                         CloudImageEditSpec.unavailableNotice()
                 } else {
-                    val pixels = pixelsOfBitmap(cur)
-                    val fixed = WatermarkLogic.repairChecked(pixels, w, h, region)
-                    if (fixed == null) {
-                        notes += "贴纸修复检出色块异常，已丢弃这步；" +
-                            CloudImageEditSpec.unavailableNotice()
-                    } else {
-                        replace(bitmapOfPixels(fixed, w, h))
-                        didWork++
-                        notes += "贴纸已本地修复填充"
-                    }
+                    replace(bitmapOfPixels(fixed, w, h))
+                    didWork++
+                    notes += "贴纸" + note
                 }
             }
             EditStepKind.CLOUD_STRENGTH -> {
@@ -1536,61 +1580,51 @@ private class ImageCropTool : Tool {
             var didWork = plan.crop != null
             if (plan.sticker) {
                 val cw = cur.width; val ch = cur.height
-                val sRegion = ImageEditLogic.stickerRegion(cw, ch)
-                val verdict = WatermarkLogic.assessInpaint(
-                    sRegion, cw, ch)
-                if (!verdict.allowed) {
-                    notes += "贴纸在画面中间面积大，本地补不了" +
-                        "（" + verdict.reason +
-                        "，硬填会出色块）。建议裁切掉贴纸所在" +
-                        "区域，或用云端改图消除" +
+                // 框选界面选好的区域优先，没框选按中间贴纸区
+                val sRegion = LamaMaskHolder.consumeRegion(cw, ch)
+                    ?: ImageEditLogic.stickerRegion(cw, ch)
+                val pixels = IntArray(cw * ch)
+                cur.getPixels(pixels, 0, cw, 0, 0, cw, ch)
+                val (fixed, note, _) = repairWithLamaFallback(
+                    ctx, pixels, cw, ch, sRegion)
+                if (fixed == null) {
+                    notes += "贴纸没消除成：" + note +
+                        "。建议框选贴纸区域再试、裁切掉贴纸" +
+                        "所在区域，或用云端改图消除" +
                         if (plan.crop != null)
                             "，这次只裁了界面边框" else ""
-                    notes += "复杂消除需云端改图；" +
+                    notes += "复杂消除也可说「下载修复模型」" +
+                        "装 LaMa 后再试；" +
                         CloudImageEditSpec
                             .unavailableNotice(cloudStrength)
                 } else {
-                    val pixels = IntArray(cw * ch)
-                    cur.getPixels(pixels, 0, cw, 0, 0, cw, ch)
-                    val fixed = WatermarkLogic.repairChecked(pixels, cw, ch, sRegion)
-                    if (fixed == null) {
-                        notes += "贴纸修复检出色块异常，已丢弃" +
-                            "只保留裁剪结果；复杂消除需云端改图"
-                    } else {
-                        val outBmp = Bitmap.createBitmap(cw, ch,
-                            Bitmap.Config.ARGB_8888)
-                        outBmp.setPixels(fixed, 0, cw, 0, 0, cw, ch)
-                        cur.recycle(); cur = outBmp
-                        didWork = true
-                        notes += "贴纸已本地修复填充"
-                    }
+                    val outBmp = Bitmap.createBitmap(cw, ch,
+                        Bitmap.Config.ARGB_8888)
+                    outBmp.setPixels(fixed, 0, cw, 0, 0, cw, ch)
+                    cur.recycle(); cur = outBmp
+                    didWork = true
+                    notes += "贴纸" + note
                 }
             }
             // 3) 顺带水印（组合说法带水印时按位置词修）
             if (plan.watermark) {
                 val cw = cur.width; val ch = cur.height
                 val region = WatermarkLogic.parseRegion(text, cw, ch)
-                val verdict = WatermarkLogic.assessInpaint(
-                    region, cw, ch)
-                if (!verdict.allowed) {
-                    notes += "水印区" + verdict.reason +
-                        "，本地不做填充；复杂消除需云端改图"
+                val pixels = IntArray(cw * ch)
+                cur.getPixels(pixels, 0, cw, 0, 0, cw, ch)
+                val (fixed, note, _) = repairWithLamaFallback(
+                    ctx, pixels, cw, ch, region)
+                if (fixed == null) {
+                    notes += "水印没消除成：" + note +
+                        if (plan.crop != null)
+                            "，只保留裁剪结果" else ""
                 } else {
-                    val pixels = IntArray(cw * ch)
-                    cur.getPixels(pixels, 0, cw, 0, 0, cw, ch)
-                    val fixed = WatermarkLogic.repairChecked(pixels, cw, ch, region)
-                    if (fixed == null) {
-                        notes += "水印修复检出色块异常，已丢弃" +
-                            "只保留裁剪结果；复杂消除需云端改图"
-                    } else {
-                        val outBmp = Bitmap.createBitmap(cw, ch,
-                            Bitmap.Config.ARGB_8888)
-                        outBmp.setPixels(fixed, 0, cw, 0, 0, cw, ch)
-                        cur.recycle(); cur = outBmp
-                        didWork = true
-                        notes += "水印区（" + region.label +
-                            "）已修复填充"
-                    }
+                    val outBmp = Bitmap.createBitmap(cw, ch,
+                        Bitmap.Config.ARGB_8888)
+                    outBmp.setPixels(fixed, 0, cw, 0, 0, cw, ch)
+                    cur.recycle(); cur = outBmp
+                    didWork = true
+                    notes += "水印区（" + region.label + "）" + note
                 }
             }
             if (cloudStrength != null && !plan.sticker)
@@ -1860,7 +1894,7 @@ private class ImageReuseTool : Tool {
             autosaveDraft(ctx, ok.bmp, ok.sourceName,
                 DraftStage.SOURCE, planSummary)
             val (outBmp, notes, didWork) =
-                applyEditSteps(ok.bmp, record.steps)
+                applyEditSteps(ctx, ok.bmp, record.steps)
             if (didWork == 0) {
                 outBmp.recycle()
                 return ToolResult(false,
@@ -1982,12 +2016,13 @@ private class ImageDraftTool : Tool {
 object ImageEditTools {
     fun packs(): List<Pair<PluginManifest, Plugin>> = listOf(
         ap1Pack("imageedit", "本地改图",
-            listOf(ImageReuseTool(), ImageDraftTool(),
+            listOf(lamaModelTool(), ImageReuseTool(), ImageDraftTool(),
                 RemoveWatermarkTool(),
                 VideoWatermarkTools.tool(), ImageCropTool(),
                 ImageRotateTool(), ImageFilterTool(),
                 ImageTextTool()),
-            "本地改图：去水印/视频去水印/裁剪/去界面（像素检测" +
+            "本地改图：LaMa本地修复模型管理（下载/导入/删除）/" +
+                "去水印/视频去水印/裁剪/去界面（像素检测" +
                 "固定栏）/去贴纸/旋转/滤镜/加文字/按刚才那样复用" +
                 "上次步骤/草稿自动存恢复，走手机本机处理，" +
                 "不经模型拒绝"))

@@ -13,31 +13,104 @@ internal enum class StorageIntent { NONE, SCAN, CLEAN }
 internal fun storageIntent(text: String): StorageIntent {
     val s = text.trim().trimEnd('。', '！', '!', ' ')
     if (s.isEmpty() || s.length > 60) return StorageIntent.NONE
-    if (listOf("不要", "别清", "别删", "不用清", "取消").any { it in s })
+    // 否定不触发：别/不用/先不/没让你…都算；「别忘了清理」
+    // 「别担心清理」是催办不是叫停，例外词先摘掉再判
+    // （与 DirectRouter.isNegated 同口径，这里独立守一道，
+    // 模型调工具时原话也走这里判删不删）。
+    var negCheck = s
+    for (ex in listOf("不要紧", "别担心", "别忘了", "别忘记",
+            "不用谢", "不客气", "别客气", "不得不", "不能不",
+            "要不要", "特别", "区别", "别人", "告别", "类别",
+            "性别", "识别", "别墅", "别致", "分别", "差别",
+            "级别", "别名", "派别", "别称", "送别", "久别",
+            "别离", "别扭"))
+        negCheck = negCheck.replace(ex, "")
+    if (listOf("不要", "别", "不用", "不想", "禁止", "不许",
+            "不准", "取消", "先不", "没让你", "谁让你")
+            .any { it in negCheck })
         return StorageIntent.NONE
-    if (listOf("怎么", "如何", "为什么", "教程", "原理").any { it in s })
+    if (Regex("不(清理|清除|清|删|扫描|查)").containsMatchIn(negCheck))
+        return StorageIntent.NONE
+    // 疑问/讨论不触发：「清理缓存会不会删照片」「是否要清理」
+    // 是在问，不许真删（storage_advice 标 SAFE，疑问闸门
+    // 原先放行 SAFE，这里必须自己拦住）。请求式疑问照办：
+    // 「能不能帮我清理垃圾」是下令不是提问。
+    val requestForm = listOf("能不能帮我", "可不可以帮我",
+        "可以帮我", "能帮我").any { s.startsWith(it) }
+    if (listOf("怎么", "如何", "为什么", "为何", "教程", "原理",
+            "方法", "技巧", "注意事项", "有什么用", "什么意思",
+            "是什么", "会不会", "是否", "是不是", "哪个好",
+            "有什么影响", "会怎样", "后果", "怎么样")
+            .any { it in s })
+        return StorageIntent.NONE
+    if (!requestForm &&
+        listOf("能不能", "可不可以").any { it in s })
         return StorageIntent.NONE
     if (s.endsWith("吗") || s.endsWith("？") || s.endsWith("?"))
         return StorageIntent.NONE
+    // 已完成/在陈述过去，不重复删：「我刚清理了垃圾」
+    if (listOf("已经清理", "已经清除", "清理过了", "清理完了",
+            "清完了", "删完了", "刚才清理", "上次清理",
+            "昨天清理", "前天清理").any { it in s } ||
+        Regex("^我(刚|已经)?.{0,4}(清理|清除|删).{0,4}(了|过)")
+            .containsMatchIn(s))
+        return StorageIntent.NONE
+    // 打开/下载/卸载清理类软件是操作应用，不是清垃圾：
+    // 「打开手机清理大师」不许被当成清理指令真删文件
+    val head = s.removePrefix("请帮我").removePrefix("帮我")
+        .removePrefix("麻烦你").removePrefix("请").trim()
+    if (listOf("打开", "启动", "下载", "安装", "卸载")
+            .any { head.startsWith(it) })
+        return StorageIntent.NONE
+    if ((head.startsWith("删除") || head.startsWith("删掉")) &&
+        listOf("软件", "应用", "app", "App").any { it in head })
+        return StorageIntent.NONE
+    // 先备份/先告诉我再清理是多步顺序，直达清理会跳过前一步，
+    // 落回模型按顺序办
+    if ("先备份" in s || ("备份" in s && "再" in s) ||
+        ("之前先" in s && ("清理" in s || "清除" in s)))
+        return StorageIntent.NONE
     val junk = listOf("垃圾", "缓存", "临时文件", "清理空间", "腾空间",
         "手机清理", "清理手机", "存储清理")
-    val cleanVerb = listOf("清除", "清理", "清掉", "删掉", "删除", "清一清", "清一下", "清清")
+    val cleanVerb = listOf("清除", "清理", "清掉", "删掉", "删除",
+        "清一清", "清一下", "清清", "清缓存", "清垃圾", "清临时",
+        "清空间", "清空缓存", "清空垃圾", "删了", "都删", "全删",
+        "删光")
     val scanVerb = listOf("扫描", "查询", "查一下", "检查", "看看", "看一下",
         "分析", "统计", "概览")
     val hasJunk = junk.any { it in s }
     val hasClean = cleanVerb.any { it in s }
     val hasScan = scanVerb.any { it in s }
+    // 点名删具体东西（照片/短信…）不是清存储垃圾：
+    // 「删除缓存的照片」「清理垃圾短信」落回删文件/模型，
+    // 不许拿清缓存顶替、删完还报清理成功
+    if (hasClean && listOf("照片", "图片", "视频", "短信",
+            "联系人", "邮件").any { it in s })
+        return StorageIntent.NONE
     // 清理垃圾：清除手机垃圾 / 查询最近垃圾然后删除 / 帮我清缓存
     if (hasJunk && (hasClean || "然后删" in s || "再删" in s))
         return StorageIntent.CLEAN
+    if (listOf("腾空间", "腾点空间", "腾出空间", "腾些空间")
+            .any { it in s })
+        return StorageIntent.CLEAN
     if (s in listOf("清除手机垃圾", "清理手机垃圾", "手机清理",
-            "清理垃圾", "清除垃圾", "清理缓存", "清除缓存"))
+            "清理垃圾", "清除垃圾", "清理缓存", "清除缓存",
+            "清缓存", "清垃圾"))
         return StorageIntent.CLEAN
     // 扫描概览：扫描手机文件 / 看看垃圾有多少 / 存储概览
     if ((hasScan && (hasJunk || "手机文件" in s || "存储" in s ||
             "手机里" in s || "大文件" in s)) ||
         s in listOf("扫描手机文件", "扫描存储", "存储概览",
             "手机文件概览", "大文件排行", "哪些文件占空间"))
+        return StorageIntent.SCAN
+    if (listOf("扫描手机", "扫描一下手机").any { it in s })
+        return StorageIntent.SCAN
+    // 只问多少不下令删：「缓存占多少」「最近垃圾有多少」
+    if (hasJunk && listOf("占多少", "有多少", "占了多少")
+            .any { it in s })
+        return StorageIntent.SCAN
+    if ("大文件" in s && listOf("有哪些", "排行", "看看", "查")
+            .any { it in s })
         return StorageIntent.SCAN
     if (hasJunk && hasScan) return StorageIntent.SCAN
     return StorageIntent.NONE

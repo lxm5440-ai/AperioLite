@@ -125,6 +125,23 @@ private val PAYMENT_KEYWORDS = listOf(
 // mcp_：MCP 工具（HTTP/本地 stdio）是外部服务，调用参数碰到
 // 付款类关键词同样先确认，不许模型一句话直接下单
 private val PAYMENT_GATED_PREFIXES = listOf("browser_", "pc_", "mcp_")
+// 应用内点击/命令也能点到付款终点（屏幕点「确认付款」、
+// 终端跑下单命令），原先不在闸门内，模型一句话就能点下去；
+// 这类只认付款终点短语，不认普通提及
+private val PAYMENT_FINAL_TOOLS = setOf(
+    "screen", "ui_operate", "screen_elements", "terminal",
+    "terminal_session", "root_cmd", "shizuku_cmd", "linux_env")
+private val PAYMENT_FINAL_PHRASES = listOf(
+    "确认付款", "确认支付", "去支付", "立即购买", "提交订单",
+    "确认订单", "点击付款", "点击支付", "点付款", "点支付",
+    "下单购买", "发红包", "pay now", "checkout",
+    "place order", "buy now", "confirm payment")
+// 只查/只看付款相关信息不是付款终点，不弹确认：
+// 「查订阅价格」「付款记录」「点击支付方式」直接办
+private val PAYMENT_QUERY_WORDS = listOf(
+    "记录", "价格", "规则", "方式", "状态", "查询", "查看",
+    "搜索", "查一下", "多少钱", "历史", "明细", "取消订阅",
+    "退订", "账单", "余额")
 
 fun paymentConfirmNeeded(tool: Tool, arg: String): Boolean =
     paymentConfirmNeeded(tool.safe().nameEn, arg)
@@ -132,15 +149,24 @@ fun paymentConfirmNeeded(tool: Tool, arg: String): Boolean =
 fun paymentConfirmNeeded(nameEn: String, arg: String): Boolean {
     // 生成类（generate_image/video、video_make、参考图生图、
     // 口型对齐）直接执行不确认，用户 2026-12-21 定。
-    if (PAYMENT_GATED_PREFIXES.none { nameEn.startsWith(it) })
+    val prefixGated = PAYMENT_GATED_PREFIXES.any {
+        nameEn.startsWith(it) }
+    if (!prefixGated && nameEn !in PAYMENT_FINAL_TOOLS)
         return false
     if (PAYMENT_CONFIRMED_MARKER in arg ||
         "（确认付款）" in arg || "(确认付款)" in arg) return false
     val lower = arg.lowercase()
+    if (PAYMENT_FINAL_PHRASES.any { it in lower }) return true
+    if (!prefixGated) return false
+    if (PAYMENT_QUERY_WORDS.any { it in lower }) return false
     if (PAYMENT_KEYWORDS.any { it in lower }) return true
-    // 浏览器填表直接提交（submit=true）也走确认，防绕过关键词
+    // 浏览器填表提交只在碰到银行卡类字段时确认：普通表单
+    // （搜索/登录/评论）提交是用户自己的发送，直接办；
+    // 外部内容触发的发送由 ExternalTaint 另行确认
     if (nameEn in listOf("browser_fill", "browser_steps") &&
-        Regex(""""submit"\s*:\s*true""").containsMatchIn(lower))
+        Regex(""""submit"\s*:\s*true""").containsMatchIn(lower) &&
+        listOf("银行卡", "信用卡", "cardnumber", "card_number",
+            "cvv", "cvc").any { it in lower })
         return true
     return false
 }
@@ -149,21 +175,46 @@ fun paymentConfirmNeeded(nameEn: String, arg: String): Boolean {
 fun needsPaymentConfirm(tool: Tool, arg: String): Boolean =
     paymentConfirmNeeded(tool, arg)
 
-fun gateDecision(tool: Tool): GateDecision {
-    val t = tool.safe()
-    return when {
-        t.risk == Risk.BLOCK -> GateDecision.REFUSED
-        else -> GateDecision.RUN_DIRECT
-    }
-}
+fun gateDecision(tool: Tool): GateDecision =
+    gateDecision(tool, "")
 
 /** 带参数版闸门：队列/工作流用这个，付款关键词不漏。 */
-fun gateDecision(tool: Tool, arg: String): GateDecision {
+fun gateDecision(tool: Tool, arg: String): GateDecision =
+    gateDecisionWithReason(tool, arg).first
+
+/**
+ * 执行闸门统一走 ModelFirstGate 三例外（用户定死）：
+ * 毁系统拒绝 > 付款最后一下确认 > 外部内容触发的
+ * 发送/删除确认，其余一律直达不设门槛。事实由这里按
+ * 真判定组装（Risk.BLOCK / paymentConfirmNeeded /
+ * ExternalTaint），裁决只在 ModelFirstGate 一处，
+ * 不再各路径各写一套 if。返回 (判定, 确认原因)，
+ * 原因 "payment"/"injection" 给界面文案分开说。
+ * [userText]/[tainted] 只队列路径传（模型调用才有注入
+ * 判定）；直达是用户原话本人指令，不传=不进注入确认。
+ */
+fun gateDecisionWithReason(tool: Tool, arg: String,
+                           userText: String = "",
+                           tainted: Boolean = false):
+        Pair<GateDecision, String> {
     val t = tool.safe()
-    return when {
-        t.risk == Risk.BLOCK -> GateDecision.REFUSED
-        paymentConfirmNeeded(t, arg) -> GateDecision.NEED_CONFIRM
-        else -> GateDecision.RUN_DIRECT
+    val gate = com.xlm.aperiolite.core.ModelFirstGate.gate(
+        isPaymentFinalStep = paymentConfirmNeeded(t, arg),
+        destroysSystem = t.risk == Risk.BLOCK,
+        fromExternalContent = tainted,
+        isSendOrDelete = ExternalTaint.isSendOrDelete(
+            t.nameEn, arg) &&
+            !ExternalTaint.userAskedSendOrDelete(userText))
+    return when (gate) {
+        com.xlm.aperiolite.core.FinalGate.DESTROY_SYSTEM ->
+            GateDecision.REFUSED to ""
+        com.xlm.aperiolite.core.FinalGate.PAYMENT_FINAL_CLICK ->
+            GateDecision.NEED_CONFIRM to "payment"
+        com.xlm.aperiolite.core.FinalGate
+            .EXTERNAL_SEND_OR_DELETE ->
+            GateDecision.NEED_CONFIRM to "injection"
+        com.xlm.aperiolite.core.FinalGate.NONE ->
+            GateDecision.RUN_DIRECT to ""
     }
 }
 
@@ -267,6 +318,11 @@ private fun stripSchemaDescriptions(obj: JSONObject): JSONObject {
  * [compact] 给选工具小模型：说明截短、参数只留形状，直接生成，
  * 不再先建完整清单再递归删说明。两种形状共用同一套过滤：
  * 禁止级不进清单、不可用不进、重名只留第一个、坏 schema 只跳过它。
+ * 近义工具同场时两种形状都注入【消歧】边界（主模型全量
+ * 清单不截断原说明、只追加；compact 封顶 280）——以前
+ * 只有选工具小模型路注入，主模型自己选工具时反而没有，
+ * 近义工具间乱选。原生 Anthropic/Gemini 通道由这份清单
+ * 转换，消歧一并带过去。
  */
 fun toolsJson(tools: List<Tool>, compact: Boolean = false): JSONArray {
     val arr = JSONArray()
@@ -289,6 +345,9 @@ fun toolsJson(tools: List<Tool>, compact: Boolean = false): JSONArray {
                 .put("parameters",
                     if (compact) stripSchemaDescriptions(schema) else schema)))
     }
+    com.xlm.aperiolite.core.AutoToolRouter
+        .applyDisambiguation(arr,
+            descCap = if (compact) 280 else null)
     return arr
 }
 
@@ -296,6 +355,11 @@ fun toolsJson(tools: List<Tool>, compact: Boolean = false): JSONArray {
 fun isCapabilityListRequest(text: String): Boolean {
     val s = text.trim().replace(CAPABILITY_STRIP_RE, "")
     if (s.isEmpty() || s.length > 40) return false
+    // 否定不是问清单：「不要列出全部工具」含列出工具子串，
+    // 以前判 true，靠直达层否定先拦才没误回清单；判定
+    // 本身也要对，模型改道/元工具误调判定都用它。
+    if (listOf("不要", "别", "不用", "先不", "不想")
+            .any { s.startsWith(it) }) return false
     // 任务句带「工具」字眼不是问清单：「<信息>填入口腔
     // 就诊登记工具」是办事，绝不回能力清单（2026-12-22 真机）
     if (listOf("填入", "填到", "录入", "记入", "登记到",
@@ -418,6 +482,14 @@ fun toolFromModelCall(tools: List<Tool>, rawNameEn: String, argsJson: String,
                       userText: String = ""): Pair<Tool, String>? =
     toolFromModelCall(ToolIndex(tools), rawNameEn, argsJson, userText)
 
+/** 详细版：参数硬问题带 RetryOnce 纠错提示（直控回执用，
+ *  调用方据此精准改参重试一次，不笼统报参数没给清）。 */
+fun parseModelCall(tools: List<Tool>, rawNameEn: String,
+                   argsJson: String,
+                   userText: String = ""): ModelCallParse =
+    parseModelCall(ToolIndex(tools), rawNameEn, argsJson,
+        userText)
+
 /**
  * 只读查询类工具：用户用疑问句问（「电量多少」「现在几点」）
  * 模型调这些是正当查询，不拦。其余动作类工具，用户原话是
@@ -493,29 +565,85 @@ fun modelMetaMisuse(nameEn: String, argsJson: String,
     }
 }
 
+/**
+ * 模型调用解析的详细结果：工具+执行文本之外，带参数
+ * 归一/补齐的回显与硬问题。text 空且 tool 非空 =
+ * 参数硬问题（枚举圈外/必填类型错/缺必填且原话兜不住），
+ * 队列据此走 RetryOnce 精准重试一次/只问用户一个点，
+ * 不再笼统报「参数没给清」。tool 空 = 不认识/被硬闸门
+ * 拦/元工具误调，与以前 null 同义。
+ */
+data class ModelCallParse(
+    val tool: Tool?,
+    val text: String,
+    val issues: List<com.xlm.aperiolite.core.ArgIssue> =
+        emptyList(),
+    /** 代码补/归一了什么（素材来源、默认值、枚举归一），
+     *  结果里回显给用户看用了哪一份。 */
+    val notes: List<String> = emptyList()) {
+    val argFailed: Boolean get() =
+        tool != null && text.isBlank() && issues.isNotEmpty()
+    /** 给模型的精准纠错（RetryOnce 第一次）。 */
+    val retryHint: String get() = if (!argFailed) "" else
+        com.xlm.aperiolite.core.RetryOnce.decide(
+            tool!!.nameEn, tool.name, issues,
+            alreadyRetried = false)?.modelHint.orEmpty()
+    /** 重试后还缺/问用户的话（RetryOnce 第二次口径）。 */
+    val askText: String get() = if (!argFailed) "" else
+        com.xlm.aperiolite.core.RetryOnce.decide(
+            tool!!.nameEn, tool.name, issues,
+            alreadyRetried = true)?.userText.orEmpty()
+}
+
+// 参数规格派生缓存：schema 不变规格不变，封顶防插件增删涨爆
+private val argSpecCache =
+    ConcurrentHashMap<String, List<com.xlm.aperiolite.core.ArgSpec>>()
+
+private fun argSpecsOf(tool: Tool):
+        List<com.xlm.aperiolite.core.ArgSpec> {
+    val schema = tool.paramsSchema
+    argSpecCache[schema]?.let { return it }
+    val specs = com.xlm.aperiolite.core.ArgNormalize
+        .specsFromSchema(schema)
+    if (argSpecCache.size >= 256) argSpecCache.clear()
+    return argSpecCache.putIfAbsent(schema, specs) ?: specs
+}
+
 internal fun toolFromModelCall(index: ToolIndex, rawNameEn: String,
                                argsJson: String,
                                userText: String = ""): Pair<Tool, String>? {
+    val parsed = parseModelCall(index, rawNameEn, argsJson,
+        userText)
+    val tool = parsed.tool ?: return null
+    if (parsed.text.isBlank()) return null
+    return tool to parsed.text
+}
+
+internal fun parseModelCall(index: ToolIndex, rawNameEn: String,
+                            argsJson: String,
+                            userText: String = ""):
+        ModelCallParse {
+    fun blocked() = ModelCallParse(null, "")
     // 否定硬闸门先于一切：连能力清单改道也不许（「不要列工具」）
     if (userText.isNotBlank() &&
         com.xlm.aperiolite.core.DirectRouter.isNegated(userText))
-        return null
+        return blocked()
     // 用户明明问工具清单，模型却乱选 screen/幻觉名时改走真清单；
     // 其余幻觉名先归一（大小写/驼峰/前缀/中文名/别名），对不上不执行。
     val nameEn = if (isCapabilityListRequest(userText) &&
         index.tool("capability_list") != null)
         "capability_list" else index.normalize(rawNameEn)
-    if (nameEn.isEmpty()) return null
+    if (nameEn.isEmpty()) return blocked()
     // 疑问硬闸门：问能不能/是不是/…吗 只许只读查询，动作类不执行
     if (modelCallBlockReason(userText, nameEn).isNotEmpty())
-        return null
+        return blocked()
     // 元工具误调硬拦：任务句调能力清单/拿原话找文件/
     // 拿追问碎片查应用，一律不执行，队列层转回原任务
     if (modelMetaMisuse(nameEn, argsJson, userText))
-        return null
+        return blocked()
     // 说「闹钟」不触发任何东西：模型想转成内部提醒也硬拦，不靠描述软约束
-    if (nameEn == "set_reminder" && "闹钟" in userText) return null
-    val tool = index.tool(nameEn) ?: return null
+    if (nameEn == "set_reminder" && "闹钟" in userText) return blocked()
+    val tool = index.tool(nameEn) ?: return blocked()
     // 模型异常返回超长参数时先限长再解析，不让 JSON 解析和后续
     // 工具文本被几十万字拖住；浏览器多步上限仍是 20000 字。
     val boundedArgs = if (argsJson.length > 65536)
@@ -523,20 +651,101 @@ internal fun toolFromModelCall(index: ToolIndex, rawNameEn: String,
     val parsedArgs = try { JSONObject(boundedArgs) } catch (_: Exception) {
         JSONObject()
     }
-    // 模型自带支付确认字段一律剥离（ArgGapFill）：真确认只由界面点击注入
-    for (f in com.xlm.aperiolite.core.ArgGapFill.FAKE_CONFIRM_FIELDS)
-        parsedArgs.remove(f)
+    // 模型自带付款确认字段剥离（ArgGapFill）：真确认只由
+    // 界面点击注入。只剥付款确认类（含变体/嵌套）；外部
+    // 浏览器/电脑/MCP 工具严格口径，confirmed/paid 也剥；
+    // 普通工具的 confirmed/paid 是业务数据，保留不丢
+    val strictConfirm = listOf("browser_", "pc_", "mcp_")
+        .any { nameEn.startsWith(it) }
+    com.xlm.aperiolite.core.ArgGapFill
+        .stripFakeConfirms(parsedArgs, strictConfirm)
     // arguments 双重编码（字符串里套 JSON）解一层，不把整段 JSON
     // 当指令文本塞给工具
-    val a = listOf("arguments", "input", "parameters")
+    val aRaw = listOf("arguments", "input", "parameters")
         .firstNotNullOfOrNull { key ->
             val inner = parsedArgs.cleanToolString(key).trim()
             if (inner.startsWith("{")) {
                 try { JSONObject(inner) } catch (_: Exception) { null }
             } else null
         } ?: parsedArgs
+    if (aRaw !== parsedArgs) com.xlm.aperiolite.core.ArgGapFill
+        .stripFakeConfirms(aRaw, strictConfirm)
+    // 参数补齐+归一（ArgGapFill/ArgNormalize 接执行层）：
+    // 缺图片/文件/视频路径用本条附带/最近一份补（素材
+    // 登记在 TurnMaterialStore），枚举同义/大小写、数字/
+    // 开关字符串、schema 默认值代码归一，不让模型猜；
+    // 未声明字段原样保留（模型优先，业务数据不丢）。
+    // 数据类工具正文里的付款标记是数据本身，补齐层剥
+    // 标记时先存后恢复，不丢数据（与文末 markerIsData
+    // 同一口径）。
+    val markerIsDataEarly = nameEn.startsWith("script_") ||
+        nameEn in listOf("ledger", "quick_note", "make_doc",
+            "write_file", "clipboard_write", "share_text",
+            "translate_text", "sms_compose", "todo_list")
+    val savedDataText = if (!markerIsDataEarly) emptyMap()
+        else MODEL_ARG_TEXT_KEYS.filter { aRaw.has(it) }
+            .associateWith { aRaw.opt(it) }
+    val specs = argSpecsOf(tool)
+    val requiredFields = specs.filter { it.required }
+        .map { it.field }.toSet()
+    val filled = com.xlm.aperiolite.core.ArgGapFill.fill(
+        aRaw, requiredFields,
+        com.xlm.aperiolite.core.TurnMaterialStore.snapshot())
+    val normalized = com.xlm.aperiolite.core.ArgNormalize
+        .normalize(filled.args, specs)
+    val aNorm = normalized.args
+    for ((k, v) in savedDataText) aNorm.put(k, v)
+    val argNotes = (filled.filledNotes +
+        normalized.coercedNotes).distinct()
+    fun argFail(issues: List<com.xlm.aperiolite.core.ArgIssue>) =
+        ModelCallParse(tool, "", issues, argNotes)
+    // 硬问题：枚举填了圈外值（执行就是办错事）、必填
+    // 字段类型错/超范围。缺必填先不硬拦——原话兜底/
+    // 内容型/只读默认还能办成，兜不住时文末再报缺参；
+    // 可选字段类型错不拦，原文进附加字段工具自己认。
+    val hardIssues = normalized.issues.filter { issue ->
+        issue.code == "invalid_enum" ||
+            (issue.code != "missing" &&
+                issue.field in requiredFields)
+    }
+    if (hardIssues.isNotEmpty()) return argFail(hardIssues)
+    val a = aNorm
     fun clean(s: String, max: Int) =
         s.replace(TOOL_ARG_NEWLINE_RE, " ").trim().take(max)
+    // 参数对象里只有空的 text 类字段（{"text":""}/{"text":null}）
+    // 本质是空参：不把整段 JSON 当指令文本塞给工具，退回
+    // 原话兜底；带真结构化字段的插件参数原文直通不受影响
+    // 只看模型原参判空参：代码注入的默认值/补的路径
+    // 不算模型给了指令，免得 {} 被默认值撑成一段 JSON
+    // 当指令文本、原话兜底反而走不了
+    val onlyBlankTextKeys = aRaw.length() > 0 &&
+        aRaw.keys().asSequence().all { key ->
+            (key in MODEL_ARG_TEXT_KEYS ||
+                com.xlm.aperiolite.core.ArgGapFill
+                    .isFakeConfirmKey(key, strictConfirm)) &&
+                aRaw.cleanToolString(key).isBlank()
+        }
+    // 原文兜底用补齐归一后的版本（路径/枚举已归一），
+    // 不让伪造确认标记从兜底路漏回
+    val rawArgsFallback = when {
+        onlyBlankTextKeys || aRaw.length() == 0 -> ""
+        a.length() > 0 -> a.toString()
+        else -> boundedArgs
+    }
+    // text 之外的结构化字段（amount/date/path/recipient…）
+    // 原先取了 text 就全丢，模型填得越结构化丢得越多。
+    // 插件/MCP/电脑类整包 JSON 交给它自己解析；普通工具
+    // 把附加字段拼回文本尾巴，工具按文本解析也能看到
+    val extraKeys = a.keys().asSequence().filter { key ->
+        key !in MODEL_ARG_TEXT_KEYS &&
+            !com.xlm.aperiolite.core.ArgGapFill
+                .isFakeConfirmKey(key, strictConfirm) &&
+            a.cleanToolString(key).isNotBlank()
+    }.toList()
+    val extraSuffix = if (extraKeys.isEmpty()) "" else
+        "（" + extraKeys.joinToString("；") { key ->
+            key + "：" + clean(a.cleanToolString(key), 200)
+        } + "）"
     val text = when (nameEn) {
         "open_app" -> {
             val app = listOf("app", "app_name", "name", "text", "input")
@@ -550,7 +759,9 @@ internal fun toolFromModelCall(index: ToolIndex, rawNameEn: String,
                 .removePrefix("打开").removePrefix("启动")
                 .removePrefix("进入").trim()
             val target = app.ifEmpty { fromUser }
-            if (target.isEmpty()) return null
+            if (target.isEmpty()) return argFail(listOf(
+                com.xlm.aperiolite.core.ArgIssue(
+                    "app", "missing", "哪个应用")))
             "打开$target"
         }
         "set_reminder" -> {
@@ -567,12 +778,24 @@ internal fun toolFromModelCall(index: ToolIndex, rawNameEn: String,
                 else if (isInternalReminder(relText) &&
                     Regex("[0-9一二三四五六七八九十]+\\s*(点|:)").containsMatchIn(relText))
                     relText
-                else return null
+                else return argFail(listOf(
+                    com.xlm.aperiolite.core.ArgIssue(
+                        "text", "missing",
+                        "提醒时间（如10分钟后/明天7点）")))
             } else {
             val hour = a.optInt("hour", -1); val minute = a.optInt("minute", 0)
             val offset = a.optInt("day_offset", 0)
             // 日期偏移超范围不默默当今天，识别不了就明说未执行
-            if (hour !in 0..23 || minute !in 0..59 || offset !in 0..2) return null
+            if (hour !in 0..23 || minute !in 0..59 ||
+                offset !in 0..2) return argFail(listOf(
+                com.xlm.aperiolite.core.ArgIssue(
+                    when {
+                        hour !in 0..23 -> "hour"
+                        minute !in 0..59 -> "minute"
+                        else -> "day_offset"
+                    }, "out_of_range",
+                    "hour 0到23、minute 0到59、" +
+                        "day_offset 0到2")))
             // 重复规律识别不了同样不默默当只响一次
             val repeatWord = when (a.cleanToolString("repeat")
                 .trim().lowercase().ifEmpty { "none" }) {
@@ -580,7 +803,11 @@ internal fun toolFromModelCall(index: ToolIndex, rawNameEn: String,
                 "daily", "每天", "每日" -> "每天"
                 "weekdays", "weekday", "工作日" -> "工作日"
                 "weekend", "weekends", "周末" -> "周末"
-                else -> return null
+                else -> return argFail(listOf(
+                    com.xlm.aperiolite.core.ArgIssue(
+                        "repeat", "invalid_enum",
+                        "只能是：none、daily、weekdays、" +
+                            "weekend")))
             }
             val day = when (offset) { 1 -> "明天"; 2 -> "后天"; else -> "" }
             val label = listOf("label", "title", "text", "content", "thing")
@@ -622,10 +849,18 @@ internal fun toolFromModelCall(index: ToolIndex, rawNameEn: String,
             }
         }
         "capability_list" -> "有什么工具"
-        // 插件工具走通用形状：优先取 text/query/input 字段，没有就把参数原文交给插件自己解析
-        // 浏览器自动化参数是结构化 JSON（selector/steps），原文直通不截断
+        // 插件/MCP/电脑工具带结构化多字段时整包 JSON 交给它
+        // 自己解析，不只取 text 把其余字段丢掉；只有 text
+        // 时仍取 text 本体，插件解析口径不变
+        // 浏览器自动化参数是结构化 JSON（selector/steps），
+        // 用剥过伪造确认字段的版本直通
         else -> if (nameEn.startsWith("browser_"))
-            boundedArgs.trim().take(20000)
+            (if (a.length() > 0) a.toString()
+            else boundedArgs.trim()).take(20000)
+        else if (extraKeys.isNotEmpty() &&
+            listOf("script_", "mcp_", "pc_").any {
+                nameEn.startsWith(it) })
+            a.toString().take(20000)
         else if (nameEn in MULTILINE_TEXT_TOOLS)
             // 写文档/文件/随手记/剪贴板/改 Office 这类内容工具：
             // 保留换行和格式，上限与浏览器同级，不压平不静默截 2000
@@ -633,8 +868,9 @@ internal fun toolFromModelCall(index: ToolIndex, rawNameEn: String,
                 .firstNotNullOfOrNull {
                     a.cleanToolString(it).trim().take(20000)
                         .takeIf { v -> v.isNotEmpty() }
-                } ?: boundedArgs.trim().take(20000)
-                    .takeUnless { it.isEmpty() || it == "{}" || it == "[]" }
+                }?.plus(extraSuffix)
+                ?: rawArgsFallback.trim().take(20000)
+                    .takeUnless { it.isEmpty() || it == "{}" || it == "[]" || it == "null" }
                 // 空参退回原话的前提：原话真命中这个工具的触发说法。
                 // 否定/疑问已在上面硬拦；原话跟工具无关时不拿它当
                 // 指令硬塞（模型空参乱调删文件这类直接未执行）。
@@ -645,14 +881,15 @@ internal fun toolFromModelCall(index: ToolIndex, rawNameEn: String,
                     .orEmpty()
         else MODEL_ARG_TEXT_KEYS
             .firstNotNullOfOrNull { clean(a.cleanToolString(it), 20000).takeIf { s -> s.isNotEmpty() } }
+            ?.plus(extraSuffix)
             // 空参数/{} 不是不认识：原话真命中触发说法才退回原话
             // 让工具自己解析，不把 "{}" 当指令塞给工具；原话是
             // 否定/疑问/无关闲聊时不退回，宁可明说未执行。
             // 内容型工具例外：模型已选定、原话就是内容本身
             // （画面提示词不含触发词），全文作 text，不再
             // 反复报参数没给清（2026-12-21 MiniMax 实测）。
-            ?: boundedArgs.trim().take(20000)
-                .takeUnless { it.isEmpty() || it == "{}" || it == "[]" }
+            ?: rawArgsFallback.trim().take(20000)
+                .takeUnless { it.isEmpty() || it == "{}" || it == "[]" || it == "null" }
             ?: userText.trim().take(20000)
                 .takeIf {
                     it.isNotEmpty() &&
@@ -680,10 +917,24 @@ internal fun toolFromModelCall(index: ToolIndex, rawNameEn: String,
                         } else ""
                 }
     }
-    if (text.isBlank() || text == "打开") return null
-    // 模型参数里的付款确认标记一律剥掉防伪造；真确认由
-    // 队列确认后追加，不经这里
-    return tool to stripPaymentMarker(text)
+    if (text.isBlank() || text == "打开") {
+        // 兜底全用完还缺：报真缺的必填字段（归一层已
+        // 判定），没有就报缺要办的内容，精准重试/只问
+        // 一个点，不笼统「参数没给清」
+        val missing = normalized.issues.filter {
+            it.code == "missing" }
+        return argFail(missing.ifEmpty { listOf(
+            com.xlm.aperiolite.core.ArgIssue(
+                "text", "missing", "要处理的内容")) })
+    }
+    // 模型参数里的付款确认标记剥掉防伪造（真确认由队列
+    // 确认后追加，不经这里）；只有数据/内容类工具例外：
+    // 记账/登记/笔记/文档里写「[已确认付款]」是数据本身，
+    // 不剥不丢。指令类工具（改图/操作等）照剥，免污染执行
+    return ModelCallParse(tool,
+        if (markerIsDataEarly) text
+        else stripPaymentMarker(text),
+        notes = argNotes)
 }
 
 // 问原理/问方式/假设句不是办事指令，三工具共用这一道防误触发
@@ -745,6 +996,17 @@ private fun openedResult(label: String, pkg: String, msg: String): ToolResult =
             "$msg（没开无障碍，无法确认是否真到前台）")
     }
 
+/** 系统开关名不是应用名：打开手电筒/WiFi/蓝牙走真工具，不找应用。 */
+internal fun isSystemSwitchName(raw: String): Boolean {
+    val n = raw.trim().replace(" ", "").lowercase()
+        .removeSuffix("开关").removeSuffix("功能")
+    return n in setOf("手电筒", "手电", "闪光灯", "灯", "wifi", "wi-fi",
+        "无线网", "无线网络", "蓝牙", "勿扰", "勿扰模式", "亮度",
+        "屏幕亮度", "音量", "声音", "静音", "飞行模式", "移动数据",
+        "数据", "热点", "定位", "gps", "nfc", "自动旋转", "旋转",
+        "省电模式", "护眼模式", "深色模式", "暗黑模式", "夜间模式")
+}
+
 class OpenAppTool : Tool {
     override val name = "开应用"
     override val nameEn = "open_app"
@@ -784,7 +1046,8 @@ class OpenAppTool : Tool {
             if (n.isNotEmpty() && n.none { it in "，。；：、？?！! " } &&
                 listOf("的", "打开", "开启", "启动").none { it in n } &&
                 n !in listOf("相机", "相册", "日历", "下载目录",
-                    "文件管理器", "设置", "系统设置"))
+                    "文件管理器", "设置", "系统设置") &&
+                !isSystemSwitchName(n))
                 return n
             return ""
         }
@@ -802,7 +1065,8 @@ class OpenAppTool : Tool {
         // 不抢去找已接入应用报"还没接入"
         if (s in listOf("相机", "相册", "日历", "下载目录", "文件管理器",
                 "设置", "系统设置", "WiFi设置", "wifi设置", "WIFI设置",
-                "蓝牙设置", "显示设置", "声音设置", "电池设置")) return ""
+                "蓝牙设置", "显示设置", "声音设置", "电池设置") ||
+            isSystemSwitchName(s)) return ""
         if (s.any { it in "，。；：、？?！!" }) return ""
         if (listOf("的", "打开", "开启", "启动").any { it in s }) return ""
         return s
@@ -2040,6 +2304,40 @@ private fun toolPrecheck(t: Tool, token: Long,
 }
 
 /**
+ * 回执核实收口（ReceiptCheck 接执行层）：录入/导入/外装
+ * 插件报成功但结果明说失败/未登记/等待回执时，不许按
+ * 成功上报（假报成功）；明确失败字样优先于成功字样。
+ * 普通工具/已核实/无明确标记的结果原样，不把「已完成」
+ * 这类正常成功误判成未确认。
+ */
+internal fun receiptGate(toolNameEn: String, toolName: String,
+                         result: ToolResult): ToolResult {
+    if (!result.ok ||
+        !com.xlm.aperiolite.core.RepeatRunGuard
+            .guardApplies(toolNameEn)) return result
+    val verdict = com.xlm.aperiolite.core.ReceiptCheck
+        .verify(result.text)
+    val pendingMarked = listOf("等待回执", "待确认",
+        "处理中", "pending").any {
+        it in result.text.lowercase() }
+    return when {
+        verdict == com.xlm.aperiolite.core.ReceiptVerdict
+            .FAILED -> ToolResult(false, result.text + "\n" +
+            com.xlm.aperiolite.core.ReceiptCheck.userText(
+                toolName,
+                com.xlm.aperiolite.core.ReceiptVerdict.FAILED))
+        verdict == com.xlm.aperiolite.core.ReceiptVerdict
+            .UNVERIFIED && pendingMarked ->
+            ToolResult(false, result.text + "\n" +
+                com.xlm.aperiolite.core.ReceiptCheck.userText(
+                    toolName,
+                    com.xlm.aperiolite.core.ReceiptVerdict
+                        .UNVERIFIED))
+        else -> result
+    }
+}
+
+/**
  * 工具执行统一入口（最后一道闸，界面漏判也不真执行）：
  * 禁止级拒绝、当前不可用拒绝、令牌已作废拒绝、全局串行执行。
  * [token] 必传：任务开始时 Stop.token() 领的令牌，一路传到执行。
@@ -2085,16 +2383,28 @@ fun runToolSafely(tool: Tool, ctx: Context, text: String,
         // 等锁期间状态可能变了，拿到锁再查一遍才真执行
         toolPrecheck(t, token, ctx, text)?.let { return it }
         Stop.bindToken(token)
-        // 同工具同参防重复（RepeatRunGuard）：录入/导入类刚成功过不重跑，
-        // 防超时重试重复录入；普通工具不受影响
-        val dedupeKey = com.xlm.aperiolite.core.RepeatRunGuard
-            .fingerprint(t.nameEn, text)
-        if (com.xlm.aperiolite.core.RepeatRunGuard
-                .guardApplies(t.nameEn) &&
-            com.xlm.aperiolite.core.RepeatRunGuard
-                .justSucceeded(dedupeKey))
+        // 幂等（Idempotency 接执行层）：同一件写操作进行中
+        // 不并发重跑（嵌套/重试撞车），录入/导入类刚成功过
+        // 不重跑防重复录入；普通写操作刚办成再办是用户真
+        // 要的（再删一次），只拦进行中不拦刚成功。
+        val guardRepeat = com.xlm.aperiolite.core
+            .RepeatRunGuard.guardApplies(t.nameEn)
+        val changesData = com.xlm.aperiolite.core
+            .RepeatRunGuard.changesRealData(t.nameEn)
+        val dedupeKey = com.xlm.aperiolite.core.Idempotency
+            .keyForText(t.nameEn, text)
+        if (guardRepeat && com.xlm.aperiolite.core
+                .RepeatRunGuard.justSucceeded(dedupeKey))
             return ToolResult(true,
                 "「" + t.name + "」刚已经办过同一件，不重复执行")
+        val idemBegun = changesData &&
+            com.xlm.aperiolite.core.Idempotency.tryBegin(
+                dedupeKey, blockIfJustSucceeded = guardRepeat)
+        if (changesData && !idemBegun)
+            return ToolResult(true,
+                "「" + t.name + "」同一件正在办，不重复执行")
+        var idemOk = false
+        try {
         // 检查点 journal：写类工具执行前留 before 镜像并
         // 记轮次（轮次号=Stop 令牌），「撤销整轮」按它回滚；
         // journal 失败不拦执行，原因记进 journal 明说
@@ -2105,11 +2415,19 @@ fun runToolSafely(tool: Tool, ctx: Context, text: String,
             t.run(ctx, text)
         } catch (e: OutOfMemoryError) {
             throw e
-        } catch (_: Throwable) {
+        } catch (e: Throwable) {
+            // 错误当数据（ErrorAsData）：异常分类成能不能
+            // 重试/要不要先核对，给用户说人话的卡点，不把
+            // 异常原文/堆栈丢给用户，也不假报成功
+            AppLog.log("工具异常", t.nameEn + " " +
+                e.javaClass.simpleName)
             if (Stop.isStopped(token))
                 ToolResult(false, "已停止，「${t.name}」未完成")
             else ToolResult(false,
-                "「${t.name}」执行失败，未完成，稍后再试")
+                com.xlm.aperiolite.core.ErrorAsData.from(
+                    t.name,
+                    (e.message ?: e.javaClass.simpleName),
+                    changesData).userText)
         }
         // 动作耗时账（Freefall 六时钟的本机版）：排队/执行分开记
         ToolTiming.record(t.name, waitedMs,
@@ -2125,20 +2443,30 @@ fun runToolSafely(tool: Tool, ctx: Context, text: String,
             return ToolResult(false,
                 "已停止，「${t.name}」结果已作废，未采用")
         }
-        val normalized = normalizeToolResult(t.name, r)
+        val normalized = receiptGate(t.nameEn, t.name,
+            normalizeToolResult(t.name, r))
+        idemOk = normalized.ok
         // 外部内容污染标记：读了网页/屏幕/文件后 10 分钟内，
         // 模型队列的发送/删除要先确认（见 ExternalTaint）
         if (normalized.ok) {
             ExternalTaint.mark(t.nameEn)
-            // 刚办成的工具留进下一轮短名单（JustUsedTools，多轮不断链）+ 防重复记账
+            // 刚办成的工具留进下一轮短名单（JustUsedTools，多轮不断链）
             com.xlm.aperiolite.core.JustUsedTools
                 .rememberSuccess(listOf(t.nameEn))
-            com.xlm.aperiolite.core.RepeatRunGuard
-                .record(dedupeKey, true)
+            // 成功结果登记为下一件的素材（路径/上一轮结果），
+            // 缺参时代码补并回显来源，不让模型编路径
+            com.xlm.aperiolite.core.TurnMaterialStore
+                .recordOutput(normalized.text)
         }
         ToolCircuitBreaker.record(t.nameEn, normalized.ok,
             ToolRiskLevels.levelOf(t) == ToolRiskLevel.READ)
         return normalized
+        } finally {
+            // 幂等收尾：成功记账防重复录入，失败清进行中
+            // 标记可重试；被停止作废的 return 也走这里
+            if (idemBegun) com.xlm.aperiolite.core.Idempotency
+                .finish(dedupeKey, idemOk)
+        }
     } finally {
         Stop.restoreBound(previousToken)
         toolExecutionLock.unlock()

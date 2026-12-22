@@ -9,6 +9,16 @@ package com.xlm.aperiolite.core
  * 禁止复读上一条原话，禁止教换说法；隔太久不强绑
  * 旧上下文，按新话处理。
  *
+ * 多轮状态（2026-12-22 外壳优化B）：追问绑的是上一
+ * 任务的状态，不是每轮重答同一句。attempts 记已追问
+ * 轮数——第二轮起不再原样报同一卡点，升级给模型换
+ * 完全不同路径；状态时间不可信（过期/来自未来）不
+ * 强绑。上游真因由 derivePrevTask 从真实历史派生
+ * （attempts 数历史里已追问轮数、atMs 取任务/回复
+ * 真时刻、stuckReason 摘失败行不截断整条回复、
+ * missingPermission/toolName 从回复与过程记录里认），
+ * 主聊天与唤醒窗都走它，不再手拼半截 PrevTask。
+ *
  * 和 FollowUpLogic 的分工：它管「重试哪条原话」
  * （直达重试），本文件管「直达重试不了时，追问怎么
  * 答、怎么把上一件的摘要喂给模型」，不重复造轮子。
@@ -23,11 +33,16 @@ data class PrevTask(
     val toolName: String? = null,
     /** 卡在哪个系统权限没开，有就直达说明出路。 */
     val missingPermission: String? = null,
-    val atMs: Long = 0L)
+    /** 上一件事发生时间；0=调用方没传，按刚发生处理。 */
+    val atMs: Long = 0L,
+    /** 这件已经历的追问轮数：0=第一次追问。 */
+    val attempts: Int = 0)
 
 object FollowUpReply {
     /** 超过这个时长，追问不再绑旧任务。 */
     const val STALE_AFTER_MS = 30 * 60_000L
+    /** 状态时间比现在还晚超过这个量，视为不可信。 */
+    const val FUTURE_SKEW_MS = 5 * 60_000L
     private val ONLY_PUNCT_RE = Regex("^[?？!！。…\\s]+$")
 
     sealed class Plan {
@@ -40,62 +55,250 @@ object FollowUpReply {
         object TreatAsNew : Plan()
     }
 
+    /** 归一化比对：剥直达标注、标点、空白，只留实质。 */
+    private fun normalize(s: String): String =
+        s.replace(Regex("【[^】]*】"), "")
+            .lowercase()
+            .filter { it.isLetterOrDigit() }
+
+    /** 历史一轮（调用方从 Msg 映射，trace 是过程记录）。 */
+    data class PrevTurn(val role: String, val text: String,
+                        val atMs: Long = 0L,
+                        val trace: String = "")
+
+    private val PERMISSION_NAMES = listOf(
+        "无障碍", "通知", "悬浮窗", "显示在其他应用上层",
+        "麦克风", "录音", "相机", "定位", "位置", "存储",
+        "文件访问", "蓝牙", "短信", "通话", "电话", "日历",
+        "联系人", "闹钟", "后台运行", "自启动", "电池优化")
+    private val FAILURE_WORDS = listOf(
+        "失败", "没办成", "未办成", "未执行", "没成功",
+        "未成功", "卡在", "卡点", "权限", "没开", "未授权",
+        "没找到", "不存在", "超时", "连不上", "被拒绝",
+        "不可用", "没填", "未填", "报错", "出错")
+
+    /** 从上一条回复摘真失败原因：剥直达/队列标注后取
+     *  带失败字样的那一行（去「失败：」前缀），不是把
+     *  整条回复截 160 字冒充卡点（那正是复读来源）。
+     *  回复里没有失败字样返回 null，不编卡点。 */
+    fun extractStuckReason(prevReply: String): String? {
+        val cleaned = prevReply
+            .replace(Regex("【[^】]*】"), "")
+            .replace(Regex("【失败恢复】[^\n]*"), "")
+        val lines = cleaned.lines().map { it.trim() }
+            .filter { it.isNotEmpty() }
+        val hit = lines.firstOrNull { line ->
+            FAILURE_WORDS.any { it in line } } ?: return null
+        return hit.removePrefix("失败：").removePrefix("失败:")
+            .trim().take(160).ifBlank { null }
+    }
+
+    /** 回复明说缺哪个系统权限才认（权限语境+已知权限名
+     *  同现），普通提及「通知」不冒充缺权限。 */
+    fun extractMissingPermission(prevReply: String): String? {
+        val t = prevReply
+        val permContext = listOf("权限", "未授权", "没授权",
+            "需要开启", "请开启", "打开后", "没开", "未开启",
+            "被拒绝").any { it in t }
+        if (!permContext) return null
+        // 「权限「无障碍」」「「无障碍」权限」两种写法优先
+        Regex("权限[「『]([^」』]{2,16})[」』]")
+            .find(t)?.let { return it.groupValues[1] }
+        Regex("[「『]([^」』]{2,16})[」』]权限")
+            .find(t)?.let { return it.groupValues[1] }
+        return PERMISSION_NAMES.firstOrNull { it in t }
+    }
+
+    /** 涉及工具英文名：过程记录「工具「名」（nameEn）」
+     *  优先，其次回复直达标注里的中文名不冒充英文名。 */
+    fun extractToolName(prevReply: String,
+                        trace: String = ""): String? {
+        Regex("（([a-z][a-z0-9_]{2,40})）")
+            .findAll(trace).lastOrNull()
+            ?.let { return it.groupValues[1] }
+        return Regex("\\b([a-z]+(?:_[a-z0-9]+)+)\\b")
+            .find(prevReply)?.groupValues?.get(1)
+    }
+
+    /**
+     * 从真实历史派生上一件任务（不含本轮追问本身）：
+     * 向前跳过追问/问能力短句找到真任务，中间夹的追问
+     * 轮数就是 attempts（第二句「？？」绑的还是原任务，
+     * 不再因为上一条用户话是「？」就丢绑定）；atMs 取
+     * 任务与后续回复里最晚的真时刻（都为 0=旧记录没
+     * 记，按刚发生兼容）；失败原因/权限/工具名从最后
+     * 一条助手回复与它的过程记录里摘。找不到真任务
+     * 返回 null。
+     */
+    fun derivePrevTask(history: List<PrevTurn>): PrevTask? {
+        var attempts = 0
+        var task: PrevTurn? = null
+        var taskIndex = -1
+        for (i in history.indices.reversed()) {
+            val m = history[i]
+            if (m.role != "user" || m.text.isBlank()) continue
+            val t = m.text.trim()
+            if (RoutePriority.looksLikeFollowUp(t)) {
+                attempts++
+                continue
+            }
+            if (RoutePriority.looksLikeCatalogRequest(t))
+                continue
+            task = m; taskIndex = i; break
+        }
+        val found = task ?: return null
+        val after = history.drop(taskIndex + 1)
+        val lastAssistant = after.lastOrNull {
+            it.role == "assistant" && it.text.isNotBlank() }
+            ?: history.lastOrNull {
+                it.role == "assistant" && it.text.isNotBlank() }
+        val prevReply = lastAssistant?.text.orEmpty()
+        val atMs = listOf(found.atMs,
+            lastAssistant?.atMs ?: 0L).max()
+        return PrevTask(
+            taskText = found.text.trim(),
+            prevReply = prevReply,
+            stuckReason = extractStuckReason(prevReply),
+            toolName = extractToolName(prevReply,
+                lastAssistant?.trace.orEmpty()),
+            missingPermission =
+                extractMissingPermission(prevReply),
+            atMs = atMs,
+            attempts = attempts)
+    }
+
+    /** 状态过期/时间不可信（与 plan 同口径，调用方据此
+     *  不强绑旧任务直达重试）。atMs=0 没记时间不算过期。 */
+    fun isStale(prev: PrevTask?,
+                nowMs: Long = System.currentTimeMillis()):
+            Boolean {
+        if (prev == null || prev.atMs <= 0) return false
+        return nowMs - prev.atMs > STALE_AFTER_MS ||
+            prev.atMs - nowMs > FUTURE_SKEW_MS
+    }
+
     fun plan(followUpText: String, prev: PrevTask?,
              nowMs: Long = System.currentTimeMillis()): Plan {
         if (prev == null || prev.taskText.isBlank())
             return Plan.TreatAsNew
-        if (prev.atMs > 0 &&
-            nowMs - prev.atMs > STALE_AFTER_MS)
+        // 上一条本身是追问/问能力，不是真任务，绑它只会
+        // 把原任务弄丢；放行模型靠历史理解
+        if (RoutePriority.looksLikeFollowUp(prev.taskText) ||
+            RoutePriority.looksLikeCatalogRequest(
+                prev.taskText))
             return Plan.TreatAsNew
+        // 状态过期不强绑；时间来自未来说明状态不可信，
+        // 同样不绑（atMs=0 是调用方没传，兼容按刚发生）
+        if (isStale(prev, nowMs)) return Plan.TreatAsNew
         if (!RoutePriority.looksLikeFollowUp(followUpText))
             return Plan.TreatAsNew
-        // 明确缺权限：直达说明+出路，不复读长文案
-        if (!prev.missingPermission.isNullOrBlank())
-            return Plan.AnswerHere(
-                "上一步卡在系统权限「" + prev.missingPermission +
-                    "」没开。打开后把原话再发一次，我直接接着办。")
-        // 纯问号+有明确失败原因：原因+下一步，禁止原样复读
         val stuck = prev.stuckReason?.trim().orEmpty()
+        val perm = prev.missingPermission?.trim().orEmpty()
+        // 多轮升级：已追问过还卡着，本地同一句卡点说
+        // 第二遍就是复读。转模型换完全不同路径，或
+        // 明确说清只差用户哪一步，不再原样报卡点。
+        if (prev.attempts >= 2 ||
+            (prev.attempts >= 1 && perm.isEmpty()))
+            return Plan.HintForModel(hintPrompt(
+                followUpText, prev, stuck, escalate = true))
+        // 明确缺权限：直达说明+出路，不复读长文案；
+        // 第二轮换说法提醒这一步绕不过去，不逐字重复
+        if (perm.isNotEmpty())
+            return Plan.AnswerHere(
+                if (prev.attempts >= 1)
+                    "还是卡在系统权限「" + perm +
+                        "」没开，这一步不打开我这边绕不过去。" +
+                        "打开后把原话再发一次，我直接接着办原来的。"
+                else
+                    "上一步卡在系统权限「" + perm +
+                        "」没开。打开后把原话再发一次，我直接接着办。")
+        // 纯问号+有明确失败原因：原因+下一步，禁止原样
+        // 复读。卡点若是上一条回复的长段原文（调用方拿
+        // 上一条截断当卡点时最常见），报出来就是复读，
+        // 转模型承接；短卡点引用一句不算复读，照常答。
+        val stuckNorm = normalize(stuck)
+        val prevNorm = normalize(prev.prevReply)
+        val stuckIsVerbatim = stuckNorm.isNotEmpty() &&
+            prevNorm.isNotEmpty() &&
+            (stuckNorm == prevNorm ||
+                (stuckNorm.length >= 80 &&
+                    stuckNorm in prevNorm) ||
+                (stuckNorm.length >= 20 &&
+                    stuckNorm in prevNorm &&
+                    stuckNorm.length * 4 >= prevNorm.length * 3))
         if (ONLY_PUNCT_RE.matches(followUpText.trim()) &&
-            stuck.isNotEmpty() && stuck != prev.prevReply.trim())
+            stuck.isNotEmpty() && !stuckIsVerbatim)
             return Plan.AnswerHere(
                 "刚才没办成，卡点是：" + stuck.take(160) +
                     "。我可以换一种方法继续试，或者你把缺的条件补给我。")
-        // 其余追问：上一件的摘要喂给模型，不当孤立新命令。
-        // 摘要标记是内部提示，上屏前由 ResultAudience 剥掉
-        val prompt = buildString {
+        // 其余追问：上一件的摘要喂给模型，不当孤立新命令
+        return Plan.HintForModel(hintPrompt(
+            followUpText, prev, stuck, escalate = false))
+    }
+
+    /** 给模型的承接提示（内部标记，上屏前由
+     *  ResultAudience 剥掉）。 */
+    private fun hintPrompt(followUpText: String,
+                           prev: PrevTask, stuck: String,
+                           escalate: Boolean): String =
+        buildString {
             append("【上一轮摘要】用户说：")
             append(prev.taskText.take(160))
             if (stuck.isNotEmpty())
                 append("；卡点：").append(stuck.take(160))
             if (!prev.toolName.isNullOrBlank())
                 append("；涉及工具：").append(prev.toolName)
+            if (!prev.missingPermission.isNullOrBlank())
+                append("；缺权限：")
+                    .append(prev.missingPermission)
+            if (prev.attempts > 0)
+                append("；已追问").append(prev.attempts)
+                    .append("轮仍未办成")
             append("\n【本轮追问】").append(followUpText.trim())
             append("\n要求：承接上一轮，先通俗说明卡在哪，再用正确" +
                 "工具重试办成；不要把追问当新指令查同名应用，" +
                 "不要列能力清单，不要复读上一轮原话，" +
                 "不要教用户换说法，内部排查过程不要写给用户看。")
+            if (stuck.isNotEmpty())
+                append("卡点已经告诉过用户，不要原样再说一遍，" +
+                    "先给新进展或下一步。")
+            if (escalate)
+                append("这件已经追问多轮还卡着：换一条完全不同" +
+                    "的路径办，不要重复上一轮的说法和做法；" +
+                    "确实办不了就明确说清只差用户做哪一步，" +
+                    "不要假报已办成。")
         }
-        return Plan.HintForModel(prompt)
-    }
 
     /**
      * 防复读收口：新回复和上一条助手回复实质相同
-     * （去直达标注后全等，或新回复被旧回复包住且长度
-     * 接近）时，换成升级说法：已重试自救、仍卡同一步、
-     * 给一步出路。长度差得多不算复读（新回复可能只是
-     * 引用了旧话的一部分），比 FollowUpLogic 的宽判更
-     * 保守，免得把真新结果误换成失败话术。不同则原样。
+     * （归一化后全等，或一方包住另一方且长度接近）时，
+     * 换成升级说法：已重试自救、仍卡同一步、给一步
+     * 出路。标点/标注/空白差异不算新回复。长度差得多
+     * 不算复读（新回复可能只是引用了旧话的一部分）；
+     * 新回复带明确进展（已办成/已补上）也不算复读，
+     * 免得把真新结果误换成失败话术。不同则原样。
      */
     fun avoidVerbatimRepeat(prevReply: String?,
                             newText: String): String {
         val prev = prevReply.orEmpty().trim()
         val core = newText.trim()
         if (prev.isEmpty() || core.isEmpty()) return newText
-        val prevCore = prev.replace(Regex("^【[^】]*】"), "").trim()
-        val repeated = prevCore == core ||
-            (core in prevCore && core.length >= 12 &&
-                prevCore.length - core.length <= 30)
+        val prevNorm = normalize(prev)
+        val coreNorm = normalize(core)
+        if (prevNorm.isEmpty() || coreNorm.isEmpty())
+            return newText
+        val progress = listOf("已办成", "办成了", "已完成",
+            "完成了", "已补上", "补上了", "已填入", "填好了",
+            "成功了", "已经好了")
+            .any { it in core && it !in prev }
+        val repeated = !progress && (
+            prevNorm == coreNorm ||
+                (coreNorm in prevNorm &&
+                    coreNorm.length >= 12 &&
+                    prevNorm.length - coreNorm.length <= 30) ||
+                (prevNorm in coreNorm &&
+                    prevNorm.length >= 12 &&
+                    coreNorm.length - prevNorm.length <= 30))
         if (!repeated) return newText
         return "刚才那件我已经自动重试并自救过一遍，还是卡在" +
             "同一步，没办成。卡点是：" + core.take(200) +

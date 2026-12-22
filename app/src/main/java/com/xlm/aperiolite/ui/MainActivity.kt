@@ -1216,6 +1216,7 @@ class MainActivity : ComponentActivity() {
         // 或 Muse；只存内存不落历史
         var pendingImageName by mutableStateOf("")
         var pendingImageData by mutableStateOf("")
+        var showLamaMask by mutableStateOf(false)
         // 待发附件（视频/文件，发给 Muse）：原始字节 base64，只存内存；
         // 普通模型发不了，发送时明说先切 Muse，附件保留不丢
         var pendingAttachName by mutableStateOf("")
@@ -2280,7 +2281,14 @@ class MainActivity : ComponentActivity() {
                         }
                     }
                     AppExecutors.launch {
-                        val r = runToolSafely(tool, this@MainActivity, argText, stopToken)
+                        // 确认后浏览器/电脑/MCP 工具带标记进工具，
+                        // 免工具内复查又拦一道确认完还办不了
+                        val runArg = if (confirmed &&
+                            listOf("browser_", "pc_", "mcp_").any {
+                                tool.nameEn.startsWith(it) })
+                            argText + "\n" + PAYMENT_CONFIRMED_MARKER
+                        else argText
+                        val r = runToolSafely(tool, this@MainActivity, runArg, stopToken)
                         runOnUiThread {
                             unlisten()
                             busy = false
@@ -3921,7 +3929,7 @@ class MainActivity : ComponentActivity() {
             // 照片白附）；改图指令例外，见下面 routedTool
             // 一句话几件直达事（如「查电量，打开微信」）逐个真办，
             // 结果汇总一条；单件走原路
-            val directAll = when {
+            var directAll = when {
                 attachedVideoAll.size > 1 -> attachedVideoAll
                 // 没附视频明说视频去水印+多件：照常逐件直达
                 videoWatermarkHit != null && !hasPendingVideo &&
@@ -3941,9 +3949,16 @@ class MainActivity : ComponentActivity() {
             val routedTool = when {
                 videoWatermarkHit != null ->
                     videoWatermarkHit.also {
-                        if (hasPendingVideo)
+                        if (hasPendingVideo) {
                             AttachedVideoHolder.set(
                                 attachVideoUri, attachVideoName)
+                            // 素材登记：模型调用缺视频路径时
+                            // 代码补本条附带的并回显来源
+                            com.xlm.aperiolite.core
+                                .TurnMaterialStore
+                                .recordAttachedVideo(
+                                    attachVideoUri)
+                        }
                     }
                 imageData.isNotEmpty() -> attachedEditHit?.also {
                     AttachedImageHolder.set(imageData, imageName) }
@@ -3991,43 +4006,73 @@ class MainActivity : ComponentActivity() {
             // 追问承接：上一件没办成后短句追问（？？接入app/
             // 为什么没填）承接上一条任务重试正确路径，不把
             // 追问当新指令查同名应用、不教换说法
-            // （2026-12-22 真机大病）
+            // （2026-12-22 真机大病）。上游真因从真实历史
+            // 派生：attempts 数已追问轮数（第二句？？仍绑
+            // 原任务）、atMs 真时刻（过期不强绑）、失败
+            // 原因摘失败行不截断整条回复、缺权限/工具名
+            // 真认，不再手拼半截 PrevTask。
+            val prevHistory = if (isRetry) msgs
+                else msgs.dropLast(1)
+            val prevTask = if (routedTool == null &&
+                contextDelete == null && contextSave == null &&
+                imageData.isEmpty() &&
+                com.xlm.aperiolite.core.RoutePriority
+                    .looksLikeFollowUp(text))
+                com.xlm.aperiolite.core.FollowUpReply
+                    .derivePrevTask(prevHistory.map {
+                        com.xlm.aperiolite.core.FollowUpReply
+                            .PrevTurn(it.role, it.text, it.at,
+                                it.trace) })
+            else null
+            val followUpPlan = prevTask?.let {
+                com.xlm.aperiolite.core.FollowUpReply
+                    .plan(text, it) }
+            val followUpStale = com.xlm.aperiolite.core
+                .FollowUpReply.isStale(prevTask)
+            // 已追问过还卡着：不再原样直达重试同一条路，
+            // 转模型换完全不同路径（FollowUpReply 升级口径）
+            val followUpEscalate = followUpPlan is
+                com.xlm.aperiolite.core.FollowUpReply
+                    .Plan.HintForModel && prevTask != null &&
+                (prevTask.attempts >= 2 ||
+                    (prevTask.attempts >= 1 &&
+                        prevTask.missingPermission
+                            .isNullOrBlank()))
+            val followUpAnswer = (followUpPlan as?
+                com.xlm.aperiolite.core.FollowUpReply
+                    .Plan.AnswerHere)?.text
             val followUpText = if (routedTool == null &&
                 contextDelete == null && contextSave == null &&
-                imageData.isEmpty())
+                imageData.isEmpty() && !followUpStale &&
+                followUpAnswer == null)
                 com.xlm.aperiolite.core.FollowUpLogic.retryText(
                     text,
-                    msgs.filter { it.role == "user" }
-                        .dropLast(1).map { it.text })
+                    prevHistory.filter { it.role == "user" }
+                        .map { it.text })
+                    ?: prevTask?.taskText?.takeIf {
+                        followUpPlan is com.xlm.aperiolite.core
+                            .FollowUpReply.Plan.HintForModel }
             else null
-            val followUpTool = followUpText?.let {
-                DirectRouter.route(it, tools) }
+            val followUpTool = if (followUpEscalate) null
+                else followUpText?.let {
+                    DirectRouter.route(it, tools) }
             // 追问但直达重试不了时给模型的承接提示（内部，
-            // 不上屏）：先解释卡点再办，不查同名应用
-            val followUpHint = if (followUpText != null &&
-                followUpTool == null) {
-                com.xlm.aperiolite.core.RoutePriority.logChoice(
-                    com.xlm.aperiolite.core.RouteKind
-                        .FOLLOW_UP_PREV_TASK, "追问承接注入模型")
-                when (val r = com.xlm.aperiolite.core
-                    .FollowUpReply.plan(text,
-                        com.xlm.aperiolite.core.PrevTask(
-                            taskText = followUpText,
-                            prevReply =
-                                lastAssistantText.orEmpty(),
-                            stuckReason =
-                                lastAssistantText?.take(160)))) {
-                    is com.xlm.aperiolite.core.FollowUpReply
-                        .Plan.HintForModel -> r.prompt
-                    is com.xlm.aperiolite.core.FollowUpReply
-                        .Plan.AnswerHere -> r.text
-                    else -> "用户这句是追问上一件没办成的事（上一条：" +
+            // 不上屏）：先解释卡点再办，不查同名应用。
+            // AnswerHere 是本地直接答（见下面分支），不再
+            // 塞给模型当提示让它复述一遍。
+            val followUpHint = when {
+                followUpPlan is com.xlm.aperiolite.core
+                    .FollowUpReply.Plan.HintForModel &&
+                    followUpTool == null -> followUpPlan.prompt
+                followUpText != null && followUpTool == null &&
+                    followUpPlan == null ->
+                    "用户这句是追问上一件没办成的事（上一条：" +
                         followUpText.take(120) +
                         "）。承接上文办成，不要查同名应用，" +
                         "不要列能力清单，不要教用户换说法。"
-                }
-            } else ""
-            val tool = routedTool ?: if (contextDelete != null)
+                else -> ""
+            }
+            var tool = routedTool ?: if (contextDelete != null)
                 tools.firstOrNull { it.nameEn == "delete_files" }
             else if (contextSave != null)
                 tools.firstOrNull { it.nameEn == "write_file" }
@@ -4047,9 +4092,71 @@ class MainActivity : ComponentActivity() {
             else if (routedTool == null &&
                 contextToggle != null && tool != null) contextToggle
             else text
+            // 统一路由入口（RoutePriority 启用）：每句按
+            // 优先级表裁决并记命中层（日志只记层与原因，
+            // 不记原文）；裁决真参与分发——否定句不直达
+            // 兜底放行模型、问能力本地总览、追问本地答，
+            // 其余分支与原直达/确认/模型路一致。注入确认
+            // 的真判定在模型队列闸门（ModelFirstGate），
+            // 直达是用户原话本人指令不在此列。
+            val (routeKind, routeReason) =
+                com.xlm.aperiolite.core.RoutePriority.explain(
+                    com.xlm.aperiolite.core.RouteFacts(
+                        userText = text,
+                        hasPrevTask = prevTask != null &&
+                            !followUpStale,
+                        paymentFinalTap = (tool != null &&
+                            gateDecision(tool, directText) ==
+                                GateDecision.NEED_CONFIRM) ||
+                            directAll.any {
+                                gateDecision(it.first, it.second) ==
+                                    GateDecision.NEED_CONFIRM },
+                        destructiveSystemOp =
+                            tool?.risk == Risk.BLOCK ||
+                                directAll.any {
+                                    it.first.risk == Risk.BLOCK },
+                        waitingConfirmAnswer = pending != null,
+                        directHitReady = tool != null ||
+                            directAll.size > 1))
+            com.xlm.aperiolite.core.RoutePriority
+                .logChoice(routeKind, routeReason)
+            if (routeKind == com.xlm.aperiolite.core
+                    .RouteKind.LET_MODEL_DECIDE &&
+                DirectRouter.isNegated(text)) {
+                // 否定叫停绝不直达执行，交模型结合上下文理解
+                tool = null; directAll = emptyList()
+            }
             // 直达工具走 pendingWorkId 跟踪；模型路径用 activeWorkId，停止时回写
             if (tool != null || directAll.size > 1) activeWorkId = null
-            if (directAll.size > 1) {
+            if (followUpAnswer != null &&
+                routeKind == com.xlm.aperiolite.core
+                    .RouteKind.FOLLOW_UP_PREV_TASK) {
+                // 追问本地直接答（缺权限/纯问号+明确卡点）：
+                // 不上模型复述、不原样重试必失败的同一条路
+                traceStep("追问承接本地答：上一件卡点说明")
+                msgs = msgs + assistantMsg(followUpAnswer,
+                    "追问承接：本地说明卡点")
+                store.saveHistory(msgs); syncWorkPage()
+                if (autoRead || fromVoice) {
+                    speaker.feed(followUpAnswer.take(600))
+                    speaker.flush()
+                }
+            } else if (routeKind == com.xlm.aperiolite.core
+                    .RouteKind.LOCAL_CATALOG &&
+                tool == null && directAll.size <= 1) {
+                // 问能力本地精简总览（直达没命中能力工具时
+                // 也走本地，不喂清单给模型整屏罗列）
+                val summary = com.xlm.aperiolite.core
+                    .ModelShortlist.briefCatalog(tools)
+                traceStep("问能力本地总览")
+                msgs = msgs + assistantMsg(summary,
+                    "问能力：本地精简总览")
+                store.saveHistory(msgs); syncWorkPage()
+                if (autoRead || fromVoice) {
+                    speaker.feed(summary.take(600))
+                    speaker.flush()
+                }
+            } else if (directAll.size > 1) {
                 executeToolQueue(directAll.map {
                     ToolQueueItem.Run(it.first, it.second)
                 }, workId, text, fromVoice, epoch = sendEpoch,
@@ -4189,6 +4296,11 @@ class MainActivity : ComponentActivity() {
                     "日常聊天自动选快：当前「" + model + "」偏慢，" +
                         "这轮借「" + fastProfile.label +
                         "」说话，不切换当前配置")
+                // 参数精准重试恰好一次（RetryOnce 接执行层）：
+                // 模型调用全是参数硬问题且一件都没真执行时，
+                // 带纠错提示真重问模型一轮只改参数；再失败
+                // 走队列失败项只问用户一个点，不循环重问。
+                var argRetryDone = false
                 fun startChat(route: AutoToolRouter.Route? = null,
                               extraHint: String = "",
                               policyOverride: String = "",
@@ -4417,6 +4529,33 @@ class MainActivity : ComponentActivity() {
                             traceStep("模型决定调用 " + calls.size +
                                 " 个工具：" + calls.joinToString("、") {
                                     it.first })
+                            val queueItems =
+                                toolQueueItemsFromCalls(
+                                    tools, calls, text)
+                            val argFails = queueItems
+                                .filterIsInstance<ToolQueueItem
+                                    .Failed>()
+                                .filter {
+                                    it.argRetryHint.isNotBlank() }
+                            if (argFails.isNotEmpty() &&
+                                queueItems.none {
+                                    it is ToolQueueItem.Run } &&
+                                !argRetryDone) {
+                                argRetryDone = true
+                                traceStep("参数有问题，精准重试" +
+                                    "一次：" + argFails
+                                        .joinToString("；") {
+                                            it.argRetryHint })
+                                replyBuf.setLength(0)
+                                busy = true
+                                startChat(extraHint =
+                                    argFails.joinToString("；") {
+                                        it.argRetryHint } +
+                                        "只改有问题的参数重新" +
+                                        "调用工具，其余别动；" +
+                                        "用户没提供的不要编造。")
+                                return@streamChat
+                            }
                             // 带 tool_calls 的前言若已声称办成是
                             // 预先假报：丢弃不落盘，只留真结果
                             if (reply.isNotBlank() &&
@@ -4426,8 +4565,7 @@ class MainActivity : ComponentActivity() {
                                 msgs = msgs + Msg("assistant", reply,
                                     at = System.currentTimeMillis())
                             store.saveHistory(msgs); syncWorkPage()
-                            executeToolQueue(
-                                toolQueueItemsFromCalls(tools, calls, text),
+                            executeToolQueue(queueItems,
                                 workId, text, fromVoice,
                                 epoch = sendEpoch)
                         })
@@ -4491,6 +4629,7 @@ class MainActivity : ComponentActivity() {
                                     // 聊天模型直接答，不假装办了事
                                     notice = pick.reason
                                     startChat(route,
+                                        extraHint = followUpHint,
                                         policyOverride =
                                             "这次工具路由没连上、没有工具结果：" +
                                                 "正常聊天回答；用户要办事或" +
@@ -4509,12 +4648,12 @@ class MainActivity : ComponentActivity() {
                                     // 聊天模型说话；汇总失败兜底显示
                                     // 真汇总，不丢结果
                                     clearStreaming()
-                                    executeToolQueue(
+                                    val queueItems =
                                         toolQueueItemsFromCalls(
-                                            tools, pick.calls, text),
-                                        workId, text, fromVoice,
-                                        epoch = sendEpoch
-                                    ) { summary ->
+                                            tools, pick.calls, text)
+                                    val queueDone:
+                                        (String) -> Unit =
+                                        { summary ->
                                         if (discardStaleReply(sendEpoch,
                                                 "工具结果汇总")) {
                                             busy = false
@@ -4552,8 +4691,76 @@ class MainActivity : ComponentActivity() {
                                                         "果回答，禁止再" +
                                                         "写「工具·…」或" +
                                                         "声称还要调用工具。",
-                                                fallbackText = com.xlm.aperiolite.tools.stripInternalHints(summary))
+                                                fallbackText = com.xlm.aperiolite.core.ResultAudience.forScreen(summary))
                                         }
+                                        }
+                                    val argFails = queueItems
+                                        .filterIsInstance<
+                                            ToolQueueItem.Failed>()
+                                        .filter {
+                                            it.argRetryHint
+                                                .isNotBlank() }
+                                    if (argFails.isNotEmpty() &&
+                                        queueItems.none {
+                                            it is ToolQueueItem
+                                                .Run } &&
+                                        !argRetryDone) {
+                                        // 参数精准重试一次：
+                                        // 带纠错提示重问选工具
+                                        // 模型一轮，再失败走原
+                                        // 失败项只问用户一个点
+                                        argRetryDone = true
+                                        val hint = argFails
+                                            .joinToString("；") {
+                                                it.argRetryHint }
+                                        traceStep("参数有问题，" +
+                                            "精准重试选工具一次：" +
+                                            hint)
+                                        AppExecutors.launch {
+                                            val pick2 =
+                                                AutoToolRouter.pick(
+                                                    store, route,
+                                                    tools,
+                                                    historyForRoute +
+                                                        Msg("assistant",
+                                                            hint),
+                                                    text)
+                                            runOnUiThread {
+                                                if (routeGen !=
+                                                        Stop.generation ||
+                                                    Stop.stopped)
+                                                    return@runOnUiThread
+                                                if (discardStaleReply(
+                                                        sendEpoch,
+                                                        "旧回复")) {
+                                                    busy = false
+                                                    activeWorkId =
+                                                        null
+                                                    return@runOnUiThread
+                                                }
+                                                val items2 = (pick2
+                                                    as? AutoToolRouter
+                                                        .Pick.Tools)
+                                                    ?.let {
+                                                        toolQueueItemsFromCalls(
+                                                            tools,
+                                                            it.calls,
+                                                            text) }
+                                                executeToolQueue(
+                                                    items2
+                                                        ?: queueItems,
+                                                    workId, text,
+                                                    fromVoice,
+                                                    epoch = sendEpoch,
+                                                    onDone =
+                                                        queueDone)
+                                            }
+                                        }
+                                    } else {
+                                        executeToolQueue(queueItems,
+                                            workId, text, fromVoice,
+                                            epoch = sendEpoch,
+                                            onDone = queueDone)
                                     }
                                 }
                             }
@@ -17313,6 +17520,11 @@ class MainActivity : ComponentActivity() {
                                 fontSize = 13.sp, maxLines = 1,
                                 overflow = TextOverflow.Ellipsis,
                                 modifier = Modifier.weight(1f))
+                            Text("框选消除", color = Coral, fontSize = 13.sp,
+                                maxLines = 1, softWrap = false,
+                                modifier = Modifier.clickable {
+                                    showLamaMask = true
+                                }.padding(6.dp))
                             Text("移除", color = Coral, fontSize = 13.sp,
                                 maxLines = 1, softWrap = false,
                                 modifier = Modifier.clickable {
@@ -17322,6 +17534,22 @@ class MainActivity : ComponentActivity() {
                                 }.padding(6.dp))
                         }
                         Spacer(Modifier.height(8.dp))
+                    }
+                    if (showLamaMask && pendingImageData.isNotEmpty()) {
+                        val bmp = remember(pendingImageData) {
+                            runCatching {
+                                val raw = android.util.Base64.decode(
+                                    pendingImageData.substringAfter(
+                                        "base64,", pendingImageData),
+                                    android.util.Base64.DEFAULT)
+                                android.graphics.BitmapFactory
+                                    .decodeByteArray(raw, 0, raw.size)
+                            }.getOrNull()
+                        }
+                        if (bmp != null) LamaMaskRepairDialog(
+                            bmp, pendingImageName.ifBlank { "照片.jpg" },
+                            onDismiss = { showLamaMask = false })
+                        else showLamaMask = false
                     }
                     if (pendingAttachData.isNotEmpty() ||
                         pendingAttachUri.isNotEmpty() ||
@@ -18875,7 +19103,10 @@ class MainActivity : ComponentActivity() {
                     if (zeroVerdict ==
                         ZeroActionGuard.Verdict.REJECT_RETRY &&
                         !Stop.stopped && !c.isCanceled()) {
-                        // 零动作假完成第一次：不上屏，带纠正令真重试一次
+                        // 零动作假完成第一次：不上屏，带纠正令真重试一次；
+                        // 同步扩召回——没动作可能正是工具没进短名单，
+                        // 同一份名单重试还是漏
+                        expandToolsOnce = true
                         attempt(withTools, withThinking, stream,
                             toolsRetryDone = toolsRetryDone,
                             streamRetryDone = streamRetryDone,
@@ -19307,7 +19538,9 @@ class MainActivity : ComponentActivity() {
                     !emittedChunk && !Stop.stopped && !c.isCanceled() &&
                     streamLimitError.isEmpty() &&
                     anthropicFinishError.isBlank()) {
-                    // 还没上屏的零动作假完成：整段扣下，带纠正令重试
+                    // 还没上屏的零动作假完成：整段扣下，带纠正令重试；
+                    // 同步扩召回（同非流式路，防短名单漏工具）
+                    expandToolsOnce = true
                     pendingChunk.setLength(0)
                     attempt(withTools, withThinking, stream,
                         toolsRetryDone = toolsRetryDone,

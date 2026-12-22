@@ -29,9 +29,19 @@ private val TOOL_TARGET_RE = Regex(
 // 并发写同一文件。支付确认暂停时释放，确认后续跑重新排队。
 
 sealed class ToolQueueItem {
-    data class Run(val tool: Tool, val arg: String) : ToolQueueItem()
-    /** 不认识/禁止这类开跑前就定性的失败，占位保顺序，不拖其余。 */
-    data class Failed(val name: String, val text: String) : ToolQueueItem()
+    /** [notes] 代码补参/归一回显（素材来源/默认值），
+     *  结果里带给用户看用了哪一份。 */
+    data class Run(val tool: Tool, val arg: String,
+                   val notes: List<String> = emptyList()) :
+        ToolQueueItem()
+    /** 不认识/禁止这类开跑前就定性的失败，占位保顺序，不拖其余。
+     *  参数硬问题另带 [argRetryHint]（给模型精准重试一次）
+     *  与 [argAskText]（重试后还缺、只问用户一个点），
+     *  调用方据此真重问模型一轮，不笼统报参数没给清。 */
+    data class Failed(val name: String, val text: String,
+                      val argRetryHint: String = "",
+                      val argAskText: String = "") :
+        ToolQueueItem()
 }
 
 /** 一条结果：(工具名， 成败， 结果文字)；工具名空 = 队列说明行。 */
@@ -79,21 +89,19 @@ object ToolAntiLoop {
                 now >= it.value.blockedUntil }
     }
 
-    /** 失败恢复提示（套 AP1 failure_recovery_hint）：按错误分类
-     *  告诉模型下一步怎么做，核心一条：不许假报成功。 */
-    fun failureHint(text: String): String {
-        val advice = when {
-            listOf("权限", "没授权", "未授权", "拒绝").any { it in text } ->
-                "先引导用户去设置→权限开启对应权限，不要原样重试"
-            listOf("没找到", "不存在", "找不到", "没有这个").any { it in text } ->
-                "先用查找/列表类工具确认目标真存在、名字写对，再改参数重试一次"
-            listOf("参数", "没给清", "格式", "不认识的工具").any { it in text } ->
-                "改对参数或换清单里真有的工具，只重试一次，不要原样重跑"
-            listOf("网络", "超时", "连接", "离线").any { it in text } ->
-                "网络问题稍后再试，不要连续重试"
-            else -> "换个办法或改参数只重试一次，不要原样重跑"
-        }
-        return "\n【失败恢复】这件没办成：" + advice +
+    /** 失败恢复提示（错误当数据 ErrorAsData）：按错误
+     *  分类告诉模型能不能重试/要不要先核对，核心一条：
+     *  不许假报成功。给模型保留、给用户上屏时剥掉
+     *  （ResultAudience.forScreen）。 */
+    fun failureHint(text: String, toolNameEn: String = "",
+                    toolLabel: String = "这件事"): String {
+        val err = com.xlm.aperiolite.core.ErrorAsData.from(
+            toolLabel, text,
+            com.xlm.aperiolite.core.RepeatRunGuard
+                .changesRealData(toolNameEn))
+        return "\n【失败恢复】这件没办成（" + err.code +
+            (if (err.verifyBeforeRetry) "，重试前先核对" else "") +
+            "）：" + err.modelHint +
             "；向用户明说没办成和卡在哪，禁止声称已完成。"
     }
 }
@@ -151,7 +159,9 @@ fun toolQueueItemsFromCalls(
             index.tool(norm)?.name ?: "这件事",
             "这件没办成：没找到能办它的工具，未执行")
     }
-    val hit = toolFromModelCall(index, nameEn, args, userText)
+    val parsed = parseModelCall(index, nameEn, args, userText)
+    val hit = parsed.tool?.takeIf { parsed.text.isNotBlank() }
+        ?.let { it to parsed.text }
     // 已有的工具只是参数没给清时不许报「不认识」误导排查；
     // 否定/疑问被硬闸门拦下的要明说原因，不冒充参数问题。
     // 失败文案说人话，不把「模型想调用…」内部过程丢给用户
@@ -160,6 +170,15 @@ fun toolQueueItemsFromCalls(
     val blockReason = if (hit == null && known != null)
         modelCallBlockReason(userText, known.nameEn) else ""
     when {
+        // 参数硬问题（枚举圈外/必填错/缺参兜不住）：带
+        // RetryOnce 精准纠错，调用方真重问模型一次；
+        // 只缺参且原话能直达真工具时下面的 rescue 优先
+        parsed.argFailed &&
+            parsed.issues.any { it.code != "missing" } ->
+            ToolQueueItem.Failed(parsed.tool!!.name,
+                parsed.askText,
+                argRetryHint = parsed.retryHint,
+                argAskText = parsed.askText)
         hit == null && known != null && blockReason.isNotEmpty() ->
             ToolQueueItem.Failed(known.name,
                 "「" + known.name + "」未执行：" + blockReason)
@@ -169,6 +188,10 @@ fun toolQueueItemsFromCalls(
                 .route(userText, tools)
                 ?.takeIf { it.nameEn != "capability_list" }
             if (rescue != null) ToolQueueItem.Run(rescue, userText)
+            else if (parsed.argFailed) ToolQueueItem.Failed(
+                known.name, parsed.askText,
+                argRetryHint = parsed.retryHint,
+                argAskText = parsed.askText)
             else ToolQueueItem.Failed(known.name,
                 "「" + known.name + "」没办成：没说清具体要办什么，未执行")
         }
@@ -176,7 +199,8 @@ fun toolQueueItemsFromCalls(
             "这件没办成：没有能办它的工具，未执行")
         hit.first.risk == Risk.BLOCK -> ToolQueueItem.Failed(hit.first.name,
             "「" + hit.first.name + "」属于禁止操作，未执行")
-        else -> ToolQueueItem.Run(hit.first, hit.second)
+        else -> ToolQueueItem.Run(hit.first, hit.second,
+            parsed.notes)
     }
     }
 }
@@ -276,7 +300,10 @@ fun runToolQueueSequential(
         when (item) {
             is ToolQueueItem.Failed -> {
                 results += ToolQueueResult(item.name, false,
-                    item.text + ToolAntiLoop.failureHint(item.text))
+                    item.text + if (item.argRetryHint
+                            .isNotBlank())
+                        "\n【失败恢复】" + item.argRetryHint
+                    else ToolAntiLoop.failureHint(item.text))
                 doneCount++
             }
             is ToolQueueItem.Run -> {
@@ -298,17 +325,21 @@ fun runToolQueueSequential(
                 // 闸门判定抛异常 fail-closed（审计：原来 catch
                 // 成 RUN_DIRECT，付款确认能被异常绕过）。判不
                 // 出来就不执行这一件，明说，其余照跑。
-                val gate = try {
-                    gateDecision(tool, safeItem.arg)
+                // 闸门统一走 ModelFirstGate 三例外
+                // （gateDecisionWithReason 组装真事实：
+                // 毁系统/付款/注入发送删除），队列不再
+                // 自己拼 injectionConfirm 第二套判定
+                val gatePair = try {
+                    gateDecisionWithReason(tool, safeItem.arg,
+                        userText, tainted)
                 } catch (e: OutOfMemoryError) {
                     throw e
                 } catch (_: Throwable) {
                     null
                 }
-                val injectionConfirm = gate != null &&
-                    gate != GateDecision.REFUSED &&
-                    ExternalTaint.needsConfirm(tool.nameEn,
-                        safeItem.arg, userText, tainted)
+                val gate = gatePair?.first
+                val injectionConfirm =
+                    gatePair?.second == "injection"
                 when {
                     tool.risk == Risk.BLOCK ||
                         gate == GateDecision.REFUSED -> {
@@ -397,7 +428,9 @@ fun runToolQueueSequential(
                                 ToolAntiLoop.MAX_FAILS + " 次，先停 " +
                                 blockedLeft + " 秒防绕圈，未执行；" +
                                 "换个办法或等会儿再说" +
-                                ToolAntiLoop.failureHint("防绕圈"))
+                                ToolAntiLoop.failureHint(
+                                    "防绕圈", tool.nameEn,
+                                    tool.name))
                         doneCount++
                       } else {
                         // 界面进度/日志回调坏了只丢回调，不拖死
@@ -420,10 +453,13 @@ fun runToolQueueSequential(
                         // 类不带标记——它的确认只认队列的
                         // firstConfirmed，标记写进参数会被模型
                         // 伪造绕过扣费确认。
+                        // 标记只给工具内会复查并剥标记的
+                        // browser_/pc_/mcp_；屏幕点击/终端命令
+                        // 带标记会解析错位（点击目标/命令多一行），
+                        // 它们确认靠 firstConfirmed 本身
                         val runArg = if (firstConfirmed &&
-                            tool.nameEn !in listOf(
-                                "generate_image", "generate_video",
-                                "generate_image_ref") &&
+                            listOf("browser_", "pc_", "mcp_").any {
+                                tool.nameEn.startsWith(it) } &&
                             paymentConfirmNeeded(tool, safeItem.arg))
                             safeItem.arg + "\n" + PAYMENT_CONFIRMED_MARKER
                         else safeItem.arg
@@ -444,12 +480,19 @@ fun runToolQueueSequential(
                         // 本批读了外部内容，后面的发送/删除进注入确认
                         if (r.ok && ExternalTaint.isExternalRead(
                                 tool.nameEn)) tainted = true
-                        val body = r.text.ifBlank {
+                        val body0 = r.text.ifBlank {
                             "「" + tool.name +
                                 "」没有返回结果，未确认办成" }
+                        // 代码补参/归一回显：用了哪份素材、
+                        // 哪个默认值，用户看得见不猜
+                        val body = if (safeItem.notes.isEmpty())
+                            body0 else body0 + "\n（" +
+                            safeItem.notes.joinToString("；") +
+                            "）"
                         results += ToolQueueResult(tool.name, r.ok,
                             if (r.ok) body
-                            else body + ToolAntiLoop.failureHint(body))
+                            else body + ToolAntiLoop.failureHint(
+                                body, tool.nameEn, tool.name))
                         doneCount++
                       }
                     }
@@ -491,8 +534,11 @@ fun formatToolQueueResults(results: List<ToolQueueResult>,
     if (results.isEmpty()) return "没有工具结果，未执行"
     val real = results.filter { it.first.isNotEmpty() }
     if (real.size == 1 && results.size == 1) {
-        val raw = if (forModel) results[0].third
-            else stripInternalHints(results[0].third)
+        val raw = if (forModel)
+            com.xlm.aperiolite.core.ResultAudience
+                .keepForModel(results[0].third)
+            else com.xlm.aperiolite.core.ResultAudience
+                .forScreen(results[0].third)
         // 单件失败也要带失败前缀：原文可能是「已删除…」式
         // 文案，不带前缀会被当成办成了
         val text = if (!results[0].second &&
@@ -505,8 +551,11 @@ fun formatToolQueueResults(results: List<ToolQueueResult>,
     val perItem = (6000 / maxOf(real.size, 1)).coerceIn(500, 2000)
     var n = 0
     return results.joinToString("\n") { (name, ok, rawText) ->
-        val text = if (forModel) rawText
-            else stripInternalHints(rawText)
+        val text = if (forModel)
+            com.xlm.aperiolite.core.ResultAudience
+                .keepForModel(rawText)
+            else com.xlm.aperiolite.core.ResultAudience
+                .forScreen(rawText)
         if (name.isEmpty()) text
         else {
             n++

@@ -17,6 +17,13 @@ import org.json.JSONObject
  *    就用最近一份补，并回显来源，不让模型编路径；
  * 3. 补完还缺，只精准重试 1 次、再缺只问用户 1 个点，
  *    不整篇重发、不教用户换说法。
+ * 接线（2026-12-22 全接）：toolFromModelCall 每件模型
+ * 调用先 fill（素材来自 TurnMaterialStore）再
+ * ArgNormalize 归一，硬问题走 RetryOnce 精准重试一次
+ * （主聊天/自动路由真重问模型一轮，见 MainActivity），
+ * 执行层 runToolSafely 走 Idempotency 进行中拦截+
+ * ReceiptCheck 回执核实+ErrorAsData 错误当数据，
+ * 队列闸门走 ModelFirstGate 三例外。
  */
 data class TurnMaterial(
     val attachedImagePath: String? = null,
@@ -27,6 +34,91 @@ data class TurnMaterial(
     val lastVideoPath: String? = null,
     val lastOutputPath: String? = null,
     val lastOutputText: String? = null)
+
+/**
+ * 本轮素材的进程内登记处（ArgGapFill.fill 的上游真来源）：
+ * 界面附了视频/文件时登记 attached（5 分钟新鲜期，与附图
+ * Holder 同口径，过期不冒充本条附带）；工具真执行成功后
+ * 执行层登记 lastOutput（结果文字+结果里真出现的第一个
+ * 文件路径），下一件缺路径/缺上一轮结果时代码补上并回显
+ * 来源，不让模型编路径。附图本体是 dataUri 不是路径、
+ * 由改图工具自己取，这里不登记假路径。
+ */
+object TurnMaterialStore {
+    const val ATTACHED_FRESH_MS = 5 * 60_000L
+    private val lock = Any()
+    private var attachedVideo: Pair<String, Long>? = null
+    private var attachedFile: Pair<String, Long>? = null
+    private var lastOutputPath: String? = null
+    private var lastOutputText: String? = null
+    private var lastImagePath: String? = null
+    private var lastFilePath: String? = null
+    private var lastVideoPath: String? = null
+    private val PATH_RE = Regex(
+        "(/(?:storage|sdcard|data|mnt)/[^\\s，。；、\"'）)】]+)")
+
+    fun recordAttachedVideo(uriOrPath: String,
+                            now: Long = System.currentTimeMillis()) {
+        if (uriOrPath.isBlank()) return
+        synchronized(lock) {
+            attachedVideo = uriOrPath to now
+            lastVideoPath = uriOrPath
+        }
+    }
+
+    fun recordAttachedFile(path: String,
+                           now: Long = System.currentTimeMillis()) {
+        if (path.isBlank()) return
+        synchronized(lock) {
+            attachedFile = path to now
+            lastFilePath = path
+        }
+    }
+
+    /** 工具成功结果登记：只认结果里真出现的路径，不编。 */
+    fun recordOutput(resultText: String) {
+        val t = resultText.trim()
+        if (t.isEmpty()) return
+        val path = PATH_RE.find(t)?.groupValues?.get(1)
+            ?.trimEnd('.', '。', ',', '，')
+        synchronized(lock) {
+            lastOutputText = t.take(4000)
+            if (!path.isNullOrBlank()) {
+                lastOutputPath = path
+                when (path.substringAfterLast('.', "")
+                        .lowercase()) {
+                    "jpg", "jpeg", "png", "webp", "gif", "bmp" ->
+                        lastImagePath = path
+                    "mp4", "mov", "mkv", "webm", "avi" ->
+                        lastVideoPath = path
+                    else -> lastFilePath = path
+                }
+            }
+        }
+    }
+
+    fun snapshot(now: Long = System.currentTimeMillis()):
+            TurnMaterial = synchronized(lock) {
+        fun fresh(v: Pair<String, Long>?): String? =
+            v?.takeIf { now - it.second in 0..ATTACHED_FRESH_MS }
+                ?.first
+        TurnMaterial(
+            attachedVideoPath = fresh(attachedVideo),
+            attachedFilePath = fresh(attachedFile),
+            lastImagePath = lastImagePath,
+            lastFilePath = lastFilePath,
+            lastVideoPath = lastVideoPath,
+            lastOutputPath = lastOutputPath,
+            lastOutputText = lastOutputText)
+    }
+
+    fun clear() = synchronized(lock) {
+        attachedVideo = null; attachedFile = null
+        lastOutputPath = null; lastOutputText = null
+        lastImagePath = null; lastFilePath = null
+        lastVideoPath = null
+    }
+}
 
 data class FilledArgs(
     val args: JSONObject,
@@ -39,10 +131,82 @@ data class FilledArgs(
     val strippedConfirms: List<String>)
 
 object ArgGapFill {
-    /** 模型无权自带的确认字段：出现即剥，永不采信。 */
+    /** 模型无权自带的确认字段：出现即剥，永不采信。
+     *  审计收窄：只剥明说付款确认的字段（大小写/下划线
+     *  变体都认，如 payment_confirmed）；confirmed/paid
+     *  这类普通业务字段（登记已确认、账单已付）是模型
+     *  正常参数，不再一律剥掉丢数据。外部 MCP/浏览器/
+     *  电脑工具仍走严格口径，见 stripFakeConfirms。 */
     val FAKE_CONFIRM_FIELDS = listOf(
-        "confirmedPayment", "paymentConfirmed", "confirmed",
-        "userConfirmed", "confirmPayment", "paid")
+        "confirmedPayment", "paymentConfirmed", "confirmPayment")
+
+    private fun normalizedKey(key: String): String =
+        key.lowercase().replace("_", "").replace("-", "")
+            .replace(" ", "")
+
+    /** 是不是模型伪造的付款确认字段。[strictGeneric] 时
+     *  confirmed/userConfirmed/paid 也算（外部工具可能
+     *  把它当授权，宁可剥）；普通工具只认付款确认类。 */
+    fun isFakeConfirmKey(key: String,
+                         strictGeneric: Boolean = false): Boolean {
+        val k = normalizedKey(key)
+        if ("payment" in k && "confirm" in k) return true
+        if (k in setOf("confirmpay", "confirmedpay",
+                "payconfirmed", "paymentapproved")) return true
+        return strictGeneric && k in setOf(
+            "confirmed", "userconfirmed", "paid", "ispaid",
+            "confirm")
+    }
+
+    /** 递归剥掉伪造确认字段（含嵌套对象/数组、双重编码
+     *  解开后的内层），返回剥掉的字段名。原地改 [obj]。 */
+    fun stripFakeConfirms(obj: JSONObject,
+                          strictGeneric: Boolean = false):
+            List<String> {
+        val stripped = mutableListOf<String>()
+        // 单个递归函数走对象/数组（含数组套数组，原先漏剥）
+        fun walk(node: Any, depth: Int) {
+            if (depth > 8) return
+            when (node) {
+                is org.json.JSONArray -> {
+                    for (i in 0 until node.length())
+                        node.opt(i)?.let { walk(it, depth + 1) }
+                }
+                is JSONObject -> {
+                    val keys = node.keys().asSequence().toList()
+                    for (k in keys) {
+                        if (isFakeConfirmKey(k, strictGeneric)) {
+                            node.remove(k); stripped += k; continue
+                        }
+                        when (val v = node.opt(k)) {
+                            is JSONObject, is org.json.JSONArray ->
+                                walk(v, depth + 1)
+                            is String -> {
+                                // 字符串里套 JSON（双重编码）：
+                                // 解开剥内层，真剥到了才写回，
+                                // 普通文本一字不动
+                                val t = v.trim()
+                                if (t.startsWith("{") &&
+                                    t.endsWith("}")) {
+                                    val inner = try { JSONObject(t) }
+                                        catch (_: Exception) { null }
+                                    if (inner != null) {
+                                        val before = stripped.size
+                                        walk(inner, depth + 1)
+                                        if (stripped.size > before)
+                                            node.put(k,
+                                                inner.toString())
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        walk(obj, 0)
+        return stripped
+    }
 
     // 同一种素材模型可能填的字段名，逐个认，别只认一个
     private val IMAGE_KEYS = listOf(
@@ -59,14 +223,15 @@ object ArgGapFill {
              material: TurnMaterial): FilledArgs {
         val out = JSONObject(rawArgs.toString())
         val notes = mutableListOf<String>()
-        val stripped = mutableListOf<String>()
-        for (f in FAKE_CONFIRM_FIELDS)
-            if (out.has(f)) { out.remove(f); stripped += f }
+        val stripped = stripFakeConfirms(out).toMutableList()
         // 参数文本里混的付款确认标记同样剥（防模型伪造已确认）
-        for (k in listOf("text", "input", "content")) {
+        for (k in listOf("text", "input", "content", "prompt",
+                "query", "message", "instruction", "value")) {
             val v = out.optString(k)
-            if (v.contains("[已确认付款]"))
-                out.put(k, v.replace("[已确认付款]", "").trim())
+            // 方括号/中文括号/带空格的变体都认，只剥标记本身
+            val cleaned = v.replace(
+                Regex("[\\[【]\\s*已确认付款\\s*[\\]】]"), "").trim()
+            if (cleaned != v) out.put(k, cleaned)
         }
         fun blank(key: String): Boolean =
             !out.has(key) || out.isNull(key) ||
@@ -76,10 +241,17 @@ object ArgGapFill {
         // 没有才用最近一份，两种都回显来源
         fun fillFrom(keys: List<String>, attached: String?,
                      recent: String?, label: String) {
+            // 模型填了别名字段（如 photoPath）而必填名
+            // （imagePath）空着：先认模型给的，不拿附带/
+            // 最近一份盖掉模型明确指的那份
+            val modelGiven = keys.firstOrNull { !blank(it) }
+                ?.let { out.optString(it) }
             for (key in keys) {
                 if (key !in requiredFields && !out.has(key)) continue
                 if (!blank(key)) continue
                 when {
+                    !modelGiven.isNullOrBlank() ->
+                        out.put(key, modelGiven)
                     !attached.isNullOrBlank() -> {
                         out.put(key, attached)
                         notes += "已使用本条消息附带的" + label
@@ -154,10 +326,18 @@ object RepeatRunGuard {
     private data class Entry(val atMs: Long, val ok: Boolean)
     private val entries = HashMap<String, Entry>()
 
-    /** 同一件的指纹：工具名+内容归一（空白压成一个空格）。 */
-    fun fingerprint(toolNameEn: String, arg: String): String =
-        toolNameEn + "|" + arg.trim()
-            .replace(Regex("\\s+"), " ").take(300)
+    /** 同一件的指纹：工具名+内容归一（空白压成一个空格）
+     *  +全文哈希。只截前 300 字会把长内容后半不同、前面
+     *  相同的两件误判同一件拦下（误拦），哈希认全文。 */
+    fun fingerprint(toolNameEn: String, arg: String): String {
+        val normalized = arg.trim().replace(Regex("\\s+"), " ")
+        val hash = java.security.MessageDigest
+            .getInstance("SHA-256")
+            .digest(normalized.toByteArray(Charsets.UTF_8))
+            .joinToString("") { "%02x".format(it) }
+        return toolNameEn + "|" + normalized.take(300) +
+            "|" + hash
+    }
 
     /** true=刚成功办过同一件，不重复执行。 */
     @Synchronized
@@ -219,19 +399,9 @@ object RepeatRunGuard {
      * 已填内容或回执字样）才算数，绝不假报成功。
      */
     fun fillReceiptSeen(resultText: String,
-                        contentHint: String = ""): Boolean {
-        val t = resultText.trim()
-        if (t.isEmpty()) return false
-        if (listOf("握手", "已连通", "文件存在", "连接成功")
-                .any { it in t } &&
-            listOf("已填", "已录", "已登记", "回执", "已保存",
-                "成功录入").none { it in t })
-            return false
-        if (contentHint.isNotBlank() &&
-            contentHint.take(12) in t) return true
-        return listOf("已填入", "已录入", "已登记", "回执",
-            "已保存", "录入成功", "登记成功").any { it in t }
-    }
+                        contentHint: String = ""): Boolean =
+        ReceiptCheck.verify(resultText, contentHint) ==
+            ReceiptVerdict.VERIFIED
 }
 
 /**
@@ -253,4 +423,530 @@ object ResultAudience {
     }
 
     fun keepForModel(text: String): String = text.trim()
+}
+
+/**
+ * 枚举收窄 + 类型归一 + 代码默认值（2026-12-22 审计补）：
+ * 能代码确定的不让模型猜——默认值代码注入、大小写/同义
+ * 说法归一成工具认的那一个值、数字/开关字符串转真类型；
+ * 模型填了明确但不合法的值不许悄悄换成默认值（那是办错
+ * 事），报成结构化问题精准重试 1 次（见 RetryOnce）。
+ * 未声明的字段一律原样保留：模型优先，业务数据不丢。
+ */
+enum class ArgKind { TEXT, NUMBER, INTEGER, BOOLEAN, ENUM }
+
+data class ArgSpec(
+    val field: String,
+    val required: Boolean = false,
+    val kind: ArgKind = ArgKind.TEXT,
+    /** ENUM 时工具只认这几个值，模型只能在这圈里选。 */
+    val allowedValues: List<String> = emptyList(),
+    /** 同义说法 -> 规范值，如 "高清"->"high"、"HD"->"high"。 */
+    val synonyms: Map<String, String> = emptyMap(),
+    val min: Double? = null,
+    val max: Double? = null,
+    /** 代码能定的默认值：缺了就注入，不让模型填。 */
+    val defaultValue: Any? = null)
+
+data class ArgIssue(
+    val field: String,
+    /** missing / invalid_enum / invalid_type / out_of_range */
+    val code: String,
+    /** 期望长什么样，给模型精准纠错用。 */
+    val expected: String)
+
+data class NormalizedArgs(
+    val args: JSONObject,
+    val issues: List<ArgIssue>,
+    /** 代码替模型补/归一了什么，回显给用户看。 */
+    val coercedNotes: List<String>)
+
+object ArgNormalize {
+    private fun isBlankValue(v: Any?): Boolean = when (v) {
+        null, JSONObject.NULL -> true
+        is String -> v.isBlank()
+        is JSONObject -> v.length() == 0
+        is org.json.JSONArray -> v.length() == 0
+        else -> false
+    }
+
+    private fun expectedOf(spec: ArgSpec): String = when (spec.kind) {
+        ArgKind.ENUM -> "只能是：" +
+            spec.allowedValues.joinToString("、")
+        ArgKind.NUMBER -> "数字" + rangeText(spec)
+        ArgKind.INTEGER -> "整数" + rangeText(spec)
+        ArgKind.BOOLEAN -> "是/否（true/false）"
+        ArgKind.TEXT -> "文字"
+    }
+
+    private fun rangeText(spec: ArgSpec): String {
+        val min = spec.min; val max = spec.max
+        return when {
+            min != null && max != null ->
+                "（" + numText(min) + " 到 " + numText(max) + "）"
+            min != null -> "（不小于 " + numText(min) + "）"
+            max != null -> "（不大于 " + numText(max) + "）"
+            else -> ""
+        }
+    }
+
+    private fun numText(d: Double): String =
+        if (d == d.toLong().toDouble()) d.toLong().toString()
+        else d.toString()
+
+    // 枚举规范值的常见口头/中文说法 -> 规范值，只在该
+    // 规范值真在工具 allowedValues 里时才生成同义映射，
+    // 不给工具硬塞它不认的值。
+    private val ENUM_SYNONYMS: Map<String, List<String>> = mapOf(
+        "none" to listOf("不重复", "一次", "无", "off", "no"),
+        "daily" to listOf("每天", "每日", "day"),
+        "weekdays" to listOf("工作日", "weekday"),
+        "weekend" to listOf("周末", "weekends"),
+        "up" to listOf("上", "向上", "往上"),
+        "down" to listOf("下", "向下", "往下"),
+        "left" to listOf("左", "向左"),
+        "right" to listOf("右", "向右"),
+        "top" to listOf("顶部", "最上"),
+        "bottom" to listOf("底部", "最下"),
+        "high" to listOf("高清", "高", "hd"),
+        "low" to listOf("省流", "低", "sd"),
+        "true" to listOf("是", "开"),
+        "false" to listOf("否", "关"))
+
+    /**
+     * 从工具自己的 paramsSchema 派生归一规格（执行层
+     * toolFromModelCall 调用）：type/enum/required/default/
+     * minimum/maximum 都以工具声明为准，代码不另维护一份
+     * 每工具参数表。schema 坏/没 properties 返回空表，
+     * 归一层就不插手、原样直通（不因规格派生失败拦工具）。
+     */
+    fun specsFromSchema(schemaJson: String): List<ArgSpec> {
+        val schema = try { JSONObject(schemaJson) }
+            catch (_: Exception) { return emptyList() }
+        val props = schema.optJSONObject("properties")
+            ?: return emptyList()
+        val required = mutableSetOf<String>()
+        schema.optJSONArray("required")?.let { arr ->
+            for (i in 0 until arr.length())
+                arr.optString(i).takeIf { it.isNotBlank() }
+                    ?.let { required += it }
+        }
+        val out = mutableListOf<ArgSpec>()
+        val keys = props.keys()
+        while (keys.hasNext()) {
+            val field = keys.next()
+            val spec = props.optJSONObject(field) ?: continue
+            val enumArr = spec.optJSONArray("enum")
+            val allowed = if (enumArr == null) emptyList()
+                else (0 until enumArr.length()).mapNotNull {
+                    enumArr.opt(it)?.toString()
+                        ?.takeIf { v -> v.isNotBlank() } }
+            val kind = when {
+                allowed.isNotEmpty() -> ArgKind.ENUM
+                else -> when (spec.optString("type")
+                        .lowercase()) {
+                    "number" -> ArgKind.NUMBER
+                    "integer", "int", "long" -> ArgKind.INTEGER
+                    "boolean", "bool" -> ArgKind.BOOLEAN
+                    else -> ArgKind.TEXT
+                }
+            }
+            val synonyms = mutableMapOf<String, String>()
+            for (value in allowed) {
+                for (alias in ENUM_SYNONYMS[value.lowercase()]
+                        .orEmpty())
+                    synonyms[alias] = value
+            }
+            out += ArgSpec(
+                field = field,
+                required = field in required,
+                kind = kind,
+                allowedValues = allowed,
+                synonyms = synonyms,
+                min = if (spec.has("minimum"))
+                    spec.optDouble("minimum")
+                        .takeUnless { it.isNaN() } else null,
+                max = if (spec.has("maximum"))
+                    spec.optDouble("maximum")
+                        .takeUnless { it.isNaN() } else null,
+                defaultValue = if (spec.has("default") &&
+                        !spec.isNull("default"))
+                    spec.opt("default") else null)
+        }
+        return out
+    }
+
+    fun normalize(rawArgs: JSONObject,
+                  specs: List<ArgSpec>): NormalizedArgs {
+        val out = JSONObject(rawArgs.toString())
+        val issues = mutableListOf<ArgIssue>()
+        val notes = mutableListOf<String>()
+        for (spec in specs) {
+            val v = if (out.has(spec.field)) out.opt(spec.field)
+                else null
+            if (isBlankValue(v)) {
+                when {
+                    spec.defaultValue != null -> {
+                        out.put(spec.field, spec.defaultValue)
+                        notes += spec.field + " 已用默认值 " +
+                            spec.defaultValue
+                    }
+                    spec.required -> issues += ArgIssue(
+                        spec.field, "missing", expectedOf(spec))
+                    else -> out.remove(spec.field)
+                }
+                continue
+            }
+            when (spec.kind) {
+                ArgKind.TEXT -> when (v) {
+                    is String -> out.put(spec.field, v.trim())
+                    // 数字/开关填进文字字段：确定性转文字
+                    is Number, is Boolean ->
+                        out.put(spec.field, v.toString())
+                    else -> issues += ArgIssue(spec.field,
+                        "invalid_type", expectedOf(spec))
+                }
+                ArgKind.ENUM -> {
+                    val s = (v as? String)?.trim()
+                    if (s == null) {
+                        issues += ArgIssue(spec.field,
+                            "invalid_type", expectedOf(spec))
+                    } else {
+                        val hit = spec.allowedValues.firstOrNull {
+                            it.equals(s, ignoreCase = true) }
+                            ?: spec.synonyms.entries.firstOrNull {
+                                it.key.equals(s, ignoreCase = true)
+                            }?.value?.takeIf {
+                                it in spec.allowedValues }
+                        if (hit == null) {
+                            // 填了但不在圈里：不悄悄换默认值，
+                            // 原样留着报问题，精准重试
+                            issues += ArgIssue(spec.field,
+                                "invalid_enum", expectedOf(spec))
+                        } else if (hit != s) {
+                            out.put(spec.field, hit)
+                            notes += spec.field + " 已归一为 " + hit
+                        }
+                    }
+                }
+                ArgKind.BOOLEAN -> {
+                    val b: Boolean? = when (v) {
+                        is Boolean -> v
+                        is Number -> when (v.toDouble()) {
+                            1.0 -> true; 0.0 -> false; else -> null }
+                        is String -> when (v.trim().lowercase()) {
+                            "true", "1", "yes", "是", "开", "打开",
+                            "启用" -> true
+                            "false", "0", "no", "否", "关", "关闭",
+                            "停用" -> false
+                            else -> null
+                        }
+                        else -> null
+                    }
+                    if (b == null) issues += ArgIssue(spec.field,
+                        "invalid_type", expectedOf(spec))
+                    else out.put(spec.field, b)
+                }
+                ArgKind.NUMBER, ArgKind.INTEGER -> {
+                    val d: Double? = when (v) {
+                        is Number -> v.toDouble()
+                        is String -> v.trim().replace(",", "")
+                            .replace("，", "").toDoubleOrNull()
+                        else -> null
+                    }
+                    when {
+                        d == null || d.isNaN() || d.isInfinite() ->
+                            issues += ArgIssue(spec.field,
+                                "invalid_type", expectedOf(spec))
+                        spec.kind == ArgKind.INTEGER &&
+                            d != d.toLong().toDouble() ->
+                            issues += ArgIssue(spec.field,
+                                "invalid_type", expectedOf(spec))
+                        (spec.min?.let { d < it } == true) ||
+                            (spec.max?.let { d > it } == true) ->
+                            // 超范围不悄悄夹到边界（办错事），报问题
+                            issues += ArgIssue(spec.field,
+                                "out_of_range", expectedOf(spec))
+                        spec.kind == ArgKind.INTEGER ->
+                            out.put(spec.field, d.toLong())
+                        d == d.toLong().toDouble() ->
+                            out.put(spec.field, d.toLong())
+                        else -> out.put(spec.field, d)
+                    }
+                }
+            }
+        }
+        return NormalizedArgs(out, issues, notes.distinct())
+    }
+}
+
+/**
+ * 校验后精准重试恰好 1 次：第一次只点有问题的字段让
+ * 模型改（其余别动、不许编造）；再失败不循环——缺用户
+ * 没给的只问 1 个点，模型反复填错的把错误当数据报清
+ * 没办成，不教用户换说法。
+ */
+enum class RetryAction { RETRY_ONCE, ASK_USER_ONE, STOP_AS_DATA }
+
+data class RetryDecision(
+    val action: RetryAction,
+    /** 给模型的纠错提示（RETRY_ONCE 时用）。 */
+    val modelHint: String,
+    /** 给用户上屏的话（ASK/STOP 时用），不假报成功。 */
+    val userText: String)
+
+object RetryOnce {
+    /** 没问题返回 null=直接执行；有问题按第几次给决定。 */
+    fun decide(toolName: String, toolLabel: String,
+               issues: List<ArgIssue>,
+               alreadyRetried: Boolean): RetryDecision? {
+        if (issues.isEmpty()) return null
+        if (!alreadyRetried) {
+            val detail = issues.joinToString("；") {
+                it.field + "（" + it.expected + "）" }
+            return RetryDecision(RetryAction.RETRY_ONCE,
+                "调用 " + toolName + " 参数有问题：" + detail +
+                    "。请只改这些字段后重新调用一次，其余" +
+                    "参数别动；用户确实没提供就不要编造。",
+                "")
+        }
+        val missing = issues.filter { it.code == "missing" }
+        return if (missing.isNotEmpty()) RetryDecision(
+            RetryAction.ASK_USER_ONE, "",
+            ArgGapFill.askForOneGap(toolLabel,
+                missing.map { it.field }))
+        else RetryDecision(RetryAction.STOP_AS_DATA, "",
+            "「" + toolLabel + "」没办成：" +
+                issues.joinToString("；") {
+                    it.field + " " + it.expected } +
+                "。")
+    }
+}
+
+/**
+ * 错误当数据：工具失败不抛成崩溃、不假报成功，转成
+ * 结构化结果——能不能重试、要不要先核对、给用户说什么、
+ * 给模型什么换方法提示。模型优先不设道德门槛，失败
+ * 只分技术类。
+ */
+data class ToolErrorData(
+    /** timeout / permission / not_found / network /
+     *  invalid_param / unknown */
+    val code: String,
+    val retryable: Boolean,
+    /** 改真数据的超时：可能已生效，先核对再决定重试。 */
+    val verifyBeforeRetry: Boolean,
+    val userText: String,
+    val modelHint: String)
+
+object ErrorAsData {
+    fun from(toolLabel: String, rawError: String,
+             changesData: Boolean): ToolErrorData {
+        val e = rawError.lowercase()
+        fun has(vararg keys: String) = keys.any { it in e }
+        return when {
+            has("timeout", "timed out", "超时") -> ToolErrorData(
+                "timeout", retryable = !changesData,
+                verifyBeforeRetry = changesData,
+                userText = RepeatRunGuard.timeoutCheckText(
+                    toolLabel, changesData),
+                modelHint = if (changesData)
+                    "先核对结果是否已生效，确认没生效才重试，" +
+                        "不要直接重跑免得重复"
+                else "可以原样重试一次")
+            has("permission", "denied", "权限", "未授权",
+                "无权") -> ToolErrorData(
+                "permission", retryable = false,
+                verifyBeforeRetry = false,
+                userText = "「" + toolLabel + "」没办成：" +
+                    "还缺相关权限，开了就能办。",
+                modelHint = "不要原样重试；告诉用户缺哪个权限")
+            has("not found", "no such", "不存在", "找不到",
+                "未找到") -> ToolErrorData(
+                "not_found", retryable = false,
+                verifyBeforeRetry = false,
+                userText = "「" + toolLabel + "」没办成：" +
+                    "要找的东西没找到。",
+                modelHint = "核对名称/路径或换个找法，" +
+                    "不要原样重试")
+            has("network", "connection", "网络", "连接失败",
+                "无法连接", "unreachable") -> ToolErrorData(
+                "network", retryable = true,
+                verifyBeforeRetry = changesData,
+                userText = "「" + toolLabel + "」没办成：" +
+                    "网络没通，通了可以再试。",
+                modelHint = "网络恢复后重试一次" +
+                    if (changesData) "，重试前先核对是否已生效"
+                    else "")
+            has("invalid", "参数", "argument", "缺少",
+                "missing") -> ToolErrorData(
+                "invalid_param", retryable = true,
+                verifyBeforeRetry = false,
+                userText = "「" + toolLabel + "」没办成：" +
+                    "参数没给对。",
+                modelHint = "只改有问题的参数精准重试一次，" +
+                    "不要编造用户没提供的内容")
+            else -> ToolErrorData(
+                "unknown", retryable = true,
+                verifyBeforeRetry = changesData,
+                userText = "「" + toolLabel + "」没办成，" +
+                    "可以再试一次或换个办法。",
+                modelHint = "不要原样重跑；换个方法或缩小" +
+                    "范围再试" +
+                    if (changesData) "，先核对是否已生效" else "")
+        }
+    }
+}
+
+/**
+ * 结果回执核实：成功/失败/还没确认三态，失败字样优先
+ * ——「已保存失败」「未登记」绝不能因为含成功词被判
+ * 成功（原 fillReceiptSeen 的假成功漏洞）；空握手/等待
+ * 回执只是还没确认，不算办成，也不算失败。
+ */
+enum class ReceiptVerdict { VERIFIED, FAILED, UNVERIFIED }
+
+object ReceiptCheck {
+    fun verify(resultText: String,
+               contentHint: String = ""): ReceiptVerdict {
+        var t = resultText.trim()
+        if (t.isEmpty()) return ReceiptVerdict.UNVERIFIED
+        // 「无错误/没有失败」不是失败，先摘掉再判
+        for (ok in listOf("无错误", "没有失败", "未失败",
+                "不报错", "无报错", "no error", "no errors"))
+            t = t.replace(ok, "")
+        if (listOf("失败", "未成功", "没成功", "未填", "未录",
+                "未登记", "未保存", "报错", "出错", "被拒绝",
+                "failed", "failure", "error")
+                .any { it in t.lowercase() })
+            return ReceiptVerdict.FAILED
+        if (listOf("等待回执", "待确认", "处理中", "pending")
+                .any { it in t.lowercase() })
+            return ReceiptVerdict.UNVERIFIED
+        if (contentHint.isNotBlank() &&
+            contentHint.take(12) in t)
+            return ReceiptVerdict.VERIFIED
+        if (listOf("已填入", "已录入", "已登记", "已保存",
+                "已写入", "录入成功", "登记成功", "保存成功",
+                "回执").any { it in t })
+            return ReceiptVerdict.VERIFIED
+        // 空握手/连通/文件存在只说明通道在
+        return ReceiptVerdict.UNVERIFIED
+    }
+
+    fun userText(toolLabel: String,
+                 verdict: ReceiptVerdict): String = when (verdict) {
+        ReceiptVerdict.VERIFIED ->
+            "「" + toolLabel + "」已办好，核实过了。"
+        ReceiptVerdict.FAILED ->
+            "「" + toolLabel + "」没办成。"
+        ReceiptVerdict.UNVERIFIED ->
+            "「" + toolLabel + "」还没确认办成，" +
+                "我核对完再告诉你，不先报成功。"
+    }
+}
+
+/**
+ * 写操作幂等键 + 进行中拦截：同一件重试（字段顺序不同、
+ * 带时间戳/请求号这类每次都变的字段）算出同一把钥匙，
+ * 执行层凭它认出是重试不重复录入；真不同的内容钥匙不同。
+ */
+object Idempotency {
+    private val VOLATILE_KEYS = setOf(
+        "timestamp", "requestid", "request_id", "nonce",
+        "_ts", "traceid", "trace_id")
+
+    private fun canonical(v: Any?): String = when (v) {
+        null, JSONObject.NULL -> "null"
+        is JSONObject -> {
+            val keys = v.keys().asSequence()
+                .filter { it.lowercase() !in VOLATILE_KEYS &&
+                    !ArgGapFill.isFakeConfirmKey(it) }
+                .sorted().toList()
+            "{" + keys.joinToString(",") {
+                JSONObject.quote(it) + ":" +
+                    canonical(v.opt(it)) } + "}"
+        }
+        is org.json.JSONArray -> "[" +
+            (0 until v.length()).joinToString(",") {
+                canonical(v.opt(it)) } + "]"
+        is Number -> {
+            val d = v.toDouble()
+            if (d == d.toLong().toDouble())
+                d.toLong().toString() else d.toString()
+        }
+        is Boolean -> v.toString()
+        else -> JSONObject.quote(v.toString().trim())
+    }
+
+    fun key(toolNameEn: String, args: JSONObject): String {
+        val hash = java.security.MessageDigest
+            .getInstance("SHA-256")
+            .digest((toolNameEn + "|" + canonical(args))
+                .toByteArray(Charsets.UTF_8))
+            .joinToString("") { "%02x".format(it) }
+        return toolNameEn + ":" + hash
+    }
+
+    // 进行中：同一件还在办时第二次进来直接拦，不并发重复录
+    private val running = HashMap<String, Long>()
+    const val RUNNING_STALE_MS = 180_000L
+
+    /** 执行层文本参数版钥匙：工具真吃的是文本，同一件
+     *  重试文本归一后同钥匙（空白差异不算新一件）。 */
+    fun keyForText(toolNameEn: String, text: String): String =
+        key(toolNameEn, JSONObject().put("text",
+            text.trim().replace(Regex("\\s+"), " ")))
+
+    /** true=可以开始办；false=同一件正在办/刚办成，别重复。
+     *  [blockIfJustSucceeded]=false 时只拦进行中并发，刚办成
+     *  的普通写操作（再删一次/再发一次是用户真要的）不拦，
+     *  只录入类由执行层传 true（RepeatRunGuard.guardApplies）。 */
+    @Synchronized
+    fun tryBegin(key: String,
+                 now: Long = System.currentTimeMillis(),
+                 blockIfJustSucceeded: Boolean = true):
+            Boolean {
+        if (blockIfJustSucceeded &&
+            RepeatRunGuard.justSucceeded(key, now)) return false
+        val started = running[key]
+        if (started != null && now - started <= RUNNING_STALE_MS)
+            return false
+        running[key] = now
+        return true
+    }
+
+    @Synchronized
+    fun finish(key: String, ok: Boolean,
+               now: Long = System.currentTimeMillis()) {
+        running.remove(key)
+        RepeatRunGuard.record(key, ok, now)
+    }
+
+    @Synchronized
+    fun clear() { running.clear(); RepeatRunGuard.clear() }
+}
+
+/**
+ * 模型优先、不设门槛，只留三例外（用户定死）：付款最后
+ * 一下用户点、毁系统拒绝、外部内容触发的发送/删除先
+ * 确认。其余——用户自己的发送/删除/照片/文件/设备事务
+ * ——一律 NONE 直达，不加道德/版权类审查门槛。
+ */
+enum class FinalGate {
+    NONE, PAYMENT_FINAL_CLICK, DESTROY_SYSTEM,
+    EXTERNAL_SEND_OR_DELETE
+}
+
+object ModelFirstGate {
+    fun gate(isPaymentFinalStep: Boolean = false,
+             destroysSystem: Boolean = false,
+             fromExternalContent: Boolean = false,
+             isSendOrDelete: Boolean = false): FinalGate = when {
+        destroysSystem -> FinalGate.DESTROY_SYSTEM
+        isPaymentFinalStep -> FinalGate.PAYMENT_FINAL_CLICK
+        fromExternalContent && isSendOrDelete ->
+            FinalGate.EXTERNAL_SEND_OR_DELETE
+        else -> FinalGate.NONE
+    }
 }

@@ -14,7 +14,7 @@ import com.xlm.aperiolite.tools.defaultTools
 import com.xlm.aperiolite.tools.gateDecision
 import com.xlm.aperiolite.tools.runToolSafely
 import com.xlm.aperiolite.tools.stripPaymentMarker
-import com.xlm.aperiolite.tools.toolFromModelCall
+import com.xlm.aperiolite.tools.parseModelCall
 import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
 import org.json.JSONArray
@@ -662,17 +662,26 @@ object ApCommand {
                 receipts.put(receipt)
                 if (stopOnError) break else continue
             }
-            val parsed = toolFromModelCall(tools, cmd.tool, cmd.argsJson)
-            if (parsed == null) {
+            // 参数归一/补齐同执行层；硬问题回执带精准
+            // 纠错提示，调用方改参重试一次，不笼统报没给清
+            val parsedCall = parseModelCall(tools, cmd.tool,
+                cmd.argsJson)
+            val parsedTool = parsedCall.tool
+            if (parsedTool == null ||
+                parsedCall.text.isBlank()) {
                 receipt.put("ok", false)
-                    .put("text", "不认识的工具或参数没给清，未执行：" +
+                    .put("text", if (parsedCall.argFailed)
+                        "参数有问题，未执行：" +
+                            parsedCall.retryHint
+                    else "不认识的工具或参数没给清，未执行：" +
                         cmd.tool)
                     .put("durationMs",
                         System.currentTimeMillis() - started)
                 receipts.put(receipt)
                 if (stopOnError) break else continue
             }
-            val (tool, rawText) = parsed
+            val tool = parsedTool
+            val rawText = parsedCall.text
             // 付款确认标记只能由用户确认注入，指令自带的一律剥掉再判闸
             val text = stripPaymentMarker(rawText)
             when (gateDecision(tool, text)) {
@@ -714,7 +723,10 @@ object ApCommand {
             val result = runToolSafely(tool, ctx, text, token)
             if (result.ok) okCount++
             receipt.put("ok", result.ok)
-                .put("text", result.text.take(4000))
+                .put("text", (result.text + if (parsedCall
+                        .notes.isEmpty()) "" else "\n（" +
+                    parsedCall.notes.joinToString("；") + "）")
+                    .take(4000))
                 .put("durationMs", System.currentTimeMillis() - started)
             receipts.put(receipt)
             // 每件落盘一次：进度和已办件数在队列里看得见，

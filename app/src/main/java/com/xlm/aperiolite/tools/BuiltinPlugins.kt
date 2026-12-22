@@ -57,7 +57,7 @@ private val QUESTION_BLOCKED_TOOLS = setOf(
     "navigate", "share_text", "delete_files", "move_file",
     "copy_file", "write_file", "make_directory", "habit_check",
     "generate_image", "generate_video", "terminal", "root_cmd",
-    "shizuku_cmd", "dnd_bluetooth", "screen_brightness",
+    "shizuku_cmd", "dnd_bluetooth", "screen_brightness", "wifi_switch",
     "pomodoro_timer", "clipboard_write", "make_doc",
     "add_calendar", "make_qr", "random_password",
     "image_compress", "image_convert", "file_zip", "file_unzip",
@@ -329,13 +329,28 @@ private class SimpleTool(
                     "今天有什么新闻", "有什么新闻", "看看新闻")
             "flashlight" -> Regex(
                 "^(开灯|关灯|打开灯|关掉灯|把灯打开|把灯关掉|" +
-                    "打开手电筒|关闭手电筒|开手电筒|关手电筒)" +
+                    "打开手电筒|关闭手电筒|开手电筒|关手电筒|" +
+                    "把手电筒(打开|关掉|关闭)|手电筒(打开|关掉|关闭)|" +
+                    "(打开|开|关)一下手电筒|打开闪光灯|关闭闪光灯)" +
                     "(吧|一下)?[。！!]?$").matches(head)
             "volume" -> Regex(
-                "^(音量|声音)(调大|调小|大一点|小一点|大点|小点|" +
+                "^(把)?(音量|声音)(调大|调小|大一点|小一点|大点|小点|" +
                     "调到\\d{1,3}|最大|最小)(吧|一下)?[。！!]?$")
                 .matches(head) || head in listOf(
                     "音量调大", "音量调小", "声音大一点", "声音小一点")
+            "wifi_switch" -> Regex(
+                "^(打开|关闭|开|关)(一下)?(WiFi|wifi|WIFI|无线网|无线网络)" +
+                    "(吧|一下)?[。！!]?$").matches(head) ||
+                Regex("^把(WiFi|wifi|无线网)(打开|关掉|关闭)(吧|一下)?[。！!]?$")
+                    .matches(head)
+            "dnd_bluetooth" -> Regex(
+                "^(打开|关闭|开|关)(一下)?(蓝牙|勿扰|勿扰模式)" +
+                    "(吧|一下)?[。！!]?$").matches(head) ||
+                Regex("^把(蓝牙|勿扰)(打开|关掉|关闭)(吧|一下)?[。！!]?$")
+                    .matches(head)
+            "screen_brightness" -> Regex(
+                "^(把)?(屏幕)?亮度(调大|调小|调到\\d{1,3}|大一点|小一点)" +
+                    "(吧|一下)?[。！!]?$").matches(head)
             "screenshot_save" -> Regex(
                 "^(截个屏|截一下屏|截屏|截图|截个图|截屏保存|" +
                     "截图保存|保存截屏)(吧|一下)?[。！!]?$")
@@ -1324,6 +1339,40 @@ object BuiltinPlugins {
                             "粘贴看看，不对再复制一次")
                 })),
             pack("devicectl", "设备控制", listOf(
+                SimpleTool("WiFi开关", "wifi_switch",
+                    "开关WiFi（新系统弹系统面板手动拨，不找应用）",
+                    listOf("打开WiFi", "关闭WiFi", "打开wifi", "关闭wifi",
+                        "开WiFi", "关WiFi", "打开无线网", "关闭无线网"))
+                action@{ ctx, t ->
+                    val wm = ctx.applicationContext.getSystemService(
+                        Context.WIFI_SERVICE)
+                        as? android.net.wifi.WifiManager
+                    val wantOn = "关" !in t
+                    if (wm != null && wm.isWifiEnabled == wantOn)
+                        return@action ToolResult(true,
+                            if (wantOn) "WiFi本来就开着" else "WiFi本来就关着")
+                    // Android 10+ 不许应用直接开关 WiFi，弹系统面板
+                    try {
+                        ctx.startActivity(Intent(
+                            android.provider.Settings.Panel.ACTION_WIFI)
+                            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+                        ToolResult(false, "WiFi还没" +
+                            (if (wantOn) "打开" else "关闭") +
+                            "：新系统不让应用直接开关，已弹出WiFi面板，" +
+                            "手动拨一下，未完成")
+                    } catch (_: Exception) {
+                        try {
+                            ctx.startActivity(Intent(
+                                android.provider.Settings.ACTION_WIFI_SETTINGS)
+                                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+                            ToolResult(false, "WiFi还没" +
+                                (if (wantOn) "打开" else "关闭") +
+                                "：已打开WiFi设置，手动拨一下，未完成")
+                        } catch (_: Exception) {
+                            ToolResult(false, "WiFi面板打不开，未执行")
+                        }
+                    }
+                },
                 SimpleTool("手电筒", "flashlight", "开关手电筒",
                     listOf("打开手电筒", "关闭手电筒", "开手电筒", "关手电筒",
                         "开灯", "关灯")) action@{ ctx, t ->
@@ -3757,9 +3806,20 @@ object BuiltinPlugins {
                 SimpleTool("屏幕亮度", "screen_brightness", "调屏幕亮度百分比",
                     listOf("屏幕亮度", "亮度调到")) action@{ ctx, t ->
                     val pct = Regex("(\\d{1,3})").find(t)?.groupValues?.get(1)
-                        ?.toIntOrNull()
-                        ?: return@action ToolResult(false,
-                            "说清亮度，如「亮度调到50」")
+                        ?.toIntOrNull() ?: run {
+                            val cur = runCatching {
+                                android.provider.Settings.System.getInt(
+                                    ctx.contentResolver,
+                                    android.provider.Settings.System
+                                        .SCREEN_BRIGHTNESS) * 100 / 255
+                            }.getOrDefault(50)
+                            when {
+                                "调大" in t || "大一点" in t -> cur + 20
+                                "调小" in t || "小一点" in t -> cur - 20
+                                else -> return@action ToolResult(false,
+                                    "说清亮度，如「亮度调到50」")
+                            }
+                        }
                     if (!android.provider.Settings.System.canWrite(ctx)) {
                         try {
                             ctx.startActivity(Intent(
@@ -3842,7 +3902,8 @@ object BuiltinPlugins {
                                     ToolResult(false, "授权页打不开，未执行")
                                 }
                             } else try {
-                                val on = "打开" in t
+                                val on = "打开" in t ||
+                                    t.trim().startsWith("开")
                                 nm.setInterruptionFilter(if (on)
                                     android.app.NotificationManager
                                         .INTERRUPTION_FILTER_PRIORITY
@@ -3868,7 +3929,8 @@ object BuiltinPlugins {
                                 ToolResult(false, "勿扰没开关成功，未执行")
                             }
                         }
-                        "打开蓝牙" in t && "设置" !in t -> try {
+                        "蓝牙" in t && "设置" !in t &&
+                            ("打开" in t || t.trim().startsWith("开")) -> try {
                             val adapter = (ctx.getSystemService(
                                 Context.BLUETOOTH_SERVICE)
                                 as? android.bluetooth.BluetoothManager)?.adapter

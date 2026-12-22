@@ -160,8 +160,10 @@ class Batch1GuardTest {
     @Test fun modelCapsLabels() {
         assertEquals(0, ModelCapabilities(
             tools = ModelCapabilities.NO).effectiveMaxTools())
-        assertEquals(12, ModelCapabilities(
+        assertEquals(16, ModelCapabilities(
             tools = ModelCapabilities.YES).effectiveMaxTools())
+        assertEquals(12, ModelCapabilities(
+            tools = ModelCapabilities.UNKNOWN).effectiveMaxTools())
         assertEquals(6, ModelCapabilities(
             tools = ModelCapabilities.PARTIAL).effectiveMaxTools())
         assertEquals(5, ModelCapabilities(

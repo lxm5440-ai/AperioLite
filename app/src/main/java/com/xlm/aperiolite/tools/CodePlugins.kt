@@ -972,9 +972,11 @@ object CodePluginStore {
             if (isZipMagic(bytes)) {
                 parseZip(fileName, bytes)
             } else {
-                val text = strictUtf8(bytes)
+                // BOM 头剥掉再认：带 BOM 的脚本代码头 @name/
+                // @permissions 原先认不出，敏感声明会被误判没声明
+                val text = strictUtf8(bytes)?.trimStart('\uFEFF')
                     ?: return null to "文件不是插件包也不是文本代码，未添加"
-                val head = text.trimStart('\uFEFF', ' ', '\t', '\r', '\n')
+                val head = text.trimStart(' ', '\t', '\r', '\n')
                 when {
                     head.startsWith("[") ->
                         null to "这是多个插件的合集文件，请用批量导入，未添加"
@@ -1193,10 +1195,21 @@ object CodePluginStore {
                 "\n" + p.code
         } else {
             val undeclared = detected.filter { it !in declared }
-            if (undeclared.isNotEmpty())
+            val sensitiveUndeclared = undeclared.filter {
+                it in SENSITIVE_PERMISSIONS }
+            if (sensitiveUndeclared.isNotEmpty())
                 return null to "代码用了没声明的权限：" +
-                    undeclared.joinToString("、") { permissionLabel(it) } +
+                    sensitiveUndeclared.joinToString("、") {
+                        permissionLabel(it) } +
                     "，在代码头 @permissions 里补上再导入，未添加"
+            // 只漏声明日志/时间这类低风险：自动补进代码头放行，
+            // 不为 log/now 拒收整个插件（敏感调用仍拦，见上）
+            if (undeclared.isNotEmpty()) {
+                val merged = sortPermissions(declared + detected)
+                code = Regex("""(?m)^(\s*//\s*@permissions\s+).+$""")
+                    .replaceFirst(code,
+                        "$1" + merged.joinToString(", "))
+            }
         }
         val normalized = p.copy(
             code = code,
@@ -1241,11 +1254,23 @@ object CodePluginStore {
                 e = zip.nextEntry
             }
         }
-        val manifestBytes = entries["manifest.json"]
-            ?: return null to "插件包里没有 manifest.json 清单，未添加"
+        // 下载解压常多套一层文件夹（oral/manifest.json）：
+        // 根目录没有清单、且全包只有一个清单时按它所在
+        // 文件夹为根认包，不让用户自己重新打包
+        val manifestKey = when {
+            entries.containsKey("manifest.json") -> "manifest.json"
+            else -> entries.keys.filter {
+                it.endsWith("/manifest.json") }
+                .singleOrNull()
+                ?: return null to
+                    "插件包里没有 manifest.json 清单，未添加"
+        }
+        val rootPrefix = manifestKey.removeSuffix("manifest.json")
+        val manifestBytes = entries.getValue(manifestKey)
         if (manifestBytes.size > 64 * 1024)
             return null to "插件包清单 manifest.json 太大，未添加"
         val manifestText = strictUtf8(manifestBytes)
+            ?.trimStart('\uFEFF')
             ?: return null to "插件包清单不是 UTF-8 文本，未添加"
         val m = JSONObject(manifestText)
         val mainPath = m.optString("main").trim().ifEmpty { "main.js" }
@@ -1254,9 +1279,10 @@ object CodePluginStore {
             !(mainPath.endsWith(".js") || mainPath.endsWith(".mjs")))
             return null to "插件包清单指向的入口 " + mainPath.take(60) +
                 " 不对（应是包内 .js 文件），未添加"
-        val mainBytes = entries[mainPath]
+        val mainBytes = entries[rootPrefix + mainPath]
+            ?: entries[mainPath]
             ?: return null to "插件包清单指向的入口 " + mainPath + " 不在包里，未添加"
-        var code = strictUtf8(mainBytes)
+        var code = strictUtf8(mainBytes)?.trimStart('\uFEFF')
             ?: return null to "插件包入口代码不是 UTF-8 文本，未添加"
         // 旧版高级包兼容（自补）：清单带 subpackages 子包时，把子包
         // 代码拼进来并补一个统一入口，子包导出的函数按名字分发；
@@ -1267,10 +1293,20 @@ object CodePluginStore {
             for (i in 0 until subs.length()) {
                 val entry = subs.optJSONObject(i)?.optString("entry")
                     ?.trim().orEmpty()
+                // 子包缺失/路径不对不许静默跳过装半个插件：
+                // 装上了功能却缺一块，运行时才发现更坑
                 if (entry.isEmpty() || entry.contains('\\') ||
-                    entry.split('/').any { it == ".." }) continue
-                val subBytes = entries[entry] ?: continue
-                strictUtf8(subBytes)?.let { parts += it }
+                    entry.split('/').any { it == ".." })
+                    return null to "插件包子包入口写得不对，未添加"
+                val subBytes = entries[rootPrefix + entry]
+                    ?: entries[entry]
+                    ?: return null to "插件包子包 " +
+                        entry.take(60) + " 不在包里，未添加"
+                val subCode = strictUtf8(subBytes)
+                    ?.trimStart('\uFEFF')
+                    ?: return null to "插件包子包 " +
+                        entry.take(60) + " 不是 UTF-8 文本，未添加"
+                parts += subCode
             }
             if (parts.isNotEmpty()) {
                 code = parts.joinToString("\n") + "\n" +
