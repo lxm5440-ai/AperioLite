@@ -58,14 +58,14 @@ class WatermarkRefusalTest {
         val bg = (0xFF shl 24) or (200 shl 16) or (100 shl 8) or 50
         val mark = (0xFF shl 24) or (255 shl 16) or (255 shl 8) or 255
         val px = IntArray(w * h) { bg }
-        val region = WatermarkLogic.Region(7, 7, 10, 10, "右下角", false)
-        for (y in 7 until 10) for (x in 7 until 10) px[y * w + x] = mark
+        val region = WatermarkLogic.Region(8, 8, 10, 10, "右下角", false)
+        for (y in 8 until 10) for (x in 8 until 10) px[y * w + x] = mark
         val out = WatermarkLogic.inpaint(px, w, h, region)
         // 区域外原样
         assertEquals(bg, out[0])
         assertEquals(bg, out[6 * w + 6])
         // 区域内被周围颜色填掉，不再是白色水印
-        assertEquals(bg, out[7 * w + 7])
+        assertEquals(bg, out[8 * w + 8])
         assertEquals(bg, out[9 * w + 9])
         // 整图区域无源像素：原样返回不假报
         val full = WatermarkLogic.inpaint(px, w, h,
@@ -200,6 +200,66 @@ class WatermarkRefusalTest {
         val only = ImageEditLogic.parsePlan("去掉贴纸", 1000, 1000)
         assertTrue(only.sticker)
         assertNull(only.crop)
+    }
+
+
+    /** 2026-12-22 真机翻车回归：截图去界面只裁边框不伤主体，
+     *  中间大贴纸不填色块，大面积/中央修复拒绝降级。 */
+    @Test fun screenshotCropOnlyBordersKeepsSubject() {
+        val preset = ImageEditLogic.screenshotPreset(1000, 2000)
+        // 只裁上/下/右三边，左边不动，主体中心在保留区内
+        assertEquals(0, preset.left)
+        assertTrue(preset.top in 1..300)
+        assertTrue(preset.bottom in 1500..1999)
+        assertTrue(preset.right in 800..999)
+        assertTrue(500 in preset.left until preset.right)
+        assertTrue(1000 in preset.top until preset.bottom)
+        // 组合计划：裁界面 + 贴纸，但贴纸区被闸门拒绝填充
+        val plan = ImageEditLogic.parsePlan(
+            "去除多余的部分，还有贴纸", 1000, 2000)
+        assertTrue(plan.crop != null && plan.sticker)
+        val cw = preset.right - preset.left
+        val ch = preset.bottom - preset.top
+        val verdict = WatermarkLogic.assessInpaint(
+            ImageEditLogic.stickerRegion(cw, ch), cw, ch)
+        assertFalse(verdict.allowed)
+        assertTrue(verdict.areaRatio > WatermarkLogic.MAX_INPAINT_AREA)
+    }
+
+    @Test fun largeOrCentralInpaintRefusedUnchanged() {
+        val w = 100; val h = 100
+        val px = IntArray(w * h) { it }
+        // 中央大区：拒绝且像素原样（不填几何色块）
+        val central = ImageEditLogic.stickerRegion(w, h)
+        assertFalse(WatermarkLogic.assessInpaint(central, w, h).allowed)
+        assertTrue(WatermarkLogic.inpaint(px, w, h, central)
+            .contentEquals(px))
+        // 中间水印区同样拒绝
+        val mid = WatermarkLogic.parseRegion("中间水印去掉", w, h)
+        assertFalse(WatermarkLogic.assessInpaint(mid, w, h).allowed)
+        // 底部整条超面积拒绝（调用方降级只裁剪）
+        val strip = WatermarkLogic.parseRegion("去掉底部水印", w, h)
+        assertFalse(WatermarkLogic.assessInpaint(strip, w, h).allowed)
+        // 小面积角落允许
+        val corner = WatermarkLogic.parseRegion("去水印", 1000, 2000)
+        assertTrue(WatermarkLogic.assessInpaint(corner, 1000, 2000)
+            .allowed)
+    }
+
+    @Test fun blockArtifactDetected() {
+        val w = 40; val h = 40
+        val region = WatermarkLogic.Region(30, 32, 40, 40, "右下角", false)
+        // 原区颜色丰富，修后整块纯平 = 填坏
+        val before = IntArray(w * h) { (0xFF shl 24) or (it * 37 % 0xFFFFFF) }
+        val after = before.copyOf()
+        for (y in 32 until 40) for (x in 30 until 40)
+            after[y * w + x] = (0xFF shl 24) or (20 shl 16)
+        assertTrue(WatermarkLogic.hasBlockArtifact(
+            before, after, w, h, region))
+        // 原区本就纯色、修后纯色不误报
+        val flat = IntArray(w * h) { (0xFF shl 24) or (200 shl 16) }
+        assertFalse(WatermarkLogic.hasBlockArtifact(
+            flat, flat, w, h, region))
     }
 
     @Test fun refusalNoChannelShape() {

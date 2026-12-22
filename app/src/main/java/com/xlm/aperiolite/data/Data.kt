@@ -777,6 +777,9 @@ class Store(ctx: Context) {
         // 延后提取/界面删除/备份导入并发时会互相覆盖、删掉的复活。
         // 所有记忆读写共用这一把进程级锁。
         private val memoryLock = Any()
+        // 模型用量累计互斥：网络回调线程记账、设置页读，
+        // Store 多实例共用一把进程级锁，防并发记账互相覆盖
+        private val usageLock = Any()
         // 对话页 dirty 跟踪：异步落盘失败的页记在这里，下次 persist
         // 必须重写，不能因 cache 已是新值就当写成功了（重启丢页/
         // 删掉的页复活）。indexDirty 同理管名册。
@@ -985,6 +988,35 @@ class Store(ctx: Context) {
         sp.edit().putString("media_gen_day", today)
             .putInt("media_gen_count", n).apply()
         return n
+    }
+
+    /**
+     * 按供应商累计的真实词元用量（接口回的 usage 才记，
+     * 见 ModelUsage）：只存本机、不进备份，设置→模型页展示。
+     * 记账失败静默（用量是参考，不许拖垮聊天主通路）。
+     */
+    fun modelUsageList(): List<ProviderUsage> =
+        ModelUsage.decode(str("model_usage_v1", ""))
+
+    fun recordModelUsage(provider: String, baseUrl: String,
+                         model: String, usage: TokenUsage?) {
+        if (usage == null || usage.isEmpty) return
+        runCatching {
+            synchronized(usageLock) {
+                val next = ModelUsage.record(
+                    modelUsageList(), provider, baseUrl, model,
+                    usage, System.currentTimeMillis())
+                sp.edit().putString("model_usage_v1",
+                    ModelUsage.encode(next)).apply()
+            }
+        }
+    }
+
+    /** 用量清零（设置页按钮）：只清本机累计，不影响供应商额度。 */
+    fun clearModelUsage() {
+        synchronized(usageLock) {
+            sp.edit().remove("model_usage_v1").apply()
+        }
     }
 
     /** 手机终端配置：方式 builtin 内置 / termux，超时秒，工作目录。 */

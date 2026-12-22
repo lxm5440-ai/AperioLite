@@ -7,10 +7,12 @@ import org.json.JSONObject
  * needsModelList=true 的预设模型名故意留空：这家模型名核实
  * 不了/更新快，写死一个猜名只会让用户拿假名去撞接口；
  * 界面引导填好密钥后拉模型列表选真实 ID（保存可先只存
- * 地址+密钥，选好模型前明说不能聊天）。 */
+ * 地址+密钥，选好模型前明说不能聊天）。
+ * note 是界面可见的一句说明（额度/定位等），选供应商网格和
+ * 创建表单都显示；没说明就留空，不占位。 */
 data class ModelPreset(val name: String, val baseUrl: String, val model: String,
     val keyUrl: String = "", val group: String = "common", val icon: String = "",
-    val needsModelList: Boolean = false)
+    val needsModelList: Boolean = false, val note: String = "")
 
 object ModelPresets {
     val all = listOf(
@@ -64,6 +66,16 @@ object ModelPresets {
             group = "relay", icon = "P"),
         ModelPreset("Novita AI", "https://api.novita.ai/v3/openai", "",
             group = "relay", icon = "N"),
+        // Inferaft 备线（2026-12-22 用户定）：免费额度每天 500 万
+        // 词元、5 小时内最多 200 万，到 2027-03-30；只作备线，
+        // 不抢主线。模型 deepseek-v4.1-flash 预填，密钥用户自填，
+        // 绝不预填。工具支持按 deepseek-v4 族判定（见
+        // ModelToolSupport.supportedHints），不误判纯聊天。
+        ModelPreset("Inferaft · 备线", "https://inferaft.com/v1",
+            "deepseek-v4.1-flash",
+            "https://inferaft.com", group = "relay", icon = "I",
+            note = "备线：免费每天 500 万词元，5 小时内最多 200 万，" +
+                "到 2027-03-30；密钥自己填"),
         ModelPreset("自定义", "", "", group = "relay", icon = "＋")
     )
     /** 已有配置归到哪个供应商（顶部胶囊分组）：先按地址，再按名称。 */
@@ -90,6 +102,10 @@ object ModelPresets {
     fun iconOf(provider: String): String =
         all.firstOrNull { it.name == provider }?.icon
             ?: provider.take(1).ifBlank { "＋" }
+
+    /** 供应商的界面说明（额度/定位）；没有就空串，界面不显示。 */
+    fun noteOf(provider: String): String =
+        all.firstOrNull { it.name == provider }?.note.orEmpty()
 }
 
 /** 思考程度：自动/快速/标准/深入，按模型配置保存。 */

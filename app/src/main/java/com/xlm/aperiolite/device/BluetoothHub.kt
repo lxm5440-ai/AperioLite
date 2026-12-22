@@ -21,7 +21,10 @@ import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 
 /**
- * 蓝牙扫描/连接中枢（2026-12-22 新增批，本地攒批未构建未真机验）。
+ * 蓝牙扫描/连接中枢（2026-12-22 新增批，攒批未真机验）。
+ * 入口是 tools/Ap1DeviceTools.kt 的「蓝牙管理」工具
+ * （bluetooth_manage）：自然说法先过 [BluetoothLogic.parseIntent]
+ * 防误触发，打开/关闭蓝牙归开关工具、本文件不抢。
  *
  * 分两层：
  * - [BluetoothLogic] 纯逻辑：权限判定、去重排序、超时、连接状态机、
@@ -261,16 +264,23 @@ object BluetoothLogic {
             "蓝牙现在关着。先打开蓝牙（下拉通知栏点蓝牙图标，" +
                 "或说「打开蓝牙」），再说一次刚才的话"
 
-    /** 没权限的出路：说清去哪开、开哪个，回来重说。 */
-    fun permissionMissingText(missing: List<String>): String = when {
-        PERM_FINE_LOCATION in missing ->
-            "这台是旧系统，扫蓝牙要定位权限才给结果。已打开应用" +
-                "设置页：点「权限」→「位置信息」选允许，回来再说" +
-                "「扫蓝牙」（这次还没扫）"
-        else ->
-            "还没给蓝牙权限。已打开应用设置页：点「权限」→" +
-                "「附近的设备」选允许，回来再说一次刚才的话" +
-                "（这次还没执行）"
+    /** 没权限的出路：说清去哪开、开哪个，回来重说。
+     *  openedSettings=false（纯查询没跳界面）时不谎称已打开。 */
+    fun permissionMissingText(
+        missing: List<String>, openedSettings: Boolean = true
+    ): String {
+        val opened = if (openedSettings) "已打开应用设置页：" else
+            "去应用设置页："
+        return when {
+            PERM_FINE_LOCATION in missing ->
+                "这台是旧系统，扫蓝牙要定位权限才给结果。" + opened +
+                    "点「权限」→「位置信息」选允许，回来再说" +
+                    "「扫蓝牙」（这次还没扫）"
+            else ->
+                "还没给蓝牙权限。" + opened + "点「权限」→" +
+                    "「附近的设备」选允许，回来再说一次刚才的话" +
+                    "（这次还没执行）"
+        }
     }
 
     fun scanEmptyText(timeoutMs: Long): String =
@@ -388,8 +398,9 @@ object BluetoothLogic {
             s.startsWith("关掉蓝牙") || "蓝牙设置" in s) return BtIntent.None
 
         // 查询类先认：疑问句式本来就是问状态/清单
-        if (listOf("连上了吗", "连接状态", "蓝牙状态", "连着什么",
-                "连接了什么", "连了什么").any { it in s })
+        if (listOf("连上了吗", "连上了没", "连着吗", "连着没",
+                "连接了吗", "连接了没", "连接状态", "蓝牙状态",
+                "连着什么", "连接了什么", "连了什么").any { it in s })
             return BtIntent.Status
         if (listOf("配对了哪些", "配对列表", "已配对", "配对过的",
                 "配对了什么").any { it in s } ||
@@ -441,6 +452,10 @@ object BluetoothLogic {
                 }
             }
             after = after.trimEnd('。', '？', '?', '吗', '吧', ' ')
+            // 「蓝牙连着/连接了」是问状态不是下命令，目标只剩
+            // 语气词时不认连接（状态说法上面已先认走）
+            if (after in listOf("着", "了", "没", "了没", "着没"))
+                continue
             // 「把耳机连上」目标在动词前面
             if (after.isBlank() && "耳机" in before) return "耳机"
             return after
@@ -518,20 +533,22 @@ object BluetoothHub {
      * 确认或打开应用设置页），返回 null 才继续真办。
      */
     private fun precheck(
-        ctx: Context, action: BtAction
+        ctx: Context, action: BtAction, guide: Boolean = true
     ): BtOutcome<Nothing>? {
         val adapter = adapter(ctx)
             ?: return BtOutcome(false, BluetoothLogic.noAdapterText())
         if (!runCatching { adapter.isEnabled }.getOrDefault(false)) {
-            val popped = requestEnable(ctx)
+            // guide=false（纯查询状态）不弹开启确认、不跳设置页，
+            // 只把出路说清，用户没下动作命令就不替他跳界面
+            val popped = guide && requestEnable(ctx)
             return BtOutcome(false,
                 BluetoothLogic.bluetoothOffText(popped))
         }
         val perm = permissionState(ctx, action)
         if (perm is BtPermissionState.Missing) {
-            openAppSettings(ctx)
-            return BtOutcome(false,
-                BluetoothLogic.permissionMissingText(perm.permissions))
+            if (guide) openAppSettings(ctx)
+            return BtOutcome(false, BluetoothLogic
+                .permissionMissingText(perm.permissions, guide))
         }
         return null
     }
@@ -561,8 +578,13 @@ object BluetoothHub {
         }
 
     /** 已配对列表（带已连接标记，profile 代理没就绪时连接标记可能缺）。 */
-    fun bondedDevices(ctx: Context): BtOutcome<List<BtDeviceInfo>> {
-        precheck(ctx, BtAction.LIST_BONDED)?.let {
+    fun bondedDevices(ctx: Context): BtOutcome<List<BtDeviceInfo>> =
+        bondedDevices(ctx, guide = true)
+
+    private fun bondedDevices(
+        ctx: Context, guide: Boolean
+    ): BtOutcome<List<BtDeviceInfo>> {
+        precheck(ctx, BtAction.LIST_BONDED, guide)?.let {
             return BtOutcome(it.ok, it.text)
         }
         val adapter = adapter(ctx)
@@ -572,9 +594,9 @@ object BluetoothHub {
         val bonded = try {
             adapter.bondedDevices.orEmpty()
         } catch (_: SecurityException) {
-            openAppSettings(ctx)
+            if (guide) openAppSettings(ctx)
             return BtOutcome(false, BluetoothLogic.permissionMissingText(
-                listOf(BluetoothLogic.PERM_CONNECT)))
+                listOf(BluetoothLogic.PERM_CONNECT), guide))
         }
         val list = BluetoothLogic.dedupeAndSort(bonded.map { d ->
             BtDeviceInfo(
@@ -600,7 +622,8 @@ object BluetoothHub {
         }
         connState = BluetoothLogic.transition(
             connState, BtConnEvent.Tick(System.currentTimeMillis()))
-        val bonded = bondedDevices(ctx)
+        // 状态是纯查询：没权限只说清出路，不跳设置页
+        val bonded = bondedDevices(ctx, guide = false)
         if (!bonded.ok) return BtOutcome(false, bonded.text)
         val list = bonded.value.orEmpty()
         val connected = list.filter { it.connected }
@@ -806,14 +829,9 @@ object BluetoothHub {
      * 连接并回读确认。没确认连上绝不报成功，给出路。阻塞调用。
      */
     fun connect(ctx: Context, target: String): BtOutcome<BtDeviceInfo> {
+        // 办前检查没过 = 根本没开始连，状态机不动（不编一个
+        // 空地址的失败挂着，下次查状态还得解释它）
         precheck(ctx, BtAction.CONNECT)?.let {
-            connState = BluetoothLogic.transition(connState,
-                BtConnEvent.Start("", target, System.currentTimeMillis()))
-            connState = BluetoothLogic.transition(connState,
-                BtConnEvent.Failed(
-                    if (adapter(ctx)?.isEnabled == false)
-                        BtFailReason.BLUETOOTH_OFF
-                    else BtFailReason.NO_PERMISSION))
             return BtOutcome(it.ok, it.text)
         }
         val adapter = adapter(ctx)
@@ -871,6 +889,9 @@ object BluetoothHub {
                     "已配对并连上「${deviceInfo.displayName}」",
                     deviceInfo.copy(bonded = true, connected = true))
             }
+            // 配对已结束、连接未确认：状态机回空闲，不挂在
+            // 「连接中」等超时误报
+            connState = BtConnState.Idle
             return BtOutcome(false,
                 "「${deviceInfo.displayName}」配对成功了，但还没确认" +
                     "连上。等几秒没声就去蓝牙设置点它的名字连一下")

@@ -283,10 +283,10 @@ object AutoToolRouter {
         // 假工具时问了也白问，还费一次往返和额度
         // 双层路由：选工具小模型先看本地筛出的候选（上限按
         // 路由器配置能力标签），没把握保留全量 compact 清单
-        val candidateTools = ToolExposure.select(
+        val candidateTools = ModelShortlist.pick(
             (history.takeLast(2).joinToString(" ") { it.text } +
                 " " + userText), tools,
-            RecentToolLock.locked(),
+            JustUsedTools.keepNames(),
             route.router.profile.caps.effectiveMaxTools()
                 .coerceAtLeast(3)).tools
         val compactTools = toolsJson(candidateTools, compact = true)

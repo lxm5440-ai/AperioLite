@@ -66,8 +66,8 @@ object WatermarkLogic {
         val w = width.coerceAtLeast(1); val h = height.coerceAtLeast(1)
         fun frac(f: Double, total: Int) =
             (total * f).toInt().coerceIn(0, total)
-        val cw = frac(0.34, w).coerceAtLeast(1)
-        val ch = frac(0.20, h).coerceAtLeast(1)
+        val cw = frac(0.30, w).coerceAtLeast(1)
+        val ch = frac(0.13, h).coerceAtLeast(1)
         return when {
             listOf("左上角", "左上").any { it in text } ->
                 Region(0, 0, cw, ch, "左上角", false)
@@ -98,6 +98,63 @@ object WatermarkLogic {
         }
     }
 
+    /** 本地修复上限：只修小面积贴边区（角落小水印）。
+     *  2026-12-22 真机翻车：中间贴纸区占画面约11%，扩散填充
+     *  在主体上填出大块几何黑粉色块。面积>4%、宽>40%、
+     *  高>20% 或不贴边（画面中央）一律不填，降级只裁剪或
+     *  明说本地做不了复杂消除需云端，绝不拿色块凑数。 */
+    data class InpaintVerdict(val allowed: Boolean,
+                              val reason: String,
+                              val areaRatio: Double)
+    const val MAX_INPAINT_AREA = 0.04
+    fun assessInpaint(region: Region, width: Int,
+                      height: Int): InpaintVerdict {
+        val w = width.coerceAtLeast(1); val h = height.coerceAtLeast(1)
+        val rw = (region.right - region.left).coerceAtLeast(0)
+        val rh = (region.bottom - region.top).coerceAtLeast(0)
+        val ratio = rw.toDouble() * rh / (w.toDouble() * h)
+        val touchesEdge = region.left <= 0 || region.top <= 0 ||
+            region.right >= w || region.bottom >= h
+        return when {
+            rw == 0 || rh == 0 ->
+                InpaintVerdict(false, "修复区为空", ratio)
+            !touchesEdge -> InpaintVerdict(false,
+                "在画面中间，本地填充会填出色块", ratio)
+            ratio > MAX_INPAINT_AREA -> InpaintVerdict(false,
+                "面积太大（约占画面" +
+                    (ratio * 100).toInt() + "%）", ratio)
+            rw > w * 0.40 || rh > h * 0.20 ->
+                InpaintVerdict(false, "修复区太宽或太高", ratio)
+            else -> InpaintVerdict(true, "", ratio)
+        }
+    }
+
+    /** 结果色块异常检测：原区颜色丰富、修后却大面积纯平
+     *  （与右邻像素完全相同占比过高），判定填坏，调用方
+     *  丢弃修复结果降级，不把色块图交出去。 */
+    fun hasBlockArtifact(before: IntArray, after: IntArray,
+                         width: Int, height: Int,
+                         region: Region): Boolean {
+        if (width <= 0 || height <= 0) return false
+        val l = region.left.coerceIn(0, width)
+        val t = region.top.coerceIn(0, height)
+        val r = region.right.coerceIn(l, width)
+        val b = region.bottom.coerceIn(t, height)
+        if (r - l < 4 || b - t < 4) return false
+        var flat = 0; var total = 0
+        val beforeColors = HashSet<Int>()
+        for (y in t until b) for (x in l until r - 1) {
+            val i = y * width + x
+            if (i + 1 >= after.size || i >= before.size) continue
+            total++
+            if (after[i] == after[i + 1]) flat++
+            if (beforeColors.size < 64) beforeColors += before[i]
+        }
+        if (total == 0) return false
+        return beforeColors.size >= 16 &&
+            flat.toDouble() / total > 0.85
+    }
+
     /**
      * 区域扩散填充：区域内像素按到边界的距离逐层用已填/原图
      * 邻居平均填充（近似 Telea 修复的平滑效果），区域外原样。
@@ -115,6 +172,9 @@ object WatermarkLogic {
         val b = region.bottom.coerceIn(t, height)
         if (l >= r || t >= b) return out
         if (l == 0 && t == 0 && r == width && b == height) return out
+        // 闸门兜底：大面积/中央区不填，原样返回防色块
+        if (!assessInpaint(region, width, height).allowed)
+            return out
         val known = BooleanArray(width * height) { true }
         for (y in t until b) for (x in l until r)
             known[y * width + x] = false
@@ -796,6 +856,8 @@ internal fun recentImageFile(keyword: String): RecentImage {
                     !f.name.startsWith("旋转-") &&
                     !f.name.startsWith("滤镜-") &&
                     !f.name.startsWith("加文字-") &&
+                    !f.name.startsWith("按上次处理-") &&
+                    !f.name.startsWith("草稿恢复-") &&
                     (keyword.isEmpty() ||
                         keyword.lowercase() in f.name.lowercase()) ->
                     candidates += f
@@ -878,13 +940,75 @@ private class RemoveWatermarkTool : Tool {
                     "图片太小（" + w + "×" + h + "），没法修复，未处理")
             }
             val region = WatermarkLogic.parseRegion(text, w, h)
+            // 记录计划供复用 + 原图自动存草稿
+            val wmSteps = listOf(EditStep(
+                EditStepKind.WATERMARK, "去水印（" + region.label + "）",
+                mapOf("label" to region.label)))
+            autosaveDraft(ctx, image, sourceName,
+                DraftStage.SOURCE, wmSteps[0].label)
+            val verdict = WatermarkLogic.assessInpaint(region, w, h)
+            if (!verdict.allowed) {
+                // 大面积贴边条降级只裁剪；中央大水印不填色块
+                val strip = region.label.endsWith("一条")
+                if (!strip) {
+                    image.recycle()
+                    return ToolResult(false,
+                        "这处水印" + verdict.reason +
+                            "，本地做不了复杂消除（硬填会出色块），" +
+                            "未保存、原图没动。复杂消除需云端改图；" +
+                            CloudImageEditSpec.unavailableNotice(
+                                CloudImageEditSpec.parseStrength(text)))
+                }
+                val keep = when (region.label) {
+                    "顶部一条" -> intArrayOf(0, region.bottom, w, h - region.bottom)
+                    "底部一条" -> intArrayOf(0, 0, w, region.top)
+                    "左边一条" -> intArrayOf(region.right, 0, w - region.right, h)
+                    else -> intArrayOf(0, 0, region.left, h)
+                }
+                if (keep[2] < 8 || keep[3] < 8) {
+                    image.recycle()
+                    return ToolResult(false,
+                        "这样裁完就没剩多少了，未处理")
+                }
+                val cropped = Bitmap.createBitmap(
+                    image, keep[0], keep[1], keep[2], keep[3])
+                image.recycle()
+                val draftSavedC = autosaveDraft(ctx, cropped,
+                    sourceName, DraftStage.PROCESSED,
+                    wmSteps[0].label)
+                val savedC = saveEditedJpeg(ctx, cropped, "去水印")
+                val cw2 = cropped.width; val ch2 = cropped.height
+                cropped.recycle()
+                if (savedC == null) return ToolResult(false,
+                    "裁剪后图片生成失败，未保存到相册（原图没动）" +
+                        if (draftSavedC)
+                            "；处理结果已自动存草稿，" +
+                                "说「恢复草稿」可找回"
+                        else "")
+                clearDraftQuietly(ctx)
+                rememberEditPlan(ctx, wmSteps, sourceName)
+                return ToolResult(true,
+                    "已处理：" + sourceName + " → " + savedC.name +
+                        "（" + (savedC.size / 1024) + "KB，" +
+                        cw2 + "×" + ch2 + "），在相册 Aperio 文件夹，" +
+                        "已回读核对；水印区" + verdict.reason +
+                        "，降级只裁掉" + region.label +
+                        "不做填充；原图保留没动")
+            }
             val pixels = IntArray(w * h)
             image.getPixels(pixels, 0, w, 0, 0, w, h)
             image.recycle()
             val fixed = WatermarkLogic.inpaint(pixels, w, h, region)
+            if (WatermarkLogic.hasBlockArtifact(
+                    pixels, fixed, w, h, region))
+                return ToolResult(false,
+                    "本地修复检出色块异常，已丢弃未保存、原图没动。" +
+                        "复杂消除需云端改图")
             val outBmp = Bitmap.createBitmap(w, h,
                 Bitmap.Config.ARGB_8888)
             outBmp.setPixels(fixed, 0, w, 0, 0, w, h)
+            autosaveDraft(ctx, outBmp, sourceName,
+                DraftStage.PROCESSED, wmSteps[0].label)
             val out = ByteArrayOutputStream()
             val okCompress = outBmp.compress(
                 Bitmap.CompressFormat.JPEG, 92, out)
@@ -901,10 +1025,10 @@ private class RemoveWatermarkTool : Tool {
                 "（你没说位置，先按最常见的右下角处理；" +
                     "水印不在右下就说清位置再来一次，如「去水印 左上角」）"
             else ""
-            val effectNote = if (region.label == "中间一块")
-                "中间大水印本地修复效果有限，处理区可能发糊；" +
-                    "想要更干净可以说「参考图 把水印去掉」走图片模型改"
-            else "处理区是按周围颜色修复填充的，复杂背景可能略糊"
+            val effectNote =
+                "处理区是按周围颜色修复填充的，复杂背景可能略糊"
+            clearDraftQuietly(ctx)
+            rememberEditPlan(ctx, wmSteps, sourceName)
             return ToolResult(true,
                 "已去水印：" + sourceName + " → " + saved.name +
                     "（" + (saved.size / 1024) + "KB，" + w + "×" + h +
@@ -1020,6 +1144,262 @@ private fun saveEditedJpeg(ctx: Context, bmp: Bitmap,
         "image/jpeg", out.toByteArray())
 }
 
+/* ---------- 改图增强接线：草稿自动存/计划记录（纯逻辑在
+   ImageEditEnhance，本层只做 Bitmap/Context 薄封装） ---------- */
+
+private fun editSessionStore(ctx: Context) =
+    EditSessionStore(File(ctx.filesDir, "image-edit-session"))
+
+/**
+ * 自动存草稿：取图后存原图暂存、处理完存中间结果，意外
+ * 退出/保存失败可说「恢复草稿」找回。草稿存失败不拖垮
+ * 本次改图，返回是否存好供结果文案明说。
+ */
+private fun autosaveDraft(ctx: Context, bmp: Bitmap,
+                          sourceName: String, stage: DraftStage,
+                          planSummary: String): Boolean {
+    return try {
+        val out = ByteArrayOutputStream()
+        if (!bmp.compress(Bitmap.CompressFormat.JPEG, 92, out) ||
+            out.size() == 0) return false
+        val now = System.currentTimeMillis()
+        editSessionStore(ctx).saveDraft(
+            EditDraft(sourceName, stage, now, now,
+                bmp.width, bmp.height, planSummary),
+            out.toByteArray())
+    } catch (_: Exception) { false }
+}
+
+private fun clearDraftQuietly(ctx: Context) {
+    try { editSessionStore(ctx).clearDraft() }
+    catch (_: Exception) {}
+}
+
+/** 记最近一次改图计划（内存+文件），供「按刚才那样」复用。 */
+private fun rememberEditPlan(ctx: Context, steps: List<EditStep>,
+                             sourceName: String) {
+    if (steps.isEmpty()) return
+    val record = EditPlanRecord(steps, sourceName,
+        System.currentTimeMillis())
+    LastEditPlan.remember(record)
+    try { editSessionStore(ctx).saveLastPlan(record) }
+    catch (_: Exception) {}
+}
+
+/** 读最近计划：内存没有（进程重启过）再读文件并回填内存。 */
+private fun loadLastPlanRecord(ctx: Context): EditPlanRecord? {
+    LastEditPlan.current()?.let { return it }
+    val fromFile = try {
+        editSessionStore(ctx).loadLastPlan()
+    } catch (_: Exception) { null }
+    if (fromFile != null) LastEditPlan.remember(fromFile)
+    return fromFile
+}
+
+private fun pixelsOfBitmap(bmp: Bitmap): IntArray {
+    val px = IntArray(bmp.width * bmp.height)
+    bmp.getPixels(px, 0, bmp.width, 0, 0, bmp.width, bmp.height)
+    return px
+}
+
+private fun bitmapOfPixels(px: IntArray, w: Int, h: Int): Bitmap {
+    val b = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
+    b.setPixels(px, 0, w, 0, 0, w, h)
+    return b
+}
+
+/** 在图上画文字（加文字工具与步骤复用共用）。 */
+private fun drawTextOnBitmap(bmp: Bitmap,
+                             plan: ImageFxLogic.TextPlan): Bitmap? {
+    val out = bmp.copy(Bitmap.Config.ARGB_8888, true) ?: return null
+    val canvas = android.graphics.Canvas(out)
+    val paint = android.graphics.Paint(
+        android.graphics.Paint.ANTI_ALIAS_FLAG).apply {
+        color = android.graphics.Color.WHITE
+        alpha = plan.alpha
+        textSize = (out.width / 18f * plan.sizeScale.toFloat())
+            .coerceIn(18f, 220f)
+        setShadowLayer(4f, 2f, 2f,
+            android.graphics.Color.argb(160, 0, 0, 0))
+    }
+    val tw = paint.measureText(plan.content)
+    val margin = out.width * 0.03f
+    val x = when (plan.position) {
+        "左上角", "左下角" -> margin
+        "中间", "顶部", "底部" -> (out.width - tw) / 2f
+        else -> out.width - tw - margin
+    }.coerceAtLeast(0f)
+    val baseline = when (plan.position) {
+        "左上角", "右上角", "顶部" -> margin + paint.textSize
+        "中间" -> out.height / 2f + paint.textSize / 3f
+        else -> out.height - margin
+    }
+    canvas.drawText(plan.content, x, baseline, paint)
+    return out
+}
+
+/**
+ * 把记录的改图步骤依次用到新图（「按刚才那样处理这张」）。
+ * 每步按新图尺寸重算（去界面重新检测固定栏、裁边按比例、
+ * 水印按位置词重算区域）；本地做不了的步（贴纸大面积/
+ * 云端档）明说跳过不假装。返回新图+逐项说明+真做成的步数。
+ * 传入位图由本函数接管回收，调用方只用返回的图。
+ */
+private fun applyEditSteps(bmp: Bitmap, steps: List<EditStep>):
+    Triple<Bitmap, List<String>, Int> {
+    var cur = bmp
+    val notes = mutableListOf<String>()
+    var didWork = 0
+    fun replace(next: Bitmap) {
+        if (next !== cur) cur.recycle()
+        cur = next
+    }
+    for (step in steps) {
+        val w = cur.width; val h = cur.height
+        when (step.kind) {
+            EditStepKind.CROP_BARS -> {
+                val plan = ScreenshotBarDetector.toCropPlan(
+                    pixelsOfBitmap(cur), w, h)
+                val cw = plan.right - plan.left
+                val ch = plan.bottom - plan.top
+                if (cw < 8 || ch < 8) {
+                    notes += "去界面：这样裁完就没剩多少了，这步跳过"
+                } else {
+                    replace(Bitmap.createBitmap(
+                        cur, plan.left, plan.top, cw, ch))
+                    didWork++
+                    notes += "去界面裁了" +
+                        plan.parts.joinToString("、")
+                }
+            }
+            EditStepKind.CROP_FRACTION -> {
+                fun frac(key: String, total: Int, def: Double): Int {
+                    val f = step.params[key]?.toDoubleOrNull() ?: def
+                    return (total * f.coerceIn(0.0, 1.0)).toInt()
+                        .coerceIn(0, total)
+                }
+                val l = frac("lf", w, 0.0); val t = frac("tf", h, 0.0)
+                val r = frac("rf", w, 1.0); val b = frac("bf", h, 1.0)
+                if (r - l < 8 || b - t < 8) {
+                    notes += step.label + "：裁完太小，这步跳过"
+                } else {
+                    replace(Bitmap.createBitmap(cur, l, t, r - l, b - t))
+                    didWork++
+                    notes += step.label + "（按上次比例）"
+                }
+            }
+            EditStepKind.TRANSFORM -> {
+                val kind = ImageFxLogic.Transform.values()
+                    .firstOrNull { it.name == step.params["kind"] }
+                if (kind == null) {
+                    notes += step.label + "：记录坏了，这步跳过"
+                } else {
+                    val (px, nw, nh) = ImageFxLogic.transform(
+                        pixelsOfBitmap(cur), w, h, kind)
+                    replace(bitmapOfPixels(px, nw, nh))
+                    didWork++
+                    notes += step.label
+                }
+            }
+            EditStepKind.FILTER -> {
+                val kind = ImageFxLogic.FilterKind.values()
+                    .firstOrNull { it.name == step.params["kind"] }
+                if (kind == null) {
+                    notes += step.label + "：记录坏了，这步跳过"
+                } else {
+                    val strength = step.params["strength"]
+                        ?.toDoubleOrNull() ?: 1.0
+                    val px = ImageFxLogic.applyFilter(
+                        pixelsOfBitmap(cur), w, h,
+                        ImageFxLogic.FilterPlan(kind, step.label,
+                            strength, ""))
+                    replace(bitmapOfPixels(px, w, h))
+                    didWork++
+                    notes += step.label
+                }
+            }
+            EditStepKind.TEXT -> {
+                val content = step.params["content"].orEmpty()
+                if (content.isBlank()) {
+                    notes += step.label + "：记录里没文字，这步跳过"
+                } else {
+                    val plan = ImageFxLogic.TextPlan(
+                        content,
+                        step.params["position"] ?: "右下角",
+                        false,
+                        step.params["alpha"]?.toIntOrNull() ?: 235,
+                        step.params["scale"]?.toDoubleOrNull() ?: 1.0,
+                        step.params["watermark"] == "1")
+                    val drawn = drawTextOnBitmap(cur, plan)
+                    if (drawn == null) {
+                        notes += step.label + "：画字失败，这步跳过"
+                    } else {
+                        replace(drawn)
+                        didWork++
+                        notes += step.label
+                    }
+                }
+            }
+            EditStepKind.WATERMARK -> {
+                val label = step.params["label"] ?: "右下角"
+                val region = WatermarkLogic.parseRegion(label, w, h)
+                val verdict = WatermarkLogic.assessInpaint(
+                    region, w, h)
+                if (!verdict.allowed) {
+                    notes += "去水印（" + label + "）：" +
+                        verdict.reason +
+                        "，本地不做填充，这步跳过；" +
+                        CloudImageEditSpec.unavailableNotice()
+                } else {
+                    val pixels = pixelsOfBitmap(cur)
+                    val fixed = WatermarkLogic.inpaint(
+                        pixels, w, h, region)
+                    if (WatermarkLogic.hasBlockArtifact(
+                            pixels, fixed, w, h, region)) {
+                        notes += "去水印修复检出色块异常，已丢弃" +
+                            "这步；" +
+                            CloudImageEditSpec.unavailableNotice()
+                    } else {
+                        replace(bitmapOfPixels(fixed, w, h))
+                        didWork++
+                        notes += "去水印（" + label + "）已修复填充"
+                    }
+                }
+            }
+            EditStepKind.STICKER -> {
+                val region = ImageEditLogic.stickerRegion(w, h)
+                val verdict = WatermarkLogic.assessInpaint(
+                    region, w, h)
+                if (!verdict.allowed) {
+                    notes += "去贴纸：" + verdict.reason +
+                        "，本地不做填充，这步跳过；" +
+                        CloudImageEditSpec.unavailableNotice()
+                } else {
+                    val pixels = pixelsOfBitmap(cur)
+                    val fixed = WatermarkLogic.inpaint(
+                        pixels, w, h, region)
+                    if (WatermarkLogic.hasBlockArtifact(
+                            pixels, fixed, w, h, region)) {
+                        notes += "贴纸修复检出色块异常，已丢弃这步；" +
+                            CloudImageEditSpec.unavailableNotice()
+                    } else {
+                        replace(bitmapOfPixels(fixed, w, h))
+                        didWork++
+                        notes += "贴纸已本地修复填充"
+                    }
+                }
+            }
+            EditStepKind.CLOUD_STRENGTH -> {
+                val strength = CloudEditStrength.values()
+                    .firstOrNull { it.name == step.params["strength"] }
+                notes += CloudImageEditSpec
+                    .unavailableNotice(strength)
+            }
+        }
+    }
+    return Triple(cur, notes, didWork)
+}
+
 /**
  * 本地裁剪/去界面/去贴纸：截图去整圈界面只留画面、裁边、
  * 中间贴纸修复，组合指令一次出新图，不经聊天模型。
@@ -1069,10 +1449,42 @@ private class ImageCropTool : Tool {
                 return ToolResult(false,
                     "没说清裁哪边，未处理。可以说裁上边/下边/" +
                         "四边多少，或去除多余的部分只留画面")
+            // 记录本次计划（供「按刚才那样」复用）+ 原图暂存草稿
+            val steps = mutableListOf<EditStep>()
+            plan.crop?.let { c ->
+                steps += if (c.preset)
+                    EditStep(EditStepKind.CROP_BARS,
+                        "去界面（检测固定栏）")
+                else EditStep(EditStepKind.CROP_FRACTION,
+                    "裁剪（" + c.parts.joinToString("、") + "）",
+                    mapOf("lf" to (c.left.toDouble() / w).toString(),
+                        "tf" to (c.top.toDouble() / h).toString(),
+                        "rf" to (c.right.toDouble() / w).toString(),
+                        "bf" to (c.bottom.toDouble() / h).toString()))
+            }
+            if (plan.sticker) steps +=
+                EditStep(EditStepKind.STICKER, "去贴纸")
+            if (plan.watermark) steps += EditStep(
+                EditStepKind.WATERMARK, "去水印",
+                mapOf("label" to
+                    WatermarkLogic.parseRegion(text, w, h).label))
+            val cloudStrength = CloudImageEditSpec.parseStrength(text)
+            if (cloudStrength != null) steps += EditStep(
+                EditStepKind.CLOUD_STRENGTH,
+                "云端改图" + cloudStrength.label + "档（预留）",
+                mapOf("strength" to cloudStrength.name))
+            val planSummary = steps.joinToString(" → ") { it.label }
+            autosaveDraft(ctx, bmp, ok.sourceName,
+                DraftStage.SOURCE, planSummary)
             var cur: Bitmap = bmp; bmp = null
             val notes = mutableListOf<String>()
-            // 1) 先裁界面/裁边
-            plan.crop?.let { c ->
+            // 1) 先裁界面/裁边；去界面预设升级为像素检测固定栏
+            // 边界（检测不到回退预设比例，逐边明说）
+            val effectiveCrop = plan.crop?.let { c ->
+                if (c.preset) ScreenshotBarDetector.toCropPlan(
+                    pixelsOfBitmap(cur), w, h) else c
+            }
+            effectiveCrop?.let { c ->
                 val cw = c.right - c.left; val ch = c.bottom - c.top
                 if (cw < 8 || ch < 8) {
                     cur.recycle()
@@ -1085,43 +1497,96 @@ private class ImageCropTool : Tool {
                 cur = cropped
                 notes += "裁了" + c.parts.joinToString("、")
             }
-            // 2) 再修中间贴纸（组合指令一次办完）
+            // 2) 贴纸：截图去界面只裁边框；贴纸在画面中间
+            // 面积大，本地不填（真机填出几何色块），明说需云端
+            var didWork = plan.crop != null
             if (plan.sticker) {
                 val cw = cur.width; val ch = cur.height
-                val pixels = IntArray(cw * ch)
-                cur.getPixels(pixels, 0, cw, 0, 0, cw, ch)
-                val fixed = WatermarkLogic.inpaint(pixels, cw, ch,
-                    ImageEditLogic.stickerRegion(cw, ch))
-                val outBmp = Bitmap.createBitmap(cw, ch,
-                    Bitmap.Config.ARGB_8888)
-                outBmp.setPixels(fixed, 0, cw, 0, 0, cw, ch)
-                cur.recycle(); cur = outBmp
-                notes += "中间贴纸已本地修复填充（按周围颜色补，" +
-                    "可能略糊；想要更干净可说「参考图 去掉中间贴纸」" +
-                    "走图片模型改）"
+                val sRegion = ImageEditLogic.stickerRegion(cw, ch)
+                val verdict = WatermarkLogic.assessInpaint(
+                    sRegion, cw, ch)
+                if (!verdict.allowed) {
+                    notes += "贴纸" + verdict.reason +
+                        "，本地不做填充（硬填会出色块）" +
+                        if (plan.crop != null)
+                            "，这次只裁了界面边框" else ""
+                    notes += "复杂消除需云端改图；" +
+                        CloudImageEditSpec
+                            .unavailableNotice(cloudStrength)
+                } else {
+                    val pixels = IntArray(cw * ch)
+                    cur.getPixels(pixels, 0, cw, 0, 0, cw, ch)
+                    val fixed = WatermarkLogic.inpaint(
+                        pixels, cw, ch, sRegion)
+                    if (WatermarkLogic.hasBlockArtifact(
+                            pixels, fixed, cw, ch, sRegion)) {
+                        notes += "贴纸修复检出色块异常，已丢弃" +
+                            "只保留裁剪结果；复杂消除需云端改图"
+                    } else {
+                        val outBmp = Bitmap.createBitmap(cw, ch,
+                            Bitmap.Config.ARGB_8888)
+                        outBmp.setPixels(fixed, 0, cw, 0, 0, cw, ch)
+                        cur.recycle(); cur = outBmp
+                        didWork = true
+                        notes += "贴纸已本地修复填充"
+                    }
+                }
             }
             // 3) 顺带水印（组合说法带水印时按位置词修）
             if (plan.watermark && !plan.sticker) {
                 val cw = cur.width; val ch = cur.height
                 val region = WatermarkLogic.parseRegion(text, cw, ch)
-                val pixels = IntArray(cw * ch)
-                cur.getPixels(pixels, 0, cw, 0, 0, cw, ch)
-                val fixed = WatermarkLogic.inpaint(
-                    pixels, cw, ch, region)
-                val outBmp = Bitmap.createBitmap(cw, ch,
-                    Bitmap.Config.ARGB_8888)
-                outBmp.setPixels(fixed, 0, cw, 0, 0, cw, ch)
-                cur.recycle(); cur = outBmp
-                notes += "水印区（" + region.label + "）已修复填充"
+                val verdict = WatermarkLogic.assessInpaint(
+                    region, cw, ch)
+                if (!verdict.allowed) {
+                    notes += "水印区" + verdict.reason +
+                        "，本地不做填充；复杂消除需云端改图"
+                } else {
+                    val pixels = IntArray(cw * ch)
+                    cur.getPixels(pixels, 0, cw, 0, 0, cw, ch)
+                    val fixed = WatermarkLogic.inpaint(
+                        pixels, cw, ch, region)
+                    if (WatermarkLogic.hasBlockArtifact(
+                            pixels, fixed, cw, ch, region)) {
+                        notes += "水印修复检出色块异常，已丢弃" +
+                            "只保留裁剪结果；复杂消除需云端改图"
+                    } else {
+                        val outBmp = Bitmap.createBitmap(cw, ch,
+                            Bitmap.Config.ARGB_8888)
+                        outBmp.setPixels(fixed, 0, cw, 0, 0, cw, ch)
+                        cur.recycle(); cur = outBmp
+                        didWork = true
+                        notes += "水印区（" + region.label +
+                            "）已修复填充"
+                    }
+                }
+            }
+            if (cloudStrength != null && !plan.sticker)
+                notes += CloudImageEditSpec
+                    .unavailableNotice(cloudStrength)
+            if (!didWork) {
+                cur.recycle()
+                return ToolResult(false, notes.joinToString("；") +
+                    "。未保存、原图没动（原图已自动存草稿，" +
+                    "说「恢复草稿」可找回）")
             }
             val ow = cur.width; val oh = cur.height
             val prefix = if (plan.crop?.preset == true)
                 "去界面" else "裁剪"
+            // 保存前自动存中间结果草稿，保存失败/意外退出可恢复
+            val draftSaved = autosaveDraft(ctx, cur, ok.sourceName,
+                DraftStage.PROCESSED, planSummary)
             val saved = saveEditedJpeg(ctx, cur, prefix)
             cur.recycle()
             if (saved == null)
                 return ToolResult(false,
-                    "处理后图片生成失败，未保存（原图没动）")
+                    "处理后图片生成失败，未保存到相册（原图没动）" +
+                        if (draftSaved)
+                            "；处理结果已自动存草稿，" +
+                                "说「恢复草稿」可找回"
+                        else "")
+            clearDraftQuietly(ctx)
+            rememberEditPlan(ctx, steps, ok.sourceName)
             return ToolResult(true,
                 "已处理：" + ok.sourceName + " → " + saved.name +
                     "（" + (saved.size / 1024) + "KB，" +
@@ -1155,6 +1620,8 @@ private abstract class LocalImageTool(
     /** 处理像素/位图，返回新图+说明；失败返回 null+原因。 */
     protected abstract fun process(bmp: Bitmap, text: String):
         Pair<Bitmap, String>?
+    /** 本次处理记成可复用步骤（「按刚才那样」）；记不了返回 null。 */
+    protected abstract fun editStep(text: String): EditStep?
 
     override fun match(text: String): Boolean {
         if (!matches(text, AttachedImageHolder.hasFresh()))
@@ -1179,16 +1646,32 @@ private abstract class LocalImageTool(
             if (bmp.width < 8 || bmp.height < 8)
                 return ToolResult(false, "图片太小（" + bmp.width +
                     "×" + bmp.height + "），未处理")
+            val step = editStep(text)
+            // 取图后先自动存原图草稿，意外退出可恢复
+            autosaveDraft(ctx, bmp, ok.sourceName,
+                DraftStage.SOURCE, step?.label ?: action)
             val (outBmp, note) = process(bmp, text)
                 ?: return ToolResult(false,
-                    "没说清要" + action + "什么，未处理（原图没动）")
+                    "没说清要" + action + "什么，未处理（原图没动；" +
+                        "原图已自动存草稿，说「恢复草稿」可找回）")
             if (outBmp !== bmp) { bmp.recycle(); bmp = null }
             val ow = outBmp.width; val oh = outBmp.height
+            // 保存前自动存中间结果草稿
+            val draftSaved = autosaveDraft(ctx, outBmp,
+                ok.sourceName, DraftStage.PROCESSED,
+                step?.label ?: action)
             val saved = saveEditedJpeg(ctx, outBmp, prefix)
             outBmp.recycle()
             if (saved == null)
                 return ToolResult(false,
-                    "处理后图片生成失败，未保存（原图没动）")
+                    "处理后图片生成失败，未保存到相册（原图没动）" +
+                        if (draftSaved)
+                            "；处理结果已自动存草稿，" +
+                                "说「恢复草稿」可找回"
+                        else "")
+            clearDraftQuietly(ctx)
+            if (step != null)
+                rememberEditPlan(ctx, listOf(step), ok.sourceName)
             return ToolResult(true,
                 "已" + action + "：" + ok.sourceName + " → " +
                     saved.name + "（" + (saved.size / 1024) +
@@ -1205,17 +1688,11 @@ private abstract class LocalImageTool(
         }
     }
 
-    protected fun pixelsOf(bmp: Bitmap): IntArray {
-        val px = IntArray(bmp.width * bmp.height)
-        bmp.getPixels(px, 0, bmp.width, 0, 0, bmp.width, bmp.height)
-        return px
-    }
+    protected fun pixelsOf(bmp: Bitmap): IntArray =
+        pixelsOfBitmap(bmp)
 
-    protected fun bitmapOf(px: IntArray, w: Int, h: Int): Bitmap {
-        val b = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
-        b.setPixels(px, 0, w, 0, 0, w, h)
-        return b
-    }
+    protected fun bitmapOf(px: IntArray, w: Int, h: Int): Bitmap =
+        bitmapOfPixels(px, w, h)
 }
 
 private class ImageRotateTool : LocalImageTool(
@@ -1227,6 +1704,11 @@ private class ImageRotateTool : LocalImageTool(
     "旋转", "旋转") {
     override fun matches(text: String, hasAttached: Boolean) =
         ImageFxLogic.isRotateRequest(text, hasAttached)
+    override fun editStep(text: String): EditStep {
+        val plan = ImageFxLogic.parseTransform(text)
+        return EditStep(EditStepKind.TRANSFORM, plan.label,
+            mapOf("kind" to plan.kind.name))
+    }
     override fun process(bmp: Bitmap, text: String):
         Pair<Bitmap, String> {
         val plan = ImageFxLogic.parseTransform(text)
@@ -1247,6 +1729,14 @@ private class ImageFilterTool : LocalImageTool(
     "加滤镜", "滤镜") {
     override fun matches(text: String, hasAttached: Boolean) =
         ImageFxLogic.isFilterRequest(text, hasAttached)
+    override fun editStep(text: String): EditStep {
+        val plan = ImageFxLogic.parseFilter(text)
+        return EditStep(EditStepKind.FILTER,
+            "滤镜：" + plan.label + "（强度" +
+                plan.strengthLabel + "）",
+            mapOf("kind" to plan.kind.name,
+                "strength" to plan.strength.toString()))
+    }
     override fun process(bmp: Bitmap, text: String):
         Pair<Bitmap, String> {
         val plan = ImageFxLogic.parseFilter(text)
@@ -1267,35 +1757,20 @@ private class ImageTextTool : LocalImageTool(
     "加文字", "加文字") {
     override fun matches(text: String, hasAttached: Boolean) =
         ImageFxLogic.isTextRequest(text, hasAttached)
+    override fun editStep(text: String): EditStep? {
+        val plan = ImageFxLogic.parseTextPlan(text) ?: return null
+        return EditStep(EditStepKind.TEXT,
+            "在" + plan.position + "加文字「" + plan.content + "」",
+            mapOf("content" to plan.content,
+                "position" to plan.position,
+                "alpha" to plan.alpha.toString(),
+                "scale" to plan.sizeScale.toString(),
+                "watermark" to if (plan.watermark) "1" else "0"))
+    }
     override fun process(bmp: Bitmap, text: String):
         Pair<Bitmap, String>? {
         val plan = ImageFxLogic.parseTextPlan(text) ?: return null
-        val out = bmp.copy(Bitmap.Config.ARGB_8888, true)
-            ?: return null
-        val canvas = android.graphics.Canvas(out)
-        val paint = android.graphics.Paint(
-            android.graphics.Paint.ANTI_ALIAS_FLAG).apply {
-            color = android.graphics.Color.WHITE
-            alpha = plan.alpha
-            textSize = (out.width / 18f * plan.sizeScale.toFloat())
-                .coerceIn(18f, 220f)
-            setShadowLayer(4f, 2f, 2f,
-                android.graphics.Color.argb(160, 0, 0, 0))
-        }
-        val tw = paint.measureText(plan.content)
-        val margin = out.width * 0.03f
-        val x = when (plan.position) {
-            "左上角", "左下角" -> margin
-            "中间", "顶部", "底部" -> (out.width - tw) / 2f
-            else -> out.width - tw - margin
-        }.coerceAtLeast(0f)
-        val baseline = when (plan.position) {
-            "左上角", "右上角", "顶部" ->
-                margin + paint.textSize
-            "中间" -> out.height / 2f + paint.textSize / 3f
-            else -> out.height - margin
-        }
-        canvas.drawText(plan.content, x, baseline, paint)
+        val out = drawTextOnBitmap(bmp, plan) ?: return null
         val note = "在" + plan.position + "写了「" +
             plan.content + "」" +
             (if (plan.defaulted) "（没说位置，先放右下角）" else "") +
@@ -1304,13 +1779,184 @@ private class ImageTextTool : LocalImageTool(
     }
 }
 
+/**
+ * 「按刚才那样处理这张」：把最近一次改图计划（裁剪/滤镜/
+ * 旋转/加文字/去水印等步骤）复用到新图。没有记录明说，
+ * 不拿别的处理冒充；本地做不了的步明说跳过。
+ */
+private class ImageReuseTool : Tool {
+    override val name = "按上次处理图片"
+    override val nameEn = "image_reuse_last"
+    override val description =
+        "把最近一次本地改图的处理步骤复用到新图片（手机本机" +
+            "处理，直接执行不确认）。用户附新图说按刚才那样处理" +
+            "这张/跟上次一样处理这张照片时必须调用，不要说没有" +
+            "工具。优先刚附照片，没附图用最近一张；原图保留，" +
+            "新图另存相册 Aperio 文件夹"
+    override val paramsSchema =
+        """{"type":"object","properties":{"text":{"type":"string","description":"完整指令，如「按刚才那样处理这张」；不要只填英文动作词"}},"required":["text"]}"""
+    override val risk = Risk.CONFIRM
+
+    override fun match(text: String): Boolean {
+        if (!EditReuseLogic.isReuseRequest(text,
+                AttachedImageHolder.hasFresh())) return false
+        if (DirectRouter.isNegated(text)) return false
+        if (DirectRouter.isQuestionForm(text)) return false
+        return true
+    }
+
+    override fun describe(text: String) =
+        "按上次改图步骤处理这张（原图保留，新图另存相册 Aperio）：" +
+            LogRedact.redact(text).take(120)
+
+    override fun run(ctx: Context, text: String): ToolResult {
+        try {
+            val record = loadLastPlanRecord(ctx)
+                ?: return ToolResult(false,
+                    "还没有上一次改图记录，没法按刚才那样处理。" +
+                        "先处理一张（如去界面/裁剪/滤镜/旋转），" +
+                        "再附新图说按刚才那样处理这张")
+            val loaded = loadImageForEdit(text, "按上次处理")
+            if (loaded is LoadedImage.Fail)
+                return ToolResult(false, loaded.text)
+            val ok = loaded as LoadedImage.Ok
+            if (ok.bmp.width < 8 || ok.bmp.height < 8) {
+                ok.bmp.recycle()
+                return ToolResult(false, "图片太小，未处理")
+            }
+            val planSummary = record.summary()
+            autosaveDraft(ctx, ok.bmp, ok.sourceName,
+                DraftStage.SOURCE, planSummary)
+            val (outBmp, notes, didWork) =
+                applyEditSteps(ok.bmp, record.steps)
+            if (didWork == 0) {
+                outBmp.recycle()
+                return ToolResult(false,
+                    "按" + record.describe(
+                        System.currentTimeMillis()) +
+                        "复用，但每一步本地都做不了：" +
+                        notes.joinToString("；") +
+                        "。未保存、原图没动（原图已自动存草稿，" +
+                        "说「恢复草稿」可找回）")
+            }
+            val ow = outBmp.width; val oh = outBmp.height
+            val draftSaved = autosaveDraft(ctx, outBmp,
+                ok.sourceName, DraftStage.PROCESSED, planSummary)
+            val saved = saveEditedJpeg(ctx, outBmp, "按上次处理")
+            outBmp.recycle()
+            if (saved == null)
+                return ToolResult(false,
+                    "处理后图片生成失败，未保存到相册（原图没动）" +
+                        if (draftSaved)
+                            "；处理结果已自动存草稿，" +
+                                "说「恢复草稿」可找回"
+                        else "")
+            clearDraftQuietly(ctx)
+            // 同样步骤记为最近计划，下一张还能接着按刚才那样
+            rememberEditPlan(ctx, record.steps, ok.sourceName)
+            return ToolResult(true,
+                "已按上次处理：" + ok.sourceName + " → " +
+                    saved.name + "（" + (saved.size / 1024) +
+                    "KB，" + ow + "×" + oh + "），在相册 Aperio " +
+                    "文件夹，已回读核对；复用的是" +
+                    record.describe(System.currentTimeMillis()) +
+                    "；这张实际做了：" + notes.joinToString("；") +
+                    "；原图保留没动")
+        } catch (_: OutOfMemoryError) {
+            return ToolResult(false,
+                "图片太大内存不够，未处理。先压缩图片再按上次处理")
+        } catch (_: Exception) {
+            return ToolResult(false,
+                "按上次处理失败，未保存（原图没动）。" +
+                    "把照片发给我再试一次")
+        }
+    }
+}
+
+/**
+ * 改图草稿恢复/清除：改图时自动存的草稿（原图暂存或处理
+ * 后中间结果），意外退出后说「恢复草稿/刚才改的图还在吗」
+ * 找回并另存相册；说「清掉草稿」删除。恢复时明说草稿
+ * 阶段，不把原图暂存冒充处理结果。
+ */
+private class ImageDraftTool : Tool {
+    override val name = "改图草稿恢复"
+    override val nameEn = "image_draft_restore"
+    override val description =
+        "恢复或清除本地改图自动存的草稿。用户说恢复草稿/刚才" +
+            "改的图还在吗/把草稿找回来/清掉草稿时必须调用，" +
+            "不要说没有工具。恢复的新图另存相册 Aperio 文件夹"
+    override val paramsSchema =
+        """{"type":"object","properties":{"text":{"type":"string","description":"完整指令，如「恢复草稿」或「清掉草稿」"}},"required":["text"]}"""
+    override val risk = Risk.CONFIRM
+
+    override fun match(text: String): Boolean {
+        // 清除说法本身带否定词（不要草稿了），不走否定闸门；
+        // 恢复说法常是问句（还在吗），不走疑问闸门；
+        // 两类都已由 DraftLogic 窄触发+概念词排除把关
+        return DraftLogic.isRestoreRequest(text) ||
+            DraftLogic.isClearRequest(text)
+    }
+
+    override fun describe(text: String) =
+        "改图草稿恢复/清除：" + LogRedact.redact(text).take(120)
+
+    override fun run(ctx: Context, text: String): ToolResult {
+        try {
+            val store = editSessionStore(ctx)
+            if (DraftLogic.isClearRequest(text)) {
+                val had = store.loadDraft() != null
+                store.clearDraft()
+                return ToolResult(true, if (had)
+                    "改图草稿已清掉"
+                else "本来就没有改图草稿，不用清")
+            }
+            val draft = store.loadDraft()
+                ?: return ToolResult(false,
+                    "没有可恢复的改图草稿（改图成功保存后草稿" +
+                        "会自动清掉，草稿只留最新一份、超过7天" +
+                        "自动清）。要改图把照片发给我说怎么处理")
+            val bmp = decodeFileLimited(store.draftImage())
+            if (bmp == null) {
+                store.clearDraft()
+                return ToolResult(false,
+                    "草稿图片损坏读不出来，已清掉这份坏草稿，" +
+                        "未恢复。把原照片发给我重新处理")
+            }
+            val ow = bmp.width; val oh = bmp.height
+            val saved = saveEditedJpeg(ctx, bmp, "草稿恢复")
+            bmp.recycle()
+            if (saved == null)
+                return ToolResult(false,
+                    "草稿恢复保存失败，草稿还留着，可再说一次" +
+                        "恢复草稿")
+            store.clearDraft()
+            return ToolResult(true,
+                "已恢复草稿 → " + saved.name + "（" +
+                    (saved.size / 1024) + "KB，" + ow + "×" + oh +
+                    "），在相册 Aperio 文件夹，已回读核对；" +
+                    draft.describe(System.currentTimeMillis()) +
+                    "；恢复后草稿已清掉")
+        } catch (_: OutOfMemoryError) {
+            return ToolResult(false,
+                "草稿图片太大内存不够，未恢复，草稿还留着")
+        } catch (_: Exception) {
+            return ToolResult(false,
+                "草稿恢复失败，草稿还留着，可再说一次恢复草稿")
+        }
+    }
+}
+
 object ImageEditTools {
     fun packs(): List<Pair<PluginManifest, Plugin>> = listOf(
         ap1Pack("imageedit", "本地改图",
-            listOf(RemoveWatermarkTool(),
+            listOf(ImageReuseTool(), ImageDraftTool(),
+                RemoveWatermarkTool(),
                 VideoWatermarkTools.tool(), ImageCropTool(),
                 ImageRotateTool(), ImageFilterTool(),
                 ImageTextTool()),
-            "本地改图：去水印/视频去水印/裁剪/去界面/去贴纸/" +
-                "旋转/滤镜/加文字走手机本机处理，不经模型拒绝"))
+            "本地改图：去水印/视频去水印/裁剪/去界面（像素检测" +
+                "固定栏）/去贴纸/旋转/滤镜/加文字/按刚才那样复用" +
+                "上次步骤/草稿自动存恢复，走手机本机处理，" +
+                "不经模型拒绝"))
 }

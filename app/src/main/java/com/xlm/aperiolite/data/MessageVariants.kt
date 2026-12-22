@@ -4,13 +4,16 @@ import org.json.JSONArray
 import org.json.JSONObject
 
 /**
- * 消息变体（同一条回复的多个版本）：重新生成不再删旧版，
- * 新版追加进来，气泡上 ‹ 2/3 › 切换。
+ * 消息变体（同一条回复的多个版本）：AP 的「重新生成/重写」
+ * （MainActivity 长按菜单）不再删旧版，新版追加进来，
+ * 气泡上 ‹ 2/3 › 切换，失败时旧版原样保留不追加。
  *
  * 不变量：Msg.text/at/trace 永远等于当前选中版
- * （variants[variantIndex]），所以上下文组装、搜索、导出、
- * 复制看到的都是当前版，不用各处改。variants 为空 =
- * 老数据/单版，行为与以前完全一致。
+ * （variants[variantIndex]），所以上下文组装（historyForModel）、
+ * 搜索、导出、复制看到的都是当前版，不用各处改。存盘走
+ * Data.kt 的 cleanMsgs/msgsToJson（var/vi 字段），封顶复用
+ * 那边的 capText/MAX_MSG_CHARS/MAX_TRACE_CHARS，不另定一套。
+ * variants 为空 = 老数据/单版，行为与以前完全一致。
  */
 data class MsgVariant(val text: String, val at: Long = 0L,
     val trace: String = "")
@@ -41,13 +44,15 @@ fun Msg.variantCount(): Int = maxOf(1, variants.size)
 fun Msg.withVariantAppended(newText: String, at: Long = 0L,
     trace: String = ""): Msg {
     if (newText.isBlank()) return this
-    val base = if (variants.isEmpty())
-        listOf(MsgVariant(text, this.at, this.trace))
-    else sanitizeVariants(variants)
-    var all = base + MsgVariant(newText, at, trace)
-    if (all.size > MAX_MSG_VARIANTS)
-        all = all.drop(all.size - MAX_MSG_VARIANTS)
-    val clean = sanitizeVariants(all)
+    // 老消息先把当前正文收成第一版；正文空白（不该发生）就不收，
+    // 免得 sanitize 把它丢掉后序号错位。封顶/丢最旧全交给
+    // sanitizeVariants 一处，不在这里再截一遍。
+    val base = when {
+        variants.isNotEmpty() -> variants
+        text.isNotBlank() -> listOf(MsgVariant(text, this.at, this.trace))
+        else -> emptyList()
+    }
+    val clean = sanitizeVariants(base + MsgVariant(newText, at, trace))
     val idx = clean.size - 1
     val cur = clean[idx]
     return copy(text = cur.text, at = cur.at, trace = cur.trace,
@@ -72,16 +77,22 @@ fun Msg.stepVariant(delta: Int): Msg =
 
 /**
  * 编辑当前版正文时同步变体里那一版，切换回来不串。
- * 无变体只改正文。
+ * 无变体只改正文。空白编辑不收（与 sanitize 丢空版一致，
+ * 免得切走再切回那一版凭空消失、序号错位）；超长按存盘
+ * 同一封顶截，正文与变体里那版永远一字不差。
+ * 注：AP 目前没有编辑消息的界面入口，本函数只有单测在用，
+ * 是给以后编辑入口预留的同步点，别当已接通。
  */
 fun Msg.withEditedText(newText: String): Msg {
-    if (variants.isEmpty()) return copy(text = newText)
+    if (newText.isBlank()) return this
+    val capped = capText(newText, MAX_MSG_CHARS)
+    if (variants.isEmpty()) return copy(text = capped)
     val clean = sanitizeVariants(variants).toMutableList()
-    if (clean.isEmpty()) return copy(text = newText,
+    if (clean.isEmpty()) return copy(text = capped,
         variants = emptyList(), variantIndex = 0)
     val idx = variantIndex.coerceIn(0, clean.size - 1)
-    clean[idx] = clean[idx].copy(text = newText)
-    return copy(text = newText, variants = clean, variantIndex = idx)
+    clean[idx] = clean[idx].copy(text = capped)
+    return copy(text = capped, variants = clean, variantIndex = idx)
 }
 
 /** 变体序列化（存盘/备份共用）；无变体返回 null 不占体积。 */

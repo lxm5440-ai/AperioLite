@@ -209,6 +209,13 @@ class BluetoothHubTest {
             BluetoothLogic.parseIntent("耳机连上了吗"))
         assertEquals(BtIntent.Status,
             BluetoothLogic.parseIntent("蓝牙状态"))
+        // 问状态不误认成连接命令（目标只剩语气词）
+        assertEquals(BtIntent.Status,
+            BluetoothLogic.parseIntent("蓝牙连着吗"))
+        assertEquals(BtIntent.Status,
+            BluetoothLogic.parseIntent("耳机连接了吗"))
+        assertEquals(BtIntent.Status,
+            BluetoothLogic.parseIntent("蓝牙连上了没"))
         assertEquals(BtIntent.ListBonded,
             BluetoothLogic.parseIntent("蓝牙配对了哪些"))
         assertEquals(BtIntent.ListBonded,

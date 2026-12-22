@@ -97,4 +97,16 @@ class MessageVariantsTest {
             variantIndex = 99)
         assertEquals(1, manual.currentVariantIndex())
     }
+
+    @Test
+    fun blankEditRefusedAndLongEditCappedInSync() {
+        val m = Msg("assistant", "一").withVariantAppended("二")
+        // 空白编辑不收，当前版不凭空消失
+        assertEquals(m, m.withEditedText("  "))
+        // 超长编辑按存盘封顶，正文与变体里那版一致
+        val edited = m.withEditedText("长".repeat(30_000))
+        assertTrue(edited.text.length <= 20_000)
+        assertEquals(edited.text,
+            edited.switchVariant(0).switchVariant(1).text)
+    }
 }

@@ -4,10 +4,12 @@ import org.json.JSONArray
 import org.json.JSONObject
 
 /**
- * 本地知识库（第二档）：文档导入后分段索引，提问时
- * 检索相关段落带出处。不上传、不联网；零新依赖用
- * 中文双字+英文词的关键词打分（不是向量，如实说：
- * 同义改写召回弱，原文词命中准）。
+ * 本地知识库：文档在本机提取文字（FileTextExtractor）
+ * 后分段存下，提问时检索相关段落并带出处。
+ * 不上传、不联网、不加新依赖。检索是关键词打分
+ * （中文双字+英文词），不是向量语义，如实说：
+ * 原文词命中准，换个说法问召回就弱。
+ * 入口还没开放，本文件只落分段/检索/存盘纯逻辑。
  */
 data class KbDoc(val id: String, val name: String,
     val addedAt: Long, val chunks: List<String>)
@@ -56,52 +58,66 @@ object KnowledgeBaseLogic {
         return out.take(MAX_CHUNKS_PER_DOC)
     }
 
-    /** 检索词：中文双字滑窗 + 英文/数字词，小写。 */
+    /**
+     * 检索词：中文按连续汉字串双字滑窗（标点隔开的
+     * 不拼假词），英文/数字按词，小写。
+     */
     fun terms(text: String): Set<String> {
         val out = mutableSetOf<String>()
         val lower = text.lowercase()
         Regex("[a-z0-9]{2,}").findAll(lower)
             .forEach { out += it.value }
-        val han = lower.filter { it in '一'..'鿿' }
-        for (i in 0 until han.length - 1)
-            out += han.substring(i, i + 2)
-        if (han.length == 1) out += han
+        for (run in Regex("[一-鿿]+").findAll(lower)) {
+            val han = run.value
+            if (han.length == 1) out += han
+            for (i in 0 until han.length - 1)
+                out += han.substring(i, i + 2)
+        }
         return out
     }
 
-    /** 打分检索：命中词占比为主，命中次数为辅。 */
+    /**
+     * 打分检索：分数=问题检索词被这一段命中的占比，
+     * 同分时命中词多的在前，再按文档名/段序稳定排。
+     */
     fun search(docs: List<KbDoc>, query: String,
         topK: Int = 5): List<KbHit> {
         val q = terms(query)
         if (q.isEmpty() || docs.isEmpty()) return emptyList()
-        val hits = mutableListOf<KbHit>()
+        val scored = mutableListOf<Pair<KbHit, Int>>()
         for (doc in docs) {
             doc.chunks.forEachIndexed { idx, chunk ->
-                val ct = terms(chunk)
-                val matched = q.intersect(ct)
+                val matched = q.intersect(terms(chunk))
                 if (matched.isNotEmpty()) {
                     val coverage =
                         matched.size.toDouble() / q.size
-                    hits += KbHit(doc.name, idx, chunk,
-                        coverage)
+                    scored += KbHit(doc.name, idx, chunk,
+                        coverage) to matched.size
                 }
             }
         }
-        return hits.sortedWith(
-            compareByDescending<KbHit> { it.score }
-                .thenBy { it.docName }
-                .thenBy { it.chunkIndex })
+        return scored.sortedWith(
+            compareByDescending<Pair<KbHit, Int>> {
+                it.first.score }
+                .thenByDescending { it.second }
+                .thenBy { it.first.docName }
+                .thenBy { it.first.chunkIndex })
             .take(topK.coerceIn(1, 20))
+            .map { it.first }
     }
 
-    /** 导入：同名覆盖旧版，超上限丢最旧并明说由调用方报。 */
+    /**
+     * 导入：同名覆盖旧版；超上限按导入时间丢最旧的，
+     * 并返回人话说明由调用方明说，不静默丢。
+     */
     fun upsert(docs: List<KbDoc>, doc: KbDoc):
         Pair<List<KbDoc>, String?> {
         val kept = docs.filter { it.name != doc.name }
         val all = kept + doc
         if (all.size <= MAX_DOCS) return all to null
-        val dropped = all.first()
-        return all.drop(1) to
+        val dropped = all.minByOrNull { it.addedAt }
+            ?: return all to null
+        return all - dropped to
             ("知识库满了，最旧的《" + dropped.name + "》已移除")
     }
 
@@ -121,11 +137,12 @@ object KnowledgeBaseLogic {
         return a.toString()
     }
 
+    /** 读存盘：坏条目跳过，同名只留最后一份，不整库陪葬。 */
     fun fromJson(raw: String): List<KbDoc> {
         if (raw.isBlank()) return emptyList()
         return try {
             val a = JSONArray(raw)
-            val out = mutableListOf<KbDoc>()
+            val byName = LinkedHashMap<String, KbDoc>()
             for (i in 0 until a.length()) {
                 val o = a.optJSONObject(i) ?: continue
                 val name = o.optString("name").trim()
@@ -134,11 +151,12 @@ object KnowledgeBaseLogic {
                 val chunks = (0 until ca.length())
                     .mapNotNull { ca.optString(it)
                         .takeIf { s -> s.isNotBlank() } }
+                    .take(MAX_CHUNKS_PER_DOC)
                 if (chunks.isEmpty()) continue
-                out += KbDoc(o.optString("id"), name,
+                byName[name] = KbDoc(o.optString("id"), name,
                     o.optLong("at", 0L), chunks)
             }
-            out.take(MAX_DOCS)
+            byName.values.toList().take(MAX_DOCS)
         } catch (_: Exception) {
             emptyList()
         }

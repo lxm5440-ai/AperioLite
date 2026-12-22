@@ -5,27 +5,37 @@ import org.json.JSONObject
 
 /**
  * 浏览器多标签 + 历史记录的纯逻辑层（无 Android / WebView 依赖，
- * 可在 JVM 单测里直接跑）。宿主（ui/Browsers.kt 的
- * BaseBrowserActivity）负责真正的 WebView 创建/销毁/加载，
- * 本文件只管「有哪些标签、当前是哪个、谁该被回收、历史记什么」。
+ * 可在 JVM 单测里直接跑）。宿主是 ui/Browsers.kt 的
+ * BaseBrowserActivity，本文件只管「有哪些标签、当前是哪个、
+ * 切过去要不要重载、历史记什么」。
  *
- * 安全开关对齐现状（2026-12-22 只读核对 ui/Browsers.kt，未改动、
- * 不放宽）：每个活 WebView 由宿主按现有设置创建——
- * javaScriptEnabled=true、domStorageEnabled=true、
- * databaseEnabled=true、allowFileAccess=false（文件访问关）、
+ * 按 AP 真实宿主建模，不假装多 WebView 池：宿主只有一个
+ * WebView（`web` 字段，自动化/下载/文件选择/渲染进程崩溃
+ * 重建全绑在它上面），切标签就是拿它按目标网址重载。所以
+ * 同一时刻只有当前标签 hasLiveView=true，其余一律
+ * needsReload=true（页面状态不在了，切回去重新加载，登录
+ * Cookie 在宿主那份存储里不受影响）。真做每标签一个 WebView
+ * 的池要连宿主一起改、真机验过才算数，攒批阶段不贸然动
+ * 能用的浏览器；到那天再改本层模型，不先写假的。
+ *
+ * 安全开关对齐宿主现状（不放宽）：那一个 WebView 由宿主按
+ * 现有设置创建——javaScriptEnabled=true、
+ * domStorageEnabled=true、databaseEnabled=true、
+ * allowFileAccess=false（文件访问关）、
  * mixedContentMode=MIXED_CONTENT_COMPATIBILITY_MODE、
  * saveFormData=false、Cookie 接受含第三方并落盘、
  * onPermissionRequest 一律 deny（不给站点麦克风/摄像头）、
  * SSL 证书错误一律 cancel、非 http(s) 跳转经 safeExternalIntent
  * 净化（不许指定组件/指向本应用/file/content/javascript 拒）。
- * 本层不碰 WebSettings：回收标签只是让宿主销毁其 WebView，
- * 重载时按同一套设置重建，不存在「新标签更宽松」的口子。
- * 历史也只记 http(s) 页面，javascript:/data:/file: 等不进历史。
+ * 本层不碰 WebSettings，切标签不新建 WebView，不存在
+ * 「新标签更宽松」的口子。历史也只记 http(s) 页面，
+ * javascript:/data:/file: 等不进历史。状态存宿主现有 prefs
+ * 的 browser_state 一份字符串，不新增存储文件。
  */
 
-/** 一个标签页的逻辑状态。hasLiveView=false 表示其 WebView 已被
- *  回收（或还没建），切过去时宿主须新建 WebView 并按 url 重载，
- *  needsReload 就是给宿主的这个信号。 */
+/** 一个标签页的逻辑状态。hasLiveView 只对当前标签为 true
+ *  （宿主那一个 WebView 正显示它）；其余标签 needsReload=true，
+ *  切过去宿主按 url 在同一个 WebView 里重载。 */
 data class BrowserTab(
     val id: Long,
     val title: String = "",
@@ -73,12 +83,14 @@ data class CloseTabOutcome(
     val newCurrentId: Long?
 )
 
-/** 切标签的结果：needsReload=true 时宿主须为该标签新建 WebView
- *  并加载 tab.url（旧 WebView 已被回收，页面状态不在了）。 */
+/** 切标签的结果：needsReload=true 时宿主须在那一个 WebView 里
+ *  加载 tab.url（非当前标签的页面状态不在了）。切到已是当前
+ *  且正显示的标签 needsReload=false，宿主不用重载。 */
 data class SwitchTabOutcome(
     val tab: BrowserTab,
     val needsReload: Boolean,
-    /** 本次切换为腾位置回收掉的标签 id，宿主据此销毁其 WebView。 */
+    /** 本次切换后页面状态被丢掉的标签 id（原当前标签）；
+     *  宿主只有一个 WebView、无需销毁什么，这是给上层记账的。 */
     val recycledIds: List<Long>
 )
 
@@ -86,13 +98,12 @@ data class SwitchTabOutcome(
  * 标签管理器。线程约定：只在主线程调用（与 WebView 同线程），
  * 本层不做同步。
  *
- * 活 WebView 上限 [MAX_LIVE_VIEWS]：手机内存有限，每个 WebView
- * 都不便宜，标签可以开很多，但同时活着的 WebView 最多 5 个；
- * 超限回收最久未用（lastUsedAt 最小）的非当前标签，标记
- * needsReload，切回去时重载。当前标签永不回收。
+ * 标签可以开很多，但宿主只有一个 WebView：当前标签占着它
+ * （hasLiveView=true），其余标签只留标题/网址、切回去重载。
+ * 新建/切换/关当前后的落点都会把新当前提为活的、把原当前
+ * 降为 needsReload，liveCount 恒 ≤1，与宿主实况一致。
  */
 class TabManager(
-    val maxLiveViews: Int = MAX_LIVE_VIEWS,
     private val now: () -> Long = { System.currentTimeMillis() }
 ) {
     private val tabs = mutableListOf<BrowserTab>()
@@ -111,11 +122,11 @@ class TabManager(
     fun liveCount(): Int = tabs.count { it.hasLiveView }
 
     /**
-     * 新建标签。activate=true（默认）：立刻切过去并占一个活
-     * WebView 名额，可能触发回收最久未用标签，回收名单在
-     * [NewTabOutcome.recycledIds] 里给宿主销毁对应 WebView。
-     * activate=false：后台标签，先不建 WebView（needsReload=true，
-     * 切过去时再加载），不挤占活名额。
+     * 新建标签。activate=true（默认）：立刻切过去占住那一个
+     * WebView，原当前标签降为 needsReload（名单在
+     * [NewTabOutcome.recycledIds]），宿主随后加载新标签网址。
+     * activate=false：后台标签，只记标题/网址（needsReload=true，
+     * 切过去时再加载），当前标签不动。
      */
     fun newTab(url: String = "", title: String = "",
                activate: Boolean = true): NewTabOutcome {
@@ -127,7 +138,7 @@ class TabManager(
         tabs.add(tab)
         if (!activate) return NewTabOutcome(tab, emptyList())
         currentId = tab.id
-        return NewTabOutcome(tab, enforceLiveCap())
+        return NewTabOutcome(tab, demoteOthers(tab.id))
     }
 
     data class NewTabOutcome(
@@ -151,22 +162,22 @@ class TabManager(
                 index < tabs.size -> tabs[index].id
                 else -> tabs.last().id
             }
-            // 落点标签变成当前：刷新其最近使用时间，免得刚切过去
-            // 就被当最久未用回收；它若已被回收，宿主按 needsReload
-            // 重载（closeTab 不替宿主建 WebView，只更新逻辑状态，
-            // 故这里不改 hasLiveView，宿主切过去时走 switchTo 同款
-            // 处理或读 currentTab().needsReload 自行重建）。
-            currentId?.let { touch(it) }
+            // 落点标签变成当前、占住那一个 WebView：宿主关完
+            // 立刻按它的网址重载（Browsers.kt onClose），故这里
+            // 直接提为活的并刷新最近使用时间；其余标签保持
+            // needsReload。关到没标签时无活标签。
+            currentId?.let { promote(it) }
         }
         return CloseTabOutcome(closed, currentId)
     }
 
     /**
-     * 切换到某标签：刷新最近使用时间；若其 WebView 已被回收，
-     * 本次切换给它占回活名额（可能回收别的标签），结果里
-     * needsReload=true 提醒宿主新建 WebView 加载 tab.url。
-     * 切到已是当前的标签是空操作（needsReload 按其现状报）。
-     * id 不存在返回 null。
+     * 切换到某标签：它占住那一个 WebView，原当前降为
+     * needsReload。切到别的标签结果 needsReload 恒 true
+     * （页面状态不在了，宿主按 tab.url 重载）；切到已是当前
+     * 且正显示的标签是空操作，needsReload=false 不重载。
+     * 刚恢复（fromJson）还没真加载的当前标签 needsReload=true，
+     * 点它也要重载。id 不存在返回 null。
      */
     fun switchTo(id: Long): SwitchTabOutcome? {
         val index = tabs.indexOfFirst { it.id == id }
@@ -174,9 +185,8 @@ class TabManager(
         val before = tabs[index]
         val needsReload = before.needsReload || !before.hasLiveView
         currentId = id
-        tabs[index] = before.copy(
-            lastUsedAt = now(), hasLiveView = true, needsReload = false)
-        return SwitchTabOutcome(tabs[index], needsReload, enforceLiveCap())
+        promote(id)
+        return SwitchTabOutcome(tab(id)!!, needsReload, demoteOthers(id))
     }
 
     /** 页面标题变化（onReceivedTitle 时宿主调用）。空标题不覆盖
@@ -193,14 +203,34 @@ class TabManager(
         replace(id) { it.copy(url = url) }
     }
 
-    /** 标题+网址一次更新（页面加载完成时常用）。 */
+    /** 标题+网址一次更新（宿主 onPageFinished 时调用）。
+     *  更新的是当前标签 = 那一个 WebView 真把这页加载出来了，
+     *  顺带把恢复后挂着的 needsReload 摘掉、记为活的。 */
     fun updatePage(id: Long, title: String, url: String) {
         updateUrl(id, url)
         updateTitle(id, title)
+        if (id == currentId) promote(id)
     }
 
-    private fun touch(id: Long) =
-        replace(id) { it.copy(lastUsedAt = now()) }
+    /** 把某标签提为正显示的那个：活的、不欠重载、刷新使用时间。 */
+    private fun promote(id: Long) = replace(id) {
+        it.copy(lastUsedAt = now(), hasLiveView = true,
+            needsReload = false)
+    }
+
+    /** 除 [keepId] 外所有还标着活的标签降为 needsReload
+     *  （宿主只有一个 WebView，旧页面状态已不在），返回降级名单。 */
+    private fun demoteOthers(keepId: Long): List<Long> {
+        val demoted = mutableListOf<Long>()
+        for (i in tabs.indices) {
+            val t = tabs[i]
+            if (t.id != keepId && t.hasLiveView) {
+                tabs[i] = t.copy(hasLiveView = false, needsReload = true)
+                demoted.add(t.id)
+            }
+        }
+        return demoted
+    }
 
     private inline fun replace(id: Long,
                                f: (BrowserTab) -> BrowserTab) {
@@ -208,32 +238,9 @@ class TabManager(
         if (index >= 0) tabs[index] = f(tabs[index])
     }
 
-    /**
-     * 活 WebView 超上限时回收最久未用的非当前标签（同时间取
-     * id 小的，即先开的），标记 needsReload。返回本次回收名单。
-     * 当前标签永不回收；上限至少按 1 算，传 0/负数也不把当前
-     * 标签回收掉。
-     */
-    fun enforceLiveCap(): List<Long> {
-        val cap = maxOf(1, maxLiveViews)
-        val recycled = mutableListOf<Long>()
-        while (liveCount() > cap) {
-            val victim = tabs
-                .filter { it.hasLiveView && it.id != currentId }
-                .minWithOrNull(compareBy<BrowserTab> { it.lastUsedAt }
-                    .thenBy { it.id })
-                ?: break
-            replace(victim.id) {
-                it.copy(hasLiveView = false, needsReload = true)
-            }
-            recycled.add(victim.id)
-        }
-        return recycled
-    }
-
-    /** 持久化：标签+当前+id 计数器。活 WebView 状态不落盘——
-     *  进程重启后所有标签都按 needsReload 恢复（WebView 本来
-     *  就没了），当前标签由宿主打开时加载。 */
+    /** 持久化：标签+当前+id 计数器。活/重载状态不落盘——
+     *  进程重启后所有标签都按 needsReload 恢复（页面本来就
+     *  没了），当前标签由宿主打开时加载。 */
     fun toJson(): String {
         val arr = JSONArray()
         for (tab in tabs) {
@@ -252,17 +259,14 @@ class TabManager(
     }
 
     companion object {
-        /** 同时活着的 WebView 上限。 */
-        const val MAX_LIVE_VIEWS = 5
-
         /** 从 [toJson] 的字符串恢复。坏数据/空串返回空管理器，
          *  不抛异常让浏览器打不开。恢复的标签全部 needsReload、
-         *  无活 WebView；currentId 指向不存在的标签时落到末个。 */
+         *  无活标签（宿主打开时加载当前标签，加载完 updatePage
+         *  把它提为活的）；currentId 指向不存在的标签时落到末个。 */
         fun fromJson(json: String?,
-                     maxLiveViews: Int = MAX_LIVE_VIEWS,
                      now: () -> Long = { System.currentTimeMillis() }
         ): TabManager {
-            val manager = TabManager(maxLiveViews, now)
+            val manager = TabManager(now)
             if (json.isNullOrBlank()) return manager
             runCatching {
                 val root = JSONObject(json)
@@ -422,7 +426,8 @@ class BrowserHistory(
 
 /**
  * 标签+历史一起持久化的编解码（宿主存一份字符串进现有
- * browser_general 等 prefs 即可，不新增存储文件）。
+ * prefs 的 browser_state，不新增存储文件；两个浏览器进程
+ * 各用各的 prefs，登录态与标签历史互不串）。
  * 任一部分坏了只丢那部分，另一部分照常恢复。
  */
 object BrowserStateCodec {
@@ -433,18 +438,17 @@ object BrowserStateCodec {
             .toString()
 
     fun decode(json: String?,
-               maxLiveViews: Int = TabManager.MAX_LIVE_VIEWS,
                maxHistoryEntries: Int = BrowserHistory.MAX_ENTRIES,
                now: () -> Long = { System.currentTimeMillis() }
     ): Pair<TabManager, BrowserHistory> {
         if (json.isNullOrBlank())
-            return TabManager(maxLiveViews, now) to
+            return TabManager(now) to
                 BrowserHistory(maxHistoryEntries, now)
         val root = runCatching { JSONObject(json) }.getOrNull()
-            ?: return TabManager(maxLiveViews, now) to
+            ?: return TabManager(now) to
                 BrowserHistory(maxHistoryEntries, now)
         return TabManager.fromJson(
-            root.optJSONObject("tabs")?.toString(), maxLiveViews, now) to
+            root.optJSONObject("tabs")?.toString(), now) to
             BrowserHistory.fromJson(
                 root.optJSONObject("history")?.toString(),
                 maxHistoryEntries, now)

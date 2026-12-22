@@ -60,6 +60,13 @@ object HostGuard {
     fun isAmd(url: String): Boolean =
         hostMatches(url, "developer.amd.com.cn")
 
+    /** Inferaft 备线（免费额度，见 ModelPresets 预设说明）。 */
+    fun isInferaft(url: String): Boolean =
+        hostMatches(url, "inferaft.com")
+
+    fun isDeepSeek(url: String): Boolean =
+        hostMatches(url, "api.deepseek.com")
+
     /** 火山方舟：ark.<区域>.volces.com 形状精确匹配，不认子串。 */
     fun isArk(url: String): Boolean =
         Regex("^ark\\.[a-z0-9-]+\\.volces\\.com$").matches(hostOf(url))

@@ -4006,21 +4006,21 @@ class MainActivity : ComponentActivity() {
             // 不上屏）：先解释卡点再办，不查同名应用
             val followUpHint = if (followUpText != null &&
                 followUpTool == null) {
-                com.xlm.aperiolite.core.GuardArbitrator.logRoute(
-                    com.xlm.aperiolite.core.GuardRoute
-                        .FOLLOW_UP_CONTEXT, "追问承接注入模型")
+                com.xlm.aperiolite.core.RoutePriority.logChoice(
+                    com.xlm.aperiolite.core.RouteKind
+                        .FOLLOW_UP_PREV_TASK, "追问承接注入模型")
                 when (val r = com.xlm.aperiolite.core
-                    .FollowUpResolver.resolve(text,
-                        com.xlm.aperiolite.core.LastTurnSummary(
-                            userText = followUpText,
-                            assistantText =
+                    .FollowUpReply.plan(text,
+                        com.xlm.aperiolite.core.PrevTask(
+                            taskText = followUpText,
+                            prevReply =
                                 lastAssistantText.orEmpty(),
-                            lastErrorReason =
+                            stuckReason =
                                 lastAssistantText?.take(160)))) {
-                    is com.xlm.aperiolite.core.FollowUpResolver
-                        .Resolution.ModelPrompt -> r.prompt
-                    is com.xlm.aperiolite.core.FollowUpResolver
-                        .Resolution.DirectReply -> r.text
+                    is com.xlm.aperiolite.core.FollowUpReply
+                        .Plan.HintForModel -> r.prompt
+                    is com.xlm.aperiolite.core.FollowUpReply
+                        .Plan.AnswerHere -> r.text
                     else -> "用户这句是追问上一件没办成的事（上一条：" +
                         followUpText.take(120) +
                         "）。承接上文办成，不要查同名应用，" +
@@ -4110,8 +4110,8 @@ class MainActivity : ComponentActivity() {
                         // 追问重试仍同一失败不复读：升级说法
                         val shownText = if (!r.ok &&
                             followUpText != null)
-                            com.xlm.aperiolite.core.FollowUpResolver
-                                .ensureNotRepeated(
+                            com.xlm.aperiolite.core.FollowUpReply
+                                .avoidVerbatimRepeat(
                                     lastAssistantText, r.text)
                         else r.text
                         msgs = msgs + assistantMsg(
@@ -11443,10 +11443,27 @@ class MainActivity : ComponentActivity() {
                                                             FontWeight.Bold)
                                                 }
                                                 Spacer(Modifier.width(10.dp))
-                                                Text(preset.name, color = Ink,
-                                                    fontSize = 15.sp, maxLines = 1,
-                                                    overflow = TextOverflow.Ellipsis,
-                                                    modifier = Modifier.weight(1f))
+                                                Column(Modifier.weight(1f)) {
+                                                    Text(preset.name,
+                                                        color = Ink,
+                                                        fontSize = 15.sp,
+                                                        maxLines = 1,
+                                                        overflow =
+                                                            TextOverflow
+                                                                .Ellipsis)
+                                                    // 预设说明（额度/定位）
+                                                    // 网格里就可见，不用点进去猜
+                                                    if (preset.note
+                                                            .isNotEmpty())
+                                                        Text(preset.note,
+                                                            color = SubInk,
+                                                            fontSize = 11.sp,
+                                                            lineHeight = 14.sp,
+                                                            maxLines = 2,
+                                                            overflow =
+                                                                TextOverflow
+                                                                    .Ellipsis)
+                                                }
                                             }
                                         }
                                         if (rowPresets.size == 1) {
@@ -11514,6 +11531,10 @@ class MainActivity : ComponentActivity() {
                                 }
                                 Text("⌄", color = SubInk, fontSize = 18.sp)
                             }
+                            // 预设说明（额度/定位/密钥自填）表单里明说
+                            if (preset.note.isNotEmpty())
+                                Text(preset.note, color = SubInk,
+                                    fontSize = 13.sp, lineHeight = 17.sp)
                             OutlinedTextField(draftBase,
                                 { draftBase = it; draftTestResult = "" },
                                 label = { Text("API 地址") },
@@ -13508,6 +13529,51 @@ class MainActivity : ComponentActivity() {
                     }
                     Text("›", color = SubInk, fontSize = 22.sp)
                 }
+            }
+            // 用量与费用（本机累计）：只记接口真回的 usage，
+            // 按供应商分开；免费档标免费，单价没核实明说未知
+            var usageTick by remember { mutableStateOf(0) }
+            val usageList = remember(usageTick) {
+                store.modelUsageList() }
+            Column(
+                Modifier.fillMaxWidth()
+                    .shadow(3.dp, RoundedCornerShape(20.dp))
+                    .clip(RoundedCornerShape(20.dp))
+                    .background(ModelGlassBrush)
+                    .border(1.dp, Color.White.copy(alpha = 0.95f),
+                        RoundedCornerShape(20.dp))
+                    .padding(horizontal = 14.dp, vertical = 11.dp),
+                verticalArrangement = Arrangement.spacedBy(5.dp)
+            ) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text("用量与费用（本机累计）", color = Ink,
+                        fontSize = 15.sp, fontWeight = FontWeight.Bold,
+                        modifier = Modifier.weight(1f))
+                    if (usageList.isNotEmpty())
+                        Text("清零", color = Accent, fontSize = 13.sp,
+                            modifier = Modifier.clickable {
+                                store.clearModelUsage()
+                                usageTick++
+                                notice = "用量累计已清零" +
+                                    "（只清本机记录，不影响供应商额度）"
+                            }.padding(6.dp))
+                }
+                if (usageList.isEmpty()) {
+                    Text("还没有记录：聊一次后，接口回的真实词元" +
+                        "用量会按供应商记在这里。",
+                        color = SubInk, fontSize = 12.sp,
+                        lineHeight = 16.sp)
+                } else {
+                    usageList.forEach { u ->
+                        Text(ModelUsage.summaryLine(u), color = Ink,
+                            fontSize = 13.sp, lineHeight = 17.sp)
+                    }
+                }
+                Text("只记主聊天/工作区、接口真回用量的请求；" +
+                    "接口没回就不记，不拿字数估算冒充。" +
+                    "免费档是额度内免费，超了以供应商为准。",
+                    color = SubInk, fontSize = 11.sp,
+                    lineHeight = 15.sp)
             }
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 Button(
@@ -18422,7 +18488,7 @@ class MainActivity : ComponentActivity() {
         // 双层路由第一层（第一批）：本地先筛候选再给模型，
         // 上限按这份配置的能力标签；没把握保留全量（见
         // ToolCandidateSelector），工作区重任务不收窄防漏工具
-        // Top1 分层暴露：核心+上一轮锁定+关键词 Top12-20，
+        // 模型短名单（ModelShortlist）：常驻骨架+刚用过的+按原话挑 12-20，
         // 能力清单对模型隐藏，绝不回全量（重任务放宽到 20）；
         // 模型说没工具/零动作时单轮扩召回一次再重试
         var expandToolsOnce = false
@@ -18433,21 +18499,21 @@ class MainActivity : ComponentActivity() {
                 ?: store.currentProfile().caps
             val limit = caps.effectiveMaxTools()
             val base = toolsJsonCache ?: run {
-                val sel = com.xlm.aperiolite.core.ToolExposure
-                    .select(lastUserText, tools,
-                        com.xlm.aperiolite.core.RecentToolLock
-                            .locked(),
+                val sel = com.xlm.aperiolite.core.ModelShortlist
+                    .pick(lastUserText, tools,
+                        com.xlm.aperiolite.core.JustUsedTools
+                            .keepNames(),
                         if (heavy) 20 else limit)
                 toolsJson(sel.tools).also { toolsJsonCache = it }
             }
             if (!expandToolsOnce) return base
             return toolsJsonExpandedCache ?: run {
-                val sel = com.xlm.aperiolite.core.ToolExposure
-                    .select(lastUserText, tools,
-                        com.xlm.aperiolite.core.RecentToolLock
-                            .locked(), 20)
-                val extra = com.xlm.aperiolite.core.ToolExposure
-                    .expandOnce(lastUserText, tools,
+                val sel = com.xlm.aperiolite.core.ModelShortlist
+                    .pick(lastUserText, tools,
+                        com.xlm.aperiolite.core.JustUsedTools
+                            .keepNames(), 20)
+                val extra = com.xlm.aperiolite.core.ModelShortlist
+                    .widenOnce(lastUserText, tools,
                         sel.tools.map { it.nameEn }.toSet())
                 toolsJson(sel.tools + extra)
                     .also { toolsJsonExpandedCache = it }
@@ -18526,6 +18592,16 @@ class MainActivity : ComponentActivity() {
                     }, p.error)
             }
             else -> null
+        }
+        // 用量记账：接口真回 usage 才记（见 ModelUsage），
+        // 按供应商累计到设置→模型页；记账失败不拖垮聊天
+        fun recordUsage(u: TokenUsage?) {
+            if (u == null) return
+            store.recordModelUsage(
+                ModelPresets.providerOf(
+                    chatProfile?.profile?.name
+                        ?: store.currentProfile().name, effBase),
+                effBase, effectiveModel, u)
         }
         // 思考程度只作用于主模型请求；通话语音模型不带思考参数，保通话快。
         // 借聊天配置说话时用那份配置自己的思考档位，不串当前配置的
@@ -18642,6 +18718,14 @@ class MainActivity : ComponentActivity() {
             val k = thinkingKeys.next(); bodyObj.put(k, thinkingBody.opt(k))
         }
         if (withTools) bodyObj.put("tools", toolsJsonPrepared())
+        // 流式用量：只给明确支持 stream_options 的官方地址
+        // 请求最后一片带 usage；其他家不乱加未知参数防 400，
+        // 它们回了 usage 照样解析记账，没回就不记不编
+        if (stream && !nativeGemini && !nativeAnthropic &&
+            (HostGuard.isOpenAi(effBase) ||
+                HostGuard.isDeepSeek(effBase)))
+            bodyObj.put("stream_options",
+                JSONObject().put("include_usage", true))
         val req = modelRequest(effBase, effKey, bodyObj)
         val call = httpClient.newCall(req)
         currentCall = call
@@ -18751,12 +18835,16 @@ class MainActivity : ComponentActivity() {
                     val raw = try {
                         SharedHttp.limitedTruncate(r, 2 * 1024 * 1024)
                     } catch (_: Exception) { "" }
-                    val nativeParsed = nativeParsedOf(
-                        runCatching { JSONObject(raw) }.getOrNull(),
+                    val rawObj = runCatching {
+                        JSONObject(raw) }.getOrNull()
+                    // 这次响应真消耗了词元就记账，哪怕后面
+                    // 零动作/拒绝重试，消耗也是真的
+                    recordUsage(ModelUsage.parse(rawObj))
+                    val nativeParsed = nativeParsedOf(rawObj,
                         streamEvent = false)
                     val message = if (nativeGemini ||
                         nativeAnthropic) null else runCatching {
-                        JSONObject(raw).getJSONArray("choices")
+                        rawObj!!.getJSONArray("choices")
                             .getJSONObject(0).getJSONObject("message")
                     }.getOrNull()
                     val content = nativeParsed?.text
@@ -18794,7 +18882,7 @@ class MainActivity : ComponentActivity() {
                             transientRetryDone = transientRetryDone,
                             zeroRetryDone = true,
                             refusalRetryDone = refusalRetryDone,
-                            correctiveHint = ZeroActionGuard.retryHint)
+                            correctiveHint = ZeroActionGuard.oneRetryHint)
                         return
                     }
                     // 道德拒绝/没工具断言：不原样上屏。先本地直达
@@ -18826,7 +18914,7 @@ class MainActivity : ComponentActivity() {
                             transientRetryDone = transientRetryDone,
                             zeroRetryDone = zeroRetryDone,
                             refusalRetryDone = true,
-                            correctiveHint = RefusalGuard.retryHint)
+                            correctiveHint = RefusalGuard.oneRetryHint)
                         }
                         return
                     }
@@ -18927,6 +19015,9 @@ class MainActivity : ComponentActivity() {
                 // 接口无视 stream=true 直接回整段 JSON 时攒下来，读完按非流式解析，
                 // 不然正文和 tool_calls 全被当非 SSE 行丢掉、只剩空气泡
                 val rawJson = StringBuilder()
+                // 流式 usage 累计（逐项取最大，见 mergeStream），
+                // 读完记一次账，不逐片重复计
+                var streamUsage: TokenUsage? = null
                 try {
                     r.body?.source()?.let { src ->
                         while (!src.exhausted() && !Stop.stopped && gen == streamGen) {
@@ -18952,6 +19043,9 @@ class MainActivity : ComponentActivity() {
                             if (data == "[DONE]") break
                             try {
                                 val dataJson = JSONObject(data)
+                                streamUsage = ModelUsage.mergeStream(
+                                    streamUsage,
+                                    ModelUsage.parse(dataJson))
                                 val nativeParsed = nativeParsedOf(
                                     dataJson, streamEvent = true)
                                 if (nativeParsed != null &&
@@ -19127,9 +19221,13 @@ class MainActivity : ComponentActivity() {
                 if (nativeCalls.isEmpty() &&
                     streamCallNames.values.all { it.isEmpty() } &&
                     fullReply.isEmpty() && rawJson.isNotEmpty()) {
-                    val nativeParsed = nativeParsedOf(runCatching {
+                    val rawObj = runCatching {
                         JSONObject(rawJson.toString())
-                    }.getOrNull(), streamEvent = false)
+                    }.getOrNull()
+                    streamUsage = ModelUsage.mergeStream(
+                        streamUsage, ModelUsage.parse(rawObj))
+                    val nativeParsed = nativeParsedOf(rawObj,
+                        streamEvent = false)
                     if (nativeParsed != null &&
                         nativeParsed.error.isNotBlank()) {
                         nativeError = nativeParsed.error
@@ -19165,6 +19263,9 @@ class MainActivity : ComponentActivity() {
                         }
                     }
                 }
+                // 流读完记一次账（截断/超限 break 到这里也记，
+                // 已消耗的词元是真的；断线异常路径不记，见上）
+                recordUsage(streamUsage)
                 // Anthropic 流收尾判定：max_tokens 截断/refusal
                 // 拒绝/流中 error 时，已收到的工具调用可能不完整，
                 // 一律不执行并明说（finish error 判定）
@@ -19214,7 +19315,7 @@ class MainActivity : ComponentActivity() {
                         transientRetryDone = transientRetryDone,
                         zeroRetryDone = true,
                         refusalRetryDone = refusalRetryDone,
-                        correctiveHint = ZeroActionGuard.retryHint)
+                        correctiveHint = ZeroActionGuard.oneRetryHint)
                     return
                 }
                 // 道德拒绝/没工具断言（流式）：没上屏先本地直达/
@@ -19246,7 +19347,7 @@ class MainActivity : ComponentActivity() {
                             transientRetryDone = transientRetryDone,
                             zeroRetryDone = zeroRetryDone,
                             refusalRetryDone = true,
-                            correctiveHint = RefusalGuard.retryHint)
+                            correctiveHint = RefusalGuard.oneRetryHint)
                         return
                     } else {
                         refusalVerdict = RefusalGuard.Verdict.HANDOFF

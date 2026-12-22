@@ -43,13 +43,16 @@ class PluginWebBridgeTest {
     fun marketIndexParseFiltersBad() {
         val json = """{"plugins":[
           {"id":"ok","name":"好插件","version":"1.0",
-           "url":"https://example.com/ok.zip",
-           "sha256":"${"a".repeat(64)}","summary":"s"},
-          {"id":"http","url":"http://example.com/x.zip",
+           "downloadUrl":"https://example.com/ok.zip",
+           "sha256":"${"a".repeat(64)}","description":"s"},
+          {"id":"http",
+           "downloadUrl":"http://example.com/x.zip",
            "sha256":"${"b".repeat(64)}"},
-          {"id":"bad sha","url":"https://example.com/x.zip",
+          {"id":"bad sha",
+           "downloadUrl":"https://example.com/x.zip",
            "sha256":"xyz"},
-          {"id":"nosha","url":"https://example.com/x.zip"}
+          {"id":"nosha",
+           "downloadUrl":"https://example.com/x.zip"}
         ]}"""
         val list = PluginMarketCatalog.parseIndex(json)
         assertEquals(1, list.size)

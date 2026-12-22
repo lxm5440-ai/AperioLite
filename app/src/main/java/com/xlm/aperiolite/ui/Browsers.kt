@@ -160,8 +160,8 @@ abstract class BaseBrowserActivity : ComponentActivity() {
             automationHandler.postDelayed(this, 500)
         }
     }
-    // 多标签/历史（单 WebView 切标签重载，活上限逻辑在
-    // TabManager；状态存现有 prefs，重启恢复标签与历史）
+    // 多标签/历史（单 WebView 切标签重载，逻辑在 TabManager；
+    // 状态存现有 prefs，重启恢复标签与历史）
     private var tabManager = TabManager()
     private var browserHistory = BrowserHistory()
     private var tabStateVersion by mutableStateOf(0)
@@ -997,25 +997,13 @@ abstract class BaseBrowserActivity : ComponentActivity() {
 // ---------- 多标签/历史 Compose 组件（逻辑在 browser/TabManager.kt） ----------
 
 /**
- * 标签条 + 历史列表：已接进
- * BaseBrowserActivity。未接线原因：现有浏览器是传统 View 单
- * WebView，自动化/下载/文件选择/渲染进程崩溃重建/onPause/
- * onDestroy 全绑在单个 `web` 字段上；真多标签要改成每标签一个
- * WebView 的池（活上限 5、回收销毁、自动化只认当前标签、
- * 崩溃只重建当前标签），攒批阶段没构建没真机验，贸然改
- * buildUi/onDestroy 容易把能用的浏览器改崩。接线时宿主需要：
- * 1) buildUi 顶部加 ComposeView 放 [BrowserTabStrip]，状态来自
- *    TabManager.tabs()/currentId，回调分别接 switchTo/closeTab/
- *    newTab，recycledIds 里的 WebView 立刻销毁；
- * 2) 每标签 WebView 按现有 buildUi 里那套 WebSettings 创建
- *    （JS 开、allowFileAccess=false 等，见 TabManager.kt 头注，
- *    不放宽），只显示当前标签的，其余 GONE；
- * 3) onPageFinished 时 updatePage + BrowserHistory.record，
- *    onReceivedTitle 时 updateTitle；状态用 BrowserStateCodec
- *    存进现有 prefs，打开时 decode 恢复；
- * 4) 菜单加「浏览历史」入口弹 [BrowserHistoryList]，点条目在
- *    当前标签打开；「清除登录与缓存」时一并 history.clear()。
- * 组件本身无状态（历史搜索词除外），截图测试可直接渲染。
+ * 标签条 + 历史列表：已接进 BaseBrowserActivity（buildUi 顶部
+ * 标签条、菜单「浏览历史」、「清除登录与缓存」一并清历史，
+ * 状态存 prefs 的 browser_state）。宿主是单 WebView：切标签
+ * 在同一个 WebView 里按网址重载，模型见 browser/TabManager.kt
+ * 头注；真做每标签一个 WebView 的池要连自动化/下载/文件选择/
+ * 崩溃重建一起改并真机验，不在本批。组件本身无状态
+ * （历史搜索词除外），截图测试可直接渲染。
  */
 
 /** 标签条：横向可滑，标题截断，当前标签高亮，每标签可关，

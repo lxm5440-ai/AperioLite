@@ -11,15 +11,14 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 /**
- * 浏览器多标签+历史纯逻辑：活 WebView 上限回收、关当前标签
- * 落点、历史限条/连续去重、JSON 往返。假时钟保证「最久未用」
- * 可确定复现，不靠真实时间。
+ * 浏览器多标签+历史纯逻辑：宿主单 WebView 下只有当前标签
+ * 是活的、切走重载、关当前标签落点、历史限条/连续去重、
+ * JSON 往返。假时钟保证时间可确定复现，不靠真实时间。
  */
 class BrowserTabsTest {
 
     private var clock = 1_000L
-    private fun manager(maxLive: Int = TabManager.MAX_LIVE_VIEWS) =
-        TabManager(maxLive) { clock }
+    private fun manager() = TabManager { clock }
 
     // ---------- 标签基本操作 ----------
 
@@ -33,8 +32,12 @@ class BrowserTabsTest {
         clock += 10
         val back = m.switchTo(a.id)!!
         assertEquals(a.id, m.currentId)
-        assertFalse(back.needsReload)
-        assertTrue(back.recycledIds.isEmpty())
+        // 单 WebView：切回旧标签页面状态不在了，必须重载；
+        // 原当前 b 被降级
+        assertTrue(back.needsReload)
+        assertEquals(listOf(b.id), back.recycledIds)
+        // 再点已是当前的标签不重载
+        assertFalse(m.switchTo(a.id)!!.needsReload)
         assertNull(m.switchTo(999L))
         assertNull(m.closeTab(999L))
     }
@@ -64,62 +67,42 @@ class BrowserTabsTest {
         assertEquals("这…", tabDisplayTitle(m.tab(a.id)!!, maxChars = 2))
     }
 
-    // ---------- 活 WebView 上限回收 ----------
+    // ---------- 单 WebView：只有当前标签是活的 ----------
 
-    @Test fun liveCapRecyclesLeastRecentlyUsed() {
-        val m = manager(maxLive = 3)
-        val ids = mutableListOf<Long>()
-        repeat(3) {
-            ids.add(m.newTab("https://s$it.example/").tab.id)
-            clock += 10
-        }
-        assertEquals(3, m.liveCount())
-        // 回去用一下最旧的，它就不再是最久未用
-        m.switchTo(ids[0]); clock += 10
-        m.switchTo(ids[2]); clock += 10
-        val outcome = m.newTab("https://new.example/")
-        // 超限回收 ids[1]（最久未用），当前与刚用过的不动
-        assertEquals(listOf(ids[1]), outcome.recycledIds)
-        assertEquals(3, m.liveCount())
-        val recycled = m.tab(ids[1])!!
-        assertFalse(recycled.hasLiveView)
-        assertTrue(recycled.needsReload)
-        assertTrue(m.tab(ids[0])!!.hasLiveView)
-        assertTrue(m.currentTab()!!.hasLiveView)
-    }
-
-    @Test fun defaultCapIsFiveAndCurrentNeverRecycled() {
-        assertEquals(5, TabManager.MAX_LIVE_VIEWS)
+    @Test fun onlyCurrentTabIsLive() {
         val m = manager()
+        val ids = mutableListOf<Long>()
         repeat(8) {
-            m.newTab("https://s$it.example/")
+            val outcome = m.newTab("https://s$it.example/")
+            ids.add(outcome.tab.id)
             clock += 10
-            assertTrue(m.liveCount() <= 5)
+            // 新标签占住那一个 WebView，原当前被降级
+            if (it > 0) assertEquals(listOf(ids[it - 1]),
+                outcome.recycledIds)
+            assertEquals(1, m.liveCount())
             assertTrue(m.currentTab()!!.hasLiveView)
+            assertFalse(m.currentTab()!!.needsReload)
         }
         assertEquals(8, m.tabs().size)
-        assertEquals(5, m.liveCount())
-        assertEquals(3, m.tabs().count { it.needsReload })
+        assertEquals(7, m.tabs().count { it.needsReload })
     }
 
-    @Test fun switchingToRecycledTabReportsNeedsReload() {
-        val m = manager(maxLive = 2)
+    @Test fun switchingBackReportsNeedsReloadAndDemotes() {
+        val m = manager()
         val a = m.newTab("https://a.example/").tab; clock += 10
-        m.newTab("https://b.example/"); clock += 10
-        val c = m.newTab("https://c.example/").tab; clock += 10
+        val b = m.newTab("https://b.example/").tab; clock += 10
         assertTrue(m.tab(a.id)!!.needsReload)
         val outcome = m.switchTo(a.id)!!
         assertTrue(outcome.needsReload)
         assertEquals("https://a.example/", outcome.tab.url)
-        // 切回来占回活名额，腾位置回收了最久未用的 b
-        assertEquals(2, m.liveCount())
-        assertEquals(1, outcome.recycledIds.size)
-        assertTrue(m.tab(c.id)!!.hasLiveView)
+        assertEquals(listOf(b.id), outcome.recycledIds)
+        assertEquals(1, m.liveCount())
+        assertTrue(m.tab(b.id)!!.needsReload)
         assertFalse(m.tab(a.id)!!.needsReload)
     }
 
-    @Test fun backgroundTabDoesNotTakeLiveSlot() {
-        val m = manager(maxLive = 1)
+    @Test fun backgroundTabDoesNotTakeTheWebView() {
+        val m = manager()
         val a = m.newTab("https://a.example/").tab; clock += 10
         val bg = m.newTab("https://bg.example/", activate = false)
         assertEquals(a.id, m.currentId)
@@ -129,6 +112,18 @@ class BrowserTabsTest {
         val outcome = m.switchTo(bg.tab.id)!!
         assertTrue(outcome.needsReload)
         assertEquals(listOf(a.id), outcome.recycledIds)
+    }
+
+    @Test fun closeCurrentPromotesLandingTab() {
+        val m = manager()
+        val a = m.newTab("https://a.example/").tab; clock += 10
+        val b = m.newTab("https://b.example/").tab
+        // 关当前 b 落到 a，a 提为活的（宿主随即重载它）
+        m.closeTab(b.id)
+        assertEquals(a.id, m.currentId)
+        assertTrue(m.currentTab()!!.hasLiveView)
+        assertFalse(m.currentTab()!!.needsReload)
+        assertEquals(1, m.liveCount())
     }
 
     // ---------- 关当前标签落点 ----------
@@ -248,9 +243,14 @@ class BrowserTabsTest {
         assertEquals(a.id, restored.currentId)
         assertEquals("甲站", restored.tab(a.id)!!.title)
         assertEquals("https://b.example/", restored.tab(b.id)!!.url)
-        // 进程重启后 WebView 没了：全部待重载、无活视图
+        // 进程重启后页面没了：全部待重载、无活标签
         assertEquals(0, restored.liveCount())
         assertTrue(restored.tabs().all { it.needsReload })
+        // 宿主加载完当前页回调 updatePage 后，当前标签变活的
+        restored.updatePage(a.id, "甲站", "https://a.example/")
+        assertEquals(1, restored.liveCount())
+        assertFalse(restored.currentTab()!!.needsReload)
+        assertTrue(restored.tab(b.id)!!.needsReload)
         // 新标签 id 不与恢复的撞号
         val c = restored.newTab("https://c.example/").tab
         assertTrue(c.id > b.id)

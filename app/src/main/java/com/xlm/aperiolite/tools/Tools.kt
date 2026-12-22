@@ -273,11 +273,12 @@ fun toolsJson(tools: List<Tool>, compact: Boolean = false): JSONArray {
     val seen = HashSet<String>(tools.size * 2)
     for (raw in tools) {
         val t = raw.safe()
-        // 能力清单对模型隐藏（Top1）：只走本地直达精简摘要，
+        // 能力清单不给模型看（ModelShortlist.LOCAL_ONLY_TOOLS）：
+        // 只走本地直达精简摘要，
         // 不许模型自由调出整屏清单
         if (t.risk == Risk.BLOCK || !TOOL_NAME_EN_RE.matches(t.nameEn) ||
-            t.nameEn in com.xlm.aperiolite.core.ToolExposure
-                .HIDDEN_FROM_MODEL ||
+            t.nameEn in com.xlm.aperiolite.core.ModelShortlist
+                .LOCAL_ONLY_TOOLS ||
             !t.available() || !seen.add(t.nameEn)) continue
         val schema = parsedToolSchema(t.paramsSchema) ?: continue
         arr.put(JSONObject().put("type", "function").put(
@@ -522,8 +523,8 @@ internal fun toolFromModelCall(index: ToolIndex, rawNameEn: String,
     val parsedArgs = try { JSONObject(boundedArgs) } catch (_: Exception) {
         JSONObject()
     }
-    // 模型自带支付确认字段一律剥离（Top3）：真确认只由界面点击注入
-    for (f in com.xlm.aperiolite.core.ArgBackfill.CONFIRM_FIELDS)
+    // 模型自带支付确认字段一律剥离（ArgGapFill）：真确认只由界面点击注入
+    for (f in com.xlm.aperiolite.core.ArgGapFill.FAKE_CONFIRM_FIELDS)
         parsedArgs.remove(f)
     // arguments 双重编码（字符串里套 JSON）解一层，不把整段 JSON
     // 当指令文本塞给工具
@@ -1667,9 +1668,9 @@ class CapabilityListTool : Tool {
         // 真机：任务句误回整屏清单）；明说全部/详细才全列
         val wantAll = capabilityWantAll(t)
         if (!wantAll) {
-            // 本地精简摘要 ≤10 行（Top1），不整屏罗列
-            val summary = com.xlm.aperiolite.core.ToolExposure
-                .catalogSummary(core + plugins)
+            // 本地精简总览 ≤10 行（ModelShortlist.briefCatalog），不整屏罗列
+            val summary = com.xlm.aperiolite.core.ModelShortlist
+                .briefCatalog(core + plugins)
             return ToolResult(registerError == null,
                 if (pluginNote.isEmpty()) summary
                 else summary.lines().take(9)
@@ -2084,14 +2085,14 @@ fun runToolSafely(tool: Tool, ctx: Context, text: String,
         // 等锁期间状态可能变了，拿到锁再查一遍才真执行
         toolPrecheck(t, token, ctx, text)?.let { return it }
         Stop.bindToken(token)
-        // 同工具同参防重复（克劳德）：录入/导入类刚成功过不重跑，
+        // 同工具同参防重复（RepeatRunGuard）：录入/导入类刚成功过不重跑，
         // 防超时重试重复录入；普通工具不受影响
-        val dedupeKey = com.xlm.aperiolite.core.ExecutionDedupe
-            .keyFor(t.nameEn, text)
-        if (com.xlm.aperiolite.core.ExecutionDedupe
-                .dedupeApplies(t.nameEn) &&
-            com.xlm.aperiolite.core.ExecutionDedupe
-                .alreadyDone(dedupeKey))
+        val dedupeKey = com.xlm.aperiolite.core.RepeatRunGuard
+            .fingerprint(t.nameEn, text)
+        if (com.xlm.aperiolite.core.RepeatRunGuard
+                .guardApplies(t.nameEn) &&
+            com.xlm.aperiolite.core.RepeatRunGuard
+                .justSucceeded(dedupeKey))
             return ToolResult(true,
                 "「" + t.name + "」刚已经办过同一件，不重复执行")
         // 检查点 journal：写类工具执行前留 before 镜像并
@@ -2129,10 +2130,10 @@ fun runToolSafely(tool: Tool, ctx: Context, text: String,
         // 模型队列的发送/删除要先确认（见 ExternalTaint）
         if (normalized.ok) {
             ExternalTaint.mark(t.nameEn)
-            // 上一轮成功工具锁定（Top1 多轮不断链）+ 防重复记账
-            com.xlm.aperiolite.core.RecentToolLock
-                .recordSuccess(listOf(t.nameEn))
-            com.xlm.aperiolite.core.ExecutionDedupe
+            // 刚办成的工具留进下一轮短名单（JustUsedTools，多轮不断链）+ 防重复记账
+            com.xlm.aperiolite.core.JustUsedTools
+                .rememberSuccess(listOf(t.nameEn))
+            com.xlm.aperiolite.core.RepeatRunGuard
                 .record(dedupeKey, true)
         }
         ToolCircuitBreaker.record(t.nameEn, normalized.ok,
