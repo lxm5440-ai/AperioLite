@@ -59,15 +59,17 @@ object ScreenshotBarDetector {
         val step = max(1, w / 200)
         val out = DoubleArray(h)
         for (y in 0 until h) {
-            var flat = 0; var total = 0; var prev = -1
+            var flat = 0; var total = 0; var prev = 0
+            var hasPrev = false
             var x = 0
             while (x < w) {
                 val p = pixels[y * w + x]
-                if (prev >= 0) {
+                // ARGB 像素带 alpha 时是负数，不能拿 prev>=0 当哨兵
+                if (hasPrev) {
                     total++
                     if (channelDiff(p, prev) <= FLAT_DIFF) flat++
                 }
-                prev = p; x += step
+                prev = p; hasPrev = true; x += step
             }
             out[y] = if (total == 0) 1.0 else flat.toDouble() / total
         }
@@ -80,15 +82,16 @@ object ScreenshotBarDetector {
         val step = max(1, h / 200)
         val out = DoubleArray(w)
         for (x in 0 until w) {
-            var flat = 0; var total = 0; var prev = -1
+            var flat = 0; var total = 0; var prev = 0
+            var hasPrev = false
             var y = 0
             while (y < h) {
                 val p = pixels[y * w + x]
-                if (prev >= 0) {
+                if (hasPrev) {
                     total++
                     if (channelDiff(p, prev) <= FLAT_DIFF) flat++
                 }
-                prev = p; y += step
+                prev = p; hasPrev = true; y += step
             }
             out[x] = if (total == 0) 1.0 else flat.toDouble() / total
         }
