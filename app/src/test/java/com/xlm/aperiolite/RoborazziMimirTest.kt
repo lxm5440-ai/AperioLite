@@ -69,7 +69,7 @@ class RoborazziMimirTest {
         assertEquals(ZeroActionGuard.Verdict.ALLOW,
             ZeroActionGuard.verdict("讲个笑话", "好的", 0))
         assertTrue(ZeroActionGuard.handoffText(true, true)
-            .contains("已驳回一次"))
+            .contains("已让模型重试一次"))
     }
 
     @Test

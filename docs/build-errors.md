@@ -576,3 +576,6 @@
   仍生效 2 项（共 17 项）；RefusalGuard 真实代码抽取桩
   编译实跑新增断言全过。全量 Gradle 本机内存满 daemon
   起不来没跑成，构建批 CI 补。未构建未推送未升版本。
+- v171 首推 CI 挂 1 单测：ZeroActionGuard.handoffText
+  文案改「已让模型重试一次」后 RoborazziMimirTest 旧断言
+  仍锁「已驳回一次」；更新断言，同类扫全仓只此一处。
