@@ -5225,7 +5225,8 @@ object BuiltinPlugins {
         ) + FileOfficeTools.packs() + BrowserAutomationTools.packs() +
             WorkflowTools.packs() + PluginFileIo.packs() +
             Ap1PackTools.packs() + Ap1CoreTools.packs() +
-            DshPackTools.packs() + FreefallPackTools.packs()
+            DshPackTools.packs() + FreefallPackTools.packs() +
+            ImageEditTools.packs()
         // 插件清单里给一句"这样说",用户不用猜触发词
         val examples = mapOf(
             "daily" to "这样说：现在几点 / 你有什么功能", "web" to "这样说：搜索新闻 / 搜一下…",
@@ -5264,6 +5265,7 @@ object BuiltinPlugins {
             "currency" to "这样说：100美元换人民币 / 美元汇率",
             "calendarinfo" to "这样说：今天农历 / 下个假期",
             "imagezip" to "这样说：压缩图片",
+            "imageedit" to "这样说：去水印 / 去掉这张照片右下角的水印（附照片或最近一张，原图保留）",
             "usagestats" to "这样说：应用使用时长",
             "netinfo" to "这样说：WiFi信息 / 蓝牙设备",
             "bookmarks" to "这样说：收藏网址 官网 https://… / 我的网址收藏",

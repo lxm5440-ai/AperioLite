@@ -6,7 +6,7 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
 import org.junit.Test
 
-/** 手机电脑相互适配：电脑 74 种 kind 手机端都有入口，路由不抢。 */
+/** 手机电脑相互适配：电脑 75 种 kind 手机端都有入口，路由不抢。 */
 class PcExtraToolsTest {
     private val tools = PcControlTools.tools()
     private fun routed(text: String) =
@@ -74,8 +74,20 @@ class PcExtraToolsTest {
         assertEquals("pc_net", routed("电脑唤醒设备 xyz"))
     }
 
+    @Test fun clashEntry() {
+        assertEquals("pc_clash", routed("电脑Clash状态"))
+        assertEquals("pc_clash", routed("启动电脑Clash"))
+        assertEquals("pc_clash", routed("停止电脑Clash"))
+        assertEquals("pc_clash", routed("电脑Clash更新订阅"))
+        assertEquals("pc_clash", routed("电脑Clash测连通"))
+        assertEquals("pc_clash", routed("开电脑系统代理"))
+        assertEquals("pc_clash", routed("关电脑系统代理"))
+    }
+
     @Test fun questionsDoNotTrigger() {
         assertNull(routed("电脑下载怎么用"))
         assertNull(routed("不要启动电脑服务 Spooler"))
+        assertNull(routed("电脑Clash怎么用"))
+        assertNull(routed("不要启动电脑Clash"))
     }
 }

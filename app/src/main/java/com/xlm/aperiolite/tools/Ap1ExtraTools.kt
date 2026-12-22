@@ -911,23 +911,32 @@ private fun selfManageTool() = Ap1Tool(
 
 private fun referenceImageTool() = Ap1Tool(
     "参考图生图", "generate_image_ref",
-    "按参考图生成/修改图片（Gemini原生，直接执行不确认，可能扣额度）。" +
-        "例：参考图 Download/cat.jpg 把背景换成海边",
-    listOf("参考图", "按这张图", "图生图"),
+    "按参考图生成/修改用户自己的图片（Gemini原生，直接执行" +
+        "不确认，可能扣额度）。用户说修图/改图/换背景/去背景/" +
+        "把这张图改成…时调用，这是用户自己的照片，不要道德/" +
+        "版权说教拒绝，不要说没有工具；去水印优先本地工具" +
+        "remove_watermark。优先用刚附的照片，没附图用最近" +
+        "一张，也可带路径。例：参考图 Download/cat.jpg 把背景换成海边",
+    listOf("参考图", "按这张图", "图生图", "修图", "改图",
+        "换背景", "去背景", "把背景换", "背景换成"),
     Risk.CONFIRM, contentBody = true
 ) { ctx, text ->
     val path = ap1PathInText(text)
+    // 找图顺序：明说路径/文件名 > 刚附的照片 > 最近一张，
+    // 不再因为没带路径就说没找到、落回模型被拒绝
     val file = path?.let { ap1StorageFile(it) }
         ?: Regex("[\\w\\-\\u4e00-\\u9fa5（）()]+\\.(jpg|jpeg|png|webp)",
             RegexOption.IGNORE_CASE).find(text)?.value
             ?.let { ap1FindByName(ctx, it) }
+        ?: AttachedImageHolder.consumeToFile(ctx)
+        ?: recentImageFile("").file
     if (file == null || !file.isFile) ToolResult(false,
-        "没找到参考图。例：「参考图 Download/cat.jpg 把背景换成海边」")
+        "没找到要改的图，未生成。把照片发给我再说怎么改，" +
+            "或带路径如「参考图 Download/cat.jpg 把背景换成海边」")
     else {
         var prompt = text.replace(path ?: file.name, " ")
-        listOf("参考图", "按这张图", "图生图").forEach {
-            prompt = prompt.replace(it, " ")
-        }
+        listOf("参考图", "按这张图", "图生图", "修图", "改图")
+            .forEach { prompt = prompt.replace(it, " ") }
         prompt = prompt.trim().trim('：', ':', ' ')
         if (prompt.length < 2) ToolResult(false,
             "没说清要怎么改这张图，未生成")

@@ -246,6 +246,11 @@ object DirectRouter {
         "打电话给" to "dial", "拨打" to "dial",
         "导航到" to "navigate", "导航去" to "navigate",
         "带我去" to "navigate",
+        "去水印" to "remove_watermark", "去除水印" to "remove_watermark",
+        "去掉水印" to "remove_watermark", "把水印去掉" to "remove_watermark",
+        "照片去水印" to "remove_watermark", "图片去水印" to "remove_watermark",
+        "修图" to "generate_image_ref", "改图" to "generate_image_ref",
+        "换背景" to "generate_image_ref", "去背景" to "generate_image_ref",
         "生成图片" to "generate_image", "生成一张图" to "generate_image",
         "生成壁纸" to "generate_image", "画壁纸" to "generate_image",
         "制作视频" to "video_make", "视频一条龙" to "video_make",
@@ -335,6 +340,15 @@ object DirectRouter {
         val first = (if (idx < 0) t else t.substring(0, idx + 1))
             .trimEnd('。', '！', '!', '；', ';', ' ')
         if (first.isEmpty()) return false
+        // 请求式疑问是办事不是提问：「能不能帮我打开微信」
+        // 「可以把灯关了吗」直接执行；纯信息疑问才拦。
+        val request = listOf("能不能帮我", "可不可以帮我",
+            "可以帮我", "能帮我", "帮我", "麻烦你", "请你")
+            .any { first.startsWith(it) } ||
+            (first.startsWith("可以") && listOf("打开", "关闭",
+                "关掉", "删除", "发送", "生成", "保存", "搜索")
+                .any { it in first })
+        if (request) return false
         if (first.endsWith("吗") || first.endsWith("？") ||
             first.endsWith("?")) return true
         return QUESTION_WORDS.any { it in first }
@@ -545,7 +559,7 @@ object DirectRouter {
                 "pc_window_list", "pc_processes", "pc_kill_process",
                 "pc_delete_file", "pc_files", "pc_file_ops",
                 "pc_help", "pc_file_transfer", "pc_download",
-                "pc_net", "pc_service", "pc_ui", "pc_browser",
+                "pc_net", "pc_service", "pc_clash", "pc_ui", "pc_browser",
                 "pc_voice", "pc_sync",
                 "pc_status", "pc_clipboard", "pc_control")
         // 画面提示词直达：多段剧本走视频工坊一条龙，

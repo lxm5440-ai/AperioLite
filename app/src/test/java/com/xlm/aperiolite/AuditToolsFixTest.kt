@@ -2,6 +2,7 @@ package com.xlm.aperiolite
 
 import android.content.Context
 import com.xlm.aperiolite.core.DirectRouter
+import com.xlm.aperiolite.core.MediaGen
 import com.xlm.aperiolite.data.ContextualSave
 import com.xlm.aperiolite.data.ModelRoles
 import com.xlm.aperiolite.data.RoleCandidate
@@ -501,5 +502,14 @@ class AuditToolsFixTest {
             "再来一次", listOf("打开微信")))
         assertTrue(ModelRoles.speedScore("gemini-2.5-pro") < 70)
         assertTrue(ModelRoles.speedScore("glm-4.7-flash") >= 70)
+        // 请求式疑问是办事不是提问
+        assertTrue(!DirectRouter.isQuestionForm("能不能帮我打开微信"))
+        assertTrue(!DirectRouter.isQuestionForm("可以把灯关了吗"))
+        assertTrue(DirectRouter.isQuestionForm("微信是什么"))
+        // 视频版式否定优先、时长抓生成档
+        assertEquals(MediaGen.Aspect.LANDSCAPE,
+            MediaGen.aspectOf("不要竖屏，要横屏"))
+        assertEquals(10, MediaGen.durationOf(
+            "3秒后她回头，生成10秒视频"))
     }
 }

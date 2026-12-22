@@ -55,7 +55,18 @@ object WakeVad {
         return if (power > 0) power else 0.0
     }
 
-    fun analyze(buf: ShortArray, n: Int, rate: Int = 16000): Frame {
+    /**
+     * 两级听的第一级（便宜筛选）：先只算 rms/过零率，
+     * rms 低于 [skipBandBelowRms] 时连 8 个频点的 Goertzel
+     * 都不算——待命绝大多数帧是静默，speechProbability
+     * 对这种帧本来就直接给 0 分，算频带纯浪费电。
+     * 调用方传门限的 0.55 倍（与 speechProbability 的
+     * 零分线对齐），真人声帧照常算全特征，不装聋。
+     */
+    fun analyze(
+        buf: ShortArray, n: Int, rate: Int = 16000,
+        skipBandBelowRms: Double = 60.0,
+    ): Frame {
         if (n <= 0) return Frame(0.0, 0, 0.0, 0.0, 0.0)
         // 先去直流偏置：个别 ROM/麦克风通路有 DC offset，不去掉会把
         // rms 抬高、过零率压低、频带占比算歪，VAD 特征整组失真。
@@ -77,7 +88,7 @@ object WakeVad {
         val rms = sqrt(sum / n)
         val zcr = crossings.toDouble() / n
         // 频带占比只在够响时算，静默帧省 CPU（待命绝大多数时间是静默）
-        val bandRatio = if (rms < 60.0) 0.0 else {
+        val bandRatio = if (rms < skipBandBelowRms) 0.0 else {
             var speech = 0.0
             for (f in speechFreqs) {
                 speech += goertzelEnergy(buf, n, f, rate, mean)

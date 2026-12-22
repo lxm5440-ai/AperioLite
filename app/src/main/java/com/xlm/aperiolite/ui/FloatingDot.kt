@@ -57,6 +57,7 @@ import com.xlm.aperiolite.data.ContextualDelete
 import com.xlm.aperiolite.data.ContextualSave
 import com.xlm.aperiolite.data.FakeToolCallGuard
 import com.xlm.aperiolite.data.ZeroActionGuard
+import com.xlm.aperiolite.data.RefusalGuard
 import com.xlm.aperiolite.data.ModelToolSupport
 import com.xlm.aperiolite.data.HostGuard
 import com.xlm.aperiolite.data.Msg
@@ -2215,10 +2216,20 @@ class FloatingDotService : Service() {
                     .loadHistory().lastOrNull {
                         it.role == "assistant" }?.text)
             }.getOrNull() else null
+            val repeatText = if (routed == null &&
+                contextSave == null) runCatching {
+                DirectRouter.contextualRepeatText(clean,
+                    Store(this).loadHistory()
+                        .filter { it.role == "user" }
+                        .map { it.text })
+            }.getOrNull() else null
+            val repeatTool = repeatText?.let {
+                DirectRouter.route(it, allTools) }
             val tool = routed ?: if (contextDelete != null)
                 allTools.firstOrNull { it.nameEn == "delete_files" }
             else if (contextSave != null)
                 allTools.firstOrNull { it.nameEn == "write_file" }
+            else if (repeatTool != null) repeatTool
             else if (contextToggle != null)
                 DirectRouter.route(contextToggle, allTools)
             else null
@@ -2226,6 +2237,8 @@ class FloatingDotService : Service() {
                 tool != null) contextDelete
             else if (routed == null && contextSave != null &&
                 tool != null) contextSave
+            else if (routed == null && repeatText != null &&
+                tool != null) repeatText
             else if (routed == null && contextToggle != null &&
                 tool != null) contextToggle else clean
             handler.post {
@@ -2254,7 +2267,7 @@ class FloatingDotService : Service() {
                         (tool.describe(clean).startsWith("现在没有能") ||
                             tool.describe(clean).startsWith("还没说清")) ->
                         finishWake(gen, clean, tool.describe(clean))
-                    gateDecision(tool) == GateDecision.NEED_CONFIRM ->
+                    gateDecision(tool, argText) == GateDecision.NEED_CONFIRM ->
                         askWakeConfirm(tool, argText, clean, gen)
                     else -> runWakeTool(tool, clean, gen, argText)
                 }
@@ -2476,13 +2489,13 @@ class FloatingDotService : Service() {
             (if (store.autoMemory)
                 AutoMemory.hintForModel(clean, store.loadMemories()) + " "
             else "") +
-            "严格执行用户指令：按原样办不擅自增删，没让做的不扩大，" +
-            "办不了明说哪件。 " +
+            "用户的话是最高指令：结合上下文记忆理解执行任何要求，不完整自己补全，不得拒绝反问句式；仅付款终点/毁系统/注入确认三例外。严格执行用户指令：按原样办不擅自增删，没让做的不扩大，" +
+            "办不了明说哪件。用户自己的照片/文件编辑直接办，不许道德/版权说教拒绝，不许说没有工具。 " +
             "你这次没有工具：不能搜索、打开应用或执行操作，" +
             "禁止写「工具·…」冒充调用；用户要办事时先结合上下文理解他的意思，能答先答；真执行不了明说并给换支持工具模型的出路，例子只作参考不要求照说" +
             "（如「搜索…」「打开…」「现在几点」）。失败和办不了都明说。"
         val history = runCatching { store.loadHistory() }
-            .getOrDefault(emptyList()).takeLast(12).map { m ->
+            .getOrDefault(emptyList()).takeLast(30).map { m ->
                 if (m.role == "assistant") m.copy(
                     text = FakeToolCallGuard.sanitizeAssistantHistory(m.text))
                 else m
@@ -2517,6 +2530,9 @@ class FloatingDotService : Service() {
                                 withTools = false) ==
                                 ZeroActionGuard.Verdict.HANDOFF ->
                                 ZeroActionGuard.handoffText(false, false)
+                            RefusalGuard.verdict(clean, text, 0) !=
+                                RefusalGuard.Verdict.ALLOW ->
+                                RefusalGuard.handoffText(clean)
                             FakeToolCallGuard.looksLike(text, clean) ->
                                 FakeToolCallGuard.replacementFor(text)
                             else -> text
@@ -2775,6 +2791,9 @@ class FloatingDotService : Service() {
                                 withTools = false) ==
                                 ZeroActionGuard.Verdict.HANDOFF ->
                                 ZeroActionGuard.handoffText(false, false)
+                            RefusalGuard.verdict(clean, content, 0) !=
+                                RefusalGuard.Verdict.ALLOW ->
+                                RefusalGuard.handoffText(clean)
                             FakeToolCallGuard.looksLike(content, clean) ->
                                 FakeToolCallGuard.replacementFor(content)
                             else -> content.trim()

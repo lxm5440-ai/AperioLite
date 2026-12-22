@@ -52,7 +52,8 @@ object PcControlTools {
         // 新入口排在状态/剪贴板/快捷控制前：测网络、截屏翻译、
         // 重启服务、剪贴板图片不能被网络状态/截屏/重启抢走
         PcHelpTool(), PcFileTransferTool(), PcDownloadTool(),
-        PcNetTool(), PcServiceTool(), PcUiTool(), PcBrowserPcTool(),
+        PcNetTool(), PcServiceTool(), PcClashTool(), PcUiTool(),
+        PcBrowserPcTool(),
         PcVoicePcTool(), PcSyncTool(),
         PcStatusTool(), PcClipboardTool(), PcControlTool()
     )
@@ -152,7 +153,7 @@ private val PC_READ_KINDS = setOf(
     "services", "net-ping", "ui-tree", "ui-read", "browser-fetch",
     "voice-wake-status", "voice-call-status", "memory-get",
     "memory-list", "plugin-list", "model-config-export",
-    "file-get", "clipboard-image")
+    "file-get", "clipboard-image", "clash")
 /** 内容型 kind：内容原样带入，内容里的问句/否定词不算指令否定。 */
 private val PC_CONTENT_KINDS = setOf("type-text", "clipboard-set", "notify",
     "voice-speak", "browser-search", "memory-put", "voice-command",
@@ -1146,6 +1147,63 @@ private class PcServiceTool : PcToolBase(
                     if (kw.isEmpty()) "" else "（过滤：" + kw + "）")
         }
         return null
+    }
+}
+
+// ---------- 电脑内置 Clash（精简：只要能上网） ----------
+
+private class PcClashTool : PcToolBase(
+    "电脑Clash", "pc_clash",
+    "操控已配对电脑内置的 Clash 代理：看状态、启动、停止、更新订阅、" +
+        "测连通、开/关系统代理，如「电脑Clash状态」「启动电脑Clash」" +
+        "「停止电脑Clash」「电脑Clash更新订阅」「电脑Clash测连通」" +
+        "「开电脑系统代理」。订阅链接只在电脑上填，不远程发",
+    // SAFE 是为了状态查询疑问句能直达；动作类疑问句在 parse 里拦
+    Risk.SAFE,
+    "说「电脑Clash状态/启动/停止/更新订阅/测连通/开系统代理/关系统代理」"
+) {
+    override fun parse(text: String, strict: Boolean): PcCmd? {
+        val s = stripPolite(text)
+        val low = s.lowercase()
+        if (strict && "电脑" !in s) return null
+        if ("clash" !in low && "系统代理" !in s) return null
+        // 问原理/教程不直达，落回模型答；否定句不反向执行
+        if (listOf("怎么", "为什么", "教程", "区别", "原理")
+                .any { it in s }) return null
+        if (listOf("不要", "别开", "别关", "别停", "不用开", "不用关")
+                .any { it in s })
+            return PcCmd.refuse("听你的，电脑 Clash 没动")
+        if ("http://" in low || "https://" in low)
+            return PcCmd.refuse(
+                "订阅链接不要远程发，只在电脑上填：双击电脑端目录里的" +
+                    "「电脑Clash设置.bat」，链接只存电脑本机")
+        val action = when {
+            "更新订阅" in s || ("更新" in s && "核心" !in s) -> "update"
+            "更新核心" in s -> "update-core"
+            "开系统代理" in s || "打开系统代理" in s -> "proxy-on"
+            "关系统代理" in s || "关闭系统代理" in s -> "proxy-off"
+            listOf("测连通", "测谷歌", "通不通", "测试").any { it in s } ->
+                "test"
+            listOf("停止", "停掉", "关闭", "关掉").any { it in s } -> "stop"
+            listOf("启动", "开启", "打开", "开一下").any { it in s } ->
+                "start"
+            else -> "status"
+        }
+        // 疑问句只许查状态/测连通：「启动电脑Clash吗」不是下令
+        val question = s.endsWith("吗") || s.endsWith("？") ||
+            s.endsWith("?") || "怎么样" in s || "开着吗" in s
+        if (question && action !in listOf("status", "test")) return null
+        val label = when (action) {
+            "start" -> "启动电脑 Clash"
+            "stop" -> "停止电脑 Clash"
+            "update" -> "更新电脑 Clash 订阅"
+            "update-core" -> "更新电脑 Clash 核心"
+            "test" -> "测电脑 Clash 连通"
+            "proxy-on" -> "开电脑系统代理"
+            "proxy-off" -> "关电脑系统代理"
+            else -> "看电脑 Clash 状态"
+        }
+        return PcCmd("clash", action, label)
     }
 }
 

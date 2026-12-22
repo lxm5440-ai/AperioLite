@@ -48,8 +48,13 @@ object GeminiNative {
         val error: String = ""
     )
 
+    /** 粘贴密钥常带引号/空格/换行，发送前清掉，免得真密钥被判无效。 */
+    fun cleanKey(key: String): String =
+        key.trim().trim('"', '\'', '“', '”')
+            .filterNot { it.isWhitespace() }
+
     fun isAuthKey(key: String): Boolean =
-        key.trim().startsWith("AQ.")
+        cleanKey(key).startsWith("AQ.")
 
     fun isNative(baseUrl: String, key: String, model: String = ""): Boolean {
         val base = baseUrl.trim().lowercase()
@@ -60,10 +65,12 @@ object GeminiNative {
             // 旧密钥则尊重用户填的兼容入口。
             return !base.contains("/openai") || isAuthKey(key)
         }
-        // AQ. 密钥+Gemini 模型就走原生（发往 Google 官方地址），
-        // 不再靠地址子串含 googleapis/gemini 判断，防冒充域名
-        return isAuthKey(key) &&
-            (m.startsWith("gemini") || "gemini" in m)
+        // AQ. 密钥只认原生通道：拉模型列表时模型名还是空的、
+        // 生图 imagen/生视频 veo 模型名不含 gemini，以前这两种
+        // 会漏到 Bearer 路必然失败。地址仍尊重用户填的。
+        return isAuthKey(key) && (m.isEmpty() ||
+            m.startsWith("gemini") || "gemini" in m ||
+            m.startsWith("imagen") || m.startsWith("veo"))
     }
 
     /**
@@ -110,7 +117,7 @@ object GeminiNative {
             encodePathSegment(model) + ":" + method
         return Request.Builder()
             .url(url)
-            .header("x-goog-api-key", key.trim())
+            .header("x-goog-api-key", cleanKey(key))
             .header("Accept", if (stream) "text/event-stream"
                 else "application/json")
             .post(convertBody(openAiBody).toString()
@@ -127,7 +134,7 @@ object GeminiNative {
             URLEncoder.encode(pageToken, "UTF-8")
         return Request.Builder()
             .url(url)
-            .header("x-goog-api-key", key.trim())
+            .header("x-goog-api-key", cleanKey(key))
             .header("Accept", "application/json")
             .build()
     }

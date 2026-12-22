@@ -187,6 +187,10 @@ object MediaGen {
     enum class Aspect { PORTRAIT, LANDSCAPE, SQUARE }
 
     fun aspectOf(prompt: String): Aspect? = when {
+        listOf("不要竖", "别竖", "不用竖").any { it in prompt } ->
+            Aspect.LANDSCAPE
+        listOf("不要横", "别横", "不用横").any { it in prompt } ->
+            Aspect.PORTRAIT
         listOf("竖版", "竖屏", "竖的", "9:16", "9：16", "3:4", "3：4",
             "手机壁纸", "锁屏壁纸").any { it in prompt } -> Aspect.PORTRAIT
         listOf("横版", "横屏", "横的", "16:9", "16：9", "4:3", "4：3",
@@ -198,7 +202,9 @@ object MediaGen {
     }
 
     fun durationOf(prompt: String): Int? =
-        Regex("(\\d{1,2})\\s*秒").find(prompt)
+        (Regex("(?:生成|制作|时长|约|做成|来个|来一段)[^\\d]{0,6}(\\d{1,2})\\s*秒")
+            .find(prompt) ?: Regex("(\\d{1,2})\\s*秒")
+            .findAll(prompt).lastOrNull())
             ?.groupValues?.get(1)?.toIntOrNull()?.coerceIn(1, 60)
 
     // ---- 提示词优化（v0.53.167）：默认 3D 国漫漫剧风 ----
@@ -1642,7 +1648,7 @@ object MediaGen {
                 .put("message", HostGuard.KEY_NOT_SENT_TEXT)).toString()
         }
         val req = Request.Builder().url(url)
-            .header("x-goog-api-key", key.trim())
+            .header("x-goog-api-key", GeminiNative.cleanKey(key))
             .post(body.toString()
                 .toRequestBody("application/json".toMediaType()))
             .build()
@@ -1662,7 +1668,7 @@ object MediaGen {
     private fun getNative(url: String, key: String): Pair<Int, String> {
         if (!HostGuard.requireHttpsForKey(url, key)) return 0 to ""
         val req = Request.Builder().url(url)
-            .header("x-goog-api-key", key.trim()).build()
+            .header("x-goog-api-key", GeminiNative.cleanKey(key)).build()
         val call = pollClient.newCall(req)
         val unregister = Stop.addListener { runCatching { call.cancel() } }
         return try {
@@ -1715,7 +1721,7 @@ object MediaGen {
                 if (googleKey.isNotBlank() &&
                     HostGuard.isGemini(currentUrl) &&
                     HostGuard.requireHttpsForKey(currentUrl, googleKey))
-                    b.header("x-goog-api-key", googleKey.trim())
+                    b.header("x-goog-api-key", GeminiNative.cleanKey(googleKey))
                 val call = dlClient.newCall(b.build())
                 val unregister =
                     Stop.addListener { runCatching { call.cancel() } }

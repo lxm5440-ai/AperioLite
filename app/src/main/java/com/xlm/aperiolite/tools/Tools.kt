@@ -585,7 +585,9 @@ internal fun toolFromModelCall(index: ToolIndex, rawNameEn: String,
                 // 否定/疑问已在上面硬拦；原话跟工具无关时不拿它当
                 // 指令硬塞（模型空参乱调删文件这类直接未执行）。
                 ?: clean(userText, 20000)
-                    .takeIf { it.isNotEmpty() }
+                    .takeIf { it.isNotEmpty() &&
+                        (tool.match(it) ||
+                            nameEn in EMPTY_ARG_USER_TEXT_TOOLS) }
                     .orEmpty()
         else MODEL_ARG_TEXT_KEYS
             .firstNotNullOfOrNull { clean(a.cleanToolString(it), 20000).takeIf { s -> s.isNotEmpty() } }
@@ -618,7 +620,9 @@ internal fun toolFromModelCall(index: ToolIndex, rawNameEn: String,
                             "system_status" -> "电量"
                             "clipboard_read" -> "读剪贴板"
                             "public_ip" -> "公网IP"
-                            else -> nameEn
+                            "capability_list" -> "有什么工具"
+                            "screen", "browser_read" -> "读当前屏幕"
+                            else -> ""
                         } else ""
                 }
     }
@@ -681,7 +685,9 @@ private fun openedResult(label: String, pkg: String, msg: String): ToolResult =
             "已发出打开「$label」，但前台没变成它" +
                 (foregroundPkg()?.let { "（现在是 $it）" } ?: "") +
                 "，没确认打开，可能被系统拦了")
-        null -> ToolResult(true,
+        null -> if (shellForegroundPkg() == pkg)
+            ToolResult(true, msg)
+        else ToolResult(true,
             "$msg（没开无障碍，无法确认是否真到前台）")
     }
 
@@ -1296,6 +1302,7 @@ internal fun postReminderNotification(
         else (System.currentTimeMillis() % 100000).toInt()
     // 关了弹窗绝不全屏；新系统没给全屏权限时退回普通通知，
     // 提醒不能一声不响
+    if (!nm.areNotificationsEnabled()) return false
     return try { nm.notify(id, build(fullScreen && popup)); true }
     catch (_: Exception) {
         try { nm.notify(id, build(false)); true }

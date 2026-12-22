@@ -309,7 +309,8 @@ object ModelRoles {
         val usable = candidates.filter {
             it.isChatCandidate && it.model.isNotBlank() &&
                 it.hasKey && HostGuard.isHttpsUrl(it.baseUrl) &&
-                !looksVision(it)
+                !listOf("glm-4v", "vision", "-vl", "vl-")
+                    .any { v -> v in it.model.lowercase() }
         }
         val current = usable.firstOrNull { it.id == currentId }
             ?: return null

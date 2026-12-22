@@ -83,6 +83,14 @@ class WakeService : Service() {
          *  实例重启也不丢）。看门狗靠它发现线程死了/读卡住。 */
         @Volatile var lastStandbyFrameAt = 0L
             private set
+
+        /** 两级听计数（本进程）：第一级 VAD 门挡掉的静默帧
+         *  vs 放行喂第二级离线模型的帧，设置页明示省电
+         *  效果，不假装系统 DSP 唤醒。 */
+        @Volatile var gateSkippedFrames = 0L
+            private set
+        @Volatile var gateFedFrames = 0L
+            private set
         @Volatile private var standbyStartedAt = 0L
 
         /** 底部窗听完/答完/出错后叫待命回来，不等抑制期自然过期
@@ -833,6 +841,12 @@ class WakeService : Service() {
                 val wakeGate = WakeVad.Gate()
                 val preRoll = WakeVad.PreRollRing(30)
                 var lastSuppressedSeen = OfflineWake.suppressedCount
+                // 声纹软验证：门开期间留段音频（上限约 3 秒，
+                // 只在内存、命中判完即弃），档案/严格开关
+                // 跟灵敏度一起约 2 秒重读，设置改完不用重启
+                val segmentFrames = ArrayDeque<ShortArray>()
+                var voiceProfile: WakeVoiceprint.Profile? = null
+                var voiceStrict = false
                 while (running && !checking.get() && !standbyHeldForCall &&
                     gen == standbyGen &&
                     System.currentTimeMillis() >= standbySuppressUntil) {
@@ -863,6 +877,12 @@ class WakeService : Service() {
                             2 -> 0.68
                             else -> 1.0
                         }
+                        voiceProfile = storeNow?.let {
+                            WakeVoiceprint.Profile.decode(
+                                it.wakeVoiceprintProfile)
+                        }
+                        voiceStrict =
+                            storeNow?.wakeVoiceprintStrict ?: false
                     }
                     // 离线待命优先（设置可切回旧在线待命）：
                     // VAD 把关门开着才喂关键词模型边听边判，
@@ -886,13 +906,17 @@ class WakeService : Service() {
                             OfflineWake.resetStream()
                             wakeGate.reset()
                             preRoll.clear()
+                            segmentFrames.clear()
                             continue
                         }
-                        // 把关门判定：便宜特征先行，静默不喂模型
-                        val gateFrame = WakeVad.analyze(buf, n, rate)
+                        // 两级听第一级：便宜能量/VAD 筛选先行，
+                        // 静默帧连频带特征都不算、不喂模型；
+                        // 有人声才开门进第二级离线 KWS 判定
                         val gateThreshold = (maxOf(160.0,
                             noiseFloor * 1.6).coerceAtMost(900.0)) *
                             sensFactor
+                        val gateFrame = WakeVad.analyze(buf, n, rate,
+                            skipBandBelowRms = gateThreshold * 0.55)
                         noiseFloor = when {
                             gateFrame.rms < noiseFloor ->
                                 noiseFloor * 0.92 + gateFrame.rms * 0.08
@@ -912,28 +936,85 @@ class WakeService : Service() {
                             gateThreshold = gateThreshold)
                         var hit: String? = null
                         when (decision) {
-                            WakeVad.Gate.Decision.SKIP -> preRoll.push(buf, n)
+                            WakeVad.Gate.Decision.SKIP -> {
+                                gateSkippedFrames++
+                                preRoll.push(buf, n)
+                            }
                             WakeVad.Gate.Decision.CLOSE_RESET -> {
+                                gateSkippedFrames++
                                 OfflineWake.resetStream()
+                                segmentFrames.clear()
                                 preRoll.push(buf, n)
                             }
                             WakeVad.Gate.Decision.OPEN_FLUSH -> {
-                                // 先补喂开门前约 600ms，首字不丢
+                                // 先补喂开门前约 600ms，首字不丢；
+                                // 段音频同步留存给声纹判定
+                                segmentFrames.clear()
                                 for (f in preRoll.drain()) {
+                                    gateFedFrames++
+                                    segmentFrames.addLast(f)
                                     hit = OfflineWake.feed(f, f.size)
                                     if (hit != null) break
                                 }
                                 if (hit == null) {
+                                    gateFedFrames++
                                     preRoll.push(buf, n)
+                                    segmentFrames.addLast(
+                                        buf.copyOf(n))
                                     hit = OfflineWake.feed(buf, n)
                                 }
                             }
                             WakeVad.Gate.Decision.FEED -> {
+                                gateFedFrames++
                                 preRoll.push(buf, n)
+                                segmentFrames.addLast(buf.copyOf(n))
+                                while (segmentFrames.size > 150)
+                                    segmentFrames.removeFirst()
                                 hit = OfflineWake.feed(buf, n)
                             }
                         }
                         if (hit != null) {
+                            // 声纹软验证：默认只记分放行；用户
+                            // 开严格且明显不像本人才拦（电视/
+                            // 旁人误唤醒），不确定照样放行，
+                            // 提不出特征 fail-open 不装聋
+                            val vp = runCatching {
+                                WakeVoiceprint.decide(
+                                    voiceProfile,
+                                    WakeVoiceprint.embedding(
+                                        segmentFrames.toList()),
+                                    voiceStrict)
+                            }.getOrElse {
+                                WakeVoiceprint.Decision(
+                                    WakeVoiceprint.Verdict
+                                        .NO_PROFILE, -1.0, true)
+                            }
+                            if (vp.verdict !=
+                                WakeVoiceprint.Verdict.NO_PROFILE) {
+                                runCatching {
+                                    Store(this@WakeService)
+                                        .recordWakeVoiceprint(
+                                            vp.verdict.name,
+                                            vp.score, !vp.allow)
+                                }
+                                wakeLog("standby_voiceprint",
+                                    "verdict=${vp.verdict} " +
+                                        "score=${(vp.score * 100)
+                                            .toInt()} " +
+                                        "allow=${vp.allow}")
+                            }
+                            if (!vp.allow) {
+                                OfflineWake.resetStream()
+                                wakeGate.reset()
+                                preRoll.clear()
+                                segmentFrames.clear()
+                                main.post {
+                                    updateStandbyNotice(
+                                        "听到唤醒词但声纹不像本人，" +
+                                            "严格模式已拦下")
+                                }
+                                continue
+                            }
                             if (checking.compareAndSet(false, true)) {
                                 if (running && gen == standbyGen &&
                                     !standbyHeldForCall) {
@@ -983,7 +1064,11 @@ class WakeService : Service() {
                             }
                         }
                     }
-                    val frame = WakeVad.analyze(buf, n, rate)
+                    // 在线退回路同两级听：静默帧不算频带特征
+                    val frame = WakeVad.analyze(buf, n, rate,
+                        skipBandBelowRms = maxOf(200.0,
+                            noiseFloor * 2.0).coerceAtMost(1100.0) *
+                            sensFactor * 0.55)
                     val rms = frame.rms
                     // 门限比以前低一截（750→320 起）：正常说话不用喊。
                     // 环境噪声自适应：安静时快降、嘈杂时慢升，不被歌声带跑

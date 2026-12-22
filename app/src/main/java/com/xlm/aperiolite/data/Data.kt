@@ -2051,6 +2051,59 @@ class Store(ctx: Context) {
             wakeOfflineSuppressed + 1).apply()
     }
 
+    /** 声纹档案（特征均值编码，见 WakeVoiceprint）：只存
+     *  本机、不进备份导出（生物特征不外带）、不存录音。 */
+    var wakeVoiceprintProfile: String
+        get() = str("wake_voiceprint_profile", "")
+        set(v) {
+            sp.edit().putString("wake_voiceprint_profile",
+                v.take(600)).apply()
+        }
+
+    /** 严格声纹：默认关（只记相似度不拦）；用户自己开
+     *  才拦明显不像本人的唤醒，不确定照样放行。 */
+    var wakeVoiceprintStrict: Boolean
+        get() = bool("wake_voiceprint_strict", false)
+        set(v) {
+            sp.edit().putBoolean("wake_voiceprint_strict", v)
+                .apply()
+        }
+
+    val wakeVoiceprintOwnerHits: Int
+        get() = int("wake_vp_owner", 0)
+    val wakeVoiceprintUncertainHits: Int
+        get() = int("wake_vp_uncertain", 0)
+    val wakeVoiceprintStrangerBlocked: Int
+        get() = int("wake_vp_blocked", 0)
+    /** 上次声纹相似度 ×100；-1=还没判过/没档案。 */
+    val wakeVoiceprintLastScore: Int
+        get() = int("wake_vp_last_score", -1)
+
+    fun recordWakeVoiceprint(
+        verdict: String, score: Double, blocked: Boolean,
+    ) {
+        val e = sp.edit()
+            .putInt("wake_vp_last_score",
+                if (score < 0) -1 else (score * 100).toInt())
+        when {
+            blocked -> e.putInt("wake_vp_blocked",
+                wakeVoiceprintStrangerBlocked + 1)
+            verdict == "OWNER" -> e.putInt("wake_vp_owner",
+                wakeVoiceprintOwnerHits + 1)
+            verdict == "UNCERTAIN" || verdict == "STRANGER" ->
+                e.putInt("wake_vp_uncertain",
+                    wakeVoiceprintUncertainHits + 1)
+        }
+        e.apply()
+    }
+
+    fun clearWakeVoiceprint() {
+        sp.edit().remove("wake_voiceprint_profile")
+            .putBoolean("wake_voiceprint_strict", false)
+            .putInt("wake_vp_last_score", -1)
+            .apply()
+    }
+
     /**
      * 云端中转统一走 GitHub。旧版本存的其它 provider 读到直接忽略，
      * 不迁移、不报错；写入也一律落成 github，旧配对码扫进来不会跑偏。
