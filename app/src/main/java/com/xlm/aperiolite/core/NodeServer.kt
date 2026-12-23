@@ -21,6 +21,12 @@ import java.util.concurrent.ArrayBlockingQueue
 import java.util.concurrent.ThreadPoolExecutor
 import java.util.concurrent.TimeUnit
 
+// 常量正则只编译一次：原先每次调用都重新编译，费电费时；表达式原文未动。
+private val cachedRegexNodeServer1 by lazy { Regex("[A-Za-z0-9._-]+") }
+private val cachedRegexNodeServer2 by lazy { Regex("[A-Z]{1,16}") }
+private val cachedRegexNodeServer3 by lazy { Regex("[a-z0-9!#$%&'*+.^_`|~-]+") }
+private val cachedRegexNodeServer4 by lazy { Regex("[0-9]{1,10}") }
+
 /**
  * Aperio 本机节点服务：用户手动开才监听。
  * - Muse/电脑：长期连接码（X-AP2-Pair-Code）下任务、回结果、传文件。
@@ -132,13 +138,13 @@ object NodeServer {
                 .build()
             nm.notify(NOTIFY_ID, notification)
             lastNotifiedText = key
-        } catch (_: Exception) { }
+        } catch (e: Exception) { AppLog.swallowed("NodeServer", e) }
     }
 
     private fun notifyRunning() {
         if (hostedByService) {
             // 服务的常驻通知负责显示地址+停止，这里只通知它刷新
-            runCatching { onHostedStateChanged?.invoke() }
+            runCatching { onHostedStateChanged?.invoke() }.onFailure { AppLog.swallowed("NodeServer", it) }
             return
         }
         val addrs = boundAddresses.joinToString("、")
@@ -154,7 +160,7 @@ object NodeServer {
             val nm = appContext?.getSystemService(
                 Context.NOTIFICATION_SERVICE) as? NotificationManager
             nm?.cancel(NOTIFY_ID)
-        } catch (_: Exception) { }
+        } catch (e: Exception) { AppLog.swallowed("NodeServer", e) }
     }
 
     /**
@@ -168,12 +174,12 @@ object NodeServer {
         running = false
         generation++
         val lastAddrs = boundAddresses.joinToString("、")
-        sockets.forEach { runCatching { it.close() } }
+        sockets.forEach { runCatching { it.close() }.onFailure { AppLog.swallowed("NodeServer", it) } }
         sockets = emptyList()
-        try { udpSocket?.close() } catch (_: Exception) { }
+        try { udpSocket?.close() } catch (e: Exception) { AppLog.swallowed("NodeServer", e) }
         udpSocket = null
         synchronized(activeClients) {
-            activeClients.toList().forEach { runCatching { it.close() } }
+            activeClients.toList().forEach { runCatching { it.close() }.onFailure { AppLog.swallowed("NodeServer", it) } }
             activeClients.clear()
         }
         pool?.shutdownNow(); pool = null
@@ -185,17 +191,18 @@ object NodeServer {
                 "。点开应用到设备空间重新开启。")
         // 托管服务收到后撤前台通知自停，失效通知（上面这条）保留
         if (hostedByService)
-            runCatching { onHostedStateChanged?.invoke() }
+            runCatching { onHostedStateChanged?.invoke() }.onFailure { AppLog.swallowed("NodeServer", it) }
     }
 
     /** 健康监测：每 30 秒核对监听 socket 还开着、绑定地址还在
      *  局域网接口上；全没了判失效，部分没了更新通知地址。 */
     private fun startHealthMonitor(gen: Int) {
         healthThread?.interrupt()
-        val t = Thread {
+        val t = AppExecutors.newDaemonThread(
+            "ap2-node-health") {
             while (running && generation == gen) {
                 try { Thread.sleep(30_000L) }
-                catch (_: InterruptedException) { break }
+                catch (apErr: InterruptedException) { AppLog.swallowed("NodeServer", apErr); break }
                 if (!running || generation != gen) break
                 try {
                     val openSockets = sockets.filter { !it.isClosed }
@@ -222,8 +229,6 @@ object NodeServer {
                 }
             }
         }
-        t.isDaemon = true
-        t.name = "ap2-node-health"
         healthThread = t
         t.start()
     }
@@ -285,10 +290,10 @@ object NodeServer {
                 ss.bind(java.net.InetSocketAddress(addr, PORT))
                 opened += ss
                 addr.hostAddress?.let { bound += it + ":" + PORT }
-            }
+            }.onFailure { AppLog.swallowed("NodeServer", it) }
         }
         if (opened.isEmpty()) {
-            opened.forEach { runCatching { it.close() } }
+            opened.forEach { runCatching { it.close() }.onFailure { AppLog.swallowed("NodeServer", it) } }
             running = false
             return "节点服务启动失败：端口被占用或权限不足"
         }
@@ -300,7 +305,7 @@ object NodeServer {
         sockets = opened; boundAddresses = bound
         pool = executor; running = true
         opened.forEach { ss ->
-            Thread {
+            AppExecutors.newDaemonThread("ap2-node-accept") {
                 try {
                     while (running && generation == gen) {
                         try {
@@ -313,7 +318,7 @@ object NodeServer {
                                         client.inetAddress }
                             }
                             if (sameIp >= 6) {
-                                runCatching { client.close() }
+                                runCatching { client.close() }.onFailure { AppLog.swallowed("NodeServer", it) }
                                 continue
                             }
                             activeClients += client
@@ -327,7 +332,7 @@ object NodeServer {
                                 AppLog.log("节点", "连接未受理：" +
                                     e.javaClass.simpleName)
                                 activeClients -= client
-                                runCatching { client.close() }
+                                runCatching { client.close() }.onFailure { AppLog.swallowed("NodeServer", it) }
                             }
                         } catch (_: Exception) {
                             if (!running || generation != gen) break
@@ -345,7 +350,7 @@ object NodeServer {
                     if (running && generation == gen)
                         markFailed(gen, "监听线程已退出")
                 }
-            }.apply { isDaemon = true; name = "ap2-node-accept" }.start()
+            }.apply { start() }
         }
         startDiscover(ctx, gen)
         notifyRunning()
@@ -358,24 +363,24 @@ object NodeServer {
         running = false
         generation++
         healthThread?.interrupt(); healthThread = null
-        sockets.forEach { runCatching { it.close() } }
+        sockets.forEach { runCatching { it.close() }.onFailure { AppLog.swallowed("NodeServer", it) } }
         sockets = emptyList(); boundAddresses = emptyList()
         // 主动关闭就取消常驻通知，不留「还活着」的假象
         cancelNodeNotification()
-        try { udpSocket?.close() } catch (_: Exception) { }
+        try { udpSocket?.close() } catch (e: Exception) { AppLog.swallowed("NodeServer", e) }
         udpSocket = null
         synchronized(activeClients) {
-            activeClients.toList().forEach { runCatching { it.close() } }
+            activeClients.toList().forEach { runCatching { it.close() }.onFailure { AppLog.swallowed("NodeServer", it) } }
             activeClients.clear()
         }
         pool?.shutdownNow(); pool = null
         if (hostedByService)
-            runCatching { onHostedStateChanged?.invoke() }
+            runCatching { onHostedStateChanged?.invoke() }.onFailure { AppLog.swallowed("NodeServer", it) }
     }
 
     /** 局域网发现应答：只报名字/地址，连接仍要邀请码。 */
     private fun startDiscover(ctx: Context, gen: Int) {
-        Thread {
+        AppExecutors.newDaemonThread("ap2-node-discover") {
             var lock: android.net.wifi.WifiManager.MulticastLock? = null
             try {
                 val wifi = ctx.applicationContext.getSystemService(
@@ -389,7 +394,7 @@ object NodeServer {
                 val buf = ByteArray(512)
                 while (running && generation == gen) {
                     val packet = java.net.DatagramPacket(buf, buf.size)
-                    try { sock.receive(packet) } catch (_: Exception) {
+                    try { sock.receive(packet) } catch (apErr: Exception) { AppLog.swallowed("NodeServer", apErr);
                         break
                     }
                     // 发现应答也只回局域网私有地址，公网/蜂窝来源不理
@@ -406,7 +411,7 @@ object NodeServer {
                     runCatching {
                         sock.send(java.net.DatagramPacket(reply, reply.size,
                             packet.address, packet.port))
-                    }
+                    }.onFailure { AppLog.swallowed("NodeServer", it) }
                 }
             } catch (e: Exception) {
                 // 发现线程死了以前无声：只在仍是本代运行时记一笔
@@ -414,9 +419,9 @@ object NodeServer {
                     AppLog.log("节点", "局域网发现线程退出：" +
                         e.javaClass.simpleName)
             } finally {
-                try { lock?.release() } catch (_: Exception) { }
+                try { lock?.release() } catch (e: Exception) { AppLog.swallowed("NodeServer", e) }
             }
-        }.apply { isDaemon = true; name = "ap2-node-discover" }.start()
+        }.apply { start() }
     }
 
     private fun reason(code: Int): String = when (code) {
@@ -609,36 +614,19 @@ object NodeServer {
     private fun validRequestId(raw: String): String =
         raw.trim().takeIf {
             it.length in 8..80 &&
-                it.matches(Regex("[A-Za-z0-9._-]+"))
+                it.matches(cachedRegexNodeServer1)
         } ?: ""
 
     private fun writeGuarded(timeoutMs: Long = 30_000, block: () -> Unit) {
         val client = currentClient.get()
         val killer = if (client == null) null else
             writeWatchdog.schedule({
-                runCatching { client.close() }
+                runCatching { client.close() }.onFailure { AppLog.swallowed("NodeServer", it) }
             }, timeoutMs, TimeUnit.MILLISECONDS)
         try {
             block()
         } finally {
             killer?.cancel(false)
-        }
-    }
-
-    private fun replyBytes(out: java.io.OutputStream, code: Int,
-                           bytes: ByteArray, name: String) {
-        replied.set(true)
-        // 同一份 bytes 只算一次哈希，头和响应签名共用
-        val bodyHash = LanAuth.bodySha256Hex(bytes)
-        val head = "HTTP/1.1 $code ${reason(code)}\r\n" +
-            "Content-Type: application/octet-stream\r\n" +
-            "Content-Disposition: attachment; filename*=UTF-8''" +
-            java.net.URLEncoder.encode(name, "UTF-8") + "\r\n" +
-            LanAuth.H_BODY_SHA256 + ": " + bodyHash + "\r\n" +
-            authResponseHeaders(code, bodyHash) +
-            "Content-Length: ${bytes.size}\r\nConnection: close\r\n\r\n"
-        writeGuarded {
-            out.write(head.toByteArray()); out.write(bytes); out.flush()
         }
     }
 
@@ -716,7 +704,7 @@ object NodeServer {
         }
         val parts = lines[0].split(" ")
         if (parts.size != 3 ||
-            !parts[0].matches(Regex("[A-Z]{1,16}")) ||
+            !parts[0].matches(cachedRegexNodeServer2) ||
             !parts[1].startsWith("/") ||
             parts[2] !in listOf("HTTP/1.0", "HTTP/1.1")) {
             replyError(out, 400, "请求行格式不对，未处理"); return null
@@ -732,7 +720,7 @@ object NodeServer {
                 replyError(out, 400, "请求头格式不对，未处理"); return null
             }
             val name = line.substring(0, colon).trim().lowercase()
-            if (!name.matches(Regex("[a-z0-9!#$%&'*+.^_`|~-]+"))) {
+            if (!name.matches(cachedRegexNodeServer3)) {
                 replyError(out, 400, "请求头格式不对，未处理"); return null
             }
             headers += name to line.substring(colon + 1).trim()
@@ -848,7 +836,7 @@ object NodeServer {
             // Content-Length 唯一且合法：纯数字、无符号无逗号
             val contentLength: Long = when {
                 clRaw.isEmpty() -> 0L
-                !clRaw.matches(Regex("[0-9]{1,10}")) -> {
+                !clRaw.matches(cachedRegexNodeServer4) -> {
                     replyError(out, 400, "内容长度不对，未处理"); return
                 }
                 else -> clRaw.toLong()
@@ -1386,20 +1374,11 @@ object NodeServer {
                             synchronized(uploadLock) {
                                 val dest = if (dir == null) null
                                     else DeviceLink.uniqueFile(dir, name)
+                                // dest 是 uniqueFile 原子占下的空文件，
+                                // 原子移动替换它即可（见 AtomicFileStore）
                                 val moved = dest != null &&
-                                    runCatching {
-                                        // dest 是 uniqueFile 原子
-                                        // 占下的空文件，替换它即可
-                                        java.nio.file.Files.move(
-                                            tempFile.toPath(), dest.toPath(),
-                                            java.nio.file.StandardCopyOption
-                                                .ATOMIC_MOVE,
-                                            java.nio.file.StandardCopyOption
-                                                .REPLACE_EXISTING)
-                                        true
-                                    }.getOrDefault(false) ||
-                                    (dest != null && !dest.exists() &&
-                                        tempFile.renameTo(dest))
+                                    AtomicFileStore.moveAtomic(
+                                        tempFile, dest)
                                 if (moved && dest != null) {
                                     uploadFile = dest
                                     uploadTemp = null
@@ -1875,15 +1854,15 @@ object NodeServer {
             if (replied.get() != true) runCatching {
                 replyError(client.getOutputStream(), 500,
                     "处理失败，未执行")
-            }
+            }.onFailure { AppLog.swallowed("NodeServer", it) }
         } finally {
             // 未提交的上传临时文件必删、配额预留必释放
-            if (!uploadCommitted) runCatching { uploadTemp?.delete() }
+            if (!uploadCommitted) runCatching { uploadTemp?.delete() }.onFailure { AppLog.swallowed("NodeServer", it) }
             releaseUpload(uploadDir, uploadReservedBytes)
             currentClient.remove()
             replied.remove()
             respAuth.remove()
-            try { client.close() } catch (_: Exception) { }
+            try { client.close() } catch (e: Exception) { AppLog.swallowed("NodeServer", e) }
         }
     }
 }

@@ -37,6 +37,10 @@ import java.net.InetAddress
 import java.security.MessageDigest
 import java.security.SecureRandom
 
+// 常量正则只编译一次：原先每次调用都重新编译，费电费时；表达式原文未动。
+private val cachedRegexDeviceLink1 by lazy { Regex("[A-Za-z0-9.\\-]+:[0-9]{1,5}") }
+private val cachedRegexDeviceLink2 by lazy { Regex("[\\u0000-\\u001f]") }
+
 /**
  * 设备互连：手机/平板之间局域网直连（同 WiFi），陌生人也能连——
  * 主机开互连后生成临时邀请码（6 位、10 分钟、用一次作废，可扫码），
@@ -165,7 +169,7 @@ object DeviceLink {
      * 带凭据的请求发前一律先过这一关。
      */
     fun isValidPeerAddress(addr: String): Boolean =
-        addr.matches(Regex("[A-Za-z0-9.\\-]+:[0-9]{1,5}")) &&
+        addr.matches(cachedRegexDeviceLink1) &&
             addr.substringAfter(":").toIntOrNull() in 1..65535
 
     /** 一次签名请求：builder 发请求，其余字段验响应签名。 */
@@ -328,7 +332,7 @@ object DeviceLink {
                     runCatching {
                         sock.send(DatagramPacket(msg, msg.size,
                             InetAddress.getByName(host), DISCOVER_PORT))
-                    }
+                    }.onFailure { AppLog.swallowed("DeviceLink", it) }
                 }
                 // 本机网段广播再补一发（部分路由器不转发全网广播）
                 NodeServer.lanAddresses().forEach { a ->
@@ -337,7 +341,7 @@ object DeviceLink {
                         val bcast = ip[0] + "." + ip[1] + "." + ip[2] + ".255"
                         sock.send(DatagramPacket(msg, msg.size,
                             InetAddress.getByName(bcast), DISCOVER_PORT))
-                    }
+                    }.onFailure { AppLog.swallowed("DeviceLink", it) }
                 }
                 val deadline = System.currentTimeMillis() + 2500
                 val buf = ByteArray(1024)
@@ -352,11 +356,11 @@ object DeviceLink {
                         val addr = host + ":" + NodeServer.PORT
                         found[addr] = o.optString("name")
                             .ifEmpty { "Aperio 设备" }
-                    } catch (_: Exception) { /* 超时继续等到截止 */ }
+                    } catch (apErr: Exception) { AppLog.swallowed("DeviceLink", apErr); /* 超时继续等到截止 */ }
                 }
             }
-        } catch (_: Exception) { }
-        try { lock?.release() } catch (_: Exception) { }
+        } catch (e: Exception) { AppLog.swallowed("DeviceLink", e) }
+        try { lock?.release() } catch (e: Exception) { AppLog.swallowed("DeviceLink", e) }
         return found.entries.map { it.key to it.value }
     }
 
@@ -416,7 +420,7 @@ object DeviceLink {
                         "（内容超过 2000 字，只发了前 2000 字，部分完成）"
                     else ok to msg
                 }
-            } catch (_: Exception) { }
+            } catch (e: Exception) { AppLog.swallowed("DeviceLink", e) }
         }
         return false to "发不到「" + peer.name +
             "」：同一 WiFi、对方开着互连再试（已用同一请求号重试，" +
@@ -437,7 +441,7 @@ object DeviceLink {
                     if (ni >= 0) name = c.getString(ni) ?: name
                 }
             }
-        }
+        }.onFailure { AppLog.swallowed("DeviceLink", it) }
         // 临时文件名带随机后缀：并发传两个文件不互相踩
         val tmp = File(ctx.cacheDir, "device-upload-" +
             System.nanoTime() + ".tmp")
@@ -484,7 +488,7 @@ object DeviceLink {
                     "（对方在下载/Aperio互连）"
                 else o.optString("error").ifEmpty { "对方拒收，未传到" }
             }
-        } catch (_: Exception) {
+        } catch (apErr: Exception) { AppLog.swallowed("DeviceLink", apErr);
             return false to "传文件失败：连不上「" + peer.name + "」，文件未传到"
         } finally {
             tmp.delete()
@@ -631,7 +635,7 @@ object DeviceLink {
                                 .ifEmpty { "对方拒绝接收" }
                         }
                     }
-            } catch (_: Exception) { }
+            } catch (e: Exception) { AppLog.swallowed("DeviceLink", e) }
         }
         return false to "发不到「" + peer.name +
             "」：同一 WiFi、对方开着互连再试（已用同一请求号重试，" +
@@ -925,7 +929,7 @@ object DeviceLink {
                             "但没收到状态确认，未确认" +
                             if (wantOn) "已打开" else "已关闭"
                     } finally {
-                        runCatching { cm.unregisterTorchCallback(callback) }
+                        runCatching { cm.unregisterTorchCallback(callback) }.onFailure { AppLog.swallowed("DeviceLink", it) }
                     }
                 }
                 "volume-up", "volume-down", "volume-mute",
@@ -1139,7 +1143,7 @@ object DeviceLink {
 
     fun safeName(raw: String): String {
         val base = raw.substringAfterLast("/").substringAfterLast("\\")
-            .replace(Regex("[\\u0000-\\u001f]"), "_").trim()
+            .replace(cachedRegexDeviceLink2, "_").trim()
         val clean = base.trim('.', ' ')
         return clean.ifEmpty { "ap2-file" }.take(120)
             .trim('.', ' ').ifEmpty { "ap2-file" }
@@ -1206,7 +1210,7 @@ object DeviceLink {
                     ctx.contentResolver.delete(uri, null, null)
                 verified
             } catch (_: Exception) {
-                runCatching { ctx.contentResolver.delete(uri, null, null) }
+                runCatching { ctx.contentResolver.delete(uri, null, null) }.onFailure { AppLog.swallowed("DeviceLink", it) }
                 false
             }
         } catch (_: Exception) { false }

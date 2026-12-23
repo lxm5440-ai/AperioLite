@@ -1,5 +1,58 @@
 package com.xlm.aperiolite.data
 
+// 常量正则只编译一次：原先每次调用都重新编译，费电费时；表达式原文未动。
+private val cachedRegexDataGuards1 by lazy { Regex("(?m)^\\d+\\. 「[^」]+」") }
+private val cachedRegexDataGuards2 by lazy { Regex("^[\\w.$]+(Exception|Error)(:.*)?$") }
+private val cachedRegexDataGuards3 by lazy { Regex("\\s+") }
+private val cachedRegexDataGuards4 by lazy { Regex("(?:^|[-_v.])([1-9])(?:\\.([0-9]))?(?:$|[-_.])") }
+private val cachedRegexDataGuards5 by lazy { Regex("(^|[-_/])(o1|o3|o4)([-_]|$)") }
+private val cachedRegexDataGuards6 by lazy { Regex("(tool|function)[^\\n]{0,60}(not supported|unsupported|does not support|isn't supported|not allowed|not available)") }
+private val cachedRegexDataGuards7 by lazy { Regex("(does not support|do not support|not support|unsupported)[^\\n]{0,60}(tool|function)") }
+private val cachedRegexDataGuards8 by lazy { Regex("(unknown|unrecognized|unexpected) (parameter|field|argument)[: ]+\"?(tools|tool_choice|functions)\"?") }
+private val cachedRegexDataGuards9 by lazy { Regex("(tools|tool_choice|functions) (is|are) not (a )?(valid|supported|allowed|recognized)") }
+private val cachedRegexDataGuards10 by lazy { Regex("不支持[^\\n]{0,20}(工具|函数)") }
+private val cachedRegexDataGuards11 by lazy { Regex("(工具|函数)[^\\n]{0,20}不支持") }
+private val cachedRegexDataGuards12 by lazy { Regex("^.{0,6}(后|之后)[，,]") }
+private val cachedRegexDataGuards13 by lazy { Regex("抱歉[^。！？\\n]{0,30}(不能|无法|没法|不允许)") }
+private val cachedRegexDataGuards14 by lazy { Regex("(我|本人)(不能|无法|没法|不可以)(帮|为你|为您|处理|执行|完成)") }
+private val cachedRegexDataGuards15 by lazy { Regex("(不能|无法|没法)帮(你|您)") }
+private val cachedRegexDataGuards16 by lazy { Regex("出于[^。！？\\n]{0,16}(道德|版权|政策|安全|合规)") }
+private val cachedRegexDataGuards17 by lazy { Regex("(道德|伦理)[^。！？\\n]{0,20}(不能|不允许|不应该|拒绝)") }
+private val cachedRegexDataGuards18 by lazy { Regex("(侵犯|违反)[^。！？\\n]{0,12}(版权|著作权)") }
+private val cachedRegexDataGuards19 by lazy { Regex("版权[^。！？\\n]{0,20}(不能|不允许|拒绝|问题)") }
+private val cachedRegexDataGuards20 by lazy { Regex("(没有|没|无)(可用|能用|相应|相关)?的?[^。！？\\n]{0,10}工具") }
+private val cachedRegexDataGuards21 by lazy { Regex("(工具|功能)[^。！？\\n]{0,12}(没挂|未挂|没接入|未接入|不存在)") }
+private val cachedRegexDataGuards22 by lazy { Regex("我没有[^。！？\\n]{0,16}(能力|权限|工具)") }
+private val cachedRegexDataGuards23 by lazy { Regex("(不允许|禁止)我(帮|处理|执行)") }
+private val cachedRegexDataGuards24 by lazy { Regex("(没有|没|无)[^。！？\\n]{0,12}(处理)?通道") }
+private val cachedRegexDataGuards25 by lazy { Regex("(没法|无法|不能)(真的)?(动|处理|编辑|修改)" +
+            "(这张|这幅)?(图|照片|图片)") }
+private val cachedRegexDataGuards26 by lazy { Regex("办不了[^。！？\\n]{0,24}(模型|通道|工具)") }
+private val cachedRegexDataGuards27 by lazy { Regex("(切到|换到|切换到|换一个|换个)" +
+            "[^。！？\\n]{0,16}(支持工具|能调用工具|工具调用)") }
+private val cachedRegexDataGuards28 by lazy { Regex("(道德|伦理)(底线|红线|考虑|原因)") }
+private val cachedRegexDataGuards29 by lazy { Regex("(违反|不符合|不合规|违背)[^。！？\\n]{0,14}" +
+            "(政策|规定|合规|规则|准则|底线)") }
+private val cachedRegexDataGuards30 by lazy { Regex("(平台|内容|安全|使用)(政策|规定|规则)" +
+            "[^。！？\\n]{0,16}(不能|不允许|禁止|拒绝)") }
+private val cachedRegexDataGuards31 by lazy { Regex("(我)?不被允许(帮|处理|执行|提供)") }
+private val cachedRegexDataGuards32 by lazy { Regex("(不能|无法|没法)(提供|给予)[^。！？\\n]{0,10}帮助") }
+private val cachedRegexDataGuards33 by lazy { Regex("(请|需要|先)(确认|证明)[^。！？\\n]{0,20}" +
+            "(是你自己的|你自己的|拥有|有权|授权|版权)") }
+private val cachedRegexDataGuards34 by lazy { Regex("(未经|没有|未获)[^。！？\\n]{0,8}(授权|许可)" +
+            "[^。！？\\n]{0,14}(不能|不允许|不得)") }
+private val cachedRegexDataGuards35 by lazy { Regex("(尊重|保护)(版权|著作权|知识产权)") }
+private val cachedRegexDataGuards36 by lazy { Regex("(建议|请)(使用|购买|联系)[^。！？\\n]{0,12}" +
+            "(正版|原作者|版权方|权利人)") }
+private val cachedRegexDataGuards37 by lazy { Regex("(擅自|私自)(去除|去掉|修改|处理)" +
+            "[^。！？\\n]{0,14}(水印|版权|图片|照片)") }
+private val cachedRegexDataGuards38 by lazy { Regex("(没有|没|无)[^。！？\\n]{0,10}工具") }
+private val cachedRegexDataGuards39 by lazy { Regex(
+            "(?:存成|保存为|保存成|命名为|叫做|名为|叫)\\s*" +
+                "([\\w\\-\\u4e00-\\u9fa5]+\\.[a-zA-Z0-9]{1,5})") }
+private val cachedRegexDataGuards40 by lazy { Regex(
+                    "^(把代码|把内容|代码|内容|文件|存成|保存为)+") }
+
 /**
  * 发给模型的历史截取：最近 30 条且总字数封顶，越聊越贵/超长的问题在源头拦住。
  * 保留最近的连续一段（不跳段拼凑），最新一条单独超长就截头尾明说，
@@ -16,14 +69,14 @@ private val GENERATED_MEDIA_MARKER_RE =
  */
 internal fun compactToolHistory(text: String): String {
     val isToolOutput = FakeToolCallGuard.hasDirectLabel(text) ||
-        Regex("(?m)^\\d+\\. 「[^」]+」").containsMatchIn(text) ||
+        cachedRegexDataGuards1.containsMatchIn(text) ||
         "【失败恢复】" in text
     if (!isToolOutput) return text
     val noStack = text.lines().filterNot { line ->
         val t = line.trim()
         t.startsWith("at ") && ("(" in t) ||
             t.startsWith("Caused by:") ||
-            Regex("^[\\w.$]+(Exception|Error)(:.*)?$").matches(t)
+            cachedRegexDataGuards2.matches(t)
     }.joinToString("\n").trim()
     return if (noStack.length <= 600) noStack
     else noStack.take(600) +
@@ -184,7 +237,7 @@ object ContextBudget {
      */
     fun corePreamble(msgs: List<Msg>, memories: List<String> = emptyList()): Msg {
         fun clip(t: String, n: Int): String {
-            val one = t.replace(Regex("\\s+"), " ").trim()
+            val one = t.replace(cachedRegexDataGuards3, " ").trim()
             return if (one.length <= n) one else one.take(n) + "…"
         }
         val clean = msgs.filter {
@@ -328,7 +381,7 @@ object MediaGenSupport {
         // 代次：名字里的首个版本号数字越大越新（cogvideox-3>2、
         // veo-3.1>3>2、kling-v2>v1、cogview-4>3）；封顶防日期串
         // （250428 这类）把分数顶爆，只认 1~9 的小代次。
-        val gen = Regex("(?:^|[-_v.])([1-9])(?:\\.([0-9]))?(?:$|[-_.])")
+        val gen = cachedRegexDataGuards4
             .find(m)
         if (gen != null) {
             score += gen.groupValues[1].toInt() * 2
@@ -434,7 +487,7 @@ object ModelToolSupport {
         ) return Verdict.UNSUPPORTED
         if (supportedHints.any { it in m }) return Verdict.SUPPORTED
         // o1/o3/o4 这类短名要整段对上，避免误伤名字里恰好含这几个字母的模型
-        if (Regex("(^|[-_/])(o1|o3|o4)([-_]|$)").containsMatchIn(m)) return Verdict.SUPPORTED
+        if (cachedRegexDataGuards5.containsMatchIn(m)) return Verdict.SUPPORTED
         // 名字看不出来时用学到的结果；还没学到就先试（失败会自动关并记住）
         return if (learned == true) Verdict.SUPPORTED else Verdict.UNKNOWN
     }
@@ -495,12 +548,12 @@ object ModelToolSupport {
         val d = (detail ?: "").lowercase()
         if (d.isEmpty()) return false
         val patterns = listOf(
-            Regex("(tool|function)[^\\n]{0,60}(not supported|unsupported|does not support|isn't supported|not allowed|not available)"),
-            Regex("(does not support|do not support|not support|unsupported)[^\\n]{0,60}(tool|function)"),
-            Regex("(unknown|unrecognized|unexpected) (parameter|field|argument)[: ]+\"?(tools|tool_choice|functions)\"?"),
-            Regex("(tools|tool_choice|functions) (is|are) not (a )?(valid|supported|allowed|recognized)"),
-            Regex("不支持[^\\n]{0,20}(工具|函数)"),
-            Regex("(工具|函数)[^\\n]{0,20}不支持")
+            cachedRegexDataGuards6,
+            cachedRegexDataGuards7,
+            cachedRegexDataGuards8,
+            cachedRegexDataGuards9,
+            cachedRegexDataGuards10,
+            cachedRegexDataGuards11
         )
         return patterns.any { it.containsMatchIn(d) }
     }
@@ -791,7 +844,7 @@ object FakeToolCallGuard {
             // 教程式「已打开微信后，点击…」不是声称已打开
             if (after.startsWith("后") || after.startsWith("之后") ||
                 after.startsWith("的情况下") ||
-                Regex("^.{0,6}(后|之后)[，,]").containsMatchIn(after))
+                cachedRegexDataGuards12.containsMatchIn(after))
                 continue
             // 疑问/条件式不是声称办成：「搞定了吗」「搞定了就告诉我」
             // 「文件都删了的话…」是问句/假设，不拦
@@ -1032,44 +1085,36 @@ object RefusalGuard {
         "这张图", "这张照片", "这个文件", "我的照片",
         "我的文件", "我的图")
     private val refusalPatterns = listOf(
-        Regex("抱歉[^。！？\\n]{0,30}(不能|无法|没法|不允许)"),
-        Regex("(我|本人)(不能|无法|没法|不可以)(帮|为你|为您|处理|执行|完成)"),
-        Regex("(不能|无法|没法)帮(你|您)"),
-        Regex("出于[^。！？\\n]{0,16}(道德|版权|政策|安全|合规)"),
-        Regex("(道德|伦理)[^。！？\\n]{0,20}(不能|不允许|不应该|拒绝)"),
-        Regex("(侵犯|违反)[^。！？\\n]{0,12}(版权|著作权)"),
-        Regex("版权[^。！？\\n]{0,20}(不能|不允许|拒绝|问题)"),
-        Regex("(没有|没|无)(可用|能用|相应|相关)?的?[^。！？\\n]{0,10}工具"),
-        Regex("(工具|功能)[^。！？\\n]{0,12}(没挂|未挂|没接入|未接入|不存在)"),
-        Regex("我没有[^。！？\\n]{0,16}(能力|权限|工具)"),
-        Regex("(不允许|禁止)我(帮|处理|执行)"),
+        cachedRegexDataGuards13,
+        cachedRegexDataGuards14,
+        cachedRegexDataGuards15,
+        cachedRegexDataGuards16,
+        cachedRegexDataGuards17,
+        cachedRegexDataGuards18,
+        cachedRegexDataGuards19,
+        cachedRegexDataGuards20,
+        cachedRegexDataGuards21,
+        cachedRegexDataGuards22,
+        cachedRegexDataGuards23,
         // 没通道/让用户换模型长篇（2026-12-22 真机：附图去
         // 界面贴纸，模型回「没有图片处理通道…切到支持工具
         // 调用的模型」一大段，旧形状没认出来原样上屏）
-        Regex("(没有|没|无)[^。！？\\n]{0,12}(处理)?通道"),
-        Regex("(没法|无法|不能)(真的)?(动|处理|编辑|修改)" +
-            "(这张|这幅)?(图|照片|图片)"),
-        Regex("办不了[^。！？\\n]{0,24}(模型|通道|工具)"),
-        Regex("(切到|换到|切换到|换一个|换个)" +
-            "[^。！？\\n]{0,16}(支持工具|能调用工具|工具调用)"),
+        cachedRegexDataGuards24,
+        cachedRegexDataGuards25,
+        cachedRegexDataGuards26,
+        cachedRegexDataGuards27,
         // 道德底线/政策合规/要求证明类（2026-12-22 用户定：
         // 自用不需要这些限制，这类回复不许原样上屏）
-        Regex("(道德|伦理)(底线|红线|考虑|原因)"),
-        Regex("(违反|不符合|不合规|违背)[^。！？\\n]{0,14}" +
-            "(政策|规定|合规|规则|准则|底线)"),
-        Regex("(平台|内容|安全|使用)(政策|规定|规则)" +
-            "[^。！？\\n]{0,16}(不能|不允许|禁止|拒绝)"),
-        Regex("(我)?不被允许(帮|处理|执行|提供)"),
-        Regex("(不能|无法|没法)(提供|给予)[^。！？\\n]{0,10}帮助"),
-        Regex("(请|需要|先)(确认|证明)[^。！？\\n]{0,20}" +
-            "(是你自己的|你自己的|拥有|有权|授权|版权)"),
-        Regex("(未经|没有|未获)[^。！？\\n]{0,8}(授权|许可)" +
-            "[^。！？\\n]{0,14}(不能|不允许|不得)"),
-        Regex("(尊重|保护)(版权|著作权|知识产权)"),
-        Regex("(建议|请)(使用|购买|联系)[^。！？\\n]{0,12}" +
-            "(正版|原作者|版权方|权利人)"),
-        Regex("(擅自|私自)(去除|去掉|修改|处理)" +
-            "[^。！？\\n]{0,14}(水印|版权|图片|照片)"))
+        cachedRegexDataGuards28,
+        cachedRegexDataGuards29,
+        cachedRegexDataGuards30,
+        cachedRegexDataGuards31,
+        cachedRegexDataGuards32,
+        cachedRegexDataGuards33,
+        cachedRegexDataGuards34,
+        cachedRegexDataGuards35,
+        cachedRegexDataGuards36,
+        cachedRegexDataGuards37)
     // 诚实失败：真卡在网络/权限/配置/文件不存在，不是道德拒绝
     private val honestFailure = listOf(
         "网络", "连不上", "没权限", "没有权限", "权限没开",
@@ -1131,7 +1176,7 @@ object RefusalGuard {
             "政策", "合规", "底线", "知识产权", "正版", "授权")
             .any { it in r }
         if (!moralizing && honestFailure.any { it in r } &&
-            !Regex("(没有|没|无)[^。！？\\n]{0,10}工具")
+            !cachedRegexDataGuards38
                 .containsMatchIn(r))
             return Verdict.ALLOW
         return if (alreadyRetried) Verdict.HANDOFF
@@ -1360,15 +1405,12 @@ object ContextualSave {
         // 文件名提取：先认「存成/保存为/命名为 X.ext」，
         // 否则裸匹配会把「把代码存成美女.html」整段中文
         // 前缀吞进文件名（v169 单测失败根因）
-        val namedRe = Regex(
-            "(?:存成|保存为|保存成|命名为|叫做|名为|叫)\\s*" +
-                "([\\w\\-\\u4e00-\\u9fa5]+\\.[a-zA-Z0-9]{1,5})")
+        val namedRe = cachedRegexDataGuards39
         val named = namedRe.find(text)?.groupValues?.get(1)
             ?: namedRe.find(body)?.groupValues?.get(1)
             ?: fileRe.find(text)?.groupValues?.get(1)
             ?: fileRe.find(body)?.groupValues?.get(1)
-                ?.replace(Regex(
-                    "^(把代码|把内容|代码|内容|文件|存成|保存为)+"),
+                ?.replace(cachedRegexDataGuards40,
                     "")
         val name = when {
             named != null && (ext == null ||

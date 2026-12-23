@@ -66,7 +66,7 @@ class NodeService : Service() {
     /** NodeServer 状态变化：还活着刷新地址通知，停了/失效了自停。 */
     private fun refreshOrStop() {
         if (!NodeServer.running) {
-            runCatching { stopForeground(STOP_FOREGROUND_REMOVE) }
+            runCatching { stopForeground(STOP_FOREGROUND_REMOVE) }.onFailure { AppLog.swallowed("NodeService", it) }
             stopSelf()
             return
         }
@@ -74,7 +74,7 @@ class NodeService : Service() {
         runCatching {
             getSystemService(NotificationManager::class.java)
                 ?.notify(NOTIFICATION_ID, buildNotice())
-        }
+        }.onFailure { AppLog.swallowed("NodeService", it) }
     }
 
     override fun onTaskRemoved(rootIntent: Intent?) {
@@ -171,7 +171,7 @@ class NodeService : Service() {
             NodeServer.stop()
             runCatching {
                 ctx.stopService(Intent(ctx, NodeService::class.java))
-            }
+            }.onFailure { AppLog.swallowed("NodeService", it) }
         }
     }
 }

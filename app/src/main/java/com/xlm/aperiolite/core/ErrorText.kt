@@ -7,6 +7,11 @@ import java.net.SocketTimeoutException
 import java.net.UnknownHostException
 import javax.net.ssl.SSLException
 
+// 常量正则只编译一次：原先每次调用都重新编译，费电费时；表达式原文未动。
+private val cachedRegexErrorText1 by lazy { Regex("[\\r\\n]+") }
+private val cachedRegexErrorText2 by lazy { Regex("(?i)exception|error:|stack ?trace|at [a-z]+\\.[a-z]+\\.") }
+private val cachedRegexErrorText3 by lazy { Regex("(/[^\\s]{12,}|https?://\\S{30,})") }
+
 /**
  * 统一错误文案映射：异常原文（e.message）绝不直出给用户——
  * 里面常是英文、文件路径、接口地址甚至密钥片段，用户看不懂
@@ -71,15 +76,15 @@ object ErrorText {
      * 但仍过这一道，防以后有人把系统原文塞进来直出。
      */
     fun userMessage(raw: String?, fallback: String): String {
-        val s = raw?.replace(Regex("[\\r\\n]+"), " ")?.trim().orEmpty()
+        val s = raw?.replace(cachedRegexErrorText1, " ")?.trim().orEmpty()
         if (s.isEmpty()) return fallback
         val cjk = s.count { it in '一'..'鿿' }
         // 中文太少 = 多半是英文原文/路径，不直出
         if (cjk < 2 || cjk * 3 < s.length) return fallback
-        if (Regex("(?i)exception|error:|stack ?trace|at [a-z]+\\.[a-z]+\\.")
+        if (cachedRegexErrorText2
                 .containsMatchIn(s)) return fallback
         // 长路径/网址不直出（可能带本机目录结构或带参数地址）
-        if (Regex("(/[^\\s]{12,}|https?://\\S{30,})").containsMatchIn(s))
+        if (cachedRegexErrorText3.containsMatchIn(s))
             return fallback
         return s.take(200)
     }

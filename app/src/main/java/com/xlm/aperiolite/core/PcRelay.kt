@@ -3,7 +3,6 @@ package com.xlm.aperiolite.core
 import android.util.Base64
 import com.xlm.aperiolite.data.Store
 import okhttp3.MediaType.Companion.toMediaType
-import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
 import org.json.JSONArray
@@ -112,14 +111,7 @@ object PcRelay {
             val o = JSONObject(json)
             saveCapabilities(store, o.optJSONArray("capabilities"),
                 o.optString("version"))
-        }
-    }
-
-    fun isDangerous(text: String): Boolean {
-        val t = text.lowercase()
-        return listOf("del ", "rm ", "rmdir", "format", "shutdown",
-            "restart", "reg delete", "net user", "taskkill",
-            "remove-item", "删除", "关机", "重启", "锁屏", "睡眠").any { it in t }
+        }.onFailure { AppLog.swallowed("PcRelay", it) }
     }
 
     /**
@@ -217,14 +209,15 @@ object PcRelay {
             if (!exists) {
                 val now = System.currentTimeMillis()
                 arr.put(JSONObject().put("id", id).put("type", "pc")
-                    .put("kind", kind).put("text", text.take(4000))
+                    .put("kind", kind)
+                    .put("text", text.take(PcProtocol.CLOUD_TEXT_MAX))
                     .put("confirmed", confirmed)
                     .put("status", "待电脑处理")
                     .put("at", now)
                     // 过期不执行：手机等 120 秒没回执就报未确认，
                     // 电脑几小时后开机不能把旧命令（删文件/关机）
                     // 悄悄执行了；电脑端见过期直接标失败不跑
-                    .put("expiresAt", now + 180_000L))
+                    .put("expiresAt", now + PcProtocol.COMMAND_EXPIRE_MS))
                 store.savePcQueue(arr)
             }
         }
@@ -240,10 +233,13 @@ object PcRelay {
             arr.put(JSONObject()
                 .put("id", java.util.UUID.randomUUID().toString())
                 .put("type", "pc").put("kind", kind)
-                .put("text", text.take(4000)).put("confirmed", confirmed)
+                .put("text", text.take(PcProtocol.CLOUD_TEXT_MAX))
+                .put("confirmed", confirmed)
                 .put("status", if (ok) "已执行" else "执行失败")
-                .put("result", if (result.length > 8000)
-                    result.take(8000) + "…（结果太长已截断，共 " +
+                .put("result", if (result.length >
+                        PcProtocol.RESULT_MAX)
+                    result.take(PcProtocol.RESULT_MAX) +
+                        "…（结果太长已截断，共 " +
                         result.length + " 字）" else result)
                 .put("at", System.currentTimeMillis()))
             store.savePcQueue(arr)
@@ -324,7 +320,8 @@ object PcRelay {
         // 以前静默截断发过去，电脑收到半截命令/坏文件还报执行；
         // 现在超长只走局域网/打洞（打洞包上限约 6 万字），
         // 两条都不通就明说未发送，不截断凑合。
-        val p2p = if (text.length <= 55_000) tryP2p(store) else null
+        val p2p = if (text.length <= PcProtocol.P2P_TEXT_MAX)
+            tryP2p(store) else null
         if (p2p != null) {
             val r = udpCommand(store, p2p, kind, text, confirmed)
             if (r != null) {
@@ -334,7 +331,7 @@ object PcRelay {
             }
             p2pEndpoint = ""
         }
-        if (text.length > 4000) {
+        if (text.length > PcProtocol.CLOUD_TEXT_MAX) {
             return false to "内容太长（" + text.length +
                 " 字），云端队列装不下，未发送（没截断）；" +
                 "连同一 WiFi 走局域网直连再试"
@@ -357,7 +354,8 @@ object PcRelay {
                 "已收到并执行，未确认；命令 3 分钟后过期，" +
                 "过期后不会再执行"
         }
-        val deadline = System.currentTimeMillis() + 120_000L
+        val deadline = System.currentTimeMillis() +
+            PcProtocol.REPLY_WAIT_MS
         pollUntil(store, deadline, onProgress) {
             resultOf(store, id)
         }?.let { return finish(store, kind, it) }
@@ -517,7 +515,7 @@ object PcRelay {
                 }
                 ""
             }
-        } catch (_: Exception) { "" }
+        } catch (apErr: Exception) { AppLog.swallowed("PcRelay", apErr); "" }
     }
 
     /**
@@ -611,7 +609,7 @@ object PcRelay {
             // confirmed 也进签名：中间人改不了确认标记
             .put("auth", hmac(secret,
                 nonce + kind + text + confirmed)).toString()
-        if (payload.length > 60000) return null
+        if (payload.length > PcProtocol.UDP_PAYLOAD_MAX) return null
         // 命令一旦发出，超时/验签失败都不能返回 null 换云端重发：
         // 电脑可能已执行（打字/删文件/关机），重发就是执行两遍。
         // 只有发出前失败（地址不对/包太大）才返回 null 走云端。

@@ -5,6 +5,10 @@ import com.xlm.aperiolite.tools.Tool
 import com.xlm.aperiolite.tools.ToolCandidateSelector
 import com.xlm.aperiolite.tools.safe
 
+// 常量正则只编译一次：原先每次调用都重新编译，费电费时；表达式原文未动。
+private val cachedRegexModelShortlist1 by lazy { Regex("[，,、；;。]|然后|接着|顺便|还有|另外|同时|" +
+                "再(?=帮|把|查|记|清|打开|搜|删|写|读|发|设|调|连|去)") }
+
 /**
  * 这轮给模型看哪几个工具（AP 自己的短名单）。
  *
@@ -288,8 +292,7 @@ object ModelShortlist {
         // 「再来一次」）；每段最对的须是真命中（>=6，口语/
         // 名字级），1-2 分词面噪声不配占保名额的位置。
         val clauses = userText
-            .split(Regex("[，,、；;。]|然后|接着|顺便|还有|另外|同时|" +
-                "再(?=帮|把|查|记|清|打开|搜|删|写|读|发|设|调|连|去)"))
+            .split(cachedRegexModelShortlist1)
             .map { it.trim() }.filter { it.length >= 2 }
         val clauseBest = if (clauses.size < 2) emptyList()
         else clauses.mapNotNull { clause ->
@@ -335,14 +338,29 @@ object ModelShortlist {
         }
         // 命中太少（零命中/追问短句）：补到 3 个不同分类
         // 的候选，模型至少有得选、不被迫误报办不了；
-        // 补位仍在总量预算内，不回全量
-        if (pickedCount < minOf(3, pickedCap)) {
+        // 补位仍在总量预算内，不回全量。例外：整句零命中
+        // 且只是寒暄/感谢（模型是主、工具辅助），不塞随机
+        // 分类补位干扰模型纯聊天（借 Gemini 六块思路自研）
+        val pureChat = best == 0 &&
+            AutoToolRouter.pureChatSkipsTools(userText)
+        if (!pureChat && pickedCount < minOf(3, pickedCap)) {
             offer(diverseFill(usable,
                 selected.map { it.nameEn }.toSet()),
                 stopAtPicked = minOf(3, pickedCap))
         }
         return Shortlist(selected.toList(), pickedCount, best)
     }
+
+    /**
+     * 这一轮要不要把工具清单发给模型（模型主、工具辅）：
+     * 无附件的纯寒暄/感谢不挂工具，少误调也少等首字；
+     * 带附件或办事/疑问照常给精简短名单。调用方（主聊天
+     * streamChat 与能力摘要）统一走这里，不再各判一份。
+     */
+    fun shouldExposeTools(userText: String,
+                          hasAttachment: Boolean = false): Boolean =
+        hasAttachment ||
+            !AutoToolRouter.pureChatSkipsTools(userText)
 
     /**
      * 模型说工具不够用时，单轮放宽一次：按同一句原话再
@@ -409,6 +427,85 @@ object JustUsedTools {
     private val lock = Any()
     private var lastRound: Set<String> = emptySet()
     private var prevRound: Set<String> = emptySet()
+    private var restored = false
+
+    init {
+        // 切会话清场：上一对话刚用的工具不占下一对话
+        // 的短名单名额（串话的一种，见 SessionScope）
+        SessionScope.register("JustUsedTools") { clear() }
+    }
+
+    // 持久化（2026-12-23 收口）：只存工具英文名（低敏、
+    // 无用户内容），带会话归属+时刻；进程被杀重启后
+    // 同一会话 30 分钟内恢复，归属对不上/过期一律丢，
+    // 不把别的对话的工具带进来。存 lite 偏好与其它
+    // 本机状态同处，不新增文件。
+    private const val PREFS = "lite"
+    private const val KEY = "just_used_tools"
+    const val PERSIST_FRESH_MS = 30 * 60_000L
+
+    /** 编码：归属\t时刻\t工具名逗号串（纯函数可测）。 */
+    internal fun encode(owner: String, at: Long,
+                        names: Set<String>): String =
+        owner.trim() + "\t" + at + "\t" +
+            names.filter { it.isNotBlank() }.sorted()
+                .joinToString(",")
+
+    /** 解码+归属/新鲜度校验；不合格返回空集。 */
+    internal fun decodeFresh(raw: String?,
+                             now: Long = System
+                                 .currentTimeMillis()):
+            Set<String> {
+        val parts = raw?.split("\t") ?: return emptySet()
+        if (parts.size != 3) return emptySet()
+        val at = parts[1].toLongOrNull() ?: return emptySet()
+        if (!SessionScope.persistedFresh(parts[0], at,
+                PERSIST_FRESH_MS, now)) return emptySet()
+        return parts[2].split(",")
+            .filter { it.isNotBlank() &&
+                it !in ModelShortlist.LOCAL_ONLY_TOOLS }
+            .toSet()
+    }
+
+    /** 成功后落盘（执行层调用，失败只记日志不挡任务）。 */
+    fun persist(ctx: android.content.Context) {
+        val names = keepNames()
+        if (names.isEmpty()) return
+        runCatching {
+            ctx.applicationContext
+                .getSharedPreferences(PREFS,
+                    android.content.Context.MODE_PRIVATE)
+                .edit().putString(KEY, encode(
+                    SessionScope.currentOwner() ?: "",
+                    System.currentTimeMillis(), names))
+                .apply()
+        }.onFailure { AppLog.swallowed("JustUsedTools", it) }
+    }
+
+    /**
+     * 进程内为空时从落盘恢复一次（选工具前调用）。
+     * 已有进程内记录就不覆盖——进程内更新鲜。
+     */
+    fun restoreIfNeeded(ctx: android.content.Context) {
+        synchronized(lock) {
+            if (restored || lastRound.isNotEmpty() ||
+                prevRound.isNotEmpty()) return
+            restored = true
+        }
+        val raw = runCatching {
+            ctx.applicationContext
+                .getSharedPreferences(PREFS,
+                    android.content.Context.MODE_PRIVATE)
+                .getString(KEY, null)
+        }.onFailure { AppLog.swallowed("JustUsedTools", it) }
+            .getOrNull()
+        val names = decodeFresh(raw)
+        if (names.isEmpty()) return
+        synchronized(lock) {
+            if (lastRound.isEmpty() && prevRound.isEmpty())
+                lastRound = names
+        }
+    }
 
     fun rememberSuccess(toolNames: Collection<String>) {
         val names = toolNames.filter {
@@ -429,5 +526,6 @@ object JustUsedTools {
 
     fun clear() = synchronized(lock) {
         lastRound = emptySet(); prevRound = emptySet()
+        restored = false
     }
 }

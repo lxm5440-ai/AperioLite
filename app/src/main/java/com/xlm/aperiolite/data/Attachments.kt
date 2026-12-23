@@ -1,5 +1,13 @@
 package com.xlm.aperiolite.data
 
+// 常量正则只编译一次：原先每次调用都重新编译，费电费时；表达式原文未动。
+private val cachedRegexAttachments1 by lazy { Regex("[\\u0000-\\u001f\\u007f]") }
+private val cachedRegexAttachments2 by lazy { Regex("[a-z0-9!#$&^_.+-]+/[a-z0-9!#$&^_.+-]+") }
+private val cachedRegexAttachments3 by lazy { Regex("^[A-Za-z0-9+/=\\s]{200,}$") }
+private val cachedRegexAttachments4 by lazy { Regex(
+        "\\[附(照片|图片|文件|视频|音频)[：:「]([^\\]」\\n]{1,120})[\\]」]") }
+private val cachedRegexAttachments5 by lazy { Regex("分析文件「([^」\\n]{1,120})」") }
+
 /**
  * 消息附件的结构化记录（借鉴主流聊天应用：消息里只存引用，
  * 不把图片/文件本体塞进历史）。本体仍走原发送链路（内存
@@ -73,7 +81,7 @@ fun attachmentMimeForName(name: String): String =
     }
 
 private fun cleanAttField(s: String, max: Int): String =
-    s.replace(Regex("[\\u0000-\\u001f\\u007f]"), " ")
+    s.replace(cachedRegexAttachments1, " ")
         .trim().take(max)
 
 /**
@@ -90,13 +98,13 @@ fun sanitizeAttachments(list: List<MsgAttachment>): List<MsgAttachment> {
         if (name.isEmpty()) continue
         var mime = cleanAttField(a.mime, 80).lowercase()
         if (mime.isNotEmpty() &&
-            !Regex("[a-z0-9!#$&^_.+-]+/[a-z0-9!#$&^_.+-]+").matches(mime))
+            !cachedRegexAttachments2.matches(mime))
             mime = ""
         if (mime.isEmpty()) mime = attachmentMimeForName(name)
         var ref = cleanAttField(a.ref, 512)
         // 先判原始长度再截断：超长/base64 本体绝不存残片
         if (a.ref.length > 512 || ref.startsWith("data:") ||
-            Regex("^[A-Za-z0-9+/=\\s]{200,}$").matches(a.ref.trim()))
+            cachedRegexAttachments3.matches(a.ref.trim()))
             ref = "inline:" + mime
         val kind = a.kind.trim().lowercase().takeIf { it in ATT_KINDS }
             ?: attachmentKindFor(mime, name)
@@ -121,8 +129,7 @@ fun sanitizeAttachments(list: List<MsgAttachment>): List<MsgAttachment> {
  */
 fun legacyAttachmentsFromText(text: String): List<MsgAttachment> {
     val out = mutableListOf<MsgAttachment>()
-    val marker = Regex(
-        "\\[附(照片|图片|文件|视频|音频)[：:「]([^\\]」\\n]{1,120})[\\]」]")
+    val marker = cachedRegexAttachments4
     for (m in marker.findAll(text)) {
         val name = m.groupValues[2].trim()
         if (name.isEmpty()) continue
@@ -137,7 +144,7 @@ fun legacyAttachmentsFromText(text: String): List<MsgAttachment> {
             source = "legacy", ref = "legacy-marker", kind = kind)
     }
     if (out.isEmpty()) {
-        Regex("分析文件「([^」\\n]{1,120})」").find(text)?.let { m ->
+        cachedRegexAttachments5.find(text)?.let { m ->
             val name = m.groupValues[1].trim()
             if (name.isNotEmpty()) out += MsgAttachment(
                 name = name, mime = attachmentMimeForName(name),

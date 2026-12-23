@@ -287,7 +287,7 @@ object Updater {
                 .putString("updater_expected_sha", m.apkSha256)
                 .putLong("updater_expected_code", m.versionCode)
                 .apply()
-        }
+        }.onFailure { AppLog.swallowed("Updater", it) }
     }
 
     fun install(ctx: Context, apk: File): String? {
@@ -336,7 +336,7 @@ object Updater {
                     Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
                     Uri.parse("package:" + ctx.packageName)
                 ).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
-            }
+            }.onFailure { AppLog.swallowed("Updater", it) }
             return "先在系统设置里允许 Aperio 安装应用，再点检查更新"
         }
         val uri = FileProvider.getUriForFile(
@@ -365,7 +365,7 @@ object Updater {
                 }
                 val body = SharedHttp.limited(r, 256 * 1024)
                     ?: return null to "更新清单是空的"
-                val o = try { JSONObject(body) } catch (_: Exception) {
+                val o = try { JSONObject(body) } catch (apErr: Exception) { AppLog.swallowed("Updater", apErr);
                     return null to "更新清单格式不对"
                 }
                 val patch = o.optJSONObject("patch")

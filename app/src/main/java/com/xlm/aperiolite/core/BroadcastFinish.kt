@@ -1,9 +1,10 @@
 package com.xlm.aperiolite.core
 
 import android.content.BroadcastReceiver
-import android.os.Handler
-import android.os.Looper
 import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicReference
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
 
 /**
  * goAsync 的 PendingResult 只能 finish 一次，而且必须自己保证。
@@ -26,7 +27,7 @@ class OnceFinisher(private val action: () -> Unit) {
     /** 第一次真放行返回 true，之后（回调/兜底/超时谁后到）全是空操作。 */
     fun finish(): Boolean {
         if (!done.compareAndSet(false, true)) return false
-        runCatching { action() }
+        runCatching { action() }.onFailure { AppLog.swallowed("BroadcastFinish", it) }
         return true
     }
 
@@ -42,10 +43,21 @@ class OnceFinisher(private val action: () -> Unit) {
 fun BroadcastReceiver.PendingResult.onceFinisher(
     timeoutMs: Long = 8_000
 ): OnceFinisher {
-    val finisher = OnceFinisher { finish() }
+    // 兜底超时走协程 delay（技术点 4）：不再往主线程
+    // Handler 排回调；活先跑完 finish 时取消超时协程，
+    // 不留一个 8 秒后才空转的回调。谁先到谁算、
+    // 后到空操作的口径不变（OnceFinisher 原子闸）。
+    val timeoutJob = AtomicReference<Job?>(null)
+    val finisher = OnceFinisher {
+        timeoutJob.get()?.cancel()
+        finish()
+    }
     if (timeoutMs > 0) {
-        Handler(Looper.getMainLooper()).postDelayed(
-            { finisher.finish() }, timeoutMs)
+        timeoutJob.set(AppExecutors.launchAsync(
+            "broadcast-finish") {
+            delay(timeoutMs)
+            finisher.finish()
+        })
     }
     return finisher
 }

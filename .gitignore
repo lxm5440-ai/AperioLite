@@ -1,0 +1,34 @@
+# 本机生成物不进仓库、不进源码包（2026-12-23 打包收口：
+# Python 缓存曾误入包里；pc/ap2-memory.json 是本机记忆
+# 数据、local.properties 带本机 SDK 路径，都只留本机。
+# 打包前跑 tools/check_package_clean.py 核一遍。）
+__pycache__/
+*.py[cod]
+local.properties
+.gradle/
+build/
+app/build/
+pc/build/
+pc/dist/
+# 电脑端本机运行文件：配置/记忆/日志/锁/配对信息
+pc/ap2_pc.lock
+pc/ap2_pc.log
+pc/ap2_pc.log.*
+pc/ap2_pc_config.json
+pc/ap2_pc_config.json.bad-*
+pc/ap2-memory.json
+pc/配对信息.txt
+pc/配对二维码.png
+pc/clash/
+pc/clash-core/*.zip
+# IDE 与系统杂文件
+.idea/
+*.iml
+.DS_Store
+Thumbs.db
+captures/
+# 签名与成品包不进源码包（固定签名在本机工具目录）
+*.keystore
+*.jks
+*.apk
+*.aab

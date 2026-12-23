@@ -8,6 +8,12 @@ import org.json.JSONObject
 import java.io.File
 import java.util.UUID
 
+// 常量正则只编译一次：原先每次调用都重新编译，费电费时；表达式原文未动。
+private val cachedRegexBrowserAutomation1 by lazy { Regex(
+                "[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-" +
+                    "[0-9a-fA-F]{4}-[0-9a-fA-F]{12}") }
+private val cachedRegexBrowserAutomation2 by lazy { Regex("^[a-z][a-z0-9+.-]*:") }
+
 /**
  * 通用浏览器自动化（模型在网页里点击/填表/滚动，登录后连续操作）。
  *
@@ -228,7 +234,7 @@ object BrowserAutomation {
         val src = File(dir, "cmd_" + cmd.id + ".json")
         val dst = File(dir, "cmd_" + cmd.id + ".running")
         if (dst.exists()) return false
-        return src.renameTo(dst)
+        return AtomicFileStore.renameNoOverwrite(src, dst)
     }
 
     fun isCancelled(ctx: Context, id: String): Boolean =
@@ -271,9 +277,7 @@ object BrowserAutomation {
         val action = o.optString("action")
         // id 会拼进 cmd_/result_/cancel_ 文件名：只认 UUID 形状，
         // 防 ../ 穿越到命令目录外
-        if (!id.matches(Regex(
-                "[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-" +
-                    "[0-9a-fA-F]{4}-[0-9a-fA-F]{12}")) ||
+        if (!id.matches(cachedRegexBrowserAutomation1) ||
             action !in ACTIONS) return null
         return Command(
             id, action, o.optString("url"), o.optString("targetText"),
@@ -287,18 +291,11 @@ object BrowserAutomation {
     private fun dir(ctx: Context): File =
         File(ctx.filesDir, DIR).apply { if (!exists()) mkdirs() }
 
-    private fun writeAtomic(file: File, content: String): Boolean {
-        val tmp = File(file.parentFile,
-            file.name + "." + UUID.randomUUID() + ".tmp")
-        return try {
-            tmp.writeText(content)
-            if (tmp.renameTo(file)) true
-            else { tmp.delete(); file.writeText(content); true }
-        } catch (_: Exception) {
-            runCatching { tmp.delete() }
-            false
-        }
-    }
+    /** 临时文件改名顶替，改名覆盖不了退回直写（实现见 AtomicFileStore）。 */
+    private fun writeAtomic(file: File, content: String): Boolean =
+        AtomicFileStore.writeText(file, content, AtomicFileStore.Options(
+            replaceMode = AtomicFileStore.ReplaceMode.RENAME_ONLY,
+            fallback = AtomicFileStore.Fallback.DIRECT_WRITE))
 
     // ---------- 网址与结果整理 ----------
 
@@ -314,7 +311,7 @@ object BrowserAutomation {
         val lower = s.lowercase()
         when {
             lower.startsWith("http://") || lower.startsWith("https://") -> Unit
-            Regex("^[a-z][a-z0-9+.-]*:").containsMatchIn(lower) -> return null
+            cachedRegexBrowserAutomation2.containsMatchIn(lower) -> return null
             s.contains('.') -> s = "https://$s"
             else -> return null
         }

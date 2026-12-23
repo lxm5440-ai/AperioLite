@@ -35,18 +35,18 @@ class OneShotCancel {
     fun cancel() {
         if (cancelled) return
         cancelled = true
-        listeners.forEach { runCatching { it() } }
+        listeners.forEach { runCatching { it() }.onFailure { AppLog.swallowed("OneShotChat", it) } }
     }
 
     /** 注册取消回调；已取消则立刻回调一次。返回注销函数。 */
     fun addListener(block: () -> Unit): () -> Unit {
         if (cancelled) {
-            runCatching { block() }
+            runCatching { block() }.onFailure { AppLog.swallowed("OneShotChat", it) }
             return {}
         }
         listeners += block
         // 注册与取消并发时别漏掉：加完再查一次
-        if (cancelled) runCatching { block() }
+        if (cancelled) runCatching { block() }.onFailure { AppLog.swallowed("OneShotChat", it) }
         return { listeners -= block }
     }
 }
@@ -260,11 +260,11 @@ object OneShotChat {
         // 面板自己的停止走 cancelSignal
         val unlisten = if (token != null)
             Stop.addListener {
-                runCatching { liveCall.get()?.cancel() }
+                runCatching { liveCall.get()?.cancel() }.onFailure { AppLog.swallowed("OneShotChat", it) }
             }
         else ({})
         val unlistenCancel = cancelSignal?.addListener {
-            runCatching { liveCall.get()?.cancel() }
+            runCatching { liveCall.get()?.cancel() }.onFailure { AppLog.swallowed("OneShotChat", it) }
         } ?: ({})
         try {
             var attemptBody = body
@@ -331,7 +331,7 @@ object OneShotChat {
         liveCall.set(call)
         if (cancelSignal?.cancelled == true ||
             (token != null && Stop.isStopped(token)))
-            runCatching { call.cancel() }
+            runCatching { call.cancel() }.onFailure { AppLog.swallowed("OneShotChat", it) }
         try {
             val text = call.execute().use { r ->
                 if (!r.isSuccessful) {

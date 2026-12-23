@@ -4,6 +4,9 @@ import org.json.JSONArray
 import org.json.JSONObject
 import java.net.URI
 
+// 常量正则只编译一次：原先每次调用都重新编译，费电费时；表达式原文未动。
+private val cachedRegexCustomVoices1 by lazy { Regex("\\s+") }
+
 /**
  * 用户自由添加的在线声音（OpenAI 兼容 /audio/speech）。
  * 不预置任何声音清单：没添加/没选就用系统默认声兜底。
@@ -156,7 +159,7 @@ object CustomVoices {
             in 500..599 -> "接口服务器出错"
             else -> "接口返回错误"
         }
-        val detail = body.replace(Regex("\\s+"), " ").trim()
+        val detail = body.replace(cachedRegexCustomVoices1, " ").trim()
             .take(120)
         return "自定义声音失败（HTTP " + code + "）：" + hint +
             if (detail.isEmpty()) "" else "。" + detail

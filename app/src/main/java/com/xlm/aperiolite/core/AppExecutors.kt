@@ -11,6 +11,14 @@ import java.util.concurrent.ThreadFactory
 import java.util.concurrent.ThreadPoolExecutor
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicInteger
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineDispatcher
+import kotlinx.coroutines.CoroutineExceptionHandler
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.asCoroutineDispatcher
+import kotlinx.coroutines.launch
 
 /**
  * 全应用共享线程池（线程收敛，2026-12-17）。
@@ -27,7 +35,8 @@ import java.util.concurrent.atomic.AtomicInteger
  * - [launch] 兜住任务异常记 AppLog（脱敏），后台小活出错不再
  *   拖崩整个进程；OutOfMemoryError 不吞，照常往上抛。
  *
- * 不走这里的（刻意保留专用线程，语义不同）：
+ * 不走共享池的（刻意保留专用线程，语义不同，但统一
+ * 从 [newDaemonThread] 出，不再裸建）：
  * - 进程输出 reader（Channel/Shizuku/Terminal，要 join 等它读完）；
  * - 长驻循环（NodeServer accept/发现/健康检查、WakeService 待命、
  *   CallBargeIn 监听，要 interrupt/代次控制生命周期）；
@@ -45,6 +54,59 @@ object AppExecutors {
     /** 共享串行道：要求按提交序执行的短活（长活别占，会堵后面）。 */
     val serial: ExecutorService = boundedPool(
         core = 1, max = 1, queue = 256, name = "ap2-serial")
+
+    /** 共享池的协程调度器：协程与旧 launch 共用同一
+     *  有界池，不另开线程、不绕过队列上限。 */
+    val ioDispatcher: CoroutineDispatcher by lazy {
+        io.asCoroutineDispatcher()
+    }
+
+    // 进程级协程作用域（技术点 4）：SupervisorJob 让
+    // 一件后台活失败不连坐其余；异常口径与 launch
+    // 一致（记日志不崩进程，OOM 不吞，取消不算失败）。
+    // 作用域本身不取消——每件活的取消走自己的 Job
+    // 与 Stop 令牌绑定（launchAsync 的 token 参数）。
+    val scope: CoroutineScope by lazy {
+        CoroutineScope(SupervisorJob() + ioDispatcher +
+            CoroutineExceptionHandler { _, e ->
+                if (e is OutOfMemoryError) throw e
+                if (e !is CancellationException) {
+                    AppLog.log("线程", "协程后台任务失败：" +
+                        e.javaClass.simpleName + " " +
+                        (e.message ?: "").take(120))
+                }
+            })
+    }
+
+    /**
+     * 协程版后台活（替代裸线程/回调链）：返回 Job，
+     * 调用方 cancel 它即级联取消子协程。传 [token]
+     * （任务开始时领的 Stop 令牌）则用户点停止自动
+     * 取消这件活；不传则只靠 Job 本身取消。
+     * 异常记日志不崩进程（与 launch 同口径）；
+     * CancellationException 原样传播不记失败。
+     */
+    fun launchAsync(
+        tag: String = "bg",
+        token: Long? = null,
+        block: suspend CoroutineScope.() -> Unit
+    ): Job {
+        val job = scope.launch {
+            try {
+                block()
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: OutOfMemoryError) {
+                throw e
+            } catch (e: Throwable) {
+                AppLog.log("线程", tag + " 后台任务失败：" +
+                    e.javaClass.simpleName + " " +
+                    (e.message ?: "").take(120))
+            }
+        }
+        if (token != null) TaskFlow.bindJobToStop(job, token)
+        return job
+    }
 
     /**
      * 后台跑一段 fire-and-forget 活，替代裸 `Thread { }.start()`。
@@ -105,6 +167,52 @@ object AppExecutors {
         ScheduledThreadPoolExecutor(1, daemonFactory(name)).apply {
             removeOnCancelPolicy = true
         }
+
+    /**
+     * 专用守护线程（2026-12-23 瘦身收口）：长驻循环
+     * （轮询/监听/待命）与进程输出 reader 这类必须拿
+     * 线程句柄 interrupt/join 的活，不进共享池（会占
+     * 池线程、没法按代次停），但也不再裸 `Thread { }`
+     * ——统一从这里出：命名、守护、未捕获异常记日志
+     * 不杀进程。返回的线程还没 start，调用方按原节奏
+     * start，interrupt/join 语义与裸线程完全一致。
+     * 一次性 fire-and-forget 活别用这个，走 [launch]；
+     * 「睡一会儿再做」别开线程睡，走 [delay]。
+     */
+    fun newDaemonThread(name: String, block: () -> Unit): Thread =
+        Thread(block, name).apply {
+            isDaemon = true
+            setUncaughtExceptionHandler { t, e ->
+                if (e is OutOfMemoryError) throw e
+                AppLog.log("线程", t.name + " 异常：" +
+                    e.javaClass.simpleName + " " +
+                    (e.message ?: "").take(120))
+            }
+        }
+
+    /**
+     * 延时执行，替代「开裸线程 Thread.sleep 后再做」：
+     * 协程 delay 挂起不占线程（技术点 4，以前还养
+     * 一条专用调度线程），到点转交 [launch] 跑，
+     * 队列满/主线程不自跑的口径不变。返回是否成功
+     * 排上。取消句柄不暴露——需要可取消的走
+     * [launchAsync] 拿 Job，或看门狗走 [newScheduled]。
+     */
+    fun delay(tag: String, delayMs: Long,
+              block: () -> Unit): Boolean {
+        return try {
+            launchAsync(tag) {
+                kotlinx.coroutines.delay(
+                    delayMs.coerceAtLeast(0L))
+                launch(tag, block)
+            }
+            true
+        } catch (e: RejectedExecutionException) {
+            AppLog.log("线程", tag + " 延时任务未排上：" +
+                (e.message ?: "调度池已关闭"))
+            false
+        }
+    }
 
     /** 命名守护线程工厂：异常记日志，不走全局崩溃处理杀进程。 */
     fun daemonFactory(name: String): ThreadFactory {

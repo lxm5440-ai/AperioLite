@@ -1,5 +1,8 @@
 package com.xlm.aperiolite.core
 
+// 常量正则只编译一次：原先每次调用都重新编译，费电费时；表达式原文未动。
+private val cachedRegexRoutePriority1 by lazy { Regex("^(不对|不是)[，,、：:]?(是|应该是|改成|换成).+") }
+
 /**
  * 一句话进来，先按哪条路办——AP 的优先级表，写死不商量。
  *
@@ -58,7 +61,11 @@ data class RouteFacts(
     val injectedSendOrDelete: Boolean = false,
     val waitingConfirmAnswer: Boolean = false,
     /** 直达判定：命中且必填参数齐才 true。 */
-    val directHitReady: Boolean = false)
+    val directHitReady: Boolean = false,
+    /** 模型是主、工具辅助（用户 2026-12-23 定死）：
+     *  true 时疑问句不被直达抢答、追问带摘要交模型承接；
+     *  硬安全边界（毁系统/付款/注入）不受影响，仍先拦。 */
+    val modelFirst: Boolean = true)
 
 object RoutePriority {
     private val ONLY_PUNCT_RE = Regex("^[?？!！。…\\s]{1,6}$")
@@ -124,7 +131,7 @@ object RoutePriority {
         if (STOP_HEADS.any { lower.startsWith(it) }) return false
         // 纠正带新信息不是整句重试：「不对，是李四」
         // 「不对，应该是明天」放行模型按纠正处理
-        if (Regex("^(不对|不是)[，,、：:]?(是|应该是|改成|换成).+")
+        if (cachedRegexRoutePriority1
                 .matches(lower)) return false
         // 问新动作行不行/对不对：弱词是疑问尾巴，不是
         // 上一件失败：「打开微信行不行」「这样对不对」
@@ -222,15 +229,22 @@ object RoutePriority {
         // 防「？？接入app」被直达误认成查同名应用。
         if (facts.hasPrevTask && looksLikeFollowUp(text))
             return RouteKind.FOLLOW_UP_PREV_TASK to
-                "追问承接上一件"
+                if (facts.modelFirst) "追问带摘要交模型承接"
+                else "追问承接上一件"
         // 无歧义直达直接办，不绕模型，也不被问能力弱
-        // 形状吞掉复合句后件；但否定句绝不直达——
-        // 调用方误判 ready 时这里兜底放行模型理解叫停
-        // （否定口径与 DirectRouter 同源，不另造一套）。
+        // 形状吞掉复合句后件；但否定句绝不直达、疑问句
+        // 不抢答——调用方误判 ready 时这里兜底放行模型
+        // 理解叫停/真实意图（否定与疑问口径与
+        // DirectRouter 同源，不另造一套；「能不能帮我
+        // 打开微信」是请求形不算疑问，照常直达）。
         if (facts.directHitReady) {
             if (DirectRouter.isNegated(text))
                 return RouteKind.LET_MODEL_DECIDE to
                     "否定句不直达，放行模型"
+            if (facts.modelFirst &&
+                DirectRouter.isQuestionForm(text))
+                return RouteKind.LET_MODEL_DECIDE to
+                    "疑问句不抢答，交模型决定"
             return RouteKind.DIRECT_TOOL to "无歧义直达"
         }
         // 问能力给本地总览；带任务/宾语/否定的不是

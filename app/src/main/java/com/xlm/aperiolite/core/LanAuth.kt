@@ -84,8 +84,9 @@ object LanAuth {
             (c.length <= 8 && c.all { it.isDigit() })
     }
 
-    const val WINDOW_MS = 5 * 60_000L
-    const val ITERATIONS = 120_000
+    // 签名窗/派生轮数与电脑端同协议，数值唯一真源 pc/protocol.json
+    const val WINDOW_MS = PcProtocol.LAN_AUTH_WINDOW_MS
+    const val ITERATIONS = PcProtocol.LAN_AUTH_ITERATIONS
     // 主机验设备签名要逐台候选派生，缓存留够设备数不反复付 PBKDF2
     private const val MAX_CACHED_KEYS = 32
     private val HEX = "0123456789abcdef".toCharArray()

@@ -4,11 +4,8 @@ import android.content.Context
 import com.xlm.aperiolite.data.LogRedact
 import android.os.Process
 import java.io.File
-import java.io.FileOutputStream
 import java.io.PrintWriter
 import java.io.StringWriter
-import java.nio.file.Files
-import java.nio.file.StandardCopyOption
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -49,6 +46,9 @@ object CrashLog {
         val prev = Thread.getDefaultUncaughtExceptionHandler()
         previous = prev
         Thread.setDefaultUncaughtExceptionHandler { thread, error ->
+            // 崩溃路径唯一保留的静默 runCatching：进程马上
+            // 退出，内存日志（AppLog）记了也随进程消失；
+            // 写崩溃文件本身失败无处再报，不许挡原处理。
             runCatching { writeCrash(thread, error) }
             val p = previous
             if (p != null && p !== Thread.getDefaultUncaughtExceptionHandler()) {
@@ -113,32 +113,8 @@ object CrashLog {
         gone
     } catch (_: Exception) { false }
 
-    /** 临时文件 + fsync + 原子改名：失败不毁旧文件。 */
-    private fun atomicWrite(dest: File, bytes: ByteArray): Boolean {
-        val dir = dest.parentFile ?: return false
-        return try {
-            dir.mkdirs()
-            val tmp = File(dir, dest.name + ".tmp." +
-                System.nanoTime().toString(36))
-            try {
-                FileOutputStream(tmp).use { out ->
-                    out.write(bytes)
-                    out.flush()
-                    out.fd.sync()
-                }
-                try {
-                    Files.move(tmp.toPath(), dest.toPath(),
-                        StandardCopyOption.ATOMIC_MOVE,
-                        StandardCopyOption.REPLACE_EXISTING)
-                } catch (_: Exception) {
-                    Files.move(tmp.toPath(), dest.toPath(),
-                        StandardCopyOption.REPLACE_EXISTING)
-                }
-                true
-            } catch (_: Exception) {
-                tmp.delete()
-                false
-            }
-        } catch (_: Exception) { false }
-    }
+    /** 临时文件 + fsync + 原子改名：失败不毁旧文件（实现见 AtomicFileStore）。 */
+    private fun atomicWrite(dest: File, bytes: ByteArray): Boolean =
+        AtomicFileStore.writeBytes(dest, bytes,
+            AtomicFileStore.Options(fsync = true))
 }

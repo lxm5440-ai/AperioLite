@@ -1,5 +1,8 @@
 package com.xlm.aperiolite.core
 
+// 常量正则只编译一次：原先每次调用都重新编译，费电费时；表达式原文未动。
+private val cachedRegexLargeFile1 by lazy { Regex("^第[0-9零一二三四五六七八九十百千]+[章节卷回]") }
+
 /**
 * 大文件分段（核心逻辑，不走插件）：
 * 丢入文件直接自动分析，不问目标；先看结构，再分段汇总，最后合并，
@@ -62,7 +65,7 @@ if (line.isEmpty()) return@forEach
 if (first == null) first = line
 last = line
 if (heads.size < 20 && (line.startsWith("#") ||
-Regex("^第[0-9零一二三四五六七八九十百千]+[章节卷回]")
+cachedRegexLargeFile1
 .containsMatchIn(line) ||
 (line.length in 2..30 &&
 (line.endsWith("：") || line.endsWith(":"))))) {

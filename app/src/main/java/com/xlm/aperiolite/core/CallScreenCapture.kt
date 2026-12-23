@@ -134,7 +134,7 @@ object CallScreenCapture {
                                         }.getOrNull()
                                         runCatching {
                                             result.hardwareBuffer.close()
-                                        }
+                                        }.onFailure { AppLog.swallowed("CallScreenCapture", it) }
                                         AppExecutors.launch(
                                             "call-screen-jpeg") {
                                             val uri = bmp?.let {
@@ -230,7 +230,7 @@ object CallScreenCapture {
                     .coerceAtLeast(1)
                 val scaled = Bitmap.createScaledBitmap(bmp, 1440, h, true)
                 if (scaled !== bmp) {
-                    runCatching { bmp.recycle() }
+                    runCatching { bmp.recycle() }.onFailure { AppLog.swallowed("CallScreenCapture", it) }
                     bmp = scaled
                 }
             }
@@ -252,15 +252,15 @@ object CallScreenCapture {
                         .coerceAtLeast(1)
                     val scaled = Bitmap.createScaledBitmap(bmp, 1080, h, true)
                     if (scaled !== bmp) {
-                        runCatching { bmp.recycle() }
+                        runCatching { bmp.recycle() }.onFailure { AppLog.swallowed("CallScreenCapture", it) }
                         bmp = scaled
                     }
                 }
             }
-        } catch (_: Exception) {
+        } catch (apErr: Exception) { AppLog.swallowed("CallScreenCapture", apErr);
             return ""
         } finally {
-            runCatching { if (!bmp.isRecycled) bmp.recycle() }
+            runCatching { if (!bmp.isRecycled) bmp.recycle() }.onFailure { AppLog.swallowed("CallScreenCapture", it) }
         }
     }
 }

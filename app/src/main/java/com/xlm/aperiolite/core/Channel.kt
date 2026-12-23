@@ -9,6 +9,18 @@ import android.graphics.Rect
 import android.provider.Settings
 import java.io.File
 
+// 常量正则只编译一次：原先每次调用都重新编译，费电费时；表达式原文未动。
+private val cachedRegexChannel1 by lazy { Regex("(^|[;&|\n]\\s*)(am|pm|settings|input|appops|svc|cmd)\\s") }
+private val cachedRegexChannel2 by lazy { Regex(
+        "activity not started|permission denial|failure \\[|" +
+            "exception occurred|java\\.lang\\.[\\w.]*exception|" +
+            "error:|failed to|unknown package|does not exist|" +
+            "invalid (argument|option|command)|no such (file|package)|" +
+            "not found|usage:",
+        RegexOption.IGNORE_CASE) }
+private val cachedRegexChannel3 by lazy { Regex("^[A-Za-z][A-Za-z0-9_]*(\\.[A-Za-z][A-Za-z0-9_]*)+/" +
+                "[A-Za-z0-9_.$]+$") }
+
 /**
  * Aperio 面向所有人的通道策略（不写死只 Shizuku）：
  * 优先用用户手机上已有的通道；现有通道办不了时，才中文引导开启新权限。
@@ -94,11 +106,11 @@ internal fun killProcessTree(proc: Process) {
             runCatching {
                 child?.javaClass?.getMethod("destroyForcibly")
                     ?.invoke(child)
-            }
+            }.onFailure { AppLog.swallowed("Channel", it) }
         }
-    }
-    runCatching { proc.destroyForcibly() }
-    runCatching { proc.destroy() }
+    }.onFailure { AppLog.swallowed("Channel", it) }
+    runCatching { proc.destroyForcibly() }.onFailure { AppLog.swallowed("Channel", it) }
+    runCatching { proc.destroy() }.onFailure { AppLog.swallowed("Channel", it) }
 }
 
 /**
@@ -109,15 +121,9 @@ internal fun killProcessTree(proc: Process) {
  */
 internal fun shellOutputFailure(cmd: String, out: String): Boolean {
     if (out.isBlank()) return false
-    val sub = Regex("(^|[;&|\n]\\s*)(am|pm|settings|input|appops|svc|cmd)\\s")
+    val sub = cachedRegexChannel1
     if (!sub.containsMatchIn(cmd)) return false
-    val fail = Regex(
-        "activity not started|permission denial|failure \\[|" +
-            "exception occurred|java\\.lang\\.[\\w.]*exception|" +
-            "error:|failed to|unknown package|does not exist|" +
-            "invalid (argument|option|command)|no such (file|package)|" +
-            "not found|usage:",
-        RegexOption.IGNORE_CASE)
+    val fail = cachedRegexChannel2
     return fail.containsMatchIn(out)
 }
 
@@ -289,16 +295,19 @@ object ChannelPolicy {
         // 点停止立刻杀进程，不等超时（截屏卡住时停止必须真停）
         val unregisterStop = Stop.addListener { killProcessTree(proc) }
         var bytes: ByteArray? = null
-        val reader = Thread {
+        val reader = AppExecutors.newDaemonThread(
+            "ap2-root-reader") {
             bytes = runCatching {
                 readCapped(proc.inputStream, 16 * 1024 * 1024)
             }.getOrNull()
-        }.apply { isDaemon = true; name = "ap2-root-reader"; start() }
+        }.apply { start() }
         // stderr 单独排空（只排不存），免得管道塞满把截屏堵死
-        Thread { runCatching {
+        AppExecutors.newDaemonThread("ap2-root-stderr") {
+            runCatching {
             val buf = ByteArray(8192)
             while (proc.errorStream.read(buf) >= 0) { }
-        } }.apply { isDaemon = true; name = "ap2-root-stderr"; start() }
+            }.onFailure { AppLog.swallowed("Channel", it) }
+        }.apply { start() }
         val finished = try {
             proc.waitFor(timeoutSec, java.util.concurrent.TimeUnit.SECONDS)
         } finally { unregisterStop() }
@@ -354,10 +363,10 @@ object ChannelPolicy {
                 // 输出放线程限长读：先 waitFor 再读，输出塞满管道会死等；
                 // readText 不限长，su 异常狂喷也能撑内存
                 val sink = CappedTextSink(4096)
-                val reader = Thread {
+                val reader = AppExecutors.newDaemonThread(
+                    "ap2-root-probe-reader") {
                     sink.drain(proc.inputStream)
-                }.apply { isDaemon = true
-                    name = "ap2-root-probe-reader"; start() }
+                }.apply { start() }
                 val finished = try {
                     proc.waitFor(timeoutSec,
                         java.util.concurrent.TimeUnit.SECONDS)
@@ -384,7 +393,7 @@ object ChannelPolicy {
                             .putString("perm_guard_root_su", su)
                             .putBoolean("perm_guard_want_root", true)
                             .apply()
-                    }
+                    }.onFailure { AppLog.swallowed("Channel", it) }
                 }
                 return true
             }
@@ -446,8 +455,7 @@ object ChannelPolicy {
         // 组件名拼 shell 前严格校验形状（包名/类名），
         // 不合规就不走 shell 小窗，落到下面的普通打开
         if (bestShellChannel() != null && comp != null &&
-            Regex("^[A-Za-z][A-Za-z0-9_]*(\\.[A-Za-z][A-Za-z0-9_]*)+/" +
-                "[A-Za-z0-9_.$]+$").matches(comp)) {
+            cachedRegexChannel3.matches(comp)) {
             val (ok, out) = runShell(
                 "am start --windowingMode 5 --activity-multiple-task -n '$comp'")
             // am 失败也常退出码 0（Activity not started / Error /
@@ -472,7 +480,7 @@ object ChannelPolicy {
                     ActivityOptions::class.java
                         .getMethod("setLaunchWindowingMode", Int::class.javaPrimitiveType)
                         .invoke(opts, 5)
-                }
+                }.onFailure { AppLog.swallowed("Channel", it) }
                 launch.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or
                     Intent.FLAG_ACTIVITY_MULTIPLE_TASK)
                 ctx.startActivity(launch, opts.toBundle())
@@ -518,8 +526,9 @@ object ChannelPolicy {
         // 读输出放线程限长排空：无换行无限长行也不进内存，
         // 超限部分丢弃但继续读，管道不塞满
         val sink = CappedTextSink()
-        val reader = Thread { sink.drain(proc.inputStream) }
-            .apply { isDaemon = true; name = "ap2-root-cmd-reader"; start() }
+        val reader = AppExecutors.newDaemonThread(
+            "ap2-root-cmd-reader") { sink.drain(proc.inputStream) }
+            .apply { start() }
         val finished = try {
             proc.waitFor(ShellTimeouts.ROOT_CMD_SEC,
                 java.util.concurrent.TimeUnit.SECONDS)
@@ -565,7 +574,7 @@ object ChannelPolicy {
 
     private fun installed(ctx: Context, pkg: String): Boolean = try {
         ctx.packageManager.getPackageInfo(pkg, 0); true
-    } catch (e: Exception) { false }
+    } catch (e: Exception) { AppLog.swallowed("Channel", e); false }
 
 
     private fun accessibilityStatus(ctx: Context): ChannelStatus {

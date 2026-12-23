@@ -283,6 +283,8 @@ object AutoToolRouter {
         // 假工具时问了也白问，还费一次往返和额度
         // 双层路由：选工具小模型先看本地筛出的候选（上限按
         // 路由器配置能力标签），没把握保留全量 compact 清单
+        // 进程重启后同一会话的刚用工具先恢复再选名单
+        JustUsedTools.restoreIfNeeded(store.appContext())
         val candidateTools = ModelShortlist.pick(
             (history.takeLast(2).joinToString(" ") { it.text } +
                 " " + userText), tools,
@@ -320,7 +322,7 @@ object AutoToolRouter {
         // 点停止立刻取消选工具请求，不等 12 秒超时白费额度；
         // 结果本来也会被代次检查丢弃，取消只是真停下来
         val unregisterStop = Stop.addListener {
-            runCatching { call.cancel() }
+            runCatching { call.cancel() }.onFailure { AppLog.swallowed("ToolRouter", it) }
         }
         return try {
             call.execute().use { r ->

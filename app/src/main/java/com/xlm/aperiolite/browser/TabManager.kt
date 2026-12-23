@@ -18,12 +18,12 @@ import org.json.JSONObject
  * 的池要连宿主一起改、真机验过才算数，攒批阶段不贸然动
  * 能用的浏览器；到那天再改本层模型，不先写假的。
  *
- * 安全开关对齐宿主现状（不放宽）：那一个 WebView 由宿主按
- * 现有设置创建——javaScriptEnabled=true、
- * domStorageEnabled=true、databaseEnabled=true、
- * allowFileAccess=false（文件访问关）、
- * mixedContentMode=MIXED_CONTENT_COMPATIBILITY_MODE、
- * saveFormData=false、Cookie 接受含第三方并落盘、
+ * 安全开关对齐宿主现状（不放宽）：那一个 WebView 由宿主
+ * 经 SafeWebView 浏览器档创建（javaScriptEnabled=true、
+ * domStorageEnabled=true、allowFileAccess=false、
+ * allowContentAccess=false、混合内容兼容档、
+ * saveFormData=false），databaseEnabled=true 由宿主
+ * 自己保留开启；Cookie 接受含第三方并落盘、
  * onPermissionRequest 一律 deny（不给站点麦克风/摄像头）、
  * SSL 证书错误一律 cancel、非 http(s) 跳转经 safeExternalIntent
  * 净化（不许指定组件/指向本应用/file/content/javascript 拒）。

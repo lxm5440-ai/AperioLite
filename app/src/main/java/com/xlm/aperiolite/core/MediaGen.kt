@@ -21,6 +21,12 @@ import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 
+// 常量正则只编译一次：原先每次调用都重新编译，费电费时；表达式原文未动。
+private val cachedRegexMediaGen1 by lazy { Regex("(?:生成|制作|时长|约|做成|来个|来一段)[^\\d]{0,6}(\\d{1,2})\\s*秒") }
+private val cachedRegexMediaGen2 by lazy { Regex("(\\d{1,2})\\s*秒") }
+private val cachedRegexMediaGen3 by lazy { Regex("\\[生成图片：([^\\]]+)\\]") }
+private val cachedRegexMediaGen4 by lazy { Regex("[A-Za-z0-9._~/-]+") }
+
 /**
  * 生成图片/视频：按模型能力检测的结果走，不假装。
  *
@@ -202,8 +208,8 @@ object MediaGen {
     }
 
     fun durationOf(prompt: String): Int? =
-        (Regex("(?:生成|制作|时长|约|做成|来个|来一段)[^\\d]{0,6}(\\d{1,2})\\s*秒")
-            .find(prompt) ?: Regex("(\\d{1,2})\\s*秒")
+        (cachedRegexMediaGen1
+            .find(prompt) ?: cachedRegexMediaGen2
             .findAll(prompt).lastOrNull())
             ?.groupValues?.get(1)?.toIntOrNull()?.coerceIn(1, 60)
 
@@ -380,7 +386,7 @@ object MediaGen {
                 postNative(nativeBase + "/models/" +
                     encodeSegment(route.model) + ":generateContent",
                     route.key, body)
-            } catch (_: Exception) {
+            } catch (apErr: Exception) { AppLog.swallowed("MediaGen", apErr);
                 return if (aborted()) stoppedOutcome(false)
                 else Outcome(false,
                     "参考图生成提交结果未知，未自动重提（防重复扣费）")
@@ -633,7 +639,7 @@ object MediaGen {
             marker(false, saved.second))
         }
     } finally {
-        runCatching { tmp.delete() }
+        runCatching { tmp.delete() }.onFailure { AppLog.swallowed("MediaGen", it) }
     }
 
     /**
@@ -834,7 +840,7 @@ object MediaGen {
         } catch (_: Exception) {
             false
         } finally {
-            runCatching { retriever.release() }
+            runCatching { retriever.release() }.onFailure { AppLog.swallowed("MediaGen", it) }
         }
     }
 
@@ -857,8 +863,8 @@ object MediaGen {
                 val ph = if (rot == 90 || rot == 270) w else h
                 "${pw}x$ph " + if (ph > pw) "竖屏" else "横屏"
             }
-        } catch (_: Exception) { "" } finally {
-            runCatching { r.release() }
+        } catch (apErr: Exception) { AppLog.swallowed("MediaGen", apErr); "" } finally {
+            runCatching { r.release() }.onFailure { AppLog.swallowed("MediaGen", it) }
         }
     }
 
@@ -1088,7 +1094,7 @@ object MediaGen {
             if (imgRoute != null) {
                 val img = generateImage(ctx, imgRoute, prompt)
                 if (aborted()) return stoppedOutcome(true)
-                val uri = Regex("\\[生成图片：([^\\]]+)\\]")
+                val uri = cachedRegexMediaGen3
                     .find(img.text)?.groupValues?.get(1)
                 if (img.ok && uri != null) {
                     firstFrameB64 = readImageB64(ctx, uri,
@@ -1392,7 +1398,7 @@ object MediaGen {
         val nativeBase = GeminiNative.nativeBase(route.base)
         // operation 名只许是路径形状，防待续数据被塞成别的地址
         if (!operation.matches(
-                Regex("[A-Za-z0-9._~/-]+")) || ".." in operation) {
+                cachedRegexMediaGen4) || ".." in operation) {
             clearPending(ctx)
             return Outcome(false,
                 "视频任务号形状不对，已作废，未生成；重新说「生成视频…」")
@@ -1516,7 +1522,7 @@ object MediaGen {
                 "\n描述：" + prompt.take(120) +
                 marker(true, saved.second))
         } finally {
-            runCatching { tmp.delete() }
+            runCatching { tmp.delete() }.onFailure { AppLog.swallowed("MediaGen", it) }
         }
     }
 
@@ -1583,7 +1589,7 @@ object MediaGen {
                     .toRequestBody("application/json".toMediaType()))
                 .build()
             val call = client.newCall(req)
-            val unregister = Stop.addListener { runCatching { call.cancel() } }
+            val unregister = Stop.addListener { runCatching { call.cancel() }.onFailure { AppLog.swallowed("MediaGen", it) } }
             return try {
                 call.execute().use {
                     it.code to SharedHttp.limitedTruncate(it, 8 * 1024 * 1024)
@@ -1627,7 +1633,7 @@ object MediaGen {
         val req = Request.Builder().url(url)
             .header("Authorization", "Bearer " + key.trim()).build()
         val call = pollClient.newCall(req)
-        val unregister = Stop.addListener { runCatching { call.cancel() } }
+        val unregister = Stop.addListener { runCatching { call.cancel() }.onFailure { AppLog.swallowed("MediaGen", it) } }
         return try {
             call.execute().use {
                 it.code to SharedHttp.limitedTruncate(it, 512 * 1024)
@@ -1655,7 +1661,7 @@ object MediaGen {
                 .toRequestBody("application/json".toMediaType()))
             .build()
         val call = client.newCall(req)
-        val unregister = Stop.addListener { runCatching { call.cancel() } }
+        val unregister = Stop.addListener { runCatching { call.cancel() }.onFailure { AppLog.swallowed("MediaGen", it) } }
         return try {
             call.execute().use {
                 it.code to SharedHttp.limitedTruncate(it, 40 * 1024 * 1024)
@@ -1672,7 +1678,7 @@ object MediaGen {
         val req = Request.Builder().url(url)
             .header("x-goog-api-key", GeminiNative.cleanKey(key)).build()
         val call = pollClient.newCall(req)
-        val unregister = Stop.addListener { runCatching { call.cancel() } }
+        val unregister = Stop.addListener { runCatching { call.cancel() }.onFailure { AppLog.swallowed("MediaGen", it) } }
         return try {
             call.execute().use {
                 it.code to SharedHttp.limitedTruncate(it, 512 * 1024)
@@ -1726,7 +1732,7 @@ object MediaGen {
                     b.header("x-goog-api-key", GeminiNative.cleanKey(googleKey))
                 val call = dlClient.newCall(b.build())
                 val unregister =
-                    Stop.addListener { runCatching { call.cancel() } }
+                    Stop.addListener { runCatching { call.cancel() }.onFailure { AppLog.swallowed("MediaGen", it) } }
                 val r = try {
                     call.execute()
                 } finally {
@@ -1748,7 +1754,7 @@ object MediaGen {
             }
             val resp = response
             // 点停止直接关响应，卡在读数据也能立刻断
-            val unregister = Stop.addListener { runCatching { resp.close() } }
+            val unregister = Stop.addListener { runCatching { resp.close() }.onFailure { AppLog.swallowed("MediaGen", it) } }
             try {
                 resp.use { r ->
                     if (!r.isSuccessful) return null
@@ -1795,7 +1801,7 @@ object MediaGen {
             }
         } catch (_: Exception) {
             null
-        }.also { if (it == null) runCatching { tmp.delete() } }
+        }.also { if (it == null) runCatching { tmp.delete() }.onFailure { AppLog.swallowed("MediaGen", it) } }
     }
 
     /** 存相册 Aperio 文件夹，返回 (文件名, content URI)；失败 null。 */
@@ -1853,7 +1859,7 @@ object MediaGen {
                     }
                 if (!verified) throw IllegalStateException("verify")
             } catch (e: Exception) {
-                runCatching { ctx.contentResolver.delete(uri, null, null) }
+                runCatching { ctx.contentResolver.delete(uri, null, null) }.onFailure { AppLog.swallowed("MediaGen", it) }
                 throw e
             }
             actualName to uri.toString()

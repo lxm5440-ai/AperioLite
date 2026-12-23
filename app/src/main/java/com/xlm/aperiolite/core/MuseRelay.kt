@@ -20,6 +20,10 @@ import javax.crypto.spec.GCMParameterSpec
 import javax.crypto.spec.PBEKeySpec
 import javax.crypto.spec.SecretKeySpec
 
+// 常量正则只编译一次：原先每次调用都重新编译，费电费时；表达式原文未动。
+private val cachedRegexMuseRelay1 by lazy { Regex("[A-Za-z0-9-]+") }
+private val cachedRegexMuseRelay2 by lazy { Regex("[A-Za-z0-9._-]+") }
+
 /**
  * Muse 中转：扫码配对一次完成，之后任务队列、备份、恢复都走同一条中转。
  *
@@ -242,13 +246,14 @@ object MuseRelay {
                 if (id.isEmpty()) continue
                 val old = byId[id]
                 // 有结果/回传文件/已确认的版本优先，避免旧状态盖掉回传
+                // 状态口径统一认 TaskRecovery（终局清单
+                // 一处定义），打分权重与旧内联逐项等价
                 val score = { o: JSONObject ->
-                    (if (o.optString("result").isNotEmpty()) 2 else 0) +
-                        (if (o.optJSONObject("resultFile")
-                                ?.optString("content").isNullOrEmpty()) 0 else 2) +
-                        (if (o.optString("status") in
-                            listOf("已回传", "已执行", "执行失败", "需确认",
-                                "已拒绝", "已过期")) 1 else 0)
+                    TaskRecovery.mergeScore(
+                        o.optString("status"),
+                        o.optString("result").isNotEmpty(),
+                        !o.optJSONObject("resultFile")
+                            ?.optString("content").isNullOrEmpty())
                 }
                 if (old == null || score(item) > score(old) ||
                         (score(item) == score(old) &&
@@ -275,9 +280,7 @@ object MuseRelay {
         o.optString("result").isNotEmpty() ||
             !o.optJSONObject("resultFile")?.optString("content")
                 .isNullOrEmpty() ||
-            o.optString("status") in
-                listOf("已回传", "已执行", "执行失败", "需确认",
-                    "已拒绝", "已过期", "已收到")
+            TaskRecovery.isAcked(o.optString("status"))
 
     /** 中转通道齐不齐：扫码带回的地址，或仓库+凭据（扫码带回/已填令牌兜底）。 */
     fun hasTransport(store: Store): Boolean =
@@ -325,9 +328,9 @@ object MuseRelay {
         } else {
             // 走仓库中转：仓库名只认字母数字和 . _ -，不拼坏网址
             val repoOk = repo.isNotEmpty() &&
-                repo.substringBefore("/").matches(Regex("[A-Za-z0-9-]+")) &&
+                repo.substringBefore("/").matches(cachedRegexMuseRelay1) &&
                 (!repo.contains("/") ||
-                    (repo.substringAfter("/").matches(Regex("[A-Za-z0-9._-]+")) &&
+                    (repo.substringAfter("/").matches(cachedRegexMuseRelay2) &&
                         repo.substringAfter("/") !in listOf(".", "..")))
             if (!repoOk) {
                 return false to "连接码不完整：让 Muse 重新发一串配对码文字，粘贴进来再连"
@@ -393,7 +396,7 @@ object MuseRelay {
         if (start >= 0 && end > start) {
             try {
                 return JSONObject(text.substring(start, end + 1))
-            } catch (_: Exception) { /* 落到 base64 再试 */ }
+            } catch (apErr: Exception) { AppLog.swallowed("MuseRelay", apErr); /* 落到 base64 再试 */ }
         }
         // base64 / base64url 编码的 JSON
         val compact = text.filter { !it.isWhitespace() }
@@ -409,7 +412,7 @@ object MuseRelay {
                 if (ds >= 0 && de > ds) {
                     return JSONObject(decoded.substring(ds, de + 1))
                 }
-            } catch (_: Exception) { /* 换下一种编码 */ }
+            } catch (apErr: Exception) { AppLog.swallowed("MuseRelay", apErr); /* 换下一种编码 */ }
         }
         return null
     }
@@ -565,7 +568,7 @@ object MuseRelay {
                 store.museRelayStatus = "已同步"
             }
             true
-        } catch (e: Exception) {
+        } catch (e: Exception) { AppLog.swallowed("MuseRelay", e);
             false
         }
     }
@@ -722,9 +725,8 @@ object MuseRelay {
     /** 任务是否已有终局回传：返回任务本身，未回传返回 null。 */
     private fun finishedTask(store: Store, id: String): JSONObject? {
         val t = taskOf(store, id) ?: return null
-        val done = t.optString("status") in
-            listOf("已回传", "已执行", "执行失败", "需确认",
-                "已拒绝", "已过期") ||
+        val done = TaskRecovery.isTerminal(
+            t.optString("status")) ||
             t.optString("result").isNotEmpty() ||
             !t.optJSONObject("resultFile")?.optString("content").isNullOrEmpty()
         return if (done) t else null
@@ -780,7 +782,7 @@ object MuseRelay {
             }
             false to "备份包已发到 Muse 中转队列，等 Muse 确认保存；" +
                 "确认前旧备份还在，稍后再看备份状态"
-        } catch (e: Exception) {
+        } catch (e: Exception) { AppLog.swallowed("MuseRelay", e);
             false to "备份失败：中转连不上，检查网络后重试，旧备份还在"
         }
     }
@@ -847,7 +849,7 @@ object MuseRelay {
             }
             null to "恢复请求已发到 Muse 中转队列，等 Muse 回传备份包；" +
                 "稍后再点恢复，未恢复"
-        } catch (e: Exception) {
+        } catch (e: Exception) { AppLog.swallowed("MuseRelay", e);
             null to "恢复失败：中转连不上，检查网络后重试，未恢复"
         }
     }

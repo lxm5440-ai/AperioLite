@@ -3,6 +3,14 @@ package com.xlm.aperiolite.core
 import org.json.JSONArray
 import org.json.JSONObject
 
+// 常量正则只编译一次：原先每次调用都重新编译，费电费时；表达式原文未动。
+private val cachedRegexGoalMode1 by lazy { Regex("(\\d+)\\s*轮") }
+private val cachedRegexGoalMode2 by lazy { Regex("([\\d,]+)") }
+private val cachedRegexGoalMode3 by lazy { Regex("([\\d.]+)\\s*元") }
+private val cachedRegexGoalMode4 by lazy { Regex("([\\d.]+)") }
+private val cachedRegexGoalMode5 by lazy { Regex("(\\d+)") }
+private val cachedRegexGoalMode6 by lazy { Regex("\\s+") }
+
 /**
  * 目标模式（/goal 思路自研精简版，不抄任何外部代码）：
  * 定一个「完成长什么样」的目标，分轮推进，每轮记一句话改动，
@@ -177,19 +185,19 @@ object GoalMode {
         val goal = t.substring(0, goalEnd)
             .trim().trim('；', ';', '，', ',', ' ')
         val roundsRaw = seg("最多").ifBlank { seg("上限轮数") }
-        val rounds = Regex("(\\d+)\\s*轮").find(roundsRaw)
+        val rounds = cachedRegexGoalMode1.find(roundsRaw)
             ?.groupValues?.get(1)?.toIntOrNull()
-            ?: Regex("(\\d+)\\s*轮").find(t)?.groupValues?.get(1)
+            ?: cachedRegexGoalMode1.find(t)?.groupValues?.get(1)
                 ?.toIntOrNull() ?: DEFAULT_MAX_ROUNDS
-        val tokens = Regex("([\\d,]+)").find(seg("预算词元"))
+        val tokens = cachedRegexGoalMode2.find(seg("预算词元"))
             ?.groupValues?.get(1)?.replace(",", "")?.toLongOrNull() ?: 0
         val costSeg = seg("预算费用").ifBlank { seg("预算金额") }
-        val costFen = Regex("([\\d.]+)\\s*元").find(costSeg)
+        val costFen = cachedRegexGoalMode3.find(costSeg)
             ?.groupValues?.get(1)?.toDoubleOrNull()
             ?.let { (it * 100).toLong() }
-            ?: Regex("([\\d.]+)").find(costSeg)?.groupValues?.get(1)
+            ?: cachedRegexGoalMode4.find(costSeg)?.groupValues?.get(1)
                 ?.toDoubleOrNull()?.let { (it * 100).toLong() } ?: 0
-        val minutes = Regex("(\\d+)").find(
+        val minutes = cachedRegexGoalMode5.find(
             seg("预算时间").ifBlank { seg("预算分钟") })
             ?.groupValues?.get(1)?.toIntOrNull() ?: 0
         return Spec(
@@ -320,7 +328,7 @@ object GoalMode {
 
     /** 一句话改动摘要：只留第一句，超长截断明说。 */
     fun oneSentence(raw: String): String {
-        val t = raw.trim().replace(Regex("\\s+"), " ")
+        val t = raw.trim().replace(cachedRegexGoalMode6, " ")
         val cut = t.indexOfFirst { it in "。！？.!?；;\n" }
         val first = if (cut >= 0) t.substring(0, cut + 1) else t
         return if (first.length <= 120) first

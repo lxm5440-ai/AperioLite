@@ -2,6 +2,22 @@ package com.xlm.aperiolite.core
 
 import org.json.JSONObject
 
+// 常量正则只编译一次：原先每次调用都重新编译，费电费时；表达式原文未动。
+private val cachedRegexArgGapFill1 by lazy { Regex("[\\[【]\\s*已确认付款\\s*[\\]】]") }
+private val cachedRegexArgGapFill2 by lazy { Regex("\\s+") }
+private val cachedRegexArgGapFill3 by lazy { Regex("【上一轮摘要】[^\\n]*\\n?") }
+private val cachedRegexArgGapFill4 by lazy { Regex("【本轮追问】[^\\n]*\\n?") }
+private val cachedRegexArgGapFill5 by lazy { Regex("\\n{3,}") }
+private val cachedRegexArgGapFill6 by lazy { Regex("(?:错误数?|报错数?|失败数?)\\s*[:：=]?\\s*0(?!\\d)") }
+private val cachedRegexArgGapFill7 by lazy { Regex("(?:错误|报错|失败)\\s*0\\s*[个次条]") }
+private val cachedRegexArgGapFill8 by lazy { Regex("(?:0|零)\\s*个?(?:错误|报错|失败)") }
+private val cachedRegexArgGapFill9 by lazy { Regex("errors?(?:_?code)?\\s*[:=]\\s*0(?!\\d)",
+            RegexOption.IGNORE_CASE) }
+private val cachedRegexArgGapFill10 by lazy { Regex("failures?\\s*[:=]\\s*0(?!\\d)",
+            RegexOption.IGNORE_CASE) }
+private val cachedRegexArgGapFill11 by lazy { Regex("no\\s+(?:errors?|failures?)",
+            RegexOption.IGNORE_CASE) }
+
 /**
  * 模型填参数时，代码能确定性补上的不让模型猜。
  *
@@ -46,14 +62,26 @@ data class TurnMaterial(
  */
 object TurnMaterialStore {
     const val ATTACHED_FRESH_MS = 5 * 60_000L
+    // 「最近一份」素材的新鲜期（2026-12-23 收口）：以前
+    // last* 永不过期，隔天/切对话后还会被当「上一份」
+    // 补进参数串话。2 小时够盖住一轮长任务的追问，
+    // 过期就不再自动补（模型缺参走精准纠错/问一点，
+    // 不拿陈旧素材凑）。切会话另有 SessionScope 清场。
+    // 本状态不落盘：结果文本/路径落盘会让陈旧素材在
+    // 重启后复活，且扩大隐私面，进程内+过期更稳。
+    const val LAST_FRESH_MS = 2 * 60 * 60_000L
     private val lock = Any()
     private var attachedVideo: Pair<String, Long>? = null
     private var attachedFile: Pair<String, Long>? = null
-    private var lastOutputPath: String? = null
-    private var lastOutputText: String? = null
-    private var lastImagePath: String? = null
-    private var lastFilePath: String? = null
-    private var lastVideoPath: String? = null
+    private var lastOutputPath: Pair<String, Long>? = null
+    private var lastOutputText: Pair<String, Long>? = null
+    private var lastImagePath: Pair<String, Long>? = null
+    private var lastFilePath: Pair<String, Long>? = null
+    private var lastVideoPath: Pair<String, Long>? = null
+
+    init {
+        SessionScope.register("TurnMaterialStore") { clear() }
+    }
     private val PATH_RE = Regex(
         "(/(?:storage|sdcard|data|mnt)/[^\\s，。；、\"'）)】]+)")
 
@@ -62,7 +90,7 @@ object TurnMaterialStore {
         if (uriOrPath.isBlank()) return
         synchronized(lock) {
             attachedVideo = uriOrPath to now
-            lastVideoPath = uriOrPath
+            lastVideoPath = uriOrPath to now
         }
     }
 
@@ -71,27 +99,28 @@ object TurnMaterialStore {
         if (path.isBlank()) return
         synchronized(lock) {
             attachedFile = path to now
-            lastFilePath = path
+            lastFilePath = path to now
         }
     }
 
     /** 工具成功结果登记：只认结果里真出现的路径，不编。 */
-    fun recordOutput(resultText: String) {
+    fun recordOutput(resultText: String,
+                     now: Long = System.currentTimeMillis()) {
         val t = resultText.trim()
         if (t.isEmpty()) return
         val path = PATH_RE.find(t)?.groupValues?.get(1)
             ?.trimEnd('.', '。', ',', '，')
         synchronized(lock) {
-            lastOutputText = t.take(4000)
+            lastOutputText = t.take(4000) to now
             if (!path.isNullOrBlank()) {
-                lastOutputPath = path
+                lastOutputPath = path to now
                 when (path.substringAfterLast('.', "")
                         .lowercase()) {
                     "jpg", "jpeg", "png", "webp", "gif", "bmp" ->
-                        lastImagePath = path
+                        lastImagePath = path to now
                     "mp4", "mov", "mkv", "webm", "avi" ->
-                        lastVideoPath = path
-                    else -> lastFilePath = path
+                        lastVideoPath = path to now
+                    else -> lastFilePath = path to now
                 }
             }
         }
@@ -99,17 +128,19 @@ object TurnMaterialStore {
 
     fun snapshot(now: Long = System.currentTimeMillis()):
             TurnMaterial = synchronized(lock) {
-        fun fresh(v: Pair<String, Long>?): String? =
-            v?.takeIf { now - it.second in 0..ATTACHED_FRESH_MS }
-                ?.first
+        fun fresh(v: Pair<String, Long>?,
+                  windowMs: Long): String? =
+            v?.takeIf { now - it.second in 0..windowMs }?.first
         TurnMaterial(
-            attachedVideoPath = fresh(attachedVideo),
-            attachedFilePath = fresh(attachedFile),
-            lastImagePath = lastImagePath,
-            lastFilePath = lastFilePath,
-            lastVideoPath = lastVideoPath,
-            lastOutputPath = lastOutputPath,
-            lastOutputText = lastOutputText)
+            attachedVideoPath = fresh(attachedVideo,
+                ATTACHED_FRESH_MS),
+            attachedFilePath = fresh(attachedFile,
+                ATTACHED_FRESH_MS),
+            lastImagePath = fresh(lastImagePath, LAST_FRESH_MS),
+            lastFilePath = fresh(lastFilePath, LAST_FRESH_MS),
+            lastVideoPath = fresh(lastVideoPath, LAST_FRESH_MS),
+            lastOutputPath = fresh(lastOutputPath, LAST_FRESH_MS),
+            lastOutputText = fresh(lastOutputText, LAST_FRESH_MS))
     }
 
     fun clear() = synchronized(lock) {
@@ -219,8 +250,35 @@ object ArgGapFill {
         "lastOutputPath", "outputPath", "resultPath")
     private val TEXT_KEYS = listOf("lastOutputText", "prevText")
 
+    /**
+     * 最近一份素材能不能自动补（借 Gemini「不悄塞旧
+     * 素材」思路按风险自研，不一刀切关掉）：模型已决定
+     * 调工具、本地加工类（改图/转格式等）补最近一份是
+     * 工具辅助、且回显来源，不补反而逼用户重发；但外发/
+     * 删除/分享/外部系统类拿旧文件办事后果不可逆，用户
+     * 没明说「上一份/刚才那份/这张」就不自动补，缺参
+     * 走精准纠错/只问一点。用户明说指代时一律可补。
+     */
+    fun recentFallbackAllowed(userText: String,
+                              toolNameEn: String): Boolean {
+        val u = userText.trim()
+        if (listOf("上一", "上次", "刚才", "刚刚", "最近",
+                "这张", "那张", "这份", "那份", "这个文件",
+                "那个文件", "这段视频", "那段视频", "原图",
+                "继续", "接着", "再改", "再处理")
+                .any { it in u }) return true
+        val n = toolNameEn.lowercase()
+        val externalRisk = listOf("browser_", "pc_", "mcp_")
+            .any { n.startsWith(it) } ||
+            listOf("send", "share", "upload", "delete",
+                "remove_file", "sms", "email", "mail")
+                .any { it in n }
+        return !externalRisk
+    }
+
     fun fill(rawArgs: JSONObject, requiredFields: Set<String>,
-             material: TurnMaterial): FilledArgs {
+             material: TurnMaterial,
+             allowRecentFallback: Boolean = true): FilledArgs {
         val out = JSONObject(rawArgs.toString())
         val notes = mutableListOf<String>()
         val stripped = stripFakeConfirms(out).toMutableList()
@@ -230,7 +288,7 @@ object ArgGapFill {
             val v = out.optString(k)
             // 方括号/中文括号/带空格的变体都认，只剥标记本身
             val cleaned = v.replace(
-                Regex("[\\[【]\\s*已确认付款\\s*[\\]】]"), "").trim()
+                cachedRegexArgGapFill1, "").trim()
             if (cleaned != v) out.put(k, cleaned)
         }
         fun blank(key: String): Boolean =
@@ -256,7 +314,8 @@ object ArgGapFill {
                         out.put(key, attached)
                         notes += "已使用本条消息附带的" + label
                     }
-                    !recent.isNullOrBlank() -> {
+                    allowRecentFallback &&
+                        !recent.isNullOrBlank() -> {
                         out.put(key, recent)
                         notes += "没附新" + label +
                             "，已自动使用最近一份"
@@ -330,7 +389,7 @@ object RepeatRunGuard {
      *  +全文哈希。只截前 300 字会把长内容后半不同、前面
      *  相同的两件误判同一件拦下（误拦），哈希认全文。 */
     fun fingerprint(toolNameEn: String, arg: String): String {
-        val normalized = arg.trim().replace(Regex("\\s+"), " ")
+        val normalized = arg.trim().replace(cachedRegexArgGapFill2, " ")
         val hash = java.security.MessageDigest
             .getInstance("SHA-256")
             .digest(normalized.toByteArray(Charsets.UTF_8))
@@ -413,8 +472,8 @@ object RepeatRunGuard {
  */
 object ResultAudience {
     private val FOLLOW_UP_MARKERS = listOf(
-        Regex("【上一轮摘要】[^\\n]*\\n?"),
-        Regex("【本轮追问】[^\\n]*\\n?"))
+        cachedRegexArgGapFill3,
+        cachedRegexArgGapFill4)
 
     fun forScreen(text: String): String {
         var t = com.xlm.aperiolite.tools.stripInternalHints(text)
@@ -423,7 +482,7 @@ object ResultAudience {
         t = com.xlm.aperiolite.tools.CodePreviewLogic
             .stripInternalProcess(t)
         for (p in FOLLOW_UP_MARKERS) t = t.replace(p, "")
-        return t.replace(Regex("\\n{3,}"), "\n\n").trim()
+        return t.replace(cachedRegexArgGapFill5, "\n\n").trim()
     }
 
     fun keepForModel(text: String): String = text.trim()
@@ -526,7 +585,7 @@ object ArgNormalize {
      */
     fun specsFromSchema(schemaJson: String): List<ArgSpec> {
         val schema = try { JSONObject(schemaJson) }
-            catch (_: Exception) { return emptyList() }
+            catch (apErr: Exception) { AppLog.swallowed("ArgGapFill", apErr); return emptyList() }
         val props = schema.optJSONObject("properties")
             ?: return emptyList()
         val required = mutableSetOf<String>()
@@ -811,28 +870,54 @@ object ErrorAsData {
 enum class ReceiptVerdict { VERIFIED, FAILED, UNVERIFIED }
 
 object ReceiptCheck {
+    // 零错误/零失败的写法先剥掉，免得「errorCode=0」
+    // 「错误0个」被失败词误判（借 Gemini 思路扩口径：
+    // errors/failures 复数与「失败0次」也认）
+    private val ZERO_ERR_RES = listOf(
+        cachedRegexArgGapFill6,
+        cachedRegexArgGapFill7,
+        cachedRegexArgGapFill8,
+        cachedRegexArgGapFill9,
+        cachedRegexArgGapFill10,
+        cachedRegexArgGapFill11)
+    // 英文失败词按词边界认：「terror」含 error 子串
+    // 不是失败（旧子串匹配的误判）
+    private val FAIL_WORD_RE = Regex(
+        "\\b(?:failed|failure|error)\\b",
+        RegexOption.IGNORE_CASE)
+    private val DONE_WORDS = listOf(
+        "已填入", "已录入", "已登记", "已保存", "已写入",
+        "录入成功", "登记成功", "保存成功", "回执",
+        "已回读核对")
+    // 纯回显/预告不算办成：「收到：张三，准备检查」
+    // 只是把输入念回来。回读到内容（「结果：张三…」）
+    // 仍算核实——那是真回读证据，不跟回显一起误杀。
+    private val ECHO_PREFIXES = listOf("收到", "准备", "正在", "即将")
+
     fun verify(resultText: String,
                contentHint: String = ""): ReceiptVerdict {
         var t = resultText.trim()
         if (t.isEmpty()) return ReceiptVerdict.UNVERIFIED
-        // 「无错误/没有失败」不是失败，先摘掉再判
         for (ok in listOf("无错误", "没有失败", "未失败",
-                "不报错", "无报错", "no error", "no errors"))
+                "非失败", "不报错", "无报错"))
             t = t.replace(ok, "")
+        for (re in ZERO_ERR_RES) t = re.replace(t, "")
+        val lower = t.lowercase()
         if (listOf("失败", "未成功", "没成功", "未填", "未录",
-                "未登记", "未保存", "报错", "出错", "被拒绝",
-                "failed", "failure", "error")
-                .any { it in t.lowercase() })
+                "未登记", "未保存", "报错", "出错", "被拒绝")
+                .any { it in lower } ||
+            FAIL_WORD_RE.containsMatchIn(lower))
             return ReceiptVerdict.FAILED
         if (listOf("等待回执", "待确认", "处理中", "pending")
-                .any { it in t.lowercase() })
+                .any { it in lower })
             return ReceiptVerdict.UNVERIFIED
-        if (contentHint.isNotBlank() &&
-            contentHint.take(12) in t)
+        if (DONE_WORDS.any { it in t })
             return ReceiptVerdict.VERIFIED
-        if (listOf("已填入", "已录入", "已登记", "已保存",
-                "已写入", "录入成功", "登记成功", "保存成功",
-                "回执").any { it in t })
+        val echoOnly = ECHO_PREFIXES.any { t.startsWith(it) } ||
+            listOf("准备检查", "准备处理", "即将处理")
+                .any { it in t }
+        if (!echoOnly && contentHint.isNotBlank() &&
+            contentHint.take(12) in t)
             return ReceiptVerdict.VERIFIED
         // 空握手/连通/文件存在只说明通道在
         return ReceiptVerdict.UNVERIFIED
@@ -900,7 +985,7 @@ object Idempotency {
      *  重试文本归一后同钥匙（空白差异不算新一件）。 */
     fun keyForText(toolNameEn: String, text: String): String =
         key(toolNameEn, JSONObject().put("text",
-            text.trim().replace(Regex("\\s+"), " ")))
+            text.trim().replace(cachedRegexArgGapFill2, " ")))
 
     /** true=可以开始办；false=同一件正在办/刚办成，别重复。
      *  [blockIfJustSucceeded]=false 时只拦进行中并发，刚办成

@@ -1,0 +1,141 @@
+package com.xlm.aperiolite.core
+
+import com.xlm.aperiolite.tools.Tool
+import com.xlm.aperiolite.tools.ToolResult
+import com.xlm.aperiolite.tools.defaultTools
+import com.xlm.aperiolite.tools.safe
+
+// 2026-12-23 重架构第一步：自 Core.kt 机械搬移（同包，行为不变）。
+
+/** 后面加东西的预留接口：都以 Tool 形式接入，不改核心、不加分组。扩展能力走 Plugin 接口接，不进核心。 */
+interface Plugin { val name: String; fun tools(): List<Tool> }
+
+/** 插件清单：所有脚本/包统一声明，不进核心。 */
+data class PluginManifest(
+    val id: String, val name: String, val version: String,
+    val apiVersion: Int, val minHostVersionCode: Int,
+    val permissions: List<String> = emptyList(),
+    /** 必要插件：核心日常能力，只可开关、不可删除，免得删了助手残废。 */
+    val essential: Boolean = false,
+    val description: String = "",
+    /** 来源：内置 / 粘贴代码 / 导入文件 / 导入包 / 旧插件转代码，界面明示。 */
+    val source: String = "内置"
+)
+
+/**
+ * 插件注册表：接口只增不改，宿主兼容最近两个大版本；
+ * 工具重名整包拒绝并明说冲突，单个插件坏不拖垮全应用，开关用户自己管。
+ */
+object PluginRegistry {
+    const val HOST_API = 1
+    // 注册时把工具清单快照下来：之后不再反复调插件 tools()。
+    // 否则插件每次返回不同清单能绕过重名检查，界面每次重组也白调一遍。
+    private data class Entry(
+        val manifest: PluginManifest, val plugin: Plugin, val tools: List<Tool>
+    )
+    private val plugins = mutableListOf<Entry>()
+    private val enabled = mutableSetOf<String>()
+    private val nameEnPattern = Regex("[a-zA-Z0-9_-]{1,64}")
+    // 注册查重集合随注册/删除增量维护：启动注册几十个包时
+    // 不再每包把已注册上百个工具全表 flatMap 扫两遍。
+    private val registeredIds = mutableSetOf<String>()
+    private val registeredNameEn = mutableSetOf<String>()
+    private val registeredNames = mutableSetOf<String>()
+    private val defaultNameEn by lazy {
+        defaultTools().map { it.nameEn }.toSet()
+    }
+    private val defaultNames by lazy {
+        defaultTools().map { it.name }.toSet()
+    }
+    // 已启用工具清单缓存：路由/扫描/清单生成高频调用，
+    // 注册、删除、开关变化时才重建。
+    private var activeCache: List<Tool>? = null
+
+    @Synchronized
+    fun register(
+        manifest: PluginManifest, plugin: Plugin, hostVersionCode: Int,
+        reservedNameEn: Set<String> = emptySet()
+    ): ToolResult {
+        if (manifest.id.isBlank() || manifest.name.isBlank())
+            return ToolResult(false, "插件清单不完整（缺编号或名字），未加载")
+        if (manifest.apiVersion !in (HOST_API - 1)..HOST_API)
+            return ToolResult(false, "插件「${manifest.name}」接口版本不兼容，未加载")
+        if (hostVersionCode < manifest.minHostVersionCode)
+            return ToolResult(false, "插件「${manifest.name}」需要更新的 Aperio，未加载")
+        if (manifest.id in registeredIds)
+            return ToolResult(false, "插件「${manifest.name}」已注册，未重复加载")
+        // 单个插件坏不拖垮全应用：tools() 抛异常只拒这个插件
+        val newTools = try { plugin.tools().map { it.safe() } } catch (apErr: Exception) { AppLog.swallowed("PluginRegistry", apErr);
+            return ToolResult(false, "插件「${manifest.name}」工具清单读不了，未加载")
+        }
+        if (newTools.any { it.name.isBlank() || !nameEnPattern.matches(it.nameEn) })
+            return ToolResult(false, "插件「${manifest.name}」有工具名字不合规，整包未加载")
+        if (newTools.map { it.nameEn }.distinct().size != newTools.size ||
+            newTools.map { it.name }.distinct().size != newTools.size)
+            return ToolResult(false, "插件「${manifest.name}」自己有重名工具，整包未加载")
+        // 核心工具名永远保留，调用方忘了传 reserved 也不能被插件顶掉
+        val clash = newTools.firstOrNull {
+            it.nameEn in reservedNameEn || it.nameEn in defaultNameEn ||
+                it.nameEn in registeredNameEn
+        }
+        if (clash != null)
+            return ToolResult(false, "插件「${manifest.name}」工具 ${clash.nameEn} 与已有冲突，整包未加载")
+        // 中文名也查重:确认卡/学习记录按中文名,同名会混淆抢路由
+        val cnClash = newTools.firstOrNull {
+            it.name in defaultNames || it.name in registeredNames
+        }
+        if (cnClash != null)
+            return ToolResult(false,
+                "插件「${manifest.name}」工具名「${cnClash.name}」与已有工具重名，整包未加载，改个名字再导入")
+        plugins += Entry(manifest, plugin, newTools)
+        registeredIds += manifest.id
+        newTools.forEach {
+            registeredNameEn += it.nameEn; registeredNames += it.name
+        }
+        activeCache = null
+        return ToolResult(true, "插件「${manifest.name}」已注册，启用后可用")
+    }
+
+    @Synchronized fun setEnabled(id: String, on: Boolean) {
+        val changed = if (on) enabled.add(id) else enabled.remove(id)
+        if (changed) activeCache = null
+    }
+
+    @Synchronized fun isEnabled(id: String): Boolean = id in enabled
+
+    @Synchronized fun activeTools(): List<Tool> {
+        activeCache?.let { return it }
+        val out = ArrayList<Tool>()
+        for (entry in plugins) {
+            if (entry.manifest.id in enabled) out += entry.tools
+        }
+        activeCache = out
+        return out
+    }
+
+    @Synchronized fun manifests(): List<PluginManifest> = plugins.map { it.manifest }
+
+    /** 备份恢复后整表重建用：先清空再按存储重新注册，开关状态由存储决定。 */
+    @Synchronized fun clearAll() {
+        plugins.clear(); enabled.clear(); registeredIds.clear()
+        registeredNameEn.clear(); registeredNames.clear()
+        activeCache = null
+    }
+
+    /** 删除插件：必要插件拒绝删除并明说；删掉的由界面层持久化，重启不复活。 */
+    @Synchronized fun unregister(id: String): ToolResult {
+        val entry = plugins.firstOrNull { it.manifest.id == id }
+            ?: return ToolResult(false, "没有这个插件，未删除")
+        if (entry.manifest.essential)
+            return ToolResult(false, "「" + entry.manifest.name + "」是必要插件，不能删除，只能关闭")
+        plugins.remove(entry); enabled -= id
+        registeredIds -= id
+        entry.tools.forEach {
+            registeredNameEn -= it.nameEn; registeredNames -= it.name
+        }
+        activeCache = null
+        return ToolResult(true, "已删除插件「" + entry.manifest.name + "」")
+    }
+}
+// 通道不写死只 Shizuku：直达优先，根/Shizuku/无障碍按已授权择优，见 ChannelPolicy。
+// 电脑互联、唤醒词、读界面等没有真实实现前不留空接口，免得假装已接通。

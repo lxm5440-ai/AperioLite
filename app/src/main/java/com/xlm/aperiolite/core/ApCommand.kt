@@ -9,10 +9,11 @@ import android.os.Build
 import androidx.core.app.NotificationCompat
 import com.xlm.aperiolite.data.Store
 import com.xlm.aperiolite.tools.BuiltinPlugins
-import com.xlm.aperiolite.tools.GateDecision
+import com.xlm.aperiolite.tools.Risk
 import com.xlm.aperiolite.tools.defaultTools
-import com.xlm.aperiolite.tools.gateDecision
-import com.xlm.aperiolite.tools.runToolSafely
+import com.xlm.aperiolite.tools.needsPaymentConfirm
+import com.xlm.aperiolite.tools.safe
+import com.xlm.aperiolite.tools.ToolPipeline
 import com.xlm.aperiolite.tools.stripPaymentMarker
 import com.xlm.aperiolite.tools.parseModelCall
 import okhttp3.Request
@@ -27,7 +28,7 @@ import java.util.concurrent.atomic.AtomicBoolean
  * Muse 不再只发自然语言等 AP 的模型慢慢想，而是往同一条加密中转队列
  * （见 MuseRelay）发 type="ap-command" 的结构化指令：工具英文名 +
  * 参数 JSON。AP 轮询到就直接走现有工具执行层（toolFromModelCall 解析
- * 参数、gateDecision 闸门、runToolSafely 真执行），不经过 AP 本机模型，
+ * 参数、PermissionBoundary 统一权限边界裁决、ToolPipeline 真执行），不经过 AP 本机模型，
  * 执行完把回执写回同一条任务再同步回中转，Muse 读回执确认真办成。
  *
  * 规矩与用户定死的一致，不因为是指令通道就放宽：
@@ -44,13 +45,15 @@ import java.util.concurrent.atomic.AtomicBoolean
  */
 object ApCommand {
     const val TYPE = "ap-command"
-    const val STATUS_PENDING = "待 AP 执行"
-    const val STATUS_RECEIVED = "已收到"
-    const val STATUS_DONE = "已执行"
-    const val STATUS_FAILED = "执行失败"
-    const val STATUS_NEED_CONFIRM = "需确认"
-    const val STATUS_REFUSED = "已拒绝"
-    const val STATUS_EXPIRED = "已过期"
+    // 状态标签统一认 TaskRecovery（跨设备一处定义，
+    // 取值与旧协议逐字相同，旧任务照常认）
+    const val STATUS_PENDING = TaskRecovery.PENDING_AP
+    const val STATUS_RECEIVED = TaskRecovery.RECEIVED
+    const val STATUS_DONE = TaskRecovery.DONE
+    const val STATUS_FAILED = TaskRecovery.FAILED
+    const val STATUS_NEED_CONFIRM = TaskRecovery.NEED_CONFIRM
+    const val STATUS_REFUSED = TaskRecovery.REFUSED
+    const val STATUS_EXPIRED = TaskRecovery.EXPIRED
 
     val TERMINAL = listOf(STATUS_DONE, STATUS_FAILED,
         STATUS_NEED_CONFIRM, STATUS_REFUSED, STATUS_EXPIRED)
@@ -88,7 +91,7 @@ object ApCommand {
         // 降为兜底，中转断线时指令仍能进来，同 id 只办一次
         RelayClient.ensureStarted(appCtx)
         ensureWakeSubscriber(appCtx)
-        Thread {
+        AppExecutors.newDaemonThread("ap-command-poll") {
             val store = Store(appCtx)
             var idleStreak = 0
             var failStreak = 0
@@ -169,11 +172,7 @@ object ApCommand {
                     return@Thread
                 }
             }
-        }.apply {
-            name = "ap-command-poll"
-            isDaemon = true
-            start()
-        }
+        }.apply { start() }
     }
 
     /**
@@ -187,7 +186,7 @@ object ApCommand {
      */
     private fun ensureWakeSubscriber(ctx: Context) {
         if (!wakeStarted.compareAndSet(false, true)) return
-        Thread {
+        AppExecutors.newDaemonThread("ap-command-wake") {
             val store = Store(ctx)
             // 复用 SharedHttp 共享池/调度器，不再裸建 OkHttpClient；
             // 派生客户端继承 base 的 pingInterval 30 秒（HTTP/2
@@ -255,11 +254,7 @@ object ApCommand {
                 }
                 Thread.sleep(RelayWake.reconnectDelayMs(failStreak))
             }
-        }.apply {
-            name = "ap-command-wake"
-            isDaemon = true
-            start()
-        }
+        }.apply { start() }
     }
 
     /**
@@ -271,17 +266,18 @@ object ApCommand {
         // 单飞：上一条唤醒还没发完不叠新线程（连发指令时
         // 不攒一排守护线程打 ntfy），漏发的由轮询兜底
         if (!wakePublishing.compareAndSet(false, true)) return
-        Thread {
+        // 一次性活走共享池；队列满被拒要把单飞标志
+        // 放回去，不然以后唤醒永远发不出去（轮询兜底
+        // 仍在，但标志卡死是白白丢一条通道）
+        val launched = AppExecutors.launch(
+            "ap-command-wake-publish") {
             try {
                 publishWakeSync(store, kind)
             } finally {
                 wakePublishing.set(false)
             }
-        }.apply {
-            name = "ap-command-wake-publish"
-            isDaemon = true
-            start()
         }
+        if (!launched) wakePublishing.set(false)
     }
 
     private fun publishWakeSync(store: Store, kind: String) {
@@ -298,7 +294,7 @@ object ApCommand {
                 .post("w".toRequestBody())
                 .build()
             client.newCall(req).execute().close()
-        }
+        }.onFailure { AppLog.swallowed("ApCommand", it) }
     }
 
     /** 直控待确认：扣费类指令送达手机等用户点执行/取消。
@@ -379,7 +375,7 @@ object ApCommand {
             saveConfirms(ctx, list)
         }
         val notified = notifyConfirm(ctx, c)
-        runCatching { onPendingConfirm?.invoke(c) }
+        runCatching { onPendingConfirm?.invoke(c) }.onFailure { AppLog.swallowed("ApCommand", it) }
         return notified
     }
 
@@ -449,8 +445,10 @@ object ApCommand {
             val nm = appCtx.getSystemService(
                 Context.NOTIFICATION_SERVICE) as NotificationManager
             nm.cancel(confirmId.hashCode())
-        }
-        Thread {
+        }.onFailure { AppLog.swallowed("ApCommand", it) }
+        // 用户已确认的执行不进共享池：池满被拒会丢掉
+        // 已确认的任务且没回执；专用守护线程保证真跑
+        AppExecutors.newDaemonThread("ap-command-confirm") {
             val store = Store(appCtx)
             val started = System.currentTimeMillis()
             var ran = false
@@ -461,7 +459,7 @@ object ApCommand {
                     PluginRegistry.activeTools()
                 if (PluginRegistry.activeTools().isEmpty()) {
                     runCatching {
-                        BuiltinPlugins.registerAll(appCtx, 0) }
+                        BuiltinPlugins.registerAll(appCtx, 0) }.onFailure { AppLog.swallowed("ApCommand", it) }
                     tools = defaultTools() +
                         PluginRegistry.activeTools()
                 }
@@ -469,13 +467,20 @@ object ApCommand {
                     it.nameEn == c.toolNameEn }
                 if (tool == null) {
                     text = "工具「" + c.toolName + "」现在不在清单里，未执行"
-                } else if (gateDecision(tool, c.text) ==
-                    GateDecision.REFUSED) {
+                } else if (PermissionBoundary.decide(
+                        RequestSource.REMOTE_DEVICE,
+                        BoundaryFacts(
+                            destroysSystem =
+                                tool.safe().risk == Risk.BLOCK,
+                            paymentFinalStep =
+                                needsPaymentConfirm(tool, c.text),
+                            userConfirmed = true))
+                        is BoundaryDecision.Refuse) {
                     text = "禁止操作，已拒绝，未执行"
                 } else {
                     if (Stop.stopped) Stop.reset()
                     ran = true
-                    val r = runToolSafely(tool, appCtx, c.text,
+                    val r = ToolPipeline.runSingle(appCtx, tool, c.text,
                         Stop.token())
                     ok = r.ok; text = r.text
                 }
@@ -483,11 +488,11 @@ object ApCommand {
             updateConfirmReceipt(store, c, ran, ok, text, started)
             if (ran) store.markCommandExecuted(c.taskId)
             findTask(store, c.taskId)?.let { task ->
-                runCatching { RelayClient.pushReceipt(store, task) }
+                runCatching { RelayClient.pushReceipt(store, task) }.onFailure { AppLog.swallowed("ApCommand", it) }
             }
-            runCatching { MuseRelay.pushLocal(store) }
+            runCatching { MuseRelay.pushLocal(store) }.onFailure { AppLog.swallowed("ApCommand", it) }
             publishWake(store, RelayWake.KIND_RECEIPT)
-        }.apply { isDaemon = true; start() }
+        }.apply { start() }
         return true
     }
 
@@ -634,7 +639,7 @@ object ApCommand {
         var tools = defaultTools() + PluginRegistry.activeTools()
         if (PluginRegistry.activeTools().isEmpty()) {
             // 轮询可能抢在插件注册前：补注册一次再取，不报假「没这工具」
-            runCatching { BuiltinPlugins.registerAll(ctx, 0) }
+            runCatching { BuiltinPlugins.registerAll(ctx, 0) }.onFailure { AppLog.swallowed("ApCommand", it) }
             tools = defaultTools() + PluginRegistry.activeTools()
         }
         val stopOnError = task.optBoolean("stopOnError", true)
@@ -684,8 +689,15 @@ object ApCommand {
             val rawText = parsedCall.text
             // 付款确认标记只能由用户确认注入，指令自带的一律剥掉再判闸
             val text = stripPaymentMarker(rawText)
-            when (gateDecision(tool, text)) {
-                GateDecision.REFUSED -> {
+            // 统一权限边界裁决（远程来源）：毁系统拒绝、
+            // 付款确认送回本机，其余直达，与旧闸门等价
+            when (PermissionBoundary.decide(
+                    RequestSource.REMOTE_DEVICE,
+                    BoundaryFacts(
+                        destroysSystem = tool.safe().risk == Risk.BLOCK,
+                        paymentFinalStep =
+                            needsPaymentConfirm(tool, text)))) {
+                is BoundaryDecision.Refuse -> {
                     receipt.put("ok", false)
                         .put("text", "禁止操作，已拒绝，未执行")
                         .put("durationMs",
@@ -694,7 +706,7 @@ object ApCommand {
                     if (commands.size == 1) gateStatus = STATUS_REFUSED
                     if (stopOnError) break else continue
                 }
-                GateDecision.NEED_CONFIRM -> {
+                is BoundaryDecision.Confirm -> {
                     // 真送达确认：落盘待确认+通知+前台弹窗，
                     // 用户点执行后 resolvePendingConfirm 真办
                     // 并回推终局回执，不再只写一句需确认
@@ -716,11 +728,11 @@ object ApCommand {
                     }
                     if (stopOnError) break else continue
                 }
-                GateDecision.RUN_DIRECT -> Unit
+                BoundaryDecision.Allow -> Unit
             }
             // 调下去就可能有副作用，哪怕随后失败/抛错也算真执行过
             receipt.put("ran", true)
-            val result = runToolSafely(tool, ctx, text, token)
+            val result = ToolPipeline.runSingle(ctx, tool, text, token)
             if (result.ok) okCount++
             receipt.put("ok", result.ok)
                 .put("text", (result.text + if (parsedCall
@@ -853,20 +865,20 @@ object ApCommandLogic {
         if (invalidReason(task).isNotEmpty()) return State.INVALID
         val at = task.optLong("at")
         if (at > now + CLOCK_SKEW_MS) return State.INVALID
-        if (task.optString("status") == ApCommand.STATUS_RECEIVED) {
-            val receivedAt = task.optLong("receivedAt")
-            return if (receivedAt > 0 &&
-                now - receivedAt > STALE_RECEIVED_MS) {
+        // 恢复裁决统一认 TaskRecovery：已收到超时判
+        // 结果未知永不重跑、刚收到先不动防并发重跑、
+        // 过期不执行、待执行续跑（终局口径用直控
+        // 自己的 TERMINAL，与旧判定逐项等价）
+        return when (TaskRecovery.recoveryOf(
+                task.optString("status"), now,
+                expiresAt(task), task.optLong("receivedAt"),
+                STALE_RECEIVED_MS, ApCommand.TERMINAL)) {
+            TaskRecovery.Recovery.UNKNOWN_NO_RERUN ->
                 State.STALE_RECEIVED
-            } else {
-                // 刚收到、可能正在执行（或刚重启）：先不动，
-                // 等它自己写回执或超时判未知，不并发重跑
-                State.DONE
-            }
+            TaskRecovery.Recovery.EXPIRE -> State.EXPIRED
+            TaskRecovery.Recovery.RESUME -> State.PENDING
+            TaskRecovery.Recovery.LEAVE -> State.DONE
         }
-        val expiresAt = expiresAt(task)
-        if (now > expiresAt) return State.EXPIRED
-        return State.PENDING
     }
 
     /** 过期时刻：指令给了 expiresAt 用它（封顶发出后 60 分钟），没给默认 10 分钟。 */

@@ -1,5 +1,7 @@
 package com.xlm.aperiolite.backup
 
+import com.xlm.aperiolite.core.AppLog
+
 import com.xlm.aperiolite.core.SharedHttp
 
 import android.util.Base64
@@ -22,6 +24,11 @@ import javax.crypto.spec.GCMParameterSpec
 import javax.crypto.spec.PBEKeySpec
 import javax.crypto.spec.SecretKeySpec
 import javax.net.ssl.SSLException
+
+// 常量正则只编译一次：原先每次调用都重新编译，费电费时；表达式原文未动。
+private val cachedRegexBackup1 by lazy { Regex("[A-Za-z0-9-]+") }
+private val cachedRegexBackup2 by lazy { Regex("[A-Za-z0-9._-]+") }
+private val cachedRegexBackup3 by lazy { Regex("[0-9a-f]{64}") }
 
 /**
  * 备份三选一，备份页分别选备份到哪、从哪恢复：
@@ -147,7 +154,7 @@ class GithubBackup(
             }
             val login = try {
                 JSONObject(SharedHttp.limitedTruncate(r, 256 * 1024).ifEmpty { "{}" }).optString("login").trim()
-            } catch (_: Exception) { "" }
+            } catch (apErr: Exception) { AppLog.swallowed("Backup", apErr); "" }
             if (login.isEmpty()) {
                 error[0] = ToolResult(false, "GitHub 验证失败：读不到登录名，稍后再试")
                 return null
@@ -170,8 +177,8 @@ class GithubBackup(
             else -> login + "/" + raw
         }
         val nameOk = relay.isNotEmpty() &&
-            relay.substringBefore("/").matches(Regex("[A-Za-z0-9-]+")) &&
-            relay.substringAfter("/").matches(Regex("[A-Za-z0-9._-]+")) &&
+            relay.substringBefore("/").matches(cachedRegexBackup1) &&
+            relay.substringAfter("/").matches(cachedRegexBackup2) &&
             relay.substringAfter("/") !in listOf(".", "..")
         if (nameOk) out += relay
         val fallback = login + "/" + DEFAULT_REPO
@@ -274,7 +281,7 @@ class GithubBackup(
                 r.isSuccessful -> {
                     val o = try {
                         JSONObject(SharedHttp.limitedTruncate(r, 256 * 1024).ifEmpty { "{}" })
-                    } catch (_: Exception) { return null }
+                    } catch (apErr: Exception) { AppLog.swallowed("Backup", apErr); return null }
                     o.optString("sha") to o.optLong("size", -1L)
                 }
                 else -> null
@@ -651,7 +658,7 @@ object BackupCrypto {
     ): Triple<String?, String?, Boolean> {
         val o = try {
             JSONObject(envelope)
-        } catch (_: Exception) {
+        } catch (apErr: Exception) { AppLog.swallowed("Backup", apErr);
             return Triple(null, "format", false)
         }
         if (o.optString("app") != "AP2" || o.optString("kind") != "cloud-backup" ||
@@ -667,7 +674,7 @@ object BackupCrypto {
             salt = Base64.decode(o.getString("salt"), Base64.NO_WRAP)
             iv = Base64.decode(o.getString("iv"), Base64.NO_WRAP)
             ct = Base64.decode(o.getString("cipher"), Base64.NO_WRAP)
-        } catch (_: Exception) {
+        } catch (apErr: Exception) { AppLog.swallowed("Backup", apErr);
             return Triple(null, "format", false)
         }
         if (salt.size != 16 || iv.size != 12 || ct.size < 17)
@@ -676,7 +683,7 @@ object BackupCrypto {
         // 对不上是包坏了/被改过，不冒充密码不对；没字段是旧包，放行
         val sha = o.optString("sha256", "").trim().lowercase()
         val shaVerified = if (sha.isEmpty()) false else {
-            if (!sha.matches(Regex("[0-9a-f]{64}")))
+            if (!sha.matches(cachedRegexBackup3))
                 return Triple(null, "integrity", false)
             val expect = integrityHex(iterations, salt, iv, ct)
             if (!MessageDigest.isEqual(

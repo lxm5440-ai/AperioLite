@@ -2,6 +2,9 @@ package com.xlm.aperiolite.core
 
 import com.xlm.aperiolite.data.ThinkingLevel
 
+// 常量正则只编译一次：原先每次调用都重新编译，费电费时；表达式原文未动。
+private val cachedRegexAssistScreen1 by lazy { Regex("\\s+") }
+
 /**
  * 系统助手「问当前屏幕」纯逻辑（借鉴 AndroidHarness 4.1 的
  * 思路：长按/手势唤起助手面板、在当前应用上就地问屏幕，
@@ -134,7 +137,7 @@ object AssistScreenText {
             if (truncated) return
             // 一段多行文字逐行收，行内空白压成一个空格
             for (part in raw.split('\n')) {
-                val line = part.replace(Regex("\\s+"), " ").trim()
+                val line = part.replace(cachedRegexAssistScreen1, " ").trim()
                 if (line.isEmpty()) continue
                 if (lines.lastOrNull() == line) continue
                 val need = line.length + if (lines.isEmpty()) 0 else 1
@@ -295,6 +298,20 @@ object AssistPrompt {
             prompt = prompt,
             history = capHistory(history),
             attachedChars = if (wantScreen) screen.length else 0)
+    }
+
+    /**
+     * 这句像不像在问当前屏幕：只供界面提示「建议勾选
+     * 带上当前屏幕」，绝不据此擅自把屏幕内容发给模型
+     * （勾不勾用户决定，模型是主也不越这个界）。
+     */
+    fun looksLikeScreenQuestion(question: String): Boolean {
+        val q = question.trim()
+        if (q.isEmpty()) return false
+        return listOf("这页", "当前屏幕", "屏幕上", "这一屏",
+            "这屏", "这个页面", "帮我回", "怎么回",
+            "翻译一下这里", "这段话", "这条消息", "上面这")
+            .any { it in q }
     }
 
     /** 追问历史封顶：只留最近 [MAX_ASSIST_TURNS] 条，

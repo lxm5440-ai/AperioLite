@@ -40,7 +40,7 @@ object RelayClient {
     fun ensureStarted(ctx: Context) {
         if (!started.compareAndSet(false, true)) return
         val appCtx = ctx.applicationContext
-        Thread {
+        AppExecutors.newDaemonThread("ap-relay-poll") {
             val store = Store(appCtx)
             // 读超时 35 秒 > 长轮询 25 秒：服务端 204 前不误判死；
             // 半开连接靠 SharedHttp 的 ping 探活早发现
@@ -87,11 +87,7 @@ object RelayClient {
                     sleepQuiet(RelayWake.reconnectDelayMs(failStreak))
                 }
             }
-        }.apply {
-            name = "ap-relay-poll"
-            isDaemon = true
-            start()
-        }
+        }.apply { start() }
     }
 
     private fun sleepQuiet(ms: Long) {
@@ -149,7 +145,7 @@ object RelayClient {
                 store.saveNodeInbox(inbox)
             }
         }
-        runCatching { ApCommand.processPending(ctx, store) }
+        runCatching { ApCommand.processPending(ctx, store) }.onFailure { AppLog.swallowed("RelayClient", it) }
         // 等终局：自己刚执行完立刻就是终局；被队列通道抢先
         // 执行时等它写完（上限约 5 分钟，工具再慢也够，
         // 超了回执走队列同步，Muse 侧队列兜底能读到）
@@ -166,7 +162,7 @@ object RelayClient {
             waited += 500L
             // 执行线程可能刚释放守卫而指令还待执行，补推一把
             if (waited % 10_000L == 0L) {
-                runCatching { ApCommand.processPending(ctx, store) }
+                runCatching { ApCommand.processPending(ctx, store) }.onFailure { AppLog.swallowed("RelayClient", it) }
             }
         }
     }

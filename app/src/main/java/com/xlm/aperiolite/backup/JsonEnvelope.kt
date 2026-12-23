@@ -1,7 +1,12 @@
 package com.xlm.aperiolite.backup
 
+import com.xlm.aperiolite.core.AppLog
+
 import org.json.JSONObject
 import java.security.MessageDigest
+
+// 常量正则只编译一次：原先每次调用都重新编译，费电费时；表达式原文未动。
+private val cachedRegexJsonEnvelope1 by lazy { Regex("[0-9a-f]{64}") }
 
 /**
  * 明文 JSON 信封（借鉴备份信封的设计，不抄云备份的加密层）：
@@ -47,7 +52,7 @@ object JsonEnvelope {
     fun open(text: String, kind: String): Opened {
         val o = try {
             JSONObject(text)
-        } catch (_: Exception) {
+        } catch (apErr: Exception) { AppLog.swallowed("JsonEnvelope", apErr);
             return Opened(null, "文件不是 JSON，读不懂", false)
         }
         if (o.optString("app") != APP ||
@@ -69,7 +74,7 @@ object JsonEnvelope {
             return Opened(payload, "", false,
                 o.optLong("createdAt", 0L))
         }
-        if (!sha.matches(Regex("[0-9a-f]{64}")) ||
+        if (!sha.matches(cachedRegexJsonEnvelope1) ||
             !MessageDigest.isEqual(
                 sha256Hex(canonical(payload))
                     .toByteArray(Charsets.UTF_8),

@@ -159,7 +159,7 @@ null
 if (utf8!= null && (force || looksReadable(utf8))) return utf8
 val gb = try {
 String(body, charset("GB18030"))
-} catch (_: Exception) {
+} catch (apErr: Exception) { AppLog.swallowed("FileTextExtractor", apErr);
 return null
 }
 return if (looksReadable(gb)) gb else null

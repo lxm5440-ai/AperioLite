@@ -1,7 +1,18 @@
 <manifest xmlns:android="http://schemas.android.com/apk/res/android"
     xmlns:tools="http://schemas.android.com/tools">
+    <!-- 权限盘点（2026-12-23，33 项逐项对 API 核过）：
+         代码里搜不到权限名不等于没用——下面多项是系统
+         强制类（ConnectivityManager/MulticastLock/
+         WifiManager/前台服务类型/UsageStats 等 API
+         漏声明不编译报错、真机静默失败或 SecurityException），
+         删之前先查对应 API，别按名字引用数删。
+         本次只删 1 项真遗留 DISABLE_KEYGUARD：滑掉
+         无密码锁屏走 requestDismissKeyguard（API 26+），
+         不需要该权限，它只管已废弃的 KeyguardLock。 -->
     <uses-permission android:name="android.permission.INTERNET"/>
+    <!-- ConnectivityManager.activeNetwork/网络能力查询 -->
     <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE"/>
+    <!-- 局域网发现 MulticastLock.acquire（NodeServer/DeviceLink） -->
     <uses-permission android:name="android.permission.CHANGE_WIFI_MULTICAST_STATE"/>
     <uses-permission android:name="com.termux.permission.RUN_COMMAND"/>
     <!-- 提醒才用 AP2 内部精确定时，要这个权限 -->
@@ -40,18 +51,22 @@
     <!-- 悬浮光点：用户在系统设置里自己开 -->
     <uses-permission android:name="android.permission.SYSTEM_ALERT_WINDOW"/>
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE"/>
+    <!-- 唤醒/通话保活服务 foregroundServiceType=microphone，
+         Android 14 起漏声明 startForeground 直接抛错 -->
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MICROPHONE"/>
     <!-- 节点服务前台常驻（dataSync 类型）：切后台不被系统清掉 -->
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_DATA_SYNC"/>
+    <!-- 唤醒亮屏 WakeLock（WakeService） -->
     <uses-permission android:name="android.permission.WAKE_LOCK"/>
     <!-- 权限守护：开机/覆盖安装后检测恢复掉掉的 root/悬浮窗/小窗等 -->
     <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED"/>
     <!-- 唤醒弹界面：后台拉不起界面时靠全屏通知顶到前面 -->
     <uses-permission android:name="android.permission.USE_FULL_SCREEN_INTENT"/>
-    <uses-permission android:name="android.permission.DISABLE_KEYGUARD"/>
     <uses-permission android:name="android.permission.WRITE_SETTINGS" />
     <uses-permission android:name="android.permission.REQUEST_IGNORE_BATTERY_OPTIMIZATIONS" />
+    <!-- 勿扰开关 setInterruptionFilter/isNotificationPolicyAccessGranted -->
     <uses-permission android:name="android.permission.ACCESS_NOTIFICATION_POLICY" />
+    <!-- Shizuku provider 交付 binder（见下方 provider 声明） -->
     <uses-permission android:name="moe.shizuku.manager.permission.API_V23"/>
     <!-- 自用：Android 11+ 查全部已安装应用靠它，否则「打开微信」找不到 -->
     <uses-permission android:name="android.permission.QUERY_ALL_PACKAGES"

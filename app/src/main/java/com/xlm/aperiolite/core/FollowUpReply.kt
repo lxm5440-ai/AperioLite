@@ -1,5 +1,13 @@
 package com.xlm.aperiolite.core
 
+// 常量正则只编译一次：原先每次调用都重新编译，费电费时；表达式原文未动。
+private val cachedRegexFollowUpReply1 by lazy { Regex("【[^】]*】") }
+private val cachedRegexFollowUpReply2 by lazy { Regex("【失败恢复】[^\n]*") }
+private val cachedRegexFollowUpReply3 by lazy { Regex("权限[「『]([^」』]{2,16})[」』]") }
+private val cachedRegexFollowUpReply4 by lazy { Regex("[「『]([^」』]{2,16})[」』]权限") }
+private val cachedRegexFollowUpReply5 by lazy { Regex("（([a-z][a-z0-9_]{2,40})）") }
+private val cachedRegexFollowUpReply6 by lazy { Regex("\\b([a-z]+(?:_[a-z0-9]+)+)\\b") }
+
 /**
  * 上一件事没办成，用户短句追问时怎么答。
  *
@@ -57,7 +65,7 @@ object FollowUpReply {
 
     /** 归一化比对：剥直达标注、标点、空白，只留实质。 */
     private fun normalize(s: String): String =
-        s.replace(Regex("【[^】]*】"), "")
+        s.replace(cachedRegexFollowUpReply1, "")
             .lowercase()
             .filter { it.isLetterOrDigit() }
 
@@ -83,8 +91,8 @@ object FollowUpReply {
      *  回复里没有失败字样返回 null，不编卡点。 */
     fun extractStuckReason(prevReply: String): String? {
         val cleaned = prevReply
-            .replace(Regex("【[^】]*】"), "")
-            .replace(Regex("【失败恢复】[^\n]*"), "")
+            .replace(cachedRegexFollowUpReply1, "")
+            .replace(cachedRegexFollowUpReply2, "")
         val lines = cleaned.lines().map { it.trim() }
             .filter { it.isNotEmpty() }
         val hit = lines.firstOrNull { line ->
@@ -102,9 +110,9 @@ object FollowUpReply {
             "被拒绝").any { it in t }
         if (!permContext) return null
         // 「权限「无障碍」」「「无障碍」权限」两种写法优先
-        Regex("权限[「『]([^」』]{2,16})[」』]")
+        cachedRegexFollowUpReply3
             .find(t)?.let { return it.groupValues[1] }
-        Regex("[「『]([^」』]{2,16})[」』]权限")
+        cachedRegexFollowUpReply4
             .find(t)?.let { return it.groupValues[1] }
         return PERMISSION_NAMES.firstOrNull { it in t }
     }
@@ -113,10 +121,10 @@ object FollowUpReply {
      *  优先，其次回复直达标注里的中文名不冒充英文名。 */
     fun extractToolName(prevReply: String,
                         trace: String = ""): String? {
-        Regex("（([a-z][a-z0-9_]{2,40})）")
+        cachedRegexFollowUpReply5
             .findAll(trace).lastOrNull()
             ?.let { return it.groupValues[1] }
-        return Regex("\\b([a-z]+(?:_[a-z0-9]+)+)\\b")
+        return cachedRegexFollowUpReply6
             .find(prevReply)?.groupValues?.get(1)
     }
 
@@ -191,7 +199,8 @@ object FollowUpReply {
     }
 
     fun plan(followUpText: String, prev: PrevTask?,
-             nowMs: Long = System.currentTimeMillis()): Plan {
+             nowMs: Long = System.currentTimeMillis(),
+             modelFirst: Boolean = true): Plan {
         if (prev == null || prev.taskText.isBlank())
             return Plan.TreatAsNew
         // 上一条本身是追问/问能力，不是真任务，绑它只会
@@ -239,7 +248,13 @@ object FollowUpReply {
                 (stuckNorm.length >= 20 &&
                     stuckNorm in prevNorm &&
                     stuckNorm.length * 4 >= prevNorm.length * 3))
-        if (ONLY_PUNCT_RE.matches(followUpText.trim()) &&
+        // 模型是主：纯问号追问默认不拿本地固定话术抢答，
+        // 落到下面 HintForModel 带卡点摘要交模型自然说明
+        // 并换路重试；明确缺权限（上一分支）仍本地直达
+        // 说明，因为那是系统硬事实、模型答也绕不过。
+        // modelFirst=false 保留旧本地直答（单测/兜底用）。
+        if (!modelFirst &&
+            ONLY_PUNCT_RE.matches(followUpText.trim()) &&
             stuck.isNotEmpty() && !stuckIsVerbatim)
             return Plan.AnswerHere(
                 "刚才没办成，卡点是：" + stuck.take(160) +

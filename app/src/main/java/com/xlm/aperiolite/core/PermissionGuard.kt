@@ -13,8 +13,8 @@ import android.os.Handler
 import android.os.Looper
 import android.os.Process
 import android.provider.Settings
-import com.xlm.aperiolite.ui.FloatingDotService
-import com.xlm.aperiolite.voice.WakeService
+// 核心与界面解耦：拉服务/探活走 UiBridge 契约，
+// 不再 import ui/voice 的具体服务类
 
 /**
  * 权限守护：解决「明明开过，重启/覆盖安装/被系统清后台后又像没开」。
@@ -206,7 +206,7 @@ object PermissionGuard {
                             freeformReady(app), emptyList(), emptyList(),
                             "权限守护已关闭，未自动恢复",
                             System.currentTimeMillis()))
-                    }
+                    }.onFailure { AppLog.swallowed("PermissionGuard", it) }
                 }
             }
             return
@@ -309,7 +309,7 @@ object PermissionGuard {
                 System.currentTimeMillis())
             if (callbacks.isNotEmpty()) {
                 Handler(Looper.getMainLooper()).post {
-                    callbacks.forEach { runCatching { it(fallback) } }
+                    callbacks.forEach { runCatching { it(fallback) }.onFailure { AppLog.swallowed("PermissionGuard", it) } }
                 }
             }
         }
@@ -521,17 +521,13 @@ object PermissionGuard {
     fun restoreServices(ctx: Context) {
         val app = ctx.applicationContext
         if (!enabled(app)) return
-        if (floatingDesired(app) && !FloatingDotService.running &&
+        if (floatingDesired(app) && !UiBridge.floatingRunning(app) &&
             (Build.VERSION.SDK_INT < 23 || Settings.canDrawOverlays(app))) {
-            runCatching {
-                app.startService(Intent(app, FloatingDotService::class.java))
-            }
+            UiBridge.startFloating(app)
         }
-        if (wakeDesired(app) && !WakeService.running &&
+        if (wakeDesired(app) && !UiBridge.wakeRunning(app) &&
             granted(app, Manifest.permission.RECORD_AUDIO)) {
-            runCatching {
-                app.startForegroundService(Intent(app, WakeService::class.java))
-            }
+            UiBridge.startWake(app)
         }
     }
 

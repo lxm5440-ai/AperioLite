@@ -56,8 +56,8 @@ object ShizukuChannel {
     private fun destroyProc(proc: Any) {
         runCatching {
             proc.javaClass.getMethod("destroyForcibly").invoke(proc)
-        }
-        runCatching { proc.javaClass.getMethod("destroy").invoke(proc) }
+        }.onFailure { AppLog.swallowed("ShizukuChannel", it) }
+        runCatching { proc.javaClass.getMethod("destroy").invoke(proc) }.onFailure { AppLog.swallowed("ShizukuChannel", it) }
     }
 
     private fun cls(): Class<*>? = runCatching { Class.forName(CLS) }.getOrNull()
@@ -126,19 +126,20 @@ object ShizukuChannel {
             val input = proc.javaClass.getMethod("getInputStream")
                 .invoke(proc) as? InputStream ?: return false to null
             var bytes: ByteArray? = null
-            val reader = Thread {
+            val reader = AppExecutors.newDaemonThread(
+                "ap2-shizuku-reader") {
                 bytes = runCatching {
                     readCapped(input, 16 * 1024 * 1024)
                 }.getOrNull()
-            }.apply { isDaemon = true; name = "ap2-shizuku-reader"; start() }
-            Thread {
+            }.apply { start() }
+            AppExecutors.newDaemonThread("ap2-shizuku-stderr") {
                 runCatching {
                     val err = proc.javaClass.getMethod("getErrorStream")
                         .invoke(proc) as? InputStream
                     val buf = ByteArray(8192)
                     while (err != null && err.read(buf) >= 0) { }
-                }
-            }.apply { isDaemon = true; name = "ap2-shizuku-stderr"; start() }
+                }.onFailure { AppLog.swallowed("ShizukuChannel", it) }
+            }.apply { start() }
             val finished = waitExit(proc, timeoutSec)
             if (!finished || Stop.shouldAbort()) {
                 // 超时/点停止只发停止并验证；没确认停下也只报失败，
@@ -188,10 +189,11 @@ object ShizukuChannel {
             // stdout/stderr 各一线程限长排空：无换行无限长行
             // 不进内存，超限丢弃但继续读，管道不塞满
             val sink = CappedTextSink()
-            fun drain(stream: InputStream?, label: String) = Thread {
-                sink.drain(stream)
-            }.apply { isDaemon = true
-                name = "ap2-shizuku-" + label; start() }
+            fun drain(stream: InputStream?, label: String) =
+                AppExecutors.newDaemonThread(
+                    "ap2-shizuku-" + label) {
+                    sink.drain(stream)
+                }.apply { start() }
             val reader = drain(input, "stdout")
             val errReader = drain(err, "stderr")
             val finished = waitExit(proc, timeoutSec)
