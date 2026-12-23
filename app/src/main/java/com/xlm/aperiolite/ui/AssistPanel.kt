@@ -70,7 +70,7 @@ import com.xlm.aperiolite.voice.VoiceInput
  *   可靠办法把字填进别的的输入框并发送，硬做会误发，
  *   这个入口不开、明说）。
  */
-class AssistPanelSession(ctx: Context) : VoiceInteractionSession(ctx) {
+open class AssistPanelSession(ctx: Context) : VoiceInteractionSession(ctx) {
 
     private val appCtx = ctx.applicationContext
     private val main = Handler(Looper.getMainLooper())
@@ -357,7 +357,7 @@ class AssistPanelSession(ctx: Context) : VoiceInteractionSession(ctx) {
         // 混进当前屏幕；焦点份还没到时先收第一份兜底
         if (!state.isFocused && structureReceived) return
         handleStructure(state.assistStructure,
-            state.activityId?.componentName?.packageName)
+            state.assistStructure?.activityComponent?.packageName)
     }
 
     @Deprecated("旧系统走这个回调，逻辑与 AssistState 版一致")
@@ -681,7 +681,7 @@ class AssistPanelSession(ctx: Context) : VoiceInteractionSession(ctx) {
         sp.feed(text)
         sp.flush()
         if (sp.isFailed())
-            statusView?.text = (statusView?.text ?: "") +
+            statusView?.text = (statusView?.text?.toString() ?: "") +
                 "（朗读不可用：" + sp.statusText() + "）"
     }
 
