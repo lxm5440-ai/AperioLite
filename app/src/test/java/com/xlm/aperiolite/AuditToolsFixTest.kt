@@ -441,7 +441,7 @@ class AuditToolsFixTest {
         // v0.53.168：打开手电筒后只说关闭要承接上文，
         // 失败恢复内部提示不外露给用户
         val hist = listOf("打开手电筒",
-            "【直达执行·手电筒】手电筒已打开（已收到状态确认）")
+            "【直达执行·手电筒】手电筒打开了")
         assertEquals("关闭手电筒",
             DirectRouter.contextualToggleText("关闭", hist))
         assertEquals("关闭手电筒",

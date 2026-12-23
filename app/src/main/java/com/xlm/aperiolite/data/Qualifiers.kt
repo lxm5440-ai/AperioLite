@@ -437,7 +437,7 @@ object Qualifiers {
             val hit = matchKeyword(list, cmd.keyword)
             when {
                 cmd.keyword.isBlank() -> Applied(list,
-                    "没说清删哪条限定词，未删除。说「列出限定词」看清单",
+                    "还没说清删哪条限定词，没删。要我列出来看吗？",
                     false)
                 hit.isEmpty() -> Applied(list,
                     "没找到带「" + cmd.keyword.take(40) +
@@ -447,7 +447,7 @@ object Qualifiers {
                         hit.size + " 条，不确定删哪条，未删除：\n" +
                         hit.joinToString("\n") {
                             "- " + it.text.take(80) } +
-                        "\n说具体点，或说「删掉限定词第N条」",
+                        "\n告诉我删哪一条就行",
                     false)
                 else -> Applied(
                     list.filter { it.id != hit[0].id },

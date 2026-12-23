@@ -58,13 +58,13 @@ private fun foregroundPkgNow(): String {
 
 private fun uiOperateAllowed(ctx: Context): String? {
     val pkg = foregroundPkgNow()
-    if (pkg.isBlank()) return "读不到当前前台应用，未操作"
+    if (pkg.isBlank()) return "读不到当前前台应用，没办"
     if (pkg == ctx.packageName) return null
     val conn = Store(ctx).connectedApp(pkg)
         ?: return "当前应用还没接入（包名 $pkg），先去设置→应用接入" +
-            "打开并授权操作，未操作"
+            "打开并授权操作，没办"
     if (conn.level != "operate")
-        return "「${conn.label}」只授权了打开/小窗，没授权操作，未操作"
+        return "「${conn.label}」只授权了打开/小窗，没授权操作，没办"
     return null
 }
 
@@ -108,10 +108,10 @@ private fun uiTool() = Ap1Tool(
                     else {
                         val ok = svc.setFocusedText(value)
                         if (ok) ToolResult(true,
-                            "已输入「" + value.take(60) + "」并回读确认")
+                            "已输入「" + value.take(60) + "」")
                         else ToolResult(false,
-                            "没找到已聚焦的输入框，或输入后回读对不上，" +
-                                "未确认输入。先点一下输入框再说")
+                            "没找到已聚焦的输入框，或输入后对不上，" +
+                                "没确认输入。先点一下输入框再说")
                     }
                 }
                 "等" in t && "出现" in t -> {
@@ -214,7 +214,7 @@ private fun uiTool() = Ap1Tool(
                             else ToolResult(false, "长按手势没完成")
                         }
                         else -> ToolResult(false,
-                            "没说清长按什么，或无障碍没开。例：「长按「确定」」")
+                            "没长按：没说清长按什么，或无障碍没开，告诉我长按哪个就行")
                     }
                 }
                 "双击" in t || "点坐标" in t -> {
@@ -248,8 +248,8 @@ private fun uiTool() = Ap1Tool(
                     }
                 }
                 else -> ToolResult(false,
-                    "没听清界面操作。例：「点坐标 500 800」「长按「确定」」" +
-                        "「输入文字 你好」「滚动找「设置」」")
+                    "没听清界面操作，没办成。告诉我点哪个、长按哪个、" +
+                        "输入什么或往哪滑就行")
             }
         }
     }
@@ -306,8 +306,7 @@ private fun appManagerTool() = Ap1Tool(
                     .find(t)?.value?.let { ap1FindByName(ctx, it) }
             when {
                 file == null || !file.isFile -> ToolResult(false,
-                    "没找到要安装的 APK，未安装。" +
-                        "例：「安装 Download/xxx.apk」")
+                    "没找到要安装的 APK，未安装，告诉我文件路径就行")
                 !file.name.lowercase().endsWith(".apk") ->
                     ToolResult(false, "这不是 APK 文件，未安装")
                 Build.VERSION.SDK_INT >= 26 &&
@@ -370,8 +369,8 @@ private fun appManagerTool() = Ap1Tool(
         }
         listOf("停止应用", "强制停止", "停掉", "停止").none {
             it in t } -> ToolResult(false,
-            "没看懂要对应用做什么，未执行。例：「列出已装应用」" +
-                "「安装 Download/xxx.apk」「卸载 微信」「停止应用 微信」")
+            "没看懂要对应用做什么，没办成。告诉我是列出、安装、" +
+                "卸载还是停止哪个应用就行")
         else -> {
             var name = t
             listOf("停止应用", "强制停止", "停掉", "停止").forEach {
@@ -631,8 +630,8 @@ private class BluetoothTool : Tool {
             BtIntent.Status -> BluetoothHub.statusText(ctx)
                 .let { ToolResult(it.ok, it.text) }
             BtIntent.None -> ToolResult(false,
-                "没听清蓝牙要办什么，未执行。例：「扫蓝牙」" +
-                    "「连接蓝牙耳机」「蓝牙配对了哪些」")
+                "没听清蓝牙要办什么，没办成。告诉我是扫描、连接" +
+                    "还是看已配对就行")
         }
     }
 }
@@ -803,7 +802,7 @@ private fun terminalSessionTool() = Ap1Tool(
                 ?: "默认"
             val cmd = m?.groupValues?.get(2)?.trim().orEmpty()
             if (cmd.isBlank()) ToolResult(false,
-                "没说清执行什么命令。例：「在会话工作里执行 pwd」")
+                "没执行：还没说跑什么命令，告诉我命令就跑")
             else {
                 val danger = TerminalEngine.dangerOf(cmd)
                 if (danger.first == TerminalEngine.Danger.BLOCKED)
@@ -856,7 +855,7 @@ private fun terminalSessionTool() = Ap1Tool(
                                             cmd.take(80) +
                                             "」后进程已退出" +
                                             "（可能执行了 exit），" +
-                                            "未确认成功，会话已回收。" +
+                                            "没确认成功，会话已回收。" +
                                             "输出：\n" + shown
                                                 .ifBlank { "（无输出）" })
                                 }
@@ -864,7 +863,7 @@ private fun terminalSessionTool() = Ap1Tool(
                                     "会话「$name」执行「" +
                                         cmd.take(80) +
                                         "」8秒内没回退出码，" +
-                                        "可能还在跑，未确认成功；" +
+                                        "可能还在跑，没确认成功；" +
                                         "会话保留着，稍后再执行" +
                                         "空命令看后续。输出：\n" +
                                         shown.ifBlank { "（暂无输出）" })
@@ -887,9 +886,8 @@ private fun terminalSessionTool() = Ap1Tool(
         }
         listOf("开", "新建", "创建", "启动").none { it in t } ->
             ToolResult(false,
-                "没看懂要对终端会话做什么，未执行。例：" +
-                    "「开终端会话 工作」「在会话工作里执行 pwd」" +
-                    "「关终端会话 工作」「列出终端会话」")
+                "没看懂要对终端会话做什么，没办成。" +
+                    "告诉我是开、关、列出，还是在哪个会话里跑什么命令")
         else -> {
             val name = t.substringAfter("会话").trim()
                 .trim('「', '」', '：', ':', ' ')
@@ -954,7 +952,7 @@ private class BrowserExtraTool(
     override fun run(ctx: Context, text: String): ToolResult {
         if (paymentConfirmNeeded(nameEn, text))
             return ToolResult(false,
-                "这一步碰到付款/下单，先确认付款再执行，未执行")
+                "这一步碰到付款/下单，先确认付款再执行，没办成")
         // 已确认的付款标记不进参数解析（统一标记处理）
         val cleanText = stripPaymentMarker(text)
         val params = if (cleanText.trim().startsWith("{"))
@@ -977,7 +975,7 @@ private class BrowserExtraTool(
                         .trim().trim('：', ':', ' ')
                 }
                 if (value.isBlank()) return ToolResult(false,
-                    "没给出要执行的 JS 代码，未执行")
+                    "没给出要执行的 JS 代码，没办成")
                 target = ""
             }
             "press" -> {

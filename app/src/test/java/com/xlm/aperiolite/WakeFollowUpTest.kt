@@ -62,7 +62,7 @@ class WakeFollowUpTest {
     }
 
     @Test fun wakeAckPhrasesRotate() {
-        assertEquals("在的，请说", WakeAckLogic.phrase(0))
+        assertEquals("在的", WakeAckLogic.phrase(0))
         assertTrue(WakeAckLogic.phrase(1).isNotBlank())
         assertTrue(WakeAckLogic.phrase(1) != WakeAckLogic.phrase(0))
         // 轮换一圈回到第一句，负数不越界

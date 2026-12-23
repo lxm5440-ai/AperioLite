@@ -203,7 +203,8 @@
              通知栏可挂断；只在通话期间运行 -->
         <service android:name=".voice.CallKeepAliveService" android:exported="false"
             android:foregroundServiceType="microphone"/>
-        <service android:name=".ui.FloatingDotService" android:exported="false"/>
+        <service android:name=".ui.FloatingDotService" android:exported="false"
+            android:foregroundServiceType="microphone"/>
         <service android:name=".ui.VirtualScreenService" android:exported="false"/>
         <!-- 圈选翻译：截屏圈选+本机识别+智谱免费模型翻译 -->
         <service android:name=".ui.CircleTranslateService" android:exported="false"/>

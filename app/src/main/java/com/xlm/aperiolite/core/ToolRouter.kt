@@ -213,6 +213,19 @@ object AutoToolRouter {
         if (t.length > 16) return false
         // 「在吗」只是打招呼确认在不在，不算疑问办事
         if (t in setOf("在吗", "你在吗", "小欧在吗", "在不在")) return true
+        // 吐槽/俚语闲聊（2026-12-23 真机：「搞鸡毛」被当
+        // 任务找工具、找不到报未执行）：整句就是吐槽词
+        // 拼满才算纯聊天，放疑问闸前（「什么鬼」带什么
+        // 不是真疑问）；带办事内容拼不满，照常走工具
+        var ventRest = t
+        var ventHit = false
+        while (ventRest.isNotEmpty()) {
+            val hit = VENT_TOKENS.firstOrNull {
+                ventRest.startsWith(it) } ?: break
+            ventHit = true
+            ventRest = ventRest.removePrefix(hit)
+        }
+        if (ventHit && ventRest.isEmpty()) return true
         // 疑问不跳：问句可能要查东西/办事，交给路由判断
         if (listOf("吗", "呢", "么", "什么", "怎么", "为什么", "为啥",
                 "谁", "哪", "几", "多少", "何时", "是否", "能不能",
@@ -242,6 +255,18 @@ object AutoToolRouter {
         }
         return true
     }
+
+    /** 吐槽/俚语闲聊词：整句拼满才算纯聊天（见上）。 */
+    private val VENT_TOKENS = listOf(
+        "搞鸡毛", "搞什么鬼", "搞什么", "搞毛", "什么鬼",
+        "真服了", "服了你", "服了", "无语了", "无语",
+        "醉了", "离谱", "扯淡", "胡扯", "瞎搞", "乱搞",
+        "我靠", "卧槽", "我去", "靠", "烦死了", "气死了",
+        "气死", "笑死了", "笑死", "绝了", "牛逼", "牛批",
+        "厉害了", "真行", "好家伙", "我的天", "天哪",
+        "哎呀", "哎哟", "唉", "呵呵哒", "哈哈哈", "哈哈",
+        "你", "啊", "呀", "吧", "了", "呢", "哦", "嘛"
+    ).sortedByDescending { it.length }
 
     private val SKIP_TOKENS = listOf(
         "不好意思", "对不起", "没关系", "不客气", "辛苦了", "辛苦啦",

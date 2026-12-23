@@ -308,8 +308,7 @@ private fun githubSummarize(label: String, body: String): String {
 
 internal fun githubQuery(ctx: Context, text: String): ToolResult {
     val target = githubTarget(text) ?: return ToolResult(false,
-        "没认出查谁：发 GitHub 链接、owner/repo 或用户名，" +
-            "如「GitHub查 https://github.com/lxm5440-ai/AperioLite」")
+        "没查成：没认出查谁，把 GitHub 链接、仓库名或用户名发我就行")
     if (target.apiPath.isEmpty() && target.rawUrl.isEmpty())
         return ToolResult(false, target.note.ifEmpty {
             "这个链接查不了，未查询" })

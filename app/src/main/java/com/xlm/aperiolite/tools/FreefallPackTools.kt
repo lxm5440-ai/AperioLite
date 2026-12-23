@@ -343,7 +343,7 @@ private fun agentModeTool() = Ap1Tool(
         else -> {
             val mode = FreefallLogic.parseMode(text)
             if (mode == null) ToolResult(false,
-                "没认出模式。说「演练模式」「指导模式」或「直接模式」")
+                "没认出模式，未切换。告诉我要演练、指导还是直接办就行")
             else if (FreefallState.setMode(ctx, mode))
                 ToolResult(true, "已切到" +
                     FreefallLogic.modeLabel(mode) +
@@ -376,7 +376,7 @@ private fun perAppNotesTool() = Ap1Tool(
         "删除" in text || "去掉" in text -> {
             val label = text.replace(cachedRegexFreefallPackTools4, "").trim()
             if (label.isEmpty()) ToolResult(false,
-                "说清删哪个，例：「删除应用说明 微信」")
+                "没删：还没说删哪个应用的说明，告诉我应用名就行")
             else if (FreefallState.removeNote(ctx, label))
                 ToolResult(true, "已删除「" + label + "」的应用说明")
             else ToolResult(false, "没有「" + label + "」的应用说明，未删除")
@@ -384,7 +384,7 @@ private fun perAppNotesTool() = Ap1Tool(
         else -> {
             val parsed = FreefallLogic.parseNoteSet(text)
             if (parsed == null) ToolResult(false,
-                "格式：设置应用说明 应用名：说明内容")
+                "没记下：没认出给哪个应用记什么说明，告诉我应用名和说明就行")
             else {
                 val (label, note) = parsed
                 val pkg = resolveAppPackage(ctx, label)
@@ -423,7 +423,7 @@ private fun capturePrivacyTool() = Ap1Tool(
             val off = "取消" in text || "移除" in text
             val label = text.replace(cachedRegexFreefallPackTools5, "").trim()
             if (label.isEmpty()) ToolResult(false,
-                "说清哪个应用，例：「截图排除 微信」")
+                "没改名单：还没说哪个应用，告诉我应用名就行")
             else {
                 val pkg = resolveAppPackage(ctx, label)
                 if (!off && pkg.isBlank()) ToolResult(false,
@@ -435,7 +435,7 @@ private fun capturePrivacyTool() = Ap1Tool(
                         "已把「" + label + "」移出截图排除名单"
                     else "已加入截图排除：「" + label +
                         "」在前台时不读屏、不截屏、不编号看屏")
-                else ToolResult(false, "保存失败，未改动名单")
+                else ToolResult(false, "保存失败，没改名单")
             }
         }
     }
@@ -484,15 +484,15 @@ private fun screenElementsTool() = Ap1Tool(
             when {
                 target == null -> ToolResult(false,
                     "还没编号看屏，或没有第 " + idx +
-                        " 个。先说「编号看屏」")
+                        " 个，没点。先让我编号看屏再点")
                 ApAccessibilityService.lastPackage !=
                     FreefallState.lastElementsPackage ->
-                    ToolResult(false, "已经换了应用，旧编号作废。" +
-                        "重新说「编号看屏」")
+                    ToolResult(false, "已经换了应用，旧编号作废，没点。" +
+                        "先让我重新编号看屏")
                 System.currentTimeMillis() -
                     FreefallState.lastElementsAt > 5 * 60_000 ->
-                    ToolResult(false, "编号是 5 分钟前的，怕界面变了。" +
-                        "重新说「编号看屏」")
+                    ToolResult(false, "编号是 5 分钟前的，怕界面变了，没点。" +
+                        "先让我重新编号看屏")
                 else -> {
                     val err = svc.clickNumbered(target)
                     if (err == null) ToolResult(true,

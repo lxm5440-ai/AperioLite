@@ -1215,8 +1215,8 @@ private class RemoveVideoWatermarkTool : Tool {
             val saved = saveVideoToGallery(ctx, finalFile, outName)
             val defaultNote = if (regionDisplay.defaulted)
                 "（你没说位置，先按最常见的右下角处理；" +
-                    "水印不在右下就说清位置再来一次，" +
-                    "如「视频去水印 左上角」）" else ""
+                    "水印不在右下就告诉我位置再来一次" +
+                    "）" else ""
             val effectNote = if (regionDisplay.label == "中间一块")
                 "中间/满屏大水印本地修复效果有限，处理区可能" +
                     "发糊或有残影；移动水印也只能修固定区域"

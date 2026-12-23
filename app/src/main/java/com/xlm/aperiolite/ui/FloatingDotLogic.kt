@@ -70,11 +70,13 @@ object WakeAnswerLogic {
  * 把指令回答拖慢/叠声。应答轮换说法，不每次一模一样。
  */
 object WakeAckLogic {
+    // 短应答：念完才开麦，长应答拖慢还吃掉用户紧接着
+    // 说的指令开头；两字应答够确认它醒了
     private val PHRASES = listOf(
-        "在的，请说", "在呢，你说", "嗯，我在听", "在的，说吧")
+        "在的", "在呢", "嗯", "在的")
     /** 应答念完才开麦的等待上限：TTS 冷启动/卡住不无限堵着
      *  不听指令，超限停掉应答直接开麦，不录自己的声音。 */
-    const val MAX_WAIT_MS = 3500L
+    const val MAX_WAIT_MS = 1800L
     /** 应答念完的轮询间隔：40ms，念完到开麦最多干等这一截
      *  （旧 100ms 轮询+80ms 等麦，固定多等近两百毫秒）。 */
     const val POLL_MS = 40L

@@ -236,7 +236,7 @@ private fun archiveTool() = Ap1Tool(
         ?: name?.let { ap1FindByName(ctx, it) }
     when {
         file == null || !file.isFile -> ToolResult(false,
-            "没找到要拆的文件，未执行。例：「拆包查看 Download/xxx.jar」")
+            "没找到要拆的文件，没办成，告诉我文件路径就行")
         file.length() > 512L * 1024 * 1024 -> ToolResult(false,
             "文件超过 512MB，太大了不拆")
         else -> runCatching {
@@ -278,7 +278,7 @@ private fun archiveTool() = Ap1Tool(
             ToolResult(true, sb.toString())
         }.getOrElse {
             ToolResult(false, "拆不开：" + (it.message ?: "不是 zip 格式") +
-                "，未执行")
+                "，没办成")
         }
     }
 }
@@ -294,7 +294,7 @@ private fun encryptedShareTool() = Ap1Tool(
     val password = cachedRegexDshPackTools4.find(text)
         ?.groupValues?.get(1).orEmpty()
     if (password.isBlank())
-        ToolResult(false, "要带口令。例：「加密分享 口令：abc 内容：…」")
+        ToolResult(false, "没加密分享：还缺口令，告诉我口令就行")
     else if ("打开" in text.take(12)) {
         val name = cachedRegexDshPackTools5.find(text)?.value
         val path = ap1PathInText(text)
@@ -314,7 +314,7 @@ private fun encryptedShareTool() = Ap1Tool(
         val content = cachedRegexDshPackTools6
             .find(text)?.groupValues?.get(1)?.trim().orEmpty()
         if (content.isBlank())
-            ToolResult(false, "说清分享什么。例：「加密分享 口令：abc 内容：…」")
+            ToolResult(false, "没加密分享：还没说分享什么，把内容发我就行")
         else {
             val days = DshLogic.expireDays(text)
             val expireAt = if (days == 0L) 0L
@@ -420,7 +420,7 @@ private fun sshTool() = Ap1Tool(
     val parsed = DshLogic.sshTarget(
         text.replace(cachedRegexDshPackTools8, ""))
     if (parsed == null) ToolResult(false,
-        "格式不对。例：「SSH执行 user@192.168.1.10 uname -a」")
+        "没执行：没认出要连哪台机器，告诉我主机地址和要跑的命令就行")
     else {
         val (target, cmd) = parsed
         if (TerminalEngine.dangerOf(cmd).first ==
@@ -436,7 +436,7 @@ private fun sshTool() = Ap1Tool(
             val (hasOk, hasOut) = ChannelPolicy.runShellAuto(ctx, ssh)
             val sshBin = hasOut.trim().lines().firstOrNull().orEmpty()
             if (!hasOk || sshBin.isBlank()) ToolResult(false,
-                "手机上没有 ssh 命令，未执行。装 Termux 后 pkg install openssh，" +
+                "手机上没有 ssh 命令，没办成。装 Termux 后 pkg install openssh，" +
                     "或用电脑控制连已配对的电脑")
             else {
                 val full = DshLogic.shellQuote(sshBin) +

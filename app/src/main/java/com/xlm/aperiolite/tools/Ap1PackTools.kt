@@ -366,7 +366,7 @@ internal fun planModeRefusal(ctx: Context, nameEn: String,
     if (nameEn == "screen" && screenReadOnlyArg(arg))
         return null
     return "计划模式已开，只商量计划不执行写操作，「" + nameEn +
-        "」未执行。先把计划说清，用户说「实施计划」或「退出计划模式」后再办。"
+        "」没办成。先把计划说清，用户说「实施计划」或「退出计划模式」后再办。"
 }
 
 /* ================= 纯逻辑（单测覆盖） ================= */
@@ -748,20 +748,19 @@ private fun skillTool() = Ap1Tool(
                 val n = arr.optJSONObject(i)?.optString("name").orEmpty()
                 n.isNotBlank() && n in t
             } ?: -1
-            if (idx < 0) ToolResult(false, "没找到这个 Skill，未改动")
+            if (idx < 0) ToolResult(false, "没找到这个 Skill，没改")
             else {
                 arr.optJSONObject(idx)?.put("enabled", on)
                 if (save()) ToolResult(true,
                     "Skill「" + arr.optJSONObject(idx)?.optString("name") +
                         "」已" + if (on) "启用" else "停用")
-                else ToolResult(false, "保存失败，未改动")
+                else ToolResult(false, "保存失败，没改")
             }
         }
         listOf("添加", "新建", "加个", "创建").none { it in t } ->
             ToolResult(false,
-                "没看懂要对 Skill 做什么，未改动。例：" +
-                    "「添加Skill 名称：做法」「列出Skill」" +
-                    "「导入Skill Download/SKILL.md」「删除Skill 名称」")
+                "没看懂要对 Skill 做什么，没改。" +
+                    "告诉我是添加、列出、导入还是删除哪个就行")
         else -> {
             // 添加Skill 名称：内容 / 添加Skill 名称 内容
             var rest = t
@@ -781,8 +780,7 @@ private fun skillTool() = Ap1Tool(
                 body = rest.substringAfter(' ', "").trim()
             }
             if (name.isBlank() || body.length < 4) ToolResult(false,
-                "没说清 Skill 名称和做法，未添加。" +
-                    "例：「添加Skill 写周报：先列本周完成，再列下周计划」")
+                "没添加：Skill 名称或做法还没说清，告诉我名字和做法就行")
             else {
                 val idx = find(name)
                 val obj = JSONObject().put("name", name.take(80))
@@ -839,9 +837,8 @@ private fun worldbookTool() = Ap1Tool(
         }
         listOf("添加", "新建", "记一下").none { it in t } ->
             ToolResult(false,
-                "没看懂要对知识条目做什么，未改动。例：" +
-                    "「添加知识条目 关键词：内容」「列出知识条目」" +
-                    "「删除知识条目 关键词」")
+                "没看懂要对知识条目做什么，没改。" +
+                    "告诉我是添加、列出还是删除哪条就行")
         else -> {
             var rest = t
             listOf("添加知识条目", "新建知识条目", "知识条目", "世界书",
@@ -849,7 +846,7 @@ private fun worldbookTool() = Ap1Tool(
             rest = rest.trim()
             val sep = listOf('：', ':', '=').firstOrNull { it in rest }
             if (sep == null) ToolResult(false,
-                "没说清关键词和内容，未添加。例：「添加知识条目  wifi密码：12345678」")
+                "没添加：关键词或内容还没说清，告诉我关键词和内容就行")
             else {
                 val kw = rest.substringBefore(sep).trim()
                 val content = rest.substringAfter(sep).trim()
@@ -933,8 +930,8 @@ private fun codingTool() = Ap1Tool(
         }
         listOf("开启", "打开", "启用", "进入", "开").none {
             it in t } -> ToolResult(false,
-            "没看懂要开还是关编程模式，未改动。例：" +
-                "「开启编程模式」「关闭编程模式」「查看编程说明」")
+            "没看懂要开还是关编程模式，没改。" +
+                    "告诉我是开启、关闭还是看说明就行")
         else ->
             if (Ap1State.setCodingMode(ctx, true)) ToolResult(true,
                 "编程模式已开：改代码先读文件、排查同类、说明验证，" +
@@ -967,7 +964,7 @@ private fun contextTool() = Ap1Tool(
             val n = cachedRegexAp1PackTools3.find(t)?.groupValues?.get(1)
                 ?.toIntOrNull()
             if (n == null || n !in 1..200) ToolResult(false,
-                "没说清带几轮，未设置。例：「上下文只带最近10轮」")
+                "没设置：还没说带几轮，告诉我轮数就行（1-200轮）")
             else if (Ap1State.setContextLayers(ctx, n))
                 ToolResult(true, "已设置：每轮只带最近 $n 轮对话" +
                     "（系统说明和长期记忆不受影响）。" +
@@ -1044,7 +1041,7 @@ private fun memoryTool() = Ap1Tool(
             val parts = t.substringAfter("改记忆").trim()
                 .split("改成", "改为", "->", "→")
             if (parts.size < 2) ToolResult(false,
-                "没说清改法。例：「改记忆 喜欢喝茶 改成 喜欢喝咖啡」")
+                "没改：还没说清把哪条记忆改成什么，告诉我就行")
             else {
                 val from = parts[0].trim().trim('：', ':', '「', '」', ' ')
                 val to = parts[1].trim().trim('「', '」', ' ')
@@ -1072,9 +1069,8 @@ private fun memoryTool() = Ap1Tool(
         }
         listOf("记住", "记一下", "记着").none { it in t } ->
             ToolResult(false,
-                "没看懂要对记忆做什么，未改动。例：" +
-                    "「记住我喜欢喝茶」「查记忆 茶」「忘掉喝茶」" +
-                    "「列出全部记忆」")
+                "没看懂要对记忆做什么，没改。" +
+                    "告诉我是记住、查、忘掉还是列出就行")
         else -> {
             var fact = t
             listOf("记住", "记一下", "记着").forEach {
@@ -1119,8 +1115,8 @@ private fun qualifierTool() = Ap1Tool(
     val cmd = Qualifiers.parseCommand(text)
     if (cmd == null) {
         ToolResult(false,
-            "这句没当成限定词命令，未改动。例：「加一条限定词 " +
-                "回复先给结论」「删掉限定词 先给结论」「列出限定词」")
+            "这句没当成限定词命令，没改。告诉我是加、删" +
+                "还是列出限定词就行")
     } else {
         val store = Store(ctx)
         val applied = Qualifiers.applyCommand(
@@ -1177,7 +1173,7 @@ private fun chatManageTool() = Ap1Tool(
                     if (left.none { it.id == hit[0].id })
                         ToolResult(true,
                             "已删除对话「" + hit[0].title.take(60) + "」")
-                    else ToolResult(false, "删除后回读还在，未确认删除")
+                    else ToolResult(false, "删除后还在，没确认删掉")
                 }
             }
         }
@@ -1185,7 +1181,7 @@ private fun chatManageTool() = Ap1Tool(
             val m = cachedRegexAp1PackTools4
                 .find(t)
             if (m == null) ToolResult(false,
-                "没说清改法。例：「把对话「旧名」改名为「新名」」")
+                "没改名：还没说清哪个对话改成什么名，告诉我就行")
             else {
                 val from = m.groupValues[1].trim()
                 val to = m.groupValues[2].trim().trim('」', ' ')
@@ -1203,7 +1199,7 @@ private fun chatManageTool() = Ap1Tool(
                         if (check?.title == to.take(80)) ToolResult(true,
                             "对话已改名为「" + to.take(80) + "」" +
                                 truncSaveNote(to, 80, "对话名"))
-                        else ToolResult(false, "改名后回读对不上，未确认")
+                        else ToolResult(false, "改名后对不上，没确认改好")
                     }
                 }
             }
@@ -1349,7 +1345,7 @@ internal object ChangeReview {
 
     fun diff(ctx: Context, id: String): ToolResult {
         val meta = loadMeta(ctx, id) ?: return ToolResult(false,
-            "没找到快照「$id」，说「列出快照」看有哪些")
+            "没找到快照「$id」，没办成。告诉我编号就行，不记得我先列给你看")
         val target = File(meta.optString("path"))
         val snapFiles = File(dir(ctx), id + "/files")
         val arr = meta.optJSONArray("files") ?: JSONArray()
@@ -1405,7 +1401,7 @@ internal object ChangeReview {
             "没找到快照「$id」，未恢复")
         val target = ap1StorageFile(meta.optString("path"))
             ?: return ToolResult(false,
-                "快照路径不在手机存储内，拒绝恢复，未改动")
+                "快照路径不在手机存储内，拒绝恢复，没改")
         val snapFiles = File(dir(ctx), id + "/files")
         val arr = meta.optJSONArray("files") ?: JSONArray()
         var restored = 0
@@ -1423,7 +1419,7 @@ internal object ChangeReview {
                 }
                 if (sha256Hex(dest.readBytes()) != o.optString("sha"))
                     return ToolResult(false,
-                        "恢复「" + rel + "」后校验对不上，未确认恢复完成")
+                        "恢复「" + rel + "」后对不上，没确认恢复完成")
                 restored++
             }
         } catch (e: Exception) {
@@ -1431,7 +1427,7 @@ internal object ChangeReview {
                 " 个）：" + (e.message ?: "复制出错"))
         }
         return ToolResult(true, "已撤销变更：恢复 " + restored +
-            " 个文件到快照 " + id + " 时的样子，校验通过")
+            " 个文件到快照 " + id + " 时的样子")
     }
 }
 
@@ -1448,24 +1444,22 @@ private fun changeReviewTool() = Ap1Tool(
         "列出" in t -> ChangeReview.list(ctx)
         "撤销" in t || "恢复" in t ->
             if (id == null) ToolResult(false,
-                "没说清快照号。说「列出快照」看号，再说「撤销变更 号」")
+                "没撤销：还没说撤销哪个快照，告诉我编号就行；不记得我先列给你看")
             else ChangeReview.undo(ctx, id)
         "查看变更" in t || "差异" in t || "diff" in t.lowercase() ->
             if (id == null) ToolResult(false,
-                "没说清快照号。说「列出快照」看号")
+                "没看成：还没说看哪个快照，告诉我编号就行；不记得我先列给你看")
             else ChangeReview.diff(ctx, id)
         "快照" !in t -> ToolResult(false,
-            "没看懂要对变更审阅做什么，未执行。例：" +
-                "「快照 Download/报告.docx」「查看变更 快照号」" +
-                "「撤销变更 快照号」「列出快照」")
+            "没看懂要对变更审阅做什么，没办成。" +
+                    "告诉我是快照、查看、撤销还是列出就行")
         else -> {
             val path = ap1PathInText(t)
             val file = path?.let { ap1StorageFile(it) }
                 ?: cachedRegexAp1PackTools6
                     .find(t)?.value?.let { ap1FindByName(ctx, it) }
             if (file == null || !file.exists()) ToolResult(false,
-                "没找到要快照的文件，未快照。" +
-                    "例：「快照 Download/报告.docx」")
+                "没找到要快照的文件，未快照，告诉我文件路径就行")
             else ChangeReview.snapshot(ctx, file)
         }
     }
@@ -1683,8 +1677,7 @@ private fun mcpTool() = Ap1Tool(
             "添加" in t || "新建" in t -> {
                 val url = cachedRegexAp1PackTools7.find(t)?.value
                 if (url == null) ToolResult(false,
-                    "没找到 MCP 服务器地址，未添加。" +
-                        "例：「添加MCP 我的服务 https://example.com/mcp」")
+                    "没添加：还缺 MCP 服务器地址，把地址发我就行")
                 else {
                     val host = HostGuard.hostOf(url)
                     val isLocal = HostGuard.isPrivateOrLocalHost(host)
@@ -1751,13 +1744,14 @@ private fun mcpTool() = Ap1Tool(
                     it.enabled && it.name in t
                 } ?: return@Ap1Tool ToolResult(false,
                     "没找到这个 MCP 服务器（或已停用），未调用。" +
-                        "说「列出MCP」看有哪些")
+                        "告诉我服务名就行，不记得我先列给你看")
                 val after = t.substringAfter(server.name).trim()
                 val toolName = after.substringBefore(' ')
                     .substringBefore('{').trim()
                 if (toolName.isBlank()) ToolResult(false,
-                    "没说清调用哪个工具。先说「MCP工具 " +
-                        server.name + "」看清单")
+                    "没调用：还没说调用「" + server.name +
+                        "」的哪个工具，告诉我工具名就行；" +
+                        "不记得有哪些，我先列清单给你看")
                 else {
                     val argsJson = cachedRegexAp1PackTools9.find(after)?.value
                     val args = if (argsJson == null) JSONObject()
@@ -1785,16 +1779,14 @@ private fun mcpTool() = Ap1Tool(
             }
             listOf("工具", "有哪些工具", "看工具").none { it in t } ->
                 ToolResult(false,
-                    "没看懂要对 MCP 做什么，未执行。例：" +
-                        "「添加MCP 名字 https://…/mcp」「列出MCP」" +
-                        "「MCP工具 名字」「调用MCP 名字 工具名 {参数}」" +
-                        "「删除MCP 名字」")
+                    "没看懂要对 MCP 做什么，没办成。" +
+                        "告诉我是添加、列出、看工具、调用还是删除就行")
             else -> {
                 val server = servers.firstOrNull {
                     it.enabled && it.name in t
                 } ?: servers.firstOrNull { it.enabled }
                 if (server == null) ToolResult(false,
-                    "还没有可用的 MCP 服务器。说「添加MCP 名字 https://…」")
+                    "还没有可用的 MCP 服务器，没办成。把名字和服务器地址发我就能添加")
                 else {
                     val result = McpClient.call(server, "tools/list",
                         JSONObject())
@@ -1838,7 +1830,7 @@ private fun subagentTool() = Ap1Tool(
     val tasks = allTasks.take(4)
     val overTasks = allTasks.size - tasks.size
     if (tasks.isEmpty()) ToolResult(false,
-        "没说清子任务。例：「派子代理 查签名方法；查增量更新做法」")
+        "没派：还没说子任务是什么，告诉我查什么、办什么就行")
     else {
         val store = Store(ctx)
         val token = Stop.boundToken() ?: Stop.token()
@@ -1996,7 +1988,7 @@ private fun httpTool() = Ap1Tool(
     } else {
         val url = cachedRegexAp1PackTools7.find(t)?.value
         if (url == null) ToolResult(false,
-            "没找到网址，未发送。例：「http请求 GET https://example.com」")
+            "没发送：还缺网址，把网址发我就行")
         else {
             val method = listOf("POST", "PUT", "DELETE", "PATCH", "GET")
                 .firstOrNull { it in t.uppercase() } ?: "GET"
@@ -2072,8 +2064,7 @@ private fun searchKeyCommand(ctx: Context, raw: String): ToolResult? {
     fun save(label: String, value: String,
              save: (String) -> Boolean): ToolResult = when {
         value.length < 6 -> ToolResult(false,
-            "没看清" + label + "的值，没存。例：「设置" + label + " …」" +
-                "把完整的值跟在后面")
+            "没看清" + label + "的值，没存。把完整的值发我就行")
         save(value) -> ToolResult(true,
             label + "已加密存好（不回显）。" +
                 SearchProviders.statusText(store).substringAfter("：\n"))
@@ -2357,7 +2348,7 @@ private fun officeReadTool() = Ap1Tool(
             .find(text)?.value?.let { ap1FindByName(ctx, it) }
     when {
         file == null || !file.isFile -> ToolResult(false,
-            "没找到这个文档。例：「读文档 Download/报告.docx」")
+            "没找到这个文档，未读，告诉我文件路径就行")
         file.length() > 32L * 1024 * 1024 -> ToolResult(false,
             "文档太大（超过32MB），读不了")
         else -> {

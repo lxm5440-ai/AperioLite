@@ -583,12 +583,13 @@ private val READ_ONLY_MODEL_TOOLS = setOf(
 fun modelCallBlockReason(userText: String, toolNameEn: String): String {
     val t = userText.trim()
     if (t.isEmpty()) return ""
+    // 回话说人话（2026-12-23 真机）：内部判断（否定句/
+    // 疑问句分类）永不上屏，只说结果和下一步
     if (com.xlm.aperiolite.core.DirectRouter.isNegated(t))
-        return "你说了不要/别做这件事，未执行"
+        return "好，这件不做了"
     if (com.xlm.aperiolite.core.DirectRouter.isQuestionForm(t) &&
         toolNameEn !in READ_ONLY_MODEL_TOOLS)
-        // 只明说未执行，不教用户换说法（用户规矩）
-        return "这句是在问能不能/是不是，未执行"
+        return "我先不乱动，你说做我就做"
     return ""
 }
 
@@ -1261,19 +1262,19 @@ class AppOperateTool : Tool {
         val a11y = ApAccessibilityService.instance
         if (shellChannel == null && a11y == null) return ToolResult(false,
             "操作应用需要一条已授权通道：根、Shizuku、无障碍任一" +
-                "去设置→权限开启一条，未执行")
+                "去设置→权限开启一条，没办成")
         // 先把应用带到前台（小窗优先），验到前台包名才操作——
         // 睡 900ms 就滑，前台是别的应用会滑错地方还报成功
         val (opened, openMsg) = ChannelPolicy.openAppWindowed(ctx, conn.pkg, conn.label)
         if (!opened && !openMsg.contains("已普通打开") && !openMsg.contains("已打开"))
-            return ToolResult(false, "「${conn.label}」没打开，未操作：$openMsg")
+            return ToolResult(false, "「${conn.label}」没打开，没办：$openMsg")
         var foregroundVerified = false
         when (waitForeground(conn.pkg, 3000)) {
             true -> foregroundVerified = true
             false -> return ToolResult(false,
                 "「${conn.label}」没到前台" +
                     (foregroundPkg()?.let { "（现在是 $it）" } ?: "") +
-                    "，未操作，怕滑错应用")
+                    "，没办，怕滑错应用")
             null -> {
                 // 没无障碍：命令通道查前台，查到是别的应用同样不操作
                 var shellPkg: String? = null
@@ -1286,12 +1287,12 @@ class AppOperateTool : Tool {
                 if (shellPkg != null && shellPkg != conn.pkg)
                     return ToolResult(false,
                         "「${conn.label}」没到前台（现在是 $shellPkg），" +
-                            "未操作，怕滑错应用")
+                            "没办，怕滑错应用")
                 foregroundVerified = shellPkg == conn.pkg
                 if (!foregroundVerified) Thread.sleep(900)
             }
         }
-        if (Stop.stopped) return ToolResult(false, "已停止，未操作")
+        if (Stop.stopped) return ToolResult(false, "已停止，没办")
         val dm = ctx.resources.displayMetrics
         val cx = dm.widthPixels / 2; val cy = dm.heightPixels / 2
         val dx = (dm.widthPixels * 0.32f).toInt(); val dy = (dm.heightPixels * 0.30f).toInt()
@@ -1312,16 +1313,16 @@ class AppOperateTool : Tool {
             else ToolResult(false, "在「${conn.label}」里${action}失败：$out")
         }
         val ok = when (action) {
-            "上滑", "刷下一个" -> (ApAccessibilityService.instance ?: return ToolResult(false, "无障碍已断开，未操作")).swipe(cx.toFloat(), (cy + dy).toFloat(),
+            "上滑", "刷下一个" -> (ApAccessibilityService.instance ?: return ToolResult(false, "无障碍已断开，没办")).swipe(cx.toFloat(), (cy + dy).toFloat(),
                 cx.toFloat(), (cy - dy).toFloat())
-            "下滑", "刷上一个" -> (ApAccessibilityService.instance ?: return ToolResult(false, "无障碍已断开，未操作")).swipe(cx.toFloat(), (cy - dy).toFloat(),
+            "下滑", "刷上一个" -> (ApAccessibilityService.instance ?: return ToolResult(false, "无障碍已断开，没办")).swipe(cx.toFloat(), (cy - dy).toFloat(),
                 cx.toFloat(), (cy + dy).toFloat())
-            "左滑" -> (ApAccessibilityService.instance ?: return ToolResult(false, "无障碍已断开，未操作")).swipe((cx + dx).toFloat(), cy.toFloat(),
+            "左滑" -> (ApAccessibilityService.instance ?: return ToolResult(false, "无障碍已断开，没办")).swipe((cx + dx).toFloat(), cy.toFloat(),
                 (cx - dx).toFloat(), cy.toFloat())
-            "右滑" -> (ApAccessibilityService.instance ?: return ToolResult(false, "无障碍已断开，未操作")).swipe((cx - dx).toFloat(), cy.toFloat(),
+            "右滑" -> (ApAccessibilityService.instance ?: return ToolResult(false, "无障碍已断开，没办")).swipe((cx - dx).toFloat(), cy.toFloat(),
                 (cx + dx).toFloat(), cy.toFloat())
-            "点中间" -> (ApAccessibilityService.instance ?: return ToolResult(false, "无障碍已断开，未操作")).tap(cx.toFloat(), cy.toFloat())
-            else -> (ApAccessibilityService.instance ?: return ToolResult(false, "无障碍已断开，未操作")).global(
+            "点中间" -> (ApAccessibilityService.instance ?: return ToolResult(false, "无障碍已断开，没办")).tap(cx.toFloat(), cy.toFloat())
+            else -> (ApAccessibilityService.instance ?: return ToolResult(false, "无障碍已断开，没办")).global(
                 android.accessibilityservice.AccessibilityService.GLOBAL_ACTION_BACK)
         }
         // 无障碍手势已等完成回调，ok 是真做完不是只派发
@@ -1499,7 +1500,7 @@ class ReminderTool : Tool {
         val s = t.trim()
         // 说「闹钟」不触发：脚本宿主直调也拦，不只靠 match
         if ("闹钟" in s) return ToolResult(false,
-            "闹钟功能已去掉，未设置。需要提醒请说「几点提醒我」")
+            "闹钟功能已去掉，未设置；要提醒就告诉我几点提醒什么")
         if (s in listOf("查看提醒", "我的提醒", "有哪些提醒", "提醒列表")) {
             // 查看前先恢复排期+处理错过：关机/覆盖安装期间过期的
             // 在这里补发错过通知，不静默消失
@@ -1525,12 +1526,12 @@ class ReminderTool : Tool {
         }
         parseRelativeReminderMinutes(t)?.let { mins ->
             if (!isInternalReminder(t)) return ToolResult(false,
-                "没听清提醒什么，请说「" + mins + "分钟后提醒我…」")
+                "没设提醒：知道是 " + mins + " 分钟后，还没说提醒什么，告诉我就行")
             val target = Calendar.getInstance()
                 .apply { add(Calendar.MINUTE, mins) }
             return runInternalReminderAt(ctx, t, target)
         }
-        val spec = parseAlarm(t) ?: return ToolResult(false, "没听清时间，请说清几点几分")
+        val spec = parseAlarm(t) ?: return ToolResult(false, "没设提醒：没听清时间，告诉我几点几分就行")
         return runInternalReminder(ctx, t, spec)
     }
 
@@ -2067,7 +2068,7 @@ class ScreenTool : Tool {
     }
 
     private fun noChannel(): ToolResult = ToolResult(false,
-        "没有已授权通道：根、Shizuku、无障碍任一去设置→权限开启一条，未执行")
+        "没有已授权通道：根、Shizuku、无障碍任一去设置→权限开启一条，没办成")
 
     /** 返回/回桌面：根 → Shizuku 注入按键，都没有/失败才无障碍全局动作。 */
     private fun keyAction(ctx: Context, keyCode: Int, a11yAction: Int): Boolean {
@@ -2193,7 +2194,7 @@ class ScreenTool : Tool {
                             if (!ChannelPolicy.runShell(
                                     "input tap ${hit.third.first} " +
                                         "${hit.third.second}").first)
-                                ToolResult(false, "点击「$c」失败，未执行成功")
+                                ToolResult(false, "点击「$c」失败，没办成成功")
                             else {
                                 // 注入成功≠生效：再读一遍界面，
                                 // 没变化就明说没确认，不假报已点击
@@ -2319,7 +2320,7 @@ internal fun normalizeToolResult(toolName: String,
                                  result: ToolResult): ToolResult {
     val text = result.text
     if (text.isBlank()) return ToolResult(false,
-        if (result.ok) "「" + toolName + "」没有返回结果，未确认办成"
+        if (result.ok) "「" + toolName + "」没有返回结果，没确认办成"
         else "「" + toolName + "」没办成，也没说明原因")
     if (text.length <= MAX_TOOL_RESULT_CHARS) return result
     val marker = GENERATED_MEDIA_MARKER_RE.findAll(text)
@@ -2362,21 +2363,21 @@ private fun toolPrecheck(t: Tool, token: Long,
     t.risk == Risk.BLOCK ->
         ToolResult(false, "「${t.name}」属于禁止操作，Aperio 不执行")
     Stop.isStopped(token) ->
-        ToolResult(false, "已停止，「${t.name}」未执行")
+        ToolResult(false, "已停止，「${t.name}」没办成")
     !t.available() ->
-        ToolResult(false, "「${t.name}」当前不可用，未执行")
+        ToolResult(false, "「${t.name}」当前不可用，没办成")
     // 分级熔断：同一写工具连败 3 次短暂熔断 30 秒，明说剩余秒数；
     // 只读工具不熔断；不关插件、不动开关，到期自动恢复
     ToolCircuitBreaker.openSecondsLeft(t.nameEn) > 0 ->
         ToolResult(false, "「${t.name}」刚连续失败几次，先缓 " +
             ToolCircuitBreaker.openSecondsLeft(t.nameEn) +
-            " 秒再试，未执行；插件没被关掉")
+            " 秒再试，没办成；插件没被关掉")
     // 健康探针：真依赖操作通道的工具，通道全掉提前明说+恢复入口，
     // 不跑进去静默失败；本地工具不拦
     ctx != null && com.xlm.aperiolite.core.HealthProbe
         .needsChannel(t.nameEn) &&
         !com.xlm.aperiolite.core.HealthProbe.probe(ctx).channelReady ->
-        ToolResult(false, "「${t.name}」需要操作通道，未执行。" +
+        ToolResult(false, "「${t.name}」需要操作通道，没办成。" +
             com.xlm.aperiolite.core.HealthProbe.probe(ctx)
                 .recoveryHint())
     else -> null
@@ -2462,7 +2463,7 @@ fun runToolSafelyTyped(tool: Tool, ctx: Context,
     while (!locked) {
         if (Stop.isStopped(token))
             return ToolOutcome.Cancelled(
-                "已停止，「${t.name}」未执行")
+                "已停止，「${t.name}」没办成")
         if (RestoreGate.isRestoring)
             return ToolOutcome.Refused(RestoreGate.BLOCKED_TEXT)
         locked = try {
@@ -2470,7 +2471,7 @@ fun runToolSafelyTyped(tool: Tool, ctx: Context,
         } catch (_: InterruptedException) {
             Thread.currentThread().interrupt()
             return ToolOutcome.Cancelled(
-                "已停止，「${t.name}」未执行")
+                "已停止，「${t.name}」没办成")
         }
         if (!locked) {
             waitedMs += 100

@@ -415,8 +415,8 @@ class PluginFileTool : Tool {
     override fun run(ctx: Context, text: String): ToolResult {
         // 意图校验：模型误调/问句不真导出（match 已排除问句）
         if (!match(text)) return ToolResult(false,
-            "没听清是不是要导出全部插件，未导出。" +
-                "要导出请说：导出全部插件到文件")
+            "没听清是不是要导出全部插件，没导出。" +
+                "是的话告诉我一声就导出")
         val plugins = CodePluginStore.parse(Store(ctx).codePluginsJson())
         return PluginFileIo.exportAllToDownloads(ctx, plugins)
     }

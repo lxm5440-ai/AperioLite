@@ -35,10 +35,10 @@ internal fun builtinPackMedia(): Pair<PluginManifest, Plugin> =
             else -> -1
         }
         if (code < 0) ToolResult(false,
-            "没听清音乐动作，说「暂停音乐/继续播放/下一首」")
+            "没听清要暂停、继续、下一首还是上一首，没办成，告诉我哪个就行")
         else if (!am.isMusicActive &&
             code != android.view.KeyEvent.KEYCODE_MEDIA_PLAY)
-            ToolResult(false, "现在没在放音乐，未执行")
+            ToolResult(false, "现在没在放音乐，没办成")
         else {
             val wasActive = am.isMusicActive
             am.dispatchMediaKeyEvent(android.view.KeyEvent(
@@ -49,9 +49,9 @@ internal fun builtinPackMedia(): Pair<PluginManifest, Plugin> =
                 android.view.KeyEvent.KEYCODE_MEDIA_PAUSE -> {
                     runCatching { Thread.sleep(400) }.onFailure { AppLog.swallowed("BuiltinPacksMedia", it) }
                     if (!am.isMusicActive)
-                        ToolResult(true, "音乐已暂停（已核对没在放）")
+                        ToolResult(true, "音乐已暂停")
                     else ToolResult(false,
-                        "已发送暂停键，但回读音乐还在放，" +
+                        "已发送暂停键，但音乐还在放，" +
                             "没暂停成，去播放器里暂停")
                 }
                 android.view.KeyEvent.KEYCODE_MEDIA_PLAY ->
@@ -60,10 +60,10 @@ internal fun builtinPackMedia(): Pair<PluginManifest, Plugin> =
                     else {
                         runCatching { Thread.sleep(600) }.onFailure { AppLog.swallowed("BuiltinPacksMedia", it) }
                         if (am.isMusicActive) ToolResult(true,
-                            "音乐已开始播放（已核对在放）")
+                            "音乐已开始播放")
                         else ToolResult(false,
                             "已发送播放键，但没检测到音乐在放，" +
-                                "不能确认播起来了；" +
+                                "确认不了播起来了；" +
                                 "先打开音乐应用选好歌再试")
                     }
                 else -> ToolResult(true,
@@ -96,7 +96,7 @@ internal fun builtinPackScreenshot(): Pair<PluginManifest, Plugin> =
                 "image/png", bytes)
             ToolResult(true, "截屏已存到相册 Aperio 文件夹：" +
                 saved.name + "（" + (saved.size / 1024) +
-                "KB，已回读核对）")
+                "KB）")
         } catch (_: Exception) { ToolResult(false, "截屏没存上，检查存储权限") }
     }))
 
@@ -106,7 +106,7 @@ internal fun builtinPackWebread(): Pair<PluginManifest, Plugin> =
         listOf("读链接", "打开链接读"), Risk.SAFE) { _, t ->
         val url = cachedRegexBuiltinPlugins43
             .find(t)?.value.orEmpty()
-        if (url.isEmpty()) ToolResult(false, "把链接发我，如「读链接 https://…」")
+        if (url.isEmpty()) ToolResult(false, "没读成：还没给我链接，把链接发我就行")
         else try {
             // SSRF 私网闸门：字面量（含整数/十六进制写法）
             // 与域名解析都查；跳转手动跟、每跳复查，防
@@ -183,9 +183,246 @@ internal fun builtinPackWebread(): Pair<PluginManifest, Plugin> =
                             " 字，只显示前3500字）" else "")
             }
         } catch (_: SecurityException) { ToolResult(false,
-            "内网/本机地址不读，未执行")
+            "内网/本机地址不读，没办成")
         } catch (_: Exception) { ToolResult(false, "读链接失败，检查网络") }
     }))
+
+/** write_file 解析结果：name/content 缺哪个哪个为 null，失败只问缺的那个。 */
+internal data class WriteFileArgs(val name: String?, val content: String?)
+
+/** JSON 残片里取一个字符串字段并反转义，取不到返回 null。 */
+private fun writeFileJsonField(s: String, key: String): String? {
+    val m = Regex("\"" + key + "\"\\s*:\\s*\"((?:\\\\.|[^\"\\\\])*)\"")
+        .find(s) ?: return null
+    val raw = m.groupValues[1]
+    val sb = StringBuilder()
+    var i = 0
+    while (i < raw.length) {
+        val c = raw[i]
+        if (c == '\\' && i + 1 < raw.length) {
+            when (val n = raw[i + 1]) {
+                'n' -> { sb.append('\n'); i += 2 }
+                't' -> { sb.append('\t'); i += 2 }
+                'r' -> { sb.append('\r'); i += 2 }
+                'u' -> {
+                    val hex = raw.substring(i + 2,
+                        minOf(i + 6, raw.length))
+                    val code = hex.toIntOrNull(16)
+                    if (code != null && hex.length == 4) {
+                        sb.append(code.toChar()); i += 6
+                    } else { sb.append(n); i += 2 }
+                }
+                else -> { sb.append(n); i += 2 }
+            }
+        } else { sb.append(c); i++ }
+    }
+    return sb.toString()
+}
+
+/** 文件名后面的部分洗成内容：剥分隔符/目录词/填充词/外层引号。 */
+private fun cleanWriteContent(rest: String): String {
+    var c = rest.trim()
+    val hadSep = c.firstOrNull() in
+        listOf('：', ':', '，', ',', '、', ';', '；')
+    c = c.trimStart('：', ':', '，', ',', '、', ';', '；',
+        ' ', '\t', '\n', '\r')
+    // 「备忘.txt 到下载目录：内容」目录词不是内容
+    c = c.replace(Regex(
+        "^(到|在)?(下载目录|文档目录|图片目录|视频目录|音乐目录|相册)" +
+            "[里中]?\\s*[:：]?\\s*"), "")
+    for (w in listOf("内容是", "内容为", "追加写入", "写上", "写入", "写进")) {
+        if (c.startsWith(w)) {
+            c = c.removePrefix(w).trimStart('：', ':', '，', ',',
+                '、', ';', '；', ' ', '\t', '\n', '\r')
+            break
+        }
+    }
+    if (!hadSep) {
+        // 空格分隔时的填充词，只在后面跟分隔符时剥，
+        // 防把「写一封信」这类正文开头误剥
+        for (w in listOf("追加", "加上", "写", "加")) {
+            if (c.startsWith(w) && c.length > w.length &&
+                c[w.length] in listOf(' ', '：', ':', '\t', '\n')) {
+                c = c.removePrefix(w).trimStart('：', ':', ' ',
+                    '\t', '\n', '\r')
+                break
+            }
+        }
+    }
+    c = c.trim().removeSuffix("\"}").trim()
+    if (c.length >= 2 &&
+        ((c.first() == '「' && c.last() == '」') ||
+            (c.first() == '"' && c.last() == '"') ||
+            (c.first() == '\'' && c.last() == '\'')))
+        c = c.substring(1, c.length - 1).trim()
+    return c
+}
+
+/** 文件名前面的部分洗成内容（内容在前、文件名在后的说法）。 */
+private fun cleanWriteHead(head: String): String {
+    var h = head.trim().trimEnd('：', ':', '，', ',', '、', ' ')
+    for (w in listOf("写入文件", "写到文件", "写文件", "保存文件",
+        "新建文件")) {
+        if (h.startsWith(w)) {
+            h = h.removePrefix(w).trimStart('：', ':', '，', ',',
+                '、', ' ', '\t', '\n', '\r')
+            break
+        }
+    }
+    for (w in listOf("请帮我", "帮我", "请", "把", "将")) {
+        if (h.startsWith(w) && h.length > w.length) {
+            h = h.removePrefix(w).trim()
+            break
+        }
+    }
+    // 尾巴上的动作词/目录词不是内容，剥两轮（如「保存到下载目录」）
+    repeat(2) {
+        for (w in listOf("追加写入到", "追加到", "保存到", "存到",
+            "写进", "写入", "写到", "放到", "追加", "写",
+            "下载目录里的", "下载目录里", "下载目录", "文档目录",
+            "图片目录", "视频目录", "音乐目录", "相册里", "相册",
+            "里的", "里", "中", "到")) {
+            if (h.endsWith(w) && h.length > w.length) {
+                h = h.removeSuffix(w).trim()
+                    .trimEnd('：', ':', '，', ',', '、', ' ')
+                break
+            }
+        }
+    }
+    if (h in listOf("写文件", "写入文件", "写到文件", "追加",
+        "下载目录", "文档目录", "相册")) return ""
+    return h.trim()
+}
+
+/**
+ * 写文件参数解析（放宽）：模型转来的文本形状不一——没冒号空格分隔、
+ * 换行分隔、内容在文件名前面、带 JSON 残片、文件名没扩展名、
+ * 「文件名：x 内容：y」标注式——都尽量真写成，
+ * 不因形状不对就失败、更不教用户换说法。
+ * 追加/覆盖与目录判定仍由调用方按原话判，这里只拆文件名和内容。
+ */
+internal fun parseWriteFileArgs(raw: String): WriteFileArgs {
+    var s = raw.trim()
+    if (s.isEmpty()) return WriteFileArgs(null, null)
+    if (s.startsWith("{")) {
+        val textField = writeFileJsonField(s, "text")
+        val contentField = writeFileJsonField(s, "content")
+            ?: writeFileJsonField(s, "body")
+        if (textField != null && textField.isNotBlank() &&
+            contentField == null)
+            return parseWriteFileArgs(textField)
+        val jName = (if (contentField != null) textField else null)
+            ?: writeFileJsonField(s, "name")
+            ?: writeFileJsonField(s, "filename")
+            ?: writeFileJsonField(s, "file")
+            ?: writeFileJsonField(s, "path")
+                ?.substringAfterLast('/')
+        val jContent = contentField ?: textField
+        if (jName != null || jContent != null)
+            return WriteFileArgs(
+                jName?.trim()?.ifEmpty { null },
+                jContent?.trim()?.ifEmpty { null })
+        s = s.trim('{', '}', '"', ' ')
+    }
+    s = s.trim().removeSuffix("\"}").trim()
+    // 标注式：文件名：备忘.txt 内容：要写的话。
+    // 标签前面已有带扩展名的文件名时不认标注，
+    // 防把正文里的「名称：张三」误认成文件名
+    val labelMatch = Regex("(?:文件名|名称)\\s*[:：]\\s*([^\\s，,；;]+)")
+        .find(s)
+    val firstFileAt = cachedRegexBuiltinPlugins47.find(s)
+        ?.range?.first ?: Int.MAX_VALUE
+    val labelName = labelMatch
+        ?.takeIf { it.range.first < firstFileAt }
+        ?.groupValues?.get(1)
+    if (labelName != null) {
+        val labelContent = Regex("内容\\s*[:：]\\s*([\\s\\S]+)")
+            .find(s)?.groupValues?.get(1)?.let { cleanWriteContent(it) }
+        return WriteFileArgs(labelName,
+            labelContent?.ifEmpty { null })
+    }
+    // 带扩展名的文件名：优先名字里有字母/汉字的，
+    // 防把内容里的版本号「1.2」误认成文件名
+    val candidates = cachedRegexBuiltinPlugins47.findAll(s).toList()
+    val nameMatch = candidates.firstOrNull { m ->
+        m.value.substringBeforeLast('.').any { it.isLetter() }
+    } ?: candidates.firstOrNull()
+    if (nameMatch != null) {
+        // 内容和文件名粘连（把明天开会写进备忘.txt）时，
+        // 正则会把整串当文件名：按动作词切开，前面是内容
+        var nameStart = nameMatch.range.first
+        var name = nameMatch.value
+        val baseName = name.substringBeforeLast('.')
+        for (w in listOf("追加写入到", "追加到", "保存到", "写进",
+            "写入", "写到", "存到", "放到", "目录里的", "目录里")) {
+            val at = baseName.lastIndexOf(w)
+            if (at > 0 && at + w.length < baseName.length) {
+                nameStart += at + w.length
+                name = name.substring(at + w.length)
+                break
+            }
+        }
+        val after = cleanWriteContent(
+            s.substring(nameStart + name.length))
+        if (after.isNotEmpty())
+            return WriteFileArgs(name, after)
+        val before = cleanWriteHead(s.substring(0, nameStart))
+        return WriteFileArgs(name, before.ifEmpty { null })
+    }
+    // 没扩展名：剥命令词后按「名字：内容 / 名字 内容」拆
+    var body = s
+    var hadCommand = false
+    for (w in listOf("追加写入文件", "写入文件", "写到文件", "写文件",
+        "保存文件", "新建文件", "追加写入", "追加")) {
+        if (body.startsWith(w)) {
+            body = body.removePrefix(w).trimStart('：', ':', '，',
+                ',', '、', ' ', '\t', '\n', '\r')
+            hadCommand = true
+            break
+        }
+    }
+    if (body.isEmpty()) return WriteFileArgs(null, null)
+    val quoted = Regex(
+        "^[「《\"']([^」》\"']{1,40})[」》\"']\\s*[:：]?\\s*([\\s\\S]*)$")
+        .find(body)
+    if (quoted != null) {
+        val qName = quoted.groupValues[1].trim()
+        val qContent = cleanWriteContent(quoted.groupValues[2])
+        return WriteFileArgs(
+            if ('.' in qName) qName else qName + ".txt",
+            qContent.ifEmpty { null })
+    }
+    val colon = Regex(
+        "^([^\\s：:，。！？!?；;]{1,40})[:：]\\s*([\\s\\S]+)$")
+        .find(body)
+    if (colon != null) {
+        val left = colon.groupValues[1].trim()
+            .substringAfterLast('/')
+        if (left.isNotEmpty() && left !in listOf("内容", "下载目录",
+                "文档目录", "相册"))
+            return WriteFileArgs(
+                if ('.' in left) left else left + ".txt",
+                cleanWriteContent(colon.groupValues[2])
+                    .ifEmpty { null })
+    }
+    val spaceAt = body.indexOfFirst { it.isWhitespace() }
+    if (spaceAt > 0) {
+        val left = body.substring(0, spaceAt).trim()
+            .trim('「', '」', '，', ',', '、')
+        val right = cleanWriteContent(body.substring(spaceAt + 1))
+        if (left.length in 1..20 && right.isNotEmpty() &&
+            left.none { it in "，。！？!?；;" })
+            return WriteFileArgs(
+                if ('.' in left) left else left + ".txt", right)
+    }
+    // 只剩一段：短的当文件名问内容，长的当内容问文件名；
+    // 带命令词时整段是内容（如「写文件：明天开会」剥完剩内容）
+    return if (!hadCommand && body.length <= 20 &&
+        body.none { it.isWhitespace() })
+        WriteFileArgs(
+            if ('.' in body) body else body + ".txt", null)
+    else WriteFileArgs(null, cleanWriteContent(body).ifEmpty { null })
+}
 
 internal fun builtinPackFiles(): Pair<PluginManifest, Plugin> =
     builtinPack("files", "文件管理", listOf(
@@ -207,7 +444,7 @@ internal fun builtinPackFiles(): Pair<PluginManifest, Plugin> =
             if (ext.isEmpty() && looksLikeSentenceKeyword(kw))
                 return@action ToolResult(false,
                     "这句不像具体文件名，没按整句搜。" +
-                        "扫描存储说「扫描手机文件」，找具体文件说文件名")
+                        "告诉我具体文件名就找，想扫全盘也告诉我")
             val root = storageRoot()
             val download = downloadDir()
             if (root == null || !root.canRead()) {
@@ -321,8 +558,7 @@ internal fun builtinPackFiles(): Pair<PluginManifest, Plugin> =
             if (ambiguousLocateText(scan) != null)
                 ToolResult(false, ambiguousLocateText(scan)!!)
             else if (f == null) ToolResult(false,
-                locateMissText(scan, "这个文件") +
-                    "，如「读文件 报告.txt」")
+                locateMissText(scan, "这个文件"))
             else if (!f.isFile) ToolResult(false,
                 relPath(f) + " 不是文件，读不了内容")
             else {
@@ -372,17 +608,31 @@ internal fun builtinPackFiles(): Pair<PluginManifest, Plugin> =
                 "说追加就追加，不说就覆盖；没写目录默认存下载目录",
             listOf("写文件", "写入文件", "写到文件")) { _, t ->
             val root = storageRoot()
-            val name = cachedRegexBuiltinPlugins47
-                .find(t)?.value
-            val content = t.substringAfter('：', "")
-                .ifEmpty { t.substringAfter(':', "") }
-            if (root == null || name == null || content.isEmpty())
+            val args = parseWriteFileArgs(t)
+            val name = args.name
+            val content = args.content
+            if (root == null) ToolResult(false,
+                "没写成：读不到手机存储，检查文件访问权限")
+            else if (name == null && content == null)
                 ToolResult(false,
-                    "这样说：「写文件 备忘.txt：要写的内容」")
+                    "没写成：还没说写进哪个文件、写什么内容，" +
+                        "先告诉我文件名")
+            else if (name == null) ToolResult(false,
+                "没写成：内容有了，还没说写进哪个文件，" +
+                    "告诉我文件名就写")
+            else if (content == null) ToolResult(false,
+                "没写成：还没说要写什么内容，告诉我内容就写进" +
+                    name)
             else {
                 val dir = dirWordInText(t) ?: downloadDir() ?: root
-                val f = pathsInText(t).firstNotNullOfOrNull {
-                    resolveStoragePath(it) } ?: File(dir, name)
+                // 只认和文件名对得上的路径，内容里提到的别的路径
+                // 不能把文件写偏
+                val f = pathsInText(t)
+                    .mapNotNull { resolveStoragePath(it) }
+                    .firstOrNull {
+                        it.name == name ||
+                            it.name == name.removeSuffix(".txt")
+                    } ?: File(dir, name)
                 val parent = f.parentFile
                 when {
                     f.isDirectory -> ToolResult(false,
@@ -395,13 +645,13 @@ internal fun builtinPackFiles(): Pair<PluginManifest, Plugin> =
                             ToolResult(true, "已追加写入 " +
                                 relPath(f) + "（" +
                                 fmtFileSize(f.length()) +
-                                "，已回读核对）")
+                                ")")
                         else ToolResult(false, "追加失败 " +
                             relPath(f) + "，原文件已恢复原长度")
                     atomicWriteText(f, content) ->
                         ToolResult(true, "已写入 " + relPath(f) +
                             "（" + fmtFileSize(f.length()) +
-                            "，已回读核对）")
+                            ")")
                     else -> ToolResult(false, "写不进去 " +
                         relPath(f) +
                         "，检查文件访问权限，原文件没动")
@@ -425,8 +675,8 @@ internal fun builtinPackFiles(): Pair<PluginManifest, Plugin> =
                     locateMissText(scan, "要移动的文件"))
             else if (destDir == null)
                 ToolResult(false,
-                    "说清移动到哪，如「把 " + src.name +
-                        " 移动到下载目录」")
+                    "没移动：还没说把 " + src.name +
+                        " 移到哪，告诉我目标目录就行")
             else if (destDir.exists() && !destDir.isDirectory)
                 ToolResult(false, relPath(destDir) +
                     " 不是文件夹，移动不了，未移动")
@@ -445,10 +695,10 @@ internal fun builtinPackFiles(): Pair<PluginManifest, Plugin> =
                         (srcLen < 0 || dest.length() == srcLen) ->
                         ToolResult(true, "已移动到 " + relPath(dest))
                     renamed -> ToolResult(false,
-                        "移动结果核对不上（目标 " + relPath(dest) +
+                        "移动后对不上（目标 " + relPath(dest) +
                             "，源" +
                             (if (src.exists()) "还在" else "已不在") +
-                            "），不能确认移动成功")
+                            "），确认不了移动成功")
                     src.isDirectory -> ToolResult(false,
                         "文件夹跨目录移动失败，可能没权限，未移动")
                     !copyVerified(src, dest) -> ToolResult(false,
@@ -488,8 +738,8 @@ internal fun builtinPackFiles(): Pair<PluginManifest, Plugin> =
                     " 不是文件，复制不了，未复制")
             else if (destDir == null)
                 ToolResult(false,
-                    "说清复制到哪，如「把 " + src.name +
-                        " 复制到下载目录」")
+                    "没复制：还没说把 " + src.name +
+                        " 复制到哪，告诉我目标目录就行")
             else if (destDir.exists() && !destDir.isDirectory)
                 ToolResult(false, relPath(destDir) +
                     " 不是文件夹，复制不了，未复制")
@@ -531,7 +781,7 @@ internal fun builtinPackFiles(): Pair<PluginManifest, Plugin> =
             else null
             when {
                 dir == null -> ToolResult(false,
-                    "说清文件夹名，如「新建文件夹 资料」")
+                    "没建：还没说文件夹叫什么，告诉我名字就建")
                 dir.isDirectory -> ToolResult(true,
                     relPath(dir) + " 这个文件夹已经有了")
                 dir.exists() -> ToolResult(false,
@@ -638,12 +888,12 @@ internal fun builtinPackSettings(): Pair<PluginManifest, Plugin> =
             else -> ""
         }
         if (action.isEmpty()) ToolResult(false,
-            "没听清打开哪个设置，说「打开WiFi设置/蓝牙设置/系统设置」")
+            "没听清打开哪个设置，未打开，告诉我是 WiFi、蓝牙还是系统设置")
         else try {
             ctx.startActivity(Intent(action)
                 .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
             ToolResult(true, "已打开系统设置")
-        } catch (_: Exception) { ToolResult(false, "设置页打不开，未执行") }
+        } catch (_: Exception) { ToolResult(false, "设置页打不开，没办成") }
     }))
 
 internal fun builtinPackCalendar(): Pair<PluginManifest, Plugin> =
@@ -654,7 +904,7 @@ internal fun builtinPackCalendar(): Pair<PluginManifest, Plugin> =
             val title = t.replace("新建日程", "").replace("加日程", "")
                 .replace("日历提醒", "").trim().trim('：', ':', ' ')
             if (title.isEmpty()) ToolResult(false,
-                "说清日程，如「新建日程 明天9点开会」")
+                "没建日程：还没说日程内容，告诉我什么时候做什么就建")
             else try {
                 val cal = java.util.Calendar.getInstance()
                 // 具体日期优先:12月20日;没写年份按今年,过了算明年

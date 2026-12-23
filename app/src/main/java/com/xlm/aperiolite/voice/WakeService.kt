@@ -104,7 +104,7 @@ class WakeService : Service() {
                 if (standbyHeldForCall) return@post
                 // 答完/听完的播报尾音、识别提示音别被待命当成说话再触发一轮
                 inst.triggerBlankUntil =
-                    maxOf(inst.triggerBlankUntil, System.currentTimeMillis() + 350L)
+                    maxOf(inst.triggerBlankUntil, System.currentTimeMillis() + 150L)
                 inst.keepMusicRoute()
                 inst.standbySuppressUntil = 0L
                 // 答完恢复待命：上一轮失败留下的停顿门控不许挡住
@@ -159,7 +159,7 @@ class WakeService : Service() {
                 inst.main.post {
                     inst.triggerBlankUntil =
                         maxOf(inst.triggerBlankUntil,
-                            System.currentTimeMillis() + 450L)
+                            System.currentTimeMillis() + 200L)
                     inst.keepMusicRoute()
                     inst.standbySuppressUntil = 0L
                     if (running && !inst.checking.get()) inst.startStandby()
@@ -203,7 +203,7 @@ class WakeService : Service() {
             inst.main.post {
                 if (inst.checking.get()) inst.finishCheck()
                 inst.triggerBlankUntil =
-                    maxOf(inst.triggerBlankUntil, System.currentTimeMillis() + 450L)
+                    maxOf(inst.triggerBlankUntil, System.currentTimeMillis() + 200L)
                 inst.keepMusicRoute()
                 inst.standbySuppressUntil = 0L
                 if (running && !standbyHeldForCall) inst.startStandby()
@@ -916,9 +916,8 @@ class WakeService : Service() {
                         // 两级听第一级：便宜能量/VAD 筛选先行，
                         // 静默帧连频带特征都不算、不喂模型；
                         // 有人声才开门进第二级离线 KWS 判定
-                        val gateThreshold = (maxOf(160.0,
-                            noiseFloor * 1.6).coerceAtMost(900.0)) *
-                            sensFactor
+                        val gateThreshold = WakeVad
+                            .gateThresholdFor(noiseFloor, sensLevel)
                         val gateFrame = WakeVad.analyze(buf, n, rate,
                             skipBandBelowRms = gateThreshold * 0.55)
                         noiseFloor = when {

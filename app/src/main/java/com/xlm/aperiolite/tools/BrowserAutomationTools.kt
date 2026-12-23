@@ -60,7 +60,7 @@ object BrowserAutomationTools {
     internal fun paymentRefusal(nameEn: String, text: String):
         ToolResult? =
         if (paymentConfirmNeeded(nameEn, text)) ToolResult(false,
-            "这一步碰到付款/支付/下单类操作，未执行，先确认。" +
+            "这一步碰到付款/支付/下单类操作，没办成，先确认。" +
                 "确认要做就带上「确认付款」再说一次，如" +
                 "「网页点击 付款（确认付款）」")
         else null
@@ -128,7 +128,7 @@ class BrowserOpenTool : Tool {
         BrowserAutomationTools.paymentRefusal(nameEn, text)?.let { return it }
         val url = urlOf(text)
         if (url.isEmpty())
-            return ToolResult(false, "没说清网址，如「在浏览器打开 example.com」")
+            return ToolResult(false, "没打开：还没说打开哪个网址，告诉我网址就行")
         val out = BrowserAutomation.execute(ctx, "open", url = url)
         return ToolResult(out.ok, out.text)
     }
@@ -197,7 +197,7 @@ class BrowserClickTool : Tool {
             ?.let { return it }
         val (t, sel) = targetOf(text)
         if (t.isEmpty() && sel.isEmpty())
-            return ToolResult(false, "没说清点哪个，如「网页点击 登录」")
+            return ToolResult(false, "没点：还没说点哪个，告诉我按钮或链接上的字就行")
         val out = BrowserAutomation.execute(ctx, "click",
             targetText = t, selector = sel)
         return ToolResult(out.ok, out.text)
@@ -264,7 +264,7 @@ class BrowserFillTool : Tool {
         val selector = parsed[1] as String
         val value = parsed[2] as String
         if (field.isEmpty() && selector.isEmpty())
-            return ToolResult(false, "没说清填哪个输入框，如「网页填写 账号：xxx」")
+            return ToolResult(false, "没填：还没说填哪个输入框，告诉我是哪个框就行")
         if (value.isEmpty())
             return ToolResult(false, "没说清填什么内容，未填写")
         val out = BrowserAutomation.execute(ctx, "fill",
@@ -346,7 +346,7 @@ class BrowserStepsTool : Tool {
             ?: return ToolResult(false,
                 "多步操作要给步骤清单，如 {\"steps\":[{\"action\":\"open\",\"url\":\"…\"}]}")
         val steps: JSONArray = p.optJSONArray("steps")
-            ?: return ToolResult(false, "没给 steps 步骤清单，未执行")
+            ?: return ToolResult(false, "没给 steps 步骤清单，没办成")
         val out = BrowserAutomation.executeSteps(ctx, steps)
         return ToolResult(out.ok, out.text)
     }

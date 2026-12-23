@@ -991,7 +991,7 @@ object ZeroActionGuard {
             "[^。！？\\n]{0,24}(处理|删除|打开|发送|设置|清理|生成|下载|安装|办|弄)")
     private val honestBlock = listOf(
         "办不了", "不能", "无法", "没权限", "没有权限", "需要你",
-        "未执行", "没有真正", "纯聊天模型", "切换支持工具")
+        "未执行", "没办成", "我先不乱动", "没有真正", "纯聊天模型", "切换支持工具")
 
     fun isWriteTask(userText: String): Boolean {
         val u = userText.trim()
@@ -1254,7 +1254,7 @@ object ContextualDelete {
         if (!FakeToolCallGuard.hasDirectLabel(prev) &&
             !prev.startsWith("【直达执行")) return prev
         val body = FakeToolCallGuard.stripDirectLabels(prev).trim()
-        val failed = listOf("失败", "未执行", "没删", "未删除",
+        val failed = listOf("失败", "未执行", "没办成", "没删", "未删除",
             "无法", "不能", "报错", "没找到", "不存在", "已停止",
             "已取消", "没有返回结果").any { it in body}
         val succeeded = FakeToolCallGuard

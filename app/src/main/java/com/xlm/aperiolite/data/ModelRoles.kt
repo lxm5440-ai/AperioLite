@@ -339,9 +339,21 @@ object ModelRoles {
         if (c.visionState == ModelCapabilities.YES) return true
         if (c.visionState == ModelCapabilities.NO) return false
         val m = c.model.trim().lowercase()
-        return listOf("glm-4v", "glm-4.6v", "vision", "-vl", "vl-",
-            "gpt-4o", "gpt-5", "claude", "gemini", "qwen2.5-vl",
-            "qwen-vl", "doubao-seed", "llama-4", "pixtral",
-            "minicpm-v").any { it in m }
+        // 名字形状扩围（2026-12-23 真机：配了多模态也认
+        // 不出、报没有能看图的配置）：glm 各代 v 版
+        // （glm-4v/4.5v/4.6v…）、qwen 各代 vl、国产 vl/
+        // vision 家族都认；实测判✕上面已先拦，不误选
+        if (Regex("glm-\\d+(\\.\\d+)?v").containsMatchIn(m))
+            return true
+        if (Regex("qwen[\\d.]*-?vl").containsMatchIn(m))
+            return true
+        return listOf("vision", "-vl", "vl-", "vl_", "_vl",
+            "gpt-4o", "gpt-5", "claude", "gemini",
+            "doubao-seed", "llama-4", "pixtral", "minicpm-v",
+            "minicpm-o", "internvl", "deepseek-vl", "mimo-vl",
+            "step-1v", "step-1o", "yi-vision", "ernie-vl",
+            "hunyuan-vision", "spark-vision", "kimi-vl",
+            "moonshot-v1-8k-vision", "multimodal", "omni")
+            .any { it in m }
     }
 }

@@ -103,10 +103,10 @@ class OfflineWakeTest {
 
     @Test
     fun overlappingKeywordsUseOfficialTrailingBlanks() {
-        // 「小欧」是长形前缀，三词互相重叠：词后空白取 5
+        // 「小欧」是长形前缀，三词互相重叠：词后空白取 3
         // 折中（官方建议加大如 8，真机嫌慢；单字阈值更高
         // +指令剥前缀兜底），别改回 2 抢先触发
-        assertTrue(OfflineWake.NUM_TRAILING_BLANKS == 5)
+        assertTrue(OfflineWake.NUM_TRAILING_BLANKS == 3)
     }
 
     @Test
@@ -213,5 +213,24 @@ class OfflineWakeTest {
                 .joinToString("") { "%02x".format(it) }
             assertTrue("$name sha mismatch: $actual", actual == sha)
         }
+    }
+
+    @Test
+    fun gateThresholdCapsSoNormalSpeechGetsIn() {
+        // 底噪学到顶（电视/音乐）门限也封顶，正常说话
+        // rms 约 300 不被挡在离线模型外
+        assertTrue(WakeVad.gateThresholdFor(500.0, 1) <= 420.0)
+        assertTrue(WakeVad.gateThresholdFor(500.0, 1) * 0.55 < 300.0)
+        assertTrue(WakeVad.gateThresholdFor(40.0, 1) >= 140.0)
+        assertTrue(WakeVad.gateThresholdFor(200.0, 2) <
+            WakeVad.gateThresholdFor(200.0, 1))
+        // 概率被零分线压成 0、持续够响 5 帧也 fail-open
+        val g = WakeVad.Gate()
+        var decision = WakeVad.Gate.Decision.SKIP
+        for (i in 0 until 5) {
+            decision = g.feed(0.0, 380.0, i * 20L,
+                sensitivity = 1, gateThreshold = 420.0)
+        }
+        assertTrue(decision == WakeVad.Gate.Decision.OPEN_FLUSH)
     }
 }

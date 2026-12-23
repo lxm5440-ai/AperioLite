@@ -300,6 +300,13 @@ object ImageEditLogic {
             return true
         if (remove && listOf("抖音界面", "截图边框", "截图界面",
                 "视频界面").any { it in s }) return true
+        // 白边/黑边/边框/状态栏这类本身就是图片说法，
+        // 没附图上下文也认（「去掉白边」不该先被看图模型
+        // 挡下；工具层没附图会用最近一张并明说）
+        if (remove && listOf("白边", "黑边", "边框", "状态栏",
+                "导航栏", "操作栏", "按钮栏").any { it in s })
+            return true
+        if (listOf("去白边", "去黑边").any { it in s }) return true
         if (listOf("只留中间", "只留画面", "只留视频",
                 "只保留中间", "只保留画面", "只留这一块",
                 "只要中间", "只要画面").any { it in s }) return true
@@ -473,6 +480,80 @@ object ImageEditLogic {
             (width * 0.30).toInt(), (height * 0.36).toInt(),
             (width * 0.70).toInt(), (height * 0.64).toInt(),
             "中间贴纸区", false)
+}
+
+/**
+ * 去白边/黑边真检测（2026-12-23 真机「去掉白边」翻车补）：
+ * 从四边向内扫近纯白/近纯黑的整行整列，裁到内容边为止；
+ * 检测不到就明说没检测到、未处理，绝不套截图预设比例
+ * 乱裁主体。纯像素逻辑可单测。
+ */
+object BorderTrimLogic {
+    /** 是不是只去边框（不带界面/贴纸/水印等组合活）。 */
+    fun borderKind(text: String): String? = when {
+        "白边" in text -> "白边"
+        "黑边" in text -> "黑边"
+        else -> null
+    }
+
+    fun isBorderOnly(text: String): Boolean =
+        borderKind(text) != null &&
+            listOf("界面", "多余", "贴纸", "水印", "状态栏",
+                "导航栏", "操作栏", "%", "％", "像素")
+                .none { it in text }
+
+    private fun isBorderPixel(p: Int, white: Boolean): Boolean {
+        val r = (p shr 16) and 0xFF
+        val g = (p shr 8) and 0xFF
+        val b = p and 0xFF
+        return if (white) r >= 242 && g >= 242 && b >= 242
+        else r <= 14 && g <= 14 && b <= 14
+    }
+
+    /**
+     * 检测保留区；四边都没边框返回 null。每边最多裁
+     * 40%，整行/整列边框像素占比 ≥98% 才算边框行
+     * （容一点压缩噪点/小字），内容行立刻停。
+     */
+    fun detect(pixels: IntArray, width: Int, height: Int,
+               white: Boolean): ImageEditLogic.CropPlan? {
+        val w = width; val h = height
+        if (w < 16 || h < 16 || pixels.size < w * h) return null
+        fun rowBorder(y: Int): Boolean {
+            var n = 0
+            for (x in 0 until w)
+                if (isBorderPixel(pixels[y * w + x], white)) n++
+            return n >= w * 0.98
+        }
+        fun colBorder(x: Int, top: Int, bottom: Int): Boolean {
+            var n = 0
+            for (y in top until bottom)
+                if (isBorderPixel(pixels[y * w + x], white)) n++
+            return bottom > top && n >= (bottom - top) * 0.98
+        }
+        var top = 0
+        while (top < h * 0.4 && rowBorder(top)) top++
+        var bottom = h
+        while (bottom > h * 0.6 && bottom > top &&
+            rowBorder(bottom - 1)) bottom--
+        var left = 0
+        while (left < w * 0.4 && colBorder(left, top, bottom))
+            left++
+        var right = w
+        while (right > w * 0.6 && right > left &&
+            colBorder(right - 1, top, bottom)) right--
+        if (top == 0 && bottom == h && left == 0 && right == w)
+            return null
+        if (right - left < 8 || bottom - top < 8) return null
+        val kind = if (white) "白边" else "黑边"
+        val parts = mutableListOf<String>()
+        if (top > 0) parts += "上边" + kind + top + "像素"
+        if (bottom < h) parts += "下边" + kind + (h - bottom) + "像素"
+        if (left > 0) parts += "左边" + kind + left + "像素"
+        if (right < w) parts += "右边" + kind + (w - right) + "像素"
+        return ImageEditLogic.CropPlan(left, top, right, bottom,
+            parts, false)
+    }
 }
 
 /**
@@ -1505,12 +1586,23 @@ private class ImageCropTool : Tool {
             if (w < 16 || h < 16)
                 return ToolResult(false,
                     "图片太小（" + w + "×" + h + "），没法裁剪，未处理")
-            val plan = ImageEditLogic.parsePlan(text, w, h)
+            var plan = ImageEditLogic.parsePlan(text, w, h)
+            // 只去白边/黑边：真检测边框厚度裁，不套截图
+            // 预设；检测不到明说未处理，不乱裁主体
+            if (BorderTrimLogic.isBorderOnly(text)) {
+                val kind = BorderTrimLogic.borderKind(text)!!
+                val detected = BorderTrimLogic.detect(
+                    pixelsOfBitmap(bmp), w, h, kind == "白边")
+                    ?: return ToolResult(false,
+                        "这张图没检测到明显" + kind +
+                            "，未处理，原图没动")
+                plan = ImageEditLogic.Plan(detected, false, false)
+            }
             if (plan.crop == null && !plan.sticker &&
                 !plan.watermark)
                 return ToolResult(false,
-                    "没说清裁哪边，未处理。可以说裁上边/下边/" +
-                        "四边多少，或去除多余的部分只留画面")
+                    "还没听清要裁掉哪部分，未处理。" +
+                        "是裁边、去界面，还是只留中间画面？")
             // 记录本次计划（供「按刚才那样」复用）+ 原图暂存草稿
             val steps = mutableListOf<EditStep>()
             plan.crop?.let { c ->

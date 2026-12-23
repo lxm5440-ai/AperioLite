@@ -527,10 +527,9 @@ internal fun parseMcpStdioAdd(text: String): McpStdioAddDraft {
     val t = text.trim()
     val marker = MCP_CMD_MARKER.find(t)
         ?: return McpStdioAddDraft(null,
-            "没找到「命令：」，未添加。格式：「添加本地MCP 名字 " +
-                "命令：完整启动命令」，如「添加本地MCP 文件服务 " +
-                "命令：sh /sdcard/Download/mcp-server.sh」。" +
-                "命令只能由你明确给出，我不会自己编")
+            "没添加：还缺你明确给出的启动命令。" +
+                "把完整启动命令发我，我再添加；" +
+                "命令只能由你给出，我不会自己编")
     var command = t.substring(marker.range.last + 1).trim()
     // 命令整体被「」或引号包住时剥掉一层
     if (command.length >= 2 &&
@@ -559,10 +558,9 @@ internal fun parseMcpStdioAdd(text: String): McpStdioAddDraft {
             "termux" -> return McpStdioAddDraft(null,
                 "Termux 的外部命令接口不回传输出，没法做 stdio " +
                     "双向通信，未添加。要用 Termux 里的程序，" +
-                    "走根通道直接启动它，如「添加本地MCP 名字 通道：根 " +
-                    "命令：LD_LIBRARY_PATH=/data/data/com.termux/" +
-                    "files/usr/lib /data/data/com.termux/files/usr/" +
-                    "bin/python3 -u /sdcard/Download/server.py」")
+                    "改走根通道、把完整启动命令发我（带上 " +
+                    "LD_LIBRARY_PATH=/data/data/com.termux/files/usr/lib " +
+                    "前缀），我再添加")
             else -> return McpStdioAddDraft(null,
                 "不认识通道「" + m.groupValues[1] +
                     "」，未添加。通道只能是：自动/根/Shizuku/本机")
@@ -596,8 +594,7 @@ internal fun parseMcpStdioAdd(text: String): McpStdioAddDraft {
         .split(cachedRegexMcpStdio1).firstOrNull().orEmpty()
     if (name.isBlank())
         return McpStdioAddDraft(null,
-            "没说清给这个本地MCP起什么名字，未添加。" +
-                "格式：「添加本地MCP 名字 命令：…」")
+            "没添加：还没说给这个本地MCP起什么名字，告诉我名字就行")
     if (name.length > 40)
         return McpStdioAddDraft(null, "名字太长（上限 40 字），未添加")
     return McpStdioAddDraft(
@@ -653,9 +650,9 @@ internal fun parseMcpStdioCall(
         .trim('「', '」', '：', ':')
     if (toolName.isBlank())
         return McpStdioCallDraft("", emptyMap(), timeoutSec,
-            "没说清调用哪个工具。先说「本地MCP工具 " + serverName +
-                "」看清单，再说「调用本地MCP " + serverName +
-                " 工具名 {参数}」")
+            "没调用：还没说调用「" + serverName +
+                "」的哪个工具，告诉我工具名就行；" +
+                "不记得有哪些，我先列清单给你看")
     if (toolName.length > 80 || toolName.any { it.isWhitespace() })
         return McpStdioCallDraft("", emptyMap(), timeoutSec,
             "工具名不对，未调用")
@@ -664,8 +661,8 @@ internal fun parseMcpStdioCall(
         val tail = toolPart.trim().substringAfter(toolName).trim()
         if (tail.isNotBlank())
             return McpStdioCallDraft(toolName, emptyMap(), timeoutSec,
-                "参数要写成 JSON，如「调用本地MCP " + serverName + " " +
-                    toolName + " {\\\"参数\\\":\\\"值\\\"}」，未调用")
+                "参数没看懂，未调用：参数得是 JSON 对象，"
+                    + "把「" + toolName + "」的参数按 JSON 发我就行")
         return McpStdioCallDraft(toolName, emptyMap(), timeoutSec, null)
     }
     val jsonText = rest.substring(brace).trim()
@@ -977,7 +974,7 @@ internal class McpStdioSession(
                 throw McpStdioException(
                     "MCP服务「" + server.name + "」" +
                         (timeoutMs / 1000) + " 秒没回 " + method +
-                        "，已发取消并停掉服务进程，结果未知，未确认办成" +
+                        "，已发取消并停掉服务进程，结果未知，没确认办成" +
                         stderrNote() +
                         if (invalidLines > 0)
                             "。期间收到 " + invalidLines +

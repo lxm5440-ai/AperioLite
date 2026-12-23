@@ -55,7 +55,7 @@ object GoalModeRunner {
                         out: GoalMode.Outcome): ToolResult {
         val st = out.state
         if (st != null && !save(ctx, st))
-            return ToolResult(false, "目标状态保存失败，未改动")
+            return ToolResult(false, "目标状态保存失败，没改")
         return ToolResult(out.ok, out.message)
     }
 
@@ -107,7 +107,7 @@ object GoalModeRunner {
                 val n = cachedRegexGoalModeRunner1.find(text)
                     ?.groupValues?.get(1)?.toIntOrNull()
                 if (n == null) ToolResult(false,
-                    "没说清加到几轮。例：「目标加轮到50轮」")
+                    "没加轮：还没说加到几轮，告诉我轮数就行")
                 else persist(ctx, GoalMode.extendRounds(state, n, now))
             }
             GoalMode.Cmd.RECORD -> {
@@ -133,9 +133,8 @@ object GoalModeRunner {
                     "目标已清除（轮数/部分/检查记录一并删掉）")
                 else ToolResult(false, "目标清除保存失败")
             else -> ToolResult(false,
-                "没看懂要对目标做什么，未改动。例：「设定目标 …」" +
-                    "「查看目标」「本轮改动：…」「检查目标」" +
-                    "「暂停目标」「恢复目标」「停掉目标」「清除目标」")
+                "没看懂要对目标做什么，没改。告诉我是设定、查看、" +
+                    "记录本轮、检查、暂停、恢复还是清除就行")
         }
     }
 
@@ -164,7 +163,7 @@ object GoalModeRunner {
                     now)
                 persist(ctx, out)
                 return ToolResult(false, out.message +
-                    "。未确认完成")
+                    "。没确认完成")
             }
             val r = TerminalEngine.run(ctx, cmd,
                 ctx.filesDir ?: File("/"), 60)
@@ -190,16 +189,16 @@ object GoalModeRunner {
                     "检查时额度耗尽：" + msg.take(120), now)
                 persist(ctx, out)
                 return ToolResult(false, out.message +
-                    "。这次检查没做成，未确认完成")
+                    "。这次检查没做成，没确认完成")
             }
             return ToolResult(false,
                 "检查没做成（" + msg.take(160) +
-                    "），未确认完成，状态没改")
+                    "），没确认完成，状态没改")
         }
         val verdict = GoalMode.parseCheckerReply(reply)
             ?: return ToolResult(false,
                 "检查模型没按格式回（拆部分/证据缺失），" +
-                    "检查作废，未确认完成")
+                    "检查作废，没确认完成")
         val out = GoalMode.applyCheck(state, verdict.copy(
             commandPassed = commandPassed,
             commandNote = commandNote), System.currentTimeMillis())

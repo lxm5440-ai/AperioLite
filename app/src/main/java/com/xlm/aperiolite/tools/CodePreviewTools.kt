@@ -14,26 +14,189 @@ private val cachedRegexCodePreviewTools2 by lazy { Regex("(跑|运行|预览|演
 private val cachedRegexCodePreviewTools3 by lazy { Regex("(写|做|来|整|生成)(一)?(个|段|张)?") }
 private val cachedRegexCodePreviewTools4 by lazy { Regex("\"(content|text|body)\"\\s*:\\s*\"\\s*\"") }
 private val cachedRegexCodePreviewTools5 by lazy { Regex("\\s+") }
+// 内部过程行（2026-12-23 真机整屏上屏后补全）：只认
+// 过程记录的形状——带（英文名）/时刻/计数/参数回显，
+// 不按内容删结果（屏幕元素列表、普通失败说明、代码块
+// 都不是过程形状，见 stripInternalProcess 的围栏保护）。
+// 旧的过宽模式（调用模型.*／选工具模型.*／收到你的话.*）
+// 已收窄：正文渲染也过这层，讲原理的正常回复不能误删。
+private const val DUR_PATTERN =
+    "[\\d.]+\\s*(?:毫秒|秒|分(?:\\d{1,2}秒)?|分钟)"
 private val cachedRegexCodePreviewTools6 by lazy { Regex("^过程共\\s*\\d+\\s*步.*") }
-private val cachedRegexCodePreviewTools7 by lazy { Regex("^工具进度\\s*\\d+/\\d+.*") }
+private val cachedRegexCodePreviewTools7 by lazy { Regex("^工具进度\\s*\\d+\\s*/\\s*\\d+.*") }
 private val cachedRegexCodePreviewTools8 by lazy { Regex("^工具执行完[:：].*") }
 private val cachedRegexCodePreviewTools9 by lazy { Regex("^工具跑完[:：].*") }
-private val cachedRegexCodePreviewTools10 by lazy { Regex("^正在调用工具.*") }
-private val cachedRegexCodePreviewTools11 by lazy { Regex("^准备调用\\s*\\d+\\s*个工具.*") }
+private val cachedRegexCodePreviewTools10 by lazy {
+    Regex("^正在调用工具(?:「[^」]+」.*|…|\\.\\.\\.|[（(].*)?$") }
+private val cachedRegexCodePreviewTools11 by lazy {
+    Regex("^准备(?:逐个)?调用\\s*\\d+\\s*个工具.*") }
 private val cachedRegexCodePreviewTools12 by lazy { Regex("^模型决定调用\\s*\\d+\\s*个工具.*") }
-private val cachedRegexCodePreviewTools13 by lazy { Regex("^选工具模型.*") }
+private val cachedRegexCodePreviewTools13 by lazy {
+    Regex("^选工具模型(?:判断[:：].*|没连上[:：].*|" +
+        "选中\\s*\\d+\\s*个工具.*)$") }
 private val cachedRegexCodePreviewTools14 by lazy { Regex("^自动工具路由[:：].*") }
-private val cachedRegexCodePreviewTools15 by lazy { Regex("^调用模型.*") }
-private val cachedRegexCodePreviewTools16 by lazy { Regex("^调用聊天模型.*") }
-private val cachedRegexCodePreviewTools17 by lazy { Regex("^收到你的话.*") }
-private val cachedRegexCodePreviewTools18 by lazy { Regex("^这步已\\s*[\\d.]+\\s*秒.*") }
-private val cachedRegexCodePreviewTools19 by lazy { Regex("^下一步[:：]继续第\\s*\\d+/\\d+.*") }
-private val cachedRegexCodePreviewTools20 by lazy { Regex("^耗时\\s*[\\d.]+\\s*秒$") }
-private val cachedRegexCodePreviewTools21 by lazy { Regex("^[✓✕✗●■]\\s*\\d+\\.\\s*\\d{2}:\\d{2}:\\d{2}.*") }
+private val cachedRegexCodePreviewTools15 by lazy {
+    Regex("^调用模型(?:（[^）]*）.*|生成回复.*|汇总.*|" +
+        "分析.*|合并.*|直接分析.*|重新生成.*|看图回复.*|" +
+        "…|\\.\\.\\.)?$") }
+private val cachedRegexCodePreviewTools16 by lazy {
+    Regex("^调用聊天模型(?:（[^）]*）.*|汇总.*|生成回复.*)?$") }
+private val cachedRegexCodePreviewTools17 by lazy {
+    Regex("^收到你的话[（(](?:语音|打字)[）)].*") }
+private val cachedRegexCodePreviewTools18 by lazy {
+    Regex("^这(?:一)?步(?:已|耗时|用时)\\s*[:：]?\\s*" +
+        DUR_PATTERN + ".*") }
+private val cachedRegexCodePreviewTools19 by lazy {
+    Regex("^下一步[:：](?:继续第\\s*\\d+/\\d+\\s*个工具.*|" +
+        "工具跑完，汇总.*|这个工具跑完.*|生成完显示.*|" +
+        "判断直接办.*|执行选中的工具.*|你确认后继续.*|" +
+        "继续处理，完成后.*)$") }
+private val cachedRegexCodePreviewTools20 by lazy {
+    Regex("^[（(]?(?:总)?(?:耗时|用时|已用时|这步耗时|" +
+        "本步耗时)\\s*[:：]?\\s*(?:约\\s*)?" + DUR_PATTERN +
+        "\\s*[）)]?[。.]?$") }
+private val cachedRegexCodePreviewTools21 by lazy {
+    Regex("^[✓✕✗●■○]\\s*(?:\\d+\\.\\s*)?" +
+        "\\d{1,2}:\\d{2}(?::\\d{2})?(?:\\s.*)?$") }
 private val cachedRegexCodePreviewTools22 by lazy { Regex("^（\\d+/\\d+）正在.*") }
 private val cachedRegexCodePreviewTools23 by lazy { Regex("^\\(\\d+/\\d+\\)\\s*正在.*") }
-private val cachedRegexCodePreviewTools24 by lazy { Regex("^系统计数[:：].*") }
+private val cachedRegexCodePreviewTools24 by lazy {
+    Regex("^[（(]?系统计数[:：].*") }
 private val cachedRegexCodePreviewTools25 by lazy { Regex("\n{3,}") }
+// 工具完成/失败步：带（英文名）才算过程行；不带英文名
+// 的「x」失败：原因 是结果说明，保留（失败原因主体）
+private val cachedRegexCodePreviewTools26 by lazy {
+    Regex("^工具「[^」]+」[（(][A-Za-z][A-Za-z0-9_]*[）)]" +
+        "(?:完成|失败|执行完成|执行失败|报错|未执行|" +
+        "已停止)?(?:[:：，].*)?$") }
+private val cachedRegexCodePreviewTools27 by lazy {
+    Regex("^工具「[^」]+」执行(?:完成|失败)[。.]?$") }
+private val cachedRegexCodePreviewTools28 by lazy {
+    Regex("^(?:直达)?调用工具「[^」]+」" +
+        "(?:[（(][A-Za-z][A-Za-z0-9_]*[）)].*|[:：].*|，.*)?$") }
+private val cachedRegexCodePreviewTools29 by lazy {
+    Regex("^调用「[^」]+」[（(][A-Za-z][A-Za-z0-9_]*[）)].*$") }
+private val cachedRegexCodePreviewTools30 by lazy {
+    Regex("^直达命中(?:[:：].*|" +
+        "(?:禁止工具|工具)?「[^」]+」.*)$") }
+// （i/n）非「正在」开头：带（英文名），参数：回显才算
+private val cachedRegexCodePreviewTools31 by lazy {
+    Regex("^[（(]\\d+\\s*/\\s*\\d+[）)]\\s*(?:正在.*|" +
+        ".*[（(][A-Za-z][A-Za-z0-9_]*[）)]，参数[:：].*)$") }
+// 动作（英文名），参数：…（单工具步/队列步的回显形状）
+private val cachedRegexCodePreviewTools32 by lazy {
+    Regex("^[^，。；：]{1,24}[（(][A-Za-z][A-Za-z0-9_]*[）)]" +
+        "，参数[:：].*$") }
+private val cachedRegexCodePreviewTools33 by lazy {
+    Regex("^进行中\\s*(?:[·|：:]|（)?\\s*(?:已|已用时)\\s*" +
+        DUR_PATTERN + "\\s*[）)]?[。.]?$") }
+private val cachedRegexCodePreviewTools34 by lazy {
+    Regex("^等你确认(?:[…。]|[:：][^，。？?！!；;]{1,40})?$") }
+private val cachedRegexCodePreviewTools35 by lazy {
+    Regex("^(?:付款需确认|是看过外部内容后要发送/删除)，" +
+        "等你确认.*$") }
+private val cachedRegexCodePreviewTools36 by lazy {
+    Regex("^(?:正在汇总(?:工具结果|结果)?.*|" +
+        "汇总(?:工具结果|结果)(?:组织回复|生成回复|" +
+        "交给下一步|中)?(?:…|\\.\\.\\.|。)?|" +
+        "正在生成回复.*|生成回复(?:…|\\.\\.\\.)|" +
+        "模型第一个字到了.*|正在想(?:…|\\.\\.\\.|。)?|" +
+        "正在自动选工具.*)$") }
+private val cachedRegexCodePreviewTools37 by lazy {
+    Regex("^(?:短句闲聊跳过选工具模型.*|" +
+        "跳过选工具模型(?:（不问.*|，直接.*|[:：].*))$") }
+private val cachedRegexCodePreviewTools38 by lazy {
+    Regex("^参数有问题，(?:精准重试一次|" +
+        "精准重试选工具一次)[:：].*$") }
+private val cachedRegexCodePreviewTools39 by lazy {
+    Regex("^(?:分析第\\s*\\d+\\s*/\\s*\\d+\\s*段.*|" +
+        "第\\s*\\d+\\s*/\\s*\\d+\\s*段分析完成[。.]?|" +
+        "调用[^\\s，。]{0,20}模型(?:（[^）]*）)?" +
+        "(?:汇总|生成回复|分析|合并|重新生成|直接分析).*)$") }
+private val cachedRegexCodePreviewTools40 by lazy {
+    Regex("^(?:追问承接本地答[:：].*|问能力本地总览|" +
+        "执行中收到补充，合并处理[:：].*|" +
+        "重试上一条（原文不重复追加.*|" +
+        "日常聊天自动选快[:：].*|你确认了，继续执行|" +
+        "你取消了|已停止，(?:剩余工具未执行|工具结果寄存|" +
+        "工具「[^」]+」结果如上)|" +
+        "工具执行中收到补充，合并处理|" +
+        "…?过程太长，后面的步骤省略（已记\\s*\\d+\\s*步）)" +
+        "[。.]?$") }
+private val cachedRegexCodePreviewTools41 by lazy {
+    Regex("^[●✓✕✗■]?\\s*第\\s*\\d+\\s*步\\s*[·|]\\s*.*" +
+        "已用时\\s*" + DUR_PATTERN + ".*$") }
+private val cachedRegexCodePreviewTools42 by lazy {
+    Regex("^(?:[✓✗✕]\\s*「[^」]+」(?:完成|失败)" +
+        "[（(]\\d+/\\d+[）)](?:，接着下一个)?|" +
+        "[✗✕]\\s*「[^」]+」失败，接着下一个)[。.]?$") }
+private val cachedRegexCodePreviewTools43 by lazy {
+    Regex("^(?:工具执行(?:完成|完)(?:，有失败，看结果)?|" +
+        "工具跑完|调用工具(?:…|\\.\\.\\.)|展开\\s*›|" +
+        "收起\\s*⌄)[。.]?$") }
+private val cachedRegexCodePreviewTools44 by lazy {
+    Regex("^模型决定调用(?:[:：「].*|\\s*「[^」]+」.*)$") }
+// 编号+时刻的步骤头（无图标）：整行只有编号时刻，
+// 或后面跟的是过程话；行程表「1. 08:15:47 出发」不删
+private val cachedRegexCodePreviewTools45 by lazy {
+    Regex("^\\d+\\.\\s*\\d{1,2}:\\d{2}:\\d{2}" +
+        "(?:\\s+(?:正在|工具|调用|直达|等你确认|进行中|" +
+        "耗时|过程|模型|选工具|自动工具|收到你的话|" +
+        "汇总).*)?$") }
+// 当前步卡片：正在动作 · 0.1秒
+private val cachedRegexCodePreviewTools46 by lazy {
+    Regex("^正在[^\\n]{0,40}\\s*[·|]\\s*" + DUR_PATTERN + "$") }
+// 行内系统计数括注：只删括注，保留同行结果
+private val cachedRegexCodePreviewTools47 by lazy {
+    Regex("\\s*[（(]系统计数[:：][^）)]*[）)]") }
+// 匹配前剥的装饰：列表符/引用/时钟摘要头/过程标签/加粗
+private val cachedRegexCodePreviewTools48 by lazy {
+    Regex("^(?:>\\s*|[-*+]\\s+|•\\s*)+") }
+private val cachedRegexCodePreviewTools49 by lazy {
+    Regex("^🕐\\s*\\d{1,2}:\\d{2}(?::\\d{2})?\\s*[·|]\\s*") }
+private val cachedRegexCodePreviewTools50 by lazy {
+    Regex("^【(?:内部)?过程】\\s*") }
+private val cachedRegexCodePreviewTools51 by lazy {
+    Regex("^参数[:：].*$") }
+// 内部判断话术永不上屏（兜底）：疑问/否定判定是路由
+// 内部结论，不是答复；带「x」未执行：包装/队列编号/
+// 直达失败标签的同类一并剥。真失败原因（「x」未执行：
+// 内容是空的）不是判定话术，保留主体
+private const val JUDGE_PATTERN =
+    "(?:这句是在问(?:能不能|是不是|能否|是否)" +
+        "(?:/(?:能不能|是不是|能否|是否))?|" +
+        "你说了不要(?:/别做这件事|，别做这件事)?|" +
+        "用户说了不要(?:/别做这件事)?|" +
+        "(?:判断|判定)为(?:疑问句|否定句|疑问|否定)|" +
+        "这是(?:疑问句|否定句))"
+private const val JUDGE_PREFIX_PATTERN =
+    "^(?:\\d+\\.\\s*)?(?:【直达执行失败·[^】]+】\\s*)?" +
+        "(?:「[^」]+」失败[:：]\\s*)?" +
+        "(?:「[^」]+」未执行[:：]\\s*|未执行[:：]\\s*)?"
+private val cachedRegexCodePreviewTools52 by lazy {
+    Regex(JUDGE_PREFIX_PATTERN + JUDGE_PATTERN +
+        "[，,、]?\\s*未执行[。.]?$") }
+// 无「未执行」尾巴的原句判定行（整句就是判定话术）
+private val cachedRegexCodePreviewTools53 by lazy {
+    Regex(JUDGE_PREFIX_PATTERN +
+        "(?:这句是在问(?:能不能/是不是|是不是/能不能)|" +
+        "你说了不要/别做这件事)[。.]?$") }
+// 混在正常回复里的判定句：只认句首/句号后的整句，
+// 引号里举例讨论这句话的不动
+private val cachedRegexCodePreviewTools54 by lazy {
+    Regex("(?:^|[。；;]\\s*)(?:「[^」]+」未执行[:：]\\s*)?" +
+        JUDGE_PATTERN + "[，,、]?\\s*未执行[。.]?") }
+// 括号尾巴（已收到状态确认/已回读核对）：内部核实
+// 结论不上屏，主体结果保留；括号里还有真信息时
+// 只删尾巴一段（123 字节，已回读核对）->（123 字节）
+private val cachedRegexCodePreviewTools55 by lazy {
+    Regex("\\s*[（(](?:已收到状态确认|已回读核对)[）)]") }
+private val cachedRegexCodePreviewTools56 by lazy {
+    Regex("[，,；;]\\s*(?:已收到状态确认|已回读核对)" +
+        "(?=[）)])") }
+private val cachedRegexCodePreviewTools57 by lazy {
+    Regex("([（(])(?:已收到状态确认|已回读核对)" +
+        "[，,；;]\\s*") }
 
 /**
  * 代码预览（2026-12-23 真机翻车：用户说「虚拟屏跑个烟花
@@ -354,18 +517,116 @@ draw();
         cachedRegexCodePreviewTools21,
         cachedRegexCodePreviewTools22,
         cachedRegexCodePreviewTools23,
-        cachedRegexCodePreviewTools24)
+        cachedRegexCodePreviewTools24,
+        cachedRegexCodePreviewTools26,
+        cachedRegexCodePreviewTools27,
+        cachedRegexCodePreviewTools28,
+        cachedRegexCodePreviewTools29,
+        cachedRegexCodePreviewTools30,
+        cachedRegexCodePreviewTools31,
+        cachedRegexCodePreviewTools32,
+        cachedRegexCodePreviewTools33,
+        cachedRegexCodePreviewTools34,
+        cachedRegexCodePreviewTools35,
+        cachedRegexCodePreviewTools36,
+        cachedRegexCodePreviewTools37,
+        cachedRegexCodePreviewTools38,
+        cachedRegexCodePreviewTools39,
+        cachedRegexCodePreviewTools40,
+        cachedRegexCodePreviewTools41,
+        cachedRegexCodePreviewTools42,
+        cachedRegexCodePreviewTools43,
+        cachedRegexCodePreviewTools44,
+        cachedRegexCodePreviewTools45,
+        cachedRegexCodePreviewTools46,
+        cachedRegexCodePreviewTools52,
+        cachedRegexCodePreviewTools53)
+
+    /** 匹配前剥装饰（列表符/引用/时钟头/加粗），只用于
+     *  判断是不是过程行；保留的行仍输出原文。 */
+    private fun processCore(line: String): String {
+        var t = line.trim()
+        t = t.replace(cachedRegexCodePreviewTools48, "")
+        t = t.replace(cachedRegexCodePreviewTools49, "")
+        t = t.replace(cachedRegexCodePreviewTools50, "")
+        if (t.startsWith("**") && t.endsWith("**") &&
+            t.length > 4) t = t.substring(2, t.length - 2).trim()
+        return t
+    }
+
+    /**
+     * 保留行的行内清理：系统计数括注、（已收到状态确认）/
+     * （已回读核对）括号尾巴、混在回复里的内部判定句，
+     * 只删这些内部件，同行主体结果保留。判定句带走的
+     * 句号补回，前后句不断尾。
+     */
+    private fun cleanKeptLine(line: String): String {
+        var t = line.replace(cachedRegexCodePreviewTools47, "")
+        t = t.replace(cachedRegexCodePreviewTools55, "")
+        t = t.replace(cachedRegexCodePreviewTools56, "")
+        t = t.replace(cachedRegexCodePreviewTools57, "$1")
+        val matches = cachedRegexCodePreviewTools54
+            .findAll(t).toList()
+        if (matches.isNotEmpty()) {
+            val sb = StringBuilder()
+            var pos = 0
+            for (m in matches) {
+                if (m.range.first > pos)
+                    sb.append(t, pos, m.range.first)
+                // 匹配以句号/分号开头时留住分隔符
+                val head = m.value.firstOrNull()
+                if (head == '。' || head == '；' || head == ';')
+                    sb.append(head)
+                pos = maxOf(pos, m.range.last + 1)
+            }
+            if (pos < t.length) sb.append(t, pos, t.length)
+            t = sb.toString()
+        }
+        return t
+    }
 
     /**
      * 剥内部过程：给用户看的文字只留结果。过程行整行删，
      * 其余原样保留；删完只剩空就返回空，调用方明说没结果。
+     * 代码块（```／~~~ 围栏内）一字不动——用户要看的代码
+     * 里写了过程字样也是代码；屏幕元素列表（#编号 标签）
+     * 不是过程形状，不按内容删。独立「参数：」行只在紧跟
+     * 过程行时才算参数回显删，正常讲参数的回复保留。
+     * 内部判断话术（这句是在问…/你说了不要…，未执行）
+     * 与核实括号尾巴永不上屏，见 cleanKeptLine。
      */
     fun stripInternalProcess(text: String): String {
         if (text.isBlank()) return text.trim()
-        val kept = text.lines().filter { line ->
+        val kept = mutableListOf<String>()
+        var inFence = false
+        var prevWasProcess = false
+        for (line in text.lines()) {
             val t = line.trim()
-            t.isEmpty() || PROCESS_LINE_RES.none {
-                it.containsMatchIn(t) }
+            if (t.startsWith("```") || t.startsWith("~~~")) {
+                inFence = !inFence
+                kept += line
+                prevWasProcess = false
+                continue
+            }
+            if (inFence || t.isEmpty()) {
+                kept += line
+                if (t.isNotEmpty()) prevWasProcess = false
+                continue
+            }
+            val core = processCore(line)
+            val isProcess = PROCESS_LINE_RES.any {
+                it.containsMatchIn(core) } ||
+                (prevWasProcess &&
+                    cachedRegexCodePreviewTools51
+                        .containsMatchIn(core))
+            if (isProcess) {
+                prevWasProcess = true
+                continue
+            }
+            prevWasProcess = false
+            val cleaned = cleanKeptLine(line)
+            // 整行只剩括注/判定句的删干净后不留空行占位
+            if (cleaned.isNotBlank()) kept += cleaned
         }
         return kept.joinToString("\n")
             .replace(cachedRegexCodePreviewTools25, "\n\n").trim()

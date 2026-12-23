@@ -13,6 +13,7 @@ import android.app.Service
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.content.pm.ServiceInfo
 import android.content.res.Configuration
 import android.graphics.Color
 import android.graphics.PixelFormat
@@ -328,6 +329,11 @@ class FloatingDotService : Service() {
             intent?.action == ACTION_WAKE_LISTEN ||
             intent?.action == ACTION_WAKE_FINAL
         val callAction = intent?.action == ACTION_CALL_OVERLAY
+        // 唤醒/通话期间进前台保活：旧版是普通后台服务，
+        // One UI 后台很快杀掉，实例没了下次唤醒 startService
+        // 从后台拉不起来就兜底拉主界面、只听一句就断。
+        // startForegroundService 拉起必须及时 startForeground。
+        if (wakeAction || callAction) startWakeForeground()
         if (root == null) {
             val prefs = getSharedPreferences("lite", MODE_PRIVATE)
             sideRight = prefs.getBoolean(KEY_SIDE_RIGHT, true)
@@ -388,6 +394,43 @@ class FloatingDotService : Service() {
         }
         root?.visibility = if (appForeground) View.GONE else View.VISIBLE
         return START_STICKY
+    }
+
+    @Volatile private var wakeForeground = false
+
+    private fun startWakeForeground() {
+        if (wakeForeground) return
+        val nm = getSystemService(NotificationManager::class.java)
+        if (Build.VERSION.SDK_INT >= 26) {
+            nm?.createNotificationChannel(NotificationChannel(
+                "ap2_wake_session", "Aperio 语音会话",
+                NotificationManager.IMPORTANCE_LOW).apply {
+                description = "唤醒后听指令/连续对话期间保活"
+            })
+        }
+        val notice = (if (Build.VERSION.SDK_INT >= 26)
+            Notification.Builder(this, "ap2_wake_session")
+        else @Suppress("DEPRECATION") Notification.Builder(this))
+            .setSmallIcon(android.R.drawable.ic_btn_speak_now)
+            .setContentTitle("小欧在听…")
+            .setContentText("说完自动接着听，说「没事了」结束")
+            .setOngoing(true)
+            .build()
+        wakeForeground = runCatching {
+            if (Build.VERSION.SDK_INT >= 29) startForeground(
+                WAKE_SESSION_NOTIFICATION_ID, notice,
+                ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE)
+            else startForeground(WAKE_SESSION_NOTIFICATION_ID, notice)
+            true
+        }.onFailure { AppLog.swallowed("FloatingDot", it) }
+            .getOrDefault(false)
+    }
+
+    private fun stopWakeForeground() {
+        if (!wakeForeground) return
+        wakeForeground = false
+        runCatching { stopForeground(STOP_FOREGROUND_REMOVE) }
+            .onFailure { AppLog.swallowed("FloatingDot", it) }
     }
 
     private fun createOverlay(): Boolean {
@@ -1165,6 +1208,7 @@ class FloatingDotService : Service() {
     /** 收起唤醒窗：停听/取消请求、恢复待命，AP 前台就隐藏、后台贴边。 */
     private fun closeWakeSheet() {
         if (mode != Mode.WAKE) return
+        stopWakeForeground()
         wakeSpeaker?.stop()
         wakeVoiceSession = false
         wakeContinuous = false
@@ -1197,6 +1241,7 @@ class FloatingDotService : Service() {
 
     /** ⏸：停听/停响应/停连续对话，窗留着看已听到的，不关窗。 */
     private fun pauseWake() {
+        stopWakeForeground()
         wakeSpeaker?.stop()
         val wasContinuous = wakeContinuous
         wakeVoiceSession = false
@@ -2849,6 +2894,7 @@ class FloatingDotService : Service() {
 
     /** 结束连续对话：恢复待命喊唤醒词，窗留着看上一句回答。 */
     private fun endWakeContinuous(note: String? = null) {
+        stopWakeForeground()
         wakeContinuous = false
         wakeFollowUpListening = false
         wakeMode = false
@@ -3637,6 +3683,7 @@ class FloatingDotService : Service() {
         private const val KEY_ANCHOR_Y = "floating_anchor_y"
         private const val CHANNEL_ID = "ap2_floating_dot"
         private const val NOTIFICATION_ID = 4101
+        private const val WAKE_SESSION_NOTIFICATION_ID = 4102
 
         /** 唤醒命中弹底部胶囊窗。没悬浮窗权限/起不来返回 false，
          *  唤醒服务走原来的全屏通知+主界面兜底，不假装弹了。 */
@@ -3655,7 +3702,7 @@ class FloatingDotService : Service() {
                 return true
             }
             return runCatching {
-                ctx.startService(Intent(ctx, FloatingDotService::class.java)
+                ctx.startForegroundService(Intent(ctx, FloatingDotService::class.java)
                     .setAction(ACTION_WAKE_PANEL))
                 true
             }.getOrDefault(false)
@@ -3681,7 +3728,7 @@ class FloatingDotService : Service() {
                 return true
             }
             return runCatching {
-                ctx.startService(Intent(ctx, FloatingDotService::class.java)
+                ctx.startForegroundService(Intent(ctx, FloatingDotService::class.java)
                     .setAction(ACTION_WAKE_LISTEN))
                 true
             }.getOrDefault(false)
@@ -3702,7 +3749,7 @@ class FloatingDotService : Service() {
                 return true
             }
             return runCatching {
-                ctx.startService(Intent(ctx, FloatingDotService::class.java)
+                ctx.startForegroundService(Intent(ctx, FloatingDotService::class.java)
                     .setAction(ACTION_WAKE_FINAL)
                     .putExtra(EXTRA_WAKE_TEXT, text))
                 true
@@ -3736,7 +3783,7 @@ class FloatingDotService : Service() {
                 return true
             }
             return runCatching {
-                ctx.startService(Intent(ctx, FloatingDotService::class.java)
+                ctx.startForegroundService(Intent(ctx, FloatingDotService::class.java)
                     .setAction(ACTION_CALL_OVERLAY)
                     // 通话从 AP 前台开始：先藏悬浮胶囊，切出去再显示，
                     // 不和主界面通话胶囊叠两条。

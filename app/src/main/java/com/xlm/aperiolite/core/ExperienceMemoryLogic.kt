@@ -78,8 +78,8 @@ object ExperienceMemoryLogic {
     fun verifiedSuccess(ok: Boolean, detail: String): Boolean {
         if (!ok || detail.isBlank()) return false
         return listOf("未核实", "未执行", "失败", "没找到", "无法",
-            "报错", "未确认", "结果未知", "已停止", "已取消",
-            "没法确认", "不能确认")
+            "报错", "未确认", "没确认", "确认不了", "没办成",
+            "结果未知", "已停止", "已取消", "没法确认", "不能确认")
             .none { it in detail }
     }
 
@@ -87,7 +87,8 @@ object ExperienceMemoryLogic {
         !verifiedSuccess(ok, detail) -> 0
         listOf("已验证", "回读", "核对", "已确认", "校验", "复核")
             .any { it in detail } -> 90
-        listOf("成功", "完成", "已删除", "已发送", "已打开", "已保存")
+        listOf("成功", "完成", "已删除", "已发送", "已打开", "已保存",
+            "打开了", "已存到", "已复制", "已打包", "关了")
             .any { it in detail } -> 80
         else -> 65
     }

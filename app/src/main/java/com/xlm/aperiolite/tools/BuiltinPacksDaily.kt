@@ -51,7 +51,7 @@ internal fun builtinPackWeb(): Pair<PluginManifest, Plugin> =
         val cached = searchCache?.takeIf { it.first == q &&
             System.currentTimeMillis() - it.second.first < 60_000 }
             ?.second?.second
-        if (q.isEmpty()) ToolResult(false, "说清搜什么，如「搜索新闻」")
+        if (q.isEmpty()) ToolResult(false, "没搜：还没说搜什么，告诉我关键词就搜")
         else if (cached != null) ToolResult(true, cached)
         else try {
             val client = sharedHttp
@@ -129,7 +129,7 @@ internal fun builtinPackDocument(): Pair<PluginManifest, Plugin> =
         "把内容存成文档到下载目录", listOf("生成文档", "存成文件")) { ctx, t ->
         val body = t.replace("生成文档", "").replace("存成文件", "")
             .trim().trim('：', ':', ' ')
-        if (body.isEmpty()) ToolResult(false, "说清文档内容，如「生成文档：……」")
+        if (body.isEmpty()) ToolResult(false, "没生成：还没说文档写什么，告诉我内容就生成")
         else try {
             val title = body.lineSequence().firstOrNull().orEmpty()
                 .replace(cachedRegexBuiltinPlugins39, "-").take(24)
@@ -141,7 +141,7 @@ internal fun builtinPackDocument(): Pair<PluginManifest, Plugin> =
                 Environment.DIRECTORY_DOWNLOADS, "", name,
                 "text/plain", body.toByteArray(Charsets.UTF_8))
             ToolResult(true, "已存到下载目录：" + saved.name +
-                "（" + saved.size + " 字节，已回读核对）")
+                "（" + saved.size + " 字节）")
         } catch (_: Exception) {
             ToolResult(false, "文档没存上，检查存储权限")
         } }))
@@ -189,7 +189,7 @@ internal fun builtinPackTerminal(): Pair<PluginManifest, Plugin> =
         }) { ctx, t ->
         val cmd = t.replace("终端执行", "").replace("运行命令", "").trim()
         if (cmd.isEmpty()) {
-            ToolResult(false, "说清命令，如「终端执行 ls」")
+            ToolResult(false, "没执行：还没说跑什么命令，告诉我命令就跑")
         } else if (TerminalEngine.dangerOf(cmd).first ==
             TerminalEngine.Danger.BLOCKED) {
             // Termux 方式也一样拦毁灭性命令,不绕过
@@ -208,7 +208,7 @@ internal fun builtinPackTerminal(): Pair<PluginManifest, Plugin> =
                 }.getOrDefault(false)
                 if (!installed) {
                     ToolResult(false, "已选 Termux 但没装：去设置→手机终端" +
-                        "切回内置终端，未执行")
+                        "切回内置终端，命令没跑")
                 } else try {
                     val intent = Intent("com.termux.RUN_COMMAND").apply {
                         setClassName("com.termux",
@@ -223,14 +223,14 @@ internal fun builtinPackTerminal(): Pair<PluginManifest, Plugin> =
                     }
                     val started = ctx.startService(intent)
                     if (started == null) ToolResult(false,
-                        "Termux 服务没接上，命令未发送，未执行")
+                        "Termux 服务没接上，命令没发出去")
                     else ToolResult(false,
                         "已发送给 Termux「" + cmd +
-                            "」，但 Termux 不回执，未确认执行结果；" +
+                            "」，但 Termux 不回执，没确认执行结果；" +
                             "去 Termux 里看跑没跑")
                 } catch (_: Exception) {
                     ToolResult(false, "Termux 没授权外部应用：去设置→手机终端" +
-                        "按步骤配置后重启 Termux，未执行")
+                        "按步骤配置后重启 Termux，命令没跑")
                 }
             } else {
                 val timeout = if (TerminalEngine.isDownload(cmd))
@@ -272,9 +272,9 @@ internal fun builtinPackClipboard(): Pair<PluginManifest, Plugin> =
                 .trim('：', ':', ' ')
             if (body.isEmpty()) ToolResult(false, "说清复制什么")
             else if (clipboardWriteVerified(ctx, body))
-                ToolResult(true, "已复制到剪贴板（已回读核对）")
+                ToolResult(true, "已复制到剪贴板")
             else ToolResult(false,
-                "尝试复制了，但回读剪贴板对不上，不能确认复制成功；" +
+                "尝试复制了，但剪贴板对不上，确认不了复制成功；" +
                     "粘贴看看，不对再复制一次")
         }))
 
@@ -310,7 +310,7 @@ internal fun builtinPackDevicectl(): Pair<PluginManifest, Plugin> =
                         (if (wantOn) "打开" else "关闭") +
                         "：已打开WiFi设置，手动拨一下，未完成")
                 } catch (_: Exception) {
-                    ToolResult(false, "WiFi面板打不开，未执行")
+                    ToolResult(false, "WiFi面板打不开")
                 }
             }
         },
@@ -329,7 +329,7 @@ internal fun builtinPackDevicectl(): Pair<PluginManifest, Plugin> =
                     "关" in t -> false
                     "开" in t -> true
                     else -> return@action ToolResult(false,
-                        "说清「打开手电筒」还是「关闭手电筒」")
+                        "是打开还是关上？")
                 }
                 // 注册状态回调确认真开/真关，没收到确认不报成功
                 val latch = java.util.concurrent.CountDownLatch(1)
@@ -351,18 +351,19 @@ internal fun builtinPackDevicectl(): Pair<PluginManifest, Plugin> =
                     val confirmed = latch.await(1200,
                         java.util.concurrent.TimeUnit.MILLISECONDS)
                     if (confirmed) ToolResult(true,
-                        if (on) "手电筒已打开（已收到状态确认）"
-                        else "手电筒已关闭（已收到状态确认）")
+                        if (on) "手电筒打开了"
+                        else "手电筒关了")
                     else ToolResult(false,
-                        "已发送" + (if (on) "打开" else "关闭") +
-                            "手电筒的请求，但没收到状态确认，" +
-                            "不能确定" + (if (on) "亮没亮" else "关没关"))
+                        "我点了" + (if (on) "打开" else "关闭") +
+                            "，但没确认" +
+                            (if (on) "亮没亮" else "关没关") +
+                            "，你看一眼")
                 } finally {
                     runCatching { cm.unregisterTorchCallback(callback) }.onFailure { AppLog.swallowed("BuiltinPacksDaily", it) }
                     thread.quitSafely()
                 }
             } catch (_: Exception) {
-                ToolResult(false, "手电筒开关失败，可能正被相机占用")
+                ToolResult(false, "手电筒没打开，可能正被相机占用")
             }
         },
         SimpleTool("音量", "volume", "调媒体音量大小/静音",
@@ -388,7 +389,7 @@ internal fun builtinPackDevicectl(): Pair<PluginManifest, Plugin> =
                     (current - step).coerceAtLeast(0)
                 pct != null -> (max * pct.coerceIn(0, 100) / 100)
                 else -> return@action ToolResult(false,
-                    "说清音量，如「音量调到50」「音量调大」")
+                    "没调音量：还没说调到多少或调大调小，告诉我就行")
             }
             am.setStreamVolume(stream, target, 0)
             val nowVol = am.getStreamVolume(stream)
@@ -398,7 +399,7 @@ internal fun builtinPackDevicectl(): Pair<PluginManifest, Plugin> =
             else ToolResult(false,
                 "想把媒体音量调到 " +
                     (target * 100 / max.coerceAtLeast(1)) +
-                    "%，回读实际是 " + nowPct +
+                    "%，实际是 " + nowPct +
                     "%（系统限制或音量键档位对不齐），未调到目标")
         }))
 
@@ -439,7 +440,7 @@ internal fun builtinPackCalc(): Pair<PluginManifest, Plugin> =
             .replace("＋", "+").replace("－", "-").replace(" ", "")
         if (clean.isEmpty() || !clean.all { it in "0123456789+-*/()." })
             return@action ToolResult(false,
-                "说清算式，如「计算 12*8+5」或「换算 3公里」")
+                "没算成：没认出算式或要换算的量，告诉我算什么就行")
         var pos = 0
         // 局部函数不提升、互递归不能前向引用：parseExpr 先占位后赋值
         var parseExpr: () -> Double = { 0.0 }
@@ -528,16 +529,15 @@ internal fun builtinPackPhone(): Pair<PluginManifest, Plugin> =
             listOf("拨打", "打电话给", "拨号")) { ctx, t ->
             val num = cachedRegexBuiltinPlugins42.find(
                 t.replace(" ", "").replace("-", ""))?.value.orEmpty()
-            if (num.isEmpty()) ToolResult(false, "说清号码，如「拨打10086」")
+            if (num.isEmpty()) ToolResult(false, "没拨：还没说打给哪个号码，告诉我号码就行")
             else openUrl(ctx, "tel:" + num, "已打开拨号盘，号码 " + num + "，确认再拨",
-                "拨号盘打不开，未执行")
+                "拨号盘打不开")
         },
         SimpleTool("发短信", "sms_compose", "打开短信界面填好号码，不直接发出",
             listOf("发短信给", "给号码发短信")) { ctx, t ->
             val parsed = parseSmsCompose(t)
             if (parsed == null) ToolResult(false,
-                "说清号码，如「发短信给10086」" +
-                    "「发短信给138 0013 8000 晚上见」")
+                "没发短信：还没说发给哪个号码，告诉我号码就行")
             else {
                 val (num, body) = parsed
                 val uri = "smsto:" + num + if (body.isNotEmpty())
@@ -548,7 +548,7 @@ internal fun builtinPackPhone(): Pair<PluginManifest, Plugin> =
                         if (body.isNotEmpty())
                             "，正文已填好，确认再发"
                         else "，写好确认再发",
-                    "短信界面打不开，未执行")
+                    "短信界面打不开")
             }
         },
         SimpleTool("导航", "navigate", "打开地图找目的地或附近地点",
@@ -561,7 +561,7 @@ internal fun builtinPackPhone(): Pair<PluginManifest, Plugin> =
             }) { ctx, t ->
             val dest = navigationDest(t)
             if (dest.isEmpty())
-                ToolResult(false, "说清去哪，如「导航到火车站」")
+                ToolResult(false, "没导航：还没说去哪，告诉我目的地就行")
             else {
                 val intent = Intent(Intent.ACTION_VIEW, Uri.parse(
                     "geo:0,0?q=" + URLEncoder.encode(dest, "UTF-8")
@@ -596,7 +596,7 @@ internal fun builtinPackPhone(): Pair<PluginManifest, Plugin> =
                     }
                 }
                 if (!picked) ToolResult(false,
-                    "没找到能打开地图的「" + mapApp + "」，未执行")
+                    "没找到能打开地图的「" + mapApp + "」")
                 else try {
                     ctx.startActivity(intent)
                     ToolResult(true,
@@ -607,7 +607,7 @@ internal fun builtinPackPhone(): Pair<PluginManifest, Plugin> =
                         else "已打开" + (mapApp ?: "地图") +
                             "找「" + dest + "」")
                 } catch (_: Exception) {
-                    ToolResult(false, "地图打不开，未执行")
+                    ToolResult(false, "地图打不开")
                 }
             }
         },
@@ -623,5 +623,5 @@ internal fun builtinPackPhone(): Pair<PluginManifest, Plugin> =
                 ctx.startActivity(Intent.createChooser(send, "分享")
                     .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
                 ToolResult(true, "已打开分享，选应用发送")
-            } catch (_: Exception) { ToolResult(false, "分享打不开，未执行") }
+            } catch (_: Exception) { ToolResult(false, "分享打不开") }
         }))

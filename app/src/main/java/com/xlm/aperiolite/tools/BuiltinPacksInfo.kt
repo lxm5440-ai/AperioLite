@@ -138,7 +138,7 @@ internal fun builtinPackTextdigest(): Pair<PluginManifest, Plugin> =
             body = body.trim().trim('：', ':', ' ')
             if (body.length < 120) ToolResult(false,
                 "文字太短不用摘要（" + body.length +
-                    " 字），把长文发我，如「本地摘要：……」")
+                    " 字），把长文发我就行")
             else {
                 val sentences = body.replace("\r", "")
                     .split(cachedRegexBuiltinPlugins59)
@@ -183,7 +183,7 @@ internal fun builtinPackTextdigest(): Pair<PluginManifest, Plugin> =
                 .forEach { body = body.replace(it, "") }
             body = body.trim().trim('：', ':', ' ')
             if (body.isEmpty()) return@action ToolResult(false,
-                "把要朗读的文字发我，如「朗读这段：……」")
+                "没朗读：把要朗读的文字发我就行")
             val speakText = body.take(600)
             var fallbackNote = ""
             val customVoice =
@@ -406,11 +406,11 @@ internal fun builtinPackDateinterval(): Pair<PluginManifest, Plugin> =
                         offset.groupValues[2] + "是 " + show(target))
                 }
                 else -> ToolResult(false,
-                    "这样说：「日期间隔 2026-01-01 到 2026-12-16」" +
-                        "或「30天后是几号」")
+                    "没算成：没认出要算的日期，告诉我两个日期，" +
+                        "或告诉我从哪天起加减多少天")
             }
         } catch (_: Exception) {
-            ToolResult(false, "日期不对，如「日期间隔 2026-01-01 到 2026-12-16」")
+            ToolResult(false, "没算成：日期没认准，告诉我两个日期就行")
         }
     }))
 
@@ -435,7 +435,7 @@ internal fun builtinPackRandomdecide(): Pair<PluginManifest, Plugin> =
                 .map { it.trim().trim('。', '？', '?', '！', '!') }
                 .filter { it.isNotEmpty() }.distinct()
             if (options.size < 2) ToolResult(false,
-                "给至少两个选项，如「帮我选一个：火锅还是烧烤」")
+                "没选成：选项还不够，至少告诉我两个选项")
             else {
                 val pick = options[java.security.SecureRandom()
                     .nextInt(options.size)]
@@ -459,7 +459,7 @@ internal fun builtinPackFilehash(): Pair<PluginManifest, Plugin> =
             .forEach { kw = kw.replace(it, "") }
         kw = kw.trim().trim('：', ':', ' ')
         if (kw.isEmpty()) return@action ToolResult(false,
-            "说清哪个文件，如「校验文件 报告.pdf」" +
+            "没校验：还没说校验哪个文件，告诉我文件名就行" +
                 "（可把官方校验值一起发我比对）")
         val dir = Environment.getExternalStoragePublicDirectory(
             Environment.DIRECTORY_DOWNLOADS)
@@ -618,7 +618,7 @@ internal fun builtinPackEncode(): Pair<PluginManifest, Plugin> =
             .forEach { body = body.replace(it, "") }
         body = body.trim().trim('：', ':', ' ')
         if (body.isEmpty()) return@action ToolResult(false,
-            "这样说：「Base64编码 你好」「JSON格式化 {\"a\":1}」")
+            "没处理：还没给我要编码、解码或格式化的内容，把内容发我就行")
         try {
             when {
                 "json" in lower -> {

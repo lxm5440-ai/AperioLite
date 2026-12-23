@@ -358,12 +358,12 @@ internal object McpStdioTool {
     ): Pair<McpStdioServer?, String?> {
         val loaded = load(ctx)
         if (loaded.corruptRaw != null)
-            return null to "本地MCP配置已损坏，读不出来，未操作。" +
-                "说「添加本地MCP 名字 命令：…」重新添加" +
+            return null to "本地MCP配置已损坏，读不出来，没办。" +
+                "把名字和启动命令发我重新添加" +
                 "（损坏的原配置会先备份再覆盖）"
         if (loaded.servers.isEmpty())
-            return null to "还没有本地MCP服务。说「添加本地MCP 名字 " +
-                "命令：…」添加，或说「本地MCP怎么用」看格式"
+            return null to "还没有本地MCP服务，没办。" +
+                "把名字和启动命令发我就能添加"
         val name = mcpStdioServerNameIn(
             text, loaded.servers.map { it.name })
             ?: loaded.servers.singleOrNull()?.name
@@ -371,8 +371,8 @@ internal object McpStdioTool {
                 loaded.servers.joinToString("、") { it.name }
         val server = loaded.servers.first { it.name == name }
         if (needEnabled && !server.enabled)
-            return null to "本地MCP「" + name + "」已停用，未操作。" +
-                "说「启用本地MCP " + name + "」恢复"
+            return null to "本地MCP「" + name + "」已停用，没办。" +
+                "要恢复就告诉我启用它"
         return server to null
     }
 
@@ -426,8 +426,8 @@ internal object McpStdioTool {
         val loaded = load(ctx)
         if (loaded.corruptRaw != null)
             return ToolResult(false,
-                "本地MCP配置已损坏，读不出来。说「添加本地MCP 名字 " +
-                    "命令：…」重新添加（损坏件会先备份再覆盖）")
+                "本地MCP配置已损坏，读不出来。把名字和启动命令发我" +
+                    "重新添加（损坏件会先备份再覆盖）")
         if (loaded.servers.isEmpty())
             return ToolResult(true,
                 "还没有本地MCP服务。\n" + HELP)
@@ -454,7 +454,7 @@ internal object McpStdioTool {
         val name = mcpStdioServerNameIn(
             text, loaded.servers.map { it.name })
             ?: return ToolResult(false,
-                "没找到这个本地MCP服务，未删除。说「列出本地MCP」看有哪些")
+                "没找到这个本地MCP服务，未删除。告诉我服务名就行，不记得我先列给你看")
         val stopped = manager.stop(name)
         val kept = loaded.servers.filter { it.name != name }
         if (!save(ctx, kept, loaded.corruptRaw))
@@ -492,7 +492,7 @@ internal object McpStdioTool {
         val name = mcpStdioServerNameIn(
             text, loaded.servers.map { it.name })
             ?: return ToolResult(false,
-                "没找到这个本地MCP服务，未操作")
+                "没找到这个本地MCP服务，没办")
         if (!enabled) manager.stop(name)
         val updated = loaded.servers.map {
             if (it.name == name) it.copy(enabled = enabled) else it

@@ -276,12 +276,12 @@ private sealed class FoLocate {
 
 private fun foLocateMsg(loc: FoLocate, what: String = "文件"): String = when (loc) {
     is FoLocate.Many -> "有 " + loc.list.size + " 个都叫「" + loc.name +
-        "」的" + what + "，分不清指哪个，未执行：\n" +
+        "」的" + what + "，分不清指哪个，没办成：\n" +
         loc.list.take(6).joinToString("\n") { foRelPath(it) } +
-        "\n带上目录再说，如「下载目录里的" + loc.name + "」"
+        "\n告诉我它在哪个目录就行"
     is FoLocate.None -> if (loc.name.isEmpty())
-        "没听清是哪个" + what + "，带上文件名再说，如「报告.docx」"
-    else "手机存储里没找到「" + loc.name + "」，未执行" +
+        "没听清是哪个" + what + "，没办成，告诉我文件名就行"
+    else "手机存储里没找到「" + loc.name + "」，没办成" +
         "（先去设置→权限确认「文件访问」已开）"
     is FoLocate.Blocked -> loc.msg
     is FoLocate.Found -> ""
@@ -297,14 +297,14 @@ private fun foLocateByName(name: String, scopeHint: File?): FoLocate {
     }
     val r = foScan(root, emptySet(), name, maxHits = 200)
     if (!r.readable) return FoLocate.Blocked(
-        "读不了手机存储，未执行（去设置→权限确认「文件访问」已开）")
+        "读不了手机存储，没办成（去设置→权限确认「文件访问」已开）")
     val exact = r.files.filter {
         it.name.equals(name, ignoreCase = true) && foInsideStorage(it) }
     // 没扫全时看到 1 个同名也不能认定唯一：没扫到的地方可能还有
     // 一个，改错文件还报成功最伤。带目录直达命中的上面已返回。
     if (r.truncated && exact.size <= 1) return FoLocate.Blocked(
-        "文件太多没扫全，不能确认「" + name + "」是不是唯一一个，未执行。" +
-            "带上目录再说，如「下载目录里的" + name + "」")
+        "文件太多没扫全，确认不了「" + name + "」是不是唯一一个，没办成。" +
+            "告诉我它在哪个目录就行")
     return when {
         exact.size == 1 -> FoLocate.Found(exact[0])
         exact.size > 1 -> {
@@ -532,7 +532,7 @@ private fun foIsRenameRequest(t: String): Boolean {
 
 private fun foRunRename(ctx: Context, t: String): ToolResult {
     val spec = foParseRename(t) ?: return ToolResult(false,
-        "这样说：「把 报告.pdf 重命名为 总结.pdf」")
+        "没重命名：没认出改哪个文件、改成什么名，告诉我原名和新名就行")
     // 源定位：路径/文件名优先；没带扩展名就按名字关键词在范围内找
     var loc = foLocateInText(spec.sourceText)
     if (loc is FoLocate.None && loc.name.isEmpty()) {
@@ -561,7 +561,7 @@ private fun foRunRename(ctx: Context, t: String): ToolResult {
     val src = loc.f
     val rel = foRelPath(src).trim('/')
     if (rel in foProtectedTopDirs)
-        return ToolResult(false, "「$rel」是系统常用目录，不重命名，未执行")
+        return ToolResult(false, "「$rel」是系统常用目录，不重命名，没办成")
     var newName = spec.newName
     // 新名没带扩展名、原文件有：自动补上原扩展名并明说
     val oldExt = src.name.substringAfterLast('.', "")
@@ -680,8 +680,8 @@ private fun foRunOpenFile(ctx: Context, t: String): ToolResult {
     val f = loc.f
     val (uri, copied) = foUriFor(ctx, f) ?: return ToolResult(false,
         "这个文件太大（" + foFmtSize(f.length()) +
-            "），没法转交给其他应用打开，未打开。可以说「分享文件 " +
-            f.name + "」试试")
+            "），没法转交给其他应用打开，未打开。要发出去就告诉我分享 " +
+            f.name)
     val intent = Intent(Intent.ACTION_VIEW).apply {
         setDataAndType(uri, foMimeOf(f))
         addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or
@@ -695,8 +695,8 @@ private fun foRunOpenFile(ctx: Context, t: String): ToolResult {
             if (copied) "（经副本打开，原文件没动）" else "")
     } catch (_: android.content.ActivityNotFoundException) {
         ToolResult(false, "手机里没有能打开「" + f.name +
-            "」的应用，未打开。装个能打开这种文件的应用，或说「分享文件 " +
-            f.name + "」发出去")
+            "」的应用，未打开。装个能打开这种文件的应用，或让我把 " +
+            f.name + " 分享发出去")
     } catch (_: Exception) {
         ToolResult(false, "打开「" + f.name + "」失败，未打开")
     }
@@ -771,14 +771,14 @@ private fun foBatchTargets(
     val files = if (recursive) {
         val r = foScan(scope, exts, kw, maxHits = FO_BATCH_MAX + 1,
             timeoutMs = 15000, maxDepth = 4)
-        if (!r.readable) scanError = "范围目录读不了，未执行"
+        if (!r.readable) scanError = "范围目录读不了，没办成"
         else if (r.truncated && r.files.size <= FO_BATCH_MAX)
-            scanError = "文件太多没扫全，未执行。缩小范围再说" +
+            scanError = "文件太多没扫全，没办成。缩小范围再说" +
                 "（只处理某一种类型、或名字带某个词的）"
         r.files
     } else {
         val children = scope.listFiles()
-        if (children == null) scanError = "范围目录读不了，未执行"
+        if (children == null) scanError = "范围目录读不了，没办成"
         (children ?: emptyArray())
             .filter { it.isFile && !it.name.startsWith(".") }
             .filter { f ->
@@ -800,28 +800,27 @@ private fun foBatchTargets(
 private fun foRunBatch(ctx: Context, t: String): ToolResult {
     val root = foStorageRoot()
     if (root == null || !root.canRead()) return ToolResult(false,
-        "读不了手机存储：去设置→权限开「文件访问」再试，未执行")
+        "读不了手机存储：去设置→权限开「文件访问」再试，没办成")
     val op = when {
         listOf("改名", "重命名").any { it in t } -> "rename"
         listOf("移动", "移到").any { it in t } -> "move"
         listOf("复制", "拷贝").any { it in t } -> "copy"
         else -> return ToolResult(false,
-            "这样说：「批量把下载目录里所有 jpg 改名为 照片-序号」" +
-                "「把下载目录里所有 apk 批量移动到文档目录」")
+            "没执行：没听清批量改名、移动还是复制，告诉我做哪种就行")
     }
     val verbAt = listOf("移动", "移到", "复制", "拷贝", "改名", "重命名")
         .map { t.indexOf(it) }.filter { it > 0 }.minOrNull() ?: t.length
     val (scope, scopeLabel) = foBatchScope(t.substring(0, verbAt))
     if (scope == null || !scope.isDirectory || !scope.canRead())
         return ToolResult(false,
-            "范围目录读不了：去设置→权限开「文件访问」再试，未执行")
+            "范围目录读不了：去设置→权限开「文件访问」再试，没办成")
     val (targets, desc, scanError) = foBatchTargets(t, scope)
     if (scanError.isNotEmpty()) return ToolResult(false, scanError)
     if (targets.isEmpty()) return ToolResult(true,
         scopeLabel + "里没有符合的" + desc + "，没什么可处理的")
     if (targets.size > FO_BATCH_MAX) return ToolResult(false,
         "符合的" + desc + "有 " + targets.size + " 个，超过一次 " +
-            FO_BATCH_MAX + " 个的上限，未执行。缩小范围再说" +
+            FO_BATCH_MAX + " 个的上限，没办成。缩小范围再说" +
             "（如只处理某一种类型、或名字带某个词的）")
     val deadline = System.currentTimeMillis() + 120_000
     return when (op) {
@@ -847,10 +846,10 @@ private fun foBatchRename(
             .removeSuffix("-序号").removeSuffix("序号")
             .removeSuffix("-编号").removeSuffix("编号").trim()
         if (prefix.isEmpty()) return ToolResult(false,
-            "说清改成什么样，如「批量把下载目录里所有 jpg 改名为 照片-序号」" +
-                "或「批量把文件名里的「旧」替换成「新」」，未执行")
+            "没改名：还没说改成什么样，告诉我新名字的前缀，" +
+                "或把哪个词换成哪个词就行，没办成")
         foNameError(prefix)?.let {
-            return ToolResult(false, "前缀不行：$it，未执行") }
+            return ToolResult(false, "前缀不行：$it，没办成") }
     }
     val oldWord = replaceM?.groupValues?.get(1).orEmpty()
     val newWord = replaceM?.groupValues?.get(2).orEmpty()
@@ -881,7 +880,7 @@ private fun foBatchRename(
         it.second.absolutePath !in sourcePaths }
     if (clash.isNotEmpty()) return ToolResult(false,
         "新名字和已有文件撞了（如「" + clash[0].second.name +
-            "」已存在），整批未执行，换个前缀再说")
+            "」已存在），整批没办成，换个前缀再说")
     // 两阶段改名：先全挪到临时名，再落最终名，防彼此互撞
     val stamp = System.currentTimeMillis()
     val staged = mutableListOf<Pair<File, File>>() // 临时文件 to 最终文件
@@ -945,16 +944,16 @@ private fun foBatchMoveCopy(
     }
     if (destDir == null) destDir = foDirWordInText(afterTo)
     if (destDir == null) return ToolResult(false,
-        "说清批量" + verb + "到哪，如「把下载目录里所有 apk 批量" + verb +
-            "到文档目录」，未执行")
+        "没" + verb + "：还没说批量" + verb +
+            "到哪，告诉我目标目录就行，没办成")
     if (!foInsideStorage(destDir) && destDir != foStorageRoot())
-        return ToolResult(false, "目标不在手机存储内，不碰，未执行")
+        return ToolResult(false, "目标不在手机存储内，不碰，没办成")
     if (runCatching { destDir.canonicalFile }.getOrNull() ==
         runCatching { scope.canonicalFile }.getOrNull())
         return ToolResult(false, "目标就是来源目录，没什么可" + verb + "的")
     if (!destDir.exists() && !destDir.mkdirs())
         return ToolResult(false,
-            "目标目录建不了 " + foRelPath(destDir) + "，检查文件访问权限，未执行")
+            "目标目录建不了 " + foRelPath(destDir) + "，检查文件访问权限，没办成")
     var done = 0
     var bytes = 0L
     val failed = mutableListOf<String>()
@@ -1439,8 +1438,7 @@ private fun foRunOfficeEdit(ctx: Context, t: String): ToolResult {
             "「" + oldFmt + "」是旧版 Office 格式（.doc/.xls/.ppt），" +
                 "不能直接改文字，未修改。用 WPS/Office 另存为 " +
                 oldFmt.substringAfterLast('.') + "x 后再说")
-        return ToolResult(false, foLocateMsg(loc, "文档") +
-            "。这样说：「把 报告.docx 里的「张三」替换成「李四」」")
+        return ToolResult(false, foLocateMsg(loc, "文档"))
     }
     val f = loc.f
     val ext = f.name.substringAfterLast('.', "").lowercase()
@@ -1448,9 +1446,8 @@ private fun foRunOfficeEdit(ctx: Context, t: String): ToolResult {
         return ToolResult(false, "文件太大（" + foFmtSize(f.length()) +
             "），超过 100MB 不直接改，未修改")
     val op = foParseOfficeOp(t, f.name) ?: return ToolResult(false,
-        "没听清改什么，未修改。这样说：「把 " + f.name +
-            " 里的「旧文字」替换成「新文字」」或「给 " + f.name +
-            " 追加一段：要加的内容」")
+        "没听清改什么，未修改。告诉我把 " + f.name +
+            " 里的哪段换成哪段，或要追加什么内容就行")
     val deadline = System.currentTimeMillis() + 60_000
     val srcFp = foFingerprint(f) ?: return ToolResult(false,
         "读取「" + f.name + "」失败，未修改")
@@ -1505,7 +1502,7 @@ private fun foRunOfficeEdit(ctx: Context, t: String): ToolResult {
             else changedParts.toSet()
         if (!foVerifyZip(f, tmp, changedSet)) {
             tmp.delete()
-            return ToolResult(false, "改完逐条校验没通过，原文件没动，未修改")
+            return ToolResult(false, "改完检查没通过，原文件没动，没改")
         }
         // 源文件复查：改的过程中被别的软件改过就中止，
         // 不拿基于旧内容的结果盖掉新版本
@@ -1602,7 +1599,7 @@ private fun foRunOfficeUndo(ctx: Context, t: String): ToolResult {
     }
     val backups = foListBackups(f)
     if (backups.isEmpty()) return ToolResult(false,
-        "「" + f.name + "」没有 Aperio 的备份，恢复不了，未改动" +
+        "「" + f.name + "」没有 Aperio 的备份，恢复不了，没改" +
             "（只有 Aperio 改过的文件才有备份）")
     val bak = backups[0]
     val srcFp = foFingerprint(f)
@@ -1634,7 +1631,7 @@ private fun foRunOfficeUndo(ctx: Context, t: String): ToolResult {
     }
     // 恢复后逐字节核对哈希，不只比大小
     if (!foUnchanged(f, bakFp)) return ToolResult(false,
-        "恢复后内容校验对不上，未确认恢复成功；撤销前版本备份在 " +
+        "恢复后内容对不上，没确认恢复成功；撤销前版本备份在 " +
             curBak.name)
     foScanMedia(ctx, f)
     val whenText = SimpleDateFormat("yyyy-MM-dd HH:mm", Locale.CHINA)
@@ -1875,7 +1872,7 @@ internal fun foPdfAppendImagePages(
             "%%EOF" in String(tailBuf, Charsets.ISO_8859_1)
         }
     }.getOrDefault(false)
-    if (!ok) throw FoException("追加后校验没通过，原文件没动，未修改")
+    if (!ok) throw FoException("追加后检查没通过，原文件没动，没改")
     return oldCount + jpegs.size
 }
 
@@ -1937,8 +1934,7 @@ private fun foIsPdfAppendRequest(t: String): Boolean {
 private fun foRunPdfAppend(ctx: Context, t: String): ToolResult {
     val loc = foLocateInText(t, setOf("pdf"))
     if (loc !is FoLocate.Found) return ToolResult(false,
-        foLocateMsg(loc, "PDF") +
-            "。这样说：「给 报告.pdf 追加一页：要加的文字」")
+        foLocateMsg(loc, "PDF"))
     val f = loc.f
     var content = foContentAfterColon(t,
         listOf("追加", "加一页", "末尾加", "后面加", "加上"))
@@ -1948,8 +1944,8 @@ private fun foRunPdfAppend(ctx: Context, t: String): ToolResult {
     }
     content = content.trim().trim('「', '」')
     if (content.isBlank() || content == f.name) return ToolResult(false,
-        "没听清要追加什么文字，未修改。这样说：「给 " + f.name +
-            " 追加一页：要加的文字」")
+        "没听清要追加什么文字，未修改。把要加到 " + f.name +
+            " 末尾的文字发我就行")
     if (content.length > 15000) return ToolResult(false,
         "追加文字太长（" + content.length +
             " 字，上限 15000 字），分几次追加，未修改")

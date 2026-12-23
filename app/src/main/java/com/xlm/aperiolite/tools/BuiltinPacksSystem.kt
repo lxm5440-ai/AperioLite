@@ -71,15 +71,13 @@ internal fun builtinPackTimestamp(): Pair<PluginManifest, Plugin> =
                                 .parse(dateText)
                         }.getOrNull()
                         if (d == null) ToolResult(false,
-                            "日期不对，如「时间戳转换 2026-12-16 20:00」")
+                            "没转换：日期没认准，告诉我年月日就行")
                         else ToolResult(true, dateText +
                             " 的时间戳：秒 " + (d.time / 1000) +
                             "，毫秒 " + d.time)
                     }
                     else -> ToolResult(false,
-                        "这样说：「时间戳转换 1730000000」" +
-                            "「时间戳转换 2026-12-16 20:00」" +
-                            "「世界时间」")
+                        "没转换：没认出要转的时间，告诉我时间戳或日期就行")
                 }
             }
         }
@@ -97,7 +95,7 @@ internal fun builtinPackTextclean(): Pair<PluginManifest, Plugin> =
             .forEach { body = body.replace(it, "") }
         body = body.trim().trim('：', ':', ' ')
         if (body.isEmpty()) return@action ToolResult(false,
-            "把文字发我，如「文本去重：第一行\\n第二行」")
+            "没处理：把要整理的文字发我就行")
         when {
             "提取链接" in t -> {
                 val hits = cachedRegexBuiltinPlugins67
@@ -183,7 +181,7 @@ internal fun builtinPackColorconv(): Pair<PluginManifest, Plugin> =
                 rgb.groupValues[2].toInt(),
                 rgb.groupValues[3].toInt())
             else -> return@action ToolResult(false,
-                "这样说：「颜色换算 #3A7BD5」或「颜色换算 58,123,213」")
+                "没换算：没认出颜色值，告诉我十六进制色值或 RGB 三个数就行")
         }
         if (listOf(r, g, b).any { it !in 0..255 })
             return@action ToolResult(false, "RGB 每项要在 0 到 255")
@@ -291,7 +289,7 @@ internal fun builtinPackImageconvert(): Pair<PluginManifest, Plugin> =
             ToolResult(true, "已把 " + src.name + " 转成 " +
                 ext.uppercase() + "：" + saved.name + "（" +
                 (saved.size / 1024) +
-                "KB），在相册 Aperio 文件夹，已回读核对" +
+                "KB），在相册 Aperio 文件夹" +
                 if (unreadable > 0)
                     "（另有 " + unreadable +
                         " 处目录读不了，只在能读的目录里找的）"
@@ -460,7 +458,7 @@ internal fun builtinPackDns(): Pair<PluginManifest, Plugin> =
         val domain = cachedRegexBuiltinPlugins73
             .find(t)?.groupValues?.get(1)?.lowercase()
             ?: return@action ToolResult(false,
-                "这样说：「域名解析 example.com」")
+                "没解析：还没说解析哪个域名，告诉我域名就行")
         try {
             val addrs = java.net.InetAddress.getAllByName(domain)
                 .mapNotNull { it.hostAddress }.distinct()
@@ -483,7 +481,7 @@ internal fun builtinPackShizuku(): Pair<PluginManifest, Plugin> =
             .trim() }) { _, t ->
         val cmd = t.replace("Shizuku执行", "")
             .replace("shizuku执行", "").trim()
-        if (cmd.isEmpty()) ToolResult(false, "说清命令，如「Shizuku执行 id」")
+        if (cmd.isEmpty()) ToolResult(false, "没执行：还没说跑什么命令，告诉我命令就跑")
         else if (TerminalEngine.dangerOf(cmd).first ==
             TerminalEngine.Danger.BLOCKED)
             ToolResult(false, TerminalEngine.dangerOf(cmd).second)
@@ -502,7 +500,7 @@ internal fun builtinPackRoot(): Pair<PluginManifest, Plugin> =
             .replace("根执行", "").replace("用根执行", "").trim() }
     ) { ctx, t ->
         val cmd = t.replace("根执行", "").replace("用根执行", "").trim()
-        if (cmd.isEmpty()) ToolResult(false, "说清命令，如「根执行 id」")
+        if (cmd.isEmpty()) ToolResult(false, "没执行：还没说跑什么命令，告诉我命令就跑")
         else if (TerminalEngine.dangerOf(cmd).first ==
             TerminalEngine.Danger.BLOCKED)
             ToolResult(false, TerminalEngine.dangerOf(cmd).second)

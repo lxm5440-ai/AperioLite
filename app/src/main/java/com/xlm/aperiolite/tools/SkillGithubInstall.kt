@@ -125,11 +125,10 @@ object SkillGithubInstall {
             "只接受 https 的 GitHub 链接，未安装"
         URL_IN_TEXT_RE.find(text) != null ->
             "这个链接不是 GitHub 仓库/raw 链接，未安装。" +
-                "例：「从GitHub安装Skill https://github.com/作者/仓库」" +
-                "或 raw.githubusercontent.com 的 SKILL.md 直链"
+                "把仓库链接或 SKILL.md 直链发我就行"
         else ->
             "没认出 GitHub 仓库，未安装。" +
-                "例：「从GitHub安装Skill 作者/仓库」"
+                "把仓库链接或作者/仓库名发我就行"
     }
 
     data class SkillCheck(
@@ -279,7 +278,7 @@ object SkillGithubInstall {
         }
         if (!saved)
             return ToolResult(false,
-                "Skill 保存后回读核对不上，未确认安装")
+                "Skill 保存后对不上，没确认装好")
         return ToolResult(true,
             "已从 GitHub 安装 Skill「" + draft.name + "」" +
                 (if (enabled) "（启用）" else "（保持停用）") +

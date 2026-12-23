@@ -532,7 +532,8 @@ internal fun checkpointUndoTool() = Ap1Tool(
                 idInText != null && target == null ->
                     ToolResult(false,
                         "没找到轮次号 " + idInText +
-                            " 的检查点，未撤销。说「查看检查点」看有哪些")
+                            " 的检查点，未撤销。告诉我轮次号就行，" +
+                            "不记得我先列给你看")
                 target == null -> ToolResult(true,
                     "最近的轮次都已经撤销过了，没有可撤销的整轮")
                 else -> CheckpointJournal.undoRound(ctx, target)

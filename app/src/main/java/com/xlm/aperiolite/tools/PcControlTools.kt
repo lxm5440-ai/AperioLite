@@ -133,7 +133,7 @@ private fun sendPc(ctx: Context, cmd: PcCmd): ToolResult {
     val store = Store(ctx)
     if (!PcRelay.isPaired(store) && store.pcAddress.isBlank()) {
         return ToolResult(false,
-            "电脑还没配对，未执行。先去设备空间→连接电脑扫码或复制配对信息" +
+            "电脑还没配对，没办成。先去设备空间→连接电脑扫码或复制配对信息" +
                 "配对一次，再说这句")
     }
     // 能力清单已知时，没声明的 kind 不发：电脑端版本旧或系统缺组件
@@ -142,7 +142,7 @@ private fun sendPc(ctx: Context, cmd: PcCmd): ToolResult {
         .map { it.trim() }.filter { it.isNotEmpty() }.toSet()
     if (caps.isNotEmpty() && cmd.kind !in caps) {
         return ToolResult(false,
-            "电脑端没声明支持这个操作（" + cmd.kind + "），未执行。" +
+            "电脑端没声明支持这个操作（" + cmd.kind + "），没办成。" +
                 "可能是电脑端版本旧或系统缺组件；去设备空间点「刷新能力」，" +
                 "还不行就更新电脑端程序")
     }
@@ -160,7 +160,7 @@ private fun sendPc(ctx: Context, cmd: PcCmd): ToolResult {
                 ToolProgress.report("等电脑回结果：" + cmd.label + "…")
             }
         } catch (_: Exception) {
-            false to "发给电脑失败：检查网络和电脑端程序后重试，未确认执行"
+            false to "发给电脑失败：检查网络和电脑端程序后重试，没确认执行"
         }
         if (!last.first) return ToolResult(false, limitResult(last.second))
     }
@@ -264,7 +264,7 @@ private class PcTypeTextTool : PcToolBase(
     "电脑打字", "pc_type_text",
     "向已配对电脑的当前窗口打字，如「在电脑上打字 你好」；内容原样打入",
     Risk.CONFIRM,
-    "说清打什么，如「在电脑上打字 你好，晚上见」"
+    "没打字：还没说打什么，告诉我内容就打到电脑上"
 ) {
     override fun parse(text: String, strict: Boolean): PcCmd? {
         val s = stripPolite(text)
@@ -290,10 +290,10 @@ private class PcTypeTextTool : PcToolBase(
             body = body.substring(1, body.length - 1)
         }
         if (body.isEmpty()) return PcCmd.refuse(
-            "没说清打什么，未执行。说「在电脑上打字 你好」")
+            "没打字：还没说打什么，告诉我内容就打到电脑上")
         if (body.length > 2000) return PcCmd.refuse(
             "一次最多向电脑打 2000 字（这次 " + body.length +
-                " 字），未执行，分段说")
+                " 字），没办成，分段说")
         return PcCmd("type-text", body,
             "向电脑当前窗口打字「" + body.take(40) +
                 (if (body.length > 40) "…" else "") +
@@ -336,7 +336,7 @@ private class PcKeyTool : PcToolBase(
     "电脑快捷键", "pc_key",
     "向已配对电脑发送快捷键，如「电脑快捷键 ctrl+s」「在电脑上按 alt+tab」",
     Risk.CONFIRM,
-    "说清快捷键，如「电脑快捷键 ctrl+s」"
+    "没发快捷键：还没说哪个快捷键，告诉我按键就行"
 ) {
     override fun parse(text: String, strict: Boolean): PcCmd? {
         val s = stripPolite(text)
@@ -346,7 +346,7 @@ private class PcKeyTool : PcToolBase(
         val combo = normalizeKeyCombo(
             raw.trim().trimEnd('。', '！', '？', '.', '!', '?', '吧'))
         if (combo.isEmpty()) return PcCmd.refuse(
-            "没说清快捷键，未执行。说「电脑快捷键 ctrl+s」")
+            "没发快捷键：还没说哪个快捷键，告诉我按键就行")
         val tokens = combo.split("+").filter { it.isNotEmpty() }
         val bad = tokens.firstOrNull { t ->
             t !in PC_KNOWN_KEYS &&
@@ -360,8 +360,8 @@ private class PcKeyTool : PcToolBase(
                 combo.none { it in 'a'..'z' || it in '0'..'9' })
                 return null
             return PcCmd.refuse(
-            "不认识按键「" + bad + "」，未执行。支持 ctrl/alt/shift/win/" +
-                "字母/数字/F1-F12/回车/退出/方向键等，如「电脑快捷键 ctrl+s」")
+            "不认识按键「" + bad + "」，没办成。支持 ctrl/alt/shift/win/" +
+                "字母/数字/F1-F12/回车/退出/方向键等，告诉我按键就行")
         }
         return PcCmd("key", tokens.joinToString("+"),
             "向电脑发送快捷键 " + tokens.joinToString("+"))
@@ -375,7 +375,7 @@ private class PcMouseTool : PcToolBase(
     "操控已配对电脑的鼠标：移动到坐标、左/右/中键点击、滚轮滚动，" +
         "如「电脑鼠标移到500,300点击」「电脑鼠标向下滚3格」",
     Risk.CONFIRM,
-    "说清鼠标动作，如「电脑鼠标移到500,300点击」「电脑鼠标向下滚3格」"
+    "没动鼠标：还没说移到哪、点还是滚，告诉我就行"
 ) {
     override fun parse(text: String, strict: Boolean): PcCmd? {
         val s = stripPolite(text)
@@ -394,7 +394,7 @@ private class PcMouseTool : PcToolBase(
                     val nums = cachedRegexPcControlTools8.findAll(rest)
                         .map { it.value.toInt() }.toList()
                     if (nums.size < 2) PcCmd.refuse(
-                        "鼠标坐标没说清，未执行。如「电脑鼠标移到500,300」")
+                        "没动鼠标：坐标没说清，告诉我移到哪个位置就行")
                     else if (action == "move") moveCmd(nums[0], nums[1])
                     else clickCmd(
                         listOf("left", "right", "middle")
@@ -433,20 +433,20 @@ private class PcMouseTool : PcToolBase(
             wantClick -> clickCmd(button, null, repeat)
             strict -> null
             else -> PcCmd.refuse(
-                "没说清鼠标动作，未执行。如「电脑鼠标移到500,300点击」")
+                "没动鼠标：还没说移到哪、点还是滚，告诉我就行")
         }
     }
 
     private fun moveCmd(x: Int, y: Int): PcCmd =
         if (x !in 0..20000 || y !in 0..20000) PcCmd.refuse(
-            "鼠标坐标超出范围（0-20000），未执行：" + x + "," + y)
+            "鼠标坐标超出范围（0-20000），没办成：" + x + "," + y)
         else PcCmd("mouse", "move $x $y", "电脑鼠标移到 $x,$y")
 
     private fun clickCmd(
         button: String, at: Pair<Int, Int>?, repeat: Int = 1
     ): PcCmd {
         if (button !in listOf("left", "right", "middle"))
-            return PcCmd.refuse("鼠标按键只能左/右/中键，未执行")
+            return PcCmd.refuse("鼠标按键只能左/右/中键，没办成")
         val btnCn = when (button) {
             "right" -> "右键"; "middle" -> "中键"; else -> "左键"
         }
@@ -455,7 +455,7 @@ private class PcMouseTool : PcToolBase(
             "电脑鼠标" + btnCn + dbl, repeat = repeat)
         if (at.first !in 0..20000 || at.second !in 0..20000)
             return PcCmd.refuse(
-                "鼠标坐标超出范围（0-20000），未执行：" +
+                "鼠标坐标超出范围（0-20000），没办成：" +
                     at.first + "," + at.second)
         return PcCmd("mouse",
             "move-click ${at.first} ${at.second} $button",
@@ -465,7 +465,7 @@ private class PcMouseTool : PcToolBase(
 
     private fun scrollCmd(n: Int?): PcCmd =
         if (n == null || n == 0 || n !in -50..50) PcCmd.refuse(
-            "滚轮格数在 1-50 之间，未执行。如「电脑鼠标向下滚3格」")
+            "没滚：滚轮格数要在 1-50 之间，告诉我滚几格就行")
         else PcCmd("mouse", "scroll $n",
             "电脑鼠标" + (if (n > 0) "向上" else "向下") +
                 "滚 " + kotlin.math.abs(n) + " 格")
@@ -477,7 +477,7 @@ private class PcWindowTool : PcToolBase(
     "电脑窗口", "pc_window_list",
     "列出已配对电脑当前开着的窗口，如「电脑窗口列表」",
     Risk.SAFE,
-    "说「电脑窗口列表」看电脑开着什么窗口"
+    "没看成：没听清要看电脑的什么，告诉我想看窗口、进程还是状态"
 ) {
     override fun parse(text: String, strict: Boolean): PcCmd? {
         val s = stripPolite(text)
@@ -493,7 +493,7 @@ private class PcProcessesTool : PcToolBase(
     "看已配对电脑的进程列表或某个进程详情，如「电脑进程列表」" +
         "「查电脑进程 chrome」「电脑进程详情 1234」",
     Risk.SAFE,
-    "说「电脑进程列表」或「查电脑进程 名字」"
+    "没看成：告诉我想看全部进程，还是查某个进程"
 ) {
     override fun parse(text: String, strict: Boolean): PcCmd? {
         val s = stripPolite(text)
@@ -509,7 +509,7 @@ private class PcProcessesTool : PcToolBase(
                 .trim().trim('：', ':', ' ', '的')
                 .trimEnd('。', '？', '?')
             if (target.isEmpty()) return PcCmd.refuse(
-                "说清哪个进程，如「电脑进程详情 chrome」")
+                "没查：还没说查哪个进程，告诉我进程名就行")
             return PcCmd("process-info", target.take(80),
                 "看电脑进程详情：" + target.take(40))
         }
@@ -540,7 +540,7 @@ private class PcKillProcessTool : PcToolBase(
     "结束电脑进程", "pc_kill_process",
     "结束已配对电脑上的进程，如「结束电脑进程 chrome」；系统关键进程拒绝",
     Risk.CONFIRM,
-    "说清结束哪个进程，如「结束电脑进程 chrome」"
+    "没结束：还没说结束哪个进程，告诉我进程名就行"
 ) {
     override fun parse(text: String, strict: Boolean): PcCmd? {
         val s = stripPolite(text)
@@ -558,18 +558,18 @@ private class PcKillProcessTool : PcToolBase(
         target = target.trim().trim('：', ':', ' ')
             .trimEnd('。', '！', '？', '.', '!', '?', '吧', '了')
         if (target.isEmpty()) return PcCmd.refuse(
-            "说清结束哪个进程，如「结束电脑进程 chrome」，未执行")
+            "没结束：还没说结束哪个进程，告诉我进程名就行")
         if (listOf("全部", "所有", "一切").any { it in target })
             return PcCmd.refuse(
-                "不批量结束全部进程，未执行。说清具体进程名")
+                "不批量结束全部进程，没办成。说清具体进程名")
         val pid = target.toIntOrNull()
         if (pid != null && pid <= 1) return PcCmd.refuse(
-            "这个 PID 是系统核心，拒绝结束，未执行")
+            "这个 PID 是系统核心，拒绝结束，没办成")
         val bare = target.lowercase().removeSuffix(".exe").trim()
         if (bare in PC_PROTECTED_PROCS) return PcCmd.refuse(
-            target + " 是系统关键进程，拒绝结束，未执行")
+            target + " 是系统关键进程，拒绝结束，没办成")
         if (target.length > 80) return PcCmd.refuse(
-            "进程名太长不像进程名，未执行。说清具体进程名或 PID")
+            "进程名太长不像进程名，没办成。说清具体进程名或 PID")
         return PcCmd("kill-process", target, "结束电脑进程：" + target)
     }
 }
@@ -580,29 +580,29 @@ private class PcKillProcessTool : PcToolBase(
 private fun pcPathRefusal(path: String, allowFolder: Boolean): String? {
     val p = path.trim()
     val lower = p.lowercase().replace('\\', '/')
-    if (p.isEmpty()) return "没说清路径，未执行"
+    if (p.isEmpty()) return "没说清路径，没办成"
     if ('*' in p || '?' in p)
-        return "不支持通配符批量删，未执行。说清单个文件路径"
+        return "不支持通配符批量删，没办成。说清单个文件路径"
     if (lower in listOf("/", "~", "~/", "c:", "c:/") ||
         cachedRegexPcControlTools11.matches(lower))
-        return "这是根目录/用户目录本身，拒绝删除，未执行"
+        return "这是根目录/用户目录本身，拒绝删除，没办成"
     if (cachedRegexPcControlTools12.matches(lower) ||
         cachedRegexPcControlTools13.matches(lower) ||
         cachedRegexPcControlTools14.matches(lower))
-        return "这是用户目录本身，拒绝删除，未执行"
+        return "这是用户目录本身，拒绝删除，没办成"
     val systemPrefixes = listOf(
         "c:/windows", "c:/program files", "/etc", "/usr", "/bin",
         "/sbin", "/system", "/library", "/var", "/boot", "/proc",
         "/dev")
     if (systemPrefixes.any { lower == it || lower.startsWith(it + "/") } ||
         "/windows/system32" in lower)
-        return "这是系统路径，拒绝删除，未执行：" + p.take(80)
+        return "这是系统路径，拒绝删除，没办成：" + p.take(80)
     if (!allowFolder && (p.endsWith("/") || p.endsWith("\\")))
-        return "这是文件夹，永久删除只删单个文件，未执行。" +
-            "要删文件夹说「把电脑文件 " + p + " 移到回收站」"
+        return "这是文件夹，永久删除只删单个文件，没办成。" +
+            "要删整个文件夹就告诉我把 " + p + " 移到回收站"
     if ('/' !in p && '\\' !in p)
-        return "需要完整路径，未执行。先说「在电脑上找文件 " +
-            p.take(40) + "」拿到路径再删"
+        return "需要完整路径，未删除。告诉我完整路径就行；" +
+            "不记得可以先让我在电脑上找「" + p.take(40) + "」"
     return null
 }
 
@@ -612,7 +612,7 @@ private class PcDeleteFileTool : PcToolBase(
         "如「删除电脑文件 ~/Downloads/a.txt」" +
         "「把电脑文件 ~/Downloads/a.txt 移到回收站」；系统路径拒绝",
     Risk.CONFIRM,
-    "说清路径，如「删除电脑文件 ~/Downloads/a.txt」"
+    "没删：还没说删电脑上哪个文件，告诉我路径就行"
 ) {
     override fun parse(text: String, strict: Boolean): PcCmd? {
         val s = stripPolite(text)
@@ -674,7 +674,7 @@ private class PcFilesTool : PcToolBase(
     "看已配对电脑的文件：列目录、按名字找文件、最近文件、文件夹大小、" +
         "文件哈希，如「看看电脑桌面有什么文件」「在电脑上找文件 报告」",
     Risk.SAFE,
-    "说「看看电脑桌面有什么文件」或「在电脑上找文件 报告」"
+    "没看成：告诉我想看电脑哪个目录，或找什么文件"
 ) {
     override fun parse(text: String, strict: Boolean): PcCmd? {
         val s = stripPolite(text)
@@ -686,7 +686,7 @@ private class PcFilesTool : PcToolBase(
             val kw = search.groupValues[1].trim()
                 .trimEnd('。', '？', '?', '吧')
             if (kw.isEmpty()) return PcCmd.refuse(
-                "说清找什么，如「在电脑上找文件 报告」")
+                "没找：还没说在电脑上找什么，告诉我文件名或关键词就行")
             return PcCmd("file-search", kw.take(200),
                 "在电脑上找文件：" + kw.take(40))
         }
@@ -711,7 +711,7 @@ private class PcFilesTool : PcToolBase(
         }
         if (listOf("哈希", "hash", "校验值").any { it in s.lowercase() }) {
             val path = pcPathInText(s) ?: return PcCmd.refuse(
-                "说清文件路径，如「电脑文件哈希 ~/Downloads/a.zip」")
+                "没算哈希：还没说哪个文件，告诉我路径就行")
             return PcCmd("file-hash", path, "算电脑文件哈希：" + path)
         }
         // 列目录
@@ -736,7 +736,7 @@ private class PcFileOpsTool : PcToolBase(
         "压缩/解压、定位文件，如「在电脑上打开记事本」" +
         "「电脑新建文件夹 ~/Downloads/资料」",
     Risk.CONFIRM,
-    "说清操作，如「在电脑上打开记事本」「电脑新建文件夹 ~/Downloads/资料」"
+    "没办成：没听清对电脑文件做什么，告诉我是打开、新建、压缩还是别的"
 ) {
     override fun parse(text: String, strict: Boolean): PcCmd? {
         val s = stripPolite(text)
@@ -747,7 +747,7 @@ private class PcFileOpsTool : PcToolBase(
                 var path = m.groupValues[1].trim()
                     .trimEnd('。', '吧')
                 if (path.isEmpty()) return PcCmd.refuse(
-                    "说清建在哪，如「电脑新建文件夹 ~/Downloads/资料」")
+                    "没建：还没说在电脑上建在哪、叫什么，告诉我就行")
                 if ('/' !in path && '\\' !in path) path = "~/$path"
                 pcPathRefusal(path, allowFolder = true)?.let {
                     return PcCmd.refuse(it)
@@ -767,7 +767,7 @@ private class PcFileOpsTool : PcToolBase(
             }
             if (parts.size != 2 || parts.any { it.isBlank() })
                 return PcCmd.refuse(
-                    "说清旧名和新名，如「电脑重命名 ~/Downloads/a.txt|b.txt」")
+                    "没重命名：旧名或新名还没说清，告诉我改哪个、改成什么就行")
             val old = parts[0].trim()
             var new = parts[1].trim().trimEnd('。', '吧')
             if ('/' !in new && '\\' !in new) {
@@ -794,7 +794,7 @@ private class PcFileOpsTool : PcToolBase(
             }
             if (parts.size != 2 || parts.any { it.isBlank() })
                 return PcCmd.refuse(
-                    "说清源和目标，如「电脑复制文件 ~/a.txt|~/Downloads/」")
+                    "没复制：源文件或目标位置还没说清，告诉我就行")
             val src = parts[0].trim()
             var dst = parts[1].trim().trimEnd('。', '吧')
             if ('/' !in dst && '\\' !in dst) dst = "~/$dst"
@@ -813,8 +813,8 @@ private class PcFileOpsTool : PcToolBase(
                 .replace("解压", "").replace("压缩", "")
                 .trim().trim('：', ':', ' ').trimEnd('。', '吧')
             if (path.isEmpty()) return PcCmd.refuse(
-                "说清路径，如「电脑" + (if (unzip) "解压" else "压缩") +
-                    " ~/Downloads/a.zip」")
+                "没" + (if (unzip) "解压" else "压缩") +
+                    "：还没说哪个文件，告诉我路径就行")
             pcPathRefusal(path, allowFolder = true)?.let {
                 return PcCmd.refuse(it)
             }
@@ -824,7 +824,7 @@ private class PcFileOpsTool : PcToolBase(
         // 定位文件
         if (listOf("定位", "资源管理器").any { it in s }) {
             val path = pcPathInText(s) ?: return PcCmd.refuse(
-                "说清路径，如「在电脑上定位文件 ~/Downloads/a.txt」")
+                "没定位：还没说定位哪个文件，告诉我路径就行")
             return PcCmd("reveal", path, "在电脑上定位文件：" + path)
         }
         // 打开文件/程序/网址
@@ -833,7 +833,7 @@ private class PcFileOpsTool : PcToolBase(
                 val target = m.groupValues[1].trim()
                     .trimEnd('。', '！', '？', '吧')
                 if (target.isEmpty()) return PcCmd.refuse(
-                    "说清在电脑上打开什么，如「在电脑上打开记事本」")
+                    "没打开：还没说在电脑上打开什么，告诉我应用或文件名就行")
                 return PcCmd("open", target.take(500),
                     "在电脑上打开：" + target.take(60))
             }
@@ -848,7 +848,7 @@ private class PcStatusTool : PcToolBase(
     "看已配对电脑的状态/系统信息/磁盘/电量/网络/WiFi/开机时长，" +
         "如「电脑状态」「电脑磁盘还剩多少」「电脑在线吗」",
     Risk.SAFE,
-    "说「电脑状态」或「电脑磁盘还剩多少」"
+    "没看成：告诉我想看电脑状态、磁盘还是在线情况"
 ) {
     override fun parse(text: String, strict: Boolean): PcCmd? {
         val s = stripPolite(text)
@@ -888,7 +888,7 @@ private class PcClipboardTool : PcToolBase(
     // SAFE 是为了直达排序赢过手机剪贴板工具（同含「剪贴板有什么」）；
     // 执行闸门本来就直接执行，不影响确认规矩
     Risk.SAFE,
-    "说「电脑剪贴板有什么」或「把文字复制到电脑剪贴板」"
+    "没办成：告诉我是看电脑剪贴板，还是把文字复制过去"
 ) {
     override fun parse(text: String, strict: Boolean): PcCmd? {
         val s = stripPolite(text)
@@ -905,12 +905,12 @@ private class PcClipboardTool : PcToolBase(
             val m = re.find(s) ?: continue
             val body = m.groupValues[1].trim()
             if (body.isEmpty()) return PcCmd.refuse(
-                "说清复制什么到电脑剪贴板，未执行")
+                "说清复制什么到电脑剪贴板，没办成")
             if (body.length > PcProtocol.CLOUD_TEXT_MAX)
                 return PcCmd.refuse(
                 "一次最多复制 " + PcProtocol.CLOUD_TEXT_MAX +
                     " 字到电脑剪贴板（这次 " +
-                    body.length + " 字），未执行，分段说")
+                    body.length + " 字），没办成，分段说")
             return PcCmd("clipboard-set", body,
                 "复制到电脑剪贴板「" + body.take(40) +
                     (if (body.length > 40) "…" else "") + "」")
@@ -930,7 +930,7 @@ private class PcControlTool : PcToolBase(
         "睡眠、关机/重启/取消关机，如「电脑音量调到50」「电脑下一首」" +
         "「给电脑发通知 开会了」「锁屏电脑」",
     Risk.CONFIRM,
-    "说「电脑音量调到50」「电脑下一首」「锁屏电脑」这类"
+    "没办成：没听清对电脑做什么，告诉我是音量、播放、锁屏还是别的"
 ) {
     override fun parse(text: String, strict: Boolean): PcCmd? {
         val s = stripPolite(text)
@@ -959,7 +959,7 @@ private class PcControlTool : PcToolBase(
         cachedRegexPcControlTools29.find(s)?.let { m ->
             val body = m.groupValues[1].trim()
             if (body.isEmpty()) return PcCmd.refuse(
-                "说清通知内容，如「给电脑发通知 开会了」")
+                "没发通知：还没说通知内容，告诉我就行")
             val payload = if ("|" in body) body.take(260)
                 else "AP2|" + body.take(200)
             return PcCmd("notify", payload,
@@ -983,7 +983,7 @@ private class PcControlTool : PcToolBase(
                 listOf("多少", "查看", "看看").any { it in s } ->
                     PcCmd("volume", "", "看电脑音量")
                 else -> PcCmd.refuse(
-                    "说清音量，如「电脑音量调到50」「电脑静音」")
+                    "没调音量：还没说调到多少或静音，告诉我就行")
             }
         }
         // 亮度
@@ -997,7 +997,7 @@ private class PcControlTool : PcToolBase(
                 listOf("多少", "查看", "看看").any { it in s } ->
                     PcCmd("brightness", "", "看电脑亮度")
                 else -> PcCmd.refuse(
-                    "说清亮度，如「电脑亮度调到50」")
+                    "没调亮度：还没说调到多少，告诉我数值就行")
             }
         }
         // 媒体
@@ -1022,7 +1022,7 @@ private class PcHelpTool : PcToolBase(
     "看已配对电脑能做什么：命令帮助或能力清单，如「电脑帮助」" +
         "「电脑能做什么」「电脑能力清单」",
     Risk.SAFE,
-    "说「电脑帮助」或「电脑能力清单」"
+    "没看成：告诉我想看电脑能做什么，我列给你看"
 ) {
     override fun parse(text: String, strict: Boolean): PcCmd? {
         val s = stripPolite(text)
@@ -1034,8 +1034,8 @@ private class PcHelpTool : PcToolBase(
                 val json = s.substringAfter("电脑批量").trim()
                 if (json.startsWith("[") && json.endsWith("]"))
                     PcCmd("batch", json, "电脑批量执行")
-                else PcCmd.refuse("电脑批量格式：电脑批量 [{\"kind\":\"status\"}]，" +
-                    "最多 " + PcProtocol.BATCH_MAX + " 件")
+                else PcCmd.refuse("电脑批量没执行：后面得是 JSON 数组，"
+                    + "最多 " + PcProtocol.BATCH_MAX + " 件，把要批量办的几件发我就行")
             }
             listOf("能力清单", "支持什么", "有哪些能力").any { it in s } ->
                 PcCmd("capabilities", "", "看电脑能力清单")
@@ -1059,7 +1059,7 @@ private class PcDownloadTool : PcToolBase(
     "让已配对电脑下载网址文件到电脑接收目录，如" +
         "「电脑下载 https://example.com/a.zip」",
     Risk.CONFIRM,
-    "说清网址，如「电脑下载 https://example.com/a.zip」"
+    "没下载：还没给我网址，把链接发我就行"
 ) {
     override fun parse(text: String, strict: Boolean): PcCmd? {
         val s = stripPolite(text)
@@ -1069,7 +1069,7 @@ private class PcDownloadTool : PcToolBase(
         // 没网址不抢：「下载电脑文件 路径」是取文件，走传输工具
         if (url == null) return null
         if (url.length > 2000) return PcCmd.refuse(
-            "网址太长，未执行")
+            "网址太长，没办成")
         return PcCmd("download", url, "让电脑下载：" + url.take(80))
     }
 }
@@ -1081,7 +1081,7 @@ private class PcNetTool : PcToolBase(
     "让已配对电脑测网络通不通、或唤醒同网设备，如" +
         "「电脑测网络 192.168.1.1」「电脑唤醒设备 aa:bb:cc:dd:ee:ff」",
     Risk.SAFE,
-    "说「电脑测网络 主机」或「电脑唤醒设备 MAC地址」"
+    "没办成：告诉我是测哪个主机，还是唤醒哪台设备"
 ) {
     override fun parse(text: String, strict: Boolean): PcCmd? {
         val s = stripPolite(text)
@@ -1092,7 +1092,7 @@ private class PcNetTool : PcToolBase(
             val mac = cachedRegexPcControlTools32
                 .find(s)?.value
             if (mac == null) return PcCmd.refuse(
-                "说清设备 MAC 地址，如「电脑唤醒设备 aa:bb:cc:dd:ee:ff」")
+                "没唤醒：还没说设备 MAC 地址，告诉我就行")
             return PcCmd("wake", mac.lowercase().replace('-', ':'),
                 "让电脑唤醒同网设备：" + mac)
         }
@@ -1101,7 +1101,7 @@ private class PcNetTool : PcToolBase(
                 .findAll(s).map { it.value }
                 .firstOrNull { it.lowercase() != "ping" }
             if (host == null) return PcCmd.refuse(
-                "说清测哪个主机，如「电脑测网络 192.168.1.1」")
+                "没测：还没说测哪个主机，告诉我地址就行")
             val count = cachedRegexPcControlTools34.find(s)
                 ?.groupValues?.get(1)?.toIntOrNull()
             val payload = if (count != null && count in 1..10)
@@ -1119,7 +1119,7 @@ private class PcServiceTool : PcToolBase(
     "看/启停已配对电脑的系统服务，如「电脑服务列表」" +
         "「启动电脑服务 Spooler」「停止电脑服务 Spooler」",
     Risk.CONFIRM,
-    "说「电脑服务列表」或「启动电脑服务 服务名」"
+    "没办成：告诉我是看服务列表，还是启停哪个服务"
 ) {
     override fun parse(text: String, strict: Boolean): PcCmd? {
         val s = stripPolite(text)
@@ -1138,12 +1138,12 @@ private class PcServiceTool : PcToolBase(
             name = name.trim().trim('：', ':', ' ')
                 .trimEnd('。', '吧', '了')
             if (name.isEmpty()) return PcCmd.refuse(
-                "说清服务名，如「启动电脑服务 Spooler」；" +
-                    "不知道名字先说「电脑服务列表」")
+                "没办成：还没说哪个服务，告诉我服务名就行；" +
+                    "不知道名字我先列给你看")
             if (!cachedRegexPcControlTools35.matches(name))
                 return PcCmd.refuse(
-                    "服务名只能字母数字和 _.- 空格，未执行；" +
-                        "先说「电脑服务列表」看 Name 列")
+                    "服务名只能字母数字和 _.- 空格，没办成；" +
+                        "不知道名字我先列服务给你看")
             val verb = when (action) {
                 "start" -> "启动"; "stop" -> "停止"; else -> "重启"
             }
@@ -1175,7 +1175,7 @@ private class PcClashTool : PcToolBase(
         "「开电脑系统代理」。订阅链接只在电脑上填，不远程发",
     // SAFE 是为了状态查询疑问句能直达；动作类疑问句在 parse 里拦
     Risk.SAFE,
-    "说「电脑Clash状态/启动/停止/更新订阅/测连通/开系统代理/关系统代理」"
+    "没办成：告诉我是看电脑 Clash 状态、启停、更新订阅还是测连通"
 ) {
     override fun parse(text: String, strict: Boolean): PcCmd? {
         val s = stripPolite(text)
@@ -1230,7 +1230,7 @@ private class PcFileTransferTool : PcToolBase(
         "如「取电脑文件 ~/Downloads/a.txt」「电脑剪贴板图片」" +
         "「把电脑图片 ~/Pictures/a.png 设为剪贴板」",
     Risk.CONFIRM,
-    "说「取电脑文件 路径」或「电脑剪贴板图片」"
+    "没取：告诉我取电脑上哪个文件，或要剪贴板图片"
 ) {
     override fun parse(text: String, strict: Boolean): PcCmd? {
         val s = stripPolite(text)
@@ -1251,14 +1251,14 @@ private class PcFileTransferTool : PcToolBase(
             val body = s.substringAfter("电脑").trim()
                 .trim('：', ':', ' ')
             if ("|" !in body) return PcCmd.refuse(
-                "传文件要给 文件名|base64 内容，未执行；" +
+                "传文件要给 文件名|base64 内容，没办成；" +
                     "大文件走设备空间文件传输")
             val name = body.substringBefore("|").trim()
             val b64 = body.substringAfter("|").trim()
             if (name.isEmpty() || '/' in name || '\\' in name)
-                return PcCmd.refuse("文件名不对，未执行")
+                return PcCmd.refuse("文件名不对，没办成")
             if (b64.length > 2_800_000) return PcCmd.refuse(
-                "文件太大（电脑端上限 2MB），未执行")
+                "文件太大（电脑端上限 2MB），没办成")
             return PcCmd("file-put", "$name|$b64",
                 "传文件到电脑：" + name)
         }
@@ -1266,7 +1266,7 @@ private class PcFileTransferTool : PcToolBase(
         if (listOf("取电脑文件", "拿电脑文件", "读电脑文件",
                 "下载电脑文件").any { it in s }) {
             val path = pcPathInText(s) ?: return PcCmd.refuse(
-                "说清路径，如「取电脑文件 ~/Downloads/a.txt」")
+                "没取：还没说取哪个文件，告诉我路径就行")
             return PcCmd("file-get", path, "取电脑文件：" + path)
         }
         return null
@@ -1281,7 +1281,7 @@ private class PcUiTool : PcToolBase(
         "填字、读文本，如「电脑界面元素」「点击电脑界面 确定」" +
         "「电脑界面填字 搜索框|天气」「读电脑界面」",
     Risk.CONFIRM,
-    "说「电脑界面元素」先看名字，再「点击电脑界面 名字」"
+    "没办成：告诉我点电脑界面上的哪个元素，或往哪个框填字"
 ) {
     override fun parse(text: String, strict: Boolean): PcCmd? {
         val s = stripPolite(text)
@@ -1308,7 +1308,7 @@ private class PcUiTool : PcToolBase(
             }
             if (parts.size != 2 || parts.any { it.isBlank() })
                 return PcCmd.refuse(
-                    "说清元素名和内容，如「电脑界面填字 搜索框|天气」")
+                    "没填：哪个框、填什么还没说清，告诉我就行")
             return PcCmd("ui-set-text",
                 parts[0].trim() + "|" + parts[1].trim().take(1000),
                 "向电脑界面「" + parts[0].trim() + "」填字")
@@ -1320,8 +1320,8 @@ private class PcUiTool : PcToolBase(
                 .trim().trim('：', ':', ' ', '「', '」')
                 .trimEnd('。', '吧')
             if (name.isEmpty()) return PcCmd.refuse(
-                "说清点哪个元素，如「点击电脑界面 确定」；" +
-                    "不知道名字先说「电脑界面元素」")
+                "没点：还没说点哪个元素，告诉我元素上的字就行；" +
+                    "不知道有哪些我先列给你看")
             return PcCmd("ui-click", name.take(80),
                 "点击电脑界面元素：" + name.take(40))
         }
@@ -1348,7 +1348,7 @@ private class PcBrowserPcTool : PcToolBase(
         "「电脑浏览器打开 https://example.com」「电脑浏览器搜索 天气」" +
         "「电脑抓网页 https://example.com」",
     Risk.SAFE,
-    "说「电脑浏览器搜索 关键词」或「电脑抓网页 网址」"
+    "没办成：告诉我用电脑浏览器搜什么，或抓哪个网页"
 ) {
     override fun parse(text: String, strict: Boolean): PcCmd? {
         val s = stripPolite(text)
@@ -1357,7 +1357,7 @@ private class PcBrowserPcTool : PcToolBase(
             ?.trimEnd('。', '，', ',', '）', ')')
         if (listOf("抓网页", "抓取网页", "网页正文").any { it in s }) {
             if (url == null) return PcCmd.refuse(
-                "说清网址，如「电脑抓网页 https://example.com」")
+                "没抓网页：还没给我网址，把链接发我就行")
             return PcCmd("browser-fetch", url,
                 "让电脑抓网页正文：" + url.take(80))
         }
@@ -1368,7 +1368,7 @@ private class PcBrowserPcTool : PcToolBase(
                 .replace("搜一下", "").replace("搜", "")
                 .trim().trim('：', ':', ' ').trimEnd('。', '吧')
             if (kw.isEmpty()) return PcCmd.refuse(
-                "说清搜什么，如「电脑浏览器搜索 天气」")
+                "没搜：还没说搜什么，告诉我关键词就行")
             return PcCmd("browser-search", kw.take(200),
                 "让电脑浏览器搜索：" + kw.take(40))
         }
@@ -1378,7 +1378,7 @@ private class PcBrowserPcTool : PcToolBase(
                 .replace("打开", "").trim().trim('：', ':', ' ')
                 .trimEnd('。', '吧')
             if (target.isEmpty()) return PcCmd.refuse(
-                "说清打开什么网址，如「电脑浏览器打开 example.com」")
+                "没打开：还没说打开哪个网址，告诉我网址就行")
             return PcCmd("browser-open", target.take(2000),
                 "让电脑浏览器打开：" + target.take(80))
         }
@@ -1394,7 +1394,7 @@ private class PcVoicePcTool : PcToolBase(
         "「电脑语音指令 打开记事本」「电脑唤醒状态」" +
         "「开始电脑语音通话」「让电脑说话 你好」",
     Risk.CONFIRM,
-    "说「电脑语音指令 打开记事本」或「让电脑说话 你好」"
+    "没办成：告诉我是让电脑说话，还是给电脑下语音指令"
 ) {
     override fun parse(text: String, strict: Boolean): PcCmd? {
         val s = stripPolite(text)
@@ -1418,9 +1418,9 @@ private class PcVoicePcTool : PcToolBase(
                 .trim().trim('：', ':', ' ')
             if (body.startsWith("话")) body = body.drop(1).trim()
             if (body.isEmpty()) return PcCmd.refuse(
-                "说清让电脑说什么，如「让电脑说话 你好」")
+                "没让电脑说话：还没说说什么，告诉我内容就行")
             if (body.length > 500) return PcCmd.refuse(
-                "一次最多让电脑说 500 字，未执行，分段说")
+                "一次最多让电脑说 500 字，没办成，分段说")
             return PcCmd("voice-speak", body,
                 "让电脑朗读「" + body.take(40) + "」")
         }
@@ -1428,7 +1428,7 @@ private class PcVoicePcTool : PcToolBase(
             var body = s.replace("电脑语音指令", "")
                 .replace("语音指令", "").trim().trim('：', ':', ' ')
             if (body.isEmpty()) return PcCmd.refuse(
-                "说清指令，如「电脑语音指令 打开记事本」")
+                "没下指令：还没说指令内容，告诉我就行")
             // 电脑端认唤醒词开头，没带就补上
             if (listOf("小欧小欧", "小欧同学", "小欧")
                     .none { body.startsWith(it) })
@@ -1448,7 +1448,7 @@ private class PcSyncTool : PcToolBase(
         "模型配置导出导入、电脑截屏翻译，如「同步记忆到电脑 喜欢简洁」" +
         "「电脑插件列表」「电脑截屏翻译」",
     Risk.CONFIRM,
-    "说「同步记忆到电脑 内容」或「电脑插件列表」"
+    "没办成：告诉我是同步什么到电脑，还是看电脑插件"
 ) {
     override fun parse(text: String, strict: Boolean): PcCmd? {
         val s = stripPolite(text)
@@ -1462,8 +1462,8 @@ private class PcSyncTool : PcToolBase(
                 .replace("电脑插件运行", "")
                 .trim().trim('：', ':', ' ')
             if (body.isEmpty()) return PcCmd.refuse(
-                "说清插件名，如「运行电脑插件 hello」；" +
-                    "不知道先说「电脑插件列表」")
+                "没运行：还没说运行哪个电脑插件，告诉我插件名就行；" +
+                    "不知道有哪些我先列给你看")
             return PcCmd("plugin-run", body.take(500),
                 "运行电脑插件：" + body.substringBefore("|").take(40))
         }
@@ -1474,9 +1474,9 @@ private class PcSyncTool : PcToolBase(
             val json = s.substringAfter("导入").trim()
                 .trim('：', ':', ' ')
             if (!json.startsWith("{")) return PcCmd.refuse(
-                "导入要给 JSON 配置，如「导入电脑模型配置 {…}」")
+                "没导入：还缺 JSON 配置，把配置发我就行")
             if (json.length > 20000) return PcCmd.refuse(
-                "配置太长，未执行")
+                "配置太长，没办成")
             return PcCmd("model-config-import", json,
                 "导入电脑模型配置（密钥不明文同步）")
         }
@@ -1490,7 +1490,7 @@ private class PcSyncTool : PcToolBase(
                 body = body.replace(w, "")
             body = body.trim().trim('：', ':', ' ')
             if (body.isEmpty()) return PcCmd.refuse(
-                "说清同步什么，如「同步记忆到电脑 喜欢简洁回复」")
+                "没同步：还没说同步什么到电脑，告诉我内容就行")
             return PcCmd("memory-put",
                 (if (qualifier) "qualifier|" else "memory|") +
                     body.take(500),

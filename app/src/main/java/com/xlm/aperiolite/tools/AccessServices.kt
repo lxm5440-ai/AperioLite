@@ -252,7 +252,7 @@ class ApAccessibilityService : AccessibilityService() {
                     WindowPickLogic.positionLabel(
                         it.third.centerX(), it.third.centerY(),
                         dm.widthPixels, dm.heightPixels)
-                } + "），分不清点哪个，未点击，说位置如「右下那个」"
+                } + "），分不清点哪个，未点击，告诉我是哪个位置的就行"
         }
         val (_, clickable, bounds) = picked
         val before = screenFingerprint()
@@ -518,7 +518,7 @@ class ApAccessibilityService : AccessibilityService() {
         if (!FreefallLogic.elementStillThere(
                 target.label, target.cx, target.cy, candidates))
             return "「" + target.label + "」已经不在原位了" +
-                "（界面变了），未点击。重新说「编号看屏」"
+                "（界面变了），没点。先让我重新编号看屏"
         val before = screenFingerprint()
         if (!tap(target.cx.toFloat(), target.cy.toFloat()))
             return "点击「" + target.label + "」没发出去，未点击"

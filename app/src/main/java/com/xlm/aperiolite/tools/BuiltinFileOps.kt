@@ -774,8 +774,7 @@ internal fun runDeleteFiles(ctx: Context, t: String): ToolResult {
     }
 
     return ToolResult(false,
-        "没说清删什么，未删除。说清范围，如「删除下载目录里全部apk」" +
-            "「删除文件 报告.pdf」")
+        "没说清删什么，未删除。告诉我删哪个文件、或哪一类文件就行")
 }
 
 /** 目标目录词 → 目录；没提返回 null。 */
@@ -817,13 +816,13 @@ internal fun ambiguousLocateText(scan: ScanResult): String? =
     else "有 " + scan.files.size + " 个同名/相近文件：" +
         scan.files.take(5).joinToString("、") { relPath(it) } +
         (if (scan.files.size > 5) " 等" else "") +
-        "，分不清是哪个，未执行；说完整路径再试"
+        "，分不清是哪个，没办成；说完整路径再试"
 
 /** 没定位到时的话：没扫完就不能说「没找到」，只能说不能确定。 */
 internal fun locateMissText(scan: ScanResult, what: String): String =
     if (!scan.readable || scan.truncated)
         "没扫完手机存储（读不了或文件太多），不能确定" + what +
-            "在不在，未执行；说清完整路径再试"
+            "在不在，没办成；说清完整路径再试"
     else "没找到" + what + "，说清名字或路径"
 
 internal fun uniqueDest(dir: File, name: String): File {

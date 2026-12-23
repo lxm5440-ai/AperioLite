@@ -356,7 +356,7 @@ internal class SimpleTool(
 }
 
 internal fun openUrl(ctx: Context, url: String, ok: String,
-                    fail: String = "打不开，未执行"): ToolResult = try {
+                    fail: String = "打不开，没办成"): ToolResult = try {
     // 协议白名单：intent:/file:/content:/javascript: 等不许
     // 借 ACTION_VIEW 唤起任意组件或读本机文件
     val uri = Uri.parse(url)

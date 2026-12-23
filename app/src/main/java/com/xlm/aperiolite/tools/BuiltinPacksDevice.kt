@@ -24,7 +24,9 @@ internal fun builtinPackTextcrypto(): Pair<PluginManifest, Plugin> =
             listOf("加密文字", "加密这段")) { _, t ->
             val m = cachedRegexBuiltinPlugins56.find(t)
             if (m == null) ToolResult(false,
-                "这样说：「加密文字 口令：abc 内容：要加密的话」")
+                if ("口令" !in t)
+                    "没加密：还缺口令，告诉我口令就加密"
+                else "没加密：还缺要加密的话，把话发我就行")
             else try {
                 val salt = ByteArray(16).also {
                     java.security.SecureRandom().nextBytes(it) }
@@ -56,7 +58,9 @@ internal fun builtinPackTextcrypto(): Pair<PluginManifest, Plugin> =
             val m = cachedRegexBuiltinPlugins57
                 .find(t)
             if (m == null) ToolResult(false,
-                "这样说：「解密文字 口令：abc 密文：AP2ENC1:…」")
+                if ("口令" !in t)
+                    "没解密：还缺口令，告诉我口令就解密"
+                else "没解密：还缺密文，把密文发我就行")
             else try {
                 val raw = android.util.Base64.decode(
                     m.groupValues[2].removePrefix("AP2ENC1:"),
@@ -249,11 +253,11 @@ internal fun builtinPackFilezip(): Pair<PluginManifest, Plugin> =
             listOf("压缩文件", "打包文件")) action@{ ctx, t ->
             if (t.trim().startsWith("解"))
                 return@action ToolResult(false,
-                    "这是解压，说「解压文件 名字」")
+                    "这是解压不是压缩，没办成；告诉我解压哪个文件就行")
             val kw = t.replace("压缩文件", "").replace("打包文件", "")
                 .trim().trim('：', ':', ' ')
             if (kw.isEmpty()) return@action ToolResult(false,
-                "说清压哪个，如「压缩文件 报告」")
+                "没压缩：还没说压哪个文件，告诉我文件名就行")
             val dir = Environment.getExternalStoragePublicDirectory(
                 Environment.DIRECTORY_DOWNLOADS)
             val listed = dir.listFiles()
@@ -303,7 +307,7 @@ internal fun builtinPackFilezip(): Pair<PluginManifest, Plugin> =
                     throw IllegalStateException("replace")
                 ToolResult(true, "已打包 " + src.name + " → " +
                     outFile.name + "（" + (outFile.length() / 1024) +
-                    "KB，已回读校验），在下载目录" +
+                    "KB），在下载目录" +
                     if (hadOld) "，覆盖了原来的同名 zip" else "")
             } catch (_: Exception) {
                 runCatching { temp.delete() }.onFailure { AppLog.swallowed("BuiltinPacksDevice", it) }
@@ -329,7 +333,7 @@ internal fun builtinPackDisplayctl(): Pair<PluginManifest, Plugin> =
                         "调大" in t || "大一点" in t -> cur + 20
                         "调小" in t || "小一点" in t -> cur - 20
                         else -> return@action ToolResult(false,
-                            "说清亮度，如「亮度调到50」")
+                            "没调亮度：还没说调到多少，告诉我数值就行")
                     }
                 }
             if (!android.provider.Settings.System.canWrite(ctx)) {
@@ -376,10 +380,10 @@ internal fun builtinPackDisplayctl(): Pair<PluginManifest, Plugin> =
                             .System.SCREEN_BRIGHTNESS_MODE_MANUAL &&
                         actualVal == targetVal)
                         ToolResult(true, "亮度已调到 " + targetPct +
-                            "%（手动亮度，自动亮度已关，已回读核对）")
+                            "%（手动亮度，自动亮度已关）")
                     else ToolResult(false,
                         "想把亮度调到 " + targetPct +
-                            "%，回读实际是 " +
+                            "%，实际是 " +
                             (if (actualVal >= 0)
                                 actualPct.toString() + "%"
                             else "读不到") +
@@ -390,7 +394,7 @@ internal fun builtinPackDisplayctl(): Pair<PluginManifest, Plugin> =
                             "，未调到目标")
                 }
             } catch (_: Exception) {
-                ToolResult(false, "亮度没调上，未执行")
+                ToolResult(false, "亮度没调上，没办成")
             }
         },
         SimpleTool("勿扰蓝牙开关", "dnd_bluetooth",
@@ -411,7 +415,7 @@ internal fun builtinPackDisplayctl(): Pair<PluginManifest, Plugin> =
                             ToolResult(false, "还没给勿扰权限：" +
                                 "已打开授权页，允许 Aperio 后再说一次，未开关")
                         } catch (_: Exception) {
-                            ToolResult(false, "授权页打不开，未执行")
+                            ToolResult(false, "授权页打不开，没办成")
                         }
                     } else try {
                         val on = "打开" in t ||
@@ -431,14 +435,14 @@ internal fun builtinPackDisplayctl(): Pair<PluginManifest, Plugin> =
                                 .INTERRUPTION_FILTER_UNKNOWN
                         if (isOn == on) ToolResult(true,
                             (if (on) "勿扰已打开" else "勿扰已关闭") +
-                                "（已回读核对）")
+                                "")
                         else ToolResult(false,
                             "已请求" + (if (on) "打开" else "关闭") +
-                                "勿扰，但回读状态还是" +
+                                "勿扰，但状态还是" +
                                 (if (isOn) "开着" else "关着") +
                                 "，未开关成功")
                     } catch (_: Exception) {
-                        ToolResult(false, "勿扰没开关成功，未执行")
+                        ToolResult(false, "勿扰没开关成功，没办成")
                     }
                 }
                 "蓝牙" in t && "设置" !in t &&
@@ -460,7 +464,7 @@ internal fun builtinPackDisplayctl(): Pair<PluginManifest, Plugin> =
                                 "点允许后才算开，未完成")
                     }
                 } catch (_: Exception) {
-                    ToolResult(false, "蓝牙开启弹窗打不开，未执行")
+                    ToolResult(false, "蓝牙开启弹窗打不开，没办成")
                 }
                 else -> try {
                     // 新系统不许应用直接关蓝牙，诚实跳设置手动关
@@ -471,7 +475,7 @@ internal fun builtinPackDisplayctl(): Pair<PluginManifest, Plugin> =
                         "蓝牙还没关：新系统不让应用直接关，" +
                             "已打开蓝牙设置，手动关一下，未完成")
                 } catch (_: Exception) {
-                    ToolResult(false, "蓝牙设置打不开，未执行")
+                    ToolResult(false, "蓝牙设置打不开，没办成")
                 }
             }
         }))
@@ -481,13 +485,13 @@ internal fun builtinPackPomodoro(): Pair<PluginManifest, Plugin> =
         "pomodoro_timer", "计时/番茄钟，到点通知提醒（不是闹钟）",
         listOf("番茄钟", "开始计时", "计时提醒我")) action@{ ctx, t ->
         if ("闹钟" in t) return@action ToolResult(false,
-            "闹钟功能已去掉，未设置。计时请说「番茄钟25分钟」")
+            "闹钟功能已去掉，未设置；要计时就告诉我几分钟")
         val mins = cachedRegexBuiltinPlugins58.find(t)
             ?.groupValues?.get(1)?.toIntOrNull()
             ?: if ("番茄钟" in t) 25 else null
         if (mins == null || mins !in 1..180)
             return@action ToolResult(false,
-                "说清分钟数，如「番茄钟25分钟」或「开始计时10分钟」（1-180分钟）")
+                "没开始计时：还没说几分钟，告诉我分钟数就行（1-180分钟）")
         val am = ctx.getSystemService(Context.ALARM_SERVICE)
             as? android.app.AlarmManager
             ?: return@action ToolResult(false, "系统定时服务不可用，未计时")
@@ -552,8 +556,9 @@ internal fun builtinPackLifecalc(): Pair<PluginManifest, Plugin> =
                 val km = num("(\\d+(?:\\.\\d+)?)\\s*公里")
                 val liter = num("(\\d+(?:\\.\\d+)?)\\s*升")
                 if (km == null || liter == null || km <= 0)
-                    ToolResult(false,
-                        "这样说：「算油耗 500公里用了35升」")
+                    ToolResult(false, if (km == null || km <= 0)
+                        "没算成：还缺跑了多少公里，告诉我公里数就行"
+                    else "没算成：还缺用了多少升油，告诉我升数就行")
                 else ToolResult(true, "百公里油耗约 " +
                     fmt(liter / km * 100) + " 升")
             }
@@ -565,7 +570,16 @@ internal fun builtinPackLifecalc(): Pair<PluginManifest, Plugin> =
                 val principal = wan?.times(10000) ?: yuan
                 if (principal == null || years == null ||
                     rate == null || years !in 1..50)
-                    ToolResult(false, "这样说：「房贷月供 100万30年利率3.1%」")
+                    ToolResult(false, when {
+                        principal == null ->
+                            "没算成：还缺贷款金额，告诉我贷多少就行"
+                        years == null ->
+                            "没算成：还缺贷几年，告诉我年限就行"
+                        years !in 1..50 ->
+                            "没算成：年限要在 1 到 50 年之间"
+                        else ->
+                            "没算成：还缺年利率，告诉我利率就行"
+                    })
                 else {
                     val r = rate / 100 / 12
                     val n = years * 12
@@ -584,7 +598,9 @@ internal fun builtinPackLifecalc(): Pair<PluginManifest, Plugin> =
                 val hRaw = num("身高\\s*(\\d+(?:\\.\\d+)?)")
                 val w = num("体重\\s*(\\d+(?:\\.\\d+)?)")
                 if (hRaw == null || w == null || hRaw <= 0)
-                    ToolResult(false, "这样说：「算BMI 身高170体重65」")
+                    ToolResult(false, if (hRaw == null || hRaw <= 0)
+                        "没算成：还缺身高，告诉我身高就行"
+                    else "没算成：还缺体重，告诉我体重就行")
                 else {
                     val h = if (hRaw > 3) hRaw / 100 else hRaw
                     val bmi = w / (h * h)

@@ -469,20 +469,137 @@ object RepeatRunGuard {
  * 剥的口径复用 AP 已有的 stripInternalHints，这里只
  * 补剥追问承接的内部标记（【上一轮摘要】【本轮追问】），
  * 统一入口防各条路径漏剥、内部提示外露。
+ * 2026-12-23 真机整屏过程后补强：模型最终回复/直达
+ * 结果也走这里（调用方接线），所以本入口必须真剥干净
+ * 且不误删——代码块一字不动，教格式子句只在失败语境
+ * 剥（功能清单/问怎么用的「这样说」是正常答复，保留）。
  */
 object ResultAudience {
     private val FOLLOW_UP_MARKERS = listOf(
         cachedRegexArgGapFill3,
         cachedRegexArgGapFill4)
 
-    fun forScreen(text: String): String {
+    // 教格式子句：「这样说：「…」」整句（含嵌套「」、
+    // 「…」或「…」连写）；无引号形只认句号后到行尾
+    private val TEACH_CLAUSE_RE = Regex(
+        "[。；;，,]?\\s*这样说[:：]\\s*(?:" +
+            "(?:「(?:[^「」]|「[^」]*」)*」\\s*(?:或\\s*)?)+" +
+            "|[^。\\n]*$)")
+    // 失败语境标记：有它在前（或同行剩余文字里）才剥
+    // 教格式，失败原因主体保留；没有就当正常答复保留
+    private val FAILURE_MARKERS = listOf(
+        "失败", "没办成", "未执行", "未修改", "没听清",
+        "没说清", "还差", "缺少", "没找到", "找不到",
+        "不存在", "不能为空", "没给", "未填", "未保存",
+        "被拒绝", "没连上", "连不上", "未成功", "没成功",
+        "报错", "出错", "无法", "禁止操作", "未写入",
+        "没写入", "未删除", "没删")
+
+    private fun hasFailureMarker(s: String): Boolean =
+        FAILURE_MARKERS.any { it in s }
+
+    /**
+     * 剥教格式子句，保留失败原因主体。逐行判：子句前
+     * 或同行剩余文字带失败标记才剥；子句独占一行时看
+     * 上一行是不是失败说明。独占一行又无失败语境的
+     * （问怎么用/功能清单）保留，不误删正常答复。
+     */
+    private fun stripTeachFormat(text: String): String {
+        var prevFailure = false
+        val out = mutableListOf<String>()
+        for (line in text.lines()) {
+            if ("这样说" !in line) {
+                out += line
+                if (line.isNotBlank())
+                    prevFailure = hasFailureMarker(line)
+                continue
+            }
+            // 先按原文语境判每处子句剥不剥，再一次拼回，
+            // 多处子句互不干扰下标
+            val removeRanges = mutableListOf<IntRange>()
+            for (m in TEACH_CLAUSE_RE.findAll(line)) {
+                val before = line.substring(0, m.range.first)
+                val after = line.substring(m.range.last + 1)
+                val remaining = before + after
+                val strip = hasFailureMarker(before) ||
+                    hasFailureMarker(remaining) ||
+                    (remaining.trim().trim('-', '•', '*')
+                        .isEmpty() && prevFailure)
+                if (!strip) continue
+                // 子句带走的句号留住，主体句子不断尾
+                val start = if (m.value.startsWith("。") &&
+                    before.isNotBlank() &&
+                    !before.trimEnd().endsWith("。"))
+                    m.range.first + 1 else m.range.first
+                removeRanges += start..m.range.last
+            }
+            var cleaned = line
+            if (removeRanges.isNotEmpty()) {
+                val sb = StringBuilder()
+                var pos = 0
+                for (r in removeRanges) {
+                    if (r.first > pos)
+                        sb.append(line, pos, r.first)
+                    pos = maxOf(pos, r.last + 1)
+                }
+                if (pos < line.length) sb.append(line, pos,
+                    line.length)
+                cleaned = sb.toString()
+            }
+            if (cleaned != line) {
+                // 剥完悬空的冒号/逗号收掉（如「x」失败：）
+                cleaned = cleaned.trimEnd()
+                    .trimEnd('：', ':', '，', ',', '；', ';')
+            }
+            if (cleaned.isNotBlank()) out += cleaned
+            if (line.isNotBlank())
+                prevFailure = hasFailureMarker(line)
+        }
+        return out.joinToString("\n")
+    }
+
+    private fun stripPlainSegment(text: String): String {
         var t = com.xlm.aperiolite.tools.stripInternalHints(text)
+        // 教格式先于过程行剥：过程失败行还能给独占一行的
+        // 教格式子句提供失败语境，剥完过程行再删不迟
+        t = stripTeachFormat(t)
         // 内部过程不上屏：步骤/耗时/工具进度行只留折叠区，
         // 给用户看的文字只报结果（2026-12-23 真机整屏过程）
         t = com.xlm.aperiolite.tools.CodePreviewLogic
             .stripInternalProcess(t)
         for (p in FOLLOW_UP_MARKERS) t = t.replace(p, "")
-        return t.replace(cachedRegexArgGapFill5, "\n\n").trim()
+        return t.replace(cachedRegexArgGapFill5, "\n\n")
+    }
+
+    fun forScreen(text: String): String {
+        if (text.isBlank()) return text.trim()
+        // 代码块一字不动：围栏内写了过程字样/教格式也是
+        // 用户要看的代码；只剥围栏外的文字段
+        val out = mutableListOf<String>()
+        val plain = mutableListOf<String>()
+        var inFence = false
+        fun flushPlain() {
+            if (plain.isEmpty()) return
+            val stripped = stripPlainSegment(
+                plain.joinToString("\n")).trim('\n')
+            if (stripped.isNotBlank()) out += stripped
+            plain.clear()
+        }
+        for (line in text.lines()) {
+            val t = line.trim()
+            if (t.startsWith("```") || t.startsWith("~~~")) {
+                if (!inFence) flushPlain()
+                inFence = !inFence
+                out += line
+            } else if (inFence) {
+                out += line
+            } else {
+                plain += line
+            }
+        }
+        flushPlain()
+        return out.joinToString("\n")
+            .replace(cachedRegexArgGapFill5, "\n\n").trim()
     }
 
     fun keepForModel(text: String): String = text.trim()
@@ -888,7 +1005,7 @@ object ReceiptCheck {
     private val DONE_WORDS = listOf(
         "已填入", "已录入", "已登记", "已保存", "已写入",
         "录入成功", "登记成功", "保存成功", "回执",
-        "已回读核对")
+        "已回读核对", "已存到", "已复制", "已打包")
     // 纯回显/预告不算办成：「收到：张三，准备检查」
     // 只是把输入念回来。回读到内容（「结果：张三…」）
     // 仍算核实——那是真回读证据，不跟回显一起误杀。

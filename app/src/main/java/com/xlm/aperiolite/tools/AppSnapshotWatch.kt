@@ -524,7 +524,7 @@ internal fun appSnapshotWatchTool() = Ap1Tool(
                     if (back == null ||
                         back.apps.size != snap.apps.size)
                         ToolResult(false,
-                            "快照写完回读核对不上，未确认保存")
+                            "快照写完对不上，没确认存好")
                     else ToolResult(true,
                         "已保存应用快照 " +
                             file.name.removeSuffix(".json") +
@@ -556,9 +556,9 @@ private fun watchAction(ctx: Context, t: String): ToolResult {
                 val back = file.readText(Charsets.UTF_8)
                 if (back == envelope) ToolResult(true,
                     "关注清单已导出到 Download/关注清单.json（" +
-                        items.size + " 个，带备份信封完整性校验）")
+                        items.size + " 个）")
                 else ToolResult(false,
-                    "导出后回读核对不上，未确认导出")
+                    "导出后对不上，没确认导出")
             } catch (e: Exception) {
                 ToolResult(false, "导出失败，未导出：" +
                     (e.message ?: "写入出错"))
@@ -572,7 +572,7 @@ private fun watchAction(ctx: Context, t: String): ToolResult {
             when {
                 file == null || !file.isFile -> ToolResult(false,
                     "没找到要导入的清单文件，未导入。" +
-                        "例：「关注应用 导入 Download/关注清单.json」")
+                        "把关注清单文件路径告诉我就能导入")
                 file.length() > 1024 * 1024 -> ToolResult(false,
                     "清单文件超过 1MB，未导入")
                 else -> {
@@ -623,7 +623,7 @@ private fun watchAction(ctx: Context, t: String): ToolResult {
                 arg = arg.replace(p, " ")
             arg = arg.trim().trim('：', ':', '「', '」', ' ')
             if (arg.isEmpty()) ToolResult(false,
-                "没说清关注哪个应用。例：「关注应用 添加 微信」")
+                "没添加：还没说关注哪个应用，告诉我应用名就行")
             else {
                 val pkgDirect = cachedRegexAppSnapshotWatch3.find(arg)?.value
                 val resolved: Pair<String, String>? =
@@ -640,7 +640,7 @@ private fun watchAction(ctx: Context, t: String): ToolResult {
                 if (resolved == null) ToolResult(false,
                     "在系统让本应用看到的应用里没唯一找到「" +
                         arg + "」，未添加；直接给包名最准，" +
-                        "如「关注应用 添加 com.tencent.mm」")
+                        "告诉我应用名或包名就行")
                 else {
                     val (pkg, label) = resolved
                     val merged = AppSnapshotWatch.mergeWatch(
@@ -685,10 +685,10 @@ private fun importWatch(
                 "导入失败，未导入：" + opened.error)
         incoming = AppSnapshotWatch.watchFromPayload(payload)
             ?: return ToolResult(false,
-                "信封里没有关注条目，未导入")
+                "文件里没有关注条目，没导入")
         integrityNote = if (opened.shaVerified)
-            "完整性校验通过"
-        else "旧信封没有校验字段，未做 SHA-256 校验"
+            "文件完整"
+        else "旧文件没做完整性检查"
     } else {
         // 裸 JSON：对象或数组都认，明说未校验
         val obj = runCatching {
@@ -701,7 +701,7 @@ private fun importWatch(
         incoming = AppSnapshotWatch.watchFromPayload(obj)
             ?: return ToolResult(false,
                 "JSON 里没找到关注条目（要 items 数组），未导入")
-        integrityNote = "裸 JSON 无备份信封，未做完整性校验"
+        integrityNote = "普通 JSON 文件，没做完整性检查"
     }
     val merged = AppSnapshotWatch.mergeWatch(existing, incoming)
     if (!AppSnapshotWatch.saveWatch(ctx, merged.merged))

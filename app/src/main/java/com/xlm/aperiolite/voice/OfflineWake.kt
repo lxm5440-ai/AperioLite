@@ -45,7 +45,7 @@ import java.util.concurrent.atomic.AtomicInteger
  *   先释放旧引擎再建新的，建模那一两秒待命全聋、建失败
  *   连能用的旧引擎一起丢。
  * - 命中防重复（学 openWakeWord refractory）：命中后
- *   1.2 秒内的再次命中压掉，底部窗快速取消/回声尾音
+ *   0.6 秒内的再次命中压掉，底部窗快速取消/回声尾音
  *   不连环弹窗。
  * - 计数留痕：命中/压掉/引擎失败次数只记数字不记音频
  *   正文，给真机调阈值留数据闭环（以前全靠体感）。
@@ -64,11 +64,11 @@ object OfflineWake {
     /** 词后空白确认数。三个关键词互相重叠（「小欧」是
      *  「小欧小欧/小欧同学」的前缀），sherpa-onnx 官方
      *  文档说重叠关键词应加大（如 8）等词后空白够多才定
-     *  触发。真机反馈唤醒慢，8 的等待太明显，改 5 折中：
+     *  触发。真机反馈唤醒慢，8 的等待太明显，改 3 折中（真机仍嫌慢）：
      *  单个「小欧」阈值本就比长形高 0.15 挡抢先，就算
      *  长形在第一个「小欧」处触发，指令识别听到剩下的
      *  「小欧+指令」也会被剥唤醒词前缀兜住，不串成指令。 */
-    internal const val NUM_TRAILING_BLANKS = 5
+    internal const val NUM_TRAILING_BLANKS = 3
 
     /** 退回防死循环：连续失败重试间隔指数退避
      *  10→20→40→60 分钟封顶。引擎真坏了就安心用在线
@@ -104,7 +104,7 @@ object OfflineWake {
     }
 
     /** 命中防重复窗：纯逻辑可单测。 */
-    internal class Refractory(private val windowMs: Long = 1200L) {
+    internal class Refractory(private val windowMs: Long = 600L) {
         private var lastHitAt = 0L
         fun tryHit(nowMs: Long): Boolean {
             if (lastHitAt > 0L && nowMs - lastHitAt < windowMs)
@@ -193,43 +193,64 @@ object OfflineWake {
         return ensureInitial(ctx, sensitivity)
     }
 
-    @Synchronized
+    /** 首次建引擎绝不堵待命线程：旧版 ensureInitial 同步
+     *  建模，预载线程建模那几秒待命每帧 ensure 都卡在
+     *  同步锁上，录音缓冲溢出丢帧、刚开机喊词必漏。
+     *  现在后台建、待命先走在线退回路，建好下一帧自动
+     *  切离线；ensure 每帧调用只看标志不等待。 */
     private fun ensureInitial(ctx: Context, sensitivity: Int): Boolean {
         if (spotter != null) return true
         val now = System.currentTimeMillis()
         if (failedAt > 0L &&
             now - failedAt < retryDelayMs(consecutiveFailures))
             return false
-        return try {
-            val built = buildEngine(ctx, sensitivity)
-            spotter = built.first
-            stream = built.second
-            builtSensitivity = sensitivity
-            failedAt = 0L
-            consecutiveFailures = 0
-            failureNoted = false
-            lastFailure = ""
-            Log.i(TAG, "event=offline_wake_ready " +
-                "sensitivity=$sensitivity " +
-                "threshold=${thresholdFor(sensitivity)} " +
-                "single=${singleThresholdFor(sensitivity)}")
-            true
-        } catch (t: Throwable) {
-            // 原生库加载失败是 UnsatisfiedLinkError（Error 不是
-            // Exception），必须连 Throwable 一起兜，退回在线待命
-            releaseLocked()
-            failedAt = now
-            consecutiveFailures++
-            failureCount++
-            lastFailure = t.javaClass.simpleName
-            if (!failureNoted) {
-                failureNoted = true
-                Log.w(TAG, "event=offline_wake_failed " +
-                    "error=${t.javaClass.simpleName} " +
-                    "msg=${t.message?.take(120)}")
+        if (!building.compareAndSet(false, true)) return false
+        val gen = generation.get()
+        val appCtx = ctx.applicationContext
+        val started = AppExecutors.launch("offline-wake-build") {
+            try {
+                val built = buildEngine(appCtx, sensitivity)
+                synchronized(this) {
+                    if (gen == generation.get() && spotter == null) {
+                        spotter = built.first
+                        stream = built.second
+                        builtSensitivity = sensitivity
+                        failedAt = 0L
+                        consecutiveFailures = 0
+                        failureNoted = false
+                        lastFailure = ""
+                        Log.i(TAG, "event=offline_wake_ready " +
+                            "sensitivity=$sensitivity " +
+                            "threshold=${thresholdFor(sensitivity)} " +
+                            "single=${singleThresholdFor(sensitivity)}")
+                    } else {
+                        runCatching { built.second.release() }.onFailure { AppLog.swallowed("OfflineWake", it) }
+                        runCatching { built.first.release() }.onFailure { AppLog.swallowed("OfflineWake", it) }
+                    }
+                }
+            } catch (t: Throwable) {
+                // 原生库加载失败是 UnsatisfiedLinkError（Error 不是
+                // Exception），必须连 Throwable 一起兜，退回在线待命
+                synchronized(this) {
+                    if (gen == generation.get()) {
+                        failedAt = System.currentTimeMillis()
+                        consecutiveFailures++
+                        failureCount++
+                        lastFailure = t.javaClass.simpleName
+                        if (!failureNoted) {
+                            failureNoted = true
+                            Log.w(TAG, "event=offline_wake_failed " +
+                                "error=${t.javaClass.simpleName} " +
+                                "msg=${t.message?.take(120)}")
+                        }
+                    }
+                }
+            } finally {
+                building.set(false)
             }
-            false
         }
+        if (!started) building.set(false)
+        return false
     }
 
     /** 建引擎（不碰共享状态，建好由调用方决定换不换上）。 */
@@ -261,7 +282,7 @@ object OfflineWake {
             // 时的兜底，保持官方默认不叠加乱加
             keywordsScore = 1.5f,
             keywordsThreshold = thresholdFor(sensitivity),
-            // 词后空白确认：重叠关键词取 5 折中速度，
+            // 词后空白确认：重叠关键词取 3 折中速度，
             // 见 NUM_TRAILING_BLANKS 注释
             numTrailingBlanks = NUM_TRAILING_BLANKS,
         )

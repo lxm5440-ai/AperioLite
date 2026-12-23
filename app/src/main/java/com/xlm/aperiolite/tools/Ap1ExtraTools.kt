@@ -72,8 +72,7 @@ private fun workflowIoTool() = Ap1Tool(
     val t = text.trim()
     if ("导出" !in t && "导入" !in t)
         return@Ap1Tool ToolResult(false,
-            "没看懂要导出还是导入工作流，未执行。例：" +
-                "「导出工作流」「导入工作流 Download/ap2-workflows.json」")
+            "没看懂要导出还是导入工作流，没办成，告诉我做哪个就行")
     if ("导出" in t) {
         val data = WorkflowPlanStore.load(ctx)
         if (data.workflows.isEmpty())
@@ -107,8 +106,7 @@ private fun workflowIoTool() = Ap1Tool(
             ?: ap1FindByName(ctx, "ap2-workflows.json")
         when {
             file == null || !file.isFile -> ToolResult(false,
-                "没找到工作流文件，未导入。" +
-                    "例：「导入工作流 Download/ap2-workflows.json」")
+                "没找到工作流文件，未导入，告诉我文件路径就行")
             file.length() > 512 * 1024 -> ToolResult(false,
                 "工作流文件太大，未导入")
             else -> {
@@ -337,9 +335,8 @@ private fun proactiveTool() = Ap1Tool(
             else "关着。说「开启主动消息 每6小时」打开")
         listOf("开启", "打开", "启用", "开").none { it in t } ->
             ToolResult(false,
-                "没看懂要开还是关主动消息，未改动。例：" +
-                    "「开启主动消息 每6小时」「关闭主动消息」" +
-                    "「查看主动消息状态」")
+                "没看懂要开还是关主动消息，没改。" +
+                    "告诉我是打开、关闭还是看状态就行")
         else -> {
             val hours = cachedRegexAp1ExtraTools1.find(t)
                 ?.groupValues?.get(1)?.toIntOrNull()
@@ -409,7 +406,7 @@ private fun trainTool() = Ap1Tool(
     val route = cachedRegexAp1ExtraTools3
         .find(t)
     if (route == null) ToolResult(false,
-        "没说清从哪到哪。例：「查火车票 北京到上海 明天」")
+        "没查：还没说清从哪到哪，告诉我出发地和目的地就行")
     else {
         val fromName = route.groupValues[1]
             .replace(cachedRegexAp1ExtraTools4, "")
@@ -559,7 +556,7 @@ private fun nearbyTool() = Ap1Tool(
         "市场" to ("amenity" to "marketplace"))
     val kind = amenityMap.keys.firstOrNull { it in t }
     if (kind == null) ToolResult(false,
-        "没说清找什么。例：「附近的药店」「附近的餐厅」")
+        "没查：还没说找什么，告诉我想找的店或地点就行")
     else {
         try {
             var lat: Double? = null
@@ -593,7 +590,7 @@ private fun nearbyTool() = Ap1Tool(
                 (lat == null || lon == null))
                 return@Ap1Tool ToolResult(false,
                     "「" + place + "」这个地点没定位到，未查；" +
-                        "换个地名或说「我附近的" + kind + "」")
+                        "换个地名，或告诉我按我当前位置找" + kind)
             if (lat == null) {
                 val granted = ctx.checkSelfPermission(
                     android.Manifest.permission.ACCESS_FINE_LOCATION) ==
@@ -603,8 +600,8 @@ private fun nearbyTool() = Ap1Tool(
                             .ACCESS_COARSE_LOCATION) ==
                     PackageManager.PERMISSION_GRANTED
                 if (!granted) return@Ap1Tool ToolResult(false,
-                    "没给定位权限，也没说清以哪为中心。" +
-                        "例：「天安门附近的餐厅」，或先给定位权限")
+                    "没给定位权限，也没说清以哪为中心，未查。" +
+                        "告诉我以哪个地点为中心，或先给定位权限")
                 val lm = ctx.getSystemService(Context.LOCATION_SERVICE)
                     as? LocationManager
                 val loc = listOf(LocationManager.GPS_PROVIDER,
@@ -616,7 +613,7 @@ private fun nearbyTool() = Ap1Tool(
                 lat = loc?.latitude; lon = loc?.longitude
             }
             if (lat == null || lon == null) ToolResult(false,
-                "拿不到中心位置，未查。说清地点，如「天安门附近的餐厅」")
+                "拿不到中心位置，未查。告诉我以哪个地点为中心就行")
             else {
                 val (tagKey, tagVal) = amenityMap[kind]!!
                 val query = "[out:json][timeout:20];" +
@@ -732,7 +729,7 @@ private fun douyinTool() = Ap1Tool(
 ) { _, text ->
     val url = cachedRegexAp1ExtraTools10.find(text)?.value
     if (url == null) ToolResult(false,
-        "没找到抖音链接。把分享链接发给我，如「保存抖音 https://v.douyin.com/…」")
+        "没找到抖音链接，未保存。把分享链接发给我就行")
     else if (!douyinHostAllowed(url, video = false))
         ToolResult(false,
             "这不是抖音的 https 链接，未下载。只处理 " +
@@ -951,8 +948,7 @@ private fun referenceImageTool() = Ap1Tool(
         ?: AttachedImageHolder.consumeToFile(ctx)
         ?: recentImageFile("").file
     if (file == null || !file.isFile) ToolResult(false,
-        "没找到要改的图，未生成。把照片发给我再说怎么改，" +
-            "或带路径如「参考图 Download/cat.jpg 把背景换成海边」")
+        "没找到要改的图，未生成。把照片发给我再告诉我怎么改就行")
     else {
         var prompt = text.replace(path ?: file.name, " ")
         listOf("参考图", "按这张图", "图生图", "修图", "改图")

@@ -441,10 +441,19 @@ class MainActivity : ComponentActivity() {
             runOnUiThread { streamingTrace = "" }
             return System.currentTimeMillis() to encoded
         }
-        /** 带时间和过程的助手回复（过程没在记时只有完成时刻）。 */
+        /** 带时间和过程的助手回复（过程没在记时只有完成时刻）。
+         *  正文统一过 ResultAudience.forScreen 剥内部过程
+         *  （2026-12-23 真机整屏过程：以前只有工具汇总一处
+         *  剥，模型回复/直达结果原样落盘上屏，还进历史教
+         *  模型下一轮复读过程）。剥完只剩空就明说看过程，
+         *  不留空气泡；过程本身仍在 trace 折叠区。 */
         fun assistantMsg(text: String, finishStep: String): Msg {
             val (at, trace) = traceFinish(finishStep)
-            return Msg("assistant", text, at = at, trace = trace)
+            val shown = com.xlm.aperiolite.core.ResultAudience
+                .forScreen(text)
+            return Msg("assistant",
+                shown.ifBlank { "结果在下面过程里，点展开看" },
+                at = at, trace = trace)
         }
         var input by mutableStateOf("")
         var showSettings by mutableStateOf(false)
@@ -1160,6 +1169,13 @@ class MainActivity : ComponentActivity() {
         var channelTick by mutableStateOf(0)
         var rootBusy by mutableStateOf(false)
         var voiceAutoSendText by mutableStateOf<String?>(null)
+        // 唤醒兜底进主界面时的连续语音会话：旧版只听一句
+        // 就断、待命还被抑制 15 秒。答完自动接着听，
+        // 静默两轮/说结束词/手动取消才停并恢复待命。
+        var wakeSession by mutableStateOf(false)
+        var wakeAwaitingAnswer = false
+        var wakeSawBusy = false
+        var wakeSilentLeft = 0
         var browserUrl by mutableStateOf<String?>(null)
         var profileToDelete by mutableStateOf<ModelProfile?>(null)
         var autoRead by mutableStateOf(store.autoRead)
@@ -2059,8 +2075,21 @@ class MainActivity : ComponentActivity() {
         lateinit var micGuidePermission: ManagedActivityResultLauncher<String, Boolean>
         lateinit var notifPermission: ManagedActivityResultLauncher<String, Boolean>
         // 语音输入入口在输入框右键：空输入时是麦克风，听的时候再点取消
+        fun endWakeSession(note: String? = null) {
+            if (!wakeSession) return
+            wakeSession = false
+            wakeAwaitingAnswer = false
+            wakeSawBusy = false
+            wakeSilentLeft = 0
+            if (note != null) notice = note
+            WakeService.resumeStandby()
+        }
         fun startVoice() {
-            if (voiceListening && !callActive) cancelListening()
+            if (voiceListening && !callActive) {
+                // 唤醒会话中手动点停：真结束并恢复待命
+                endWakeSession()
+                cancelListening()
+            }
             // 回复中也能语音补充：开始听就停播报防回声，识别完走合并发送
             else if (busy && callActive) notice = "通话中直接说话就行"
             else if (!VoiceInput.available(this@MainActivity)) {
@@ -2963,11 +2992,26 @@ class MainActivity : ComponentActivity() {
                         input = heard
                         notice = "生成可能扣费，先说「确认」或「取消」"
                     }
+                } else if (wakeSession &&
+                    WakeFollowUpLogic.isStopWord(
+                        heard.replace(Regex("[\\s，。！？、,.!?~～]"), ""))) {
+                    input = ""; notice = ""
+                    endWakeSession("好，先到这。再喊「小欧小欧」接着聊。")
                 } else {
                     input = heard; notice = ""
                     if (busy) {
                         notice = "正忙着，这句先放输入框，没发"
-                    } else voiceAutoSendText = heard
+                        endWakeSession()
+                    } else {
+                        if (wakeSession) {
+                            wakeAwaitingAnswer = true
+                            wakeSawBusy = false
+                            wakeSilentLeft =
+                                WakeFollowUpLogic.SILENT_ROUNDS
+                            WakeService.pauseStandby()
+                        }
+                        voiceAutoSendText = heard
+                    }
                 }
             }
             onVoiceError = { err ->
@@ -2999,9 +3043,28 @@ class MainActivity : ComponentActivity() {
                             callRelisten(delay, status)
                         }
                     }
-                } else notice = if (pending != null)
-                    err + "。确认还在，说「确认」或点卡上的执行/取消"
-                else err
+                } else if (wakeSession && pending == null &&
+                    ("没听清" in err || "没说话" in err ||
+                        "超时" in err)) {
+                    if (wakeSilentLeft > 0) {
+                        wakeSilentLeft--
+                        notice = "还在听，接着说…"
+                        WakeService.pauseStandby()
+                        android.os.Handler(
+                            android.os.Looper.getMainLooper())
+                            .postDelayed({
+                                if (wakeSession && !busy &&
+                                    !voiceListening) startVoice()
+                            }, 250L)
+                    } else endWakeSession(
+                        "先到这。再喊「小欧小欧」接着聊。")
+                } else {
+                    if (wakeSession && pending == null)
+                        endWakeSession()
+                    notice = if (pending != null)
+                        err + "。确认还在，说「确认」或点卡上的执行/取消"
+                    else err
+                }
             }
 
         }
@@ -3676,7 +3739,18 @@ class MainActivity : ComponentActivity() {
             // （2026-12-22 用户定：自己的照片说办就办）
             val editToolNames = listOf("remove_watermark",
                 "image_crop", "image_rotate", "image_filter",
-                "image_text", "generate_image_ref")
+                "image_text", "generate_image_ref",
+                "image_reuse_last")
+            // 附图先登记再判直达（2026-12-23 真机「去掉白边」
+            // 翻车根因：改图工具 match 靠 AttachedImageHolder
+            // .hasFresh() 认附图，但登记在路由判定之后，判定
+            // 时永远没附图，白边/裁边等要附图上下文的说法全
+            // 漏，落到看图模型检查被当前纯文本模型挡下）。
+            // 登记后看图路也不清：下一句说去水印还能用刚附
+            // 这张，5 分钟过期、用完即清，不串旧图。
+            if (!isRetry && pendingImageData.isNotEmpty())
+                AttachedImageHolder.set(pendingImageData,
+                    pendingImageName)
             // 附视频+视频去水印：本地直达，不需要模型、不被
             // 「普通模型读不了视频」挡住；明说视频时附了照片
             // 也走视频工具（照片保留待发，不静默丢）。
@@ -6661,10 +6735,36 @@ class MainActivity : ComponentActivity() {
             // 唤醒词命中：亮屏进应用后直接听一句，识别完自动发
             LaunchedEffect(wakeListenTick) {
                 if (wakeListenTick > 0) {
-                    // 悬浮窗弹不出来走主界面兜底：至少文字应答
-                    // 「在的」，语音应答在悬浮胶囊那条路
-                    notice = "在的，请说…"
+                    // 悬浮窗弹不出来走主界面兜底：进连续语音
+                    // 会话，答完自动接着听，不只听一句就断
+                    wakeSession = true
+                    wakeAwaitingAnswer = false
+                    wakeSawBusy = false
+                    wakeSilentLeft = WakeFollowUpLogic.SILENT_ROUNDS
+                    WakeService.pauseStandby()
+                    notice = "在的，请说…（说「没事了」结束）"
                     startVoice()
+                }
+            }
+            // 答完（busy 落下）且朗读念完：自动接着听下一句
+            LaunchedEffect(busy, wakeSession) {
+                if (wakeSession && busy) wakeSawBusy = true
+                if (wakeSession && wakeAwaitingAnswer && wakeSawBusy &&
+                    !busy &&
+                    pending == null && !voiceListening) {
+                    wakeAwaitingAnswer = false
+                    wakeSawBusy = false
+                    var waited = 0L
+                    while (speaker.isSpeaking() && waited < 30000L) {
+                        kotlinx.coroutines.delay(250L)
+                        waited += 250L
+                        if (!wakeSession) return@LaunchedEffect
+                    }
+                    if (wakeSession && !busy && !voiceListening) {
+                        WakeService.pauseStandby()
+                        notice = "接着说…（说「没事了」结束）"
+                        startVoice()
+                    }
                 }
             }
             // 分享进来的文字：预填输入框，不自动发
@@ -6684,7 +6784,15 @@ class MainActivity : ComponentActivity() {
                 zone = MainZone.CHAT; showSettings = false; showSidebar = false
                 input = t
                 if (busy || pending != null) notice = "正忙着，这句先放输入框，没发"
-                else voiceAutoSendText = t
+                else {
+                    // 带指令唤醒兜底同样进连续会话，答完接着听
+                    wakeSession = true
+                    wakeAwaitingAnswer = true
+                    wakeSawBusy = false
+                    wakeSilentLeft = WakeFollowUpLogic.SILENT_ROUNDS
+                    WakeService.pauseStandby()
+                    voiceAutoSendText = t
+                }
             }
             // 助手面板「继续在AP聊」：问答放进聊天记录接着聊，
             // 不自动发送；正忙时先放输入框明说，不插队改历史
@@ -18233,8 +18341,17 @@ class MainActivity : ComponentActivity() {
                     // 以前每气泡每次重组新建两个 Regex，流式时逐片编译
                     val mediaMatch = if ("[生成" in m.text)
                         GeneratedMediaRegex.find(m.text) else null
-                    val shownText = if (mediaMatch == null) m.text
-                        else m.text.replace(GeneratedMediaStripRegex, "")
+                    // 助手正文渲染前再剥一层内部过程：旧存档/
+                    // 流式半截里混的过程行也不上屏（过程只在
+                    // 气泡底部折叠区）；用户原话不剥
+                    val shownText = remember(m.text, isUser) {
+                        val base = if (mediaMatch == null) m.text
+                            else m.text.replace(
+                                GeneratedMediaStripRegex, "")
+                        if (isUser) base
+                        else com.xlm.aperiolite.core.ResultAudience
+                            .forScreen(base)
+                    }
                     val chunkCache = remember { ReplyChunkCache() }
                     if (isUser) {
                         // 自己打的字原文照显，不把 ** 之类吃掉

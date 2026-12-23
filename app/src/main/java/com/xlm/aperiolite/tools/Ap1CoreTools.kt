@@ -62,9 +62,8 @@ private fun customPromptTool() = Ap1Tool(
         !(arg.startsWith("set") || arg.startsWith("设置") ||
             arg.startsWith("设定") || arg.startsWith("设为")) ->
             ToolResult(false,
-                "没看懂要对系统提示词做什么，未改动。例：" +
-                    "「系统提示词 set 你是简洁的助手」" +
-                    "「系统提示词 查看」「系统提示词 清空」")
+                "没看懂要对系统提示词做什么，没改。" +
+                    "告诉我是查看、清空，还是设成什么内容就行")
         else -> {
             val raw = arg.removePrefix("set").removePrefix("设置")
                 .removePrefix("设定").removePrefix("设为")
@@ -133,9 +132,8 @@ private fun workspaceBindTool() = Ap1Tool(
         }
         !(arg.startsWith("bind") || arg.startsWith("绑定")) ->
             ToolResult(false,
-                "没看懂要对工作区目录做什么，未改动。例：" +
-                    "「工作区目录 bind Download/项目」" +
-                    "「工作区目录 查看」「工作区目录 解绑」")
+                "没看懂要对工作区目录做什么，没改。" +
+                    "告诉我是绑定哪个目录、查看还是解绑就行")
         else -> {
             val path = arg.removePrefix("bind")
                 .removePrefix("绑定").trim()
@@ -167,7 +165,7 @@ internal fun boundWorkspace(ctx: Context): File? {
 }
 
 internal const val NO_WORKSPACE =
-    "还没绑定工作区目录，先说「工作区目录 bind Download/项目名」绑定"
+    "还没绑定工作区目录，没办成，告诉我绑定哪个目录就行"
 
 /**
  * 工作区文件树/读片段/搜索：只在绑定目录内活动，
@@ -191,7 +189,7 @@ private fun workspaceFilesTool() = Ap1Tool(
                     .trim('「', '」', '：', ':'))
             "工作区读" in t -> WorkspaceFiles.parseReadArgs(t).let { a ->
                 if (a.path.isEmpty()) WorkspaceFiles.WsResult(false,
-                    "没说清读哪个文件。例：「工作区读 src/Main.kt 第1-50行」")
+                    "没读：还没说读哪个文件，告诉我文件路径就行")
                 else WorkspaceFiles.readSlice(
                     root, a.path, a.startLine, a.maxLines)
             }
@@ -227,8 +225,8 @@ private fun workspaceEditTool() = Ap1Tool(
     when {
         root == null -> ToolResult(false, NO_WORKSPACE)
         args == null -> ToolResult(false,
-            "没看懂改法，未改。格式：第一行「工作区改文件 路径」，\n" +
-                "<<<<<<<\n原文\n=======\n新文\n>>>>>>>")
+            "没看懂改法，未改。告诉我改哪个文件、" +
+                "把哪段原文换成什么就行")
         else -> {
             val target = WorkspaceFiles.resolveIn(root, args.path)
             when {
@@ -273,7 +271,7 @@ private fun transcribeTool() = Ap1Tool(
     val f = path?.let { ap1StorageFile(it) }
     when {
         f == null || !f.isFile -> ToolResult(false,
-            "没找到录音文件。例：「录音转文字 Download/录音.m4a」")
+            "没找到录音文件，未转写，告诉我录音文件路径就行")
         f.length() > 25L * 1024 * 1024 -> ToolResult(false,
             "录音超过 25MB，接口装不下，先切短再转")
         else -> {
@@ -437,7 +435,9 @@ private fun userScriptTool() = Ap1Tool(
             // 脚本截断了运行会半截执行：超限直接明说未保存，
             // 不静默 take 掉后半截还报保存成功（审计）
             if (name.isEmpty() || js.isEmpty())
-                ToolResult(false, "格式：add 名字|JS代码")
+                ToolResult(false, if (name.isEmpty())
+                    "没保存：还缺脚本名字，告诉我名字就行"
+                else "没保存：还缺 JS 代码，把代码发我就行")
             else if (js.length > 20000)
                 ToolResult(false, "脚本共 " + js.length +
                     " 字，超过保存上限 20000 字，未保存；" +
@@ -504,8 +504,7 @@ private fun branchTool() = Ap1Tool(
         "当前对话是空的，没什么可克隆/导出")
     else if (listOf("克隆", "长图").none { it in text })
         ToolResult(false,
-            "没看懂要克隆还是导长图，未执行。例：" +
-                "「会话分支 克隆」或「对话长图」")
+            "没看懂要克隆还是导长图，没办成，告诉我做哪个就行")
     else if ("长图" in text) {
         runCatching { shareImage(msgs) }.getOrElse {
             ToolResult(false, "长图生成失败：" +
@@ -521,7 +520,7 @@ private fun branchTool() = Ap1Tool(
             cloned.msgs.size == msgs.size)
             ToolResult(true, "已克隆分支（" + msgs.size +
                 " 条），已切到新分支继续聊；原对话在侧边栏里没动")
-        else ToolResult(false, "分支克隆后核对不上，未确认成功")
+        else ToolResult(false, "分支克隆后对不上，没确认成功")
     }
 }
 

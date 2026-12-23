@@ -34,7 +34,7 @@ internal fun builtinPackCurrency(): Pair<PluginManifest, Plugin> =
         val amount = cachedRegexBuiltinPlugins55.find(t)
             ?.groupValues?.get(1)?.toDoubleOrNull() ?: 1.0
         if (found.isEmpty()) return@action ToolResult(false,
-            "说清币种，如「100美元换人民币」或「美元汇率」")
+            "没查成：还没说清哪种货币，告诉我币种就行")
         val from = found[0].second
         val to = when {
             found.size > 1 -> found[1].second
@@ -127,7 +127,7 @@ internal fun builtinPackCalendarinfo(): Pair<PluginManifest, Plugin> =
                     (if (leap) "闰" else "") + months[month] + "月" +
                     days[(day - 1).coerceIn(0, 29)])
             } catch (_: Exception) {
-                ToolResult(false, "农历没算出来，日期如「查农历 2026-12-16」")
+                ToolResult(false, "农历没算出来，告诉我年月日再算")
             }
         },
         SimpleTool("节假日倒数", "holiday_countdown",
@@ -253,7 +253,7 @@ internal fun builtinPackImagezip(): Pair<PluginManifest, Plugin> =
             ToolResult(true, "已压缩 " + src.name + "（" +
                 (src.length() / 1024) + "KB）→ " + saved.name + "（" +
                 (saved.size / 1024) + "KB，" + w + "×" + h +
-                "），在相册 Aperio 文件夹，已回读核对" +
+                "），在相册 Aperio 文件夹" +
                 if (unreadable > 0)
                     "（另有 " + unreadable +
                         " 处目录读不了，只在能读的目录里找的）"
@@ -388,7 +388,7 @@ internal fun builtinPackBookmarks(): Pair<PluginManifest, Plugin> =
         val f = File(ctx.filesDir, "bookmarks.txt")
         val rawLines = readLinesOrNull(f)
             ?: return@action ToolResult(false,
-                "收藏文件读不了，未改动（没动原文件）")
+                "收藏文件读不了，没改（没动原文件）")
         val malformed = rawLines.count {
             it.isNotBlank() && "|" !in it }
         fun save(list: List<Pair<String, String>>): Boolean {
@@ -413,12 +413,12 @@ internal fun builtinPackBookmarks(): Pair<PluginManifest, Plugin> =
                 if (i == -2) ToolResult(false,
                     "有几个收藏都对上「" + arg +
                         "」，分不清打开哪个，未打开；" +
-                        "先说「我的网址收藏」看编号")
+                        "告诉我编号就行，不记得我先列给你看")
                 else if (i < 0) ToolResult(false,
-                    "没找到这个收藏，先说「我的网址收藏」看编号")
+                    "没找到这个收藏，未打开。告诉我编号或名字就行，不记得我先列给你看")
                 else openUrl(ctx, items[i].second,
                     "已打开收藏「" + items[i].first + "」",
-                    "收藏链接打不开，未执行")
+                    "收藏链接打不开，没办成")
             }
             "删网址收藏" in t -> {
                 val arg = t.replace("删网址收藏", "").trim()
@@ -427,7 +427,7 @@ internal fun builtinPackBookmarks(): Pair<PluginManifest, Plugin> =
                 if (i == -2) ToolResult(false,
                     "有几个收藏都对上「" + arg +
                         "」，分不清删哪个，未删；" +
-                        "先说「我的网址收藏」看编号，说编号删")
+                        "告诉我编号就行，不记得我先列给你看")
                 else if (i < 0) ToolResult(false, "没找到这个收藏，未删")
                 else {
                     val gone = items.removeAt(i).first
@@ -443,7 +443,7 @@ internal fun builtinPackBookmarks(): Pair<PluginManifest, Plugin> =
                 val url = cachedRegexBuiltinPlugins43
                     .find(rest)?.value.orEmpty()
                 if (url.isEmpty()) ToolResult(false,
-                    "把链接发我，如「收藏网址 官网 https://…」")
+                    "没收藏：还没给我链接，把链接发我就行")
                 else {
                     val rawName = rest.replace(url, "").trim()
                         .replace("|", " ")
@@ -487,7 +487,7 @@ internal fun builtinPackQuickreply(): Pair<PluginManifest, Plugin> =
         val f = File(ctx.filesDir, "quick-reply.txt")
         val rawLines = readLinesOrNull(f)
             ?: return@action ToolResult(false,
-                "回复模板文件读不了，未改动（没动原文件）")
+                "回复模板文件读不了，没改（没动原文件）")
         val malformed = rawLines.count {
             it.isNotBlank() && "|" !in it }
         fun save(list: List<Pair<String, String>>): Boolean {
@@ -542,7 +542,7 @@ internal fun builtinPackQuickreply(): Pair<PluginManifest, Plugin> =
                 if (i == -2) ToolResult(false,
                     "有几个模板都对上「" + arg +
                         "」，分不清删哪个，未删；" +
-                        "先说「我的回复模板」看编号，说编号删")
+                        "告诉我编号就行，不记得我先列给你看")
                 else if (i < 0) ToolResult(false, "没找到这个模板，未删")
                 else {
                     val gone = items.removeAt(i).first
@@ -575,17 +575,17 @@ internal fun builtinPackQuickreply(): Pair<PluginManifest, Plugin> =
                 if (i == -2) ToolResult(false,
                     "有几个模板都对上「" + arg +
                         "」，分不清用哪个，未复制；" +
-                        "先说「我的回复模板」看编号")
+                        "告诉我编号就行，不记得我先列给你看")
                 else if (i < 0) ToolResult(false,
-                    "没找到这个模板，先说「我的回复模板」看编号")
+                    "没找到这个模板，未复制。告诉我编号或名字就行，不记得我先列给你看")
                 else if (clipboardWriteVerified(ctx, items[i].second))
                     ToolResult(true, "模板「" + items[i].first +
-                        "」已复制到剪贴板（已回读核对），" +
+                        "」已复制到剪贴板，" +
                         "去聊天里粘贴发送")
                 else ToolResult(false,
                     "尝试复制模板「" + items[i].first +
-                        "」，但回读剪贴板对不上，" +
-                        "不能确认复制成功；粘贴看看，不对再试")
+                        "」，但剪贴板对不上，" +
+                        "确认不了复制成功；粘贴看看，不对再试")
             }
         }
     }))

@@ -257,6 +257,21 @@ object WakeVad {
      * 一类）。电视/音乐持续声会因此多喂模型，误唤醒仍由
      * KWS 阈值把关，代价只是多耗一点电。
      */
+    /** 把关门门限（纯逻辑）：底噪学得再高也封顶 420。
+     *  旧封顶 900 时 speechProbability 零分线到 495，
+     *  正常说话 rms 约 300 整句被挡在模型外（电视/音乐
+     *  把底噪抬上去后越喊越没反应）。封顶后零分线 231，
+     *  正常说话能进门，真假仍由 KWS 模型判。 */
+    fun gateThresholdFor(noiseFloor: Double, sensitivity: Int): Double {
+        val sensFactor = when (sensitivity) {
+            0 -> 1.45
+            2 -> 0.68
+            else -> 1.0
+        }
+        return maxOf(140.0, noiseFloor * 1.6)
+            .coerceAtMost(420.0) * sensFactor
+    }
+
     class Gate {
         enum class Decision { SKIP, OPEN_FLUSH, FEED, CLOSE_RESET }
         private var open = false
@@ -281,8 +296,13 @@ object WakeVad {
                 rms >= rmsNeed
             // fail-open：够响且持续、特征没差到离谱，就放行
             // 给模型判。单帧敲击撑不满 5 帧，不会因此常开门。
-            val loudish = !speech && probability >= 0.18 &&
-                rms >= maxOf(rmsNeed * 1.8, gateThreshold * 0.75)
+            // 概率被门限零分线压成 0 时也要放行：持续够响
+            // 本身就是人声证据，特征偏科不许一票否决
+            val loudish = !speech &&
+                ((probability >= 0.18 &&
+                    rms >= maxOf(rmsNeed * 1.8,
+                        gateThreshold * 0.75)) ||
+                    rms >= gateThreshold * 0.85)
             loudishFrames = if (loudish) loudishFrames + 1 else 0
             if (speech || loudishFrames >= FAIL_OPEN_FRAMES) {
                 loudishFrames = 0

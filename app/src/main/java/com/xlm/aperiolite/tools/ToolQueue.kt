@@ -164,9 +164,15 @@ fun toolQueueItemsFromCalls(
             return@mapNotNull ToolQueueItem.Run(directBack, userText)
         }
         if (directBack != null) return@mapNotNull null
+        // 非任务闲聊被模型硬找工具：自然接话，不报未执行
+        // （2026-12-23 真机「搞鸡毛」）
+        if (com.xlm.aperiolite.core.AutoToolRouter
+                .pureChatSkipsTools(userText))
+            return@mapNotNull ToolQueueItem.Failed("",
+                "听到了，吐槽归吐槽，我在呢。")
         return@mapNotNull ToolQueueItem.Failed(
             index.tool(norm)?.name ?: "这件事",
-            "这件没办成：没找到能办它的工具，未执行")
+            "这件没办成：没找到能办它的工具")
     }
     val parsed = parseModelCall(index, nameEn, args, userText)
     val hit = parsed.tool?.takeIf { parsed.text.isNotBlank() }
@@ -189,8 +195,7 @@ fun toolQueueItemsFromCalls(
                 argRetryHint = parsed.retryHint,
                 argAskText = parsed.askText)
         hit == null && known != null && blockReason.isNotEmpty() ->
-            ToolQueueItem.Failed(known.name,
-                "「" + known.name + "」未执行：" + blockReason)
+            ToolQueueItem.Failed(known.name, blockReason)
         hit == null && known != null -> {
             // 模型空参不报套话：原话能明确对应真工具就直接办
             val rescue = com.xlm.aperiolite.core.DirectRouter
@@ -202,10 +207,14 @@ fun toolQueueItemsFromCalls(
                 argRetryHint = parsed.retryHint,
                 argAskText = parsed.askText)
             else ToolQueueItem.Failed(known.name,
-                "「" + known.name + "」没办成：没说清具体要办什么，未执行")
+                "「" + known.name + "」没办成：还没说清具体要办什么")
         }
+        hit == null &&
+            com.xlm.aperiolite.core.AutoToolRouter
+                .pureChatSkipsTools(userText) ->
+            ToolQueueItem.Failed("", "听到了，吐槽归吐槽，我在呢。")
         hit == null -> ToolQueueItem.Failed(nameEn.ifBlank { "未知工具" },
-            "这件没办成：没有能办它的工具，未执行")
+            "这件没办成：没有能办它的工具")
         hit.first.risk == Risk.BLOCK -> ToolQueueItem.Failed(hit.first.name,
             "「" + hit.first.name + "」属于禁止操作，未执行")
         else -> ToolQueueItem.Run(hit.first, hit.second,

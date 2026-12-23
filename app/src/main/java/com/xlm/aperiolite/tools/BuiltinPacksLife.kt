@@ -29,7 +29,7 @@ internal fun builtinPackQr(): Pair<PluginManifest, Plugin> =
         val body = t.replace("生成二维码", "").replace("做二维码", "")
             .trim().trim('：', ':', ' ')
         if (body.isEmpty()) ToolResult(false,
-            "说清内容，如「生成二维码 https://…」")
+            "没生成二维码：还没说放什么内容，告诉我内容或链接就行")
         else try {
             val matrix = com.google.zxing.qrcode.QRCodeWriter().encode(
                 body, com.google.zxing.BarcodeFormat.QR_CODE, 720, 720)
@@ -52,7 +52,7 @@ internal fun builtinPackQr(): Pair<PluginManifest, Plugin> =
                 Environment.DIRECTORY_PICTURES, "Aperio", name,
                 "image/png", out.toByteArray())
             ToolResult(true, "二维码已存到相册 Aperio 文件夹：" +
-                saved.name + "（已回读核对）")
+                saved.name)
         } catch (_: Exception) {
             ToolResult(false, "二维码没生成，内容可能太长")
         }
@@ -99,7 +99,7 @@ internal fun builtinPackLedger(): Pair<PluginManifest, Plugin> =
                 .findAll(body).lastOrNull()
                 ?.groupValues?.get(1)?.toDoubleOrNull()
             if (body.isEmpty() || amt == null) ToolResult(false,
-                "说清账目，如「记账 午饭35」")
+                "没记账：还没说记什么、多少钱，告诉我就行")
             else {
                 val stamp = SimpleDateFormat("yyyy-MM-dd HH:mm",
                     Locale.CHINA).format(Date())
@@ -154,7 +154,7 @@ internal fun builtinPackCountdown(): Pair<PluginManifest, Plugin> =
                     dateM.groupValues[3].toInt())
             }.getOrNull()
             if (parsed == null) ToolResult(false,
-                "日期不对，如「倒数日 2027-01-01 元旦」")
+                "没记倒数日：日期没认准，告诉我哪一天就行")
             else {
                 val date = parsed.toString()
                 val existing = readLinesOrNull(f)
@@ -244,11 +244,11 @@ internal fun builtinPackTexttools(): Pair<PluginManifest, Plugin> =
             // 明文不进聊天历史/备份,只进剪贴板，并回读核对
             if (clipboardWriteVerified(ctx, pwd))
                 ToolResult(true, "随机密码已生成并复制到剪贴板（" +
-                    len + " 位，已回读核对，粘贴使用；" +
+                    len + " 位，粘贴使用；" +
                     "不在聊天里显示）")
             else ToolResult(false,
-                "随机密码已生成并尝试复制，但回读剪贴板对不上，" +
-                    "不能确认剪贴板里就是它；先粘贴看看，" +
+                "随机密码已生成并尝试复制，但剪贴板对不上，" +
+                    "确认不了剪贴板里就是它；先粘贴看看，" +
                     "不对就重新生成（明文不在聊天里显示）")
         },
         SimpleTool("随机数", "random_number", "抽一个随机数/掷骰子",
@@ -350,7 +350,7 @@ internal fun builtinPackTodo(): Pair<PluginManifest, Plugin> =
         val f = File(ctx.filesDir, "todo.txt")
         val rawLines = readLinesOrNull(f)
             ?: return@action ToolResult(false,
-                "待办文件读不了，未改动（没动原文件）")
+                "待办文件读不了，没改（没动原文件）")
         val malformed = rawLines.count {
             it.isNotBlank() && "|" !in it }
         fun save(list: List<Pair<String, String>>): Boolean {
@@ -373,7 +373,7 @@ internal fun builtinPackTodo(): Pair<PluginManifest, Plugin> =
                 val arg = t.replace("完成待办", "").replace("删除待办", "")
                     .trim().trim('：', ':', ' ', '第', '条')
                 if (arg.isEmpty()) return@action ToolResult(false,
-                    "说清哪一条，如「完成待办1」或「删除待办 买菜」")
+                    "没改动：还没说哪一条待办，告诉我编号或内容就行")
                 val i = pick(arg)
                 if (i == -2) return@action ToolResult(false,
                     "有几条待办都对上「" + arg + "」：" +
@@ -381,9 +381,9 @@ internal fun builtinPackTodo(): Pair<PluginManifest, Plugin> =
                             (idx + 1).toString() + "." + it.second
                         }.filter { arg in it }
                             .joinToString("、") +
-                        "，分不清哪条，未改动；说编号，如「删除待办1」")
+                        "，分不清哪条，没改；告诉我编号就行")
                 if (i < 0) return@action ToolResult(false,
-                    "没找到这条待办，未改动")
+                    "没找到这条待办，没改")
                 if ("删除" in t) {
                     val gone = items.removeAt(i).second
                     if (save(items))
@@ -403,7 +403,7 @@ internal fun builtinPackTodo(): Pair<PluginManifest, Plugin> =
                     .trim('：', ':', ' ').replace("|", " ")
                 val body = rawBody.take(120)
                 if (body.isEmpty()) ToolResult(false,
-                    "说清待办，如「加待办 明天交电费」")
+                    "没加待办：还没说记什么，告诉我待办内容就行")
                 else {
                     items += "0" to body
                     if (save(items))
@@ -438,7 +438,7 @@ internal fun builtinPackHabit(): Pair<PluginManifest, Plugin> =
         val f = File(ctx.filesDir, "habit.txt")
         val rawLines = readLinesOrNull(f)
             ?: return@action ToolResult(false,
-                "打卡文件读不了，未改动（没动原文件）")
+                "打卡文件读不了，没改（没动原文件）")
         val malformed = rawLines.count {
             it.isNotBlank() && "|" !in it }
         val map = LinkedHashMap<String, MutableSet<String>>()
@@ -483,7 +483,7 @@ internal fun builtinPackHabit(): Pair<PluginManifest, Plugin> =
                 .trim('：', ':', ' ').replace("|", " ")
             val name = rawName.take(30)
             if (name.isEmpty()) ToolResult(false,
-                "说清打什么卡，如「打卡 跑步」")
+                "没打卡：还没说打什么卡，告诉我项目就行")
             else {
                 val days = map.getOrPut(name) { mutableSetOf() }
                 if (today.toString() in days) ToolResult(true,
@@ -512,7 +512,7 @@ internal fun builtinPackTranslate(): Pair<PluginManifest, Plugin> =
     action@{ ctx, t ->
         val (body, target) = translateToolParse(t)
         if (body.isEmpty()) return@action ToolResult(false,
-            "把要翻译的文字发我，如「翻译一下 hello」")
+            "没翻译：把要翻译的文字发我就行")
         // 走 OneShotChat.translate 按翻译角色解析：绑了用
         // 绑定的，没绑自动智谱免费，不再自己找智谱档案手写
         // HTTP（原生协议/密钥闸门/失败文案都在那一条路里）。
@@ -552,7 +552,7 @@ internal fun builtinPackMediagen(store: Store): Pair<PluginManifest, Plugin> =
                     .pickRoute(store, false)
                 when {
                     prompt.isEmpty() ->
-                        "还没说清画什么，未生成。说「生成图片 一只猫在窗边」" +
+                        "还没说清画什么，未生成，告诉我画面就行" +
                             "（可带竖版/横版/壁纸）"
                     route == null ->
                         com.xlm.aperiolite.core.MediaGen.noRouteText(false)
@@ -562,7 +562,7 @@ internal fun builtinPackMediagen(store: Store): Pair<PluginManifest, Plugin> =
             }) { ctx, t ->
             val prompt = mediaGenPrompt(t, false)
             if (prompt.isEmpty()) ToolResult(false,
-                "说清画什么，如「生成图片 一只猫在窗边」")
+                "没生成图片：还没说画什么，告诉我画面就行")
             else com.xlm.aperiolite.core.MediaGen
                 .generate(ctx, false, prompt)
                 .let { ToolResult(it.ok, it.text) }
@@ -587,7 +587,7 @@ internal fun builtinPackMediagen(store: Store): Pair<PluginManifest, Plugin> =
                     pending.isNotEmpty() -> pending +
                         "\n接着等这条，不新建、不重复扣费。"
                     prompt.isEmpty() ->
-                        "还没说清拍什么，未生成。说「生成视频 海边日落」" +
+                        "还没说清拍什么，未生成，告诉我画面就行" +
                             "（可带竖版/横版/几秒）"
                     route == null ->
                         com.xlm.aperiolite.core.MediaGen.noRouteText(true)
@@ -600,7 +600,7 @@ internal fun builtinPackMediagen(store: Store): Pair<PluginManifest, Plugin> =
                 com.xlm.aperiolite.core.MediaGen
                     .pendingText(ctx).isEmpty())
                 ToolResult(false,
-                    "说清拍什么，如「生成视频 海边日落，海浪拍岸」")
+                    "没生成视频：还没说拍什么，告诉我画面就行")
             else com.xlm.aperiolite.core.MediaGen
                 .generate(ctx, true, prompt)
                 .let { ToolResult(it.ok, it.text) }
