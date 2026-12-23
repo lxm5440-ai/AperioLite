@@ -228,11 +228,14 @@ class ApRouteRegressionTest {
             prevReply = "没填入：对方应用没准备好",
             stuckReason = "对方应用没准备好",
             atMs = 1_000L)
+        // 模型是主：纯问号追问带卡点摘要交模型承接，
+        // 不再本地固定话术抢答（modelFirst=false 旧路
+        // 见 ModelFirstSixTest）
         val r = FollowUpReply.plan("？", last, 2_000L)
-        assertTrue(r is FollowUpReply.Plan.AnswerHere)
-        val text = (r as FollowUpReply.Plan.AnswerHere).text
-        assertTrue(text.contains("卡点"))
-        assertFalse(text == last.prevReply)
+        assertTrue(r is FollowUpReply.Plan.HintForModel)
+        val text = (r as FollowUpReply.Plan.HintForModel).prompt
+        assertTrue(text.contains("对方应用没准备好"))
+        assertTrue(text.contains("不要复读"))
         // ？？接入app 注入承接提示，不查同名应用
         val r2 = FollowUpReply.plan("？？接入app", last, 2_000L)
         assertTrue(r2 is FollowUpReply.Plan.HintForModel)

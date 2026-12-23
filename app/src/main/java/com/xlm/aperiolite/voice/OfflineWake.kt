@@ -1,5 +1,7 @@
 package com.xlm.aperiolite.voice
 
+import com.xlm.aperiolite.core.AppLog
+
 import android.content.Context
 import android.util.Log
 import com.k2fsa.sherpa.onnx.FeatureConfig
@@ -169,8 +171,8 @@ object OfflineWake {
                                     "sensitivity=$sensitivity")
                             } else {
                                 // 期间用户重置过：新引擎作废不换上
-                                runCatching { built.second.release() }
-                                runCatching { built.first.release() }
+                                runCatching { built.second.release() }.onFailure { AppLog.swallowed("OfflineWake", it) }
+                                runCatching { built.first.release() }.onFailure { AppLog.swallowed("OfflineWake", it) }
                             }
                         }
                     } catch (t: Throwable) {
@@ -268,7 +270,7 @@ object OfflineWake {
         return try {
             created to created.createStream()
         } catch (t: Throwable) {
-            runCatching { created.release() }
+            runCatching { created.release() }.onFailure { AppLog.swallowed("OfflineWake", it) }
             throw t
         }
     }
@@ -332,7 +334,7 @@ object OfflineWake {
     fun resetStream() {
         val kws = spotter ?: return
         val st = stream ?: return
-        runCatching { kws.reset(st) }
+        runCatching { kws.reset(st) }.onFailure { AppLog.swallowed("OfflineWake", it) }
     }
 
     /** 用户重置唤醒时连引擎一起清：下次待命重新建，
@@ -352,8 +354,8 @@ object OfflineWake {
     }
 
     private fun releaseLocked() {
-        runCatching { stream?.release() }
-        runCatching { spotter?.release() }
+        runCatching { stream?.release() }.onFailure { AppLog.swallowed("OfflineWake", it) }
+        runCatching { spotter?.release() }.onFailure { AppLog.swallowed("OfflineWake", it) }
         stream = null
         spotter = null
     }

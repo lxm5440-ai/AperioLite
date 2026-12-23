@@ -723,19 +723,30 @@ class TestProtocolAlign(unittest.TestCase):
             self.assertIn('"%s"' % kind, phone, kind)
 
     def test_confirm_kinds_match_phone(self):
-        # 手机 PC_CONFIRM_KINDS 必须与电脑 CONFIRM_REQUIRED 一致
+        # 确认表唯一真源 protocol.json：电脑 CONFIRM_REQUIRED 与
+        # 手机生成文件 PcProtocol.CONFIRM_KINDS 都必须与它一致
+        # （完整契约校验见 tools/check_pc_protocol.py / test_protocol）
+        import json as _json
         import re as _re
-        f = os.path.join(os.path.dirname(os.path.abspath(__file__)),
-                         "..", "app", "src", "main", "java", "com",
-                         "xlm", "aperiolite", "tools",
-                         "PcControlTools.kt")
+        here = os.path.dirname(os.path.abspath(__file__))
+        with open(os.path.join(here, "protocol.json"),
+                  encoding="utf-8") as fh:
+            proto = _json.load(fh)
+        confirm = {k["kind"] for k in proto["kinds"]
+                   if k["confirm"] == "always"}
+        self.assertEqual(set(ap2_pc.CONFIRM_REQUIRED), confirm)
+        f = os.path.join(here, "..", "app", "src", "main", "java",
+                         "com", "xlm", "aperiolite", "core",
+                         "PcProtocol.kt")
         if not os.path.exists(f):
             self.skipTest("手机源码不在旁边")
         with open(f, encoding="utf-8") as fh:
             src = fh.read()
-        m = _re.search(r"PC_CONFIRM_KINDS = setOf\(([^)]*)\)", src)
+        m = _re.search(r"CONFIRM_KINDS: Set<String> = setOf\(([^)]*)\)",
+                       src)
+        self.assertIsNotNone(m)
         phone = set(_re.findall(r'"([a-z-]+)"', m.group(1)))
-        self.assertEqual(phone, set(ap2_pc.CONFIRM_REQUIRED))
+        self.assertEqual(phone, confirm)
 
     def test_voice_speak_passes_text_env(self):
         # Windows 朗读文本必须经环境变量真传过去（以前没传，念空）

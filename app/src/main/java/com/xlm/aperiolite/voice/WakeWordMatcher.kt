@@ -1,5 +1,8 @@
 package com.xlm.aperiolite.voice
 
+// 常量正则只编译一次：原先每次调用都重新编译，费电费时；表达式原文未动。
+private val cachedRegexWakeWordMatcher1 by lazy { Regex("[\\s，。！？、,.!?~～；：;:\"'“”‘’]") }
+
 /**
  * 唤醒词判定（纯逻辑，可单测）。
  *
@@ -21,10 +24,15 @@ object WakeWordMatcher {
         "小鸥", "小偶", "小哦", "小喔", "晓欧", "晓鸥", "小优", "小由")
     private val all = (exact + homophones).sortedByDescending { it.length }
 
+    // 只剩尾音的形态集合只建一次，判定与剥前缀共用同一份，
+    // 免得两处各写一份以后改漏一处对不上
+    private val tailOnlyForms =
+        setOf("欧", "鸥", "欧欧", "鸥鸥", "欧小欧", "小欧小")
+
     private fun clean(heard: String): String = heard
         // 识别偶尔把「欧」出成拉丁字母 O，按原字处理
         .replace("小O", "小欧").replace("小o", "小欧")
-        .replace(Regex("[\\s，。！？、,.!?~～；：;:\"'“”‘’]"), "")
+        .replace(cachedRegexWakeWordMatcher1, "")
 
     /** 从句首连续吃掉唤醒词，返回 (吃掉几个, 其中是否含原字, 剩余文本)。
      *  两遍之间夹语气词（「小欧啊小欧」）也连续吃掉，不把第二遍
@@ -78,7 +86,7 @@ object WakeWordMatcher {
         if (count >= 2) return 0.95
         // 确认识别启动有延迟，第一个「小欧」常被吃掉，只听到尾巴。
         // 只剩尾音形态（欧/欧小欧等，见下）才算唤醒残段。
-        if (text in setOf("欧", "鸥", "欧欧", "鸥鸥", "欧小欧", "小欧小")) {
+        if (text in tailOnlyForms) {
             return 0.55
         }
         // 尾音形态后面连着指令（「欧小欧打开微信」「小欧小打开微信」）
@@ -156,7 +164,7 @@ object WakeWordMatcher {
             if (text == t) break
         }
         // 只听到尾音形态时整句就是唤醒残段，不当指令发出去
-        if (clean(text) in setOf("欧", "鸥", "欧欧", "鸥鸥", "欧小欧", "小欧小")) {
+        if (clean(text) in tailOnlyForms) {
             return ""
         }
         // 尾音形态连着指令时把残段一起去掉，只留指令。

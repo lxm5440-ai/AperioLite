@@ -1,5 +1,7 @@
 # 本机配置/密钥/日志，绝不入库
 ap2_pc_config.json
+ap2-memory.json
+ap2_pc.lock
 ap2_pc_config.json.bad-*
 ap2_pc.log
 ap2_pc.log.*

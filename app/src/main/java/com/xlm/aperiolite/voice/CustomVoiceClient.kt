@@ -13,6 +13,9 @@ import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
 import java.io.File
 
+// 常量正则只编译一次：原先每次调用都重新编译，费电费时；表达式原文未动。
+private val cachedRegexCustomVoiceClient1 by lazy { Regex("\\s+") }
+
 /** 自定义声音失败明说通道：主界面注册后弹提示，不静默回退。 */
 object CustomVoiceNotice {
     @Volatile private var listener: ((String) -> Unit)? = null
@@ -31,7 +34,7 @@ object CustomVoiceNotice {
 
     fun show(text: String) {
         last = text
-        runCatching { listener?.invoke(text) }
+        runCatching { listener?.invoke(text) }.onFailure { AppLog.swallowed("CustomVoiceClient", it) }
     }
 }
 
@@ -104,7 +107,7 @@ object CustomVoiceClient {
                         }.getOrDefault("")
                         return Result(null,
                             "自定义声音没返回音频，接口回的是文字：" +
-                                err.replace(Regex("\\s+"), " ")
+                                err.replace(cachedRegexCustomVoiceClient1, " ")
                                     .trim().take(160))
                     }
                     val bytes = resp.body?.let { b ->
@@ -170,8 +173,8 @@ object CustomVoiceClient {
         fun finish(error: String?) {
             if (finished) return
             finished = true
-            runCatching { player.release() }
-            runCatching { file.delete() }
+            runCatching { player.release() }.onFailure { AppLog.swallowed("CustomVoiceClient", it) }
+            runCatching { file.delete() }.onFailure { AppLog.swallowed("CustomVoiceClient", it) }
             if (error == null) onDone() else onError(error)
         }
         return try {
@@ -179,7 +182,7 @@ object CustomVoiceClient {
             val v = volume.coerceIn(0.2f, 1f)
             player.setVolume(v, v)
             player.setOnPreparedListener {
-                runCatching { onStart() }
+                runCatching { onStart() }.onFailure { AppLog.swallowed("CustomVoiceClient", it) }
                 it.start()
             }
             player.setOnCompletionListener { finish(null) }

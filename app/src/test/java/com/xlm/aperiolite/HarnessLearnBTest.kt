@@ -134,10 +134,10 @@ class HarnessLearnBTest {
             prev(atMs = 1_000L + FollowUpReply.FUTURE_SKEW_MS
                 + 60_000L), 1_000L)
             is FollowUpReply.Plan.TreatAsNew)
-        // 轻微时钟偏差内仍承接
+        // 轻微时钟偏差内仍承接（交模型）
         assertTrue(FollowUpReply.plan("？",
             prev(atMs = 61_000L), 1_000L)
-            is FollowUpReply.Plan.AnswerHere)
+            is FollowUpReply.Plan.HintForModel)
         // 上一条本身是追问/问能力，不是真任务不绑
         for (task in listOf("？", "为什么没填进去",
                 "你能做什么", "有哪些工具"))
@@ -147,15 +147,15 @@ class HarnessLearnBTest {
         // atMs=0 调用方没传：兼容按刚发生（现有接线）
         assertTrue(FollowUpReply.plan("？",
             prev(atMs = 0L), 9_999_999L)
-            is FollowUpReply.Plan.AnswerHere)
+            is FollowUpReply.Plan.HintForModel)
     }
 
     // ---- 多轮追问：不复读同一卡点，升级换路径 ----
 
     @Test fun multiTurnFollowUpEscalates() {
-        // 首轮纯问号：本地报卡点
+        // 首轮纯问号：模型是主，带摘要交模型承接
         assertTrue(FollowUpReply.plan("？", prev(), 2_000L)
-            is FollowUpReply.Plan.AnswerHere)
+            is FollowUpReply.Plan.HintForModel)
         // 第二轮还问：不再原样报卡点，转模型换路径
         val second = FollowUpReply.plan(
             "？", prev(attempts = 1), 2_000L)
@@ -185,9 +185,9 @@ class HarnessLearnBTest {
             prev(stuck = longReply.take(160),
                 reply = longReply), 2_000L)
         assertTrue(r is FollowUpReply.Plan.HintForModel)
-        // 短卡点引用一句不算复读，首轮照常本地答
+        // 短卡点也交模型承接，不本地抢答
         assertTrue(FollowUpReply.plan("？", prev(), 2_000L)
-            is FollowUpReply.Plan.AnswerHere)
+            is FollowUpReply.Plan.HintForModel)
     }
 
     // ---- 防复读归一化：标点/标注差异不算新回复 ----

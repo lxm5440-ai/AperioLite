@@ -1,0 +1,1136 @@
+{
+ "_说明": "AP 手机↔电脑跨端协议唯一真源。改 kind/参数/确认/常量只改这里：电脑端 ap2_protocol.py 运行时读本文件，手机端 PcProtocol.kt 由 tools/gen_pc_protocol.py 生成（勿手改生成文件），CI 跑 tools/check_pc_protocol.py 校验两端一致。仓库里只许有这一份 protocol.json。",
+ "protocol": 2,
+ "routes": [
+  "lan",
+  "p2p",
+  "cloud"
+ ],
+ "constants": {
+  "lan_port": 8765,
+  "pair_code_min": 6,
+  "pair_code_length": 16,
+  "cloud_text_max": 4000,
+  "p2p_text_max": 55000,
+  "udp_payload_max": 60000,
+  "command_expire_ms": 180000,
+  "reply_wait_ms": 120000,
+  "result_max": 8000,
+  "batch_max": 8,
+  "shell_text_max": 20000,
+  "lan_auth_version": "1",
+  "lan_auth_mode": "pair",
+  "lan_auth_window_ms": 300000,
+  "lan_auth_iterations": 120000,
+  "lan_auth_headers": [
+   "X-AP2-Auth-Version",
+   "X-AP2-Auth-Mode",
+   "X-AP2-Timestamp",
+   "X-AP2-Nonce",
+   "X-AP2-Body-SHA256",
+   "X-AP2-Signature",
+   "X-AP2-Signature-Alt"
+  ],
+  "lan_response_signature_header": "X-AP2-Response-Signature"
+ },
+ "limits": {
+  "file_get_max": 200000,
+  "file_put_max": 2000000,
+  "download_max": 200000000,
+  "zip_src_max": 50000000,
+  "unzip_max": 200000000,
+  "search_max_results": 50,
+  "search_max_depth": 6,
+  "search_time_limit_s": 15,
+  "type_text_max": 2000,
+  "shell_timeout_s": 60,
+  "hash_max": 1000000000,
+  "copy_max": 200000000,
+  "scan_max_files": 200000,
+  "scan_time_limit_s": 20,
+  "lan_command_max": 4000000,
+  "lan_upload_max": 100000000,
+  "lan_recv_quota": 500000000
+ },
+ "envelope": {
+  "command_fields": [
+   "kind",
+   "text",
+   "confirmed"
+  ],
+  "lan_command_extra_fields": [
+   "requestId"
+  ],
+  "cloud_command_extra_fields": [
+   "id",
+   "type",
+   "status",
+   "at",
+   "expiresAt"
+  ],
+  "p2p_command_extra_fields": [
+   "nonce",
+   "auth"
+  ],
+  "p2p_auth": "HMAC-SHA256(secret, nonce+kind+text+confirmed小写) 的 base64url",
+  "result_fields": [
+   "ok",
+   "result"
+  ],
+  "capabilities_fields": [
+   "version",
+   "platform",
+   "node",
+   "capabilities",
+   "protocol",
+   "routes",
+   "batch_max",
+   "result_max",
+   "confirm_required"
+  ]
+ },
+ "dangerous_shell_words": [
+  "del ",
+  "erase ",
+  "rm ",
+  "rmdir",
+  "rd /s",
+  "format",
+  "diskpart",
+  "shutdown",
+  "restart-computer",
+  "stop-computer",
+  "reg delete",
+  "net user",
+  "taskkill",
+  "remove-item",
+  "cipher /w",
+  "mkfs",
+  "dd if=",
+  "bcdedit",
+  "删除",
+  "关机",
+  "重启",
+  "格式化",
+  "stop-service",
+  "net stop",
+  "sc stop",
+  "sc delete",
+  "systemctl stop",
+  "systemctl disable",
+  "pkill",
+  "killall",
+  "vssadmin delete",
+  "wbadmin delete",
+  "takeown",
+  "icacls",
+  "schtasks /create",
+  "netsh advfirewall set",
+  "reg add"
+ ],
+ "kinds": [
+  {
+   "kind": "ping",
+   "text": "空",
+   "text_req": "none",
+   "confirm": "never",
+   "phone": "chat",
+   "read": true,
+   "content": false,
+   "capability": "always"
+  },
+  {
+   "kind": "batch",
+   "text": "JSON数组[{kind,text,confirmed}]，最多8件",
+   "text_req": "required",
+   "confirm": "per-item",
+   "phone": "chat",
+   "read": false,
+   "content": false,
+   "capability": "always"
+  },
+  {
+   "kind": "status",
+   "text": "空",
+   "text_req": "none",
+   "confirm": "never",
+   "phone": "chat",
+   "read": true,
+   "content": false,
+   "capability": "always"
+  },
+  {
+   "kind": "capabilities",
+   "text": "空",
+   "text_req": "none",
+   "confirm": "never",
+   "phone": "chat",
+   "read": true,
+   "content": false,
+   "capability": "always"
+  },
+  {
+   "kind": "help",
+   "text": "空",
+   "text_req": "none",
+   "confirm": "never",
+   "phone": "chat",
+   "read": true,
+   "content": false,
+   "capability": "always"
+  },
+  {
+   "kind": "list",
+   "text": "目录（空=用户目录）",
+   "text_req": "optional",
+   "confirm": "never",
+   "phone": "chat",
+   "read": true,
+   "content": false,
+   "capability": "always"
+  },
+  {
+   "kind": "file-get",
+   "text": "文件路径（≤200KB，返回base64）",
+   "text_req": "required",
+   "confirm": "never",
+   "phone": "chat",
+   "read": true,
+   "content": false,
+   "capability": "always"
+  },
+  {
+   "kind": "open",
+   "text": "文件/文件夹/网址/程序名",
+   "text_req": "required",
+   "confirm": "never",
+   "phone": "chat",
+   "read": false,
+   "content": false,
+   "capability": "always"
+  },
+  {
+   "kind": "reveal",
+   "text": "文件/文件夹路径",
+   "text_req": "required",
+   "confirm": "never",
+   "phone": "chat",
+   "read": false,
+   "content": false,
+   "capability": {
+    "any": [
+     "windows",
+     "macos",
+     {
+      "platform": "linux",
+      "tool_any": [
+       "xdg-open"
+      ]
+     }
+    ]
+   }
+  },
+  {
+   "kind": "clipboard-get",
+   "text": "空",
+   "text_req": "none",
+   "confirm": "never",
+   "phone": "chat",
+   "read": true,
+   "content": false,
+   "capability": {
+    "any": [
+     "windows",
+     "macos",
+     {
+      "platform": "linux",
+      "tool_any": [
+       "xclip",
+       "xsel",
+       "wl-paste"
+      ]
+     }
+    ]
+   }
+  },
+  {
+   "kind": "clipboard-set",
+   "text": "文本（clear=清空）",
+   "text_req": "required",
+   "confirm": "never",
+   "phone": "chat",
+   "read": false,
+   "content": true,
+   "capability": {
+    "any": [
+     "windows",
+     "macos",
+     {
+      "platform": "linux",
+      "tool_any": [
+       "xclip",
+       "xsel",
+       "wl-paste"
+      ]
+     }
+    ]
+   }
+  },
+  {
+   "kind": "clipboard-image",
+   "text": "空=取剪贴板图片 / 图片路径=设为剪贴板图片",
+   "text_req": "optional",
+   "confirm": "never",
+   "phone": "chat",
+   "read": true,
+   "content": false,
+   "capability": {
+    "any": [
+     "windows",
+     "macos",
+     {
+      "platform": "linux",
+      "tool_any": [
+       "xclip",
+       "wl-paste"
+      ]
+     }
+    ]
+   }
+  },
+  {
+   "kind": "processes",
+   "text": "空 / 关键词过滤",
+   "text_req": "optional",
+   "confirm": "never",
+   "phone": "chat",
+   "read": true,
+   "content": false,
+   "capability": "always"
+  },
+  {
+   "kind": "process-info",
+   "text": "进程名或PID",
+   "text_req": "required",
+   "confirm": "never",
+   "phone": "chat",
+   "read": true,
+   "content": false,
+   "capability": "always"
+  },
+  {
+   "kind": "screenshot",
+   "text": "空",
+   "text_req": "none",
+   "confirm": "never",
+   "phone": "chat",
+   "read": false,
+   "content": false,
+   "capability": {
+    "module": "PIL.ImageGrab"
+   }
+  },
+  {
+   "kind": "download",
+   "text": "http(s)网址",
+   "text_req": "required",
+   "confirm": "never",
+   "phone": "chat",
+   "read": false,
+   "content": false,
+   "capability": "always"
+  },
+  {
+   "kind": "file-put",
+   "text": "文件名|base64（≤2MB）",
+   "text_req": "required",
+   "confirm": "never",
+   "phone": "chat",
+   "read": false,
+   "content": true,
+   "capability": "always"
+  },
+  {
+   "kind": "volume",
+   "text": "空=查 / 0-100 / up / down / mute / unmute",
+   "text_req": "optional",
+   "confirm": "never",
+   "phone": "chat",
+   "read": false,
+   "content": false,
+   "capability": {
+    "any": [
+     "windows",
+     "macos",
+     {
+      "platform": "linux",
+      "tool_any": [
+       "pactl",
+       "amixer"
+      ]
+     }
+    ]
+   }
+  },
+  {
+   "kind": "brightness",
+   "text": "空=查 / 0-100",
+   "text_req": "optional",
+   "confirm": "never",
+   "phone": "chat",
+   "read": false,
+   "content": false,
+   "capability": {
+    "any": [
+     "windows",
+     {
+      "platform": "linux",
+      "tool_any": [
+       "brightnessctl"
+      ]
+     },
+     {
+      "platform": "linux",
+      "backlight": true
+     }
+    ]
+   }
+  },
+  {
+   "kind": "media",
+   "text": "play-pause / next / prev / stop",
+   "text_req": "required",
+   "confirm": "never",
+   "phone": "chat",
+   "read": false,
+   "content": false,
+   "capability": {
+    "any": [
+     "windows",
+     {
+      "platform": "linux",
+      "tool_any": [
+       "playerctl"
+      ]
+     }
+    ]
+   }
+  },
+  {
+   "kind": "notify",
+   "text": "标题|内容",
+   "text_req": "required",
+   "confirm": "never",
+   "phone": "chat",
+   "read": false,
+   "content": true,
+   "capability": {
+    "any": [
+     "windows",
+     "macos",
+     {
+      "platform": "linux",
+      "tool_any": [
+       "notify-send"
+      ]
+     }
+    ]
+   }
+  },
+  {
+   "kind": "type-text",
+   "text": "文本（≤2000字）",
+   "text_req": "required",
+   "confirm": "always",
+   "phone": "chat",
+   "read": false,
+   "content": true,
+   "capability": {
+    "any": [
+     "windows",
+     "macos",
+     {
+      "platform": "linux",
+      "tool_any": [
+       "xdotool"
+      ]
+     }
+    ]
+   },
+   "confirm_label": "向电脑当前窗口打字"
+  },
+  {
+   "kind": "key",
+   "text": "组合键，如 ctrl+c / alt+tab / win+d",
+   "text_req": "required",
+   "confirm": "always",
+   "phone": "chat",
+   "read": false,
+   "content": false,
+   "capability": {
+    "any": [
+     "windows",
+     "macos",
+     {
+      "platform": "linux",
+      "tool_any": [
+       "xdotool"
+      ]
+     }
+    ]
+   },
+   "confirm_label": "向电脑发送快捷键"
+  },
+  {
+   "kind": "mouse",
+   "text": "move x y / click [left|right|middle] / move-click x y / scroll n",
+   "text_req": "required",
+   "confirm": "always",
+   "phone": "chat",
+   "read": false,
+   "content": false,
+   "capability": {
+    "any": [
+     "windows",
+     {
+      "platform": "linux",
+      "tool_any": [
+       "xdotool"
+      ]
+     }
+    ]
+   },
+   "confirm_label": "操控电脑鼠标"
+  },
+  {
+   "kind": "window-list",
+   "text": "空",
+   "text_req": "none",
+   "confirm": "never",
+   "phone": "chat",
+   "read": true,
+   "content": false,
+   "capability": {
+    "any": [
+     "windows",
+     "macos",
+     {
+      "platform": "linux",
+      "tool_any": [
+       "xdotool",
+       "wmctrl"
+      ]
+     }
+    ]
+   }
+  },
+  {
+   "kind": "kill-process",
+   "text": "进程名或PID",
+   "text_req": "required",
+   "confirm": "always",
+   "phone": "chat",
+   "read": false,
+   "content": false,
+   "capability": "always",
+   "confirm_label": "结束电脑进程"
+  },
+  {
+   "kind": "sysinfo",
+   "text": "空",
+   "text_req": "none",
+   "confirm": "never",
+   "phone": "chat",
+   "read": true,
+   "content": false,
+   "capability": "always"
+  },
+  {
+   "kind": "disk",
+   "text": "空",
+   "text_req": "none",
+   "confirm": "never",
+   "phone": "chat",
+   "read": true,
+   "content": false,
+   "capability": "always"
+  },
+  {
+   "kind": "battery",
+   "text": "空",
+   "text_req": "none",
+   "confirm": "never",
+   "phone": "chat",
+   "read": true,
+   "content": false,
+   "capability": "always"
+  },
+  {
+   "kind": "network",
+   "text": "空",
+   "text_req": "none",
+   "confirm": "never",
+   "phone": "chat",
+   "read": true,
+   "content": false,
+   "capability": "always"
+  },
+  {
+   "kind": "wifi",
+   "text": "空",
+   "text_req": "none",
+   "confirm": "never",
+   "phone": "chat",
+   "read": true,
+   "content": false,
+   "capability": {
+    "any": [
+     "windows",
+     "macos",
+     {
+      "platform": "linux",
+      "tool_any": [
+       "nmcli",
+       "iwgetid"
+      ]
+     }
+    ]
+   }
+  },
+  {
+   "kind": "net-ping",
+   "text": "主机或IP（可加|次数1-10）",
+   "text_req": "required",
+   "confirm": "never",
+   "phone": "chat",
+   "read": true,
+   "content": false,
+   "capability": {
+    "any": [
+     "windows",
+     "macos",
+     {
+      "tool_any": [
+       "ping"
+      ]
+     }
+    ]
+   }
+  },
+  {
+   "kind": "uptime",
+   "text": "空",
+   "text_req": "none",
+   "confirm": "never",
+   "phone": "chat",
+   "read": true,
+   "content": false,
+   "capability": "always"
+  },
+  {
+   "kind": "shutdown",
+   "text": "空",
+   "text_req": "none",
+   "confirm": "always",
+   "phone": "chat",
+   "read": false,
+   "content": false,
+   "capability": "always",
+   "confirm_label": "关闭电脑"
+  },
+  {
+   "kind": "restart",
+   "text": "空",
+   "text_req": "none",
+   "confirm": "always",
+   "phone": "chat",
+   "read": false,
+   "content": false,
+   "capability": "always",
+   "confirm_label": "重启电脑"
+  },
+  {
+   "kind": "shutdown-cancel",
+   "text": "空",
+   "text_req": "none",
+   "confirm": "never",
+   "phone": "chat",
+   "read": false,
+   "content": false,
+   "capability": "always"
+  },
+  {
+   "kind": "lock",
+   "text": "空",
+   "text_req": "none",
+   "confirm": "always",
+   "phone": "chat",
+   "read": false,
+   "content": false,
+   "capability": {
+    "any": [
+     "windows",
+     "macos",
+     {
+      "platform": "linux",
+      "tool_any": [
+       "loginctl",
+       "systemctl"
+      ]
+     }
+    ]
+   },
+   "confirm_label": "锁屏"
+  },
+  {
+   "kind": "sleep",
+   "text": "空",
+   "text_req": "none",
+   "confirm": "always",
+   "phone": "chat",
+   "read": false,
+   "content": false,
+   "capability": {
+    "any": [
+     "windows",
+     "macos",
+     {
+      "platform": "linux",
+      "tool_any": [
+       "loginctl",
+       "systemctl"
+      ]
+     }
+    ]
+   },
+   "confirm_label": "让电脑睡眠"
+  },
+  {
+   "kind": "file-search",
+   "text": "关键词 或 目录|关键词",
+   "text_req": "required",
+   "confirm": "never",
+   "phone": "chat",
+   "read": true,
+   "content": false,
+   "capability": "always"
+  },
+  {
+   "kind": "file-hash",
+   "text": "路径（可加|md5/sha1/sha512，默认sha256）",
+   "text_req": "required",
+   "confirm": "never",
+   "phone": "chat",
+   "read": true,
+   "content": false,
+   "capability": "always"
+  },
+  {
+   "kind": "dir-size",
+   "text": "目录（空=用户目录）",
+   "text_req": "optional",
+   "confirm": "never",
+   "phone": "chat",
+   "read": true,
+   "content": false,
+   "capability": "always"
+  },
+  {
+   "kind": "recent-files",
+   "text": "[目录][|天数]（默认用户目录/7天）",
+   "text_req": "optional",
+   "confirm": "never",
+   "phone": "chat",
+   "read": true,
+   "content": false,
+   "capability": "always"
+  },
+  {
+   "kind": "zip",
+   "text": "文件/文件夹路径",
+   "text_req": "required",
+   "confirm": "never",
+   "phone": "chat",
+   "read": false,
+   "content": false,
+   "capability": "always"
+  },
+  {
+   "kind": "unzip",
+   "text": "zip文件路径",
+   "text_req": "required",
+   "confirm": "never",
+   "phone": "chat",
+   "read": false,
+   "content": false,
+   "capability": "always"
+  },
+  {
+   "kind": "mkdir",
+   "text": "目录路径",
+   "text_req": "required",
+   "confirm": "never",
+   "phone": "chat",
+   "read": false,
+   "content": false,
+   "capability": "always"
+  },
+  {
+   "kind": "rename",
+   "text": "旧路径|新路径",
+   "text_req": "required",
+   "confirm": "never",
+   "phone": "chat",
+   "read": false,
+   "content": false,
+   "capability": "always"
+  },
+  {
+   "kind": "copy-file",
+   "text": "源路径|目标路径",
+   "text_req": "required",
+   "confirm": "never",
+   "phone": "chat",
+   "read": false,
+   "content": false,
+   "capability": "always"
+  },
+  {
+   "kind": "trash-file",
+   "text": "文件/文件夹路径",
+   "text_req": "required",
+   "confirm": "always",
+   "phone": "chat",
+   "read": false,
+   "content": false,
+   "capability": {
+    "any": [
+     "windows",
+     "macos",
+     {
+      "platform": "linux",
+      "tool_any": [
+       "gio",
+       "trash-put"
+      ]
+     }
+    ]
+   },
+   "confirm_label": "把电脑文件移到回收站"
+  },
+  {
+   "kind": "services",
+   "text": "空 / 关键词",
+   "text_req": "optional",
+   "confirm": "never",
+   "phone": "chat",
+   "read": true,
+   "content": false,
+   "capability": {
+    "any": [
+     "windows",
+     "macos",
+     {
+      "platform": "linux",
+      "tool_any": [
+       "systemctl"
+      ]
+     }
+    ]
+   }
+  },
+  {
+   "kind": "service-control",
+   "text": "start|服务名（或stop/restart）",
+   "text_req": "required",
+   "confirm": "always",
+   "phone": "chat",
+   "read": false,
+   "content": false,
+   "capability": {
+    "any": [
+     "windows",
+     {
+      "platform": "linux",
+      "tool_any": [
+       "systemctl"
+      ]
+     }
+    ]
+   },
+   "confirm_label": "启停电脑系统服务"
+  },
+  {
+   "kind": "delete-file",
+   "text": "文件路径",
+   "text_req": "required",
+   "confirm": "always",
+   "phone": "chat",
+   "read": false,
+   "content": false,
+   "capability": "always",
+   "confirm_label": "删除电脑文件"
+  },
+  {
+   "kind": "wake",
+   "text": "MAC地址（可加|广播地址）",
+   "text_req": "required",
+   "confirm": "never",
+   "phone": "chat",
+   "read": false,
+   "content": false,
+   "capability": "always"
+  },
+  {
+   "kind": "shell",
+   "text": "命令（危险词需确认）",
+   "text_req": "required",
+   "confirm": "dangerous",
+   "phone": "pc-page",
+   "read": false,
+   "content": false,
+   "capability": "always"
+  },
+  {
+   "kind": "ui-tree",
+   "text": "[窗口标题关键词]",
+   "text_req": "optional",
+   "confirm": "never",
+   "phone": "chat",
+   "read": true,
+   "content": false,
+   "capability": {
+    "any": [
+     "windows"
+    ]
+   }
+  },
+  {
+   "kind": "ui-click",
+   "text": "元素名字或编号",
+   "text_req": "required",
+   "confirm": "always",
+   "phone": "chat",
+   "read": false,
+   "content": false,
+   "capability": {
+    "any": [
+     "windows"
+    ]
+   },
+   "confirm_label": "点击电脑界面元素"
+  },
+  {
+   "kind": "ui-set-text",
+   "text": "元素名字|要填的文本",
+   "text_req": "required",
+   "confirm": "always",
+   "phone": "chat",
+   "read": false,
+   "content": true,
+   "capability": {
+    "any": [
+     "windows"
+    ]
+   },
+   "confirm_label": "向电脑界面输入框填字"
+  },
+  {
+   "kind": "ui-read",
+   "text": "[元素名字]（空=读整个窗口文本）",
+   "text_req": "optional",
+   "confirm": "never",
+   "phone": "chat",
+   "read": true,
+   "content": false,
+   "capability": {
+    "any": [
+     "windows"
+    ]
+   }
+  },
+  {
+   "kind": "browser-open",
+   "text": "网址",
+   "text_req": "required",
+   "confirm": "never",
+   "phone": "chat",
+   "read": false,
+   "content": false,
+   "capability": "always"
+  },
+  {
+   "kind": "browser-search",
+   "text": "关键词",
+   "text_req": "required",
+   "confirm": "never",
+   "phone": "chat",
+   "read": false,
+   "content": true,
+   "capability": "always"
+  },
+  {
+   "kind": "browser-fetch",
+   "text": "网址",
+   "text_req": "required",
+   "confirm": "never",
+   "phone": "chat",
+   "read": true,
+   "content": false,
+   "capability": "always"
+  },
+  {
+   "kind": "voice-command",
+   "text": "小欧小欧+指令",
+   "text_req": "required",
+   "confirm": "never",
+   "phone": "chat",
+   "read": false,
+   "content": true,
+   "capability": "always"
+  },
+  {
+   "kind": "voice-wake-status",
+   "text": "空",
+   "text_req": "none",
+   "confirm": "never",
+   "phone": "chat",
+   "read": true,
+   "content": false,
+   "capability": "always"
+  },
+  {
+   "kind": "screenshot-translate",
+   "text": "空",
+   "text_req": "none",
+   "confirm": "never",
+   "phone": "chat",
+   "read": false,
+   "content": false,
+   "capability": "always"
+  },
+  {
+   "kind": "memory-put",
+   "text": "qualifier|内容 或 memory|内容",
+   "text_req": "required",
+   "confirm": "never",
+   "phone": "chat",
+   "read": false,
+   "content": true,
+   "capability": "always"
+  },
+  {
+   "kind": "memory-get",
+   "text": "空",
+   "text_req": "none",
+   "confirm": "never",
+   "phone": "alias",
+   "read": true,
+   "content": false,
+   "capability": "always"
+  },
+  {
+   "kind": "memory-list",
+   "text": "空",
+   "text_req": "none",
+   "confirm": "never",
+   "phone": "chat",
+   "read": true,
+   "content": false,
+   "capability": "always"
+  },
+  {
+   "kind": "plugin-list",
+   "text": "空",
+   "text_req": "none",
+   "confirm": "never",
+   "phone": "chat",
+   "read": true,
+   "content": false,
+   "capability": "always"
+  },
+  {
+   "kind": "plugin-run",
+   "text": "插件名[|参数]",
+   "text_req": "required",
+   "confirm": "always",
+   "phone": "chat",
+   "read": false,
+   "content": false,
+   "capability": "always",
+   "confirm_label": "运行电脑插件"
+  },
+  {
+   "kind": "model-config-export",
+   "text": "空",
+   "text_req": "none",
+   "confirm": "never",
+   "phone": "chat",
+   "read": true,
+   "content": false,
+   "capability": "always"
+  },
+  {
+   "kind": "model-config-import",
+   "text": "JSON（密钥不明文）",
+   "text_req": "required",
+   "confirm": "never",
+   "phone": "chat",
+   "read": false,
+   "content": true,
+   "capability": "always"
+  },
+  {
+   "kind": "voice-call-start",
+   "text": "空",
+   "text_req": "none",
+   "confirm": "never",
+   "phone": "chat",
+   "read": false,
+   "content": false,
+   "capability": "always"
+  },
+  {
+   "kind": "voice-call-stop",
+   "text": "空",
+   "text_req": "none",
+   "confirm": "never",
+   "phone": "chat",
+   "read": false,
+   "content": false,
+   "capability": "always"
+  },
+  {
+   "kind": "voice-call-status",
+   "text": "空",
+   "text_req": "none",
+   "confirm": "never",
+   "phone": "chat",
+   "read": true,
+   "content": false,
+   "capability": "always"
+  },
+  {
+   "kind": "voice-speak",
+   "text": "要朗读的文本",
+   "text_req": "required",
+   "confirm": "never",
+   "phone": "chat",
+   "read": false,
+   "content": true,
+   "capability": "always"
+  },
+  {
+   "kind": "clash",
+   "text": "status/start/stop/update/test/proxy-on/proxy-off/update-core/help",
+   "text_req": "optional",
+   "confirm": "never",
+   "phone": "chat",
+   "read": true,
+   "content": false,
+   "capability": {
+    "module": "clash_pc"
+   }
+  }
+ ]
+}

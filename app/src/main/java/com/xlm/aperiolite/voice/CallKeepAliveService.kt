@@ -36,7 +36,7 @@ class CallKeepAliveService : Service() {
             (intent == null || onHangup == null)) {
             // 还没 startForeground 过时个别 ROM 会抛，提前退出
             // 分支不许被它拖住，stopSelf 必须走到
-            runCatching { stopForeground(STOP_FOREGROUND_REMOVE) }
+            runCatching { stopForeground(STOP_FOREGROUND_REMOVE) }.onFailure { AppLog.swallowed("CallKeepAliveService", it) }
             stopSelf()
             return START_NOT_STICKY
         }
@@ -49,7 +49,7 @@ class CallKeepAliveService : Service() {
             onHangup = null
             runCatching { cb?.invoke() }
                 .onFailure { logFailure("hangup_callback_failed", it) }
-            runCatching { stopForeground(STOP_FOREGROUND_REMOVE) }
+            runCatching { stopForeground(STOP_FOREGROUND_REMOVE) }.onFailure { AppLog.swallowed("CallKeepAliveService", it) }
             stopSelf()
             return START_NOT_STICKY
         }
@@ -83,7 +83,7 @@ class CallKeepAliveService : Service() {
     private val aliveCheck = Runnable {
         // 通话对象没了（挂断回调被清）就自停，不等界面来 stop
         if (onHangup == null) {
-            runCatching { stopForeground(STOP_FOREGROUND_REMOVE) }
+            runCatching { stopForeground(STOP_FOREGROUND_REMOVE) }.onFailure { AppLog.swallowed("CallKeepAliveService", it) }
             stopSelf()
         } else if (callAliveStale(lastAliveAt,
                 System.currentTimeMillis())) {
@@ -95,7 +95,7 @@ class CallKeepAliveService : Service() {
             logFailure("alive_stale_self_stop")
             onHangup = null
             CallBargeIn.stop(this)
-            runCatching { stopForeground(STOP_FOREGROUND_REMOVE) }
+            runCatching { stopForeground(STOP_FOREGROUND_REMOVE) }.onFailure { AppLog.swallowed("CallKeepAliveService", it) }
             stopSelf()
         } else scheduleAliveCheck()
     }
@@ -217,7 +217,7 @@ class CallKeepAliveService : Service() {
             onHangup = null
             runCatching {
                 ctx.stopService(Intent(ctx, CallKeepAliveService::class.java))
-            }
+            }.onFailure { AppLog.swallowed("CallKeepAliveService", it) }
         }
     }
 }

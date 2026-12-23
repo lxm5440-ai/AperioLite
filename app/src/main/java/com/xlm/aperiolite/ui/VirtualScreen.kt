@@ -61,7 +61,7 @@ class VirtualScreenService : Service() {
             }.getOrElse { false to "虚拟屏启动失败，未打开" }
         }
         fun stop(ctx: Context) {
-            runCatching { ctx.stopService(Intent(ctx, VirtualScreenService::class.java)) }
+            runCatching { ctx.stopService(Intent(ctx, VirtualScreenService::class.java)) }.onFailure { AppLog.swallowed("VirtualScreen", it) }
         }
     }
 
@@ -164,7 +164,7 @@ class VirtualScreenService : Service() {
                 MotionEvent.ACTION_MOVE -> {
                     params.x = (startX - (e.rawX - dragX)).toInt()
                     params.y = (startY + (e.rawY - dragY)).toInt()
-                    runCatching { wm?.updateViewLayout(panel, params) }
+                    runCatching { wm?.updateViewLayout(panel, params) }.onFailure { AppLog.swallowed("VirtualScreen", it) }
                     true
                 }
                 else -> true
@@ -318,7 +318,7 @@ class VirtualScreenService : Service() {
                             result.hardwareBuffer, result.colorSpace)
                             ?.copy(Bitmap.Config.ARGB_8888, false)
                     }.getOrNull()
-                    runCatching { result.hardwareBuffer.close() }
+                    runCatching { result.hardwareBuffer.close() }.onFailure { AppLog.swallowed("VirtualScreen", it) }
                     if (bmp == null) {
                         capturing = false
                         showPanel(); setStatus("截图失败，点画面重试")
@@ -360,7 +360,7 @@ class VirtualScreenService : Service() {
         val h = (bmp.height * 720f / bmp.width).roundToInt()
             .coerceAtLeast(1)
         val scaled = Bitmap.createScaledBitmap(bmp, 720, h, true)
-        if (scaled !== bmp) runCatching { bmp.recycle() }
+        if (scaled !== bmp) runCatching { bmp.recycle() }.onFailure { AppLog.swallowed("VirtualScreen", it) }
         return scaled
     }
 
@@ -372,7 +372,7 @@ class VirtualScreenService : Service() {
         shownBmp = bmp
         image?.setImageBitmap(bmp)
         if (old != null && old !== bmp && !old.isRecycled) {
-            runCatching { old.recycle() }
+            runCatching { old.recycle() }.onFailure { AppLog.swallowed("VirtualScreen", it) }
         }
         showPanel()
         val pkg = ApAccessibilityService.lastPackage
@@ -383,7 +383,7 @@ class VirtualScreenService : Service() {
     override fun onDestroy() {
         running = false
         main.removeCallbacksAndMessages(null)
-        root?.let { runCatching { wm?.removeView(it) } }
+        root?.let { runCatching { wm?.removeView(it) }.onFailure { AppLog.swallowed("VirtualScreen", it) } }
         root = null; image = null; status = null
         super.onDestroy()
     }

@@ -1,5 +1,8 @@
 package com.xlm.aperiolite.voice
 
+import com.xlm.aperiolite.core.AppExecutors
+import com.xlm.aperiolite.core.AppLog
+
 import android.Manifest
 import android.content.Context
 import android.content.pm.PackageManager
@@ -37,7 +40,7 @@ object VoiceprintEnroll {
         }
         // 待命先让麦（底部窗听一句同款 pause/resume）
         WakeService.pauseStandby()
-        Thread {
+        val launched = AppExecutors.launch("voiceprint-enroll") {
             var ok = false
             var msg = "录音没起来，再试一次"
             var rec: AudioRecord? = null
@@ -107,12 +110,19 @@ object VoiceprintEnroll {
             } catch (_: Exception) {
                 msg = "录音出错，再试一次"
             } finally {
-                runCatching { rec?.stop() }
-                runCatching { rec?.release() }
+                runCatching { rec?.stop() }.onFailure { AppLog.swallowed("VoiceprintEnroll", it) }
+                runCatching { rec?.release() }.onFailure { AppLog.swallowed("VoiceprintEnroll", it) }
                 busy.set(false)
                 WakeService.resumeStandby()
             }
             main.post { done(ok, msg) }
-        }.apply { isDaemon = true; start() }
+        }
+        if (!launched) {
+            // 共享池满被拒：标志与待命必须放回去，
+            // 不许卡在「正在录」且待命不恢复
+            busy.set(false)
+            WakeService.resumeStandby()
+            done(false, "现在忙，声纹没录上，稍后再试")
+        }
     }
 }

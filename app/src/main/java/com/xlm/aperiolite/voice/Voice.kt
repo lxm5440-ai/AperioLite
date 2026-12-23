@@ -21,6 +21,13 @@ import com.xlm.aperiolite.data.CustomVoiceProfile
 import java.util.Locale
 import java.util.concurrent.atomic.AtomicInteger
 
+// 常量正则只编译一次：原先每次调用都重新编译，费电费时；表达式原文未动。
+private val cachedRegexVoice1 by lazy { Regex("\\[生成(图片|视频)：[^\\]]+\\]") }
+private val cachedRegexVoice2 by lazy { Regex("\\[([^\\]]+)\\]\\([^)]*\\)") }
+private val cachedRegexVoice3 by lazy { Regex("https?://\\S+") }
+private val cachedRegexVoice4 by lazy { Regex("[*#`~]") }
+private val cachedRegexVoice5 by lazy { Regex("\\s+") }
+
 /**
  * 语音关键失败的低频结构化日志节流：同一事件+错误码+引擎
  * 1 分钟最多记一条，识别连环报错时不刷爆日志。只记事件名/
@@ -218,7 +225,7 @@ class SentenceSpeaker(ctx: Context) {
         val discard = synchronized(stateLock) {
             if (closed) true else { tts = engine; false }
         }
-        if (discard) runCatching { engine.shutdown() }
+        if (discard) runCatching { engine.shutdown() }.onFailure { AppLog.swallowed("Voice", it) }
     }
 
     private fun onTtsInit(status: Int) {
@@ -329,7 +336,7 @@ class SentenceSpeaker(ctx: Context) {
         voiceFailureLog("tts_init_failed", code, null,
             "reason=" + reason + " retry=" + retryNo +
                 " final=" + willFail)
-        engineToClose?.let { runCatching { it.shutdown() } }
+        engineToClose?.let { runCatching { it.shutdown() }.onFailure { AppLog.swallowed("Voice", it) } }
         if (willRetry) {
             mainHandler.postDelayed({ ensureTts() }, 1000L)
         } else if (willFail) {
@@ -470,7 +477,7 @@ class SentenceSpeaker(ctx: Context) {
                 if (match != null) engine.voice = match
                 else engine.setLanguage(Locale.CHINA)
             }
-        }
+        }.onFailure { AppLog.swallowed("Voice", it) }
     }
 
     private fun currentVolume(): Float = runCatching {
@@ -695,11 +702,11 @@ class SentenceSpeaker(ctx: Context) {
     /** 念之前洗一遍：链接念成「链接」，标记符号不念，多余空白压掉。 */
     private fun cleanForSpeech(s: String): String = s
         // 生成结果的相册 URI 标记不念出来
-        .replace(Regex("\\[生成(图片|视频)：[^\\]]+\\]"), "")
-        .replace(Regex("\\[([^\\]]+)\\]\\([^)]*\\)"), "$1")
-        .replace(Regex("https?://\\S+"), "链接")
-        .replace(Regex("[*#`~]"), "")
-        .replace(Regex("\\s+"), " ")
+        .replace(cachedRegexVoice1, "")
+        .replace(cachedRegexVoice2, "$1")
+        .replace(cachedRegexVoice3, "链接")
+        .replace(cachedRegexVoice4, "")
+        .replace(cachedRegexVoice5, " ")
         .trim()
 
     fun feed(chunk: String) {
@@ -747,11 +754,11 @@ class SentenceSpeaker(ctx: Context) {
             v
         }
         wds.forEach { mainHandler.removeCallbacks(it) }
-        try { onlinePlayer?.stop() } catch (_: Exception) { }
-        try { onlinePlayer?.release() } catch (_: Exception) { }
+        try { onlinePlayer?.stop() } catch (e: Exception) { AppLog.swallowed("Voice", e) }
+        try { onlinePlayer?.release() } catch (e: Exception) { AppLog.swallowed("Voice", e) }
         onlinePlayer = null
         onlineLatch?.countDown()
-        try { tts?.stop() } catch (_: Exception) { }
+        try { tts?.stop() } catch (e: Exception) { AppLog.swallowed("Voice", e) }
     }
 
     fun shutdown() {
@@ -775,10 +782,10 @@ class SentenceSpeaker(ctx: Context) {
         // 销毁注销打断注册表，不留已关播报器被打断判定停播
         CallBargeIn.unregisterSpeaker(this)
         stop()
-        runCatching { onlineExec.shutdownNow() }
+        runCatching { onlineExec.shutdownNow() }.onFailure { AppLog.swallowed("Voice", it) }
         engine?.let {
-            runCatching { it.stop() }
-            runCatching { it.shutdown() }
+            runCatching { it.stop() }.onFailure { AppLog.swallowed("Voice", it) }
+            runCatching { it.shutdown() }.onFailure { AppLog.swallowed("Voice", it) }
         }
     }
 
@@ -1029,7 +1036,7 @@ object VoiceInput {
             prefs(ctx).edit().putString("failed_pkg", pkg)
                 .putLong("failed_at", System.currentTimeMillis())
                 .apply()
-        } catch (_: Exception) { }
+        } catch (e: Exception) { AppLog.swallowed("Voice", e) }
     }
 
     /** 识别成功清失败账：enginePkg 传自己实例的
@@ -1044,7 +1051,7 @@ object VoiceInput {
                 p.edit().remove("failed_pkg")
                     .remove("failed_at").apply()
             }
-        } catch (_: Exception) { }
+        } catch (e: Exception) { AppLog.swallowed("Voice", e) }
     }
 }
 
@@ -1235,7 +1242,7 @@ class InAppRecognizer(
         val now = System.currentTimeMillis()
         if (now - lastSoundAt < 1000L) return
         lastSoundAt = now
-        runCatching { onSound() }
+        runCatching { onSound() }.onFailure { AppLog.swallowed("Voice", it) }
     }
 
     /** 说完了：停听并把最终结果交回来（走 onFinal/onError）。 */
@@ -1243,7 +1250,7 @@ class InAppRecognizer(
         if (!listening) return
         val myGen = gen
         val roundEngine = recognizerEngine
-        try { recognizer?.stopListening() } catch (_: Exception) { }
+        try { recognizer?.stopListening() } catch (e: Exception) { AppLog.swallowed("Voice", e) }
         // 个别机型停听后不回结果：超时用临时文字收尾，不卡在听状态。
         // 成员 Runnable 排队，重复 finish 先摘旧的只留一个；
         // 出结果/报错/取消/销毁都会摘掉它，不留闭包持有
@@ -1256,7 +1263,7 @@ class InAppRecognizer(
                 listening = false
                 voiceFailureLog("asr_finish_timeout", null,
                     roundEngine)
-                runCatching { recognizer?.cancel() }
+                runCatching { recognizer?.cancel() }.onFailure { AppLog.swallowed("Voice", it) }
                 if (lastPartial.isNotEmpty()) onFinal(lastPartial)
                 else onError("没听清，再说一次")
             }
@@ -1270,7 +1277,7 @@ class InAppRecognizer(
         cancelFinishTimeout()
         gen++
         listening = false
-        try { recognizer?.cancel() } catch (_: Exception) { }
+        try { recognizer?.cancel() } catch (e: Exception) { AppLog.swallowed("Voice", e) }
     }
 
     fun destroy() {
@@ -1281,7 +1288,7 @@ class InAppRecognizer(
     }
 
     private fun destroyRecognizer() {
-        try { recognizer?.destroy() } catch (_: Exception) { }
+        try { recognizer?.destroy() } catch (e: Exception) { AppLog.swallowed("Voice", e) }
         recognizer = null
         recognizerEngine = null
     }

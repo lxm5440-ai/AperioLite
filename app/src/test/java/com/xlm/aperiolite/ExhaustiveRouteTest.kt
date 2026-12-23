@@ -137,7 +137,7 @@ class ExhaustiveRouteTest {
         // 时效边界：正好到上限仍承接，超了不强绑（已有超限例）
         val edge = FollowUpReply.plan("？", prev(),
             1_000L + FollowUpReply.STALE_AFTER_MS)
-        assertTrue(edge is FollowUpReply.Plan.AnswerHere)
+        assertTrue(edge is FollowUpReply.Plan.HintForModel)
     }
 
     // ---- 「？？接入app / 为什么没填进去 / 换个办法」 ----

@@ -1,5 +1,7 @@
 package com.xlm.aperiolite.voice
 
+import com.xlm.aperiolite.core.AppExecutors
+
 import android.Manifest
 import android.content.Context
 import android.content.pm.PackageManager
@@ -58,6 +60,10 @@ internal class BargeInSessionGate {
  * 播报被麦克风录回去，识别会把自己的话当用户指令。AEC 通路
  * 先把扬声器回声消掉，判定再要求持续约 260ms 像人声且明显
  * 高过自适应底噪，单声咳嗽/敲击/残余回声不误打断。
+ * 首字即停（2026-12-23 体验攒批）：强人声走快速通道
+ * （起音后约 140ms 停播），普通人声约 340ms，不再等
+ * 旧的 350+260ms；无回声消除的 MIC 兜底通路不走快速
+ * 通道、门限照旧严，防把自己的播报当打断。
  *
  * 只在播报中录音（聆听阶段识别器占麦，不抢）；没权限/通路
  * 起不来就静默关掉打断，通话退回原来的半双工，不拖垮通话。
@@ -75,6 +81,43 @@ internal object BargeInBackoff {
             d = minOf(d * 2, 5_000L)
         }
         return d
+    }
+}
+
+/**
+ * 打断判定（纯逻辑可单测）：20ms 一帧喂进来，返回 true 即停播。
+ * 两档：强人声（概率高且明显高过门限、且有回声消除通路）
+ * 连续 3 帧就停，起音保护只留 80ms；普通人声连续 8 帧
+ * （160ms），起音保护 180ms。咳嗽/敲击的单帧尖峰两档都
+ * 撑不满；MIC 兜底无回声消除，强档禁用、概率门限更高。
+ */
+internal class BargeInDetector(private val echoCancelled: Boolean) {
+    private var strongFrames = 0
+    private var speechFrames = 0
+
+    /** [sinceSpeakMs] 本段播报已持续多久；[p] 人声概率。 */
+    fun feed(sinceSpeakMs: Long, p: Double, rms: Double,
+             threshold: Double): Boolean {
+        // 起音保护期内不计数：扬声器起音/AEC 收敛的回声
+        // 不能先攒满帧数、保护一过立刻误停
+        val strong = echoCancelled && p >= 0.80 &&
+            rms > threshold * 2.2
+        strongFrames = if (strong &&
+            sinceSpeakMs >= STRONG_GRACE_MS)
+            strongFrames + 1 else 0
+        if (strongFrames >= STRONG_FRAMES) return true
+        val needP = if (echoCancelled) 0.50 else 0.65
+        speechFrames = if (p >= needP &&
+            rms > threshold * 1.15 &&
+            sinceSpeakMs >= GRACE_MS) speechFrames + 1 else 0
+        return speechFrames >= SPEECH_FRAMES
+    }
+
+    companion object {
+        const val STRONG_GRACE_MS = 80L
+        const val STRONG_FRAMES = 3
+        const val GRACE_MS = 180L
+        const val SPEECH_FRAMES = 8
     }
 }
 
@@ -144,11 +187,9 @@ object CallBargeIn {
             val gen = gate.tryStart() ?: return
             disabledReason = ""
             applyCallAudioMode(app)
-            thread = Thread { monitorLoop(app, gen) }.apply {
-                isDaemon = true
-                name = "ap2-call-barge-in"
-                start()
-            }
+            thread = AppExecutors.newDaemonThread(
+                "ap2-call-barge-in") { monitorLoop(app, gen) }
+                .apply { start() }
         }
     }
 
@@ -158,7 +199,7 @@ object CallBargeIn {
             // 先作废代次：旧线程被 interrupt 唤醒后对不上号，
             // 不会误清随后新一轮的 running
             gate.stop()
-            runCatching { record?.stop() }
+            runCatching { record?.stop() }.onFailure { AppLog.swallowed("CallBargeIn", it) }
             thread?.interrupt()
             thread = null
             restoreAudioMode(ctx.applicationContext)
@@ -228,7 +269,9 @@ object CallBargeIn {
             // 只在播报中占麦：聆听阶段让给识别器，思考阶段没必要录
             val sp = speaker
             if (sp == null || !sp.isSpeaking()) {
-                if (sleepInterrupted(120L)) {
+                // 40ms 一查：播报一开始就尽快占麦监听，
+                // 不让首字打断先等一轮轮询（旧 120ms）
+                if (sleepInterrupted(40L)) {
                     onInterrupted(ctx, gen); return
                 }
                 continue
@@ -286,7 +329,7 @@ object CallBargeIn {
                         AudioFormat.ENCODING_PCM_16BIT,
                         maxOf(minBuf, 6400)).also {
                         if (it.state != AudioRecord.STATE_INITIALIZED)
-                            runCatching { it.release() }
+                            runCatching { it.release() }.onFailure { AppLog.swallowed("CallBargeIn", it) }
                     }.takeIf {
                         it.state == AudioRecord.STATE_INITIALIZED
                     }?.also { usedCommSource =
@@ -299,7 +342,7 @@ object CallBargeIn {
             }
         // 创建期间通话可能已停/已换新一轮：别占麦、别覆盖新轮 record
         if (!gate.isCurrent(gen)) {
-            runCatching { rec.release() }
+            runCatching { rec.release() }.onFailure { AppLog.swallowed("CallBargeIn", it) }
             return ListenOutcome.EXIT
         }
         record = rec
@@ -330,10 +373,10 @@ object CallBargeIn {
             }
             val buf = ShortArray(320) // 20ms 一帧
             var noiseFloor = 140.0
-            var speechFrames = 0
-            // 播报刚开始的 350ms 不判：扬声器起音/AEC 收敛期最容易
-            // 把自己的声音当用户打断
-            val graceUntil = System.currentTimeMillis() + 350L
+            // 首字即停判定在 BargeInDetector（强/普通两档）；
+            // MIC 兜底通路无回声消除，不走强档
+            val detector = BargeInDetector(usedCommSource)
+            val speakStartAt = System.currentTimeMillis()
             while (gate.isCurrent(gen) && speaker?.isSpeaking() == true) {
                 val n = rec.read(buf, 0, buf.size)
                 if (n <= 0) {
@@ -354,15 +397,10 @@ object CallBargeIn {
                         noiseFloor * 0.995 + rms * 0.005
                     else -> noiseFloor * 0.999 + rms * 0.001
                 }.coerceIn(50.0, 600.0)
-                if (System.currentTimeMillis() < graceUntil) continue
                 val p = WakeVad.speechProbability(frame, threshold)
-                // MIC 兜底通路没有回声消除，门限再抬一截防自打断
-                val needP = if (usedCommSource) 0.50 else 0.65
-                speechFrames = if (p >= needP &&
-                    rms > threshold * 1.15) speechFrames + 1 else 0
-                // 持续约 260ms 像人声才算打断：咳嗽/敲击/回声尖峰
-                // 撑不满，正常开口说话第一句就够
-                if (speechFrames >= 13) {
+                if (detector.feed(
+                        System.currentTimeMillis() - speakStartAt,
+                        p, rms, threshold)) {
                     val now = System.currentTimeMillis()
                     if (now - lastBargeAt > 1500L) {
                         lastBargeAt = now
@@ -384,9 +422,9 @@ object CallBargeIn {
             logFailure("listen_failed", e)
             return ListenOutcome.FAILURE
         } finally {
-            effects.forEach { runCatching { it.release() } }
-            runCatching { rec.stop() }
-            runCatching { rec.release() }
+            effects.forEach { runCatching { it.release() }.onFailure { AppLog.swallowed("CallBargeIn", it) } }
+            runCatching { rec.stop() }.onFailure { AppLog.swallowed("CallBargeIn", it) }
+            runCatching { rec.release() }.onFailure { AppLog.swallowed("CallBargeIn", it) }
             if (record === rec) record = null
         }
     }

@@ -14,6 +14,15 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 
+// 常量正则只编译一次：原先每次调用都重新编译，费电费时；表达式原文未动。
+private val cachedRegexStepProgress1 by lazy { Regex("^（\\d+/\\d+）") }
+private val cachedRegexStepProgress2 by lazy { Regex("(?:准备调用|决定调用|选中) (\\d+) 个工具") }
+private val cachedRegexStepProgress3 by lazy { Regex("[（(](\\d+)/(\\d+)[）)]") }
+private val cachedRegexStepProgress4 by lazy { Regex("工具跑完：成功 (\\d+) 件，失败 (\\d+) 件") }
+private val cachedRegexStepProgress5 by lazy { Regex("失败\\s*(\\d+)\\s*件") }
+private val cachedRegexStepProgress6 by lazy {
+    Regex("[（(][A-Za-z][A-Za-z0-9_]*[）)]") }
+
 /**
  * 详细步骤进度推导（纯逻辑，无 Android 依赖，可单测）。
  *
@@ -49,7 +58,7 @@ object StepProgress {
         listOf("工具", "直达调用", "调用「", "执行")
             .any { it in what } ||
             // 队列里每个工具开始步：（i/n）动作（英文名），参数：…
-            Regex("^（\\d+/\\d+）").containsMatchIn(what) ->
+            cachedRegexStepProgress1.containsMatchIn(what) ->
             "执行工具"
         listOf("收到你的话", "重试上一条", "收到补充",
             "你确认了").any { it in what } -> "收到任务"
@@ -87,9 +96,9 @@ object StepProgress {
     fun toolProgress(steps: List<Pair<Long, String>>): Pair<Int, Int> {
         var total = 0
         var done = 0
-        val totalRe = Regex("(?:准备调用|决定调用|选中) (\\d+) 个工具")
-        val fracRe = Regex("[（(](\\d+)/(\\d+)[）)]")
-        val finishRe = Regex("工具跑完：成功 (\\d+) 件，失败 (\\d+) 件")
+        val totalRe = cachedRegexStepProgress2
+        val fracRe = cachedRegexStepProgress3
+        val finishRe = cachedRegexStepProgress4
         for ((_, what) in steps) {
             totalRe.find(what)?.let {
                 total = maxOf(total, it.groupValues[1].toInt())
@@ -118,7 +127,7 @@ object StepProgress {
      */
     fun iconOf(what: String, isCurrent: Boolean): String {
         if (isCurrent) return "●"
-        val failCount = Regex("失败\\s*(\\d+)\\s*件")
+        val failCount = cachedRegexStepProgress5
             .find(what)?.groupValues?.get(1)?.toIntOrNull()
         if (failCount != null)
             return if (failCount > 0) "✕" else "✓"
@@ -145,6 +154,30 @@ object StepProgress {
         return (end - steps[i].first).coerceAtLeast(0L)
     }
 
+    /**
+     * 当前步一行版（2026-12-23 体验攒批）：运行时只报
+     * 「（i/n）动作」或阶段动作，不带英文名/参数全文——
+     * 那些在展开的全过程里。封顶 48 字，单行不刷屏。
+     */
+    fun conciseCurrent(what: String): String {
+        var t = what.substringBefore("，参数：")
+            .substringBefore("，参数:")
+        // 去掉动作后的（english_name）标注，中文动作够了
+        t = t.replace(cachedRegexStepProgress6, "")
+        t = t.trim().trimEnd('…', '。', '，')
+        return if (t.length <= 48) t else t.take(47) + "…"
+    }
+
+    /**
+     * 卡住提示：同一步等太久才出现，只给一个关键选择
+     * （继续等 / 点停止换办法），不连环问、不编进度。
+     * 没到门限返回空，界面不显示。
+     */
+    fun stuckHint(stepElapsedMs: Long): String =
+        if (stepElapsedMs >= 25_000L)
+            "这步有点久：继续等，或点停止换个办法"
+        else ""
+
     /** 摘要行：运行时报第几步+阶段，完成报共几步。 */
     fun summary(steps: List<Pair<Long, String>>, live: Boolean,
         elapsedText: String): String {
@@ -161,9 +194,9 @@ object StepProgress {
 }
 
 /**
- * 步骤进度块（气泡底部）：运行时自动展开，不用点；
- * 摘要报第几步+阶段+已用时，当前步卡片报正在干什么、
- * 这步等了多久、下一步干什么，工具队列带 i/n 进度条；
+ * 步骤进度块（气泡底部）：运行时只留摘要+当前步一行，
+ * 全过程默认收起、点摘要才展开（界面克制，不整屏过程）；
+ * 工具队列带 i/n 进度条，这步等太久才给一个关键选择；
  * 展开列表每步带图标（当前●/成功✓/失败✕/未执行已停止■）
  * 和单步耗时。完成后默认收起，
  * 点摘要仍可展开看全过程。计时只在本块内重组，
@@ -178,8 +211,10 @@ internal fun StepProgressBlock(steps: List<Pair<Long, String>>,
         return
     }
     val firstAt = steps.first().first
+    // 运行时也不自动展开全列表：摘要+当前步一行够了，
+    // 想看全过程点摘要（低频信息收深处）
     var expanded by androidx.compose.runtime.remember(firstAt, live) {
-        androidx.compose.runtime.mutableStateOf(live) }
+        androidx.compose.runtime.mutableStateOf(false) }
     var now by androidx.compose.runtime.remember(firstAt) {
         androidx.compose.runtime.mutableStateOf(System.currentTimeMillis()) }
     if (live) androidx.compose.runtime.LaunchedEffect(firstAt) {
@@ -240,20 +275,24 @@ internal fun StepProgressBlock(steps: List<Pair<Long, String>>,
                     androidx.compose.foundation.layout.Arrangement
                         .spacedBy(4.dp)
             ) {
+                // 简洁进展：一行动作 + 这步用时；卡太久才
+                // 多一句关键选择，平时不报下一步套话
+                val stepMs = StepProgress.stepDurationMs(
+                    steps, steps.lastIndex, now, true)
                 androidx.compose.material3.Text(
-                    "正在：" + current,
+                    StepProgress.conciseCurrent(current) +
+                        " · " + formatTraceDuration(stepMs),
                     color = Ink, fontSize = 13.sp,
-                    lineHeight = 18.sp,
+                    lineHeight = 18.sp, maxLines = 1,
+                    overflow = androidx.compose.ui.text.style
+                        .TextOverflow.Ellipsis,
                     fontWeight =
                         androidx.compose.ui.text.font.FontWeight.Bold)
-                androidx.compose.material3.Text(
-                    "这步已 " + formatTraceDuration(
-                        StepProgress.stepDurationMs(
-                            steps, steps.lastIndex, now, true)) +
-                        " · " + StepProgress.nextHint(
-                            current, toolDone, toolTotal),
-                    color = SubInk, fontSize = 12.sp,
-                    lineHeight = 16.sp)
+                val stuck = StepProgress.stuckHint(stepMs)
+                if (stuck.isNotEmpty()) androidx.compose
+                    .material3.Text(stuck,
+                        color = SubInk, fontSize = 12.sp,
+                        lineHeight = 16.sp)
                 if (toolTotal > 1) {
                     androidx.compose.material3.Text(
                         "工具进度 " + toolDone + "/" + toolTotal,

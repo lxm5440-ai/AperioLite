@@ -1,5 +1,7 @@
 package com.xlm.aperiolite.voice
 
+import com.xlm.aperiolite.core.SessionScope
+
 /**
  * 自回声过滤（学 voiceloop 的 word-level echo filter，适配中文）：
  * 判断打断/新一轮听到的到底是用户的新话，还是自己刚念出去的
@@ -129,18 +131,20 @@ object EchoFilter {
         if (a.isEmpty() || b.isEmpty()) return ""
         var bestLen = 0
         var bestEnd = 0 // a 中结束位置（不含）
+        // 两行轮换复用：识别过程频繁调用，不再每行新分配数组；
+        // 复用行必须把不匹配格清零，否则残留旧值会误报长子串
         var prev = IntArray(b.length + 1)
+        var cur = IntArray(b.length + 1)
         for (i in 1..a.length) {
-            val cur = IntArray(b.length + 1)
             for (j in 1..b.length) {
                 if (a[i - 1] == b[j - 1]) {
                     cur[j] = prev[j - 1] + 1
                     if (cur[j] > bestLen) {
                         bestLen = cur[j]; bestEnd = i
                     }
-                }
+                } else cur[j] = 0
             }
-            prev = cur
+            val swap = prev; prev = cur; cur = swap
         }
         return if (bestLen == 0) ""
         else a.substring(bestEnd - bestLen, bestEnd)
@@ -148,14 +152,15 @@ object EchoFilter {
 
     /** 最长公共子序列长度（错字连篇的回声兜底判定）。 */
     internal fun lcsLength(a: String, b: String): Int {
+        // 同上两行轮换；每格都被赋值覆盖，无需清零
         var prev = IntArray(b.length + 1)
+        var cur = IntArray(b.length + 1)
         for (i in 1..a.length) {
-            val cur = IntArray(b.length + 1)
             for (j in 1..b.length) {
                 cur[j] = if (a[i - 1] == b[j - 1]) prev[j - 1] + 1
                 else maxOf(prev[j], cur[j - 1])
             }
-            prev = cur
+            val swap = prev; prev = cur; cur = swap
         }
         return prev[b.length]
     }
@@ -188,6 +193,12 @@ object EchoFilter {
  * 唤醒窗识别都拿它过滤，不串话。只记文本和时刻，不落盘。
  */
 object SpokenTape {
+    init {
+        // 切会话清场：上一对话念过的话不进下一对话的
+        // 回声参考/重念（见 SessionScope）
+        SessionScope.register("SpokenTape") { clear() }
+    }
+
     private data class Entry(
         val text: String,
         val startedAt: Long,

@@ -1,0 +1,55 @@
+{
+ "counts": {
+  "emptyCatch": 0,
+  "silentCatch": 237,
+  "discardedRunCatching": 1,
+  "directToolRun": 0,
+  "bareThread": 3,
+  "litePrefsOutsideStore": 26
+ },
+ "giants": {
+  "data/Store.kt": 3713,
+  "tools/Tools.kt": 2628,
+  "ui/FloatingDot.kt": 3803,
+  "ui/MainActivity.kt": 19636
+ },
+ "lock": {
+  "compileSdk": 35,
+  "minSdk": 28,
+  "targetSdk": 34,
+  "plugins": {
+   "com.android.application": "8.7.2",
+   "org.jetbrains.kotlin.android": "2.1.21",
+   "org.jetbrains.kotlin.plugin.compose": "2.1.21",
+   "io.github.takahirom.roborazzi": "1.59.0"
+  },
+  "dependencies": {
+   "androidx.compose:compose-bom": "2025.02.00",
+   "androidx.activity:activity-compose": "1.10.1",
+   "androidx.core:core-ktx": "1.15.0",
+   "androidx.compose.material3:material3": "(bom)",
+   "androidx.compose.ui:ui": "(bom)",
+   "com.squareup.okhttp3:okhttp": "4.12.0",
+   "org.jetbrains.kotlinx:kotlinx-coroutines-android": "1.7.3",
+   "net.ladenthin:llama-android": "6.0.0",
+   "androidx.browser:browser": "1.8.0",
+   "com.google.zxing:core": "3.5.3",
+   "com.journeyapps:zxing-android-embedded": "4.3.0",
+   "dev.rikka.shizuku:api": "13.1.5",
+   "dev.rikka.shizuku:provider": "13.1.5",
+   "com.google.mlkit:text-recognition-chinese": "16.0.1",
+   "com.google.ai.edge.litert:litert": "1.4.0",
+   "androidx.work:work-runtime-ktx": "2.10.0",
+   "com.github.k2-fsa.sherpa-onnx:sherpa-onnx": "v2.0.4",
+   "junit:junit": "4.13.2",
+   "org.json:json": "20240303",
+   "org.robolectric:robolectric": "4.14.1",
+   "io.github.takahirom.roborazzi:roborazzi": "1.59.0",
+   "io.github.takahirom.roborazzi:roborazzi-compose": "1.59.0",
+   "androidx.compose.ui:ui-test-junit4": "(bom)"
+  },
+  "ciGradle": "8.9",
+  "ciJava": "17"
+ },
+ "minReplayItems": 30
+}

@@ -17,7 +17,10 @@
 ## 使用
 
 1. 电脑装 Python 3.8+（直达 https://www.python.org/downloads/ ，勾选 Add to PATH）
-2. 双击 `启动电脑端.bat`（自动检查 Python 和必需库，缺了给中文安装命令）
+2. 双击 `启动电脑端.bat`（自动检查 Python 和必需库，缺了给中文安装命令）。
+   更新电脑端要整包替换：ap2_pc.py 与 ap2_protocol.py、ap2_handlers.py、
+   ap2_transport.py、protocol.json 必须同目录，只拷单个 ap2_pc.py 起不来
+   （会明说缺哪个文件，不拿旧表凑合）
 3. 首次配对二选一：
    - 在 AP2 设备空间→连接电脑端→云端远程，复制配对信息，粘贴到电脑端
    - 或电脑端生成 `配对二维码.png`，用 AP2 扫码
@@ -61,6 +64,13 @@
 更新核心（兜底）：`python ap2_pc.py --clash update-core`，只认官方发布并校验。
 
 ## 能力表（kind 协议，手机端按此加按钮）
+
+跨端协议唯一真源是同目录 `protocol.json`：75 种 kind、text 参数形状、
+确认要求、协议常量/上限都在那里改。电脑端运行时读它
+（ap2_protocol.py），手机端 PcProtocol.kt 由
+tools/gen_pc_protocol.py 从它生成，CI 跑 tools/check_pc_protocol.py
+校验两端 kind/参数/确认一致。下表是给人看的说明，与 protocol.json
+冲突时以 protocol.json 为准（CI 会抓文档漏 kind）。
 
 `execute(kind, text, confirmed)`，三条路线（云端队列/局域网/打洞）共用同一套。
 标 **确认** 的 kind，手机端必须先弹确认、带 `confirmed=true` 才执行，电脑端未确认直接拒绝。
@@ -177,7 +187,7 @@ Linux/macOS 按本机工具实际探测声明，capabilities 里没有的手机�
       reveal 在资源管理器里选中文件
 - [ ] download/file-put 同名文件第二次自动改名，旧文件还在
 
-自测（不联网）：`python3 -m unittest test_execute test_lan_auth test_clash_pc`，
-90 项（execute 54 + 局域网签名 19 + Clash 17），75 种 kind 全部有测试提及，危险分支
+自测（不联网）：`python3 -m unittest test_execute test_lan_auth test_clash_pc test_protocol`，
+95 项（execute 54 + 局域网签名 19 + Clash 17 + 协议契约 5），75 种 kind 全部有测试提及，危险分支
 只测未确认被拒或 mock，文件操作在临时目录里跑；Windows 分支用 mock
 验解析逻辑，真机仍按上面清单验收。

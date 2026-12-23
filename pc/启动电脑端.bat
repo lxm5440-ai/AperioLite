@@ -39,6 +39,15 @@ rem ---- 可选库：缺了只提示，不拦启动 ----
 %PY% -c "import PIL" 2>nul || echo 提示：没装 Pillow，电脑截屏用不了。想用就运行 %PY% -m pip install Pillow
 %PY% -c "import qrcode" 2>nul || echo 提示：没装 qrcode，首次配对生成不了二维码（粘贴配对信息一样能配）。想用就运行 %PY% -m pip install qrcode
 
+rem ---- 整包文件预检：协议与拆分模块缺一不可，只拷单个 ap2_pc.py 起不来 ----
+for %%F in (protocol.json ap2_protocol.py ap2_handlers.py ap2_transport.py) do (
+  if not exist %%F (
+    echo 缺文件 %%F：电脑端要整包更新，ap2_pc.py 和 protocol.json、ap2_protocol.py、ap2_handlers.py、ap2_transport.py 必须同目录。
+    pause
+    exit /b 1
+  )
+)
+
 %PY% ap2_pc.py
 echo.
 echo 电脑端已停止。出错信息看同目录 ap2_pc.log

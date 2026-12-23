@@ -1,5 +1,7 @@
 package com.xlm.aperiolite.voice
 
+import com.xlm.aperiolite.core.AppLog
+
 import android.app.Notification
 import android.app.NotificationChannel
 import android.app.NotificationManager
@@ -40,7 +42,8 @@ import com.xlm.aperiolite.core.InternalIntent
 import com.xlm.aperiolite.core.PermissionGuard
 import com.xlm.aperiolite.data.Store
 import com.xlm.aperiolite.ui.FloatingDotService
-import com.xlm.aperiolite.ui.MainActivity
+// 主界面引用走 core.UiBridge 契约，不 import 界面类
+import com.xlm.aperiolite.core.UiBridge
 
 /**
  * 唤醒「小欧小欧」。
@@ -123,7 +126,7 @@ class WakeService : Service() {
             inst.main.post {
                 inst.standbySuppressUntil =
                     System.currentTimeMillis() + 15000L
-                if (!inst.checking.get()) runCatching { inst.record?.stop() }
+                if (!inst.checking.get()) runCatching { inst.record?.stop() }.onFailure { AppLog.swallowed("WakeService", it) }
             }
         }
 
@@ -136,7 +139,7 @@ class WakeService : Service() {
             val inst = instance ?: return
             inst.main.post {
                 if (inst.checking.get()) inst.finishCheck()
-                runCatching { inst.record?.stop() }
+                runCatching { inst.record?.stop() }.onFailure { AppLog.swallowed("WakeService", it) }
                 inst.updateStandbyNotice("通话一直听，唤醒先让开")
             }
         }
@@ -190,7 +193,7 @@ class WakeService : Service() {
             runCatching {
                 app.startForegroundService(
                     Intent(app, WakeService::class.java))
-            }
+            }.onFailure { AppLog.swallowed("WakeService", it) }
         }
 
         /** 用户关窗/点暂停时掐掉这一轮确认识别，
@@ -333,11 +336,11 @@ class WakeService : Service() {
             checkGen++; recognizerRoundGen++; standbyGen++
             wakeLog("pause")
             wokeThisCheck = false
-            runCatching { record?.stop() }
+            runCatching { record?.stop() }.onFailure { AppLog.swallowed("WakeService", it) }
             destroyRecognizer()
             unmuteEarcon()
             main.removeCallbacks(standbyWatchdog)
-            runCatching { stopForeground(STOP_FOREGROUND_REMOVE) }
+            runCatching { stopForeground(STOP_FOREGROUND_REMOVE) }.onFailure { AppLog.swallowed("WakeService", it) }
             foregroundStarted = false
             stopSelf()
             return START_NOT_STICKY
@@ -425,7 +428,7 @@ class WakeService : Service() {
      *  不用进应用就能关（麦克风指示点吓人时一键停）。 */
     private fun buildStandbyNotice(text: String): Notification {
         val open = PendingIntent.getActivity(this, 0,
-            Intent(this, MainActivity::class.java),
+            UiBridge.mainIntent(this),
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)
         val pause = PendingIntent.getService(this, 73,
             Intent(this, WakeService::class.java).setAction(ACTION_PAUSE),
@@ -492,7 +495,7 @@ class WakeService : Service() {
             standbyHeldForCall = false
             standbyHeldAt = 0L
         }
-        runCatching { record?.stop() }
+        runCatching { record?.stop() }.onFailure { AppLog.swallowed("WakeService", it) }
         destroyRecognizer()
         unmuteEarcon()
         // 重置连离线引擎一起清：失败冷却清掉立刻重试，
@@ -537,7 +540,7 @@ class WakeService : Service() {
                 standbyRestartPending = true
                 standbyRetryScheduled = false
                 suppressScheduledFor = 0L
-                runCatching { record?.stop() }
+                runCatching { record?.stop() }.onFailure { AppLog.swallowed("WakeService", it) }
                 wakeLog("standby_rebuild",
                     "threadAlive=${thread?.isAlive == true}", warn = true)
                 updateStandbyNotice("待命中断，正在重建")
@@ -581,7 +584,7 @@ class WakeService : Service() {
             runCatching {
                 getSystemService(NotificationManager::class.java)
                     ?.notify(NOTIFICATION_ID, notice)
-            }
+            }.onFailure { AppLog.swallowed("WakeService", it) }
             return true
         }
         return false
@@ -598,7 +601,7 @@ class WakeService : Service() {
                 description = "喊「小欧小欧」后弹出 Aperio"
             })
             val open = PendingIntent.getActivity(this, 74,
-                Intent(this, MainActivity::class.java)
+                UiBridge.mainIntent(this)
                     .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or
                         Intent.FLAG_ACTIVITY_CLEAR_TOP or
                         Intent.FLAG_ACTIVITY_SINGLE_TOP),
@@ -612,7 +615,7 @@ class WakeService : Service() {
                 .setAutoCancel(true)
                 .build()
             nm.notify(RECOVERY_NOTIFICATION_ID, notice)
-        }
+        }.onFailure { AppLog.swallowed("WakeService", it) }
     }
 
     // 确认识别开始前的音频状态：只恢复自己这一轮改掉的，
@@ -626,7 +629,7 @@ class WakeService : Service() {
             audioModeBeforeCheck = am.mode
             @Suppress("DEPRECATION")
             scoBeforeCheck = am.isBluetoothScoOn
-        }
+        }.onFailure { AppLog.swallowed("WakeService", it) }
     }
 
     /** 待命不抢音频：平时什么都不动；只有自己确认识别这一轮
@@ -648,7 +651,7 @@ class WakeService : Service() {
                 am.stopBluetoothSco()
                 am.isBluetoothScoOn = false
             }
-        }
+        }.onFailure { AppLog.swallowed("WakeService", it) }
     }
 
     // 识别提示音静音：实现抽到 WakeEarconMuteManager
@@ -670,9 +673,9 @@ class WakeService : Service() {
             return
         }
         recognizer = null; recognizerEngine = null
-        runCatching { sr.setRecognitionListener(null) }
-        if (cancelFirst) runCatching { sr.cancel() }
-        runCatching { sr.destroy() }
+        runCatching { sr.setRecognitionListener(null) }.onFailure { AppLog.swallowed("WakeService", it) }
+        if (cancelFirst) runCatching { sr.cancel() }.onFailure { AppLog.swallowed("WakeService", it) }
+        runCatching { sr.destroy() }.onFailure { AppLog.swallowed("WakeService", it) }
     }
 
     /** 识别器预建（主线程）：每轮确认完销毁，待命期间先建好下一个，
@@ -742,7 +745,8 @@ class WakeService : Service() {
         val gen = standbyGen
         standbyStartedAt = System.currentTimeMillis()
         wakeLog("standby_start", "gen=$gen")
-        thread = Thread {
+        thread = AppExecutors.newDaemonThread(
+            "ap2-wake-standby") {
             val rate = 16000
             val minBuf = AudioRecord.getMinBufferSize(
                 rate, AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT)
@@ -766,7 +770,7 @@ class WakeService : Service() {
                         // 太过期的声音把触发拖慢
                         maxOf(minBuf * 2, 12800)).also {
                         if (it.state != AudioRecord.STATE_INITIALIZED) {
-                            runCatching { it.release() }
+                            runCatching { it.release() }.onFailure { AppLog.swallowed("WakeService", it) }
                             AudioSourceMemory.recordBad(
                                 this@WakeService, src)
                         }
@@ -781,7 +785,7 @@ class WakeService : Service() {
                 wakeLog("standby_record_create_failed",
                     "state=${rec?.state} streak=${standbyFailureStreak + 1}",
                     warn = true)
-                runCatching { rec?.release() }
+                runCatching { rec?.release() }.onFailure { AppLog.swallowed("WakeService", it) }
                 // 麦克风暂时不可用：退避重试并明说，不假装待命
                 standbyFailureStreak++
                 main.post {
@@ -996,7 +1000,7 @@ class WakeService : Service() {
                                         .recordWakeVoiceprint(
                                             vp.verdict.name,
                                             vp.score, !vp.allow)
-                                }
+                                }.onFailure { AppLog.swallowed("WakeService", it) }
                                 wakeLog("standby_voiceprint",
                                     "verdict=${vp.verdict} " +
                                         "score=${(vp.score * 100)
@@ -1036,7 +1040,7 @@ class WakeService : Service() {
                             runCatching {
                                 Store(this@WakeService)
                                     .incWakeOfflineSuppressed()
-                            }
+                            }.onFailure { AppLog.swallowed("WakeService", it) }
                         }
                         continue
                     } else if (offlineMode) {
@@ -1047,7 +1051,7 @@ class WakeService : Service() {
                             runCatching {
                                 Store(this@WakeService)
                                     .incWakeOfflineFallback()
-                            }
+                            }.onFailure { AppLog.swallowed("WakeService", it) }
                             wakeLog("standby_offline_fallback",
                                 "error=${OfflineWake.lastFailure}",
                                 warn = true)
@@ -1200,8 +1204,8 @@ class WakeService : Service() {
                 // （onDestroy/暂停/看门狗）只 stop() 逼 read 返回，
                 // 绝不跨线程 release——read 还在 native 层跑时
                 // release 会崩（use-after-free）
-                runCatching { rec.stop() }
-                runCatching { rec.release() }
+                runCatching { rec.stop() }.onFailure { AppLog.swallowed("WakeService", it) }
+                runCatching { rec.release() }.onFailure { AppLog.swallowed("WakeService", it) }
                 if (record === rec) record = null
             }
             // 必须先释放待命录音、再启动确认识别：
@@ -1243,7 +1247,7 @@ class WakeService : Service() {
                         main.postDelayed({ startStandby() }, 300L)
                 }
             }
-        }.apply { isDaemon = true; start() }
+        }.apply { start() }
     }
 
     /** 有人说话才短暂识别一次，完事释放、恢复音乐路由和待命。 */
@@ -1277,7 +1281,7 @@ class WakeService : Service() {
         runCatching {
             getSystemService(NotificationManager::class.java)
                 .notify(NOTIFICATION_ID, buildStandbyNotice(text))
-        }
+        }.onFailure { AppLog.swallowed("WakeService", it) }
     }
 
     /**
@@ -1299,7 +1303,7 @@ class WakeService : Service() {
         }
         wokeThisCheck = true
         wakePanelShown = false
-        runCatching { Store(this).incWakeOfflineHit(keyword) }
+        runCatching { Store(this).incWakeOfflineHit(keyword) }.onFailure { AppLog.swallowed("WakeService", it) }
         // 唤醒提示音（默认关，设置里开）：短响一声知道它
         // 听见了；待命已停、屏蔽期盖着，不会自己触发自己
         if (runCatching { Store(this).wakeHitToneEnabled }
@@ -1309,9 +1313,9 @@ class WakeService : Service() {
                     AudioManager.STREAM_MUSIC, 40)
                 tone.startTone(
                     android.media.ToneGenerator.TONE_PROP_BEEP, 120)
-                main.postDelayed({ runCatching { tone.release() } },
+                main.postDelayed({ runCatching { tone.release() }.onFailure { AppLog.swallowed("WakeService", it) } },
                     250L)
-            }
+            }.onFailure { AppLog.swallowed("WakeService", it) }
         }
         snapshotAudioRoute()
         finishCheck(0)
@@ -1710,7 +1714,7 @@ class WakeService : Service() {
                 PowerManager.SCREEN_BRIGHT_WAKE_LOCK or
                     PowerManager.ACQUIRE_CAUSES_WAKEUP, "aperio:wake")
                 .acquire(10000L)
-        }
+        }.onFailure { AppLog.swallowed("WakeService", it) }
     }
 
     /** 唤醒词中途命中：先弹底部倾听胶囊，同一轮识别接着听指令，
@@ -1763,20 +1767,20 @@ class WakeService : Service() {
         postWakeNotification(cmd)
         runCatching {
             startActivity(wakeMainIntent(cmd))
-        }
+        }.onFailure { AppLog.swallowed("WakeService", it) }
     }
 
     private fun wakeMainIntent(cmd: String): Intent =
         // 带内部令牌：全屏通知/直达主界面的唤醒指令才会被认
         InternalIntent.attach(this,
-            Intent(this, MainActivity::class.java))
+            UiBridge.mainIntent(this))
             .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or
                 Intent.FLAG_ACTIVITY_CLEAR_TOP or
                 Intent.FLAG_ACTIVITY_SINGLE_TOP)
             .apply {
                 if (cmd.isNotBlank())
-                    putExtra(MainActivity.EXTRA_WAKE_TEXT, cmd)
-                else putExtra(MainActivity.EXTRA_WAKE_LISTEN, true)
+                    putExtra(UiBridge.EXTRA_WAKE_TEXT, cmd)
+                else putExtra(UiBridge.EXTRA_WAKE_LISTEN, true)
             }
 
     private fun wakeIntent(cmd: String = ""): PendingIntent =
@@ -1831,7 +1835,7 @@ class WakeService : Service() {
                     "开启全屏通知", grant)
             }
             nm.notify(71, builder.build())
-        }
+        }.onFailure { AppLog.swallowed("WakeService", it) }
     }
 
     /** 悬浮唤醒卡：流光玻璃小胶囊，贴底部居中，不抢焦点，
@@ -1864,12 +1868,12 @@ class WakeService : Service() {
                 runCatching {
                     startActivity(InternalIntent.attach(
                         this@WakeService,
-                        Intent(this@WakeService, MainActivity::class.java))
+                        UiBridge.mainIntent(this@WakeService))
                         .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or
                             Intent.FLAG_ACTIVITY_CLEAR_TOP or
                             Intent.FLAG_ACTIVITY_SINGLE_TOP)
-                        .putExtra(MainActivity.EXTRA_WAKE_LISTEN, true))
-                }
+                        .putExtra(UiBridge.EXTRA_WAKE_LISTEN, true))
+                }.onFailure { AppLog.swallowed("WakeService", it) }
             }
         }
         val lp = WindowManager.LayoutParams(
@@ -1899,7 +1903,7 @@ class WakeService : Service() {
         wakeCard?.let { card ->
             runCatching {
                 getSystemService(WindowManager::class.java)?.removeView(card)
-            }
+            }.onFailure { AppLog.swallowed("WakeService", it) }
         }
         wakeCard = null
     }
@@ -2027,7 +2031,7 @@ class WakeService : Service() {
         foregroundStarted = false
         main.removeCallbacks(standbyWatchdog)
         main.removeCallbacksAndMessages(null)
-        runCatching { record?.stop() }
+        runCatching { record?.stop() }.onFailure { AppLog.swallowed("WakeService", it) }
         destroyRecognizer(cancelFirst = false)
         keepMusicRoute(afterOwnCheck = true)
         super.onDestroy()
