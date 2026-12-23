@@ -16961,7 +16961,7 @@ class MainActivity : ComponentActivity() {
               // 系统返回分层：侧栏→peer→设置子页→设置→通话→工作页→工作区；
               // 都没有才退出。
               val backLayer = auditBackLayer(showSidebar, peerChat,
-                  showSettings, settingsSection, callActive, zone, openWorkId)
+                  showSettings, settingsSection, callActive, zone.storage, openWorkId)
               BackHandler(enabled = backLayer.isNotEmpty()) {
                   when (backLayer) {
                       "sidebar" -> showSidebar = false
