@@ -3263,7 +3263,7 @@ class FloatingDotService : Service() {
                     wakeInput?.apply { setText(""); hint = "等你确认…" }
                     wakeConfirmRow?.visibility = View.VISIBLE
                     showWakeSheet(expanded = true)
-                    WakeService.resumeStandby(this)
+                    WakeService.resumeStandby(this@FloatingDotService)
                 } else if (wakeMode) {
                     wakeMode = false
                     wakeUserBubble?.text = "（没听清）"
@@ -3271,7 +3271,7 @@ class FloatingDotService : Service() {
                     wakeInput?.apply { setText(""); hint = "输入文字…" }
                     wakeChipsRow?.visibility = View.VISIBLE
                     showWakeSheet(expanded = true)
-                    WakeService.resumeStandby(this)
+                    WakeService.resumeStandby(this@FloatingDotService)
                 } else {
                     setStatus("待命")
                     setBody(msg)
