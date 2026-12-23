@@ -12,6 +12,9 @@ import okhttp3.RequestBody.Companion.toRequestBody
 import org.json.JSONObject
 import java.net.URLEncoder
 
+// 常量正则只编译一次：原先每次调用都重新编译，费电费时；表达式原文未动。
+private val cachedRegexSearchProviders1 by lazy { Regex("\\s+") }
+
 /**
  * 可选搜索源：Tavily / Google CSE（Custom Search JSON API）。
  *
@@ -155,7 +158,7 @@ object SearchProviders {
                 ?: o.optString("detail").takeIf { it.isNotBlank() }
                 ?: o.optString("message").takeIf { it.isNotBlank() }
         }.getOrNull().orEmpty()
-        return LogRedact.redact(msg).replace(Regex("\\s+"), " ")
+        return LogRedact.redact(msg).replace(cachedRegexSearchProviders1, " ")
             .trim().take(160)
     }
 

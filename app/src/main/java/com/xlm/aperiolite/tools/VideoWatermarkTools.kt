@@ -1,5 +1,7 @@
 package com.xlm.aperiolite.tools
 
+import com.xlm.aperiolite.core.AppLog
+
 import android.content.ContentValues
 import android.content.Context
 import android.graphics.ImageFormat
@@ -19,11 +21,16 @@ import com.xlm.aperiolite.core.Stop
 import com.xlm.aperiolite.core.ToolProgress
 import com.xlm.aperiolite.data.LogRedact
 import java.io.File
-import java.nio.ByteBuffer
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 import java.util.UUID
+
+// 常量正则只编译一次：原先每次调用都重新编译，费电费时；表达式原文未动。
+private val cachedRegexVideoWatermarkTools1 by lazy { Regex("[\\w\\-\\u4e00-\\u9fa5（）()]+\\." +
+            "(mp4|mov|mkv|webm|m4v|3gp|avi)",
+            RegexOption.IGNORE_CASE) }
+private val cachedRegexVideoWatermarkTools2 by lazy { Regex("[「\"“]([^」\"”]{1,40})[」\"”]") }
 
 /**
  * 本地视频去水印（2026-12-22 方案批：最后一个真没工具）。
@@ -50,9 +57,8 @@ object VideoWatermarkLogic {
     private val removeVerbs = listOf(
         "去掉", "去除", "消除", "抹掉", "擦掉", "弄掉",
         "处理掉", "删掉", "拿掉")
-    private val conceptWords = listOf(
-        "怎么", "如何", "为什么", "教程", "什么意思", "是什么",
-        "能不能", "可不可以", "原理", "区别", "合法", "违法")
+    // 概念疑问走 DirectRouter 统一词表+特有词；hard 版是
+    // 请求式疑问下仍拦的子集（不含能不能/可不可以），保留。
     private val hardConceptWords = listOf(
         "怎么", "如何", "为什么", "教程", "什么意思", "是什么",
         "原理", "区别", "合法", "违法")
@@ -87,7 +93,9 @@ object VideoWatermarkLogic {
             // 「帮我看看怎么去/合法吗」仍是提问，不下令
             if (hardConceptWords.any { it in s }) return false
         } else {
-            if (conceptWords.any { it in s }) return false
+            if (DirectRouter.isConceptQuestion(s,
+                    listOf("什么意思", "合法", "违法")))
+                return false
             if (s.endsWith("吗") || s.endsWith("？") ||
                 s.endsWith("?")) return false
         }
@@ -104,29 +112,17 @@ object VideoWatermarkLogic {
 
     /** 从指令里拆视频文件名（带扩展名才认，不猜；
      *  「去掉海边.mp4」把指令词剥掉，只留文件名）。 */
-    fun fileKeyword(text: String): String {
-        var name = Regex("[\\w\\-\\u4e00-\\u9fa5（）()]+\\." +
-            "(mp4|mov|mkv|webm|m4v|3gp|avi)",
-            RegexOption.IGNORE_CASE).find(text)?.value.orEmpty()
-        var changed = true
-        while (changed) {
-            changed = false
-            for (p in listOf("帮我把", "帮我", "请把", "去掉",
-                    "去除", "把", "这个", "这条", "那个", "视频",
-                    "影片", "处理", "的", "里")) {
-                if (name.startsWith(p) &&
-                    name.length > p.length + 4) {
-                    name = name.removePrefix(p); changed = true
-                }
-            }
-        }
-        return name
-    }
+    fun fileKeyword(text: String): String =
+        MediaFileKeyword.extract(text,
+            cachedRegexVideoWatermarkTools1,
+            listOf("帮我把", "帮我", "请把", "去掉",
+                "去除", "把", "这个", "这条", "那个", "视频",
+                "影片", "处理", "的", "里"))
 
     /** 引号里的名字关键词（「海边」那个视频），没引号空串；
      *  引号里是位置/水印词的不当文件名。 */
     fun quotedKeyword(text: String): String {
-        val q = Regex("[「\"“]([^」\"”]{1,40})[」\"”]")
+        val q = cachedRegexVideoWatermarkTools2
             .find(text)?.groupValues?.get(1)?.trim().orEmpty()
         if (q in listOf("右下角", "左上角", "右上角", "左下角",
                 "中间", "底部", "顶部", "水印", "视频", "右下",
@@ -318,32 +314,18 @@ object VideoWatermarkLogic {
  * 5 分钟过期。仿 AttachedImageHolder。
  */
 object AttachedVideoHolder {
-    private const val FRESH_MS = 5 * 60_000L
-    @Volatile private var uri: String = ""
-    @Volatile private var name: String = ""
-    @Volatile private var at: Long = 0L
+    private val holder = FreshAttachmentHolder("刚附的视频")
 
-    @Synchronized
-    fun set(videoUri: String, videoName: String) {
-        uri = videoUri; name = videoName
-        at = System.currentTimeMillis()
-    }
+    fun set(videoUri: String, videoName: String) =
+        holder.set(videoUri, videoName)
 
-    @Synchronized
     fun hasFresh(now: Long = System.currentTimeMillis()): Boolean =
-        uri.isNotEmpty() && now - at <= FRESH_MS
+        holder.hasFresh(now)
 
-    @Synchronized
     fun consume(now: Long = System.currentTimeMillis()):
-        Pair<String, String>? {
-        val u = uri; val n = name; val t = at
-        uri = ""; name = ""; at = 0L
-        if (u.isEmpty() || now - t > FRESH_MS) return null
-        return u to n.ifBlank { "刚附的视频" }
-    }
+        Pair<String, String>? = holder.consume(now)
 
-    @Synchronized
-    fun clear() { uri = ""; name = ""; at = 0L }
+    fun clear() = holder.clear()
 }
 
 /** 最近视频扫描结果：文件 + 目录可读情况（明说没扫全）。 */
@@ -427,8 +409,8 @@ private fun fmtLong(f: MediaFormat, key: String, def: Long): Long =
 private class ExtractorHandle(val extractor: MediaExtractor,
                               private val pfd: ParcelFileDescriptor?) {
     fun close() {
-        runCatching { extractor.release() }
-        runCatching { pfd?.close() }
+        runCatching { extractor.release() }.onFailure { AppLog.swallowed("VideoWatermarkTools", it) }
+        runCatching { pfd?.close() }.onFailure { AppLog.swallowed("VideoWatermarkTools", it) }
     }
 }
 
@@ -449,20 +431,20 @@ private fun openExtractor(ctx: Context,
                 try {
                     ex.setDataSource(pfd.fileDescriptor)
                 } catch (e: Exception) {
-                    runCatching { pfd.close() }; throw e
+                    runCatching { pfd.close() }.onFailure { AppLog.swallowed("VideoWatermarkTools", it) }; throw e
                 }
                 ExtractorHandle(ex, pfd)
             }
         }
     } catch (e: VideoWatermarkException) {
-        runCatching { ex.release() }; throw e
+        runCatching { ex.release() }.onFailure { AppLog.swallowed("VideoWatermarkTools", it) }; throw e
     } catch (_: SecurityException) {
-        runCatching { ex.release() }
+        runCatching { ex.release() }.onFailure { AppLog.swallowed("VideoWatermarkTools", it) }
         throw VideoWatermarkException(
             "这个视频读不了（权限过期或没给文件访问），未处理。" +
                 "重新附一次视频，或去设置→权限开「文件访问」再试")
     } catch (_: Exception) {
-        runCatching { ex.release() }
+        runCatching { ex.release() }.onFailure { AppLog.swallowed("VideoWatermarkTools", it) }
         throw VideoWatermarkException(
             "这个视频读不出来（文件损坏或格式太特殊），未处理。" +
                 "换一个常见的 MP4 视频再试，原视频没动")
@@ -525,8 +507,8 @@ private fun probeVideo(ctx: Context,
                             MediaMetadataRetriever
                                 .METADATA_KEY_DURATION)
                             ?.toLongOrNull() ?: 0L
-                } finally { runCatching { r.release() } }
-            }
+                } finally { runCatching { r.release() }.onFailure { AppLog.swallowed("VideoWatermarkTools", it) } }
+            }.onFailure { AppLog.swallowed("VideoWatermarkTools", it) }
         }
         var fps = fmtInt(vf, MediaFormat.KEY_FRAME_RATE, 0)
         if (fps <= 0) fps = try {
@@ -572,7 +554,7 @@ private object VideoTranscoder {
                     MediaFormat.KEY_MAX_INPUT_SIZE,
                     (probe.width.toLong() * probe.height * 3 / 2)
                         .coerceIn(1_048_576L, 16_777_216L).toInt())
-            }
+            }.onFailure { AppLog.swallowed("VideoWatermarkTools", it) }
             decoder = try {
                 MediaCodec.createDecoderByType(probe.videoMime)
             } catch (_: Exception) {
@@ -853,11 +835,11 @@ private object VideoTranscoder {
             muxer.stop()
             return frames
         } finally {
-            runCatching { decoder?.stop() }
-            runCatching { decoder?.release() }
-            runCatching { encoder?.stop() }
-            runCatching { encoder?.release() }
-            runCatching { muxer?.release() }
+            runCatching { decoder?.stop() }.onFailure { AppLog.swallowed("VideoWatermarkTools", it) }
+            runCatching { decoder?.release() }.onFailure { AppLog.swallowed("VideoWatermarkTools", it) }
+            runCatching { encoder?.stop() }.onFailure { AppLog.swallowed("VideoWatermarkTools", it) }
+            runCatching { encoder?.release() }.onFailure { AppLog.swallowed("VideoWatermarkTools", it) }
+            runCatching { muxer?.release() }.onFailure { AppLog.swallowed("VideoWatermarkTools", it) }
             handle.close()
         }
     }
@@ -1051,7 +1033,7 @@ private fun saveVideoToGallery(ctx: Context, file: File,
                     "存完回读核对不上，未保存，原视频没动")
             return SavedVideo(actualName, actualSize, uri.toString())
         } catch (e: Exception) {
-            runCatching { ctx.contentResolver.delete(uri, null, null) }
+            runCatching { ctx.contentResolver.delete(uri, null, null) }.onFailure { AppLog.swallowed("VideoWatermarkTools", it) }
             throw e
         }
     }
@@ -1068,7 +1050,7 @@ private fun saveVideoToGallery(ctx: Context, file: File,
         dest.outputStream().use { input.copyTo(it) }
     }
     if (copied != file.length() || dest.length() != file.length()) {
-        runCatching { dest.delete() }
+        runCatching { dest.delete() }.onFailure { AppLog.swallowed("VideoWatermarkTools", it) }
         throw VideoWatermarkException(
             "存相册没写完整，未保存，原视频没动")
     }
@@ -1167,7 +1149,7 @@ private class RemoveVideoWatermarkTool : Tool {
             dir.listFiles()?.forEach {
                 if (it.name.startsWith("tmp-") &&
                     it.lastModified() < staleBefore)
-                    runCatching { it.delete() }
+                    runCatching { it.delete() }.onFailure { AppLog.swallowed("VideoWatermarkTools", it) }
             }
             val stamp = System.currentTimeMillis().toString() +
                 "-" + UUID.randomUUID().toString().take(6)
@@ -1202,7 +1184,7 @@ private class RemoveVideoWatermarkTool : Tool {
                     } catch (e: InterruptedException) {
                         throw e
                     } catch (_: Exception) {
-                        runCatching { finalTemp?.delete() }
+                        runCatching { finalTemp?.delete() }.onFailure { AppLog.swallowed("VideoWatermarkTools", it) }
                         finalTemp = null
                         finalFile = tempVideo
                         audioNote = "原声音没合上，新视频没声音，" +
@@ -1259,13 +1241,13 @@ private class RemoveVideoWatermarkTool : Tool {
             return ToolResult(false,
                 "已停止，视频去水印未保存（处理了 " + e.frames +
                     " 帧，临时文件已删，原视频没动）")
-        } catch (_: InterruptedException) {
+        } catch (apErr: InterruptedException) { AppLog.swallowed("VideoWatermarkTools", apErr);
             return ToolResult(false,
                 "已停止，视频去水印未保存（画面处理了 " +
                     framesDone + " 帧，临时文件已删，原视频没动）")
         } catch (e: VideoWatermarkException) {
             return ToolResult(false, e.message ?: "视频去水印失败，未保存")
-        } catch (_: OutOfMemoryError) {
+        } catch (apErr: OutOfMemoryError) { AppLog.swallowed("VideoWatermarkTools", apErr);
             return ToolResult(false,
                 "内存不够，视频去水印未保存。先把视频压小/裁短再试，" +
                     "原视频没动")
@@ -1276,8 +1258,8 @@ private class RemoveVideoWatermarkTool : Tool {
                         .take(120) +
                     "。换一个常见的 MP4 视频再试")
         } finally {
-            runCatching { tempVideo?.delete() }
-            runCatching { finalTemp?.delete() }
+            runCatching { tempVideo?.delete() }.onFailure { AppLog.swallowed("VideoWatermarkTools", it) }
+            runCatching { finalTemp?.delete() }.onFailure { AppLog.swallowed("VideoWatermarkTools", it) }
         }
     }
 

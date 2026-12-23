@@ -11,6 +11,7 @@ import android.net.Uri
 import android.os.Build
 import androidx.core.app.NotificationCompat
 import com.xlm.aperiolite.core.AppExecutors
+import com.xlm.aperiolite.core.AtomicFileStore
 import com.xlm.aperiolite.core.AppLog
 import com.xlm.aperiolite.core.Plugin
 import com.xlm.aperiolite.core.PluginManifest
@@ -22,13 +23,39 @@ import com.xlm.aperiolite.data.Store
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
-import java.io.FileOutputStream
 import java.text.SimpleDateFormat
 import java.util.Calendar
 import java.util.Locale
 import java.util.UUID
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.TimeoutException
+
+// 常量正则只编译一次：原先每次调用都重新编译，费电费时；表达式原文未动。
+private val cachedRegexWorkflowTools1 by lazy { Regex("[；;、\\n]|然后") }
+private val cachedRegexWorkflowTools2 by lazy { Regex("^(立即运行|马上运行|运行|启用|开启|停用|禁用|关闭|删除|取消)" +
+            "(?:一下)?(?:工作流|自动化)[「『\"']?(.{1,40}?)[」』\"']?$") }
+private val cachedRegexWorkflowTools3 by lazy { Regex("^把(?:工作流|自动化)[「『\"']?(.{1,40}?)[」』\"']?" +
+            "(启用|开启|停用|禁用|关闭|删除|取消|立即运行|马上运行|运行)$") }
+private val cachedRegexWorkflowTools4 by lazy { Regex("^(?:创建|新建|添加|建)(?:一个)?(?:工作流|自动化)(.*)$",
+            RegexOption.DOT_MATCHES_ALL) }
+private val cachedRegexWorkflowTools5 by lazy { Regex("每(?:周|星期|礼拜)[日天一二三四五六]") }
+private val cachedRegexWorkflowTools6 by lazy { Regex("(\\d{1,2}|[零一二两三四五六七八九十]{1,3})\\s*[:：点时]" +
+                "\\s*(半|\\d{1,2}|[零一二两三四五六七八九十]{1,3})?\\s*分?") }
+private val cachedRegexWorkflowTools7 by lazy { Regex("[「」『』\"'：:，,、]") }
+private val cachedRegexWorkflowTools8 by lazy { Regex("\\s+") }
+private val cachedRegexWorkflowTools9 by lazy { Regex("^给(?:长任务)?计划[「『\"']?(.{1,60}?)[」』\"']?" +
+            "(?:加一步|加步骤|新增一步|添加一步)[：:]?\\s*(.+)$",
+            RegexOption.DOT_MATCHES_ALL) }
+private val cachedRegexWorkflowTools10 by lazy { Regex("^(?:完成|推进)(?:长任务)?计划(?:步骤)?[「『\"']?(.{0,60}?)" +
+            "[」』\"']?\\s*(?:第([0-9零一二两三四五六七八九十]{1,3})步|下一步|一步)?$") }
+private val cachedRegexWorkflowTools11 by lazy { Regex("^(?:长任务)?计划[「『\"']?(.{1,60}?)[」』\"']?" +
+            "(?:完成第([0-9零一二两三四五六七八九十]{1,3})步|下一步完成|推进一步)$") }
+private val cachedRegexWorkflowTools12 by lazy { Regex("^(完成|取消|删除)(?:长任务)?(?:计划|目标)[「『\"']?" +
+            "(.{1,60}?)[」』\"']?$") }
+private val cachedRegexWorkflowTools13 by lazy { Regex("^(?:查看|看看)(?:长任务)?计划[「『\"']?(.{1,60}?)[」』\"']?$") }
+private val cachedRegexWorkflowTools14 by lazy { Regex("^(?:长任务)?计划[「『\"']?(.{1,60}?)[」』\"']?(?:进度|详情)$") }
+private val cachedRegexWorkflowTools15 by lazy { Regex("^(?:建|新建|创建|添加)(?:一个)?(?:长任务计划|长任务|计划|目标)" +
+            "(.*)$", RegexOption.DOT_MATCHES_ALL) }
 
 /**
  * 定时自动化工作流 + 目标/计划长任务闭环（后端，界面集成另接）。
@@ -226,27 +253,14 @@ internal object WorkflowPlanStore {
                 return@synchronized false
         }
         val main = file(ctx)
-        val tmp = File(main.path + ".tmp")
-        val bak = File(main.path + ".bak")
-        try {
-            FileOutputStream(tmp).use { out ->
-                out.write(text.toByteArray(Charsets.UTF_8))
-                out.flush(); out.fd.sync()
-            }
-            if (main.exists()) {
-                bak.delete()
-                if (!main.renameTo(bak)) { tmp.delete(); return@synchronized false }
-            }
-            if (!tmp.renameTo(main)) {
-                if (bak.exists()) bak.renameTo(main)
-                tmp.delete(); return@synchronized false
-            }
-            true
-        } catch (_: Exception) {
-            runCatching { tmp.delete() }
-            if (!main.exists() && bak.exists()) runCatching { bak.renameTo(main) }
-            false
-        }
+        // 固定 .tmp/.bak 轮换（.bak 是读时回退源，成功后保留），
+        // 实现收在 core/AtomicFileStore，语义与原手写版一致。
+        AtomicFileStore.writeText(main, text, AtomicFileStore.Options(
+            fsync = true,
+            replaceMode = AtomicFileStore.ReplaceMode.BACKUP_SWAP,
+            fixedTmpFile = File(main.path + ".tmp"),
+            backupFile = File(main.path + ".bak"),
+            keepBackup = true))
     }
 
     /** 读-改-存一体（同锁），改动函数返回要带出的话；存不上返回 null。 */
@@ -640,7 +654,7 @@ object WorkflowTools {
                 ctx.packageManager.getPackageInfo(ctx.packageName, 0)
                     .longVersionCode.toInt()
             }.getOrDefault(1)
-            runCatching { BuiltinPlugins.registerAll(ctx, hostCode) }
+            runCatching { BuiltinPlugins.registerAll(ctx, hostCode) }.onFailure { AppLog.swallowed("WorkflowTools", it) }
         }
         // 定时触发是用户自己的自动化；聊天里按过的停止不该悄悄废掉它。
         // reset 只在停过时换代次，被停旧任务令牌仍失效、不复活；
@@ -704,7 +718,7 @@ object WorkflowTools {
                     continue
                 }
                 val future = exec.submit<ToolResult> {
-                    runToolSafely(tool, ctx, cmd, token)
+                    ToolPipeline.runSingle(ctx, tool, cmd, token)
                 }
                 try {
                     val r = future.get(COMMAND_TIMEOUT_SEC, TimeUnit.SECONDS)
@@ -743,7 +757,7 @@ object WorkflowTools {
                     NotificationManager.IMPORTANCE_DEFAULT).apply {
                     description = "定时工作流的执行结果"
                 })
-            }
+            }.onFailure { AppLog.swallowed("WorkflowTools", it) }
         }
         val launch = ctx.packageManager.getLaunchIntentForPackage(ctx.packageName)
             ?.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or
@@ -776,13 +790,8 @@ object WorkflowTools {
         else ""
 }
 
-/** 问原理/问方式不是办事指令，工作流/计划共用防误触发。 */
-private fun isConceptQuestion(s: String): Boolean =
-    listOf("怎么", "为什么", "为何", "如何", "是什么", "能不能",
-        "可不可以", "教程", "区别", "原理", "会不会").any { it in s }
-
 private fun splitCommands(raw: String): List<String> =
-    raw.split(Regex("[；;、\\n]|然后"))
+    raw.split(cachedRegexWorkflowTools1)
         .map { it.trim().trim('。', '，', ',', ' ') }
         .filter { it.isNotEmpty() }
 
@@ -807,26 +816,23 @@ class WorkflowTool : Tool {
 
     private fun parse(t: String): Parsed? {
         val s = t.trim().trimEnd('。', '！', '!')
-        if (s.isEmpty() || s.length > 2000 || isConceptQuestion(s)) return null
+        if (s.isEmpty() || s.length > 2000 || DirectRouter.isConceptQuestion(s, listOf("为何", "会不会"))) return null
         if (s in listOf("查看工作流", "我的工作流", "工作流列表", "有哪些工作流",
                 "查看自动化", "我的自动化", "自动化列表", "列出工作流"))
             return Parsed(Act.LIST)
         // 启停/删除/立即运行：动词+工作流+名字，或把工作流「x」停用
-        Regex("^(立即运行|马上运行|运行|启用|开启|停用|禁用|关闭|删除|取消)" +
-            "(?:一下)?(?:工作流|自动化)[「『\"']?(.{1,40}?)[」』\"']?$")
+        cachedRegexWorkflowTools2
             .matchEntire(s)?.let { m ->
                 return Parsed(actOf(m.groupValues[1]),
                     m.groupValues[2].trim())
             }
-        Regex("^把(?:工作流|自动化)[「『\"']?(.{1,40}?)[」』\"']?" +
-            "(启用|开启|停用|禁用|关闭|删除|取消|立即运行|马上运行|运行)$")
+        cachedRegexWorkflowTools3
             .matchEntire(s)?.let { m ->
                 return Parsed(actOf(m.groupValues[2]),
                     m.groupValues[1].trim())
             }
         // 创建A：创建工作流 晨间 每天7点半：指令；指令
-        Regex("^(?:创建|新建|添加|建)(?:一个)?(?:工作流|自动化)(.*)$",
-            RegexOption.DOT_MATCHES_ALL).matchEntire(s)?.let { m ->
+        cachedRegexWorkflowTools4.matchEntire(s)?.let { m ->
             return parseCreate(m.groupValues[1].trim())
         }
         // 创建B：每天早上7点半自动执行系统状态
@@ -890,11 +896,10 @@ class WorkflowTool : Tool {
             "早上", "上午", "中午", "下午", "傍晚", "晚上", "今晚", "明早",
             "明晚", "凌晨", "清晨", "自动", "定时")
             .forEach { name = name.replace(it, " ") }
-        name = name.replace(Regex("每(?:周|星期|礼拜)[日天一二三四五六]"), " ")
-            .replace(Regex("(\\d{1,2}|[零一二两三四五六七八九十]{1,3})\\s*[:：点时]" +
-                "\\s*(半|\\d{1,2}|[零一二两三四五六七八九十]{1,3})?\\s*分?"), " ")
-            .replace(Regex("[「」『』\"'：:，,、]"), " ")
-            .trim().replace(Regex("\\s+"), " ")
+        name = name.replace(cachedRegexWorkflowTools5, " ")
+            .replace(cachedRegexWorkflowTools6, " ")
+            .replace(cachedRegexWorkflowTools7, " ")
+            .trim().replace(cachedRegexWorkflowTools8, " ")
         if (name.isEmpty() || autoName && name.length > 20) name =
             (repeat?.let { if (it.size == 7) "每天" else "定时" } ?: "一次性") +
                 String.format(Locale.CHINA, "%02d:%02d", spec.hour, spec.minute) +
@@ -1142,7 +1147,7 @@ class LongPlanTool : Tool {
 
     private fun parse(t: String): Parsed? {
         val s = t.trim().trimEnd('。', '！', '!')
-        if (s.isEmpty() || s.length > 3000 || isConceptQuestion(s)) return null
+        if (s.isEmpty() || s.length > 3000 || DirectRouter.isConceptQuestion(s, listOf("为何", "会不会"))) return null
         if (s in listOf("查看计划", "我的计划", "计划列表", "计划进度",
                 "有哪些计划", "查看长任务", "我的长任务", "长任务进度",
                 "长任务列表", "查看目标", "我的目标"))
@@ -1151,16 +1156,13 @@ class LongPlanTool : Tool {
                 "完成计划一步"))
             return Parsed(Act.ADVANCE)
         // 加一步：给计划「搬家」加一步：买箱子
-        Regex("^给(?:长任务)?计划[「『\"']?(.{1,60}?)[」』\"']?" +
-            "(?:加一步|加步骤|新增一步|添加一步)[：:]?\\s*(.+)$",
-            RegexOption.DOT_MATCHES_ALL).matchEntire(s)?.let { m ->
+        cachedRegexWorkflowTools9.matchEntire(s)?.let { m ->
             return Parsed(Act.ADD_STEP, m.groupValues[1].trim(),
                 stepText = m.groupValues[2].trim())
         }
         // 推进：完成计划「搬家」第1步 / 计划「搬家」完成第2步 /
         // 计划「搬家」下一步完成 / 完成计划步骤 搬家 第1步
-        Regex("^(?:完成|推进)(?:长任务)?计划(?:步骤)?[「『\"']?(.{0,60}?)" +
-            "[」』\"']?\\s*(?:第([0-9零一二两三四五六七八九十]{1,3})步|下一步|一步)?$")
+        cachedRegexWorkflowTools10
             .matchEntire(s)?.let { m ->
                 val title = m.groupValues[1].trim()
                 // 「完成计划「x」」没带步数是整计划完成，走下面 COMPLETE
@@ -1169,15 +1171,13 @@ class LongPlanTool : Tool {
                     return Parsed(Act.ADVANCE, title,
                         stepIndex = stepNo(m.groupValues[2]))
             }
-        Regex("^(?:长任务)?计划[「『\"']?(.{1,60}?)[」』\"']?" +
-            "(?:完成第([0-9零一二两三四五六七八九十]{1,3})步|下一步完成|推进一步)$")
+        cachedRegexWorkflowTools11
             .matchEntire(s)?.let { m ->
                 return Parsed(Act.ADVANCE, m.groupValues[1].trim(),
                     stepIndex = stepNo(m.groupValues[2]))
             }
         // 整计划完成/取消/删除
-        Regex("^(完成|取消|删除)(?:长任务)?(?:计划|目标)[「『\"']?" +
-            "(.{1,60}?)[」』\"']?$").matchEntire(s)?.let { m ->
+        cachedRegexWorkflowTools12.matchEntire(s)?.let { m ->
             return Parsed(when (m.groupValues[1]) {
                 "完成" -> Act.COMPLETE
                 "取消" -> Act.CANCEL
@@ -1185,17 +1185,16 @@ class LongPlanTool : Tool {
             }, m.groupValues[2].trim())
         }
         // 详情：查看计划「搬家」/ 计划「搬家」进度
-        Regex("^(?:查看|看看)(?:长任务)?计划[「『\"']?(.{1,60}?)[」』\"']?$")
+        cachedRegexWorkflowTools13
             .matchEntire(s)?.let { m ->
                 return Parsed(Act.DETAIL, m.groupValues[1].trim())
             }
-        Regex("^(?:长任务)?计划[「『\"']?(.{1,60}?)[」』\"']?(?:进度|详情)$")
+        cachedRegexWorkflowTools14
             .matchEntire(s)?.let { m ->
                 return Parsed(Act.DETAIL, m.groupValues[1].trim())
             }
         // 创建：建计划 搬家：打包；找车 / 新建长任务「写书」步骤：大纲；初稿
-        Regex("^(?:建|新建|创建|添加)(?:一个)?(?:长任务计划|长任务|计划|目标)" +
-            "(.*)$", RegexOption.DOT_MATCHES_ALL).matchEntire(s)?.let { m ->
+        cachedRegexWorkflowTools15.matchEntire(s)?.let { m ->
             return parseCreate(m.groupValues[1].trim())
         }
         return null

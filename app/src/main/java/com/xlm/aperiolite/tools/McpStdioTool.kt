@@ -1,5 +1,7 @@
 package com.xlm.aperiolite.tools
 
+import com.xlm.aperiolite.core.AppLog
+
 import android.content.Context
 import com.xlm.aperiolite.core.ChannelPolicy
 import com.xlm.aperiolite.core.Plugin
@@ -114,7 +116,7 @@ internal object McpStdioTool {
             if (proc.isAlive) null
             else runCatching { proc.exitValue() }.getOrNull()
         override fun destroyGraceful() {
-            runCatching { proc.destroy() }
+            runCatching { proc.destroy() }.onFailure { AppLog.swallowed("McpStdioTool", it) }
         }
         override fun destroyTree() = killProcessTree(proc)
     }
@@ -143,14 +145,14 @@ internal object McpStdioTool {
             runCatching {
                 return proc.javaClass.getMethod("isAlive")
                     .invoke(proc) as Boolean
-            }
+            }.onFailure { AppLog.swallowed("McpStdioTool", it) }
             return exitCodeOrNull() == null
         }
 
         override fun destroyGraceful() {
             runCatching {
                 proc.javaClass.getMethod("destroy").invoke(proc)
-            }
+            }.onFailure { AppLog.swallowed("McpStdioTool", it) }
         }
 
         override fun destroyTree() {
@@ -160,7 +162,7 @@ internal object McpStdioTool {
             runCatching {
                 proc.javaClass.getMethod("destroyForcibly")
                     .invoke(proc)
-            }
+            }.onFailure { AppLog.swallowed("McpStdioTool", it) }
         }
     }
 

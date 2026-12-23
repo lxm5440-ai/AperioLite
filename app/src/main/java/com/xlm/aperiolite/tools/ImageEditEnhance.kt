@@ -1,5 +1,8 @@
 package com.xlm.aperiolite.tools
 
+import com.xlm.aperiolite.core.AppLog
+
+import com.xlm.aperiolite.core.AtomicFileStore
 import java.io.File
 import java.net.URLDecoder
 import java.net.URLEncoder
@@ -598,32 +601,13 @@ class EditSessionStore(private val dir: File) {
     private val draftMetaFile = File(dir, "draft.meta")
     private val lastPlanFile = File(dir, "last-plan.txt")
 
-    private fun writeAtomic(target: File, bytes: ByteArray):
-        Boolean {
-        return try {
-            dir.mkdirs()
-            val tmp = File(dir, target.name + ".tmp")
-            tmp.writeBytes(bytes)
-            if (tmp.length() != bytes.size.toLong()) {
-                tmp.delete(); return false
-            }
-            // 先覆盖重命名（不先删旧档，失败旧档还在）；
-            // 重命名失败再复制覆盖，最后删临时文件
-            var ok = tmp.renameTo(target)
-            if (!ok) {
-                try {
-                    tmp.inputStream().use { ins ->
-                        target.outputStream().use { outs ->
-                            ins.copyTo(outs)
-                        }
-                    }
-                    ok = target.length() == bytes.size.toLong()
-                } catch (_: Exception) { ok = false }
-                tmp.delete()
-            }
-            ok && target.length() == bytes.size.toLong()
-        } catch (_: Exception) { false }
-    }
+    /** 写满核长度后覆盖重命名（不先删旧档，失败旧档还在）；
+     *  重命名失败再复制覆盖。实现见 core/AtomicFileStore。 */
+    private fun writeAtomic(target: File, bytes: ByteArray): Boolean =
+        AtomicFileStore.writeBytes(target, bytes, AtomicFileStore.Options(
+            verifyLength = true,
+            replaceMode = AtomicFileStore.ReplaceMode.RENAME_ONLY,
+            fallback = AtomicFileStore.Fallback.COPY_OVERWRITE))
 
     /** 存草稿：先图片后元数据，两样都落盘才算存好。 */
     @Synchronized
@@ -634,8 +618,8 @@ class EditSessionStore(private val dir: File) {
             draft.encodeMeta().toByteArray(Charsets.UTF_8))
         if (!metaOk) {
             // 元数据没写成清孤立图片，不留半份草稿
-            try { draftImageFile.delete() } catch (_: Exception) {}
-            try { draftMetaFile.delete() } catch (_: Exception) {}
+            try { draftImageFile.delete() } catch (e: Exception) { AppLog.swallowed("ImageEditEnhance", e) }
+            try { draftMetaFile.delete() } catch (e: Exception) { AppLog.swallowed("ImageEditEnhance", e) }
         }
         return metaOk
     }
@@ -666,8 +650,8 @@ class EditSessionStore(private val dir: File) {
 
     @Synchronized
     fun clearDraft() {
-        try { draftImageFile.delete() } catch (_: Exception) {}
-        try { draftMetaFile.delete() } catch (_: Exception) {}
+        try { draftImageFile.delete() } catch (e: Exception) { AppLog.swallowed("ImageEditEnhance", e) }
+        try { draftMetaFile.delete() } catch (e: Exception) { AppLog.swallowed("ImageEditEnhance", e) }
     }
 
     @Synchronized

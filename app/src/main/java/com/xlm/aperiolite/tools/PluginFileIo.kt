@@ -1,10 +1,13 @@
 package com.xlm.aperiolite.tools
 
+import com.xlm.aperiolite.core.AppLog
+
 import android.content.ContentValues
 import android.content.Context
 import android.os.Build
 import android.os.Environment
 import android.provider.MediaStore
+import com.xlm.aperiolite.core.AtomicFileStore
 import com.xlm.aperiolite.core.Plugin
 import com.xlm.aperiolite.core.PluginManifest
 import com.xlm.aperiolite.data.Store
@@ -12,6 +15,9 @@ import java.io.File
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
+
+// 常量正则只编译一次：原先每次调用都重新编译，费电费时；表达式原文未动。
+private val cachedRegexPluginFileIo1 by lazy { Regex("[\\\\/:*?\"<>|]") }
 
 /**
  * 代码插件文件出入口后端（界面集成另接，函数都可在后台线程直接调用）：
@@ -163,7 +169,7 @@ object PluginFileIo {
         val outcome = try {
             CodePluginStore.parseImportedMany(
                 input.fileName, input.bytes, existing + accepted)
-        } catch (_: Exception) {
+        } catch (apErr: Exception) { AppLog.swallowed("PluginFileIo", apErr);
             return PluginFileImportResult(input.fileName,
                 errors = listOf("文件读不懂（格式不对或已损坏），未添加"))
         }
@@ -292,7 +298,7 @@ object PluginFileIo {
         if (file.bytes.isEmpty())
             return ToolResult(false, "导出内容是空的，未导出")
         val safeName = file.fileName
-            .replace(Regex("[\\\\/:*?\"<>|]"), "-").take(80)
+            .replace(cachedRegexPluginFileIo1, "-").take(80)
             .ifBlank { "aperio-plugins.json" }
         val renamedNote = if (safeName != file.fileName)
             "（文件名已改：原「" + file.fileName.take(60) +
@@ -333,7 +339,7 @@ object PluginFileIo {
                                 throw IllegalStateException("size")
                         } ?: throw IllegalStateException("verify")
                 } catch (e: Exception) {
-                    runCatching { ctx.contentResolver.delete(uri, null, null) }
+                    runCatching { ctx.contentResolver.delete(uri, null, null) }.onFailure { AppLog.swallowed("PluginFileIo", it) }
                     throw e
                 }
             } else {
@@ -349,11 +355,13 @@ object PluginFileIo {
                         if (ext.isNotEmpty()) ".$ext" else "")
                     i++
                 }
-                val tmp = File(dir, dest.name + ".tmp")
-                tmp.writeBytes(file.bytes)
-                if (tmp.length() != file.bytes.size.toLong() ||
-                    !tmp.renameTo(dest)) {
-                    tmp.delete()
+                // 临时文件写满核长度再改名（实现见 AtomicFileStore）；
+                // 写本身抛异常仍走外层 catch 的原话术。
+                if (!AtomicFileStore.writeBytes(dest, file.bytes,
+                        AtomicFileStore.Options(
+                            verifyLength = true, rethrow = true,
+                            replaceMode = AtomicFileStore
+                                .ReplaceMode.RENAME_ONLY))) {
                     return ToolResult(false, "下载目录写不进去，未导出")
                 }
                 if (!dest.isFile ||

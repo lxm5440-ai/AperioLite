@@ -5,6 +5,7 @@ import android.graphics.Bitmap
 import android.os.Environment
 import android.provider.MediaStore
 import com.xlm.aperiolite.core.DirectRouter
+import com.xlm.aperiolite.core.SessionScope
 import com.xlm.aperiolite.data.LogRedact
 import com.xlm.aperiolite.local.LamaBoxLogic
 import com.xlm.aperiolite.local.LamaEngines
@@ -35,6 +36,10 @@ object LamaMaskHolder {
     @Volatile private var box: FloatArray? = null
     @Volatile private var at: Long = 0L
 
+    init {
+        SessionScope.register("LamaMaskHolder") { clear() }
+    }
+
     @Synchronized
     fun set(normalizedBox: FloatArray) {
         box = normalizedBox.copyOf()
@@ -43,7 +48,7 @@ object LamaMaskHolder {
 
     @Synchronized
     fun hasFresh(now: Long = System.currentTimeMillis()): Boolean =
-        box != null && now - at <= FRESH_MS
+        box != null && now - at in 0..FRESH_MS
 
     /** 取走框选区并换算成像素区域；没有/过期返回 null。 */
     @Synchronized
@@ -52,7 +57,7 @@ object LamaMaskHolder {
         WatermarkLogic.Region? {
         val b = box; val t = at
         box = null; at = 0L
-        if (b == null || now - t > FRESH_MS) return null
+        if (b == null || now - t !in 0..FRESH_MS) return null
         val px = LamaBoxLogic.toPixels(b, width, height)
         return WatermarkLogic.Region(px[0], px[1], px[2], px[3],
             "框选区域", false)

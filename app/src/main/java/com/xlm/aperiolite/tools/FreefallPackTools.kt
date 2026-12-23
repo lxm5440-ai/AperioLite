@@ -4,8 +4,20 @@ import android.content.Context
 import android.content.Intent
 import com.xlm.aperiolite.core.Plugin
 import com.xlm.aperiolite.core.PluginManifest
+import com.xlm.aperiolite.core.SessionScope
 import org.json.JSONArray
 import org.json.JSONObject
+
+// 常量正则只编译一次：原先每次调用都重新编译，费电费时；表达式原文未动。
+private val cachedRegexFreefallPackTools1 by lazy { Regex(
+            """(?:设置|添加|记下)?应用说明\s*([^：:\s]{1,30})\s*[：:]\s*(.+)""",
+            RegexOption.DOT_MATCHES_ALL) }
+private val cachedRegexFreefallPackTools2 by lazy { Regex("""(?:点|点击|按)?\s*(?:第\s*)?#?(\d{1,2})\s*(?:个|号)?""") }
+private val cachedRegexFreefallPackTools3 by lazy { Regex("""^[\w.]+$""") }
+private val cachedRegexFreefallPackTools4 by lazy { Regex(
+                """(删除|去掉|应用说明|\s)""") }
+private val cachedRegexFreefallPackTools5 by lazy { Regex(
+                """(取消|移除|截图排除|不要截|别截|\s)""") }
 
 /**
  * Freefall（开源 Skydive 平替，语音+屏幕 agent）对照补齐，
@@ -72,9 +84,7 @@ internal object FreefallLogic {
 
     /** 「设置应用说明 微信：回复先问我」→ (微信, 回复先问我)。 */
     fun parseNoteSet(text: String): Pair<String, String>? {
-        val m = Regex(
-            """(?:设置|添加|记下)?应用说明\s*([^：:\s]{1,30})\s*[：:]\s*(.+)""",
-            RegexOption.DOT_MATCHES_ALL).find(text.trim())
+        val m = cachedRegexFreefallPackTools1.find(text.trim())
             ?: return null
         val app = m.groupValues[1].trim()
         val note = m.groupValues[2].trim()
@@ -102,7 +112,7 @@ internal object FreefallLogic {
         }
 
     fun parseElementIndex(text: String): Int? {
-        val m = Regex("""(?:点|点击|按)?\s*(?:第\s*)?#?(\d{1,2})\s*(?:个|号)?""")
+        val m = cachedRegexFreefallPackTools2
             .find(text.trim()) ?: return null
         // 必须带点/第/# 之一，纯数字不算指令
         if (listOf("点", "第", "#", "按").none { it in text }) return null
@@ -229,6 +239,16 @@ object FreefallState {
     @Volatile var lastElementsPackage: String = ""
     @Volatile var lastElementsAt: Long = 0L
 
+    init {
+        // 切会话清场：上一对话的屏幕编号不许被下一
+        // 对话按编号误点（见 SessionScope）
+        SessionScope.register("FreefallLastElements") {
+            lastElements = emptyList()
+            lastElementsPackage = ""
+            lastElementsAt = 0L
+        }
+    }
+
     /** 每轮注入：模式规矩 + 前台/被提到的应用说明。 */
     fun hintForModel(ctx: Context, query: String): String {
         val parts = mutableListOf<String>()
@@ -258,7 +278,7 @@ object FreefallState {
 internal fun resolveAppPackage(ctx: Context, label: String): String {
     val q = label.trim()
     if (q.isEmpty()) return ""
-    if (Regex("""^[\w.]+$""").matches(q) && '.' in q) return q
+    if (cachedRegexFreefallPackTools3.matches(q) && '.' in q) return q
     return runCatching {
         val intent = Intent(Intent.ACTION_MAIN)
             .addCategory(Intent.CATEGORY_LAUNCHER)
@@ -354,8 +374,7 @@ private fun perAppNotesTool() = Ap1Tool(
                 })
         }
         "删除" in text || "去掉" in text -> {
-            val label = text.replace(Regex(
-                """(删除|去掉|应用说明|\s)"""), "").trim()
+            val label = text.replace(cachedRegexFreefallPackTools4, "").trim()
             if (label.isEmpty()) ToolResult(false,
                 "说清删哪个，例：「删除应用说明 微信」")
             else if (FreefallState.removeNote(ctx, label))
@@ -402,8 +421,7 @@ private fun capturePrivacyTool() = Ap1Tool(
         }
         else -> {
             val off = "取消" in text || "移除" in text
-            val label = text.replace(Regex(
-                """(取消|移除|截图排除|不要截|别截|\s)"""), "").trim()
+            val label = text.replace(cachedRegexFreefallPackTools5, "").trim()
             if (label.isEmpty()) ToolResult(false,
                 "说清哪个应用，例：「截图排除 微信」")
             else {

@@ -1,10 +1,16 @@
 package com.xlm.aperiolite.tools
 
+import com.xlm.aperiolite.core.AppLog
+
 import android.content.Context
 import com.xlm.aperiolite.core.SharedHttp
 import com.xlm.aperiolite.data.LogRedact
 import okhttp3.Request
 import org.json.JSONObject
+
+// 常量正则只编译一次：原先每次调用都重新编译，费电费时；表达式原文未动。
+private val cachedRegexSkillGithubInstall1 by lazy { Regex("([A-Za-z0-9][A-Za-z0-9_.-]*)/" +
+                "([A-Za-z0-9][A-Za-z0-9_.-]*)") }
 
 /**
  * 技能从 GitHub 安装（借鉴技能市场的「给链接就装」设计，
@@ -44,8 +50,7 @@ object SkillGithubInstall {
         if (url == null) {
             if ("github" !in text.lowercase()) return emptyList()
             // owner/repo 简写：「从GitHub安装Skill owner/repo」
-            val m = Regex("([A-Za-z0-9][A-Za-z0-9_.-]*)/" +
-                "([A-Za-z0-9][A-Za-z0-9_.-]*)").find(text)
+            val m = cachedRegexSkillGithubInstall1.find(text)
                 ?: return emptyList()
             val (owner, repo) = m.destructured
             if (!validOwnerRepo(owner, repo)) return emptyList()
@@ -231,7 +236,7 @@ object SkillGithubInstall {
                     java.nio.charset.CodingErrorAction.REPORT)
                 .decode(java.nio.ByteBuffer.wrap(bytes))
                 .toString()
-        } catch (_: Exception) {
+        } catch (apErr: Exception) { AppLog.swallowed("SkillGithubInstall", apErr);
             return ToolResult(false,
                 "SKILL.md 不是 UTF-8 文本，未安装")
         }

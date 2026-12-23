@@ -1,5 +1,7 @@
 package com.xlm.aperiolite.tools
 
+import com.xlm.aperiolite.core.AppLog
+
 import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
@@ -15,6 +17,15 @@ import java.io.File
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
+
+// 常量正则只编译一次：原先每次调用都重新编译，费电费时；表达式原文未动。
+private val cachedRegexImageEditTools1 by lazy { Regex(
+            "[\\w\\-\\u4e00-\\u9fa5（）()]+\\.(jpg|jpeg|png|webp)",
+            RegexOption.IGNORE_CASE) }
+private val cachedRegexImageEditTools2 by lazy { Regex("(\\d{1,4})\\s*(%|％|像素|px)") }
+private val cachedRegexImageEditTools3 by lazy { Regex("(\\d{2,3})\\s*度") }
+private val cachedRegexImageEditTools4 by lazy { Regex("[「\"“]([^」\"”]{1,60})[」\"”]") }
+private val cachedRegexImageEditTools5 by lazy { Regex("(半透明|透明|大一点|小一点|大些|小些)$") }
 
 /**
  * 本地改图/去水印（2026-12-22 用户定：自己的照片说去水印就办，
@@ -37,10 +48,6 @@ object WatermarkLogic {
         "水印去掉", "水印去除", "消除水印", "抹掉水印", "擦掉水印",
         "去掉照片里的水印", "去除照片里的水印", "照片去水印",
         "图片去水印", "这张图去水印", "帮我去水印")
-    private val conceptWords = listOf(
-        "怎么", "如何", "为什么", "教程", "什么意思", "是什么",
-        "能不能", "可不可以", "原理", "区别", "合法", "违法")
-
     /**
      * 是不是去水印指令：含水印+去除动作，或「把…水印…去掉」
      * 这类把字结构；问概念/问方法不算（落回模型正常答）。
@@ -50,7 +57,8 @@ object WatermarkLogic {
         val s = text.trim()
         if (s.isEmpty() || s.length > 300) return false
         if ("水印" !in s) return false
-        if (conceptWords.any { it in s }) return false
+        if (DirectRouter.isConceptQuestion(s,
+                listOf("什么意思", "合法", "违法"))) return false
         if (actionWords.any { it in s }) return true
         // 自然说法：水印和去掉/去除/消除/抹掉/擦掉同句出现
         return listOf("去掉", "去除", "消除", "抹掉", "擦掉", "去掉它",
@@ -222,24 +230,11 @@ object WatermarkLogic {
 
     /** 从指令里拆文件名关键词（带扩展名才认，不猜；
      *  「去掉海边.jpg」把指令词剥掉，只留文件名）。 */
-    fun fileKeyword(text: String): String {
-        var name = Regex(
-            "[\\w\\-\\u4e00-\\u9fa5（）()]+\\.(jpg|jpeg|png|webp)",
-            RegexOption.IGNORE_CASE).find(text)?.value.orEmpty()
-        var changed = true
-        while (changed) {
-            changed = false
-            for (p in listOf("帮我把", "帮我", "请把", "去掉",
-                    "去除", "把", "这张", "这个", "那个", "照片",
-                    "图片", "处理", "的", "里")) {
-                if (name.startsWith(p) &&
-                    name.length > p.length + 4) {
-                    name = name.removePrefix(p); changed = true
-                }
-            }
-        }
-        return name
-    }
+    fun fileKeyword(text: String): String =
+        MediaFileKeyword.extract(text, cachedRegexImageEditTools1,
+            listOf("帮我把", "帮我", "请把", "去掉",
+                "去除", "把", "这张", "这个", "那个", "照片",
+                "图片", "处理", "的", "里"))
 
     /**
      * 图片去水印指令：明说视频/刚附视频的归视频工具，
@@ -383,7 +378,7 @@ object ImageEditLogic {
         // 数值归四边
         data class Amount(val value: Int, val percent: Boolean)
         val amounts = mutableMapOf<String, Amount>()
-        val numRe = Regex("(\\d{1,4})\\s*(%|％|像素|px)")
+        val numRe = cachedRegexImageEditTools2
         val sideWords = listOf(
             "top" to listOf("上边", "上面", "顶部", "上方", "上"),
             "bottom" to listOf("下边", "下面", "底部", "下方", "下"),
@@ -519,7 +514,7 @@ object ImageFxLogic {
 
     fun parseTransform(text: String): TransformPlan {
         val s = text
-        val deg = Regex("(\\d{2,3})\\s*度").find(s)
+        val deg = cachedRegexImageEditTools3.find(s)
             ?.groupValues?.get(1)?.toIntOrNull()
         return when {
             listOf("左右翻转", "水平翻转", "镜像").any { it in s } ->
@@ -777,7 +772,7 @@ object ImageFxLogic {
         val watermark = "水印" in s
         var content = ""
         // 引号里的是内容
-        val quoted = Regex("[「\"“]([^」\"”]{1,60})[」\"”]")
+        val quoted = cachedRegexImageEditTools4
             .find(s)?.groupValues?.get(1)?.trim().orEmpty()
         if (quoted.isNotEmpty()) content = quoted
         if (content.isEmpty()) {
@@ -797,7 +792,7 @@ object ImageFxLogic {
         // 位置/样式词不是内容，剥掉尾巴
         content = content
             .removePrefix("写上").removePrefix("写")
-            .replace(Regex("(半透明|透明|大一点|小一点|大些|小些)$"), "")
+            .replace(cachedRegexImageEditTools5, "")
             .trim()
         if (content in listOf("我的名字", "名字", "我的名"))
             return null
@@ -834,31 +829,20 @@ object ImageFxLogic {
  * 附图去水印就落模型——这是本批根因之一。
  */
 object AttachedImageHolder {
-    private const val FRESH_MS = 5 * 60_000L
-    @Volatile private var dataUri: String = ""
-    @Volatile private var name: String = ""
-    @Volatile private var at: Long = 0L
+    private val holder = FreshAttachmentHolder("刚发的照片")
 
-    @Synchronized
-    fun set(uri: String, imageName: String) {
-        dataUri = uri; name = imageName
-        at = System.currentTimeMillis()
-    }
+    fun set(uri: String, imageName: String) =
+        holder.set(uri, imageName)
 
     /** 只看有没有新鲜附图（触发判定用，不消费）。 */
-    @Synchronized
     fun hasFresh(now: Long = System.currentTimeMillis()): Boolean =
-        dataUri.isNotEmpty() && now - at <= FRESH_MS
+        holder.hasFresh(now)
 
     /** 取走附图（一次性）；过期/没有返回 null。 */
-    @Synchronized
     fun consume(now: Long = System.currentTimeMillis()):
-        Pair<String, String>? {
-        val uri = dataUri; val n = name; val t = at
-        dataUri = ""; name = ""; at = 0L
-        if (uri.isEmpty() || now - t > FRESH_MS) return null
-        return uri to n.ifBlank { "刚发的照片" }
-    }
+        Pair<String, String>? = holder.consume(now)
+
+    fun clear() = holder.clear()
 
     /** 附图落临时文件（参考图生图要 File）；失败返回 null。 */
     fun consumeToFile(ctx: Context): File? {
@@ -1130,10 +1114,10 @@ private class RemoveWatermarkTool : Tool {
                     "），在相册 Aperio 文件夹，已回读核对；" +
                     "处理了" + region.label + defaultNote +
                     "；原图保留没动。" + effectNote)
-        } catch (e: OutOfMemoryError) {
+        } catch (e: OutOfMemoryError) { AppLog.swallowed("ImageEditTools", e);
             return ToolResult(false,
                 "图片太大内存不够，未处理。先压缩图片再去水印")
-        } catch (_: Exception) {
+        } catch (apErr: Exception) { AppLog.swallowed("ImageEditTools", apErr);
             return ToolResult(false,
                 "去水印失败，未保存（原图没动）。把照片发给我再试一次")
         }
@@ -1147,7 +1131,7 @@ private fun decodeDataUri(uri: String): Bitmap? {
     if (b64.isEmpty()) return null
     val bytes = try {
         Base64.decode(b64, Base64.DEFAULT)
-    } catch (_: Exception) { return null }
+    } catch (apErr: Exception) { AppLog.swallowed("ImageEditTools", apErr); return null }
     if (bytes.isEmpty()) return null
     val bounds = BitmapFactory.Options()
         .apply { inJustDecodeBounds = true }
@@ -1267,7 +1251,7 @@ private fun autosaveDraft(ctx: Context, bmp: Bitmap,
 
 private fun clearDraftQuietly(ctx: Context) {
     try { editSessionStore(ctx).clearDraft() }
-    catch (_: Exception) {}
+    catch (e: Exception) { AppLog.swallowed("ImageEditTools", e) }
 }
 
 /** 记最近一次改图计划（内存+文件），供「按刚才那样」复用。 */
@@ -1278,7 +1262,7 @@ private fun rememberEditPlan(ctx: Context, steps: List<EditStep>,
         System.currentTimeMillis())
     LastEditPlan.remember(record)
     try { editSessionStore(ctx).saveLastPlan(record) }
-    catch (_: Exception) {}
+    catch (e: Exception) { AppLog.swallowed("ImageEditTools", e) }
 }
 
 /** 读最近计划：内存没有（进程重启过）再读文件并回填内存。 */
@@ -1659,10 +1643,10 @@ private class ImageCropTool : Tool {
                     ow + "×" + oh + "），在相册 Aperio 文件夹，" +
                     "已回读核对；" + notes.joinToString("；") +
                     "；原图保留没动")
-        } catch (_: OutOfMemoryError) {
+        } catch (apErr: OutOfMemoryError) { AppLog.swallowed("ImageEditTools", apErr);
             return ToolResult(false,
                 "图片太大内存不够，未处理。先压缩图片再裁剪")
-        } catch (_: Exception) {
+        } catch (apErr: Exception) { AppLog.swallowed("ImageEditTools", apErr);
             return ToolResult(false,
                 "裁剪失败，未保存（原图没动）。把照片发给我再试一次")
         } finally {
@@ -1743,10 +1727,10 @@ private abstract class LocalImageTool(
                     saved.name + "（" + (saved.size / 1024) +
                     "KB，" + ow + "×" + oh + "），在相册 Aperio " +
                     "文件夹，已回读核对；" + note + "；原图保留没动")
-        } catch (_: OutOfMemoryError) {
+        } catch (apErr: OutOfMemoryError) { AppLog.swallowed("ImageEditTools", apErr);
             return ToolResult(false,
                 "图片太大内存不够，未处理。先压缩图片再" + action)
-        } catch (_: Exception) {
+        } catch (apErr: Exception) { AppLog.swallowed("ImageEditTools", apErr);
             return ToolResult(false,
                 action + "失败，未保存（原图没动）。把照片发给我再试一次")
         } finally {
@@ -1928,10 +1912,10 @@ private class ImageReuseTool : Tool {
                     record.describe(System.currentTimeMillis()) +
                     "；这张实际做了：" + notes.joinToString("；") +
                     "；原图保留没动")
-        } catch (_: OutOfMemoryError) {
+        } catch (apErr: OutOfMemoryError) { AppLog.swallowed("ImageEditTools", apErr);
             return ToolResult(false,
                 "图片太大内存不够，未处理。先压缩图片再按上次处理")
-        } catch (_: Exception) {
+        } catch (apErr: Exception) { AppLog.swallowed("ImageEditTools", apErr);
             return ToolResult(false,
                 "按上次处理失败，未保存（原图没动）。" +
                     "把照片发给我再试一次")
@@ -2003,10 +1987,10 @@ private class ImageDraftTool : Tool {
                     "），在相册 Aperio 文件夹，已回读核对；" +
                     draft.describe(System.currentTimeMillis()) +
                     "；恢复后草稿已清掉")
-        } catch (_: OutOfMemoryError) {
+        } catch (apErr: OutOfMemoryError) { AppLog.swallowed("ImageEditTools", apErr);
             return ToolResult(false,
                 "草稿图片太大内存不够，未恢复，草稿还留着")
-        } catch (_: Exception) {
+        } catch (apErr: Exception) { AppLog.swallowed("ImageEditTools", apErr);
             return ToolResult(false,
                 "草稿恢复失败，草稿还留着，可再说一次恢复草稿")
         }

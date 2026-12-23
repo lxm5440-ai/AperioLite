@@ -1,5 +1,8 @@
 package com.xlm.aperiolite.ui
 
+import com.xlm.aperiolite.core.AppLog
+import com.xlm.aperiolite.core.SafeWebView
+
 import android.app.AlertDialog
 import android.app.DownloadManager
 import android.content.ClipData
@@ -27,7 +30,6 @@ import android.webkit.WebChromeClient
 import android.webkit.WebResourceError
 import android.webkit.WebResourceRequest
 import android.webkit.WebResourceResponse
-import android.webkit.WebSettings
 import android.webkit.WebStorage
 import android.webkit.WebView
 import android.webkit.WebViewClient
@@ -196,7 +198,7 @@ abstract class BaseBrowserActivity : ComponentActivity() {
         super.onCreate(savedInstanceState)
         // 必须在本进程创建任何 WebView 之前设数据目录后缀，
         // 两个浏览器进程各用各的目录，登录状态才真正分开
-        runCatching { WebView.setDataDirectorySuffix(dataSuffix) }
+        runCatching { WebView.setDataDirectorySuffix(dataSuffix) }.onFailure { AppLog.swallowed("Browsers", it) }
         title = titleText
         val decoded = BrowserStateCodec.decode(
             prefs.getString(KEY_BROWSER_STATE, null))
@@ -349,9 +351,14 @@ abstract class BaseBrowserActivity : ComponentActivity() {
         root.addView(progress, LinearLayout.LayoutParams(
             LinearLayout.LayoutParams.MATCH_PARENT, dp(3)))
 
-        val wv = WebView(this).apply {
-            settings.javaScriptEnabled = true
-            settings.domStorageEnabled = true
+        // 安全基线统一走 SafeWebView 浏览器档（JS/DOM 存储
+        // 开、文件与 content 访问关、混合内容兼容、表单
+        // 不存）；下面只留本浏览器自己的显示与登录设置
+        val wv = SafeWebView.create(
+            this, SafeWebView.Profile.BROWSER).apply {
+            // WebSQL 数据库：老站点登录态有用，通用浏览器
+            // 原先就开着，保留；内嵌网页档不跟着放宽
+            @Suppress("DEPRECATION")
             settings.databaseEnabled = true
             settings.loadWithOverviewMode = true
             settings.useWideViewPort = true
@@ -359,10 +366,6 @@ abstract class BaseBrowserActivity : ComponentActivity() {
             settings.builtInZoomControls = true
             settings.displayZoomControls = false
             settings.mediaPlaybackRequiresUserGesture = false
-            settings.allowFileAccess = false
-            settings.mixedContentMode =
-                WebSettings.MIXED_CONTENT_COMPATIBILITY_MODE
-            settings.saveFormData = false
             // 去掉 WebView 标识（; wv 和 Version/4.0 都是），
             // 免得登录页把内置浏览器拦下来/按 WebView 降级
             settings.userAgentString = settings.userAgentString
@@ -396,7 +399,7 @@ abstract class BaseBrowserActivity : ComponentActivity() {
                     old?.stopLoading()
                     (old?.parent as? LinearLayout)?.removeView(old)
                     old?.destroy()
-                }
+                }.onFailure { AppLog.swallowed("Browsers", it) }
                 setContentView(buildUi())
                 val last = prefs.getString(KEY_LAST_URL, "").orEmpty()
                 val restore = last.startsWith("http")
@@ -703,7 +706,7 @@ abstract class BaseBrowserActivity : ComponentActivity() {
                 url, title)
             BrowserAutomation.finishClaim(this, cmd.id)
             sensitiveValues.remove(cmd.id)
-            if (cmd.sensitive) runCatching { web?.clearFormData() }
+            if (cmd.sensitive) runCatching { web?.clearFormData() }.onFailure { AppLog.swallowed("Browsers", it) }
             automationBusy = false
         }
         if (BrowserAutomation.isCancelled(this, cmd.id)) {

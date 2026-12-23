@@ -13,6 +13,8 @@ import android.graphics.Bitmap
 import android.graphics.Color
 import android.graphics.drawable.GradientDrawable
 import android.os.Bundle
+import android.text.Editable
+import android.text.TextWatcher
 import android.os.Handler
 import android.os.Looper
 import android.service.voice.VoiceInteractionSession
@@ -261,6 +263,28 @@ open class AssistPanelSession(ctx: Context) : VoiceInteractionSession(ctx) {
                     sendTyped(); true
                 } else false
             }
+            // 像在问当前屏幕但没勾「带上当前屏幕」：只提示
+            // 建议勾选，绝不替用户勾上/擅发屏幕（用户决定）
+            addTextChangedListener(object : TextWatcher {
+                override fun beforeTextChanged(
+                    s: CharSequence?, a: Int, b: Int, c: Int) {}
+                override fun onTextChanged(
+                    s: CharSequence?, a: Int, b: Int, c: Int) {}
+                override fun afterTextChanged(s: Editable?) {
+                    if (busy) return
+                    val q = s?.toString().orEmpty()
+                    val suggest = attachCheck?.isChecked != true &&
+                        screen?.canAskScreen == true &&
+                        AssistPrompt.looksLikeScreenQuestion(q)
+                    if (suggest) statusView?.text =
+                        "这句像是在问当前屏幕，建议勾「带上" +
+                            "当前屏幕」再发送；不勾就只发这句话，" +
+                            "我不会擅自带上屏幕。"
+                    else if (statusView?.text?.toString()
+                            ?.startsWith("这句像是在问") == true)
+                        refreshScreenUi()
+                }
+            })
         }
         voiceBtn = chip("语音") { toggleVoice() }
         inputRow.addView(input, rowParams(1f))

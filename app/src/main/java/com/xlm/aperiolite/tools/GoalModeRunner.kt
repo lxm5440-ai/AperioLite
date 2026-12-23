@@ -6,6 +6,11 @@ import com.xlm.aperiolite.core.OneShotChat
 import com.xlm.aperiolite.data.Store
 import java.io.File
 
+// 常量正则只编译一次：原先每次调用都重新编译，费电费时；表达式原文未动。
+private val cachedRegexGoalModeRunner1 by lazy { Regex("(\\d+)\\s*轮") }
+private val cachedRegexGoalModeRunner2 by lazy { Regex("词元\\s*([\\d,]+)") }
+private val cachedRegexGoalModeRunner3 by lazy { Regex("费用\\s*([\\d.]+)\\s*元") }
+
 /**
  * 目标模式落盘 + 单独检查执行（状态机在 core/GoalMode.kt）。
  *
@@ -99,7 +104,7 @@ object GoalModeRunner {
                 else r
             }
             GoalMode.Cmd.EXTEND -> {
-                val n = Regex("(\\d+)\\s*轮").find(text)
+                val n = cachedRegexGoalModeRunner1.find(text)
                     ?.groupValues?.get(1)?.toIntOrNull()
                 if (n == null) ToolResult(false,
                     "没说清加到几轮。例：「目标加轮到50轮」")
@@ -111,10 +116,10 @@ object GoalModeRunner {
                     .forEach { summary = summary.replace(it, " ") }
                 summary = summary.trim().trim('：', ':', ' ')
                 // 可选记账：「…（词元12000，费用0.5元）」认得出才记
-                val tokens = Regex("词元\\s*([\\d,]+)").find(text)
+                val tokens = cachedRegexGoalModeRunner2.find(text)
                     ?.groupValues?.get(1)?.replace(",", "")
                     ?.toLongOrNull() ?: 0
-                val costFen = Regex("费用\\s*([\\d.]+)\\s*元")
+                val costFen = cachedRegexGoalModeRunner3
                     .find(text)?.groupValues?.get(1)?.toDoubleOrNull()
                     ?.let { (it * 100).toLong() } ?: 0
                 persist(ctx, GoalMode.recordRound(

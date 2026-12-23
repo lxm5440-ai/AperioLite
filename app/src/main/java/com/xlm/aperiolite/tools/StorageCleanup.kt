@@ -7,6 +7,10 @@ import com.xlm.aperiolite.core.Stop
 import java.io.File
 import java.util.Locale
 
+// 常量正则只编译一次：原先每次调用都重新编译，费电费时；表达式原文未动。
+private val cachedRegexStorageCleanup1 by lazy { Regex("不(清理|清除|清|删|扫描|查)") }
+private val cachedRegexStorageCleanup2 by lazy { Regex("^我(刚|已经)?.{0,4}(清理|清除|删).{0,4}(了|过)") }
+
 /** 存储清理/扫描意图：只认明确说法，不拿整句当文件名。 */
 internal enum class StorageIntent { NONE, SCAN, CLEAN }
 
@@ -29,7 +33,7 @@ internal fun storageIntent(text: String): StorageIntent {
             "不准", "取消", "先不", "没让你", "谁让你")
             .any { it in negCheck })
         return StorageIntent.NONE
-    if (Regex("不(清理|清除|清|删|扫描|查)").containsMatchIn(negCheck))
+    if (cachedRegexStorageCleanup1.containsMatchIn(negCheck))
         return StorageIntent.NONE
     // 疑问/讨论不触发：「清理缓存会不会删照片」「是否要清理」
     // 是在问，不许真删（storage_advice 标 SAFE，疑问闸门
@@ -52,7 +56,7 @@ internal fun storageIntent(text: String): StorageIntent {
     if (listOf("已经清理", "已经清除", "清理过了", "清理完了",
             "清完了", "删完了", "刚才清理", "上次清理",
             "昨天清理", "前天清理").any { it in s } ||
-        Regex("^我(刚|已经)?.{0,4}(清理|清除|删).{0,4}(了|过)")
+        cachedRegexStorageCleanup2
             .containsMatchIn(s))
         return StorageIntent.NONE
     // 打开/下载/卸载清理类软件是操作应用，不是清垃圾：

@@ -7,6 +7,17 @@ import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 
+// 常量正则只编译一次：原先每次调用都重新编译，费电费时；表达式原文未动。
+private val cachedRegexProjectMemory1 by lazy { Regex("-----BEGIN [A-Z ]*PRIVATE KEY-----[\\s\\S]*?" +
+            "-----END [A-Z ]*PRIVATE KEY-----") }
+private val cachedRegexProjectMemory2 by lazy { Regex("\\bAKIA[A-Z0-9]{16}\\b") }
+private val cachedRegexProjectMemory3 by lazy { Regex("\\bxox[baprs]-[A-Za-z0-9-]{10,}") }
+private val cachedRegexProjectMemory4 by lazy { Regex("\\bglpat-[A-Za-z0-9_-]{10,}") }
+private val cachedRegexProjectMemory5 by lazy { Regex("\\bhf_[A-Za-z0-9]{20,}") }
+private val cachedRegexProjectMemory6 by lazy { Regex("\\bnpm_[A-Za-z0-9]{20,}") }
+private val cachedRegexProjectMemory7 by lazy { Regex("(?i)([a-z][a-z0-9+.-]*://[^\\s/:@]+:)[^\\s/@]+(@)") }
+private val cachedRegexProjectMemory8 by lazy { Regex("\\b\\d{17}[\\dXx]\\b") }
+
 /**
  * 项目记忆写回（借鉴编码代理的项目 MEMORY.md 设计，只借
  * 设计不抄代码）：绑定工作区根目录的 MEMORY.md 是项目长期
@@ -33,17 +44,16 @@ object ProjectMemory {
 
     private val extraRules: List<Regex> = listOf(
         // 私钥块整段
-        Regex("-----BEGIN [A-Z ]*PRIVATE KEY-----[\\s\\S]*?" +
-            "-----END [A-Z ]*PRIVATE KEY-----"),
-        Regex("\\bAKIA[A-Z0-9]{16}\\b"),
-        Regex("\\bxox[baprs]-[A-Za-z0-9-]{10,}"),
-        Regex("\\bglpat-[A-Za-z0-9_-]{10,}"),
-        Regex("\\bhf_[A-Za-z0-9]{20,}"),
-        Regex("\\bnpm_[A-Za-z0-9]{20,}"),
+        cachedRegexProjectMemory1,
+        cachedRegexProjectMemory2,
+        cachedRegexProjectMemory3,
+        cachedRegexProjectMemory4,
+        cachedRegexProjectMemory5,
+        cachedRegexProjectMemory6,
         // 带密码的网址 scheme://user:pass@host
-        Regex("(?i)([a-z][a-z0-9+.-]*://[^\\s/:@]+:)[^\\s/@]+(@)"),
+        cachedRegexProjectMemory7,
         // 身份证号形状（18 位，末位可 X）
-        Regex("\\b\\d{17}[\\dXx]\\b")
+        cachedRegexProjectMemory8
     )
 
     data class Sanitized(val text: String, val filtered: Int)

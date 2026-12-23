@@ -1,5 +1,9 @@
 package com.xlm.aperiolite.tools
 
+import com.xlm.aperiolite.core.AppExecutors
+
+import com.xlm.aperiolite.core.AppLog
+
 import com.xlm.aperiolite.core.ErrorText
 
 import com.xlm.aperiolite.core.SharedHttp
@@ -15,6 +19,42 @@ import okhttp3.Request
 import java.io.File
 import java.net.URLDecoder
 import java.util.concurrent.TimeUnit
+
+// 常量正则只编译一次：原先每次调用都重新编译，费电费时；表达式原文未动。
+private val cachedRegexTerminalEngine1 by lazy { Regex("[A-Za-z_][A-Za-z0-9_]*=.*") }
+private val cachedRegexTerminalEngine2 by lazy { Regex("\\s+") }
+private val cachedRegexTerminalEngine3 by lazy { Regex("rm\\s+(-\\S*\\s+)*(/|/\\*|/system\\S*|/data/?(\\*|\\s|$|;)|/sdcard/?(\\*|\\s|$|;)|/storage/(emulated/0|self/primary)/?(\\*|\\s|$|;)|~/?(\\*|\\s|$|;)|\\\$HOME/?(\\*|\\s|$|;))") }
+private val cachedRegexTerminalEngine4 by lazy { Regex(":\\s*\\(\\s*\\)\\s*\\{") }
+private val cachedRegexTerminalEngine5 by lazy { Regex("dd\\b[^;|&]*of=/dev/") }
+private val cachedRegexTerminalEngine6 by lazy { Regex(">\\s*/dev/(block|sd)") }
+private val cachedRegexTerminalEngine7 by lazy { Regex("chmod\\s+(-\\S*\\s+)*777\\s+/\\s*$") }
+private val cachedRegexTerminalEngine8 by lazy { Regex("mkfs\\b[^;|&]*/dev/") }
+private val cachedRegexTerminalEngine9 by lazy { Regex("\\b(wipefs|blkdiscard)\\b") }
+private val cachedRegexTerminalEngine10 by lazy { Regex("rm\\s+(-\\S*\\s+)*\\.\\s*$") }
+private val cachedRegexTerminalEngine11 by lazy { Regex("\\bfind\\b[^;|&]*(-delete|-exec)") }
+private val cachedRegexTerminalEngine12 by lazy { Regex("\\bxargs\\b[^;|&]*\\brm\\b") }
+private val cachedRegexTerminalEngine13 by lazy { Regex("\\bsed\\b[^;|&]*\\s-i") }
+private val cachedRegexTerminalEngine14 by lazy { Regex("\\b(pm|am)\\s+(uninstall|clear|disable|force-stop)") }
+private val cachedRegexTerminalEngine15 by lazy { Regex("\\bsettings\\s+put\\b") }
+private val cachedRegexTerminalEngine16 by lazy { Regex("\\btar\\b[^;|&]*\\s-?x") }
+private val cachedRegexTerminalEngine17 by lazy { Regex("\\bunzip\\b[^;|&]*\\s-o\\b") }
+private val cachedRegexTerminalEngine18 by lazy { Regex("(^|[^>])>\\s*\\S") }
+private val cachedRegexTerminalEngine19 by lazy { Regex("\\bmv\\b[^;|&]*\\s-f\\b") }
+private val cachedRegexTerminalEngine20 by lazy { Regex("\\bcp\\b[^;|&]*\\s-f\\b") }
+private val cachedRegexTerminalEngine21 by lazy { Regex("\\bln\\b[^;|&]*\\s-\\S*f") }
+private val cachedRegexTerminalEngine22 by lazy { Regex("\\$\\(|`") }
+private val cachedRegexTerminalEngine23 by lazy { Regex("\\bawk\\b[^;|&]*system\\s*\\(") }
+private val cachedRegexTerminalEngine24 by lazy { Regex("\\btee\\b") }
+private val cachedRegexTerminalEngine25 by lazy { Regex("\\b(curl|wget|download)\\b[^;|&]*(\\s-o\\s|\\s--output)") }
+private val cachedRegexTerminalEngine26 by lazy { Regex("\\b(cp|mv)\\b[^;|&]*\\s/(sdcard|storage|data)/") }
+private val cachedRegexTerminalEngine27 by lazy { Regex("\\s-c\\s") }
+private val cachedRegexTerminalEngine28 by lazy { Regex("(^|[;&|]\\s*)ping(\\s|$)") }
+private val cachedRegexTerminalEngine29 by lazy { Regex("\\s-[nb]\\b") }
+private val cachedRegexTerminalEngine30 by lazy { Regex("(^|[;&|]\\s*)top(\\s|$)") }
+private val cachedRegexTerminalEngine31 by lazy { Regex("\\s-[dtT]\\b") }
+private val cachedRegexTerminalEngine32 by lazy { Regex("(^|[;&|]\\s*)logcat(\\s|$)") }
+private val cachedRegexTerminalEngine33 by lazy { Regex("^\\s*[A-Za-z_][A-Za-z0-9_]*=") }
+private val cachedRegexTerminalEngine34 by lazy { Regex("[/\\\\:*?\"<>|]") }
 
 /**
  * 内置终端引擎：终端窗口和终端工具共用。
@@ -96,7 +136,7 @@ object TerminalEngine {
 
     fun cancel() {
         sessions.forEach { it.cancelled = true
-            runCatching { it.call?.cancel() }
+            runCatching { it.call?.cancel() }.onFailure { AppLog.swallowed("TerminalEngine", it) }
             killTree(it.proc) }
     }
 
@@ -128,7 +168,7 @@ object TerminalEngine {
                         ?: return@forEach
                     children.getOrPut(ppid) { mutableListOf() } += pid
                 }
-            }
+            }.onFailure { AppLog.swallowed("TerminalEngine", it) }
             val order = mutableListOf<Int>()
             val queue = ArrayDeque<Int>()
             queue += root
@@ -137,10 +177,10 @@ object TerminalEngine {
                 children[cur]?.forEach { order += it; queue += it }
             }
             order.asReversed().forEach {
-                runCatching { android.os.Process.killProcess(it) }
+                runCatching { android.os.Process.killProcess(it) }.onFailure { AppLog.swallowed("TerminalEngine", it) }
             }
         }
-        runCatching { proc.destroyForcibly() }
+        runCatching { proc.destroyForcibly() }.onFailure { AppLog.swallowed("TerminalEngine", it) }
     }
 
     /**
@@ -247,7 +287,7 @@ object TerminalEngine {
             val tokens = tokenize(seg.trim().removePrefix("(").trim())
             var idx = 0
             while (idx < tokens.size &&
-                (tokens[idx].matches(Regex("[A-Za-z_][A-Za-z0-9_]*=.*")) ||
+                (tokens[idx].matches(cachedRegexTerminalEngine1) ||
                     tokens[idx] in listOf("command", "env", "nohup", "time"))) idx++
             tokens.getOrNull(idx)?.substringAfterLast('/')
         }
@@ -262,17 +302,17 @@ object TerminalEngine {
 
     /** 危险判定：SAFE 直接跑，CONFIRM 先弹窗，BLOCKED 直接拒绝。 */
     fun dangerOf(cmd: String): Pair<Danger, String> {
-        val norm = cmd.trim().replace(Regex("\\s+"), " ")
+        val norm = cmd.trim().replace(cachedRegexTerminalEngine2, " ")
         val blocked = listOf(
             // 只拦删根目录级目标，删单个文件（如下载目录里的）不拦
-            Regex("rm\\s+(-\\S*\\s+)*(/|/\\*|/system\\S*|/data/?(\\*|\\s|$|;)|/sdcard/?(\\*|\\s|$|;)|/storage/(emulated/0|self/primary)/?(\\*|\\s|$|;)|~/?(\\*|\\s|$|;)|\\\$HOME/?(\\*|\\s|$|;))"),
-            Regex(":\\s*\\(\\s*\\)\\s*\\{"),
-            Regex("dd\\b[^;|&]*of=/dev/"),
-            Regex(">\\s*/dev/(block|sd)"),
-            Regex("chmod\\s+(-\\S*\\s+)*777\\s+/\\s*$"),
-            Regex("mkfs\\b[^;|&]*/dev/"),
-            Regex("\\b(wipefs|blkdiscard)\\b"),
-            Regex("rm\\s+(-\\S*\\s+)*\\.\\s*$")
+            cachedRegexTerminalEngine3,
+            cachedRegexTerminalEngine4,
+            cachedRegexTerminalEngine5,
+            cachedRegexTerminalEngine6,
+            cachedRegexTerminalEngine7,
+            cachedRegexTerminalEngine8,
+            cachedRegexTerminalEngine9,
+            cachedRegexTerminalEngine10
         )
         if (blocked.any { it.containsMatchIn(norm) })
             return Danger.BLOCKED to "这条会毁系统，已拒绝"
@@ -281,24 +321,24 @@ object TerminalEngine {
             dangerHeads[h]?.let { return Danger.CONFIRM to it }
         }
         val confirmPatterns = listOf(
-            Regex("\\bfind\\b[^;|&]*(-delete|-exec)"),
-            Regex("\\bxargs\\b[^;|&]*\\brm\\b"),
-            Regex("\\bsed\\b[^;|&]*\\s-i"),
-            Regex("\\b(pm|am)\\s+(uninstall|clear|disable|force-stop)"),
-            Regex("\\bsettings\\s+put\\b"),
-            Regex("\\btar\\b[^;|&]*\\s-?x"),
-            Regex("\\bunzip\\b[^;|&]*\\s-o\\b"),
-            Regex("(^|[^>])>\\s*\\S"),
-            Regex("\\bmv\\b[^;|&]*\\s-f\\b"),
-            Regex("\\bcp\\b[^;|&]*\\s-f\\b"),
-            Regex("\\bln\\b[^;|&]*\\s-\\S*f"),
+            cachedRegexTerminalEngine11,
+            cachedRegexTerminalEngine12,
+            cachedRegexTerminalEngine13,
+            cachedRegexTerminalEngine14,
+            cachedRegexTerminalEngine15,
+            cachedRegexTerminalEngine16,
+            cachedRegexTerminalEngine17,
+            cachedRegexTerminalEngine18,
+            cachedRegexTerminalEngine19,
+            cachedRegexTerminalEngine20,
+            cachedRegexTerminalEngine21,
             // 命令替换/反引号里藏的命令段头扫描看不见，走确认
-            Regex("\\$\\(|`"),
-            Regex("\\bawk\\b[^;|&]*system\\s*\\("),
-            Regex("\\btee\\b"),
+            cachedRegexTerminalEngine22,
+            cachedRegexTerminalEngine23,
+            cachedRegexTerminalEngine24,
             // 下载写到指定路径会覆盖已有文件，走确认
-            Regex("\\b(curl|wget|download)\\b[^;|&]*(\\s-o\\s|\\s--output)"),
-            Regex("\\b(cp|mv)\\b[^;|&]*\\s/(sdcard|storage|data)/")
+            cachedRegexTerminalEngine25,
+            cachedRegexTerminalEngine26
         )
         if (confirmPatterns.any { it.containsMatchIn(norm) })
             return Danger.CONFIRM to "会改动/覆盖文件"
@@ -346,15 +386,15 @@ object TerminalEngine {
         }
         var effective = trimmed
         // 防挂死：ping 默认 4 次、top 只刷一次、logcat 只倒已有日志
-        if ("ping" in heads && !Regex("\\s-c\\s").containsMatchIn(effective))
-            effective = effective.replace(Regex("(^|[;&|]\\s*)ping(\\s|$)"),
+        if ("ping" in heads && !cachedRegexTerminalEngine27.containsMatchIn(effective))
+            effective = effective.replace(cachedRegexTerminalEngine28,
                 "$1ping -c 4$2")
-        if ("top" in heads && !Regex("\\s-[nb]\\b").containsMatchIn(effective))
-            effective = effective.replace(Regex("(^|[;&|]\\s*)top(\\s|$)"),
+        if ("top" in heads && !cachedRegexTerminalEngine29.containsMatchIn(effective))
+            effective = effective.replace(cachedRegexTerminalEngine30,
                 "$1top -n 1$2")
         if ("logcat" in heads &&
-            !Regex("\\s-[dtT]\\b").containsMatchIn(effective))
-            effective = effective.replace(Regex("(^|[;&|]\\s*)logcat(\\s|$)"),
+            !cachedRegexTerminalEngine31.containsMatchIn(effective))
+            effective = effective.replace(cachedRegexTerminalEngine32,
                 "$1logcat -d$2")
         return runShell(ctx, effective, cwd, timeoutSec, session)
     }
@@ -391,7 +431,8 @@ object TerminalEngine {
         val buf = StringBuilder()
         val totalChars = java.util.concurrent.atomic.AtomicLong(0)
         val readerError = java.util.concurrent.atomic.AtomicBoolean(false)
-        val reader = Thread {
+        val reader = AppExecutors.newDaemonThread(
+            "ap2-terminal-reader") {
             try {
                 proc.inputStream.bufferedReader().use { r ->
                     val chunk = CharArray(4096)
@@ -410,8 +451,6 @@ object TerminalEngine {
                 readerError.set(true)
             }
         }
-        reader.isDaemon = true
-        reader.name = "ap2-terminal-reader"
         reader.start()
         val done = proc.waitFor(timeoutSec.toLong(), TimeUnit.SECONDS)
         if (!done) {
@@ -469,7 +508,7 @@ object TerminalEngine {
             segments.none { (_, text) ->
                 val head = segmentHeads(text).firstOrNull() ?: ""
                 head in statefulHeads ||
-                    Regex("^\\s*[A-Za-z_][A-Za-z0-9_]*=")
+                    cachedRegexTerminalEngine33
                         .containsMatchIn(text)
             }
         if (!canSplit) {
@@ -583,7 +622,7 @@ object TerminalEngine {
             .substringAfterLast('/').ifEmpty { "download.bin" }
         val decoded = runCatching { URLDecoder.decode(raw, "UTF-8") }
             .getOrDefault(raw)
-        return decoded.replace(Regex("[/\\\\:*?\"<>|]"), "_")
+        return decoded.replace(cachedRegexTerminalEngine34, "_")
             .ifBlank { "download.bin" }
     }
 
@@ -844,9 +883,9 @@ object TerminalEngine {
                 var lastBucket = -1
                 val maxBytes = 2L * 1024 * 1024 * 1024
                 if (total > maxBytes) {
-                    runCatching { sink.close() }
+                    runCatching { sink.close() }.onFailure { AppLog.swallowed("TerminalEngine", it) }
                     mediaUri?.let { runCatching {
-                        ctx.contentResolver.delete(it, null, null) } }
+                        ctx.contentResolver.delete(it, null, null) }.onFailure { AppLog.swallowed("TerminalEngine", it) } }
                     targetFile?.delete()
                     return Result(false, "文件超过 2GB，未下载")
                 }
@@ -883,13 +922,13 @@ object TerminalEngine {
                 } catch (e: Exception) {
                     // 半截文件清掉，不留假下载
                     mediaUri?.let { runCatching {
-                        ctx.contentResolver.delete(it, null, null) } }
+                        ctx.contentResolver.delete(it, null, null) }.onFailure { AppLog.swallowed("TerminalEngine", it) } }
                     targetFile?.delete()
                     throw e
                 }
                 if (total > 0 && written != total) {
                     mediaUri?.let { runCatching {
-                        ctx.contentResolver.delete(it, null, null) } }
+                        ctx.contentResolver.delete(it, null, null) }.onFailure { AppLog.swallowed("TerminalEngine", it) } }
                     targetFile?.delete()
                     return Result(false, "下载没下完整，未保存，再试一次")
                 }
@@ -915,10 +954,10 @@ object TerminalEngine {
                                 verified = c.getLong(1) == written
                             }
                         }
-                    }
+                    }.onFailure { AppLog.swallowed("TerminalEngine", it) }
                     if (!verified) {
                         runCatching {
-                            ctx.contentResolver.delete(uri, null, null) }
+                            ctx.contentResolver.delete(uri, null, null) }.onFailure { AppLog.swallowed("TerminalEngine", it) }
                         return Result(false,
                             "下载完了但没能在下载目录确认落盘，未保存，再试一次")
                     }

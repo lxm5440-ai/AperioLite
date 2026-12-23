@@ -1,12 +1,15 @@
 package com.xlm.aperiolite.tools
 
+import com.xlm.aperiolite.core.AppExecutors
+
+import com.xlm.aperiolite.core.AppLog
+
 import java.io.ByteArrayOutputStream
 import java.io.InputStream
 import java.io.OutputStream
 import java.util.concurrent.CompletableFuture
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.ExecutionException
-import java.util.concurrent.Executors
 import java.util.concurrent.ScheduledExecutorService
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.TimeoutException
@@ -14,6 +17,9 @@ import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicLong
 import java.util.concurrent.locks.ReentrantLock
 import kotlin.concurrent.withLock
+
+// 常量正则只编译一次：原先每次调用都重新编译，费电费时；表达式原文未动。
+private val cachedRegexMcpStdio1 by lazy { Regex("\\s+") }
 
 /**
  * MCP stdio 客户端纯逻辑层（零 Android 依赖，可本地实编实跑单测）。
@@ -587,7 +593,7 @@ internal fun parseMcpStdioAdd(text: String): McpStdioAddDraft {
     }
     val name = namePart.trim()
         .trim('「', '」', '：', ':', '，', ',', ' ')
-        .split(Regex("\\s+")).firstOrNull().orEmpty()
+        .split(cachedRegexMcpStdio1).firstOrNull().orEmpty()
     if (name.isBlank())
         return McpStdioAddDraft(null,
             "没说清给这个本地MCP起什么名字，未添加。" +
@@ -643,7 +649,7 @@ internal fun parseMcpStdioCall(
     val brace = rest.indexOf('{')
     val toolPart = if (brace >= 0) rest.substring(0, brace) else rest
     val toolName = toolPart.trim()
-        .split(Regex("\\s+")).firstOrNull().orEmpty()
+        .split(cachedRegexMcpStdio1).firstOrNull().orEmpty()
         .trim('「', '」', '：', ':')
     if (toolName.isBlank())
         return McpStdioCallDraft("", emptyMap(), timeoutSec,
@@ -739,10 +745,12 @@ internal class McpStdioSession(
     val alive: Boolean get() = !closed && process.isAlive()
 
     fun start() {
-        Thread({ readLoop() }, "ap2-mcp-stdio-reader-" + server.name)
-            .apply { isDaemon = true; start() }
-        Thread({ stderrLoop() }, "ap2-mcp-stdio-stderr-" + server.name)
-            .apply { isDaemon = true; start() }
+        AppExecutors.newDaemonThread(
+            "ap2-mcp-stdio-reader-" + server.name) { readLoop() }
+            .apply { start() }
+        AppExecutors.newDaemonThread(
+            "ap2-mcp-stdio-stderr-" + server.name) { stderrLoop() }
+            .apply { start() }
     }
 
     private fun readLoop() {
@@ -762,8 +770,8 @@ internal class McpStdioSession(
         } catch (e: McpStdioException) {
             lastInvalid = e.message.orEmpty()
             if (!closed) closeReason = e.message.orEmpty()
-            runCatching { process.destroyTree() }
-        } catch (_: Exception) {
+            runCatching { process.destroyTree() }.onFailure { AppLog.swallowed("McpStdio", it) }
+        } catch (apErr: Exception) { AppLog.swallowed("McpStdio", apErr);
             // 管道被关/进程被杀都会走到这，收尾统一在下面
         } finally {
             readerDone.set(true)
@@ -795,7 +803,7 @@ internal class McpStdioSession(
                             0, stderrTail.length - 8192)
                 }
             }
-        } catch (_: Exception) { }
+        } catch (e: Exception) { AppLog.swallowed("McpStdio", e) }
     }
 
     fun stderrNote(): String {
@@ -952,7 +960,7 @@ internal class McpStdioSession(
                                     it.describe())
                         }
                         return resp.result
-                    } catch (_: TimeoutException) {
+                    } catch (apErr: TimeoutException) { AppLog.swallowed("McpStdio", apErr);
                         // 切片等待：查停止/总时限后继续
                     }
                 }
@@ -1093,17 +1101,17 @@ internal class McpStdioSession(
         if (closed && !process.isAlive()) return true
         closed = true
         if (closeReason.isBlank()) closeReason = reason
-        runCatching { process.stdin.close() }
+        runCatching { process.stdin.close() }.onFailure { AppLog.swallowed("McpStdio", it) }
         if (waitDead(gracefulMs)) {
             failAllPending("MCP服务「" + server.name + "」已停止")
             return true
         }
-        runCatching { process.destroyGraceful() }
+        runCatching { process.destroyGraceful() }.onFailure { AppLog.swallowed("McpStdio", it) }
         if (waitDead(1000)) {
             failAllPending("MCP服务「" + server.name + "」已停止")
             return true
         }
-        runCatching { process.destroyTree() }
+        runCatching { process.destroyTree() }.onFailure { AppLog.swallowed("McpStdio", it) }
         val dead = waitDead(1000)
         failAllPending("MCP服务「" + server.name + "」已停止")
         return dead
@@ -1204,7 +1212,7 @@ internal class McpStdioManager(
     /** 用户点停止时立刻杀全部进程（不等工具锁）。 */
     fun killAllNow() {
         val snapshot = synchronized(this) { sessions.values.toList() }
-        snapshot.forEach { runCatching { it.close("已停止", 200) } }
+        snapshot.forEach { runCatching { it.close("已停止", 200) }.onFailure { AppLog.swallowed("McpStdio", it) } }
     }
 
     @Synchronized
@@ -1221,11 +1229,10 @@ internal class McpStdioManager(
 
     private fun ensureReaper() {
         if (reaper != null) return
-        reaper = Executors.newSingleThreadScheduledExecutor { r ->
-            Thread(r, "ap2-mcp-stdio-reaper").apply { isDaemon = true }
-        }.also {
+        reaper = AppExecutors.newScheduled(
+            "ap2-mcp-stdio-reaper").also {
             it.scheduleWithFixedDelay(
-                { runCatching { reapIdle() } },
+                { runCatching { reapIdle() }.onFailure { AppLog.swallowed("McpStdio", it) } },
                 30, 30, TimeUnit.SECONDS)
         }
     }

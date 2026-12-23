@@ -1,5 +1,8 @@
 package com.xlm.aperiolite.tools
 
+// 常量正则只编译一次：原先每次调用都重新编译，费电费时；表达式原文未动。
+private val cachedRegexToolGuard1 by lazy { Regex(""""submit"\s*:\s*true""") }
+
 /**
 * 第一批地基（2026-12-20 Gemini 审查采纳，本地攒批未构建）：
 * 工具分级、风险分级、熔断、候选筛选的纯逻辑。
@@ -85,6 +88,56 @@ return ToolRiskLevel.MUTATE
 }
 
 /**
+ * 失败记账唯一实现：熔断（ToolCircuitBreaker）与防绕圈
+ * （ToolAntiLoop）以前各写一份 Entry/计数/封锁/清理，阈值
+ * 与窗口不同但算法同形。差异全参数化保留：[maxFails] 连
+ * 败几次封、[blockMs] 封多久、[staleMs] 旧账保鲜期、
+ * [maxEntries] 清理阈值、[resetAfterBlockExpiry] 封锁到期
+ * 是否不看保鲜直接清零（熔断是、防绕圈不是）。
+ */
+internal class FailureLedger(
+    private val maxFails: Int,
+    private val blockMs: Long,
+    private val staleMs: Long,
+    private val maxEntries: Int,
+    private val resetAfterBlockExpiry: Boolean
+) {
+    private class Entry(var fails: Int, var blockedUntil: Long,
+                        var lastFailAt: Long)
+    private val entries = HashMap<String, Entry>()
+
+    /** 还封多少秒；0 = 没封。 */
+    @Synchronized
+    fun blockedSecondsLeft(key: String, now: Long): Long {
+        val e = entries[key] ?: return 0
+        if (now >= e.blockedUntil) return 0
+        return ((e.blockedUntil - now) / 1000).coerceAtLeast(1)
+    }
+
+    @Synchronized
+    fun record(key: String, ok: Boolean, now: Long) {
+        if (ok) { entries.remove(key); return }
+        val e = entries.getOrPut(key) { Entry(0, 0, now) }
+        if (resetAfterBlockExpiry &&
+            now >= e.blockedUntil && e.blockedUntil > 0) e.fails = 0
+        // 上次失败已过期（且不在封锁中）：重新计数，不拿旧账
+        // 一击封死；时钟回拨 now<lastFailAt 时不误清
+        if (now >= e.blockedUntil && now - e.lastFailAt > staleMs)
+            e.fails = 0
+        e.fails++
+        e.lastFailAt = now
+        if (e.fails >= maxFails) e.blockedUntil = now + blockMs
+        if (entries.size > maxEntries) entries.entries.removeAll {
+            now >= it.value.blockedUntil &&
+                now - it.value.lastFailAt > staleMs
+        }
+    }
+
+    @Synchronized
+    fun clear() = entries.clear()
+}
+
+/**
 * 工具熔断：同一工具连续失败 3 次，30 秒内再来明说未执行，
 * 不让坏插件反复卡队列、污染上下文。成功即清零；只读工具
 * 不熔断（查不到再查无害）；熔断到期自动恢复，不停用插件、
@@ -98,43 +151,26 @@ const val OPEN_MS = 30_000L
 * 状态，清理条件 fails==0 永远不成立，表只进不出）。 */
 const val STALE_MS = 30 * 60_000L
 
-private class Entry(var fails: Int, var openUntil: Long,
-var lastFailAt: Long)
-private val entries = HashMap<String, Entry>()
+private val ledger = FailureLedger(
+MAX_CONSECUTIVE_FAILS, OPEN_MS, STALE_MS,
+maxEntries = 300, resetAfterBlockExpiry = true)
 
 /** 还熔断多少秒；0 = 没熔断。 */
 @Synchronized
 fun openSecondsLeft(nameEn: String,
-now: Long = System.currentTimeMillis()): Long {
-val e = entries[nameEn]?: return 0
-if (now >= e.openUntil) return 0
-return ((e.openUntil - now) / 1000).coerceAtLeast(1)
-}
+now: Long = System.currentTimeMillis()): Long =
+ledger.blockedSecondsLeft(nameEn, now)
 
 @Synchronized
 fun record(nameEn: String, ok: Boolean, readOnly: Boolean,
 now: Long = System.currentTimeMillis()) {
 if (readOnly) return
-if (ok) { entries.remove(nameEn); return}
-val e = entries.getOrPut(nameEn) { Entry(0, 0, now)}
-if (now >= e.openUntil && e.openUntil > 0) e.fails = 0
-// 上次失败已过期（且不在熔断中）：重新计数，不拿旧账
-// 一击熔断；时钟回拨 now<lastFailAt 时不误清
-if (now >= e.openUntil && now - e.lastFailAt > STALE_MS)
-e.fails = 0
-e.fails++
-e.lastFailAt = now
-if (e.fails >= MAX_CONSECUTIVE_FAILS)
-e.openUntil = now + OPEN_MS
-if (entries.size > 300) entries.entries.removeAll {
-now >= it.value.openUntil &&
-now - it.value.lastFailAt > STALE_MS
-}
+ledger.record(nameEn, ok, now)
 }
 
 /** 测试/重置用。 */
 @Synchronized
-fun clear() = entries.clear()
+fun clear() = ledger.clear()
 }
 
 /**
@@ -283,7 +319,7 @@ object ExternalTaint {
         // 填表直接提交等于发送：外部内容触发时先确认，
         // 用户自己说提交的走 userAskedSendOrDelete 豁免
         if (n in setOf("browser_fill", "browser_steps") &&
-            (Regex(""""submit"\s*:\s*true""")
+            (cachedRegexToolGuard1
                 .containsMatchIn(arg.lowercase()) ||
                 listOf("发送", "提交").any { it in arg }))
             return true

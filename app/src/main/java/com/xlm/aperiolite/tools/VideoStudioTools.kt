@@ -1,5 +1,7 @@
 package com.xlm.aperiolite.tools
 
+import com.xlm.aperiolite.core.AppLog
+
 import android.content.ContentValues
 import android.content.Context
 import android.media.MediaCodec
@@ -35,6 +37,21 @@ import java.util.UUID
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 
+// 常量正则只编译一次：原先每次调用都重新编译，费电费时；表达式原文未动。
+private val cachedRegexVideoStudioTools1 by lazy { Regex("^(制作视频|做视频|视频一条龙|拍视频)") }
+private val cachedRegexVideoStudioTools2 by lazy { Regex("^把.{0,40}?(?:做成|拍成|生成|弄成|变成)" +
+            "(?:一)?(?:个|条|段)?(?:短视频|视频|影片|片子)[：:\\s]*") }
+private val cachedRegexVideoStudioTools3 by lazy { Regex("^(?:照着|照|按着|按|根据)" +
+                "(?:这个|这段|上面|刚才)?(?:画面|描述|提示词|样子)?.{0,4}?" +
+                "(?:来|做|拍|生成|画(?!面))(?:一)?(?:个|条|段)?" +
+                "(?:短视频|视频|影片|片子)?[：:\\s]*") }
+private val cachedRegexVideoStudioTools4 by lazy { Regex("^([^：:]{1,12})[：:](.+)$") }
+private val cachedRegexVideoStudioTools5 by lazy { Regex("(提前|延后|偏移|推迟)\\s*(-?\\d+(?:\\.\\d+)?)\\s*(毫秒|ms|秒|s)?") }
+private val cachedRegexVideoStudioTools6 by lazy { Regex("(/[^\\s，,；;]+\\.(?:mp4|mov|webm|mkv|m4a|mp3|aac|wav))",
+            RegexOption.IGNORE_CASE) }
+private val cachedRegexVideoStudioTools7 by lazy { Regex("\\[生成视频：([^\\]]+)\\]") }
+private val cachedRegexVideoStudioTools8 by lazy { Regex("台词[：:](.+)$", RegexOption.DOT_MATCHES_ALL) }
+
 /**
  * 视频工坊插件（2026-12-21，用户：声音不同步、利用 AP 做视频）。
  *
@@ -66,16 +83,12 @@ object VideoStudioLogic {
      *   城墙上少女喊人            （没冒号整行当画面+无台词）
      */
     fun parseScript(text: String): List<Segment> {
-        var body = text.replace(Regex("^(制作视频|做视频|视频一条龙|拍视频)"),
+        var body = text.replace(cachedRegexVideoStudioTools1,
             "").trim().trim('：', ':', ' ')
         // 自然说法头：「把这段做成视频：」「照这个画面来一段」
         // 不是剧本一段，剥掉再解析
-        body = body.replace(Regex("^把.{0,40}?(?:做成|拍成|生成|弄成|变成)" +
-            "(?:一)?(?:个|条|段)?(?:短视频|视频|影片|片子)[：:\\s]*"), "")
-            .replace(Regex("^(?:照着|照|按着|按|根据)" +
-                "(?:这个|这段|上面|刚才)?(?:画面|描述|提示词|样子)?.{0,4}?" +
-                "(?:来|做|拍|生成|画(?!面))(?:一)?(?:个|条|段)?" +
-                "(?:短视频|视频|影片|片子)?[：:\\s]*"), "")
+        body = body.replace(cachedRegexVideoStudioTools2, "")
+            .replace(cachedRegexVideoStudioTools3, "")
             .trim()
         return body.lines().map { it.trim() }.filter { it.isNotEmpty() }
             .map { raw ->
@@ -89,7 +102,7 @@ object VideoStudioLogic {
                             scene = p.removePrefix("画面")
                                 .trim().trim('：', ':', ' ')
                         else -> {
-                            val m = Regex("^([^：:]{1,12})[：:](.+)$")
+                            val m = cachedRegexVideoStudioTools4
                                 .matchEntire(p)
                             if (m != null) {
                                 speaker = m.groupValues[1].trim()
@@ -106,7 +119,7 @@ object VideoStudioLogic {
 
     /** 「声音提前300毫秒」「延后0.5秒」「偏移-200ms」→ 毫秒（提前为负）。 */
     fun parseOffsetMs(text: String): Long {
-        val m = Regex("(提前|延后|偏移|推迟)\\s*(-?\\d+(?:\\.\\d+)?)\\s*(毫秒|ms|秒|s)?")
+        val m = cachedRegexVideoStudioTools5
             .find(text) ?: return 0L
         val v = m.groupValues[2].toDoubleOrNull() ?: return 0L
         val unit = m.groupValues[3]
@@ -119,8 +132,7 @@ object VideoStudioLogic {
 
     /** 从原话里抠本地文件路径（/storage/... 或 ~/... 展开由调用方）。 */
     fun parsePaths(text: String): List<String> =
-        Regex("(/[^\\s，,；;]+\\.(?:mp4|mov|webm|mkv|m4a|mp3|aac|wav))",
-            RegexOption.IGNORE_CASE).findAll(text)
+        cachedRegexVideoStudioTools6.findAll(text)
             .map { it.value }.toList()
 
     /** 台词估时：中文约 4 字/秒，最少 2 秒，给生成时长参考。 */
@@ -194,7 +206,7 @@ object VideoStudioTools {
                     }
                 if (!verified) throw IllegalStateException("verify")
             } catch (e: Exception) {
-                runCatching { ctx.contentResolver.delete(uri, null, null) }
+                runCatching { ctx.contentResolver.delete(uri, null, null) }.onFailure { AppLog.swallowed("VideoStudioTools", it) }
                 throw e
             }
             "$name\n[生成视频：$uri]"
@@ -334,7 +346,7 @@ internal object VideoMux {
             muxer.stop()
             return maxPts / 1000
         } finally {
-            runCatching { muxer.release() }
+            runCatching { muxer.release() }.onFailure { AppLog.swallowed("VideoStudioTools", it) }
             vEx.release(); aEx?.release()
         }
     }
@@ -412,7 +424,7 @@ internal object VideoMux {
             }
             if (started) muxer.stop()
             return baseUs / 1000
-        } finally { runCatching { muxer.release() } }
+        } finally { runCatching { muxer.release() }.onFailure { AppLog.swallowed("VideoStudioTools", it) } }
     }
 }
 
@@ -446,7 +458,7 @@ internal object VideoDub {
             initLatch.countDown()
         }
         val done = latch.await(120, TimeUnit.SECONDS)
-        runCatching { tts?.shutdown() }
+        runCatching { tts?.shutdown() }.onFailure { AppLog.swallowed("VideoStudioTools", it) }
         return done && ok
     }
 
@@ -544,11 +556,11 @@ internal object VideoDub {
             }
             if (started) muxer.stop()
             return started && outM4a.length() > 0
-        } catch (_: Exception) {
+        } catch (apErr: Exception) { AppLog.swallowed("VideoStudioTools", apErr);
             return false
         } finally {
-            runCatching { codec.stop() }; codec.release()
-            runCatching { muxer.release() }
+            runCatching { codec.stop() }.onFailure { AppLog.swallowed("VideoStudioTools", it) }; codec.release()
+            runCatching { muxer.release() }.onFailure { AppLog.swallowed("VideoStudioTools", it) }
         }
     }
 }
@@ -626,7 +638,7 @@ private class VideoMakeTool : StudioTool(
                 val outcome = MediaGen.generate(ctx, true, prompt)
                 if (!outcome.ok) return ToolResult(false,
                     "第 ${i + 1} 段生成失败，未成片：" + outcome.text)
-                val uri = Regex("\\[生成视频：([^\\]]+)\\]")
+                val uri = cachedRegexVideoStudioTools7
                     .find(outcome.text)?.groupValues?.get(1)
                     ?: return ToolResult(false,
                         "第 ${i + 1} 段生成了但拿不到文件，未成片")
@@ -670,7 +682,7 @@ private class VideoMakeTool : StudioTool(
                 "视频做好了：${segs.size} 段，约 ${durMs / 1000} 秒，" +
                     "用「${route.profileName}」${route.model} 生成画面、" +
                     "本地配音对齐拼接，存相册 Aperio 文件夹：$saved")
-        } catch (e: InterruptedException) {
+        } catch (e: InterruptedException) { AppLog.swallowed("VideoStudioTools", e);
             return ToolResult(false, "已停止，未成片")
         } catch (e: Exception) {
             return ToolResult(false,
@@ -693,7 +705,7 @@ private class VideoDubTool : StudioTool(
         val video = paths.firstOrNull { File(it).exists() }
             ?: return ToolResult(false,
                 "没找到视频文件。说法：视频配音 /storage/.../a.mp4 台词：你好")
-        val line = Regex("台词[：:](.+)$", RegexOption.DOT_MATCHES_ALL)
+        val line = cachedRegexVideoStudioTools8
             .find(text)?.groupValues?.get(1)?.trim()
             ?: return ToolResult(false, "没写台词。加「台词：要说的话」")
         val dir = VideoStudioTools.workDir(ctx)

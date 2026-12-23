@@ -7,6 +7,34 @@ import com.xlm.aperiolite.core.Plugin
 import com.xlm.aperiolite.core.PluginManifest
 import java.io.File
 
+// 常量正则只编译一次：原先每次调用都重新编译，费电费时；表达式原文未动。
+private val cachedRegexCodePreviewTools1 by lazy { Regex("```(?:html|javascript|js)?\\s*\\n" +
+            "([\\s\\S]*?)```") }
+private val cachedRegexCodePreviewTools2 by lazy { Regex("(跑|运行|预览|演示|执行)(一)?(个|段|下|一下)?") }
+private val cachedRegexCodePreviewTools3 by lazy { Regex("(写|做|来|整|生成)(一)?(个|段|张)?") }
+private val cachedRegexCodePreviewTools4 by lazy { Regex("\"(content|text|body)\"\\s*:\\s*\"\\s*\"") }
+private val cachedRegexCodePreviewTools5 by lazy { Regex("\\s+") }
+private val cachedRegexCodePreviewTools6 by lazy { Regex("^过程共\\s*\\d+\\s*步.*") }
+private val cachedRegexCodePreviewTools7 by lazy { Regex("^工具进度\\s*\\d+/\\d+.*") }
+private val cachedRegexCodePreviewTools8 by lazy { Regex("^工具执行完[:：].*") }
+private val cachedRegexCodePreviewTools9 by lazy { Regex("^工具跑完[:：].*") }
+private val cachedRegexCodePreviewTools10 by lazy { Regex("^正在调用工具.*") }
+private val cachedRegexCodePreviewTools11 by lazy { Regex("^准备调用\\s*\\d+\\s*个工具.*") }
+private val cachedRegexCodePreviewTools12 by lazy { Regex("^模型决定调用\\s*\\d+\\s*个工具.*") }
+private val cachedRegexCodePreviewTools13 by lazy { Regex("^选工具模型.*") }
+private val cachedRegexCodePreviewTools14 by lazy { Regex("^自动工具路由[:：].*") }
+private val cachedRegexCodePreviewTools15 by lazy { Regex("^调用模型.*") }
+private val cachedRegexCodePreviewTools16 by lazy { Regex("^调用聊天模型.*") }
+private val cachedRegexCodePreviewTools17 by lazy { Regex("^收到你的话.*") }
+private val cachedRegexCodePreviewTools18 by lazy { Regex("^这步已\\s*[\\d.]+\\s*秒.*") }
+private val cachedRegexCodePreviewTools19 by lazy { Regex("^下一步[:：]继续第\\s*\\d+/\\d+.*") }
+private val cachedRegexCodePreviewTools20 by lazy { Regex("^耗时\\s*[\\d.]+\\s*秒$") }
+private val cachedRegexCodePreviewTools21 by lazy { Regex("^[✓✕✗●■]\\s*\\d+\\.\\s*\\d{2}:\\d{2}:\\d{2}.*") }
+private val cachedRegexCodePreviewTools22 by lazy { Regex("^（\\d+/\\d+）正在.*") }
+private val cachedRegexCodePreviewTools23 by lazy { Regex("^\\(\\d+/\\d+\\)\\s*正在.*") }
+private val cachedRegexCodePreviewTools24 by lazy { Regex("^系统计数[:：].*") }
+private val cachedRegexCodePreviewTools25 by lazy { Regex("\n{3,}") }
+
 /**
  * 代码预览（2026-12-23 真机翻车：用户说「虚拟屏跑个烟花
  * 代码」，模型乱调写文件空参+当前屏幕，内部过程整屏上屏）。
@@ -73,8 +101,7 @@ object CodePreviewLogic {
     /** 粘贴的代码本体：HTML 文档或带 canvas/function 的 JS。 */
     fun pastedCode(text: String): String? {
         val s = text.trim()
-        val fence = Regex("```(?:html|javascript|js)?\\s*\\n" +
-            "([\\s\\S]*?)```").find(s)?.groupValues?.get(1)?.trim()
+        val fence = cachedRegexCodePreviewTools1.find(s)?.groupValues?.get(1)?.trim()
         val body = fence ?: s
         val looksHtml = body.contains("<html", true) ||
             body.contains("<canvas", true) ||
@@ -122,14 +149,14 @@ object CodePreviewLogic {
             (effect != null || "代码" in s || "效果" in s ||
                 "动画" in s || code != null)) return true
         // 跑/运行/预览/演示 + 代码/网页/动画/效果/效果名
-        if (Regex("(跑|运行|预览|演示|执行)(一)?(个|段|下|一下)?")
+        if (cachedRegexCodePreviewTools2
                 .containsMatchIn(s) &&
             (effect != null || listOf("代码", "网页", "html",
                 "小游戏", "动画", "效果", "这段", "这个")
                 .any { it in s.lowercase() })) return true
         // 写/做/来/整 + 效果名 + 代码/动画/效果/网页
         if (effect != null &&
-            Regex("(写|做|来|整|生成)(一)?(个|段|张)?")
+            cachedRegexCodePreviewTools3
                 .containsMatchIn(s) &&
             listOf("代码", "动画", "效果", "网页", "预览",
                 "跑", "放").any { it in s }) return true
@@ -272,15 +299,16 @@ draw();
         // 写文件：没说写/存文件却调，或内容空、拿整句当文件名
         if (nameEn in listOf("write_file", "make_doc")) {
             val saidWrite = listOf("写文件", "写入文件", "存成文件",
-                "保存为", "保存到", "生成文档", "写到文件",
-                "存文件", "保存文件").any { it in u }
+                "保存成文件", "保存为", "保存到", "生成文档",
+                "写到文件", "存文件", "保存文件", "导出文件",
+                "导出成", "另存").any { it in u }
             if (!saidWrite) {
                 val emptyish = args in listOf("", "{}", "null") ||
-                    Regex("\"(content|text|body)\"\\s*:\\s*\"\\s*\"")
+                    cachedRegexCodePreviewTools4
                         .containsMatchIn(args)
                 val wholeSentence = u.length >= 6 &&
-                    args.replace(Regex("\\s+"), "")
-                        .contains(u.replace(Regex("\\s+"), "")
+                    args.replace(cachedRegexCodePreviewTools5, "")
+                        .contains(u.replace(cachedRegexCodePreviewTools5, "")
                             .take(24))
                 if (emptyish || wholeSentence ||
                     isRequest(u)) return true
@@ -305,25 +333,25 @@ draw();
 
     // 内部过程行：步骤/耗时/工具进度/模型调用记录
     private val PROCESS_LINE_RES = listOf(
-        Regex("^过程共\\s*\\d+\\s*步.*"),
-        Regex("^工具进度\\s*\\d+/\\d+.*"),
-        Regex("^工具执行完[:：].*"),
-        Regex("^工具跑完[:：].*"),
-        Regex("^正在调用工具.*"),
-        Regex("^准备调用\\s*\\d+\\s*个工具.*"),
-        Regex("^模型决定调用\\s*\\d+\\s*个工具.*"),
-        Regex("^选工具模型.*"),
-        Regex("^自动工具路由[:：].*"),
-        Regex("^调用模型.*"),
-        Regex("^调用聊天模型.*"),
-        Regex("^收到你的话.*"),
-        Regex("^这步已\\s*[\\d.]+\\s*秒.*"),
-        Regex("^下一步[:：]继续第\\s*\\d+/\\d+.*"),
-        Regex("^耗时\\s*[\\d.]+\\s*秒$"),
-        Regex("^[✓✕✗●■]\\s*\\d+\\.\\s*\\d{2}:\\d{2}:\\d{2}.*"),
-        Regex("^（\\d+/\\d+）正在.*"),
-        Regex("^\\(\\d+/\\d+\\)\\s*正在.*"),
-        Regex("^系统计数[:：].*"))
+        cachedRegexCodePreviewTools6,
+        cachedRegexCodePreviewTools7,
+        cachedRegexCodePreviewTools8,
+        cachedRegexCodePreviewTools9,
+        cachedRegexCodePreviewTools10,
+        cachedRegexCodePreviewTools11,
+        cachedRegexCodePreviewTools12,
+        cachedRegexCodePreviewTools13,
+        cachedRegexCodePreviewTools14,
+        cachedRegexCodePreviewTools15,
+        cachedRegexCodePreviewTools16,
+        cachedRegexCodePreviewTools17,
+        cachedRegexCodePreviewTools18,
+        cachedRegexCodePreviewTools19,
+        cachedRegexCodePreviewTools20,
+        cachedRegexCodePreviewTools21,
+        cachedRegexCodePreviewTools22,
+        cachedRegexCodePreviewTools23,
+        cachedRegexCodePreviewTools24)
 
     /**
      * 剥内部过程：给用户看的文字只留结果。过程行整行删，
@@ -337,7 +365,7 @@ draw();
                 it.containsMatchIn(t) }
         }
         return kept.joinToString("\n")
-            .replace(Regex("\n{3,}"), "\n\n").trim()
+            .replace(cachedRegexCodePreviewTools25, "\n\n").trim()
     }
 }
 

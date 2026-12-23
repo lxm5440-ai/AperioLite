@@ -5,6 +5,7 @@ import android.content.pm.PackageManager
 import android.os.Build
 import android.os.Environment
 import com.xlm.aperiolite.core.AppLog
+import com.xlm.aperiolite.core.BackgroundSnapshot
 import com.xlm.aperiolite.core.ChannelPolicy
 import com.xlm.aperiolite.core.CrashLog
 import com.xlm.aperiolite.core.NodeService
@@ -26,6 +27,18 @@ import javax.crypto.SecretKeyFactory
 import javax.crypto.spec.GCMParameterSpec
 import javax.crypto.spec.PBEKeySpec
 import javax.crypto.spec.SecretKeySpec
+
+// 常量正则只编译一次：原先每次调用都重新编译，费电费时；表达式原文未动。
+private val cachedRegexDshPackTools1 by lazy { Regex("(?im)^Main-Class:\\s*(.+)$") }
+private val cachedRegexDshPackTools2 by lazy { Regex("""([\w.\-]+@[\w.\-]+(?::\d+)?)\s+(.+)""",
+            RegexOption.DOT_MATCHES_ALL) }
+private val cachedRegexDshPackTools3 by lazy { Regex("""[\w.\-（）()\u4e00-\u9fa5]+\.(?:jar|apk|zip)""") }
+private val cachedRegexDshPackTools4 by lazy { Regex("""口令[:：]\s*(\S+)""") }
+private val cachedRegexDshPackTools5 by lazy { Regex("""[\w.\-]+\.ap2share""") }
+private val cachedRegexDshPackTools6 by lazy { Regex("""内容[:：](.+)""", RegexOption.DOT_MATCHES_ALL) }
+private val cachedRegexDshPackTools7 by lazy { Regex("""(?:Ubuntu|ubuntu|Linux)里执行[:：]?\s*(.+)""",
+        RegexOption.DOT_MATCHES_ALL) }
+private val cachedRegexDshPackTools8 by lazy { Regex("""(?i)ssh(执行|连)[:：]?\s*""") }
 
 /**
  * DSH GO 截图对照补齐（只补 AP2 真缺、真能用的）：
@@ -86,7 +99,7 @@ internal object DshLogic {
                                 String(it.readBytes(), Charsets.UTF_8)
                             }
                         }.getOrDefault("")
-                        mainClass = Regex("(?im)^Main-Class:\\s*(.+)$")
+                        mainClass = cachedRegexDshPackTools1
                             .find(text)?.groupValues?.get(1)?.trim().orEmpty()
                     }
                 }
@@ -144,8 +157,7 @@ internal object DshLogic {
         "'" + s.replace("'", "'\\''") + "'"
 
     fun sshTarget(text: String): Pair<String, String>? {
-        val m = Regex("""([\w.\-]+@[\w.\-]+(?::\d+)?)\s+(.+)""",
-            RegexOption.DOT_MATCHES_ALL).find(text) ?: return null
+        val m = cachedRegexDshPackTools2.find(text) ?: return null
         return m.groupValues[1] to m.groupValues[2].trim()
     }
 }
@@ -197,11 +209,12 @@ private fun diagnosticsTool() = Ap1Tool(
                 .ifBlank { "（本次运行还没有日志）" })
             add("crash.txt", CrashLog.exportText(ctx)
                 .ifBlank { "（没有崩溃记录）" })
+            add("state.txt", BackgroundSnapshot.exportText())
         }
         // 回读核实：真能打开且三件齐才报成功
         ZipFile(out).use { zip ->
             val names = zip.entries().toList().map { it.name }.toSet()
-            names.containsAll(setOf("device.txt", "app-log.txt", "crash.txt"))
+            names.containsAll(setOf("device.txt", "app-log.txt", "crash.txt", "state.txt"))
         } && out.length() > 0
     }.getOrDefault(false)
     if (ok) ToolResult(true, "诊断包已导出到 Download/" + out.name +
@@ -216,7 +229,7 @@ private fun archiveTool() = Ap1Tool(
     listOf("拆包", "反编译看看", "jar里面", "apk里面有什么"),
     Risk.SAFE
 ) { ctx, text ->
-    val name = Regex("""[\w.\-（）()\u4e00-\u9fa5]+\.(?:jar|apk|zip)""")
+    val name = cachedRegexDshPackTools3
         .find(text)?.value
     val path = ap1PathInText(text)
     val file = path?.let { ap1StorageFile(it) }
@@ -278,12 +291,12 @@ private fun encryptedShareTool() = Ap1Tool(
     listOf("加密分享", "打开加密分享", "分享包"),
     Risk.CONFIRM, contentBody = true
 ) { ctx, text ->
-    val password = Regex("""口令[:：]\s*(\S+)""").find(text)
+    val password = cachedRegexDshPackTools4.find(text)
         ?.groupValues?.get(1).orEmpty()
     if (password.isBlank())
         ToolResult(false, "要带口令。例：「加密分享 口令：abc 内容：…」")
     else if ("打开" in text.take(12)) {
-        val name = Regex("""[\w.\-]+\.ap2share""").find(text)?.value
+        val name = cachedRegexDshPackTools5.find(text)?.value
         val path = ap1PathInText(text)
         val file = path?.let { ap1StorageFile(it) }
             ?: name?.let { ap1FindByName(ctx, it) }
@@ -298,7 +311,7 @@ private fun encryptedShareTool() = Ap1Tool(
                 (it.message ?: "口令不对或文件坏了"))
         }
     } else {
-        val content = Regex("""内容[:：](.+)""", RegexOption.DOT_MATCHES_ALL)
+        val content = cachedRegexDshPackTools6
             .find(text)?.groupValues?.get(1)?.trim().orEmpty()
         if (content.isBlank())
             ToolResult(false, "说清分享什么。例：「加密分享 口令：abc 内容：…」")
@@ -335,8 +348,7 @@ private fun linuxEnvTool() = Ap1Tool(
     val termux = runCatching {
         ctx.packageManager.getPackageInfo("com.termux", 0); true
     }.getOrDefault(false)
-    val cmd = Regex("""(?:Ubuntu|ubuntu|Linux)里执行[:：]?\s*(.+)""",
-        RegexOption.DOT_MATCHES_ALL).find(text)?.groupValues?.get(1)?.trim()
+    val cmd = cachedRegexDshPackTools7.find(text)?.groupValues?.get(1)?.trim()
     if (!termux) ToolResult(false,
         "手机还没装 Termux，Linux 环境跑不起来。装好 Termux 后在里面执行 " +
             "pkg install proot-distro && proot-distro install ubuntu，" +
@@ -406,7 +418,7 @@ private fun sshTool() = Ap1Tool(
     Risk.CONFIRM
 ) { ctx, text ->
     val parsed = DshLogic.sshTarget(
-        text.replace(Regex("""(?i)ssh(执行|连)[:：]?\s*"""), ""))
+        text.replace(cachedRegexDshPackTools8, ""))
     if (parsed == null) ToolResult(false,
         "格式不对。例：「SSH执行 user@192.168.1.10 uname -a」")
     else {

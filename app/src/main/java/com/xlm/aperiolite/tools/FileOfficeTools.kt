@@ -1,5 +1,8 @@
 package com.xlm.aperiolite.tools
 
+import com.xlm.aperiolite.core.AppLog
+
+import com.xlm.aperiolite.core.AtomicFileStore
 import com.xlm.aperiolite.core.ErrorText
 
 import android.content.Context
@@ -32,6 +35,55 @@ import java.util.Locale
 import java.util.zip.ZipEntry
 import java.util.zip.ZipFile
 import java.util.zip.ZipOutputStream
+
+// 常量正则只编译一次：原先每次调用都重新编译，费电费时；表达式原文未动。
+private val cachedRegexFileOfficeTools1 by lazy { Regex("(?:/storage/emulated/0|/sdcard)?/[\\w\\-./\\u4e00-\\u9fa5（）()]+|" +
+        "(?:Download|Documents|DCIM|Pictures|Movies|Music)/" +
+        "[\\w\\-./\\u4e00-\\u9fa5（）()]+") }
+private val cachedRegexFileOfficeTools2 by lazy { Regex("[\\w\\-\\u4e00-\\u9fa5（）()]+\\.[a-zA-Z][a-zA-Z0-9]{0,4}\\b") }
+private val cachedRegexFileOfficeTools3 by lazy { Regex("\\.([a-zA-Z][a-zA-Z0-9]{0,4})\\b") }
+private val cachedRegexFileOfficeTools4 by lazy { Regex("^(?:请|帮我|麻烦你?)?\\s*重命名\\s*(.+?)\\s*(?:为|成)\\s*(.+)$") }
+private val cachedRegexFileOfficeTools5 by lazy { Regex("^(?:请|帮我|麻烦你?)?\\s*(?:把|将)\\s*(.+?)\\s*(?:重命名为|改名为|更名为|命名为|改成)\\s*(.+)$") }
+private val cachedRegexFileOfficeTools6 by lazy { Regex("^(.+?)\\s*(?:重命名为|改名为|更名为)\\s*(.+)$") }
+private val cachedRegexFileOfficeTools7 by lazy { Regex("\\.(docx|xlsx|pptx|pdf)\\b", RegexOption.IGNORE_CASE) }
+private val cachedRegexFileOfficeTools8 by lazy { Regex("[/\\\\:*?\"<>|]") }
+private val cachedRegexFileOfficeTools9 by lazy { Regex("(?:带|名字里有|文件名里有|包含)「(.+?)」") }
+private val cachedRegexFileOfficeTools10 by lazy { Regex("文件名里(?:的)?「(.+?)」(?:替换成|换成|改成)「(.*?)」") }
+private val cachedRegexFileOfficeTools11 by lazy { Regex("把「(.+?)」(?:替换成|换成|改成)「(.*?)」") }
+private val cachedRegexFileOfficeTools12 by lazy { Regex("(?:改名为|重命名为|改成|前缀(?:是|为)?)\\s*「?([^「」，。]+?)」?(?:\\s*[-_]?\\s*序号|\\s*[-_]?\\s*编号)?\\s*$") }
+private val cachedRegexFileOfficeTools13 by lazy { Regex("<row\\b[^>]*\\br=\"(\\d+)\"") }
+private val cachedRegexFileOfficeTools14 by lazy { Regex("<Relationship\\b[^>]*>") }
+private val cachedRegexFileOfficeTools15 by lazy { Regex("\\bId=\"([^\"]+)\"") }
+private val cachedRegexFileOfficeTools16 by lazy { Regex("\\bTarget=\"([^\"]+)\"") }
+private val cachedRegexFileOfficeTools17 by lazy { Regex("<sheet\\b[^>]*\\br:id=\"([^\"]+)\"") }
+private val cachedRegexFileOfficeTools18 by lazy { Regex("xl/worksheets/sheet\\d+\\.xml") }
+private val cachedRegexFileOfficeTools19 by lazy { Regex("<p:sldId\\b[^>]*\\br:id=\"([^\"]+)\"") }
+private val cachedRegexFileOfficeTools20 by lazy { Regex("ppt/slides/slide\\d+\\.xml") }
+private val cachedRegexFileOfficeTools21 by lazy { Regex("slide(\\d+)") }
+private val cachedRegexFileOfficeTools22 by lazy { Regex("word/(header|footer)\\d+\\.xml") }
+private val cachedRegexFileOfficeTools23 by lazy { Regex("ppt/notesSlides/notesSlide\\d+\\.xml") }
+private val cachedRegexFileOfficeTools24 by lazy { Regex("\\.(docx|xlsx|pptx|doc|xls|ppt)\\b",
+        RegexOption.IGNORE_CASE) }
+private val cachedRegexFileOfficeTools25 by lazy { Regex("(?:追加|末尾加|后面加|文末加|加上|添加)" +
+                "(?:一段|一行|一句话|文字|内容)?\\s*[:：]?\\s*(.+)$",
+                RegexOption.DOT_MATCHES_ALL) }
+private val cachedRegexFileOfficeTools26 by lazy { Regex("「(.+?)」") }
+private val cachedRegexFileOfficeTools27 by lazy { Regex("里(?:的|面)?\\s*(.+?)\\s*(?:替换成|替换为|换成|改成|改为)\\s*(.+)$") }
+private val cachedRegexFileOfficeTools28 by lazy { Regex("(?:把|将)\\s*(.+?)\\s*(?:替换成|替换为|换成|改成|改为)\\s*(.+)$") }
+private val cachedRegexFileOfficeTools29 by lazy { Regex("(?:替换)\\s*(.+?)\\s*(?:为|成)\\s*(.+)$") }
+private val cachedRegexFileOfficeTools30 by lazy { Regex("/Root\\s+(\\d+)\\s+(\\d+)\\s+R") }
+private val cachedRegexFileOfficeTools31 by lazy { Regex("/Size\\s+(\\d+)") }
+private val cachedRegexFileOfficeTools32 by lazy { Regex("startxref\\s+(\\d+)") }
+private val cachedRegexFileOfficeTools33 by lazy { Regex("/ID\\s*\\[[^\\]]*\\]") }
+private val cachedRegexFileOfficeTools34 by lazy { Regex("/Pages\\s+(\\d+)\\s+(\\d+)\\s+R") }
+private val cachedRegexFileOfficeTools35 by lazy { Regex("/Count\\s+(\\d+)") }
+private val cachedRegexFileOfficeTools36 by lazy { Regex("/Kids\\s*\\[(.*?)\\]", RegexOption.DOT_MATCHES_ALL) }
+private val cachedRegexFileOfficeTools37 by lazy { Regex("/MediaBox\\s*\\[\\s*([\\d.]+)\\s+([\\d.]+)\\s+" +
+        "([\\d.]+)\\s+([\\d.]+)\\s*\\]") }
+private val cachedRegexFileOfficeTools38 by lazy { Regex("\\.pdf\\b", RegexOption.IGNORE_CASE) }
+private val cachedRegexFileOfficeTools39 by lazy { Regex("(?:追加一页|追加|加一页|末尾加|后面加|加上)" +
+            "(?:文字|内容)?\\s*[:：]?\\s*(.+)$",
+            RegexOption.DOT_MATCHES_ALL) }
 
 /**
  * 文件管理剩余项 + Office 直接改字（对照 AP1 文件系统工具补齐的后半套）。
@@ -80,8 +132,8 @@ private class FoTool(
         // 问原理/问方式不是办事指令；但带具体文件名的长句多半是真办事
         // （追加内容里也可能有「怎么」），只拦短句式提问。
         if (s.length <= 40 && foFileNamesIn(s).isEmpty() &&
-            listOf("怎么", "为什么", "如何", "能不能", "可不可以",
-                "是什么", "教程", "区别", "原理").any { it in s }) return false
+            com.xlm.aperiolite.core.DirectRouter
+                .isConceptQuestion(s)) return false
         return true
     }
 
@@ -116,15 +168,13 @@ private fun foFmtSize(bytes: Long): String {
 
 /** 文本里的路径样片段：/Download/a.docx、Download/a.docx、/sdcard/... 等。 */
 private fun foPathsInText(t: String): List<String> =
-    Regex("(?:/storage/emulated/0|/sdcard)?/[\\w\\-./\\u4e00-\\u9fa5（）()]+|" +
-        "(?:Download|Documents|DCIM|Pictures|Movies|Music)/" +
-        "[\\w\\-./\\u4e00-\\u9fa5（）()]+")
+    cachedRegexFileOfficeTools1
         .findAll(t).map { it.value.trimEnd('.', '。') }
         .filter { it.length > 1 }.toList()
 
 /** 文本里的文件名（带字母开头的扩展名，版本号 0.53.84 不算）。 */
 private fun foFileNamesIn(t: String): List<String> =
-    Regex("[\\w\\-\\u4e00-\\u9fa5（）()]+\\.[a-zA-Z][a-zA-Z0-9]{0,4}\\b")
+    cachedRegexFileOfficeTools2
         .findAll(t).map { it.value }.toList()
 
 /**
@@ -324,7 +374,7 @@ private fun foCopyFile(src: File, dst: File, limit: Long = Long.MAX_VALUE,
     val n = FileInputStream(src).use { input ->
         FileOutputStream(dst).use { output ->
             val copied = foStreamCopy(input, output, limit, deadline)
-            if (copied >= 0) runCatching { output.fd.sync() }
+            if (copied >= 0) runCatching { output.fd.sync() }.onFailure { AppLog.swallowed("FileOfficeTools", it) }
             copied
         }
     }
@@ -334,17 +384,10 @@ private fun foCopyFile(src: File, dst: File, limit: Long = Long.MAX_VALUE,
 /**
  * 同目录临时文件原子替换目标：先 rename 直达；个别文件系统不许覆盖时
  * 把原文件挪开再换入，换入失败把原文件挪回，不留半成品。
+ * 实现收在 core/AtomicFileStore。
  */
-private fun foAtomicReplace(tmp: File, dest: File): Boolean {
-    if (tmp.renameTo(dest) && dest.exists()) return true
-    if (!dest.exists()) return tmp.renameTo(dest) && dest.exists()
-    val old = File(dest.parentFile,
-        dest.name + ".ap2old-" + System.currentTimeMillis())
-    if (!dest.renameTo(old)) return false
-    if (tmp.renameTo(dest) && dest.exists()) { old.delete(); return true }
-    old.renameTo(dest)
-    return false
-}
+private fun foAtomicReplace(tmp: File, dest: File): Boolean =
+    AtomicFileStore.replaceTemp(tmp, dest, tryDirectRenameFirst = true)
 
 private fun foBackupDir(f: File): File =
     File(f.parentFile ?: foStorageRoot(), ".aperio-backup")
@@ -372,7 +415,7 @@ private fun foMakeBackup(f: File, tag: String): File? {
     runCatching {
         val mine = foListBackups(f)
         mine.drop(10).forEach { it.delete() }
-    }
+    }.onFailure { AppLog.swallowed("FileOfficeTools", it) }
     return bak
 }
 
@@ -428,14 +471,14 @@ private fun foLogChange(f: File, line: String) {
             .format(Date())
         File(dir, "变更记录.txt").appendText(
             stamp + " " + f.name + " " + line + "\n", Charsets.UTF_8)
-    }
+    }.onFailure { AppLog.swallowed("FileOfficeTools", it) }
 }
 
 private fun foScanMedia(ctx: Context, vararg files: File) {
     runCatching {
         MediaScannerConnection.scanFile(ctx,
             files.map { it.absolutePath }.toTypedArray(), null, null)
-    }
+    }.onFailure { AppLog.swallowed("FileOfficeTools", it) }
 }
 
 private fun foExtsForText(t: String): Set<String> {
@@ -448,7 +491,7 @@ private fun foExtsForText(t: String): Set<String> {
     if ("视频" in t) out += listOf("mp4", "mkv", "mov", "avi", "webm")
     if ("音频" in t || "音乐文件" in t) out += listOf("mp3", "flac", "wav", "m4a", "ogg")
     if ("文档" in t) out += listOf("doc", "docx", "xls", "xlsx", "ppt", "pptx", "txt", "pdf")
-    Regex("\\.([a-zA-Z][a-zA-Z0-9]{0,4})\\b").findAll(lower).forEach {
+    cachedRegexFileOfficeTools3.findAll(lower).forEach {
         out += it.groupValues[1] }
     return out
 }
@@ -460,9 +503,9 @@ private data class FoRenameSpec(val sourceText: String, val newName: String)
 private fun foParseRename(t: String): FoRenameSpec? {
     val s = t.trim()
     val patterns = listOf(
-        Regex("^(?:请|帮我|麻烦你?)?\\s*重命名\\s*(.+?)\\s*(?:为|成)\\s*(.+)$"),
-        Regex("^(?:请|帮我|麻烦你?)?\\s*(?:把|将)\\s*(.+?)\\s*(?:重命名为|改名为|更名为|命名为|改成)\\s*(.+)$"),
-        Regex("^(.+?)\\s*(?:重命名为|改名为|更名为)\\s*(.+)$"))
+        cachedRegexFileOfficeTools4,
+        cachedRegexFileOfficeTools5,
+        cachedRegexFileOfficeTools6)
     for (p in patterns) {
         val m = p.find(s) ?: continue
         val src = m.groupValues[1].trim()
@@ -477,7 +520,7 @@ private fun foIsRenameRequest(t: String): Boolean {
     val s = t.trim()
     if (listOf("批量", "全部", "所有").any { it in s }) return false
     // Office 改字句（把报告.docx里的张三改成李四）不抢
-    if (Regex("\\.(docx|xlsx|pptx|pdf)\\b", RegexOption.IGNORE_CASE)
+    if (cachedRegexFileOfficeTools7
             .containsMatchIn(s) && listOf("里的", "里面", "中把", "中的")
             .any { it in s }) return false
     if (listOf("重命名", "改名为", "更名为").any { it in s })
@@ -540,7 +583,7 @@ private fun foRunRename(ctx: Context, t: String): ToolResult {
     if (dest.exists())
         return ToolResult(false,
             "同目录已经有「$newName」了，不覆盖，未重命名。换个名字再说")
-    val ok = runCatching { src.renameTo(dest) }.getOrDefault(false)
+    val ok = AtomicFileStore.renameNoOverwrite(src, dest)
     if (!ok || !dest.exists() || src.exists())
         return ToolResult(false,
             "重命名失败，可能没权限，未改名（去设置→权限确认「文件访问」已开）")
@@ -575,7 +618,7 @@ private fun foMimeOf(f: File): String {
 
 /** 分享副本文件名（纯逻辑，可单测）：时间戳前缀防撞，名字里的路径分隔符洗掉。 */
 internal fun shareCopyName(original: String, stamp: Long): String {
-    val clean = original.replace(Regex("[/\\\\:*?\"<>|]"), "_")
+    val clean = original.replace(cachedRegexFileOfficeTools8, "_")
         .trim().trim('.').take(120).ifBlank { "file" }
     return stamp.toString() + "-" + clean
 }
@@ -596,9 +639,9 @@ internal fun shareUriForFile(
     try {
         return FileProvider.getUriForFile(
             ctx, ctx.packageName + ".fileprovider", f) to false
-    } catch (_: IllegalArgumentException) {
+    } catch (apErr: IllegalArgumentException) { AppLog.swallowed("FileOfficeTools", apErr);
         // 不在允许目录里（手机存储文件）：落到副本路线
-    } catch (_: Exception) {
+    } catch (apErr: Exception) { AppLog.swallowed("FileOfficeTools", apErr);
         return null
     }
     if (f.length() > maxBytes) return null
@@ -607,7 +650,7 @@ internal fun shareUriForFile(
         val cutoff = System.currentTimeMillis() - 24 * 3600 * 1000L
         dir.listFiles()?.filter { it.lastModified() < cutoff }
             ?.forEach { it.delete() }
-    }
+    }.onFailure { AppLog.swallowed("FileOfficeTools", it) }
     val copy = File(dir, shareCopyName(f.name,
         System.currentTimeMillis()))
     if (!foCopyFile(f, copy, limit = maxBytes,
@@ -720,7 +763,7 @@ private fun foBatchTargets(
     for (w in listOf("下载目录", "文档目录", "图片目录", "视频目录", "音乐目录"))
         typeText = typeText.replace(w, "")
     val exts = foExtsForText(typeText)
-    val kw = Regex("(?:带|名字里有|文件名里有|包含)「(.+?)」").find(t)
+    val kw = cachedRegexFileOfficeTools9.find(t)
         ?.groupValues?.get(1)?.trim().orEmpty()
     val recursive = listOf("包括子文件夹", "含子文件夹", "递归", "子目录里")
         .any { it in t }
@@ -793,12 +836,12 @@ private fun foBatchRename(
     scopeLabel: String, desc: String, deadline: Long
 ): ToolResult {
     // 模式一：文件名里的「旧」替换成「新」
-    val replaceM = Regex("文件名里(?:的)?「(.+?)」(?:替换成|换成|改成)「(.*?)」")
-        .find(t) ?: Regex("把「(.+?)」(?:替换成|换成|改成)「(.*?)」").find(t)
+    val replaceM = cachedRegexFileOfficeTools10
+        .find(t) ?: cachedRegexFileOfficeTools11.find(t)
     // 模式二：前缀 + 序号
     var prefix = ""
     if (replaceM == null) {
-        val pm = Regex("(?:改名为|重命名为|改成|前缀(?:是|为)?)\\s*「?([^「」，。]+?)」?(?:\\s*[-_]?\\s*序号|\\s*[-_]?\\s*编号)?\\s*$")
+        val pm = cachedRegexFileOfficeTools12
             .find(t.trim().removeSuffix("谢谢").removeSuffix("吧").trim())
         prefix = foCleanName(pm?.groupValues?.get(1).orEmpty())
             .removeSuffix("-序号").removeSuffix("序号")
@@ -850,7 +893,7 @@ private fun foBatchRename(
         ToolProgress.report("批量改名 " + (index + 1) + "/" + plan.size)
         val tmp = File(pair.first.parentFile,
             ".ap2batch-" + stamp + "-" + index + ".tmp")
-        if (runCatching { pair.first.renameTo(tmp) }.getOrDefault(false))
+        if (AtomicFileStore.renameNoOverwrite(pair.first, tmp))
             staged += tmp to pair.second
         else failed += pair.first.name + "（改不了，可能没权限）"
     }
@@ -858,7 +901,7 @@ private fun foBatchRename(
     val doneLines = mutableListOf<String>()
     val originals = plan.associate { it.second to it.first }
     for ((tmp, dest) in staged) {
-        if (runCatching { tmp.renameTo(dest) }.getOrDefault(false) &&
+        if (AtomicFileStore.renameNoOverwrite(tmp, dest) &&
             dest.exists()) {
             done++
             if (doneLines.size < 15)
@@ -868,7 +911,7 @@ private fun foBatchRename(
             // 落名失败：尽量把临时名改回原名，别把文件留在临时名上
             val orig = originals[dest]
             val back = orig != null &&
-                runCatching { tmp.renameTo(orig) }.getOrDefault(false)
+                AtomicFileStore.renameNoOverwrite(tmp, orig)
             failed += dest.name + if (back) "（没改成，已恢复原名）"
                 else "（没改成，文件在临时名 " + tmp.name + "，手动改回）"
         }
@@ -934,8 +977,9 @@ private fun foBatchMoveCopy(
             }
         }
         val size = src.length()
-        val ok = if (move && runCatching { src.renameTo(dest) }
-                .getOrDefault(false) && dest.exists() && !src.exists()) true
+        val ok = if (move &&
+                AtomicFileStore.renameNoOverwrite(src, dest) &&
+                dest.exists() && !src.exists()) true
             else if (foCopyFile(src, dest, deadline = deadline)) {
                 if (!move) true
                 else if (runCatching { src.delete() }.getOrDefault(false) &&
@@ -1069,7 +1113,7 @@ internal fun foAppendPptxSlideXml(xml: String, text: String): String {
 internal fun foAppendXlsxSheetXml(xml: String, text: String): String {
     val lines = text.lines().filter { it.isNotEmpty() }
     if (lines.isEmpty()) throw FoException("追加内容是空的")
-    val maxRow = Regex("<row\\b[^>]*\\br=\"(\\d+)\"").findAll(xml)
+    val maxRow = cachedRegexFileOfficeTools13.findAll(xml)
         .mapNotNull { it.groupValues[1].toIntOrNull() }.maxOrNull() ?: 0
     val rows = lines.mapIndexed { i, line ->
         val r = maxRow + 1 + i
@@ -1102,10 +1146,10 @@ private fun foReadZipEntryText(zip: ZipFile, name: String): String? {
 /** rels 文件里 Id → Target 映射。 */
 private fun foRelsMap(zip: ZipFile, relsName: String): Map<String, String> {
     val xml = foReadZipEntryText(zip, relsName) ?: return emptyMap()
-    return Regex("<Relationship\\b[^>]*>").findAll(xml).mapNotNull { m ->
-        val id = Regex("\\bId=\"([^\"]+)\"").find(m.value)
+    return cachedRegexFileOfficeTools14.findAll(xml).mapNotNull { m ->
+        val id = cachedRegexFileOfficeTools15.find(m.value)
             ?.groupValues?.get(1) ?: return@mapNotNull null
-        val target = Regex("\\bTarget=\"([^\"]+)\"").find(m.value)
+        val target = cachedRegexFileOfficeTools16.find(m.value)
             ?.groupValues?.get(1) ?: return@mapNotNull null
         id to target
     }.toMap()
@@ -1118,7 +1162,7 @@ private fun foAppendPart(zip: ZipFile, ext: String): String? = when (ext) {
         var part: String? = null
         val wb = foReadZipEntryText(zip, "xl/workbook.xml")
         val rid = wb?.let {
-            Regex("<sheet\\b[^>]*\\br:id=\"([^\"]+)\"").find(it)
+            cachedRegexFileOfficeTools17.find(it)
                 ?.groupValues?.get(1) }
         if (rid != null) {
             val target = foRelsMap(zip, "xl/_rels/workbook.xml.rels")[rid]
@@ -1130,14 +1174,14 @@ private fun foAppendPart(zip: ZipFile, ext: String): String? = when (ext) {
         }
         part ?: zip.entries().toList()
             .map { it.name }
-            .filter { Regex("xl/worksheets/sheet\\d+\\.xml").matches(it) }
+            .filter { cachedRegexFileOfficeTools18.matches(it) }
             .sorted().firstOrNull()
     }
     "pptx" -> {
         var part: String? = null
         val pres = foReadZipEntryText(zip, "ppt/presentation.xml")
         val rids = pres?.let {
-            Regex("<p:sldId\\b[^>]*\\br:id=\"([^\"]+)\"").findAll(it)
+            cachedRegexFileOfficeTools19.findAll(it)
                 .map { m -> m.groupValues[1] }.toList() } ?: emptyList()
         val rels = foRelsMap(zip, "ppt/_rels/presentation.xml.rels")
         val last = rids.lastOrNull()?.let { rels[it] }
@@ -1148,9 +1192,9 @@ private fun foAppendPart(zip: ZipFile, ext: String): String? = when (ext) {
         }
         part ?: zip.entries().toList()
             .map { it.name }
-            .filter { Regex("ppt/slides/slide\\d+\\.xml").matches(it) }
+            .filter { cachedRegexFileOfficeTools20.matches(it) }
             .maxByOrNull {
-                Regex("slide(\\d+)").find(it)?.groupValues?.get(1)
+                cachedRegexFileOfficeTools21.find(it)?.groupValues?.get(1)
                     ?.toIntOrNull() ?: 0 }
     }
     else -> null
@@ -1160,17 +1204,17 @@ private fun foAppendPart(zip: ZipFile, ext: String): String? = when (ext) {
 private fun foReplacePartKind(ext: String, entry: String): Pair<String, String>? =
     when (ext) {
         "docx" -> if (entry == "word/document.xml" ||
-            Regex("word/(header|footer)\\d+\\.xml").matches(entry) ||
+            cachedRegexFileOfficeTools22.matches(entry) ||
             entry == "word/footnotes.xml" || entry == "word/comments.xml")
             "w:p" to "w:t" else null
         "xlsx" -> when {
             entry == "xl/sharedStrings.xml" -> "si" to "t"
-            Regex("xl/worksheets/sheet\\d+\\.xml").matches(entry) ->
+            cachedRegexFileOfficeTools18.matches(entry) ->
                 "is" to "t"
             else -> null
         }
-        "pptx" -> if (Regex("ppt/slides/slide\\d+\\.xml").matches(entry) ||
-            Regex("ppt/notesSlides/notesSlide\\d+\\.xml").matches(entry))
+        "pptx" -> if (cachedRegexFileOfficeTools20.matches(entry) ||
+            cachedRegexFileOfficeTools23.matches(entry))
             "a:p" to "a:t" else null
         else -> null
     }
@@ -1252,7 +1296,7 @@ internal fun foRewriteZip(
                     }
                 }
             }
-            runCatching { fos.fd.sync() }
+            runCatching { fos.fd.sync() }.onFailure { AppLog.swallowed("FileOfficeTools", it) }
         }
         return entries.size
     }
@@ -1318,8 +1362,7 @@ private val foOldOfficeExts = setOf("doc", "xls", "ppt")
 private fun foIsOfficeEditRequest(t: String): Boolean {
     val s = t.trim()
     if (listOf("重命名", "改名为", "批量").any { it in s }) return false
-    val hasOffice = Regex("\\.(docx|xlsx|pptx|doc|xls|ppt)\\b",
-        RegexOption.IGNORE_CASE).containsMatchIn(s)
+    val hasOffice = cachedRegexFileOfficeTools24.containsMatchIn(s)
     if (!hasOffice) return false
     return listOf("替换", "换成", "改成", "改为", "追加", "末尾加",
         "后面加", "加上", "添加一段", "添加一行", "改文字", "改文档")
@@ -1352,9 +1395,7 @@ private fun foParseOfficeOp(t: String, fileName: String): FoOfficeOp? {
         var content = foContentAfterColon(s,
             listOf("追加", "末尾加", "后面加", "文末加", "加上", "添加"))
         if (content.isBlank()) {
-            val m = Regex("(?:追加|末尾加|后面加|文末加|加上|添加)" +
-                "(?:一段|一行|一句话|文字|内容)?\\s*[:：]?\\s*(.+)$",
-                RegexOption.DOT_MATCHES_ALL).find(s)
+            val m = cachedRegexFileOfficeTools25.find(s)
             content = m?.groupValues?.get(1).orEmpty()
         }
         content = content.trim().trim('「', '」')
@@ -1363,15 +1404,15 @@ private fun foParseOfficeOp(t: String, fileName: String): FoOfficeOp? {
         return FoOfficeOp(null, null, content.take(20000), content.length)
     }
     // 替换：带引号最可靠「旧」替换成「新」
-    val quoted = Regex("「(.+?)」").findAll(s).map { it.groupValues[1] }
+    val quoted = cachedRegexFileOfficeTools26.findAll(s).map { it.groupValues[1] }
         .toList()
     if (quoted.size >= 2 && listOf("替换", "换成", "改成", "改为")
             .any { it in s })
         return FoOfficeOp(quoted[0], quoted[1], null)
     val patterns = listOf(
-        Regex("里(?:的|面)?\\s*(.+?)\\s*(?:替换成|替换为|换成|改成|改为)\\s*(.+)$"),
-        Regex("(?:把|将)\\s*(.+?)\\s*(?:替换成|替换为|换成|改成|改为)\\s*(.+)$"),
-        Regex("(?:替换)\\s*(.+?)\\s*(?:为|成)\\s*(.+)$"))
+        cachedRegexFileOfficeTools27,
+        cachedRegexFileOfficeTools28,
+        cachedRegexFileOfficeTools29)
     for (p in patterns) {
         val m = p.find(s) ?: continue
         var old = m.groupValues[1].trim().trim('「', '」', '"', '\'', ' ')
@@ -1697,24 +1738,24 @@ internal fun foPdfAppendImagePages(
     }
     if ("/Encrypt" in tail)
         throw FoException("这个 PDF 有加密/权限保护，不能追加页，未修改")
-    val rootM = Regex("/Root\\s+(\\d+)\\s+(\\d+)\\s+R").findAll(tail)
+    val rootM = cachedRegexFileOfficeTools30.findAll(tail)
         .lastOrNull() ?: throw FoException(
             "这个 PDF 结构特殊（找不到目录），未修改")
     val rootNum = rootM.groupValues[1].toInt()
     val rootGen = rootM.groupValues[2].toInt()
-    val size = Regex("/Size\\s+(\\d+)").findAll(tail).lastOrNull()
+    val size = cachedRegexFileOfficeTools31.findAll(tail).lastOrNull()
         ?.groupValues?.get(1)?.toIntOrNull()
         ?: throw FoException("这个 PDF 结构特殊（找不到对象表），未修改")
-    val prevXref = Regex("startxref\\s+(\\d+)").findAll(tail).lastOrNull()
+    val prevXref = cachedRegexFileOfficeTools32.findAll(tail).lastOrNull()
         ?.groupValues?.get(1)?.toLongOrNull()
         ?: throw FoException("这个 PDF 结构特殊（找不到交叉引用），未修改")
-    val idPart = Regex("/ID\\s*\\[[^\\]]*\\]").findAll(tail).lastOrNull()
+    val idPart = cachedRegexFileOfficeTools33.findAll(tail).lastOrNull()
         ?.value.orEmpty()
 
     val catalog = foPdfObjectBody(src, rootNum, rootGen)
         ?: throw FoException(
             "这个 PDF 的目录被压缩存放，解析不了，未修改")
-    val pagesM = Regex("/Pages\\s+(\\d+)\\s+(\\d+)\\s+R").find(catalog)
+    val pagesM = cachedRegexFileOfficeTools34.find(catalog)
         ?: throw FoException("这个 PDF 结构特殊（找不到页面树），未修改")
     val pagesNum = pagesM.groupValues[1].toInt()
     val pagesGen = pagesM.groupValues[2].toInt()
@@ -1723,15 +1764,14 @@ internal fun foPdfAppendImagePages(
             "这个 PDF 的页面树被压缩存放，解析不了，未修改")
     if ("stream" in pagesBody)
         throw FoException("这个 PDF 结构特殊，未修改")
-    val countM = Regex("/Count\\s+(\\d+)").find(pagesBody)
+    val countM = cachedRegexFileOfficeTools35.find(pagesBody)
         ?: throw FoException("这个 PDF 结构特殊（读不到页数），未修改")
     val oldCount = countM.groupValues[1].toInt()
-    val kidsM = Regex("/Kids\\s*\\[(.*?)\\]", RegexOption.DOT_MATCHES_ALL)
+    val kidsM = cachedRegexFileOfficeTools36
         .find(pagesBody)
         ?: throw FoException(
             "这个 PDF 的页面列表是间接存放的，解析不了，未修改")
-    val mediaM = Regex("/MediaBox\\s*\\[\\s*([\\d.]+)\\s+([\\d.]+)\\s+" +
-        "([\\d.]+)\\s+([\\d.]+)\\s*\\]").find(pagesBody)
+    val mediaM = cachedRegexFileOfficeTools37.find(pagesBody)
     val pageW = mediaM?.let {
         it.groupValues[3].toDouble() - it.groupValues[1].toDouble() }
         ?.takeIf { it in 100.0..2000.0 } ?: 595.0
@@ -1817,7 +1857,7 @@ internal fun foPdfAppendImagePages(
             (if (idPart.isNotEmpty()) " " + idPart else "") +
             " >>\nstartxref\n" + xrefAt + "\n%%EOF\n")
         fos.flush()
-        runCatching { fos.fd.sync() }
+        runCatching { fos.fd.sync() }.onFailure { AppLog.swallowed("FileOfficeTools", it) }
     }
     // 校验：新 startxref 真指向 xref，尾部有 %%EOF
     val ok = runCatching {
@@ -1888,7 +1928,7 @@ private fun foRenderTextPages(text: String): Pair<List<ByteArray>, Int> {
 
 private fun foIsPdfAppendRequest(t: String): Boolean {
     val s = t.trim()
-    if (!Regex("\\.pdf\\b", RegexOption.IGNORE_CASE).containsMatchIn(s))
+    if (!cachedRegexFileOfficeTools38.containsMatchIn(s))
         return false
     return listOf("追加", "加一页", "加页", "末尾加", "后面加", "加上")
         .any { it in s }
@@ -1903,9 +1943,7 @@ private fun foRunPdfAppend(ctx: Context, t: String): ToolResult {
     var content = foContentAfterColon(t,
         listOf("追加", "加一页", "末尾加", "后面加", "加上"))
     if (content.isBlank()) {
-        val m = Regex("(?:追加一页|追加|加一页|末尾加|后面加|加上)" +
-            "(?:文字|内容)?\\s*[:：]?\\s*(.+)$",
-            RegexOption.DOT_MATCHES_ALL).find(t.trim())
+        val m = cachedRegexFileOfficeTools39.find(t.trim())
         content = m?.groupValues?.get(1).orEmpty()
     }
     content = content.trim().trim('「', '」')

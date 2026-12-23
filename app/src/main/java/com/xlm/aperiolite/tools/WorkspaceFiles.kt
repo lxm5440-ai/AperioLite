@@ -1,6 +1,15 @@
 package com.xlm.aperiolite.tools
 
+import com.xlm.aperiolite.core.AppLog
+
+import com.xlm.aperiolite.core.AtomicFileStore
 import java.io.File
+
+// 常量正则只编译一次：原先每次调用都重新编译，费电费时；表达式原文未动。
+private val cachedRegexWorkspaceFiles1 by lazy { Regex("第\\s*(\\d+)\\s*[-~到]\\s*(\\d+)\\s*行") }
+private val cachedRegexWorkspaceFiles2 by lazy { Regex("lines?\\s*(\\d+)\\s*[-~]\\s*(\\d+)",
+                RegexOption.IGNORE_CASE) }
+private val cachedRegexWorkspaceFiles3 by lazy { Regex("第\\s*(\\d+)\\s*行起") }
 
 /**
  * 工作区（绑定目录）文件工具纯逻辑：文件树列举、按行读片段、
@@ -228,7 +237,7 @@ object WorkspaceFiles {
                                     line.trim().take(160)
                         }
                     }
-                }
+                }.onFailure { AppLog.swallowed("WorkspaceFiles", it) }
             }
         return if (hits.isEmpty()) WsResult(true,
             "工作区里搜了 " + scanned + " 个文本文件，没找到「" +
@@ -302,15 +311,13 @@ object WorkspaceFiles {
             "原文在 " + relOf(root, f) + " 里出现 " + count +
                 " 处，不确定改哪处，未改。把原文带上更多上下文再试")
         val updated = original.replace(oldText, newText)
-        val tmp = File(f.parentFile,
-            "." + f.name + ".ap2tmp-" + System.nanoTime())
         return try {
-            tmp.writeText(updated, Charsets.UTF_8)
-            if (!tmp.renameTo(f)) {
-                // 个别文件系统改名覆盖不了：退回直写并核对
-                f.writeText(updated, Charsets.UTF_8)
-                tmp.delete()
-            }
+            // 隐藏临时文件改名顶替，改名覆盖不了退回直写，再回读核对
+            // （实现见 AtomicFileStore；异常抛回这里保留原话术）
+            AtomicFileStore.writeText(f, updated, AtomicFileStore.Options(
+                hiddenTmp = true, rethrow = true,
+                replaceMode = AtomicFileStore.ReplaceMode.RENAME_ONLY,
+                fallback = AtomicFileStore.Fallback.DIRECT_WRITE))
             val back = f.readText(Charsets.UTF_8)
             if (back == updated) WsResult(true,
                 "已改 " + relOf(root, f) + "：\n" +
@@ -318,7 +325,6 @@ object WorkspaceFiles {
             else WsResult(false, "写完回读对不上，不能确认改成功：" +
                 relOf(root, f))
         } catch (e: Exception) {
-            tmp.delete()
             WsResult(false, "改文件失败，未确认：" +
                 (e.message ?: "写入出错"))
         }
@@ -337,16 +343,15 @@ object WorkspaceFiles {
             s = s.removePrefix(p).trim()
         var start = 1
         var limit = 200
-        val range = Regex("第\\s*(\\d+)\\s*[-~到]\\s*(\\d+)\\s*行")
-            .find(s) ?: Regex("lines?\\s*(\\d+)\\s*[-~]\\s*(\\d+)",
-                RegexOption.IGNORE_CASE).find(s)
+        val range = cachedRegexWorkspaceFiles1
+            .find(s) ?: cachedRegexWorkspaceFiles2.find(s)
         if (range != null) {
             start = range.groupValues[1].toIntOrNull() ?: 1
             val end = range.groupValues[2].toIntOrNull() ?: start
             limit = (end - start + 1).coerceIn(1, 500)
             s = s.removeRange(range.range).trim()
         } else {
-            Regex("第\\s*(\\d+)\\s*行起").find(s)?.let { m ->
+            cachedRegexWorkspaceFiles3.find(s)?.let { m ->
                 start = m.groupValues[1].toIntOrNull() ?: 1
                 s = s.removeRange(m.range).trim()
             }

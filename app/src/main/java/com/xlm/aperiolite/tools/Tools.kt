@@ -25,6 +25,30 @@ import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.locks.ReentrantLock
 
+// 常量正则只编译一次：原先每次调用都重新编译，费电费时；表达式原文未动。
+private val cachedRegexTools1 by lazy { Regex(""""submit"\s*:\s*true""") }
+private val cachedRegexTools2 by lazy { Regex("\\s+") }
+private val cachedRegexTools3 by lazy { Regex("[0-9一二三四五六七八九十]+\\s*(点|:)") }
+private val cachedRegexTools4 by lazy { Regex("([A-Za-z][A-Za-z0-9_.]*)/[A-Za-z0-9_.\$]+") }
+private val cachedRegexTools5 by lazy { Regex("^把(.{1,20}?)(打开|开启|启动)(一下)?$") }
+private val cachedRegexTools6 by lazy { Regex("在(.{1,20}?)里(上滑|下滑|左滑|右滑|点中间|返回|刷下一个|刷上一个)") }
+private val cachedRegexTools7 by lazy { Regex("""(\d{1,2}|[零一二两三四五六七八九十]{1,3})\s*[:：点时]\s*(半|\d{1,2}|[零一二两三四五六七八九十]{1,3})?\s*分?""") }
+private val cachedRegexTools8 by lazy { Regex(
+        "([0-9]{1,4}|[零一二两三四五六七八九十百]{1,4})\\s*" +
+            "(分钟|分|小时|钟头|天)后") }
+private val cachedRegexTools9 by lazy { Regex("每(?:周|星期|礼拜)([日天一二三四五六])") }
+private val cachedRegexTools10 by lazy { Regex("每(?:周|星期|礼拜)[日天一二三四五六]") }
+private val cachedRegexTools11 by lazy { Regex(
+        "(半个?小时|一刻钟|[0-9零一二两三四五六七八九十百]+\\s*" +
+            "(?:分钟|分|小时|钟头|天))后") }
+private val cachedRegexTools12 by lazy { Regex(
+        "[0-9零一二三四五六七八九十百两]+\\s*(?:点|时)(?:\\s*[0-9零一二三四五六七八九十]+\\s*分?|\\s*半)?") }
+private val cachedRegexTools13 by lazy { Regex("[0-9]{1,2}[:：][0-9]{2}") }
+private val cachedRegexTools14 by lazy { Regex("[\\s，。、；：:！!？?「」\"']+") }
+private val cachedRegexTools15 by lazy { Regex("^(?:点击|点一下|点)(.{1,30})$") }
+private val cachedRegexTools16 by lazy { Regex("bounds=\"\\[(\\d+),(\\d+)\\]\\[(\\d+),(\\d+)\\]\"") }
+private val cachedRegexTools17 by lazy { Regex("<node\\b[^>]*>") }
+
 /** 工具结果带成败：失败必须明说，不许假装成功。 */
 data class ToolResult(val ok: Boolean, val text: String)
 
@@ -49,6 +73,22 @@ interface Tool {
     fun match(text: String): Boolean
     fun describe(text: String): String
     fun run(ctx: Context, text: String): ToolResult
+
+    /**
+     * 强类型执行入口（技术点 3）：默认把旧文本结果
+     * 升为强类型四态，存量工具零改动、行为不变；
+     * 新工具覆写它直接吃 [ToolCallRequest.args]
+     * 强类型参数、返回带错误码/结构化数据的结果，
+     * 不再各自从文本里猜字段。执行层统一从这里进，
+     * 闸门/串行锁/幂等/熔断对两条路完全一致。
+     */
+    fun runTyped(ctx: Context, call: ToolCallRequest): ToolOutcome =
+        ToolOutcome.fromLegacy(run(ctx, call.legacyText), name)
+
+    /** 本工具参数规格（从 paramsSchema 派生、带缓存）：
+     *  强类型校验与归一共用同一份，不另维护参数表。 */
+    fun typedArgSpecs(): List<com.xlm.aperiolite.core.ArgSpec> =
+        argSpecsOf(this)
 }
 
 /**
@@ -62,33 +102,50 @@ class SafeTool(private val delegate: Tool) : Tool {
     // 匹配、说明和执行仍每次真查，不缓存动态状态。
     override val name: String by lazy(LazyThreadSafetyMode.PUBLICATION) {
         try { delegate.name.ifBlank { "未知工具" } }
-        catch (_: Throwable) { "未知工具" }
+        catch (apErr: Throwable) { AppLog.swallowed("Tools", apErr); "未知工具" }
     }
     override val nameEn: String by lazy(LazyThreadSafetyMode.PUBLICATION) {
-        try { delegate.nameEn } catch (_: Throwable) { "" }
+        try { delegate.nameEn } catch (apErr: Throwable) { AppLog.swallowed("Tools", apErr); "" }
     }
     override val description: String by
         lazy(LazyThreadSafetyMode.PUBLICATION) {
-            try { delegate.description } catch (_: Throwable) { "" }
+            try { delegate.description } catch (apErr: Throwable) { AppLog.swallowed("Tools", apErr); "" }
         }
     override val paramsSchema: String by
         lazy(LazyThreadSafetyMode.PUBLICATION) {
-            try { delegate.paramsSchema } catch (_: Throwable) { "{}" }
+            try { delegate.paramsSchema } catch (apErr: Throwable) { AppLog.swallowed("Tools", apErr); "{}" }
         }
     override val risk: Risk by lazy(LazyThreadSafetyMode.PUBLICATION) {
-        try { delegate.risk } catch (_: Throwable) { Risk.CONFIRM }
+        try { delegate.risk } catch (apErr: Throwable) {
+            AppLog.swallowed("Tools", apErr); Risk.CONFIRM }
     }
     override fun available(): Boolean =
-        try { delegate.available() } catch (_: Throwable) { false }
+        try { delegate.available() } catch (apErr: Throwable) {
+            AppLog.swallowed("Tools", apErr); false }
     override fun match(text: String): Boolean =
-        try { delegate.match(text) } catch (_: Throwable) { false }
+        try { delegate.match(text) } catch (apErr: Throwable) {
+            AppLog.swallowed("Tools", apErr); false }
     override fun describe(text: String): String =
         try { delegate.describe(text).ifBlank { "执行「$name」" } }
-        catch (_: Throwable) { "执行「$name」" }
+        catch (apErr: Throwable) { AppLog.swallowed("Tools", apErr); "执行「$name」" }
     override fun run(ctx: Context, text: String): ToolResult =
         try { delegate.run(ctx, text) }
         catch (e: OutOfMemoryError) { throw e }
-        catch (_: Throwable) { ToolResult(false, "「$name」执行失败，未完成，稍后再试") }
+        catch (apErr: Throwable) { AppLog.swallowed("Tools", apErr)
+            ToolResult(false, "「$name」执行失败，未完成，稍后再试") }
+    override fun runTyped(ctx: Context,
+                          call: ToolCallRequest): ToolOutcome =
+        try { delegate.runTyped(ctx, call) }
+        catch (e: OutOfMemoryError) { throw e }
+        catch (apErr: Throwable) { AppLog.swallowed("Tools", apErr)
+            ToolOutcome.Failure(
+                "「$name」执行失败，未完成，稍后再试")
+        }
+    override fun typedArgSpecs():
+            List<com.xlm.aperiolite.core.ArgSpec> =
+        try { delegate.typedArgSpecs() }
+        catch (apErr: Throwable) {
+            AppLog.swallowed("Tools", apErr); emptyList() }
 }
 
 fun Tool.safe(): Tool = if (this is SafeTool) this else SafeTool(this)
@@ -107,8 +164,6 @@ fun Tool.safe(): Tool = if (this is SafeTool) this else SafeTool(this)
  */
 enum class GateDecision { RUN_DIRECT, NEED_CONFIRM, REFUSED }
 
-/** 无参数版：单个工具本身不构成付款，生成类也不确认。 */
-fun needsPaymentConfirm(tool: Tool): Boolean = false
 
 /**
  * 付款类关键词：浏览器/电脑操作一旦碰到付款、支付、下单、
@@ -172,7 +227,7 @@ fun paymentConfirmNeeded(nameEn: String, arg: String): Boolean {
     // （搜索/登录/评论）提交是用户自己的发送，直接办；
     // 外部内容触发的发送由 ExternalTaint 另行确认
     if (nameEn in listOf("browser_fill", "browser_steps") &&
-        Regex(""""submit"\s*:\s*true""").containsMatchIn(lower) &&
+        cachedRegexTools1.containsMatchIn(lower) &&
         listOf("银行卡", "信用卡", "cardnumber", "card_number",
             "cvv", "cvc").any { it in lower })
         return true
@@ -295,7 +350,7 @@ private val toolSchemaCache = ConcurrentHashMap<String, JSONObject>()
 
 private fun parsedToolSchema(raw: String): JSONObject? {
     toolSchemaCache[raw]?.let { return it }
-    val parsed = try { JSONObject(raw) } catch (_: Exception) { return null }
+    val parsed = try { JSONObject(raw) } catch (apErr: Exception) { AppLog.swallowed("Tools", apErr); return null }
     if (toolSchemaCache.size >= 256) toolSchemaCache.clear()
     return toolSchemaCache.putIfAbsent(raw, parsed) ?: parsed
 }
@@ -559,11 +614,11 @@ fun modelMetaMisuse(nameEn: String, argsJson: String,
         "find_file", "list_files", "read_file" -> {
             // 参数把用户整句原话当文件名搜，且原话根本
             // 没提文件——是模型在乱排查，不是真找文件
-            val core = u.replace(Regex("\\s+"), "")
+            val core = u.replace(cachedRegexTools2, "")
             core.length >= 8 &&
                 listOf("文件", "目录", "文件夹", "找一下",
                     "打开").none { it in u } &&
-                argsJson.replace(Regex("\\s+"), "")
+                argsJson.replace(cachedRegexTools2, "")
                     .contains(core.take(24))
         }
         "check_app" -> {
@@ -593,7 +648,11 @@ data class ModelCallParse(
         emptyList(),
     /** 代码补/归一了什么（素材来源、默认值、枚举归一），
      *  结果里回显给用户看用了哪一份。 */
-    val notes: List<String> = emptyList()) {
+    val notes: List<String> = emptyList(),
+    /** 同一批参数的强类型版（归一后、伪造确认字段
+     *  已剥）：队列带着它进执行层，强类型工具直接
+     *  吃字段，不再从文本里猜。旧文本 text 不变。 */
+    val typedArgs: ToolArgs = ToolArgs.EMPTY) {
     val argFailed: Boolean get() =
         tool != null && text.isBlank() && issues.isNotEmpty()
     /** 给模型的精准纠错（RetryOnce 第一次）。 */
@@ -703,7 +762,11 @@ internal fun parseModelCall(index: ToolIndex, rawNameEn: String,
         .map { it.field }.toSet()
     val filled = com.xlm.aperiolite.core.ArgGapFill.fill(
         aRaw, requiredFields,
-        com.xlm.aperiolite.core.TurnMaterialStore.snapshot())
+        com.xlm.aperiolite.core.TurnMaterialStore.snapshot(),
+        // 不悄塞旧素材：外发/删除/外部类没明说指代不补
+        // 最近一份，本地加工类照常补并回显来源
+        allowRecentFallback = com.xlm.aperiolite.core
+            .ArgGapFill.recentFallbackAllowed(userText, nameEn))
     val normalized = com.xlm.aperiolite.core.ArgNormalize
         .normalize(filled.args, specs)
     val aNorm = normalized.args
@@ -711,7 +774,8 @@ internal fun parseModelCall(index: ToolIndex, rawNameEn: String,
     val argNotes = (filled.filledNotes +
         normalized.coercedNotes).distinct()
     fun argFail(issues: List<com.xlm.aperiolite.core.ArgIssue>) =
-        ModelCallParse(tool, "", issues, argNotes)
+        ModelCallParse(tool, "", issues, argNotes,
+            ToolArgs.fromJSONObject(aNorm))
     // 硬问题：枚举填了圈外值（执行就是办错事）、必填
     // 字段类型错/超范围。缺必填先不硬拦——原话兜底/
     // 内容型/只读默认还能办成，兜不住时文末再报缺参；
@@ -789,7 +853,7 @@ internal fun parseModelCall(index: ToolIndex, rawNameEn: String,
                 if (parseRelativeReminderMinutes(relText) != null &&
                     isInternalReminder(relText)) relText
                 else if (isInternalReminder(relText) &&
-                    Regex("[0-9一二三四五六七八九十]+\\s*(点|:)").containsMatchIn(relText))
+                    cachedRegexTools3.containsMatchIn(relText))
                     relText
                 else return argFail(listOf(
                     com.xlm.aperiolite.core.ArgIssue(
@@ -949,15 +1013,15 @@ internal fun parseModelCall(index: ToolIndex, rawNameEn: String,
     return ModelCallParse(tool,
         if (markerIsDataEarly) text
         else stripPaymentMarker(text),
-        notes = argNotes)
+        notes = argNotes,
+        typedArgs = ToolArgs.fromJSONObject(a))
 }
 
-// 问原理/问方式/假设句不是办事指令，三工具共用这一道防误触发
-private val CONCEPT_WORDS = listOf(
-    "怎么形成", "原理", "为什么", "为何", "是什么", "什么意思",
-    "系统怎么", "历史", "怎么", "如何", "能不能", "可不可以",
-    "是否", "会不会", "步骤", "教程", "区别"
-)
+// 问原理/问方式/假设句不是办事指令，三工具共用这一道防误触发：
+// 基础词表在 DirectRouter.isConceptQuestion，这里只留特有词
+private val CONCEPT_EXTRA_WORDS = listOf(
+    "怎么形成", "为何", "什么意思", "系统怎么", "历史",
+    "是否", "会不会", "步骤")
 
 /**
  * 前台包名校验：startActivity 不抛异常只说明请求发出，
@@ -993,7 +1057,7 @@ private fun shellForegroundPkg(): String? {
         "dumpsys activity activities | " +
             "grep -m 1 -E 'topResumedActivity|mResumedActivity'")
     if (!ok) return null
-    return Regex("([A-Za-z][A-Za-z0-9_.]*)/[A-Za-z0-9_.\$]+")
+    return cachedRegexTools4
         .find(out)?.groupValues?.get(1)
 }
 
@@ -1033,7 +1097,9 @@ class OpenAppTool : Tool {
     override fun match(t: String): Boolean {
         // 问原理/问方式/否定/疑问句不是开应用，别乱开
         if (t.trim().length > 40) return false
-        if (CONCEPT_WORDS.any { it in t } || "方式" in t) return false
+        if (com.xlm.aperiolite.core.DirectRouter
+                .isConceptQuestion(t, CONCEPT_EXTRA_WORDS) ||
+            "方式" in t) return false
         if (listOf("不要", "别打开", "不用", "无需", "取消").any { it in t }) return false
         if (com.xlm.aperiolite.core.DirectRouter.isQuestionForm(t))
             return false
@@ -1054,7 +1120,7 @@ class OpenAppTool : Tool {
             }
         }
         // 「把微信打开」：把+应用名+打开/开启/启动
-        val baMatch = Regex("^把(.{1,20}?)(打开|开启|启动)(一下)?$")
+        val baMatch = cachedRegexTools5
             .matchEntire(s.trimEnd('。', '！', '!', '吧'))
         if (baMatch != null) {
             val n = baMatch.groupValues[1].trim()
@@ -1098,7 +1164,7 @@ class OpenAppTool : Tool {
         if (name.isEmpty()) return ToolResult(false, "没听清要打开哪个应用")
         val pm = ctx.packageManager
         // 清单已声明 QUERY_ALL_PACKAGES（自用），Android 11+ 也能看到全部应用
-        val apps = try { pm.getInstalledApplications(0) } catch (_: Exception) {
+        val apps = try { pm.getInstalledApplications(0) } catch (apErr: Exception) { AppLog.swallowed("Tools", apErr);
             return ToolResult(false, "读取应用列表失败，稍后再试")
         }
         // 名字只查一遍；单个应用标签读不出来只跳过它
@@ -1161,13 +1227,16 @@ class AppOperateTool : Tool {
         """{"type":"object","properties":{"text":{"type":"string","description":"如：在抖音里上滑"}},"required":["text"]}"""
 
     private fun parse(t: String): Pair<String, String>? {
-        val m = Regex("在(.{1,20}?)里(上滑|下滑|左滑|右滑|点中间|返回|刷下一个|刷上一个)")
+        val m = cachedRegexTools6
             .find(t.trim()) ?: return null
         return m.groupValues[1].trim() to m.groupValues[2]
     }
 
     override fun match(t: String): Boolean =
-        t.trim().length <= 40 && CONCEPT_WORDS.none { it in t } && parse(t) != null
+        t.trim().length <= 40 &&
+            !com.xlm.aperiolite.core.DirectRouter
+                .isConceptQuestion(t, CONCEPT_EXTRA_WORDS) &&
+            parse(t) != null
 
     override fun describe(t: String): String {
         val p = parse(t)
@@ -1283,7 +1352,7 @@ private fun cnNum(s: String): Int? {
 
 /** 解析「明天晚上7点半」「后天早上七点三十分」这类说法。 */
 fun parseAlarm(t: String): AlarmSpec? {
-    val m = Regex("""(\d{1,2}|[零一二两三四五六七八九十]{1,3})\s*[:：点时]\s*(半|\d{1,2}|[零一二两三四五六七八九十]{1,3})?\s*分?""")
+    val m = cachedRegexTools7
         .find(t) ?: return null
     var hour = cnNum(m.groupValues[1]) ?: return null
     val minute = when (val g = m.groupValues[2]) {
@@ -1343,9 +1412,7 @@ fun parseRelativeReminderMinutes(t: String): Int? {
     val s = t.trim()
     if ("半小时后" in s || "半个小时后" in s) return 30
     if ("一刻钟后" in s) return 15
-    val m = Regex(
-        "([0-9]{1,4}|[零一二两三四五六七八九十百]{1,4})\\s*" +
-            "(分钟|分|小时|钟头|天)后").find(s) ?: return null
+    val m = cachedRegexTools8.find(s) ?: return null
     val n = cnNum(m.groupValues[1]) ?: m.groupValues[1].toIntOrNull()
         ?: return null
     val minutes = when (m.groupValues[2]) {
@@ -1367,7 +1434,7 @@ fun alarmRepeatDays(t: String): List<Int>? {
         Calendar.THURSDAY, Calendar.FRIDAY
     )
     if ("周末" in t) return listOf(Calendar.SATURDAY, Calendar.SUNDAY)
-    val m = Regex("每(?:周|星期|礼拜)([日天一二三四五六])").find(t)
+    val m = cachedRegexTools9.find(t)
     if (m != null) return listOf(
         when (m.groupValues[1]) {
             "日", "天" -> Calendar.SUNDAY
@@ -1436,7 +1503,7 @@ class ReminderTool : Tool {
         if (s in listOf("查看提醒", "我的提醒", "有哪些提醒", "提醒列表")) {
             // 查看前先恢复排期+处理错过：关机/覆盖安装期间过期的
             // 在这里补发错过通知，不静默消失
-            runCatching { ReminderStore.rescheduleAll(ctx) }
+            runCatching { ReminderStore.rescheduleAll(ctx) }.onFailure { AppLog.swallowed("Tools", it) }
             val list = ReminderStore.entries(ctx)
             return if (list.isEmpty()) ToolResult(true, "没有未到的提醒")
             else ToolResult(true, "未到提醒 " + list.size + " 个：\n" +
@@ -1510,7 +1577,7 @@ class ReminderTool : Tool {
             if (!ReminderStore.add(ctx, target.timeInMillis, title, label, code)) {
                 // 存不进清单就撤销刚排的闹钟，不留一条查不到、
                 // 取消不掉的提醒还报已设置
-                runCatching { am.cancel(fire); fire.cancel() }
+                runCatching { am.cancel(fire); fire.cancel() }.onFailure { AppLog.swallowed("Tools", it) }
                 return ToolResult(false, "提醒没设上：保存失败，已撤销")
             }
             // 通知权限没给时到点可能一声不响，设置成功也要明说这个风险
@@ -1537,15 +1604,12 @@ internal fun reminderMatter(t: String): String {
         "后天", "今晚", "明早", "早上", "上午", "中午", "下午",
         "晚上", "凌晨", "提醒我", "叫我", "喊我", "叫醒我", "提醒",
         "记得", "别忘了", "不要忘了").forEach { s = s.replace(it, " ") }
-    s = s.replace(Regex("每(?:周|星期|礼拜)[日天一二三四五六]"), " ")
-    s = s.replace(Regex(
-        "(半个?小时|一刻钟|[0-9零一二两三四五六七八九十百]+\\s*" +
-            "(?:分钟|分|小时|钟头|天))后"), " ")
-    s = s.replace(Regex(
-        "[0-9零一二三四五六七八九十百两]+\\s*(?:点|时)(?:\\s*[0-9零一二三四五六七八九十]+\\s*分?|\\s*半)?"),
+    s = s.replace(cachedRegexTools10, " ")
+    s = s.replace(cachedRegexTools11, " ")
+    s = s.replace(cachedRegexTools12,
         " ")
-    s = s.replace(Regex("[0-9]{1,2}[:：][0-9]{2}"), " ")
-    return s.replace(Regex("[\\s，。、；：:！!？?「」\"']+"), " ")
+    s = s.replace(cachedRegexTools13, " ")
+    return s.replace(cachedRegexTools14, " ")
         .trim().take(40)
 }
 
@@ -1604,7 +1668,7 @@ internal fun postReminderNotification(
             enableVibration(true)
             vibrationPattern = longArrayOf(0, 500, 300, 500)
         }
-        try { nm.createNotificationChannel(channel) } catch (_: Exception) { }
+        try { nm.createNotificationChannel(channel) } catch (e: Exception) { AppLog.swallowed("Tools", e) }
     }
     val launch = ctx.packageManager.getLaunchIntentForPackage(ctx.packageName)
         ?.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or
@@ -1982,7 +2046,7 @@ class ScreenTool : Tool {
             "\"description\":\"读当前屏幕/点击某文字/返回/回桌面；不填默认读当前屏幕\"}}}"
     override val risk: Risk get() = Risk.CONFIRM
     private fun clickTarget(t: String): String? =
-        Regex("^(?:点击|点一下|点)(.{1,30})$").find(t.trim())
+        cachedRegexTools15.find(t.trim())
             ?.groupValues?.get(1)?.trim()?.trim('「', '」', '"')
     override fun match(t: String): Boolean {
         val s = t.trim()
@@ -2040,10 +2104,10 @@ class ScreenTool : Tool {
                 ?.replace("&quot;", "\"")?.replace("&lt;", "<")
                 ?.replace("&gt;", ">")?.replace("&apos;", "'")
                 ?.replace("&amp;", "&")?.trim().orEmpty()
-        val boundsRe = Regex("bounds=\"\\[(\\d+),(\\d+)\\]\\[(\\d+),(\\d+)\\]\"")
+        val boundsRe = cachedRegexTools16
         val dm = ctx.resources.displayMetrics
         var truncated = false
-        val nodes = Regex("<node\\b[^>]*>").findAll(xml).mapNotNull { m ->
+        val nodes = cachedRegexTools17.findAll(xml).mapNotNull { m ->
             val node = m.value
             // 不可见/不可用的节点不算当前屏能点的目标
             if (attr(node, "visible-to-user") == "false") return@mapNotNull null
@@ -2366,22 +2430,47 @@ internal fun receiptGate(toolNameEn: String, toolName: String,
  * 任何异常都变成明说的失败，不闪退。
  */
 fun runToolSafely(tool: Tool, ctx: Context, text: String,
-                  token: Long): ToolResult {
+                  token: Long): ToolResult =
+    runToolSafelyTyped(tool, ctx,
+        ToolCallRequest(tool.safe().nameEn,
+            ToolArgs.EMPTY, text, token), token).toLegacy()
+
+/**
+ * 强类型执行入口：与 [runToolSafely] 同一内核、同一
+ * 闸门，区别只是参数带强类型字段、结果是四态。
+ * 队列/新调用方走这里；旧调用方走文本版，结果
+ * 文案逐字一致。
+ */
+fun runToolSafelyTyped(tool: Tool, ctx: Context,
+                       call: ToolCallRequest,
+                       token: Long): ToolOutcome {
     val t = tool.safe()
-    toolPrecheck(t, token, ctx, text)?.let { return it }
+    val text = call.legacyText
+    // 预检拒绝与执行失败分开定性：没执行不算失败，
+    // 已停止归 Cancelled 不喂熔断（见 ToolOutcome）
+    fun precheckOutcome(r: ToolResult): ToolOutcome = when {
+        r.text.startsWith("已停止") ->
+            ToolOutcome.Cancelled(r.text)
+        else -> ToolOutcome.Refused(r.text)
+    }
+    toolPrecheck(t, token, ctx, text)?.let {
+        return precheckOutcome(it)
+    }
     var locked = false
     var waitedMs = 0L
     var waitingNotified = false
     while (!locked) {
         if (Stop.isStopped(token))
-            return ToolResult(false, "已停止，「${t.name}」未执行")
+            return ToolOutcome.Cancelled(
+                "已停止，「${t.name}」未执行")
         if (RestoreGate.isRestoring)
-            return ToolResult(false, RestoreGate.BLOCKED_TEXT)
+            return ToolOutcome.Refused(RestoreGate.BLOCKED_TEXT)
         locked = try {
             toolExecutionLock.tryLock(100, TimeUnit.MILLISECONDS)
         } catch (_: InterruptedException) {
             Thread.currentThread().interrupt()
-            return ToolResult(false, "已停止，「${t.name}」未执行")
+            return ToolOutcome.Cancelled(
+                "已停止，「${t.name}」未执行")
         }
         if (!locked) {
             waitedMs += 100
@@ -2396,7 +2485,9 @@ fun runToolSafely(tool: Tool, ctx: Context, text: String,
     val previousToken = Stop.boundToken()
     try {
         // 等锁期间状态可能变了，拿到锁再查一遍才真执行
-        toolPrecheck(t, token, ctx, text)?.let { return it }
+        toolPrecheck(t, token, ctx, text)?.let {
+            return precheckOutcome(it)
+        }
         Stop.bindToken(token)
         // 幂等（Idempotency 接执行层）：同一件写操作进行中
         // 不并发重跑（嵌套/重试撞车），录入/导入类刚成功过
@@ -2410,13 +2501,13 @@ fun runToolSafely(tool: Tool, ctx: Context, text: String,
             .keyForText(t.nameEn, text)
         if (guardRepeat && com.xlm.aperiolite.core
                 .RepeatRunGuard.justSucceeded(dedupeKey))
-            return ToolResult(true,
+            return ToolOutcome.Success(
                 "「" + t.name + "」刚已经办过同一件，不重复执行")
         val idemBegun = changesData &&
             com.xlm.aperiolite.core.Idempotency.tryBegin(
                 dedupeKey, blockIfJustSucceeded = guardRepeat)
         if (changesData && !idemBegun)
-            return ToolResult(true,
+            return ToolOutcome.Success(
                 "「" + t.name + "」同一件正在办，不重复执行")
         var idemOk = false
         try {
@@ -2426,8 +2517,28 @@ fun runToolSafely(tool: Tool, ctx: Context, text: String,
         val checkpointSeq = CheckpointJournal.before(
             ctx, t, text, token)
         val runStart = System.currentTimeMillis()
+        com.xlm.aperiolite.core.ToolProgress.begin(token, t.name)
+        val outcome = try {
+            t.runTyped(ctx, call.copy(
+                nameEn = t.nameEn, stopToken = token))
+        } catch (e: OutOfMemoryError) {
+            throw e
+        } catch (e: Throwable) {
+            // runTyped 本应由 SafeTool 兜底；这里再兜一层，
+            // 异常分类口径与旧 run 路径完全一致
+            AppLog.log("工具异常", t.nameEn + " " +
+                e.javaClass.simpleName)
+            if (Stop.isStopped(token))
+                ToolOutcome.Cancelled(
+                    "已停止，「${t.name}」未完成")
+            else ToolOutcome.fromLegacy(ToolResult(false,
+                com.xlm.aperiolite.core.ErrorAsData.from(
+                    t.name,
+                    (e.message ?: e.javaClass.simpleName),
+                    changesData).userText), t.name, changesData)
+        }
         val r = try {
-            t.run(ctx, text)
+            outcome.toLegacy()
         } catch (e: OutOfMemoryError) {
             throw e
         } catch (e: Throwable) {
@@ -2455,7 +2566,11 @@ fun runToolSafely(tool: Tool, ctx: Context, text: String,
         // 不喂回模型、不记成功；副作用可能已发生，明说不假装撤销
         if (Stop.isStopped(token)) {
             // 被停止不算工具失败，不喂熔断
-            return ToolResult(false,
+            com.xlm.aperiolite.core.ToolProgress.finish(
+                token, t.name, ok = false,
+                "已停止，「${t.name}」结果已作废，未采用",
+                cancelled = true)
+            return ToolOutcome.Cancelled(
                 "已停止，「${t.name}」结果已作废，未采用")
         }
         val normalized = receiptGate(t.nameEn, t.name,
@@ -2468,6 +2583,7 @@ fun runToolSafely(tool: Tool, ctx: Context, text: String,
             // 刚办成的工具留进下一轮短名单（JustUsedTools，多轮不断链）
             com.xlm.aperiolite.core.JustUsedTools
                 .rememberSuccess(listOf(t.nameEn))
+            com.xlm.aperiolite.core.JustUsedTools.persist(ctx)
             // 成功结果登记为下一件的素材（路径/上一轮结果），
             // 缺参时代码补并回显来源，不让模型编路径
             com.xlm.aperiolite.core.TurnMaterialStore
@@ -2475,7 +2591,21 @@ fun runToolSafely(tool: Tool, ctx: Context, text: String,
         }
         ToolCircuitBreaker.record(t.nameEn, normalized.ok,
             ToolRiskLevels.levelOf(t) == ToolRiskLevel.READ)
-        return normalized
+        com.xlm.aperiolite.core.ToolProgress.finish(
+            token, t.name, normalized.ok, normalized.text)
+        // 强类型结果保留工具给的错误码/结构化数据；
+        // 文本经统一收口（限长/回执闸）后与旧路逐字
+        // 一致，收口把成功翻成失败时按失败重新定性
+        return when {
+            normalized.ok && outcome is ToolOutcome.Success ->
+                outcome.copy(text = normalized.text)
+            normalized.ok ->
+                ToolOutcome.Success(normalized.text)
+            outcome is ToolOutcome.Failure &&
+                normalized.text == outcome.text -> outcome
+            else -> ToolOutcome.fromLegacy(
+                normalized, t.name, changesData)
+        }
         } finally {
             // 幂等收尾：成功记账防重复录入，失败清进行中
             // 标记可重试；被停止作废的 return 也走这里

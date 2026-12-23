@@ -1,6 +1,8 @@
 package com.xlm.aperiolite.tools
 
 import android.content.Context
+import com.xlm.aperiolite.core.DirectRouter
+import com.xlm.aperiolite.core.PcProtocol
 import com.xlm.aperiolite.core.PcRelay
 import com.xlm.aperiolite.core.Plugin
 import com.xlm.aperiolite.core.PluginManifest
@@ -8,6 +10,59 @@ import com.xlm.aperiolite.core.Stop
 import com.xlm.aperiolite.core.ToolProgress
 import com.xlm.aperiolite.data.Store
 import org.json.JSONObject
+
+// 常量正则只编译一次：原先每次调用都重新编译，费电费时；表达式原文未动。
+private val cachedRegexPcControlTools1 by lazy { Regex(
+            """^(?:在)?电脑(?:上|里)?(?:打字|输入|键入|打上)[:：\s]*(.*)$""",
+            RegexOption.DOT_MATCHES_ALL) }
+private val cachedRegexPcControlTools2 by lazy { Regex("""^把(.+)打到电脑(?:上|里)?$""",
+            RegexOption.DOT_MATCHES_ALL) }
+private val cachedRegexPcControlTools3 by lazy { Regex("""^给电脑打字[:：\s]*(.*)$""",
+            RegexOption.DOT_MATCHES_ALL) }
+private val cachedRegexPcControlTools4 by lazy { Regex(
+            """^(?:在)?电脑(?:上|里)?(?:按一下|按下|按|发送|发)(?:快捷键)?[:：\s]*(.+)$"""
+        ) }
+private val cachedRegexPcControlTools5 by lazy { Regex(
+            """^(?:在)?电脑(?:上|里)?快捷键[:：\s]*(.+)$"""
+        ) }
+private val cachedRegexPcControlTools6 by lazy { Regex("""f([1-9]|1[0-2])""") }
+private val cachedRegexPcControlTools7 by lazy { Regex(
+            """^(move-click|move|click|scroll)\s+(.+)$""") }
+private val cachedRegexPcControlTools8 by lazy { Regex("""-?\d+""") }
+private val cachedRegexPcControlTools9 by lazy { Regex("""(\d{1,2})""") }
+private val cachedRegexPcControlTools10 by lazy { Regex("""(-?\d{1,5})\s*[,，、xX ]\s*(-?\d{1,5})""") }
+private val cachedRegexPcControlTools11 by lazy { Regex("""^[a-z]:/?$""") }
+private val cachedRegexPcControlTools12 by lazy { Regex("""^/users/[^/]+/?$""") }
+private val cachedRegexPcControlTools13 by lazy { Regex("""^[a-z]:/users/[^/]+/?$""") }
+private val cachedRegexPcControlTools14 by lazy { Regex("""^/home/[^/]+/?$""") }
+private val cachedRegexPcControlTools15 by lazy { Regex("""^(?:删除|删掉|移除)电脑(?:上|里)?(?:的)?文件[:：\s]*(.+)$""") }
+private val cachedRegexPcControlTools16 by lazy { Regex("""^把电脑(?:上|里)?(?:的)?文件[:：\s]*(.+?)(?:移到回收站|放进回收站|删掉|删除)$""") }
+private val cachedRegexPcControlTools17 by lazy { Regex("""^把电脑(?:上|里)?(?:的)?(.+?)(?:移到回收站|放进回收站|删掉|删除)$""") }
+private val cachedRegexPcControlTools18 by lazy { Regex("""^电脑(?:上|里)?(?:的)?文件[:：\s]*(.+?)(?:移到回收站|放进回收站|删掉|删除)$""") }
+private val cachedRegexPcControlTools19 by lazy { Regex("""^(?:删除|删掉|移除)电脑(?:上|里)?(?:的)?(.+)$""") }
+private val cachedRegexPcControlTools20 by lazy { Regex("""(?:[A-Za-z]:[\\/]|~/|/)[^\s，。；]+""") }
+private val cachedRegexPcControlTools21 by lazy { Regex(
+            """^(?:在)?电脑(?:上|里)?(?:找|搜|搜索)文件[:：\s]*(.+)$""") }
+private val cachedRegexPcControlTools22 by lazy { Regex(
+            """^(?:在)?电脑(?:上|里)?(?:找|搜|搜索)(.+?)文件$""") }
+private val cachedRegexPcControlTools23 by lazy { Regex("""(\d{1,3})\s*天""") }
+private val cachedRegexPcControlTools24 by lazy { Regex("""^(?:在)?电脑(?:上|里)?(?:新建|创建|建)(?:一个)?文件夹[:：\s]*(.+)$""") }
+private val cachedRegexPcControlTools25 by lazy { Regex("""^(?:在)?电脑(?:上|里)?打开[:：\s]*(.+)$""") }
+private val cachedRegexPcControlTools26 by lazy { Regex("""^把(.+)复制到电脑剪贴板$""",
+                RegexOption.DOT_MATCHES_ALL) }
+private val cachedRegexPcControlTools27 by lazy { Regex("""^复制到电脑剪贴板[:：\s]*(.+)$""",
+                RegexOption.DOT_MATCHES_ALL) }
+private val cachedRegexPcControlTools28 by lazy { Regex("""^电脑剪贴板(?:设为|设置为|写上)[:：\s]*(.+)$""",
+                RegexOption.DOT_MATCHES_ALL) }
+private val cachedRegexPcControlTools29 by lazy { Regex("""^(?:给电脑发通知|在电脑上弹通知|电脑通知)[:：\s]*(.+)$""",
+            RegexOption.DOT_MATCHES_ALL) }
+private val cachedRegexPcControlTools30 by lazy { Regex("""(\d{1,3})""") }
+private val cachedRegexPcControlTools31 by lazy { Regex("""https?://[^\s，。；]+""") }
+private val cachedRegexPcControlTools32 by lazy { Regex(
+                """([0-9a-fA-F]{2}[:-]){5}[0-9a-fA-F]{2}""") }
+private val cachedRegexPcControlTools33 by lazy { Regex("""[A-Za-z0-9][A-Za-z0-9._-]*\.[A-Za-z0-9._-]+""") }
+private val cachedRegexPcControlTools34 by lazy { Regex("""(\d{1,2})\s*次""") }
+private val cachedRegexPcControlTools35 by lazy { Regex("""[A-Za-z0-9_.\- ]{1,80}""") }
 
 /**
  * 聊天里直接远控电脑：把电脑端协议（pc/ap2_pc.py 的 kind 表）
@@ -69,12 +124,9 @@ private data class PcCmd(
     }
 }
 
-/** 电脑端要求 confirmed=true 的 kind（与 ap2_pc.py CONFIRM_REQUIRED 一致）。 */
-private val PC_CONFIRM_KINDS = setOf(
-    "type-text", "key", "mouse", "kill-process", "shutdown", "restart",
-    "delete-file", "lock", "sleep", "service-control", "trash-file",
-    "ui-click", "ui-set-text", "plugin-run"
-)
+// 确认/只读/内容型 kind 表不在这里抄：唯一真源 pc/protocol.json，
+// 手机端读生成文件 PcProtocol.kt（tools/gen_pc_protocol.py 生成，
+// CI 校验两端一致）。
 
 private fun sendPc(ctx: Context, cmd: PcCmd): ToolResult {
     if (cmd.refusal.isNotEmpty()) return ToolResult(false, cmd.refusal)
@@ -104,7 +156,7 @@ private fun sendPc(ctx: Context, cmd: PcCmd): ToolResult {
         }
         last = try {
             PcRelay.sendCommand(store, cmd.kind, cmd.payload,
-                confirmed = cmd.kind in PC_CONFIRM_KINDS) {
+                confirmed = cmd.kind in PcProtocol.CONFIRM_KINDS) {
                 ToolProgress.report("等电脑回结果：" + cmd.label + "…")
             }
         } catch (_: Exception) {
@@ -135,29 +187,6 @@ private fun stripPolite(text: String): String {
     }
     return s
 }
-
-/** 问原理/问方式/否定句不是办事指令，不直达误触发。 */
-private fun isQuestionOrNegation(s: String): Boolean =
-    listOf("怎么", "为什么", "如何", "能不能", "可不可以", "是什么",
-        "教程", "区别", "原理", "不要", "别", "不用", "无需")
-        .any { it in s } ||
-        com.xlm.aperiolite.core.DirectRouter.isQuestionForm(s) ||
-        com.xlm.aperiolite.core.DirectRouter.isNegated(s)
-
-/** 只读 kind：疑问句问这些是正当查询（「电脑在线吗」），不拦。 */
-private val PC_READ_KINDS = setOf(
-    "ping", "sysinfo", "disk", "battery", "wifi", "network",
-    "uptime", "status", "window-list", "processes",
-    "process-info", "list", "file-search", "recent-files",
-    "dir-size", "file-hash", "clipboard-get", "help", "capabilities",
-    "services", "net-ping", "ui-tree", "ui-read", "browser-fetch",
-    "voice-wake-status", "voice-call-status", "memory-get",
-    "memory-list", "plugin-list", "model-config-export",
-    "file-get", "clipboard-image", "clash")
-/** 内容型 kind：内容原样带入，内容里的问句/否定词不算指令否定。 */
-private val PC_CONTENT_KINDS = setOf("type-text", "clipboard-set", "notify",
-    "voice-speak", "browser-search", "memory-put", "voice-command",
-    "ui-set-text", "model-config-import", "file-put")
 
 /** 模型工具调用可能把参数塞成 JSON，取 text 字段；不是 JSON 原样返回。 */
 private fun unwrapModelText(text: String): String {
@@ -204,12 +233,12 @@ private abstract class PcToolBase(
         // 「电脑重启了吗」「不要锁屏电脑」都不是下令。
         // 只读查询（在线吗/电量多少）和内容型（打字内容里
         // 带问句/否定词）放行；音量/亮度空参数是查询也放行。
-        if (cmd.kind !in PC_READ_KINDS &&
-            (cmd.kind !in PC_CONTENT_KINDS ||
+        if (cmd.kind !in PcProtocol.READ_KINDS &&
+            (cmd.kind !in PcProtocol.CONTENT_KINDS ||
                 cmd.payload == "clear") &&
             !(cmd.kind in listOf("volume", "brightness") &&
                 cmd.payload.isEmpty()) &&
-            isQuestionOrNegation(s)) return false
+            DirectRouter.isQuestionOrNegation(s)) return false
         return true
     }
 
@@ -240,13 +269,9 @@ private class PcTypeTextTool : PcToolBase(
     override fun parse(text: String, strict: Boolean): PcCmd? {
         val s = stripPolite(text)
         var content: String?
-        val m1 = Regex(
-            """^(?:在)?电脑(?:上|里)?(?:打字|输入|键入|打上)[:：\s]*(.*)$""",
-            RegexOption.DOT_MATCHES_ALL).find(s)
-        val m2 = Regex("""^把(.+)打到电脑(?:上|里)?$""",
-            RegexOption.DOT_MATCHES_ALL).find(s)
-        val m3 = Regex("""^给电脑打字[:：\s]*(.*)$""",
-            RegexOption.DOT_MATCHES_ALL).find(s)
+        val m1 = cachedRegexPcControlTools1.find(s)
+        val m2 = cachedRegexPcControlTools2.find(s)
+        val m3 = cachedRegexPcControlTools3.find(s)
         content = m1?.groupValues?.get(1) ?: m2?.groupValues?.get(1)
             ?: m3?.groupValues?.get(1)
         if (content == null) {
@@ -315,11 +340,7 @@ private class PcKeyTool : PcToolBase(
 ) {
     override fun parse(text: String, strict: Boolean): PcCmd? {
         val s = stripPolite(text)
-        val m = Regex(
-            """^(?:在)?电脑(?:上|里)?(?:按一下|按下|按|发送|发)(?:快捷键)?[:：\s]*(.+)$"""
-        ).find(s) ?: Regex(
-            """^(?:在)?电脑(?:上|里)?快捷键[:：\s]*(.+)$"""
-        ).find(s)
+        val m = cachedRegexPcControlTools4.find(s) ?: cachedRegexPcControlTools5.find(s)
         val raw = m?.groupValues?.get(1)
             ?: if (!strict && "电脑" !in s) s else return null
         val combo = normalizeKeyCombo(
@@ -330,7 +351,7 @@ private class PcKeyTool : PcToolBase(
         val bad = tokens.firstOrNull { t ->
             t !in PC_KNOWN_KEYS &&
                 !(t.length == 1 && t[0].isLetterOrDigit()) &&
-                !Regex("""f([1-9]|1[0-2])""").matches(t)
+                !cachedRegexPcControlTools6.matches(t)
         }
         if (bad != null) {
             // 「在电脑上按计划做事」这类纯中文句子不是快捷键，不抢聊天；
@@ -358,12 +379,11 @@ private class PcMouseTool : PcToolBase(
 ) {
     override fun parse(text: String, strict: Boolean): PcCmd? {
         val s = stripPolite(text)
-        if (strict && ("电脑" !in s || isQuestionOrNegation(s))) return null
+        if (strict && ("电脑" !in s || DirectRouter.isQuestionOrNegation(s))) return null
         if (strict && "鼠标" !in s && "滚轮" !in s) return null
         val lower = s.lowercase()
         // 裸命令（模型直给）：move x y / click right / scroll -3
-        val bare = Regex(
-            """^(move-click|move|click|scroll)\s+(.+)$""").find(lower)
+        val bare = cachedRegexPcControlTools7.find(lower)
         if (bare != null && "电脑" !in s) {
             val action = bare.groupValues[1]
             val rest = bare.groupValues[2].trim()
@@ -371,7 +391,7 @@ private class PcMouseTool : PcToolBase(
                 "scroll" -> scrollCmd(rest.toIntOrNull())
                 "click" -> clickCmd(rest.ifEmpty { "left" }, null)
                 else -> {
-                    val nums = Regex("""-?\d+""").findAll(rest)
+                    val nums = cachedRegexPcControlTools8.findAll(rest)
                         .map { it.value.toInt() }.toList()
                     if (nums.size < 2) PcCmd.refuse(
                         "鼠标坐标没说清，未执行。如「电脑鼠标移到500,300」")
@@ -385,7 +405,7 @@ private class PcMouseTool : PcToolBase(
         }
         // 滚轮
         if ("滚" in s) {
-            val n = Regex("""(\d{1,2})""").find(s)
+            val n = cachedRegexPcControlTools9.find(s)
                 ?.groupValues?.get(1)?.toIntOrNull() ?: 3
             val signed = when {
                 "向下" in s || "往下" in s || "下滚" in s -> -n
@@ -394,7 +414,7 @@ private class PcMouseTool : PcToolBase(
             }
             return scrollCmd(signed)
         }
-        val coords = Regex("""(-?\d{1,5})\s*[,，、xX ]\s*(-?\d{1,5})""")
+        val coords = cachedRegexPcControlTools10
             .find(s)
         val button = when {
             "右键" in s -> "right"
@@ -462,7 +482,7 @@ private class PcWindowTool : PcToolBase(
     override fun parse(text: String, strict: Boolean): PcCmd? {
         val s = stripPolite(text)
         if (strict && ("电脑" !in s || "窗口" !in s ||
-                isQuestionOrNegation(s))) return null
+                DirectRouter.isQuestionOrNegation(s))) return null
         if (!strict && "窗口" !in s && s != "window-list") return null
         return PcCmd("window-list", "", "看电脑窗口列表")
     }
@@ -478,7 +498,7 @@ private class PcProcessesTool : PcToolBase(
     override fun parse(text: String, strict: Boolean): PcCmd? {
         val s = stripPolite(text)
         if (strict && ("电脑" !in s || "进程" !in s ||
-                isQuestionOrNegation(s))) return null
+                DirectRouter.isQuestionOrNegation(s))) return null
         if (!strict && "进程" !in s) return null
         // 详情：目标是进程名或 PID
         if (listOf("详情", "信息", "路径", "命令行").any { it in s }) {
@@ -526,7 +546,7 @@ private class PcKillProcessTool : PcToolBase(
         val s = stripPolite(text)
         val verbs = listOf("结束", "杀掉", "杀死", "关掉", "关闭", "停掉")
         if (strict && ("电脑" !in s || verbs.none { it in s } ||
-                isQuestionOrNegation(s))) return null
+                DirectRouter.isQuestionOrNegation(s))) return null
         // 「关闭电脑」是关机不是杀进程；必须带进程或电脑上/里的对象
         if (strict && "进程" !in s && "电脑上" !in s && "电脑里" !in s)
             return null
@@ -564,11 +584,11 @@ private fun pcPathRefusal(path: String, allowFolder: Boolean): String? {
     if ('*' in p || '?' in p)
         return "不支持通配符批量删，未执行。说清单个文件路径"
     if (lower in listOf("/", "~", "~/", "c:", "c:/") ||
-        Regex("""^[a-z]:/?$""").matches(lower))
+        cachedRegexPcControlTools11.matches(lower))
         return "这是根目录/用户目录本身，拒绝删除，未执行"
-    if (Regex("""^/users/[^/]+/?$""").matches(lower) ||
-        Regex("""^[a-z]:/users/[^/]+/?$""").matches(lower) ||
-        Regex("""^/home/[^/]+/?$""").matches(lower))
+    if (cachedRegexPcControlTools12.matches(lower) ||
+        cachedRegexPcControlTools13.matches(lower) ||
+        cachedRegexPcControlTools14.matches(lower))
         return "这是用户目录本身，拒绝删除，未执行"
     val systemPrefixes = listOf(
         "c:/windows", "c:/program files", "/etc", "/usr", "/bin",
@@ -600,18 +620,18 @@ private class PcDeleteFileTool : PcToolBase(
         val deleteWords = listOf("删除", "删掉", "删了", "移除")
         if (strict && ("电脑" !in s ||
                 (deleteWords.none { it in s } && !trash) ||
-                isQuestionOrNegation(s))) return null
+                DirectRouter.isQuestionOrNegation(s))) return null
         if (listOf("全部文件", "所有文件", "整个硬盘", "格式化",
                 "清空电脑", "删光").any { it in s })
             return PcCmd.refuse(
                 "这是毁灭性操作，拒绝执行。只删说清路径的单个文件")
         var path: String? = null
         val patterns = listOf(
-            Regex("""^(?:删除|删掉|移除)电脑(?:上|里)?(?:的)?文件[:：\s]*(.+)$"""),
-            Regex("""^把电脑(?:上|里)?(?:的)?文件[:：\s]*(.+?)(?:移到回收站|放进回收站|删掉|删除)$"""),
-            Regex("""^把电脑(?:上|里)?(?:的)?(.+?)(?:移到回收站|放进回收站|删掉|删除)$"""),
-            Regex("""^电脑(?:上|里)?(?:的)?文件[:：\s]*(.+?)(?:移到回收站|放进回收站|删掉|删除)$"""),
-            Regex("""^(?:删除|删掉|移除)电脑(?:上|里)?(?:的)?(.+)$""")
+            cachedRegexPcControlTools15,
+            cachedRegexPcControlTools16,
+            cachedRegexPcControlTools17,
+            cachedRegexPcControlTools18,
+            cachedRegexPcControlTools19
         )
         for (re in patterns) {
             val m = re.find(s)
@@ -646,7 +666,7 @@ private fun pcDirWord(s: String): String? = when {
 }
 
 private fun pcPathInText(s: String): String? =
-    Regex("""(?:[A-Za-z]:[\\/]|~/|/)[^\s，。；]+""").find(s)?.value
+    cachedRegexPcControlTools20.find(s)?.value
         ?.trimEnd('。', '，', ',')
 
 private class PcFilesTool : PcToolBase(
@@ -658,12 +678,10 @@ private class PcFilesTool : PcToolBase(
 ) {
     override fun parse(text: String, strict: Boolean): PcCmd? {
         val s = stripPolite(text)
-        if (strict && ("电脑" !in s || isQuestionOrNegation(s))) return null
+        if (strict && ("电脑" !in s || DirectRouter.isQuestionOrNegation(s))) return null
         // 找文件
-        val search = Regex(
-            """^(?:在)?电脑(?:上|里)?(?:找|搜|搜索)文件[:：\s]*(.+)$""")
-            .find(s) ?: Regex(
-            """^(?:在)?电脑(?:上|里)?(?:找|搜|搜索)(.+?)文件$""").find(s)
+        val search = cachedRegexPcControlTools21
+            .find(s) ?: cachedRegexPcControlTools22.find(s)
         if (search != null) {
             val kw = search.groupValues[1].trim()
                 .trimEnd('。', '？', '?', '吧')
@@ -673,7 +691,7 @@ private class PcFilesTool : PcToolBase(
                 "在电脑上找文件：" + kw.take(40))
         }
         if ("最近" in s && "文件" in s) {
-            val days = Regex("""(\d{1,3})\s*天""").find(s)
+            val days = cachedRegexPcControlTools23.find(s)
                 ?.groupValues?.get(1)?.toIntOrNull()
             val dir = pcPathInText(s) ?: pcDirWord(s) ?: ""
             val payload = when {
@@ -722,9 +740,9 @@ private class PcFileOpsTool : PcToolBase(
 ) {
     override fun parse(text: String, strict: Boolean): PcCmd? {
         val s = stripPolite(text)
-        if (strict && ("电脑" !in s || isQuestionOrNegation(s))) return null
+        if (strict && ("电脑" !in s || DirectRouter.isQuestionOrNegation(s))) return null
         // 新建文件夹
-        Regex("""^(?:在)?电脑(?:上|里)?(?:新建|创建|建)(?:一个)?文件夹[:：\s]*(.+)$""")
+        cachedRegexPcControlTools24
             .find(s)?.let { m ->
                 var path = m.groupValues[1].trim()
                     .trimEnd('。', '吧')
@@ -810,7 +828,7 @@ private class PcFileOpsTool : PcToolBase(
             return PcCmd("reveal", path, "在电脑上定位文件：" + path)
         }
         // 打开文件/程序/网址
-        Regex("""^(?:在)?电脑(?:上|里)?打开[:：\s]*(.+)$""").find(s)
+        cachedRegexPcControlTools25.find(s)
             ?.let { m ->
                 val target = m.groupValues[1].trim()
                     .trimEnd('。', '！', '？', '吧')
@@ -879,20 +897,19 @@ private class PcClipboardTool : PcToolBase(
             return PcCmd("clipboard-set", "clear", "清空电脑剪贴板")
         // 写入：内容原样，不查问句/否定词（内容里可能有）
         val setPatterns = listOf(
-            Regex("""^把(.+)复制到电脑剪贴板$""",
-                RegexOption.DOT_MATCHES_ALL),
-            Regex("""^复制到电脑剪贴板[:：\s]*(.+)$""",
-                RegexOption.DOT_MATCHES_ALL),
-            Regex("""^电脑剪贴板(?:设为|设置为|写上)[:：\s]*(.+)$""",
-                RegexOption.DOT_MATCHES_ALL)
+            cachedRegexPcControlTools26,
+            cachedRegexPcControlTools27,
+            cachedRegexPcControlTools28
         )
         for (re in setPatterns) {
             val m = re.find(s) ?: continue
             val body = m.groupValues[1].trim()
             if (body.isEmpty()) return PcCmd.refuse(
                 "说清复制什么到电脑剪贴板，未执行")
-            if (body.length > 4000) return PcCmd.refuse(
-                "一次最多复制 4000 字到电脑剪贴板（这次 " +
+            if (body.length > PcProtocol.CLOUD_TEXT_MAX)
+                return PcCmd.refuse(
+                "一次最多复制 " + PcProtocol.CLOUD_TEXT_MAX +
+                    " 字到电脑剪贴板（这次 " +
                     body.length + " 字），未执行，分段说")
             return PcCmd("clipboard-set", body,
                 "复制到电脑剪贴板「" + body.take(40) +
@@ -918,7 +935,7 @@ private class PcControlTool : PcToolBase(
     override fun parse(text: String, strict: Boolean): PcCmd? {
         val s = stripPolite(text)
         if (strict && "电脑" !in s && s != "取消关机") return null
-        if (strict && isQuestionOrNegation(s) &&
+        if (strict && DirectRouter.isQuestionOrNegation(s) &&
             listOf("音量多少", "亮度多少").none { it in s }) return null
         // 取消关机先于关机判
         if ("取消" in s && ("关机" in s || "重启" in s))
@@ -939,8 +956,7 @@ private class PcControlTool : PcToolBase(
             return PcCmd("screenshot", "",
                 "给电脑截屏（存到电脑的 AP2接收 文件夹）")
         // 通知：内容原样
-        Regex("""^(?:给电脑发通知|在电脑上弹通知|电脑通知)[:：\s]*(.+)$""",
-            RegexOption.DOT_MATCHES_ALL).find(s)?.let { m ->
+        cachedRegexPcControlTools29.find(s)?.let { m ->
             val body = m.groupValues[1].trim()
             if (body.isEmpty()) return PcCmd.refuse(
                 "说清通知内容，如「给电脑发通知 开会了」")
@@ -951,7 +967,7 @@ private class PcControlTool : PcToolBase(
         }
         // 音量
         if ("音量" in s || "静音" in s) {
-            val pct = Regex("""(\d{1,3})""").find(s)
+            val pct = cachedRegexPcControlTools30.find(s)
                 ?.groupValues?.get(1)?.toIntOrNull()
             return when {
                 "取消静音" in s ->
@@ -972,7 +988,7 @@ private class PcControlTool : PcToolBase(
         }
         // 亮度
         if ("亮度" in s) {
-            val pct = Regex("""(\d{1,3})""").find(s)
+            val pct = cachedRegexPcControlTools30.find(s)
                 ?.groupValues?.get(1)?.toIntOrNull()
             return when {
                 pct != null && pct in 0..100 ->
@@ -1019,7 +1035,7 @@ private class PcHelpTool : PcToolBase(
                 if (json.startsWith("[") && json.endsWith("]"))
                     PcCmd("batch", json, "电脑批量执行")
                 else PcCmd.refuse("电脑批量格式：电脑批量 [{\"kind\":\"status\"}]，" +
-                    "最多 8 件")
+                    "最多 " + PcProtocol.BATCH_MAX + " 件")
             }
             listOf("能力清单", "支持什么", "有哪些能力").any { it in s } ->
                 PcCmd("capabilities", "", "看电脑能力清单")
@@ -1048,7 +1064,7 @@ private class PcDownloadTool : PcToolBase(
     override fun parse(text: String, strict: Boolean): PcCmd? {
         val s = stripPolite(text)
         if (strict && ("电脑" !in s || "下载" !in s)) return null
-        val url = Regex("""https?://[^\s，。；]+""").find(s)?.value
+        val url = cachedRegexPcControlTools31.find(s)?.value
             ?.trimEnd('。', '，', ',', '）', ')')
         // 没网址不抢：「下载电脑文件 路径」是取文件，走传输工具
         if (url == null) return null
@@ -1073,8 +1089,7 @@ private class PcNetTool : PcToolBase(
         // 唤醒状态是语音工具的，不抢
         if ("唤醒状态" in s || "离线唤醒" in s) return null
         if ("唤醒" in s) {
-            val mac = Regex(
-                """([0-9a-fA-F]{2}[:-]){5}[0-9a-fA-F]{2}""")
+            val mac = cachedRegexPcControlTools32
                 .find(s)?.value
             if (mac == null) return PcCmd.refuse(
                 "说清设备 MAC 地址，如「电脑唤醒设备 aa:bb:cc:dd:ee:ff」")
@@ -1082,12 +1097,12 @@ private class PcNetTool : PcToolBase(
                 "让电脑唤醒同网设备：" + mac)
         }
         if (listOf("测网络", "ping", "通不通").any { it in s.lowercase() }) {
-            val host = Regex("""[A-Za-z0-9][A-Za-z0-9._-]*\.[A-Za-z0-9._-]+""")
+            val host = cachedRegexPcControlTools33
                 .findAll(s).map { it.value }
                 .firstOrNull { it.lowercase() != "ping" }
             if (host == null) return PcCmd.refuse(
                 "说清测哪个主机，如「电脑测网络 192.168.1.1」")
-            val count = Regex("""(\d{1,2})\s*次""").find(s)
+            val count = cachedRegexPcControlTools34.find(s)
                 ?.groupValues?.get(1)?.toIntOrNull()
             val payload = if (count != null && count in 1..10)
                 "$host|$count" else host
@@ -1125,7 +1140,7 @@ private class PcServiceTool : PcToolBase(
             if (name.isEmpty()) return PcCmd.refuse(
                 "说清服务名，如「启动电脑服务 Spooler」；" +
                     "不知道名字先说「电脑服务列表」")
-            if (!Regex("""[A-Za-z0-9_.\- ]{1,80}""").matches(name))
+            if (!cachedRegexPcControlTools35.matches(name))
                 return PcCmd.refuse(
                     "服务名只能字母数字和 _.- 空格，未执行；" +
                         "先说「电脑服务列表」看 Name 列")
@@ -1338,7 +1353,7 @@ private class PcBrowserPcTool : PcToolBase(
     override fun parse(text: String, strict: Boolean): PcCmd? {
         val s = stripPolite(text)
         if (strict && "电脑" !in s) return null
-        val url = Regex("""https?://[^\s，。；]+""").find(s)?.value
+        val url = cachedRegexPcControlTools31.find(s)?.value
             ?.trimEnd('。', '，', ',', '）', ')')
         if (listOf("抓网页", "抓取网页", "网页正文").any { it in s }) {
             if (url == null) return PcCmd.refuse(
