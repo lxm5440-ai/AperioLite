@@ -131,9 +131,29 @@ dependencies{
  testImplementation("androidx.compose.ui:ui-test-junit4")
 }
 
+// Robolectric 的 android-all 包默认在测试运行时自己联网下载，
+// 不走 Gradle 缓存/代理：CI 代理 403 时 93 个 Robolectric
+// 单测全挂（2026-12-23 v180 Build #216）。改成普通 Gradle
+// 依赖下载（进 setup-gradle 缓存、带重试），Sync 到本地目录，
+// 测试 JVM 离线读它，运行时零联网。版本与 Robolectric 4.14.1
+// 对 sdk35 的要求一致（15-robolectric-12650502-i7），升
+// Robolectric 或改 @Config sdk 时必须同步改这里。
+val robolectricRuntime by configurations.creating{
+ isTransitive=false;isCanBeConsumed=false}
+dependencies{
+ add("robolectricRuntime",
+  "org.robolectric:android-all-instrumented:15-robolectric-12650502-i7")}
+val robolectricJarDir=layout.buildDirectory.dir("robolectric-deps")
+val stageRobolectricRuntime by tasks.registering(Sync::class){
+ from(robolectricRuntime);into(robolectricJarDir)}
+
 // CI 失败定位：单测失败时把失败类/方法发成 GitHub 注解，
 // 公开 API 可读，不必登录看日志（v169 两单测失败定位用）
 tasks.withType<Test>().configureEach {
+    dependsOn(stageRobolectricRuntime)
+    systemProperty("robolectric.offline", "true")
+    systemProperty("robolectric.dependency.dir",
+        robolectricJarDir.get().asFile.absolutePath)
     ignoreFailures = true
     doLast {
         var failed = 0
