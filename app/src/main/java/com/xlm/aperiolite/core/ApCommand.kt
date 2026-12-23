@@ -169,7 +169,7 @@ object ApCommand {
                 } catch (_: InterruptedException) {
                     Thread.currentThread().interrupt()
                     polling.set(false)
-                    return@Thread
+                    return@newDaemonThread
                 }
             }
         }.apply { start() }

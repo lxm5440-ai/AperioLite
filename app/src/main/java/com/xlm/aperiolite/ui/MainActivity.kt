@@ -6584,7 +6584,7 @@ class MainActivity : ComponentActivity() {
                 historyVisibleCount = 60
                 // 切对话清场防串话：首次 bind 不清、同页重复无副作用，
                 // 切换/新建/删除/恢复只要 currentChatId 变都走这一处
-                SessionScope.bind(currentChatId)
+                SessionScope.bind(currentChatId.toString())
             }
             // 保存失败/空间不足：后台写盘失败也要冒到界面，2 秒查一次
             LaunchedEffect(Unit) {

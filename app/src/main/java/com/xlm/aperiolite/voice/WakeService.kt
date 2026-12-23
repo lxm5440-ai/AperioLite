@@ -794,7 +794,7 @@ class WakeService : Service() {
                     scheduleStandbyRetry(
                         if (standbyFailureStreak >= 3) 10000L else 3000L)
                 }
-                return@Thread
+                return@newDaemonThread
             }
             record = rec
             var triggered = false
