@@ -86,18 +86,21 @@ dependencies{
  // 只用中文识别器（自带英文识别），不再打包拉丁模型，省一份 OCR 模型体积；
  // 中文包已传递依赖识别公共库，TextRecognition 类照常可用
  implementation("com.google.mlkit:text-recognition-chinese:16.0.1")
- // LaMa 本地修复推理库（2026-12-22 评估后选最小）：
- // LiteRT 是 TFLite 新名，2.x 保留 Interpreter API（CPU），
- // 只加 litert 本体不加 litert-gpu（GPU 库再多约几 MB，
- // 512 裁剪区 CPU 够用、真机待验）；arm64 原生库约 9MB
- // （2.3.2 实测口径），本包只打 arm64-v8a 不带其它 ABI。
- // minSdk 要求 24，本包 28 够。旧 org.tensorflow:tensorflow-lite
- // 不用（维护模式、16KB 页对齐问题），两者绝不能同包
+ // LaMa 本地修复推理库：只用 Interpreter API（CPU），
+ // 不加 litert-gpu（GPU 库再多约几 MB，512 裁剪区 CPU
+ // 够用、真机待验）；本包只打 arm64-v8a 不带其它 ABI。
+ // 版本别升回 2.4.1：它带 Kotlin 2.4 元数据，本仓
+ // Kotlin 2.1.21 编译器读不了，v178 CI 已因此失败。
+ // 1.4.0 是 Interpreter 专用线，minSdk 26，本包 28 够。
+ // 代码只反射调 org.tensorflow.lite.Interpreter，
+ // 不直接 import，所以用 runtimeOnly 隔离编译类路径：
+ // 编译器不读推理库元数据，运行时类和原生库仍进 APK。
+ // 旧 org.tensorflow:tensorflow-lite 不用，两者绝不能同包
  // （同名 org.tensorflow.lite 类重复）；现有依赖里没有
  // tensorflow-lite 声明，ML Kit 走自带识别库不声明它，
  // 若 CI 报 duplicate class，先查传递依赖再 exclude，
  // 不要把两个推理库一起留。模型不进包，按需下载/导入。
- implementation("com.google.ai.edge.litert:litert:2.4.1")
+ runtimeOnly("com.google.ai.edge.litert:litert:1.4.0")
  // 自动备份后台周期任务：长期不开应用也到期备份，打开应用检查只作兜底
  implementation("androidx.work:work-runtime-ktx:2.10.0")
  // 离线唤醒 sherpa-onnx（官方 JitPack AAR，含 arm64 原生库；
