@@ -1,10 +1,13 @@
 package com.xlm.aperiolite.ui
 
+import com.xlm.aperiolite.core.AppLog
+
 import android.app.Activity
 import android.graphics.Color
 import android.os.Bundle
 import android.view.Gravity
 import android.webkit.WebView
+import com.xlm.aperiolite.core.SafeWebView
 import android.widget.Button
 import android.widget.LinearLayout
 import android.widget.TextView
@@ -24,9 +27,11 @@ class CodePreviewActivity : Activity() {
         val path = intent.getStringExtra("path").orEmpty()
         val html = runCatching {
             val f = File(path)
-            // 只认本应用缓存目录里的预览文件，别处路径不读
-            if (f.canonicalPath.startsWith(
-                    File(cacheDir, "code_preview").canonicalPath) &&
+            // 只认本应用缓存目录里的预览文件，别处路径不读；
+            // 前缀补分隔符，防 code_preview_evil 同前缀绕过
+            val baseDir = File(cacheDir, "code_preview")
+                .canonicalPath + File.separator
+            if (f.canonicalPath.startsWith(baseDir) &&
                 f.exists() && f.length() in 1..2_000_000)
                 f.readText(Charsets.UTF_8) else ""
         }.getOrDefault("")
@@ -60,13 +65,21 @@ class CodePreviewActivity : Activity() {
                 setPadding(28, 28, 28, 28)
             })
         } else {
-            val wv = WebView(this).apply {
+            // 安全基线统一走 SafeWebView 锁定离线档：
+            // 真断网、不加载外部资源、不跳外部链接（模板
+            // 全本地，断网不影响烟花等本地效果）
+            val wv = SafeWebView.create(
+                this, SafeWebView.Profile.LOCKED_OFFLINE).apply {
                 layoutParams = LinearLayout.LayoutParams(
                     LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f)
-                settings.javaScriptEnabled = true
-                settings.allowFileAccess = false
-                settings.allowContentAccess = false
-                settings.domStorageEnabled = false
+                webViewClient = object :
+                    android.webkit.WebViewClient() {
+                    override fun shouldOverrideUrlLoading(
+                        view: WebView?,
+                        request: android.webkit
+                            .WebResourceRequest?
+                    ): Boolean = true
+                }
                 setBackgroundColor(0xFF070B1D.toInt())
                 loadDataWithBaseURL(null, html,
                     "text/html", "utf-8", null)
@@ -79,7 +92,7 @@ class CodePreviewActivity : Activity() {
 
     override fun onDestroy() {
         web?.let {
-            runCatching { it.stopLoading(); it.destroy() }
+            runCatching { it.stopLoading(); it.destroy() }.onFailure { AppLog.swallowed("CodePreviewActivity", it) }
         }
         web = null
         super.onDestroy()

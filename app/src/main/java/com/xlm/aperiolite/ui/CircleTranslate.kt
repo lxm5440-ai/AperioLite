@@ -79,6 +79,14 @@ import kotlin.math.max
 import kotlin.math.min
 import java.net.URLEncoder
 
+// 常量正则只编译一次：原先每次调用都重新编译，费电费时；表达式原文未动。
+private val cachedRegexCircleTranslate1 by lazy { Regex("\\s+") }
+private val cachedRegexCircleTranslate2 by lazy { Regex("(?i)^[\\w.\\- ]+\\.(rar|zip|apk|xapk|pdf|docx?|xlsx?|pptx?|mp4|mp3|jpg|png)$") }
+private val cachedRegexCircleTranslate3 by lazy { Regex("&#(\\d+);") }
+private val cachedRegexCircleTranslate4 by lazy { Regex("<[^>]+>") }
+private val cachedRegexCircleTranslate5 by lazy { Regex("<item>(.*?)</item>",
+            setOf(RegexOption.DOT_MATCHES_ALL)) }
+
 /**
  * 圈选翻译：助手面板（长按底部横条唤起）里的入口，或悬浮球小窗触发。
  * 通道择优截当前屏（根 → Shizuku → 无障碍，不强制无障碍）→ 手指圈选
@@ -326,7 +334,7 @@ class CircleTranslateService : Service() {
                             result.hardwareBuffer, result.colorSpace)
                             ?.copy(Bitmap.Config.ARGB_8888, false)
                     }.getOrNull()
-                    runCatching { result.hardwareBuffer.close() }
+                    runCatching { result.hardwareBuffer.close() }.onFailure { AppLog.swallowed("CircleTranslate", it) }
                     ChannelHealth.record(this@CircleTranslateService,
                         "shot_a11y", bmp != null,
                         if (bmp == null) "截图转图失败" else "")
@@ -881,7 +889,7 @@ class CircleTranslateService : Service() {
                     { it.boundingBox?.left ?: 0 }))
             val original = lines.map { it.text.trim() }
                 .filter { it.isNotEmpty() }
-                .joinToString(" ").replace(Regex("\\s+"), " ").trim()
+                .joinToString(" ").replace(cachedRegexCircleTranslate1, " ").trim()
             if (!InPlaceTranslateLogic.needsTranslation(original)) continue
             // 段落框用行框并集，自己算不依赖段落框字段
             var box: Rect? = null
@@ -1024,14 +1032,14 @@ class CircleTranslateService : Service() {
                         }
                     } catch (e: InterruptedException) {
                         Thread.currentThread().interrupt()
-                    } catch (e: Exception) {
+                    } catch (e: Exception) { AppLog.swallowed("CircleTranslate", e);
                         // 分批内部异常明说成这批失败，不只靠
                         // 线程池日志、界面还以为在翻
                         errors.add("翻译失败：分批处理异常，再试一次")
                     } finally { latch.countDown() }
                 }
                 } catch (e: java.util.concurrent
-                    .RejectedExecutionException) {
+                    .RejectedExecutionException) { AppLog.swallowed("CircleTranslate", e);
                     // 投递被拒（池已关等）：这批明说失败并计数，
                     // 不让 latch 傻等到超时才发现没跑
                     errors.add("翻译失败：分批任务未执行，再试一次")
@@ -1544,7 +1552,7 @@ class CircleTranslateService : Service() {
         ocrWarmed = false
         stopProgress()
         main.removeCallbacksAndMessages(null)
-        root?.let { runCatching { wm?.removeView(it) } }
+        root?.let { runCatching { wm?.removeView(it) }.onFailure { AppLog.swallowed("CircleTranslate", it) } }
         inPlaceSession++
         root = null; card = null; cardBody = null; hint = null
         cardScroll = null; dimView = null; overlay = null; drawView = null
@@ -1553,7 +1561,7 @@ class CircleTranslateService : Service() {
         shot?.recycle(); shot = null
         // 只关真建过的识别器：没用过就别在销毁时反而把它建出来
         if (recognizerDelegate.isInitialized()) {
-            runCatching { recognizer.close() }
+            runCatching { recognizer.close() }.onFailure { AppLog.swallowed("CircleTranslate", it) }
         }
         super.onDestroy()
     }
@@ -1644,7 +1652,7 @@ internal object InPlaceTranslateLogic {
         val t = text.trim()
         // 话题标签、文件名盖了只会遮住原样信息，不翻
         if (t.startsWith("#") && !t.contains(' ')) return false
-        if (Regex("(?i)^[\\w.\\- ]+\\.(rar|zip|apk|xapk|pdf|docx?|xlsx?|pptx?|mp4|mp3|jpg|png)$")
+        if (cachedRegexCircleTranslate2
                 .matches(t)) return false
         var latin = 0; var cjk = 0
         for (c in text) {
@@ -1908,7 +1916,7 @@ internal object CircleSearchLogic {
             // 先解实体再去标签：摘要里的 &lt;b&gt; 解完是标签，
             // 顺序反了会把 <b> 原样显示在卡片上；&amp; 最后解，
             // 免得 &amp;lt; 被二次解成 <
-            t = Regex("&#(\\d+);").replace(t) { m ->
+            t = cachedRegexCircleTranslate3.replace(t) { m ->
                 m.groupValues[1].toIntOrNull()
                     ?.takeIf { it in 32..0x10FFFF }
                     ?.let { String(Character.toChars(it)) } ?: ""
@@ -1917,8 +1925,8 @@ internal object CircleSearchLogic {
                 .replace("&quot;", "\"")
                 .replace("&#39;", "'").replace("&apos;", "'")
                 .replace("&amp;", "&")
-            return t.replace(Regex("<[^>]+>"), "")
-                .replace(Regex("\\s+"), " ").trim()
+            return t.replace(cachedRegexCircleTranslate4, "")
+                .replace(cachedRegexCircleTranslate1, " ").trim()
         }
         val seen = HashSet<String>()
         // 先切单条再在条内取字段：整串一条正则时，没摘要的那条
@@ -1927,8 +1935,7 @@ internal object CircleSearchLogic {
             Regex("<" + tag + ">(.*?)</" + tag + ">",
                 setOf(RegexOption.DOT_MATCHES_ALL))
                 .find(block)?.groupValues?.get(1).orEmpty()
-        return Regex("<item>(.*?)</item>",
-            setOf(RegexOption.DOT_MATCHES_ALL))
+        return cachedRegexCircleTranslate5
             .findAll(body)
             .map { m ->
                 val block = m.groupValues[1]
@@ -2401,7 +2408,7 @@ class CircleAssistantSession(ctx: Context) : AssistPanelSession(ctx)
 /** 助手服务要求的识别服务占位：圈选翻译不用它，真语音走系统识别。 */
 class CircleRecognitionService : RecognitionService() {
     override fun onStartListening(intent: Intent?, callback: Callback?) {
-        runCatching { callback?.error(SpeechRecognizer.ERROR_CLIENT) }
+        runCatching { callback?.error(SpeechRecognizer.ERROR_CLIENT) }.onFailure { AppLog.swallowed("CircleTranslate", it) }
     }
     override fun onCancel(callback: Callback?) {}
     override fun onStopListening(callback: Callback?) {}

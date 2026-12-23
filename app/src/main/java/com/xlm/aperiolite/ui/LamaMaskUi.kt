@@ -1,5 +1,7 @@
 package com.xlm.aperiolite.ui
 
+import com.xlm.aperiolite.core.AppLog
+
 import android.graphics.Bitmap
 import android.os.Handler
 import android.os.Looper
@@ -98,7 +100,7 @@ fun LamaMaskRepairDialog(
                     LamaModelStore.importFromStreamIn(
                         LamaModelStore.dir(ctx), it, name)
                 } ?: "失败：读不了选中的文件，没导入"
-            } catch (_: Exception) {
+            } catch (apErr: Exception) { AppLog.swallowed("LamaMaskUi", apErr);
                 "失败：导入没跑成，没改动现有模型"
             }
             post {
