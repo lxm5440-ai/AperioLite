@@ -225,6 +225,13 @@ object ApCommand {
                         .build()
                     client.newCall(req).execute().use { resp ->
                         if (!resp.isSuccessful) {
+                            // 游标过期/被拒（4xx 且非 429）或连续非 2xx 重试仍失败时丢掉游标，
+                            // 下一轮不带 since 重订，避免卡死在坏游标上，同时避免单次 5xx/429 误丢缓存
+                            if (lastEventId != null &&
+                                ((resp.code in 400..499 && resp.code != 429) ||
+                                    failStreak >= 2)) {
+                                lastEventId = null
+                            }
                             throw IllegalStateException(
                                 "wake http " + resp.code)
                         }

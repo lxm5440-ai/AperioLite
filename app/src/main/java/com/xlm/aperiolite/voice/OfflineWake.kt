@@ -81,12 +81,12 @@ object OfflineWake {
     private const val REBUILD_RETRY_MS = 60_000L
 
     /** 灵敏度三档 → 长形唤醒词 trigger threshold：越低越
-     *  容易触发。中档 0.30 接近官方默认 0.25、略收一点
-     *  防误唤醒；真机调参就改这里一处（关键词文件同步）。 */
+     *  容易触发。v0.53.182 中档对齐官方默认 0.25 提升命中率；
+     *  真机调参就改这里一处（关键词文件同步）。 */
     fun thresholdFor(sensitivity: Int): Float = when (sensitivity) {
-        0 -> 0.40f
-        2 -> 0.20f
-        else -> 0.30f
+        0 -> 0.36f
+        2 -> 0.16f
+        else -> 0.25f
     }
 
     /** 单个「小欧」的阈值：短词+重叠前缀，恒比长形难触发

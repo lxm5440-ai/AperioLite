@@ -393,14 +393,6 @@ class MainActivity : ComponentActivity() {
         private val traceLock = Any()
         private val traceSteps = mutableListOf<Pair<Long, String>>()
         @Volatile private var traceActive = false
-        private fun traceClean(what: String): String = what
-            .replace(cachedRegexMainActivity1, " ")
-            .replace(cachedRegexMainActivity2, "Bearer ***")
-            .replace(cachedRegexMainActivity3, "sk-***")
-            .replace(cachedRegexMainActivity4, "AQ.***")
-            .replace(cachedRegexMainActivity5,
-                "$1=***")
-            .trim().take(240)
         private fun traceEncode(): String = synchronized(traceLock) {
             traceSteps.joinToString("\n") { it.first.toString() + "\t" + it.second }
                 .take(MAX_TRACE_CHARS)
@@ -1274,16 +1266,6 @@ class MainActivity : ComponentActivity() {
         var pendingFileName by mutableStateOf("")
         var pendingFileText by mutableStateOf("")
         var pendingFileSize by mutableStateOf(0L)
-        // 个别文件管理器只报 octet-stream：按扩展名补 MIME，
-        // 图片才不会被当二进制文件挡住
-        fun guessMime(name: String, mime: String?): String {
-            if (!mime.isNullOrBlank() &&
-                mime != "application/octet-stream") return mime
-            val ext = name.substringAfterLast('.', "").lowercase()
-            return android.webkit.MimeTypeMap.getSingleton()
-                .getMimeTypeFromExtension(ext)
-                ?: mime ?: "application/octet-stream"
-        }
         // 待发附件的结构化记录（多附件：照片+多份提取文件可共存；
         // 二进制附件单槽新替旧）。发送时随消息存盘，重启还在
         var pendingAttRecords by mutableStateOf<List<MsgAttachment>>(
@@ -1648,8 +1630,6 @@ class MainActivity : ComponentActivity() {
         // 工作页 id 不撞车：同一毫秒连建两页也不会互相串页/误删
         fun nextWorkId(): Long =
             maxOf(System.currentTimeMillis(), (workPages.maxOfOrNull { it.id } ?: 0L) + 1L)
-        fun cleanTitle(text: String): String =
-            text.replace(cachedRegexMainActivity6, " ").trim().take(18).ifEmpty { "工作页" }
 
         // 大文件分段：云端 3 段并发汇总、本地逐段，再合并；明说覆盖范围，停止立即停
         fun summarizePlan(plan: LargeFilePlan, fromWork: Boolean = false,
@@ -2162,25 +2142,6 @@ class MainActivity : ComponentActivity() {
             else "看屏开：没悬浮窗权限，切出去没有小胶囊，通知栏可挂断"
             syncCallSurfaces()
             return true
-        }
-        fun isCallScreenQuestion(text: String): Boolean {
-            val s = text.replace(cachedRegexMainActivity7, "")
-            // 明确指当前画面的说法才截屏：「这个模型怎么样」这类闲聊
-            // 带「这个」不该误截（慢、还白白把屏幕发给模型）
-            val strong = listOf(
-                "这页", "页面", "屏幕", "按钮", "在哪", "哪里", "怎么点",
-                "点哪个", "选哪个", "选哪", "这是什么", "这是啥",
-                "写着", "写了什么", "显示什么", "读一下", "念一下",
-                "帮我看看", "帮我找", "找不到", "看一下这个",
-                "看看这个", "这个页面", "当前页面", "现在这个页面",
-                "上面那个", "下面那个", "左边那个", "右边那个",
-                "下一步点", "下一步怎么", "怎么操作", "卡住了",
-                "什么意思", "这个呢", "这里呢")
-            if (strong.any { it in s }) return true
-            // 弱提示要带疑问/指向才算：这个/这里 + 呢/吗/怎么/哪
-            val weak = listOf("这个", "这里", "上面", "下面", "左边", "右边")
-            val asking = listOf("呢", "吗", "怎么", "哪", "什么", "帮我")
-            return weak.any { it in s } && asking.any { it in s }
         }
         /**
          * 长时间没声音才自动挂：5 分钟没指令/没声音先提醒一次，
@@ -3082,20 +3043,6 @@ class MainActivity : ComponentActivity() {
                 runOnUiThread { chatPages = pages; currentChatId = cur }
             }
         }
-        fun chatTimeText(ts: Long): String {
-            if (ts <= 0L) return ""
-            val now = java.util.Calendar.getInstance()
-            val cal = java.util.Calendar.getInstance()
-                .apply { timeInMillis = ts }
-            val sameDay =
-                now.get(java.util.Calendar.YEAR) ==
-                    cal.get(java.util.Calendar.YEAR) &&
-                now.get(java.util.Calendar.DAY_OF_YEAR) ==
-                    cal.get(java.util.Calendar.DAY_OF_YEAR)
-            return java.text.SimpleDateFormat(
-                if (sameDay) "HH:mm" else "M月d日 HH:mm",
-                java.util.Locale.CHINA).format(java.util.Date(ts))
-        }
         fun openChatPage(page: ChatPage) {
             if (busy || pending != null) {
                 notice = "正忙着，办完再换对话"; return
@@ -3195,9 +3142,6 @@ class MainActivity : ComponentActivity() {
             }
         }
 
-        private fun safeFileName(raw: String): String =
-            raw.replace(cachedRegexMainActivity8, "-")
-                .trim('-').take(40).ifBlank { "对话" }
 
         /** 整段对话导出 Markdown/TXT 到下载；当前页用内存最新消息。 */
         fun exportChatPage(page: ChatPage, markdown: Boolean) {
@@ -6566,7 +6510,7 @@ class MainActivity : ComponentActivity() {
 
             // Muse 云端中转自动同步：有待回任务时秒级轮询，空闲降频省电
             LaunchedEffect(Unit) {
-                Thread {
+                AppExecutors.newDaemonThread("ap-relay-poll") {
                     while (relayPollAlive) {
                         val inbox = store.loadNodeInbox()
                         val before = inbox.toString()
@@ -6746,8 +6690,8 @@ class MainActivity : ComponentActivity() {
                     startVoice()
                 }
             }
-            // 答完（busy 落下）且朗读念完：自动接着听下一句
-            LaunchedEffect(busy, wakeSession) {
+            // 答完（busy 落下）且朗读念完：自动接着听下一句（pending/voiceListening 变化也重算，防卡断）
+            LaunchedEffect(busy, wakeSession, pending, voiceListening) {
                 if (wakeSession && busy) wakeSawBusy = true
                 if (wakeSession && wakeAwaitingAnswer && wakeSawBusy &&
                     !busy &&
@@ -11426,14 +11370,9 @@ class MainActivity : ComponentActivity() {
                             }
                             AndroidView(
                                 factory = { ctx ->
-                                    WebView(ctx).apply {
-                                        settings.javaScriptEnabled = true
-                                        settings.allowFileAccess = false
-                                        settings.domStorageEnabled = true
+                                    SafeWebView.create(ctx, SafeWebView.Profile.BROWSER).apply {
                                         settings.loadWithOverviewMode = true
                                         settings.useWideViewPort = true
-                                        @Suppress("DEPRECATION")
-                                        settings.saveFormData = false
                                         webViewClient = object : WebViewClient() {
                                             override fun onPageStarted(
                                                 view: WebView?, url: String?,
@@ -15887,7 +15826,7 @@ class MainActivity : ComponentActivity() {
             val (online, statusText) = peerStatus(kind)
             // 页面打开期间定时刷新：电脑同步心跳/结果，Muse 局域网回传也靠它刷
             LaunchedEffect(kind) {
-                Thread {
+                AppExecutors.newDaemonThread("ap-peer-chat-poll") {
                     while (peerChat == kind) {
                         Thread.sleep(1_000)
                         if (peerChat != kind) break
@@ -18498,7 +18437,6 @@ class MainActivity : ComponentActivity() {
         LocalEngine.stop()
     }
 
-    /** 聊天和测试同一请求通路：地址归一、鉴权头一致。 */
     /** 系统浏览器授权页（Custom Tabs）：复用谷歌/GitHub 已登录状态；打不开返回 false 走内置兜底。 */
     private fun openCustomTab(url: String): Boolean = runCatching {
         CustomTabsIntent.Builder().setShowTitle(true).build()
@@ -18506,24 +18444,6 @@ class MainActivity : ComponentActivity() {
         true
     }.getOrDefault(false)
 
-    private fun modelRequest(base: String, key: String, body: JSONObject): Request =
-        // Gemini AQ. Auth Key / 原生地址走 generateContent +
-        // x-goog-api-key，绝不带 Bearer；Anthropic 官方地址/
-        // sk-ant- 密钥+Claude 模型走 /v1/messages + x-api-key，
-        // 同样不带 Bearer；其他供应商保持 OpenAI 兼容
-        if (GeminiNative.isNative(base, key, body.optString("model"))) {
-            GeminiNative.request(base, key, body)
-        } else if (AnthropicNative.isNative(
-                base, key, body.optString("model"))) {
-            AnthropicNative.request(base, key, body)
-        } else {
-            Request.Builder()
-                .url(chatCompletionsUrl(base))
-                .header("Authorization", "Bearer " + key.trim())
-                .post(body.toString()
-                    .toRequestBody("application/json".toMediaType()))
-                .build()
-        }
 
 
     /** 验证 GitHub 令牌 / 自定义接口密钥能不能用，只读查询不改任何数据。 */
@@ -18564,12 +18484,6 @@ class MainActivity : ComponentActivity() {
         }
     }
 
-    private fun accountCapabilityNotes(store: Store): List<CapabilityItem> =
-        listOf("github" to "账号·GitHub").map { (type, label) ->
-            val ok = store.accountConfigured(type)
-            CapabilityItem(label, ok,
-                if (ok) "已保存登录信息" else "未登录，设置→账号里填")
-        }
 
 
     private val httpClient: OkHttpClient by lazy {

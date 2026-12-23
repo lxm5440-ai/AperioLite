@@ -129,17 +129,15 @@ class SlimCloseoutTest {
         ?: error("src/main not found")
 
     @Test fun noBareThreadOrWebViewOutsideAllowlist() {
-        // 裸线程只许出现在 AppExecutors 工厂与待并入的
-        // MainActivity（并行拆文件批在改，见收口清单）；
-        // WebView 构造只许 SafeWebView 与 MainActivity。
+        // 裸线程只许出现在 AppExecutors 工厂；
+        // WebView 构造只许出现在 SafeWebView。
         val bareThread = Regex(
             "(?<![\\w.])Thread\\s*(\\{|\\()")
         val offenders = mutableListOf<String>()
         mainSrc().walkTopDown()
             .filter { it.extension == "kt" }
             .forEach { f ->
-                if (f.name in setOf("AppExecutors.kt",
-                        "MainActivity.kt")) return@forEach
+                if (f.name == "AppExecutors.kt") return@forEach
                 val text = f.readText()
                 if (bareThread.containsMatchIn(text))
                     offenders += f.name + ":bareThread"

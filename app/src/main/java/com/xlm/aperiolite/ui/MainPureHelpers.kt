@@ -1,7 +1,15 @@
 package com.xlm.aperiolite.ui
 
+import com.xlm.aperiolite.core.AnthropicNative
 import com.xlm.aperiolite.core.AppLog
+import com.xlm.aperiolite.core.CapabilityItem
+import com.xlm.aperiolite.core.GeminiNative
 import com.xlm.aperiolite.core.TaskRecord
+import com.xlm.aperiolite.data.Store
+import com.xlm.aperiolite.data.chatCompletionsUrl
+import okhttp3.MediaType.Companion.toMediaType
+import okhttp3.Request
+import okhttp3.RequestBody.Companion.toRequestBody
 import org.json.JSONArray
 import org.json.JSONObject
 
@@ -115,3 +123,101 @@ internal fun parseLearning(json: String): List<TaskRecord> = try {
             lastVerifiedAt = o.optLong("lastVerifiedAt"))
     }
 } catch (apErr: Exception) { AppLog.swallowed("MainPureHelpers", apErr); emptyList() }
+
+// ---- 2026-12-23 v0.53.182 攒批再外抽 8 个纯函数（共 80 行）----
+// traceClean/guessMime/cleanTitle/isCallScreenQuestion/
+// chatTimeText/safeFileName/modelRequest/
+// accountCapabilityNotes：只吃参数（accountCapabilityNotes
+// 的 Store 也是参数传入），不捕获 Activity/AppState 状态，
+// 同包 internal，MainActivity 调用处不改名。目的是让
+// MainActivity 回到 TechPoint12Test 的 19700 行上限内，
+// 不改上限、不删空行凑数。
+
+internal fun traceClean(what: String): String = what
+    .replace(cachedRegexMainActivity1, " ")
+    .replace(cachedRegexMainActivity2, "Bearer ***")
+    .replace(cachedRegexMainActivity3, "sk-***")
+    .replace(cachedRegexMainActivity4, "AQ.***")
+    .replace(cachedRegexMainActivity5,
+        "$1=***")
+    .trim().take(240)
+
+// 个别文件管理器只报 octet-stream：按扩展名补 MIME，
+// 图片才不会被当二进制文件挡住
+internal fun guessMime(name: String, mime: String?): String {
+    if (!mime.isNullOrBlank() &&
+        mime != "application/octet-stream") return mime
+    val ext = name.substringAfterLast('.', "").lowercase()
+    return android.webkit.MimeTypeMap.getSingleton()
+        .getMimeTypeFromExtension(ext)
+        ?: mime ?: "application/octet-stream"
+}
+
+internal fun cleanTitle(text: String): String =
+    text.replace(cachedRegexMainActivity6, " ").trim().take(18).ifEmpty { "工作页" }
+
+internal fun isCallScreenQuestion(text: String): Boolean {
+    val s = text.replace(cachedRegexMainActivity7, "")
+    // 明确指当前画面的说法才截屏：「这个模型怎么样」这类闲聊
+    // 带「这个」不该误截（慢、还白白把屏幕发给模型）
+    val strong = listOf(
+        "这页", "页面", "屏幕", "按钮", "在哪", "哪里", "怎么点",
+        "点哪个", "选哪个", "选哪", "这是什么", "这是啥",
+        "写着", "写了什么", "显示什么", "读一下", "念一下",
+        "帮我看看", "帮我找", "找不到", "看一下这个",
+        "看看这个", "这个页面", "当前页面", "现在这个页面",
+        "上面那个", "下面那个", "左边那个", "右边那个",
+        "下一步点", "下一步怎么", "怎么操作", "卡住了",
+        "什么意思", "这个呢", "这里呢")
+    if (strong.any { it in s }) return true
+    // 弱提示要带疑问/指向才算：这个/这里 + 呢/吗/怎么/哪
+    val weak = listOf("这个", "这里", "上面", "下面", "左边", "右边")
+    val asking = listOf("呢", "吗", "怎么", "哪", "什么", "帮我")
+    return weak.any { it in s } && asking.any { it in s }
+}
+
+internal fun chatTimeText(ts: Long): String {
+    if (ts <= 0L) return ""
+    val now = java.util.Calendar.getInstance()
+    val cal = java.util.Calendar.getInstance()
+        .apply { timeInMillis = ts }
+    val sameDay =
+        now.get(java.util.Calendar.YEAR) ==
+            cal.get(java.util.Calendar.YEAR) &&
+        now.get(java.util.Calendar.DAY_OF_YEAR) ==
+            cal.get(java.util.Calendar.DAY_OF_YEAR)
+    return java.text.SimpleDateFormat(
+        if (sameDay) "HH:mm" else "M月d日 HH:mm",
+        java.util.Locale.CHINA).format(java.util.Date(ts))
+}
+
+internal fun safeFileName(raw: String): String =
+    raw.replace(cachedRegexMainActivity8, "-")
+        .trim('-').take(40).ifBlank { "对话" }
+
+// 聊天和测试同一请求通路：地址归一、鉴权头一致。
+internal fun modelRequest(base: String, key: String, body: JSONObject): Request =
+    // Gemini AQ. Auth Key / 原生地址走 generateContent +
+    // x-goog-api-key，绝不带 Bearer；Anthropic 官方地址/
+    // sk-ant- 密钥+Claude 模型走 /v1/messages + x-api-key，
+    // 同样不带 Bearer；其他供应商保持 OpenAI 兼容
+    if (GeminiNative.isNative(base, key, body.optString("model"))) {
+        GeminiNative.request(base, key, body)
+    } else if (AnthropicNative.isNative(
+            base, key, body.optString("model"))) {
+        AnthropicNative.request(base, key, body)
+    } else {
+        Request.Builder()
+            .url(chatCompletionsUrl(base))
+            .header("Authorization", "Bearer " + key.trim())
+            .post(body.toString()
+                .toRequestBody("application/json".toMediaType()))
+            .build()
+    }
+
+internal fun accountCapabilityNotes(store: Store): List<CapabilityItem> =
+    listOf("github" to "账号·GitHub").map { (type, label) ->
+        val ok = store.accountConfigured(type)
+        CapabilityItem(label, ok,
+            if (ok) "已保存登录信息" else "未登录，设置→账号里填")
+    }

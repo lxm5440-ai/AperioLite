@@ -532,7 +532,7 @@ fun runToolQueueSequential(
                             throw e
                         } catch (_: Throwable) {
                             ToolOutcome.Failure(
-                                "工具插件异常，未确认办成")
+                                "工具插件异常，没确认办成")
                         }
                         val r = outcome.toLegacy()
                         try {
@@ -547,7 +547,7 @@ fun runToolQueueSequential(
                                 tool.nameEn)) tainted = true
                         val body0 = r.text.ifBlank {
                             "「" + tool.name +
-                                "」没有返回结果，未确认办成" }
+                                "」没有返回结果，没确认办成" }
                         // 代码补参/归一回显：用了哪份素材、
                         // 哪个默认值，用户看得见不猜
                         val body = if (safeItem.notes.isEmpty())

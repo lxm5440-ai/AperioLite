@@ -101,7 +101,7 @@ class ToolExecutionOptimizationTest {
     @Test fun blankAndLongResultsAreHonest() {
         val blank = normalizeToolResult("删文件", ToolResult(true, "  "))
         assertFalse(blank.ok)
-        assertTrue("未确认办成" in blank.text)
+        assertTrue("没确认办成" in blank.text)
         val marker = "[生成图片：content://example/1]"
         val long = normalizeToolResult("生成图片",
             ToolResult(true, "x".repeat(30000) + "\n" + marker))
