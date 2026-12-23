@@ -7,12 +7,21 @@ import android.content.pm.PackageManager
 import android.os.Build
 import android.os.Environment
 import com.xlm.aperiolite.backup.JsonEnvelope
+import com.xlm.aperiolite.core.AtomicFileStore
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
+
+// 常量正则只编译一次：原先每次调用都重新编译，费电费时；表达式原文未动。
+private val cachedRegexAppSnapshotWatch1 by lazy { Regex(
+            "[A-Za-z][A-Za-z0-9_]*(\\.[A-Za-z][A-Za-z0-9_]*)+") }
+private val cachedRegexAppSnapshotWatch2 by lazy { Regex("[\\w\\-\\u4e00-\\u9fa5]+\\.json") }
+private val cachedRegexAppSnapshotWatch3 by lazy { Regex(
+                    "[A-Za-z][A-Za-z0-9_]*(\\.[A-Za-z]" +
+                        "[A-Za-z0-9_]*)+") }
 
 /**
  * 应用分析快照对比 + 关注应用订阅清单（合并成一个工具，
@@ -288,8 +297,7 @@ object AppSnapshotWatch {
     }
 
     fun validPackageName(pkg: String): Boolean =
-        pkg.matches(Regex(
-            "[A-Za-z][A-Za-z0-9_]*(\\.[A-Za-z][A-Za-z0-9_]*)+"))
+        pkg.matches(cachedRegexAppSnapshotWatch1)
 
     fun watchToPayload(items: List<WatchItem>): JSONObject =
         JSONObject().put("items", JSONArray().also { arr ->
@@ -543,7 +551,8 @@ private fun watchAction(ctx: Context, t: String): ToolResult {
                 AppSnapshotWatch.WATCH_KIND,
                 AppSnapshotWatch.watchToPayload(items))
             try {
-                file.writeText(envelope, Charsets.UTF_8)
+                AtomicFileStore.writeText(file, envelope,
+                    AtomicFileStore.Options(rethrow = true))
                 val back = file.readText(Charsets.UTF_8)
                 if (back == envelope) ToolResult(true,
                     "关注清单已导出到 Download/关注清单.json（" +
@@ -558,7 +567,7 @@ private fun watchAction(ctx: Context, t: String): ToolResult {
         "导入" in t -> {
             val path = ap1PathInText(t)
             val file = path?.let { ap1StorageFile(it) }
-                ?: Regex("[\\w\\-\\u4e00-\\u9fa5]+\\.json")
+                ?: cachedRegexAppSnapshotWatch2
                     .find(t)?.value?.let { ap1FindByName(ctx, it) }
             when {
                 file == null || !file.isFile -> ToolResult(false,
@@ -616,9 +625,7 @@ private fun watchAction(ctx: Context, t: String): ToolResult {
             if (arg.isEmpty()) ToolResult(false,
                 "没说清关注哪个应用。例：「关注应用 添加 微信」")
             else {
-                val pkgDirect = Regex(
-                    "[A-Za-z][A-Za-z0-9_]*(\\.[A-Za-z]" +
-                        "[A-Za-z0-9_]*)+").find(arg)?.value
+                val pkgDirect = cachedRegexAppSnapshotWatch3.find(arg)?.value
                 val resolved: Pair<String, String>? =
                     if (pkgDirect != null) pkgDirect to ""
                     else {

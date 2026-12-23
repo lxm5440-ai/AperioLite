@@ -7,6 +7,11 @@ import com.xlm.aperiolite.core.PluginManifest
 import org.json.JSONArray
 import org.json.JSONObject
 
+// 常量正则只编译一次：原先每次调用都重新编译，费电费时；表达式原文未动。
+private val cachedRegexBrowserAutomationTools1 by lazy { Regex("""https?://[^\s，。；]+|[a-zA-Z0-9-]+(\.[a-zA-Z0-9-]+)+(/[^\s，。；]*)?""") }
+private val cachedRegexBrowserAutomationTools2 by lazy { Regex("""^(?:在)?网页(?:里|上)?(?:点击|点一下|点)\s*(.+)$""") }
+private val cachedRegexBrowserAutomationTools3 by lazy { Regex("""^(?:在)?网页(?:里|上)?填写?\s*(.+?)[:：]\s*(.+)$""") }
+
 /**
  * 浏览器自动化工具包：模型在通用浏览器里打开网页、读页面、
  * 点击、填表、滚动，登录后连续多步操作（登录态保留在通用浏览器）。
@@ -99,7 +104,7 @@ class BrowserOpenTool : Tool {
     private fun urlOf(text: String): String {
         val p = BrowserAutomationTools.params(text)
         if (p != null) return p.optString("url").trim()
-        val m = Regex("""https?://[^\s，。；]+|[a-zA-Z0-9-]+(\.[a-zA-Z0-9-]+)+(/[^\s，。；]*)?""")
+        val m = cachedRegexBrowserAutomationTools1
             .find(stripPaymentMarker(text)) ?: return ""
         return m.value.trimEnd('。', '，', '；', ')', '）')
     }
@@ -165,7 +170,7 @@ class BrowserClickTool : Tool {
         val p = BrowserAutomationTools.params(text)
         if (p != null) return p.optString("text").trim() to
             p.optString("selector").trim()
-        val m = Regex("""^(?:在)?网页(?:里|上)?(?:点击|点一下|点)\s*(.+)$""")
+        val m = cachedRegexBrowserAutomationTools2
             .find(stripPaymentMarker(text)) ?: return "" to ""
         return m.groupValues[1].trim().trim('「', '」', '"', '。') to ""
     }
@@ -221,7 +226,7 @@ class BrowserFillTool : Tool {
                     field, p.optBoolean("sensitive")),
                 p.optBoolean("submit"))
         }
-        val m = Regex("""^(?:在)?网页(?:里|上)?填写?\s*(.+?)[:：]\s*(.+)$""")
+        val m = cachedRegexBrowserAutomationTools3
             .find(stripPaymentMarker(text))
             ?: return listOf("", "", "", false, false)
         val field = m.groupValues[1].trim()

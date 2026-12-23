@@ -1,7 +1,13 @@
 package com.xlm.aperiolite.data
 
+import com.xlm.aperiolite.core.AppLog
+
 import org.json.JSONArray
 import org.json.JSONObject
+
+// 常量正则只编译一次：原先每次调用都重新编译，费电费时；表达式原文未动。
+private val cachedRegexQualifiers1 by lazy { Regex("\\s+") }
+private val cachedRegexQualifiers2 by lazy { Regex("^第\\s*(\\d+)\\s*条$") }
 
 /**
  * 限定词层（2026-12-17 用户点选方案）：三层分工——
@@ -87,7 +93,7 @@ object Qualifiers {
     /** 清洗一条限定词：压空格、去首尾标点、封顶；
      *  太短/敏感返回 null（调用方明说未添加）。 */
     fun cleanText(raw: String): String? {
-        val text = raw.replace(Regex("\\s+"), " ").trim()
+        val text = raw.replace(cachedRegexQualifiers1, " ").trim()
             .trim('。', '，', ',', '；', ';', '！', '!', '？', '?',
                 '、', '：', ':', '"', '\'', '「', '」')
             .trim()
@@ -146,7 +152,7 @@ object Qualifiers {
      *  旧备份没有这个字段时调用方保留本机（不在这里处理）。 */
     fun decode(raw: String?): List<Qualifier> {
         if (raw.isNullOrBlank()) return emptyList()
-        val a = try { JSONArray(raw) } catch (_: Exception) {
+        val a = try { JSONArray(raw) } catch (apErr: Exception) { AppLog.swallowed("Qualifiers", apErr);
             return emptyList()
         }
         val out = mutableListOf<Qualifier>()
@@ -317,7 +323,7 @@ object Qualifiers {
     ): List<Qualifier> {
         val kw = keyword.trim().trim('「', '」', '"', '\'')
         if (kw.isBlank()) return emptyList()
-        Regex("^第\\s*(\\d+)\\s*条$").find(kw)?.let { m ->
+        cachedRegexQualifiers2.find(kw)?.let { m ->
             val idx = m.groupValues[1].toIntOrNull() ?: 0
             return list.getOrNull(idx - 1)?.let { listOf(it) }
                 ?: emptyList()

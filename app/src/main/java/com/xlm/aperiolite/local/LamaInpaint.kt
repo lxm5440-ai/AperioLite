@@ -2,15 +2,12 @@ package com.xlm.aperiolite.local
 
 import android.content.Context
 import com.xlm.aperiolite.core.AppLog
+import com.xlm.aperiolite.core.AtomicFileStore
 import com.xlm.aperiolite.core.SharedHttp
 import okhttp3.Request
 import java.io.File
 import java.io.FileOutputStream
 import java.io.InputStream
-import java.nio.ByteBuffer
-import java.nio.ByteOrder
-import java.nio.file.Files
-import java.nio.file.StandardCopyOption
 import java.security.MessageDigest
 import kotlin.math.max
 import kotlin.math.min
@@ -134,9 +131,9 @@ object LamaModelStore {
     private fun writeMeta(dir: File, source: String,
                           sha: String, size: Long, name: String) {
         try {
-            File(dir, META_NAME).writeText(
+            AtomicFileStore.writeText(File(dir, META_NAME),
                 "source=$source\nsha256=$sha\nsize=$size\nname=$name\n")
-        } catch (_: Exception) { }
+        } catch (e: Exception) { AppLog.swallowed("LamaInpaint", e) }
     }
 
     /**
@@ -183,7 +180,7 @@ object LamaModelStore {
         val st = statusIn(dir)
         val f = st.file ?: return st.plainText
         if (!isTflite(f)) return st.plainText
-        val sha = try { sha256(f) } catch (_: Exception) {
+        val sha = try { sha256(f) } catch (apErr: Exception) { AppLog.swallowed("LamaInpaint", apErr);
             return "校验时读不了模型文件，先用简单填充"
         }
         val spec = LamaModelCatalog.downloadable
@@ -217,18 +214,6 @@ object LamaModelStore {
         else -> (bytes / 1024).toString() + "KB"
     }
 
-    private fun moveAtomic(part: File, dest: File): Boolean = try {
-        try {
-            Files.move(part.toPath(), dest.toPath(),
-                StandardCopyOption.ATOMIC_MOVE,
-                StandardCopyOption.REPLACE_EXISTING)
-        } catch (_: Exception) {
-            Files.move(part.toPath(), dest.toPath(),
-                StandardCopyOption.REPLACE_EXISTING)
-        }
-        true
-    } catch (_: Exception) { false }
-
     /** 校验 .part 并转正；返回通俗结果，失败删坏文件不冒充。 */
     private fun finishPart(dir: File, part: File, destName: String,
                            source: String,
@@ -245,7 +230,7 @@ object LamaModelStore {
             return "失败：这不是 .tflite 模型文件或已损坏，" +
                 "没启用。确认是 LaMa 的 .tflite 模型再导入"
         }
-        val sha = try { sha256(part) } catch (_: Exception) {
+        val sha = try { sha256(part) } catch (apErr: Exception) { AppLog.swallowed("LamaInpaint", apErr);
             return "失败：校验时读不了文件，没启用，再试一次"
         }
         if (expectSha != null && sha != expectSha) {
@@ -256,7 +241,7 @@ object LamaModelStore {
         val dest = File(dir, destName)
         // 旧模型先留着，新文件转正成功后清掉其它 .tflite，
         // 不出现两个模型不知道用哪个
-        if (!moveAtomic(part, dest))
+        if (!AtomicFileStore.moveAtomicReplace(part, dest))
             return "失败：存不进应用目录，没启用"
         dir.listFiles { f ->
             f.isFile && f.name.lowercase().endsWith(".tflite") &&
@@ -324,7 +309,7 @@ object LamaModelStore {
                             }
                         }
                         out.flush()
-                        runCatching { out.fd.sync() }
+                        runCatching { out.fd.sync() }.onFailure { AppLog.swallowed("LamaInpaint", it) }
                     }
                     when {
                         done > spec.sizeBytes -> {
@@ -373,7 +358,7 @@ object LamaModelStore {
                 FileOutputStream(part).use { out ->
                     input.copyTo(out)
                     out.flush()
-                    runCatching { out.fd.sync() }
+                    runCatching { out.fd.sync() }.onFailure { AppLog.swallowed("LamaInpaint", it) }
                 }
             }
             finishPart(dir, part, destName, "import", null, null)
@@ -407,7 +392,7 @@ object LamaModelStore {
                     out.write(buf, 0, n)
                 }
                 out.flush()
-                runCatching { out.fd.sync() }
+                runCatching { out.fd.sync() }.onFailure { AppLog.swallowed("LamaInpaint", it) }
             }
             if (total > MAX_MODEL_BYTES) {
                 part.delete()

@@ -4,6 +4,10 @@ import java.io.ByteArrayInputStream
 import java.security.MessageDigest
 import java.util.zip.ZipInputStream
 
+// 常量正则只编译一次：原先每次调用都重新编译，费电费时；表达式原文未动。
+private val cachedRegexPluginMarket1 by lazy { Regex("[a-zA-Z0-9._-]{1,64}") }
+private val cachedRegexPluginMarket2 by lazy { Regex("^[A-Za-z]:") }
+
 /**
  * 插件市场：先把目录和安装判定做对，入口还没开。
  *
@@ -61,7 +65,7 @@ object PluginMarketCatalog {
         }.getOrNull() ?: return emptyList()
         val out = mutableListOf<MarketEntry>()
         val seenIds = mutableSetOf<String>()
-        val idRe = Regex("[a-zA-Z0-9._-]{1,64}")
+        val idRe = cachedRegexPluginMarket1
         for (i in 0 until arr.length()) {
             if (out.size >= MAX_INDEX_ENTRIES) break
             val o = arr.optJSONObject(i) ?: continue
@@ -150,7 +154,7 @@ object PluginMarketGuard {
         if (n.isEmpty()) return true
         if ('\\' in n) return true
         if (n.startsWith("/")) return true
-        if (Regex("^[A-Za-z]:").containsMatchIn(n)) return true
+        if (cachedRegexPluginMarket2.containsMatchIn(n)) return true
         return n.split('/').any { it == ".." }
     }
 

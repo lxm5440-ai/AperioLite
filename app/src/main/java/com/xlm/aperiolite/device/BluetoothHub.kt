@@ -1,5 +1,7 @@
 package com.xlm.aperiolite.device
 
+import com.xlm.aperiolite.core.AppLog
+
 import android.bluetooth.BluetoothAdapter
 import android.bluetooth.BluetoothDevice
 import android.bluetooth.BluetoothManager
@@ -686,7 +688,7 @@ object BluetoothHub {
             runCatching {
                 registerReceiver(ctx, receiver,
                     IntentFilter(BluetoothDevice.ACTION_FOUND))
-            }
+            }.onFailure { AppLog.swallowed("BluetoothHub", it) }
             classicStarted = runCatching {
                 if (adapter.isDiscovering) adapter.cancelDiscovery()
                 adapter.startDiscovery()
@@ -732,11 +734,11 @@ object BluetoothHub {
         } catch (_: InterruptedException) {
             Thread.currentThread().interrupt()
         } finally {
-            runCatching { adapter.cancelDiscovery() }
+            runCatching { adapter.cancelDiscovery() }.onFailure { AppLog.swallowed("BluetoothHub", it) }
             leCallback?.let { cb ->
-                runCatching { adapter.bluetoothLeScanner?.stopScan(cb) }
+                runCatching { adapter.bluetoothLeScanner?.stopScan(cb) }.onFailure { AppLog.swallowed("BluetoothHub", it) }
             }
-            runCatching { ctx.unregisterReceiver(receiver) }
+            runCatching { ctx.unregisterReceiver(receiver) }.onFailure { AppLog.swallowed("BluetoothHub", it) }
         }
         val list = BluetoothLogic.dedupeAndSort(found.values.toList())
         lastScan = list
@@ -778,10 +780,10 @@ object BluetoothHub {
             }
         }
         for (p in need) {
-            runCatching { adapter.getProfileProxy(ctx, listener, p) }
+            runCatching { adapter.getProfileProxy(ctx, listener, p) }.onFailure { AppLog.swallowed("BluetoothHub", it) }
         }
         if (waitMs > 0) {
-            runCatching { latch.await(waitMs, TimeUnit.MILLISECONDS) }
+            runCatching { latch.await(waitMs, TimeUnit.MILLISECONDS) }.onFailure { AppLog.swallowed("BluetoothHub", it) }
         }
     }
 
@@ -792,7 +794,7 @@ object BluetoothHub {
                 proxy.connectedDevices.orEmpty()
                     .mapNotNull { it.address?.uppercase() }
                     .forEach { out.add(it) }
-            }
+            }.onFailure { AppLog.swallowed("BluetoothHub", it) }
         }
         return out
     }
@@ -869,7 +871,7 @@ object BluetoothHub {
         connState = BluetoothLogic.transition(connState,
             BtConnEvent.Start(deviceInfo.address, deviceInfo.displayName,
                 System.currentTimeMillis()))
-        runCatching { if (adapter.isDiscovering) adapter.cancelDiscovery() }
+        runCatching { if (adapter.isDiscovering) adapter.cancelDiscovery() }.onFailure { AppLog.swallowed("BluetoothHub", it) }
 
         val bondState = runCatching { device.bondState }
             .getOrDefault(BluetoothDevice.BOND_NONE)
@@ -961,7 +963,7 @@ object BluetoothHub {
             Thread.currentThread().interrupt()
             false
         } finally {
-            runCatching { ctx.unregisterReceiver(receiver) }
+            runCatching { ctx.unregisterReceiver(receiver) }.onFailure { AppLog.swallowed("BluetoothHub", it) }
         }
     }
 }

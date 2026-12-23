@@ -1,5 +1,9 @@
 package com.xlm.aperiolite.tools
 
+import com.xlm.aperiolite.core.AppLog
+import com.xlm.aperiolite.core.SafeWebView
+
+import com.xlm.aperiolite.core.AtomicFileStore
 import com.xlm.aperiolite.core.SharedHttp
 
 import android.Manifest
@@ -39,6 +43,30 @@ import java.util.concurrent.atomic.AtomicReference
 import java.util.zip.ZipEntry
 import java.util.zip.ZipInputStream
 import java.util.zip.ZipOutputStream
+
+// 常量正则只编译一次：原先每次调用都重新编译，费电费时；表达式原文未动。
+private val cachedRegexCodePlugins1 by lazy { Regex("""[\s'"`+]""") }
+private val cachedRegexCodePlugins2 by lazy { Regex("""\\(?:x([0-9a-fA-F]{2})|u([0-9a-fA-F]{4}))""") }
+private val cachedRegexCodePlugins3 by lazy { Regex("""(globalThis|window|self|this)\s*\[""") }
+private val cachedRegexCodePlugins4 by lazy { Regex("""constructor\s*(?:\.|\[)""") }
+private val cachedRegexCodePlugins5 by lazy { Regex("""constructor""") }
+private val cachedRegexCodePlugins6 by lazy { Regex("""host\s*\.\s*(log|now|openApp|setReminder|httpGet|readFile|writeFile|readSharedFile|writeSharedFile)\b""") }
+private val cachedRegexCodePlugins7 by lazy { Regex("""host\s*\[\s*['"](log|now|openApp|setReminder|httpGet|readFile|writeFile|readSharedFile|writeSharedFile)['"]\s*]""") }
+private val cachedRegexCodePlugins8 by lazy { Regex("""^\d+(\.\d+){0,3}([+-][0-9A-Za-z.-]+)?$""") }
+private val cachedRegexCodePlugins9 by lazy { Regex("""^[A-Za-z0-9._-]+$""") }
+private val cachedRegexCodePlugins10 by lazy { Regex("""function\s+run\s*\(""") }
+private val cachedRegexCodePlugins11 by lazy { Regex("""\beval\s*\(""") }
+private val cachedRegexCodePlugins12 by lazy { Regex("""new\s+Function\s*\(""") }
+private val cachedRegexCodePlugins13 by lazy { Regex("""while\s*\(\s*true\s*\)|for\s*\(\s*;\s*;""") }
+private val cachedRegexCodePlugins14 by lazy { Regex("""(?i)(api[_-]?key|secret|token|password)\s*[:=]\s*['"][^'"]{8,}['"]""") }
+private val cachedRegexCodePlugins15 by lazy { Regex("""(?m)^\s*//\s*@name\s+""") }
+private val cachedRegexCodePlugins16 by lazy { Regex("""(?i)TODO|FIXME|占位|待补""") }
+private val cachedRegexCodePlugins17 by lazy { Regex("""^//\s*@(name|version|description|match|permissions)\b""") }
+private val cachedRegexCodePlugins18 by lazy { Regex("""\s+""") }
+private val cachedRegexCodePlugins19 by lazy { Regex("""(?m)^(\s*//\s*@permissions\s+).+$""") }
+private val cachedRegexCodePlugins20 by lazy { Regex("[^A-Za-z0-9._-]") }
+private val cachedRegexCodePlugins21 by lazy { Regex("[A-Za-z0-9][A-Za-z0-9._-]{0,59}\\.json") }
+private val cachedRegexCodePlugins22 by lazy { Regex("\\[shared:([a-z-]+)]") }
 
 /**
  * 用户代码插件（真代码，不是固定回复）：
@@ -180,19 +208,19 @@ object CodePluginStore {
     fun touchesBridgeObfuscated(code: String): Boolean {
         if ("AP2Host" in code) return true
         // 去掉引号/加号/空白/反引号后拼起来的桥名
-        val squashed = code.replace(Regex("""[\s'"`+]"""), "")
+        val squashed = code.replace(cachedRegexCodePlugins1, "")
         if ("AP2Host" in squashed) return true
         // 转义写法解一层再看
-        val unescaped = Regex("""\\(?:x([0-9a-fA-F]{2})|u([0-9a-fA-F]{4}))""")
+        val unescaped = cachedRegexCodePlugins2
             .replace(code) { m ->
                 val hex = m.groupValues[1].ifEmpty { m.groupValues[2] }
                 hex.toIntOrNull(16)?.toChar()?.toString() ?: ""
-            }.replace(Regex("""[\s'"`+]"""), "")
+            }.replace(cachedRegexCodePlugins1, "")
         if ("AP2Host" in unescaped) return true
-        if (Regex("""(globalThis|window|self|this)\s*\[""")
+        if (cachedRegexCodePlugins3
                 .containsMatchIn(code)) return true
-        if (Regex("""constructor\s*(?:\.|\[)""").containsMatchIn(code) &&
-            Regex("""constructor""").findAll(code).count() >= 2)
+        if (cachedRegexCodePlugins4.containsMatchIn(code) &&
+            cachedRegexCodePlugins5.findAll(code).count() >= 2)
             return true
         if ("__proto__" in code &&
             listOf("constructor", "globalThis", "window", "AP2")
@@ -215,16 +243,16 @@ object CodePluginStore {
     /** 代码里实际调用的 host.* 权限（静态扫描，只读不执行）。 */
     fun detectedPermissions(code: String): List<String> {
         val found = mutableSetOf<String>()
-        Regex("""host\s*\.\s*(log|now|openApp|setReminder|httpGet|readFile|writeFile|readSharedFile|writeSharedFile)\b""")
+        cachedRegexCodePlugins6
             .findAll(code).forEach {
                 HOST_METHOD_TO_PERMISSION[it.groupValues[1]]?.let(found::add)
             }
-        Regex("""host\s*\[\s*['"](log|now|openApp|setReminder|httpGet|readFile|writeFile|readSharedFile|writeSharedFile)['"]\s*]""")
+        cachedRegexCodePlugins7
             .findAll(code).forEach {
                 HOST_METHOD_TO_PERMISSION[it.groupValues[1]]?.let(found::add)
             }
         // 拼接混淆：host['http'+'Get'] 去引号加号空白后也能认
-        val squashed = code.replace(Regex("""[\s'"`+]"""), "")
+        val squashed = code.replace(cachedRegexCodePlugins1, "")
         for ((method, perm) in HOST_METHOD_TO_PERMISSION) {
             if ("host[$method]" in squashed ||
                 "host.$method" in squashed) found += perm
@@ -263,7 +291,7 @@ object CodePluginStore {
     }
 
     fun isValidVersion(raw: String): Boolean =
-        Regex("""^\d+(\.\d+){0,3}([+-][0-9A-Za-z.-]+)?$""")
+        cachedRegexCodePlugins8
             .matches(raw.trim().removePrefix("v").removePrefix("V"))
 
     fun normalizeVersion(raw: String): String {
@@ -307,7 +335,7 @@ object CodePluginStore {
     private fun idProblem(id: String): String? = when {
         id.isBlank() -> "脚本编号是空的"
         id.length > 80 -> "脚本编号太长"
-        !Regex("""^[A-Za-z0-9._-]+$""").matches(id) ->
+        !cachedRegexCodePlugins9.matches(id) ->
             "脚本编号只能用字母、数字、点、下划线、横线"
         else -> null
     }
@@ -670,7 +698,7 @@ object CodePluginStore {
 
     private fun hasRunEntry(code: String): Boolean =
         "exports.run" in code || "module.exports" in code ||
-            Regex("""function\s+run\s*\(""").containsMatchIn(code)
+            cachedRegexCodePlugins10.containsMatchIn(code)
 
     /**
      * 权限风险分级（静态扫描，不执行代码）：
@@ -689,8 +717,8 @@ object CodePluginStore {
             "globalThis" in code
         if (touchesBridge)
             warnings += "代码直摸宿主桥（AP2Host/globalThis），不允许，会被拒绝"
-        if (Regex("""\beval\s*\(""").containsMatchIn(code) ||
-            Regex("""new\s+Function\s*\(""").containsMatchIn(code))
+        if (cachedRegexCodePlugins11.containsMatchIn(code) ||
+            cachedRegexCodePlugins12.containsMatchIn(code))
             warnings += "用了 eval/Function 动态执行，风险高，确认来源可信再运行"
         if (listOf("fetch(", "XMLHttpRequest", "WebSocket", "EventSource",
                 "sendBeacon").any { it in code })
@@ -698,14 +726,14 @@ object CodePluginStore {
         if (listOf("document.cookie", "localStorage", "sessionStorage",
                 "indexedDB").any { it in code })
             warnings += "代码想读页面存储（已禁用），读不到东西"
-        if (Regex("""while\s*\(\s*true\s*\)|for\s*\(\s*;\s*;""")
+        if (cachedRegexCodePlugins13
                 .containsMatchIn(code))
             warnings += "有无限循环写法，可能跑满超时被停掉"
         if ("setInterval" in code)
             warnings += "用了 setInterval 定时器，脚本返回后页面就销毁，不会持续跑"
         if ("http://" in code)
             warnings += "代码里有 http 明文地址，host.httpGet 只允许 https"
-        if (Regex("""(?i)(api[_-]?key|secret|token|password)\s*[:=]\s*['"][^'"]{8,}['"]""")
+        if (cachedRegexCodePlugins14
                 .containsMatchIn(code))
             warnings += "代码里疑似写死了密钥/令牌，导出或分享前先删掉"
         val sensitiveUndeclared =
@@ -726,7 +754,7 @@ object CodePluginStore {
         val level = when {
             touchesBridge ||
                 ("http_get" in detected && "write_file" in detected) ||
-                Regex("""\beval\s*\(""").containsMatchIn(code) -> "高"
+                cachedRegexCodePlugins11.containsMatchIn(code) -> "高"
             detected.any { it in SENSITIVE_PERMISSIONS } -> "中"
             else -> "低"
         }
@@ -811,11 +839,11 @@ object CodePluginStore {
             warnings += "没写说明，模型和你都看不出它是干什么的"
         if (plugin.code.length > 50_000)
             warnings += "代码较大（" + plugin.code.length + " 字），启动会慢一点"
-        val metaCount = Regex("""(?m)^\s*//\s*@name\s+""")
+        val metaCount = cachedRegexCodePlugins15
             .findAll(plugin.code).count()
         if (metaCount > 1)
             warnings += "代码头有 " + metaCount + " 处 @name，只认第一处"
-        if (Regex("""(?i)TODO|FIXME|占位|待补""").containsMatchIn(plugin.code))
+        if (cachedRegexCodePlugins16.containsMatchIn(plugin.code))
             warnings += "代码里还有 TODO/占位字样，可能没写完"
         warnings += risk.warnings
         val ok = errors.isEmpty()
@@ -833,7 +861,7 @@ object CodePluginStore {
         while (i < lines.size) {
             val t = lines[i].trim()
             if (t.isEmpty() ||
-                Regex("""^//\s*@(name|version|description|match|permissions)\b""")
+                cachedRegexCodePlugins17
                     .containsMatchIn(t)) i++ else break
         }
         return lines.drop(i).joinToString("\n").trimStart('\n')
@@ -857,7 +885,7 @@ object CodePluginStore {
     fun exportFileName(p: CodePlugin, ext: String = "json"): String {
         val safe = p.name.filter {
             it.isLetterOrDigit() || it == '-' || it == '_' || it == ' '
-        }.trim().replace(Regex("""\s+"""), "-").take(40)
+        }.trim().replace(cachedRegexCodePlugins18, "-").take(40)
         return (safe.ifEmpty { "code-plugin" }) + "-" +
             normalizeVersion(p.version) + "." +
             ext.trim().trimStart('.').ifEmpty { "json" }
@@ -1099,7 +1127,7 @@ object CodePluginStore {
             else PluginImportManyOutcome(listOf(outcome.plugin),
                 emptyList(), outcome.warnings)
         }
-        val arr = try { JSONArray(text) } catch (_: Exception) {
+        val arr = try { JSONArray(text) } catch (apErr: Exception) { AppLog.swallowed("CodePlugins", apErr);
             return PluginImportManyOutcome(emptyList(),
                 listOf("JSON 数组读不懂，未添加"))
         }
@@ -1206,7 +1234,7 @@ object CodePluginStore {
             // 不为 log/now 拒收整个插件（敏感调用仍拦，见上）
             if (undeclared.isNotEmpty()) {
                 val merged = sortPermissions(declared + detected)
-                code = Regex("""(?m)^(\s*//\s*@permissions\s+).+$""")
+                code = cachedRegexCodePlugins19
                     .replaceFirst(code,
                         "$1" + merged.joinToString(", "))
             }
@@ -1605,12 +1633,12 @@ object ScriptEngine {
         "open_app" -> {
             val app = args.optString("app").trim().take(30)
             if (app.isEmpty()) ToolResult(false, "没说清打开哪个应用，未执行")
-            else OpenAppTool().run(ctx, "打开" + app)
+            else OpenAppTool().safe().run(ctx, "打开" + app)
         }
         "set_reminder" -> {
             val text = args.optString("text").trim().take(60)
             if (text.isEmpty()) ToolResult(false, "没说清提醒时间，未执行")
-            else ReminderTool().run(ctx, text)
+            else ReminderTool().safe().run(ctx, text)
         }
         "http_get" -> httpGet(args.optString("url").trim())
         "read_file", "write_file" -> scriptFile(ctx, plugin, action, args)
@@ -1681,7 +1709,7 @@ object ScriptEngine {
         ctx: Context, plugin: CodePlugin, action: String, args: JSONObject
     ): ToolResult {
         val rawName = args.optString("name").trim()
-        val safeName = rawName.replace(Regex("[^A-Za-z0-9._-]"), "_").take(60)
+        val safeName = rawName.replace(cachedRegexCodePlugins20, "_").take(60)
         if (safeName.isEmpty() || safeName == "." || safeName == "..")
             return ToolResult(false, "文件名不对，未执行")
         // 清洗改名明说：a/b.txt 与 a_b.txt 会撞同一个文件，
@@ -1713,7 +1741,8 @@ object ScriptEngine {
                     1024 * 1024)
                     return ToolResult(false,
                         "脚本文件总大小超 1MB，未写入")
-                file.writeText(raw)
+                AtomicFileStore.writeText(file, raw,
+                    AtomicFileStore.Options(rethrow = true))
                 // 写后回读校验：写没写全以盘上内容为准
                 val back = runCatching { file.readText() }.getOrNull()
                 if (back != raw) ToolResult(false,
@@ -1764,7 +1793,7 @@ object ScriptEngine {
         val rawName = args.optString("name").trim()
         val name = rawName.substringAfterLast('/')
             .substringAfterLast('\\')
-        if (!Regex("[A-Za-z0-9][A-Za-z0-9._-]{0,59}\\.json")
+        if (!cachedRegexCodePlugins21
                 .matches(name) || ".." in name)
             return ToolResult(false,
                 "共享文件名不对，未执行 [shared:bad-name]")
@@ -1799,7 +1828,8 @@ object ScriptEngine {
                 if (content.length > 256 * 1024)
                     return ToolResult(false,
                         "内容太长，未写入 [shared:too-big]")
-                file.writeText(content)
+                AtomicFileStore.writeText(file, content,
+                    AtomicFileStore.Options(rethrow = true))
                 val back = runCatching { file.readText() }
                     .getOrNull()
                 if (back != content) ToolResult(false,
@@ -1863,7 +1893,7 @@ object ScriptEngine {
         if (missing.isEmpty()) return ""
         runCatching {
             act.requestPermissions(missing.toTypedArray(), 4711)
-        }
+        }.onFailure { AppLog.swallowed("CodePlugins", it) }
         return "另外" + labels.joinToString("和") +
             "也没开，已一并请求，顺手允许一下，唤醒和提醒要用。"
     }
@@ -2003,7 +2033,7 @@ object ScriptEngine {
         fun destroy() {
             main.post {
                 try { webView?.stopLoading(); webView?.destroy() }
-                catch (_: Exception) { }
+                catch (e: Exception) { AppLog.swallowed("CodePlugins", e) }
                 webView = null
             }
         }
@@ -2015,13 +2045,10 @@ object ScriptEngine {
         }
         main.post {
             try {
-                val wv = WebView(ctx.applicationContext)
+                // 安全基线统一走 SafeWebView 锁定离线档
+                val wv = SafeWebView.create(ctx.applicationContext,
+                    SafeWebView.Profile.LOCKED_OFFLINE)
                 webView = wv
-                wv.settings.javaScriptEnabled = true
-                wv.settings.domStorageEnabled = false
-                wv.settings.allowFileAccess = false
-                wv.settings.allowContentAccess = false
-                wv.settings.blockNetworkLoads = true
                 wv.addJavascriptInterface(
                     Bridge(ctx.applicationContext, plugin, latch, result,
                         logs, hostActivity),
@@ -2074,7 +2101,7 @@ object ScriptEngine {
             done(ToolResult(false, "代码超过 20 万字，未添加")); return
         }
         if (!("exports.run" in code || "module.exports" in code ||
-                Regex("""function\s+run\s*\(""").containsMatchIn(code))) {
+                cachedRegexCodePlugins10.containsMatchIn(code))) {
             done(ToolResult(false,
                 "这个文件不是能用的插件，未添加；" +
                     "请导入完整的插件包"))
@@ -2133,7 +2160,7 @@ object ScriptEngine {
         fun answer(r: ToolResult) {
             if (answered.compareAndSet(false, true)) {
                 main.post {
-                    try { webView?.destroy() } catch (_: Exception) { }
+                    try { webView?.destroy() } catch (e: Exception) { AppLog.swallowed("CodePlugins", e) }
                     done(r)
                 }
             }
@@ -2148,12 +2175,11 @@ object ScriptEngine {
         }
         main.post {
             try {
-                val wv = WebView(ctx.applicationContext)
+                // 同上锁定离线档（原先漏关 domStorage，
+                // 基线统一后补齐）
+                val wv = SafeWebView.create(ctx.applicationContext,
+                    SafeWebView.Profile.LOCKED_OFFLINE)
                 webView = wv
-                wv.settings.javaScriptEnabled = true
-                wv.settings.allowFileAccess = false
-                wv.settings.allowContentAccess = false
-                wv.settings.blockNetworkLoads = true
                 wv.addJavascriptInterface(bridge, "AP2Check")
                 val body = "var exports={};var module={exports:exports};" + code
                 val started = AtomicBoolean(false)
@@ -2198,6 +2224,6 @@ object SharedInboxLogic {
 
     /** 宿主失败标记：no-permission/not-found/io/…，无标记回空。 */
     fun failureKind(text: String): String =
-        Regex("\\[shared:([a-z-]+)]").find(text)
+        cachedRegexCodePlugins22.find(text)
             ?.groupValues?.get(1).orEmpty()
 }

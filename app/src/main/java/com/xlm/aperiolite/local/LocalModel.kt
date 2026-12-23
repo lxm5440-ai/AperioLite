@@ -2,6 +2,7 @@ package com.xlm.aperiolite.local
 
 import com.xlm.aperiolite.core.AppExecutors
 import com.xlm.aperiolite.core.AppLog
+import com.xlm.aperiolite.core.AtomicFileStore
 import com.xlm.aperiolite.core.SharedHttp
 
 import android.content.Context
@@ -15,8 +16,6 @@ import net.ladenthin.llama.value.ChatMessage
 import okhttp3.Request
 import java.io.File
 import java.io.FileOutputStream
-import java.nio.file.Files
-import java.nio.file.StandardCopyOption
 
 /** 本地模型目录：GGUF 格式，llama.cpp 本机推理，不打包进 APK，按需下载。 */
 data class LocalModelInfo(
@@ -126,7 +125,7 @@ object LocalModels {
                         }
                         // 改名前落盘：断电/被杀也不留半截正式文件
                         out.flush()
-                        runCatching { out.fd.sync() }
+                        runCatching { out.fd.sync() }.onFailure { AppLog.swallowed("LocalModel", it) }
                     }
                     if (done != info.sizeBytes) {
                         // 没下完保留 .part，下次续传；超了/拼坏才删
@@ -136,17 +135,8 @@ object LocalModels {
                         part.delete(); "失败：文件不完整，再下一次"
                     } else {
                         // 原子改名替换：失败旧模型文件还在，不先删后改
-                        val moved = try {
-                            try {
-                                Files.move(part.toPath(), dest.toPath(),
-                                    StandardCopyOption.ATOMIC_MOVE,
-                                    StandardCopyOption.REPLACE_EXISTING)
-                            } catch (_: Exception) {
-                                Files.move(part.toPath(), dest.toPath(),
-                                    StandardCopyOption.REPLACE_EXISTING)
-                            }
-                            true
-                        } catch (_: Exception) { false }
+                        val moved = AtomicFileStore
+                            .moveAtomicReplace(part, dest)
                         if (moved) "成功" else "失败：存不进应用目录"
                     }
                 }
@@ -164,7 +154,7 @@ object LocalModels {
             AppLog.log("本地模型", "下载没跑起来：" +
                 e.javaClass.simpleName)
             if (!doneCalled) runCatching {
-                onDone("失败：下载没跑起来，再点一次") }
+                onDone("失败：下载没跑起来，再点一次") }.onFailure { AppLog.swallowed("LocalModel", it) }
           } finally {
             synchronized(downloading) { downloading.remove(info.fileName) }
           }
@@ -220,7 +210,7 @@ object LocalEngine {
                     try {
                         if (gen == idleGen) {
                             synchronized(this@LocalEngine) {
-                                try { model?.close() } catch (_: Throwable) { }
+                                try { model?.close() } catch (e: Throwable) { AppLog.swallowed("LocalModel", e) }
                                 model = null; loadedPath = ""
                                 idleFuture = null
                             }
@@ -243,7 +233,7 @@ object LocalEngine {
     @Volatile private var running: LlamaIterable? = null
 
     fun stop() {
-        try { running?.close() } catch (_: Throwable) { }
+        try { running?.close() } catch (e: Throwable) { AppLog.swallowed("LocalModel", e) }
         running = null
     }
 
@@ -253,7 +243,7 @@ object LocalEngine {
         inferenceLock.lock()
         try {
             synchronized(this) {
-                try { model?.close() } catch (_: Throwable) { }
+                try { model?.close() } catch (e: Throwable) { AppLog.swallowed("LocalModel", e) }
                 model = null; loadedPath = ""
             }
         } finally { inferenceLock.unlock() }
@@ -262,7 +252,7 @@ object LocalEngine {
     private fun load(path: String): LlamaModel = synchronized(this) {
         val cur = model
         if (cur != null && loadedPath == path) return cur
-        try { cur?.close() } catch (_: Throwable) { }
+        try { cur?.close() } catch (e: Throwable) { AppLog.swallowed("LocalModel", e) }
         val params = ModelParameters()
             .setModel(path)
             .setCtxSize(4096)
@@ -326,7 +316,7 @@ object LocalEngine {
                         if (out.text.isNotEmpty()) onChunk(out.text)
                     }
                 } finally {
-                    try { iterable.close() } catch (_: Throwable) { }
+                    try { iterable.close() } catch (e: Throwable) { AppLog.swallowed("LocalModel", e) }
                     if (running === iterable) running = null
                 }
                 onDone()

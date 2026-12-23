@@ -3,6 +3,11 @@ package com.xlm.aperiolite.data
 import org.json.JSONArray
 import org.json.JSONObject
 
+// 常量正则只编译一次：原先每次调用都重新编译，费电费时；表达式原文未动。
+private val cachedRegexKnowledgeBase1 by lazy { Regex("\n\\s*\n") }
+private val cachedRegexKnowledgeBase2 by lazy { Regex("[a-z0-9]{2,}") }
+private val cachedRegexKnowledgeBase3 by lazy { Regex("[一-鿿]+") }
+
 /**
  * 本地知识库：文档在本机提取文字（FileTextExtractor）
  * 后分段存下，提问时检索相关段落并带出处。
@@ -35,7 +40,7 @@ object KnowledgeBaseLogic {
             if (t.isNotEmpty()) out += t
             buf = StringBuilder()
         }
-        for (para in text.split(Regex("\n\\s*\n"))) {
+        for (para in text.split(cachedRegexKnowledgeBase1)) {
             val p = para.trim()
             if (p.isEmpty()) continue
             if (p.length > CHUNK_CHARS) {
@@ -65,9 +70,9 @@ object KnowledgeBaseLogic {
     fun terms(text: String): Set<String> {
         val out = mutableSetOf<String>()
         val lower = text.lowercase()
-        Regex("[a-z0-9]{2,}").findAll(lower)
+        cachedRegexKnowledgeBase2.findAll(lower)
             .forEach { out += it.value }
-        for (run in Regex("[一-鿿]+").findAll(lower)) {
+        for (run in cachedRegexKnowledgeBase3.findAll(lower)) {
             val han = run.value
             if (han.length == 1) out += han
             for (i in 0 until han.length - 1)

@@ -1,5 +1,26 @@
 package com.xlm.aperiolite.data
 
+// 常量正则只编译一次：原先每次调用都重新编译，费电费时；表达式原文未动。
+private val cachedRegexLogRedact1 by lazy { Regex("(?i)((?:authorization|x-goog-api-key|x-api-key|" +
+            "x-ap2-device-token|x-ap2-pair-code)\\s*[:=]\\s*)\\S+") }
+private val cachedRegexLogRedact2 by lazy { Regex("(?i)(bearer\\s+)[A-Za-z0-9._~+/=-]{8,}") }
+private val cachedRegexLogRedact3 by lazy { Regex("(?i)((?:api[_-]?key|access[_-]?token|refresh[_-]?token|" +
+            "token|password|passwd|secret|pair[_-]?code|invite[_-]?code)" +
+            "\\s*[:=]\\s*)\\S+") }
+private val cachedRegexLogRedact4 by lazy { Regex("((?:密钥|令牌|密码|配对码|邀请码|验证码|连接码)" +
+            "\\s*[:：=]?\\s*)[A-Za-z0-9._~+/=-]{4,}") }
+private val cachedRegexLogRedact5 by lazy { Regex("(?i)([?&](?:key|token|api_key|access_token|secret)=)" +
+            "[^&\\s]+") }
+private val cachedRegexLogRedact6 by lazy { Regex("\\bsk-[A-Za-z0-9_-]{8,}") }
+private val cachedRegexLogRedact7 by lazy { Regex("\\bgh[pousr]_[A-Za-z0-9]{8,}") }
+private val cachedRegexLogRedact8 by lazy { Regex("\\bgithub_pat_[A-Za-z0-9_]{8,}") }
+private val cachedRegexLogRedact9 by lazy { Regex("\\bAQ\\.[A-Za-z0-9_-]{8,}") }
+private val cachedRegexLogRedact10 by lazy { Regex("\\bAIza[A-Za-z0-9_-]{8,}") }
+private val cachedRegexLogRedact11 by lazy { Regex("\\btvly-[A-Za-z0-9_-]{8,}") }
+private val cachedRegexLogRedact12 by lazy { Regex("\\beyJ[A-Za-z0-9_-]{8,}\\.[A-Za-z0-9_-]{8,}" +
+            "\\.[A-Za-z0-9_-]{4,}") }
+private val cachedRegexLogRedact13 by lazy { Regex("\\b[A-Za-z0-9_-]{48,}\\b") }
+
 /**
  * 日志脱敏（AppLog / TaskLog / TaskLearning / CrashLog 共用一份）。
  *
@@ -12,32 +33,26 @@ package com.xlm.aperiolite.data
 object LogRedact {
     private val rules: List<Pair<Regex, String>> = listOf(
         // Authorization / x-api-key 等请求头整值打码
-        Regex("(?i)((?:authorization|x-goog-api-key|x-api-key|" +
-            "x-ap2-device-token|x-ap2-pair-code)\\s*[:=]\\s*)\\S+") to
+        cachedRegexLogRedact1 to
             "$1[已隐藏]",
-        Regex("(?i)(bearer\\s+)[A-Za-z0-9._~+/=-]{8,}") to
+        cachedRegexLogRedact2 to
             "$1[已隐藏]",
         // key=value / 密钥：xxx 这类键值形状（中英文键名都认）
-        Regex("(?i)((?:api[_-]?key|access[_-]?token|refresh[_-]?token|" +
-            "token|password|passwd|secret|pair[_-]?code|invite[_-]?code)" +
-            "\\s*[:=]\\s*)\\S+") to "$1[已隐藏]",
-        Regex("((?:密钥|令牌|密码|配对码|邀请码|验证码|连接码)" +
-            "\\s*[:：=]?\\s*)[A-Za-z0-9._~+/=-]{4,}") to "$1[已隐藏]",
+        cachedRegexLogRedact3 to "$1[已隐藏]",
+        cachedRegexLogRedact4 to "$1[已隐藏]",
         // 网址查询串里的 key/token
-        Regex("(?i)([?&](?:key|token|api_key|access_token|secret)=)" +
-            "[^&\\s]+") to "$1[已隐藏]",
+        cachedRegexLogRedact5 to "$1[已隐藏]",
         // 常见密钥前缀形状
-        Regex("\\bsk-[A-Za-z0-9_-]{8,}") to "[已隐藏]",
-        Regex("\\bgh[pousr]_[A-Za-z0-9]{8,}") to "[已隐藏]",
-        Regex("\\bgithub_pat_[A-Za-z0-9_]{8,}") to "[已隐藏]",
-        Regex("\\bAQ\\.[A-Za-z0-9_-]{8,}") to "[已隐藏]",
-        Regex("\\bAIza[A-Za-z0-9_-]{8,}") to "[已隐藏]",
-        Regex("\\btvly-[A-Za-z0-9_-]{8,}") to "[已隐藏]",
+        cachedRegexLogRedact6 to "[已隐藏]",
+        cachedRegexLogRedact7 to "[已隐藏]",
+        cachedRegexLogRedact8 to "[已隐藏]",
+        cachedRegexLogRedact9 to "[已隐藏]",
+        cachedRegexLogRedact10 to "[已隐藏]",
+        cachedRegexLogRedact11 to "[已隐藏]",
         // JWT 三段式
-        Regex("\\beyJ[A-Za-z0-9_-]{8,}\\.[A-Za-z0-9_-]{8,}" +
-            "\\.[A-Za-z0-9_-]{4,}") to "[已隐藏]",
+        cachedRegexLogRedact12 to "[已隐藏]",
         // 超长令牌形状兜底（48+ 位无空格字母数字串，正常句子没有）
-        Regex("\\b[A-Za-z0-9_-]{48,}\\b") to "[已隐藏]"
+        cachedRegexLogRedact13 to "[已隐藏]"
     )
 
     fun redact(text: String): String {

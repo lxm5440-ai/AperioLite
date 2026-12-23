@@ -1,5 +1,7 @@
 package com.xlm.aperiolite.tools
 
+import com.xlm.aperiolite.core.AppLog
+
 import android.app.AlarmManager
 import android.app.NotificationChannel
 import android.app.NotificationManager
@@ -13,6 +15,7 @@ import android.os.Build
 import android.os.Environment
 import androidx.core.app.NotificationCompat
 import com.xlm.aperiolite.core.AppExecutors
+import com.xlm.aperiolite.core.AtomicFileStore
 import com.xlm.aperiolite.core.OneShotChat
 import com.xlm.aperiolite.core.Plugin
 import com.xlm.aperiolite.core.PluginManifest
@@ -33,6 +36,24 @@ import java.util.Calendar
 import java.util.Date
 import java.util.Locale
 import java.util.UUID
+
+// 常量正则只编译一次：原先每次调用都重新编译，费电费时；表达式原文未动。
+private val cachedRegexAp1ExtraTools1 by lazy { Regex("每\\s*(\\d+)\\s*小时") }
+private val cachedRegexAp1ExtraTools2 by lazy { Regex("@[^|]+\\|([^|]+)\\|([A-Z]+)\\|") }
+private val cachedRegexAp1ExtraTools3 by lazy { Regex("([\\u4e00-\\u9fa5]{2,10})到([\\u4e00-\\u9fa5]{2,10})") }
+private val cachedRegexAp1ExtraTools4 by lazy { Regex(".*?(查火车票|火车票|余票|查火车)") }
+private val cachedRegexAp1ExtraTools5 by lazy { Regex("(明天|后天|今天).*") }
+private val cachedRegexAp1ExtraTools6 by lazy { Regex("(\\d{4})-(\\d{1,2})-(\\d{1,2})") }
+private val cachedRegexAp1ExtraTools7 by lazy { Regex("(\\d{1,2})月(\\d{1,2})[日号]") }
+private val cachedRegexAp1ExtraTools8 by lazy { Regex("([\\u4e00-\\u9fa5A-Za-z0-9]{2,20})附近") }
+private val cachedRegexAp1ExtraTools9 by lazy { Regex("^(查|找|看看|看)") }
+private val cachedRegexAp1ExtraTools10 by lazy { Regex("https?://[^\\s，。]+") }
+private val cachedRegexAp1ExtraTools11 by lazy { Regex("\"play_addr\"\\s*:\\s*\\{[^}]*\"url_list\"\\s*:\\s*" +
+                "\\[\"([^\"]+)\"") }
+private val cachedRegexAp1ExtraTools12 by lazy { Regex("\"playAddr\"\\s*:\\s*\"([^\"]+)\"") }
+private val cachedRegexAp1ExtraTools13 by lazy { Regex("https://[^\"'\\\\ ]+\\.mp4[^\"'\\\\ ]*") }
+private val cachedRegexAp1ExtraTools14 by lazy { Regex("[\\w\\-\\u4e00-\\u9fa5（）()]+\\.(jpg|jpeg|png|webp)",
+            RegexOption.IGNORE_CASE) }
 
 /**
  * AP1 生态补齐：工作流导入导出 / 主动消息 / 12306余票 /
@@ -70,9 +91,10 @@ private fun workflowIoTool() = Ap1Tool(
                 Environment.DIRECTORY_DOWNLOADS)
             val file = File(dir, "ap2-workflows.json")
             val ok = runCatching {
-                file.writeText(JSONObject()
+                AtomicFileStore.writeText(file, JSONObject()
                     .put("version", 1).put("workflows", arr)
-                    .toString(2))
+                    .toString(2),
+                    AtomicFileStore.Options(rethrow = true))
                 file.isFile && file.length() > 0
             }.getOrDefault(false)
             if (ok) ToolResult(true, "已导出 " + data.workflows.size +
@@ -160,7 +182,7 @@ private fun workflowIoTool() = Ap1Tool(
                     else {
                         runCatching {
                             WorkflowTools.rescheduleAll(ctx)
-                        }
+                        }.onFailure { AppLog.swallowed("Ap1ExtraTools", it) }
                         ToolResult(true, "已导入 " + result.first +
                             " 个工作流" +
                             (if (result.second > 0)
@@ -220,7 +242,7 @@ object ProactiveMessages {
                     AlarmManager.RTC_WAKEUP, at, pi)
             else am.setAndAllowWhileIdle(
                 AlarmManager.RTC_WAKEUP, at, pi)
-        }
+        }.onFailure { AppLog.swallowed("Ap1ExtraTools", it) }
     }
 }
 
@@ -256,7 +278,7 @@ class ProactiveReceiver : BroadcastReceiver() {
                                         "Aperio 主动消息",
                                         NotificationManager
                                             .IMPORTANCE_DEFAULT))
-                            }
+                            }.onFailure { AppLog.swallowed("Ap1ExtraTools", it) }
                         }
                         val launch = context.packageManager
                             .getLaunchIntentForPackage(
@@ -281,7 +303,7 @@ class ProactiveReceiver : BroadcastReceiver() {
                                 if (open != null) setContentIntent(open)
                             }
                             .build()
-                        runCatching { nm.notify(9139, notif) }
+                        runCatching { nm.notify(9139, notif) }.onFailure { AppLog.swallowed("Ap1ExtraTools", it) }
                     }
                 }
                 ProactiveMessages.schedule(context)
@@ -319,7 +341,7 @@ private fun proactiveTool() = Ap1Tool(
                     "「开启主动消息 每6小时」「关闭主动消息」" +
                     "「查看主动消息状态」")
         else -> {
-            val hours = Regex("每\\s*(\\d+)\\s*小时").find(t)
+            val hours = cachedRegexAp1ExtraTools1.find(t)
                 ?.groupValues?.get(1)?.toIntOrNull()
                 ?.coerceIn(1, 72) ?: 6
             if (Build.VERSION.SDK_INT >= 33 && ctx.checkSelfPermission(
@@ -365,7 +387,7 @@ private fun stationCodes(ctx: Context): Map<String, String> {
         }
     if (raw.isBlank()) return emptyMap()
     val map = mutableMapOf<String, String>()
-    Regex("@[^|]+\\|([^|]+)\\|([A-Z]+)\\|").findAll(raw)
+    cachedRegexAp1ExtraTools2.findAll(raw)
         .forEach { m -> map[m.groupValues[1]] = m.groupValues[2] }
     if (map.isNotEmpty()) {
         val o = JSONObject()
@@ -384,27 +406,27 @@ private fun trainTool() = Ap1Tool(
     Risk.SAFE, contentBody = true
 ) { ctx, text ->
     val t = text.trim()
-    val route = Regex("([\\u4e00-\\u9fa5]{2,10})到([\\u4e00-\\u9fa5]{2,10})")
+    val route = cachedRegexAp1ExtraTools3
         .find(t)
     if (route == null) ToolResult(false,
         "没说清从哪到哪。例：「查火车票 北京到上海 明天」")
     else {
         val fromName = route.groupValues[1]
-            .replace(Regex(".*?(查火车票|火车票|余票|查火车)"), "")
+            .replace(cachedRegexAp1ExtraTools4, "")
             .trim()
         val toName = route.groupValues[2]
-            .replace(Regex("(明天|后天|今天).*"), "").trim()
+            .replace(cachedRegexAp1ExtraTools5, "").trim()
         val cal = Calendar.getInstance()
         when {
             "后天" in t -> cal.add(Calendar.DAY_OF_YEAR, 2)
             "明天" in t -> cal.add(Calendar.DAY_OF_YEAR, 1)
         }
-        Regex("(\\d{4})-(\\d{1,2})-(\\d{1,2})").find(t)?.let { m ->
+        cachedRegexAp1ExtraTools6.find(t)?.let { m ->
             cal.set(m.groupValues[1].toInt(),
                 m.groupValues[2].toInt() - 1,
                 m.groupValues[3].toInt())
         }
-        Regex("(\\d{1,2})月(\\d{1,2})[日号]").find(t)?.let { m ->
+        cachedRegexAp1ExtraTools7.find(t)?.let { m ->
             cal.set(Calendar.MONTH, m.groupValues[1].toInt() - 1)
             cal.set(Calendar.DAY_OF_MONTH, m.groupValues[2].toInt())
         }
@@ -543,9 +565,9 @@ private fun nearbyTool() = Ap1Tool(
             var lat: Double? = null
             var lon: Double? = null
             var centerLabel = "当前位置"
-            val place = Regex("([\\u4e00-\\u9fa5A-Za-z0-9]{2,20})附近")
+            val place = cachedRegexAp1ExtraTools8
                 .find(t)?.groupValues?.get(1)
-                ?.replace(Regex("^(查|找|看看|看)"), "")?.trim()
+                ?.replace(cachedRegexAp1ExtraTools9, "")?.trim()
             if (!place.isNullOrBlank() && place !in listOf("我", "这里")) {
                 val req = Request.Builder()
                     .url("https://nominatim.openstreetmap.org/search" +
@@ -708,7 +730,7 @@ private fun douyinTool() = Ap1Tool(
     listOf("保存抖音", "下载抖音", "抖音视频保存"),
     Risk.CONFIRM, contentBody = true
 ) { _, text ->
-    val url = Regex("https?://[^\\s，。]+").find(text)?.value
+    val url = cachedRegexAp1ExtraTools10.find(text)?.value
     if (url == null) ToolResult(false,
         "没找到抖音链接。把分享链接发给我，如「保存抖音 https://v.douyin.com/…」")
     else if (!douyinHostAllowed(url, video = false))
@@ -733,10 +755,9 @@ private fun douyinTool() = Ap1Tool(
                 SharedHttp.limitedTruncate(r, 2 * 1024 * 1024)
         }
         val playUrl = listOf(
-            Regex("\"play_addr\"\\s*:\\s*\\{[^}]*\"url_list\"\\s*:\\s*" +
-                "\\[\"([^\"]+)\""),
-            Regex("\"playAddr\"\\s*:\\s*\"([^\"]+)\""),
-            Regex("https://[^\"'\\\\ ]+\\.mp4[^\"'\\\\ ]*")
+            cachedRegexAp1ExtraTools11,
+            cachedRegexAp1ExtraTools12,
+            cachedRegexAp1ExtraTools13
         ).firstNotNullOfOrNull { re ->
             re.find(html)?.let { m ->
                 (m.groupValues.getOrNull(1) ?: m.value)
@@ -925,8 +946,7 @@ private fun referenceImageTool() = Ap1Tool(
     // 找图顺序：明说路径/文件名 > 刚附的照片 > 最近一张，
     // 不再因为没带路径就说没找到、落回模型被拒绝
     val file = path?.let { ap1StorageFile(it) }
-        ?: Regex("[\\w\\-\\u4e00-\\u9fa5（）()]+\\.(jpg|jpeg|png|webp)",
-            RegexOption.IGNORE_CASE).find(text)?.value
+        ?: cachedRegexAp1ExtraTools14.find(text)?.value
             ?.let { ap1FindByName(ctx, it) }
         ?: AttachedImageHolder.consumeToFile(ctx)
         ?: recentImageFile("").file

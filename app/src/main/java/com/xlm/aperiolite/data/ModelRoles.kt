@@ -1,5 +1,10 @@
 package com.xlm.aperiolite.data
 
+// 常量正则只编译一次：原先每次调用都重新编译，费电费时；表达式原文未动。
+private val cachedRegexModelRoles1 by lazy { Regex("[^a-z0-9.]+") }
+private val cachedRegexModelRoles2 by lazy { Regex("glm-[5-9]") }
+private val cachedRegexModelRoles3 by lazy { Regex("gpt-[5-9]") }
+
 /**
  * 功能模型绑定：翻译/看图/总结/选工具这类「活」指定用哪份模型配置，
  * 不用每次手动切当前模型。借鉴 LiteLLM/OpenRouter 的逻辑别名做法
@@ -283,7 +288,7 @@ object ModelRoles {
         val m = model.trim().lowercase()
         if (m.isEmpty()) return 0
         var score = 50
-        val tokens = m.split(Regex("[^a-z0-9.]+")).toSet()
+        val tokens = m.split(cachedRegexModelRoles1).toSet()
         if (listOf("flash", "turbo", "mini", "lite", "fast",
                 "haiku", "air", "small").any { it in tokens ||
                 m.contains("-" + it) }) score += 35
@@ -292,8 +297,8 @@ object ModelRoles {
         if (listOf("pro", "max", "opus", "reasoner", "thinking",
                 "ultra", "large").any { it in tokens ||
                 m.contains("-" + it) }) score -= 25
-        if (Regex("glm-[5-9]").containsMatchIn(m)) score -= 20
-        if (Regex("gpt-[5-9]").containsMatchIn(m) &&
+        if (cachedRegexModelRoles2.containsMatchIn(m)) score -= 20
+        if (cachedRegexModelRoles3.containsMatchIn(m) &&
             "mini" !in m && "nano" !in m) score -= 10
         if ("claude" in m && "haiku" !in m) score -= 10
         return score.coerceIn(0, 100)

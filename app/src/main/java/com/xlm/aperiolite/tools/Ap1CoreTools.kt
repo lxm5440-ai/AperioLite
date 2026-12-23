@@ -18,6 +18,15 @@ import okhttp3.RequestBody.Companion.asRequestBody
 import org.json.JSONObject
 import java.io.File
 
+// 常量正则只编译一次：原先每次调用都重新编译，费电费时；表达式原文未动。
+private val cachedRegexAp1CoreTools1 by lazy { Regex("\\d{4}-\\d{6}-\\d{3}") }
+private val cachedRegexAp1CoreTools2 by lazy { Regex("""rate\s*([0-9.]+)""") }
+private val cachedRegexAp1CoreTools3 by lazy { Regex("""pitch\s*([0-9.]+)""") }
+private val cachedRegexAp1CoreTools4 by lazy { Regex("""语速\s*([0-9.]+)""") }
+private val cachedRegexAp1CoreTools5 by lazy { Regex("""音调\s*([0-9.]+)""") }
+private val cachedRegexAp1CoreTools6 by lazy { Regex("""volume\s*([0-9.]+)""") }
+private val cachedRegexAp1CoreTools7 by lazy { Regex("""音量\s*([0-9.]+)""") }
+
 /**
  * AP1 核心功能补齐（第二批）：自定义系统提示词 / 工作区绑定目录 /
  * 录音转文字 / 朗读语速音调 / 网页用户脚本 / 会话分支克隆与长图。
@@ -233,7 +242,7 @@ private fun workspaceEditTool() = Ap1Tool(
                 else -> {
                     // 先快照再改：快照失败就不改，审阅/撤销链不断
                     val snap = ChangeReview.snapshot(ctx, target)
-                    val snapId = Regex("\\d{4}-\\d{6}-\\d{3}")
+                    val snapId = cachedRegexAp1CoreTools1
                         .find(snap.text)?.value
                     if (!snap.ok || snapId == null) ToolResult(false,
                         "改前快照失败，未改文件：" + snap.text)
@@ -365,18 +374,18 @@ private fun ttsSettingsTool() = Ap1Tool(
                 "已恢复默认（语速 1.15，音调 1.0，音量 1.0，系统默认声）")
         }
         else -> {
-            val rate = Regex("""rate\s*([0-9.]+)""").find(arg)
+            val rate = cachedRegexAp1CoreTools2.find(arg)
                 ?.groupValues?.get(1)?.toFloatOrNull()
-            val pitch = Regex("""pitch\s*([0-9.]+)""").find(arg)
+            val pitch = cachedRegexAp1CoreTools3.find(arg)
                 ?.groupValues?.get(1)?.toFloatOrNull()
             // 中文说法：语速1.2 / 音调0.9
-            val rateCn = Regex("""语速\s*([0-9.]+)""").find(arg)
+            val rateCn = cachedRegexAp1CoreTools4.find(arg)
                 ?.groupValues?.get(1)?.toFloatOrNull()
-            val pitchCn = Regex("""音调\s*([0-9.]+)""").find(arg)
+            val pitchCn = cachedRegexAp1CoreTools5.find(arg)
                 ?.groupValues?.get(1)?.toFloatOrNull()
-            val volume = Regex("""volume\s*([0-9.]+)""").find(arg)
+            val volume = cachedRegexAp1CoreTools6.find(arg)
                 ?.groupValues?.get(1)?.toFloatOrNull()
-            val volumeCn = Regex("""音量\s*([0-9.]+)""").find(arg)
+            val volumeCn = cachedRegexAp1CoreTools7.find(arg)
                 ?.groupValues?.get(1)?.toFloatOrNull()
             val r = rate ?: rateCn
             val p = pitch ?: pitchCn

@@ -2,6 +2,9 @@ package com.xlm.aperiolite.data
 
 import org.json.JSONObject
 
+// 常量正则只编译一次：原先每次调用都重新编译，费电费时；表达式原文未动。
+private val cachedRegexModelPresets1 by lazy { Regex("(^|[-_/])(o1|o3|o4)([-_]|$)") }
+
 /** 供应商预设（AP1 式图标网格）：只填地址和模型建议，绝不填密钥。
  * group: common 常用 / relay 中转；icon 是网格里的简字标记。
  * needsModelList=true 的预设模型名故意留空：这家模型名核实
@@ -148,7 +151,7 @@ object ThinkingSupport {
             return Kind.THINKING_TYPE
         if ("qwen3" in m || "qwq" in m) return Kind.ENABLE_BUDGET
         if ("gpt-5" in m ||
-            Regex("(^|[-_/])(o1|o3|o4)([-_]|$)").containsMatchIn(m)) return Kind.EFFORT
+            cachedRegexModelPresets1.containsMatchIn(m)) return Kind.EFFORT
         return Kind.UNKNOWN
     }
 

@@ -1,6 +1,36 @@
 package com.xlm.aperiolite.data
 
 import com.xlm.aperiolite.core.AppExecutors
+
+// 常量正则只编译一次：原先每次调用都重新编译，费电费时；表达式原文未动。
+private val cachedRegexMemory1 by lazy { Regex("^我叫.+") }
+private val cachedRegexMemory2 by lazy { Regex("^我的名字(是|叫).+") }
+private val cachedRegexMemory3 by lazy { Regex("^我是(?!(说|想|问|觉得|要|去|来|在|刚|正在|不是|没有|会|能|有问题)).+") }
+private val cachedRegexMemory4 by lazy { Regex("^我(住在|家在|家住|来自|老家在).+") }
+private val cachedRegexMemory5 by lazy { Regex("^我在.+?(工作|上班|上学|读书)") }
+private val cachedRegexMemory6 by lazy { Regex("^我(喜欢|爱吃|爱喝|偏好|习惯|常用|经常|每天|不喜欢|讨厌|不吃|不喝|不能吃|不能喝).+") }
+private val cachedRegexMemory7 by lazy { Regex("^我对.+过敏") }
+private val cachedRegexMemory8 by lazy { Regex("^我(养了|家养了).+") }
+private val cachedRegexMemory9 by lazy { Regex("^我(已婚|未婚|单身|结婚了|有孩子|有个女儿|有个儿子)") }
+private val cachedRegexMemory10 by lazy { Regex("^我的(?!(问题|想法|意思|电话|邮箱|年龄|账号|密码|天)).{1,8}(是|叫).+") }
+private val cachedRegexMemory11 by lazy { Regex("(以后|今后|下次)(请|都|要|别|不要|记得).+") }
+private val cachedRegexMemory12 by lazy { Regex("^(请)?(不要|别)(再)?(用|说|回复|回答|叫我).+") }
+private val cachedRegexMemory13 by lazy { Regex("(回复|回答|说话)(时|的时候)?(请|要|尽量|最好)?(简短|简洁|详细|用中文|不要英文|别用英文|口语)") }
+private val cachedRegexMemory14 by lazy { Regex("^我希望你.+") }
+private val cachedRegexMemory15 by lazy { Regex("^(以后)?(你可以)?叫我.{1,12}$") }
+private val cachedRegexMemory16 by lazy { Regex("^我(女儿|儿子|老婆|妻子|老公|丈夫|爸爸|妈妈|父亲|母亲|哥哥|姐姐|弟弟|妹妹)(叫|是).+") }
+private val cachedRegexMemory17 by lazy { Regex("^我(生日|身高|体重|属|血型)(是|在)?.+") }
+private val cachedRegexMemory18 by lazy { Regex("^我(开的车|的车|车)(是|叫).+") }
+private val cachedRegexMemory19 by lazy { Regex("^我(手机|用的手机|用的是).+") }
+private val cachedRegexMemory20 by lazy { Regex("^我(公司|单位|工作单位)(是|在|叫).+") }
+private val cachedRegexMemory21 by lazy { Regex("^我(每天|通常|一般).{0,8}(起床|睡觉|上班|下班).+") }
+private val cachedRegexMemory22 by lazy { Regex("^我(搬到|搬家到|换了工作|改名叫|改名了|戒了|戒掉|不再|已经不).+") }
+private val cachedRegexMemory23 by lazy { Regex("^(每次|总是|默认|必须|只能|不许|禁止|千万别|一定).+") }
+private val cachedRegexMemory24 by lazy { Regex("^(也|还)?(住在|家在|喜欢|不喜欢|讨厌|习惯|常用|经常|每天|不吃|不能吃).+") }
+private val cachedRegexMemory25 by lazy { Regex("\\s+") }
+private val cachedRegexMemory26 by lazy { Regex("[。！？!?；;\\n，,]+") }
+private val cachedRegexMemory27 by lazy { Regex("^我在.+?(工作|上班)") }
+private val cachedRegexMemory28 by lazy { Regex("^我(不再|已经不|戒了|戒掉)(.+)") }
 /**
  * 自动记忆：对话里自动提取、只存本机、相关时喂回模型、用户可看可删。
  * 本地规则提取，不额外调模型：免费、纯聊天模型也能用、断网照常记。
@@ -50,35 +80,35 @@ object AutoMemory {
     )
     // 长期事实/偏好/习惯的说法；命中整句存，保留原话上下文
     private val patterns = listOf(
-        Regex("^我叫.+"),
-        Regex("^我的名字(是|叫).+"),
-        Regex("^我是(?!(说|想|问|觉得|要|去|来|在|刚|正在|不是|没有|会|能|有问题)).+"),
-        Regex("^我(住在|家在|家住|来自|老家在).+"),
-        Regex("^我在.+?(工作|上班|上学|读书)"),
-        Regex("^我(喜欢|爱吃|爱喝|偏好|习惯|常用|经常|每天|不喜欢|讨厌|不吃|不喝|不能吃|不能喝).+"),
-        Regex("^我对.+过敏"),
-        Regex("^我(养了|家养了).+"),
-        Regex("^我(已婚|未婚|单身|结婚了|有孩子|有个女儿|有个儿子)"),
+        cachedRegexMemory1,
+        cachedRegexMemory2,
+        cachedRegexMemory3,
+        cachedRegexMemory4,
+        cachedRegexMemory5,
+        cachedRegexMemory6,
+        cachedRegexMemory7,
+        cachedRegexMemory8,
+        cachedRegexMemory9,
         // 我的X是/叫Y：常用城市、猫的名字、工作等；问题/想法/生日等不记
-        Regex("^我的(?!(问题|想法|意思|电话|邮箱|年龄|账号|密码|天)).{1,8}(是|叫).+"),
-        Regex("(以后|今后|下次)(请|都|要|别|不要|记得).+"),
-        Regex("^(请)?(不要|别)(再)?(用|说|回复|回答|叫我).+"),
-        Regex("(回复|回答|说话)(时|的时候)?(请|要|尽量|最好)?(简短|简洁|详细|用中文|不要英文|别用英文|口语)"),
-        Regex("^我希望你.+"),
-        Regex("^(以后)?(你可以)?叫我.{1,12}$"),
+        cachedRegexMemory10,
+        cachedRegexMemory11,
+        cachedRegexMemory12,
+        cachedRegexMemory13,
+        cachedRegexMemory14,
+        cachedRegexMemory15,
         // 生活事实扩面：家人/生日/身体/车/手机/单位/作息，长期有用
-        Regex("^我(女儿|儿子|老婆|妻子|老公|丈夫|爸爸|妈妈|父亲|母亲|哥哥|姐姐|弟弟|妹妹)(叫|是).+"),
-        Regex("^我(生日|身高|体重|属|血型)(是|在)?.+"),
-        Regex("^我(开的车|的车|车)(是|叫).+"),
-        Regex("^我(手机|用的手机|用的是).+"),
-        Regex("^我(公司|单位|工作单位)(是|在|叫).+"),
-        Regex("^我(每天|通常|一般).{0,8}(起床|睡觉|上班|下班).+"),
-        Regex("^我(搬到|搬家到|换了工作|改名叫|改名了|戒了|戒掉|不再|已经不).+"),
-        Regex("^(每次|总是|默认|必须|只能|不许|禁止|千万别|一定).+")
+        cachedRegexMemory16,
+        cachedRegexMemory17,
+        cachedRegexMemory18,
+        cachedRegexMemory19,
+        cachedRegexMemory20,
+        cachedRegexMemory21,
+        cachedRegexMemory22,
+        cachedRegexMemory23
     )
     // 分句后没主语的后半句（「我叫小明，住在杭州」），补回「我」再存
     private val barePatterns = listOf(
-        Regex("^(也|还)?(住在|家在|喜欢|不喜欢|讨厌|习惯|常用|经常|每天|不吃|不能吃).+")
+        cachedRegexMemory24
     )
     private val questionHints = listOf(
         "什么", "怎么", "为什么", "哪儿", "哪里", "谁", "多少", "吗", "么"
@@ -99,7 +129,7 @@ object AutoMemory {
 
     /** 清洗一条记忆：压空格、去首尾标点、封顶；敏感/太短返回 null。 */
     fun cleanText(raw: String): String? {
-        val text = raw.replace(Regex("\\s+"), " ").trim()
+        val text = raw.replace(cachedRegexMemory25, " ").trim()
             .trim('。', '，', ',', '；', ';', '！', '!', '？', '?', '、', '：', ':', '"', '\'')
             .trim()
         if (text.length < 3 || sensitive.containsMatchIn(text)) return null
@@ -112,7 +142,7 @@ object AutoMemory {
      */
     fun extract(userText: String): List<String> {
         val out = mutableListOf<String>()
-        userText.split(Regex("[。！？!?；;\\n，,]+")).forEach { rawClause ->
+        userText.split(cachedRegexMemory26).forEach { rawClause ->
             var clause = rawClause.trim()
             if (clause.isEmpty()) return@forEach
             val explicit = explicitPrefix.containsMatchIn(clause)
@@ -239,14 +269,14 @@ object AutoMemory {
         )
         // 工作槽位只认明确说法，避免「我在」误伤别的记忆
         if (listOf("公司是", "单位是", "工作单位", "换了工作").any { it in text } ||
-            Regex("^我在.+?(工作|上班)").containsMatchIn(text)) return "工作"
+            cachedRegexMemory27.containsMatchIn(text)) return "工作"
         return slots.filter { it.first != "工作" }
             .firstOrNull { (_, keys) -> keys.any { it in text } }?.first
     }
 
     /** 否定更新（我不再/戒了/已经不）：要清掉的旧记忆关键词，空表示不是这类。 */
     fun negationSubject(text: String): String {
-        val m = Regex("^我(不再|已经不|戒了|戒掉)(.+)").find(text) ?: return ""
+        val m = cachedRegexMemory28.find(text) ?: return ""
         return m.groupValues[2].trim('了', '啦', '。', '，', ' ')
             .take(8)
     }

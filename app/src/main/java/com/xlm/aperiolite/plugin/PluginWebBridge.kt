@@ -1,11 +1,11 @@
 package com.xlm.aperiolite.plugin
 
-import android.annotation.SuppressLint
 import android.webkit.JavascriptInterface
 import android.webkit.WebResourceRequest
 import android.webkit.WebResourceResponse
 import android.webkit.WebView
 import android.webkit.WebViewClient
+import com.xlm.aperiolite.core.SafeWebView
 import java.io.ByteArrayInputStream
 import java.io.File
 import org.json.JSONObject
@@ -83,7 +83,6 @@ object PluginWebBridge {
                 .put("text", msg).toString()
     }
 
-    @SuppressLint("SetJavaScriptEnabled")
     fun configure(webView: WebView, pluginDir: File,
         entryHtml: String, api: HostApi): Boolean {
         if (!isEntryInside(pluginDir, entryHtml)) return false
@@ -91,15 +90,9 @@ object PluginWebBridge {
             File(pluginDir, entryHtml.trim())
                 .readText(Charsets.UTF_8)
         }.getOrNull() ?: return false
-        webView.settings.apply {
-            javaScriptEnabled = true
-            domStorageEnabled = false
-            allowFileAccess = false
-            allowContentAccess = false
-            blockNetworkLoads = true
-            javaScriptCanOpenWindowsAutomatically = false
-            setSupportMultipleWindows(false)
-        }
+        // 安全基线与代码插件/预览同一档，不另开宽松通道
+        SafeWebView.applyBaseline(
+            webView, SafeWebView.Profile.LOCKED_OFFLINE)
         webView.webViewClient = object : WebViewClient() {
             // 页面不许自己跳走，点链接也不行。
             override fun shouldOverrideUrlLoading(

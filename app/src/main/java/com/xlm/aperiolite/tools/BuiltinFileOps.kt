@@ -1,15 +1,30 @@
 package com.xlm.aperiolite.tools
 
+import com.xlm.aperiolite.core.AppLog
+
 import android.content.ContentValues
 import android.content.Context
 import android.net.Uri
 import android.os.Build
 import android.os.Environment
 import android.provider.MediaStore
+import com.xlm.aperiolite.core.AtomicFileStore
 import com.xlm.aperiolite.core.ChannelPolicy
 import com.xlm.aperiolite.core.Stop
 import java.io.File
 import java.util.Locale
+
+// 常量正则只编译一次：原先每次调用都重新编译，费电费时；表达式原文未动。
+private val cachedRegexBuiltinFileOps1 by lazy { Regex("\\.([a-zA-Z0-9]{2,5})\\b") }
+private val cachedRegexBuiltinFileOps2 by lazy { Regex("(?:/storage/emulated/0|/sdcard)?/[\\w\\-./\\u4e00-\\u9fa5]+|" +
+        "(?:Download|Documents|DCIM|Pictures|Movies|Music)/" +
+        "[\\w\\-./\\u4e00-\\u9fa5]+") }
+private val cachedRegexBuiltinFileOps3 by lazy { Regex("^.+ \\(\\d+\\)(\\.[A-Za-z0-9]{1,10})?$") }
+private val cachedRegexBuiltinFileOps4 by lazy { Regex("([A-Za-z][A-Za-z0-9_\\-]*\\.apk)") }
+private val cachedRegexBuiltinFileOps5 by lazy { Regex("「([^」]{1,120})」") }
+private val cachedRegexBuiltinFileOps6 by lazy { Regex(
+        "[\\w\\-\\u4e00-\\u9fa5]+(?:\\.[a-zA-Z0-9]{1,10})+\\b") }
+private val cachedRegexBuiltinFileOps7 by lazy { Regex("[\\w\\-\\u4e00-\\u9fa5]+\\.[a-zA-Z0-9]{2,5}\\b") }
 
 internal fun storageRoot(): File? =
     Environment.getExternalStorageDirectory()
@@ -30,7 +45,7 @@ private fun extsForText(t: String): Set<String> {
     if ("音频" in t || "音乐文件" in t) out += listOf("mp3", "flac", "wav", "m4a")
     if ("文档" in t) out += listOf("doc", "docx", "xls", "xlsx", "ppt", "pptx", "txt")
     // 「所有.apk文件」这类直接写扩展名的
-    Regex("\\.([a-zA-Z0-9]{2,5})\\b").findAll(lower).forEach {
+    cachedRegexBuiltinFileOps1.findAll(lower).forEach {
         out += it.groupValues[1]
     }
     return out
@@ -208,7 +223,7 @@ private fun mediaStoreDiscover(
                     ?.let { out += it }
             }
         }
-    }
+    }.onFailure { AppLog.swallowed("BuiltinFileOps", it) }
     return out
 }
 
@@ -332,9 +347,7 @@ private fun rawStorageFile(raw: String): File? {
 
 /** 从一句话里抽路径样子的片段。 */
 internal fun pathsInText(t: String): List<String> =
-    Regex("(?:/storage/emulated/0|/sdcard)?/[\\w\\-./\\u4e00-\\u9fa5]+|" +
-        "(?:Download|Documents|DCIM|Pictures|Movies|Music)/" +
-        "[\\w\\-./\\u4e00-\\u9fa5]+")
+    cachedRegexBuiltinFileOps2
         .findAll(t).map { it.value.trimEnd('.', '。') }
         .filter { it.length > 1 }.toList()
 
@@ -407,7 +420,7 @@ internal fun deleteOneFile(ctx: Context, f: File): Boolean {
         ctx.contentResolver.delete(
             MediaStore.Files.getContentUri("external"),
             MediaStore.MediaColumns.DATA + "=?", arrayOf(path))
-    }
+    }.onFailure { AppLog.swallowed("BuiltinFileOps", it) }
     return ok
 }
 
@@ -470,7 +483,7 @@ internal fun deleteFilesVerified(
                     MediaStore.Files.getContentUri("external"),
                     MediaStore.MediaColumns.DATA + "=?",
                     arrayOf(f.absolutePath))
-            }
+            }.onFailure { AppLog.swallowed("BuiltinFileOps", it) }
         }
     }
     return DeleteOutcome(done, freed, failed, stopped)
@@ -494,9 +507,9 @@ internal fun runDeleteFiles(ctx: Context, t: String): ToolResult {
     // 这类名字扩展名不在末尾（或序号在扩展名前），按类型删会删到
     // 正常文件、漏掉副本，所以单独认、单独删，逐个核实真删掉。
     if (listOf("副本", "带序号", "重复").any { it in t }) {
-        val dupName = Regex("^.+ \\(\\d+\\)(\\.[A-Za-z0-9]{1,10})?$")
+        val dupName = cachedRegexBuiltinFileOps3
         // 说了 AP2.apk 这类前缀就只删这个前缀的副本，不扩大范围
-        val prefix = Regex("([A-Za-z][A-Za-z0-9_\\-]*\\.apk)")
+        val prefix = cachedRegexBuiltinFileOps4
             .find(t)?.groupValues?.get(1)
         var scanTruncated = false
         val candidates = if ("下载" in t) {
@@ -615,11 +628,10 @@ internal fun runDeleteFiles(ctx: Context, t: String): ToolResult {
     // 2) 指定完整文件名：只删名字完全一致的，不拿包含匹配
     // 凑数（删「报告.pdf」不许删到「我的报告.pdf」）；
     // 多个同名没说全部就不猜，列路径让用户说清哪个。
-    val quotedName = Regex("「([^」]{1,120})」").find(t)
+    val quotedName = cachedRegexBuiltinFileOps5.find(t)
         ?.groupValues?.get(1)?.trim()
         ?.takeIf { "." in it && "/" !in it }
-    val fileName = quotedName ?: Regex(
-        "[\\w\\-\\u4e00-\\u9fa5]+(?:\\.[a-zA-Z0-9]{1,10})+\\b")
+    val fileName = quotedName ?: cachedRegexBuiltinFileOps6
         .findAll(t).map { it.value }
         .firstOrNull { !it.startsWith("全部") && !it.startsWith("所有") }
     val exts = extsForText(t)
@@ -790,7 +802,7 @@ internal fun locateFileScan(t: String, ctx: Context? = null): ScanResult {
         if (f != null && f.exists())
             return ScanResult(listOf(f), false, true)
     }
-    val name = Regex("[\\w\\-\\u4e00-\\u9fa5]+\\.[a-zA-Z0-9]{2,5}\\b")
+    val name = cachedRegexBuiltinFileOps7
         .find(t)?.value ?: return ScanResult(emptyList(), false, true)
     val root = storageRoot()
         ?: return ScanResult(emptyList(), false, false)
@@ -867,62 +879,34 @@ internal fun copyVerified(src: File, dest: File): Boolean {
         val ok = temp.isFile && temp.length() == srcLen &&
             srcHash != null && srcHash == sha256Hex(temp)
         if (!ok) {
-            runCatching { temp.delete() }
+            runCatching { temp.delete() }.onFailure { AppLog.swallowed("BuiltinFileOps", it) }
             false
         } else if (dest.exists()) {
-            runCatching { temp.delete() }
+            runCatching { temp.delete() }.onFailure { AppLog.swallowed("BuiltinFileOps", it) }
             false
         } else {
-            val moved = runCatching { temp.renameTo(dest) }
-                .getOrDefault(false)
-            if (!moved) runCatching { temp.delete() }
+            val moved = AtomicFileStore
+                .renameNoOverwrite(temp, dest)
+            if (!moved) runCatching { temp.delete() }.onFailure { AppLog.swallowed("BuiltinFileOps", it) }
             moved && dest.isFile && dest.length() == srcLen
         }
     } catch (_: Exception) {
-        runCatching { temp.delete() }
+        runCatching { temp.delete() }.onFailure { AppLog.swallowed("BuiltinFileOps", it) }
         false
     }
 }
 
 /** 临时文件换到目标：目标已有先挪作备份，换失败把备份挪回，
- *  不先截断旧文件再写新内容（写一半失败旧文件还在）。 */
-internal fun replaceWithTemp(temp: File, dest: File): Boolean {
-    val parent = dest.parentFile ?: return false
-    if (!dest.exists()) return runCatching { temp.renameTo(dest) }
-        .getOrDefault(false) && dest.exists()
-    val backup = File(parent, "." + dest.name + ".bak-" +
-        System.nanoTime())
-    if (!runCatching { dest.renameTo(backup) }.getOrDefault(false))
-        return false
-    val moved = runCatching { temp.renameTo(dest) }.getOrDefault(false) &&
-        dest.exists()
-    if (moved) {
-        runCatching { backup.delete() }
-        return true
-    }
-    runCatching { backup.renameTo(dest) }
-    return false
-}
+ *  不先截断旧文件再写新内容（写一半失败旧文件还在）。
+ *  实现收在 core/AtomicFileStore。 */
+internal fun replaceWithTemp(temp: File, dest: File): Boolean =
+    AtomicFileStore.replaceTemp(temp, dest)
 
-/** 原子写字节：先写同目录临时文件并核长度，再换名顶替旧文件。 */
-private fun atomicWriteBytes(f: File, bytes: ByteArray): Boolean {
-    val parent = f.parentFile ?: return false
-    if (!parent.exists() && !parent.mkdirs()) return false
-    if (!parent.isDirectory) return false
-    val temp = File(parent, "." + f.name + ".tmp-" + System.nanoTime())
-    return try {
-        java.io.FileOutputStream(temp).use { it.write(bytes); it.flush() }
-        if (temp.length() != bytes.size.toLong()) {
-            runCatching { temp.delete() }; return false
-        }
-        val ok = replaceWithTemp(temp, f)
-        if (!ok) runCatching { temp.delete() }
-        ok && f.isFile && f.length() == bytes.size.toLong()
-    } catch (_: Exception) {
-        runCatching { temp.delete() }
-        false
-    }
-}
+/** 原子写字节：先写同目录隐藏临时文件并核长度，再备份轮换顶替旧文件。 */
+private fun atomicWriteBytes(f: File, bytes: ByteArray): Boolean =
+    AtomicFileStore.writeBytes(f, bytes, AtomicFileStore.Options(
+        verifyLength = true, hiddenTmp = true,
+        replaceMode = AtomicFileStore.ReplaceMode.BACKUP_SWAP))
 
 internal fun atomicWriteText(f: File, text: String): Boolean {
     val bytes = text.toByteArray(Charsets.UTF_8)
@@ -949,7 +933,7 @@ internal fun appendTextVerified(f: File, text: String): Boolean {
     } catch (_: Exception) {
         runCatching {
             java.io.RandomAccessFile(f, "rw").use { it.setLength(before) }
-        }
+        }.onFailure { AppLog.swallowed("BuiltinFileOps", it) }
         false
     }
 }
@@ -1012,7 +996,7 @@ internal fun saveBytesPublic(
                 throw IllegalStateException("verify")
             return SavedMedia(actualName, actualSize)
         } catch (e: Exception) {
-            runCatching { ctx.contentResolver.delete(uri, null, null) }
+            runCatching { ctx.contentResolver.delete(uri, null, null) }.onFailure { AppLog.swallowed("BuiltinFileOps", it) }
             throw e
         }
     }

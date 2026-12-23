@@ -30,7 +30,7 @@ class ReflectiveLiteRtEngine(private val modelFile: File) :
                 "选中区域几乎盖满整张图，没剩下背景可参考")
         val interpreterClass = try {
             Class.forName("org.tensorflow.lite.Interpreter")
-        } catch (_: Throwable) {
+        } catch (apErr: Throwable) { AppLog.swallowed("LamaEngine", apErr);
             return LamaResult.Unavailable(
                 "本地修复推理库不在包里（这版没带上），" +
                     "LaMa 用不了")
@@ -45,13 +45,13 @@ class ReflectiveLiteRtEngine(private val modelFile: File) :
                 optionsClass.getMethod("setNumThreads",
                     Int::class.javaPrimitiveType)
                     .invoke(options, 4)
-            }
+            }.onFailure { AppLog.swallowed("LamaEngine", it) }
             interpreter = interpreterClass
                 .getConstructor(File::class.java, optionsClass)
                 .newInstance(modelFile, options)
             runModel(interpreterClass, interpreter, pixels,
                 width, height, mask)
-        } catch (e: OutOfMemoryError) {
+        } catch (e: OutOfMemoryError) { AppLog.swallowed("LamaEngine", e);
             LamaResult.Failed(
                 "LaMa 修复内存不够（模型较大），这处没修成")
         } catch (e: Throwable) {
@@ -64,7 +64,7 @@ class ReflectiveLiteRtEngine(private val modelFile: File) :
             runCatching {
                 interpreter?.javaClass?.getMethod("close")
                     ?.invoke(interpreter)
-            }
+            }.onFailure { AppLog.swallowed("LamaEngine", it) }
         }
     }
 
@@ -93,7 +93,7 @@ class ReflectiveLiteRtEngine(private val modelFile: File) :
                 .invoke(qp) as Float
             zp = qp.javaClass.getMethod("getZeroPoint")
                 .invoke(qp) as Int
-        }
+        }.onFailure { AppLog.swallowed("LamaEngine", it) }
         return TensorInfo(shape, type, scale, zp)
     }
 
@@ -254,7 +254,7 @@ class ReflectiveLiteRtEngine(private val modelFile: File) :
             if (!shape.contentEquals(want)) {
                 runCatching {
                     resize.invoke(interpreter, idx, want)
-                }
+                }.onFailure { AppLog.swallowed("LamaEngine", it) }
             }
             check(values.size == want.fold(1) { a, b -> a * b }) {
                 "packed size mismatch"
@@ -263,7 +263,7 @@ class ReflectiveLiteRtEngine(private val modelFile: File) :
         runCatching {
             interpreterClass.getMethod("allocateTensors")
                 .invoke(interpreter)
-        }
+        }.onFailure { AppLog.swallowed("LamaEngine", it) }
         val outInfo = tensorInfo(interpreterClass, interpreter,
             false, 0)
         val outShape = outInfo.shape

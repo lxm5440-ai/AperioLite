@@ -1,5 +1,9 @@
 package com.xlm.aperiolite.tools
 
+import com.xlm.aperiolite.core.AppExecutors
+
+import com.xlm.aperiolite.core.AppLog
+
 import android.Manifest
 import android.accessibilityservice.AccessibilityService
 import android.content.Context
@@ -24,6 +28,17 @@ import java.io.File
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
+
+// 常量正则只编译一次：原先每次调用都重新编译，费电费时；表达式原文未动。
+private val cachedRegexAp1DeviceTools1 by lazy { Regex("「(.+?)」") }
+private val cachedRegexAp1DeviceTools2 by lazy { Regex("(\\d+)\\s+[,，]?\\s*(\\d+)") }
+private val cachedRegexAp1DeviceTools3 by lazy { Regex("[\\w\\-\\u4e00-\\u9fa5（）()]+\\.apk") }
+private val cachedRegexAp1DeviceTools4 by lazy { Regex("(\\d+)\\s*分钟") }
+private val cachedRegexAp1DeviceTools5 by lazy { Regex("(\\d+)\\s*秒") }
+private val cachedRegexAp1DeviceTools6 by lazy { Regex("^(-?\\d+)") }
+private val cachedRegexAp1DeviceTools7 by lazy { Regex("会话\\s*「?([^」\\s]+)?」?\\s*里执行[:：]?\\s*(.+)",
+                RegexOption.DOT_MATCHES_ALL) }
+private val cachedRegexAp1DeviceTools8 by lazy { Regex("选「?(.+?)」?$") }
 
 /**
  * AP1 设备侧补齐：精细 UI 操作 / 应用管理 / 定位 / 系统设置白名单 /
@@ -100,7 +115,7 @@ private fun uiTool() = Ap1Tool(
                     }
                 }
                 "等" in t && "出现" in t -> {
-                    val target = Regex("「(.+?)」").find(t)
+                    val target = cachedRegexAp1DeviceTools1.find(t)
                         ?.groupValues?.get(1)
                         ?: t.substringAfter("等").substringBefore("出现")
                             .trim().trim('「', '」', ' ')
@@ -124,7 +139,7 @@ private fun uiTool() = Ap1Tool(
                     }
                 }
                 "滚动找" in t -> {
-                    val target = Regex("「(.+?)」").find(t)
+                    val target = cachedRegexAp1DeviceTools1.find(t)
                         ?.groupValues?.get(1)
                         ?: t.substringAfter("滚动找").trim()
                             .trim('「', '」', ' ')
@@ -174,9 +189,9 @@ private fun uiTool() = Ap1Tool(
                         "按$label 失败：需要根/Shizuku/无障碍任一通道")
                 }
                 "长按" in t -> {
-                    val target = Regex("「(.+?)」").find(t)
+                    val target = cachedRegexAp1DeviceTools1.find(t)
                         ?.groupValues?.get(1)
-                    val coords = Regex("(\\d+)\\s+[,，]?\\s*(\\d+)")
+                    val coords = cachedRegexAp1DeviceTools2
                         .find(t)
                     when {
                         target != null && svc != null -> {
@@ -203,9 +218,9 @@ private fun uiTool() = Ap1Tool(
                     }
                 }
                 "双击" in t || "点坐标" in t -> {
-                    val coords = Regex("(\\d+)\\s+[,，]?\\s*(\\d+)")
+                    val coords = cachedRegexAp1DeviceTools2
                         .find(t)
-                    val target = Regex("「(.+?)」").find(t)
+                    val target = cachedRegexAp1DeviceTools1.find(t)
                         ?.groupValues?.get(1)
                     val point = when {
                         coords != null -> coords.groupValues[1].toFloat() to
@@ -287,7 +302,7 @@ private fun appManagerTool() = Ap1Tool(
         "安装" in t -> {
             val path = ap1PathInText(t)
             val file = path?.let { ap1StorageFile(it) }
-                ?: Regex("[\\w\\-\\u4e00-\\u9fa5（）()]+\\.apk")
+                ?: cachedRegexAp1DeviceTools3
                     .find(t)?.value?.let { ap1FindByName(ctx, it) }
             when {
                 file == null || !file.isFile -> ToolResult(false,
@@ -302,7 +317,7 @@ private fun appManagerTool() = Ap1Tool(
                             Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
                             Uri.parse("package:" + ctx.packageName))
                             .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
-                    }
+                    }.onFailure { AppLog.swallowed("Ap1DeviceTools", it) }
                     ToolResult(false,
                         "还没允许 Aperio 安装应用，已打开系统授权页，" +
                             "允许后再说一次安装")
@@ -411,7 +426,7 @@ private fun locationTool() = Ap1Tool(
                 Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
                 Uri.parse("package:" + ctx.packageName))
                 .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
-        }
+        }.onFailure { AppLog.swallowed("Ap1DeviceTools", it) }
         ToolResult(false,
             "还没给 Aperio 定位权限，已打开应用设置页，" +
                 "在权限里打开位置后再问")
@@ -441,7 +456,7 @@ private fun locationTool() = Ap1Tool(
                         ctx.mainExecutor) { loc ->
                             got = loc; latch.countDown()
                         }
-                }
+                }.onFailure { AppLog.swallowed("Ap1DeviceTools", it) }
                 latch.await(10, TimeUnit.SECONDS)
                 if (got != null) best = got
             }
@@ -478,7 +493,7 @@ private fun systemSettingTool() = Ap1Tool(
                 Settings.ACTION_MANAGE_WRITE_SETTINGS,
                 Uri.parse("package:" + ctx.packageName))
                 .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
-        }
+        }.onFailure { AppLog.swallowed("Ap1DeviceTools", it) }
         return ToolResult(false,
             "还没允许 Aperio 修改系统设置，已打开授权页，允许后再说一次")
     }
@@ -488,9 +503,9 @@ private fun systemSettingTool() = Ap1Tool(
                 Settings.System.getInt(cr,
                     Settings.System.SCREEN_OFF_TIMEOUT)
             }.getOrDefault(-1)
-            val minutes = Regex("(\\d+)\\s*分钟").find(t)
+            val minutes = cachedRegexAp1DeviceTools4.find(t)
                 ?.groupValues?.get(1)?.toIntOrNull()
-            val seconds = Regex("(\\d+)\\s*秒").find(t)
+            val seconds = cachedRegexAp1DeviceTools5.find(t)
                 ?.groupValues?.get(1)?.toIntOrNull()
             when {
                 minutes == null && seconds == null -> ToolResult(true,
@@ -630,7 +645,8 @@ private object TerminalSessions {
     class Session(val proc: Process) {
         val out = StringBuilder()
         @Volatile var lastUse = System.currentTimeMillis()
-        val reader: Thread = Thread {
+        val reader: Thread = AppExecutors.newDaemonThread(
+            "ap1-term-session") {
             runCatching {
                 proc.inputStream.bufferedReader().use { r ->
                     val buf = CharArray(2048)
@@ -644,8 +660,8 @@ private object TerminalSessions {
                         }
                     }
                 }
-            }
-        }.apply { isDaemon = true; name = "ap1-term-session"; start() }
+            }.onFailure { AppLog.swallowed("Ap1DeviceTools", it) }
+        }.apply { start() }
     }
 
     val sessions = ConcurrentHashMap<String, Session>()
@@ -658,7 +674,7 @@ private object TerminalSessions {
         sessions.entries.removeAll { (_, sess) ->
             val idle = now - sess.lastUse > IDLE_MS
             if (idle || !sess.proc.isAlive) {
-                runCatching { sess.proc.destroyForcibly() }
+                runCatching { sess.proc.destroyForcibly() }.onFailure { AppLog.swallowed("Ap1DeviceTools", it) }
                 reaped++
                 true
             } else false
@@ -726,7 +742,7 @@ private object TerminalSessions {
             val idx = snap.indexOf(marker)
             if (idx >= 0) {
                 val tail = snap.substring(idx + marker.length)
-                val code = Regex("^(-?\\d+)").find(tail)
+                val code = cachedRegexAp1DeviceTools6.find(tail)
                     ?.groupValues?.get(1)?.toIntOrNull()
                 if (code != null) {
                     synchronized(s.out) { s.out.setLength(0) }
@@ -775,15 +791,14 @@ private fun terminalSessionTool() = Ap1Tool(
                 runCatching {
                     s.proc.outputStream.write("exit\n".toByteArray())
                     s.proc.outputStream.flush()
-                }
+                }.onFailure { AppLog.swallowed("Ap1DeviceTools", it) }
                 Thread.sleep(300)
                 if (s.proc.isAlive) s.proc.destroyForcibly()
                 ToolResult(true, "终端会话「$name」已关")
             }
         }
         "执行" in t -> {
-            val m = Regex("会话\\s*「?([^」\\s]+)?」?\\s*里执行[:：]?\\s*(.+)",
-                RegexOption.DOT_MATCHES_ALL).find(t)
+            val m = cachedRegexAp1DeviceTools7.find(t)
             val name = m?.groupValues?.get(1)?.ifBlank { "默认" }
                 ?: "默认"
             val cmd = m?.groupValues?.get(2)?.trim().orEmpty()
@@ -814,7 +829,7 @@ private fun terminalSessionTool() = Ap1Tool(
                         }.isSuccess
                         if (!ok) {
                             TerminalSessions.sessions.remove(name)
-                            runCatching { s.proc.destroyForcibly() }
+                            runCatching { s.proc.destroyForcibly() }.onFailure { AppLog.swallowed("Ap1DeviceTools", it) }
                             ToolResult(false,
                                 "命令没送进会话，会话可能已死，" +
                                     "已回收，重新开会话再试")
@@ -978,7 +993,7 @@ private class BrowserExtraTool(
             }
             "select" -> {
                 if (value.isBlank()) {
-                    val m = Regex("选「?(.+?)」?$").find(targetText)
+                    val m = cachedRegexAp1DeviceTools8.find(targetText)
                     value = m?.groupValues?.get(1)?.trim().orEmpty()
                     target = ""
                 }
@@ -986,7 +1001,7 @@ private class BrowserExtraTool(
                     "没说清选哪个选项，未选择")
             }
             "wait" -> {
-                target = Regex("「(.+?)」").find(targetText)
+                target = cachedRegexAp1DeviceTools1.find(targetText)
                     ?.groupValues?.get(1)
                     ?: targetText.substringAfter("等网页")
                         .substringBefore("出现").trim()
@@ -995,7 +1010,7 @@ private class BrowserExtraTool(
                     "没说清等什么出现，未等待")
             }
             "hover" -> {
-                target = Regex("「(.+?)」").find(targetText)
+                target = cachedRegexAp1DeviceTools1.find(targetText)
                     ?.groupValues?.get(1)
                     ?: targetText.substringAfter("悬停").trim()
                         .trim('「', '」', ' ')

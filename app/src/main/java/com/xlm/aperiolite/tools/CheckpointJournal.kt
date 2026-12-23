@@ -1,6 +1,9 @@
 package com.xlm.aperiolite.tools
 
+import com.xlm.aperiolite.core.AppLog
+
 import android.content.Context
+import com.xlm.aperiolite.core.AtomicFileStore
 import com.xlm.aperiolite.data.LogRedact
 import org.json.JSONArray
 import org.json.JSONObject
@@ -8,6 +11,13 @@ import java.io.File
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
+
+// 常量正则只编译一次：原先每次调用都重新编译，费电费时；表达式原文未动。
+private val cachedRegexCheckpointJournal1 by lazy { Regex("(?:/storage/emulated/0|/sdcard)" +
+            "(/[^\\s\"'，。；、<>]+)") }
+private val cachedRegexCheckpointJournal2 by lazy { Regex("(?:Download|Documents|DCIM|Pictures|Movies|" +
+            "Music)/[^\\s\"'，。；、<>]+") }
+private val cachedRegexCheckpointJournal3 by lazy { Regex("\\d{6,}") }
 
 /**
  * 检查点撤销整轮（借鉴编码代理的 checkpoint 设计，只借
@@ -110,11 +120,9 @@ object CheckpointJournal {
      */
     fun candidatePaths(nameEn: String, arg: String): List<String> {
         val out = LinkedHashSet<String>()
-        Regex("(?:/storage/emulated/0|/sdcard)" +
-            "(/[^\\s\"'，。；、<>]+)").findAll(arg)
+        cachedRegexCheckpointJournal1.findAll(arg)
             .forEach { out += it.value }
-        Regex("(?:Download|Documents|DCIM|Pictures|Movies|" +
-            "Music)/[^\\s\"'，。；、<>]+").findAll(arg)
+        cachedRegexCheckpointJournal2.findAll(arg)
             .forEach { out += it.value.trimEnd('.', '。') }
         if (nameEn == "workspace_edit") {
             val head = arg.lineSequence().firstOrNull()
@@ -217,13 +225,16 @@ object CheckpointJournal {
             })
         return try {
             val f = roundFile(ctx, round.roundId)
-            val tmp = File(dir(ctx),
-                f.name + ".tmp-" + System.nanoTime())
-            tmp.writeText(o.toString(), Charsets.UTF_8)
-            if (!tmp.renameTo(f)) {
-                f.writeText(o.toString(), Charsets.UTF_8)
-                tmp.delete()
-            }
+            // 临时文件改名顶替，改名覆盖不了退回直写
+            // （实现见 AtomicFileStore）
+            val ok = AtomicFileStore.writeText(f, o.toString(),
+                AtomicFileStore.Options(
+                    rethrow = true,
+                    replaceMode = AtomicFileStore
+                        .ReplaceMode.RENAME_ONLY,
+                    fallback = AtomicFileStore
+                        .Fallback.DIRECT_WRITE))
+            if (!ok) return false
             pruneRounds(ctx)
             true
         } catch (_: Exception) { false }
@@ -359,7 +370,7 @@ object CheckpointJournal {
             round.entries.firstOrNull { it.seq == seq }
                 ?.status = if (ok) "ok" else "failed"
             saveRound(ctx, round)
-        } catch (_: Throwable) { }
+        } catch (e: Throwable) { AppLog.swallowed("CheckpointJournal", e) }
     }
 
     private fun resolveCandidate(ctx: Context,
@@ -512,7 +523,7 @@ internal fun checkpointUndoTool() = Ap1Tool(
                     CheckpointJournal.describeRound(it)
                 } + "\n说「撤销整轮」撤销最近一轮未撤销的")
         else -> {
-            val idInText = Regex("\\d{6,}").find(t)?.value
+            val idInText = cachedRegexCheckpointJournal3.find(t)?.value
                 ?.toLongOrNull()
             val target = if (idInText != null)
                 rounds.firstOrNull { it.roundId == idInText }

@@ -1,5 +1,7 @@
 package com.xlm.aperiolite.tools
 
+import com.xlm.aperiolite.core.AppLog
+
 import android.content.Context
 import android.os.Environment
 import com.xlm.aperiolite.core.AppExecutors
@@ -31,6 +33,30 @@ import java.util.Date
 import java.util.Locale
 import java.util.concurrent.Callable
 import java.util.concurrent.TimeUnit
+
+// 常量正则只编译一次：原先每次调用都重新编译，费电费时；表达式原文未动。
+private val cachedRegexAp1PackTools1 by lazy { Regex("(?:/storage/emulated/0|/sdcard)?/[\\w\\-./\\u4e00-\\u9fa5（）()]+|" +
+        "(?:Download|Documents|DCIM|Pictures|Movies|Music)/" +
+        "[\\w\\-./\\u4e00-\\u9fa5（）()]+") }
+private val cachedRegexAp1PackTools2 by lazy { Regex("[\\w\\-\\u4e00-\\u9fa5]+\\.md") }
+private val cachedRegexAp1PackTools3 by lazy { Regex("(\\d+)\\s*轮") }
+private val cachedRegexAp1PackTools4 by lazy { Regex("「(.+?)」.*(?:改名为|改为|改成)「?(.+?)」?$") }
+private val cachedRegexAp1PackTools5 by lazy { Regex("\\d{4}-\\d{6}-\\d{3}") }
+private val cachedRegexAp1PackTools6 by lazy { Regex("[\\w\\-\\u4e00-\\u9fa5（）()]+\\.[a-zA-Z][a-zA-Z0-9]{0,4}") }
+private val cachedRegexAp1PackTools7 by lazy { Regex("https?://[^\\s，。]+") }
+private val cachedRegexAp1PackTools8 by lazy { Regex("(?:token|令牌|密钥)[:：\\s]+(\\S+)") }
+private val cachedRegexAp1PackTools9 by lazy { Regex("\\{.*\\}",
+                        RegexOption.DOT_MATCHES_ALL) }
+private val cachedRegexAp1PackTools10 by lazy { Regex("\\{.*\\}",
+                    RegexOption.DOT_MATCHES_ALL) }
+private val cachedRegexAp1PackTools11 by lazy { Regex("([A-Za-z][A-Za-z0-9-]{1,40})[:：]\\s*([^\\s，。{]+)") }
+private val cachedRegexAp1PackTools12 by lazy { Regex("\\s+") }
+private val cachedRegexAp1PackTools13 by lazy { Regex("<[^>]+>") }
+private val cachedRegexAp1PackTools14 by lazy { Regex(
+                            "result__a\"[^>]*href=\"([^\"]+)\"[^>]*>(.*?)</a>" +
+                                "(?:.*?result__snippet\"[^>]*>(.*?)</a>)?",
+                            RegexOption.DOT_MATCHES_ALL) }
+private val cachedRegexAp1PackTools15 by lazy { Regex("10\\.\\d{4,9}/[^\\s，。]+") }
 
 /**
  * AP1 功能打包进 AP2（本地补齐批）：Skill / 世界书式知识条目 /
@@ -595,9 +621,7 @@ internal fun ap1StorageFile(rawPath: String): File? {
 }
 
 internal fun ap1PathInText(text: String): String? =
-    Regex("(?:/storage/emulated/0|/sdcard)?/[\\w\\-./\\u4e00-\\u9fa5（）()]+|" +
-        "(?:Download|Documents|DCIM|Pictures|Movies|Music)/" +
-        "[\\w\\-./\\u4e00-\\u9fa5（）()]+")
+    cachedRegexAp1PackTools1
         .find(text)?.value?.trimEnd('.', '。')
 
 internal fun ap1FindByName(ctx: Context, name: String): File? {
@@ -668,7 +692,7 @@ private fun skillTool() = Ap1Tool(
         "导入" in t -> {
             val path = ap1PathInText(t)
             val file = path?.let { ap1StorageFile(it) }
-                ?: Regex("[\\w\\-\\u4e00-\\u9fa5]+\\.md").find(t)
+                ?: cachedRegexAp1PackTools2.find(t)
                     ?.value?.let { ap1FindByName(ctx, it) }
             when {
                 file == null || !file.isFile -> ToolResult(false,
@@ -940,7 +964,7 @@ private fun contextTool() = Ap1Tool(
                 ToolResult(true, "上下文限制已取消，按模型上限带历史")
             else ToolResult(false, "保存失败")
         else -> {
-            val n = Regex("(\\d+)\\s*轮").find(t)?.groupValues?.get(1)
+            val n = cachedRegexAp1PackTools3.find(t)?.groupValues?.get(1)
                 ?.toIntOrNull()
             if (n == null || n !in 1..200) ToolResult(false,
                 "没说清带几轮，未设置。例：「上下文只带最近10轮」")
@@ -1158,7 +1182,7 @@ private fun chatManageTool() = Ap1Tool(
             }
         }
         listOf("重命名对话", "对话改名", "改名为").any { it in t } -> {
-            val m = Regex("「(.+?)」.*(?:改名为|改为|改成)「?(.+?)」?$")
+            val m = cachedRegexAp1PackTools4
                 .find(t)
             if (m == null) ToolResult(false,
                 "没说清改法。例：「把对话「旧名」改名为「新名」」")
@@ -1419,7 +1443,7 @@ private fun changeReviewTool() = Ap1Tool(
     Risk.CONFIRM
 ) { ctx, text ->
     val t = text.trim()
-    val id = Regex("\\d{4}-\\d{6}-\\d{3}").find(t)?.value
+    val id = cachedRegexAp1PackTools5.find(t)?.value
     when {
         "列出" in t -> ChangeReview.list(ctx)
         "撤销" in t || "恢复" in t ->
@@ -1437,7 +1461,7 @@ private fun changeReviewTool() = Ap1Tool(
         else -> {
             val path = ap1PathInText(t)
             val file = path?.let { ap1StorageFile(it) }
-                ?: Regex("[\\w\\-\\u4e00-\\u9fa5（）()]+\\.[a-zA-Z][a-zA-Z0-9]{0,4}")
+                ?: cachedRegexAp1PackTools6
                     .find(t)?.value?.let { ap1FindByName(ctx, it) }
             if (file == null || !file.exists()) ToolResult(false,
                 "没找到要快照的文件，未快照。" +
@@ -1517,7 +1541,7 @@ private object McpClient {
         val http = SharedHttp.client(connectSec = 10, readSec = 60,
             writeSec = 15, callSec = 90)
         val call = http.newCall(builder.build())
-        val unlisten = Stop.addListener { runCatching { call.cancel() } }
+        val unlisten = Stop.addListener { runCatching { call.cancel() }.onFailure { AppLog.swallowed("Ap1PackTools", it) } }
         try {
             call.execute().use { r ->
                 val newSession = r.header("Mcp-Session-Id") ?: sessionId
@@ -1547,7 +1571,7 @@ private object McpClient {
             SharedHttp.client(connectSec = 10, readSec = 15,
                 writeSec = 10, callSec = 20)
                 .newCall(builder.build()).execute().use { }
-        }
+        }.onFailure { AppLog.swallowed("Ap1PackTools", it) }
     }
 
     /**
@@ -1567,7 +1591,7 @@ private object McpClient {
             SharedHttp.client(connectSec = 5, readSec = 10,
                 writeSec = 5, callSec = 15)
                 .newCall(builder.build()).execute().use { }
-        }
+        }.onFailure { AppLog.swallowed("Ap1PackTools", it) }
     }
 
     private fun resultOf(resp: JSONObject?, what: String): JSONObject {
@@ -1657,14 +1681,14 @@ private fun mcpTool() = Ap1Tool(
                     })
             }
             "添加" in t || "新建" in t -> {
-                val url = Regex("https?://[^\\s，。]+").find(t)?.value
+                val url = cachedRegexAp1PackTools7.find(t)?.value
                 if (url == null) ToolResult(false,
                     "没找到 MCP 服务器地址，未添加。" +
                         "例：「添加MCP 我的服务 https://example.com/mcp」")
                 else {
                     val host = HostGuard.hostOf(url)
                     val isLocal = HostGuard.isPrivateOrLocalHost(host)
-                    val token = Regex("(?:token|令牌|密钥)[:：\\s]+(\\S+)")
+                    val token = cachedRegexAp1PackTools8
                         .find(t)?.groupValues?.get(1).orEmpty()
                     when {
                         url.startsWith("http://") && !isLocal ->
@@ -1735,8 +1759,7 @@ private fun mcpTool() = Ap1Tool(
                     "没说清调用哪个工具。先说「MCP工具 " +
                         server.name + "」看清单")
                 else {
-                    val argsJson = Regex("\\{.*\\}",
-                        RegexOption.DOT_MATCHES_ALL).find(after)?.value
+                    val argsJson = cachedRegexAp1PackTools9.find(after)?.value
                     val args = if (argsJson == null) JSONObject()
                         else runCatching { JSONObject(argsJson) }
                             .getOrElse {
@@ -1934,7 +1957,7 @@ private fun askModelTool() = Ap1Tool(
                     ToolResult(false, "问另一个模型失败：" + e.message)
                 } finally {
                     if (backup.isNotBlank())
-                        runCatching { store.switchProfile(backup) }
+                        runCatching { store.switchProfile(backup) }.onFailure { AppLog.swallowed("Ap1PackTools", it) }
                 }
             }
         }
@@ -1971,7 +1994,7 @@ private fun httpTool() = Ap1Tool(
                 "）")
         }
     } else {
-        val url = Regex("https?://[^\\s，。]+").find(t)?.value
+        val url = cachedRegexAp1PackTools7.find(t)?.value
         if (url == null) ToolResult(false,
             "没找到网址，未发送。例：「http请求 GET https://example.com」")
         else {
@@ -1985,18 +2008,17 @@ private fun httpTool() = Ap1Tool(
                 ToolResult(false,
                     "这个域名解析到内网地址，已拦截未发送（防借道打内网）")
             else {
-                val bodyJson = Regex("\\{.*\\}",
-                    RegexOption.DOT_MATCHES_ALL).find(t)?.value
+                val bodyJson = cachedRegexAp1PackTools10.find(t)?.value
                 val builder = Request.Builder().url(url)
                     .header("User-Agent", "Aperio/1.0")
                 // 头：key: value 形式（在网址之后、正文之前）
-                Regex("([A-Za-z][A-Za-z0-9-]{1,40})[:：]\\s*([^\\s，。{]+)")
+                cachedRegexAp1PackTools11
                     .findAll(t.substringAfter(url)).forEach { m ->
                         val k = m.groupValues[1]
                         if (k.lowercase() !in listOf("http", "https"))
                             runCatching {
                                 builder.header(k, m.groupValues[2])
-                            }
+                            }.onFailure { AppLog.swallowed("Ap1PackTools", it) }
                     }
                 when (method) {
                     "GET", "DELETE" ->
@@ -2009,7 +2031,7 @@ private fun httpTool() = Ap1Tool(
                     readSec = 30, writeSec = 15, callSec = 60)
                 val call = http.newCall(builder.build())
                 val unlisten = Stop.addListener {
-                    runCatching { call.cancel() }
+                    runCatching { call.cancel() }.onFailure { AppLog.swallowed("Ap1PackTools", it) }
                 }
                 try {
                     call.execute().use { r ->
@@ -2044,7 +2066,7 @@ private fun searchKeyCommand(ctx: Context, raw: String): ToolResult? {
         if (idx < 0) return ""
         return raw.substring(idx + marker.length)
             .trim().trim('：', ':', ' ', '是', '为')
-            .split(Regex("\\s+")).firstOrNull()
+            .split(cachedRegexAp1PackTools12).firstOrNull()
             ?.trim('。', '，', ',', '；', ';') ?: ""
     }
     fun save(label: String, value: String,
@@ -2201,14 +2223,11 @@ private fun searchSourcesTool() = Ap1Tool(
                         "DuckDuckGo返回 HTTP " + r.code + "，没搜成")
                     else {
                         fun clean(x: String) = x
-                            .replace(Regex("<[^>]+>"), "")
+                            .replace(cachedRegexAp1PackTools13, "")
                             .replace("&amp;", "&").replace("&lt;", "<")
                             .replace("&gt;", ">").replace("&quot;", "\"")
                             .replace("&#39;", "'").trim()
-                        val items = Regex(
-                            "result__a\"[^>]*href=\"([^\"]+)\"[^>]*>(.*?)</a>" +
-                                "(?:.*?result__snippet\"[^>]*>(.*?)</a>)?",
-                            RegexOption.DOT_MATCHES_ALL)
+                        val items = cachedRegexAp1PackTools14
                             .findAll(raw).take(6).map { m ->
                                 clean(m.groupValues[2]) + "\n" +
                                     clean(m.groupValues[3]).take(200) +
@@ -2237,7 +2256,7 @@ private fun crossrefTool() = Ap1Tool(
     Risk.SAFE, contentBody = true
 ) { _, text ->
     val t = text.trim()
-    val doi = Regex("10\\.\\d{4,9}/[^\\s，。]+").find(t)?.value
+    val doi = cachedRegexAp1PackTools15.find(t)?.value
     try {
         if (doi != null) {
             val req = Request.Builder()
@@ -2334,7 +2353,7 @@ private fun officeReadTool() = Ap1Tool(
 ) { ctx, text ->
     val path = ap1PathInText(text)
     val file = path?.let { ap1StorageFile(it) }
-        ?: Regex("[\\w\\-\\u4e00-\\u9fa5（）()]+\\.[a-zA-Z][a-zA-Z0-9]{0,4}")
+        ?: cachedRegexAp1PackTools6
             .find(text)?.value?.let { ap1FindByName(ctx, it) }
     when {
         file == null || !file.isFile -> ToolResult(false,

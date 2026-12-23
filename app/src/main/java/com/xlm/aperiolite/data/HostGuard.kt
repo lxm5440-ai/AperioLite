@@ -2,6 +2,13 @@ package com.xlm.aperiolite.data
 
 import java.net.URI
 
+// 常量正则只编译一次：原先每次调用都重新编译，费电费时；表达式原文未动。
+private val cachedRegexHostGuard1 by lazy { Regex("^ark\\.[a-z0-9-]+\\.volces\\.com$") }
+private val cachedRegexHostGuard2 by lazy { Regex(
+                "^(::ffff:|0:0:0:0:0:ffff:)([0-9a-f]{1,4}):([0-9a-f]{1,4})$") }
+private val cachedRegexHostGuard3 by lazy { Regex(
+                "^64:ff9b::([0-9a-f]{1,4}):([0-9a-f]{1,4})$") }
+
 /**
  * 带密钥发送的统一闸门 + 供应商 host 精确匹配。
  *
@@ -69,7 +76,7 @@ object HostGuard {
 
     /** 火山方舟：ark.<区域>.volces.com 形状精确匹配，不认子串。 */
     fun isArk(url: String): Boolean =
-        Regex("^ark\\.[a-z0-9-]+\\.volces\\.com$").matches(hostOf(url))
+        cachedRegexHostGuard1.matches(hostOf(url))
 
     /** 地址本身是不是可带密钥的 https（有 host、无 userInfo）。 */
     fun isHttpsUrl(url: String): Boolean {
@@ -113,8 +120,7 @@ object HostGuard {
             val mapped = h.substringAfterLast(':')
             if (h.startsWith("::ffff:") && mapped.contains('.'))
                 return isPrivateOrLocalHost(mapped)
-            val mappedHex = Regex(
-                "^(::ffff:|0:0:0:0:0:ffff:)([0-9a-f]{1,4}):([0-9a-f]{1,4})$")
+            val mappedHex = cachedRegexHostGuard2
                 .find(h)
             if (mappedHex != null) {
                 val hi = mappedHex.groupValues[2].toInt(16)
@@ -123,8 +129,7 @@ object HostGuard {
                     "${hi shr 8}.${hi and 0xff}.${lo shr 8}.${lo and 0xff}")
             }
             // NAT64 64:ff9b::/96 内嵌 IPv4，内嵌私网同样拦
-            val nat64 = Regex(
-                "^64:ff9b::([0-9a-f]{1,4}):([0-9a-f]{1,4})$").find(h)
+            val nat64 = cachedRegexHostGuard3.find(h)
             if (nat64 != null) {
                 val hi = nat64.groupValues[1].toInt(16)
                 val lo = nat64.groupValues[2].toInt(16)
