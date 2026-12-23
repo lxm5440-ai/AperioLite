@@ -418,6 +418,10 @@ object ResultAudience {
 
     fun forScreen(text: String): String {
         var t = com.xlm.aperiolite.tools.stripInternalHints(text)
+        // 内部过程不上屏：步骤/耗时/工具进度行只留折叠区，
+        // 给用户看的文字只报结果（2026-12-23 真机整屏过程）
+        t = com.xlm.aperiolite.tools.CodePreviewLogic
+            .stripInternalProcess(t)
         for (p in FOLLOW_UP_MARKERS) t = t.replace(p, "")
         return t.replace(Regex("\\n{3,}"), "\n\n").trim()
     }

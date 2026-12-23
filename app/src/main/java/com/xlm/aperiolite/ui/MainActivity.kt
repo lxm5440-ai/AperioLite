@@ -125,6 +125,8 @@ class MainActivity : ComponentActivity() {
         const val EXTRA_WAKE_TEXT = "wake_text"
         const val EXTRA_SHORTCUT_ID = "shortcut_id"
         const val EXTRA_EDIT_SHORTCUTS = "edit_shortcuts"
+        // 助手面板「继续在AP聊」交接的问答文本（内部令牌才认）
+        const val EXTRA_ASSIST_CONTINUE = "assist_continue"
         // 本进程已提示过的崩溃摘要：旋转/重组不重复弹，
         // 没清除的话下次冷启动还会再提示
         private var crashPromptShownFor: String? = null
@@ -135,6 +137,8 @@ class MainActivity : ComponentActivity() {
     private var sharedText by mutableStateOf<String?>(null)
     private var shortcutRunId by mutableStateOf<String?>(null)
     private var shortcutEditorTick by mutableStateOf(0)
+    // 助手面板交接过来的问答：放进聊天接着聊，不自动发送
+    private var assistContinueText by mutableStateOf<String?>(null)
     // 外部塞指令被拦的次数：界面据此明说只打开、没执行
     private var externalBlockedTick by mutableStateOf(0)
     // 直控待确认送达：通知点开/冷启动带 confirm id 进来，
@@ -214,6 +218,7 @@ class MainActivity : ComponentActivity() {
             intent.hasExtra(EXTRA_WAKE_TEXT) ||
             intent.hasExtra(EXTRA_SHORTCUT_ID) ||
             intent.getBooleanExtra(EXTRA_EDIT_SHORTCUTS, false) ||
+            intent.hasExtra(EXTRA_ASSIST_CONTINUE) ||
             intent.getBooleanExtra(
                 FloatingDotService.EXTRA_REOPEN_DOT, false)
         if (!asked) {
@@ -224,6 +229,7 @@ class MainActivity : ComponentActivity() {
             listOf(EXTRA_WAKE_LISTEN, EXTRA_WAKE_TEXT,
                 com.xlm.aperiolite.core.ApCommand.EXTRA_CONFIRM_ID,
                 EXTRA_SHORTCUT_ID, EXTRA_EDIT_SHORTCUTS,
+                EXTRA_ASSIST_CONTINUE,
                 FloatingDotService.EXTRA_REOPEN_DOT,
                 InternalIntent.EXTRA_TOKEN)
                 .forEach { intent.removeExtra(it) }
@@ -251,6 +257,11 @@ class MainActivity : ComponentActivity() {
         }
         if (intent.getBooleanExtra(EXTRA_EDIT_SHORTCUTS, false)) {
             intent.removeExtra(EXTRA_EDIT_SHORTCUTS); shortcutEditorTick++
+        }
+        intent.getStringExtra(EXTRA_ASSIST_CONTINUE)?.let {
+            intent.removeExtra(EXTRA_ASSIST_CONTINUE)
+            assistContinueText = it.take(12000)
+            dismissSwipeLock()
         }
         reopenFloatingDotIfAsked(intent)
     }
@@ -6667,6 +6678,24 @@ class MainActivity : ComponentActivity() {
                 if (busy || pending != null) notice = "正忙着，这句先放输入框，没发"
                 else voiceAutoSendText = t
             }
+            // 助手面板「继续在AP聊」：问答放进聊天记录接着聊，
+            // 不自动发送；正忙时先放输入框明说，不插队改历史
+            LaunchedEffect(assistContinueText) {
+                val t = assistContinueText?.trim().orEmpty()
+                if (t.isEmpty()) return@LaunchedEffect
+                assistContinueText = null
+                zone = "chat"; showSettings = false; showSidebar = false
+                if (busy || pending != null) {
+                    input = t
+                    notice = "正忙着，助手面板的问答先放输入框，" +
+                        "忙完发送就能接着聊"
+                } else {
+                    msgs = msgs + Msg("user", t,
+                        System.currentTimeMillis())
+                    store.saveHistory(msgs)
+                    notice = "已把助手面板的问答放进聊天，接着问就行"
+                }
+            }
             // 桌面小组件快捷：等插件注册完再跑，脚本快捷才找得到工具
             LaunchedEffect(shortcutRunId) {
                 val id = shortcutRunId ?: return@LaunchedEffect
@@ -8409,7 +8438,7 @@ class MainActivity : ComponentActivity() {
                                 Text("横条设置", color = Accent, fontSize = 14.sp,
                                     maxLines = 1, softWrap = false,
                                     modifier = Modifier.clickable {
-                                        // 设为默认助手后，长按底部横条直接圈选翻译
+                                        // 设为默认助手后，长按底部横条进问当前屏幕面板（含圈搜翻译）
                                         val done = runCatching {
                                             if (android.os.Build.VERSION.SDK_INT >= 29) {
                                                 val rm = getSystemService(
@@ -8419,7 +8448,7 @@ class MainActivity : ComponentActivity() {
                                                         android.app.role.RoleManager
                                                             .ROLE_ASSISTANT)) {
                                                     notice =
-                                                        "已是默认助手，长按底部横条就能圈选"
+                                                        "已是默认助手，长按底部横条就能问当前屏幕（面板里也能圈搜翻译）"
                                                     true
                                                 } else if (rm != null &&
                                                     rm.isRoleAvailable(
@@ -17102,6 +17131,7 @@ class MainActivity : ComponentActivity() {
                             }
                         }
                     }
+                    GoalModeBar(store.appContext()) // 目标模式状态条（无目标不显示）
                 }
                 // 主界面：台面卡与上下文/多选/提示
                 val mainStage: @Composable ColumnScope.() -> Unit = {

@@ -155,14 +155,27 @@ object FollowUpReply {
         val prevReply = lastAssistant?.text.orEmpty()
         val atMs = listOf(found.atMs,
             lastAssistant?.atMs ?: 0L).max()
+        // 工具名/卡点/权限在任务后各轮回复里找，不只看
+        // 最后一条：追问轮的回复常只有一句卡点，过程记录
+        // （工具英文名）在第一轮失败回复上，只看最后一条
+        // 就丢工具名、追问承接断链
+        val assistants = after.filter {
+            it.role == "assistant" && it.text.isNotBlank() }
+        val toolName = assistants.asReversed()
+            .firstNotNullOfOrNull {
+                extractToolName(it.text, it.trace) }
+        val stuck = extractStuckReason(prevReply)
+            ?: assistants.asReversed().firstNotNullOfOrNull {
+                extractStuckReason(it.text) }
+        val perm = extractMissingPermission(prevReply)
+            ?: assistants.asReversed().firstNotNullOfOrNull {
+                extractMissingPermission(it.text) }
         return PrevTask(
             taskText = found.text.trim(),
             prevReply = prevReply,
-            stuckReason = extractStuckReason(prevReply),
-            toolName = extractToolName(prevReply,
-                lastAssistant?.trace.orEmpty()),
-            missingPermission =
-                extractMissingPermission(prevReply),
+            stuckReason = stuck,
+            toolName = toolName,
+            missingPermission = perm,
             atMs = atMs,
             attempts = attempts)
     }

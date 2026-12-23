@@ -1623,6 +1623,35 @@ class Store(ctx: Context) {
         get() = bool("auto_read", true)
         set(v) { sp.edit().putBoolean("auto_read", v).apply() }
 
+    /**
+     * 系统助手面板（问当前屏幕）设置：模型默认跟随聊天当前
+     * 配置（assistProfileId 空），可单独指定一份配置 id；
+     * 思考默认快速（低思考，面板问答要快）；朗读默认开，
+     * 面板里可关。判定/人话在 core/AssistScreen，面板层
+     * 读写这里，不另开 prefs 文件。
+     */
+    var assistProfileId: String
+        get() = str("assist_profile_id", "")
+        set(v) {
+            sp.edit().putString("assist_profile_id",
+                v.trim().take(80)).apply()
+        }
+    var assistThinking: String
+        get() = str("assist_thinking", ThinkingLevel.FAST).let {
+            if (ThinkingLevel.all.any { t -> t.first == it }) it
+            else ThinkingLevel.FAST
+        }
+        set(v) {
+            sp.edit().putString("assist_thinking",
+                if (ThinkingLevel.all.any { it.first == v }) v
+                else ThinkingLevel.FAST).apply()
+        }
+    var assistReadAloud: Boolean
+        get() = bool("assist_read_aloud", true)
+        set(v) {
+            sp.edit().putBoolean("assist_read_aloud", v).apply()
+        }
+
     /** 播报声音：语速默认 1.15（比系统默认快一截，
      *  用户反馈说话慢）；音调/音量默认 1.0；声音名空=
      *  系统中文默认声。键名与朗读设置工具共用，

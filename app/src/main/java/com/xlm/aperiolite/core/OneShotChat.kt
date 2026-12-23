@@ -1,12 +1,17 @@
 package com.xlm.aperiolite.core
 
 import com.xlm.aperiolite.data.HostGuard
+import com.xlm.aperiolite.data.ModelCapabilities
 import com.xlm.aperiolite.data.ModelRole
 import com.xlm.aperiolite.data.QualifierScope
 import com.xlm.aperiolite.data.ModelRoles
 import com.xlm.aperiolite.data.RestoreGate
+import com.xlm.aperiolite.data.RoleCandidate
 import com.xlm.aperiolite.data.Store
+import com.xlm.aperiolite.data.ThinkingSupport
 import com.xlm.aperiolite.data.chatCompletionsUrl
+import java.util.concurrent.CopyOnWriteArrayList
+import java.util.concurrent.atomic.AtomicReference
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
@@ -15,6 +20,40 @@ import org.json.JSONObject
 
 /** 一次性模型调用失败：message 是给人看的中文，可直接显示。 */
 class OneShotException(message: String) : Exception(message)
+
+/**
+ * 独立入口（助手面板这类不属于聊天任务的调用）自己的停止
+ * 信号：面板点停止立刻取消在飞请求，不借主聊天的 Stop
+ * 代次（主聊天按过停止不该把面板也堵死）。一次提问一个
+ * 信号，取消后不可复用，下一问新建。
+ */
+class OneShotCancel {
+    @Volatile var cancelled = false
+        private set
+    private val listeners = CopyOnWriteArrayList<() -> Unit>()
+
+    fun cancel() {
+        if (cancelled) return
+        cancelled = true
+        listeners.forEach { runCatching { it() } }
+    }
+
+    /** 注册取消回调；已取消则立刻回调一次。返回注销函数。 */
+    fun addListener(block: () -> Unit): () -> Unit {
+        if (cancelled) {
+            runCatching { block() }
+            return {}
+        }
+        listeners += block
+        // 注册与取消并发时别漏掉：加完再查一次
+        if (cancelled) runCatching { block() }
+        return { listeners -= block }
+    }
+}
+
+/** 接口 HTTP 失败（内部用）：detail 只做关键词判定，不直出。 */
+private class OneShotHttpFail(val code: Int, val detail: String) :
+    Exception("http " + code)
 
 /**
  * 翻译入口（翻译文本工具/圈选翻译）共用的失败文案：统一
@@ -84,9 +123,23 @@ object OneShotChat {
         temperature: Double? = null,
         // 整请求上限：只有 read 超时时慢滴响应能无限挂
         // （每来一字节就重置读计时）；翻译短、总结长
-        callTimeoutSec: Long = 180
+        callTimeoutSec: Long = 180,
+        // 追问历史（角色 to 正文，只认 user/assistant）：
+        // 助手面板多轮问答用，默认空保持旧单轮行为
+        history: List<Pair<String, String>> = emptyList(),
+        // 单独指定用哪份配置（助手面板单独设模型）：非空时
+        // 优先于 role/当前配置，配置不存在/不能聊天明说
+        // 未发送，不悄悄换别的模型花额度
+        profileId: String? = null,
+        // 思考档（ThinkingLevel 值）：非空才传原生思考参数，
+        // 接口明确拒绝思考参数时去掉参数重试一次
+        thinkingLevel: String? = null,
+        // 独立入口自己的停止信号（助手面板点停止真取消请求）
+        cancelSignal: OneShotCancel? = null
     ): String {
         if (token != null && Stop.isStopped(token))
+            throw OneShotException("已停止")
+        if (cancelSignal?.cancelled == true)
             throw OneShotException("已停止")
         if (RestoreGate.isRestoring)
             throw OneShotException(RestoreGate.BLOCKED_TEXT)
@@ -105,18 +158,43 @@ object OneShotChat {
                 ?.takeIf { it.isNotBlank() }
                 ?: (role.label + "模型还没配好，未发送"))
         }
+        // 单独指定的配置（助手面板）：不存在/不能当聊天模型
+        // 明说未发送，让用户在面板里重选，不静默退回别的
+        val explicitProfile = profileId?.trim()
+            ?.takeIf { it.isNotEmpty() }?.let { id ->
+                val hit = store.profiles()
+                    .firstOrNull { it.id == id }
+                    ?: throw OneShotException(
+                        "单独设的模型配置已不存在，在面板里重选" +
+                            "或改回跟随聊天，未发送")
+                val why = ModelRoles.ineligibleReason(
+                    ModelRole.SUMMARY,
+                    RoleCandidate(hit.id, hit.name, hit.baseUrl,
+                        hit.model, store.profileHasKey(hit.id),
+                        hit.caps.chat, hit.caps.tools,
+                        hit.caps.vision))
+                if (why.isNotEmpty()) throw OneShotException(
+                    "单独设的模型现在不能用：" + why +
+                        "，在面板里换一个或改回跟随聊天，未发送")
+                hit
+            }
+        val useProfile = explicitProfile ?: roleProfile
         // 本地模型：没绑角色/自动选回当前配置时保持旧拦截；
-        // 明确绑定了云端配置干这活就走绑定的，不被本地开关挡
-        val boundCloud = resolution?.source == ModelRoles.Source.BOUND
+        // 明确绑定/单独指定了云端配置干这活就走指定的，
+        // 不被本地开关挡
+        val boundCloud = explicitProfile != null ||
+            resolution?.source == ModelRoles.Source.BOUND
         if (store.useLocalModel && !boundCloud &&
-            (roleProfile == null ||
-                roleProfile.id == store.currentProfile().id)
+            (useProfile == null ||
+                useProfile.id == store.currentProfile().id)
         ) throw OneShotException(
             "本地模型不能并发分段分析，换云端模型再试，或逐段分析")
-        val base = roleProfile?.baseUrl ?: store.baseUrl
-        val key = if (roleProfile != null)
-            store.profileApiKey(roleProfile.id) else store.apiKey
-        val model = resolution?.effectiveModel
+        val base = useProfile?.baseUrl ?: store.baseUrl
+        val key = if (useProfile != null)
+            store.profileApiKey(useProfile.id) else store.apiKey
+        val model = if (explicitProfile != null)
+            explicitProfile.model
+        else resolution?.effectiveModel
             ?.takeIf { it.isNotBlank() } ?: store.model
         if (key.isBlank()) throw OneShotException(
             if (role != null) role.label +
@@ -127,6 +205,18 @@ object OneShotChat {
         if (!HostGuard.requireHttpsForKey(base, key))
             throw OneShotException(HostGuard.KEY_NOT_SENT_TEXT)
 
+        // 思考档：调用方给了才传（助手面板默认快速=低思考）；
+        // 原生参数按模型族给，不支持的模型族只拼提示差异句。
+        // 学过「这家不认思考参数」的配置直接不传，不白挨拒绝
+        val thinkingBody = JSONObject()
+        val thinkingHint = if (thinkingLevel.isNullOrBlank()) ""
+        else ThinkingSupport.apply(thinkingBody, base, model,
+            thinkingLevel,
+            learnedOff = if (useProfile != null)
+                useProfile.caps.thinking == ModelCapabilities.NO
+            else store.thinkingLearnedOff())
+        val thinkingKeys = thinkingBody.keys().asSequence().toList()
+
         // 限定词注入：总结/子代理/第二意见等办事路带上；
         // 翻译路只输出译文，注入会污染译文，明确不带
         val effSystem = if (role == ModelRole.TRANSLATE) system
@@ -134,23 +224,101 @@ object OneShotChat {
             runCatching {
                 store.qualifierHint(QualifierScope.WORK, prompt)
             }.getOrDefault(""),
-            system
+            system,
+            thinkingHint
         ).filter { it.isNotBlank() }.joinToString(" ")
+        val messages = JSONArray()
+            .put(JSONObject().put("role", "system")
+                .put("content", effSystem))
+        // 追问历史夹在系统提示和本轮之间，角色不对的丢掉
+        for ((r, t) in history) {
+            if ((r == "user" || r == "assistant") &&
+                t.isNotBlank())
+                messages.put(JSONObject().put("role", r)
+                    .put("content", t.take(6000)))
+        }
+        messages.put(JSONObject().put("role", "user")
+            .put("content", prompt))
         val body = JSONObject()
             .put("model", model)
             .put("stream", false)
-            .put("messages", JSONArray()
-                .put(JSONObject().put("role", "system")
-                    .put("content", effSystem))
-                .put(JSONObject().put("role", "user")
-                    .put("content", prompt)))
+            .put("messages", messages)
         if (maxTokens > 0) body.put("max_tokens", maxTokens)
         if (temperature != null) body.put("temperature", temperature)
+        for (k in thinkingKeys) body.put(k, thinkingBody.opt(k))
 
         val nativeGemini = GeminiNative.isNative(base, key, model)
         val nativeAnthropic = !nativeGemini &&
             AnthropicNative.isNative(base, key, model)
-        val req = if (nativeGemini) GeminiNative.request(base, key, body)
+        val http = SharedHttp.client(connectSec = 15, readSec = 120,
+            writeSec = 30,
+            callSec = callTimeoutSec.coerceIn(10, 600))
+        // 当前在飞请求：停止监听靠它取消，重试时换新请求
+        val liveCall = AtomicReference<okhttp3.Call?>(null)
+        // 点停止立刻取消在飞请求，不等读超时；独立入口（token
+        // 为 null）不挂主任务监听，主任务的停止不连累它，
+        // 面板自己的停止走 cancelSignal
+        val unlisten = if (token != null)
+            Stop.addListener {
+                runCatching { liveCall.get()?.cancel() }
+            }
+        else ({})
+        val unlistenCancel = cancelSignal?.addListener {
+            runCatching { liveCall.get()?.cancel() }
+        } ?: ({})
+        try {
+            var attemptBody = body
+            var thinkingRetried = false
+            while (true) {
+                try {
+                    return executeOnce(attemptBody, base, key,
+                        nativeGemini, nativeAnthropic, http,
+                        liveCall, token, cancelSignal).trim()
+                } catch (e: OneShotHttpFail) {
+                    // 接口明确说思考参数不支持：去掉参数重试
+                    // 一次（只重试这一种，不盲重试花额度）
+                    if (!thinkingRetried &&
+                        thinkingKeys.isNotEmpty() &&
+                        ThinkingSupport
+                            .looksLikeThinkingUnsupported(
+                                e.code, e.detail)) {
+                        thinkingRetried = true
+                        attemptBody = JSONObject(body.toString())
+                            .also { b ->
+                                thinkingKeys.forEach { b.remove(it) }
+                            }
+                        continue
+                    }
+                    throw OneShotException(
+                        ErrorText.http(e.code, "模型接口"))
+                }
+            }
+        } catch (e: OneShotException) {
+            throw e
+        } catch (e: Exception) {
+            if ((token != null && Stop.isStopped(token)) ||
+                cancelSignal?.cancelled == true ||
+                liveCall.get()?.isCanceled() == true)
+                throw OneShotException("已停止")
+            throw OneShotException(
+                ErrorText.of(e, "连不上模型接口，检查网络或接口地址"))
+        } finally {
+            unlisten()
+            unlistenCancel()
+        }
+    }
+
+    /** 真发一次请求并解析正文；HTTP 失败抛 [OneShotHttpFail]
+     *  给上层判定要不要去掉思考参数重试，其余失败直接人话。 */
+    private fun executeOnce(
+        body: JSONObject, base: String, key: String,
+        nativeGemini: Boolean, nativeAnthropic: Boolean,
+        http: okhttp3.OkHttpClient,
+        liveCall: AtomicReference<okhttp3.Call?>,
+        token: Long?, cancelSignal: OneShotCancel?
+    ): String {
+        val req = if (nativeGemini)
+            GeminiNative.request(base, key, body)
         else if (nativeAnthropic)
             AnthropicNative.request(base, key, body)
         else Request.Builder()
@@ -159,22 +327,20 @@ object OneShotChat {
             .post(body.toString()
                 .toRequestBody("application/json".toMediaType()))
             .build()
-
-        val http = SharedHttp.client(connectSec = 15, readSec = 120,
-            writeSec = 30,
-            callSec = callTimeoutSec.coerceIn(10, 600))
         val call = http.newCall(req)
-        // 点停止立刻取消在飞请求，不等读超时；独立入口（token
-        // 为 null）不挂监听，主任务的停止不连累它
-        val unlisten = if (token != null)
-            Stop.addListener { runCatching { call.cancel() } }
-        else ({})
+        liveCall.set(call)
+        if (cancelSignal?.cancelled == true ||
+            (token != null && Stop.isStopped(token)))
+            runCatching { call.cancel() }
         try {
             val text = call.execute().use { r ->
                 if (!r.isSuccessful) {
-                    runCatching { SharedHttp.limitedTruncate(r, 8192) }
-                    throw OneShotException(
-                        ErrorText.http(r.code, "模型接口"))
+                    // 错误正文只 peek 一小段做关键词判定，
+                    // 不直出给用户（可能带地址/密钥片段）
+                    val detail = runCatching {
+                        SharedHttp.limitedTruncate(r, 8192)
+                    }.getOrDefault("")
+                    throw OneShotHttpFail(r.code, detail)
                 }
                 val raw = SharedHttp.limitedTruncate(r, 2 * 1024 * 1024)
                 if (nativeGemini || nativeAnthropic) {
@@ -211,19 +377,21 @@ object OneShotChat {
                     }
                 }
             }
-            if (token != null && Stop.isStopped(token))
+            if ((token != null && Stop.isStopped(token)) ||
+                cancelSignal?.cancelled == true)
                 throw OneShotException("已停止")
-            return text.trim()
+            return text
+        } catch (e: OneShotHttpFail) {
+            throw e
         } catch (e: OneShotException) {
             throw e
         } catch (e: Exception) {
             if ((token != null && Stop.isStopped(token)) ||
+                cancelSignal?.cancelled == true ||
                 call.isCanceled())
                 throw OneShotException("已停止")
             throw OneShotException(
                 ErrorText.of(e, "连不上模型接口，检查网络或接口地址"))
-        } finally {
-            unlisten()
         }
     }
 }

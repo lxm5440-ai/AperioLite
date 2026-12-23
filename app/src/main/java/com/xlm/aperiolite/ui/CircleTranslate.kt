@@ -80,7 +80,7 @@ import kotlin.math.min
 import java.net.URLEncoder
 
 /**
- * 圈选翻译：长按底部横条（把 Aperio 设为默认助手后）或悬浮球小窗触发。
+ * 圈选翻译：助手面板（长按底部横条唤起）里的入口，或悬浮球小窗触发。
  * 通道择优截当前屏（根 → Shizuku → 无障碍，不强制无障碍）→ 手指圈选
  * 松手轨迹自动吸附成方框（四角拖动调大小、框内拖动移位、调完重识别，
  * 框上方「选择文本」胶囊可选字复制）→
@@ -2381,7 +2381,8 @@ private class CircleDrawView(
 
 /**
  * 默认助手入口：用户把 Aperio 设为默认助手后，长按底部横条/主页键
- * 系统调这里，直接进圈选翻译。没设为默认助手时用悬浮球小窗触发。
+ * 系统调这里，进问当前屏幕面板（AssistPanel，含圈搜翻译入口）。
+ * 没设为默认助手时圈选仍用悬浮球小窗触发。
  */
 class CircleAssistantService : VoiceInteractionService()
 
@@ -2390,15 +2391,12 @@ class CircleAssistantSessionService : VoiceInteractionSessionService() {
         CircleAssistantSession(this)
 }
 
-class CircleAssistantSession(ctx: Context) : VoiceInteractionSession(ctx) {
-    private val appCtx = ctx.applicationContext
-    override fun onShow(args: Bundle?, showFlags: Int) {
-        super.onShow(args, showFlags)
-        val (ok, msg) = CircleTranslateService.start(appCtx)
-        if (!ok) Toast.makeText(appCtx, msg, Toast.LENGTH_LONG).show()
-        finish()
-    }
-}
+/**
+ * 助手会话本体在 AssistPanel.kt（问当前屏幕面板，圈搜翻译
+ * 是面板里的一个入口）；这里只保留系统清单里登记的类名
+ * 接线，不再一唤起就直达圈选。
+ */
+class CircleAssistantSession(ctx: Context) : AssistPanelSession(ctx)
 
 /** 助手服务要求的识别服务占位：圈选翻译不用它，真语音走系统识别。 */
 class CircleRecognitionService : RecognitionService() {

@@ -156,9 +156,17 @@ fun paymentConfirmNeeded(nameEn: String, arg: String): Boolean {
     if (PAYMENT_CONFIRMED_MARKER in arg ||
         "（确认付款）" in arg || "(确认付款)" in arg) return false
     val lower = arg.lowercase()
+    // 强终点（确认付款/提交订单…）无条件确认；弱终点
+    // （点击支付）碰到查询词是看信息不是付款：
+    // 「点击支付方式」「点击购买记录」不弹
+    val strongFinal = listOf("确认付款", "确认支付", "去支付",
+        "立即购买", "提交订单", "确认订单", "发红包",
+        "pay now", "checkout", "place order", "buy now",
+        "confirm payment")
+    if (strongFinal.any { it in lower }) return true
+    if (PAYMENT_QUERY_WORDS.any { it in lower }) return false
     if (PAYMENT_FINAL_PHRASES.any { it in lower }) return true
     if (!prefixGated) return false
-    if (PAYMENT_QUERY_WORDS.any { it in lower }) return false
     if (PAYMENT_KEYWORDS.any { it in lower }) return true
     // 浏览器填表提交只在碰到银行卡类字段时确认：普通表单
     // （搜索/登录/评论）提交是用户自己的发送，直接办；
@@ -541,6 +549,11 @@ fun modelMetaMisuse(nameEn: String, argsJson: String,
                     userText: String): Boolean {
     val u = userText.trim()
     if (u.isEmpty()) return false
+    // 工具乱调拦截（2026-12-23 真机：虚拟屏跑烟花代码被
+    // 调成写文件空参+当前屏幕）：与原话对不上的调用一律
+    // 判误调，队列转回原任务直达，内部排查不上屏
+    if (CodePreviewLogic.isIrrelevantCall(nameEn, argsJson, u))
+        return true
     return when (nameEn) {
         "capability_list" -> !isCapabilityListRequest(u)
         "find_file", "list_files", "read_file" -> {
@@ -860,7 +873,9 @@ internal fun parseModelCall(index: ToolIndex, rawNameEn: String,
         else if (extraKeys.isNotEmpty() &&
             listOf("script_", "mcp_", "pc_").any {
                 nameEn.startsWith(it) })
-            a.toString().take(20000)
+            // org.json 会把 / 转义成 \/，路径/URI 认不出来，
+            // 还原斜杠再交插件（补参的 content:// 曾因此丢）
+            a.toString().replace("\\/", "/").take(20000)
         else if (nameEn in MULTILINE_TEXT_TOOLS)
             // 写文档/文件/随手记/剪贴板/改 Office 这类内容工具：
             // 保留换行和格式，上限与浏览器同级，不压平不静默截 2000

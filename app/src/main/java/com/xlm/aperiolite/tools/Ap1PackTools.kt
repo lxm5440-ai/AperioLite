@@ -4,6 +4,7 @@ import android.content.Context
 import android.os.Environment
 import com.xlm.aperiolite.core.AppExecutors
 import com.xlm.aperiolite.core.FileTextExtractor
+import com.xlm.aperiolite.core.GoalMode
 import com.xlm.aperiolite.core.OneShotChat
 import com.xlm.aperiolite.core.OneShotException
 import com.xlm.aperiolite.core.Plugin
@@ -146,11 +147,19 @@ object Ap1State {
      */
     fun hintForModel(ctx: Context, query: String): String {
         val parts = mutableListOf<String>()
-        val goal = goal(ctx)
-        if (goal.isNotBlank()) parts += "当前目标模式目标：「" +
-            goal.take(300) + "」。每轮都朝这个目标推进，汇报进度；" +
-            "自报完成前逐项核实真做完，没核实不许说完成；" +
-            "目标没达成且用户没改口时，不要把话题带偏。"
+        // 目标模式：有新状态机状态用它（轮数/部分/下一步/不许
+        // 自报完成）；只有旧一句话目标时保持旧注入，不假装有记录
+        val goalState = GoalModeRunner.load(ctx)
+        if (goalState != null) {
+            GoalMode.hintForModel(goalState)
+                .takeIf { it.isNotBlank() }?.let { parts += it }
+        } else {
+            val goal = goal(ctx)
+            if (goal.isNotBlank()) parts += "当前目标模式目标：「" +
+                goal.take(300) + "」。每轮都朝这个目标推进，汇报进度；" +
+                "自报完成前逐项核实真做完，没核实不许说完成；" +
+                "目标没达成且用户没改口时，不要把话题带偏。"
+        }
         if (planMode(ctx)) parts += "计划模式已开：只商量计划、" +
             "只读查证，不改文件、不执行写操作（系统已硬拦写工具）；" +
             "先给出分步计划和风险，等用户说「实施计划/退出计划模式」再动手。"
@@ -846,10 +855,16 @@ private fun worldbookTool() = Ap1Tool(
 
 private fun goalPlanTool() = Ap1Tool(
     "目标与计划模式", "goal_plan",
-    "目标模式（定目标持续推进）与计划模式（只商量不执行，写工具硬拦）。" +
-        "例：设定目标 把唤醒修好；查看目标；完成目标；开启计划模式；实施计划",
+    "目标模式（设目标/完成样子/轮数上限默认20最高100/可选检查命令" +
+        "与预算，单独检查确认完成，模型自报不算）与计划模式" +
+        "（只商量不执行，写工具硬拦）。例：设定目标 把唤醒修好；" +
+        "完成样子：能唤醒；最多20轮；查看目标；本轮改动：修了误触发；" +
+        "检查目标；暂停目标；恢复目标；开启计划模式；实施计划",
     listOf("目标模式", "设定目标", "定个目标", "查看目标", "完成目标",
-        "取消目标", "计划模式", "实施计划", "退出计划"),
+        "取消目标", "清除目标", "检查目标", "目标检查", "暂停目标",
+        "恢复目标", "继续目标", "停掉目标", "停止目标", "本轮改动",
+        "记录本轮", "检查记录", "目标记录", "目标加轮", "增加轮数",
+        "计划模式", "实施计划", "退出计划"),
     Risk.SAFE, contentBody = true
 ) { ctx, text ->
     val t = text.trim()
@@ -860,47 +875,14 @@ private fun goalPlanTool() = Ap1Tool(
             if (Ap1State.setPlanMode(ctx, false)) ToolResult(true,
                 "计划模式已关，可以按计划动手了")
             else ToolResult(false, "计划模式关闭保存失败")
-        "计划模式" in t ->
+        // 「目标模式」开头的设定句不进计划分支
+        "计划模式" in t && GoalMode.classify(t) ==
+            GoalMode.Cmd.UNKNOWN ->
             if (Ap1State.setPlanMode(ctx, true)) ToolResult(true,
                 "计划模式已开：只商量计划、只读查证，写操作会被拦下。" +
                     "说「实施计划」解除")
             else ToolResult(false, "计划模式开启保存失败")
-        listOf("完成目标", "取消目标", "清除目标", "目标完成")
-            .any { it in t } -> {
-            val old = Ap1State.goal(ctx)
-            if (old.isBlank()) ToolResult(true, "当前没有设定目标")
-            else if (Ap1State.setGoal(ctx, ""))
-                ToolResult(true, "目标已" +
-                    if ("完成" in t) "标记完成并清除：「$old」"
-                    else "取消：「$old」")
-            else ToolResult(false, "目标清除保存失败")
-        }
-        listOf("查看目标", "当前目标", "目标是什么").any { it in t } -> {
-            val g = Ap1State.goal(ctx)
-            ToolResult(true, if (g.isBlank())
-                "当前没有设定目标。说「设定目标 …」定一个"
-            else "当前目标：「$g」" +
-                if (Ap1State.planMode(ctx)) "（计划模式开着）" else "")
-        }
-        listOf("设定目标", "定个目标", "目标是", "目标：", "目标:")
-            .none { it in t } -> ToolResult(false,
-            "没看懂要对目标做什么，未改动。例：" +
-                "「设定目标 把唤醒修好」「查看目标」「完成目标」" +
-                "「开启计划模式」「实施计划」")
-        else -> {
-            var goal = t
-            listOf("设定目标", "定个目标", "目标模式", "目标是", "目标：",
-                "目标:").forEach { goal = goal.replace(it, " ") }
-            goal = goal.trim().trim('：', ':', ' ')
-            if (goal.length < 2) ToolResult(false,
-                "没说清目标是什么，未设定。例：「设定目标 把AP2唤醒修好」")
-            else if (Ap1State.setGoal(ctx, goal.take(500)))
-                ToolResult(true, "目标已设定：「" + goal.take(200) +
-                    "」。之后每轮都会朝它推进并汇报进度，" +
-                    "说「完成目标」清除" +
-                    truncSaveNote(goal, 500, "目标"))
-            else ToolResult(false, "目标保存失败，未设定")
-        }
+        else -> GoalModeRunner.handle(ctx, t)
     }
 }
 

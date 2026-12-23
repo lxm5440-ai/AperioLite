@@ -5257,7 +5257,7 @@ object BuiltinPlugins {
             WorkflowTools.packs() + PluginFileIo.packs() +
             Ap1PackTools.packs() + Ap1CoreTools.packs() +
             DshPackTools.packs() + FreefallPackTools.packs() +
-            ImageEditTools.packs()
+            ImageEditTools.packs() + CodePreviewTools.packs()
         // 插件清单里给一句"这样说",用户不用猜触发词
         val examples = mapOf(
             "daily" to "这样说：现在几点 / 你有什么功能", "web" to "这样说：搜索新闻 / 搜一下…",
@@ -5328,7 +5328,8 @@ object BuiltinPlugins {
             "browserauto" to "这样说：在浏览器打开 example.com / 读当前网页",
             "workflow" to "这样说：创建工作流 晨间 每天7点半：系统状态；电量 / 查看工作流",
             "longtask" to "这样说：建计划 搬家：打包；找车；退租 / 查看计划",
-            "pluginfile" to "这样说：导出全部插件到文件")
+            "pluginfile" to "这样说：导出全部插件到文件",
+            "codepreview" to "这样说：虚拟屏跑个烟花代码 / 跑一段网页代码 / 做个雪花动画")
         val essentialIds = ESSENTIAL_BUILTIN_IDS
         val removed = store.removedPlugins()
         val disabled = store.pluginDisabled()

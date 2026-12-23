@@ -133,6 +133,10 @@
             android:stateNotNeeded="true"
             android:theme="@style/zxing_CaptureTheme"
             android:windowSoftInputMode="stateAlwaysHidden"/>
+        <!-- 代码预览窗：本地模板/粘贴代码全屏运行，返回关闭 -->
+        <activity android:name=".ui.CodePreviewActivity" android:exported="false"
+            android:label="代码预览"
+            android:configChanges="orientation|screenSize|keyboardHidden"/>
         <receiver android:name=".tools.AlarmReceiver" android:exported="false"/>
         <!-- 普通提醒开机/覆盖安装恢复排期，过期发错过通知 -->
         <receiver android:name=".tools.ReminderBootReceiver" android:exported="true">
@@ -188,10 +192,10 @@
         <service android:name=".ui.VirtualScreenService" android:exported="false"/>
         <!-- 圈选翻译：截屏圈选+本机识别+智谱免费模型翻译 -->
         <service android:name=".ui.CircleTranslateService" android:exported="false"/>
-        <!-- 默认助手：设为默认后长按底部横条进圈选翻译 -->
+        <!-- 默认助手：设为默认后长按底部横条进问当前屏幕面板（含圈选翻译） -->
         <service android:name=".ui.CircleAssistantService"
             android:exported="true"
-            android:label="Aperio 圈选翻译"
+            android:label="Aperio 助手（问当前屏幕）"
             android:permission="android.permission.BIND_VOICE_INTERACTION">
             <intent-filter>
                 <action android:name="android.service.voice.VoiceInteractionService"/>

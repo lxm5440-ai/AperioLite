@@ -145,6 +145,10 @@ fun toolQueueItemsFromCalls(
     val directBack = if (misuse.isNotEmpty())
         com.xlm.aperiolite.core.DirectRouter.route(userText, tools)
             ?.takeIf { it.nameEn != "capability_list" }
+            // 代码预览不走直达抢答（match 恒 false），但模型
+            // 已乱调硬伤工具时转回它办原任务，不整屏排查
+            ?: if (CodePreviewLogic.isRequest(userText))
+                index.tool("code_preview") else null
     else null
     var substituted = false
     return distinctCalls.mapNotNull { (nameEn, args) ->
