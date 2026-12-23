@@ -1,6 +1,7 @@
 package com.xlm.aperiolite.voice
 
 import com.xlm.aperiolite.core.AppLog
+import com.xlm.aperiolite.core.ServiceGuard
 
 import android.app.Notification
 import android.app.NotificationChannel
@@ -419,7 +420,32 @@ class WakeService : Service() {
 
     override fun onBind(intent: Intent?): IBinder? = null
 
-    override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+    override fun onStartCommand(intent: Intent?, flags: Int,
+                                startId: Int): Int {
+        return try {
+            onStartCommandInner(intent, startId)
+        } catch (e: Exception) {
+            // 入口兜底不崩：还没进前台就抛异常时先真进一次
+            // 前台再停服，免得系统到点抛 DidNotStartInTime
+            // 把兜底变成崩进程；已在前台只停服发恢复通知
+            AppLog.swallowed("WakeService", e)
+            if (!foregroundStarted) {
+                ServiceGuard.guardUnit("WakeService") {
+                    startForegroundSafely(buildStandbyNotice(
+                        "唤醒启动异常，点重置恢复"))
+                }
+            }
+            running = false
+            ServiceGuard.guardUnit("WakeService") {
+                postRecoveryNotice()
+            }
+            stopSelf(startId)
+            START_NOT_STICKY
+        }
+    }
+
+    private fun onStartCommandInner(intent: Intent?,
+                                    startId: Int): Int {
         instance = this
         // Muse 直控指令后台轮询（幂等）：服务活着就能收指令
         com.xlm.aperiolite.core.ApCommand.ensurePolling(this)
@@ -630,6 +656,11 @@ class WakeService : Service() {
      */
     private val standbyWatchdog = object : Runnable {
         override fun run() {
+            ServiceGuard.guardUnit("WakeService") { runInner() }
+            if (running) main.postDelayed(this, 5000L)
+        }
+
+        private fun runInner() {
             if (!running) return
             val now = System.currentTimeMillis()
             if (WakeStandbyLogic.isStaleHold(
@@ -708,7 +739,6 @@ class WakeService : Service() {
                     if (standbyHeldForCall) "通话一直听，唤醒先让开"
                     else "说「小欧小欧」唤醒")
             }
-            main.postDelayed(this, 5000L)
         }
     }
 
@@ -720,22 +750,15 @@ class WakeService : Service() {
     /** 进前台失败不崩：已在前台时失败只刷新通知保待命；
      *  没进前台就失败返回 false，由调用方停服+恢复通知。 */
     private fun startForegroundSafely(notice: Notification): Boolean {
-        val result = runCatching {
-            if (Build.VERSION.SDK_INT >= 29) {
-                startForeground(NOTIFICATION_ID, notice,
-                    ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE)
-            } else {
-                startForeground(NOTIFICATION_ID, notice)
-            }
-        }
-        if (result.isSuccess) {
+        val ok = ServiceGuard.startForegroundGuarded(
+            this, "WakeService", NOTIFICATION_ID, notice,
+            ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE)
+        if (ok) {
             foregroundStarted = true
             return true
         }
         wakeLog("foreground_failed",
-            "alreadyForeground=$foregroundStarted " +
-                "error=${result.exceptionOrNull()?.javaClass?.simpleName}",
-            warn = true)
+            "alreadyForeground=$foregroundStarted", warn = true)
         if (foregroundStarted) {
             runCatching {
                 getSystemService(NotificationManager::class.java)
@@ -1642,6 +1665,11 @@ class WakeService : Service() {
         val roundEngine = recognizerEngine
         sr.setRecognitionListener(object : RecognitionListener {
             override fun onResults(results: Bundle?) {
+                ServiceGuard.guardUnit("WakeService") {
+                    onResultsInner(results)
+                }
+            }
+            private fun onResultsInner(results: Bundle?) {
                 if (round != recognizerRoundGen) return
                 VoiceInput.noteSuccess(this@WakeService, roundEngine)
                 val heard = bestHeardText(results).ifEmpty { lastPartialHeard }
@@ -1666,6 +1694,11 @@ class WakeService : Service() {
                     updateStandbyNotice("听到说话，但不是唤醒词")
             }
             override fun onError(error: Int) {
+                ServiceGuard.guardUnit("WakeService") {
+                    onErrorInner(error)
+                }
+            }
+            private fun onErrorInner(error: Int) {
                 if (round != recognizerRoundGen) return
                 wakeLog("recognizer_error",
                     "code=$error round=$round engine=$recognizerEngine " +
@@ -1814,6 +1847,11 @@ class WakeService : Service() {
                 lastSpeechActivityAt = System.currentTimeMillis()
             }
             override fun onPartialResults(partialResults: Bundle?) {
+                ServiceGuard.guardUnit("WakeService") {
+                    onPartialResultsInner(partialResults)
+                }
+            }
+            private fun onPartialResultsInner(partialResults: Bundle?) {
                 if (round != recognizerRoundGen) return
                 // 不等整句识别完：中途听到「小欧」立刻弹云朵窗，
                 // 同一轮识别不掐断，接着听指令并实时刷文字进窗口
@@ -2268,6 +2306,10 @@ class WakeService : Service() {
     }
 
     override fun onDestroy() {
+        ServiceGuard.guardUnit("WakeService") { onDestroyInner() }
+    }
+
+    private fun onDestroyInner() {
         if (instance === this) instance = null
         // 先恢复媒体音量再清回调：延时恢复被 removeCallbacksAndMessages
         // 清掉的话，静音会一直留着

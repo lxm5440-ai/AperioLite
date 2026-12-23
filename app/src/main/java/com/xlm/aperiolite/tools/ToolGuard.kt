@@ -264,8 +264,13 @@ val scored = usable.map { it to score(userGrams, it)}
 val top = scored.firstOrNull()?.second?: 0
 if (top < CONFIDENT_SCORE)
 return Selection(usable, false, top)
-val picked = scored.filter { it.second > 0}
-.take(cap).map { it.first}
+// 实时保底：天气/电量句的搜索/状态工具排最前，
+// 不被词面噪声挤出候选（与 ModelShortlist 同口径）
+val floor = com.xlm.aperiolite.core.RealtimeFacts
+.shortlistFloorNames(userText)
+.mapNotNull { n -> usable.firstOrNull { it.nameEn == n } }
+val picked = (floor + scored.filter { it.second > 0}
+.map { it.first }).distinctBy { it.nameEn }.take(cap)
 // 候选太少（<3）说明匹配面窄，补核心工具保底，
 // 模型至少有常用工具可选，不被迫误报办不了
 val filled = if (picked.size >= 3) picked else {

@@ -16,6 +16,7 @@ import android.speech.tts.TextToSpeech
 import android.media.MediaPlayer
 import com.xlm.aperiolite.core.AppExecutors
 import com.xlm.aperiolite.core.AppLog
+import com.xlm.aperiolite.core.ServiceGuard
 import com.xlm.aperiolite.core.Stop
 import com.xlm.aperiolite.data.CustomVoiceProfile
 import java.util.Locale
@@ -235,7 +236,9 @@ class SentenceSpeaker(ctx: Context) {
             ttsStarted = true
         }
         val engine = try {
-            TextToSpeech(appCtx) { status -> onTtsInit(status) }
+            TextToSpeech(appCtx) { status ->
+                ServiceGuard.guardUnit("Voice") { onTtsInit(status) }
+            }
         } catch (_: Exception) {
             voiceFailureLog("tts_create_failed", null, null)
             onInitFailed("create", -1)
@@ -281,6 +284,9 @@ class SentenceSpeaker(ctx: Context) {
         engine.setOnUtteranceProgressListener(
             object : android.speech.tts.UtteranceProgressListener() {
                 override fun onStart(id: String?) {
+                    ServiceGuard.guardUnit("Voice") { onStartInner(id) }
+                }
+                private fun onStartInner(id: String?) {
                     if (id == null) return
                     val startedText = synchronized(speaking) {
                         speaking[id]?.started = true
@@ -299,14 +305,20 @@ class SentenceSpeaker(ctx: Context) {
                             .coerceAtMost(180_000L))
                 }
                 override fun onDone(id: String?) {
-                    finishUtterance(id, retry = false)
+                    ServiceGuard.guardUnit("Voice") {
+                        finishUtterance(id, retry = false)
+                    }
                 }
                 @Deprecated("旧回调")
                 override fun onError(id: String?) {
-                    finishUtterance(id, retry = true)
+                    ServiceGuard.guardUnit("Voice") {
+                        finishUtterance(id, retry = true)
+                    }
                 }
                 override fun onError(id: String?, code: Int) {
-                    finishUtterance(id, retry = true, code = code)
+                    ServiceGuard.guardUnit("Voice") {
+                        finishUtterance(id, retry = true, code = code)
+                    }
                 }
             })
         // ready 在 pending 锁内与排空快照一起置：speak() 的
@@ -686,6 +698,19 @@ class SentenceSpeaker(ctx: Context) {
                             .coerceAtMost(180_000L),
                         java.util.concurrent.TimeUnit.MILLISECONDS)
                     if (onlinePlayer === player) onlinePlayer = null
+                } catch (e: Exception) {
+                    // 合成/播放抛异常：明说并回退系统声念这一句，
+                    // 不让异常冒泡到池线程、更不静默丢句
+                    AppLog.swallowed("Voice", e)
+                    if (!closed && gen == speakGen.get() &&
+                        !Stop.stopped) {
+                        lastCustomProblem = "在线声音异常"
+                        ServiceGuard.guardUnit("Voice") {
+                            CustomVoiceNotice.show(
+                                "在线声音异常，已改用系统声音念这一句")
+                        }
+                        speakSystem(clean)
+                    }
                 } finally {
                     onlinePending.decrementAndGet()
                 }
@@ -731,6 +756,10 @@ class SentenceSpeaker(ctx: Context) {
         .trim()
 
     fun feed(chunk: String) {
+        ServiceGuard.guardUnit("Voice") { feedInner(chunk) }
+    }
+
+    private fun feedInner(chunk: String) {
         if (closed || Stop.stopped || mutedNow()) return
         val gen = speakGen.get()
         // buf 拼接与切句在 stateLock 内，整句快照拿出来
@@ -752,6 +781,10 @@ class SentenceSpeaker(ctx: Context) {
 
     /** 回复结束把残句读完；已停止/已关闭就不读残句。 */
     fun flush() {
+        ServiceGuard.guardUnit("Voice") { flushInner() }
+    }
+
+    private fun flushInner() {
         if (mutedNow()) return
         val gen = speakGen.get()
         val s = synchronized(stateLock) {
@@ -764,6 +797,10 @@ class SentenceSpeaker(ctx: Context) {
     }
 
     fun stop() {
+        ServiceGuard.guardUnit("Voice") { stopInner() }
+    }
+
+    private fun stopInner() {
         // 先递增代次作废在飞的句子/看门狗/迟到回调，
         // 再清各队列，最后锁外停引擎
         speakGen.incrementAndGet()
@@ -784,6 +821,10 @@ class SentenceSpeaker(ctx: Context) {
     }
 
     fun shutdown() {
+        ServiceGuard.guardUnit("Voice") { shutdownInner() }
+    }
+
+    private fun shutdownInner() {
         // 与 onInitFailed 同一把 stateLock 定状态、抢引擎
         // 快照：谁抢到谁关，不重复关、不漏关
         val engine = synchronized(stateLock) {
@@ -1117,6 +1158,27 @@ class InAppRecognizer(
     private val mainHandler = Handler(Looper.getMainLooper())
     private var finishTimeoutRunnable: Runnable? = null
 
+    /** SpeechRecognizer 必须主线程创建/调用：非主线程进来
+     *  转投主线程，不在调用线程直接碰识别器崩进程。 */
+    private fun onMain(block: () -> Unit) {
+        if (Looper.myLooper() == Looper.getMainLooper()) {
+            ServiceGuard.guardUnit("Voice", block)
+        } else {
+            mainHandler.post {
+                ServiceGuard.guardUnit("Voice", block)
+            }
+        }
+    }
+
+    private fun safePartial(text: String) =
+        ServiceGuard.guardUnit("Voice") { onPartial(text) }
+    private fun safeFinal(text: String) =
+        ServiceGuard.guardUnit("Voice") { onFinal(text) }
+    private fun safeError(msg: String) =
+        ServiceGuard.guardUnit("Voice") { onError(msg) }
+    private fun safeErrorCode(code: Int) =
+        ServiceGuard.guardUnit("Voice") { onErrorCode(code) }
+
     private fun cancelFinishTimeout() {
         finishTimeoutRunnable?.let {
             mainHandler.removeCallbacks(it)
@@ -1129,7 +1191,9 @@ class InAppRecognizer(
      * 主要等待）；上一轮还没结束先 cancel 作废，迟到回调按代次丢弃。
      * 只有 destroy()/识别忙报错才真销毁，下轮重建。
      */
-    fun start() {
+    fun start() = onMain { startInner() }
+
+    private fun startInner() {
         cancelFinishTimeout()
         val myGen = ++gen
         lastPartial = ""
@@ -1137,8 +1201,8 @@ class InAppRecognizer(
         // 不响提示音、不白占麦克风
         if (!VoiceInput.online(ctx)) {
             listening = false
-            onErrorCode(SpeechRecognizer.ERROR_NETWORK)
-            onError(errorText(SpeechRecognizer.ERROR_NETWORK))
+            safeErrorCode(SpeechRecognizer.ERROR_NETWORK)
+            safeError(errorText(SpeechRecognizer.ERROR_NETWORK))
             return
         }
         // 上一轮还在听就销毁重建（cancel 后立刻复用个别机型报识别忙）；
@@ -1157,7 +1221,7 @@ class InAppRecognizer(
         } catch (_: Exception) {
             voiceFailureLog("asr_start_failed", null, recognizerEngine,
                 "reason=create")
-            onError(VoiceInput.unavailableText()); return
+            safeError(VoiceInput.unavailableText()); return
         }
         // 本轮引擎快照：记账认它。识别忙销毁实例会把
         // recognizerEngine 清空，回调里现读会记丢/记错
@@ -1180,7 +1244,7 @@ class InAppRecognizer(
                 // 临时文字没变不重复回调，免得界面无谓重组
                 if (text.isNotEmpty() && text != lastPartial) {
                     lastPartial = text
-                    onPartial(text)
+                    safePartial(text)
                 }
             }
             override fun onResults(results: Bundle?) {
@@ -1190,8 +1254,8 @@ class InAppRecognizer(
                 VoiceInput.noteSuccess(ctx, roundEngine)
                 // 最终结果为空但临时文字已有，就用临时文字，不白说
                 val text = bestText(results).ifEmpty { lastPartial }
-                if (text.isEmpty()) onError("没听清，再说一次")
-                else onFinal(text)
+                if (text.isEmpty()) safeError("没听清，再说一次")
+                else safeFinal(text)
             }
             override fun onError(error: Int) {
                 if (myGen != gen) return
@@ -1215,10 +1279,10 @@ class InAppRecognizer(
                         SpeechRecognizer.ERROR_NO_MATCH,
                         SpeechRecognizer.ERROR_SPEECH_TIMEOUT,
                         SpeechRecognizer.ERROR_CLIENT)) {
-                    onFinal(lastPartial)
+                    safeFinal(lastPartial)
                 } else {
-                    onErrorCode(error)
-                    onError(errorText(error))
+                    safeErrorCode(error)
+                    safeError(errorText(error))
                 }
             }
             override fun onEvent(eventType: Int, params: Bundle?) {}
@@ -1256,7 +1320,7 @@ class InAppRecognizer(
             listening = false
             voiceFailureLog("asr_start_failed", null, roundEngine,
                 "reason=start_listening")
-            if (myGen == gen) onError(VoiceInput.unavailableText())
+            if (myGen == gen) safeError(VoiceInput.unavailableText())
         }
     }
 
@@ -1268,7 +1332,9 @@ class InAppRecognizer(
     }
 
     /** 说完了：停听并把最终结果交回来（走 onFinal/onError）。 */
-    fun finish() {
+    fun finish() = onMain { finishInner() }
+
+    private fun finishInner() {
         if (!listening) return
         val myGen = gen
         val roundEngine = recognizerEngine
@@ -1286,8 +1352,8 @@ class InAppRecognizer(
                 voiceFailureLog("asr_finish_timeout", null,
                     roundEngine)
                 runCatching { recognizer?.cancel() }.onFailure { AppLog.swallowed("Voice", it) }
-                if (lastPartial.isNotEmpty()) onFinal(lastPartial)
-                else onError("没听清，再说一次")
+                if (lastPartial.isNotEmpty()) safeFinal(lastPartial)
+                else safeError("没听清，再说一次")
             }
         }
         finishTimeoutRunnable = timeout
@@ -1301,7 +1367,9 @@ class InAppRecognizer(
      * 结束会话/停止/说「没事了」后必须真释放；下轮重建
      * 多等一截绑定，换麦克风真放手。
      */
-    fun cancel() {
+    fun cancel() = onMain { cancelInner() }
+
+    private fun cancelInner() {
         cancelFinishTimeout()
         gen++
         listening = false
@@ -1309,7 +1377,9 @@ class InAppRecognizer(
         destroyRecognizer()
     }
 
-    fun destroy() {
+    fun destroy() = onMain { destroyInner() }
+
+    private fun destroyInner() {
         cancelFinishTimeout()
         gen++
         listening = false

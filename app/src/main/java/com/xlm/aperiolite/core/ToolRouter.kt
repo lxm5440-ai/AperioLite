@@ -404,7 +404,7 @@ object AutoToolRouter {
             "write_file" to "新建/保存文件内容",
             "delete_files" to "删除文件；只是找/读不用它"),
         setOf("web_search", "browser_open", "read_url") to mapOf(
-            "web_search" to "联网搜索关键词找信息",
+            "web_search" to "联网搜索关键词/实时信息（天气新闻股价汇率比分路况）找信息",
             "browser_open" to "打开一个具体网址/网页",
             "read_url" to "读取一个已知链接的内容"),
         setOf("ledger", "todo_list", "quick_note",
@@ -489,6 +489,9 @@ object AutoToolRouter {
             "你是工具路由器，只负责为用户这句话选最合适的工具，" +
                 "不回答问题本身。需要查实时信息、操作手机、打开应用、" +
                 "设提醒、记账、搜索、生成图片视频等办事请求，选对应工具；" +
+                "天气/新闻/股价/汇率/比分/路况/热搜选 web_search" +
+                "（天气没有单独工具），电量/存储选 system_status，" +
+                "时间日期选 datetime，这类实时句不许选不用工具；" +
                 "一句话里有几件互相独立的事，就一次选几个工具" +
                 "（最多 8 个），每件一件，不要只选第一件；" +
                 "只有一件事就只选一个。" +

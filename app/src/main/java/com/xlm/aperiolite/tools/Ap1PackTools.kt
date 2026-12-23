@@ -217,9 +217,12 @@ object Ap1State {
         if (codingMode(ctx)) parts += codingHint(ctx)
         parts += skillHint(ctx, query)
         parts += worldbookHint(ctx, query)
-        if (injectOn(ctx)) parts += environmentHint(ctx)
-        return parts.filter { it.isNotBlank() }
-            .joinToString(" ").take(6000)
+        // 环境段防截断：以前排最后被 6000 字总长先
+        // 砍掉，模型没拿到时间/电量就编；现在先留位
+        val env = if (injectOn(ctx)) environmentHint(ctx)
+            else ""
+        return com.xlm.aperiolite.core.RealtimeFacts
+            .joinHintsPreservingEnv(parts, env)
     }
 
     private fun codingHint(ctx: Context): String {
@@ -298,10 +301,13 @@ object Ap1State {
         val charging = bm?.isCharging == true
         val fg = ApAccessibilityService.lastPackage
         return buildString {
-            append("当前环境：").append(now)
+            append("当前环境（本轮注入，时间/电量以此为准）：")
+                .append(now)
             if (level in 0..100) append("，电量").append(level)
                 .append("%").append(if (charging) "充电中" else "")
-            if (fg.isNotBlank()) append("，前台应用包名 ").append(fg)
+            else append("，电量未知（没拿到，不要编）")
+            if (fg.isNotBlank()) append("，前台应用包名 ")
+                .append(fg.take(80))
             append("。")
         }
     }

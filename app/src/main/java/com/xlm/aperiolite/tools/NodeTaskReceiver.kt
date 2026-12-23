@@ -3,6 +3,7 @@ package com.xlm.aperiolite.tools
 import com.xlm.aperiolite.core.AppExecutors
 import com.xlm.aperiolite.core.AppLog
 import com.xlm.aperiolite.core.LanAuth
+import com.xlm.aperiolite.core.ServiceGuard
 import com.xlm.aperiolite.core.SharedHttp
 import com.xlm.aperiolite.core.onceFinisher
 
@@ -23,6 +24,12 @@ import java.util.concurrent.TimeUnit
  * 就记日志明说，不降级发明文码。 */
 class NodeTaskReceiver : BroadcastReceiver() {
     override fun onReceive(ctx: Context, intent: Intent) {
+        ServiceGuard.guardUnit("NodeTaskReceiver") {
+            onReceiveInner(ctx, intent)
+        }
+    }
+
+    private fun onReceiveInner(ctx: Context, intent: Intent) {
         val cmd = intent.getStringExtra("cmd")?.take(500) ?: return
         // 网络最长等 30 秒，远超广播超时：8 秒兜底先放行，
         // 发送在共享池里继续，不等系统先 finish 再崩第二次

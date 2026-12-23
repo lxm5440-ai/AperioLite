@@ -186,6 +186,15 @@ object DirectRouter {
         "网上查" to "web_search", "联网查" to "web_search",
         "查一下新闻" to "web_search", "查新闻" to "web_search",
         "看新闻" to "web_search", "看看新闻" to "web_search",
+        // 实时信息句首走现有联网搜索（天气已删不新建
+        // 功能）：句首先给 web_search，正文里的电量/
+        // 时间等 SAFE 子串不许抢；真 match 形状在
+        // BuiltinPluginMatch 按 RealtimeFacts 判定
+        "查天气" to "web_search", "看天气" to "web_search",
+        "今天天气" to "web_search", "明天天气" to "web_search",
+        "查股价" to "web_search", "查股票" to "web_search",
+        "查汇率" to "web_search", "看热搜" to "web_search",
+        "查比分" to "web_search", "查路况" to "web_search",
         "打开手电筒" to "flashlight", "关闭手电筒" to "flashlight",
         "开手电筒" to "flashlight", "关手电筒" to "flashlight",
         "把手电筒打开" to "flashlight", "把手电筒关掉" to "flashlight",
@@ -602,6 +611,15 @@ object DirectRouter {
         if (cachedRegexDirectRouter5
                 .matches(s) && out.isEmpty()) out += "open_app"
         return out
+    }
+
+    /** 真只读直达：标 SAFE 且无写分支。疑问句放行
+     *  这类真查（电量/搜索/时间），RoutePriority 与
+     *  本路由共用这一判定，不各写一份漂移。 */
+    fun isReadOnlyDirect(tool: Tool): Boolean {
+        val t = tool.safe()
+        return t.risk == Risk.SAFE &&
+            t.nameEn !in QUESTION_WRITE_TOOLS
     }
 
     fun route(text: String, tools: List<Tool>): Tool? =

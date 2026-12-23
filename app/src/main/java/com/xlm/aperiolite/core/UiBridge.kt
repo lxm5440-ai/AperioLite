@@ -213,8 +213,10 @@ object UiBridge {
             return runCatching { h.wakeCommandFinal(ctx, text) }
                 .getOrDefault(false)
         }
+        // 唤醒动作必须前台服务拉起：普通 startService 后台
+        // 被系统拒、或服务起来进不了麦克风前台被到点崩
         return runCatching {
-            ctx.startService(floatingIntent(ctx,
+            ctx.startForegroundService(floatingIntent(ctx,
                 ACTION_DOT_WAKE_FINAL, text)); true
         }.getOrDefault(false)
     }
@@ -226,7 +228,7 @@ object UiBridge {
                 .getOrDefault(false)
         }
         return runCatching {
-            ctx.startService(floatingIntent(ctx,
+            ctx.startForegroundService(floatingIntent(ctx,
                 ACTION_DOT_WAKE_LISTEN)); true
         }.getOrDefault(false)
     }

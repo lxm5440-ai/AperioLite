@@ -11,6 +11,7 @@ import android.content.pm.ServiceInfo
 import android.os.Build
 import android.os.IBinder
 import com.xlm.aperiolite.core.AppLog
+import com.xlm.aperiolite.core.ServiceGuard
 import com.xlm.aperiolite.ui.MainActivity
 
 /** 多久没界面心跳算保活孤儿：远大于 5 分钟静默自动挂断。 */
@@ -28,15 +29,41 @@ internal fun callAliveStale(lastAliveAt: Long, now: Long): Boolean =
 class CallKeepAliveService : Service() {
     override fun onBind(intent: Intent?): IBinder? = null
 
-    override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+    override fun onStartCommand(intent: Intent?, flags: Int,
+                                startId: Int): Int =
+        ServiceGuard.guard("CallKeepAliveService",
+            START_NOT_STICKY) {
+            onStartCommandInner(intent)
+        }
+
+    private fun onStartCommandInner(intent: Intent?): Int {
+        // 先真进前台再走任何早退分支：被 startForegroundService
+        // 拉起却没调 startForeground 就 stopSelf，系统到点抛
+        // ForegroundServiceDidNotStartInTime 直接崩进程
+        // （无通话自停/挂断分支以前正是这样裸退）。
+        screenOn = intent?.getBooleanExtra(EXTRA_SCREEN_ON,
+            screenOn) ?: screenOn
+        status = intent?.getStringExtra(EXTRA_STATUS)
+            ?.takeIf { it.isNotBlank() } ?: status
+        val foregroundOk = ServiceGuard.startForegroundGuarded(
+            this, "CallKeepAliveService", NOTIFICATION_ID,
+            buildNotice(),
+            ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE)
+        if (!foregroundOk) {
+            // 个别 ROM 不给麦克风前台服务时不拖垮通话：主界面里
+            // 仍能聊，切后台可能被系统清掉。立刻停服，不挂着
+            // 等系统到点崩进程。
+            logFailure("start_foreground_failed")
+            stopSelf()
+            return START_NOT_STICKY
+        }
         // 无通话自停：进程被杀后系统重启服务（intent 为空）或
         // 通话已挂断后迟到的启动，onHangup 已不在，说明没有
         // 真通话在跑——立刻停，不挂着麦克风前台服务不走
         if (intent?.action != ACTION_HANGUP &&
             (intent == null || onHangup == null)) {
-            // 还没 startForeground 过时个别 ROM 会抛，提前退出
-            // 分支不许被它拖住，stopSelf 必须走到
-            runCatching { stopForeground(STOP_FOREGROUND_REMOVE) }.onFailure { AppLog.swallowed("CallKeepAliveService", it) }
+            ServiceGuard.stopForegroundGuarded(this,
+                "CallKeepAliveService")
             stopSelf()
             return START_NOT_STICKY
         }
@@ -57,24 +84,6 @@ class CallKeepAliveService : Service() {
         // 按令牌持有：主界面也持有一份（provider/handler 在它
         // 那边），这边释放不掐主界面的，全部释放才停监听
         CallBargeIn.acquire(this, bargeToken, callMode = true)
-        screenOn = intent?.getBooleanExtra(EXTRA_SCREEN_ON, screenOn) ?: screenOn
-        status = intent?.getStringExtra(EXTRA_STATUS)?.takeIf { it.isNotBlank() }
-            ?: status
-        val notice = buildNotice()
-        runCatching {
-            if (Build.VERSION.SDK_INT >= 29) {
-                startForeground(NOTIFICATION_ID, notice,
-                    ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE)
-            } else {
-                startForeground(NOTIFICATION_ID, notice)
-            }
-        }.onFailure {
-            // 个别 ROM 不给麦克风前台服务时不拖垮通话：主界面里仍能聊，
-            // 切后台可能被系统清掉，状态文案会由主界面照常显示。
-            logFailure("start_foreground_failed", it)
-            stopSelf()
-            return START_NOT_STICKY
-        }
         // 不 sticky：进程死了通话对象也没了，重启保活只会
         // 挂一个没通话的麦克风前台服务
         return START_NOT_STICKY
@@ -83,6 +92,12 @@ class CallKeepAliveService : Service() {
     private val aliveHandler =
         android.os.Handler(android.os.Looper.getMainLooper())
     private val aliveCheck = Runnable {
+        ServiceGuard.guardUnit("CallKeepAliveService") {
+            aliveCheckInner()
+        }
+    }
+
+    private fun aliveCheckInner() {
         // 通话对象没了（挂断回调被清）就自停，不等界面来 stop
         if (onHangup == null) {
             runCatching { stopForeground(STOP_FOREGROUND_REMOVE) }.onFailure { AppLog.swallowed("CallKeepAliveService", it) }
@@ -111,10 +126,14 @@ class CallKeepAliveService : Service() {
     }
 
     override fun onDestroy() {
-        CallBargeIn.release(this, bargeToken)
+        ServiceGuard.guardUnit("CallKeepAliveService") {
+            CallBargeIn.release(this, bargeToken)
+        }
         aliveHandler.removeCallbacks(aliveCheck)
         if (instance === this) instance = null
-        super.onDestroy()
+        ServiceGuard.guardUnit("CallKeepAliveService") {
+            super.onDestroy()
+        }
     }
 
     private fun buildNotice(): Notification {

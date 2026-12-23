@@ -20,6 +20,7 @@ import android.widget.Toast
 import androidx.activity.ComponentActivity
 import com.xlm.aperiolite.R
 import com.xlm.aperiolite.core.InternalIntent
+import com.xlm.aperiolite.core.ServiceGuard
 import com.xlm.aperiolite.data.Store
 
 /**
@@ -40,10 +41,22 @@ class DesktopWidget : AppWidgetProvider() {
         manager: AppWidgetManager,
         ids: IntArray
     ) {
-        ids.forEach { id -> manager.updateAppWidget(id, buildViews(context)) }
+        ServiceGuard.guardUnit("DesktopWidget") {
+            ids.forEach { id ->
+                ServiceGuard.guardUnit("DesktopWidget") {
+                    manager.updateAppWidget(id, buildViews(context))
+                }
+            }
+        }
     }
 
     override fun onReceive(context: Context, intent: Intent) {
+        ServiceGuard.guardUnit("DesktopWidget") {
+            onReceiveInner(context, intent)
+        }
+    }
+
+    private fun onReceiveInner(context: Context, intent: Intent) {
         super.onReceive(context, intent)
         if (intent.action == ACTION_CIRCLE) {
             val (ok, msg) = CircleTranslateService.start(context)

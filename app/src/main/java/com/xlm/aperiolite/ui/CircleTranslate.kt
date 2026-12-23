@@ -58,6 +58,7 @@ import com.google.mlkit.vision.text.Text as MlText
 import com.google.mlkit.vision.text.chinese.ChineseTextRecognizerOptions
 import com.xlm.aperiolite.core.AppExecutors
 import com.xlm.aperiolite.core.AppLog
+import com.xlm.aperiolite.core.ServiceGuard
 import com.xlm.aperiolite.core.ChannelHealth
 import com.xlm.aperiolite.core.ChannelHealthLogic
 import com.xlm.aperiolite.core.ChannelPolicy
@@ -237,7 +238,13 @@ class CircleTranslateService : Service() {
 
     override fun onBind(intent: Intent?): IBinder? = null
 
-    override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+    override fun onStartCommand(intent: Intent?, flags: Int,
+                                startId: Int): Int =
+        ServiceGuard.guard("CircleTranslate", START_NOT_STICKY) {
+            onStartCommandInner(intent)
+        }
+
+    private fun onStartCommandInner(intent: Intent?): Int {
         if (running) return START_STICKY
         running = true
         wm = getSystemService(WindowManager::class.java)
@@ -248,7 +255,9 @@ class CircleTranslateService : Service() {
         // 画面上就截；其它入口等触发界面退下（180ms）免得截进自己。
         // 以前光点还要先等 450ms 动画+180ms，松手半秒多没反应
         val fast = intent?.getBooleanExtra(EXTRA_FAST_CAPTURE, false) == true
-        main.postDelayed({ capture() }, if (fast) 40L else 180L)
+        main.postDelayed({
+            ServiceGuard.guardUnit("CircleTranslate") { capture() }
+        }, if (fast) 40L else 180L)
         return START_STICKY
     }
 
@@ -452,9 +461,12 @@ class CircleTranslateService : Service() {
             WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
             WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN,
             PixelFormat.TRANSLUCENT)
-        runCatching { wm?.addView(frame, params) }
-            .onFailure { toast("圈选层打不开，检查悬浮窗权限"); stopSelf() }
-            .onSuccess {
+        val added = ServiceGuard.safeAddView(
+            "CircleTranslate", wm, frame, params)
+        if (!added) {
+            root = null
+            toast("圈选层打不开，检查悬浮窗权限"); stopSelf()
+        } else run {
                 prewarmOcr()
                 // 层出来 900ms 还没忙（没在圈/没在翻）就预跑整页
                 // OCR：点了整页直接出段落；正在圈选就不抢 CPU
@@ -1547,18 +1559,23 @@ class CircleTranslateService : Service() {
     }
 
     override fun onDestroy() {
+        ServiceGuard.guardUnit("CircleTranslate") { onDestroyInner() }
+    }
+
+    private fun onDestroyInner() {
         running = false
         busy = false
         ocrWarmed = false
         stopProgress()
         main.removeCallbacksAndMessages(null)
-        root?.let { runCatching { wm?.removeView(it) }.onFailure { AppLog.swallowed("CircleTranslate", it) } }
+        ServiceGuard.safeRemoveView("CircleTranslate", wm, root)
         inPlaceSession++
         root = null; card = null; cardBody = null; hint = null
         cardScroll = null; dimView = null; overlay = null; drawView = null
         wholeOcrResult = null; wholeOcrFor = null
         wholeOcrInFlight = false; wholePagePending = false
-        shot?.recycle(); shot = null
+        val bmp = shot; shot = null
+        ServiceGuard.guardUnit("CircleTranslate") { bmp?.recycle() }
         // 只关真建过的识别器：没用过就别在销毁时反而把它建出来
         if (recognizerDelegate.isInitialized()) {
             runCatching { recognizer.close() }.onFailure { AppLog.swallowed("CircleTranslate", it) }
@@ -2394,8 +2411,10 @@ private class CircleDrawView(
 class CircleAssistantService : VoiceInteractionService()
 
 class CircleAssistantSessionService : VoiceInteractionSessionService() {
-    override fun onNewSession(args: Bundle?): VoiceInteractionSession =
-        CircleAssistantSession(this)
+    override fun onNewSession(args: Bundle?): VoiceInteractionSession {
+        ServiceGuard.installCrashLog(this)
+        return CircleAssistantSession(this)
+    }
 }
 
 /**
@@ -2410,6 +2429,14 @@ class CircleRecognitionService : RecognitionService() {
     override fun onStartListening(intent: Intent?, callback: Callback?) {
         runCatching { callback?.error(SpeechRecognizer.ERROR_CLIENT) }.onFailure { AppLog.swallowed("CircleTranslate", it) }
     }
-    override fun onCancel(callback: Callback?) {}
-    override fun onStopListening(callback: Callback?) {}
+    override fun onCancel(callback: Callback?) {
+        ServiceGuard.guardUnit("CircleTranslate") {
+            callback?.error(SpeechRecognizer.ERROR_CLIENT)
+        }
+    }
+    override fun onStopListening(callback: Callback?) {
+        ServiceGuard.guardUnit("CircleTranslate") {
+            callback?.error(SpeechRecognizer.ERROR_CLIENT)
+        }
+    }
 }

@@ -62,7 +62,9 @@ object ModelShortlist {
             "上滑", "下滑", "左滑", "右滑", "刷下一个",
             "刷上一个", "刷抖音"),
         "screen" to listOf("看屏幕", "现在屏幕", "截屏看看", "屏幕上"),
-        "web_search" to listOf("搜一下", "查一下", "联网查", "搜搜"),
+        "web_search" to listOf("搜一下", "查一下", "联网查", "搜搜",
+            "天气", "气温", "下雨", "新闻", "热搜", "股价",
+            "股票", "汇率", "比分", "路况", "金价", "油价"),
         "find_file" to listOf("找文件", "文件在哪", "搜文件"),
         "read_file" to listOf("打开文件看", "读一下文件", "看文件内容"),
         "write_file" to listOf("保存为", "存成文件", "写到文件"),
@@ -73,8 +75,10 @@ object ModelShortlist {
             "腾空间", "存储空间", "手机满了", "没空间了",
             "空间不够", "内存满了"),
         "system_status" to listOf("电量", "还剩多少电", "手机状态",
-            "快没电了", "没电了", "手机发烫", "是不是很烫"),
-        "datetime" to listOf("现在几点", "今天几号", "星期几"),
+            "快没电了", "没电了", "手机发烫", "是不是很烫",
+            "存储空间", "可用内存", "充电中"),
+        "datetime" to listOf("现在几点", "今天几号", "星期几",
+            "今天星期几", "现在时间"),
         "translate_text" to listOf("翻译", "译一下", "翻成中文", "翻成英文"),
         "set_reminder" to listOf("提醒我", "到点叫我", "记个提醒",
             "到时候叫我", "别忘了提醒"),
@@ -327,6 +331,13 @@ object ModelShortlist {
                 if (isPicked) pickedCount++
             }
         }
+        // 实时保底（2026-12-23 审计）：天气/股价/电量
+        // 这类句子，web_search/system_status/datetime
+        // 必须在名单里，不被刚用过的/强命中噪声挤出
+        // 小预算——挤出去模型没得查就编数。只保可用
+        // 集合里真有的（包关着不在，不假装有）。
+        offer(RealtimeFacts.shortlistFloorNames(userText)
+            .mapNotNull { byName[it] })
         offer(keep)
         offer(clauseBest)
         offer(strongHits)
@@ -388,6 +399,11 @@ object ModelShortlist {
             it to matchScore(userText, userPieces, it)
         }.sortedByDescending { it.second }
         val ordered = LinkedHashSet<Tool>()
+        // 放宽时实时保底排最前：上一轮没给搜索/状态，
+        // 这轮先补它，不让多样补位占满名额
+        val byName = usable.associateBy { it.nameEn }
+        ordered += RealtimeFacts.shortlistFloorNames(userText)
+            .mapNotNull { byName[it] }
         ordered += scored.filter { it.second > 0 }.map { it.first }
         ordered += diverseFill(usable,
             ordered.map { it.nameEn }.toSet())
@@ -416,7 +432,9 @@ object ModelShortlist {
                 names.take(4).joinToString("、") +
                 if (names.size > 4) " 等" else ""
         }
-        lines += "如「搜索新闻」「打开微信」；想看完整名单说「列出全部工具」。"
+        lines += "如「今天天气」「搜索新闻」「打开微信」；" +
+            "上面只数已启用的，默认关/已关的包不在内、" +
+            "这轮用不了。想看完整名单说「列出全部工具」。"
         return lines.take(10).joinToString("\n")
     }
 }

@@ -156,7 +156,7 @@ object BuiltinPlugins {
             ImageEditTools.packs() + CodePreviewTools.packs()
         // 插件清单里给一句"这样说",用户不用猜触发词
         val examples = mapOf(
-            "daily" to "这样说：现在几点 / 你有什么功能", "web" to "这样说：搜索新闻 / 搜一下…",
+            "daily" to "这样说：现在几点 / 你有什么功能", "web" to "这样说：今天天气 / 搜索新闻 / 查股价",
             "system" to "这样说：电量", "document" to "这样说：生成文档：内容",
             "notifications" to "这样说：最近通知",
             "terminal" to "这样说：终端执行 ls",

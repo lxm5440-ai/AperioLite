@@ -38,10 +38,17 @@ internal fun builtinPackDaily(): Pair<PluginManifest, Plugin> =
 
 internal fun builtinPackWeb(): Pair<PluginManifest, Plugin> =
     builtinPack("web", "网页搜索", listOf(SimpleTool("网页搜索", "web_search",
-        "联网搜索并返回结果摘要",
-        listOf("搜索", "搜一下", "网上查", "联网查", "帮我搜"),
+        "联网搜索并返回结果摘要。天气、新闻、股价、汇率、" +
+            "比分、路况、热搜等实时信息必须用它真查（天气" +
+            "没有单独工具，走这里），查不到明说，不要凭" +
+            "记忆编温度/价格/新闻；也可搜一般关键词",
+        listOf("搜索", "搜一下", "网上查", "联网查", "帮我搜",
+            "查天气", "看天气", "查股价", "查汇率", "查新闻",
+            "看热搜", "查比分", "查路况"),
         Risk.SAFE) { _, t ->
-        var q = t.trim()
+        // 实时查询先清洗搜索词（剥口头壳、留地点时间主题）
+        var q = com.xlm.aperiolite.core.RealtimeFacts
+            .directSearchQuery(t) ?: t.trim()
         listOf("帮我搜索", "帮我搜一下", "帮我搜", "联网搜索",
             "网上搜索", "联网查一下", "网上查一下", "联网查",
             "网上查", "搜一下", "搜索", "查一下", "查查",

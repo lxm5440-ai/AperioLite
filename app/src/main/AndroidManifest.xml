@@ -110,7 +110,8 @@
          用户主动访问的 http 页面。公网带密钥请求由应用层
          HostGuard 强制 https（密钥不走明文），公网 MCP 也
          强制 https，这两条不靠本开关兜底。 -->
-    <application android:label="Aperio"
+    <application android:name=".core.ApApplication"
+        android:label="Aperio"
         android:icon="@mipmap/ic_launcher"
         android:roundIcon="@mipmap/ic_launcher_round"
         android:theme="@android:style/Theme.Material.Light.NoActionBar"

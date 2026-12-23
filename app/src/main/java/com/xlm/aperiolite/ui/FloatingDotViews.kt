@@ -448,7 +448,7 @@ internal fun parseWakeChatAnswer(code: Int, successful: Boolean,
         ZeroActionGuard.verdict(clean, content, 0,
             withTools = false) ==
             ZeroActionGuard.Verdict.HANDOFF ->
-            ZeroActionGuard.handoffText(false, false)
+            ZeroActionGuard.handoffText(false, false, clean)
         RefusalGuard.verdict(clean, content, 0) !=
             RefusalGuard.Verdict.ALLOW ->
             localDirect() ?:

@@ -24,6 +24,7 @@ import android.widget.LinearLayout
 import android.widget.TextView
 import com.xlm.aperiolite.core.AppExecutors
 import com.xlm.aperiolite.core.AppLog
+import com.xlm.aperiolite.core.ServiceGuard
 import com.xlm.aperiolite.core.Channel
 import com.xlm.aperiolite.core.ChannelPolicy
 import com.xlm.aperiolite.tools.ApAccessibilityService
@@ -102,7 +103,13 @@ class VirtualScreenService : Service() {
 
     override fun onBind(intent: Intent?): IBinder? = null
 
-    override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+    override fun onStartCommand(intent: Intent?, flags: Int,
+                                startId: Int): Int =
+        ServiceGuard.guard("VirtualScreen", START_NOT_STICKY) {
+            onStartCommandInner()
+        }
+
+    private fun onStartCommandInner(): Int {
         instance = this
         if (running) { refresh(); return START_STICKY }
         running = true
@@ -173,7 +180,9 @@ class VirtualScreenService : Service() {
             text = label; textSize = 12f
             layoutParams = LinearLayout.LayoutParams(
                 0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
-            setOnClickListener { action() }
+            setOnClickListener {
+                ServiceGuard.guardUnit("VirtualScreen") { action() }
+            }
         }
         val row = LinearLayout(this).apply {
             addView(btn("上滑") { performCenterSwipe("上滑") })
@@ -215,8 +224,12 @@ class VirtualScreenService : Service() {
             }
         }
         root = panel; image = img; status = st
-        runCatching { wm?.addView(panel, params) }
-            .onFailure { running = false; stopSelf(); return START_NOT_STICKY }
+        if (!ServiceGuard.safeAddView("VirtualScreen", wm,
+                panel, params)) {
+            // 加窗失败清半截引用，不留假运行状态挡下次打开
+            root = null; image = null; status = null
+            running = false; stopSelf(); return START_NOT_STICKY
+        }
         refresh()
         return START_STICKY
     }
@@ -301,6 +314,10 @@ class VirtualScreenService : Service() {
      * 截完把小窗显示回来；失败明说，点画面可重试。
      */
     fun refresh() {
+        ServiceGuard.guardUnit("VirtualScreen") { refreshInner() }
+    }
+
+    private fun refreshInner() {
         if (capturing || acting) return
         capturing = true
         hidePanel()
@@ -436,11 +453,17 @@ class VirtualScreenService : Service() {
     }
 
     override fun onDestroy() {
+        ServiceGuard.guardUnit("VirtualScreen") { onDestroyInner() }
+    }
+
+    private fun onDestroyInner() {
         running = false
         if (instance === this) instance = null
         main.removeCallbacksAndMessages(null)
-        root?.let { runCatching { wm?.removeView(it) }.onFailure { AppLog.swallowed("VirtualScreen", it) } }
+        ServiceGuard.safeRemoveView("VirtualScreen", wm, root)
         root = null; image = null; status = null
+        val bmp = shownBmp; shownBmp = null
+        ServiceGuard.guardUnit("VirtualScreen") { bmp?.recycle() }
         super.onDestroy()
     }
 }

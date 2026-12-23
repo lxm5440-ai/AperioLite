@@ -70,6 +70,7 @@ object CrashLog {
         val text = buildString {
             append("Aperio 崩溃日志\n")
             append("时间：").append(time).append('\n')
+            append("进程：").append(processName()).append('\n')
             append("线程：").append(thread.name).append('\n')
             append("异常：").append(error.javaClass.name)
             error.message?.let { append("：").append(it) }
@@ -78,6 +79,14 @@ object CrashLog {
         atomicWrite(file, redact(text).take(MAX_CHARS)
             .toByteArray(Charsets.UTF_8))
     }
+
+    /** 当前进程名（主进程/浏览器子进程/服务先拉起的进程
+     *  分得清）；拿不到回 pid，不让日志路径再抛异常。 */
+    private fun processName(): String = try {
+        if (android.os.Build.VERSION.SDK_INT >= 28)
+            android.app.Application.getProcessName()
+        else "pid=" + Process.myPid()
+    } catch (e: Exception) { "pid=" + Process.myPid() }
 
     /** 密钥形状打码：与 AppLog/TaskLog 共用 LogRedact 一份规则。 */
     private fun redact(text: String): String = LogRedact.redact(text)

@@ -62,6 +62,11 @@ data class RouteFacts(
     val waitingConfirmAnswer: Boolean = false,
     /** 直达判定：命中且必填参数齐才 true。 */
     val directHitReady: Boolean = false,
+    /** 直达命中的是真只读工具（查电量/搜索/时间这类，
+     *  DirectRouter.isReadOnlyDirect 判定）：只读疑问
+     *  （「电量多少？」）放行直达真查，不被疑问句规则
+     *  杀掉落模型编数；动作类疑问仍交模型。 */
+    val directReadOnly: Boolean = false,
     /** 模型是主、工具辅助（用户 2026-12-23 定死）：
      *  true 时疑问句不被直达抢答、追问带摘要交模型承接；
      *  硬安全边界（毁系统/付款/注入）不受影响，仍先拦。 */
@@ -240,20 +245,27 @@ object RoutePriority {
                 if (facts.modelFirst) "追问带摘要交模型承接"
                 else "追问承接上一件"
         // 无歧义直达直接办，不绕模型，也不被问能力弱
-        // 形状吞掉复合句后件；但否定句绝不直达、疑问句
-        // 不抢答——调用方误判 ready 时这里兜底放行模型
-        // 理解叫停/真实意图（否定与疑问口径与
+        // 形状吞掉复合句后件；但否定句绝不直达、动作类
+        // 疑问句不抢答——调用方误判 ready 时这里兜底
+        // 放行模型理解叫停/真实意图（否定与疑问口径与
         // DirectRouter 同源，不另造一套；「能不能帮我
         // 打开微信」是请求形不算疑问，照常直达）。
+        // 只读疑问例外（2026-12-23 审计：疑问句杀只读
+        // 直达致电量编数）：「电量多少？」「今天天气
+        // 怎么样」命中的是真只读工具，疑问正是查询
+        // 本身，放行直达真查，模型不凭记忆编。
         if (facts.directHitReady) {
             if (DirectRouter.isNegated(text))
                 return RouteKind.LET_MODEL_DECIDE to
                     "否定句不直达，放行模型"
-            if (facts.modelFirst &&
+            if (facts.modelFirst && !facts.directReadOnly &&
                 DirectRouter.isQuestionForm(text))
                 return RouteKind.LET_MODEL_DECIDE to
-                    "疑问句不抢答，交模型决定"
-            return RouteKind.DIRECT_TOOL to "无歧义直达"
+                    "动作类疑问句不抢答，交模型决定"
+            return RouteKind.DIRECT_TOOL to
+                if (facts.directReadOnly &&
+                    DirectRouter.isQuestionForm(text))
+                    "只读疑问直达真查" else "无歧义直达"
         }
         // 问能力给本地总览；带任务/宾语/否定的不是
         // 问能力，绝不回清单

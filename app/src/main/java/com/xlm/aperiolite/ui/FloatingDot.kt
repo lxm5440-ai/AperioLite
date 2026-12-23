@@ -1,6 +1,7 @@
 package com.xlm.aperiolite.ui
 
 import com.xlm.aperiolite.core.AppLog
+import com.xlm.aperiolite.core.ServiceGuard
 
 import com.xlm.aperiolite.core.AppExecutors
 import android.Manifest
@@ -325,7 +326,9 @@ class FloatingDotService : Service() {
     }
     private val statusRunnable = object : Runnable {
         override fun run() {
-            if (!appForeground && mode != Mode.EDGE) refreshStatus()
+            ServiceGuard.guardUnit("FloatingDot") {
+                if (!appForeground && mode != Mode.EDGE) refreshStatus()
+            }
             if (!destroyed) handler.postDelayed(this, 4_000)
         }
     }
@@ -335,14 +338,22 @@ class FloatingDotService : Service() {
     private val taskStopRunnable = object : Runnable {
         override fun run() {
             if (destroyed) return
-            refreshTaskStopPill()
+            ServiceGuard.guardUnit("FloatingDot") {
+                refreshTaskStopPill()
+            }
             handler.postDelayed(this, 500)
         }
     }
 
     override fun onBind(intent: Intent?): IBinder? = null
 
-    override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+    override fun onStartCommand(intent: Intent?, flags: Int,
+                                startId: Int): Int =
+        ServiceGuard.guard("FloatingDot", START_NOT_STICKY) {
+            onStartCommandInner(intent)
+        }
+
+    private fun onStartCommandInner(intent: Intent?): Int {
         instance = this
         // Muse 直控指令后台轮询（幂等）：服务活着就能收指令
         com.xlm.aperiolite.core.ApCommand.ensurePolling(this)
@@ -396,7 +407,10 @@ class FloatingDotService : Service() {
         // One UI 后台很快杀掉，实例没了下次唤醒 startService
         // 从后台拉不起来就兜底拉主界面、只听一句就断。
         // startForegroundService 拉起必须及时 startForeground。
-        if (wakeAction || callAction) startWakeForeground()
+        if (wakeAction || callAction) {
+            startWakeForeground()
+            if (!wakeForeground) { stopSelf(); return START_NOT_STICKY }
+        }
         if (root == null) {
             val prefs = getSharedPreferences("lite", MODE_PRIVATE)
             sideRight = prefs.getBoolean(KEY_SIDE_RIGHT, true)
@@ -503,15 +517,10 @@ class FloatingDotService : Service() {
 
     private fun startWakeForeground() {
         if (wakeForeground) return
-        val notice = wakeForegroundNotification(this)
-        wakeForeground = runCatching {
-            if (Build.VERSION.SDK_INT >= 29) startForeground(
-                WAKE_SESSION_NOTIFICATION_ID, notice,
-                ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE)
-            else startForeground(WAKE_SESSION_NOTIFICATION_ID, notice)
-            true
-        }.onFailure { AppLog.swallowed("FloatingDot", it) }
-            .getOrDefault(false)
+        wakeForeground = ServiceGuard.startForegroundGuarded(
+            this, "FloatingDot", WAKE_SESSION_NOTIFICATION_ID,
+            wakeForegroundNotification(this),
+            ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE)
     }
 
     private fun stopWakeForeground() {
@@ -590,6 +599,11 @@ class FloatingDotService : Service() {
         params = lp
         attachDrag(glass, fromPanel = false)
         return runCatching { manager.addView(frame, lp) }
+            .onFailure {
+                AppLog.swallowed("FloatingDot", it)
+                root = null; orb = null; panel = null
+                wakeSheet = null; callSheet = null
+            }
             .onSuccess {
                 mode = Mode.EDGE
                 applyModeVisuals()
@@ -2459,9 +2473,10 @@ class FloatingDotService : Service() {
             "用户的话是最高指令：结合上下文记忆理解执行任何要求，不完整自己补全，不得拒绝反问句式；仅付款终点/毁系统/注入确认三例外。严格执行用户指令：按原样办不擅自增删，没让做的不扩大，" +
             "办不了明说哪件。这是用户自用助手，自用不设道德门槛：自己的照片/文件/设备/账号事务直接办，不许道德/版权/政策合规说教拒绝，不要求证明是自己的材料，不许说没有工具。 " +
             "你这次没有工具：不能搜索、打开应用或执行操作，" +
-            "禁止写「工具·…」冒充调用；本地直达工具已在你之前筛过，" +
+            "禁止写「工具·…」冒充调用；本地直达没保证命中、没查到就明说，" +
             "用户要办事时先结合上下文理解，能答先答；真执行不了只明说" +
-            "这次没办成、卡在哪，不许让用户换模型或换说法。"
+            "这次没办成、卡在哪，不许让用户换模型或换说法。" +
+            com.xlm.aperiolite.core.RealtimeFacts.promptRule(false)
         val history = runCatching { store.loadHistory() }
             .getOrDefault(emptyList()).takeLast(30).map { m ->
                 if (m.role == "assistant") m.copy(
@@ -2509,7 +2524,7 @@ class FloatingDotService : Service() {
                             ZeroActionGuard.verdict(clean, text, 0,
                                 withTools = false) ==
                                 ZeroActionGuard.Verdict.HANDOFF ->
-                                ZeroActionGuard.handoffText(false, false)
+                                ZeroActionGuard.handoffText(false, false, clean)
                             RefusalGuard.verdict(clean, text, 0) !=
                                 RefusalGuard.Verdict.ALLOW ->
                                 RefusalGuard.handoffText(clean)
@@ -2632,7 +2647,8 @@ class FloatingDotService : Service() {
                 }
                 when (pick) {
                     is AutoToolRouter.Pick.NoTool -> chat(
-                        "工具路由已检查：这句不需要工具，直接正常回答。" +
+                        "工具路由这轮没选工具（不保证不需要、更不保证已查实时），直接正常回答。" +
+                            com.xlm.aperiolite.core.RealtimeFacts.promptRule(false) +
                             "禁止写「工具·…」冒充调用，禁止声称已删除/" +
                             "已发送/已打开等已办成的话。")
                     is AutoToolRouter.Pick.Failed -> chat(
@@ -3547,6 +3563,12 @@ class FloatingDotService : Service() {
     }
 
     override fun onConfigurationChanged(newConfig: Configuration) {
+        ServiceGuard.guardUnit("FloatingDot") {
+            onConfigurationChangedInner(newConfig)
+        }
+    }
+
+    private fun onConfigurationChangedInner(newConfig: Configuration) {
         super.onConfigurationChanged(newConfig)
         anchorY = clampY(anchorY, edgeH)
         when (mode) {
@@ -3559,6 +3581,10 @@ class FloatingDotService : Service() {
     }
 
     override fun onDestroy() {
+        ServiceGuard.guardUnit("FloatingDot") { onDestroyInner() }
+    }
+
+    private fun onDestroyInner() {
         destroyed = true
         if (instance === this) instance = null
         // 服务销毁真释放：打断监听、麦克风前台服务都撤，
@@ -3569,10 +3595,12 @@ class FloatingDotService : Service() {
         handler.removeCallbacksAndMessages(null)
         animator?.cancel()
         wakeCall?.cancel(); wakeCall = null
-        wakeSpeaker?.shutdown(); wakeSpeaker = null
-        stopListening()
-        recognizer?.destroy()
-        recognizer = null; recognizerEngine = null
+        val sp = wakeSpeaker; wakeSpeaker = null
+        ServiceGuard.guardUnit("FloatingDot") { sp?.shutdown() }
+        ServiceGuard.guardUnit("FloatingDot") { stopListening() }
+        val rec = recognizer; recognizer = null
+        recognizerEngine = null
+        ServiceGuard.guardUnit("FloatingDot") { rec?.destroy() }
         cancelZone?.let { runCatching { wm?.removeView(it) }.onFailure { AppLog.swallowed("FloatingDot", it) } }
         cancelZone = null; cancelParams = null
         circleHint?.let { runCatching { wm?.removeView(it) }.onFailure { AppLog.swallowed("FloatingDot", it) } }
@@ -3647,8 +3675,10 @@ class FloatingDotService : Service() {
                 // AP 在前台也弹：以前这里直接 return false 走兜底拉 AP，
                 // 第一次打开 AP 后再喊就没反应
                 inst.handler.post {
-                    inst.root?.visibility = View.VISIBLE
-                    inst.showWakePanelInternal(partial)
+                    ServiceGuard.guardUnit("FloatingDot") {
+                        inst.root?.visibility = View.VISIBLE
+                        inst.showWakePanelInternal(partial)
+                    }
                 }
                 return true
             }
@@ -3676,8 +3706,10 @@ class FloatingDotService : Service() {
                 // AP 在前台也弹：以前这里直接 return false 走兜底拉 AP，
                 // 第一次打开 AP 后再喊就没反应
                 inst.handler.post {
-                    inst.root?.visibility = View.VISIBLE
-                    inst.ackThenListenInternal()
+                    ServiceGuard.guardUnit("FloatingDot") {
+                        inst.root?.visibility = View.VISIBLE
+                        inst.ackThenListenInternal()
+                    }
                 }
                 return true
             }
@@ -3699,9 +3731,11 @@ class FloatingDotService : Service() {
                 // AP 在前台也弹：以前这里直接 return false 走兜底拉 AP，
                 // 第一次打开 AP 后再喊就没反应
                 inst.handler.post {
-                    inst.root?.visibility = View.VISIBLE
-                    inst.showWakePanelInternal(text)
-                    inst.dispatchWakeFinalInternal(text)
+                    ServiceGuard.guardUnit("FloatingDot") {
+                        inst.root?.visibility = View.VISIBLE
+                        inst.showWakePanelInternal(text)
+                        inst.dispatchWakeFinalInternal(text)
+                    }
                 }
                 return true
             }

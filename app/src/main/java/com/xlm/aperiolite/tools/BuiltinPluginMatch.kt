@@ -278,9 +278,15 @@ internal class SimpleTool(
                 head in listOf("今天星期几", "今天周几", "星期几了")
             "system_status" -> cachedRegexBuiltinPlugins9
                 .matches(head)
+            // 实时信息走现有联网搜索：天气/股价/汇率/
+            // 比分/路况等查询形状直达真查（天气已删，
+            // 不新建功能）；概念问句在 RealtimeFacts
+            // 里已排除，不把「股票是什么」拿去搜索
             "web_search" -> cachedRegexBuiltinPlugins10
                 .matches(head) || head in listOf(
-                    "今天有什么新闻", "有什么新闻", "看看新闻")
+                    "今天有什么新闻", "有什么新闻", "看看新闻") ||
+                com.xlm.aperiolite.core.RealtimeFacts
+                    .directSearchQuery(head) != null
             "flashlight" -> cachedRegexBuiltinPlugins11.matches(head)
             "volume" -> cachedRegexBuiltinPlugins12
                 .matches(head) || head in listOf(

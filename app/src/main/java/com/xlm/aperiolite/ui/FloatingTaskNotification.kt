@@ -42,7 +42,9 @@ internal object FloatingTaskNotification {
     @Volatile private var ownTaskRunning = false
     @Volatile private var lastTaskNotifKey = ""
     private const val TASK_CHANNEL_ID = "ap2_task"
-    private const val TASK_NOTIFICATION_ID = 4102
+    // 与唤醒前台服务通知 4102 分开：同 ID 时任务通知会顶掉/
+    // 取消前台服务通知，ROM 可能杀服务（2026-12-23 崩溃审计）。
+    private const val TASK_NOTIFICATION_ID = 4103
 
     /**
      * 主界面上报任务状态：busy 变 true 注册停止回调

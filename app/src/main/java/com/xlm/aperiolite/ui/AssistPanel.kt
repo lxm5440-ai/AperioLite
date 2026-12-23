@@ -41,6 +41,7 @@ import com.xlm.aperiolite.core.InternalIntent
 import com.xlm.aperiolite.core.OneShotCancel
 import com.xlm.aperiolite.core.OneShotChat
 import com.xlm.aperiolite.core.OneShotException
+import com.xlm.aperiolite.core.ServiceGuard
 import com.xlm.aperiolite.core.Stop
 import com.xlm.aperiolite.data.ModelProfile
 import com.xlm.aperiolite.data.ModelRole
@@ -76,7 +77,9 @@ open class AssistPanelSession(ctx: Context) : VoiceInteractionSession(ctx) {
 
     private val appCtx = ctx.applicationContext
     private val main = Handler(Looper.getMainLooper())
-    private val store = Store(appCtx)
+    // 懒建：会话由系统构造，构造期读配置抛异常会直接崩进程；
+    // 首次用都在已兜底的入口里，失败只关面板不崩
+    private val store: Store by lazy { Store(appCtx) }
 
     private var settings = AssistSettings()
     private var screen: AssistScreenResult? = null
@@ -129,7 +132,9 @@ open class AssistPanelSession(ctx: Context) : VoiceInteractionSession(ctx) {
                 if (accent) 0xFF2E6BE6.toInt()
                 else 0xFF2A2D34.toInt(), 14)
             isClickable = true
-            setOnClickListener { onClick() }
+            setOnClickListener {
+                ServiceGuard.guardUnit("AssistPanel") { onClick() }
+            }
         }
 
     private fun rowParams(weight: Float = 1f, leftDp: Int = 0) =
@@ -138,7 +143,24 @@ open class AssistPanelSession(ctx: Context) : VoiceInteractionSession(ctx) {
             if (leftDp > 0) leftMargin = dp(leftDp)
         }
 
-    override fun onCreateContentView(): View {
+    override fun onCreateContentView(): View =
+        ServiceGuard.guard("AssistPanel", fallbackContentView()) {
+            createContentViewInner()
+        }
+
+    /** 建窗失败的极简兜底窗：明说打不开、能关闭，不崩进程。 */
+    private fun fallbackContentView(): View =
+        TextView(appCtx).apply {
+            text = "问当前屏幕面板这次没打开，关掉再试一次。"
+            textSize = 15f
+            setTextColor(Color.WHITE)
+            setPadding(dp(16), dp(16), dp(16), dp(16))
+            setOnClickListener {
+                ServiceGuard.guardUnit("AssistPanel") { finish() }
+            }
+        }
+
+    private fun createContentViewInner(): View {
         actionBtns.clear()
         val sheet = LinearLayout(appCtx).apply {
             orientation = LinearLayout.VERTICAL
@@ -336,6 +358,12 @@ open class AssistPanelSession(ctx: Context) : VoiceInteractionSession(ctx) {
     }
 
     override fun onShow(args: Bundle?, showFlags: Int) {
+        ServiceGuard.guardUnit("AssistPanel") {
+            onShowInner(args, showFlags)
+        }
+    }
+
+    private fun onShowInner(args: Bundle?, showFlags: Int) {
         super.onShow(args, showFlags)
         // 每次唤起都是新一轮：旧问答/旧屏幕不串到这次
         askGen++
@@ -377,6 +405,14 @@ open class AssistPanelSession(ctx: Context) : VoiceInteractionSession(ctx) {
     override fun onHandleAssist(
         state: VoiceInteractionSession.AssistState
     ) {
+        ServiceGuard.guardUnit("AssistPanel") {
+            onHandleAssistInner(state)
+        }
+    }
+
+    private fun onHandleAssistInner(
+        state: VoiceInteractionSession.AssistState
+    ) {
         // 多窗口时只认焦点应用那份，别把旁边窗口的文字
         // 混进当前屏幕；焦点份还没到时先收第一份兜底
         if (!state.isFocused && structureReceived) return
@@ -388,11 +424,19 @@ open class AssistPanelSession(ctx: Context) : VoiceInteractionSession(ctx) {
     override fun onHandleAssist(data: Bundle?,
                                 structure: AssistStructure?,
                                 content: AssistContent?) {
-        handleStructure(structure,
-            structure?.activityComponent?.packageName)
+        ServiceGuard.guardUnit("AssistPanel") {
+            handleStructure(structure,
+                structure?.activityComponent?.packageName)
+        }
     }
 
     override fun onAssistStructureFailure(error: Throwable?) {
+        ServiceGuard.guardUnit("AssistPanel") {
+            onAssistStructureFailureInner()
+        }
+    }
+
+    private fun onAssistStructureFailureInner() {
         structureReceived = true
         screen = null
         statusView?.text = "系统没把当前屏幕文字送过来" +
@@ -407,24 +451,35 @@ open class AssistPanelSession(ctx: Context) : VoiceInteractionSession(ctx) {
     }
 
     override fun onHide() {
-        super.onHide()
-        speaker?.stop()
-        recognizer?.cancel()
+        ServiceGuard.guardUnit("AssistPanel") {
+            super.onHide()
+            speaker?.stop()
+            recognizer?.cancel()
+        }
     }
 
     override fun onDestroy() {
-        cancelSignal?.cancel()
-        speaker?.shutdown()
-        speaker = null
-        recognizer?.destroy()
-        recognizer = null
-        super.onDestroy()
+        // 销毁竞态兜底：朗读/识别已关再关、迟到回调都只记日志；
+        // 先摘引用再关，关的过程中回调进来也拿不到半截对象
+        ServiceGuard.guardUnit("AssistPanel") { cancelSignal?.cancel() }
+        val sp = speaker; speaker = null
+        ServiceGuard.guardUnit("AssistPanel") { sp?.shutdown() }
+        val rec = recognizer; recognizer = null
+        ServiceGuard.guardUnit("AssistPanel") { rec?.destroy() }
+        ServiceGuard.guardUnit("AssistPanel") { super.onDestroy() }
     }
 
     /** 系统送来控件树：立刻转快照拼文字（结构是懒加载
      *  的，拖到回调外读可能失效），更新状态行。 */
     private fun handleStructure(structure: AssistStructure?,
                                 pkg: String?) {
+        ServiceGuard.guardUnit("AssistPanel") {
+            handleStructureInner(structure, pkg)
+        }
+    }
+
+    private fun handleStructureInner(structure: AssistStructure?,
+                                     pkg: String?) {
         structureReceived = true
         appLabel = pkg?.let { labelOf(it) }.orEmpty()
         if (structure == null) {
@@ -445,20 +500,25 @@ open class AssistPanelSession(ctx: Context) : VoiceInteractionSession(ctx) {
                     .getOrNull() ?: continue
                 snapshot(child, depth + 1)?.let { kids += it }
             }
-            return AssistNodeSnapshot(
-                text = node.text?.toString().orEmpty(),
-                contentDescription =
-                    node.contentDescription?.toString().orEmpty(),
-                hint = node.hint.orEmpty(),
-                className = node.className.orEmpty(),
-                inputType = node.inputType,
-                autofillHints =
-                    node.autofillHints?.toList().orEmpty(),
-                visible = node.visibility == View.VISIBLE &&
-                    node.alpha > 0.01f,
-                assistBlocked = node.isAssistBlocked,
-                left = node.left, top = node.top,
-                children = kids)
+            // 节点属性是懒加载 IPC：前台应用已退/结构失效时
+            // 逐个抛异常，单个节点读不到就跳过它，不崩整窗
+            return runCatching {
+                AssistNodeSnapshot(
+                    text = node.text?.toString().orEmpty(),
+                    contentDescription =
+                        node.contentDescription?.toString()
+                            .orEmpty(),
+                    hint = node.hint.orEmpty(),
+                    className = node.className.orEmpty(),
+                    inputType = node.inputType,
+                    autofillHints =
+                        node.autofillHints?.toList().orEmpty(),
+                    visible = node.visibility == View.VISIBLE &&
+                        node.alpha > 0.01f,
+                    assistBlocked = node.isAssistBlocked,
+                    left = node.left, top = node.top,
+                    children = kids)
+            }.getOrNull()
         }
         for (w in 0 until structure.windowNodeCount) {
             val rootNode = runCatching {
@@ -534,7 +594,9 @@ open class AssistPanelSession(ctx: Context) : VoiceInteractionSession(ctx) {
                 setPadding(dp(12), dp(9), dp(12), dp(9))
                 background = rounded(0xFF2A2D34.toInt(), 12)
                 isClickable = true
-                setOnClickListener { onClick() }
+                setOnClickListener {
+                ServiceGuard.guardUnit("AssistPanel") { onClick() }
+            }
             }, LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
                 ViewGroup.LayoutParams.WRAP_CONTENT).apply {
@@ -650,7 +712,8 @@ open class AssistPanelSession(ctx: Context) : VoiceInteractionSession(ctx) {
                     maxTokens = 1400, temperature = 0.3,
                     callTimeoutSec = 100, cancelSignal = cancel)
                 main.post {
-                    if (gen != askGen) return@post
+                    ServiceGuard.guardUnit("AssistPanel") {
+                    if (gen != askGen) return@guardUnit
                     busy = false
                     stopBtn?.visibility = View.GONE
                     // 面板只说人话：直达标注内部标记不上屏不朗读
@@ -675,10 +738,12 @@ open class AssistPanelSession(ctx: Context) : VoiceInteractionSession(ctx) {
                         else "好了。追问直接打字/语音，" +
                             "「带上当前屏幕」开着就继续带屏幕问。"
                     if (settings.readAloud) speak(shownAnswer)
+                    }
                 }
             } catch (e: Exception) {
                 main.post {
-                    if (gen != askGen) return@post
+                    ServiceGuard.guardUnit("AssistPanel") {
+                    if (gen != askGen) return@guardUnit
                     busy = false
                     stopBtn?.visibility = View.GONE
                     // 失败的这轮不进追问历史，免得下次重复带
@@ -690,6 +755,7 @@ open class AssistPanelSession(ctx: Context) : VoiceInteractionSession(ctx) {
                     answerView?.text = "没问成：" + msg
                     statusView?.text = "这次没问成，未发送成功。" +
                         "检查模型/网络后重新问。"
+                    }
                 }
             }
         }
@@ -704,6 +770,10 @@ open class AssistPanelSession(ctx: Context) : VoiceInteractionSession(ctx) {
     }
 
     private fun speak(text: String) {
+        ServiceGuard.guardUnit("AssistPanel") { speakInner(text) }
+    }
+
+    private fun speakInner(text: String) {
         val sp = speaker ?: SentenceSpeaker(appCtx)
             .also { speaker = it }
         sp.feed(text)
@@ -726,6 +796,10 @@ open class AssistPanelSession(ctx: Context) : VoiceInteractionSession(ctx) {
     }
 
     private fun toggleVoice() {
+        ServiceGuard.guardUnit("AssistPanel") { toggleVoiceInner() }
+    }
+
+    private fun toggleVoiceInner() {
         val rec = recognizer
         if (rec?.listening == true) {
             rec.finish()

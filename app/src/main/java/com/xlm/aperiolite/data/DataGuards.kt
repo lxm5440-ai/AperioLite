@@ -568,12 +568,13 @@ object ModelToolSupport {
 object FakeToolCallGuard {
     const val replacement: String =
         "这条回复只是把工具写成了文字，没有真正执行，也没有拿到结果。" +
-        "本机直达工具已先筛过，这件先没办成；再说一次我结合" +
+        "这件先没办成（本地直达没保证命中）；再说一次我结合" +
         "上下文接着办，不用换说法。"
 
     const val falseToolScopeReplacement: String =
         "刚才那句工具范围说错了：核心工具和插件工具都在本机同一份" +
-        "工具清单里，支持工具的模型都能真调用，不是只有核心几个。" +
+        "工具清单里，已启用且在本轮清单里的能真调用（默认关/已关" +
+        "包不在内），不是只有核心几个。" +
         "问「检查所有工具插件」会直接列本机真清单。"
 
     const val falseMediaScopeReplacement: String =
@@ -660,14 +661,27 @@ object FakeToolCallGuard {
         falseToolScope.findAll(text).any { m ->
             val before = text.substring(
                 maxOf(0, m.range.first - 12), m.range.first)
-            // 「不是只有 4 个」是在纠正假说法，不拦
+            // 「不是只有 4 个」是在纠正假说法，不拦；
+            // 诚实说默认关/被关的包不在本轮清单、这次
+            // 没查到，是真话明说（审计5），不按假分层拦
             listOf("不是", "并非", "不止", "不只有", "并非只有")
-                .none { it in before }
+                .none { it in before } &&
+            listOf("默认关", "被关", "已关", "用户关", "关着")
+                .none { it in m.value }
         })
 
-    fun replacementFor(text: String): String = when {
+    fun replacementFor(text: String,
+                       userText: String = ""): String = when {
         hasFalseMediaScope(text) -> falseMediaScopeReplacement
         hasFalseToolScope(text) -> falseToolScopeReplacement
+        // 实时编数：明说没查到+包可能关着，不给假数字
+        com.xlm.aperiolite.core.RealtimeFacts
+            .isUnverifiedClaim(userText, text) ||
+            (userText.isBlank() &&
+                com.xlm.aperiolite.core.RealtimeFacts
+                    .looksLikeConcreteRealtime(text)) ->
+            com.xlm.aperiolite.core.RealtimeFacts
+                .UNVERIFIED_REPLACEMENT
         else -> replacement
     }
 
@@ -887,6 +901,13 @@ object FakeToolCallGuard {
         if (hasDirectLabel(text)) return true
         if (hasFalseToolScope(text)) return true
         if (!allowClaim && containsCompletionClaim(text, u)) return true
+        // 实时编数（审计4）：问天气/股价/新闻/电量却
+        // 无真结果给具体数字/状况，与假完成同等拦截；
+        // 真工具结果汇总 allowClaim 豁免，诚实说没
+        // 查到/包关着在 RealtimeFacts 里已放行
+        if (!allowClaim && com.xlm.aperiolite.core
+                .RealtimeFacts.isUnverifiedClaim(u, text))
+            return true
         // 用户真在问工具/能力本身，列清单或讲原理不是假调用
         if (listOf("工具", "功能", "能力").any { it in u} &&
             listOf("什么", "哪些", "清单", "能做", "原理", "怎么",
@@ -940,8 +961,8 @@ object FakeToolCallGuard {
             stripDirectLabels(text).trim() else text.trim()
         if (hasFalseToolScope(noLabel))
             return "（上一条关于工具范围的说法不准确，已纠正：" +
-                "核心和插件工具都在同一份清单里，支持工具的模型" +
-                "都能真调用；具体数量以本机能力清单为准。）"
+                "核心和插件工具都在同一份清单里，已启用且在本轮" +
+                "清单里的能真调用，默认关/已关包不在内；以清单为准。）"
         if ("工具" in noLabel) {
             val lines = noLabel.lines()
             val markerLines = lines.count {
@@ -1022,9 +1043,16 @@ object ZeroActionGuard {
                 alreadyRetried: Boolean = false,
                 withTools: Boolean = true): Verdict {
         if (toolCount > 0 || summaryMode) return Verdict.ALLOW
-        if (!isWriteTask(userText)) return Verdict.ALLOW
         val r = reply.trim()
         if (r.isEmpty()) return Verdict.ALLOW
+        // 实时编数与写任务假完成同等：问天气/股价/
+        // 电量、零工具却给具体数字，先驳回真查一次，
+        // 再不行明说没查到，不让编数上屏
+        if (com.xlm.aperiolite.core.RealtimeFacts
+                .isUnverifiedClaim(userText, r))
+            return if (alreadyRetried || !withTools)
+                Verdict.HANDOFF else Verdict.REJECT_RETRY
+        if (!isWriteTask(userText)) return Verdict.ALLOW
         val claim = FakeToolCallGuard.looksLike(r, userText) ||
             FakeToolCallGuard.containsCompletionClaim(r, userText)
         val emptyPromise = shortAck.matches(r) || promise.containsMatchIn(r)
@@ -1040,18 +1068,25 @@ object ZeroActionGuard {
 
     /** 驳回重试时加进系统提示的纠正令。 */
     const val retryHint: String =
-        "上一条回复被系统驳回：这是要真办事的任务，你没有调用任何工具，" +
-        "只回了确认/承诺/完成式。这次必须通过 tool_calls 真正调用工具办，" +
-        "结合上下文补全后真调用，不许反问句式；实在办不了明说缺什么；禁止只回「好的」，" +
-        "禁止声称已完成，禁止把工具写成文字。"
+        "上一条回复被系统驳回：这是要真办事/查实时信息的任务，你没有调用任何工具，" +
+        "只回了确认/承诺/完成式或凭记忆编的实时数字。这次必须通过 tool_calls " +
+        "真正调用工具办（天气/新闻/股价走 web_search，电量/时间走 " +
+        "system_status/datetime），结合上下文补全后真调用，不许反问句式；" +
+        "工具不在清单/默认关包用不了就明说没查到；禁止只回「好的」，" +
+        "禁止声称已完成，禁止把工具写成文字，禁止编实时数字。"
 
-    fun handoffText(alreadyRetried: Boolean, withTools: Boolean): String =
-        if (alreadyRetried)
+    fun handoffText(alreadyRetried: Boolean, withTools: Boolean,
+                    userText: String = ""): String =
+        if (com.xlm.aperiolite.core.RealtimeFacts
+                .isRealtimeQuery(userText))
+            com.xlm.aperiolite.core.RealtimeFacts
+                .UNVERIFIED_REPLACEMENT
+        else if (alreadyRetried)
             "这件没办成：已让模型重试一次仍没真执行。" +
                 "再说一次我结合上下文接着办，也可以点停止后自己接管。"
         else if (!withTools)
-            "这件没办成：本机直达工具已先筛过、这轮模型也没有" +
-                "真执行。再说一次我结合上下文接着办，不用换说法。"
+            "这件没办成：这轮模型没有真执行，本地直达也" +
+                "没保证命中。再说一次我结合上下文接着办，不用换说法。"
         else FakeToolCallGuard.replacement
 }
 

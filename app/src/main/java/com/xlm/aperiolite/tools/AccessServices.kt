@@ -13,6 +13,7 @@ import android.os.Looper
 import android.view.accessibility.AccessibilityEvent
 import android.view.accessibility.AccessibilityNodeInfo
 import android.view.accessibility.AccessibilityWindowInfo
+import com.xlm.aperiolite.core.ServiceGuard
 import com.xlm.aperiolite.data.Store
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
@@ -76,11 +77,19 @@ internal object WindowPickLogic {
  */
 class ApAccessibilityService : AccessibilityService() {
     override fun onServiceConnected() {
+        ServiceGuard.installCrashLog(this)
         running = true
         instance = this
     }
 
     override fun onAccessibilityEvent(event: AccessibilityEvent?) {
+        ServiceGuard.guardUnit("AccessServices") {
+            onAccessibilityEventInner(event)
+        }
+    }
+
+    private fun onAccessibilityEventInner(
+        event: AccessibilityEvent?) {
         val pkg = event?.packageName?.toString() ?: return
         if (pkg.isEmpty()) return
         eventCount++
@@ -98,7 +107,7 @@ class ApAccessibilityService : AccessibilityService() {
     override fun onDestroy() {
         running = false
         if (instance === this) instance = null
-        super.onDestroy()
+        ServiceGuard.guardUnit("AccessServices") { super.onDestroy() }
     }
 
     /** 一个候选窗口：根节点+包名+显示名（已接入应用用接入名）。 */
@@ -164,7 +173,10 @@ class ApAccessibilityService : AccessibilityService() {
         fun walk(n: AccessibilityNodeInfo?, depth: Int) {
             if (n == null || depth > 40) return
             if (budget-- <= 0) { truncated = true; return }
-            if (n.isVisibleToUser) {
+            // 节点已失效（界面刚切换）逐个跳过，不崩读屏调用方
+            val visible = runCatching { n.isVisibleToUser }
+                .getOrDefault(false)
+            if (visible) {
                 listOf(n.text, n.contentDescription).forEach { v ->
                     val t = v?.toString()?.trim().orEmpty()
                     if (t.isEmpty()) return@forEach
@@ -175,7 +187,12 @@ class ApAccessibilityService : AccessibilityService() {
                     }
                 }
             }
-            for (i in 0 until n.childCount) walk(n.getChild(i), depth + 1)
+            val kidsN = runCatching { n.childCount }
+                .getOrDefault(0)
+            for (i in 0 until kidsN) {
+                walk(runCatching { n.getChild(i) }.getOrNull(),
+                    depth + 1)
+            }
         }
         walk(root, 0)
         val lines = out.toList()
@@ -226,7 +243,12 @@ class ApAccessibilityService : AccessibilityService() {
                         if (!cr.isEmpty && Rect.intersects(cr, screen)) cr else r)
                 }
             }
-            for (i in 0 until n.childCount) walk(n.getChild(i), depth + 1)
+            val kidsN = runCatching { n.childCount }
+                .getOrDefault(0)
+            for (i in 0 until kidsN) {
+                walk(runCatching { n.getChild(i) }.getOrNull(),
+                    depth + 1)
+            }
         }
         // 逐窗找：第一个有命中的窗口为准（已接入小窗优先），
         // 不把 Muse 聊天里的同名文字和抖音的混在一起数
@@ -342,7 +364,12 @@ class ApAccessibilityService : AccessibilityService() {
                     if (t.isNotEmpty()) hits += Triple(r.top, r.left, t.take(300))
                 }
             }
-            for (i in 0 until n.childCount) walk(n.getChild(i), depth + 1)
+            val kidsN = runCatching { n.childCount }
+                .getOrDefault(0)
+            for (i in 0 until kidsN) {
+                walk(runCatching { n.getChild(i) }.getOrNull(),
+                    depth + 1)
+            }
         }
         // 圈选框可能圈的是小窗：全部候选窗口都扫，按位置合并
         for (cand in cands) { budget = 2000; walk(cand.root, 0) }
@@ -374,7 +401,12 @@ class ApAccessibilityService : AccessibilityService() {
                         hit.length < best!!.first))
                     best = hit.length to r
             }
-            for (i in 0 until n.childCount) walk(n.getChild(i), depth + 1)
+            val kidsN = runCatching { n.childCount }
+                .getOrDefault(0)
+            for (i in 0 until kidsN) {
+                walk(runCatching { n.getChild(i) }.getOrNull(),
+                    depth + 1)
+            }
         }
         for (cand in cands) {
             budget = 2500; walk(cand.root, 0)
@@ -398,7 +430,12 @@ class ApAccessibilityService : AccessibilityService() {
             if (n == null || depth > 40 || budget-- <= 0 ||
                 target != null) return
             if (n.isEditable && n.isFocused) { target = n; return }
-            for (i in 0 until n.childCount) walk(n.getChild(i), depth + 1)
+            val kidsN = runCatching { n.childCount }
+                .getOrDefault(0)
+            for (i in 0 until kidsN) {
+                walk(runCatching { n.getChild(i) }.getOrNull(),
+                    depth + 1)
+            }
         }
         for (cand in cands) {
             budget = 2500; walk(cand.root, 0)
@@ -414,8 +451,12 @@ class ApAccessibilityService : AccessibilityService() {
                 if (n.isEditable && n.isVisibleToUser) {
                     count++; only = n
                 }
-                for (i in 0 until n.childCount)
-                    walk2(n.getChild(i), depth + 1)
+                val kids2 = runCatching { n.childCount }
+                    .getOrDefault(0)
+                for (i in 0 until kids2) {
+                    walk2(runCatching { n.getChild(i) }
+                        .getOrNull(), depth + 1)
+                }
             }
             walk2(root, 0)
             if (count != 1) return false
@@ -499,7 +540,12 @@ class ApAccessibilityService : AccessibilityService() {
                             dm.widthPixels, dm.heightPixels))
                 }
             }
-            for (i in 0 until n.childCount) walk(n.getChild(i), depth + 1)
+            val kidsN = runCatching { n.childCount }
+                .getOrDefault(0)
+            for (i in 0 until kidsN) {
+                walk(runCatching { n.getChild(i) }.getOrNull(),
+                    depth + 1)
+            }
         }
         walk(root, 0)
         return out
@@ -552,10 +598,18 @@ class ApAccessibilityService : AccessibilityService() {
  */
 class ApNotificationListener : NotificationListenerService() {
     override fun onListenerConnected() {
+        ServiceGuard.installCrashLog(this)
         running = true
     }
 
     override fun onNotificationPosted(sbn: StatusBarNotification?) {
+        ServiceGuard.guardUnit("AccessServices") {
+            onNotificationPostedInner(sbn)
+        }
+    }
+
+    private fun onNotificationPostedInner(
+        sbn: StatusBarNotification?) {
         val n = sbn?.notification ?: return
         val extras = n.extras
         val title = extras?.getCharSequence(Notification.EXTRA_TITLE)

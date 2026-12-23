@@ -26,29 +26,35 @@ class NodeService : Service() {
     override fun onBind(intent: Intent?): IBinder? = null
 
     override fun onStartCommand(intent: Intent?, flags: Int,
-                                startId: Int): Int {
+                                startId: Int): Int =
+        ServiceGuard.guard("NodeService", START_NOT_STICKY) {
+            onStartCommandInner(intent)
+        }
+
+    private fun onStartCommandInner(intent: Intent?): Int {
         instance = this
+        // 先真进前台再走停止/没跑起来早退：被
+        // startForegroundService 拉起却没调 startForeground
+        // 就 stopSelf，系统到点抛 DidNotStartInTime 崩进程
+        val ok = ServiceGuard.startForegroundGuarded(
+            this, "NodeService", NOTIFICATION_ID, buildNotice(),
+            ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC)
         if (intent?.action == ACTION_STOP) {
-            NodeServer.stop()
-            stopForeground(STOP_FOREGROUND_REMOVE)
+            ServiceGuard.guardUnit("NodeService") {
+                NodeServer.stop()
+            }
+            ServiceGuard.stopForegroundGuarded(this, "NodeService")
             stopSelf()
             return START_NOT_STICKY
         }
         if (!NodeServer.running) {
             // 节点没真起来（没局域网/端口占用）不硬撑前台服务假装常驻
+            ServiceGuard.stopForegroundGuarded(this, "NodeService")
             stopSelf()
             return START_NOT_STICKY
         }
         NodeServer.onHostedStateChanged = { refreshOrStop() }
         NodeServer.setHostedByService(true)
-        val ok = runCatching {
-            if (Build.VERSION.SDK_INT >= 29) {
-                startForeground(NOTIFICATION_ID, buildNotice(),
-                    ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC)
-            } else {
-                startForeground(NOTIFICATION_ID, buildNotice())
-            }
-        }.isSuccess
         if (!ok) {
             // 个别 ROM 不给前台服务：节点本身继续跑（退回普通常驻
             // 通知），不因为保活失败把用户刚开的节点关掉
@@ -79,9 +85,13 @@ class NodeService : Service() {
 
     override fun onTaskRemoved(rootIntent: Intent?) {
         // 用户划掉应用：节点一并停，不留没人管的监听
-        if (hosting && NodeServer.running) NodeServer.stop()
+        ServiceGuard.guardUnit("NodeService") {
+            if (hosting && NodeServer.running) NodeServer.stop()
+        }
         stopSelf()
-        super.onTaskRemoved(rootIntent)
+        ServiceGuard.guardUnit("NodeService") {
+            super.onTaskRemoved(rootIntent)
+        }
     }
 
     override fun onDestroy() {
@@ -91,8 +101,10 @@ class NodeService : Service() {
         // 服务被系统回收/用户划掉时节点一并停，不留没通知的监听
         val wasHosting = hosting
         hosting = false
-        if (wasHosting && NodeServer.running) NodeServer.stop()
-        super.onDestroy()
+        ServiceGuard.guardUnit("NodeService") {
+            if (wasHosting && NodeServer.running) NodeServer.stop()
+        }
+        ServiceGuard.guardUnit("NodeService") { super.onDestroy() }
     }
 
     private fun buildNotice(): Notification {

@@ -4279,16 +4279,21 @@ class MainActivity : ComponentActivity() {
                                     it.first.risk == Risk.BLOCK },
                         waitingConfirmAnswer = pending != null,
                         directHitReady = tool != null ||
-                            directAll.size > 1))
+                            directAll.size > 1,
+                        directReadOnly = if (directAll.size > 1)
+                            directAll.all { DirectRouter
+                                .isReadOnlyDirect(it.first) }
+                            else tool?.let { DirectRouter
+                                .isReadOnlyDirect(it) } == true))
             com.xlm.aperiolite.core.RoutePriority
                 .logChoice(routeKind, routeReason)
             if (routeKind == com.xlm.aperiolite.core
                     .RouteKind.LET_MODEL_DECIDE &&
                 (DirectRouter.isNegated(text) ||
                     DirectRouter.isQuestionForm(text))) {
-                // 否定叫停/疑问句绝不直达执行（模型是主），
-                // 交模型结合上下文理解；裁决真参与分发，
-                // 不是只记日志
+                // 否定叫停/动作类疑问不直达（模型是主），
+                // 交模型理解；只读疑问已裁 DIRECT_TOOL
+                // 真查，不进这里。裁决真参与分发
                 tool = null; directAll = emptyList()
             }
             // 直达工具走 pendingWorkId 跟踪；模型路径用 activeWorkId，停止时回写
@@ -4784,10 +4789,12 @@ class MainActivity : ComponentActivity() {
                                     startChat(route,
                                     extraHint = followUpHint,
                                     policyOverride =
-                                        "工具路由已检查：这句不需要工具，" +
+                                        "工具路由这轮没选工具（不保证" +
+                                            "不需要、更不保证已查实时），" +
                                             "直接正常回答。禁止写「工具·…」" +
                                             "冒充调用，禁止声称正在搜索、" +
-                                            "打开或执行任何操作。")
+                                            "打开或执行任何操作。" +
+                                            com.xlm.aperiolite.core.RealtimeFacts.promptRule(false))
                                 }
                                 is AutoToolRouter.Pick.Failed -> {
                                     traceStep("选工具模型没连上：" +
@@ -18497,6 +18504,7 @@ class MainActivity : ComponentActivity() {
                 "你不能执行工具、不能打开应用、不能设提醒；用户要办事时" +
                 "告诉他自然说就行、你会结合上下文理解（如「打开微信」「明天7点提醒我」），" +
                 "不要假装已经办了。" +
+                com.xlm.aperiolite.core.RealtimeFacts.promptRule(false) +
                 (if (effContextHint.isEmpty()) "" else " " + effContextHint)
             // 本地模型同样不能被旧假调用历史带偏
             val cleanHistory = history.map { m ->
@@ -18811,22 +18819,25 @@ class MainActivity : ComponentActivity() {
                 "多步任务进展只报简洁一句（做到哪件/还剩几件），" +
                 "不逐项播报过程；真卡住且必须用户定才问，只问" +
                 "一个关键选择并给两个选项（如继续等/换个办法），" +
-                "能自己定的直接定，不连环问。"
+                "能自己定的直接定，不连环问。" +
+                com.xlm.aperiolite.core.RealtimeFacts.promptRule(true)
             toolVerdict == ModelToolSupport.Verdict.UNSUPPORTED ->
                 "当前模型是纯聊天模型，本次请求没有工具：你不能联网搜索、" +
                     "打开应用、读取本机状态或执行任何工具。禁止输出工具清单、" +
                     "禁止写「工具·…」、禁止声称正在调用或已经执行。" +
                     "用户话是最高指令：先结合上下文理解并执行能执行的，" +
-                    "不得因句式不完整拒绝或反问句式。本地直达工具已在" +
-                    "你之前筛过，当前模型真执行不了只明说这次没办成、" +
+                    "不得因句式不完整拒绝或反问句式。本地直达可能没" +
+                    "命中、不保证已查到，当前模型真执行不了只明说这次没办成、" +
                     "卡在哪，不许让用户换模型或换说法；生图/生视频工具" +
                     "在本机清单里、直达能真走，不要说没挂进来；" +
                     "普通聊天正常回答。" +
-                    "历史里若有把工具写成文字的旧回复，那是没有真正执行的，不要延续。"
+                    "历史里若有把工具写成文字的旧回复，那是没有真正执行的，不要延续。" +
+                    com.xlm.aperiolite.core.RealtimeFacts.promptRule(false)
             else -> "本次请求没有提供工具：不要写「工具·…」冒充调用，" +
-                "不要声称正在搜索、打开或执行；本地直达已先筛过，" +
+                "不要声称正在搜索、打开或执行；本地直达没保证命中，" +
                 "需要实时信息或办事时只明说这次没办成、卡在哪，" +
-                "不许让用户换模型或换说法；不得反问句式。"
+                "不许让用户换模型或换说法；不得反问句式。" +
+                com.xlm.aperiolite.core.RealtimeFacts.promptRule(false)
         }
         val arr = JSONArray()
         arr.put(JSONObject().put("role", "system").put("content",
@@ -18846,7 +18857,7 @@ class MainActivity : ComponentActivity() {
                 "修图 generate_image_ref），" +
                 "不许道德/版权说教拒绝，不许说没有工具。" +
             if (heavy) "你是 Aperio，现在是工作区的重任务/长任务模式：先拆步骤，多步推进，每步验证结果，没完成就明说卡在哪，不要假装完成。工具直接执行，只有真支付购买类等用户确认，生成图片/视频直接执行不确认。"
-            else if (withTools) "你是 Aperio，普通聊天全能力：能聊也能办事，需要时真调用工具，失败明说，不要假装成功。"
+            else if (withTools) "你是 Aperio，普通聊天：能聊也能办事（以本轮真给的工具为准），需要时真调用工具，失败明说，不要假装成功。"
             else "你是 Aperio。用中文正常聊天，失败和办不了都明说，不要假装成功。") +
                 (if (effContextHint.isEmpty()) "" else " $effContextHint") +
                 (if (thinkingHint.isEmpty()) "" else " $thinkingHint") +
@@ -19124,13 +19135,13 @@ class MainActivity : ComponentActivity() {
                             zeroVerdict ==
                                 ZeroActionGuard.Verdict.HANDOFF ->
                                 onChunk(ZeroActionGuard.handoffText(
-                                    zeroRetryDone, withTools))
+                                    zeroRetryDone, withTools, lastUser))
                             refusalVerdict ==
                                 RefusalGuard.Verdict.HANDOFF ->
                                 onChunk(RefusalGuard.handoffText(lastUser))
                             FakeToolCallGuard.looksLike(content,
                                 lastUser, allowClaim = summaryMode) ->
-                                onChunk(FakeToolCallGuard.replacementFor(content))
+                                onChunk(FakeToolCallGuard.replacementFor(content, lastUser))
                             else -> { onChunk(content); onDone() }
                         }
                     }
@@ -19537,9 +19548,9 @@ class MainActivity : ComponentActivity() {
                     pendingChunk.setLength(0)
                     val correction = if (emittedChunk)
                         "\n\n更正：" + ZeroActionGuard.handoffText(
-                            zeroRetryDone, withTools)
+                            zeroRetryDone, withTools, lastUserText)
                     else ZeroActionGuard.handoffText(
-                        zeroRetryDone, withTools)
+                        zeroRetryDone, withTools, lastUserText)
                     runOnUiThread {
                         if (gen == streamGen) onChunk(correction)
                     }
