@@ -6,7 +6,7 @@
          WifiManager/前台服务类型/UsageStats 等 API
          漏声明不编译报错、真机静默失败或 SecurityException），
          删之前先查对应 API，别按名字引用数删。
-         本次只删 1 项真遗留 DISABLE_KEYGUARD：滑掉
+         本次只删 1 项真遗留锁屏权限：滑掉
          无密码锁屏走 requestDismissKeyguard（API 26+），
          不需要该权限，它只管已废弃的 KeyguardLock。 -->
     <uses-permission android:name="android.permission.INTERNET"/>

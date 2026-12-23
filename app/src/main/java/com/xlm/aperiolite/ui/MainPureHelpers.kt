@@ -65,7 +65,12 @@ internal fun httpErrorText(code: Int, detail: String? = null): String {
             .replace(cachedRegexMainActivity3, "sk-***")
             .replace(cachedRegexMainActivity4, "AQ.***")
             .trim().take(160)
-    val clean = msg.replace(cachedRegexMainActivity6, " ").trim().take(160)
+    // JSON 里取出的原因同样脱敏：只在非 JSON 兜底路打码会漏
+    // 「bad model sk-…」这类服务商原文里的密钥形状
+    val clean = msg.replace(cachedRegexMainActivity2, "Bearer ***")
+        .replace(cachedRegexMainActivity3, "sk-***")
+        .replace(cachedRegexMainActivity4, "AQ.***")
+        .replace(cachedRegexMainActivity6, " ").trim().take(160)
     val hint = when {
         "ACCESS_TOKEN_TYPE_UNSUPPORTED" in detail ->
             "（Google 没认这把 AQ. 密钥：去 AI Studio 新建项目再领一把新密钥试，旧的别反复填）"

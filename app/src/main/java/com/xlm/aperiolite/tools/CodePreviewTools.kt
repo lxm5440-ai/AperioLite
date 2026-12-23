@@ -319,8 +319,11 @@ draw();
                 "screenshot_save")) {
             val saidScreen = listOf("屏幕", "截屏", "截图",
                 "看屏", "当前页面", "点一下", "点击", "帮我点",
+                "点开", "点选", "点按",
                 "操作", "打开", "看看", "界面上", "虚拟屏接管",
-                "返回上一页", "回桌面").any { it in u }
+                "返回上一页", "回桌面").any { it in u } ||
+                // 「点确定/点发送」句首点+目标就是点按操作
+                u.startsWith("点")
             if (!saidScreen) return true
             // 说了虚拟屏但要的是跑代码，不是读屏接管
             if (isRequest(u)) return true

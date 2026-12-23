@@ -19,7 +19,11 @@ private val cachedRegexLogRedact10 by lazy { Regex("\\bAIza[A-Za-z0-9_-]{8,}") }
 private val cachedRegexLogRedact11 by lazy { Regex("\\btvly-[A-Za-z0-9_-]{8,}") }
 private val cachedRegexLogRedact12 by lazy { Regex("\\beyJ[A-Za-z0-9_-]{8,}\\.[A-Za-z0-9_-]{8,}" +
             "\\.[A-Za-z0-9_-]{4,}") }
-private val cachedRegexLogRedact13 by lazy { Regex("\\b[A-Za-z0-9_-]{48,}\\b") }
+// 超长令牌兜底要求字母+数字混合：纯重复字符/纯数字长串是
+// 正文或编号，不是令牌，整段打码会毁备份内容
+private val cachedRegexLogRedact13 by lazy { Regex(
+    "\\b(?=[A-Za-z0-9_-]*[0-9])(?=[A-Za-z0-9_-]*[A-Za-z])" +
+        "[A-Za-z0-9_-]{48,}\\b") }
 
 /**
  * 日志脱敏（AppLog / TaskLog / TaskLearning / CrashLog 共用一份）。

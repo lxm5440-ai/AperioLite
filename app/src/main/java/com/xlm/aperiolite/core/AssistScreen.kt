@@ -139,7 +139,10 @@ object AssistScreenText {
             for (part in raw.split('\n')) {
                 val line = part.replace(cachedRegexAssistScreen1, " ").trim()
                 if (line.isEmpty()) continue
-                if (lines.lastOrNull() == line) continue
+                // 相邻去重只对短行（父子节点同句）：长段重复是真内容，
+                // 吞掉会让 6000 字上限和截断标记全失真
+                if (line.length <= 200 &&
+                    lines.lastOrNull() == line) continue
                 val need = line.length + if (lines.isEmpty()) 0 else 1
                 if (total + need > MAX_SCREEN_CHARS) {
                     val room = MAX_SCREEN_CHARS - total -
