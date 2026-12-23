@@ -55,9 +55,10 @@ class VoiceBargeWakeRecoveryTest {
         // 唤醒窗结束释放自己的，不掐通话的监听
         assertFalse(owners.release(wake))
         assertTrue(owners.anyCall())
-        // 通话持有者都走了，剩非通话持有者：不再算通话模式
+        // 通话持有者逐个走：还有人持有时不报空，
+        // 最后一个释放才报空（停监听线程）
         assertFalse(owners.release(keepAlive))
-        assertFalse(owners.release(main))
+        assertTrue(owners.release(main))
         assertTrue(owners.isEmpty())
         assertFalse(owners.anyCall())
         // 同令牌重复 acquire 升级通话模式不叠持有

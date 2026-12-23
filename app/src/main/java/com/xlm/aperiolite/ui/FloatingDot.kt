@@ -114,10 +114,10 @@ import kotlin.math.min
  * 把光点拖到屏幕中间松手，直接进圈选翻译/搜索（拖动中顶部有提示）。
  */
 class FloatingDotService : Service() {
-    private enum class Mode { EDGE, DOT, PANEL, WAKE, CALL }
+    internal enum class Mode { EDGE, DOT, PANEL, WAKE, CALL }
 
     private val handler = Handler(Looper.getMainLooper())
-    private var wm: WindowManager? = null
+    internal var wm: WindowManager? = null
     private var root: FrameLayout? = null
     private var orb: GlassOrbView? = null
     private var panel: LinearLayout? = null
@@ -133,19 +133,19 @@ class FloatingDotService : Service() {
     private var circleHint: TextView? = null
     // 任务运行期间常驻的停止小窗（独立窗，不改光点拖动几何）：
     // 建一次复用切可见性，空闲藏起；位置跟光点同侧下方
-    private var stopPill: TextView? = null
-    private var stopPillParams: WindowManager.LayoutParams? = null
-    private var lastPillShown = false
-    private var lastPillX = -1
-    private var lastPillY = -1
+    internal var stopPill: TextView? = null
+    internal var stopPillParams: WindowManager.LayoutParams? = null
+    internal var lastPillShown = false
+    internal var lastPillX = -1
+    internal var lastPillY = -1
     private var taskStopPolling = false
-    private var params: WindowManager.LayoutParams? = null
+    internal var params: WindowManager.LayoutParams? = null
     private var cancelParams: WindowManager.LayoutParams? = null
     // 打断监听线程跨线程读 mode/listening/sending 判定可打断
-    @Volatile private var mode = Mode.EDGE
-    private var sideRight = true
-    private var anchorY = 320
-    private var appForeground = false
+    @Volatile internal var mode = Mode.EDGE
+    internal var sideRight = true
+    internal var anchorY = 320
+    internal var appForeground = false
     private var animator: ValueAnimator? = null
     private var recognizer: SpeechRecognizer? = null
     // 本实例识别引擎包名：失败/成功记账传它，不靠全局猜
@@ -223,7 +223,7 @@ class FloatingDotService : Service() {
     }
     // 唤醒应答轮换计数：「在的，请说/在呢，你说…」不每次同句
     private var wakeAckCount = 0
-    @Volatile private var sending = false
+    @Volatile internal var sending = false
     @Volatile private var destroyed = false
     // 小 Bixby 底部胶囊窗：倾听时只有底部胶囊，听完向上展开气泡回答
     private var wakeSheet: LinearLayout? = null
@@ -282,20 +282,20 @@ class FloatingDotService : Service() {
     private var callScreenBtn: TextView? = null
 
     private val density get() = resources.displayMetrics.density
-    private fun dp(v: Int): Int = (v * density).toInt()
-    private val screenW: Int get() = resources.displayMetrics.widthPixels
-    private val screenH: Int get() = resources.displayMetrics.heightPixels
+    internal fun dp(v: Int): Int = (v * density).toInt()
+    internal val screenW: Int get() = resources.displayMetrics.widthPixels
+    internal val screenH: Int get() = resources.displayMetrics.heightPixels
 
     // 云朵光点做小：完整云 54x38dp；贴边只露一截云边（16x34dp），不挡屏幕
     private val dotW get() = dp(54)
     private val dotH get() = dp(38)
     private val edgeW get() = dp(16)
-    private val edgeH get() = dp(34)
+    internal val edgeH get() = dp(34)
     // 含文字的固定高按系统字体缩放放大（封顶1.4倍），
     // 大字体下按钮/胶囊不再把字裁掉；纯图形尺寸仍用 dp
     private val fontScale get() =
         resources.configuration.fontScale.coerceIn(1f, 1.4f)
-    private fun textDp(v: Int): Int = (v * density * fontScale).toInt()
+    internal fun textDp(v: Int): Int = (v * density * fontScale).toInt()
     private val panelW get() = max(dp(240), min(dp(308), screenW - dp(24)))
     private val panelH get() =
         min(textDp(372), max(dp(280), screenH - dp(110)))
@@ -1757,84 +1757,13 @@ class FloatingDotService : Service() {
      * 顺带把自有任务状态同步给后台任务通知（与主任务分开
      * 记账，任一在跑通知就在，带停止动作）。
      */
-    private fun refreshTaskStopPill() {
-        setOwnTaskState(this, sending && !Stop.stopped)
-        val show = TaskStopLogic.shouldShow(
-            FloatingTaskNotification.externalTaskRunning,
-            sending, Stop.stopped,
-            appForeground, mode == Mode.WAKE || mode == Mode.CALL)
-        if (!show) {
-            if (lastPillShown) {
-                stopPill?.visibility = View.INVISIBLE
-                lastPillShown = false
-            }
-            return
-        }
-        val pillW = textDp(76)
-        val pillH = textDp(38)
-        val x = if (sideRight) screenW - pillW - dp(8) else dp(8)
-        val belowY = (params?.y ?: anchorY) +
-            (params?.height ?: edgeH) + dp(6)
-        val y = belowY.coerceIn(dp(36),
-            max(dp(36), screenH - pillH - dp(12)))
-        val existing = stopPill
-        if (existing == null) {
-            val manager = wm ?: return
-            val view = TextView(this).apply {
-                text = "■ 停止"
-                gravity = Gravity.CENTER
-                setTextColor(Color.WHITE)
-                textSize = 14f
-                maxLines = 1
-                ellipsize = android.text.TextUtils.TruncateAt.END
-                includeFontPadding = false
-                typeface = Typeface.DEFAULT_BOLD
-                contentDescription = "停止当前任务"
-                background = GradientDrawable().apply {
-                    cornerRadius = dp(19).toFloat()
-                    setColor(Color.argb(238, 255, 92, 82))
-                    setStroke(max(1, dp(1)),
-                        Color.argb(220, 255, 255, 255))
-                }
-                elevation = dp(8).toFloat()
-                setOnClickListener { stopTaskFromOverlay() }
-            }
-            val lp = WindowManager.LayoutParams(
-                pillW, pillH,
-                WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
-                WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
-                    WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS,
-                PixelFormat.TRANSLUCENT
-            ).apply {
-                gravity = Gravity.TOP or Gravity.START
-                this.x = x; this.y = y
-            }
-            stopPill = view
-            stopPillParams = lp
-            runCatching { manager.addView(view, lp) }
-                .onFailure { stopPill = null; stopPillParams = null }
-                .onSuccess {
-                    lastPillShown = true; lastPillX = x; lastPillY = y
-                }
-            return
-        }
-        if (!lastPillShown || x != lastPillX || y != lastPillY) {
-            stopPillParams?.let { lp ->
-                lp.x = x; lp.y = y; lp.width = pillW; lp.height = pillH
-                runCatching { wm?.updateViewLayout(existing, lp) }.onFailure { AppLog.swallowed("FloatingDot", it) }
-            }
-            existing.visibility = View.VISIBLE
-            lastPillShown = true; lastPillX = x; lastPillY = y
-        }
-    }
-
     /**
      * 点停止钮/通知停止动作：复用现有停止令牌。悬浮窗自有
      * 任务走暂停同款清理（作废代次、取消请求、停朗读）；
      * 主界面任务调主界面注册的停止回调（与主界面停止钮
      * 同一函数，含流式收尾）。两者都在跑就都停。
      */
-    private fun stopTaskFromOverlay() {
+    internal fun stopTaskFromOverlay() {
         // 只在朗读（生成已完）也算自有会话：停止要停播+
         // 释放打断/前台服务+恢复待命，不能只停令牌
         val hadOwn = sending || (mode == Mode.WAKE &&
@@ -3688,7 +3617,7 @@ class FloatingDotService : Service() {
             }
         }
 
-        private fun setOwnTaskState(ctx: Context, running: Boolean) =
+        internal fun setOwnTaskState(ctx: Context, running: Boolean) =
             FloatingTaskNotification.setOwn(ctx, running)
 
         @Volatile private var callOverlayActive = false

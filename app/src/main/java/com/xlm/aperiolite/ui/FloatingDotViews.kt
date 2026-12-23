@@ -458,3 +458,78 @@ internal fun parseWakeChatAnswer(code: Int, successful: Boolean,
         else -> content.trim()
     }
 }
+
+/** 任务停止小窗刷新（2026-12-23 从 FloatingDot.kt 外抽，
+ *  巨型文件棘轮 3850 行；逻辑原文未动，只改扩展函数形）。 */
+internal fun FloatingDotService.refreshTaskStopPill() {
+    FloatingDotService.setOwnTaskState(this,
+        sending && !Stop.stopped)
+    val show = TaskStopLogic.shouldShow(
+        FloatingTaskNotification.externalTaskRunning,
+        sending, Stop.stopped,
+        appForeground, mode == FloatingDotService.Mode.WAKE ||
+            mode == FloatingDotService.Mode.CALL)
+    if (!show) {
+        if (lastPillShown) {
+            stopPill?.visibility = View.INVISIBLE
+            lastPillShown = false
+        }
+        return
+    }
+    val pillW = textDp(76)
+    val pillH = textDp(38)
+    val x = if (sideRight) screenW - pillW - dp(8) else dp(8)
+    val belowY = (params?.y ?: anchorY) +
+        (params?.height ?: edgeH) + dp(6)
+    val y = belowY.coerceIn(dp(36),
+        max(dp(36), screenH - pillH - dp(12)))
+    val existing = stopPill
+    if (existing == null) {
+        val manager = wm ?: return
+        val view = TextView(this).apply {
+            text = "■ 停止"
+            gravity = Gravity.CENTER
+            setTextColor(Color.WHITE)
+            textSize = 14f
+            maxLines = 1
+            ellipsize = android.text.TextUtils.TruncateAt.END
+            includeFontPadding = false
+            typeface = Typeface.DEFAULT_BOLD
+            contentDescription = "停止当前任务"
+            background = GradientDrawable().apply {
+                cornerRadius = dp(19).toFloat()
+                setColor(Color.argb(238, 255, 92, 82))
+                setStroke(max(1, dp(1)),
+                    Color.argb(220, 255, 255, 255))
+            }
+            elevation = dp(8).toFloat()
+            setOnClickListener { stopTaskFromOverlay() }
+        }
+        val lp = WindowManager.LayoutParams(
+            pillW, pillH,
+            WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
+            WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
+                WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS,
+            PixelFormat.TRANSLUCENT
+        ).apply {
+            gravity = Gravity.TOP or Gravity.START
+            this.x = x; this.y = y
+        }
+        stopPill = view
+        stopPillParams = lp
+        runCatching { manager.addView(view, lp) }
+            .onFailure { stopPill = null; stopPillParams = null }
+            .onSuccess {
+                lastPillShown = true; lastPillX = x; lastPillY = y
+            }
+        return
+    }
+    if (!lastPillShown || x != lastPillX || y != lastPillY) {
+        stopPillParams?.let { lp ->
+            lp.x = x; lp.y = y; lp.width = pillW; lp.height = pillH
+            runCatching { wm?.updateViewLayout(existing, lp) }.onFailure { AppLog.swallowed("FloatingDot", it) }
+        }
+        existing.visibility = View.VISIBLE
+        lastPillShown = true; lastPillX = x; lastPillY = y
+    }
+}
