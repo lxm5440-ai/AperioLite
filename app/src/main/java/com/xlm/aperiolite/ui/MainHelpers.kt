@@ -8,6 +8,14 @@ import com.xlm.aperiolite.data.SidebarShortcut
 import org.json.JSONArray
 import org.json.JSONObject
 
+// 常量正则只编译一次：原先每次调用都重新编译，费电费时；表达式原文未动。
+private val cachedRegexMainHelpers1 by lazy { Regex("(?i)(password|passwd|api[_-]?key|secret|token|bearer)\\s*[:=]\\s*\\S+") }
+private val cachedRegexMainHelpers2 by lazy { Regex("(密码|密钥|令牌|配对码|邀请码)\\s*[:：]?\\s*\\S+") }
+private val cachedRegexMainHelpers3 by lazy { Regex("sk-[A-Za-z0-9_-]{8,}") }
+private val cachedRegexMainHelpers4 by lazy { Regex("AQ\\.[A-Za-z0-9_-]{8,}") }
+private val cachedRegexMainHelpers5 by lazy { Regex("gh[pousr]_[A-Za-z0-9]{20,}") }
+private val cachedRegexMainHelpers6 by lazy { Regex("(?i)authorization\\s*[:=]") }
+
 // 从 MainActivity.kt 顶部拆出（2026-12-17 大文件拆分）：主题色/画刷、
 // 顶层 helper、关于页全文。同包 internal，MainActivity 调用处不改名。
 
@@ -50,12 +58,12 @@ internal fun capsAgeText(caps: ModelCapabilities): Pair<String, Boolean> {
 internal fun isSensitiveClip(text: String): Boolean {
     if (text.isBlank()) return false
     val patterns = listOf(
-        Regex("(?i)(password|passwd|api[_-]?key|secret|token|bearer)\\s*[:=]\\s*\\S+"),
-        Regex("(密码|密钥|令牌|配对码|邀请码)\\s*[:：]?\\s*\\S+"),
-        Regex("sk-[A-Za-z0-9_-]{8,}"),
-        Regex("AQ\\.[A-Za-z0-9_-]{8,}"),
-        Regex("gh[pousr]_[A-Za-z0-9]{20,}"),
-        Regex("(?i)authorization\\s*[:=]"))
+        cachedRegexMainHelpers1,
+        cachedRegexMainHelpers2,
+        cachedRegexMainHelpers3,
+        cachedRegexMainHelpers4,
+        cachedRegexMainHelpers5,
+        cachedRegexMainHelpers6)
     return patterns.any { it.containsMatchIn(text) }
 }
 
