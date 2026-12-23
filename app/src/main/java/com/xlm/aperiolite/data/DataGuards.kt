@@ -732,6 +732,23 @@ object FakeToolCallGuard {
     fun stripDirectLabels(text: String): String =
         text.replace(zeroWidth, "").replace(directLabelStrip, "")
 
+    private val leadingDirectLabel = Regex(
+        "^\\s*[【\\[〔（(]\\s*直\\s*达\\s*执\\s*行\\s*" +
+            "(失败|有失败)?\\s*[·:：|｜\\-—/、,，]?" +
+            "[^】\\]）)]*[】\\]）)]\\s*")
+
+    /**
+     * 拆开头直达标注与正文：内部标记与上屏文本分离
+     * （2026-12-23 真机标注前缀上屏）。存盘时标记留作
+     * 内部记录（防重复删/历史清洗/防仿冒校验照旧认它），
+     * 上屏/朗读只给正文（ResultAudience.forScreen 剥）。
+     * 开头没有标注返回 ("" to 原文)。
+     */
+    fun splitDirectLabel(text: String): Pair<String, String> {
+        val m = leadingDirectLabel.find(text) ?: return "" to text
+        return m.value.trim() to text.substring(m.range.last + 1)
+    }
+
     /** 系统给真直达结果加的标注：失败必须带失败字样，不与成功同形。 */
     fun directLabel(name: String, ok: Boolean): String =
         if (ok) "【直达执行·" + name + "】"

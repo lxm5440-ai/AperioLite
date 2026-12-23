@@ -45,8 +45,8 @@ import com.xlm.aperiolite.data.ModelCapabilities
 
 // 从 MainActivity.kt 尾部拆出（2026-12-17 大文件拆分）：不引用
 // Activity 成员/状态的纯 UI 组件，改 internal 顶层函数，调用处不改名。
-// DeviceCard/SectionCard 用 getSharedPreferences 记展开状态，仍留在
-// MainActivity 里。
+// DeviceCard/SectionCard 2026-12-23 已拆到 MainCardsExports.kt
+// （展开状态改 LocalContext.current 读同一 "lite" 偏好）。
 
 /**
  * 设备空间图标：浅蓝玻璃圆里一台显示器 + 手机小窗 + 光轨弧线，

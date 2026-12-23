@@ -306,7 +306,8 @@ class CodePreviewTest {
                     "「把 报告.docx 里的「旧文字」替换成" +
                     "「新文字」」或「给 报告.docx 追加一段：" +
                     "要加的内容」"))
-        assertEquals("【直达执行失败·写文件】",
+        // 直达标注内部标记不上屏，教格式照样剥干净
+        assertEquals("",
             ResultAudience.forScreen(
                 "【直达执行失败·写文件】这样说：" +
                     "「写文件 备忘.txt：要写的内容」"))
@@ -395,7 +396,7 @@ class CodePreviewTest {
         assertEquals("手电筒已打开",
             ResultAudience.forScreen(
                 "手电筒已打开（已收到状态确认）"))
-        assertEquals("【直达执行·手电筒】手电筒已打开",
+        assertEquals("手电筒已打开",
             ResultAudience.forScreen(
                 "【直达执行·手电筒】手电筒已打开" +
                     "（已收到状态确认）"))

@@ -418,9 +418,14 @@ object ApCommand {
             val b = NotificationCompat.Builder(ctx, "ap2_confirm")
                 .setSmallIcon(android.R.drawable.stat_notify_chat)
                 .setContentTitle("确认执行（可能扣费）· " + c.toolName)
-                .setContentText(c.describe.take(200))
+                // 通知只说人话：直达标注不进通知栏
+                .setContentText(com.xlm.aperiolite.data
+                    .FakeToolCallGuard.stripDirectLabels(
+                        c.describe).trim().take(200))
                 .setStyle(NotificationCompat.BigTextStyle()
-                    .bigText(c.describe.take(1000)))
+                    .bigText(com.xlm.aperiolite.data
+                        .FakeToolCallGuard.stripDirectLabels(
+                            c.describe).trim().take(1000)))
                 .setPriority(NotificationCompat.PRIORITY_HIGH)
                 .setCategory(NotificationCompat.CATEGORY_CALL)
                 .setContentIntent(pi)

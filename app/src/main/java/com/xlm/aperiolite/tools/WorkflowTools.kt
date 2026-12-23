@@ -768,9 +768,17 @@ object WorkflowTools {
         }
         val notif = NotificationCompat.Builder(ctx, "ap2_workflow_v1")
             .setSmallIcon(android.R.drawable.ic_dialog_info)
-            .setContentTitle(title.take(60))
-            .setContentText(body.replace("\n", " ").take(120))
-            .setStyle(NotificationCompat.BigTextStyle().bigText(body.take(2000)))
+            // 通知只说人话：直达标注内部标记不进通知栏
+            .setContentTitle(com.xlm.aperiolite.data
+                .FakeToolCallGuard.stripDirectLabels(title)
+                .trim().take(60))
+            .setContentText(com.xlm.aperiolite.data
+                .FakeToolCallGuard.stripDirectLabels(body)
+                .trim().replace("\n", " ").take(120))
+            .setStyle(NotificationCompat.BigTextStyle()
+                .bigText(com.xlm.aperiolite.data
+                    .FakeToolCallGuard.stripDirectLabels(body)
+                    .trim().take(2000)))
             .setPriority(NotificationCompat.PRIORITY_DEFAULT)
             .setAutoCancel(true)
             .apply { if (open != null) setContentIntent(open) }

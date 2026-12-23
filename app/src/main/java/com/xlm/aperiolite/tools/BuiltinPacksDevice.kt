@@ -320,7 +320,8 @@ internal fun builtinPackFilezip(): Pair<PluginManifest, Plugin> =
 internal fun builtinPackDisplayctl(): Pair<PluginManifest, Plugin> =
     builtinPack("displayctl", "亮度勿扰", listOf(
         SimpleTool("屏幕亮度", "screen_brightness", "调屏幕亮度百分比",
-            listOf("屏幕亮度", "亮度调到")) action@{ ctx, t ->
+            listOf("屏幕亮度", "亮度调到", "亮度调大", "亮度调小",
+                "亮度调高", "亮度调低")) action@{ ctx, t ->
             val pct = cachedRegexBuiltinPlugins40.find(t)?.groupValues?.get(1)
                 ?.toIntOrNull() ?: run {
                     val cur = runCatching {
@@ -330,8 +331,10 @@ internal fun builtinPackDisplayctl(): Pair<PluginManifest, Plugin> =
                                 .SCREEN_BRIGHTNESS) * 100 / 255
                     }.getOrDefault(50)
                     when {
-                        "调大" in t || "大一点" in t -> cur + 20
-                        "调小" in t || "小一点" in t -> cur - 20
+                        listOf("调大", "调高", "大一点", "高一点",
+                            "亮一点").any { it in t } -> cur + 20
+                        listOf("调小", "调低", "小一点", "低一点",
+                            "暗一点").any { it in t } -> cur - 20
                         else -> return@action ToolResult(false,
                             "没调亮度：还没说调到多少，告诉我数值就行")
                     }

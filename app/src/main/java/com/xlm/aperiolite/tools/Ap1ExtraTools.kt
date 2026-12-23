@@ -293,9 +293,16 @@ class ProactiveReceiver : BroadcastReceiver() {
                             .setSmallIcon(
                                 android.R.drawable.ic_dialog_info)
                             .setContentTitle("Aperio")
-                            .setContentText(text.take(160))
+                            .setContentText(com.xlm.aperiolite
+                                .data.FakeToolCallGuard
+                                .stripDirectLabels(text).trim()
+                                .take(160))
                             .setStyle(NotificationCompat
-                                .BigTextStyle().bigText(text.take(800)))
+                                .BigTextStyle().bigText(
+                                    com.xlm.aperiolite.data
+                                        .FakeToolCallGuard
+                                        .stripDirectLabels(text)
+                                        .trim().take(800)))
                             .setAutoCancel(true)
                             .apply {
                                 if (open != null) setContentIntent(open)

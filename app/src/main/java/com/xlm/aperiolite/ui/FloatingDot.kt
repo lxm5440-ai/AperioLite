@@ -141,7 +141,8 @@ class FloatingDotService : Service() {
     private var taskStopPolling = false
     private var params: WindowManager.LayoutParams? = null
     private var cancelParams: WindowManager.LayoutParams? = null
-    private var mode = Mode.EDGE
+    // 打断监听线程跨线程读 mode/listening/sending 判定可打断
+    @Volatile private var mode = Mode.EDGE
     private var sideRight = true
     private var anchorY = 320
     private var appForeground = false
@@ -149,7 +150,7 @@ class FloatingDotService : Service() {
     private var recognizer: SpeechRecognizer? = null
     // 本实例识别引擎包名：失败/成功记账传它，不靠全局猜
     private var recognizerEngine: String? = null
-    private var listening = false
+    @Volatile private var listening = false
     private var listenGen = 0
     private var lastListenPartial = ""
     // 唤醒进来的这一轮：云朵窗实时显示说话文字，听完按原模型去向发送
@@ -162,11 +163,68 @@ class FloatingDotService : Service() {
     private var wakeFollowUpListening = false
     private var wakeSilentLeft = 0
     // 唤醒窗语音回复朗读器：懒建，服务销毁时 shutdown
-    private var wakeSpeaker: SentenceSpeaker? = null
+    @Volatile private var wakeSpeaker: SentenceSpeaker? = null
+    // 打断监听持有令牌：唤醒会话生成/朗读期间持有，用户
+    // 插话停生成转听；会话结束/暂停/关窗/销毁必释放，
+    // 不留监听录音一直占麦
+    private val bargeToken = Any()
+
+    private fun acquireBarge() {
+        CallBargeIn.acquire(this, bargeToken, callMode = false,
+            provider = {
+                !destroyed && mode == Mode.WAKE && !listening &&
+                    (sending || wakeSpeaker?.isSpeaking() == true)
+            },
+            handler = { onBargeIn() })
+    }
+
+    private fun releaseBarge() {
+        CallBargeIn.release(this, bargeToken)
+    }
+
+    /**
+     * 生成/朗读中用户插话：停播+停生成（代次作废在飞请求），
+     * 立刻转听把插话录下来当新一句，不用等念完、不用点暂停。
+     * 等确认时插话转听确认句。已在听/不在唤醒窗不处理。
+     */
+    private fun onBargeIn() {
+        if (destroyed || mode != Mode.WAKE || listening) return
+        wakeSpeaker?.stop()
+        if (pendingWakeTool != null) {
+            startListening(wake = true, retry = 2, confirm = true,
+                micSettleMs = 200L)
+            return
+        }
+        if (sending) {
+            wakeGen++
+            wakeCall?.cancel(); wakeCall = null
+            sending = false
+            Stop.stop()
+            wakeAnswer?.text = "已打断，接着说…"
+        }
+        wakeVoiceSession = true
+        wakeContinuous = true
+        wakeSilentLeft = WakeFollowUpLogic.SILENT_ROUNDS
+        wakeInput?.apply { setText(""); hint = "接着说…" }
+        wakeChipsRow?.visibility = View.VISIBLE
+        showWakeSheet(expanded = true)
+        startListening(wake = true, retry = 2, followUp = true,
+            micSettleMs = 200L)
+    }
+
+    /** 销毁预建未听的识别器：会话结束真释放，不留绑定占麦。 */
+    private fun destroyPreparedRecognizer() {
+        if (listening) return
+        runCatching { recognizer?.cancel() }
+            .onFailure { AppLog.swallowed("FloatingDot", it) }
+        runCatching { recognizer?.destroy() }
+            .onFailure { AppLog.swallowed("FloatingDot", it) }
+        recognizer = null; recognizerEngine = null
+    }
     // 唤醒应答轮换计数：「在的，请说/在呢，你说…」不每次同句
     private var wakeAckCount = 0
-    private var sending = false
-    private var destroyed = false
+    @Volatile private var sending = false
+    @Volatile private var destroyed = false
     // 小 Bixby 底部胶囊窗：倾听时只有底部胶囊，听完向上展开气泡回答
     private var wakeSheet: LinearLayout? = null
     private var wakeContent: LinearLayout? = null
@@ -256,6 +314,11 @@ class FloatingDotService : Service() {
 
     private val idleRunnable = Runnable {
         if (listening || sending || pendingWakeTool != null) return@Runnable
+        // 正在底部窗打字（或已打了字没发）不自动收窗，
+        // 以前 25 秒到点把人打一半的字连窗一起收掉
+        if (mode == Mode.WAKE && (wakeInput?.hasFocus() == true ||
+                wakeInput?.text?.toString()?.isNotBlank() == true))
+            return@Runnable
         if (mode == Mode.CALL) return@Runnable // 通话胶囊不自动收，挂断才走
         if (mode == Mode.WAKE) closeWakeSheet()
         else if (!appForeground) showEdge(animated = true)
@@ -339,17 +402,57 @@ class FloatingDotService : Service() {
             sideRight = prefs.getBoolean(KEY_SIDE_RIGHT, true)
             anchorY = prefs.getInt(KEY_ANCHOR_Y, dp(300))
             if (!createOverlay()) {
-                // 云朵窗起不来（没悬浮窗权限等）：唤醒指令不静默丢，
-                // 带文字进主界面直接发，没指令就让主界面听一句
+                // 底部窗建不起来：有悬浮窗权限先延时重试
+                // 建窗（前台服务拉起），重试用完发通知点
+                // 重试，绝不直接拉主界面；只有没悬浮窗
+                // 权限才带指令进主界面并明说原因。
+                val cmd = intent?.getStringExtra(EXTRA_WAKE_TEXT)
+                    .orEmpty().ifBlank { pendingWakePartial }
+                val hasOverlay =
+                    android.os.Build.VERSION.SDK_INT < 23 ||
+                        android.provider.Settings
+                            .canDrawOverlays(this)
+                val retryCount = intent?.getIntExtra(
+                    EXTRA_WAKE_RETRY_COUNT, 0) ?: 0
+                if (wakeAction && hasOverlay &&
+                    retryCount < WakeLaunchLogic
+                        .MAX_PANEL_ATTEMPTS - 1) {
+                    val action = intent?.action
+                    handler.postDelayed({
+                        if (!destroyed && root == null)
+                            runCatching {
+                                startForegroundService(
+                                    Intent(this,
+                                        FloatingDotService::class.java)
+                                        .setAction(action)
+                                        .putExtra(EXTRA_WAKE_TEXT,
+                                            cmd)
+                                        .putExtra(
+                                            EXTRA_WAKE_RETRY_COUNT,
+                                            retryCount + 1))
+                            }.onFailure {
+                                AppLog.swallowed(
+                                    "FloatingDot", it) }
+                    }, WakeLaunchLogic.retryDelayMs(retryCount))
+                    return START_STICKY
+                }
+                if (wakeAction && hasOverlay) {
+                    postWakePanelRetryNotification(this, cmd,
+                        intent?.action, ACTION_WAKE_FINAL,
+                        ACTION_WAKE_LISTEN, EXTRA_WAKE_TEXT,
+                        EXTRA_WAKE_RETRY_COUNT)
+                    stopSelf()
+                    return START_NOT_STICKY
+                }
                 if (wakeAction) runCatching {
-                    val cmd = intent?.getStringExtra(EXTRA_WAKE_TEXT)
-                        .orEmpty().ifBlank { pendingWakePartial }
                     startActivity(InternalIntent.attach(this,
                         Intent(this, MainActivity::class.java)
                         .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or
                             Intent.FLAG_ACTIVITY_CLEAR_TOP or
                             Intent.FLAG_ACTIVITY_SINGLE_TOP))
                         .apply {
+                            putExtra(MainActivity
+                                .EXTRA_WAKE_NO_OVERLAY, true)
                             if (cmd.isNotBlank()) putExtra(
                                 MainActivity.EXTRA_WAKE_TEXT, cmd)
                             else putExtra(
@@ -400,22 +503,7 @@ class FloatingDotService : Service() {
 
     private fun startWakeForeground() {
         if (wakeForeground) return
-        val nm = getSystemService(NotificationManager::class.java)
-        if (Build.VERSION.SDK_INT >= 26) {
-            nm?.createNotificationChannel(NotificationChannel(
-                "ap2_wake_session", "Aperio 语音会话",
-                NotificationManager.IMPORTANCE_LOW).apply {
-                description = "唤醒后听指令/连续对话期间保活"
-            })
-        }
-        val notice = (if (Build.VERSION.SDK_INT >= 26)
-            Notification.Builder(this, "ap2_wake_session")
-        else @Suppress("DEPRECATION") Notification.Builder(this))
-            .setSmallIcon(android.R.drawable.ic_btn_speak_now)
-            .setContentTitle("小欧在听…")
-            .setContentText("说完自动接着听，说「没事了」结束")
-            .setOngoing(true)
-            .build()
+        val notice = wakeForegroundNotification(this)
         wakeForeground = runCatching {
             if (Build.VERSION.SDK_INT >= 29) startForeground(
                 WAKE_SESSION_NOTIFICATION_ID, notice,
@@ -471,7 +559,13 @@ class FloatingDotService : Service() {
         frame.addView(sheet, FrameLayout.LayoutParams(
             FrameLayout.LayoutParams.MATCH_PARENT,
             FrameLayout.LayoutParams.MATCH_PARENT))
-        val call = buildCallSheet()
+        val (call, callStatus, callScreen) = buildCallSheet(
+            this, ::dp,
+            { runCatching { onCallToggleScreen?.invoke() }
+                .onFailure { AppLog.swallowed("FloatingDot", it) } },
+            { runCatching { onCallHangup?.invoke() }
+                .onFailure { AppLog.swallowed("FloatingDot", it) } })
+        callStatusView = callStatus; callScreenBtn = callScreen
         frame.addView(call, FrameLayout.LayoutParams(
             FrameLayout.LayoutParams.MATCH_PARENT,
             FrameLayout.LayoutParams.MATCH_PARENT))
@@ -559,8 +653,8 @@ class FloatingDotService : Service() {
         titleBox.addView(status)
         header.addView(titleBox, LinearLayout.LayoutParams(
             0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
-        header.addView(smallButton("收起") { showEdge(animated = true) })
-        header.addView(smallButton("×") {
+        header.addView(smallButton(this, ::dp, "收起") { showEdge(animated = true) })
+        header.addView(smallButton(this, ::dp, "×") {
             // 用户自己关的：守护不要再把它拉回来
             PermissionGuard.setFloatingDesired(this, false)
             stopSelf()
@@ -618,7 +712,7 @@ class FloatingDotService : Service() {
             setPadding(0, dp(2), 0, dp(8))
         }
         listOf("陪我聊会天", "讲个故事吧", "今天有点累").forEachIndexed { i, t ->
-            chips.addView(smallButton(t) {
+            chips.addView(smallButton(this, ::dp, t) {
                 inputView?.setText(t)
                 sendFromPanel()
             }, LinearLayout.LayoutParams(
@@ -667,15 +761,15 @@ class FloatingDotService : Service() {
             gravity = Gravity.CENTER_VERTICAL
             setPadding(0, dp(9), 0, 0)
         }
-        actions.addView(actionButton("🎙 说话") { startListening() },
+        actions.addView(actionButton(this, ::dp, "🎙 说话") { startListening() },
             LinearLayout.LayoutParams(0,
                 LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
-        actions.addView(actionButton("发送") { sendFromPanel() },
+        actions.addView(actionButton(this, ::dp, "发送") { sendFromPanel() },
             LinearLayout.LayoutParams(0,
                 LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply {
                 leftMargin = dp(8)
             })
-        actions.addView(actionButton("打开 Aperio") {
+        actions.addView(actionButton(this, ::dp, "打开 Aperio") {
             startActivity(Intent(this, MainActivity::class.java)
                 .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
         }, LinearLayout.LayoutParams(0,
@@ -689,7 +783,7 @@ class FloatingDotService : Service() {
             setPadding(0, dp(8), 0, 0)
             visibility = View.GONE
         }
-        previewRow.addView(actionButton("发送这句") {
+        previewRow.addView(actionButton(this, ::dp, "发送这句") {
             val t = PanelVoicePreviewLogic.sendText(
                 inputView?.text?.toString().orEmpty(), panelPreviewText)
             clearPanelPreview()
@@ -697,7 +791,7 @@ class FloatingDotService : Service() {
             sendFromPanel()
         }, LinearLayout.LayoutParams(0,
             LinearLayout.LayoutParams.WRAP_CONTENT, 1.2f))
-        previewRow.addView(actionButton("改字") {
+        previewRow.addView(actionButton(this, ::dp, "改字") {
             inputView?.apply {
                 requestFocus(); setSelection(text.length)
             }
@@ -706,7 +800,7 @@ class FloatingDotService : Service() {
             LinearLayout.LayoutParams.WRAP_CONTENT, 0.8f).apply {
             leftMargin = dp(6)
         })
-        previewRow.addView(actionButton("重说") {
+        previewRow.addView(actionButton(this, ::dp, "重说") {
             panelRespeaking = true
             setBody("重新听…没听清会保留刚才这句，不丢字。")
             startListening()
@@ -714,7 +808,7 @@ class FloatingDotService : Service() {
             LinearLayout.LayoutParams.WRAP_CONTENT, 0.8f).apply {
             leftMargin = dp(6)
         })
-        previewRow.addView(actionButton("取消") {
+        previewRow.addView(actionButton(this, ::dp, "取消") {
             clearPanelPreview()
             inputView?.setText("")
             userBubble?.visibility = View.GONE
@@ -730,7 +824,7 @@ class FloatingDotService : Service() {
             orientation = LinearLayout.HORIZONTAL
             setPadding(0, dp(8), 0, 0)
         }
-        circleRow.addView(actionButton("◎ 圈选翻译/搜索") {
+        circleRow.addView(actionButton(this, ::dp, "◎ 圈选翻译/搜索") {
             // 瞬间贴边+立刻进圈选：旧版等 450ms 动画再等截屏
             // 180ms，点了半秒多没反应；贴边一帧就落位，
             // fastCapture 只等一帧截，不把小窗截进去
@@ -866,7 +960,7 @@ class FloatingDotService : Service() {
             visibility = View.GONE
         }
         wakeConfirmRow = confirmRow
-        confirmRow.addView(actionButton("取消") {
+        confirmRow.addView(actionButton(this, ::dp, "取消") {
             if (listening) stopListening()
             wakeConfirmListening = false
             val pending = pendingWakeTool
@@ -876,7 +970,7 @@ class FloatingDotService : Service() {
             if (pending != null) cancelWakePending(pending)
         }.apply { minHeight = dp(40) }, LinearLayout.LayoutParams(0,
             LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
-        confirmRow.addView(actionButton("确认执行") {
+        confirmRow.addView(actionButton(this, ::dp, "确认执行") {
             if (listening) stopListening()
             wakeConfirmListening = false
             val pending = pendingWakeTool ?: return@actionButton
@@ -897,12 +991,18 @@ class FloatingDotService : Service() {
             visibility = View.GONE
         }
         wakeChipsRow = chips
-        chips.addView(smallButton("🎙 再说一句") {
+        chips.addView(smallButton(this, ::dp, "🎙 再说一句") {
             // 连续对话续听中已经在听了，点它别重开一轮清回答
             if (!listening) startListening(wake = true, retry = 2)
         }, LinearLayout.LayoutParams(0,
             LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
-        chips.addView(smallButton("打开 Aperio") { openAperioFromWake() },
+        chips.addView(smallButton(this, ::dp, "⌨ 输入文字") {
+            focusWakeInput()
+        }, LinearLayout.LayoutParams(0,
+            LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply {
+            leftMargin = dp(8)
+        })
+        chips.addView(smallButton(this, ::dp, "打开 Aperio") { openAperioFromWake() },
             LinearLayout.LayoutParams(0,
                 LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply {
                 leftMargin = dp(8)
@@ -958,6 +1058,10 @@ class FloatingDotService : Service() {
             addTextChangedListener(object : TextWatcher {
                 override fun beforeTextChanged(s: CharSequence?, a: Int, b: Int, c: Int) {}
                 override fun onTextChanged(s: CharSequence?, a: Int, b: Int, c: Int) {
+                    // 打字期间取消自动收窗计时；待命暂停只有
+                    // 15 秒，逐字续期，打多久麦克风都让给键盘
+                    handler.removeCallbacks(idleRunnable)
+                    if (hasFocus()) WakeService.pauseStandby()
                     refreshWakeCapsuleBtn()
                 }
                 override fun afterTextChanged(s: Editable?) {}
@@ -966,14 +1070,18 @@ class FloatingDotService : Service() {
                 // 点输入框打字 = 不听了：停听、取消连续对话自动续听，
                 // 不让两边抢麦，答完也不再自动开麦
                 if (has) {
+                    handler.removeCallbacks(idleRunnable)
                     wakeVoiceSession = false
                     wakeContinuous = false
                     wakeFollowUpListening = false
-                    if (listening) {
-                        stopListening()
-                        wakeInput?.hint = "输入文字…"
-                        WakeService.resumeStandby()
-                    }
+                    wakeSpeaker?.stop()
+                    if (listening) stopListening()
+                    wakeInput?.hint = "输入文字…"
+                    // 打字期间暂停唤醒待命释放麦克风，
+                    // 以前恢复待命导致打字时麦克风一直占用；
+                    // 发送/关窗/暂停时各路会恢复待命
+                    WakeService.pauseStandby()
+                    refreshWakeCapsuleBtn()
                 }
             }
         }
@@ -996,9 +1104,11 @@ class FloatingDotService : Service() {
             }
             setOnClickListener {
                 when {
-                    listening || sending -> pauseWake()
+                    // 打了字优先发送：听/答进行中也能打字插话，
+                    // 以前按钮被暂停占住、字发不出去
                     wakeInput?.text?.toString()?.isNotBlank() == true ->
                         sendTypedFromWake()
+                    listening || sending -> pauseWake()
                     else -> focusWakeInput()
                 }
             }
@@ -1013,99 +1123,9 @@ class FloatingDotService : Service() {
         return box
     }
 
-    /**
-     * 通话小胶囊（切到别的应用时显示）：状态 + 看屏开关 + 挂断。
-     * 只占右下角一小条，不挡正在找的页面；点外面不收，挂断才走。
-     */
-    private fun buildCallSheet(): LinearLayout {
-        val box = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER_VERTICAL
-            setPadding(dp(10), dp(6), dp(8), dp(6))
-            background = GradientDrawable(
-                GradientDrawable.Orientation.LEFT_RIGHT,
-                intArrayOf(
-                    Color.argb(242, 248, 252, 255),
-                    Color.argb(232, 214, 236, 255),
-                    Color.argb(238, 255, 220, 235)
-                )
-            ).apply {
-                cornerRadius = dp(29).toFloat()
-                setStroke(max(1, dp(1)), Color.argb(190, 255, 255, 255))
-            }
-            elevation = dp(10).toFloat()
-            visibility = View.GONE
-            isClickable = true
-        }
-        box.addView(GlassOrbView(this).apply {
-            edgeMode = false
-            contentDescription = "通话中"
-        }, LinearLayout.LayoutParams(dp(42), dp(30)))
-        val status = TextView(this).apply {
-            text = "通话中 · 听你说…"
-            setTextColor(Color.rgb(36, 52, 71))
-            textSize = 12f
-            maxLines = 2
-            ellipsize = android.text.TextUtils.TruncateAt.END
-            setPadding(dp(6), 0, dp(6), 0)
-        }
-        callStatusView = status
-        box.addView(status, LinearLayout.LayoutParams(
-            0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
-        val screenBtn = TextView(this).apply {
-            gravity = Gravity.CENTER
-            textSize = 12f
-            maxLines = 1
-            ellipsize = android.text.TextUtils.TruncateAt.END
-            maxWidth = dp(96)
-            typeface = Typeface.DEFAULT_BOLD
-            setPadding(dp(9), dp(7), dp(9), dp(7))
-            setOnClickListener { runCatching { onCallToggleScreen?.invoke() }.onFailure { AppLog.swallowed("FloatingDot", it) } }
-        }
-        callScreenBtn = screenBtn
-        box.addView(screenBtn)
-        box.addView(TextView(this).apply {
-            text = "挂断"
-            gravity = Gravity.CENTER
-            setTextColor(Color.WHITE)
-            textSize = 12f
-            maxLines = 1
-            ellipsize = android.text.TextUtils.TruncateAt.END
-            maxWidth = dp(72)
-            typeface = Typeface.DEFAULT_BOLD
-            setPadding(dp(10), dp(7), dp(10), dp(7))
-            background = GradientDrawable().apply {
-                cornerRadius = dp(18).toFloat()
-                setColor(Color.rgb(255, 122, 107))
-            }
-            setOnClickListener { runCatching { onCallHangup?.invoke() }.onFailure { AppLog.swallowed("FloatingDot", it) } }
-        }, LinearLayout.LayoutParams(
-            LinearLayout.LayoutParams.WRAP_CONTENT,
-            LinearLayout.LayoutParams.WRAP_CONTENT).apply {
-            leftMargin = dp(6)
-        })
-        return box
-    }
-
-    private fun refreshCallSheet() {
-        // 打断监听被停用时明说原因，不静默退回半双工装没事
-        val bargeNote = CallBargeIn.statusText()
-        callStatusView?.text =
-            callOverlayStatus.ifBlank { "通话中 · 听你说…" } +
-                if (bargeNote.isBlank()) "" else "\n$bargeNote"
-        callScreenBtn?.apply {
-            text = if (callOverlayScreenOn) "👁 看屏开" else "看屏关"
-            setTextColor(if (callOverlayScreenOn)
-                Color.WHITE else Color.rgb(71, 96, 128))
-            background = GradientDrawable().apply {
-                cornerRadius = dp(18).toFloat()
-                setColor(if (callOverlayScreenOn)
-                    Color.rgb(91, 168, 230)
-                else Color.argb(170, 255, 255, 255))
-                setStroke(max(1, dp(1)), Color.argb(150, 190, 205, 225))
-            }
-        }
-    }
+    private fun refreshCallSheet() = refreshCallSheetViews(
+        callStatusView, callScreenBtn, callOverlayStatus,
+        callOverlayScreenOn, ::dp)
 
     private fun showCallSheet() {
         if (root == null) return
@@ -1136,19 +1156,36 @@ class FloatingDotService : Service() {
 
     private fun refreshWakeCapsuleBtn() {
         wakeCapsuleBtn?.text = when {
-            listening || sending -> "⏸"
             wakeInput?.text?.toString()?.isNotBlank() == true -> "发送"
+            listening || sending -> "⏸"
             else -> "⌨"
+        }
+        wakeCapsuleBtn?.contentDescription = when (wakeCapsuleBtn?.text) {
+            "发送" -> "发送文字"
+            "⏸" -> "暂停"
+            else -> "输入文字"
         }
     }
 
+    /** 点键盘键/输入框：像 Gemini 底部窗一样直接打字，
+     *  不拉 AP 主界面。悬浮窗里 SHOW_IMPLICIT 常被系统
+     *  吞掉键盘不弹，改强制弹并在窗布局后重试一次。 */
     private fun focusWakeInput() {
         val input = wakeInput ?: return
+        handler.removeCallbacks(idleRunnable)
+        if (mode == Mode.WAKE && !wakeExpanded)
+            showWakeSheet(expanded = true)
+        input.hint = "输入文字…"
         input.requestFocus()
-        runCatching {
-            getSystemService(InputMethodManager::class.java)
-                ?.showSoftInput(input, InputMethodManager.SHOW_IMPLICIT)
-        }.onFailure { AppLog.swallowed("FloatingDot", it) }
+        input.post {
+            runCatching {
+                val imm = getSystemService(InputMethodManager::class.java)
+                if (imm?.showSoftInput(input,
+                        InputMethodManager.SHOW_FORCED) != true)
+                    imm?.showSoftInput(input,
+                        InputMethodManager.SHOW_IMPLICIT)
+            }.onFailure { AppLog.swallowed("FloatingDot", it) }
+        }
     }
 
     private fun hideWakeKeyboard() {
@@ -1163,6 +1200,7 @@ class FloatingDotService : Service() {
     }
 
     private fun openAperioFromWake() {
+        releaseBarge()
         // 续听中点打开：先停听取消连续对话，不盖在 AP 上听
         wakeVoiceSession = false
         wakeContinuous = false
@@ -1209,6 +1247,7 @@ class FloatingDotService : Service() {
     private fun closeWakeSheet() {
         if (mode != Mode.WAKE) return
         stopWakeForeground()
+        releaseBarge()
         wakeSpeaker?.stop()
         wakeVoiceSession = false
         wakeContinuous = false
@@ -1223,13 +1262,14 @@ class FloatingDotService : Service() {
         if (sending) Stop.stop()
         sending = false
         hideWakeKeyboard()
+        destroyPreparedRecognizer()
         when {
             listening -> stopListening()
             wakeMode -> {
                 wakeMode = false
-                WakeService.cancelWakeSession()
+                WakeService.cancelWakeSession(this)
             }
-            else -> WakeService.resumeStandby()
+            else -> WakeService.resumeStandby(this)
         }
         wakeExpanded = false
         if (appForeground) {
@@ -1242,7 +1282,10 @@ class FloatingDotService : Service() {
     /** ⏸：停听/停响应/停连续对话，窗留着看已听到的，不关窗。 */
     private fun pauseWake() {
         stopWakeForeground()
+        releaseBarge()
+        wakeGen++
         wakeSpeaker?.stop()
+        destroyPreparedRecognizer()
         val wasContinuous = wakeContinuous
         wakeVoiceSession = false
         wakeContinuous = false
@@ -1267,14 +1310,14 @@ class FloatingDotService : Service() {
                 wakeAnswer?.text = "已停止。"
                 wakeInput?.hint = "输入文字…"
                 wakeChipsRow?.visibility = View.VISIBLE
-                WakeService.resumeStandby()
+                WakeService.resumeStandby(this)
                 refreshWakeCapsuleBtn()
                 scheduleIdle()
             }
             wakeMode -> {
                 // 唤醒服务同一轮还在听：掐掉那一轮，不让它听完又弹回来
                 wakeMode = false
-                WakeService.cancelWakeSession()
+                WakeService.cancelWakeSession(this)
                 wakeUserBubble?.text = wakeInput?.text?.toString()
                     ?.ifBlank { "（已暂停）" } ?: "（已暂停）"
                 wakeAnswer?.text = "已暂停。点「再说一句」接着说，或打字发给我。"
@@ -1291,22 +1334,40 @@ class FloatingDotService : Service() {
                 wakeInput?.apply { setText(""); hint = "输入文字…" }
                 wakeChipsRow?.visibility = View.VISIBLE
                 showWakeSheet(expanded = true)
-                WakeService.resumeStandby()
+                WakeService.resumeStandby(this)
+                scheduleIdle()
+            }
+            else -> {
+                // 只在朗读（打字问答完念）时点暂停：旧版四条
+                // 分支都不命中，没人恢复待命、没人撤前台服务，
+                // 麦克风/待命一起悬着。这里兜底真结束
+                destroyPreparedRecognizer()
+                wakeAnswer?.text = "已暂停。点「再说一句」接着说，或打字发给我。"
+                wakeInput?.apply { setText(""); hint = "输入文字…" }
+                wakeChipsRow?.visibility = View.VISIBLE
+                showWakeSheet(expanded = true)
+                WakeService.resumeStandby(this)
+                refreshWakeCapsuleBtn()
                 scheduleIdle()
             }
         }
     }
 
     private fun sendTypedFromWake() {
-        if (sending) return
         val text = wakeInput?.text?.toString()?.trim().orEmpty()
         if (text.isEmpty()) { focusWakeInput(); return }
         // 打字进来的这一轮答完不自动开麦，想接着说点「再说一句」
         wakeVoiceSession = false
         wakeContinuous = false
         wakeFollowUpListening = false
-        hideWakeKeyboard()
-        if (pendingWakeTool != null && handleWakeConfirmReply(text)) return
+        wakeSpeaker?.stop()
+        // 响应中打字发送 = 插话：dispatch 内 gen++ 并取消
+        // 上一轮请求，以前 sending 直接 return 字发不出去。
+        // 键盘保留不收，答完能接着打下一句（Gemini 式）
+        if (pendingWakeTool != null && handleWakeConfirmReply(text)) {
+            wakeInput?.apply { setText(""); hint = "输入文字…" }
+            return
+        }
         if (listening) stopListening()
         dispatchWakeFinalInternal(text)
     }
@@ -1361,45 +1422,6 @@ class FloatingDotService : Service() {
         startListening(wake = true, retry = 1, confirm = true)
     }
 
-
-    private fun smallButton(text: String, onClick: () -> Unit): TextView =
-        TextView(this).apply {
-            this.text = text
-            gravity = Gravity.CENTER
-            setTextColor(Color.rgb(47, 120, 190))
-            textSize = 13f
-            maxLines = 1; ellipsize = android.text.TextUtils.TruncateAt.END
-            minHeight = dp(30)
-            setPadding(dp(8), dp(6), dp(8), dp(6))
-            background = GradientDrawable().apply {
-                cornerRadius = dp(14).toFloat()
-                setColor(Color.argb(150, 255, 255, 255))
-                setStroke(max(1, dp(1)), Color.argb(130, 255, 255, 255))
-            }
-            setOnClickListener { onClick() }
-        }
-
-    private fun actionButton(text: String, onClick: () -> Unit): TextView =
-        TextView(this).apply {
-            this.text = text
-            gravity = Gravity.CENTER
-            setTextColor(Color.WHITE)
-            textSize = 13f
-            typeface = Typeface.DEFAULT_BOLD
-            maxLines = 1; ellipsize = android.text.TextUtils.TruncateAt.END
-            minHeight = dp(38)
-            setPadding(dp(6), dp(8), dp(6), dp(8))
-            background = GradientDrawable(
-                GradientDrawable.Orientation.LEFT_RIGHT,
-                intArrayOf(Color.argb(235, 91, 168, 230),
-                    Color.argb(235, 190, 170, 245),
-                    Color.argb(235, 255, 170, 205))
-            ).apply {
-                cornerRadius = dp(19).toFloat()
-                setStroke(max(1, dp(1)), Color.argb(180, 255, 255, 255))
-            }
-            setOnClickListener { onClick() }
-        }
 
     // ---------- 三段状态 ----------
     private fun edgeX(): Int = if (sideRight) screenW - edgeW else 0
@@ -1588,7 +1610,7 @@ class FloatingDotService : Service() {
                         lp.x = lp.x.coerceIn(-lp.width / 2, screenW - lp.width / 2)
                         lp.y = lp.y.coerceIn(0, screenH - dp(30))
                         root?.let { runCatching { wm?.updateViewLayout(it, lp) }.onFailure { AppLog.swallowed("FloatingDot", it) } }
-                        inCancel = isInCancelZone(e.rawX, e.rawY)
+                        inCancel = isInCancelZone(cancelParams, e.rawX, e.rawY)
                         updateCancelZone(inCancel)
                         // 拖到屏幕中间：松手自动圈选。长按已进语音、
                         // 正在听、小窗拖动、取消区里都不触发
@@ -1663,7 +1685,7 @@ class FloatingDotService : Service() {
             ellipsize = android.text.TextUtils.TruncateAt.END
             includeFontPadding = false
             typeface = Typeface.DEFAULT_BOLD
-            background = cancelBg(active = false)
+            background = cancelBg(::dp, active = false)
         }
         val lp = WindowManager.LayoutParams(
             size, size,
@@ -1683,21 +1705,6 @@ class FloatingDotService : Service() {
             .onFailure { cancelZone = null; cancelParams = null }
     }
 
-    private fun cancelBg(active: Boolean) = GradientDrawable().apply {
-        shape = GradientDrawable.OVAL
-        setColor(if (active) Color.argb(235, 255, 92, 82)
-            else Color.argb(190, 70, 84, 104))
-        setStroke(max(1, dp(1)), Color.argb(210, 255, 255, 255))
-    }
-
-    private fun isInCancelZone(rawX: Float, rawY: Float): Boolean {
-        val lp = cancelParams ?: return false
-        val cx = lp.x + lp.width / 2f
-        val cy = lp.y + lp.height / 2f
-        val r = lp.width * 0.72f
-        return abs(rawX - cx) < r && abs(rawY - cy) < r
-    }
-
     private var cancelBgNormal: GradientDrawable? = null
     private var cancelBgActive: GradientDrawable? = null
     private var lastCancelActive: Boolean? = null
@@ -1709,9 +1716,9 @@ class FloatingDotService : Service() {
         lastCancelActive = active
         cancelZone?.apply {
             background = if (active) {
-                cancelBgActive ?: cancelBg(true).also { cancelBgActive = it }
+                cancelBgActive ?: cancelBg(::dp, true).also { cancelBgActive = it }
             } else {
-                cancelBgNormal ?: cancelBg(false).also { cancelBgNormal = it }
+                cancelBgNormal ?: cancelBg(::dp, false).also { cancelBgNormal = it }
             }
             val s = if (active) 1.14f else 1f
             scaleX = s; scaleY = s
@@ -1730,34 +1737,7 @@ class FloatingDotService : Service() {
         if (!show) { hideCircleHint(); return }
         circleHint?.let { it.visibility = View.VISIBLE; return }
         val manager = wm ?: return
-        val view = TextView(this).apply {
-            text = "◎ 松手圈选"
-            gravity = Gravity.CENTER
-            setTextColor(Color.WHITE)
-            textSize = 14f
-            maxLines = 1
-            ellipsize = android.text.TextUtils.TruncateAt.END
-            maxWidth = max(dp(160), screenW - dp(32))
-            typeface = Typeface.DEFAULT_BOLD
-            setPadding(dp(18), dp(9), dp(18), dp(9))
-            background = GradientDrawable().apply {
-                cornerRadius = dp(22).toFloat()
-                setColor(Color.argb(225, 52, 120, 198))
-                setStroke(max(1, dp(1)), Color.argb(210, 255, 255, 255))
-            }
-        }
-        val lp = WindowManager.LayoutParams(
-            WindowManager.LayoutParams.WRAP_CONTENT,
-            WindowManager.LayoutParams.WRAP_CONTENT,
-            WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
-            WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
-                WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE or
-                WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS,
-            PixelFormat.TRANSLUCENT
-        ).apply {
-            gravity = Gravity.TOP or Gravity.CENTER_HORIZONTAL
-            y = dp(56)
-        }
+        val (view, lp) = buildCircleHint(this, ::dp, screenW)
         circleHint = view
         runCatching { manager.addView(view, lp) }
             .onFailure { circleHint = null }
@@ -1855,7 +1835,10 @@ class FloatingDotService : Service() {
      * 同一函数，含流式收尾）。两者都在跑就都停。
      */
     private fun stopTaskFromOverlay() {
-        val hadOwn = sending
+        // 只在朗读（生成已完）也算自有会话：停止要停播+
+        // 释放打断/前台服务+恢复待命，不能只停令牌
+        val hadOwn = sending || (mode == Mode.WAKE &&
+            wakeSpeaker?.isSpeaking() == true)
         val hadExternal = FloatingTaskNotification.externalTaskRunning
         if (!hadOwn && !hadExternal) return
         if (hadOwn) {
@@ -1874,7 +1857,10 @@ class FloatingDotService : Service() {
             wakeInput?.hint = "输入文字…"
             wakeChipsRow?.visibility = View.VISIBLE
             refreshWakeCapsuleBtn()
-            WakeService.resumeStandby()
+            releaseBarge()
+            stopWakeForeground()
+            destroyPreparedRecognizer()
+            WakeService.resumeStandby(this)
         }
         Stop.stop()
         if (hadExternal) runCatching { FloatingTaskNotification.stopExternal() }.onFailure { AppLog.swallowed("FloatingDot", it) }
@@ -1901,44 +1887,16 @@ class FloatingDotService : Service() {
         // 拖到取消区是用户主动隐藏：记为关，守护不自动拉回，
         // 点通知或去设置重新开才恢复
         PermissionGuard.setFloatingDesired(this, false)
-        postReopenNotification()
+        postReopenNotification(this, CHANNEL_ID, NOTIFICATION_ID,
+            EXTRA_REOPEN_DOT)
         stopSelf()
-    }
-
-    private fun postReopenNotification() {
-        val manager = getSystemService(NotificationManager::class.java) ?: return
-        if (Build.VERSION.SDK_INT >= 26) {
-            manager.createNotificationChannel(NotificationChannel(
-                CHANNEL_ID, "Aperio 悬浮光点",
-                NotificationManager.IMPORTANCE_LOW))
-        }
-        val openIntent = PendingIntent.getActivity(
-            this, 41,
-            InternalIntent.attach(this,
-                Intent(this, MainActivity::class.java))
-                .putExtra(EXTRA_REOPEN_DOT, true)
-                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or
-                    Intent.FLAG_ACTIVITY_SINGLE_TOP),
-            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)
-        val builder = if (Build.VERSION.SDK_INT >= 26) {
-            Notification.Builder(this, CHANNEL_ID)
-        } else {
-            @Suppress("DEPRECATION") Notification.Builder(this)
-        }
-        val notification = builder
-            .setSmallIcon(android.R.drawable.ic_dialog_info)
-            .setContentTitle("Aperio 光点已隐藏")
-            .setContentText("点这里重新开启悬浮光点")
-            .setContentIntent(openIntent)
-            .setAutoCancel(true)
-            .build()
-        runCatching { manager.notify(NOTIFICATION_ID, notification) }.onFailure { AppLog.swallowed("FloatingDot", it) }
     }
 
     // ---------- 长按说话 / 唤醒听一句 ----------
     /** 唤醒命中立刻弹底部胶囊（正在倾听...），同一轮识别接着听，
      *  实时文字刷进胶囊；不拉 AP、不等主界面。 */
     private fun showWakePanelInternal(partial: String) {
+        acquireBarge()
         // 上一轮还在响应/等确认时又喊唤醒：旧请求作废，不串话
         wakeGen++
         wakeCall?.cancel(); wakeCall = null
@@ -2006,6 +1964,7 @@ class FloatingDotService : Service() {
         Stop.reset()
         val speaker = wakeSpeaker
             ?: SentenceSpeaker(this).also { wakeSpeaker = it }
+        speaker.setMuted(false)
         speaker.stop()
         speaker.feed(phrase)
         speaker.flush()
@@ -2057,6 +2016,8 @@ class FloatingDotService : Service() {
      * 马上能再喊，不用等抑制期过期。
      */
     private fun dispatchWakeFinalInternal(text: String) {
+        acquireBarge()
+        startWakeForeground()
         // 新一句进来先停上一句朗读，不叠着念
         wakeSpeaker?.stop()
         val clean = text.trim()
@@ -2078,7 +2039,7 @@ class FloatingDotService : Service() {
                 scheduleFollowUpListen(gen)
             } else {
                 wakeInput?.apply { setText(""); hint = "输入文字…" }
-                WakeService.resumeStandby()
+                WakeService.resumeStandby(this)
                 scheduleIdle()
             }
             return
@@ -2090,7 +2051,11 @@ class FloatingDotService : Service() {
         wakeAnswer?.text = "正在响应..."
         wakeConfirmRow?.visibility = View.GONE
         wakeChipsRow?.visibility = View.GONE
-        wakeInput?.apply { setText(""); hint = "正在响应..." }
+        // 只清刚发出的那句；响应中打的下一句草稿留着
+        wakeInput?.apply {
+            if (text?.toString()?.trim() == clean) setText("")
+            hint = "正在响应…可打字或说话插话"
+        }
         userBubble?.apply { this.text = clean; visibility = View.VISIBLE }
         inputView?.setText(clean)
         showWakeSheet(expanded = true)
@@ -2103,6 +2068,13 @@ class FloatingDotService : Service() {
     /** 窗内处理：先直达路由（纯聊天模型也能办事），命中直接执行
      *  （只有可能扣费的生成先确认），没命中走当前模型聊天。 */
     private fun processWakeInSheet(clean: String, gen: Int) {
+        // 边操作边问：问当前页面带屏幕内容答，不落模型
+        // 瞎猜；操作指令走下面直达真操作，两者分开
+        if (ScreenShareLogic.classify(clean) ==
+                ScreenShareLogic.Kind.SCREEN_QUESTION) {
+            captureWakeScreen(clean, gen)
+            return
+        }
         AppExecutors.launch("floating-dot") {
             // 冷启动唤醒时主界面没跑过、内置插件还没注册：
             // 直达工具清单会缺一大半（时间/搜索/打开应用都靠插件包）
@@ -2114,8 +2086,12 @@ class FloatingDotService : Service() {
             val directAll = runCatching {
                 DirectRouter.routeAll(clean, allTools)
             }.getOrDefault(emptyList())
+            val operateCanon = ScreenShareLogic
+                .operateCanonical(clean)
             val routed = if (directAll.size > 1) null else runCatching {
                 DirectRouter.route(clean, allTools)
+                    ?: operateCanon?.let {
+                        DirectRouter.route(it, allTools) }
             }.getOrNull()
             // 短句删除带上文范围真直达，不交给模型仿冒标注假报；
             // 取不出范围/插件关闭系统明说未执行，不落回模型。
@@ -2228,7 +2204,10 @@ class FloatingDotService : Service() {
             else if (routed == null && repeatText != null &&
                 tool != null) repeatText
             else if (routed == null && contextToggle != null &&
-                tool != null) contextToggle else clean
+                tool != null) contextToggle
+            else if (operateCanon != null && tool != null &&
+                tool.nameEn == "app_operate") operateCanon
+            else clean
             handler.post {
                 if (gen != wakeGen || destroyed) return@post
                 when {
@@ -2277,8 +2256,9 @@ class FloatingDotService : Service() {
         val unlisten = ToolProgress.listen { text ->
             handler.post {
                 if (gen == wakeGen && !destroyed) {
-                    wakeAnswer?.text = text
-                    wakeInput?.hint = text
+                    val shown = WakeAnswerLogic.stripLabels(text)
+                    wakeAnswer?.text = shown
+                    wakeInput?.hint = shown
                 }
             }
         }
@@ -2296,12 +2276,22 @@ class FloatingDotService : Service() {
                 val opensApp = r.ok && (tool.name.contains("打开") ||
                     tool.name == "开应用" || tool.name == "导航" ||
                     tool.name == "拨号" || tool.name == "发短信" ||
-                    tool.name == "分享文字" || tool.name == "新建日程")
-                // 直达命中标注走的哪条路，误命中一眼能看出
+                    tool.name == "分享文字" || tool.name == "新建日程" ||
+                    tool.nameEn == "app_operate")
+                // 边操作边问：语音会话开应用/操作后不收窗
+                // 断会话，缩成胶囊接着听，用户在应用里
+                // 继续说上滑/问页面；打字进来的照旧收窗
+                val keepSession = opensApp && wakeVoiceSession
                 finishWake(gen, clean,
                     FakeToolCallGuard.directLabel(tool.name, r.ok) + answer,
-                    continueListening = !opensApp)
-                if (opensApp) {
+                    continueListening = !opensApp || keepSession)
+                if (keepSession) {
+                    handler.postDelayed({
+                        if (gen == wakeGen && mode == Mode.WAKE &&
+                            wakeContinuous)
+                            showWakeSheet(expanded = false)
+                    }, 1400L)
+                } else if (opensApp) {
                     handler.postDelayed({
                         if (gen == wakeGen && mode == Mode.WAKE &&
                             !listening && !sending) closeWakeSheet()
@@ -2382,8 +2372,9 @@ class FloatingDotService : Service() {
         val unlisten = ToolProgress.listen { text ->
             handler.post {
                 if (gen == wakeGen && !destroyed) {
-                    wakeAnswer?.text = text
-                    wakeInput?.hint = text
+                    val shown = WakeAnswerLogic.stripLabels(text)
+                    wakeAnswer?.text = shown
+                    wakeInput?.hint = shown
                 }
             }
         }
@@ -2476,27 +2467,57 @@ class FloatingDotService : Service() {
     /** 模型拒绝/没通道后先本地直达真办（全局顺序：本地能办
      *  不问模型批准）；办不了返回 null，调用方通俗交接。
      *  必须在后台线程调用。 */
-    private fun tryWakeLocalDirect(clean: String): String? {
-        if (Stop.stopped) return null
-        return runCatching {
-            if (PluginRegistry.manifests().isEmpty())
-                BuiltinPlugins.registerAll(this, 145)
-            val allTools = defaultTools() +
-                PluginRegistry.activeTools()
-            val tool = DirectRouter.route(clean, allTools)
-                ?: return null
-            if (gateDecision(tool, clean) !=
-                GateDecision.RUN_DIRECT) return null
-            val r = ToolPipeline.runSingle(this, tool, clean, Stop.token())
-            FakeToolCallGuard.directLabel(tool.name, r.ok) + r.text
-        }.getOrNull()
-    }
-
     /** 没命中直达：当前模型在窗里答。云端走已配接口（不带工具，
      *  直达已先筛过，模型不许把工具写成文字冒充执行），
      *  本地模型走本机推理。 */
+    /**
+     * 唤醒窗问当前页面：截一次当前屏（藏自家窗/虚拟屏），
+     * 屏幕文字+截图（模型能看图才带图）给模型边看边答；
+     * 截不到明说卡点，会话不结束接着听。
+     */
+    private fun captureWakeScreen(clean: String, gen: Int) {
+        wakeAnswer?.text = "正在看当前屏…"
+        com.xlm.aperiolite.core.CallScreenCapture
+            .capture(this) { screen ->
+                handler.post {
+                    if (gen != wakeGen || destroyed)
+                        return@post
+                    if (!screen.hasScreen) {
+                        finishWake(gen, clean,
+                            screen.error.ifBlank {
+                                "当前屏没截到，检查根、" +
+                                    "Shizuku、无障碍授权"
+                            } + "。接着说就行。")
+                    } else {
+                        val hint = buildString {
+                            append("用户边操作边问，附的是他问")
+                            append("这句时当前手机屏幕")
+                            append(if (screen.imageDataUri
+                                    .isNotEmpty()) "截图和文字"
+                                else "文字")
+                            append("。只根据当前画面回答，指出")
+                            append("点哪里、下一步做什么，短句")
+                            append("口语化；看不清或画面里没有")
+                            append("就明说，不要编。")
+                            if (screen.packageName.isNotBlank())
+                                append("当前应用包名：")
+                                    .append(screen.packageName)
+                                    .append("。")
+                            if (screen.screenText.isNotBlank())
+                                append("屏幕文字：")
+                                    .append(screen.screenText
+                                        .take(3000))
+                        }
+                        modelWakeChat(clean, gen, hint,
+                            screen.imageDataUri)
+                    }
+                }
+            }
+    }
+
     private fun modelWakeChat(clean: String, gen: Int,
-                              followUpHint: String = "") {
+                              followUpHint: String = "",
+                              screenImageUri: String = "") {
         val store = Store(this)
         val system = "你是 Aperio，在手机底部小窗里用中文简洁回答。" +
             (if (followUpHint.isBlank()) ""
@@ -2543,7 +2564,7 @@ class FloatingDotService : Service() {
                     if (RefusalGuard.verdict(clean, text0, 0) !=
                         RefusalGuard.Verdict.ALLOW) {
                         AppExecutors.launch("floating-dot") {
-                            val local = tryWakeLocalDirect(clean)
+                            val local = tryWakeLocalDirect(this, clean)
                             handler.post {
                                 if (gen != wakeGen || destroyed)
                                     return@post
@@ -2577,10 +2598,21 @@ class FloatingDotService : Service() {
                 })
             return
         }
+        // 带屏截图只给确认能看图的模型：看不了图的只按
+        // 屏幕文字答，不把图硬塞给纯聊天模型等报错
+        val route0 = AutoToolRouter.resolve(store)
+        val visionOk = if (route0 != null)
+            route0.chat.profile.caps.vision ==
+                com.xlm.aperiolite.data.ModelCapabilities.YES
+        else store.currentCapabilities().vision ==
+            com.xlm.aperiolite.data.ModelCapabilities.YES
+        val effectiveImage =
+            if (visionOk) screenImageUri else ""
         // 自动工具路由：纯聊天 + toolcall 已配对时，唤醒窗也先自动选
         // 工具、聊天模型说话；当前选中 toolcall 也不用先切回聊天模型
-        val route = AutoToolRouter.resolve(store)
-        if (route != null && AutoToolRouter.shouldSkipRouter(clean)) {
+        val route = route0
+        if (route != null && AutoToolRouter.shouldSkipRouter(clean) &&
+            screenImageUri.isBlank()) {
             // 短句闲聊跳过选工具：不问 toolcall、只发一次聊天请求，
             // 不并行双请求防重复计费
             wakeAnswer?.text = "短句闲聊，跳过选工具，直接聊天…"
@@ -2595,12 +2627,12 @@ class FloatingDotService : Service() {
                 chatKey,
                 system + " 这句是短句闲聊，已跳过工具路由：直接正常" +
                     "回答，禁止写「工具·…」冒充调用。",
-                history, clean, gen)
+                history, clean, gen, effectiveImage)
             return
         }
         if (route != null) {
             routeWakeChat(store, route, clean, gen, history,
-                followUpHint)
+                followUpHint, screenImageUri = effectiveImage)
             return
         }
         if (store.apiKey.isBlank() || store.model.isBlank() ||
@@ -2618,7 +2650,8 @@ class FloatingDotService : Service() {
             return
         }
         wakeChatRequest(store.baseUrl, store.model, store.apiKey,
-            system, history, clean, gen)
+            system, history, clean, gen,
+            imageDataUri = effectiveImage)
     }
 
     /**
@@ -2630,7 +2663,8 @@ class FloatingDotService : Service() {
                               clean: String, gen: Int, history: List<Msg>,
                               followUpHint: String = "",
                               argRetried: Boolean = false,
-                              retryHint: String = "") {
+                              retryHint: String = "",
+                              screenImageUri: String = "") {
         wakeAnswer?.text = "正在自动选工具（" + route.router.label +
             "，最多等 12 秒）…"
         AppExecutors.launch("floating-dot") {
@@ -2665,7 +2699,7 @@ class FloatingDotService : Service() {
                             (if (followUpHint.isBlank()) ""
                              else followUpHint + " ") +
                             extraSystem,
-                        history, clean, gen)
+                        history, clean, gen, screenImageUri)
                 }
                 when (pick) {
                     is AutoToolRouter.Pick.NoTool -> chat(
@@ -2697,7 +2731,8 @@ class FloatingDotService : Service() {
                                 argRetried = true,
                                 retryHint = argFails
                                     .joinToString("；") {
-                                        it.argRetryHint })
+                                        it.argRetryHint },
+                                screenImageUri = screenImageUri)
                         } else {
                             runWakeToolQueue(queueItems, clean,
                                 gen)
@@ -2712,6 +2747,7 @@ class FloatingDotService : Service() {
     private fun wakeChatRequest(baseUrl: String, model: String,
                                 apiKey: String, system: String,
                                 history: List<Msg>, clean: String, gen: Int,
+                                imageDataUri: String = "",
                                 transientRetryDone: Boolean = false) {
         // 带密钥统一过 HostGuard：非 https 不发密钥（与主聊天
         // 同一道闸，2026-12-17 审计补悬浮球这条漏网路径）。
@@ -2719,30 +2755,11 @@ class FloatingDotService : Service() {
             wakeAnswer?.text = HostGuard.KEY_NOT_SENT_TEXT
             return
         }
-        val arr = JSONArray()
-        arr.put(JSONObject().put("role", "system").put("content", system))
-        history.forEach { m ->
-            arr.put(JSONObject().put("role", m.role).put("content", m.text))
-        }
-        val body = JSONObject().put("model", model)
-            .put("messages", arr).put("stream", false)
-            .put("max_tokens", 1024)
-        val nativeGemini = GeminiNative.isNative(baseUrl, apiKey, model)
-        val nativeAnthropic = !nativeGemini &&
-            AnthropicNative.isNative(baseUrl, apiKey, model)
-        val req = if (nativeGemini) {
-            GeminiNative.request(baseUrl, apiKey, body)
-        } else if (nativeAnthropic) {
-            // Anthropic 原生 /v1/messages + x-api-key，不带 Bearer
-            AnthropicNative.request(baseUrl, apiKey, body)
-        } else {
-            Request.Builder()
-                .url(chatCompletionsUrl(baseUrl))
-                .header("Authorization", "Bearer " + apiKey.trim())
-                .post(body.toString()
-                    .toRequestBody("application/json".toMediaType()))
-                .build()
-        }
+        val parts = buildWakeChatRequest(baseUrl, model, apiKey,
+            system, history, imageDataUri)
+        val req = parts.request
+        val nativeGemini = parts.nativeGemini
+        val nativeAnthropic = parts.nativeAnthropic
         val client = SharedHttp.base.newBuilder()
             .connectTimeout(15, TimeUnit.SECONDS)
             .readTimeout(90, TimeUnit.SECONDS)
@@ -2764,7 +2781,7 @@ class FloatingDotService : Service() {
                         if (gen == wakeGen && !destroyed)
                             wakeChatRequest(baseUrl, model, apiKey,
                                 system, history, clean, gen,
-                                transientRetryDone = true)
+                                imageDataUri, true)
                     }, 2_000L)
                     return
                 }
@@ -2796,70 +2813,18 @@ class FloatingDotService : Service() {
                         if (gen == wakeGen && !destroyed)
                             wakeChatRequest(baseUrl, model, apiKey,
                                 system, history, clean, gen,
-                                transientRetryDone = true)
+                                imageDataUri, true)
                     }, delayMs)
                     return
                 }
                 val answer = r.use {
-                    if (!r.isSuccessful) {
-                        "模型接口返回失败（${r.code}），检查密钥、模型名和额度。" +
-                            if ((r.code == 429 || r.code == 408) &&
-                                transientRetryDone)
-                                "（已自动重试一次仍失败）" else ""
-                    } else {
-                        val raw = runCatching {
-                            SharedHttp.limited(r, 2L * 1024 * 1024)
-                        }.getOrNull()
-                        // 原生两家整段解析（Anthropic 截断/拒绝
-                        // 在 parseResponse 里已判 error）；非原生
-                        // 才落 OpenAI choices 解析
-                        val nativeJson = runCatching {
-                            JSONObject(raw.orEmpty()) }.getOrNull()
-                        val nativeTextError = when {
-                            nativeAnthropic -> AnthropicNative
-                                .parseResponse(nativeJson)
-                                .let { it.text to it.error }
-                            nativeGemini -> GeminiNative
-                                .parseResponse(nativeJson)
-                                .let { it.text to it.error }
-                            else -> "" to ""
-                        }
-                        val content = if (nativeGemini ||
-                            nativeAnthropic) {
-                            nativeTextError.first.ifBlank {
-                                nativeTextError.second }
-                        } else runCatching {
-                            val msg = JSONObject(raw.orEmpty())
-                                .getJSONArray("choices").getJSONObject(0)
-                                .getJSONObject("message")
-                            val c0 = msg.opt("content")
-                            when (c0) {
-                                is String -> c0
-                                is JSONArray -> buildString {
-                                    for (i in 0 until c0.length()) {
-                                        append(c0.optJSONObject(i)
-                                            ?.optString("text").orEmpty())
-                                    }
-                                }
-                                else -> ""
-                            }
-                        }.getOrDefault("")
-                        when {
-                            content.isBlank() ->
-                                "模型没返回内容，稍后再试，或检查模型配置。"
-                            ZeroActionGuard.verdict(clean, content, 0,
-                                withTools = false) ==
-                                ZeroActionGuard.Verdict.HANDOFF ->
-                                ZeroActionGuard.handoffText(false, false)
-                            RefusalGuard.verdict(clean, content, 0) !=
-                                RefusalGuard.Verdict.ALLOW ->
-                                tryWakeLocalDirect(clean) ?:
-                                    RefusalGuard.handoffText(clean)
-                            FakeToolCallGuard.looksLike(content, clean) ->
-                                FakeToolCallGuard.replacementFor(content)
-                            else -> content.trim()
-                        }
-                    }
+                    val raw = if (r.isSuccessful) runCatching {
+                        SharedHttp.limited(r, 2L * 1024 * 1024)
+                    }.getOrNull() else null
+                    parseWakeChatAnswer(r.code, r.isSuccessful, raw,
+                        nativeGemini, nativeAnthropic, clean,
+                        transientRetryDone) {
+                        tryWakeLocalDirect(this@FloatingDotService, clean) }
                 }
                 handler.post {
                     if (gen != wakeGen || destroyed) return@post
@@ -2894,7 +2859,14 @@ class FloatingDotService : Service() {
 
     /** 结束连续对话：恢复待命喊唤醒词，窗留着看上一句回答。 */
     private fun endWakeContinuous(note: String? = null) {
+        // 说结束词/静默结束：停播、释放打断监听与预建识别器、
+        // 撤麦克风前台服务、恢复待命，一样不能漏——漏一样
+        // 就是麦克风一直占用/第二次唤不醒
         stopWakeForeground()
+        releaseBarge()
+        wakeSpeaker?.stop()
+        destroyPreparedRecognizer()
+        wakeVoiceSession = false
         wakeContinuous = false
         wakeFollowUpListening = false
         wakeMode = false
@@ -2908,7 +2880,7 @@ class FloatingDotService : Service() {
         }
         wakeChipsRow?.visibility = View.VISIBLE
         if (mode == Mode.WAKE) showWakeSheet(expanded = true)
-        WakeService.resumeStandby()
+        WakeService.resumeStandby(this)
         refreshWakeCapsuleBtn()
         scheduleIdle()
     }
@@ -2924,10 +2896,11 @@ class FloatingDotService : Service() {
         disarmWakePendingTimeout()
         pendingWakeTool = null
         wakeConfirmRow?.visibility = View.GONE
-        // 生成结果的相册 URI 标记只进历史气泡，小窗里不显示一串地址
-        wakeAnswer?.text = answer.replace(
-            cachedRegexFloatingDot3,
-            "\n（回 Aperio 对话里可直接看）")
+        // 上屏只说人话：直达标注内部标记不进小窗
+        // （存盘仍带标注，防仿冒/历史清洗照旧认它）；
+        // 生成结果的相册 URI 标记也不显示一串地址
+        wakeAnswer?.text = WakeAnswerLogic.displayText(answer)
+            .ifBlank { "办好了。" }
         wakeChipsRow?.visibility = View.VISIBLE
         if (mode == Mode.WAKE) showWakeSheet(expanded = true)
         // 语音问的语音答（自动播报关也读），打字问的只认
@@ -2940,9 +2913,13 @@ class FloatingDotService : Service() {
                     .getOrDefault(true))) {
             val speaker = wakeSpeaker
                 ?: SentenceSpeaker(this).also { wakeSpeaker = it }
+            speaker.setMuted(false)
             speaker.stop()
             speaker.feed(speech)
             speaker.flush()
+            // 朗读期间持有打断监听：直接说话就能插话转听
+            acquireBarge()
+            startWakeForeground()
         }
         if (wakeSavedGen != gen && userText.isNotBlank()) {
             wakeSavedGen = gen
@@ -2960,7 +2937,9 @@ class FloatingDotService : Service() {
             wakeContinuous = true
             wakeSilentLeft = WakeFollowUpLogic.SILENT_ROUNDS
             wakeInput?.apply {
-                setText(""); hint = "接着说…（说「没事了」结束）"
+                // 响应中打的草稿不许答完清掉
+                if (text?.toString()?.isBlank() != false) setText("")
+                hint = "接着说…（说「没事了」结束，可打字）"
             }
             WakeService.pauseStandby()
             handler.removeCallbacks(idleRunnable)
@@ -2968,11 +2947,38 @@ class FloatingDotService : Service() {
             scheduleFollowUpListen(gen)
         } else {
             wakeContinuous = false
-            wakeInput?.apply { setText(""); hint = "输入文字…" }
-            WakeService.resumeStandby()
+            wakeInput?.apply {
+                if (text?.toString()?.isBlank() != false) setText("")
+                hint = "输入文字…"
+            }
+            // 还在打字就不恢复待命抢麦，发送/关窗再恢复
+            if (wakeInput?.hasFocus() != true)
+                WakeService.resumeStandby(this)
             refreshWakeCapsuleBtn()
             scheduleIdle()
+            // 不连续对话：朗读念完就释放打断监听+撤麦克风
+            // 前台服务，只剩待命低功耗监听；旧版前台服务
+            // 挂到 25 秒闲置关窗才撤，麦克风一直占用
+            scheduleWakeForegroundRelease(gen)
         }
+    }
+
+    /** 朗读结束释放：还在念就等，念完且没进新一轮听/生成
+     *  就释放打断监听、撤前台服务。代次对不上说明已进
+     *  新会话，释放归新会话的结束路径管。 */
+    private fun scheduleWakeForegroundRelease(gen: Int) {
+        handler.postDelayed({
+            if (destroyed || gen != wakeGen) return@postDelayed
+            if (wakeSpeaker?.isSpeaking() == true) {
+                scheduleWakeForegroundRelease(gen)
+                return@postDelayed
+            }
+            if (!listening && !sending && !wakeContinuous) {
+                releaseBarge()
+                stopWakeForeground()
+                destroyPreparedRecognizer()
+            }
+        }, 400L)
     }
 
     private fun showPanelPreview(text: String) {
@@ -3022,10 +3028,16 @@ class FloatingDotService : Service() {
         wakeFollowUpListening = followUp
         if (wake && !confirm) {
             wakeVoiceSession = true
+            acquireBarge()
+            // 暂停后点「再说一句」也要恢复麦克风前台服务，
+            // 不然后台录音被系统静音/杀掉
+            startWakeForeground()
             // 预热播报引擎：应答/回答第一句不用等 TTS 初始化
             (wakeSpeaker ?: SentenceSpeaker(this)
                 .also { wakeSpeaker = it }).prewarm()
         }
+        // 开始听就静音播报闸：生成迟到片不许再开口录进识别器
+        wakeSpeaker?.setMuted(true)
         wakeRetryLeft = retry
         if (confirm) {
             // 听确认这一句：待命先停，不清待确认、不换代次
@@ -3045,7 +3057,7 @@ class FloatingDotService : Service() {
                     "\n没给麦克风权限，点「确认执行」或「取消」。"
                 wakeConfirmRow?.visibility = View.VISIBLE
                 showWakeSheet(expanded = true)
-                WakeService.resumeStandby()
+                WakeService.resumeStandby(this)
             } else if (wake) {
                 wakeMode = false
                 wakeVoiceSession = false
@@ -3056,7 +3068,7 @@ class FloatingDotService : Service() {
                     "在权限页允许麦克风后再喊我。"
                 wakeChipsRow?.visibility = View.VISIBLE
                 showWakeSheet(expanded = true)
-                WakeService.resumeStandby()
+                WakeService.resumeStandby(this)
                 scheduleIdle()
             } else {
                 showPanel()
@@ -3071,7 +3083,7 @@ class FloatingDotService : Service() {
                     "\n本机没有语音识别，点「确认执行」或「取消」。"
                 wakeConfirmRow?.visibility = View.VISIBLE
                 showWakeSheet(expanded = true)
-                WakeService.resumeStandby()
+                WakeService.resumeStandby(this)
             } else if (wake) {
                 wakeMode = false
                 wakeVoiceSession = false
@@ -3081,7 +3093,7 @@ class FloatingDotService : Service() {
                 wakeAnswer?.text = "本机没有可用的语音识别服务，先打字吧。"
                 wakeChipsRow?.visibility = View.VISIBLE
                 showWakeSheet(expanded = true)
-                WakeService.resumeStandby()
+                WakeService.resumeStandby(this)
                 scheduleIdle()
             } else {
                 showPanel()
@@ -3101,7 +3113,7 @@ class FloatingDotService : Service() {
             wakeConfirmRow?.visibility = View.GONE
             wakeChipsRow?.visibility = View.VISIBLE
             wakeInput?.apply {
-                setText(""); hint = "接着说…（说「没事了」结束）"
+                setText(""); hint = "接着说…（说「没事了」结束，可插话）"
             }
             showWakeSheet(expanded = true)
         } else if (wake) {
@@ -3128,7 +3140,9 @@ class FloatingDotService : Service() {
         setStatus(if (wake) "小欧在听…" else "正在听…")
         setBody(if (wake) "说吧，文字会实时显示，听完自动发。"
             else "说吧，听完自动发给 Muse。")
-        userBubble?.apply { text = "🎤 正在听…"; visibility = View.VISIBLE }
+        // 「正在听」占位只在状态条，不进用户气泡：旧版占位
+        // 气泡上屏像一条真消息进历史。真听到字才上气泡
+        userBubble?.visibility = View.GONE
         scrollChatToBottom()
         val myGen = ++listenGen
         // 复用识别器实例：每轮销毁重建要重新绑定，点说话后迟迟没反应；
@@ -3155,7 +3169,7 @@ class FloatingDotService : Service() {
                     "\n语音识别启动失败，点「确认执行」或「取消」。"
                 wakeConfirmRow?.visibility = View.VISIBLE
                 showWakeSheet(expanded = true)
-                WakeService.resumeStandby()
+                WakeService.resumeStandby(this)
             } else if (wake) {
                 wakeMode = false
                 wakeVoiceSession = false
@@ -3165,7 +3179,7 @@ class FloatingDotService : Service() {
                 wakeAnswer?.text = "语音识别启动失败，先打字吧，或再喊我一次。"
                 wakeChipsRow?.visibility = View.VISIBLE
                 showWakeSheet(expanded = true)
-                WakeService.resumeStandby()
+                WakeService.resumeStandby(this)
             } else setBody("语音识别启动失败，先打字吧。")
             scheduleIdle()
             return
@@ -3249,7 +3263,7 @@ class FloatingDotService : Service() {
                     wakeInput?.apply { setText(""); hint = "等你确认…" }
                     wakeConfirmRow?.visibility = View.VISIBLE
                     showWakeSheet(expanded = true)
-                    WakeService.resumeStandby()
+                    WakeService.resumeStandby(this)
                 } else if (wakeMode) {
                     wakeMode = false
                     wakeUserBubble?.text = "（没听清）"
@@ -3257,7 +3271,7 @@ class FloatingDotService : Service() {
                     wakeInput?.apply { setText(""); hint = "输入文字…" }
                     wakeChipsRow?.visibility = View.VISIBLE
                     showWakeSheet(expanded = true)
-                    WakeService.resumeStandby()
+                    WakeService.resumeStandby(this)
                 } else {
                     setStatus("待命")
                     setBody(msg)
@@ -3335,14 +3349,14 @@ class FloatingDotService : Service() {
                             "\n语音识别启动失败，点「确认执行」或「取消」。"
                         wakeConfirmRow?.visibility = View.VISIBLE
                         showWakeSheet(expanded = true)
-                        WakeService.resumeStandby()
+                        WakeService.resumeStandby(this)
                     } else if (wakeMode) {
                         wakeMode = false
                         wakeUserBubble?.text = "（没听成）"
                         wakeAnswer?.text = "语音识别启动失败，先打字吧，或再喊我一次。"
                         wakeChipsRow?.visibility = View.VISIBLE
                         showWakeSheet(expanded = true)
-                        WakeService.resumeStandby()
+                        WakeService.resumeStandby(this)
                     } else setBody("语音识别启动失败，先打字吧。")
                     refreshWakeCapsuleBtn()
                     scheduleIdle()
@@ -3425,7 +3439,7 @@ class FloatingDotService : Service() {
         if (wakeConfirmListening) {
             wakeConfirmListening = false
             wakeMode = false
-            WakeService.resumeStandby()
+            WakeService.resumeStandby(this)
             if (text.isEmpty()) {
                 wakeAnswer?.text = (wakeAnswer?.text?.toString() ?: "") +
                     "\n没听清，点「确认执行」或「取消」。"
@@ -3475,7 +3489,7 @@ class FloatingDotService : Service() {
                     wakeInput?.apply { setText(""); hint = "输入文字…" }
                     wakeChipsRow?.visibility = View.VISIBLE
                     showWakeSheet(expanded = true)
-                    WakeService.resumeStandby()
+                    WakeService.resumeStandby(this)
                     scheduleIdle()
                 }
                 return
@@ -3502,6 +3516,7 @@ class FloatingDotService : Service() {
 
     private fun stopListening() {
         if (!listening && !wakeMode) return
+        wakeSpeaker?.setMuted(false)
         listenGen++
         listening = false
         wakeConfirmListening = false
@@ -3510,7 +3525,7 @@ class FloatingDotService : Service() {
         refreshWakeCapsuleBtn()
         if (wakeMode) {
             wakeMode = false
-            WakeService.resumeStandby()
+            WakeService.resumeStandby(this)
         }
     }
 
@@ -3526,7 +3541,7 @@ class FloatingDotService : Service() {
                         "配对后喊我就能直接发。")
             } else {
                 setBody("Muse 还没配对好。打开 Aperio 到设备空间连接 Muse，配对后小窗就能直接发。")
-                WakeService.resumeStandby()
+                WakeService.resumeStandby(this)
                 scheduleIdle()
             }
             return
@@ -3553,7 +3568,7 @@ class FloatingDotService : Service() {
                 sending = false
                 setStatus(if (ok) "已回复" else "待命")
                 setBody(result)
-                WakeService.resumeStandby()
+                WakeService.resumeStandby(this)
                 if (mode != Mode.PANEL && mode != Mode.WAKE &&
                     !appForeground) showDot()
                 scheduleIdle()
@@ -3617,6 +3632,11 @@ class FloatingDotService : Service() {
     override fun onDestroy() {
         destroyed = true
         if (instance === this) instance = null
+        // 服务销毁真释放：打断监听、麦克风前台服务都撤，
+        // 待命叫回来（实例不在 resume 会拉起唤醒服务）
+        releaseBarge()
+        stopWakeForeground()
+        WakeService.resumeStandby(this)
         handler.removeCallbacksAndMessages(null)
         animator?.cancel()
         wakeCall?.cancel(); wakeCall = null
@@ -3677,6 +3697,8 @@ class FloatingDotService : Service() {
         @Volatile private var onCallToggleScreen: (() -> Unit)? = null
         @Volatile private var onCallHangup: (() -> Unit)? = null
         private const val EXTRA_WAKE_TEXT = "wake_text"
+        private const val EXTRA_WAKE_RETRY_COUNT =
+            "wake_retry_count"
         private const val EXTRA_FOREGROUND = "foreground"
         const val EXTRA_REOPEN_DOT = "reopen_floating_dot"
         private const val KEY_SIDE_RIGHT = "floating_side_right"
@@ -3685,8 +3707,8 @@ class FloatingDotService : Service() {
         private const val NOTIFICATION_ID = 4101
         private const val WAKE_SESSION_NOTIFICATION_ID = 4102
 
-        /** 唤醒命中弹底部胶囊窗。没悬浮窗权限/起不来返回 false，
-         *  唤醒服务走原来的全屏通知+主界面兜底，不假装弹了。 */
+        /** 唤醒命中弹底部胶囊窗。没悬浮窗权限/起不来返回
+         *  false，唤醒服务重试底部窗；只有没权限才主界面。 */
         fun showWakePanel(ctx: Context, partial: String): Boolean {
             if (android.os.Build.VERSION.SDK_INT >= 23 &&
                 !android.provider.Settings.canDrawOverlays(ctx)) return false
@@ -3717,6 +3739,9 @@ class FloatingDotService : Service() {
 
         /** 唤醒只喊了词、没带指令：底部胶囊接着听一句。 */
         fun startWakeListening(ctx: Context): Boolean {
+            if (android.os.Build.VERSION.SDK_INT >= 23 &&
+                !android.provider.Settings.canDrawOverlays(ctx))
+                return false
             val inst = instance
             if (inst != null && !inst.destroyed && inst.root != null) {
                 // AP 在前台也弹：以前这里直接 return false 走兜底拉 AP，
@@ -3736,6 +3761,9 @@ class FloatingDotService : Service() {
 
         /** 唤醒同一轮已听完指令：交底部窗展开回答，就在窗里办完。 */
         fun wakeCommandFinal(ctx: Context, text: String): Boolean {
+            if (android.os.Build.VERSION.SDK_INT >= 23 &&
+                !android.provider.Settings.canDrawOverlays(ctx))
+                return false
             pendingWakePartial = text
             val inst = instance
             if (inst != null && !inst.destroyed && inst.root != null) {
@@ -3767,7 +3795,7 @@ class FloatingDotService : Service() {
                 !android.provider.Settings.canDrawOverlays(ctx)) return false
             callOverlayActive = true
             callOverlayScreenOn = screenOn
-            callOverlayStatus = status
+            callOverlayStatus = WakeAnswerLogic.stripLabels(status)
             onCallToggleScreen = onToggleScreen
             onCallHangup = onHangup
             val inst = instance
@@ -3795,7 +3823,7 @@ class FloatingDotService : Service() {
         fun updateCallOverlay(screenOn: Boolean, status: String) {
             if (!callOverlayActive) return
             callOverlayScreenOn = screenOn
-            callOverlayStatus = status
+            callOverlayStatus = WakeAnswerLogic.stripLabels(status)
             val inst = instance ?: return
             inst.handler.post { inst.refreshCallSheet() }
         }

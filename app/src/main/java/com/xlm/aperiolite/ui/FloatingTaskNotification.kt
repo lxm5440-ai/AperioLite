@@ -23,7 +23,10 @@ internal object FloatingTaskNotification {
     /** 通知文案判定（纯逻辑，可单测）：主任务优先，空标签给默认。 */
     fun labelFor(external: Boolean, externalLabel: String,
                  own: Boolean): String = when {
-        external -> externalLabel.ifBlank { "任务运行中…" }
+        // 通知只说人话：直达标注内部标记不进通知栏
+        external -> com.xlm.aperiolite.data.FakeToolCallGuard
+            .stripDirectLabels(externalLabel).trim()
+            .ifBlank { "任务运行中…" }
         own -> "悬浮窗任务运行中…"
         else -> ""
     }

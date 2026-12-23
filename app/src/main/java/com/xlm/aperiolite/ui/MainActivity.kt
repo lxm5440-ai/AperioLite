@@ -127,6 +127,7 @@ class MainActivity : ComponentActivity() {
     companion object {
         const val EXTRA_WAKE_LISTEN = "wake_listen"
         const val EXTRA_WAKE_TEXT = "wake_text"
+        const val EXTRA_WAKE_NO_OVERLAY = "wake_no_overlay"
         const val EXTRA_SHORTCUT_ID = "shortcut_id"
         const val EXTRA_EDIT_SHORTCUTS = "edit_shortcuts"
         // 助手面板「继续在AP聊」交接的问答文本（内部令牌才认）
@@ -137,6 +138,7 @@ class MainActivity : ComponentActivity() {
     }
     private var wakeListenTick by mutableStateOf(0)
     private var wakeText by mutableStateOf<String?>(null)
+    private var wakeNoOverlayTick by mutableStateOf(0)
     // 别的应用分享进来的文字：只预填输入框，用户自己决定发不发
     private var sharedText by mutableStateOf<String?>(null)
     private var shortcutRunId by mutableStateOf<String?>(null)
@@ -150,15 +152,6 @@ class MainActivity : ComponentActivity() {
     private var apConfirmTick by mutableStateOf(0)
     // 回到前台就让能力扫描失效重扫：用户刚在系统设置里开完悬浮窗/权限，状态要立刻对
     private var resumeTick by mutableStateOf(0)
-
-    /** 版本号读系统包信息，不硬编码（升版不用改界面字符串）。 */
-    @Suppress("DEPRECATION")
-    private fun appVersionText(): String = runCatching {
-        val info = packageManager.getPackageInfo(packageName, 0)
-        val code = if (android.os.Build.VERSION.SDK_INT >= 28)
-            info.longVersionCode else info.versionCode.toLong()
-        "v" + (info.versionName ?: "?") + "（" + code + "）"
-    }.getOrDefault("v?")
 
     override fun onCreate(b: Bundle?) {
         super.onCreate(b)
@@ -217,6 +210,7 @@ class MainActivity : ComponentActivity() {
             return
         }
         val asked = intent.getBooleanExtra(EXTRA_WAKE_LISTEN, false) ||
+            intent.getBooleanExtra(EXTRA_WAKE_NO_OVERLAY, false) ||
             intent.hasExtra(
                 com.xlm.aperiolite.core.ApCommand.EXTRA_CONFIRM_ID) ||
             intent.hasExtra(EXTRA_WAKE_TEXT) ||
@@ -231,6 +225,7 @@ class MainActivity : ComponentActivity() {
         }
         if (!InternalIntent.isValid(this, intent)) {
             listOf(EXTRA_WAKE_LISTEN, EXTRA_WAKE_TEXT,
+                EXTRA_WAKE_NO_OVERLAY,
                 com.xlm.aperiolite.core.ApCommand.EXTRA_CONFIRM_ID,
                 EXTRA_SHORTCUT_ID, EXTRA_EDIT_SHORTCUTS,
                 EXTRA_ASSIST_CONTINUE,
@@ -247,6 +242,10 @@ class MainActivity : ComponentActivity() {
                 com.xlm.aperiolite.core.ApCommand.EXTRA_CONFIRM_ID)
             apConfirmTick++
             dismissSwipeLock()
+        }
+        if (intent.getBooleanExtra(EXTRA_WAKE_NO_OVERLAY, false)) {
+            intent.removeExtra(EXTRA_WAKE_NO_OVERLAY)
+            wakeNoOverlayTick++
         }
         if (intent.getBooleanExtra(EXTRA_WAKE_LISTEN, false)) {
             intent.removeExtra(EXTRA_WAKE_LISTEN); wakeListenTick++
@@ -340,6 +339,54 @@ class MainActivity : ComponentActivity() {
         var capabilityTick by mutableStateOf(0)
         val store = Store(this@MainActivity)
         val speaker = SentenceSpeaker(this@MainActivity)
+        // 打断监听持有令牌：通话/唤醒会话生成或朗读期间持有，
+        // 用户直接说话插话停生成转听；挂断/结束会话/界面销毁
+        // 必释放，不留监听录音一直占麦
+        val bargeToken = Any()
+        fun acquireBarge(callMode: Boolean) {
+            CallBargeIn.acquire(this@MainActivity, bargeToken,
+                callMode = callMode,
+                provider = {
+                    (callActive || wakeSession) && !voiceListening &&
+                        (busy || speaker.isSpeaking())
+                },
+                handler = { runOnUiThread { onBargeIn() } })
+        }
+        fun releaseBarge() {
+            CallBargeIn.release(this@MainActivity, bargeToken)
+        }
+        /**
+         * 生成/朗读中插话：停生成（半截回复并入历史不悬空）、
+         * 停播、立刻转听录下插话。旧版通话打断只停播，生成
+         * 下一片又把朗读喂回来；唤醒会话干脆没监听。
+         */
+        fun onBargeIn() {
+            if (voiceListening) return
+            if (!callActive && !wakeSession) return
+            if (busy) {
+                Stop.stop(); speaker.stop(); cancelStream()
+                if (streamingActive && streamingRole == "assistant") {
+                    val partial = streamingText.orEmpty()
+                    clearStreaming()
+                    if (partial.isNotBlank()) {
+                        msgs = msgs + Msg("assistant", partial)
+                        store.saveHistory(msgs)
+                    }
+                }
+                busy = false
+            } else {
+                speaker.stop()
+            }
+            Stop.reset()
+            if (callActive) {
+                callListen()
+            } else {
+                wakeAwaitingAnswer = false
+                wakeSawBusy = false
+                notice = "接着说…（说「没事了」结束）"
+                startVoice()
+            }
+        }
         // 静态注册的回调固定成同一实例：界面销毁时按实例
         // 精确注销（clearCallback/clearListener 传 expected），
         // 不误清新界面刚注册的，也不静态拖住已销毁界面。
@@ -441,10 +488,18 @@ class MainActivity : ComponentActivity() {
          *  不留空气泡；过程本身仍在 trace 折叠区。 */
         fun assistantMsg(text: String, finishStep: String): Msg {
             val (at, trace) = traceFinish(finishStep)
+            // 直达标注内部标记与上屏文本分离（2026-12-23
+            // 真机【直达执行·手电筒】前缀上屏）：标记留存盘
+            // 作内部记录（防重复/历史清洗/防仿冒校验认它），
+            // 气泡渲染与朗读只给剥掉标注的人话结果
+            // （ResultAudience.forScreen 统一剥）。
+            val (label, body) = FakeToolCallGuard
+                .splitDirectLabel(text)
             val shown = com.xlm.aperiolite.core.ResultAudience
-                .forScreen(text)
+                .forScreen(body)
             return Msg("assistant",
-                shown.ifBlank { "结果在下面过程里，点展开看" },
+                label + shown.ifBlank {
+                    "结果在下面过程里，点展开看" },
                 at = at, trace = trace)
         }
         var input by mutableStateOf("")
@@ -1030,6 +1085,9 @@ class MainActivity : ComponentActivity() {
         // 通话看屏：开着时问到当前页面就截一次当前屏给模型，
         // 切到别的应用边找边问，不用自己截图；不问页面不截。
         var callScreenOn by mutableStateOf(false)
+        // 用户主动关过看屏：问页面也不偷偷截；没关过时
+        // 问当前页面本身就是让看，自动带屏边操作边问
+        var callScreenUserOff = false
         // 通话识别连续失败次数：没听清自动再听，退避拉长防空转；
         // 不再失败几次就停下等点继续，只有长时间没声音才自动挂。
         var callErrStreak = 0
@@ -2019,14 +2077,19 @@ class MainActivity : ComponentActivity() {
             voiceForCall = forCall
             voicePartial = ""
             voiceListening = true
-            beginStreaming("user", "🎤 正在听…")
+            // 「正在听」占位只在语音状态条，不进用户气泡/历史：
+            // 旧版占位气泡上屏像一条真消息。真听到临时文字
+            // 才建草稿气泡（onVoicePartial）
             voiceDraftActive = true
+            speaker.setMuted(true)
             speaker.stop()
             voiceRecognizer.start()
         }
         fun cancelListening() {
+            // cancel 已改销毁识别器真释放麦克风
             voiceRecognizer.cancel()
             voiceListening = false
+            speaker.setMuted(false)
             clearVoiceDraft()
         }
         // 通话中开声音调节：先停听，免得试听被录进去当指令；
@@ -2041,7 +2104,7 @@ class MainActivity : ComponentActivity() {
         fun previewVoiceSettings(): String =
             if (busy && callActive)
                 "正在回复，先不试听打断；设置已保存，下一句按新声音念"
-            else speaker.previewVoice()
+            else { speaker.setMuted(false); speaker.previewVoice() }
         fun closeVoiceSettings() {
             showVoiceSettings = false
             if (voiceSettingsPausedCall) {
@@ -2062,7 +2125,13 @@ class MainActivity : ComponentActivity() {
             wakeSawBusy = false
             wakeSilentLeft = 0
             if (note != null) notice = note
-            WakeService.resumeStandby()
+            // 真结束：销毁识别器释放麦克风、停播、释放打断
+            // 监听、恢复待命。旧版只翻标志+恢复待命，识别器
+            // 还挂着占麦、「正在听」还显示，会话像没结束
+            cancelListening()
+            speaker.stop()
+            releaseBarge()
+            WakeService.resumeStandby(this@MainActivity)
         }
         fun startVoice() {
             if (voiceListening && !callActive) {
@@ -2093,8 +2162,12 @@ class MainActivity : ComponentActivity() {
         }
         fun syncCallSurfaces(status: String = callStatus) {
             if (!callActive) return
-            FloatingDotService.updateCallOverlay(callScreenOn, status)
-            CallKeepAliveService.update(this@MainActivity, callScreenOn, status)
+            // 胶囊/通知只说人话：直达标注不进状态文案
+            val shown = FakeToolCallGuard
+                .stripDirectLabels(status).trim()
+            FloatingDotService.updateCallOverlay(callScreenOn, shown)
+            CallKeepAliveService.update(this@MainActivity,
+                callScreenOn, shown)
         }
         // 切到别的应用边找边问时，悬浮胶囊也要看得见听到了什么、
         // 回答到哪了，只报状态用户没法判断听对没有。节流刷胶囊，
@@ -2105,7 +2178,8 @@ class MainActivity : ComponentActivity() {
             if (now - callOverlaySyncAt < 700L) return
             callOverlaySyncAt = now
             FloatingDotService.updateCallOverlay(callScreenOn,
-                text.takeLast(60))
+                FakeToolCallGuard.stripDirectLabels(text)
+                    .trim().takeLast(60))
         }
         /**
          * 开关通话看屏。开之前先确认有截屏通道（根/Shizuku/无障碍任一，
@@ -2116,10 +2190,12 @@ class MainActivity : ComponentActivity() {
         fun setCallScreen(on: Boolean): Boolean {
             if (!on) {
                 callScreenOn = false
+                if (callActive) callScreenUserOff = true
                 callStatus = "看屏关了，接着听…"
                 syncCallSurfaces()
                 return true
             }
+            callScreenUserOff = false
             val ready = CallScreenCapture.channelReady() ||
                 ChannelPolicy.rootEnvironmentPresent(this@MainActivity)
             if (!ready) {
@@ -2237,7 +2313,10 @@ class MainActivity : ComponentActivity() {
         }
         // 通话里念一句短的再接着听（工具结果/提示），长文只念开头，气泡里看全文
         fun callSpeakThenListen(text: String) {
-            val spoken = text.take(240)
+            // 朗读只念人话：直达标注内部标记不念
+            val spoken = FakeToolCallGuard
+                .stripDirectLabels(text).trim().take(240)
+            speaker.setMuted(false)
             if (!Stop.stopped) { speaker.feed(spoken); speaker.flush() }
             callListenAfterSpeech(spoken)
         }
@@ -2452,8 +2531,11 @@ class MainActivity : ComponentActivity() {
                     msgs = msgs + Msg("assistant", summary)
                     store.saveHistory(msgs)
                     // 已挂断就只留记录不念；还在通话念汇总接着听
+                    // （直达标注只进记录，念人话结果不念标注）
                     if (callActive && gen == callGen)
-                        callSpeakThenListen(summary)
+                        callSpeakThenListen(
+                            com.xlm.aperiolite.core.ResultAudience
+                                .forScreen(summary))
                 }
             }
         }
@@ -2726,7 +2808,27 @@ class MainActivity : ComponentActivity() {
                 callSpeakThenListen(msg)
                 return
             }
-            val screenQuestion = callScreenOn && isCallScreenQuestion(heard)
+            // 边操作边问分开判：上滑抖音这类操作真操作，
+            // 问当前页面带屏幕内容答；没开看屏但没主动
+            // 关过，问页面自动开看屏带屏，不用先喊打开看屏
+            val shareKind = ScreenShareLogic.classify(heard)
+            if (ScreenShareLogic.shouldAutoEnable(shareKind,
+                    callScreenOn, callScreenUserOff)) {
+                callScreenOn = true
+                FloatingDotService.showCallOverlay(
+                    this@MainActivity, true,
+                    "看屏开 · 边操作边问",
+                    onToggleScreen = {
+                        runOnUiThread {
+                            if (callActive)
+                                setCallScreen(!callScreenOn) }
+                    },
+                    onHangup = {
+                        runOnUiThread { endCall() } })
+            }
+            val screenQuestion = ScreenShareLogic
+                .shouldCapture(shareKind, callScreenOn,
+                    callScreenUserOff)
             // 直达优先：现在几点了/打开应用这类本机就能办，不绕模型，
             // 更不会模型调个工具就停住等点继续；问当前页面时先看屏，
             // 不让直达路由把「这个在哪」截走乱办。
@@ -2748,6 +2850,18 @@ class MainActivity : ComponentActivity() {
                 else DirectRouter.route(heard, tools)
             if (direct != null) {
                 callRunTool(direct, heard, heard, direct = true); return }
+            // 带看看的操作句（上滑抖音看看）直达没认出时
+            // 用规范指令走操作接入应用，不落模型乱答
+            if (shareKind == ScreenShareLogic.Kind.OPERATE) {
+                val canon = ScreenShareLogic
+                    .operateCanonical(heard)
+                val opTool = canon?.let {
+                    DirectRouter.route(it, tools) }
+                if (canon != null && opTool != null) {
+                    callRunTool(opTool, canon, heard,
+                        direct = true); return
+                }
+            }
             // 通话里只说「关闭/打开」同样承接上文对象
             val callToggle = if (screenQuestion) null
                 else DirectRouter.contextualToggleText(heard,
@@ -2840,6 +2954,7 @@ class MainActivity : ComponentActivity() {
             showSidebar = false; showZoneChooser = false
             callGen++; callErrStreak = 0
             callScreenOn = false
+            callScreenUserOff = false
             pendingCallTool = null
             pendingCallQueueActive = false
             pendingCallQueueRest = emptyList()
@@ -2851,6 +2966,7 @@ class MainActivity : ComponentActivity() {
             // 通话一直听，唤醒待命整段让开麦克风；前台服务保活，
             // 切到别的应用边找边问也不会被系统清掉。
             WakeService.holdStandbyForCall()
+            acquireBarge(callMode = true)
             callStatus = if (store.voiceModel.isBlank())
                 "一直听，答完自动接着听；点看屏可切出去边找边问"
             else "通话模型：" + store.voiceModel + " · 点看屏边找边问"
@@ -2876,6 +2992,7 @@ class MainActivity : ComponentActivity() {
             callGen++; callErrStreak = 0
             callActive = false; callStatus = ""
             callScreenOn = false
+            callScreenUserOff = false
             pendingCallTool = null
             pendingCallQueueActive = false
             pendingCallQueueRest = emptyList()
@@ -2893,6 +3010,7 @@ class MainActivity : ComponentActivity() {
                 }
             }
             busy = false
+            releaseBarge()
             FloatingDotService.hideCallOverlay()
             CallKeepAliveService.stop(this@MainActivity)
             WakeService.releaseStandbyForCall(this@MainActivity)
@@ -2919,15 +3037,18 @@ class MainActivity : ComponentActivity() {
                         syncCallOverlayText("听到了：" + shown)
                     }
                     voicePartial = shown
-                    if (voiceDraftActive &&
-                        streamingRole == "user") {
-                        streamingText = shown
+                    if (voiceDraftActive && shown.isNotBlank()) {
+                        // 真听到字才建草稿气泡；没字时只有状态条
+                        if (streamingRole == "user" &&
+                            streamingActive) streamingText = shown
+                        else beginStreaming("user", shown)
                     }
                 }
             }
             onVoiceFinal = { heard ->
                 val forCall = voiceForCall
                 voiceListening = false
+                speaker.setMuted(false)
                 clearVoiceDraft()
                 if (forCall) {
                     if (callActive) {
@@ -2978,6 +3099,7 @@ class MainActivity : ComponentActivity() {
             onVoiceError = { err ->
                 val forCall = voiceForCall
                 voiceListening = false
+                speaker.setMuted(false)
                 clearVoiceDraft()
                 if (forCall) {
                     if (callActive) {
@@ -3589,6 +3711,8 @@ class MainActivity : ComponentActivity() {
                         store.saveHistory(msgs)
                     }
                     busy = false; input = ""; notice = "已停止"
+                    if (wakeSession) endWakeSession(
+                        "已停止。再喊「小欧小欧」接着聊。")
                     return
                 }
                 if (callActive) {
@@ -5729,9 +5853,12 @@ class MainActivity : ComponentActivity() {
                         failCount + " 件")
                 store.saveHistory(msgs); syncWorkPageById(wid)
                 // 语音这一轮工具结果自动朗读；有 onDone 的汇总
-                // 由聊天模型那步朗读，这里不重复念
+                // 由聊天模型那步朗读，这里不重复念。直达标注
+                // 只进记录，朗读剥掉只念人话结果
                 if ((autoRead || queueFromVoice) && !Stop.stopped) {
-                    speaker.feed(summary.take(600)); speaker.flush()
+                    speaker.feed(com.xlm.aperiolite.core
+                        .ResultAudience.forScreen(summary)
+                        .take(600)); speaker.flush()
                 }
             }
         }
@@ -5857,6 +5984,10 @@ class MainActivity : ComponentActivity() {
                 store.saveHistory(msgs)
             }
             syncWorkPageById(activeWorkId); activeWorkId = null
+            // 唤醒会话中点停止：真结束会话恢复待命，不让
+            // 答完自动续听又把麦克风开回来
+            if (wakeSession) endWakeSession(
+                "已停止。再喊「小欧小欧」接着聊。")
         }
 
         // 原 App 里每轮重组现算；改 getter 后由读取处订阅状态，值不变
@@ -6572,6 +6703,13 @@ class MainActivity : ComponentActivity() {
             DisposableEffect(Unit) {
                 onDispose {
                     relayPollAlive = false
+                    // 界面销毁真结束会话：挂断/结束唤醒会话释放
+                    // 麦克风+打断监听+恢复待命。旧版只销毁识别器
+                    // 和播报器，通话让开/保活回调还挂着，待命
+                    // 永久让开、麦克风前台服务不撤
+                    if (callActive) endCall()
+                    else if (wakeSession) endWakeSession()
+                    releaseBarge()
                     voiceRecognizer.destroy()
                     speaker.shutdown(); cancelStream()
                     // 静态回调精确注销：不拖住已销毁界面，
@@ -6686,7 +6824,13 @@ class MainActivity : ComponentActivity() {
                     wakeSawBusy = false
                     wakeSilentLeft = WakeFollowUpLogic.SILENT_ROUNDS
                     WakeService.pauseStandby()
-                    notice = "在的，请说…（说「没事了」结束）"
+                    acquireBarge(callMode = false)
+                    // 没悬浮窗权限才进主界面，进来先明说
+                    notice = if (wakeNoOverlayTick > 0) {
+                        wakeNoOverlayTick = 0
+                        WakeLaunchLogic.mainFallbackText() +
+                            "在的，请说…（说「没事了」结束）"
+                    } else "在的，请说…（说「没事了」结束）"
                     startVoice()
                 }
             }
@@ -6727,6 +6871,10 @@ class MainActivity : ComponentActivity() {
                 wakeText = null
                 zone = MainZone.CHAT; showSettings = false; showSidebar = false
                 input = t
+                if (wakeNoOverlayTick > 0) {
+                    wakeNoOverlayTick = 0
+                    notice = WakeLaunchLogic.mainFallbackText()
+                }
                 if (busy || pending != null) notice = "正忙着，这句先放输入框，没发"
                 else {
                     // 带指令唤醒兜底同样进连续会话，答完接着听
@@ -6735,6 +6883,7 @@ class MainActivity : ComponentActivity() {
                     wakeSawBusy = false
                     wakeSilentLeft = WakeFollowUpLogic.SILENT_ROUNDS
                     WakeService.pauseStandby()
+                    acquireBarge(callMode = false)
                     voiceAutoSendText = t
                 }
             }
@@ -7399,7 +7548,7 @@ class MainActivity : ComponentActivity() {
         with(s) {
             SectionCard("版本与更新", "") {
             Row(verticalAlignment = Alignment.CenterVertically) {
-            Text("Aperio " + appVersionText(), color = Ink, fontSize = 15.sp,
+            Text("Aperio " + appVersionText(this@MainActivity), color = Ink, fontSize = 15.sp,
                 maxLines = 1, overflow = TextOverflow.Ellipsis,
                 modifier = Modifier.weight(1f))
             Text(if (updateChecking) "停止" else "检查更新",
@@ -7596,7 +7745,7 @@ class MainActivity : ComponentActivity() {
                     OutlinedButton(
                         onClick = {
                             AppExecutors.launch {
-                                val msg = exportAboutDoc()
+                                val msg = exportAboutDoc(this@MainActivity)
                                 runOnUiThread { notice = msg }
                             }
                         },
@@ -7642,65 +7791,6 @@ class MainActivity : ComponentActivity() {
                         ) { Text("关闭") }
                     })
             }
-        }
-    }
-
-    // 导出完整说明为文件到下载目录，返回给用户看的结果话
-    private fun exportAboutDoc(): String {
-        val name = "Aperio使用说明.md"
-        return try {
-            if (Build.VERSION.SDK_INT >= 29) {
-                val values = ContentValues().apply {
-                    put(MediaStore.Downloads.DISPLAY_NAME, name)
-                    put(MediaStore.Downloads.MIME_TYPE, "text/markdown")
-                    put(MediaStore.Downloads.RELATIVE_PATH,
-                        Environment.DIRECTORY_DOWNLOADS)
-                }
-                val uri = contentResolver.insert(
-                    MediaStore.Downloads.EXTERNAL_CONTENT_URI, values)
-                    ?: return "说明文件没存上，稍后再试"
-                contentResolver.openOutputStream(uri)?.use {
-                    it.write(ABOUT_DOC.toByteArray(Charsets.UTF_8))
-                } ?: return "说明文件没存上，稍后再试"
-            } else {
-                val dir = getExternalFilesDir(null)
-                    ?: return "说明文件没存上，稍后再试"
-                File(dir, name).writeText(ABOUT_DOC)
-            }
-            "已导出到下载目录：" + name
-        } catch (apErr: Exception) { AppLog.swallowed("MainActivity", apErr);
-            "说明文件没存上，检查存储权限"
-        }
-    }
-
-    // 导出上次异常日志到下载目录（与说明导出同一通路），返回结果话
-    private fun exportCrashLog(): String {
-        val name = "Aperio-异常日志.txt"
-        val text = runCatching { CrashLog.exportText(this) }
-            .getOrDefault("")
-        if (text.isBlank()) return "异常日志是空的，没什么可导出"
-        return try {
-            if (Build.VERSION.SDK_INT >= 29) {
-                val values = ContentValues().apply {
-                    put(MediaStore.Downloads.DISPLAY_NAME, name)
-                    put(MediaStore.Downloads.MIME_TYPE, "text/plain")
-                    put(MediaStore.Downloads.RELATIVE_PATH,
-                        Environment.DIRECTORY_DOWNLOADS)
-                }
-                val uri = contentResolver.insert(
-                    MediaStore.Downloads.EXTERNAL_CONTENT_URI, values)
-                    ?: return "异常日志没存上，稍后再试"
-                contentResolver.openOutputStream(uri)?.use {
-                    it.write(text.toByteArray(Charsets.UTF_8))
-                } ?: return "异常日志没存上，稍后再试"
-            } else {
-                val dir = getExternalFilesDir(null)
-                    ?: return "异常日志没存上，稍后再试"
-                File(dir, name).writeText(text)
-            }
-            "已导出到下载目录：" + name
-        } catch (apErr: Exception) { AppLog.swallowed("MainActivity", apErr);
-            "异常日志没存上，检查存储权限"
         }
     }
 
@@ -12291,11 +12381,17 @@ class MainActivity : ComponentActivity() {
                             }
                             favorites.asReversed().forEach { fav ->
                                 Row(verticalAlignment = Alignment.CenterVertically) {
-                                    Text(fav, color = Ink, fontSize = 14.sp,
+                                    // 旧收藏里可能带直达标注，
+                                    // 显示/填回只给人话
+                                    Text(com.xlm.aperiolite.core
+                                        .ResultAudience.forScreen(fav),
+                                        color = Ink, fontSize = 14.sp,
                                         maxLines = 2,
                                         overflow = TextOverflow.Ellipsis,
                                         modifier = Modifier.weight(1f)
-                                            .clickable { input = fav })
+                                            .clickable {
+                                                input = com.xlm.aperiolite.core.ResultAudience.forScreen(fav)
+                                            })
                                     Text("删除", color = Coral, fontSize = 13.sp,
                                         maxLines = 1, softWrap = false,
                                         modifier = Modifier.clickable {
@@ -12353,8 +12449,14 @@ class MainActivity : ComponentActivity() {
                                                         }
                                                     }
                                                     "复制消息" -> {
+                                                        // 复制看到的人话结果，
+                                                        // 直达标注不带出去
                                                         notice = if (copyClip(
-                                                                msg.text))
+                                                                if (msg.role == "assistant")
+                                                                    com.xlm.aperiolite.core
+                                                                        .ResultAudience
+                                                                        .forScreen(msg.text)
+                                                                else msg.text))
                                                             "已复制（含敏感内容，" +
                                                                 "已标记敏感、预览隐藏；" +
                                                                 "用完记得清剪贴板）"
@@ -12488,7 +12590,11 @@ class MainActivity : ComponentActivity() {
                     when (label) {
                                                     "回复" -> {
                                                         input = "> " +
-                                                            msg.text.take(120)
+                                                            (if (msg.role ==
+                                                                    "assistant")
+                                                                com.xlm.aperiolite.core.ResultAudience.forScreen(msg.text)
+                                                            else msg.text)
+                                                                .take(120)
                                                                 .replace("\n", " ") +
                                                             "\n" + input
                                                         notice = "已引用，写回复后发送"
@@ -12500,17 +12606,30 @@ class MainActivity : ComponentActivity() {
                                                         } else {
                                                             Stop.reset()
                                                             speaker.stop()
-                                                            speaker.feed(msg.text)
+                                                            // 朗读剥直达标注
+                                                            speaker.feed(
+                                                                if (msg.role == "assistant")
+                                                                    com.xlm.aperiolite.core
+                                                                        .ResultAudience
+                                                                        .forScreen(msg.text)
+                                                                else msg.text)
                                                             speaker.flush()
                                                             notice = "正在朗读"
                                                         }
                                                     }
                                                     "收藏消息" -> {
-                                                        if (msg.text in favorites) {
+                                                        // 收藏存人话结果，
+                                                        // 直达标注不带出去
+                                                        val favText =
+                                                            if (msg.role ==
+                                                                    "assistant")
+                                                                com.xlm.aperiolite.core.ResultAudience.forScreen(msg.text)
+                                                            else msg.text
+                                                        if (favText in favorites) {
                                                             notice = "已经收藏过了"
                                                         } else {
                                                             favorites =
-                                                                favorites + msg.text
+                                                                favorites + favText
                                                             store.saveFavorites(
                                                                 favorites)
                                                             notice =
@@ -12520,7 +12639,7 @@ class MainActivity : ComponentActivity() {
                                                     "修改记忆" -> {
                                                         memories = store.addMemories(
                                                             AutoMemory.extract(
-                                                                msg.text),
+                                                                FakeToolCallGuard.stripDirectLabels(msg.text)),
                                                             respectDeleted = false)
                                                         settingsSection = "settings"
                                                         showSettings = true
@@ -12542,7 +12661,7 @@ class MainActivity : ComponentActivity() {
                                                             val prompt =
                                                                 if (label == "翻译")
                                                                     "把下面这段翻译成中文（已是中文就译成英文），只给译文：\n" +
-                                                                        msg.text
+                                                                        FakeToolCallGuard.stripDirectLabels(msg.text)
                                                                 else
                                                                     "总结下面对话到这条为止的要点，简洁列出：\n" +
                                                                         contextMsgs
@@ -12550,7 +12669,9 @@ class MainActivity : ComponentActivity() {
                                                                                 "\n") {
                                                                                 it.role +
                                                                                     "：" +
-                                                                                    it.text
+                                                                                    if (it.role == "assistant")
+                                                                                        FakeToolCallGuard.sanitizeAssistantHistory(it.text)
+                                                                                    else it.text
                                                                             }
                                                             beginStreaming(
                                                                 "assistant")
@@ -12699,7 +12820,14 @@ class MainActivity : ComponentActivity() {
                                 .verticalScroll(rememberScrollState())
                                 .padding(horizontal = 8.dp, vertical = 6.dp)) {
                                 SelectionContainer {
-                                    Text(msg.text, color = Ink, fontSize = 12.sp,
+                                    // 直达标注内部标记不上屏：选字
+                                    // 看到的是剥掉标注的人话结果
+                                    Text(if (msg.role == "assistant")
+                                        com.xlm.aperiolite.core
+                                            .ResultAudience
+                                            .forScreen(msg.text)
+                                        else msg.text,
+                                        color = Ink, fontSize = 12.sp,
                                         lineHeight = 16.sp)
                                 }
                             }
@@ -13236,7 +13364,7 @@ class MainActivity : ComponentActivity() {
                                 OutlinedButton(
                                     onClick = {
                                         AppExecutors.launch {
-                                            val msg = exportCrashLog()
+                                            val msg = exportCrashLog(this@MainActivity)
                                             runOnUiThread {
                                                 crashActionResult = msg
                                             }
@@ -14324,7 +14452,7 @@ class MainActivity : ComponentActivity() {
                                     ),
                                     "其他" to listOf(
                                         Triple("log", "日志", ""),
-                                        Triple("about", "关于", appVersionText())
+                                        Triple("about", "关于", appVersionText(this@MainActivity))
                                     )
                                 ).forEach { (group, rows) ->
                                   androidx.compose.runtime.key(group) {
@@ -18014,185 +18142,6 @@ class MainActivity : ComponentActivity() {
 
 
 
-    /**
-     * 设备空间卡（借 AP1 视觉感觉，不照抄）：浅蓝水彩渐变底 + 白边 +
-     * 轻阴影 + 大圆角，标题行带渐变状态点和光轨小弧，保留光轨台面。
-     */
-    @Composable
-    private fun DeviceCard(
-        title: String,
-        tint: List<Color>,
-        content: @Composable ColumnScope.() -> Unit
-    ) {
-        Column(
-            Modifier.fillMaxWidth()
-                .shadow(6.dp, RoundedCornerShape(26.dp))
-                .clip(RoundedCornerShape(26.dp))
-                .background(Brush.linearGradient(tint))
-                .border(1.5.dp, Color.White.copy(alpha = 0.95f),
-                    RoundedCornerShape(26.dp))
-                .padding(horizontal = 18.dp, vertical = 16.dp),
-            verticalArrangement = Arrangement.spacedBy(8.dp)
-        ) {
-            val devicePrefs = remember {
-                getSharedPreferences("lite", android.content.Context.MODE_PRIVATE) }
-            var deviceExpanded by remember(title) {
-                mutableStateOf(devicePrefs.getBoolean(
-                    "section_expanded_device_" + title, true)) }
-            Row(
-                Modifier.fillMaxWidth().clip(RoundedCornerShape(999.dp))
-                    .clickable {
-                        deviceExpanded = !deviceExpanded
-                        devicePrefs.edit().putBoolean(
-                            "section_expanded_device_" + title,
-                            deviceExpanded).apply()
-                    }
-                    .padding(vertical = 4.dp),
-                verticalAlignment = Alignment.CenterVertically) {
-                Box(
-                    Modifier.size(12.dp).clip(CircleShape)
-                        .background(Brush.linearGradient(
-                            listOf(AccentLight, Accent)))
-                        .border(1.5.dp, Color.White, CircleShape)
-                )
-                Spacer(Modifier.width(9.dp))
-                Text(title, color = Ink, fontSize = 16.sp,
-                    fontWeight = FontWeight.Bold, maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.weight(1f))
-                Spacer(Modifier.width(8.dp))
-                // 光轨小弧：和台面/图标同语言，只做点缀
-                Canvas(Modifier.size(width = 44.dp, height = 14.dp)) {
-                    drawArc(
-                        color = Accent.copy(alpha = 0.55f),
-                        startAngle = 180f, sweepAngle = 180f,
-                        useCenter = false,
-                        topLeft = Offset(2f, size.height * 0.15f),
-                        size = Size(size.width - 4f, size.height * 1.5f),
-                        style = Stroke(width = 3f))
-                    drawCircle(Color(0xFFF49AC1), radius = 4f,
-                        center = Offset(size.width - 5f, size.height * 0.9f))
-                }
-                Spacer(Modifier.width(8.dp))
-                Text(if (deviceExpanded) "收起 ⌄" else "展开 ›",
-                    color = Accent, fontSize = 13.sp,
-                    fontWeight = FontWeight.Bold, maxLines = 1, softWrap = false)
-            }
-            AnimatedVisibility(
-                visible = deviceExpanded,
-                enter = expandVertically() + fadeIn(),
-                exit = shrinkVertically() + fadeOut()
-            ) {
-                Column(Modifier.padding(start = 2.dp, end = 2.dp),
-                    verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    content()
-                }
-            }
-        }
-    }
-
-
-
-
-
-
-
-
-    /** 分组卡：可收缩/展开，常用默认展开、次要默认收起，状态记住。 */
-    @Composable
-    private fun SectionCard(
-        title: String, subtitle: String,
-        colors: List<Color> = listOf(Color.White.copy(alpha = 0.92f), Color(0xFFEAF3FF)),
-        content: @Composable ColumnScope.() -> Unit
-    ) {
-        val sectionPrefs = remember {
-            getSharedPreferences("lite", android.content.Context.MODE_PRIVATE) }
-        val defaultExpanded = title !in listOf(
-            "本地模型", "添加代码插件", "旧插件已转代码",
-            "终端方式", "运行设置",
-            "任务学习", "任务日志")
-        var expanded by remember(title) {
-            mutableStateOf(sectionPrefs.getBoolean(
-                "section_expanded_" + title, defaultExpanded)) }
-        Column(
-            Modifier.fillMaxWidth()
-                .shadow(3.dp, RoundedCornerShape(20.dp))
-                .clip(RoundedCornerShape(20.dp))
-                .background(Brush.linearGradient(colors))
-                .border(1.dp, Color(0xFFD6EBFF), RoundedCornerShape(20.dp))
-                .padding(horizontal = 14.dp, vertical = 8.dp),
-            verticalArrangement = Arrangement.spacedBy(6.dp)
-        ) {
-            Row(
-                Modifier.fillMaxWidth().clip(RoundedCornerShape(999.dp))
-                    .clickable {
-                        expanded = !expanded
-                        sectionPrefs.edit().putBoolean(
-                            "section_expanded_" + title, expanded).apply()
-                    }
-                    .padding(vertical = 4.dp),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Column(Modifier.weight(1f).padding(start = 2.dp)) {
-                    Text(title, color = Ink, fontSize = 15.sp,
-                        fontWeight = FontWeight.Bold, maxLines = 1,
-                        overflow = TextOverflow.Ellipsis)
-                    if (expanded && subtitle.isNotEmpty()) {
-                        Text(subtitle, color = SubInk, fontSize = 12.sp,
-                            maxLines = 2,
-                            overflow = TextOverflow.Ellipsis)
-                    }
-                }
-                Box(
-                    Modifier.clip(RoundedCornerShape(999.dp))
-                        .background(Color.White.copy(alpha = 0.75f))
-                        .border(1.dp, Color.White.copy(alpha = 0.95f),
-                            RoundedCornerShape(999.dp))
-                        .padding(horizontal = 10.dp, vertical = 4.dp)
-                ) {
-                    Text(if (expanded) "收起 ⌄" else "展开 ›",
-                        color = Accent, fontSize = 13.sp,
-                        fontWeight = FontWeight.Bold, maxLines = 1, softWrap = false)
-                }
-            }
-            AnimatedVisibility(
-                visible = expanded,
-                enter = expandVertically() + fadeIn(),
-                exit = shrinkVertically() + fadeOut()
-            ) {
-                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                    content()
-                }
-            }
-        }
-    }
-
-
-
-
-
-
-
-    /** 打开生成的图片/视频（相册 URI）；打不开明说，不静默没反应。 */
-    private fun openGeneratedMedia(uriText: String, video: Boolean) {
-        runCatching {
-            startActivity(android.content.Intent(
-                android.content.Intent.ACTION_VIEW).apply {
-                setDataAndType(Uri.parse(uriText),
-                    if (video) "video/*" else "image/*")
-                addFlags(android.content.Intent
-                    .FLAG_GRANT_READ_URI_PERMISSION)
-            })
-        }.onFailure {
-            android.widget.Toast.makeText(this,
-                "打不开，可能已从相册删除", android.widget.Toast.LENGTH_SHORT)
-                .show()
-        }
-    }
-
-
-
-
     @OptIn(ExperimentalFoundationApi::class)
     @Composable
     private fun TimelineMsg(m: Msg, fontScale: Float = 1f,
@@ -18361,14 +18310,14 @@ class MainActivity : ComponentActivity() {
                                     modifier = Modifier.fillMaxWidth()
                                         .clip(RoundedCornerShape(14.dp))
                                         .clickable {
-                                            openGeneratedMedia(mediaUri, false)
+                                            openGeneratedMedia(this@MainActivity, mediaUri, false)
                                         })
                             } else {
                                 Text("🖼 图片加载中…点开看",
                                     color = Accent, fontSize = 14.sp,
                                     fontWeight = FontWeight.Bold,
                                     modifier = Modifier.clickable {
-                                        openGeneratedMedia(mediaUri, false)
+                                        openGeneratedMedia(this@MainActivity, mediaUri, false)
                                     }.padding(vertical = 4.dp))
                             }
                         } else {
@@ -18379,7 +18328,7 @@ class MainActivity : ComponentActivity() {
                                     .clip(RoundedCornerShape(999.dp))
                                     .background(AccentLight.copy(alpha = 0.35f))
                                     .clickable {
-                                        openGeneratedMedia(mediaUri, true)
+                                        openGeneratedMedia(this@MainActivity, mediaUri, true)
                                     }
                                     .padding(horizontal = 12.dp,
                                         vertical = 7.dp))

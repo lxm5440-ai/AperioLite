@@ -41,6 +41,29 @@ import kotlin.math.roundToInt
 class VirtualScreenService : Service() {
     companion object {
         @Volatile var running = false
+        @Volatile private var instance: VirtualScreenService? = null
+
+        /**
+         * 外部操作/截屏前藏虚拟屏小窗：不然注入滑动会
+         * 打在小窗自己身上、截图会截到小窗。藏了返回
+         * true，完事调 showAfterExternal 恢复并刷新。
+         */
+        fun hideForExternal(): Boolean {
+            val inst = instance ?: return false
+            if (!running) return false
+            // 主线程直接藏（截屏马上开始不等人），
+            // 后台线程投递主线程藏
+            if (android.os.Looper.myLooper() ==
+                    android.os.Looper.getMainLooper())
+                inst.hidePanel()
+            else inst.main.post { inst.hidePanel() }
+            return true
+        }
+        fun showAfterExternal() {
+            val inst = instance ?: return
+            if (!running) return
+            inst.main.postDelayed({ inst.refresh() }, 350)
+        }
 
         /** 现在有没有一条能用的已授权通道（只看现成的，不弹窗）。 */
         fun channelReady(): Boolean =
@@ -80,6 +103,7 @@ class VirtualScreenService : Service() {
     override fun onBind(intent: Intent?): IBinder? = null
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        instance = this
         if (running) { refresh(); return START_STICKY }
         running = true
         wm = getSystemService(WindowManager::class.java)
@@ -97,7 +121,7 @@ class VirtualScreenService : Service() {
             }
         }
         val title = TextView(this).apply {
-            text = "虚拟屏 · 点画面操作"
+            text = "虚拟屏 · 点画面操作，可喊小欧边问"
             textSize = 14f; setTextColor(0xFF1D3557.toInt())
         }
         val img = ImageView(this).apply {
@@ -112,12 +136,27 @@ class VirtualScreenService : Service() {
                         if (shotW == 0 || shotH == 0) {
                             refresh() // 还没截到图时点画面 = 重试截屏
                         } else {
-                            val sx = shotW.toFloat() / v.width
-                            val sy = shotH.toFloat() / v.height
-                            if (abs(e.x - downX) > 60 || abs(e.y - downY) > 60) {
-                                performSwipe(downX * sx, downY * sy, e.x * sx, e.y * sy)
+                            // FIT_CENTER 有黑边：按实际显示
+                            // 区域换算，点黑边不操作不点错
+                            val from = VirtualScreenLogic
+                                .mapTouch(downX, downY,
+                                    v.width, v.height,
+                                    shotW, shotH)
+                            val to = VirtualScreenLogic
+                                .mapTouch(e.x, e.y,
+                                    v.width, v.height,
+                                    shotW, shotH)
+                            if (from == null || to == null) {
+                                setStatus("点在画面外，没操作；" +
+                                    "点画面里面就行")
+                            } else if (VirtualScreenLogic
+                                    .isSwipe(e.x - downX,
+                                        e.y - downY)) {
+                                performSwipe(from.first,
+                                    from.second, to.first,
+                                    to.second)
                             } else {
-                                performTap(e.x * sx, e.y * sy)
+                                performTap(to.first, to.second)
                             }
                         }
                         true
@@ -137,11 +176,16 @@ class VirtualScreenService : Service() {
             setOnClickListener { action() }
         }
         val row = LinearLayout(this).apply {
+            addView(btn("上滑") { performCenterSwipe("上滑") })
+            addView(btn("下滑") { performCenterSwipe("下滑") })
+            addView(btn("刷新") { refresh() })
+        }
+        val row2 = LinearLayout(this).apply {
             addView(btn("返回") { performBack() })
             addView(btn("接管并关闭") { stopSelf() })
         }
         panel.addView(title); panel.addView(img); panel.addView(st)
-        panel.addView(row)
+        panel.addView(row); panel.addView(row2)
         // 拖标题移动小窗
         val params = WindowManager.LayoutParams(
             w, WindowManager.LayoutParams.WRAP_CONTENT,
@@ -234,6 +278,18 @@ class VirtualScreenService : Service() {
         "input swipe ${x1.roundToInt()} ${y1.roundToInt()} " +
             "${x2.roundToInt()} ${y2.roundToInt()} 260", "滑动"
     ) { it.swipe(x1, y1, x2, y2) }
+
+    /** 小窗按钮上滑/下滑：按真屏尺寸中心滑动，和
+     *  操作接入应用同一口径，做完自动刷新画面。 */
+    private fun performCenterSwipe(action: String) {
+        val dm = resources.displayMetrics
+        val cmd = VirtualScreenLogic.swipeCommand(action,
+            dm.widthPixels, dm.heightPixels) ?: return
+        val pts = VirtualScreenLogic.swipePoints(action,
+            dm.widthPixels, dm.heightPixels) ?: return
+        perform(cmd, action) {
+            it.swipe(pts[0], pts[1], pts[2], pts[3]) }
+    }
 
     private fun performBack() = perform(
         "input keyevent 4", "返回"
@@ -375,16 +431,69 @@ class VirtualScreenService : Service() {
             runCatching { old.recycle() }.onFailure { AppLog.swallowed("VirtualScreen", it) }
         }
         showPanel()
-        val pkg = ApAccessibilityService.lastPackage
-        setStatus((if (pkg.isNotEmpty()) "当前：$pkg · " else "") +
-            "$channelLabel 通道 · 点画面操作")
+        setStatus("正在看当前应用 · $channelLabel 通道 · " +
+            "点画面操作，喊小欧可边问")
     }
 
     override fun onDestroy() {
         running = false
+        if (instance === this) instance = null
         main.removeCallbacksAndMessages(null)
         root?.let { runCatching { wm?.removeView(it) }.onFailure { AppLog.swallowed("VirtualScreen", it) } }
         root = null; image = null; status = null
         super.onDestroy()
+    }
+}
+
+/** 虚拟屏小窗纯逻辑：触摸坐标换算、滑动判定、按钮滑动。 */
+object VirtualScreenLogic {
+    /**
+     * FIT_CENTER 显示区域换算：截图按比例居中显示，
+     * 黑边区域返回 null 不操作；画面内点换算成真屏
+     * 坐标。旧版直接按视图宽高比例换，黑边越大点得
+     * 越偏。
+     */
+    fun mapTouch(x: Float, y: Float, viewW: Int, viewH: Int,
+                 shotW: Int, shotH: Int): Pair<Float, Float>? {
+        if (viewW <= 0 || viewH <= 0 || shotW <= 0 ||
+            shotH <= 0) return null
+        val scale = minOf(viewW.toFloat() / shotW,
+            viewH.toFloat() / shotH)
+        val dispW = shotW * scale
+        val dispH = shotH * scale
+        val left = (viewW - dispW) / 2f
+        val top = (viewH - dispH) / 2f
+        if (x < left || x > left + dispW ||
+            y < top || y > top + dispH) return null
+        return ((x - left) / scale).coerceIn(0f,
+            shotW.toFloat()) to
+            ((y - top) / scale).coerceIn(0f, shotH.toFloat())
+    }
+
+    fun isSwipe(dx: Float, dy: Float,
+                threshold: Float = 60f): Boolean =
+        abs(dx) > threshold || abs(dy) > threshold
+
+    /** 中心滑动四点（真屏坐标），与操作接入应用同口径。 */
+    fun swipePoints(action: String, w: Int, h: Int):
+            FloatArray? {
+        if (w <= 0 || h <= 0) return null
+        val cx = w / 2f; val cy = h / 2f
+        val dx = w * 0.32f; val dy = h * 0.30f
+        return when (action) {
+            "上滑", "刷下一个" ->
+                floatArrayOf(cx, cy + dy, cx, cy - dy)
+            "下滑", "刷上一个" ->
+                floatArrayOf(cx, cy - dy, cx, cy + dy)
+            "左滑" -> floatArrayOf(cx + dx, cy, cx - dx, cy)
+            "右滑" -> floatArrayOf(cx - dx, cy, cx + dx, cy)
+            else -> null
+        }
+    }
+
+    fun swipeCommand(action: String, w: Int, h: Int): String? {
+        val p = swipePoints(action, w, h) ?: return null
+        return "input swipe " + p.joinToString(" ") {
+            it.roundToInt().toString() } + " 260"
     }
 }

@@ -835,10 +835,17 @@ object DeviceLink {
             }
             val n = NotificationCompat.Builder(ctx, "ap2_device")
                 .setSmallIcon(android.R.drawable.stat_notify_chat)
-                .setContentTitle(title.take(60))
-                .setContentText(text.take(200))
+                // 通知只说人话：直达标注内部标记不进通知栏
+                .setContentTitle(com.xlm.aperiolite.data
+                    .FakeToolCallGuard.stripDirectLabels(title)
+                    .trim().take(60))
+                .setContentText(com.xlm.aperiolite.data
+                    .FakeToolCallGuard.stripDirectLabels(text)
+                    .trim().take(200))
                 .setStyle(NotificationCompat.BigTextStyle()
-                    .bigText(text.take(1000)))
+                    .bigText(com.xlm.aperiolite.data
+                        .FakeToolCallGuard.stripDirectLabels(text)
+                        .trim().take(1000)))
                 .setPriority(NotificationCompat.PRIORITY_HIGH)
                 .setAutoCancel(true).build()
             if (Build.VERSION.SDK_INT >= 26 &&

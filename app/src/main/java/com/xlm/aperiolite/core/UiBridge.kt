@@ -45,6 +45,9 @@ object UiBridge {
     /** 主界面/悬浮窗附加键：唤醒已听完的指令文字。 */
     const val EXTRA_WAKE_TEXT = "wake_text"
 
+    /** 主界面附加键：没悬浮窗权限才进主界面，进来明说。 */
+    const val EXTRA_WAKE_NO_OVERLAY = "wake_no_overlay"
+
     /** 悬浮窗附加键：前台/后台状态告知。 */
     const val EXTRA_FOREGROUND = "foreground"
 

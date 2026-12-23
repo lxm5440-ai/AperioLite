@@ -344,19 +344,130 @@ object ArgGapFill {
         return FilledArgs(out, notes.distinct(), missing, stripped)
     }
 
+    /**
+     * 无参开关工具（2026-12-23 真机「打开手电」）：这类
+     * 工具的 text 只是方向（开/关/调大/调小），不是要用户
+     * 另发一份「要处理的内容」。模型空参选了它、原话方向
+     * 可辨时代码补规范指令直达；方向实在辨不出也只问
+     * 开还是关，绝不套缺参话术报「还差要处理的内容」。
+     */
+    val NO_ARG_SWITCH_TOOLS = setOf(
+        "flashlight", "wifi_switch", "dnd_bluetooth",
+        "volume", "screen_brightness", "media_control",
+        "open_camera", "open_gallery", "open_calendar",
+        "open_downloads", "open_settings", "screenshot_save")
+
+    fun isNoArgSwitch(toolNameEn: String): Boolean =
+        toolNameEn.lowercase() in NO_ARG_SWITCH_TOOLS
+
+    /** 工具中文名是不是无参开关（askForOneGap 只有中文名时用）。 */
+    private fun isNoArgSwitchLabel(toolLabel: String): Boolean =
+        listOf("手电筒", "WiFi开关", "勿扰蓝牙开关", "音量",
+            "屏幕亮度").any { toolLabel.contains(it) }
+
+    /**
+     * 模型空参选了无参开关时，按用户原话方向合成规范
+     * 指令；原话没方向也按模型已选定工具给默认方向
+     * （开关默认开、音量/亮度无方向返回 null 只问一点，
+     * 不猜调大调小）。否定/疑问由调用方硬闸门先拦。
+     */
+    fun noArgSwitchText(toolNameEn: String,
+                        userText: String): String? {
+        val u = userText.trim()
+        val off = listOf("关闭", "关掉", "关上", "关了")
+            .any { it in u } ||
+            (u.startsWith("关") && "关心" !in u)
+        val down = listOf("调小", "调低", "小一点", "低一点",
+            "暗一点", "太亮", "刺眼").any { it in u }
+        val up = listOf("调大", "调高", "大一点", "高一点",
+            "亮一点", "太暗", "太小", "听不见", "没声音")
+            .any { it in u }
+        // 百分比只认明说调到/百分的数字，不抓句里别的数
+        val pct = if ("调到" in u || "%" in u || "百分" in u)
+            Regex("(\\d{1,3})").find(u)
+                ?.groupValues?.get(1)?.toIntOrNull()
+                ?.takeIf { it in 0..100 }
+        else null
+        return when (toolNameEn.lowercase()) {
+            "flashlight" -> if (off) "关闭手电筒" else "打开手电筒"
+            "wifi_switch" -> if (off) "关闭WiFi" else "打开WiFi"
+            "dnd_bluetooth" -> when {
+                "蓝牙" in u -> if (off) "关闭蓝牙" else "打开蓝牙"
+                else -> if (off) "关闭勿扰" else "打开勿扰"
+            }
+            "volume" -> when {
+                "取消静音" in u -> "取消静音"
+                "静音" in u -> "静音"
+                pct != null -> "音量调到" + pct
+                up -> "音量调大"
+                down -> "音量调小"
+                else -> null
+            }
+            "screen_brightness" -> when {
+                pct != null -> "亮度调到" + pct
+                up -> "亮度调大"
+                down -> "亮度调小"
+                else -> null
+            }
+            "media_control" -> when {
+                "上一首" in u -> "上一首"
+                "暂停" in u -> "暂停音乐"
+                "继续" in u -> "继续播放"
+                else -> "下一首"
+            }
+            "open_camera" -> "打开相机"
+            "open_gallery" -> "打开相册"
+            "open_calendar" -> "打开日历"
+            "open_downloads" -> "打开下载目录"
+            "open_settings" -> "打开设置"
+            "screenshot_save" -> "截屏保存"
+            else -> null
+        }
+    }
+
     /** 缺参时给模型的一次精准纠错：只点缺的字段，
-     *  不整篇重发；用户没提供的许编造这条写死。 */
+     *  不整篇重发；用户没提供的许编造这条写死。
+     *  无参开关不走这套：text 填规范开关指令即可。 */
     fun oneRetryHint(toolName: String,
                      missingFields: List<String>): String =
-        "调用 " + toolName + " 缺少必要参数：" +
+        if (toolName.lowercase() == "app_operate")
+            // 操作接入应用缺的不是要处理的内容，是哪个
+            // 应用里做什么（2026-12-23 真机上滑抖音）
+            "调用 app_operate 不用另找内容，text 填在" +
+                "哪个应用里做什么（如「上滑抖音」" +
+                "「在抖音里上滑」）后重新调用一次；" +
+                "用户没说清应用或动作就不要编造。"
+        else if (isNoArgSwitch(toolName))
+            "调用 " + toolName + " 不用另找内容，text 填" +
+                "规范开关指令（如「打开手电筒」「音量调大」）" +
+                "后重新调用一次。"
+        else "调用 " + toolName + " 缺少必要参数：" +
             missingFields.joinToString("、") +
             "。请只补齐这些字段后重新调用一次；" +
             "用户确实没提供就不要编造。"
 
     /** 纠错后还缺：只问用户 1 个点，说人话，
-     *  发来就能直接办，不教换说法。 */
+     *  发来就能直接办，不教换说法。无参开关只问方向，
+     *  不说「还差要处理的内容」。 */
     fun askForOneGap(toolLabel: String,
-                     missingFields: List<String>): String {
+                     missingFields: List<String>,
+                     toolNameEn: String = ""): String {
+        if (toolNameEn.lowercase() == "app_operate" ||
+            toolLabel.contains("操作接入应用"))
+            return "在哪个应用里做什么？比如上滑抖音，" +
+                "说一声就行。"
+        if (isNoArgSwitch(toolNameEn) ||
+            isNoArgSwitchLabel(toolLabel)) {
+            val name = toolLabel.trim('「', '」')
+                .removeSuffix("开关")
+            return when {
+                "音量" in name ->
+                    "音量是调大还是调小？说一声就行。"
+                "亮度" in name ->
+                    "亮度是调大还是调小？说一声就行。"
+                else -> name + "是打开还是关上？说一声就行。"
+            }
+        }
         val first = missingFields.firstOrNull() ?: "要办的信息"
         val human = when (first) {
             in IMAGE_KEYS -> "哪张图片"
@@ -568,6 +679,14 @@ object ResultAudience {
         t = com.xlm.aperiolite.tools.CodePreviewLogic
             .stripInternalProcess(t)
         for (p in FOLLOW_UP_MARKERS) t = t.replace(p, "")
+        // 直达标注不上屏（2026-12-23 真机：【直达执行·
+        // 手电筒】/【直达执行失败·开应用】前缀上屏）：标注
+        // 是系统内部标记，存盘/喂模型/防仿冒校验照旧认它，
+        // 给用户看的只说人话结果。放最后剥——教格式/判定行
+        // 还要靠标注里的「失败」认失败语境，先剥会漏剥。
+        // 代码围栏内不进这里，用户要看的代码一字不动。
+        t = com.xlm.aperiolite.data.FakeToolCallGuard
+            .stripDirectLabels(t)
         return t.replace(cachedRegexArgGapFill5, "\n\n")
     }
 
@@ -894,7 +1013,7 @@ object RetryOnce {
         return if (missing.isNotEmpty()) RetryDecision(
             RetryAction.ASK_USER_ONE, "",
             ArgGapFill.askForOneGap(toolLabel,
-                missing.map { it.field }))
+                missing.map { it.field }, toolName))
         else RetryDecision(RetryAction.STOP_AS_DATA, "",
             "「" + toolLabel + "」没办成：" +
                 issues.joinToString("；") {

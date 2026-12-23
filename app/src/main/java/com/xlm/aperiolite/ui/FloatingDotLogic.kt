@@ -10,7 +10,6 @@ import kotlin.math.max
 
 // 常量正则只编译一次：原先每次调用都重新编译，费电费时；表达式原文未动。
 internal val cachedRegexFloatingDot1 by lazy { Regex("[\\s，。！？、,.!?~～]") }
-internal val cachedRegexFloatingDot2 by lazy { Regex("^【直达执行·[^】]*】\\s*") }
 internal val cachedRegexFloatingDot3 by lazy { Regex("\\n?\\[生成(图片|视频)：[^\\]]+\\]") }
 internal val cachedRegexFloatingDot4 by lazy { Regex("[\\s，。！？、,.!?]") }
 internal val cachedRegexFloatingDot5 by lazy { Regex("^(小欧|小鸥|小偶|小哦|小喔|晓欧|小欧儿|小欧欧)+" +
@@ -41,11 +40,27 @@ object WakeFollowUpLogic {
     private val STOP_WORDS = setOf(
         "没事了", "没事", "不用了", "算了", "结束", "结束吧",
         "停止", "停", "先这样", "就这样吧", "好了不用了",
-        "没事了谢谢", "谢谢没事了")
+        "没事了谢谢", "谢谢没事了",
+        // 真机变体（2026-12-23 截图：说「没事啦」会话没结束、
+        // 还显示正在听）：语气词/儿化/同义说法都要真结束，
+        // 只在连续对话续听语境判定，不误伤正常指令
+        "没事啦", "没事了啦", "没事儿", "没事的", "没事啦谢谢",
+        "不用啦", "不用了谢谢", "谢谢不用了", "好了没事了",
+        "好啦没事了", "好了", "好啦", "就这样", "先这样吧",
+        "结束啦", "停下", "停了吧", "别听了", "不用听了",
+        "退下吧", "拜拜", "再见")
     fun isStopWord(text: String): Boolean {
-        val clean = text.replace(
+        var clean = text.replace(
             cachedRegexFloatingDot1, "")
-        return clean in STOP_WORDS
+        // 连唤醒词一起说（「小欧小欧没事了」）也算结束
+        clean = clean.replace(cachedRegexFloatingDot5, "")
+        if (clean in STOP_WORDS) return true
+        // 尾巴带谢谢/啦/吧的组合（「没事了谢谢啦」）剥掉再判，
+        // 只剥尾巴不剥中间，正常长句不会被误判成结束
+        val trimmed = clean.removeSuffix("谢谢啦")
+            .removeSuffix("谢谢").removeSuffix("啦")
+            .removeSuffix("吧")
+        return trimmed in STOP_WORDS
     }
 }
 
@@ -57,10 +72,28 @@ object WakeFollowUpLogic {
 object WakeAnswerLogic {
     fun shouldSpeak(voiceSession: Boolean, autoRead: Boolean): Boolean =
         voiceSession || autoRead
-    fun speechText(answer: String): String = answer
-        .replace(cachedRegexFloatingDot2, "")
-        .replace(cachedRegexFloatingDot3, "")
-        .trim()
+    /** 只剥直达标注（进度/状态行用，不动正文其余部分）。 */
+    fun stripLabels(text: String): String =
+        com.xlm.aperiolite.data.FakeToolCallGuard
+            .stripDirectLabels(text).trim()
+    /**
+     * 唤醒窗上屏文本（2026-12-23 真机直达开应用前缀仍
+     * 上屏）：主气泡已剥、唤醒窗 finishWake 原样显示是
+     * 漏网处。标注是内部标记（存盘/防仿冒照旧认它），
+     * 窗里只说人话；生成标记换成回对话看的提示。
+     */
+    fun displayText(answer: String): String =
+        com.xlm.aperiolite.core.ResultAudience
+            .forScreen(answer)
+            .replace(cachedRegexFloatingDot3,
+                "\n（回 Aperio 对话里可直接看）")
+            .trim()
+    /** 朗读文本：成功/失败/有失败标注一律不念（旧正则
+     *  只认【直达执行·，失败标注会念出来）。 */
+    fun speechText(answer: String): String =
+        stripLabels(answer)
+            .replace(cachedRegexFloatingDot3, "")
+            .trim()
 }
 
 /**
@@ -134,4 +167,90 @@ internal fun floatingBubbleBg(mine: Boolean, dp: (Int) -> Int) = GradientDrawabl
     else
         floatArrayOf(r, r, r, r, r, r, tail, tail)
     setStroke(max(1, dp(1)), Color.argb(170, 255, 255, 255))
+}
+
+/**
+ * 边操作边问小欧的分类（屏幕共享/通话看屏/唤醒窗共用）：
+ * 操作指令（上滑抖音/刷抖音/抖音刷下一个）真操作，
+ * 问当前页面（这个页面是什么/按钮在哪）带屏幕内容答，
+ * 其余闲聊。操作与提问分开：带「看看」的上滑仍是操作，
+ * 「上滑不了，这个页面怎么回事」是提问不乱滑。
+ */
+object ScreenShareLogic {
+    enum class Kind { OPERATE, SCREEN_QUESTION, CHAT }
+
+    /** 操作指令核心：剥掉看看尾巴/前缀后能解析成
+     *  操作接入应用指令的，返回规范指令；在X里动作形。 */
+    fun operateCanonical(text: String): String? {
+        var s = text.trim().trim('。', '！', '!', ' ')
+        for (tail in listOf("看看这个页面", "看一下这个页面",
+                "看看", "看一下", "给我看看", "给我看一下")) {
+            if (s.length > tail.length && s.endsWith(tail)) {
+                s = s.removeSuffix(tail).trim(); break
+            }
+        }
+        for (head in listOf("帮我看看", "帮我看一下",
+                "看看", "看一下")) {
+            if (s.length > head.length && s.startsWith(head)) {
+                s = s.removePrefix(head).trim(); break
+            }
+        }
+        val parsed = com.xlm.aperiolite.tools
+            .parseAppOperateText(s) ?: return null
+        return "在" + parsed.first + "里" + parsed.second
+    }
+
+    fun classify(text: String): Kind = when {
+        operateCanonical(text) != null -> Kind.OPERATE
+        isCallScreenQuestion(text) -> Kind.SCREEN_QUESTION
+        else -> Kind.CHAT
+    }
+
+    /** 问当前页面就带屏：看屏开着照带；没开但用户没
+     *  主动关过，问页面本身就是让看，自动带；用户
+     *  主动关了看屏就不偷偷截，按没屏答并明说。 */
+    fun shouldCapture(kind: Kind, screenOn: Boolean,
+                      userTurnedOff: Boolean): Boolean =
+        kind == Kind.SCREEN_QUESTION &&
+            (screenOn || !userTurnedOff)
+
+    fun shouldAutoEnable(kind: Kind, screenOn: Boolean,
+                         userTurnedOff: Boolean): Boolean =
+        kind == Kind.SCREEN_QUESTION && !screenOn &&
+            !userTurnedOff
+}
+
+/**
+ * 界面外呼叫小欧的拉起判定：有悬浮窗权限必走底部窗，
+ * 拉起失败重试底部窗、通知重试，绝不直接拉主界面；
+ * 只有没悬浮窗权限才进主界面，并明说原因和开启路。
+ */
+object WakeLaunchLogic {
+    const val MAX_PANEL_ATTEMPTS = 3
+    enum class Route {
+        BOTTOM_PANEL, RETRY_PANEL,
+        MAIN_NO_PERMISSION, NOTIFY_RETRY
+    }
+    /** attempt=已尝试底部窗次数（0=还没试）。 */
+    fun route(hasOverlayPermission: Boolean,
+              attempt: Int): Route = when {
+        !hasOverlayPermission -> Route.MAIN_NO_PERMISSION
+        attempt <= 0 -> Route.BOTTOM_PANEL
+        attempt < MAX_PANEL_ATTEMPTS -> Route.RETRY_PANEL
+        else -> Route.NOTIFY_RETRY
+    }
+    fun shouldPullMain(hasOverlayPermission: Boolean): Boolean =
+        !hasOverlayPermission
+    fun retryDelayMs(attempt: Int): Long = when (attempt) {
+        0 -> 350L
+        1 -> 900L
+        else -> 1_800L
+    }
+    fun mainFallbackText(): String =
+        "没开悬浮窗权限，底部窗弹不出来，才进主界面。" +
+            "去设置→权限开启悬浮窗后，喊小欧只出底部窗、" +
+            "不拉主界面。"
+    fun panelFailedText(): String =
+        "底部窗没弹出来，没拉主界面。点通知重试，" +
+            "或再喊一次「小欧小欧」。"
 }

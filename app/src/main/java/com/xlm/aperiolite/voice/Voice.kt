@@ -134,6 +134,14 @@ object SentenceChunker {
     }
 }
 
+/** 聆听静音闸纯逻辑：置位后 30 秒内丢弃喂入，超时自动
+ *  恢复（主人忘解除不哑到底）；没置位永不静音。 */
+internal object SpeakerMuteLogic {
+    const val MAX_MUTE_MS = 30_000L
+    fun isMuted(mutedSince: Long, now: Long): Boolean =
+        mutedSince > 0L && now - mutedSince < MAX_MUTE_MS
+}
+
 /**
  * 流式按句播报：边回复边读，停止立即停并清队列。
  * - 停后残句不读：feed/flush 先查全局停止开关，用户点停止后
@@ -187,6 +195,19 @@ class SentenceSpeaker(ctx: Context) {
     @Volatile private var lastCustomProblem: String = ""
     private val watchdogs = mutableMapOf<String, Runnable>()
     private val speakGen = AtomicInteger(0)
+    // 聆听期间静音闸：用户插话/点麦克风开始听时置位，生成中
+    // 迟到的流式片喂进来也不开口，不把自己的朗读录进识别器、
+    // 不在打断停播后又被下一片喂回来接着念。主人转回播报
+    // 前显式解除；忘了解除最多静音 30 秒自动恢复，不哑到底
+    @Volatile private var mutedSince = 0L
+
+    fun setMuted(muted: Boolean) {
+        mutedSince = if (muted) System.currentTimeMillis() else 0L
+    }
+
+    private fun mutedNow(): Boolean =
+        SpeakerMuteLogic.isMuted(mutedSince,
+            System.currentTimeMillis())
 
     // 与 core 停止代次打通：任何入口点停止（主界面/通话/唤醒窗）
     // 都立刻停播报清队列，不靠各调用方记得再调一次 stop()；
@@ -710,7 +731,7 @@ class SentenceSpeaker(ctx: Context) {
         .trim()
 
     fun feed(chunk: String) {
-        if (closed || Stop.stopped) return
+        if (closed || Stop.stopped || mutedNow()) return
         val gen = speakGen.get()
         // buf 拼接与切句在 stateLock 内，整句快照拿出来
         // 锁外再念：流式片段多线程喂进来不串句、不丢字
@@ -731,6 +752,7 @@ class SentenceSpeaker(ctx: Context) {
 
     /** 回复结束把残句读完；已停止/已关闭就不读残句。 */
     fun flush() {
+        if (mutedNow()) return
         val gen = speakGen.get()
         val s = synchronized(stateLock) {
             val t = buf.trim()
@@ -1272,12 +1294,19 @@ class InAppRecognizer(
         mainHandler.postDelayed(timeout, 1800L)
     }
 
-    /** 取消这一轮：不交结果，迟到回调一律丢弃；实例留着下轮复用。 */
+    /**
+     * 取消这一轮并销毁识别器真释放麦克风：不交结果，迟到
+     * 回调一律丢弃。旧版只 cancel 留实例复用，个别引擎
+     * cancel 后麦克风会话还挂着（指示灯不灭、待命抢不到麦），
+     * 结束会话/停止/说「没事了」后必须真释放；下轮重建
+     * 多等一截绑定，换麦克风真放手。
+     */
     fun cancel() {
         cancelFinishTimeout()
         gen++
         listening = false
         try { recognizer?.cancel() } catch (e: Exception) { AppLog.swallowed("Voice", e) }
+        destroyRecognizer()
     }
 
     fun destroy() {

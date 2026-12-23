@@ -1,0 +1,460 @@
+package com.xlm.aperiolite.ui
+
+import android.app.Notification
+import android.app.NotificationChannel
+import android.app.NotificationManager
+import android.app.PendingIntent
+import android.content.Context
+import android.content.Intent
+import android.graphics.Color
+import android.graphics.PixelFormat
+import android.graphics.Typeface
+import android.graphics.drawable.GradientDrawable
+import android.os.Build
+import android.view.Gravity
+import android.view.View
+import android.view.WindowManager
+import android.widget.LinearLayout
+import android.widget.TextView
+import com.xlm.aperiolite.core.AppLog
+import com.xlm.aperiolite.core.AnthropicNative
+import com.xlm.aperiolite.core.DirectRouter
+import com.xlm.aperiolite.core.GeminiNative
+import com.xlm.aperiolite.core.InternalIntent
+import com.xlm.aperiolite.core.PluginRegistry
+import com.xlm.aperiolite.core.Stop
+import com.xlm.aperiolite.data.FakeToolCallGuard
+import com.xlm.aperiolite.data.Msg
+import com.xlm.aperiolite.data.RefusalGuard
+import com.xlm.aperiolite.data.ZeroActionGuard
+import com.xlm.aperiolite.data.chatCompletionsUrl
+import com.xlm.aperiolite.tools.BuiltinPlugins
+import com.xlm.aperiolite.tools.GateDecision
+import com.xlm.aperiolite.tools.ToolPipeline
+import com.xlm.aperiolite.tools.defaultTools
+import com.xlm.aperiolite.tools.gateDecision
+import com.xlm.aperiolite.voice.CallBargeIn
+import okhttp3.MediaType.Companion.toMediaType
+import okhttp3.Request
+import okhttp3.RequestBody.Companion.toRequestBody
+import org.json.JSONArray
+import org.json.JSONObject
+import kotlin.math.abs
+import kotlin.math.max
+
+// 从 FloatingDot.kt 拆出（2026-12-23 本地攒批，TechPoint12Test
+// 棘轮 3850 行）：只吃 Context/dp/参数的通知、按钮、通话胶囊、
+// 取消区背景、圈选提示构建，以及唤醒模型请求组装/回答解析
+// 纯逻辑。服务状态（mode/字段/companion 常量）不搬：常量与
+// 回调由调用处以参数传入，表达式与文案原文未动。
+
+/** 底部窗重试用完：通知点重试底部窗，不拉主界面。 */
+internal fun postWakePanelRetryNotification(
+        ctx: Context, cmd: String, action: String?,
+        wakeFinalAction: String, wakeListenAction: String,
+        extraWakeText: String, extraWakeRetryCount: String) {
+    runCatching {
+        val nm = ctx.getSystemService(
+            NotificationManager::class.java) ?: return
+        if (android.os.Build.VERSION.SDK_INT >= 26) {
+            nm.createNotificationChannel(NotificationChannel(
+                "ap2_wake_call", "Aperio 唤醒界面",
+                NotificationManager.IMPORTANCE_HIGH))
+        }
+        val retryAction = if (cmd.isNotBlank())
+            wakeFinalAction else wakeListenAction
+        val intent = Intent(ctx,
+            FloatingDotService::class.java)
+            .setAction(action ?: retryAction)
+            .putExtra(extraWakeText, cmd)
+            .putExtra(extraWakeRetryCount, 0)
+        val pending = if (android.os.Build.VERSION
+                .SDK_INT >= 26)
+            PendingIntent.getForegroundService(ctx, 77,
+                intent, PendingIntent.FLAG_UPDATE_CURRENT or
+                    PendingIntent.FLAG_IMMUTABLE)
+        else PendingIntent.getService(ctx, 77, intent,
+            PendingIntent.FLAG_UPDATE_CURRENT or
+                PendingIntent.FLAG_IMMUTABLE)
+        val builder = if (android.os.Build.VERSION
+                .SDK_INT >= 26)
+            Notification.Builder(ctx, "ap2_wake_call")
+        else @Suppress("DEPRECATION")
+            Notification.Builder(ctx)
+        nm.notify(71, builder
+            .setSmallIcon(
+                android.R.drawable.ic_btn_speak_now)
+            .setContentTitle("小欧在听…")
+            .setContentText(
+                WakeLaunchLogic.panelFailedText())
+            .setContentIntent(pending)
+            .setAutoCancel(true)
+            .build())
+    }.onFailure { AppLog.swallowed("FloatingDot", it) }
+}
+
+/** 唤醒会话前台通知（渠道+通知本体）；startForeground 仍由服务做。 */
+internal fun wakeForegroundNotification(ctx: Context): Notification {
+    val nm = ctx.getSystemService(NotificationManager::class.java)
+    if (Build.VERSION.SDK_INT >= 26) {
+        nm?.createNotificationChannel(NotificationChannel(
+            "ap2_wake_session", "Aperio 语音会话",
+            NotificationManager.IMPORTANCE_LOW).apply {
+            description = "唤醒后听指令/连续对话期间保活"
+        })
+    }
+    val notice = (if (Build.VERSION.SDK_INT >= 26)
+        Notification.Builder(ctx, "ap2_wake_session")
+    else @Suppress("DEPRECATION") Notification.Builder(ctx))
+        .setSmallIcon(android.R.drawable.ic_btn_speak_now)
+        .setContentTitle("小欧在听…")
+        .setContentText("说完自动接着听，说「没事了」结束")
+        .setOngoing(true)
+        .build()
+    return notice
+}
+
+/**
+ * 通话小胶囊（切到别的应用时显示）：状态 + 看屏开关 + 挂断。
+ * 只占右下角一小条，不挡正在找的页面；点外面不收，挂断才走。
+ * 返回（胶囊, 状态字, 看屏钮），服务存字段供 refresh 刷新。
+ */
+internal fun buildCallSheet(ctx: Context, dp: (Int) -> Int,
+        onToggleScreen: () -> Unit,
+        onHangup: () -> Unit): Triple<LinearLayout, TextView, TextView> {
+    val box = LinearLayout(ctx).apply {
+        orientation = LinearLayout.HORIZONTAL
+        gravity = Gravity.CENTER_VERTICAL
+        setPadding(dp(10), dp(6), dp(8), dp(6))
+        background = GradientDrawable(
+            GradientDrawable.Orientation.LEFT_RIGHT,
+            intArrayOf(
+                Color.argb(242, 248, 252, 255),
+                Color.argb(232, 214, 236, 255),
+                Color.argb(238, 255, 220, 235)
+            )
+        ).apply {
+            cornerRadius = dp(29).toFloat()
+            setStroke(max(1, dp(1)), Color.argb(190, 255, 255, 255))
+        }
+        elevation = dp(10).toFloat()
+        visibility = View.GONE
+        isClickable = true
+    }
+    box.addView(GlassOrbView(ctx).apply {
+        edgeMode = false
+        contentDescription = "通话中"
+    }, LinearLayout.LayoutParams(dp(42), dp(30)))
+    val status = TextView(ctx).apply {
+        text = "通话中 · 听你说…"
+        setTextColor(Color.rgb(36, 52, 71))
+        textSize = 12f
+        maxLines = 2
+        ellipsize = android.text.TextUtils.TruncateAt.END
+        setPadding(dp(6), 0, dp(6), 0)
+    }
+    box.addView(status, LinearLayout.LayoutParams(
+        0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
+    val screenBtn = TextView(ctx).apply {
+        gravity = Gravity.CENTER
+        textSize = 12f
+        maxLines = 1
+        ellipsize = android.text.TextUtils.TruncateAt.END
+        maxWidth = dp(96)
+        typeface = Typeface.DEFAULT_BOLD
+        setPadding(dp(9), dp(7), dp(9), dp(7))
+        setOnClickListener { onToggleScreen() }
+    }
+    box.addView(screenBtn)
+    box.addView(TextView(ctx).apply {
+        text = "挂断"
+        gravity = Gravity.CENTER
+        setTextColor(Color.WHITE)
+        textSize = 12f
+        maxLines = 1
+        ellipsize = android.text.TextUtils.TruncateAt.END
+        maxWidth = dp(72)
+        typeface = Typeface.DEFAULT_BOLD
+        setPadding(dp(10), dp(7), dp(10), dp(7))
+        background = GradientDrawable().apply {
+            cornerRadius = dp(18).toFloat()
+            setColor(Color.rgb(255, 122, 107))
+        }
+        setOnClickListener { onHangup() }
+    }, LinearLayout.LayoutParams(
+        LinearLayout.LayoutParams.WRAP_CONTENT,
+        LinearLayout.LayoutParams.WRAP_CONTENT).apply {
+        leftMargin = dp(6)
+    })
+    return Triple(box, status, screenBtn)
+}
+
+internal fun refreshCallSheetViews(
+        statusView: TextView?, screenBtn: TextView?,
+        status: String, screenOn: Boolean, dp: (Int) -> Int) {
+    // 打断监听被停用时明说原因，不静默退回半双工装没事
+    val bargeNote = CallBargeIn.statusText()
+    statusView?.text =
+        status.ifBlank { "通话中 · 听你说…" } +
+            if (bargeNote.isBlank()) "" else "\n$bargeNote"
+    screenBtn?.apply {
+        text = if (screenOn) "👁 看屏开" else "看屏关"
+        setTextColor(if (screenOn)
+            Color.WHITE else Color.rgb(71, 96, 128))
+        background = GradientDrawable().apply {
+            cornerRadius = dp(18).toFloat()
+            setColor(if (screenOn)
+                Color.rgb(91, 168, 230)
+            else Color.argb(170, 255, 255, 255))
+            setStroke(max(1, dp(1)), Color.argb(150, 190, 205, 225))
+        }
+    }
+}
+
+internal fun smallButton(ctx: Context, dp: (Int) -> Int, text: String, onClick: () -> Unit): TextView =
+    TextView(ctx).apply {
+        this.text = text
+        gravity = Gravity.CENTER
+        setTextColor(Color.rgb(47, 120, 190))
+        textSize = 13f
+        maxLines = 1; ellipsize = android.text.TextUtils.TruncateAt.END
+        minHeight = dp(30)
+        setPadding(dp(8), dp(6), dp(8), dp(6))
+        background = GradientDrawable().apply {
+            cornerRadius = dp(14).toFloat()
+            setColor(Color.argb(150, 255, 255, 255))
+            setStroke(max(1, dp(1)), Color.argb(130, 255, 255, 255))
+        }
+        setOnClickListener { onClick() }
+    }
+
+internal fun actionButton(ctx: Context, dp: (Int) -> Int, text: String, onClick: () -> Unit): TextView =
+    TextView(ctx).apply {
+        this.text = text
+        gravity = Gravity.CENTER
+        setTextColor(Color.WHITE)
+        textSize = 13f
+        typeface = Typeface.DEFAULT_BOLD
+        maxLines = 1; ellipsize = android.text.TextUtils.TruncateAt.END
+        minHeight = dp(38)
+        setPadding(dp(6), dp(8), dp(6), dp(8))
+        background = GradientDrawable(
+            GradientDrawable.Orientation.LEFT_RIGHT,
+            intArrayOf(Color.argb(235, 91, 168, 230),
+                Color.argb(235, 190, 170, 245),
+                Color.argb(235, 255, 170, 205))
+        ).apply {
+            cornerRadius = dp(19).toFloat()
+            setStroke(max(1, dp(1)), Color.argb(180, 255, 255, 255))
+        }
+        setOnClickListener { onClick() }
+    }
+
+internal fun cancelBg(dp: (Int) -> Int, active: Boolean) = GradientDrawable().apply {
+    shape = GradientDrawable.OVAL
+    setColor(if (active) Color.argb(235, 255, 92, 82)
+        else Color.argb(190, 70, 84, 104))
+    setStroke(max(1, dp(1)), Color.argb(210, 255, 255, 255))
+}
+
+internal fun isInCancelZone(lp: WindowManager.LayoutParams?, rawX: Float, rawY: Float): Boolean {
+    if (lp == null) return false
+    val cx = lp.x + lp.width / 2f
+    val cy = lp.y + lp.height / 2f
+    val r = lp.width * 0.72f
+    return abs(rawX - cx) < r && abs(rawY - cy) < r
+}
+
+/** 圈选提示小窗的视图+布局参数；加窗/藏窗仍由服务管状态。 */
+internal fun buildCircleHint(ctx: Context, dp: (Int) -> Int, screenW: Int):
+        Pair<TextView, WindowManager.LayoutParams> {
+    val view = TextView(ctx).apply {
+        text = "◎ 松手圈选"
+        gravity = Gravity.CENTER
+        setTextColor(Color.WHITE)
+        textSize = 14f
+        maxLines = 1
+        ellipsize = android.text.TextUtils.TruncateAt.END
+        maxWidth = max(dp(160), screenW - dp(32))
+        typeface = Typeface.DEFAULT_BOLD
+        setPadding(dp(18), dp(9), dp(18), dp(9))
+        background = GradientDrawable().apply {
+            cornerRadius = dp(22).toFloat()
+            setColor(Color.argb(225, 52, 120, 198))
+            setStroke(max(1, dp(1)), Color.argb(210, 255, 255, 255))
+        }
+    }
+    val lp = WindowManager.LayoutParams(
+        WindowManager.LayoutParams.WRAP_CONTENT,
+        WindowManager.LayoutParams.WRAP_CONTENT,
+        WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
+        WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
+            WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE or
+            WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS,
+        PixelFormat.TRANSLUCENT
+    ).apply {
+        gravity = Gravity.TOP or Gravity.CENTER_HORIZONTAL
+        y = dp(56)
+    }
+    return view to lp
+}
+
+internal fun postReopenNotification(ctx: Context, channelId: String,
+        notificationId: Int, extraReopenDot: String) {
+    val manager = ctx.getSystemService(NotificationManager::class.java) ?: return
+    if (Build.VERSION.SDK_INT >= 26) {
+        manager.createNotificationChannel(NotificationChannel(
+            channelId, "Aperio 悬浮光点",
+            NotificationManager.IMPORTANCE_LOW))
+    }
+    val openIntent = PendingIntent.getActivity(
+        ctx, 41,
+        InternalIntent.attach(ctx,
+            Intent(ctx, MainActivity::class.java))
+            .putExtra(extraReopenDot, true)
+            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or
+                Intent.FLAG_ACTIVITY_SINGLE_TOP),
+        PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)
+    val builder = if (Build.VERSION.SDK_INT >= 26) {
+        Notification.Builder(ctx, channelId)
+    } else {
+        @Suppress("DEPRECATION") Notification.Builder(ctx)
+    }
+    val notification = builder
+        .setSmallIcon(android.R.drawable.ic_dialog_info)
+        .setContentTitle("Aperio 光点已隐藏")
+        .setContentText("点这里重新开启悬浮光点")
+        .setContentIntent(openIntent)
+        .setAutoCancel(true)
+        .build()
+    runCatching { manager.notify(notificationId, notification) }.onFailure { AppLog.swallowed("FloatingDot", it) }
+}
+
+internal fun tryWakeLocalDirect(ctx: Context, clean: String): String? {
+    if (Stop.stopped) return null
+    return runCatching {
+        if (PluginRegistry.manifests().isEmpty())
+            BuiltinPlugins.registerAll(ctx, 145)
+        val allTools = defaultTools() +
+            PluginRegistry.activeTools()
+        val tool = DirectRouter.route(clean, allTools)
+            ?: return null
+        if (gateDecision(tool, clean) !=
+            GateDecision.RUN_DIRECT) return null
+        val r = ToolPipeline.runSingle(ctx, tool, clean, Stop.token())
+        FakeToolCallGuard.directLabel(tool.name, r.ok) + r.text
+    }.getOrNull()
+}
+
+/** 唤醒窗模型请求组装（纯逻辑）：历史/带屏图/原生两家分流，
+ *  与原 wakeChatRequest 内联段逐行一致，只把结果交回。 */
+internal class WakeChatRequestParts(val request: Request,
+    val nativeGemini: Boolean, val nativeAnthropic: Boolean)
+
+internal fun buildWakeChatRequest(baseUrl: String, model: String,
+        apiKey: String, system: String, history: List<Msg>,
+        imageDataUri: String): WakeChatRequestParts {
+    val arr = JSONArray()
+    arr.put(JSONObject().put("role", "system").put("content", system))
+    history.forEachIndexed { idx, m ->
+        // 带屏问答：最后一句用户话带当前屏截图
+        if (imageDataUri.isNotBlank() &&
+            idx == history.lastIndex && m.role == "user") {
+            val parts = JSONArray()
+            parts.put(JSONObject().put("type", "text")
+                .put("text", m.text))
+            parts.put(JSONObject().put("type", "image_url")
+                .put("image_url", JSONObject()
+                    .put("url", imageDataUri)))
+            arr.put(JSONObject().put("role", m.role)
+                .put("content", parts))
+        } else {
+            arr.put(JSONObject().put("role", m.role)
+                .put("content", m.text))
+        }
+    }
+    val body = JSONObject().put("model", model)
+        .put("messages", arr).put("stream", false)
+        .put("max_tokens", 1024)
+    val nativeGemini = GeminiNative.isNative(baseUrl, apiKey, model)
+    val nativeAnthropic = !nativeGemini &&
+        AnthropicNative.isNative(baseUrl, apiKey, model)
+    val req = if (nativeGemini) {
+        GeminiNative.request(baseUrl, apiKey, body)
+    } else if (nativeAnthropic) {
+        // Anthropic 原生 /v1/messages + x-api-key，不带 Bearer
+        AnthropicNative.request(baseUrl, apiKey, body)
+    } else {
+        Request.Builder()
+            .url(chatCompletionsUrl(baseUrl))
+            .header("Authorization", "Bearer " + apiKey.trim())
+            .post(body.toString()
+                .toRequestBody("application/json".toMediaType()))
+            .build()
+    }
+    return WakeChatRequestParts(req, nativeGemini, nativeAnthropic)
+}
+
+/** 唤醒窗模型回答解析（纯逻辑）：失败文案/原生两家/OpenAI
+ *  choices/守卫判定与原内联段一致；localDirect 只在拒绝守卫
+ *  命中时才调（与原 tryWakeLocalDirect 调用时机相同）。 */
+internal fun parseWakeChatAnswer(code: Int, successful: Boolean,
+        raw: String?, nativeGemini: Boolean, nativeAnthropic: Boolean,
+        clean: String, transientRetryDone: Boolean,
+        localDirect: () -> String?): String {
+    if (!successful) {
+        return "模型接口返回失败（${code}），检查密钥、模型名和额度。" +
+            if ((code == 429 || code == 408) &&
+                transientRetryDone)
+                "（已自动重试一次仍失败）" else ""
+    }
+    // 原生两家整段解析（Anthropic 截断/拒绝
+    // 在 parseResponse 里已判 error）；非原生
+    // 才落 OpenAI choices 解析
+    val nativeJson = runCatching {
+        JSONObject(raw.orEmpty()) }.getOrNull()
+    val nativeTextError = when {
+        nativeAnthropic -> AnthropicNative
+            .parseResponse(nativeJson)
+            .let { it.text to it.error }
+        nativeGemini -> GeminiNative
+            .parseResponse(nativeJson)
+            .let { it.text to it.error }
+        else -> "" to ""
+    }
+    val content = if (nativeGemini ||
+        nativeAnthropic) {
+        nativeTextError.first.ifBlank {
+            nativeTextError.second }
+    } else runCatching {
+        val msg = JSONObject(raw.orEmpty())
+            .getJSONArray("choices").getJSONObject(0)
+            .getJSONObject("message")
+        val c0 = msg.opt("content")
+        when (c0) {
+            is String -> c0
+            is JSONArray -> buildString {
+                for (i in 0 until c0.length()) {
+                    append(c0.optJSONObject(i)
+                        ?.optString("text").orEmpty())
+                }
+            }
+            else -> ""
+        }
+    }.getOrDefault("")
+    return when {
+        content.isBlank() ->
+            "模型没返回内容，稍后再试，或检查模型配置。"
+        ZeroActionGuard.verdict(clean, content, 0,
+            withTools = false) ==
+            ZeroActionGuard.Verdict.HANDOFF ->
+            ZeroActionGuard.handoffText(false, false)
+        RefusalGuard.verdict(clean, content, 0) !=
+            RefusalGuard.Verdict.ALLOW ->
+            localDirect() ?:
+                RefusalGuard.handoffText(clean)
+        FakeToolCallGuard.looksLike(content, clean) ->
+            FakeToolCallGuard.replacementFor(content)
+        else -> content.trim()
+    }
+}

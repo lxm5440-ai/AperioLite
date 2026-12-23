@@ -653,11 +653,15 @@ open class AssistPanelSession(ctx: Context) : VoiceInteractionSession(ctx) {
                     if (gen != askGen) return@post
                     busy = false
                     stopBtn?.visibility = View.GONE
-                    lastAnswer = answer
-                    turns += AssistTurn("assistant", answer)
+                    // 面板只说人话：直达标注内部标记不上屏不朗读
+                    val shownAnswer = com.xlm.aperiolite.data
+                        .FakeToolCallGuard.stripDirectLabels(answer)
+                        .trim()
+                    lastAnswer = shownAnswer
+                    turns += AssistTurn("assistant", shownAnswer)
                     answerView?.text = "你问：" +
                         (action?.label ?: question.trim()) +
-                        "\n\n" + answer
+                        "\n\n" + shownAnswer
                     answerScroll?.post {
                         answerScroll?.fullScroll(View.FOCUS_DOWN)
                     }
@@ -670,7 +674,7 @@ open class AssistPanelSession(ctx: Context) : VoiceInteractionSession(ctx) {
                                 "去原应用粘贴发送，我没有替你发送。"
                         else "好了。追问直接打字/语音，" +
                             "「带上当前屏幕」开着就继续带屏幕问。"
-                    if (settings.readAloud) speak(answer)
+                    if (settings.readAloud) speak(shownAnswer)
                 }
             } catch (e: Exception) {
                 main.post {

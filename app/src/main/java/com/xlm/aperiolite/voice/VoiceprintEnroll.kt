@@ -113,7 +113,7 @@ object VoiceprintEnroll {
                 runCatching { rec?.stop() }.onFailure { AppLog.swallowed("VoiceprintEnroll", it) }
                 runCatching { rec?.release() }.onFailure { AppLog.swallowed("VoiceprintEnroll", it) }
                 busy.set(false)
-                WakeService.resumeStandby()
+                WakeService.resumeStandby(app)
             }
             main.post { done(ok, msg) }
         }
@@ -121,7 +121,7 @@ object VoiceprintEnroll {
             // 共享池满被拒：标志与待命必须放回去，
             // 不许卡在「正在录」且待命不恢复
             busy.set(false)
-            WakeService.resumeStandby()
+            WakeService.resumeStandby(app)
             done(false, "现在忙，声纹没录上，稍后再试")
         }
     }

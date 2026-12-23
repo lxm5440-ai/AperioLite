@@ -54,10 +54,16 @@ object CallScreenCapture {
         val main = Handler(Looper.getMainLooper())
         val callbackDone = AtomicBoolean(false)
         val restored = AtomicBoolean(false)
+        // 虚拟屏小窗也藏：不然截到小窗自己，模型看的是
+        // 小窗不是当前应用；截完恢复并刷新画面
+        val virtualHidden = com.xlm.aperiolite.ui
+            .VirtualScreenService.hideForExternal()
         FloatingDotService.withOverlayHidden { restore ->
             fun restoreOnce() {
                 if (!restored.compareAndSet(false, true)) return
                 restore()
+                if (virtualHidden) com.xlm.aperiolite.ui
+                    .VirtualScreenService.showAfterExternal()
             }
             // 回调只发一次；restoreNow=false 时先回话、胶囊继续藏着，
             // 等真截完再恢复，免得迟到截图截到自家胶囊

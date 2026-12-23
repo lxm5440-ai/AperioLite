@@ -349,6 +349,14 @@ object OfflineWake {
         }
     }
 
+    /** 用户明确结束上一轮（停止/关窗/挂断）后清命中防重复
+     *  窗：紧接着再喊是新意图，不许被 600ms 防重复压掉，
+     *  那正是「停止后第二次唤不醒」的一种。 */
+    @Synchronized
+    fun clearRefractory() {
+        refractory.reset()
+    }
+
     /** 待命重启/屏蔽期结束时清流：上一段残音不许拼到下一句
      *  上误触发（答完播报尾音、电视残句同理）。 */
     @Synchronized

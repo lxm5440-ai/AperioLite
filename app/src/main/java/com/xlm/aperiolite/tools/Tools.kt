@@ -31,7 +31,6 @@ private val cachedRegexTools2 by lazy { Regex("\\s+") }
 private val cachedRegexTools3 by lazy { Regex("[0-9一二三四五六七八九十]+\\s*(点|:)") }
 private val cachedRegexTools4 by lazy { Regex("([A-Za-z][A-Za-z0-9_.]*)/[A-Za-z0-9_.\$]+") }
 private val cachedRegexTools5 by lazy { Regex("^把(.{1,20}?)(打开|开启|启动)(一下)?$") }
-private val cachedRegexTools6 by lazy { Regex("在(.{1,20}?)里(上滑|下滑|左滑|右滑|点中间|返回|刷下一个|刷上一个)") }
 private val cachedRegexTools7 by lazy { Regex("""(\d{1,2}|[零一二两三四五六七八九十]{1,3})\s*[:：点时]\s*(半|\d{1,2}|[零一二两三四五六七八九十]{1,3})?\s*分?""") }
 private val cachedRegexTools8 by lazy { Regex(
         "([0-9]{1,4}|[零一二两三四五六七八九十百]{1,4})\\s*" +
@@ -824,11 +823,14 @@ internal fun parseModelCall(index: ToolIndex, rawNameEn: String,
         "（" + extraKeys.joinToString("；") { key ->
             key + "：" + clean(a.cleanToolString(key), 200)
         } + "）"
-    val text = when (nameEn) {
+    var text = when (nameEn) {
         "open_app" -> {
             val app = listOf("app", "app_name", "name", "text", "input")
                 .firstNotNullOfOrNull {
                     clean(a.cleanToolString(it), 30)
+                        .replace(Regex(
+                            "^(?:在|用)?(?:虚拟屏|预览屏)" +
+                                "(?:里|中|上)?(?=打开|开启|启动)"), "")
                         .removePrefix("打开").trim()
                         .takeIf { v -> v.isNotEmpty() }
                 }.orEmpty()
@@ -840,7 +842,63 @@ internal fun parseModelCall(index: ToolIndex, rawNameEn: String,
             if (target.isEmpty()) return argFail(listOf(
                 com.xlm.aperiolite.core.ArgIssue(
                     "app", "missing", "哪个应用")))
-            "打开$target"
+            // 虚拟屏语境不丢（「打开虚拟屏微信/在虚拟屏
+            // 打开微信」）：模型只给应用名时把语境带回去，
+            // 开应用解析剥前缀认微信并真开虚拟屏小窗；
+            // 模型空参且原话本身就是开应用句式直接用原话
+            when {
+                app.isEmpty() && tool.match(userText.trim()) ->
+                    clean(userText, 40)
+                "虚拟屏" in userText || "预览屏" in userText ||
+                    "虚拟屏" in boundedArgs ||
+                    "预览屏" in boundedArgs ->
+                    if ("虚拟屏" in target || "预览屏" in target)
+                        "打开$target" else "打开虚拟屏$target"
+                else -> "打开$target"
+            }
+        }
+        // 操作接入应用（2026-12-23 真机「上滑抖音」报还差
+        // 内容）：模型空参/只给应用名/只给动作/给自然说法，
+        // 都用原话+参数补成规范指令真办；实在辨不出应用或
+        // 动作才问一个点，绝不套「还差要处理的内容」。
+        "app_operate" -> {
+            val modelText = MODEL_ARG_TEXT_KEYS
+                .firstNotNullOfOrNull {
+                    clean(a.cleanToolString(it), 60)
+                        .takeIf { v -> v.isNotEmpty() } }
+                .orEmpty()
+            val appArg = listOf("app", "app_name", "name",
+                "target", "application")
+                .firstNotNullOfOrNull {
+                    clean(a.cleanToolString(it), 30)
+                        .takeIf { v -> v.isNotEmpty() } }
+                .orEmpty()
+            val actionArg = listOf("action", "operation",
+                "gesture", "command")
+                .firstNotNullOfOrNull {
+                    clean(a.cleanToolString(it), 30)
+                        .takeIf { v -> v.isNotEmpty() } }
+                .orEmpty()
+            val parsed = parseAppOperateText(modelText)
+                ?: parseAppOperateText(userText)
+                ?: run {
+                    val act = canonicalAppOperateAction(
+                        actionArg)
+                        ?: canonicalAppOperateAction(modelText)
+                    val app = appArg.ifEmpty {
+                        modelText.takeIf {
+                            act != null &&
+                                canonicalAppOperateAction(it) ==
+                                    null } ?: "" }
+                    if (act != null &&
+                        validAppOperateApp(app))
+                        app.trim() to act else null
+                }
+                ?: return argFail(listOf(
+                    com.xlm.aperiolite.core.ArgIssue(
+                        "text", "missing",
+                        "在哪个应用里做什么（如上滑抖音）")))
+            "在" + parsed.first + "里" + parsed.second
         }
         "set_reminder" -> {
             if (!a.has("hour")) {
@@ -997,6 +1055,15 @@ internal fun parseModelCall(index: ToolIndex, rawNameEn: String,
                         } else ""
                 }
     }
+    // 无参开关模型空参（2026-12-23 真机「打开手电」落
+    // 模型选手电筒空参，报「还差要处理的内容」）：开关
+    // 没有要另发的内容，按原话方向补规范指令直达；
+    // 音量/亮度方向辨不出才落下面只问方向一点。
+    if ((text.isBlank() || text == "打开") &&
+        com.xlm.aperiolite.core.ArgGapFill.isNoArgSwitch(nameEn)) {
+        com.xlm.aperiolite.core.ArgGapFill
+            .noArgSwitchText(nameEn, userText)?.let { text = it }
+    }
     if (text.isBlank() || text == "打开") {
         // 兜底全用完还缺：报真缺的必填字段（归一层已
         // 判定），没有就报缺要办的内容，精准重试/只问
@@ -1080,8 +1147,9 @@ private fun openedResult(label: String, pkg: String, msg: String): ToolResult =
 internal fun isSystemSwitchName(raw: String): Boolean {
     val n = raw.trim().replace(" ", "").lowercase()
         .removeSuffix("开关").removeSuffix("功能")
-    return n in setOf("手电筒", "手电", "闪光灯", "灯", "wifi", "wi-fi",
-        "无线网", "无线网络", "蓝牙", "勿扰", "勿扰模式", "亮度",
+    return n in setOf("手电筒", "手电", "闪光灯", "闪光", "灯",
+        "wifi", "wi-fi",
+        "无线网", "无线网络", "无线", "蓝牙", "勿扰", "勿扰模式", "亮度",
         "屏幕亮度", "音量", "声音", "静音", "飞行模式", "移动数据",
         "数据", "热点", "定位", "gps", "nfc", "自动旋转", "旋转",
         "省电模式", "护眼模式", "深色模式", "暗黑模式", "夜间模式")
@@ -1107,6 +1175,16 @@ class OpenAppTool : Tool {
         return appName(t).isNotEmpty()
     }
 
+    /** 虚拟屏后跟的是代码/效果不是应用：让给代码预览。 */
+    private fun isVirtualCodeContext(rest: String): Boolean =
+        listOf("代码", "效果", "动画", "预览", "跑", "烟花",
+            "雪花", "星空", "爱心", "粒子", "时钟", "弹球",
+            "樱花", "代码雨", "彩虹", "波浪").any { it in rest }
+
+    /** 这句是不是虚拟屏语境开应用（真认出应用名才算）。 */
+    internal fun hasVirtualContext(t: String): Boolean =
+        ("虚拟屏" in t || "预览屏" in t) && appName(t).isNotEmpty()
+
     private fun appName(t: String): String {
         var s = t.trim()
         // 礼貌/意愿前缀可叠加（「麻烦你帮我打开…」），循环剥到动词为止
@@ -1120,11 +1198,27 @@ class OpenAppTool : Tool {
                 if (s.startsWith(it)) { s = s.removePrefix(it).trim(); changed = true }
             }
         }
+        // 虚拟屏语境（2026-12-23 真机「打开虚拟屏微信」
+        // 被当应用名「虚拟屏微信」找）：虚拟屏/预览屏是
+        // 打开方式不是应用名的一部分，剥掉再认应用；
+        // 「在虚拟屏打开微信/虚拟屏打开微信」同理。光说
+        // 打开虚拟屏不进这里（剥完没应用名，落当前屏幕
+        // 工具）；虚拟屏跑代码/效果不抢（代码预览语境）。
+        s = s.replace(Regex(
+            "^(?:在|用)?(?:虚拟屏|预览屏)(?:里|中|上)?" +
+                "(?=打开|开启|启动)"), "")
         // 「把微信打开」：把+应用名+打开/开启/启动
         val baMatch = cachedRegexTools5
             .matchEntire(s.trimEnd('。', '！', '!', '吧'))
         if (baMatch != null) {
-            val n = baMatch.groupValues[1].trim()
+            var n = baMatch.groupValues[1].trim()
+            val hadVirtual = "虚拟屏" in n || "预览屏" in n
+            n = n.replace(Regex(
+                "^(?:虚拟屏|预览屏)(?:里|中|上)?的?"), "")
+                .replace(Regex(
+                    "(?:在)?(?:虚拟屏|预览屏)(?:里|中|上)?$"), "")
+                .trim()
+            if (hadVirtual && isVirtualCodeContext(n)) return ""
             if (n.isNotEmpty() && n.none { it in "，。；：、？?！! " } &&
                 listOf("的", "打开", "开启", "启动").none { it in n } &&
                 n !in listOf("相机", "相册", "日历", "下载目录",
@@ -1140,6 +1234,12 @@ class OpenAppTool : Tool {
         s = s.trimEnd('。', '！', '？', '.', '!', '?', '，', ',', '、')
             .removeSuffix("谢谢").removeSuffix("看一下").removeSuffix("看看")
             .removeSuffix("一下").removeSuffix("吧").removeSuffix("呢").trim()
+        // 打开虚拟屏微信/打开虚拟屏里的微信：剥虚拟屏前缀
+        if (s.startsWith("虚拟屏") || s.startsWith("预览屏")) {
+            s = s.replace(Regex(
+                "^(?:虚拟屏|预览屏)(?:里|中|上)?的?"), "").trim()
+            if (s.isEmpty() || isVirtualCodeContext(s)) return ""
+        }
         // 名字里带分句/从属说法，多半是「打开微信的通知」这类整句，不是应用名。
         // 不禁「里」字：「阿里云盘」这类真应用名带里，禁了会漏触发。
         if (s.isEmpty() || s.length > 20) return ""
@@ -1156,11 +1256,34 @@ class OpenAppTool : Tool {
 
     override fun describe(t: String): String {
         val name = appName(t)
-        return if (name.isEmpty()) "打开应用（没听清名字：${t.trim().take(30)}）"
-        else "打开应用「$name」"
+        return when {
+            name.isEmpty() ->
+                "打开应用（没听清名字：${t.trim().take(30)}）"
+            hasVirtualContext(t) -> "在虚拟屏打开应用「$name」"
+            else -> "打开应用「$name」"
+        }
     }
 
     override fun run(ctx: Context, t: String): ToolResult {
+        val r = runPlain(ctx, t)
+        // 虚拟屏语境：应用真打开后再开虚拟屏小窗盖上去
+        // 操作；小窗没起来如实明说，不假报已在虚拟屏打开
+        if (!r.ok || !hasVirtualContext(t)) return r
+        val (ok, msg) =
+            com.xlm.aperiolite.ui.VirtualScreenService.start(ctx)
+        if (!ok) return ToolResult(false,
+            r.text + "；但虚拟屏没打开：" + msg)
+        val deadline = System.currentTimeMillis() + 1500
+        while (!com.xlm.aperiolite.ui.VirtualScreenService.running &&
+            System.currentTimeMillis() < deadline)
+            Thread.sleep(80)
+        return if (com.xlm.aperiolite.ui.VirtualScreenService.running)
+            ToolResult(true, r.text + "，虚拟屏已打开：点画面真点按")
+        else ToolResult(false,
+            r.text + "；但虚拟屏没确认打开，未打开")
+    }
+
+    private fun runPlain(ctx: Context, t: String): ToolResult {
         val name = appName(t)
         if (name.isEmpty()) return ToolResult(false, "没听清要打开哪个应用")
         val pm = ctx.packageManager
@@ -1217,21 +1340,207 @@ class OpenAppTool : Tool {
     }
 }
 
+/**
+ * 操作接入应用的自然说法解析（2026-12-23 真机「上滑抖音」
+ * 只认「在X里上滑」落模型空参报还差内容）：动作+应用、
+ * 应用+动作、在应用里动作、刷应用都认，规范成
+ * （应用， 动作）。整句锚定+否定/疑问/叙述守卫，
+ * 日常话（我想刷抖音/刷抖音真费时间/抖音上滑没反应）
+ * 不误触发。返回 null=不是操作指令。
+ */
+private val APP_OPERATE_ACTIONS = listOf(
+    "刷下一个" to "刷下一个", "刷上一个" to "刷上一个",
+    "点一下中间" to "点中间", "点击中间" to "点中间",
+    "点中间" to "点中间", "返回上一页" to "返回",
+    "向上滑" to "上滑", "往上滑" to "上滑",
+    "向下滑" to "下滑", "往下滑" to "下滑",
+    "向左滑" to "左滑", "往左滑" to "左滑",
+    "向右滑" to "右滑", "往右滑" to "右滑",
+    "上划" to "上滑", "下划" to "下滑",
+    "左划" to "左滑", "右划" to "右滑",
+    "上滑" to "上滑", "下滑" to "下滑",
+    "左滑" to "左滑", "右滑" to "右滑",
+    "下一个" to "刷下一个", "上一个" to "刷上一个",
+    "返回" to "返回", "刷一刷" to "刷下一个",
+    "刷一下" to "刷下一个", "刷刷" to "刷下一个",
+    "刷" to "刷下一个")
+
+/** 模型给的动作词（中文/英文）归一成规范动作。 */
+internal fun canonicalAppOperateAction(raw: String): String? {
+    val t = raw.trim().lowercase()
+        .removeSuffix("一下").trim()
+    if (t.isEmpty()) return null
+    APP_OPERATE_ACTIONS.firstOrNull { it.first == t }
+        ?.let { return it.second }
+    return when (t) {
+        "swipe_up", "swipe up", "up", "next" -> "上滑"
+        "swipe_down", "swipe down", "down", "previous",
+        "prev" -> "下滑"
+        "swipe_left", "swipe left", "left" -> "左滑"
+        "swipe_right", "swipe right", "right" -> "右滑"
+        "tap_center", "tap center", "center", "tap" -> "点中间"
+        "back" -> "返回"
+        else -> null
+    }
+}
+
+/** 解析出的应用名像不像真应用名（防日常句误触发）。 */
+internal fun validAppOperateApp(app: String): Boolean {
+    val a = app.trim()
+    if (a.length !in 1..16) return false
+    if (a.any { it in "，。；：、？?！! \t\n「」《》" })
+        return false
+    if (a in listOf("手机", "屏幕", "页面", "这里", "那里",
+            "上面", "下面", "这个", "那个", "一下", "视频",
+            "新闻", "朋友圈", "内容", "消息", "通知", "桌面",
+            "主页", "首页", "我", "你", "他", "她", "它",
+            "我们", "你们", "他们", "自己", "刚才", "现在",
+            "今天", "明天", "时候", "东西", "中间", "一下子",
+            "虚拟屏", "预览屏"))
+        return false
+    if (listOf("视频", "页面", "屏幕", "一下", "的时候",
+            "没反应", "不了").any { a.endsWith(it) })
+        return false
+    if (listOf("打开", "关闭", "启动", "在", "把")
+            .any { a.startsWith(it) }) return false
+    // 句中带叙述/疑问/动作词的不是应用名
+    if (listOf("怎么", "为什么", "吗", "的时候", "没反应",
+            "不了", "真费", "无聊", "好看", "好玩", "上滑",
+            "下滑", "左滑", "右滑", "刷下一个", "刷上一个")
+            .any { it in a }) return false
+    return true
+}
+
+internal fun parseAppOperateText(raw: String):
+        Pair<String, String>? {
+    var s = raw.trim().trim('。', '！', '!', '～', '~', ' ')
+    if (s.isEmpty() || s.length > 40) return null
+    // 否定/疑问/叙述不是下令：别上滑抖音/上滑抖音吗/
+    // 怎么上滑抖音/抖音上滑没反应，一律不直达
+    if (listOf("吗", "？", "?", "怎么", "为什么", "如何",
+            "能不能", "不要", "别", "不用", "没反应",
+            "不了", "的时候").any { it in s }) return null
+    // 礼貌前缀可叠加（帮我/麻烦你/请），我想/我要不剥——
+    // 那是日常愿望不是下令（我想刷抖音不误触发）
+    var changed = true
+    while (changed) {
+        changed = false
+        for (p in listOf("请帮我", "麻烦你", "帮我", "请你",
+                "麻烦", "请", "给我", "替我", "现在", "马上")) {
+            if (s.startsWith(p)) {
+                s = s.removePrefix(p).trim()
+                    .trimStart('，', ',', '、', ' ')
+                changed = true
+            }
+        }
+    }
+    // 看看尾巴/前缀不改操作意图：上滑抖音看看、
+    // 帮我看看抖音上滑仍是操作（边操作边问分开判）
+    for (tail in listOf("看看这个页面", "看看", "看一下")) {
+        if (s.length > tail.length && s.endsWith(tail)) {
+            s = s.removeSuffix(tail).trim(); break
+        }
+    }
+    for (head in listOf("帮我看看", "帮我看一下", "看看",
+            "看一下")) {
+        if (s.length > head.length && s.startsWith(head)) {
+            s = s.removePrefix(head).trim(); break
+        }
+    }
+    // 尾巴语气/量词：上滑抖音一下/刷抖音吧/抖音刷下一个视频
+    s = s.removeSuffix("谢谢")
+    for (tail in listOf("刷下一个视频", "刷上一个视频",
+            "下一个视频", "上一个视频")) {
+        if (s.endsWith(tail)) {
+            s = s.removeSuffix("视频"); break
+        }
+    }
+    var tailChanged = true
+    while (tailChanged) {
+        tailChanged = false
+        for (tail in listOf("一下吧", "一下", "一次", "吧",
+                "呀", "啊")) {
+            // 抖音刷一下的「一下」是动作的一部分，
+            // 剥掉剩抖音刷照样认；应用名以吧/啊结尾极少
+            if (s.length > tail.length + 2 &&
+                s.endsWith(tail)) {
+                s = s.removeSuffix(tail); tailChanged = true
+            }
+        }
+    }
+    if (s.length < 3) return null
+    fun actionPrefix(t: String): Pair<String, String>? {
+        for ((word, canon) in APP_OPERATE_ACTIONS) {
+            if (!t.startsWith(word)) continue
+            var rest = t.removePrefix(word)
+            if (rest.startsWith("一下"))
+                rest = rest.removePrefix("一下")
+            return canon to rest.trim()
+        }
+        return null
+    }
+    fun actionSuffix(t: String): Pair<String, String>? {
+        for ((word, canon) in APP_OPERATE_ACTIONS) {
+            if (t.length > word.length && t.endsWith(word))
+                return t.removeSuffix(word).trim() to canon
+        }
+        return null
+    }
+    fun finish(app: String, canon: String):
+            Pair<String, String>? {
+        var a = app.trim()
+        // 抖音里上滑/在抖音里上滑：里/中是方位不是名的一部分；
+        // 在抖音上上滑同理剥上（掌上生活这类名靠里结尾区分）
+        if (a.length > 2 && (a.endsWith("里") ||
+                a.endsWith("中") || a.endsWith("上")))
+            a = a.dropLast(1).trim()
+        return if (validAppOperateApp(a)) a to canon
+        else null
+    }
+    // 点抖音中间/点一下抖音的中间
+    if ((s.startsWith("点一下") || s.startsWith("点")) &&
+        s.endsWith("中间") && s.length > 4) {
+        val app = s.removePrefix("点一下").removePrefix("点")
+            .removeSuffix("中间").removeSuffix("的").trim()
+        finish(app, "点中间")?.let { return it }
+    }
+    // 在抖音里上滑/在抖音上滑/把抖音刷一下/打开抖音上滑：
+    // 动作在尾，前面是应用（打开后操作，run 会带到前台）
+    for (head in listOf("在", "把", "打开", "开启", "启动")) {
+        if (s.startsWith(head)) {
+            val rest = s.removePrefix(head).trim()
+            actionSuffix(rest)?.let {
+                return finish(it.first, it.second) }
+            return null
+        }
+    }
+    // 动作+应用：上滑抖音/下滑抖音/刷抖音/左滑微信。
+    // 返回抖音是切回应用、点中间抖音说不通、下一个抖音
+    // 指代不明，这三类不走动作打头形
+    actionPrefix(s)?.let { (canon, app) ->
+        val word = APP_OPERATE_ACTIONS
+            .first { s.startsWith(it.first) }.first
+        if (word !in listOf("返回", "返回上一页", "点中间",
+                "点一下中间", "点击中间", "下一个", "上一个"))
+            finish(app, canon)?.let { return it }
+    }
+    // 应用+动作：抖音上滑/抖音刷下一个/抖音返回/微信左滑
+    actionSuffix(s)?.let { return finish(it.first, it.second) }
+    return null
+}
+
 /** 接入应用操作：只操作用户授权 operate 的应用，通道择优根→Shizuku→无障碍真滑动/点击/返回。 */
 class AppOperateTool : Tool {
     override val name = "操作接入应用"
     override val nameEn = "app_operate"
     override val risk = Risk.CONFIRM
     override val description =
-        "在用户已接入并授权操作的应用里上滑/下滑/左滑/右滑/点中间/返回，如抖音刷下一个"
+        "在用户已接入并授权操作的应用里上滑/下滑/左滑/右滑/点中间/返回，如上滑抖音、刷抖音、抖音刷下一个"
     override val paramsSchema =
-        """{"type":"object","properties":{"text":{"type":"string","description":"如：在抖音里上滑"}},"required":["text"]}"""
+        """{"type":"object","properties":{"text":{"type":"string","description":"如：上滑抖音、在抖音里上滑、刷抖音"}},"required":["text"]}"""
 
-    private fun parse(t: String): Pair<String, String>? {
-        val m = cachedRegexTools6
-            .find(t.trim()) ?: return null
-        return m.groupValues[1].trim() to m.groupValues[2]
-    }
+    private fun parse(t: String): Pair<String, String>? =
+        parseAppOperateText(t)
 
     override fun match(t: String): Boolean =
         t.trim().length <= 40 &&
@@ -1245,15 +1554,36 @@ class AppOperateTool : Tool {
     }
 
     override fun run(ctx: Context, t: String): ToolResult {
+        // 虚拟屏小窗开着时先藏：注入滑动不打在小窗
+        // 自己身上，操作完恢复并刷新画面边看边问
+        val virtualHidden = com.xlm.aperiolite.ui
+            .VirtualScreenService.hideForExternal()
+        // 等小窗真藏好再注入滑动，不打在小窗自己身上
+        if (virtualHidden) Thread.sleep(180)
+        try {
+            return runInternal(ctx, t)
+        } finally {
+            if (virtualHidden) com.xlm.aperiolite.ui
+                .VirtualScreenService.showAfterExternal()
+        }
+    }
+
+    private fun runInternal(ctx: Context, t: String): ToolResult {
         val (appName, action) = parse(t)
-            ?: return ToolResult(false, "没听清在哪个应用里做什么")
+            ?: return ToolResult(false,
+                "没听清在哪个应用里做什么，说清应用和动作" +
+                    "就行，比如上滑抖音")
         val store = Store(ctx)
         val conn = store.loadConnectedApps().firstOrNull {
             it.label == appName || (appName.length >= 2 && appName in it.label)
         } ?: return ToolResult(false,
-            "「$appName」还没接入，先去设置→应用接入打开它，Aperio 不操作未接入应用")
+            "「$appName」还没接入，我操作不了它。先去" +
+                "设置→应用接入打开它并改成可操作，再说" +
+                "一次就行，没办")
         if (conn.level != "operate") return ToolResult(false,
-            "「${conn.label}」只授权了打开/小窗，没授权操作，去应用接入改成可操作")
+            "「${conn.label}」只授权了打开/小窗，没授权" +
+                "操作。去设置→应用接入把它改成可操作，" +
+                "再说一次就行，没办")
         // 通道按已授权择优：根 → Shizuku → 无障碍；一条都没有才后台验一次根
         if (ChannelPolicy.bestShellChannel() == null &&
             ApAccessibilityService.instance == null)

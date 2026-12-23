@@ -44,7 +44,7 @@ class CallKeepAliveService : Service() {
         lastAliveAt = System.currentTimeMillis()
         scheduleAliveCheck()
         if (intent?.action == ACTION_HANGUP) {
-            CallBargeIn.stop(this)
+            CallBargeIn.release(this, bargeToken)
             val cb = onHangup
             onHangup = null
             runCatching { cb?.invoke() }
@@ -53,8 +53,10 @@ class CallKeepAliveService : Service() {
             stopSelf()
             return START_NOT_STICKY
         }
-        // 通话音频模式+打断监听：播报中说话立刻停播转听（半双工改全双工）
-        CallBargeIn.start(this)
+        // 通话音频模式+打断监听：生成/播报中说话立刻停播转听。
+        // 按令牌持有：主界面也持有一份（provider/handler 在它
+        // 那边），这边释放不掐主界面的，全部释放才停监听
+        CallBargeIn.acquire(this, bargeToken, callMode = true)
         screenOn = intent?.getBooleanExtra(EXTRA_SCREEN_ON, screenOn) ?: screenOn
         status = intent?.getStringExtra(EXTRA_STATUS)?.takeIf { it.isNotBlank() }
             ?: status
@@ -94,7 +96,10 @@ class CallKeepAliveService : Service() {
             // 每轮听/想/说都会 update，不会误杀。
             logFailure("alive_stale_self_stop")
             onHangup = null
-            CallBargeIn.stop(this)
+            CallBargeIn.release(this, bargeToken)
+            // 保活孤儿自停也要把待命叫回来并撤前台服务，
+            // 不留麦克风前台服务和通话让开标志挂着
+            WakeService.releaseStandbyForCall(this)
             runCatching { stopForeground(STOP_FOREGROUND_REMOVE) }.onFailure { AppLog.swallowed("CallKeepAliveService", it) }
             stopSelf()
         } else scheduleAliveCheck()
@@ -106,7 +111,7 @@ class CallKeepAliveService : Service() {
     }
 
     override fun onDestroy() {
-        CallBargeIn.stop(this)
+        CallBargeIn.release(this, bargeToken)
         aliveHandler.removeCallbacks(aliveCheck)
         if (instance === this) instance = null
         super.onDestroy()
@@ -140,7 +145,9 @@ class CallKeepAliveService : Service() {
         return builder
             .setSmallIcon(android.R.drawable.ic_btn_speak_now)
             .setContentTitle(title)
-            .setContentText(status.ifBlank { "一直听，5 分钟没声音自动挂断" })
+            .setContentText(com.xlm.aperiolite.data.FakeToolCallGuard
+                .stripDirectLabels(status).trim()
+                .ifBlank { "一直听，5 分钟没声音自动挂断" })
             .setContentIntent(open)
             .setOngoing(true)
             .setOnlyAlertOnce(true)
@@ -157,6 +164,8 @@ class CallKeepAliveService : Service() {
         private const val EXTRA_SCREEN_ON = "screen_on"
         private const val EXTRA_STATUS = "status"
 
+        // 打断监听持有令牌（进程级一份，保活服务重建不换）
+        private val bargeToken = Any()
         @Volatile private var instance: CallKeepAliveService? = null
         @Volatile private var onHangup: (() -> Unit)? = null
         @Volatile private var screenOn = false
@@ -213,7 +222,7 @@ class CallKeepAliveService : Service() {
         }
 
         fun stop(ctx: Context) {
-            CallBargeIn.stop(ctx)
+            CallBargeIn.release(ctx, bargeToken)
             onHangup = null
             runCatching {
                 ctx.stopService(Intent(ctx, CallKeepAliveService::class.java))

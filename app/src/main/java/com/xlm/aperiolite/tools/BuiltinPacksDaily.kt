@@ -283,7 +283,8 @@ internal fun builtinPackDevicectl(): Pair<PluginManifest, Plugin> =
         SimpleTool("WiFi开关", "wifi_switch",
             "开关WiFi（新系统弹系统面板手动拨，不找应用）",
             listOf("打开WiFi", "关闭WiFi", "打开wifi", "关闭wifi",
-                "开WiFi", "关WiFi", "打开无线网", "关闭无线网"))
+                "开WiFi", "关WiFi", "打开无线网", "关闭无线网",
+                "打开无线", "关闭无线", "开无线", "关无线"))
         action@{ ctx, t ->
             val wm = ctx.applicationContext.getSystemService(
                 Context.WIFI_SERVICE)
@@ -316,6 +317,8 @@ internal fun builtinPackDevicectl(): Pair<PluginManifest, Plugin> =
         },
         SimpleTool("手电筒", "flashlight", "开关手电筒",
             listOf("打开手电筒", "关闭手电筒", "开手电筒", "关手电筒",
+                "打开手电", "关闭手电", "开手电", "关手电",
+                "打开闪光灯", "关闭闪光灯", "打开闪光", "关闭闪光",
                 "开灯", "关灯")) action@{ ctx, t ->
             try {
                 val cm = ctx.getSystemService(Context.CAMERA_SERVICE)
@@ -368,8 +371,9 @@ internal fun builtinPackDevicectl(): Pair<PluginManifest, Plugin> =
         },
         SimpleTool("音量", "volume", "调媒体音量大小/静音",
             listOf("音量调到", "音量最大", "静音", "取消静音",
-                "音量调大", "音量调小", "声音大一点",
-                "声音小一点")) action@{ ctx, t ->
+                "音量调大", "音量调小", "音量调高", "音量调低",
+                "声音调大", "声音调小", "声音调高", "声音调低",
+                "声音大一点", "声音小一点")) action@{ ctx, t ->
             val am = ctx.getSystemService(Context.AUDIO_SERVICE)
                 as android.media.AudioManager
             val stream = android.media.AudioManager.STREAM_MUSIC
@@ -383,9 +387,11 @@ internal fun builtinPackDevicectl(): Pair<PluginManifest, Plugin> =
                 "静音" in t -> 0
                 "最大" in t -> max
                 "最小" in t -> 0
-                listOf("调大", "大一点", "大点").any { it in t } ->
+                listOf("调大", "调高", "大一点", "高一点", "大点")
+                    .any { it in t } ->
                     (current + step).coerceAtMost(max)
-                listOf("调小", "小一点", "小点").any { it in t } ->
+                listOf("调小", "调低", "小一点", "低一点", "小点")
+                    .any { it in t } ->
                     (current - step).coerceAtLeast(0)
                 pct != null -> (max * pct.coerceIn(0, 100) / 100)
                 else -> return@action ToolResult(false,

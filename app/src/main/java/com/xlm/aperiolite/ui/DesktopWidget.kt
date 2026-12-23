@@ -49,6 +49,28 @@ class DesktopWidget : AppWidgetProvider() {
             val (ok, msg) = CircleTranslateService.start(context)
             if (!ok) Toast.makeText(context, msg, Toast.LENGTH_LONG).show()
         }
+        if (intent.action == ACTION_WAKE_VOICE) {
+            // 小组件说话走底部窗，不拉主界面；没悬浮窗
+            // 权限才进主界面并明说
+            val shown = FloatingDotService
+                .showWakePanel(context, "") &&
+                FloatingDotService.startWakeListening(context)
+            if (!shown) {
+                Toast.makeText(context,
+                    WakeLaunchLogic.mainFallbackText(),
+                    Toast.LENGTH_LONG).show()
+                context.startActivity(InternalIntent.attach(
+                    context,
+                    Intent(context, MainActivity::class.java))
+                    .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or
+                        Intent.FLAG_ACTIVITY_CLEAR_TOP or
+                        Intent.FLAG_ACTIVITY_SINGLE_TOP)
+                    .putExtra(MainActivity.EXTRA_WAKE_NO_OVERLAY,
+                        true)
+                    .putExtra(MainActivity.EXTRA_WAKE_LISTEN,
+                        true))
+            }
+        }
     }
 
     private fun buildViews(context: Context): RemoteViews {
@@ -79,9 +101,12 @@ class DesktopWidget : AppWidgetProvider() {
             activityIntent(WidgetInputActivity::class.java, 105))
         views.setOnClickPendingIntent(
             R.id.widget_voice,
-            activityIntent(MainActivity::class.java, 102) {
-                putExtra(MainActivity.EXTRA_WAKE_LISTEN, true)
-            })
+            PendingIntent.getBroadcast(
+                context, 102,
+                Intent(context, DesktopWidget::class.java)
+                    .setAction(ACTION_WAKE_VOICE),
+                PendingIntent.FLAG_UPDATE_CURRENT or
+                    PendingIntent.FLAG_IMMUTABLE))
         views.setOnClickPendingIntent(
             R.id.widget_circle,
             PendingIntent.getBroadcast(
@@ -122,6 +147,8 @@ class DesktopWidget : AppWidgetProvider() {
     companion object {
         private const val ACTION_CIRCLE =
             "com.xlm.aperiolite.WIDGET_CIRCLE_TRANSLATE"
+        private const val ACTION_WAKE_VOICE =
+            "com.xlm.aperiolite.WIDGET_WAKE_VOICE"
 
         /**
          * 快捷保存后刷新所有桌面小组件。
@@ -210,8 +237,22 @@ class WidgetInputActivity : ComponentActivity() {
                     .show()
                 return
             }
-            // 和云朵窗指令同一条路：进对话页自动发送，忙时 AP 会留输入框明说
-            openMain { putExtra(MainActivity.EXTRA_WAKE_TEXT, text) }
+            // 发送走底部窗办完，不拉主界面；没悬浮窗权限
+            // 才进主界面并明说
+            val shown = FloatingDotService
+                .showWakePanel(this, text) &&
+                FloatingDotService.wakeCommandFinal(this, text)
+            if (shown) finish()
+            else {
+                Toast.makeText(this,
+                    WakeLaunchLogic.mainFallbackText(),
+                    Toast.LENGTH_LONG).show()
+                openMain {
+                    putExtra(MainActivity.EXTRA_WAKE_NO_OVERLAY,
+                        true)
+                    putExtra(MainActivity.EXTRA_WAKE_TEXT, text)
+                }
+            }
         }
         input.setOnEditorActionListener { _, actionId, _ ->
             if (actionId == EditorInfo.IME_ACTION_SEND) {
@@ -251,8 +292,22 @@ class WidgetInputActivity : ComponentActivity() {
                     LinearLayout.LayoutParams(
                         LinearLayout.LayoutParams.WRAP_CONTENT, dp(44)))
                 addView(pill("🎙 说话", false) {
-                    openMain {
-                        putExtra(MainActivity.EXTRA_WAKE_LISTEN, true)
+                    val shown = FloatingDotService
+                        .showWakePanel(this@WidgetInputActivity,
+                            "") &&
+                        FloatingDotService.startWakeListening(
+                            this@WidgetInputActivity)
+                    if (shown) finish()
+                    else {
+                        Toast.makeText(this@WidgetInputActivity,
+                            WakeLaunchLogic.mainFallbackText(),
+                            Toast.LENGTH_LONG).show()
+                        openMain {
+                            putExtra(MainActivity
+                                .EXTRA_WAKE_NO_OVERLAY, true)
+                            putExtra(MainActivity
+                                .EXTRA_WAKE_LISTEN, true)
+                        }
                     }
                 }, LinearLayout.LayoutParams(
                     LinearLayout.LayoutParams.WRAP_CONTENT, dp(44)
