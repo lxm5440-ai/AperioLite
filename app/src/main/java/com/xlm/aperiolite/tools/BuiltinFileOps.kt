@@ -843,7 +843,7 @@ internal fun uniqueDest(dir: File, name: String): File {
 /* ===== 真成功核实小工具：复制/落盘/剪贴板都回读核对，
  * 核对不过就报失败并清理残缺，不拿「已发送/已写入」冒充完成 ===== */
 
-private fun sha256Hex(f: File): String? = runCatching {
+private fun sha256HexOrNull(f: File): String? = runCatching {
     val md = java.security.MessageDigest.getInstance("SHA-256")
     f.inputStream().use { input ->
         val buf = ByteArray(65536)
@@ -874,9 +874,9 @@ internal fun copyVerified(src: File, dest: File): Boolean {
     return try {
         val srcLen = src.length()
         src.copyTo(temp, overwrite = false)
-        val srcHash = sha256Hex(src)
+        val srcHash = sha256HexOrNull(src)
         val ok = temp.isFile && temp.length() == srcLen &&
-            srcHash != null && srcHash == sha256Hex(temp)
+            srcHash != null && srcHash == sha256HexOrNull(temp)
         if (!ok) {
             runCatching { temp.delete() }.onFailure { AppLog.swallowed("BuiltinFileOps", it) }
             false

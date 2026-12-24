@@ -560,7 +560,7 @@ internal fun FloatingDotService.refreshTaskStopPill() {
             PixelFormat.TRANSLUCENT
         ).apply {
             gravity = Gravity.TOP or Gravity.START
-            this.x = x; this.y = y; DisplayRefresh.applyTo(this, this@FloatingDotService)
+            this.x = x; this.y = y; DisplayRefresh.applyTo(this, this@refreshTaskStopPill)
         }
         stopPill = view
         stopPillParams = lp

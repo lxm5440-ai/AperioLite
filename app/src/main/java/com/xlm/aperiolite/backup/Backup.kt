@@ -397,7 +397,7 @@ class GithubBackup(
                 ).execute().use { r ->
                     if (r.isSuccessful) SharedHttp.limited(r, MAX_ENVELOPE_BYTES + 1024) else null
                 }
-                if (!raw.isNullOrBlank()) found += candidate to raw
+                if (!raw.isNullOrBlank()) found += candidate to raw!!
                 else downloadFailedRepo = candidate
             }
             val picked = pickLatestBackup(found)

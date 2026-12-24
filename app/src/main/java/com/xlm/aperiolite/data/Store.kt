@@ -1860,8 +1860,8 @@ class Store(ctx: Context) {
                 msgsToJson(item.third).toString()
             }.getOrElse { e ->
                 noteSaveFailure(appCtx.filesDir, 0, e as? Exception)
-                continue
-            }
+                null
+            } ?: continue
             // 落盘前再对序号+代次：导入/回滚/更新的保存
             // 已发生就丢弃这份旧串，不盖新数据
             val wrote = synchronized(mirrorLock) {
@@ -1911,8 +1911,8 @@ class Store(ctx: Context) {
             }.getOrElse { e ->
                 saveErrorState = "工作页保存失败，可能没存上（" +
                     e.javaClass.simpleName + "），检查存储后重试。"
-                continue
-            }
+                null
+            } ?: continue
             val wrote = synchronized(mirrorLock) {
                 if (item.first != workMirrorSeq ||
                     item.second != chatIoGeneration.get()) false
