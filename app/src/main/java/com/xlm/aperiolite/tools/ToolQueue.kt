@@ -123,6 +123,43 @@ fun stripToolQueueFallback(
 /** 一条结果：(工具名， 成败， 结果文字)；工具名空 = 队列说明行。 */
 typealias ToolQueueResult = Triple<String, Boolean, String>
 
+/**
+ * 扫不全标记（删除循环统一口径）：工具分批扫完能扫的范围、
+ * 但有目录读不了/私有目录没扫时回「扫不全的原因：…」，
+ * 以前只认「没扫完/还有漏的」，这类成功结果被判 done
+ * 且算真进展，模型换说法重调永远刹不住（真机删 apk 循环）。
+ * 状态判定/进展判定/失败恢复共用这一份，不再各写一份。
+ */
+internal val SCAN_INCOMPLETE_MARKERS = listOf(
+    "扫不全", "没扫完", "未扫完", "还有漏的", "可能还有漏",
+    "其余未删", "私有目录没扫", "只删了", "只清理了",
+    "部分成功", "未完成")
+
+internal fun isScanIncomplete(text: String): Boolean =
+    SCAN_INCOMPLETE_MARKERS.any { it in text }
+
+/** 真删/真清理的正数个数（删了 71 个/只删了 3/5/已清理 2 项）。 */
+internal fun deletedPositiveCount(text: String): Boolean =
+    Regex("(?:已删除|删除了|删了已扫到的|删了|只删了|已清理|" +
+        "清理了|只清理了)[^0-9]{0,12}([1-9][0-9]*)")
+        .containsMatchIn(text)
+
+/**
+ * 成功但删了 0 个：明说 0 个/没删任何/没什么可删。
+ * 这是「查过了、没有」，不是进展——原样再调结果不会变，
+ * 不能拿它当真进展绕过无进展刹车。带正数个数的
+ * （已删除 3 个，0 个失败）不算零删，先认正数。
+ */
+internal fun isZeroDeleteResult(text: String): Boolean {
+    if (deletedPositiveCount(text)) return false
+    if (Regex("(?:已删除|删除了|删了已扫到的|删了|只删了|" +
+            "已清理|清理了|只清理了)\\s*0(?![0-9])")
+            .containsMatchIn(text)) return true
+    return listOf("没删任何", "未删除任何", "没删掉任何",
+        "没什么可删", "没有可删", "没清理任何")
+        .any { it in text }
+}
+
 /** 失败提示（防绕圈封锁已删，只留部分成功判定与恢复提示）。 */
 object ToolAntiLoop {
     /**
@@ -130,21 +167,33 @@ object ToolAntiLoop {
      * 没扫完明说再说一次继续——这类结果喂防绕圈/熔断，
      * 用户照提示说「继续删」反而被封90秒（2026-12-24真机）。
      * 有真进展或明确可续跑的，一律按成功清账。
+     * 例外：成功删 0 个不算进展（查过了没有，原样重调
+     * 结果不变），扫不全+删 0 同样不算，免得绕过刹车。
      */
     fun madeProgress(text: String): Boolean {
-        if (listOf("没扫完", "再说一次继续", "继续删", "继续扫",
-                "还有漏的").any { it in text }) return true
-        val m = Regex("(?:已删除|删了已扫到的|只删了|已清理)" +
-            "[^0-9]{0,12}([1-9][0-9]*)").find(text)
-        return m != null
+        if (isZeroDeleteResult(text)) return false
+        if (deletedPositiveCount(text)) return true
+        return listOf("没扫完", "再说一次继续", "继续删",
+            "继续扫", "还有漏的").any { it in text }
     }
 
     /** 失败恢复提示（错误当数据 ErrorAsData）：按错误
      *  分类告诉模型能不能重试/要不要先核对，核心一条：
      *  不许假报成功。给模型保留、给用户上屏时剥掉
-     *  （ResultAudience.forScreen）。 */
+     *  （ResultAudience.forScreen）。
+     *  扫不全单独说：通用提示的「换方法/也可以原样再试」
+     *  会鼓励模型原样重调同一删除、从头再扫一遍还是
+     *  扫不全，60 步循环就是这么来的——这类只许如实
+     *  汇报原因，等权限/范围变了再办。 */
     fun failureHint(text: String, toolNameEn: String = "",
                     toolLabel: String = "这件事"): String {
+        if (isScanIncomplete(text)) return "\n【失败恢复】" +
+            "这件没办完（scan_incomplete）：扫不全不是重复" +
+            "调用能解决的，不要重复调用同一删除/扫描，" +
+            "也不要换个说法重调同一范围；把已删个数和" +
+            "扫不全的原因如实告诉用户，需要用户开文件" +
+            "访问权限、或缩小到具体目录/文件名后再办。" +
+            "禁止声称已删完或已完成。"
         val err = com.xlm.aperiolite.core.ErrorAsData.from(
             toolLabel, text,
             com.xlm.aperiolite.core.RepeatRunGuard
@@ -376,7 +425,7 @@ fun runToolQueueSequential(
     if (confirmedFirst) items.filterIsInstance<ToolQueueItem.Run>()
         .firstOrNull()?.let {
             if (ExternalTaint.isSendOrDelete(it.tool.nameEn, it.arg))
-                ExternalTaint.approveTool(it.tool.nameEn)
+                ExternalTaint.approveTool(it.tool.nameEn, it.arg)
         }
     val results = priorResults.toMutableList()
     // 续跑调用方没带回强类型结果时，按 priorResults
@@ -532,8 +581,14 @@ fun runToolQueueSequential(
                 when {
                     tool.risk == Risk.BLOCK ||
                         gate == GateDecision.REFUSED -> {
+                        val declined =
+                            gatePair?.second == "declined"
                         record(tool.name, ToolOutcome.Refused(
-                            "「" + tool.name + "」属于禁止操作，未执行"))
+                            if (declined)
+                                "你已取消「" + tool.name +
+                                    "」，未执行，也不再重复确认"
+                            else "「" + tool.name +
+                                "」属于禁止操作，未执行"))
                         doneCount++
                     }
                     gate == null -> {
@@ -543,6 +598,19 @@ fun runToolQueueSequential(
                             "「" + tool.name +
                                 "」执行闸门判定异常，未执行" +
                                 ToolAntiLoop.failureHint("闸门异常"))
+                        doneCount++
+                    }
+                    ToolFailureBreaker.tripped(tool.nameEn,
+                        normalizeLoopArgs(tool.nameEn,
+                            safeItem.arg)) &&
+                        !firstConfirmed -> {
+                        // 同工具同类调用连续失败2次熔断：
+                        // 不再真执行、不弹确认，明说换方法
+                        record(tool.name, ToolOutcome.Refused(
+                            "「" + tool.name +
+                                "」连续失败2次，已停下不再" +
+                                "重复调用，未执行。换个方法" +
+                                "或补充一句再办"))
                         doneCount++
                     }
                     (gate == GateDecision.NEED_CONFIRM ||
@@ -665,6 +733,10 @@ fun runToolQueueSequential(
                         } catch (e: OutOfMemoryError) {
                             throw e
                         } catch (e: Throwable) { AppLog.swallowed("ToolQueue", e) }
+                        // 同工具失败熔断记账（成功清账）
+                        ToolFailureBreaker.record(tool.nameEn,
+                            normalizeLoopArgs(tool.nameEn,
+                                safeItem.arg), r.ok)
                         // 本批读了外部内容，后面的发送/删除进注入确认
                         if (r.ok && ExternalTaint.isExternalRead(
                                 tool.nameEn)) tainted = true
@@ -794,12 +866,38 @@ internal fun normalizeLoopArgs(tool: String, args: String): String {
     if (!repeatable) {
         val canon = canonicalLoopArgs(args)
         if (tool != "delete_files") return canon
-        // delete_files 继续走下面批量 token 归一
+        // delete_files 继续走下面批量 token 归一；「删除旧包」
+        // 没写 apk/安装包也是批量形状，不许在规范化原文处
+        // 提前返回、和「删除旧安装包」签名对不上
         if (canon.isNotEmpty() &&
-            listOf("apk", "zip", "pdf", "安装包")
+            listOf("apk", "zip", "pdf", "安装包", "旧包", "副本")
                 .none { it in canon }) return canon
     } else if (tool != "delete_files") return args
-    val t = args.lowercase()
+    // 同义说法先归一再抽 token：全部/所有/全都/都删是同一
+    // 个量词，旧包/旧安装包/旧的 apk 是同一个对象，手机里/
+    // 整个手机/手机存储是同一个范围——模型每轮换一种说法
+    // 重调，签名必须相同，无进展刹车才刹得住。范围/类型
+    // 真变（下载目录 vs 手机存储、apk vs pdf）签名仍不同。
+    var t = args.lowercase()
+    for ((syn, canon) in listOf(
+            "旧的安装包" to "旧包", "旧安装包" to "旧包",
+            "旧版安装包" to "旧包", "旧版本安装包" to "旧包",
+            "旧的apk包" to "旧包", "旧apk包" to "旧包",
+            "旧的apk" to "旧包", "旧apk" to "旧包",
+            "全部的" to "全部", "所有的" to "全部",
+            "所有" to "全部", "全都" to "全部",
+            "统统" to "全部", "都删" to "全部",
+            "全删" to "全部", "删光" to "全部",
+            "保留最新" to "只留最新", "留最新版" to "只留最新",
+            "只留最新版" to "只留最新",
+            "整个手机" to "手机存储全部", "全手机" to "手机存储全部",
+            "扫描手机" to "手机存储",
+            "手机里面" to "手机存储", "手机里" to "手机存储",
+            "手机中" to "手机存储", "存储里面" to "手机存储",
+            "存储里" to "手机存储", "存储全部" to "手机存储全部",
+            "全部文件夹" to "手机存储全部",
+            "全部目录" to "手机存储全部"))
+        t = t.replace(syn, canon)
     // 具体文件名（报告.pdf/Foo.apk）不是批量形状：文件名干
     // 不是全部/所有/旧包这类量词就保持规范化原文，删不同
     // 文件签名不同，不被无进展刹车误拦
@@ -809,17 +907,29 @@ internal fun normalizeLoopArgs(tool: String, args: String): String {
             val stem = m.groupValues[1]
                 .substringAfterLast('(').substringAfterLast('（')
             stem.isNotEmpty() && stem !in listOf(
-                "全部", "所有", "旧包", "文件", "安装包",
+                "全部", "旧包", "文件", "安装包",
                 "旧", "的", "里", "中") &&
-                !stem.endsWith("全部") && !stem.endsWith("所有") }
+                !stem.endsWith("全部") &&
+                !stem.endsWith("旧包") }
     if (specificFile) return canonicalLoopArgs(args)
-    val tokens = listOf(
+    var tokens = listOf(
         "apk", "zip", "pdf", "安装包", "旧包", "只留最新", "副本",
-        "全部", "所有", "下载", "手机存储", "documents", "dcim",
+        "全部", "下载", "手机存储", "documents", "dcim",
         "pictures", "movies", "music", "照片", "视频", "文档")
         .filter { it in t }
+    // 「apk安装包」里的安装包只是 apk 的中文说法，不另算
+    // 一个类型；单独说安装包（apk+zip）才保留该 token
+    if ("apk" in tokens) tokens = tokens - "安装包"
+    // 旧包本身就是安装包对象：「删除旧包」与「删除旧包apk」
+    // 同一件事，apk 不另算类型（说了 zip 仍算真变）
+    if ("旧包" in tokens) tokens = tokens - "apk" - "安装包"
+    // 整机范围里举例提到的下载/Documents 只是例子（工具
+    // 本身也按整机扫），不算缩小范围，签名不因此变
+    if ("手机存储" in tokens)
+        tokens = tokens - "下载" - "documents"
     // 认不出批量形状（具体文件名/路径）保持原文，不误拦
-    if (tokens.none { it in listOf("apk", "zip", "pdf", "安装包") })
+    if (tokens.none { it in listOf(
+            "apk", "zip", "pdf", "安装包", "旧包", "副本") })
         return args
     return "batch:" + tokens.joinToString(",")
 }
@@ -866,19 +976,26 @@ fun isToolLoopNoProgress(prevSignature: String,
         normalizeLoopObservation(prevObservation)
 }
 
-/** 观察里有没有真进展：成功件数>0 且无失败，或部分成功真删/真清理。 */
+/**
+ * 观察里有没有真进展：成功件数>0 且无失败，或部分成功
+ * 真删/真清理。两条硬例外（删除循环根源）：
+ * - 成功删 0 个不算进展：查过了没有，原样重调还是 0，
+ *   以前靠「成功 1 件」判真进展，无进展刹车永不触发；
+ * - 扫不全不算进展：能扫的已分批扫完、剩下读不了，
+ *   原样重调还是扫不全（真删了正数个数的那轮靠个数
+ *   变化区分，不靠这里放行）。
+ */
 internal fun loopObservationMadeProgress(text: String): Boolean {
+    if (isZeroDeleteResult(text)) return false
+    if (isScanIncomplete(text)) return false
     val m = Regex("成功\\s*(\\d+)\\s*件，失败\\s*(\\d+)\\s*件")
         .find(text)
     if (m != null) {
         val ok = m.groupValues[1].toIntOrNull() ?: 0
         val fail = m.groupValues[2].toIntOrNull() ?: 0
-        if (ok > 0 && fail == 0 &&
-            listOf("没扫完", "还有漏的", "未完成", "部分成功")
-                .none { it in text }) return true
+        if (ok > 0 && fail == 0) return true
     }
-    return ToolAntiLoop.madeProgress(text) &&
-        listOf("没扫完", "还有漏的").none { it in text }
+    return ToolAntiLoop.madeProgress(text)
 }
 
 /**
@@ -939,26 +1056,37 @@ fun toolLoopObservation(results: List<ToolQueueResult>,
         val real = results.filter { it.first.isNotEmpty() }
         real.forEachIndexed { i, r ->
             val typed = typedResults.getOrNull(i)
-            val partial = listOf("没扫完", "还有漏的",
-                "未完成", "部分成功", "只删了", "只清理了")
-                .any { it in r.third }
+            // 扫不全判 partial 不判 done：分批扫完能扫的
+            // 范围、但有目录读不了时工具回成功+「扫不全
+            // 的原因」，以前不在标记表里被判 done，模型
+            // 以为删干净了又换说法重调核对，循环不止。
+            // 失败且一个没删（没扫完未删除/只删了 0/5）
+            // 仍是 failed，不拿 partial 冒充办了一部分。
+            val partial = isScanIncomplete(r.third) &&
+                (r.second || deletedPositiveCount(r.third))
             val status = when {
                 typed is ToolOutcome.Cancelled -> "cancelled"
                 typed is ToolOutcome.Refused -> "refused"
-                !r.second -> "failed"
                 partial -> "partial"
+                !r.second -> "failed"
                 else -> "done"
             }
             append("[状态] ").append(r.first)
                 .append(" status=").append(status)
-            if (typed is ToolOutcome.Failure) {
+            // 工具明说不要重复调用的，状态行就标不可重试，
+            // 不让模型只看 partial 又原样重调
+            val noRepeat = "不要重复调用" in r.third
+            if (typed is ToolOutcome.Failure && !noRepeat) {
                 append(" code=").append(typed.code.wire)
                     .append(" retryable=")
                     .append(typed.retryable)
                 if (typed.verifyBeforeRetry)
                     append(" verifyBeforeRetry=true")
+            } else if (typed is ToolOutcome.Failure) {
+                append(" code=").append(typed.code.wire)
             }
-            if (status == "refused" || status == "cancelled")
+            if (status == "refused" || status == "cancelled" ||
+                noRepeat)
                 append(" retryable=false")
             append("\n")
         }
@@ -967,11 +1095,34 @@ fun toolLoopObservation(results: List<ToolQueueResult>,
             append("\n另外有一部分没有合适工具：")
             append(fallbackObservation)
         }
-        append("\n请基于这些真结果决定下一步：还需要")
-        append("工具就继续调用（失败的换方法/改参数再试，")
-        append("不要因为失败一次就停）；办完了就直接回答")
-        append("用户。标了失败的如实说没办成，不要声称")
-        append("已完成；结果里没有的不要编。")
+        // 观察尾巴必须服从结果里的「不要重复调用」：工具
+        // 已分批扫完并明说到此为止时，尾巴再写「还需要
+        // 工具就继续调用」等于推翻工具结论，模型照尾巴
+        // 换说法重调同一删除，删 apk 循环 60 步。标了
+        // 不要重复调用/扫不全的那件只许汇报收尾；其余
+        // 真失败仍可换方法，不一刀切停掉整批。
+        val noRepeat = real.any { "不要重复调用" in it.third }
+        val scanIncomplete = real.any {
+            isScanIncomplete(it.third) }
+        if (noRepeat || scanIncomplete) {
+            append("\n请基于这些真结果直接回答用户：")
+            if (noRepeat) append("结果里标了「不要重复" +
+                "调用」的那件已经到此为止，不要重复调用" +
+                "同一工具、也不要换个说法重调同一范围；")
+            if (scanIncomplete) append("扫不全的那件把" +
+                "已删个数和扫不全的原因如实说清，不要" +
+                "声称已删完，也不要原样重扫；")
+            append("除非用户明确再要求、或权限/范围已经" +
+                "变了，才重新办那件。其余真失败的可以换" +
+                "方法/改参数再试。标了失败的如实说没办" +
+                "成；结果里没有的不要编。")
+        } else {
+            append("\n请基于这些真结果决定下一步：还需要")
+            append("工具就继续调用（失败的换方法/改参数再试，")
+            append("不要因为失败一次就停）；办完了就直接回答")
+            append("用户。标了失败的如实说没办成，不要声称")
+            append("已完成；结果里没有的不要编。")
+        }
     }
 }
 

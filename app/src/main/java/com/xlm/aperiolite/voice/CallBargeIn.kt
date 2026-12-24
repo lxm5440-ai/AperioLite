@@ -113,14 +113,21 @@ internal class BargeInDetector(private val echoCancelled: Boolean) {
             sinceSpeakMs >= STRONG_GRACE_MS)
             strongFrames + 1 else 0
         if (strongFrames >= STRONG_FRAMES) return true
-        val needP = if (echoCancelled) 0.50 else 0.65
-        // 普通档响度倍数 1.15→1.05：正常音量插话 rms 常只比
-        // 自适应门限高一点，旧倍数把真插话挡在外面；防自声靠
-        // 概率严门限+持续帧数+起音保护，不靠响度倍数一刀切
+        // 无回声消除（唤醒窗/主界面外放）严档：真机报读
+        // 说两字就停——自己朗读回声被当插话。起音保护
+        // 900ms、概率0.75、响度1.8倍、持续12帧(240ms)，
+        // 回声撑不满；真插话稍晚停播但不误停朗读。
+        // 通话有AEC走原普通档，插话跟手不变
+        val needP = if (echoCancelled) 0.50 else 0.75
+        val needRms = if (echoCancelled) 1.05 else 1.8
+        val grace = if (echoCancelled) GRACE_MS
+            else NO_AEC_GRACE_MS
+        val needFrames = if (echoCancelled) SPEECH_FRAMES
+            else NO_AEC_SPEECH_FRAMES
         speechFrames = if (p >= needP &&
-            rms > threshold * 1.05 &&
-            sinceSpeakMs >= GRACE_MS) speechFrames + 1 else 0
-        return speechFrames >= SPEECH_FRAMES
+            rms > threshold * needRms &&
+            sinceSpeakMs >= grace) speechFrames + 1 else 0
+        return speechFrames >= needFrames
     }
 
     companion object {
@@ -128,6 +135,8 @@ internal class BargeInDetector(private val echoCancelled: Boolean) {
         const val STRONG_FRAMES = 3
         const val GRACE_MS = 180L
         const val SPEECH_FRAMES = 8
+        const val NO_AEC_GRACE_MS = 900L
+        const val NO_AEC_SPEECH_FRAMES = 12
     }
 }
 
@@ -508,9 +517,10 @@ object CallBargeIn {
             // 只有通话模式（切了通话音频模式）+通信通路才算真
             // 回声消除走强档；唤醒窗/主界面没切模式，通信通路
             // 也按无消除严门限走，防把自己的朗读当插话
-            val detector = BargeInDetector(
+            var detector = BargeInDetector(
                 usedCommSource && owners.anyCall())
-            val speakStartAt = System.currentTimeMillis()
+            var speakStartAt = System.currentTimeMillis()
+            var wasSpeaking = speakers.anySpeaking()
             while (gate.isCurrent(gen) && interruptibleNow()) {
                 val n = rec.read(buf, 0, buf.size)
                 if (n <= 0) {
@@ -519,6 +529,16 @@ object CallBargeIn {
                         gate.isCurrent(gen)
                     break
                 }
+                // 朗读刚开始才起算起音保护：监听可能在生成
+                // 阶段就开着，旧版从监听起算，TTS一出声
+                // 保护早过期、回声立刻攒满帧误停（说两字就停）
+                val speakingNow = speakers.anySpeaking()
+                if (speakingNow && !wasSpeaking) {
+                    speakStartAt = System.currentTimeMillis()
+                    detector = BargeInDetector(
+                        usedCommSource && owners.anyCall())
+                }
+                wasSpeaking = speakingNow
                 val frame = WakeVad.analyze(buf, n, rate)
                 val rms = frame.rms
                 // 底噪自适应：播报回声残余会抬底噪，门限跟着走；

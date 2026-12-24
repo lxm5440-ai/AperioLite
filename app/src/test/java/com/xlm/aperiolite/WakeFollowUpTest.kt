@@ -33,6 +33,9 @@ class WakeFollowUpTest {
         // 静默续听有上限，不无限占麦克风；续听间隔别太久
         assertEquals(2, WakeFollowUpLogic.SILENT_ROUNDS)
         assertTrue(WakeFollowUpLogic.RESTART_DELAY_MS in 100L..500L)
+        // 用户定死：回复结束5秒没下一条自动结束会话
+        assertEquals(5_000L,
+            WakeFollowUpLogic.FOLLOW_UP_SILENCE_MS)
     }
 
     @Test fun voiceQuestionGetsVoiceAnswer() {

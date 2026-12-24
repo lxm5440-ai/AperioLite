@@ -211,12 +211,18 @@ return Selection(ranked, false, top)
 object ExternalTaint {
     const val TAINT_MS = 10 * 60_000L
     const val INTENT_MS = 30 * 60_000L
-    const val APPROVE_MS = 10 * 60_000L
+    const val APPROVE_MS = 30 * 60_000L
+    const val DECLINE_MS = 30 * 60_000L
     @Volatile private var markedAt = 0L
     @Volatile private var sourceTool = ""
     @Volatile private var deleteIntentAt = 0L
     @Volatile private var sendIntentAt = 0L
     private val approvedTools = HashMap<String, Long>()
+    private val approvedKinds = HashMap<String, Long>()
+    private val declinedTools = HashMap<String, Long>()
+    private val declinedKinds = HashMap<String, Long>()
+    @Volatile private var lastNoteText = ""
+    @Volatile private var lastNoteAt = 0L
 
     /** 外部读取类工具：结果里带网页/屏幕/文件等外部内容。 */
     fun isExternalRead(nameEn: String): Boolean {
@@ -225,9 +231,18 @@ object ExternalTaint {
         // pc_ 前缀给自己打污染标记，后面的删除全被弹确认
         if (listOf("delete", "remove", "send").any { it in n })
             return false
+        // 只列文件名/元数据的工具不算外部内容（评审核实：
+        // 列文件误标污染，列完apk再删就弹确认）。文件名
+        // 本身不是能带偏模型的指令内容，读文件内容才算
+        if (n in setOf("list_files", "find_file", "file_info",
+                "file_hash", "workspace_files", "check_app",
+                "system_status", "datetime", "capability_list") ||
+            listOf("list_files", "find_file", "file_info")
+                .any { n.endsWith(it) })
+            return false
         return n in setOf("screen", "screen_elements", "screenshot",
             "screenshot_save", "read_file", "web_search",
-            "workspace_files", "read_url", "github_query",
+            "read_url", "github_query",
             "clipboard_read", "terminal", "app_operate",
             "ui_operate") ||
             n.startsWith("pc_") ||
@@ -264,7 +279,9 @@ object ExternalTaint {
 
     private val DELETE_WORDS = listOf("删除", "删掉", "删了",
         "清理", "清除", "清掉", "清了", "移除", "去掉",
-        "处理掉", "扔掉", "不要了", "删")
+        "处理掉", "扔掉", "扔了", "丢掉", "不要了",
+        "只留最新", "只留", "清一下", "腾点空间",
+        "腾空间", "删")
     private val SEND_WORDS = listOf("发送", "发给", "发微信",
         "发消息", "发短信", "发邮件", "转发", "分享", "提交",
         "发出去", "告诉", "通知", "回复", "转告", "发个",
@@ -289,18 +306,36 @@ object ExternalTaint {
      * 不被注入确认误拦。
      */
     fun userAskedKinds(userText: String): Set<String> {
-        val head = userText.trim().take(80)
+        val trimmed = userText.trim()
+        // 本人长指令（<=300字）整句认删/发意图，不因
+        // 删字在80字后误弹；超长粘贴只认前80字防外部文本冒充
+        val head = if (trimmed.length <= 300) trimmed
+            else trimmed.take(80)
         if (head.isEmpty()) return emptySet()
-        val question = listOf("怎么", "如何", "为什么",
-            "能不能", "可以吗", "行吗", "吗？", "吗?",
-            "？", "?").any { it in head }
-        if (question && IMPERATIVE_HINTS.none { it in head })
-            return emptySet()
+        // 分句判定（审计：否定/疑问只管本分句）：
+        // 「不要删新的，旧的删掉」「别删最新版，其他删掉」
+        // 是删除指令；「怎么删除文件」纯疑问不是；
+        // 「可以把旧的删掉吗」带祈使的疑问是
+        val clauses = head.split(
+            Regex("[，。；;、\n]+")).filter { it.isNotBlank() }
         val kinds = HashSet<String>()
-        if (DELETE_WORDS.any { it in head } &&
-            DELETE_NEGATED.none { it in head }) kinds += "delete"
-        if (SEND_WORDS.any { it in head } &&
-            SEND_NEGATED.none { it in head }) kinds += "send"
+        for (clause in clauses) {
+            val question = listOf("怎么", "如何", "为什么",
+                "能不能", "可以吗", "行吗", "吗？", "吗?",
+                "？", "?").any { it in clause }
+            val imperative = IMPERATIVE_HINTS.any {
+                it in clause } ||
+                listOf("删掉吧", "删吧", "清了吧", "发吧",
+                    "可以把", "把旧", "把全部", "把这些")
+                    .any { it in clause }
+            if (question && !imperative) continue
+            if (DELETE_WORDS.any { it in clause } &&
+                DELETE_NEGATED.none { it in clause })
+                kinds += "delete"
+            if (SEND_WORDS.any { it in clause } &&
+                SEND_NEGATED.none { it in clause })
+                kinds += "send"
+        }
         return kinds
     }
 
@@ -311,8 +346,45 @@ object ExternalTaint {
     fun noteUserIntent(userText: String,
                        now: Long = System.currentTimeMillis()) {
         val kinds = userAskedKinds(userText)
-        if ("delete" in kinds) deleteIntentAt = now
-        if ("send" in kinds) sendIntentAt = now
+        // 同一原话在loop每轮重复记意图，不算用户重新
+        // 指令：不解除取消/熔断（否则取消后模型重试
+        // 又执行、失败熔断永不触发）。换了说法或隔
+        // 60秒重发才算新指令解除
+        val freshTurn = userText.trim() != lastNoteText ||
+            now - lastNoteAt > 60_000L
+        lastNoteText = userText.trim(); lastNoteAt = now
+        if ("delete" in kinds) {
+            deleteIntentAt = now
+            if (freshTurn) {
+                synchronized(declinedTools) {
+                    declinedKinds.remove("delete")
+                    declinedTools.keys.removeAll { n ->
+                        ExternalTaint.actionKind(n) ==
+                            "delete" } }
+                ToolFailureBreaker.clearKind("delete")
+            }
+        }
+        if ("send" in kinds) {
+            sendIntentAt = now
+            if (freshTurn) {
+                synchronized(declinedTools) {
+                    declinedKinds.remove("send")
+                    declinedTools.keys.removeAll { n ->
+                        ExternalTaint.actionKind(n) ==
+                            "send" } }
+                ToolFailureBreaker.clearKind("send")
+            }
+        }
+        // 承接句续命意图：长任务loop里补充/继续不断链，
+        // 不因意图30分钟过期中途又弹确认
+        if (kinds.isEmpty() && isFollowUpText(userText)) {
+            if (deleteIntentAt > 0 &&
+                now - deleteIntentAt in 0..INTENT_MS)
+                deleteIntentAt = now
+            if (sendIntentAt > 0 &&
+                now - sendIntentAt in 0..INTENT_MS)
+                sendIntentAt = now
+        }
     }
 
     /** 动作种类：删除类 / 发送类 / 都不是。 */
@@ -335,7 +407,7 @@ object ExternalTaint {
      */
     fun isFollowUpText(userText: String): Boolean {
         val t = userText.trim()
-        if (t.isEmpty() || t.length > 40) return false
+        if (t.isEmpty() || t.length > 80) return false
         if (listOf("怎么", "如何", "为什么", "？", "?",
                 "不要删", "别删", "不要发", "别发")
                 .any { it in t }) return false
@@ -348,22 +420,67 @@ object ExternalTaint {
         return listOf("继续", "接着", "剩下的", "其他", "保留",
             "只留", "除了", "第二个", "第三个", "这个也",
             "那个也", "同样", "照样", "一起办", "都处理",
-            "全都", "所有的").any { it in t }
+            "全都", "所有的", "最新版", "旧包", "旧的",
+            "就这些", "这些都", "按刚才", "照刚才",
+            "刚才说的", "上面说的", "apk", "APK").any { it in t }
     }
 
-    /** 用户亲手确认过某工具：同工具短时内不再弹注入确认。 */
-    fun approveTool(nameEn: String,
+    /** 用户亲手确认过：同工具+同类动作30分钟内不再弹。
+     *  loop里模型换工具办同一件删除（delete_files→终端rm）
+     *  也不重复弹；删的确认不放行发送反之亦然。 */
+    fun approveTool(nameEn: String, arg: String = "",
                     now: Long = System.currentTimeMillis()) {
         synchronized(approvedTools) {
             approvedTools[nameEn.lowercase()] = now
+            actionKind(nameEn, arg)?.let {
+                approvedKinds[it] = now
+                declinedKinds.remove(it)
+            }
+            declinedTools.remove(nameEn.lowercase())
         }
     }
 
-    private fun approvedFresh(nameEn: String, now: Long): Boolean =
+    private fun approvedFresh(nameEn: String, arg: String,
+                              now: Long): Boolean =
         synchronized(approvedTools) {
             val at = approvedTools[nameEn.lowercase()] ?: 0L
-            at > 0 && now - at in 0..APPROVE_MS
+            if (at > 0 && now - at in 0..APPROVE_MS)
+                return@synchronized true
+            val kind = actionKind(nameEn, arg)
+            val kat = kind?.let { approvedKinds[it] } ?: 0L
+            kat > 0 && now - kat in 0..APPROVE_MS
         }
+
+    /** 用户取消/超时拒绝了确认：同类动作30分钟内不再弹、
+     *  也不执行（模型loop重试不再把人困在确认里，
+     *  2026-12-24真机取消后模型重试又弹循环）。
+     *  用户重新明确说删/发（noteUserIntent）即解除。 */
+    fun declineTool(nameEn: String, arg: String = "",
+                    now: Long = System.currentTimeMillis()) {
+        synchronized(approvedTools) {
+            declinedTools[nameEn.lowercase()] = now
+            actionKind(nameEn, arg)?.let {
+                declinedKinds[it] = now }
+        }
+    }
+
+    fun isDeclined(nameEn: String, arg: String,
+                   userText: String,
+                   now: Long = System.currentTimeMillis()):
+            Boolean {
+        if (!isSendOrDelete(nameEn, arg)) return false
+        // 本人重新明确指令优先于旧取消
+        if (userOwnsAction(nameEn, arg, userText, now))
+            return false
+        return synchronized(approvedTools) {
+            val at = declinedTools[nameEn.lowercase()] ?: 0L
+            if (at > 0 && now - at in 0..DECLINE_MS)
+                return@synchronized true
+            val kind = actionKind(nameEn, arg)
+            val kat = kind?.let { declinedKinds[it] } ?: 0L
+            kat > 0 && now - kat in 0..DECLINE_MS
+        }
+    }
 
     /**
      * 本人指令豁免：本轮原话明确要办同类动作，或承接句
@@ -397,7 +514,11 @@ object ExternalTaint {
     fun clear() {
         markedAt = 0L; sourceTool = ""
         deleteIntentAt = 0L; sendIntentAt = 0L
-        synchronized(approvedTools) { approvedTools.clear() }
+        synchronized(approvedTools) { approvedTools.clear();
+            approvedKinds.clear(); declinedTools.clear();
+            declinedKinds.clear() }
+        lastNoteText = ""; lastNoteAt = 0L
+        ToolFailureBreaker.clear()
     }
 
     /**
@@ -410,6 +531,61 @@ object ExternalTaint {
                      now: Long = System.currentTimeMillis()):
             Boolean =
         tainted && isSendOrDelete(nameEn, arg) &&
-            !approvedFresh(nameEn, now) &&
+            !approvedFresh(nameEn, arg, now) &&
+            !isDeclined(nameEn, arg, userText, now) &&
             !userOwnsAction(nameEn, arg, userText, now)
+}
+
+/**
+ * 同工具失败熔断（2026-12-24 评审核实并入）：同一工具
+ * 同一类调用（参数归一后相同，换说法算同一件）连续失败
+ * 2 次后，第 3 次不再真执行也不弹确认，直接明说停下
+ * 换方法——防 agent loop 换说法反复调同一工具绕圈
+ * （删文件没扫完失败→换说法重调→再失败…）。
+ * 成功清账；用户重新明确说删/发清对应类熔断；
+ * 不同参数办不同事不误拦（签名不同）。
+ */
+object ToolFailureBreaker {
+    const val MAX_CONSECUTIVE_FAILURES = 2
+    const val BREAKER_MS = 30 * 60_000L
+    private val failures = HashMap<String, Pair<Int, Long>>()
+
+    private fun key(nameEn: String, arg: String): String =
+        nameEn.lowercase() + "\u0002" + arg
+
+    /** 已熔断（连续失败>=2且未过期）：队列拒绝再执行。 */
+    fun tripped(nameEn: String, arg: String,
+                now: Long = System.currentTimeMillis()):
+            Boolean = synchronized(failures) {
+        val e = failures[key(nameEn, arg)] ?: return@synchronized false
+        e.first >= MAX_CONSECUTIVE_FAILURES &&
+            now - e.second in 0..BREAKER_MS
+    }
+
+    fun record(nameEn: String, arg: String, ok: Boolean,
+               now: Long = System.currentTimeMillis()) {
+        synchronized(failures) {
+            val k = key(nameEn, arg)
+            if (ok) failures.remove(k)
+            else {
+                val prev = failures[k]
+                val count = if (prev != null &&
+                    now - prev.second in 0..BREAKER_MS)
+                    prev.first + 1 else 1
+                failures[k] = count to now
+            }
+        }
+    }
+
+    fun clearKind(kind: String) {
+        synchronized(failures) {
+            failures.keys.removeAll { k ->
+                val name = k.substringBefore("\u0002")
+                val arg = k.substringAfter("\u0002", "")
+                ExternalTaint.actionKind(name, arg) == kind
+            }
+        }
+    }
+
+    fun clear() = synchronized(failures) { failures.clear() }
 }

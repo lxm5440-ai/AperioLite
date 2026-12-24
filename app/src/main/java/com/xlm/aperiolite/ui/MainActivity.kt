@@ -2289,6 +2289,26 @@ class MainActivity : ComponentActivity() {
                 .postDelayed({
                     if (!callActive || gen != callGen) return@postDelayed
                     val now = System.currentTimeMillis()
+                    // 通话自愈看门狗（真机：通话又断不能连续
+                    // 聊）：不忙、不在听、没在念、没等确认
+                    // 却没人开麦（续听回调丢失/代次作废），
+                    // 立刻重新开听，不停在断线状态等用户点
+                    if (!busy && !voiceListening &&
+                        !speaker.isSpeaking() &&
+                        pendingCallTool == null &&
+                        !pendingCallQueueActive) {
+                        callListen()
+                    }
+                    // 识别器卡死：听了25秒没任何字也没回调，
+                    // 销毁重听，不占麦假装在听直到5分钟挂断
+                    if (voiceListening && voiceForCall &&
+                        voicePartial.isBlank() &&
+                        now - callLastSoundAt > 25_000L &&
+                        !busy) {
+                        cancelListening()
+                        callLastSoundAt = now
+                        callListen()
+                    }
                     if (busy || speaker.isSpeaking()) {
                         // 忙着办/正在念不计时；已提醒过的把计时顶在
                         // 提醒点上，提醒念完后给满 30 秒，不念一半挂断
@@ -2839,6 +2859,8 @@ class MainActivity : ComponentActivity() {
         }
         fun callSend(heard: String) {
             if (!callActive) return
+            // 通话入口记本人意图，与主聊天同口径承接免弹
+            ExternalTaint.noteUserIntent(heard)
             // 通话里说的长期事实/指令也记，和打字同一套记忆；
             // 延后批量提取，只入队不堵通话回复
             if (autoMemoryOn) DeferredMemoryExtractor.enqueue(
@@ -2897,6 +2919,7 @@ class MainActivity : ComponentActivity() {
                         return
                     }
                     cancelWords.any { clean == it || clean.startsWith(it) } -> {
+                        ExternalTaint.declineTool(tool.nameEn, argText)
                         pendingCallTool = null
                         msgs = msgs + Msg("user", heard)
                         store.saveHistory(msgs)
@@ -2919,6 +2942,7 @@ class MainActivity : ComponentActivity() {
                         return
                     }
                     else -> {
+                        ExternalTaint.declineTool(tool.nameEn, argText)
                         pendingCallTool = null
                         msgs = msgs + Msg("assistant",
                             "刚才待确认的「${tool.name}」已取消，未执行" +
@@ -3873,6 +3897,9 @@ class MainActivity : ComponentActivity() {
                     else -> "看看这个文件"
                 }
             }
+            // 本人指令意图入口就记（直达/补充/追问都算）：
+            // 后面模型loop删/发承接免弹，不靠队列闸门才记
+            ExternalTaint.noteUserIntent(text)
             // 恢复备份中不发送并明说：输入/附件/重试入口都保留，
             // 恢复完再发。停止和取消确认是收尾动作，照常放行。
             if (store.isRestoring()) {
@@ -5851,6 +5878,9 @@ class MainActivity : ComponentActivity() {
         // 队列里只作废确认项、其余照办（与手动取消同一语义）
         fun cancelPending(timeout: Boolean = false) {
             val p = pending ?: return
+            // 取消/超时记入取消记忆：模型loop重试同类
+            // 删除/发送不再弹确认也不执行，防确认循环
+            ExternalTaint.declineTool(p.first.nameEn, p.second)
             disarmPendingTimeout()
             pending = null; pendingFromVoice = false
             if (voiceListening && !callActive) cancelListening()
@@ -6405,7 +6435,36 @@ class MainActivity : ComponentActivity() {
          * 不误设停止标记毒化下一件事。
          */
         fun stopCurrentTask() {
-            if (!busy) return
+            // 暂停等确认时 busy=false 旧版直接返回，点了
+            // 停止没真停、确认/队列还活着反复弹（真机）。
+            // 有待确认/队列/通话待确认也算在忙，真停：
+            // 作废待确认（记取消记忆防模型重试再弹）、
+            // 清队列回调，停止令牌推进代次杀loop/工具
+            val hasPending = pending != null ||
+                pendingQueueActive || pendingCallTool != null ||
+                pendingCallQueueActive
+            if (!busy && !hasPending && !callActive) return
+            if (pending != null) {
+                ExternalTaint.declineTool(
+                    pending!!.first.nameEn, pending!!.second)
+                disarmPendingTimeout()
+                pending = null; pendingFromVoice = false
+            }
+            if (pendingCallTool != null) {
+                ExternalTaint.declineTool(
+                    pendingCallTool!!.first.nameEn,
+                    pendingCallTool!!.second)
+                pendingCallTool = null
+            }
+            pendingQueueActive = false
+            pendingQueueRest = emptyList()
+            pendingQueueResults = emptyList()
+            pendingQueueOnDone = null
+            pendingQueueOnOutcome = null
+            pendingCallQueueActive = false
+            pendingCallQueueRest = emptyList()
+            pendingCallQueueResults = emptyList()
+            mergeSupplement = ""
             Stop.stop(); speaker.stop(); cancelStream(); toolGen++
             busy = false
             // 正在流的那条就地收尾并入历史，旧回调已被代次
@@ -7298,8 +7357,18 @@ class MainActivity : ComponentActivity() {
                     }
                     if (wakeSession && !busy && !voiceListening) {
                         WakeService.pauseStandby()
-                        notice = "接着说…（说「没事了」结束）"
+                        notice = "接着说…（5秒没说话自动结束）"
                         startVoice()
+                        // 回复结束5秒没下一条自动结束会话
+                        // （用户定死）：已开口有partial不打断
+                        kotlinx.coroutines.delay(
+                            WakeFollowUpLogic
+                                .FOLLOW_UP_SILENCE_MS)
+                        if (wakeSession && !busy &&
+                            voiceListening &&
+                            voicePartial.isBlank())
+                            endWakeSession(
+                                "5秒没说话，会话结束。再喊「小欧小欧」接着聊。")
                     }
                 }
             }

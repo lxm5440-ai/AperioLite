@@ -32,6 +32,9 @@ object CircleDropLogic {
 object WakeFollowUpLogic {
     /** 答完自动续听时，没说话最多再续听几轮就停。 */
     const val SILENT_ROUNDS = 2
+    /** 用户定死（2026-12-24）：AI语音回复结束（朗读念完）
+     *  后5秒没下一条，自动结束会话恢复待命，不无限续听。 */
+    const val FOLLOW_UP_SILENCE_MS = 5_000L
     /** 答完到自动续听的轮询间隔：还在朗读就等下一轮，
      *  念完最多再等这一截就开麦。120ms（旧 250ms 是念完
      *  后干等的大头）；开麦本身不再另加等麦延迟，上一轮

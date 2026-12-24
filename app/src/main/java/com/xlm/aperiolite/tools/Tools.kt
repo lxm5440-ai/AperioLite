@@ -260,6 +260,12 @@ fun gateDecisionWithReason(tool: Tool, arg: String,
     // 真外部注入照样弹），不在这里再拼第二套
     if (userText.isNotBlank())
         ExternalTaint.noteUserIntent(userText)
+    // 用户已取消过同类确认：模型loop重试不再弹也不执行，
+    // 明说已取消（直达本人指令不传tainted，不受影响；
+    // 本人重新明说删/发已在noteUserIntent解除取消记忆）
+    if (tainted && ExternalTaint.isDeclined(
+            t.nameEn, arg, userText))
+        return GateDecision.REFUSED to "declined"
     val gate = com.xlm.aperiolite.core.ModelFirstGate.gate(
         isPaymentFinalStep = paymentConfirmNeeded(t, arg),
         destroysSystem = t.risk == Risk.BLOCK,

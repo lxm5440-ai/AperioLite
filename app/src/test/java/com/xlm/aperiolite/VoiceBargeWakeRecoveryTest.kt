@@ -69,9 +69,9 @@ class VoiceBargeWakeRecoveryTest {
     }
 
     @Test fun normalVolumeBargeInTriggers() {
-        // 普通音量插话：rms 只比门限高一截也要触发
-        // （旧 1.15 倍把真插话挡在外面）
-        val d = BargeInDetector(echoCancelled = false)
+        // 通话有回声消除：普通音量插话 rms 只比门限
+        // 高一截也要触发；无消除严档另测防回声误停
+        val d = BargeInDetector(echoCancelled = true)
         repeat(7) {
             assertFalse(d.feed(1000 + it * 20L, 0.7, 340.0, 320.0))
         }

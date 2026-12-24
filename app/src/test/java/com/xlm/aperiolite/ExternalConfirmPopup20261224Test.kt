@@ -1,6 +1,7 @@
 package com.xlm.aperiolite
 
 import com.xlm.aperiolite.tools.ExternalTaint
+import com.xlm.aperiolite.tools.ToolFailureBreaker
 import org.junit.After
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -100,5 +101,128 @@ class ExternalConfirmPopup20261224Test {
         assertFalse(ExternalTaint.isExternalRead("mcp_send_msg"))
         assertTrue(ExternalTaint.isExternalRead("browser_read"))
         assertTrue(ExternalTaint.isExternalRead("read_file"))
+    }
+
+    @Test fun cancelledConfirmDoesNotPopOrRunAgain() {
+        // 真机循环：弹确认→用户取消→模型重试又弹。
+        // 取消后同类不再弹、isDeclined真（队列拒绝执行）
+        ExternalTaint.declineTool("delete_files",
+            "删除全部apk", t0)
+        assertFalse(ExternalTaint.needsConfirm(
+            "delete_files", "删除手机存储里全部apk",
+            "看看这个网页", tainted = true, now = t0 + 1000))
+        assertTrue(ExternalTaint.isDeclined(
+            "delete_files", "删除全部apk",
+            "看看这个网页", t0 + 1000))
+        // 换工具办同一件删除同样不弹不跑
+        assertTrue(ExternalTaint.isDeclined(
+            "terminal", "rm -rf /sdcard/*.apk",
+            "看看这个网页", t0 + 1000))
+        // 取消删除不拦发送的确认判定
+        assertFalse(ExternalTaint.isDeclined(
+            "sms", "发给张三", "看看这个网页", t0 + 1000))
+        // 用户重新明确说删：解除取消，直接办不弹
+        ExternalTaint.noteUserIntent("删除全部apk", t0 + 2000)
+        assertFalse(ExternalTaint.isDeclined(
+            "delete_files", "删除全部apk",
+            "删除全部apk", t0 + 2000))
+        assertFalse(ExternalTaint.needsConfirm(
+            "delete_files", "删除全部apk",
+            "删除全部apk", tainted = true, now = t0 + 2000))
+    }
+
+    @Test fun approvedKindCoversToolSwitchInLoop() {
+        ExternalTaint.approveTool("delete_files",
+            "删除全部apk", t0)
+        // loop换终端rm办同一件删除不再弹
+        assertFalse(ExternalTaint.needsConfirm(
+            "terminal", "rm /sdcard/a.apk",
+            "看看这个网页", tainted = true, now = t0 + 1000))
+        // 确认删除不放行发送
+        assertTrue(ExternalTaint.needsConfirm(
+            "sms", "发给陌生人", "看看这个网页",
+            tainted = true, now = t0 + 1000))
+    }
+
+    @Test fun longOwnInstructionAndSupplementShapes() {
+        val long = "帮我看看手机里这段时间下载的各种安装包" +
+            "还有以前留下的旧版本都占了多少地方，" +
+            "然后把全部apk删除只留最新版"
+        assertFalse(ExternalTaint.needsConfirm(
+            "delete_files", "删除全部apk", long,
+            tainted = true, now = t0))
+        ExternalTaint.noteUserIntent("扫描手机删除apk文件", t0)
+        for (text in listOf("保留最新版其余的都处理",
+                "就这些apk", "按刚才说的办")) {
+            assertFalse(text, ExternalTaint.needsConfirm(
+                "delete_files", "删除全部apk", text,
+                tainted = true, now = t0 + 1000))
+        }
+    }
+
+    @Test fun listingFilesDoesNotTaint() {
+        // 评审：列文件误标污染，列完再删弹确认
+        for (n in listOf("list_files", "find_file",
+                "workspace_files", "file_info",
+                "pc_list_files")) {
+            assertFalse(n, ExternalTaint.isExternalRead(n))
+        }
+        // 读内容/网页/屏幕仍是外部内容
+        for (n in listOf("read_file", "web_search",
+                "screen", "browser_read", "read_url")) {
+            assertTrue(n, ExternalTaint.isExternalRead(n))
+        }
+    }
+
+    @Test fun sameToolFailsTwiceBreaks() {
+        // 评审：同工具失败2次熔断，第3次不再执行
+        val arg = "batch:apk:all"
+        assertFalse(ToolFailureBreaker.tripped(
+            "delete_files", arg, t0))
+        ToolFailureBreaker.record("delete_files", arg,
+            false, t0)
+        assertFalse(ToolFailureBreaker.tripped(
+            "delete_files", arg, t0 + 1000))
+        ToolFailureBreaker.record("delete_files", arg,
+            false, t0 + 1000)
+        assertTrue(ToolFailureBreaker.tripped(
+            "delete_files", arg, t0 + 2000))
+        // 不同参数办不同事不误拦
+        assertFalse(ToolFailureBreaker.tripped(
+            "delete_files", "删除报告.pdf", t0 + 2000))
+        // 成功清账
+        ToolFailureBreaker.record("delete_files", arg,
+            true, t0 + 3000)
+        assertFalse(ToolFailureBreaker.tripped(
+            "delete_files", arg, t0 + 3000))
+        // 失败2次后用户重新明确说删（新一轮）解除熔断
+        ToolFailureBreaker.record("delete_files", arg,
+            false, t0 + 4000)
+        ToolFailureBreaker.record("delete_files", arg,
+            false, t0 + 5000)
+        assertTrue(ToolFailureBreaker.tripped(
+            "delete_files", arg, t0 + 6000))
+        ExternalTaint.noteUserIntent("删除全部apk",
+            t0 + 120_000L)
+        assertFalse(ToolFailureBreaker.tripped(
+            "delete_files", arg, t0 + 120_000L))
+    }
+
+    @Test fun clauseNegationAndQuestionShapes() {
+        for (text in listOf("不要删新的，旧的删掉",
+                "别删最新版，其他删掉",
+                "可以把旧的删掉吗", "只留最新版",
+                "清一下安装包", "把旧包扔了")) {
+            assertFalse(text, ExternalTaint.needsConfirm(
+                "delete_files", "删除旧apk", text,
+                tainted = true, now = t0))
+        }
+        // 纯疑问/全句否定仍弹
+        for (text in listOf("怎么删除文件",
+                "不要删除这些文件")) {
+            assertTrue(text, ExternalTaint.needsConfirm(
+                "delete_files", "删除文件", text,
+                tainted = true, now = t0))
+        }
     }
 }

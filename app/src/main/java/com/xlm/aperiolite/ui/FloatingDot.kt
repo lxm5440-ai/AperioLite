@@ -76,6 +76,7 @@ import com.xlm.aperiolite.tools.defaultTools
 import com.xlm.aperiolite.tools.gateDecision
 import com.xlm.aperiolite.tools.PAYMENT_CONFIRMED_MARKER
 import com.xlm.aperiolite.tools.GateDecision
+import com.xlm.aperiolite.tools.ExternalTaint
 import com.xlm.aperiolite.tools.toolFromModelCall
 import com.xlm.aperiolite.tools.ToolPipeline
 import com.xlm.aperiolite.tools.dormantDirectTool
@@ -861,6 +862,7 @@ class FloatingDotService : Service() {
         pendingWakeQueueResults = emptyList()
         if (sending) Stop.stop()
         sending = false
+        wakeConfirmRow?.visibility = View.GONE
         hideWakeKeyboard()
         when {
             listening -> stopListening()
@@ -888,6 +890,22 @@ class FloatingDotService : Service() {
         cancelWakeDestroyTtl()
         wakeGen++
         wakeSpeaker?.stop()
+        // 暂停真停（真机：已暂停还在反复）：不管当前
+        // 在听/生成/工具队列/等确认哪一态，一律作废
+        // 待确认（记取消记忆）、清队列、取消模型请求、
+        // 推进停止代次杀loop，不只 sending 分支才停
+        pendingWakeTool?.let {
+            ExternalTaint.declineTool(it.first.nameEn,
+                it.second) }
+        pendingWakeTool = null
+        pendingWakeQueueActive = false
+        pendingWakeQueueRest = emptyList()
+        pendingWakeQueueResults = emptyList()
+        pendingWakeReturnToModel = false
+        wakeCall?.cancel(); wakeCall = null
+        if (sending) Stop.stop()
+        sending = false
+        wakeConfirmRow?.visibility = View.GONE
         val wasContinuous = wakeContinuous
         wakeVoiceSession = false
         wakeContinuous = false
@@ -1575,7 +1593,16 @@ class FloatingDotService : Service() {
         wakeMode = false
         val gen = ++wakeGen
         wakeCall?.cancel(); wakeCall = null
+        // 新一句丢弃旧待确认=取消：记取消记忆防模型
+        // 重试再弹，并清旧队列状态防误走旧续跑
+        pendingWakeTool?.let {
+            ExternalTaint.declineTool(it.first.nameEn, it.second) }
         pendingWakeTool = null
+        pendingWakeQueueActive = false
+        pendingWakeQueueRest = emptyList()
+        pendingWakeQueueResults = emptyList()
+        // 底部窗入口记本人意图，与主聊天同口径
+        ExternalTaint.noteUserIntent(clean)
         if (clean.isEmpty()) {
             wakeUserBubble?.text = "（没听清）"
             wakeAnswer?.text = "没听清，接着说一次就行，不用再喊唤醒词。"
@@ -1908,6 +1935,9 @@ class FloatingDotService : Service() {
      *  timeout=true 是 120 秒无人确认自动拒绝，明说超时未执行。 */
     internal fun cancelWakePending(pending: Triple<Tool, String, String>,
                                   timeout: Boolean = false) {
+        // 取消/超时记取消记忆，模型重试同类不再弹确认循环
+        ExternalTaint.declineTool(pending.first.nameEn,
+            pending.second)
         acquireBarge()
         startWakeForeground()
         if (pendingWakeQueueActive) {
@@ -2589,6 +2619,17 @@ class FloatingDotService : Service() {
             }
             startListening(wake = true, retry = 2, followUp = true,
                 micSettleMs = 0L)
+            // 回复结束5秒没下一条自动结束会话（用户定死）：
+            // 朗读念完开麦起计时，5秒内没听到任何字就结束
+            // 恢复待命；已开口（有partial）不打断，等说完
+            handler.postDelayed({
+                if (!destroyed && gen == wakeGen &&
+                    wakeContinuous && wakeVoiceSession &&
+                    !sending && pendingWakeTool == null &&
+                    lastListenPartial.isBlank())
+                    endWakeContinuous(
+                        "5秒没说话，会话结束。再喊「小欧小欧」接着聊。")
+            }, WakeFollowUpLogic.FOLLOW_UP_SILENCE_MS)
         }, WakeFollowUpLogic.RESTART_DELAY_MS)
     }
 
@@ -2604,6 +2645,7 @@ class FloatingDotService : Service() {
         wakeCall?.cancel(); wakeCall = null
         if (sending) Stop.stop()
         sending = false
+        wakeConfirmRow?.visibility = View.GONE
         disarmWakePendingTimeout()
         pendingWakeTool = null; wakeConfirmListening = false
         wakeConfirmRow?.visibility = View.GONE
