@@ -183,12 +183,12 @@ class DeleteBatchScan20261224Test {
                 "本轮到此为止，不要重复调用")))
         // 尾巴服从不要重复调用，不再催继续调用
         assertTrue("不要换个说法重调同一范围" in obs)
-        assertFalse("还需要工具就继续调用" in obs)
+        assertFalse("还需要工具才继续调用" in obs)
         assertFalse("不要因为失败一次就停" in obs)
         // 普通失败尾巴不变，仍鼓励换方法
         val obs2 = toolLoopObservation(listOf(Triple(
             "联网搜索", false, "网络没通")))
-        assertTrue("还需要工具就继续调用" in obs2)
+        assertTrue("还需要工具才继续调用" in obs2)
     }
 
     @Test
