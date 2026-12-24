@@ -295,18 +295,22 @@ class ExhaustiveRouteTest {
                 "不要紧，打开微信", "别忘了打开微信"))
             assertFalse(q, DirectRouter.isNegated(q))
         assertTrue(DirectRouter.isNegated("别识别错了"))
-        // 疑问形状：怎么/为什么/要不要/吗 不误触发动作
+        // 真疑问形状：怎么/为什么/要不要不误触发动作
         for (q in listOf("怎么打开微信", "微信怎么打开",
                 "如何打开微信", "为什么打开微信",
-                "要不要打开微信", "打开微信吗",
-                "能不能打开微信", "这样行不行"))
+                "要不要打开微信", "这样行不行"))
             assertTrue(q, DirectRouter.isQuestionForm(q))
-        // 请求式/正文内容不算疑问
+        // 请求式祈使不算疑问（模型为主新口径，与
+        // InstructionUnderstandingTest 同步）：能不能/吗
+        // 是请模型办，闸门放行；但窄直达不抢答（见下）
         for (q in listOf("能不能帮我打开微信",
+                "能不能打开微信", "打开微信吗",
                 "打开微信行不行", "把手电筒打开行不行",
                 "打开微信可以吗",
                 "生成视频少女怎么回眸", "打开微信"))
             assertFalse(q, DirectRouter.isQuestionForm(q))
+        assertNull(DirectRouter.route("能不能打开微信", tools))
+        assertNull(DirectRouter.route("打开微信吗", tools))
         // 直达层：否定/疑问动作不走，只读查询照常
         assertNull(DirectRouter.route("不要打开微信", tools))
         assertNull(DirectRouter.route("别打开微信", tools))

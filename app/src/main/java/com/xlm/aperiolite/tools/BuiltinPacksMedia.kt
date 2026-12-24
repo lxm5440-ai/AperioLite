@@ -341,10 +341,15 @@ internal fun parseWriteFileArgs(raw: String): WriteFileArgs {
         return WriteFileArgs(labelName,
             labelContent?.ifEmpty { null })
     }
-    // 带扩展名的文件名：优先名字里有字母/汉字的，
-    // 防把内容里的版本号「1.2」误认成文件名
+    // 带扩展名的文件名：优先扩展名和名字里都有字母/汉字的，
+    // 防把内容里的版本号「版本1.2」误认成文件名（纯数字
+    // 扩展名多半是版本号，真扩展名带字母）；没有这种候选
+    // 再退回名字有字母的、最后第一个，不丢旧形状
     val candidates = cachedRegexBuiltinPlugins47.findAll(s).toList()
     val nameMatch = candidates.firstOrNull { m ->
+        m.value.substringBeforeLast('.').any { it.isLetter() } &&
+            m.value.substringAfterLast('.').any { it.isLetter() }
+    } ?: candidates.firstOrNull { m ->
         m.value.substringBeforeLast('.').any { it.isLetter() }
     } ?: candidates.firstOrNull()
     if (nameMatch != null) {

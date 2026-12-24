@@ -96,6 +96,8 @@ import android.webkit.WebViewClient
 import androidx.browser.customtabs.CustomTabsIntent
 import com.xlm.aperiolite.core.*
 import com.xlm.aperiolite.data.*
+import com.xlm.aperiolite.data.loadTaskLog
+import com.xlm.aperiolite.data.saveTaskLog
 import com.xlm.aperiolite.tools.*
 import com.xlm.aperiolite.backup.GithubBackup
 import com.xlm.aperiolite.backup.LocalBackup

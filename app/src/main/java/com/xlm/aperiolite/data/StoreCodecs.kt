@@ -216,3 +216,54 @@ internal fun accountIdValid(type: String, id: String): Boolean {
 
 internal fun sameAccountId(type: String, a: String, b: String): Boolean =
     a.equals(b, ignoreCase = true)
+
+// 读对话页文件（2026-12-24 修复批从 Store.kt 拆出，
+// 巨型文件棘轮 3760）：扩展函数，目录/页文件路径走
+// internal，表达式与文案原文未动。
+/**
+ * 从 per-page 文件读全部页，返回（页列表，名册里的当前页 id）；
+ * 完全没有文件返回 null（走旧整串迁移）。名册坏了改名留底，
+ * 改扫目录里的页文件恢复；名册在但页文件缺失/损坏只丢那页。
+ * 调用方持 chatFileLock。
+ */
+internal fun Store.readChatPagesFromFiles(): Pair<List<ChatPage>, Long>? {
+    val dir = chatPagesDir()
+    if (!dir.isDirectory) return null
+    val index = chatIndexFile()
+    if (index.isFile) {
+        val parsed = try {
+            val o = JSONObject(index.readText(Charsets.UTF_8))
+            val idsArr = o.optJSONArray("ids") ?: JSONArray()
+            val ids = mutableListOf<Long>()
+            for (i in 0 until idsArr.length()) {
+                val id = idsArr.optLong(i)
+                if (id != 0L && id !in ids) ids += id
+            }
+            ids to o.optLong("current", 0L)
+        } catch (apErr: Exception) { AppLog.swallowed("Store", apErr); null }
+        if (parsed != null) {
+            val pages = parsed.first.mapNotNull { id ->
+                readChatPageFile(chatPageFile(id), id)
+            }.sortedByDescending { it.updatedAt }
+                .take(MAX_CHAT_PAGES)
+            return pages to parsed.second
+        }
+        runCatching {
+            val bad = File(dir, "index.json.bad")
+            if (bad.exists()) bad.delete()
+            AtomicFileStore.renameNoOverwrite(index, bad)
+        }.onFailure { AppLog.swallowed("Store", it) }
+    }
+    // 没名册（或名册坏了）：扫页文件恢复，不整份陪葬
+    val files = dir.listFiles { f ->
+        f.name.matches(cachedRegexData3)
+    } ?: return null
+    if (files.isEmpty()) return null
+    val pages = files.mapNotNull { f ->
+        val id = f.name.removePrefix("page_")
+            .removeSuffix(".json").toLongOrNull() ?: 0L
+        readChatPageFile(f, id)
+    }.distinctBy { it.id }
+        .sortedByDescending { it.updatedAt }.take(MAX_CHAT_PAGES)
+    return if (pages.isEmpty()) null else pages to 0L
+}

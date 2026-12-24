@@ -285,7 +285,11 @@ fun JSONObject?.cleanToolString(key: String): String {
     if (this == null || isNull(key)) return ""
     return when (val v = opt(key)) {
         is String -> if (v.trim() in listOf("null","{}","[]")) "" else v
-        is JSONObject, is JSONArray -> v.toString()
+        // 空对象/空数组与字符串 "{}"/"[]" 同口径当空：
+        // 否则 args="[]" 包出的 steps=[] 会被当真结构化字段
+        // 拼进指令尾巴（steps：[]），空参退不回原话
+        is JSONObject -> if (v.length() == 0) "" else v.toString()
+        is JSONArray -> if (v.length() == 0) "" else v.toString()
         // 模型偶尔把本该是字符串的参数给成数字/布尔（如 text:123），
         // 转成文字继续办，不丢掉后退回整段坏 JSON
         is Number, is Boolean -> v.toString()
@@ -870,18 +874,17 @@ internal fun parseModelCall(index: ToolIndex, rawNameEn: String,
     val a = aNorm
     fun clean(s: String, max: Int) =
         s.replace(TOOL_ARG_NEWLINE_RE, " ").trim().take(max)
-    // 参数对象里只有空的 text 类字段（{"text":""}/{"text":null}）
-    // 本质是空参：不把整段 JSON 当指令文本塞给工具，退回
-    // 原话兜底；带真结构化字段的插件参数原文直通不受影响
+    // 参数对象里所有字段都空（{"text":""}/{"text":null}/
+    // args="[]" 包出的 {"steps":[],"text":"[]"}）本质是
+    // 空参：不把整段 JSON 当指令文本塞给工具，退回原话
+    // 兜底；带真结构化字段的插件参数原文直通不受影响
+    // （真值 cleanToolString 不为空，不会被误判空参）。
     // 只看模型原参判空参：代码注入的默认值/补的路径
     // 不算模型给了指令，免得 {} 被默认值撑成一段 JSON
     // 当指令文本、原话兜底反而走不了
     val onlyBlankTextKeys = aRaw.length() > 0 &&
         aRaw.keys().asSequence().all { key ->
-            (key in MODEL_ARG_TEXT_KEYS ||
-                com.xlm.aperiolite.core.ArgGapFill
-                    .isFakeConfirmKey(key, strictConfirm)) &&
-                aRaw.cleanToolString(key).isBlank()
+            aRaw.cleanToolString(key).isBlank()
         }
     // 原文兜底用补齐归一后的版本（路径/枚举已归一），
     // 不让伪造确认标记从兜底路漏回

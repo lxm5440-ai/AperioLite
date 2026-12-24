@@ -123,8 +123,8 @@ class Store(ctx: Context) {
         @Volatile var saveErrorState: String = ""
         // 任务日志文件互斥 + 上次保存快照（增量追加靠它算新条目；
         // Store 到处新建，状态必须放 companion 跨实例共享）
-        private val taskLogLock = Any()
-        @Volatile private var lastTaskLogSnapshot: List<String>? = null
+        internal val taskLogLock = Any()
+        @Volatile internal var lastTaskLogSnapshot: List<String>? = null
         const val TASK_LOG_MAX_BYTES = 256L * 1024
         val ACCOUNT_TYPES = listOf("github")
         val CLOUD_AUTO_CHOICES = listOf(0, 1, 7, 30)
@@ -163,8 +163,8 @@ class Store(ctx: Context) {
         fun editSync(ctx: Context, block: (SharedPreferences.Editor) -> Unit): Boolean =
             StoreLitePrefs.editSync(liteSp(ctx), block)
     }
-    private val appCtx = ctx.applicationContext
-    private val sp = ctx.getSharedPreferences("lite", Context.MODE_PRIVATE)
+    internal val appCtx = ctx.applicationContext
+    internal val sp = ctx.getSharedPreferences("lite", Context.MODE_PRIVATE)
 
     init {
         ensureSchemaMigration()
@@ -210,7 +210,7 @@ class Store(ctx: Context) {
      * 失败删临时文件、旧文件原样保留并记失败原因，不写一半毁旧数据。
      * 实现收在 core/AtomicFileStore，全项目共用一份。
      */
-    private fun atomicWriteFile(dest: File, bytes: ByteArray): Boolean =
+    internal fun atomicWriteFile(dest: File, bytes: ByteArray): Boolean =
         AtomicFileStore.writeBytes(dest, bytes, AtomicFileStore.Options(
             fsync = true, syncDir = true,
             onFailure = { e -> noteSaveFailure(dest, bytes.size, e) }))
@@ -230,7 +230,7 @@ class Store(ctx: Context) {
         }.onFailure { AppLog.swallowed("Store", it) }
     }
 
-    private fun str(key: String, def: String): String =
+    internal fun str(key: String, def: String): String =
         runCatching { sp.getString(key, def) }.getOrNull() ?: def
 
     private fun bool(key: String, def: Boolean): Boolean =
@@ -1942,61 +1942,15 @@ class Store(ctx: Context) {
         get() = long("chat_current", 0L)
         set(v) { sp.edit().putLong("chat_current", v).apply() }
 
-    private fun chatPagesDir(): File =
+    internal fun chatPagesDir(): File =
         File(appCtx.filesDir, "chat_pages")
-    private fun chatPageFile(id: Long): File =
+    internal fun chatPageFile(id: Long): File =
         File(chatPagesDir(), "page_" + id + ".json")
-    private fun chatIndexFile(): File =
+    internal fun chatIndexFile(): File =
         File(chatPagesDir(), "index.json")
 
 
-    /**
-     * 从 per-page 文件读全部页，返回（页列表，名册里的当前页 id）；
-     * 完全没有文件返回 null（走旧整串迁移）。名册坏了改名留底，
-     * 改扫目录里的页文件恢复；名册在但页文件缺失/损坏只丢那页。
-     * 调用方持 chatFileLock。
-     */
-    private fun readChatPagesFromFiles(): Pair<List<ChatPage>, Long>? {
-        val dir = chatPagesDir()
-        if (!dir.isDirectory) return null
-        val index = chatIndexFile()
-        if (index.isFile) {
-            val parsed = try {
-                val o = JSONObject(index.readText(Charsets.UTF_8))
-                val idsArr = o.optJSONArray("ids") ?: JSONArray()
-                val ids = mutableListOf<Long>()
-                for (i in 0 until idsArr.length()) {
-                    val id = idsArr.optLong(i)
-                    if (id != 0L && id !in ids) ids += id
-                }
-                ids to o.optLong("current", 0L)
-            } catch (apErr: Exception) { AppLog.swallowed("Store", apErr); null }
-            if (parsed != null) {
-                val pages = parsed.first.mapNotNull { id ->
-                    readChatPageFile(chatPageFile(id), id)
-                }.sortedByDescending { it.updatedAt }
-                    .take(MAX_CHAT_PAGES)
-                return pages to parsed.second
-            }
-            runCatching {
-                val bad = File(dir, "index.json.bad")
-                if (bad.exists()) bad.delete()
-                AtomicFileStore.renameNoOverwrite(index, bad)
-            }.onFailure { AppLog.swallowed("Store", it) }
-        }
-        // 没名册（或名册坏了）：扫页文件恢复，不整份陪葬
-        val files = dir.listFiles { f ->
-            f.name.matches(cachedRegexData3)
-        } ?: return null
-        if (files.isEmpty()) return null
-        val pages = files.mapNotNull { f ->
-            val id = f.name.removePrefix("page_")
-                .removeSuffix(".json").toLongOrNull() ?: 0L
-            readChatPageFile(f, id)
-        }.distinctBy { it.id }
-            .sortedByDescending { it.updatedAt }.take(MAX_CHAT_PAGES)
-        return if (pages.isEmpty()) null else pages to 0L
-    }
+    // 读对话页文件已拆到同包 StoreCodecs.kt（棘轮 3760）。
 
     /**
      * 把变动页 + 名册写盘（同步，调用方持 chatFileLock）：
@@ -2454,121 +2408,8 @@ class Store(ctx: Context) {
     }
 
 
-    /**
-     * 任务日志存 filesDir/task_log.jsonl（一行一条 {"t":...}），
-     * 不再塞 SharedPreferences 整串。内存里仍只留最近 100 条
-     * （TaskLog 上限），文件靠增量追加攒历史，超过 256KB 轮转到
-     * task_log.1.jsonl（只留一份旧的），总占用封顶约 512KB。
-     * API 不变：save 传全量快照、load 返回最近 100 条。
-     * [replace]=true 整份换掉（备份导入用），不走增量。
-     */
-    fun saveTaskLog(list: List<String>, replace: Boolean = false): Boolean {
-        return try {
-            val clean = list.filter { it.isNotBlank() }
-                .map { LogRedact.redact(it).take(500) }.takeLast(100)
-            synchronized(taskLogLock) {
-                val cur = taskLogFile()
-                val old = taskLogRotatedFile()
-                if (clean.isEmpty()) {
-                    // 清空连轮转旧文件和旧版 sp 一起清，不许复活；
-                    // 删不掉就如实报失败、快照不推进，免得下次
-                    // 增量计算以为已清、旧日志又冒出来对不上
-                    runCatching { cur.delete() }.onFailure { AppLog.swallowed("Store", it) }
-                    runCatching { old.delete() }.onFailure { AppLog.swallowed("Store", it) }
-                    if (cur.exists() || old.exists()) return false
-                    sp.edit().remove("task_log").apply()
-                    lastTaskLogSnapshot = emptyList()
-                    return true
-                }
-                val last = lastTaskLogSnapshot
-                if (replace || last == null) {
-                    if (replace) runCatching { old.delete() }.onFailure { AppLog.swallowed("Store", it) }
-                    val ok = atomicWriteFile(cur, taskLogLines(clean)
-                        .toByteArray(Charsets.UTF_8))
-                    if (ok) lastTaskLogSnapshot = clean
-                    return ok
-                }
-                // 增量：快照 = (上次快照 + 新条目) 截尾 100，
-                // 上次后缀与本次前缀的最大重叠之后就是新条目
-                var overlap = minOf(last.size, clean.size)
-                while (overlap > 0 &&
-                    last.takeLast(overlap) != clean.take(overlap))
-                    overlap--
-                val fresh = clean.drop(overlap)
-                if (fresh.isEmpty()) {
-                    lastTaskLogSnapshot = clean
-                    return true
-                }
-                if (cur.length() > TASK_LOG_MAX_BYTES)
-                    rotateTaskLogLocked()
-                FileOutputStream(cur, true).use { out ->
-                    out.write(taskLogLines(fresh)
-                        .toByteArray(Charsets.UTF_8))
-                    out.flush()
-                    runCatching { out.fd.sync() }.onFailure { AppLog.swallowed("Store", it) }
-                }
-                // 快照在追加写成功之后才推进：以前先推进再写，
-                // 写失败这批条目被当已存，下次增量算不出它们，
-                // 永久丢且无声
-                lastTaskLogSnapshot = clean
-                if (cur.length() > TASK_LOG_MAX_BYTES)
-                    rotateTaskLogLocked()
-            }
-            true
-        } catch (apErr: Exception) { AppLog.swallowed("Store", apErr); false }
-    }
-
-    fun loadTaskLog(): List<String> = try {
-        synchronized(taskLogLock) {
-            val out = mutableListOf<String>()
-            listOf(taskLogRotatedFile(), taskLogFile()).forEach { f ->
-                if (f.isFile) {
-                    f.readLines(Charsets.UTF_8).forEach { line ->
-                        val t = runCatching {
-                            JSONObject(line).opt("t") as? String
-                        }.getOrNull() ?: line.trim()
-                            .takeIf { it.isNotEmpty() && !it.startsWith("{") }
-                        if (!t.isNullOrBlank()) out += LogRedact.redact(t).take(500)
-                    }
-                }
-            }
-            if (out.isEmpty()) {
-                // 旧版 SharedPreferences 整串迁移到 jsonl，一次性
-                val legacy = str("task_log", "[]")
-                val a = runCatching { JSONArray(legacy) }
-                    .getOrDefault(JSONArray())
-                for (i in 0 until a.length()) {
-                    (a.opt(i) as? String)?.takeIf { it.isNotBlank() }
-                        ?.let { out += LogRedact.redact(it).take(500) }
-                }
-                if (out.isNotEmpty()) {
-                    atomicWriteFile(taskLogFile(),
-                        taskLogLines(out.takeLast(100))
-                            .toByteArray(Charsets.UTF_8))
-                    sp.edit().remove("task_log").apply()
-                }
-            } else if (sp.contains("task_log")) {
-                // 文件已是权威，旧 sp 残留清掉防清空后复活
-                sp.edit().remove("task_log").apply()
-            }
-            val result = out.takeLast(100)
-            lastTaskLogSnapshot = result
-            result
-        }
-    } catch (apErr: Exception) { AppLog.swallowed("Store", apErr); emptyList() }
-
-    private fun taskLogFile() = File(appCtx.filesDir, "task_log.jsonl")
-    private fun taskLogRotatedFile() =
-        File(appCtx.filesDir, "task_log.1.jsonl")
-
-
-    /** 轮转：当前文件改名 .1（旧 .1 丢弃），新日志从空文件续写。 */
-    private fun rotateTaskLogLocked() {
-        val cur = taskLogFile()
-        val old = taskLogRotatedFile()
-        runCatching { old.delete() }.onFailure { AppLog.swallowed("Store", it) }
-        AtomicFileStore.renameNoOverwrite(cur, old)
-    }
+    // 任务日志存取已拆到同包 StoreTaskLog.kt
+    // （巨型文件棘轮 3760，表达式与文案原文未动）。
 
     // ---- 自动记忆：对话提取、本机存、相关时喂回、用户可看可删 ----
     /** 自动记忆开关：默认开；关了不再提取也不喂回，已记的保留可删。 */

@@ -46,15 +46,16 @@ object ToolPipeline {
         }.onFailure { AppLog.swallowed("ToolPipeline", it) }
     }
 
-    /** 单件执行：原样转发 runToolSafely，token 必须任务开始时领。 */
+    /** 单件执行：与 runToolSafely 同一内核（它本身就是
+     *  强类型版转旧文本），token 必须任务开始时领。
+     *  走强类型定性记录状态：被闸门拒绝/已停止=没真
+     *  执行，不记成上次动作失败误导模型（与
+     *  runSingleTyped 同一口径，旧版一律记录是漏网）。 */
     fun runSingle(ctx: Context, tool: Tool, arg: String,
-                  token: Long): ToolResult {
-        val result = runSingle(tool, arg, token) { t, a, tk ->
-            runToolSafely(t, ctx, a, tk)
-        }
-        recordState(tool, arg, result.ok)
-        return result
-    }
+                  token: Long): ToolResult =
+        runSingleTyped(ctx, tool,
+            ToolCallRequest(tool.safe().nameEn,
+                ToolArgs.EMPTY, arg, token), token).toLegacy()
 
     /** 可测转发芯：参数不加工、结果不加工、异常不吞（与旧直连一致）。 */
     internal fun runSingle(

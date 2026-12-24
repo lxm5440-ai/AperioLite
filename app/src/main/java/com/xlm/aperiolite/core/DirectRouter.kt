@@ -233,6 +233,9 @@ object DirectRouter {
         "开一下手电筒" to "flashlight", "关一下手电筒" to "flashlight",
         "打开闪光灯" to "flashlight", "关闭闪光灯" to "flashlight",
         "开闪光灯" to "flashlight", "关闪光灯" to "flashlight",
+        "把闪光灯打开" to "flashlight",
+        "把闪光灯关掉" to "flashlight",
+        "把闪光灯关闭" to "flashlight",
         // 截断句补全（2026-12-23 真机「打开手电」少个筒）：
         // 手电/闪光/无线都是系统开关截断，句首优先于开应用，
         // 不找同名应用、不落模型空参。长词在前防短词先命中。
@@ -244,6 +247,12 @@ object DirectRouter {
         "打开闪光" to "flashlight", "关闭闪光" to "flashlight",
         "开闪光" to "flashlight", "关闪光" to "flashlight",
         "把闪光打开" to "flashlight", "把闪光关掉" to "flashlight",
+        "把闪光关闭" to "flashlight", "闪光打开" to "flashlight",
+        "闪光关掉" to "flashlight", "闪光关闭" to "flashlight",
+        "打开一下手电" to "flashlight", "开一下手电" to "flashlight",
+        "关一下手电" to "flashlight",
+        "打开灯" to "flashlight", "关掉灯" to "flashlight",
+        "把灯打开" to "flashlight", "把灯关掉" to "flashlight",
         "开灯" to "flashlight", "关灯" to "flashlight",
         // 长词在前：WiFi/蓝牙设置须排在打开WiFi/打开蓝牙
         // 之前，否则短词先命中 break，设置条目成死分支
@@ -255,32 +264,55 @@ object DirectRouter {
         "打开wifi" to "wifi_switch", "关闭wifi" to "wifi_switch",
         "打开Wi-Fi" to "wifi_switch", "关闭Wi-Fi" to "wifi_switch",
         "开WiFi" to "wifi_switch", "关WiFi" to "wifi_switch",
+        "打开一下WiFi" to "wifi_switch",
+        "关闭一下WiFi" to "wifi_switch",
         "把WiFi打开" to "wifi_switch", "把WiFi关掉" to "wifi_switch",
+        "把WiFi关闭" to "wifi_switch",
+        "把wifi打开" to "wifi_switch", "把wifi关掉" to "wifi_switch",
+        "把wifi关闭" to "wifi_switch",
         "打开无线网" to "wifi_switch", "关闭无线网" to "wifi_switch",
         "打开无线" to "wifi_switch", "关闭无线" to "wifi_switch",
+        "打开一下无线" to "wifi_switch",
+        "关闭一下无线" to "wifi_switch",
         "开无线" to "wifi_switch", "关无线" to "wifi_switch",
         "把无线打开" to "wifi_switch", "把无线关掉" to "wifi_switch",
+        "把无线关闭" to "wifi_switch",
         "音量调到" to "volume", "音量调大" to "volume",
         "音量调小" to "volume", "音量调高" to "volume",
         "音量调低" to "volume", "声音调大" to "volume",
         "声音调小" to "volume", "声音调高" to "volume",
         "声音调低" to "volume",
         "音量大一点" to "volume",
-        "音量小一点" to "volume", "取消静音" to "volume",
+        "音量小一点" to "volume", "声音大一点" to "volume",
+        "声音小一点" to "volume", "音量最大" to "volume",
+        "音量最小" to "volume", "声音最大" to "volume",
+        "声音最小" to "volume", "取消静音" to "volume",
         "静音" to "volume",
         "亮度调到" to "screen_brightness",
         "屏幕亮度" to "screen_brightness",
         "打开勿扰" to "dnd_bluetooth", "关闭勿扰" to "dnd_bluetooth",
+        "开勿扰" to "dnd_bluetooth", "关勿扰" to "dnd_bluetooth",
+        "打开一下勿扰" to "dnd_bluetooth",
+        "关闭一下勿扰" to "dnd_bluetooth",
         "把勿扰打开" to "dnd_bluetooth", "把勿扰关掉" to "dnd_bluetooth",
+        "把勿扰关闭" to "dnd_bluetooth",
+        "把勿扰模式打开" to "dnd_bluetooth",
+        "把勿扰模式关掉" to "dnd_bluetooth",
+        "把勿扰模式关闭" to "dnd_bluetooth",
         "打开蓝牙" to "dnd_bluetooth", "关闭蓝牙" to "dnd_bluetooth",
+        "打开一下蓝牙" to "dnd_bluetooth",
+        "关闭一下蓝牙" to "dnd_bluetooth",
         "开蓝牙" to "dnd_bluetooth", "关蓝牙" to "dnd_bluetooth",
         "把蓝牙打开" to "dnd_bluetooth", "把蓝牙关掉" to "dnd_bluetooth",
+        "把蓝牙关闭" to "dnd_bluetooth",
         "亮度调大" to "screen_brightness",
         "亮度调小" to "screen_brightness",
         "亮度调高" to "screen_brightness",
         "亮度调低" to "screen_brightness",
         "亮度亮一点" to "screen_brightness",
         "亮度暗一点" to "screen_brightness",
+        "亮度大一点" to "screen_brightness",
+        "亮度小一点" to "screen_brightness",
         "把亮度调到" to "screen_brightness",
         "把亮度调大" to "screen_brightness",
         "把亮度调小" to "screen_brightness",
@@ -293,6 +325,8 @@ object DirectRouter {
         "把音量调到" to "volume", "把音量调大" to "volume",
         "把音量调小" to "volume", "把音量调高" to "volume",
         "把音量调低" to "volume",
+        "把声音调大" to "volume", "把声音调小" to "volume",
+        "把声音调高" to "volume", "把声音调低" to "volume",
         // 虚拟屏语境开应用（2026-12-23 真机「打开虚拟屏
         // 微信」被当应用名找）：句首先给开应用，应用名解析
         // 剥虚拟屏前缀；光说打开虚拟屏/跑代码时开应用
@@ -302,13 +336,16 @@ object DirectRouter {
         "虚拟屏打开" to "open_app",
         "用虚拟屏打开" to "open_app",
         "暂停音乐" to "media_control", "继续播放" to "media_control",
-        "播放音乐" to "media_control", "下一首" to "media_control",
+        "播放音乐" to "media_control", "暂停播放" to "media_control",
+        "下一首" to "media_control",
         "上一首" to "media_control",
         "截屏保存" to "screenshot_save", "截图保存" to "screenshot_save",
+        "保存截屏" to "screenshot_save", "截一下屏" to "screenshot_save",
         "截个屏" to "screenshot_save", "截个图" to "screenshot_save",
         "截屏" to "screenshot_save",
         "截图" to "screenshot_save",
-        "打开相机" to "open_camera", "拍照" to "open_camera",
+        "打开相机" to "open_camera", "打开照相机" to "open_camera",
+        "拍照" to "open_camera",
         "打开相册" to "open_gallery", "看相册" to "open_gallery",
         "打开日历" to "open_calendar", "看日历" to "open_calendar",
         "打开下载目录" to "open_downloads",
@@ -820,6 +857,24 @@ object DirectRouter {
                 SECOND_CLAUSE_HEADS.any { p.startsWith(it) } }) return true
         if (Regex("还有(打开|关闭|关掉|查|搜索|删除|发送|播放|截图|" +
                 "拍照|清理|填入|上滑|下滑)").containsMatchIn(s)) return true
+        // 整句就是一条句首明确命令（可带一下/吧尾巴）不是
+        // 多步：「把手电筒关掉/手电筒打开/把WiFi关掉」的
+        // 关掉/打开是本件动词在句尾，第二动作扫描 drop(2)
+        // 会把它们误判成第二件，整类开关句首成死条目。
+        // 带然后/分号/第二分句的已在上面先判多步，不受影响。
+        var core = s.trimEnd('。', '！', '!', ' ')
+        var coreChanged = true
+        while (coreChanged) {
+            coreChanged = false
+            for (suf in listOf("一下吧", "一下", "吧", "呢", "啊"))
+                if (core.length > suf.length &&
+                    core.endsWith(suf)) {
+                    core = core.removeSuffix(suf)
+                    coreChanged = true
+                }
+        }
+        if (HEAD_TOOLS.any { it.first == core &&
+                it.second in candidates }) return false
         // 「把微信打开」单件豁免；虚拟屏前缀里的打开是本件动词先剥
         if (cachedRegexDirectRouter5.matches(s)) return false
         var m = s
@@ -984,9 +1039,12 @@ object DirectRouter {
             negatedClauses(t).isNotEmpty()) return null
         // 「取消删除…/先不删…」是叫停不是下令：整句不直达，
         // 落回模型理解（取消提醒这类真动作也由模型走工具，
-        // 不会被直达反向执行成删除/播放）。
+        // 不会被直达反向执行成删除/播放）。「取消静音」是
+        // 句首明确命令本身，不在此列，否则 HEAD 条目成死条目。
         val headT = stripPoliteHead(t)
-        if (headT.startsWith("取消") || headT.startsWith("先不") ||
+        if ((headT.startsWith("取消") &&
+                !headT.startsWith("取消静音")) ||
+            headT.startsWith("先不") ||
             headT.startsWith("停止删除") || headT.startsWith("别删"))
             return null
         // 填入/录入类先找已装插件工具真填（见 RecordEntryRouter）：

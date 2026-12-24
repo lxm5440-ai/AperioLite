@@ -1,21 +1,28 @@
 package com.xlm.aperiolite
 
 import android.content.Context
+import com.xlm.aperiolite.core.DeviceStateSummary
+import com.xlm.aperiolite.core.Stop
+import com.xlm.aperiolite.tools.ExternalTaint
 import com.xlm.aperiolite.tools.Risk
 import com.xlm.aperiolite.tools.TOOL_FALLBACK_PRINCIPLE
 import com.xlm.aperiolite.tools.Tool
 import com.xlm.aperiolite.tools.ToolQueueItem
+import com.xlm.aperiolite.tools.ToolPipeline
 import com.xlm.aperiolite.tools.ToolResult
 import com.xlm.aperiolite.tools.formatToolQueueResults
+import com.xlm.aperiolite.tools.runToolQueueSequential
 import com.xlm.aperiolite.tools.planToolQueueFallback
 import com.xlm.aperiolite.tools.stripToolQueueFallback
 import com.xlm.aperiolite.tools.toolQueueItemsFromCalls
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
+import org.robolectric.RuntimeEnvironment
 import org.robolectric.annotation.Config
 
 /**
@@ -153,5 +160,109 @@ class ToolFallbackToModelTest {
         assertEquals("", formatToolQueueResults(emptyList()))
         assertEquals("", formatToolQueueResults(
             emptyList(), forModel = true))
+    }
+
+    // ---- 硬闸门不回退：否定/付款碰未知工具 ----
+
+    @Test fun negatedUnknownToolDoesNotFallBack() {
+        // 用户明说不要，模型编造删除工具：硬拦明说，
+        // 不退回模型自然答（同类漏网：以前只有已知工具拦）
+        val failed = singleFailed(toolQueueItemsFromCalls(
+            listOf(capability, openApp),
+            listOf("delete_thing" to """{"text":"删除全部"}"""),
+            "不要删除文件"))
+        assertFalse(failed.fallbackToModel)
+        assertTrue(failed.text.contains("不做了"))
+        // 元工具误调碰否定同理
+        val meta = singleFailed(toolQueueItemsFromCalls(
+            listOf(capability, openApp),
+            listOf("capability_list" to "{}"),
+            "不要列出全部工具"))
+        assertFalse(meta.fallbackToModel)
+    }
+
+    @Test fun questionUnknownToolFallsBackToModel() {
+        // 纯疑问+编造工具：没真工具可执行，退回模型
+        // 自然答（模型为主），不硬拦教换说法；已知动作
+        // 工具的疑问闸门仍硬拦（见 EntryFollowUpTest）
+        val failed = singleFailed(toolQueueItemsFromCalls(
+            listOf(capability, openApp),
+            listOf("open_thing" to """{"text":"打开微信"}"""),
+            "微信能打开吗"))
+        assertTrue(failed.fallbackToModel)
+    }
+
+    @Test fun paymentUnknownToolDoesNotFallBack() {
+        // 编造的付款入口：硬说未执行，不退回模型自然答
+        // 冒充已付（付款确认不弱化）
+        val failed = singleFailed(toolQueueItemsFromCalls(
+            listOf(capability, openApp),
+            listOf("browser_pay_now" to
+                """{"text":"确认付款"}"""),
+            "确认付款"))
+        assertFalse(failed.fallbackToModel)
+        assertTrue(failed.text.contains("未执行"))
+    }
+
+    // ---- 确认 reason 区分：注入不误报付款 ----
+
+    @Test fun injectionConfirmReasonIsInjection() {
+        val ctx = RuntimeEnvironment.getApplication()
+        val delete = FakeTool("删文件", "delete_files",
+            risk = Risk.CONFIRM)
+        var reason = ""
+        Stop.reset()
+        ExternalTaint.clear()
+        ExternalTaint.mark("browser_read")
+        try {
+            val outcome = runToolQueueSequential(ctx,
+                listOf(ToolQueueItem.Run(delete, "删除全部")),
+                token = Stop.token(),
+                userText = "看看这个网页") { _, _, _, r ->
+                reason = r
+            }
+            assertTrue(outcome.paused)
+            assertEquals("injection", reason)
+        } finally {
+            ExternalTaint.clear()
+            Stop.reset()
+        }
+    }
+
+    @Test fun paymentConfirmReasonIsPayment() {
+        val ctx = RuntimeEnvironment.getApplication()
+        val browser = FakeTool("浏览器", "browser_click",
+            risk = Risk.CONFIRM)
+        var reason = ""
+        Stop.reset()
+        ExternalTaint.clear()
+        try {
+            val outcome = runToolQueueSequential(ctx,
+                listOf(ToolQueueItem.Run(browser, "点击确认付款")),
+                token = Stop.token(),
+                userText = "点击确认付款") { _, _, _, r ->
+                reason = r
+            }
+            assertTrue(outcome.paused)
+            assertEquals("payment", reason)
+        } finally {
+            Stop.reset()
+        }
+    }
+
+    @Test fun refusedSingleNotRecordedAsLastAction() {
+        // 被闸门拒绝=没真执行，不记上次动作误导模型
+        val ctx = RuntimeEnvironment.getApplication()
+        DeviceStateSummary.clear()
+        Stop.reset()
+        try {
+            val r = ToolPipeline.runSingle(ctx, blockedTool,
+                "做这件禁止的事", Stop.token())
+            assertFalse(r.ok)
+            assertNull(DeviceStateSummary.snapshot())
+        } finally {
+            DeviceStateSummary.clear()
+            Stop.reset()
+        }
     }
 }

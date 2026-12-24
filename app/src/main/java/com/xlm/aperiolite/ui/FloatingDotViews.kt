@@ -46,6 +46,9 @@ import android.text.TextWatcher
 import android.widget.EditText
 import android.widget.ScrollView
 import com.xlm.aperiolite.core.PermissionGuard
+import android.view.MotionEvent
+import android.view.inputmethod.EditorInfo
+import com.xlm.aperiolite.voice.WakeService
 
 // 从 FloatingDot.kt 拆出（2026-12-23 本地攒批，TechPoint12Test
 // 棘轮 3850 行）：只吃 Context/dp/参数的通知、按钮、通话胶囊、
@@ -865,4 +868,297 @@ internal fun FloatingDotService.captureWakeScreen(clean: String, gen: Int) {
                 }
             }
         }
+}
+
+// 底部胶囊窗构建（2026-12-24 修复批从 FloatingDot.kt 拆出，
+// 巨型文件棘轮 3850）：扩展函数，字段/回调走 internal，
+// 表达式与文案原文未动。
+/**
+ * 小 Bixby 底部胶囊窗（用户截图同款）：倾听时只有底部一条胶囊
+ * （云朵 + 正在倾听…/实时文字 + 键盘键），听完向上展开成气泡窗
+ * （右蓝气泡是你说的、左白气泡是回答、底部胶囊变正在响应/打字）。
+ * 不再用侧边小窗接唤醒，也不听完就把 AP 拉到前台。
+ */
+internal fun FloatingDotService.buildWakeSheet(): LinearLayout {
+    val box = LinearLayout(this).apply {
+        orientation = LinearLayout.VERTICAL
+        setPadding(dp(14), dp(6), dp(14), dp(12))
+        background = GradientDrawable(
+            GradientDrawable.Orientation.TL_BR,
+            intArrayOf(
+                Color.argb(244, 248, 250, 252),
+                Color.argb(236, 224, 238, 252),
+                Color.argb(240, 255, 228, 240)
+            )
+        ).apply {
+            cornerRadius = dp(32).toFloat()
+            setStroke(max(1, dp(1)), Color.argb(200, 255, 255, 255))
+        }
+        elevation = dp(12).toFloat()
+        visibility = View.GONE
+        isClickable = true
+    }
+    // 顶部小横条：往下拖收起（Bixby 同款），点一下也收
+    var handleDownY = 0f
+    val handle = View(this).apply {
+        background = GradientDrawable().apply {
+            cornerRadius = dp(3).toFloat()
+            setColor(Color.argb(120, 130, 145, 165))
+        }
+        contentDescription = "收起唤醒窗"
+        setOnTouchListener { _, e ->
+            when (e.actionMasked) {
+                MotionEvent.ACTION_DOWN -> { handleDownY = e.rawY; true }
+                MotionEvent.ACTION_MOVE -> {
+                    if (e.rawY - handleDownY > dp(56)) closeWakeSheet()
+                    true
+                }
+                MotionEvent.ACTION_UP -> {
+                    if (e.rawY - handleDownY <= dp(8)) closeWakeSheet()
+                    true
+                }
+                else -> false
+            }
+        }
+    }
+    box.addView(handle, LinearLayout.LayoutParams(dp(46), dp(5)).apply {
+        gravity = Gravity.CENTER_HORIZONTAL
+        bottomMargin = dp(8)
+    })
+
+    val content = LinearLayout(this).apply {
+        orientation = LinearLayout.VERTICAL
+        visibility = View.GONE
+    }
+    wakeContent = content
+    // 右蓝气泡（你说的）+ 暂停键，像截图里那颗 ⏸
+    val userRow = LinearLayout(this).apply {
+        orientation = LinearLayout.HORIZONTAL
+        gravity = Gravity.CENTER_VERTICAL
+    }
+    userRow.addView(View(this), LinearLayout.LayoutParams(0, dp(1), 1f))
+    val mine = TextView(this).apply {
+        setTextColor(Color.WHITE)
+        textSize = 16f
+        setLineSpacing(0f, 1.18f)
+        setPadding(dp(16), dp(11), dp(16), dp(11))
+        maxWidth = max(dp(160), wakeW - dp(120))
+        background = GradientDrawable(
+            GradientDrawable.Orientation.LEFT_RIGHT,
+            intArrayOf(Color.rgb(86, 156, 245), Color.rgb(64, 132, 240))
+        ).apply { cornerRadius = dp(22).toFloat() }
+    }
+    wakeUserBubble = mine
+    userRow.addView(mine, LinearLayout.LayoutParams(
+        LinearLayout.LayoutParams.WRAP_CONTENT,
+        LinearLayout.LayoutParams.WRAP_CONTENT))
+    val pause = TextView(this).apply {
+        text = "⏸"
+        gravity = Gravity.CENTER
+        setTextColor(Color.rgb(52, 70, 92))
+        textSize = 15f
+        background = GradientDrawable().apply {
+            shape = GradientDrawable.OVAL
+            setColor(Color.argb(235, 255, 255, 255))
+            setStroke(max(1, dp(1)), Color.argb(150, 190, 205, 225))
+        }
+        setOnClickListener { pauseWake() }
+    }
+    wakePauseBtn = pause
+    userRow.addView(pause, LinearLayout.LayoutParams(dp(40), dp(40)).apply {
+        leftMargin = dp(10)
+    })
+    content.addView(userRow)
+
+    val answer = TextView(this).apply {
+        setTextColor(Color.rgb(36, 52, 71))
+        textSize = 16f
+        setLineSpacing(0f, 1.22f)
+        setPadding(dp(16), dp(12), dp(16), dp(12))
+        background = floatingBubbleBg(mine = false, dp = ::dp)
+    }
+    wakeAnswer = answer
+    content.addView(answer, LinearLayout.LayoutParams(
+        LinearLayout.LayoutParams.WRAP_CONTENT,
+        LinearLayout.LayoutParams.WRAP_CONTENT).apply {
+        gravity = Gravity.START
+        rightMargin = dp(44)
+        topMargin = dp(12)
+    })
+
+    // 扣费生成确认行：说「确认」或点按钮都行，不拉 AP
+    val confirmRow = LinearLayout(this).apply {
+        orientation = LinearLayout.HORIZONTAL
+        setPadding(0, dp(10), 0, 0)
+        visibility = View.GONE
+    }
+    wakeConfirmRow = confirmRow
+    confirmRow.addView(actionButton(this, ::dp, "取消") {
+        if (listening) stopListening()
+        wakeConfirmListening = false
+        val pending = pendingWakeTool
+        pendingWakeTool = null
+        disarmWakePendingTimeout()
+        confirmRow.visibility = View.GONE
+        if (pending != null) cancelWakePending(pending)
+    }.apply { minHeight = dp(40) }, LinearLayout.LayoutParams(0,
+        LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
+    confirmRow.addView(actionButton(this, ::dp, "确认执行") {
+        if (listening) stopListening()
+        wakeConfirmListening = false
+        val pending = pendingWakeTool ?: return@actionButton
+        pendingWakeTool = null
+        disarmWakePendingTimeout()
+        confirmRow.visibility = View.GONE
+        confirmWakePending(pending)
+    }.apply { minHeight = dp(40) }, LinearLayout.LayoutParams(0,
+        LinearLayout.LayoutParams.WRAP_CONTENT, 1.4f).apply {
+        leftMargin = dp(8)
+    })
+    content.addView(confirmRow)
+
+    // 答完的顺手入口：再说一句不用重新喊唤醒词
+    val chips = LinearLayout(this).apply {
+        orientation = LinearLayout.HORIZONTAL
+        setPadding(0, dp(12), 0, dp(2))
+        visibility = View.GONE
+    }
+    wakeChipsRow = chips
+    chips.addView(smallButton(this, ::dp, "🎙 再说一句") {
+        // 连续对话续听中已经在听了，点它别重开一轮清回答
+        if (!listening) startListening(wake = true, retry = 2)
+    }, LinearLayout.LayoutParams(0,
+        LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
+    chips.addView(smallButton(this, ::dp, "⌨ 输入文字") {
+        focusWakeInput()
+    }, LinearLayout.LayoutParams(0,
+        LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply {
+        leftMargin = dp(8)
+    })
+    chips.addView(smallButton(this, ::dp, "打开 Aperio") { openAperioFromWake() },
+        LinearLayout.LayoutParams(0,
+            LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply {
+            leftMargin = dp(8)
+        })
+    content.addView(chips)
+
+    val scroll = ScrollView(this).apply {
+        isVerticalScrollBarEnabled = false
+        addView(content)
+    }
+    box.addView(scroll, LinearLayout.LayoutParams(
+        LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f))
+
+    // 底部胶囊：云朵 + 倾听/响应/打字 + 键盘（或发送/暂停）键
+    val capsule = LinearLayout(this).apply {
+        orientation = LinearLayout.HORIZONTAL
+        gravity = Gravity.CENTER_VERTICAL
+        setPadding(dp(8), dp(6), dp(8), dp(6))
+        background = GradientDrawable(
+            GradientDrawable.Orientation.LEFT_RIGHT,
+            intArrayOf(
+                Color.argb(235, 255, 255, 255),
+                Color.argb(225, 214, 236, 255),
+                Color.argb(232, 255, 214, 233)
+            )
+        ).apply {
+            cornerRadius = dp(28).toFloat()
+            setStroke(max(1, dp(1)), Color.argb(180, 255, 255, 255))
+        }
+    }
+    capsule.addView(GlassOrbView(this).apply {
+        edgeMode = false
+        contentDescription = "小云朵"
+    }, LinearLayout.LayoutParams(dp(54), dp(38)))
+    val input = EditText(this).apply {
+        hint = "正在倾听..."
+        setTextColor(Color.rgb(36, 52, 71))
+        setHintTextColor(Color.argb(170, 90, 120, 150))
+        textSize = 16f
+        maxLines = 2
+        ellipsize = android.text.TextUtils.TruncateAt.END
+        setPadding(dp(8), dp(6), dp(8), dp(6))
+        background = GradientDrawable().apply {
+            cornerRadius = dp(22).toFloat()
+            setColor(Color.TRANSPARENT)
+        }
+        imeOptions = EditorInfo.IME_ACTION_SEND
+        setOnEditorActionListener { _, actionId, _ ->
+            if (actionId == EditorInfo.IME_ACTION_SEND) {
+                sendTypedFromWake(); true
+            } else false
+        }
+        addTextChangedListener(object : TextWatcher {
+            override fun beforeTextChanged(s: CharSequence?, a: Int, b: Int, c: Int) {}
+            override fun onTextChanged(s: CharSequence?, a: Int, b: Int, c: Int) {
+                // 打字期间取消自动收窗计时；待命暂停只有
+                // 15 秒，逐字续期，打多久麦克风都让给键盘
+                handler.removeCallbacks(idleRunnable)
+                if (hasFocus()) WakeService.pauseStandby()
+                refreshWakeCapsuleBtn()
+            }
+            override fun afterTextChanged(s: Editable?) {}
+        })
+        setOnFocusChangeListener { _, has ->
+            // 点输入框打字 = 不听了：停听、取消连续对话自动续听，
+            // 不让两边抢麦，答完也不再自动开麦
+            if (has) {
+                // 用户主动点输入框=还要用窗，取消销毁 TTL
+                // （闲置收窗带复检仍兜底，不无限挂）
+                cancelWakeDestroyTtl()
+                handler.removeCallbacks(idleRunnable)
+                wakeVoiceSession = false
+                wakeContinuous = false
+                wakeFollowUpListening = false
+                wakeSpeaker?.stop()
+                // 打字了就放插话监听（不再录音听插话）；
+                // 待命持有+前台服务保留保活底部窗，发送时
+                // dispatch 会重新持有插话监听
+                releaseBarge()
+                if (listening) stopListening()
+                wakeInput?.hint = "输入文字…"
+                // 打字期间暂停唤醒待命释放麦克风，
+                // 以前恢复待命导致打字时麦克风一直占用；
+                // 发送/关窗/暂停时各路会恢复待命
+                WakeService.pauseStandby()
+                refreshWakeCapsuleBtn()
+            }
+        }
+    }
+    wakeInput = input
+    capsule.addView(input, LinearLayout.LayoutParams(0,
+        LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
+    val btn = TextView(this).apply {
+        text = "⏸"
+        gravity = Gravity.CENTER
+        setTextColor(Color.rgb(52, 70, 92))
+        textSize = 16f
+        maxLines = 1
+        ellipsize = android.text.TextUtils.TruncateAt.END
+        minWidth = dp(52); minHeight = dp(40)
+        setPadding(dp(8), dp(6), dp(8), dp(6))
+        background = GradientDrawable().apply {
+            cornerRadius = dp(20).toFloat()
+            setColor(Color.argb(170, 255, 255, 255))
+            setStroke(max(1, dp(1)), Color.argb(140, 190, 205, 225))
+        }
+        setOnClickListener {
+            when {
+                // 打了字优先发送：听/答进行中也能打字插话，
+                // 以前按钮被暂停占住、字发不出去
+                wakeInput?.text?.toString()?.isNotBlank() == true ->
+                    sendTypedFromWake()
+                listening || sending -> pauseWake()
+                else -> focusWakeInput()
+            }
+        }
+    }
+    wakeCapsuleBtn = btn
+    capsule.addView(btn, LinearLayout.LayoutParams(
+        LinearLayout.LayoutParams.WRAP_CONTENT,
+        LinearLayout.LayoutParams.WRAP_CONTENT))
+    box.addView(capsule, LinearLayout.LayoutParams(
+        LinearLayout.LayoutParams.MATCH_PARENT,
+        LinearLayout.LayoutParams.WRAP_CONTENT).apply { topMargin = dp(8) })
+    return box
 }

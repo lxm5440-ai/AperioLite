@@ -94,10 +94,13 @@ class AuditToolsFixTest {
             "{\"app\":\"微信\"}", "不要打开微信"))
         assertTrue(modelCallBlockReason("不要打开微信", "open_app")
             .isNotEmpty())
-        assertNull(toolFromModelCall(tools, "open_app",
-            "{\"app\":\"微信\"}", "能不能打开微信"))
-        assertNull(toolFromModelCall(tools, "open_app",
-            "{\"app\":\"微信\"}", "打开微信吗"))
+        // 请求式祈使是请模型办（模型为主新口径）：模型
+        // 已选工具时闸门放行；窄直达不抢答另见
+        // DirectRouterNarrow20261224Test
+        assertEquals("open_app", toolFromModelCall(tools, "open_app",
+            "{\"app\":\"微信\"}", "能不能打开微信")?.first?.nameEn)
+        assertEquals("open_app", toolFromModelCall(tools, "open_app",
+            "{\"app\":\"微信\"}", "打开微信吗")?.first?.nameEn)
         assertNull(toolFromModelCall(tools, "open_app", "{}",
             "不要打开微信"))
         assertNull(toolFromModelCall(tools, "screen", "{}",
@@ -136,10 +139,11 @@ class AuditToolsFixTest {
         assertTrue(longCmd.length > 120)
         assertTrue(modelCallBlockReason(longCmd, "video_make")
             .isEmpty())
-        // 首句疑问仍硬拦，后面再下令也不放行
-        assertTrue(modelCallBlockReason("能不能打开微信。打开微信",
+        // 首句真疑问仍硬拦，后面再下令也不放行（请求式
+        // 祈使能不能/吗已按新口径放行，见上）
+        assertTrue(modelCallBlockReason("微信能打开吗。打开微信",
             "open_app").isNotEmpty())
-        assertTrue(modelCallBlockReason("打开微信吗？打开微信",
+        assertTrue(modelCallBlockReason("怎么打开微信。打开微信",
             "open_app").isNotEmpty())
         // 命令在首句、疑问在后面：放行首句那件
         assertEquals("open_app", toolFromModelCall(tools, "open_app",

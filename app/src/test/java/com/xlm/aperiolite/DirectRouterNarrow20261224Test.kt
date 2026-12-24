@@ -44,6 +44,9 @@ class DirectRouterNarrow20261224Test {
             "口腔就诊登记直连：录入就诊记录"),
         OpenAppTool(),
         FakeTool("手电筒", "flashlight"),
+        FakeTool("音量", "volume"),
+        FakeTool("无线开关", "wifi_switch"),
+        FakeTool("勿扰蓝牙", "dnd_bluetooth"),
         FakeTool("截图", "screenshot_save"),
         FakeTool("相机", "open_camera"),
         FakeTool("系统状态", "system_status", risk = Risk.SAFE),
@@ -73,6 +76,19 @@ class DirectRouterNarrow20261224Test {
         assertEquals("flashlight", routed("打开手电筒"))
         assertEquals("flashlight", routed("关闭手电筒"))
         assertEquals("flashlight", routed("把手电筒打开"))
+        // 把…关掉/名词+开关动词是单件本件动词在句尾，
+        // 不是多步第二件（曾整类被多步判定误拦成死条目）
+        assertEquals("flashlight", routed("把手电筒关掉"))
+        assertEquals("flashlight", routed("把手电筒关闭"))
+        assertEquals("flashlight", routed("手电筒打开"))
+        assertEquals("flashlight", routed("手电筒关掉"))
+        assertEquals("flashlight", routed("把灯关掉"))
+        assertEquals("wifi_switch", routed("把WiFi关掉"))
+        assertEquals("wifi_switch", routed("把无线关闭"))
+        assertEquals("dnd_bluetooth", routed("把蓝牙关掉"))
+        assertEquals("dnd_bluetooth", routed("把勿扰关掉"))
+        // 取消静音是句首明确命令，不当叫停误拦
+        assertEquals("volume", routed("取消静音"))
         assertEquals("screenshot_save", routed("截图"))
         assertEquals("open_camera", routed("拍照"))
         assertEquals("open_app", routed("打开微信"))
@@ -125,12 +141,15 @@ class DirectRouterNarrow20261224Test {
                 "真服了，搞什么鬼",
                 // 子串命中不抢答
                 "附近有酒店吗", "附近有什么酒店", "办事",
-                // 否定/混合否定
+                // 否定/混合否定/叫停（取消静音除外，见上）
                 "不要打开微信", "别打开微信",
                 "不要打开微信，打开支付宝",
+                "取消删除文件报告", "取消提醒",
+                "先不删除文件了",
                 // 多步复合：整句交模型拆解，不只办第一件
                 "打开微信发消息给张三", "打开微信查电量",
                 "打开手电筒然后打开微信", "打开微信，查电量",
+                "把手电筒关掉打开微信", "手电筒打开，查电量",
                 "截图打开微信"))
             assertNull(q, routed(q))
         // 真开应用工具本身认行不行尾巴，但窄直达层放行模型

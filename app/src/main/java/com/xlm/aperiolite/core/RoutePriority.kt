@@ -147,14 +147,16 @@ object RoutePriority {
         // 「不对，应该是明天」放行模型按纠正处理
         if (cachedRegexRoutePriority1
                 .matches(lower)) return false
+        // 强失败短语子串命中即可绑，先于疑问尾巴判定：
+        // 「你到底行不行」本身就是强短语，尾巴检查先跑
+        // 会把它误杀成问新动作（强短语成死条目）
+        if (STRONG_FOLLOW_UP.any { it in lower }) return true
         // 问新动作行不行/对不对：弱词是疑问尾巴，不是
         // 上一件失败：「打开微信行不行」「这样对不对」
         val bare = lower.trimEnd { it in TAIL_CHARS }
         if (listOf("行不行", "对不对", "好不好", "是不是")
                 .any { bare.endsWith(it) && bare.length > it.length })
             return false
-        // 强失败短语子串命中即可绑
-        if (STRONG_FOLLOW_UP.any { it in lower }) return true
         // 为什么没/怎么没+具体新动作：低置信放行模型。
         // 「还没」长头在前（2026-12-24 评测补强）：「为什么
         // 还没弄好/怎么还没完成/咋还没搞定」是催上一件，
@@ -175,16 +177,25 @@ object RoutePriority {
             }
         }
         // 弱词只认整句：摘掉句首前缀与语气尾巴后全等。
-        // 两个候选都试——「然后呢/怎么了」的呢/了是词
-        // 本身不能摘，「不行啊/还没好吗」的尾巴要摘。
+        // 三个候选都试——「然后呢/怎么了」的呢/了是词
+        // 本身不能摘，「不行啊/还没好吗」的尾巴要摘，
+        // 「然后呢啊/怎么了啊」只摘最外层啊、留呢/了。
         val punctBare = lower.trimEnd(
             '？', '?', '！', '!', '。', '…', ' ', '~', '～')
-        for (cand in listOf(punctBare, bare)) {
+        val softTailBare = punctBare.trimEnd(
+            '啊', '呀', '吧', '嘛', '哦')
+        for (cand in listOf(punctBare, softTailBare, bare)
+                .distinct()) {
             var core = cand
             var changed = true
-            while (changed) {
+            // 整句本身就是弱词时不许再剥前缀：「怎么了/
+            // 咋回事/怎么回事」的怎么/咋是词本身，剥掉
+            // 只剩了/回事永远对不上（到底怎么回事剥掉
+            // 到底后同理停在怎么回事）
+            while (changed && core !in WEAK_FOLLOW_UP) {
                 changed = false
                 for (p in WEAK_PREFIXES) {
+                    if (core in WEAK_FOLLOW_UP) break
                     if (core.startsWith(p) &&
                         core.length > p.length) {
                         core = core.removePrefix(p)

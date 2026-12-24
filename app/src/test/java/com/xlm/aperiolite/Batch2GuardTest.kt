@@ -64,9 +64,12 @@ class Batch2GuardTest {
         assertEquals(block, d("", true, true))
     }
 
-    @Test fun embeddedWebViewWiredInMainActivity() {
+    @Test fun embeddedWebViewWiredInDialogs() {
+        // 内嵌浏览器弹窗已随巨型文件拆分从 MainActivity
+        // 搬到 AppDialogs.kt（同包），接线断言跟搬家走；
+        // MainActivity 行数上限照旧锁
         val main = read(
-            "src/main/java/com/xlm/aperiolite/ui/MainActivity.kt")
+            "src/main/java/com/xlm/aperiolite/ui/AppDialogs.kt")
         assertTrue(File(root(), "src/main/java/com/xlm/" +
             "aperiolite/ui/MainActivity.kt")
             .readLines().size <= 19700)

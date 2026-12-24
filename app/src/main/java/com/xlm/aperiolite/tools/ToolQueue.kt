@@ -238,6 +238,19 @@ fun toolQueueItemsFromCalls(
             return@mapNotNull ToolQueueItem.Run(directBack, userText)
         }
         if (directBack != null) return@mapNotNull null
+        // 否定硬闸门不走回退（见 Failed 说明）：用户明说
+        // 不要时硬拦明说不做，不退回模型自然答冒充已
+        // 承接（已知工具走下面同一判定，元误调/未知
+        // 工具以前漏了这一道）。纯疑问不硬拦未知工具：
+        // 没真工具可执行，退回模型自然答才是模型为主
+        val metaBlock = if (com.xlm.aperiolite.core
+                .DirectRouter.isNegated(userText) ||
+            com.xlm.aperiolite.core.DirectRouter
+                .negatedClauses(userText).isNotEmpty())
+            modelCallBlockReason(userText, norm) else ""
+        if (metaBlock.isNotEmpty())
+            return@mapNotNull ToolQueueItem.Failed(
+                index.tool(norm)?.name ?: "这件事", metaBlock)
         // 元工具误调且直达也救不回：不是失败，退回模型
         // 当普通观察自然回答，不上屏「没找到能办它的工具」；
         // 非任务闲聊被硬找工具同理（2026-12-23「搞鸡毛」）
@@ -286,6 +299,24 @@ fun toolQueueItemsFromCalls(
             else ToolQueueItem.Failed(known.name,
                 "「" + known.name + "」没办成：还差具体要办什么，告诉我办什么就行")
         }
+        // 未知工具碰否定硬闸门或付款终点同样不回退：
+        // 退回模型自然答有假报已办/已付的风险，硬拦明说
+        // 未执行（名字用泛称，不把编造的英文名上屏）。
+        // 纯疑问+未知工具仍回退自然答（见元误调处说明）
+        hit == null && known == null &&
+            (com.xlm.aperiolite.core.DirectRouter
+                .isNegated(userText) ||
+                com.xlm.aperiolite.core.DirectRouter
+                    .negatedClauses(userText)
+                    .isNotEmpty()) &&
+            modelCallBlockReason(userText, norm)
+                .isNotEmpty() ->
+            ToolQueueItem.Failed("这件事",
+                modelCallBlockReason(userText, norm))
+        hit == null && known == null &&
+            paymentConfirmNeeded(norm, args) ->
+            ToolQueueItem.Failed("这件事",
+                "付款类操作未执行：没有可确认执行的付款入口")
         // 纯闲聊硬找工具 / 模型编造未知工具名：退回模型
         // 自然回答，不生成上屏文案（text 只内部留痕）
         hit == null &&
@@ -553,8 +584,12 @@ fun runToolQueueSequential(
                             val callbackOk = try {
                                 onNeedConfirm(safeItem, remaining,
                                     results.toList(),
-                                    if (injectionConfirm &&
-                                        gate != GateDecision.NEED_CONFIRM)
+                                    // gateDecisionWithReason 对
+                                    // 注入与付款都返回
+                                    // NEED_CONFIRM，只靠 reason
+                                    // 区分：注入确认不许误报成
+                                    // 付款确认（界面文案分开说）
+                                    if (injectionConfirm)
                                         "injection" else "payment")
                                 true
                             } catch (e: OutOfMemoryError) {
