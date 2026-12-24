@@ -1028,14 +1028,16 @@ private class PcHelpTool : PcToolBase(
         val s = stripPolite(text)
         if (strict && "电脑" !in s) return null
         return when {
-            // 电脑批量：一次多件（电脑端 v1.5 batch，≤8 件逐件确认把关）
+            // 电脑批量：一次多件（电脑端 batch，防失控顶
+            // PcProtocol.BATCH_MAX 件，逐件确认把关逐件回执）
             // 说法「电脑批量 [{...},{...}]」，JSON 原样转发不解析
             "电脑批量" in s -> {
                 val json = s.substringAfter("电脑批量").trim()
                 if (json.startsWith("[") && json.endsWith("]"))
                     PcCmd("batch", json, "电脑批量执行")
                 else PcCmd.refuse("电脑批量没执行：后面得是 JSON 数组，"
-                    + "最多 " + PcProtocol.BATCH_MAX + " 件，把要批量办的几件发我就行")
+                    + "件数不限（防失控顶 " + PcProtocol.BATCH_MAX
+                    + " 件），把要批量办的几件发我就行")
             }
             listOf("能力清单", "支持什么", "有哪些能力").any { it in s } ->
                 PcCmd("capabilities", "", "看电脑能力清单")

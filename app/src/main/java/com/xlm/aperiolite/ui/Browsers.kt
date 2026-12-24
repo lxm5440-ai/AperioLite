@@ -629,13 +629,9 @@ abstract class BaseBrowserActivity : ComponentActivity() {
             .show()
     }
 
-    /** 清通用浏览器的登录/缓存。 */
+    /** 清通用浏览器的登录/缓存（点清除直达，不二次确认）。 */
     private fun confirmClear() {
-        AlertDialog.Builder(this)
-            .setTitle("清除登录与缓存")
-            .setMessage("只清「$titleText」的登录与缓存，" +
-                "清完要重新登录，确定吗？")
-            .setPositiveButton("清除") { _, _ ->
+        run {
                 WebStorage.getInstance().deleteAllData()
                 web?.apply {
                     clearCache(true)
@@ -653,9 +649,7 @@ abstract class BaseBrowserActivity : ComponentActivity() {
                         toast("已清除，要重新登录了")
                     }
                 }
-            }
-            .setNegativeButton("取消", null)
-            .show()
+        }
     }
 
     private fun refreshNav() {

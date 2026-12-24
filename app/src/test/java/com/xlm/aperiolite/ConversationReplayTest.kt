@@ -247,8 +247,9 @@ class ConversationReplayTest {
                 Expect(RouteKind.LET_MODEL_DECIDE)))
     }
 
-    /** 缺权限回放：追问本地直达说明出路、第二轮换说法
-     *  不复读、之后新指令照常直达不被旧卡点粘住。 */
+    /** 缺权限回放：追问交模型想绕行/说明出路（2026-12-24
+     *  模型为主）、第二轮升级不复读、之后新指令照常
+     *  直达不被旧卡点粘住。 */
     @Test fun missingPermissionFollowUp() {
         replay(
             listOf(
@@ -264,9 +265,9 @@ class ConversationReplayTest {
             listOf(
                 Expect(RouteKind.LET_MODEL_DECIDE),
                 Expect(RouteKind.FOLLOW_UP_PREV_TASK,
-                    plan = "answer"),
+                    plan = "hint"),
                 Expect(RouteKind.FOLLOW_UP_PREV_TASK,
-                    plan = "answer"),
+                    plan = "hint"),
                 Expect(RouteKind.DIRECT_TOOL, "flashlight")))
     }
 
@@ -290,7 +291,7 @@ class ConversationReplayTest {
                 Expect(RouteKind.LET_MODEL_DECIDE)))
     }
 
-    /** 过期追问回放：隔半小时的「？」不强绑旧任务；
+    /** 过期追问回放：隔两小时的「？」不强绑旧任务；
      *  之后的新指令照常直达。 */
     @Test fun staleFollowUpNotBound() {
         replay(
@@ -298,8 +299,8 @@ class ConversationReplayTest {
                 Turn("帮我点一下微信里的确定按钮",
                     assistant = "没办成，界面没找到" +
                         "确定按钮。", atMin = 0),
-                Turn("？", atMin = 31),
-                Turn("打开手电筒", atMin = 32)),
+                Turn("？", atMin = 121),
+                Turn("打开手电筒", atMin = 122)),
             listOf(
                 Expect(RouteKind.LET_MODEL_DECIDE),
                 Expect(RouteKind.LET_MODEL_DECIDE,

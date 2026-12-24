@@ -16,7 +16,7 @@
   "command_expire_ms": 180000,
   "reply_wait_ms": 120000,
   "result_max": 8000,
-  "batch_max": 8,
+  "batch_max": 200,
   "shell_text_max": 20000,
   "lan_auth_version": "1",
   "lan_auth_mode": "pair",
@@ -141,7 +141,7 @@
   },
   {
    "kind": "batch",
-   "text": "JSON数组[{kind,text,confirmed}]，最多8件",
+   "text": "JSON数组[{kind,text,confirmed}]，件数不限（防失控顶200件），逐件回执",
    "text_req": "required",
    "confirm": "per-item",
    "phone": "chat",

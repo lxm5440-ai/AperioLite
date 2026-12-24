@@ -19,18 +19,24 @@ private val cachedRegexModelShortlist1 by lazy { Regex("[，,、；;。]|然后|
  * 能办的事不会因为没进短名单就消失——用户原话直达、
  * 模型说不够用时单轮放宽（widenOnce）都还在。
  *
- * 短名单的构成，按顺序（总量封顶，见 pick 的预算口径，
- * 正常一轮给模型看的工具总数不超过 20 个，公开最佳实践
- * 也是工具越少选得越准；常驻骨架不再叠加在挑选数之上
- * 把总量顶到 24–30 个）：
+ * 短名单的构成，按顺序（总量受调用方预算封顶，见 pick；
+ * 2026-12-24 用户定死工具/规则不许限制模型发挥，默认
+ * 预算从 14 大幅提到 32、挑选封顶提到 64，零/低命中
+ * 也补足多样候选，不再只给骨架+3 个让模型误报办不了；
+ * 但 197 个全塞会让弱模型选错填参不稳，所以仍按原话
+ * 相关性排序取预算内的一批，模型说不够用再 widenOnce
+ * 放宽下一批——限制的是噪声量，不是模型能办的事）：
  * 1. 刚办成过的工具（JustUsedTools），多轮连续填下一条
  *    时不把正在用的插件筛掉；
  * 2. 多意图每段最对的那个 + 按原话打分的强命中，
  *    口语说法命中最重，明确说不要的降权；
  * 3. 常驻的日常骨架（ALWAYS_SHOWN）填剩余名额，
  *    强命中已经占满时骨架让位给更对口的工具。
- * 能力清单不在名单里：那是给用户看的总览，走本地精简
- * 摘要（briefCatalog），不许模型自由调出整屏名字。
+ * 能力清单不进首轮名单：它不是办事工具，进名单只会
+ * 让模型在任务句误调出整屏名字抢话（真机病灶）；用户
+ * 问能力走本地精简总览（briefCatalog）、明说全部走
+ * 全列，模型点名 capability_list 仍可执行（解析层
+ * 别名认它），能力本身没有被拿走。
  */
 object ModelShortlist {
     /** 只走本地直达、不给模型看的工具。 */
@@ -43,11 +49,15 @@ object ModelShortlist {
         "find_file", "read_file", "write_file", "system_status",
         "datetime", "translate_text")
 
-    /** 按原话挑的那部分，正常夹在这个区间里。封顶 32：
-     *  能力实测 maxTools 给到 64 时原先被 20 吞掉，实测
-     *  能带多少就给多少（默认仍 14，不全量塞）。 */
+    /** 按原话挑的那部分封顶 64：能力实测 maxTools 给到
+     *  64 时全给，不再被更小的挑选封顶吞掉。调用方没给
+     *  预算（pickLimit<=0）时默认总量 32（原 14 太窄，
+     *  关键词一漏捞真工具就进不了名单）；调用方给了
+     *  实测上限就尊重实测（接口真带不了那么多时硬塞
+     *  只会整轮报错，那是能力事实不是规则限制）。 */
     const val MIN_PICKED = 12
-    const val MAX_PICKED = 32
+    const val MAX_PICKED = 64
+    const val DEFAULT_PICK_LIMIT = 32
 
     /**
      * 用户口头怎么说（键是真实 nameEn）。模型认的是工具
@@ -61,7 +71,8 @@ object ModelShortlist {
         "app_operate" to listOf("点一下", "帮我点", "操作", "填一下",
             "上滑", "下滑", "左滑", "右滑", "刷下一个",
             "刷上一个", "刷抖音"),
-        "screen" to listOf("看屏幕", "现在屏幕", "截屏看看", "屏幕上"),
+        "screen" to listOf("看屏幕", "现在屏幕", "截屏看看", "屏幕上",
+            "看看屏幕", "屏幕里", "当前屏幕"),
         "web_search" to listOf("搜一下", "查一下", "联网查", "搜搜",
             "天气", "气温", "下雨", "新闻", "热搜", "股价",
             "股票", "汇率", "比分", "路况", "金价", "油价"),
@@ -117,7 +128,7 @@ object ModelShortlist {
         "navigate" to listOf("导航到", "怎么走", "带我去"),
         "calculator" to listOf("算一下", "算算", "等于多少"),
         "media_control" to listOf("暂停音乐", "下一首",
-            "继续播放", "放首歌"),
+            "继续播放", "放首歌", "放歌", "切歌", "暂停一下"),
         "wifi_info" to listOf("连的哪个wifi", "无线网信息",
             "wifi信号"),
         "check_app" to listOf("装没装", "有没有装", "查应用"),
@@ -182,14 +193,23 @@ object ModelShortlist {
         var s = 0
         for (spoken in spokenNames(t))
             s += occurrenceScore(userText, spoken, 12)
-        s += occurrenceScore(userText, t.name, 10)
+        // 点名必进：原话里明说工具中文名/英文名，权重压过
+        // 一切词面噪声，预算再小也排最前（模型/用户点名
+        // 哪个工具，短名单不许把它筛掉）；被否定点名
+        // （不要用X）按否定语义倒扣，那是听懂叫停。
+        s += occurrenceScore(userText, t.name, 40)
+        if (t.nameEn.length >= 3)
+            s += occurrenceScore(
+                userText.lowercase(), t.nameEn.lowercase(), 40)
         s += userPieces.intersect(
             ToolCandidateSelector.grams(t.name)).size * 3
-        // 说明词面重合封顶3：长指令里4个说明二字组就
-        // 够强命中，噪声工具排真工具前面占预算
-        s += minOf(3, userPieces.intersect(
+        // 说明词面重合封顶6、看前1200字：原封顶3+只看
+        // 600字时，口语说法只在说明后半的工具召回不进
+        // 名单；放宽后仍低于口语/名字命中，噪声排不赢
+        // 真命中，只补漏捞。
+        s += minOf(6, userPieces.intersect(
             ToolCandidateSelector.grams(
-                t.description.take(600))).size)
+                t.description.take(1200))).size)
         val enParts = t.nameEn.lowercase().split("_")
             .filter { it.length >= 3 }.toSet()
         s += userPieces.intersect(enParts).size * 2
@@ -231,17 +251,22 @@ object ModelShortlist {
      *  前几个同类工具——原话没对上时给模型几个不同
      *  方向的候选，比三个同类噪声更可能蒙对方向，
      *  也不会整屏都是同一类。 */
-    /** 补位永不塞破坏性/特权工具：原话没对上时把删文件、
-     *  终端这类摆到模型面前纯属诱导误选；真要删时它靠
-     *  强命中正常进来，不受这里影响。 */
+    /** 首轮随机补位不塞破坏性/特权工具：原话没对上时把
+     *  删文件、终端摆到模型面前纯属诱导误选；真要删时
+     *  它靠强命中/点名正常进来。模型明说工具不够用走
+     *  widenOnce 时 includeExcluded=true 全给——那时是
+     *  模型自己要更多选择，再藏着就是限制发挥。 */
     private val FILL_EXCLUDED = setOf("delete_files",
         "terminal", "root_cmd", "shizuku_cmd")
 
     private fun diverseFill(candidates: List<Tool>,
-                            exclude: Set<String>): List<Tool> {
+                            exclude: Set<String>,
+                            includeExcluded: Boolean = false):
+            List<Tool> {
         val byCat = candidates
             .filter { it.nameEn !in exclude &&
-                it.nameEn !in FILL_EXCLUDED }
+                (includeExcluded ||
+                    it.nameEn !in FILL_EXCLUDED) }
             .groupBy { categoryOf(it) }.values
             .map { it.toMutableList() }
         val out = mutableListOf<Tool>()
@@ -266,31 +291,35 @@ object ModelShortlist {
      * 最多带几个」；以前常驻骨架叠加在挑选数之上，
      * 弱模型上限 6 实际带 16、正常 16 实际带 26，
      * 既超能力标签也超「工具<20 选得准」的经验线）。
-     * 传 0/负数按默认 14；低于 3 按 3；实测给得大时
-     * 按原话挑的那部分仍封顶 MAX_PICKED。组装顺序：
-     * 刚用过的 > 多意图每段最对的 > 强命中 > 常驻
-     * 骨架填空 > 弱命中 > 分类多样补位。没命中也只
-     * 给骨架+少量多样补位，绝不回全量——模型真不够
-     * 用走 widenOnce。
+     * 传 0/负数按默认 DEFAULT_PICK_LIMIT（32）；低于 3
+     * 按 3（实测小上限尊重实测）；按原话挑的那部分封顶
+     * MAX_PICKED（64）。组装顺序：点名 > 实时保底 >
+     * 刚用过的 > 多意图每段最对的 > 强命中 > 常驻骨架
+     * 填空 > 弱命中 > 分类多样补位补足。零/低命中补到
+     * 12 个多样候选（原只补 3 个，关键词漏捞时模型手里
+     * 没真工具只能误报办不了），有强命中也至少补到 6
+     * 个防多意图后件漏捞；仍不回 197 全量塞爆弱模型，
+     * 模型真不够用走 widenOnce 下一批。
      */
     fun pick(userText: String, tools: List<Tool>,
              keepNames: Set<String> = emptySet(),
-             pickLimit: Int = 14): Shortlist {
+             pickLimit: Int = DEFAULT_PICK_LIMIT): Shortlist {
         val usable = tools.map { it.safe() }.filter {
             it.risk != Risk.BLOCK && it.available() &&
                 it.nameEn !in LOCAL_ONLY_TOOLS &&
                 it.nameEn.isNotBlank()
         }.distinctBy { it.nameEn }
         val byName = usable.associateBy { it.nameEn }
-        val budget = if (pickLimit <= 0) 14
+        val budget = if (pickLimit <= 0) DEFAULT_PICK_LIMIT
             else pickLimit.coerceAtLeast(3)
         val pickedCap = minOf(MAX_PICKED, budget)
-        // 刚用过封顶3且按本句相关性排：上一轮多工具后
-        // 不把本轮真工具挤出预算
+        // 刚用过封顶6且按本句相关性排（原封顶3，多工具
+        // 连续任务下一轮把正在用的工具筛掉）：预算变大
+        // 后 6 个占不垮本轮真工具
         val keepAll = keepNames.mapNotNull { byName[it] }
         val keepPieces = ToolCandidateSelector.grams(userText)
         val keep = keepAll.sortedByDescending {
-            matchScore(userText, keepPieces, it) }.take(3)
+            matchScore(userText, keepPieces, it) }.take(6)
         val keepSet = keep.map { it.nameEn }.toSet()
         val skeleton = ALWAYS_SHOWN.mapNotNull { byName[it] }
         val skeletonSet = skeleton.map { it.nameEn }.toSet()
@@ -303,8 +332,9 @@ object ModelShortlist {
         // 打分后半件事的工具容易被第一件事的噪声挤出短名单，
         // 模型就只办一件。每段先保它最对的那个，再按整句补。
         // 无标点的「再记账」也切（只切再+办事动词，不切
-        // 「再来一次」）；每段最对的须是真命中（>=6，口语/
-        // 名字级），1-2 分词面噪声不配占保名额的位置。
+        // 「再来一次」）；每段最对的 >=3 就保名额（原 >=6，
+        // 口语说法只对上说明词面的那件会被整段漏掉），
+        // 1-2 分纯噪声仍不占位。
         val clauses = userText
             .split(cachedRegexModelShortlist1)
             .map { it.trim() }.filter { it.length >= 2 }
@@ -313,7 +343,7 @@ object ModelShortlist {
             val pieces = ToolCandidateSelector.grams(clause)
             usable.filter { it.nameEn !in keepSet }
                 .map { it to matchScore(clause, pieces, it) }
-                .filter { it.second >= 6 }
+                .filter { it.second >= 3 }
                 .maxByOrNull { it.second }?.first
         }.distinct().take(budget)
         // 强命中（名字/口语级）先于骨架，弱命中（说明词面
@@ -337,6 +367,10 @@ object ModelShortlist {
                 if (isPicked) pickedCount++
             }
         }
+        // 点名最优先：原话明说工具名/英文名的排最前，
+        // 预算再小也不被骨架/噪声挤掉
+        offer(scored.filter { it.second >= 40 }
+            .map { it.first })
         // 实时保底（2026-12-23 审计）：天气/股价/电量
         // 这类句子，web_search/system_status/datetime
         // 必须在名单里，不被刚用过的/强命中噪声挤出
@@ -357,35 +391,40 @@ object ModelShortlist {
             offer(skeleton)
             offer(weakHits)
         }
-        // 命中太少（零命中/追问短句）：补到 3 个不同分类
-        // 的候选，模型至少有得选、不被迫误报办不了；
-        // 补位仍在总量预算内，不回全量。例外：整句零命中
-        // 且只是寒暄/感谢（模型是主、工具辅助），不塞随机
-        // 分类补位干扰模型纯聊天（借 Gemini 六块思路自研）
-        val pureChat = best == 0 &&
-            AutoToolRouter.pureChatSkipsTools(userText)
-        if (!pureChat && pickedCount < minOf(3, pickedCap)) {
+        // 补足多样候选：零/低命中（关键词漏捞、追问短句、
+        // 寒暄）补到 12 个不同分类候选，模型自己决定用
+        // 不用、选哪个，不被短名单逼着误报办不了；有强
+        // 命中也至少补到 6 个，防多意图后件没对上词被漏。
+        // 补位仍在总量预算内，不回 197 全量。原「纯寒暄
+        // 不补位/不挂工具」已删：挂不挂、用不用由模型定，
+        // 规则不替模型决定这句配不配用工具。
+        val fillTarget = if (best < 6) minOf(12, pickedCap)
+            else minOf(6, pickedCap)
+        if (pickedCount < fillTarget) {
             offer(diverseFill(usable,
                 selected.map { it.nameEn }.toSet()),
-                stopAtPicked = minOf(3, pickedCap))
+                stopAtPicked = fillTarget)
         }
         return Shortlist(selected.toList(), pickedCount, best)
     }
 
     /**
-     * 这一轮要不要把工具清单发给模型（模型主、工具辅）：
-     * 无附件的纯寒暄/感谢不挂工具，少误调也少等首字；
-     * 带附件或办事/疑问照常给精简短名单。调用方（主聊天
-     * streamChat 与能力摘要）统一走这里，不再各判一份。
+     * 这一轮要不要把工具清单发给模型：恒挂（2026-12-24
+     * 用户定死工具/规则不许限制模型发挥）。原「纯寒暄/
+     * 感谢不挂工具」是规则替模型决定这句不用工具，删掉：
+     * 寒暄句模型自己决定纯聊天还是顺手办事，工具只是
+     * 辅助、摆在手边，用不用模型说了算。代价是寒暄句
+     * 请求体变大、首字稍慢——用户已明确选模型自由优先。
+     * 签名保留兼容调用方（主聊天/唤醒窗/能力摘要）。
      */
     fun shouldExposeTools(userText: String,
                           hasAttachment: Boolean = false): Boolean =
-        hasAttachment ||
-            !AutoToolRouter.pureChatSkipsTools(userText)
+        true
 
     /**
      * 模型说工具不够用时，单轮放宽一次：按同一句原话再
-     * 挑一批没给过的。只放宽一轮由调用方保证，这里不
+     * 挑一批没给过的（默认 16 个，原 8 个放宽了也常常
+     * 还没真工具）。只放宽一轮由调用方保证，这里不
      * 记状态。直接按分取没给过的下一批（强命中优先、
      * 弱命中次之、还不够按分类多样补），不再走 pick
      * 的骨架填充再把骨架滤掉白占名额——骨架这轮若没
@@ -393,7 +432,7 @@ object ModelShortlist {
      */
     fun widenOnce(userText: String, tools: List<Tool>,
                   alreadyShown: Set<String>,
-                  extraCount: Int = 8): List<Tool> {
+                  extraCount: Int = 16): List<Tool> {
         val usable = tools.map { it.safe() }.filter {
             it.risk != Risk.BLOCK && it.available() &&
                 it.nameEn !in LOCAL_ONLY_TOOLS &&
@@ -411,13 +450,16 @@ object ModelShortlist {
         ordered += RealtimeFacts.shortlistFloorNames(userText)
             .mapNotNull { byName[it] }
         ordered += scored.filter { it.second > 0 }.map { it.first }
+        // 放宽批全给：含删文件/终端等首轮随机补位藏起的
+        // 工具，模型明说不够用时再藏就是限制发挥
         ordered += diverseFill(usable,
-            ordered.map { it.nameEn }.toSet())
+            ordered.map { it.nameEn }.toSet(),
+            includeExcluded = true)
         return ordered.take(extraCount.coerceIn(1, MAX_PICKED))
     }
 
     /**
-     * 用户问「你能做什么」时的本地精简总览，≤10 行：
+     * 用户问「你能做什么」时的本地精简总览，≤12 行：
      * 按用途分类计数+几个代表名，不整屏罗列近两百个
      * 名字。用户明说全部/详细才走能力清单工具全列。
      */
@@ -433,15 +475,15 @@ object ModelShortlist {
         val lines = mutableListOf(
             "当前可用 " + usable.size + " 个工具，自然说就能用：")
         for ((cat, names) in buckets) {
-            if (lines.size >= 9) break
+            if (lines.size >= 11) break
             lines += cat + " " + names.size + " 个：" +
-                names.take(4).joinToString("、") +
-                if (names.size > 4) " 等" else ""
+                names.take(6).joinToString("、") +
+                if (names.size > 6) " 等" else ""
         }
         lines += "如「今天天气」「搜索新闻」「打开微信」；" +
             "上面只数已启用的，默认关/已关的包不在内、" +
             "这轮用不了。想看完整名单说「列出全部工具」。"
-        return lines.take(10).joinToString("\n")
+        return lines.take(12).joinToString("\n")
     }
 }
 
@@ -465,12 +507,13 @@ object JustUsedTools {
 
     // 持久化（2026-12-23 收口）：只存工具英文名（低敏、
     // 无用户内容），带会话归属+时刻；进程被杀重启后
-    // 同一会话 30 分钟内恢复，归属对不上/过期一律丢，
+    // 同一会话 2 小时内恢复（与追问承接时效对齐），
+    // 归属对不上/过期一律丢，
     // 不把别的对话的工具带进来。存 lite 偏好与其它
     // 本机状态同处，不新增文件。
     private const val PREFS = "lite"
     private const val KEY = "just_used_tools"
-    const val PERSIST_FRESH_MS = 30 * 60_000L
+    const val PERSIST_FRESH_MS = 120 * 60_000L
 
     /** 编码：归属\t时刻\t工具名逗号串（纯函数可测）。 */
     internal fun encode(owner: String, at: Long,

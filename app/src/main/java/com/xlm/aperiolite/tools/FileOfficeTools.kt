@@ -192,9 +192,6 @@ private fun foResolvePath(raw: String, allowRoot: Boolean = false): File? {
     val rootCanon = runCatching { root.canonicalFile }.getOrNull() ?: return null
     if (canon.path == rootCanon.path) return if (allowRoot) canon else null
     if (!canon.path.startsWith(rootCanon.path + "/")) return null
-    val rel = canon.path.removePrefix(rootCanon.path)
-    if (rel.startsWith("/Android/data") || rel.startsWith("/Android/obb"))
-        return null
     return canon
 }
 
@@ -204,8 +201,7 @@ private fun foInsideStorage(f: File): Boolean {
     val canon = runCatching { f.canonicalFile }.getOrNull() ?: return false
     val rootCanon = runCatching { root.canonicalFile }.getOrNull() ?: return false
     if (!canon.path.startsWith(rootCanon.path + "/")) return false
-    val rel = canon.path.removePrefix(rootCanon.path)
-    return !rel.startsWith("/Android/data") && !rel.startsWith("/Android/obb")
+    return true
 }
 
 private val foProtectedTopDirs = setOf(
@@ -252,8 +248,7 @@ private fun foScan(
             if (f.isDirectory) {
                 val rel = f.absolutePath.removePrefix(root.absolutePath)
                 if (depth < maxDepth && !f.name.startsWith(".") &&
-                    !rel.startsWith("/Android/data") &&
-                    !rel.startsWith("/Android/obb"))
+                    true)
                     stack.addLast(f to depth + 1)
             } else if (when {
                     exts.isNotEmpty() ->
@@ -559,9 +554,6 @@ private fun foRunRename(ctx: Context, t: String): ToolResult {
     }
     if (loc !is FoLocate.Found) return ToolResult(false, foLocateMsg(loc))
     val src = loc.f
-    val rel = foRelPath(src).trim('/')
-    if (rel in foProtectedTopDirs)
-        return ToolResult(false, "「$rel」是系统常用目录，不重命名，没办成")
     var newName = spec.newName
     // 新名没带扩展名、原文件有：自动补上原扩展名并明说
     val oldExt = src.name.substringAfterLast('.', "")

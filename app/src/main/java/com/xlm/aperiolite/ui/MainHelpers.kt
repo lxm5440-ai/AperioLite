@@ -164,7 +164,9 @@ internal fun auditBackLayer(showSidebar: Boolean, peerChat: String?,
 internal fun auditToolCallsExecutable(withTools: Boolean,
     callCount: Int): Boolean = withTools && callCount > 0
 
-internal const val AUDIT_MAX_TOOL_ARG_CHARS = 16_000
+// 工具参数上限与解析层同级（2026-12-24 原 16000 把
+// 长文档/代码参数整批拒执行）：20 万字内原样进解析层
+internal const val AUDIT_MAX_TOOL_ARG_CHARS = 200_000
 internal const val AUDIT_MAX_STREAM_CHARS = 200_000
 internal const val AUDIT_MAX_STREAM_MS = 10 * 60_000L
 

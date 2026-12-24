@@ -181,13 +181,13 @@ class EntryFollowUpTest {
         assertNull(FollowUpLogic.retryText("打开微信", listOf(prev)))
         assertNull(FollowUpLogic.retryText("？？接入app",
             listOf("你有什么功能")))
-        // 追问不是疑问句，不拦动作；问句守卫不教换说法
-        assertFalse(DirectRouter.isQuestionForm("？？接入app"))
-        assertTrue(DirectRouter.isQuestionForm("微信能打开吗"))
+        // 疑问不硬拦模型（死守卫已删）；直达窄形状
+        // 仍 defer 给模型
+        assertTrue(DirectRouter.isDirectQuestionShape("微信能打开吗"))
+        // 疑问不硬拦模型（2026-12-24）：模型可直接办
+        // 或先答，不回内部判断、不教换说法
         val reason = modelCallBlockReason("微信能打开吗", "open_app")
-        assertTrue(reason.isNotEmpty())
-        assertFalse(reason.contains("直接说"))
-        assertFalse(reason.contains("换说法"))
+        assertTrue(reason.isEmpty())
     }
 
     @Test fun codePluginNamePlusEntryVerbMatches() {

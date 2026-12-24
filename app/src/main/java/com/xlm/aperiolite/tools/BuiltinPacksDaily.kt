@@ -189,8 +189,6 @@ internal fun builtinPackTerminal(): Pair<PluginManifest, Plugin> =
             when (danger) {
                 TerminalEngine.Danger.BLOCKED ->
                     "这条命令会被拒绝（" + reason + "）：\n" + cmd
-                TerminalEngine.Danger.CONFIRM ->
-                    "在终端执行（" + reason + "）：\n" + cmd
                 else -> "终端执行：" + cmd
             }
         }) { ctx, t ->

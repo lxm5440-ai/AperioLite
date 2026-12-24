@@ -80,7 +80,7 @@ tools/gen_pc_protocol.py 从它生成，CI 跑 tools/check_pc_protocol.py
 | kind | text 格式 | 确认 | 说明 / 平台 |
 |---|---|---|---|
 | ping | 空 | | 在线 + 电脑端版本 |
-| batch | JSON 数组 [{kind,text,confirmed}] ≤8 | 逐件 | 一次多件逐件执行，确认类逐件把关，一件失败不拖后面（v1.5 对齐手机直控 batch） |
+| batch | JSON 数组 [{kind,text,confirmed}]，件数不限（防失控顶 200） | 逐件 | 一次多件逐件执行逐件回执，确认类逐件把关，一件失败不拖后面 |
 | status | 空 | | 主机名/系统/用户目录/磁盘剩余/版本 |
 | capabilities | 空 | | JSON：version/platform/capabilities/confirm_required |
 | help | 空 | | 命令简表 |

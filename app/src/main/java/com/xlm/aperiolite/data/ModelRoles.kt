@@ -174,6 +174,21 @@ object ModelRoles {
     }
 
     /**
+     * 用户明确指定（绑定/面板单独选）时的不合格判定：
+     * 实测判✕只是某次探测的结果，模型名/中转变了就可能
+     * 过时，用户明确指定就照用、真不行接口会明说失败；
+     * 只有结构上干不了（没密钥/非 https/选工具专用/
+     * 生成嵌入类/纯聊天选工具）才拦。自动选仍用
+     * [ineligibleReason] 严格过滤，不自动征用判✕的。
+     */
+    fun explicitIneligibleReason(role: ModelRole,
+                                 c: RoleCandidate): String =
+        ineligibleReason(role, c.copy(
+            chatState = ModelCapabilities.UNKNOWN,
+            toolsState = ModelCapabilities.UNKNOWN,
+            visionState = ModelCapabilities.UNKNOWN))
+
+    /**
      * 解析一个角色现在该用哪份配置。
      * 顺序写死：绑定可用就用绑定 → 绑定失效明说原因并自动选 →
      * 没绑定直接自动选。自动规则按角色（见 [autoPick]），
@@ -192,9 +207,16 @@ object ModelRoles {
                 return autoOrNone(role, candidates, currentId,
                     "绑定的配置已不存在（可能被删了），已退回自动选")
             }
-            val why = ineligibleReason(role, hit)
-            if (why.isEmpty())
-                return Resolution(role, hit, Source.BOUND)
+            val why = explicitIneligibleReason(role, hit)
+            if (why.isEmpty()) {
+                // 绑定照用；实测曾判✕的在 note 里明说，
+                // 不静默、也不拿旧探测结果否掉用户指定
+                val probeWhy = ineligibleReason(role, hit)
+                return Resolution(role, hit, Source.BOUND,
+                    if (probeWhy.isEmpty()) ""
+                    else "实测曾判不合（" + probeWhy +
+                        "），按你的绑定照用")
+            }
             return autoOrNone(role, candidates, currentId,
                 "绑定的「" + hit.label + "」现在不能用：" + why +
                     "，已退回自动选")
@@ -220,7 +242,8 @@ object ModelRoles {
                 "没有选工具模型：配一份 ScaleDown toolcall 自动配对，" +
                     "或给选工具绑定一份支持工具的模型"
             ModelRole.VISION ->
-                "没有能看图的模型配置，给看图绑定一份多模态模型"
+                "没有能看图的模型配置（当前配置实测看图✕或" +
+                    "不能聊天），给看图绑定一份多模态模型"
             ModelRole.SUMMARY ->
                 "没有能聊天的模型配置，先在模型配置里配好一份"
         }
@@ -273,7 +296,13 @@ object ModelRoles {
                 (proven.firstOrNull { it.id == currentId }
                     ?: proven.firstOrNull()
                     ?: likely.firstOrNull { it.id == currentId }
-                    ?: likely.firstOrNull())?.let { it to "" }
+                    ?: likely.firstOrNull()
+                    // 名字认不出的新多模态/中转别名：当前
+                    // 配置没被实测判✕就先让它真试一次，
+                    // 不凭名字清单断定看不了图；真不支持
+                    // 接口会明说失败，不假装已看图
+                    ?: usable.firstOrNull {
+                        it.id == currentId })?.let { it to "" }
             }
         }
     }

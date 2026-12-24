@@ -52,11 +52,12 @@ class ModelFirstSixTest {
             FakeTool("蓝牙", "bluetooth_manage", "蓝牙配对"),
             FakeTool("生成图片", "generate_image", "生成图片"),
             FakeTool("找文件", "find_file", "查找文件"))
-        // 纯寒暄零命中：不塞随机分类补位（pickedCount=0）
+        // 2026-12-24 模型为主：纯寒暄照挂工具+补候选，
+        // 用不用由模型决定，规则不替它决定
         val sel = ModelShortlist.pick("你好", tools)
-        assertEquals(0, sel.pickedCount)
-        assertFalse(ModelShortlist.shouldExposeTools("你好"))
-        assertFalse(ModelShortlist.shouldExposeTools("谢谢"))
+        assertTrue(sel.pickedCount > 0)
+        assertTrue(ModelShortlist.shouldExposeTools("你好"))
+        assertTrue(ModelShortlist.shouldExposeTools("谢谢"))
         // 带附件/办事/疑问照常挂工具
         assertTrue(ModelShortlist.shouldExposeTools("你好", true))
         assertTrue(ModelShortlist.shouldExposeTools("帮我打开微信"))
@@ -99,10 +100,13 @@ class ModelFirstSixTest {
         assertTrue(FollowUpReply.plan("？", prev, 2_000L,
             modelFirst = false)
             is FollowUpReply.Plan.AnswerHere)
-        // 明确缺权限仍本地直达说明（系统硬事实）
+        // 明确缺权限也交模型想绕行（2026-12-24 模型
+        // 为主），不本地固定话术断言绕不过去抢答
         val perm = prev.copy(missingPermission = "无障碍")
-        assertTrue(FollowUpReply.plan("？", perm, 2_000L)
-            is FollowUpReply.Plan.AnswerHere)
+        val permPlan = FollowUpReply.plan("？", perm, 2_000L)
+        assertTrue(permPlan is FollowUpReply.Plan.HintForModel)
+        assertTrue((permPlan as FollowUpReply.Plan.HintForModel)
+            .prompt.contains("缺权限：无障碍"))
     }
 
     @Test fun recentMaterialRiskGate() {

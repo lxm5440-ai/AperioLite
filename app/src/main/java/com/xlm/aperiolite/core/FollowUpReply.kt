@@ -47,15 +47,19 @@ data class PrevTask(
     val attempts: Int = 0)
 
 object FollowUpReply {
-    /** 超过这个时长，追问不再绑旧任务。 */
-    const val STALE_AFTER_MS = 30 * 60_000L
+    /** 超过这个时长，追问不再绑旧任务（30 分钟->2 小时：
+     *  隔一会儿回来追问「？」仍是同一件，承接提示只是
+     *  给模型多一份摘要、不是硬绑执行，绑错了模型结合
+     *  历史也能纠正；断链让模型当新话查同名应用更糟）。 */
+    const val STALE_AFTER_MS = 120 * 60_000L
     /** 状态时间比现在还晚超过这个量，视为不可信。 */
     const val FUTURE_SKEW_MS = 5 * 60_000L
     private val ONLY_PUNCT_RE = Regex("^[?？!！。…\\s]+$")
 
     sealed class Plan {
-        /** 本地直接答（权限卡点/纯问号+明确失败原因），
-         *  不上模型，省一轮也少一层跑偏。 */
+        /** 本地直接答（仅 modelFirst=false 兜底/单测用；
+         *  默认模型为主，缺权限/纯问号都走 HintForModel
+         *  交模型决定怎么办，不本地固定话术抢答）。 */
         data class AnswerHere(val text: String) : Plan()
         /** 给模型的承接提示（内部，不上屏）。 */
         data class HintForModel(val prompt: String) : Plan()
@@ -242,17 +246,15 @@ object FollowUpReply {
             (prev.attempts >= 1 && perm.isEmpty()))
             return Plan.HintForModel(hintPrompt(
                 followUpText, prev, stuck, escalate = true))
-        // 明确缺权限：直达说明+出路，不复读长文案；
-        // 第二轮换说法提醒这一步绕不过去，不逐字重复
+        // 明确缺权限也交模型（2026-12-24 模型为主）：
+        // 原本地固定话术断言「绕不过去」就抢答，模型没
+        // 机会想不用该权限的路（换通道/换工具/先办能办
+        // 的部分）。缺权限是事实、写进承接提示，怎么办
+        // 模型决定；实在绕不过再由模型通俗说明打开哪项。
         if (perm.isNotEmpty())
-            return Plan.AnswerHere(
-                if (prev.attempts >= 1)
-                    "还是卡在系统权限「" + perm +
-                        "」没开，这一步不打开我这边绕不过去。" +
-                        "打开后把原话再发一次，我直接接着办原来的。"
-                else
-                    "上一步卡在系统权限「" + perm +
-                        "」没开。打开后把原话再发一次，我直接接着办。")
+            return Plan.HintForModel(hintPrompt(
+                followUpText, prev, stuck,
+                escalate = prev.attempts >= 1))
         // 纯问号+有明确失败原因：原因+下一步，禁止原样
         // 复读。卡点若是上一条回复的长段原文（调用方拿
         // 上一条截断当卡点时最常见），报出来就是复读，
@@ -269,8 +271,7 @@ object FollowUpReply {
                     stuckNorm.length * 4 >= prevNorm.length * 3))
         // 模型是主：纯问号追问默认不拿本地固定话术抢答，
         // 落到下面 HintForModel 带卡点摘要交模型自然说明
-        // 并换路重试；明确缺权限（上一分支）仍本地直达
-        // 说明，因为那是系统硬事实、模型答也绕不过。
+        // 并换路重试；缺权限同样交模型（上一分支）。
         // modelFirst=false 保留旧本地直答（单测/兜底用）。
         if (!modelFirst &&
             ONLY_PUNCT_RE.matches(followUpText.trim()) &&
@@ -290,9 +291,9 @@ object FollowUpReply {
                            escalate: Boolean): String =
         buildString {
             append("【上一轮摘要】用户说：")
-            append(prev.taskText.take(160))
+            append(prev.taskText.take(300))
             if (stuck.isNotEmpty())
-                append("；卡点：").append(stuck.take(160))
+                append("；卡点：").append(stuck.take(240))
             if (!prev.toolName.isNullOrBlank())
                 append("；涉及工具：").append(prev.toolName)
             if (!prev.missingPermission.isNullOrBlank())
@@ -309,6 +310,11 @@ object FollowUpReply {
             if (stuck.isNotEmpty())
                 append("卡点已经告诉过用户，不要原样再说一遍，" +
                     "先给新进展或下一步。")
+            if (!prev.missingPermission.isNullOrBlank())
+                append("缺权限是事实，但先想有没有不用这个" +
+                    "权限的路（换通道/换工具/先办能办的部分），" +
+                    "实在绕不过再通俗说明打开哪一项、打开后" +
+                    "你直接接着办，不要让用户把原话再发一遍。")
             if (escalate)
                 append("这件已经追问多轮还卡着：换一条完全不同" +
                     "的路径办，不要重复上一轮的说法和做法；" +
@@ -349,6 +355,7 @@ object FollowUpReply {
         if (!repeated) return newText
         return "刚才那件我已经自动重试并自救过一遍，还是卡在" +
             "同一步，没办成。卡点是：" + core.take(200) +
-            "\n按这一步处理完，把原话再发一次就直接办，不用换说法。"
+            "\n这一步处理完告诉我一声，我接着办原来的，" +
+            "不用把原话再发一遍。"
     }
 }

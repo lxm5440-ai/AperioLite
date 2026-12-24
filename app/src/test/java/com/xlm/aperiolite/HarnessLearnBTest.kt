@@ -170,12 +170,13 @@ class HarnessLearnBTest {
         assertTrue(prompt.contains("已追问1轮"))
         assertTrue(prompt.contains("完全不同的路径"))
         assertTrue(prompt.contains("不要原样再说一遍"))
-        // 缺权限第二轮换说法、第三轮转模型升级
+        // 缺权限第二轮也交模型升级想绕行（2026-12-24
+        // 模型为主），不本地断言绕不过去
         val perm2 = FollowUpReply.plan("？",
             prev(attempts = 1, permission = "无障碍"), 2_000L)
-        assertTrue(perm2 is FollowUpReply.Plan.AnswerHere)
-        assertTrue((perm2 as FollowUpReply.Plan.AnswerHere)
-            .text.contains("绕不过去"))
+        assertTrue(perm2 is FollowUpReply.Plan.HintForModel)
+        assertTrue((perm2 as FollowUpReply.Plan.HintForModel)
+            .prompt.contains("缺权限：无障碍"))
         val perm3 = FollowUpReply.plan("？",
             prev(attempts = 2, permission = "无障碍"), 2_000L)
         assertTrue(perm3 is FollowUpReply.Plan.HintForModel)

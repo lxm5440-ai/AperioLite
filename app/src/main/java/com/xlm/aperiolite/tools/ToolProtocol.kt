@@ -108,8 +108,8 @@ class ToolArgs private constructor(
                 1L -> true; 0L -> false; else -> null
             }
             is ToolValue.Text -> when (v.value.trim().lowercase()) {
-                "true", "1", "yes", "是", "开", "打开", "启用" -> true
-                "false", "0", "no", "否", "关", "关闭", "停用" -> false
+                "true", "1", "yes", "on", "enabled", "是", "开", "打开", "启用", "开启" -> true
+                "false", "0", "no", "off", "disabled", "否", "关", "关闭", "停用", "关掉" -> false
                 else -> null
             }
             else -> null
@@ -120,16 +120,32 @@ class ToolArgs private constructor(
      *  ——换了就是办错事，宁可让调用方报参数问题。 */
     fun enumValue(field: String, allowed: List<String>): String? {
         val raw = text(field)?.trim() ?: return null
-        return allowed.firstOrNull { it.equals(raw, ignoreCase = true) }
+        return allowed.firstOrNull {
+            it.equals(raw, ignoreCase = true) }
+            // 模糊唯一命中（daily_repeat→daily）直接归一，
+            // 与 ArgNormalize 同口径，不硬拦模型
+            ?: allowed.filter { a ->
+                val given = raw.lowercase()
+                    .replace("-", "_").replace(" ", "_")
+                val want = a.lowercase().replace("-", "_")
+                given.contains(want) || want.contains(given)
+            }.singleOrNull()
     }
 
     fun list(field: String): List<ToolValue>? =
         (fields[field] as? ToolValue.ListVal)?.items
 
     fun textList(field: String): List<String>? =
+        // 数字/开关混在文字列表里转文字照用，不整表作废
         list(field)?.mapNotNull {
-            (it as? ToolValue.Text)?.value
-        }?.takeIf { it.size == list(field)?.size }
+            when (it) {
+                is ToolValue.Text -> it.value
+                is ToolValue.IntVal -> it.value.toString()
+                is ToolValue.DoubleVal -> it.value.toString()
+                is ToolValue.Bool -> it.value.toString()
+                else -> null
+            }
+        }
 
     fun obj(field: String): ToolArgs? =
         (fields[field] as? ToolValue.ObjectVal)?.args
@@ -178,7 +194,7 @@ class ToolArgs private constructor(
         // 嵌套深度封顶：模型参数正常两三层封顶足够；
         // 超深的异常 JSON 降为文本标记，不递归爆栈，
         // 也不把整段深层内容原样塞给工具。
-        private const val MAX_DEPTH = 8
+        private const val MAX_DEPTH = 16
 
         private fun jsonObjectToFields(
             obj: JSONObject, depth: Int

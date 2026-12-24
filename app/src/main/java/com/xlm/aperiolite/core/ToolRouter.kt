@@ -58,21 +58,6 @@ object AutoToolRouter {
     /** 清单里表示「这句不用工具」的假工具名，选它=直接聊天。 */
     const val NO_TOOL = "no_tool_needed"
 
-    private val SKIP_STRIP_RE = Regex(
-        "[\\s，。！？、；：,.!?;:'\"“”‘’~～…·\\-—_()（）\\[\\]【】]")
-    private val SKIP_SYMBOL_RE = Regex("[\\p{So}\\p{Sk}]")
-    // 情绪状态短句整句锚定（见 shouldSkipRouter）：时间与
-    // 我/咱可省、先后都认（「我今天心情不错」同类），程度
-    // 词长词在前（不太好先于不好、糟透了先于了尾巴）。
-    // 语气尾不含呢/么：疑问闸在前已拦，写了也到不了这里。
-    private val MOOD_CHAT_RE = Regex(
-        "^(?:(?:今天|最近|现在|刚才|刚刚)?(?:我|咱)?" +
-            "|(?:我|咱)(?:今天|最近|现在|刚才|刚刚)?)" +
-            "(?:心情|状态|感觉|精神)" +
-            "(?:挺好|很好|不错|超好|还行|一般|不太好|不好" +
-            "|很差|好差|糟透了|崩了)" +
-            "(?:啊|呀|吧|嘛|了|哦)?$")
-
     /** 一份已配配置（密钥用到时才解密，不在配对判断时反复走 Keystore）。 */
     data class Resolved(val profile: ModelProfile) {
         fun apiKey(store: Store): String = store.profileApiKey(profile.id)
@@ -197,122 +182,19 @@ object AutoToolRouter {
         }
 
     /**
-     * 纯逻辑：这句明显只是短问候/感谢/告别时跳过选工具请求，
-     * 确认类（好的/可以/行）不跳：上一句提议办事时它正是要
-     * 靠上下文选工具的那句，跳过会让聊天模型假报已办。
-     * 直接聊天，省一次路由往返。办事、疑问、查实时信息一律不跳
-     * （宁可多问一次路由，也不把真请求当闲聊吞掉）。
-     * 判断保守：去掉标点空格后整句能被问候/感谢/告别/确认词
-     * 逐段拼满才跳；带问号/疑问词/办事词/实时词、或稍长一点
-     * 都不跳。调用方：resolve 出配对后先问它，true 就直接聊天。
+     * 这句要不要跳过选工具模型：恒不跳（2026-12-24 用户
+     * 定死工具/规则不许限制模型发挥）。原整套寒暄/感谢/
+     * 吐槽/情绪词表判定「纯闲聊不问选工具、不挂工具」，
+     * 是规则替模型决定这句配不配用工具——寒暄后紧跟的
+     * 指代、吐槽里藏的真请求都被吞过。现每句都交选工具
+     * 模型自己判断选工具还是选「不用工具」，主模型路同理
+     * 恒挂短名单（ModelShortlist.shouldExposeTools）。
+     * 代价：寒暄句多一次选工具往返/请求体变大，用户已
+     * 明确选模型自由优先。签名保留兼容调用方。
      */
-    /**
-     * 单模型路的纯聊天判定：与跳过选工具同一套保守标准
-     * （整句只是问候/感谢/告别才算）。命中时请求不带整份
-     * tools 清单——上百个工具的说明+参数形状是首字前最大
-     * 的一块请求体，问候句带它纯属白等；办事/疑问/实时
-     * 信息一律不命中，照常带工具，不把真请求当闲聊吞掉。
-     */
-    fun pureChatSkipsTools(text: String): Boolean =
-        shouldSkipRouter(text)
+    fun pureChatSkipsTools(text: String): Boolean = false
 
-    fun shouldSkipRouter(text: String): Boolean {
-        val t = text.lowercase()
-            .replace(SKIP_STRIP_RE, "")
-            .replace(SKIP_SYMBOL_RE, "")
-        if (t.isEmpty()) return true
-        if (t.length > 16) return false
-        // 托付确认不跳：上文提议办事时「靠你了」是确认，
-        // 不是纯吐槽（吐槽词表含靠/你/了会拼满误判）
-        if (t in setOf("靠你了", "交给你了", "拜托了",
-                "拜托你了", "就靠你了")) return false
-        // 「在吗」只是打招呼确认在不在，不算疑问办事
-        if (t in setOf("在吗", "你在吗", "小欧在吗", "在不在")) return true
-        // 吐槽/俚语闲聊（2026-12-23 真机：「搞鸡毛」被当
-        // 任务找工具、找不到报未执行）：整句就是吐槽词
-        // 拼满才算纯聊天，放疑问闸前（「什么鬼」带什么
-        // 不是真疑问）；带办事内容拼不满，照常走工具
-        var ventRest = t
-        var ventHit = false
-        while (ventRest.isNotEmpty()) {
-            val hit = VENT_TOKENS.firstOrNull {
-                ventRest.startsWith(it) } ?: break
-            ventHit = true
-            ventRest = ventRest.removePrefix(hit)
-        }
-        if (ventHit && ventRest.isEmpty()) return true
-        // 疑问不跳：问句可能要查东西/办事，交给路由判断
-        if (listOf("吗", "呢", "么", "什么", "怎么", "为什么", "为啥",
-                "谁", "哪", "几", "多少", "何时", "是否", "能不能",
-                "可不可以", "有没有", "是不是", "对不对", "好不好",
-                "行不行", "?", "？").any { it in t }) return false
-        // 办事/实时信息不跳
-        if (listOf("帮我", "帮个忙", "帮一下", "帮忙", "请", "打开",
-                "关闭", "关掉", "设置", "提醒",
-                "闹钟", "查", "搜", "找", "买", "订", "发", "删",
-                "记", "写", "画", "生成", "翻译", "播放", "暂停",
-                "截图", "导航", "拨", "打电话", "天气", "新闻",
-                "几点", "时间", "日期", "价格", "股票", "汇率",
-                "路况", "附近", "快递", "比分", "热搜", "下载",
-                "上传", "安装", "卸载", "重启", "关机", "付款",
-                "转账", "外卖", "打车", "机票", "酒店", "电影",
-                "音乐", "视频", "照片", "文件", "应用", "软件")
-                .any { it in t }) return false
-        // 情绪状态短句（2026-12-24 评测补强）：SKIP_TOKENS
-        // 只列了「今天心情不错」等几条固定说法，「最近状态
-        // 一般」「我心情不太好」「刚才感觉糟透了」这类同类
-        // 形状拼不满会白挂工具清单。严格锚定整句：可选时间
-        // +可选我/咱+心情/状态/感觉/精神+程度词+语气尾，
-        // 放疑问闸与办事闸之后，带问/带活儿的先被上面拦下，
-        // 不误吞真请求；长度再卡 14，稍长就交路由判断。
-        if (t.length <= 14 && MOOD_CHAT_RE.matches(t)) return true
-        // 感谢开头且短、无办事疑问（上面已排除）：「谢谢你的帮助」也跳
-        if (listOf("谢谢", "多谢", "感谢", "thank").any { t.startsWith(it) } &&
-            t.length <= 14) return true
-        // 整句逐段拼满问候/感谢/告别/确认词才跳，长词优先
-        var rest = t
-        while (rest.isNotEmpty()) {
-            val hit = SKIP_TOKENS.firstOrNull { rest.startsWith(it) }
-                ?: return false
-            rest = rest.removePrefix(hit)
-        }
-        return true
-    }
-
-    /** 吐槽/俚语闲聊词：整句拼满才算纯聊天（见上）。 */
-    private val VENT_TOKENS = listOf(
-        "搞鸡毛", "搞什么鬼", "搞什么", "搞毛", "什么鬼",
-        "真服了", "服了你", "服了", "无语了", "无语",
-        "醉了", "离谱", "扯淡", "胡扯", "瞎搞", "乱搞",
-        "我靠", "卧槽", "我去", "靠", "烦死了", "气死了",
-        "气死", "笑死了", "笑死", "绝了", "牛逼", "牛批",
-        "厉害了", "真行", "好家伙", "我的天", "天哪",
-        // 「X死我了」复合吐槽同类（2026-12-24 评测补强）：
-        // 只认整句拼满，「气死我了打开微信」拼不满照常办事
-        "笑死我了", "笑死我", "气死我了", "气死我",
-        "烦死我了", "烦死我", "乐死我了", "乐死我",
-        "吓死我了", "吓死我",
-        "哎呀", "哎哟", "唉", "呵呵哒", "哈哈哈", "哈哈",
-        "你", "啊", "呀", "吧", "了", "呢", "哦", "嘛"
-    ).sortedByDescending { it.length }
-
-    private val SKIP_TOKENS = listOf(
-        "不好意思", "对不起", "没关系", "不客气", "辛苦了", "辛苦啦",
-        "早上好", "上午好", "中午好", "下午好", "晚上好", "夜里好",
-        "回头见", "明天见", "下次见", "一会儿见", "待会见",
-        "先这样",
-        "你好呀", "你好啊", "您好", "你好", "在吗", "在不在",
-        "谢谢你", "谢谢", "多谢", "感谢", "晚安", "再见", "拜拜",
-        "没事", "抱歉", "哈哈", "呵呵", "嘿嘿", "小欧",
-        "今天心情不错", "心情不错", "今天心情很好", "心情很好",
-        "今天很开心", "我很开心", "很开心", "今天开心", "开心",
-        "今天有点累", "有点累", "好累", "有点困", "困了",
-        "aperio", "hello", "goodmorning", "goodafternoon",
-        "goodevening", "goodnight", "goodbye", "thankyou",
-        "thanks", "seeyou", "bye", "hey", "hi",
-        "嗯嗯", "哦哦", "啊啊", "嗯", "哦", "啊",
-        "哇", "哎", "啦", "呀", "吧"
-    ).sortedByDescending { it.length }
+    fun shouldSkipRouter(text: String): Boolean = false
 
     /**
      * 问选工具模型这句要不要用工具（同步调用，放后台线程）。
@@ -341,12 +223,21 @@ object AutoToolRouter {
         // 路由器配置能力标签），没把握保留全量 compact 清单
         // 进程重启后同一会话的刚用工具先恢复再选名单
         JustUsedTools.restoreIfNeeded(store.appContext())
+        // 候选预算：选工具模型是专职选工具的，候选太少
+        // 关键词漏捞就选不到真工具。未实测上限时下限给
+        // 32（原按默认标签 12/16，漏召回明显）；实测过
+        // 上限（maxTools>0）尊重实测，接口真带不了硬塞
+        // 只会整轮失败，那是能力事实不是规则限制。
+        val caps = route.router.profile.caps
+        val candidateLimit = if (caps.maxTools > 0)
+            caps.effectiveMaxTools().coerceAtLeast(3)
+        else maxOf(32, caps.effectiveMaxTools())
+            .coerceAtMost(ModelShortlist.MAX_PICKED)
         val candidateTools = ModelShortlist.pick(
             (history.takeLast(2).joinToString(" ") { it.text } +
                 " " + userText), tools,
             JustUsedTools.keepNames(),
-            route.router.profile.caps.effectiveMaxTools()
-                .coerceAtLeast(3)).tools
+            candidateLimit).tools
         val compactTools = toolsJson(candidateTools, compact = true)
         if (compactTools.length() == 0) return Pick.NoTool
         val body = runCatching {
@@ -518,13 +409,15 @@ object AutoToolRouter {
         val arr = JSONArray()
         arr.put(JSONObject().put("role", "system").put("content",
             "你是工具路由器，只负责为用户这句话选最合适的工具，" +
-                "不回答问题本身。需要查实时信息、操作手机、打开应用、" +
-                "设提醒、记账、搜索、生成图片视频等办事请求，选对应工具；" +
-                "天气/新闻/股价/汇率/比分/路况/热搜选 web_search" +
+                "不回答问题本身。用不用工具、选哪个，由你结合" +
+                "上下文自己判断。需要查实时信息、操作手机、打开应用、" +
+                "设提醒、记账、搜索、生成图片视频等办事请求，通常选对应工具；" +
+                "天气/新闻/股价/汇率/比分/路况/热搜通常选 web_search" +
                 "（天气没有单独工具），电量/存储选 system_status，" +
-                "时间日期选 datetime，这类实时句不许选不用工具；" +
+                "时间日期选 datetime，这类实时信息靠工具查才准，" +
+                "不要凭记忆编；" +
                 "一句话里有几件互相独立的事，就一次选几个工具" +
-                "（最多 8 个），每件一件，不要只选第一件；" +
+                "，每件一件，不要只选第一件；" +
                 "只有一件事就只选一个。" +
                 "参数按工具说明填，text/query/input 类参数填结合" +
                 "上下文补全后的完整指令：指代换成真对象（如把" +
@@ -540,18 +433,19 @@ object AutoToolRouter {
                     if (it.isBlank()) "" else
                         it + "。短句结合这份状态和最近对话" +
                             "理解指代再选工具；" } +
-                "工具说明里【消歧】写了不用它的情形就不要选它，" +
-                "在近义工具里按消歧选最对口的那个；" +
-                "参数缺一两个细节也先选工具、把已知的填上，" +
-                "不要因为缺细节就选不用工具。" +
+                "工具说明里【消歧】写了各工具的边界，在近义" +
+                "工具里按消歧选最对口的那个；" +
+                "参数缺一两个细节也可以先选工具、把已知的填上，" +
+                "缺细节本身不是放弃办事的理由。" +
                 "闲聊、打招呼、知识问答、写作翻译解释、观点讨论、" +
-                "问原理，或现有工具办不了的事，选 " + NO_TOOL + "，" +
-                "表示直接用聊天模型回答。拿不准但像办事就选最接近的工具，只有明显闲聊/讨论才选 " + NO_TOOL +
-                "，不要乱选工具。"))
+                "问原理，或现有工具办不了的事，可以选 " + NO_TOOL + "，" +
+                "表示直接用聊天模型回答；寒暄里藏着办事意图、" +
+                "或拿不准时，选最接近的工具或选 " + NO_TOOL +
+                " 都由你判断，不要为了选而选、也不要怕选。"))
         // 带最近几句上下文，方便理解「刚才那个」「再来一次」这类指代；
         // 每句截断，路由请求保持小、快
         var lastHistKey = ""
-        history.takeLast(6).forEach { m ->
+        history.takeLast(10).forEach { m ->
             if (m.text.isBlank() ||
                 m.role !in listOf("user", "assistant")) return@forEach
             // 连着重复的同一句只带一次，不白占路由上下文
@@ -564,8 +458,13 @@ object AutoToolRouter {
                 FakeToolCallGuard.sanitizeAssistantHistory(m.text)
             else m.text
             if (clean.isBlank()) return@forEach
+            // agent loop 的工具观察整段给选工具模型看
+            // （截 800 字会把结果中间砍掉，它只能瞎选）；
+            // 普通历史仍截 800 保持路由请求小而快
             arr.put(JSONObject().put("role", m.role)
-                .put("content", headTail(clean)))
+                .put("content", headTail(clean,
+                    if (clean.startsWith("【工具观察】"))
+                        12000 else 800)))
         }
         arr.put(JSONObject().put("role", "user").put("content", userText))
         applyDisambiguation(compactTools)
@@ -586,7 +485,7 @@ object AutoToolRouter {
             .put("tools", toolArr)
             .put("tool_choice", "required")
             .put("stream", false)
-            .put("max_tokens", 1024)
+            .put("max_tokens", 2048)
     }
 
     /**
@@ -618,8 +517,8 @@ object AutoToolRouter {
             // 不是两件事）；同工具不同参数是真多件，保留
             val call = name to argsRaw.ifBlank { "{}" }
             if (call !in calls) calls += call
-            // 解析层先封顶防异常回复撑爆；执行队列还有更小的上限并明说
-            if (calls.size >= 32) break
+            // 解析层封顶 64 只防异常回复撑爆，不限正常多件
+            if (calls.size >= 64) break
         }
         if (calls.isEmpty()) return Pick.NoTool
         return Pick.Tools(calls)
@@ -649,7 +548,7 @@ object AutoToolRouter {
         val real = calls.filter {
             it.first.isNotEmpty() && it.first != NO_TOOL
         }.map { it.first to it.second.ifBlank { "{}" } }
-            .distinct().take(32)
+            .distinct().take(64)
         if (real.isNotEmpty()) return Pick.Tools(real)
         if (error.isNotBlank())
             return Pick.Failed(error + "，已直接聊天")

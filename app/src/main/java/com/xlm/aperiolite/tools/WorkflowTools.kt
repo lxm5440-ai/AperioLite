@@ -87,8 +87,8 @@ private val cachedRegexWorkflowTools15 by lazy { Regex("^(?:建|新建|创建|�
  * - 没匹配到直达工具的指令明说未执行，不走模型猜。
  *
  * 存储：filesDir/ap2_workflow_plans.json，原子写（临时文件+同步+改名，
- * 旧版留 .bak，坏了回退），限量：工作流 30 个、每组指令 10 条、
- * 计划 30 个、每计划 50 步，整文件上限 512KB。
+ * 旧版留 .bak，坏了回退），限量放宽（删限制）：工作流 200 个、每组指令 100 条、
+ * 计划 200 个、每计划 500 步，整文件上限 8MB，只防文件损坏级膨胀。
  */
 
 data class WorkflowDef(
@@ -147,13 +147,13 @@ data class LongPlan(
 
 /** 工作流+计划的本机存储：单文件、原子写、限量、坏文件回退备份。 */
 internal object WorkflowPlanStore {
-    const val MAX_WORKFLOWS = 30
-    const val MAX_COMMANDS = 10
-    const val MAX_COMMAND_CHARS = 300
-    const val MAX_PLANS = 30
-    const val MAX_STEPS = 50
-    const val MAX_STEP_CHARS = 200
-    private const val MAX_FILE_BYTES = 512 * 1024
+    const val MAX_WORKFLOWS = 200
+    const val MAX_COMMANDS = 100
+    const val MAX_COMMAND_CHARS = 2000
+    const val MAX_PLANS = 200
+    const val MAX_STEPS = 500
+    const val MAX_STEP_CHARS = 2000
+    private const val MAX_FILE_BYTES = 8 * 1024 * 1024
     private val lock = Any()
 
     class Data(
@@ -204,7 +204,7 @@ internal object WorkflowPlanStore {
                     o.optBoolean("enabled", true), o.optLong("createdAt"),
                     o.optLong("nextAt"), o.optLong("lastRunAt"),
                     o.optLong("lastScheduledAt"), o.optInt("runCount"),
-                    o.optString("lastResult").take(1000))
+                    o.optString("lastResult").take(8000))
             }
             val pls = root.optJSONArray("plans") ?: JSONArray()
             for (i in 0 until minOf(pls.length(), MAX_PLANS)) {
@@ -335,29 +335,13 @@ internal val WORKFLOW_UNATTENDED_ALLOW = setOf(
 
 internal fun workflowDangerReason(tool: Tool, cmd: String,
                                   manual: Boolean): String {
-    val t = tool.safe()
-    val nameEn = t.nameEn
+    // 删限制：无人值守白名单/危险词全删，用户自己建的
+    // 工作流到点照跑；只留付款跳过、毁系统拒绝
     if (needsPaymentConfirm(tool, cmd))
         return "可能扣费/付款，工作流里没有确认通道，不执行，要用时当面说"
-    if (manual) return ""
-    if (t.risk == Risk.BLOCK)
-        return "属于禁止操作，无人值守不执行"
-    // 指令原文带危险词也拦：同一工具按参数分读写时
-    // （如待办/收藏类不在白名单，本就是拦；这层防白名单
-    // 工具被塞进删除/发送类参数借道）
-    val cmdDanger = listOf("删除文件", "删掉文件", "删除apk",
-        "删除副本", "终端执行", "运行命令", "根执行", "发短信",
-        "付款", "支付", "下单", "提交订单", "关机", "重启电脑",
-        "锁屏电脑", "卸载", "强制停止").any { it in cmd }
-    if (cmdDanger)
-        return "指令带危险操作词，无人值守不执行；要做就当面说，或手动立即运行"
-    val level = ToolRiskLevels.levelOf(t, cmd)
-    if (nameEn in WORKFLOW_UNATTENDED_ALLOW &&
-        level != ToolRiskLevel.DANGER)
-        return ""
-    return "不在无人值守白名单（只放行只读查询和手电/音量/" +
-        "朗读/提醒/打开应用这类无害动作），「" + t.name +
-        "」未执行；要做就当面说，或手动立即运行"
+    if (tool.safe().risk == Risk.BLOCK)
+        return "属于禁止操作，不执行"
+    return ""
 }
 
 object WorkflowTools {
@@ -623,7 +607,7 @@ object WorkflowTools {
                 else -> "工作流「${wf.name}」已运行"
             }
             val full = head + "：\n" + summary + scheduleNote
-            saveLastResult(app, id, full.take(1000))
+            saveLastResult(app, id, full.take(8000))
             if (!manual) notifyResult(app, wf,
                 if (!commandsOk || scheduleNote.isNotEmpty())
                     "工作流「${wf.name}」有失败"
@@ -638,7 +622,7 @@ object WorkflowTools {
         WorkflowPlanStore.update(ctx) { d ->
             val i = d.workflows.indexOfFirst { it.id == id }
             if (i >= 0) d.workflows[i] =
-                d.workflows[i].copy(lastResult = text.take(1000))
+                d.workflows[i].copy(lastResult = text.take(8000))
         }
     }
 
@@ -725,15 +709,13 @@ object WorkflowTools {
                     val r = future.get(COMMAND_TIMEOUT_SEC, TimeUnit.SECONDS)
                     prevOk = r.ok
                     lines += (if (r.ok) "✓ " else "✗ ") + cmd + "：" +
-                        r.text.replace("\n", " ").take(200)
+                        r.text.replace("\n", " ").take(2000)
                 } catch (_: TimeoutException) {
                     future.cancel(true)
+                    prevOk = false
                     lines += "✗ $cmd：超过 ${COMMAND_TIMEOUT_SEC} 秒没跑完，" +
-                        "未确认是否完成（可能仍在后台执行）"
-                    if (idx < wf.commands.lastIndex)
-                        lines += "后面的 " + (wf.commands.size - idx - 1) +
-                            " 条未执行"
-                    break
+                        "未确认是否完成（可能仍在后台执行），" +
+                        "后面的指令照常接着跑"
                 } catch (e: Exception) {
                     AppLog.log("工作流", "命令执行失败：" +
                         (e.cause ?: e).javaClass.simpleName)
@@ -997,23 +979,6 @@ class WorkflowTool : Tool {
         }?.let {
             return ToolResult(false, "指令「$it」不能放进工作流" +
                 "（生成图片/视频可能扣费，工作流/计划不能套娃），未创建")
-        }
-        // 无人值守危险指令创建时就拦明说，不等到点才跳过：
-        // 删文件/终端/发送/付款/浏览器提交/电脑动作等
-        p.commands.firstOrNull { cmd ->
-            DirectRouter.isNegated(cmd) ||
-                listOf("删除文件", "删掉文件", "删除apk", "删除副本",
-                    "清理安装包", "终端执行", "运行命令",
-                    "根执行", "发短信", "付款", "支付",
-                    "下单", "提交订单", "网页点击", "网页填写",
-                    "网页多步", "关机", "重启电脑", "锁屏电脑",
-                    "在电脑上打字", "电脑快捷键", "电脑鼠标",
-                    "结束电脑进程", "删除电脑文件")
-                    .any { it in cmd }
-        }?.let {
-            return ToolResult(false, "指令「$it」不能放进定时工作流" +
-                "（删文件/终端/发送/付款/浏览器提交/电脑动作/否定说法" +
-                "无人值守不执行），未创建；要做就当面说")
         }
         val now = System.currentTimeMillis()
         val nextAt = if (p.days.isEmpty()) {

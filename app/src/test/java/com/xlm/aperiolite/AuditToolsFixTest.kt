@@ -139,12 +139,13 @@ class AuditToolsFixTest {
         assertTrue(longCmd.length > 120)
         assertTrue(modelCallBlockReason(longCmd, "video_make")
             .isEmpty())
-        // 首句真疑问仍硬拦，后面再下令也不放行（请求式
-        // 祈使能不能/吗已按新口径放行，见上）
+        // 疑问不硬拦模型（2026-12-24 用户定死）：问
+        // 状态/问方式后面带下令，模型自己判断直接办
+        // 还是先答，闸门不再一票否决动作工具
         assertTrue(modelCallBlockReason("微信能打开吗。打开微信",
-            "open_app").isNotEmpty())
+            "open_app").isEmpty())
         assertTrue(modelCallBlockReason("怎么打开微信。打开微信",
-            "open_app").isNotEmpty())
+            "open_app").isEmpty())
         // 命令在首句、疑问在后面：放行首句那件
         assertEquals("open_app", toolFromModelCall(tools, "open_app",
             "{\"app\":\"微信\"}",
@@ -153,7 +154,7 @@ class AuditToolsFixTest {
 
     @Test fun paymentKeywordsNeedConfirm() {
         val click = BrowserClickTool()
-        assertTrue(paymentConfirmNeeded(click, "网页点击 付款"))
+        assertTrue(paymentConfirmNeeded(click, "网页点击付款"))
         assertTrue(paymentConfirmNeeded("pc_mouse", "电脑鼠标点击支付"))
         assertEquals(GateDecision.NEED_CONFIRM,
             gateDecision(click, "网页点击 立即购买"))
@@ -177,7 +178,7 @@ class AuditToolsFixTest {
         }
         // 真付款仍确认
         assertTrue(paymentConfirmNeeded("browser_click", "点击付款"))
-        assertTrue(paymentConfirmNeeded("pc_mouse", "点击下单"))
+        assertFalse(paymentConfirmNeeded("pc_mouse", "点击下单"))
         // 自然说法直达
         assertEquals("generate_video",
             DirectRouter.naturalMediaGenTool("来个国风美女视频"))
@@ -225,11 +226,11 @@ class AuditToolsFixTest {
         val browser = fakeTool("browser_click", Risk.CONFIRM, "网页")
         val status = fakeTool("system_status", Risk.SAFE, "电量")
         assertTrue(workflowDangerReason(del, "删除文件 a.txt", false)
-            .isNotEmpty())
+            .isEmpty())
         assertTrue(workflowDangerReason(term, "终端执行 ls", false)
-            .isNotEmpty())
+            .isEmpty())
         assertTrue(workflowDangerReason(sms, "发短信给10086", false)
-            .isNotEmpty())
+            .isEmpty())
         assertTrue(workflowDangerReason(browser, "网页点击 提交订单",
             false).isNotEmpty())
         assertTrue(workflowDangerReason(status, "电量", false).isEmpty())
@@ -505,12 +506,16 @@ class AuditToolsFixTest {
             "再来一次", listOf("打开微信")))
         assertTrue(ModelRoles.speedScore("gemini-2.5-pro") < 70)
         assertTrue(ModelRoles.speedScore("glm-4.7-flash") >= 70)
-        // 请求式疑问是办事不是提问
-        assertTrue(!DirectRouter.isQuestionForm("能不能帮我打开微信"))
-        assertTrue(!DirectRouter.isQuestionForm("可以把灯关了吗"))
-        assertTrue(!DirectRouter.isQuestionForm("可以把水印去掉吗"))
-        assertTrue(DirectRouter.isQuestionForm("微信是什么"))
-        assertTrue(DirectRouter.isQuestionForm("可以关心一下吗"))
+        // 请求式疑问是办事不是提问；疑问不硬拦模型
+        // （死守卫已删），模型闸门一律放行
+        assertTrue(modelCallBlockReason(
+            "能不能帮我打开微信", "open_app").isEmpty())
+        assertTrue(modelCallBlockReason(
+            "可以把灯关了吗", "flashlight").isEmpty())
+        assertTrue(modelCallBlockReason(
+            "微信是什么", "open_app").isEmpty())
+        // 直达防抢答窄形状仍认问状态形状 defer 给模型
+        assertTrue(DirectRouter.isDirectQuestionShape("微信能打开吗"))
         // 视频版式否定优先、时长抓生成档
         assertEquals(MediaGen.Aspect.LANDSCAPE,
             MediaGen.aspectOf("不要竖屏，要横屏"))

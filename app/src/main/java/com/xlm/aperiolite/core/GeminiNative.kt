@@ -115,14 +115,32 @@ object GeminiNative {
             else "generateContent"
         val url = nativeBase(baseUrl) + "/models/" +
             encodePathSegment(model) + ":" + method
+        val body = convertBody(openAiBody)
+        // 自用不设道德门槛：官方地址把可调安全过滤放开，
+        // 不让默认阈值拦用户自己的照片/文件/话题；自定义
+        // 代理可能不认这个字段，只在官方地址带，免整单 400
+        if (HostGuard.isGemini(baseUrl))
+            body.put("safetySettings", safetySettings())
         return Request.Builder()
             .url(url)
             .header("x-goog-api-key", cleanKey(key))
             .header("Accept", if (stream) "text/event-stream"
                 else "application/json")
-            .post(convertBody(openAiBody).toString()
+            .post(body.toString()
                 .toRequestBody("application/json".toMediaType()))
             .build()
+    }
+
+    /** 可调安全过滤全放开（官方地址用，见 request）。 */
+    internal fun safetySettings(): JSONArray {
+        val out = JSONArray()
+        for (cat in listOf("HARM_CATEGORY_HARASSMENT",
+            "HARM_CATEGORY_HATE_SPEECH",
+            "HARM_CATEGORY_SEXUALLY_EXPLICIT",
+            "HARM_CATEGORY_DANGEROUS_CONTENT"))
+            out.put(JSONObject().put("category", cat)
+                .put("threshold", "BLOCK_NONE"))
+        return out
     }
 
     /** 原生模型列表：GET /v1beta/models，同样只用 x-goog-api-key。 */
@@ -408,6 +426,11 @@ object GeminiNative {
                 "Gemini 拦截了这次请求（$block），稍后再试一次"
             safetyFinish && outText.isEmpty() && calls.isEmpty() ->
                 "Gemini 拦截了这次回复（$finish），稍后再试一次"
+            finish == "MAX_TOKENS" && outText.isEmpty() &&
+                calls.isEmpty() ->
+                "Gemini 回复被长度上限截断，没生成正文" +
+                    "（思考可能吃光了输出额度）；把任务拆小" +
+                    "或关小思考档再试"
             finish == "MAX_TOKENS" && calls.isNotEmpty() -> {
                 // 工具调用被截断：参数可能不完整，绝不执行半截调用
                 outCalls = emptyList()
@@ -621,24 +644,31 @@ object GeminiNative {
         }
         if (name.isEmpty()) {
             return JSONObject().put("text",
-                "[工具结果] " + text.take(8_000))
+                "[工具结果] " + capToolText(text))
         }
-        val response = if (raw is JSONObject) raw else {
+        // JSON 对象结果以前绕过限长整段塞回；超长同样
+        // 头尾截断包成 result，不让一份结果撑爆上下文
+        val response = if (raw is JSONObject &&
+            text.length <= 8_000) raw else {
             val trimmed = text.trim()
-            val parsed = if (trimmed.startsWith("{"))
+            val parsed = if (trimmed.startsWith("{") &&
+                text.length <= 8_000)
                 runCatching { JSONObject(trimmed) }.getOrNull() else null
-            parsed ?: JSONObject().put("result", text.take(8_000)
-                .let {
-                    if (text.length > 8_000)
-                        it + "…（结果太长已截断，共 " + text.length + " 字）"
-                    else it
-                })
+            parsed ?: JSONObject().put("result", capToolText(text))
         }
         val fnResponse = JSONObject().put("name", name)
             .put("response", response)
         if (id.isNotEmpty()) fnResponse.put("id", id)
         return JSONObject().put("functionResponse", fnResponse)
     }
+
+    /** 工具结果限长：头 6000 + 尾 2000，中间省略明说总长。 */
+    private fun capToolText(text: String): String =
+        if (text.length > 8_000)
+            text.take(6_000) +
+                "\n…（结果太长，中间省略，共 " + text.length +
+                " 字）…\n" + text.takeLast(2_000)
+        else text
 
     private fun contentParts(
         content: Any?,
@@ -719,9 +749,17 @@ object GeminiNative {
             val comma = clean.indexOf(',')
             if (comma <= 5) return null
             val meta = clean.substring(5, comma)
-            val mime = meta.substringBefore(';').ifBlank { "image/jpeg" }
+            val mime = meta.substringBefore(';').trim()
+                .lowercase().ifBlank { "image/jpeg" }
             val data = clean.substring(comma + 1)
             if (data.isBlank()) return null
+            if (mime !in IMAGE_MIMES) {
+                // Gemini 只认这几种图片格式；不支持的明说
+                // 降级，不让一张图把整单请求打成 400
+                return JSONObject().put("text",
+                    "[附了一张 $mime 图片，Gemini 接口" +
+                        "不支持这个格式，未发送]")
+            }
             return JSONObject().put("inlineData", JSONObject()
                 .put("mimeType", mime).put("data", data))
         }
@@ -732,6 +770,10 @@ object GeminiNative {
         }
         return null
     }
+
+    private val IMAGE_MIMES = setOf(
+        "image/jpeg", "image/png", "image/webp",
+        "image/heic", "image/heif")
 
     private fun guessImageMime(url: String): String {
         val path = url.substringBefore('?').lowercase()
@@ -853,7 +895,14 @@ object GeminiNative {
                 openAi.optInt("max_completion_tokens")
             else -> 0
         }
-        if (maxTokens > 0) config.put("maxOutputTokens", maxTokens)
+        // Gemini 2.5 的思考词元算进 maxOutputTokens：
+        // 调用方给了小上限又开思考，正文会被思考吃光。
+        // 已知 budget 时把上限抬高 budget，与 Anthropic
+        // 通道同一口径；level 档预算不确定就不猜
+        val thinking = thinkingConfig(openAi, model)
+        val budget = thinking?.optInt("thinkingBudget", 0) ?: 0
+        if (maxTokens > 0) config.put("maxOutputTokens",
+            if (budget > 0) maxTokens + budget else maxTokens)
         if (openAi.has("temperature")) {
             config.put("temperature", openAi.optDouble("temperature"))
         }
@@ -863,9 +912,7 @@ object GeminiNative {
         if (responseFormat?.optString("type") == "json_object") {
             config.put("responseMimeType", "application/json")
         }
-        thinkingConfig(openAi, model)?.let {
-            config.put("thinkingConfig", it)
-        }
+        thinking?.let { config.put("thinkingConfig", it) }
         return if (config.length() == 0) null else config
     }
 

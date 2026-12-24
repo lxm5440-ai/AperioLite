@@ -164,12 +164,12 @@ class DirectRouterNarrow20261224Test {
         assertNull(DirectRouter.contextualDirectionText("下", hist))
         assertFalse(DirectRouter.isDirectionFollowUp("下"))
         assertFalse(DirectRouter.isDirectionFollowUp("上"))
-        // 安全守卫原口径保留（多处复用，三例外不动）：
-        // isQuestionForm 仍认请求形，窄的是直达层判定
+        // 否定叫停保留（听懂用户，三例外不动）；疑问
+        // 不硬拦模型（死守卫已删），直达防抢答窄形状
+        // 只 defer 给模型
         assertTrue(DirectRouter.isNegated("不要打开微信"))
         assertFalse(DirectRouter.isNegated("别忘了打开微信"))
-        assertFalse(DirectRouter.isQuestionForm("打开微信行不行"))
-        assertTrue(DirectRouter.isQuestionForm("微信能打开吗"))
+        assertTrue(DirectRouter.isDirectQuestionShape("微信能打开吗"))
         assertTrue(DirectRouter.isConceptQuestion("怎么打开微信"))
     }
 

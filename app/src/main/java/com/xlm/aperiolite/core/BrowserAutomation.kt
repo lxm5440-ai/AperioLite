@@ -42,6 +42,13 @@ object BrowserAutomation {
     private const val MAX_VALUE_LEN = 4000
     private const val MAX_TARGET_LEN = 500
     private const val MAX_RESULT_LEN = 8000
+    /**
+     * 多步防失控顶（不是步数限制）：正常长流程几十步远
+     * 够不到；每步最长等 35 秒，500 步理论上能跑数小时，
+     * 顶只拦模型把步骤清单写爆的失控情况。用户停止在
+     * 每步开始与等待中都查，任一步失败停下逐件明说。
+     */
+    const val MAX_STEPS = 500
     private const val CLEANUP_AGE_MS = 10 * 60 * 1000L
 
     val ACTIONS = setOf("open", "read", "click", "fill", "scroll", "back", "reload",
@@ -155,14 +162,18 @@ object BrowserAutomation {
      * 连续多步：同一次调用里按顺序执行（打开→填账号→填密码→点登录），
      * 任一步失败就停下明说停在哪一步，不硬闯后面的步骤。
      * steps 每项形状同 execute 参数：action/url/text/selector/field/
-     * value/sensitive/submit/direction/amount。最多 8 步。
+     * value/sensitive/submit/direction/amount。步数不设
+     * 限制（防失控顶 [MAX_STEPS] 步，超了整批未执行明说，
+     * 不偷偷只跑前半截）；逐件进度汇报+逐件回执。
      */
     fun executeSteps(ctx: Context, steps: JSONArray): Outcome {
         if (steps.length() == 0)
             return Outcome(false, "没有要执行的网页步骤")
-        if (steps.length() > 8)
+        if (steps.length() > MAX_STEPS)
             return Outcome(false,
-                "一次最多连做 8 步（给了 ${steps.length()} 步），拆开再发，未执行")
+                "网页步骤 " + steps.length() + " 步超过防失控顶 " +
+                    MAX_STEPS + " 步，整批未执行；拆成几批" +
+                    "接着做即可，登录态保留着")
         val progress = StringBuilder()
         var last: Outcome? = null
         for (i in 0 until steps.length()) {
@@ -177,6 +188,8 @@ object BrowserAutomation {
             val sensitive = s.optBoolean("sensitive") ||
                 listOf("密码", "password", "passwd", "pwd")
                     .any { it in field.lowercase() || it in target.lowercase() }
+            ToolProgress.report("网页多步第 " + (i + 1) + "/" +
+                steps.length() + " 步 " + action + "…")
             val out = execute(
                 ctx, action,
                 url = s.optString("url"),
@@ -189,9 +202,12 @@ object BrowserAutomation {
                 amount = s.optInt("amount", 0))
             last = out
             val head = out.text.lineSequence().firstOrNull().orEmpty()
+            // 步数多时每件回执缩短，保全部件都进汇总
+            // 不被尾部截断吞掉（失败件全文另附在下面）
+            val headCap = if (steps.length() > 40) 40 else 160
             progress.append("第 ${i + 1} 步 $action：")
                 .append(if (out.ok) "成" else "败").append(" - ")
-                .append(head.take(160)).append("\n")
+                .append(head.take(headCap)).append("\n")
             if (!out.ok) return Outcome(false,
                 "网页多步操作停在第 ${i + 1} 步（$action）：\n$progress\n" +
                     out.text.take(MAX_RESULT_LEN), out.url, out.title)

@@ -1012,7 +1012,6 @@ private class RemoveWatermarkTool : Tool {
         if (!WatermarkLogic.isImageRequest(text,
                 AttachedVideoHolder.hasFresh())) return false
         if (DirectRouter.isNegated(text)) return false
-        if (DirectRouter.isQuestionForm(text)) return false
         return true
     }
 
@@ -1566,7 +1565,6 @@ private class ImageCropTool : Tool {
         if (!ImageEditLogic.isRequest(text,
                 AttachedImageHolder.hasFresh())) return false
         if (DirectRouter.isNegated(text)) return false
-        if (DirectRouter.isQuestionForm(text)) return false
         return true
     }
 
@@ -1769,7 +1767,6 @@ private abstract class LocalImageTool(
         if (!matches(text, AttachedImageHolder.hasFresh()))
             return false
         if (DirectRouter.isNegated(text)) return false
-        if (DirectRouter.isQuestionForm(text)) return false
         return true
     }
 
@@ -1943,7 +1940,6 @@ private class ImageReuseTool : Tool {
         if (!EditReuseLogic.isReuseRequest(text,
                 AttachedImageHolder.hasFresh())) return false
         if (DirectRouter.isNegated(text)) return false
-        if (DirectRouter.isQuestionForm(text)) return false
         return true
     }
 

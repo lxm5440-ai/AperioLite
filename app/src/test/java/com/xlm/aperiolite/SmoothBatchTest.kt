@@ -108,9 +108,10 @@ ToolResult(true, "ok")
 }
 
 @Test fun pureChatSkipsToolsTaskDoesNot() {
-assertTrue(AutoToolRouter.pureChatSkipsTools("你好"))
-assertTrue(AutoToolRouter.pureChatSkipsTools("谢谢"))
-assertTrue(AutoToolRouter.pureChatSkipsTools("在吗"))
+// 2026-12-24 模型为主：纯闲聊也挂工具，模型自己决定
+assertFalse(AutoToolRouter.pureChatSkipsTools("你好"))
+assertFalse(AutoToolRouter.pureChatSkipsTools("谢谢"))
+assertFalse(AutoToolRouter.pureChatSkipsTools("在吗"))
 assertFalse(AutoToolRouter
 .pureChatSkipsTools("帮我打开微信"))
 assertFalse(AutoToolRouter

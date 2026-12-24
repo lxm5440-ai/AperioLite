@@ -857,8 +857,12 @@ class TestV15Batch(unittest.TestCase):
         import json as _j
         self.assertFalse(ap2_pc.execute("batch", "[]")[0])
         self.assertFalse(ap2_pc.execute("batch", "not json")[0])
+        # 9 件不再被旧 8 件顶拦（防失控顶 200）
+        ok, out = ap2_pc.execute("batch", _j.dumps(
+            [{"kind": "ping"}] * 9))
+        self.assertTrue(ok); self.assertIn("成功 9 件", out)
         self.assertFalse(ap2_pc.execute("batch", _j.dumps(
-            [{"kind": "ping"}] * 9))[0])
+            [{"kind": "ping"}] * 201))[0])
         ok, out = ap2_pc.execute("batch", _j.dumps(
             [{"kind": "batch", "text": "[]"}]))
         self.assertFalse(ok)
@@ -869,7 +873,7 @@ class TestV15Batch(unittest.TestCase):
         self.assertEqual(d["version"], "1.6")
         self.assertEqual(d["protocol"], 2)
         self.assertIn("batch", d["capabilities"])
-        self.assertEqual(d["batch_max"], 8)
+        self.assertEqual(d["batch_max"], 200)
 
 
 if __name__ == "__main__":

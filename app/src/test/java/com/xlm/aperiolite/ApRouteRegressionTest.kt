@@ -137,8 +137,9 @@ class ApRouteRegressionTest {
                 expected in names)
             assertFalse("能力清单不许进模型候选",
                 "capability_list" in names)
-            assertTrue("候选封顶核心+20，实际 " + names.size,
-                names.size <= ModelShortlist.ALWAYS_SHOWN.size + 20)
+            // 2026-12-24 默认预算提到 32（原核心+20=30）
+            assertTrue("候选封顶默认预算32，实际 " + names.size,
+                names.size <= ModelShortlist.DEFAULT_PICK_LIMIT)
         }
     }
 
@@ -150,7 +151,7 @@ class ApRouteRegressionTest {
 
     @Test fun briefCatalogAtMostTenLines() {
         val s = ModelShortlist.briefCatalog(allTools)
-        assertTrue(s.lines().size <= 10)
+        assertTrue(s.lines().size <= 12)
         assertTrue(s.contains("当前可用"))
     }
 

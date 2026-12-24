@@ -1273,7 +1273,18 @@ object ContextualDelete {
         "^(好|好的|嗯|行|可以|那就)?(现在就|现在)?(把)?" +
         "(上面那些|上面这些|刚才那些|刚才这些|刚才那个|这些|那些|它们|它|这个|那个)?" +
         "(全部|全都|全|都)?(给我)?" +
-        "(删|删除|删掉|清理|清除)(了|掉|吧|了它|了它们)?$|" +
+        "(删|删除|删掉|清理|清除|清空|清掉|移除)(了|掉|吧|了它|了它们)?$|" +
+        // 动词在前、范围在后的口语语序：「删除全部/清除全部/
+        // 清空全部/删掉它们」同样是承接上文清单（2026-12-24
+        // 真机：列完旧包说「删除全部」被当没范围空参失败）
+        "^(好|好的|嗯|行|可以|那就)?(现在就|现在)?(给我)?" +
+        "(删|删除|删掉|清理|清除|清空|清掉|移除)" +
+        "(全部|全都|全|都|这些|那些|它们|上面那些|上面这些|" +
+        "刚才那些|刚才这些)(了|掉|吧)?$|" +
+        "^(好|好的|嗯|行|可以|那就)?(全清|全删|全清空|全清除)" +
+        "(了|掉|吧)?$|" +
+        // 删了一批没扫完后「继续删/继续扫/接着删」承接同一范围
+        "^(继续|接着|再继续|再接着)(删|删除|删掉|清理|清除|清空|清掉|扫|扫描)(了|掉|吧)?$|" +
         "^(删了它|删掉它|把它删了|删这个|删那个|删了它们|就删这些|就删那些|确认删除|确认删)$")
 
     fun isShortIntent(userText: String): Boolean {
@@ -1288,8 +1299,11 @@ object ContextualDelete {
     /** 喂给 contextualDeleteText 的规范短句（它只认固定说法）。 */
     fun canonical(userText: String): String {
         val clean = userText.trim().replace(cleanRe, "")
-        return if (listOf("全", "都", "这些", "那些", "它们")
-        .any { it in clean}) "全部删除" else "删除"
+        if (clean in listOf("继续扫", "继续扫描", "接着扫",
+                "再继续扫")) return "继续扫"
+        return if (listOf("全", "都", "这些", "那些", "它们",
+                "继续", "接着").any { it in clean})
+            "全部删除" else "删除"
     }
 
     /**
@@ -1306,6 +1320,13 @@ object ContextualDelete {
         if (!FakeToolCallGuard.hasDirectLabel(prev) &&
             !prev.startsWith("【直达执行")) return prev
         val body = FakeToolCallGuard.stripDirectLabels(prev).trim()
+        // 部分成功没办完（删了71个但没扫完/还有漏的）：
+        // 「继续删/删除全部」要承接同一范围接着删，
+        // 不能因为已删过一批就判没重复删
+        if (listOf("没扫完", "还有漏的", "再说一次继续",
+                "继续删", "继续扫", "只删了", "其余未删",
+                "没删完", "还没删完").any { it in body })
+            return body
         val failed = listOf("失败", "未执行", "没办成", "没删", "未删除",
             "无法", "不能", "报错", "没找到", "不存在", "已停止",
             "已取消", "没有返回结果").any { it in body}
@@ -1314,6 +1335,24 @@ object ContextualDelete {
             listOf("已删除", "删好了", "删除完成", "清理完成")
         .any { it in body}
         return if (failed &&!succeeded) body else null
+    }
+
+    /**
+    * 从助手历史里取承接范围：跳过自己刚发的「还差要删什么」
+    * 失败提示（里面举例的「删除下载目录全部apk」不是用户
+    * 刚定的范围，拿它合成会把最新版一起删），往前找真正
+    * 列清单/定范围的那条。直达成功不跳过（已删过不重复删）。
+    * 2026-12-24 真机：列旧包→「清除」失败提示→「删除全部」
+    * 必须还认得前面那份清单。
+    */
+    fun prevScopeText(assistantTexts: List<String>): String? {
+        val prev = assistantTexts.asReversed().firstOrNull { t ->
+            val s = t.trim()
+            s.isNotEmpty() && !s.startsWith("没删：还差要删什么") &&
+                !s.startsWith("没重复删：") &&
+                !s.startsWith("失败：还差要删什么")
+        }
+        return prevForRetry(prev)
     }
 
     /** 短句删除没真执行时的系统明说（不落模型）。 */

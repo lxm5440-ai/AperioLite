@@ -111,7 +111,7 @@ class TypedProtocolFlowTest {
         while (cur?.obj("a") != null) {
             cur = cur.obj("a"); depth++
         }
-        assertTrue(depth in 1..9)
+        assertTrue(depth in 1..17)
     }
 
     @Test fun typedArgsValidateUsesToolSpecs() {
@@ -127,7 +127,8 @@ class TypedProtocolFlowTest {
         val bad = ToolArgs.of(
             "direction" to "斜着", "amount" to 99999)
             .validate(specs)
-        assertEquals(setOf("invalid_enum", "out_of_range"),
+        // 超范围夹边界不再报 out_of_range，只剩枚举问题
+        assertEquals(setOf("invalid_enum"),
             bad.map { it.code }.toSet())
         assertTrue(ToolArgs.EMPTY.validate(specs)
             .any { it.code == "missing" })
@@ -153,7 +154,7 @@ class TypedProtocolFlowTest {
         timeout as ToolOutcome.Failure
         assertEquals(ToolErrorCode.TIMEOUT, timeout.code)
         assertTrue(timeout.verifyBeforeRetry)
-        assertFalse(timeout.retryable)
+        assertTrue(timeout.retryable)
     }
 
     @Test fun runTypedDefaultAndSafeWrapper() {

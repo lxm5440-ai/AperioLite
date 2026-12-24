@@ -39,11 +39,11 @@ class GoalModeTest {
         val s = state()
         assertEquals(20, s.spec.maxRounds)
         assertEquals(GoalMode.Status.RUNNING, s.status)
+        // 轮数硬上限已放宽到 10000，用户设 500 轮照算
         val over = GoalMode.create(
             GoalMode.Spec("目标x", "", 500), 0L)
         assertTrue(over.ok)
-        assertEquals(100, over.state!!.spec.maxRounds)
-        assertTrue(over.message.contains("上限 100"))
+        assertEquals(500, over.state!!.spec.maxRounds)
         // 完成样子没填用目标本身，不编
         assertEquals("目标x", over.state.spec.doneLooksLike)
         assertFalse(GoalMode.create(
@@ -254,7 +254,7 @@ class GoalModeTest {
         var s = state(checkCommand = "echo ok")
         s = GoalMode.modelClaim(s, "我完成了", 2000L).state!!
         val prompt = GoalMode.checkerPrompt(s, "ok")
-        assertTrue(prompt.contains("拆成 2-8"))
+        assertTrue(prompt.contains("拆成 1-64"))
         assertTrue(prompt.contains("检查命令真实输出"))
         // 自报结论不进检查提示当证据
         assertFalse(prompt.contains("我完成了"))

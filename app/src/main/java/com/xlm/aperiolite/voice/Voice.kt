@@ -1350,16 +1350,16 @@ class InAppRecognizer(
                         "zh-CN")
                     putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, true)
                     putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 5)
-                    // 说完停顿约0.9秒就收尾出结果，不等系统默认的长静默；
-                    // 个别引擎不认这几个参数会自动忽略，不影响识别
+                    // 静默收尾与底部窗统一（SpeechSilence）：
+                    // 停顿想词不截断；个别引擎不认会自动忽略
                     putExtra(
                         RecognizerIntent
                             .EXTRA_SPEECH_INPUT_COMPLETE_SILENCE_LENGTH_MILLIS,
-                        900L)
+                        SpeechSilence.COMPLETE_MS)
                     putExtra(
                         RecognizerIntent
                             .EXTRA_SPEECH_INPUT_POSSIBLY_COMPLETE_SILENCE_LENGTH_MILLIS,
-                        600L)
+                        SpeechSilence.POSSIBLY_COMPLETE_MS)
                     putExtra(
                         RecognizerIntent.EXTRA_CALLING_PACKAGE, ctx.packageName
                     )

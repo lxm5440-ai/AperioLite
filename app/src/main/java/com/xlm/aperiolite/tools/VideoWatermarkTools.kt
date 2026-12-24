@@ -1083,7 +1083,6 @@ private class RemoveVideoWatermarkTool : Tool {
         if (!VideoWatermarkLogic.isRequest(text,
                 AttachedVideoHolder.hasFresh())) return false
         if (DirectRouter.isNegated(text)) return false
-        if (DirectRouter.isQuestionForm(text)) return false
         return true
     }
 

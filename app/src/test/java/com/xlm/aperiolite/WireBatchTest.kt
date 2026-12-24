@@ -110,12 +110,13 @@ class WireBatchTest {
         assertEquals("无障碍", prev.missingPermission)
         assertEquals("script_oral_register", prev.toolName)
         assertTrue(prev.stuckReason!!.contains("无障碍"))
-        // 缺权限第二轮仍本地答、换说法不复读
+        // 缺权限第二轮交模型升级（2026-12-24 模型为
+        // 主），承接提示带缺权限与已追问轮数不复读
         val plan = FollowUpReply.plan("？？", prev,
             t0 + 120_000)
-        assertTrue(plan is FollowUpReply.Plan.AnswerHere)
-        assertTrue((plan as FollowUpReply.Plan.AnswerHere)
-            .text.contains("还是卡在"))
+        assertTrue(plan is FollowUpReply.Plan.HintForModel)
+        assertTrue((plan as FollowUpReply.Plan.HintForModel)
+            .prompt.contains("缺权限：无障碍"))
         // 过期不强绑
         assertTrue(FollowUpReply.isStale(prev,
             t0 + FollowUpReply.STALE_AFTER_MS + 120_000))

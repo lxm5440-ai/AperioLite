@@ -61,9 +61,12 @@ class TranslateRouteTest {
     @Test fun successTextNotesTruncation() {
         assertEquals("译文（英文）：\nhello",
             translateSuccessText("英文", " hello ", 2))
-        val long = translateSuccessText("简体中文", "译文", 7000)
+        // 上限已放宽到 12000：7000 字全文译不加截断说明
+        assertFalse(translateSuccessText("简体中文", "译文", 7000)
+            .contains("只译了前"))
+        val long = translateSuccessText("简体中文", "译文", 13000)
         assertTrue(long.startsWith("译文（简体中文）：\n译文"))
-        assertTrue(long.contains("只译了前6000字"))
+        assertTrue(long.contains("只译了前12000字"))
         assertTrue(long.contains("后面没译"))
     }
 

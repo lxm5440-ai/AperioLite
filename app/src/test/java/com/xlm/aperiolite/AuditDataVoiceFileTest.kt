@@ -91,7 +91,7 @@ class AuditDataVoiceFileTest {
             "/storage/emulated/0", setOf("apk"), "", 300)
         assertTrue("-iname '*.apk'" in cmd)
         assertTrue("-iname '*.apk (*)'" in cmd)
-        assertTrue("Android/data" in cmd && "-prune" in cmd)
+        assertFalse("-prune" in cmd)
         assertTrue("head -n 301" in cmd)
         // 引号转义防路径里的单引号把命令撑破
         assertEquals("'a'\\''b'", shellQuote("a'b"))

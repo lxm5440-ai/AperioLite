@@ -88,92 +88,6 @@ return ToolRiskLevel.MUTATE
 }
 
 /**
- * 失败记账唯一实现：熔断（ToolCircuitBreaker）与防绕圈
- * （ToolAntiLoop）以前各写一份 Entry/计数/封锁/清理，阈值
- * 与窗口不同但算法同形。差异全参数化保留：[maxFails] 连
- * 败几次封、[blockMs] 封多久、[staleMs] 旧账保鲜期、
- * [maxEntries] 清理阈值、[resetAfterBlockExpiry] 封锁到期
- * 是否不看保鲜直接清零（熔断是、防绕圈不是）。
- */
-internal class FailureLedger(
-    private val maxFails: Int,
-    private val blockMs: Long,
-    private val staleMs: Long,
-    private val maxEntries: Int,
-    private val resetAfterBlockExpiry: Boolean
-) {
-    private class Entry(var fails: Int, var blockedUntil: Long,
-                        var lastFailAt: Long)
-    private val entries = HashMap<String, Entry>()
-
-    /** 还封多少秒；0 = 没封。 */
-    @Synchronized
-    fun blockedSecondsLeft(key: String, now: Long): Long {
-        val e = entries[key] ?: return 0
-        if (now >= e.blockedUntil) return 0
-        return ((e.blockedUntil - now) / 1000).coerceAtLeast(1)
-    }
-
-    @Synchronized
-    fun record(key: String, ok: Boolean, now: Long) {
-        if (ok) { entries.remove(key); return }
-        val e = entries.getOrPut(key) { Entry(0, 0, now) }
-        if (resetAfterBlockExpiry &&
-            now >= e.blockedUntil && e.blockedUntil > 0) e.fails = 0
-        // 上次失败已过期（且不在封锁中）：重新计数，不拿旧账
-        // 一击封死；时钟回拨 now<lastFailAt 时不误清
-        if (now >= e.blockedUntil && now - e.lastFailAt > staleMs)
-            e.fails = 0
-        e.fails++
-        e.lastFailAt = now
-        if (e.fails >= maxFails) e.blockedUntil = now + blockMs
-        if (entries.size > maxEntries) entries.entries.removeAll {
-            now >= it.value.blockedUntil &&
-                now - it.value.lastFailAt > staleMs
-        }
-    }
-
-    @Synchronized
-    fun clear() = entries.clear()
-}
-
-/**
-* 工具熔断：同一工具连续失败 3 次，30 秒内再来明说未执行，
-* 不让坏插件反复卡队列、污染上下文。成功即清零；只读工具
-* 不熔断（查不到再查无害）；熔断到期自动恢复，不停用插件、
-* 不改用户开关。进程内有效。
-*/
-object ToolCircuitBreaker {
-const val MAX_CONSECUTIVE_FAILS = 3
-const val OPEN_MS = 30_000L
-/** 失败记录保鲜期：超过没再失败就当没发生过，条目可清、
-* 旧账不与新失败累计熔断（以前 fails 永不清零到可清理
-* 状态，清理条件 fails==0 永远不成立，表只进不出）。 */
-const val STALE_MS = 30 * 60_000L
-
-private val ledger = FailureLedger(
-MAX_CONSECUTIVE_FAILS, OPEN_MS, STALE_MS,
-maxEntries = 300, resetAfterBlockExpiry = true)
-
-/** 还熔断多少秒；0 = 没熔断。 */
-@Synchronized
-fun openSecondsLeft(nameEn: String,
-now: Long = System.currentTimeMillis()): Long =
-ledger.blockedSecondsLeft(nameEn, now)
-
-@Synchronized
-fun record(nameEn: String, ok: Boolean, readOnly: Boolean,
-now: Long = System.currentTimeMillis()) {
-if (readOnly) return
-ledger.record(nameEn, ok, now)
-}
-
-/** 测试/重置用。 */
-@Synchronized
-fun clear() = ledger.clear()
-}
-
-/**
 * 双层路由第一层：本地按名字/说明与用户原话的词面重合打分，
 * 筛出 Top N 候选给模型。只在有把握（最高分达阈值）时收窄；
 * 没把握返回全量——宁可多带工具，也不能把能办的事筛没、
@@ -182,7 +96,7 @@ fun clear() = ledger.clear()
 */
 object ToolCandidateSelector {
 const val CONFIDENT_SCORE = 4
-const val DEFAULT_LIMIT = 8
+const val DEFAULT_LIMIT = Int.MAX_VALUE
 
 private val SPLIT_RE = Regex("[\\s，。！？、；：,.!?;:'\"“”‘’~～…·\\-—_()（）\\[\\]/]+")
 private val NON_ALNUM_RE = Regex("[^a-z0-9]+")
@@ -244,41 +158,27 @@ val topScore: Int
 
 fun select(userText: String, tools: List<Tool>,
 limit: Int = DEFAULT_LIMIT): Selection {
-// 只对指代/承接短句不收窄（对象在上文，收窄会漏工具）；
-// 明确的短指令（如「联网搜索新闻」）照常收窄提速，
-// 不能按长度一刀切（v169 CI 两单测失败之一）
-if (listOf("这个","那个","它","刚才",
-"继续","再来","上一条","上面").any { it in userText })
-return Selection(tools.filter { it.safe().risk != Risk.BLOCK &&
-it.safe().available() }, false, 0)
+// 删限制（用户定死：规则不限制模型发挥）：不再按
+// 词面分数把工具筛到 8 个，模型看不到的工具等于
+// 没有。只排序不筛选——相关排前面、实时保底最前、
+// 核心优先；limit 参数保留兼容旧调用，不再截断。
+// 禁止级（毁系统）仍不给模型，其余可用全给。
 val usable = tools.filter {
 val t = it.safe()
-t.risk!= Risk.BLOCK && t.available()
+t.risk != Risk.BLOCK && t.available()
 }
-val cap = limit.coerceIn(3, 16)
-if (usable.size <= cap || userText.isBlank())
+if (usable.isEmpty() || userText.isBlank())
 return Selection(usable, false, 0)
 val userGrams = grams(userText)
 val scored = usable.map { it to score(userGrams, it)}
 .sortedByDescending { it.second}
-val top = scored.firstOrNull()?.second?: 0
-if (top < CONFIDENT_SCORE)
-return Selection(usable, false, top)
-// 实时保底：天气/电量句的搜索/状态工具排最前，
-// 不被词面噪声挤出候选（与 ModelShortlist 同口径）
+val top = scored.firstOrNull()?.second ?: 0
 val floor = com.xlm.aperiolite.core.RealtimeFacts
 .shortlistFloorNames(userText)
 .mapNotNull { n -> usable.firstOrNull { it.nameEn == n } }
-val picked = (floor + scored.filter { it.second > 0}
-.map { it.first }).distinctBy { it.nameEn }.take(cap)
-// 候选太少（<3）说明匹配面窄，补核心工具保底，
-// 模型至少有常用工具可选，不被迫误报办不了
-val filled = if (picked.size >= 3) picked else {
-val rest = usable.filter { it!in picked}
-.sortedBy { ToolTiers.tierOf(it).ordinal}
-(picked + rest).take(3)
-}
-return Selection(filled, true, top)
+val ranked = (floor + scored.map { it.first })
+.distinctBy { it.nameEn }
+return Selection(ranked, false, top)
 }
 }
 
@@ -346,12 +246,13 @@ object ExternalTaint {
      * 这条豁免保证用户本人指令不被注入确认误拦。
      */
     fun userAskedSendOrDelete(userText: String): Boolean {
-        val head = userText.trim().take(40)
+        val head = userText.trim().take(80)
         if (listOf("不要", "别删", "别发", "不用", "为什么", "怎么",
                 "如何").any { it in head }) return false
         return listOf("删除", "删掉", "删了", "清理", "清除",
-            "发送", "发给", "发微信", "发消息", "发短信",
-            "发邮件", "转发", "提交").any { it in head }
+            "移除", "去掉", "发送", "发给", "发微信", "发消息",
+            "发短信", "发邮件", "转发", "分享", "提交",
+            "发出去", "删").any { it in head }
     }
 
     fun mark(nameEn: String, now: Long = System.currentTimeMillis()) {

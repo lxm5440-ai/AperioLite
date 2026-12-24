@@ -159,6 +159,15 @@ object VideoStudioLogic {
      */
     const val MAX_TRANSFER_BYTES = 512L * 1024 * 1024
 
+    /**
+     * 一段视频剧本段数防失控顶（不是段数限制）：逐段
+     * 生成逐段扣额度、每段数分钟，100 段已是极长任务；
+     * 正常短剧几段到几十段远够不到。确认框明示总段数
+     * （扣费确认例外），逐段进度汇报，用户停止即停，
+     * 任一段失败停下明说已生成几段。
+     */
+    const val MAX_SEGMENTS = 100
+
     /** TTS wav 上限 200MB（PCM16 约 2.5 小时台词），防超长文本拖死编码。 */
     const val MAX_WAV_BYTES = 200L * 1024 * 1024
 
@@ -714,9 +723,12 @@ private class VideoMakeTool : StudioTool(
         val segs = VideoStudioLogic.parseScript(text)
         if (segs.isEmpty()) return ToolResult(false,
             "剧本为空。格式每行一段：画面：城墙少女 | 青槐：李扶摇！")
-        if (segs.size > 8) return ToolResult(false,
-            "一段视频最多 8 段剧本（生成逐段扣额度），这次 ${segs.size} 段，" +
-                "拆开分批做")
+        if (segs.size > VideoStudioLogic.MAX_SEGMENTS)
+            return ToolResult(false,
+                "剧本 ${segs.size} 段超过防失控顶 " +
+                    VideoStudioLogic.MAX_SEGMENTS +
+                    " 段（生成逐段扣额度），未开始生成，" +
+                    "拆开分批做即可")
         val route = MediaGen.pickRoute(Store(ctx), true)
             ?: return ToolResult(false, MediaGen.noRouteText(true))
         val dir = VideoStudioTools.workDir(ctx)
@@ -733,7 +745,9 @@ private class VideoMakeTool : StudioTool(
                     "秒，人物说话口型自然，无字幕"
                 val outcome = MediaGen.generate(ctx, true, prompt)
                 if (!outcome.ok) return ToolResult(false,
-                    "第 ${i + 1} 段生成失败，未成片：" + outcome.text)
+                    "第 ${i + 1}/${segs.size} 段生成失败，未成片" +
+                        "（前面已生成 ${clips.size} 段在相册）：" +
+                        outcome.text)
                 val uri = cachedRegexVideoStudioTools7
                     .find(outcome.text)?.groupValues?.get(1)
                     ?: return ToolResult(false,

@@ -125,7 +125,7 @@ object ThinkingLevel {
  * 思考程度真实落到请求：只给已知支持的模型族传对应参数，不乱传。
  * 智谱 GLM-4.5+/豆包 Ark 用 thinking.type；Qwen3 用 enable_thinking+thinking_budget；
  * GPT-5/o 系列用 reasoning_effort。纯聊天/未知模型不传原生参数，
- * 只用系统提示差异（快速求简洁、深入先拆解核对）。
+ * 只用系统提示差异（快速优先结论、深入想透核对）。
  */
 object ThinkingSupport {
     enum class Kind { EFFORT, THINKING_TYPE, ENABLE_BUDGET, GEMINI, ANTHROPIC, NONE, UNKNOWN }
@@ -191,7 +191,7 @@ object ThinkingSupport {
                         if (lv == ThinkingLevel.FAST) "disabled" else "enabled"))
                     // 标准/深入再叠提示差异，两档真有区别
                     return if (lv == ThinkingLevel.DEEP)
-                        "回答前先拆解问题、核对关键事实和边界，再给完整结论；不确定就明说。"
+                        "把问题想透、核对关键事实和边界，再给完整结论；不确定就明说。"
                     else ""
                 }
                 Kind.ENABLE_BUDGET -> {
@@ -207,8 +207,8 @@ object ThinkingSupport {
             }
         }
         return when (lv) {
-            ThinkingLevel.FAST -> "回答尽量简洁直接，先给结论，不展开无关细节。"
-            ThinkingLevel.DEEP -> "回答前先拆解问题、核对关键事实和边界，再给完整结论；不确定就明说。"
+            ThinkingLevel.FAST -> "优先给结论，篇幅按问题需要，不必铺垫。"
+            ThinkingLevel.DEEP -> "把问题想透、核对关键事实和边界，再给完整结论；不确定就明说。"
             else -> ""
         }
     }

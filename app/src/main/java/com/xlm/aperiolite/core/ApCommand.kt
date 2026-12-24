@@ -40,7 +40,8 @@ import java.util.concurrent.atomic.AtomicBoolean
  * - 停止真停：每件工具领 Stop 令牌，用户点停止后续件不再执行。
  * - 防重放：指令带过期时间（默认 10 分钟、最长 60 分钟），过期不执行；
  *   执行前先落盘「已收到」，崩溃/重启后不重复执行，结果未知明说。
- * - 一条指令最多 8 件工具，顺序执行，默认一件失败就停后面的。
+ * - 一条指令件数不设限制（防失控顶 MAX_COMMANDS 件），
+ *   顺序执行逐件回执，默认一件失败就停后面的。
  * 协议细节见 docs/muse-ap-command.md。后台线程调用。
  */
 object ApCommand {
@@ -787,12 +788,16 @@ object ApCommand {
                     .append(" 件未处理")
             }
             append("。")
+            // 件数多时每件摘要缩短，保全部件都进 8000 字
+            // 摘要不被尾部截断吞掉；逐件全文在 receipts
+            val perReceipt = (7000 / maxOf(total, 1))
+                .coerceIn(40, 500)
             for (i in 0 until receipts.length()) {
                 val r = receipts.optJSONObject(i) ?: continue
                 append("\n")
                     .append(if (r.optBoolean("ok")) "✓ " else "✕ ")
                     .append(r.optString("tool")).append("：")
-                    .append(r.optString("text").take(500))
+                    .append(r.optString("text").take(perReceipt))
             }
         }
         // 只有真调过工具才进已执行账本：全被拒绝/需确认/停止/
@@ -839,7 +844,10 @@ object ApCommand {
                        ranTools: Boolean = false) {
         updateTask(store, id) {
             it.put("status", status)
-            it.put("result", result.take(8000))
+            it.put("result", if (result.length > 8000)
+                result.take(7900) + "\n…（摘要太长已截断，共 " +
+                    result.length + " 字，逐件全文看 receipts）"
+                else result)
             it.put("receipts", receipts)
             it.put("finishedAt", System.currentTimeMillis())
             it.put("executedAt", System.currentTimeMillis())
@@ -867,7 +875,13 @@ object ApCommand {
  * 不碰 Android/工具执行，只看任务 JSON 本身。
  */
 object ApCommandLogic {
-    const val MAX_COMMANDS = 8
+    /**
+     * 防失控顶（不是件数限制）：正常批量远够不到；每件
+     * 真执行+逐件落盘回执，200 件已是极长任务。超了整条
+     * 未执行明说，不偷偷只跑前半截。有效期（默认 10 分钟
+     * 封顶 60）只管开跑前过期，开跑后逐件跑完/用户停止。
+     */
+    const val MAX_COMMANDS = 200
     const val MAX_ARGS_CHARS = 65536
     const val DEFAULT_TTL_MS = 10 * 60_000L
     const val MAX_TTL_MS = 60 * 60_000L
@@ -925,7 +939,8 @@ object ApCommandLogic {
         val cmds = commands(task)
         if (cmds.isEmpty()) return "缺 tool/commands"
         if (cmds.size > MAX_COMMANDS) {
-            return "一件指令最多 $MAX_COMMANDS 件工具，给了 ${cmds.size} 件"
+            return "一件指令 ${cmds.size} 件超过防失控顶 " +
+                "$MAX_COMMANDS 件，未执行；拆成几条接着发即可"
         }
         for (c in cmds) {
             if (!TOOL_NAME_RE.matches(c.tool)) {

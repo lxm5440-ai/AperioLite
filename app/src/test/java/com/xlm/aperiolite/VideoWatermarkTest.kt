@@ -242,8 +242,7 @@ class VideoWatermarkTest {
                 override val paramsSchema = "{}"
                 override val risk = Risk.CONFIRM
                 override fun match(text: String) = matchFn(text) &&
-                    !DirectRouter.isNegated(text) &&
-                    !DirectRouter.isQuestionForm(text)
+                    !DirectRouter.isNegated(text)
                 override fun describe(text: String) = nameEn
                 override fun run(ctx: Context, text: String) =
                     ToolResult(true, nameEn)

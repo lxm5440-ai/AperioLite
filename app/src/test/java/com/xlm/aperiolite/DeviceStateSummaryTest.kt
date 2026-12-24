@@ -39,7 +39,7 @@ class DeviceStateSummaryTest {
         assertTrue("前台: com.ss.android.ugc.aweme" in lines[0])
         assertTrue("上次动作: 打开应用(成功,17秒前)" in lines[0])
         assertEquals(DeviceStateSummary.PRINCIPLE, lines[1])
-        assertTrue("不要报工具名" in lines[1])
+        assertTrue("自然回答" in lines[1])
     }
 
     @Test fun formatDedupForegroundWhenEnvAlreadyHasIt() {

@@ -190,7 +190,6 @@ class BrowserClickTool : Tool {
         val s = text.trim()
         return s.length <= 80 && targetOf(s).first.isNotEmpty() &&
             listOf("怎么", "为什么", "如何").none { it in s } &&
-            !com.xlm.aperiolite.core.DirectRouter.isQuestionForm(s) &&
             !com.xlm.aperiolite.core.DirectRouter.isNegated(s)
     }
 
@@ -364,10 +363,12 @@ class BrowserStepsTool : Tool {
     override val name = "网页多步操作"
     override val nameEn = "browser_steps"
     override val description =
-        "在通用浏览器连做多步（最多 8 步）：steps 每步 {action:open/read/click/" +
+        "在通用浏览器连做多步（步数不限，防失控顶 " +
+            BrowserAutomation.MAX_STEPS + " 步）：steps 每步 {action:open/read/click/" +
             "fill/scroll/back/reload, url, text, selector, field, value, " +
             "sensitive, submit, direction, amount}。如登录：open 登录页→fill 账号→" +
-            "fill 密码(sensitive=true)→click 登录。任一步失败停下明说。" + SEQ_HINT
+            "fill 密码(sensitive=true)→click 登录。逐件回执，" +
+            "任一步失败停下明说停在哪步、前面成了几步。" + SEQ_HINT
     override val paramsSchema =
         """{"type":"object","properties":{"steps":{"type":"array","items":{"type":"object","properties":{"action":{"type":"string"},"url":{"type":"string"},"text":{"type":"string"},"selector":{"type":"string"},"field":{"type":"string"},"value":{"type":"string"},"sensitive":{"type":"boolean"},"submit":{"type":"boolean"},"direction":{"type":"string"},"amount":{"type":"integer","description":"scroll像素，可选"}},"required":["action"]}}},"required":["steps"]}"""
     override val risk: Risk get() = Risk.CONFIRM

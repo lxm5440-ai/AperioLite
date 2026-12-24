@@ -16,19 +16,6 @@ private val CONTENT_BODY_TOOLS = setOf(
     "quick_reply", "sms_compose", "web_search", "generate_image",
     "generate_video", "write_file", "word_count", "text_clean",
     "encode_decode", "habit_check")
-/** 疑问句不触发的动作类工具。 */
-private val QUESTION_BLOCKED_TOOLS = setOf(
-    "flashlight", "volume", "media_control", "open_camera",
-    "open_gallery", "open_calendar", "open_downloads",
-    "open_settings", "screenshot_save", "dial", "sms_compose",
-    "navigate", "share_text", "delete_files", "move_file",
-    "copy_file", "write_file", "make_directory", "habit_check",
-    "generate_image", "generate_video", "terminal", "root_cmd",
-    "shizuku_cmd", "dnd_bluetooth", "screen_brightness", "wifi_switch",
-    "pomodoro_timer", "clipboard_write", "make_doc",
-    "add_calendar", "make_qr", "random_password",
-    "image_compress", "image_convert", "file_zip", "file_unzip",
-    "translate_text")
 /** 只认明确指令形状、不认子串的日常易误触发工具。 */
 private val SHAPE_ONLY_TOOLS = setOf(
     "habit_check", "media_control", "open_camera", "flashlight",
@@ -92,12 +79,12 @@ internal fun translateToolParse(text: String): Pair<String, String> {
     return body to target
 }
 
-/** 翻译成功文案：原文超 OneShotChat.translate 的 6000 字上限时明说只译了前段。 */
+/** 翻译成功文案：原文超 OneShotChat.translate 的 12000 字上限时明说只译了前段。 */
 internal fun translateSuccessText(target: String, out: String,
                                   bodyLength: Int): String =
     "译文（" + target + "）：\n" + out.trim() +
-        if (bodyLength > 6000)
-            "\n（原文 " + bodyLength + " 字，只译了前6000字，后面没译）"
+        if (bodyLength > 12000)
+            "\n（原文 " + bodyLength + " 字，只译了前12000字，后面没译）"
         else ""
 
 /** 「画猫」「画个猫」「画一只猫」；画画/画家/画展/画面等不算。
@@ -265,11 +252,8 @@ internal class SimpleTool(
         if (nameEn !in CONTENT_BODY_TOOLS &&
             com.xlm.aperiolite.core.DirectRouter.isNegated(s))
             return false
-        // 疑问句不触发动作类：「拍照吗」「下一首吗」「开灯吗」
-        // 是在问，不是在下令；只读 SAFE 查询照常
-        if (nameEn in QUESTION_BLOCKED_TOOLS &&
-            com.xlm.aperiolite.core.DirectRouter.isQuestionForm(s))
-            return false
+        // 疑问不硬拦（2026-12-24 定死）：「拍照吗」是问
+        // 还是下令交模型/直达窄形状判断，这里不一票否决
         // 画面提示词直达生成视频：全文就是提示词，不要求
         // 原话含「生成视频」触发词（见 DirectRouter 注释）
         if (nameEn == "generate_video" &&
@@ -533,18 +517,49 @@ fun contextualDeleteText(userText: String, lastAssistant: String?): String? {
     if (clean !in setOf(
             "现在删", "现在就删", "删吧", "删除吧", "删掉吧", "好删吧",
             "全部删除", "全部给我删除", "全部删掉", "全删", "都删",
-            "删这些", "就删这些", "确认删除", "删", "删除", "删掉"))
+            "删这些", "就删这些", "确认删除", "删", "删除", "删掉",
+            "继续扫"))
         return null
     val prev = lastAssistant?.trim().orEmpty()
     if (prev.isEmpty()) return null
     // 上一条已经是真直达结果：删过了，不拿短句再删一遍别的
     if (prev.startsWith("【直达执行")) return null
+    // 自己刚发的失败提示里举例的说法不是范围，不拿它合成
+    if (prev.startsWith("没删：还差要删什么") ||
+        prev.startsWith("失败：还差要删什么")) return null
+    // 「继续扫」只在上一批删除没扫完时才是继续删；
+    // 普通扫描语境不拿它当删除指令
+    if (clean == "继续扫" && !("没扫完" in prev &&
+            listOf("删", "清理", "清除").any { it in prev }))
+        return null
     val lower = prev.lowercase()
-    val mentionsDelete = listOf("删除", "删掉", "清理", "清除")
-        .any { it in prev }
-    if (!mentionsDelete) return null
+    val mentionsDelete = listOf("删除", "删掉", "清理", "清除",
+        "清空", "清掉", "删了", "已删除", "已删", "继续删",
+        "继续扫", "没扫完").any { it in prev }
+    // 纯文件清单也是范围（2026-12-24 真机：上一条只列旧包
+    // 文件名+「还有84项没列」、没带删除词，用户说「清除」
+    // 就指这份清单，不能因为没删除词判取不出范围）
+    val listedNames = cachedRegexBuiltinPlugins31
+        .findAll(prev).map { it.value.lowercase() }.toList()
+    val isListing = listedNames.size >= 3 ||
+        (listedNames.isNotEmpty() &&
+            listOf("项没列", "项未列", "还有", "共", "清单")
+                .any { it in prev })
+    if (!mentionsDelete && !isListing) return null
     val inDownload = "下载" in prev || "download" in lower
-    val scope = if (inDownload) "下载目录里" else ""
+    // 清单默认是下载目录的安装包（没写目录也按下载目录收窄，
+    // 不扩大到整个手机存储）
+    val scope = if (inDownload || isListing) "下载目录里" else ""
+    // 旧包清单只删旧的、留最新：上文定了「只留最新/旧包」
+    // 时，哪怕用户说「删除全部」也只删清单那批旧包，
+    // 不能合成「全部apk」把最新版一起删掉
+    val oldOnly = listOf("只留最新", "保留最新", "留最新版",
+        "旧apk", "旧安装包", "旧包", "旧版安装包", "过期安装包",
+        "清理旧", "删旧").any { it in lower || it in prev }
+    if (oldOnly && ("apk" in lower || "安装包" in prev ||
+            listedNames.any { it.endsWith(".zip") }))
+        return "删除" + scope.ifEmpty { "下载目录里" } +
+            "旧安装包只留最新版"
     // 范围按上文里最后提到的那个选，不是谁出现过谁优先：
     // 上文先列 apk 清单、提一句「删副本那步没动它们」，最后才
     // 问「要一起删就说删除下载目录里全部这11个apk」，用户回
@@ -571,8 +586,16 @@ fun contextualDeleteText(userText: String, lastAssistant: String?): String? {
             (if (prefix != null) prefix + " " else "") +
             "带序号的副本"
     }
-    if ("apk" in lower || "安装包" in prev)
-        return "删除" + scope + "全部apk"
+    if ("apk" in lower || "安装包" in prev) {
+        // 清单里 apk 和 zip 混着列（如旧版 complete.zip）：
+        // 「清除/删除全部」指整份清单，两类一起删不漏 zip
+        val zipListed = listedNames.any { it.endsWith(".zip") }
+        return "删除" + scope +
+            if (zipListed && isListing) "全部apk和zip" else "全部apk"
+    }
+    if (listedNames.any { it.endsWith(".zip") } ||
+        "压缩包" in prev)
+        return "删除" + scope + "全部zip"
     val fileName = cachedRegexBuiltinPlugins31
         .find(prev)?.value
     if (fileName != null) return "删除文件 " + fileName

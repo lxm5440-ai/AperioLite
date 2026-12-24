@@ -20,6 +20,7 @@ import com.xlm.aperiolite.data.msgTraceDurationMs
 import com.xlm.aperiolite.data.msgTraceSteps
 import com.xlm.aperiolite.tools.ToolAntiLoop
 import com.xlm.aperiolite.tools.contextualDeleteText
+import com.xlm.aperiolite.tools.oldPackageDeleteIndexes
 import com.xlm.aperiolite.tools.defaultTools
 import com.xlm.aperiolite.tools.isCapabilityListRequest
 import com.xlm.aperiolite.tools.normalizeModelToolName
@@ -53,9 +54,11 @@ class ReviewFixTest {
     }
 
     @Test fun shortGreetingSkipsToolRouterButActionDoesNot() {
-        assertTrue(AutoToolRouter.shouldSkipRouter("你好"))
-        assertTrue(AutoToolRouter.shouldSkipRouter("谢谢你的帮助"))
-        assertTrue(AutoToolRouter.shouldSkipRouter("在吗"))
+        // 2026-12-24 模型为主：寒暄也交选工具模型判断，
+        // 规则不再替模型决定这句不用工具
+        assertFalse(AutoToolRouter.shouldSkipRouter("你好"))
+        assertFalse(AutoToolRouter.shouldSkipRouter("谢谢你的帮助"))
+        assertFalse(AutoToolRouter.shouldSkipRouter("在吗"))
         assertFalse(AutoToolRouter.shouldSkipRouter("帮我打开微信"))
         assertFalse(AutoToolRouter.shouldSkipRouter("今天天气怎么样"))
         assertFalse(AutoToolRouter.shouldSkipRouter("查一下附近酒店"))
@@ -309,21 +312,71 @@ class ReviewFixTest {
         assertEquals(null, contextualDeleteText("现在删",
             "【直达执行·删文件】已删除 12 个副本"))
         assertEquals(null, contextualDeleteText("你好", prev))
+        // 2026-12-24 真机截图：纯旧包清单没带删除词，
+        // 「清除」指这份清单；旧包只留最新不能全删
+        val listing = "NowBar-v1.7-signed.apk（72KB）\n" +
+            "NowBar-v1.6-signed.apk（72KB）\n" +
+            "NowBar-S20U-v1.2-complete.zip（31KB）\n" +
+            "NowBar-v1.0-signed.apk（40KB）\n…还有 84 项没列"
+        assertTrue(ContextualDelete.isShortIntent("清除"))
+        assertEquals("删除下载目录里旧安装包只留最新版",
+            contextualDeleteText(
+                ContextualDelete.canonical("清除"),
+                "下载目录旧安装包（只留最新版）：\n" + listing))
+        // 没写旧/最新标记的纯清单也承接，apk+zip 整份删
+        assertEquals("删除下载目录里全部apk和zip",
+            contextualDeleteText("全部删除", listing))
+        // 动词在前语序同类：「删除全部/清除全部/清空全部」
+        for (w in listOf("删除全部", "清除全部", "清理全部",
+                "清空全部", "删全部", "全清", "清空", "清掉它们"))
+            assertTrue(w, ContextualDelete.isShortIntent(w))
+        assertFalse(ContextualDelete.isShortIntent("不要删除全部"))
+        // 清除失败提示后说「删除全部」：跳过失败提示的举例，
+        // 还认前面那份旧包清单，不合成全部apk删掉最新版
+        val scope = ContextualDelete.prevScopeText(listOf(
+            "下载目录旧安装包（只留最新版）：\n" + listing,
+            "没删：还差要删什么，上一条里也取不出明确范围，" +
+                "未执行。请说清要删哪个文件或哪一类文件" +
+                "（如「删除下载目录全部apk」）。"))
+        assertEquals("删除下载目录里旧安装包只留最新版",
+            contextualDeleteText(
+                ContextualDelete.canonical("删除全部"), scope))
+        // 旧包分组：每组留最高版本，单件不删，1.10>1.9
+        val names = listOf("NowBar-v3.2-signed.apk",
+            "NowBar-v3.10-signed.apk", "NowBar-v3.9-signed.apk",
+            "AP-v0.53.185-signed.apk", "Foo.apk", "Foo.apk (2)")
+        assertEquals(setOf(0, 2, 5), oldPackageDeleteIndexes(
+            names, names.indices.map { it.toLong() }))
+        // 删71个没扫完后「继续删/继续扫/删除全部」承接同一
+        // 范围，不判没重复删、不教换说法
+        val partial = "【直达执行·删文件】删了已扫到的 71 个" +
+            "旧安装包，腾出 900MB，但没扫完，可能还有漏的，" +
+            "再说一次继续删"
+        for (w in listOf("继续删", "继续扫", "接着删", "删除全部"))
+            assertTrue(w, ContextualDelete.isShortIntent(w))
+        val pScope = ContextualDelete.prevScopeText(listOf(partial))
+        assertEquals("删除下载目录里旧安装包只留最新版",
+            contextualDeleteText(
+                ContextualDelete.canonical("继续删"), pScope))
+        assertEquals("删除下载目录里旧安装包只留最新版",
+            contextualDeleteText(
+                ContextualDelete.canonical("继续扫"), pScope))
+        assertEquals("删除下载目录里旧安装包只留最新版",
+            contextualDeleteText(
+                ContextualDelete.canonical("删除全部"), pScope))
+        // 普通扫描语境「继续扫」不当删除
+        assertEquals(null, contextualDeleteText("继续扫",
+            "下载目录里有 22 个 apk，还没扫完"))
+        // 部分成功/没扫完不喂防绕圈（照提示继续不被封）
+        assertTrue(ToolAntiLoop.madeProgress(
+            "删了已扫到的 71 个旧安装包，但没扫完"))
+        assertTrue(ToolAntiLoop.madeProgress(
+            "文件太多没扫完，未删除。再说一次继续扫"))
+        assertFalse(ToolAntiLoop.madeProgress("删除失败，没权限"))
     }
 
     @Test fun ap1AntiLoopFailureHintAndFakeClaim() {
-        // 套 AP1：同件事失败 2 次封 90 秒，成功清零，过期重新计数
-        val key = "delete_files|删除下载目录里全部apk"
-        val t0 = 1_000_000L
-        ToolAntiLoop.record(key, false, t0)
-        assertEquals(0L, ToolAntiLoop.blockedSecondsLeft(key, t0))
-        ToolAntiLoop.record(key, false, t0 + 1000)
-        assertTrue(ToolAntiLoop.blockedSecondsLeft(key, t0 + 2000) > 0)
-        assertEquals(0L, ToolAntiLoop.blockedSecondsLeft(
-            key, t0 + 1000 + ToolAntiLoop.BLOCK_MS + 1))
-        ToolAntiLoop.record(key, true, t0 + 2000)
-        assertEquals(0L, ToolAntiLoop.blockedSecondsLeft(key, t0 + 2000))
-        // 失败恢复提示分类 + 禁止假报成功
+        // 防绕圈封锁已删，只留失败恢复提示分类 + 禁止假报成功
         assertTrue("权限" in ToolAntiLoop.failureHint("没权限删"))
         assertTrue("禁止声称已完成" in
             ToolAntiLoop.failureHint("没找到文件"))

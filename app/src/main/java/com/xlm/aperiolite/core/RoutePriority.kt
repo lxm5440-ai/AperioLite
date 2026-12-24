@@ -135,10 +135,13 @@ object RoutePriority {
         "发送", "删除", "生成一张", "生成一个", "播放")
 
     /** 这句话长得像不像在追问上一件（纯标点/强短语/
-     *  弱词整句）。低置信形状一律 false，放行模型。 */
+     *  弱词整句）。低置信形状一律 false，放行模型。
+     *  长度上限 24->40：带对象名的追问（你刚才不是说
+     *  能打开微信吗为什么又不行）原被长度一刀切成新话，
+     *  承接断链；强短语/弱词整句形状本身已足够窄。 */
     fun looksLikeFollowUp(text: String): Boolean {
         val t = text.trim()
-        if (t.isEmpty() || t.length > 24) return false
+        if (t.isEmpty() || t.length > 40) return false
         if (ONLY_PUNCT_RE.matches(t)) return true
         val lower = t.lowercase().replace(" ", "")
         // 否定叫停不是追问：「别再试试了」「不用换个办法」
@@ -230,7 +233,7 @@ object RoutePriority {
      *  任务都不算，低置信放行模型，不回清单抢话。 */
     fun looksLikeCatalogRequest(text: String): Boolean {
         val t = text.trim()
-        if (t.isEmpty() || t.length > 24) return false
+        if (t.isEmpty() || t.length > 32) return false
         if (COMPOUND_TASK_WORDS.any { it in t }) return false
         for (phrase in CATALOG_PHRASES) {
             val at = t.indexOf(phrase)
@@ -295,16 +298,17 @@ object RoutePriority {
                 return RouteKind.LET_MODEL_DECIDE to
                     "否定句不直达，放行模型"
             if (facts.modelFirst && !facts.directReadOnly &&
-                DirectRouter.isQuestionForm(text))
+                DirectRouter.isDirectQuestionShape(text))
                 return RouteKind.LET_MODEL_DECIDE to
                     "动作类疑问句不抢答，交模型决定"
             return RouteKind.DIRECT_TOOL to
                 if (facts.directReadOnly &&
-                    DirectRouter.isQuestionForm(text))
+                    DirectRouter.isDirectQuestionShape(text))
                     "只读疑问直达真查" else "无歧义直达"
         }
-        // 问能力给本地总览；带任务/宾语/否定的不是
-        // 问能力，绝不回清单
+        // 问能力给本地总览：这是真清单数据，模型凭记忆
+        // 列只会编/漏；带任务/宾语/否定的不是问能力，
+        // 绝不回清单抢话，放行模型办正事
         if (looksLikeCatalogRequest(text))
             return RouteKind.LOCAL_CATALOG to "问能力本地总览"
         // 第三层：模型自由推理

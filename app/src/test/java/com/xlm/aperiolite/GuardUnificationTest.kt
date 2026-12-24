@@ -17,11 +17,13 @@ class GuardUnificationTest {
 
     @Test fun conceptQuestionBaseWords() {
         for (q in listOf("微信怎么打开", "为什么打不开",
-                "如何填入口腔登记", "能不能打开微信",
-                "可不可以关机", "这是什么", "教程在哪",
+                "如何填入口腔登记", "这是什么", "教程在哪",
                 "两者区别", "什么原理"))
             assertTrue(q, DirectRouter.isConceptQuestion(q))
-        for (q in listOf("打开微信", "删除文件", "生成一张猫图"))
+        // 2026-12-24 收窄：能不能/可不可以是请求形，
+        // 不是概念疑问，不再拦
+        for (q in listOf("打开微信", "删除文件", "生成一张猫图",
+                "能不能打开微信", "可不可以关机"))
             assertFalse(q, DirectRouter.isConceptQuestion(q))
     }
 
@@ -37,14 +39,15 @@ class GuardUnificationTest {
     }
 
     @Test fun questionOrNegationMatchesOldPcGuard() {
-        // 原 PcControl 私有清单：概念词+不要/别/不用/无需
+        // 2026-12-24 收窄：概念疑问+明确叫停才算，
+        // 疑问本身不拦（电脑在线吗/是不是关机了交模型/
+        // 只读真查），别担心这类例外词不再粗拦
         for (q in listOf("电脑怎么关机", "不要关电脑",
-                "别关电脑", "不用关了", "无需重启",
-                "电脑在线吗", "是不是关机了"))
+                "别关电脑", "不用关了", "无需重启"))
             assertTrue(q, DirectRouter.isQuestionOrNegation(q))
-        // 粗口径保留：「别」子串命中即拦，与 isNegated 的
-        // 例外词摘除不同，不借统一改判
-        assertTrue(DirectRouter.isQuestionOrNegation("别担心电脑"))
+        for (q in listOf("电脑在线吗", "是不是关机了",
+                "别担心电脑"))
+            assertFalse(q, DirectRouter.isQuestionOrNegation(q))
         assertFalse(DirectRouter.isNegated("别担心电脑"))
         for (q in listOf("电脑关机", "打开电脑微信"))
             assertFalse(q, DirectRouter.isQuestionOrNegation(q))

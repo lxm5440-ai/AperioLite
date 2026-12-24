@@ -13,7 +13,7 @@ object PcProtocol {
     const val COMMAND_EXPIRE_MS = 180000L
     const val REPLY_WAIT_MS = 120000L
     const val RESULT_MAX = 8000
-    const val BATCH_MAX = 8
+    const val BATCH_MAX = 200
     const val LAN_AUTH_WINDOW_MS = 300000L
     const val LAN_AUTH_ITERATIONS = 120000
 
@@ -61,7 +61,7 @@ object PcProtocol {
     // kind -> text 参数形状（与电脑端 help 同源）
     val TEXT_SHAPES: Map<String, String> = mapOf(
         "ping" to "空",
-        "batch" to "JSON数组[{kind,text,confirmed}]，最多8件",
+        "batch" to "JSON数组[{kind,text,confirmed}]，件数不限（防失控顶200件），逐件回执",
         "status" to "空",
         "capabilities" to "空",
         "help" to "空",

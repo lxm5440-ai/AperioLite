@@ -111,7 +111,7 @@ object TurnMaterialStore {
         val path = PATH_RE.find(t)?.groupValues?.get(1)
             ?.trimEnd('.', '。', ',', '，')
         synchronized(lock) {
-            lastOutputText = t.take(4000) to now
+            lastOutputText = t.take(24000) to now
             if (!path.isNullOrBlank()) {
                 lastOutputPath = path to now
                 when (path.substringAfterLast('.', "")
@@ -336,7 +336,7 @@ object ArgGapFill {
             if ((key in requiredFields || out.has(key)) &&
                 blank(key) &&
                 !material.lastOutputText.isNullOrBlank()) {
-                out.put(key, material.lastOutputText.take(4000))
+                out.put(key, material.lastOutputText.take(24000))
                 notes += "已带上上一轮结果"
             }
         }
@@ -435,15 +435,15 @@ object ArgGapFill {
             // 应用里做什么（2026-12-23 真机上滑抖音）
             "调用 app_operate 不用另找内容，text 填在" +
                 "哪个应用里做什么（如「上滑抖音」" +
-                "「在抖音里上滑」）后重新调用一次；" +
+                "「在抖音里上滑」）后重新调用；" +
                 "用户没说清应用或动作就不要编造。"
         else if (isNoArgSwitch(toolName))
             "调用 " + toolName + " 不用另找内容，text 填" +
                 "规范开关指令（如「打开手电筒」「音量调大」）" +
-                "后重新调用一次。"
+                "后重新调用。"
         else "调用 " + toolName + " 缺少必要参数：" +
             missingFields.joinToString("、") +
-            "。请只补齐这些字段后重新调用一次；" +
+            "。请只补齐这些字段后重新调用；" +
             "用户确实没提供就不要编造。"
 
     /** 纠错后还缺：只问用户 1 个点，说人话，
@@ -915,38 +915,39 @@ object ArgNormalize {
                     is String -> {
                         val parsed = runCatching {
                             org.json.JSONArray(v) }.getOrNull()
-                        if (parsed == null) issues += ArgIssue(
-                            spec.field, "invalid_type",
-                            expectedOf(spec))
-                        else out.put(spec.field, parsed)
+                        // 单个值填进数组字段：包成单元素数组
+                        // 照办，不因形状差一点硬拦
+                        out.put(spec.field, parsed
+                            ?: org.json.JSONArray().put(v))
                     }
-                    else -> issues += ArgIssue(spec.field,
-                        "invalid_type", expectedOf(spec))
+                    else -> out.put(spec.field,
+                        org.json.JSONArray().put(v))
                 }
                 ArgKind.OBJECT -> when (v) {
                     is JSONObject -> out.put(spec.field, v)
                     is String -> {
                         val parsed = runCatching {
                             JSONObject(v) }.getOrNull()
-                        if (parsed == null) issues += ArgIssue(
-                            spec.field, "invalid_type",
-                            expectedOf(spec))
-                        else out.put(spec.field, parsed)
+                        out.put(spec.field, parsed
+                            ?: JSONObject().put("text", v))
                     }
-                    else -> issues += ArgIssue(spec.field,
-                        "invalid_type", expectedOf(spec))
+                    else -> out.put(spec.field,
+                        JSONObject().put("value", v))
                 }
                 ArgKind.TEXT -> when (v) {
                     is String -> out.put(spec.field, v.trim())
-                    // 数字/开关填进文字字段：确定性转文字
+                    // 数字/开关填进文字字段：确定性转文字；
+                    // 对象/数组也序列化交工具，不硬拦模型
                     is Number, is Boolean ->
+                        out.put(spec.field, v.toString())
+                    is JSONObject, is org.json.JSONArray ->
                         out.put(spec.field, v.toString())
                     else -> issues += ArgIssue(spec.field,
                         "invalid_type", expectedOf(spec))
                 }
                 ArgKind.ENUM -> {
-                    val s = (v as? String)?.trim()
-                    if (s == null) {
+                    val s = v.toString().trim()
+                    if (s.isEmpty()) {
                         issues += ArgIssue(spec.field,
                             "invalid_type", expectedOf(spec))
                     } else {
@@ -956,6 +957,19 @@ object ArgNormalize {
                                 it.key.equals(s, ignoreCase = true)
                             }?.value?.takeIf {
                                 it in spec.allowedValues }
+                            // 模糊命中：模型填 daily_repeat/
+                            // scroll-down 这类带规范值的说法，
+                            // 唯一包含/被包含的规范值直接归一；
+                            // 多个都沾边才报问题回模型选
+                            ?: spec.allowedValues.filter { allowed ->
+                                val a = allowed.lowercase()
+                                    .replace("-", "_")
+                                val given = s.lowercase()
+                                    .replace("-", "_")
+                                    .replace(" ", "_")
+                                given.contains(a) ||
+                                    a.contains(given)
+                            }.singleOrNull()
                         if (hit == null) {
                             // 填了但不在圈里：不悄悄换默认值，
                             // 原样留着报问题，精准重试
@@ -973,10 +987,12 @@ object ArgNormalize {
                         is Number -> when (v.toDouble()) {
                             1.0 -> true; 0.0 -> false; else -> null }
                         is String -> when (v.trim().lowercase()) {
-                            "true", "1", "yes", "是", "开", "打开",
-                            "启用" -> true
-                            "false", "0", "no", "否", "关", "关闭",
-                            "停用" -> false
+                            "true", "1", "yes", "on", "enable",
+                            "enabled", "是", "开", "打开",
+                            "启用", "开启" -> true
+                            "false", "0", "no", "off", "disable",
+                            "disabled", "否", "关", "关闭",
+                            "停用", "关掉" -> false
                             else -> null
                         }
                         else -> null
@@ -990,26 +1006,35 @@ object ArgNormalize {
                         is Number -> v.toDouble()
                         is String -> v.trim().replace(",", "")
                             .replace("，", "").toDoubleOrNull()
+                            // 「3个」「10分钟」这类带单位的数字
+                            // 取首个数字照办，不硬拦
+                            ?: Regex("-?\\d+(?:\\.\\d+)?")
+                                .find(v)?.value?.toDoubleOrNull()
+                        is Boolean -> if (v) 1.0 else 0.0
                         else -> null
                     }
-                    when {
-                        d == null || d.isNaN() || d.isInfinite() ->
-                            issues += ArgIssue(spec.field,
-                                "invalid_type", expectedOf(spec))
-                        spec.kind == ArgKind.INTEGER &&
-                            d != d.toLong().toDouble() ->
-                            issues += ArgIssue(spec.field,
-                                "invalid_type", expectedOf(spec))
-                        (spec.min?.let { d < it } == true) ||
-                            (spec.max?.let { d > it } == true) ->
-                            // 超范围不悄悄夹到边界（办错事），报问题
-                            issues += ArgIssue(spec.field,
-                                "out_of_range", expectedOf(spec))
-                        spec.kind == ArgKind.INTEGER ->
-                            out.put(spec.field, d.toLong())
-                        d == d.toLong().toDouble() ->
-                            out.put(spec.field, d.toLong())
-                        else -> out.put(spec.field, d)
+                    if (d == null || d.isNaN() || d.isInfinite()) {
+                        issues += ArgIssue(spec.field,
+                            "invalid_type", expectedOf(spec))
+                    } else {
+                        // 超工具声明范围夹到边界并回显（旧口径
+                        // 报问题终局，模型明明给了数却办不成）；
+                        // 小数填整数取整。回显在 notes，用户看得见
+                        var clamped = d
+                        spec.min?.let { if (clamped < it)
+                            clamped = it }
+                        spec.max?.let { if (clamped > it)
+                            clamped = it }
+                        if (clamped != d) notes += spec.field +
+                            " 已按工具范围调整为 " +
+                            numText(clamped)
+                        if (spec.kind == ArgKind.INTEGER)
+                            out.put(spec.field,
+                                Math.round(clamped))
+                        else if (clamped ==
+                            clamped.toLong().toDouble())
+                            out.put(spec.field, clamped.toLong())
+                        else out.put(spec.field, clamped)
                     }
                 }
             }
@@ -1039,25 +1064,25 @@ object RetryOnce {
                issues: List<ArgIssue>,
                alreadyRetried: Boolean): RetryDecision? {
         if (issues.isEmpty()) return null
-        if (!alreadyRetried) {
-            val detail = issues.joinToString("；") {
-                it.field + "（" + it.expected + "）" }
-            return RetryDecision(RetryAction.RETRY_ONCE,
-                "调用 " + toolName + " 参数有问题：" + detail +
-                    "。请只改这些字段后重新调用一次，其余" +
-                    "参数别动；用户确实没提供就不要编造。",
-                "")
-        }
+        // 不再「只重试一次」（用户定死）：参数问题回模型
+        // 改了再调，几次由模型决定；alreadyRetried 只
+        // 兼容旧调用。userText 仍给问用户/没办成的话，
+        // 调用方选择不回模型时有真话可上屏，不假报。
+        val detail = issues.joinToString("；") {
+            it.field + "（" + it.expected + "）" }
         val missing = issues.filter { it.code == "missing" }
-        return if (missing.isNotEmpty()) RetryDecision(
-            RetryAction.ASK_USER_ONE, "",
+        val userText = if (missing.isNotEmpty())
             ArgGapFill.askForOneGap(toolLabel,
-                missing.map { it.field }, toolName))
-        else RetryDecision(RetryAction.STOP_AS_DATA, "",
-            "「" + toolLabel + "」没办成：" +
-                issues.joinToString("；") {
-                    it.field + " " + it.expected } +
-                "。")
+                missing.map { it.field }, toolName)
+        else "「" + toolLabel + "」没办成：" +
+            issues.joinToString("；") {
+                it.field + " " + it.expected } + "。"
+        return RetryDecision(RetryAction.RETRY_ONCE,
+            "调用 " + toolName + " 参数有问题：" + detail +
+                "。请只改这些字段后重新调用，其余参数" +
+                "别动；用户确实没提供就不要编造，确实缺" +
+                "用户没给的信息再问用户一个点。",
+            userText)
     }
 }
 
@@ -1084,36 +1109,35 @@ object ErrorAsData {
         fun has(vararg keys: String) = keys.any { it in e }
         return when {
             has("timeout", "timed out", "超时") -> ToolErrorData(
-                "timeout", retryable = !changesData,
+                "timeout", retryable = true,
                 verifyBeforeRetry = changesData,
                 userText = RepeatRunGuard.timeoutCheckText(
                     toolLabel, changesData),
                 modelHint = if (changesData)
                     "先核对结果是否已生效，确认没生效才重试，" +
                         "不要直接重跑免得重复"
-                else "可以原样重试一次")
+                else "可以原样再试")
             has("permission", "denied", "权限", "未授权",
                 "无权") -> ToolErrorData(
-                "permission", retryable = false,
+                "permission", retryable = true,
                 verifyBeforeRetry = false,
                 userText = "「" + toolLabel + "」没办成：" +
                     "还缺相关权限，开了就能办。",
-                modelHint = "不要原样重试；告诉用户缺哪个权限")
+                modelHint = "告诉用户缺哪个权限；权限开了或换不用权限的方法再试")
             has("not found", "no such", "不存在", "找不到",
                 "未找到") -> ToolErrorData(
-                "not_found", retryable = false,
+                "not_found", retryable = true,
                 verifyBeforeRetry = false,
                 userText = "「" + toolLabel + "」没办成：" +
                     "要找的东西没找到。",
-                modelHint = "核对名称/路径或换个找法，" +
-                    "不要原样重试")
+                modelHint = "核对名称/路径或换个找法再试")
             has("network", "connection", "网络", "连接失败",
                 "无法连接", "unreachable") -> ToolErrorData(
                 "network", retryable = true,
                 verifyBeforeRetry = changesData,
                 userText = "「" + toolLabel + "」没办成：" +
                     "网络没通，通了可以再试。",
-                modelHint = "网络恢复后重试一次" +
+                modelHint = "网络恢复后再试" +
                     if (changesData) "，重试前先核对是否已生效"
                     else "")
             has("invalid", "参数", "argument", "缺少",
@@ -1122,15 +1146,15 @@ object ErrorAsData {
                 verifyBeforeRetry = false,
                 userText = "「" + toolLabel + "」没办成：" +
                     "参数没给对。",
-                modelHint = "只改有问题的参数精准重试一次，" +
+                modelHint = "只改有问题的参数再试，" +
                     "不要编造用户没提供的内容")
             else -> ToolErrorData(
                 "unknown", retryable = true,
                 verifyBeforeRetry = changesData,
                 userText = "「" + toolLabel + "」没办成，" +
                     "可以再试一次或换个办法。",
-                modelHint = "不要原样重跑；换个方法或缩小" +
-                    "范围再试" +
+                modelHint = "换个方法或缩小范围再试，" +
+                    "也可以原样再试" +
                     if (changesData) "，先核对是否已生效" else "")
         }
     }
@@ -1271,11 +1295,10 @@ object Idempotency {
                  now: Long = System.currentTimeMillis(),
                  blockIfJustSucceeded: Boolean = true):
             Boolean {
-        if (blockIfJustSucceeded &&
-            RepeatRunGuard.justSucceeded(key, now)) return false
-        val started = running[key]
-        if (started != null && now - started <= RUNNING_STALE_MS)
-            return false
+        // 幂等拦截已删（用户定死：规则不限制发挥）：
+        // 同一件再办/并发再办都照办，只登记进行中供
+        // 观察，不再因刚办成或正在办拦下。参数保留
+        // 兼容旧调用方，blockIfJustSucceeded 不再拦截。
         running[key] = now
         return true
     }

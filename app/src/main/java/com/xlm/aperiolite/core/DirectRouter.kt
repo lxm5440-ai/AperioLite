@@ -29,13 +29,20 @@ private val cachedRegexDirectRouter5 by lazy { Regex("^把(.{1,20}?)(打开|开�
  * 插件拖闪退。禁止级（BLOCK）不直达，落模型层闸门明说。
  */
 object DirectRouter {
+    // 否定保留的理由：这是听懂用户叫停，不是限制模型——
+    // 用户明说不要/别/不用/无需/不想办某件，照办才是
+    // 违背指令。只认首句单分句明确否定（见 isNegated），
+    // 混合指令/内容正文/例外词都不算；直达层用它把句子
+    // 交给模型理解，模型层若再拿它一票否决所有工具
+    // （Tools.modelCallBlockReason）应改按被否定动作匹配，
+    // 不在本文件范围，报告已标注。
     private val NEGATIVE_WORDS =
-        listOf("不要", "别", "不用", "不喜欢", "不想", "禁止", "不许")
+        listOf("不要", "别", "不用", "无需", "不想", "禁止", "不许")
     // 这些含否定字但不是禁止办事，先摘掉再判。「别」是
     // 子串匹配，复合词不摘会误伤：「识别一下这张图」
     // 「特别说明，打开微信」「区别在哪」曾被判成叫停，
     // 直达不走、模型调任何工具都被硬闸门拦。「要不要」
-    // 是疑问不是不要，摘掉后由疑问守卫接（见 QUESTION_WORDS）。
+    // 是疑问不是不要，摘掉后交模型理解（疑问不硬拦）。
     // 真禁止仍拦：「别识别错了」摘掉识别后还剩「别」。
     private val NEGATIVE_EXCEPTIONS =
         listOf("不要紧", "别担心", "别忘了", "别忘记", "别忘", "不用谢",
@@ -57,31 +64,21 @@ object DirectRouter {
         "念一下", "读一下", "朗读", "记账", "记一笔")
     private val PART_SPLIT_RE =
         Regex("[；;。\\n，,、]|然后|接着|顺便|还有")
-    // 疑问句式：问能不能/是不是/…吗 是在问，不是在下令。
-    // 这类句子只许只读 SAFE 工具直达（查电量/搜索），动作类
-    // （打开/拍照/下一首/电脑关机…）落回模型理解，不误执行。
-    private val QUESTION_WORDS = listOf(
-        "能不能", "可不可以", "是否", "会不会", "是不是",
-        "为什么", "为何", "怎么回事", "什么意思", "有什么用",
-        "是什么", "要不要", "行不行", "好不好", "对不对")
-    // 「怎么/如何」问方式也是疑问（「微信怎么打开」不误
-    // 执行），但只看句首附近：正文提示词里的「少女怎么
-    // 回眸」是画面内容，整句扫描会误拦生成。句首已是
-    // 明确动作（生成/打开…）时后面的怎么多半是内容/追问
-    // 细节，不按疑问拦；结尾「怎么办/怎么弄」仍是疑问。
     // 概念疑问基础词表（问原理/方式/教程不是办事指令）：
     // 以前 PcControl/Workflow/BuiltinPlugins/FileOffice/
     // ImageEdit/VideoWatermark/Tools 各写一份近同清单，现收
-    // 一处；各工具特有词走 extraWords 传入，判定口径不变。
-    private val CONCEPT_QUESTION_WORDS = listOf(
-        "怎么", "为什么", "如何", "能不能", "可不可以",
-        "是什么", "教程", "区别", "原理")
-    private val HOW_WORDS = listOf("怎么", "如何")
-    private val HOW_ENDINGS = listOf(
-        "怎么办", "怎么弄", "怎么做", "怎么搞", "如何是好")
-    private val IMPERATIVE_HEADS = listOf(
-        "生成", "制作", "画", "打开", "删除", "删掉", "保存",
-        "发送", "翻译", "搜索", "填入", "录入", "登记")
+    // 一处；各工具特有词走 extraWords 传入。
+    // 2026-12-24 收窄：删「能不能/可不可以」（那是请求形，
+    // 不是问原理，拦它等于教用户换说法）；怎么/为什么/
+    // 如何/是什么只在句首附近算概念疑问（见 isConceptQuestion），
+    // 正文后段带这些词是内容。概念判定只用于直达层防
+    // 误触发抢答（把句子交给模型），不拦模型调工具。
+    private val CONCEPT_HEAD_WORDS = listOf(
+        "怎么", "为什么", "如何", "是什么", "什么意思")
+    private val CONCEPT_ANYWHERE_WORDS = listOf(
+        "教程", "区别", "原理")
+    private val CONCEPT_QUESTION_WORDS =
+        CONCEPT_HEAD_WORDS + CONCEPT_ANYWHERE_WORDS
     // 标 Risk.SAFE 但含写分支的工具：疑问句不许直达真执行
     // （2026-12-17 全功能模拟审计发现：「删除对话…吗」会真删）。
     private val QUESTION_WRITE_TOOLS = setOf(
@@ -370,154 +367,13 @@ object DirectRouter {
         "我想", "我要", "帮忙", "给我", "替我", "现在",
         "马上", "立刻", "对了")
 
-    /**
-     * 疑问句式判定（供工作流等复用同一道闸门）。
-     * 只看首句：粘贴的模板/剧本正文里「是否…」「能不能…」
-     * 是内容，不是用户在问，整篇扫描会误拦动作工具
-     * （2026-12-21 视频分镜模板继否定误拦后又被疑问误拦）。
-     * 长文本（>120 字）一律不算疑问——真疑问一句话问完，
-     * 长的是指令+内容，交给模型理解执行。
-     * 首句疑问仍全拦：「能不能打开微信。打开微信」不执行。
-     */
-    fun isQuestionForm(text: String): Boolean {
-        val t = text.trim()
-        if (t.isEmpty() || t.length > 120) return false
-        val idx = t.indexOfFirst { it in "。！？!?；;\n" }
-        val first = (if (idx < 0) t else t.substring(0, idx + 1))
-            .trimEnd('。', '！', '!', '；', ';', ' ')
-        if (first.isEmpty()) return false
-        // 内容型句首正文带怎么/为什么是内容不是提问：
-        // 记一下明天问他怎么去/提醒我问张三为什么没来
-        // 不拦；概念词紧跟触发词（翻译怎么说）仍是问
-        val contentHead = stripPoliteHead(first)
-        if (!first.endsWith("吗") && !first.endsWith("？") &&
-            !first.endsWith("?") &&
-            CONTENT_HEADS.any { h ->
-                contentHead.startsWith(h) &&
-                    CONCEPT_QUESTION_WORDS.none {
-                        contentHead.removePrefix(h)
-                            .trimStart(' ', '：', ':')
-                            .startsWith(it) } })
-            return false
-        // 请求式疑问是办事不是提问：「能不能帮我打开微信」
-        // 「可以把灯关了吗」直接执行；纯信息疑问才拦。
-        val request = listOf("能不能帮我", "可不可以帮我",
-            "可以帮我", "能帮我", "帮我", "麻烦你", "请你")
-            .any { first.startsWith(it) } ||
-            (first.startsWith("可以") &&
-                listOf("打开", "关闭", "关掉", "关上", "关了",
-                    "关一下", "开一下", "开了", "删除", "删掉",
-                    "发送", "发给", "生成", "保存", "搜索",
-                    "去掉", "去除", "播放", "暂停")
-                    .any { it in first })
-        if (request) return false
-        // 动作句尾巴带「行不行/好不好/可以吗/行吗/成不成」
-        // 是口语请求形（「打开微信行不行」「关掉手电筒
-        // 成不成」），不是问能力；句首没明说动作的「这样
-        // 行不行」仍是疑问。句中带真疑问词（为什么/怎么/
-        // 什么…）的是真在问，不按请求放行：「怎么打开
-        // 微信行不行」仍是疑问。否定已由 isNegated 先拦，
-        // 不在这里放行叫停句。
-        val bareFirst = stripPoliteHead(first)
-            .trimEnd('？', '?', '！', '!', '。', ' ')
-        if (listOf("行不行", "好不好", "可以吗", "行吗", "成不成")
-                .any { bareFirst.endsWith(it) } &&
-            listOf("打开", "关闭", "关掉", "关上", "删除",
-                "删掉", "发送", "发给", "生成", "保存",
-                "搜索", "播放", "暂停", "填入", "录入",
-                "登记", "上滑", "下滑", "左滑", "右滑",
-                "点一下", "调大", "调小", "调高", "调低")
-                .any { bareFirst.startsWith(it) ||
-                    (bareFirst.startsWith("把") &&
-                        it in bareFirst) })
-            // 带真疑问词直接判疑问，不只取消放行——否则
-            // 「打开哪个应用成不成」落下去没人判疑问，
-            // 会被当无歧义直达误执行
-            return listOf("为什么", "为何", "怎么", "如何",
-                "哪个", "哪些", "什么").any { it in bareFirst }
-        // 祈使带吗/？/能不能是口语请求形，不是提问：
-        // 「打开微信好吗」「能不能打开微信」「能打开
-        // 微信吗」「开手电筒？」「下一首？」语音识别还
-        // 常自动加？，以前直达不走、模型调了也被疑问
-        // 闸门拦，等于教用户去掉问号重说。主语在前问
-        // 状态的仍是疑问（「微信能打开吗」「打开微信
-        // 了吗」），句中带真疑问词的也不放行。
-        val imperativeHeads = listOf(
-            "打开", "关闭", "关掉", "关上", "开启", "启动",
-            "删除", "删掉", "发送", "发给", "生成", "保存",
-            "搜索", "播放", "暂停", "继续播放", "下一首",
-            "上一首", "上滑", "下滑", "左滑", "右滑",
-            "填入", "录入", "登记", "调大", "调小", "调高",
-            "调低", "点一下", "截图", "截屏", "拍照")
-        val noTrueQuestion = listOf("为什么", "为何", "怎么",
-            "如何", "哪个", "哪些", "什么", "是不是", "是否")
-            .none { it in bareFirst }
-        if (noTrueQuestion && !bareFirst.endsWith("了吗") &&
-            !bareFirst.endsWith("了没")) {
-            val tailRequest = bareFirst.endsWith("吗") ||
-                bareFirst.endsWith("好吗") ||
-                first.endsWith("？") || first.endsWith("?")
-            val headAction = imperativeHeads.any {
-                bareFirst.startsWith(it) } ||
-                (bareFirst.startsWith("把") &&
-                    imperativeHeads.any { it in bareFirst }) ||
-                (bareFirst.length in 2..8 &&
-                    (bareFirst.startsWith("开") ||
-                        bareFirst.startsWith("关")) &&
-                    listOf("开心", "开始", "开玩笑", "关心",
-                        "关怀", "关于", "关机了").none {
-                        bareFirst.startsWith(it) })
-            if (tailRequest && headAction) return false
-            // 能不能/可不可以/能/可以 + 动作动词打头
-            for (pre in listOf("能不能", "可不可以", "能否",
-                    "能", "可以")) {
-                if (bareFirst.startsWith(pre)) {
-                    val rest = bareFirst.removePrefix(pre)
-                        .removePrefix("帮我").trim()
-                    if (imperativeHeads.any {
-                            rest.startsWith(it) } ||
-                        (rest.startsWith("把") &&
-                            imperativeHeads.any { it in rest }))
-                        return false
-                }
-            }
-        }
-        // 填入没办成的追问同理：「为什么没填进去」「怎么
-        // 没接入」是催承接重试，不是问原理。以前只有
-        // 「？？接入app」豁免，这类带为什么的追问进模型后
-        // 调插件又被疑问硬闸门拦死，承接提示白注入。
-        // 只认填入/接入失败形状，短句且不带吗；一般
-        // 「为什么没打开微信」仍是疑问不误执行。
-        if (first.length <= 24 && "吗" !in first &&
-            listOf("为什么没填", "怎么没填", "没填进去",
-                "没填入", "为什么没接入", "怎么没接入",
-                "没接入", "接入app", "接入应用")
-                .any { it in first.lowercase().replace(" ", "") })
-            return false
-        // 「？？接入app」是上一件没办成的追问，不是疑问句：
-        // 问号打头+短句、没问能不能/是不是，不按疑问拦动作
-        // （承接重试在界面层 FollowUpLogic 先办）
-        if ((first.startsWith("？？") || first.startsWith("??") ||
-                first.startsWith("？") || first.startsWith("?")) &&
-            first.length <= 24 &&
-            listOf("吗", "能不能", "可不可以", "是否", "是不是",
-                "为什么").none { it in first }) return false
-        if (first.endsWith("吗") || first.endsWith("？") ||
-            first.endsWith("?")) return true
-        if (QUESTION_WORDS.any { it in first }) return true
-        // 问方式：「怎么打开微信」「微信怎么打开」「如何
-        // 填入口腔登记」是疑问不误触发；句首已明说动作的
-        // （「生成视频少女怎么回眸」）正文怎么是内容不拦。
-        if (HOW_ENDINGS.any { first.endsWith(it) }) return true
-        for (w in HOW_WORDS) {
-            val at = first.indexOf(w)
-            if (at in 0..8 &&
-                IMPERATIVE_HEADS.none {
-                    it in first.substring(0, at) })
-                return true
-        }
-        return false
-    }
+    // 疑问不硬拦模型（2026-12-24 用户定死工具/规则
+    // 不许限制模型发挥）：原 isQuestionForm 恒 false
+    // 死守卫已连同各工具 match/闸门调用一并删除——
+    // 「微信能打开吗」「怎么打开微信」讲解、直接办还是
+    // 先查后答，模型结合上下文定。直达层防抢答另有窄
+    // 形状 isDirectQuestionShape：只决定不走本地直达、
+    // 交给模型，是把决定权还给模型，不是拦模型。
 
     /**
      * 用户原话首句：到第一个句末标点/分号/换行为止。
@@ -533,18 +389,21 @@ object DirectRouter {
     }
 
     /**
-     * 概念疑问判定：整句含基础词表（或调用方特有词）即算
-     * 在问原理/方式，不直达误触发。与 [isQuestionForm] 分工：
-     * 那道只看首句且认请求式疑问豁免，这道是工具 match 的
-     * 粗筛（内容里带「怎么」也拦），口径保持各工具原样。
+     * 概念疑问判定（直达层防误触发用，不拦模型）：问
+     * 原理/方式/教程的句子不走本地直达抢答，交给模型
+     * 判断是讲解还是直接办。收窄口径：怎么/为什么/
+     * 如何/是什么/什么意思只在首句前 8 字内算（句中
+     * 后段是内容，如画面提示词）；教程/区别/原理是
+     * 明确概念名词，首句任意位置算；调用方特有词
+     * （extraWords）任意位置算。能不能/可不可以是
+     * 请求形，不再算概念疑问。
      */
     fun isConceptQuestion(text: String,
                           extraWords: List<String> = emptyList()):
         Boolean {
         // 内容型句首的正文带怎么/为什么是内容不是提问：
         // 「记一下明天问他怎么去」「翻译一下为什么他
-        // 没来」以前整句扫描误拦，叠加模型疑问闸门
-        // 模型调了也执行不了。概念词只看指令头。
+        // 没来」整句扫描会误拦。概念词只看指令头。
         val head = stripPoliteHead(text.trim())
         // 概念词紧跟触发词（翻译怎么说）仍是提问；
         // 正文里才出现（翻译一下为什么他没来）是内容
@@ -556,20 +415,24 @@ object DirectRouter {
                             .startsWith(it) } })
             return false
         val first = firstSentence(text)
-        return CONCEPT_QUESTION_WORDS.any { it in first } ||
-            extraWords.any { it in first }
+        if (CONCEPT_ANYWHERE_WORDS.any { it in first })
+            return true
+        if (extraWords.any { it in first }) return true
+        return CONCEPT_HEAD_WORDS.any { w ->
+            val at = first.indexOf(w)
+            at in 0..8
+        }
     }
 
     /**
-     * 疑问或否定粗筛（原 PcControlTools 私有版，逐词等价）：
-     * 概念疑问 + 不要/别/不用/无需 + 首句疑问/否定闸门。
-     * 比 [isNegated] 粗（「别担心」也拦）是电脑直达原口径，
-     * 不放宽也不收紧，只收一处防词表漂移。
+     * 概念疑问或明确否定（电脑等直达 match 的防误触发
+     * 粗筛）：只决定不走本地直达、交给模型，不拦模型
+     * 调工具。原版含疑问硬拦+「别」子串粗筛（别担心也
+     * 拦），2026-12-24 按模型为主收窄为概念疑问+
+     * [isNegated] 的听懂叫停口径（例外词先摘）。
      */
     fun isQuestionOrNegation(text: String): Boolean =
-        isConceptQuestion(text,
-            listOf("不要", "别", "不用", "无需")) ||
-            isQuestionForm(text) || isNegated(text)
+        isConceptQuestion(text) || isNegated(text)
 
     private fun clauseNegated(clause: String): Boolean {
         var s = clause
@@ -703,7 +566,7 @@ object DirectRouter {
     fun naturalMediaGenTool(text: String): String? {
         val s = stripPoliteHead(text)
         if (s.isEmpty() || s.length > 2000) return null
-        if (isNegated(s) || isQuestionForm(s)) return null
+        if (isNegated(s)) return null
         // 只看指令头（冒号/换行前、最多 60 字）：正文提示词里
         // 的「怎么/吗」是画面内容，不当讨论拦
         val head = s.substringBefore("\n").substringBefore("：")
@@ -825,21 +688,35 @@ object DirectRouter {
                 s.removePrefix(h).trimStart(' ', '：', ':').startsWith(it) } }
 
     /**
-     * 直达层疑问判定（比 [isQuestionForm] 窄一档）：守卫原口径保留供
-     * 模型闸门复用，但直达只认确定性形状——请求式疑问（能不能帮我
-     * 打开微信）、动作句疑问尾巴（打开微信行不行/吗）放行模型；
-     * 只读明确查询（电量多少吗）由调用方按 isReadOnlyDirect 放行。
-     * 内容型句首正文带吗（翻译你好吗）、长文本、画面提示词不拦。
+     * 直达层疑问窄形状（防本地抢答专用，不拦模型）：
+     * 请求式疑问（能不能帮我打开微信）、动作句疑问
+     * 尾巴（打开微信行不行/吗）、句首问方式（怎么/
+     * 为什么打开微信）不走本地直达，整句交给模型
+     * 判断讲解还是直接办；只读明确查询（电量多少吗）
+     * 由调用方按 isReadOnlyDirect 放行真查。内容型
+     * 句首正文带吗（翻译你好吗）、长文本、画面提示词
+     * 不算。RoutePriority 与 route 共用这一判定。
      */
-    private fun isRouteQuestion(t: String): Boolean {
+    fun isDirectQuestionShape(t: String): Boolean {
+        // 明说帮我办的是请求形不是提问：「能不能帮我
+        // 打开微信」照常直达/模型办，不按疑问 defer
+        val raw = t.trim()
+        if (listOf("能不能帮我", "可不可以帮我", "可以帮我",
+                "能帮我", "帮我", "麻烦你", "请你")
+                .any { raw.startsWith(it) }) return false
         val s = stripPoliteHead(t).trim()
-        if (s.length > 120) return isQuestionForm(t)
+        if (s.length > 120) return false
         val bare = s.trimEnd('。', '！', '!', ' ', '～', '~')
         if (listOf("行不行", "好不好", "可以吗", "行吗", "成不成",
-                "好吗", "对不对").any { bare.endsWith(it) }) return true
-        if (listOf("能不能", "可不可以", "能否", "可以帮我", "能帮我")
+                "好吗", "对不对").any { bare.endsWith(it) })
+            return true
+        if (listOf("能不能", "可不可以", "能否", "可以帮我", "能帮我",
+                "要不要", "是不是", "是否", "会不会")
                 .any { s.startsWith(it) }) return true
-        if (isQuestionForm(t)) return true
+        if (CONCEPT_HEAD_WORDS.any { w ->
+                val at = s.indexOf(w)
+                at in 0..8 &&
+                    !isContentHeadShape(s) }) return true
         return (bare.endsWith("吗") || bare.endsWith("？") ||
             bare.endsWith("?")) && !isContentHeadShape(s) &&
             !isVideoScenePrompt(t)
@@ -1072,7 +949,7 @@ object DirectRouter {
         // 疑问/反问只放行真只读明确查询（电量多少吗/
         // 你有什么功能吗）；动作类疑问尾巴（打开微信行
         // 不行/拍照吗/删除对话旧名吗）放行模型。
-        val question = isRouteQuestion(t)
+        val question = isDirectQuestionShape(t)
         for (nameEn in candidates) {
             val tool = prepared.firstOrNull { it.nameEn == nameEn }
                 ?: continue
@@ -1102,7 +979,8 @@ object DirectRouter {
     // 里猜对象合成指令：签名保留兼容调用方，一律返回
     // null/false，整句放行模型靠状态摘要+历史理解承接。
     // 模型是主，规则不抢答；真办时模型调对应工具，
-    // 否定/疑问守卫（isNegated/isQuestionForm）照常兜底。
+    // 否定叫停（isNegated）与直达防抢答窄形状照常兜底，
+    // 疑问本身不拦模型。
 
     /** 省略开关承接已停用：放行模型理解（见上）。 */
     fun contextualToggleText(text: String,

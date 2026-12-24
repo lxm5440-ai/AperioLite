@@ -4,7 +4,7 @@
 
 ## 用法
 
-`python3 tools/ap_command.py send <工具名> '<参数JSON>' --wait 40`；批量 `batch '[{"tool":"datetime","args":{"text":"现在几点"}}]'`，最多 8 件。批量每件的参数键用 `args`，也兼容别名 `params`（发送端与 AP 端都会统一成 args）；单发直接给参数 JSON 本身，不要再套 args/params。
+`python3 tools/ap_command.py send <工具名> '<参数JSON>' --wait 40`；批量 `batch '[{"tool":"datetime","args":{"text":"现在几点"}}]'`，件数不限（防失控顶 200 件）。批量每件的参数键用 `args`，也兼容别名 `params`（发送端与 AP 端都会统一成 args）；单发直接给参数 JSON 本身，不要再套 args/params。
 
 通用参数：绝大多数工具只认 `{"text":"完整中文指令"}`，text 要带清对象和参数（具体格式看每行说明），不要只填英文动作词。空 `{}` 会被拒，例外只有 `screen`（默认读屏）、`capability_list`（列工具）、`browser_read`（读当前网页）三个；浏览器其余工具是结构化参数（url/field/value/direction/steps 等），按表里示例给，只给 text 多半失败或走默认。
 
@@ -29,7 +29,7 @@
 | ask_model | 问另一个模型 | `{"text":"<完整中文指令>"}` | 把问题发给已配置的另一份模型配置（第二意见）。例：问另一个模型 这个方案靠谱吗；列出可问的模型 | Ap1PackTools.kt |
 | batch_files | 批量处理文件 | `{"text":"<完整中文指令>"}` | 批量改名/移动/复制手机存储里的文件，一次最多 200 个。如「批量把下载目录里所有 jpg 改名为 照片-序号」「批量把文件名里的「旧」替换成「新」」「把下载目录里所有 apk 批量移动到文档目录」「批量复制下载目录里的 pdf 到文档目录」；没说范围默认下载目录，只处理这一层（含子文件夹要明说） | FileOfficeTools.kt |
 | bluetooth_devices | 蓝牙设备 | `{"text":"<完整中文指令>"}` | 蓝牙开没开、已配对设备 | BuiltinPlugins.kt |
-| bluetooth_manage | 蓝牙管理 | `{"text":"<完整中文指令>"}` | 蓝牙：看已配对设备/连接状态/打开蓝牙设置。例：蓝牙配对了哪些；耳机连上了吗 | Ap1DeviceTools.kt |
+| bluetooth_manage | 蓝牙管理 | `{"text":"<完整中文指令>"}` | 蓝牙：扫描附近设备（15秒自动停）/连接蓝牙耳机等设备/看已配对列表/连接状态。例：扫蓝牙；连接蓝牙耳机；蓝牙配对了哪些；耳机连上了吗 | Ap1DeviceTools.kt |
 | bookmarks | 网址收藏 | `{"text":"<完整中文指令>"}` | 收藏网址/看收藏/打开收藏 | BuiltinPlugins.kt |
 | browser_click | 点击网页 | `{"text":"登录"}` 或 `{"selector":"#login"}`（text 只填按钮/链接文字，不要整句指令） | 在通用浏览器当前页面按文字或 CSS 选择器点击按钮/链接，点完返回新页面清单。重名按钮会明说并给出选择器，改用 selector 再点 | BrowserAutomationTools.kt |
 | browser_console | 网页控制台 | `{"text":"看网页报错"}` | 看网页控制台报错和最近网络请求。例：看网页报错 | Ap1DeviceTools.kt |
@@ -41,7 +41,7 @@
 | browser_read | 读当前网页 | `{}` 或 `{"text":"读当前网页"}`（不看参数） | 读通用浏览器当前页面：文字、链接、输入框、按钮清单，不重新打开。点完/填完/用户手动登录后用它确认现在到哪一步了 | BrowserAutomationTools.kt |
 | browser_scroll | 滚动网页 | `{"direction":"down"}`（down/up/top/bottom，`amount` 像素可选；只给 text 会默认向下滚） | 在通用浏览器当前页面滚动：direction 为 down/up/top/bottom，amount 为像素（不给滚一屏）。滚完返回页面清单（懒加载内容会出现） | BrowserAutomationTools.kt |
 | browser_select | 网页选下拉 | `{"text":"网页选「北京」"}`，或 `{"text":"城市","value":"北京"}` / `{"selector":"#city","value":"北京"}`（text 是下拉框提示词） | 选网页下拉框选项。例：网页选「北京」 | Ap1DeviceTools.kt |
-| browser_steps | 网页多步操作 | `{"steps":[{"action":"open","url":"https://example.com"},{"action":"click","text":"登录"}]}`（最多 8 步，只给 text 会失败） | 在通用浏览器连做多步（最多 8 步）：steps 每步 {action:open/read/click/fill/scroll/back/reload, url, text, selector, field, value, sensitive, submit, direction, amount}。如登录：open 登录页→fill 账号→fill 密码(sensitive=true)→click 登录。任一步失败停下明说。操作顺序：先 browser_open 打开并看返回的输入框/按钮清单，再 browser_fill 填、browser_click 点，最后 browser_read 确认结果。通用浏览器会到前台，用户看得见可接管；登录态保留，登过一次不用重登。验证码/扫码/短信码模型过不了，要让用户在前台手动完成后再继续。 | BrowserAutomationTools.kt |
+| browser_steps | 网页多步操作 | `{"steps":[{"action":"open","url":"https://example.com"},{"action":"click","text":"登录"}]}`（步数不限防失控顶 500 步，只给 text 会失败） | 在通用浏览器连做多步（步数不限，防失控顶 500 步）：steps 每步 {action:open/read/click/fill/scroll/back/reload, url, text, selector, field, value, sensitive, submit, direction, amount}。如登录：open 登录页→fill 账号→fill 密码(sensitive=true)→click 登录。逐件回执，任一步失败停下明说停在哪步。操作顺序：先 browser_open 打开并看返回的输入框/按钮清单，再 browser_fill 填、browser_click 点，最后 browser_read 确认结果。通用浏览器会到前台，用户看得见可接管；登录态保留，登过一次不用重登。验证码/扫码/短信码模型过不了，要让用户在前台手动完成后再继续。 | BrowserAutomationTools.kt |
 | browser_wait | 等网页元素 | `{"text":"等网页「加载完成」出现"}` | 等网页文字出现（最多20秒）。例：等网页「加载完成」出现 | Ap1DeviceTools.kt |
 | calculator | 计算 | `{"text":"<完整中文指令>"}` | 四则运算和常用单位换算 | BuiltinPlugins.kt |
 | capability_list | 能力清单 | `{}` 或 `{"text":"有什么工具"}` | 简洁分类列已启用工具；说「列出全部工具」才全列。任务句不许调它 | Tools.kt |
@@ -84,7 +84,7 @@
 | generate_image_ref | 参考图生图 | `{"text":"<完整中文指令>"}` | 按参考图生成/修改图片（Gemini原生，直接执行不确认，可能扣额度）。例：参考图 Download/cat.jpg 把背景换成海边 | Ap1ExtraTools.kt |
 | generate_video | 生成视频 | `{"text":"<完整中文指令>"}` | 真生成视频并存相册。用户要生成/拍一段视频时必须调用本工具，不要说视频工具没挂进来/没有视频工具（直接执行不确认，可能扣额度；可停可续） | BuiltinPlugins.kt |
 | github_query | GitHub查询 | `{"text":"<完整中文指令>"}` | 查询 GitHub 用户/仓库/问题/发布/文件：发 github.com 链接（带路径锚点也行）、api.github.com 或 raw 链接、owner/repo、用户名都行；填了令牌就带令牌查 | BuiltinPlugins.kt |
-| goal_plan | 目标与计划模式 | `{"text":"<完整中文指令>"}` | 目标模式（定目标持续推进）与计划模式（只商量不执行，写工具硬拦）。例：设定目标 把唤醒修好；查看目标；完成目标；开启计划模式；实施计划 | Ap1PackTools.kt |
+| goal_plan | 目标与计划模式 | `{"text":"<完整中文指令>"}` | 目标模式（设目标/完成样子/轮数默认20上限100/可选检查命令与预算，单独检查确认完成，模型自报不算；自动多轮连跑入口未开）与计划模式（只商量不执行，写工具硬拦）。例：设定目标 把唤醒修好；完成样子：能唤醒；最多20轮；查看目标；本轮改动：修了误触发；检查目标；暂停目标；恢复目标；开启计划模式；实施计划 | Ap1PackTools.kt |
 | habit_check | 习惯打卡 | `{"text":"<完整中文指令>"}` | 给习惯打卡/看连续天数 | BuiltinPlugins.kt |
 | holiday_countdown | 节假日倒数 | `{"text":"<完整中文指令>"}` | 下一个法定假期还有几天（内置2026年官方安排） | BuiltinPlugins.kt |
 | http_tools | 通用HTTP请求 | `{"text":"<完整中文指令>"}` | 通用 HTTP 请求：GET/POST/PUT/DELETE、带请求头和正文、ping测试。例：http请求 POST https://example.com/api {"a":1}；ping example.com | Ap1PackTools.kt |

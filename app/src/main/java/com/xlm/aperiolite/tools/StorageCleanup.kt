@@ -236,8 +236,6 @@ private fun walkStorage(root: File): WalkResult {
                 truncated = true; stack.clear(); break
             }
             val rel = f.absolutePath.removePrefix(root.absolutePath)
-            if (rel.startsWith("/Android/data") ||
-                rel.startsWith("/Android/obb")) continue
             if (f.isDirectory) {
                 if (isSymlink(f)) continue
                 if (depth < 6) stack.addLast(f to depth + 1)

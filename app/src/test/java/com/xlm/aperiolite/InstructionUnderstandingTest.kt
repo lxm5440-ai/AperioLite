@@ -83,14 +83,18 @@ class InstructionUnderstandingTest {
                 "能打开微信吗", "可不可以打开微信",
                 "开手电筒？", "下一首？", "把手电筒打开行不行",
                 "打开微信？")) {
-            assertFalse(t, DirectRouter.isQuestionForm(t))
             assertTrue(t, modelCallBlockReason(t,
                 "open_app").isEmpty())
         }
-        // 主语在前问状态仍是疑问
+        // 2026-12-24 疑问不硬拦模型：问状态/问方式也
+        // 交模型判断讲解还是直接办；直达防抢答窄形状
+        // 仍认这些形状 defer 给模型（不本地抢答）
         for (t in listOf("微信能打开吗", "打开微信了吗",
                 "这样行不行", "微信怎么打开")) {
-            assertTrue(t, DirectRouter.isQuestionForm(t))
+            assertTrue(t, modelCallBlockReason(t,
+                "open_app").isEmpty())
+            assertTrue(t,
+                DirectRouter.isDirectQuestionShape(t))
         }
     }
 
@@ -171,9 +175,10 @@ class InstructionUnderstandingTest {
     }
 
     @Test fun chatAndShortlistRecall() {
-        assertTrue(AutoToolRouter.pureChatSkipsTools(
+        // 2026-12-24 模型为主：闲聊也挂工具交模型判断
+        assertFalse(AutoToolRouter.pureChatSkipsTools(
             "哈哈哈，笑死我了"))
-        assertTrue(AutoToolRouter.pureChatSkipsTools(
+        assertFalse(AutoToolRouter.pureChatSkipsTools(
             "今天心情不错"))
         assertFalse(AutoToolRouter.pureChatSkipsTools("靠你了"))
         assertFalse(AutoToolRouter.pureChatSkipsTools(

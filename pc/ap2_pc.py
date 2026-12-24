@@ -749,7 +749,10 @@ def _execute_inner(kind, text, confirmed):
              "confirm_required": sorted(CONFIRM_REQUIRED)},
             ensure_ascii=False)
     if kind == "batch":
-        # 手机端一次发多件（对齐手机直控 batch≤8）：text 是 JSON 数组
+        # 手机端一次发多件（防失控顶 BATCH_MAX=200 件，
+        # 不是件数限制；传输另有技术顶：云端队列文本
+        # 4000 字/打洞约 55000 字/局域网 4MB，超了手机端
+        # 明说未发送不截断）：text 是 JSON 数组
         # [{"kind":"status","text":""},...]，逐件执行、逐件过确认闸门，
         # 一件失败不拖后面的；确认类没带 confirmed 的那件单独拒绝。
         try:
@@ -759,9 +762,13 @@ def _execute_inner(kind, text, confirmed):
         if not isinstance(items, list) or not items:
             return False, "batch 是空的，未执行"
         if len(items) > BATCH_MAX:
-            return False, "batch 一次最多 %d 件，这次 %d 件，未执行" % (
-                BATCH_MAX, len(items))
+            return False, ("batch 这次 %d 件超过防失控顶 %d 件，"
+                           "整批未执行，拆成几批接着发即可" % (
+                               len(items), BATCH_MAX))
         lines, ok_count = [], 0
+        # 件数多时每件回执缩短，保全部件都进 RESULT_MAX
+        # 结果不被尾部截断吞掉（单件全文可单独再查）
+        per_item = max(40, min(600, 7000 // max(len(items), 1)))
         for i, it in enumerate(items, 1):
             if not isinstance(it, dict):
                 lines.append("%d. ✕ 格式不对" % i)
@@ -773,8 +780,11 @@ def _execute_inner(kind, text, confirmed):
             ok, res = execute(k, str(it.get("text") or ""),
                               bool(it.get("confirmed")))
             ok_count += 1 if ok else 0
+            body = str(res)
+            if len(body) > per_item:
+                body = body[:per_item] + "…（已截断）"
             lines.append("%d. %s %s：%s" % (i, "✓" if ok else "✕", k,
-                                            str(res)[:600]))
+                                            body))
         return ok_count == len(items), (
             "batch 共 %d 件，成功 %d 件\n" % (len(items), ok_count)
             + "\n".join(lines))

@@ -255,13 +255,10 @@ private class LamaModelTool : Tool {
     override fun match(text: String): Boolean {
         if (!LamaModelLogic.isRequest(text)) return false
         // 删除说法带否定词也算指令（不要修复模型了），
-        // 其余过否定/疑问闸门
+        // 其余过否定闸门（疑问交模型，不硬拦）
         if (LamaModelLogic.parseAction(text) ==
             LamaModelLogic.Action.DELETE) return true
         if (DirectRouter.isNegated(text)) return false
-        if (DirectRouter.isQuestionForm(text) &&
-            LamaModelLogic.parseAction(text) !=
-            LamaModelLogic.Action.STATUS) return false
         return true
     }
 

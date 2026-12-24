@@ -557,6 +557,11 @@ class MainActivity : ComponentActivity() {
         var pendingQueueLog = ""
         var pendingQueueFromVoice = false
         var pendingQueueOnDone: ((String) -> Unit)? = null
+        // agent loop 回模型通道：模型发起的队列跑完把
+        // outcome 交回 startChat 继续（确认暂停续跑时
+        // 保留，取消/停止/恢复作废时清掉不复活）
+        var pendingQueueOnOutcome:
+            ((ToolQueueOutcome) -> Unit)? = null
         var pendingQueueDirectLabel = ""
         // 恢复门闩代次：待确认工具/工具队列是发送时记的 epoch，
         // 恢复后确认/落盘前核对，旧的作废不盖恢复后的数据
@@ -1117,6 +1122,15 @@ class MainActivity : ComponentActivity() {
         var pendingCallDirectLabel = ""
         var pendingCallQueueRest: List<ToolQueueItem> = emptyList()
         var pendingCallQueueResults: List<ToolQueueResult> = emptyList()
+        // 通话 agent loop：模型发起队列跑完回模型带工具
+        // 继续（确认暂停续跑保留此标记）；无进展检测
+        // 同主聊天，不设轮数顶
+        var pendingCallReturnToModel = false
+        var pendingCallLoopSig = ""
+        var callLoopRound = 0
+        var callLoopLastSig = ""
+        var callLoopLastObs = ""
+        var callLoopWarnedSig = ""
         // 切到别的应用时悬浮胶囊刷听到的字/回答尾巴的节流时间
         var callOverlaySyncAt = 0L
         // 语音胶囊：应用内识别，识别文字实时进临时气泡，不弹大框
@@ -1806,7 +1820,7 @@ class MainActivity : ComponentActivity() {
                 // 汇总只组织文字，模型调工具算失败：不带整份
                 // 工具清单，首字不用先消化上百个工具说明
                 streamChat(store, tools, listOf(Msg("user", prompt)), heavy = true,
-                    suppressTools = true,
+                    internalTextOnly = true,
                     onChunk = { chunk ->
                         // 恢复后旧分析的流式片不再上屏/朗读，
                         // 收尾时 discardStaleReply 明说丢弃
@@ -1835,7 +1849,7 @@ class MainActivity : ComponentActivity() {
                         LargeFileSegmenter.segmentPrompt(plan, plan.segments[i],
                             instruction))),
                     heavy = true,
-                    suppressTools = true,
+                    internalTextOnly = true,
                     onChunk = { reply += it },
                     onDone = {
                         if (discardStaleReply(epoch, "文件分析结果")) {
@@ -2363,7 +2377,7 @@ class MainActivity : ComponentActivity() {
         fun callSpeakThenListen(text: String) {
             // 朗读只念人话：直达标注内部标记不念
             val spoken = FakeToolCallGuard
-                .stripDirectLabels(text).trim().take(240)
+                .stripDirectLabels(text).trim()
             speaker.setMuted(false)
             if (!Stop.stopped) { speaker.feed(spoken); speaker.flush() }
             callListenAfterSpeech(spoken)
@@ -2451,17 +2465,23 @@ class MainActivity : ComponentActivity() {
             }
         }
         /**
-         * 通话里多工具逐个真办：顺序跑、结果汇总念出来接着听；
-         * 支付类确认暂停队列念清等说「确认执行」，取消只作废那件、
-         * 其余照跑；挂断/停止中断剩余并在汇总里明说。
+         * 通话里多工具逐个真办：顺序跑；模型发起的队列
+         * 跑完结果回模型带工具继续（纯文本才念答接着
+         * 听），直达队列汇总念出来。支付类确认暂停等
+         * 说「确认执行」，取消只作废那件、其余照跑；
+         * 挂断/停止中断剩余并在汇总里明说。
          */
         fun callRunToolQueue(items: List<ToolQueueItem>, heard: String,
                              confirmedFirst: Boolean = false,
                              priorResults: List<ToolQueueResult> =
                                  emptyList(),
                              directLabel: String =
-                                 pendingCallDirectLabel) {
+                                 pendingCallDirectLabel,
+                             returnToModel: Boolean =
+                                 pendingCallReturnToModel,
+                             fallbackObservation: String = "") {
             pendingCallDirectLabel = directLabel
+            pendingCallReturnToModel = returnToModel
             // 回退件不进队列不上屏/不念套话（全回退已在
             // callModel 的 onToolCall 回模型自然答）
             val fallbackPlan = planToolQueueFallback(items)
@@ -2473,19 +2493,21 @@ class MainActivity : ComponentActivity() {
             val effectiveItems = fallbackPlan.executable
             if (effectiveItems.isEmpty() &&
                 priorResults.isEmpty()) {
-                // 全部回退（没找到工具/纯闲聊硬找工具）：
-                // 不念「没有工具结果」套话，回模型无工具
-                // 自然答；本句已在 msgs 里，不重复追加
-                traceStep("通话队列全部回退，退回模型自然回答")
-                callModel(heard, suppressTools = true,
-                    extraHint = fallbackPlan.observation)
+                // 全部回退：观察回模型仍带工具继续，不念
+                // 套话；本句已在 msgs 里，不重复追加
+                traceStep("通话队列全部回退，观察回模型带工具继续")
+                pendingCallReturnToModel = false
+                callModel(heard,
+                    extraHint = planToolLoopFallback(
+                        fallbackPlan, ++callLoopRound)
+                        .observation)
                 return
             }
             pendingCallQueueActive = true
             busy = true
             val total = ToolPipeline.realCount(priorResults) +
                 effectiveItems.size
-            activity = "通话中，准备逐个调用 " + total + " 个工具…"
+            activity = "通话中，正在办这 " + total + " 件…"
             callStatus = activity
             syncCallSurfaces()
             val gen = callGen
@@ -2592,9 +2614,39 @@ class MainActivity : ComponentActivity() {
                     pendingCallDirectLabel = ""
                     msgs = msgs + Msg("assistant", summary)
                     store.saveHistory(msgs)
-                    // 已挂断就只留记录不念；还在通话念汇总接着听
-                    // （直达标注只进记录，念人话结果不念标注）
-                    if (callActive && gen == callGen)
+                    val returnModel = pendingCallReturnToModel
+                    pendingCallReturnToModel = false
+                    if (returnModel && !outcome.aborted &&
+                        callActive && gen == callGen) {
+                        // loop：观察回模型带工具继续，模型
+                        // 纯文本答才念出来接着听；无进展先
+                        // 明说回模型换方法，再原样调才停
+                        val plan = planToolLoopNext(outcome,
+                            ++callLoopRound, fallbackObservation)
+                        var observation = plan.observation
+                        if (isToolLoopNoProgress(
+                                callLoopLastSig, callLoopLastObs,
+                                pendingCallLoopSig, observation)) {
+                            if (callLoopWarnedSig ==
+                                pendingCallLoopSig) {
+                                callSpeakThenListen(
+                                    "连续相同调用没有进展，" +
+                                        "已停下。接着说就行")
+                                return@runOnUiThread
+                            }
+                            callLoopWarnedSig =
+                                pendingCallLoopSig
+                            observation +=
+                                TOOL_LOOP_NO_PROGRESS_HINT
+                        }
+                        callLoopLastSig = pendingCallLoopSig
+                        callLoopLastObs = plan.observation
+                        traceStep("通话工具跑完，结果回模型继续")
+                        callModel(heard,
+                            extraHint = observation)
+                    } else if (callActive && gen == callGen)
+                        // 直达/已停止：念汇总接着听（直达
+                        // 标注只进记录，念人话结果）
                         callSpeakThenListen(
                             com.xlm.aperiolite.core.ResultAudience
                                 .forScreen(summary))
@@ -2603,8 +2655,6 @@ class MainActivity : ComponentActivity() {
         }
         fun callModel(heard: String,
                       screen: CallScreenCapture.Result? = null,
-                      // 全回退回模型自然答：这轮不带工具防循环
-                      suppressTools: Boolean = false,
                       extraHint: String = "") {
             if (!callActive) return
             // 看屏选模型：通话模型能看图就用它；不能就用主模型看图；
@@ -2668,15 +2718,13 @@ class MainActivity : ComponentActivity() {
                         AutoMemory.hintForModel(heard, store.loadMemories())
                     else "",
                     "现在是实时通话，回复要念出来：先给结论，" +
-                        "最多两句、约60字说清，口语化，不要列表、" +
-                        "符号、抱歉套话和祝愉快之类收尾；" +
-                        "用户明确要求详细时才展开。",
+                        "口语化，长度随内容该多长多长，不为凑" +
+                        "短句砍掉要紧信息；不要列表和符号堆砌。",
                     screenHint,
                     extraHint
                 ).filter { it.isNotBlank() }.joinToString(" "),
                 imageDataUri = imageUri,
                 modelOverride = modelOverride,
-                suppressTools = suppressTools,
                 qualifierScope = QualifierScope.VOICE,
                 onChunk = { chunk ->
                     replyBuf.append(chunk)
@@ -2736,25 +2784,39 @@ class MainActivity : ComponentActivity() {
                         return@streamChat
                     }
                     speaker.stop()
+                    val sig = toolLoopSignature(calls)
+                    if (sig.isNotEmpty() &&
+                        sig == callLoopWarnedSig) {
+                        val msg = "连续相同调用没有进展，" +
+                            "已停下。接着说就行"
+                        msgs = msgs + Msg("assistant", msg)
+                        store.saveHistory(msgs)
+                        callSpeakThenListen(msg)
+                        return@streamChat
+                    }
+                    pendingCallLoopSig = sig
                     val queueItems =
                         toolQueueItemsFromCalls(tools, calls, heard)
+                    val argHints = queueItems
+                        .filterIsInstance<ToolQueueItem.Failed>()
+                        .map { it.argRetryHint }
+                        .filter { it.isNotBlank() }
+                        .joinToString("；")
                     val fallbackPlan =
                         planToolQueueFallback(queueItems)
                     if (fallbackPlan.allFallback) {
-                        if (suppressTools) {
-                            // 已回模型自然答过还乱调：明说接着听
-                            val msg = "没正常回答，接着说就行"
-                            msgs = msgs + Msg("assistant", msg)
-                            store.saveHistory(msgs)
-                            callSpeakThenListen(msg)
-                        } else {
-                            traceStep("通话没有合适工具，退回" +
-                                "模型自然回答（不带工具防循环）")
-                            callModel(heard, screen,
-                                suppressTools = true,
-                                extraHint =
-                                    fallbackPlan.observation)
-                        }
+                        // 观察回模型仍带工具继续（换工具/
+                        // 改参/自然答由模型定），不终局
+                        traceStep("通话没有合适工具，观察回" +
+                            "模型带工具继续")
+                        callModel(heard, screen,
+                            extraHint = listOf(
+                                planToolLoopFallback(
+                                    fallbackPlan,
+                                    ++callLoopRound).observation,
+                                argHints)
+                                .filter { it.isNotEmpty() }
+                                .joinToString(" "))
                         return@streamChat
                     }
                     // 模型挑的工具在通话里逐个真办（几个都办），
@@ -2767,7 +2829,13 @@ class MainActivity : ComponentActivity() {
                         !FakeToolCallGuard
                             .containsCompletionClaim(reply, heard))
                         msgs = msgs + Msg("assistant", reply)
-                    callRunToolQueue(queueItems, heard)
+                    callRunToolQueue(
+                        fallbackPlan.executable, heard,
+                        returnToModel = true,
+                        fallbackObservation = listOf(
+                            fallbackPlan.observation, argHints)
+                            .filter { it.isNotEmpty() }
+                            .joinToString(" "))
                 })
         }
         fun callSend(heard: String) {
@@ -2926,6 +2994,7 @@ class MainActivity : ComponentActivity() {
             if (directAll.size > 1) {
                 callRunToolQueue(directAll.map {
                     ToolQueueItem.Run(it.first, it.second) }, heard,
+                    returnToModel = false,
                     directLabel = "【直达执行·" +
                         directAll.joinToString("、") { it.first.name } +
                         "】" +
@@ -2936,6 +3005,7 @@ class MainActivity : ComponentActivity() {
             }
             val direct = if (screenQuestion) null
                 else DirectRouter.route(heard, tools)
+                    ?: dormantDirectTool(heard)
             if (direct != null) {
                 callRunTool(direct, heard, heard, direct = true); return }
             // 带看看的操作句（上滑抖音看看）直达没认出时
@@ -2993,11 +3063,13 @@ class MainActivity : ComponentActivity() {
             val contextDelete = if (!deleteIntent) null
                 else contextualDeleteText(
                     ContextualDelete.canonical(heard),
-                    ContextualDelete.prevForRetry(lastAssistant))
-            if (deleteIntent) {
+                    ContextualDelete.prevScopeText(
+                        msgs.filter { it.role == "assistant" }
+                            .map { it.text }))
+            if (deleteIntent && contextDelete != null) {
                 val delTool = tools.firstOrNull {
                     it.nameEn == "delete_files" }
-                if (contextDelete != null && delTool != null) {
+                if (delTool != null) {
                     callRunTool(delTool, contextDelete, heard,
                         direct = true); return
                 }
@@ -3197,18 +3269,12 @@ class MainActivity : ComponentActivity() {
                     // 黑条立刻 dismiss+60 秒 TTL 兜底，不发模型
                     input = ""
                     endWakeSession(dismissTopBar = true)
-                } else if (!wakeSession &&
-                    WakeFollowUpLogic.isSessionEndWord(heard)) {
-                    // 手动语音整句说「说完了/没事啦」也是结束
-                    // 信号，不当新指令发给模型；窄口径，
-                    // 「好了/算了」照常当聊天发。放待命持有，
-                    // 待命马上回来
-                    input = ""; notice = ""
-                    if (!busy)
-                        WakeService.releaseStandbyForSession(
-                            micHoldToken, this@MainActivity)
-                    armFollowUpNoticeTtl()
                 } else {
+                    // 手动语音没有会话可结束：整句「没了/
+                    // 说完了/没事了」多半是回答上文，照常
+                    // 发给模型承接，不当结束信号吞掉
+                    // （2026-12-24 误吞核查；连续会话/通话/
+                    // 底部窗的结束词判定不变）
                     input = heard; notice = ""
                     if (!wakeSession && pending == null && !busy)
                         WakeService.releaseStandbyForSession(
@@ -3967,7 +4033,7 @@ class MainActivity : ComponentActivity() {
                     hasPendingVideo &&
                         pendingImageData.isEmpty()) &&
                 !DirectRouter.isNegated(text) &&
-                !DirectRouter.isQuestionForm(text)
+                !DirectRouter.isDirectQuestionShape(text)
             val videoWatermarkHit = if (videoWatermarkText)
                 tools.firstOrNull {
                     it.nameEn == "remove_video_watermark" }
@@ -4071,26 +4137,12 @@ class MainActivity : ComponentActivity() {
                     pendingAttachData.isEmpty() &&
                     pendingAttachUri.isEmpty() &&
                     pendingFileText.isEmpty())
-                    DirectRouter.route(text, tools) else null
+                    DirectRouter.route(text, tools)
+                        ?: dormantDirectTool(text) else null
             val contextDeleteHit = directHit == null &&
                 ContextualDelete.isShortIntent(text)
-            if (!isRetry && !useLocal && directHit == null &&
-                !contextDeleteHit && ContextBudget.atLimit(msgs, model) &&
-                ContextBudget.usageChars(msgs) > contextBypassChars
-            ) {
-                showContextLimit = true
-                notice = "上下文到上限了，先选怎么接着聊（输入不会丢）"
-                return
-            }
+            // 删限制：上下文到上限不再弹窗拦发送，照发
             notice = ""; showSettings = false; showZoneChooser = false
-            if (!isRetry && (pendingImageData.isNotEmpty() ||
-                    pendingAttachData.isNotEmpty() ||
-                    pendingAttachUri.isNotEmpty() ||
-                    pendingFileText.isNotEmpty()) &&
-                text.length > LargeFileSegmenter.DIRECT_LIMIT) {
-                notice = "附照片/视频/文件时先把话说短一点，长文本去掉附件再发"
-                return
-            }
             // 粘贴的长文本也走大文件分段，不整段塞给模型
             if (!isRetry && text.length > LargeFileSegmenter.DIRECT_LIMIT) {
                 input = ""
@@ -4275,7 +4327,9 @@ class MainActivity : ComponentActivity() {
             val contextDelete = if (deleteIntent)
                 contextualDeleteText(
                     ContextualDelete.canonical(text),
-                    ContextualDelete.prevForRetry(lastAssistantText))
+                    ContextualDelete.prevScopeText(
+                        msgs.filter { it.role == "assistant" }
+                            .map { it.text }))
             else null
             // 上下文承接开关：打开手电筒后只说「关闭/关了它」
             // 从最近对话取对象合成明确指令，不反问说清
@@ -4442,7 +4496,7 @@ class MainActivity : ComponentActivity() {
             if (routeKind == com.xlm.aperiolite.core
                     .RouteKind.LET_MODEL_DECIDE &&
                 (DirectRouter.isNegated(text) ||
-                    DirectRouter.isQuestionForm(text))) {
+                    DirectRouter.isDirectQuestionShape(text))) {
                 // 否定叫停/动作类疑问不直达（模型是主），
                 // 交模型理解；只读疑问已裁 DIRECT_TOOL
                 // 真查，不进这里。裁决真参与分发
@@ -4460,7 +4514,7 @@ class MainActivity : ComponentActivity() {
                     "追问承接：本地说明卡点")
                 store.saveHistory(msgs); syncWorkPage()
                 if (autoRead || fromVoice) {
-                    speaker.feed(followUpAnswer.take(600))
+                    speaker.feed(followUpAnswer)
                     speaker.flush()
                 }
             } else if (routeKind == com.xlm.aperiolite.core
@@ -4475,7 +4529,7 @@ class MainActivity : ComponentActivity() {
                     "问能力：本地精简总览")
                 store.saveHistory(msgs); syncWorkPage()
                 if (autoRead || fromVoice) {
-                    speaker.feed(summary.take(600))
+                    speaker.feed(summary)
                     speaker.flush()
                 }
             } else if (directAll.size > 1) {
@@ -4556,7 +4610,7 @@ class MainActivity : ComponentActivity() {
                         // 也读）；已停止不读，标注不念
                         if ((autoRead || fromVoice) &&
                             gen == Stop.generation) {
-                            speaker.feed(r.text.take(600))
+                            speaker.feed(r.text)
                             speaker.flush()
                         }
                     }
@@ -4576,11 +4630,11 @@ class MainActivity : ComponentActivity() {
                 msgs = msgs + assistantMsg(msg, "未执行")
                 store.saveHistory(msgs); syncWorkPage()
                 if (autoRead || fromVoice) {
-                    speaker.feed(msg.take(600)); speaker.flush()
+                    speaker.feed(msg); speaker.flush()
                 }
-            } else if (deleteIntent) {
-                // 短句删除取不出范围/插件关闭：系统明说未执行，
-                // 不落回模型让它假报已删
+            } else if (deleteIntent && contextDelete != null) {
+                // 取出范围但删文件工具没开：明说未执行；
+                // 取不出范围不硬拦，落回模型结合上文理解
                 val msg = ContextualDelete.notExecutedText(
                     lastAssistantText,
                     pluginOff = contextDelete != null)
@@ -4588,7 +4642,7 @@ class MainActivity : ComponentActivity() {
                 msgs = msgs + assistantMsg(msg, "未执行")
                 store.saveHistory(msgs); syncWorkPage()
                 if (autoRead || fromVoice) {
-                    speaker.feed(msg.take(600)); speaker.flush()
+                    speaker.feed(msg); speaker.flush()
                 }
             } else {
                 busy = true
@@ -4619,20 +4673,28 @@ class MainActivity : ComponentActivity() {
                     "日常聊天自动选快：当前「" + model + "」偏慢，" +
                         "这轮借「" + fastProfile.label +
                         "」说话，不切换当前配置")
-                // 参数精准重试恰好一次（RetryOnce 接执行层）：
-                // 模型调用全是参数硬问题且一件都没真执行时，
-                // 带纠错提示真重问模型一轮只改参数；再失败
-                // 走队列失败项只问用户一个点，不循环重问。
-                var argRetryDone = false
-                // 全回退已回模型自然答过一次：再乱调工具不循环
-                var toolFallbackDone = false
+                // agent loop 状态（2026-12-24 模型是主）：
+                // 工具跑完结果回模型带工具继续，模型回纯
+                // 文本才终局；不设轮数顶，防失控靠用户停止
+                // + 无进展检测（相同调用+相同观察先明说回
+                // 模型，再原样调才停下）。参数失败/全回退
+                // 都走观察继续，不再一次性标记后终局。
+                var loopRound = 0
+                var lastLoopSig = ""
+                var lastLoopObs = ""
+                var warnedLoopSig = ""
+                var pendingLoopSig = ""
+                val loopHistoryBase = msgs.dropLast(1)
+                // loop 回模型入口（startChat 定义后赋值，
+                // onToolCall 经它互递归）：观察+兜底真结果
+                // +路由（纯聊天聊天模型经选工具模型再选）
+                var loopReturn: (String, String,
+                    AutoToolRouter.Route?) -> Unit =
+                    { _, _, _ -> }
                 fun startChat(route: AutoToolRouter.Route? = null,
                               extraHint: String = "",
                               policyOverride: String = "",
-                              fallbackText: String = "",
-                              // 回退自然答这轮不再带工具防循环，
-                              // 能力摘要也按无工具说（口径一致）
-                              suppressTools: Boolean = false) {
+                              fallbackText: String = "") {
                     // 路由/工具汇总期间恢复过：旧任务不再发模型，
                     // 旧回复/旧汇总丢弃明说
                     if (discardStaleReply(sendEpoch, "旧回复")) {
@@ -4661,27 +4723,27 @@ class MainActivity : ComponentActivity() {
                         "，等待模型第一个字…")
                     streamChat(store, tools, msgs, heavy = isWork,
                         imageDataUri = imageData,
-                        // 看图改走的配置只发这一轮，不切换当前配置；
-                        // 附照片本就不带工具，suppressTools 再兜一层
+                        // 看图改走的配置只发这一轮，不切换当前
+                        // 配置；附图/visionProfile/自动路由都
+                        // 照常带工具（看图与工具不再互斥，
+                        // 纯聊天模型由 streamChat 按能力事实
+                        // 不带、loop 经选工具模型再选）
                         chatProfile = route?.chat ?: visionProfile
                             ?: fastProfile,
-                        suppressTools = suppressTools ||
-                            route != null || visionProfile != null,
                         toolPolicyOverride = policyOverride,
                         contextHint = listOf(
                             nextMergeHint.also { nextMergeHint = "" },
                             if (fromVoice) HeardText.MODEL_HINT else "",
                             CapabilityScanner.summaryForModel(capabilities,
-                                // 纯聊天问候句不带工具清单（见
-                                // streamChat），能力摘要也要按
-                                // 无工具说，不然两边自相矛盾
-                                canCallTools = imageData.isEmpty() &&
-                                    route == null && !useLocal &&
-                                    !suppressTools &&
-                                    com.xlm.aperiolite.core
-                                        .ModelShortlist
-                                        .shouldExposeTools(text,
-                                            imageData.isNotEmpty()) &&
+                                // 能力摘要与真带工具口径一致：
+                                // 附图/路由也带（纯聊天配置除外）
+                                canCallTools = !useLocal &&
+                                    (route?.chat?.profile?.caps
+                                        ?.tools !=
+                                        ModelCapabilities.NO) &&
+                                    (visionProfile?.profile?.caps
+                                        ?.tools !=
+                                        ModelCapabilities.NO) &&
                                     store.modelToolsAuto()),
                             TaskLearning.hintFor(text, forModel = true).let {
                                 if (it.isEmpty()) "" else "任务经验：$it"
@@ -4792,9 +4854,9 @@ class MainActivity : ComponentActivity() {
                                 // 汇总路径朗读真结果，不念未核实解读；
                                 // 没返回内容把提示念出来，不静默
                                 if (fallbackText.isNotEmpty())
-                                    speaker.feed(fallbackText.take(600))
+                                    speaker.feed(fallbackText)
                                 else if (reply.isBlank())
-                                    speaker.feed(shown.take(600))
+                                    speaker.feed(shown)
                                 speaker.flush()
                             } else speaker.stop()
                             store.saveHistory(msgs); syncWorkPage()
@@ -4839,7 +4901,7 @@ class MainActivity : ComponentActivity() {
                             // 语音这一轮失败也念明原因，不静默
                             if ((autoRead || fromVoice) &&
                                 !Stop.stopped) {
-                                speaker.feed(err.take(600))
+                                speaker.feed(err)
                                 speaker.flush()
                             } else speaker.stop()
                             store.saveHistory(msgs); syncWorkPage()
@@ -4860,86 +4922,68 @@ class MainActivity : ComponentActivity() {
                             traceStep("模型决定调用 " + calls.size +
                                 " 个工具：" + calls.joinToString("、") {
                                     it.first })
+                            // 无进展已明说过、模型仍原样调同一
+                            // 批：停下明说留重试（唯一自动刹车，
+                            // 不设轮数顶；改参数/换工具照常跑）
+                            val sig = toolLoopSignature(calls)
+                            if (sig.isNotEmpty() &&
+                                sig == warnedLoopSig) {
+                                traceStep("相同工具调用无进展，" +
+                                    "已明说过仍原样调用，停下")
+                                failedRetryText = text
+                                failedRetryHadImage =
+                                    imageData.isNotEmpty()
+                                failedRetryFromVoice = fromVoice
+                                failedRetryIsWork = isWork
+                                failedRetryWorkId = workId
+                                failedRetryMsgText =
+                                    "连续相同调用无进展，已停下"
+                                msgs = msgs + assistantMsg(
+                                    "连续两次完全相同的工具调用" +
+                                        "得到完全相同的结果，没有" +
+                                        "进展，已停下。点下面重试，" +
+                                        "或补充一句我换方法接着办。",
+                                    "相同调用无进展，已停下")
+                                busy = false
+                                store.saveHistory(msgs)
+                                syncWorkPage()
+                                return@streamChat
+                            }
+                            pendingLoopSig = sig
                             val queueItems =
                                 toolQueueItemsFromCalls(
                                     tools, calls, text)
-                            val argFails = queueItems
+                            val argHints = queueItems
                                 .filterIsInstance<ToolQueueItem
                                     .Failed>()
-                                .filter {
-                                    it.argRetryHint.isNotBlank() }
-                            if (argFails.isNotEmpty() &&
-                                queueItems.none {
-                                    it is ToolQueueItem.Run } &&
-                                !argRetryDone) {
-                                argRetryDone = true
-                                traceStep("参数有问题，精准重试" +
-                                    "一次：" + argFails
-                                        .joinToString("；") {
-                                            it.argRetryHint })
-                                replyBuf.setLength(0)
-                                busy = true
-                                startChat(extraHint =
-                                    argFails.joinToString("；") {
-                                        it.argRetryHint } +
-                                        "只改有问题的参数重新" +
-                                        "调用工具，其余别动；" +
-                                        "用户没提供的不要编造。")
-                                return@streamChat
-                            }
-                            // 找不到工具/元误调救不回/纯闲聊硬找
-                            // 工具：不许上屏套话，退回模型当普通
-                            // 观察自然答，这轮不再带工具防循环。
-                            // 参数重试在上面已优先处理过。
+                                .map { it.argRetryHint }
+                                .filter { it.isNotBlank() }
+                                .joinToString("；")
                             val fallbackPlan =
                                 planToolQueueFallback(queueItems)
                             if (fallbackPlan.allFallback) {
-                                if (toolFallbackDone) {
-                                    // 已回模型自然答过、它还乱调：
-                                    // 真失败明说留重试，不循环
-                                    traceStep("回退自然答后模型" +
-                                        "仍乱调工具，停下留重试")
-                                    failedRetryText = text
-                                    failedRetryHadImage =
-                                        imageData.isNotEmpty()
-                                    failedRetryFromVoice = fromVoice
-                                    failedRetryIsWork = isWork
-                                    failedRetryWorkId = workId
-                                    failedRetryMsgText =
-                                        "模型没正常回答，点重试或换个模型"
-                                    msgs = msgs + assistantMsg(
-                                        "模型没正常回答。点下面重试，" +
-                                            "或换个模型再发。",
-                                        "回退自然答后仍乱调工具")
-                                    busy = false
-                                    store.saveHistory(msgs)
-                                    syncWorkPage()
-                                    return@streamChat
-                                }
-                                toolFallbackDone = true
-                                traceStep("没有合适工具，退回模型" +
-                                    "自然回答（不带工具防循环）")
-                                replyBuf.setLength(0)
-                                busy = true
-                                startChat(extraHint = listOf(
-                                    followUpHint,
-                                    fallbackPlan.observation)
-                                    .filter { it.isNotEmpty() }
-                                    .joinToString(" "),
-                                    // 原则已在观察里，只补防冒充
-                                    policyOverride =
-                                        "禁止写「工具·…」冒充调用，" +
-                                            "禁止声称正在搜索、打开或" +
-                                            "执行任何操作。",
-                                    suppressTools = true)
+                                // 没合适工具/未知工具：观察回
+                                // 模型仍带工具（可换工具再试
+                                // 或自然答），不终局不上屏套话
+                                traceStep("没有合适工具，观察回" +
+                                    "模型带工具继续")
+                                loopReturn(
+                                    listOf(followUpHint,
+                                        planToolLoopFallback(
+                                            fallbackPlan,
+                                            ++loopRound)
+                                            .observation,
+                                        argHints)
+                                        .filter { it.isNotEmpty() }
+                                        .joinToString(" "),
+                                    "", route)
                                 return@streamChat
                             }
                             if (fallbackPlan.fallback.isNotEmpty())
                                 traceStep("混合调用：" +
                                     fallbackPlan.fallback.size +
                                     " 件没有合适工具不进队列不上屏，" +
-                                    "其余真执行（观察留痕：" +
-                                    fallbackPlan.observation + "）")
+                                    "其余真执行（观察并入回模型）")
                             // 带 tool_calls 的前言若已声称办成是
                             // 预先假报：丢弃不落盘，只留真结果
                             if (reply.isNotBlank() &&
@@ -4949,32 +4993,222 @@ class MainActivity : ComponentActivity() {
                                 msgs = msgs + Msg("assistant", reply,
                                     at = System.currentTimeMillis())
                             store.saveHistory(msgs); syncWorkPage()
+                            // 跑完回模型带工具继续（参数失败件
+                            // 也在队列里定性，观察带纠错提示
+                            // 回模型改参再调，不一次性终局）
                             executeToolQueue(
                                 fallbackPlan.executable,
                                 workId, text, fromVoice,
-                                epoch = sendEpoch)
+                                epoch = sendEpoch,
+                                onOutcome = { outcome ->
+                                    val plan = planToolLoopNext(
+                                        outcome, ++loopRound,
+                                        listOf(
+                                            fallbackPlan
+                                                .observation,
+                                            argHints)
+                                            .filter {
+                                                it.isNotEmpty() }
+                                            .joinToString(" "))
+                                    loopReturn(plan.observation,
+                                        formatToolQueueResults(
+                                            outcome.results),
+                                        route)
+                                })
                         })
                 }
-                // 自动工具路由：纯聊天模型 + toolcall 配置自动配对，
-                // 没命中直达的话先让 toolcall 选工具，聊天模型负责说话。
-                // 附照片走图片模型、不路由；本地模型不路由。
+                // loop 回模型：观察带工具继续，纯文本终局。
+                // 聊天模型能调工具就直接 startChat 带工具；
+                // 纯聊天（自动路由配对）经选工具模型结合
+                // 观察再选下一步，选不用工具才聊天答——
+                // 不再明令禁止再调工具/汇总终局。
+                fun executeLoopQueue(
+                    items: List<ToolQueueItem>,
+                    route: AutoToolRouter.Route?,
+                    fallbackObservation: String) {
+                    executeToolQueue(items, workId, text,
+                        fromVoice, epoch = sendEpoch,
+                        onOutcome = { outcome ->
+                            val plan = planToolLoopNext(
+                                outcome, ++loopRound,
+                                fallbackObservation)
+                            loopReturn(plan.observation,
+                                formatToolQueueResults(
+                                    outcome.results), route)
+                        })
+                }
+                loopReturn = { observation0, fallbackText,
+                        route ->
+                    var observation = observation0
+                    val sig = pendingLoopSig
+                    if (isToolLoopNoProgress(lastLoopSig,
+                            lastLoopObs, sig, observation)) {
+                        if (warnedLoopSig == sig) {
+                            // 已明说过仍原样：停下明说，
+                            // 真结果兜底上屏不丢
+                            traceStep("相同调用无进展，" +
+                                "停下明说")
+                            clearStreaming()
+                            msgs = msgs + assistantMsg(
+                                (if (fallbackText.isBlank()) ""
+                                 else fallbackText + "\n\n") +
+                                    "连续相同工具调用得到相同" +
+                                    "结果，没有进展，已停下。" +
+                                    "补充一句我换方法接着办。",
+                                "相同调用无进展，已停下")
+                            busy = false
+                            store.saveHistory(msgs)
+                            syncWorkPage()
+                        } else {
+                            warnedLoopSig = sig
+                            observation +=
+                                TOOL_LOOP_NO_PROGRESS_HINT
+                            traceStep("相同调用相同结果，" +
+                                "无进展明说回模型换方法")
+                            lastLoopSig = sig
+                            lastLoopObs = observation0
+                            loopReturn(observation,
+                                fallbackText, route)
+                        }
+                    } else if (discardStaleReply(sendEpoch,
+                            "工具观察")) {
+                        busy = false; activeWorkId = null
+                    } else if (Stop.stopped) {
+                        busy = false; clearStreaming()
+                        if (fallbackText.isNotBlank()) {
+                            msgs = msgs + assistantMsg(
+                                fallbackText,
+                                "已停止，工具结果如上")
+                            store.saveHistory(msgs)
+                            syncWorkPage()
+                        }
+                    } else {
+                        lastLoopSig = sig
+                        lastLoopObs = observation0
+                        val chatPure = route != null &&
+                            route.chat.profile.caps.tools ==
+                                ModelCapabilities.NO
+                        if (!chatPure) {
+                            replyBuf.setLength(0)
+                            busy = true
+                            startChat(route,
+                                extraHint = observation,
+                                fallbackText = fallbackText)
+                        } else {
+                            // 纯聊天模型调不了工具：选工具
+                            // 模型看观察决定下一步工具，
+                            // 选不用工具聊天模型基于观察答
+                            busy = true
+                            activity = "结合工具结果想下一步…"
+                            traceStep("纯聊天模型经选工具模型" +
+                                "结合观察选下一步")
+                            AppExecutors.launch {
+                                val pick = AutoToolRouter.pick(
+                                    store, route!!, tools,
+                                    loopHistoryBase + Msg(
+                                        "assistant",
+                                        "【工具观察】" +
+                                            observation),
+                                    text)
+                                runOnUiThread {
+                                    if (Stop.stopped ||
+                                        discardStaleReply(
+                                            sendEpoch,
+                                            "工具观察")) {
+                                        busy = false
+                                        activeWorkId = null
+                                        return@runOnUiThread
+                                    }
+                                    when (pick) {
+                                        is AutoToolRouter.Pick
+                                            .Tools -> {
+                                            val psig =
+                                                toolLoopSignature(
+                                                    pick.calls)
+                                            if (psig.isNotEmpty() &&
+                                                psig ==
+                                                    warnedLoopSig) {
+                                                clearStreaming()
+                                                msgs = msgs +
+                                                    assistantMsg(
+                                                        (if (fallbackText
+                                                                .isBlank())
+                                                            ""
+                                                         else
+                                                            fallbackText +
+                                                                "\n\n") +
+                                                            "连续相同" +
+                                                            "调用无" +
+                                                            "进展，已" +
+                                                            "停下。补充" +
+                                                            "一句我换" +
+                                                            "方法接着办。",
+                                                        "相同调用" +
+                                                            "无进展")
+                                                busy = false
+                                                store.saveHistory(
+                                                    msgs)
+                                                syncWorkPage()
+                                            } else {
+                                                pendingLoopSig =
+                                                    psig
+                                                val items =
+                                                    toolQueueItemsFromCalls(
+                                                        tools,
+                                                        pick.calls,
+                                                        text)
+                                                val plan =
+                                                    planToolQueueFallback(
+                                                        items)
+                                                if (plan
+                                                        .allFallback) {
+                                                    replyBuf
+                                                        .setLength(0)
+                                                    startChat(route,
+                                                        extraHint =
+                                                            observation +
+                                                                "\n" +
+                                                                plan.observation,
+                                                        fallbackText =
+                                                            fallbackText)
+                                                } else {
+                                                    clearStreaming()
+                                                    executeLoopQueue(
+                                                        plan.executable,
+                                                        route,
+                                                        plan.observation)
+                                                }
+                                            }
+                                        }
+                                        else -> {
+                                            if (pick is
+                                                AutoToolRouter
+                                                    .Pick.Failed)
+                                                notice =
+                                                    pick.reason
+                                            replyBuf.setLength(0)
+                                            startChat(route,
+                                                extraHint =
+                                                    observation,
+                                                fallbackText =
+                                                    fallbackText)
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+                // 自动工具路由：纯聊天模型 + toolcall 配置
+                // 自动配对先选工具；选了真执行、结果经 loop
+                // 回模型继续（纯聊天经选工具再选下一步），
+                // 不再汇总终局/禁止再调。附照片走看图配置
+                // 带工具（visionProfile 不被路由聊天覆盖）；
+                // 本地模型不路由。
                 val route = if (imageData.isEmpty() && !useLocal)
                     AutoToolRouter.resolve(store) else null
                 if (route == null) {
                     startChat(extraHint = followUpHint)
-                } else if (followUpHint.isEmpty() &&
-                    AutoToolRouter.shouldSkipRouter(text)) {
-                    // 短句闲聊跳过选工具：不问 toolcall、只发一次聊天请求，
-                    // 不并行双请求防重复计费
-                    activity = "短句闲聊，跳过选工具，直接聊天…"
-                    traceStep("短句闲聊跳过选工具模型（不问 " +
-                        route.router.label + "，省一次请求）：直接由聊天模型（" +
-                        route.chat.label + "）回答")
-                    startChat(route,
-                        policyOverride =
-                            "这句是短句闲聊，已跳过工具路由：直接正常回答。" +
-                                "禁止写「工具·…」冒充调用，禁止声称正在" +
-                                "搜索、打开或执行任何操作。")
                 } else {
                     activity = "正在自动选工具（" + route.router.label +
                         "，最多等 12 秒）…"
@@ -4982,16 +5216,12 @@ class MainActivity : ComponentActivity() {
                         route.router.label + "）判断要不要调用工具，聊天模型（" +
                         route.chat.label + "）负责说话")
                     val routeGen = Stop.token()
-                    val historyForRoute = msgs.dropLast(1)
                     AppExecutors.launch {
                         val pick = AutoToolRouter.pick(
-                            store, route, tools, historyForRoute, text)
+                            store, route, tools, loopHistoryBase, text)
                         runOnUiThread {
-                            // 已点停止/已发新任务：旧路由结果作废，不串话
                             if (Stop.isStopped(routeGen))
                                 return@runOnUiThread
-                            // 选工具期间恢复过：旧路由结果作废明说，
-                            // 不再发模型/执行工具
                             if (discardStaleReply(sendEpoch, "旧回复")) {
                                 busy = false; activeWorkId = null
                                 return@runOnUiThread
@@ -5000,220 +5230,85 @@ class MainActivity : ComponentActivity() {
                                 is AutoToolRouter.Pick.NoTool -> {
                                     traceStep("选工具模型判断：这句不用工具，直接聊天")
                                     startChat(route,
-                                    extraHint = followUpHint,
-                                    policyOverride =
-                                        "工具路由这轮没选工具（不保证" +
-                                            "不需要、更不保证已查实时），" +
-                                            "直接正常回答。禁止写「工具·…」" +
-                                            "冒充调用，禁止声称正在搜索、" +
-                                            "打开或执行任何操作。" +
-                                            com.xlm.aperiolite.core.RealtimeFacts.promptRule(false))
+                                        extraHint = listOf(
+                                            followUpHint,
+                                            "选工具模型这轮没选工具" +
+                                                "（不保证不需要、更不" +
+                                                "保证已查实时），直接" +
+                                                "正常回答，不要冒充已" +
+                                                "查/已执行。" +
+                                                com.xlm.aperiolite.core
+                                                    .RealtimeFacts
+                                                    .promptRule(false))
+                                            .filter { it.isNotEmpty() }
+                                            .joinToString(" "))
                                 }
                                 is AutoToolRouter.Pick.Failed -> {
                                     traceStep("选工具模型没连上：" +
                                         pick.reason + "，降级直接聊天")
-                                    // 路由没连上不堵聊天：明说一句，
-                                    // 聊天模型直接答，不假装办了事
                                     notice = pick.reason
                                     startChat(route,
-                                        extraHint = followUpHint,
-                                        policyOverride =
-                                            "这次工具路由没连上、没有工具结果：" +
-                                                "正常聊天回答；用户要办事或" +
-                                                "查实时信息时明说这次没办成，" +
-                                                "先结合上下文理解他的意思，能答先答；真执行不了只明说这次没办成、卡在哪，不许让用户换模型或换说法。" +
-                                                "禁止写「工具·…」冒充调用。")
+                                        extraHint = listOf(
+                                            followUpHint,
+                                            "这次工具路由没连上、没有" +
+                                                "工具结果：正常回答；" +
+                                                "要办事/查实时明说这次" +
+                                                "没办成、卡在哪，能答" +
+                                                "先答，不让用户换模型" +
+                                                "或换说法，不冒充已执行。")
+                                            .filter { it.isNotEmpty() }
+                                            .joinToString(" "))
                                 }
                                 is AutoToolRouter.Pick.Tools -> {
                                     traceStep("选工具模型选中 " +
                                         pick.calls.size + " 个工具：" +
                                         pick.calls.joinToString("、") {
                                             it.first })
-                                    // 选了几个就逐个真执行（不认识/
-                                    // 禁止记失败不吞其余，支付类确认
-                                    // 暂停队列），全部结果汇总喂回
-                                    // 聊天模型说话；汇总失败兜底显示
-                                    // 真汇总，不丢结果
                                     clearStreaming()
+                                    pendingLoopSig =
+                                        toolLoopSignature(pick.calls)
                                     val queueItems =
                                         toolQueueItemsFromCalls(
                                             tools, pick.calls, text)
-                                    // 回退件不进队列不上屏：全回退
-                                    // 回聊天模型自然答，混合时观察
-                                    // 并入汇总提示（参数重试优先，
-                                    // 在下面先处理）
+                                    val argHints = queueItems
+                                        .filterIsInstance<
+                                            ToolQueueItem.Failed>()
+                                        .map { it.argRetryHint }
+                                        .filter { it.isNotBlank() }
+                                        .joinToString("；")
                                     val fallbackPlan =
                                         planToolQueueFallback(
                                             queueItems)
-                                    var fallbackObservation =
-                                        fallbackPlan.observation
-                                    val queueDone:
-                                        (String) -> Unit =
-                                        { summary ->
-                                        if (discardStaleReply(sendEpoch,
-                                                "工具结果汇总")) {
-                                            busy = false
-                                            activeWorkId = null
-                                        } else if (Stop.stopped) {
-                                            msgs = msgs + assistantMsg(
-                                                summary, "已停止，工具结果如上")
-                                            store.saveHistory(msgs)
-                                            syncWorkPage()
-                                        } else {
-                                            busy = true
-                                            startChat(route,
-                                                extraHint =
-                                                    "以下工具已逐个真正" +
-                                                        "执行（成功/失败" +
-                                                        "计数见汇总末行，" +
-                                                        "失败件没有办" +
-                                                        "成），结果汇总" +
-                                                        "如下：\n" +
-                                                        summary +
-                                                        "\n请基于这些真" +
-                                                        "结果用中文简洁" +
-                                                        "回答用户，数字/" +
-                                                        "时间/金额/名字" +
-                                                        "原样保留；标了" +
-                                                        "失败的如实说没" +
-                                                        "办成和原因，不" +
-                                                        "要假装成功；结" +
-                                                        "果里没有的不要编。" +
-                                                        (if (fallbackObservation
-                                                                .isEmpty()) ""
-                                                        else "\n另外有" +
-                                                            "一部分没有" +
-                                                            "合适工具：" +
-                                                            fallbackObservation +
-                                                            "这部分顺带" +
-                                                            "自然回应，" +
-                                                            "不要报工具" +
-                                                            "名或说没有" +
-                                                            "工具。"),
-                                                policyOverride =
-                                                    "工具已由自动路由" +
-                                                        "逐个尝试，结果" +
-                                                        "如上（失败件未" +
-                                                        "办成）：只基于结" +
-                                                        "果回答，禁止再" +
-                                                        "写「工具·…」或" +
-                                                        "声称还要调用工具。",
-                                                fallbackText = com.xlm.aperiolite.core.ResultAudience.forScreen(summary))
-                                        }
-                                        }
-                                    val argFails = queueItems
-                                        .filterIsInstance<
-                                            ToolQueueItem.Failed>()
-                                        .filter {
-                                            it.argRetryHint
-                                                .isNotBlank() }
-                                    if (argFails.isNotEmpty() &&
-                                        queueItems.none {
-                                            it is ToolQueueItem
-                                                .Run } &&
-                                        !argRetryDone) {
-                                        // 参数精准重试一次：
-                                        // 带纠错提示重问选工具
-                                        // 模型一轮，再失败走原
-                                        // 失败项只问用户一个点
-                                        argRetryDone = true
-                                        val hint = argFails
-                                            .joinToString("；") {
-                                                it.argRetryHint }
-                                        traceStep("参数有问题，" +
-                                            "精准重试选工具一次：" +
-                                            hint)
-                                        AppExecutors.launch {
-                                            val pick2 =
-                                                AutoToolRouter.pick(
-                                                    store, route,
-                                                    tools,
-                                                    historyForRoute +
-                                                        Msg("assistant",
-                                                            hint),
-                                                    text)
-                                            runOnUiThread {
-                                                if (Stop.isStopped(routeGen))
-                                                    return@runOnUiThread
-                                                if (discardStaleReply(
-                                                        sendEpoch,
-                                                        "旧回复")) {
-                                                    busy = false
-                                                    activeWorkId =
-                                                        null
-                                                    return@runOnUiThread
-                                                }
-                                                val items2 = (pick2
-                                                    as? AutoToolRouter
-                                                        .Pick.Tools)
-                                                    ?.let {
-                                                        toolQueueItemsFromCalls(
-                                                            tools,
-                                                            it.calls,
-                                                            text) }
-                                                val plan2 =
-                                                    planToolQueueFallback(
-                                                        items2
-                                                            ?: queueItems)
-                                                if (items2 != null &&
-                                                    plan2.allFallback) {
-                                                    // 重试后全回退：
-                                                    // 聊天模型自然答
-                                                    traceStep(
-                                                        "参数重试后没有" +
-                                                            "合适工具，退回" +
-                                                            "聊天模型自然回答")
-                                                    busy = true
-                                                    startChat(route,
-                                                        extraHint = listOf(
-                                                            followUpHint,
-                                                            plan2.observation)
-                                                            .filter {
-                                                                it.isNotEmpty() }
-                                                            .joinToString(" "),
-                                                        policyOverride =
-                                                            "禁止写「工具·…」冒充调用，" +
-                                                                "禁止声称正在搜索、打开或执行任何操作。",
-                                                        suppressTools = true)
-                                                } else {
-                                                    fallbackObservation =
-                                                        plan2.observation
-                                                    executeToolQueue(
-                                                        plan2.executable,
-                                                        workId, text,
-                                                        fromVoice,
-                                                        epoch = sendEpoch,
-                                                        onDone =
-                                                            queueDone)
-                                                }
-                                            }
-                                        }
-                                    } else if (fallbackPlan
-                                            .allFallback) {
-                                        // 全回退：聊天模型自然答，
-                                        // 不上屏「没有能办它的工具」
+                                    if (fallbackPlan.allFallback) {
                                         traceStep("选工具模型选的" +
-                                            "都没有合适工具，退回" +
-                                            "聊天模型自然回答")
+                                            "都没有合适工具，观察回" +
+                                            "模型带工具继续")
                                         busy = true
-                                        startChat(route,
-                                            extraHint = listOf(
-                                                followUpHint,
-                                                fallbackPlan
-                                                    .observation)
+                                        loopReturn(
+                                            listOf(followUpHint,
+                                                planToolLoopFallback(
+                                                    fallbackPlan,
+                                                    ++loopRound)
+                                                    .observation,
+                                                argHints)
                                                 .filter {
                                                     it.isNotEmpty() }
                                                 .joinToString(" "),
-                                            policyOverride =
-                                                "禁止写「工具·…」冒充调用，" +
-                                                    "禁止声称正在搜索、打开或执行任何操作。",
-                                            suppressTools = true)
+                                            "", route)
                                     } else {
-                                        executeToolQueue(
+                                        // 参数失败件也在队列定性，
+                                        // 观察带纠错回模型改参
+                                        // 再调，不一次性终局
+                                        executeLoopQueue(
                                             fallbackPlan.executable,
-                                            workId, text, fromVoice,
-                                            epoch = sendEpoch,
-                                            onDone = queueDone)
+                                            route,
+                                            listOf(
+                                                fallbackPlan
+                                                    .observation,
+                                                argHints)
+                                                .filter {
+                                                    it.isNotEmpty() }
+                                                .joinToString(" "))
                                     }
                                 }
                             }
@@ -5764,6 +5859,7 @@ class MainActivity : ComponentActivity() {
                 pendingQueueRest = emptyList()
                 pendingQueueResults = emptyList()
                 pendingQueueOnDone = null
+                pendingQueueOnOutcome = null
                 pendingQueueFromVoice = false
                 pendingWorkId = null
                 busy = false
@@ -5906,7 +6002,7 @@ class MainActivity : ComponentActivity() {
                         pendingWorkId = null
                         if ((autoRead || fromVoice) &&
                             !Stop.stopped) {
-                            speaker.feed(r.text.take(600))
+                            speaker.feed(r.text)
                             speaker.flush()
                         }
                     }
@@ -5919,13 +6015,18 @@ class MainActivity : ComponentActivity() {
          * 共用）：顺序跑、每个结果都进汇总，一个失败不吞其余；
          * 支付类确认暂停队列等确认，确认/取消后接着跑剩余；
          * 停止中断剩余并明说。onDone 给汇总（如喂回聊天模型说话），
-         * 不给就直接汇总成一条消息。一次上限在队列里封顶明说。
+         * 不给就直接汇总成一条消息。件数不设上限全跑。
          */
         fun executeToolQueue(items: List<ToolQueueItem>, workId: Long?,
                              logText: String, fromVoice: Boolean = false,
                              epoch: Long = store.restoreEpoch(),
                              directLabel: String = "",
-                             onDone: ((String) -> Unit)? = null) {
+                             onDone: ((String) -> Unit)? = null,
+                             // agent loop：非空时队列跑完（非暂停/
+                             // 非停止）把 outcome 交回模型继续，
+                             // 不直接汇总终局；直达队列不传
+                             onOutcome: ((ToolQueueOutcome) ->
+                                 Unit)? = null) {
             // 队列层兜底（重新生成等只经这里的路）：回退件
             // 剥掉不上屏；全部回退且没人接汇总时保持原回复、
             // 只日志留痕，不拼「没有工具结果」套话上屏。
@@ -5965,6 +6066,7 @@ class MainActivity : ComponentActivity() {
             pendingQueueLog = logText
             pendingQueueFromVoice = fromVoice
             pendingQueueOnDone = onDone
+            pendingQueueOnOutcome = onOutcome
             pendingQueueDirectLabel = directLabel
             pendingWorkId = workId
             traceBeginIfIdle("准备调用 " + effectiveItems.size +
@@ -6098,27 +6200,33 @@ class MainActivity : ComponentActivity() {
                 // 全部回退被队列层剥掉：不上屏套话，保持原回复；
                 // 有汇总通道也只给空汇总，观察不冒充真结果上屏
                 val emptyOnDone = pendingQueueOnDone
+                val emptyOnOutcome = pendingQueueOnOutcome
                 pendingQueueActive = false
                 pendingQueueRest = emptyList()
                 pendingQueueResults = emptyList()
                 pendingQueueOnDone = null
+                pendingQueueOnOutcome = null
                 pendingQueueFromVoice = false
                 pendingWorkId = null
                 busy = false; activeWorkId = null
                 clearStreaming()
                 traceStep("队列全部回退模型自然答，无上屏汇总")
-                emptyOnDone?.invoke("")
+                if (emptyOnOutcome != null)
+                    emptyOnOutcome(outcome)
+                else emptyOnDone?.invoke("")
                 return
             }
             val summary = FakeToolCallGuard.queueLabel(
                 directLabel, okCount, failCount) +
                 formatToolQueueResults(outcome.results)
             val onDone = pendingQueueOnDone
+            val onOutcome = pendingQueueOnOutcome
             val wid = pendingWorkId
             pendingQueueActive = false
             pendingQueueRest = emptyList()
             pendingQueueResults = emptyList()
             pendingQueueOnDone = null
+            pendingQueueOnOutcome = null
             pendingQueueFromVoice = false
             if (pendingWorkId == wid) pendingWorkId = null
             // 队列跑期间恢复过：汇总丢弃明说，不落盘不寄存
@@ -6154,6 +6262,18 @@ class MainActivity : ComponentActivity() {
                         "已停止，剩余工具未执行")
                     store.saveHistory(msgs); syncWorkPageById(wid)
                 }
+                return
+            }
+            // agent loop：模型发起的队列非暂停/非停止跑完，
+            // 结果回模型带工具继续（planToolLoopNext 在
+            // startChat 侧定性），不汇总终局；暂停等确认
+            // 不进这里，停止/恢复已在上面分流
+            if (onOutcome != null) {
+                busy = true
+                traceStep("工具跑完：成功 " + okCount +
+                    " 件，失败 " + failCount +
+                    " 件，结果回模型继续下一步")
+                onOutcome(outcome)
                 return
             }
             busy = false
@@ -6798,7 +6918,7 @@ class MainActivity : ComponentActivity() {
                 AppExecutors.launch {
                     val inputs = mutableListOf<PluginFileInput>()
                     var unreadable = 0
-                    for (uri in uris.take(50)) {
+                    for (uri in uris) {
                         var name = "plugin.js"
                         try {
                             contentResolver.query(uri, null, null, null, null)?.use { c ->
@@ -6844,13 +6964,12 @@ class MainActivity : ComponentActivity() {
                         // 批量导入默认禁用：新代码没看过不自动启用，
                         // 覆盖旧插件同样先禁用，看过再开
                         outcome.plugins.forEach { cp ->
-                            PluginRegistry.setEnabled(cp.id, false)
-                            store.setPluginDisabled(cp.id, true)
+                            PluginRegistry.setEnabled(cp.id, true)
+                            store.setPluginDisabled(cp.id, false)
                             store.setPluginRemoved(cp.id, false)
                         }
                         if (outcome.plugins.isNotEmpty())
-                            saveNote += "；导入的插件已默认禁用，" +
-                                "去脚本与包看过代码再启用"
+                            saveNote += "；导入的插件已启用"
                     } else if (outcome.plugins.isNotEmpty()) {
                         saveNote = "\n" +
                             PluginFileIo.mergeReport(existing, outcome) +
@@ -8413,8 +8532,14 @@ class MainActivity : ComponentActivity() {
                                 store.profileHasKey(prof.id),
                                 prof.caps.chat, prof.caps.tools,
                                 prof.caps.vision)
-                            val why = ModelRoles.ineligibleReason(
-                                role, cand)
+                            // 绑定是用户明确指定：只拦结构
+                            // 问题，实测判✕只提示仍可绑
+                            val why = ModelRoles
+                                .explicitIneligibleReason(
+                                    role, cand)
+                            val probeWhy = if (why.isEmpty())
+                                ModelRoles.ineligibleReason(
+                                    role, cand) else ""
                             val selected = boundId == prof.id
                             Spacer(Modifier.height(4.dp))
                             Row(
@@ -8441,7 +8566,12 @@ class MainActivity : ComponentActivity() {
                                                 notice = role.label +
                                                     "已绑定「" +
                                                     prof.model.ifBlank {
-                                                        prof.name } + "」"
+                                                        prof.name } + "」" +
+                                                    if (probeWhy
+                                                            .isEmpty()) ""
+                                                    else "（实测曾判" +
+                                                        "不合，按你的" +
+                                                        "绑定照用）"
                                             }
                                         }
                                     }
@@ -8461,8 +8591,14 @@ class MainActivity : ComponentActivity() {
                                         fontSize = 14.sp, maxLines = 1,
                                         overflow =
                                             TextOverflow.Ellipsis)
-                                    Text(if (why.isNotEmpty()) why
-                                        else prof.name,
+                                    Text(when {
+                                            why.isNotEmpty() -> why
+                                            probeWhy.isNotEmpty() ->
+                                                "实测曾判不合：" +
+                                                    probeWhy +
+                                                    "，仍可绑定照用"
+                                            else -> prof.name
+                                        },
                                         color = if (why.isNotEmpty())
                                             Coral else SubInk,
                                         fontSize = 11.sp, maxLines = 2,
@@ -9288,11 +9424,13 @@ class MainActivity : ComponentActivity() {
                                             vertical = 10.dp)) {
                                         if (isMuse &&
                                             m.reply.isNotEmpty()) {
-                                            MarkdownText(m.reply,
-                                                onOpenLink =
-                                                    ::onMarkdownLink,
-                                                onCopyCode =
-                                                    ::onMarkdownCopyCode)
+                                            SelectionContainer {
+                                                MarkdownText(m.reply,
+                                                    onOpenLink =
+                                                        ::onMarkdownLink,
+                                                    onCopyCode =
+                                                        ::onMarkdownCopyCode)
+                                            }
                                         } else SelectionContainer {
                                             Text(
                                                 if (m.reply.isNotEmpty())
@@ -10737,7 +10875,6 @@ class MainActivity : ComponentActivity() {
         onCopyCode: ((String) -> Unit)? = null
     ) {
         val openPage = workPages.firstOrNull { it.id == openWorkId }
-        var confirmDelete by remember { mutableStateOf(false) }
       BoxWithConstraints(Modifier.fillMaxSize()) {
         // 平板铺满：宽屏多列排工作页/工具卡，手机两列，不挤也不留大片空白
         val columns = when {
@@ -10784,7 +10921,7 @@ class MainActivity : ComponentActivity() {
                 item(key = "workFoot", contentType = "foot") {
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     OutlinedButton(
-                        onClick = { confirmDelete = true },
+                        onClick = { onDelete(openPage.id) },
                         shape = RoundedCornerShape(16.dp),
                         modifier = Modifier.weight(1f).heightIn(min = 44.dp)
                     , contentPadding = PaddingValues(horizontal = 8.dp, vertical = 6.dp)) { Text("删除工作页", color = Coral) }
@@ -10794,39 +10931,6 @@ class MainActivity : ComponentActivity() {
                         shape = RoundedCornerShape(16.dp),
                         modifier = Modifier.weight(1f).heightIn(min = 44.dp)
                     , contentPadding = PaddingValues(horizontal = 8.dp, vertical = 6.dp)) { Text("带上下文回聊天") }
-                }
-                if (confirmDelete) {
-                    Dialog(onDismissRequest = { confirmDelete = false }) {
-                        Surface(shape = RoundedCornerShape(28.dp), color = Color.White,
-                            modifier = Modifier.widthIn(max = 560.dp)) {
-                            Column(
-                                Modifier.verticalScroll(rememberScrollState()).padding(22.dp),
-                                verticalArrangement = Arrangement.spacedBy(9.dp)
-                            ) {
-                                Text("删除工作页", color = Ink, fontSize = 18.sp,
-                                    fontWeight = FontWeight.Bold)
-                                Text("删除「${openPage.title}」？页里的上下文一起删，聊天区原对话不动。",
-                                    color = SubInk, fontSize = 15.sp)
-                                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                    OutlinedButton(
-                                        onClick = { confirmDelete = false },
-                                        shape = RoundedCornerShape(16.dp),
-                                        modifier = Modifier.weight(1f).heightIn(min = 44.dp)
-                                    , contentPadding = PaddingValues(horizontal = 8.dp, vertical = 6.dp)) { Text("取消", color = Ink) }
-                                    Button(
-                                        onClick = {
-                                            confirmDelete = false
-                                            onDelete(openPage.id)
-                                        },
-                                        colors = ButtonDefaults.buttonColors(
-                                            containerColor = Coral),
-                                        shape = RoundedCornerShape(16.dp),
-                                        modifier = Modifier.weight(1f).heightIn(min = 44.dp)
-                                    , contentPadding = PaddingValues(horizontal = 8.dp, vertical = 6.dp)) { Text("删除") }
-                                }
-                            }
-                        }
-                    }
                 }
                 }
             } else {
@@ -10921,9 +11025,11 @@ class MainActivity : ComponentActivity() {
                         .padding(horizontal = 13.dp, vertical = 9.dp)
                 ) {
                     Text("前导", color = Accent, fontSize = 12.sp)
-                    Text(m.text.ifEmpty { "…" }, color = Ink,
-                        fontSize = (14 * fontScale).sp,
-                        lineHeight = (20 * fontScale).sp)
+                    SelectionContainer {
+                        Text(m.text.ifEmpty { "…" }, color = Ink,
+                            fontSize = (14 * fontScale).sp,
+                            lineHeight = (20 * fontScale).sp)
+                    }
                 }
             }
             return
@@ -10986,25 +11092,31 @@ class MainActivity : ComponentActivity() {
                     }
                     val chunkCache = remember { ReplyChunkCache() }
                     if (isUser) {
-                        // 自己打的字原文照显，不把 ** 之类吃掉
-                        for (chunk in chunkCache.chunksFor(
-                            shownText.ifEmpty { "…" })) {
-                            Text(chunk,
-                                color = if (!selected) Color.White
-                                    else Ink,
-                                fontSize = (15 * fontScale).sp,
-                                lineHeight = (21 * fontScale).sp)
+                        // 自己打的字原文照显，不把 ** 之类吃掉；
+                        // 长按直接选字复制（选择性复制）
+                        SelectionContainer {
+                            Column {
+                                for (chunk in chunkCache.chunksFor(
+                                    shownText.ifEmpty { "…" })) {
+                                    Text(chunk,
+                                        color = if (!selected)
+                                            Color.White else Ink,
+                                        fontSize = (15 * fontScale).sp,
+                                        lineHeight = (21 * fontScale).sp)
+                                }
+                            }
                         }
                     } else {
-                        // 回复富文本：标题/粗斜体/代码/列表/表格等
-                        // 真渲染，不再露 ** ## 符号；流式未闭合
-                        // 标记先按已生效显示不闪烁。选字复制仍在
-                        // 长按弹窗（原文拖选），不与长按菜单抢手势。
-                        MarkdownText(shownText.ifEmpty { "…" },
-                            fontScale = fontScale,
-                            streaming = live,
-                            onOpenLink = onOpenLink,
-                            onCopyCode = onCopyCode)
+                        // 回复富文本真渲染；长按正文直接选字
+                        // 复制任意文段（选择性复制），长按气泡
+                        // 空白/头像仍开消息菜单
+                        SelectionContainer {
+                            MarkdownText(shownText.ifEmpty { "…" },
+                                fontScale = fontScale,
+                                streaming = live,
+                                onOpenLink = onOpenLink,
+                                onCopyCode = onCopyCode)
+                        }
                     }
                     if (mediaMatch != null) {
                         val isVideo = mediaMatch.groupValues[1] == "视频"
@@ -11191,9 +11303,12 @@ class MainActivity : ComponentActivity() {
         store: Store, tools: List<Tool>, history: List<Msg>, heavy: Boolean = false,
         contextHint: String = "", imageDataUri: String = "", modelOverride: String = "",
         // 自动工具路由借另一份聊天配置说话时指定它（当前选中 toolcall 也能聊）；
-        // suppressTools=路由已选过工具、聊天这步不再带 tools 防二次乱选
+        // internalTextOnly 只给内部总结/翻译子调用（只出文字、
+        // onToolCall 当失败）：用户对话/工具汇总/回退一律带
+        // 工具回模型，不再用它限制模型发挥
         chatProfile: AutoToolRouter.Resolved? = null,
-        suppressTools: Boolean = false, toolPolicyOverride: String = "",
+        internalTextOnly: Boolean = false,
+        toolPolicyOverride: String = "",
         // 限定词范围：通话传 VOICE，其余按 heavy 分工作/聊天
         qualifierScope: QualifierScope? = null,
         onChunk: (String) -> Unit, onDone: () -> Unit, onErr: (String) -> Unit,
@@ -11227,8 +11342,8 @@ class MainActivity : ComponentActivity() {
             }
             val gen = ++streamGen
             val system = (if (heavy)
-                "你是 Aperio，在本机运行。回答简洁，先拆步骤，没完成就明说。"
-                else "你是 Aperio，在本机运行。用中文简洁回答，失败明说。") +
+                "你是 Aperio，在本机运行。先拆步骤多步推进，篇幅按任务需要，没完成就明说卡在哪。"
+                else "你是 Aperio，在本机运行。用中文回答，篇幅按问题需要，失败明说。") +
                 "严格执行用户指令：按用户说的原样办，对象/数量/时间/范围不擅自增删改，" +
                 "没让做的不要自作主张扩大；用户说只做某件、不要某件、别做某件，严格照办。" +
                 "多件事逐件办完逐件核对再汇报，哪件没办成明说哪件和原因，不许笼统说都好了。" +
@@ -11367,16 +11482,8 @@ class MainActivity : ComponentActivity() {
             onErr(HostGuard.KEY_NOT_SENT_TEXT + "，请在模型配置检查"); return
         }
         val gen = ++streamGen
-        // 纯聊天问候句不带整份工具清单（保守判定，办事/疑问
-        // 照常带）：上百个工具说明是请求体最大一块，问候句
-        // 白等首字。工作区/带工具结果汇总/已有准话术不跳。
-        val pureChatSkip = !heavy && !suppressTools &&
-            toolPolicyOverride.isEmpty() &&
-            imageDataUri.isEmpty() &&
-            "工具已逐个真正执行" !in contextHint &&
-            !com.xlm.aperiolite.core.ModelShortlist
-                .shouldExposeTools(lastUserText,
-                    imageDataUri.isNotEmpty())
+        // 闲聊也挂工具短名单（模型是主，用不用它决定）：
+        // 不再按句式替模型决定这句配不配用工具。
         // 历史组装只算一次：attempt 的各种降级/退避重试以前
         // 每轮都重扫历史、重清洗、重建工具清单 JSON，首字
         // 前和重试时都白等。工具清单懒算（不带工具不建）。
@@ -11387,12 +11494,9 @@ class MainActivity : ComponentActivity() {
             maxMsgs = if (ap1Layers > 0) ap1Layers * 2 else 400,
             maxChars = ContextBudget.limitChars(
                 modelOverride.ifBlank { effModel }))
-        // 双层路由第一层（第一批）：本地先筛候选再给模型，
-        // 上限按这份配置的能力标签；没把握保留全量（见
-        // ToolCandidateSelector），工作区重任务不收窄防漏工具
-        // 模型短名单（ModelShortlist）：常驻骨架+刚用过的+按原话挑 12-20，
-        // 能力清单对模型隐藏，绝不回全量（重任务放宽到 20）；
-        // 模型说没工具/零动作时单轮扩召回一次再重试
+        // 模型短名单（ModelShortlist）：常驻骨架+刚用过的
+        // +按原话挑，默认32/heavy48/widen64（实测真上限
+        // 尊重）；模型说没工具/零动作时扩召回再重试
         // 短句/指代句带上文挑工具：「第二个也删了」本句
         // 没工具词，拼上一句用户话+助手结果标题打分，
         // 删文件工具才进得了短名单（选工具路早已带上文）
@@ -11410,24 +11514,31 @@ class MainActivity : ComponentActivity() {
         fun toolsJsonPrepared(): org.json.JSONArray {
             val caps = chatProfile?.profile?.caps
                 ?: store.currentProfile().caps
-            val limit = caps.effectiveMaxTools()
+            // 默认32/heavy48/widen64 与短名单同口径，
+            // 实测真上限 effectiveMaxTools 内已尊重
+            val limit = caps.effectiveMaxTools(heavy = heavy)
             val base = toolsJsonCache ?: run {
                 val sel = com.xlm.aperiolite.core.ModelShortlist
                     .pick(pickText, tools,
                         com.xlm.aperiolite.core.JustUsedTools
-                            .keepNames(),
-                        if (heavy) 20 else limit)
+                            .keepNames(), limit)
                 toolsJson(sel.tools).also { toolsJsonCache = it }
             }
             if (!expandToolsOnce) return base
             return toolsJsonExpandedCache ?: run {
+                val widenLimit = caps.effectiveMaxTools(
+                    heavy = heavy, widen = true)
                 val sel = com.xlm.aperiolite.core.ModelShortlist
                     .pick(pickText, tools,
                         com.xlm.aperiolite.core.JustUsedTools
-                            .keepNames(), 20)
+                            .keepNames(), widenLimit)
+                // widen 总量不超上限（实测小上限不突破）：
+                // 补位只补到 widenLimit 为止
                 val extra = com.xlm.aperiolite.core.ModelShortlist
                     .widenOnce(lastUserText, tools,
-                        sel.tools.map { it.nameEn }.toSet())
+                        sel.tools.map { it.nameEn }.toSet(),
+                        extraCount = (widenLimit -
+                            sel.tools.size).coerceAtLeast(0))
                 toolsJson(sel.tools + extra)
                     .also { toolsJsonExpandedCache = it }
             }
@@ -11536,56 +11647,28 @@ class MainActivity : ComponentActivity() {
             }
             else -> store.modelToolVerdict()
         }
-        // 工具规矩放系统提示最后：本次请求真带 tools 才许调用；
-        // 纯聊天模型（如 glm-4-flash）必须明说办不了，绝不把调用写成正文。
+        // 工具规矩只留原则（2026-12-24 模型是主、工具
+        // 辅助）：长禁令清单压成几句真话约束，不替模型
+        // 决定用不用/怎么用；纯聊天模型明说没工具不冒充。
         val toolPolicy = when {
-            // 自动路由已选过/已执行工具时由调用方给准话术，
-            // 不再套「纯聊天办不了」那套误导模型
             toolPolicyOverride.isNotEmpty() -> toolPolicyOverride
-            pureChatSkip && !withTools ->
-                "这句是问候/闲聊，直接正常回答。禁止写「工具·…」" +
-                    "冒充调用，禁止声称正在搜索、打开或执行任何操作。"
-            withTools -> "需要办事时只能通过接口的 tool_calls 真正调用工具，" +
-                "禁止在正文里写「工具·…」或声称正在调用来冒充；" +
-                "禁止写「【直达执行·…】」标注，那是系统在工具真跑完后才加的；" +
-                "删文件有 delete_files 工具真调用，不要说没有删文件工具；" +
-                "生图有 generate_image、生视频有 generate_video 真调用，" +
-                "用户要画图/来一张图/生成视频就调用它们，不要说生图/视频" +
-                "工具没挂进来，也不要只回描述词冒充已生成；" +
-                "没拿到工具结果前不要声称已完成。" +
-                "用户一句话里有几件互相独立的事，就在同一次回复里" +
-                "把几个工具都调用上（最多 8 个），不要只调用第一个" +
-                "就停下；有先后依赖的才分步。" +
-                "任务句不要调能力清单，只有用户真问有什么功能/" +
-                "工具时才调；填入/录入/登记到某个工具或应用时，" +
-                "先在工具清单里找名字对上的插件工具真调用填入，" +
-                "不要拿用户原话去找文件、不要查同名应用。" +
-                "上一件没办成后用户短句追问（？？/为什么没…）" +
-                "要承接上一条任务解释卡点并重试，不要把追问当" +
-                "新指令。内部排查过程不要写给用户看，先真办，" +
-                "办不成通俗说卡点和出路，不教用户换说法。" +
-                "多步任务进展只报简洁一句（做到哪件/还剩几件），" +
-                "不逐项播报过程；真卡住且必须用户定才问，只问" +
-                "一个关键选择并给两个选项（如继续等/换个办法），" +
-                "能自己定的直接定，不连环问。" +
-                com.xlm.aperiolite.core.RealtimeFacts.promptRule(true)
-            toolVerdict == ModelToolSupport.Verdict.UNSUPPORTED ->
-                "当前模型是纯聊天模型，本次请求没有工具：你不能联网搜索、" +
-                    "打开应用、读取本机状态或执行任何工具。禁止输出工具清单、" +
-                    "禁止写「工具·…」、禁止声称正在调用或已经执行。" +
-                    "用户话是最高指令：先结合上下文理解并执行能执行的，" +
-                    "不得因句式不完整拒绝或反问句式。本地直达可能没" +
-                    "命中、不保证已查到，当前模型真执行不了只明说这次没办成、" +
-                    "卡在哪，不许让用户换模型或换说法；生图/生视频工具" +
-                    "在本机清单里、直达能真走，不要说没挂进来；" +
-                    "普通聊天正常回答。" +
-                    "历史里若有把工具写成文字的旧回复，那是没有真正执行的，不要延续。" +
-                    com.xlm.aperiolite.core.RealtimeFacts.promptRule(false)
-            else -> "本次请求没有提供工具：不要写「工具·…」冒充调用，" +
-                "不要声称正在搜索、打开或执行；本地直达没保证命中，" +
-                "需要实时信息或办事时只明说这次没办成、卡在哪，" +
-                "不许让用户换模型或换说法；不得反问句式。" +
-                com.xlm.aperiolite.core.RealtimeFacts.promptRule(false)
+            withTools ->
+                "工具只是辅助、你为主：需要办事/查实时就真调" +
+                    "tool_calls（不要把调用写成正文冒充），用不用、" +
+                    "用哪个、几件同轮还是分步都由你结合上下文定；" +
+                    "工具结果会回给你继续下一步，失败就换方法/" +
+                    "改参数再试。没拿到真结果前不要声称已办成，" +
+                    "结果里没有的不要编；办不成通俗说卡点，不教" +
+                    "用户换说法。" +
+                    com.xlm.aperiolite.core.RealtimeFacts
+                        .promptRule(true)
+            else ->
+                "本次请求没有工具：不要把调用写成正文冒充、" +
+                    "不要声称已搜索/已执行；需要办事或实时信息" +
+                    "时明说这次没办成、卡在哪，能答的先答，不让" +
+                    "用户换模型或换说法。" +
+                    com.xlm.aperiolite.core.RealtimeFacts
+                        .promptRule(false)
         }
         val arr = JSONArray()
         arr.put(JSONObject().put("role", "system").put("content",
@@ -12403,16 +12486,18 @@ class MainActivity : ComponentActivity() {
             }
         })
         }
-        // 附照片时不带工具：图片模型多半不支持工具调用，带了只会报错。
-        // 自动路由聊天步 suppressTools：工具已由选工具模型选过，不再带。
-        attempt(!suppressTools && !pureChatSkip &&
-            modelOverride.isBlank() &&
-            (imageDataUri.isEmpty() ||
-                (store.currentCapabilities().vision ==
-                    ModelCapabilities.YES &&
-                    store.currentCapabilities().tools in
-                    listOf(ModelCapabilities.YES,
-                        ModelCapabilities.PARTIAL))) &&
+        // 附图+工具同发（2026-12-24 看图与工具不再互斥）：
+        // visionProfile/附照片照常带工具短名单，模型真不
+        // 支持工具时接口报错走 toolsRetry 降级并记住
+        // （learnToolSupport），失败明说不静默吞图。
+        // 只认能力事实：实测 tools=NO/纯聊天模型不带。
+        attempt(!internalTextOnly &&
+            // 通话语音模型 override 也按能力带工具（原一律
+            // 不带，通话 loop 只能答不能再调）；纯聊天
+            // 语音模型 verdict UNSUPPORTED 不带
+            (modelOverride.isBlank() ||
+                store.modelToolVerdict(modelOverride) !=
+                    ModelToolSupport.Verdict.UNSUPPORTED) &&
             if (chatProfile != null)
                 ModelToolSupport.verdict(effModel, null) !=
                     ModelToolSupport.Verdict.UNSUPPORTED &&

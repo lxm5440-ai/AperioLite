@@ -12,7 +12,6 @@ import com.xlm.aperiolite.data.compactToolHistory
 import com.xlm.aperiolite.tools.Risk
 import com.xlm.aperiolite.tools.Tool
 import com.xlm.aperiolite.tools.ToolCandidateSelector
-import com.xlm.aperiolite.tools.ToolCircuitBreaker
 import com.xlm.aperiolite.tools.ToolResult
 import com.xlm.aperiolite.tools.ToolRiskLevel
 import com.xlm.aperiolite.tools.ToolRiskLevels
@@ -39,14 +38,15 @@ class Batch1GuardTest {
             ToolResult(true, nameEn)
     }
 
-    @Test fun selectorNarrowsWhenConfident() {
+    @Test fun selectorRanksButNeverNarrows() {
+        // 删限制：只排序不筛选，模型能看到全部可用工具
         val tools = (1..20).map {
             fakeTool("tool_$it", desc = "无关功能$it")
         } + fakeTool("web_search", desc = "联网搜索网页新闻")
         val sel = ToolCandidateSelector.select(
             "帮我联网搜索今天的新闻", tools, 8)
-        assertTrue(sel.narrowed)
-        assertTrue(sel.tools.size <= 8)
+        assertFalse(sel.narrowed)
+        assertEquals(tools.size, sel.tools.size)
         assertTrue(sel.tools.any { it.nameEn == "web_search" })
     }
 
@@ -83,50 +83,6 @@ class Batch1GuardTest {
             ToolRiskLevels.levelOf(fakeTool("x", Risk.BLOCK)))
     }
 
-    @Test fun circuitBreakerOpensAndRecovers() {
-        ToolCircuitBreaker.clear()
-        val now = 1_000_000L
-        repeat(3) {
-            ToolCircuitBreaker.record("delete_files", false, false, now)
-        }
-        assertTrue(ToolCircuitBreaker
-            .openSecondsLeft("delete_files", now) > 0)
-        assertEquals(0L, ToolCircuitBreaker.openSecondsLeft(
-            "delete_files", now + 31_000))
-        // 只读不熔断；成功清零
-        repeat(5) {
-            ToolCircuitBreaker.record("battery", false, true, now)
-        }
-        assertEquals(0L,
-            ToolCircuitBreaker.openSecondsLeft("battery", now))
-        ToolCircuitBreaker.record("delete_files", true, false, now)
-        assertEquals(0L, ToolCircuitBreaker
-            .openSecondsLeft("delete_files", now))
-        ToolCircuitBreaker.clear()
-    }
-
-    @Test fun circuitBreakerStaleFailsDoNotAccumulate() {
-        ToolCircuitBreaker.clear()
-        val now = 1_000_000L
-        // 2 次失败后隔超过保鲜期再失败 1 次：旧账过期重新
-        // 计数，不一击熔断（修复前 fails 永不清、清理条件
-        // fails==0 永不成立，表只进不出且旧账累计）
-        repeat(2) {
-            ToolCircuitBreaker.record("delete_files", false, false, now)
-        }
-        val later = now + ToolCircuitBreaker.STALE_MS + 1
-        ToolCircuitBreaker.record("delete_files", false, false, later)
-        assertEquals(0L, ToolCircuitBreaker
-            .openSecondsLeft("delete_files", later))
-        // 保鲜期内连续失败照常熔断
-        repeat(2) {
-            ToolCircuitBreaker.record("delete_files", false, false, later)
-        }
-        assertTrue(ToolCircuitBreaker
-            .openSecondsLeft("delete_files", later) > 0)
-        ToolCircuitBreaker.clear()
-    }
-
     @Test fun selectorScoreWithPrecomputedGramsMatches() {
         // userGrams 外提后打分结果与逐工具分词版完全一致
         val tool = fakeTool("web_search", desc = "联网搜索网页新闻")
@@ -160,12 +116,23 @@ class Batch1GuardTest {
     @Test fun modelCapsLabels() {
         assertEquals(0, ModelCapabilities(
             tools = ModelCapabilities.NO).effectiveMaxTools())
-        assertEquals(16, ModelCapabilities(
+        // 默认32/heavy48/widen64 与短名单同口径
+        assertEquals(32, ModelCapabilities(
             tools = ModelCapabilities.YES).effectiveMaxTools())
-        assertEquals(12, ModelCapabilities(
+        assertEquals(32, ModelCapabilities(
             tools = ModelCapabilities.UNKNOWN).effectiveMaxTools())
-        assertEquals(6, ModelCapabilities(
+        assertEquals(16, ModelCapabilities(
             tools = ModelCapabilities.PARTIAL).effectiveMaxTools())
+        assertEquals(48, ModelCapabilities(
+            tools = ModelCapabilities.YES)
+            .effectiveMaxTools(heavy = true))
+        assertEquals(64, ModelCapabilities(
+            tools = ModelCapabilities.YES)
+            .effectiveMaxTools(widen = true))
+        // 实测真上限 heavy/widen 也不突破
+        assertEquals(5, ModelCapabilities(
+            tools = ModelCapabilities.YES, maxTools = 5)
+            .effectiveMaxTools(heavy = true, widen = true))
         assertEquals(5, ModelCapabilities(
             tools = ModelCapabilities.YES, maxTools = 5)
             .effectiveMaxTools())

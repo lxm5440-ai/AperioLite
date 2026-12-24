@@ -78,6 +78,8 @@ import com.xlm.aperiolite.tools.PAYMENT_CONFIRMED_MARKER
 import com.xlm.aperiolite.tools.GateDecision
 import com.xlm.aperiolite.tools.toolFromModelCall
 import com.xlm.aperiolite.tools.ToolPipeline
+import com.xlm.aperiolite.tools.dormantDirectTool
+import com.xlm.aperiolite.voice.SpeechSilence
 import com.xlm.aperiolite.tools.ToolQueueItem
 import com.xlm.aperiolite.tools.ToolQueueResult
 import com.xlm.aperiolite.tools.formatToolQueueResults
@@ -85,6 +87,11 @@ import com.xlm.aperiolite.tools.planToolQueueFallback
 import com.xlm.aperiolite.tools.toolQueueItemsFromCalls
 import com.xlm.aperiolite.tools.toolActionLabel
 import com.xlm.aperiolite.tools.toolDoneLabel
+import com.xlm.aperiolite.tools.TOOL_LOOP_NO_PROGRESS_HINT
+import com.xlm.aperiolite.tools.isToolLoopNoProgress
+import com.xlm.aperiolite.tools.planToolLoopFallback
+import com.xlm.aperiolite.tools.planToolLoopNext
+import com.xlm.aperiolite.tools.toolLoopSignature
 import okhttp3.Call
 import okhttp3.Callback
 import okhttp3.MediaType.Companion.toMediaType
@@ -278,6 +285,15 @@ class FloatingDotService : Service() {
     private var pendingWakeQueueRest: List<ToolQueueItem> = emptyList()
     private var pendingWakeQueueResults: List<ToolQueueResult> =
         emptyList()
+    // 底部窗 agent loop：模型发起队列跑完回模型带工具
+    // 继续（确认续跑保留标记/带屏图）；无进展同主聊天
+    private var pendingWakeReturnToModel = false
+    private var pendingWakeLoopSig = ""
+    private var pendingWakeLoopImage = ""
+    private var wakeLoopRound = 0
+    private var wakeLoopLastSig = ""
+    private var wakeLoopLastObs = ""
+    private var wakeLoopWarnedSig = ""
     // 确认闸门超时默认拒绝：pending 挂上起 120 秒计时，
     // 无人确认自动取消未执行；序号防旧计时误杀新 pending
     private var pendingWakeTimeoutRunnable: Runnable? = null
@@ -1627,6 +1643,7 @@ class FloatingDotService : Service() {
                 DirectRouter.route(clean, allTools)
                     ?: operateCanon?.let {
                         DirectRouter.route(it, allTools) }
+                    ?: dormantDirectTool(clean) // 低频包按需启用
             }.getOrNull()
             // 短句删除带上文范围真直达，不交给模型仿冒标注假报；
             // 取不出范围/插件关闭系统明说未执行，不落回模型。
@@ -1635,16 +1652,17 @@ class FloatingDotService : Service() {
             val deleteIntent = routed == null &&
                 directAll.size <= 1 &&
                 ContextualDelete.isShortIntent(clean)
-            val lastAssistant = if (!deleteIntent) null
+            val assistantTexts = if (!deleteIntent) emptyList()
             else runCatching {
                 Store(this).loadHistory()
-                    .lastOrNull { it.role == "assistant" }?.text
-            }.getOrNull()
+                    .filter { it.role == "assistant" }.map { it.text }
+            }.getOrDefault(emptyList())
+            val lastAssistant = assistantTexts.lastOrNull()
             val contextDelete = if (!deleteIntent) null
                 else runCatching {
                     contextualDeleteText(
                         ContextualDelete.canonical(clean),
-                        ContextualDelete.prevForRetry(lastAssistant))
+                        ContextualDelete.prevScopeText(assistantTexts))
                 }.getOrNull()
             // 上下文承接开关：只说「关闭/关了它」从历史取对象；
             // 只在短开关句时读历史，不拖慢普通指令
@@ -1771,7 +1789,7 @@ class FloatingDotService : Service() {
                     directAll.size > 1 -> runWakeToolQueue(
                         directAll.map {
                             ToolQueueItem.Run(it.first, it.second) },
-                        clean, gen,
+                        clean, gen, returnToModel = false,
                         directLabel = "【直达执行·" +
                             directAll.joinToString("、") {
                                 it.first.name } + "】" +
@@ -1779,7 +1797,8 @@ class FloatingDotService : Service() {
                                 clean, allTools).let {
                                 if (it > 0) "（重复 " + it +
                                     " 件已合并，只办一次）" else "" })
-                    deleteIntent && tool == null -> finishWake(
+                    deleteIntent && tool == null &&
+                        contextDelete != null -> finishWake(
                         gen, clean, ContextualDelete.notExecutedText(
                             lastAssistant,
                             pluginOff = contextDelete != null))
@@ -1913,16 +1932,22 @@ class FloatingDotService : Service() {
     }
 
     /**
-     * 唤醒窗多工具逐个真办（直达多件/自动路由多选共用）：顺序跑、
-     * 每个结果进汇总显示并存历史，一个失败不吞其余；支付类确认
-     * 暂停队列等说「确认」，停止/收窗中断剩余并明说。
+     * 唤醒窗多工具逐个真办：顺序跑；模型发起的队列跑完
+     * 结果回模型带工具继续（纯文本才 finishWake），直达
+     * 队列汇总显示。支付类确认暂停等说「确认」，停止/
+     * 收窗中断剩余并明说。
      */
     private fun runWakeToolQueue(
         items: List<ToolQueueItem>, clean: String, gen: Int,
         confirmedFirst: Boolean = false,
         priorResults: List<ToolQueueResult> = emptyList(),
-        directLabel: String = pendingWakeDirectLabel
+        directLabel: String = pendingWakeDirectLabel,
+        returnToModel: Boolean = pendingWakeReturnToModel,
+        fallbackObservation: String = "",
+        screenImageUri: String = pendingWakeLoopImage
     ) {
+        pendingWakeReturnToModel = returnToModel
+        pendingWakeLoopImage = screenImageUri
         // 队列层兜底：回退件剥掉不上屏；全部回退就回模型
         // 自然答（本句还没落盘，modelWakeChat 自己组历史
         // 不重复追加），不拼「没有工具结果」套话
@@ -1930,10 +1955,12 @@ class FloatingDotService : Service() {
         if (fallbackPlan.allFallback &&
             priorResults.isEmpty()) {
             AppLog.log("FloatingDot",
-                "底部窗队列全部回退，退回模型自然答")
+                "底部窗队列全部回退，观察回模型带工具继续")
+            pendingWakeReturnToModel = false
             modelWakeChat(clean, gen,
-                fallbackPlan.observation,
-                suppressTools = true)
+                planToolLoopFallback(fallbackPlan,
+                    ++wakeLoopRound).observation,
+                screenImageUri = screenImageUri)
             return
         }
         val effectiveItems = fallbackPlan.executable
@@ -1942,7 +1969,7 @@ class FloatingDotService : Service() {
         sending = true
         val total = ToolPipeline.realCount(priorResults) +
             effectiveItems.size
-        wakeAnswer?.text = "准备逐个调用 " + total + " 个工具…"
+        wakeAnswer?.text = "正在办这 " + total + " 件…"
         wakeInput?.hint = "正在响应..."
         refreshWakeCapsuleBtn()
         val stopToken = Stop.token()
@@ -2024,6 +2051,8 @@ class FloatingDotService : Service() {
                     queueCounts.ok, queueCounts.failed) +
                     formatToolQueueResults(outcome.results)
                 pendingWakeDirectLabel = ""
+                val returnModel = pendingWakeReturnToModel
+                pendingWakeReturnToModel = false
                 if (gen != wakeGen || destroyed) {
                     // 已收窗/已停止：汇总存进历史，不丢已办结果
                     if (wakeSavedGen != gen && clean.isNotBlank()) {
@@ -2039,7 +2068,32 @@ class FloatingDotService : Service() {
                     }
                     return@post
                 }
-                finishWake(gen, clean, summary)
+                if (returnModel && !outcome.aborted) {
+                    // loop：观察回模型带工具继续，纯文本
+                    // 才 finishWake；无进展先明说换方法
+                    val plan = planToolLoopNext(outcome,
+                        ++wakeLoopRound, fallbackObservation)
+                    var observation = plan.observation
+                    if (isToolLoopNoProgress(wakeLoopLastSig,
+                            wakeLoopLastObs, pendingWakeLoopSig,
+                            observation)) {
+                        if (wakeLoopWarnedSig ==
+                            pendingWakeLoopSig) {
+                            finishWake(gen, clean, summary +
+                                "\n连续相同调用没有进展，已停下。")
+                            return@post
+                        }
+                        wakeLoopWarnedSig = pendingWakeLoopSig
+                        observation +=
+                            TOOL_LOOP_NO_PROGRESS_HINT
+                    }
+                    wakeLoopLastSig = pendingWakeLoopSig
+                    wakeLoopLastObs = plan.observation
+                    AppLog.log("FloatingDot",
+                        "底部窗工具跑完，结果回模型继续")
+                    modelWakeChat(clean, gen, observation,
+                        screenImageUri = screenImageUri)
+                } else finishWake(gen, clean, summary)
             }
         }
     }
@@ -2047,20 +2101,15 @@ class FloatingDotService : Service() {
     /** 模型拒绝/没通道后先本地直达真办（全局顺序：本地能办
      *  不问模型批准）；办不了返回 null，调用方通俗交接。
      *  必须在后台线程调用。 */
-    /** 没命中直达：当前模型在窗里答。云端走已配接口（不带工具，
-     *  直达已先筛过，模型不许把工具写成文字冒充执行），
-     *  本地模型走本机推理。 */
+    /** 没命中直达/工具观察回模型：带工具在窗里继续
+     *  （自动路由或单模型短名单），纯文本才终局；
+     *  本地模型走本机推理。历史由本函数自己组
+     *  （loadHistory+本句），调用方没落盘过本句。 */
     internal fun modelWakeChat(clean: String, gen: Int,
                               followUpHint: String = "",
-                              screenImageUri: String = "",
-                              // 全回退回模型自然答：不走路由、
-                              // 不带工具防循环，观察经
-                              // followUpHint 进系统提示。历史由
-                              // 本函数自己组（loadHistory+本句），
-                              // 调用方没落盘过本句，不重复追加
-                              suppressTools: Boolean = false) {
+                              screenImageUri: String = "") {
         val store = Store(this)
-        val system = "你是 Aperio，在手机底部小窗里用中文简洁回答。" +
+        val system = "你是 Aperio，在手机底部小窗里用中文回答，篇幅按问题需要。" +
             (if (followUpHint.isBlank()) ""
              else followUpHint + " ") +
             HeardText.MODEL_HINT +
@@ -2158,12 +2207,12 @@ class FloatingDotService : Service() {
             if (visionOk) screenImageUri else ""
         // 自动工具路由：纯聊天 + toolcall 已配对时，唤醒窗也先自动选
         // 工具、聊天模型说话；当前选中 toolcall 也不用先切回聊天模型
-        val route = if (suppressTools) null else route0
+        val route = route0
         if (route != null && AutoToolRouter.shouldSkipRouter(clean) &&
             screenImageUri.isBlank()) {
             // 短句闲聊跳过选工具：不问 toolcall、只发一次聊天请求，
             // 不并行双请求防重复计费
-            wakeAnswer?.text = "短句闲聊，跳过选工具，直接聊天…"
+            wakeAnswer?.text = "正在想…"
             val chatKey = route.chat.apiKey(store)
             if (chatKey.isBlank()) {
                 finishWake(gen, clean,
@@ -2179,8 +2228,14 @@ class FloatingDotService : Service() {
             return
         }
         if (route != null) {
+            // loop 观察也给选工具模型看（retryHint 带
+            // 【工具观察】标记，历史截断放宽整段给它）
             routeWakeChat(store, route, clean, gen, history,
-                followUpHint, screenImageUri = effectiveImage)
+                followUpHint,
+                retryHint = if ("工具已真正执行" in followUpHint ||
+                    "没有合适工具" in followUpHint)
+                    "【工具观察】" + followUpHint else "",
+                screenImageUri = effectiveImage)
             return
         }
         if (store.apiKey.isBlank() || store.model.isBlank() ||
@@ -2202,7 +2257,7 @@ class FloatingDotService : Service() {
         // 得到短名单真调，不再只能聊天明说没办成。工具
         // 能力实测为不支持/纯闲聊才不带。
         val caps = store.currentCapabilities()
-        val canTools = !suppressTools && caps.tools !=
+        val canTools = caps.tools !=
             com.xlm.aperiolite.data.ModelCapabilities.NO &&
             com.xlm.aperiolite.core.ModelShortlist
                 .shouldExposeTools(clean,
@@ -2213,7 +2268,7 @@ class FloatingDotService : Service() {
                 imageDataUri = effectiveImage)
             return
         }
-        wakeAnswer?.text = "正在理解，选工具办事…"
+        wakeAnswer?.text = "正在想…"
         AppExecutors.launch("floating-dot") {
             if (PluginRegistry.manifests().isEmpty()) {
                 runCatching { BuiltinPlugins.registerAll(this, 145) }.onFailure { AppLog.swallowed("FloatingDot", it) }
@@ -2244,33 +2299,47 @@ class FloatingDotService : Service() {
                     gen, imageDataUri = effectiveImage,
                     toolsJson = tj,
                     onCalls = { calls ->
+                        val sig = toolLoopSignature(calls)
+                        if (sig.isNotEmpty() &&
+                            sig == wakeLoopWarnedSig) {
+                            finishWake(gen, clean,
+                                "连续相同调用没有进展，已停下。")
+                            return@wakeChatRequest
+                        }
+                        pendingWakeLoopSig = sig
                         val queueItems =
                             com.xlm.aperiolite.tools
                                 .toolQueueItemsFromCalls(
                                     tools, calls, clean)
+                        val argHints = queueItems
+                            .filterIsInstance<ToolQueueItem.Failed>()
+                            .map { it.argRetryHint }
+                            .filter { it.isNotBlank() }
+                            .joinToString("；")
                         val fallbackPlan =
                             planToolQueueFallback(queueItems)
                         if (fallbackPlan.allFallback) {
-                            // 找不到工具/纯闲聊硬找工具：退回
-                            // 模型自然答，不带工具防循环，
-                            // 不上屏「没有能办它的工具」
                             AppLog.log("FloatingDot",
-                                "底部窗没有合适工具，退回模型自然答")
+                                "底部窗没有合适工具，观察回模型带工具继续")
                             modelWakeChat(clean, gen,
-                                fallbackPlan.observation,
-                                screenImageUri = effectiveImage,
-                                suppressTools = true)
+                                listOf(planToolLoopFallback(
+                                        fallbackPlan,
+                                        ++wakeLoopRound)
+                                        .observation, argHints)
+                                    .filter { it.isNotEmpty() }
+                                    .joinToString(" "),
+                                screenImageUri = effectiveImage)
                         } else {
-                            if (fallbackPlan.fallback
-                                    .isNotEmpty())
-                                AppLog.log("FloatingDot",
-                                    "底部窗混合调用 " +
-                                        fallbackPlan.fallback.size +
-                                        " 件回退不进队列，观察留痕：" +
-                                        fallbackPlan.observation)
                             runWakeToolQueue(
                                 fallbackPlan.executable,
-                                clean, gen)
+                                clean, gen,
+                                returnToModel = true,
+                                fallbackObservation = listOf(
+                                    fallbackPlan.observation,
+                                    argHints)
+                                    .filter { it.isNotEmpty() }
+                                    .joinToString(" "),
+                                screenImageUri = effectiveImage)
                         }
                     })
             }
@@ -2285,11 +2354,9 @@ class FloatingDotService : Service() {
     private fun routeWakeChat(store: Store, route: AutoToolRouter.Route,
                               clean: String, gen: Int, history: List<Msg>,
                               followUpHint: String = "",
-                              argRetried: Boolean = false,
                               retryHint: String = "",
                               screenImageUri: String = "") {
-        wakeAnswer?.text = "正在自动选工具（" + route.router.label +
-            "，最多等 12 秒）…"
+        wakeAnswer?.text = "正在想…"
         AppExecutors.launch("floating-dot") {
             if (PluginRegistry.manifests().isEmpty()) {
                 runCatching { BuiltinPlugins.registerAll(this, 145) }.onFailure { AppLog.swallowed("FloatingDot", it) }
@@ -2306,7 +2373,7 @@ class FloatingDotService : Service() {
                     wakeChatRequest(
                         route.chat.profile.baseUrl, route.chat.profile.model,
                         route.chat.apiKey(store),
-                        "你是 Aperio，在手机底部小窗里用中文简洁回答。" +
+                        "你是 Aperio，在手机底部小窗里用中文回答，篇幅按问题需要。" +
                             HeardText.MODEL_HINT +
                             store.qualifierHint(
                                 QualifierScope.VOICE, clean) + " " +
@@ -2336,61 +2403,59 @@ class FloatingDotService : Service() {
                     is AutoToolRouter.Pick.NoTool -> chat(
                         "工具路由这轮没选工具（不保证不需要、更不保证已查实时），直接正常回答。" +
                             com.xlm.aperiolite.core.RealtimeFacts.promptRule(false) +
-                            "禁止写「工具·…」冒充调用，禁止声称已删除/" +
-                            "已发送/已打开等已办成的话。")
+                            "不要把调用写成正文冒充，不要声称" +
+                            "没真办的事已办成。")
                     is AutoToolRouter.Pick.Failed -> chat(
                         "这次工具路由没连上、没有工具结果：正常回答；" +
                             "用户要办事时明说这次没办成、卡在哪，先结合上下文理解，能答先答；不许让用户换模型或换说法。" +
-                            "禁止写「工具·…」冒充调用，禁止声称已删除/" +
-                            "已发送/已打开等已办成的话。")
+                            "不要把调用写成正文冒充，不要声称" +
+                            "没真办的事已办成。")
                     is AutoToolRouter.Pick.Tools -> {
-                        // 选了几个就逐个真执行，结果汇总显示；
-                        // 不认识/禁止记失败不吞其余，支付类确认
-                        // 暂停队列等说「确认」。参数硬问题且
-                        // 一件没真执行时精准重试选工具一次。
-                        val queueItems = toolQueueItemsFromCalls(
-                            tools, pick.calls, clean)
-                        val argFails = queueItems
-                            .filterIsInstance<ToolQueueItem.Failed>()
-                            .filter {
-                                it.argRetryHint.isNotBlank() }
-                        if (argFails.isNotEmpty() &&
-                            queueItems.none {
-                                it is ToolQueueItem.Run } &&
-                            !argRetried) {
-                            routeWakeChat(store, route, clean,
-                                gen, history, followUpHint,
-                                argRetried = true,
-                                retryHint = argFails
-                                    .joinToString("；") {
-                                        it.argRetryHint },
-                                screenImageUri = screenImageUri)
+                        // 选了逐个真执行，跑完观察回模型
+                        // 继续（经选工具再选下一步）；参数
+                        // 失败件在队列定性、观察带纠错回
+                        // 模型改参，不一次性重试终局
+                        val sig = toolLoopSignature(pick.calls)
+                        if (sig.isNotEmpty() &&
+                            sig == wakeLoopWarnedSig) {
+                            finishWake(gen, clean,
+                                "连续相同调用没有进展，已停下。")
                         } else {
+                            pendingWakeLoopSig = sig
+                            val queueItems =
+                                toolQueueItemsFromCalls(
+                                    tools, pick.calls, clean)
+                            val argHints = queueItems
+                                .filterIsInstance<
+                                    ToolQueueItem.Failed>()
+                                .map { it.argRetryHint }
+                                .filter { it.isNotBlank() }
+                                .joinToString("；")
                             val fallbackPlan =
                                 planToolQueueFallback(queueItems)
                             if (fallbackPlan.allFallback) {
-                                // 全回退：聊天模型自然答，
-                                // 不上屏套话（chat 本就不带工具）
                                 AppLog.log("FloatingDot",
                                     "底部窗自动路由没有合适工具，" +
-                                        "退回聊天模型自然答")
-                                chat(fallbackPlan.observation +
-                                    " 禁止写「工具·…」冒充调用，" +
-                                    "禁止声称已删除/已发送/已打开" +
-                                    "等已办成的话。")
+                                        "观察回聊天模型答")
+                                chat(planToolLoopFallback(
+                                        fallbackPlan,
+                                        ++wakeLoopRound)
+                                        .observation +
+                                    " 不要把调用写成正文冒充，" +
+                                    "不要声称没真办的事已办成。")
                             } else {
-                                if (fallbackPlan.fallback
-                                        .isNotEmpty())
-                                    AppLog.log("FloatingDot",
-                                        "底部窗自动路由混合调用 " +
-                                            fallbackPlan.fallback
-                                                .size +
-                                            " 件回退不进队列，" +
-                                            "观察留痕：" +
-                                            fallbackPlan.observation)
                                 runWakeToolQueue(
                                     fallbackPlan.executable,
-                                    clean, gen)
+                                    clean, gen,
+                                    returnToModel = true,
+                                    fallbackObservation = listOf(
+                                        fallbackPlan.observation,
+                                        argHints)
+                                        .filter {
+                                            it.isNotEmpty() }
+                                        .joinToString(" "),
+                                    screenImageUri =
+                                        screenImageUri)
                             }
                         }
                     }
@@ -3061,15 +3126,13 @@ class FloatingDotService : Service() {
                             .EXTRA_LANGUAGE_PREFERENCE, "zh-CN")
                         putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, true)
                         putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 5)
-                        // 说完停顿约 0.65 秒收尾（旧 0.9 秒是迟钝感
-                        // 来源之一），不等系统长静默；连续对话里
-                        // 每句都省这一截
+                        // 静默收尾统一 SpeechSilence，停顿不截断
                         putExtra(RecognizerIntent
                             .EXTRA_SPEECH_INPUT_COMPLETE_SILENCE_LENGTH_MILLIS,
-                            650L)
+                            SpeechSilence.COMPLETE_MS)
                         putExtra(RecognizerIntent
                             .EXTRA_SPEECH_INPUT_POSSIBLY_COMPLETE_SILENCE_LENGTH_MILLIS,
-                            400L)
+                            SpeechSilence.POSSIBLY_COMPLETE_MS)
                         putExtra(RecognizerIntent.EXTRA_CALLING_PACKAGE,
                             packageName)
                     })

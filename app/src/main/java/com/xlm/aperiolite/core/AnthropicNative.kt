@@ -35,8 +35,26 @@ object AnthropicNative {
     const val NATIVE_BASE = "https://api.anthropic.com"
     const val API_VERSION = "2023-06-01"
 
-    /** max_tokens 必填且主聊天不带：给足长回复，又不超各代模型上限太多。 */
+    /** max_tokens 必填且主聊天不带时的兜底（认不出代际时）。 */
     const val DEFAULT_MAX_TOKENS = 8192
+
+    /**
+     * 按代际给默认输出上限：max_tokens 只是天花板、不用
+     * 不花钱，8192 会把新代模型的长回复/大工具参数截断；
+     * 但超模型实际上限整单 400，旧代必须收着。认不出的
+     * 别名/中转保持 8192 不冒险。
+     */
+    internal fun defaultMaxTokens(model: String): Int {
+        val m = model.trim().lowercase()
+        return when {
+            "claude-3-opus" in m || "claude-3-sonnet" in m ||
+                "claude-3-haiku" in m -> 4096
+            "claude-3-5" in m || "claude-3.5" in m -> 8192
+            "claude-3-7" in m || "claude-3.7" in m -> 32768
+            Regex("claude-(sonnet-|opus-|haiku-)?[4-9]").containsMatchIn(m) -> 32768
+            else -> DEFAULT_MAX_TOKENS
+        }
+    }
 
     /** 一次工具调用：id 是 tool_use 块 id，下一轮 tool_result 靠它对上。 */
     data class ToolCall(
@@ -311,7 +329,7 @@ object AnthropicNative {
                     } else if (id.isNotEmpty()) {
                         queue?.remove(id)
                     }
-                    val text = toolResultText(msg).take(8_000)
+                    val text = toolResultText(msg)
                     val blocks = JSONArray()
                     if (id.isEmpty()) {
                         // 对不上号就不编 tool_result，降级文字
@@ -361,7 +379,7 @@ object AnthropicNative {
                 openAi.optInt("max_tokens")
             openAi.optInt("max_completion_tokens", 0) > 0 ->
                 openAi.optInt("max_completion_tokens")
-            else -> DEFAULT_MAX_TOKENS
+            else -> defaultMaxTokens(model)
         }
         if (thinking != null) {
             val budget = thinking.optInt("budget_tokens")
@@ -592,6 +610,10 @@ object AnthropicNative {
             stopReason == "refusal" && text.isEmpty() &&
                 calls.isEmpty() ->
                 "Anthropic 拒绝了这次请求，稍后再试一次"
+            stopReason == "max_tokens" && text.isEmpty() &&
+                calls.isEmpty() ->
+                "Anthropic 回复被长度上限截断，没生成正文；" +
+                    "把任务拆小或关小思考档再试"
             stopReason == "max_tokens" && calls.isNotEmpty() -> {
                 // 工具调用被截断：参数可能不完整，绝不执行半截调用
                 outCalls = emptyList()
@@ -737,9 +759,12 @@ object AnthropicNative {
             null, JSONObject.NULL -> ""
             else -> raw.toString()
         }
+        // 头 6000 + 尾 2000：结论/报错常在尾巴，只留头
+        // 会截掉关键信息；总长不变，不多花上下文
         return if (text.length > 8_000)
-            text.take(8_000) +
-                "…（结果太长已截断，共 " + text.length + " 字）"
+            text.take(6_000) +
+                "\n…（结果太长，中间省略，共 " + text.length +
+                " 字）…\n" + text.takeLast(2_000)
         else text
     }
 
@@ -765,7 +790,11 @@ object AnthropicNative {
                             imageBlock(url)?.let { blocks.put(it) }
                         }
                         // 历史里已是 Anthropic 原生块形状就原样带回
-                        "tool_use", "tool_result", "image" ->
+                        // （thinking/redacted_thinking 含签名，
+                        // 多轮工具时接口要求原样回传，剥掉会
+                        // 丢思考上下文甚至 400）
+                        "tool_use", "tool_result", "image",
+                        "thinking", "redacted_thinking" ->
                             blocks.put(JSONObject(item.toString()))
                         else -> {
                             val t = item.optString("text")

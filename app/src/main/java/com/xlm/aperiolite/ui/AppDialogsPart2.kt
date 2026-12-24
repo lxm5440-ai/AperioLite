@@ -224,78 +224,190 @@ internal fun MainActivity.dialogMessageActionsPart(s: MainActivity.AppState) {
                                                                 "调用模型（" +
                                                                     model +
                                                                     "）重新生成")
-                                                            val replyBuf =
-                                                                StringBuilder()
-                                                            streamChat(
-                                                                store, tools,
-                                                                history,
-                                                                onChunk = { c ->
-                                                                    replyBuf
-                                                                        .append(c)
-                                                                    streamingText =
-                                                                        replyBuf
-                                                                            .toString()
-                                                                },
-                                                                onDone = {
-                                                                    val reply =
-                                                                        replyBuf
-                                                                            .toString()
-                                                                    clearStreaming()
-                                                                    val fresh =
-                                                                        assistantMsg(
-                                                                            reply.ifBlank {
-                                                                                "模型没返回内容，再试一次"
-                                                                            },
-                                                                            "重新生成完成")
-                                                                    msgs = if (
-                                                                        regenIdx in
-                                                                        msgs.indices)
-                                                                        msgs.mapIndexed {
-                                                                            i, mm ->
-                                                                            if (i ==
-                                                                                regenIdx)
-                                                                                regenOld
-                                                                                    .withVariantAppended(
-                                                                                        fresh.text,
-                                                                                        fresh.at,
-                                                                                        fresh.trace)
-                                                                            else mm }
-                                                                    else msgs + fresh
-                                                                    busy = false
-                                                                    store
-                                                                        .saveHistory(
-                                                                            msgs)
-                                                                },
-                                                                onErr = { err ->
-                                                                    clearStreaming()
-                                                                    busy = false
-                                                                    // 失败保留旧版，
-                                                                    // 不拿错误顶掉
-                                                                    notice =
-                                                                        "重新生成失败，旧版还在：" +
-                                                                        err.take(80)
-                                                                    traceFinish(
-                                                                        "重新生成失败：" +
-                                                                            err.take(100))
-                                                                },
-                                                                onToolCall =
-                                                                    { calls ->
-                                                                        // 重新生成想调几个
-                                                                        // 工具就逐个真执行
+                                                            // agent loop（与主聊天同口径）：重新生成想
+                                                            // 调几个工具就逐个真执行，结果经 onOutcome
+                                                            // 回模型带工具继续（改参/换工具/接着办），
+                                                            // 模型回纯文本才终局追加变体；不再队列汇总
+                                                            // 直接终局、模型看不到结果。无 startChat
+                                                            // 上下文（那是主发送闭包），最小接法就是在
+                                                            // 这里自带 regenChat 递归 + 同一套 plan* 纯
+                                                            // 逻辑与无进展检测，历史仍是截到上一句的
+                                                            // history，观察走 contextHint。
+                                                            val lastUser = history.lastOrNull {
+                                                                it.role == "user" }?.text.orEmpty()
+                                                            var loopRound = 0
+                                                            var lastLoopSig = ""
+                                                            var lastLoopObs = ""
+                                                            var warnedLoopSig = ""
+                                                            var pendingLoopSig = ""
+                                                            // 终局统一追加变体（旧版不删）；工具真结果
+                                                            // 打底时 text 已含真汇总，模型解读分开标注
+                                                            fun finishRegen(text: String,
+                                                                            traceLabel: String) {
+                                                                clearStreaming()
+                                                                val fresh = assistantMsg(text, traceLabel)
+                                                                msgs = if (regenIdx in msgs.indices)
+                                                                    msgs.mapIndexed { i, mm ->
+                                                                        if (i == regenIdx)
+                                                                            regenOld.withVariantAppended(
+                                                                                fresh.text, fresh.at,
+                                                                                fresh.trace)
+                                                                        else mm }
+                                                                else msgs + fresh
+                                                                busy = false
+                                                                store.saveHistory(msgs)
+                                                            }
+                                                            var regenChat: (String, String) -> Unit =
+                                                                { _, _ -> }
+                                                            regenChat = { extraHint, fallbackText ->
+                                                                val replyBuf = StringBuilder()
+                                                                beginStreaming("assistant")
+                                                                busy = true
+                                                                activity = if (fallbackText.isNotEmpty())
+                                                                    "正在汇总工具结果…" else "正在重新生成…"
+                                                                streamChat(
+                                                                    store, tools, history,
+                                                                    contextHint = extraHint,
+                                                                    onChunk = { c ->
+                                                                        replyBuf.append(c)
+                                                                        streamingText =
+                                                                            if (fallbackText.isNotEmpty())
+                                                                                fallbackText +
+                                                                                    "\n\n（模型解读中，未核实，" +
+                                                                                    "以上真结果为准）"
+                                                                            else replyBuf.toString()
+                                                                    },
+                                                                    onDone = {
+                                                                        val reply = replyBuf.toString()
+                                                                        val shown = when {
+                                                                            fallbackText.isNotEmpty() &&
+                                                                                reply.isNotBlank() &&
+                                                                                reply.trim() !=
+                                                                                fallbackText.trim() ->
+                                                                                fallbackText +
+                                                                                    "\n\n模型解读（未核实，以上" +
+                                                                                    "真结果为准）：\n" + reply
+                                                                            fallbackText.isNotEmpty() ->
+                                                                                fallbackText
+                                                                            reply.isNotBlank() -> reply
+                                                                            else -> "模型没返回内容，再试一次"
+                                                                        }
+                                                                        finishRegen(shown, "重新生成完成")
+                                                                    },
+                                                                    onErr = { err ->
+                                                                        if (fallbackText.isNotEmpty()) {
+                                                                            // 汇总失败不丢真结果：真汇总作
+                                                                            // 新版落盘，失败明说
+                                                                            finishRegen(fallbackText +
+                                                                                "\n（聊天模型汇总失败：" +
+                                                                                err + "）",
+                                                                                "工具结果已出，汇总失败")
+                                                                        } else {
+                                                                            clearStreaming()
+                                                                            busy = false
+                                                                            // 失败保留旧版，不拿错误顶掉
+                                                                            notice =
+                                                                                "重新生成失败，旧版还在：" +
+                                                                                err.take(80)
+                                                                            traceFinish(
+                                                                                "重新生成失败：" +
+                                                                                err.take(100))
+                                                                        }
+                                                                    },
+                                                                    onToolCall = { calls ->
                                                                         clearStreaming()
-                                                                        val lastUser =
-                                                                            history.lastOrNull {
-                                                                                it.role == "user"
-                                                                            }?.text.orEmpty()
-                                                                        store
-                                                                            .saveHistory(
-                                                                                msgs)
-                                                                        executeToolQueue(
+                                                                        traceStep("重新生成模型决定调用 " +
+                                                                            calls.size + " 个工具：" +
+                                                                            calls.joinToString("、") {
+                                                                                it.first })
+                                                                        // 无进展已明说过仍原样调：停下
+                                                                        // 明说（唯一自动刹车，不设轮数顶）
+                                                                        val sig = toolLoopSignature(calls)
+                                                                        if (sig.isNotEmpty() &&
+                                                                            sig == warnedLoopSig) {
+                                                                            finishRegen(
+                                                                                (if (fallbackText.isBlank()) ""
+                                                                                 else fallbackText + "\n\n") +
+                                                                                "连续两次完全相同的工具调用" +
+                                                                                "得到完全相同的结果，没有" +
+                                                                                "进展，已停下。补充一句我" +
+                                                                                "换方法接着办。",
+                                                                                "相同调用无进展，已停下")
+                                                                            return@streamChat
+                                                                        }
+                                                                        pendingLoopSig = sig
+                                                                        val queueItems =
                                                                             toolQueueItemsFromCalls(
-                                                                                tools, calls,
-                                                                                lastUser),
-                                                                            null, lastUser)
+                                                                                tools, calls, lastUser)
+                                                                        val argHints = queueItems
+                                                                            .filterIsInstance<ToolQueueItem
+                                                                                .Failed>()
+                                                                            .map { it.argRetryHint }
+                                                                            .filter { it.isNotBlank() }
+                                                                            .joinToString("；")
+                                                                        val fallbackPlan =
+                                                                            planToolQueueFallback(queueItems)
+                                                                        if (fallbackPlan.allFallback) {
+                                                                            // 没合适工具：观察回模型仍带
+                                                                            // 工具自然答/换工具，不终局
+                                                                            traceStep("没有合适工具，观察" +
+                                                                                "回模型带工具继续")
+                                                                            regenChat(
+                                                                                listOf(planToolLoopFallback(
+                                                                                    fallbackPlan,
+                                                                                    ++loopRound).observation,
+                                                                                    argHints)
+                                                                                    .filter { it.isNotEmpty() }
+                                                                                    .joinToString(" "),
+                                                                                fallbackText)
+                                                                            return@streamChat
+                                                                        }
+                                                                        store.saveHistory(msgs)
+                                                                        executeToolQueue(
+                                                                            fallbackPlan.executable,
+                                                                            null, lastUser,
+                                                                            onOutcome = { outcome ->
+                                                                                val plan = planToolLoopNext(
+                                                                                    outcome, ++loopRound,
+                                                                                    listOf(fallbackPlan
+                                                                                        .observation, argHints)
+                                                                                        .filter {
+                                                                                            it.isNotEmpty() }
+                                                                                        .joinToString(" "))
+                                                                                val obs = plan.observation
+                                                                                val fb = formatToolQueueResults(
+                                                                                    outcome.results)
+                                                                                if (isToolLoopNoProgress(
+                                                                                        lastLoopSig, lastLoopObs,
+                                                                                        pendingLoopSig, obs)) {
+                                                                                    if (warnedLoopSig ==
+                                                                                        pendingLoopSig) {
+                                                                                        finishRegen(fb +
+                                                                                            "\n\n连续相同工具调用" +
+                                                                                            "得到相同结果，没有" +
+                                                                                            "进展，已停下。补充" +
+                                                                                            "一句我换方法接着办。",
+                                                                                            "相同调用无进展，" +
+                                                                                            "已停下")
+                                                                                    } else {
+                                                                                        warnedLoopSig =
+                                                                                            pendingLoopSig
+                                                                                        lastLoopSig =
+                                                                                            pendingLoopSig
+                                                                                        lastLoopObs = obs
+                                                                                        regenChat(obs +
+                                                                                            TOOL_LOOP_NO_PROGRESS_HINT,
+                                                                                            fb)
+                                                                                    }
+                                                                                } else {
+                                                                                    lastLoopSig = pendingLoopSig
+                                                                                    lastLoopObs = obs
+                                                                                    regenChat(obs, fb)
+                                                                                }
+                                                                            })
                                                                     })
+                                                            }
+                                                            regenChat("", "")
                                                         }
                                                     }
                                                 }
@@ -409,7 +521,7 @@ internal fun MainActivity.dialogMessageActionsPart(s: MainActivity.AppState) {
                                                             store, tools,
                                                             listOf(Msg(
                                                                 "user", prompt)),
-                                                            suppressTools = true,
+                                                            internalTextOnly = true,
                                                             onChunk = { c ->
                                                                 replyBuf
                                                                     .append(c)
@@ -530,7 +642,7 @@ internal fun MainActivity.dialogMessageActionsPart(s: MainActivity.AppState) {
                     Column(Modifier.padding(8.dp),
                         verticalArrangement = Arrangement.spacedBy(2.dp)) {
                         // 自由选取：拖选文字，系统菜单复制任意文段
-                        Box(Modifier.fillMaxWidth().heightIn(max = 64.dp)
+                        Box(Modifier.fillMaxWidth().heightIn(max = 260.dp)
                             .clip(RoundedCornerShape(10.dp))
                             .background(Color.White.copy(alpha = 0.55f))
                             .verticalScroll(rememberScrollState())
@@ -543,11 +655,11 @@ internal fun MainActivity.dialogMessageActionsPart(s: MainActivity.AppState) {
                                         .ResultAudience
                                         .forScreen(msg.text)
                                     else msg.text,
-                                    color = Ink, fontSize = 12.sp,
-                                    lineHeight = 16.sp)
+                                    color = Ink, fontSize = 14.sp,
+                                    lineHeight = 20.sp)
                             }
                         }
-                        Text("拖选文字复制文段", color = SubInk,
+                        Text("长按拖选文字，复制任意文段", color = SubInk,
                             fontSize = 10.sp,
                             modifier = Modifier.padding(start = 4.dp, bottom = 2.dp))
                         // 只留常用：转工作/复制/重生成或重写/朗读/回复/删除，选字在上方拖选

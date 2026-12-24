@@ -123,7 +123,7 @@ class ToolExecutionOptimizationTest {
         // 超长：头尾都在、中间明说省略、总长不超上限
         val head = "开头结论"
         val tail = "结尾说明"
-        val long = head + "x".repeat(20000) + tail
+        val long = head + "x".repeat(30000) + tail
         val compacted = compactResultForModel(long)
         assertTrue(compacted.length <= MAX_MODEL_TOOL_RESULT_CHARS)
         assertTrue(compacted.startsWith(head))
@@ -132,23 +132,21 @@ class ToolExecutionOptimizationTest {
         assertTrue(long.length.toString() in compacted)
         // 生成标记在文末：尾段保留
         val marker = "[生成图片：content://example/2]"
-        val withMarker = "x".repeat(20000) + "\n" + marker
+        val withMarker = "x".repeat(30000) + "\n" + marker
         val c2 = compactResultForModel(withMarker)
         assertTrue(c2.length <= MAX_MODEL_TOOL_RESULT_CHARS)
         assertTrue(marker in c2)
         // 生成标记落在被省略的中间：也要补回文末，不丢成品入口
-        val midMarker = "x".repeat(9000) + marker +
-            "y".repeat(9000)
+        val midMarker = "x".repeat(15000) + marker +
+            "y".repeat(15000)
         val c3 = compactResultForModel(midMarker)
         assertTrue(c3.length <= MAX_MODEL_TOOL_RESULT_CHARS)
         assertTrue(marker in c3)
     }
 
     @Test fun queueCapCountsPriorResults() {
-        assertEquals(8, toolQueueAllowed(0))
-        assertEquals(5, toolQueueAllowed(3))
-        assertEquals(0, toolQueueAllowed(8))
-        assertEquals(0, toolQueueAllowed(12))
+        assertEquals(Int.MAX_VALUE, toolQueueAllowed(0))
+        assertEquals(Int.MAX_VALUE, toolQueueAllowed(12))
     }
 
     @Test fun capabilitySummaryDoesNotRepeatToolNames() {

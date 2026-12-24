@@ -32,11 +32,11 @@ private val cachedRegexGoalMode6 by lazy { Regex("\\s+") }
 object GoalMode {
 
     const val DEFAULT_MAX_ROUNDS = 20
-    const val MAX_ROUNDS_LIMIT = 100
-    const val MIN_PARTS = 2
-    const val MAX_PARTS = 8
-    private const val MAX_CHECKS_KEPT = 50
-    private const val MAX_ROUNDS_KEPT = 100
+    const val MAX_ROUNDS_LIMIT = 10000
+    const val MIN_PARTS = 1
+    const val MAX_PARTS = 64
+    private const val MAX_CHECKS_KEPT = 500
+    private const val MAX_ROUNDS_KEPT = 1000
 
     enum class Status(val label: String) {
         RUNNING("进行中"),
@@ -132,11 +132,11 @@ object GoalMode {
                 "比如把唤醒修好、喊小欧小欧能唤醒")
         val maxRounds = spec.maxRounds.coerceIn(1, MAX_ROUNDS_LIMIT)
         val clean = spec.copy(
-            goal = goal.take(500),
+            goal = goal.take(4000),
             doneLooksLike = spec.doneLooksLike.trim()
-                .ifBlank { goal }.take(500),
+                .ifBlank { goal }.take(4000),
             maxRounds = maxRounds,
-            checkCommand = spec.checkCommand.trim().take(500),
+            checkCommand = spec.checkCommand.trim().take(2000),
             budgetTokens = spec.budgetTokens.coerceAtLeast(0),
             budgetCostFen = spec.budgetCostFen.coerceAtLeast(0),
             budgetMinutes = spec.budgetMinutes.coerceAtLeast(0))
@@ -700,7 +700,7 @@ object GoalMode {
                 .append("\n")
         }
         if (commandOutput.isNotBlank()) sb.append(
-            "检查命令真实输出：\n").append(commandOutput.take(4000))
+            "检查命令真实输出：\n").append(commandOutput.take(24000))
             .append("\n")
         sb.append(
             "判定规矩：done=true 必须给具体证据（文件/命令输出/" +
@@ -791,12 +791,12 @@ object GoalMode {
             val goal = o.optString("goal").trim()
             if (goal.isEmpty()) return null
             val spec = Spec(
-                goal = goal.take(500),
+                goal = goal.take(4000),
                 doneLooksLike = o.optString("doneLooksLike")
-                    .ifBlank { goal }.take(500),
+                    .ifBlank { goal }.take(4000),
                 maxRounds = o.optInt("maxRounds", DEFAULT_MAX_ROUNDS)
                     .coerceIn(1, MAX_ROUNDS_LIMIT),
-                checkCommand = o.optString("checkCommand").take(500),
+                checkCommand = o.optString("checkCommand").take(2000),
                 budgetTokens = o.optLong("budgetTokens")
                     .coerceAtLeast(0),
                 budgetCostFen = o.optLong("budgetCostFen")

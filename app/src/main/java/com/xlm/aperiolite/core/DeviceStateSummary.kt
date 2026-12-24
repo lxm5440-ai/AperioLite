@@ -10,8 +10,7 @@ package com.xlm.aperiolite.core
  * 注入形状至多 2 行：
  * [状态] 刚打开应用: 抖音(17秒前) | 前台: com.xxx |
  * 上次动作: 打开应用(成功,17秒前)
- * 短句结合最近对话理解指代；没有合适工具直接自然回答，
- * 不要报工具名或说没有工具。
+ * 短句结合最近对话和上面状态理解指代，自然回答即可。
  *
  * 过期不注入旧状态：刚打开 5 分钟、上次动作 10 分钟；
  * 都过期（或没记录）只剩原则行，不拿旧状态误导模型。
@@ -29,8 +28,7 @@ object DeviceStateSummary {
 
     /** 第二行原则：短句指代靠上下文，不报工具名。 */
     const val PRINCIPLE =
-        "短句结合最近对话理解指代；没有合适工具直接自然回答，" +
-            "不要报工具名或说没有工具。"
+        "短句结合最近对话和上面状态理解指代，自然回答即可。"
 
     /**
      * 最近一次动作。[appName] 只在 open_app 成功且能从
@@ -122,7 +120,7 @@ object DeviceStateSummary {
         val stateLine = if (parts.isEmpty()) "" else
             ("[状态] " + parts.joinToString(" | "))
                 .take(MAX_STATE_LINE)
-        // 选工具模型只要状态行：原则行「不要报工具名」与
+        // 选工具模型只要状态行：原则行是聊天口径，与
         // 它选工具的职责冲突，includePrinciple=false 时
         // 没状态就返回空、不白占路由上下文
         if (!includePrinciple) return stateLine

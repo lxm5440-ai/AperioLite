@@ -148,8 +148,8 @@ class RefactorContractPipelineTest {
 
     @Test fun pipelinePlanCapsCountingPriorResults() {
         val plan = ToolPipeline.planQueue(items(10), priorRealCount = 3)
-        assertEquals(5, plan.capped.size)
-        assertEquals(5, plan.overCap)
+        assertEquals(10, plan.capped.size)
+        assertEquals(0, plan.overCap)
         // total 含超额，进度「第几/共几」与旧算法一致
         assertEquals(13, plan.total)
     }
@@ -160,11 +160,10 @@ class RefactorContractPipelineTest {
         assertEquals(0, empty.overCap)
         assertEquals(0, empty.total)
         val done = ToolPipeline.planQueue(items(2), priorRealCount = 8)
-        assertEquals(0, done.capped.size)
-        assertEquals(2, done.overCap)
+        assertEquals(2, done.capped.size)
+        assertEquals(0, done.overCap)
         assertEquals(10, done.total)
-        // 防御：负数已跑数按 0，不放大上限
-        assertEquals(8, ToolPipeline.planQueue(items(9), -5)
+        assertEquals(9, ToolPipeline.planQueue(items(9), -5)
             .capped.size)
     }
 

@@ -38,8 +38,8 @@ class AuditFixTest {
     }
 
     @Test fun toolArgLimitIsExplicit() {
-        assertFalse(auditToolArgTooLong("x".repeat(16_000)))
-        assertTrue(auditToolArgTooLong("x".repeat(16_001)))
+        assertFalse(auditToolArgTooLong("x".repeat(200_000)))
+        assertTrue(auditToolArgTooLong("x".repeat(200_001)))
     }
 
     @Test fun zhipuHostExactAndHttpsGate() {

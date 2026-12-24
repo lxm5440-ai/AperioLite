@@ -154,13 +154,10 @@ object GoalModeRunner {
         val cmd = state.spec.checkCommand
         if (cmd.isNotBlank()) {
             val (danger, reason) = TerminalEngine.dangerOf(cmd)
-            if (danger != TerminalEngine.Danger.SAFE) {
+            if (danger == TerminalEngine.Danger.BLOCKED) {
                 val out = GoalMode.needsUser(state,
                     "检查命令「" + cmd.take(80) + "」" +
-                        if (danger == TerminalEngine.Danger.BLOCKED)
-                            "是毁灭性命令（" + reason + "），不自动跑，换一条检查命令"
-                        else "会改动东西（" + reason +
-                            "），不自动跑；你确认安全就手动跑完再说检查目标，或换只读命令",
+                        "是毁灭性命令（" + reason + "），不自动跑，换一条检查命令",
                     now)
                 persist(ctx, out)
                 return ToolResult(false, out.message +
@@ -169,7 +166,7 @@ object GoalModeRunner {
             val r = TerminalEngine.run(ctx, cmd,
                 ctx.filesDir ?: File("/"), 60)
             commandPassed = r.ok
-            commandOutput = r.text.take(4000)
+            commandOutput = r.text.take(24000)
             commandNote = if (r.ok) "命令通过"
                 else "命令未通过：" + r.text.take(200)
         }
@@ -180,7 +177,7 @@ object GoalModeRunner {
                 token = null,
                 system = "你是单独的检查员，只核查证据，不替执行者" +
                     "说话；拿不准算未完成。只输出要求的 JSON。",
-                maxTokens = 1500, temperature = 0.1,
+                maxTokens = 4000, temperature = 0.1,
                 callTimeoutSec = 120)
         } catch (e: Exception) {
             val msg = e.message.orEmpty()

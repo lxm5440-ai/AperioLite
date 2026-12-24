@@ -83,8 +83,9 @@ class HarnessLearnATest {
 
     @Test fun totalBudgetRespected() {
         val def = ModelShortlist.pick("记账花了五十", tools)
-        assertTrue("默认总量<=14，实际" + def.tools.size,
-            def.tools.size <= 14)
+        // 2026-12-24 默认预算 14->32，不再窄封顶漏召回
+        assertTrue("默认总量<=32，实际" + def.tools.size,
+            def.tools.size <= 32)
         assertTrue("ledger" in def.tools.map { it.nameEn })
         val weak = ModelShortlist.pick("记账花了五十", tools,
             pickLimit = 6)
@@ -161,16 +162,19 @@ class HarnessLearnATest {
     @Test fun zeroHitDiverseFill() {
         val sel = ModelShortlist.pick("？", tools)
         val selNames = sel.tools.map { it.nameEn }
-        assertTrue(sel.tools.size <= 14)
-        assertTrue(sel.pickedCount <= 3)
+        // 2026-12-24 零命中补到 12 个多样候选（原只补3），
+        // 模型自己选，不被短名单逼着误报办不了
+        assertTrue(sel.tools.size <= 32)
+        assertTrue(sel.pickedCount in 4..12)
         assertTrue("open_app" in selNames)
         assertFalse("capability_list" in selNames)
         val picked = sel.tools.filter {
             it.nameEn !in ModelShortlist.ALWAYS_SHOWN }
         val cats = picked.map {
             ModelShortlist.categoryOf(it) }.toSet()
-        assertEquals("补位应来自不同分类，实际 $picked",
-            picked.size, cats.size)
+        // 按分类轮流补：覆盖多个分类，不整屏同类噪声
+        assertTrue("补位应覆盖多个分类，实际 $cats",
+            cats.size >= 4)
     }
 
     // ---- widenOnce 取下一批，不滤骨架白占名额 ----

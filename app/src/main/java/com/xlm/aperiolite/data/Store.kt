@@ -566,7 +566,10 @@ class Store(ctx: Context) {
             } else {
                 val prof = profiles().firstOrNull { it.id == id }
                     ?: return@synchronized "这份模型配置不存在，未绑定"
-                val why = ModelRoles.ineligibleReason(
+                // 用户明确绑定：只拦结构问题（没密钥/非
+                // https/选工具专用/生成嵌入类），实测判✕
+                // 只在解析 note 里提示、照用（explicit 口径）
+                val why = ModelRoles.explicitIneligibleReason(
                     role, roleCandidate(prof))
                 if (why.isNotEmpty())
                     return@synchronized why + "，未绑定"

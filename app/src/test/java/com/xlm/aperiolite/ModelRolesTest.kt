@@ -135,9 +135,16 @@ class ModelRolesTest {
         val vision = ModelRoles.resolve(ModelRole.VISION,
             listOf(claude, proven), currentId = "p3", boundId = null)
         assertEquals("p6", vision.candidate?.id)
-        // 都不像多模态：不猜，明说没配好
-        val noVision = ModelRoles.resolve(ModelRole.VISION,
+        // 名字认不出多模态：当前配置没判✕就先让它真试
+        // （新模型/中转别名不凭名字清单断定看不了）
+        val tryCurrent = ModelRoles.resolve(ModelRole.VISION,
             listOf(zhipu, pureChat), currentId = "p1", boundId = null)
+        assertEquals("p1", tryCurrent.candidate?.id)
+        // 当前实测看图✕、又没别的候选：明说没配好
+        val noVision = ModelRoles.resolve(ModelRole.VISION,
+            listOf(zhipu.copy(visionState =
+                ModelCapabilities.NO)),
+            currentId = "p1", boundId = null)
         assertNull(noVision.candidate)
         assertTrue(noVision.note.contains("看图"))
     }

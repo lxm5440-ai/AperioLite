@@ -92,16 +92,16 @@ class PerfBatch3Test {
     }
 
     @Test fun modelSummaryCompactedHeadTail6000() {
-        // 接线实测：喂模型汇总单件超长走 6000 头尾截断，
-        // 给用户看的汇总不走这条（保留 8000 只截头）
+        // 喂模型预算放宽到 24000：20000 字结果整段给模型，
+        // 不再 6000 砍中间；给用户看保留 8000 只截头
         val long = "开头结论" + "x".repeat(20000) + "结尾说明"
         val model = formatToolQueueResults(
             listOf(Triple("查文件", true, long)),
             forModel = true)
-        assertTrue(model.length <= 6000)
+        assertTrue(model.length in 20000..24000)
+        assertFalse("中间省略" in model)
         assertTrue(model.startsWith("开头结论"))
         assertTrue(model.endsWith("结尾说明"))
-        assertTrue("中间省略" in model)
         val screen = formatToolQueueResults(
             listOf(Triple("查文件", true, long)))
         assertTrue(screen.length in 6001..8100)

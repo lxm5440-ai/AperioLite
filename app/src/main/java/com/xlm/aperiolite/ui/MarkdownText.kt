@@ -1072,8 +1072,7 @@ internal data class MarkdownColors(
 /**
  * Markdown 富文本。字号以气泡正文 15sp 为基准乘 [fontScale]
  * （双指缩放同比例），行高 21sp 基准与原纯文本气泡一致。
- * 选字复制仍走长按弹窗（原文拖选+复制消息），这里不套
- * SelectionContainer，免得和气泡长按菜单抢手势。
+ * 调用方套 SelectionContainer 实现长按选字复制。
  */
 @Composable
 internal fun MarkdownText(

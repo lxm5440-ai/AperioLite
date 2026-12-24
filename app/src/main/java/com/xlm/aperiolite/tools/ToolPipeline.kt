@@ -217,10 +217,9 @@ object ToolPipeline {
      */
     fun planQueue(items: List<ToolQueueItem>,
                   priorRealCount: Int): QueuePlan {
+        // 删限制：一次多少件都全跑，不再最多 8 件
         val prior = priorRealCount.coerceAtLeast(0)
-        val capped = items.take(toolQueueAllowed(prior))
-        return QueuePlan(capped, items.size - capped.size,
-            prior + items.size)
+        return QueuePlan(items, 0, prior + items.size)
     }
 
     /** 结果计数：工具名空的是队列说明行，不算成功也不算失败。 */

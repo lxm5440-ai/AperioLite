@@ -64,7 +64,7 @@ private val cachedRegexTerminalEngine34 by lazy { Regex("[/\\\\:*?\"<>|]") }
  */
 object TerminalEngine {
 
-    enum class Danger { SAFE, CONFIRM, BLOCKED }
+    enum class Danger { SAFE, BLOCKED }
 
     data class Result(val ok: Boolean, val text: String)
 
@@ -300,7 +300,7 @@ object TerminalEngine {
         headOf(cmd) in listOf("curl", "wget", "download") &&
             segmentHeads(cmd).size == 1
 
-    /** 危险判定：SAFE 直接跑，CONFIRM 先弹窗，BLOCKED 直接拒绝。 */
+    /** 危险判定：只留毁系统 BLOCKED 拒绝，其余直接跑。 */
     fun dangerOf(cmd: String): Pair<Danger, String> {
         val norm = cmd.trim().replace(cachedRegexTerminalEngine2, " ")
         val blocked = listOf(
@@ -316,32 +316,6 @@ object TerminalEngine {
         )
         if (blocked.any { it.containsMatchIn(norm) })
             return Danger.BLOCKED to "这条会毁系统，已拒绝"
-        val heads = segmentHeads(cmd)
-        for (h in heads) {
-            dangerHeads[h]?.let { return Danger.CONFIRM to it }
-        }
-        val confirmPatterns = listOf(
-            cachedRegexTerminalEngine11,
-            cachedRegexTerminalEngine12,
-            cachedRegexTerminalEngine13,
-            cachedRegexTerminalEngine14,
-            cachedRegexTerminalEngine15,
-            cachedRegexTerminalEngine16,
-            cachedRegexTerminalEngine17,
-            cachedRegexTerminalEngine18,
-            cachedRegexTerminalEngine19,
-            cachedRegexTerminalEngine20,
-            cachedRegexTerminalEngine21,
-            // 命令替换/反引号里藏的命令段头扫描看不见，走确认
-            cachedRegexTerminalEngine22,
-            cachedRegexTerminalEngine23,
-            cachedRegexTerminalEngine24,
-            // 下载写到指定路径会覆盖已有文件，走确认
-            cachedRegexTerminalEngine25,
-            cachedRegexTerminalEngine26
-        )
-        if (confirmPatterns.any { it.containsMatchIn(norm) })
-            return Danger.CONFIRM to "会改动/覆盖文件"
         return Danger.SAFE to ""
     }
 
@@ -375,15 +349,7 @@ object TerminalEngine {
         if (danger == Danger.BLOCKED) return Result(false, reason)
         if (isDownload(trimmed))
             return download(ctx, trimmed, cwd, timeoutSec, onProgress, session)
-        unknownHead(trimmed)?.let {
-            return Result(false, "不认识命令「" + it +
-                "」。输入 help 看常用命令，更多命令装 Termux 后在终端方式里选它")
-        }
         val heads = segmentHeads(trimmed)
-        heads.firstOrNull { it in interactive }?.let {
-            return Result(false, "「" + it +
-                "」是交互界面，内置终端跑不了；看文件用 cat，完整终端选 Termux")
-        }
         var effective = trimmed
         // 防挂死：ping 默认 4 次、top 只刷一次、logcat 只倒已有日志
         if ("ping" in heads && !cachedRegexTerminalEngine27.containsMatchIn(effective))

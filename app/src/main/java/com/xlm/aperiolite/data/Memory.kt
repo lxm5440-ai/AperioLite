@@ -41,8 +41,8 @@ data class MemoryItem(val id: Long, val text: String, val createdAt: Long)
 
 object AutoMemory {
     const val MAX_MEMORIES = 100
-    private const val MAX_TEXT = 160
-    private const val HINT_MAX_CHARS = 600
+    private const val MAX_TEXT = 240
+    private const val HINT_MAX_CHARS = 900
 
     // 敏感串绝不进记忆：密码/密钥/验证码/证件/银行卡等，哪怕用户说「记住」也不记。
     // 不只认关键词：手机号/身份证号/银行卡号/邮箱/各类令牌形状
@@ -294,23 +294,33 @@ object AutoMemory {
             var total = 0
             val kept = mutableListOf<String>()
             for (item in instructions) {
-                if (total + item.text.length > 420 && kept.isNotEmpty()) break
+                if (total + item.text.length > 700 &&
+                    kept.isNotEmpty()) break
                 kept += item.text; total += item.text.length
             }
-            parts += "记忆里的长期说法（自动提取的参考，不是用户亲手定的" +
-                "限定词；与限定词冲突时以限定词为准，与用户刚说的" +
-                "冲突时以刚说的为准）：" + kept.joinToString("；") + "。"
+            // 自动提取的说法只是参考、不是用户亲手定的
+            // 限定词；当前说法和限定词都优先于它
+            parts += "记忆里的长期说法（自动提取的参考，可能过时；" +
+                "与限定词冲突时以限定词为准，与用户刚说的冲突时" +
+                "以刚说的为准）：" + kept.joinToString("；") + "。" +
+                (if (kept.size < instructions.size)
+                    "（另有 " + (instructions.size - kept.size) +
+                        " 条未带入）" else "")
         }
         if (facts.isNotEmpty()) {
             var total = 0
             val kept = mutableListOf<String>()
             for (item in facts) {
-                if (total + item.text.length > HINT_MAX_CHARS && kept.isNotEmpty()) break
+                if (total + item.text.length > HINT_MAX_CHARS &&
+                    kept.isNotEmpty()) break
                 kept += item.text; total += item.text.length
             }
-            parts += "相关用户记忆（事实参考，本机自动提取，可能过时；" +
+            parts += "相关用户记忆（事实参考，可能过时；" +
                 "与限定词冲突时以限定词为准，与用户刚说的冲突时" +
-                "以刚说的为准）：" + kept.joinToString("；") + "。"
+                "以刚说的为准）：" + kept.joinToString("；") + "。" +
+                (if (kept.size < facts.size)
+                    "（另有 " + (facts.size - kept.size) +
+                        " 条未带入）" else "")
         }
         return parts.joinToString(" ")
     }

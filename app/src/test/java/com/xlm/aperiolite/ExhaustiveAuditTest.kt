@@ -362,11 +362,12 @@ class ExhaustiveAuditTest {
         assertTrue("多意图第二件工具应进短名单: " +
             sel.tools.map { it.nameEn },
             sel.tools.any { it.nameEn == "ledger" })
-        // 实测上限给大时封顶 32，不再被 20 吞
+        // 实测上限给大时封顶 64（2026-12-24 原封顶32），
+        // 40 个全给，不再被更小封顶吞
         val many = (1..40).map {
             FakeTool("登记工具$it", "reg_$it", "登记记录")
         }
-        assertEquals(32, ModelShortlist.pick(
+        assertEquals(40, ModelShortlist.pick(
             "登记一下", many, pickLimit = 64).pickedCount)
         assertEquals(20, ModelShortlist.pick(
             "登记一下", many, pickLimit = 20).pickedCount)

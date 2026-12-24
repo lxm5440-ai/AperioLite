@@ -218,11 +218,12 @@ object ShizukuChannel {
             val code = runCatching {
                 proc.javaClass.getMethod("exitValue").invoke(proc) as? Int ?: -1
             }.getOrDefault(-1)
-            var text = sink.text().trim()
-            if (sink.truncated && text.length > 2000)
-                text = text.take(2000) + "\n…（输出太长，已截断）"
-            else if (sink.truncated)
-                text += "\n…（输出太长，已截断）"
+            // 与根通道同口径头尾保留（formatShellOutput
+            // 8000 字头6000尾2000）：原只留前 2000 字，
+            // 报错/结论在尾巴全丢，模型只能瞎猜重跑
+            var text = formatShellOutput(
+                sink.text().trim(), sink.truncated,
+                sink.totalBytes)
             if (tailLost) text += (if (text.isEmpty()) "" else "\n") +
                 "…（输出没读全，尾巴可能丢失）"
             val result = (code == 0 && !tailLost) to text.ifBlank {

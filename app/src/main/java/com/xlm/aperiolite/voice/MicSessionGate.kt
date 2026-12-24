@@ -69,3 +69,18 @@ internal object MicListenWatchdogLogic {
         startedAt > 0L && now - startedAt > MAX_LISTEN_MS &&
             now - maxOf(lastActivityAt, startedAt) > NO_ACTIVITY_MS
 }
+
+/**
+ * 说完静默收尾时长（底部窗/通话/手动语音/助手面板统一，
+ * 2026-12-24 入口统一）：旧值各入口不一致（底部窗
+ * 650/400ms、应用内识别 900/600ms），说话中间停顿想
+ * 一下就被截断，前半句先发给模型、后半句成新一轮。
+ * 统一放宽到完整静默 1.2 秒/可能说完 0.8 秒：停顿想词
+ * 不截断，说完多等这一截换整句完整。唤醒词确认轮只听
+ * 「小欧小欧」保持 WakeService 自己的 800/500 快收尾，
+ * 不在这里管。
+ */
+object SpeechSilence {
+    const val COMPLETE_MS = 1_200L
+    const val POSSIBLY_COMPLETE_MS = 800L
+}

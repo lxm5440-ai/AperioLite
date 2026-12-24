@@ -72,9 +72,12 @@ internal fun readCapped(input: java.io.InputStream, max: Int): ByteArray? {
  * 以前 forEachLine 读：一条没有换行的无限长行会把整行
  * 读进内存才轮到截断，狂喷输出的命令能 OOM。
  */
-internal class CappedTextSink(private val maxBytes: Int = 16 * 1024) {
+internal class CappedTextSink(private val maxBytes: Int = 48 * 1024) {
     private val buf = java.io.ByteArrayOutputStream()
     @Volatile var truncated = false
+        private set
+    /** 实际流过的总字节（含丢弃的）：截断时告诉模型共多少。 */
+    @Volatile var totalBytes = 0L
         private set
     fun drain(input: java.io.InputStream?) {
         if (input == null) return
@@ -82,6 +85,7 @@ internal class CappedTextSink(private val maxBytes: Int = 16 * 1024) {
         while (true) {
             val n = try { input.read(chunk) } catch (_: Exception) { -1 }
             if (n < 0) break
+            totalBytes += n
             synchronized(buf) {
                 val room = maxBytes - buf.size()
                 if (room > 0) buf.write(chunk, 0, minOf(n, room))
@@ -92,6 +96,24 @@ internal class CappedTextSink(private val maxBytes: Int = 16 * 1024) {
     fun text(): String = synchronized(buf) {
         String(buf.toByteArray(), Charsets.UTF_8)
     }
+}
+
+/**
+ * 命令输出给模型看的形状：上限 8000 字（与原生通道工具
+ * 结果上限对齐，以前根通道只给 2000 字、尾巴全丢）。
+ * 超限保留头 6000 + 尾 2000：报错和结论常在尾巴，
+ * 只留头会把失败原因截掉；中间省略并明说总长，
+ * 模型可自己加 grep/head/tail 重跑看全。
+ */
+internal fun formatShellOutput(full: String,
+                               truncated: Boolean,
+                               totalBytes: Long): String {
+    if (full.length <= 8_000 && !truncated) return full
+    val head = full.take(6_000)
+    val tail = if (full.length > 8_000) full.takeLast(2_000)
+        else ""
+    return head + "\n…（输出太长，中间省略；共约 " +
+        totalBytes + " 字节）…\n" + tail
 }
 
 /** 杀进程树：只 destroy su/sh 本体，子命令可能还在跑。 */
@@ -553,8 +575,8 @@ object ChannelPolicy {
             // 不拿半截输出当完整结果（失败字样可能正在尾巴里）
             val tailLost = reader.isAlive
             val full = sink.text().trim()
-            var out = if (full.length > 2000 || sink.truncated)
-                full.take(2000) + "\n…（输出太长，已截断）" else full
+            var out = formatShellOutput(full, sink.truncated,
+                sink.totalBytes)
             if (tailLost) out += (if (out.isEmpty()) "" else "\n") +
                 "…（输出没读全，尾巴可能丢失）"
             noteRootDenied(out)

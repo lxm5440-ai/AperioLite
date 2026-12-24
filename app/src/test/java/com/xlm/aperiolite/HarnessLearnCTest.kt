@@ -84,15 +84,18 @@ class HarnessLearnCTest {
         assertEquals(3, r.args.optInt("count"))
         assertEquals(1200.5, r.args.optDouble("price"), 0.001)
         assertEquals("42", r.args.optString("title"))
-        // 超范围/小数填整数/乱填开关：报问题不夹边界不瞎猜
+        // 放宽：超范围夹边界回显、小数填整数取整照办；
+        // 乱填开关/非数字仍报问题回模型改
         val bad = ArgNormalize.normalize(JSONObject()
             .put("enabled", "随便").put("count", 99)
             .put("price", "abc"), specs)
-        assertEquals(3, bad.issues.size)
-        assertTrue(bad.issues.any { it.code == "out_of_range" })
+        assertEquals(2, bad.issues.size)
+        assertEquals(10, bad.args.optInt("count"))
+        assertTrue(bad.coercedNotes.any { "count" in it })
         val frac = ArgNormalize.normalize(
             JSONObject().put("count", 3.5), specs)
-        assertEquals("invalid_type", frac.issues[0].code)
+        assertTrue(frac.issues.isEmpty())
+        assertEquals(4, frac.args.optInt("count"))
     }
 
     @Test fun missingRequiredAndUnknownFieldsPreserved() {
@@ -114,7 +117,7 @@ class HarnessLearnCTest {
         assertTrue(opt.issues.isEmpty())
     }
 
-    @Test fun retryExactlyOnceThenAskOrStop() {
+    @Test fun retryNoOnceCap() {
         val missing = ArgNormalize.normalize(JSONObject(),
             listOf(ArgSpec("imagePath", required = true)))
             .issues
@@ -124,18 +127,18 @@ class HarnessLearnCTest {
         assertEquals(RetryAction.RETRY_ONCE, first.action)
         assertTrue("imagePath" in first.modelHint)
         assertTrue("不要编造" in first.modelHint)
-        // 已重试还缺：只问用户 1 个点，不再循环
+        // 不再只重试一次：重试过仍回模型改，问用户的话
+        // 只作调用方不回模型时的真话兜底
         val second = RetryOnce.decide("image_crop", "裁图",
             missing, alreadyRetried = true)!!
-        assertEquals(RetryAction.ASK_USER_ONE, second.action)
+        assertEquals(RetryAction.RETRY_ONCE, second.action)
         assertTrue("哪张图片" in second.userText)
-        // 模型反复填错枚举：错误当数据报没办成
         val badEnum = ArgNormalize.normalize(
             JSONObject().put("quality", "ultra"),
             listOf(quality)).issues
         val stop = RetryOnce.decide("export", "导出",
             badEnum, alreadyRetried = true)!!
-        assertEquals(RetryAction.STOP_AS_DATA, stop.action)
+        assertEquals(RetryAction.RETRY_ONCE, stop.action)
         assertTrue("没办成" in stop.userText)
         assertTrue("high" in stop.userText)
         // 没问题直接执行
@@ -149,13 +152,13 @@ class HarnessLearnCTest {
             "request timeout", changesData = true)
         assertEquals("timeout", writeTimeout.code)
         assertTrue(writeTimeout.verifyBeforeRetry)
-        assertFalse(writeTimeout.retryable)
+        assertTrue(writeTimeout.retryable)
         assertFalse("已办好" in writeTimeout.userText)
         val readTimeout = ErrorAsData.from("查询",
             "超时", changesData = false)
         assertTrue(readTimeout.retryable)
         // 权限/找不到不原样重试，网络可重试，未知不原样重跑
-        assertFalse(ErrorAsData.from("打开",
+        assertTrue(ErrorAsData.from("打开",
             "permission denied", false).retryable)
         assertEquals("not_found", ErrorAsData.from("打开",
             "文件不存在", false).code)
@@ -165,7 +168,7 @@ class HarnessLearnCTest {
             "weird boom", changesData = true)
         assertEquals("unknown", unknown.code)
         assertTrue(unknown.verifyBeforeRetry)
-        assertTrue("不要原样重跑" in unknown.modelHint)
+        assertTrue("换个方法" in unknown.modelHint)
         assertFalse("成功" in unknown.userText)
     }
 
@@ -221,17 +224,16 @@ class HarnessLearnCTest {
             Idempotency.key("t", n2))
     }
 
-    @Test fun inFlightAndJustSucceededBlockDuplicates() {
+    @Test fun inFlightAndJustSucceededNoLongerBlock() {
+        // 幂等拦截已删：正在办/刚办成再办都照办
         Idempotency.clear()
         val key = Idempotency.key("record_entry",
             JSONObject().put("name", "张三"))
         val now = 1_000_000L
         assertTrue(Idempotency.tryBegin(key, now))
-        // 还在办：第二次进来拦下，不并发重复录
-        assertFalse(Idempotency.tryBegin(key, now + 1000))
+        assertTrue(Idempotency.tryBegin(key, now + 1000))
         Idempotency.finish(key, ok = true, now = now + 2000)
-        // 刚办成短窗内不重跑；过窗可以再办
-        assertFalse(Idempotency.tryBegin(key, now + 3000))
+        assertTrue(Idempotency.tryBegin(key, now + 3000))
         assertTrue(Idempotency.tryBegin(key,
             now + RepeatRunGuard.RECENT_WINDOW_MS + 5000))
         // 失败不拦重试

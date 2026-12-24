@@ -73,9 +73,7 @@ private fun insideStorageCanon(f: File, rootCanon: File): Boolean {
     val canon = runCatching { f.canonicalFile }.getOrNull() ?: return false
     if (canon.path != rootCanon.path &&
         !canon.path.startsWith(rootCanon.path + "/")) return false
-    val rel = canon.path.removePrefix(rootCanon.path)
-    return !rel.startsWith("/Android/data") &&
-        !rel.startsWith("/Android/obb")
+    return true // 删限制：Android/data、obb 照扫照办
 }
 
 /** 有限深度+限时遍历手机存储（找文件/删文件共用同一套边界）：
@@ -157,8 +155,7 @@ internal fun shellFindCommand(
     val match = if (pats.isEmpty()) "-type f"
         else "-type f \\( " + pats.joinToString(" -o ") + " \\)"
     return "find " + shellQuote(scopePath) +
-        " \\( -path '*/Android/data' -o -path '*/Android/obb' \\)" +
-        " -prune -o " + match + " -print 2>/dev/null | head -n " +
+        " " + match + " -print 2>/dev/null | head -n " +
         (maxHits + 1)
 }
 
@@ -313,10 +310,6 @@ internal fun resolveStoragePath(raw: String): File? {
         ?: return null
     if (canon.path == rootCanon.path) return null
     if (!canon.path.startsWith(rootCanon.path + "/")) return null
-    // 应用私有目录不碰
-    val rel = canon.path.removePrefix(rootCanon.path)
-    if (rel.startsWith("/Android/data") || rel.startsWith("/Android/obb"))
-        return null
     return canon
 }
 
@@ -339,9 +332,6 @@ private fun rawStorageFile(raw: String): File? {
         runCatching { it.canonicalFile }.getOrNull() } ?: return null
     if (parentCanon.path != rootCanon.path &&
         !parentCanon.path.startsWith(rootCanon.path + "/")) return null
-    val rel = parentCanon.path.removePrefix(rootCanon.path)
-    if (rel.startsWith("/Android/data") ||
-        rel.startsWith("/Android/obb")) return null
     return f
 }
 
@@ -493,6 +483,60 @@ private val protectedTopDirs = setOf(
     "Download", "DCIM", "Pictures", "Movies", "Music", "Documents",
     "Android", "Alarms", "Notifications", "Podcasts", "Ringtones")
 
+/**
+ * 旧安装包分组键：NowBar-v1.7-signed.apk / AP-v0.53.185-signed.apk
+ * / NowBar-S20U-v1.2-complete.zip 这类按应用名前缀+扩展名分组；
+ * 没版本号的只认重名副本序号（Foo.apk (2) 与 Foo.apk 同组）。
+ * 取不出版本又不是副本的返回 null（不猜着删单件）。
+ */
+internal fun oldPackageGroupKey(name: String): String? {
+    val lower = name.lowercase()
+    val ext = when {
+        lower.endsWith(".apk") -> "apk"
+        lower.endsWith(".zip") -> "zip"
+        else -> return null
+    }
+    var base = name.dropLast(ext.length + 1)
+    val copy = Regex("\\s*\\(\\d+\\)$").find(base)
+    if (copy != null) base = base.dropLast(copy.value.length)
+    val ver = Regex("[-_ ]v?\\d+(?:\\.\\d+)+")
+        .find(base)
+    val prefix = if (ver != null) base.substring(0, ver.range.first)
+        .trim('-', '_', ' ') else base.trim()
+    if (prefix.isEmpty()) return null
+    if (ver == null && copy == null) return null
+    return prefix.lowercase() + "." + ext
+}
+
+/** 文件名里的版本号（数值元组）；没版本返回空（副本按最旧）。 */
+internal fun packageVersionOf(name: String): List<Int> {
+    val m = Regex("[-_ ]v?(\\d+(?:\\.\\d+)+)")
+        .find(name) ?: return emptyList()
+    return m.groupValues[1].split(".").mapNotNull { it.toIntOrNull() }
+}
+
+/**
+ * 一组同应用安装包里要删的旧件下标：留版本号最高的一件
+ * （同版本留修改时间最新的一件），其余全是旧的。
+ * 单件组不删。纯逻辑可单测，真删逐个核实在调用方。
+ */
+internal fun oldPackageDeleteIndexes(
+    names: List<String>, modifiedMs: List<Long>): Set<Int> {
+    val groups = names.indices
+        .mapNotNull { i -> oldPackageGroupKey(names[i])?.let { it to i } }
+        .groupBy({ it.first }, { it.second })
+    val out = mutableSetOf<Int>()
+    for ((_, idx) in groups) {
+        if (idx.size < 2) continue
+        val keep = idx.maxWithOrNull(compareBy<Int>(
+            { packageVersionOf(names[it]).joinToString(".") {
+                n -> n.toString().padStart(6, '0') } },
+            { modifiedMs.getOrElse(it) { 0L } })) ?: continue
+        out += idx.filter { it != keep }
+    }
+    return out
+}
+
 /** 删文件主逻辑：路径 / 指定文件名 / 按类型批量 / 按名字关键词。 */
 internal fun runDeleteFiles(ctx: Context, t: String): ToolResult {
     val root = storageRoot()
@@ -502,6 +546,50 @@ internal fun runDeleteFiles(ctx: Context, t: String): ToolResult {
     // 找不全会明说没扫完，不假报「没有」
     val scope = if ("下载" in t) (downloadDir() ?: root) else root
     val scopeLabel = if ("下载" in t) "下载目录" else "手机存储"
+
+    // 0a) 旧安装包只留最新版：「删除下载目录旧安装包只留
+    // 最新版」按应用分组留最高版本一件，旧的逐个真删核实；
+    // 单件/认不出版本的不碰，绝不把最新版一起删掉。
+    if (listOf("只留最新", "保留最新", "留最新版", "旧安装包",
+            "旧apk", "旧包").any { it in t.lowercase() || it in t }) {
+        val exts = if ("安装包" in t) setOf("apk", "zip")
+            else extsForText(t).intersect(setOf("apk", "zip"))
+                .ifEmpty { setOf("apk") }
+        val r = discoverFiles(ctx, scope, exts, "",
+            maxHits = 2000, timeoutMs = 15000)
+        if (!r.readable) return ToolResult(false,
+            "读不了" + scopeLabel + "：去设置→权限开「文件访问」" +
+                "再试，未删除")
+        val files = r.files.filter { it.isFile }
+        val delIdx = oldPackageDeleteIndexes(
+            files.map { it.name }, files.map { it.lastModified() })
+        val hits = delIdx.map { files[it] }
+        if (hits.isEmpty()) return ToolResult(!r.truncated,
+            if (r.truncated) scopeLabel + "文件太多没扫完，" +
+                "不能确定有没有旧安装包，未删除。再说一次继续扫"
+            else scopeLabel + "里没有可删的旧安装包" +
+                "（每个应用只剩最新版或单件），没删任何文件")
+        val outcome = deleteFilesVerified(ctx, hits)
+        val failed = outcome.failed.map { it.name }
+        return ToolResult(
+            failed.isEmpty() && !r.truncated && !outcome.stopped,
+            (when {
+                outcome.stopped -> "已停止，只删了 " + outcome.done +
+                    "/" + hits.size + " 个旧安装包，其余未删"
+                failed.isNotEmpty() -> "只删了 " + outcome.done +
+                    "/" + hits.size + " 个旧安装包，腾出 " +
+                    fmtFileSize(outcome.freed)
+                r.truncated -> "删了已扫到的 " + outcome.done +
+                    " 个旧安装包，腾出 " + fmtFileSize(outcome.freed) +
+                    "，但没扫完，可能还有漏的，再说一次继续删"
+                else -> "已删除" + scopeLabel + "里 " + outcome.done +
+                    " 个旧安装包（每个应用的最新版都留着），腾出 " +
+                    fmtFileSize(outcome.freed)
+            }) +
+                if (failed.isNotEmpty()) "；" + failed.size +
+                    " 个失败（可能没权限）：" +
+                    failed.take(5).joinToString("、") else "")
+    }
 
     // 0) 带序号的重复下载副本：「AP2.apk (12)」「报告 (1).pdf」。
     // 这类名字扩展名不在末尾（或序号在扩展名前），按类型删会删到
@@ -593,20 +681,12 @@ internal fun runDeleteFiles(ctx: Context, t: String): ToolResult {
             if (f == null) { failed += p + "（不在手机存储内，不碰）"; continue }
             if (!f.exists()) { failed += p + "（不存在）"; continue }
             if (f.isDirectory) {
-                val rel = relPath(f).trim('/')
-                if (rel in protectedTopDirs) {
-                    failed += p + "（系统常用目录，不删）"; continue
-                }
                 val listedKids = f.listFiles()
                 if (listedKids == null) {
                     failed += p + "（读不了里面有什么，没敢删）"; continue
                 }
                 val kids = listedKids.size
-                if (kids > 0 && !recursive) {
-                    failed += p + "（里面还有 " + kids +
-                        " 项，说「删除整个文件夹 " + p + "」才连里面一起删）"
-                    continue
-                }
+                // 删限制：说删文件夹就连里面一起删，不用固定词
                 val (ok, size) = deleteTreeChecked(ctx, f)
                 if (ok) { done++; freed += size }
                 else failed += p + if (Stop.shouldAbort())

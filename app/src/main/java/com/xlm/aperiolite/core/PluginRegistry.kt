@@ -50,6 +50,13 @@ object PluginRegistry {
     // 已启用工具清单缓存：路由/扫描/清单生成高频调用，
     // 注册、删除、开关变化时才重建。
     private var activeCache: List<Tool>? = null
+    // 按需启用资格（2026-12-24 入口统一）：低频包默认关
+    // 是精简清单、不是删功能。用户/模型点名要用时可临时
+    // 启用整包真办，不用先去插件页手动开。资格只给
+    // 「默认关且用户没手动关过」的包，由 BuiltinPlugins
+    // 注册后写入；用户手动关任何包（setEnabled false）
+    // 立刻撤销资格，模型不许把用户关掉的包复活。
+    private val onDemandEligible = mutableSetOf<String>()
 
     @Synchronized
     fun register(
@@ -98,7 +105,56 @@ object PluginRegistry {
 
     @Synchronized fun setEnabled(id: String, on: Boolean) {
         val changed = if (on) enabled.add(id) else enabled.remove(id)
+        if (!on) onDemandEligible -= id
         if (changed) activeCache = null
+    }
+
+    /** 注册后写入按需资格：只收已注册、当前未启用的包。 */
+    @Synchronized fun setOnDemandEligible(ids: Set<String>) {
+        onDemandEligible.clear()
+        onDemandEligible += ids.filter { id ->
+            id in registeredIds && id !in enabled }
+    }
+
+    @Synchronized fun isOnDemandEligible(id: String): Boolean =
+        id in onDemandEligible && id !in enabled
+
+    /** 当前可按需启用的休眠工具（默认关的低频包）。 */
+    @Synchronized fun dormantTools(): List<Tool> {
+        val out = ArrayList<Tool>()
+        for (entry in plugins) {
+            if (entry.manifest.id in onDemandEligible &&
+                entry.manifest.id !in enabled) out += entry.tools
+        }
+        return out
+    }
+
+    /** 休眠包里按英文名/中文名找工具，找到返回 (包编号, 工具)。 */
+    @Synchronized fun dormantTool(name: String): Pair<String, Tool>? {
+        val key = name.trim()
+        if (key.isEmpty()) return null
+        for (entry in plugins) {
+            if (entry.manifest.id !in onDemandEligible ||
+                entry.manifest.id in enabled) continue
+            entry.tools.firstOrNull {
+                it.nameEn == key || it.name == key
+            }?.let { return entry.manifest.id to it }
+        }
+        return null
+    }
+
+    /**
+     * 点名按需启用：工具在休眠包里就整包启用并返回工具；
+     * 不在/没资格返回 null。只改内存开关不落盘——重启后
+     * 仍按默认关+用户开关走，精简口径不被一次调用冲掉；
+     * 用户想常开去插件页开（那条路落盘）。
+     */
+    @Synchronized fun enableOnDemand(name: String): Tool? {
+        val (id, tool) = dormantTool(name) ?: return null
+        enabled += id
+        onDemandEligible -= id
+        activeCache = null
+        return tool
     }
 
     @Synchronized fun isEnabled(id: String): Boolean = id in enabled
@@ -117,7 +173,8 @@ object PluginRegistry {
 
     /** 备份恢复后整表重建用：先清空再按存储重新注册，开关状态由存储决定。 */
     @Synchronized fun clearAll() {
-        plugins.clear(); enabled.clear(); registeredIds.clear()
+        plugins.clear(); enabled.clear(); onDemandEligible.clear()
+        registeredIds.clear()
         registeredNameEn.clear(); registeredNames.clear()
         activeCache = null
     }
@@ -129,6 +186,7 @@ object PluginRegistry {
         if (entry.manifest.essential)
             return ToolResult(false, "「" + entry.manifest.name + "」是必要插件，不能删除，只能关闭")
         plugins.remove(entry); enabled -= id
+        onDemandEligible -= id
         registeredIds -= id
         entry.tools.forEach {
             registeredNameEn -= it.nameEn; registeredNames -= it.name

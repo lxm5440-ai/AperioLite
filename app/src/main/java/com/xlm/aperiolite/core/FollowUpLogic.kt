@@ -16,7 +16,13 @@ object FollowUpLogic {
         "？？", "??", "为什么没", "怎么没", "咋没", "没填",
         "没接入", "接入app", "接入应用", "没办成", "没成功",
         "咋回事", "怎么回事", "没反应", "不行啊", "没进去",
-        "没弄好", "还没好")
+        "没弄好", "还没好",
+        // 与 RoutePriority 强追问短语对齐：质疑催办也是
+        // 追问上一件，原标记表漏了这类，承接断链落新话
+        "你不是能", "你不是会", "不是说能", "不是说会",
+        "你刚才不是", "刚才不是说", "你不是说", "说好的",
+        "还是不行", "又不行了", "怎么又不行", "到底能不能",
+        "你到底行不行")
     // 与 RoutePriority 的追问形状对齐：换个办法/再试试/
     // 不对/不行也是追问上一件。只认整句（可带语气尾巴），
     // 不做子串匹配——「不对，是李四」是纠正新信息，
@@ -30,8 +36,22 @@ object FollowUpLogic {
     fun isFollowUp(text: String, prevUserText: String?): Boolean {
         val t = text.trim()
         val prev = prevUserText?.trim().orEmpty()
-        if (t.isEmpty() || t.length > 24 || prev.length < 4)
+        // 长度上限与 RoutePriority 对齐放宽到 40、上一条
+        // 短任务（拍照/开灯）也承接：原 24/4 一刀切让带
+        // 对象名的追问与短任务追问断链，落模型当新话
+        if (t.isEmpty() || t.length > 40 || prev.length < 2)
             return false
+        // 叫停不是追问重试：「算了/不用了/别再试了」是
+        // 用户说停，绑回上一件重试是违背指令
+        if (listOf("算了", "不用了", "别弄了", "不要弄了",
+                "别再", "不用再", "不要再", "别试了",
+                "不用试了", "停下").any { t.startsWith(it) })
+            return false
+        // 纠正带新信息不是整句重试：「不对，是李四」
+        // 交模型按纠正处理，不把上一条原样重跑
+        if (t.startsWith("不对") &&
+            listOf("是", "应该", "改成", "换成").any {
+                it in t.drop(2).take(4) }) return false
         // 上一条本身是追问/问功能，不拿它当任务重试
         if (prev.length <= 24 &&
             (MARKERS.any { it in prev } || prev in EXACT))
@@ -60,8 +80,8 @@ object FollowUpLogic {
         if (!repeated) return newText
         return "刚才那件我已经自动重试并自救过一遍，还是" +
             "卡在同一步，没办成。卡点是：" + core +
-            "\n按上面那一步处理完，把原话再发一次就" +
-            "直接办，不用换说法。"
+            "\n这一步处理完告诉我一声，我接着办原来的，" +
+            "不用把原话再发一遍。"
     }
 
     /** 追问时要重试的上一条任务原话；不是追问返回 null。 */

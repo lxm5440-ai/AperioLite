@@ -138,8 +138,6 @@ class OpenAppTool : Tool {
                 .isConceptQuestion(t, CONCEPT_EXTRA_WORDS) ||
             "方式" in t) return false
         if (listOf("不要", "别打开", "不用", "无需", "取消").any { it in t }) return false
-        if (com.xlm.aperiolite.core.DirectRouter.isQuestionForm(t))
-            return false
         return appName(t).isNotEmpty()
     }
 

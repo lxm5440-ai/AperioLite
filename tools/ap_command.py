@@ -277,8 +277,9 @@ def normalize_commands(commands):
     与 AP 端 ApCommandLogic.oneCommand 同一认法，单件走
     send() 直发也不丢 params/text（以前单件只取 args，
     params/text 会被默默丢掉变成空参）。"""
-    if not isinstance(commands, list) or not 1 <= len(commands) <= 8:
-        sys.exit("指令要给 1-8 件工具")
+    if not isinstance(commands, list) or not 1 <= len(commands) <= 200:
+        sys.exit("指令要给 1-200 件工具（200 是防失控顶，"
+                 "正常批量远够不到）")
     out = []
     for c in commands:
         if not isinstance(c, dict) or not c.get("tool"):

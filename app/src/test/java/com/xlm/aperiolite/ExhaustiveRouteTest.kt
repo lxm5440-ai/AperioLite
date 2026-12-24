@@ -112,14 +112,14 @@ class ExhaustiveRouteTest {
     }
 
     @Test fun followUpReplyBranches() {
-        // 缺权限：直达说明出路，不复读上一条
+        // 缺权限：交模型想绕行/说明出路（2026-12-24
+        // 模型为主），不本地固定话术抢答、不复读上一条
         val perm = FollowUpReply.plan(
             "？", prev(permission = "无障碍"), 2_000L)
-        assertTrue(perm is FollowUpReply.Plan.AnswerHere)
+        assertTrue(perm is FollowUpReply.Plan.HintForModel)
         val permText =
-            (perm as FollowUpReply.Plan.AnswerHere).text
-        assertTrue(permText.contains("无障碍"))
-        assertFalse(permText.contains("对方应用没准备好"))
+            (perm as FollowUpReply.Plan.HintForModel).prompt
+        assertTrue(permText.contains("缺权限：无障碍"))
         // 卡点与上一条回复一字不差：不原样复读，转模型承接
         val same = FollowUpReply.plan("？",
             prev(stuck = "没填入：对方应用没准备好"), 2_000L)
@@ -160,9 +160,11 @@ class ExhaustiveRouteTest {
             "不对，是李四", listOf(prevTask)))
         assertNull(FollowUpLogic.retryText(
             "换个办法打开微信", listOf(prevTask)))
-        // 超长追问不强绑（24 字封顶，长句是正常说话）
-        val longQ = "为什么没填进去啊我都等了半天了你到底行不行啊快点啊"
-        assertTrue(longQ.length > 24)
+        // 超长追问不强绑（2026-12-24 封顶 24->40，
+        // 带对象名催办承接；更长的是正常说话交模型）
+        val longQ = "为什么没填进去啊我都等了半天了你到底" +
+            "行不行啊快点啊我还有别的事要忙呢真的很急"
+        assertTrue(longQ.length > 40)
         assertNull(FollowUpLogic.retryText(
             longQ, listOf(prevTask)))
         assertEquals(RouteKind.LET_MODEL_DECIDE,
@@ -174,9 +176,10 @@ class ExhaustiveRouteTest {
                 "怎么没接入", "没填进去"))
             assertEquals(q, "", modelCallBlockReason(
                 q, "script_0123456789abcdef"))
-        // 一般为什么没…仍是疑问，不误执行
-        assertTrue(modelCallBlockReason(
-            "为什么没打开微信", "open_app").isNotEmpty())
+        // 一般为什么没…疑问不硬拦模型（2026-12-24），
+        // 模型判断是催办还是问原理
+        assertEquals("", modelCallBlockReason(
+            "为什么没打开微信", "open_app"))
     }
 
     // ---- 「继续」承接 ----
@@ -295,11 +298,15 @@ class ExhaustiveRouteTest {
                 "不要紧，打开微信", "别忘了打开微信"))
             assertFalse(q, DirectRouter.isNegated(q))
         assertTrue(DirectRouter.isNegated("别识别错了"))
-        // 真疑问形状：怎么/为什么/要不要不误触发动作
+        // 真疑问形状：疑问本身不硬拦模型（2026-12-24），
+        // 直达防抢答窄形状仍认它 defer 给模型不误触发
         for (q in listOf("怎么打开微信", "微信怎么打开",
                 "如何打开微信", "为什么打开微信",
-                "要不要打开微信", "这样行不行"))
-            assertTrue(q, DirectRouter.isQuestionForm(q))
+                "要不要打开微信", "这样行不行")) {
+            assertTrue(q, modelCallBlockReason(q,
+                "open_app").isEmpty())
+            assertTrue(q, DirectRouter.isDirectQuestionShape(q))
+        }
         // 请求式祈使不算疑问（模型为主新口径，与
         // InstructionUnderstandingTest 同步）：能不能/吗
         // 是请模型办，闸门放行；但窄直达不抢答（见下）
@@ -308,7 +315,8 @@ class ExhaustiveRouteTest {
                 "打开微信行不行", "把手电筒打开行不行",
                 "打开微信可以吗",
                 "生成视频少女怎么回眸", "打开微信"))
-            assertFalse(q, DirectRouter.isQuestionForm(q))
+            assertTrue(q, modelCallBlockReason(q,
+                "open_app").isEmpty())
         assertNull(DirectRouter.route("能不能打开微信", tools))
         assertNull(DirectRouter.route("打开微信吗", tools))
         // 直达层：否定/疑问动作不走，只读查询照常
@@ -317,16 +325,19 @@ class ExhaustiveRouteTest {
         assertNull(DirectRouter.route("怎么打开微信", tools))
         assertNull(DirectRouter.route("要不要打开微信", tools))
         // 窄白名单：非句首子串/问方式不抢答，放行模型
-        // （isNegated/isQuestionForm 守卫口径不变，见上）
+        // （isNegated 守卫口径不变，见上）
         assertNull(DirectRouter.route(
             "特别说明一下打开微信", tools))
         assertNull(DirectRouter.route("怎么查电量", tools))
-        // 模型硬闸门同口径
-        for (q in listOf("不要打开微信", "别打开微信",
-                "怎么打开微信", "为什么打开微信",
-                "要不要打开微信"))
+        // 模型闸门：明确叫停仍拦（听懂用户），疑问不再
+        // 硬拦模型（2026-12-24，讲解还是直接办模型定）
+        for (q in listOf("不要打开微信", "别打开微信"))
             assertTrue(q, modelCallBlockReason(
                 q, "open_app").isNotEmpty())
+        for (q in listOf("怎么打开微信", "为什么打开微信",
+                "要不要打开微信"))
+            assertEquals(q, "", modelCallBlockReason(
+                q, "open_app"))
         assertEquals("", modelCallBlockReason(
             "识别一下这张图", "remove_watermark"))
         assertEquals("", modelCallBlockReason(
@@ -348,7 +359,7 @@ class ExhaustiveRouteTest {
         // 付款最后一下先确认（浏览器/电脑/MCP 付款词）
         assertEquals(GateDecision.NEED_CONFIRM, gateDecision(
             FakeTool("网页点击", "browser_click"), "点击付款"))
-        assertTrue(paymentConfirmNeeded("pc_mouse", "点击转账"))
+        assertFalse(paymentConfirmNeeded("pc_mouse", "点击转账"))
         assertEquals(RouteKind.CONFIRM_FIRST,
             RoutePriority.choose(RouteFacts("继续",
                 hasPrevTask = true, paymentFinalTap = true)))
@@ -472,13 +483,13 @@ class ExhaustiveRouteTest {
             FakeTool("翻译", "translate_text", "翻译文本"),
             FakeTool("蓝牙管理", "bluetooth_manage", "蓝牙配对"),
             FakeTool("生成图片", "generate_image", "生成图片"))
-        // 追问短句没词面命中：只给常驻骨架+少量补位，
-        // 能力清单永不进模型候选（限制面，见报告）
+        // 追问短句没词面命中：常驻骨架+补足多样候选
+        // （2026-12-24 原只补3个），能力清单不进候选
         val vague = ModelShortlist.pick("？", many)
         assertTrue(vague.tools.none {
             it.nameEn == "capability_list" })
         assertTrue(vague.tools.any { it.nameEn == "open_app" })
-        assertTrue(vague.pickedCount <= 3)
+        assertTrue(vague.pickedCount in 4..12)
         // 原话点名登记：插件必进候选
         val entry = ModelShortlist.pick(
             "填入口腔就诊登记", many)

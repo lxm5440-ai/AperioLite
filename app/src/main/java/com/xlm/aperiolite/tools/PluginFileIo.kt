@@ -402,8 +402,7 @@ class PluginFileTool : Tool {
         if (listOf("怎么", "为什么", "如何", "能不能", "可不可以",
                 "教程", "是否", "会不会", "要不要", "有什么用",
                 "什么意思", "区别").any { it in s }) return false
-        if (com.xlm.aperiolite.core.DirectRouter.isQuestionForm(s) ||
-            com.xlm.aperiolite.core.DirectRouter.isNegated(s))
+        if (com.xlm.aperiolite.core.DirectRouter.isNegated(s))
             return false
         return "插件" in s && "导出" in s &&
             listOf("全部", "所有", "文件", "下载目录", "备份")

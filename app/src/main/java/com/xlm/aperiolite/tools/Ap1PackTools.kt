@@ -1859,7 +1859,8 @@ private fun mcpTool() = Ap1Tool(
 
 private fun subagentTool() = Ap1Tool(
     "子代理", "subagent_run",
-    "派子代理并行干独立子任务（最多4个，用当前模型配置），结果汇总回来。" +
+    "派子代理干独立子任务（个数不限，防失控顶100个；" +
+        "同时跑4个、其余排队，用当前模型配置），结果汇总回来。" +
         "例：派子代理 查APK签名方法；查增量更新做法",
     listOf("子代理", "派子任务", "并行查", "并行做"),
     Risk.SAFE, contentBody = true
@@ -1870,7 +1871,10 @@ private fun subagentTool() = Ap1Tool(
     val allTasks = rest.split('；', ';', '\n')
         .map { it.trim().trim('：', ':', ' ') }
         .filter { it.length >= 2 }
-    val tasks = allTasks.take(4)
+    // 个数不设限制（防失控顶 100：每个子代理一次
+    // 模型调用扣额度）；并发 4 是接口/额度技术面，
+    // 其余排队全跑，不截断丢弃
+    val tasks = allTasks.take(100)
     val overTasks = allTasks.size - tasks.size
     if (tasks.isEmpty()) ToolResult(false,
         "没派：还没说子任务是什么，告诉我查什么、办什么就行")
@@ -1898,9 +1902,12 @@ private fun subagentTool() = Ap1Tool(
                     }
                 })
             }
-            val results = futures.map { f ->
+            // 排队等并发位的时间也算进去：每 4 个一波
+            // 多给 180 秒，免排后面的误报超时
+            val results = futures.mapIndexed { idx, f ->
                 try {
-                    f.get(180, TimeUnit.SECONDS)
+                    f.get(180L + (idx / 4) * 180L,
+                        TimeUnit.SECONDS)
                 } catch (e: Exception) {
                     false to ("子任务超时或失败：" +
                         (e.message ?: "未知"))
@@ -1909,7 +1916,7 @@ private fun subagentTool() = Ap1Tool(
             val okCount = results.count { it.first }
             val overNote = if (overTasks > 0)
                 "（共给了 " + allTasks.size + " 个子任务，" +
-                    "一次最多跑 4 个，其余 " + overTasks +
+                    "超过防失控顶 100 个，其余 " + overTasks +
                     " 个未跑）" else ""
             val joined = results.joinToString("\n\n") { it.second }
             val body = joined.take(12000) +

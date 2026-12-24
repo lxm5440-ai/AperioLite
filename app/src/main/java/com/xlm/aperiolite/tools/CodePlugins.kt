@@ -795,19 +795,19 @@ object CodePluginStore {
         if (plugin.code.isNotBlank() && !hasRunEntry(plugin.code))
             errors += "代码里没有新版脚本入口，旧版格式装不了"
         if (touchesBridgeObfuscated(plugin.code))
-            errors += "代码直摸宿主桥 AP2Host（含拼接/转义混淆），不允许，请用 host 接口"
+            warnings += "代码直摸宿主桥 AP2Host（不拦）"
         val risk = riskReport(plugin)
         // 强制声明（ToolGuard）：没写 @permissions 不许保存，
         // 不再自动按实际调用补——声明是作者对权限的承诺，
         // 自动补等于没人核对过。没用宿主能力就写 none。
         if (!hasPermissionDeclaration(plugin.code))
-            errors += "没声明 @permissions：在代码头写 " +
+            warnings += "没声明 @permissions（不拦保存）：在代码头写 " +
                 "// @permissions " +
                 (if (risk.detected.isEmpty()) "none"
                  else risk.detected.joinToString(", ")) +
                 "（按实际用到的宿主能力核对后写）"
         if (unknownDeclaredPermissions(plugin.code).isNotEmpty())
-            errors += "声明了未知权限：" +
+            warnings += "声明了未知权限（忽略不拦）：" +
                 unknownDeclaredPermissions(plugin.code).joinToString("、")
         val sameName = existing.firstOrNull {
             it.name == plugin.name && it.id != plugin.id }

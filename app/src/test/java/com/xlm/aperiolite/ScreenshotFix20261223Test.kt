@@ -75,12 +75,13 @@ class ScreenshotFix20261223Test {
 
     @Test
     fun ventingChatSkipsTools() {
-        // 真机原句及同类吐槽：纯聊天，不找工具
-        assertTrue(AutoToolRouter.pureChatSkipsTools("搞鸡毛"))
-        assertTrue(AutoToolRouter.pureChatSkipsTools("搞鸡毛啊"))
-        assertTrue(AutoToolRouter.pureChatSkipsTools("什么鬼"))
-        assertTrue(AutoToolRouter.pureChatSkipsTools("真服了"))
-        assertTrue(AutoToolRouter.pureChatSkipsTools("无语了"))
+        // 真机原句及同类吐槽：2026-12-24 起照挂工具交
+        // 模型判断（吐槽里可能藏真请求），规则不替它决定
+        assertFalse(AutoToolRouter.pureChatSkipsTools("搞鸡毛"))
+        assertFalse(AutoToolRouter.pureChatSkipsTools("搞鸡毛啊"))
+        assertFalse(AutoToolRouter.pureChatSkipsTools("什么鬼"))
+        assertFalse(AutoToolRouter.pureChatSkipsTools("真服了"))
+        assertFalse(AutoToolRouter.pureChatSkipsTools("无语了"))
         // 带办事内容不吞
         assertFalse(AutoToolRouter.pureChatSkipsTools(
             "搞鸡毛，帮我查一下天气"))

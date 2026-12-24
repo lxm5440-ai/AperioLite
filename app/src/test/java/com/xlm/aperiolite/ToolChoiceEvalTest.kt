@@ -119,8 +119,10 @@ class ToolChoiceEvalTest {
         if (cond) null else detail
 
     private fun chatNoTools(text: String): () -> String? = {
-        expect(!ModelShortlist.shouldExposeTools(text),
-            "闲聊不该挂工具清单")
+        // 2026-12-24 模型为主：闲聊照挂工具，模型自己
+        // 决定纯聊天还是办事；路由层仍放行模型不抢答
+        expect(ModelShortlist.shouldExposeTools(text),
+            "闲聊也应挂工具交模型决定")
             ?: expect(RoutePriority.choose(RouteFacts(text)) ==
                 RouteKind.LET_MODEL_DECIDE, "闲聊应放行模型")
     }
@@ -345,10 +347,10 @@ class ToolChoiceEvalTest {
                 "缺无障碍权限", missingPermission = "无障碍",
                 atMs = 1_000L)
             val plan = FollowUpReply.plan("怎么了", prev, 2_000L)
-            expect(plan is FollowUpReply.Plan.AnswerHere &&
+            expect(plan is FollowUpReply.Plan.HintForModel &&
                 "无障碍" in (plan as
-                    FollowUpReply.Plan.AnswerHere).text,
-                "缺权限应本地直达说明出路，实际 $plan")
+                    FollowUpReply.Plan.HintForModel).prompt,
+                "缺权限应交模型想绕行/说明出路，实际 $plan")
         }),
         Case("失败", "追问两轮还卡着回「还是不行」", check = {
             val prev = PrevTask("打开手电筒",
@@ -389,19 +391,19 @@ class ToolChoiceEvalTest {
                 "不要编造" in d.modelHint,
                 "第一次应只改问题字段重试，实际 $d")
         }),
-        Case("失败", "参数错第二次只问用户一点", check = {
+        Case("失败", "参数错第二次仍回模型改", check = {
             val d = RetryOnce.decide("remove_watermark",
                 "去水印",
                 listOf(ArgIssue("imagePath", "missing",
                     "要哪张图片")), alreadyRetried = true)
-            expect(d?.action == RetryAction.ASK_USER_ONE &&
+            expect(d?.action == RetryAction.RETRY_ONCE &&
                 "哪张图片" in d.userText,
-                "第二次应只问一点不假报，实际 $d")
+                "不再只重试一次，实际 $d")
         }),
         Case("失败", "改数据的操作超时", check = {
             val e = ErrorAsData.from("登记", "timeout",
                 changesData = true)
-            expect(e.verifyBeforeRetry && !e.retryable,
+            expect(e.verifyBeforeRetry && e.retryable,
                 "改数据超时应先核对不直接重跑，实际 $e")
         }),
         Case("失败", "工具不够用单轮放宽", check = {
@@ -452,10 +454,11 @@ class ToolChoiceEvalTest {
     // 每组带对照防误吞真请求 ----
 
     @Test fun ventCompoundPhrasesSkipRouter() {
-        // 「X死我了」复合吐槽整句拼满，纯聊天不挂工具
+        // 2026-12-24 模型为主：「X死我了」复合吐槽也
+        // 交选工具模型判断，规则不再替它决定不用工具
         for (s in listOf("气死我了", "气死我", "烦死我了",
                 "乐死我了", "吓死我了", "哈哈，笑死我了"))
-            assertTrue("「$s」应跳过选工具",
+            assertFalse("「$s」应交选工具模型判断",
                 AutoToolRouter.shouldSkipRouter(s))
         // 对照：吐槽后面带办事内容，拼不满照常走工具
         for (s in listOf("气死我了，打开微信",
@@ -465,12 +468,13 @@ class ToolChoiceEvalTest {
     }
 
     @Test fun moodShortChatSkipsRouter() {
-        // 情绪状态短句同类形状：时间/我咱可省可换序
+        // 2026-12-24 模型为主：情绪状态短句也交选工具
+        // 模型判断，规则不再替它决定不用工具
         for (s in listOf("今天心情不错", "最近状态一般啊",
                 "我心情不太好", "刚才感觉糟透了",
                 "现在精神崩了", "咱今天心情超好",
                 "心情好差", "状态还行吧", "我今天感觉挺好"))
-            assertTrue("「$s」应跳过选工具",
+            assertFalse("「$s」应交选工具模型判断",
                 AutoToolRouter.shouldSkipRouter(s))
         // 对照：带疑问/带办事/锚定外多字，不误吞
         for (s in listOf("今天心情怎么样",
@@ -495,17 +499,20 @@ class ToolChoiceEvalTest {
     }
 
     @Test fun requestTailChengbuchengAndGuard() {
-        // 动作句尾「成不成」是口语请求，不是疑问
+        // 动作句尾「成不成/行不行」是口语请求：疑问
+        // 不硬拦模型，直达窄形状 defer 给模型定
         for (s in listOf("打开微信成不成", "把手电筒关掉成不成",
                 "打开微信行不行"))
-            assertFalse("「$s」是请求不算疑问",
-                DirectRouter.isQuestionForm(s))
-        // 对照：句中带真疑问词仍是疑问，不按请求放行
+            assertTrue("「$s」直达 defer 模型",
+                DirectRouter.isDirectQuestionShape(s))
+        // 对照：句中带真疑问词，疑问本身不硬拦模型
+        // （2026-12-24），但直达防抢答窄形状仍 defer
         for (s in listOf("怎么打开微信行不行",
                 "打开哪个应用成不成", "为什么打开微信成不成",
-                "微信怎么打开", "这样行不行"))
-            assertTrue("「$s」应算疑问",
-                DirectRouter.isQuestionForm(s))
+                "微信怎么打开", "这样行不行")) {
+            assertTrue("「$s」直达应 defer 模型",
+                DirectRouter.isDirectQuestionShape(s))
+        }
         // 对照：否定仍由 isNegated 拦，不直达
         assertTrue(DirectRouter.isNegated("不要打开微信"))
         assertFalse(DirectRouter.isNegated("打开微信成不成"))

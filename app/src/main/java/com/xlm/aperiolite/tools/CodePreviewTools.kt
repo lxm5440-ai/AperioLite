@@ -295,9 +295,6 @@ object CodePreviewLogic {
             "可以").any { s.startsWith(it) }
         if (!requestForm && CONCEPT_WORDS.any { it in s })
             return false
-        if (!requestForm && DirectRouter.isQuestionForm(s) &&
-            listOf("跑", "运行", "预览", "演示", "来个", "做个")
-                .none { it in s }) return false
         val effect = effectOf(s)
         val code = pastedCode(s)
         // 粘贴了代码且说了跑/预览/运行/打开看
