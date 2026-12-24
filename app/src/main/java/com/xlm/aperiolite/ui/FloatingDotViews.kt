@@ -1,5 +1,7 @@
 package com.xlm.aperiolite.ui
 
+import com.xlm.aperiolite.ui.FloatingDotService.Mode
+
 import android.app.Notification
 import android.app.NotificationChannel
 import android.app.NotificationManager
@@ -14,6 +16,7 @@ import android.os.Build
 import android.view.Gravity
 import android.view.View
 import android.view.WindowManager
+import android.widget.FrameLayout
 import android.widget.LinearLayout
 import android.widget.TextView
 import com.xlm.aperiolite.core.AppLog
@@ -1211,4 +1214,41 @@ internal fun FloatingDotService.scheduleFollowUpSilenceCheck(gen: Int) {
         }, delayMs)
     }
     check(FollowUpSilenceLogic.SILENCE_MS)
+}
+
+// applyModeVisuals 已外抽 FloatingDotViews.kt（巨型文件门禁真拆分）。
+internal fun FloatingDotService.applyModeVisuals() {
+    val svc = this
+    val lp = params ?: return
+    // 只有小窗需要键盘焦点；光点/贴边不抢焦点。
+    // 小窗/完整光点时监听窗外点击（点外面收回贴边），贴边时不监听。
+    lp.flags = when (mode) {
+        Mode.PANEL, Mode.WAKE ->
+            WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS or
+            WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL or
+            WindowManager.LayoutParams.FLAG_WATCH_OUTSIDE_TOUCH
+        Mode.DOT -> WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
+            WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS or
+            WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL or
+            WindowManager.LayoutParams.FLAG_WATCH_OUTSIDE_TOUCH
+        Mode.EDGE, Mode.CALL ->
+            WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
+            WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS
+    }
+    panel?.visibility = if (mode == Mode.PANEL) View.VISIBLE else View.GONE
+    wakeSheet?.visibility = if (mode == Mode.WAKE) View.VISIBLE else View.GONE
+    callSheet?.visibility = if (mode == Mode.CALL) View.VISIBLE else View.GONE
+    orb?.apply {
+        visibility = if (mode == Mode.PANEL || mode == Mode.WAKE ||
+            mode == Mode.CALL)
+            View.GONE else View.VISIBLE
+        edgeMode = mode == Mode.EDGE
+        sideRight = svc.sideRight
+        layoutParams = FrameLayout.LayoutParams(
+            if (mode == Mode.EDGE) edgeW else dotW,
+            if (mode == Mode.EDGE) edgeH else dotH
+        )
+        invalidate()
+    }
+    root?.let { runCatching { wm?.updateViewLayout(it, lp) }.onFailure { AppLog.swallowed("FloatingDot", it) } }
 }

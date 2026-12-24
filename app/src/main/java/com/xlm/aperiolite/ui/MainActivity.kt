@@ -6594,6 +6594,7 @@ class MainActivity : ComponentActivity() {
             pendingQueueOnOutcome = onOutcome
             pendingQueueDirectLabel = directLabel
             pendingQueueEntry = entry
+            pendingQueueRound = round.coerceAtLeast(1)
             pendingQueueLoopBrake = onOutcome != null
             pendingWorkId = workId
             traceBeginIfIdle("准备调用 " + effectiveItems.size +
@@ -6644,7 +6645,6 @@ class MainActivity : ComponentActivity() {
                 }
             }
             AppExecutors.launch {
-                pendingQueueRound = round.coerceAtLeast(1)
                 val outcome = ToolPipeline.runQueue(
                     this@MainActivity, items, token = stopToken,
                     round = pendingQueueRound,

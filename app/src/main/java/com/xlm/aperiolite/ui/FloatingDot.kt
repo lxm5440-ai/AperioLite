@@ -134,9 +134,9 @@ class FloatingDotService : Service() {
 
     internal val handler = Handler(Looper.getMainLooper())
     internal var wm: WindowManager? = null
-    private var root: FrameLayout? = null
-    private var orb: GlassOrbView? = null
-    private var panel: LinearLayout? = null
+    internal var root: FrameLayout? = null
+    internal var orb: GlassOrbView? = null
+    internal var panel: LinearLayout? = null
     internal var statusView: TextView? = null
     internal var bodyView: TextView? = null
     internal var userBubble: TextView? = null
@@ -309,7 +309,7 @@ class FloatingDotService : Service() {
     @Volatile internal var sending = false
     @Volatile internal var destroyed = false
     // 小 Bixby 底部胶囊窗：倾听时只有底部胶囊，听完向上展开气泡回答
-    private var wakeSheet: LinearLayout? = null
+    internal var wakeSheet: LinearLayout? = null
     internal var wakeContent: LinearLayout? = null
     internal var wakeUserBubble: TextView? = null
     internal var wakeAnswer: TextView? = null
@@ -372,7 +372,7 @@ class FloatingDotService : Service() {
     private var imeBottomInset = 0
     // 通话小胶囊：切到别的应用边找边问时只占右下角一小条，
     // 带看屏开关和挂断；AP 回前台自动隐藏，用主界面里的通话胶囊
-    private var callSheet: LinearLayout? = null
+    internal var callSheet: LinearLayout? = null
     private var callStatusView: TextView? = null
     private var callScreenBtn: TextView? = null
 
@@ -382,9 +382,9 @@ class FloatingDotService : Service() {
     internal val screenH: Int get() = resources.displayMetrics.heightPixels
 
     // 云朵光点做小：完整云 54x38dp；贴边只露一截云边（16x34dp），不挡屏幕
-    private val dotW get() = dp(54)
-    private val dotH get() = dp(38)
-    private val edgeW get() = dp(16)
+    internal val dotW get() = dp(54)
+    internal val dotH get() = dp(38)
+    internal val edgeW get() = dp(16)
     internal val edgeH get() = dp(34)
     // 含文字的固定高按系统字体缩放放大（封顶1.4倍），
     // 大字体下按钮/胶囊不再把字裁掉；纯图形尺寸仍用 dp
@@ -1149,41 +1149,6 @@ class FloatingDotService : Service() {
         applyModeVisuals()
         refreshStatus()
         scheduleIdle()
-    }
-
-    private fun applyModeVisuals() {
-        val lp = params ?: return
-        // 只有小窗需要键盘焦点；光点/贴边不抢焦点。
-        // 小窗/完整光点时监听窗外点击（点外面收回贴边），贴边时不监听。
-        lp.flags = when (mode) {
-            Mode.PANEL, Mode.WAKE ->
-                WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS or
-                WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL or
-                WindowManager.LayoutParams.FLAG_WATCH_OUTSIDE_TOUCH
-            Mode.DOT -> WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
-                WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS or
-                WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL or
-                WindowManager.LayoutParams.FLAG_WATCH_OUTSIDE_TOUCH
-            Mode.EDGE, Mode.CALL ->
-                WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
-                WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS
-        }
-        panel?.visibility = if (mode == Mode.PANEL) View.VISIBLE else View.GONE
-        wakeSheet?.visibility = if (mode == Mode.WAKE) View.VISIBLE else View.GONE
-        callSheet?.visibility = if (mode == Mode.CALL) View.VISIBLE else View.GONE
-        orb?.apply {
-            visibility = if (mode == Mode.PANEL || mode == Mode.WAKE ||
-                mode == Mode.CALL)
-                View.GONE else View.VISIBLE
-            edgeMode = mode == Mode.EDGE
-            sideRight = this@FloatingDotService.sideRight
-            layoutParams = FrameLayout.LayoutParams(
-                if (mode == Mode.EDGE) edgeW else dotW,
-                if (mode == Mode.EDGE) edgeH else dotH
-            )
-            invalidate()
-        }
-        root?.let { runCatching { wm?.updateViewLayout(it, lp) }.onFailure { AppLog.swallowed("FloatingDot", it) } }
     }
 
     private fun moveTo(x: Int, y: Int, w: Int, h: Int, animated: Boolean) {
