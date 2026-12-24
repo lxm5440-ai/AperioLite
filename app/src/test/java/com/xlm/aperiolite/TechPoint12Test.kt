@@ -67,8 +67,9 @@ class TechPoint12Test {
     @Test fun giantFilesDoNotGrowBack() {
         fun lines(rel: String) =
             File(mainSrc(), rel).readLines().size
-        // 拆分后实测：MainActivity 19635 / FloatingDot 3802 /
-        // Store 3712。留少量余量给正常小改，大块新增请先拆。
+        // 拆分后实测（2026-12-24）：MainActivity 12424 /
+        // FloatingDot 3699 / Store 3697，上限不抬。
+        // 留少量余量给正常小改，大块新增请先拆。
         assertTrue(lines("java/com/xlm/aperiolite/ui/" +
             "MainActivity.kt") <= 19700)
         assertTrue(lines("java/com/xlm/aperiolite/ui/" +

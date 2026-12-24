@@ -232,6 +232,22 @@ fun toolQueueItemsFromCalls(
     var substituted = false
     return distinctCalls.mapNotNull { (nameEn, args) ->
     val norm = misuseName(nameEn)
+    // 禁止级先于一切判定硬拒：以前只在参数解析成功
+    // （hit 非空）时才判 BLOCK，原话带「禁止」又会被
+    // 否定闸门吞成「好，这件不做了」，空参/坏参还会
+    // 落到缺参只问一点/改参重试，等于邀请模型把禁止
+    // 的事补齐参数再来；误调回退同理不许盖过禁止。
+    // 唯一例外是用户真问能力清单：解析层会改走真清单
+    // 救回，不执行模型乱选的禁止工具。
+    val capabilityReroute = isCapabilityListRequest(userText) &&
+        index.tool("capability_list") != null
+    if (!capabilityReroute) {
+        index.tool(norm)?.takeIf { it.risk == Risk.BLOCK }
+            ?.let { blocked ->
+                return@mapNotNull ToolQueueItem.Failed(blocked.name,
+                    "「" + blocked.name + "」属于禁止操作，未执行")
+            }
+    }
     if (modelMetaMisuse(norm, args, userText)) {
         if (directBack != null && !substituted) {
             substituted = true
@@ -274,6 +290,11 @@ fun toolQueueItemsFromCalls(
         index.tool(index.normalize(nameEn)) else null
     val blockReason = if (hit == null && known != null)
         modelCallBlockReason(userText, known.nameEn) else ""
+    // 解析层已定性的禁止级再兜一层：不进参数重试/回退
+    parsed.blockedTool?.let { blocked ->
+        return@mapNotNull ToolQueueItem.Failed(blocked.name,
+            "「" + blocked.name + "」属于禁止操作，未执行")
+    }
     when {
         // 参数硬问题（枚举圈外/必填错/缺参兜不住）：带
         // RetryOnce 精准纠错，调用方真重问模型一次；

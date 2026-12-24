@@ -479,7 +479,11 @@ class ImageEditGateAuditTest {
         // 模型空参各种空形状：原话真命中改图说法就用原话办
         for (args in listOf("", "{}", "[]", "null",
                 "{\"text\":\"\"}", "{\"text\":null}",
-                "{\"text\":\"   \"}")) {
+                "{\"text\":\"   \"}",
+                // 带空格的空形状同类（2026-12-24 审计补）：
+                // "[ ]" 不能被当指令文本塞给工具
+                "[ ]", "{ }", "[null]",
+                "{\"text\":\"[ ]\"}")) {
             val call = toolFromModelCall(tools, "image_crop",
                 args, "去除多余的部分，还有贴纸")
             assertEquals(args, "image_crop",

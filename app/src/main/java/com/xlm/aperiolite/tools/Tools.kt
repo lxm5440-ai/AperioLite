@@ -284,12 +284,24 @@ fun stripPaymentMarker(text: String): String = text
 fun JSONObject?.cleanToolString(key: String): String {
     if (this == null || isNull(key)) return ""
     return when (val v = opt(key)) {
-        is String -> if (v.trim() in listOf("null","{}","[]")) "" else v
+        // 空形状带空格同口径当空（"[ ]"/"{ }"/"[ null ]"）：
+        // 只认无空格写法时 args="[ ]" 会把 "[ ]" 当指令文本
+        // 塞给工具，空参退不回原话（同类漏网，2026-12-24）
+        is String -> if (v.filterNot { it.isWhitespace() } in
+            listOf("null", "{}", "[]", "[null]")) "" else v
         // 空对象/空数组与字符串 "{}"/"[]" 同口径当空：
         // 否则 args="[]" 包出的 steps=[] 会被当真结构化字段
-        // 拼进指令尾巴（steps：[]），空参退不回原话
+        // 拼进指令尾巴（steps：[]），空参退不回原话；
+        // 数组里只有 null/空串/空对象同样是空参
         is JSONObject -> if (v.length() == 0) "" else v.toString()
-        is JSONArray -> if (v.length() == 0) "" else v.toString()
+        is JSONArray -> if (v.length() == 0 ||
+            (0 until v.length()).all { i ->
+                val e = v.opt(i)
+                e == null || e === JSONObject.NULL ||
+                    (e is String && e.isBlank()) ||
+                    (e is JSONObject && e.length() == 0) ||
+                    (e is JSONArray && e.length() == 0)
+            }) "" else v.toString()
         // 模型偶尔把本该是字符串的参数给成数字/布尔（如 text:123），
         // 转成文字继续办，不丢掉后退回整段坏 JSON
         is Number, is Boolean -> v.toString()
@@ -698,7 +710,9 @@ fun modelMetaMisuse(nameEn: String, argsJson: String,
  * 参数硬问题（枚举圈外/必填类型错/缺必填且原话兜不住），
  * 队列据此走 RetryOnce 精准重试一次/只问用户一个点，
  * 不再笼统报「参数没给清」。tool 空 = 不认识/被硬闸门
- * 拦/元工具误调，与以前 null 同义。
+ * 拦/元工具误调，与以前 null 同义；其中禁止级单独放在
+ * [blockedTool]，调用方必须硬拒明说，不能再落到参数
+ * 重试/不认识/回退模型。
  */
 data class ModelCallParse(
     val tool: Tool?,
@@ -711,7 +725,10 @@ data class ModelCallParse(
     /** 同一批参数的强类型版（归一后、伪造确认字段
      *  已剥）：队列带着它进执行层，强类型工具直接
      *  吃字段，不再从文本里猜。旧文本 text 不变。 */
-    val typedArgs: ToolArgs = ToolArgs.EMPTY) {
+    val typedArgs: ToolArgs = ToolArgs.EMPTY,
+    /** 命中的禁止级工具：tool/text 保持空防误执行，
+     *  调用方据此直接拒绝，不走改参重试。 */
+    val blockedTool: Tool? = null) {
     val argFailed: Boolean get() =
         tool != null && text.isBlank() && issues.isNotEmpty()
     /** 给模型的精准纠错（RetryOnce 第一次）。 */
@@ -762,15 +779,30 @@ internal fun parseModelCall(index: ToolIndex, rawNameEn: String,
                             userText: String = ""):
         ModelCallParse {
     fun blocked() = ModelCallParse(null, "")
-    // 否定硬闸门先于一切：连能力清单改道也不许（「不要列工具」）
+    // 先归一认工具：禁止级必须先于否定/疑问/元误调/参数
+    // 解析定性。否则原话带「禁止」会被否定闸门吞成
+    // 「好，这件不做了」，空参/坏参又会被当参数问题邀请
+    // 改参重试，等于让模型把禁止的事补齐再来。
+    // 唯一例外是用户真问能力清单：模型乱选禁止工具时
+    // 改走真清单救回，不执行被选中的禁止工具。
+    val normalizedName = index.normalize(rawNameEn)
+    val capabilityReroute = isCapabilityListRequest(userText) &&
+        index.tool("capability_list") != null
+    if (!capabilityReroute) {
+        index.tool(normalizedName)
+            ?.takeIf { it.risk == Risk.BLOCK }
+            ?.let { return ModelCallParse(null, "",
+                blockedTool = it) }
+    }
+    // 否定硬闸门先于其余判定：连能力清单改道也不许
+    // （「不要列工具」本身也不会被判成问清单）
     if (userText.isNotBlank() &&
         com.xlm.aperiolite.core.DirectRouter.isNegated(userText))
         return blocked()
     // 用户明明问工具清单，模型却乱选 screen/幻觉名时改走真清单；
-    // 其余幻觉名先归一（大小写/驼峰/前缀/中文名/别名），对不上不执行。
-    val nameEn = if (isCapabilityListRequest(userText) &&
-        index.tool("capability_list") != null)
-        "capability_list" else index.normalize(rawNameEn)
+    // 其余幻觉名已归一（大小写/驼峰/前缀/中文名/别名），对不上不执行。
+    val nameEn = if (capabilityReroute)
+        "capability_list" else normalizedName
     if (nameEn.isEmpty()) return blocked()
     // 疑问硬闸门：问能不能/是不是/…吗 只许只读查询，动作类不执行
     if (modelCallBlockReason(userText, nameEn).isNotEmpty())

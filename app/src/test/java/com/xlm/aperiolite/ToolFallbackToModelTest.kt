@@ -12,6 +12,7 @@ import com.xlm.aperiolite.tools.ToolPipeline
 import com.xlm.aperiolite.tools.ToolResult
 import com.xlm.aperiolite.tools.formatToolQueueResults
 import com.xlm.aperiolite.tools.runToolQueueSequential
+import com.xlm.aperiolite.tools.parseModelCall
 import com.xlm.aperiolite.tools.planToolQueueFallback
 import com.xlm.aperiolite.tools.stripToolQueueFallback
 import com.xlm.aperiolite.tools.toolQueueItemsFromCalls
@@ -123,6 +124,42 @@ class ToolFallbackToModelTest {
         val failed = singleFailed(items)
         assertFalse(failed.fallbackToModel)
         assertTrue(failed.text.contains("禁止操作"))
+        // 同类：禁止工具带空参也不能落到缺参只问一点/
+        // 改参重试，仍硬说禁止操作、不回退模型
+        val emptyArgs = singleFailed(toolQueueItemsFromCalls(
+            listOf(blockedTool),
+            listOf("blocked_thing" to "{}"),
+            "做这件禁止的事"))
+        assertFalse(emptyArgs.fallbackToModel)
+        assertTrue(emptyArgs.text.contains("禁止操作"))
+        assertTrue(emptyArgs.argRetryHint.isEmpty())
+        // 同类入口（直控 ApCommand 也走 parseModelCall）：
+        // 禁止级先定性，空参/坏参/原话带「禁止」都不许
+        // 变成参数重试或不认识
+        for (args in listOf("{}", "不是JSON",
+            """{"text":"做这件禁止的事"}""")) {
+            val parsed = parseModelCall(listOf(blockedTool),
+                "blocked_thing", args, "做这件禁止的事")
+            assertNull(parsed.tool)
+            assertEquals("blocked_thing",
+                parsed.blockedTool?.nameEn)
+            assertFalse(parsed.argFailed)
+            assertTrue(parsed.retryHint.isEmpty())
+        }
+        // 用户真问能力清单时模型乱选禁止工具：改走真清单
+        // 救回，不执行禁止工具，也不误报禁止操作
+        val rerouted = parseModelCall(
+            listOf(capability, blockedTool), "blocked_thing",
+            "{}", "你有什么工具")
+        assertEquals("capability_list", rerouted.tool?.nameEn)
+        assertNull(rerouted.blockedTool)
+        val queueRerouted = toolQueueItemsFromCalls(
+            listOf(capability, blockedTool),
+            listOf("blocked_thing" to "{}"), "你有什么工具")
+        assertEquals(1, queueRerouted.size)
+        assertEquals("capability_list",
+            (queueRerouted.single() as ToolQueueItem.Run)
+                .tool.nameEn)
     }
 
     @Test fun mixedPlanStripsOnlyFallback() {

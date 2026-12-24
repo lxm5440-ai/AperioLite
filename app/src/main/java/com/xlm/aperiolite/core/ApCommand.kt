@@ -683,6 +683,17 @@ object ApCommand {
             // 纠错提示，调用方改参重试一次，不笼统报没给清
             val parsedCall = parseModelCall(tools, cmd.tool,
                 cmd.argsJson)
+            // 禁止级在解析层先定性：空参/坏参也不能报成
+            // 参数问题邀请改参重试，直接拒绝并回 refused
+            if (parsedCall.blockedTool != null) {
+                receipt.put("ok", false)
+                    .put("text", "禁止操作，已拒绝，未执行")
+                    .put("durationMs",
+                        System.currentTimeMillis() - started)
+                receipts.put(receipt)
+                if (commands.size == 1) gateStatus = STATUS_REFUSED
+                if (stopOnError) break else continue
+            }
             val parsedTool = parsedCall.tool
             if (parsedTool == null ||
                 parsedCall.text.isBlank()) {

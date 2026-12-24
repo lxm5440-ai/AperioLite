@@ -9,7 +9,9 @@ private val cachedRegexDirectRouter1 by lazy { Regex("角色[：:]") }
 private val cachedRegexDirectRouter2 by lazy { Regex("^(?:来|整|做|拍)(?:一)?段.{2,40}$") }
 private val cachedRegexDirectRouter3 by lazy { Regex("[0-9零一二两三四五六七八九十]{1,3}\\s*[:：点时]") }
 private val cachedRegexDirectRouter4 by lazy { Regex("(分钟|小时|半小时|一刻钟)后") }
-private val cachedRegexDirectRouter5 by lazy { Regex("^把.{1,20}(打开|开启|启动)(一下)?[。！!]?$") }
+// 名字必须捕获（group1）：漏括号时 group1 取到动词
+// 「打开」，被第二动作词拦下，「把微信打开」整类不直达
+private val cachedRegexDirectRouter5 by lazy { Regex("^把(.{1,20}?)(打开|开启|启动)(一下)?[。！!]?$") }
 
 // 2026-12-23 重架构第一步：自 Core.kt 机械搬移（同包，行为不变）。
 
