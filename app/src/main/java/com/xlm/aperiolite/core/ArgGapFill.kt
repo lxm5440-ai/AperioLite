@@ -1020,7 +1020,7 @@ object ArgNormalize {
                         // 超工具声明范围夹到边界并回显（旧口径
                         // 报问题终局，模型明明给了数却办不成）；
                         // 小数填整数取整。回显在 notes，用户看得见
-                        var clamped = d
+                        var clamped: Double = d
                         spec.min?.let { if (clamped < it)
                             clamped = it }
                         spec.max?.let { if (clamped > it)

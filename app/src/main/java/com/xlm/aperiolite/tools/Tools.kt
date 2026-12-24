@@ -2043,7 +2043,6 @@ fun runToolSafelyTyped(tool: Tool, ctx: Context,
             else -> ToolOutcome.fromLegacy(
                 normalized, t.name, changesData)
         }
-        }
     } finally {
         Stop.restoreBound(previousToken)
         executionLock.unlock()
