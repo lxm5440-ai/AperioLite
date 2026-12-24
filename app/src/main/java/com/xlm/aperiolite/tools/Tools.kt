@@ -1947,7 +1947,6 @@ fun runToolSafelyTyped(tool: Tool, ctx: Context,
         Stop.bindToken(token)
         val changesData = com.xlm.aperiolite.core
             .RepeatRunGuard.changesRealData(t.nameEn)
-        try {
         // 检查点 journal：写类工具执行前留 before 镜像并
         // 记轮次（轮次号=Stop 令牌），「撤销整轮」按它回滚；
         // journal 失败不拦执行，原因记进 journal 明说
