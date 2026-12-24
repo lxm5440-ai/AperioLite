@@ -187,21 +187,44 @@ return Selection(ranked, false, top)
  * 屏幕/文件/MCP 返回）触发的发送、删除先确认；用户本人指令
  * 仍直接执行。来源追踪做法：外部读取类工具真执行成功后打
  * 污染标记（10 分钟），标记期内模型队列里的发送/删除类工具
- * 走确认暂停，除非用户原话开头就是明确的发送/删除指令。
+ * 走确认暂停，除非用户本人要办这件事。
  * 直达路由（用户原话匹配工具）不进队列、不受影响；
  * Muse 直控（ApCommand）是用户授权通道，不在此列。
  * 残留：用户粘贴的外部文本里带发送/删除指令、且模型隔了
  * 10 分钟以上才动手，标记已过期——确认卡文案明说来源，
  * 其余靠支付确认/破坏性拒绝兜底，不假装全覆盖。
+ *
+ * 2026-12-24 真机「一直弹」修：污染标记是全局 10 分钟，
+ * agent loop 里先扫文件再删、每轮重调删除，旧判定只看本轮
+ * 原话前 80 字有没有删/发字——用户中途补充「保留每个应用
+ * 最新版」、追问「继续」这类承接句不带删字就每轮弹，点过
+ * 确认也不记、下一轮还弹。改三处，用户自己的指令不弹：
+ * 1) 意图承接：用户明确说过删/发（分开记）后 30 分钟内，
+ *    补充/追问/肯定短句承接同一件，同类动作免弹；换新任务
+ *    的完整句、疑问句不承接，删的意图不豁免发送反之亦然。
+ * 2) 确认记忆：用户亲手确认过的工具，10 分钟内同工具的
+ *    发送/删除不再弹（同一任务 loop 每轮重调只弹一次）。
+ * 3) 否定/疑问判定改准：「不要保留旧的删掉」不算否定删除，
+ *    「怎么删不掉帮我删了」不算纯疑问；纯问「怎么删除」
+ *    仍不豁免。删除/发送工具本身不再冒充外部读取打标记。
  */
 object ExternalTaint {
     const val TAINT_MS = 10 * 60_000L
+    const val INTENT_MS = 30 * 60_000L
+    const val APPROVE_MS = 10 * 60_000L
     @Volatile private var markedAt = 0L
     @Volatile private var sourceTool = ""
+    @Volatile private var deleteIntentAt = 0L
+    @Volatile private var sendIntentAt = 0L
+    private val approvedTools = HashMap<String, Long>()
 
     /** 外部读取类工具：结果里带网页/屏幕/文件等外部内容。 */
     fun isExternalRead(nameEn: String): Boolean {
         val n = nameEn.lowercase()
+        // 删除/发送工具本身不是外部读取：pc_delete_file 曾因
+        // pc_ 前缀给自己打污染标记，后面的删除全被弹确认
+        if (listOf("delete", "remove", "send").any { it in n })
+            return false
         return n in setOf("screen", "screen_elements", "screenshot",
             "screenshot_save", "read_file", "web_search",
             "workspace_files", "read_url", "github_query",
@@ -239,20 +262,124 @@ object ExternalTaint {
         return false
     }
 
+    private val DELETE_WORDS = listOf("删除", "删掉", "删了",
+        "清理", "清除", "清掉", "清了", "移除", "去掉",
+        "处理掉", "扔掉", "不要了", "删")
+    private val SEND_WORDS = listOf("发送", "发给", "发微信",
+        "发消息", "发短信", "发邮件", "转发", "分享", "提交",
+        "发出去", "告诉", "通知", "回复", "转告", "发个",
+        "发条", "发一")
+    private val DELETE_NEGATED = listOf("不要删", "别删",
+        "不用删", "不要删除", "别删除", "不要清理", "别清理",
+        "不要清除", "别清除", "不要移除", "别移除")
+    private val SEND_NEGATED = listOf("不要发", "别发",
+        "不用发", "不要发送", "别发送", "不要分享", "别分享",
+        "不要回复", "别回复", "不要通知", "别通知")
+    private val IMPERATIVE_HINTS = listOf("帮我", "请帮",
+        "直接", "全部", "给我删", "给我发", "麻烦", "都删",
+        "都发", "一起删", "一起发")
+
     /**
-     * 用户原话前段就是明确发送/删除指令才算本人指令豁免
-     * （「删除X」「把X删了」都算）；粘贴长文本中后段出现的
-     * 删/发不算。疑问/否定不豁免。直达路由多工具也走队列，
-     * 这条豁免保证用户本人指令不被注入确认误拦。
+     * 用户原话前段明确要办的动作种类（"delete"/"send"，
+     * 可同时有）；粘贴长文本中后段出现的删/发不算。
+     * 否定只否定它管的那个动作（「不要保留旧的删掉」仍是
+     * 删除指令）；纯疑问（「怎么删除文件」）不算指令，带
+     * 明确祈使的疑问（「怎么删不掉帮我删了」「删除全部
+     * 行吗」）算。直达多工具也走队列，这条保证本人指令
+     * 不被注入确认误拦。
      */
-    fun userAskedSendOrDelete(userText: String): Boolean {
+    fun userAskedKinds(userText: String): Set<String> {
         val head = userText.trim().take(80)
-        if (listOf("不要", "别删", "别发", "不用", "为什么", "怎么",
-                "如何").any { it in head }) return false
-        return listOf("删除", "删掉", "删了", "清理", "清除",
-            "移除", "去掉", "发送", "发给", "发微信", "发消息",
-            "发短信", "发邮件", "转发", "分享", "提交",
-            "发出去", "删").any { it in head }
+        if (head.isEmpty()) return emptySet()
+        val question = listOf("怎么", "如何", "为什么",
+            "能不能", "可以吗", "行吗", "吗？", "吗?",
+            "？", "?").any { it in head }
+        if (question && IMPERATIVE_HINTS.none { it in head })
+            return emptySet()
+        val kinds = HashSet<String>()
+        if (DELETE_WORDS.any { it in head } &&
+            DELETE_NEGATED.none { it in head }) kinds += "delete"
+        if (SEND_WORDS.any { it in head } &&
+            SEND_NEGATED.none { it in head }) kinds += "send"
+        return kinds
+    }
+
+    fun userAskedSendOrDelete(userText: String): Boolean =
+        userAskedKinds(userText).isNotEmpty()
+
+    /** 记用户本轮明确意图（队列闸门每件都过一遍时调用）。 */
+    fun noteUserIntent(userText: String,
+                       now: Long = System.currentTimeMillis()) {
+        val kinds = userAskedKinds(userText)
+        if ("delete" in kinds) deleteIntentAt = now
+        if ("send" in kinds) sendIntentAt = now
+    }
+
+    /** 动作种类：删除类 / 发送类 / 都不是。 */
+    fun actionKind(nameEn: String, arg: String = ""): String? {
+        if (!isSendOrDelete(nameEn, arg)) return null
+        val n = nameEn.lowercase()
+        if (listOf("delete", "remove").any { it in n }) return "delete"
+        if (listOf("send", "sms", "share").any { it in n })
+            return "send"
+        // 管理/界面类靠参数定性：参数明说删优先于发
+        if (listOf("删除", "删掉", "rm ", "rm -").any { it in arg })
+            return "delete"
+        return "send"
+    }
+
+    /**
+     * 承接句形状：补充/追问/肯定短句（「继续」「保留每个
+     * 应用最新版」「剩下的也处理」「好」）。完整新任务句、
+     * 疑问句、否定句不算承接。长度封顶防粘贴长文本冒充。
+     */
+    fun isFollowUpText(userText: String): Boolean {
+        val t = userText.trim()
+        if (t.isEmpty() || t.length > 40) return false
+        if (listOf("怎么", "如何", "为什么", "？", "?",
+                "不要删", "别删", "不要发", "别发")
+                .any { it in t }) return false
+        val clean = t.trim('。', '！', '!', '，', ',', '、', ' ')
+        if (clean in setOf("好", "好的", "嗯", "对", "是的",
+                "确认", "确认执行", "执行", "执行吧", "可以",
+                "行", "没问题", "继续", "接着", "继续吧",
+                "接着办", "就这样", "全部", "都办", "一起"))
+            return true
+        return listOf("继续", "接着", "剩下的", "其他", "保留",
+            "只留", "除了", "第二个", "第三个", "这个也",
+            "那个也", "同样", "照样", "一起办", "都处理",
+            "全都", "所有的").any { it in t }
+    }
+
+    /** 用户亲手确认过某工具：同工具短时内不再弹注入确认。 */
+    fun approveTool(nameEn: String,
+                    now: Long = System.currentTimeMillis()) {
+        synchronized(approvedTools) {
+            approvedTools[nameEn.lowercase()] = now
+        }
+    }
+
+    private fun approvedFresh(nameEn: String, now: Long): Boolean =
+        synchronized(approvedTools) {
+            val at = approvedTools[nameEn.lowercase()] ?: 0L
+            at > 0 && now - at in 0..APPROVE_MS
+        }
+
+    /**
+     * 本人指令豁免：本轮原话明确要办同类动作，或承接句
+     * 承接 30 分钟内明确说过的同类意图。删意图不豁免
+     * 发送、发意图不豁免删除。
+     */
+    fun userOwnsAction(nameEn: String, arg: String,
+                       userText: String,
+                       now: Long = System.currentTimeMillis()):
+            Boolean {
+        val kind = actionKind(nameEn, arg) ?: return false
+        if (kind in userAskedKinds(userText)) return true
+        if (!isFollowUpText(userText)) return false
+        val intentAt = if (kind == "delete") deleteIntentAt
+            else sendIntentAt
+        return intentAt > 0 && now - intentAt in 0..INTENT_MS
     }
 
     fun mark(nameEn: String, now: Long = System.currentTimeMillis()) {
@@ -267,11 +394,22 @@ object ExternalTaint {
     fun source(): String = sourceTool
 
     /** 测试/重置用。 */
-    fun clear() { markedAt = 0L; sourceTool = "" }
+    fun clear() {
+        markedAt = 0L; sourceTool = ""
+        deleteIntentAt = 0L; sendIntentAt = 0L
+        synchronized(approvedTools) { approvedTools.clear() }
+    }
 
-    /** 队列闸门判定：污染期内 + 发送/删除 + 非用户本人指令 = 要确认。 */
+    /**
+     * 队列闸门判定：污染期内 + 发送/删除 + 非用户本人指令
+     * + 没亲手确认过同工具 = 要确认。真外部注入（用户没
+     * 说过删/发、也不是承接句、没确认过）照样弹。
+     */
     fun needsConfirm(nameEn: String, arg: String, userText: String,
-                     tainted: Boolean): Boolean =
+                     tainted: Boolean,
+                     now: Long = System.currentTimeMillis()):
+            Boolean =
         tainted && isSendOrDelete(nameEn, arg) &&
-            !userAskedSendOrDelete(userText)
+            !approvedFresh(nameEn, now) &&
+            !userOwnsAction(nameEn, arg, userText, now)
 }

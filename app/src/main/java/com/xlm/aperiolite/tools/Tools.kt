@@ -254,13 +254,18 @@ fun gateDecisionWithReason(tool: Tool, arg: String,
                            tainted: Boolean = false):
         Pair<GateDecision, String> {
     val t = tool.safe()
+    // 记用户本轮明确删/发意图：后面补充/追问承接句靠它
+    // 免弹（2026-12-24 真机一直弹）；判定统一走
+    // needsConfirm（本人指令/承接/已确认同工具都免弹，
+    // 真外部注入照样弹），不在这里再拼第二套
+    if (userText.isNotBlank())
+        ExternalTaint.noteUserIntent(userText)
     val gate = com.xlm.aperiolite.core.ModelFirstGate.gate(
         isPaymentFinalStep = paymentConfirmNeeded(t, arg),
         destroysSystem = t.risk == Risk.BLOCK,
         fromExternalContent = tainted,
-        isSendOrDelete = ExternalTaint.isSendOrDelete(
-            t.nameEn, arg) &&
-            !ExternalTaint.userAskedSendOrDelete(userText))
+        isSendOrDelete = ExternalTaint.needsConfirm(
+            t.nameEn, arg, userText, tainted))
     return when (gate) {
         com.xlm.aperiolite.core.FinalGate.DESTROY_SYSTEM ->
             GateDecision.REFUSED to ""

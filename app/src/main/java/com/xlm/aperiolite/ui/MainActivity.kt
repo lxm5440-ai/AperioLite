@@ -465,12 +465,11 @@ class MainActivity : ComponentActivity() {
             if (clean.isEmpty()) return
             val encoded = synchronized(traceLock) {
                 if (traceSteps.lastOrNull()?.second == clean) return
-                if (traceSteps.size >= 60) {
-                    if ("过程太长" !in traceSteps.last().second)
-                        traceSteps += System.currentTimeMillis() to
-                            "…过程太长，后面的步骤省略（已记 60 步）"
-                    return
-                }
+                // 环形保留：首步（算总用时）+最近步骤，
+                // 当前步永远更新。旧版记满 60 步就冻结，
+                // 长任务后半程界面像卡死（真机第 60 步）
+                while (traceSteps.size >= 60 && traceSteps.size > 1)
+                    traceSteps.removeAt(1)
                 traceSteps += System.currentTimeMillis() to clean
                 traceSteps.joinToString("\n") {
                     it.first.toString() + "\t" + it.second }
@@ -4694,7 +4693,8 @@ class MainActivity : ComponentActivity() {
                 fun startChat(route: AutoToolRouter.Route? = null,
                               extraHint: String = "",
                               policyOverride: String = "",
-                              fallbackText: String = "") {
+                              fallbackText: String = "",
+                              hasToolObservation: Boolean = false) {
                     // 路由/工具汇总期间恢复过：旧任务不再发模型，
                     // 旧回复/旧汇总丢弃明说
                     if (discardStaleReply(sendEpoch, "旧回复")) {
@@ -4731,6 +4731,8 @@ class MainActivity : ComponentActivity() {
                         chatProfile = route?.chat ?: visionProfile
                             ?: fastProfile,
                         toolPolicyOverride = policyOverride,
+                        hasToolObservation = hasToolObservation ||
+                            fallbackText.isNotEmpty(),
                         contextHint = listOf(
                             nextMergeHint.also { nextMergeHint = "" },
                             if (fromVoice) HeardText.MODEL_HINT else "",
@@ -5093,7 +5095,8 @@ class MainActivity : ComponentActivity() {
                             busy = true
                             startChat(route,
                                 extraHint = observation,
-                                fallbackText = fallbackText)
+                                fallbackText = fallbackText,
+                                hasToolObservation = true)
                         } else {
                             // 纯聊天模型调不了工具：选工具
                             // 模型看观察决定下一步工具，
@@ -5170,7 +5173,9 @@ class MainActivity : ComponentActivity() {
                                                                 "\n" +
                                                                 plan.observation,
                                                         fallbackText =
-                                                            fallbackText)
+                                                            fallbackText,
+                                                        hasToolObservation =
+                                                            true)
                                                 } else {
                                                     clearStreaming()
                                                     executeLoopQueue(
@@ -5191,7 +5196,8 @@ class MainActivity : ComponentActivity() {
                                                 extraHint =
                                                     observation,
                                                 fallbackText =
-                                                    fallbackText)
+                                                    fallbackText,
+                                                hasToolObservation = true)
                                         }
                                     }
                                 }
@@ -11305,6 +11311,10 @@ class MainActivity : ComponentActivity() {
         // 工具回模型，不再用它限制模型发挥
         chatProfile: AutoToolRouter.Resolved? = null,
         internalTextOnly: Boolean = false,
+        // 本轮带真工具观察回模型：汇总复述真结果不按
+        // 假完成拦。显式传参，不靠文案嗅探（曾对不上
+        // 逼模型重调工具绕圈）
+        hasToolObservation: Boolean = false,
         toolPolicyOverride: String = "",
         // 限定词范围：通话传 VOICE，其余按 heavy 分工作/聊天
         qualifierScope: QualifierScope? = null,
@@ -11863,8 +11873,8 @@ class MainActivity : ComponentActivity() {
                         store.learnToolSupport(true)
                     // 带真工具结果汇总时模型复述「已删除 N 个」是
                     // 真的，不按假声称拦（传豁免标记给检测）
-                    val summaryMode =
-                        "工具已逐个真正执行" in contextHint
+                    val summaryMode = hasToolObservation ||
+                        TOOL_OBSERVATION_MARKER in contextHint
                     val lastUser = history.lastOrNull {
                         it.role == "user" }?.text.orEmpty()
                     val zeroVerdict = ZeroActionGuard.verdict(
@@ -12003,8 +12013,8 @@ class MainActivity : ComponentActivity() {
                 // 带工具的模型也会仿冒【直达执行·…】假报完成，
                 // 首片一律先扣一小段查过再上屏（见下面放行条件）
                 var holdInitialChunk = true
-                val summaryMode =
-                    "工具已逐个真正执行" in contextHint
+                val summaryMode = hasToolObservation ||
+                    TOOL_OBSERVATION_MARKER in contextHint
                 val lastUserText = history.lastOrNull {
                     it.role == "user" }?.text.orEmpty()
                 fun flushChunk() {

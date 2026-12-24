@@ -141,8 +141,8 @@ class StepProgressTest {
         assertEquals(3000L, StepProgress.stepDurationMs(s, 1, 5000L, true))
         assertEquals(0L, StepProgress.stepDurationMs(s, 1, 5000L, false))
         assertTrue(StepProgress.summary(s, true, "4.0秒")
-            .startsWith("● 第 2 步 · 生成回复"))
+            .startsWith("● 生成回复"))
         assertTrue(StepProgress.summary(s, false, "1.0秒")
-            .startsWith("过程共 2 步"))
+            .startsWith("过程 · 用时"))
     }
 }

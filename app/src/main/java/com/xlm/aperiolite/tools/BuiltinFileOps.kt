@@ -66,7 +66,9 @@ internal fun nameMatchesExts(name: String, exts: Set<String>): Boolean {
 }
 
 internal data class ScanResult(
-    val files: List<File>, val truncated: Boolean, val readable: Boolean)
+    val files: List<File>, val truncated: Boolean, val readable: Boolean,
+    /** 扫不全的原因（人话）；空=真扫完了。 */
+    val incomplete: String = "")
 
 /** 规范路径真在手机存储内（防符号链接指到存储外/Android 私有目录）。 */
 private fun insideStorageCanon(f: File, rootCanon: File): Boolean {
@@ -281,6 +283,130 @@ internal fun discoverFiles(
     return ScanResult(
         byPath.values.take(maxHits), truncated,
         base.readable || byPath.isNotEmpty() || shellOk)
+}
+
+
+/**
+ * 分批续扫状态：待扫目录栈跨批保留。旧版每调一次 delete_files
+ * 都从根目录重新扫、6万条/15秒截断后回「再说一次继续扫」，
+ * 模型换说法重调又从头扫，60步也扫不完（真机 2026-12-24）。
+ * 现在工具内部一批批接着扫到栈空为止，一次调用真删完，
+ * 不再把续扫甩给模型/用户反复重调。
+ */
+internal class ScanBatchState(scope: File) {
+    val stack = ArrayDeque<Pair<File, Int>>()
+    var scanned = 0
+    var unreadableDirs = 0
+    var deepSkipped = 0
+    var batches = 0
+    init { stack.addLast(scope to 0) }
+    val done: Boolean get() = stack.isEmpty()
+}
+
+/** 扫一批（条数或时长到限就停，栈留着下一批续扫，不丢进度）。 */
+internal fun scanStorageBatch(
+    rootCanon: File, exts: Set<String>, kw: String,
+    state: ScanBatchState, batchEntries: Int = 20000,
+    batchMs: Long = 8000, maxDepth: Int = 12
+): List<File> {
+    val hits = mutableListOf<File>()
+    val deadline = System.currentTimeMillis() + batchMs
+    var inBatch = 0
+    state.batches++
+    while (state.stack.isNotEmpty()) {
+        if (inBatch >= batchEntries ||
+            System.currentTimeMillis() >= deadline) break
+        if (Stop.shouldAbort()) break
+        val (dir, depth) = state.stack.removeLast()
+        val children = try { dir.listFiles() } catch (_: Exception) { null }
+        if (children == null) { state.unreadableDirs++; continue }
+        for (f in children) {
+            state.scanned++; inBatch++
+            if (f.isDirectory) {
+                if (!f.name.startsWith(".") && !isSymlink(f) &&
+                    insideStorageCanon(f, rootCanon)) {
+                    if (depth < maxDepth)
+                        state.stack.addLast(f to depth + 1)
+                    else state.deepSkipped++
+                }
+            } else if (when {
+                    // 父目录已验 canonical 在存储内，文件不再逐个
+                    // canonical（每文件一次系统调用是扫描慢的主因）；
+                    // 符号链接文件删的是链接本身，不跟目标
+                    exts.isNotEmpty() -> nameMatchesExts(f.name, exts)
+                    kw.isNotEmpty() ->
+                        kw.lowercase() in f.name.lowercase()
+                    else -> true
+                }) hits += f
+        }
+    }
+    return hits
+}
+
+/**
+ * 批量删除专用：分批续扫到真扫完（媒体索引+文件遍历+已授权
+ * shell 三路合并），一次调用拿全清单再真删。扫不全只剩
+ * 真原因（没全部文件访问看不见别人的文件/目录读不了/太深），
+ * 明说原因收尾，不再回「再说一次继续扫」诱发模型循环重调。
+ */
+internal fun discoverFilesComplete(
+    ctx: Context?, scope: File, exts: Set<String>, kw: String
+): ScanResult {
+    val root = storageRoot()
+        ?: return ScanResult(emptyList(), true, false, "读不了手机存储")
+    val rootCanon = runCatching { root.canonicalFile }.getOrNull()
+        ?: return ScanResult(emptyList(), true, false, "读不了手机存储")
+    val scopeCanon = runCatching { scope.canonicalFile }.getOrNull()
+        ?: return ScanResult(emptyList(), true, false, "读不了目标目录")
+    if (!insideStorageCanon(scope, rootCanon))
+        return ScanResult(emptyList(), true, false, "目标不在手机存储内")
+    val byPath = LinkedHashMap<String, File>()
+    // ① 媒体索引全量（安装包分类走的就是它，深层/隐藏也在）
+    if (ctx != null) mediaStoreDiscover(
+        ctx, scopeCanon, rootCanon, exts, kw, 50000)
+        .forEach { byPath.putIfAbsent(it.absolutePath, it) }
+    // ② 文件遍历分批续扫到栈空（每批让出检查停止，不截断丢弃）
+    val state = ScanBatchState(scope)
+    val scopeReadable = scope.canRead()
+    while (!state.done && !Stop.shouldAbort()) {
+        scanStorageBatch(rootCanon, exts, kw, state)
+            .forEach { byPath.putIfAbsent(it.absolutePath, it) }
+        if (byPath.size > 50000) break
+    }
+    // ③ 已授权 shell 只读 find 全量兜底
+    var shellOk = false
+    if (ctx != null && !Stop.shouldAbort()) {
+        if (ChannelPolicy.bestShellChannel() == null)
+            ChannelPolicy.tryRestoreRoot(ctx)
+        if (ChannelPolicy.bestShellChannel() != null) {
+            val got = ChannelPolicy.runShellBytes(
+                shellFindCommand(scopeCanon.absolutePath, exts, kw, 50000),
+                timeoutSec = 60, retryOnEmpty = true)
+            if (got != null) {
+                shellOk = true
+                String(got.second, Charsets.UTF_8).lines()
+                    .filter { it.isNotBlank() }.take(50000)
+                    .forEach { line ->
+                        discoveredFile(line, scopeCanon, rootCanon,
+                            exts, kw)?.let {
+                            byPath.putIfAbsent(it.absolutePath, it) } }
+            }
+        }
+    }
+    val allFiles = Build.VERSION.SDK_INT < 30 ||
+        Environment.isExternalStorageManager()
+    val reasons = mutableListOf<String>()
+    if (Stop.shouldAbort()) reasons += "已停止"
+    if (!shellOk && !allFiles)
+        reasons += "没开「全部文件访问」，别人下载的文件可能看不见"
+    if (state.unreadableDirs > 0)
+        reasons += state.unreadableDirs.toString() + " 个目录读不了"
+    if (state.deepSkipped > 0)
+        reasons += "超过12层深的目录没进"
+    if (byPath.size > 50000) reasons += "文件超过5万个"
+    return ScanResult(byPath.values.toList(), reasons.isNotEmpty(),
+        scopeReadable || byPath.isNotEmpty() || shellOk,
+        reasons.joinToString("；"))
 }
 
 internal fun fmtFileSize(bytes: Long): String {
@@ -560,8 +686,14 @@ internal fun runDeleteFiles(ctx: Context, t: String): ToolResult {
     // 没开全部文件访问时 root.canRead() 也可能为真却看不见别人
     // 下载的 apk——不靠它判生死，discoverFiles 三路合并找，
     // 找不全会明说没扫完，不假报「没有」
-    val scope = if ("下载" in t) (downloadDir() ?: root) else root
-    val scopeLabel = if ("下载" in t) "下载目录" else "手机存储"
+    // 「删除手机存储全部apk（包括下载目录…所有文件夹）」里
+    // 提到下载只是举例，不能把范围缩到下载目录（真机漏删主因之一）
+    val wholeStorage = listOf("手机存储", "全部文件夹", "所有文件夹",
+        "整个手机", "全手机", "所有目录", "全部目录", "存储里全部",
+        "存储全部").any { it in t }
+    val downloadOnly = !wholeStorage && "下载" in t
+    val scope = if (downloadOnly) (downloadDir() ?: root) else root
+    val scopeLabel = if (downloadOnly) "下载目录" else "手机存储"
 
     // 0a) 旧安装包只留最新版：「删除下载目录旧安装包只留
     // 最新版」按应用分组留最高版本一件，旧的逐个真删核实；
@@ -571,8 +703,7 @@ internal fun runDeleteFiles(ctx: Context, t: String): ToolResult {
         val exts = if ("安装包" in t) setOf("apk", "zip")
             else extsForText(t).intersect(setOf("apk", "zip"))
                 .ifEmpty { setOf("apk") }
-        val r = discoverFiles(ctx, scope, exts, "",
-            maxHits = 2000, timeoutMs = 15000)
+        val r = discoverFilesComplete(ctx, scope, exts, "")
         if (!r.readable) return ToolResult(false,
             "读不了" + scopeLabel + "：去设置→权限开「文件访问」" +
                 "再试，未删除")
@@ -580,24 +711,26 @@ internal fun runDeleteFiles(ctx: Context, t: String): ToolResult {
         val delIdx = oldPackageDeleteIndexes(
             files.map { it.name }, files.map { it.lastModified() })
         val hits = delIdx.map { files[it] }
-        if (hits.isEmpty()) return ToolResult(!r.truncated,
-            if (r.truncated) scopeLabel + "文件太多没扫完，" +
-                "不能确定有没有旧安装包，未删除。再说一次继续扫"
-            else scopeLabel + "里没有可删的旧安装包" +
-                "（每个应用只剩最新版或单件），没删任何文件")
+        if (hits.isEmpty()) return ToolResult(true,
+            scopeLabel + "里没有可删的旧安装包" +
+                "（每个应用只剩最新版或单件），没删任何文件。" +
+                "本轮已自动分批扫完，不要重复调用" +
+                if (r.incomplete.isNotEmpty())
+                    "；扫不全的原因：" + r.incomplete else "")
         val outcome = deleteFilesVerified(ctx, hits)
         val failed = outcome.failed.map { it.name }
         return ToolResult(
-            failed.isEmpty() && !r.truncated && !outcome.stopped,
+            failed.isEmpty() && !outcome.stopped,
             (when {
                 outcome.stopped -> "已停止，只删了 " + outcome.done +
                     "/" + hits.size + " 个旧安装包，其余未删"
                 failed.isNotEmpty() -> "只删了 " + outcome.done +
                     "/" + hits.size + " 个旧安装包，腾出 " +
                     fmtFileSize(outcome.freed)
-                r.truncated -> "删了已扫到的 " + outcome.done +
+                r.truncated -> "已分批扫完并删了 " + outcome.done +
                     " 个旧安装包，腾出 " + fmtFileSize(outcome.freed) +
-                    "，但没扫完，可能还有漏的，再说一次继续删"
+                    "；扫不全的原因：" + r.incomplete +
+                    "，本轮到此为止，不要重复调用"
                 else -> "已删除" + scopeLabel + "里 " + outcome.done +
                     " 个旧安装包（每个应用的最新版都留着），腾出 " +
                     fmtFileSize(outcome.freed)
@@ -616,18 +749,19 @@ internal fun runDeleteFiles(ctx: Context, t: String): ToolResult {
         val prefix = cachedRegexBuiltinFileOps4
             .find(t)?.groupValues?.get(1)
         var scanTruncated = false
-        val candidates = if ("下载" in t) {
+        var scanIncomplete = ""
+        val candidates = if (downloadOnly) {
             // 下载目录只删这一层，不钻子文件夹；读不了不当空目录
             val listed = scope.listFiles() ?: return ToolResult(false,
                 "读不了下载目录：去设置→权限开「文件访问」再试，未删除，" +
                     "不能确定有没有副本")
             listed.filter { it.isFile }
         } else {
-            val r = discoverFiles(ctx, scope, emptySet(), "",
-                maxHits = 2000, timeoutMs = 15000)
+            val r = discoverFilesComplete(ctx, scope, emptySet(), "")
             if (!r.readable) return ToolResult(false,
                 "读不了" + scopeLabel + "：去设置→权限开「文件访问」再试，未删除")
             scanTruncated = r.truncated
+            scanIncomplete = r.incomplete
             r.files
         }
         val hits = candidates.filter { f ->
@@ -635,11 +769,13 @@ internal fun runDeleteFiles(ctx: Context, t: String): ToolResult {
                 (prefix == null ||
                     f.name.startsWith(prefix, ignoreCase = true))
         }
-        if (hits.isEmpty()) return if (scanTruncated) ToolResult(false,
-            scopeLabel + "文件太多没扫完，不能确定有没有" +
+        if (hits.isEmpty()) return ToolResult(true,
+            if (scanTruncated) scopeLabel +
+                "能扫到的范围里没有" +
                 (if (prefix != null) "「" + prefix + "」开头的" else "") +
-                "带序号副本，未删除。再说一次继续扫")
-        else ToolResult(true,
+                "带序号副本，未删除。本轮已自动分批扫完，" +
+                "不要重复调用；扫不全的原因：" + scanIncomplete
+            else
             scopeLabel + "里没有" +
                 (if (prefix != null) "「" + prefix + "」开头的" else "") +
                 "带序号副本（应用私有目录没扫），未删除任何文件")
@@ -647,23 +783,25 @@ internal fun runDeleteFiles(ctx: Context, t: String): ToolResult {
         val done = outcome.done; val freed = outcome.freed
         val stopped = outcome.stopped
         val failed = outcome.failed.map { it.name }
-        return ToolResult(failed.isEmpty() && !scanTruncated && !stopped,
+        return ToolResult(failed.isEmpty() && !stopped,
             (when {
                 stopped -> "已停止，只删了 " + done + "/" + hits.size +
                     " 个带序号副本，腾出 " + fmtFileSize(freed) +
                     "，其余未删"
                 failed.isNotEmpty() -> "只删了 " + done + "/" + hits.size +
                     " 个带序号副本，腾出 " + fmtFileSize(freed)
-                scanTruncated -> "删了已扫到的 " + done +
+                scanTruncated -> "已分批扫完并删了 " + done +
                     " 个带序号副本，腾出 " + fmtFileSize(freed) +
-                    "，但没扫完，可能还有漏的，再说一次继续删"
+                    "；扫不全的原因：" + scanIncomplete +
+                    "，本轮到此为止，不要重复调用"
                 else -> "已删除" + scopeLabel + "里 " + done +
                     " 个带序号副本，腾出 " + fmtFileSize(freed)
             }) +
                 if (failed.isNotEmpty()) "；" + failed.size +
                     " 个失败（可能没权限）：" +
                     failed.take(5).joinToString("、") +
-                    (if (scanTruncated) "；另外没扫完，可能还有漏的" else "")
+                    (if (scanTruncated)
+                        "；扫不全的原因：" + scanIncomplete else "")
                 else "")
     }
 
@@ -780,21 +918,20 @@ internal fun runDeleteFiles(ctx: Context, t: String): ToolResult {
 
     // 3) 按类型批量：「删除下载目录里全部apk安装包」走这里
     if (exts.isNotEmpty()) {
-        val r = discoverFiles(ctx, scope, exts, "", maxHits = 2000,
-            timeoutMs = 15000)
+        val r = discoverFilesComplete(ctx, scope, exts, "")
         if (!r.readable) return ToolResult(false,
             "读不了" + scopeLabel + "：去设置→权限开「文件访问」再试，未删除")
-        if (r.files.isEmpty()) return if (r.truncated) ToolResult(false,
-            scopeLabel + "文件太多没扫完，不能确定有没有 " +
-                exts.joinToString("/") + " 文件，未删除。再说一次继续扫")
-        else ToolResult(true,
-            scopeLabel + "里没有 " + exts.joinToString("/") +
-                " 文件（应用私有目录没扫），没什么可删的")
+        if (r.files.isEmpty()) return ToolResult(true,
+            scopeLabel + "能扫到的范围里没有 " +
+                exts.joinToString("/") + " 文件，没什么可删的。" +
+                "本轮已自动分批扫完，不要重复调用" +
+                if (r.incomplete.isNotEmpty())
+                    "；扫不全的原因：" + r.incomplete else "")
         val outcome = deleteFilesVerified(ctx, r.files)
         val done = outcome.done; val freed = outcome.freed
         val stopped = outcome.stopped
         val failed = outcome.failed.map { it.name }
-        return ToolResult(failed.isEmpty() && !r.truncated && !stopped,
+        return ToolResult(failed.isEmpty() && !stopped,
             (when {
                 stopped -> "已停止，只删了 " + done + "/" +
                     r.files.size + " 个 " + exts.joinToString("/") +
@@ -802,10 +939,10 @@ internal fun runDeleteFiles(ctx: Context, t: String): ToolResult {
                 failed.isNotEmpty() -> "只删了 " + done + "/" +
                     r.files.size + " 个 " + exts.joinToString("/") +
                     " 文件，腾出 " + fmtFileSize(freed)
-                r.truncated -> "删了已扫到的 " + done + " 个 " +
+                r.truncated -> "已分批扫完并删了 " + done + " 个 " +
                     exts.joinToString("/") + " 文件，腾出 " +
-                    fmtFileSize(freed) +
-                    "，但文件太多没扫完，可能还有漏的，再说一次继续删"
+                    fmtFileSize(freed) + "；扫不全的原因：" +
+                    r.incomplete + "，本轮到此为止，不要重复调用"
                 else -> "已删除" + scopeLabel + "里 " + done + " 个 " +
                     exts.joinToString("/") + " 文件，腾出 " +
                     fmtFileSize(freed)
@@ -813,7 +950,8 @@ internal fun runDeleteFiles(ctx: Context, t: String): ToolResult {
                 if (failed.isNotEmpty()) "；" + failed.size +
                     " 个失败（可能没权限）：" +
                     failed.take(5).joinToString("、") +
-                    (if (r.truncated) "；另外没扫完，可能还有漏的" else "")
+                    (if (r.truncated)
+                        "；扫不全的原因：" + r.incomplete else "")
                 else "")
     }
 

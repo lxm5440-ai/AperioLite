@@ -194,16 +194,20 @@ object StepProgress {
             "这步有点久：继续等，或点停止换个办法"
         else ""
 
-    /** 摘要行：运行时报第几步+阶段，完成报共几步。 */
+    /**
+     * 摘要行：只报阶段+用时，不报步数。步数是内部
+     * trace 条数（每轮模型/工具记好几条），显示「第
+     * 60 步」只会吓人且与真办了几件事无关；全过程
+     * 点开仍可看。
+     */
     fun summary(steps: List<Pair<Long, String>>, live: Boolean,
         elapsedText: String): String {
         if (steps.isEmpty()) return ""
         val stage = stageOf(steps.last().second)
         return if (live)
-            "● 第 " + steps.size + " 步 · " + stage +
-                " · 已用时 " + elapsedText
+            "● " + stage + " · 已用时 " + elapsedText
         else
-            "过程共 " + steps.size + " 步" +
+            "过程" +
                 if (elapsedText.isNotEmpty() && elapsedText != "0秒")
                     " · 用时 " + elapsedText else ""
     }
