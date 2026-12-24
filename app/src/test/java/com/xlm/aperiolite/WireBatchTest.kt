@@ -22,10 +22,13 @@ import com.xlm.aperiolite.tools.parseModelCall
 import com.xlm.aperiolite.tools.receiptGate
 import com.xlm.aperiolite.tools.toolQueueItemsFromCalls
 import com.xlm.aperiolite.tools.toolsJson
+import com.xlm.aperiolite.tools.ExternalTaint
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
+import org.junit.After
+import org.junit.Before
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
@@ -39,6 +42,11 @@ import org.robolectric.annotation.Config
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [35])
 class WireBatchTest {
+
+    // ExternalTaint 是进程单例（意图/批准/污染标记）：
+    // 每例前后清掉，不让别的测试的真实时间意图污染本类
+    @Before fun clearTaintBefore() { ExternalTaint.clear() }
+    @After fun clearTaintAfter() { ExternalTaint.clear() }
 
     private class FakeTool(
         override val name: String,

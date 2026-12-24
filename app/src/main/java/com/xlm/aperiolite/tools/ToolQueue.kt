@@ -800,6 +800,19 @@ internal fun normalizeLoopArgs(tool: String, args: String): String {
                 .none { it in canon }) return canon
     } else if (tool != "delete_files") return args
     val t = args.lowercase()
+    // 具体文件名（报告.pdf/Foo.apk）不是批量形状：文件名干
+    // 不是全部/所有/旧包这类量词就保持规范化原文，删不同
+    // 文件签名不同，不被无进展刹车误拦
+    val specificFile = Regex(
+        "([^\\s/\\\\，。；、,.!?！？:：;\"']+)\\.(apk|zip|pdf)")
+        .findAll(t).any { m ->
+            val stem = m.groupValues[1]
+                .substringAfterLast('(').substringAfterLast('（')
+            stem.isNotEmpty() && stem !in listOf(
+                "全部", "所有", "旧包", "文件", "安装包",
+                "旧", "的", "里", "中") &&
+                !stem.endsWith("全部") && !stem.endsWith("所有") }
+    if (specificFile) return canonicalLoopArgs(args)
     val tokens = listOf(
         "apk", "zip", "pdf", "安装包", "旧包", "只留最新", "副本",
         "全部", "所有", "下载", "手机存储", "documents", "dcim",

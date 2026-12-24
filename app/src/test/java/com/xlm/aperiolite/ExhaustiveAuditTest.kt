@@ -21,6 +21,8 @@ import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
+import org.junit.After
+import org.junit.Before
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
@@ -38,6 +40,11 @@ import java.util.zip.ZipOutputStream
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [35])
 class ExhaustiveAuditTest {
+
+    // ExternalTaint 是进程单例（意图/批准/污染标记）：
+    // 每例前后清掉，不让别的测试的真实时间意图污染本类
+    @Before fun clearTaintBefore() { ExternalTaint.clear() }
+    @After fun clearTaintAfter() { ExternalTaint.clear() }
 
     private val ctx: Context get() = RuntimeEnvironment.getApplication()
 

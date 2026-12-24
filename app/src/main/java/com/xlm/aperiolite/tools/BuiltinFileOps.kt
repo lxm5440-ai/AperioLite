@@ -102,7 +102,8 @@ internal fun scanStorage(
             truncated = true; break
         }
         val (dir, depth) = stack.removeLast()
-        val children = try { dir.listFiles() } catch (_: Exception) { null }
+        val children = try { dir.listFiles() } catch (e: Exception) {
+            AppLog.swallowed("BuiltinFileOps", e); null }
         if (children == null) {
             // 某个目录读不了就是没扫全，不能当空目录报「没有」
             truncated = true
@@ -318,7 +319,8 @@ internal fun scanStorageBatch(
             System.currentTimeMillis() >= deadline) break
         if (Stop.shouldAbort()) break
         val (dir, depth) = state.stack.removeLast()
-        val children = try { dir.listFiles() } catch (_: Exception) { null }
+        val children = try { dir.listFiles() } catch (e: Exception) {
+            AppLog.swallowed("BuiltinFileOps", e); null }
         if (children == null) { state.unreadableDirs++; continue }
         for (f in children) {
             state.scanned++; inBatch++

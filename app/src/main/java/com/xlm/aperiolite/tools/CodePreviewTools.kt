@@ -198,6 +198,19 @@ private val cachedRegexCodePreviewTools57 by lazy {
     Regex("([（(])(?:已收到状态确认|已回读核对)" +
         "[，,；;]\\s*") }
 
+// v187 新形状：摘要不显示步数、工具观察结构化行，
+// 模型复读上屏时同样剥掉（状态行只认带 status= 的）
+private val cachedRegexCodePreviewTools58 by lazy {
+    Regex("^过程\\s*[·|]\\s*用时\\s*[:：]?\\s*" + DUR_PATTERN + ".*$") }
+private val cachedRegexCodePreviewTools59 by lazy {
+    Regex("^[●✓✕✗■]\\s*[^·|]{1,24}[·|]\\s*已用时\\s*" +
+        DUR_PATTERN + ".*$") }
+private val cachedRegexCodePreviewTools60 by lazy {
+    Regex("^\\[工具观察[^\\]]*\\].*") }
+private val cachedRegexCodePreviewTools61 by lazy {
+    Regex("^\\[状态\\].*\\bstatus=(?:done|partial|failed|" +
+        "refused|cancelled)\\b.*") }
+
 /**
  * 代码预览（2026-12-23 真机翻车：用户说「虚拟屏跑个烟花
  * 代码」，模型乱调写文件空参+当前屏幕，内部过程整屏上屏）。
@@ -540,7 +553,11 @@ draw();
         cachedRegexCodePreviewTools45,
         cachedRegexCodePreviewTools46,
         cachedRegexCodePreviewTools52,
-        cachedRegexCodePreviewTools53)
+        cachedRegexCodePreviewTools53,
+        cachedRegexCodePreviewTools58,
+        cachedRegexCodePreviewTools59,
+        cachedRegexCodePreviewTools60,
+        cachedRegexCodePreviewTools61)
 
     /** 匹配前剥装饰（列表符/引用/时钟头/加粗），只用于
      *  判断是不是过程行；保留的行仍输出原文。 */
