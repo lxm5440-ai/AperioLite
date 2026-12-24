@@ -86,7 +86,7 @@ object OfflineWake {
     fun thresholdFor(sensitivity: Int): Float = when (sensitivity) {
         0 -> 0.36f
         2 -> 0.16f
-        else -> 0.25f
+        else -> 0.21f
     }
 
     /** 单个「小欧」的阈值：短词+重叠前缀，恒比长形难触发
