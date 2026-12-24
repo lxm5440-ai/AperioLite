@@ -1102,6 +1102,9 @@ private fun stripFileNamePrefixes(raw: String): FileNameCandidates? {
         cur = rest
     }
     if (!validFileNameForm(cur)) return null
+    // 动词粘连剥完才露出「全部.apk」也要拦（删除全部.apk文件）
+    if (Regex("^(全部|所有)\\.[A-Za-z0-9]+$").matches(cur))
+        return null
     return FileNameCandidates(cur,
         chain.dropLast(1).filter { validFileNameForm(it) }
             .distinct())
@@ -1274,7 +1277,7 @@ internal fun runDeleteFiles(ctx: Context, t: String): ToolResult {
                 deleteOutcomeNote(outcome) + scanNote(r))
     }
     if (isLatestOnlyNonPackage(t)) return ToolResult(false,
-        "「只留最新版」目前只认安装包，这句没说清删哪类文件，" +
+        "「只留最新版」目前只认安装包，还差要删哪类文件，" +
             "未删除。删具体文件说文件名，删一类说类型和范围")
 
     // 0) 带序号的重复下载副本：「AP2.apk (12)」「报告 (1).pdf」。

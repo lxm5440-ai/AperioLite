@@ -1,5 +1,6 @@
 package com.xlm.aperiolite
 
+import com.xlm.aperiolite.core.Stop
 import com.xlm.aperiolite.tools.DeleteOutcome
 import com.xlm.aperiolite.tools.ScanBatchState
 import com.xlm.aperiolite.tools.canonicalKey
@@ -18,10 +19,12 @@ import com.xlm.aperiolite.tools.shellRecheckCommand
 import com.xlm.aperiolite.tools.shellRecheckVerdict
 import java.io.File
 import java.nio.file.Files
+import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
+import org.junit.Before
 import org.junit.Test
 
 /**
@@ -32,6 +35,10 @@ import org.junit.Test
  * 路径/非安装包、多目录范围与排除下载。
  */
 class DeleteTrueDelete20261224Test {
+
+    // 扫描查 Stop.shouldAbort：残留停止标记会让续扫直接停
+    @Before fun resetStopBefore() { Stop.reset() }
+    @After fun resetStopAfter() { Stop.reset() }
 
     @Test
     fun shellRecheckFailureNeverCountsDone() {

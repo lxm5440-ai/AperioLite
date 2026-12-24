@@ -1,5 +1,6 @@
 package com.xlm.aperiolite
 
+import com.xlm.aperiolite.core.Stop
 import com.xlm.aperiolite.tools.ScanBatchState
 import com.xlm.aperiolite.tools.ToolAntiLoop
 import com.xlm.aperiolite.tools.isToolLoopNoProgress
@@ -8,9 +9,11 @@ import com.xlm.aperiolite.tools.toolLoopObservation
 import com.xlm.aperiolite.tools.toolLoopSignature
 import java.io.File
 import java.nio.file.Files
+import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
+import org.junit.Before
 import org.junit.Test
 
 /**
@@ -19,6 +22,10 @@ import org.junit.Test
  * 工具内部必须分批续扫到真扫完；换说法签名必须相同。
  */
 class DeleteBatchScan20261224Test {
+
+    // 扫描查 Stop.shouldAbort：残留停止标记会让续扫直接停
+    @Before fun resetStopBefore() { Stop.reset() }
+    @After fun resetStopAfter() { Stop.reset() }
 
     @Test
     fun batchedScanResumesUntilDoneAndFindsAll() {

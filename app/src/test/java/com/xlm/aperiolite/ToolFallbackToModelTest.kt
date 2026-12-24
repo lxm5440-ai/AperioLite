@@ -19,7 +19,9 @@ import com.xlm.aperiolite.tools.toolQueueItemsFromCalls
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
+import org.junit.After
 import org.junit.Assert.assertTrue
+import org.junit.Before
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
@@ -34,6 +36,10 @@ import org.robolectric.annotation.Config
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [35])
 class ToolFallbackToModelTest {
+
+    // ExternalTaint/Stop 是进程单例：意图/批准/取消/熔断残留会串类
+    @Before fun clearSingletonsBefore() { ExternalTaint.clear(); Stop.reset() }
+    @After fun clearSingletonsAfter() { ExternalTaint.clear(); Stop.reset() }
 
     private class FakeTool(
         override val name: String,

@@ -4,6 +4,8 @@ import android.content.Context
 import com.xlm.aperiolite.core.ArgKind
 import com.xlm.aperiolite.core.ArgNormalize
 import com.xlm.aperiolite.core.ArgSpec
+import com.xlm.aperiolite.core.Stop
+import com.xlm.aperiolite.tools.ExternalTaint
 import com.xlm.aperiolite.tools.Risk
 import com.xlm.aperiolite.tools.Tool
 import com.xlm.aperiolite.tools.ToolArgs
@@ -27,7 +29,9 @@ import com.xlm.aperiolite.tools.toolQueueItemsFromCalls
 import org.json.JSONObject
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.After
 import org.junit.Assert.assertTrue
+import org.junit.Before
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
@@ -41,6 +45,10 @@ import org.robolectric.annotation.Config
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [35])
 class ModelLoopExecutionTest {
+
+    @Before fun clearSingletonsBefore() { ExternalTaint.clear(); Stop.reset() }
+    @After fun clearSingletonsAfter() { ExternalTaint.clear(); Stop.reset() }
+
 
     private class FakeTool(
         override val name: String,
