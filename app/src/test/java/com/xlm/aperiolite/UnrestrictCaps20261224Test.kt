@@ -100,7 +100,8 @@ class UnrestrictCaps20261224Test {
         // 不是汇总直接终局；终局仍追加变体
         assertTrue(regen.contains("onOutcome = { outcome ->"))
         assertTrue(regen.contains("planToolLoopNext("))
-        assertTrue(regen.contains("regenChat(obs, fb)"))
+        assertTrue(regen.contains("regenLoopReturn(plan.summary"))
+        assertTrue(regen.contains("regenChat(extraHint,"))
         assertTrue(regen.contains("withVariantAppended"))
         // 死守卫函数与调用点全删（注释提及不算调用）
         val router = src("core/DirectRouter.kt")
