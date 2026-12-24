@@ -85,7 +85,7 @@ object OfflineWake {
      *  真机调参就改这里一处（关键词文件同步）。 */
     fun thresholdFor(sensitivity: Int): Float = when (sensitivity) {
         0 -> 0.36f
-        2 -> 0.16f
+        2 -> 0.13f
         else -> 0.21f
     }
 

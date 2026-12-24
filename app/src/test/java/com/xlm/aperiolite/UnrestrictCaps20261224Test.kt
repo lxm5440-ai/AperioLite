@@ -100,7 +100,11 @@ class UnrestrictCaps20261224Test {
         // 不是汇总直接终局；终局仍追加变体
         assertTrue(regen.contains("onOutcome = { outcome ->"))
         assertTrue(regen.contains("planToolLoopNext("))
-        assertTrue(regen.contains("regenChat(obs, fb)"))
+        // 重新生成经统一的 regenLoopReturn 路由：支持纯聊天模型
+        // 自动选工具模型，也保留聊天模型原生工具调用路径。
+        assertTrue(regen.contains("regenLoopReturn = {"))
+        assertTrue(regen.contains("regenLoopReturn(plan.summary"))
+        assertTrue(regen.contains("else regenChat(extraHint"))
         assertTrue(regen.contains("withVariantAppended"))
         // 死守卫函数与调用点全删（注释提及不算调用）
         val router = src("core/DirectRouter.kt")

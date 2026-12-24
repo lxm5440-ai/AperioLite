@@ -2034,7 +2034,7 @@ fun toolLoopObservation(results: List<ToolQueueResult>,
         } else {
             append("\n请基于这些真结果决定下一步：")
             append(ReadOnlySuccessClosure.CLOSURE_HINT)
-            append("还需要工具才继续调用（失败的换")
+            append("还需要工具就继续调用（失败的换")
             append("方法/改参数再试，不要因为失败一次就停）；")
             append("办完了就直接回答")
             append("用户。标了失败的如实说没办成，不要声称")
