@@ -48,6 +48,7 @@ import android.widget.ScrollView
 import com.xlm.aperiolite.core.PermissionGuard
 import android.view.MotionEvent
 import android.view.inputmethod.EditorInfo
+import com.xlm.aperiolite.voice.FollowUpSilenceLogic
 import com.xlm.aperiolite.voice.WakeService
 
 // 从 FloatingDot.kt 拆出（2026-12-23 本地攒批，TechPoint12Test
@@ -364,12 +365,17 @@ internal fun buildWakeChatRequest(baseUrl: String, model: String,
         imageDataUri: String,
         toolsJson: org.json.JSONArray? = null):
     WakeChatRequestParts {
+    val nativeGemini = GeminiNative.isNative(baseUrl, apiKey, model)
+    val nativeAnthropic = !nativeGemini &&
+        AnthropicNative.isNative(baseUrl, apiKey, model)
     val arr = JSONArray()
     arr.put(JSONObject().put("role", "system").put("content", system))
+    // 带屏图挂最后一句用户话（账本 tool 历史在本句之后，
+    // 不能按 lastIndex 判，图会挂丢）
+    val lastUserIdx = history.indexOfLast { it.role == "user" }
     history.forEachIndexed { idx, m ->
-        // 带屏问答：最后一句用户话带当前屏截图
         if (imageDataUri.isNotBlank() &&
-            idx == history.lastIndex && m.role == "user") {
+            idx == lastUserIdx && m.role == "user") {
             val parts = JSONArray()
             parts.put(JSONObject().put("type", "text")
                 .put("text", m.text))
@@ -378,6 +384,13 @@ internal fun buildWakeChatRequest(baseUrl: String, model: String,
                     .put("url", imageDataUri)))
             arr.put(JSONObject().put("role", m.role)
                 .put("content", parts))
+        } else if (m.role == "tool" &&
+            !nativeGemini && !nativeAnthropic) {
+            // OpenAI 兼容层 role=tool 没 tool_call_id 会
+            // 400：降级 user 侧工具结果文字；原生两家
+            // convertBody 认 role=tool 并自动降级孤儿
+            arr.put(JSONObject().put("role", "user")
+                .put("content", "[工具结果] " + m.text))
         } else {
             arr.put(JSONObject().put("role", m.role)
                 .put("content", m.text))
@@ -392,9 +405,6 @@ internal fun buildWakeChatRequest(baseUrl: String, model: String,
         body.put("tools", toolsJson)
         body.put("tool_choice", "auto")
     }
-    val nativeGemini = GeminiNative.isNative(baseUrl, apiKey, model)
-    val nativeAnthropic = !nativeGemini &&
-        AnthropicNative.isNative(baseUrl, apiKey, model)
     val req = if (nativeGemini) {
         GeminiNative.request(baseUrl, apiKey, body)
     } else if (nativeAnthropic) {
@@ -1091,10 +1101,10 @@ internal fun FloatingDotService.buildWakeSheet(): LinearLayout {
         addTextChangedListener(object : TextWatcher {
             override fun beforeTextChanged(s: CharSequence?, a: Int, b: Int, c: Int) {}
             override fun onTextChanged(s: CharSequence?, a: Int, b: Int, c: Int) {
-                // 打字期间取消自动收窗计时；待命暂停只有
-                // 15 秒，逐字续期，打多久麦克风都让给键盘
+                // 打字期间取消收窗计时；逐字续期持有令牌
+                // （不靠 15 秒租约），打多久待命都让开
                 handler.removeCallbacks(idleRunnable)
-                if (hasFocus()) WakeService.pauseStandby()
+                if (hasFocus()) holdMicForTyping()
                 refreshWakeCapsuleBtn()
             }
             override fun afterTextChanged(s: Editable?) {}
@@ -1117,11 +1127,15 @@ internal fun FloatingDotService.buildWakeSheet(): LinearLayout {
                 releaseBarge()
                 if (listening) stopListening()
                 wakeInput?.hint = "输入文字…"
-                // 打字期间暂停唤醒待命释放麦克风，
-                // 以前恢复待命导致打字时麦克风一直占用；
-                // 发送/关窗/暂停时各路会恢复待命
-                WakeService.pauseStandby()
+                // 打字持有待命让开（令牌）：聚焦不打字也
+                // 不让租约到期后待命回来录音占麦
+                holdMicForTyping()
                 refreshWakeCapsuleBtn()
+            } else {
+                // 失焦且会话闲着放持有，待命回来能再喊；
+                // 排闲置收窗，空白聚焦不无限挂窗
+                releaseMicForTyping()
+                scheduleIdle()
             }
         }
     }
@@ -1161,4 +1175,40 @@ internal fun FloatingDotService.buildWakeSheet(): LinearLayout {
         LinearLayout.LayoutParams.MATCH_PARENT,
         LinearLayout.LayoutParams.WRAP_CONTENT).apply { topMargin = dp(8) })
     return box
+}
+
+/** 回复结束 5 秒没下一条自动结束会话（用户定死，
+ *  判定见 FollowUpSilenceLogic）：按最后真说话活动算，
+ *  刚开口等临时文字不误结束；临时文字卡住满 5 秒也
+ *  结束释放，不无限占麦。静默重试轮共用这一条计时，
+ *  开麦时刻认第一轮续听的 listenStartedAt 不被重试
+ *  刷新拖长——重试 startListening 会刷新它，这里在
+ *  排计时时先快照。 */
+internal fun FloatingDotService.scheduleFollowUpSilenceCheck(gen: Int) {
+    // 链时刻快照：重试轮重排检查时链起点不变（第一轮
+    // 续听定死），活动/临时文字读链字段的最新真说话
+    // 时刻——重试开麦刷新 listenStartedAt/活动时刻
+    // 不许把 5 秒拖长。gen 必须是 startListening 之后
+    // 的 wakeGen，旧代次到点直接返回是旧死代码根因
+    val listenStart = followUpChainStartAt
+    if (listenStart <= 0L) return
+    fun check(delayMs: Long) {
+        handler.postDelayed({
+            if (destroyed || gen != wakeGen ||
+                !wakeContinuous || !wakeVoiceSession ||
+                sending || pendingWakeTool != null)
+                return@postDelayed
+            when (val d = FollowUpSilenceLogic.decide(
+                System.currentTimeMillis(), listenStart,
+                followUpChainPartialAt,
+                followUpChainActivityAt)) {
+                is FollowUpSilenceLogic.Decision.End ->
+                    endWakeContinuous(
+                        "5秒没说话，会话结束。再喊「小欧小欧」接着聊。")
+                is FollowUpSilenceLogic.Decision.Recheck ->
+                    check(d.delayMs)
+            }
+        }, delayMs)
+    }
+    check(FollowUpSilenceLogic.SILENCE_MS)
 }

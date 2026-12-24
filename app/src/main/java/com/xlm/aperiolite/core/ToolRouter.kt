@@ -12,7 +12,11 @@ import com.xlm.aperiolite.data.Store
 import com.xlm.aperiolite.data.FakeToolCallGuard
 import com.xlm.aperiolite.data.chatCompletionsUrl
 import com.xlm.aperiolite.tools.Tool
+import com.xlm.aperiolite.tools.ToolLoopEntry
+import com.xlm.aperiolite.tools.planToolQueueFallback
 import com.xlm.aperiolite.tools.toolCallParts
+import com.xlm.aperiolite.tools.toolLoopLedgerHistory
+import com.xlm.aperiolite.tools.toolQueueItemsFromCalls
 import com.xlm.aperiolite.tools.toolsJson
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.Request
@@ -197,11 +201,42 @@ object AutoToolRouter {
     fun shouldSkipRouter(text: String): Boolean = false
 
     /**
+     * 补回被调用方 dropLast 误删的账本尾巴：底部窗
+     * 自动路由 history 末尾是账本最新一轮、不是用户
+     * 句，history.dropLast(1) 删的正是最新账本，选
+     * 工具模型看不到刚办完什么。按入口账本对账：
+     * history 里的 tool 条目是本入口账本前缀时，把
+     * 缺的尾巴补回；对不上不猜、不串别的入口账。
+     */
+    internal fun mergeLedgerHistory(
+        history: List<Msg>,
+        ledger: List<Pair<String, String>>
+    ): List<Msg> {
+        if (ledger.isEmpty()) return history
+        val present = history.filter { it.role == "tool" }
+            .map { it.text }
+        val ledgerTexts = ledger.map { it.second }
+        if (present.size > ledgerTexts.size ||
+            ledgerTexts.take(present.size) != present)
+            return history
+        val missing = ledger.drop(present.size)
+        if (missing.isEmpty()) return history
+        return history + missing.map { Msg(it.first, it.second) }
+    }
+
+    /**
      * 问选工具模型这句要不要用工具（同步调用，放后台线程）。
      * 失败返回 Failed，调用方降级为直接聊天，不堵、不假装。
+     * 选出的工具全部回退（编造/误调、没一件能真执行）
+     * 不是终局：带观察再问一次选工具模型换工具/选
+     * 不用工具，以前底部窗自动路由全回退直接聊天答、
+     * 没机会换工具。再全回退是同一观察无进展，刹车
+     * 降级聊天明说不冒充已执行（不设轮数顶，只刹
+     * 无进展空转）。
      */
     fun pick(store: Store, route: Route, tools: List<Tool>,
-             history: List<Msg>, userText: String): Pick {
+             history: List<Msg>, userText: String,
+             entry: ToolLoopEntry = ToolLoopEntry.WAKE): Pick {
         val key = runCatching { route.router.apiKey(store).trim() }
             .getOrDefault("")
         if (key.isEmpty()) return Pick.Failed("选工具模型没填密钥")
@@ -233,64 +268,91 @@ object AutoToolRouter {
             caps.effectiveMaxTools().coerceAtLeast(3)
         else maxOf(32, caps.effectiveMaxTools())
             .coerceAtMost(ModelShortlist.MAX_PICKED)
-        val candidateTools = ModelShortlist.pick(
-            (history.takeLast(2).joinToString(" ") { it.text } +
-                " " + userText), tools,
-            JustUsedTools.keepNames(),
-            candidateLimit).tools
-        val compactTools = toolsJson(candidateTools, compact = true)
-        if (compactTools.length() == 0) return Pick.NoTool
-        val body = runCatching {
-            buildRequestBody(route.router.profile.model, candidateTools,
-                history, userText, compactTools)
-        }.getOrElse {
-            return Pick.Failed("选工具请求组装失败，已直接聊天") }
-        // 缓存派生 client：与 base 共享连接池/调度器，不每句重建。
-        // 整请求上限 12 秒：选工具是小模型短请求，挂在聊天发送
-        // 路径上等太久用户感知就是卡死；超时降级直接聊天（调用方
-        // 界面明说「正在选工具，最多等 12 秒」），不堵死聊天
-        val client = SharedHttp.client(SharedHttp.Timeouts.ROUTER)
-        val req = runCatching {
-            when {
-                nativeGemini -> GeminiNative.request(
-                    routerProfile.baseUrl, key, body)
-                nativeAnthropic -> AnthropicNative.request(
-                    routerProfile.baseUrl, key, body)
-                else -> Request.Builder()
-                    .url(chatCompletionsUrl(routerProfile.baseUrl))
-                    .header("Authorization", "Bearer " + key)
-                    .post(body.toString()
-                        .toRequestBody("application/json".toMediaType()))
-                    .build()
-            }
-        }.getOrElse {
-            return Pick.Failed("选工具地址不对，已直接聊天") }
-        val call = client.newCall(req)
-        // 点停止立刻取消选工具请求，不等 12 秒超时白费额度；
-        // 结果本来也会被代次检查丢弃，取消只是真停下来
-        val unregisterStop = Stop.addListener {
-            runCatching { call.cancel() }.onFailure { AppLog.swallowed("ToolRouter", it) }
-        }
-        return try {
-            call.execute().use { r ->
-                if (!r.isSuccessful) {
-                    val detail = runCatching {
-                        SharedHttp.limitedTruncate(r, 4096)
-                    }.getOrDefault("")
-                    Pick.Failed("选工具模型返回失败（" + r.code + "）" +
-                        if (detail.isBlank()) "" else "，已直接聊天")
-                } else {
-                    val raw = SharedHttp.limited(r, 512L * 1024)
-                        ?: return Pick.Failed("选工具模型返回太大，已直接聊天")
-                    if (nativeGemini || nativeAnthropic)
-                        parseNativePick(raw, nativeAnthropic)
-                    else parsePick(raw)
+        val mergedHistory = mergeLedgerHistory(
+            history, toolLoopLedgerHistory(entry))
+        fun attempt(attemptHistory: List<Msg>): Pick {
+            val candidateTools = ModelShortlist.pick(
+                (attemptHistory.takeLast(2).joinToString(" ") { it.text } +
+                    " " + userText), tools,
+                JustUsedTools.keepNames(),
+                candidateLimit).tools
+            val compactTools = toolsJson(candidateTools, compact = true)
+            if (compactTools.length() == 0) return Pick.NoTool
+            val body = runCatching {
+                buildRequestBody(route.router.profile.model, candidateTools,
+                    attemptHistory, userText, compactTools)
+            }.getOrElse {
+                return Pick.Failed("选工具请求组装失败，已直接聊天") }
+            // 缓存派生 client：与 base 共享连接池/调度器，不每句重建。
+            // 整请求上限 12 秒：选工具是小模型短请求，挂在聊天发送
+            // 路径上等太久用户感知就是卡死；超时降级直接聊天（调用方
+            // 界面明说「正在选工具，最多等 12 秒」），不堵死聊天
+            val client = SharedHttp.client(SharedHttp.Timeouts.ROUTER)
+            val req = runCatching {
+                when {
+                    nativeGemini -> GeminiNative.request(
+                        routerProfile.baseUrl, key, body)
+                    nativeAnthropic -> AnthropicNative.request(
+                        routerProfile.baseUrl, key, body)
+                    else -> Request.Builder()
+                        .url(chatCompletionsUrl(routerProfile.baseUrl))
+                        .header("Authorization", "Bearer " + key)
+                        .post(body.toString()
+                            .toRequestBody("application/json".toMediaType()))
+                        .build()
                 }
+            }.getOrElse {
+                return Pick.Failed("选工具地址不对，已直接聊天") }
+            val call = client.newCall(req)
+            // 点停止立刻取消选工具请求，不等 12 秒超时白费额度；
+            // 结果本来也会被代次检查丢弃，取消只是真停下来
+            val unregisterStop = Stop.addListener {
+                runCatching { call.cancel() }.onFailure { AppLog.swallowed("ToolRouter", it) }
             }
-        } catch (_: Exception) {
-            Pick.Failed("连不上选工具模型，已直接聊天")
-        } finally {
-            unregisterStop()
+            return try {
+                call.execute().use { r ->
+                    if (!r.isSuccessful) {
+                        val detail = runCatching {
+                            SharedHttp.limitedTruncate(r, 4096)
+                        }.getOrDefault("")
+                        Pick.Failed("选工具模型返回失败（" + r.code + "）" +
+                            if (detail.isBlank()) "" else "，已直接聊天")
+                    } else {
+                        val raw = SharedHttp.limited(r, 512L * 1024)
+                            ?: return Pick.Failed("选工具模型返回太大，已直接聊天")
+                        if (nativeGemini || nativeAnthropic)
+                            parseNativePick(raw, nativeAnthropic)
+                        else parsePick(raw)
+                    }
+                }
+            } catch (_: Exception) {
+                Pick.Failed("连不上选工具模型，已直接聊天")
+            } finally {
+                unregisterStop()
+            }
+        }
+        var attemptHistory = mergedHistory
+        var fallbackWarned = false
+        while (true) {
+            val picked = attempt(attemptHistory)
+            if (picked !is Pick.Tools) return picked
+            val fallbackPlan = planToolQueueFallback(
+                toolQueueItemsFromCalls(
+                    tools, picked.calls, userText))
+            if (!fallbackPlan.allFallback) return picked
+            // 全回退不是终局：带观察再选一次换工具；
+            // 再全回退同一观察无进展，刹车降级聊天
+            if (fallbackWarned) {
+                AppLog.log("ToolRouter",
+                    "选工具两次全回退无进展，降级聊天")
+                return Pick.NoTool
+            }
+            fallbackWarned = true
+            AppLog.log("ToolRouter",
+                "选工具全回退，带观察再选一次换工具")
+            attemptHistory = attemptHistory + Msg(
+                "assistant", "【工具观察】" +
+                    fallbackPlan.observation)
         }
     }
 
@@ -443,11 +505,28 @@ object AutoToolRouter {
                 "或拿不准时，选最接近的工具或选 " + NO_TOOL +
                 " 都由你判断，不要为了选而选、也不要怕选。"))
         // 带最近几句上下文，方便理解「刚才那个」「再来一次」这类指代；
-        // 每句截断，路由请求保持小、快
+        // 每句截断，路由请求保持小、快。本句 userText
+        // 末尾统一补：history 里账本前那份同文用户句
+        // 是重复（底部窗 history=旧对话+本句+账本），
+        // 去掉它账本才排在本句前面、顺序不乱；旧对话
+        // 里同文的历史句不删（后面跟的不是账本）。
+        val effectiveHistory = run {
+            val idx = history.indexOfLast {
+                it.role == "user" && it.text == userText }
+            if (idx < 0) history
+            else {
+                val tail = history.drop(idx + 1)
+                if (tail.all { it.role == "tool" ||
+                        it.text.startsWith("【工具观察】") })
+                    history.filterIndexed { i, _ -> i != idx }
+                else history
+            }
+        }
         var lastHistKey = ""
-        history.takeLast(10).forEach { m ->
+        effectiveHistory.takeLast(10).forEach { m ->
             if (m.text.isBlank() ||
-                m.role !in listOf("user", "assistant")) return@forEach
+                m.role !in listOf("user", "assistant", "tool"))
+                return@forEach
             // 连着重复的同一句只带一次，不白占路由上下文
             val histKey = m.role + "\u0000" + m.text
             if (histKey == lastHistKey) return@forEach
@@ -460,11 +539,17 @@ object AutoToolRouter {
             if (clean.isBlank()) return@forEach
             // agent loop 的工具观察整段给选工具模型看
             // （截 800 字会把结果中间砍掉，它只能瞎选）；
-            // 普通历史仍截 800 保持路由请求小而快
-            arr.put(JSONObject().put("role", m.role)
-                .put("content", headTail(clean,
-                    if (clean.startsWith("【工具观察】"))
-                        12000 else 800)))
+            // 普通历史仍截 800 保持路由请求小而快。
+            // 账本 role=tool 没 tool_call_id，兼容层会 400：
+            // 降级 user 侧带观察标记，原生层同样认文字。
+            val isToolObs = m.role == "tool" ||
+                clean.startsWith("【工具观察】")
+            arr.put(JSONObject().put("role",
+                    if (m.role == "tool") "user" else m.role)
+                .put("content", headTail(
+                    if (m.role == "tool")
+                        "【工具观察】" + clean else clean,
+                    if (isToolObs) 12000 else 800)))
         }
         arr.put(JSONObject().put("role", "user").put("content", userText))
         applyDisambiguation(compactTools)

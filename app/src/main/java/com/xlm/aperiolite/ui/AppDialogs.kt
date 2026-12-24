@@ -2174,6 +2174,10 @@ internal fun MainActivity.dialogContent(s: MainActivity.AppState) {
                                 "你自己直接说的发送/删除不会弹这个。",
                                 color = Coral, fontSize = 13.sp)
                         }
+                        if (pendingConfirmScopeNote.isNotBlank()) {
+                            Text(pendingConfirmScopeNote,
+                                color = SubInk, fontSize = 12.sp)
+                        }
                         Text(tool.describe(text), color = SubInk, fontSize = 15.sp)
                         if (tool.nameEn in listOf("generate_image",
                                 "generate_video")) {

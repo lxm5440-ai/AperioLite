@@ -39,9 +39,18 @@ object VoiceprintEnroll {
             done(false, "正在录这一遍，喊完「小欧小欧」等它结束")
             return
         }
-        // 待命先让麦：按令牌持有，录完释放才恢复，
+        // 单麦仲裁（最严）：通话/会话听一句/生成朗读插话/
+        // 唤醒确认任一占麦就不录，明说稍后再录——旧版只让
+        // 待命让开，别路正占麦时照样开录音双开、录到空。
+        // 放行才按令牌持有，录完释放才恢复待命，
         // 不用 resumeStandby 清掉别的会话的暂停
-        WakeService.holdStandbyForSession(micHoldToken)
+        if (!WakeService.tryHoldStandbyForSession(
+                micHoldToken, MicEntry.VOICEPRINT)) {
+            busy.set(false)
+            done(false, "正忙着听/答话，麦克风被占用，等这轮" +
+                "结束再录声纹（没录上）")
+            return
+        }
         val launched = AppExecutors.launch("voiceprint-enroll") {
             var ok = false
             var msg = "录音没起来，再试一次"

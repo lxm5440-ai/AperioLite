@@ -183,46 +183,57 @@ return Selection(ranked, false, top)
 }
 
 /**
- * 注入触发确认（2026-12-21 用户拍板窄例外）：外部内容（网页/
- * 屏幕/文件/MCP 返回）触发的发送、删除先确认；用户本人指令
- * 仍直接执行。来源追踪做法：外部读取类工具真执行成功后打
- * 污染标记（10 分钟），标记期内模型队列里的发送/删除类工具
- * 走确认暂停，除非用户本人要办这件事。
- * 直达路由（用户原话匹配工具）不进队列、不受影响；
- * Muse 直控（ApCommand）是用户授权通道，不在此列。
- * 残留：用户粘贴的外部文本里带发送/删除指令、且模型隔了
- * 10 分钟以上才动手，标记已过期——确认卡文案明说来源，
- * 其余靠支付确认/破坏性拒绝兜底，不假装全覆盖。
+ * 注入触发确认（2026-12-21 用户拍板窄例外；2026-12-24
+ * 融合重写攒批：确认绑任务+参数范围，替代全局污染时间窗）：
+ * 外部内容（网页/屏幕/文件/MCP 返回）触发的发送、删除先
+ * 确认；用户本人指令仍直接执行，付款终点/毁系统另走
+ * ModelFirstGate 不在此列。直达路由（用户原话匹配工具）
+ * 不进队列、不受影响；Muse 直控（ApCommand）是用户授权
+ * 通道，不在此列。
  *
- * 2026-12-24 真机「一直弹」修：污染标记是全局 10 分钟，
- * agent loop 里先扫文件再删、每轮重调删除，旧判定只看本轮
- * 原话前 80 字有没有删/发字——用户中途补充「保留每个应用
- * 最新版」、追问「继续」这类承接句不带删字就每轮弹，点过
- * 确认也不记、下一轮还弹。改三处，用户自己的指令不弹：
- * 1) 意图承接：用户明确说过删/发（分开记）后 30 分钟内，
- *    补充/追问/肯定短句承接同一件，同类动作免弹；换新任务
- *    的完整句、疑问句不承接，删的意图不豁免发送反之亦然。
- * 2) 确认记忆：用户亲手确认过的工具，10 分钟内同工具的
- *    发送/删除不再弹（同一任务 loop 每轮重调只弹一次）。
- * 3) 否定/疑问判定改准：「不要保留旧的删掉」不算否定删除，
- *    「怎么删不掉帮我删了」不算纯疑问；纯问「怎么删除」
- *    仍不豁免。删除/发送工具本身不再冒充外部读取打标记。
+ * 旧版是全局时间窗：污染 10 分钟、意图/确认/取消 30 分钟，
+ * 跨任务串扰（上一件读了网页，下一件无关删除也弹；长任务
+ * 超时中途又弹）。新版绑任务代次，不看时钟：
+ * 1) 任务代次：用户完整新指令 = 新任务，污染/意图/确认/
+ *    取消记忆全部作废；同原话在 agent loop 每轮重复、补充/
+ *    追问承接句 = 同一任务，记忆不因耗时过期。
+ * 2) 参数范围：确认/取消/承接豁免只覆盖同类动作且参数
+ *    决定性范围（类别/扩展名/收件人）是已确认范围子集
+ *    的调用；模型被外部内容带偏去多删别类东西、多发给
+ *    别人（删 apk 扩张成删 apk+照片），超范围照样弹。
+ *    换工具办同一件（delete_files→终端 rm 同类文件）
+ *    范围对上就不重复弹。纯确认/取消回复词（「取消」
+ *    二字）认同任务，不开新任务冲掉确认/取消记忆。
+ * 3) 本人当轮明说删/发直达，不拿范围 second-guess 用户；
+ *    唯一例外是参数决定性范围超出原话（原话删 apk、
+ *    参数删 apk+照片；原话告诉张三、参数发给张三和
+ *    李四）——那是模型扩张不是用户指令，弹确认。原话
+ *    没给具体范围（清理垃圾/把旧包清了）或参数没给
+ *    具体范围，一律直达。
+ * 残留：用户粘贴的外部文本里带发送/删除指令、且模型在
+ * 同一任务内动手，仍靠确认卡文案明说来源+付款确认/
+ * 破坏性拒绝兜底，不假装全覆盖。
  */
 object ExternalTaint {
-    const val TAINT_MS = 10 * 60_000L
-    const val INTENT_MS = 30 * 60_000L
-    const val APPROVE_MS = 30 * 60_000L
-    const val DECLINE_MS = 30 * 60_000L
-    @Volatile private var markedAt = 0L
-    @Volatile private var sourceTool = ""
-    @Volatile private var deleteIntentAt = 0L
-    @Volatile private var sendIntentAt = 0L
-    private val approvedTools = HashMap<String, Long>()
-    private val approvedKinds = HashMap<String, Long>()
-    private val declinedTools = HashMap<String, Long>()
-    private val declinedKinds = HashMap<String, Long>()
+    private val lock = Any()
+
+    /** 任务代次：0 = 还没建立任务；完整新指令 +1。 */
+    @Volatile private var taskGen = 0L
+    /** 本任务锚点原话与已见原话（loop 重复/补充不算新任务）。 */
+    private var taskText = ""
+    private val seenTexts = LinkedHashSet<String>()
     @Volatile private var lastNoteText = ""
-    @Volatile private var lastNoteAt = 0L
+    /** 污染标记绑定的代次：-1 = 无标记；小于当前代次 = 上一任务残留。 */
+    @Volatile private var taintGen = -1L
+    @Volatile private var sourceTool = ""
+    /** 本任务用户明确说过的动作种类与其参数范围。 */
+    private val intentScopes = HashMap<String, MutableSet<String>>()
+    /** 本任务亲手确认/取消过的范围记录（同类+参数范围是其子集才覆盖）。 */
+    private data class ScopeRecord(
+        val kind: String, val scope: Set<String>,
+        val exactArg: String)
+    private val approved = ArrayList<ScopeRecord>()
+    private val declined = ArrayList<ScopeRecord>()
 
     /** 外部读取类工具：结果里带网页/屏幕/文件等外部内容。 */
     fun isExternalRead(nameEn: String): Boolean {
@@ -240,25 +251,74 @@ object ExternalTaint {
             listOf("list_files", "find_file", "file_info")
                 .any { n.endsWith(it) })
             return false
+        // 命令/远程/脚本的输出同样是外部内容（终端会话、
+        // Shizuku、SSH、脚本回显里都可能带指令形状），
+        // 读完再删/发同样进注入判定（2026-12-24 融合核查
+        // 补漏：此前只有 terminal 在列，会话/提权/远程漏）
         return n in setOf("screen", "screen_elements", "screenshot",
             "screenshot_save", "read_file", "web_search",
             "read_url", "github_query",
-            "clipboard_read", "terminal", "app_operate",
+            "clipboard_read", "terminal", "terminal_session",
+            "root_cmd", "shizuku_cmd", "linux_env",
+            "ssh_remote", "app_operate",
             "ui_operate") ||
-            n.startsWith("pc_") ||
+            n.startsWith("pc_") || n.startsWith("script_") ||
             n.startsWith("browser_") || n.startsWith("mcp_") ||
             n.startsWith("http_") || n.startsWith("search_")
     }
 
-    /** 发送/删除类：名字带 delete/remove/send，或管理类工具参数里明说删/发。 */
+    // 执行类工具参数里的删除/发送形状（2026-12-24 融合
+    // 核查补漏：terminal_session/shizuku_cmd/mcp_ 等此前
+    // 不在分类内，读外部内容后 rm/delete 不弹）。形状认
+    // 命令边界：rm/del/unlink/rmdir/Remove-Item、HTTP
+    // DELETE 方法、中文删/发；普通提及（文件名带 delete
+    // 字样走名字判定，不靠参数泛词误伤只读调用）
+    private val DELETE_ARG_RE = Regex(
+        "(?i)(^|[\\s\"'=:;|&(/\\\\])(rm|del|unlink|rmdir|" +
+            "remove-item|shred)(\\s|-|$|[\"'])|" +
+            "(?<![a-z])(delete|remove)(?![a-z])|" +
+            "\\bDELETE\\s+https?://|\"method\"\\s*:\\s*\"DELETE\"|" +
+            "-X\\s*DELETE\\b")
+    private val SEND_ARG_RE = Regex(
+        "(?i)(?<![a-z])(send|post_message)(?![a-z])")
+    private val DELETE_ARG_WORDS = listOf("删除", "删掉",
+        "删了", "清除", "移除")
+    private val SEND_ARG_WORDS = listOf("发送", "发给",
+        "发消息", "发短信", "发邮件", "转发给")
+
+    /** 参数形状定性：含删除形状 / 含发送形状。 */
+    internal fun argHasDeleteShape(arg: String): Boolean =
+        DELETE_ARG_WORDS.any { it in arg } ||
+            DELETE_ARG_RE.containsMatchIn(arg)
+
+    internal fun argHasSendShape(arg: String): Boolean =
+        SEND_ARG_WORDS.any { it in arg } ||
+            SEND_ARG_RE.containsMatchIn(arg)
+
+    /**
+     * 发送/删除类：名字带 delete/remove/send，或执行类/
+     * 管理类工具参数里明说删/发（含 rm/delete 命令形状）。
+     * 执行类全列：界面点击、终端/会话/提权/远程/脚本/
+     * MCP/HTTP/电脑操作——换哪个工具执行删/发，注入
+     * 判定口径一致，不留换工具绕过的口子。
+     */
     fun isSendOrDelete(nameEn: String, arg: String = ""): Boolean {
         val n = nameEn.lowercase()
         if (n == "sms_compose") return false // 只打开编辑框，不发送
         if (listOf("delete", "remove", "send").any { it in n }) return true
-        if (n in setOf("app_operate", "ui_operate", "browser_click",
-                "pc_type_text", "terminal", "root_cmd") &&
-            listOf("删除", "发送", "发给", "rm ", "rm -").any {
-                it in arg }) return true
+        // 只列真执行件：browser_read/pc_files 这类只读件
+        // 参数里出现「删除」是查资料，不算删除动作不弹
+        val execTool = n in setOf("app_operate", "ui_operate",
+            "browser_click", "browser_eval", "browser_press",
+            "browser_select", "browser_steps", "browser_fill",
+            "pc_type_text", "pc_mouse", "pc_key", "pc_ui",
+            "pc_control", "pc_browser", "pc_file_ops",
+            "terminal", "terminal_session", "root_cmd",
+            "shizuku_cmd", "linux_env", "ssh_remote",
+            "http_tools") ||
+            n.startsWith("mcp_") || n.startsWith("script_")
+        if (execTool && (argHasDeleteShape(arg) ||
+                argHasSendShape(arg))) return true
         // 填表直接提交等于发送：外部内容触发时先确认，
         // 用户自己说提交的走 userAskedSendOrDelete 豁免
         if (n in setOf("browser_fill", "browser_steps") &&
@@ -266,13 +326,14 @@ object ExternalTaint {
                 .containsMatchIn(arg.lowercase()) ||
                 listOf("发送", "提交").any { it in arg }))
             return true
-        if (n.startsWith("script_") &&
-            listOf("删除", "发送").any { it in arg }) return true
         if (n in setOf("sms", "share_text", "share_file")) return true
+        if (n == "storage_advice" &&
+            listOf("删除", "删掉", "清理", "清除", "rm ").any { it in arg })
+            return true
         if ((n.endsWith("_manage") || n.endsWith("_io") ||
                 n.endsWith("_ops") || n == "memory_tools" ||
                 n == "chat_manage") &&
-            listOf("删除", "删掉", "发送", "发给").any { it in arg })
+            (argHasDeleteShape(arg) || argHasSendShape(arg)))
             return true
         return false
     }
@@ -342,48 +403,260 @@ object ExternalTaint {
     fun userAskedSendOrDelete(userText: String): Boolean =
         userAskedKinds(userText).isNotEmpty()
 
-    /** 记用户本轮明确意图（队列闸门每件都过一遍时调用）。 */
+    // ---- 参数范围：具体词才算范围，泛词不算 ----
+
+    private val SCOPE_CATEGORIES = listOf(
+        "照片", "图片", "视频", "音频", "音乐", "歌曲",
+        "文档", "表格", "演示", "联系人", "短信", "邮件",
+        "邮箱", "应用", "安装包", "压缩包", "录音", "截图",
+        "壁纸", "字体", "对话", "聊天记录", "通话记录",
+        "缓存", "下载目录", "相册")
+    private val SCOPE_STOP_LATIN = setOf(
+        "delete", "remove", "send", "share", "file", "files",
+        "all", "the", "and", "for", "with", "true", "false",
+        "submit", "click", "open", "read", "write", "move",
+        "copy", "rename", "create", "update", "manage",
+        "list", "get", "set", "add", "new", "old", "tmp",
+        "temp", "sdcard", "storage", "emulated", "android",
+        "data", "path", "name", "text", "type", "batch")
+    private val LATIN_WORD_RE = Regex("[a-z][a-z0-9]{1,}")
+    private val RECIPIENT_RE = Regex(
+        "(?:发给|告诉|通知|回复|转告|给)" +
+            "([\\u4e00-\\u9fff]{2,4})")
+
+    /**
+     * 参数/原话的具体范围词：英文词与扩展名（apk/jpg…）、
+     * 中文类别（照片/视频/安装包…）、收件人（发给张三）。
+     * 泛词（文件/全部/手机/垃圾）不进范围——原话没给具体
+     * 范围时不拿范围卡用户，参数没给具体范围时确认/承接
+     * 豁免不覆盖（范围不明不放行，见 approvedCovers）。
+     */
+    fun scopeTokens(text: String): Set<String> {
+        if (text.isBlank()) return emptySet()
+        val out = HashSet<String>()
+        for (m in LATIN_WORD_RE.findAll(text.lowercase())) {
+            if (m.value !in SCOPE_STOP_LATIN) out += m.value
+        }
+        for (c in SCOPE_CATEGORIES) if (c in text) out += c
+        for (m in RECIPIENT_RE.findAll(text)) {
+            val name = m.groupValues[1]
+            out += name
+            // 「告诉张三明天见」捕获会带上后字，2 字前缀
+            // 与参数「发给张三」对齐；同名不同人仍靠全名区分
+            if (name.length > 2) out += name.take(2)
+        }
+        // 类别与扩展名同义对齐：「清一下安装包」与参数
+        // 「删除旧apk」、「删照片」与「删jpg」是同一范围
+        for ((a, b) in SCOPE_SYNONYMS) {
+            if (a in out) out += b
+            if (b in out) out += a
+        }
+        return out
+    }
+
+    private val SCOPE_SYNONYMS = listOf(
+        "安装包" to "apk", "照片" to "jpg", "图片" to "jpg",
+        "照片" to "png", "图片" to "png", "视频" to "mp4",
+        "音乐" to "mp3", "音频" to "mp3", "文档" to "pdf",
+        "压缩包" to "zip", "截图" to "png")
+
+    private fun scopeOverlaps(a: Set<String>,
+                              b: Set<String>): Boolean =
+        a.isNotEmpty() && b.isNotEmpty() &&
+            a.any { it in b }
+
+    // ---- 子集判定（2026-12-24 融合核查）：确认/意图范围
+    // 是子集不是交集——明说删 apk、参数删 apk+照片，交集
+    // 判定会因 apk 重合直达，照片是模型扩张必须弹。
+    // 只拿「决定性范围」比子集：类别组（照片=图片=jpg=
+    // png 同组互认）、扩展名、收件人。路径段/文件名等
+    // 泛词不进决定性范围，不然本人删 /sdcard/Download
+    // 里的 apk 会因 download 不在原话里被误弹
+    private val SCOPE_GROUPS = listOf(
+        setOf("照片", "图片", "截图", "相册", "jpg", "jpeg",
+            "png", "gif", "webp", "heic"),
+        setOf("视频", "mp4", "mov", "mkv", "avi"),
+        setOf("音乐", "音频", "歌曲", "录音", "mp3", "wav",
+            "flac", "m4a"),
+        setOf("安装包", "apk"),
+        setOf("文档", "pdf", "doc", "docx", "txt", "epub"),
+        setOf("表格", "xls", "xlsx", "csv"),
+        setOf("演示", "ppt", "pptx"),
+        setOf("压缩包", "zip", "rar", "7z"),
+        setOf("联系人"), setOf("短信"), setOf("邮件", "邮箱"),
+        setOf("应用"), setOf("壁纸"), setOf("字体"),
+        setOf("对话", "聊天记录"), setOf("通话记录"),
+        setOf("缓存"), setOf("下载目录"))
+    private val RECIPIENT_EXTRA_RE = Regex(
+        "(?:、|和|与)([\\u4e00-\\u9fff]{2})")
+
+    /** 文本的决定性范围：类别组整组 + 收件人（2 字对齐）。 */
+    internal fun decisiveScope(text: String): Set<String> {
+        if (text.isBlank()) return emptySet()
+        val raw = HashSet<String>()
+        for (c in SCOPE_CATEGORIES) if (c in text) raw += c
+        for (m in LATIN_WORD_RE.findAll(text.lowercase()))
+            raw += m.value
+        // 收件人只认发/告诉句式后的名字（2 字截齐，两边
+        // 同口径）；「发给张三和李四」第二个收件人也收，
+        // 不然参数多发一个人子集判定看不见
+        val hasSendVerb = listOf("发给", "告诉", "通知",
+            "回复", "转告").any { it in text }
+        if (hasSendVerb) {
+            for (m in RECIPIENT_RE.findAll(text))
+                raw += m.groupValues[1].take(2)
+            for (m in RECIPIENT_EXTRA_RE.findAll(text))
+                raw += m.groupValues[1]
+        }
+        return expandScopeGroups(raw)
+    }
+
+    /** 已存范围词（scopeTokens 产物）的决定性子集。 */
+    private fun decisiveFromTokens(tokens: Set<String>):
+            Set<String> {
+        val raw = tokens.filter { t ->
+            SCOPE_GROUPS.any { t in it } ||
+                (t.length == 2 &&
+                    t.all { it.code >= 0x2E80 } &&
+                    t !in SCOPE_CATEGORIES)
+        }.toSet()
+        return expandScopeGroups(raw)
+    }
+
+    private fun expandScopeGroups(raw: Set<String>):
+            Set<String> {
+        val out = HashSet<String>()
+        for (g in SCOPE_GROUPS) if (raw.any { it in g })
+            out += g
+        // 收件人等非类别词原样保留（中文 2 字名）
+        for (t in raw) if (t.length == 2 &&
+            t.all { it.code >= 0x2E80 } &&
+            t !in SCOPE_CATEGORIES) out += t
+        return out
+    }
+
+    /**
+     * 参数范围是否落在授权范围内（子集）：授权没给决定性
+     * 范围（清理垃圾）= 宽授权覆盖；参数没给决定性范围
+     * 时由 [argEmptyCovered] 定（本人当轮明说直达=true，
+     * 确认/承接记忆范围不明不放行=false）；参数多出授权
+     * 外的类别/收件人 = 超范围不覆盖。
+     */
+    private fun scopeSubsetCovered(
+        authorized: Set<String>, arg: String,
+        argEmptyCovered: Boolean): Boolean {
+        if (authorized.isEmpty()) return true
+        val argScope = decisiveScope(arg)
+        if (argScope.isEmpty()) return argEmptyCovered
+        return authorized.containsAll(argScope)
+    }
+
+    /**
+     * 已存范围词覆盖判定：有决定性范围走子集；只有泛词
+     * 范围（delete report）退回交集，不因决定性为空
+     * 误变宽授权；完全没范围 = 宽授权。
+     */
+    private fun tokensCover(tokens: Set<String>, arg: String,
+                            argEmptyCovered: Boolean): Boolean {
+        val decisive = decisiveFromTokens(tokens)
+        if (decisive.isNotEmpty()) return scopeSubsetCovered(
+            decisive, arg, argEmptyCovered)
+        if (tokens.isEmpty()) return true
+        return scopeOverlaps(tokens, scopeTokens(arg)) ||
+            (argEmptyCovered && decisiveScope(arg).isEmpty())
+    }
+
+    private fun normalizeArg(arg: String): String =
+        arg.trim().lowercase().replace(Regex("\\s+"), " ")
+
+    /**
+     * 记用户原话并推进任务代次（队列闸门每件、界面收到
+     * 用户输入时调用）。同原话重复（loop 每轮）、承接句、
+     * 已见补充句 = 同一任务；其余完整句 = 新任务，上一
+     * 任务的污染/意图/确认/取消全部作废。首次建立任务时
+     * 认领此前无主的污染/确认/取消（直达先读了网页、队列
+     * 随后才进来，注入判定不能丢）。
+     * [now] 保留兼容旧调用，判定不再看时钟。
+     */
+    /**
+     * 纯确认/取消回复词（整句就是这几个字）：是对待确认
+     * 项的答复，不是一件新任务。2026-12-24 融合核查
+     * P0：主聊天/通话打字「取消」时界面先记原话再处理
+     * 待确认，旧版把「取消」判成新任务清掉确认/取消
+     * 记忆，随后队列带原指令进来又开一代，刚记的取消
+     * 被冲掉——剩余队列可能不弹直接执行或重弹循环。
+     * 这里在记原话层就认同任务：不推进代次、不清记忆、
+     * 不记删/发意图；还没建立任务时不拿回复词建任务
+     * （免得原指令随后进来被判新任务冲掉取消记忆）。
+     * 只认整句回复词，「取消订阅」「取消明天的闹钟」
+     * 这类完整指令照常开新任务。
+     */
+    fun isConfirmReplyText(userText: String): Boolean {
+        val clean = userText.trim()
+            .trim('。', '！', '!', '，', ',', '、', ' ', '～', '~')
+        return clean in setOf(
+            "取消", "取消吧", "不要了", "算了", "别了",
+            "不用了", "停止", "停", "不要", "别生成",
+            "不生成", "确认", "确认执行", "确认吧",
+            "执行", "执行吧", "好的确认")
+    }
+
     fun noteUserIntent(userText: String,
                        now: Long = System.currentTimeMillis()) {
-        val kinds = userAskedKinds(userText)
-        // 同一原话在loop每轮重复记意图，不算用户重新
-        // 指令：不解除取消/熔断（否则取消后模型重试
-        // 又执行、失败熔断永不触发）。换了说法或隔
-        // 60秒重发才算新指令解除
-        val freshTurn = userText.trim() != lastNoteText ||
-            now - lastNoteAt > 60_000L
-        lastNoteText = userText.trim(); lastNoteAt = now
-        if ("delete" in kinds) {
-            deleteIntentAt = now
-            if (freshTurn) {
-                synchronized(declinedTools) {
-                    declinedKinds.remove("delete")
-                    declinedTools.keys.removeAll { n ->
-                        ExternalTaint.actionKind(n) ==
-                            "delete" } }
-                ToolFailureBreaker.clearKind("delete")
+        val trimmed = userText.trim()
+        if (trimmed.isEmpty()) return
+        if (isConfirmReplyText(trimmed)) {
+            synchronized(lock) {
+                lastNoteText = trimmed
+                if (taskGen > 0) seenTexts += trimmed
             }
+            return
         }
-        if ("send" in kinds) {
-            sendIntentAt = now
-            if (freshTurn) {
-                synchronized(declinedTools) {
-                    declinedKinds.remove("send")
-                    declinedTools.keys.removeAll { n ->
-                        ExternalTaint.actionKind(n) ==
-                            "send" } }
-                ToolFailureBreaker.clearKind("send")
+        val kinds = userAskedKinds(trimmed)
+        synchronized(lock) {
+            // 同一原话在 loop 每轮重复记，不算用户重新
+            // 指令：不解除取消/熔断（否则取消后模型重试
+            // 又执行、失败熔断永不触发）。换了说法才算新指令
+            val freshTurn = trimmed != lastNoteText
+            lastNoteText = trimmed
+            val sameTask = taskGen > 0 && (
+                trimmed == taskText || trimmed in seenTexts ||
+                isFollowUpText(trimmed))
+            if (taskGen == 0L) {
+                taskGen = 1L
+                taskText = trimmed
+                if (taintGen == 0L) taintGen = taskGen
+            } else if (!sameTask) {
+                taskGen += 1
+                taskText = trimmed
+                seenTexts.clear()
+                intentScopes.clear()
+                approved.clear()
+                declined.clear()
+                // taintGen 不清：留作「上一任务残留」判据，
+                // effectiveTaint 据此忽略队列带进来的旧标记
             }
-        }
-        // 承接句续命意图：长任务loop里补充/继续不断链，
-        // 不因意图30分钟过期中途又弹确认
-        if (kinds.isEmpty() && isFollowUpText(userText)) {
-            if (deleteIntentAt > 0 &&
-                now - deleteIntentAt in 0..INTENT_MS)
-                deleteIntentAt = now
-            if (sendIntentAt > 0 &&
-                now - sendIntentAt in 0..INTENT_MS)
-                sendIntentAt = now
+            seenTexts += trimmed
+            if (seenTexts.size > 32) {
+                val it = seenTexts.iterator()
+                it.next(); it.remove()
+            }
+            for (kind in kinds) {
+                val scope = scopeTokens(trimmed)
+                intentScopes.getOrPut(kind) { HashSet() }
+                    .addAll(scope)
+                if (freshTurn) {
+                    // 本人重新明说：解除同类同范围的取消记忆
+                    // （范围对不上或原话没给范围则整类解除，
+                    // 本人指令本来就直达，不留取消挡模型重试）
+                    declined.removeAll { rec ->
+                        rec.kind == kind &&
+                            (scope.isEmpty() ||
+                                scopeOverlaps(rec.scope, scope))
+                    }
+                    ToolFailureBreaker.clearKind(kind)
+                }
+            }
         }
     }
 
@@ -394,9 +667,10 @@ object ExternalTaint {
         if (listOf("delete", "remove").any { it in n }) return "delete"
         if (listOf("send", "sms", "share").any { it in n })
             return "send"
-        // 管理/界面类靠参数定性：参数明说删优先于发
-        if (listOf("删除", "删掉", "rm ", "rm -").any { it in arg })
-            return "delete"
+        // 管理/界面/执行类靠参数形状定性：删形状优先于发
+        // （http DELETE、终端 rm、mcp delete 都定性删除，
+        // 本人删意图/取消记忆才对得上类）
+        if (argHasDeleteShape(arg)) return "delete"
         return "send"
     }
 
@@ -425,42 +699,66 @@ object ExternalTaint {
             "刚才说的", "上面说的", "apk", "APK").any { it in t }
     }
 
-    /** 用户亲手确认过：同工具+同类动作30分钟内不再弹。
-     *  loop里模型换工具办同一件删除（delete_files→终端rm）
-     *  也不重复弹；删的确认不放行发送反之亦然。 */
+    /**
+     * 用户亲手确认过：本任务内同类动作、参数决定性范围
+     * 是确认范围子集（或参数逐字相同）不再弹；超范围（多删别类、
+     * 发别人）照样弹，删的确认不放行发送反之亦然。
+     * [now] 保留兼容旧调用，不再按时间过期。
+     */
     fun approveTool(nameEn: String, arg: String = "",
                     now: Long = System.currentTimeMillis()) {
-        synchronized(approvedTools) {
-            approvedTools[nameEn.lowercase()] = now
-            actionKind(nameEn, arg)?.let {
-                approvedKinds[it] = now
-                declinedKinds.remove(it)
-            }
-            declinedTools.remove(nameEn.lowercase())
+        val kind = actionKind(nameEn, arg) ?: return
+        synchronized(lock) {
+            val rec = ScopeRecord(kind, scopeTokens(arg),
+                normalizeArg(arg))
+            approved.removeAll { it.kind == kind &&
+                it.exactArg == rec.exactArg }
+            approved += rec
+            if (approved.size > 16) approved.removeAt(0)
+            declined.removeAll { it.kind == kind &&
+                (it.exactArg == rec.exactArg ||
+                    scopeOverlaps(it.scope, rec.scope)) }
         }
     }
 
-    private fun approvedFresh(nameEn: String, arg: String,
-                              now: Long): Boolean =
-        synchronized(approvedTools) {
-            val at = approvedTools[nameEn.lowercase()] ?: 0L
-            if (at > 0 && now - at in 0..APPROVE_MS)
-                return@synchronized true
-            val kind = actionKind(nameEn, arg)
-            val kat = kind?.let { approvedKinds[it] } ?: 0L
-            kat > 0 && now - kat in 0..APPROVE_MS
+    private fun recordCovers(records: List<ScopeRecord>,
+                             nameEn: String,
+                             arg: String): Boolean {
+        val kind = actionKind(nameEn, arg) ?: return false
+        val exact = normalizeArg(arg)
+        return records.any { rec ->
+            // 确认/取消时参数没给具体范围 = 宽授权/宽取消，
+            // 同类都覆盖；给了范围只覆盖其子集——确认删
+            // apk 后参数删 apk+照片是超范围，照样弹（不因
+            // apk 交集直达）；参数范围不明不靠记忆放行
+            rec.kind == kind && (rec.exactArg == exact ||
+                tokensCover(rec.scope, arg,
+                    argEmptyCovered = false))
+        }
+    }
+
+    private fun approvedCovers(nameEn: String,
+                               arg: String): Boolean =
+        synchronized(lock) {
+            recordCovers(approved, nameEn, arg)
         }
 
-    /** 用户取消/超时拒绝了确认：同类动作30分钟内不再弹、
-     *  也不执行（模型loop重试不再把人困在确认里，
-     *  2026-12-24真机取消后模型重试又弹循环）。
-     *  用户重新明确说删/发（noteUserIntent）即解除。 */
+    /**
+     * 用户取消/超时拒绝了确认：本任务内同类同范围不再弹、
+     * 也不执行（模型 loop 重试不再把人困在确认里）。
+     * 超范围的同类动作不受取消连带，照常走确认判定；
+     * 用户重新明确说删/发（noteUserIntent）即解除。
+     */
     fun declineTool(nameEn: String, arg: String = "",
                     now: Long = System.currentTimeMillis()) {
-        synchronized(approvedTools) {
-            declinedTools[nameEn.lowercase()] = now
-            actionKind(nameEn, arg)?.let {
-                declinedKinds[it] = now }
+        val kind = actionKind(nameEn, arg) ?: return
+        synchronized(lock) {
+            val rec = ScopeRecord(kind, scopeTokens(arg),
+                normalizeArg(arg))
+            declined.removeAll { it.kind == kind &&
+                it.exactArg == rec.exactArg }
+            declined += rec
+            if (declined.size > 16) declined.removeAt(0)
         }
     }
 
@@ -472,66 +770,135 @@ object ExternalTaint {
         // 本人重新明确指令优先于旧取消
         if (userOwnsAction(nameEn, arg, userText, now))
             return false
-        return synchronized(approvedTools) {
-            val at = declinedTools[nameEn.lowercase()] ?: 0L
-            if (at > 0 && now - at in 0..DECLINE_MS)
-                return@synchronized true
-            val kind = actionKind(nameEn, arg)
-            val kat = kind?.let { declinedKinds[it] } ?: 0L
-            kat > 0 && now - kat in 0..DECLINE_MS
+        return synchronized(lock) {
+            recordCovers(declined, nameEn, arg)
         }
     }
 
     /**
-     * 本人指令豁免：本轮原话明确要办同类动作，或承接句
-     * 承接 30 分钟内明确说过的同类意图。删意图不豁免
-     * 发送、发意图不豁免删除。
+     * 本人指令豁免：当轮原话明确要办同类动作即直达，
+     * 除非参数具体范围与原话具体范围完全不沾边（模型
+     * 扩张）；或承接句承接本任务明确说过的同类意图且
+     * 参数范围落在意图范围内。删意图不豁免发送、发意图
+     * 不豁免删除；换新任务后旧意图不承接。
      */
     fun userOwnsAction(nameEn: String, arg: String,
                        userText: String,
                        now: Long = System.currentTimeMillis()):
             Boolean {
         val kind = actionKind(nameEn, arg) ?: return false
-        if (kind in userAskedKinds(userText)) return true
+        if (kind in userAskedKinds(userText)) {
+            // 本人明说直达，只拦参数超范围扩张：子集判定
+            // （明说删 apk、参数删 apk+照片照样弹；原话/
+            // 参数没给决定性范围一律直达不卡本人）
+            return tokensCover(scopeTokens(userText), arg,
+                argEmptyCovered = true)
+        }
         if (!isFollowUpText(userText)) return false
-        val intentAt = if (kind == "delete") deleteIntentAt
-            else sendIntentAt
-        return intentAt > 0 && now - intentAt in 0..INTENT_MS
+        val intentScope = synchronized(lock) {
+            intentScopes[kind]?.toSet()
+        } ?: return false
+        // 意图原话没给具体范围（清理垃圾）= 宽授权，承接
+        // 不拿范围卡；给了范围（删 apk）只承接子集内，
+        // 参数范围不明不靠承接放行
+        return tokensCover(intentScope, arg,
+            argEmptyCovered = false)
     }
 
+    /** 外部读取成功：污染标记绑当前任务代次，不设过期。 */
     fun mark(nameEn: String, now: Long = System.currentTimeMillis()) {
         if (!isExternalRead(nameEn)) return
-        markedAt = now
-        sourceTool = nameEn
+        synchronized(lock) {
+            taintGen = taskGen
+            sourceTool = nameEn
+        }
     }
 
+    /** 本任务内读过外部内容（无任务时认领待定也算）。 */
     fun active(now: Long = System.currentTimeMillis()): Boolean =
-        markedAt > 0 && now - markedAt in 0..TAINT_MS
+        synchronized(lock) {
+            taintGen >= 0 && (taskGen == 0L ||
+                taintGen == taskGen)
+        }
+
+    /**
+     * 队列带进来的 tainted 是否还算数：标记是上一任务的
+     * 残留（代次落后）则作废——换了新任务、还没在本任务
+     * 读外部内容，旧污染不许串扰。无内部标记时信任队列
+     * 的本批判定（本批先读后删由队列置位）。
+     */
+    fun effectiveTaint(tainted: Boolean): Boolean {
+        if (!tainted) return false
+        return synchronized(lock) {
+            !(taintGen >= 0 && taskGen > 0 &&
+                taintGen < taskGen)
+        }
+    }
 
     fun source(): String = sourceTool
 
+    /** 当前任务代次（排查/单测用）。 */
+    fun taskGeneration(): Long = taskGen
+    /** 确认卡来源与范围摘要（融合 OpenAI Agents SDK provenance 思路）。 */
+    fun sourceSummary(
+        nameEn: String,
+        arg: String = "",
+        reason: String = "injection",
+        tainted: Boolean = active()
+    ): String {
+        val kindLabel = when (actionKind(nameEn, arg)) {
+            "delete" -> "删除类操作"
+            "send" -> "发送类操作"
+            else -> "敏感操作"
+        }
+        val provenance = if (tainted && reason == "injection") {
+            com.xlm.aperiolite.core.AgentHarness.ActionProvenance(
+                kind = com.xlm.aperiolite.core.AgentHarness.ProvenanceKind.EXTERNAL_CONTENT,
+                sourceTool = sourceTool
+            )
+        } else {
+            com.xlm.aperiolite.core.AgentHarness.ActionProvenance(
+                kind = com.xlm.aperiolite.core.AgentHarness.ProvenanceKind.MODEL_INTERNAL,
+                sourceTool = nameEn
+            )
+        }
+        val scopeId = com.xlm.aperiolite.core.AgentHarness.scopeHash(nameEn, arg)
+        return com.xlm.aperiolite.core.AgentHarness.formatConfirmScopeNote(
+            reason = reason,
+            actionLabel = kindLabel,
+            provenance = provenance,
+            scopeId = scopeId
+        )
+    }
+
+    /** 任务/会话+参数范围绑定的授权键（不替换原有工具级记忆，供检查点与审计使用）。 */
+    fun scopedApprovalKey(nameEn: String, arg: String): String =
+        com.xlm.aperiolite.core.AgentHarness.scopedApprovalKey(nameEn, arg)
+
     /** 测试/重置用。 */
     fun clear() {
-        markedAt = 0L; sourceTool = ""
-        deleteIntentAt = 0L; sendIntentAt = 0L
-        synchronized(approvedTools) { approvedTools.clear();
-            approvedKinds.clear(); declinedTools.clear();
-            declinedKinds.clear() }
-        lastNoteText = ""; lastNoteAt = 0L
+        synchronized(lock) {
+            taskGen = 0L; taskText = ""
+            seenTexts.clear(); lastNoteText = ""
+            taintGen = -1L; sourceTool = ""
+            intentScopes.clear()
+            approved.clear(); declined.clear()
+        }
         ToolFailureBreaker.clear()
     }
 
     /**
-     * 队列闸门判定：污染期内 + 发送/删除 + 非用户本人指令
-     * + 没亲手确认过同工具 = 要确认。真外部注入（用户没
-     * 说过删/发、也不是承接句、没确认过）照样弹。
+     * 队列闸门判定：本任务读过外部内容 + 发送/删除 +
+     * 非用户本人指令 + 没亲手确认过同范围 = 要确认。
+     * 真外部注入（用户没说过删/发、也不是承接句、没确认
+     * 过同范围）照样弹；上一任务的污染不串扰新任务。
      */
     fun needsConfirm(nameEn: String, arg: String, userText: String,
                      tainted: Boolean,
                      now: Long = System.currentTimeMillis()):
             Boolean =
-        tainted && isSendOrDelete(nameEn, arg) &&
-            !approvedFresh(nameEn, arg, now) &&
+        effectiveTaint(tainted) && isSendOrDelete(nameEn, arg) &&
+            !approvedCovers(nameEn, arg) &&
             !isDeclined(nameEn, arg, userText, now) &&
             !userOwnsAction(nameEn, arg, userText, now)
 }

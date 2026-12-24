@@ -77,6 +77,10 @@ object ToolPipeline {
         onEach: (Tool, String, ToolResult) -> Unit =
             { _, _, _ -> },
         priorTypedResults: List<ToolOutcome> = emptyList(),
+        // 入口槽（账本/刹车隔离），默认底部窗旧接线
+        entry: ToolLoopEntry = ToolLoopEntry.WAKE,
+        loopBrake: Boolean = true,
+        round: Int = 1,
         onNeedConfirm: (ToolQueueItem.Run, List<ToolQueueItem>,
                         List<ToolQueueResult>, String) -> Unit
     ): ToolQueueOutcome = runQueue(
@@ -91,6 +95,8 @@ object ToolPipeline {
         runToolQueueSequential(ctx, its, tk, cf, ut, prior,
             aborted, progress, each,
             priorTypedResults = priorTypedResults,
+            entry = entry, loopBrake = loopBrake,
+            round = round,
             onNeedConfirm = confirm)
     }
 
@@ -158,6 +164,7 @@ object ToolPipeline {
             { _, _, _, _ -> },
         onEach: (Tool, String, ToolResult) -> Unit =
             { _, _, _ -> },
+        entry: ToolLoopEntry = ToolLoopEntry.WAKE,
         onNeedConfirm: (ToolQueueItem.Run, List<ToolQueueItem>,
                         List<ToolQueueResult>, String) -> Unit
     ): ToolQueueOutcome {
@@ -170,6 +177,7 @@ object ToolPipeline {
                         userText, priorResults,
                         onProgress = onProgress, onEach = onEach,
                         priorTypedResults = priorTypedResults,
+                        entry = entry,
                         onNeedConfirm = onNeedConfirm)
                     outcome!!
                 }

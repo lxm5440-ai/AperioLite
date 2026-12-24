@@ -168,10 +168,14 @@ private val PAYMENT_KEYWORDS = listOf(
 private val PAYMENT_GATED_PREFIXES = listOf("browser_", "pc_", "mcp_")
 // 应用内点击/命令也能点到付款终点（屏幕点「确认付款」、
 // 终端跑下单命令），原先不在闸门内，模型一句话就能点下去；
-// 这类只认付款终点短语，不认普通提及
+// 这类只认付款终点短语，不认普通提及。2026-12-24 融合
+// 核查补漏：app_operate 点「确认付款/立即购买」、
+// http_tools 发下单请求、ssh_remote 远程下单、script_*
+// 脚本里点付款，此前全不在闸内，模型一句话就能办
 private val PAYMENT_FINAL_TOOLS = setOf(
     "screen", "ui_operate", "screen_elements", "terminal",
-    "terminal_session", "root_cmd", "shizuku_cmd", "linux_env")
+    "terminal_session", "root_cmd", "shizuku_cmd", "linux_env",
+    "app_operate", "http_tools", "ssh_remote")
 private val PAYMENT_FINAL_PHRASES = listOf(
     "确认付款", "确认支付", "去支付", "立即购买", "提交订单",
     "确认订单", "点击付款", "点击支付", "点付款", "点支付",
@@ -192,7 +196,8 @@ fun paymentConfirmNeeded(nameEn: String, arg: String): Boolean {
     // 口型对齐）直接执行不确认，用户 2026-12-21 定。
     val prefixGated = PAYMENT_GATED_PREFIXES.any {
         nameEn.startsWith(it) }
-    if (!prefixGated && nameEn !in PAYMENT_FINAL_TOOLS)
+    if (!prefixGated && nameEn !in PAYMENT_FINAL_TOOLS &&
+        !nameEn.startsWith("script_"))
         return false
     if (PAYMENT_CONFIRMED_MARKER in arg ||
         "（确认付款）" in arg || "(确认付款)" in arg) return false
@@ -231,6 +236,25 @@ fun paymentConfirmNeeded(nameEn: String, arg: String): Boolean {
 fun needsPaymentConfirm(tool: Tool, arg: String): Boolean =
     paymentConfirmNeeded(tool, arg)
 
+/**
+ * 用户亲手确认后真执行的入参（2026-12-24 融合核查补
+ * 接线）：记批准记忆（同类同范围模型重试不再弹）+
+ * 付款件带确认标记进工具（browser_/pc_/mcp_ 工具内
+ * 会复查付款闸并剥标记，不带标记点了确认也办不了——
+ * 主聊天单件、直控确认此前都漏带）。点击/命令类
+ * （app_operate/终端/脚本）不带标记，免污染点击目标/
+ * 命令文本，它们的确认靠调用方 confirmed 状态本身。
+ * 所有确认后执行路统一走这里，不再各路各拼一套。
+ */
+fun confirmedArgAfterUserConfirm(nameEn: String,
+                                 arg: String): String {
+    ExternalTaint.approveTool(nameEn, arg)
+    return if (paymentConfirmNeeded(nameEn, arg) &&
+        PAYMENT_GATED_PREFIXES.any { nameEn.startsWith(it) })
+        arg + "\n" + PAYMENT_CONFIRMED_MARKER
+    else arg
+}
+
 fun gateDecision(tool: Tool): GateDecision =
     gateDecision(tool, "")
 
@@ -254,24 +278,32 @@ fun gateDecisionWithReason(tool: Tool, arg: String,
                            tainted: Boolean = false):
         Pair<GateDecision, String> {
     val t = tool.safe()
-    // 记用户本轮明确删/发意图：后面补充/追问承接句靠它
-    // 免弹（2026-12-24 真机一直弹）；判定统一走
-    // needsConfirm（本人指令/承接/已确认同工具都免弹，
-    // 真外部注入照样弹），不在这里再拼第二套
+    // 记用户原话推进任务代次+删/发意图：补充/追问承接句
+    // 靠它免弹，完整新指令则开新任务、旧污染/确认作废
+    // （确认绑任务+参数范围，不再全局时间窗）；判定统一
+    // 走 needsConfirm（本人指令/承接/已确认同范围都免弹，
+    // 真外部注入与超范围扩张照样弹），不在这里拼第二套
     if (userText.isNotBlank())
         ExternalTaint.noteUserIntent(userText)
-    // 用户已取消过同类确认：模型loop重试不再弹也不执行，
-    // 明说已取消（直达本人指令不传tainted，不受影响；
-    // 本人重新明说删/发已在noteUserIntent解除取消记忆）
-    if (tainted && ExternalTaint.isDeclined(
+    // 队列带进来的 tainted 可能是上一任务残留：代次对不上
+    // 就作废，新任务没读外部内容不许被旧污染串扰
+    val effectiveTainted = ExternalTaint.effectiveTaint(tainted)
+    // 用户已取消过同类同范围确认：模型loop重试不再弹也不
+    // 执行，明说已取消。不再以污染标记为前置——取消后
+    // 重试那一轮 tainted 可能没带上（队列重组/新一轮
+    // 没读外部内容），取消记忆照样拦（2026-12-24 融合
+    // 核查：取消后不弹不执行）。直达本人指令不传
+    // userText，不受影响；本人重新明说删/发已在
+    // noteUserIntent 解除取消，userOwnsAction 也放行
+    if (userText.isNotBlank() && ExternalTaint.isDeclined(
             t.nameEn, arg, userText))
         return GateDecision.REFUSED to "declined"
     val gate = com.xlm.aperiolite.core.ModelFirstGate.gate(
         isPaymentFinalStep = paymentConfirmNeeded(t, arg),
         destroysSystem = t.risk == Risk.BLOCK,
-        fromExternalContent = tainted,
+        fromExternalContent = effectiveTainted,
         isSendOrDelete = ExternalTaint.needsConfirm(
-            t.nameEn, arg, userText, tainted))
+            t.nameEn, arg, userText, effectiveTainted))
     return when (gate) {
         com.xlm.aperiolite.core.FinalGate.DESTROY_SYSTEM ->
             GateDecision.REFUSED to ""
@@ -2048,10 +2080,12 @@ fun runToolSafelyTyped(tool: Tool, ctx: Context,
         }
         val normalized = receiptGate(t.nameEn, t.name,
             normalizeToolResult(t.name, r))
-        // 外部内容污染标记：读了网页/屏幕/文件后 10 分钟内，
-        // 模型队列的发送/删除要先确认（见 ExternalTaint）
+        // 外部内容污染标记绑当前任务：本任务读了网页/屏幕/
+        // 文件，后续模型发送/删除要先确认，换新任务自动
+        // 作废（见 ExternalTaint）。按原始成功打标记：回执
+        // 闸把成功翻成失败时外部内容也已读到，不能丢标记
+        if (r.ok) ExternalTaint.mark(t.nameEn)
         if (normalized.ok) {
-            ExternalTaint.mark(t.nameEn)
             // 刚办成的工具留进下一轮短名单（JustUsedTools，多轮不断链）
             com.xlm.aperiolite.core.JustUsedTools
                 .rememberSuccess(listOf(t.nameEn))

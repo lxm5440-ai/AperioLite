@@ -161,12 +161,18 @@ class DeleteBatchScan20261224Test {
                 "没什么可删的。不要重复调用；" +
                 "扫不全的原因：应用私有目录读不了")))
         assertTrue(isToolLoopNoProgress(sig, zeroObs, sig, zeroObs))
-        // 真删个数在变不是无进展；干净成功重复不刹车
+        // 真删个数在变/真删正数不是无进展，永不刹
         assertFalse(isToolLoopNoProgress(sig,
             "成功 1 件，失败 0 件。已删除 71 个",
             sig, "成功 1 件，失败 0 件。已删除 2 个"))
+        assertFalse(isToolLoopNoProgress(sig,
+            "成功 1 件，失败 0 件。已删除 71 个",
+            sig, "成功 1 件，失败 0 件。已删除 71 个"))
+        // 无真进展证据的通用成功原样重复同结果是空转
+        // （2026-12-24 B 路：混合批/动作成功重复以前
+        // 一律算进展永不刹），判无进展先明说
         val doneObs = "成功 1 件，失败 0 件。已切歌"
-        assertFalse(isToolLoopNoProgress(sig, doneObs, sig, doneObs))
+        assertTrue(isToolLoopNoProgress(sig, doneObs, sig, doneObs))
     }
 
     @Test

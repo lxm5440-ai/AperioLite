@@ -11,6 +11,8 @@ import com.xlm.aperiolite.data.Store
 import com.xlm.aperiolite.tools.BuiltinPlugins
 import com.xlm.aperiolite.tools.Risk
 import com.xlm.aperiolite.tools.defaultTools
+import com.xlm.aperiolite.tools.ExternalTaint
+import com.xlm.aperiolite.tools.confirmedArgAfterUserConfirm
 import com.xlm.aperiolite.tools.needsPaymentConfirm
 import com.xlm.aperiolite.tools.safe
 import com.xlm.aperiolite.tools.ToolPipeline
@@ -467,6 +469,10 @@ object ApCommand {
             var ran = false
             var ok = false
             var text = "用户已取消确认，未执行"
+            // 取消记取消记忆：同类同范围模型重试不再弹
+            // 也不执行（付款件不记类，照常每次确认）
+            if (!confirmed) ExternalTaint.declineTool(
+                c.toolNameEn, c.text)
             if (confirmed) {
                 var tools = defaultTools() +
                     PluginRegistry.activeTools()
@@ -493,7 +499,12 @@ object ApCommand {
                 } else {
                     if (Stop.stopped) Stop.reset()
                     ran = true
-                    val r = ToolPipeline.runSingle(appCtx, tool, c.text,
+                    // 用户已确认：记批准记忆+付款件带标记，
+                    // 免工具内复查再拦、点了确认也办不了
+                    // （此前直控确认后不带标记）
+                    val r = ToolPipeline.runSingle(appCtx, tool,
+                        confirmedArgAfterUserConfirm(
+                            tool.nameEn, c.text),
                         Stop.token())
                     ok = r.ok; text = r.text
                 }

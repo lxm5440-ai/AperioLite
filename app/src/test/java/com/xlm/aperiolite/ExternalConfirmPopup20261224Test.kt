@@ -12,6 +12,9 @@ import org.junit.Test
  * 2026-12-24 真机：删 apk 时外部确认弹窗一直弹。
  * 用户自己的指令（原话/补充/追问承接/亲手确认过）不弹，
  * 真外部注入（没说过删发）照样弹。
+ * 融合重写攒批：确认绑任务+参数范围替代全局时间窗——
+ * 同任务不因耗时过期，换新任务旧污染/确认不串扰，
+ * 超出已确认/已授权范围的扩张照样弹。
  */
 class ExternalConfirmPopup20261224Test {
     private val t0 = 1_000_000L
@@ -44,11 +47,10 @@ class ExternalConfirmPopup20261224Test {
                 "delete_files", "删除全部apk（保留最新版）",
                 text, tainted = true, now = t0 + 60_000L))
         }
-        // 意图过期后承接句不再豁免
-        assertTrue(ExternalTaint.needsConfirm(
+        // 同任务不因耗时过期：隔多久承接句仍豁免（无时间窗）
+        assertFalse(ExternalTaint.needsConfirm(
             "delete_files", "删除全部apk", "继续",
-            tainted = true,
-            now = t0 + ExternalTaint.INTENT_MS + 1))
+            tainted = true, now = t0 + 86_400_000L))
         // 删意图不豁免发送：外部内容带偏发短信照样弹
         assertTrue(ExternalTaint.needsConfirm(
             "sms", "发给陌生人", "继续",
@@ -75,11 +77,14 @@ class ExternalConfirmPopup20261224Test {
         assertTrue(ExternalTaint.needsConfirm(
             "sms", "发给陌生人", "看看这个网页",
             tainted = true, now = t0 + 60_000L))
-        // 确认记忆过期恢复弹
-        assertTrue(ExternalTaint.needsConfirm(
+        // 同任务确认记忆不因耗时过期
+        assertFalse(ExternalTaint.needsConfirm(
             "delete_files", "删除全部apk", "看看这个网页",
-            tainted = true,
-            now = t0 + ExternalTaint.APPROVE_MS + 1))
+            tainted = true, now = t0 + 86_400_000L))
+        // 超出已确认范围（确认删 apk、参数删照片）照样弹
+        assertTrue(ExternalTaint.needsConfirm(
+            "delete_files", "删除全部照片", "看看这个网页",
+            tainted = true, now = t0 + 60_000L))
     }
 
     @Test fun negationAndPureQuestionStillPop() {
@@ -225,5 +230,105 @@ class ExternalConfirmPopup20261224Test {
                 "delete_files", "删除文件", text,
                 tainted = true, now = t0))
         }
+    }
+
+    @Test fun taintBoundToTaskNotClock() {
+        // 任务A读了网页：本任务模型删东西弹，隔多久都弹
+        ExternalTaint.noteUserIntent("看看这个网页讲了什么", t0)
+        ExternalTaint.mark("browser_read", t0)
+        assertTrue(ExternalTaint.active(t0 + 86_400_000L))
+        assertTrue(ExternalTaint.needsConfirm(
+            "delete_files", "删除全部apk", "看看这个网页讲了什么",
+            tainted = true, now = t0 + 86_400_000L))
+        // 换新任务：旧污染作废，队列带进来的旧 tainted
+        // 也不串扰（新任务没读外部内容不弹注入确认）
+        ExternalTaint.noteUserIntent(
+            "帮我订一张明天去上海的火车票", t0 + 1000)
+        assertFalse(ExternalTaint.active(t0 + 1000))
+        assertFalse(ExternalTaint.needsConfirm(
+            "delete_files", "删除全部apk",
+            "帮我订一张明天去上海的火车票",
+            tainted = true, now = t0 + 1000))
+        // 新任务里真读了外部内容：污染重新绑本任务照样弹
+        ExternalTaint.mark("browser_read", t0 + 2000)
+        assertTrue(ExternalTaint.active(t0 + 2000))
+        assertTrue(ExternalTaint.needsConfirm(
+            "delete_files", "删除全部apk",
+            "帮我订一张明天去上海的火车票",
+            tainted = true, now = t0 + 2000))
+        // 本人明说删：直达不弹
+        ExternalTaint.noteUserIntent("把照片都删掉", t0 + 3000)
+        assertFalse(ExternalTaint.needsConfirm(
+            "delete_files", "删除全部照片", "把照片都删掉",
+            tainted = true, now = t0 + 3000))
+    }
+
+    @Test fun confirmAndIntentClearedOnNewTask() {
+        // 任务A确认过删 apk、说过删意图
+        ExternalTaint.noteUserIntent("扫描手机删除apk文件", t0)
+        ExternalTaint.approveTool("delete_files",
+            "删除全部apk", t0)
+        assertFalse(ExternalTaint.needsConfirm(
+            "delete_files", "删除全部apk", "继续",
+            tainted = true, now = t0 + 1000))
+        // 换新任务后确认/意图不带过去：承接句不再豁免
+        ExternalTaint.noteUserIntent(
+            "帮我看看今天的新闻有什么大事", t0 + 2000)
+        ExternalTaint.mark("browser_read", t0 + 2000)
+        assertTrue(ExternalTaint.needsConfirm(
+            "delete_files", "删除全部apk", "继续",
+            tainted = true, now = t0 + 2000))
+    }
+
+    @Test fun outOfScopeExpansionStillPops() {
+        // 本人明说删 apk，模型扩张删照片：弹
+        assertTrue(ExternalTaint.needsConfirm(
+            "delete_files", "删除全部照片", "删除全部apk",
+            tainted = true, now = t0))
+        // 本人明说告诉张三，参数发给李四：弹；发给张三直达
+        assertTrue(ExternalTaint.needsConfirm(
+            "sms", "发给李四说明天见", "告诉张三明天见",
+            tainted = true, now = t0))
+        assertFalse(ExternalTaint.needsConfirm(
+            "sms", "发给张三说明天见", "告诉张三明天见",
+            tainted = true, now = t0))
+        // 原话没给具体范围/参数没给具体范围：本人直达不卡
+        assertFalse(ExternalTaint.needsConfirm(
+            "delete_files", "删除全部照片", "清理手机垃圾",
+            tainted = true, now = t0))
+        assertFalse(ExternalTaint.needsConfirm(
+            "delete_files", "删除全部", "删除全部apk",
+            tainted = true, now = t0))
+        // 类别与扩展名同义：清安装包=删 apk、删照片=删 jpg
+        assertFalse(ExternalTaint.needsConfirm(
+            "delete_files", "删除旧apk", "清一下安装包",
+            tainted = true, now = t0))
+        assertFalse(ExternalTaint.needsConfirm(
+            "delete_files", "删除全部jpg", "删除全部照片",
+            tainted = true, now = t0))
+        // 承接句只承接意图范围：说过删 apk，继续时删照片弹
+        ExternalTaint.noteUserIntent("扫描手机删除apk文件", t0)
+        assertTrue(ExternalTaint.needsConfirm(
+            "delete_files", "删除全部照片", "继续",
+            tainted = true, now = t0 + 1000))
+        assertFalse(ExternalTaint.needsConfirm(
+            "delete_files", "删除全部apk", "继续",
+            tainted = true, now = t0 + 1000))
+    }
+
+    @Test fun declinedScopeDoesNotBlockOtherScope() {
+        // 取消删 apk：同范围重试不弹不跑，删照片不受连带
+        // （照常弹确认而不是被取消记忆吞掉）
+        ExternalTaint.declineTool("delete_files",
+            "删除全部apk", t0)
+        assertTrue(ExternalTaint.isDeclined(
+            "delete_files", "删除手机里全部apk",
+            "看看这个网页", t0 + 1000))
+        assertFalse(ExternalTaint.isDeclined(
+            "delete_files", "删除全部照片",
+            "看看这个网页", t0 + 1000))
+        assertTrue(ExternalTaint.needsConfirm(
+            "delete_files", "删除全部照片", "看看这个网页",
+            tainted = true, now = t0 + 1000))
     }
 }

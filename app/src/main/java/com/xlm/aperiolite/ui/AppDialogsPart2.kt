@@ -240,6 +240,28 @@ internal fun MainActivity.dialogMessageActionsPart(s: MainActivity.AppState) {
                                                             var lastLoopObs = ""
                                                             var warnedLoopSig = ""
                                                             var pendingLoopSig = ""
+                                                            // 账本接线与主聊天同口径：
+                                                            // 新一轮重新生成清账
+                                                            resetToolLoopLedger(ToolLoopEntry.REGEN)
+                                                            var regenLedgerHistory:
+                                                                List<Pair<String, String>> =
+                                                                emptyList()
+                                                            // 自动路由接线（2026-12-24 D 路）：
+                                                            // 以前重新生成直连 streamChat，纯聊天
+                                                            // 模型工具被摘掉、永远调不了；现在与
+                                                            // 主聊天同口径先选工具、观察回选工具
+                                                            // 模型再选下一步。本地模型不路由。
+                                                            val regenRoute = if (store.useLocalModel)
+                                                                null else AutoToolRouter.resolve(store)
+                                                            val regenDecision = EntryToolRouting.decide(
+                                                                screenBound = false,
+                                                                hasAutoRoute = regenRoute != null,
+                                                                speakingToolsCap = regenRoute?.chat
+                                                                    ?.profile?.caps?.tools
+                                                                    ?: store.currentCapabilities().tools,
+                                                                entryHasNativeTools = true,
+                                                                localModel = store.useLocalModel &&
+                                                                    regenRoute == null)
                                                             // 终局统一追加变体（旧版不删）；工具真结果
                                                             // 打底时 text 已含真汇总，模型解读分开标注
                                                             fun finishRegen(text: String,
@@ -257,17 +279,36 @@ internal fun MainActivity.dialogMessageActionsPart(s: MainActivity.AppState) {
                                                                 busy = false
                                                                 store.saveHistory(msgs)
                                                             }
-                                                            var regenChat: (String, String) -> Unit =
-                                                                { _, _ -> }
-                                                            regenChat = { extraHint, fallbackText ->
+                                                            var regenChat: (String, String,
+                                                                String, String) -> Unit =
+                                                                { _, _, _, _ -> }
+                                                            var regenLoopReturn: (String, String,
+                                                                String, String) -> Unit =
+                                                                { _, _, _, _ -> }
+                                                            var regenPick: (String, String,
+                                                                String, String) -> Unit =
+                                                                { _, _, _, _ -> }
+                                                            regenChat = { extraHint, fallbackText,
+                                                                    stripSig, stripObs ->
+                                                                val effTools =
+                                                                    ReadOnlySuccessClosure
+                                                                        .stripSucceeded(
+                                                                            tools, stripSig,
+                                                                            stripObs)
                                                                 val replyBuf = StringBuilder()
                                                                 beginStreaming("assistant")
                                                                 busy = true
                                                                 activity = if (fallbackText.isNotEmpty())
                                                                     "正在汇总工具结果…" else "正在重新生成…"
                                                                 streamChat(
-                                                                    store, tools, history,
+                                                                    store, effTools, history,
+                                                                    toolLedgerHistory =
+                                                                        regenLedgerHistory,
+                                                                    hasToolObservation =
+                                                                        regenLedgerHistory
+                                                                            .isNotEmpty(),
                                                                     contextHint = extraHint,
+                                                                    chatProfile = regenRoute?.chat,
                                                                     onChunk = { c ->
                                                                         replyBuf.append(c)
                                                                         streamingText =
@@ -338,7 +379,7 @@ internal fun MainActivity.dialogMessageActionsPart(s: MainActivity.AppState) {
                                                                         pendingLoopSig = sig
                                                                         val queueItems =
                                                                             toolQueueItemsFromCalls(
-                                                                                tools, calls, lastUser)
+                                                                                effTools, calls, lastUser)
                                                                         val argHints = queueItems
                                                                             .filterIsInstance<ToolQueueItem
                                                                                 .Failed>()
@@ -352,20 +393,36 @@ internal fun MainActivity.dialogMessageActionsPart(s: MainActivity.AppState) {
                                                                             // 工具自然答/换工具，不终局
                                                                             traceStep("没有合适工具，观察" +
                                                                                 "回模型带工具继续")
-                                                                            regenChat(
-                                                                                listOf(planToolLoopFallback(
+                                                                            val fbPlan =
+                                                                                planToolLoopFallback(
                                                                                     fallbackPlan,
-                                                                                    ++loopRound).observation,
-                                                                                    argHints)
+                                                                                    ++loopRound,
+                                                                                    ToolLoopEntry.REGEN)
+                                                                            regenLedgerHistory =
+                                                                                fbPlan.historyMessages
+                                                                            if (fbPlan.brakeTerminal) {
+                                                                                finishRegen(
+                                                                                    (if (fallbackText.isBlank()) ""
+                                                                                     else fallbackText + "\n\n") +
+                                                                                        "连续相同调用没有进展，已停下。补充一句我换方法接着办。",
+                                                                                    "相同调用无进展，已停下")
+                                                                                return@streamChat
+                                                                            }
+                                                                            regenLoopReturn(
+                                                                                listOf(fbPlan.observation,
+                                                                                    argHints,
+                                                                                    fbPlan.summary)
                                                                                     .filter { it.isNotEmpty() }
                                                                                     .joinToString(" "),
-                                                                                fallbackText)
+                                                                                fallbackText, "", "")
                                                                             return@streamChat
                                                                         }
                                                                         store.saveHistory(msgs)
                                                                         executeToolQueue(
                                                                             fallbackPlan.executable,
                                                                             null, lastUser,
+                                                                            entry = ToolLoopEntry.REGEN,
+                                                                            round = maxOf(loopRound + 1, 1),
                                                                             onOutcome = { outcome ->
                                                                                 val plan = planToolLoopNext(
                                                                                     outcome, ++loopRound,
@@ -373,13 +430,24 @@ internal fun MainActivity.dialogMessageActionsPart(s: MainActivity.AppState) {
                                                                                         .observation, argHints)
                                                                                         .filter {
                                                                                             it.isNotEmpty() }
-                                                                                        .joinToString(" "))
+                                                                                        .joinToString(" "),
+                                                                                    signature =
+                                                                                        pendingLoopSig,
+                                                                                    entry = ToolLoopEntry.REGEN)
+                                                                                regenLedgerHistory =
+                                                                                    plan.historyMessages
                                                                                 val obs = plan.observation
                                                                                 val fb = formatToolQueueResults(
                                                                                     outcome.results)
+                                                                                val regenWindowVerdict =
+                                                                                    com.xlm.aperiolite.tools.isToolLoopNoProgressWindow(
+                                                                                        pendingLoopSig, obs)
                                                                                 if (isToolLoopNoProgress(
                                                                                         lastLoopSig, lastLoopObs,
-                                                                                        pendingLoopSig, obs)) {
+                                                                                        pendingLoopSig, obs,
+                                                                                        ToolLoopEntry.REGEN) ||
+                                                                                    regenWindowVerdict !=
+                                                                                        com.xlm.aperiolite.core.LoopProgressTracker.LoopVerdict.OK) {
                                                                                     if (warnedLoopSig ==
                                                                                         pendingLoopSig) {
                                                                                         finishRegen(fb +
@@ -395,19 +463,227 @@ internal fun MainActivity.dialogMessageActionsPart(s: MainActivity.AppState) {
                                                                                         lastLoopSig =
                                                                                             pendingLoopSig
                                                                                         lastLoopObs = obs
-                                                                                        regenChat(obs +
-                                                                                            TOOL_LOOP_NO_PROGRESS_HINT,
-                                                                                            fb)
+                                                                                        val loopHint =
+                                                                                            if (regenWindowVerdict ==
+                                                                                                com.xlm.aperiolite.core.LoopProgressTracker.LoopVerdict.OSCILLATION_ABA)
+                                                                                                com.xlm.aperiolite.core.AgentHarness.TOOL_LOOP_ABA_HINT
+                                                                                            else TOOL_LOOP_NO_PROGRESS_HINT
+                                                                                                                                                                                regenLoopReturn(plan.summary +
+                                                                                            loopHint,
+                                                                                            fb, pendingLoopSig, obs)
                                                                                     }
                                                                                 } else {
                                                                                     lastLoopSig = pendingLoopSig
                                                                                     lastLoopObs = obs
-                                                                                    regenChat(obs, fb)
+                                                                                    regenLoopReturn(plan.summary,
+                                                                                        fb, pendingLoopSig,
+                                                                                        obs)
                                                                                 }
                                                                             })
                                                                     })
                                                             }
-                                                            regenChat("", "")
+                                                            // loop 回模型：纯聊天经选工具模型
+                                                            // 结合账本再选下一步，选不用工具才
+                                                            // 聊天答；能调工具的模型直连带工具。
+                                                            regenLoopReturn = { extraHint, fallbackText,
+                                                                    stripSig, stripObs ->
+                                                                val chatPure = regenRoute != null &&
+                                                                    regenRoute.chat.profile.caps.tools ==
+                                                                        ModelCapabilities.NO
+                                                                if (chatPure) regenPick(extraHint,
+                                                                    fallbackText, stripSig, stripObs)
+                                                                else regenChat(extraHint,
+                                                                    fallbackText, stripSig, stripObs)
+                                                            }
+                                                            regenPick = { extraHint, fallbackText,
+                                                                    stripSig, stripObs ->
+                                                                val route = regenRoute
+                                                                if (route == null) {
+                                                                    regenChat(extraHint, fallbackText,
+                                                                        stripSig, stripObs)
+                                                                } else {
+                                                                    busy = true
+                                                                    activity = "正在想…"
+                                                                    traceStep("重新生成自动工具路由：先让" +
+                                                                        "选工具模型（" + route.router.label +
+                                                                        "）判断，聊天模型（" +
+                                                                        route.chat.label + "）负责说话")
+                                                                    val pickTools = ReadOnlySuccessClosure
+                                                                        .stripSucceeded(tools, stripSig,
+                                                                            stripObs)
+                                                                    AppExecutors.launch {
+                                                                        val pick = AutoToolRouter.pick(
+                                                                            store, route, pickTools,
+                                                                            history.dropLast(1) +
+                                                                                regenLedgerHistory.map {
+                                                                                    Msg(it.first, it.second) },
+                                                                            lastUser,
+                                                                            ToolLoopEntry.REGEN)
+                                                                        runOnUiThread {
+                                                                            if (Stop.stopped) {
+                                                                                busy = false
+                                                                                return@runOnUiThread
+                                                                            }
+                                                                            when (pick) {
+                                                                                is AutoToolRouter.Pick.NoTool ->
+                                                                                    regenChat(listOf(extraHint,
+                                                                                        "选工具模型这轮没选工具" +
+                                                                                            "（不保证不需要、更不" +
+                                                                                            "保证已查实时），直接" +
+                                                                                            "正常回答，不要冒充已" +
+                                                                                            "查/已执行。" +
+                                                                                            RealtimeFacts
+                                                                                                .promptRule(false))
+                                                                                        .filter { it.isNotEmpty() }
+                                                                                        .joinToString(" "),
+                                                                                        fallbackText,
+                                                                                        stripSig, stripObs)
+                                                                                is AutoToolRouter.Pick.Failed -> {
+                                                                                    notice = pick.reason
+                                                                                    regenChat(listOf(extraHint,
+                                                                                        "这次工具路由没连上、" +
+                                                                                            "没有工具结果：正常" +
+                                                                                            "回答；要办事/查实时" +
+                                                                                            "明说这次没办成、卡" +
+                                                                                            "在哪，能答先答，不" +
+                                                                                            "让用户换模型或换说" +
+                                                                                            "法，不冒充已执行。")
+                                                                                        .filter { it.isNotEmpty() }
+                                                                                        .joinToString(" "),
+                                                                                        fallbackText,
+                                                                                        stripSig, stripObs)
+                                                                                }
+                                                                                is AutoToolRouter.Pick.Tools -> {
+                                                                                    val sig = toolLoopSignature(
+                                                                                        pick.calls)
+                                                                                    if (sig.isNotEmpty() &&
+                                                                                            sig == warnedLoopSig) {
+                                                                                        finishRegen(
+                                                                                            (if (fallbackText.isBlank())
+                                                                                                "" else fallbackText +
+                                                                                                "\n\n") +
+                                                                                                "连续相同工具调用" +
+                                                                                                "没有进展，已停下。" +
+                                                                                                "补充一句我换方法" +
+                                                                                                "接着办。",
+                                                                                            "相同调用无进展，已停下")
+                                                                                    } else {
+                                                                                        pendingLoopSig = sig
+                                                                                        val items =
+                                                                                            toolQueueItemsFromCalls(
+                                                                                                pickTools, pick.calls,
+                                                                                                lastUser)
+                                                                                        val argHints = items
+                                                                                            .filterIsInstance<
+                                                                                                ToolQueueItem.Failed>()
+                                                                                            .map { it.argRetryHint }
+                                                                                            .filter { it.isNotBlank() }
+                                                                                            .joinToString("；")
+                                                                                        val fbPlan =
+                                                                                            planToolQueueFallback(items)
+                                                                                        if (fbPlan.allFallback) {
+                                                                                            val plan =
+                                                                                                planToolLoopFallback(
+                                                                                                    fbPlan, ++loopRound,
+                                                                                                    ToolLoopEntry.REGEN)
+                                                                                            regenLedgerHistory =
+                                                                                                plan.historyMessages
+                                                                                            if (plan.brakeTerminal) {
+                                                                                                finishRegen(
+                                                                                                    (if (fallbackText.isBlank()) ""
+                                                                                                     else fallbackText + "\n\n") +
+                                                                                                        "连续相同调用没有进展，已停下。补充一句我换方法接着办。",
+                                                                                                    "相同调用无进展，已停下")
+                                                                                            } else regenLoopReturn(
+                                                                                                listOf(plan.observation,
+                                                                                                    argHints,
+                                                                                                    plan.summary)
+                                                                                                    .filter {
+                                                                                                        it.isNotEmpty() }
+                                                                                                    .joinToString(" "),
+                                                                                                fallbackText, "", "")
+                                                                                        } else {
+                                                                                            executeToolQueue(
+                                                                                                fbPlan.executable,
+                                                                                                null, lastUser,
+                                                                                                entry = ToolLoopEntry.REGEN,
+                                                                                                onOutcome = { outcome ->
+                                                                                                    val plan =
+                                                                                                        planToolLoopNext(
+                                                                                                            outcome,
+                                                                                                            ++loopRound,
+                                                                                                            listOf(
+                                                                                                                fbPlan.observation,
+                                                                                                                argHints)
+                                                                                                                .filter {
+                                                                                                                    it.isNotEmpty() }
+                                                                                                                .joinToString(" "),
+                                                                                                            signature =
+                                                                                                                pendingLoopSig,
+                                                                                                            entry = ToolLoopEntry.REGEN)
+                                                                                                    regenLedgerHistory =
+                                                                                                        plan.historyMessages
+                                                                                                    val fb =
+                                                                                                        formatToolQueueResults(
+                                                                                                            outcome.results)
+                                                                                                    if (isToolLoopNoProgress(
+                                                                                                            lastLoopSig,
+                                                                                                            lastLoopObs,
+                                                                                                            pendingLoopSig,
+                                                                                                            plan.observation,
+                                                                                                            ToolLoopEntry.REGEN)) {
+                                                                                                        if (warnedLoopSig ==
+                                                                                                                pendingLoopSig) {
+                                                                                                            finishRegen(fb +
+                                                                                                                "\n\n连续相同" +
+                                                                                                                "工具调用得到" +
+                                                                                                                "相同结果，没" +
+                                                                                                                "有进展，已停" +
+                                                                                                                "下。补充一句" +
+                                                                                                                "我换方法接着办。",
+                                                                                                                "相同调用无进展")
+                                                                                                        } else {
+                                                                                                            warnedLoopSig =
+                                                                                                                pendingLoopSig
+                                                                                                            lastLoopSig =
+                                                                                                                pendingLoopSig
+                                                                                                            lastLoopObs =
+                                                                                                                plan.observation
+                                                                                                            regenLoopReturn(
+                                                                                                                plan.summary +
+                                                                                                                    TOOL_LOOP_NO_PROGRESS_HINT,
+                                                                                                                fb, pendingLoopSig,
+                                                                                                                plan.observation)
+                                                                                                        }
+                                                                                                    } else {
+                                                                                                        lastLoopSig =
+                                                                                                            pendingLoopSig
+                                                                                                        lastLoopObs =
+                                                                                                            plan.observation
+                                                                                                        regenLoopReturn(
+                                                                                                            plan.summary, fb,
+                                                                                                            pendingLoopSig,
+                                                                                                            plan.observation)
+                                                                                                    }
+                                                                                                })
+                                                                                        }
+                                                                                    }
+                                                                                }
+                                                                            }
+                                                                        }
+                                                                    }
+                                                                }
+                                                            }
+                                                            when (regenDecision.mode) {
+                                                                EntryToolRouting.Mode.PICK_FIRST ->
+                                                                    regenPick("", "", "", "")
+                                                                EntryToolRouting.Mode.TEXT_ONLY ->
+                                                                    regenChat(regenDecision.reason +
+                                                                        "不要声称没真办的事已办成。",
+                                                                        "", "", "")
+                                                                EntryToolRouting.Mode.NATIVE_TOOLS ->
+                                                                    regenChat("", "", "", "")
+                                                            }
                                                         }
                                                     }
                                                 }

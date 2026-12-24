@@ -1,6 +1,7 @@
 package com.xlm.aperiolite.tools
 
 import com.xlm.aperiolite.core.AppLog
+import com.xlm.aperiolite.core.SessionScope
 
 import android.content.Context
 import com.xlm.aperiolite.core.Stop
@@ -218,7 +219,11 @@ data class ToolQueueOutcome(
      *  调用方判成败/错误码读它，不再读文案猜。
      *  暂停/中断时只含已定性的件，续跑时经
      *  priorTypedResults 带回保持同序。 */
-    val typedResults: List<ToolOutcome> = emptyList()
+    val typedResults: List<ToolOutcome> = emptyList(),
+    /** 逐件调用签名（工具名+归一参数）：与真结果件
+     *  逐件同序，账本/刹车逐件记账靠它，不靠整批签名
+     *  猜哪件重复。确认续跑的旧件签名未知留空占位。 */
+    val itemSignatures: List<String> = emptyList()
 )
 
 /** 模型 tool_calls → 队列项：禁止/参数问题变失败占位，
@@ -403,8 +408,17 @@ fun runToolQueueSequential(
     // 确认暂停续跑时带回已定性的强类型结果，保持同序；
     // 放 onEach 后不打乱存量位置参数调用
     priorTypedResults: List<ToolOutcome> = emptyList(),
+    // 入口隔离：无进展刹车/账本按入口分槽，主聊天跑着
+    // 时底部窗新一句不清主聊天的账。默认 WAKE 是还没
+    // 传入口的底部窗/助手面板旧接线（两者暂同槽，
+    // 助手面板接线时传 ASSIST 即分开）。
+    entry: ToolLoopEntry = ToolLoopEntry.WAKE,
+    // 无进展逐件刹车只管模型 loop 队列；用户自己
+    // 直达的队列传 false，自己说的直达不被旧警告拦
+    loopBrake: Boolean = true,
     // reason: "payment"=支付/扣费确认；"injection"=外部内容
     // 触发的发送/删除确认（界面文案分开说，不混成扣费）
+    round: Int = 1,
     onNeedConfirm: (item: ToolQueueItem.Run,
                     remaining: List<ToolQueueItem>,
                     resultsSoFar: List<ToolQueueResult>,
@@ -438,13 +452,26 @@ fun runToolQueueSequential(
         .map { ToolOutcome.fromLegacy(
             ToolResult(it.second, it.third), it.first) }
         .toMutableList()
+    // 逐件签名与真结果件同序：续跑旧件签名未知留空占位
+    val itemSignatures = MutableList(
+        ToolPipeline.realCount(priorResults)) { "" }
     // 真结果件与强类型结果同序登记：一处登记两边，
     // 防以后加分支只记一边导致错位
+    var currentItemSignature = ""
     fun record(name: String, outcome: ToolOutcome,
-               body: String = outcome.text) {
+               body: String = outcome.text,
+               itemSignature: String = currentItemSignature) {
         results += ToolQueueResult(name, outcome.ok, body)
         typedResults += outcome
+        itemSignatures += itemSignature
     }
+    // 无进展逐件刹车计数：整批只剩已警告件被拒、没有
+    // 一件真执行/参数占位时以 aborted 终局明说，不回
+    // 模型再原样调一轮空转；混合批其余件照跑不终局
+    var brakeRefusedCount = 0
+    var executedCount = 0
+    var placeholderCount = 0
+    var firstRunSeen = false
     // 队列层兜底：回退项即使被调用方直接传进来（重新生成/
     // 通话等没接回模型自然答的路），也不记录成失败上屏，
     // 只日志留痕；全部回退时结果为空，调用方据此回模型或
@@ -463,7 +490,8 @@ fun runToolQueueSequential(
     val capped = plan.capped
     val overCap = plan.overCap
     if (effectiveItems.isEmpty()) return ToolQueueOutcome(results,
-        runId = token, typedResults = typedResults)
+        runId = token, typedResults = typedResults,
+            itemSignatures = itemSignatures)
     // 选锁：本批真执行件全是纯只读（失败占位不执行不算）
     // 就持读锁，与外来只读并发；混一件写/导航就整段写锁
     // 独占防插队。嵌套在本线程已持写锁里沿用写锁重入；
@@ -491,7 +519,8 @@ fun runToolQueueSequential(
             results += ToolQueueResult("", false,
                 "已停止，剩余 " + effectiveItems.size + " 个工具未执行")
             return ToolQueueOutcome(results, aborted = true,
-                runId = token, typedResults = typedResults)
+                runId = token, typedResults = typedResults,
+            itemSignatures = itemSignatures)
         }
         locked = try {
             queueLock.tryLock(200, TimeUnit.MILLISECONDS)
@@ -500,7 +529,8 @@ fun runToolQueueSequential(
             results += ToolQueueResult("", false,
                 "已停止，剩余 " + effectiveItems.size + " 个工具未执行")
             return ToolQueueOutcome(results, aborted = true,
-                runId = token, typedResults = typedResults)
+                runId = token, typedResults = typedResults,
+            itemSignatures = itemSignatures)
         }
         if (!locked) {
             waitedMs += 200
@@ -521,17 +551,22 @@ fun runToolQueueSequential(
                 RestoreGate.BLOCKED_TEXT + "，剩余 " + left +
                     " 个工具未执行")
             return ToolQueueOutcome(results, aborted = true,
-                runId = token, typedResults = typedResults)
+                runId = token, typedResults = typedResults,
+            itemSignatures = itemSignatures)
         }
         if (abortedNow()) {
             val left = capped.size - i + overCap
             results += ToolQueueResult("", false,
                 "已停止，剩余 " + left + " 个工具未执行")
             return ToolQueueOutcome(results, aborted = true,
-                runId = token, typedResults = typedResults)
+                runId = token, typedResults = typedResults,
+            itemSignatures = itemSignatures)
         }
         when (item) {
             is ToolQueueItem.Failed -> {
+                placeholderCount++
+                currentItemSignature = toolLoopSignature(
+                    listOf(item.name to ""))
                 record(item.name,
                     ToolOutcome.Failure(item.text,
                         if (item.argRetryHint.isNotBlank())
@@ -560,6 +595,21 @@ fun runToolQueueSequential(
                     continue
                 }
                 val tool = safeItem.tool
+                // 逐件签名：账本/刹车逐件记账。无进展已明说
+                // 过的同一件（同工具同归一参数、结果相同）
+                // 再原样调就不再真执行——A-B-A-B 交替时
+                // 接线方只记一个警告签名会每轮覆盖、交替
+                // 两件永远真执行，累计集合在会话槽里才
+                // 刹得住。用户刚亲手确认的第一件不刹
+                // （确认就是明确要办这一件）；真进展件
+                // 从不进警告集合，永不被刹。
+                val itemSignature = toolLoopSignature(
+                    listOf(tool.nameEn to safeItem.arg))
+                currentItemSignature = itemSignature
+                val brakeRefused = loopBrake &&
+                    !(confirmedFirst && !firstRunSeen) &&
+                    toolLoopItemWarned(entry, itemSignature)
+                firstRunSeen = true
                 // 闸门判定抛异常 fail-closed（审计：原来 catch
                 // 成 RUN_DIRECT，付款确认能被异常绕过）。判不
                 // 出来就不执行这一件，明说，其余照跑。
@@ -579,6 +629,17 @@ fun runToolQueueSequential(
                 val injectionConfirm =
                     gatePair?.second == "injection"
                 when {
+                    brakeRefused -> {
+                        brakeRefusedCount++
+                        record(tool.name, ToolOutcome.Refused(
+                            "「" + tool.name + "」刚才已原样" +
+                                "调用过且结果相同、没有进展，" +
+                                "已停下不再重复执行，未执行。" +
+                                "换个方法、改参数，或补充一句" +
+                                "我再接着办"),
+                            itemSignature = itemSignature)
+                        doneCount++
+                    }
                     tool.risk == Risk.BLOCK ||
                         gate == GateDecision.REFUSED -> {
                         val declined =
@@ -645,6 +706,28 @@ fun runToolQueueSequential(
                                 queueLock.unlock()
                                 locked = false
                             }
+                            val confirmReason = if (injectionConfirm)
+                                "injection" else "payment"
+                            val scopeNote = ExternalTaint.sourceSummary(
+                                tool.nameEn, safeItem.arg,
+                                reason = confirmReason, tainted = tainted)
+                            com.xlm.aperiolite.core.AgentCheckpointStore.save(
+                                com.xlm.aperiolite.core.AgentRunCheckpoint(
+                                    runId = token,
+                                    sessionOwner = com.xlm.aperiolite.core.SessionScope.currentOwner() ?: "default",
+                                    round = round.coerceAtLeast(1),
+                                    pendingToolName = tool.name,
+                                    pendingToolNameEn = tool.nameEn,
+                                    pendingLegacyArg = safeItem.arg,
+                                    pendingTypedArgsJson = safeItem.typedArgs.toJSONObject().toString(),
+                                    confirmReason = confirmReason,
+                                    confirmScopeNote = scopeNote,
+                                    remainingCount = remaining.size,
+                                    priorResultCount = results.size,
+                                    tainted = tainted,
+                                    taintSource = ExternalTaint.source()
+                                )
+                            )
                             val callbackOk = try {
                                 onNeedConfirm(safeItem, remaining,
                                     results.toList(),
@@ -653,8 +736,7 @@ fun runToolQueueSequential(
                                     // NEED_CONFIRM，只靠 reason
                                     // 区分：注入确认不许误报成
                                     // 付款确认（界面文案分开说）
-                                    if (injectionConfirm)
-                                        "injection" else "payment")
+                                    confirmReason)
                                 true
                             } catch (e: OutOfMemoryError) {
                                 throw e
@@ -677,11 +759,13 @@ fun runToolQueueSequential(
                                 }
                                 return ToolQueueOutcome(results,
                                 runId = token,
-                                typedResults = typedResults)
+                                typedResults = typedResults,
+            itemSignatures = itemSignatures)
                             }
                             return ToolQueueOutcome(results,
                                 paused = true, runId = token,
-                                typedResults = typedResults)
+                                typedResults = typedResults,
+            itemSignatures = itemSignatures)
                         }
                     }
                     else -> {
@@ -727,6 +811,7 @@ fun runToolQueueSequential(
                             ToolOutcome.Failure(
                                 "工具插件异常，没确认办成")
                         }
+                        executedCount++
                         val r = outcome.toLegacy()
                         try {
                             onEach(tool, safeItem.arg, r)
@@ -758,6 +843,28 @@ fun runToolQueueSequential(
                             if (r.ok) body
                             else body + ToolAntiLoop.failureHint(
                                 body, tool.nameEn, tool.name))
+                        com.xlm.aperiolite.core.AgentToolLedger.record(
+                            round = round.coerceAtLeast(1),
+                            toolName = tool.name,
+                            nameEn = tool.nameEn,
+                            status = when {
+                                outcome is ToolOutcome.Cancelled -> "cancelled"
+                                outcome is ToolOutcome.Refused -> "refused"
+                                isScanIncomplete(body) &&
+                                    (r.ok || deletedPositiveCount(body)) -> "partial"
+                                !r.ok -> "failed"
+                                else -> "done"
+                            },
+                            rawText = body0,
+                            errorCode = if (outcome is ToolOutcome.Failure)
+                                outcome.code.wire else "",
+                            retryable = if (outcome is ToolOutcome.Failure)
+                                outcome.retryable else false,
+                            verifyBeforeRetry = if (outcome is ToolOutcome.Failure)
+                                outcome.verifyBeforeRetry else false,
+                            sourceTag = if (ExternalTaint.isExternalRead(tool.nameEn))
+                                "external_read" else "tool"
+                        )
                         doneCount++
                       }
                     }
@@ -766,8 +873,16 @@ fun runToolQueueSequential(
         }
         firstConfirmed = false
     }
-    return ToolQueueOutcome(results, runId = token,
-        typedResults = typedResults)
+    // 整批只剩已警告件被刹、没一件真执行也没参数占位
+    // 要模型改：以 aborted 终局明说（各入口汇总上屏/
+    // 念出），不回模型再原样调一轮。混合批有真执行或
+    // 占位时照常回模型决定下一步，不一刀切终局。
+    val brakeTerminal = brakeRefusedCount > 0 &&
+        executedCount == 0 && placeholderCount == 0
+    return ToolQueueOutcome(results, aborted = brakeTerminal,
+        runId = token,
+        typedResults = typedResults,
+            itemSignatures = itemSignatures)
     } finally {
         if (locked) queueLock.unlock()
     }
@@ -804,12 +919,37 @@ fun stripInternalHints(text: String): String {
  * 轮数只留痕计数，永不因轮数截断；停不停由用户停止、
  * 模型不再调工具、三例外确认决定。接线（MainActivity，
  * 本文件不改界面）：finishToolQueue 非暂停/非停止时按
- * 本计划把 observation 作为 extraHint 回 startChat 且
- * 不摘工具，模型新 tool_calls 再进队列，如此
- * 循环；模型回纯文本即终局。参数失败/未知工具都走本
+ * 本计划把 observation 作为 extraHint 回 startChat，
+ * 模型新 tool_calls 再进队列，如此循环；模型回纯文本
+ * 即终局。每轮观察先入工具观察账本（内部 role=tool
+ * 累计，见 ToolObservationLedger；到供应商时没有
+ * tool_call_id 配对，各层降级成 user 侧「[工具结果]」
+ * 文字，信息不丢、不宣称原生 tool 直达）：接线方
+ * （主聊天/底部窗/通话/重新生成）把本轮 signature
+ * 与入口 entry 传进来，下一轮模型历史带账本
+ * historyMessages、提示只带累计清单 summary
+ * （观察原文已在历史里，不再整段塞 extraHint 重复一份），
+ * 工具清单按 stripSucceeded 摘本轮成功只读（逐件
+ * 记账，混合批也摘成功的那几件；只摘下一轮，之后
+ * 真要复查照常能调）。账本/指纹/警告集合按入口
+ * 分槽（ToolLoopEntry）：主聊天跑着时底部窗新一句
+ * 只清底部窗槽，不清主聊天账。新任务开始接线方调
+ * resetToolLoopLedger(entry) 清本入口账+指纹+警告
+ * （通话/底部窗轮次跨句不归零，只靠 round<=1 清账
+ * 会串上个任务）。
+ * 参数失败/未知工具都走本
  * 观察继续，不再一次后问用户/报没正常回答。防失控不
  * 设轮数顶：靠用户停止 + 无进展检测（见下）。
  */
+/**
+ * 工具 loop 入口槽：账本/累计指纹/无进展警告集合按
+ * 入口隔离，不再全局单例串话（主聊天跑着时底部窗
+ * 新一句 reset 清掉主聊天账本就是旧病）。没传入口
+ * 的旧接线默认 WAKE（底部窗）；助手面板接线时传
+ * ASSIST 即与底部窗分开，未传前两者暂同槽。
+ */
+enum class ToolLoopEntry { WAKE, MAIN, CALL, REGEN, ASSIST }
+
 enum class ToolLoopNext {
     /** 结果回模型，模型决定继续调工具或回答。 */
     RETURN_TO_MODEL,
@@ -821,25 +961,81 @@ enum class ToolLoopNext {
 
 data class ToolLoopPlan(
     val next: ToolLoopNext,
-    /** 喂模型的观察（RETURN_TO_MODEL 时用，含失败恢复）。 */
+    /** 本轮观察全文（含累计清单段）：无进展判定与
+     *  stripSucceeded 判定用；喂模型走 historyMessages
+     *  + summary，不再整段塞提示重复一份。 */
     val observation: String = "",
     /** 第几轮工具执行（只留痕，不设上限）。 */
-    val round: Int = 1
+    val round: Int = 1,
+    /** 账本累计清单段（已完成/成功只读收口名单），
+     *  接线方并入下一轮提示；没已完成时为空。 */
+    val summary: String = "",
+    /** 账本历史（内部 role=tool 累计，到供应商降级
+     *  user 文字）：接线方拼进下一轮模型历史。
+     *  暂停/停止为空，不回模型绕过确认。 */
+    val historyMessages: List<Pair<String, String>> =
+        emptyList(),
+    /** 全回退无进展刹车终局：同一回退观察已明说过
+     *  还原样回退，接线方停下明说、不再回模型空转。
+     *  普通轮次恒 false，真进展永不触发。 */
+    val brakeTerminal: Boolean = false
 )
 
 fun planToolLoopNext(outcome: ToolQueueOutcome,
                      round: Int = 1,
-                     fallbackObservation: String = ""):
-        ToolLoopPlan = when {
-    outcome.paused -> ToolLoopPlan(
+                     fallbackObservation: String = "",
+                     signature: String = "",
+                     entry: ToolLoopEntry =
+                         ToolLoopEntry.WAKE): ToolLoopPlan {
+    if (outcome.paused) return ToolLoopPlan(
         ToolLoopNext.WAIT_CONFIRM, round = round)
-    outcome.aborted -> ToolLoopPlan(
+    if (outcome.aborted) return ToolLoopPlan(
         ToolLoopNext.STOPPED, round = round)
-    else -> ToolLoopPlan(ToolLoopNext.RETURN_TO_MODEL,
-        observation = toolLoopObservation(
-            outcome.results, fallbackObservation,
-            outcome.typedResults),
-        round = round)
+    // 工具观察进本入口账本累计：每轮观察带本任务已
+    // 完成清单，模型看得见已办完什么、不重复办；
+    // 第 1 轮清本入口旧账，不把上个任务的已完成
+    // 带进来，也不碰别的入口正在跑的账。
+    // 暂停等三例外确认/已停止不入账、不回模型。
+    val session = toolLoopSession(entry)
+    if (round <= 1) session.clear()
+    session.resetFallbackTracking()
+    // 入账前先判本轮是不是原样重复（指纹窗口见过）：
+    // 是就把本批逐件签名记进累计警告集合，下一轮
+    // 队列逐件刹车不再真执行。接线方只记一个警告
+    // 签名时 A-B-A-B 交替会每轮覆盖、永远真执行；
+    // 累计集合不覆盖，交替也刹得住。只读件以前
+    // 已成功收口、这轮又成功原样查的，逐件记警告
+    // （混合批里其余真进展件不连带）。
+    val observation0 = toolLoopObservation(
+        outcome.results, fallbackObservation,
+        outcome.typedResults)
+    val repeatBatch = session.ledger.wouldBrake(
+        signature, observation0)
+    // 只读逐件签名记账：同工具不同参数（查北京后
+    // 查上海）是新查询不警告，只有同一件原样成功
+    // 过又成功才记警告
+    val readOnlyItemsBefore = session.readOnlyItemSnapshot()
+    val ledgerEntry = session.ledger.append(
+        round, signature, outcome.results,
+        outcome.typedResults, fallbackObservation)
+    if (repeatBatch) {
+        session.warnCall(signature)
+        outcome.itemSignatures.filter { it.isNotBlank() }
+            .forEach { session.warnItem(it) }
+    }
+    val readOnlyNames = ledgerEntry.readOnlySucceeded.toSet()
+    val readOnlyItems = outcome.itemSignatures.filter {
+        it.isNotBlank() && ReadOnlySuccessClosure
+            .signatureTools(it).firstOrNull() in readOnlyNames }
+    readOnlyItems.filter { it in readOnlyItemsBefore }
+        .forEach { session.warnItem(it) }
+    session.recordReadOnlyItems(readOnlyItems)
+    val summary = session.ledger.renderSummary()
+    return ToolLoopPlan(ToolLoopNext.RETURN_TO_MODEL,
+        observation = ledgerEntry.observation +
+            if (summary.isEmpty()) "" else "\n" + summary,
+        round = round, summary = summary,
+        historyMessages = session.ledger.historyMessages())
 }
 
 /** 一批模型调用的签名（工具名+参数原文，顺序敏感）：
@@ -847,7 +1043,197 @@ fun planToolLoopNext(outcome: ToolQueueOutcome,
  *  签名就变，照常执行）。 */
 fun toolLoopSignature(calls: List<Pair<String, String>>): String =
     calls.joinToString("\u0001") {
-        it.first + "\u0002" + normalizeLoopArgs(it.first, it.second) }
+        val name = normalizeLoopToolName(it.first)
+        name + "\u0002" + normalizeLoopArgs(name, it.second) }
+
+/** 签名工具名归一：中文名/驼峰/带前缀与英文名同一件。 */
+internal fun normalizeLoopToolName(raw: String): String {
+    val t = raw.trim().trim('`', '"', '\'', '「', '」')
+        .substringAfterLast('.').substringAfterLast(':')
+        .substringAfterLast('/')
+    val aliases = mapOf(
+        "系统状态" to "system_status", "电量" to "system_status",
+        "设备信息" to "system_status", "时间日期" to "datetime",
+        "当前时间" to "datetime", "能力清单" to "capability_list",
+        "联网搜索" to "web_search", "读取链接" to "read_url",
+        "列文件" to "list_files", "查找文件" to "find_file",
+        "读文件" to "read_file", "删文件" to "delete_files",
+        "下一首" to "media_next", "上一首" to "media_prev")
+    aliases[t]?.let { return it }
+    return t.replace(Regex("([a-z0-9])([A-Z])"), "$1_$2")
+        .replace(Regex("[\\s\\-]+"), "_").lowercase().trim('_')
+}
+
+/**
+ * 只读成功收口单一真源（融合外壳攒批，2026-12-24）：
+ * 以前只读名单散在三处各写一份——无参归一集、循环
+ * 只读集、观察尾巴文案，改一处漏一处，system_status
+ * 成功反复调用 60 步就是收口口径对不上。现在名单、
+ * 无参子集、全成功判定、收口文案、成功摘工具全从
+ * 这里出，签名归一/无进展刹车/观察账本共用。
+ * 成员按真只读补齐（2026-12-24 核查漏 20+ 件：
+ * weather_query/device_info/wifi_info/pc_status 等
+ * 原样重调永不刹）；随机数/随机决定重复有新结果、
+ * resume_video 是动作、pc_clipboard/screen_elements
+ * 读写混一件，都不进名单。计划模式放行表
+ * （Ap1PackTools）与空参补齐表（Tools）是别的
+ * 用途，不并进来冒充同一件事，只拿来对账找漏。
+ * screen 读写混一件：按参数判，只有纯读屏说法
+ * 算只读，点击/返回/虚拟屏是动作不收口不摘。
+ * 模型是主：收口只说「查到了别原样重查」，不替模型
+ * 决定下一步、不摘失败的只读（失败可换方法重试）；
+ * 混合批逐件记账：成功的那几件只读照摘照记，
+ * 混了动作不整批作废收口。
+ */
+object ReadOnlySuccessClosure {
+    /** 只读查询工具：成功后原样重调没有新信息。 */
+    val tools: Set<String> = setOf(
+        "system_status", "datetime", "capability_list",
+        "check_app", "file_info", "file_hash", "list_files",
+        "find_file", "read_file", "web_search", "read_url",
+        "browser_read", "screen", "current_screen",
+        "check_screen", "get_screen", "recent_notifications",
+        "notification_digest", "clipboard_read", "app_usage",
+        "bluetooth_devices", "github_query", "nearby_poi",
+        "exchange_rate", "lunar_date", "holiday_countdown",
+        "calculator", "color_convert", "currency_convert",
+        "date_interval", "encode_decode", "image_info",
+        "dns_lookup", "net_speed", "storage_advice",
+        "workspace_files", "get_capabilities",
+        "list_capabilities", "list_tools", "list_functions",
+        // 2026-12-24 对账补齐的真只读（原样重调无新信息）
+        "weather_query", "stock_query", "device_info",
+        "wifi_info", "pc_status", "pc_window_list",
+        "pc_processes", "pc_files", "public_ip",
+        "sensor_read", "device_location", "office_read",
+        "search_sources", "crossref_search",
+        "browser_console", "browser_wait", "action_timing",
+        "self_manage", "train_12306", "qr_decode",
+        "word_count", "text_clean", "timestamp_tz",
+        "life_calc", "local_summary", "translate_text")
+
+    /** 无参只读子集：参数只是换说法，签名不认参数原文。
+     *  必须是 [tools] 子集，单测钉死防漂移。 */
+    val noArgTools: Set<String> = setOf(
+        "system_status", "datetime", "capability_list",
+        "recent_notifications", "notification_digest",
+        "clipboard_read", "app_usage", "bluetooth_devices",
+        "storage_advice", "get_capabilities",
+        "list_capabilities", "list_tools", "list_functions",
+        "net_speed", "device_info", "wifi_info",
+        "pc_status", "pc_window_list", "pc_processes",
+        "public_ip", "sensor_read", "device_location",
+        "action_timing", "self_manage")
+
+    /** 收口文案唯一出处：观察尾巴与账本共用这一句。 */
+    const val CLOSURE_HINT =
+        "信息已经够回答就直接回答，不要重复调用同一只读查询；"
+
+    /**
+     * 按工具+参数判只读：screen 读写混一件，只有纯
+     * 读屏说法（与计划模式同一口径 screenReadOnlyArg，
+     * 签名里是归一参数同样认）算只读；点击/返回/
+     * 回桌面/虚拟屏是动作，成功不收口、不摘工具，
+     * 以前按名字判把点击误判只读、点完就摘掉 screen
+     * 下一轮没法接着操作。其余名单内工具参数不改
+     * 只读性。没给参数时 screen 按默认读屏算。
+     */
+    fun isReadOnly(nameEn: String, arg: String = ""): Boolean {
+        val name = normalizeLoopToolName(nameEn)
+        if (name !in tools) return false
+        if (name == "screen") return screenReadOnlyArg(arg) ||
+            canonicalLoopArgs(arg) in listOf(
+                "读当前屏幕", "当前屏幕有什么", "屏幕上有什么",
+                "看屏幕", "读屏幕", "当前屏幕", "读屏")
+        return true
+    }
+
+    fun isNoArg(nameEn: String): Boolean =
+        normalizeLoopToolName(nameEn) in noArgTools
+
+    /** 签名逐件拆开：(工具名， 归一参数)，顺序保留。 */
+    fun signaturePieces(
+        signature: String
+    ): List<Pair<String, String>> =
+        signature.split("\u0001")
+            .filter { it.isNotEmpty() }
+            .map {
+                it.substringBefore("\u0002") to
+                    it.substringAfter("\u0002", "")
+            }
+
+    /** 签名里的工具名（顺序保留，去重在调用方按需）。 */
+    fun signatureTools(signature: String): List<String> =
+        signaturePieces(signature).map { it.first }
+
+    /** 一批全是只读查询（按参数判，screen 点击不算；
+     *  混一件动作就不算整批收口，逐件记账另走
+     *  [succeededTools]）。 */
+    fun allReadOnly(signature: String): Boolean {
+        val pieces = signaturePieces(signature)
+        return pieces.isNotEmpty() && pieces.all {
+            isReadOnly(it.first, it.second) }
+    }
+
+    /** 观察头全成功口径（与 toolLoopObservation 同源文案）：
+     *  成功件>0 且失败 0。 */
+    fun isAllSuccessObservation(observation: String): Boolean =
+        Regex("成功\\s*[1-9][0-9]*\\s*件，失败\\s*0\\s*件")
+            .containsMatchIn(observation)
+
+    /** 只读全成功 = 收口：再原样调只会拿到同一份结果，
+     *  电量/网络文案翻转也不算新信息。 */
+    fun closesLoop(signature: String,
+                   observation: String): Boolean =
+        allReadOnly(signature) &&
+            isAllSuccessObservation(observation)
+
+    /**
+     * 成功只读摘工具名单，逐件记账：观察状态行与
+     * 签名逐件同序对齐，哪件只读（按参数判）且
+     * status=done 就记哪件——只读+动作混合批也摘
+     * 成功的那几件只读，以前整批不算收口、成功
+     * 只读不摘不记、原样重调永不刹。失败/partial
+     * 只读不摘，模型可换方法重试。状态行件数与
+     * 签名对不上（调用被替换/丢弃）不猜对齐关系：
+     * 只在整批全只读全成功时按旧口径整批记。
+     */
+    fun succeededTools(signature: String,
+                       observation: String): List<String> {
+        val pieces = signaturePieces(signature)
+        if (pieces.isEmpty()) return emptyList()
+        val statuses = Regex(
+            "\\[状态\\] .+? status=(\\w+)")
+            .findAll(observation)
+            .map { it.groupValues[1] }.toList()
+        if (statuses.size == pieces.size) {
+            return pieces.zip(statuses)
+                .filter { (piece, status) ->
+                    status == "done" &&
+                        isReadOnly(piece.first, piece.second) }
+                .map { it.first.first }.distinct()
+        }
+        return if (closesLoop(signature, observation))
+            signatureTools(signature).distinct()
+        else emptyList()
+    }
+
+    /** 从下一轮工具清单摘掉已成功收口的只读工具；
+     *  其余原样保留，摘不摘由收口判定一处说了算。 */
+    fun stripSucceeded(candidates: List<Tool>,
+                       signature: String,
+                       observation: String): List<Tool> {
+        val strip = succeededTools(signature, observation)
+            .toSet()
+        if (strip.isEmpty()) return candidates
+        return candidates.filter {
+            normalizeLoopToolName(it.safe().nameEn) !in strip }
+    }
+}
+
+/** 兼容旧名：真源在 [ReadOnlySuccessClosure]，不再另抄一份。 */
+internal val READ_ONLY_LOOP_TOOLS: Set<String> =
+    ReadOnlySuccessClosure.tools
 
 /**
  * 批量删文件换说法归一：真机模型每轮把「扫描手机删除apk」
@@ -856,6 +1242,11 @@ fun toolLoopSignature(calls: List<Pair<String, String>>): String =
  * 范围/类型真变了签名才变，正常改参数照常执行。
  */
 internal fun normalizeLoopArgs(tool: String, args: String): String {
+    // 无参只读查询换说法是同一件事：「查看我的设备信息」
+    // 与「设备信息」签名必须相同，刹车才刹得住。
+    // 名单走只读成功收口单一真源，不再这里另抄一份
+    if (ReadOnlySuccessClosure.isNoArg(tool))
+        return "readonly:" + normalizeLoopToolName(tool)
     // 通用规范化（借头部 agent 的 canonical args 思路自研）：
     // JSON 键序/空格/标点/礼貌填充词差异不算新调用。只对
     // 失败易绕圈的查找/文件/发送类收紧；下一首/上滑这类
@@ -955,25 +1346,157 @@ internal fun canonicalLoopArgs(args: String): String {
 
 /**
  * 无进展判定（防失控的唯一自动刹车，不设轮数上限）：
- * 上一轮与这一轮调用签名完全相同、且工具观察也完全
- * 相同 = 原样重复且结果没变。接线方先把无进展明说
- * 回模型（仍带工具，模型可换方法/改参数/直接答）；
- * 模型再原样调一次才停下明说留重试。参数或结果有
- * 任何变化都不算无进展，长任务多少轮都照跑。
+ * 累计指纹窗口（融合外壳攒批，2026-12-24）：以前只比
+ * 上一轮，模型 A-B-A 交替重调就绕过刹车（查电量→查
+ * 时间→查电量……）。现在每轮调用+观察算一个指纹进
+ * 累计窗口，窗口内见过同一指纹 = 原样重复且结果没变，
+ * A-B-A 也刹。接线方先把无进展明说回模型（仍带工具，
+ * 模型可换方法/改参数/直接答）；再原样调才停下明说
+ * 留重试。参数或结果有任何变化指纹就变，长任务照跑。
+ */
+
+/**
+ * 一轮的无进展指纹；null = 本轮有真进展、永不刹车
+ * （下一首/上滑/批量删真删个数在变，审计：数字全归一
+ * 曾把「删了 71→30→5」判成无进展误杀）。
+ * 只读全成功走收口指纹（不认观察原文）：查电量成功后
+ * 原样重调只会拿到同一份结果，充电/网络文案翻转也不
+ * 算新信息，真机 system_status 成功反复调用 60 步就是
+ * 把成功一律当进展放行。其余指纹 = 签名+归一观察，
+ * 结果真变了指纹就变，不误拦改参数/换方法。
+ * 通用成功（打开应用/设提醒/混合批全成功）原样重复
+ * 且结果逐字相同同样是空转，进指纹刹车——以前
+ * 「成功>0」一律算真进展，混合批（只读+动作）原样
+ * 重调永不刹。真进展永不刹只留三类：真删/真清理
+ * 正数个数（个数变了观察就变）、本来就要重复的
+ * 动作（下一首/上滑/音量/媒体）、结果真变了的。
+ * 成功删 0/扫不全不算进展（见 loopObservationMadeProgress）。
+ */
+internal fun toolLoopFingerprint(signature: String,
+                                 observation: String): String? {
+    if (signature.isEmpty() || observation.isEmpty())
+        return null
+    if (ReadOnlySuccessClosure.closesLoop(signature,
+            observation))
+        return signature + "\u0003readonly-success"
+    if (loopObservationMadeProgress(observation) &&
+        (deletedPositiveCount(observation) ||
+            ReadOnlySuccessClosure.signatureTools(signature)
+                .any { name ->
+                    listOf("next", "prev", "scroll", "swipe",
+                        "volume", "brightness", "media",
+                        "music").any { it in name } }))
+        return null
+    return signature + "\u0003" +
+        normalizeLoopObservation(observation)
+}
+
+/**
+ * 累计指纹窗口：有界（默认留最近 32 个指纹），满了
+ * 丢最旧，不设轮数上限、不因轮数截断任务。线程安全。
+ * 每入口一个窗口（见 ToolLoopSession），主聊天/通话/
+ * 底部窗交错跑不互相喂指纹；真进展指纹为 null
+ * 根本不进窗口，永不误刹。
+ */
+class ToolLoopFingerprintWindow(
+    private val maxEntries: Int = 32
+) {
+    private val fingerprints = ArrayDeque<String>()
+
+    val size: Int
+        get() = synchronized(fingerprints) { fingerprints.size }
+
+    /** 查本轮指纹见过没有，并记账；true = 无进展刹车。 */
+    fun checkAndRecord(signature: String,
+                       observation: String): Boolean {
+        val fp = toolLoopFingerprint(signature, observation)
+            ?: return false
+        synchronized(fingerprints) {
+            if (fp in fingerprints) return true
+            fingerprints.addLast(fp)
+            while (fingerprints.size > maxEntries)
+                fingerprints.removeFirst()
+            return false
+        }
+    }
+
+    /** 只查不记账：账本预判本轮会不会刹车用。 */
+    fun seen(signature: String,
+             observation: String): Boolean {
+        val fp = toolLoopFingerprint(signature, observation)
+            ?: return false
+        return synchronized(fingerprints) { fp in fingerprints }
+    }
+
+    fun clear() {
+        synchronized(fingerprints) { fingerprints.clear() }
+    }
+
+    fun snapshot(): List<String> =
+        synchronized(fingerprints) { fingerprints.toList() }
+}
+
+/** 清默认入口累计窗口（单测隔离用）。 */
+internal fun resetToolLoopFingerprintWindow() =
+    toolLoopSession(ToolLoopEntry.WAKE).window.clear()
+
+/**
+ * 无进展判定（接线方口径）：每轮传上一轮签名/观察，
+ * 第一轮传空。窗口与警告集合都在本入口会话槽里
+ * 累计——判定为无进展时把本批签名记进累计警告
+ * 集合（不覆盖旧警告），A-B-A-B 交替时接线方
+ * 单个警告变量被覆盖也不丢，队列逐件刹车靠
+ * planToolLoopNext 记的逐件警告集合停执行。
+ * 新任务第一轮传空上一轮签名：清本入口窗口+警告，
+ * 不拿旧任务的指纹刹新任务，也不碰别的入口。
  */
 fun isToolLoopNoProgress(prevSignature: String,
                          prevObservation: String,
                          signature: String,
-                         observation: String): Boolean {
-    if (signature.isEmpty() || signature != prevSignature ||
-        observation.isEmpty()) return false
-    // 真办成了不算无进展：下一首/上滑/批量删每轮都有
-    // 真进展时不许刹车（审计：数字全归一曾把「删了
-    // 71→30→5」判成无进展误杀）。只有失败/部分/没办成
-    // 且观察没变，才是绕圈。
-    if (loopObservationMadeProgress(observation)) return false
-    return normalizeLoopObservation(observation) ==
-        normalizeLoopObservation(prevObservation)
+                         observation: String,
+                         entry: ToolLoopEntry =
+                             ToolLoopEntry.WAKE): Boolean {
+    if (signature.isEmpty() || observation.isEmpty())
+        return false
+    val session = toolLoopSession(entry)
+    if (prevSignature.isEmpty()) {
+        // 新任务第一轮：清旧账只记本轮，本轮永不刹车
+        session.window.clear()
+        session.clearWarnings()
+        session.window.checkAndRecord(signature, observation)
+        return false
+    }
+    // 上一轮先入账（接线方只给上一轮，累计靠逐轮喂），
+    // 再查本轮：A-A 与 A-B-A 同一口径
+    session.window.checkAndRecord(
+        prevSignature, prevObservation)
+    val noProgress = session.window.checkAndRecord(
+        signature, observation)
+    if (noProgress) session.warnCall(signature)
+    return noProgress
+}
+
+/**
+ * 滑动窗口无进展判定（融合 Anthropic / LangGraph 防空转思路）：
+ * 同时捕获 A→A 相邻重复与 A→B→A 震荡，但不误杀真正有进展的动作
+ * （例如批量删除个数变化、下一首、参数变更）。
+ */
+fun isToolLoopNoProgressWindow(
+    signature: String,
+    observation: String
+): com.xlm.aperiolite.core.LoopProgressTracker.LoopVerdict {
+    if (signature.isEmpty() || observation.isEmpty())
+        return com.xlm.aperiolite.core.LoopProgressTracker.LoopVerdict.OK
+    val tools = signature.split("")
+        .map { it.substringBefore("") }
+    val readOnly = tools.isNotEmpty() &&
+        tools.all { it in READ_ONLY_LOOP_TOOLS }
+    val madeProgress = !readOnly && loopObservationMadeProgress(observation)
+    return com.xlm.aperiolite.core.LoopProgressTracker.recordAndCheck(
+        signature = signature,
+        normalizedObservation = normalizeLoopObservation(observation),
+        madeProgress = madeProgress
+    )
 }
 
 /**
@@ -1000,12 +1523,27 @@ internal fun loopObservationMadeProgress(text: String): Boolean {
 
 /**
  * 观察归一：只抹耗时/大小这类每轮必变的数字；个数
- * （删了几个/剩几个）是真进展证据，保留不抹。
+ * （删了几个/剩几个）是真进展证据，保留不抹。账本
+ * 累计清单段每轮都在变（已完成件数递增），指纹前
+ * 整段剥掉，否则同调用同结果也永远对不上、A-B-A
+ * 刹不住；无进展明说（hint）不剥——接线方靠它区分
+ * 「已明说回模型」与「原样重复」，剥了会提前停下、
+ * 模型没机会换方法。
  */
-internal fun normalizeLoopObservation(text: String): String =
-    text.replace(
-        Regex("[0-9]+(?:\\.[0-9]+)?\\s*(?:毫秒|秒|分钟|MB|KB|GB|mb|kb|gb)"),
-        "#")
+internal fun normalizeLoopObservation(text: String): String {
+    var t = text
+    val markerAt = t.indexOf(TOOL_LEDGER_MARKER)
+    if (markerAt >= 0) {
+        val hintAt = t.indexOf(
+            TOOL_LOOP_NO_PROGRESS_HINT, markerAt)
+        t = if (hintAt >= 0)
+            t.substring(0, markerAt) + t.substring(hintAt)
+        else t.substring(0, markerAt)
+    }
+    return t.replace(
+        Regex("[0-9]+(?:\\.[0-9]+)?\\s*(?:毫秒|秒|分钟|MB|KB|GB|mb|kb|gb|%)"),
+        "#").trimEnd()
+}
 
 /** 无进展时并入观察的明说（仍带工具回模型，不终局）。 */
 const val TOOL_LOOP_NO_PROGRESS_HINT =
@@ -1014,12 +1552,384 @@ const val TOOL_LOOP_NO_PROGRESS_HINT =
         "批工具：换方法、改参数，或直接向用户说明卡在" +
         "哪、还差什么。"
 
-/** 全部回退（没进队列）时的回模型计划：观察+原则。 */
+/** 全部回退（没进队列）时的回模型计划：观察+原则。
+ *  本轮没真执行不入账，但前面几轮本入口账本历史/
+ *  清单照常带给下一轮模型，不因一轮回退丢已完成
+ *  记录；回模型仍带工具，模型可换工具再试，不是
+ *  终局（自动路由选工具模型同口径，见 ToolRouter）。 */
 fun planToolLoopFallback(
-    plan: ToolQueueFallbackPlan, round: Int = 1
-): ToolLoopPlan = ToolLoopPlan(
-    ToolLoopNext.RETURN_TO_MODEL,
-    observation = plan.observation, round = round)
+    plan: ToolQueueFallbackPlan, round: Int = 1,
+    entry: ToolLoopEntry = ToolLoopEntry.WAKE
+): ToolLoopPlan {
+    val session = toolLoopSession(entry)
+    // 全回退重复刹车：同一回退观察第二次明说换工具，
+    // 第三次仍原样回退 = 无进展空转，brakeTerminal
+    // 让接线方停下明说。换了观察/真执行过就重新计，
+    // 不设轮数顶、只刹无进展。
+    val (terminal, hint) =
+        session.fallbackBrake(plan.observation)
+    return ToolLoopPlan(
+        if (terminal) ToolLoopNext.STOPPED
+        else ToolLoopNext.RETURN_TO_MODEL,
+        observation = plan.observation + hint,
+        round = round,
+        summary = session.ledger.renderSummary(),
+        historyMessages = session.ledger.historyMessages(),
+        brakeTerminal = terminal)
+}
+
+/** 账本累计清单段标记：指纹归一认它整段剥掉。 */
+const val TOOL_LEDGER_MARKER = "【工具观察账本】"
+
+/**
+ * 工具观察账本一条（融合外壳攒批，2026-12-24）：
+ * 以前每轮观察只塞 system 提示（extraHint），模型看
+ * 不到前面几轮办过什么，只能靠当轮结果猜，重复查/
+ * 重复办。现在每轮真结果按内部 role=tool 入账累计，
+ * 历史消息直接取 [ToolObservationLedger.historyMessages]
+ * 拼进对话历史，不再只塞 system；到供应商时没有
+ * tool_call_id 配对，OpenAI 兼容/原生/本地各层都
+ * 降级成 user 侧「[工具结果]」文字（孤儿结果自动
+ * 降级，信息不丢），不宣称原生 tool 角色直达。
+ * 每轮回模型的观察另带累计已完成清单。
+ * [signature] 接线方（主聊天/底部窗/通话/重新生成）
+ * 必传本轮调用签名才有成功只读摘工具名单；没传时
+ * 已完成清单照常累计，不编名单。
+ */
+data class ToolObservationLedgerEntry(
+    val round: Int,
+    val signature: String,
+    /** 无进展指纹，null = 本轮真进展永不刹车。 */
+    val fingerprint: String?,
+    /** 本轮观察全文（不含累计清单段，清单单独渲染）。 */
+    val observation: String,
+    /** 本轮真办成的件名（中文名，顺序保留）。 */
+    val completed: List<String>,
+    /** 本轮成功只读收口、下一轮该摘的工具名。 */
+    val readOnlySucceeded: List<String>
+) {
+    /** 进历史的角色：工具结果是数据不是用户指令。 */
+    val role: String get() = "tool"
+}
+
+/**
+ * 工具观察账本：条目有界（默认最近 32 轮），历史
+ * 总量封顶（默认 60000 字）：以前只封条数，每轮
+ * 观察可达两万多字，长任务账本历史可达数十万字
+ * 撑爆上下文。现在 [historyMessages] 从最新往回
+ * 装，装不下的旧轮次整段省略并明说省略了几轮
+ * （不静默丢），已完成累计清单单独记账永不截断
+ * （名单封顶溢出也明说另有几件），关键「已办完
+ * 什么」不丢。条目淘汰不清累计。线程安全。
+ * 模型是主：账本只记真结果与已完成，不选工具、不
+ * 替模型决定下一步；三例外确认暂停不入账（见
+ * planToolLoopNext），账本不产生任何授权。
+ */
+class ToolObservationLedger(
+    private val maxEntries: Int = 32,
+    private val maxHistoryChars: Int = 60_000
+) {
+    private val entryList =
+        mutableListOf<ToolObservationLedgerEntry>()
+    private val completedCounts =
+        linkedMapOf<String, Int>()
+    private var completedOverflow = 0
+    private val readOnlySucceededSet = linkedSetOf<String>()
+    private var readOnlyOverflow = 0
+    private val window = ToolLoopFingerprintWindow(maxEntries)
+
+    val entries: List<ToolObservationLedgerEntry>
+        get() = synchronized(entryList) { entryList.toList() }
+
+    /** 本轮入账：观察生成、已完成累计、指纹记账一处做。 */
+    fun append(round: Int, signature: String,
+               results: List<ToolQueueResult>,
+               typedResults: List<ToolOutcome> = emptyList(),
+               fallbackObservation: String = ""):
+            ToolObservationLedgerEntry {
+        val observation = toolLoopObservation(
+            results, fallbackObservation, typedResults)
+        val completed = results
+            .filter { it.first.isNotEmpty() && it.second }
+            .map { it.first }
+        val succeeded = ReadOnlySuccessClosure
+            .succeededTools(signature, observation)
+        val entry = ToolObservationLedgerEntry(
+            round = round, signature = signature,
+            fingerprint = toolLoopFingerprint(
+                signature, observation),
+            // 单轮观察封顶明说省略（头尾保留，状态行
+            // 在头、结论在尾）；指纹按全文算不丢判据
+            observation = compactResultForModel(
+                observation, 26_000),
+            completed = completed,
+            readOnlySucceeded = succeeded)
+        window.checkAndRecord(signature, observation)
+        synchronized(entryList) {
+            entryList += entry
+            while (entryList.size > maxEntries)
+                entryList.removeAt(0)
+            for (name in completed) {
+                // 累计名单封顶防撑爆清单；溢出的件数
+                // 明说，不静默丢已完成记录
+                if (name in completedCounts ||
+                    completedCounts.size < 64)
+                    completedCounts[name] =
+                        (completedCounts[name] ?: 0) + 1
+                else completedOverflow++
+            }
+            for (name in succeeded) {
+                if (name in readOnlySucceededSet ||
+                    readOnlySucceededSet.size < 128)
+                    readOnlySucceededSet += name
+                else readOnlyOverflow++
+            }
+        }
+        return entry
+    }
+
+    /** 本轮（未入账）指纹在账本里见过没有：A-B-A 预判。 */
+    fun wouldBrake(signature: String,
+                   observation: String): Boolean =
+        window.seen(signature, observation)
+
+    /** 累计已完成清单（件名×次数，顺序按首次完成；
+     *  名单封顶溢出的件数明说，不静默丢）。 */
+    fun completedSummary(): String = synchronized(entryList) {
+        val base = completedCounts.entries.joinToString("、") {
+            if (it.value > 1) it.key + "×" + it.value
+            else it.key }
+        if (completedOverflow <= 0) base
+        else (if (base.isEmpty()) "" else base + "、") +
+            "另有 " + completedOverflow +
+            " 件已完成未逐一列出"
+    }
+
+    /** 累计成功只读摘工具名单（去重，顺序按首次收口）。 */
+    fun readOnlySucceededTools(): List<String> =
+        synchronized(entryList) {
+            readOnlySucceededSet.toList() }
+
+    /**
+     * 历史消息（内部 role=tool 累计，到供应商降级
+     * user 文字）：总量封顶从最新轮往回装，旧轮次
+     * 装不下整段省略并在最前面明说省略几轮、已
+     * 完成清单仍在提示里；最新一轮本身超顶时头尾
+     * 压缩明说省略。不静默丢关键已完成清单——
+     * 清单走 renderSummary 单独带，永不截断。
+     */
+    fun historyMessages(): List<Pair<String, String>> {
+        val all = entries
+        if (all.isEmpty()) return emptyList()
+        val cap = maxHistoryChars.coerceAtLeast(1000)
+        val kept = ArrayDeque<ToolObservationLedgerEntry>()
+        var total = 0
+        for (e in all.asReversed()) {
+            if (kept.isNotEmpty() &&
+                total + e.observation.length > cap) break
+            kept.addFirst(e)
+            total += e.observation.length
+        }
+        val omitted = all.size - kept.size
+        val messages = mutableListOf<Pair<String, String>>()
+        if (omitted > 0) messages += "tool" to
+            "【账本截断】前面 " + omitted +
+            " 轮工具观察太长已省略（账本总量封顶 " +
+            cap + " 字）；本任务已完成清单仍在提示" +
+            "的账本段里，已办完的不要重复办。"
+        for (e in kept) {
+            val text = if (e.observation.length > cap)
+                compactResultForModel(e.observation, cap)
+            else e.observation
+            messages += e.role to text
+        }
+        return messages
+    }
+
+    /** 每轮观察尾巴的累计清单段；没已完成也没收口
+     *  名单时返回空，不给模型塞空账本套话。 */
+    fun renderSummary(): String {
+        val done = completedSummary()
+        val strip = readOnlySucceededTools()
+        val roOverflow = synchronized(entryList) {
+            readOnlyOverflow }
+        if (done.isEmpty() && strip.isEmpty()) return ""
+        return buildString {
+            append(TOOL_LEDGER_MARKER)
+            if (done.isNotEmpty()) append("本任务已完成：")
+                .append(done).append("。")
+            if (strip.isNotEmpty()) append(
+                "成功只读已收口、不要再调：")
+                .append(strip.joinToString("、"))
+                .append(
+                    if (roOverflow > 0)
+                        "（另有 " + roOverflow +
+                            " 件已收口未逐一列出）"
+                    else "")
+                .append("。")
+            append("已办完的不要重复办；失败/没办完的按")
+            append("上面真结果决定下一步。")
+        }
+    }
+
+    fun clear() {
+        synchronized(entryList) {
+            entryList.clear()
+            completedCounts.clear()
+            completedOverflow = 0
+            readOnlySucceededSet.clear()
+            readOnlyOverflow = 0
+        }
+        window.clear()
+    }
+}
+
+/**
+ * 一个入口的工具 loop 会话槽：账本 + 累计指纹窗口
+ * + 累计警告集合（整批签名与逐件签名分开记）。
+ * 以前全局单例一份账本+一个窗口，主聊天跑着时
+ * 底部窗新一句 reset 把主聊天账本清掉、清单串话；
+ * 现在按入口分槽，各清各的、各刹各的。警告集合
+ * 累计不覆盖：A 警告后 B 警告，A 的警告还在，
+ * A-B-A-B 交替队列逐件刹车停得住（接线方单个
+ * 警告变量每轮覆盖是旧病根）。警告集合有界
+ * （最近 64 个，满了丢最旧），不设轮数上限。
+ * 真进展从不进警告集合，永不被刹。
+ */
+class ToolLoopSession {
+    val ledger = ToolObservationLedger()
+    val window = ToolLoopFingerprintWindow()
+    private val warnedCalls = linkedSetOf<String>()
+    private val warnedItems = linkedSetOf<String>()
+
+    fun warnCall(signature: String) {
+        if (signature.isBlank()) return
+        synchronized(warnedCalls) {
+            warnedCalls += signature
+            while (warnedCalls.size > 64)
+                warnedCalls.remove(warnedCalls.first())
+        }
+    }
+
+    fun warnItem(itemSignature: String) {
+        if (itemSignature.isBlank()) return
+        synchronized(warnedItems) {
+            warnedItems += itemSignature
+            while (warnedItems.size > 64)
+                warnedItems.remove(warnedItems.first())
+        }
+    }
+
+    fun itemWarned(itemSignature: String): Boolean =
+        synchronized(warnedItems) {
+            itemSignature in warnedItems }
+
+    fun callWarned(signature: String): Boolean =
+        synchronized(warnedCalls) { signature in warnedCalls }
+
+    fun clearWarnings() {
+        synchronized(warnedCalls) { warnedCalls.clear() }
+        synchronized(warnedItems) { warnedItems.clear() }
+    }
+
+    // 已成功收口的只读逐件签名（同工具不同参数分开）
+    private val readOnlyItems = linkedSetOf<String>()
+
+    fun readOnlyItemSnapshot(): Set<String> =
+        synchronized(readOnlyItems) { readOnlyItems.toSet() }
+
+    fun recordReadOnlyItems(items: List<String>) {
+        synchronized(readOnlyItems) {
+            readOnlyItems += items
+            while (readOnlyItems.size > 128)
+                readOnlyItems.remove(readOnlyItems.first())
+        }
+    }
+
+    // 全回退重复跟踪：同一观察连着回退才计数
+    private var lastFallbackObservation = ""
+    private var fallbackWarned = false
+
+    /** 返回 (是否终局， 并入观察的明说)。 */
+    fun fallbackBrake(
+        observation: String
+    ): Pair<Boolean, String> = synchronized(warnedCalls) {
+        when {
+            observation.isBlank() -> false to ""
+            observation != lastFallbackObservation -> {
+                lastFallbackObservation = observation
+                fallbackWarned = false
+                false to ""
+            }
+            !fallbackWarned -> {
+                fallbackWarned = true
+                false to TOOL_LOOP_NO_PROGRESS_HINT
+            }
+            else -> true to
+                "\n连续相同回退没有进展，已停下。" +
+                "补充一句我换方法接着办。"
+        }
+    }
+
+    fun resetFallbackTracking() {
+        synchronized(warnedCalls) {
+            lastFallbackObservation = ""
+            fallbackWarned = false
+        }
+    }
+
+    fun clear() {
+        ledger.clear()
+        window.clear()
+        clearWarnings()
+        synchronized(readOnlyItems) { readOnlyItems.clear() }
+        resetFallbackTracking()
+    }
+}
+
+private val toolLoopSessions =
+    ToolLoopEntry.values().associateWith { ToolLoopSession() }
+
+internal fun toolLoopSession(
+    entry: ToolLoopEntry
+): ToolLoopSession = toolLoopSessions.getValue(entry)
+
+/** 队列逐件刹车查询：这一件在本入口警告集合里没有。 */
+internal fun toolLoopItemWarned(
+    entry: ToolLoopEntry, itemSignature: String
+): Boolean = toolLoopSession(entry).itemWarned(itemSignature)
+
+/** 本入口账本历史（选工具模型补账本用，见 ToolRouter
+ *  dropLast 补救）：只读快照，不产生授权。 */
+fun toolLoopLedgerHistory(
+    entry: ToolLoopEntry
+): List<Pair<String, String>> =
+    toolLoopSession(entry).ledger.historyMessages()
+
+// 切对话清全部入口账本+指纹+警告：上一对话的已完成
+// 清单/成功只读名单不串到新对话逼模型跳过该查的；
+// 清掉不放行任何执行（授权只认三例外闸门），只丢
+// 观察记忆。
+private val toolLedgerSessionRegistration = run {
+    SessionScope.register("ToolObservationLedger") {
+        toolLoopSessions.values.forEach { it.clear() }
+    }
+}
+
+/** 新任务开始清本入口账：账本+指纹窗口+警告集合
+ *  一起清，接线方（主聊天发送 MAIN/通话新一句 CALL/
+ *  底部窗新一句默认 WAKE/重新生成 REGEN）在任务
+ *  入口调；只清自己入口，不碰别的入口正在跑的账。
+ *  确认续跑不调（同一任务账本保留）。 */
+fun resetToolLoopLedger(
+    entry: ToolLoopEntry = ToolLoopEntry.WAKE
+) {
+    toolLoopSession(entry).clear()
+}
+
+/** 清默认入口账本（单测隔离用）。 */
+internal fun resetToolObservationLedger() =
+    toolLoopSession(ToolLoopEntry.WAKE).ledger.clear()
 
 /**
  * 喂模型的工具观察：真结果原文（失败恢复提示保留）+
@@ -1038,6 +1948,8 @@ fun toolLoopObservation(results: List<ToolQueueResult>,
                             emptyList()): String {
     val body = formatToolQueueResults(results, forModel = true)
     val counts = ToolPipeline.counts(results)
+    val priorLedger = com.xlm.aperiolite.core.AgentToolLedger.buildPriorDigest(
+        excludeRound = -1, maxItems = 6)
     return buildString {
         append(TOOL_OBSERVATION_MARKER)
         append(" 以下工具已真正执行（成功 ")
@@ -1091,6 +2003,9 @@ fun toolLoopObservation(results: List<ToolQueueResult>,
             append("\n")
         }
         append(body)
+        if (priorLedger.isNotBlank()) {
+            append("\n\n").append(priorLedger)
+        }
         if (fallbackObservation.isNotBlank()) {
             append("\n另外有一部分没有合适工具：")
             append(fallbackObservation)
@@ -1117,9 +2032,11 @@ fun toolLoopObservation(results: List<ToolQueueResult>,
                 "方法/改参数再试。标了失败的如实说没办" +
                 "成；结果里没有的不要编。")
         } else {
-            append("\n请基于这些真结果决定下一步：还需要")
-            append("工具就继续调用（失败的换方法/改参数再试，")
-            append("不要因为失败一次就停）；办完了就直接回答")
+            append("\n请基于这些真结果决定下一步：")
+            append(ReadOnlySuccessClosure.CLOSURE_HINT)
+            append("还需要工具才继续调用（失败的换")
+            append("方法/改参数再试，不要因为失败一次就停）；")
+            append("办完了就直接回答")
             append("用户。标了失败的如实说没办成，不要声称")
             append("已完成；结果里没有的不要编。")
         }

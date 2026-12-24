@@ -104,6 +104,9 @@ import com.xlm.aperiolite.backup.LocalBackup
 import com.xlm.aperiolite.backup.MuseRelayBackup
 import com.xlm.aperiolite.local.*
 import com.xlm.aperiolite.voice.CallBargeIn
+import com.xlm.aperiolite.voice.FollowUpSilenceLogic
+import com.xlm.aperiolite.voice.MicEntry
+import com.xlm.aperiolite.voice.MicOwnerStateMachine
 import com.xlm.aperiolite.voice.CallKeepAliveService
 import com.xlm.aperiolite.voice.EchoFilter
 import com.xlm.aperiolite.voice.SpokenTape
@@ -350,12 +353,34 @@ class MainActivity : ComponentActivity() {
         // 会话持有待命让开令牌：手动语音/唤醒会话听、生成、
         // 朗读整段持有，结束释放待命才回来，不双开占麦
         val micHoldToken = Any()
+        // 主界面这一轮生成/朗读/等确认进行中（手动语音/
+        // 打字都算）：持有待命让开+插话监听，答完朗读念
+        // 完才放。旧版只有通话/唤醒会话有插话，打字朗读
+        // 时待命回来、自己声音可能触发唤醒叠窗
+        @Volatile var mainSessionActive = false
+        // 答完续听 5 秒链（主界面唤醒会话）：计时走
+        // Handler 不走 LaunchedEffect——旧版 delay 写在
+        // 以 voiceListening 为键的 effect 里，startVoice
+        // 一置 voiceListening effect 就被取消，5 秒结束
+        // 从没生效过。序号作废旧链，静默重试共用链时刻
+        var followUpSilenceSeq = 0
+        var followUpChainStartAt = 0L
+        var followUpChainPartialAt = 0L
+        var followUpChainActivityAt = 0L
+        // 手动听撞上唤醒确认轮：掐确认后延一拍的防重入
+        var manualAfterCheckAt = 0L
         fun acquireBarge(callMode: Boolean) {
             CallBargeIn.acquire(this@MainActivity, bargeToken,
                 callMode = callMode,
                 provider = {
-                    (callActive || wakeSession) && !voiceListening &&
-                        (busy || speaker.isSpeaking())
+                    // 等确认也听插话（说「确认/取消」），
+                    // 手动/打字生成朗读同样可插话转听
+                    (callActive || wakeSession ||
+                        mainSessionActive) &&
+                        MicOwnerStateMachine.bargeInterruptible(
+                            voiceListening, busy,
+                            speaker.isSpeaking(),
+                            pending != null)
                 },
                 handler = { runOnUiThread { onBargeIn() } })
         }
@@ -369,7 +394,10 @@ class MainActivity : ComponentActivity() {
          */
         fun onBargeIn() {
             if (voiceListening) return
-            if (!callActive && !wakeSession) return
+            if (!callActive && !wakeSession &&
+                !mainSessionActive && pending == null) return
+            // 插话转听是新一句，旧续听 5 秒链作废
+            followUpSilenceSeq++
             if (busy) {
                 Stop.stop(); speaker.stop(); cancelStream()
                 if (streamingActive && streamingRole == "assistant") {
@@ -387,10 +415,20 @@ class MainActivity : ComponentActivity() {
             Stop.reset()
             if (callActive) {
                 callListen()
-            } else {
+            } else if (pending != null) {
+                // 等确认插话：听确认句，onVoiceFinal 的
+                // pending 分支认「确认/取消」
+                notice = "说「确认」执行，说「取消」作废"
+                startVoice()
+            } else if (wakeSession) {
                 wakeAwaitingAnswer = false
                 wakeSawBusy = false
                 notice = "接着说…（说「没事了」结束）"
+                startVoice()
+            } else {
+                // 手动/打字生成朗读中插话：转听新一句，
+                // 识别完照常自动发（合并/新一轮同手动语音）
+                notice = "接着说…"
                 startVoice()
             }
         }
@@ -553,6 +591,9 @@ class MainActivity : ComponentActivity() {
         var pendingQueueActive = false
         var pendingQueueRest: List<ToolQueueItem> = emptyList()
         var pendingQueueResults: List<ToolQueueResult> = emptyList()
+        var pendingRunItem: ToolQueueItem.Run? = null
+        var pendingConfirmScopeNote by mutableStateOf("")
+        var pendingQueueRound = 1
         var pendingQueueLog = ""
         var pendingQueueFromVoice = false
         var pendingQueueOnDone: ((String) -> Unit)? = null
@@ -562,6 +603,11 @@ class MainActivity : ComponentActivity() {
         var pendingQueueOnOutcome:
             ((ToolQueueOutcome) -> Unit)? = null
         var pendingQueueDirectLabel = ""
+        // 队列入口槽（账本/刹车隔离）：主聊天 MAIN、
+        // 重新生成 REGEN；确认续跑沿用不串槽
+        var pendingQueueEntry = ToolLoopEntry.MAIN
+        // 模型 loop 队列才开无进展刹车，直达队列不开
+        var pendingQueueLoopBrake = false
         // 恢复门闩代次：待确认工具/工具队列是发送时记的 epoch，
         // 恢复后确认/落盘前核对，旧的作废不盖恢复后的数据
         var pendingRestoreEpoch = 0L
@@ -1130,6 +1176,9 @@ class MainActivity : ComponentActivity() {
         var callLoopLastSig = ""
         var callLoopLastObs = ""
         var callLoopWarnedSig = ""
+        // 通话账本接线状态：新一句重置，每轮 plan 更新
+        var callLedgerHistory:
+            List<Pair<String, String>> = emptyList()
         // 切到别的应用时悬浮胶囊刷听到的字/回答尾巴的节流时间
         var callOverlaySyncAt = 0L
         // 语音胶囊：应用内识别，识别文字实时进临时气泡，不弹大框
@@ -2100,10 +2149,19 @@ class MainActivity : ComponentActivity() {
             voicePartial = ""
         }
         fun beginListening(forCall: Boolean) {
-            // 手动语音/唤醒会话听一句先让待命让开（通话走
-            // holdStandbyForCall 整段让开，不重复持有）
-            if (!forCall) WakeService.holdStandbyForSession(
-                micHoldToken)
+            // 手动语音/唤醒会话听一句过单麦仲裁（通话走
+            // holdStandbyForCall 整段让开，不重复持有）：
+            // 确认识别/别人会话（底部窗/面板/声纹）/通话
+            // 占麦时不开第二路识别器，明说稍等不双开；
+            // 自己会话续听/等确认听/插话转听已持有放行
+            if (!forCall &&
+                !WakeService.tryHoldStandbyForSession(
+                    micHoldToken, MicEntry.SESSION_LISTEN,
+                    bargeToken)) {
+                notice = "正忙着听/答话，麦克风被占用，" +
+                    "等这轮结束再点麦克风（没开麦）"
+                return
+            }
             clearVoiceDraft()
             voiceForCall = forCall
             voicePartial = ""
@@ -2173,9 +2231,50 @@ class MainActivity : ComponentActivity() {
                         notice = ""
                 }, WakeCapsuleTtlLogic.HARD_TTL_MS)
         }
+        /** 答完续听 5 秒无话结束（用户定死，通话不套）：
+         *  Handler 链按最后真说话活动判定，静默报错重试
+         *  轮共用链时刻不拖长；已开口/已发送/等确认就
+         *  停链不误结束。 */
+        fun scheduleMainFollowUpSilenceCheck() {
+            val seq = ++followUpSilenceSeq
+            followUpChainStartAt =
+                FollowUpSilenceLogic.chainStart(
+                    0L, System.currentTimeMillis(),
+                    newChain = true)
+            followUpChainPartialAt = 0L
+            followUpChainActivityAt = followUpChainStartAt
+            val handler = android.os.Handler(
+                android.os.Looper.getMainLooper())
+            fun check(delayMs: Long) {
+                handler.postDelayed({
+                    if (seq != followUpSilenceSeq ||
+                        !wakeSession || callActive)
+                        return@postDelayed
+                    // 已说完进生成/等确认：链使命完成，
+                    // 下一轮答完重新排，不误结束会话
+                    if (busy || pending != null ||
+                        wakeAwaitingAnswer)
+                        return@postDelayed
+                    when (val d = FollowUpSilenceLogic.decide(
+                        System.currentTimeMillis(),
+                        followUpChainStartAt,
+                        followUpChainPartialAt,
+                        followUpChainActivityAt)) {
+                        is FollowUpSilenceLogic.Decision.End ->
+                            endWakeSession(
+                                "5秒没说话，会话结束。" +
+                                    "再喊「小欧小欧」接着聊。")
+                        is FollowUpSilenceLogic.Decision.Recheck ->
+                            check(d.delayMs)
+                    }
+                }, delayMs)
+            }
+            check(FollowUpSilenceLogic.SILENCE_MS)
+        }
         fun endWakeSession(note: String? = null,
                            dismissTopBar: Boolean = false) {
             if (!wakeSession) return
+            followUpSilenceSeq++
             wakeSession = false
             wakeAwaitingAnswer = false
             wakeSawBusy = false
@@ -2202,6 +2301,22 @@ class MainActivity : ComponentActivity() {
             }
             // 回复中也能语音补充：开始听就停播报防回声，识别完走合并发送
             else if (busy && callActive) notice = "通话中直接说话就行"
+            else if (!callActive && WakeService.isChecking()) {
+                // 手动听撞上唤醒确认轮：掐确认、等它真释放
+                // 再听，不双开；只延一拍，仍占麦仲裁明说
+                WakeService.cancelWakeSession(this@MainActivity)
+                val now = System.currentTimeMillis()
+                if (now - manualAfterCheckAt > 2_000L) {
+                    manualAfterCheckAt = now
+                    notice = "正在确认唤醒，马上听…"
+                    android.os.Handler(
+                        android.os.Looper.getMainLooper())
+                        .postDelayed({
+                            if (!voiceListening && !callActive)
+                                startVoice()
+                        }, 350L)
+                } else notice = "正忙着确认唤醒，稍等再点麦克风"
+            }
             else if (!VoiceInput.available(this@MainActivity)) {
                 notice = VoiceInput.unavailableText()
             } else if (checkSelfPermission(
@@ -2456,12 +2571,12 @@ class MainActivity : ComponentActivity() {
                         }
                     }
                     AppExecutors.launch {
-                        // 确认后浏览器/电脑/MCP 工具带标记进工具，
-                        // 免工具内复查又拦一道确认完还办不了
-                        val runArg = if (confirmed &&
-                            listOf("browser_", "pc_", "mcp_").any {
-                                tool.nameEn.startsWith(it) })
-                            argText + "\n" + PAYMENT_CONFIRMED_MARKER
+                        // 确认后记批准记忆+付款件带标记进工具，
+                        // 免工具内复查又拦一道确认完还办不了、
+                        // 模型重试同类同范围再弹（统一助手）
+                        val runArg = if (confirmed)
+                            confirmedArgAfterUserConfirm(
+                                tool.nameEn, argText)
                         else argText
                         val r = ToolPipeline.runSingle(this@MainActivity, tool, runArg, stopToken)
                         runOnUiThread {
@@ -2516,10 +2631,20 @@ class MainActivity : ComponentActivity() {
                 // 套话；本句已在 msgs 里，不重复追加
                 traceStep("通话队列全部回退，观察回模型带工具继续")
                 pendingCallReturnToModel = false
+                val fbPlan = planToolLoopFallback(
+                    fallbackPlan, ++callLoopRound,
+                    ToolLoopEntry.CALL)
+                callLedgerHistory = fbPlan.historyMessages
+                if (fbPlan.brakeTerminal) {
+                    callSpeakThenListen(
+                        "连续相同调用没有进展，已停下。接着说就行")
+                    return
+                }
                 callModel(heard,
-                    extraHint = planToolLoopFallback(
-                        fallbackPlan, ++callLoopRound)
-                        .observation)
+                    extraHint = listOf(fbPlan.observation,
+                        fbPlan.summary)
+                        .filter { it.isNotEmpty() }
+                        .joinToString("\n"))
                 return
             }
             pendingCallQueueActive = true
@@ -2548,6 +2673,8 @@ class MainActivity : ComponentActivity() {
                     confirmedFirst = confirmedFirst,
                     userText = heard,
                     priorResults = priorResults,
+                    entry = ToolLoopEntry.CALL,
+                    loopBrake = returnToModel,
                     isAborted = {
                         Stop.isStopped(stopToken) ||
                             gen != callGen || !callActive },
@@ -2582,6 +2709,7 @@ class MainActivity : ComponentActivity() {
                             }
                         }
                     },
+                    round = maxOf(callLoopRound + 1, 1),
                     onNeedConfirm = { item, rest, results, reason ->
                         traceStep("调用「" + item.tool.name + "」（" +
                             item.tool.nameEn + "）" +
@@ -2641,11 +2769,21 @@ class MainActivity : ComponentActivity() {
                         // 纯文本答才念出来接着听；无进展先
                         // 明说回模型换方法，再原样调才停
                         val plan = planToolLoopNext(outcome,
-                            ++callLoopRound, fallbackObservation)
+                            ++callLoopRound, fallbackObservation,
+                            signature = pendingCallLoopSig,
+                            entry = ToolLoopEntry.CALL)
+                        callLedgerHistory = plan.historyMessages
                         var observation = plan.observation
+                        var modelHint = plan.summary
+                        val callWindowVerdict =
+                            com.xlm.aperiolite.tools.isToolLoopNoProgressWindow(
+                                pendingCallLoopSig, observation)
                         if (isToolLoopNoProgress(
                                 callLoopLastSig, callLoopLastObs,
-                                pendingCallLoopSig, observation)) {
+                                pendingCallLoopSig, observation,
+                                ToolLoopEntry.CALL) ||
+                            callWindowVerdict !=
+                                com.xlm.aperiolite.core.LoopProgressTracker.LoopVerdict.OK) {
                             if (callLoopWarnedSig ==
                                 pendingCallLoopSig) {
                                 callSpeakThenListen(
@@ -2656,13 +2794,25 @@ class MainActivity : ComponentActivity() {
                             callLoopWarnedSig =
                                 pendingCallLoopSig
                             observation +=
-                                TOOL_LOOP_NO_PROGRESS_HINT
+                                if (callWindowVerdict ==
+                                    com.xlm.aperiolite.core.LoopProgressTracker.LoopVerdict.OSCILLATION_ABA)
+                                    com.xlm.aperiolite.core.AgentHarness.TOOL_LOOP_ABA_HINT
+                                else TOOL_LOOP_NO_PROGRESS_HINT
+                            modelHint +=
+                                if (callWindowVerdict ==
+                                    com.xlm.aperiolite.core.LoopProgressTracker.LoopVerdict.OSCILLATION_ABA)
+                                    com.xlm.aperiolite.core.AgentHarness.TOOL_LOOP_ABA_HINT
+                                else TOOL_LOOP_NO_PROGRESS_HINT
                         }
                         callLoopLastSig = pendingCallLoopSig
                         callLoopLastObs = plan.observation
                         traceStep("通话工具跑完，结果回模型继续")
+                        // 观察原文进账本历史，提示只带清单；
+                        // 本轮成功只读下一轮摘工具
                         callModel(heard,
-                            extraHint = observation)
+                            extraHint = modelHint,
+                            stripSig = pendingCallLoopSig,
+                            stripObs = plan.observation)
                     } else if (callActive && gen == callGen)
                         // 直达/已停止：念汇总接着听（直达
                         // 标注只进记录，念人话结果）
@@ -2674,8 +2824,191 @@ class MainActivity : ComponentActivity() {
         }
         fun callModel(heard: String,
                       screen: CallScreenCapture.Result? = null,
-                      extraHint: String = "") {
+                      extraHint: String = "",
+                      // 本轮成功只读摘工具判定（只摘这一轮）
+                      stripSig: String = "",
+                      stripObs: String = "",
+                      skipRoutePick: Boolean = false,
+                      routeChat: AutoToolRouter.Resolved? = null) {
             if (!callActive) return
+            val effTools = ReadOnlySuccessClosure
+                .stripSucceeded(tools, stripSig, stripObs)
+            // 自动路由接线（2026-12-24 D 路）：以前通话
+            // 直连 streamChat，纯聊天模型工具被摘掉、只
+            // 能聊天明说办不了。现在与主聊天同口径：配
+            // 对了先选工具，选了进通话队列真执行、观察
+            // 入账本回这里再选下一步，选不用工具/路由
+            // 没连上才由聊天模型说话答。看屏轮带外部屏
+            // 幕文字，只答不调工具（防页面带偏）；本地
+            // 模型不路由。skipRoutePick 是选完说话的那
+            // 一步，不重复选。
+            var effExtraHint = extraHint
+            if (!skipRoutePick && screen == null &&
+                    !store.useLocalModel) {
+                val route = AutoToolRouter.resolve(store)
+                val decision = EntryToolRouting.decide(
+                    screenBound = false,
+                    hasAutoRoute = route != null,
+                    speakingToolsCap = route?.chat?.profile
+                        ?.caps?.tools
+                        ?: store.currentCapabilities().tools,
+                    entryHasNativeTools = true)
+                if (decision.mode ==
+                        EntryToolRouting.Mode.TEXT_ONLY) {
+                    effExtraHint = listOf(extraHint,
+                        decision.reason +
+                            "不要声称没真办的事已办成。")
+                        .filter { it.isNotEmpty() }
+                        .joinToString(" ")
+                } else if (decision.mode ==
+                        EntryToolRouting.Mode.PICK_FIRST &&
+                        route != null) {
+                    busy = true
+                    activity = "通话中，正在想…"
+                    callStatus = "想一想…"
+                    syncCallSurfaces()
+                    traceStep("通话自动工具路由：先让选工具" +
+                        "模型（" + route.router.label +
+                        "）判断，聊天模型（" +
+                        route.chat.label + "）负责说话")
+                    val pickGen = callGen
+                    AppExecutors.launch {
+                        val pick = AutoToolRouter.pick(
+                            store, route, effTools,
+                            msgs.dropLast(1) +
+                                callLedgerHistory.map {
+                                    Msg(it.first, it.second) },
+                            heard, ToolLoopEntry.CALL)
+                        runOnUiThread {
+                            if (!callActive ||
+                                    pickGen != callGen ||
+                                    voiceListening)
+                                return@runOnUiThread
+                            when (pick) {
+                                is AutoToolRouter.Pick.NoTool ->
+                                    callModel(heard,
+                                        extraHint = listOf(
+                                            extraHint,
+                                            "选工具模型这轮没" +
+                                                "选工具（不保证" +
+                                                "不需要、更不保" +
+                                                "证已查实时），" +
+                                                "直接正常回答，" +
+                                                "不要冒充已查/" +
+                                                "已执行。" +
+                                                RealtimeFacts
+                                                    .promptRule(false))
+                                            .filter {
+                                                it.isNotEmpty() }
+                                            .joinToString(" "),
+                                        stripSig = stripSig,
+                                        stripObs = stripObs,
+                                        skipRoutePick = true,
+                                        routeChat = route.chat)
+                                is AutoToolRouter.Pick.Failed -> {
+                                    traceStep("通话选工具模型" +
+                                        "没连上：" + pick.reason)
+                                    callModel(heard,
+                                        extraHint = listOf(
+                                            extraHint,
+                                            "这次工具路由没连" +
+                                                "上（" +
+                                                pick.reason +
+                                                "）、没有工具" +
+                                                "结果：正常回答；" +
+                                                "要办事/查实时" +
+                                                "明说这次没办成、" +
+                                                "卡在哪，能答先" +
+                                                "答，不让用户换" +
+                                                "模型或换说法，" +
+                                                "不冒充已执行。")
+                                            .filter {
+                                                it.isNotEmpty() }
+                                            .joinToString(" "),
+                                        stripSig = stripSig,
+                                        stripObs = stripObs,
+                                        skipRoutePick = true,
+                                        routeChat = route.chat)
+                                }
+                                is AutoToolRouter.Pick.Tools -> {
+                                    val sig = toolLoopSignature(
+                                        pick.calls)
+                                    if (sig.isNotEmpty() &&
+                                            sig ==
+                                                callLoopWarnedSig) {
+                                        busy = false
+                                        val msg = "连续相同调用" +
+                                            "没有进展，已停下。" +
+                                            "接着说就行"
+                                        msgs = msgs +
+                                            Msg("assistant", msg)
+                                        store.saveHistory(msgs)
+                                        callSpeakThenListen(msg)
+                                    } else {
+                                        pendingCallLoopSig = sig
+                                        val items =
+                                            toolQueueItemsFromCalls(
+                                                effTools,
+                                                pick.calls, heard)
+                                        val argHints = items
+                                            .filterIsInstance<
+                                                ToolQueueItem.Failed>()
+                                            .map { it.argRetryHint }
+                                            .filter {
+                                                it.isNotBlank() }
+                                            .joinToString("；")
+                                        val fbPlan =
+                                            planToolQueueFallback(
+                                                items)
+                                        if (fbPlan.allFallback) {
+                                            val plan =
+                                                planToolLoopFallback(
+                                                    fbPlan,
+                                                    ++callLoopRound,
+                                                    ToolLoopEntry.CALL)
+                                            callLedgerHistory =
+                                                plan.historyMessages
+                                            if (plan.brakeTerminal) {
+                                                val msg =
+                                                    "连续相同调用" +
+                                                        "没有进展，已" +
+                                                        "停下。接着说就行"
+                                                msgs = msgs +
+                                                    Msg("assistant",
+                                                        msg)
+                                                store.saveHistory(msgs)
+                                                callSpeakThenListen(msg)
+                                            } else callModel(heard,
+                                                extraHint = listOf(
+                                                    plan.observation,
+                                                    argHints,
+                                                    plan.summary)
+                                                    .filter {
+                                                        it.isNotEmpty() }
+                                                    .joinToString(" "),
+                                                stripSig = "",
+                                                stripObs = "")
+                                        } else {
+                                            callRunToolQueue(
+                                                fbPlan.executable,
+                                                heard,
+                                                returnToModel = true,
+                                                fallbackObservation =
+                                                    listOf(
+                                                        fbPlan.observation,
+                                                        argHints)
+                                                        .filter {
+                                                            it.isNotEmpty() }
+                                                        .joinToString(" "))
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    return
+                }
+            }
             // 看屏选模型：通话模型能看图就用它；不能就用主模型看图；
             // 都看不了图只带屏幕文字，绝不把截图发给纯聊天模型假装看过。
             val voiceVision = if (store.voiceModel.isBlank())
@@ -2730,7 +3063,10 @@ class MainActivity : ComponentActivity() {
             busy = true; activity = "通话中，正在想…"
             beginStreaming("assistant")
             val replyBuf = StringBuilder()
-            streamChat(store, tools, msgs,
+            streamChat(store, effTools, msgs,
+                toolLedgerHistory = callLedgerHistory,
+                hasToolObservation =
+                    callLedgerHistory.isNotEmpty(),
                 contextHint = listOf(
                     HeardText.MODEL_HINT,
                     if (store.autoMemory)
@@ -2740,10 +3076,14 @@ class MainActivity : ComponentActivity() {
                         "口语化，长度随内容该多长多长，不为凑" +
                         "短句砍掉要紧信息；不要列表和符号堆砌。",
                     screenHint,
-                    extraHint
+                    effExtraHint
                 ).filter { it.isNotBlank() }.joinToString(" "),
                 imageDataUri = imageUri,
                 modelOverride = modelOverride,
+                // 路由聊天配置说话（用户设了通话模型则
+                // 仍用通话模型，不被路由覆盖）
+                chatProfile = if (modelOverride.isBlank())
+                    routeChat else null,
                 qualifierScope = QualifierScope.VOICE,
                 onChunk = { chunk ->
                     replyBuf.append(chunk)
@@ -2815,7 +3155,7 @@ class MainActivity : ComponentActivity() {
                     }
                     pendingCallLoopSig = sig
                     val queueItems =
-                        toolQueueItemsFromCalls(tools, calls, heard)
+                        toolQueueItemsFromCalls(effTools, calls, heard)
                     val argHints = queueItems
                         .filterIsInstance<ToolQueueItem.Failed>()
                         .map { it.argRetryHint }
@@ -2828,12 +3168,20 @@ class MainActivity : ComponentActivity() {
                         // 改参/自然答由模型定），不终局
                         traceStep("通话没有合适工具，观察回" +
                             "模型带工具继续")
+                        val fbPlan = planToolLoopFallback(
+                            fallbackPlan, ++callLoopRound,
+                            ToolLoopEntry.CALL)
+                        callLedgerHistory =
+                            fbPlan.historyMessages
+                        if (fbPlan.brakeTerminal) {
+                            callSpeakThenListen(
+                                "连续相同调用没有进展，已停下。接着说就行")
+                            return@streamChat
+                        }
                         callModel(heard, screen,
                             extraHint = listOf(
-                                planToolLoopFallback(
-                                    fallbackPlan,
-                                    ++callLoopRound).observation,
-                                argHints)
+                                fbPlan.observation, argHints,
+                                fbPlan.summary)
                                 .filter { it.isNotEmpty() }
                                 .joinToString(" "))
                         return@streamChat
@@ -2960,6 +3308,14 @@ class MainActivity : ComponentActivity() {
                     }
                 }
             }
+            // 新一句=新任务：账本/指纹/loop 状态清零，
+            // 不把上一句已完成串进来（确认续跑在上面
+            // 已 return，不走这里，同一任务账本保留）
+            callLoopRound = 0
+            callLoopLastSig = ""; callLoopLastObs = ""
+            callLoopWarnedSig = ""; pendingCallLoopSig = ""
+            callLedgerHistory = emptyList()
+            resetToolLoopLedger(ToolLoopEntry.CALL)
             // 语音开关看屏：说打开/关闭就真开关，不绕模型猜
             val wantScreenOff = listOf("关闭看屏", "关掉看屏", "别看屏幕",
                 "不要看屏幕", "停止看屏").any { it in clean }
@@ -3188,6 +3544,11 @@ class MainActivity : ComponentActivity() {
             callActive = false; callStatus = ""
             callScreenOn = false
             callScreenUserOff = false
+            // 挂断丢弃待确认=取消：记取消记忆，模型重试
+            // 同类同范围不再弹也不执行
+            pendingCallTool?.let {
+                ExternalTaint.declineTool(it.first.nameEn,
+                    it.second) }
             pendingCallTool = null
             pendingCallQueueActive = false
             pendingCallQueueRest = emptyList()
@@ -3228,7 +3589,12 @@ class MainActivity : ComponentActivity() {
         }
         // 识别回调接线：上面函数都声明完了再赋值，胶囊和气泡共用
         init {
-            onVoiceSound = { if (callActive) markCallSound() }
+            onVoiceSound = {
+                if (callActive) markCallSound()
+                else if (wakeSession)
+                    followUpChainActivityAt =
+                        System.currentTimeMillis()
+            }
             onVoicePartial = { text ->
                 // 回声过滤（voiceloop 式按新词判定）：通话里
                 // 临时文字整段是自己刚念的尾音就不上屏、不算
@@ -3246,6 +3612,12 @@ class MainActivity : ComponentActivity() {
                     if (callActive) {
                         markCallSound()
                         syncCallOverlayText("听到了：" + shown)
+                    } else if (wakeSession &&
+                        shown.isNotBlank()) {
+                        followUpChainPartialAt =
+                            System.currentTimeMillis()
+                        followUpChainActivityAt =
+                            followUpChainPartialAt
                     }
                     voicePartial = shown
                     if (voiceDraftActive && shown.isNotBlank()) {
@@ -3258,6 +3630,9 @@ class MainActivity : ComponentActivity() {
             }
             onVoiceFinal = { heard ->
                 val forCall = voiceForCall
+                // 听完一句：续听 5 秒链使命完成作废，
+                // 答完下一轮重新排（静默报错重试不走这里）
+                if (!forCall) followUpSilenceSeq++
                 voiceListening = false
                 speaker.setMuted(false)
                 clearVoiceDraft()
@@ -3299,9 +3674,10 @@ class MainActivity : ComponentActivity() {
                     // （2026-12-24 误吞核查；连续会话/通话/
                     // 底部窗的结束词判定不变）
                     input = heard; notice = ""
-                    if (!wakeSession && pending == null && !busy)
-                        WakeService.releaseStandbyForSession(
-                            micHoldToken, this@MainActivity)
+                    // 不在这里放持有：生成/朗读整段持有待命
+                    // 让开+插话监听，答完念完由闲置 effect
+                    // 统一放（旧版听完就放，生成朗读时待命
+                    // 回来双开/叠窗）
                     if (busy) {
                         notice = "正忙着，这句先放输入框，没发"
                         endWakeSession()
@@ -4710,18 +5086,31 @@ class MainActivity : ComponentActivity() {
                 var lastLoopObs = ""
                 var warnedLoopSig = ""
                 var pendingLoopSig = ""
+                var lastLoopFallback = ""
+                // 账本接线状态：新任务清账（不带上个任务
+                // 已完成），每轮 plan 后更新历史/清单，
+                // loop 回模型时拼进历史、提示只带清单
+                resetToolLoopLedger(ToolLoopEntry.MAIN)
+                var loopLedgerHistory:
+                    List<Pair<String, String>> = emptyList()
                 val loopHistoryBase = msgs.dropLast(1)
                 // loop 回模型入口（startChat 定义后赋值，
-                // onToolCall 经它互递归）：观察+兜底真结果
-                // +路由（纯聊天聊天模型经选工具模型再选）
+                // onToolCall 经它互递归）：观察（无进展/
+                // 摘工具判定）+兜底真结果+路由+喂模型
+                // 提示（账本轮只带清单，观察原文在历史）
                 var loopReturn: (String, String,
-                    AutoToolRouter.Route?) -> Unit =
-                    { _, _, _ -> }
+                    AutoToolRouter.Route?, String) -> Unit =
+                    { _, _, _, _ -> }
                 fun startChat(route: AutoToolRouter.Route? = null,
                               extraHint: String = "",
                               policyOverride: String = "",
                               fallbackText: String = "",
-                              hasToolObservation: Boolean = false) {
+                              hasToolObservation: Boolean = false,
+                              // 本轮工具清单覆写：loop 摘掉
+                              // 本轮成功只读后传进来，模型
+                              // 硬调被摘的也进不了队列
+                              toolsOverride: List<Tool>? = null) {
+                    val effTools = toolsOverride ?: tools
                     // 路由/工具汇总期间恢复过：旧任务不再发模型，
                     // 旧回复/旧汇总丢弃明说
                     if (discardStaleReply(sendEpoch, "旧回复")) {
@@ -4748,7 +5137,8 @@ class MainActivity : ComponentActivity() {
                             "）" + if (imageData.isNotEmpty()) "看图回复"
                             else "生成回复") +
                         "，等待模型第一个字…")
-                    streamChat(store, tools, msgs, heavy = isWork,
+                    streamChat(store, effTools, msgs, heavy = isWork,
+                        toolLedgerHistory = loopLedgerHistory,
                         imageDataUri = imageData,
                         // 看图改走的配置只发这一轮，不切换当前
                         // 配置；附图/visionProfile/自动路由都
@@ -4968,6 +5358,8 @@ class MainActivity : ComponentActivity() {
                                 failedRetryMsgText =
                                     "连续相同调用无进展，已停下"
                                 msgs = msgs + assistantMsg(
+                                    (if (lastLoopFallback.isBlank()) ""
+                                     else lastLoopFallback + "\n\n") +
                                     "连续两次完全相同的工具调用" +
                                         "得到完全相同的结果，没有" +
                                         "进展，已停下。点下面重试，" +
@@ -4981,7 +5373,7 @@ class MainActivity : ComponentActivity() {
                             pendingLoopSig = sig
                             val queueItems =
                                 toolQueueItemsFromCalls(
-                                    tools, calls, text)
+                                    effTools, calls, text)
                             val argHints = queueItems
                                 .filterIsInstance<ToolQueueItem
                                     .Failed>()
@@ -4996,16 +5388,31 @@ class MainActivity : ComponentActivity() {
                                 // 或自然答），不终局不上屏套话
                                 traceStep("没有合适工具，观察回" +
                                     "模型带工具继续")
-                                loopReturn(
-                                    listOf(followUpHint,
-                                        planToolLoopFallback(
-                                            fallbackPlan,
-                                            ++loopRound)
-                                            .observation,
-                                        argHints)
-                                        .filter { it.isNotEmpty() }
-                                        .joinToString(" "),
-                                    "", route)
+                                val fbPlan =
+                                    planToolLoopFallback(
+                                        fallbackPlan, ++loopRound,
+                                        ToolLoopEntry.MAIN)
+                                loopLedgerHistory =
+                                    fbPlan.historyMessages
+                                if (fbPlan.brakeTerminal) {
+                                    clearStreaming()
+                                    msgs = msgs + assistantMsg(
+                                        "连续相同调用没有进展，" +
+                                            "已停下。补充一句我" +
+                                            "换方法接着办。",
+                                        "相同调用无进展，已停下")
+                                    busy = false
+                                    store.saveHistory(msgs)
+                                    syncWorkPage()
+                                    return@streamChat
+                                }
+                                val fbHint = listOf(followUpHint,
+                                    fbPlan.observation, argHints,
+                                    fbPlan.summary)
+                                    .filter { it.isNotEmpty() }
+                                    .joinToString(" ")
+                                loopReturn(fbHint, "", route,
+                                    fbHint)
                                 return@streamChat
                             }
                             if (fallbackPlan.fallback.isNotEmpty())
@@ -5038,11 +5445,15 @@ class MainActivity : ComponentActivity() {
                                             argHints)
                                             .filter {
                                                 it.isNotEmpty() }
-                                            .joinToString(" "))
+                                            .joinToString(" "),
+                                        signature = pendingLoopSig,
+                                        entry = ToolLoopEntry.MAIN)
+                                    loopLedgerHistory =
+                                        plan.historyMessages
                                     loopReturn(plan.observation,
                                         formatToolQueueResults(
                                             outcome.results),
-                                        route)
+                                        route, plan.summary)
                                 })
                         })
                 }
@@ -5057,21 +5468,36 @@ class MainActivity : ComponentActivity() {
                     fallbackObservation: String) {
                     executeToolQueue(items, workId, text,
                         fromVoice, epoch = sendEpoch,
+                        round = maxOf(loopRound + 1, 1),
                         onOutcome = { outcome ->
                             val plan = planToolLoopNext(
                                 outcome, ++loopRound,
-                                fallbackObservation)
+                                fallbackObservation,
+                                signature = pendingLoopSig,
+                                entry = ToolLoopEntry.MAIN)
+                            loopLedgerHistory =
+                                plan.historyMessages
                             loopReturn(plan.observation,
                                 formatToolQueueResults(
-                                    outcome.results), route)
+                                    outcome.results), route,
+                                plan.summary)
                         })
                 }
                 loopReturn = { observation0, fallbackText,
-                        route ->
+                        route, modelHint0 ->
                     var observation = observation0
+                    var modelHint = modelHint0
+                    if (fallbackText.isNotBlank())
+                        lastLoopFallback = fallbackText
                     val sig = pendingLoopSig
+                    val windowVerdict =
+                        com.xlm.aperiolite.tools.isToolLoopNoProgressWindow(
+                            sig, observation)
                     if (isToolLoopNoProgress(lastLoopSig,
-                            lastLoopObs, sig, observation)) {
+                            lastLoopObs, sig, observation,
+                            ToolLoopEntry.MAIN) ||
+                        windowVerdict !=
+                            com.xlm.aperiolite.core.LoopProgressTracker.LoopVerdict.OK) {
                         if (warnedLoopSig == sig) {
                             // 已明说过仍原样：停下明说，
                             // 真结果兜底上屏不丢
@@ -5091,13 +5517,21 @@ class MainActivity : ComponentActivity() {
                         } else {
                             warnedLoopSig = sig
                             observation +=
-                                TOOL_LOOP_NO_PROGRESS_HINT
+                                if (windowVerdict ==
+                                    com.xlm.aperiolite.core.LoopProgressTracker.LoopVerdict.OSCILLATION_ABA)
+                                    com.xlm.aperiolite.core.AgentHarness.TOOL_LOOP_ABA_HINT
+                                else TOOL_LOOP_NO_PROGRESS_HINT
+                            modelHint +=
+                                if (windowVerdict ==
+                                    com.xlm.aperiolite.core.LoopProgressTracker.LoopVerdict.OSCILLATION_ABA)
+                                    com.xlm.aperiolite.core.AgentHarness.TOOL_LOOP_ABA_HINT
+                                else TOOL_LOOP_NO_PROGRESS_HINT
                             traceStep("相同调用相同结果，" +
                                 "无进展明说回模型换方法")
                             lastLoopSig = sig
                             lastLoopObs = observation0
                             loopReturn(observation,
-                                fallbackText, route)
+                                fallbackText, route, modelHint)
                         }
                     } else if (discardStaleReply(sendEpoch,
                             "工具观察")) {
@@ -5117,13 +5551,22 @@ class MainActivity : ComponentActivity() {
                         val chatPure = route != null &&
                             route.chat.profile.caps.tools ==
                                 ModelCapabilities.NO
+                        // 本轮成功只读摘工具（逐件记账，
+                        // 混合批也摘成功只读；只摘下一轮）：
+                        // 查到了就别原样重查，失败不摘，
+                        // 模型换方法/复查照常
+                        val loopTools =
+                            ReadOnlySuccessClosure
+                                .stripSucceeded(tools, sig,
+                                    observation0)
                         if (!chatPure) {
                             replyBuf.setLength(0)
                             busy = true
                             startChat(route,
-                                extraHint = observation,
+                                extraHint = modelHint,
                                 fallbackText = fallbackText,
-                                hasToolObservation = true)
+                                hasToolObservation = true,
+                                toolsOverride = loopTools)
                         } else {
                             // 纯聊天模型调不了工具：选工具
                             // 模型看观察决定下一步工具，
@@ -5134,12 +5577,22 @@ class MainActivity : ComponentActivity() {
                                 "结合观察选下一步")
                             AppExecutors.launch {
                                 val pick = AutoToolRouter.pick(
-                                    store, route!!, tools,
-                                    loopHistoryBase + Msg(
-                                        "assistant",
-                                        "【工具观察】" +
-                                            observation),
-                                    text)
+                                    store, route!!, loopTools,
+                                    // 选工具模型看账本历史
+                                    // （内部 role=tool 累计，
+                                    // 到供应商降级文字）；还没
+                                    // 入账的回退轮用观察原文
+                                    loopHistoryBase +
+                                        if (loopLedgerHistory
+                                                .isNotEmpty())
+                                            loopLedgerHistory
+                                                .map { Msg(it.first,
+                                                    it.second) }
+                                        else listOf(Msg(
+                                            "assistant",
+                                            "【工具观察】" +
+                                                observation)),
+                                    text, ToolLoopEntry.MAIN)
                                 runOnUiThread {
                                     if (Stop.stopped ||
                                         discardStaleReply(
@@ -5184,7 +5637,7 @@ class MainActivity : ComponentActivity() {
                                                     psig
                                                 val items =
                                                     toolQueueItemsFromCalls(
-                                                        tools,
+                                                        loopTools,
                                                         pick.calls,
                                                         text)
                                                 val plan =
@@ -5196,13 +5649,15 @@ class MainActivity : ComponentActivity() {
                                                         .setLength(0)
                                                     startChat(route,
                                                         extraHint =
-                                                            observation +
+                                                            modelHint +
                                                                 "\n" +
                                                                 plan.observation,
                                                         fallbackText =
                                                             fallbackText,
                                                         hasToolObservation =
-                                                            true)
+                                                            true,
+                                                        toolsOverride =
+                                                            loopTools)
                                                 } else {
                                                     clearStreaming()
                                                     executeLoopQueue(
@@ -5221,10 +5676,12 @@ class MainActivity : ComponentActivity() {
                                             replyBuf.setLength(0)
                                             startChat(route,
                                                 extraHint =
-                                                    observation,
+                                                    modelHint,
                                                 fallbackText =
                                                     fallbackText,
-                                                hasToolObservation = true)
+                                                hasToolObservation = true,
+                                                toolsOverride =
+                                                    loopTools)
                                         }
                                     }
                                 }
@@ -5250,7 +5707,8 @@ class MainActivity : ComponentActivity() {
                     val routeGen = Stop.token()
                     AppExecutors.launch {
                         val pick = AutoToolRouter.pick(
-                            store, route, tools, loopHistoryBase, text)
+                            store, route, tools, loopHistoryBase,
+                            text, ToolLoopEntry.MAIN)
                         runOnUiThread {
                             if (Stop.isStopped(routeGen))
                                 return@runOnUiThread
@@ -5316,17 +5774,38 @@ class MainActivity : ComponentActivity() {
                                             "都没有合适工具，观察回" +
                                             "模型带工具继续")
                                         busy = true
-                                        loopReturn(
-                                            listOf(followUpHint,
-                                                planToolLoopFallback(
-                                                    fallbackPlan,
-                                                    ++loopRound)
-                                                    .observation,
-                                                argHints)
-                                                .filter {
-                                                    it.isNotEmpty() }
-                                                .joinToString(" "),
-                                            "", route)
+                                        val fbPlan =
+                                            planToolLoopFallback(
+                                                fallbackPlan,
+                                                ++loopRound,
+                                                ToolLoopEntry.MAIN)
+                                        loopLedgerHistory =
+                                            fbPlan.historyMessages
+                                        if (fbPlan.brakeTerminal) {
+                                            clearStreaming()
+                                            msgs = msgs +
+                                                assistantMsg(
+                                                    "连续相同调用" +
+                                                        "没有进展，已" +
+                                                        "停下。补充一" +
+                                                        "句我换方法" +
+                                                        "接着办。",
+                                                    "相同调用无" +
+                                                        "进展，已停下")
+                                            busy = false
+                                            store.saveHistory(msgs)
+                                            syncWorkPage()
+                                            return@runOnUiThread
+                                        }
+                                        val fbHint = listOf(
+                                            followUpHint,
+                                            fbPlan.observation,
+                                            argHints, fbPlan.summary)
+                                            .filter {
+                                                it.isNotEmpty() }
+                                            .joinToString(" ")
+                                        loopReturn(fbHint, "",
+                                            route, fbHint)
                                     } else {
                                         // 参数失败件也在队列定性，
                                         // 观察带纠错回模型改参
@@ -5883,6 +6362,7 @@ class MainActivity : ComponentActivity() {
             ExternalTaint.declineTool(p.first.nameEn, p.second)
             disarmPendingTimeout()
             pending = null; pendingFromVoice = false
+            pendingRunItem = null; pendingConfirmScopeNote = ""
             if (voiceListening && !callActive) cancelListening()
             // 恢复前挂的待确认：整队作废明说，不续跑剩余工具、
             // 不往恢复后的历史里写取消消息
@@ -5946,7 +6426,11 @@ class MainActivity : ComponentActivity() {
         fun executeToolNow(tool: Tool, text: String, workId: Long?,
                            logText: String = text,
                            epoch: Long = store.restoreEpoch(),
-                           fromVoice: Boolean = false) {
+                           fromVoice: Boolean = false,
+                           // true=用户刚亲手确认的单件：记批准
+                           // 记忆+付款件带标记（此前单件确认
+                           // 两样都漏，点了确认也办不了/重试重弹）
+                           confirmed: Boolean = false) {
             pending = null; pendingFromVoice = false
             if (voiceListening && !callActive) cancelListening()
             // 恢复中/恢复前确认的工具不执行并明说
@@ -5998,7 +6482,10 @@ class MainActivity : ComponentActivity() {
                     arrayOf(android.Manifest.permission.POST_NOTIFICATIONS), 1)
             }
             AppExecutors.launch {
-                val r = ToolPipeline.runSingle(this@MainActivity, tool, text, stopToken)
+                val runText = if (confirmed)
+                    confirmedArgAfterUserConfirm(tool.nameEn, text)
+                else text
+                val r = ToolPipeline.runSingle(this@MainActivity, tool, runText, stopToken)
                 runOnUiThread {
                     unlisten()
                     // 工具执行期间恢复过：结果丢弃明说，不落盘不寄存
@@ -6061,7 +6548,10 @@ class MainActivity : ComponentActivity() {
                              // 非停止）把 outcome 交回模型继续，
                              // 不直接汇总终局；直达队列不传
                              onOutcome: ((ToolQueueOutcome) ->
-                                 Unit)? = null) {
+                                 Unit)? = null,
+                             entry: ToolLoopEntry =
+                                 ToolLoopEntry.MAIN,
+                             round: Int = 1) {
             // 队列层兜底（重新生成等只经这里的路）：回退件
             // 剥掉不上屏；全部回退且没人接汇总时保持原回复、
             // 只日志留痕，不拼「没有工具结果」套话上屏。
@@ -6103,6 +6593,8 @@ class MainActivity : ComponentActivity() {
             pendingQueueOnDone = onDone
             pendingQueueOnOutcome = onOutcome
             pendingQueueDirectLabel = directLabel
+            pendingQueueEntry = entry
+            pendingQueueLoopBrake = onOutcome != null
             pendingWorkId = workId
             traceBeginIfIdle("准备调用 " + effectiveItems.size +
                 " 个工具：" +
@@ -6152,11 +6644,15 @@ class MainActivity : ComponentActivity() {
                 }
             }
             AppExecutors.launch {
+                pendingQueueRound = round.coerceAtLeast(1)
                 val outcome = ToolPipeline.runQueue(
                     this@MainActivity, items, token = stopToken,
+                    round = pendingQueueRound,
                     confirmedFirst = confirmedFirst,
                     userText = pendingQueueLog,
                     priorResults = priorResults,
+                    entry = pendingQueueEntry,
+                    loopBrake = pendingQueueLoopBrake,
                     isAborted = {
                         Stop.isStopped(stopToken) || gen != toolGen ||
                             mergeSupplement.isNotEmpty() },
@@ -6196,20 +6692,21 @@ class MainActivity : ComponentActivity() {
                         runOnUiThread {
                             pendingQueueRest = rest
                             pendingQueueResults = results
+                            pendingRunItem = item
                             pending = item.tool to item.arg
                             pendingConfirmReason =
                                 PendingConfirmReason.fromStorage(reason)
+                            val scopeNote = ExternalTaint.sourceSummary(
+                                item.tool.nameEn, item.arg, reason = reason)
+                            pendingConfirmScopeNote = scopeNote
                             armPendingTimeout()
-                            traceStep("等你确认：" + item.tool.name +
-                                if (rest.isNotEmpty())
-                                    "（后面还有 " + rest.size + " 个）"
-                                else "")
+                            val restHint = if (rest.isNotEmpty())
+                                "（后面还有 " + rest.size + " 个）"
+                                else ""
+                            traceStep("等你确认：" + item.tool.name + restHint + "｜" + scopeNote)
                             pendingFromVoice = pendingQueueFromVoice
                             busy = false
-                            activity = "等你确认：" + item.tool.name +
-                                if (rest.isNotEmpty())
-                                    "（后面还有 " + rest.size + " 个）"
-                                else ""
+                            activity = "等你确认：" + item.tool.name + restHint + "｜" + scopeNote
                             store.saveHistory(msgs)
                             syncWorkPageById(pendingWorkId)
                         }
@@ -6362,21 +6859,26 @@ class MainActivity : ComponentActivity() {
                 store.recordMediaGenToday()
             }
             if (pendingQueueActive) {
-                // 确认后从确认项接着逐个跑剩余队列
+                // 确认后从确认项接着逐个跑剩余队列（完整保留 typedArgs/notes）
+                val restoredRun = pendingRunItem
+                    ?.takeIf { it.tool.nameEn == p.first.nameEn && it.arg == p.second }
+                    ?: ToolQueueItem.Run(p.first, p.second)
                 pending = null; pendingFromVoice = false
+                pendingRunItem = null; pendingConfirmScopeNote = ""
                 val rest = pendingQueueRest
                 val results = pendingQueueResults
                 pendingQueueRest = emptyList()
                 pendingQueueResults = emptyList()
                 Stop.reset() // 刚确认，解除之前的停止标记
                 runToolQueue(
-                    listOf(ToolQueueItem.Run(p.first, p.second)) + rest,
+                    listOf(restoredRun) + rest,
                     true, results)
                 return
             }
             executeToolNow(p.first, p.second, pendingWorkId,
                 epoch = pendingRestoreEpoch,
-                fromVoice = pendingFromVoice)
+                fromVoice = pendingFromVoice,
+                confirmed = true)
         }
 
         /** 等扣费确认时的一句回复：说/打「确认」真执行，「取消」作废，
@@ -6449,6 +6951,7 @@ class MainActivity : ComponentActivity() {
                     pending!!.first.nameEn, pending!!.second)
                 disarmPendingTimeout()
                 pending = null; pendingFromVoice = false
+                pendingRunItem = null; pendingConfirmScopeNote = ""
             }
             if (pendingCallTool != null) {
                 ExternalTaint.declineTool(
@@ -7360,16 +7863,40 @@ class MainActivity : ComponentActivity() {
                         notice = "接着说…（5秒没说话自动结束）"
                         startVoice()
                         // 回复结束5秒没下一条自动结束会话
-                        // （用户定死）：已开口有partial不打断
-                        kotlinx.coroutines.delay(
-                            WakeFollowUpLogic
-                                .FOLLOW_UP_SILENCE_MS)
-                        if (wakeSession && !busy &&
-                            voiceListening &&
-                            voicePartial.isBlank())
-                            endWakeSession(
-                                "5秒没说话，会话结束。再喊「小欧小欧」接着聊。")
+                        // （用户定死）：计时走 Handler 链，
+                        // 不写在本 effect 里——startVoice 置
+                        // voiceListening 会取消本 effect，
+                        // 旧 delay 从没跑完过（死代码）
+                        scheduleMainFollowUpSilenceCheck()
                     }
+                }
+            }
+            // 会话持有周期续期（与底部窗同口径）：手动
+            // 语音/唤醒会话长生成、长朗读、等确认超过
+            // 15 分钟时，残留清理会误放待命回来双开占麦；
+            // 活跃期间每分钟续期。只续已持有令牌，打字
+            // 聊天没持有不新挡待命。通话走整段让开标志
+            // 不靠会话持有，不在这里续。
+            LaunchedEffect(Unit) {
+                while (true) {
+                    kotlinx.coroutines.delay(60_000L)
+                    if (voiceListening || wakeSession ||
+                        pending != null || busy ||
+                        speaker.isSpeaking())
+                        WakeService.renewStandbyForSession(
+                            micHoldToken)
+                }
+            }
+            // 生成/等确认整段持有待命让开+插话监听（手动
+            // 语音/打字都算）：旧版打字发送不持有，生成/
+            // 朗读时待命回来可能被自己声音触发叠窗，也
+            // 不能插话。答完念完由下面闲置 effect 统一放
+            LaunchedEffect(busy, pending) {
+                if ((busy || pending != null) && !callActive) {
+                    mainSessionActive = true
+                    WakeService.holdStandbyForSession(
+                        micHoldToken)
+                    acquireBarge(callMode = false)
                 }
             }
             // 手动语音答完放待命：生成/朗读期间持有让开，
@@ -7387,9 +7914,16 @@ class MainActivity : ComponentActivity() {
                             voiceListening) return@LaunchedEffect
                     }
                     if (!busy && pending == null && !wakeSession &&
-                        !callActive && !voiceListening)
+                        !callActive && !voiceListening) {
+                        // 只放自己这一轮的插话持有，
+                        // 没持有时 release 会误动别人音频模式
+                        if (mainSessionActive) {
+                            mainSessionActive = false
+                            releaseBarge()
+                        }
                         WakeService.releaseStandbyForSession(
                             micHoldToken, this@MainActivity)
+                    }
                 }
             }
             // 分享进来的文字：预填输入框，不自动发
@@ -11384,6 +11918,13 @@ class MainActivity : ComponentActivity() {
         // 假完成拦。显式传参，不靠文案嗅探（曾对不上
         // 逼模型重调工具绕圈）
         hasToolObservation: Boolean = false,
+        // 工具观察账本历史（role=tool 累计，主聊天/通话/
+        // 重新生成 loop 回模型时传）：拼在对话历史之后
+        // 给模型看前面几轮真结果。historyForModel 只留
+        // user/assistant 会把 role=tool 丢掉，所以走专用
+        // 参数在组装请求时追加，不进 msgs 落盘。
+        toolLedgerHistory: List<Pair<String, String>> =
+            emptyList(),
         toolPolicyOverride: String = "",
         // 限定词范围：通话传 VOICE，其余按 heavy 分工作/聊天
         qualifierScope: QualifierScope? = null,
@@ -11439,6 +11980,10 @@ class MainActivity : ComponentActivity() {
                 if (m.role == "assistant") m.copy(
                     text = FakeToolCallGuard.sanitizeAssistantHistory(m.text))
                 else m
+            } + toolLedgerHistory.map { (role, text) ->
+                // 本地模型不认 role=tool：降级成用户侧
+                // 工具结果文字，信息不丢、不冒充用户指令
+                Msg("user", "[工具结果] " + text)
             }
             // 本地模型逐 token 回调：合并成批再上界面，
             // 不逐字刷气泡（云端路径同样的节流，首批立刻出）
@@ -11789,6 +12334,18 @@ class MainActivity : ComponentActivity() {
                 arr.put(JSONObject().put("role", it.role).put("content", it.text))
             }
         }
+        // 账本历史追加在对话历史之后：原生两家 convertBody
+        // 认 role=tool（孤儿结果自动降级文字）；OpenAI 兼容
+        // 层 role=tool 没 tool_call_id 会被接口 400，降级成
+        // user 侧「[工具结果]」文字，形状合法、信息不丢。
+        toolLedgerHistory.forEach { (role, text) ->
+            if (nativeGemini || nativeAnthropic)
+                arr.put(JSONObject().put("role", role)
+                    .put("content", text))
+            else
+                arr.put(JSONObject().put("role", "user")
+                    .put("content", "[工具结果] " + text))
+        }
         val bodyObj = JSONObject().put("model", effectiveModel).put("messages", arr)
             .put("stream", stream)
         // 原生思考参数（thinking/reasoning_effort/enable_thinking 等）并进请求体
@@ -11943,6 +12500,7 @@ class MainActivity : ComponentActivity() {
                     // 带真工具结果汇总时模型复述「已删除 N 个」是
                     // 真的，不按假声称拦（传豁免标记给检测）
                     val summaryMode = hasToolObservation ||
+                        toolLedgerHistory.isNotEmpty() ||
                         TOOL_OBSERVATION_MARKER in contextHint
                     val lastUser = history.lastOrNull {
                         it.role == "user" }?.text.orEmpty()
@@ -12083,6 +12641,7 @@ class MainActivity : ComponentActivity() {
                 // 首片一律先扣一小段查过再上屏（见下面放行条件）
                 var holdInitialChunk = true
                 val summaryMode = hasToolObservation ||
+                    toolLedgerHistory.isNotEmpty() ||
                     TOOL_OBSERVATION_MARKER in contextHint
                 val lastUserText = history.lastOrNull {
                     it.role == "user" }?.text.orEmpty()

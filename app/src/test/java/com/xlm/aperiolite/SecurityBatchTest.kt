@@ -88,13 +88,18 @@ class SecurityBatchTest {
             "delete_files", "删下载目录", "怎么删除文件", true))
     }
 
-    @Test fun externalTaintExpires() {
+    @Test fun externalTaintBoundToTask() {
+        // 污染绑任务不绑时钟：同任务隔多久都有效，
+        // 换新任务旧污染作废不串扰
         ExternalTaint.clear()
         assertFalse(ExternalTaint.active(1_000L))
         ExternalTaint.mark("browser_read", 1_000L)
-        assertTrue(ExternalTaint.active(1_000L + 60_000L))
-        assertFalse(ExternalTaint.active(
-            1_000L + ExternalTaint.TAINT_MS + 1))
+        assertTrue(ExternalTaint.active(1_000L + 86_400_000L))
+        ExternalTaint.noteUserIntent("看看这个网页", 2_000L)
+        assertTrue(ExternalTaint.active(2_000L))
+        ExternalTaint.noteUserIntent(
+            "帮我订一张明天去上海的火车票", 3_000L)
+        assertFalse(ExternalTaint.active(3_000L))
         // 非外部读取不打标记
         ExternalTaint.clear()
         ExternalTaint.mark("delete_files", 1_000L)

@@ -45,8 +45,9 @@ class ExperienceBatchTest {
     fun micFallbackNeverUsesStrongPath() {
         val d = BargeInDetector(echoCancelled = false)
         // 无回声消除严档：起音保护900ms+12帧，防朗读
-        // 回声说两字就停；900ms内再响也不计数
-        repeat(10) { assertFalse(d.feed(100 + it * 20L, 0.95, 1500.0, 300.0)) }
+        // 回声说两字就停；900ms内回声只学峰值不计数，
+        // 保护期后插话须明显高过回声峰值才触发
+        repeat(10) { assertFalse(d.feed(100 + it * 20L, 0.95, 900.0, 300.0)) }
         repeat(11) { assertFalse(d.feed(1000 + it * 20L, 0.95, 1500.0, 300.0)) }
         assertTrue(d.feed(1240, 0.95, 1500.0, 300.0))
         // 概率不够严门限不算

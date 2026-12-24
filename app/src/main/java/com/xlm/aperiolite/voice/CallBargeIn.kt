@@ -101,6 +101,15 @@ internal object BargeInBackoff {
 internal class BargeInDetector(private val echoCancelled: Boolean) {
     private var strongFrames = 0
     private var speechFrames = 0
+    // 无回声消除时本段朗读的回声峰值：起音保护期内学，
+    // 保护期后插话响度必须明显高过自己朗读的回声峰值，
+    // 只高过底噪门限不够——外放朗读回声本身就高过门限
+    // 好几倍，旧判定靠固定 1.8 倍门限，大声朗读照样
+    // 攒满帧把自己停掉（报读说两字就停的残余根源）。
+    // 峰值每帧慢衰减：朗读变轻后真插话不用喊破嗓子；
+    // 用户在保护期内就开口会把峰值抬高，衰减+持续帧
+    // 要求下稍晚停播，不误停朗读优先。
+    private var echoPeak = 0.0
 
     /** [sinceSpeakMs] 本段播报已持续多久；[p] 人声概率。 */
     fun feed(sinceSpeakMs: Long, p: Double, rms: Double,
@@ -124,8 +133,17 @@ internal class BargeInDetector(private val echoCancelled: Boolean) {
             else NO_AEC_GRACE_MS
         val needFrames = if (echoCancelled) SPEECH_FRAMES
             else NO_AEC_SPEECH_FRAMES
+        if (!echoCancelled) {
+            if (sinceSpeakMs < grace) {
+                // 保护期内像人声的帧多半是自己朗读回声，
+                // 记下它的峰值当这段朗读的回声水位
+                if (p >= needP && rms > echoPeak) echoPeak = rms
+            } else echoPeak *= ECHO_PEAK_DECAY
+        }
+        val echoFloor = if (echoCancelled) 0.0
+            else echoPeak * ECHO_BARGE_RATIO
         speechFrames = if (p >= needP &&
-            rms > threshold * needRms &&
+            rms > threshold * needRms && rms > echoFloor &&
             sinceSpeakMs >= grace) speechFrames + 1 else 0
         return speechFrames >= needFrames
     }
@@ -137,6 +155,10 @@ internal class BargeInDetector(private val echoCancelled: Boolean) {
         const val SPEECH_FRAMES = 8
         const val NO_AEC_GRACE_MS = 900L
         const val NO_AEC_SPEECH_FRAMES = 12
+        /** 插话响度须高过本段朗读回声峰值的倍数。 */
+        const val ECHO_BARGE_RATIO = 1.35
+        /** 回声峰值每帧（20ms）衰减，约 7 秒减半。 */
+        const val ECHO_PEAK_DECAY = 0.998
     }
 }
 
@@ -224,6 +246,9 @@ object CallBargeIn {
     @Volatile private var disabledReason: String = ""
 
     fun statusText(): String = disabledReason
+
+    /** 这个令牌是否已持有插话监听（单麦仲裁认自己子状态）。 */
+    fun contains(token: Any): Boolean = owners.contains(token)
 
     /** 播报器注册自己：打断判定命中时停全部在念的播报器。 */
     fun registerSpeaker(s: SentenceSpeaker?) {
@@ -370,6 +395,10 @@ object CallBargeIn {
      * provider 是界面层 lambda，抛错只当不可打断，不拖垮监听。
      */
     private fun interruptibleNow(): Boolean {
+        // 唤醒确认识别占麦时不录音：底部窗打字发送进生成
+        // 而确认轮还没收尾时，两路同开必有一路被系统静音；
+        // 确认轮最长几秒，收尾后插话监听自动接上
+        if (WakeService.isChecking()) return false
         val ps = synchronized(audioLock) { providers.values.toList() }
         if (ps.isEmpty()) return speakers.anySpeaking()
         return ps.any {
@@ -481,11 +510,25 @@ object CallBargeIn {
             return ListenOutcome.EXIT
         }
         record = rec
-        // 打断录音期间待命让开：两边同时占麦，待命那路会被系统
-        // 静音甚至录音卡死，答完第二次唤不醒有它一份。让开只
-        // 挡待命，录完自动恢复（会话自己的暂停/通话让开另算，
-        // WakeService 里分开记，不会误恢复抢识别器的麦）
+        // 开麦前等待命录音线程真退出（最多 300ms）：只置
+        // 让开标志就立刻录，两路 AudioRecord 重叠那截待命
+        // 那路被系统静音甚至卡死，答完二次唤不醒有它一份
         WakeService.setBargeBlocked(true)
+        var waitedMs = 0L
+        while (WakeService.isStandbyRecording() &&
+            gate.isCurrent(gen) && waitedMs < 300L) {
+            if (sleepInterrupted(20L)) {
+                WakeService.setBargeBlocked(false)
+                runCatching { rec.release() }
+                    .onFailure { AppLog.swallowed("CallBargeIn", it) }
+                if (record === rec) record = null
+                onInterrupted(ctx, gen)
+                return ListenOutcome.EXIT
+            }
+            waitedMs += 20L
+        }
+        // 让开只挡待命，录完 finally 放行（会话自己的暂停/
+        // 通话让开另算，WakeService 里分开记，不误恢复抢麦）
         // 硬件音效：回声消除是打断不误触发的关键，降噪/增益辅助
         val effects = mutableListOf<android.media.audiofx.AudioEffect>()
         runCatching {

@@ -135,6 +135,14 @@ class WakeService : Service() {
                 if (bargeBlocked == nowBlocked) return
                 bargeBlocked = nowBlocked
             }
+            if (!bargeBlocked &&
+                MicOwnerStateMachine.resumeAllowed(micSnapshot())) {
+                // 插话录音是最后一个所有者：会话释放时
+                // resume 被它挡下没清租约，这里补清，待命
+                // 马上回来不傻等 15 秒租约（二次唤醒）
+                sessionPausedUntil = 0L
+                OfflineWake.clearRefractory()
+            }
             val inst = instance ?: return
             inst.main.post {
                 if (bargeBlocked) {
@@ -157,9 +165,13 @@ class WakeService : Service() {
          * 先查持有），最后一个释放才真恢复、马上能再喊。
          */
         private val sessionHolds = StandbyHoldOwners()
+        // 单麦仲裁锁：判定+持有原子，防两入口同时双开
+        private val micArbiterLock = Any()
 
         fun holdStandbyForSession(owner: Any) {
-            sessionHolds.acquire(owner, System.currentTimeMillis())
+            synchronized(micArbiterLock) {
+                sessionHolds.acquire(owner, System.currentTimeMillis())
+            }
             val inst = instance ?: return
             inst.main.post {
                 if (!inst.checking.get())
@@ -172,17 +184,89 @@ class WakeService : Service() {
             if (sessionHolds.release(owner)) resumeStandby(ctx)
         }
 
+        /**
+         * 会话持有周期续期：只续已持有的令牌（刷新残留
+         * 清理的计时），没持有不无中生有新持有——打字
+         * 聊天/已结束会话不该被续期路把待命挡住。底部窗
+         * 靠 500ms 轮询续期；主界面/助手面板周期调这里，
+         * 长生成/长朗读/长听超过 15 分钟不被残留清理
+         * 误放待命回来双开占麦。返回是否真续上。
+         */
+        fun renewStandbyForSession(owner: Any): Boolean {
+            if (!sessionHolds.contains(owner)) return false
+            sessionHolds.acquire(owner,
+                System.currentTimeMillis())
+            return true
+        }
+
         fun sessionHeld(): Boolean = sessionHolds.isHeld()
+
+        fun sessionHeldBy(owner: Any) = sessionHolds.contains(owner)
+
+        /** 全入口仲裁后持有：放行才持有，拒绝明说不开麦。 */
+        fun tryHoldStandbyForSession(owner: Any, entry: MicEntry,
+                                     bargeToken: Any? = null): Boolean {
+            val allowed = synchronized(micArbiterLock) {
+                val ok = MicOwnerStateMachine.entryAllowed(
+                    entry, micSnapshot(),
+                    selfSessionHeld = sessionHolds.contains(owner),
+                    selfBargeHeld = bargeToken != null &&
+                        CallBargeIn.contains(bargeToken))
+                if (ok) sessionHolds.acquire(owner, System.currentTimeMillis())
+                ok
+            }
+            if (!allowed) return false
+            val inst = instance ?: return true
+            inst.main.post {
+                if (!inst.checking.get())
+                    runCatching { inst.record?.stop() }
+                        .onFailure { AppLog.swallowed("WakeService", it) }
+            }
+            return true
+        }
+
+        /** 单麦所有者快照（判定见 MicOwnerStateMachine）：
+         *  进程级标志组装，服务实例不在也算数。 */
+        internal fun micSnapshot(
+            suppressUntil: Long = sessionPausedUntil
+        ): MicOwnerStateMachine.Snapshot =
+            MicOwnerStateMachine.Snapshot(
+                call = standbyHeldForCall,
+                session = sessionHolds.isHeld(),
+                barge = bargeBlocked,
+                checking = instance?.checking?.get() == true,
+                suppressUntil = suppressUntil,
+                now = System.currentTimeMillis(),
+                sessionOwnerCount = sessionHolds.count())
+
+        /** 唤醒确认识别正在听：底部窗/插话监听不许再开
+         *  第二路识别/录音和它双开占麦。 */
+        fun isChecking(): Boolean =
+            instance?.checking?.get() == true
+
+        /** 待命录音线程还活着：插话录音开麦前等它退出，
+         *  两路 AudioRecord 不重叠（重叠那路被系统静音）。 */
+        fun isStandbyRecording(): Boolean =
+            instance?.thread?.isAlive == true && !isChecking()
 
         /** 底部窗听完/答完/停止/出错后叫待命回来，不等抑制期
          *  自然过期。服务实例不在/没在跑时用 [ctx] 把它拉回来
          *  （唤醒开关开着才拉，用户自己关的不拉），不再静默
          *  放弃——停止后第二次唤不醒的主因之一就是这里。 */
         fun resumeStandby(ctx: Context? = null) {
-            sessionPausedUntil = 0L
-            // 用户明确结束上一轮：离线命中防重复窗清掉，紧接着
-            // 再喊是新意图，不许被 600ms 防重复压掉
-            OfflineWake.clearRefractory()
+            // 单麦所有者判定：还有会话/插话/通话/确认占麦时
+            // 不许清别人的暂停租约/防重复窗给双开开门，最后
+            // 一个所有者释放的那次才真清；但服务实例不在时
+            // 拉起服务的路照走（待命启动自己会查所有者让开），
+            // 不然插话录音最后退时没人再拉服务、二次唤不醒
+            val allowed = MicOwnerStateMachine
+                .resumeAllowed(micSnapshot())
+            if (allowed) {
+                sessionPausedUntil = 0L
+                // 用户明确结束上一轮：离线命中防重复窗清掉，
+                // 紧接着再喊是新意图，不被 600ms 防重复压掉
+                OfflineWake.clearRefractory()
+            }
             val inst = instance
             if (inst == null || !running) {
                 if (ctx != null && WakeStandbyLogic
@@ -204,6 +288,8 @@ class WakeService : Service() {
                     }, 3000L)
                 return
             }
+            // 还没轮到待命：不清抑制/惩罚，最后释放者再来
+            if (!allowed) return
             inst.main.post {
                 if (standbyHeldForCall) return@post
                 // 答完/听完的播报尾音、识别提示音别被待命当成说话再触发一轮
@@ -257,10 +343,20 @@ class WakeService : Service() {
          * 3 秒后再核对一次，还没回来再拉一次（不靠用户关开开关）。
          */
         fun releaseStandbyForCall(ctx: Context? = null) {
+            // 真通话还在时不许放让开：保活服务被系统单杀/
+            // 孤儿自停的收尾 release 不能把主界面真通话的
+            // 让开放掉，待命回来抢通话的麦（挂断路径先清
+            // 挂断回调再 release，不受影响）
+            if (!MicOwnerStateMachine.callReleaseAllowed(
+                    CallKeepAliveService.isCallActive())) return
             standbyHeldForCall = false
             standbyHeldAt = 0L
-            sessionPausedUntil = 0L
-            OfflineWake.clearRefractory()
+            // 会话/插话还占麦时不清暂停租约，待命由它们的
+            // 释放路径叫回，不在这里双开
+            if (MicOwnerStateMachine.resumeAllowed(micSnapshot())) {
+                sessionPausedUntil = 0L
+                OfflineWake.clearRefractory()
+            }
             val app = ctx?.applicationContext
             val inst = instance
             if (inst != null) {
@@ -308,19 +404,33 @@ class WakeService : Service() {
          *  不让它听完又把窗弹回来；随后立刻恢复待命。
          *  实例不在/没在跑同样用 [ctx] 拉回服务，不静默放弃。 */
         fun cancelWakeSession(ctx: Context? = null) {
-            sessionPausedUntil = 0L
-            OfflineWake.clearRefractory()
             val inst = instance
             if (inst == null || !running) {
-                if (ctx != null && WakeStandbyLogic
-                        .resumeNeedsServiceStart(
-                            inst != null, running, standbyHeldForCall,
-                            PermissionGuard.wakeDesired(ctx)))
-                    ensureWakeServiceRunning(ctx.applicationContext)
+                // 没确认轮可掐：无人占麦才清租约+拉回服务，
+                // 会话还占着就等它的释放路径叫待命回来
+                if (MicOwnerStateMachine.resumeAllowed(
+                        micSnapshot())) {
+                    sessionPausedUntil = 0L
+                    OfflineWake.clearRefractory()
+                    if (ctx != null && WakeStandbyLogic
+                            .resumeNeedsServiceStart(
+                                inst != null, running,
+                                standbyHeldForCall,
+                                PermissionGuard.wakeDesired(ctx)))
+                        ensureWakeServiceRunning(
+                            ctx.applicationContext)
+                }
                 return
             }
             inst.main.post {
+                // 掐确认轮照做；清租约/惩罚/拉待命只在掐完
+                // 无人占麦时，会话持有还在（关窗路径随后
+                // releaseMicSession 放持有）不许提前清
                 if (inst.checking.get()) inst.finishCheck()
+                if (!MicOwnerStateMachine.resumeAllowed(
+                        micSnapshot())) return@post
+                sessionPausedUntil = 0L
+                OfflineWake.clearRefractory()
                 inst.triggerBlankUntil =
                     maxOf(inst.triggerBlankUntil, System.currentTimeMillis() + 200L)
                 inst.keepMusicRoute()
@@ -681,12 +791,8 @@ class WakeService : Service() {
                 wakeLog("session_hold_stale_pruned", warn = true)
                 if (!sessionHolds.isHeld()) startStandby()
             }
-            val shouldStandby = WakeStandbyLogic.canStandby(
-                running = running, checking = checking.get(),
-                heldForCall = standbyHeldForCall,
-                suppressUntil = effectiveSuppressUntil(),
-                bargeBlocked = bargeBlocked,
-                sessionHeld = sessionHolds.isHeld(), now = now) &&
+            val shouldStandby = MicOwnerStateMachine.canStandby(
+                running, micSnapshot(effectiveSuppressUntil())) &&
                 checkSelfPermission(Manifest.permission.RECORD_AUDIO) ==
                     PackageManager.PERMISSION_GRANTED
             if (WakeStandbyLogic.shouldRebuild(
@@ -1223,8 +1329,11 @@ class WakeService : Service() {
                                 continue
                             }
                             if (checking.compareAndSet(false, true)) {
+                                // 触发竞态复核：读帧到置位之间会话/插话/
+                                // 通话刚抢麦就放弃这一轮，不双开（状态机）
                                 if (running && gen == standbyGen &&
-                                    !standbyHeldForCall) {
+                                    MicOwnerStateMachine.canStartChecking(
+                                        micSnapshot(effectiveSuppressUntil()))) {
                                     checkingSince =
                                         System.currentTimeMillis()
                                     triggered = true
@@ -1389,8 +1498,11 @@ class WakeService : Service() {
                         // running/代次，暂停恰好插在中间就回滚置位，
                         // 不让暂停后还启动确认识别弹窗
                         if (checking.compareAndSet(false, true)) {
+                            // 触发竞态复核：读帧到置位之间会话/插话/
+                            // 通话刚抢麦就放弃这一轮，不双开（状态机）
                             if (running && gen == standbyGen &&
-                                !standbyHeldForCall) {
+                                MicOwnerStateMachine.canStartChecking(
+                                    micSnapshot(effectiveSuppressUntil()))) {
                                 checkingSince =
                                     System.currentTimeMillis()
                                 triggered = true
@@ -1519,6 +1631,15 @@ class WakeService : Service() {
                 "reason=already_finished", warn = true)
             return
         }
+        // 触发排队期间会话/插话/通话抢了麦：放弃弹窗，
+        // 不顶掉正在用的会话、不双开（状态机判定）
+        if (!MicOwnerStateMachine.canStartChecking(
+                micSnapshot(effectiveSuppressUntil()))) {
+            wakeLog("offline_hit_abort",
+                "reason=mic_owned", warn = true)
+            finishCheck()
+            return
+        }
         wokeThisCheck = true
         wakePanelShown = false
         runCatching { Store(this).incWakeOfflineHit(keyword) }.onFailure { AppLog.swallowed("WakeService", it) }
@@ -1551,6 +1672,14 @@ class WakeService : Service() {
         // 这一轮已经收尾，绝不复活识别器抢麦
         if (!checking.get()) {
             wakeLog("check_abort", "reason=already_finished", warn = true)
+            return
+        }
+        // 同离线命中：排队期间麦被会话/插话/通话抢走就
+        // 放弃确认识别，不双开（状态机判定）
+        if (!MicOwnerStateMachine.canStartChecking(
+                micSnapshot(effectiveSuppressUntil()))) {
+            wakeLog("check_abort", "reason=mic_owned", warn = true)
+            finishCheck()
             return
         }
         wokeThisCheck = false
@@ -2054,6 +2183,10 @@ class WakeService : Service() {
                     WakeLaunchLogic.panelFailedText())
                 showWakeCard(cmd)
                 postWakeNotification(cmd, mainFallback = false)
+                // 底部窗没起来、会话没开始：交接租约别挡着
+                // 二次唤醒，用户马上再喊就能进（点卡重试
+                // 底部窗的路也不受影响）
+                resumeStandby(this)
             }
         }
     }
