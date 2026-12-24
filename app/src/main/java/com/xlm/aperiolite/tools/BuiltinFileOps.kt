@@ -1089,7 +1089,7 @@ private fun validFileNameForm(name: String): Boolean {
 private fun stripFileNamePrefixes(raw: String): FileNameCandidates? {
     // 「全部.apk」是类型说法不是文件名，不许当具体文件，
     // 更不许反过来扩大成按类型批量（调用方走类型分支）
-    if (Regex("^(全部|所有)\.[A-Za-z0-9]+$").matches(raw))
+    if (Regex("^(全部|所有)\\.[A-Za-z0-9]+$").matches(raw))
         return null
     val chain = mutableListOf(raw)
     var cur = raw
@@ -1127,7 +1127,7 @@ internal fun explicitFileNameCandidates(
         .firstOrNull { "." in it }
     if (copyName != null) {
         // 副本名也可能粘连动词（删除报告 (1).pdf）
-        var cur = copyName
+        var cur: String = copyName
         val chain = mutableListOf(cur)
         while (true) {
             val prefix = fileNameStripPrefixes
