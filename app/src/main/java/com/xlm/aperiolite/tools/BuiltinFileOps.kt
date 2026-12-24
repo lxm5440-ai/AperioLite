@@ -774,7 +774,7 @@ internal fun runDeleteFiles(ctx: Context, t: String): ToolResult {
     }
 
     return ToolResult(false,
-        "没说清删什么，未删除。告诉我删哪个文件、或哪一类文件就行")
+        "还差要删什么，未删除。告诉我删哪个文件、或哪一类文件就行")
 }
 
 /** 目标目录词 → 目录；没提返回 null。 */

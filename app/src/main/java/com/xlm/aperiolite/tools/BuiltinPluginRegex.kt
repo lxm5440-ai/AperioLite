@@ -39,7 +39,7 @@ internal val cachedRegexBuiltinPlugins11 by lazy { Regex(
                     "(打开|开|关)一下手电|" +
                     "打开闪光|关闭闪光|开闪光|关闪光|" +
                     "把闪光(打开|关掉|关闭)|闪光(打开|关掉|关闭))" +
-                    "(吧|一下)?[。！!]?$") }
+                    "(一下吧|吧|一下|啊|呢)?[。！!]?$") }
 internal val cachedRegexBuiltinPlugins12 by lazy { Regex(
                 "^(把)?(音量|声音)(调大|调小|调高|调低|" +
                     "大一点|小一点|高一点|低一点|大点|小点|" +
@@ -47,16 +47,16 @@ internal val cachedRegexBuiltinPlugins12 by lazy { Regex(
 internal val cachedRegexBuiltinPlugins13 by lazy { Regex(
                 "^(打开|关闭|开|关)(一下)?" +
                     "(WiFi|wifi|WIFI|Wi-Fi|wi-fi|无线网|无线网络|无线)" +
-                    "(吧|一下)?[。！!]?$") }
+                    "(一下吧|吧|一下|啊|呢)?[。！!]?$") }
 internal val cachedRegexBuiltinPlugins14 by lazy { Regex(
                 "^把(WiFi|wifi|WIFI|Wi-Fi|wi-fi|无线网|无线网络|无线)" +
                     "(打开|关掉|关闭)(吧|一下)?[。！!]?$") }
 internal val cachedRegexBuiltinPlugins15 by lazy { Regex(
                 "^(打开|关闭|开|关)(一下)?(蓝牙|勿扰|勿扰模式)" +
-                    "(吧|一下)?[。！!]?$") }
+                    "(一下吧|吧|一下|啊|呢)?[。！!]?$") }
 internal val cachedRegexBuiltinPlugins16 by lazy { Regex(
                 "^把(蓝牙|勿扰|勿扰模式)(打开|关掉|关闭)" +
-                    "(吧|一下)?[。！!]?$") }
+                    "(一下吧|吧|一下|啊|呢)?[。！!]?$") }
 internal val cachedRegexBuiltinPlugins17 by lazy { Regex(
                 "^(把)?(屏幕)?亮度(调大|调小|调高|调低|" +
                     "调到\\d{1,3}|大一点|小一点|高一点|低一点|" +
@@ -67,12 +67,12 @@ internal val cachedRegexBuiltinPlugins18 by lazy { Regex(
 internal val cachedRegexBuiltinPlugins19 by lazy { Regex("^打卡([\\s：:]\\S+|(?!上班|下班|考勤|成功|记录)\\S{1,12}$)") }
 internal val cachedRegexBuiltinPlugins20 by lazy { Regex(
                 "^(播放|切到|换到|换)?(下一首|上一首)(歌|曲)?" +
-                    "(吧|一下)?[。！!]?$") }
+                    "(一下吧|吧|一下|啊|呢)?[。！!]?$") }
 internal val cachedRegexBuiltinPlugins21 by lazy { Regex("^(暂停音乐|继续播放|播放音乐|暂停播放)" +
-                    "(吧|一下)?[。！!]?$") }
+                    "(一下吧|吧|一下|啊|呢)?[。！!]?$") }
 internal val cachedRegexBuiltinPlugins22 by lazy { Regex(
                 "^(打开相机|拍照|我想拍照|帮我拍照|打开照相机)" +
-                    "(吧|一下)?[。！!]?$") }
+                    "(一下吧|吧|一下|啊|呢)?[。！!]?$") }
 internal val cachedRegexBuiltinPlugins23 by lazy { Regex("\\.[a-zA-Z0-9]{2,5}\\b") }
 internal val cachedRegexBuiltinPlugins24 by lazy { Regex("^(?:对了[，,]?\\s*)?我(?:不是)?有(.{2,16})吗$") }
 internal val cachedRegexBuiltinPlugins25 by lazy { Regex("^把.{0,40}?(?:做成|拍成|画成|生成|弄成|变成)" +

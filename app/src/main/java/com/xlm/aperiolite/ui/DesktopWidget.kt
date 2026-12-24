@@ -227,6 +227,7 @@ class WidgetInputActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        DisplayRefresh.applyTo(this)
         val ink = Color.parseColor("#243447")
 
         val input = EditText(this).apply {

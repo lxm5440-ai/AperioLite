@@ -41,6 +41,11 @@ import org.json.JSONArray
 import org.json.JSONObject
 import kotlin.math.abs
 import kotlin.math.max
+import android.text.Editable
+import android.text.TextWatcher
+import android.widget.EditText
+import android.widget.ScrollView
+import com.xlm.aperiolite.core.PermissionGuard
 
 // 从 FloatingDot.kt 拆出（2026-12-23 本地攒批，TechPoint12Test
 // 棘轮 3850 行）：只吃 Context/dp/参数的通知、按钮、通话胶囊、
@@ -108,7 +113,7 @@ internal fun wakeForegroundNotification(ctx: Context): Notification {
     else @Suppress("DEPRECATION") Notification.Builder(ctx))
         .setSmallIcon(android.R.drawable.ic_btn_speak_now)
         .setContentTitle("小欧在听…")
-        .setContentText("说完自动接着听，说「没事了」结束")
+        .setContentText("会话听/答中（待命已让开）；说「没事了」结束回待命")
         .setOngoing(true)
         .build()
     return notice
@@ -294,7 +299,7 @@ internal fun buildCircleHint(ctx: Context, dp: (Int) -> Int, screenW: Int):
         PixelFormat.TRANSLUCENT
     ).apply {
         gravity = Gravity.TOP or Gravity.CENTER_HORIZONTAL
-        y = dp(56)
+        y = dp(56); DisplayRefresh.applyTo(this, ctx)
     }
     return view to lp
 }
@@ -353,7 +358,9 @@ internal class WakeChatRequestParts(val request: Request,
 
 internal fun buildWakeChatRequest(baseUrl: String, model: String,
         apiKey: String, system: String, history: List<Msg>,
-        imageDataUri: String): WakeChatRequestParts {
+        imageDataUri: String,
+        toolsJson: org.json.JSONArray? = null):
+    WakeChatRequestParts {
     val arr = JSONArray()
     arr.put(JSONObject().put("role", "system").put("content", system))
     history.forEachIndexed { idx, m ->
@@ -376,6 +383,12 @@ internal fun buildWakeChatRequest(baseUrl: String, model: String,
     val body = JSONObject().put("model", model)
         .put("messages", arr).put("stream", false)
         .put("max_tokens", 1024)
+    // 单模型带工具（底部窗与主聊天同链路）：短名单
+    // tools 进请求体，原生两家 convertBody 会转换
+    if (toolsJson != null && toolsJson.length() > 0) {
+        body.put("tools", toolsJson)
+        body.put("tool_choice", "auto")
+    }
     val nativeGemini = GeminiNative.isNative(baseUrl, apiKey, model)
     val nativeAnthropic = !nativeGemini &&
         AnthropicNative.isNative(baseUrl, apiKey, model)
@@ -459,6 +472,40 @@ internal fun parseWakeChatAnswer(code: Int, successful: Boolean,
     }
 }
 
+/** 唤醒窗模型 tool_calls 解析：OpenAI choices 与原生
+ *  两家统一成 (工具名, 参数JSON) 列表，调用方真执行。 */
+internal fun parseWakeToolCalls(raw: String?,
+        nativeGemini: Boolean,
+        nativeAnthropic: Boolean): List<Pair<String, String>> {
+    val json = runCatching {
+        JSONObject(raw.orEmpty()) }.getOrNull() ?: return emptyList()
+    if (nativeGemini) return com.xlm.aperiolite.core
+        .GeminiNative.parseResponse(json).calls
+        .map { it.name to it.argsJson }
+    if (nativeAnthropic) return com.xlm.aperiolite.core
+        .AnthropicNative.parseResponse(json).calls
+        .map { it.name to it.argsJson }
+    val msg = runCatching { json.getJSONArray("choices")
+        .getJSONObject(0).getJSONObject("message") }
+        .getOrNull() ?: return emptyList()
+    val calls = msg.optJSONArray("tool_calls")
+        ?: return emptyList()
+    val out = mutableListOf<Pair<String, String>>()
+    for (i in 0 until calls.length()) {
+        val fn = calls.optJSONObject(i)
+            ?.optJSONObject("function") ?: continue
+        val name = fn.optString("name")
+        if (name.isBlank()) continue
+        val args = fn.opt("arguments")
+        out += name to when (args) {
+            is String -> args.ifBlank { "{}" }
+            is JSONObject -> args.toString()
+            else -> "{}"
+        }
+    }
+    return out
+}
+
 /** 任务停止小窗刷新（2026-12-23 从 FloatingDot.kt 外抽，
  *  巨型文件棘轮 3850 行；逻辑原文未动，只改扩展函数形）。 */
 internal fun FloatingDotService.refreshTaskStopPill() {
@@ -513,7 +560,7 @@ internal fun FloatingDotService.refreshTaskStopPill() {
             PixelFormat.TRANSLUCENT
         ).apply {
             gravity = Gravity.TOP or Gravity.START
-            this.x = x; this.y = y
+            this.x = x; this.y = y; DisplayRefresh.applyTo(this, this@FloatingDotService)
         }
         stopPill = view
         stopPillParams = lp
@@ -532,4 +579,290 @@ internal fun FloatingDotService.refreshTaskStopPill() {
         existing.visibility = View.VISIBLE
         lastPillShown = true; lastPillX = x; lastPillY = y
     }
+}
+
+// 光点面板构建（2026-12-24 性能攒批从 FloatingDot.kt 拆出，
+// 巨型文件棘轮 3850）：扩展函数，字段/回调走 internal，
+// 表达式与文案原文未动。
+internal fun FloatingDotService.buildPanel(): LinearLayout {
+    val box = LinearLayout(this).apply {
+        orientation = LinearLayout.VERTICAL
+        setPadding(dp(14), dp(10), dp(14), dp(12))
+        background = GradientDrawable(
+            GradientDrawable.Orientation.TL_BR,
+            intArrayOf(
+                Color.argb(238, 248, 252, 255),
+                Color.argb(224, 205, 232, 255),
+                Color.argb(232, 255, 214, 233)
+            )
+        ).apply {
+            cornerRadius = dp(28).toFloat()
+            setStroke(max(1, dp(1)), Color.argb(190, 255, 255, 255))
+        }
+        elevation = dp(10).toFloat()
+        visibility = View.GONE
+        // 窗内空白处点击自己吃掉，不穿透到下面的应用
+        isClickable = true
+    }
+    val header = LinearLayout(this).apply {
+        orientation = LinearLayout.HORIZONTAL
+        gravity = Gravity.CENTER_VERTICAL
+    }
+    // 预览图式页眉：小云朵头像 + 名字 + 在线状态
+    header.addView(GlassOrbView(this).apply {
+        edgeMode = false
+        contentDescription = "小云朵"
+    }, LinearLayout.LayoutParams(dp(48), dp(34)))
+    val titleBox = LinearLayout(this).apply {
+        orientation = LinearLayout.VERTICAL
+        setPadding(dp(8), 0, dp(4), 0)
+    }
+    titleBox.addView(TextView(this).apply {
+        text = "小云朵"
+        setTextColor(Color.rgb(36, 52, 71))
+        textSize = 16f
+        maxLines = 1
+        ellipsize = android.text.TextUtils.TruncateAt.END
+        typeface = Typeface.DEFAULT_BOLD
+    })
+    val status = TextView(this).apply {
+        text = "在线 · 陪你一起 ☁"
+        setTextColor(Color.rgb(90, 140, 110))
+        textSize = 11f
+        maxLines = 1
+        ellipsize = android.text.TextUtils.TruncateAt.END
+    }
+    statusView = status
+    titleBox.addView(status)
+    header.addView(titleBox, LinearLayout.LayoutParams(
+        0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
+    header.addView(smallButton(this, ::dp, "收起") { showEdge(animated = true) })
+    header.addView(smallButton(this, ::dp, "×") {
+        // 用户自己关的：守护不要再把它拉回来
+        PermissionGuard.setFloatingDesired(this, false)
+        stopSelf()
+    })
+    attachDrag(header, fromPanel = true)
+    box.addView(header)
+
+    // 气泡对话：左白气泡（小云朵）+ 右蓝粉气泡（你），像预览图
+    val chatCol = LinearLayout(this).apply {
+        orientation = LinearLayout.VERTICAL
+        setPadding(0, dp(8), 0, dp(4))
+    }
+    val body = TextView(this).apply {
+        text = "嗨~ 我是小云朵 ☁\n点说话，或打字发给我。"
+        setTextColor(Color.rgb(52, 70, 92))
+        textSize = 14f
+        setLineSpacing(0f, 1.18f)
+        setPadding(dp(12), dp(9), dp(12), dp(9))
+        background = floatingBubbleBg(mine = false, dp = ::dp)
+    }
+    bodyView = body
+    chatCol.addView(body, LinearLayout.LayoutParams(
+        LinearLayout.LayoutParams.WRAP_CONTENT,
+        LinearLayout.LayoutParams.WRAP_CONTENT).apply {
+        gravity = Gravity.START
+        rightMargin = dp(36)
+    })
+    val mine = TextView(this).apply {
+        setTextColor(Color.rgb(40, 58, 84))
+        textSize = 14f
+        setLineSpacing(0f, 1.18f)
+        setPadding(dp(12), dp(9), dp(12), dp(9))
+        background = floatingBubbleBg(mine = true, dp = ::dp)
+        visibility = View.GONE
+    }
+    userBubble = mine
+    chatCol.addView(mine, LinearLayout.LayoutParams(
+        LinearLayout.LayoutParams.WRAP_CONTENT,
+        LinearLayout.LayoutParams.WRAP_CONTENT).apply {
+        gravity = Gravity.END
+        leftMargin = dp(36)
+        topMargin = dp(8)
+    })
+    val scroll = ScrollView(this).apply {
+        isVerticalScrollBarEnabled = false
+        addView(chatCol)
+    }
+    chatScroll = scroll
+    box.addView(scroll, LinearLayout.LayoutParams(
+        LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f))
+
+    // 快捷小胶囊（预览图同款），点一下直接发
+    val chips = LinearLayout(this).apply {
+        orientation = LinearLayout.HORIZONTAL
+        setPadding(0, dp(2), 0, dp(8))
+    }
+    listOf("陪我聊会天", "讲个故事吧", "今天有点累").forEachIndexed { i, t ->
+        chips.addView(smallButton(this, ::dp, t) {
+            inputView?.setText(t)
+            sendFromPanel()
+        }, LinearLayout.LayoutParams(
+            0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply {
+            if (i > 0) leftMargin = dp(6)
+        })
+    }
+    box.addView(chips)
+
+    val input = EditText(this).apply {
+        hint = "跟小云朵说点什么…"
+        setTextColor(Color.rgb(36, 52, 71))
+        setHintTextColor(Color.argb(150, 90, 120, 150))
+        textSize = 14f
+        maxLines = 2
+        ellipsize = android.text.TextUtils.TruncateAt.END
+        setPadding(dp(12), dp(8), dp(12), dp(8))
+        background = GradientDrawable().apply {
+            cornerRadius = dp(22).toFloat()
+            setColor(Color.argb(190, 255, 255, 255))
+            setStroke(max(1, dp(1)), Color.argb(150, 145, 199, 242))
+        }
+        addTextChangedListener(object : TextWatcher {
+            override fun beforeTextChanged(s: CharSequence?, a: Int, b: Int, c: Int) {}
+            override fun onTextChanged(s: CharSequence?, a: Int, b: Int, c: Int) {
+                scheduleIdle()
+                // 预览改字实时同步用户气泡，所见即所发
+                if (panelPreviewText.isNotEmpty()) {
+                    val t = s?.toString().orEmpty()
+                    userBubble?.apply {
+                        text = t; visibility = View.VISIBLE
+                    }
+                }
+            }
+            override fun afterTextChanged(s: Editable?) {}
+        })
+        setOnFocusChangeListener { _, has -> if (has) scheduleIdle() }
+    }
+    inputView = input
+    box.addView(input, LinearLayout.LayoutParams(
+        LinearLayout.LayoutParams.MATCH_PARENT,
+        LinearLayout.LayoutParams.WRAP_CONTENT))
+
+    val actions = LinearLayout(this).apply {
+        orientation = LinearLayout.HORIZONTAL
+        gravity = Gravity.CENTER_VERTICAL
+        setPadding(0, dp(9), 0, 0)
+    }
+    actions.addView(actionButton(this, ::dp, "🎙 说话") { startListening() },
+        LinearLayout.LayoutParams(0,
+            LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
+    actions.addView(actionButton(this, ::dp, "发送") { sendFromPanel() },
+        LinearLayout.LayoutParams(0,
+            LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply {
+            leftMargin = dp(8)
+        })
+    actions.addView(actionButton(this, ::dp, "打开 Aperio") {
+        startActivity(Intent(this, MainActivity::class.java)
+            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+    }, LinearLayout.LayoutParams(0,
+        LinearLayout.LayoutParams.WRAP_CONTENT, 1.15f).apply {
+        leftMargin = dp(8)
+    })
+    box.addView(actions)
+    // 语音预览行：识别完不立刻发，先看/改再发（Mimir 预览态）
+    val previewRow = LinearLayout(this).apply {
+        orientation = LinearLayout.HORIZONTAL
+        setPadding(0, dp(8), 0, 0)
+        visibility = View.GONE
+    }
+    previewRow.addView(actionButton(this, ::dp, "发送这句") {
+        val t = PanelVoicePreviewLogic.sendText(
+            inputView?.text?.toString().orEmpty(), panelPreviewText)
+        clearPanelPreview()
+        inputView?.setText(t)
+        sendFromPanel()
+    }, LinearLayout.LayoutParams(0,
+        LinearLayout.LayoutParams.WRAP_CONTENT, 1.2f))
+    previewRow.addView(actionButton(this, ::dp, "改字") {
+        inputView?.apply {
+            requestFocus(); setSelection(text.length)
+        }
+        setBody("直接改输入框里的字，气泡会跟着变，改完点「发送这句」。")
+    }, LinearLayout.LayoutParams(0,
+        LinearLayout.LayoutParams.WRAP_CONTENT, 0.8f).apply {
+        leftMargin = dp(6)
+    })
+    previewRow.addView(actionButton(this, ::dp, "重说") {
+        panelRespeaking = true
+        setBody("重新听…没听清会保留刚才这句，不丢字。")
+        startListening()
+    }, LinearLayout.LayoutParams(0,
+        LinearLayout.LayoutParams.WRAP_CONTENT, 0.8f).apply {
+        leftMargin = dp(6)
+    })
+    previewRow.addView(actionButton(this, ::dp, "取消") {
+        clearPanelPreview()
+        inputView?.setText("")
+        userBubble?.visibility = View.GONE
+        setBody("已取消这句，没发送。")
+        scheduleIdle()
+    }, LinearLayout.LayoutParams(0,
+        LinearLayout.LayoutParams.WRAP_CONTENT, 0.8f).apply {
+        leftMargin = dp(6)
+    })
+    panelPreviewRow = previewRow
+    box.addView(previewRow)
+    val circleRow = LinearLayout(this).apply {
+        orientation = LinearLayout.HORIZONTAL
+        setPadding(0, dp(8), 0, 0)
+    }
+    circleRow.addView(actionButton(this, ::dp, "◎ 圈选翻译/搜索") {
+        // 瞬间贴边+立刻进圈选：旧版等 450ms 动画再等截屏
+        // 180ms，点了半秒多没反应；贴边一帧就落位，
+        // fastCapture 只等一帧截，不把小窗截进去
+        showEdge(animated = false)
+        val (ok, msg) = CircleTranslateService.start(this,
+            fastCapture = true)
+        if (!ok) { showPanel(); setBody(msg) }
+    }, LinearLayout.LayoutParams(
+        LinearLayout.LayoutParams.MATCH_PARENT,
+        LinearLayout.LayoutParams.WRAP_CONTENT))
+    box.addView(circleRow)
+    return box
+}
+
+/**
+ * 唤醒窗问当前页面：截一次当前屏（藏自家窗/虚拟屏），
+ * 屏幕文字+截图（模型能看图才带图）给模型边看边答；
+ * 截不到明说卡点，会话不结束接着听。
+ */
+internal fun FloatingDotService.captureWakeScreen(clean: String, gen: Int) {
+    wakeAnswer?.text = "正在看当前屏…"
+    com.xlm.aperiolite.core.CallScreenCapture
+        .capture(this) { screen ->
+            handler.post {
+                if (gen != wakeGen || destroyed)
+                    return@post
+                if (!screen.hasScreen) {
+                    finishWake(gen, clean,
+                        screen.error.ifBlank {
+                            "当前屏没截到，检查根、" +
+                                "Shizuku、无障碍授权"
+                        } + "。接着说就行。")
+                } else {
+                    val hint = buildString {
+                        append("用户边操作边问，附的是他问")
+                        append("这句时当前手机屏幕")
+                        append(if (screen.imageDataUri
+                                .isNotEmpty()) "截图和文字"
+                            else "文字")
+                        append("。只根据当前画面回答，指出")
+                        append("点哪里、下一步做什么，短句")
+                        append("口语化；看不清或画面里没有")
+                        append("就明说，不要编。")
+                        if (screen.packageName.isNotBlank())
+                            append("当前应用包名：")
+                                .append(screen.packageName)
+                                .append("。")
+                        if (screen.screenText.isNotBlank())
+                            append("屏幕文字：")
+                                .append(screen.screenText
+                                    .take(3000))
+                    }
+                    modelWakeChat(clean, gen, hint,
+                        screen.imageDataUri)
+                }
+            }
+        }
 }

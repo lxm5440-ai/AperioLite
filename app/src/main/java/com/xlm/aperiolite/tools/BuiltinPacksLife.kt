@@ -264,29 +264,30 @@ internal fun builtinPackQuickopen(): Pair<PluginManifest, Plugin> =
         SimpleTool("打开相机", "open_camera", "打开相机拍照",
             listOf("打开相机", "拍照")) { ctx, _ ->
             try {
-                ctx.startActivity(Intent(
+                openedIntentResult(ctx, "相机", Intent(
                     android.provider.MediaStore.ACTION_IMAGE_CAPTURE)
-                    .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
-                ToolResult(true, "已打开相机")
+                    .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
+                    "已打开相机")
             } catch (_: Exception) { ToolResult(false, "相机打不开") }
         },
         SimpleTool("打开相册", "open_gallery", "打开相册看照片",
             listOf("打开相册", "看相册")) { ctx, _ ->
             try {
-                ctx.startActivity(Intent(Intent.ACTION_VIEW,
-                    MediaStore.Images.Media.EXTERNAL_CONTENT_URI)
-                    .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
-                ToolResult(true, "已打开相册")
+                openedIntentResult(ctx, "相册",
+                    Intent(Intent.ACTION_VIEW,
+                        MediaStore.Images.Media.EXTERNAL_CONTENT_URI)
+                        .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
+                    "已打开相册")
             } catch (_: Exception) { ToolResult(false, "相册打不开") }
         },
         SimpleTool("打开下载目录", "open_downloads",
             "打开系统文件管理器的下载目录",
             listOf("打开下载目录", "打开文件管理器")) { ctx, _ ->
             try {
-                ctx.startActivity(Intent(
+                openedIntentResult(ctx, "下载目录", Intent(
                     android.app.DownloadManager.ACTION_VIEW_DOWNLOADS)
-                    .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
-                ToolResult(true, "已打开下载目录")
+                    .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
+                    "已打开下载目录")
             } catch (_: Exception) {
                 ToolResult(false, "文件管理器打不开")
             }
@@ -552,7 +553,7 @@ internal fun builtinPackMediagen(store: Store): Pair<PluginManifest, Plugin> =
                     .pickRoute(store, false)
                 when {
                     prompt.isEmpty() ->
-                        "还没说清画什么，未生成，告诉我画面就行" +
+                        "还差要画的画面，未生成，告诉我画面就行" +
                             "（可带竖版/横版/壁纸）"
                     route == null ->
                         com.xlm.aperiolite.core.MediaGen.noRouteText(false)
@@ -587,7 +588,7 @@ internal fun builtinPackMediagen(store: Store): Pair<PluginManifest, Plugin> =
                     pending.isNotEmpty() -> pending +
                         "\n接着等这条，不新建、不重复扣费。"
                     prompt.isEmpty() ->
-                        "还没说清拍什么，未生成，告诉我画面就行" +
+                        "还差要拍的画面，未生成，告诉我画面就行" +
                             "（可带竖版/横版/几秒）"
                     route == null ->
                         com.xlm.aperiolite.core.MediaGen.noRouteText(true)

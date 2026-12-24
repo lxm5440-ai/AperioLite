@@ -7,6 +7,8 @@ import com.xlm.aperiolite.core.DirectRouter
 import com.xlm.aperiolite.tools.Risk
 import com.xlm.aperiolite.tools.Tool
 import com.xlm.aperiolite.tools.ToolResult
+import com.xlm.aperiolite.tools.MAX_MODEL_TOOL_RESULT_CHARS
+import com.xlm.aperiolite.tools.compactResultForModel
 import com.xlm.aperiolite.tools.defaultTools
 import com.xlm.aperiolite.tools.normalizeToolResult
 import com.xlm.aperiolite.tools.toolFromModelCall
@@ -37,21 +39,23 @@ class ToolExecutionOptimizationTest {
             ToolResult(true, "ok")
     }
 
-    @Test fun directRouterKeepsSafeFirstPriority() {
+    @Test fun directRouterNarrowWhitelistOnly() {
+        // 去规则化瘦身：不再全工具子串扫描按 SAFE 优先抢答，
+        // 白名单外形状（办事）一律放行模型，哪怕工具 match 全中
         val confirm = FakeTool("确认工具", "confirm_tool", Risk.CONFIRM)
         val safe = FakeTool("安全工具", "safe_tool", Risk.SAFE)
         val block = FakeTool("禁止工具", "block_tool", Risk.BLOCK)
-        assertEquals("safe_tool",
+        assertEquals(null,
             DirectRouter.route("办事", listOf(confirm, safe, block))?.nameEn)
-        assertEquals("confirm_tool",
-            DirectRouter.route("办事", listOf(block, confirm))?.nameEn)
-        assertEquals("block_tool",
+        assertEquals(null,
             DirectRouter.route("办事", listOf(block))?.nameEn)
-        // 不可用工具不参与路由，也不挡后面的可用工具
-        val unavailable = FakeTool("不可用", "unavailable", Risk.SAFE,
+        // 句首明确命令仍直达；不可用工具不挡后面的可用同名工具
+        val unavailable = FakeTool("手电筒", "flashlight", Risk.SAFE,
             ready = false)
-        assertEquals("confirm_tool",
-            DirectRouter.route("办事", listOf(unavailable, confirm))?.nameEn)
+        val flash = FakeTool("手电筒", "flashlight", Risk.CONFIRM)
+        assertEquals("flashlight",
+            DirectRouter.route("打开手电筒",
+                listOf(unavailable, flash))?.nameEn)
     }
 
     @Test fun toolsJsonFiltersDuplicatesAndCompacts() {
@@ -109,6 +113,35 @@ class ToolExecutionOptimizationTest {
         assertTrue(long.text.length <= 24000)
         assertTrue(marker in long.text)
         assertTrue("结果太长" in long.text)
+    }
+
+    @Test fun compactForModelKeepsHeadTailAndMarker() {
+        // 短文本原样，不动一个字
+        assertEquals("短结果", compactResultForModel("短结果"))
+        val exact = "y".repeat(MAX_MODEL_TOOL_RESULT_CHARS)
+        assertEquals(exact, compactResultForModel(exact))
+        // 超长：头尾都在、中间明说省略、总长不超上限
+        val head = "开头结论"
+        val tail = "结尾说明"
+        val long = head + "x".repeat(20000) + tail
+        val compacted = compactResultForModel(long)
+        assertTrue(compacted.length <= MAX_MODEL_TOOL_RESULT_CHARS)
+        assertTrue(compacted.startsWith(head))
+        assertTrue(compacted.endsWith(tail))
+        assertTrue("中间省略" in compacted)
+        assertTrue(long.length.toString() in compacted)
+        // 生成标记在文末：尾段保留
+        val marker = "[生成图片：content://example/2]"
+        val withMarker = "x".repeat(20000) + "\n" + marker
+        val c2 = compactResultForModel(withMarker)
+        assertTrue(c2.length <= MAX_MODEL_TOOL_RESULT_CHARS)
+        assertTrue(marker in c2)
+        // 生成标记落在被省略的中间：也要补回文末，不丢成品入口
+        val midMarker = "x".repeat(9000) + marker +
+            "y".repeat(9000)
+        val c3 = compactResultForModel(midMarker)
+        assertTrue(c3.length <= MAX_MODEL_TOOL_RESULT_CHARS)
+        assertTrue(marker in c3)
     }
 
     @Test fun queueCapCountsPriorResults() {

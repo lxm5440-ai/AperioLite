@@ -394,7 +394,7 @@ private class PcMouseTool : PcToolBase(
                     val nums = cachedRegexPcControlTools8.findAll(rest)
                         .map { it.value.toInt() }.toList()
                     if (nums.size < 2) PcCmd.refuse(
-                        "没动鼠标：坐标没说清，告诉我移到哪个位置就行")
+                        "没动鼠标：还差要移到哪，告诉我移到哪个位置就行")
                     else if (action == "move") moveCmd(nums[0], nums[1])
                     else clickCmd(
                         listOf("left", "right", "middle")
@@ -580,7 +580,7 @@ private class PcKillProcessTool : PcToolBase(
 private fun pcPathRefusal(path: String, allowFolder: Boolean): String? {
     val p = path.trim()
     val lower = p.lowercase().replace('\\', '/')
-    if (p.isEmpty()) return "没说清路径，没办成"
+    if (p.isEmpty()) return "还差路径，告诉我哪个文件或文件夹就行，没办成"
     if ('*' in p || '?' in p)
         return "不支持通配符批量删，没办成。说清单个文件路径"
     if (lower in listOf("/", "~", "~/", "c:", "c:/") ||
@@ -767,7 +767,7 @@ private class PcFileOpsTool : PcToolBase(
             }
             if (parts.size != 2 || parts.any { it.isBlank() })
                 return PcCmd.refuse(
-                    "没重命名：旧名或新名还没说清，告诉我改哪个、改成什么就行")
+                    "没重命名：还差旧名或新名，告诉我改哪个、改成什么就行")
             val old = parts[0].trim()
             var new = parts[1].trim().trimEnd('。', '吧')
             if ('/' !in new && '\\' !in new) {
@@ -794,7 +794,7 @@ private class PcFileOpsTool : PcToolBase(
             }
             if (parts.size != 2 || parts.any { it.isBlank() })
                 return PcCmd.refuse(
-                    "没复制：源文件或目标位置还没说清，告诉我就行")
+                    "没复制：还差源文件或目标位置，告诉我就行")
             val src = parts[0].trim()
             var dst = parts[1].trim().trimEnd('。', '吧')
             if ('/' !in dst && '\\' !in dst) dst = "~/$dst"
@@ -1308,7 +1308,7 @@ private class PcUiTool : PcToolBase(
             }
             if (parts.size != 2 || parts.any { it.isBlank() })
                 return PcCmd.refuse(
-                    "没填：哪个框、填什么还没说清，告诉我就行")
+                    "没填：还差哪个框、填什么，告诉我就行")
             return PcCmd("ui-set-text",
                 parts[0].trim() + "|" + parts[1].trim().take(1000),
                 "向电脑界面「" + parts[0].trim() + "」填字")

@@ -1004,65 +1004,141 @@ object MediaGen {
         return outcome
     }
 
+    /** 定型图原样透传上限（与改前口径一致）：超了走采样重编码。 */
+    internal const val MAX_FIRST_FRAME_PASSTHROUGH = 4_500_000L
+
+    /**
+     * 限长读流：最多读 maxBytes，超限返回 null（只多读一块
+     * 就停，不把整个大文件读进内存再判大小）。
+     */
+    internal fun readLimitedBytes(
+        input: java.io.InputStream, maxBytes: Long
+    ): ByteArray? {
+        val out = java.io.ByteArrayOutputStream()
+        val buf = ByteArray(64 * 1024)
+        var total = 0L
+        while (true) {
+            val n = input.read(buf)
+            if (n < 0) break
+            total += n
+            if (total > maxBytes) return null
+            out.write(buf, 0, n)
+        }
+        return out.toByteArray()
+    }
+
+    /**
+     * 定型图采样倍数（2 的幂，BitmapFactory 语义）：裁到
+     * 目标比例后的宽度尽量留 ≥1080（后面还要缩到 1080，
+     * 采样过头会糊），同时总像素封顶约 1200 万防超大图
+     * （如 1 亿像素全景图）整幅解码撑爆内存。宽高无效回 1。
+     */
+    internal fun firstFrameSampleSize(
+        width: Int, height: Int, target: Float
+    ): Int {
+        if (width <= 0 || height <= 0) return 1
+        val cropWidth = minOf(width,
+            (height * target).toInt().coerceAtLeast(1))
+        var sample = 1
+        while (cropWidth / (sample * 2) >= 1080) sample *= 2
+        while ((width / sample).toLong() * (height / sample) >
+            12_000_000L) sample *= 2
+        return sample
+    }
+
     /**
      * 读相册定型图转 base64，喂图生视频前先把比例裁正：
      * 视频默认 9:16，定型图若是 3:4/方形，服务端会拉伸或
      * 补边、脸变形——这里居中裁到目标比例（只裁不拉伸），
-     * 裁后 JPEG 质量 92 不压糊；比例已对的原样透传，
+     * 裁后 JPEG 质量 92 不压糊；比例已对且不大的原样透传，
      * MIME 按真实字节拼（以前全标 jpeg，PNG 字节标错格式）。
+     *
+     * 限长/采样（修复批2）：以前 openInputStream.readBytes()
+     * 整图进内存再 decodeByteArray 整幅解码，定型图若是
+     * 几十 MB/上亿像素会双份撑爆。现在先只读尺寸
+     * （inJustDecodeBounds，不解像素）：比例已对的限长读
+     * ≤4.5MB 透传、超了不整读；要裁/太大的按
+     * [firstFrameSampleSize] 采样解码（最终仍缩到宽 1080，
+     * 画质口径不变）；尺寸都读不出的只限长透传小图，
+     * 大图返回 null 由调用方明说退回文生视频，不假装处理过。
      */
     private fun readImageB64(
         ctx: Context, uri: String, aspect: Aspect?
     ): String? = runCatching {
-        val bytes = ctx.contentResolver
-            .openInputStream(android.net.Uri.parse(uri))
-            ?.use { it.readBytes() } ?: return null
-        if (bytes.isEmpty()) return null
         val target = when (aspect) {
             Aspect.LANDSCAPE -> 16f / 9f
             Aspect.SQUARE -> 1f
             else -> 9f / 16f
         }
-        val bmp = android.graphics.BitmapFactory
-            .decodeByteArray(bytes, 0, bytes.size)
-        if (bmp == null) {
+        val parsed = android.net.Uri.parse(uri)
+        fun open() = ctx.contentResolver.openInputStream(parsed)
+        fun passthrough(): String? {
+            val bytes = open()?.use {
+                readLimitedBytes(it, MAX_FIRST_FRAME_PASSTHROUGH)
+            } ?: return null
+            if (bytes.isEmpty()) return null
+            return "data:" + sniffImageMime(bytes) +
+                ";base64," + android.util.Base64
+                .encodeToString(bytes, android.util.Base64.NO_WRAP)
+        }
+        val bounds = android.graphics.BitmapFactory.Options()
+            .apply { inJustDecodeBounds = true }
+        open()?.use {
+            android.graphics.BitmapFactory.decodeStream(it, null, bounds)
+        } ?: return null
+        if (bounds.outWidth <= 0 || bounds.outHeight <= 0) {
             // 解不开就原样透传（小图），不假装处理过
-            if (bytes.size > 4_500_000) return null
-            return@runCatching "data:" + sniffImageMime(bytes) +
-                ";base64," + android.util.Base64
-                .encodeToString(bytes, android.util.Base64.NO_WRAP)
+            return@runCatching passthrough()
         }
-        val ratio = bmp.width.toFloat() / bmp.height.toFloat()
+        val ratio = bounds.outWidth.toFloat() /
+            bounds.outHeight.toFloat()
         val needCrop = kotlin.math.abs(ratio - target) / target > 0.02f
-        if (!needCrop && bytes.size <= 4_500_000) {
-            return@runCatching "data:" + sniffImageMime(bytes) +
-                ";base64," + android.util.Base64
-                .encodeToString(bytes, android.util.Base64.NO_WRAP)
+        if (!needCrop) {
+            passthrough()?.let { return@runCatching it }
+            // 比例对但文件太大：落到下面采样重编码，不整读
         }
+        val sample = firstFrameSampleSize(
+            bounds.outWidth, bounds.outHeight, target)
+        val bmp = open()?.use {
+            android.graphics.BitmapFactory.decodeStream(it, null,
+                android.graphics.BitmapFactory.Options()
+                    .apply { inSampleSize = sample })
+        } ?: return null
         var out = bmp
-        if (needCrop) {
-            val cw: Int
-            val ch: Int
-            if (ratio > target) {
-                ch = bmp.height
-                cw = (bmp.height * target).toInt().coerceAtLeast(1)
-            } else {
-                cw = bmp.width
-                ch = (bmp.width / target).toInt().coerceAtLeast(1)
+        try {
+            if (needCrop) {
+                val cw: Int
+                val ch: Int
+                if (ratio > target) {
+                    ch = bmp.height
+                    cw = (bmp.height * target).toInt()
+                        .coerceIn(1, bmp.width)
+                } else {
+                    cw = bmp.width
+                    ch = (bmp.width / target).toInt()
+                        .coerceIn(1, bmp.height)
+                }
+                out = android.graphics.Bitmap.createBitmap(bmp,
+                    (bmp.width - cw) / 2, (bmp.height - ch) / 2, cw, ch)
             }
-            out = android.graphics.Bitmap.createBitmap(bmp,
-                (bmp.width - cw) / 2, (bmp.height - ch) / 2, cw, ch)
+            if (out.width > 1080) {
+                val scaled = android.graphics.Bitmap
+                    .createScaledBitmap(out, 1080,
+                        (out.height * 1080 / out.width)
+                            .coerceAtLeast(1), true)
+                if (scaled !== out && out !== bmp) out.recycle()
+                out = scaled
+            }
+            val bos = java.io.ByteArrayOutputStream()
+            out.compress(android.graphics.Bitmap
+                .CompressFormat.JPEG, 92, bos)
+            "data:image/jpeg;base64," + android.util.Base64
+                .encodeToString(bos.toByteArray(),
+                    android.util.Base64.NO_WRAP)
+        } finally {
+            if (out !== bmp) out.recycle()
+            bmp.recycle()
         }
-        if (out.width > 1080) {
-            out = android.graphics.Bitmap.createScaledBitmap(out,
-                1080, out.height * 1080 / out.width, true)
-        }
-        val bos = java.io.ByteArrayOutputStream()
-        out.compress(android.graphics.Bitmap
-            .CompressFormat.JPEG, 92, bos)
-        "data:image/jpeg;base64," + android.util.Base64
-            .encodeToString(bos.toByteArray(),
-                android.util.Base64.NO_WRAP)
     }.getOrNull()
 
     /** 按文件头认图片 MIME，不把 PNG 字节标成 jpeg。 */

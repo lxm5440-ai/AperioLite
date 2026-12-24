@@ -119,6 +119,21 @@ class StepProgressTest {
     }
 
     @Test
+    fun tickDelayAlignsToDisplayBoundary() {
+        // 60 秒内一位小数显示：对齐下一个 500ms 边界降频刷新
+        assertEquals(500L, StepProgress.tickDelayMs(0L))
+        assertEquals(500L, StepProgress.tickDelayMs(-100L))
+        assertEquals(1L, StepProgress.tickDelayMs(499L))
+        assertEquals(500L, StepProgress.tickDelayMs(500L))
+        assertEquals(250L, StepProgress.tickDelayMs(3_250L))
+        assertEquals(1L, StepProgress.tickDelayMs(59_999L))
+        // 60 秒后整秒显示：对齐下一个整秒边界
+        assertEquals(1_000L, StepProgress.tickDelayMs(60_000L))
+        assertEquals(750L, StepProgress.tickDelayMs(61_250L))
+        assertEquals(1L, StepProgress.tickDelayMs(119_999L))
+    }
+
+    @Test
     fun stepDurationsAndSummary() {
         val s = steps("收到你的话（打字）：你好", "调用模型（glm）生成回复")
         assertEquals(1000L, StepProgress.stepDurationMs(s, 0, 5000L, true))

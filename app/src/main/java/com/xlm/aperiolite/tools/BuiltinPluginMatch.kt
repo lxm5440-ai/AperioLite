@@ -246,8 +246,20 @@ internal class SimpleTool(
         // 否定句不直达：句首否定全拦；非内容型工具句中否定也拦
         // （「打开手电筒，不要关」这类落回模型）。内容型工具
         // （记一下不要迟到/翻译不要…）正文里的否定不算。
-        val head = s.removePrefix("请帮我").removePrefix("帮我")
-            .removePrefix("麻烦你").removePrefix("请").trim()
+        var head = s
+        var headChanged = true
+        while (headChanged) {
+            headChanged = false
+            for (pre in listOf("请帮我", "麻烦你", "帮我",
+                    "请你", "麻烦", "请", "给我", "替我",
+                    "现在", "马上", "立刻")) {
+                if (head.startsWith(pre)) {
+                    head = head.removePrefix(pre).trim()
+                        .trimStart('，', ',', '、', ' ')
+                    headChanged = true
+                }
+            }
+        }
         if (listOf("不要", "别", "不用", "无需", "禁止", "不许",
                 "不想").any { head.startsWith(it) }) return false
         if (nameEn !in CONTENT_BODY_TOOLS &&

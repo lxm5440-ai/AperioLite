@@ -17,6 +17,7 @@ import com.xlm.aperiolite.core.Plugin
 import com.xlm.aperiolite.core.PluginManifest
 import com.xlm.aperiolite.core.DirectRouter
 import com.xlm.aperiolite.core.PluginRegistry
+import com.xlm.aperiolite.core.ServiceGuard
 import com.xlm.aperiolite.core.onceFinisher
 import com.xlm.aperiolite.core.Stop
 import com.xlm.aperiolite.data.Store
@@ -1486,14 +1487,27 @@ class LongPlanTool : Tool {
  */
 class WorkflowReceiver : BroadcastReceiver() {
     override fun onReceive(ctx: Context, intent: Intent) {
+        ServiceGuard.guardUnit("WorkflowReceiver") {
+            onReceiveInner(ctx, intent)
+        }
+    }
+
+    private fun onReceiveInner(ctx: Context, intent: Intent) {
         val id = intent.getStringExtra("workflow_id") ?: return
         val scheduledAt = intent.getLongExtra("scheduled_at", 0L)
         val token = intent.getStringExtra("token") ?: return
         val app = ctx.applicationContext
-        if (token != WorkflowPlanStore.load(app).token) return
+        // 先 goAsync 再验令牌：验令牌要读盘（WorkflowPlanStore.load），
+        // 以前在主线程广播回调里同步读，慢盘/坏文件既拖广播超时
+        // 又能直接崩；现在读盘+校验全挪后台，广播先异步放行
         val finisher = goAsync().onceFinisher()
-        AppExecutors.launch("workflow-receiver") {
+        val launched = AppExecutors.launch("workflow-receiver") {
             try {
+                if (token != WorkflowPlanStore.load(app).token) {
+                    // 令牌不对只记类型不记令牌本身，伪造广播不执行
+                    AppLog.log("工作流", "定时触发令牌不对，未执行")
+                    return@launch
+                }
                 WorkflowTools.claimAndRun(app, id, scheduledAt, manual = false)
             } catch (e: Exception) {
                 AppLog.log("工作流", "定时触发执行失败：" +
@@ -1501,6 +1515,11 @@ class WorkflowReceiver : BroadcastReceiver() {
             } finally {
                 finisher.finish()
             }
+        }
+        if (!launched) {
+            AppLog.log("工作流",
+                "定时触发未执行：后台队列满被拒绝")
+            finisher.finish()
         }
     }
 }
@@ -1519,13 +1538,19 @@ class WorkflowReceiver : BroadcastReceiver() {
  */
 class WorkflowBootReceiver : BroadcastReceiver() {
     override fun onReceive(ctx: Context, intent: Intent) {
+        ServiceGuard.guardUnit("WorkflowBootReceiver") {
+            onReceiveInner(ctx, intent)
+        }
+    }
+
+    private fun onReceiveInner(ctx: Context, intent: Intent) {
         val action = intent.action ?: return
         if (action != Intent.ACTION_BOOT_COMPLETED &&
             action != Intent.ACTION_MY_PACKAGE_REPLACED &&
             action != "android.intent.action.QUICKBOOT_POWERON") return
         val app = ctx.applicationContext
         val finisher = goAsync().onceFinisher()
-        AppExecutors.launch("workflow-boot") {
+        val launched = AppExecutors.launch("workflow-boot") {
             try {
                 WorkflowTools.rescheduleAllBlocking(app)
             } catch (e: Exception) {
@@ -1534,6 +1559,11 @@ class WorkflowBootReceiver : BroadcastReceiver() {
             } finally {
                 finisher.finish()
             }
+        }
+        if (!launched) {
+            AppLog.log("工作流",
+                "开机恢复排期未执行：后台队列满被拒绝")
+            finisher.finish()
         }
     }
 }

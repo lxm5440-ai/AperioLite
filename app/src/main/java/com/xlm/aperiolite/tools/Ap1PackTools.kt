@@ -5,6 +5,7 @@ import com.xlm.aperiolite.core.AppLog
 import android.content.Context
 import android.os.Environment
 import com.xlm.aperiolite.core.AppExecutors
+import com.xlm.aperiolite.core.DeviceStateSummary
 import com.xlm.aperiolite.core.FileTextExtractor
 import com.xlm.aperiolite.core.GoalMode
 import com.xlm.aperiolite.core.OneShotChat
@@ -124,48 +125,51 @@ internal fun truncSaveNote(original: String, limit: Int,
         " 字，只保存了前 " + limit + " 字，后面 " +
         (original.length - limit) + " 字没存）"
 
-/** AP1 包状态：全部存 lite 偏好，令牌类加密存。 */
+/**
+ * AP1 包状态：全部存 lite 偏好（经 Store 代理，不再直连），
+ * 令牌类加密存。模式/开关/目标草稿是可丢设置，走 apply
+ * （内存立刻生效，进程被杀至多退回旧设置）；jsonArray 是
+ * Skill/知识条目/MCP 服务器（含加密令牌）等用户内容库，
+ * 共用一个入口，保留 commit 查结果不假装存上。
+ */
 object Ap1State {
-    private fun sp(ctx: Context) = ctx.applicationContext
-        .getSharedPreferences("lite", Context.MODE_PRIVATE)
-
     fun planMode(ctx: Context): Boolean =
-        sp(ctx).getBoolean("ap1_plan_mode", false)
+        Store.liteBool(ctx, "ap1_plan_mode", false)
 
     fun setPlanMode(ctx: Context, on: Boolean): Boolean =
-        sp(ctx).edit().putBoolean("ap1_plan_mode", on).commit()
+        Store.putBoolAsync(ctx, "ap1_plan_mode", on)
 
     fun goal(ctx: Context): String =
-        sp(ctx).getString("ap1_goal", "").orEmpty()
+        Store.liteString(ctx, "ap1_goal", "").orEmpty()
 
     fun setGoal(ctx: Context, goal: String): Boolean =
-        sp(ctx).edit().putString("ap1_goal", goal).commit()
+        Store.putStringAsync(ctx, "ap1_goal", goal)
 
     fun codingMode(ctx: Context): Boolean =
-        sp(ctx).getBoolean("ap1_coding_mode", false)
+        Store.liteBool(ctx, "ap1_coding_mode", false)
 
     fun setCodingMode(ctx: Context, on: Boolean): Boolean =
-        sp(ctx).edit().putBoolean("ap1_coding_mode", on).commit()
+        Store.putBoolAsync(ctx, "ap1_coding_mode", on)
 
     fun contextLayers(ctx: Context): Int =
-        sp(ctx).getInt("ap1_context_layers", 0)
+        Store.liteInt(ctx, "ap1_context_layers", 0)
 
     fun setContextLayers(ctx: Context, n: Int): Boolean =
-        sp(ctx).edit().putInt("ap1_context_layers", n).commit()
+        Store.putIntAsync(ctx, "ap1_context_layers", n)
 
     fun injectOn(ctx: Context): Boolean =
-        sp(ctx).getBoolean("ap1_context_inject", true)
+        Store.liteBool(ctx, "ap1_context_inject", true)
 
     fun setInjectOn(ctx: Context, on: Boolean): Boolean =
-        sp(ctx).edit().putBoolean("ap1_context_inject", on).commit()
+        Store.putBoolAsync(ctx, "ap1_context_inject", on)
 
     internal fun jsonArray(ctx: Context, key: String): JSONArray = try {
-        JSONArray(sp(ctx).getString(key, "[]").orEmpty())
+        JSONArray(Store.liteString(ctx, key, "[]").orEmpty())
     } catch (_: Exception) { JSONArray() }
 
     internal fun saveJsonArray(
         ctx: Context, key: String, arr: JSONArray
-    ): Boolean = sp(ctx).edit().putString(key, arr.toString()).commit()
+    ): Boolean = Store.putStringSync(ctx, key, arr.toString())
 
     /**
      * 每轮喂模型的 AP1 注入：目标/计划/编程/Skill/知识条目/环境。
@@ -189,11 +193,11 @@ object Ap1State {
         if (planMode(ctx)) parts += "计划模式已开：只商量计划、" +
             "只读查证，不改文件、不执行写操作（系统已硬拦写工具）；" +
             "先给出分步计划和风险，等用户说「实施计划/退出计划模式」再动手。"
-        sp(ctx).getString("ap1_custom_prompt", "")?.takeIf {
+        Store.liteString(ctx, "ap1_custom_prompt", "")?.takeIf {
             it.isNotBlank() }?.let {
             parts += "用户系统提示词：" + it.take(2000)
         }
-        sp(ctx).getString("ap1_workspace_dir", "")?.takeIf {
+        Store.liteString(ctx, "ap1_workspace_dir", "")?.takeIf {
             it.isNotBlank() }?.let { dir ->
             val f = File(dir, "AGENTS.md")
             if (f.isFile && f.length() in 1..100_000) {
@@ -219,8 +223,12 @@ object Ap1State {
         parts += worldbookHint(ctx, query)
         // 环境段防截断：以前排最后被 6000 字总长先
         // 砍掉，模型没拿到时间/电量就编；现在先留位
+        // 环境注入关了也带状态摘要（至多 2 行）：短句指代
+        // 靠它承接，与底部窗同口径；时间/电量/前台仍随
+        // 环境开关，不偷带
         val env = if (injectOn(ctx)) environmentHint(ctx)
-            else ""
+            else DeviceStateSummary.current(
+                includeForeground = false)
         return com.xlm.aperiolite.core.RealtimeFacts
             .joinHintsPreservingEnv(parts, env)
     }
@@ -309,6 +317,13 @@ object Ap1State {
             if (fg.isNotBlank()) append("，前台应用包名 ")
                 .append(fg.take(80))
             append("。")
+            // 状态摘要（至多 2 行）：刚打开/上次动作+短句
+            // 原则；前台包名上面已带，摘要里去重不重复堆
+            val summary = DeviceStateSummary.current(
+                foregroundPackage = fg,
+                includeForeground = false)
+            if (summary.isNotBlank())
+                append("\n").append(summary)
         }
     }
 }
@@ -605,6 +620,28 @@ internal fun sha256Hex(bytes: ByteArray): String =
     MessageDigest.getInstance("SHA-256").digest(bytes)
         .joinToString("") { "%02x".format(it) }
 
+/**
+ * 流式哈希（修复批2）：变更审阅快照/对比/撤销以前把文件
+ * 整份读进内存再算 SHA-256，50MB 快照上限内也要双份
+ * （源+副本）占内存。现在按 64KB 块喂摘要，文件多大
+ * 内存都只占一块；结果与整份版逐字一致。
+ */
+internal fun sha256Hex(input: java.io.InputStream): String {
+    val digest = MessageDigest.getInstance("SHA-256")
+    val buf = ByteArray(64 * 1024)
+    while (true) {
+        val n = input.read(buf)
+        if (n < 0) break
+        digest.update(buf, 0, n)
+    }
+    return digest.digest()
+        .joinToString("") { "%02x".format(it) }
+}
+
+/** 文件流式哈希，见 [sha256Hex] 的 InputStream 版。 */
+internal fun sha256Hex(file: File): String =
+    file.inputStream().use { sha256Hex(it) }
+
 internal fun ap1StorageFile(rawPath: String): File? {
     val root = Environment.getExternalStorageDirectory() ?: return null
     val p = rawPath.trim().trim('「', '」', '"', '\'', '<', '>')
@@ -786,7 +823,7 @@ private fun skillTool() = Ap1Tool(
                 body = rest.substringAfter(' ', "").trim()
             }
             if (name.isBlank() || body.length < 4) ToolResult(false,
-                "没添加：Skill 名称或做法还没说清，告诉我名字和做法就行")
+                "没添加：还差 Skill 名称或做法，告诉我名字和做法就行")
             else {
                 val idx = find(name)
                 val obj = JSONObject().put("name", name.take(80))
@@ -852,7 +889,7 @@ private fun worldbookTool() = Ap1Tool(
             rest = rest.trim()
             val sep = listOf('：', ':', '=').firstOrNull { it in rest }
             if (sep == null) ToolResult(false,
-                "没添加：关键词或内容还没说清，告诉我关键词和内容就行")
+                "没添加：还差关键词或内容，告诉我关键词和内容就行")
             else {
                 val kw = rest.substringBefore(sep).trim()
                 val content = rest.substringAfter(sep).trim()
@@ -1007,7 +1044,7 @@ private fun memoryTool() = Ap1Tool(
                 kw = kw.replace(it, " ")
             }
             kw = kw.trim().trim('：', ':', '「', '」', ' ')
-            if (kw.isBlank()) ToolResult(false, "没说清忘掉什么，未删除")
+            if (kw.isBlank()) ToolResult(false, "还差要忘掉什么，告诉我忘掉哪条就行，未删除")
             else {
                 val hit = memories.filter { kw in it.text }
                 when {
@@ -1047,7 +1084,7 @@ private fun memoryTool() = Ap1Tool(
             val parts = t.substringAfter("改记忆").trim()
                 .split("改成", "改为", "->", "→")
             if (parts.size < 2) ToolResult(false,
-                "没改：还没说清把哪条记忆改成什么，告诉我就行")
+                "没改：还差把哪条记忆改成什么，告诉我就行")
             else {
                 val from = parts[0].trim().trim('：', ':', '「', '」', ' ')
                 val to = parts[1].trim().trim('「', '」', ' ')
@@ -1085,7 +1122,7 @@ private fun memoryTool() = Ap1Tool(
             fact = fact.trim().trim('：', ':', ' ')
             when {
                 fact.length < 2 -> ToolResult(false,
-                    "没说清记住什么，未保存")
+                    "还差要记住什么，告诉我记什么就行，未保存")
                 memories.any { it.text == fact } ->
                     ToolResult(true, "这条已经记着了：「" +
                         fact.take(120) + "」")
@@ -1166,7 +1203,7 @@ private fun chatManageTool() = Ap1Tool(
             }
             when {
                 kw.isBlank() -> ToolResult(false,
-                    "没说清删哪个对话，未删除")
+                    "还差要删哪个对话，告诉我删哪个就行，未删除")
                 hit.isEmpty() -> ToolResult(false,
                     "没找到标题带「$kw」的对话，未删除")
                 hit.size > 1 -> ToolResult(false,
@@ -1187,7 +1224,7 @@ private fun chatManageTool() = Ap1Tool(
             val m = cachedRegexAp1PackTools4
                 .find(t)
             if (m == null) ToolResult(false,
-                "没改名：还没说清哪个对话改成什么名，告诉我就行")
+                "没改名：还差哪个对话改成什么名，告诉我就行")
             else {
                 val from = m.groupValues[1].trim()
                 val to = m.groupValues[2].trim().trim('」', ' ')
@@ -1238,7 +1275,7 @@ private fun chatManageTool() = Ap1Tool(
                 kw = kw.replace(it, " ")
             }
             kw = kw.trim().trim('「', '」', '：', ':', ' ')
-            if (kw.isBlank()) ToolResult(false, "没说清找什么对话")
+            if (kw.isBlank()) ToolResult(false, "还差要找的对话，告诉我找什么就行")
             else {
                 val hit = pages.filter {
                     kw in it.title || it.msgs.any { m -> kw in m.text }
@@ -1298,12 +1335,12 @@ internal object ChangeReview {
                 f.inputStream().use { input ->
                     dest.outputStream().use { input.copyTo(it) }
                 }
-                val bytes = dest.readBytes()
-                if (sha256Hex(bytes) != sha256Hex(f.readBytes()))
+                val destSha = sha256Hex(dest)
+                if (destSha != sha256Hex(f))
                     throw IllegalStateException("copy mismatch")
                 metaFiles.put(JSONObject().put("rel", rel)
-                    .put("sha", sha256Hex(bytes))
-                    .put("size", bytes.size))
+                    .put("sha", destSha)
+                    .put("size", dest.length()))
             }
             val meta = JSONObject().put("id", id)
                 .put("path", target.absolutePath)
@@ -1366,7 +1403,7 @@ internal object ChangeReview {
                 !cur.isFile -> {
                     changed++; lines += "- 已删除：" + rel
                 }
-                sha256Hex(cur.readBytes()) != o.optString("sha") -> {
+                sha256Hex(cur) != o.optString("sha") -> {
                     changed++
                     lines += "- 已修改：" + rel
                     val oldF = File(snapFiles, rel)
@@ -1423,7 +1460,7 @@ internal object ChangeReview {
                 src.inputStream().use { input ->
                     dest.outputStream().use { input.copyTo(it) }
                 }
-                if (sha256Hex(dest.readBytes()) != o.optString("sha"))
+                if (sha256Hex(dest) != o.optString("sha"))
                     return ToolResult(false,
                         "恢复「" + rel + "」后对不上，没确认恢复完成")
                 restored++
@@ -1930,7 +1967,7 @@ private fun askModelTool() = Ap1Tool(
                     .getOrDefault("").isNotBlank()
         }
         when {
-            q.length < 2 -> ToolResult(false, "没说清问什么")
+            q.length < 2 -> ToolResult(false, "还差要问什么，告诉我问什么就行")
             other == null -> ToolResult(false,
                 "没有另一份填好密钥的模型配置，未发送。" +
                     "在模型配置里再加一份就能问第二意见")
@@ -1975,7 +2012,7 @@ private fun httpTool() = Ap1Tool(
     if (t.lowercase().startsWith("ping")) {
         val host = t.substring(4).trim().trim('：', ':', ' ')
             .substringBefore(' ').substringBefore('/')
-        if (host.isBlank()) ToolResult(false, "没说清 ping 哪个地址")
+        if (host.isBlank()) ToolResult(false, "还差要 ping 的地址，告诉我地址就行")
         else {
             val start = System.currentTimeMillis()
             val ok = runCatching {
@@ -2154,7 +2191,7 @@ private fun searchSourcesTool() = Ap1Tool(
     }
     strip.forEach { q = q.replace(it, " ") }
     q = q.trim().trim('：', ':', ' ')
-    if (q.isBlank()) ToolResult(false, "没说清搜什么")
+    if (q.isBlank()) ToolResult(false, "还差要搜什么，告诉我搜什么就行")
     else if (useTavily) SearchProviders.searchTavily(ctx, q)
     else if (useGoogle) SearchProviders.searchGoogle(ctx, q)
     else try {
@@ -2279,7 +2316,7 @@ private fun crossrefTool() = Ap1Tool(
                 q = q.replace(it, " ")
             }
             q = q.trim().trim('：', ':', ' ')
-            if (q.isBlank()) ToolResult(false, "没说清检索什么")
+            if (q.isBlank()) ToolResult(false, "还差要检索什么，告诉我检索什么就行")
             else {
                 val req = Request.Builder()
                     .url("https://api.crossref.org/works?rows=6&query=" +

@@ -5,6 +5,7 @@ import android.content.Intent
 import com.xlm.aperiolite.core.Plugin
 import com.xlm.aperiolite.core.PluginManifest
 import com.xlm.aperiolite.core.SessionScope
+import com.xlm.aperiolite.data.Store
 import org.json.JSONArray
 import org.json.JSONObject
 
@@ -150,30 +151,30 @@ object ToolTiming {
 }
 
 object FreefallState {
-    private fun sp(ctx: Context) = ctx.applicationContext
-        .getSharedPreferences("lite", Context.MODE_PRIVATE)
-
+    // 经 Store 代理读 lite，不再直连；模式是可丢设置走
+    // apply，应用说明/截图排除名单共用 saveArr 且含隐私
+    // 排除名单，保留 commit 查结果
     fun mode(ctx: Context): AgentMode = when (
-        sp(ctx).getString("ff_agent_mode", "drive")) {
+        Store.liteString(ctx, "ff_agent_mode", "drive")) {
         "dry" -> AgentMode.DRY_RUN
         "guide" -> AgentMode.GUIDE
         else -> AgentMode.DRIVE
     }
 
     fun setMode(ctx: Context, mode: AgentMode): Boolean =
-        sp(ctx).edit().putString("ff_agent_mode", when (mode) {
+        Store.putStringAsync(ctx, "ff_agent_mode", when (mode) {
             AgentMode.DRIVE -> "drive"
             AgentMode.DRY_RUN -> "dry"
             AgentMode.GUIDE -> "guide"
-        }).commit()
+        })
 
     private fun jsonArr(ctx: Context, key: String): JSONArray = try {
-        JSONArray(sp(ctx).getString(key, "[]").orEmpty())
+        JSONArray(Store.liteString(ctx, key, "[]").orEmpty())
     } catch (_: Exception) { JSONArray() }
 
     private fun saveArr(ctx: Context, key: String,
                         arr: JSONArray): Boolean =
-        sp(ctx).edit().putString(key, arr.toString()).commit()
+        Store.putStringSync(ctx, key, arr.toString())
 
     /** 每应用说明：[{label,pkg,note}]，上限 30 条、每条 500 字。 */
     fun notes(ctx: Context): List<Triple<String, String, String>> {
@@ -451,6 +452,15 @@ private fun screenElementsTool() = Ap1Tool(
 ) { ctx, text ->
     val svc = ApAccessibilityService.instance
     val idx = FreefallLogic.parseElementIndex(text)
+    // 点编号才查模式拒绝，且只算一次落局部变量：以前判空
+    // 一次、取文案再算一次硬断言，两次之间模式被改就崩；
+    // 只看列表（idx 为空）不查，顺序与以前一致
+    val modeRefusal = if (svc == null || idx == null) null else
+        FreefallLogic.modeRefusal(FreefallState.mode(ctx),
+            "screen_elements", emptySet())
+    val planRefusal = if (svc == null || idx == null ||
+        modeRefusal != null) null else
+        planModeRefusal(ctx, "screen_elements")
     when {
         svc == null -> ToolResult(false,
             "编号看屏要先开无障碍：设置→无障碍→Aperio 打开")
@@ -472,12 +482,8 @@ private fun screenElementsTool() = Ap1Tool(
                     })
         }
         // 点编号是写操作：演练/指导/计划模式下只看不点
-        FreefallLogic.modeRefusal(FreefallState.mode(ctx),
-            "screen_elements", emptySet()) != null ->
-            ToolResult(false, FreefallLogic.modeRefusal(
-                FreefallState.mode(ctx), "screen_elements", emptySet())!!)
-        planModeRefusal(ctx, "screen_elements") != null ->
-            ToolResult(false, planModeRefusal(ctx, "screen_elements")!!)
+        modeRefusal != null -> ToolResult(false, modeRefusal)
+        planRefusal != null -> ToolResult(false, planRefusal)
         else -> {
             val snap = FreefallState.lastElements
             val target = snap.firstOrNull { it.index == idx }

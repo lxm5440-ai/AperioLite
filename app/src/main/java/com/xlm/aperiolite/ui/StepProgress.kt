@@ -169,6 +169,22 @@ object StepProgress {
     }
 
     /**
+     * 计时刷新间隔（纯逻辑可单测）：显示口径不变
+     * （formatTraceDuration 仍是 60 秒内一位小数、60 秒后
+     * 整秒），但刷新降频并对齐显示边界——以前固定 200ms
+     * 一 tick，整秒显示阶段五分之四的刷新文字根本没变，
+     * 白重组整块。现 60 秒内对齐到下一个 500ms 边界
+     * （小数位按 .0/.5 步进，仍看得出在走），60 秒后对齐
+     * 到下一个整秒边界，显示永不滞后超过一个步进；
+     * 卡住提示（25 秒门限）最多晚 500ms 出现。
+     */
+    fun tickDelayMs(elapsedMs: Long): Long {
+        val period = if (elapsedMs < 60_000L) 500L else 1_000L
+        if (elapsedMs <= 0L) return period
+        return period - (elapsedMs % period)
+    }
+
+    /**
      * 卡住提示：同一步等太久才出现，只给一个关键选择
      * （继续等 / 点停止换办法），不连环问、不编进度。
      * 没到门限返回空，界面不显示。
@@ -220,7 +236,9 @@ internal fun StepProgressBlock(steps: List<Pair<Long, String>>,
     if (live) androidx.compose.runtime.LaunchedEffect(firstAt) {
         while (true) {
             now = System.currentTimeMillis()
-            kotlinx.coroutines.delay(200L)
+            // 降频对齐显示边界，见 StepProgress.tickDelayMs
+            kotlinx.coroutines.delay(
+                StepProgress.tickDelayMs(now - firstAt))
         }
     }
     val durMs = if (live) (now - firstAt).coerceAtLeast(0L)

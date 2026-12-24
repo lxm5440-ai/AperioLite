@@ -11,14 +11,15 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.material3.*
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.blur
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.geometry.CornerRadius
@@ -27,6 +28,7 @@ import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.graphics.asAndroidBitmap
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
@@ -42,11 +44,60 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.xlm.aperiolite.data.ModelCapabilities
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+import kotlin.math.roundToInt
+import kotlin.math.sqrt
 
 // 从 MainActivity.kt 尾部拆出（2026-12-17 大文件拆分）：不引用
 // Activity 成员/状态的纯 UI 组件，改 internal 顶层函数，调用处不改名。
 // DeviceCard/SectionCard 2026-12-23 已拆到 MainCardsExports.kt
 // （展开状态改 LocalContext.current 读同一 "lite" 偏好）。
+
+// 固定形状/渐变只建一次（性能攒批）：以前每次重组都新建
+// RoundedCornerShape/Brush，侧栏滑动、列表滚动时纯属白分配；
+// 颜色/圆角数值与原来逐字一致，只改成复用同一实例。
+private val PillShape = RoundedCornerShape(999.dp)
+private val CardShape16 = RoundedCornerShape(16.dp)
+private val CardShape12 = RoundedCornerShape(12.dp)
+private val ThumbShape14 = RoundedCornerShape(14.dp)
+private val DeviceSpaceBrush = Brush.linearGradient(
+    listOf(Color(0xFFD6EBFF), AccentLight, Accent))
+private val AppearanceThumbBrush = Brush.linearGradient(
+    listOf(Color(0xFFD6EBFF), Color(0xFFFFE3EC)))
+private val WallpaperWhiteOverlay = Color.White.copy(alpha = 0.16f)
+private val NavBadgeDefault = "⚙" to Brush.linearGradient(
+    listOf(Color(0xFFFFF0C9), Color(0xFFFFD98A)))
+private val NavBadgeStyles: Map<String, Pair<String, Brush>> = mapOf(
+    "model" to ("◎" to Brush.linearGradient(
+        listOf(Color(0xFFD6EBFF), AccentLight))),
+    "device" to ("▤" to Brush.linearGradient(
+        listOf(Color(0xFFCDEEDD), Color(0xFF9ADBB8)))),
+    "permissions" to ("⬡" to Brush.linearGradient(
+        listOf(Color(0xFFFFE3EC), Color(0xFFF49AC1)))),
+    "terminal" to ("⌘" to Brush.linearGradient(
+        listOf(Color(0xFFD6EBFF), AccentLight))),
+    "scripts" to ("▦" to Brush.linearGradient(
+        listOf(Color(0xFFCDEEDD), Color(0xFF9ADBB8)))),
+    "widget" to ("☁" to Brush.linearGradient(
+        listOf(Color(0xFFD6EBFF), Color(0xFFFFD3E6)))),
+    "appaccess" to ("▣" to Brush.linearGradient(
+        listOf(Color(0xFFD6EBFF), AccentLight))),
+    "appearance" to ("◐" to Brush.linearGradient(
+        listOf(Color(0xFFFFF0C9), Color(0xFFFFD98A)))),
+    "general" to ("☰" to Brush.linearGradient(
+        listOf(Color(0xFFD6EBFF), AccentLight))),
+    "memory" to ("✦" to Brush.linearGradient(
+        listOf(Color(0xFFCDEEDD), Color(0xFF9ADBB8)))),
+    "account" to ("◉" to Brush.linearGradient(
+        listOf(Color(0xFFFFE3EC), Color(0xFFF49AC1)))),
+    "backup" to ("⇪" to Brush.linearGradient(
+        listOf(Color(0xFFD6EBFF), AccentLight))),
+    "log" to ("≡" to Brush.linearGradient(
+        listOf(Color(0xFFFFF0C9), Color(0xFFFFD98A)))),
+    "about" to ("i" to Brush.linearGradient(
+        listOf(Color(0xFFCDEEDD), Color(0xFF9ADBB8))))
+)
 
 /**
  * 设备空间图标：浅蓝玻璃圆里一台显示器 + 手机小窗 + 光轨弧线，
@@ -58,8 +109,7 @@ internal fun DeviceSpaceIcon(size: Dp = 52.dp) {
         Modifier.size(size)
             .shadow(4.dp, CircleShape)
             .clip(CircleShape)
-            .background(Brush.linearGradient(
-                listOf(Color(0xFFD6EBFF), AccentLight, Accent)))
+            .background(DeviceSpaceBrush)
             .border(1.5.dp, Color.White.copy(alpha = 0.95f), CircleShape),
         contentAlignment = Alignment.Center
     ) {
@@ -113,26 +163,10 @@ internal fun DeviceSpaceIcon(size: Dp = 52.dp) {
 /** 侧边栏入口小徽标：同风格几何符号 + 浅蓝玻璃底，不用廉价 emoji。 */
 @Composable
 internal fun NavBadge(id: String) {
-    val (symbol, colors) = when (id) {
-        "model" -> "◎" to listOf(Color(0xFFD6EBFF), AccentLight)
-        "device" -> "▤" to listOf(Color(0xFFCDEEDD), Color(0xFF9ADBB8))
-        "permissions" -> "⬡" to listOf(Color(0xFFFFE3EC), Color(0xFFF49AC1))
-        "terminal" -> "⌘" to listOf(Color(0xFFD6EBFF), AccentLight)
-        "scripts" -> "▦" to listOf(Color(0xFFCDEEDD), Color(0xFF9ADBB8))
-        "widget" -> "☁" to listOf(Color(0xFFD6EBFF), Color(0xFFFFD3E6))
-        "appaccess" -> "▣" to listOf(Color(0xFFD6EBFF), AccentLight)
-        "appearance" -> "◐" to listOf(Color(0xFFFFF0C9), Color(0xFFFFD98A))
-        "general" -> "☰" to listOf(Color(0xFFD6EBFF), AccentLight)
-        "memory" -> "✦" to listOf(Color(0xFFCDEEDD), Color(0xFF9ADBB8))
-        "account" -> "◉" to listOf(Color(0xFFFFE3EC), Color(0xFFF49AC1))
-        "backup" -> "⇪" to listOf(Color(0xFFD6EBFF), AccentLight)
-        "log" -> "≡" to listOf(Color(0xFFFFF0C9), Color(0xFFFFD98A))
-        "about" -> "i" to listOf(Color(0xFFCDEEDD), Color(0xFF9ADBB8))
-        else -> "⚙" to listOf(Color(0xFFFFF0C9), Color(0xFFFFD98A))
-    }
+    val (symbol, brush) = NavBadgeStyles[id] ?: NavBadgeDefault
     Box(
         Modifier.size(34.dp).clip(CircleShape)
-            .background(Brush.linearGradient(colors))
+            .background(brush)
             .border(1.dp, Color.White.copy(alpha = 0.95f), CircleShape),
         contentAlignment = Alignment.Center
     ) {
@@ -144,10 +178,9 @@ internal fun NavBadge(id: String) {
 @Composable
 internal fun DeviceStatusLine(text: String, ok: Boolean) {
     Row(
-        Modifier.fillMaxWidth().clip(RoundedCornerShape(999.dp))
+        Modifier.fillMaxWidth().clip(PillShape)
             .background(Color.White.copy(alpha = 0.66f))
-            .border(1.dp, Color.White.copy(alpha = 0.9f),
-                RoundedCornerShape(999.dp))
+            .border(1.dp, Color.White.copy(alpha = 0.9f), PillShape)
             .padding(horizontal = 12.dp, vertical = 7.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
@@ -170,7 +203,7 @@ internal fun PcShortcutRow(items: List<PcShortcut>, enabled: Boolean,
         items.forEach { b ->
             OutlinedButton(onClick = { onClick(b) },
                 enabled = enabled,
-                shape = RoundedCornerShape(999.dp),
+                shape = PillShape,
                 modifier = Modifier.weight(1f).heightIn(min = 40.dp),
                 contentPadding = PaddingValues(horizontal = 2.dp,
                     vertical = 4.dp)) {
@@ -418,8 +451,7 @@ internal fun SecretOutlinedTextField(
     label: String, secretName: String,
     onNotice: (String) -> Unit,
     modifier: Modifier = Modifier,
-    shape: androidx.compose.ui.graphics.Shape =
-        RoundedCornerShape(16.dp),
+    shape: androidx.compose.ui.graphics.Shape = CardShape16,
     storedValue: () -> String = { "" }
 ) {
     var visible by remember { mutableStateOf(false) }
@@ -451,9 +483,9 @@ internal fun CompactModelField(
     Column(modifier, verticalArrangement = Arrangement.spacedBy(2.dp)) {
         Text(label, color = SubInk, fontSize = 11.sp)
         Box(
-            Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp))
+            Modifier.fillMaxWidth().clip(CardShape12)
                 .background(Color.White.copy(alpha = 0.85f))
-                .border(1.dp, AccentLight, RoundedCornerShape(12.dp))
+                .border(1.dp, AccentLight, CardShape12)
                 .padding(horizontal = 10.dp, vertical = 9.dp)
         ) {
             if (value.isEmpty() && placeholder.isNotEmpty()) {
@@ -502,10 +534,9 @@ internal fun CapabilityChips(
                 else -> SubInk
             }
             Box(
-                Modifier.weight(1f).clip(RoundedCornerShape(999.dp))
+                Modifier.weight(1f).clip(PillShape)
                     .background(c.copy(alpha = 0.12f))
-                    .border(1.dp, c.copy(alpha = 0.55f),
-                        RoundedCornerShape(999.dp))
+                    .border(1.dp, c.copy(alpha = 0.55f), PillShape)
                     .padding(vertical = 1.dp),
                 contentAlignment = Alignment.Center
             ) {
@@ -517,24 +548,237 @@ internal fun CapabilityChips(
     }
 }
 
-/** 壁纸层：图片铺满 + 模糊 + 暗度 + 一层浅色，保证文字能看清。 */
+/** 壁纸预渲染模糊的计划：降采样目标尺寸 + 小图上的模糊半径。 */
+internal data class WallpaperBlurPlan(
+    val targetWidth: Int, val targetHeight: Int, val radiusPx: Int)
+
+/**
+ * 模糊降采样尺寸计算（纯逻辑可单测）。
+ *
+ * 根因：以前全屏 Modifier.blur 是 GPU 渲染效果层，侧栏滑入/
+ * 界面滚动时整屏每帧重算模糊。改法：模糊越强细节越没用，
+ * 先按模糊半径成比例降采样（双线性缩放本身就带平滑），
+ * 在小图上一次盒式模糊算完缓存，显示时放大铺满，之后每帧
+ * 只是贴一张静态图。blur<=0.1 或尺寸异常返回 null=不模糊，
+ * 原图直显与以前一致。
+ *
+ * 半径换算：系统 RenderEffect 的模糊半径 r 实际高斯
+ * sigma≈0.577r；三遍盒式模糊的 sigma≈盒半径，所以小图
+ * 半径取 0.577*blurPx/降采样倍数，放大回去视觉接近原效果。
+ * 像素总量再封顶约 200 万，怪尺寸大图也不把后台算爆。
+ */
+internal fun wallpaperBlurPlan(srcWidth: Int, srcHeight: Int,
+    blurDp: Float, density: Float): WallpaperBlurPlan? {
+    if (srcWidth <= 0 || srcHeight <= 0 || blurDp <= 0.1f ||
+        density <= 0f) return null
+    val blurPx = blurDp * density
+    // blur>=1dp 时至少降采样 1.5 倍：全分辨率盒式模糊后台
+    // 要算几百毫秒，1.5 倍降采样像素少一半多，放大平滑
+    // 补的模糊量远小于目标 sigma，视觉看不出差别
+    val minDivisor = if (blurDp >= 1f) 1.5f else 1f
+    var divisor = (blurPx / 6f).coerceIn(minDivisor, 12f)
+    val pixels = srcWidth.toLong() * srcHeight.toLong()
+    val maxPixels = 2_000_000L
+    if (pixels > maxPixels) divisor = maxOf(divisor,
+        sqrt(pixels.toDouble() / maxPixels).toFloat())
+    val targetWidth = (srcWidth / divisor).roundToInt()
+        .coerceIn(1, srcWidth)
+    val targetHeight = (srcHeight / divisor).roundToInt()
+        .coerceIn(1, srcHeight)
+    val radius = (0.577f * blurPx / divisor).roundToInt()
+        .coerceAtLeast(1)
+    return WallpaperBlurPlan(targetWidth, targetHeight, radius)
+}
+
+/**
+ * 三遍可分离盒式模糊（纯逻辑可单测）：横+竖滑动窗口求和，
+ * 每遍 O(像素数) 与半径无关；边缘复制钳制，不透边、不出
+ * 透明边。输入数组不改，返回新数组。尺寸/半径异常原样
+ * 返回副本，调用方兜底不崩。
+ */
+internal fun boxBlurPixels(pixels: IntArray, width: Int,
+    height: Int, radius: Int, passes: Int = 3): IntArray {
+    if (width <= 0 || height <= 0 || radius <= 0 || passes <= 0 ||
+        pixels.size < width * height) return pixels.copyOf()
+    val r = radius.coerceAtMost(64)
+    val window = 2 * r + 1
+    val half = window / 2
+    var src = pixels.copyOf(width * height)
+    var dst = IntArray(src.size)
+    repeat(passes) {
+        // 横向 src -> dst
+        for (y in 0 until height) {
+            val row = y * width
+            var a = 0; var rr = 0; var g = 0; var b = 0
+            for (i in -r..r) {
+                val px = src[row + i.coerceIn(0, width - 1)]
+                a += px ushr 24; rr += (px shr 16) and 0xFF
+                g += (px shr 8) and 0xFF; b += px and 0xFF
+            }
+            for (x in 0 until width) {
+                dst[row + x] = (((a + half) / window) shl 24) or
+                    (((rr + half) / window) shl 16) or
+                    (((g + half) / window) shl 8) or
+                    ((b + half) / window)
+                val outPx = src[row + (x - r).coerceIn(0, width - 1)]
+                val inPx = src[row + (x + r + 1).coerceIn(0, width - 1)]
+                a += (inPx ushr 24) - (outPx ushr 24)
+                rr += ((inPx shr 16) and 0xFF) -
+                    ((outPx shr 16) and 0xFF)
+                g += ((inPx shr 8) and 0xFF) -
+                    ((outPx shr 8) and 0xFF)
+                b += (inPx and 0xFF) - (outPx and 0xFF)
+            }
+        }
+        // 纵向 dst -> src
+        for (x in 0 until width) {
+            var a = 0; var rr = 0; var g = 0; var b = 0
+            for (i in -r..r) {
+                val px = dst[i.coerceIn(0, height - 1) * width + x]
+                a += px ushr 24; rr += (px shr 16) and 0xFF
+                g += (px shr 8) and 0xFF; b += px and 0xFF
+            }
+            for (y in 0 until height) {
+                src[y * width + x] = (((a + half) / window) shl 24) or
+                    (((rr + half) / window) shl 16) or
+                    (((g + half) / window) shl 8) or
+                    ((b + half) / window)
+                val outPx = dst[(y - r).coerceIn(0, height - 1) *
+                    width + x]
+                val inPx = dst[(y + r + 1).coerceIn(0, height - 1) *
+                    width + x]
+                a += (inPx ushr 24) - (outPx ushr 24)
+                rr += ((inPx shr 16) and 0xFF) -
+                    ((outPx shr 16) and 0xFF)
+                g += ((inPx shr 8) and 0xFF) -
+                    ((outPx shr 8) and 0xFF)
+                b += (inPx and 0xFF) - (outPx and 0xFF)
+            }
+        }
+    }
+    return src
+}
+
+/**
+ * 预渲染模糊图缓存（4 槽）：聊天/侧栏/设置三处壁纸可能
+ * 是不同图，各占一槽互不顶掉；同图同模糊直接命中，
+ * 侧栏滑入首帧就是模糊图，不再每帧 GPU 模糊、也不重算。
+ * 源图用弱引用比对身份，换壁纸后旧大图不被这里钉住
+ * 不放；模糊图本身是降采样小图，常驻无妨。
+ */
+private object WallpaperBlurCache {
+    private class Entry(
+        val srcRef: java.lang.ref.WeakReference<
+            androidx.compose.ui.graphics.ImageBitmap>,
+        val blurKey: Int, val densityBits: Int,
+        val value: androidx.compose.ui.graphics.ImageBitmap)
+
+    private val entries = ArrayList<Entry>(4)
+
+    @Synchronized
+    fun get(src: androidx.compose.ui.graphics.ImageBitmap,
+        key: Int, density: Float):
+            androidx.compose.ui.graphics.ImageBitmap? {
+        val hit = entries.firstOrNull {
+            it.srcRef.get() === src && it.blurKey == key &&
+                it.densityBits == density.toBits()
+        } ?: return null
+        entries.remove(hit); entries.add(0, hit)
+        return hit.value
+    }
+
+    @Synchronized
+    fun put(src: androidx.compose.ui.graphics.ImageBitmap,
+        key: Int, density: Float,
+        value: androidx.compose.ui.graphics.ImageBitmap) {
+        entries.removeAll {
+            it.srcRef.get() === src && it.blurKey == key &&
+                it.densityBits == density.toBits()
+        }
+        entries.add(0, Entry(java.lang.ref.WeakReference(src),
+            key, density.toBits(), value))
+        while (entries.size > 4) entries.removeAt(entries.lastIndex)
+    }
+}
+
+/** 后台算一张预渲染模糊图；任何失败返回 null，调用方显原图兜底。 */
+private fun prerenderWallpaperBlur(
+    src: androidx.compose.ui.graphics.ImageBitmap,
+    blurDp: Float, density: Float):
+        androidx.compose.ui.graphics.ImageBitmap? {
+    val plan = wallpaperBlurPlan(src.width, src.height,
+        blurDp, density) ?: return null
+    val androidSrc = src.asAndroidBitmap()
+    val scaled = if (plan.targetWidth == src.width &&
+        plan.targetHeight == src.height) androidSrc
+    else android.graphics.Bitmap.createScaledBitmap(
+        androidSrc, plan.targetWidth, plan.targetHeight, true)
+    val pixels = IntArray(plan.targetWidth * plan.targetHeight)
+    scaled.getPixels(pixels, 0, plan.targetWidth, 0, 0,
+        plan.targetWidth, plan.targetHeight)
+    val blurred = boxBlurPixels(pixels, plan.targetWidth,
+        plan.targetHeight, plan.radiusPx)
+    val out = android.graphics.Bitmap.createBitmap(
+        plan.targetWidth, plan.targetHeight,
+        android.graphics.Bitmap.Config.ARGB_8888)
+    out.setPixels(blurred, 0, plan.targetWidth, 0, 0,
+        plan.targetWidth, plan.targetHeight)
+    return out.asImageBitmap()
+}
+
+/**
+ * 壁纸层：图片铺满 + 模糊 + 暗度 + 一层浅色，保证文字能看清。
+ * 模糊走预渲染缓存（降采样+一次盒式模糊，后台算）：blur=0
+ * 原图不变；算好前先显上一档模糊图（没有就原图），算失败
+ * 兜底原图，不假装模糊成功。模糊值按整 dp 量化进缓存键
+ * （设置里本来就只显示整数），拖滑杆不逐像素重算。
+ */
 @Composable
 internal fun WallpaperLayer(
     bitmap: androidx.compose.ui.graphics.ImageBitmap?,
     blur: Float, dim: Float, modifier: Modifier = Modifier) {
     if (bitmap == null) return
+    val density = LocalDensity.current.density
+    val blurKey = if (blur <= 0.1f) 0
+        else blur.roundToInt().coerceAtLeast(1)
+    var blurred by remember(bitmap) {
+        mutableStateOf<androidx.compose.ui.graphics.ImageBitmap?>(null) }
+    var failedKey by remember(bitmap) { mutableStateOf<Int?>(null) }
+    // 同步查缓存：侧栏滑入首帧直接用预渲染图，不重算不闪原图
+    val cached = if (blurKey > 0)
+        WallpaperBlurCache.get(bitmap, blurKey, density) else null
+    LaunchedEffect(bitmap, blurKey, density) {
+        if (blurKey == 0 || cached != null) return@LaunchedEffect
+        val result = withContext(Dispatchers.Default) {
+            runCatching {
+                prerenderWallpaperBlur(bitmap, blurKey.toFloat(), density)
+            }.getOrNull()
+        }
+        if (result != null) {
+            WallpaperBlurCache.put(bitmap, blurKey, density, result)
+            blurred = result; failedKey = null
+        } else {
+            // 算失败兜底原图：记下失败档位，shown 不再拿
+            // 上一档模糊图冒充这一档；下次进层/换档位重试
+            failedKey = blurKey
+        }
+    }
+    val shown = when {
+        blurKey == 0 || blurKey == failedKey -> bitmap
+        cached != null -> cached
+        blurred != null -> blurred!!
+        else -> bitmap
+    }
     Box(modifier) {
-        Image(bitmap, contentDescription = null,
+        Image(shown, contentDescription = null,
             contentScale = ContentScale.Crop,
             modifier = Modifier.fillMaxSize()
                 .graphicsLayer {
-                    // 模糊会透边，略放大盖住边缘
-                    val edgeScale = if (blur > 0.1f) 1.06f else 1f
+                    // 模糊会透边，略放大盖住边缘（与原 GPU 模糊同框）
+                    val edgeScale = if (blurKey > 0) 1.06f else 1f
                     scaleX = edgeScale; scaleY = edgeScale
-                }
-                .then(if (blur > 0.1f) Modifier.blur(blur.dp) else Modifier))
-        Box(Modifier.fillMaxSize()
-            .background(Color.White.copy(alpha = 0.16f)))
+                })
+        Box(Modifier.fillMaxSize().background(WallpaperWhiteOverlay))
         if (dim > 0.01f) {
             Box(Modifier.fillMaxSize()
                 .background(Color.Black.copy(alpha = dim)))
@@ -549,21 +793,19 @@ internal fun AppearanceImageRow(label: String,
     bitmap: android.graphics.Bitmap?, avatar: Boolean,
     onPick: () -> Unit, onClear: () -> Unit) {
     Row(
-        Modifier.fillMaxWidth().clip(RoundedCornerShape(16.dp))
+        Modifier.fillMaxWidth().clip(CardShape16)
             .background(Color.White.copy(alpha = 0.72f))
-            .border(1.dp, Color.White.copy(alpha = 0.95f),
-                RoundedCornerShape(16.dp))
+            .border(1.dp, Color.White.copy(alpha = 0.95f), CardShape16)
             .clickable { onPick() }
             .padding(horizontal = 12.dp, vertical = 10.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
         Box(
             Modifier.size(if (avatar) 52.dp else 58.dp)
-                .clip(if (avatar) CircleShape else RoundedCornerShape(14.dp))
-                .background(Brush.linearGradient(
-                    listOf(Color(0xFFD6EBFF), Color(0xFFFFE3EC))))
+                .clip(if (avatar) CircleShape else ThumbShape14)
+                .background(AppearanceThumbBrush)
                 .border(1.dp, Color.White, if (avatar) CircleShape
-                    else RoundedCornerShape(14.dp)),
+                    else ThumbShape14),
             contentAlignment = Alignment.Center
         ) {
             if (bitmap != null) {
@@ -592,11 +834,10 @@ internal fun AppearanceImageRow(label: String,
 @Composable
 internal fun ChatAvatar(isUser: Boolean,
     bitmap: androidx.compose.ui.graphics.ImageBitmap?) {
-    val shape = RoundedCornerShape(12.dp)
     Box(
         // 头像不加阴影：每条消息一个阴影层，滚动时全在重绘
-        Modifier.size(38.dp).clip(shape)
-            .border(1.dp, Color.White.copy(alpha = 0.9f), shape)
+        Modifier.size(38.dp).clip(CardShape12)
+            .border(1.dp, Color.White.copy(alpha = 0.9f), CardShape12)
             .background(if (isUser) UserAvatarBrush
                 else AssistantAvatarBrush),
         contentAlignment = Alignment.Center
@@ -616,9 +857,12 @@ internal fun ChatAvatar(isUser: Boolean,
 
 @Composable
 internal fun BubbleTail(isUser: Boolean, color: Color) {
+    // Path 只建一份复用：每条气泡一个尾巴，滚动重绘不重复分配
+    val path = remember { androidx.compose.ui.graphics.Path() }
     Box(Modifier.padding(top = 13.dp)) {
         Canvas(Modifier.size(width = 8.dp, height = 12.dp)) {
-            val path = androidx.compose.ui.graphics.Path().apply {
+            path.reset()
+            path.apply {
                 if (isUser) {
                     moveTo(0f, 0f); lineTo(size.width, size.height / 2)
                     lineTo(0f, size.height)

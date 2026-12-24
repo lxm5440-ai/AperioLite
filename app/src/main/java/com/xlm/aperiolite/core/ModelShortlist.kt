@@ -68,7 +68,8 @@ object ModelShortlist {
         "find_file" to listOf("找文件", "文件在哪", "搜文件"),
         "read_file" to listOf("打开文件看", "读一下文件", "看文件内容"),
         "write_file" to listOf("保存为", "存成文件", "写到文件"),
-        "delete_files" to listOf("删掉", "删除", "清掉"),
+        "delete_files" to listOf("删掉", "删除", "清掉", "删了",
+            "删它", "也删", "删掉它", "清理掉"),
         "storage_advice" to listOf("清除手机垃圾", "清理垃圾",
             "扫描手机文件", "清理缓存", "存储概览", "大文件",
             "清缓存", "清垃圾", "扫描手机", "垃圾文件",
@@ -80,15 +81,15 @@ object ModelShortlist {
         "datetime" to listOf("现在几点", "今天几号", "星期几",
             "今天星期几", "现在时间"),
         "translate_text" to listOf("翻译", "译一下", "翻成中文", "翻成英文"),
-        "set_reminder" to listOf("提醒我", "到点叫我", "记个提醒",
+        "set_reminder" to listOf("提醒我", "提醒一下", "到点叫我", "记个提醒",
             "到时候叫我", "别忘了提醒"),
         "flashlight" to listOf("手电筒", "手电", "闪光灯", "闪光",
             "照一下", "开灯", "太黑了照", "照个亮"),
         "wifi_switch" to listOf("WiFi", "wifi", "无线网", "无线"),
         "volume" to listOf("音量", "声音大点", "声音小点", "静音",
-            "调高", "调低",
+            "调高", "调低", "调大", "调小", "大声点", "小声点",
             "没声音", "听不见", "太吵了", "声音太小", "声音太大"),
-        "screen_brightness" to listOf("亮度", "太暗了", "太亮了",
+        "screen_brightness" to listOf("亮度", "太暗了", "太亮了", "太暗", "太亮",
             "刺眼", "屏幕暗", "调亮屏幕", "调暗屏幕"),
         "screenshot_save" to listOf("截个图", "截图保存",
             "截屏保存", "保存截图"),
@@ -100,14 +101,14 @@ object ModelShortlist {
         "remove_video_watermark" to listOf("视频去水印", "去视频水印"),
         "generate_image" to listOf("画一张", "生成图片", "做张图"),
         "generate_video" to listOf("生成视频", "做个视频"),
-        "bluetooth_manage" to listOf("蓝牙", "连耳机", "配对",
+        "bluetooth_manage" to listOf("蓝牙", "连耳机", "连上耳机", "配对",
             "耳机连不上", "耳机没声音", "耳机断了"),
         "nearby_poi" to listOf("附近", "周边", "哪有"),
         "train_12306" to listOf("火车票", "高铁", "查车次"),
         "ledger" to listOf("记账", "花了多少钱", "记一笔",
             "花了", "支出了", "收入了"),
-        "todo_list" to listOf("待办", "记个事", "别忘了做"),
-        "quick_note" to listOf("随手记", "记下来", "备忘"),
+        "todo_list" to listOf("待办", "记个事", "记一下", "别忘了做"),
+        "quick_note" to listOf("随手记", "记下来", "记一下", "备忘"),
         "read_aloud" to listOf("念出来", "读给我听", "朗读",
             "念给我听"),
         "clipboard_read" to listOf("剪贴板", "刚复制的",
@@ -184,11 +185,11 @@ object ModelShortlist {
         s += occurrenceScore(userText, t.name, 10)
         s += userPieces.intersect(
             ToolCandidateSelector.grams(t.name)).size * 3
-        s += userPieces.intersect(
+        // 说明词面重合封顶3：长指令里4个说明二字组就
+        // 够强命中，噪声工具排真工具前面占预算
+        s += minOf(3, userPieces.intersect(
             ToolCandidateSelector.grams(
-                // 说明只看前 200 字会漏掉写在后半的触发说法，
-                // 本地打分不花额度，放宽到 600
-                t.description.take(600))).size
+                t.description.take(600))).size)
         val enParts = t.nameEn.lowercase().split("_")
             .filter { it.length >= 3 }.toSet()
         s += userPieces.intersect(enParts).size * 2
@@ -284,7 +285,12 @@ object ModelShortlist {
         val budget = if (pickLimit <= 0) 14
             else pickLimit.coerceAtLeast(3)
         val pickedCap = minOf(MAX_PICKED, budget)
-        val keep = keepNames.mapNotNull { byName[it] }
+        // 刚用过封顶3且按本句相关性排：上一轮多工具后
+        // 不把本轮真工具挤出预算
+        val keepAll = keepNames.mapNotNull { byName[it] }
+        val keepPieces = ToolCandidateSelector.grams(userText)
+        val keep = keepAll.sortedByDescending {
+            matchScore(userText, keepPieces, it) }.take(3)
         val keepSet = keep.map { it.nameEn }.toSet()
         val skeleton = ALWAYS_SHOWN.mapNotNull { byName[it] }
         val skeletonSet = skeleton.map { it.nameEn }.toSet()
@@ -313,9 +319,9 @@ object ModelShortlist {
         // 强命中（名字/口语级）先于骨架，弱命中（说明词面
         // 零星重合）排骨架之后：弱噪声不许把日常骨架挤掉，
         // 骨架也填不满时弱命中再补，召回不丢。
-        val strongHits = scored.filter { it.second >= 4 }
+        val strongHits = scored.filter { it.second >= 6 }
             .map { it.first }
-        val weakHits = scored.filter { it.second in 1..3 }
+        val weakHits = scored.filter { it.second in 1..5 }
             .map { it.first }
         val selected = LinkedHashSet<Tool>()
         var pickedCount = 0
@@ -344,7 +350,7 @@ object ModelShortlist {
         // 整句最高分都只是弱命中时，弱命中就是这句最对口
         // 的候选，排骨架前面不被常驻挤掉；有强命中时
         // 弱噪声才排骨架之后
-        if (best < 4) {
+        if (best < 6) {
             offer(weakHits)
             offer(skeleton)
         } else {
@@ -538,6 +544,19 @@ object JustUsedTools {
         synchronized(lock) {
             prevRound = lastRound
             lastRound = names
+        }
+    }
+
+    /** 失败工具也留一轮：追问恰发生在失败后，原任务
+     *  工具不在名单里模型只能复读卡点。 */
+    fun rememberFailure(toolNames: Collection<String>) {
+        val names = toolNames.filter {
+            it.isNotBlank() &&
+                it !in ModelShortlist.LOCAL_ONLY_TOOLS
+        }.toSet()
+        if (names.isEmpty()) return
+        synchronized(lock) {
+            lastRound = (lastRound + names).take(6).toSet()
         }
     }
 

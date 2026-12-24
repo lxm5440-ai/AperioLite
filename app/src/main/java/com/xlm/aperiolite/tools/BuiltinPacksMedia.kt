@@ -890,9 +890,9 @@ internal fun builtinPackSettings(): Pair<PluginManifest, Plugin> =
         if (action.isEmpty()) ToolResult(false,
             "没听清打开哪个设置，未打开，告诉我是 WiFi、蓝牙还是系统设置")
         else try {
-            ctx.startActivity(Intent(action)
-                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
-            ToolResult(true, "已打开系统设置")
+            openedIntentResult(ctx, "系统设置", Intent(action)
+                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
+                "已打开系统设置")
         } catch (_: Exception) { ToolResult(false, "设置页打不开，没办成") }
     }))
 
@@ -958,9 +958,9 @@ internal fun builtinPackCalendar(): Pair<PluginManifest, Plugin> =
                         .EXTRA_EVENT_END_TIME, cal.timeInMillis + 3600_000)
                     addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
                 }
-                ctx.startActivity(intent)
-                ToolResult(true, "已打开日历新建「" + title.take(40) +
-                    "」，确认再保存")
+                openedIntentResult(ctx, "日历新建", intent,
+                    "已打开日历新建「" + title.take(40) +
+                        "」，确认再保存")
             } catch (_: Exception) {
                 ToolResult(false,
                     "日程没新建：日期/时间不对或日历打不开")
@@ -969,12 +969,13 @@ internal fun builtinPackCalendar(): Pair<PluginManifest, Plugin> =
         SimpleTool("打开日历", "open_calendar", "打开系统日历",
             listOf("打开日历", "看日历")) { ctx, _ ->
             try {
-                ctx.startActivity(Intent(Intent.ACTION_VIEW,
-                    android.provider.CalendarContract.CONTENT_URI
-                        .buildUpon().appendPath("time")
-                        .appendPath(System.currentTimeMillis()
-                            .toString()).build())
-                    .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
-                ToolResult(true, "已打开日历")
+                openedIntentResult(ctx, "日历",
+                    Intent(Intent.ACTION_VIEW,
+                        android.provider.CalendarContract.CONTENT_URI
+                            .buildUpon().appendPath("time")
+                            .appendPath(System.currentTimeMillis()
+                                .toString()).build())
+                        .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
+                    "已打开日历")
             } catch (_: Exception) { ToolResult(false, "日历打不开") }
         }))

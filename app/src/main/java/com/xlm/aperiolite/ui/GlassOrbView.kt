@@ -16,9 +16,51 @@ import kotlin.math.max
  *  贴边时整朵云往屏幕外移，只露一截云边，点一下整朵弹出。 */
 internal class GlassOrbView(ctx: Context) : View(ctx) {
     var edgeMode = true
+        set(v) {
+            if (field == v) return
+            // 贴边冻结当前相位、展开时从冻结处续走，
+            // 流光不因切贴边/展开跳一截
+            if (v) phase = currentPhase()
+            field = v
+            // 未挂载时不走时钟，挂上时 onAttached 再起表，
+            // 离屏时长不算进相位
+            phaseStartAt = if (v || !isAttachedToWindow) 0L else
+                android.os.SystemClock.uptimeMillis() -
+                    (phase * PHASE_PERIOD_MS).toLong()
+            invalidate()
+        }
     var sideRight = true
     var busy = false
     private var phase = 0f
+    // 流光相位时间驱动：以前每画一帧 phase += 0.012，
+    // 速度被帧率/重绘频率绑死（多一次 invalidate 就快一截、
+    // 掉帧就变慢）。现在按时钟算相位，周期与旧版等速：
+    // 旧版 140ms 一帧、每帧 0.012，一圈约 11.7 秒。
+    private var phaseStartAt = 0L
+
+    private fun currentPhase(): Float {
+        if (edgeMode || phaseStartAt == 0L) return phase
+        val elapsed = android.os.SystemClock.uptimeMillis() -
+            phaseStartAt
+        return ((elapsed % PHASE_PERIOD_MS).toFloat() /
+            PHASE_PERIOD_MS)
+    }
+
+    override fun onAttachedToWindow() {
+        super.onAttachedToWindow()
+        if (!edgeMode && phaseStartAt == 0L) {
+            phaseStartAt = android.os.SystemClock.uptimeMillis() -
+                (phase * PHASE_PERIOD_MS).toLong()
+            invalidate()
+        }
+    }
+
+    override fun onDetachedFromWindow() {
+        // 摘下时冻结相位，重新挂上不按离屏时长跳相位
+        phase = currentPhase()
+        phaseStartAt = 0L
+        super.onDetachedFromWindow()
+    }
     private val fill = Paint(Paint.ANTI_ALIAS_FLAG)
     private val stroke = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         style = Paint.Style.STROKE
@@ -79,7 +121,7 @@ internal class GlassOrbView(ctx: Context) : View(ctx) {
         val w = width.toFloat()
         val h = height.toFloat()
         if (w <= 0 || h <= 0) return
-        if (!edgeMode) phase = (phase + 0.012f) % 1f
+        if (!edgeMode) phase = currentPhase()
         // 贴边：把整朵云按完整尺寸画、往屏幕外推，只露云边一截
         val cloudW = if (edgeMode) h * 1.55f else w - 3f
         val cloudH = if (edgeMode) h - 4f else h - 3f
@@ -137,8 +179,10 @@ internal class GlassOrbView(ctx: Context) : View(ctx) {
                 max(2f, cloudH * 0.11f), busyPaint)
         }
         // 流光动画只在完整云朵可见时低频刷新；贴边静止，
-        // 不为一截云边每 90ms 重绘渐变抢帧耗电
-        if (isShown && !edgeMode) postInvalidateDelayed(140)
+        // 不为一截云边反复重绘渐变抢帧耗电。相位已按时钟
+        // 推进，200ms 一帧（5fps）速度与旧版一致，慢速
+        // 浮动/流光观感基本不变，重绘次数少约三成
+        if (isShown && !edgeMode) postInvalidateDelayed(200)
     }
 
     /** 桌宠脸：闭眼弯弯 + 粉腮红 + 小嘴 + 星光点缀（预览图同款）。 */
@@ -180,5 +224,10 @@ internal class GlassOrbView(ctx: Context) : View(ctx) {
         }
         sparkle(x + w * 0.86f, y + h * 0.20f, h * 0.13f)
         sparkle(x + w * 0.12f, y + h * 0.30f, h * 0.09f)
+    }
+
+    private companion object {
+        /** 流光一圈时长：与旧版 140ms/帧 × 0.012 步进等速。 */
+        const val PHASE_PERIOD_MS = 11_667L
     }
 }

@@ -245,6 +245,8 @@ object CallBargeIn {
         if (app.checkSelfPermission(Manifest.permission.RECORD_AUDIO) !=
             PackageManager.PERMISSION_GRANTED) {
             logFailure("start_no_record_permission")
+            disabledReason = "没给麦克风权限，语音打断监听没开，" +
+                "生成/朗读时点「打断/暂停」按钮"
             return
         }
         synchronized(audioLock) {
@@ -271,6 +273,7 @@ object CallBargeIn {
             // 先作废代次：旧线程被 interrupt 唤醒后对不上号，
             // 不会误清随后新一轮的 running
             gate.stop()
+            disabledReason = ""
             runCatching { record?.stop() }.onFailure { AppLog.swallowed("CallBargeIn", it) }
             thread?.interrupt()
             thread = null

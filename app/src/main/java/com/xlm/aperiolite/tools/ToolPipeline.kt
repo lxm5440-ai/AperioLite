@@ -2,6 +2,8 @@ package com.xlm.aperiolite.tools
 
 import android.content.Context
 import com.xlm.aperiolite.core.AppExecutors
+import com.xlm.aperiolite.core.AppLog
+import com.xlm.aperiolite.core.DeviceStateSummary
 import com.xlm.aperiolite.core.Stop
 import com.xlm.aperiolite.core.TaskFlow
 import kotlinx.coroutines.CancellationException
@@ -31,12 +33,28 @@ import kotlinx.coroutines.withContext
  */
 object ToolPipeline {
 
+    /**
+     * 记录上次动作供状态摘要注入（短句指代靠它+最近对话）。
+     * 只在真执行拿到结果后记；记录失败绝不影响执行结果。
+     * arg 不整段存，摘要器只提取 open_app 的短应用名。
+     */
+    private fun recordState(tool: Tool, arg: String, ok: Boolean) {
+        runCatching {
+            val safe = tool.safe()
+            DeviceStateSummary.record(safe.nameEn, safe.name,
+                arg, ok)
+        }.onFailure { AppLog.swallowed("ToolPipeline", it) }
+    }
+
     /** 单件执行：原样转发 runToolSafely，token 必须任务开始时领。 */
     fun runSingle(ctx: Context, tool: Tool, arg: String,
-                  token: Long): ToolResult =
-        runSingle(tool, arg, token) { t, a, tk ->
+                  token: Long): ToolResult {
+        val result = runSingle(tool, arg, token) { t, a, tk ->
             runToolSafely(t, ctx, a, tk)
         }
+        recordState(tool, arg, result.ok)
+        return result
+    }
 
     /** 可测转发芯：参数不加工、结果不加工、异常不吞（与旧直连一致）。 */
     internal fun runSingle(
@@ -62,7 +80,12 @@ object ToolPipeline {
                         List<ToolQueueResult>, String) -> Unit
     ): ToolQueueOutcome = runQueue(
         items, token, confirmedFirst, userText, priorResults,
-        isAborted, onProgress, onEach, onNeedConfirm
+        isAborted, onProgress,
+        // 逐件真执行完才回调 onEach（暂停等确认的件不回调），
+        // 借它记录上次动作：未执行的绝不记成功，回调参数与
+        // 时机不变；priorResults 是已记过的旧件，不重复记
+        { t, a, r -> recordState(t, a, r.ok); onEach(t, a, r) },
+        onNeedConfirm
     ) { its, tk, cf, ut, prior, aborted, progress, each, confirm ->
         runToolQueueSequential(ctx, its, tk, cf, ut, prior,
             aborted, progress, each,
@@ -73,8 +96,15 @@ object ToolPipeline {
     /** 强类型单件执行：同一闸门，结果四态。 */
     fun runSingleTyped(ctx: Context, tool: Tool,
                        call: ToolCallRequest,
-                       token: Long): ToolOutcome =
-        runToolSafelyTyped(tool, ctx, call, token)
+                       token: Long): ToolOutcome {
+        val outcome = runToolSafelyTyped(tool, ctx, call, token)
+        // 已停止/被闸门拒绝 = 没真执行，不记成上次动作；
+        // 成功/真失败才记，模型才分得清办没办成
+        if (outcome is ToolOutcome.Success ||
+            outcome is ToolOutcome.Failure)
+            recordState(tool, call.legacyText, outcome.ok)
+        return outcome
+    }
 
     /**
      * 可取消单件执行（技术点 4）：在共享池上跑，

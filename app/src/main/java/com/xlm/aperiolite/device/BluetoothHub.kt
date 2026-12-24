@@ -240,7 +240,7 @@ object BluetoothLogic {
             BtFailReason.DISCONNECTED ->
                 "「$who」连接中途断了。确认它有电、在附近再连一次"
             BtFailReason.UNKNOWN ->
-                "连「$who」没成，原因系统没说清。先说「扫蓝牙」" +
+                "连「$who」没成，系统没给出原因。先说「扫蓝牙」" +
                     "看它在不在，再连一次"
         }
     }

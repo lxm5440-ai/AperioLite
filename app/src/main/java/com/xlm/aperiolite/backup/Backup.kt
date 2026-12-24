@@ -64,7 +64,7 @@ class GithubBackup(
             try {
                 JSONObject(envelope).optLong("createdAt", 0L)
                     .coerceAtLeast(0L)
-            } catch (_: Exception) { 0L }
+            } catch (apErr: Exception) { AppLog.swallowed("Backup", apErr); 0L }
 
         /** 多个仓库都有备份时选最新的一份（时间相同按候选顺序，
          *  中转仓库优先）。以前中转仓库有旧备份就直接恢复旧的，
@@ -205,7 +205,7 @@ class GithubBackup(
                         val isPrivate = try {
                             JSONObject(SharedHttp.limitedTruncate(r, 256 * 1024).ifEmpty { "{}" })
                                 .optBoolean("private", false)
-                        } catch (_: Exception) { false }
+                        } catch (apErr: Exception) { AppLog.swallowed("Backup", apErr); false }
                         // 公开仓库不放备份（哪怕是密文），换 ap2-backup 私有仓
                         return isPrivate
                     }
@@ -239,7 +239,7 @@ class GithubBackup(
                             val isPrivate = try {
                                 JSONObject(SharedHttp.limitedTruncate(again, 256 * 1024).ifEmpty { "{}" })
                                     .optBoolean("private", false)
-                            } catch (_: Exception) { false }
+                            } catch (apErr: Exception) { AppLog.swallowed("Backup", apErr); false }
                             return isPrivate
                         }
                     }
@@ -298,7 +298,7 @@ class GithubBackup(
         // 包本身不对就别上传覆盖旧备份
         val payloadOk = try {
             payloadJson.isNotBlank() && JSONObject(payloadJson).optString("app") == "AP2"
-        } catch (_: Exception) { false }
+        } catch (apErr: Exception) { AppLog.swallowed("Backup", apErr); false }
         if (!payloadOk) return ToolResult(false, "备份数据不对，未备份，旧备份还在")
         return try {
             val error = arrayOfNulls<ToolResult>(1)
@@ -446,7 +446,7 @@ class GithubBackup(
             // 解出来的内容也先验明是 Aperio 备份，再报成功
             val plainOk = try {
                 JSONObject(plain).optString("app") == "AP2"
-            } catch (_: Exception) { false }
+            } catch (apErr: Exception) { AppLog.swallowed("Backup", apErr); false }
             if (!plainOk)
                 return ToolResult(false, "备份包内容不对，未恢复") to null
             ToolResult(
@@ -493,7 +493,7 @@ object BackupPack {
         val payloadOk = try {
             payloadJson.isNotBlank() &&
                 JSONObject(payloadJson).optString("app") == "AP2"
-        } catch (_: Exception) { false }
+        } catch (apErr: Exception) { AppLog.swallowed("Backup", apErr); false }
         if (!payloadOk) return null to "备份数据不对，未备份，旧备份还在"
         val envelope = BackupCrypto.encrypt(payloadJson, pw)
             ?: return null to "加密备份包失败，未备份，旧备份还在"
@@ -527,7 +527,7 @@ object BackupPack {
         }
         val plainOk = try {
             JSONObject(plain).optString("app") == "AP2"
-        } catch (_: Exception) { false }
+        } catch (apErr: Exception) { AppLog.swallowed("Backup", apErr); false }
         if (!plainOk) return null to "备份包内容不对，未恢复"
         // 成功时第二项是提示（不是错误）：旧包明说未做 SHA-256 校验
         return plain to if (shaVerified) "完整性校验通过"
@@ -643,7 +643,7 @@ object BackupCrypto {
                 .put("cipher", Base64.encodeToString(ct, Base64.NO_WRAP))
                 .put("sha256", integrityHex(ITERATIONS, salt, iv, ct))
             envelopeObj.toString()
-        } catch (_: Exception) { null }
+        } catch (apErr: Exception) { AppLog.swallowed("Backup", apErr); null }
     }
 
     /**
@@ -699,7 +699,8 @@ object BackupCrypto {
                 GCMParameterSpec(128, iv)
             )
             Triple(String(cipher.doFinal(ct), Charsets.UTF_8), null, shaVerified)
-        } catch (_: Exception) {
+        } catch (apErr: Exception) {
+            AppLog.swallowed("Backup", apErr)
             // GCM 校验不过：密码不对或密文被改过，对用户都按密码不对提示先检查
             Triple(null, "password", shaVerified)
         }

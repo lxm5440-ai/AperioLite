@@ -86,8 +86,8 @@ object BrowserAutomation {
         if ((action == "click" || action == "fill") &&
             targetText.isBlank() && selector.isBlank())
             return Outcome(false,
-                if (action == "click") "没说清点哪个按钮/链接，未点击"
-                else "没说清填哪个输入框，未填写")
+                if (action == "click") "还差要点哪个按钮/链接，告诉我点哪个就行，未点击"
+                else "还差要填哪个输入框，告诉我填哪个就行，未填写")
         val timeout = when {
             timeoutMs > 0 -> timeoutMs.coerceIn(5_000, 60_000)
             action == "open" -> 35_000L
@@ -291,11 +291,13 @@ object BrowserAutomation {
     private fun dir(ctx: Context): File =
         File(ctx.filesDir, DIR).apply { if (!exists()) mkdirs() }
 
-    /** 临时文件改名顶替，改名覆盖不了退回直写（实现见 AtomicFileStore）。 */
+    /**
+     * 原子移动顶替（实现见 AtomicFileStore）：失败保留旧
+     * 文件原样并报 false，不再退回直写截断旧命令/结果
+     * ——直写写一半崩了，旧的没了、新的也是半截。
+     */
     private fun writeAtomic(file: File, content: String): Boolean =
-        AtomicFileStore.writeText(file, content, AtomicFileStore.Options(
-            replaceMode = AtomicFileStore.ReplaceMode.RENAME_ONLY,
-            fallback = AtomicFileStore.Fallback.DIRECT_WRITE))
+        AtomicFileStore.writeText(file, content)
 
     // ---------- 网址与结果整理 ----------
 

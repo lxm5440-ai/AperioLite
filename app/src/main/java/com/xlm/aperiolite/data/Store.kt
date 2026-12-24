@@ -5,6 +5,7 @@ import com.xlm.aperiolite.core.AppLog
 import com.xlm.aperiolite.core.AppExecutors
 import com.xlm.aperiolite.core.AtomicFileStore
 import android.content.Context
+import android.content.SharedPreferences
 import android.util.Base64
 import org.json.JSONArray
 import org.json.JSONObject
@@ -68,12 +69,44 @@ class Store(ctx: Context) {
         @Volatile private var lastChatJournal: String? = null
         fun invalidateProfileCache() {
             cachedProfiles = null; cachedKeyPair = null
+            // 备份导入/回滚直写存储前先作废排队中的镜像写：
+            // 序号推进后，后台哪怕已在序列化，落盘前对不上号
+            // 就丢弃，旧镜像不许盖到导入/回滚后的数据上
+            synchronized(mirrorLock) {
+                historyMirrorSeq++; pendingHistoryMirror = null
+                workMirrorSeq++; pendingWorkMirror = null
+            }
             synchronized(dataLock) {
                 cachedChatPages = null
                 cachedHistoryRaw = null; cachedHistory = null
                 cachedWorkRaw = null; cachedWorkPages = null
             }
         }
+        // history/work_pages 镜像后台落盘（2026-12-24 性能攒批）：
+        // 以前 saveHistory/saveWorkPages 在调用线程（多为主线程）
+        // 把整份历史（上限 90 万字）序列化成 JSON 再 apply，
+        // 流式回复/切页时反复整串序列化卡界面。现在 cache 同步
+        // 更新（save 后 load/切页/导出立刻读到新值），序列化 +
+        // SP apply 挪到专用串行线程；只保留最新一份待写
+        // （合并排队，流式连存不堆积旧串），序号 + 对话页
+        // 代次双守卫：导入/回滚后排队的旧镜像一律作废。
+        // 对话页文件本就是异步落盘 + 名册日志 commit，镜像
+        // 只是当前页的冗余副本，后台写不新增丢数据类别：
+        // 进程被杀时丢的至多是最后一次保存，与页文件同窗。
+        private val mirrorIo = AppExecutors.newSerial("ap2-mirror-io")
+        private val mirrorLock = Any()
+        // 待写镜像：(序号, 提交时代次, 内容)；只留最新一份
+        private var pendingHistoryMirror:
+            Triple<Long, Long, List<Msg>>? = null
+        private var historyMirrorSeq = 0L
+        private var historyMirrorScheduled = false
+        private var pendingWorkMirror:
+            Triple<Long, Long, List<WorkPage>>? = null
+        private var workMirrorSeq = 0L
+        private var workMirrorScheduled = false
+        // 存储空间检查节流：usableSpace 是系统调用，
+        // 每次保存都查没必要，30 秒查一次够提示
+        @Volatile private var lastSpaceCheckAt = 0L
         // 对话页/历史/工作页解析缓存：以前每次 saveHistory 都把全部对话页
         // JSON 重新解析一遍再整串序列化写回，页越多越卡（且多在主线程）。
         // 对话页 cache 是进程内权威副本，写时同步更新、文件异步落盘，
@@ -95,6 +128,40 @@ class Store(ctx: Context) {
         const val TASK_LOG_MAX_BYTES = 256L * 1024
         val ACCOUNT_TYPES = listOf("github")
         val CLOUD_AUTO_CHOICES = listOf(0, 1, 7, 30)
+
+        // ---- lite 偏好统一代理（2026-12-24）----
+        // 实现在 data/StoreLitePrefs.kt（同包 internal），这里只留
+        // 一行委托，调用方 Store.xxx 写法不变；规矩（apply 只许
+        // 可丢设置、密钥/队列走 Sync 查结果）见 StoreLitePrefs 头注释。
+        // "lite" 文件名只在 liteSp 这一处出现，存盘入口不外扩。
+        private fun liteSp(ctx: Context) = ctx.applicationContext
+            .getSharedPreferences("lite", Context.MODE_PRIVATE)
+        fun liteBool(ctx: Context, key: String, def: Boolean): Boolean =
+            StoreLitePrefs.liteBool(liteSp(ctx), key, def)
+        fun liteString(ctx: Context, key: String, def: String?): String? =
+            StoreLitePrefs.liteString(liteSp(ctx), key, def)
+        fun liteInt(ctx: Context, key: String, def: Int): Int =
+            StoreLitePrefs.liteInt(liteSp(ctx), key, def)
+        fun liteFloat(ctx: Context, key: String, def: Float): Float =
+            StoreLitePrefs.liteFloat(liteSp(ctx), key, def)
+        fun liteLong(ctx: Context, key: String, def: Long): Long =
+            StoreLitePrefs.liteLong(liteSp(ctx), key, def)
+        fun putBoolAsync(ctx: Context, key: String, v: Boolean): Boolean =
+            StoreLitePrefs.putBoolAsync(liteSp(ctx), key, v)
+        fun putStringAsync(ctx: Context, key: String, v: String): Boolean =
+            StoreLitePrefs.putStringAsync(liteSp(ctx), key, v)
+        fun putIntAsync(ctx: Context, key: String, v: Int): Boolean =
+            StoreLitePrefs.putIntAsync(liteSp(ctx), key, v)
+        fun putFloatAsync(ctx: Context, key: String, v: Float): Boolean =
+            StoreLitePrefs.putFloatAsync(liteSp(ctx), key, v)
+        fun removeAsync(ctx: Context, key: String): Boolean =
+            StoreLitePrefs.removeAsync(liteSp(ctx), key)
+        fun editAsync(ctx: Context, block: (SharedPreferences.Editor) -> Unit): Boolean =
+            StoreLitePrefs.editAsync(liteSp(ctx), block)
+        fun putStringSync(ctx: Context, key: String, v: String): Boolean =
+            StoreLitePrefs.putStringSync(liteSp(ctx), key, v)
+        fun editSync(ctx: Context, block: (SharedPreferences.Editor) -> Unit): Boolean =
+            StoreLitePrefs.editSync(liteSp(ctx), block)
     }
     private val appCtx = ctx.applicationContext
     private val sp = ctx.getSharedPreferences("lite", Context.MODE_PRIVATE)
@@ -185,6 +252,17 @@ class Store(ctx: Context) {
 
     private fun long(key: String, def: Long): Long =
         runCatching { sp.getLong(key, def) }.getOrDefault(def)
+
+    /** 可丢设置类异步写（apply+回读内存）；强一致写不要用，
+     *  规矩见 companion 代理入口注释。 */
+    fun putBoolAsync(key: String, v: Boolean): Boolean =
+        putBoolAsync(appCtx, key, v)
+
+    fun putStringAsync(key: String, v: String): Boolean =
+        putStringAsync(appCtx, key, v)
+
+    fun putIntAsync(key: String, v: Int): Boolean =
+        putIntAsync(appCtx, key, v)
 
     /** 界面区块收缩/展开状态：按区块记，重启还在。 */
     fun sectionExpanded(key: String, default: Boolean): Boolean =
@@ -494,10 +572,14 @@ class Store(ctx: Context) {
                     return@synchronized why + "，未绑定"
                 next[role] = id
             }
-            // 绑定是用户明确选择，同步落盘查结果，不假装存上了
+            // 绑定只是设置映射（不含密钥）：apply 异步落盘+
+            // 回读内存核实，进程被杀丢最后一笔只是退回旧
+            // 绑定/自动选，不丢数据，不同步写盘卡界面线程
+            val encoded = ModelRoles.encode(next)
             val ok = runCatching {
                 sp.edit().putString("model_role_bindings",
-                    ModelRoles.encode(next)).commit()
+                    encoded).apply()
+                str("model_role_bindings", "") == encoded
             }.getOrDefault(false)
             if (ok) null else "绑定保存失败，可能没存上，检查存储后重试"
         }
@@ -664,10 +746,16 @@ class Store(ctx: Context) {
             return null
         }
         val bindings = modelRoleBindings()
+        // 绑定清理同 setModelRoleBinding：设置映射 apply
+        // 异步+回读核实；没清掉解析时也会明说退自动选
+        val cleanedBindings = ModelRoles.encode(
+            bindings.filterValues { it != id })
         if (bindings.values.contains(id) &&
-            !sp.edit().putString("model_role_bindings",
-                ModelRoles.encode(bindings.filterValues { it != id }))
-                .commit()) {
+            runCatching {
+                sp.edit().putString("model_role_bindings",
+                    cleanedBindings).apply()
+                str("model_role_bindings", "") != cleanedBindings
+            }.getOrDefault(true)) {
             saveErrorState = "配置已删除，但指向它的功能绑定没清掉；" +
                 "用到时会明说并退回自动选。"
         }
@@ -888,14 +976,14 @@ class Store(ctx: Context) {
      *  系统中文默认声。键名与朗读设置工具共用，
      *  SentenceSpeaker 每句现读，改完下一句生效。 */
     var ttsRate: Float
-        get() = safeFloat("ap1_tts_rate", 1.15f, 0.7f, 1.8f)
-        set(v) { putSafeFloat("ap1_tts_rate", v, 1.15f, 0.7f, 1.8f) }
+        get() = StoreLitePrefs.safeFloat(sp, "ap1_tts_rate", 1.15f, 0.7f, 1.8f)
+        set(v) { StoreLitePrefs.putSafeFloat(sp, "ap1_tts_rate", v, 1.15f, 0.7f, 1.8f) }
     var ttsPitch: Float
-        get() = safeFloat("ap1_tts_pitch", 1f, 0.7f, 1.4f)
-        set(v) { putSafeFloat("ap1_tts_pitch", v, 1f, 0.7f, 1.4f) }
+        get() = StoreLitePrefs.safeFloat(sp, "ap1_tts_pitch", 1f, 0.7f, 1.4f)
+        set(v) { StoreLitePrefs.putSafeFloat(sp, "ap1_tts_pitch", v, 1f, 0.7f, 1.4f) }
     var ttsVolume: Float
-        get() = safeFloat("ap1_tts_volume", 1f, 0.2f, 1f)
-        set(v) { putSafeFloat("ap1_tts_volume", v, 1f, 0.2f, 1f) }
+        get() = StoreLitePrefs.safeFloat(sp, "ap1_tts_volume", 1f, 0.2f, 1f)
+        set(v) { StoreLitePrefs.putSafeFloat(sp, "ap1_tts_volume", v, 1f, 0.2f, 1f) }
     var ttsVoiceName: String
         get() = str("ap1_tts_voice", "")
         set(v) {
@@ -928,8 +1016,9 @@ class Store(ctx: Context) {
         val clean = id.trim()
         if (clean.isNotEmpty() &&
             customVoices().none { it.id == clean }) return false
-        val ok = sp.edit().putString(
-            "custom_voice_current", clean).commit()
+        // 只是选哪把声音（设置类）：apply+回读即可，丢最后一笔
+        // 只是退回上一把；声音本体（含密钥）保存/删除仍 commit
+        val ok = putStringAsync("custom_voice_current", clean)
         if (!ok) saveErrorState = "声音选择保存失败，未生效。检查存储后重试。"
         return ok
     }
@@ -1017,19 +1106,9 @@ class Store(ctx: Context) {
         set(v) { sp.edit().putBoolean("reminder_popup", v).apply() }
 
     /** 主题：sky 浅蓝 / cream 奶油 / mint 薄荷 / pink 粉。 */
-    // 浮点设置防 NaN/无穷：坏值回默认，免得界面缩放直接崩
-    private fun safeFloat(key: String, def: Float, min: Float, max: Float): Float {
-        val v = runCatching { sp.getFloat(key, def) }.getOrDefault(def)
-        return if (v.isNaN() || v.isInfinite()) def else v.coerceIn(min, max)
-    }
-    private fun putSafeFloat(key: String, v: Float, def: Float,
-                             min: Float, max: Float) {
-        sp.edit().putFloat(key,
-            if (v.isNaN() || v.isInfinite()) def else v.coerceIn(min, max)).apply()
-    }
     var chatFontScale: Float
-        get() = safeFloat("chat_font_scale", 1f, 0.8f, 1.6f)
-        set(v) { putSafeFloat("chat_font_scale", v, 1f, 0.8f, 1.6f) }
+        get() = StoreLitePrefs.safeFloat(sp, "chat_font_scale", 1f, 0.8f, 1.6f)
+        set(v) { StoreLitePrefs.putSafeFloat(sp, "chat_font_scale", v, 1f, 0.8f, 1.6f) }
     var theme: String
         get() = str("theme", "sky").ifEmpty { "sky" }
         set(v) { sp.edit().putString("theme", v.trim().take(20)).apply() }
@@ -1042,17 +1121,13 @@ class Store(ctx: Context) {
         set(v) { sp.edit().putString("wallpaper_mode",
             if (v == "separate") "separate" else "unified").apply() }
     var wallpaperBlur: Float
-        get() = safeFloat("wallpaper_blur", 0f, 0f, 24f)
-        set(v) { putSafeFloat("wallpaper_blur", v, 0f, 0f, 24f) }
+        get() = StoreLitePrefs.safeFloat(sp, "wallpaper_blur", 0f, 0f, 24f)
+        set(v) { StoreLitePrefs.putSafeFloat(sp, "wallpaper_blur", v, 0f, 0f, 24f) }
     var wallpaperDim: Float
-        get() = safeFloat("wallpaper_dim", 0.12f, 0f, 0.65f)
-        set(v) { putSafeFloat("wallpaper_dim", v, 0.12f, 0f, 0.65f) }
+        get() = StoreLitePrefs.safeFloat(sp, "wallpaper_dim", 0.12f, 0f, 0.65f)
+        set(v) { StoreLitePrefs.putSafeFloat(sp, "wallpaper_dim", v, 0.12f, 0f, 0.65f) }
     private fun appearanceDir(): File =
         File(appCtx.filesDir, "appearance").apply { mkdirs() }
-    private fun appearanceKey(target: String): String? = when (target) {
-        "all", "chat", "sidebar", "settings", "avatar", "userAvatar" -> "appearance_$target"
-        else -> null
-    }
     fun appearanceFile(target: String): File? {
         val key = appearanceKey(target) ?: return null
         val name = str(key, "").substringAfterLast('/').substringAfterLast('\\')
@@ -1086,28 +1161,6 @@ class Store(ctx: Context) {
         listOf("all", "chat", "sidebar", "settings", "avatar", "userAvatar")
             .forEach { clearAppearanceImage(it) }
     }
-    private fun appearanceBackupJson(): JSONObject {
-        val images = JSONObject()
-        if (true) { // 外观图恒含备份
-            listOf("all", "chat", "sidebar", "settings", "avatar", "userAvatar").forEach { target ->
-                appearanceFile(target)?.let { f ->
-                    if (f.length() in 1..3_000_000) {
-                        runCatching {
-                            images.put(target, Base64.encodeToString(
-                                f.readBytes(), Base64.NO_WRAP))
-                        }.onFailure { AppLog.swallowed("Store", it) }
-                    }
-                }
-            }
-        }
-        return JSONObject()
-            .put("mode", wallpaperMode)
-            .put("blur", wallpaperBlur.toDouble())
-            .put("dim", wallpaperDim.toDouble())
-            .put("includeImages", true)
-            .put("images", images)
-    }
-
     /** 设备空间电脑端地址（局域网 IP:端口），只存本机。 */
     var pcAddress: String
         get() = str("pc_address", "")
@@ -1728,25 +1781,31 @@ class Store(ctx: Context) {
     private fun saveHistoryLocked(list: List<Msg>) {
         try {
             val clean = cleanMsgs(list)
-            // 界面多处重复保存同一份消息：没变就不再整串序列化+同步对话页
+            // 界面多处重复保存同一份消息：没变就不再整串序列化+同步对话页。
+            // 同实例先判（cleanMsgs 快路径原样返回），免整表逐字比对
             synchronized(dataLock) {
-                if (cachedHistory == clean && cachedChatPages != null) return
+                if ((cachedHistory === clean ||
+                        cachedHistory == clean) &&
+                    cachedChatPages != null) return
+                // cache 同步换新：save 后 load/切页立刻读到新值；
+                // 原文串等后台序列化完再回填，期间 cache 为准
+                cachedHistory = clean; cachedHistoryRaw = null
             }
-            val raw = msgsToJson(clean).toString()
-            sp.edit().putString("history", raw).apply()
-            synchronized(dataLock) {
-                cachedHistoryRaw = raw; cachedHistory = clean
-            }
+            enqueueHistoryMirror(clean)
             syncCurrentChatPage(clean)
-            val usable = runCatching { appCtx.filesDir.usableSpace }
-                .getOrDefault(Long.MAX_VALUE)
-            if (usable in 1 until 2_000_000L) {
-                saveErrorState = "存储空间快满了（剩不到 2MB），" +
-                    "新对话可能存不上。先清出空间再继续聊。"
-            } else if (saveErrorState.isNotEmpty() &&
-                usable >= 10_000_000L) {
-                // 空间恢复且这次保存走通，旧失败提示作废
-                saveErrorState = ""
+            val nowMs = System.currentTimeMillis()
+            if (nowMs - lastSpaceCheckAt >= 30_000L) {
+                lastSpaceCheckAt = nowMs
+                val usable = runCatching { appCtx.filesDir.usableSpace }
+                    .getOrDefault(Long.MAX_VALUE)
+                if (usable in 1 until 2_000_000L) {
+                    saveErrorState = "存储空间快满了（剩不到 2MB），" +
+                        "新对话可能存不上。先清出空间再继续聊。"
+                } else if (saveErrorState.isNotEmpty() &&
+                    usable >= 10_000_000L) {
+                    // 空间恢复且这次保存走通，旧失败提示作废
+                    saveErrorState = ""
+                }
             }
         } catch (e: Exception) {
             noteSaveFailure(appCtx.filesDir, 0, e)
@@ -1756,10 +1815,116 @@ class Store(ctx: Context) {
     /** 写 history 镜像并同步缓存，切页后缓存不许还停在上一页。 */
     private fun writeHistoryMirror(msgs: List<Msg>) {
         val clean = cleanMsgs(msgs)
-        val raw = msgsToJson(clean).toString()
-        sp.edit().putString("history", raw).apply()
         synchronized(dataLock) {
-            cachedHistoryRaw = raw; cachedHistory = clean
+            cachedHistory = clean; cachedHistoryRaw = null
+        }
+        enqueueHistoryMirror(clean)
+    }
+
+    /**
+     * history 镜像排队后台落盘：只留最新一份（流式连存时
+     * 旧串直接被新串顶掉，不排队逐份序列化）。提交时记
+     * 对话页代次，导入备份同步写会推进代次，旧镜像作废。
+     * 队列满拒绝不崩：待写内容留着，下次保存再排；
+     * cache 已是新值，进程内读不受影响。
+     */
+    private fun enqueueHistoryMirror(clean: List<Msg>) {
+        val gen = chatIoGeneration.get()
+        val schedule = synchronized(mirrorLock) {
+            pendingHistoryMirror =
+                Triple(++historyMirrorSeq, gen, clean)
+            if (historyMirrorScheduled) false
+            else { historyMirrorScheduled = true; true }
+        }
+        if (!schedule) return
+        runCatching { mirrorIo.execute { drainHistoryMirror() } }
+            .onFailure {
+                synchronized(mirrorLock) {
+                    historyMirrorScheduled = false
+                }
+                AppLog.swallowed("Store", it)
+            }
+    }
+
+    /** 后台串行写 history 镜像；序列化期间来了更新的就跳过旧的。 */
+    private fun drainHistoryMirror() {
+        while (true) {
+            val item = synchronized(mirrorLock) {
+                val p = pendingHistoryMirror
+                pendingHistoryMirror = null
+                if (p == null) historyMirrorScheduled = false
+                p
+            } ?: return
+            if (item.second != chatIoGeneration.get()) continue
+            val raw = runCatching {
+                msgsToJson(item.third).toString()
+            }.getOrElse { e ->
+                noteSaveFailure(appCtx.filesDir, 0, e as? Exception)
+                continue
+            }
+            // 落盘前再对序号+代次：导入/回滚/更新的保存
+            // 已发生就丢弃这份旧串，不盖新数据
+            val wrote = synchronized(mirrorLock) {
+                if (item.first != historyMirrorSeq ||
+                    item.second != chatIoGeneration.get()) false
+                else {
+                    sp.edit().putString("history", raw).apply()
+                    true
+                }
+            }
+            if (wrote) synchronized(dataLock) {
+                // cache 还是这份才回填原文；已换更新的由
+                // 那份的落盘回填，不把原文指回旧串
+                if (cachedHistory === item.third)
+                    cachedHistoryRaw = raw
+            }
+        }
+    }
+
+    /** work_pages 镜像排队后台落盘，规则同 history 镜像。 */
+    private fun enqueueWorkMirror(pages: List<WorkPage>) {
+        val gen = chatIoGeneration.get()
+        val schedule = synchronized(mirrorLock) {
+            pendingWorkMirror = Triple(++workMirrorSeq, gen, pages)
+            if (workMirrorScheduled) false
+            else { workMirrorScheduled = true; true }
+        }
+        if (!schedule) return
+        runCatching { mirrorIo.execute { drainWorkMirror() } }
+            .onFailure {
+                synchronized(mirrorLock) { workMirrorScheduled = false }
+                AppLog.swallowed("Store", it)
+            }
+    }
+
+    private fun drainWorkMirror() {
+        while (true) {
+            val item = synchronized(mirrorLock) {
+                val p = pendingWorkMirror
+                pendingWorkMirror = null
+                if (p == null) workMirrorScheduled = false
+                p
+            } ?: return
+            if (item.second != chatIoGeneration.get()) continue
+            val raw = runCatching {
+                workPagesJson(item.third).toString()
+            }.getOrElse { e ->
+                saveErrorState = "工作页保存失败，可能没存上（" +
+                    e.javaClass.simpleName + "），检查存储后重试。"
+                continue
+            }
+            val wrote = synchronized(mirrorLock) {
+                if (item.first != workMirrorSeq ||
+                    item.second != chatIoGeneration.get()) false
+                else {
+                    sp.edit().putString("work_pages", raw).apply()
+                    true
+                }
+            }
+            if (wrote) synchronized(dataLock) {
+                if (cachedWorkPages === item.third)
+                    cachedWorkRaw = raw
+            }
         }
     }
 
@@ -1784,24 +1949,6 @@ class Store(ctx: Context) {
     private fun chatIndexFile(): File =
         File(chatPagesDir(), "index.json")
 
-
-    /** 读一页文件；坏了改名 .bad 留底待找回，不让坏页拖垮全部。 */
-    private fun readChatPageFile(f: File, expectId: Long): ChatPage? {
-        if (!f.isFile) return null
-        val page = try {
-            if (f.length() > 16_000_000L) null
-            else parseChatPageObj(JSONObject(f.readText(Charsets.UTF_8)))
-                ?.takeIf { expectId == 0L || it.id == expectId }
-        } catch (apErr: Exception) { AppLog.swallowed("Store", apErr); null }
-        if (page == null) {
-            runCatching {
-                val bad = File(f.parentFile, f.name + ".bad")
-                if (bad.exists()) bad.delete()
-                AtomicFileStore.renameNoOverwrite(f, bad)
-            }.onFailure { AppLog.swallowed("Store", it) }
-        }
-        return page
-    }
 
     /**
      * 从 per-page 文件读全部页，返回（页列表，名册里的当前页 id）；
@@ -1993,10 +2140,14 @@ class Store(ctx: Context) {
             val dirtyIds = synchronized(dirtyChatPages) {
                 dirtyChatPages.keys.toSet()
             }
-            // 上次没写成功的 dirty 页哪怕 cache 没变也必须重写
+            // 上次没写成功的 dirty 页哪怕 cache 没变也必须重写。
+            // 未动过的页是 cache 里的同一实例，先判 ===，
+            // 免每次保存把全部页逐条消息整串比对一遍
             val changed = if (prevById == null) kept
                 else kept.filter {
-                    prevById[it.id] != it || it.id in dirtyIds
+                    val prev = prevById[it.id]
+                    it.id in dirtyIds ||
+                        (prev !== it && prev != it)
                 }
             cachedChatPages = kept
             // 名册日志 commit：删页/新页/改名/切页在进程被杀后
@@ -2173,11 +2324,16 @@ class Store(ctx: Context) {
         val curId = currentChatId
         // 当前页消息没变就不重写（只差 updatedAt 不值得落盘）
         val cur = pages.firstOrNull { it.id == curId }
-        if (cur != null && cur.msgs == clean.takeLast(MAX_CHAT_PAGE_MSGS)) return
+        // 未超单页封顶时页里存的就是 clean 本身，重复保存
+        // 靠 === 判没变，不整表逐字比对；超封顶才截尾比对
+        val pageMsgs = if (clean.size <= MAX_CHAT_PAGE_MSGS) clean
+            else clean.takeLast(MAX_CHAT_PAGE_MSGS)
+        if (cur != null && (cur.msgs === pageMsgs ||
+                cur.msgs == pageMsgs)) return
         val now = System.currentTimeMillis()
         val updated = pages.map { pg ->
             if (pg.id != curId) pg else pg.copy(
-                msgs = clean.takeLast(MAX_CHAT_PAGE_MSGS),
+                msgs = pageMsgs,
                 updatedAt = now,
                 title = if (pg.renamed) pg.title else "")
         }
@@ -2240,16 +2396,24 @@ class Store(ctx: Context) {
         }
 
     fun loadHistory(): List<Msg> {
+        // cache 是进程内权威副本：所有写入口（saveHistory/
+        // 切页镜像/备份导入/回滚）都同步更新或失效 cache，
+        // 镜像后台落盘期间 SP 里还是旧串，不能拿旧串比对
+        // 把新 cache 冲掉（以前每次 load 还整串比对原文）。
+        // 只有冷启动 cache 为空才读 SP 解析。
+        cachedHistory?.let { return it }
         val raw = str("history", "[]")
-        synchronized(dataLock) {
-            val hit = cachedHistory
-            if (hit != null && raw == cachedHistoryRaw) return hit
-        }
         val parsed = parseHistory(raw, ::stashBadRaw)
-        synchronized(dataLock) {
-            cachedHistoryRaw = raw; cachedHistory = parsed
+        return synchronized(dataLock) {
+            // 解析期间已有保存写入新 cache 就以新 cache 为准，
+            // 不拿刚读的旧串解析结果盖回去
+            val hit = cachedHistory
+            if (hit != null) hit
+            else {
+                cachedHistoryRaw = raw; cachedHistory = parsed
+                parsed
+            }
         }
-        return parsed
     }
 
 
@@ -2258,31 +2422,14 @@ class Store(ctx: Context) {
         // 恢复中不写工作页，同 saveHistory 门闩
         if (!RestoreGate.canWrite()) return false
         return try {
+            val kept = list.distinctBy { it.id }.take(MAX_WORK_PAGES)
             synchronized(dataLock) {
-                if (cachedWorkPages == list) return true
+                if (cachedWorkPages === list ||
+                    cachedWorkPages == kept) return true
+                // cache 同步换新，序列化+落盘走后台镜像线程
+                cachedWorkPages = kept; cachedWorkRaw = null
             }
-            val a = JSONArray()
-            // 工作页最新在前，封顶取前 20；同 id 只留一份
-            list.distinctBy { it.id }.take(MAX_WORK_PAGES).forEach { p ->
-                a.put(
-                    JSONObject().put("id", p.id)
-                        .put("title", p.title.trim().take(100).ifEmpty { "工作页" })
-                        .put("created", p.createdAtText().take(50))
-                        .put("createdMs", if (p.createdAtMs > 0L)
-                            p.createdAtMs
-                            else parseWorkCreatedAtMs(p.createdAt))
-                        .put(
-                            "context",
-                            msgsToJson(cleanMsgs(p.context).takeLast(MAX_WORK_CONTEXT))
-                        )
-                )
-            }
-            val raw = a.toString()
-            sp.edit().putString("work_pages", raw).apply()
-            synchronized(dataLock) {
-                cachedWorkRaw = raw
-                cachedWorkPages = list.distinctBy { it.id }.take(MAX_WORK_PAGES)
-            }
+            enqueueWorkMirror(kept)
             true
         } catch (e: Exception) {
             saveErrorState = "工作页保存失败，可能没存上（" +
@@ -2292,16 +2439,18 @@ class Store(ctx: Context) {
     }
 
     fun loadWorkPages(): List<WorkPage> {
+        // 同 loadHistory：cache 权威，后台落盘期间不读旧串
+        cachedWorkPages?.let { return it }
         val raw = str("work_pages", "[]")
-        synchronized(dataLock) {
-            val hit = cachedWorkPages
-            if (hit != null && raw == cachedWorkRaw) return hit
-        }
         val parsed = parseWorkPages(raw, ::stashBadRaw)
-        synchronized(dataLock) {
-            cachedWorkRaw = raw; cachedWorkPages = parsed
+        return synchronized(dataLock) {
+            val hit = cachedWorkPages
+            if (hit != null) hit
+            else {
+                cachedWorkRaw = raw; cachedWorkPages = parsed
+                parsed
+            }
         }
-        return parsed
     }
 
 
@@ -2619,19 +2768,6 @@ class Store(ctx: Context) {
     // 密钥一律 Keystore 加密存，不明文、不进日志。
 
 
-    /** 账号标识格式对不对；空标识算没填，不算格式错。界面和恢复共用同一套判断。 */
-    private fun accountIdValid(type: String, id: String): Boolean {
-        if (id.isEmpty()) return true
-        if (id.any { it.isWhitespace() }) return false
-        return when (type) {
-            "github" -> id.matches(cachedRegexData4)
-            else -> false
-        }
-    }
-
-    private fun sameAccountId(type: String, a: String, b: String): Boolean =
-        a.equals(b, ignoreCase = true)
-
     /**
      * 保存账号。返回 false = 没保存（类型/格式不对或密钥加密失败），
      * 且不半写入：绝不出现新账号配旧密钥。密钥传空 = 不改已保存的，
@@ -2800,10 +2936,13 @@ class Store(ctx: Context) {
         .put("currentProfileId", currentRaw().id)
         // 功能模型绑定只带 role=profileId 映射，不带密钥
         .put("modelRoleBindings", str("model_role_bindings", ""))
-        .put("history", str("history", "[]"))
+        // history/workPages 从 cache 序列化：镜像后台落盘
+        // 期间 SP 里还是旧串，读 SP 会导出旧历史与新对话页
+        // 对不上；cache 与对话页同源，快照一致
+        .put("history", msgsToJson(loadHistory()).toString())
         .put("chatPages", chatPagesToJson(chatPages).toString())
         .put("currentChatId", currentChatId)
-        .put("workPages", str("work_pages", "[]"))
+        .put("workPages", workPagesJson(loadWorkPages()).toString())
         // 任务日志导出脱敏版，不把旧日志里的密钥原文带进备份包
         .put("taskLog", JSONArray(loadTaskLog()).toString())
         .put("taskLearning", loadLearning())
@@ -2829,7 +2968,8 @@ class Store(ctx: Context) {
         .put("reminderPopup", reminderPopup)
         .put("cloudAutoDays", cloudAutoDays)
         .put("backupTarget", backupTarget).put("restoreSource", restoreSource)
-        .put("theme", theme).put("appearance", appearanceBackupJson())
+        .put("theme", theme).put("appearance", appearanceBackupJson(
+            wallpaperMode, wallpaperBlur, wallpaperDim) { appearanceFile(it) })
         .put("pcAddress", pcAddress)
         .put("useLocalModel", useLocalModel)
         .put("localModelName", localModelName)
@@ -3406,6 +3546,10 @@ class Store(ctx: Context) {
                         .getOrNull()
                 }
                 rollback = {
+                    // 先作废排队中的镜像写，再回滚 SP：
+                    // 后台旧镜像落盘前对不上号就丢弃，
+                    // 不许盖到回滚后的数据上
+                    invalidateProfileCache()
                     val e = sp.edit().clear()
                     snapSp.forEach { (k, v) ->
                         when (v) {

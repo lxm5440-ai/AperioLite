@@ -181,14 +181,15 @@ class ExhaustiveRouteTest {
 
     // ---- 「继续」承接 ----
 
-    @Test fun continueRepeatsPrevious() {
+    @Test fun continueGoesToModel() {
+        // 去规则化瘦身：继续/再来一次不再规则承接上一条，
+        // 整句放行模型靠状态摘要理解
         val hist = listOf(prevTask)
         for (q in listOf("继续", "继续吧", "接着", "接着来",
                 "再来一次", "请继续"))
-            assertEquals(q, prevTask,
+            assertNull(q,
                 DirectRouter.contextualRepeatText(q, hist))
-        // 历史里混内部标注/空话：跳过取真指令
-        assertEquals(prevTask, DirectRouter.contextualRepeatText(
+        assertNull(DirectRouter.contextualRepeatText(
             "继续", listOf(prevTask, "【直达执行·登记】失败", "")))
         // 否定/疑问/无历史不承接
         assertNull(DirectRouter.contextualRepeatText(
@@ -298,10 +299,12 @@ class ExhaustiveRouteTest {
         for (q in listOf("怎么打开微信", "微信怎么打开",
                 "如何打开微信", "为什么打开微信",
                 "要不要打开微信", "打开微信吗",
-                "能不能打开微信", "打开微信行不行"))
+                "能不能打开微信", "这样行不行"))
             assertTrue(q, DirectRouter.isQuestionForm(q))
         // 请求式/正文内容不算疑问
         for (q in listOf("能不能帮我打开微信",
+                "打开微信行不行", "把手电筒打开行不行",
+                "打开微信可以吗",
                 "生成视频少女怎么回眸", "打开微信"))
             assertFalse(q, DirectRouter.isQuestionForm(q))
         // 直达层：否定/疑问动作不走，只读查询照常
@@ -309,10 +312,11 @@ class ExhaustiveRouteTest {
         assertNull(DirectRouter.route("别打开微信", tools))
         assertNull(DirectRouter.route("怎么打开微信", tools))
         assertNull(DirectRouter.route("要不要打开微信", tools))
-        assertEquals("open_app", DirectRouter.route(
-            "特别说明一下打开微信", tools)?.nameEn)
-        assertEquals("system_status", DirectRouter.route(
-            "怎么查电量", tools)?.nameEn)
+        // 窄白名单：非句首子串/问方式不抢答，放行模型
+        // （isNegated/isQuestionForm 守卫口径不变，见上）
+        assertNull(DirectRouter.route(
+            "特别说明一下打开微信", tools))
+        assertNull(DirectRouter.route("怎么查电量", tools))
         // 模型硬闸门同口径
         for (q in listOf("不要打开微信", "别打开微信",
                 "怎么打开微信", "为什么打开微信",

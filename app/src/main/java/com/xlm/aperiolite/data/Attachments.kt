@@ -1,5 +1,7 @@
 package com.xlm.aperiolite.data
 
+import androidx.compose.runtime.Immutable
+
 // 常量正则只编译一次：原先每次调用都重新编译，费电费时；表达式原文未动。
 private val cachedRegexAttachments1 by lazy { Regex("[\\u0000-\\u001f\\u007f]") }
 private val cachedRegexAttachments2 by lazy { Regex("[a-z0-9!#$&^_.+-]+/[a-z0-9!#$&^_.+-]+") }
@@ -13,8 +15,10 @@ private val cachedRegexAttachments5 by lazy { Regex("分析文件「([^」\\n]{1
  * 不把图片/文件本体塞进历史）。本体仍走原发送链路（内存
  * base64 / 本机提取文字），这里只记名称/类型/大小/来源/
  * 内容引用，随消息存盘、备份，重启后气泡还能显示带了什么。
- * 纯逻辑无 Android 依赖，单测直跑。
+ * 纯逻辑无 Android 依赖，单测直跑（@Immutable 只是
+ * Compose 稳定性标记注解，不带运行时逻辑）。
  */
+@Immutable
 data class MsgAttachment(
     val id: String = "",
     val name: String,

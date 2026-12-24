@@ -461,6 +461,7 @@ class CircleTranslateService : Service() {
             WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
             WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN,
             PixelFormat.TRANSLUCENT)
+            .also { DisplayRefresh.applyTo(it, this) }
         val added = ServiceGuard.safeAddView(
             "CircleTranslate", wm, frame, params)
         if (!added) {

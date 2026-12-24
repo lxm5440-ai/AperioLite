@@ -198,6 +198,21 @@ object FollowUpReply {
             prev.atMs - nowMs > FUTURE_SKEW_MS
     }
 
+    /** 上一件真没办成的证据：卡点/缺权限/回复带失败
+     *  字样。上一件已成功时「不行/说好的/他没成功」
+     *  这类短句是闲聊/纠正，不许绑回上一件重演指令
+     *  （打开微信成功后说「不行」又打开一遍）。 */
+    fun hasFailureEvidence(prev: PrevTask?): Boolean {
+        if (prev == null) return false
+        if (!prev.stuckReason.isNullOrBlank() ||
+            !prev.missingPermission.isNullOrBlank())
+            return true
+        return FAILURE_WORDS.any { it in prev.prevReply } ||
+            listOf("没办", "未办", "还没", "办不了",
+                "做不了", "没法", "无法").any {
+                it in prev.prevReply }
+    }
+
     fun plan(followUpText: String, prev: PrevTask?,
              nowMs: Long = System.currentTimeMillis(),
              modelFirst: Boolean = true): Plan {
@@ -213,6 +228,10 @@ object FollowUpReply {
         // 同样不绑（atMs=0 是调用方没传，兼容按刚发生）
         if (isStale(prev, nowMs)) return Plan.TreatAsNew
         if (!RoutePriority.looksLikeFollowUp(followUpText))
+            return Plan.TreatAsNew
+        // 没失败证据不绑：上一件已成功/只是普通问答，
+        // 短句交模型结合上下文，不直达重试上一件
+        if (!hasFailureEvidence(prev))
             return Plan.TreatAsNew
         val stuck = prev.stuckReason?.trim().orEmpty()
         val perm = prev.missingPermission?.trim().orEmpty()

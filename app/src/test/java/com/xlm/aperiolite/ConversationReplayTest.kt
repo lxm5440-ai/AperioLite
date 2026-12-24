@@ -19,13 +19,14 @@ import com.xlm.aperiolite.tools.contextualDeleteText
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotEquals
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
 /**
  * 对话回放集成测试（2026-12-23 技术点 6）：真机翻车都不是
  * 单句错，是多轮状态串错——填入失败后「？？」被当新指令、
- * 追问复读、问完能力下一句被清单吞、手电筒后「关掉」反问、
+ * 追问复读、问完能力下一句被清单吞、手电筒后「关掉」省略、
  * 清单后「现在删」删错范围/重复删。单句用例已有
  * ApRouteRegressionTest/EntryFollowUpTest，这里固化的是
  * 整段对话逐轮回放：每轮用真实历史派生上一件
@@ -209,8 +210,9 @@ class ConversationReplayTest {
                     .prompt)
     }
 
-    /** 手电筒翻车回放：打开不找应用、「关掉」承接对象
-     *  直接关、之后新指令不被旧上下文粘住。 */
+    /** 手电筒翻车回放：打开不找应用、「关掉」省略句
+     *  去规则化后放行模型靠摘要理解、之后新指令不被
+     *  旧上下文粘住。 */
     @Test fun flashlightThenBareToggle() {
         replay(
             listOf(
@@ -221,7 +223,7 @@ class ConversationReplayTest {
                 Turn("打开微信")),
             listOf(
                 Expect(RouteKind.DIRECT_TOOL, "flashlight"),
-                Expect(RouteKind.DIRECT_TOOL, "flashlight"),
+                Expect(RouteKind.LET_MODEL_DECIDE),
                 Expect(RouteKind.DIRECT_TOOL, "open_app")))
     }
 
@@ -354,10 +356,9 @@ class ConversationReplayTest {
             second.stepVariant(-1).text)
         assertEquals("第二版回复。",
             second.switchVariant(0).stepVariant(1).text)
-        // 「再来一次」承接上一条用户指令，不反问句式
-        assertEquals("去除多余的部分，还有贴纸",
-            DirectRouter.contextualRepeatText("再来一次",
-                listOf("去除多余的部分，还有贴纸")))
+        // 「再来一次」去规则化后放行模型靠摘要承接
+        assertNull(DirectRouter.contextualRepeatText("再来一次",
+            listOf("去除多余的部分，还有贴纸")))
         // 同一句失败文案再回一遍 = 复读，必须换说法
         val fail = "没填进去，登记工具没办成。"
         val repeated = FollowUpReply.avoidVerbatimRepeat(

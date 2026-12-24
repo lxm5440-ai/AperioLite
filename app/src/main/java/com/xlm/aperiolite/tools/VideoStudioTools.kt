@@ -25,6 +25,7 @@ import com.xlm.aperiolite.core.ToolProgress
 import com.xlm.aperiolite.data.Store
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.Request
+import okhttp3.RequestBody.Companion.asRequestBody
 import okhttp3.RequestBody.Companion.toRequestBody
 import org.json.JSONArray
 import org.json.JSONObject
@@ -143,6 +144,90 @@ object VideoStudioLogic {
         var s = text.trim()
         for (c in cmds) s = s.removePrefix(c)
         return s.trim().trim('：', ':', ' ')
+    }
+
+    // ---- 流式/限长（修复批2）：大文件不整份进内存 ----
+
+    /** sync.so 接口 JSON 上限：正常几 KB，256KB 绰绰有余。 */
+    const val MAX_API_BYTES = 256L * 1024
+
+    /**
+     * 成品下载/分段拷贝/上传文件上限 512MB：口型对齐免费档
+     * ≤15 秒、生成分段都是短视频，超了多半是地址错/文件选错，
+     * 明说拒绝，不把存储和流量吃光。本地拼接/配音的自有
+     * 文件不套这个上限（流式拷贝本就不进内存）。
+     */
+    const val MAX_TRANSFER_BYTES = 512L * 1024 * 1024
+
+    /** TTS wav 上限 200MB（PCM16 约 2.5 小时台词），防超长文本拖死编码。 */
+    const val MAX_WAV_BYTES = 200L * 1024 * 1024
+
+    /**
+     * 限长流式拷贝：返回实际拷贝字节数；超过 [maxBytes]
+     * 返回 -1 且超限那块不写入（调用方删残缺文件并明说）。
+     */
+    fun copyLimited(input: java.io.InputStream,
+                    output: java.io.OutputStream,
+                    maxBytes: Long): Long {
+        val buf = ByteArray(64 * 1024)
+        var total = 0L
+        while (true) {
+            val n = input.read(buf)
+            if (n < 0) break
+            total += n
+            if (total > maxBytes) return -1L
+            output.write(buf, 0, n)
+        }
+        return total
+    }
+
+    /** WAV 头解析结果：data 段位置/长度（已按文件实际大小收口）。 */
+    data class WavInfo(val channels: Int, val sampleRate: Int,
+                       val bits: Int, val dataOff: Long,
+                       val dataLen: Long)
+
+    /**
+     * 只读 WAV 头（随机访问跳 chunk，不整文件读进内存）：
+     * 解析 RIFF chunk 找 fmt/data，不假设固定 44 字节头。
+     * 文件太小/没有 data 段返回 null；fmt 缺失时用与旧实现
+     * 一致的默认值（单声道/22050/16bit），由调用方再校验。
+     */
+    fun parseWavHeader(file: File): WavInfo? {
+        if (!file.isFile || file.length() < 44) return null
+        java.io.RandomAccessFile(file, "r").use { raf ->
+            val fileLen = raf.length()
+            fun le16At(off: Long): Int {
+                raf.seek(off)
+                val b0 = raf.read(); val b1 = raf.read()
+                if (b0 < 0 || b1 < 0) return 0
+                return b0 or (b1 shl 8)
+            }
+            fun le32At(off: Long): Long =
+                le16At(off).toLong() or (le16At(off + 2).toLong() shl 16)
+            var channels = 1; var sampleRate = 22050; var bits = 16
+            var dataOff = -1L; var dataLen = 0L
+            var pos = 12L
+            val idBuf = ByteArray(4)
+            while (pos + 8 <= fileLen) {
+                raf.seek(pos)
+                if (raf.read(idBuf) < 4) break
+                val id = String(idBuf, Charsets.US_ASCII)
+                val size = le32At(pos + 4)
+                when (id) {
+                    "fmt " -> {
+                        channels = le16At(pos + 10)
+                        sampleRate = le32At(pos + 12).toInt()
+                        bits = le16At(pos + 22)
+                    }
+                    "data" -> { dataOff = pos + 8; dataLen = size }
+                }
+                if (size < 0) break
+                pos += 8 + size + (size % 2)
+            }
+            if (dataOff < 0) return null
+            dataLen = minOf(dataLen, fileLen - dataOff)
+            return WavInfo(channels, sampleRate, bits, dataOff, dataLen)
+        }
     }
 }
 
@@ -464,30 +549,19 @@ internal object VideoDub {
 
     /** wav(PCM16) → AAC m4a。解析 RIFF 头，不假设固定 44 字节。 */
     fun wavToAac(wav: File, outM4a: File): Boolean {
-        val bytes = wav.readBytes()
-        if (bytes.size < 44) return false
-        fun le16(o: Int) = (bytes[o].toInt() and 0xFF) or
-            ((bytes[o + 1].toInt() and 0xFF) shl 8)
-        fun le32(o: Int) = le16(o) or (le16(o + 2) shl 16)
-        var channels = 1; var sampleRate = 22050; var bits = 16
-        var dataOff = -1; var dataLen = 0
-        var pos = 12
-        while (pos + 8 <= bytes.size) {
-            val id = String(bytes, pos, 4, Charsets.US_ASCII)
-            val size = le32(pos + 4)
-            when (id) {
-                "fmt " -> {
-                    channels = le16(pos + 10)
-                    sampleRate = le32(pos + 12)
-                    bits = le16(pos + 22)
-                }
-                "data" -> { dataOff = pos + 8; dataLen = size }
-            }
-            if (size < 0) break
-            pos += 8 + size + (size % 2)
-        }
-        if (dataOff < 0 || bits != 16 || channels !in 1..2) return false
-        dataLen = minOf(dataLen, bytes.size - dataOff)
+        // 流式（修复批2）：以前把 wav 整份读进内存，
+        // 长台词的 PCM wav 能有几百 MB。现在只随机读头、
+        // 编码时按块从文件喂，内存只占一块缓冲；超上限
+        // 直接失败明说（调用方报配音合成失败），不拖死。
+        if (wav.length() > VideoStudioLogic.MAX_WAV_BYTES)
+            return false
+        val header = VideoStudioLogic.parseWavHeader(wav)
+            ?: return false
+        val channels = header.channels
+        val sampleRate = header.sampleRate
+        if (header.bits != 16 || channels !in 1..2 ||
+            sampleRate !in 8_000..192_000) return false
+        val dataLen = header.dataLen
         val format = MediaFormat.createAudioFormat(
             MediaFormat.MIMETYPE_AUDIO_AAC, sampleRate, channels).apply {
             setInteger(MediaFormat.KEY_AAC_PROFILE,
@@ -505,9 +579,19 @@ internal object VideoDub {
             codec.start()
             var track = -1; var started = false
             val info = MediaCodec.BufferInfo()
-            var fed = 0
+            var fed = 0L
             var inputDone = false; var outputDone = false
             val bytesPerFrame = 2 * channels
+            val pcm = wav.inputStream().buffered()
+            // 跳到 data 段（skip 可能少跳，循环补齐）
+            var toSkip = header.dataOff
+            while (toSkip > 0) {
+                val skipped = pcm.skip(toSkip)
+                if (skipped <= 0) break
+                toSkip -= skipped
+            }
+            val chunkBuf = ByteArray(64 * 1024)
+            try {
             while (!outputDone) {
                 if (Stop.shouldAbort()) return false
                 if (!inputDone) {
@@ -515,18 +599,26 @@ internal object VideoDub {
                     if (idx >= 0) {
                         val buf = codec.getInputBuffer(idx)!!
                         buf.clear()
-                        val chunk = minOf(buf.capacity(),
-                            dataLen - fed)
+                        val want = minOf(buf.capacity().toLong(),
+                            chunkBuf.size.toLong(),
+                            dataLen - fed).toInt()
+                        var chunk = 0
+                        while (chunk < want) {
+                            val n = pcm.read(chunkBuf, chunk,
+                                want - chunk)
+                            if (n < 0) break
+                            chunk += n
+                        }
                         if (chunk <= 0) {
                             codec.queueInputBuffer(idx, 0, 0,
-                                fed.toLong() * 1_000_000 /
+                                fed * 1_000_000 /
                                     (sampleRate * bytesPerFrame),
                                 MediaCodec.BUFFER_FLAG_END_OF_STREAM)
                             inputDone = true
                         } else {
-                            buf.put(bytes, dataOff + fed, chunk)
+                            buf.put(chunkBuf, 0, chunk)
                             codec.queueInputBuffer(idx, 0, chunk,
-                                fed.toLong() * 1_000_000 /
+                                fed * 1_000_000 /
                                     (sampleRate * bytesPerFrame), 0)
                             fed += chunk
                         }
@@ -556,6 +648,10 @@ internal object VideoDub {
             }
             if (started) muxer.stop()
             return started && outM4a.length() > 0
+            } finally {
+                runCatching { pcm.close() }
+                    .onFailure { AppLog.swallowed("VideoStudioTools", it) }
+            }
         } catch (apErr: Exception) { AppLog.swallowed("VideoStudioTools", apErr);
             return false
         } finally {
@@ -645,8 +741,16 @@ private class VideoMakeTool : StudioTool(
                 val raw = File(dir, "seg$i-raw.mp4")
                 val copied = ctx.contentResolver
                     .openInputStream(Uri.parse(uri))?.use { input ->
-                        raw.outputStream().use { input.copyTo(it) }
+                        raw.outputStream().use { out ->
+                            VideoStudioLogic.copyLimited(input, out,
+                                VideoStudioLogic.MAX_TRANSFER_BYTES)
+                        }
                     } ?: 0L
+                if (copied < 0) {
+                    raw.delete()
+                    return ToolResult(false,
+                        "第 ${i + 1} 段文件超过512MB，太大了未成片")
+                }
                 if (copied <= 0) return ToolResult(false,
                     "第 ${i + 1} 段文件读不出来，未成片")
                 var clip = raw
@@ -871,9 +975,28 @@ private class VideoLipSyncTool : StudioTool(
                 .newCall(req).execute().use { resp ->
                     if (!resp.isSuccessful) return ToolResult(false,
                         "成品下载失败 HTTP ${resp.code}")
-                    val bytes = resp.body?.bytes()
+                    val body = resp.body
                         ?: return ToolResult(false, "成品为空")
-                    out.writeBytes(bytes)
+                    if (body.contentLength() >
+                        VideoStudioLogic.MAX_TRANSFER_BYTES)
+                        return ToolResult(false,
+                            "成品超过512MB，太大了未保存")
+                    val copied = body.byteStream().use { input ->
+                        out.outputStream().use { output ->
+                            VideoStudioLogic.copyLimited(input,
+                                output,
+                                VideoStudioLogic.MAX_TRANSFER_BYTES)
+                        }
+                    }
+                    if (copied < 0) {
+                        out.delete()
+                        return ToolResult(false,
+                            "成品超过512MB，太大了未保存")
+                    }
+                    if (copied <= 0) {
+                        out.delete()
+                        return ToolResult(false, "成品为空")
+                    }
                 }
             val saved = VideoStudioTools.saveToGallery(ctx, out)
                 ?: return ToolResult(false, "对齐好了但没存上相册")
@@ -894,15 +1017,22 @@ private class VideoLipSyncTool : StudioTool(
                 .toRequestBody("application/json".toMediaType()))
         val resp = SharedHttp.client(SharedHttp.Timeouts.MEDIA)
             .newCall(builder.build()).execute()
-        val text = resp.use { it.body?.string().orEmpty() }
-        if (!resp.isSuccessful) throw IllegalStateException(
-            "sync.so HTTP ${resp.code}：" + text.take(160))
+        val (code, text) = resp.use {
+            it.code to SharedHttp.limited(it,
+                VideoStudioLogic.MAX_API_BYTES)
+        }
+        if (text == null) throw IllegalStateException(
+            "sync.so 返回超过256KB，已丢弃未处理")
+        if (code !in 200..299) throw IllegalStateException(
+            "sync.so HTTP $code：" + text.take(160))
         return JSONObject(text.ifEmpty { "{}" })
     }
 
     /** 预签名上传 → 注册资产，返回 assetId（OpenAPI 2026-12 核对）。 */
     private fun uploadAsset(key: String, file: File,
         contentType: String): String {
+        require(file.length() in 1..VideoStudioLogic
+            .MAX_TRANSFER_BYTES) { "文件为空或超过512MB，未上传" }
         val up = api(key, "POST", "/v2/assets/upload", JSONObject()
             .put("fileName", file.name)
             .put("contentType", contentType)
@@ -911,9 +1041,10 @@ private class VideoLipSyncTool : StudioTool(
         val url = up.optString("url")
         require(uploadUrl.isNotEmpty() && url.isNotEmpty()) {
             "拿不到上传地址" }
+        // 流式上传：asRequestBody 按块读文件，不整份进内存
         val put = Request.Builder().url(uploadUrl)
-            .put(file.readBytes()
-                .toRequestBody(contentType.toMediaType())).build()
+            .put(file.asRequestBody(contentType.toMediaType()))
+            .build()
         SharedHttp.client(SharedHttp.Timeouts.MEDIA_DOWNLOAD)
             .newCall(put).execute().use { resp ->
                 require(resp.isSuccessful) {

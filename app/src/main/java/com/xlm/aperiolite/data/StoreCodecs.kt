@@ -1,12 +1,17 @@
 package com.xlm.aperiolite.data
 
+import android.util.Base64
 import com.xlm.aperiolite.core.AppLog
+import com.xlm.aperiolite.core.AtomicFileStore
+import java.io.File
 import org.json.JSONArray
 import org.json.JSONObject
 
 // 从 Store.kt 拆出（AP 技术点2 本地攒批）：不碰 SharedPreferences/
 // 锁/缓存的纯编解码——模型名推断、对话页/历史/工作页 JSON 解析、
-// 任务日志行、备份字符串封顶。坏数据留底仍走 Store.stashBadRaw，
+// 任务日志行、备份字符串封顶；2026-12-24 门禁收尾再并入工作页
+// 序列化/读对话页文件/账号标识校验/外观键与外观备份（无状态纯逻辑，
+// 外观备份的模式/模糊/压暗与取文件以参数传入）。坏数据留底仍走 Store.stashBadRaw，
 // 以 onBadRaw 回调传入，行为不变；解析失败另记 AppLog.swallowed
 // 留痕（以前只留底不记日志）。同包 internal，调用处不改名。
 
@@ -130,3 +135,84 @@ internal fun capJsonStrings(o: JSONObject, maxChars: Int): JSONObject {
     }
     return out
 }
+
+internal fun appearanceKey(target: String): String? = when (target) {
+    "all", "chat", "sidebar", "settings", "avatar", "userAvatar" -> "appearance_$target"
+    else -> null
+}
+
+internal fun appearanceBackupJson(mode: String, blur: Float, dim: Float,
+    fileFor: (String) -> File?): JSONObject {
+    val images = JSONObject()
+    if (true) { // 外观图恒含备份
+        listOf("all", "chat", "sidebar", "settings", "avatar", "userAvatar").forEach { target ->
+            fileFor(target)?.let { f ->
+                if (f.length() in 1..3_000_000) {
+                    runCatching {
+                        images.put(target, Base64.encodeToString(
+                            f.readBytes(), Base64.NO_WRAP))
+                    }.onFailure { AppLog.swallowed("Store", it) }
+                }
+            }
+        }
+    }
+    return JSONObject()
+        .put("mode", mode)
+        .put("blur", blur.toDouble())
+        .put("dim", dim.toDouble())
+        .put("includeImages", true)
+        .put("images", images)
+}
+
+/** 工作页序列化（后台落盘/备份导出共用一份口径）。 */
+internal fun workPagesJson(list: List<WorkPage>): JSONArray {
+    val a = JSONArray()
+    // 工作页最新在前，封顶取前 20；同 id 只留一份
+    list.distinctBy { it.id }.take(MAX_WORK_PAGES).forEach { p ->
+        a.put(
+            JSONObject().put("id", p.id)
+                .put("title", p.title.trim().take(100).ifEmpty { "工作页" })
+                .put("created", p.createdAtText().take(50))
+                .put("createdMs", if (p.createdAtMs > 0L)
+                    p.createdAtMs
+                    else parseWorkCreatedAtMs(p.createdAt))
+                .put(
+                    "context",
+                    msgsToJson(cleanMsgs(p.context)
+                        .takeLast(MAX_WORK_CONTEXT))
+                )
+        )
+    }
+    return a
+}
+
+/** 读一页文件；坏了改名 .bad 留底待找回，不让坏页拖垮全部。 */
+internal fun readChatPageFile(f: File, expectId: Long): ChatPage? {
+    if (!f.isFile) return null
+    val page = try {
+        if (f.length() > 16_000_000L) null
+        else parseChatPageObj(JSONObject(f.readText(Charsets.UTF_8)))
+            ?.takeIf { expectId == 0L || it.id == expectId }
+    } catch (apErr: Exception) { AppLog.swallowed("Store", apErr); null }
+    if (page == null) {
+        runCatching {
+            val bad = File(f.parentFile, f.name + ".bad")
+            if (bad.exists()) bad.delete()
+            AtomicFileStore.renameNoOverwrite(f, bad)
+        }.onFailure { AppLog.swallowed("Store", it) }
+    }
+    return page
+}
+
+/** 账号标识格式对不对；空标识算没填，不算格式错。界面和恢复共用同一套判断。 */
+internal fun accountIdValid(type: String, id: String): Boolean {
+    if (id.isEmpty()) return true
+    if (id.any { it.isWhitespace() }) return false
+    return when (type) {
+        "github" -> id.matches(cachedRegexData4)
+        else -> false
+    }
+}
+
+internal fun sameAccountId(type: String, a: String, b: String): Boolean =
+    a.equals(b, ignoreCase = true)

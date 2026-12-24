@@ -216,7 +216,7 @@ class ApAccessibilityService : AccessibilityService() {
         val cands = candidateWindows()
         if (cands.isEmpty()) return "无障碍读不到当前窗口，未点击"
         val q = target.trim()
-        if (q.isEmpty()) return "没说清点什么，未点击"
+        if (q.isEmpty()) return "还差要点什么，告诉我点哪个就行，未点击"
         val dm = resources.displayMetrics
         val screen = Rect(0, 0, dm.widthPixels, dm.heightPixels)
         // (是否全等, 可点祖先或 null, 点击位置)

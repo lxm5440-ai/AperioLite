@@ -437,7 +437,7 @@ object Qualifiers {
             val hit = matchKeyword(list, cmd.keyword)
             when {
                 cmd.keyword.isBlank() -> Applied(list,
-                    "还没说清删哪条限定词，没删。要我列出来看吗？",
+                    "还差要删哪条限定词，没删。告诉我删哪条就行，要我列出来看吗？",
                     false)
                 hit.isEmpty() -> Applied(list,
                     "没找到带「" + cmd.keyword.take(40) +
@@ -460,7 +460,7 @@ object Qualifiers {
             val verb = if (cmd.enabled) "打开" else "关掉"
             when {
                 cmd.keyword.isBlank() -> Applied(list,
-                    "没说清" + verb + "哪条限定词，未改动", false)
+                    "还差要" + verb + "哪条限定词，告诉我哪条就行，未改动", false)
                 hit.isEmpty() -> Applied(list,
                     "没找到带「" + cmd.keyword.take(40) +
                         "」的限定词，未改动", false)

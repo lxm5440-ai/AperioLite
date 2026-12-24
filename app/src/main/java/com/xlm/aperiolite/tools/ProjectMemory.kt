@@ -96,7 +96,7 @@ object ProjectMemory {
                now: Date = Date()): AppendResult {
         val entryRaw = rawEntry.trim()
         if (entryRaw.isEmpty())
-            return AppendResult(false, "没说清要记什么，未写入")
+            return AppendResult(false, "还差要记什么，告诉我记什么就行，未写入")
         if (entryRaw.length > MAX_ENTRY_CHARS)
             return AppendResult(false,
                 "这一条共 " + entryRaw.length + " 字，超过单条上限 " +

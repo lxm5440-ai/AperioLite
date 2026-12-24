@@ -141,9 +141,9 @@ internal fun DeviceCard(
 ) {
     Column(
         Modifier.fillMaxWidth()
-            .shadow(6.dp, RoundedCornerShape(26.dp))
+            .shadow(2.dp, RoundedCornerShape(26.dp)) // 滚动卡阴影减弱，少一层GPU模糊
             .clip(RoundedCornerShape(26.dp))
-            .background(Brush.linearGradient(tint))
+            .background(remember(tint) { Brush.linearGradient(tint) })
             .border(1.5.dp, Color.White.copy(alpha = 0.95f),
                 RoundedCornerShape(26.dp))
             .padding(horizontal = 18.dp, vertical = 16.dp),
@@ -226,9 +226,9 @@ internal fun SectionCard(
             "section_expanded_" + title, defaultExpanded)) }
     Column(
         Modifier.fillMaxWidth()
-            .shadow(3.dp, RoundedCornerShape(20.dp))
+            .shadow(1.dp, RoundedCornerShape(20.dp))
             .clip(RoundedCornerShape(20.dp))
-            .background(Brush.linearGradient(colors))
+            .background(remember(colors) { Brush.linearGradient(colors) })
             .border(1.dp, Color(0xFFD6EBFF), RoundedCornerShape(20.dp))
             .padding(horizontal = 14.dp, vertical = 8.dp),
         verticalArrangement = Arrangement.spacedBy(6.dp)

@@ -73,10 +73,11 @@ class AppOperateWakeShare20261223Test {
         }
         assertEquals("在「抖音」里上滑", tool.describe("上滑抖音"))
         val tools = listOf(OpenAppTool(), AppOperateTool())
+        // 去规则化瘦身：上滑抖音类带语境操作不再直达抢答，
+        // 放行模型决定调 app_operate（parse/match 本身不变）
         for (text in listOf("上滑抖音", "刷抖音",
                 "抖音刷下一个", "下滑抖音"))
-            assertEquals(text, "app_operate",
-                DirectRouter.route(text, tools)?.nameEn)
+            assertNull(text, DirectRouter.route(text, tools))
     }
 
     @Test fun dailyTalkDoesNotTriggerOperate() {

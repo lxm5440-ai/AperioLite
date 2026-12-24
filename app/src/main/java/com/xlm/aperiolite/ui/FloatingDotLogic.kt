@@ -48,20 +48,101 @@ object WakeFollowUpLogic {
         "不用啦", "不用了谢谢", "谢谢不用了", "好了没事了",
         "好啦没事了", "好了", "好啦", "就这样", "先这样吧",
         "结束啦", "停下", "停了吧", "别听了", "不用听了",
-        "退下吧", "拜拜", "再见")
-    fun isStopWord(text: String): Boolean {
-        var clean = text.replace(
-            cachedRegexFloatingDot1, "")
+        "退下吧", "拜拜", "再见", "挂断", "挂断吧", "挂了吧",
+        "结束通话")
+    // 说完类结束信号（2026-12-24 补口子）：连续对话里
+    // 整句只说「说完了/讲完了/就这些/没了」是说完收尾，
+    // 以前不在结束词表里，被当新指令发给模型找工具。
+    // 只认整句全等（见 matchesWhole）：「说完了吗」是
+    // 提问、「他说完了你再…」「说完了就打开微信」带
+    // 内容，都不吞；「完了」单说可能是出事了，不收。
+    private val DONE_WORDS = setOf(
+        "说完了", "说完啦", "说完了啦", "我说完了", "我说完啦",
+        "讲完了", "讲完啦", "讲完了啦", "我讲完了",
+        "就这些", "就这些吧", "就这些啦", "没了", "没啦")
+    // 窄口径会话结束：打字发进底部窗/通话里说的结束信号
+    // 只认没事类+说完类+挂断类。「好了/算了/就这样」
+    // 打字或通话里多半是应答/取消确认，不许顺手关窗挂断；
+    // 语音连续对话仍走 isStopWord 的宽口径。
+    private val SESSION_END_WORDS = DONE_WORDS + setOf(
+        "没事了", "没事", "没事啦", "没事了啦", "没事儿",
+        "没事的", "挂断", "挂断吧", "挂了吧", "结束通话")
+    private fun cleanWord(text: String): String {
+        var clean = text.replace(cachedRegexFloatingDot1, "")
         // 连唤醒词一起说（「小欧小欧没事了」）也算结束
         clean = clean.replace(cachedRegexFloatingDot5, "")
-        if (clean in STOP_WORDS) return true
+        return clean
+    }
+    private fun matchesWhole(text: String,
+                             words: Set<String>): Boolean {
+        val clean = cleanWord(text)
+        if (clean in words) return true
         // 尾巴带谢谢/啦/吧的组合（「没事了谢谢啦」）剥掉再判，
         // 只剥尾巴不剥中间，正常长句不会被误判成结束
         val trimmed = clean.removeSuffix("谢谢啦")
             .removeSuffix("谢谢").removeSuffix("啦")
             .removeSuffix("吧")
-        return trimmed in STOP_WORDS
+        return trimmed in words
     }
+    fun isStopWord(text: String): Boolean =
+        matchesWhole(text, STOP_WORDS) ||
+            matchesWhole(text, DONE_WORDS)
+    /** 整句是说完信号（说完了/讲完了/就这些/没了）。 */
+    fun isDoneSpeaking(text: String): Boolean =
+        matchesWhole(text, DONE_WORDS)
+    /** 窄口径：打字/通话里明确结束会话才算（见上）。 */
+    fun isSessionEndWord(text: String): Boolean =
+        matchesWhole(text, SESSION_END_WORDS)
+    /** 续听提示黑条文案（主界面顶部 notice）：会话已结束
+     *  还挂着这类文案就是迟到回调复活的残留，TTL 兜底清掉；
+     *  其他提示（报错/已停止等）不许顺手清。 */
+    fun isFollowUpNotice(text: String): Boolean =
+        "接着说" in text || "在的，请说" in text ||
+            "先到这。再喊" in text || "还在听，接着说" in text
+}
+
+/**
+ * 胶囊/底部窗销毁 TTL 判定（纯逻辑，可单测）：明确说
+ * 结束词（没事啦/说完了）后限时内必收窗，不无限挂着
+ * 占屏；旧路只靠 25 秒闲置收窗，闲置计时到点时若在
+ * 打字/忙就直接返回且不再排下一次，窗就永远挂着。
+ * 代次对不上=已进新一轮唤醒/新指令，旧 TTL 不许把
+ * 新会话的窗收掉；用户已在输入框打了草稿也不 yank，
+ * 交闲置收窗（带复检）兜底，仍有界。
+ */
+object WakeCapsuleTtlLogic {
+    /** 说完结束词后多久销毁胶囊：留一截看「好，先到这」。 */
+    const val DESTROY_AFTER_END_MS = 1_800L
+    /** 闲置收窗到点但忙/打字中：隔多久复检，不许计时死掉。 */
+    const val IDLE_RECHECK_MS = 5_000L
+    /** 明确结束后的硬 TTL 兜底：1.8 秒销毁被打字草稿等
+     *  挡下、闲置复检又因输入框聚焦无限续时，最迟 60 秒
+     *  必收窗，不无限挂着占屏/占麦。期间用户点输入框、
+     *  发新一句、暂停都会取消这条 TTL（还要用窗）。 */
+    const val HARD_TTL_MS = 60_000L
+    fun shouldDestroy(genAtEnd: Int, currentGen: Int,
+                      modeIsWake: Boolean, listening: Boolean,
+                      sending: Boolean, continuous: Boolean,
+                      pendingConfirm: Boolean,
+                      userTypingDraft: Boolean): Boolean =
+        modeIsWake && genAtEnd == currentGen && !listening &&
+            !sending && !continuous && !pendingConfirm &&
+            !userTypingDraft
+    /** 硬 TTL 到点要不要强制收窗：同代次、还在唤醒窗、
+     *  没在听/答/续听/等确认就收，打字草稿不再挡（挡了
+     *  就是无限挂的根源；真还要打字点输入框已取消 TTL）。
+     *  在听/答说明用户已接着用，不 yank，交闲置复检。 */
+    fun shouldHardDestroy(genAtEnd: Int, currentGen: Int,
+                          modeIsWake: Boolean, listening: Boolean,
+                          sending: Boolean, continuous: Boolean,
+                          pendingConfirm: Boolean): Boolean =
+        modeIsWake && genAtEnd == currentGen && !listening &&
+            !sending && !continuous && !pendingConfirm
+    /** 闲置到点还不能收（忙/等确认/打字）时要不要复检。 */
+    fun idleShouldRecheck(listening: Boolean, sending: Boolean,
+                          pendingConfirm: Boolean,
+                          userTyping: Boolean): Boolean =
+        listening || sending || pendingConfirm || userTyping
 }
 
 /**

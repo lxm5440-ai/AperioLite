@@ -34,7 +34,7 @@ internal fun builtinPackCurrency(): Pair<PluginManifest, Plugin> =
         val amount = cachedRegexBuiltinPlugins55.find(t)
             ?.groupValues?.get(1)?.toDoubleOrNull() ?: 1.0
         if (found.isEmpty()) return@action ToolResult(false,
-            "没查成：还没说清哪种货币，告诉我币种就行")
+            "没查成：还差哪种货币，告诉我币种就行")
         val from = found[0].second
         val to = when {
             found.size > 1 -> found[1].second

@@ -20,7 +20,22 @@ internal val sharedHttp: OkHttpClient by lazy {
 }
 internal var searchCache: Pair<String, Pair<Long, String>>? = null
 // 朗读工具的 TTS 引擎引用：不留住会被回收，念一半就没声；念完自关
+@Volatile
 internal var readAloudTts: android.speech.tts.TextToSpeech? = null
+
+/**
+ * 朗读串行闸：两次朗读并发时以前各关各的引擎、互相
+ * 覆盖 readAloudTts 引用，先念的被后念的掐掉还可能
+ * 关错引擎。启动段（关旧→建新→等开始确认）与念完/
+ * 出错回调的关引擎+清引用都过同一把锁，一次只放行
+ * 一段；回调先放行 latch 再等锁，持锁方等确认不会
+ * 与回调互等死锁。
+ */
+internal object ReadAloudTtsGate {
+    @PublishedApi internal val lock = Any()
+    inline fun <T> serial(block: () -> T): T =
+        synchronized(lock, block)
+}
 internal var appLabelCache: Pair<Long, List<String>>? = null
 
 /**

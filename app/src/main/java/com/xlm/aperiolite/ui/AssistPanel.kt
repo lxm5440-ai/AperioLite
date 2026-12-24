@@ -29,6 +29,7 @@ import android.widget.LinearLayout
 import android.widget.ScrollView
 import android.widget.TextView
 import com.xlm.aperiolite.core.AppExecutors
+import com.xlm.aperiolite.core.AppLog
 import com.xlm.aperiolite.core.AssistAction
 import com.xlm.aperiolite.core.AssistNodeSnapshot
 import com.xlm.aperiolite.core.AssistPrompt
@@ -52,6 +53,7 @@ import com.xlm.aperiolite.data.ThinkingLevel
 import com.xlm.aperiolite.voice.InAppRecognizer
 import com.xlm.aperiolite.voice.SentenceSpeaker
 import com.xlm.aperiolite.voice.VoiceInput
+import com.xlm.aperiolite.voice.WakeService
 
 /**
  * 系统助手面板「问当前屏幕」（借鉴 AndroidHarness 4.1 的
@@ -95,6 +97,13 @@ open class AssistPanelSession(ctx: Context) : VoiceInteractionSession(ctx) {
 
     private var speaker: SentenceSpeaker? = null
     private var recognizer: InAppRecognizer? = null
+    // 语音问一句期间持有待命让开，听完/关面板释放，
+    // 不和唤醒待命双开占麦
+    private val micHoldToken = Any()
+
+    private fun releaseMicHold() {
+        WakeService.releaseStandbyForSession(micHoldToken, appCtx)
+    }
 
     // 界面控件（onCreateContentView 每次重建时重新绑）
     private var statusView: TextView? = null
@@ -365,6 +374,8 @@ open class AssistPanelSession(ctx: Context) : VoiceInteractionSession(ctx) {
 
     private fun onShowInner(args: Bundle?, showFlags: Int) {
         super.onShow(args, showFlags)
+        runCatching { DisplayRefresh.applyTo(window.window, appCtx) }
+            .onFailure { AppLog.swallowed("AssistPanel", it) }
         // 每次唤起都是新一轮：旧问答/旧屏幕不串到这次
         askGen++
         cancelSignal?.cancel()
@@ -379,6 +390,7 @@ open class AssistPanelSession(ctx: Context) : VoiceInteractionSession(ctx) {
         lastAction = null
         speaker?.stop()
         recognizer?.cancel()
+        releaseMicHold()
         settings = AssistSettings(
             profileId = store.assistProfileId,
             thinking = store.assistThinking,
@@ -455,6 +467,7 @@ open class AssistPanelSession(ctx: Context) : VoiceInteractionSession(ctx) {
             super.onHide()
             speaker?.stop()
             recognizer?.cancel()
+        releaseMicHold()
         }
     }
 
@@ -466,6 +479,7 @@ open class AssistPanelSession(ctx: Context) : VoiceInteractionSession(ctx) {
         ServiceGuard.guardUnit("AssistPanel") { sp?.shutdown() }
         val rec = recognizer; recognizer = null
         ServiceGuard.guardUnit("AssistPanel") { rec?.destroy() }
+        releaseMicHold()
         ServiceGuard.guardUnit("AssistPanel") { super.onDestroy() }
     }
 
@@ -716,10 +730,10 @@ open class AssistPanelSession(ctx: Context) : VoiceInteractionSession(ctx) {
                     if (gen != askGen) return@guardUnit
                     busy = false
                     stopBtn?.visibility = View.GONE
-                    // 面板只说人话：直达标注内部标记不上屏不朗读
-                    val shownAnswer = com.xlm.aperiolite.data
-                        .FakeToolCallGuard.stripDirectLabels(answer)
-                        .trim()
+                    // 面板只说人话：内部过程/直达标注/教格式
+                    // 统一剥干净，上屏和朗读都只用剥后文本
+                    val shownAnswer = com.xlm.aperiolite.core
+                        .ResultAudience.forScreen(answer).trim()
                     lastAnswer = shownAnswer
                     turns += AssistTurn("assistant", shownAnswer)
                     answerView?.text = "你问：" +
@@ -789,6 +803,8 @@ open class AssistPanelSession(ctx: Context) : VoiceInteractionSession(ctx) {
         busy = false
         stopBtn?.visibility = View.GONE
         speaker?.stop()
+        recognizer?.cancel()
+        releaseMicHold()
         if (turns.lastOrNull()?.role == "user")
             turns.removeAt(turns.lastIndex)
         answerView?.text = "已停止，这次回答不要了。"
@@ -828,21 +844,32 @@ open class AssistPanelSession(ctx: Context) : VoiceInteractionSession(ctx) {
                 statusView?.text = "正在听：" + text
             },
             onFinal = { text ->
+                releaseMicHold()
                 voiceBtn?.text = "语音"
                 val q = text.trim()
                 if (q.isEmpty()) {
                     statusView?.text = "没听清，再说一次或打字。"
+                } else if (WakeFollowUpLogic
+                        .isSessionEndWord(q)) {
+                    // 整句说「说完了/没事啦」是结束信号，
+                    // 不当新问题发给模型；窄口径，「好了」
+                    // 照常当应答发
+                    input?.setText("")
+                    statusView?.text =
+                        "好，先到这。再喊「小欧小欧」接着聊。"
                 } else {
                     input?.setText("")
                     ask(null, q)
                 }
             },
             onError = { msg ->
+                releaseMicHold()
                 voiceBtn?.text = "语音"
                 statusView?.text = msg + "打字照常。"
             }).also { recognizer = it }
         voiceBtn?.text = "说完点我"
         statusView?.text = "正在听，说完自动发送…"
+        WakeService.holdStandbyForSession(micHoldToken)
         r.start()
     }
 
@@ -864,6 +891,7 @@ open class AssistPanelSession(ctx: Context) : VoiceInteractionSession(ctx) {
         if (ok) {
             speaker?.stop()
             recognizer?.cancel()
+        releaseMicHold()
             finish()
         } else {
             statusView?.text = msg
@@ -889,6 +917,7 @@ open class AssistPanelSession(ctx: Context) : VoiceInteractionSession(ctx) {
         if (ok) {
             speaker?.stop()
             recognizer?.cancel()
+        releaseMicHold()
             finish()
         } else {
             statusView?.text = "打开 AP 失败，还留在面板里，" +
@@ -901,6 +930,7 @@ open class AssistPanelSession(ctx: Context) : VoiceInteractionSession(ctx) {
         cancelSignal?.cancel()
         speaker?.stop()
         recognizer?.cancel()
+        releaseMicHold()
         finish()
     }
 }

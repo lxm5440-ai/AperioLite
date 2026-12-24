@@ -20,6 +20,7 @@ import com.xlm.aperiolite.core.OneShotChat
 import com.xlm.aperiolite.core.Plugin
 import com.xlm.aperiolite.core.PluginManifest
 import com.xlm.aperiolite.core.PluginRegistry
+import com.xlm.aperiolite.core.ServiceGuard
 import com.xlm.aperiolite.core.SharedHttp
 import com.xlm.aperiolite.core.Stop
 import com.xlm.aperiolite.core.onceFinisher
@@ -207,18 +208,19 @@ private fun workflowIoTool() = Ap1Tool(
 /* ================= 主动消息 ================= */
 
 object ProactiveMessages {
-    private fun sp(ctx: Context) = ctx.applicationContext
-        .getSharedPreferences("lite", Context.MODE_PRIVATE)
-
+    // 开关+间隔是可丢设置：经 Store 代理 apply，内存立刻
+    // 生效（下面 schedule 紧接着读得到），被杀至多退回旧设置
     fun enabled(ctx: Context) =
-        sp(ctx).getBoolean("ap1_proactive_on", false)
+        Store.liteBool(ctx, "ap1_proactive_on", false)
 
     fun intervalHours(ctx: Context) =
-        sp(ctx).getInt("ap1_proactive_hours", 6)
+        Store.liteInt(ctx, "ap1_proactive_hours", 6)
 
     fun set(ctx: Context, on: Boolean, hours: Int): Boolean =
-        sp(ctx).edit().putBoolean("ap1_proactive_on", on)
-            .putInt("ap1_proactive_hours", hours).commit()
+        Store.editAsync(ctx) { ed ->
+            ed.putBoolean("ap1_proactive_on", on)
+                .putInt("ap1_proactive_hours", hours)
+        }
 
     fun schedule(ctx: Context) {
         val am = ctx.getSystemService(Context.ALARM_SERVICE)
@@ -246,9 +248,15 @@ object ProactiveMessages {
 
 class ProactiveReceiver : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent?) {
+        ServiceGuard.guardUnit("ProactiveReceiver") {
+            onReceiveInner(context, intent)
+        }
+    }
+
+    private fun onReceiveInner(context: Context, intent: Intent?) {
         val pending = goAsync()
         val finisher = pending.onceFinisher()
-        AppExecutors.launch("ap1-proactive") {
+        val launched = AppExecutors.launch("ap1-proactive") {
             try {
                 if (!ProactiveMessages.enabled(context)) return@launch
                 val store = Store(context)
@@ -316,6 +324,13 @@ class ProactiveReceiver : BroadcastReceiver() {
                 finisher.finish()
             }
         }
+        if (!launched) {
+            // 队列满被拒：明说这次没发并立刻放行广播，
+            // 不等兜底超时、更不假装已发/已排下一次
+            AppLog.log("主动消息",
+                "主动消息未执行：后台队列满被拒绝")
+            finisher.finish()
+        }
     }
 }
 
@@ -367,10 +382,9 @@ private fun proactiveTool() = Ap1Tool(
 /* ================= 12306 余票 ================= */
 
 private fun stationCodes(ctx: Context): Map<String, String> {
-    val sp = ctx.applicationContext
-        .getSharedPreferences("lite", Context.MODE_PRIVATE)
-    val cached = sp.getString("ap1_station_codes", "").orEmpty()
-    val at = sp.getLong("ap1_station_codes_at", 0L)
+    val cached = Store.liteString(ctx, "ap1_station_codes", "")
+        .orEmpty()
+    val at = Store.liteLong(ctx, "ap1_station_codes_at", 0L)
     if (cached.isNotBlank() &&
         System.currentTimeMillis() - at < 7 * 24 * 3600_000L) {
         return runCatching {
@@ -396,9 +410,11 @@ private fun stationCodes(ctx: Context): Map<String, String> {
     if (map.isNotEmpty()) {
         val o = JSONObject()
         map.forEach { (k, v) -> o.put(k, v) }
-        sp.edit().putString("ap1_station_codes", o.toString())
-            .putLong("ap1_station_codes_at",
-                System.currentTimeMillis()).apply()
+        Store.editAsync(ctx) { ed ->
+            ed.putString("ap1_station_codes", o.toString())
+                .putLong("ap1_station_codes_at",
+                    System.currentTimeMillis())
+        }
     }
     return map
 }
@@ -413,7 +429,7 @@ private fun trainTool() = Ap1Tool(
     val route = cachedRegexAp1ExtraTools3
         .find(t)
     if (route == null) ToolResult(false,
-        "没查：还没说清从哪到哪，告诉我出发地和目的地就行")
+        "没查：还差从哪到哪，告诉我出发地和目的地就行")
     else {
         val fromName = route.groupValues[1]
             .replace(cachedRegexAp1ExtraTools4, "")
@@ -607,7 +623,7 @@ private fun nearbyTool() = Ap1Tool(
                             .ACCESS_COARSE_LOCATION) ==
                     PackageManager.PERMISSION_GRANTED
                 if (!granted) return@Ap1Tool ToolResult(false,
-                    "没给定位权限，也没说清以哪为中心，未查。" +
+                    "没给定位权限，也还差以哪为中心，未查。" +
                         "告诉我以哪个地点为中心，或先给定位权限")
                 val lm = ctx.getSystemService(Context.LOCATION_SERVICE)
                     as? LocationManager
@@ -921,9 +937,8 @@ private fun selfManageTool() = Ap1Tool(
             .append(" 个网络+").append(
                 runCatching {
                     mcpStdioServersFromJson(
-                        ctx.applicationContext.getSharedPreferences(
-                            "lite", android.content.Context.MODE_PRIVATE)
-                            .getString("ap2_mcp_stdio_servers", "")
+                        Store.liteString(
+                            ctx, "ap2_mcp_stdio_servers", "")
                             .orEmpty()).size
                 }.getOrDefault(0))
             .append(" 个本地\n")
@@ -962,7 +977,7 @@ private fun referenceImageTool() = Ap1Tool(
             .forEach { prompt = prompt.replace(it, " ") }
         prompt = prompt.trim().trim('：', ':', ' ')
         if (prompt.length < 2) ToolResult(false,
-            "没说清要怎么改这张图，未生成")
+            "还差要怎么改这张图，告诉我怎么改就行，未生成")
         else {
             val out = com.xlm.aperiolite.core.MediaGen
                 .generateWithReference(ctx, prompt, file)

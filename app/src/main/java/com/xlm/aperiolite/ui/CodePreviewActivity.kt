@@ -23,6 +23,7 @@ class CodePreviewActivity : Activity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        DisplayRefresh.applyTo(this)
         val title = intent.getStringExtra("title") ?: "代码预览"
         val path = intent.getStringExtra("path").orEmpty()
         val html = runCatching {

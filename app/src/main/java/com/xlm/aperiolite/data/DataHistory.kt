@@ -45,18 +45,48 @@ internal fun capText(text: String, maxChars: Int): String {
     return safeTake(text, head) + marker + safeTakeLast(text, budget - head)
 }
 
+/**
+ * 这条消息走完整清洗管线会不会原样出来（快路径判定）：
+ * 无附件/无变体（清洗要跑正则/复制，带了的走慢路径）、
+ * 角色合法、正文非空且未超封顶、时间非负、过程未超封顶、
+ * 变体序号为 0。saveHistory 多在主线程反复存同一批消息，
+ * 已干净的整表原样返回（同实例），不再逐条 copy + 清洗；
+ * 结果与慢路径逐字段一致，判定只看长度不扫正文。
+ */
+private fun msgAlreadyClean(m: Msg): Boolean =
+    m.role in VALID_ROLES && m.text.isNotBlank() &&
+        m.text.length <= MAX_MSG_CHARS && m.at >= 0L &&
+        m.trace.length <= MAX_TRACE_CHARS &&
+        m.attachments.isEmpty() && m.variants.isEmpty() &&
+        m.variantIndex == 0
+
 /** 清洗消息列表：角色合法、非空、单条封顶、条数和总字数封顶，保留最近的连续一段。 */
 internal fun cleanMsgs(list: List<Msg>): List<Msg> {
+    // 整表已干净且条数/总字数未超：原样返回同一实例，
+    // 调用方靠 === 就能判没变，不再整串比对/序列化
+    if (list.size <= MAX_HISTORY_MSGS) {
+        var total = 0
+        var allClean = true
+        for (m in list) {
+            if (!msgAlreadyClean(m)) { allClean = false; break }
+            total += m.text.length + m.trace.length
+            if (total > MAX_HISTORY_CHARS) { allClean = false; break }
+        }
+        if (allClean) return list
+    }
     val cleaned = list
         .filter { it.role in VALID_ROLES && it.text.isNotBlank() }
         .takeLast(MAX_HISTORY_MSGS)
-        .map { it.copy(text = capText(it.text, MAX_MSG_CHARS),
-                at = it.at.coerceAtLeast(0L),
-                trace = it.trace.take(MAX_TRACE_CHARS),
-                attachments = sanitizeAttachments(it.attachments),
-                variants = sanitizeVariants(it.variants),
-                variantIndex = it.currentVariantIndex()) }
-        .map { it.alignVariant() }
+        .map { m ->
+            if (msgAlreadyClean(m)) m
+            else m.copy(text = capText(m.text, MAX_MSG_CHARS),
+                at = m.at.coerceAtLeast(0L),
+                trace = m.trace.take(MAX_TRACE_CHARS),
+                attachments = sanitizeAttachments(m.attachments),
+                variants = sanitizeVariants(m.variants),
+                variantIndex = m.currentVariantIndex())
+                .alignVariant()
+        }
     // 过程记录也占存盘体积，一并计入封顶，免得 500 条×6000 字撑爆存储
     var total = cleaned.sumOf { it.text.length + it.trace.length +
         it.variants.sumOf { v -> v.text.length + v.trace.length } +

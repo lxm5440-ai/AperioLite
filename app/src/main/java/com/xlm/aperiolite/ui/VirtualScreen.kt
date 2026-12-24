@@ -205,7 +205,7 @@ class VirtualScreenService : Service() {
             WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE,
             PixelFormat.TRANSLUCENT).apply {
             gravity = Gravity.TOP or Gravity.END
-            x = 12; y = (dm.heightPixels * 0.10f).toInt()
+            DisplayRefresh.applyTo(this, this@VirtualScreenService); x = 12; y = (dm.heightPixels * 0.10f).toInt()
         }
         var dragX = 0f; var dragY = 0f; var startX = 0; var startY = 0
         title.setOnTouchListener { _, e ->

@@ -34,6 +34,14 @@ object RelayClient {
     const val POLL_PATH = "/poll?timeout=25"
     const val RECEIPT_PATH = "/receipt"
 
+    /**
+     * 长轮询响应上限：一条指令 JSON 正常几 KB，256KB 绰绰
+     * 有余。以前 body.string() 无限读，中转被攻破/填错地址
+     * 回一个超大或慢速无限响应能在读超时前撑爆内存；超限
+     * 整条丢弃并退避，不进收件箱、不执行。
+     */
+    internal const val MAX_POLL_BYTES = 256L * 1024
+
     private val started = AtomicBoolean(false)
 
     /** 启动长轮询线程（单飞，重复调无副作用）。 */
@@ -61,12 +69,20 @@ object RelayClient {
                     client.newCall(req).execute().use { resp ->
                         when (resp.code) {
                             200 -> {
-                                failStreak = 0
-                                val text = resp.body?.string()
-                                    .orEmpty()
-                                if (text.isNotBlank()) {
-                                    handleCommand(
-                                        appCtx, store, secret, text)
+                                val text = SharedHttp.limited(
+                                    resp, MAX_POLL_BYTES)
+                                if (text == null) {
+                                    // 超限不执行、退避再挂，
+                                    // 防对端连发大响应紧循环
+                                    failStreak++
+                                    AppLog.log("直通中转",
+                                        "指令超过256KB，已丢弃未执行")
+                                } else {
+                                    failStreak = 0
+                                    if (text.isNotBlank()) {
+                                        handleCommand(appCtx,
+                                            store, secret, text)
+                                    }
                                 }
                             }
                             204 -> failStreak = 0 // 超时无指令，立刻再挂

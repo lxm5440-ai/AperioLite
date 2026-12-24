@@ -100,7 +100,8 @@ object RoutePriority {
     // 弱词整句形状允许的句首前缀与语气尾巴：
     // 「还是不行啊」「到底怎么回事？」仍是追问。
     private val WEAK_PREFIXES = listOf(
-        "还是", "依然", "到底", "又", "仍", "？？", "??", "？", "?")
+        "还是", "依然", "到底", "怎么", "咋", "又", "仍",
+        "？？", "??", "？", "?")
     private val TAIL_CHARS = "啊呀呢吧嘛了么吗？?！!。…~～ "
     // 叫停/否定重试：用户说别弄了，不是催重试。
     private val STOP_HEADS = listOf(
@@ -154,16 +155,22 @@ object RoutePriority {
             return false
         // 强失败短语子串命中即可绑
         if (STRONG_FOLLOW_UP.any { it in lower }) return true
-        // 为什么没/怎么没+具体新动作：低置信放行模型
-        for (head in listOf("为什么没", "怎么没", "咋没")) {
+        // 为什么没/怎么没+具体新动作：低置信放行模型。
+        // 「还没」长头在前（2026-12-24 评测补强）：「为什么
+        // 还没弄好/怎么还没完成/咋还没搞定」是催上一件，
+        // 短头先命中会把 rest 剩成「还弄好」对不上尾词误放；
+        // 「为什么还没打开微信」仍是问新动作，先拦不绑。
+        for (head in listOf("为什么还没", "怎么还没", "咋还没",
+                "为什么没", "怎么没", "咋没")) {
             val at = lower.indexOf(head)
             if (at >= 0) {
                 val rest = lower.substring(at + head.length)
                 if (NEW_ACTION_AFTER_WHY.any {
                         rest.startsWith(it) }) return false
-                // 为什么没好/为什么没反应：催上一件，算追问
-                if (rest.startsWith("好") ||
-                    rest.startsWith("反应")) return true
+                // 为什么没好/没反应/还没弄好/没完成/还没搞定：
+                // 催上一件，算追问
+                if (listOf("好", "反应", "弄好", "完成", "搞定")
+                        .any { rest.startsWith(it) }) return true
                 return false
             }
         }
@@ -186,6 +193,24 @@ object RoutePriority {
                 }
             }
             if (core in WEAK_FOLLOW_UP) return true
+            // 两个弱追问连说整句拼满（「换个办法再试试」
+            // 「不行就换个办法」）也是催上一件；带主语/
+            // 新信息拼不满，仍放行模型
+            var rest = core
+            var parts = 0
+            while (rest.isNotEmpty()) {
+                if (parts > 0 && (rest.startsWith("就") ||
+                        rest.startsWith("那"))) {
+                    rest = rest.substring(1); continue
+                }
+                val hit = WEAK_FOLLOW_UP
+                    .sortedByDescending { it.length }
+                    .firstOrNull { rest.startsWith(it) }
+                    ?: break
+                parts++
+                rest = rest.removePrefix(hit)
+            }
+            if (parts >= 2 && rest.isEmpty()) return true
         }
         return false
     }

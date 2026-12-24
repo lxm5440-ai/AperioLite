@@ -1794,7 +1794,7 @@ private abstract class LocalImageTool(
                 DraftStage.SOURCE, step?.label ?: action)
             val (outBmp, note) = process(bmp, text)
                 ?: return ToolResult(false,
-                    "没说清要" + action + "什么，未处理（原图没动；" +
+                    "还差要" + action + "什么，告诉我就行，未处理（原图没动；" +
                         "原图已自动存草稿，说「恢复草稿」可找回）")
             if (outBmp !== bmp) { bmp.recycle(); bmp = null }
             val ow = outBmp.width; val oh = outBmp.height
@@ -1857,7 +1857,7 @@ private class ImageRotateTool : LocalImageTool(
         val (px, w, h) = ImageFxLogic.transform(
             pixelsOf(bmp), bmp.width, bmp.height, plan.kind)
         val note = plan.label + if (plan.defaulted)
-            "（没说清角度，先按向右转90度）" else ""
+            "（还差角度，先按向右转90度）" else ""
         return bitmapOf(px, w, h) to note
     }
 }

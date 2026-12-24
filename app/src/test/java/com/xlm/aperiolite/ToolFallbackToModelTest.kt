@@ -1,0 +1,157 @@
+package com.xlm.aperiolite
+
+import android.content.Context
+import com.xlm.aperiolite.tools.Risk
+import com.xlm.aperiolite.tools.TOOL_FALLBACK_PRINCIPLE
+import com.xlm.aperiolite.tools.Tool
+import com.xlm.aperiolite.tools.ToolQueueItem
+import com.xlm.aperiolite.tools.ToolResult
+import com.xlm.aperiolite.tools.formatToolQueueResults
+import com.xlm.aperiolite.tools.planToolQueueFallback
+import com.xlm.aperiolite.tools.stripToolQueueFallback
+import com.xlm.aperiolite.tools.toolQueueItemsFromCalls
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.annotation.Config
+
+/**
+ * 去规则化瘦身之二：找不到工具/元工具误调救不回/纯闲聊
+ * 硬找工具一律退回模型自然答，不上屏「没有能办它的工具」；
+ * 已知工具参数问题、禁止操作保持硬拦明说不回退。
+ */
+@RunWith(RobolectricTestRunner::class)
+@Config(sdk = [35])
+class ToolFallbackToModelTest {
+
+    private class FakeTool(
+        override val name: String,
+        override val nameEn: String,
+        override val risk: Risk = Risk.SAFE,
+        override val description: String = "说明",
+        override val paramsSchema: String =
+            """{"type":"object","properties":{"text":{"type":"string"}}}"""
+    ) : Tool {
+        override fun match(text: String): Boolean = false
+        override fun describe(text: String): String = name
+        override fun run(ctx: Context, text: String): ToolResult =
+            ToolResult(true, "ok")
+    }
+
+    private val capability = FakeTool("能力清单", "capability_list")
+    private val openApp = FakeTool("打开应用", "open_app")
+    private val scrollTool = FakeTool("滚动", "browser_scroll",
+        paramsSchema = """{"type":"object","properties":""" +
+            """{"direction":{"type":"string",""" +
+            """"enum":["down","up","top","bottom"]},""" +
+            """"amount":{"type":"integer","default":300}},""" +
+            """"required":["direction"]}""")
+    private val blockedTool = FakeTool("禁止的事", "blocked_thing",
+        risk = Risk.BLOCK)
+
+    private fun singleFailed(items: List<ToolQueueItem>):
+        ToolQueueItem.Failed {
+        assertEquals(1, items.size)
+        return items.single() as ToolQueueItem.Failed
+    }
+
+    @Test fun unknownToolFallsBackToModel() {
+        val items = toolQueueItemsFromCalls(
+            listOf(capability, openApp),
+            listOf("set_light_scene" to """{"text":"紫色呼吸"}"""),
+            "帮我把阳台的灯调成紫色呼吸模式")
+        val failed = singleFailed(items)
+        assertTrue(failed.fallbackToModel)
+        assertFalse(failed.text.contains("没有能办"))
+        assertFalse(failed.text.contains("没找到能办"))
+        val plan = planToolQueueFallback(items)
+        assertTrue(plan.allFallback)
+        assertTrue(plan.executable.isEmpty())
+        assertTrue(plan.observation.contains("不要报工具名"))
+        assertFalse(plan.observation.contains("set_light_scene"))
+    }
+
+    @Test fun metaMisuseWithoutDirectRescueFallsBack() {
+        // 任务句被调成能力清单，直达也没有真工具救回
+        val items = toolQueueItemsFromCalls(
+            listOf(capability, openApp),
+            listOf("capability_list" to "{}"),
+            "帮我把阳台的灯调成紫色呼吸模式")
+        val failed = singleFailed(items)
+        assertTrue(failed.fallbackToModel)
+        assertTrue(planToolQueueFallback(items).allFallback)
+    }
+
+    @Test fun pureChatHardToolSearchFallsBack() {
+        val items = toolQueueItemsFromCalls(
+            listOf(capability, openApp),
+            listOf("whatever_tool" to "{}"),
+            "搞鸡毛")
+        val failed = singleFailed(items)
+        assertTrue(failed.fallbackToModel)
+        assertTrue(failed.modelObservation.contains("闲聊"))
+        assertFalse(failed.text.contains("听到了"))
+    }
+
+    @Test fun knownToolArgProblemDoesNotFallBack() {
+        val items = toolQueueItemsFromCalls(
+            listOf(scrollTool),
+            listOf("browser_scroll" to """{"direction":"斜着"}"""),
+            "滚一下")
+        val failed = singleFailed(items)
+        assertFalse(failed.fallbackToModel)
+        // 参数精准重试的路保留
+        assertTrue(failed.argRetryHint.contains("direction"))
+        assertFalse(planToolQueueFallback(items).allFallback)
+    }
+
+    @Test fun blockedToolDoesNotFallBack() {
+        val items = toolQueueItemsFromCalls(
+            listOf(blockedTool),
+            listOf("blocked_thing" to """{"text":"做这件禁止的事"}"""),
+            "做这件禁止的事")
+        val failed = singleFailed(items)
+        assertFalse(failed.fallbackToModel)
+        assertTrue(failed.text.contains("禁止操作"))
+    }
+
+    @Test fun mixedPlanStripsOnlyFallback() {
+        val items = toolQueueItemsFromCalls(
+            listOf(scrollTool),
+            listOf(
+                "browser_scroll" to """{"direction":"down"}""",
+                "set_light_scene" to """{"text":"紫色呼吸"}"""),
+            "向下滚一下，再把阳台的灯调成紫色呼吸模式")
+        val plan = planToolQueueFallback(items)
+        assertFalse(plan.allFallback)
+        assertEquals(1, plan.fallback.size)
+        assertEquals(1, plan.executable.size)
+        assertTrue(plan.executable.single() is ToolQueueItem.Run)
+        assertEquals(plan.executable, stripToolQueueFallback(items))
+        assertTrue(plan.observation.contains(TOOL_FALLBACK_PRINCIPLE))
+    }
+
+    @Test fun helperDefaultsAndEmptyPlan() {
+        // 旧构造默认不回退（兼容存量 Failed 构造点）
+        val hard = ToolQueueItem.Failed("某工具", "真失败明说")
+        assertFalse(hard.fallbackToModel)
+        val plan = planToolQueueFallback(listOf(hard))
+        assertFalse(plan.allFallback)
+        assertEquals(listOf(hard), plan.executable)
+        assertEquals("", plan.observation)
+        val empty = planToolQueueFallback(emptyList())
+        assertFalse(empty.allFallback)
+        assertTrue(empty.executable.isEmpty())
+        assertEquals("", empty.observation)
+    }
+
+    @Test fun emptyResultsFormatToNothingOnScreen() {
+        // 全部回退滤空后汇总为空，不拼「没有工具结果」上屏
+        assertEquals("", formatToolQueueResults(emptyList()))
+        assertEquals("", formatToolQueueResults(
+            emptyList(), forModel = true))
+    }
+}

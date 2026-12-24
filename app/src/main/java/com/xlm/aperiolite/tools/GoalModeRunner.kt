@@ -31,25 +31,26 @@ object GoalModeRunner {
         "（自动多轮连跑的入口还没开：现在是每轮正常对话推进，" +
             "说「检查目标」单独检查确认；状态条和记录都真保存）"
 
-    private fun sp(ctx: Context) = ctx.applicationContext
-        .getSharedPreferences("lite", Context.MODE_PRIVATE)
-
     fun load(ctx: Context): GoalMode.State? =
-        GoalMode.fromJson(sp(ctx).getString(KEY, null))
+        GoalMode.fromJson(Store.liteString(ctx, KEY, null))
 
-    /** 保存并同步旧 ap1_goal（其它地方读它注入/显示）。 */
-    fun save(ctx: Context, state: GoalMode.State?): Boolean {
-        val e = sp(ctx).edit()
-        if (state == null) {
-            e.remove(KEY).putString("ap1_goal", "")
-        } else {
-            e.putString(KEY, GoalMode.toJson(state))
-            e.putString("ap1_goal",
-                if (state.status == GoalMode.Status.ACHIEVED) ""
-                else state.spec.goal)
+    /**
+     * 保存并同步旧 ap1_goal（其它地方读它注入/显示）。
+     * 目标状态机进度（轮数/达成）不是可丢草稿：保留 commit
+     * 查结果，apply 丢最后一笔会让已达成/已记轮次退回去；
+     * 单独的 ap1_goal 草稿走 Ap1State.setGoal 的 apply。
+     */
+    fun save(ctx: Context, state: GoalMode.State?): Boolean =
+        Store.editSync(ctx) { e ->
+            if (state == null) {
+                e.remove(KEY).putString("ap1_goal", "")
+            } else {
+                e.putString(KEY, GoalMode.toJson(state))
+                e.putString("ap1_goal",
+                    if (state.status == GoalMode.Status.ACHIEVED) ""
+                    else state.spec.goal)
+            }
         }
-        return e.commit()
-    }
 
     private fun persist(ctx: Context,
                         out: GoalMode.Outcome): ToolResult {

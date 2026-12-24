@@ -207,7 +207,7 @@ object WorkspaceFiles {
     fun search(root: File, keyword: String,
                maxFiles: Int = 500, maxHits: Int = 80): WsResult {
         val kw = keyword.trim()
-        if (kw.isEmpty()) return WsResult(false, "没说清搜什么")
+        if (kw.isEmpty()) return WsResult(false, "还差要搜什么，告诉我搜什么就行")
         val start = resolveIn(root, "")
             ?: return WsResult(false, "工作区目录不存在")
         val hits = mutableListOf<String>()
@@ -312,12 +312,15 @@ object WorkspaceFiles {
                 " 处，不确定改哪处，未改。把原文带上更多上下文再试")
         val updated = original.replace(oldText, newText)
         return try {
-            // 隐藏临时文件改名顶替，改名覆盖不了退回直写，再回读核对
-            // （实现见 AtomicFileStore；异常抛回这里保留原话术）
-            AtomicFileStore.writeText(f, updated, AtomicFileStore.Options(
-                hiddenTmp = true, rethrow = true,
-                replaceMode = AtomicFileStore.ReplaceMode.RENAME_ONLY,
-                fallback = AtomicFileStore.Fallback.DIRECT_WRITE))
+            // 隐藏临时文件原子移动顶替，再回读核对（实现见
+            // AtomicFileStore；异常抛回这里保留原话术）。
+            // 失败保留旧文件原样，不再退回直写截断原文
+            val written = AtomicFileStore.writeText(f, updated,
+                AtomicFileStore.Options(
+                    hiddenTmp = true, rethrow = true))
+            if (!written) return WsResult(false,
+                "改文件失败，未确认：" + relOf(root, f) +
+                    "（旧内容原样保留）")
             val back = f.readText(Charsets.UTF_8)
             if (back == updated) WsResult(true,
                 "已改 " + relOf(root, f) + "：\n" +

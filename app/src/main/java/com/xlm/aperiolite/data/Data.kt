@@ -1,5 +1,6 @@
 package com.xlm.aperiolite.data
 
+import androidx.compose.runtime.Immutable
 import org.json.JSONObject
 import java.text.SimpleDateFormat
 import java.util.Calendar
@@ -20,7 +21,13 @@ internal val cachedRegexData5 by lazy { Regex(
  * trace 是这条回复的详细过程（每行「时刻毫秒\t这一步干了什么」，
  * 界面默认收起、点开才全展开），随消息存盘/备份，重启还在。
  * trace 只给用户看，绝不喂回模型（historyForModel 会剥掉）。
+ *
+ * @Immutable 约定（性能攒批）：字段全 val，attachments/variants
+ * 按不可变 List 用——全仓核查无原地 add/remove/下标赋值，
+ * 改内容一律 copy 换新列表；以后谁原地改列表，Compose 会
+ * 误判参数没变跳过重组，气泡就不刷新了，禁止这么写。
  */
+@Immutable
 data class Msg(val role: String, val text: String,
     val at: Long = 0L, val trace: String = "",
     // 结构化附件记录（名称/类型/大小/来源/引用，本体不进历史）；
@@ -66,6 +73,7 @@ fun chatCompletionsUrl(raw: String): String =
     normalizeModelBaseUrl(raw) + "/chat/completions"
 
 /** 侧边栏自定义快捷模块：应用小窗 / 脚本工具 / 一句命令，用户自己加删排序。 */
+@Immutable
 data class SidebarShortcut(
     val id: String, val title: String, val kind: String,
     val target: String, val arg: String = ""
@@ -73,6 +81,7 @@ data class SidebarShortcut(
 
 /** 应用接入（AP1 式）：用户自选接入哪些应用，未接入 Aperio 不操作。
  * level: open 只打开 / window 可小窗 / operate 可按授权操作（滑动点击返回）。 */
+@Immutable
 data class ConnectedApp(val pkg: String, val label: String, val level: String)
 
 /** 设备令牌有效期：配对/重连起 90 天，到期必须重新配对换新令牌。 */
@@ -88,6 +97,7 @@ object DeviceTokenHash {
  *  expiresAt 是对方给的令牌到期时刻（0=旧配对没给，按未知处理，
  *  主机端到期会拒绝并明说重新配对）。toString 脱敏：日志/报错
  *  里打印 PeerDevice 不许带出令牌原文。 */
+@Immutable
 data class PeerDevice(
     val id: String, val name: String, val address: String,
     val token: String, val lastSeen: Long = 0,
@@ -104,6 +114,7 @@ data class PeerDevice(
  *  验证成功后自动升级成带域分隔的新哈希）；expiresAt 到期时刻
  *  （0=旧数据没记，按 pairedAt+90 天算，pairedAt 也没有的
  *  首次验证成功时补记 now+90 天）。toString 不带哈希原文。 */
+@Immutable
 data class HostDevice(
     val id: String, val name: String, val tokenHash: String,
     val files: Boolean = true, val control: Boolean = true,
@@ -134,7 +145,9 @@ data class HostDevice(
  * [createdAt] 是兼容旧版的显示字符串（「M月d日 HH:mm」），
  * 旧数据只有字符串时解析补出毫秒，新数据两份都存、降级旧版也能读。
  * 界面新建请用 [create]，显示请用 [createdAtText]。
+ * context 按不可变 List 用（同 Msg 约定，改走 copy 换新列表）。
  */
+@Immutable
 data class WorkPage(
     val id: Long,
     val title: String,
@@ -220,7 +233,9 @@ internal fun workCreatedPair(createdRaw: Any?,
  * title 空或 renamed=false 时标题按首句自动生成；用户重命名后
  * renamed=true，之后再聊也不覆盖。updatedAt 是最近一次保存时间。
  * 当前页的消息同时镜像在旧的 history 里，旧代码路径不用改。
+ * msgs 按不可变 List 用（同 Msg 约定，改走 copy 换新列表）。
  */
+@Immutable
 data class ChatPage(
     val id: Long,
     val title: String,
@@ -240,6 +255,7 @@ data class ChatPage(
 }
 
 /** 一个模型接口配置（像 AP1 多配置）：密钥不在这里，只在 Store 内部加密串里。 */
+@Immutable
 data class ModelProfile(
     val id: String, val name: String, val baseUrl: String,
     val model: String, val voiceModel: String, val thinking: String,
@@ -295,6 +311,7 @@ object ModelProfileDelete {
  * checkedAt=0 表示还没检测过。结果真影响聊天：工具 no 就不带工具、
  * 思考 no 就不传原生参数、看图 no 附照片时提前明说。
  */
+@Immutable
 data class ModelCapabilities(
     val chat: String = UNKNOWN, val tools: String = UNKNOWN,
     val vision: String = UNKNOWN, val thinking: String = UNKNOWN,

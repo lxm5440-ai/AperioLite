@@ -1632,12 +1632,12 @@ object ScriptEngine {
         return when (action) {
         "open_app" -> {
             val app = args.optString("app").trim().take(30)
-            if (app.isEmpty()) ToolResult(false, "没说清打开哪个应用，未执行")
+            if (app.isEmpty()) ToolResult(false, "还差要打开哪个应用，告诉我应用名就行，未执行")
             else OpenAppTool().safe().run(ctx, "打开" + app)
         }
         "set_reminder" -> {
             val text = args.optString("text").trim().take(60)
-            if (text.isEmpty()) ToolResult(false, "没说清提醒时间，未执行")
+            if (text.isEmpty()) ToolResult(false, "还差提醒时间，告诉我几点提醒就行，未执行")
             else ReminderTool().safe().run(ctx, text)
         }
         "http_get" -> httpGet(args.optString("url").trim())

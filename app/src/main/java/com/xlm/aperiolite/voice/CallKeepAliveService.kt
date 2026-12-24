@@ -74,6 +74,9 @@ class CallKeepAliveService : Service() {
             CallBargeIn.release(this, bargeToken)
             val cb = onHangup
             onHangup = null
+            // 回调不在（通话已结束）也把待命叫回来，
+            // 不留通话让开标志挂着二次唤不醒
+            if (cb == null) WakeService.releaseStandbyForCall(this)
             runCatching { cb?.invoke() }
                 .onFailure { logFailure("hangup_callback_failed", it) }
             runCatching { stopForeground(STOP_FOREGROUND_REMOVE) }.onFailure { AppLog.swallowed("CallKeepAliveService", it) }
@@ -98,8 +101,11 @@ class CallKeepAliveService : Service() {
     }
 
     private fun aliveCheckInner() {
-        // 通话对象没了（挂断回调被清）就自停，不等界面来 stop
+        // 通话对象没了（挂断回调被清）就自停，不等界面来 stop；
+        // 插话持有+待命让开一并放，不留麦克风前台服务
         if (onHangup == null) {
+            CallBargeIn.release(this, bargeToken)
+            WakeService.releaseStandbyForCall(this)
             runCatching { stopForeground(STOP_FOREGROUND_REMOVE) }.onFailure { AppLog.swallowed("CallKeepAliveService", it) }
             stopSelf()
         } else if (callAliveStale(lastAliveAt,
@@ -128,6 +134,10 @@ class CallKeepAliveService : Service() {
     override fun onDestroy() {
         ServiceGuard.guardUnit("CallKeepAliveService") {
             CallBargeIn.release(this, bargeToken)
+            // 没真通话才放待命：系统单杀保活服务、主界面
+            // 通话还在时放待命会回来和通话双开占麦
+            if (onHangup == null)
+                WakeService.releaseStandbyForCall(this)
         }
         aliveHandler.removeCallbacks(aliveCheck)
         if (instance === this) instance = null

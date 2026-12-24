@@ -1,5 +1,6 @@
 package com.xlm.aperiolite.data
 
+import androidx.compose.runtime.Immutable
 import org.json.JSONArray
 import org.json.JSONObject
 
@@ -15,6 +16,7 @@ import org.json.JSONObject
  * 那边的 capText/MAX_MSG_CHARS/MAX_TRACE_CHARS，不另定一套。
  * variants 为空 = 老数据/单版，行为与以前完全一致。
  */
+@Immutable
 data class MsgVariant(val text: String, val at: Long = 0L,
     val trace: String = "")
 

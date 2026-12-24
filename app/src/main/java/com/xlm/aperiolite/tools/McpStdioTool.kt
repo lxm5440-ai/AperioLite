@@ -367,7 +367,7 @@ internal object McpStdioTool {
         val name = mcpStdioServerNameIn(
             text, loaded.servers.map { it.name })
             ?: loaded.servers.singleOrNull()?.name
-            ?: return null to "没说清是哪个本地MCP服务。已配置：" +
+            ?: return null to "还差是哪个本地MCP服务，告诉我名字就行。已配置：" +
                 loaded.servers.joinToString("、") { it.name }
         val server = loaded.servers.first { it.name == name }
         if (needEnabled && !server.enabled)

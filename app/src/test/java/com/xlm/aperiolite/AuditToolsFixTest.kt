@@ -118,9 +118,12 @@ class AuditToolsFixTest {
             "open_app").isNotEmpty())
         assertNull(toolFromModelCall(tools, "open_app",
             "{\"app\":\"微信\"}", "不要打开微信。打开微信"))
-        // 首句内逗号后的否定仍拦（同句被否定的那件不误办）
+        // 混合指令按分句拦：肯定分句放行、被否定那件拦
+        // （2026-12-24 指令理解批，原整句一票否决已改）
         assertTrue(modelCallBlockReason("打开微信，不要删除文件",
-            "open_app").isNotEmpty())
+            "open_app").isEmpty())
+        assertTrue(modelCallBlockReason("打开微信，不要删除文件",
+            "delete_files").isNotEmpty())
         // 疑问只看首句：模板正文的「是否/能不能」是内容不误拦
         val qTemplate = "# AP 视频工坊 · 指令分镜模板\n" +
             "检查是否竖屏、台词能不能念完、是不是一段一句。"
@@ -438,19 +441,15 @@ class AuditToolsFixTest {
     }
 
     @Test fun contextualToggleAndInternalHint() {
-        // v0.53.168：打开手电筒后只说关闭要承接上文，
-        // 失败恢复内部提示不外露给用户
+        // 去规则化瘦身：省略开关不再规则承接，整句放行
+        // 模型靠状态摘要理解；失败恢复内部提示不外露
         val hist = listOf("打开手电筒",
             "【直达执行·手电筒】手电筒打开了")
-        assertEquals("关闭手电筒",
-            DirectRouter.contextualToggleText("关闭", hist))
-        assertEquals("关闭手电筒",
-            DirectRouter.contextualToggleText("关了它", hist))
-        assertEquals("打开手电筒",
-            DirectRouter.contextualToggleText("打开", hist))
-        assertEquals("关闭蓝牙",
-            DirectRouter.contextualToggleText("关掉",
-                listOf("打开蓝牙", "蓝牙已打开")))
+        assertNull(DirectRouter.contextualToggleText("关闭", hist))
+        assertNull(DirectRouter.contextualToggleText("关了它", hist))
+        assertNull(DirectRouter.contextualToggleText("打开", hist))
+        assertNull(DirectRouter.contextualToggleText("关掉",
+            listOf("打开蓝牙", "蓝牙已打开")))
         assertNull(DirectRouter.contextualToggleText("关闭",
             listOf("今天天气怎么样", "晴天")))
         assertNull(DirectRouter.contextualToggleText("别关", hist))
@@ -494,11 +493,11 @@ class AuditToolsFixTest {
     }
 
     @Test fun auditNaturalUnderstanding() {
-        assertEquals("关闭手电筒", DirectRouter.contextualToggleText(
+        assertNull(DirectRouter.contextualToggleText(
             "关闭这个", listOf("打开手电筒")))
         assertTrue(ContextualSave.isIntent("保存"))
         assertTrue(ContextualSave.isIntent("存一下"))
-        assertEquals("打开微信", DirectRouter.contextualRepeatText(
+        assertNull(DirectRouter.contextualRepeatText(
             "再来一次", listOf("打开微信")))
         assertTrue(ModelRoles.speedScore("gemini-2.5-pro") < 70)
         assertTrue(ModelRoles.speedScore("glm-4.7-flash") >= 70)

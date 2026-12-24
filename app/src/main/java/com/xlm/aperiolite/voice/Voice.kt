@@ -1157,6 +1157,39 @@ class InAppRecognizer(
     // 闭包把整个识别器（连同界面回调）钉在消息队列里等超时
     private val mainHandler = Handler(Looper.getMainLooper())
     private var finishTimeoutRunnable: Runnable? = null
+    // 听一句看门狗：引擎不回结果也不报错时强制收尾释放
+    private var listenStartedAt = 0L
+    private var listenLastActivityAt = 0L
+    private var watchdogRunnable: Runnable? = null
+
+    private fun cancelWatchdog() {
+        watchdogRunnable?.let { mainHandler.removeCallbacks(it) }
+        watchdogRunnable = null
+    }
+
+    private fun scheduleWatchdog(myGen: Int) {
+        cancelWatchdog()
+        lateinit var r: Runnable
+        r = Runnable {
+            if (watchdogRunnable === r) watchdogRunnable = null
+            if (myGen != gen || !listening) return@Runnable
+            if (!MicListenWatchdogLogic.shouldForceStop(
+                    listenStartedAt, listenLastActivityAt,
+                    System.currentTimeMillis())) {
+                scheduleWatchdog(myGen)
+                return@Runnable
+            }
+            listening = false
+            gen++
+            voiceFailureLog("asr_listen_watchdog", null,
+                recognizerEngine)
+            destroyRecognizer()
+            safeErrorCode(SpeechRecognizer.ERROR_SPEECH_TIMEOUT)
+            safeError("没听清，再说一次")
+        }
+        watchdogRunnable = r
+        mainHandler.postDelayed(r, 5_000L)
+    }
 
     /** SpeechRecognizer 必须主线程创建/调用：非主线程进来
      *  转投主线程，不在调用线程直接碰识别器崩进程。 */
@@ -1195,11 +1228,15 @@ class InAppRecognizer(
 
     private fun startInner() {
         cancelFinishTimeout()
+        cancelWatchdog()
         val myGen = ++gen
         lastPartial = ""
         // 在线识别断网不启动：直接报联网错误，通话按联网退避等网络回来，
-        // 不响提示音、不白占麦克风
+        // 不响提示音、不白占麦克风。上一轮还在听先真销毁，
+        // 旧版只翻 listening=false，旧识别器还在录、回调被
+        // 代次丢弃，麦克风一直占用没人收尾
         if (!VoiceInput.online(ctx)) {
+            if (listening) destroyRecognizer()
             listening = false
             safeErrorCode(SpeechRecognizer.ERROR_NETWORK)
             safeError(errorText(SpeechRecognizer.ERROR_NETWORK))
@@ -1229,17 +1266,24 @@ class InAppRecognizer(
         sr.setRecognitionListener(object : RecognitionListener {
             override fun onReadyForSpeech(params: Bundle?) {}
             override fun onBeginningOfSpeech() {
-                if (myGen == gen) noteSound()
+                if (myGen == gen) {
+                    listenLastActivityAt = System.currentTimeMillis()
+                    noteSound()
+                }
             }
             override fun onRmsChanged(rmsdB: Float) {
                 // RMS 各引擎标尺不一，只把明显有声当活动；
                 // 临时文字回调还会再兜底刷新静默计时。
-                if (myGen == gen && rmsdB > 4f) noteSound()
+                if (myGen == gen && rmsdB > 4f) {
+                    listenLastActivityAt = System.currentTimeMillis()
+                    noteSound()
+                }
             }
             override fun onBufferReceived(buffer: ByteArray?) {}
             override fun onEndOfSpeech() {}
             override fun onPartialResults(partialResults: Bundle?) {
                 if (myGen != gen) return
+                listenLastActivityAt = System.currentTimeMillis()
                 val text = bestText(partialResults)
                 // 临时文字没变不重复回调，免得界面无谓重组
                 if (text.isNotEmpty() && text != lastPartial) {
@@ -1250,6 +1294,7 @@ class InAppRecognizer(
             override fun onResults(results: Bundle?) {
                 if (myGen != gen) return
                 cancelFinishTimeout()
+                cancelWatchdog()
                 listening = false
                 VoiceInput.noteSuccess(ctx, roundEngine)
                 // 最终结果为空但临时文字已有，就用临时文字，不白说
@@ -1260,6 +1305,7 @@ class InAppRecognizer(
             override fun onError(error: Int) {
                 if (myGen != gen) return
                 cancelFinishTimeout()
+                cancelWatchdog()
                 listening = false
                 // 联网/语言失败记账（认本轮引擎）：下一轮自动换一家
                 VoiceInput.noteFailure(ctx, error, roundEngine)
@@ -1288,6 +1334,9 @@ class InAppRecognizer(
             override fun onEvent(eventType: Int, params: Bundle?) {}
         })
         listening = true
+        listenStartedAt = System.currentTimeMillis()
+        listenLastActivityAt = listenStartedAt
+        scheduleWatchdog(myGen)
         try {
             sr.startListening(
                 Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
@@ -1318,6 +1367,9 @@ class InAppRecognizer(
             )
         } catch (_: Exception) {
             listening = false
+            cancelWatchdog()
+            // 启动抛错实例状态不明：真销毁，不留半启动占麦
+            destroyRecognizer()
             voiceFailureLog("asr_start_failed", null, roundEngine,
                 "reason=start_listening")
             if (myGen == gen) safeError(VoiceInput.unavailableText())
@@ -1349,9 +1401,10 @@ class InAppRecognizer(
                 finishTimeoutRunnable = null
             if (myGen == gen && listening) {
                 listening = false
+                cancelWatchdog()
                 voiceFailureLog("asr_finish_timeout", null,
                     roundEngine)
-                runCatching { recognizer?.cancel() }.onFailure { AppLog.swallowed("Voice", it) }
+                destroyRecognizer()
                 if (lastPartial.isNotEmpty()) safeFinal(lastPartial)
                 else safeError("没听清，再说一次")
             }
@@ -1371,6 +1424,7 @@ class InAppRecognizer(
 
     private fun cancelInner() {
         cancelFinishTimeout()
+        cancelWatchdog()
         gen++
         listening = false
         try { recognizer?.cancel() } catch (e: Exception) { AppLog.swallowed("Voice", e) }
@@ -1381,15 +1435,24 @@ class InAppRecognizer(
 
     private fun destroyInner() {
         cancelFinishTimeout()
+        cancelWatchdog()
         gen++
         listening = false
         destroyRecognizer()
     }
 
     private fun destroyRecognizer() {
-        try { recognizer?.destroy() } catch (e: Exception) { AppLog.swallowed("Voice", e) }
+        val sr = recognizer
         recognizer = null
         recognizerEngine = null
+        // 先摘监听再 cancel/destroy：迟到回调不进门，
+        // 引擎侧麦克风会话真释放，不留绑定占麦
+        runCatching { sr?.setRecognitionListener(null) }
+            .onFailure { AppLog.swallowed("Voice", it) }
+        runCatching { sr?.cancel() }
+            .onFailure { AppLog.swallowed("Voice", it) }
+        runCatching { sr?.destroy() }
+            .onFailure { AppLog.swallowed("Voice", it) }
     }
 
     /**

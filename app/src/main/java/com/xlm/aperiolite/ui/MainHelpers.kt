@@ -1,5 +1,6 @@
 package com.xlm.aperiolite.ui
 
+import androidx.compose.runtime.Immutable
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import com.xlm.aperiolite.data.ModelCapabilities
@@ -33,6 +34,7 @@ internal val PinkCard = Color(0xFFFFE3EC)
 
 /** 电脑快捷键：cap 是 capabilities 里要有的能力，kind/text 是协议命令。
  *  免确认直接发（用户已定），危险类由电脑端协议层拦截。 */
+@Immutable
 internal data class PcShortcut(val label: String, val cap: String,
     val kind: String, val text: String = "")
 
@@ -140,6 +142,7 @@ internal fun parseShortcutImport(
 }
 
 /** Muse/电脑专用对话页的一条记录：我说的话 + 对方回复。 */
+@Immutable
 internal data class PeerMsg(val mine: String, val reply: String,
     val status: String, val at: Long)
 

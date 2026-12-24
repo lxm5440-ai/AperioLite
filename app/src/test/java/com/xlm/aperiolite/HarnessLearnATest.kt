@@ -2,6 +2,7 @@ package com.xlm.aperiolite
 
 import android.content.Context
 import com.xlm.aperiolite.core.AutoToolRouter
+import com.xlm.aperiolite.core.DeviceStateSummary
 import com.xlm.aperiolite.core.ModelShortlist
 import com.xlm.aperiolite.data.Msg
 import com.xlm.aperiolite.tools.Risk
@@ -245,5 +246,25 @@ class HarnessLearnATest {
         assertTrue(pick is AutoToolRouter.Pick.Tools)
         assertEquals(2,
             (pick as AutoToolRouter.Pick.Tools).calls.size)
+    }
+
+    @Test fun routerBodyCarriesStateSummaryLine() {
+        // 短句指代靠状态摘要：选工具请求系统段带状态行，
+        // 不带「不要报工具名」原则行（与选工具职责冲突）
+        DeviceStateSummary.record("flashlight", "手电筒",
+            "打开手电筒", ok = true)
+        try {
+            val body = AutoToolRouter.buildRequestBody(
+                "router-model",
+                tools.filter { it.nameEn == "ledger" },
+                emptyList(), "关闭")
+            val system = body.getJSONArray("messages")
+                .getJSONObject(0).getString("content")
+            assertTrue(system, "[状态]" in system &&
+                "打开手电筒" in system)
+            assertFalse(DeviceStateSummary.PRINCIPLE in system)
+        } finally {
+            DeviceStateSummary.clear()
+        }
     }
 }

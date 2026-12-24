@@ -635,7 +635,7 @@ internal fun parseMcpStdioCall(
     }
     if (rest.isEmpty())
         return McpStdioCallDraft("", emptyMap(), null,
-            "没说清调用哪个工具，未调用")
+            "还差要调用哪个工具，告诉我工具名就行，未调用")
     var timeoutSec: Int? = null
     MCP_TIMEOUT_MARKER.find(rest)?.let { m ->
         timeoutSec = m.groupValues[1].toIntOrNull()?.coerceIn(5, 600)

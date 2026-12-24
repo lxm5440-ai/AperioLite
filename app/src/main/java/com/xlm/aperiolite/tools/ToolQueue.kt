@@ -6,6 +6,7 @@ import android.content.Context
 import com.xlm.aperiolite.core.Stop
 import com.xlm.aperiolite.data.RestoreGate
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.locks.Lock
 
 // 常量正则只编译一次：原先每次调用都重新编译，费电费时；表达式原文未动。
 private val cachedRegexToolQueue1 by lazy { Regex("\\s+") }
@@ -32,9 +33,11 @@ const val MAX_TOOL_CALLS = 8
 private val TOOL_TARGET_RE = Regex(
     "[^\\s，。；、\"']*(?:/[^\\s，。；、\"']+|\\.[A-Za-z0-9]{2,5})")
 
-// 全局串行锁在 Tools.kt 的 toolExecutionLock：队列整段持锁，
-// 单工具直达/通话/唤醒窗/工作流也进同一把锁，不再绕过队列
-// 并发写同一文件。支付确认暂停时释放，确认后续跑重新排队。
+// 全局读写锁在 Tools.kt：含写件的队列整段持写锁防多件被
+// 别的任务插队并发写同一文件；全只读队列整段持读锁，与
+// 外来只读并发，不把只读堵在整批后面。单工具直达/通话/
+// 唤醒窗/工作流进同一把锁。支付确认暂停时释放，确认后
+// 剩余队列重新排队。
 
 sealed class ToolQueueItem {
     /** [notes] 代码补参/归一回显（素材来源/默认值），
@@ -49,12 +52,72 @@ sealed class ToolQueueItem {
     /** 不认识/禁止这类开跑前就定性的失败，占位保顺序，不拖其余。
      *  参数硬问题另带 [argRetryHint]（给模型精准重试一次）
      *  与 [argAskText]（重试后还缺、只问用户一个点），
-     *  调用方据此真重问模型一轮，不笼统报参数没给清。 */
+     *  调用方据此真重问模型一轮，不笼统报参数没给清。
+     *  [fallbackToModel]=true 是另一回事（去规则化瘦身）：
+     *  模型选错/编造工具名、元工具误调且直达救不回、纯闲聊
+     *  硬找工具——这不是失败，不许把「没找到能办它的工具」
+     *  当最终回复上屏，退回模型当普通观察自然回答；
+     *  [text] 只留内部留痕，[modelObservation] 是喂模型的
+     *  观察（不带工具名，免得模型复读）。真执行真失败、
+     *  禁止/毁系统、付款、外部注入、已知工具参数问题、
+     *  否定/疑问闸门都不走回退，保持硬拦明说。 */
     data class Failed(val name: String, val text: String,
                       val argRetryHint: String = "",
-                      val argAskText: String = "") :
+                      val argAskText: String = "",
+                      val fallbackToModel: Boolean = false,
+                      val modelObservation: String = "") :
         ToolQueueItem()
 }
+
+/** 回退给模型时只留这一条原则（用户定）：不报工具名、
+ *  不说没有工具、更不许假装已执行。 */
+const val TOOL_FALLBACK_PRINCIPLE =
+    "没有合适工具就直接自然回答，不要报工具名或说没有工具，" +
+        "不要声称已执行任何操作；确实办不了就自然说明这次" +
+        "没办成、给出能做的替代或只问一个关键点。"
+
+/**
+ * 队列回退计划（纯逻辑，调用方与单测共用一处判定）：
+ * [executable] 是要真跑/硬拦明说的件（Run 与非回退 Failed），
+ * [fallback] 是退回模型自然答的件，永不进队列、永不上屏。
+ * 全部回退（[allFallback]）时调用方回模型自然答且不再带
+ * 工具防循环；混合时只跑 [executable]，[observation] 并入
+ * 汇总提示让模型顺带自然回应那部分，带不了就日志留痕。
+ */
+data class ToolQueueFallbackPlan(
+    val executable: List<ToolQueueItem>,
+    val fallback: List<ToolQueueItem.Failed>
+) {
+    val allFallback: Boolean
+        get() = executable.isEmpty() && fallback.isNotEmpty()
+
+    /** 喂模型的观察：只说原则与定性，不带工具名/内部文案。 */
+    val observation: String
+        get() = if (fallback.isEmpty()) "" else
+            fallback.map { it.modelObservation }
+                .filter { it.isNotBlank() }.distinct()
+                .joinToString("；")
+                .let { obs ->
+                    (if (obs.isEmpty()) "" else obs + "。") +
+                        TOOL_FALLBACK_PRINCIPLE
+                }
+}
+
+fun planToolQueueFallback(
+    items: List<ToolQueueItem>
+): ToolQueueFallbackPlan {
+    val fallback = items.filterIsInstance<ToolQueueItem.Failed>()
+        .filter { it.fallbackToModel }
+    return ToolQueueFallbackPlan(
+        executable = items.filterNot {
+            it is ToolQueueItem.Failed && it.fallbackToModel },
+        fallback = fallback)
+}
+
+/** 只留要真跑/硬拦的件：回退件不进队列、不上屏。 */
+fun stripToolQueueFallback(
+    items: List<ToolQueueItem>
+): List<ToolQueueItem> = planToolQueueFallback(items).executable
 
 /** 一条结果：(工具名， 成败， 结果文字)；工具名空 = 队列说明行。 */
 typealias ToolQueueResult = Triple<String, Boolean, String>
@@ -121,7 +184,9 @@ data class ToolQueueOutcome(
     val typedResults: List<ToolOutcome> = emptyList()
 )
 
-/** 模型 tool_calls → 队列项：不认识/禁止变失败占位，其余真执行项。 */
+/** 模型 tool_calls → 队列项：禁止/参数问题变失败占位，
+ *  不认识/元误调救不回/纯闲聊硬找工具变回退项退回模型，
+ *  其余真执行项。 */
 fun toolQueueItemsFromCalls(
     tools: List<Tool>, calls: List<Pair<String, String>>, userText: String
 ): List<ToolQueueItem> {
@@ -129,17 +194,26 @@ fun toolQueueItemsFromCalls(
     val index = ToolIndex(tools)
     // 模型空转多步防线：同工具同参数重复调用只办一次，
     // 不让一批 8/9 步全是内部排查空转（2026-12-22 真机）
-    val distinctCalls = calls.distinctBy {
-        index.normalize(it.first).ifEmpty { it.first } to
-            it.second.trim()
+    // 可重复动作不去重（下一首两次/上滑两个/音量调大
+    // 两次用户真要做两次）；录入/删除/发送等才去重防空转
+    val repeatable = setOf("media_control", "app_operate",
+        "volume", "screen_brightness", "browser_scroll")
+    val userWantsRepeat = listOf("两次", "两遍", "两个",
+        "再来", "重复", "刷两个", "滑两次").any { it in userText }
+    val seenCalls = mutableSetOf<Pair<String, String>>()
+    val distinctCalls = calls.filter { call ->
+        val name = index.normalize(call.first)
+            .ifEmpty { call.first }
+        if (userWantsRepeat || name in repeatable) true
+        else seenCalls.add(name to call.second.trim())
     }
     // 元工具误调转回原任务：任务句被模型调成能力清单/
     // 找文件搜原话/查同名应用时，拦截那几件，换成原话
-    // 直达命中的真工具办原任务；直达也没有就明说没办成，
-    // 内部排查细节不上屏
+    // 直达命中的真工具办原任务；直达也没有就退回模型
+    // 自然答，内部排查细节不上屏
     // 误调判定不要求工具在清单里：模型幻觉出 find_file
     // 这类元工具名、清单里没有时，照样是误调要转回原
-    // 任务，不能多出一件「没有能办它的工具」失败占位
+    // 任务，不能多出一件上屏的失败占位
     fun misuseName(nameEn: String): String =
         index.normalize(nameEn).ifEmpty {
             nameEn.trim().substringAfterLast('.').lowercase()
@@ -164,15 +238,18 @@ fun toolQueueItemsFromCalls(
             return@mapNotNull ToolQueueItem.Run(directBack, userText)
         }
         if (directBack != null) return@mapNotNull null
-        // 非任务闲聊被模型硬找工具：自然接话，不报未执行
-        // （2026-12-23 真机「搞鸡毛」）
-        if (com.xlm.aperiolite.core.AutoToolRouter
-                .pureChatSkipsTools(userText))
-            return@mapNotNull ToolQueueItem.Failed("",
-                "听到了，吐槽归吐槽，我在呢。")
+        // 元工具误调且直达也救不回：不是失败，退回模型
+        // 当普通观察自然回答，不上屏「没找到能办它的工具」；
+        // 非任务闲聊被硬找工具同理（2026-12-23「搞鸡毛」）
+        val pureChat = com.xlm.aperiolite.core.AutoToolRouter
+            .pureChatSkipsTools(userText)
         return@mapNotNull ToolQueueItem.Failed(
             index.tool(norm)?.name ?: "这件事",
-            "这件没办成：没找到能办它的工具")
+            "内部留痕：模型误调元工具且直达未救回，退回模型自然答",
+            fallbackToModel = true,
+            modelObservation = if (pureChat)
+                "这句是闲聊，不需要任何工具"
+            else "这句没有对应可执行的工具")
     }
     val parsed = parseModelCall(index, nameEn, args, userText)
     val hit = parsed.tool?.takeIf { parsed.text.isNotBlank() }
@@ -207,14 +284,21 @@ fun toolQueueItemsFromCalls(
                 argRetryHint = parsed.retryHint,
                 argAskText = parsed.askText)
             else ToolQueueItem.Failed(known.name,
-                "「" + known.name + "」没办成：还没说清具体要办什么")
+                "「" + known.name + "」没办成：还差具体要办什么，告诉我办什么就行")
         }
+        // 纯闲聊硬找工具 / 模型编造未知工具名：退回模型
+        // 自然回答，不生成上屏文案（text 只内部留痕）
         hit == null &&
             com.xlm.aperiolite.core.AutoToolRouter
                 .pureChatSkipsTools(userText) ->
-            ToolQueueItem.Failed("", "听到了，吐槽归吐槽，我在呢。")
+            ToolQueueItem.Failed("",
+                "内部留痕：纯闲聊被模型硬找工具，退回模型自然答",
+                fallbackToModel = true,
+                modelObservation = "这句是闲聊，不需要任何工具")
         hit == null -> ToolQueueItem.Failed(nameEn.ifBlank { "未知工具" },
-            "这件没办成：没有能办它的工具")
+            "内部留痕：模型调用了不存在的工具，退回模型自然答",
+            fallbackToModel = true,
+            modelObservation = "这句没有对应可执行的工具")
         hit.first.risk == Risk.BLOCK -> ToolQueueItem.Failed(hit.first.name,
             "「" + hit.first.name + "」属于禁止操作，未执行")
         else -> ToolQueueItem.Run(hit.first, hit.second,
@@ -285,15 +369,43 @@ fun runToolQueueSequential(
         results += ToolQueueResult(name, outcome.ok, body)
         typedResults += outcome
     }
+    // 队列层兜底：回退项即使被调用方直接传进来（重新生成/
+    // 通话等没接回模型自然答的路），也不记录成失败上屏，
+    // 只日志留痕；全部回退时结果为空，调用方据此回模型或
+    // 保持原回复，不许再拼「没有工具结果」类套话
+    val fallbackPlan = planToolQueueFallback(items)
+    if (fallbackPlan.fallback.isNotEmpty())
+        AppLog.log("ToolQueue", "回退模型自然答 " +
+            fallbackPlan.fallback.size + " 件，不进队列不上屏：" +
+            fallbackPlan.fallback.joinToString("、") {
+                it.name.ifBlank { "闲聊" } })
+    val effectiveItems = fallbackPlan.executable
     val priorReal = ToolPipeline.realCount(priorResults)
     // 队列计划统一走 ToolPipeline.planQueue（上限/超额/总数一处算）
-    val plan = ToolPipeline.planQueue(items, priorReal)
+    val plan = ToolPipeline.planQueue(effectiveItems, priorReal)
     val total = plan.total
     val capped = plan.capped
     val overCap = plan.overCap
-    if (items.isEmpty()) return ToolQueueOutcome(results,
+    if (effectiveItems.isEmpty()) return ToolQueueOutcome(results,
         runId = token, typedResults = typedResults)
-    // 排队等全局串行锁；等待期间被停止就直接明说未执行，
+    // 选锁：本批真执行件全是纯只读（失败占位不执行不算）
+    // 就持读锁，与外来只读并发；混一件写/导航就整段写锁
+    // 独占防插队。嵌套在本线程已持写锁里沿用写锁重入；
+    // 已持读锁又要写锁升不上去，与旧行为一致排队等停止
+    // （只读外层里嵌套写队列本就不该发生）。
+    val queueLock: Lock = when {
+        toolExecutionRwLock.isWriteLockedByCurrentThread ->
+            toolExecutionLock
+        // 付款确认件哪怕名字像只读（如 mcp_ 查询名带付款
+        // 词）也走写锁：确认暂停要释放锁等用户，读锁队列
+        // 不释放会把写工具堵在确认等待后面
+        capped.all { it !is ToolQueueItem.Run ||
+            (isPureReadTool(it.tool) &&
+                !paymentConfirmNeeded(it.tool, it.arg)) } ->
+            toolExecutionReadLock
+        else -> toolExecutionLock
+    }
+    // 排队等全局锁；等待期间被停止就直接明说未执行，
     // 不傻等别的队列跑完才发现自己已被取消
     var locked = false
     var waitedMs = 0L
@@ -301,16 +413,16 @@ fun runToolQueueSequential(
     while (!locked) {
         if (abortedNow()) {
             results += ToolQueueResult("", false,
-                "已停止，剩余 " + items.size + " 个工具未执行")
+                "已停止，剩余 " + effectiveItems.size + " 个工具未执行")
             return ToolQueueOutcome(results, aborted = true,
                 runId = token, typedResults = typedResults)
         }
         locked = try {
-            toolExecutionLock.tryLock(200, TimeUnit.MILLISECONDS)
+            queueLock.tryLock(200, TimeUnit.MILLISECONDS)
         } catch (_: InterruptedException) {
             Thread.currentThread().interrupt()
             results += ToolQueueResult("", false,
-                "已停止，剩余 " + items.size + " 个工具未执行")
+                "已停止，剩余 " + effectiveItems.size + " 个工具未执行")
             return ToolQueueOutcome(results, aborted = true,
                 runId = token, typedResults = typedResults)
         }
@@ -420,7 +532,8 @@ fun runToolQueueSequential(
                             "工具插件异常，未执行"
                         }
                         if (desc.startsWith("现在没有能") ||
-                            desc.startsWith("还没说清")) {
+                            (desc.startsWith("还差要") ||
+                            desc.startsWith("还没说清"))) {
                             record(tool.name,
                                 ToolOutcome.Failure(desc))
                             doneCount++
@@ -431,9 +544,10 @@ fun runToolQueueSequential(
                             // 嵌套队列（持锁层数>1）只退本层，
                             // 不把外层工具的锁也放掉。
                             val remaining = capped.drop(i + 1) +
-                                items.drop(capped.size)
-                            if (toolExecutionLock.holdCount == 1) {
-                                toolExecutionLock.unlock()
+                                effectiveItems.drop(capped.size)
+                            if (queueLock === toolExecutionLock &&
+                                toolExecutionLock.holdCount == 1) {
+                                queueLock.unlock()
                                 locked = false
                             }
                             val callbackOk = try {
@@ -540,7 +654,13 @@ fun runToolQueueSequential(
                         } catch (e: OutOfMemoryError) {
                             throw e
                         } catch (e: Throwable) { AppLog.swallowed("ToolQueue", e) }
-                        if (loopKey != null)
+                        // 缺权限/缺参/取消不喂防绕圈：用户修好
+                        // 权限立刻重试不该被封90秒
+                        if (loopKey != null && (r.ok ||
+                                listOf("权限", "没开", "未授权",
+                                    "无障碍", "还差", "缺",
+                                    "取消", "未接入", "没接入")
+                                    .none { it in r.text }))
                             ToolAntiLoop.record(loopKey, r.ok)
                         // 本批读了外部内容，后面的发送/删除进注入确认
                         if (r.ok && ExternalTaint.isExternalRead(
@@ -577,7 +697,7 @@ fun runToolQueueSequential(
     return ToolQueueOutcome(results, runId = token,
         typedResults = typedResults)
     } finally {
-        if (locked) toolExecutionLock.unlock()
+        if (locked) queueLock.unlock()
     }
 }
 
@@ -602,7 +722,9 @@ fun stripInternalHints(text: String): String {
  */
 fun formatToolQueueResults(results: List<ToolQueueResult>,
                            forModel: Boolean = false): String {
-    if (results.isEmpty()) return "没有工具结果，未执行"
+    // 空汇总=全部回退模型自然答：返回空不上屏套话，
+    // 调用方据此回模型/保持原回复（见队列层兜底）
+    if (results.isEmpty()) return ""
     val real = results.filter { it.first.isNotEmpty() }
     if (real.size == 1 && results.size == 1) {
         val raw = if (forModel)
@@ -616,7 +738,10 @@ fun formatToolQueueResults(results: List<ToolQueueResult>,
             !raw.startsWith("失败") && !raw.startsWith("未执行") &&
             "未执行" !in raw.take(30) && "失败" !in raw.take(30))
             "失败：" + raw else raw
-        return if (text.length <= 8000) text
+        // 喂模型走头+尾截断（6000，保文末媒体标记）；
+        // 给用户看保留 8000 只截头
+        return if (forModel) compactResultForModel(text)
+        else if (text.length <= 8000) text
         else text.take(8000) + "\n…（结果太长，只显示前 8000 字）"
     }
     val perItem = (6000 / maxOf(real.size, 1)).coerceIn(500, 2000)
@@ -630,7 +755,9 @@ fun formatToolQueueResults(results: List<ToolQueueResult>,
         if (name.isEmpty()) text
         else {
             n++
-            val body = if (text.length <= perItem) text
+            val body = if (forModel)
+                compactResultForModel(text, perItem)
+            else if (text.length <= perItem) text
             else text.take(perItem) + "…（结果太长，已截断）"
             n.toString() + ". 「" + name + "」" +
                 (if (ok) "" else "失败：") + body

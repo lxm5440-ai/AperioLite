@@ -228,131 +228,145 @@ internal fun builtinPackTextdigest(): Pair<PluginManifest, Plugin> =
                     "，已改用系统声音朗读")
                 fallbackNote += "，已改用系统声音朗读。"
             }
-            val latch = java.util.concurrent.CountDownLatch(1)
-            val okRef = java.util.concurrent.atomic.AtomicBoolean(false)
-            val errRef = java.util.concurrent.atomic
-                .AtomicReference("")
-            try {
-                readAloudTts?.shutdown()
+            // 系统朗读启动段串行：并发两次朗读不再互掐/关错引擎
+            ReadAloudTtsGate.serial {
+                val latch = java.util.concurrent.CountDownLatch(1)
+                val okRef = java.util.concurrent.atomic.AtomicBoolean(false)
+                val errRef = java.util.concurrent.atomic
+                    .AtomicReference("")
                 var engine: android.speech.tts.TextToSpeech? = null
-                engine = android.speech.tts.TextToSpeech(
-                    ctx.applicationContext) { status ->
-                    if (status !=
-                        android.speech.tts.TextToSpeech.SUCCESS) {
-                        errRef.set("系统语音引擎没起来")
-                        latch.countDown()
-                    } else {
-                        val lang = runCatching {
-                            engine?.setLanguage(Locale.CHINA)
-                        }.getOrNull()
-                        if (lang == null || lang ==
-                            android.speech.tts.TextToSpeech
-                                .LANG_MISSING_DATA || lang ==
-                            android.speech.tts.TextToSpeech
-                                .LANG_NOT_SUPPORTED) {
-                            errRef.set("本机缺中文语音包，朗读不了")
+                try {
+                    // 关旧引擎先摘引用再关，只关自己摘下的那台
+                    val previous = readAloudTts
+                    readAloudTts = null
+                    previous?.shutdown()
+                    engine = android.speech.tts.TextToSpeech(
+                        ctx.applicationContext) { status ->
+                        if (status !=
+                            android.speech.tts.TextToSpeech.SUCCESS) {
+                            errRef.set("系统语音引擎没起来")
                             latch.countDown()
                         } else {
-                            engine?.setOnUtteranceProgressListener(
-                                object : android.speech.tts
-                                    .UtteranceProgressListener() {
-                                    override fun onStart(id: String?) {
-                                        // 真开始出声才算朗读成功，
-                                        // speak 入队成功不算
-                                        okRef.set(true)
-                                        latch.countDown()
-                                    }
-                                    override fun onDone(id: String?) {
-                                        if (!okRef.get()) {
+                            val lang = runCatching {
+                                engine?.setLanguage(Locale.CHINA)
+                            }.getOrNull()
+                            if (lang == null || lang ==
+                                android.speech.tts.TextToSpeech
+                                    .LANG_MISSING_DATA || lang ==
+                                android.speech.tts.TextToSpeech
+                                    .LANG_NOT_SUPPORTED) {
+                                errRef.set("本机缺中文语音包，朗读不了")
+                                latch.countDown()
+                            } else {
+                                engine?.setOnUtteranceProgressListener(
+                                    object : android.speech.tts
+                                        .UtteranceProgressListener() {
+                                        override fun onStart(id: String?) {
+                                            // 真开始出声才算朗读成功，
+                                            // speak 入队成功不算
                                             okRef.set(true)
                                             latch.countDown()
                                         }
-                                        engine?.shutdown()
-                                        if (readAloudTts === engine)
-                                            readAloudTts = null
-                                    }
-                                    @Deprecated("旧回调")
-                                    override fun onError(id: String?) {
-                                        if (!okRef.get()) {
-                                            errRef.set("朗读出错")
-                                            latch.countDown()
+                                        override fun onDone(id: String?) {
+                                            if (!okRef.get()) {
+                                                okRef.set(true)
+                                                latch.countDown()
+                                            }
+                                            ReadAloudTtsGate.serial {
+                                                engine?.shutdown()
+                                                if (readAloudTts === engine)
+                                                    readAloudTts = null
+                                            }
                                         }
-                                        engine?.shutdown()
-                                        if (readAloudTts === engine)
-                                            readAloudTts = null
-                                    }
-                                })
-                            // 与通话播报同一套声音设置：
-                            // 默认语速 1.15，调过就按调的
-                            val voiceSp = ctx.getSharedPreferences(
-                                "lite", android.content.Context
-                                    .MODE_PRIVATE)
-                            runCatching {
-                                engine?.setSpeechRate(
-                                    voiceSp.getFloat(
-                                        "ap1_tts_rate", 1.15f)
-                                        .coerceIn(0.7f, 1.8f))
-                                engine?.setPitch(
-                                    voiceSp.getFloat(
-                                        "ap1_tts_pitch", 1f)
-                                        .coerceIn(0.7f, 1.4f))
-                                val wantVoice = voiceSp.getString(
-                                    "ap1_tts_voice", "").orEmpty()
-                                if (wantVoice.isNotBlank()) {
-                                    engine?.voices
-                                        ?.firstOrNull {
-                                            it.name == wantVoice
-                                        }?.let { engine?.voice = it }
-                                }
-                            }.onFailure { AppLog.swallowed("BuiltinPacksInfo", it) }
-                            val voiceParams =
-                                android.os.Bundle().apply {
-                                    putFloat(
-                                        android.speech.tts
-                                            .TextToSpeech.Engine
-                                            .KEY_PARAM_VOLUME,
+                                        @Deprecated("旧回调")
+                                        override fun onError(id: String?) {
+                                            if (!okRef.get()) {
+                                                errRef.set("朗读出错")
+                                                latch.countDown()
+                                            }
+                                            ReadAloudTtsGate.serial {
+                                                engine?.shutdown()
+                                                if (readAloudTts === engine)
+                                                    readAloudTts = null
+                                            }
+                                        }
+                                    })
+                                // 与通话播报同一套声音设置：
+                                // 默认语速 1.15，调过就按调的
+                                val voiceSp = ctx.getSharedPreferences(
+                                    "lite", android.content.Context
+                                        .MODE_PRIVATE)
+                                runCatching {
+                                    engine?.setSpeechRate(
                                         voiceSp.getFloat(
-                                            "ap1_tts_volume", 1f)
-                                            .coerceIn(0.2f, 1f))
+                                            "ap1_tts_rate", 1.15f)
+                                            .coerceIn(0.7f, 1.8f))
+                                    engine?.setPitch(
+                                        voiceSp.getFloat(
+                                            "ap1_tts_pitch", 1f)
+                                            .coerceIn(0.7f, 1.4f))
+                                    val wantVoice = voiceSp.getString(
+                                        "ap1_tts_voice", "").orEmpty()
+                                    if (wantVoice.isNotBlank()) {
+                                        engine?.voices
+                                            ?.firstOrNull {
+                                                it.name == wantVoice
+                                            }?.let { engine?.voice = it }
+                                    }
+                                }.onFailure { AppLog.swallowed("BuiltinPacksInfo", it) }
+                                val voiceParams =
+                                    android.os.Bundle().apply {
+                                        putFloat(
+                                            android.speech.tts
+                                                .TextToSpeech.Engine
+                                                .KEY_PARAM_VOLUME,
+                                            voiceSp.getFloat(
+                                                "ap1_tts_volume", 1f)
+                                                .coerceIn(0.2f, 1f))
+                                    }
+                                val r = engine?.speak(speakText,
+                                    android.speech.tts.TextToSpeech
+                                        .QUEUE_FLUSH, voiceParams,
+                                    "ap2-read")
+                                if (r != android.speech.tts.TextToSpeech
+                                        .SUCCESS) {
+                                    errRef.set("语音引擎拒绝朗读")
+                                    latch.countDown()
                                 }
-                            val r = engine?.speak(speakText,
-                                android.speech.tts.TextToSpeech
-                                    .QUEUE_FLUSH, voiceParams,
-                                "ap2-read")
-                            if (r != android.speech.tts.TextToSpeech
-                                    .SUCCESS) {
-                                errRef.set("语音引擎拒绝朗读")
-                                latch.countDown()
                             }
                         }
                     }
+                    readAloudTts = engine
+                } catch (_: Exception) {
+                    return@action ToolResult(false,
+                        "朗读启动失败，未朗读")
                 }
-                readAloudTts = engine
-            } catch (_: Exception) {
-                return@action ToolResult(false,
-                    "朗读启动失败，未朗读")
-            }
-            val finished = latch.await(6,
-                java.util.concurrent.TimeUnit.SECONDS)
-            when {
-                !finished -> {
-                    // 可能只是引擎迟迟没回调开始：不掐掉，
-                    // 但也不能报已朗读
-                    ToolResult(false,
-                        fallbackNote +
-                            "已交给语音引擎，但没确认开始出声，" +
-                            "不能确定朗读了；没声音就再试一次")
-                }
-                okRef.get() -> ToolResult(true, fallbackNote +
-                    "已开始朗读（" +
-                    speakText.length + " 字" +
-                    (if (body.length > 600) "，只读前600字" else "") +
-                    "，已收到开始出声的确认）")
-                else -> {
-                    readAloudTts?.shutdown(); readAloudTts = null
-                    ToolResult(false, fallbackNote +
-                        errRef.get().ifEmpty { "朗读失败" } +
-                        "，未朗读")
+                val finished = latch.await(6,
+                    java.util.concurrent.TimeUnit.SECONDS)
+                when {
+                    !finished -> {
+                        // 可能只是引擎迟迟没回调开始：不掐掉，
+                        // 但也不能报已朗读
+                        ToolResult(false,
+                            fallbackNote +
+                                "已交给语音引擎，但没确认开始出声，" +
+                                "不能确定朗读了；没声音就再试一次")
+                    }
+                    okRef.get() -> ToolResult(true, fallbackNote +
+                        "已开始朗读（" +
+                        speakText.length + " 字" +
+                        (if (body.length > 600) "，只读前600字" else "") +
+                        "，已收到开始出声的确认）")
+                    else -> {
+                        // 只关本次建的引擎，不误关后来那次的
+                        if (readAloudTts === engine) {
+                            engine?.shutdown()
+                            readAloudTts = null
+                        }
+                        ToolResult(false, fallbackNote +
+                            errRef.get().ifEmpty { "朗读失败" } +
+                            "，未朗读")
+                    }
                 }
             }
         }))

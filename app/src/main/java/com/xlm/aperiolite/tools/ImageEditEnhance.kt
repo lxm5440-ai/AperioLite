@@ -225,7 +225,7 @@ data class CloudEditRequest(
     /** 请求自检：有问题列出来，不带病发给云端。 */
     fun problems(): List<String> {
         val out = mutableListOf<String>()
-        if (prompt.isBlank()) out += "没说清要云端改什么"
+        if (prompt.isBlank()) out += "还差要云端改什么，告诉我怎么改就行"
         if (prompt.length > 500) out += "改图说明太长（超过500字）"
         if (sourceName.isBlank()) out += "没指定要改哪张图"
         return out

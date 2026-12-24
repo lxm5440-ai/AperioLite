@@ -170,6 +170,13 @@ object WakeVad {
     class Window(private val triggerScore: Double = 2.2) {
         var score = 0.0
             private set
+        /** 本轮攒分峰值（差一点触发的留痕/计数用）：分散到
+         *  0 后峰值仍保留，调用方读完 [clearPeak] 或 [reset]
+         *  才清——不然「攒过分又散掉」永远读不到峰值。
+         *  原先峰值存在 WakeService 字段里，现收回窗口自己
+         *  管，待命线程重建窗口即清，不带上一轮残峰。 */
+        var peakScore = 0.0
+            private set
         // 本轮攒分里出现过的高质量人声帧。快触发要求至少一帧真像
         // 人声；全是被封顶的弱帧则走长线，避免持续轰鸣 100ms 就
         // 启动确认识别，也避免真人声特征偏科时永远不触发。
@@ -213,6 +220,7 @@ object WakeVad {
             // 分数封顶：环境声攒一晚上也不能攒出天文数字，
             // 后面一个响动就瞬间触发；封顶后真喊仍是快触发。
             if (score > WEAK_TRIGGER_SCORE) score = WEAK_TRIGGER_SCORE
+            if (score > peakScore) peakScore = score
             if (score == 0.0) {
                 strongFrames = 0
                 loudFrames = 0
@@ -227,9 +235,16 @@ object WakeVad {
 
         fun reset() {
             score = 0.0
+            peakScore = 0.0
             strongFrames = 0
             loudFrames = 0
             hangoverFrames = 0
+        }
+
+        /** 只清峰值不清当前分：差一点提示/计数读完峰值后
+         *  调用，下一轮攒分从新峰值算。 */
+        fun clearPeak() {
+            peakScore = 0.0
         }
 
         private companion object {

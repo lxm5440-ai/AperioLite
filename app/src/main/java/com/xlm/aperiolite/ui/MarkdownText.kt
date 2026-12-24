@@ -20,6 +20,7 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.key
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.getValue
@@ -64,27 +65,37 @@ import androidx.compose.ui.unit.sp
 
 // ================= 纯解析：块级模型 =================
 
+// @Immutable 约定（性能攒批）：解析产物字段全 val、内含 List
+// 按不可变用——解析器建好后不再原地改（rows/items 等局部
+// ArrayList 构造后即弃引用，缓存复用同一实例），渲染只读。
+// 流式增量复用已完成块靠的就是参数相等可跳过重排。
+@Immutable
 internal sealed interface MdBlock {
     /** 在原文中的起始偏移，流式增量重切尾巴用。 */
     val srcStart: Int
 }
 
+@Immutable
 internal data class MdHeading(
     val level: Int, val text: String, override val srcStart: Int = 0
 ) : MdBlock
 
+@Immutable
 internal data class MdParagraph(
     val text: String, override val srcStart: Int = 0
 ) : MdBlock
 
+@Immutable
 internal data class MdCode(
     val language: String, val code: String, override val srcStart: Int = 0
 ) : MdBlock
 
+@Immutable
 internal data class MdQuote(
     val blocks: List<MdBlock>, override val srcStart: Int = 0
 ) : MdBlock
 
+@Immutable
 internal data class MdItem(
     val text: String,
     /** null=普通项，false=未勾选任务，true=已勾选任务。 */
@@ -92,6 +103,7 @@ internal data class MdItem(
     val children: List<MdBlock> = emptyList()
 )
 
+@Immutable
 internal data class MdList(
     val ordered: Boolean,
     val start: Int,
@@ -101,6 +113,7 @@ internal data class MdList(
 
 internal enum class MdAlign { LEFT, CENTER, RIGHT }
 
+@Immutable
 internal data class MdTable(
     val headers: List<String>,
     val aligns: List<MdAlign>,
@@ -108,19 +121,27 @@ internal data class MdTable(
     override val srcStart: Int = 0
 ) : MdBlock
 
+@Immutable
 internal data class MdRule(override val srcStart: Int = 0) : MdBlock
 
 // ================= 纯解析：行内模型 =================
 
+@Immutable
 internal sealed interface MdInline
 
+@Immutable
 internal data class MdText(val text: String) : MdInline
+@Immutable
 internal data class MdCodeSpan(val text: String) : MdInline
+@Immutable
 internal data class MdBold(val children: List<MdInline>) : MdInline
+@Immutable
 internal data class MdItalic(val children: List<MdInline>) : MdInline
+@Immutable
 internal data class MdStrike(val children: List<MdInline>) : MdInline
 
 /** url 为空 = 流式中链接还没写完，只显示文字、不可点。 */
+@Immutable
 internal data class MdLink(
     val children: List<MdInline>, val url: String, val isImage: Boolean = false
 ) : MdInline
@@ -1036,6 +1057,7 @@ internal object MarkdownCache {
 // ================= Compose 渲染 =================
 
 /** 渲染配色：默认光轨台面（墨色字/浅蓝强调），用户气泡可传白字。 */
+@Immutable
 internal data class MarkdownColors(
     val text: Color = Ink,
     val link: Color = Color(0xFF2E7FC2),

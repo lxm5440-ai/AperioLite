@@ -44,11 +44,11 @@ class WakeStandbyLogicTest {
 
     @Test fun stateLabelPriorities() {
         val t = 100_000L
-        assertEquals("通话让开", WakeStandbyLogic.stateLabel(
+        assertEquals("通话占用，待命让开", WakeStandbyLogic.stateLabel(
             true, true, true, t + 9_000L, 0L, true, t))
         assertEquals("确认中", WakeStandbyLogic.stateLabel(
             true, true, false, 0L, 0L, true, t))
-        assertEquals("待命", WakeStandbyLogic.stateLabel(
+        assertEquals("待命低功耗听唤醒词", WakeStandbyLogic.stateLabel(
             true, false, false, 0L, 0L, true, t))
         assertEquals("待命重建中", WakeStandbyLogic.stateLabel(
             true, false, false, 0L, 0L, false, t))

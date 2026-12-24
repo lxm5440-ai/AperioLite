@@ -111,8 +111,12 @@ class WakeEarconMuteManager(
             log("earcon_unmute_failed", "error=${it.javaClass.simpleName}")
         }
         volumeBefore = -1
+        // 清标记走 apply（本函数在主线程，commit 同步写盘
+        // 卡界面）：万一落盘前被杀，残留标记有 5 分钟新鲜
+        // 期+音量未被改动双重判定兜底，不会误解用户静音；
+        // 静音时写标记仍 commit（那笔丢了会一直哑）
         prefs.edit().putBoolean("muted", false)
-            .remove("muted_at").remove("volume_before").commit()
+            .remove("muted_at").remove("volume_before").apply()
     }
 
     companion object {

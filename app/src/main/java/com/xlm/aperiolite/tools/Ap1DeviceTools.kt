@@ -102,7 +102,7 @@ private fun uiTool() = Ap1Tool(
                         .ifBlank { t.substringAfter("填入", "") }
                         .trim().trim('：', ':', '「', '」', ' ')
                     if (value.isBlank()) ToolResult(false,
-                        "没说清输入什么，未输入")
+                        "还差要输入什么，告诉我输入什么就行，未输入")
                     else if (svc == null) ToolResult(false,
                         "无障碍没开，输入不了。去设置→权限开启无障碍")
                     else {
@@ -121,7 +121,7 @@ private fun uiTool() = Ap1Tool(
                             .trim().trim('「', '」', ' ')
                     if (target.isBlank() || svc == null)
                         ToolResult(false,
-                            "没说清等什么，或无障碍没开，未等待")
+                            "还差要等什么，或无障碍没开，未等待；告诉我等什么就行")
                     else {
                         val deadline = System.currentTimeMillis() + 15000
                         var found = false
@@ -145,7 +145,7 @@ private fun uiTool() = Ap1Tool(
                             .trim('「', '」', ' ')
                     if (target.isBlank() || svc == null)
                         ToolResult(false,
-                            "没说清找什么，或无障碍没开，未滚动")
+                            "还差要找什么，或无障碍没开，未滚动；告诉我找什么就行")
                     else {
                         val dm = ctx.resources.displayMetrics
                         var found = svc.findBounds(target) != null
@@ -214,7 +214,7 @@ private fun uiTool() = Ap1Tool(
                             else ToolResult(false, "长按手势没完成")
                         }
                         else -> ToolResult(false,
-                            "没长按：没说清长按什么，或无障碍没开，告诉我长按哪个就行")
+                            "没长按：还差要长按什么，或无障碍没开，告诉我长按哪个就行")
                     }
                 }
                 "双击" in t || "点坐标" in t -> {
@@ -234,7 +234,7 @@ private fun uiTool() = Ap1Tool(
                     }
                     if (point == null || svc == null)
                         ToolResult(false,
-                            "没说清点哪里，或无障碍没开/元素没找到，未点击")
+                            "还差要点哪里，或无障碍没开/元素没找到，未点击；告诉我点哪个就行")
                     else {
                         val ok = if ("双击" in t)
                             svc.tap(point.first, point.second) &&
@@ -996,7 +996,7 @@ private class BrowserExtraTool(
                     target = ""
                 }
                 if (value.isBlank()) return ToolResult(false,
-                    "没说清选哪个选项，未选择")
+                    "还差要选哪个选项，告诉我选哪个就行，未选择")
             }
             "wait" -> {
                 target = cachedRegexAp1DeviceTools1.find(targetText)
@@ -1005,7 +1005,7 @@ private class BrowserExtraTool(
                         .substringBefore("出现").trim()
                         .trim('「', '」', ' ')
                 if (target.isBlank()) return ToolResult(false,
-                    "没说清等什么出现，未等待")
+                    "还差要等什么出现，告诉我等什么就行，未等待")
             }
             "hover" -> {
                 target = cachedRegexAp1DeviceTools1.find(targetText)

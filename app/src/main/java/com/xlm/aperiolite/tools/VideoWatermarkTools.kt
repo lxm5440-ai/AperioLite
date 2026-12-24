@@ -1098,7 +1098,7 @@ private class RemoveVideoWatermarkTool : Tool {
         // 模型空参不许拿最近视频乱办；附了视频空参才按附的办
         if (text.isBlank() && !AttachedVideoHolder.hasFresh())
             return ToolResult(false,
-                "没说清要处理哪个视频，未处理。" +
+                "还差要处理哪个视频，告诉我哪个就行，未处理。" +
                     "附上视频或说「视频去水印」再试")
         try {
             // 1) 找视频：刚附的 > 说的路径 > 按名字/最近一个

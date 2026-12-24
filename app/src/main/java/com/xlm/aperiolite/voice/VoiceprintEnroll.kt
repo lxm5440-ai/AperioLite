@@ -22,6 +22,7 @@ import java.util.concurrent.atomic.AtomicBoolean
  */
 object VoiceprintEnroll {
     private val busy = AtomicBoolean(false)
+    private val micHoldToken = Any()
     private val main = Handler(Looper.getMainLooper())
 
     val recording: Boolean get() = busy.get()
@@ -38,8 +39,9 @@ object VoiceprintEnroll {
             done(false, "正在录这一遍，喊完「小欧小欧」等它结束")
             return
         }
-        // 待命先让麦（底部窗听一句同款 pause/resume）
-        WakeService.pauseStandby()
+        // 待命先让麦：按令牌持有，录完释放才恢复，
+        // 不用 resumeStandby 清掉别的会话的暂停
+        WakeService.holdStandbyForSession(micHoldToken)
         val launched = AppExecutors.launch("voiceprint-enroll") {
             var ok = false
             var msg = "录音没起来，再试一次"
@@ -113,7 +115,7 @@ object VoiceprintEnroll {
                 runCatching { rec?.stop() }.onFailure { AppLog.swallowed("VoiceprintEnroll", it) }
                 runCatching { rec?.release() }.onFailure { AppLog.swallowed("VoiceprintEnroll", it) }
                 busy.set(false)
-                WakeService.resumeStandby(app)
+                WakeService.releaseStandbyForSession(micHoldToken, app)
             }
             main.post { done(ok, msg) }
         }
@@ -121,7 +123,7 @@ object VoiceprintEnroll {
             // 共享池满被拒：标志与待命必须放回去，
             // 不许卡在「正在录」且待命不恢复
             busy.set(false)
-            WakeService.resumeStandby(app)
+            WakeService.releaseStandbyForSession(micHoldToken, app)
             done(false, "现在忙，声纹没录上，稍后再试")
         }
     }

@@ -732,7 +732,7 @@ object ResultAudience {
  * 事），报成结构化问题精准重试 1 次（见 RetryOnce）。
  * 未声明的字段一律原样保留：模型优先，业务数据不丢。
  */
-enum class ArgKind { TEXT, NUMBER, INTEGER, BOOLEAN, ENUM }
+enum class ArgKind { TEXT, NUMBER, INTEGER, BOOLEAN, ENUM, ARRAY, OBJECT }
 
 data class ArgSpec(
     val field: String,
@@ -776,6 +776,8 @@ object ArgNormalize {
         ArgKind.INTEGER -> "整数" + rangeText(spec)
         ArgKind.BOOLEAN -> "是/否（true/false）"
         ArgKind.TEXT -> "文字"
+        ArgKind.ARRAY -> "数组"
+        ArgKind.OBJECT -> "对象"
     }
 
     private fun rangeText(spec: ArgSpec): String {
@@ -801,8 +803,13 @@ object ArgNormalize {
         "daily" to listOf("每天", "每日", "day"),
         "weekdays" to listOf("工作日", "weekday"),
         "weekend" to listOf("周末", "weekends"),
-        "up" to listOf("上", "向上", "往上"),
-        "down" to listOf("下", "向下", "往下"),
+        "weekly" to listOf("每周", "每星期", "week"),
+        "monthly" to listOf("每月", "month"),
+        "yearly" to listOf("每年", "year"),
+        "scroll_down" to listOf("向下滚动", "往下滚", "下滑"),
+        "scroll_up" to listOf("向上滚动", "往上滚", "上滑"),
+        "up" to listOf("上", "向上", "往上", "向上滚动", "上滑"),
+        "down" to listOf("下", "向下", "往下", "向下滚动", "下滑"),
         "left" to listOf("左", "向左"),
         "right" to listOf("右", "向右"),
         "top" to listOf("顶部", "最上"),
@@ -847,6 +854,8 @@ object ArgNormalize {
                     "number" -> ArgKind.NUMBER
                     "integer", "int", "long" -> ArgKind.INTEGER
                     "boolean", "bool" -> ArgKind.BOOLEAN
+                    "array" -> ArgKind.ARRAY
+                    "object" -> ArgKind.OBJECT
                     else -> ArgKind.TEXT
                 }
             }
@@ -897,6 +906,36 @@ object ArgNormalize {
                 continue
             }
             when (spec.kind) {
+                // 数组/对象原样放行（browser_steps 的 steps
+                // 曾被当文字判 invalid_type，模型正确填参
+                // 也必失败）；字符串形态的 JSON 解析回真值
+                ArgKind.ARRAY -> when (v) {
+                    is org.json.JSONArray ->
+                        out.put(spec.field, v)
+                    is String -> {
+                        val parsed = runCatching {
+                            org.json.JSONArray(v) }.getOrNull()
+                        if (parsed == null) issues += ArgIssue(
+                            spec.field, "invalid_type",
+                            expectedOf(spec))
+                        else out.put(spec.field, parsed)
+                    }
+                    else -> issues += ArgIssue(spec.field,
+                        "invalid_type", expectedOf(spec))
+                }
+                ArgKind.OBJECT -> when (v) {
+                    is JSONObject -> out.put(spec.field, v)
+                    is String -> {
+                        val parsed = runCatching {
+                            JSONObject(v) }.getOrNull()
+                        if (parsed == null) issues += ArgIssue(
+                            spec.field, "invalid_type",
+                            expectedOf(spec))
+                        else out.put(spec.field, parsed)
+                    }
+                    else -> issues += ArgIssue(spec.field,
+                        "invalid_type", expectedOf(spec))
+                }
                 ArgKind.TEXT -> when (v) {
                     is String -> out.put(spec.field, v.trim())
                     // 数字/开关填进文字字段：确定性转文字

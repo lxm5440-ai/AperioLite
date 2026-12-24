@@ -57,9 +57,11 @@ class TechPoint12Test {
         assertTrue("空 catch 残留: $offenders", offenders.isEmpty())
         // 剩余 catch (_: 都是有回退值的刻意降级（解析默认/
         // 探测失败回 false 等），2026-12-23 实测 260 处；
+        // 2026-12-24 修复批4：Backup.kt 9 处改走
+        // AppLog.swallowed 留痕（回退值不变），棘轮降到 251。
         // 棘轮只许降不许升，新增静默吞先过 AppLog.swallowed。
-        assertTrue("catch (_: 增至 $underscoreCatch，超过棘轮 260",
-            underscoreCatch <= 260)
+        assertTrue("catch (_: 增至 $underscoreCatch，超过棘轮 251",
+            underscoreCatch <= 251)
     }
 
     @Test fun giantFilesDoNotGrowBack() {

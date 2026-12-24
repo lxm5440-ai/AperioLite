@@ -28,6 +28,41 @@ private val cachedRegexNodeServer3 by lazy { Regex("[a-z0-9!#$%&'*+.^_`|~-]+") }
 private val cachedRegexNodeServer4 by lazy { Regex("[0-9]{1,10}") }
 
 /**
+ * 单来源并发连接准入：计数与加入必须同一把锁内完成。
+ * 以前计数在锁内、加入在锁外，两个 accept 线程同时
+ * 数到上限以下就双双放行，单 IP 上限形同虚设；
+ * 释放/清空也走同一把锁，不与计数交错。
+ */
+internal class NodeClientAdmission<T>(
+    private val limit: Int,
+    private val keyOf: (T) -> Any?
+) {
+    private val lock = Any()
+    private val active = mutableSetOf<T>()
+
+    /** 同来源未达上限才登记并放行；达上限不登记返回 false。 */
+    fun tryClaim(client: T): Boolean = synchronized(lock) {
+        val key = keyOf(client)
+        if (active.count { keyOf(it) == key } >= limit) false
+        else {
+            active += client
+            true
+        }
+    }
+
+    fun release(client: T) {
+        synchronized(lock) { active -= client }
+    }
+
+    /** 取走并清空全部登记（停服/失效时逐个关连接用）。 */
+    fun drain(): List<T> = synchronized(lock) {
+        active.toList().also { active.clear() }
+    }
+
+    fun activeCount(): Int = synchronized(lock) { active.size }
+}
+
+/**
  * Aperio 本机节点服务：用户手动开才监听。
  * - Muse/电脑：长期连接码（X-AP2-Pair-Code）下任务、回结果、传文件。
  * - 设备互连：陌生人凭临时邀请码 POST /device/pair 换长期令牌
@@ -55,8 +90,9 @@ object NodeServer {
     // 就能长期占线程，开多条即线程爆炸。满了直接关连接。
     // 每次开启新建、关闭时 shutdown，不残留核心线程。
     @Volatile private var pool: ThreadPoolExecutor? = null
+    // 单 IP 并发上限 6：计数+加入同锁（见 NodeClientAdmission）
     private val activeClients =
-        java.util.Collections.synchronizedSet(mutableSetOf<Socket>())
+        NodeClientAdmission<Socket>(6) { it.inetAddress }
     @Volatile private var udpSocket: java.net.DatagramSocket? = null
     // 常驻通知 + 健康监测：节点活着显示已开启/端口/局域网地址，
     // 意外失效（socket 关/accept 线程退出/地址没了）running 置 false
@@ -178,9 +214,9 @@ object NodeServer {
         sockets = emptyList()
         try { udpSocket?.close() } catch (e: Exception) { AppLog.swallowed("NodeServer", e) }
         udpSocket = null
-        synchronized(activeClients) {
-            activeClients.toList().forEach { runCatching { it.close() }.onFailure { AppLog.swallowed("NodeServer", it) } }
-            activeClients.clear()
+        activeClients.drain().forEach {
+            runCatching { it.close() }
+                .onFailure { e -> AppLog.swallowed("NodeServer", e) }
         }
         pool?.shutdownNow(); pool = null
         healthThread?.interrupt(); healthThread = null
@@ -311,27 +347,25 @@ object NodeServer {
                         try {
                             val client = ss.accept()
                             // 单 IP 并发上限：一个慢连接源占不满
-                            // 4 线程+16 队列，真设备还有路进来
-                            val sameIp = synchronized(activeClients) {
-                                activeClients.count {
-                                    it.inetAddress ==
-                                        client.inetAddress }
-                            }
-                            if (sameIp >= 6) {
+                            // 4 线程+16 队列，真设备还有路进来。
+                            // 计数+登记同锁原子完成，并发 accept
+                            // 不再双双数到上限以下一起放行
+                            if (!activeClients.tryClaim(client)) {
                                 runCatching { client.close() }.onFailure { AppLog.swallowed("NodeServer", it) }
                                 continue
                             }
-                            activeClients += client
                             try {
                                 executor.execute {
                                     try { handle(ctx, client) }
-                                    finally { activeClients -= client }
+                                    finally {
+                                        activeClients.release(client)
+                                    }
                                 }
                             } catch (e: Exception) {
                                 // 池满拒绝/受理失败以前无声丢连接
                                 AppLog.log("节点", "连接未受理：" +
                                     e.javaClass.simpleName)
-                                activeClients -= client
+                                activeClients.release(client)
                                 runCatching { client.close() }.onFailure { AppLog.swallowed("NodeServer", it) }
                             }
                         } catch (_: Exception) {
@@ -369,9 +403,9 @@ object NodeServer {
         cancelNodeNotification()
         try { udpSocket?.close() } catch (e: Exception) { AppLog.swallowed("NodeServer", e) }
         udpSocket = null
-        synchronized(activeClients) {
-            activeClients.toList().forEach { runCatching { it.close() }.onFailure { AppLog.swallowed("NodeServer", it) } }
-            activeClients.clear()
+        activeClients.drain().forEach {
+            runCatching { it.close() }
+                .onFailure { e -> AppLog.swallowed("NodeServer", e) }
         }
         pool?.shutdownNow(); pool = null
         if (hostedByService)

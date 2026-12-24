@@ -128,8 +128,8 @@ object GoalMode {
     fun create(spec: Spec, nowMs: Long): Outcome {
         val goal = spec.goal.trim()
         if (goal.length < 2) return Outcome(null, false,
-            "没说清目标是什么，未设定。例：「设定目标 把唤醒修好；" +
-                "完成样子：喊小欧小欧能唤醒；最多20轮」")
+            "还差目标，没设定。直接告诉我想达成什么就行，" +
+                "比如把唤醒修好、喊小欧小欧能唤醒")
         val maxRounds = spec.maxRounds.coerceIn(1, MAX_ROUNDS_LIMIT)
         val clean = spec.copy(
             goal = goal.take(500),
@@ -344,7 +344,8 @@ object GoalMode {
                 "」，不能记本轮改动")
         val clean = oneSentence(summary)
         if (clean.length < 2) return Outcome(s, false,
-            "没说清这轮改了什么，未记录。例：「本轮改动：修好唤醒误触发」")
+            "还差这轮改了什么，没记录。告诉我这轮改了什么就行，" +
+                "比如修好了唤醒误触发")
         if (s.round < 1) {
             val b = beginRound(s, nowMs)
             if (!b.ok || b.state == null) return b

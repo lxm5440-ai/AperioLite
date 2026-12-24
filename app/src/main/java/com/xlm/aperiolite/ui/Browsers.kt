@@ -155,12 +155,37 @@ abstract class BaseBrowserActivity : ComponentActivity() {
     private var automationDestroyed = false
     private val sensitiveValues = mutableMapOf<String, String>()
     private val automationHandler = Handler(Looper.getMainLooper())
+    // 自动化轮询自适应退避（2026-12-24 性能攒批）：命令
+    // 正常经 Intent 拉起浏览器送达，onNewIntent/onResume
+    // 立刻查队列，轮询只是兜底。以前每 500ms 在主线程
+    // listFiles 扫命令目录，浏览器开着就一直扫。现在有
+    // 待办/等敏感值时保持 500ms，空闲逐次退避到 4 秒
+    // （命令超时 25 秒起，兜底延迟不影响执行），切后台
+    // 直接停轮询，回前台立刻查一次再恢复。
+    private var automationIdleStreak = 0
     private val automationPoll = object : Runnable {
         override fun run() {
             if (automationDestroyed) return
-            if (!automationBusy) processNextAutomation()
-            automationHandler.postDelayed(this, 500)
+            val waiting = if (!automationBusy)
+                processNextAutomation() else true
+            automationIdleStreak = if (waiting) 0
+                else automationIdleStreak + 1
+            val delayMs = when {
+                waiting -> 500L
+                automationIdleStreak >= 3 -> 4_000L
+                automationIdleStreak == 2 -> 2_000L
+                else -> 1_000L
+            }
+            automationHandler.postDelayed(this, delayMs)
         }
+    }
+
+    /** 恢复轮询：先立刻查一次队列，再按退避节奏轮询。 */
+    private fun startAutomationPoll() {
+        if (!automationEnabled || automationDestroyed) return
+        automationHandler.removeCallbacks(automationPoll)
+        automationIdleStreak = 0
+        automationHandler.post(automationPoll)
     }
     // 多标签/历史（单 WebView 切标签重载，逻辑在 TabManager；
     // 状态存现有 prefs，重启恢复标签与历史）
@@ -196,6 +221,7 @@ abstract class BaseBrowserActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        DisplayRefresh.applyTo(this)
         // 必须在本进程创建任何 WebView 之前设数据目录后缀，
         // 两个浏览器进程各用各的目录，登录状态才真正分开
         runCatching { WebView.setDataDirectorySuffix(dataSuffix) }.onFailure { AppLog.swallowed("Browsers", it) }
@@ -218,7 +244,7 @@ abstract class BaseBrowserActivity : ComponentActivity() {
         if (automationEnabled) {
             captureAutomationIntent(intent)
             BrowserAutomation.cleanup(this)
-            automationHandler.post(automationPoll)
+            startAutomationPoll()
         }
     }
 
@@ -655,6 +681,10 @@ abstract class BaseBrowserActivity : ComponentActivity() {
     }
 
     override fun onPause() {
+        // 切后台停自动化轮询：新命令经 Intent 拉起前台时
+        // onResume/onNewIntent 立刻查，不在后台空扫目录；
+        // 正在执行的命令不受影响，做完照常写结果
+        automationHandler.removeCallbacks(automationPoll)
         web?.onPause()
         web?.url?.let {
             prefs.edit().putString(KEY_LAST_URL, it).apply()
@@ -666,6 +696,7 @@ abstract class BaseBrowserActivity : ComponentActivity() {
     override fun onResume() {
         super.onResume()
         web?.onResume()
+        startAutomationPoll()
     }
 
     override fun onDestroy() {
@@ -688,13 +719,16 @@ abstract class BaseBrowserActivity : ComponentActivity() {
     /**
      * 轮询命令队列：一条一条做。敏感命令的值还没经 Intent 送到时
      * 先等（最多约 4 秒），送不到明说失败，不拿空值硬填。
+     * 返回 true = 有待办（在等敏感值/已认领执行），轮询
+     * 保持 500ms；false = 队列空，轮询可退避降频。
      */
-    private fun processNextAutomation() {
-        if (!automationEnabled || automationBusy || automationDestroyed) return
-        val cmd = BrowserAutomation.peekPending(this) ?: return
+    private fun processNextAutomation(): Boolean {
+        if (!automationEnabled || automationDestroyed) return false
+        if (automationBusy) return true
+        val cmd = BrowserAutomation.peekPending(this) ?: return false
         if (cmd.sensitive && !sensitiveValues.containsKey(cmd.id) &&
-            System.currentTimeMillis() - cmd.createdAt < 4_000) return
-        if (!BrowserAutomation.claim(this, cmd)) return
+            System.currentTimeMillis() - cmd.createdAt < 4_000) return true
+        if (!BrowserAutomation.claim(this, cmd)) return true
         automationBusy = true
         val finish = { ok: Boolean, text: String,
                        url: String, title: String ->
@@ -708,14 +742,20 @@ abstract class BaseBrowserActivity : ComponentActivity() {
             sensitiveValues.remove(cmd.id)
             if (cmd.sensitive) runCatching { web?.clearFormData() }.onFailure { AppLog.swallowed("Browsers", it) }
             automationBusy = false
+            // 队列里可能已排着下一条：立刻接上，不等轮询
+            // 退避周期；post 出去免同步连环认领递归
+            if (!automationDestroyed) automationHandler.post {
+                if (!automationBusy && !automationDestroyed)
+                    processNextAutomation()
+            }
         }
         if (BrowserAutomation.isCancelled(this, cmd.id)) {
             finish(false, "命令已取消，未执行", web?.url.orEmpty(), "")
-            return
+            return true
         }
         if (web == null) {
             finish(false, "通用浏览器还没准备好，未执行", "", "")
-            return
+            return true
         }
         when (cmd.action) {
             "open" -> {
@@ -811,6 +851,7 @@ abstract class BaseBrowserActivity : ComponentActivity() {
             }
             else -> runJsCommand(cmd, finish)
         }
+        return true
     }
 
     /** click/fill/scroll/read：JS 执行后等页面稳下来再复读快照。 */

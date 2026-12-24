@@ -51,6 +51,33 @@ private val cachedRegexDshPackTools8 by lazy { Regex("""(?i)ssh(执行|连)[:：
  */
 
 internal object DshLogic {
+    /** MANIFEST.MF 读取上限 1MB：Main-Class 在文件头附近，
+     *  超大清单（压缩炸弹条目）只读前 1MB 找，不整份进内存。 */
+    const val MAX_MANIFEST_BYTES = 1024 * 1024
+
+    /** class 反射嗅探读取上限（与旧的声明大小门槛一致）。 */
+    const val MAX_CLASS_SNIFF_BYTES = 2_000_000
+
+    /**
+     * 限长读流：最多读 [maxBytes] 字节就停（截断语义，
+     * 给找 Main-Class/嗅探标记用），不信任 zip 条目声明
+     * 的大小——声明小、实际解压巨大的条目也只读上限。
+     */
+    fun readLimitedBytes(input: java.io.InputStream,
+                         maxBytes: Int): ByteArray {
+        val out = java.io.ByteArrayOutputStream()
+        val buf = ByteArray(64 * 1024)
+        var total = 0
+        while (total < maxBytes) {
+            val n = input.read(buf, 0,
+                minOf(buf.size, maxBytes - total))
+            if (n < 0) break
+            out.write(buf, 0, n)
+            total += n
+        }
+        return out.toByteArray()
+    }
+
     /** 拆包统计：纯逻辑，单测可跑。 */
     data class ArchiveInfo(
         val entries: Int, val classes: Int, val dex: Int,
@@ -77,7 +104,10 @@ internal object DshLogic {
                             top += n.removeSuffix(".class").replace('/', '.')
                         if (reflection.size < 8 && e.size in 1..2_000_000) {
                             val bytes = runCatching {
-                                zip.getInputStream(e).use { it.readBytes() }
+                                zip.getInputStream(e).use {
+                                    readLimitedBytes(it,
+                                        MAX_CLASS_SNIFF_BYTES)
+                                }
                             }.getOrNull()
                             if (bytes != null) {
                                 val s = String(bytes, Charsets.ISO_8859_1)
@@ -96,7 +126,9 @@ internal object DshLogic {
                     n == "META-INF/MANIFEST.MF" -> {
                         val text = runCatching {
                             zip.getInputStream(e).use {
-                                String(it.readBytes(), Charsets.UTF_8)
+                                String(readLimitedBytes(it,
+                                    MAX_MANIFEST_BYTES),
+                                    Charsets.UTF_8)
                             }
                         }.getOrDefault("")
                         mainClass = cachedRegexDshPackTools1

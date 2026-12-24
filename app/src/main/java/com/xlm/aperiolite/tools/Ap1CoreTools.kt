@@ -30,11 +30,10 @@ private val cachedRegexAp1CoreTools7 by lazy { Regex("""音量\s*([0-9.]+)""") }
 /**
  * AP1 核心功能补齐（第二批）：自定义系统提示词 / 工作区绑定目录 /
  * 录音转文字 / 朗读语速音调 / 网页用户脚本 / 会话分支克隆与长图。
- * 状态存 lite 偏好（与 Ap1State 同一文件），失败明说不假装。
+ * 状态存 lite 偏好（与 Ap1State 同一文件，经 Store 代理），
+ * 失败明说不假装。提示词/工作区/朗读是可丢设置走 apply+
+ * 回读；用户脚本是保存的代码库，保留 commit 查结果。
  */
-
-private fun liteSp(ctx: Context) = ctx.applicationContext
-    .getSharedPreferences("lite", Context.MODE_PRIVATE)
 
 /** 自定义系统提示词：每轮经 Ap1State.hintForModel 注入。 */
 private fun customPromptTool() = Ap1Tool(
@@ -43,19 +42,19 @@ private fun customPromptTool() = Ap1Tool(
         "「系统提示词 查看」、「系统提示词 清空」恢复默认。",
     listOf("系统提示词", "自定义提示词"), Risk.SAFE
 ) { ctx, text ->
-    val sp = liteSp(ctx)
     val arg = text.trim().removePrefix("请帮我").removePrefix("帮我")
         .trim().removePrefix("系统提示词").removePrefix("自定义提示词")
         .trim().trim('：', ':')
-    val cur = sp.getString("ap1_custom_prompt", "").orEmpty()
+    val cur = Store.liteString(ctx, "ap1_custom_prompt", "").orEmpty()
     when {
         arg.isEmpty() || arg in listOf("show", "查看", "看看") ->
             ToolResult(true, if (cur.isBlank())
                 "还没设自定义提示词，说「系统提示词 set 你是…」设置"
             else "当前系统提示词：\n" + cur)
         arg in listOf("clear", "清空", "删除", "恢复默认") -> {
-            sp.edit().remove("ap1_custom_prompt").commit()
-            if (sp.getString("ap1_custom_prompt", "").isNullOrEmpty())
+            Store.removeAsync(ctx, "ap1_custom_prompt")
+            if (Store.liteString(ctx, "ap1_custom_prompt", "")
+                    .isNullOrEmpty())
                 ToolResult(true, "已清空，恢复默认提示词")
             else ToolResult(false, "清空后还在，未清掉")
         }
@@ -71,8 +70,8 @@ private fun customPromptTool() = Ap1Tool(
             val v = raw.take(4000)
             if (v.isEmpty()) ToolResult(false, "内容是空的，未设置")
             else {
-                sp.edit().putString("ap1_custom_prompt", v).commit()
-                if (sp.getString("ap1_custom_prompt", "") == v)
+                Store.putStringAsync(ctx, "ap1_custom_prompt", v)
+                if (Store.liteString(ctx, "ap1_custom_prompt", "") == v)
                     ToolResult(true, "已设置系统提示词（" + v.length +
                         " 字），下一轮起生效" +
                         truncSaveNote(raw, 4000, "提示词"))
@@ -90,17 +89,17 @@ private fun workspaceBindTool() = Ap1Tool(
         "绑定后该目录 AGENTS.md 自动带给模型。",
     listOf("工作区目录", "绑定工作区"), Risk.SAFE
 ) { ctx, text ->
-    val sp = liteSp(ctx)
     val arg = text.trim().removePrefix("请帮我").removePrefix("帮我")
         .trim().removePrefix("工作区目录").removePrefix("绑定工作区")
         .trim()
     when {
-        arg in listOf("unbind", "解绑") -> {
-            sp.edit().remove("ap1_workspace_dir").commit()
-            ToolResult(true, "已解绑工作区目录")
-        }
+        arg in listOf("unbind", "解绑") ->
+            if (Store.removeAsync(ctx, "ap1_workspace_dir"))
+                ToolResult(true, "已解绑工作区目录")
+            else ToolResult(false, "解绑保存失败，未解绑")
         arg.isEmpty() || arg in listOf("show", "查看", "看看") -> {
-            val dir = sp.getString("ap1_workspace_dir", "").orEmpty()
+            val dir = Store.liteString(ctx, "ap1_workspace_dir", "")
+                .orEmpty()
             if (dir.isBlank()) ToolResult(true,
                 "还没绑定，说「工作区目录 bind Download/项目名」绑定")
             else {
@@ -144,12 +143,15 @@ private fun workspaceBindTool() = Ap1Tool(
                 !f.isDirectory -> ToolResult(false,
                     "目录不存在：" + f.path + "（先建好再绑）")
                 else -> {
-                    sp.edit().putString("ap1_workspace_dir", f.path)
-                        .commit()
-                    val agents = File(f, "AGENTS.md").isFile
-                    ToolResult(true, "已绑定工作区 " + f.path +
-                        if (agents) "，AGENTS.md 会自动带给模型"
-                        else "（目录里没有 AGENTS.md）")
+                    if (!Store.putStringAsync(
+                            ctx, "ap1_workspace_dir", f.path))
+                        ToolResult(false, "绑定保存失败，未绑定")
+                    else {
+                        val agents = File(f, "AGENTS.md").isFile
+                        ToolResult(true, "已绑定工作区 " + f.path +
+                            if (agents) "，AGENTS.md 会自动带给模型"
+                            else "（目录里没有 AGENTS.md）")
+                    }
                 }
             }
         }
@@ -158,7 +160,7 @@ private fun workspaceBindTool() = Ap1Tool(
 
 /** 已绑定工作区目录；没绑定/目录没了返回 null 并由调用方明说。 */
 internal fun boundWorkspace(ctx: Context): File? {
-    val dir = liteSp(ctx).getString("ap1_workspace_dir", "").orEmpty()
+    val dir = Store.liteString(ctx, "ap1_workspace_dir", "").orEmpty()
     if (dir.isBlank()) return null
     val f = File(dir)
     return if (f.isDirectory) f else null
@@ -354,23 +356,23 @@ private fun ttsSettingsTool() = Ap1Tool(
         "默认语速 1.15，改完下一句朗读生效；声音选择在设置→通用→说话声音。",
     listOf("朗读设置", "朗读语速"), Risk.SAFE
 ) { ctx, text ->
-    val sp = liteSp(ctx)
     val arg = text.trim().removePrefix("朗读设置")
         .removePrefix("朗读语速").trim()
-    fun show() = "语速 " + sp.getFloat("ap1_tts_rate", 1.15f) +
-        "，音调 " + sp.getFloat("ap1_tts_pitch", 1f) +
-        "，音量 " + sp.getFloat("ap1_tts_volume", 1f)
+    fun show() = "语速 " + Store.liteFloat(ctx, "ap1_tts_rate", 1.15f) +
+        "，音调 " + Store.liteFloat(ctx, "ap1_tts_pitch", 1f) +
+        "，音量 " + Store.liteFloat(ctx, "ap1_tts_volume", 1f)
     when {
         arg.isEmpty() || arg in listOf("show", "查看") ->
             ToolResult(true, show())
-        arg in listOf("reset", "恢复默认") -> {
-            sp.edit().remove("ap1_tts_rate")
-                .remove("ap1_tts_pitch")
-                .remove("ap1_tts_volume")
-                .remove("ap1_tts_voice").commit()
-            ToolResult(true,
+        arg in listOf("reset", "恢复默认") ->
+            if (Store.editAsync(ctx) { ed ->
+                    ed.remove("ap1_tts_rate")
+                        .remove("ap1_tts_pitch")
+                        .remove("ap1_tts_volume")
+                        .remove("ap1_tts_voice")
+                }) ToolResult(true,
                 "已恢复默认（语速 1.15，音调 1.0，音量 1.0，系统默认声）")
-        }
+            else ToolResult(false, "恢复默认保存失败，未改")
         else -> {
             val rate = cachedRegexAp1CoreTools2.find(arg)
                 ?.groupValues?.get(1)?.toFloatOrNull()
@@ -390,17 +392,16 @@ private fun ttsSettingsTool() = Ap1Tool(
             val v = volume ?: volumeCn
             if (r == null && p == null && v == null) ToolResult(false,
                 "没看懂，给 rate 1.2、pitch 0.9 或 volume 0.8")
-            else {
-                val ed = sp.edit()
-                r?.let { ed.putFloat("ap1_tts_rate",
-                    it.coerceIn(0.7f, 1.8f)) }
-                p?.let { ed.putFloat("ap1_tts_pitch",
-                    it.coerceIn(0.7f, 1.4f)) }
-                v?.let { ed.putFloat("ap1_tts_volume",
-                    it.coerceIn(0.2f, 1f)) }
-                ed.commit()
-                ToolResult(true, "已设置：" + show() + "，下一句朗读生效")
-            }
+            else if (Store.editAsync(ctx) { ed ->
+                    r?.let { ed.putFloat("ap1_tts_rate",
+                        it.coerceIn(0.7f, 1.8f)) }
+                    p?.let { ed.putFloat("ap1_tts_pitch",
+                        it.coerceIn(0.7f, 1.4f)) }
+                    v?.let { ed.putFloat("ap1_tts_volume",
+                        it.coerceIn(0.2f, 1f)) }
+                }) ToolResult(true,
+                    "已设置：" + show() + "，下一句朗读生效")
+            else ToolResult(false, "朗读设置保存失败，未改")
         }
     }
 }
@@ -413,9 +414,9 @@ private fun userScriptTool() = Ap1Tool(
         "「用户脚本 run 去广告」在通用浏览器当前页运行、「用户脚本 删除 去广告」。",
     listOf("用户脚本"), Risk.CONFIRM, contentBody = true
 ) { ctx, text ->
-    val sp = liteSp(ctx)
     fun load(): JSONObject = runCatching {
-        JSONObject(sp.getString("ap1_userscripts", "{}") ?: "{}")
+        JSONObject(Store.liteString(ctx, "ap1_userscripts", "{}")
+            ?: "{}")
     }.getOrDefault(JSONObject())
     val arg = text.trim().removePrefix("用户脚本").trim()
     val all = load()
@@ -444,8 +445,8 @@ private fun userScriptTool() = Ap1Tool(
                     "精简或拆开再存")
             else {
                 all.put(name, js)
-                sp.edit().putString("ap1_userscripts",
-                    all.toString()).commit()
+                Store.putStringSync(ctx, "ap1_userscripts",
+                    all.toString())
                 if (load().optString(name) == js)
                     ToolResult(true, "已保存用户脚本「" + name + "」" +
                         truncSaveNote(rawName, 40, "脚本名"))
@@ -479,8 +480,8 @@ private fun userScriptTool() = Ap1Tool(
             if (!all.has(name)) ToolResult(false, "没有这个脚本：" + name)
             else {
                 all.remove(name)
-                sp.edit().putString("ap1_userscripts",
-                    all.toString()).commit()
+                Store.putStringSync(ctx, "ap1_userscripts",
+                    all.toString())
                 if (!load().has(name))
                     ToolResult(true, "已删除用户脚本「" + name + "」")
                 else ToolResult(false, "删除后还在，未删掉")

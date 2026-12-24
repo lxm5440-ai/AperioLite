@@ -158,6 +158,31 @@ internal fun cleanTitle(text: String): String =
 
 internal fun isCallScreenQuestion(text: String): Boolean {
     val s = text.replace(cachedRegexMainActivity7, "")
+    // 明确指令不抢看屏：亮度/电量/找文件/读这段文字
+    // 是办事不是问当前画面（打开屏幕亮度调到50、
+    // 屏幕太暗了调亮、帮我看看电量、帮我找文件报告、
+    // 读一下这段文字曾全被截屏问屏抢走）
+    if (listOf("亮度", "太暗", "太亮", "调亮", "调暗",
+            "音量", "电量", "手电筒", "手电").any { it in s })
+        return false
+    if (("帮我找" in s || "找一下" in s) &&
+        listOf("文件", "报告", "照片", "视频", "应用",
+            "软件", "文档").any { it in s }) return false
+    if (listOf("读一下", "念一下", "朗读").any { it in s } &&
+        listOf("这段", "文字", "文章", "这句", "消息")
+            .any { it in s } &&
+        listOf("屏幕", "页面", "这页").none { it in s })
+        return false
+    if (listOf("帮我看看", "看看", "看一下").any {
+            s.startsWith(it) } &&
+        listOf("电量", "天气", "新闻", "时间", "通知",
+            "文件", "几点").any { it in s }) return false
+    if (listOf("打开", "关闭", "关掉", "删除", "发送",
+            "播放", "暂停", "搜索", "生成", "保存", "上滑",
+            "下滑", "下一首", "上一首").any {
+            s.startsWith(it) } &&
+        listOf("这页", "页面上", "屏幕上", "按钮在哪",
+            "点哪个").none { it in s }) return false
     // 明确指当前画面的说法才截屏：「这个模型怎么样」这类闲聊
     // 带「这个」不该误截（慢、还白白把屏幕发给模型）
     val strong = listOf(

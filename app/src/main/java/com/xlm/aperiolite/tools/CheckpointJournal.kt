@@ -225,15 +225,10 @@ object CheckpointJournal {
             })
         return try {
             val f = roundFile(ctx, round.roundId)
-            // 临时文件改名顶替，改名覆盖不了退回直写
-            // （实现见 AtomicFileStore）
+            // 临时文件原子移动顶替（实现见 AtomicFileStore）：
+            // 失败保留旧 journal 原样，不再退回直写截断
             val ok = AtomicFileStore.writeText(f, o.toString(),
-                AtomicFileStore.Options(
-                    rethrow = true,
-                    replaceMode = AtomicFileStore
-                        .ReplaceMode.RENAME_ONLY,
-                    fallback = AtomicFileStore
-                        .Fallback.DIRECT_WRITE))
+                AtomicFileStore.Options(rethrow = true))
             if (!ok) return false
             pruneRounds(ctx)
             true

@@ -103,7 +103,18 @@ class BrowserOpenTool : Tool {
 
     private fun urlOf(text: String): String {
         val p = BrowserAutomationTools.params(text)
-        if (p != null) return p.optString("url").trim()
+        if (p != null) {
+            val direct = p.optString("url").trim()
+            if (direct.isNotEmpty()) return direct
+            // url 在 text/query 里也认，不报还没说网址
+            for (k in listOf("text", "query", "input")) {
+                val m = cachedRegexBrowserAutomationTools1
+                    .find(p.optString(k))
+                if (m != null) return m.value
+                    .trimEnd('。', '，', '；', ')', '）')
+            }
+            return ""
+        }
         val m = cachedRegexBrowserAutomationTools1
             .find(stripPaymentMarker(text)) ?: return ""
         return m.value.trimEnd('。', '，', '；', ')', '）')
@@ -266,7 +277,7 @@ class BrowserFillTool : Tool {
         if (field.isEmpty() && selector.isEmpty())
             return ToolResult(false, "没填：还没说填哪个输入框，告诉我是哪个框就行")
         if (value.isEmpty())
-            return ToolResult(false, "没说清填什么内容，未填写")
+            return ToolResult(false, "还差要填的内容，告诉我填什么就行，未填写")
         val out = BrowserAutomation.execute(ctx, "fill",
             targetText = field, selector = selector, value = value,
             sensitive = parsed[3] as Boolean, submit = parsed[4] as Boolean)
@@ -286,8 +297,36 @@ class BrowserScrollTool : Tool {
 
     private fun dirOf(text: String): Pair<String, Int> {
         val p = BrowserAutomationTools.params(text)
-        if (p != null) return p.optString("direction").trim()
-            .ifEmpty { "down" } to p.optInt("amount", 0)
+        if (p != null) {
+            val rawDir = p.optString("direction").trim()
+                .lowercase()
+            val norm = when (rawDir) {
+                "down", "scroll_down", "向下", "向下滚动",
+                "下滑", "下滚" -> "down"
+                "up", "scroll_up", "向上", "向上滚动",
+                "上滑", "上滚" -> "up"
+                "top", "顶部", "最上" -> "top"
+                "bottom", "底部", "最下" -> "bottom"
+                else -> ""
+            }
+            if (norm.isNotEmpty())
+                return norm to p.optInt("amount", 0)
+            // direction 缺失从 text 判断，不默认向下办反
+            val t = listOf("text", "query", "input")
+                .joinToString(" ") { p.optString(it) }
+            val inferred = when {
+                listOf("顶部", "最上", "回到顶")
+                    .any { it in t } -> "top"
+                listOf("底部", "最下", "到底")
+                    .any { it in t } -> "bottom"
+                listOf("向上", "上滚", "往上", "上滑")
+                    .any { it in t } -> "up"
+                listOf("向下", "下滚", "往下", "下滑")
+                    .any { it in t } -> "down"
+                else -> ""
+            }
+            return inferred to p.optInt("amount", 0)
+        }
         val s = text.trim()
         val dir = when {
             listOf("顶部", "最上", "回到顶").any { it in s } -> "top"

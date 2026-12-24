@@ -14,11 +14,17 @@ private val cachedRegexDirectRouter5 by lazy { Regex("^把.{1,20}(打开|开启|
 // 2026-12-23 重架构第一步：自 Core.kt 机械搬移（同包，行为不变）。
 
 /**
- * 第一层：直达路由，关键词命中直接走工具，不靠模型，纯聊天模型也能办事。
- * 单个工具 available/match 抛异常只跳过它；返回统一包 SafeTool，
- * 后面确认卡 describe、执行 run 都不会被坏插件拖闪退。
- * 禁止级（BLOCK）只在没有别的可用工具命中时才返回，让界面明说拒绝，
- * 不让一个禁止级插件挡住本来能办的核心工具。
+ * 第一层：极窄直达路由（2026-12-24 去规则化瘦身，用户
+ * 定死模型为主、工具只能辅助）。不再全工具子串扫描抢答：
+ * 只有确定性 100% 的形状才直达——句首明确命令
+ * （HEAD_TOOLS）、填入插件（RecordEntryRouter）、画面
+ * 提示词/自然生成明确形状、电量/时间等只读明确查询、
+ * 打开/开启/启动+精确应用名（再由 tool.match 验证）。
+ * 带语境/省略/情绪/反问/多步复合的句子一律返回 null
+ * 放行模型结合状态摘要理解，不靠规则猜。
+ * 单个工具 available/match 抛异常只跳过它；返回统一包
+ * SafeTool，后面确认卡 describe、执行 run 都不会被坏
+ * 插件拖闪退。禁止级（BLOCK）不直达，落模型层闸门明说。
  */
 object DirectRouter {
     private val NEGATIVE_WORDS =
@@ -30,12 +36,23 @@ object DirectRouter {
     // 是疑问不是不要，摘掉后由疑问守卫接（见 QUESTION_WORDS）。
     // 真禁止仍拦：「别识别错了」摘掉识别后还剩「别」。
     private val NEGATIVE_EXCEPTIONS =
-        listOf("不要紧", "别担心", "别忘了", "别忘记", "不用谢",
+        listOf("不要紧", "别担心", "别忘了", "别忘记", "别忘", "不用谢",
             "不客气", "别客气", "要不要",
             "特别", "区别", "别人", "告别", "类别", "性别",
             "识别", "别墅", "别致", "分别", "差别", "级别",
             "别名", "派别", "别称", "送别", "久别", "别离",
             "别扭")
+    // 内容型句首：触发词之后的正文是内容，里面的否定/
+    // 怎么/为什么是被记/被译/被搜的东西，不是叫停/提问
+    // （「记一下别迟到」「翻译一下别走」「搜索不要钱的
+    // 游戏」「提醒我明天别忘带伞」曾全被判叫停）。
+    private val CONTENT_HEADS = listOf(
+        "记一下", "记下来", "随手记", "记个事", "备忘",
+        "提醒我", "提醒一下", "到点叫我", "到时候叫我",
+        "翻译", "译一下", "搜索", "搜一下", "搜搜",
+        "查一下", "生成", "制作", "画一张", "写一篇",
+        "写个", "保存为", "存成", "填入", "录入", "登记",
+        "念一下", "读一下", "朗读", "记账", "记一笔")
     private val PART_SPLIT_RE =
         Regex("[；;。\\n，,、]|然后|接着|顺便|还有")
     // 疑问句式：问能不能/是不是/…吗 是在问，不是在下令。
@@ -99,6 +116,19 @@ object DirectRouter {
         "网页点击" to "browser_click",
         "网页多步" to "browser_steps",
         "删除下载目录" to "delete_files",
+        "删除对话" to "chat_manage", "删掉对话" to "chat_manage",
+        // 清理垃圾句首明确命令（定死能力不回归）：只认
+        // 句首形状，疑问尾巴由 route 的疑问守卫拦下放行模型
+        "清理手机垃圾" to "storage_advice",
+        "清除手机垃圾" to "storage_advice",
+        "清理垃圾" to "storage_advice",
+        "清除垃圾" to "storage_advice",
+        "清理缓存" to "storage_advice",
+        "清除缓存" to "storage_advice",
+        "清缓存" to "storage_advice", "清垃圾" to "storage_advice",
+        "扫描手机文件" to "storage_advice",
+        "扫描存储" to "storage_advice",
+        "存储概览" to "storage_advice",
         "删除文件" to "delete_files", "删掉文件" to "delete_files",
         "删除安装包" to "delete_files", "清理安装包" to "delete_files",
         "删除apk" to "delete_files", "删掉apk" to "delete_files",
@@ -215,6 +245,12 @@ object DirectRouter {
         "开闪光" to "flashlight", "关闪光" to "flashlight",
         "把闪光打开" to "flashlight", "把闪光关掉" to "flashlight",
         "开灯" to "flashlight", "关灯" to "flashlight",
+        // 长词在前：WiFi/蓝牙设置须排在打开WiFi/打开蓝牙
+        // 之前，否则短词先命中 break，设置条目成死分支
+        // （2026-12-24 第4批核查实测3条被遮蔽）。
+        "打开WiFi设置" to "open_settings",
+        "打开wifi设置" to "open_settings",
+        "打开蓝牙设置" to "open_settings",
         "打开WiFi" to "wifi_switch", "关闭WiFi" to "wifi_switch",
         "打开wifi" to "wifi_switch", "关闭wifi" to "wifi_switch",
         "打开Wi-Fi" to "wifi_switch", "关闭Wi-Fi" to "wifi_switch",
@@ -269,16 +305,14 @@ object DirectRouter {
         "播放音乐" to "media_control", "下一首" to "media_control",
         "上一首" to "media_control",
         "截屏保存" to "screenshot_save", "截图保存" to "screenshot_save",
-        "截个屏" to "screenshot_save", "截屏" to "screenshot_save",
+        "截个屏" to "screenshot_save", "截个图" to "screenshot_save",
+        "截屏" to "screenshot_save",
         "截图" to "screenshot_save",
         "打开相机" to "open_camera", "拍照" to "open_camera",
         "打开相册" to "open_gallery", "看相册" to "open_gallery",
         "打开日历" to "open_calendar", "看日历" to "open_calendar",
         "打开下载目录" to "open_downloads",
         "打开文件管理器" to "open_downloads",
-        "打开WiFi设置" to "open_settings",
-        "打开wifi设置" to "open_settings",
-        "打开蓝牙设置" to "open_settings",
         "打开显示设置" to "open_settings",
         "打开声音设置" to "open_settings",
         "打开电池设置" to "open_settings",
@@ -313,6 +347,19 @@ object DirectRouter {
         val first = (if (idx < 0) t else t.substring(0, idx + 1))
             .trimEnd('。', '！', '!', '；', ';', ' ')
         if (first.isEmpty()) return false
+        // 内容型句首正文带怎么/为什么是内容不是提问：
+        // 记一下明天问他怎么去/提醒我问张三为什么没来
+        // 不拦；概念词紧跟触发词（翻译怎么说）仍是问
+        val contentHead = stripPoliteHead(first)
+        if (!first.endsWith("吗") && !first.endsWith("？") &&
+            !first.endsWith("?") &&
+            CONTENT_HEADS.any { h ->
+                contentHead.startsWith(h) &&
+                    CONCEPT_QUESTION_WORDS.none {
+                        contentHead.removePrefix(h)
+                            .trimStart(' ', '：', ':')
+                            .startsWith(it) } })
+            return false
         // 请求式疑问是办事不是提问：「能不能帮我打开微信」
         // 「可以把灯关了吗」直接执行；纯信息疑问才拦。
         val request = listOf("能不能帮我", "可不可以帮我",
@@ -325,6 +372,77 @@ object DirectRouter {
                     "去掉", "去除", "播放", "暂停")
                     .any { it in first })
         if (request) return false
+        // 动作句尾巴带「行不行/好不好/可以吗/行吗/成不成」
+        // 是口语请求形（「打开微信行不行」「关掉手电筒
+        // 成不成」），不是问能力；句首没明说动作的「这样
+        // 行不行」仍是疑问。句中带真疑问词（为什么/怎么/
+        // 什么…）的是真在问，不按请求放行：「怎么打开
+        // 微信行不行」仍是疑问。否定已由 isNegated 先拦，
+        // 不在这里放行叫停句。
+        val bareFirst = stripPoliteHead(first)
+            .trimEnd('？', '?', '！', '!', '。', ' ')
+        if (listOf("行不行", "好不好", "可以吗", "行吗", "成不成")
+                .any { bareFirst.endsWith(it) } &&
+            listOf("打开", "关闭", "关掉", "关上", "删除",
+                "删掉", "发送", "发给", "生成", "保存",
+                "搜索", "播放", "暂停", "填入", "录入",
+                "登记", "上滑", "下滑", "左滑", "右滑",
+                "点一下", "调大", "调小", "调高", "调低")
+                .any { bareFirst.startsWith(it) ||
+                    (bareFirst.startsWith("把") &&
+                        it in bareFirst) })
+            // 带真疑问词直接判疑问，不只取消放行——否则
+            // 「打开哪个应用成不成」落下去没人判疑问，
+            // 会被当无歧义直达误执行
+            return listOf("为什么", "为何", "怎么", "如何",
+                "哪个", "哪些", "什么").any { it in bareFirst }
+        // 祈使带吗/？/能不能是口语请求形，不是提问：
+        // 「打开微信好吗」「能不能打开微信」「能打开
+        // 微信吗」「开手电筒？」「下一首？」语音识别还
+        // 常自动加？，以前直达不走、模型调了也被疑问
+        // 闸门拦，等于教用户去掉问号重说。主语在前问
+        // 状态的仍是疑问（「微信能打开吗」「打开微信
+        // 了吗」），句中带真疑问词的也不放行。
+        val imperativeHeads = listOf(
+            "打开", "关闭", "关掉", "关上", "开启", "启动",
+            "删除", "删掉", "发送", "发给", "生成", "保存",
+            "搜索", "播放", "暂停", "继续播放", "下一首",
+            "上一首", "上滑", "下滑", "左滑", "右滑",
+            "填入", "录入", "登记", "调大", "调小", "调高",
+            "调低", "点一下", "截图", "截屏", "拍照")
+        val noTrueQuestion = listOf("为什么", "为何", "怎么",
+            "如何", "哪个", "哪些", "什么", "是不是", "是否")
+            .none { it in bareFirst }
+        if (noTrueQuestion && !bareFirst.endsWith("了吗") &&
+            !bareFirst.endsWith("了没")) {
+            val tailRequest = bareFirst.endsWith("吗") ||
+                bareFirst.endsWith("好吗") ||
+                first.endsWith("？") || first.endsWith("?")
+            val headAction = imperativeHeads.any {
+                bareFirst.startsWith(it) } ||
+                (bareFirst.startsWith("把") &&
+                    imperativeHeads.any { it in bareFirst }) ||
+                (bareFirst.length in 2..8 &&
+                    (bareFirst.startsWith("开") ||
+                        bareFirst.startsWith("关")) &&
+                    listOf("开心", "开始", "开玩笑", "关心",
+                        "关怀", "关于", "关机了").none {
+                        bareFirst.startsWith(it) })
+            if (tailRequest && headAction) return false
+            // 能不能/可不可以/能/可以 + 动作动词打头
+            for (pre in listOf("能不能", "可不可以", "能否",
+                    "能", "可以")) {
+                if (bareFirst.startsWith(pre)) {
+                    val rest = bareFirst.removePrefix(pre)
+                        .removePrefix("帮我").trim()
+                    if (imperativeHeads.any {
+                            rest.startsWith(it) } ||
+                        (rest.startsWith("把") &&
+                            imperativeHeads.any { it in rest }))
+                        return false
+                }
+            }
+        }
         // 填入没办成的追问同理：「为什么没填进去」「怎么
         // 没接入」是催承接重试，不是问原理。以前只有
         // 「？？接入app」豁免，这类带为什么的追问进模型后
@@ -383,8 +501,25 @@ object DirectRouter {
      */
     fun isConceptQuestion(text: String,
                           extraWords: List<String> = emptyList()):
-        Boolean = CONCEPT_QUESTION_WORDS.any { it in text } ||
-        extraWords.any { it in text }
+        Boolean {
+        // 内容型句首的正文带怎么/为什么是内容不是提问：
+        // 「记一下明天问他怎么去」「翻译一下为什么他
+        // 没来」以前整句扫描误拦，叠加模型疑问闸门
+        // 模型调了也执行不了。概念词只看指令头。
+        val head = stripPoliteHead(text.trim())
+        // 概念词紧跟触发词（翻译怎么说）仍是提问；
+        // 正文里才出现（翻译一下为什么他没来）是内容
+        if (CONTENT_HEADS.any { h ->
+                head.startsWith(h) &&
+                    CONCEPT_QUESTION_WORDS.none {
+                        head.removePrefix(h)
+                            .trimStart(' ', '：', ':')
+                            .startsWith(it) } })
+            return false
+        val first = firstSentence(text)
+        return CONCEPT_QUESTION_WORDS.any { it in first } ||
+            extraWords.any { it in first }
+    }
 
     /**
      * 疑问或否定粗筛（原 PcControlTools 私有版，逐词等价）：
@@ -397,11 +532,47 @@ object DirectRouter {
             listOf("不要", "别", "不用", "无需")) ||
             isQuestionForm(text) || isNegated(text)
 
-    /** 否定判定：只看首句，例外词先摘掉（供工作流/模型闸门复用）。 */
-    fun isNegated(text: String): Boolean {
-        var s = firstSentence(text)
+    private fun clauseNegated(clause: String): Boolean {
+        var s = clause
         for (ex in NEGATIVE_EXCEPTIONS) s = s.replace(ex, "")
         return NEGATIVE_WORDS.any { it in s }
+    }
+
+    /** 首句按逗号/然后等切分句（否定只管它那一分句）。 */
+    private fun clausesOf(text: String): List<String> =
+        firstSentence(text).split(PART_SPLIT_RE)
+            .map { it.trim() }.filter { it.isNotEmpty() }
+
+    /** 没被否定的分句（混合指令里真正要办的那部分）。 */
+    fun affirmativeClauses(text: String): List<String> =
+        clausesOf(text).filter { !clauseNegated(it) }
+
+    /** 被否定的分句（模型闸门按分句拦对应动作）。 */
+    fun negatedClauses(text: String): List<String> =
+        clausesOf(text).filter { clauseNegated(it) }
+
+    /**
+     * 否定判定：只看首句，例外词先摘掉。否定只管它
+     * 作用的分句/正文，不再整句一票否决：
+     * - 内容型句首正文里的别/不要是内容（记一下别
+     *   迟到/搜索不要钱的游戏）不算叫停；
+     * - 混合指令有肯定分句时不算整句否定（不要打开
+     *   微信，打开支付宝 / 打开微信，不要删除文件），
+     *   肯定分句照办，被否定那件由模型闸门按分句拦；
+     * - 单分句句首否定仍是叫停（不要打开微信）。
+     */
+    fun isNegated(text: String): Boolean {
+        val first = firstSentence(text)
+        if (!clauseNegated(first)) return false
+        val head = stripPoliteHead(first)
+        if (CONTENT_HEADS.any { h ->
+                head.startsWith(h) &&
+                    clauseNegated(head.removePrefix(h)) &&
+                    !clauseNegated(h) }) return false
+        val clauses = clausesOf(text)
+        if (clauses.size > 1 &&
+            clauses.any { !clauseNegated(it) }) return false
+        return true
     }
 
     private fun stripPoliteHead(t: String): String {
@@ -559,12 +730,150 @@ object DirectRouter {
         return null
     }
 
+    // 第二动作词：开应用名/短动作句里出现即多步复合，整句放行模型拆解。
+    private val SECOND_ACTION_WORDS = listOf(
+        "打开", "开启", "启动", "关闭", "关掉", "删除", "删掉", "发送",
+        "发给", "发消息", "发信息", "发短信", "打电话", "看消息",
+        "查电量", "查一下", "搜索", "播放", "回复", "上滑", "下滑",
+        "刷视频", "刷抖音", "点一下", "截图", "截屏", "拍照", "保存",
+        "转账", "付款", "扫码", "生成", "填入", "录入", "清理垃圾",
+        "翻译", "导航")
+    // 系统入口/开关名不是应用名：各有句首工具，不许开应用候选抢。
+    private val SYSTEM_ENTRY_NAMES = setOf(
+        "手电筒", "手电", "闪光灯", "闪光", "灯", "wifi", "WiFi", "Wi-Fi",
+        "无线网", "无线网络", "无线", "蓝牙", "勿扰", "勿扰模式", "相机",
+        "照相机", "相册", "日历", "设置", "系统设置", "WiFi设置",
+        "wifi设置", "蓝牙设置", "显示设置", "声音设置", "电池设置",
+        "下载目录", "文件管理器", "收藏网址", "限定词", "飞行模式",
+        "热点", "定位", "音量", "声音", "亮度", "屏幕亮度", "静音")
+    // 短动作工具：句中再出现第二动作即多步；内容型工具正文带动作词是内容。
+    private val SHORT_ACTION_TOOLS = setOf(
+        "open_app", "flashlight", "wifi_switch", "dnd_bluetooth", "volume",
+        "screen_brightness", "media_control", "screenshot_save",
+        "open_camera", "open_gallery", "open_calendar", "open_downloads",
+        "open_settings", "storage_advice", "delete_files", "move_file",
+        "copy_file", "make_directory", "dial", "navigate")
+    private val SECOND_CLAUSE_HEADS = listOf(
+        "打开", "关闭", "关掉", "开启", "启动", "查", "搜索", "搜一下",
+        "删除", "删掉", "发送", "发给", "播放", "暂停", "截图", "截屏",
+        "拍照", "生成", "填入", "录入", "上滑", "下滑", "清理", "翻译",
+        "导航", "打电话", "下一首", "上一首", "静音", "再")
+    // 只读明确查询形状（整句锚定）：问能力/电量/时间；实时外部查询
+    // （天气/新闻/股价…）走 RealtimeFacts 判定给 web_search 候选。
+    private val CAPABILITY_SHAPES = setOf(
+        "你能做什么", "你能干什么", "你会什么", "你会干什么", "你有什么功能",
+        "有什么功能", "有哪些功能", "你有什么本事", "有什么本事",
+        "能力清单", "工具清单", "工具列表", "功能清单", "有哪些工具",
+        "有什么工具", "现在有哪些工具", "现在有什么工具", "列出工具",
+        "列出全部工具", "列出所有工具", "查看工具", "详细列一下所有功能")
+    private val STATUS_SHAPE = Regex(
+        "^(查一下|查查|查|看一下|看看|看)?(现在)?(我的)?(手机)?" +
+            "(电量多少|电量还有多少|电量还剩多少|还有多少电量|剩余电量|" +
+            "电池电量|还剩多少电|还有多少电|有多少电|电量|查电量|" +
+            "存储空间还剩多少|存储还剩多少|剩余存储|可用内存|手机状态|" +
+            "系统状态)(吗|呢|啊)?[？?。！!]?$")
+    private val DATETIME_SHAPE = Regex(
+        "^(现在|今天)?(几点了|几点啦|几点|什么时间|现在时间|今天星期几|" +
+            "今天周几|星期几了|星期几|今天几号|几号了|今天日期)" +
+            "(吗|呢|啊)?[？?。！!]?$")
+    private val WATERMARK_SHAPE = Regex(
+        "^(把|去掉|去除|删掉).{0,16}水印(去掉|去除|删掉)?[。！!]?$")
+
+    /** 内容型句首形状：正文里的吗/怎么是内容不是提问。 */
+    private fun isContentHeadShape(s: String): Boolean =
+        CONTENT_HEADS.any { h -> s.startsWith(h) &&
+            CONCEPT_QUESTION_WORDS.none {
+                s.removePrefix(h).trimStart(' ', '：', ':').startsWith(it) } }
+
     /**
-     * 句首已说清的工具（内容型优先）：返回候选 nameEn 列表，
-     * 调用方再验它真 match 才用。电脑/提醒这类句首形状特殊，
-     * 单独认：带「电脑」开头的动作句先给电脑工具（正文里的
-     * 电量/剪贴板等手机 SAFE 子串不许抢），带时间的提醒句
-     * 先给提醒（正文里的电量不许抢）。
+     * 直达层疑问判定（比 [isQuestionForm] 窄一档）：守卫原口径保留供
+     * 模型闸门复用，但直达只认确定性形状——请求式疑问（能不能帮我
+     * 打开微信）、动作句疑问尾巴（打开微信行不行/吗）放行模型；
+     * 只读明确查询（电量多少吗）由调用方按 isReadOnlyDirect 放行。
+     * 内容型句首正文带吗（翻译你好吗）、长文本、画面提示词不拦。
+     */
+    private fun isRouteQuestion(t: String): Boolean {
+        val s = stripPoliteHead(t).trim()
+        if (s.length > 120) return isQuestionForm(t)
+        val bare = s.trimEnd('。', '！', '!', ' ', '～', '~')
+        if (listOf("行不行", "好不好", "可以吗", "行吗", "成不成",
+                "好吗", "对不对").any { bare.endsWith(it) }) return true
+        if (listOf("能不能", "可不可以", "能否", "可以帮我", "能帮我")
+                .any { s.startsWith(it) }) return true
+        if (isQuestionForm(t)) return true
+        return (bare.endsWith("吗") || bare.endsWith("？") ||
+            bare.endsWith("?")) && !isContentHeadShape(s) &&
+            !isVideoScenePrompt(t)
+    }
+
+    /** 多步复合：短动作句带然后/接着/顺便/分号、第二分句动作头、
+     *  或无标点第二动作词，整句放行模型（routeAll 逐段窄直达另算）。 */
+    private fun isMultiStepComposite(
+        s: String, candidates: List<String>): Boolean {
+        if (candidates.none { it in SHORT_ACTION_TOOLS }) return false
+        if (listOf("然后", "接着", "顺便", "随后", "之后再")
+                .any { it in s }) return true
+        if ("；" in s || ";" in s) return true
+        val parts = s.split(Regex("[，,。]"))
+            .map { it.trim() }.filter { it.isNotEmpty() }
+        if (parts.size > 1 && parts.drop(1).any { p ->
+                SECOND_CLAUSE_HEADS.any { p.startsWith(it) } }) return true
+        if (Regex("还有(打开|关闭|关掉|查|搜索|删除|发送|播放|截图|" +
+                "拍照|清理|填入|上滑|下滑)").containsMatchIn(s)) return true
+        // 「把微信打开」单件豁免；虚拟屏前缀里的打开是本件动词先剥
+        if (cachedRegexDirectRouter5.matches(s)) return false
+        var m = s
+        for (vp in listOf("在虚拟屏", "用虚拟屏", "虚拟屏", "在预览屏",
+                "用预览屏", "预览屏"))
+            if (m.startsWith(vp)) { m = m.removePrefix(vp); break }
+        var words = SECOND_ACTION_WORDS
+        if (m.startsWith("继续播放") || m.startsWith("暂停播放"))
+            words = words - "播放"
+        if (m.startsWith("截图保存") || m.startsWith("截屏保存"))
+            words = words - "保存"
+        return words.any { it in m.drop(2) }
+    }
+
+    /**
+     * 打开/开启/启动+精确应用名：余下只能是应用名本身（可带一下/
+     * 吧/看看等语气尾巴），带第二动作、疑问尾巴、的字从属、标点
+     * 分句都放行模型。是否真已装由 open_app 的 match/run 验证。
+     */
+    private fun isExactOpenAppShape(s: String): Boolean {
+        var rest = s
+        val vp = listOf("打开虚拟屏里的", "打开虚拟屏里", "打开虚拟屏",
+            "打开预览屏里的", "打开预览屏", "在虚拟屏打开", "在预览屏打开",
+            "虚拟屏打开", "预览屏打开", "用虚拟屏打开", "用预览屏打开")
+            .firstOrNull { rest.startsWith(it) }
+        if (vp != null) rest = "打开" + rest.removePrefix(vp)
+        val verb = listOf("打开", "开启", "启动")
+            .firstOrNull { rest.startsWith(it) } ?: return false
+        var name = rest.removePrefix(verb).trim()
+            .removePrefix("一下").trim()
+        var changed = true
+        while (changed) {
+            changed = false
+            for (suf in listOf("看一下", "看看", "一下", "谢谢", "吧",
+                    "呢", "啊", "。", "！", "!"))
+                if (name.length > suf.length && name.endsWith(suf)) {
+                    name = name.removeSuffix(suf).trim(); changed = true
+                }
+        }
+        if (name.isEmpty() || name.length > 20) return false
+        if (name.any { it in "，。；：、？?！! " }) return false
+        if ("的" in name || name in SYSTEM_ENTRY_NAMES) return false
+        if (SECOND_ACTION_WORDS.any { it in name }) return false
+        return listOf("行不行", "好不好", "可以吗", "行吗", "成不成",
+            "好吗", "吗").none { name.endsWith(it) }
+    }
+
+    /**
+     * 极窄白名单候选（内容型句首优先）：返回候选 nameEn
+     * 列表，调用方再验它真 match 才用，不再全工具扫描。
+     * 电脑/提醒这类句首形状特殊，单独认：句首附近带
+     * 「电脑」的动作句先给电脑工具族（各工具 match 严
+     * 验形状），带时间的提醒句先给提醒（正文里的电量
+     * 不许抢）。
      */
     private fun headCandidates(t: String): List<String> {
         val s = stripPoliteHead(t)
@@ -607,10 +916,37 @@ object DirectRouter {
         for ((phrase, nameEn) in HEAD_TOOLS) {
             if (s.startsWith(phrase)) { out += nameEn; break }
         }
-        // 「把微信打开」句式：开应用优先于正文子串
-        if (cachedRegexDirectRouter5
-                .matches(s) && out.isEmpty()) out += "open_app"
-        return out
+        // 附图改图句首形状：去掉照片里的水印/把这张照片的
+        // 水印去掉，明说视频走视频工具，其余走图片工具
+        if (out.isEmpty() && WATERMARK_SHAPE.matches(s))
+            out += if ("视频" in s) "remove_video_watermark"
+            else "remove_watermark"
+        // 只读明确查询：问能力/电量/时间整句锚定，实时
+        // 外部查询走 RealtimeFacts 判定（天气/新闻/股价…）
+        val bareCap = s.trimEnd('吗', '？', '?', '。', '！',
+            '!', '呢', '啊', ' ')
+        if (bareCap in CAPABILITY_SHAPES)
+            out += "capability_list"
+        if (STATUS_SHAPE.matches(s)) out += "system_status"
+        if (DATETIME_SHAPE.matches(s)) out += "datetime"
+        if (RealtimeFacts.directSearchQuery(s) != null)
+            out += "web_search"
+        // 打开/开启/启动+精确应用名（余下无第二动作/疑问
+        // 尾巴才算，见 isExactOpenAppShape）
+        if (isExactOpenAppShape(s)) out += "open_app"
+        // 「把微信打开」句式：名字同样验精确，不带第二动作
+        if (out.isEmpty()) {
+            val ba = cachedRegexDirectRouter5.matchEntire(s)
+            val baName = ba?.groupValues?.getOrNull(1)?.trim()
+            if (!baName.isNullOrEmpty() &&
+                baName !in SYSTEM_ENTRY_NAMES &&
+                SECOND_ACTION_WORDS.none { it in baName } &&
+                listOf("行不行", "好不好", "可以吗", "行吗",
+                    "成不成", "好吗", "吗")
+                    .none { baName.endsWith(it) })
+                out += "open_app"
+        }
+        return out.distinct()
     }
 
     /** 真只读直达：标 SAFE 且无写分支。疑问句放行
@@ -637,10 +973,15 @@ object DirectRouter {
         val t = text.trim()
         if (t.isEmpty() || t.length > 2000) return null
         // 首句内否定不直达：「打开微信，不要删除文件」整句直达会
-        // 误办被否定的那件，落回模型/自动路由理解；首句之后的
-        // 「不要…」多是粘贴模板的内容约束，不当叫停（见 isNegated）。
+        // 误办被否定的那件，落回模型理解；首句之后的「不要…」
+        // 多是粘贴模板的内容约束，不当叫停（见 isNegated）。
         // 「别忘了打开微信」这类例外先摘掉。
         if (isNegated(t)) return null
+        // 混合否定（不要打开微信，打开支付宝）是多步复合：
+        // 不再规则抽肯定分句抢办，整句放行模型按分句理解，
+        // 被否定那件由模型闸门按分句拦。
+        if (clausesOf(t).size > 1 &&
+            negatedClauses(t).isNotEmpty()) return null
         // 「取消删除…/先不删…」是叫停不是下令：整句不直达，
         // 落回模型理解（取消提醒这类真动作也由模型走工具，
         // 不会被直达反向执行成删除/播放）。
@@ -648,43 +989,38 @@ object DirectRouter {
         if (headT.startsWith("取消") || headT.startsWith("先不") ||
             headT.startsWith("停止删除") || headT.startsWith("别删"))
             return null
-        val question = isQuestionForm(t)
         // 填入/录入类先找已装插件工具真填（见 RecordEntryRouter）：
-        // 排在句首/子串扫描前，免得「…登记工具」被能力清单
-        // 或找文件之类子串抢走（2026-12-22 真机大病）。
-        if (!question) RecordEntryRouter.route(t, prepared)
-            ?.let { return it }
-        // 句首内容型工具优先于正文 SAFE 子串（见 HEAD_TOOLS）。
-        // 疑问句不给动作类句首工具（「拍照吗」不打开相机），
-        // 只读句首（搜索/找文件等 SAFE）照常。
-        for (nameEn in headCandidates(t)) {
+        // 明确填入形状照办（含「能不能帮我填入…」请求头，
+        // 解析层已守否定/疑问/讨论）；疑问尾巴（填入…行不行）
+        // 放行模型，不抢答。
+        val bareTail = headT.trimEnd('。', '！', '!', ' ',
+            '～', '~')
+        if (listOf("行不行", "好不好", "可以吗", "行吗",
+                "成不成", "好吗", "对不对")
+                .none { bareTail.endsWith(it) })
+            RecordEntryRouter.route(t, prepared)
+                ?.let { return it }
+        // 极窄白名单候选逐个验真 match；候选外一律放行
+        // 模型，不再全工具子串扫描抢答（上滑抖音/附近有
+        // 酒店吗/今天心情不错/关闭省略等都落模型）。
+        val candidates = headCandidates(t)
+        if (candidates.isEmpty()) return null
+        // 多步复合（打开微信发消息给张三/打开手电筒然后
+        // 打开微信）整句放行模型拆解，不只办第一件。
+        if (isMultiStepComposite(headT, candidates))
+            return null
+        // 疑问/反问只放行真只读明确查询（电量多少吗/
+        // 你有什么功能吗）；动作类疑问尾巴（打开微信行
+        // 不行/拍照吗/删除对话旧名吗）放行模型。
+        val question = isRouteQuestion(t)
+        for (nameEn in candidates) {
             val tool = prepared.firstOrNull { it.nameEn == nameEn }
                 ?: continue
             if (tool.risk == Risk.BLOCK) continue
-            if (question && (tool.risk != Risk.SAFE ||
-                tool.nameEn in QUESTION_WRITE_TOOLS)) continue
+            if (question && !isReadOnlyDirect(tool)) continue
             if (tool.match(t)) return tool
         }
-        // 单次扫描定优先级，与旧「SAFE 在前、其余注册顺序」一致：
-        // 第一个 SAFE 命中即定，不再扫后面上百个工具；没 SAFE
-        // 用第一个非禁止命中；全是禁止才返回禁止让界面明说拒绝。
-        // 疑问句只认 SAFE：动作类命中跳过，不误执行。
-        var firstNonBlock: Tool? = null
-        var firstBlock: Tool? = null
-        for (tool in prepared) {
-            if (!tool.match(t)) continue
-            when (tool.risk) {
-                // 疑问句只放行真只读：标 SAFE 但含删除/改设置
-                // 分支的工具（删对话/删记忆/改模式等）疑问句
-                // 不直达，落回模型（模型层有只读白名单兜底）。
-                Risk.SAFE -> if (!question ||
-                    tool.nameEn !in QUESTION_WRITE_TOOLS) return tool
-                Risk.BLOCK -> if (firstBlock == null) firstBlock = tool
-                Risk.CONFIRM -> if (!question &&
-                    firstNonBlock == null) firstNonBlock = tool
-            }
-        }
-        return firstNonBlock ?: firstBlock
+        return null
     }
 
     /**
@@ -701,68 +1037,30 @@ object DirectRouter {
     fun routeAllDuplicateCount(text: String, tools: List<Tool>): Int =
         routeAllInternal(text, tools).second
 
-    /**
-     * 上下文承接开关（2026-12-21 真机：打开手电筒后只说
-     * 「关闭」，AP 反问说清）。只认光秃秃的开关短句
-     * （关闭/关了它/关掉/打开/开启/开了它…），从最近几条
-     * 对话里找刚提过的可开关对象，合成明确指令真直达；
-     * 历史里没有对象就返回 null 落回模型，不猜。否定/
-     * 疑问不承接（「别关」是叫停、「关了吗」是提问）。
-     * 对象只认有真工具的：手电筒/蓝牙/勿扰/静音。
-     */
-    fun contextualToggleText(text: String,
-                             history: List<String>): String? {
-        var s = stripPoliteHead(text).trim()
-            .trim('。', '！', '!', '？', '?', '，', ',', ' ', '～', '~')
-        if (s.isEmpty() || s.length > 8) return null
-        if (isNegated(text) || isQuestionForm(text)) return null
-        // 「把它关了/把这个关掉」先剥把字结构
-        s = s.removePrefix("把它").removePrefix("把这个")
-            .removePrefix("把那个").removePrefix("把")
-        val off = s in listOf("关闭", "关掉", "关上", "关了", "关了它",
-            "关掉它", "关", "关了吧", "关掉吧", "关闭它", "关一下",
-            "关闭这个", "关掉这个", "关这个", "关它", "关闭那个")
-        val on = s in listOf("打开", "开启", "开开", "开了", "开了它",
-            "打开它", "开启它", "开", "开一下", "打开吧",
-            "打开这个", "开启这个", "开这个", "开它", "打开那个")
-        if (!off && !on) return null
-        // 最近 6 条里从新到旧找对象；当前这句本身不算历史，
-        // 调用方传的是发这句之前的记录（或含本句也无妨，
-        // 本句不含对象词）
-        val subjects = listOf(
-            listOf("手电筒", "手电") to "手电筒",
-            listOf("蓝牙") to "蓝牙",
-            listOf("勿扰") to "勿扰",
-            listOf("静音") to "静音")
-        for (h in history.takeLast(6).asReversed()) {
-            for ((words, name) in subjects) {
-                if (words.any { it in h }) {
-                    return when {
-                        name == "静音" ->
-                            if (off) "取消静音" else "静音"
-                        off -> "关闭" + name
-                        else -> "打开" + name
-                    }
-                }
-            }
-        }
-        return null
-    }
+    // ---- 上下文承接已去规则化（2026-12-24 瘦身）----
+    // 「关闭/再来一次/下」这类省略追问不再靠规则从历史
+    // 里猜对象合成指令：签名保留兼容调用方，一律返回
+    // null/false，整句放行模型靠状态摘要+历史理解承接。
+    // 模型是主，规则不抢答；真办时模型调对应工具，
+    // 否定/疑问守卫（isNegated/isQuestionForm）照常兜底。
 
-    /** 再来一次/继续承接：取上一条用户指令重做/续做，
-     *  不反问句式；否定疑问不承接。 */
+    /** 省略开关承接已停用：放行模型理解（见上）。 */
+    fun contextualToggleText(text: String,
+                             history: List<String>): String? =
+        null
+
+    /** 再来一次/继续承接已停用：放行模型理解（见上）。 */
     fun contextualRepeatText(text: String,
-                             history: List<String>): String? {
-        val s = stripPoliteHead(text).trim()
-            .trim('。','！','!','？','?','，',',',' ','吧','呀')
-        if (s !in listOf("再来一次","再来一遍","再试一次","重来",
-                "照刚才再做一次","继续","接着","继续吧","接着来"))
-            return null
-        if (isNegated(text) || isQuestionForm(text)) return null
-        return history.asReversed().firstOrNull {
-            it.isNotBlank() && it.trim() != text.trim() &&
-            !it.startsWith("【") && it.length in 2..500 }
-    }
+                             history: List<String>): String? =
+        null
+
+    /** 省略方向追问判定已停用：恒 false 放行模型。 */
+    fun isDirectionFollowUp(text: String): Boolean = false
+
+    /** 单字方向承接已停用：放行模型理解（见上）。 */
+    fun contextualDirectionText(text: String,
+                                history: List<String>): String? =
+        null
 
     private fun routeAllInternal(text: String, tools: List<Tool>):
         Pair<List<Pair<Tool, String>>, Int> {
@@ -784,7 +1082,34 @@ object DirectRouter {
         // 整句不走多件直达，退回单件/模型处理并明说
         if (rawParts.any { it.length == 1 })
             return emptyList<Pair<Tool, String>>() to 0
-        val parts = rawParts.filter { it.length >= 2 }
+        // 被否定的分句不办也不拖垮整句多件：丢掉它，
+        // 肯定分句照常逐个办
+        var parts = rawParts.filter {
+            it.length >= 2 && !isNegated(it) }
+        if (parts.size < 2) {
+            // 语音无标点高频组合：只读查询+动作、打开应用
+            // +查询，拆两段逐个办；拆不准整句交模型，
+            // 不静默丢后件（查电量打开微信曾只查电量）
+            val joined = parts.firstOrNull() ?: t
+            val splitAt = listOf(
+                "查电量", "电量多少", "现在几点", "查时间",
+                "看通知", "查天气", "今天天气").firstNotNullOfOrNull {
+                q -> if (joined.startsWith(q) &&
+                    joined.length > q.length + 1)
+                    q.length else null }
+                ?: listOf("打开", "开启", "启动")
+                    .firstNotNullOfOrNull { v ->
+                        if (!joined.startsWith(v)) null
+                        else listOf("查电量", "查时间",
+                            "看通知", "搜一下", "查一下")
+                            .map { joined.indexOf(it) }
+                            .firstOrNull { it > v.length }
+                    }
+            if (splitAt != null && splitAt in 2 until joined.length) {
+                parts = listOf(joined.substring(0, splitAt),
+                    joined.substring(splitAt))
+            }
+        }
         if (parts.size < 2) return emptyList<Pair<Tool, String>>() to 0
         val prepared = prepare(tools)
         val hits = parts.map { p ->
