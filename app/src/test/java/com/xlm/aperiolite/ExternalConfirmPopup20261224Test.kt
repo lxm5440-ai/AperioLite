@@ -66,7 +66,8 @@ class ExternalConfirmPopup20261224Test {
             "delete_files", "删除全部apk", "看看这个网页",
             tainted = true, now = t0))
         // 用户亲手确认后，同工具后续轮次不再弹
-        ExternalTaint.approveTool("delete_files", t0)
+        ExternalTaint.approveTool("delete_files",
+            "删除全部apk", t0)
         assertFalse(ExternalTaint.needsConfirm(
             "delete_files", "删除手机存储里全部apk文件",
             "看看这个网页", tainted = true, now = t0 + 60_000L))
