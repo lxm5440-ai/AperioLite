@@ -487,16 +487,24 @@ private val protectedTopDirs = setOf(
  * 旧安装包分组键：NowBar-v1.7-signed.apk / AP-v0.53.185-signed.apk
  * / NowBar-S20U-v1.2-complete.zip 这类按应用名前缀+扩展名分组；
  * 没版本号的只认重名副本序号（Foo.apk (2) 与 Foo.apk 同组）。
- * 取不出版本又不是副本的返回 null（不猜着删单件）。
+ * 序号在扩展名后（Foo.apk (2)）要先剥再判扩展名，原先先查
+ * 扩展名直接返回 null，副本永远进不了组、旧包清理漏删它；
+ * 无版本件单独成组（#plain 后缀），不与同前缀带版本件混组
+ * ——无版本件可能是手动改名的最新版，不能按最旧误删，
+ * 它只和自己的重名副本比。单件组在调用方不删，不猜。
  */
 internal fun oldPackageGroupKey(name: String): String? {
-    val lower = name.lowercase()
+    var raw = name.trim()
+    val copySuffix = Regex("\\s*\\(\\d+\\)$").find(raw)
+    if (copySuffix != null)
+        raw = raw.dropLast(copySuffix.value.length).trim()
+    val lower = raw.lowercase()
     val ext = when {
         lower.endsWith(".apk") -> "apk"
         lower.endsWith(".zip") -> "zip"
         else -> return null
     }
-    var base = name.dropLast(ext.length + 1)
+    var base = raw.dropLast(ext.length + 1)
     val copy = Regex("\\s*\\(\\d+\\)$").find(base)
     if (copy != null) base = base.dropLast(copy.value.length)
     val ver = Regex("[-_ ]v?\\d+(?:\\.\\d+)+")
@@ -504,9 +512,14 @@ internal fun oldPackageGroupKey(name: String): String? {
     val prefix = if (ver != null) base.substring(0, ver.range.first)
         .trim('-', '_', ' ') else base.trim()
     if (prefix.isEmpty()) return null
-    if (ver == null && copy == null) return null
-    return prefix.lowercase() + "." + ext
+    return prefix.lowercase() + "." + ext +
+        if (ver == null) "#plain" else ""
 }
+
+/** 重名副本形状：序号在扩展名后（Foo.apk (2)）或前（Foo (2).apk）。 */
+internal fun isOldPackageCopy(name: String): Boolean =
+    Regex("\\s*\\(\\d+\\)(\\.(apk|zip))?$", RegexOption.IGNORE_CASE)
+        .containsMatchIn(name.trim())
 
 /** 文件名里的版本号（数值元组）；没版本返回空（副本按最旧）。 */
 internal fun packageVersionOf(name: String): List<Int> {
@@ -517,8 +530,10 @@ internal fun packageVersionOf(name: String): List<Int> {
 
 /**
  * 一组同应用安装包里要删的旧件下标：留版本号最高的一件
- * （同版本留修改时间最新的一件），其余全是旧的。
- * 单件组不删。纯逻辑可单测，真删逐个核实在调用方。
+ * （同版本先留原件、副本按最旧，再比修改时间最新），
+ * 其余全是旧的。副本下载时间往往比原件新，只比修改
+ * 时间会留副本删原件。单件组不删。纯逻辑可单测，
+ * 真删逐个核实在调用方。
  */
 internal fun oldPackageDeleteIndexes(
     names: List<String>, modifiedMs: List<Long>): Set<Int> {
@@ -531,6 +546,7 @@ internal fun oldPackageDeleteIndexes(
         val keep = idx.maxWithOrNull(compareBy<Int>(
             { packageVersionOf(names[it]).joinToString(".") {
                 n -> n.toString().padStart(6, '0') } },
+            { if (isOldPackageCopy(names[it])) 0 else 1 },
             { modifiedMs.getOrElse(it) { 0L } })) ?: continue
         out += idx.filter { it != keep }
     }

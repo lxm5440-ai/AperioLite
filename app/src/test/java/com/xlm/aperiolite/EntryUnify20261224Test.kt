@@ -197,6 +197,7 @@ class EntryUnify20261224Test {
         val main = read("src/main/java/com/xlm/aperiolite/" +
             "ui/MainActivity.kt")
         assertFalse(main.contains("准备逐个调用"))
+        assertFalse(main.contains("正在自动选工具"))
         // 通话回复不再硬限两句约60字
         assertFalse(main.contains("约60字"))
     }

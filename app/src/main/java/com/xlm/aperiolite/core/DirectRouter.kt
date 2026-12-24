@@ -707,8 +707,15 @@ object DirectRouter {
         val s = stripPoliteHead(t).trim()
         if (s.length > 120) return false
         val bare = s.trimEnd('。', '！', '!', ' ', '～', '~')
-        if (listOf("行不行", "好不好", "可以吗", "行吗", "成不成",
-                "好吗", "对不对").any { bare.endsWith(it) })
+        if (listOf("行不行", "好不好", "可以吗", "成不成",
+                "对不对").any { bare.endsWith(it) })
+            return true
+        // 好吗/行吗是弱尾巴：内容型句首正文带它（翻译
+        // 你好吗/搜索你好吗）是被译/被搜的内容，不是
+        // 提问，不 defer；动作句带它（打开微信好吗）
+        // 仍是疑问形状交模型
+        if (listOf("好吗", "行吗").any { bare.endsWith(it) } &&
+            !isContentHeadShape(s))
             return true
         if (listOf("能不能", "可不可以", "能否", "可以帮我", "能帮我",
                 "要不要", "是不是", "是否", "会不会")

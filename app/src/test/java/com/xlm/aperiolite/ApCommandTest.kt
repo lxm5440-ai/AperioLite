@@ -104,12 +104,24 @@ class ApCommandTest {
 
     @Test
     fun batchLimitAndTextArgs() {
+        // 删限制：旧顶 8 已放宽到防失控顶 200，9 件照常办；
+        // 超 200 整条未执行明说（不偷偷只跑前半截）
         val arr = JSONArray()
         repeat(9) {
             arr.put(JSONObject().put("tool", "datetime"))
         }
-        val tooMany = task {
+        val nine = task {
             remove("tool"); put("commands", arr)
+        }
+        assertEquals(ApCommandLogic.State.PENDING,
+            ApCommandLogic.classify(nine, now))
+        assertEquals(9, ApCommandLogic.commands(nine).size)
+        val overArr = JSONArray()
+        repeat(ApCommandLogic.MAX_COMMANDS + 1) {
+            overArr.put(JSONObject().put("tool", "datetime"))
+        }
+        val tooMany = task {
+            remove("tool"); put("commands", overArr)
         }
         assertEquals(ApCommandLogic.State.INVALID,
             ApCommandLogic.classify(tooMany, now))

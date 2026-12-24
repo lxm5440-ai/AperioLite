@@ -240,11 +240,12 @@ class WireBatchTest {
                 "script_register", "填入 张三")
             assertEquals(k1, k2)
             assertTrue(Idempotency.tryBegin(k1, now = 1_000L))
-            // 同一件进行中第二次拦下
-            assertFalse(Idempotency.tryBegin(k1, now = 2_000L))
+            // 幂等拦截已删（删限制）：同一件进行中再办、
+            // 刚成功再办都照办，只登记不拦；钥匙稳定性
+            // 本身保留（观察/回执核对仍认得出同一件）
+            assertTrue(Idempotency.tryBegin(k1, now = 2_000L))
             Idempotency.finish(k1, ok = true, now = 3_000L)
-            // 录入口径刚成功拦；普通写口径只拦进行中
-            assertFalse(Idempotency.tryBegin(k1, now = 4_000L,
+            assertTrue(Idempotency.tryBegin(k1, now = 4_000L,
                 blockIfJustSucceeded = true))
             assertTrue(Idempotency.tryBegin(k1, now = 4_000L,
                 blockIfJustSucceeded = false))

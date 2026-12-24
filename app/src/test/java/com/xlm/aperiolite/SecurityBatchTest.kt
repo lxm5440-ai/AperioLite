@@ -13,7 +13,8 @@ import org.junit.Test
 /**
  * 安全小批（2026-12-21 本地攒批，未构建未装机）纯逻辑单测：
  * 连接码加长/弱码判定、Stop 作用域、注入确认分类、
- * 插件 @permissions 强制声明。明文兼容开关/PC 轮换是
+ * 插件 @permissions 声明提醒（只警告不拦保存）。
+ * 明文兼容开关/PC 轮换是
  * 服务端与界面接线，真机/真电脑验收另算。
  */
 class SecurityBatchTest {
@@ -100,8 +101,11 @@ class SecurityBatchTest {
             code = "exports.run=function(p,host){" +
                 "host.log('hi');return 'x'}")
         val check = CodePluginStore.selfCheck(noDecl)
-        assertFalse(check.ok)
-        assertTrue(check.errors.any { "@permissions" in it })
+        // 删限制：没声明 @permissions 只警告提醒补写、
+        // 不拦保存（ok 只看 errors），提醒里带建议声明
+        assertTrue(check.ok)
+        assertFalse(check.errors.any { "@permissions" in it })
+        assertTrue(check.warnings.any { "@permissions" in it })
         val declared = CodePlugin(
             id = "sec2", name = "有声明脚本",
             description = "测试",

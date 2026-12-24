@@ -797,9 +797,9 @@ object CodePluginStore {
         if (touchesBridgeObfuscated(plugin.code))
             warnings += "代码直摸宿主桥 AP2Host（不拦）"
         val risk = riskReport(plugin)
-        // 强制声明（ToolGuard）：没写 @permissions 不许保存，
-        // 不再自动按实际调用补——声明是作者对权限的承诺，
-        // 自动补等于没人核对过。没用宿主能力就写 none。
+        // 声明提醒（删限制）：没写 @permissions 只警告
+        // 不拦保存，提醒里按实际调用给建议声明供核对补写；
+        // 没用宿主能力就写 none。
         if (!hasPermissionDeclaration(plugin.code))
             warnings += "没声明 @permissions（不拦保存）：在代码头写 " +
                 "// @permissions " +

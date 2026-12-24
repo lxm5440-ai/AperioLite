@@ -162,8 +162,11 @@ class ExhaustiveRouteTest {
             "换个办法打开微信", listOf(prevTask)))
         // 超长追问不强绑（2026-12-24 封顶 24->40，
         // 带对象名催办承接；更长的是正常说话交模型）
+        // 原串只有 38 字、没过 40 封顶，长度断言先挂；
+        // 补到 44 字才是真超长（强短语在内也不强绑）
         val longQ = "为什么没填进去啊我都等了半天了你到底" +
-            "行不行啊快点啊我还有别的事要忙呢真的很急"
+            "行不行啊快点啊我还有别的事要忙呢真的很急" +
+            "快点快点快点"
         assertTrue(longQ.length > 40)
         assertNull(FollowUpLogic.retryText(
             longQ, listOf(prevTask)))
@@ -482,7 +485,17 @@ class ExhaustiveRouteTest {
             FakeTool("时间日期", "datetime", "现在几点"),
             FakeTool("翻译", "translate_text", "翻译文本"),
             FakeTool("蓝牙管理", "bluetooth_manage", "蓝牙配对"),
-            FakeTool("生成图片", "generate_image", "生成图片"))
+            FakeTool("生成图片", "generate_image", "生成图片"),
+            // pickedCount 不含常驻骨架：夹具非骨架原只有
+            // 3 个（插件/蓝牙/生图），补位上限就是 3，
+            // 断言 4..12 永远过不了。补足非骨架工具，
+            // 才能验「零命中补到 12、不是原只补 3 个」
+            FakeTool("手电筒", "flashlight", "手电筒开关"),
+            FakeTool("音量", "volume", "音量调节"),
+            FakeTool("记账", "ledger", "记账收支"),
+            FakeTool("待办", "todo_list", "待办事项"),
+            FakeTool("附近地点", "nearby_poi", "附近酒店"),
+            FakeTool("火车票", "train_12306", "火车票高铁"))
         // 追问短句没词面命中：常驻骨架+补足多样候选
         // （2026-12-24 原只补3个），能力清单不进候选
         val vague = ModelShortlist.pick("？", many)

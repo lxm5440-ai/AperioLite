@@ -244,16 +244,12 @@ fun toolQueueItemsFromCalls(
                 index.tool(norm)?.name ?: "这件事", metaBlock)
         // 元工具误调且直达也救不回：不是失败，退回模型
         // 当普通观察自然回答，不上屏「没找到能办它的工具」；
-        // 非任务闲聊被硬找工具同理（2026-12-23「搞鸡毛」）
-        val pureChat = com.xlm.aperiolite.core.AutoToolRouter
-            .pureChatSkipsTools(userText)
+        // 闲聊被硬找工具同理（不给这句贴闲聊标签）
         return@mapNotNull ToolQueueItem.Failed(
             index.tool(norm)?.name ?: "这件事",
             "内部留痕：模型误调元工具且直达未救回，退回模型自然答",
             fallbackToModel = true,
-            modelObservation = if (pureChat)
-                "这句是闲聊，不需要任何工具"
-            else "这句没有对应可执行的工具")
+            modelObservation = "这句没有对应可执行的工具")
     }
     val parsed = parseModelCall(index, nameEn, args, userText)
     val hit = parsed.tool?.takeIf { parsed.text.isNotBlank() }
@@ -280,17 +276,8 @@ fun toolQueueItemsFromCalls(
                 parsed.askText,
                 argRetryHint = parsed.retryHint,
                 argAskText = parsed.askText)
-        // 疑问句（能不能/是不是）不是不做：不执行动作，
-        // 但也不用罐头话终局，退回模型自然回答/确认；
-        // 否定（不要/别）是用户明确指令，硬拦明说不做
-        hit == null && known != null &&
-            blockReason.startsWith("我先不乱动") ->
-            ToolQueueItem.Failed(known.name,
-                "内部留痕：疑问句未明确要执行，退回模型自然答",
-                fallbackToModel = true,
-                modelObservation = "用户这句是询问能不能做，" +
-                    "还没明确要执行；自然回答，不要声称已执行，" +
-                    "也不要教用户换说法")
+        // 否定（不要/别）是用户明确指令，硬拦明说不做；
+        // 疑问不硬拦模型（已选工具照常真执行，见解析层）
         hit == null && known != null && blockReason.isNotEmpty() ->
             ToolQueueItem.Failed(known.name, blockReason)
         hit == null && known != null -> {
@@ -324,15 +311,8 @@ fun toolQueueItemsFromCalls(
             paymentConfirmNeeded(norm, args) ->
             ToolQueueItem.Failed("这件事",
                 "付款类操作未执行：没有可确认执行的付款入口")
-        // 纯闲聊硬找工具 / 模型编造未知工具名：退回模型
-        // 自然回答，不生成上屏文案（text 只内部留痕）
-        hit == null &&
-            com.xlm.aperiolite.core.AutoToolRouter
-                .pureChatSkipsTools(userText) ->
-            ToolQueueItem.Failed("",
-                "内部留痕：纯闲聊被模型硬找工具，退回模型自然答",
-                fallbackToModel = true,
-                modelObservation = "这句是闲聊，不需要任何工具")
+        // 模型编造未知工具名（含闲聊被硬找工具）：退回
+        // 模型自然回答，不生成上屏文案（text 只内部留痕）
         hit == null -> ToolQueueItem.Failed(nameEn.ifBlank { "未知工具" },
             "内部留痕：模型调用了不存在的工具，退回模型自然答",
             fallbackToModel = true,

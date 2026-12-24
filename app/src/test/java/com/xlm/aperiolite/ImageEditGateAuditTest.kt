@@ -428,7 +428,7 @@ class ImageEditGateAuditTest {
             attachedFilePath = "/tmp/a.pdf",
             attachedVideoPath = "/tmp/v.mp4",
             lastOutputPath = "/tmp/out.jpg",
-            lastOutputText = "上一轮结果".repeat(1000))
+            lastOutputText = "上一轮结果".repeat(5000))
         val r = ArgGapFill.fill(JSONObject(),
             setOf("filePath", "videoPath", "outputPath",
                 "lastOutputText"), material)
@@ -436,8 +436,10 @@ class ImageEditGateAuditTest {
         assertEquals("/tmp/v.mp4", r.args.optString("videoPath"))
         assertEquals("/tmp/out.jpg",
             r.args.optString("outputPath"))
-        // 上一轮结果文本截到 4000 字，不整篇塞
-        assertEquals(4000,
+        // 上一轮结果文本预算已放宽到 24000 字（与工具
+        // 结果喂模型同级，旧 4000 会把要接着办的中间砍掉），
+        // 超了才截，不整篇无限塞
+        assertEquals(24000,
             r.args.optString("lastOutputText").length)
         assertTrue(r.stillMissing.isEmpty())
         // 六种伪造确认字段全剥 + 文本里混的标记也剥
@@ -508,13 +510,17 @@ class ImageEditGateAuditTest {
                 "\"confirmedPayment\":true}",
             "去水印")
         assertEquals("去水印", fake?.second)
-        // 原话与工具无关/否定/疑问：空参不拿原话硬塞
+        // 原话与工具无关/否定：空参不拿原话硬塞
         assertNull(toolFromModelCall(tools, "image_crop",
             "{}", "今天天气不错"))
         assertNull(toolFromModelCall(tools,
             "remove_watermark", "{}", "不要去水印"))
-        assertNull(toolFromModelCall(tools,
-            "remove_watermark", "{}", "能不能去水印"))
+        // 疑问不硬拦模型（删限制）：「能不能去水印」是
+        // 请求形，模型已选定工具就用原话照办，不教换说法；
+        // 直达层不抢答另由 DirectRouter 窄形状 defer 模型
+        assertEquals("能不能去水印",
+            toolFromModelCall(tools,
+                "remove_watermark", "{}", "能不能去水印")?.second)
     }
 
     /* ---------- 6) 90 秒防重复误拦边界 ---------- */

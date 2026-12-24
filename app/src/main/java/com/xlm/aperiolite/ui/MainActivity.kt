@@ -5210,8 +5210,7 @@ class MainActivity : ComponentActivity() {
                 if (route == null) {
                     startChat(extraHint = followUpHint)
                 } else {
-                    activity = "正在自动选工具（" + route.router.label +
-                        "，最多等 12 秒）…"
+                    activity = "正在想…"
                     traceStep("自动工具路由：先让选工具模型（" +
                         route.router.label + "）判断要不要调用工具，聊天模型（" +
                         route.chat.label + "）负责说话")
@@ -6092,11 +6091,9 @@ class MainActivity : ComponentActivity() {
                 beginStreaming("assistant", toolProgress = true)
             val total = ToolPipeline.realCount(priorResults) +
                 items.size
-            activity = if (total > 1)
-                "准备逐个调用 " + total + " 个工具…"
-            else items.filterIsInstance<ToolQueueItem.Run>()
+            activity = items.filterIsInstance<ToolQueueItem.Run>()
                 .firstOrNull()?.let { toolActionLabel(it.tool, it.arg) }
-                ?: "正在调用工具…"
+                ?: "正在想…"
             // 通知权限按需申请：队列里有内部提醒才需要
             if (items.filterIsInstance<ToolQueueItem.Run>().any {
                     it.tool.nameEn == "set_reminder" &&

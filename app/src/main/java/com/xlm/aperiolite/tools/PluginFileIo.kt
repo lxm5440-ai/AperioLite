@@ -398,10 +398,19 @@ class PluginFileTool : Tool {
         val s = text.trim()
         if (s.length > 60) return false
         // 问句不触发导出：「导出全部插件到文件吗」
-        // 「导出插件有什么用」「是否导出全部插件」都是在问
+        // 「导出插件有什么用」「是否导出全部插件」都是在问。
+        // 吗/？疑问尾巴原漏在词表外，注释举的「…吗」句
+        // 反而 match=true：直达层虽有疑问守卫 defer 模型，
+        // 模型空参误调时 match 又是退回原话的前提，会真导出。
+        // 这里只守 match/run 意图形状，模型真要办填规范
+        // 说法「导出全部插件到文件」照常执行，不拦模型。
         if (listOf("怎么", "为什么", "如何", "能不能", "可不可以",
                 "教程", "是否", "会不会", "要不要", "有什么用",
                 "什么意思", "区别").any { it in s }) return false
+        val bare = s.trimEnd('。', '！', '!', ' ', '～', '~')
+        if (listOf("吗", "？", "?", "行不行", "成不成",
+                "好不好", "对不对", "可以吗")
+                .any { bare.endsWith(it) }) return false
         if (com.xlm.aperiolite.core.DirectRouter.isNegated(s))
             return false
         return "插件" in s && "导出" in s &&

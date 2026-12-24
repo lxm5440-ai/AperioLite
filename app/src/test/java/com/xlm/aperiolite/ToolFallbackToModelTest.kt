@@ -100,7 +100,11 @@ class ToolFallbackToModelTest {
             "搞鸡毛")
         val failed = singleFailed(items)
         assertTrue(failed.fallbackToModel)
-        assertTrue(failed.modelObservation.contains("闲聊"))
+        // 纯闲聊硬分类已删（闲聊照挂工具、模型自己决定
+        // 用不用）：编造工具名仍退回模型自然答，观察
+        // 只说没有对应工具，不再给这句贴闲聊标签
+        assertTrue(failed.modelObservation
+            .contains("没有对应可执行的工具"))
         assertFalse(failed.text.contains("听到了"))
     }
 

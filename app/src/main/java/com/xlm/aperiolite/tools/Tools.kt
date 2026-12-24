@@ -197,6 +197,13 @@ fun paymentConfirmNeeded(nameEn: String, arg: String): Boolean {
     if (PAYMENT_CONFIRMED_MARKER in arg ||
         "（确认付款）" in arg || "(确认付款)" in arg) return false
     val lower = arg.lowercase()
+    // 终点短语认空格变体：「网页点击 付款」「确认 付款」
+    // 与无空格同义，旧版只认连写会漏掉付款最后一下确认
+    // （三例外之一，不能因排版放行）。英文短语原样认，
+    // 去空格版另认 paynow 这类连写。
+    val compact = lower.filterNot { it.isWhitespace() }
+    fun hasPhrase(p: String): Boolean =
+        p in lower || p.replace(" ", "") in compact
     // 强终点（确认付款/提交订单…）无条件确认；弱终点
     // （点击支付）碰到查询词是看信息不是付款：
     // 「点击支付方式」「点击购买记录」不弹
@@ -204,9 +211,9 @@ fun paymentConfirmNeeded(nameEn: String, arg: String): Boolean {
         "立即购买", "提交订单", "确认订单", "发红包",
         "pay now", "checkout", "place order", "buy now",
         "confirm payment")
-    if (strongFinal.any { it in lower }) return true
+    if (strongFinal.any { hasPhrase(it) }) return true
     if (PAYMENT_QUERY_WORDS.any { it in lower }) return false
-    if (PAYMENT_FINAL_PHRASES.any { it in lower }) return true
+    if (PAYMENT_FINAL_PHRASES.any { hasPhrase(it) }) return true
     if (!prefixGated) return false
     // 删限制：订阅/充值/购买等弱词不再弹确认，只认终点短语
     // 浏览器填表提交只在碰到银行卡类字段时确认：普通表单
@@ -585,17 +592,32 @@ fun dormantDirectTool(text: String): Tool? {
     val dormant = com.xlm.aperiolite.core.PluginRegistry
         .dormantTools()
     if (dormant.isEmpty()) return null
-    val hit = runCatching {
-        com.xlm.aperiolite.core.DirectRouter.route(t, dormant)
-    }.getOrNull() ?: return null
+    // 直达路由已收窄成句首白名单（防抢答），低频包工具
+    // 本就不在白名单里，再走 route 永远命中不了、按需
+    // 启用成死路。休眠包内单独扫 match：否定已在上面
+    // 拦，疑问动作句不为提问开包（真只读查询照常），
+    // 禁止级不启用；命中才整包临时启用。
+    val question = com.xlm.aperiolite.core.DirectRouter
+        .isDirectQuestionShape(t)
+    val hit = dormant.firstOrNull { raw ->
+        val tool = runCatching { raw.safe() }.getOrNull()
+            ?: return@firstOrNull false
+        tool.risk != Risk.BLOCK &&
+            runCatching { tool.available() }
+                .getOrDefault(false) &&
+            !(question &&
+                !com.xlm.aperiolite.core.DirectRouter
+                    .isReadOnlyDirect(tool)) &&
+            runCatching { tool.match(t) }.getOrDefault(false)
+    } ?: return null
     return com.xlm.aperiolite.core.PluginRegistry
         .enableOnDemand(hit.safe().nameEn)
 }
 
 /**
- * 只读查询类工具：用户用疑问句问（「电量多少」「现在几点」）
- * 模型调这些是正当查询，不拦。其余动作类工具，用户原话是
- * 否定/疑问时硬拦——模型再怎么想调也不执行。
+ * 只读查询类工具：模型空参选中时可用原话/规范问法
+ * 补齐真查（电量/时间这类不编数）。疑问不硬拦模型，
+ * 否定叫停由 modelCallBlockReason 按动作拦。
  */
 private val READ_ONLY_MODEL_TOOLS = setOf(
     "capability_list", "datetime", "system_status", "web_search",
@@ -688,6 +710,10 @@ private fun negatedActionWords(toolNameEn: String): List<String> {
         n.contains("install") -> listOf("安装", "卸载")
         n.contains("file") || n.contains("list_files") ->
             listOf("文件", "目录", "文件夹")
+        n == "capability_list" ->
+            listOf("列", "清单", "工具", "功能", "能力")
+        n == "check_app" ->
+            listOf("查应用", "检查应用", "装没装", "应用")
         n == "system_status" || n.contains("battery") ->
             listOf("电量", "存储", "状态")
         n == "datetime" -> listOf("几点", "时间", "日期")
@@ -895,7 +921,7 @@ internal fun parseModelCall(index: ToolIndex, rawNameEn: String,
             rawNameEn, argsJson, userText)
         return blocked()
     }
-    // 疑问硬闸门：问能不能/是不是/…吗 只许只读查询，动作类不执行
+    // 否定闸门复查：疑问不硬拦模型，讲解还是直接办模型定
     if (modelCallBlockReason(userText, nameEn).isNotEmpty())
         return blocked()
     // 元工具误调硬拦：任务句调能力清单/拿原话找文件/

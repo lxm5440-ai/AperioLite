@@ -249,7 +249,7 @@ object GoalMode {
 
     /* ---------- 部分拆分 ---------- */
 
-    /** 检查把目标拆 2-8 部分；同名部分保留已完成与证据。 */
+    /** 检查把目标拆 1-64 部分；同名部分保留已完成与证据。 */
     fun setParts(state: State, titles: List<String>,
                  nowMs: Long): Outcome {
         if (state.status == Status.ACHIEVED) return Outcome(state,

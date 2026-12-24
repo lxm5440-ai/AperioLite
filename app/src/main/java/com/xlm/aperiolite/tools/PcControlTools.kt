@@ -233,12 +233,18 @@ private abstract class PcToolBase(
         // 「电脑重启了吗」「不要锁屏电脑」都不是下令。
         // 只读查询（在线吗/电量多少）和内容型（打字内容里
         // 带问句/否定词）放行；音量/亮度空参数是查询也放行。
+        // 疑问判定用直达窄形状（含「…可以吗」尾巴）：概念
+        // 疑问收窄后 isQuestionOrNegation 认不出可以吗，
+        // batch/唤醒这类写操作会被直达抢答真执行；这里只
+        // 决定不走本地直达、交给模型判断，不拦模型调工具。
         if (cmd.kind !in PcProtocol.READ_KINDS &&
             (cmd.kind !in PcProtocol.CONTENT_KINDS ||
                 cmd.payload == "clear") &&
             !(cmd.kind in listOf("volume", "brightness") &&
                 cmd.payload.isEmpty()) &&
-            DirectRouter.isQuestionOrNegation(s)) return false
+            (DirectRouter.isQuestionOrNegation(s) ||
+                DirectRouter.isDirectQuestionShape(s)))
+            return false
         return true
     }
 

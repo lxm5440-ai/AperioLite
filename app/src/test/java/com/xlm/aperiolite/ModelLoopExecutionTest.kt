@@ -81,10 +81,13 @@ class ModelLoopExecutionTest {
 
     @Test fun questionGateFallsBackNegationHardStops() {
         val openApp = FakeTool("打开应用", "open_app")
+        // 疑问不硬拦模型（2026-12-24 定死）：模型已选
+        // 工具就照常真执行，讲解还是直接办由模型定，
+        // 不再变回退项/罐头终局；直达防抢答另层 defer
         val q = toolQueueItemsFromCalls(listOf(openApp),
             listOf("open_app" to """{"text":"微信"}"""),
-            "微信能打开吗").single() as ToolQueueItem.Failed
-        assertTrue(q.fallbackToModel)
+            "微信能打开吗").single() as ToolQueueItem.Run
+        assertEquals("open_app", q.tool.nameEn)
         val neg = toolQueueItemsFromCalls(listOf(openApp),
             listOf("open_app" to """{"text":"微信"}"""),
             "不要打开微信").single() as ToolQueueItem.Failed

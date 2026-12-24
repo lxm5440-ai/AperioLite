@@ -137,10 +137,15 @@ class GoalModeTest {
     @Test
     fun checkSplitRangeAndNeedsUser() {
         val s = state()
-        // 拆 1 部分或 9 部分都作废
-        assertFalse(GoalMode.applyCheck(s, verdict(listOf(
-            GoalMode.Part("只有一个", true, "证据"))), 2000L).ok)
+        // 拆分范围已放宽 1-64：0 部分/65 部分作废，
+        // 1 部分/9 部分照常算数（旧 2-8 限制已删）
         assertFalse(GoalMode.applyCheck(s, verdict(
+            emptyList()), 2000L).ok)
+        assertFalse(GoalMode.applyCheck(s, verdict(
+            (1..65).map { GoalMode.Part("部分$it") }), 2000L).ok)
+        assertTrue(GoalMode.applyCheck(s, verdict(listOf(
+            GoalMode.Part("只有一个", true, "证据"))), 2000L).ok)
+        assertTrue(GoalMode.applyCheck(s, verdict(
             (1..9).map { GoalMode.Part("部分$it") }), 2000L).ok)
         // 需要你
         val out = GoalMode.applyCheck(s, verdict(listOf(

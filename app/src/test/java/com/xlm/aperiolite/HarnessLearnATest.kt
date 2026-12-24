@@ -219,7 +219,9 @@ class HarnessLearnATest {
     // ---- 路由历史保头尾 + 连重复去重 ----
 
     @Test fun routerHistoryHeadTailAndDedupe() {
-        val longText = "开头标记" + "内容".repeat(300) +
+        // 路由历史截断已放宽到 800 字（原 500）：610 字
+        // 不再截断、没有中间省略。造 1010 字才真触发保头尾
+        val longText = "开头标记" + "内容".repeat(500) +
             "结尾结论标记"
         val history = listOf(
             Msg("assistant", longText),

@@ -267,6 +267,9 @@ class AuditToolsFixTest {
         val tool = PluginFileTool()
         assertTrue(tool.match("导出全部插件到文件"))
         assertFalse(tool.match("导出全部插件到文件吗"))
+        // 同类疑问尾巴一并守：？/行不行不是零歧义命令
+        assertFalse(tool.match("导出全部插件到文件？"))
+        assertFalse(tool.match("导出全部插件到文件行不行"))
         assertFalse(tool.match("导出插件有什么用"))
         assertFalse(tool.match("能不能导出全部插件到文件"))
         assertFalse(tool.match("不要导出全部插件到文件"))
