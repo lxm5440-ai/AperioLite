@@ -8,8 +8,8 @@ android{namespace="com.xlm.aperiolite";compileSdk=35
  defaultConfig{applicationId="com.xlm.aperiolite";minSdk=28;targetSdk=34
   // 侧载无影响；上架前升 35 须真机过一遍 edge-to-edge 与前台服务类型，不盲升
   // 注意：versionCode/versionName 绝不能跟在 // 注释后面，会被整行吞掉（v0.53.113 踩过）
-  versionCode=267
-  versionName="0.57.0"
+  versionCode=268
+  versionName="0.57.1"
   // 只留中文+英文资源，砍掉各依赖库自带的其他语言包，减小包体积。
   // 注意：localeFilters 是 AGP 8.8 才有的 DSL，本仓 AGP 8.7.2+Gradle 8.9 用了 CI 直接失败
   //（v0.53.114 踩过）；升级 AGP 须连 Gradle 一起升（8.8 要 Gradle 8.10.2+），到时再换 localeFilters。
@@ -17,6 +17,15 @@ android{namespace="com.xlm.aperiolite";compileSdk=35
   // 取舍：本地模型 .so 只有 arm64，真机够用；x86_64 模拟器装不上，调试用真机
   ndk{abiFilters+="arm64-v8a"}
  }
+ signingConfigs{create("release"){
+  val ks=System.getenv("SIGNING_KEYSTORE_PATH")
+  if(!ks.isNullOrBlank()){
+   storeFile=file(ks)
+   storePassword=System.getenv("SIGNING_STORE_PASSWORD")
+   keyAlias=System.getenv("SIGNING_KEY_ALIAS")
+   keyPassword=System.getenv("SIGNING_KEY_PASSWORD")
+  }
+ }}
  buildTypes{debug{
    // 交付包一直是 assembleDebug+固定重签：debuggable=true 会让
    // ART 走解释/JIT 慢路、Compose 界面明显发涩且吃不到高刷。
@@ -24,6 +33,7 @@ android{namespace="com.xlm.aperiolite";compileSdk=35
    // 单测/Robolectric 不受影响。真要连调试器临时改回 true。
    isDebuggable=false}
   release{
+   if(!System.getenv("SIGNING_KEYSTORE_PATH").isNullOrBlank()) signingConfig=signingConfigs.getByName("release")
    // 正式包开代码混淆压缩+无用资源删除；保留规则见 proguard-rules.pro
    // （本地模型 JNI/OCR/Shizuku 反射不能被混淆掉）。调试包不变。
    isMinifyEnabled=true;isShrinkResources=true

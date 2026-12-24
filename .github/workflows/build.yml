@@ -5,7 +5,6 @@ on:
     paths-ignore:
       - 'pc/**'
       - '.github/workflows/pc-build.yml'
-      - '.github/workflows/build.yml'
   workflow_dispatch:
 permissions:
   contents: read
@@ -33,6 +32,36 @@ jobs:
      if: always()
      # 保留 3 天：默认 90 天会把免费 0.5GB 构建包存储堆满（2026-12-18 已满）
      with: {name: aperio-lite-screenshots, path: 'app/build/outputs/roborazzi/**', if-no-files-found: ignore, retention-days: 3}
-   - run: gradle :app:assembleDebug --stacktrace
+   - name: Configure release signing (optional)
+     id: signing
+     env:
+      SIGNING_KEYSTORE_BASE64: ${{ secrets.SIGNING_KEYSTORE_BASE64 }}
+      SIGNING_STORE_PASSWORD: ${{ secrets.SIGNING_STORE_PASSWORD }}
+      SIGNING_KEY_ALIAS: ${{ secrets.SIGNING_KEY_ALIAS }}
+      SIGNING_KEY_PASSWORD: ${{ secrets.SIGNING_KEY_PASSWORD }}
+     run: |
+      if [ -n "$SIGNING_KEYSTORE_BASE64" ] && [ -n "$SIGNING_STORE_PASSWORD" ] && [ -n "$SIGNING_KEY_ALIAS" ] && [ -n "$SIGNING_KEY_PASSWORD" ]; then
+       echo "$SIGNING_KEYSTORE_BASE64" | base64 --decode > "$RUNNER_TEMP/aperio-release.jks"
+       echo "SIGNING_KEYSTORE_PATH=$RUNNER_TEMP/aperio-release.jks" >> "$GITHUB_ENV"
+       echo "configured=true" >> "$GITHUB_OUTPUT"
+      else
+       echo "configured=false" >> "$GITHUB_OUTPUT"
+      fi
+   - name: Build signed release APK
+     if: steps.signing.outputs.configured == 'true'
+     run: gradle :app:assembleRelease --stacktrace
+   - name: Build debug APK (fallback until signing secrets are configured)
+     if: steps.signing.outputs.configured != 'true'
+     run: gradle :app:assembleDebug --stacktrace
    - uses: actions/upload-artifact@v4
-     with: {name: aperio-lite-debug, path: app/build/outputs/apk/debug/*.apk, retention-days: 3}
+     with:
+      name: aperio-lite-release
+      path: app/build/outputs/apk/release/*.apk
+      if-no-files-found: ignore
+      retention-days: 3
+   - uses: actions/upload-artifact@v4
+     with:
+      name: aperio-lite-debug
+      path: app/build/outputs/apk/debug/*.apk
+      if-no-files-found: ignore
+      retention-days: 3

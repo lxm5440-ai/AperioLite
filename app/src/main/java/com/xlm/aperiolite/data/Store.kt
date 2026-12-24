@@ -1366,7 +1366,7 @@ class Store(ctx: Context) {
 
     /** 唤醒灵敏度：0 低（少误触发）/ 1 中 / 2 高（小声也能喊）。 */
     var wakeSensitivity: Int
-        get() = int("wake_sensitivity", 1).coerceIn(0, 2)
+        get() = int("wake_sensitivity", 2).coerceIn(0, 2)
         set(v) { sp.edit().putInt("wake_sensitivity", v.coerceIn(0, 2)).apply() }
 
     /** 离线唤醒计数（只记数字不记音频/正文）：真机调阈值
@@ -1724,6 +1724,10 @@ class Store(ctx: Context) {
         sp.edit().putString("sidebar_shortcuts", a.toString()).apply()
     }
 
+    var connectedAppsInitialized: Boolean
+        get() = bool("connected_apps_initialized", false)
+        set(value) { sp.edit().putBoolean("connected_apps_initialized", value).apply() }
+
     fun loadConnectedApps(): List<ConnectedApp> = try {
         val a = JSONArray(str("connected_apps", "[]"))
         val out = mutableListOf<ConnectedApp>()
@@ -1735,12 +1739,12 @@ class Store(ctx: Context) {
                 level !in setOf("open", "window", "operate")) continue
             out += ConnectedApp(pkg.take(160), label.take(40), level)
         }
-        out.distinctBy { it.pkg }.take(60)
+        out.distinctBy { it.pkg }.take(500)
     } catch (apErr: Exception) { AppLog.swallowed("Store", apErr); emptyList() }
 
     fun saveConnectedApps(list: List<ConnectedApp>) {
         val a = JSONArray()
-        list.distinctBy { it.pkg }.take(60).forEach { x ->
+        list.distinctBy { it.pkg }.take(500).forEach { x ->
             a.put(JSONObject().put("pkg", x.pkg).put("label", x.label)
                 .put("level", x.level))
         }
@@ -3464,7 +3468,7 @@ class Store(ctx: Context) {
                     .putString("ap1_tts_voice",
                         o.optString("ttsVoiceName", "").take(160))
                     .putInt("wake_sensitivity",
-                        o.optInt("wakeSensitivity", 1).coerceIn(0, 2))
+                        o.optInt("wakeSensitivity", 2).coerceIn(0, 2))
                     .putBoolean("wake_offline_enabled",
                         o.optBoolean("wakeOfflineEnabled", true))
                     .putBoolean("wake_ack",

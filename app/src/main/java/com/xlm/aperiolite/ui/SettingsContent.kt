@@ -1456,6 +1456,17 @@ internal fun MainActivity.settingsContent(s: MainActivity.AppState) {
                                         .filter { it.second.isNotBlank() }
                                         .distinctBy { it.first }
                                     runOnUiThread {
+                                        // 首次进入接入页：当前可见的全部可启动应用默认接入。
+                                        // 初始化标记持久化，用户手动取消后不会在刷新时重新加回。
+                                        if (!store.connectedAppsInitialized) {
+                                            if (connectedApps.isEmpty()) {
+                                                connectedApps = all.map { (pkg, label) ->
+                                                    ConnectedApp(pkg, label, "window")
+                                                }
+                                                store.saveConnectedApps(connectedApps)
+                                            }
+                                            store.connectedAppsInitialized = true
+                                        }
                                         installedAppsCache = all
                                         installedAppsLoadedAt = resumeTick
                                     }
@@ -1480,7 +1491,7 @@ internal fun MainActivity.settingsContent(s: MainActivity.AppState) {
                                 .sortedWith(compareBy(
                                     { connectedApps.none { c -> c.pkg == it.first } },
                                     { it.second }))
-                                .take(40)
+                                .take(500)
                         }
                         if (installedApps.isEmpty()) {
                             Text(if (installedAppsCache.isEmpty())
@@ -1515,10 +1526,7 @@ internal fun MainActivity.settingsContent(s: MainActivity.AppState) {
                                     }
                                     CompactSwitch(checked = conn != null, onCheckedChange = { on ->
                                         connectedApps = if (on) {
-                                            if (connectedApps.size >= 60) {
-                                                notice = "接入已满 60 个，先关掉一个"
-                                                connectedApps
-                                            } else connectedApps +
+                                            connectedApps +
                                                 ConnectedApp(pkg, label, "window")
                                         } else connectedApps.filter { it.pkg != pkg }
                                         store.saveConnectedApps(connectedApps)
