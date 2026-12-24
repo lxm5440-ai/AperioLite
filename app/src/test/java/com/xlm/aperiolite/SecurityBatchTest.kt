@@ -79,7 +79,9 @@ class SecurityBatchTest {
         // 用户本人明确删/发 = 直接执行不确认
         assertFalse(ExternalTaint.needsConfirm(
             "delete_files", "删下载目录", "删除下载目录的apk", true))
-        assertFalse(ExternalTaint.needsConfirm(
+        // 原话只授权删除下载目录中的 apk；参数扩大到整个目录，
+        // 必须确认，不能把较窄授权解释成整目录删除。
+        assertTrue(ExternalTaint.needsConfirm(
             "delete_files", "删下载目录", "把下载的apk删了", true))
         // 没污染不确认；疑问句不豁免
         assertFalse(ExternalTaint.needsConfirm(
