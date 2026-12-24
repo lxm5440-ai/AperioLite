@@ -44,6 +44,10 @@ import com.xlm.aperiolite.core.PermissionGuard
 import com.xlm.aperiolite.data.Store
 import com.xlm.aperiolite.ui.DisplayRefresh
 import com.xlm.aperiolite.ui.FloatingDotService
+import com.xlm.aperiolite.ui.showWakePanel
+import com.xlm.aperiolite.ui.startWakeListening
+import com.xlm.aperiolite.ui.updateWakePartial
+import com.xlm.aperiolite.ui.wakeCommandFinal
 import com.xlm.aperiolite.ui.WakeLaunchLogic
 // 主界面引用走 core.UiBridge 契约，不 import 界面类
 import com.xlm.aperiolite.core.UiBridge

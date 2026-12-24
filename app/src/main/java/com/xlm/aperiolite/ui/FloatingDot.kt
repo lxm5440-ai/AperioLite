@@ -1484,7 +1484,7 @@ class FloatingDotService : Service() {
     // ---------- 长按说话 / 唤醒听一句 ----------
     /** 唤醒命中立刻弹底部胶囊（正在倾听...），同一轮识别接着听，
      *  实时文字刷进胶囊；不拉 AP、不等主界面。 */
-    private fun showWakePanelInternal(partial: String) {
+    internal fun showWakePanelInternal(partial: String) {
         // 新一轮唤醒：旧结束 TTL 作废，不收新会话的窗
         cancelWakeDestroyTtl()
         acquireBarge()
@@ -1530,7 +1530,7 @@ class FloatingDotService : Service() {
      * 不念应答，直接走 startListening 的明说报错。带指令
      * 的唤醒不走这里（wakeCommandFinal 直接办事）。
      */
-    private fun ackThenListenInternal() {
+    internal fun ackThenListenInternal() {
         val ackOn = runCatching { Store(this).wakeAckEnabled }
             .getOrDefault(true)
         val canListen = checkSelfPermission(
@@ -1582,7 +1582,7 @@ class FloatingDotService : Service() {
         poll()
     }
 
-    private fun updateWakePartialInternal(text: String) {
+    internal fun updateWakePartialInternal(text: String) {
         if (!wakeMode) return
         if (mode != Mode.WAKE) showWakeSheet(expanded = false)
         if (text.isNotBlank()) {
@@ -1606,7 +1606,7 @@ class FloatingDotService : Service() {
      * 「第一次直接打开 AP」；现在不拉 AP，答完立刻恢复待命，
      * 马上能再喊，不用等抑制期过期。
      */
-    private fun dispatchWakeFinalInternal(text: String,
+    internal fun dispatchWakeFinalInternal(text: String,
                                           fromTyped: Boolean = false) {
         val clean = text.trim()
         // 结束/说完信号统一拦截（语音首轮/续听/带唤醒词
@@ -3647,46 +3647,7 @@ class FloatingDotService : Service() {
         }
     }
 
-    private val statusStore by lazy { runCatching { Store(this) }.getOrNull() }
-
-    private fun refreshStatus() {
-        if (listening || sending) return
-        val store = statusStore ?: return
-        val inbox = runCatching { store.loadNodeInbox() }.getOrNull()
-        var latestStatus = ""
-        var latestResult = ""
-        if (inbox != null && inbox.length() > 0) {
-            val t = inbox.optJSONObject(inbox.length() - 1)
-            latestStatus = t?.optString("status").orEmpty()
-            latestResult = t?.optString("result").orEmpty()
-        }
-        val text = when {
-            Stop.stopped -> "已停止"
-            latestStatus.contains("待") || latestStatus.contains("处理") ->
-                "任务处理中…"
-            latestResult.isNotEmpty() -> "有回复"
-            else -> "在线 · 陪你一起 ☁"
-        }
-        setStatus(text)
-        val nowBusy = text.contains("处理中")
-        if (orb?.busy != nowBusy) {
-            orb?.busy = nowBusy
-            orb?.invalidate()
-        }
-    }
-
-    private fun setStatus(text: String) {
-        if (statusView?.text?.toString() != text) statusView?.text = text
-    }
-
-    internal fun setBody(text: String) {
-        // 只写小窗正文，绝不顺手覆盖唤醒窗回答气泡：
-        // 以前续听 startListening 的「说吧，文字会实时
-        // 显示…」经这里把刚答完的时间盖掉，问现在几点
-        // 看着像没回答（2026-12-17 20:01 真机截图）。
-        // 唤醒窗文字一律由 wakeAnswer 显式写入。
-        bodyView?.text = text
-    }
+    internal val statusStore by lazy { runCatching { Store(this) }.getOrNull() }
 
     override fun onConfigurationChanged(newConfig: Configuration) {
         ServiceGuard.guardUnit("FloatingDot") {
@@ -3748,12 +3709,12 @@ class FloatingDotService : Service() {
 
     companion object {
         @Volatile var running = false
-        @Volatile private var instance: FloatingDotService? = null
-        @Volatile private var pendingWakePartial = ""
+        @Volatile internal var instance: FloatingDotService? = null
+        @Volatile internal var pendingWakePartial = ""
         private const val ACTION_FOREGROUND = "com.xlm.aperiolite.DOT_FOREGROUND"
-        private const val ACTION_WAKE_PANEL = "com.xlm.aperiolite.DOT_WAKE_PANEL"
-        private const val ACTION_WAKE_LISTEN = "com.xlm.aperiolite.DOT_WAKE_LISTEN"
-        private const val ACTION_WAKE_FINAL = "com.xlm.aperiolite.DOT_WAKE_FINAL"
+        internal const val ACTION_WAKE_PANEL = "com.xlm.aperiolite.DOT_WAKE_PANEL"
+        internal const val ACTION_WAKE_LISTEN = "com.xlm.aperiolite.DOT_WAKE_LISTEN"
+        internal const val ACTION_WAKE_FINAL = "com.xlm.aperiolite.DOT_WAKE_FINAL"
         private const val ACTION_CALL_OVERLAY = "com.xlm.aperiolite.DOT_CALL"
         private const val ACTION_STOP_TASK =
             FloatingTaskNotification.ACTION_STOP_TASK
@@ -3777,7 +3738,7 @@ class FloatingDotService : Service() {
         @Volatile private var callOverlayStatus = ""
         @Volatile private var onCallToggleScreen: (() -> Unit)? = null
         @Volatile private var onCallHangup: (() -> Unit)? = null
-        private const val EXTRA_WAKE_TEXT = "wake_text"
+        internal const val EXTRA_WAKE_TEXT = "wake_text"
         private const val EXTRA_WAKE_RETRY_COUNT =
             "wake_retry_count"
         private const val EXTRA_FOREGROUND = "foreground"
@@ -3787,89 +3748,6 @@ class FloatingDotService : Service() {
         private const val CHANNEL_ID = "ap2_floating_dot"
         private const val NOTIFICATION_ID = 4101
         private const val WAKE_SESSION_NOTIFICATION_ID = 4102
-
-        /** 唤醒命中弹底部胶囊窗。没悬浮窗权限/起不来返回
-         *  false，唤醒服务重试底部窗；只有没权限才主界面。 */
-        fun showWakePanel(ctx: Context, partial: String): Boolean {
-            if (android.os.Build.VERSION.SDK_INT >= 23 &&
-                !android.provider.Settings.canDrawOverlays(ctx)) return false
-            pendingWakePartial = partial
-            val inst = instance
-            if (inst != null && !inst.destroyed && inst.root != null) {
-                // AP 在前台也弹：以前这里直接 return false 走兜底拉 AP，
-                // 第一次打开 AP 后再喊就没反应
-                inst.handler.post {
-                    ServiceGuard.guardUnit("FloatingDot") {
-                        inst.root?.visibility = View.VISIBLE
-                        inst.showWakePanelInternal(partial)
-                    }
-                }
-                return true
-            }
-            return runCatching {
-                ctx.startForegroundService(Intent(ctx, FloatingDotService::class.java)
-                    .setAction(ACTION_WAKE_PANEL))
-                true
-            }.getOrDefault(false)
-        }
-
-        /** 唤醒同一轮识别的实时文字刷进底部胶囊。 */
-        fun updateWakePartial(ctx: Context, text: String) {
-            pendingWakePartial = text
-            val inst = instance ?: return
-            inst.handler.post { inst.updateWakePartialInternal(text) }
-        }
-
-        /** 唤醒只喊了词、没带指令：底部胶囊接着听一句。 */
-        fun startWakeListening(ctx: Context): Boolean {
-            if (android.os.Build.VERSION.SDK_INT >= 23 &&
-                !android.provider.Settings.canDrawOverlays(ctx))
-                return false
-            val inst = instance
-            if (inst != null && !inst.destroyed && inst.root != null) {
-                // AP 在前台也弹：以前这里直接 return false 走兜底拉 AP，
-                // 第一次打开 AP 后再喊就没反应
-                inst.handler.post {
-                    ServiceGuard.guardUnit("FloatingDot") {
-                        inst.root?.visibility = View.VISIBLE
-                        inst.ackThenListenInternal()
-                    }
-                }
-                return true
-            }
-            return runCatching {
-                ctx.startForegroundService(Intent(ctx, FloatingDotService::class.java)
-                    .setAction(ACTION_WAKE_LISTEN))
-                true
-            }.getOrDefault(false)
-        }
-
-        /** 唤醒同一轮已听完指令：交底部窗展开回答，就在窗里办完。 */
-        fun wakeCommandFinal(ctx: Context, text: String): Boolean {
-            if (android.os.Build.VERSION.SDK_INT >= 23 &&
-                !android.provider.Settings.canDrawOverlays(ctx))
-                return false
-            pendingWakePartial = text
-            val inst = instance
-            if (inst != null && !inst.destroyed && inst.root != null) {
-                // AP 在前台也弹：以前这里直接 return false 走兜底拉 AP，
-                // 第一次打开 AP 后再喊就没反应
-                inst.handler.post {
-                    ServiceGuard.guardUnit("FloatingDot") {
-                        inst.root?.visibility = View.VISIBLE
-                        inst.showWakePanelInternal(text)
-                        inst.dispatchWakeFinalInternal(text)
-                    }
-                }
-                return true
-            }
-            return runCatching {
-                ctx.startForegroundService(Intent(ctx, FloatingDotService::class.java)
-                    .setAction(ACTION_WAKE_FINAL)
-                    .putExtra(EXTRA_WAKE_TEXT, text))
-                true
-            }.getOrDefault(false)
-        }
 
         /**
          * 通话开始备好悬浮小胶囊。没悬浮窗权限返回 false：

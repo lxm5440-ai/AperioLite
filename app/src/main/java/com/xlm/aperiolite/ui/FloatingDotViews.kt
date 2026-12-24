@@ -20,6 +20,7 @@ import android.widget.FrameLayout
 import android.widget.LinearLayout
 import android.widget.TextView
 import com.xlm.aperiolite.core.AppLog
+import com.xlm.aperiolite.core.ServiceGuard
 import com.xlm.aperiolite.core.AnthropicNative
 import com.xlm.aperiolite.core.DirectRouter
 import com.xlm.aperiolite.core.GeminiNative
@@ -28,6 +29,7 @@ import com.xlm.aperiolite.core.PluginRegistry
 import com.xlm.aperiolite.core.Stop
 import com.xlm.aperiolite.data.FakeToolCallGuard
 import com.xlm.aperiolite.data.Msg
+import com.xlm.aperiolite.data.Store
 import com.xlm.aperiolite.data.RefusalGuard
 import com.xlm.aperiolite.data.ZeroActionGuard
 import com.xlm.aperiolite.data.chatCompletionsUrl
@@ -1251,4 +1253,128 @@ internal fun FloatingDotService.applyModeVisuals() {
         invalidate()
     }
     root?.let { runCatching { wm?.updateViewLayout(it, lp) }.onFailure { AppLog.swallowed("FloatingDot", it) } }
+}
+
+// 唤醒 companion 入口已外抽 FloatingDotViews.kt（巨型文件上限真拆分）。
+/** 唤醒命中弹底部胶囊窗。没悬浮窗权限/起不来返回
+ *  false，唤醒服务重试底部窗；只有没权限才主界面。 */
+internal fun FloatingDotService.Companion.showWakePanel(ctx: Context, partial: String): Boolean {
+    if (android.os.Build.VERSION.SDK_INT >= 23 &&
+        !android.provider.Settings.canDrawOverlays(ctx)) return false
+    pendingWakePartial = partial
+    val inst = instance
+    if (inst != null && !inst.destroyed && inst.root != null) {
+        // AP 在前台也弹：以前这里直接 return false 走兜底拉 AP，
+        // 第一次打开 AP 后再喊就没反应
+        inst.handler.post {
+            ServiceGuard.guardUnit("FloatingDot") {
+                inst.root?.visibility = View.VISIBLE
+                inst.showWakePanelInternal(partial)
+            }
+        }
+        return true
+    }
+    return runCatching {
+        ctx.startForegroundService(Intent(ctx, FloatingDotService::class.java)
+            .setAction(ACTION_WAKE_PANEL))
+        true
+    }.getOrDefault(false)
+}
+
+/** 唤醒同一轮识别的实时文字刷进底部胶囊。 */
+internal fun FloatingDotService.Companion.updateWakePartial(ctx: Context, text: String) {
+    pendingWakePartial = text
+    val inst = instance ?: return
+    inst.handler.post { inst.updateWakePartialInternal(text) }
+}
+
+/** 唤醒只喊了词、没带指令：底部胶囊接着听一句。 */
+internal fun FloatingDotService.Companion.startWakeListening(ctx: Context): Boolean {
+    if (android.os.Build.VERSION.SDK_INT >= 23 &&
+        !android.provider.Settings.canDrawOverlays(ctx))
+        return false
+    val inst = instance
+    if (inst != null && !inst.destroyed && inst.root != null) {
+        // AP 在前台也弹：以前这里直接 return false 走兜底拉 AP，
+        // 第一次打开 AP 后再喊就没反应
+        inst.handler.post {
+            ServiceGuard.guardUnit("FloatingDot") {
+                inst.root?.visibility = View.VISIBLE
+                inst.ackThenListenInternal()
+            }
+        }
+        return true
+    }
+    return runCatching {
+        ctx.startForegroundService(Intent(ctx, FloatingDotService::class.java)
+            .setAction(ACTION_WAKE_LISTEN))
+        true
+    }.getOrDefault(false)
+}
+
+/** 唤醒同一轮已听完指令：交底部窗展开回答，就在窗里办完。 */
+internal fun FloatingDotService.Companion.wakeCommandFinal(ctx: Context, text: String): Boolean {
+    if (android.os.Build.VERSION.SDK_INT >= 23 &&
+        !android.provider.Settings.canDrawOverlays(ctx))
+        return false
+    pendingWakePartial = text
+    val inst = instance
+    if (inst != null && !inst.destroyed && inst.root != null) {
+        // AP 在前台也弹：以前这里直接 return false 走兜底拉 AP，
+        // 第一次打开 AP 后再喊就没反应
+        inst.handler.post {
+            ServiceGuard.guardUnit("FloatingDot") {
+                inst.root?.visibility = View.VISIBLE
+                inst.showWakePanelInternal(text)
+                inst.dispatchWakeFinalInternal(text)
+            }
+        }
+        return true
+    }
+    return runCatching {
+        ctx.startForegroundService(Intent(ctx, FloatingDotService::class.java)
+            .setAction(ACTION_WAKE_FINAL)
+            .putExtra(EXTRA_WAKE_TEXT, text))
+        true
+    }.getOrDefault(false)
+}
+
+// 状态刷新已外抽 FloatingDotViews.kt（巨型文件上限真拆分）。
+internal fun FloatingDotService.refreshStatus() {
+    if (listening || sending) return
+    val store = statusStore ?: return
+    val inbox = runCatching { store.loadNodeInbox() }.getOrNull()
+    var latestStatus = ""
+    var latestResult = ""
+    if (inbox != null && inbox.length() > 0) {
+        val t = inbox.optJSONObject(inbox.length() - 1)
+        latestStatus = t?.optString("status").orEmpty()
+        latestResult = t?.optString("result").orEmpty()
+    }
+    val text = when {
+        Stop.stopped -> "已停止"
+        latestStatus.contains("待") || latestStatus.contains("处理") ->
+            "任务处理中…"
+        latestResult.isNotEmpty() -> "有回复"
+        else -> "在线 · 陪你一起 ☁"
+    }
+    setStatus(text)
+    val nowBusy = text.contains("处理中")
+    if (orb?.busy != nowBusy) {
+        orb?.busy = nowBusy
+        orb?.invalidate()
+    }
+}
+
+internal fun FloatingDotService.setStatus(text: String) {
+    if (statusView?.text?.toString() != text) statusView?.text = text
+}
+
+internal fun FloatingDotService.setBody(text: String) {
+    // 只写小窗正文，绝不顺手覆盖唤醒窗回答气泡：
+    // 以前续听 startListening 的「说吧，文字会实时
+    // 显示…」经这里把刚答完的时间盖掉，问现在几点
+    // 看着像没回答（2026-12-17 20:01 真机截图）。
+    // 唤醒窗文字一律由 wakeAnswer 显式写入。
+    bodyView?.text = text
 }
