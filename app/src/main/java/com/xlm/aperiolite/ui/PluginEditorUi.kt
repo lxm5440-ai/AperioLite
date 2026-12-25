@@ -126,7 +126,7 @@ internal fun PluginEditorPanel(
                     enabled = !busy,
                     colors = ButtonDefaults.buttonColors(
                         containerColor = Accent),
-                    shape = RoundedCornerShape(16.dp),
+                    shape = SettingsVisuals.controlShape,
                     modifier = Modifier.heightIn(min = 44.dp),
                     contentPadding = PaddingValues(
                         horizontal = 14.dp, vertical = 6.dp)
@@ -145,7 +145,7 @@ internal fun PluginEditorPanel(
                 OutlinedButton(
                     onClick = onTest,
                     enabled = !busy,
-                    shape = RoundedCornerShape(16.dp),
+                    shape = SettingsVisuals.controlShape,
                     modifier = Modifier.weight(1f).heightIn(min = 44.dp),
                     contentPadding = PaddingValues(
                         horizontal = 6.dp, vertical = 6.dp)
@@ -156,7 +156,7 @@ internal fun PluginEditorPanel(
                 OutlinedButton(
                     onClick = onCancel,
                     enabled = !busy,
-                    shape = RoundedCornerShape(16.dp),
+                    shape = SettingsVisuals.controlShape,
                     modifier = Modifier.weight(0.8f).heightIn(min = 44.dp),
                     contentPadding = PaddingValues(
                         horizontal = 6.dp, vertical = 6.dp)
@@ -169,7 +169,7 @@ internal fun PluginEditorPanel(
                     enabled = !busy,
                     colors = ButtonDefaults.buttonColors(
                         containerColor = Accent),
-                    shape = RoundedCornerShape(16.dp),
+                    shape = SettingsVisuals.controlShape,
                     modifier = Modifier.weight(1.2f).heightIn(min = 44.dp),
                     contentPadding = PaddingValues(
                         horizontal = 6.dp, vertical = 6.dp)
@@ -186,15 +186,15 @@ internal fun PluginEditorPanel(
         OutlinedTextField(name, onNameChange,
             label = { Text("插件名字") },
             modifier = Modifier.fillMaxWidth(),
-            shape = RoundedCornerShape(16.dp), singleLine = true)
+            shape = SettingsVisuals.controlShape, singleLine = true)
         OutlinedTextField(matchWords, onMatchWordsChange,
             label = { Text("直达说法（多个用逗号分开，可空）") },
             modifier = Modifier.fillMaxWidth(),
-            shape = RoundedCornerShape(16.dp))
+            shape = SettingsVisuals.controlShape)
         OutlinedTextField(description, onDescriptionChange,
             label = { Text("一句话说明（给模型看，可空）") },
             modifier = Modifier.fillMaxWidth(),
-            shape = RoundedCornerShape(16.dp))
+            shape = SettingsVisuals.controlShape)
 
         val lineCount = if (code.isEmpty()) 0
             else code.count { it == '\n' } + 1
@@ -216,14 +216,13 @@ internal fun PluginEditorPanel(
                 label = { Text("JS 代码") },
                 modifier = Modifier.fillMaxWidth()
                     .heightIn(min = 180.dp, max = 320.dp),
-                shape = RoundedCornerShape(16.dp),
+                shape = SettingsVisuals.controlShape,
                 textStyle = androidx.compose.ui.text.TextStyle(
                     fontFamily = FontFamily.Monospace, fontSize = 13.sp))
         } else {
             Column(
                 Modifier.fillMaxWidth()
-                    .clip(RoundedCornerShape(16.dp))
-                    .background(Color(0xFFF2F7FC))
+                    .settingsSurface(surfaceColor = Color(0xFFF2F7FC))
                     .clickable { onCodeExpandedChange(true) }
                     .padding(horizontal = 14.dp, vertical = 12.dp),
                 verticalArrangement = Arrangement.spacedBy(6.dp)
