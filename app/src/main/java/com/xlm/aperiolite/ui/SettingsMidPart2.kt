@@ -235,7 +235,6 @@ internal fun MainActivity.settingsPermissionsPart(scope: ColumnScope, s: MainAct
                             })
                         }
                         wakeSensitivityRow(s)
-                        SoundTriggerDiagnosticsCard()
                         // 新旧唤醒切换：离线异常/想对比时一键
                         // 切回旧在线待命，约 2 秒内生效不用重启
                         var wakeOfflineOn by remember(resumeTick) {
