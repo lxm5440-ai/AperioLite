@@ -230,6 +230,11 @@ object ToolOrchestrator {
     /** 5. 结果验证器：区分 VERIFIED_SUCCESS / FAILURE / UNVERIFIED。 */
     fun verifyResult(result: ToolResult): VerifyStatus {
         val text = result.text.trim()
+        // 超时/中断后底层操作可能已经发生，不能当普通失败
+        // 自动换工具重做，否则会重复发送/创建/修改。
+        if (listOf("执行状态可能未知", "执行状态需核实",
+                "结果状态未知").any { it in text })
+            return VerifyStatus.UNVERIFIED
         if (!result.ok) return VerifyStatus.FAILURE
         if (text.isEmpty()) return VerifyStatus.UNVERIFIED
         // 部分成功/长报告也可能含失败项；不能因为文本较长
@@ -433,7 +438,10 @@ object ToolOrchestrator {
                     usedFallback = idx > 0
                 )
                 finalOutcome = candidateOutcome
-                if (res.ok && status != VerifyStatus.FAILURE) break
+                // 未知状态不可触发回退：底层动作可能已发生，
+                // 只能让上层明示需核实，不能再换工具重复执行。
+                if (status == VerifyStatus.UNVERIFIED ||
+                    (res.ok && status != VerifyStatus.FAILURE)) break
             }
 
             if (finalOutcome != null) {

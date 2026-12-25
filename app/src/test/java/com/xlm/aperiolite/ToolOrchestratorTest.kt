@@ -81,6 +81,34 @@ class ToolOrchestratorTest {
             report.outcomes.single().blockedReason)
     }
 
+    @Test fun unknownExecutionStateDoesNotRunFallback() {
+        val intent = ToolOrchestrator.classifyIntent("创建 issue")
+        val plan = ToolOrchestrator.ExecutionPlan(intent, listOf(
+            ToolOrchestrator.PlanStep(
+                id = "step_1", toolName = "primary_create", input = "创建 issue",
+                domain = "github", risk = Risk.SAFE,
+                fallbackTools = listOf("backup_create"),
+                requiresConfirmation = true
+            )
+        ))
+        var fallbackExecuted = false
+        val report = ToolOrchestrator.executePlan(
+            plan,
+            permissionApprover = { true },
+            isCancelled = { false }
+        ) { tool, _ ->
+            if (tool == "primary_create")
+                ToolResult(false, "工具执行超时，执行状态可能未知")
+            else {
+                fallbackExecuted = true
+                ToolResult(true, "已创建")
+            }
+        }
+        assertFalse(fallbackExecuted)
+        assertEquals(ToolOrchestrator.VerifyStatus.UNVERIFIED,
+            report.outcomes.single().verifyStatus)
+    }
+
     @Test fun fallbackToolCannotLowerRiskOrSkipItsOwnApproval() {
         val intent = ToolOrchestrator.classifyIntent("查询仓库")
         val plan = ToolOrchestrator.ExecutionPlan(intent, listOf(
