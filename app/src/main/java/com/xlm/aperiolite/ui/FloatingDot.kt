@@ -1588,7 +1588,7 @@ class FloatingDotService : Service() {
     /**
      * 唤醒听完：底部窗向上展开（右蓝气泡=你说的，左白气泡=回答），
      * 就在窗里办完——直达工具真执行、普通聊天走 Aperio 当前
-     * 本机/云端模型。Muse 是可选协作节点，不参与默认发送路由；
+     * 本机/云端模型。外部协作节点不参与默认发送路由；
      * 答完立刻恢复待命，马上能再喊，不用等抑制期过期。
      */
     internal fun dispatchWakeFinalInternal(text: String,
@@ -1670,7 +1670,7 @@ class FloatingDotService : Service() {
         inputView?.setText(clean)
         showWakeSheet(expanded = true)
         refreshWakeCapsuleBtn()
-        // Muse 网页模式已去掉：唤醒一律窗内直达/当前模型处理，
+        // 旧网页模型模式已去掉：唤醒一律窗内直达/当前模型处理，
         // 不再保留旧的外部模型分流标记
         processWakeInSheet(clean, gen)
     }
@@ -3587,7 +3587,7 @@ class FloatingDotService : Service() {
         if (text.isEmpty() || sending) return
 
         // 光点小窗默认就是 Aperio：复用与系统助手语音窗相同的
-        // 本机/已配置云端模型、工具短名单和权限闸门。Muse 是可选
+        // 本机/已配置云端模型、工具短名单和权限闸门。外部协作
         // 的外部协作节点，配对状态绝不能成为本机发送的前置条件。
         clearPanelPreview()
         wakeVoiceSession = false
