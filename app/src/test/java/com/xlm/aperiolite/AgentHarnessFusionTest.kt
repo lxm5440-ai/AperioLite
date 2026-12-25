@@ -103,7 +103,9 @@ class AgentHarnessFusionTest {
         AgentToolLedger.record(1, "读取邮件", "mail_read", "done", "邮件结果", sourceTag = "external_read")
         for (format in ToolMessageProtocol.ProviderFormat.entries) {
             val messages = ToolMessageProtocol.buildMessages(format)
-            assertEquals("same round must be represented by one call/response pair for $format", 2, messages.length())
+            assertEquals("same round must be represented by one provider turn for $format",
+                if (format == ToolMessageProtocol.ProviderFormat.OPENAI) 3 else 2,
+                messages.length())
             val first = messages.getJSONObject(0)
             val second = messages.getJSONObject(1)
             val callCount = when (format) {
@@ -117,9 +119,9 @@ class AgentHarnessFusionTest {
                 ToolMessageProtocol.ProviderFormat.GEMINI -> second.getJSONArray("parts").length()
             }
             if (format == ToolMessageProtocol.ProviderFormat.OPENAI) {
-                assertEquals(2, messages.getJSONObject(1).getString("role").let { if (it == "tool") 2 else 0 })
-                assertEquals(2, messages.getJSONObject(2).getString("role").let { if (it == "tool") 2 else 0 })
                 assertEquals(2, callCount)
+                assertEquals("tool", messages.getJSONObject(1).getString("role"))
+                assertEquals("tool", messages.getJSONObject(2).getString("role"))
             } else {
                 assertEquals(2, callCount)
                 assertEquals(2, resultCount)
