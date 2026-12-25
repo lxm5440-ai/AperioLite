@@ -175,7 +175,7 @@ class FloatingDotService : Service() {
     private var lastListenPartial = ""
     // 临时文字最后更新时刻：5 秒无话结束按它算，不按开麦
     internal var lastListenPartialAt = 0L
-    // 唤醒进来的这一轮：云朵窗实时显示说话文字，听完按原模型去向发送
+    // 唤醒进来的这一轮：悬浮窗实时显示说话文字，听完按原模型去向发送
     private var wakeMode = false
     private var wakeRetryLeft = 0
     // 连续对话：这一轮是语音唤醒进来的（打字/暂停/收窗就清），
@@ -381,11 +381,11 @@ class FloatingDotService : Service() {
     internal val screenW: Int get() = resources.displayMetrics.widthPixels
     internal val screenH: Int get() = resources.displayMetrics.heightPixels
 
-    // 云朵光点做小：完整云 54x38dp；贴边只露一截云边（16x34dp），不挡屏幕
-    internal val dotW get() = dp(54)
-    internal val dotH get() = dp(38)
-    internal val edgeW get() = dp(16)
-    internal val edgeH get() = dp(34)
+    // 高辨识度圆形 AI 光点；贴边保留足够可见面积，仍不遮挡主要内容。
+    internal val dotW get() = dp(68)
+    internal val dotH get() = dp(68)
+    internal val edgeW get() = dp(34)
+    internal val edgeH get() = dp(60)
     // 含文字的固定高按系统字体缩放放大（封顶1.4倍），
     // 大字体下按钮/胶囊不再把字裁掉；纯图形尺寸仍用 dp
     private val fontScale get() =
@@ -682,7 +682,7 @@ class FloatingDotService : Service() {
         val manager = getSystemService(WindowManager::class.java) ?: return false
         wm = manager
         val frame = FrameLayout(this).apply {
-            // 窗口底必须全透明，不然云朵后面衬一块方框
+            // 窗口底保持全透明，避免光点后面出现矩形底色
             setBackgroundColor(Color.TRANSPARENT)
         }
         // 点小窗/光点外面自动收回贴边：窗外点击以 ACTION_OUTSIDE 送到根视图
@@ -704,7 +704,7 @@ class FloatingDotService : Service() {
             }
         }
         val glass = GlassOrbView(this).apply {
-            contentDescription = "Aperio 悬浮云朵"
+            contentDescription = "Aperio AI 悬浮光点"
             isClickable = true
             setBackgroundColor(Color.TRANSPARENT)
         }
