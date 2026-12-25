@@ -268,6 +268,30 @@ object ToolOrchestrator {
         executor: (toolName: String, input: String) -> ToolResult
     ): PlanReport {
         val startAll = System.currentTimeMillis()
+        val invalidPlanReason = validatePlan(plan)
+        if (invalidPlanReason != null) {
+            // 计划在执行前整体拒绝：重复 ID、未知依赖或前向依赖
+            // 会破坏 completed 账本的唯一性/顺序语义，不能边跑边猜。
+            val rejected = plan.steps.map { step ->
+                StepOutcome(
+                    stepId = step.id,
+                    executedTool = step.toolName,
+                    ok = false,
+                    verifyStatus = VerifyStatus.UNVERIFIED,
+                    output = invalidPlanReason,
+                    attempts = 0,
+                    latencyMs = 0L,
+                    blockedReason = "invalid_plan"
+                )
+            }
+            return PlanReport(
+                plan = plan,
+                outcomes = rejected,
+                allVerified = false,
+                aborted = true,
+                totalLatencyMs = (System.currentTimeMillis() - startAll).coerceAtLeast(0L)
+            )
+        }
         val guard = LoopGuard()
         val outcomes = ArrayList<StepOutcome>()
         var aborted = false
@@ -463,6 +487,30 @@ object ToolOrchestrator {
             aborted = aborted,
             totalLatencyMs = totalMs
         )
+    }
+
+    /**
+     * 执行前校验依赖图：ID 必须非空且唯一；每个依赖必须存在并且
+     * 位于当前步骤之前。拒绝循环/前向引用，避免部分动作已经执行
+     * 后才发现计划结构无效。
+     */
+    internal fun validatePlan(plan: ExecutionPlan): String? {
+        val ids = plan.steps.map { it.id.trim() }
+        if (ids.any { it.isEmpty() }) return "任务计划包含空步骤 ID，已整体拒绝执行。"
+        if (ids.toSet().size != ids.size) return "任务计划包含重复步骤 ID，已整体拒绝执行。"
+        val indexById = ids.withIndex().associate { it.value to it.index }
+        plan.steps.forEachIndexed { index, step ->
+            val dependencies = step.dependsOn.map { it.trim() }
+            if (dependencies.any { it.isEmpty() })
+                return "步骤 ${step.id} 包含空依赖 ID，已整体拒绝执行。"
+            val unknown = dependencies.firstOrNull { it !in indexById }
+            if (unknown != null)
+                return "步骤 ${step.id} 引用了不存在的前置步骤 $unknown，已整体拒绝执行。"
+            val forward = dependencies.firstOrNull { (indexById[it] ?: Int.MAX_VALUE) >= index }
+            if (forward != null)
+                return "步骤 ${step.id} 依赖尚未执行的步骤 $forward，可能形成循环，已整体拒绝执行。"
+        }
+        return null
     }
 
     private fun runWithTimeout(timeoutMs: Long, block: () -> ToolResult): ToolResult {

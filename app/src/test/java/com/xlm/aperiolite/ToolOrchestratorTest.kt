@@ -261,6 +261,36 @@ class ToolOrchestratorTest {
         assertFalse(report.allVerified)
     }
 
+    @Test fun invalidPlanIsRejectedBeforeAnyToolRuns() {
+        val intent = ToolOrchestrator.classifyIntent("读取文件然后读取邮件")
+        val plans = listOf(
+            ToolOrchestrator.ExecutionPlan(intent, listOf(
+                ToolOrchestrator.PlanStep("dup", "first", "a", "general", Risk.SAFE),
+                ToolOrchestrator.PlanStep("dup", "second", "b", "general", Risk.SAFE)
+            )),
+            ToolOrchestrator.ExecutionPlan(intent, listOf(
+                ToolOrchestrator.PlanStep("one", "first", "a", "general", Risk.SAFE,
+                    dependsOn = listOf("missing"))
+            )),
+            ToolOrchestrator.ExecutionPlan(intent, listOf(
+                ToolOrchestrator.PlanStep("one", "first", "a", "general", Risk.SAFE,
+                    dependsOn = listOf("two")),
+                ToolOrchestrator.PlanStep("two", "second", "b", "general", Risk.SAFE)
+            ))
+        )
+        plans.forEach { plan ->
+            var called = false
+            val report = ToolOrchestrator.executePlan(plan, isCancelled = { false }) { _, _ ->
+                called = true
+                ToolResult(true, "不应执行")
+            }
+            assertFalse(called)
+            assertTrue(report.aborted)
+            assertFalse(report.allVerified)
+            assertTrue(report.outcomes.all { it.blockedReason == "invalid_plan" })
+        }
+    }
+
     @Test fun executePlanBlocksUnconfirmedSensitiveStep() {
         val intent = ToolOrchestrator.classifyIntent("发送邮件给 test@example.com")
         val plan = ToolOrchestrator.ExecutionPlan(
