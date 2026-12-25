@@ -11005,24 +11005,37 @@ class MainActivity : ComponentActivity() {
                                     Box(
                                         Modifier.fillMaxSize()
                                             .navigationBarsPadding()
-                                            .padding(horizontal = 8.dp, vertical = 6.dp),
+                                            .padding(horizontal = 8.dp, vertical = 6.dp)
+                                            .background(Color.Black.copy(alpha = 0.06f))
+                                            .clickable(
+                                                indication = null,
+                                                interactionSource = remember {
+                                                    androidx.compose.foundation.interaction.MutableInteractionSource()
+                                                }
+                                            ) { showAttachMenu = false },
                                         contentAlignment = Alignment.BottomCenter
                                     ) {
                                         Surface(
                                             modifier = Modifier.fillMaxWidth()
-                                                .widthIn(max = 520.dp),
+                                                .widthIn(max = 460.dp)
+                                                .clickable(
+                                                    indication = null,
+                                                    interactionSource = remember {
+                                                        androidx.compose.foundation.interaction.MutableInteractionSource()
+                                                    }
+                                                ) { },
                                             shape = RoundedCornerShape(
-                                                topStart = 26.dp, topEnd = 26.dp
+                                                topStart = 22.dp, topEnd = 22.dp
                                             ),
-                                            color = Color(0xF7F8FBFF),
+                                            color = Color(0xDDF8FBFF),
                                             tonalElevation = 0.dp
                                         ) {
                                             Column(
                                                 Modifier.padding(
-                                                    start = 16.dp, end = 16.dp,
-                                                    top = 12.dp, bottom = 18.dp
+                                                    start = 14.dp, end = 14.dp,
+                                                    top = 10.dp, bottom = 12.dp
                                                 ),
-                                                verticalArrangement = Arrangement.spacedBy(12.dp)
+                                                verticalArrangement = Arrangement.spacedBy(8.dp)
                                             ) {
                                                 Row(
                                                     Modifier.fillMaxWidth(),
@@ -11030,7 +11043,7 @@ class MainActivity : ComponentActivity() {
                                                 ) {
                                                     Text(
                                                         "添加内容", color = Ink,
-                                                        fontSize = 16.sp,
+                                                        fontSize = 14.sp,
                                                         fontWeight = FontWeight.SemiBold,
                                                         modifier = Modifier.weight(1f)
                                                     )
@@ -11079,7 +11092,7 @@ class MainActivity : ComponentActivity() {
                                                                         }.onFailure { notice = "打不开系统文件管理器" }
                                                                     }
                                                                 }
-                                                                .padding(horizontal = 12.dp, vertical = 9.dp),
+                                                                .padding(horizontal = 10.dp, vertical = 7.dp),
                                                             verticalAlignment = Alignment.CenterVertically,
                                                             horizontalArrangement = Arrangement.spacedBy(12.dp)
                                                         ) {

@@ -443,6 +443,25 @@ internal fun MainActivity.settingsMid(scope: ColumnScope, s: MainActivity.AppSta
                         if (settingsSection == "account") {
                         // 账号只留 GitHub；自定义接口在模型配置里，不重复
                         SectionCard("账号与连接器", "") {
+                        Text("连接状态", color = SubInk, fontSize = 11.sp,
+                            fontWeight = FontWeight.Medium)
+                        val mcpCount = Ap1State.jsonArray(
+                            this@settingsMid, "ap1_mcp_servers").length()
+                        Column(verticalArrangement = Arrangement.spacedBy(5.dp)) {
+                            listOf(
+                                "GitHub" to if (store.accountConfigured("github")) "已配置" else "未连接",
+                                "MCP" to if (mcpCount > 0) "$mcpCount 个服务器" else "未添加服务器",
+                                "Gmail" to "待接入 OAuth",
+                                "Outlook" to "待接入 OAuth"
+                            ).forEach { (name, status) ->
+                                Row(Modifier.fillMaxWidth(),
+                                    verticalAlignment = Alignment.CenterVertically) {
+                                    Text(name, color = Ink, fontSize = 13.sp,
+                                        modifier = Modifier.weight(1f))
+                                    Text(status, color = SubInk, fontSize = 11.sp)
+                                }
+                            }
+                        }
                         if (acctType == "github") {
                             Button(
                                 onClick = {
