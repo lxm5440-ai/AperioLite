@@ -10377,37 +10377,81 @@ class MainActivity : ComponentActivity() {
                             if (avatarBmp != null) {
                                 Image(avatarBmp, contentDescription = "头像",
                                     contentScale = ContentScale.Crop,
-                                    modifier = Modifier.size(24.dp).clip(CircleShape)
-                                        .border(1.dp, Color.White, CircleShape))
+                                    modifier = Modifier.size(29.dp).clip(CircleShape)
+                                        .border(1.5.dp, Color.White, CircleShape))
                             } else {
-                                Box(Modifier.size(9.dp).clip(CircleShape)
-                                    .background(if (busy || pending != null)
-                                        BusyAmber else Accent))
+                                Box(Modifier.size(29.dp).clip(CircleShape)
+                                    .background(Brush.linearGradient(listOf(
+                                        Color(0xFF9BC9F2), Color(0xFF527FAF)))),
+                                    contentAlignment = Alignment.Center) {
+                                    Canvas(Modifier.size(16.dp)) {
+                                        val p = Color.White
+                                        drawCircle(p.copy(alpha = 0.95f),
+                                            radius = size.minDimension * 0.13f,
+                                            center = Offset(size.width * .5f,
+                                                size.height * .32f))
+                                        drawArc(p, 205f, 130f, false,
+                                            topLeft = Offset(size.width * .15f,
+                                                size.height * .30f),
+                                            size = Size(size.width * .70f,
+                                                size.height * .62f),
+                                            style = Stroke(1.6.dp.toPx()))
+                                        drawLine(p, Offset(size.width * .5f,
+                                            size.height * .04f), Offset(size.width * .5f,
+                                            size.height * .18f), 1.2.dp.toPx())
+                                    }
+                                }
                             }
-                            Spacer(Modifier.width(8.dp))
-                            // 上下文占用环：弧长=已用估算/实测上限，
-                            // 上限未知只画灰环不编；点胶囊看详情
+                            Spacer(Modifier.width(9.dp))
+                            // 上下文占用环保留为轻量状态指示，不抢模型名称。
                             ContextRing(contextRatio, contextUsageText)
-                            Spacer(Modifier.width(8.dp))
-                            if (busy || pending != null || callActive) {
-                                CircularProgressIndicator(
-                                    modifier = Modifier.size(14.dp),
-                                    color = Accent, strokeWidth = 2.dp)
-                                Spacer(Modifier.width(6.dp))
+                            Spacer(Modifier.width(9.dp))
+                            Column(
+                                modifier = Modifier.weight(1f),
+                                verticalArrangement = Arrangement.Center
+                            ) {
+                                Text(
+                                    if (useLocal)
+                                        localName.ifBlank { "本地模型" }
+                                    else model.ifBlank { profileName.ifBlank {
+                                        "尚未选择模型" } },
+                                    color = Ink, fontSize = 13.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                                Row(verticalAlignment = Alignment.CenterVertically) {
+                                    Box(Modifier.size(6.dp).clip(CircleShape)
+                                        .background(when {
+                                            busy || pending != null -> BusyAmber
+                                            callActive -> Color(0xFF4C9D79)
+                                            else -> Accent
+                                        }))
+                                    Spacer(Modifier.width(5.dp))
+                                    Text(
+                                        when {
+                                            busy || pending != null || callActive ->
+                                                statusText
+                                            useLocal -> "本地运行 · 思考" + ThinkingLevel.label(thinking)
+                                            else -> profileName.ifBlank { "云端模型" } +
+                                                " · 思考" + ThinkingLevel.label(thinking)
+                                        },
+                                        color = SubInk, fontSize = 10.sp,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                        modifier = Modifier.weight(1f)
+                                    )
+                                    if (busy || pending != null || callActive) {
+                                        Spacer(Modifier.width(5.dp))
+                                        CircularProgressIndicator(
+                                            modifier = Modifier.size(12.dp),
+                                            color = Accent, strokeWidth = 1.8.dp)
+                                    }
+                                }
                             }
-                            // 忙碌/通话时进度优先：状态放最前，不被模型名挤掉
-                            Text(if (busy || pending != null || callActive)
-                                "Aperio · " + statusText
-                                else if (useLocal)
-                                "Aperio · 本地 " + localName.ifBlank { "模型" } +
-                                    " · " + statusText
-                                else "Aperio · " + profileName + " " +
-                                model.ifBlank { "未填模型" } + " · 思考" +
-                                ThinkingLevel.label(thinking) + " · " + statusText,
-                                color = Ink,
-                                fontSize = 12.sp, fontWeight = FontWeight.Bold, maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                                modifier = Modifier.weight(1f, fill = false))
+                            Spacer(Modifier.width(2.dp))
+                            Text("⌄", color = SubInk, fontSize = 17.sp,
+                                fontWeight = FontWeight.Medium)
                         }
                         Spacer(Modifier.width(10.dp))
                         if (showSettings) {
