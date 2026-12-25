@@ -985,12 +985,26 @@ internal fun MainActivity.dialogContent(s: MainActivity.AppState) {
             }
             Dialog(onDismissRequest = { showTopMenu = false },
                 properties = DialogProperties(usePlatformDefaultWidth = false)) {
-                Box(Modifier.fillMaxSize().navigationBarsPadding()
-                    .padding(horizontal = 10.dp, vertical = 8.dp),
-                    contentAlignment = Alignment.BottomCenter) {
+                Box(
+                    Modifier.fillMaxSize().navigationBarsPadding()
+                        .padding(horizontal = 10.dp, vertical = 8.dp)
+                        .clickable(
+                            indication = null,
+                            interactionSource = remember {
+                                androidx.compose.foundation.interaction.MutableInteractionSource()
+                            }
+                        ) { showTopMenu = false },
+                    contentAlignment = Alignment.BottomCenter
+                ) {
                 Surface(shape = RoundedCornerShape(topStart = 26.dp, topEnd = 26.dp),
                     color = Color(0xFFF5F8FD),
                     modifier = Modifier.fillMaxWidth().widthIn(max = 560.dp)
+                        .clickable(
+                            indication = null,
+                            interactionSource = remember {
+                                androidx.compose.foundation.interaction.MutableInteractionSource()
+                            }
+                        ) { }
                         .border(1.dp, Color.White.copy(alpha = 0.96f),
                             RoundedCornerShape(topStart = 26.dp, topEnd = 26.dp))) {
                     Column(
