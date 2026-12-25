@@ -315,8 +315,10 @@ object ModelShortlist {
                 it.nameEn.isNotBlank()
         }.distinctBy { it.nameEn }
         val byName = usable.associateBy { it.nameEn }
+        // 调用方传入的实测上限是硬上限，1/2 也必须尊重；
+        // 只有未指定预算时才采用默认 32。
         val budget = if (pickLimit <= 0) DEFAULT_PICK_LIMIT
-            else pickLimit.coerceAtLeast(3)
+            else pickLimit.coerceIn(1, MAX_PICKED)
         val pickedCap = minOf(MAX_PICKED, budget)
         // 刚用过封顶6且按本句相关性排（原封顶3，多工具
         // 连续任务下一轮把正在用的工具筛掉）：预算变大

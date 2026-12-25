@@ -93,6 +93,13 @@ object AutoToolRouter {
      * 找自动配对；没有合适的返回 null（走原来的单模型路）。
      * 只看配置形状和有没有密钥，不解密、不发请求，界面每帧调用也便宜。
      */
+    /** 实测工具上限必须原样遵守；只有未测时才用保守默认预算。 */
+    internal fun candidateBudget(caps: ModelCapabilities): Int =
+        if (caps.maxTools > 0) caps.effectiveMaxTools()
+            .coerceIn(1, ModelShortlist.MAX_PICKED)
+        else maxOf(32, caps.effectiveMaxTools())
+            .coerceAtMost(ModelShortlist.MAX_PICKED)
+
     fun resolve(store: Store): Route? = resolveFrom(
         store.profiles(), store.currentProfile().id,
         currentVerdict = store.modelToolVerdict(),
@@ -264,10 +271,7 @@ object AutoToolRouter {
         // 上限（maxTools>0）尊重实测，接口真带不了硬塞
         // 只会整轮失败，那是能力事实不是规则限制。
         val caps = route.router.profile.caps
-        val candidateLimit = if (caps.maxTools > 0)
-            caps.effectiveMaxTools().coerceAtLeast(3)
-        else maxOf(32, caps.effectiveMaxTools())
-            .coerceAtMost(ModelShortlist.MAX_PICKED)
+        val candidateLimit = candidateBudget(caps)
         val mergedHistory = mergeLedgerHistory(
             history, toolLoopLedgerHistory(entry))
         fun attempt(attemptHistory: List<Msg>): Pick {

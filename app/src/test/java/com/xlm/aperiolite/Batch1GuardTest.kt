@@ -159,6 +159,35 @@ class Batch1GuardTest {
         assertEquals(60_000L, round.timeoutMs)
     }
 
+    @Test fun shortlistHonorsMeasuredOneAndTwoToolBudgets() {
+        val tools = (1..20).map {
+            fakeTool("tool_$it", desc = "通用工具功能$it")
+        }
+        val one = com.xlm.aperiolite.core.ModelShortlist.pick(
+            "帮我处理一个任务", tools, pickLimit = 1)
+        val two = com.xlm.aperiolite.core.ModelShortlist.pick(
+            "帮我处理一个任务", tools, pickLimit = 2)
+        assertTrue("实测上限为 1 时不得多给", one.tools.size <= 1)
+        assertTrue("实测上限为 2 时不得多给", two.tools.size <= 2)
+        assertEquals(1, one.tools.size)
+        assertEquals(2, two.tools.size)
+    }
+
+    @Test fun autoRouterHonorsMeasuredToolBudget() {
+        assertEquals(1, com.xlm.aperiolite.core.AutoToolRouter
+            .candidateBudget(ModelCapabilities(
+                tools = ModelCapabilities.YES, maxTools = 1)))
+        assertEquals(2, com.xlm.aperiolite.core.AutoToolRouter
+            .candidateBudget(ModelCapabilities(
+                tools = ModelCapabilities.YES, maxTools = 2)))
+        assertEquals(32, com.xlm.aperiolite.core.AutoToolRouter
+            .candidateBudget(ModelCapabilities(
+                tools = ModelCapabilities.YES)))
+        assertEquals(0, com.xlm.aperiolite.core.AutoToolRouter
+            .candidateBudget(ModelCapabilities(
+                tools = ModelCapabilities.NO, maxTools = 8)))
+    }
+
     @Test fun degradeChain() {
         assertEquals(ModelDegradeChain.Stage.PLAIN_CHAT,
             ModelDegradeChain.next(
