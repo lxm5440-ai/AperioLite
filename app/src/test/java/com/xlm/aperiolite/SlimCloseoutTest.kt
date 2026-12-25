@@ -169,6 +169,6 @@ class SlimCloseoutTest {
             assertTrue("清单漏声明 $perm", perm in m)
         }
         val count = Regex("uses-permission").findAll(m).count()
-        assertEquals(32, count)
+        assertEquals(33, count)
     }
 }
