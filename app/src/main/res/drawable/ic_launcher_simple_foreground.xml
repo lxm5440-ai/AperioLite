@@ -3,18 +3,18 @@
     android:viewportWidth="108" android:viewportHeight="108">
     <!-- Centered Aperio mark with adaptive-icon safe margins. -->
     <group android:pivotX="54" android:pivotY="54" android:scaleX="0.78" android:scaleY="0.78">
-    <path android:fillColor="#00000000" android:strokeColor="#B9A8FF"
+    <path android:fillColor="#00000000" android:strokeColor="#B8F5FF"
         android:strokeWidth="8" android:strokeLineCap="round" android:strokeLineJoin="round"
         android:pathData="M28,72 C36,55 42,34 54,27 C65,21 72,35 79,51 C86,67 91,78 80,83 C69,89 57,76 47,66 C37,56 27,56 22,66 C17,77 27,86 38,82 C51,78 60,59 68,46"/>
-    <path android:fillColor="#00000000" android:strokeColor="#F5F2FF"
+    <path android:fillColor="#00000000" android:strokeColor="#FFFFFF"
         android:strokeWidth="6" android:strokeLineCap="round" android:strokeLineJoin="round"
         android:pathData="M28,72 C36,55 42,34 54,27 C65,21 72,35 79,51 C86,67 91,78 80,83 C69,89 57,76 47,66 C37,56 27,56 22,66 C17,77 27,86 38,82 C51,78 60,59 68,46"/>
-    <path android:fillColor="#00000000" android:strokeColor="#9DDCFF"
+    <path android:fillColor="#00000000" android:strokeColor="#A7F3FF"
         android:strokeWidth="4.5" android:strokeLineCap="round"
         android:pathData="M38,82 C51,78 60,59 68,46"/>
-    <path android:fillColor="#F5F2FF"
+    <path android:fillColor="#FFFFFF"
         android:pathData="M81,17 L84,25 L92,28 L84,31 L81,39 L78,31 L70,28 L78,25 Z"/>
-    <path android:fillColor="#9DDCFF"
+    <path android:fillColor="#A7F3FF"
         android:pathData="M22,29 L24,34 L29,36 L24,38 L22,43 L20,38 L15,36 L20,34 Z"/>
     </group>
 </vector>
