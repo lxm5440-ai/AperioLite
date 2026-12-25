@@ -303,7 +303,7 @@ fun LamaMaskRepairDialog(
                                     if (saved.success) {
                                         if (!ready.isRecycled) ready.recycle()
                                         previewBitmap = null
-                                        onSaved(saved)
+                                        onSaved(saved.message)
                                     }
                                 }
                             }
