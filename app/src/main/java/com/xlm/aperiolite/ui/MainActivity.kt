@@ -10361,14 +10361,13 @@ class MainActivity : ComponentActivity() {
                         // 顶栏，是滑动卡顿的常驻税；静态同色不掉观感
                         Row(
                             Modifier.weight(1f)
-                                .shadow(6.dp, RoundedCornerShape(999.dp))
                                 .clip(RoundedCornerShape(999.dp))
                                 .background(TopGlassBrush)
-                                .border(1.dp, Color.White.copy(alpha = 0.68f),
+                                .border(1.dp, Color.White.copy(alpha = 0.48f),
                                     RoundedCornerShape(999.dp))
                                 .semantics { contentDescription = "模型与思考程度" }
                                 .clickable { showTopMenu = true }
-                                .padding(horizontal = 8.dp, vertical = 3.dp),
+                                .padding(horizontal = 7.dp, vertical = 2.dp),
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.Center
                         ) {
@@ -10376,10 +10375,10 @@ class MainActivity : ComponentActivity() {
                             if (avatarBmp != null) {
                                 Image(avatarBmp, contentDescription = "头像",
                                     contentScale = ContentScale.Crop,
-                                    modifier = Modifier.size(23.dp).clip(CircleShape)
+                                    modifier = Modifier.size(19.dp).clip(CircleShape)
                                         .border(1.dp, Color.White, CircleShape))
                             } else {
-                                Box(Modifier.size(23.dp).clip(CircleShape)
+                                Box(Modifier.size(19.dp).clip(CircleShape)
                                     .background(Brush.linearGradient(listOf(
                                         Color(0xFF9BC9F2), Color(0xFF527FAF)))),
                                     contentAlignment = Alignment.Center) {
@@ -10403,7 +10402,7 @@ class MainActivity : ComponentActivity() {
                             }
                             Spacer(Modifier.width(9.dp))
                             // 上下文占用环保留为轻量状态指示，不抢模型名称。
-                            ContextRing(contextRatio, contextUsageText, size = 22.dp)
+                            ContextRing(contextRatio, contextUsageText, size = 18.dp)
                             Spacer(Modifier.width(6.dp))
                             Column(
                                 modifier = Modifier.weight(1f),
@@ -10414,7 +10413,7 @@ class MainActivity : ComponentActivity() {
                                         localName.ifBlank { "本地模型" }
                                     else model.ifBlank { profileName.ifBlank {
                                         "尚未选择模型" } },
-                                    color = Ink, fontSize = 13.sp,
+                                    color = Ink, fontSize = 11.sp,
                                     fontWeight = FontWeight.SemiBold,
                                     maxLines = 1,
                                     overflow = TextOverflow.Ellipsis
@@ -10435,7 +10434,7 @@ class MainActivity : ComponentActivity() {
                                             else -> profileName.ifBlank { "云端模型" } +
                                                 " · 思考" + ThinkingLevel.label(thinking)
                                         },
-                                        color = SubInk, fontSize = 10.sp,
+                                        color = SubInk, fontSize = 9.sp,
                                         maxLines = 1,
                                         overflow = TextOverflow.Ellipsis,
                                         modifier = Modifier.weight(1f)
@@ -10449,7 +10448,7 @@ class MainActivity : ComponentActivity() {
                                 }
                             }
                             Spacer(Modifier.width(2.dp))
-                            Text("⌄", color = SubInk, fontSize = 17.sp,
+                            Text("⌄", color = SubInk, fontSize = 15.sp,
                                 fontWeight = FontWeight.Medium)
                         }
                         Spacer(Modifier.width(10.dp))
@@ -11052,7 +11051,7 @@ class MainActivity : ComponentActivity() {
                                                 }
                                                 Row(
                                                     Modifier.fillMaxWidth(),
-                                                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                                    verticalArrangement = Arrangement.spacedBy(3.dp)
                                                 ) {
                                                     listOf(
                                                         "camera" to "相机",
@@ -11060,9 +11059,9 @@ class MainActivity : ComponentActivity() {
                                                         "video" to "视频",
                                                         "file" to "文件"
                                                     ).forEach { (kind, label) ->
-                                                        Column(
-                                                            Modifier.weight(1f)
-                                                                .clip(RoundedCornerShape(16.dp))
+                                                        Row(
+                                                            Modifier.fillMaxWidth()
+                                                                .clip(RoundedCornerShape(13.dp))
                                                                 .clickable {
                                                                     showAttachMenu = false
                                                                     when (kind) {
@@ -11086,16 +11085,16 @@ class MainActivity : ComponentActivity() {
                                                                         }.onFailure { notice = "打不开系统文件管理器" }
                                                                     }
                                                                 }
-                                                                .padding(vertical = 12.dp),
-                                                            horizontalAlignment = Alignment.CenterHorizontally,
-                                                            verticalArrangement = Arrangement.spacedBy(7.dp)
+                                                                .padding(horizontal = 12.dp, vertical = 9.dp),
+                                                            verticalAlignment = Alignment.CenterVertically,
+                                                            horizontalArrangement = Arrangement.spacedBy(12.dp)
                                                         ) {
                                                             MinimalLineIcon(
-                                                                kind, 25.dp, Color(0xFF52677D)
+                                                                kind, 21.dp, Color(0xFF52677D)
                                                             )
                                                             Text(
                                                                 label, color = Ink,
-                                                                fontSize = 12.sp,
+                                                                fontSize = 13.sp,
                                                                 fontWeight = FontWeight.Medium
                                                             )
                                                         }
@@ -11513,33 +11512,35 @@ class MainActivity : ComponentActivity() {
             }
             return
         }
-        // 极简聊天排版：用户消息轻灰气泡靠右；助手正文直接铺开，
-        // 不再套大块白色气泡/头像，阅读体验接近主流 AI 对话产品。
+        // 双侧头像 + 双侧气泡：用户消息靠右、助手消息靠左，
+        // 统一气泡边界与宽度，恢复清晰的说话人层级。
         val bubbleShape = RoundedCornerShape(20.dp)
-        // 不用 BoxWithConstraints：每条消息一次子布局测量，滚动进屏就卡；
-        // 气泡上限按屏宽算，一次读配置即可
         val maxBubble = (androidx.compose.ui.platform.LocalConfiguration
-            .current.screenWidthDp * if (isUser) 0.82f else 0.98f).dp
-        Box(Modifier.fillMaxWidth().padding(vertical = 5.dp, horizontal = 2.dp)) {
+            .current.screenWidthDp * 0.74f).dp
+        Box(Modifier.fillMaxWidth().padding(vertical = 6.dp, horizontal = 2.dp)) {
             Row(
                 Modifier.fillMaxWidth(),
-                horizontalArrangement = if (isUser) Arrangement.End
-                    else Arrangement.Start,
                 verticalAlignment = Alignment.Top
             ) {
+                if (isUser) Spacer(Modifier.weight(1f))
+                if (!isUser) {
+                    ChatAvatar(false, avatarBitmap)
+                    Spacer(Modifier.width(8.dp))
+                }
                 Column(
-                    (if (isUser) Modifier.widthIn(max = maxBubble)
+                    Modifier.widthIn(max = maxBubble)
                         .clip(bubbleShape)
                         .then(if (selected)
                             Modifier.background(SelectedBubbleBrush)
-                        else Modifier.background(Color(0xFFF1F3F5)))
+                        else Modifier.background(
+                            if (isUser) Color(0xFFE6F1FF)
+                            else Color.White.copy(alpha = 0.82f)))
                         .then(if (selected)
                             Modifier.border(1.dp, Accent, bubbleShape)
-                        else Modifier)
-                    else Modifier.fillMaxWidth().widthIn(max = maxBubble))
+                        else Modifier.border(0.7.dp,
+                            Color.White.copy(alpha = 0.9f), bubbleShape))
                         .then(clickMod)
-                        .padding(horizontal = if (isUser) 14.dp else 8.dp,
-                            vertical = if (isUser) 10.dp else 7.dp)
+                        .padding(horizontal = 13.dp, vertical = 10.dp)
                 ) {
                     // 生成图片/视频结果带相册 URI 标记：图片直接在气泡里看，
                     // 视频点开播放，不用自己去相册翻文件名
@@ -11687,6 +11688,12 @@ class MainActivity : ComponentActivity() {
                         Spacer(Modifier.height(7.dp))
                         StepProgressBlock(steps, live, clock)
                     }
+                }
+                if (isUser) {
+                    Spacer(Modifier.width(8.dp))
+                    ChatAvatar(true, userAvatarBitmap)
+                } else {
+                    Spacer(Modifier.weight(1f))
                 }
             }
         }
