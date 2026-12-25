@@ -10808,27 +10808,10 @@ class MainActivity : ComponentActivity() {
                 // 主界面：台面卡与上下文/多选/提示
                 val mainStage: @Composable ColumnScope.() -> Unit = {
                     Spacer(Modifier.height(4.dp))
-                    // 台面卡：聊天/工作/设置都在大圆角半透明白卡里，光轨时间轴贴卡内
+                    // 对话主体采用整页留白布局，不再嵌套半透明大卡片。
                     Box(
                         Modifier.weight(1f).fillMaxWidth()
-                            .shadow(3.dp, RoundedCornerShape(18.dp))
-                            .clip(RoundedCornerShape(18.dp))
-                            .background(Brush.verticalGradient(listOf(
-                                Color.White.copy(alpha = when {
-                                    currentWallpaper != null && showSettings -> 0.84f
-                                    currentWallpaper != null -> 0.68f
-                                    showSettings -> 0.92f
-                                    else -> 0.80f
-                                }),
-                                Color.White.copy(alpha = when {
-                                    currentWallpaper != null && showSettings -> 0.76f
-                                    currentWallpaper != null -> 0.54f
-                                    showSettings -> 0.84f
-                                    else -> 0.66f
-                                }))))
-                            .border(1.dp, Color.White.copy(alpha = 0.72f),
-                                RoundedCornerShape(18.dp))
-                            .padding(2.dp)
+                            .padding(horizontal = 2.dp)
                     ) {
                         if (peerChat != null) { peerChatPage(s) }
                         else if (showSettings) { settingsContent(s) }
@@ -11154,23 +11137,19 @@ class MainActivity : ComponentActivity() {
                     // 通话中收起附件四格：通话条+附件+输入三层叠着
                     // 把对话挤没了（2026-12-17 真机截图），挂断恢复
                     if (!callActive) {
-                    // 相机/照片/视频/文件四格等宽铺满：同一套浅蓝玻璃+同色图标圆
-                    Row(Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    // 紧凑附件工具栏：保留相机/照片/视频/文件入口，
+                    // 收成轻量图标按钮，不再占据一整行的大卡片。
+                    Row(Modifier.fillMaxWidth().padding(start = 4.dp),
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        verticalAlignment = Alignment.CenterVertically) {
                         listOf("◎" to "相机", "▣" to "照片",
-                            "▶" to "视频", "▤" to "文件")
+                            "▶" to "视频", "＋" to "文件")
                             .forEach { (icon, label) ->
-                            Row(
-                                Modifier.weight(1f)
-                                    .shadow(4.dp, RoundedCornerShape(18.dp))
-                                    .clip(RoundedCornerShape(18.dp))
-                                    .background(Brush.horizontalGradient(listOf(
-                                        Color.White.copy(alpha = 0.92f), Color(0xFFD6EBFF))))
-                                    .border(1.dp, Color.White.copy(alpha = 0.95f),
-                                        RoundedCornerShape(18.dp))
+                            Box(
+                                Modifier.size(34.dp).clip(CircleShape)
+                                    .background(Color(0xFFF1F3F5))
+                                    .semantics { contentDescription = label }
                                     .clickable {
-                                        // 忙着也能先添加，挂待发等下一句；
-                                        // 以前忙/等确认直接挡住，看起来加不了
                                         when (label) {
                                             "相机" -> launchCamera()
                                             "照片" -> runCatching {
@@ -11183,26 +11162,15 @@ class MainActivity : ComponentActivity() {
                                                 fileLauncher.launch(arrayOf("*/*"))
                                             }.onFailure { notice = "打不开文件选择器" }
                                         }
-                                    }.padding(vertical = 9.dp),
-                                horizontalArrangement = Arrangement.Center,
-                                verticalAlignment = Alignment.CenterVertically
+                                    },
+                                contentAlignment = Alignment.Center
                             ) {
-                                Box(
-                                    Modifier.size(22.dp).clip(CircleShape)
-                                        .background(Brush.linearGradient(
-                                            listOf(AccentLight, Accent))),
-                                    contentAlignment = Alignment.Center
-                                ) { Text(icon, color = Color.White, fontSize = 14.sp,
-                                    fontWeight = FontWeight.Bold) }
-                                Spacer(Modifier.width(4.dp))
-                                Text(label, color = Ink, fontSize = 13.sp,
-                                    fontWeight = FontWeight.Bold,
-                                    maxLines = 1, softWrap = false,
-                                    overflow = TextOverflow.Ellipsis)
+                                Text(icon, color = Color(0xFF536170),
+                                    fontSize = 18.sp, fontWeight = FontWeight.Medium)
                             }
                         }
                     }
-                    Spacer(Modifier.height(8.dp))
+                    Spacer(Modifier.height(5.dp))
                     }
                     if (pendingImageData.isNotEmpty()) {
                         Row(
@@ -11658,21 +11626,15 @@ class MainActivity : ComponentActivity() {
             }
             return
         }
-        val bubbleShape = if (isUser)
-            RoundedCornerShape(topStart = 17.dp, topEnd = 5.dp,
-                bottomEnd = 17.dp, bottomStart = 17.dp)
-        else
-            RoundedCornerShape(topStart = 5.dp, topEnd = 17.dp,
-                bottomEnd = 17.dp, bottomStart = 17.dp)
-        val tailColor = when {
-            selected -> Color(0xFFD6EBFF)
-            isUser -> AccentLight
-            else -> Color.White.copy(alpha = 0.96f)
-        }
+        // 极简聊天排版：用户消息轻灰气泡靠右；助手正文直接铺开，
+        // 不再套大块白色气泡/头像，阅读体验接近主流 AI 对话产品。
+        val bubbleShape = RoundedCornerShape(20.dp)
+        val tailColor = if (selected) Color(0xFFD6EBFF)
+            else Color(0xFFF1F3F5)
         // 不用 BoxWithConstraints：每条消息一次子布局测量，滚动进屏就卡；
         // 气泡上限按屏宽算，一次读配置即可
         val maxBubble = (androidx.compose.ui.platform.LocalConfiguration
-            .current.screenWidthDp * 0.70f).dp
+            .current.screenWidthDp * if (isUser) 0.82f else 0.98f).dp
         Box(Modifier.fillMaxWidth().padding(vertical = 5.dp, horizontal = 2.dp)) {
             Row(
                 Modifier.fillMaxWidth(),
@@ -11680,22 +11642,18 @@ class MainActivity : ComponentActivity() {
                     else Arrangement.Start,
                 verticalAlignment = Alignment.Top
             ) {
-                if (!isUser) {
-                    ChatAvatar(false, avatarBitmap)
-                    BubbleTail(false, tailColor)
-                }
                 Column(
-                    Modifier.widthIn(max = maxBubble)
+                    (if (isUser) Modifier.widthIn(max = maxBubble)
                         .clip(bubbleShape)
-                        .background(
-                            if (selected) SelectedBubbleBrush
-                            else if (isUser) UserBubbleBrush
-                            else AssistantBubbleBrush)
-                        .border(1.dp,
-                            if (selected) Accent
-                            else Color.White.copy(alpha = 0.85f), bubbleShape)
+                        .background(if (selected) SelectedBubbleBrush
+                            else Color(0xFFF1F3F5))
+                        .border(if (selected) 1.dp else 0.dp,
+                            if (selected) Accent else Color.Transparent,
+                            bubbleShape)
+                    else Modifier.fillMaxWidth().widthIn(max = maxBubble))
                         .then(clickMod)
-                        .padding(horizontal = 13.dp, vertical = 9.dp)
+                        .padding(horizontal = if (isUser) 14.dp else 8.dp,
+                            vertical = if (isUser) 10.dp else 7.dp)
                 ) {
                     // 生成图片/视频结果带相册 URI 标记：图片直接在气泡里看，
                     // 视频点开播放，不用自己去相册翻文件名
@@ -11845,10 +11803,6 @@ class MainActivity : ComponentActivity() {
                         Spacer(Modifier.height(7.dp))
                         StepProgressBlock(steps, live, clock)
                     }
-                }
-                if (isUser) {
-                    BubbleTail(true, tailColor)
-                    ChatAvatar(true, userAvatarBitmap)
                 }
             }
         }
