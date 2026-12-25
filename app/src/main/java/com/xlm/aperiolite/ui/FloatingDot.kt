@@ -783,7 +783,7 @@ class FloatingDotService : Service() {
         applyModeVisuals()
     }
 
-    /** 通话结束收胶囊：原本开着云朵就贴边，没开就整服务停掉。 */
+    /** 通话结束收胶囊：原本开着光点就贴边，没开就整服务停掉。 */
     private fun hideCallSheetInternal() {
         if (mode != Mode.CALL) return
         // 通话胶囊拉起的麦克风前台服务挂断必撤：旧版只收
@@ -3622,7 +3622,7 @@ class FloatingDotService : Service() {
         handler.removeCallbacks(idleRunnable)
         setStatus("已发给 Muse，等回复…")
         userBubble?.apply { this.text = text; visibility = View.VISIBLE }
-        setBody(if (wakeGen != null) "正在响应..." else "小云朵在想…")
+        setBody(if (wakeGen != null) "正在响应..." else "Aperio 正在思考…")
         inputView?.setText("")
         refreshWakeCapsuleBtn()
         AppExecutors.launch("floating-dot") {
