@@ -369,6 +369,9 @@ class FloatingDotService : Service() {
     }
     private var wakeSavedGen = -1
     private var imeBottomInset = 0
+    // IME 动画期间系统会连续派发 Insets；延迟合并到动画稳定后再移动悬浮窗，
+    // 避免每一帧都 updateViewLayout 导致键盘与底部窗互相抢位置、闪烁。
+    private var wakeImeLayoutRunnable: Runnable? = null
     // 通话小胶囊：切到别的应用边找边问时只占右下角一小条，
     // 带看屏开关和挂断；AP 回前台自动隐藏，用主界面里的通话胶囊
     internal var callSheet: LinearLayout? = null
@@ -682,8 +685,16 @@ class FloatingDotService : Service() {
             frame.setOnApplyWindowInsetsListener { _, insets ->
                 imeBottomInset = insets.getInsets(WindowInsets.Type.ime()).bottom
                 if (mode == Mode.WAKE) {
-                    val h = wakeH()
-                    moveTo(dp(8), wakeY(h), wakeW, h, false)
+                    wakeImeLayoutRunnable?.let { handler.removeCallbacks(it) }
+                    val settle = Runnable {
+                        wakeImeLayoutRunnable = null
+                        if (!destroyed && mode == Mode.WAKE) {
+                            val h = wakeH()
+                            moveTo(dp(8), wakeY(h), wakeW, h, false)
+                        }
+                    }
+                    wakeImeLayoutRunnable = settle
+                    handler.postDelayed(settle, 90L)
                 }
                 insets
             }
@@ -3624,6 +3635,8 @@ class FloatingDotService : Service() {
 
     private fun onDestroyInner() {
         destroyed = true
+        wakeImeLayoutRunnable?.let { handler.removeCallbacks(it) }
+        wakeImeLayoutRunnable = null
         if (instance === this) instance = null
         // 服务销毁真释放：打断监听、麦克风前台服务都撤，
         // 待命叫回来（实例不在 resume 会拉起唤醒服务）
