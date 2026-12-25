@@ -4014,7 +4014,6 @@ class MainActivity : ComponentActivity() {
                             source = "picker", ref = "inline:image/jpeg",
                             kind = "image"), setOf("image"))
                         notice = when {
-                            peerChat == "muse" -> "已附照片，写一句发送该附件"
                             store.currentCapabilities().vision ==
                                 ModelCapabilities.NO ->
                                 "已附照片，但当前模型实测看不了图，" +
