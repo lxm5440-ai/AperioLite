@@ -134,7 +134,7 @@ object SharedHttp {
         val ROUTER = longArrayOf(8, 12, 10, 12)
         /** 能力检测小请求。 */
         val PROBE = longArrayOf(15, 45, 20, 60)
-        /** Muse 中转（含附件上传，写放宽）。 */
+        /** 共享设备中转（含附件上传，写放宽）。 */
         val RELAY = longArrayOf(15, 60, 120, 180)
         /** 生成图片/视频提交（服务端受理慢，给足）。 */
         val MEDIA = longArrayOf(15, 120, 30, 180)
