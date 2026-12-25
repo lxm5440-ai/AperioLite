@@ -902,13 +902,7 @@ internal fun MainActivity.dialogMessageActionsPart(s: MainActivity.AppState) {
                                                 }
                 }
             }
-            Dialog(
-                onDismissRequest = { transferIndex = null },
-                properties = DialogProperties(
-                    dismissOnBackPress = true,
-                    dismissOnClickOutside = true
-                )
-            ) {
+            Dialog(onDismissRequest = { transferIndex = null }) {
                 // 流光玻璃小列表：半透明渐变+细白边，窄一点
                 Surface(shape = RoundedCornerShape(18.dp),
                     color = Color.Transparent,
