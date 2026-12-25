@@ -643,12 +643,42 @@ internal fun FloatingDotService.buildPanel(): LinearLayout {
     titleBox.addView(status)
     header.addView(titleBox, LinearLayout.LayoutParams(
         0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
-    header.addView(smallButton(this, ::dp, "收起") { showEdge(animated = true) })
-    header.addView(smallButton(this, ::dp, "×") {
-        // 用户自己关的：守护不要再把它拉回来
-        PermissionGuard.setFloatingDesired(this, false)
-        stopSelf()
+    header.addView(TextView(this).apply {
+        text = "收起"
+        gravity = Gravity.CENTER
+        setTextColor(Color.rgb(55, 105, 155))
+        textSize = 12f
+        minWidth = dp(56); minHeight = dp(42)
+        setPadding(dp(10), dp(8), dp(10), dp(8))
+        background = GradientDrawable().apply {
+            cornerRadius = dp(18).toFloat()
+            setColor(Color.argb(185, 255, 255, 255))
+            setStroke(max(1, dp(1)), Color.argb(120, 160, 195, 225))
+        }
+        setOnClickListener { showEdge(animated = true) }
+    }, LinearLayout.LayoutParams(
+        LinearLayout.LayoutParams.WRAP_CONTENT, dp(42)).apply {
+        rightMargin = dp(12)
     })
+    header.addView(TextView(this).apply {
+        text = "×"
+        gravity = Gravity.CENTER
+        setTextColor(Color.rgb(100, 115, 135))
+        textSize = 22f
+        minWidth = dp(44); minHeight = dp(42)
+        setPadding(dp(8), dp(6), dp(8), dp(6))
+        background = GradientDrawable().apply {
+            cornerRadius = dp(18).toFloat()
+            setColor(Color.argb(155, 255, 255, 255))
+            setStroke(max(1, dp(1)), Color.argb(100, 170, 185, 205))
+        }
+        contentDescription = "关闭悬浮助手"
+        setOnClickListener {
+            PermissionGuard.setFloatingDesired(this@buildPanel, false)
+            stopSelf()
+        }
+    }, LinearLayout.LayoutParams(
+        LinearLayout.LayoutParams.WRAP_CONTENT, dp(42)))
     attachDrag(header, fromPanel = true)
     box.addView(header)
 
@@ -657,6 +687,7 @@ internal fun FloatingDotService.buildPanel(): LinearLayout {
         orientation = LinearLayout.VERTICAL
         setPadding(0, dp(8), 0, dp(4))
     }
+    panelChatColumn = chatCol
     val body = TextView(this).apply {
         text = "你好，我是 Aperio。\n点按说话，或输入消息。"
         setTextColor(Color.rgb(52, 70, 92))
@@ -942,6 +973,12 @@ internal fun FloatingDotService.buildWakeSheet(): LinearLayout {
         visibility = View.GONE
     }
     wakeContent = content
+    val history = LinearLayout(this).apply {
+        orientation = LinearLayout.VERTICAL
+        setPadding(0, 0, 0, dp(8))
+    }
+    wakeHistoryColumn = history
+    content.addView(history)
     // 右蓝气泡（你说的）+ 暂停键，像截图里那颗 ⏸
     val userRow = LinearLayout(this).apply {
         orientation = LinearLayout.HORIZONTAL
@@ -1223,8 +1260,7 @@ internal fun FloatingDotService.applyModeVisuals() {
     lp.flags = when (mode) {
         Mode.PANEL, Mode.WAKE ->
             WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS or
-            WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL or
-            WindowManager.LayoutParams.FLAG_WATCH_OUTSIDE_TOUCH
+            WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL
         Mode.DOT -> WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
             WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS or
             WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL or
