@@ -309,7 +309,7 @@ object ModelShortlist {
         val capabilityRouting = CapabilityHub.routeTools(tools, userText)
         val routedTools = capabilityRouting.tools
         val capabilityPreferred = capabilityRouting.preferredNames
-        val usable = routedTools.map {
+        val usable = routedTools.filter {
             it.risk != Risk.BLOCK && it.available() &&
                 it.nameEn !in LOCAL_ONLY_TOOLS &&
                 it.nameEn.isNotBlank()
