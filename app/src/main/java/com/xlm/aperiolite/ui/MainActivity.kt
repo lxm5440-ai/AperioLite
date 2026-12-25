@@ -12431,6 +12431,32 @@ class MainActivity : ComponentActivity() {
                     scheduleTransientRetry(2_000L)
                     return
                 }
+                val timeoutFailure =
+                    e is java.net.SocketTimeoutException ||
+                    e.message.orEmpty().lowercase().let {
+                        "timeout" in it || "timed out" in it
+                    }
+                if (timeoutFailure && withTools && !Stop.stopped) {
+                    val next = com.xlm.aperiolite.data.ModelDegradeChain
+                        .next(degradeStage,
+                            com.xlm.aperiolite.data.ModelDegradeChain.Failure.TIMEOUT)
+                    if (next != com.xlm.aperiolite.data.ModelDegradeChain.Stage.GIVE_UP &&
+                        next != degradeStage) {
+                        degradeStage = next
+                        AppLog.log("ModelDegradeChain",
+                            "模型请求超时，降级到 " + next.name)
+                        attempt(
+                            next != com.xlm.aperiolite.data.ModelDegradeChain.Stage.PLAIN_CHAT,
+                            withThinking, stream,
+                            toolsRetryDone = true,
+                            streamRetryDone = streamRetryDone,
+                            transientRetryDone = true,
+                            zeroRetryDone = zeroRetryDone,
+                            refusalRetryDone = refusalRetryDone,
+                            correctiveHint = correctiveHint)
+                        return
+                    }
+                }
                 runOnUiThread {
                     if (gen == streamGen) onErr(
                         "网络失败：连不上模型接口，检查网络或接口地址" +
