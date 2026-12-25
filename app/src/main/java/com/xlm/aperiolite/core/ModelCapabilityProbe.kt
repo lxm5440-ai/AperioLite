@@ -472,26 +472,16 @@ object ModelCapabilityProbe {
 
     private fun post(b: String, k: String, body: JSONObject): Resp {
         val model = body.optString("model")
-        val nativeGemini = GeminiNative.isNative(b, k, model)
-        val nativeAnthropic = !nativeGemini &&
-            AnthropicNative.isNative(b, k, model)
+        val providerRoute = AICore.route(b, k, model)
+        val nativeGemini = providerRoute.provider == AICore.Provider.GEMINI_NATIVE
+        val nativeAnthropic = providerRoute.provider == AICore.Provider.ANTHROPIC_NATIVE
         // 带密钥发送统一过 https 闸门（原生地址已强制 https）
         if (!nativeGemini && !nativeAnthropic &&
             !HostGuard.requireHttpsForKey(chatCompletionsUrl(b), k)) {
             return Resp(0, "", null, HostGuard.KEY_NOT_SENT_TEXT)
         }
         return try {
-            val req = if (nativeGemini) {
-                GeminiNative.request(b, k, body)
-            } else if (nativeAnthropic) {
-                AnthropicNative.request(b, k, body)
-            } else {
-                Request.Builder().url(chatCompletionsUrl(b))
-                    .header("Authorization", "Bearer " + k)
-                    .post(body.toString()
-                        .toRequestBody("application/json".toMediaType()))
-                    .build()
-            }
+            val req = AICore.request(b, k, body)
             client.newCall(req).execute().use { r ->
                 val text = SharedHttp.limitedTruncate(r, 512 * 1024)
                 Resp(r.code, text,
