@@ -248,10 +248,10 @@ object AutoToolRouter {
         // 走原生通道（请求体仍是内部 OpenAI 形状，原生层转换
         // tools/tool_choice=required），不再拼 /chat/completions
         // + Bearer 必然失败；中转/ScaleDown 保持兼容路
-        val nativeGemini = GeminiNative.isNative(
+        val providerRoute = AICore.route(
             routerProfile.baseUrl, key, routerProfile.model)
-        val nativeAnthropic = !nativeGemini && AnthropicNative
-            .isNative(routerProfile.baseUrl, key, routerProfile.model)
+        val nativeGemini = providerRoute.provider == AICore.Provider.GEMINI_NATIVE
+        val nativeAnthropic = providerRoute.provider == AICore.Provider.ANTHROPIC_NATIVE
         // 没有可用真工具就别发选工具请求，清单里只剩「不用工具」
         // 假工具时问了也白问，还费一次往返和额度
         // 双层路由：选工具小模型先看本地筛出的候选（上限按
@@ -289,18 +289,7 @@ object AutoToolRouter {
             // 界面明说「正在选工具，最多等 12 秒」），不堵死聊天
             val client = SharedHttp.client(SharedHttp.Timeouts.ROUTER)
             val req = runCatching {
-                when {
-                    nativeGemini -> GeminiNative.request(
-                        routerProfile.baseUrl, key, body)
-                    nativeAnthropic -> AnthropicNative.request(
-                        routerProfile.baseUrl, key, body)
-                    else -> Request.Builder()
-                        .url(chatCompletionsUrl(routerProfile.baseUrl))
-                        .header("Authorization", "Bearer " + key)
-                        .post(body.toString()
-                            .toRequestBody("application/json".toMediaType()))
-                        .build()
-                }
+                AICore.request(routerProfile.baseUrl, key, body)
             }.getOrElse {
                 return Pick.Failed("选工具地址不对，已直接聊天") }
             val call = client.newCall(req)
