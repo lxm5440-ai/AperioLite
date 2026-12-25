@@ -12560,13 +12560,49 @@ class MainActivity : ComponentActivity() {
                     // 这次响应真消耗了词元就记账，哪怕后面
                     // 零动作/拒绝重试，消耗也是真的
                     recordUsage(ModelUsage.parse(rawObj))
+                    val compatibleMessage = if (nativeGemini ||
+                        nativeAnthropic) null else runCatching {
+                        rawObj?.getJSONArray("choices")
+                            ?.getJSONObject(0)?.getJSONObject("message")
+                    }.getOrNull()
+                    val responseShapeValid = if (nativeGemini ||
+                        nativeAnthropic) rawObj != null
+                        else compatibleMessage != null
+                    if (!responseShapeValid) {
+                        // HTTP 200 但不是有效聊天响应（空体/坏 JSON/
+                        // 缺 choices.message）也走有限降级，不让用户
+                        // 收到一个空白气泡；每级最多降一次。
+                        val next = com.xlm.aperiolite.data.ModelDegradeChain
+                            .next(degradeStage,
+                                com.xlm.aperiolite.data.ModelDegradeChain.Failure.BAD_JSON)
+                        if (withTools &&
+                            next != com.xlm.aperiolite.data.ModelDegradeChain.Stage.GIVE_UP &&
+                            next != degradeStage &&
+                            !Stop.stopped && !c.isCanceled()) {
+                            degradeStage = next
+                            AppLog.log("ModelDegradeChain",
+                                "有效 HTTP 响应结构异常，降级到 " +
+                                    next.name)
+                            attempt(
+                                next != com.xlm.aperiolite.data.ModelDegradeChain.Stage.PLAIN_CHAT,
+                                withThinking, stream,
+                                toolsRetryDone = true,
+                                streamRetryDone = streamRetryDone,
+                                transientRetryDone = transientRetryDone,
+                                zeroRetryDone = zeroRetryDone,
+                                refusalRetryDone = refusalRetryDone,
+                                correctiveHint = correctiveHint)
+                            return
+                        }
+                        runOnUiThread {
+                            if (gen == streamGen) onErr(
+                                "模型返回的数据格式不正确，未收到有效回复")
+                        }
+                        return
+                    }
                     val nativeParsed = nativeParsedOf(rawObj,
                         streamEvent = false)
-                    val message = if (nativeGemini ||
-                        nativeAnthropic) null else runCatching {
-                        rawObj!!.getJSONArray("choices")
-                            .getJSONObject(0).getJSONObject("message")
-                    }.getOrNull()
+                    val message = compatibleMessage
                     val content = nativeParsed?.text
                         ?: (message?.opt("content") as? String).orEmpty()
                     val calls = message?.optJSONArray("tool_calls")
