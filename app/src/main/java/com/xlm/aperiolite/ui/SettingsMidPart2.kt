@@ -134,7 +134,7 @@ internal fun MainActivity.settingsPermissionsPart(scope: ColumnScope, s: MainAct
                         if (settingsSection == "permissions") {
                         // 权限就是权限：独立页，只管权限与办事通道，不混模型/通用
                         SectionCard("权限与通道", "",
-                            listOf(Color.White.copy(alpha = 0.92f), Color(0xFFFFE3EC))) {
+                            listOf(Color(0xFFF8FBFF), Color(0xFFEAF3FF))) {
                         // 权限卡：麦克风/通知/唤醒
                         val permissionsBasic: @Composable ColumnScope.() -> Unit = {
                         val micOk = checkSelfPermission(
@@ -613,10 +613,10 @@ internal fun MainActivity.settingsPermissionsPart(scope: ColumnScope, s: MainAct
                                         CircleTranslateService.start(
                                             this@settingsPermissionsPart).second
                                 }.padding(horizontal = 8.dp, vertical = 8.dp))
-                            Text("横条设置", color = Accent, fontSize = 14.sp,
+                            Text("默认助手", color = Accent, fontSize = 14.sp,
                                 maxLines = 1, softWrap = false,
                                 modifier = Modifier.clickable {
-                                    // 设为默认助手后，长按底部横条进问当前屏幕面板（含圈搜翻译）
+                                    // 申请默认助手角色；通过后可用系统助手手势/侧键入口
                                     val done = runCatching {
                                         if (android.os.Build.VERSION.SDK_INT >= 29) {
                                             val rm = getSystemService(
