@@ -119,6 +119,24 @@
         android:usesCleartextTraffic="true"
         android:allowBackup="false"
         android:extractNativeLibs="true">
+        <!-- OAuth deep-link callback: the PKCE state is validated and consumed before token exchange. -->
+        <activity android:name=".tools.OAuthRedirectActivity"
+            android:exported="true"
+            android:noHistory="true"
+            android:excludeFromRecents="true">
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW"/>
+                <category android:name="android.intent.category.DEFAULT"/>
+                <category android:name="android.intent.category.BROWSABLE"/>
+                <data android:scheme="com.xlm.aperiolite" android:host="oauth2redirect" android:path="/gmail"/>
+            </intent-filter>
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW"/>
+                <category android:name="android.intent.category.DEFAULT"/>
+                <category android:name="android.intent.category.BROWSABLE"/>
+                <data android:scheme="com.xlm.aperiolite" android:host="oauth2redirect" android:path="/outlook"/>
+            </intent-filter>
+        </activity>
         <activity android:name=".ui.MainActivity" android:exported="true"
             android:launchMode="singleTop"
             android:configChanges="orientation|screenSize|keyboardHidden"

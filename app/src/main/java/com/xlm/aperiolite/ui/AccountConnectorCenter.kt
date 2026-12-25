@@ -461,15 +461,13 @@ fun AccountConnectorCenter(
                             color = accentColor,
                             fontSize = 11.sp,
                             modifier = Modifier.clickable {
-                                val cfg = MailConnectorFacade.getConfig(ctx, provider) ?: return@clickable
-                                val pkce = MailConnectorFacade.generatePkce()
-                                val url = MailConnectorFacade.buildAuthorizeUrl(cfg, pkce)
+                                val url = MailConnectorFacade.beginAuthorization(ctx, provider)
                                 if (url != null) {
                                     copyToClipboard(ctx, url)
-                                    onNotice("已生成并复制 ${provider.displayName} PKCE 授权链接")
+                                    onNotice("已创建一次性 PKCE 授权请求，正在打开浏览器")
                                     onOpenUrl(url)
                                 } else {
-                                    onNotice("Client ID 无效，未能生成授权链接")
+                                    onNotice("无法创建授权请求，请检查 Client ID 与 Redirect URI 配置")
                                 }
                             }
                         )

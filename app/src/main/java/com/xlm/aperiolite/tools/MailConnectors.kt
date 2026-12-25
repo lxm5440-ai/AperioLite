@@ -108,6 +108,56 @@ object MailConnectorFacade {
 
     private const val STORE_KEY = "ap1_mail_oauth_records"
     private const val TOKEN_SKEW_MS = 60_000L
+    private const val PENDING_AUTH_TTL_MS = 10 * 60 * 1000L
+
+    data class PendingAuthorization(val config: OAuthConfig, val codeVerifier: String)
+
+    /** Persist a one-time PKCE transaction before opening the system browser. */
+    @Synchronized
+    fun beginAuthorization(ctx: Context, provider: Provider, nowMs: Long = System.currentTimeMillis()): String? {
+        val config = getConfig(ctx, provider) ?: return null
+        val pkce = generatePkce()
+        val url = buildAuthorizeUrl(config, pkce) ?: return null
+        val record = loadRecord(ctx, provider)
+            .put("pendingState", pkce.state)
+            .put("pendingVerifier", pkce.verifier)
+            .put("pendingCreatedAtMs", nowMs)
+        return if (saveRecord(ctx, provider, record)) url else null
+    }
+
+    /**
+     * Validate state and TTL, then consume the transaction before token exchange.
+     * Synchronization plus persisted removal makes concurrent/replayed callbacks one-shot.
+     */
+    @Synchronized
+    fun consumePendingAuthorization(
+        ctx: Context,
+        provider: Provider,
+        returnedState: String,
+        nowMs: Long = System.currentTimeMillis()
+    ): PendingAuthorization? {
+        val record = loadRecord(ctx, provider)
+        val expectedState = record.optString("pendingState")
+        val verifier = record.optString("pendingVerifier")
+        val createdAt = record.optLong("pendingCreatedAtMs", 0L)
+        val fresh = createdAt > 0L && nowMs >= createdAt &&
+            nowMs - createdAt <= PENDING_AUTH_TTL_MS
+        val stateMatches = expectedState.isNotBlank() && returnedState.isNotBlank() &&
+            MessageDigest.isEqual(
+                expectedState.toByteArray(Charsets.UTF_8),
+                returnedState.toByteArray(Charsets.UTF_8)
+            )
+        if (!fresh || !stateMatches || verifier.isBlank()) {
+            // Expired or mismatched attempts cannot leave a reusable verifier behind.
+            record.remove("pendingState").remove("pendingVerifier").remove("pendingCreatedAtMs")
+            saveRecord(ctx, provider, record)
+            return null
+        }
+        val config = getConfig(ctx, provider) ?: return null
+        record.remove("pendingState").remove("pendingVerifier").remove("pendingCreatedAtMs")
+        if (!saveRecord(ctx, provider, record)) return null
+        return PendingAuthorization(config, verifier)
+    }
 
     fun generatePkce(): PkcePair {
         val rng = SecureRandom()
