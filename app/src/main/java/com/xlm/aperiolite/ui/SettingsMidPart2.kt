@@ -135,7 +135,7 @@ internal fun MainActivity.settingsPermissionsPart(scope: ColumnScope, s: MainAct
                         // 权限就是权限：独立页，只管权限与办事通道，不混模型/通用
                         Column(verticalArrangement =
                             Arrangement.spacedBy(10.dp)) {
-                        // 权限卡：麦克风/通知/唤醒
+                        // 基础权限：麦克风、通知、提醒
                         val permissionsBasic: @Composable ColumnScope.() -> Unit = {
                         val micOk = checkSelfPermission(
                             android.Manifest.permission.RECORD_AUDIO) ==
@@ -208,7 +208,7 @@ internal fun MainActivity.settingsPermissionsPart(scope: ColumnScope, s: MainAct
                                 })
                         }
                         // 唤醒词常驻检测已按产品取舍移除；普通点按语音、系统助手和通话不受影响。
-                        // 后台保活：电池优化会杀唤醒/悬浮/提醒，
+                        // 后台保活：电池优化会限制悬浮窗/后台任务/提醒，
                         // 给豁免引导，状态实测、回前台重检
                         val batteryOk = remember(resumeTick) {
                             runCatching {
