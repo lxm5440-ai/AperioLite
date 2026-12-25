@@ -37,24 +37,7 @@ class Part2MemoryAgentCoordinator(
         val result = supervisor.execute(plan, memoryContext = memoryContext, cancelSignal = cancelSignal)
 
         var memoryChanged = extracted.isNotEmpty()
-        if (result.status == AgentRunStatus.COMPLETED && result.verifiedCompletion) {
-            val usedTools = result.checkpoint.trace
-                .filter { it.eventType == "SUCCEEDED" && it.toolName.isNotBlank() }
-                .map { it.toolName }
-                .distinct()
-                .joinToString(", ")
-            val expContent = "目标「${goal.take(60)}」已通过 [$usedTools] 完成（重规划 ${result.checkpoint.replanCount} 次）"
-            val saved = memory.upsert(
-                category = MemoryCategory.TASK_EXPERIENCE,
-                key = "exp_${goal.take(18)}",
-                content = expContent,
-                importance = 0.65,
-                confidence = 0.9,
-                source = "agent_verified",
-                tags = setOf("task_experience")
-            )
-            if (saved.isSuccess) memoryChanged = true
-        }
+        if (rememberVerifiedExperience(goal, result)) memoryChanged = true
         if (memoryChanged) {
             memoryFileStore?.save(memory)
         }
@@ -67,7 +50,9 @@ class Part2MemoryAgentCoordinator(
     ): AgentRunResult? {
         val cp = AgentCheckpoint.fromJson(checkpointJson) ?: return null
         val memoryContext = memory.buildContextBlock(cp.goal, maxChars = 900, limit = 6)
-        return supervisor.resume(cp, memoryContext = memoryContext, cancelSignal = cancelSignal)
+        val result = supervisor.resume(cp, memoryContext = memoryContext, cancelSignal = cancelSignal)
+        if (rememberVerifiedExperience(cp.goal, result)) memoryFileStore?.save(memory)
+        return result
     }
 
     /** 列出所有可恢复的持久化断点（需要注入 checkpointStore）。 */
@@ -81,6 +66,31 @@ class Part2MemoryAgentCoordinator(
     ): AgentRunResult? {
         val cp = checkpointStore?.load(taskId) ?: return null
         val memoryContext = memory.buildContextBlock(cp.goal, maxChars = 900, limit = 6)
-        return supervisor.resume(cp, memoryContext = memoryContext, cancelSignal = cancelSignal)
+        val result = supervisor.resume(cp, memoryContext = memoryContext, cancelSignal = cancelSignal)
+        if (rememberVerifiedExperience(cp.goal, result)) memoryFileStore?.save(memory)
+        return result
+    }
+
+    /**
+     * 只有监督器确认 COMPLETED 且 verifiedCompletion=true 才沉淀经验；
+     * runGoal 与跨重启 resume 共用同一规则，避免恢复完成后漏记。
+     */
+    private fun rememberVerifiedExperience(goal: String, result: AgentRunResult): Boolean {
+        if (result.status != AgentRunStatus.COMPLETED || !result.verifiedCompletion) return false
+        val usedTools = result.checkpoint.trace
+            .filter { it.eventType == "SUCCEEDED" && it.toolName.isNotBlank() }
+            .map { it.toolName }
+            .distinct()
+            .joinToString(", ")
+        val expContent = "目标「${goal.take(60)}」已通过 [${usedTools}] 完成（重规划 ${result.checkpoint.replanCount} 次）"
+        return memory.upsert(
+            category = MemoryCategory.TASK_EXPERIENCE,
+            key = "exp_${goal.take(18)}",
+            content = expContent,
+            importance = 0.65,
+            confidence = 0.9,
+            source = "agent_verified",
+            tags = setOf("task_experience")
+        ).isSuccess
     }
 }

@@ -40,7 +40,8 @@ object AtomicFileWriter {
                         StandardCopyOption.ATOMIC_MOVE,
                         StandardCopyOption.REPLACE_EXISTING
                     )
-                } catch (_: AtomicMoveNotSupportedException) {
+                } catch (unsupported: AtomicMoveNotSupportedException) {
+                    AppLog.log("AtomicFileWriter", "文件系统不支持原子改名，降级为同目录替换移动")
                     Files.move(temp.toPath(), destination.toPath(), StandardCopyOption.REPLACE_EXISTING)
                 }
             } finally {

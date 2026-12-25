@@ -298,7 +298,7 @@ object ToolOrchestrator {
 
         val completed = LinkedHashMap<String, StepOutcome>()
         for (step in plan.steps) {
-            if (isCancelled()) {
+            if (isCancelled() || Thread.currentThread().isInterrupted) {
                 aborted = true
                 outcomes += StepOutcome(
                     stepId = step.id,
@@ -416,7 +416,7 @@ object ToolOrchestrator {
                 var stepLatency = 0L
 
                 while (attempts <= allowedRetries) {
-                    if (isCancelled()) {
+                    if (isCancelled() || Thread.currentThread().isInterrupted) {
                         aborted = true
                         break
                     }
@@ -424,6 +424,12 @@ object ToolOrchestrator {
                     val t0 = System.currentTimeMillis()
                     lastRes = runWithTimeout(step.timeoutMs) { executor(toolName, step.input) }
                     stepLatency += (System.currentTimeMillis() - t0).coerceAtLeast(0L)
+                    // Future.get 被中断时 runWithTimeout 会恢复线程中断标记；
+                    // 必须把它提升为任务取消态，不能只留下 UNVERIFIED 结果。
+                    if (Thread.currentThread().isInterrupted) {
+                        aborted = true
+                        break
+                    }
                     // 结果未验证/状态未知时禁止自动重试；
                     // 可能已产生副作用，重试会造成重复操作。
                     if (lastRes.ok ||

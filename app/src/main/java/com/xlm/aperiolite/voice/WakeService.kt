@@ -1614,46 +1614,10 @@ class WakeService : Service() {
         }.apply { start() }
     }
 
-    /** 有人说话才短暂识别一次，完事释放、恢复音乐路由和待命。 */
-    /** 唤醒词判定收紧（WakeWordMatcher）：只认句首、原字一次算、
-     *  同音字连说两遍才算；小二/小儿/单个「欧」不再误触发。 */
-    private fun isWakeWord(heard: String): Boolean =
-        WakeWordMatcher.isWakeWord(heard)
+    /** 识别文本转换与通知投递由 WakeServiceHelpers 负责。 */
+    private fun updateStandbyNotice(text: String) =
+        WakeServiceHelpers.updateStandbyNotice(this, NOTIFICATION_ID, buildStandbyNotice(text))
 
-    /** 连着唤醒词一起说（「小欧小欧打开抖音」）时去掉开头唤醒词，只留指令。 */
-    private fun stripWakePrefix(heard: String): String =
-        WakeWordMatcher.stripWakePrefix(heard)
-
-    private fun heardCandidates(bundle: Bundle?): List<String> =
-        bundle?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)
-            ?.filter { it.isNotBlank() } ?: emptyList()
-
-    private fun heardText(bundle: Bundle?): String =
-        heardCandidates(bundle).firstOrNull()?.trim().orEmpty()
-
-    /** 多候选里优先取命中唤醒词的那条（同等命中取最长，指令更全）。
-     *  以前只看第一条：第一条没认出、第二条认出时虽判唤醒，
-     *  交出去的却是第一条，指令被串错或整句当指令发。 */
-    private fun bestHeardText(bundle: Bundle?): String =
-        WakeWordMatcher.bestCandidate(heardCandidates(bundle))
-
-    private fun anyWake(bundle: Bundle?): Boolean =
-        heardCandidates(bundle).any { isWakeWord(it) }
-
-    /** 待命通知上留一句上次听到什么：喊了没反应时能看出卡在哪，不靠猜。 */
-    private fun updateStandbyNotice(text: String) {
-        runCatching {
-            getSystemService(NotificationManager::class.java)
-                .notify(NOTIFICATION_ID, buildStandbyNotice(text))
-        }.onFailure { AppLog.swallowed("WakeService", it) }
-    }
-
-    /**
-     * 离线模型命中唤醒词：不走在线确认识别那一轮（没提示音、
-     * 不联网、不等引擎），直接弹底部窗听指令。指令仍走底部窗
-     * 在线识别；连着喊的指令若在窗起来前说完可能没听全，
-     * 喊完词稍停再说指令最稳（真机验收重点）。
-     */
     private fun offlineWakeHit(keyword: String) {
         if (!running) {
             checking.compareAndSet(true, false)
@@ -1772,7 +1736,7 @@ class WakeService : Service() {
             }
             val now = System.currentTimeMillis()
             when {
-                isWakeWord(lastPartialHeard) -> {
+                WakeServiceHelpers.isWakeWord(lastPartialHeard) -> {
                     wokeThisCheck = true
                     finishCheck()
                     wakeUpFinal(lastPartialHeard)
@@ -1847,20 +1811,20 @@ class WakeService : Service() {
             private fun onResultsInner(results: Bundle?) {
                 if (round != recognizerRoundGen) return
                 VoiceInput.noteSuccess(this@WakeService, roundEngine)
-                val heard = bestHeardText(results).ifEmpty { lastPartialHeard }
+                val heard = WakeServiceHelpers.bestHeardText(results).ifEmpty { lastPartialHeard }
                 if (wokeThisCheck) {
                     // 唤醒后同一轮继续听的指令听完了：交底部窗展开回答，
                     // 不再另起一轮识别（少一次提示音、少等一截）
                     if (!checking.get()) return
                     finishCheck()
-                    val cmd = HeardText.normalize(stripWakePrefix(heard))
+                    val cmd = HeardText.normalize(WakeServiceHelpers.stripWakePrefix(heard))
                     val handed = if (cmd.isNotBlank())
                         FloatingDotService.wakeCommandFinal(this@WakeService, cmd)
                     else FloatingDotService.startWakeListening(this@WakeService)
                     if (!handed) wakeFallback(cmd, 1)
                     return
                 }
-                val hit = anyWake(results) || isWakeWord(heard)
+                val hit = WakeServiceHelpers.anyWake(results) || WakeServiceHelpers.isWakeWord(heard)
                 wakeLog("check_result", "hit=$hit round=$round")
                 if (hit) {
                     wokeThisCheck = true
@@ -1889,7 +1853,7 @@ class WakeService : Service() {
                 if (wokeThisCheck) {
                     if (!checking.get()) return
                     finishCheck()
-                    val cmd = stripWakePrefix(lastPartialHeard)
+                    val cmd = WakeServiceHelpers.stripWakePrefix(lastPartialHeard)
                     val handed = if (cmd.isNotBlank())
                         FloatingDotService.wakeCommandFinal(this@WakeService, cmd)
                     else FloatingDotService.startWakeListening(this@WakeService)
@@ -1897,7 +1861,7 @@ class WakeService : Service() {
                     return
                 }
                 // 临时文字里已有唤醒词就直接唤醒，不因收尾报错白喊
-                if (isWakeWord(lastPartialHeard)) {
+                if (WakeServiceHelpers.isWakeWord(lastPartialHeard)) {
                     wokeThisCheck = true
                     WakeStatsStore.record(this@WakeService,
                         WakeEventKind.ONLINE_HIT, WakeWordMatcher.score(lastPartialHeard))
@@ -2036,7 +2000,7 @@ class WakeService : Service() {
                 if (round != recognizerRoundGen) return
                 // 不等整句识别完：中途听到「小欧」立刻弹云朵窗，
                 // 同一轮识别不掐断，接着听指令并实时刷文字进窗口
-                val heard = bestHeardText(partialResults)
+                val heard = WakeServiceHelpers.bestHeardText(partialResults)
                 if (heard.isNotBlank()) {
                     lastPartialHeard = heard
                     speechBegan = true
@@ -2055,7 +2019,7 @@ class WakeService : Service() {
                 } else if (wokeThisCheck && wakePanelShown) {
                     FloatingDotService.updateWakePartial(
                         this@WakeService,
-                        stripWakePrefix(heard).ifBlank { "小欧小欧 ✓" })
+                        WakeServiceHelpers.stripWakePrefix(heard).ifBlank { "小欧小欧 ✓" })
                 }
             }
             override fun onEvent(eventType: Int, params: Bundle?) {}
@@ -2130,7 +2094,7 @@ class WakeService : Service() {
     private fun wakeUpLive() {
         if (wakePanelShown) return
         wakePrepare()
-        val cmd = stripWakePrefix(lastPartialHeard)
+        val cmd = WakeServiceHelpers.stripWakePrefix(lastPartialHeard)
         wakePanelShown = FloatingDotService.showWakePanel(this, cmd)
         if (!wakePanelShown) {
             finishCheck()
@@ -2143,7 +2107,7 @@ class WakeService : Service() {
         main.postDelayed({
             if (checking.get() && gen == checkGen && wokeThisCheck) {
                 finishCheck()
-                val heardCmd = HeardText.normalize(stripWakePrefix(lastPartialHeard))
+                val heardCmd = HeardText.normalize(WakeServiceHelpers.stripWakePrefix(lastPartialHeard))
                 val handed = if (heardCmd.isNotBlank())
                     FloatingDotService.wakeCommandFinal(this, heardCmd)
                 else FloatingDotService.startWakeListening(this)
@@ -2156,7 +2120,7 @@ class WakeService : Service() {
      *  只喊了词就让底部胶囊接着听一句。 */
     private fun wakeUpFinal(heard: String) {
         wakePrepare()
-        val cmd = HeardText.normalize(stripWakePrefix(heard))
+        val cmd = HeardText.normalize(WakeServiceHelpers.stripWakePrefix(heard))
         wakePanelShown = FloatingDotService.showWakePanel(this, cmd)
         if (!wakePanelShown) {
             wakeFallback(cmd)

@@ -26,6 +26,8 @@ jobs:
      with: {distribution: temurin, java-version: '17'}
    - uses: gradle/actions/setup-gradle@v4
      with: {gradle-version: '8.9'}
+   - name: Run AP stability gate
+     run: python3 tools/check_stability.py
    - run: gradle :app:testDebugUnitTest --stacktrace
    # lint 存量问题先报告不挡构建，清零后再去掉 continue-on-error
    - run: gradle :app:lintDebug --stacktrace
