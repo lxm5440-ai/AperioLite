@@ -257,8 +257,8 @@ object ExternalTaint {
         // 补漏：此前只有 terminal 在列，会话/提权/远程漏）
         return n in setOf("screen", "screen_elements", "screenshot",
             "screenshot_save", "read_file", "web_search",
-            "read_url", "github_query",
-            "clipboard_read", "terminal", "terminal_session",
+            "read_url", "github_query", "github_repositories",
+            "github_list_issues", "clipboard_read", "terminal", "terminal_session",
             "root_cmd", "shizuku_cmd", "linux_env",
             "ssh_remote", "app_operate",
             "ui_operate") ||
