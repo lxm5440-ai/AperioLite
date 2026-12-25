@@ -9,7 +9,7 @@ import com.xlm.aperiolite.data.Store
  * 悬浮光点尺寸、颜色、透明度和主题继承逻辑。
  * 从 FloatingDotService 拆出，避免服务控制器继续膨胀。
  */
-private val FloatingDotService.density: Float
+internal val FloatingDotService.density: Float
     get() = resources.displayMetrics.density
 
 private val FloatingDotService.fontScale: Float
