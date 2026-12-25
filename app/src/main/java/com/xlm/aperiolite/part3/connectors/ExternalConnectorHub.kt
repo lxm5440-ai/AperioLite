@@ -188,7 +188,9 @@ class ExternalConnectorHub(
 
     fun bindAccount(account: ConnectedAccount): Result<ConnectedAccount> {
         if (account.baseUrl.isNotBlank()) {
-            validateOutboundUrl(account.baseUrl).onFailure { return Result.failure(it) }
+            return Result.failure(
+                IllegalStateException("带外部 URL 的账号必须使用 bindAccountAsync 完成后台 DNS/SSRF 校验")
+            )
         }
         accounts[account.accountId] = account
         return Result.success(account)
@@ -201,7 +203,10 @@ class ExternalConnectorHub(
         }
         return validateOutboundUrlAsync(account.baseUrl).thenApply { validation ->
             validation.fold(
-                onSuccess = { bindAccount(account) },
+                onSuccess = {
+                    accounts[account.accountId] = account
+                    Result.success(account)
+                },
                 onFailure = { Result.failure(it) }
             )
         }
