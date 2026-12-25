@@ -1630,6 +1630,7 @@ class FloatingDotService : Service() {
             WakeFollowUpLogic.isSessionEndWord(clean)
         else WakeFollowUpLogic.isStopWord(clean)
         if (isEnd) {
+            wakeKeepPanelGeometry = false
             wakeUserBubble?.text = clean
             endWakeContinuous(
                 "好，先到这。再喊「小欧小欧」接着聊。",
