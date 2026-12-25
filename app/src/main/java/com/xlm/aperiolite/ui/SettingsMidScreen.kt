@@ -1158,7 +1158,30 @@ internal fun MainActivity.settingsMid(scope: ColumnScope, s: MainActivity.AppSta
         }
         // 设备空间：连接电脑端卡
         val settingsDevicePc: @Composable ColumnScope.() -> Unit = {
+                        var devicePcExpanded by rememberSaveable {
+                            mutableStateOf(false)
+                        }
                         if (settingsSection == "device") {
+                            Row(
+                                Modifier.fillMaxWidth()
+                                    .clip(RoundedCornerShape(16.dp))
+                                    .background(Color.White.copy(alpha = 0.72f))
+                                    .clickable {
+                                        devicePcExpanded = !devicePcExpanded
+                                    }
+                                    .padding(horizontal = 14.dp, vertical = 13.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Text("连接电脑端", color = Ink, fontSize = 14.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    modifier = Modifier.weight(1f))
+                                Text(
+                                    (if (pcStatus.contains("已连通电脑端")) "已连接" else "未连接") +
+                                        if (devicePcExpanded) "  −" else "  ＋",
+                                    color = SubInk, fontSize = 12.sp
+                                )
+                            }
+                            AnimatedVisibility(visible = devicePcExpanded) {
                             DeviceCard("连接电脑端",
                                 listOf(Color(0xFFF4FAFF), Color(0xFFE3F0FF),
                                     Color(0xFFCDEEDD))) {
@@ -1596,6 +1619,7 @@ internal fun MainActivity.settingsMid(scope: ColumnScope, s: MainActivity.AppSta
                                 devicePcMode()
                                 devicePcRemoteStatus()
                                 devicePcRemoteSync()
+                            }
                             }
                         }
         }
