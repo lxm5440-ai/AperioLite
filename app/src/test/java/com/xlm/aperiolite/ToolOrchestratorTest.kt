@@ -155,6 +155,32 @@ class ToolOrchestratorTest {
             ))
     }
 
+    @Test fun interruptedRetryBackoffPreservesCancellationSignal() {
+        val intent = ToolOrchestrator.classifyIntent("查询 github issue")
+        val plan = ToolOrchestrator.ExecutionPlan(intent, listOf(
+            ToolOrchestrator.PlanStep(
+                id = "s1", toolName = "read_issue", input = "owner/repo#1",
+                domain = "github", risk = Risk.SAFE, maxRetries = 1,
+                fallbackTools = listOf("fallback_read")
+            )
+        ))
+        val caller = Thread.currentThread()
+        var calls = 0
+        val report = ToolOrchestrator.executePlan(
+            plan,
+            isCancelled = { false }
+        ) { _, _ ->
+            calls++
+            // Interrupt the orchestrating thread while the worker returns a retryable failure.
+            caller.interrupt()
+            ToolResult(false, "上游服务失败")
+        }
+        assertTrue(report.aborted)
+        assertEquals(1, calls)
+        assertTrue(Thread.currentThread().isInterrupted)
+        Thread.interrupted() // restore test thread state for following tests
+    }
+
     @Test fun loopGuardBlocksRepeatedCalls() {
         val guard = ToolOrchestrator.LoopGuard(maxSameCall = 2, maxTotalCalls = 10)
         assertTrue(guard.allow("list_repos", "owner/repo").first)

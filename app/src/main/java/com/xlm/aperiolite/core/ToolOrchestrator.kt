@@ -430,8 +430,14 @@ object ToolOrchestrator {
                         verifyResult(lastRes) == VerifyStatus.UNVERIFIED) break
                     if (attempts <= allowedRetries) {
                         val backoff = (150L * attempts).coerceAtMost(600L)
-                        runCatching { Thread.sleep(backoff) }
-                            .onFailure { AppLog.swallowed("ToolOrchestrator", it) }
+                        try {
+                            Thread.sleep(backoff)
+                        } catch (interrupted: InterruptedException) {
+                            // 中断必须作为取消向上传递，不能吞掉后继续重试/执行回退。
+                            Thread.currentThread().interrupt()
+                            aborted = true
+                            break
+                        }
                     }
                 }
 
