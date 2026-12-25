@@ -626,7 +626,7 @@ internal fun MainActivity.settingsPermissionsPart(scope: ColumnScope, s: MainAct
                                                     android.app.role.RoleManager
                                                         .ROLE_ASSISTANT)) {
                                                 notice =
-                                                    "已是默认助手，长按底部横条就能问当前屏幕（面板里也能圈搜翻译）"
+                                                    "已是默认助手。可在三星设置的高级功能→侧键→长按→数字助理中选择 Aperio，也可使用系统助手手势。"
                                                 true
                                             } else if (rm != null &&
                                                 rm.isRoleAvailable(
@@ -649,6 +649,7 @@ internal fun MainActivity.settingsPermissionsPart(scope: ColumnScope, s: MainAct
                                     }
                                 }.padding(horizontal = 8.dp, vertical = 8.dp))
                         }
+                        Text("默认助手入口：设为默认后，可在三星设置→高级功能→侧键→长按→数字助理中选择 Aperio；系统支持时也可用底部助手手势。", color = SubInk, fontSize = 12.sp)
                         Text("隐私：圈选截图只在本机做文字识别（OCR），" +
                             "图片不上传；点翻译时只把识别出的文字" +
                             "发给已配的智谱免费模型。",
