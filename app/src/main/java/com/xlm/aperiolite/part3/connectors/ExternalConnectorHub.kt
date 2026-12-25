@@ -118,9 +118,8 @@ class ExternalConnectorHub(
             ) return true
             val octets = normalized.split('.')
             if (octets.size != 4 || octets.any { it.isEmpty() || it.any { ch -> !ch.isDigit() } }) {
-                // IPv6 literals are resolved asynchronously; block them synchronously
-                // unless an async validation is explicitly used.
-                return normalized.contains(':')
+                // IPv6 literals are checked by the async DNS/IP validator.
+                return false
             }
             val ip = octets.map { it.toIntOrNull() ?: return true }
             if (ip.any { it !in 0..255 }) return true
