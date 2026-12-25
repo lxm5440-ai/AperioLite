@@ -96,7 +96,7 @@ interface CapabilityProvider {
 }
 
 object CapabilityHub {
-    private val syncedPluginProviderIds = LinkedHashSet<String>()
+    internal val syncedPluginProviderIds = LinkedHashSet<String>()
     private val providers = LinkedHashMap<String, CapabilityProvider>()
 
     @Synchronized
