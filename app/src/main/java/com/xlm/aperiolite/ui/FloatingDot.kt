@@ -3589,50 +3589,15 @@ class FloatingDotService : Service() {
     internal fun sendFromPanel(wakeGen: Int? = null) {
         val text = inputView?.text?.toString()?.trim().orEmpty()
         if (text.isEmpty() || sending) return
-        val store = Store(this)
-        if (!MuseRelay.isPaired(store)) {
-            if (wakeGen != null) {
-                finishWake(wakeGen, text,
-                    "Muse 还没配对好。打开 Aperio 到设备空间连接 Muse，" +
-                        "配对后喊我就能直接发。")
-            } else {
-                setBody("Muse 还没配对好。打开 Aperio 到设备空间连接 Muse，配对后小窗就能直接发。")
-                WakeService.releaseStandbyForSession(micHoldToken, this)
-                scheduleIdle()
-            }
-            return
-        }
-        sending = true
-        // 小窗等回复期间待命让开，不被自己/环境声触发唤醒
-        if (wakeGen == null)
-            WakeService.holdStandbyForSession(micHoldToken)
+
+        // 光点小窗默认就是 Aperio：复用与系统助手语音窗相同的
+        // 本机/已配置云端模型、工具短名单和权限闸门。Muse 是可选
+        // 的外部协作节点，配对状态绝不能成为本机发送的前置条件。
         clearPanelPreview()
-        handler.removeCallbacks(idleRunnable)
-        setStatus("已发给 Muse，等回复…")
-        userBubble?.apply { this.text = text; visibility = View.VISIBLE }
-        setBody(if (wakeGen != null) "正在响应..." else "Aperio 正在思考…")
-        inputView?.setText("")
-        refreshWakeCapsuleBtn()
-        AppExecutors.launch("floating-dot") {
-            val (ok, result) = MuseRelay.ask(store, text,
-                isStopped = { destroyed ||
-                    (wakeGen != null && wakeGen != this.wakeGen) })
-            handler.post {
-                if (destroyed) return@post
-                if (wakeGen != null) {
-                    if (wakeGen != this.wakeGen) return@post
-                    finishWake(wakeGen, text, result)
-                    return@post
-                }
-                sending = false
-                setStatus(if (ok) "已回复" else "待命")
-                setBody(result)
-                WakeService.releaseStandbyForSession(micHoldToken, this)
-                if (mode != Mode.PANEL && mode != Mode.WAKE &&
-                    !appForeground) showDot()
-                scheduleIdle()
-            }
-        }
+        wakeVoiceSession = false
+        wakeContinuous = false
+        wakeFollowUpListening = false
+        dispatchWakeFinalInternal(text, fromTyped = true)
     }
 
     internal val statusStore by lazy { runCatching { Store(this) }.getOrNull() }
