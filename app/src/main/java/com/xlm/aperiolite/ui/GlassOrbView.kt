@@ -29,6 +29,10 @@ internal class GlassOrbView(ctx: Context) : View(ctx) {
         }
 
     var sideRight = true
+    var tintColor: Int = Color.rgb(64, 160, 255)
+        set(value) { if (field != value) { field = value; invalidate() } }
+    var opacity: Float = 0.94f
+        set(value) { val next = value.coerceIn(0.55f, 1f); if (field != next) { field = next; invalidate() } }
     var busy = false
         set(value) {
             if (field == value) return
@@ -72,6 +76,19 @@ internal class GlassOrbView(ctx: Context) : View(ctx) {
         color = Color.rgb(125, 220, 255)
     }
 
+    private fun tint(factor: Float, alpha: Int = 255): Int {
+        val hsv = FloatArray(3)
+        Color.colorToHSV(tintColor, hsv)
+        hsv[1] = (hsv[1] * if (factor < 0.8f) 1.12f else 0.9f)
+            .coerceIn(0f, 1f)
+        hsv[2] = (hsv[2] * factor).coerceIn(0.12f, 1f)
+        return Color.HSVToColor((alpha * opacity).toInt().coerceIn(0, 255), hsv)
+    }
+
+    private fun white(alpha: Int): Int =
+        Color.argb((alpha * opacity).toInt().coerceIn(0, 255),
+            255, 255, 255)
+
     override fun onDraw(canvas: Canvas) {
         super.onDraw(canvas)
         val w = width.toFloat()
@@ -102,8 +119,8 @@ internal class GlassOrbView(ctx: Context) : View(ctx) {
             glow.shader = RadialGradient(
                 cx, cy, haloRadius,
                 intArrayOf(
-                    Color.argb(108, 48, 155, 255),
-                    Color.argb(52, 32, 120, 255),
+                    tint(1.12f, 108),
+                    tint(0.78f, 52),
                     Color.TRANSPARENT
                 ),
                 floatArrayOf(0f, 0.58f, 1f),
@@ -115,10 +132,10 @@ internal class GlassOrbView(ctx: Context) : View(ctx) {
         // 玻璃外环。
         ring.shader = null
         ring.strokeWidth = max(2.4f, radius * 0.13f)
-        ring.color = Color.argb(205, 70, 165, 255)
+        ring.color = tint(1.02f, 205)
         canvas.drawCircle(cx, cy, radius * 0.82f, ring)
         ring.strokeWidth = max(1.4f, radius * 0.035f)
-        ring.color = Color.argb(250, 235, 249, 255)
+        ring.color = white(250)
         canvas.drawCircle(cx, cy, radius * 0.82f, ring)
 
         // 环上三枚低调的能量粒子；工作时旋转更明显。
@@ -128,8 +145,8 @@ internal class GlassOrbView(ctx: Context) : View(ctx) {
                 i * (Math.PI * 2.0 / particleCount).toFloat()
             val px = cx + cos(a.toDouble()).toFloat() * radius * 0.82f
             val py = cy + sin(a.toDouble()).toFloat() * radius * 0.82f
-            particle.color = if (busy) Color.argb(235, 170, 235, 255)
-                else Color.argb(250, 100, 190, 255)
+            particle.color = if (busy) tint(1.24f, 235)
+                else tint(1.08f, 250)
             canvas.drawCircle(px, py, max(1.4f, radius * 0.055f), particle)
         }
 
@@ -139,10 +156,10 @@ internal class GlassOrbView(ctx: Context) : View(ctx) {
             cy - coreRadius * 0.2f,
             coreRadius * 1.55f,
             intArrayOf(
-                Color.WHITE,
-                Color.rgb(205, 240, 255),
-                Color.rgb(72, 166, 255),
-                Color.argb(245, 12, 76, 205)
+                white(255),
+                tint(1.42f, 255),
+                tint(0.78f, 255),
+                tint(0.48f, 245)
             ),
             floatArrayOf(0f, 0.28f, 0.72f, 1f),
             Shader.TileMode.CLAMP
@@ -155,8 +172,8 @@ internal class GlassOrbView(ctx: Context) : View(ctx) {
             cy - coreRadius * 0.36f,
             coreRadius * 0.9f,
             intArrayOf(
-                Color.argb(145, 255, 255, 255),
-                Color.argb(32, 220, 245, 255),
+                white(145),
+                white(32),
                 Color.TRANSPARENT
             ),
             floatArrayOf(0f, 0.48f, 1f),
@@ -164,6 +181,7 @@ internal class GlassOrbView(ctx: Context) : View(ctx) {
         )
         canvas.drawCircle(cx, cy, coreRadius, highlight)
 
+        busyDot.color = tint(1.3f, 255)
         if (busy) {
             val a = rotation * 2.4f
             val bx = cx + cos(a.toDouble()).toFloat() * radius * 1.02f
