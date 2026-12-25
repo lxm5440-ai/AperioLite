@@ -3584,7 +3584,7 @@ class FloatingDotService : Service() {
     }
 
     // ---------- 小窗发送 / 任务状态 ----------
-    internal fun sendFromPanel(wakeGen: Int? = null) {
+    internal fun sendFromPanel() {
         val text = inputView?.text?.toString()?.trim().orEmpty()
         if (text.isEmpty() || sending) return
 
