@@ -448,7 +448,7 @@ internal fun MainActivity.settingsMid(scope: ColumnScope, s: MainActivity.AppSta
                             Button(
                                 onClick = {
                                     val url =
-                                        "https://github.com/settings/tokens/new?description=Aperio&scopes=repo"
+                                        "https://github.com/settings/personal-access-tokens/new"
                                     if (!openCustomTab(url)) browserUrl = url
                                 },
                                 colors = ButtonDefaults.buttonColors(
@@ -456,18 +456,23 @@ internal fun MainActivity.settingsMid(scope: ColumnScope, s: MainActivity.AppSta
                                 shape = RoundedCornerShape(16.dp),
                                 modifier = Modifier.fillMaxWidth().heightIn(min = 44.dp)
                             , contentPadding = PaddingValues(horizontal = 8.dp, vertical = 6.dp)) {
-                                Text("GitHub 网页登录 / 生成令牌",
+                                Text("打开 GitHub 创建访问令牌",
                                     fontSize = 16.sp)
                             }
                             OutlinedButton(
                                 onClick = {
                                     browserUrl =
-                                        "https://github.com/settings/tokens/new?description=Aperio&scopes=repo"
+                                        "https://github.com/settings/personal-access-tokens/new"
                                 },
                                 shape = RoundedCornerShape(16.dp),
                                 modifier = Modifier.fillMaxWidth().heightIn(min = 44.dp)
-                            , contentPadding = PaddingValues(horizontal = 8.dp, vertical = 6.dp)) { Text("内置浏览器打开", color = Accent) }
+                            , contentPadding = PaddingValues(horizontal = 8.dp, vertical = 6.dp)) { Text("在应用内打开", color = Accent) }
                         }
+                        Text(
+                            "推荐使用 Fine-grained personal access token（细粒度令牌）：只选择 Aperio 实际需要访问的仓库；备份仓库需授予 Contents 读写权限，并保留 Metadata 读取权限。创建后复制令牌回到下方，Aperio 会加密保存在本机。",
+                            color = Color.Gray, fontSize = 12.sp,
+                            lineHeight = 18.sp
+                        )
                         OutlinedTextField(acctId, { acctId = it },
                             label = { Text("GitHub 用户名（不是邮箱）") },
                             modifier = Modifier.fillMaxWidth(), shape = RoundedCornerShape(16.dp))
