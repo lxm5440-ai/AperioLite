@@ -136,9 +136,7 @@
                 <data android:mimeType="text/plain"/>
             </intent-filter>
         </activity>
-        <!-- 通用浏览器独立进程+自己数据目录；Muse 网页在主进程，
-             与对话界面内嵌的 Muse 网页共用数据目录和登录状态，
-             登一次记住不用每次重登 -->
+        <!-- 通用浏览器独立进程+自己数据目录，与聊天进程隔离。 -->
         <activity android:name=".ui.GeneralBrowserActivity" android:exported="false"
             android:label="通用浏览器"
             android:process=":browser_general"
