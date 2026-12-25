@@ -542,6 +542,47 @@ internal fun MainActivity.settingsMid(scope: ColumnScope, s: MainActivity.AppSta
                                 else -> showRestoreConfirm = true
                             }
                         }
+                        // 顶部云端/本地备份概览卡（对齐备份设计稿）
+                        Row(
+                            Modifier.fillMaxWidth()
+                                .settingsSurface()
+                                .padding(horizontal = 16.dp, vertical = 14.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Box(
+                                Modifier.size(46.dp)
+                                    .clip(RoundedCornerShape(14.dp))
+                                    .background(SettingsVisuals.accentSoftColor),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Text("☁", color = Accent, fontSize = 22.sp, fontWeight = FontWeight.SemiBold)
+                            }
+                            Spacer(Modifier.width(12.dp))
+                            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                Text(
+                                    if (backupTarget == "github") "GitHub 云端备份" else "本地加密备份",
+                                    color = Ink, fontSize = 16.sp, fontWeight = FontWeight.SemiBold
+                                )
+                                Text(
+                                    if (store.cloudLastAt > 0L)
+                                        "上次备份：" + java.text.SimpleDateFormat("MM-dd HH:mm", java.util.Locale.CHINA).format(java.util.Date(store.cloudLastAt))
+                                    else "尚未执行备份",
+                                    color = SubInk, fontSize = 12.sp
+                                )
+                            }
+                            Box(
+                                Modifier.clip(RoundedCornerShape(999.dp))
+                                    .background(if (store.cloudLastAt > 0L) SettingsVisuals.successBgColor else SettingsVisuals.neutralBgColor)
+                                    .padding(horizontal = 10.dp, vertical = 4.dp)
+                            ) {
+                                Text(
+                                    if (store.cloudLastAt > 0L) "● 已备份" else "待备份",
+                                    color = if (store.cloudLastAt > 0L) SettingsVisuals.successInkColor else SubInk,
+                                    fontSize = 11.sp, fontWeight = FontWeight.Medium
+                                )
+                            }
+                        }
+                        Spacer(Modifier.height(10.dp))
                         SectionCard("备份与恢复", "") {
                         Row(
                             horizontalArrangement = Arrangement.spacedBy(6.dp),
@@ -692,29 +733,39 @@ internal fun MainActivity.settingsMid(scope: ColumnScope, s: MainActivity.AppSta
                                 Text("验证备份仓库", color = Accent)
                             }
                         }
-                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                             Button(
                                 onClick = { startBackup() },
                                 enabled = !cloudBusy,
                                 colors = ButtonDefaults.buttonColors(
-                                    containerColor = Accent),
-                                shape = RoundedCornerShape(16.dp),
-                                modifier = Modifier.weight(1f)
+                                    containerColor = SettingsVisuals.darkCtaColor,
+                                    contentColor = Color.White),
+                                shape = RoundedCornerShape(14.dp),
+                                modifier = Modifier.fillMaxWidth()
                                     .heightIn(min = 48.dp),
                                 contentPadding = PaddingValues(
-                                    horizontal = 8.dp, vertical = 6.dp)) {
-                                Text(if (cloudBusy) "处理中…" else "备份")
+                                    horizontal = 12.dp, vertical = 10.dp)) {
+                                Text(
+                                    if (cloudBusy) "正在处理…" else "立即备份",
+                                    fontSize = 15.sp, fontWeight = FontWeight.SemiBold
+                                )
                             }
                             OutlinedButton(
                                 onClick = { startRestoreCheck() },
                                 enabled = !cloudBusy,
-                                shape = RoundedCornerShape(16.dp),
-                                modifier = Modifier.weight(1f)
-                                    .heightIn(min = 48.dp),
+                                border = androidx.compose.foundation.BorderStroke(1.dp, SettingsVisuals.borderColor),
+                                shape = RoundedCornerShape(14.dp),
+                                modifier = Modifier.fillMaxWidth()
+                                    .heightIn(min = 46.dp),
                                 contentPadding = PaddingValues(
-                                    horizontal = 8.dp, vertical = 6.dp)) {
-                                Text("恢复", color = Accent)
+                                    horizontal = 12.dp, vertical = 8.dp)) {
+                                Text("恢复备份", color = Ink, fontSize = 14.sp, fontWeight = FontWeight.Medium)
                             }
+                            Text(
+                                "备份数据经端到端加密后保存，仅凭备份密码可恢复。",
+                                color = SubInk, fontSize = 11.sp,
+                                modifier = Modifier.fillMaxWidth().padding(top = 2.dp)
+                            )
                         }
                         }
                         backupExecute()

@@ -49,3 +49,7 @@
 - 已验证全部修改的 `.kt` 文件大括号/圆括号 100% 平衡。
 - 已验证 `PerfBatch3Test.kt` 检查的 `remember(...)` 缓存约束全部通过。
 - 因沙盒环境无 Android SDK、无 Gradle、无外网，**未生成 APK**，亦**未运行 `:app:testDebugUnitTest`**。请在具备 Android 构建环境的机器或 GitHub Actions 中执行完整测试与打包。
+
+## 五、v3 补充升级
+- `SettingsMidScreen.kt`（备份页）：新增顶部云端/本地备份概览卡（浅蓝圆角云图标、`● 已备份`/`待备份` 状态胶囊、上次备份时间），主按钮改为深灰 `#181A20`「立即备份」，次按钮改为简洁细边框「恢复备份」，底部增加端到端加密提示；原有 `LocalBackup`、`GithubBackup` 与密码校验逻辑完全保留。
+- `AccountConnectorCenter.kt`：GitHub 连接器图标升级为 `36dp` 圆角方形浅灰底 `#F1F5F9` 深色符号徽标。

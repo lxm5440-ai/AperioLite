@@ -174,9 +174,9 @@ fun AccountConnectorCenter(
             verticalAlignment = Alignment.CenterVertically
         ) {
             Box(
-                Modifier.size(30.dp).background(accentColor.copy(alpha = 0.10f), RoundedCornerShape(9.dp)),
+                Modifier.size(36.dp).background(Color(0xFFF1F5F9), RoundedCornerShape(10.dp)),
                 contentAlignment = Alignment.Center
-            ) { Text("⌘", color = accentColor, fontSize = 16.sp) }
+            ) { Text("⌘", color = Color(0xFF111827), fontSize = 18.sp, fontWeight = FontWeight.SemiBold) }
             Spacer(Modifier.width(9.dp))
             Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(1.dp)) {
                 Text("GitHub", color = inkColor, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
