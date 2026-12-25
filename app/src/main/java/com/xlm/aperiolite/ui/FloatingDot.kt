@@ -1589,10 +1589,9 @@ class FloatingDotService : Service() {
 
     /**
      * 唤醒听完：底部窗向上展开（右蓝气泡=你说的，左白气泡=回答），
-     * 就在窗里办完——直达工具真执行、普通聊天走当前模型、
-     * Muse 已配对走中转。以前非 Muse 一律拉起 AP，就是
-     * 「第一次直接打开 AP」；现在不拉 AP，答完立刻恢复待命，
-     * 马上能再喊，不用等抑制期过期。
+     * 就在窗里办完——直达工具真执行、普通聊天走 Aperio 当前
+     * 本机/云端模型。Muse 是可选协作节点，不参与默认发送路由；
+     * 答完立刻恢复待命，马上能再喊，不用等抑制期过期。
      */
     internal fun dispatchWakeFinalInternal(text: String,
                                           fromTyped: Boolean = false) {
