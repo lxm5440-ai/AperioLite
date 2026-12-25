@@ -96,6 +96,7 @@ interface CapabilityProvider {
 }
 
 object CapabilityHub {
+    private val syncedPluginProviderIds = LinkedHashSet<String>()
     private val providers = LinkedHashMap<String, CapabilityProvider>()
 
     @Synchronized
@@ -200,5 +201,91 @@ object CapabilityHub {
         CapabilityCost.METERED -> query.allowMetered
         CapabilityCost.PAID -> query.allowPaid
         CapabilityCost.UNKNOWN -> false
+    }
+}
+
+
+/**
+ * Bridges the existing PluginRegistry into the capability directory.
+ * It never invokes tools: callers still pass returned tools to ToolPipeline.
+ */
+private class RegisteredPluginCapabilityProvider(
+    private val snapshot: PluginRegistry.CapabilitySnapshot
+) : CapabilityProvider {
+    private val manifest get() = snapshot.manifest
+    private val pluginId get() = manifest.id
+    private val networkIds = setOf(
+        "web", "webread", "browserauto", "currency", "publicip", "dns",
+        "netspeed", "translate"
+    )
+    private val connectorIds = setOf(
+        "account", "pccontrol", "pluginfile", "ap1_mcp", "ap1_mcp_stdio"
+    )
+
+    private val domain: CapabilityDomain = when (pluginId) {
+        in networkIds -> CapabilityDomain.WEB_SEARCH
+        in connectorIds -> CapabilityDomain.CONNECTORS
+        "document", "office", "file_ops", "files", "filezip" ->
+            CapabilityDomain.DOCUMENT_PARSING
+        "calc", "lifecalc", "dateinterval", "timestamp", "colorconv",
+        "encode", "textclean", "texttools", "randomdecide" ->
+            CapabilityDomain.COMPUTE
+        "terminal", "codepreview", "root", "shizuku" ->
+            CapabilityDomain.CODE_EXECUTION
+        "devicectl", "system", "settings", "media", "phone", "calendar",
+        "notifications", "clipboard", "screenshot", "displayctl",
+        "sensor", "netinfo", "deviceinfo", "quickopen" ->
+            CapabilityDomain.DEVICE_CONTROL
+        else -> CapabilityDomain.COMPUTE
+    }
+
+    private val localOnly = pluginId !in networkIds && pluginId !in connectorIds
+    private val cost = when {
+        pluginId in connectorIds -> CapabilityCost.UNKNOWN
+        else -> CapabilityCost.FREE
+    }
+
+    override val descriptor = CapabilityDescriptor(
+        id = "plugin.$pluginId",
+        title = manifest.name,
+        domain = domain,
+        source = when {
+            pluginId in networkIds -> CapabilitySource.FREE_NETWORK
+            pluginId in connectorIds -> CapabilitySource.USER_CONFIGURED
+            else -> CapabilitySource.ON_DEVICE
+        },
+        cost = cost,
+        localOnly = localOnly,
+        tags = setOf("plugin", manifest.source, pluginId),
+        priority = if (localOnly) 10 else 30,
+        enabled = true
+    )
+
+    override fun availability(context: Context): CapabilityAvailability {
+        if (!snapshot.enabled) return CapabilityAvailability(
+            CapabilityAvailabilityState.UNAVAILABLE, "插件当前已关闭"
+        )
+        if (snapshot.tools.isEmpty() || snapshot.tools.none { runCatching { it.available() }.getOrDefault(false) }) {
+            return CapabilityAvailability(
+                CapabilityAvailabilityState.TEMPORARILY_UNAVAILABLE,
+                "插件没有当前可用的工具"
+            )
+        }
+        return CapabilityAvailability(CapabilityAvailabilityState.READY)
+    }
+
+    override fun tools(): List<Tool> = snapshot.tools
+}
+
+/** Rebuild only the plugin-backed portion; independent native providers are preserved. */
+@Synchronized
+fun CapabilityHub.syncFromPluginRegistry() {
+    synchronized(this) {
+        syncedPluginProviderIds.forEach { unregister(it) }
+        syncedPluginProviderIds.clear()
+        PluginRegistry.capabilitySnapshots().forEach { snapshot ->
+            val provider = RegisteredPluginCapabilityProvider(snapshot)
+            if (register(provider)) syncedPluginProviderIds += provider.descriptor.id
+        }
     }
 }
