@@ -982,7 +982,12 @@ internal fun MainActivity.settingsContent(s: MainActivity.AppState) {
                                     Modifier.weight(1f).clip(RoundedCornerShape(999.dp))
                                         .background(if (theme == id) Accent
                                             else Color.White.copy(alpha = 0.85f))
-                                        .clickable { theme = id; store.theme = id }
+                                        .clickable {
+                                            theme = id; store.theme = id
+                                            if (store.dotUseAppTheme)
+                                                FloatingDotService.refreshAppearance(
+                                                    this@settingsContent)
+                                        }
                                         .padding(vertical = 9.dp),
                                     contentAlignment = Alignment.Center
                                 ) {
@@ -991,6 +996,102 @@ internal fun MainActivity.settingsContent(s: MainActivity.AppState) {
                                         overflow = TextOverflow.Ellipsis,
                                         color = if (theme == id) Color.White else Ink)
                                 }
+                            }
+                        }
+                        // 光点默认与应用主题共用，也支持独立覆盖配色。
+                        var dotUseAppTheme by remember {
+                            mutableStateOf(store.dotUseAppTheme)
+                        }
+                        var dotTint by remember {
+                            mutableStateOf(store.dotTint)
+                        }
+                        var dotSize by remember {
+                            mutableFloatStateOf(store.dotSize.toFloat())
+                        }
+                        var dotOpacity by remember {
+                            mutableFloatStateOf(store.dotOpacity)
+                        }
+                        SectionCard("悬浮光点", "与应用主题共用，或单独调整") {
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                Column(Modifier.weight(1f)) {
+                                    Text("跟随应用主题", color = Ink, fontSize = 14.sp)
+                                    Text("开启后主题色变化会同步到光点",
+                                        color = SubInk, fontSize = 12.sp)
+                                }
+                                CompactSwitch(checked = dotUseAppTheme,
+                                    onCheckedChange = {
+                                        dotUseAppTheme = it
+                                        store.dotUseAppTheme = it
+                                        FloatingDotService.refreshAppearance(
+                                            this@settingsContent)
+                                    })
+                            }
+                            if (!dotUseAppTheme) {
+                                Text("光点独立颜色", color = SubInk, fontSize = 13.sp)
+                                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                    listOf("sky" to "蓝", "violet" to "紫",
+                                        "mint" to "绿", "rose" to "粉",
+                                        "amber" to "金").forEach { (id, label) ->
+                                        Box(Modifier.weight(1f)
+                                            .clip(RoundedCornerShape(999.dp))
+                                            .background(if (dotTint == id) Accent
+                                                else Color.White.copy(alpha = 0.85f))
+                                            .clickable {
+                                                dotTint = id
+                                                store.dotTint = id
+                                                FloatingDotService.refreshAppearance(
+                                                    this@settingsContent)
+                                            }.padding(vertical = 9.dp),
+                                            contentAlignment = Alignment.Center) {
+                                            Text(label, color = if (dotTint == id)
+                                                Color.White else Ink, fontSize = 12.sp)
+                                        }
+                                    }
+                                }
+                            }
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                Text("大小", color = Ink, fontSize = 14.sp,
+                                    modifier = Modifier.width(42.dp))
+                                Slider(value = dotSize, onValueChange = {
+                                    dotSize = it
+                                    store.dotSize = it.roundToInt()
+                                    FloatingDotService.refreshAppearance(
+                                        this@settingsContent)
+                                }, valueRange = 52f..84f,
+                                    modifier = Modifier.weight(1f))
+                                Text(dotSize.roundToInt().toString() + "dp",
+                                    color = SubInk, fontSize = 12.sp,
+                                    modifier = Modifier.width(42.dp),
+                                    textAlign = TextAlign.End)
+                            }
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                Text("透明", color = Ink, fontSize = 14.sp,
+                                    modifier = Modifier.width(42.dp))
+                                Slider(value = dotOpacity, onValueChange = {
+                                    dotOpacity = it
+                                    store.dotOpacity = it
+                                    FloatingDotService.refreshAppearance(
+                                        this@settingsContent)
+                                }, valueRange = 0.55f..1f,
+                                    modifier = Modifier.weight(1f))
+                                Text((dotOpacity * 100).roundToInt().toString() + "%",
+                                    color = SubInk, fontSize = 12.sp,
+                                    modifier = Modifier.width(42.dp),
+                                    textAlign = TextAlign.End)
+                            }
+                            OutlinedButton(onClick = {
+                                dotUseAppTheme = true
+                                dotTint = "sky"
+                                dotSize = 68f
+                                dotOpacity = 0.94f
+                                store.dotUseAppTheme = true
+                                store.dotTint = "sky"
+                                store.dotSize = 68
+                                store.dotOpacity = 0.94f
+                                FloatingDotService.refreshAppearance(
+                                    this@settingsContent)
+                            }, modifier = Modifier.fillMaxWidth()) {
+                                Text("恢复光点默认", color = Ink)
                             }
                         }
                         Text("背景图片", color = SubInk, fontSize = 13.sp)
