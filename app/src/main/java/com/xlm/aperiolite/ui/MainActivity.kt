@@ -11003,11 +11003,17 @@ class MainActivity : ComponentActivity() {
                             pendingAttachData.isEmpty() &&
                             pendingFileText.isEmpty() &&
                             pending == null
+                        val listeningNow = voiceListening && !callActive
                         Box(
-                            Modifier.size(48.dp).clip(CircleShape)
+                            Modifier.size(46.dp).shadow(
+                                if (showMic) 3.dp else 5.dp, CircleShape,
+                                clip = false)
+                                .clip(CircleShape)
                                 .background(
                                     if (showMic) Brush.linearGradient(
-                                        listOf(Color(0xFFD6EBFF), Color(0xFFBFE0FA)))
+                                        if (listeningNow)
+                                            listOf(Color(0xFFFFE8E5), Color(0xFFFFD9D4))
+                                        else listOf(Color(0xFFEAF4FF), Color(0xFFD8EAFC)))
                                     else Brush.linearGradient(
                                         if (pending != null || restoring)
                                             listOf(AccentLight.copy(alpha = 0.45f),
@@ -11015,10 +11021,13 @@ class MainActivity : ComponentActivity() {
                                         else listOf(AccentLight, Accent)
                                     )
                                 )
+                                .border(1.dp,
+                                    if (showMic) Color.White.copy(alpha = 0.88f)
+                                    else Color.White.copy(alpha = 0.22f),
+                                    CircleShape)
                                 .semantics {
                                     contentDescription = when {
-                                        voiceListening && !callActive ->
-                                            "取消语音输入"
+                                        listeningNow -> "取消语音输入"
                                         showMic -> "语音输入"
                                         else -> "发送"
                                     }
@@ -11026,13 +11035,62 @@ class MainActivity : ComponentActivity() {
                                 .clickable { if (showMic) startVoice() else send() },
                             contentAlignment = Alignment.Center
                         ) {
-                            Text(when {
-                                    voiceListening && !callActive -> "✕"
-                                    showMic -> "🎤"
-                                    else -> "↑"
-                                },
-                                color = if (showMic) Ink else Color.White,
-                                fontSize = 20.sp, fontWeight = FontWeight.Bold)
+                            // 统一使用自绘线性图标，替代系统 Emoji 字形造成的粗细/颜色不一致。
+                            Canvas(Modifier.size(23.dp)) {
+                                val sw = 2.dp.toPx()
+                                val ink = when {
+                                    listeningNow -> Color(0xFFD95F55)
+                                    showMic -> Color(0xFF315B82)
+                                    else -> Color.White
+                                }
+                                if (listeningNow) {
+                                    drawLine(ink, Offset(size.width * .25f,
+                                        size.height * .25f), Offset(size.width * .75f,
+                                        size.height * .75f), sw,
+                                        cap = androidx.compose.ui.graphics.StrokeCap.Round)
+                                    drawLine(ink, Offset(size.width * .75f,
+                                        size.height * .25f), Offset(size.width * .25f,
+                                        size.height * .75f), sw,
+                                        cap = androidx.compose.ui.graphics.StrokeCap.Round)
+                                } else if (showMic) {
+                                    // 麦克风胶囊、U 形底座与短支架。
+                                    drawRoundRect(ink,
+                                        topLeft = Offset(size.width * .37f,
+                                            size.height * .10f),
+                                        size = Size(size.width * .26f,
+                                            size.height * .49f),
+                                        cornerRadius = CornerRadius(size.width * .14f),
+                                        style = Stroke(sw))
+                                    drawArc(ink, 0f, 180f, false,
+                                        topLeft = Offset(size.width * .19f,
+                                            size.height * .27f),
+                                        size = Size(size.width * .62f,
+                                            size.height * .49f),
+                                        style = Stroke(sw))
+                                    drawLine(ink, Offset(size.width * .5f,
+                                        size.height * .76f), Offset(size.width * .5f,
+                                        size.height * .89f), sw,
+                                        cap = androidx.compose.ui.graphics.StrokeCap.Round)
+                                    drawLine(ink, Offset(size.width * .34f,
+                                        size.height * .9f), Offset(size.width * .66f,
+                                        size.height * .9f), sw,
+                                        cap = androidx.compose.ui.graphics.StrokeCap.Round)
+                                } else {
+                                    // 发送箭头：简洁上行箭头，不使用字体字符。
+                                    drawLine(ink, Offset(size.width * .5f,
+                                        size.height * .84f), Offset(size.width * .5f,
+                                        size.height * .18f), sw,
+                                        cap = androidx.compose.ui.graphics.StrokeCap.Round)
+                                    drawLine(ink, Offset(size.width * .5f,
+                                        size.height * .18f), Offset(size.width * .23f,
+                                        size.height * .45f), sw,
+                                        cap = androidx.compose.ui.graphics.StrokeCap.Round)
+                                    drawLine(ink, Offset(size.width * .5f,
+                                        size.height * .18f), Offset(size.width * .77f,
+                                        size.height * .45f), sw,
+                                        cap = androidx.compose.ui.graphics.StrokeCap.Round)
+                                }
+                            }
                         }
                     }
                     Spacer(Modifier.height(8.dp))
