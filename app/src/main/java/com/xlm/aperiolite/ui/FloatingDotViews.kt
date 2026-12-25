@@ -762,6 +762,13 @@ internal fun FloatingDotService.buildPanel(): LinearLayout {
         gravity = Gravity.CENTER_VERTICAL
         setPadding(0, dp(9), 0, 0)
     }
+    actions.addView(actionButton(this, ::dp, "▣ 共享屏幕") {
+        runCatching {
+            startActivity(Intent(this, ScreenShareActivity::class.java)
+                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+        }.onFailure { AppLog.swallowed("FloatingDot", it) }
+    }, LinearLayout.LayoutParams(0,
+        LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
     actions.addView(actionButton(this, ::dp, "🎙 说话") { startListening() },
         LinearLayout.LayoutParams(0,
             LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
