@@ -1894,16 +1894,25 @@ internal fun MainActivity.dialogContent(s: MainActivity.AppState) {
                                 .clip(if ((target == "avatar" || target == "userAvatar")) CircleShape
                                     else RoundedCornerShape(22.dp))
                                 .background(Color(0xFFE3F0FF))
-                                .pointerInput(cropZoom) {
+                                .pointerInput(cropZoom, bmp.width, bmp.height, target) {
                                     detectDragGestures { change, dragAmount ->
                                         change.consume()
-                                        val range = (cropZoom - 1f).coerceAtLeast(0.05f)
-                                        cropOffsetX = (cropOffsetX -
-                                            dragAmount.x * 2f / (size.width * range))
-                                            .coerceIn(-1f, 1f)
-                                        cropOffsetY = (cropOffsetY -
-                                            dragAmount.y * 2f / (size.height * range))
-                                            .coerceIn(-1f, 1f)
+                                        val aspect = if (target == "avatar" ||
+                                            target == "userAvatar") 1f else 0.52f
+                                        val baseW = minOf(bmp.width.toFloat(),
+                                            bmp.height * aspect)
+                                        val baseH = minOf(bmp.height.toFloat(),
+                                            bmp.width / aspect)
+                                        val panX = ((bmp.width - baseW / cropZoom) / 2f) *
+                                            (size.width / baseW) * cropZoom
+                                        val panY = ((bmp.height - baseH / cropZoom) / 2f) *
+                                            (size.height / baseH) * cropZoom
+                                        if (panX > 0.5f)
+                                            cropOffsetX = (cropOffsetX -
+                                                dragAmount.x / panX).coerceIn(-1f, 1f)
+                                        if (panY > 0.5f)
+                                            cropOffsetY = (cropOffsetY -
+                                                dragAmount.y / panY).coerceIn(-1f, 1f)
                                     }
                                 }
                         ) {
@@ -1912,8 +1921,18 @@ internal fun MainActivity.dialogContent(s: MainActivity.AppState) {
                                 modifier = Modifier.fillMaxSize().graphicsLayer {
                                     scaleX = cropZoom; scaleY = cropZoom
                                     // 预览位移与实际输出裁剪的偏移比例一致，避免预览/保存错位。
-                                    translationX = cropOffsetX * (cropZoom - 1f) * size.width / 2f
-                                    translationY = cropOffsetY * (cropZoom - 1f) * size.height / 2f
+                                    val aspect = if (target == "avatar" ||
+                                        target == "userAvatar") 1f else 0.52f
+                                    val baseW = minOf(bmp.width.toFloat(),
+                                        bmp.height * aspect)
+                                    val baseH = minOf(bmp.height.toFloat(),
+                                        bmp.width / aspect)
+                                    translationX = cropOffsetX *
+                                        ((bmp.width - baseW / cropZoom) / 2f) *
+                                        (size.width / baseW) * cropZoom
+                                    translationY = cropOffsetY *
+                                        ((bmp.height - baseH / cropZoom) / 2f) *
+                                        (size.height / baseH) * cropZoom
                                 })
                             if (target != "avatar" && target != "userAvatar" && wallpaperDim > 0f) {
                                 Box(Modifier.fillMaxSize().background(
