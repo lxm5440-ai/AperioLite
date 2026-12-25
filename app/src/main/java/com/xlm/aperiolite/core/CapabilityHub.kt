@@ -214,6 +214,7 @@ private class RegisteredPluginCapabilityProvider(
 ) : CapabilityProvider {
     private val manifest get() = snapshot.manifest
     private val pluginId get() = manifest.id
+    private fun current() = PluginRegistry.capabilitySnapshot(pluginId) ?: snapshot
     private val networkIds = setOf(
         "web", "webread", "browserauto", "currency", "publicip", "dns",
         "netspeed", "translate"
@@ -262,10 +263,11 @@ private class RegisteredPluginCapabilityProvider(
     )
 
     override fun availability(context: Context): CapabilityAvailability {
-        if (!snapshot.enabled) return CapabilityAvailability(
+        val live = current()
+        if (!live.enabled) return CapabilityAvailability(
             CapabilityAvailabilityState.UNAVAILABLE, "插件当前已关闭"
         )
-        if (snapshot.tools.isEmpty() || snapshot.tools.none { runCatching { it.available() }.getOrDefault(false) }) {
+        if (live.tools.isEmpty() || live.tools.none { runCatching { it.available() }.getOrDefault(false) }) {
             return CapabilityAvailability(
                 CapabilityAvailabilityState.TEMPORARILY_UNAVAILABLE,
                 "插件没有当前可用的工具"
@@ -274,7 +276,7 @@ private class RegisteredPluginCapabilityProvider(
         return CapabilityAvailability(CapabilityAvailabilityState.READY)
     }
 
-    override fun tools(): List<Tool> = snapshot.tools
+    override fun tools(): List<Tool> = current().tools
 }
 
 /** Rebuild only the plugin-backed portion; independent native providers are preserved. */
