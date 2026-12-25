@@ -363,6 +363,9 @@ object MailConnectorFacade {
         } else {
             config.provider.tokenEndpoint
         }
+        if (!HostGuard.isHttpsUrl(endpoint)) {
+            return false to "${config.provider.displayName} 令牌端点不是合法 HTTPS 地址，未发送授权码"
+        }
         return try {
             val form = FormBody.Builder()
                 .add("grant_type", "authorization_code")
@@ -645,8 +648,66 @@ object MailConnectorFacade {
         }
     }
 
+    /** 使用已加密保存的 refresh_token 向 OAuth 端点刷新 Access Token（真实 HTTP POST）。 */
+    @Synchronized
+    fun refreshAccessToken(ctx: Context, provider: Provider): Pair<Boolean, String> {
+        val config = getConfig(ctx, provider)
+            ?: return false to "${provider.displayName} 未配置 OAuth Client ID，无法刷新令牌"
+        val record = loadRecord(ctx, provider)
+        val refreshEnc = record.optString("refreshTokenEnc").trim()
+        if (refreshEnc.isBlank()) {
+            return false to "${provider.displayName} 未保存 Refresh Token，请重新授权"
+        }
+        val refreshToken = SecretStore.decrypt(refreshEnc)?.takeIf { it.isNotBlank() }
+            ?: return false to "${provider.displayName} Refresh Token 解密失败，请重新授权"
+        val endpoint = if (provider == Provider.OUTLOOK) {
+            val tenant = config.tenantId.trim().ifBlank { "common" }
+            "https://login.microsoftonline.com/${encode(tenant)}/oauth2/v2.0/token"
+        } else {
+            provider.tokenEndpoint
+        }
+        if (!HostGuard.requireHttpsForKey(endpoint, refreshToken)) {
+            return false to "${provider.displayName} 刷新端点安全校验失败，令牌未发送"
+        }
+        return try {
+            val form = FormBody.Builder()
+                .add("grant_type", "refresh_token")
+                .add("client_id", config.clientId.trim())
+                .add("refresh_token", refreshToken)
+                .build()
+            val req = Request.Builder().url(endpoint).post(form).build()
+            SharedHttp.client(connectSec = 15, readSec = 30, writeSec = 15, callSec = 45)
+                .newCall(req).execute().use { resp ->
+                    val raw = SharedHttp.limitedTruncate(resp, 128 * 1024)
+                    val json = runCatching { JSONObject(raw) }.getOrNull() ?: JSONObject()
+                    if (!resp.isSuccessful) {
+                        val msg = json.optString("error_description")
+                            .ifBlank { json.optString("error") }
+                            .ifBlank { "HTTP ${resp.code}" }
+                        record.put("lastError", "刷新失败：${msg.take(120)}")
+                        saveRecord(ctx, provider, record)
+                        return false to "${provider.displayName} 令牌刷新失败：${msg.take(180)}"
+                    }
+                    val newAccess = json.optString("access_token")
+                    val newRefresh = json.optString("refresh_token").ifBlank { refreshToken }
+                    val expires = json.optLong("expires_in", 3600L)
+                    if (!saveTokens(ctx, provider, newAccess, newRefresh, expires, record.optString("accountEmail"))) {
+                        return false to "${provider.displayName} 新令牌加密保存失败"
+                    }
+                    true to "${provider.displayName} 令牌已自动刷新"
+                }
+        } catch (e: Exception) {
+            false to "${provider.displayName} 令牌刷新异常：${ErrorText.of(e, "网络异常")}"
+        }
+    }
+
     private fun readValidAccessToken(ctx: Context, provider: Provider): String? {
-        val st = status(ctx, provider)
+        var st = status(ctx, provider)
+        if (st.state == HealthState.EXPIRED) {
+            val (refreshed, _) = refreshAccessToken(ctx, provider)
+            if (!refreshed) return null
+            st = status(ctx, provider)
+        }
         if (st.state != HealthState.CONNECTED) return null
         val enc = loadRecord(ctx, provider).optString("accessTokenEnc").trim()
         if (enc.isBlank()) return null
