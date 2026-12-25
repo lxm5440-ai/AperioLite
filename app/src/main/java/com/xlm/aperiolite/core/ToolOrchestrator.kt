@@ -400,7 +400,10 @@ object ToolOrchestrator {
                     val t0 = System.currentTimeMillis()
                     lastRes = runWithTimeout(step.timeoutMs) { executor(toolName, step.input) }
                     stepLatency += (System.currentTimeMillis() - t0).coerceAtLeast(0L)
-                    if (lastRes.ok) break
+                    // 结果未验证/状态未知时禁止自动重试；
+                    // 可能已产生副作用，重试会造成重复操作。
+                    if (lastRes.ok ||
+                        verifyResult(lastRes) == VerifyStatus.UNVERIFIED) break
                     if (attempts <= allowedRetries) {
                         val backoff = (150L * attempts).coerceAtMost(600L)
                         runCatching { Thread.sleep(backoff) }

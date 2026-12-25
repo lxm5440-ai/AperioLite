@@ -88,22 +88,24 @@ class ToolOrchestratorTest {
                 id = "step_1", toolName = "primary_create", input = "创建 issue",
                 domain = "github", risk = Risk.SAFE,
                 fallbackTools = listOf("backup_create"),
-                requiresConfirmation = true
+                requiresConfirmation = false
             )
         ))
         var fallbackExecuted = false
+        var primaryCalls = 0
         val report = ToolOrchestrator.executePlan(
             plan,
-            permissionApprover = { true },
             isCancelled = { false }
         ) { tool, _ ->
-            if (tool == "primary_create")
+            if (tool == "primary_create") {
+                primaryCalls++
                 ToolResult(false, "工具执行超时，执行状态可能未知")
-            else {
+            } else {
                 fallbackExecuted = true
                 ToolResult(true, "已创建")
             }
         }
+        assertEquals(1, primaryCalls)
         assertFalse(fallbackExecuted)
         assertEquals(ToolOrchestrator.VerifyStatus.UNVERIFIED,
             report.outcomes.single().verifyStatus)
