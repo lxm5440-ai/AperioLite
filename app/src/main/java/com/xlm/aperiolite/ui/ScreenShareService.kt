@@ -1,0 +1,183 @@
+package com.xlm.aperiolite.ui
+
+import android.app.Notification
+import android.app.NotificationChannel
+import android.app.NotificationManager
+import android.app.PendingIntent
+import android.app.Service
+import android.content.Intent
+import android.content.pm.ServiceInfo
+import android.graphics.Bitmap
+import android.graphics.PixelFormat
+import android.hardware.display.DisplayManager
+import android.hardware.display.VirtualDisplay
+import android.media.Image
+import android.media.ImageReader
+import android.media.projection.MediaProjection
+import android.media.projection.MediaProjectionManager
+import android.os.Build
+import android.os.IBinder
+import android.util.Base64
+import com.xlm.aperiolite.core.AppLog
+import java.io.ByteArrayOutputStream
+import kotlin.math.max
+
+class ScreenShareService : Service() {
+    private var projection: MediaProjection? = null
+    private var reader: ImageReader? = null
+    private var display: VirtualDisplay? = null
+    private var lastFrameAt = 0L
+
+    override fun onBind(intent: Intent?): IBinder? = null
+
+    override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        if (intent?.action == ACTION_STOP) {
+            stopCapture()
+            stopSelf()
+            return START_NOT_STICKY
+        }
+        val resultCode = intent?.getIntExtra(EXTRA_RESULT_CODE, 0) ?: 0
+        val data = if (Build.VERSION.SDK_INT >= 33)
+            intent?.getParcelableExtra(EXTRA_RESULT_DATA, Intent::class.java)
+        else @Suppress("DEPRECATION") (intent?.getParcelableExtra(EXTRA_RESULT_DATA) as? Intent)
+        if (resultCode != android.app.Activity.RESULT_OK || data == null) {
+            stopSelf()
+            return START_NOT_STICKY
+        }
+        try {
+            startAsForeground()
+            val manager = getSystemService(MediaProjectionManager::class.java)
+            projection = manager.getMediaProjection(resultCode, data)
+                ?: throw IllegalStateException("系统没有返回屏幕共享授权")
+            val metrics = if (Build.VERSION.SDK_INT >= 30)
+                windowManager.currentWindowMetrics.bounds
+            else @Suppress("DEPRECATION") (resources.displayMetrics.let {
+                android.graphics.Rect(0, 0, it.widthPixels, it.heightPixels)
+            })
+            val width = metrics.width().coerceAtLeast(1)
+            val height = metrics.height().coerceAtLeast(1)
+            val density = resources.displayMetrics.densityDpi
+            reader = ImageReader.newInstance(width, height, PixelFormat.RGBA_8888, 3)
+            projection?.registerCallback(object : MediaProjection.Callback() {
+                override fun onStop() {
+                    stopCapture()
+                    stopSelf()
+                }
+            }, android.os.Handler(mainLooper))
+            display = projection?.createVirtualDisplay(
+                "AperioScreenShare", width, height, density,
+                DisplayManager.VIRTUAL_DISPLAY_FLAG_AUTO_MIRROR,
+                reader?.surface, null, null
+            )
+            reader?.setOnImageAvailableListener({ source ->
+                val now = System.currentTimeMillis()
+                if (now - lastFrameAt < FRAME_INTERVAL_MS) {
+                    source.acquireLatestImage()?.close()
+                    return@setOnImageAvailableListener
+                }
+                val image = source.acquireLatestImage() ?: return@setOnImageAvailableListener
+                try {
+                    val encoded = imageToDataUri(image)
+                    if (encoded.isNotEmpty()) {
+                        ScreenShareSession.latestImageDataUri = encoded
+                        ScreenShareSession.lastFrameAt = now
+                        ScreenShareSession.active = true
+                        lastFrameAt = now
+                    }
+                } catch (t: Throwable) {
+                    AppLog.swallowed("ScreenShare", t)
+                } finally {
+                    image.close()
+                }
+            }, android.os.Handler(mainLooper))
+            ScreenShareSession.active = true
+            return START_NOT_STICKY
+        } catch (t: Throwable) {
+            AppLog.swallowed("ScreenShare", t)
+            stopCapture()
+            stopSelf()
+            return START_NOT_STICKY
+        }
+    }
+
+    private fun imageToDataUri(image: Image): String {
+        val plane = image.planes[0]
+        val buffer = plane.buffer
+        val pixelStride = plane.pixelStride
+        val rowStride = plane.rowStride
+        val rowPadding = rowStride - pixelStride * image.width
+        val paddedWidth = image.width + rowPadding / pixelStride
+        val raw = Bitmap.createBitmap(paddedWidth, image.height, Bitmap.Config.ARGB_8888)
+        raw.copyPixelsFromBuffer(buffer)
+        val cropped = Bitmap.createBitmap(raw, 0, 0, image.width, image.height)
+        if (cropped !== raw) raw.recycle()
+        val scale = minOf(1f, 1280f / max(cropped.width, cropped.height).toFloat())
+        val scaled = if (scale < 1f) Bitmap.createScaledBitmap(
+            cropped, (cropped.width * scale).toInt().coerceAtLeast(1),
+            (cropped.height * scale).toInt().coerceAtLeast(1), true
+        ) else cropped
+        if (scaled !== cropped) cropped.recycle()
+        val out = ByteArrayOutputStream()
+        scaled.compress(Bitmap.CompressFormat.JPEG, 68, out)
+        scaled.recycle()
+        return "data:image/jpeg;base64," +
+            Base64.encodeToString(out.toByteArray(), Base64.NO_WRAP)
+    }
+
+    private fun startAsForeground() {
+        val channelId = "aperio_screen_share"
+        val nm = getSystemService(NotificationManager::class.java)
+        if (Build.VERSION.SDK_INT >= 26) {
+            nm.createNotificationChannel(NotificationChannel(
+                channelId, "屏幕共享", NotificationManager.IMPORTANCE_LOW
+            ).apply { description = "Aperio 正在共享屏幕给 AI" })
+        }
+        val stop = PendingIntent.getService(
+            this, 7731, Intent(this, ScreenShareService::class.java)
+                .setAction(ACTION_STOP),
+            PendingIntent.FLAG_UPDATE_CURRENT or
+                (if (Build.VERSION.SDK_INT >= 23) PendingIntent.FLAG_IMMUTABLE else 0)
+        )
+        val notification = if (Build.VERSION.SDK_INT >= 26)
+            Notification.Builder(this, channelId)
+        else @Suppress("DEPRECATION") Notification.Builder(this)
+        val built = notification
+            .setSmallIcon(android.R.drawable.ic_menu_view)
+            .setContentTitle("Aperio 正在共享屏幕")
+            .setContentText("发送消息时，最新屏幕画面会附加给 AI")
+            .setOngoing(true)
+            .addAction(Notification.Action.Builder(
+                null, "结束共享", stop
+            ).build())
+            .build()
+        if (Build.VERSION.SDK_INT >= 29) {
+            startForeground(NOTIFICATION_ID, built,
+                ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PROJECTION)
+        } else startForeground(NOTIFICATION_ID, built)
+    }
+
+    private fun stopCapture() {
+        ScreenShareSession.clear()
+        runCatching { reader?.setOnImageAvailableListener(null, null) }
+        runCatching { display?.release() }
+        runCatching { reader?.close() }
+        runCatching { projection?.stop() }
+        display = null
+        reader = null
+        projection = null
+        stopForeground(STOP_FOREGROUND_REMOVE)
+    }
+
+    override fun onDestroy() {
+        stopCapture()
+        super.onDestroy()
+    }
+
+    companion object {
+        const val ACTION_STOP = "com.xlm.aperiolite.action.STOP_SCREEN_SHARE"
+        const val EXTRA_RESULT_CODE = "screen_result_code"
+        const val EXTRA_RESULT_DATA = "screen_result_data"
+        private const val NOTIFICATION_ID = 7730
+        private const val FRAME_INTERVAL_MS = 1200L
+    }
+}
