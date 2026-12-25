@@ -10361,6 +10361,7 @@ class MainActivity : ComponentActivity() {
                         // 顶栏，是滑动卡顿的常驻税；静态同色不掉观感
                         Row(
                             Modifier.weight(1f)
+                                .widthIn(max = 228.dp)
                                 .clip(RoundedCornerShape(999.dp))
                                 .background(TopGlassBrush)
                                 .border(1.dp, Color.White.copy(alpha = 0.48f),
