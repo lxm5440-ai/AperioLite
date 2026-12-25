@@ -51,3 +51,8 @@ the same AP-owned capability/permission model as they are brought under the Core
 ## Model degradation
 
 The chat request path now has a bounded degradation path: full tool list → compact (up to three) tools → plain chat. It runs after protocol-specific retries; HTTP 429 is excluded from an extra degradation request to avoid silently spending more quota. Stop/cancel checks remain in force.
+
+The same bounded path also handles successful HTTP responses with malformed JSON or a
+missing compatible choices.message envelope. Per-profile timeoutMs now controls
+the chat read timeout through the shared HTTP client; unset profiles retain the
+120-second default.

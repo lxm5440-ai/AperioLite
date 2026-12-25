@@ -536,21 +536,13 @@
 > Windows 真机 22 种专属未验、安全界面开关未截图预览、
 > 圈搜角标未真机看效果。
 
-1. **ModelDegradeChain（模型降级链）未接线——故意不做，
-   留待构建批**：核查 attempt（主聊天重试函数）已有同级
-   退避重试 1 次 + 工具不支持关工具 + 流式/思考关停重试；
-   降级链独有的是 COMPACT_TOOLS（精简档，只带 3 个工具）
-   一级。盲接会在 429（限流）时多发 1~2 个请求烧配额，
-   且要改巨型 MainActivity 的 attempt 递归约 7 处，本地
-   无 Kotlin 编译验证，风险大于收益。最小接法（构建批
-   做，编译+真机限流场景验过才算数）：attempt 加 stage
-   （阶段）参数默认 FULL_TOOLS；toolsJsonPrepared 旁加
-   精简档懒算（ToolCandidateSelector 上限 3）；非成功
-   分支在退避重试已用完后按 ModelDegradeChain.classify/
-   next 决定降精简档或纯聊天，每级只降一次；429 时是否
-   值得多发请求先真机看配额再定，可只对 BAD_JSON（坏
-   JSON）/工具太多类错误接精简档、429 不接。纯逻辑与
-   单测已在（Batch1GuardTest.degradeChain）。
+1. **ModelDegradeChain（模型降级链）——已接入主聊天**：
+   请求阶段按 FULL_TOOLS → COMPACT_TOOLS → PLAIN_CHAT 有界递降；
+   精简档最多带 3 个工具，工具明确不支持时直接转纯聊天。
+   HTTP 错误按类别决定降级，HTTP 200 但响应 JSON/choices.message
+   结构异常也会进入同一条降级链；每级只走一次，停止/取消后不再递归。
+   429 不额外发送降级请求，避免限流时继续消耗额度。
+   纯逻辑覆盖见 Batch1GuardTest.degradeChain。
 2. **endpoint（中转地址）协议版本校验——已本地落地**：
    MuseRelay 新增 PROTOCOL_VERSION=1 与
    protocolVersionOk：旧配对码/旧加密信封无版本字段一律
@@ -605,5 +597,8 @@ EXTRA_ASSIST_CONTINUE 交接接线与两处文案。
 
 - 健康探针已接入统一工具执行预检：操作通道不可用时提前给出恢复指引，本地工具继续执行。
 - 主聊天模型降级链已接入：完整工具清单失败后可降为最多 3 个工具，再降为纯聊天；429 不额外重试以避免增加额度消耗。
+- 降级链同时处理 HTTP 200 的无效 JSON/缺少 choices.message 响应；模型配置的 timeoutMs 已接入主聊天读超时。
+- 风险确认标记不可通过 requiresConfirmation=false 绕过；长结果中的非零失败项保持 UNVERIFIED，失败 0 件汇总仍可验证成功。
+- OpenAI/Anthropic 调用 ID 校验和 Gemini 同名函数调用配对改为严格计数。
 - 新增健康闸门纯逻辑回归；原有工具执行、风险、依赖、进度和停止测试继续纳入 CI。
 - 真机响应延迟、真实供应商账号能力和设备操作通道恢复仍需设备验收，不以 JVM/CI 结果代替。
