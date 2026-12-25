@@ -2068,9 +2068,9 @@ internal fun MainActivity.dialogContent(s: MainActivity.AppState) {
                         "不用一次全开。",
                     "去权限页"),
                 Triple("③ 直接说话办事",
-                    "打字、点麦克风说话，或喊「小欧小欧」。" +
-                        "侧边栏能搜对话，长按消息可重发/复制，" +
-                        "长按对话可导出。只有真支付购买会先确认，生成图片/视频也直接执行，点停止立刻停。",
+                    "打字或点麦克风说话。侧边栏能搜对话，" +
+                        "长按消息可重发/复制，长按对话可导出。" +
+                        "只有真支付购买会先确认，生成图片/视频也直接执行，点停止立刻停。",
                     "开始用"))
             val step = onboardingStep.coerceIn(0, steps.lastIndex)
             Dialog(onDismissRequest = {
