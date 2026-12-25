@@ -10910,19 +10910,51 @@ class MainActivity : ComponentActivity() {
                         val restoring = restoreBusy ||
                             store.isRestoring()
                         Box {
+                            val sharing = com.xlm.aperiolite.ui.ScreenShareSession.active
                             Box(
-                                Modifier.size(40.dp).clip(CircleShape)
-                                    .background(if (com.xlm.aperiolite.ui.ScreenShareSession.active)
-                                        Color(0xFFFFE3E0) else Color(0xFFE8F2FF))
-                                    .semantics { contentDescription = "附件和屏幕工具" }
+                                Modifier.size(38.dp).clip(CircleShape)
+                                    .background(if (sharing)
+                                        Color(0xFFFFF0EE) else Color(0xFFF1F4F8))
+                                    .border(1.dp,
+                                        if (sharing) Color(0xFFFFD4CE)
+                                        else Color(0xFFE5EAF0), CircleShape)
+                                    .semantics {
+                                        contentDescription = if (sharing)
+                                            "屏幕共享进行中，打开工具" else "添加附件或共享屏幕"
+                                    }
                                     .clickable { showAttachMenu = true },
                                 contentAlignment = Alignment.Center
                             ) {
-                                Text(if (com.xlm.aperiolite.ui.ScreenShareSession.active)
-                                    "●" else "＋",
-                                    color = if (com.xlm.aperiolite.ui.ScreenShareSession.active)
-                                        Color(0xFFE45B52) else Accent,
-                                    fontSize = 21.sp, fontWeight = FontWeight.Medium)
+                                // 极简线性加号；共享中用屏幕轮廓和状态点替代旧的红色实心圆点。
+                                Canvas(Modifier.size(19.dp)) {
+                                    val stroke = 1.8.dp.toPx()
+                                    val color = if (sharing) Color(0xFFE56C60)
+                                        else Color(0xFF536273)
+                                    if (sharing) {
+                                        drawRoundRect(color, topLeft = Offset(
+                                            size.width * .12f, size.height * .18f),
+                                            size = Size(size.width * .76f, size.height * .58f),
+                                            cornerRadius = CornerRadius(2.dp.toPx()),
+                                            style = Stroke(stroke))
+                                        drawLine(color, Offset(size.width * .5f,
+                                            size.height * .76f), Offset(size.width * .5f,
+                                            size.height * .88f), strokeWidth = stroke)
+                                        drawLine(color, Offset(size.width * .32f,
+                                            size.height * .9f), Offset(size.width * .68f,
+                                            size.height * .9f), strokeWidth = stroke)
+                                        drawCircle(Color(0xFFE56C60),
+                                            radius = 2.dp.toPx(),
+                                            center = Offset(size.width * .83f,
+                                                size.height * .17f))
+                                    } else {
+                                        drawLine(color, Offset(size.width * .5f,
+                                            size.height * .16f), Offset(size.width * .5f,
+                                            size.height * .84f), strokeWidth = stroke)
+                                        drawLine(color, Offset(size.width * .16f,
+                                            size.height * .5f), Offset(size.width * .84f,
+                                            size.height * .5f), strokeWidth = stroke)
+                                    }
+                                }
                             }
                             DropdownMenu(
                                 expanded = showAttachMenu,
@@ -10933,36 +10965,18 @@ class MainActivity : ComponentActivity() {
                                     onClick = { showAttachMenu = false; launchCamera() }
                                 )
                                 DropdownMenuItem(
-                                    text = { Text("选择照片") },
+                                    text = { Text("添加照片、视频或文件") },
                                     onClick = {
                                         showAttachMenu = false
                                         runCatching {
-                                            photoLauncher.launch(arrayOf("image/*"))
-                                        }.onFailure { notice = "打不开相册选择器" }
-                                    }
-                                )
-                                DropdownMenuItem(
-                                    text = { Text("选择视频") },
-                                    onClick = {
-                                        showAttachMenu = false
-                                        runCatching {
-                                            videoLauncher.launch(arrayOf("video/*"))
-                                        }.onFailure { notice = "打不开视频选择器" }
-                                    }
-                                )
-                                DropdownMenuItem(
-                                    text = { Text("选择文件") },
-                                    onClick = {
-                                        showAttachMenu = false
-                                        runCatching {
+                                            // 统一文件选择入口按 MIME 自动分流图片、视频和普通文件。
                                             fileLauncher.launch(arrayOf("*/*"))
                                         }.onFailure { notice = "打不开文件选择器" }
                                     }
                                 )
                                 DropdownMenuItem(
                                     text = {
-                                        Text(if (com.xlm.aperiolite.ui.ScreenShareSession.active)
-                                            "结束屏幕共享" else "共享屏幕")
+                                        Text(if (sharing) "结束屏幕共享" else "共享屏幕")
                                     },
                                     onClick = {
                                         showAttachMenu = false
