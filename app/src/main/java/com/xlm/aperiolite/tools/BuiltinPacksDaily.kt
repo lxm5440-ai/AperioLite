@@ -270,7 +270,33 @@ internal fun builtinPackAccount(): Pair<PluginManifest, Plugin> =
         SimpleTool("GitHub创建问题", "github_create_issue",
             "在指定仓库创建 Issue。需要 repository、title、body 参数；这是外部写入操作，必须经用户确认",
             listOf("在GitHub创建问题", "创建GitHub Issue", "给仓库提Issue"),
-            Risk.CONFIRM) { ctx, t -> GithubConnector.createIssue(ctx, t) }
+            Risk.CONFIRM) { ctx, t -> GithubConnector.createIssue(ctx, t) },
+        SimpleTool("Gmail收件箱", "gmail_list_messages",
+            "列出最近 Gmail 邮件（只读）；需要先在账号与连接器完成 Gmail OAuth 授权",
+            listOf("查看Gmail收件箱", "列出Gmail邮件", "查Gmail邮件"),
+            Risk.SAFE) { ctx, _ ->
+            MailConnectorFacade.listMessages(ctx, MailConnectorFacade.Provider.GMAIL)
+        },
+        SimpleTool("读取Gmail邮件", "gmail_read_message",
+            "读取指定 Gmail 邮件正文；参数为邮件 ID（从收件箱结果获取）",
+            listOf("读取Gmail邮件", "打开Gmail邮件"),
+            Risk.SAFE) { ctx, t ->
+            MailConnectorFacade.readMessage(ctx, MailConnectorFacade.Provider.GMAIL,
+                t.trim().removeSurrounding("\\\""))
+        },
+        SimpleTool("Outlook收件箱", "outlook_list_messages",
+            "列出最近 Outlook 邮件（只读）；需要先在账号与连接器完成 Outlook OAuth 授权",
+            listOf("查看Outlook收件箱", "列出Outlook邮件", "查Outlook邮件"),
+            Risk.SAFE) { ctx, _ ->
+            MailConnectorFacade.listMessages(ctx, MailConnectorFacade.Provider.OUTLOOK)
+        },
+        SimpleTool("读取Outlook邮件", "outlook_read_message",
+            "读取指定 Outlook 邮件正文；参数为邮件 ID（从收件箱结果获取）",
+            listOf("读取Outlook邮件", "打开Outlook邮件"),
+            Risk.SAFE) { ctx, t ->
+            MailConnectorFacade.readMessage(ctx, MailConnectorFacade.Provider.OUTLOOK,
+                t.trim().removeSurrounding("\\\""))
+        }
     ))
 
 // 插件宁缺毋滥：只加日常真好用、稳定、无需额外权限的
