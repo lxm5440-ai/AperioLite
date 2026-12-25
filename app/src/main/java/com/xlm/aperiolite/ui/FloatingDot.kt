@@ -3079,7 +3079,7 @@ class FloatingDotService : Service() {
         refreshWakeCapsuleBtn()
         setStatus(if (wake) "小欧在听…" else "正在听…")
         setBody(if (wake) "说吧，文字会实时显示，听完自动发。"
-            else "说吧，听完自动发给 Muse。")
+            else "说吧，听完自动发给 Aperio。")
         // 「正在听」占位只在状态条，不进用户气泡：旧版占位
         // 气泡上屏像一条真消息进历史。真听到字才上气泡
         userBubble?.visibility = View.GONE
