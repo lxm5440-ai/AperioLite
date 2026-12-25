@@ -236,7 +236,7 @@ internal fun smallButton(ctx: Context, dp: (Int) -> Int, text: String, onClick: 
         minHeight = dp(30)
         setPadding(dp(8), dp(6), dp(8), dp(6))
         background = GradientDrawable().apply {
-            cornerRadius = dp(14).toFloat()
+            cornerRadius = dp(12).toFloat()
             setColor(Color.argb(150, 255, 255, 255))
             setStroke(max(1, dp(1)), Color.argb(130, 255, 255, 255))
         }
@@ -259,7 +259,7 @@ internal fun actionButton(ctx: Context, dp: (Int) -> Int, text: String, onClick:
                 Color.argb(235, 190, 170, 245),
                 Color.argb(235, 255, 170, 205))
         ).apply {
-            cornerRadius = dp(19).toFloat()
+            cornerRadius = dp(12).toFloat()
             setStroke(max(1, dp(1)), Color.argb(180, 255, 255, 255))
         }
         setOnClickListener { onClick() }

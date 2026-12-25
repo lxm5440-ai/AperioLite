@@ -140,7 +140,7 @@ internal fun MainActivity.dialogContent(s: MainActivity.AppState) {
                             fontWeight = FontWeight.Bold)
                         Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                             Box(
-                                Modifier.weight(1f).clip(RoundedCornerShape(18.dp))
+                                Modifier.weight(1f).clip(SettingsVisuals.controlShape)
                                     .background(Brush.horizontalGradient(
                                         listOf(AccentLight, Accent)))
                                     .clickable { newChatPage() }
@@ -149,7 +149,7 @@ internal fun MainActivity.dialogContent(s: MainActivity.AppState) {
                             ) { Text("聊天", color = Color.White, fontSize = 16.sp,
                                 fontWeight = FontWeight.Bold) }
                             Box(
-                                Modifier.weight(1f).clip(RoundedCornerShape(18.dp))
+                                Modifier.weight(1f).clip(SettingsVisuals.controlShape)
                                     .background(Color(0xFFCDEEDD))
                                     .clickable {
                                         showZoneChooser = false
@@ -1076,14 +1076,14 @@ internal fun MainActivity.dialogContent(s: MainActivity.AppState) {
                                         prof.id == currentProfileId
                                     Column(
                                         Modifier.fillMaxWidth()
-                                            .clip(RoundedCornerShape(18.dp))
+                                            .clip(SettingsVisuals.controlShape)
                                             .background(if (cur)
                                                 Color(0xFFEAF3FF)
                                                 else Color.White)
                                             .border(if (cur) 2.dp else 1.dp,
                                                 if (cur) Accent
                                                 else AccentLight,
-                                                RoundedCornerShape(18.dp))
+                                                SettingsVisuals.controlShape)
                                             .clickable {
                                                 if (cur) {
                                                     showTopMenu = false
@@ -1190,9 +1190,9 @@ internal fun MainActivity.dialogContent(s: MainActivity.AppState) {
                         // 思考深度滑杆
                         Column(
                             Modifier.fillMaxWidth()
-                                .clip(RoundedCornerShape(18.dp))
+                                .clip(SettingsVisuals.controlShape)
                                 .border(1.dp, AccentLight,
-                                    RoundedCornerShape(18.dp))
+                                    SettingsVisuals.controlShape)
                                 .padding(16.dp),
                             verticalArrangement = Arrangement.spacedBy(4.dp)
                         ) {

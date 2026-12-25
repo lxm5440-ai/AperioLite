@@ -237,15 +237,14 @@ internal fun MainActivity.sidebarContent(s: MainActivity.AppState) {
                         { chatSearchQuery = it },
                         label = { Text("搜对话（标题/内容）") },
                         singleLine = true,
-                        shape = RoundedCornerShape(16.dp),
+                        shape = SettingsVisuals.controlShape,
                         modifier = Modifier.fillMaxWidth())
                   }
                   item(key = "favorites_entry", contentType = "entry") {
                     Text("收藏消息（" + favorites.size + "）", color = Ink,
                         fontSize = 16.sp, fontWeight = FontWeight.Bold,
                         modifier = Modifier.fillMaxWidth()
-                            .clip(RoundedCornerShape(14.dp))
-                            .background(Color.White.copy(alpha = 0.55f))
+                            .settingsSurface(surfaceColor = Color.White.copy(alpha = 0.55f))
                             .clickable {
                                 showSidebar = false; showFavorites = true
                             }.padding(horizontal = 12.dp, vertical = 10.dp))
