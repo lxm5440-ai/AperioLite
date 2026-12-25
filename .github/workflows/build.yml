@@ -5,6 +5,7 @@ on:
     branches: [main]
     paths:
       - 'app/src/main/java/com/xlm/aperiolite/ui/FloatingDot.kt'
+      - 'app/src/main/java/com/xlm/aperiolite/core/ModelShortlist.kt'
       - 'app/build.gradle.kts'
       - '.github/workflows/build.yml'
 permissions:
