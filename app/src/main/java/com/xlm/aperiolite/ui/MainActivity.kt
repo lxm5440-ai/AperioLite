@@ -9641,7 +9641,6 @@ class MainActivity : ComponentActivity() {
                         out.add(PeerMsg(mine, t.optString("result"),
                             t.optString("status"), t.optLong("at")))
                     }
-                }
                 out.sortedBy { it.at }
             }
             val peerListState = rememberLazyListState()
