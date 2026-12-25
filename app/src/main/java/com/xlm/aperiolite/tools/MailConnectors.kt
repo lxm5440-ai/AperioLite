@@ -604,7 +604,7 @@ object MailConnectorFacade {
             SharedHttp.client(connectSec = 15, readSec = 30, writeSec = 20, callSec = 45)
                 .newCall(req).execute().use { resp ->
                     if (!resp.isSuccessful) return ToolResult(false, "Gmail 发送失败：HTTP ${resp.code}")
-                    ToolResult(true, "已通过 Gmail 发送邮件至 $to")
+                    ToolResult(true, "已通过 Gmail 发送邮件至 $recipient")
                 }
         } catch (e: Exception) {
             ToolResult(false, "Gmail 发送失败：${ErrorText.of(e, "网络异常")}")

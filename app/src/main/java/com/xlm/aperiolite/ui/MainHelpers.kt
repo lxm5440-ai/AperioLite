@@ -173,16 +173,16 @@ internal const val AUDIT_MAX_STREAM_MS = 10 * 60_000L
 /** 工具参数超限：明说不执行，绝不截断后猜着跑。 */
 internal fun auditToolArgTooLong(args: String): Boolean =
     args.length > AUDIT_MAX_TOOL_ARG_CHARS
-internal val PinkNode = Color(0xFFF49AC1)
+internal val PinkNode = Color(0xFF2563EB)
 internal val ChipColors = listOf(
-    Color(0xFFFFD9E2), Color(0xFFFFE9B8), Color(0xFFD6EBFF), Color(0xFFCDEEDD)
+    Color(0xFFEEF4FF), Color(0xFFE7F8EE), Color(0xFFF1ECFF), Color(0xFFFEF6E0)
 )
-// AP1 式卡片胶囊层次：浅色渐变 + 白边 + 轻阴影，整体协调不花
+// 简约柔和卡片底色：统一浅冷色调，视觉克制大气
 internal val ChipGradients = listOf(
-    listOf(Color(0xFFFFE3EC), Color(0xFFFFC9D6)),
-    listOf(Color(0xFFD6EBFF), Color(0xFFBFE0FA)),
-    listOf(Color(0xFFCDEEDD), Color(0xFFAEE6C8)),
-    listOf(Color(0xFFFFF0C9), Color(0xFFFFE0A3))
+    listOf(Color(0xFFEEF4FF), Color(0xFFE2ECFF)),
+    listOf(Color(0xFFE7F8EE), Color(0xFFDDF3E6)),
+    listOf(Color(0xFFF1ECFF), Color(0xFFE8E0FF)),
+    listOf(Color(0xFFFEF6E0), Color(0xFFFDF0CC))
 )
 
 // 气泡/头像渐变只建一次：滚动时每条消息重建 Brush 是白费帧
