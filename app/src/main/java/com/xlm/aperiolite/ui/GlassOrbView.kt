@@ -89,7 +89,7 @@ internal class GlassOrbView(ctx: Context) : View(ctx) {
         val cy = h * 0.5f
         val pulse = if (edgeMode) 0f else
             (sin(phase * Math.PI * 2.0) * 0.035).toFloat()
-        val coreRadius = radius * (0.37f + pulse)
+        val coreRadius = radius * (0.43f + pulse)
         val rotation = phase * (Math.PI * 2.0).toFloat()
 
         // 外围柔光只在窗口内部绘制，避免贴边时出现矩形光晕。
@@ -102,8 +102,8 @@ internal class GlassOrbView(ctx: Context) : View(ctx) {
             glow.shader = RadialGradient(
                 cx, cy, haloRadius,
                 intArrayOf(
-                    Color.argb(52, 48, 155, 255),
-                    Color.argb(22, 32, 120, 255),
+                    Color.argb(108, 48, 155, 255),
+                    Color.argb(52, 32, 120, 255),
                     Color.TRANSPARENT
                 ),
                 floatArrayOf(0f, 0.58f, 1f),
@@ -114,22 +114,22 @@ internal class GlassOrbView(ctx: Context) : View(ctx) {
 
         // 玻璃外环。
         ring.shader = null
-        ring.strokeWidth = max(1.25f, radius * 0.075f)
-        ring.color = Color.argb(92, 150, 220, 255)
+        ring.strokeWidth = max(2f, radius * 0.105f)
+        ring.color = Color.argb(150, 110, 195, 255)
         canvas.drawCircle(cx, cy, radius * 0.82f, ring)
-        ring.strokeWidth = max(1f, radius * 0.025f)
-        ring.color = Color.argb(205, 205, 240, 255)
+        ring.strokeWidth = max(1.4f, radius * 0.035f)
+        ring.color = Color.argb(235, 220, 246, 255)
         canvas.drawCircle(cx, cy, radius * 0.82f, ring)
 
         // 环上三枚低调的能量粒子；工作时旋转更明显。
-        val particleCount = 3
+        val particleCount = 4
         for (i in 0 until particleCount) {
             val a = rotation * (if (busy) 2.4f else 0.42f) +
                 i * (Math.PI * 2.0 / particleCount).toFloat()
             val px = cx + cos(a.toDouble()).toFloat() * radius * 0.82f
             val py = cy + sin(a.toDouble()).toFloat() * radius * 0.82f
             particle.color = if (busy) Color.argb(235, 170, 235, 255)
-                else Color.argb(155, 125, 205, 255)
+                else Color.argb(220, 125, 205, 255)
             canvas.drawCircle(px, py, max(1.4f, radius * 0.055f), particle)
         }
 
@@ -142,7 +142,7 @@ internal class GlassOrbView(ctx: Context) : View(ctx) {
                 Color.WHITE,
                 Color.rgb(205, 240, 255),
                 Color.rgb(72, 166, 255),
-                Color.argb(225, 22, 91, 220)
+                Color.argb(245, 12, 76, 205)
             ),
             floatArrayOf(0f, 0.28f, 0.72f, 1f),
             Shader.TileMode.CLAMP
