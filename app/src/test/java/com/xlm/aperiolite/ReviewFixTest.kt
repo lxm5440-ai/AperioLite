@@ -150,7 +150,11 @@ class ReviewFixTest {
         assertEquals("称呼", AutoMemory.slotOf("以后叫我阿明"))
         assertEquals("喝酒", AutoMemory.negationSubject("我不再喝酒了"))
         assertTrue(AutoMemory.isInstruction("以后不要用英文"))
+        assertTrue(AutoMemory.isInstruction("每次回答先给结论"))
         assertFalse(AutoMemory.isInstruction("我住在杭州"))
+        // 个人忌口不是给助手的全局命令，避免常驻指令误分类
+        assertFalse(AutoMemory.isInstruction("我不要吃辣"))
+        assertFalse(AutoMemory.isInstruction("我不喜欢喝咖啡"))
     }
 
     @Test fun screenEmptyArgsAndCapabilityListNotUnknown() {
