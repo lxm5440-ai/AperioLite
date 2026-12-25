@@ -1235,7 +1235,7 @@ class MainActivity : ComponentActivity() {
                 " token · 上限未知（测能力后显示百分比）"
         } }
         // 待发照片：相机/相册选好先附上，发送时随这句话一起给图片模型
-        // 或 Muse；只存内存不落历史
+        // 或设备节点；只存内存不落历史
         var pendingImageName by mutableStateOf("")
         var pendingImageData by mutableStateOf("")
         var showLamaMask by mutableStateOf(false)
@@ -10439,7 +10439,7 @@ class MainActivity : ComponentActivity() {
                     if (!showSettings && !callActive) {
                         Spacer(Modifier.height(4.dp))
                         // 第二行只剩聊天/工作小胶囊（旧网页模型入口已去掉，
-                        // Muse 改走直控指令）
+                        // 外部网页模型入口已移除）
                         Row(Modifier.fillMaxWidth(),
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.End) {
