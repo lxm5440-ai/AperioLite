@@ -162,6 +162,13 @@ class MainActivity : ComponentActivity() {
         super.onCreate(b)
         // 崩溃日志最先装：后面任何一步崩了都能记下，下次启动提示导出
         runCatching { CrashLog.install(this) }.onFailure { AppLog.swallowed("MainActivity", it) }
+        // 关闭旧版本曾启用的常驻唤醒词监听；普通语音输入、
+        // 系统助手手势与实时通话仍保留，不再后台持续占用麦克风。
+        runCatching {
+            com.xlm.aperiolite.core.PermissionGuard.setWakeDesired(this, false)
+            stopService(android.content.Intent(
+                this, com.xlm.aperiolite.voice.WakeService::class.java))
+        }.onFailure { AppLog.swallowed("MainActivity", it) }
         // 锁屏唤醒：锁屏上显示并亮屏（有密码仍需解锁，系统规则）
         if (android.os.Build.VERSION.SDK_INT >= 27) {
             setShowWhenLocked(true); setTurnScreenOn(true)
