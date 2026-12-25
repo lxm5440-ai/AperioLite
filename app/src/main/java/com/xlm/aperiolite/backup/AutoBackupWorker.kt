@@ -73,7 +73,7 @@ class AutoBackupWorker(ctx: Context, params: WorkerParameters) :
             return GithubBackup(
                 { store.accountId("github") },
                 { store.accountSecret("github") },
-                { store.museRelayRepo }
+                { store.relayRepo }
             ).backupNow(payload, password)
         }
 
