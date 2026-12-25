@@ -24,7 +24,9 @@ enum class CapabilityDomain {
     SPEECH_RECOGNITION,
     SPEECH_SYNTHESIS,
     DEVICE_CONTROL,
-    CONNECTORS
+    CONNECTORS,
+    PERSONAL_PRODUCTIVITY,
+    IMAGE_PROCESSING
 }
 
 enum class CapabilitySource {
@@ -194,6 +196,54 @@ object CapabilityHub {
         }.filter { it.available() }
     }
 
+    /** 将用户当前意图映射到能力域，并把对应的已启用工具提升到候选前列。 */
+    fun prioritizeTools(tools: List<Tool>, userText: String): List<Tool> {
+        val domains = requestedDomains(userText)
+        if (domains.isEmpty()) return tools
+        val snapshot = synchronized(this) { providers.values.toList() }
+        val preferred = snapshot.filter { it.descriptor.domain in domains }
+            .flatMap { provider ->
+                runCatching { provider.tools() }
+                    .onFailure { AppLog.swallowed("CapabilityHub", it) }
+                    .getOrDefault(emptyList())
+            }.map { it.safe() }
+            .filter { it.available() && it.risk != com.xlm.aperiolite.tools.Risk.BLOCK }
+        return if (preferred.isEmpty()) tools
+        else (preferred + tools.map { it.safe() }).distinctBy { it.nameEn }
+    }
+
+    private fun requestedDomains(text: String): Set<CapabilityDomain> {
+        val s = text.lowercase()
+        val out = LinkedHashSet<CapabilityDomain>()
+        fun has(vararg words: String) = words.any { it in s }
+        if (has("搜索", "搜一下", "搜一搜", "联网", "网页", "新闻", "天气",
+                "气温", "股价", "股票", "汇率", "公网ip", "域名解析",
+                "附近", "周边", "酒店", "餐厅", "火车票", "车次",
+                "实时", "查资料", "查最新")) out += CapabilityDomain.WEB_SEARCH
+        if (has("文件", "文档", "pdf", "docx", "xlsx", "pptx", "表格",
+                "读取", "解析", "提取文字", "压缩文件", "解压文件"))
+            out += CapabilityDomain.DOCUMENT_PARSING
+        if (has("识别图片文字", "图片转文字", "提取图片文字", "ocr",
+                "识别文字", "扫描文字")) out += CapabilityDomain.OCR
+        if (has("运行代码", "执行代码", "终端", "shell", "脚本",
+                "命令行", "编译代码", "运行程序")) out += CapabilityDomain.CODE_EXECUTION
+        if (has("打开应用", "启动应用", "手机设置", "wifi", "蓝牙",
+                "音量", "亮度", "手电筒", "截屏", "截图", "屏幕",
+                "通知", "拨打电话", "发短信", "传感器")) out += CapabilityDomain.DEVICE_CONTROL
+        if (has("github", "邮箱", "邮件", "电脑上", "电脑端", "mcp",
+                "连接器", "第三方账号")) out += CapabilityDomain.CONNECTORS
+        if (has("计算", "算一下", "换算", "日期间隔", "时间戳",
+                "编码", "解码", "颜色转换", "文本去重", "字数统计"))
+            out += CapabilityDomain.COMPUTE
+        if (has("待办", "提醒", "日程", "记账", "笔记", "备忘",
+                "习惯", "番茄钟", "倒数日", "登记", "记录"))
+            out += CapabilityDomain.PERSONAL_PRODUCTIVITY
+        if (has("图片处理", "图片压缩", "图片转换", "裁剪图片",
+                "旋转图片", "去水印", "修图", "二维码"))
+            out += CapabilityDomain.IMAGE_PROCESSING
+        return out
+    }
+
     private fun costAllowed(
         cost: CapabilityCost,
         query: CapabilityQuery
@@ -211,68 +261,81 @@ object CapabilityHub {
  * It never invokes tools: callers still pass returned tools to ToolPipeline.
  */
 private class RegisteredPluginCapabilityProvider(
-    private val snapshot: PluginRegistry.CapabilitySnapshot
+    private val snapshot: PluginRegistry.CapabilitySnapshot,
+    private val domain: CapabilityDomain
 ) : CapabilityProvider {
     private val manifest get() = snapshot.manifest
     private val pluginId get() = manifest.id
     private fun current(): PluginRegistry.CapabilitySnapshot? =
         PluginRegistry.capabilitySnapshot(pluginId)
-    private val webSearchIds = setOf("web", "webread", "browserauto")
-    private val networkIds = setOf(
-        "web", "webread", "browserauto", "currency", "publicip", "dns",
-        "netspeed"
+
+    private val freeLocalIds = setOf(
+        "daily", "system", "document", "notifications", "terminal",
+        "clipboard", "devicectl", "calc", "notes", "screenshot",
+        "files", "settings", "calendar", "qr", "ledger", "countdown",
+        "texttools", "quickopen", "deviceinfo", "todo", "habit",
+        "calendarinfo", "imageinfo", "imageconvert", "imagezip",
+        "filezip", "dateinterval", "lifecalc", "encode", "timestamp",
+        "textclean", "colorconv", "randomdecide", "textdigest",
+        "sensor", "netinfo", "storageadvice", "pomodoro", "filehash",
+        "qrdecode", "textcrypto", "displayctl", "usagestats",
+        "notifdigest", "bookmarks", "quickreply"
     )
-    private val connectorIds = setOf(
-        "account", "pccontrol", "pluginfile", "ap1_mcp", "ap1_mcp_stdio"
-    )
-    // Only positively identified local/system packs are marked FREE.
-    // New or third-party packs default to UNKNOWN and cannot auto-route.
-    private val localFreeIds = setOf(
-        "daily", "system", "document", "office", "file_ops", "files",
-        "filezip", "calc", "lifecalc", "dateinterval", "timestamp",
-        "colorconv", "encode", "textclean", "texttools", "randomdecide",
-        "terminal", "codepreview", "root", "shizuku", "devicectl",
-        "settings", "media", "phone", "calendar", "notifications",
-        "clipboard", "screenshot", "displayctl", "sensor", "netinfo",
-        "deviceinfo", "quickopen", "imageinfo", "imageconvert",
-        "imagezip", "qr", "qrdecode", "textdigest"
+    private val freeNetworkIds = setOf(
+        "web", "webread", "currency", "publicip", "dns", "netspeed"
     )
 
-    private val domain: CapabilityDomain = when (pluginId) {
-        in webSearchIds -> CapabilityDomain.WEB_SEARCH
-        in connectorIds -> CapabilityDomain.CONNECTORS
-        "document", "office", "file_ops", "files", "filezip" ->
-            CapabilityDomain.DOCUMENT_PARSING
-        "calc", "lifecalc", "dateinterval", "timestamp", "colorconv",
-        "encode", "textclean", "texttools", "randomdecide" ->
-            CapabilityDomain.COMPUTE
-        "terminal", "codepreview", "root", "shizuku" ->
-            CapabilityDomain.CODE_EXECUTION
-        "devicectl", "system", "settings", "media", "phone", "calendar",
-        "notifications", "clipboard", "screenshot", "displayctl",
-        "sensor", "netinfo", "deviceinfo", "quickopen" ->
-            CapabilityDomain.DEVICE_CONTROL
-        else -> CapabilityDomain.COMPUTE
+    private fun belongs(tool: Tool): Boolean =
+        classifyCapabilityTool(tool) == domain
+
+    private fun liveTools(): List<Tool> =
+        current()?.takeIf { it.enabled }?.tools.orEmpty().filter(::belongs)
+
+    private val domainLabel = when (domain) {
+        CapabilityDomain.IMAGE_UNDERSTANDING -> "图片理解"
+        CapabilityDomain.OCR -> "文字识别"
+        CapabilityDomain.DOCUMENT_PARSING -> "文档解析"
+        CapabilityDomain.COMPUTE -> "计算处理"
+        CapabilityDomain.CODE_EXECUTION -> "代码执行"
+        CapabilityDomain.WEB_SEARCH -> "网页搜索"
+        CapabilityDomain.SPEECH_RECOGNITION -> "语音识别"
+        CapabilityDomain.SPEECH_SYNTHESIS -> "语音合成"
+        CapabilityDomain.DEVICE_CONTROL -> "设备控制"
+        CapabilityDomain.CONNECTORS -> "外部连接器"
+        CapabilityDomain.PERSONAL_PRODUCTIVITY -> "个人效率"
+        CapabilityDomain.IMAGE_PROCESSING -> "图片处理"
     }
-
-    private val localOnly = pluginId in localFreeIds
+    private val localOnly = pluginId in freeLocalIds
     private val cost = when {
-        pluginId in localFreeIds || pluginId in networkIds -> CapabilityCost.FREE
+        pluginId in freeLocalIds || pluginId in freeNetworkIds -> CapabilityCost.FREE
         else -> CapabilityCost.UNKNOWN
     }
 
     override val descriptor = CapabilityDescriptor(
-        id = "plugin.$pluginId",
-        title = manifest.name,
+        id = "plugin.${pluginId.hashCode().toString(16)}.${domain.name.lowercase()}",
+        title = manifest.name + " · " + domainLabel,
         domain = domain,
         source = when {
-            pluginId in localFreeIds -> CapabilitySource.ON_DEVICE
-            pluginId in networkIds -> CapabilitySource.FREE_NETWORK
+            pluginId in freeLocalIds -> CapabilitySource.ON_DEVICE
+            pluginId in freeNetworkIds -> CapabilitySource.FREE_NETWORK
             else -> CapabilitySource.USER_CONFIGURED
         },
         cost = cost,
         localOnly = localOnly,
-        tags = setOf("plugin", manifest.source, pluginId),
+        supportedMimeTypes = when (domain) {
+            CapabilityDomain.DOCUMENT_PARSING -> setOf(
+                "application/pdf", "application/msword",
+                "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+                "application/vnd.ms-excel",
+                "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+                "text/*"
+            )
+            CapabilityDomain.IMAGE_PROCESSING,
+            CapabilityDomain.IMAGE_UNDERSTANDING,
+            CapabilityDomain.OCR -> setOf("image/*")
+            else -> emptySet()
+        },
+        tags = setOf("plugin", manifest.source, pluginId, domain.name.lowercase()),
         priority = if (localOnly) 10 else 30,
         enabled = true
     )
@@ -284,16 +347,56 @@ private class RegisteredPluginCapabilityProvider(
         if (!live.enabled) return CapabilityAvailability(
             CapabilityAvailabilityState.UNAVAILABLE, "插件当前已关闭"
         )
-        if (live.tools.isEmpty() || live.tools.none { runCatching { it.available() }.getOrDefault(false) }) {
-            return CapabilityAvailability(
+        val matching = live.tools.filter(::belongs)
+        if (matching.isEmpty() || matching.none {
+                runCatching { it.available() }.getOrDefault(false)
+            }) return CapabilityAvailability(
                 CapabilityAvailabilityState.TEMPORARILY_UNAVAILABLE,
-                "插件没有当前可用的工具"
+                "该能力类别当前没有可用工具"
             )
-        }
         return CapabilityAvailability(CapabilityAvailabilityState.READY)
     }
 
-    override fun tools(): List<Tool> = current()?.tools.orEmpty()
+    override fun tools(): List<Tool> = liveTools()
+}
+
+/** 按单个工具用途分类，避免把一个混合插件包整体误标成某种能力。 */
+private fun classifyCapabilityTool(tool: Tool): CapabilityDomain {
+    val id = runCatching { tool.nameEn.lowercase() }.getOrDefault("")
+    val text = id + " " +
+        runCatching { tool.name.lowercase() }.getOrDefault("") + " " +
+        runCatching { tool.description.take(300).lowercase() }.getOrDefault("")
+    fun has(vararg words: String) = words.any { it in text }
+    return when {
+        has("ocr", "text_recognition", "recognize_text", "scan_text") ->
+            CapabilityDomain.OCR
+        has("github", "email", "mail_", "mcp", "pc_control",
+            "computer_", "connector") -> CapabilityDomain.CONNECTORS
+        has("web_search", "search_web", "web_read", "read_web",
+            "nearby_poi", "train_12306", "public_ip", "dns_lookup",
+            "currency", "exchange_rate", "network_speed") ->
+            CapabilityDomain.WEB_SEARCH
+        has("read_file", "write_file", "find_file", "file_", "office",
+            "pdf", "document", "spreadsheet", "archive", "zip_file") ->
+            CapabilityDomain.DOCUMENT_PARSING
+        has("terminal", "shell", "run_code", "code_preview",
+            "script_", "root_cmd", "shizuku_cmd") ->
+            CapabilityDomain.CODE_EXECUTION
+        has("image", "photo", "watermark", "qr_", "qrcode") ->
+            CapabilityDomain.IMAGE_PROCESSING
+        has("open_app", "app_operate", "screen", "wifi", "bluetooth",
+            "volume", "flashlight", "brightness", "system_status",
+            "screenshot", "phone", "media_control", "sensor",
+            "notification", "settings", "device_") ->
+            CapabilityDomain.DEVICE_CONTROL
+        has("calculator", "calc", "date_interval", "timestamp",
+            "encode", "decode", "color_convert", "text_clean",
+            "text_digest", "random") -> CapabilityDomain.COMPUTE
+        has("reminder", "todo", "calendar", "note", "ledger",
+            "habit", "countdown", "pomodoro", "bookmark",
+            "quick_reply") -> CapabilityDomain.PERSONAL_PRODUCTIVITY
+        else -> CapabilityDomain.PERSONAL_PRODUCTIVITY
+    }
 }
 
 /** Rebuild only the plugin-backed portion; independent native providers are preserved. */
@@ -303,8 +406,10 @@ fun CapabilityHub.syncFromPluginRegistry() {
         syncedPluginProviderIds.forEach { unregister(it) }
         syncedPluginProviderIds.clear()
         PluginRegistry.capabilitySnapshots().forEach { snapshot ->
-            val provider = RegisteredPluginCapabilityProvider(snapshot)
-            if (register(provider)) syncedPluginProviderIds += provider.descriptor.id
+            snapshot.tools.map(::classifyCapabilityTool).distinct().forEach { domain ->
+                val provider = RegisteredPluginCapabilityProvider(snapshot, domain)
+                if (register(provider)) syncedPluginProviderIds += provider.descriptor.id
+            }
         }
     }
 }
