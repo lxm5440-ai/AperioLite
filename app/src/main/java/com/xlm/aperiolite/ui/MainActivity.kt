@@ -1098,7 +1098,7 @@ class MainActivity : ComponentActivity() {
         var thinking by mutableStateOf(store.thinkingLevel)
         var showTopMenu by mutableStateOf(false)
         var useLocal by mutableStateOf(store.useLocalModel)
-        // Muse 网页内嵌已去掉（直控替代）：不再有 useMuse 状态/舞台/
+        // 旧网页模型入口已移除：不再有网页模型状态/舞台/
         // 启动器，旧版停在网页模式的标记在 refreshModelState 里清掉，
         // 界面一律按普通/本地模型走
         var localName by mutableStateOf(store.localModelName)
@@ -1240,7 +1240,7 @@ class MainActivity : ComponentActivity() {
         var pendingImageData by mutableStateOf("")
         var showLamaMask by mutableStateOf(false)
         // 待发附件（视频/文件，发送该附件）：原始字节 base64，只存内存；
-        // 普通模型发不了，发送时明说先切 Muse，附件保留不丢
+        // 普通模型发不了，发送时明说当前模型不支持，附件保留不丢
         var pendingAttachName by mutableStateOf("")
         var pendingAttachMime by mutableStateOf("")
         var pendingAttachData by mutableStateOf("")
@@ -1275,7 +1275,7 @@ class MainActivity : ComponentActivity() {
                 pendingAttRecords, att, replaceKinds)
         }
         // 大视频只挂 uri 待发：不读 base64 本体（超 20MB 发
-        // 不了 Muse），本地说「视频去水印」直达工具拿原文件
+        // 不了在线模型），本地说「视频去水印」直达工具拿原文件
         fun attachVideoUriOnly(uri: Uri, name: String,
                                mime: String, size: Long) {
             runOnUiThread {
@@ -10438,7 +10438,7 @@ class MainActivity : ComponentActivity() {
                     // 通话中收起第二行腾地方给对话，挂断自动回来
                     if (!showSettings && !callActive) {
                         Spacer(Modifier.height(4.dp))
-                        // 第二行只剩聊天/工作小胶囊（Muse 网页入口已去掉，
+                        // 第二行只剩聊天/工作小胶囊（旧网页模型入口已去掉，
                         // Muse 改走直控指令）
                         Row(Modifier.fillMaxWidth(),
                             verticalAlignment = Alignment.CenterVertically,
