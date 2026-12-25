@@ -381,11 +381,51 @@ class FloatingDotService : Service() {
     internal val screenW: Int get() = resources.displayMetrics.widthPixels
     internal val screenH: Int get() = resources.displayMetrics.heightPixels
 
-    // 高辨识度圆形 AI 光点；贴边保留足够可见面积，仍不遮挡主要内容。
-    internal val dotW get() = dp(68)
-    internal val dotH get() = dp(68)
-    internal val edgeW get() = dp(42)
-    internal val edgeH get() = dp(64)
+    // 光点尺寸、主题色和透明度由设置统一加载；边缘态按比例缩放。
+    private var dotBaseSize = 68
+    private var dotTintColor = Color.rgb(64, 160, 255)
+    private var dotOpacity = 0.94f
+    internal val dotW get() = dp(dotBaseSize)
+    internal val dotH get() = dp(dotBaseSize)
+    internal val edgeW get() = dp((dotBaseSize * 0.62f).toInt().coerceIn(32, 54))
+    internal val edgeH get() = dp((dotBaseSize * 0.94f).toInt().coerceIn(52, 80))
+
+    private fun loadDotAppearance() {
+        val prefs = Store(this)
+        dotBaseSize = prefs.dotSize
+        dotOpacity = prefs.dotOpacity
+        val key = if (prefs.dotUseAppTheme) prefs.theme else prefs.dotTint
+        dotTintColor = when (key) {
+            "cream", "amber" -> Color.rgb(230, 160, 65)
+            "mint" -> Color.rgb(54, 184, 145)
+            "pink", "rose" -> Color.rgb(235, 105, 157)
+            "violet" -> Color.rgb(150, 116, 235)
+            else -> Color.rgb(64, 160, 255)
+        }
+        orb?.apply { tintColor = dotTintColor; opacity = dotOpacity }
+    }
+
+    private fun refreshDotAppearance() {
+        loadDotAppearance()
+        val view = orb ?: return
+        val childLp = view.layoutParams as? FrameLayout.LayoutParams
+        if (childLp != null) {
+            childLp.width = dotW
+            childLp.height = dotH
+            view.layoutParams = childLp
+        }
+        val lp = params ?: return
+        when (mode) {
+            Mode.EDGE -> {
+                lp.width = edgeW; lp.height = edgeH
+                lp.y = clampY(anchorY, edgeH)
+            }
+            Mode.DOT -> { lp.width = dotW; lp.height = dotH }
+            else -> return
+        }
+        runCatching { wm?.updateViewLayout(root, lp) }
+            .onFailure { AppLog.swallowed("FloatingDot", it) }
+    }
     // 含文字的固定高按系统字体缩放放大（封顶1.4倍），
     // 大字体下按钮/胶囊不再把字裁掉；纯图形尺寸仍用 dp
     private val fontScale get() =
@@ -503,6 +543,10 @@ class FloatingDotService : Service() {
 
     private fun onStartCommandInner(intent: Intent?): Int {
         instance = this
+        if (intent?.action == ACTION_REFRESH_APPEARANCE) {
+            refreshDotAppearance()
+            return START_STICKY
+        }
         // Muse 直控指令后台轮询（幂等）：服务活着就能收指令
         com.xlm.aperiolite.core.ApCommand.ensurePolling(this)
         if (intent?.action == ACTION_STOP_TASK) {
@@ -559,6 +603,7 @@ class FloatingDotService : Service() {
             startWakeForeground()
             if (!wakeForeground) { stopSelf(); return START_NOT_STICKY }
         }
+        loadDotAppearance()
         if (root == null) {
             val prefs = getSharedPreferences("lite", MODE_PRIVATE)
             sideRight = prefs.getBoolean(KEY_SIDE_RIGHT, true)
@@ -3711,6 +3756,8 @@ class FloatingDotService : Service() {
         @Volatile internal var instance: FloatingDotService? = null
         @Volatile internal var pendingWakePartial = ""
         private const val ACTION_FOREGROUND = "com.xlm.aperiolite.DOT_FOREGROUND"
+        private const val ACTION_REFRESH_APPEARANCE =
+            "com.xlm.aperiolite.DOT_REFRESH_APPEARANCE"
         internal const val ACTION_WAKE_PANEL = "com.xlm.aperiolite.DOT_WAKE_PANEL"
         internal const val ACTION_WAKE_LISTEN = "com.xlm.aperiolite.DOT_WAKE_LISTEN"
         internal const val ACTION_WAKE_FINAL = "com.xlm.aperiolite.DOT_WAKE_FINAL"
@@ -3720,6 +3767,15 @@ class FloatingDotService : Service() {
 
         /** 任务状态记账+后台通知已拆 FloatingTaskNotification；
          *  这里只留对外入口与光点停止钮刷新回调。 */
+        /** 设置页修改光点外观后即时刷新已运行的悬浮服务。 */
+        fun refreshAppearance(ctx: Context) {
+            if (!running) return
+            runCatching {
+                ctx.startService(Intent(ctx, FloatingDotService::class.java)
+                    .setAction(ACTION_REFRESH_APPEARANCE))
+            }.onFailure { AppLog.swallowed("FloatingDot", it) }
+        }
+
         fun reportTaskState(ctx: Context, running: Boolean,
                             label: String, onStop: (() -> Unit)?) {
             FloatingTaskNotification.report(ctx, running, label, onStop) {
