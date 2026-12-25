@@ -1605,4 +1605,3 @@ internal fun MainActivity.settingsMid(scope: ColumnScope, s: MainActivity.AppSta
 
     }
     }
-}
