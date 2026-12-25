@@ -200,10 +200,6 @@ object AutoMemory {
         "推荐", "吃什么", "喝什么", "选哪个", "哪个好", "适合我")
     private val preferenceWords = listOf(
         "喜欢", "不喜欢", "讨厌", "习惯", "过敏", "不吃", "偏好")
-    private val instructionWords = listOf(
-        "以后", "今后", "下次", "不要", "别再", "别用", "回复",
-        "回答", "叫我", "称呼", "每次", "总是", "默认", "必须",
-        "只能", "不许", "禁止", "记得", "千万别", "希望你")
 
     private fun keywords(s: String): Set<String> {
         val latin = latinWordRe.findAll(s)
