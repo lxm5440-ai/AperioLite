@@ -140,6 +140,8 @@ class FloatingDotService : Service() {
     internal var bodyView: TextView? = null
     internal var userBubble: TextView? = null
     internal var chatScroll: ScrollView? = null
+    internal var panelChatColumn: LinearLayout? = null
+    internal var wakeHistoryColumn: LinearLayout? = null
     internal var inputView: EditText? = null
     internal var panelPreviewRow: LinearLayout? = null
     internal var panelPreviewText: String = ""
@@ -1159,6 +1161,7 @@ class FloatingDotService : Service() {
 
     internal fun showPanel(keepY: Int? = null) {
         wakeKeepPanelGeometry = false
+        refreshPanelConversationHistory()
         mode = Mode.PANEL
         val y = clampY(keepY ?: (anchorY - dp(40)), panelH)
         moveTo(panelX(), y, panelW, panelH, true)
@@ -1192,8 +1195,10 @@ class FloatingDotService : Service() {
         }
     }
 
-    /** 点在小窗/完整光点外面：自动收回贴边。点键盘打字不收。 */
+    /** 窗外点击不关闭小窗；用户只通过明确的收起/关闭操作退出。 */
     private fun onOutsideTouch(e: MotionEvent) {
+        // 保留系统触摸穿透，但不把一次误触当作收窗命令。
+        return
         if (mode == Mode.EDGE || mode == Mode.CALL) return
         if (mode == Mode.WAKE) {
             val imeTop = when {
@@ -1225,7 +1230,7 @@ class FloatingDotService : Service() {
         handler.removeCallbacks(idleRunnable)
         // 完整光点 4 秒没点就贴边；小窗 25 秒没操作收回
         val delay = if (mode == Mode.PANEL || mode == Mode.WAKE)
-            25_000L else 4_000L
+            5 * 60_000L else 4_000L
         handler.postDelayed(idleRunnable, delay)
     }
 
