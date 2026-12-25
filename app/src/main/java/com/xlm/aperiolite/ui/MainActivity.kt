@@ -11338,8 +11338,6 @@ class MainActivity : ComponentActivity() {
         }
     }
 
-    }
-
     /** 工作区：只放工作页和任务记录；工具卡不显示，通道/能力/权限/账号都在设置里，不占台面。 */
     @Composable
     private fun WorkZone(
