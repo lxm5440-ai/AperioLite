@@ -2770,7 +2770,7 @@ class FloatingDotService : Service() {
             }
         }
         wakeInput?.apply {
-            setText(""); hint = "输入文字…或再喊「小欧小欧」"
+            setText(""); hint = "输入文字…"
         }
         wakeChipsRow?.visibility = View.VISIBLE
         if (mode == Mode.WAKE) showWakeSheet(expanded = true)
@@ -3494,8 +3494,7 @@ class FloatingDotService : Service() {
                 } else {
                     wakeMode = false
                     wakeUserBubble?.text = "（没听到）"
-                    wakeAnswer?.text = "没听到要办的事，再喊「小欧小欧」，" +
-                        "或点「再说一句」。"
+                    wakeAnswer?.text = "没听到声音，可点「再说一句」或输入文字。"
                     wakeInput?.apply { setText(""); hint = "输入文字…" }
                     wakeChipsRow?.visibility = View.VISIBLE
                     showWakeSheet(expanded = true)
