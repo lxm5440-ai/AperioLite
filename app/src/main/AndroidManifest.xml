@@ -51,6 +51,7 @@
     <!-- 悬浮光点：用户在系统设置里自己开 -->
     <uses-permission android:name="android.permission.SYSTEM_ALERT_WINDOW"/>
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE"/>
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MEDIA_PROJECTION"/>
     <!-- 唤醒/通话保活服务 foregroundServiceType=microphone，
          Android 14 起漏声明 startForeground 直接抛错 -->
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MICROPHONE"/>
@@ -209,6 +210,14 @@
         <service android:name=".ui.VirtualScreenService" android:exported="false"/>
         <!-- 圈选翻译：截屏圈选+本机识别+智谱免费模型翻译 -->
         <service android:name=".ui.CircleTranslateService" android:exported="false"/>
+        <!-- 用户每次手动确认后才启动屏幕采集；系统通知栏可随时停止 -->
+        <service android:name=".ui.ScreenShareService"
+            android:exported="false"
+            android:foregroundServiceType="mediaProjection"/>
+        <activity android:name=".ui.ScreenShareActivity"
+            android:exported="false"
+            android:excludeFromRecents="true"
+            android:theme="@android:style/Theme.Translucent.NoTitleBar"/>
         <!-- 默认助手：设为默认后长按底部横条进问当前屏幕面板（含圈选翻译） -->
         <service android:name=".ui.CircleAssistantService"
             android:exported="true"
