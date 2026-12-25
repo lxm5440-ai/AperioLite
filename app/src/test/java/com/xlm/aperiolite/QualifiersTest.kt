@@ -94,6 +94,8 @@ assertTrue(hint.contains("以限定词为准"))
 assertTrue(hint.contains("临时覆盖标「尽量」"))
 assertTrue(hint.contains("覆盖不了标「必须」"))
 assertTrue(hint.contains("付款"))
+assertTrue(hint.contains("模型可能偏离"))
+assertTrue(hint.contains("程序执行"))
 assertTrue(hint.indexOf("[必须]") >= 0 &&
 hint.indexOf("[必须]") < hint.indexOf("[尽量]"))
 // 没适用的就不注入，不占上下文
