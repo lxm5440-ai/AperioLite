@@ -984,7 +984,11 @@ internal fun MainActivity.dialogContent(s: MainActivity.AppState) {
                     ?: providerNames.firstOrNull() ?: ""
             }
             Dialog(onDismissRequest = { showTopMenu = false },
-                properties = DialogProperties(usePlatformDefaultWidth = false)) {
+                properties = DialogProperties(
+                    usePlatformDefaultWidth = false,
+                    dismissOnBackPress = true,
+                    dismissOnClickOutside = true
+                )) {
                 Box(Modifier.fillMaxSize().navigationBarsPadding()
                     .padding(horizontal = 10.dp, vertical = 8.dp),
                     contentAlignment = Alignment.BottomCenter) {
