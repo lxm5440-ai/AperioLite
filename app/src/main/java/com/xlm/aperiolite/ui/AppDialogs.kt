@@ -983,12 +983,16 @@ internal fun MainActivity.dialogContent(s: MainActivity.AppState) {
                     .takeIf { it in providerNames }
                     ?: providerNames.firstOrNull() ?: ""
             }
-            Dialog(onDismissRequest = { showTopMenu = false }) {
-                Surface(shape = RoundedCornerShape(26.dp),
+            Dialog(onDismissRequest = { showTopMenu = false },
+                properties = DialogProperties(usePlatformDefaultWidth = false)) {
+                Box(Modifier.fillMaxSize().navigationBarsPadding()
+                    .padding(horizontal = 10.dp, vertical = 8.dp),
+                    contentAlignment = Alignment.BottomCenter) {
+                Surface(shape = RoundedCornerShape(topStart = 26.dp, topEnd = 26.dp),
                     color = Color(0xFFF5F8FD),
-                    modifier = Modifier.widthIn(max = 560.dp)
+                    modifier = Modifier.fillMaxWidth().widthIn(max = 560.dp)
                         .border(1.dp, Color.White.copy(alpha = 0.96f),
-                            RoundedCornerShape(26.dp))) {
+                            RoundedCornerShape(topStart = 26.dp, topEnd = 26.dp))) {
                     Column(
                         Modifier.verticalScroll(rememberScrollState()).padding(18.dp),
                         verticalArrangement = Arrangement.spacedBy(9.dp)
@@ -1048,7 +1052,7 @@ internal fun MainActivity.dialogContent(s: MainActivity.AppState) {
                         // 选模型弹窗：模型卡片
                         val modelMenuCards: @Composable ColumnScope.() -> Unit = {
                         run {
-                            FlowRow(
+                            Column(
                                 horizontalArrangement =
                                     Arrangement.spacedBy(10.dp),
                                 verticalArrangement =
@@ -1059,7 +1063,7 @@ internal fun MainActivity.dialogContent(s: MainActivity.AppState) {
                                     val cur = !useLocal &&
                                         prof.id == currentProfileId
                                     Column(
-                                        Modifier.width(168.dp)
+                                        Modifier.fillMaxWidth()
                                             .clip(RoundedCornerShape(18.dp))
                                             .background(if (cur)
                                                 Color(0xFFEAF3FF)
@@ -1222,6 +1226,7 @@ internal fun MainActivity.dialogContent(s: MainActivity.AppState) {
                         modelMenuThinking()
                     }
                 }
+                }
             }
         }
         }
@@ -1238,10 +1243,14 @@ internal fun MainActivity.dialogContent(s: MainActivity.AppState) {
                         ModelPresets.all.filter {
                             it.group == group }.chunked(2) }
             }
-            Dialog(onDismissRequest = { showProviderPicker = false }) {
-                Surface(shape = RoundedCornerShape(28.dp),
+            Dialog(onDismissRequest = { showProviderPicker = false },
+                properties = DialogProperties(usePlatformDefaultWidth = false)) {
+                Box(Modifier.fillMaxSize().navigationBarsPadding()
+                    .padding(horizontal = 10.dp, vertical = 8.dp),
+                    contentAlignment = Alignment.BottomCenter) {
+                Surface(shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp),
                     color = Color(0xFFEAF4FF),
-                    modifier = Modifier.widthIn(max = 560.dp)) {
+                    modifier = Modifier.fillMaxWidth().widthIn(max = 560.dp)) {
                     Column(
                         Modifier.verticalScroll(rememberScrollState())
                             .padding(22.dp),
@@ -1327,6 +1336,7 @@ internal fun MainActivity.dialogContent(s: MainActivity.AppState) {
                                 }.padding(10.dp))
                         }
                     }
+                }
                 }
             }
         }
