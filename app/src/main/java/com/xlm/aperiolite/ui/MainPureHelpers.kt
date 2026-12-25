@@ -1,9 +1,8 @@
 package com.xlm.aperiolite.ui
 
-import com.xlm.aperiolite.core.AnthropicNative
+import com.xlm.aperiolite.core.AICore
 import com.xlm.aperiolite.core.AppLog
 import com.xlm.aperiolite.core.CapabilityItem
-import com.xlm.aperiolite.core.GeminiNative
 import com.xlm.aperiolite.core.TaskRecord
 import com.xlm.aperiolite.data.Store
 import com.xlm.aperiolite.data.chatCompletionsUrl
