@@ -11131,6 +11131,8 @@ class MainActivity : ComponentActivity() {
                     // 忙碌已结束，停止钮也要留着能停朗读
                     var speakingNow by remember {
                         mutableStateOf(false) }
+                    var showAttachMenu by rememberSaveable {
+                        mutableStateOf(false) }
                     LaunchedEffect(Unit) {
                         while (true) {
                             speakingNow = speaker.isSpeaking()
@@ -11141,44 +11143,7 @@ class MainActivity : ComponentActivity() {
                     // 设置里收起输入浮岛腾地方，但忙碌时必须留着：停止钮任何时候都要够得着
                     if (!showSettings || busy || speakingNow) {
                     Spacer(Modifier.height(8.dp))
-                    // 通话中收起附件四格：通话条+附件+输入三层叠着
-                    // 把对话挤没了（2026-12-17 真机截图），挂断恢复
-                    if (!callActive) {
-                    // 紧凑附件工具栏：保留相机/照片/视频/文件入口，
-                    // 收成轻量图标按钮，不再占据一整行的大卡片。
-                    Row(Modifier.fillMaxWidth().padding(start = 4.dp),
-                        horizontalArrangement = Arrangement.spacedBy(10.dp),
-                        verticalAlignment = Alignment.CenterVertically) {
-                        listOf("◎" to "相机", "▣" to "照片",
-                            "▶" to "视频", "＋" to "文件")
-                            .forEach { (icon, label) ->
-                            Box(
-                                Modifier.size(34.dp).clip(CircleShape)
-                                    .background(Color(0xFFF1F3F5))
-                                    .semantics { contentDescription = label }
-                                    .clickable {
-                                        when (label) {
-                                            "相机" -> launchCamera()
-                                            "照片" -> runCatching {
-                                                photoLauncher.launch(arrayOf("image/*"))
-                                            }.onFailure { notice = "打不开相册选择器" }
-                                            "视频" -> runCatching {
-                                                videoLauncher.launch(arrayOf("video/*"))
-                                            }.onFailure { notice = "打不开视频选择器" }
-                                            else -> runCatching {
-                                                fileLauncher.launch(arrayOf("*/*"))
-                                            }.onFailure { notice = "打不开文件选择器" }
-                                        }
-                                    },
-                                contentAlignment = Alignment.Center
-                            ) {
-                                Text(icon, color = Color(0xFF536170),
-                                    fontSize = 18.sp, fontWeight = FontWeight.Medium)
-                            }
-                        }
-                    }
-                    Spacer(Modifier.height(5.dp))
-                    }
+                    // 附件入口统一收进输入栏的「＋」菜单，避免单独占一整行。
                     if (pendingImageData.isNotEmpty()) {
                         Row(
                             Modifier.fillMaxWidth().clip(RoundedCornerShape(16.dp))
@@ -11287,22 +11252,69 @@ class MainActivity : ComponentActivity() {
                         // 点按走 send() 明说未发送，输入不丢
                         val restoring = restoreBusy ||
                             store.isRestoring()
-                        Box(
-                            Modifier.size(40.dp).clip(CircleShape)
-                                .background(if (com.xlm.aperiolite.ui.ScreenShareSession.active)
-                                    Color(0xFFFFE3E0) else Color(0xFFE8F2FF))
-                                .clickable {
-                                    startActivity(android.content.Intent(
-                                        this@MainActivity,
-                                        ScreenShareActivity::class.java))
-                                },
-                            contentAlignment = Alignment.Center
-                        ) {
-                            Text(if (com.xlm.aperiolite.ui.ScreenShareSession.active)
-                                "●" else "▣",
-                                color = if (com.xlm.aperiolite.ui.ScreenShareSession.active)
-                                    Color(0xFFE45B52) else Accent,
-                                fontSize = 17.sp, fontWeight = FontWeight.Bold)
+                        Box {
+                            Box(
+                                Modifier.size(40.dp).clip(CircleShape)
+                                    .background(if (com.xlm.aperiolite.ui.ScreenShareSession.active)
+                                        Color(0xFFFFE3E0) else Color(0xFFE8F2FF))
+                                    .semantics { contentDescription = "附件和屏幕工具" }
+                                    .clickable { showAttachMenu = true },
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Text(if (com.xlm.aperiolite.ui.ScreenShareSession.active)
+                                    "●" else "＋",
+                                    color = if (com.xlm.aperiolite.ui.ScreenShareSession.active)
+                                        Color(0xFFE45B52) else Accent,
+                                    fontSize = 21.sp, fontWeight = FontWeight.Medium)
+                            }
+                            DropdownMenu(
+                                expanded = showAttachMenu,
+                                onDismissRequest = { showAttachMenu = false }
+                            ) {
+                                DropdownMenuItem(
+                                    text = { Text("拍照") },
+                                    onClick = { showAttachMenu = false; launchCamera() }
+                                )
+                                DropdownMenuItem(
+                                    text = { Text("选择照片") },
+                                    onClick = {
+                                        showAttachMenu = false
+                                        runCatching {
+                                            photoLauncher.launch(arrayOf("image/*"))
+                                        }.onFailure { notice = "打不开相册选择器" }
+                                    }
+                                )
+                                DropdownMenuItem(
+                                    text = { Text("选择视频") },
+                                    onClick = {
+                                        showAttachMenu = false
+                                        runCatching {
+                                            videoLauncher.launch(arrayOf("video/*"))
+                                        }.onFailure { notice = "打不开视频选择器" }
+                                    }
+                                )
+                                DropdownMenuItem(
+                                    text = { Text("选择文件") },
+                                    onClick = {
+                                        showAttachMenu = false
+                                        runCatching {
+                                            fileLauncher.launch(arrayOf("*/*"))
+                                        }.onFailure { notice = "打不开文件选择器" }
+                                    }
+                                )
+                                DropdownMenuItem(
+                                    text = {
+                                        Text(if (com.xlm.aperiolite.ui.ScreenShareSession.active)
+                                            "结束屏幕共享" else "共享屏幕")
+                                    },
+                                    onClick = {
+                                        showAttachMenu = false
+                                        startActivity(android.content.Intent(
+                                            this@MainActivity,
+                                            ScreenShareActivity::class.java))
+                                    }
+                                )
+                            }
                         }
                         OutlinedTextField(
                             input, { input = it },
