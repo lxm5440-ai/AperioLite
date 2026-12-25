@@ -1144,6 +1144,7 @@ class FloatingDotService : Service() {
 
     internal fun showEdge(animated: Boolean) {
         if (root == null) return
+        wakeKeepPanelGeometry = false
         mode = Mode.EDGE
         moveTo(edgeX(), clampY(anchorY, edgeH), edgeW, edgeH, animated)
         applyModeVisuals()
@@ -1157,6 +1158,7 @@ class FloatingDotService : Service() {
     }
 
     internal fun showPanel(keepY: Int? = null) {
+        wakeKeepPanelGeometry = false
         mode = Mode.PANEL
         val y = clampY(keepY ?: (anchorY - dp(40)), panelH)
         moveTo(panelX(), y, panelW, panelH, true)
