@@ -222,23 +222,7 @@ internal fun safeFileName(raw: String): String =
 
 // 聊天和测试同一请求通路：地址归一、鉴权头一致。
 internal fun modelRequest(base: String, key: String, body: JSONObject): Request =
-    // Gemini AQ. Auth Key / 原生地址走 generateContent +
-    // x-goog-api-key，绝不带 Bearer；Anthropic 官方地址/
-    // sk-ant- 密钥+Claude 模型走 /v1/messages + x-api-key，
-    // 同样不带 Bearer；其他供应商保持 OpenAI 兼容
-    if (GeminiNative.isNative(base, key, body.optString("model"))) {
-        GeminiNative.request(base, key, body)
-    } else if (AnthropicNative.isNative(
-            base, key, body.optString("model"))) {
-        AnthropicNative.request(base, key, body)
-    } else {
-        Request.Builder()
-            .url(chatCompletionsUrl(base))
-            .header("Authorization", "Bearer " + key.trim())
-            .post(body.toString()
-                .toRequestBody("application/json".toMediaType()))
-            .build()
-    }
+    AICore.request(base, key, body)
 
 internal fun accountCapabilityNotes(store: Store): List<CapabilityItem> =
     listOf("github" to "账号·GitHub").map { (type, label) ->
