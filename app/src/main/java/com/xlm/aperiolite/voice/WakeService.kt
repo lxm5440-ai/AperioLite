@@ -608,6 +608,16 @@ class WakeService : Service() {
         if (intent?.action == ACTION_WAKE_RETRY) {
             if (!PermissionGuard.wakeDesired(this)) {
                 running = false
+                checking.set(false)
+                main.removeCallbacks(standbyWatchdog)
+                runCatching { record?.stop() }.onFailure {
+                    AppLog.swallowed("WakeService", it)
+                }
+                destroyRecognizer()
+                unmuteEarcon()
+                runCatching { stopForeground(STOP_FOREGROUND_REMOVE) }
+                    .onFailure { AppLog.swallowed("WakeService", it) }
+                foregroundStarted = false
                 stopSelf(startId)
                 return START_NOT_STICKY
             }
