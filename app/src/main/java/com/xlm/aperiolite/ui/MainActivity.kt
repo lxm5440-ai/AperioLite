@@ -10499,8 +10499,20 @@ class MainActivity : ComponentActivity() {
                                         else startCall()
                                     }
                                     .padding(horizontal = 10.dp, vertical = 6.dp)
-                            ) { Text(if (callActive) "📞 挂断"
-                                else "📞 通话", color = Ink, fontSize = 13.sp, maxLines = 1, softWrap = false) }
+                            ) {
+                                val topBarSpec = UiInteractionGuard.topBarSpec(
+                                    androidx.compose.ui.platform.LocalConfiguration.current.screenWidthDp
+                                )
+                                Text(
+                                    when {
+                                        callActive -> if (topBarSpec.showCallLabelText) "📞 挂断" else "挂断"
+                                        else -> if (topBarSpec.showCallLabelText) "📞 通话" else "通话"
+                                    },
+                                    color = Ink,
+                                    fontSize = if (topBarSpec.isNarrow) 12.sp else 13.sp,
+                                    maxLines = 1, softWrap = false
+                                )
+                            }
                         }
                     }
                     GoalModeBar(store.appContext()) // 目标模式状态条（无目标不显示）
@@ -11658,7 +11670,18 @@ class MainActivity : ComponentActivity() {
         val bubbleShape = RoundedCornerShape(20.dp)
         val maxBubble = (androidx.compose.ui.platform.LocalConfiguration
             .current.screenWidthDp * 0.74f).dp
-        Box(Modifier.fillMaxWidth().padding(vertical = 6.dp, horizontal = 2.dp)) {
+        var bubbleSelTick by remember { mutableIntStateOf(0) }
+        val bubbleFocus = androidx.compose.ui.platform.LocalFocusManager.current
+        Box(
+            Modifier.fillMaxWidth()
+                .pointerInput(Unit) {
+                    detectTapGestures {
+                        bubbleSelTick++
+                        bubbleFocus.clearFocus(force = true)
+                    }
+                }
+                .padding(vertical = 6.dp, horizontal = 2.dp)
+        ) {
             Row(
                 Modifier.fillMaxWidth(),
                 verticalAlignment = Alignment.Top
@@ -11704,6 +11727,7 @@ class MainActivity : ComponentActivity() {
                     if (isUser) {
                         // 自己打的字原文照显，不把 ** 之类吃掉；
                         // 长按直接选字复制（选择性复制）
+                        key(bubbleSelTick) {
                         SelectionContainer {
                             Column {
                                 for (chunk in chunkCache.chunksFor(
@@ -11714,16 +11738,19 @@ class MainActivity : ComponentActivity() {
                                 }
                             }
                         }
+                        }
                     } else {
                         // 回复富文本真渲染；长按正文直接选字
                         // 复制任意文段（选择性复制），长按气泡
                         // 空白/头像仍开消息菜单
+                        key(bubbleSelTick) {
                         SelectionContainer {
                             MarkdownText(shownText.ifEmpty { "…" },
                                 fontScale = fontScale,
                                 streaming = live,
                                 onOpenLink = onOpenLink,
                                 onCopyCode = onCopyCode)
+                        }
                         }
                     }
                     if (mediaMatch != null) {

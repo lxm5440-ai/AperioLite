@@ -1,0 +1,377 @@
+package com.xlm.aperiolite.core
+
+import com.xlm.aperiolite.tools.Risk
+import com.xlm.aperiolite.tools.ToolResult
+import java.util.concurrent.Callable
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.TimeoutException
+
+/**
+ * P2 工具调度与任务编排器。
+ *
+ * 完整流水线：
+ * 用户请求 → 意图识别（IntentClassifier）→ 能力目录筛选（CandidateRanker）
+ * → 任务规划（TaskPlanner）→ 权限确认（PermissionGate）→ 防循环（LoopGuard）
+ * → 工具执行（超时 / 有界重试 / 取消 / 回退）→ 结果验证（ResultVerifier）
+ * → 学习反馈（SelfEvolutionEngine）
+ */
+object ToolOrchestrator {
+
+    enum class ActionType { READ, WRITE, EXTERNAL_MUTATION, ANALYZE }
+
+    enum class VerifyStatus { VERIFIED_SUCCESS, FAILURE, UNVERIFIED }
+
+    data class ClassifiedIntent(
+        val rawText: String,
+        val domain: String,
+        val actionType: ActionType,
+        val requiresNetwork: Boolean,
+        val isMultiStep: Boolean,
+        val keywords: Set<String>
+    )
+
+    data class ToolCandidate(
+        val toolName: String,
+        val domain: String,
+        val capabilities: Set<String>,
+        val risk: Risk = Risk.SAFE,
+        val costScore: Int = 0, // 0=免费, 1=计量, 2=付费
+        val basePriority: Int = 0,
+        val estimatedLatencyMs: Long = 1000L
+    )
+
+    data class RankedCandidate(
+        val candidate: ToolCandidate,
+        val totalScore: Double,
+        val historicalSuccessRate: Int?,
+        val reason: String
+    )
+
+    data class PlanStep(
+        val id: String,
+        val toolName: String,
+        val input: String,
+        val domain: String,
+        val risk: Risk,
+        val dependsOn: List<String> = emptyList(),
+        val fallbackTools: List<String> = emptyList(),
+        val timeoutMs: Long = 20_000L,
+        val maxRetries: Int = 1,
+        val requiresConfirmation: Boolean = risk != Risk.SAFE
+    )
+
+    data class ExecutionPlan(
+        val intent: ClassifiedIntent,
+        val steps: List<PlanStep>,
+        val createdAtMs: Long = System.currentTimeMillis()
+    )
+
+    data class StepOutcome(
+        val stepId: String,
+        val executedTool: String,
+        val ok: Boolean,
+        val verifyStatus: VerifyStatus,
+        val output: String,
+        val attempts: Int,
+        val latencyMs: Long,
+        val usedFallback: Boolean = false,
+        val blockedReason: String = ""
+    )
+
+    data class PlanReport(
+        val plan: ExecutionPlan,
+        val outcomes: List<StepOutcome>,
+        val allVerified: Boolean,
+        val aborted: Boolean,
+        val totalLatencyMs: Long
+    )
+
+    /** 1. 轻量确定性意图识别（零模型成本、离线可用）。 */
+    fun classifyIntent(text: String): ClassifiedIntent {
+        val t = text.trim()
+        val lower = t.lowercase()
+        val domain = when {
+            listOf("github", "issue", "pr", "pull request", "仓库", "代码").any { it in lower } -> "github"
+            listOf("gmail", "outlook", "邮件", "邮箱", "发信", "收件箱").any { it in lower } -> "mail"
+            listOf("mcp", "工具服务", "服务器").any { it in lower } -> "mcp"
+            listOf("记住", "记忆", "忘记", "偏好").any { it in lower } -> "memory"
+            listOf("搜索", "查一下", "联网", "新闻", "最新").any { it in lower } -> "web_search"
+            listOf("文件", "文档", "表格", "pdf", "读取").any { it in lower } -> "document"
+            else -> "general"
+        }
+        val isMutation = listOf("创建", "新建", "发送", "发给", "删除", "移除", "修改", "提交", "发布", "更新", "create", "send", "delete")
+            .any { it in lower }
+        val actionType = when {
+            isMutation && domain in setOf("github", "mail", "mcp") -> ActionType.EXTERNAL_MUTATION
+            isMutation -> ActionType.WRITE
+            listOf("总结", "分析", "比较", "规划").any { it in lower } -> ActionType.ANALYZE
+            else -> ActionType.READ
+        }
+        val requiresNetwork = domain in setOf("github", "mail", "mcp", "web_search")
+        val isMultiStep = listOf("然后", "并且", "再", "接着", "同时", "；", "\n").any { it in t }
+        val keywords = lower.split(Regex("[\\s,，。；;、：:!?！？/()（）]+"))
+            .map { it.trim() }
+            .filter { it.length >= 2 }
+            .toSet()
+        return ClassifiedIntent(t, domain, actionType, requiresNetwork, isMultiStep, keywords)
+    }
+
+    /** 2. 候选工具评分：结合能力匹配、历史成功率、成本、耗时。 */
+    fun rankCandidates(
+        intent: ClassifiedIntent,
+        candidates: List<ToolCandidate>,
+        allowPaid: Boolean = false
+    ): List<RankedCandidate> {
+        val profiles = SelfEvolutionEngine.profiles().associateBy { it.toolName }
+        return candidates
+            .filter { allowPaid || it.costScore < 2 }
+            .map { c ->
+                val domainScore = when {
+                    c.domain == intent.domain -> 40.0
+                    c.capabilities.any { cap -> cap.lowercase() in intent.keywords } -> 25.0
+                    else -> 0.0
+                }
+                val capOverlap = c.capabilities.count { cap ->
+                    intent.keywords.any { kw -> kw.contains(cap.lowercase()) || cap.lowercase().contains(kw) }
+                }.coerceAtMost(5) * 6.0
+                val profile = profiles[c.toolName]
+                val historyScore = when {
+                    profile == null || profile.samples < 5 -> 5.0
+                    else -> ((profile.successRate ?: 50) - 50) * 0.4
+                }
+                val costPenalty = c.costScore * 10.0
+                val latencyPenalty = (c.estimatedLatencyMs / 2000.0).coerceAtMost(10.0)
+                val total = domainScore + capOverlap + c.basePriority + historyScore - costPenalty - latencyPenalty
+                val reason = buildString {
+                    append(if (c.domain == intent.domain) "领域匹配" else "泛用")
+                    if (profile?.successRate != null && profile.samples >= 5) {
+                        append(" · 成功率").append(profile.successRate).append("%")
+                    }
+                    if (c.costScore == 0) append(" · 免费")
+                }
+                RankedCandidate(c, total, profile?.successRate, reason)
+            }
+            .sortedWith(compareByDescending<RankedCandidate> { it.totalScore }.thenBy { it.candidate.toolName })
+    }
+
+    /** 3. 任务规划：支持单步与多步拆分，并自动附带备选回退工具。 */
+    fun buildPlan(
+        intent: ClassifiedIntent,
+        rankedCandidates: List<RankedCandidate>,
+        maxSteps: Int = 5
+    ): ExecutionPlan {
+        if (rankedCandidates.isEmpty()) {
+            return ExecutionPlan(intent, emptyList())
+        }
+        val segments = if (intent.isMultiStep) {
+            intent.rawText.split(Regex("(?:然后|接着|并且|；|\\n)+"))
+                .map { it.trim() }
+                .filter { it.length >= 2 }
+                .take(maxSteps.coerceIn(1, 8))
+        } else {
+            listOf(intent.rawText)
+        }
+        val steps = segments.mapIndexed { idx, seg ->
+            val segIntent = if (segments.size == 1) intent else classifyIntent(seg)
+            val segCandidates = rankedCandidates.filter {
+                it.candidate.domain == segIntent.domain || segIntent.domain == "general"
+            }.ifEmpty { rankedCandidates }
+            val primary = segCandidates.first().candidate
+            val fallbacks = segCandidates.drop(1).take(2).map { it.candidate.toolName }
+            PlanStep(
+                id = "step_${idx + 1}",
+                toolName = primary.toolName,
+                input = seg,
+                domain = primary.domain,
+                risk = primary.risk,
+                dependsOn = if (idx > 0) listOf("step_$idx") else emptyList(),
+                fallbackTools = fallbacks,
+                requiresConfirmation = primary.risk != Risk.SAFE ||
+                    segIntent.actionType == ActionType.EXTERNAL_MUTATION
+            )
+        }
+        return ExecutionPlan(intent, steps)
+    }
+
+    /** 4. 防止工具调用死循环的滑动窗口检测器。 */
+    class LoopGuard(private val maxSameCall: Int = 2, private val maxTotalCalls: Int = 12) {
+        private val counts = HashMap<String, Int>()
+        private var total = 0
+
+        fun fingerprint(toolName: String, input: String): String =
+            toolName.trim().lowercase() + "::" + input.trim().lowercase().replace(Regex("\\s+"), " ").take(160)
+
+        fun allow(toolName: String, input: String): Pair<Boolean, String> {
+            total++
+            if (total > maxTotalCalls) {
+                return false to "已达单次任务工具调用上限（$maxTotalCalls 次），停止以防循环"
+            }
+            val key = fingerprint(toolName, input)
+            val next = (counts[key] ?: 0) + 1
+            counts[key] = next
+            return if (next > maxSameCall) {
+                false to "检测到重复调用「$toolName」超过 $maxSameCall 次，已拦截循环"
+            } else {
+                true to ""
+            }
+        }
+    }
+
+    /** 5. 结果验证器：区分 VERIFIED_SUCCESS / FAILURE / UNVERIFIED。 */
+    fun verifyResult(result: ToolResult): VerifyStatus {
+        val text = result.text.trim()
+        if (!result.ok) return VerifyStatus.FAILURE
+        if (text.isEmpty()) return VerifyStatus.UNVERIFIED
+        val failMarkers = listOf("未完成", "失败", "报错", "异常", "无法核实", "待确认操作", "尚未连接")
+        if (failMarkers.any { it in text } && text.length < 120) {
+            return VerifyStatus.UNVERIFIED
+        }
+        return VerifyStatus.VERIFIED_SUCCESS
+    }
+
+    /** 6. 执行完整计划：权限确认、防循环、超时、有限重试、失败回退与学习反馈。 */
+    fun executePlan(
+        plan: ExecutionPlan,
+        permissionApprover: (PlanStep) -> Boolean = { !it.requiresConfirmation },
+        isCancelled: () -> Boolean = { Stop.shouldAbort() },
+        executor: (toolName: String, input: String) -> ToolResult
+    ): PlanReport {
+        val startAll = System.currentTimeMillis()
+        val guard = LoopGuard()
+        val outcomes = ArrayList<StepOutcome>()
+        var aborted = false
+
+        for (step in plan.steps) {
+            if (isCancelled()) {
+                aborted = true
+                outcomes += StepOutcome(
+                    stepId = step.id,
+                    executedTool = step.toolName,
+                    ok = false,
+                    verifyStatus = VerifyStatus.FAILURE,
+                    output = "任务已取消",
+                    attempts = 0,
+                    latencyMs = 0L,
+                    blockedReason = "cancelled"
+                )
+                break
+            }
+            if (step.requiresConfirmation && !permissionApprover(step)) {
+                outcomes += StepOutcome(
+                    stepId = step.id,
+                    executedTool = step.toolName,
+                    ok = false,
+                    verifyStatus = VerifyStatus.UNVERIFIED,
+                    output = "该操作涉及敏感或外部修改，等待用户确认后执行。",
+                    attempts = 0,
+                    latencyMs = 0L,
+                    blockedReason = "confirmation_required"
+                )
+                continue
+            }
+
+            val candidates = listOf(step.toolName) + step.fallbackTools
+            var finalOutcome: StepOutcome? = null
+
+            for ((idx, toolName) in candidates.withIndex()) {
+                val (allowed, guardMsg) = guard.allow(toolName, step.input)
+                if (!allowed) {
+                    finalOutcome = StepOutcome(
+                        stepId = step.id,
+                        executedTool = toolName,
+                        ok = false,
+                        verifyStatus = VerifyStatus.FAILURE,
+                        output = guardMsg,
+                        attempts = 0,
+                        latencyMs = 0L,
+                        blockedReason = "loop_guard"
+                    )
+                    break
+                }
+
+                // 敏感/写操作绝不自动重试，避免重复创建 Issue 或重复发送邮件
+                val allowedRetries = if (step.requiresConfirmation) 0 else step.maxRetries.coerceIn(0, 2)
+                var attempts = 0
+                var lastRes: ToolResult? = null
+                var stepLatency = 0L
+
+                while (attempts <= allowedRetries) {
+                    if (isCancelled()) {
+                        aborted = true
+                        break
+                    }
+                    attempts++
+                    val t0 = System.currentTimeMillis()
+                    lastRes = runWithTimeout(step.timeoutMs) { executor(toolName, step.input) }
+                    stepLatency += (System.currentTimeMillis() - t0).coerceAtLeast(0L)
+                    if (lastRes.ok) break
+                    if (attempts <= allowedRetries) {
+                        val backoff = (150L * attempts).coerceAtMost(600L)
+                        runCatching { Thread.sleep(backoff) }
+                            .onFailure { AppLog.swallowed("ToolOrchestrator", it) }
+                    }
+                }
+
+                if (aborted) {
+                    finalOutcome = StepOutcome(
+                        step.id, toolName, false, VerifyStatus.FAILURE,
+                        "任务已取消", attempts, stepLatency, idx > 0, "cancelled"
+                    )
+                    break
+                }
+
+                val res = lastRes ?: ToolResult(false, "工具未返回结果")
+                val status = verifyResult(res)
+                // 真实执行结果回流至 SelfEvolutionEngine
+                SelfEvolutionEngine.observe(
+                    toolName = toolName,
+                    domain = step.domain,
+                    ok = res.ok,
+                    verified = status == VerifyStatus.VERIFIED_SUCCESS,
+                    latencyMs = stepLatency
+                )
+
+                val candidateOutcome = StepOutcome(
+                    stepId = step.id,
+                    executedTool = toolName,
+                    ok = res.ok,
+                    verifyStatus = status,
+                    output = res.text,
+                    attempts = attempts,
+                    latencyMs = stepLatency,
+                    usedFallback = idx > 0
+                )
+                finalOutcome = candidateOutcome
+                if (res.ok && status != VerifyStatus.FAILURE) break
+            }
+
+            if (finalOutcome != null) outcomes += finalOutcome
+            if (aborted) break
+        }
+
+        val totalMs = (System.currentTimeMillis() - startAll).coerceAtLeast(0L)
+        return PlanReport(
+            plan = plan,
+            outcomes = outcomes,
+            allVerified = outcomes.isNotEmpty() &&
+                outcomes.all { it.verifyStatus == VerifyStatus.VERIFIED_SUCCESS },
+            aborted = aborted,
+            totalLatencyMs = totalMs
+        )
+    }
+
+    private fun runWithTimeout(timeoutMs: Long, block: () -> ToolResult): ToolResult {
+        val safeTimeout = timeoutMs.coerceIn(500L, 120_000L)
+        val pool = AppExecutors.newSerial("tool-orch")
+        return try {
+            val future = pool.submit(Callable { block() })
+            future.get(safeTimeout, TimeUnit.MILLISECONDS)
+        } catch (_: TimeoutException) {
+            ToolResult(false, "工具执行超时（超过 ${safeTimeout}ms），已中止")
+        } catch (e: Exception) {
+            ToolResult(false, "工具执行异常：${ErrorText.of(e, "未知错误")}")
+        } finally {
+            pool.shutdownNow()
+        }
+    }
+}

@@ -438,135 +438,22 @@ internal fun MainActivity.settingsMid(scope: ColumnScope, s: MainActivity.AppSta
                         settingsVersionUpdate(s)
                         }
         }
-        // 账号分区
+        // 账号分区（统一委托给 AccountConnectorCenter，保持轻量细线风格并接通真实逻辑）
         val settingsAccount: @Composable ColumnScope.() -> Unit = {
                         if (settingsSection == "account") {
-                        // 账号只留 GitHub；自定义接口在模型配置里，不重复
-                        SectionCard("账号与连接器", "") {
-                        Text("连接状态", color = SubInk, fontSize = 11.sp,
-                            fontWeight = FontWeight.Medium)
-                        val mcpCount = Ap1State.jsonArray(
-                            this@settingsMid, "ap1_mcp_servers").length()
-                        Column(verticalArrangement = Arrangement.spacedBy(5.dp)) {
-                            listOf(
-                                "GitHub" to if (store.accountConfigured("github")) "已配置" else "未连接",
-                                "MCP" to if (mcpCount > 0) "$mcpCount 个服务器" else "未添加服务器",
-                                "Gmail" to "待接入 OAuth",
-                                "Outlook" to "待接入 OAuth"
-                            ).forEach { (name, status) ->
-                                Row(Modifier.fillMaxWidth(),
-                                    verticalAlignment = Alignment.CenterVertically) {
-                                    Text(name, color = Ink, fontSize = 13.sp,
-                                        modifier = Modifier.weight(1f))
-                                    Text(status, color = SubInk, fontSize = 11.sp)
-                                }
-                            }
-                        }
-                        if (acctType == "github") {
-                            Button(
-                                onClick = {
-                                    val url =
-                                        "https://github.com/settings/personal-access-tokens/new"
-                                    if (!openCustomTab(url)) browserUrl = url
-                                },
-                                colors = ButtonDefaults.buttonColors(
-                                    containerColor = Accent),
-                                shape = RoundedCornerShape(16.dp),
-                                modifier = Modifier.fillMaxWidth().heightIn(min = 44.dp)
-                            , contentPadding = PaddingValues(horizontal = 8.dp, vertical = 6.dp)) {
-                                Text("打开 GitHub 创建访问令牌",
-                                    fontSize = 16.sp)
-                            }
-                        }
-                        Text(
-                            "推荐使用 Fine-grained personal access token（细粒度令牌）：只选择 Aperio 实际需要访问的仓库；查询仓库需 Metadata 读取，创建 Issue 需 Issues 读写，代码提交需 Contents 读写，Actions 操作需 Actions 对应权限。只勾选你准备使用的权限。令牌会加密保存在本机。",
-                            color = Color.Gray, fontSize = 12.sp,
-                            lineHeight = 18.sp
-                        )
-                        OutlinedTextField(acctId, { acctId = it },
-                            label = { Text("GitHub 用户名（不是邮箱）") },
-                            modifier = Modifier.fillMaxWidth(), shape = RoundedCornerShape(16.dp))
-                        SecretOutlinedTextField(acctSecret,
-                            { acctSecret = it },
-                            label = if (store.accountConfigured(acctType))
-                                "令牌（已保存，点显示可看）"
-                                else "令牌（粘贴回来）",
-                            secretName = "GitHub 令牌",
+                        AccountConnectorCenter(
+                            accentColor = Accent,
+                            dangerColor = Coral,
+                            inkColor = Ink,
+                            subInkColor = SubInk,
                             onNotice = { notice = it },
-                            storedValue = {
-                                store.accountSecret(acctType) },
-                            modifier = Modifier.fillMaxWidth())
-                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            OutlinedButton(onClick = {
-                                if (cloudBusy) {
-                                    notice = "备份处理中，办完再改账号"
-                                    return@OutlinedButton
-                                }
-                                val id = acctId.trim()
-                                val problem = when {
-                                    id.isEmpty() -> "先填 GitHub 用户名"
-                                    "@" in id ->
-                                        "填 GitHub 用户名，不是邮箱"
-                                    !id.matches(cachedRegexMainActivity10) ->
-                                        "GitHub 用户名不对：只能是字母、数字和横线"
-                                    acctSecret.isBlank() &&
-                                        !store.accountConfigured(acctType) ->
-                                        "先填密钥"
-                                    else -> ""
-                                }
-                                if (problem.isNotEmpty()) {
-                                    notice = problem; return@OutlinedButton
-                                }
-                                // 密钥留空（含只打空格）= 不改已保存的，绝不误删
-                                val saved = store.saveAccount(acctType, id, acctServer,
-                                    acctSecret.takeIf { it.isNotBlank() })
-                                if (!saved) {
-                                    notice = "账号格式不对，未保存"
-                                    return@OutlinedButton
-                                }
-                                if (acctSecret.isNotBlank() &&
-                                    store.accountSecret(acctType) != acctSecret.trim()
-                                ) {
-                                    notice = "密钥加密保存失败，未保存，稍后再试"
-                                } else {
-                                    acctId = id; acctSecret = ""
-                                    CapabilityScanner.invalidate(); capabilityTick++
-                                    notice = "已保存账号（密钥加密存）"
-                                }
-                            }, shape = RoundedCornerShape(16.dp),
-                                modifier = Modifier.weight(1f).heightIn(min = 46.dp), contentPadding = PaddingValues(horizontal = 8.dp, vertical = 6.dp)) {
-                                Text("保存", color = Accent)
+                            onOpenUrl = { url -> if (!openCustomTab(url)) browserUrl = url },
+                            onChanged = {
+                                acctId = store.accountId(acctType)
+                                CapabilityScanner.invalidate()
+                                capabilityTick++
                             }
-                            run {
-                                OutlinedButton(onClick = {
-                                    if (acctBusy) return@OutlinedButton
-                                    val secret = acctSecret.trim().ifEmpty {
-                                        store.accountSecret(acctType)
-                                    }
-                                    if (acctId.isBlank() || secret.isBlank()) {
-                                        notice = "先填用户名和令牌，再验证"
-                                        return@OutlinedButton
-                                    }
-                                    acctBusy = true; notice = "正在验证…"
-                                    verifyAccount(acctType, acctId, secret) {
-                                        acctBusy = false; notice = it
-                                    }
-                                }, enabled = !acctBusy,
-                                    shape = RoundedCornerShape(16.dp),
-                                    modifier = Modifier.weight(1f).heightIn(min = 46.dp), contentPadding = PaddingValues(horizontal = 8.dp, vertical = 6.dp)) {
-                                    Text(if (acctBusy) "验证中…" else "验证",
-                                        color = Accent)
-                                }
-                            }
-                            OutlinedButton(onClick = {
-                                if (cloudBusy) notice = "备份处理中，办完再改账号"
-                                else showClearAcctConfirm = true
-                            }, shape = RoundedCornerShape(16.dp),
-                                modifier = Modifier.weight(1f).heightIn(min = 46.dp), contentPadding = PaddingValues(horizontal = 8.dp, vertical = 6.dp)) {
-                                Text("清除", color = Coral)
-                            }
-                        }
-                        }
+                        )
                         }
         }
         // 备份分区（含 startBackup/startRestoreCheck 局部函数）

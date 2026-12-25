@@ -1510,7 +1510,7 @@ private fun changeReviewTool() = Ap1Tool(
 
 /* ================= MCP 客户端（streamable HTTP） ================= */
 
-private object McpClient {
+internal object McpClient {
     data class Server(
         val name: String, val url: String,
         val tokenEnc: String, val enabled: Boolean)

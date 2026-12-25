@@ -1,0 +1,601 @@
+package com.xlm.aperiolite.tools
+
+import android.content.Context
+import android.util.Base64
+import com.xlm.aperiolite.core.AppLog
+import com.xlm.aperiolite.core.ErrorText
+import com.xlm.aperiolite.core.SharedHttp
+import com.xlm.aperiolite.data.HostGuard
+import com.xlm.aperiolite.data.SecretStore
+import okhttp3.FormBody
+import okhttp3.MediaType.Companion.toMediaType
+import okhttp3.Request
+import okhttp3.RequestBody.Companion.toRequestBody
+import org.json.JSONArray
+import org.json.JSONObject
+import java.net.URLEncoder
+import java.security.MessageDigest
+import java.security.SecureRandom
+
+/**
+ * Gmail（Google OAuth 2.0）与 Outlook（Microsoft Entra / Graph）连接器。
+ *
+ * 设计约束：
+ * 1. 绝不伪造连接成功：没有外部应用 Client ID 时明确报告 NEEDS_CLIENT_CONFIG；
+ *    有配置但未完成授权时报告 NEEDS_SIGN_IN；令牌过期报告 EXPIRED。
+ * 2. Access Token / Refresh Token 一律通过 SecretStore（Android Keystore AES-GCM）加密存储。
+ * 3. 先实现只读邮件查询与读取；发送邮件等写操作必须显式确认（confirmed = true）。
+ */
+object MailConnectorFacade {
+
+    enum class Provider(
+        val id: String,
+        val displayName: String,
+        val authEndpoint: String,
+        val tokenEndpoint: String,
+        val defaultScopes: List<String>
+    ) {
+        GMAIL(
+            id = "gmail",
+            displayName = "Gmail",
+            authEndpoint = "https://accounts.google.com/o/oauth2/v2/auth",
+            tokenEndpoint = "https://oauth2.googleapis.com/token",
+            defaultScopes = listOf(
+                "openid",
+                "email",
+                "https://www.googleapis.com/auth/gmail.readonly"
+            )
+        ),
+        OUTLOOK(
+            id = "outlook",
+            displayName = "Outlook",
+            authEndpoint = "https://login.microsoftonline.com/common/oauth2/v2.0/authorize",
+            tokenEndpoint = "https://login.microsoftonline.com/common/oauth2/v2.0/token",
+            defaultScopes = listOf(
+                "openid",
+                "email",
+                "offline_access",
+                "https://graph.microsoft.com/Mail.Read"
+            )
+        )
+    }
+
+    enum class HealthState {
+        NEEDS_CLIENT_CONFIG,
+        NEEDS_SIGN_IN,
+        CONNECTED,
+        EXPIRED,
+        TOKEN_UNREADABLE,
+        ERROR
+    }
+
+    data class OAuthConfig(
+        val provider: Provider,
+        val clientId: String,
+        val redirectUri: String = "com.xlm.aperiolite://oauth2redirect/${provider.id}",
+        val tenantId: String = "common",
+        val scopes: List<String> = provider.defaultScopes
+    )
+
+    data class PkcePair(val verifier: String, val challenge: String, val state: String)
+
+    data class Status(
+        val provider: Provider,
+        val state: HealthState,
+        val clientConfigured: Boolean,
+        val accountEmail: String = "",
+        val expiresAtMs: Long = 0L,
+        val lastError: String = "",
+        val summary: String = ""
+    )
+
+    data class MailSummary(
+        val id: String,
+        val subject: String,
+        val from: String,
+        val date: String,
+        val snippet: String
+    )
+
+    data class MailMessage(
+        val id: String,
+        val subject: String,
+        val from: String,
+        val to: String,
+        val date: String,
+        val bodyText: String
+    )
+
+    private const val STORE_KEY = "ap1_mail_oauth_records"
+    private const val TOKEN_SKEW_MS = 60_000L
+
+    fun generatePkce(): PkcePair {
+        val rng = SecureRandom()
+        val verifierBytes = ByteArray(32)
+        rng.nextBytes(verifierBytes)
+        val verifier = base64Url(verifierBytes)
+        val digest = MessageDigest.getInstance("SHA-256")
+            .digest(verifier.toByteArray(Charsets.US_ASCII))
+        val challenge = base64Url(digest)
+        val stateBytes = ByteArray(16)
+        rng.nextBytes(stateBytes)
+        return PkcePair(verifier, challenge, base64Url(stateBytes))
+    }
+
+    private fun base64Url(bytes: ByteArray): String =
+        Base64.encodeToString(bytes, Base64.URL_SAFE or Base64.NO_WRAP or Base64.NO_PADDING)
+
+    fun buildAuthorizeUrl(config: OAuthConfig, pkce: PkcePair): String? {
+        val clientId = config.clientId.trim()
+        if (clientId.isBlank()) return null
+        val endpoint = if (config.provider == Provider.OUTLOOK) {
+            val tenant = config.tenantId.trim().ifBlank { "common" }
+            "https://login.microsoftonline.com/${encode(tenant)}/oauth2/v2.0/authorize"
+        } else {
+            config.provider.authEndpoint
+        }
+        val params = linkedMapOf(
+            "client_id" to clientId,
+            "response_type" to "code",
+            "redirect_uri" to config.redirectUri.trim(),
+            "scope" to config.scopes.joinToString(" "),
+            "state" to pkce.state,
+            "code_challenge" to pkce.challenge,
+            "code_challenge_method" to "S256"
+        )
+        if (config.provider == Provider.GMAIL) {
+            params["access_type"] = "offline"
+            params["prompt"] = "consent"
+        }
+        return endpoint + "?" + params.entries.joinToString("&") {
+            "${encode(it.key)}=${encode(it.value)}"
+        }
+    }
+
+    private fun encode(v: String): String = URLEncoder.encode(v, "UTF-8")
+
+    fun saveConfig(ctx: Context, config: OAuthConfig): Pair<Boolean, String> {
+        val clientId = config.clientId.trim()
+        if (clientId.isBlank()) return false to "请先填写 ${config.provider.displayName} 应用 Client ID"
+        val redirect = config.redirectUri.trim()
+        if (redirect.isBlank()) return false to "请填写 Redirect URI"
+        val obj = loadRecord(ctx, config.provider)
+        obj.put("provider", config.provider.id)
+            .put("clientId", clientId)
+            .put("redirectUri", redirect)
+            .put("tenantId", config.tenantId.trim().ifBlank { "common" })
+            .put("scopes", JSONArray(config.scopes))
+        return if (saveRecord(ctx, config.provider, obj)) {
+            true to "已保存 ${config.provider.displayName} OAuth 应用配置（尚待完成浏览器授权）"
+        } else {
+            false to "保存 ${config.provider.displayName} OAuth 配置失败"
+        }
+    }
+
+    fun getConfig(ctx: Context, provider: Provider): OAuthConfig? {
+        val obj = loadRecord(ctx, provider)
+        val clientId = obj.optString("clientId").trim()
+        if (clientId.isBlank()) return null
+        val scopesArr = obj.optJSONArray("scopes")
+        val scopes = if (scopesArr == null || scopesArr.length() == 0) {
+            provider.defaultScopes
+        } else {
+            (0 until scopesArr.length()).mapNotNull {
+                scopesArr.optString(it).takeIf { s -> s.isNotBlank() }
+            }
+        }
+        return OAuthConfig(
+            provider = provider,
+            clientId = clientId,
+            redirectUri = obj.optString("redirectUri")
+                .ifBlank { "com.xlm.aperiolite://oauth2redirect/${provider.id}" },
+            tenantId = obj.optString("tenantId").ifBlank { "common" },
+            scopes = scopes
+        )
+    }
+
+    /** 保存授权后获取的令牌（必须经过 SecretStore 加密）。 */
+    fun saveTokens(
+        ctx: Context,
+        provider: Provider,
+        accessToken: String,
+        refreshToken: String = "",
+        expiresInSec: Long = 3600L,
+        accountEmail: String = ""
+    ): Boolean {
+        val accessClean = accessToken.trim()
+        if (accessClean.isBlank()) return false
+        val encAccess = SecretStore.encrypt(accessClean)?.takeIf { it.isNotBlank() } ?: return false
+        val encRefresh = if (refreshToken.isBlank()) "" else {
+            SecretStore.encrypt(refreshToken.trim())?.takeIf { it.isNotBlank() } ?: return false
+        }
+        val obj = loadRecord(ctx, provider)
+        obj.put("accessTokenEnc", encAccess)
+        if (encRefresh.isNotBlank()) obj.put("refreshTokenEnc", encRefresh)
+        obj.put("expiresAtMs", System.currentTimeMillis() + (expiresInSec.coerceAtLeast(60L) * 1000L))
+        if (accountEmail.isNotBlank()) obj.put("accountEmail", accountEmail.trim())
+        obj.put("lastError", "")
+        return saveRecord(ctx, provider, obj)
+    }
+
+    fun disconnect(ctx: Context, provider: Provider, clearClientConfig: Boolean = false): Boolean {
+        val obj = if (clearClientConfig) {
+            JSONObject().put("provider", provider.id)
+        } else {
+            loadRecord(ctx, provider).apply {
+                remove("accessTokenEnc")
+                remove("refreshTokenEnc")
+                remove("expiresAtMs")
+                remove("accountEmail")
+                put("lastError", "")
+            }
+        }
+        return saveRecord(ctx, provider, obj)
+    }
+
+    fun status(ctx: Context, provider: Provider, nowMs: Long = System.currentTimeMillis()): Status {
+        val obj = loadRecord(ctx, provider)
+        val clientId = obj.optString("clientId").trim()
+        val email = obj.optString("accountEmail").trim()
+        val accessEnc = obj.optString("accessTokenEnc").trim()
+        val expiresAt = obj.optLong("expiresAtMs", 0L)
+        val lastErr = obj.optString("lastError").trim()
+
+        if (clientId.isBlank() && accessEnc.isBlank()) {
+            return Status(
+                provider = provider,
+                state = HealthState.NEEDS_CLIENT_CONFIG,
+                clientConfigured = false,
+                summary = "待配置外部 OAuth 应用凭据"
+            )
+        }
+        if (accessEnc.isBlank()) {
+            return Status(
+                provider = provider,
+                state = HealthState.NEEDS_SIGN_IN,
+                clientConfigured = true,
+                summary = "已配置 Client ID，待完成 OAuth 授权"
+            )
+        }
+        val readable = runCatching { !SecretStore.decrypt(accessEnc).isNullOrBlank() }
+            .getOrDefault(false)
+        if (!readable) {
+            return Status(
+                provider = provider,
+                state = HealthState.TOKEN_UNREADABLE,
+                clientConfigured = clientId.isNotBlank(),
+                accountEmail = email,
+                lastError = "本地令牌无法解密，请重新授权",
+                summary = "令牌不可读，需重新授权"
+            )
+        }
+        if (expiresAt > 0L && nowMs >= expiresAt - TOKEN_SKEW_MS) {
+            return Status(
+                provider = provider,
+                state = HealthState.EXPIRED,
+                clientConfigured = clientId.isNotBlank(),
+                accountEmail = email,
+                expiresAtMs = expiresAt,
+                lastError = lastErr,
+                summary = "令牌已过期，需要刷新或重新授权"
+            )
+        }
+        return Status(
+            provider = provider,
+            state = HealthState.CONNECTED,
+            clientConfigured = clientId.isNotBlank(),
+            accountEmail = email,
+            expiresAtMs = expiresAt,
+            lastError = lastErr,
+            summary = if (email.isNotBlank()) "已连接：$email" else "已连接（只读）"
+        )
+    }
+
+    /** 使用授权码交换 OAuth Token（真实 HTTP POST）。 */
+    fun exchangeAuthorizationCode(
+        ctx: Context,
+        config: OAuthConfig,
+        code: String,
+        codeVerifier: String
+    ): Pair<Boolean, String> {
+        if (config.clientId.isBlank() || code.isBlank() || codeVerifier.isBlank()) {
+            return false to "缺少授权码、Client ID 或 PKCE 校验值"
+        }
+        val endpoint = if (config.provider == Provider.OUTLOOK) {
+            val tenant = config.tenantId.trim().ifBlank { "common" }
+            "https://login.microsoftonline.com/${encode(tenant)}/oauth2/v2.0/token"
+        } else {
+            config.provider.tokenEndpoint
+        }
+        return try {
+            val form = FormBody.Builder()
+                .add("grant_type", "authorization_code")
+                .add("client_id", config.clientId.trim())
+                .add("code", code.trim())
+                .add("redirect_uri", config.redirectUri.trim())
+                .add("code_verifier", codeVerifier.trim())
+                .build()
+            val req = Request.Builder().url(endpoint).post(form).build()
+            SharedHttp.client(connectSec = 15, readSec = 30, writeSec = 15, callSec = 45)
+                .newCall(req).execute().use { resp ->
+                    val raw = SharedHttp.limitedTruncate(resp, 128 * 1024)
+                    val json = runCatching { JSONObject(raw) }.getOrNull() ?: JSONObject()
+                    if (!resp.isSuccessful) {
+                        val msg = json.optString("error_description")
+                            .ifBlank { json.optString("error") }
+                            .ifBlank { "HTTP ${resp.code}" }
+                        return false to "${config.provider.displayName} 令牌交换失败：${msg.take(180)}"
+                    }
+                    val access = json.optString("access_token")
+                    val refresh = json.optString("refresh_token")
+                    val expires = json.optLong("expires_in", 3600L)
+                    if (!saveTokens(ctx, config.provider, access, refresh, expires)) {
+                        return false to "令牌加密保存失败"
+                    }
+                    true to "${config.provider.displayName} 授权成功，令牌已加密保存"
+                }
+        } catch (e: Exception) {
+            false to "${config.provider.displayName} 授权交换异常：${ErrorText.of(e, "网络异常")}"
+        }
+    }
+
+    /** 只读：列出最近邮件（需要已保存有效 OAuth Access Token）。 */
+    fun listMessages(ctx: Context, provider: Provider, maxResults: Int = 10): ToolResult {
+        val token = readValidAccessToken(ctx, provider)
+            ?: return ToolResult(
+                false,
+                "${provider.displayName} 尚未连接或令牌无效：请先在「账号与连接器」配置 OAuth 并完成授权。"
+            )
+        val limit = maxResults.coerceIn(1, 25)
+        return when (provider) {
+            Provider.GMAIL -> listGmailMessages(token, limit)
+            Provider.OUTLOOK -> listOutlookMessages(token, limit)
+        }
+    }
+
+    /** 只读：读取单封邮件正文。 */
+    fun readMessage(ctx: Context, provider: Provider, messageId: String): ToolResult {
+        val cleanId = messageId.trim()
+        if (cleanId.isBlank()) return ToolResult(false, "请提供邮件 ID")
+        val token = readValidAccessToken(ctx, provider)
+            ?: return ToolResult(
+                false,
+                "${provider.displayName} 尚未连接或令牌无效：请先在「账号与连接器」配置 OAuth 并完成授权。"
+            )
+        return when (provider) {
+            Provider.GMAIL -> readGmailMessage(token, cleanId)
+            Provider.OUTLOOK -> readOutlookMessage(token, cleanId)
+        }
+    }
+
+    /** 写操作闸门：发送邮件必须显式传入 confirmed = true，避免静默外发。 */
+    fun sendMessage(
+        ctx: Context,
+        provider: Provider,
+        to: String,
+        subject: String,
+        body: String,
+        confirmed: Boolean
+    ): ToolResult {
+        val recipient = to.trim()
+        val cleanSubject = subject.trim()
+        if (recipient.isBlank() || "@" !in recipient) {
+            return ToolResult(false, "收件人邮箱格式不正确，未发送")
+        }
+        if (cleanSubject.isBlank()) return ToolResult(false, "邮件主题不能为空，未发送")
+        if (!confirmed) {
+            return ToolResult(
+                false,
+                "待确认操作：将通过 ${provider.displayName} 发送邮件至 $recipient，主题「$cleanSubject」。请用户确认后再执行。"
+            )
+        }
+        val token = readValidAccessToken(ctx, provider)
+            ?: return ToolResult(false, "${provider.displayName} 尚未连接或令牌已过期，未发送。")
+        return when (provider) {
+            Provider.GMAIL -> sendGmailMessage(token, recipient, cleanSubject, body)
+            Provider.OUTLOOK -> sendOutlookMessage(token, recipient, cleanSubject, body)
+        }
+    }
+
+    private fun listGmailMessages(token: String, limit: Int): ToolResult {
+        val url = "https://gmail.googleapis.com/gmail/v1/users/me/messages?maxResults=$limit"
+        if (!HostGuard.requireHttpsForKey(url, token)) {
+            return ToolResult(false, "Gmail 请求地址安全校验失败")
+        }
+        return try {
+            val req = Request.Builder().url(url)
+                .header("Authorization", "Bearer $token")
+                .get().build()
+            SharedHttp.client(connectSec = 15, readSec = 25, writeSec = 15, callSec = 35)
+                .newCall(req).execute().use { resp ->
+                    val raw = SharedHttp.limitedTruncate(resp, 256 * 1024)
+                    if (!resp.isSuccessful) return ToolResult(false, "Gmail 返回 HTTP ${resp.code}")
+                    val json = JSONObject(raw)
+                    val arr = json.optJSONArray("messages") ?: JSONArray()
+                    if (arr.length() == 0) return ToolResult(true, "Gmail 收件箱暂无邮件。")
+                    val ids = (0 until arr.length()).mapNotNull {
+                        arr.optJSONObject(it)?.optString("id")?.takeIf { id -> id.isNotBlank() }
+                    }
+                    ToolResult(
+                        true,
+                        "Gmail 最近 ${ids.size} 封邮件 ID：\n" + ids.joinToString("\n") { "• $it" }
+                    )
+                }
+        } catch (e: Exception) {
+            ToolResult(false, "Gmail 查询失败：${ErrorText.of(e, "网络异常")}")
+        }
+    }
+
+    private fun readGmailMessage(token: String, messageId: String): ToolResult {
+        val url = "https://gmail.googleapis.com/gmail/v1/users/me/messages/${encode(messageId)}?format=metadata"
+        if (!HostGuard.requireHttpsForKey(url, token)) {
+            return ToolResult(false, "Gmail 请求地址安全校验失败")
+        }
+        return try {
+            val req = Request.Builder().url(url)
+                .header("Authorization", "Bearer $token")
+                .get().build()
+            SharedHttp.client(connectSec = 15, readSec = 25, writeSec = 15, callSec = 35)
+                .newCall(req).execute().use { resp ->
+                    val raw = SharedHttp.limitedTruncate(resp, 256 * 1024)
+                    if (!resp.isSuccessful) return ToolResult(false, "Gmail 读取失败：HTTP ${resp.code}")
+                    val json = JSONObject(raw)
+                    val headers = json.optJSONObject("payload")?.optJSONArray("headers") ?: JSONArray()
+                    fun hdr(name: String): String {
+                        for (i in 0 until headers.length()) {
+                            val h = headers.optJSONObject(i) ?: continue
+                            if (h.optString("name").equals(name, ignoreCase = true)) {
+                                return h.optString("value")
+                            }
+                        }
+                        return ""
+                    }
+                    val subject = hdr("Subject").ifBlank { "（无主题）" }
+                    val from = hdr("From")
+                    val date = hdr("Date")
+                    val snippet = json.optString("snippet")
+                    ToolResult(true, "主题：$subject\n发件人：$from\n时间：$date\n摘要：$snippet")
+                }
+        } catch (e: Exception) {
+            ToolResult(false, "Gmail 读取失败：${ErrorText.of(e, "网络异常")}")
+        }
+    }
+
+    private fun listOutlookMessages(token: String, limit: Int): ToolResult {
+        val url = "https://graph.microsoft.com/v1.0/me/messages?\$top=$limit&\$select=id,subject,from,receivedDateTime,bodyPreview"
+        if (!HostGuard.requireHttpsForKey(url, token)) {
+            return ToolResult(false, "Outlook 请求地址安全校验失败")
+        }
+        return try {
+            val req = Request.Builder().url(url)
+                .header("Authorization", "Bearer $token")
+                .get().build()
+            SharedHttp.client(connectSec = 15, readSec = 25, writeSec = 15, callSec = 35)
+                .newCall(req).execute().use { resp ->
+                    val raw = SharedHttp.limitedTruncate(resp, 256 * 1024)
+                    if (!resp.isSuccessful) return ToolResult(false, "Outlook 返回 HTTP ${resp.code}")
+                    val arr = JSONObject(raw).optJSONArray("value") ?: JSONArray()
+                    if (arr.length() == 0) return ToolResult(true, "Outlook 收件箱暂无邮件。")
+                    val lines = (0 until arr.length()).mapNotNull { i ->
+                        val m = arr.optJSONObject(i) ?: return@mapNotNull null
+                        val subj = m.optString("subject").ifBlank { "（无主题）" }
+                        val from = m.optJSONObject("from")?.optJSONObject("emailAddress")
+                            ?.optString("address").orEmpty()
+                        val id = m.optString("id").take(32)
+                        "• $subj（$from）[$id]"
+                    }
+                    ToolResult(true, "Outlook 最近 ${lines.size} 封邮件：\n" + lines.joinToString("\n"))
+                }
+        } catch (e: Exception) {
+            ToolResult(false, "Outlook 查询失败：${ErrorText.of(e, "网络异常")}")
+        }
+    }
+
+    private fun readOutlookMessage(token: String, messageId: String): ToolResult {
+        val url = "https://graph.microsoft.com/v1.0/me/messages/${encode(messageId)}?\$select=subject,from,toRecipients,receivedDateTime,bodyPreview"
+        if (!HostGuard.requireHttpsForKey(url, token)) {
+            return ToolResult(false, "Outlook 请求地址安全校验失败")
+        }
+        return try {
+            val req = Request.Builder().url(url)
+                .header("Authorization", "Bearer $token")
+                .get().build()
+            SharedHttp.client(connectSec = 15, readSec = 25, writeSec = 15, callSec = 35)
+                .newCall(req).execute().use { resp ->
+                    val raw = SharedHttp.limitedTruncate(resp, 256 * 1024)
+                    if (!resp.isSuccessful) return ToolResult(false, "Outlook 读取失败：HTTP ${resp.code}")
+                    val m = JSONObject(raw)
+                    val subject = m.optString("subject").ifBlank { "（无主题）" }
+                    val from = m.optJSONObject("from")?.optJSONObject("emailAddress")
+                        ?.optString("address").orEmpty()
+                    val date = m.optString("receivedDateTime")
+                    val preview = m.optString("bodyPreview")
+                    ToolResult(true, "主题：$subject\n发件人：$from\n时间：$date\n内容预览：$preview")
+                }
+        } catch (e: Exception) {
+            ToolResult(false, "Outlook 读取失败：${ErrorText.of(e, "网络异常")}")
+        }
+    }
+
+    private fun sendGmailMessage(token: String, to: String, subject: String, body: String): ToolResult {
+        val mime = "To: $to\r\nSubject: $subject\r\nContent-Type: text/plain; charset=utf-8\r\n\r\n$body"
+        val encoded = Base64.encodeToString(
+            mime.toByteArray(Charsets.UTF_8),
+            Base64.URL_SAFE or Base64.NO_WRAP or Base64.NO_PADDING
+        )
+        val url = "https://gmail.googleapis.com/gmail/v1/users/me/messages/send"
+        val payload = JSONObject().put("raw", encoded).toString()
+        return try {
+            val req = Request.Builder().url(url)
+                .header("Authorization", "Bearer $token")
+                .post(payload.toRequestBody("application/json; charset=utf-8".toMediaType()))
+                .build()
+            SharedHttp.client(connectSec = 15, readSec = 30, writeSec = 20, callSec = 45)
+                .newCall(req).execute().use { resp ->
+                    if (!resp.isSuccessful) return ToolResult(false, "Gmail 发送失败：HTTP ${resp.code}")
+                    ToolResult(true, "已通过 Gmail 发送邮件至 $to")
+                }
+        } catch (e: Exception) {
+            ToolResult(false, "Gmail 发送失败：${ErrorText.of(e, "网络异常")}")
+        }
+    }
+
+    private fun sendOutlookMessage(token: String, to: String, subject: String, body: String): ToolResult {
+        val url = "https://graph.microsoft.com/v1.0/me/sendMail"
+        val payload = JSONObject().put(
+            "message",
+            JSONObject()
+                .put("subject", subject)
+                .put("body", JSONObject().put("contentType", "Text").put("content", body))
+                .put(
+                    "toRecipients",
+                    JSONArray().put(
+                        JSONObject().put("emailAddress", JSONObject().put("address", to))
+                    )
+                )
+        ).toString()
+        return try {
+            val req = Request.Builder().url(url)
+                .header("Authorization", "Bearer $token")
+                .post(payload.toRequestBody("application/json; charset=utf-8".toMediaType()))
+                .build()
+            SharedHttp.client(connectSec = 15, readSec = 30, writeSec = 20, callSec = 45)
+                .newCall(req).execute().use { resp ->
+                    if (!resp.isSuccessful) return ToolResult(false, "Outlook 发送失败：HTTP ${resp.code}")
+                    ToolResult(true, "已通过 Outlook 发送邮件至 $to")
+                }
+        } catch (e: Exception) {
+            ToolResult(false, "Outlook 发送失败：${ErrorText.of(e, "网络异常")}")
+        }
+    }
+
+    private fun readValidAccessToken(ctx: Context, provider: Provider): String? {
+        val st = status(ctx, provider)
+        if (st.state != HealthState.CONNECTED) return null
+        val enc = loadRecord(ctx, provider).optString("accessTokenEnc").trim()
+        if (enc.isBlank()) return null
+        return SecretStore.decrypt(enc)?.takeIf { it.isNotBlank() }
+    }
+
+    private fun loadRecord(ctx: Context, provider: Provider): JSONObject {
+        val arr = Ap1State.jsonArray(ctx, STORE_KEY)
+        for (i in 0 until arr.length()) {
+            val o = arr.optJSONObject(i) ?: continue
+            if (o.optString("provider") == provider.id) return o
+        }
+        return JSONObject().put("provider", provider.id)
+    }
+
+    private fun saveRecord(ctx: Context, provider: Provider, record: JSONObject): Boolean {
+        val arr = Ap1State.jsonArray(ctx, STORE_KEY)
+        val out = JSONArray()
+        for (i in 0 until arr.length()) {
+            val o = arr.optJSONObject(i) ?: continue
+            if (o.optString("provider") != provider.id) out.put(o)
+        }
+        out.put(record)
+        return runCatching { Ap1State.saveJsonArray(ctx, STORE_KEY, out) }
+            .onFailure { AppLog.swallowed("MailConnectorFacade", it) }
+            .getOrDefault(false)
+    }
+}

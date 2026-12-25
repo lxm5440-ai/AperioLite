@@ -14,12 +14,14 @@ object SelfEvolutionEngine {
     enum class Signal { HEALTHY, NEEDS_REVIEW, PROMISING, INSUFFICIENT_DATA }
 
     data class Observation(
-        val toolName: String, val domain: String, val outcome: Outcome, val at: Long
+        val toolName: String, val domain: String, val outcome: Outcome, val at: Long,
+        val latencyMs: Long = 0L
     )
     data class ToolProfile(
         val toolName: String, val domain: String, val samples: Int,
         val verifiedSuccesses: Int, val failures: Int, val successRate: Int?,
-        val signal: Signal
+        val signal: Signal,
+        val avgLatencyMs: Long = 0L
     )
 
     private val observations = ArrayDeque<Observation>()
@@ -29,7 +31,8 @@ object SelfEvolutionEngine {
     @Synchronized
     fun observe(
         toolName: String, domain: String, ok: Boolean, verified: Boolean,
-        at: Long = System.currentTimeMillis()
+        at: Long = System.currentTimeMillis(),
+        latencyMs: Long = 0L
     ) {
         val name = toolName.trim().take(60)
         if (name.isEmpty()) return
@@ -38,7 +41,9 @@ object SelfEvolutionEngine {
             !ok -> Outcome.FAILURE
             else -> Outcome.UNVERIFIED
         }
-        observations.addLast(Observation(name, domain.trim().take(40), outcome, at))
+        observations.addLast(
+            Observation(name, domain.trim().take(40), outcome, at, latencyMs.coerceAtLeast(0L))
+        )
         while (observations.size > MAX_OBSERVATIONS) observations.removeFirst()
     }
 
@@ -67,8 +72,10 @@ object SelfEvolutionEngine {
                 rate!! >= 85 -> Signal.PROMISING
                 else -> Signal.HEALTHY
             }
+            val latSamples = recent.map { it.latencyMs }.filter { it > 0L }
+            val avgLat = if (latSamples.isEmpty()) 0L else latSamples.sum() / latSamples.size
             ToolProfile(name, recent.lastOrNull()?.domain.orEmpty(),
-                measured.size, successes, failures, rate, signal)
+                measured.size, successes, failures, rate, signal, avgLat)
         }.sortedWith(compareBy<ToolProfile> {
             when (it.signal) {
                 Signal.NEEDS_REVIEW -> 0
@@ -77,6 +84,16 @@ object SelfEvolutionEngine {
                 Signal.PROMISING -> 3
             }
         }.thenBy { it.toolName })
+
+    /** 供调度排序参考的经验得分（-20..+20；样本不足时返回 0 保持中性）。 */
+    @Synchronized
+    fun recommendedScore(toolName: String): Double {
+        val p = profiles().firstOrNull { it.toolName == toolName } ?: return 0.0
+        if (p.samples < MIN_SAMPLES || p.successRate == null) return 0.0
+        val rateBonus = (p.successRate - 50) * 0.35
+        val latencyPenalty = (p.avgLatencyMs / 4000.0).coerceAtMost(5.0)
+        return (rateBonus - latencyPenalty).coerceIn(-20.0, 20.0)
+    }
 
     /** 校准建议仅作评估，不会在样本不足时自动改变生产策略。 */
     @Synchronized

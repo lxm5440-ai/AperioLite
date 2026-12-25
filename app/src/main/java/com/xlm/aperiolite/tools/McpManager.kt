@@ -1,0 +1,324 @@
+package com.xlm.aperiolite.tools
+
+import android.content.Context
+import com.xlm.aperiolite.core.AppLog
+import com.xlm.aperiolite.core.ErrorText
+import com.xlm.aperiolite.data.HostGuard
+import com.xlm.aperiolite.data.SecretStore
+import org.json.JSONArray
+import org.json.JSONObject
+
+/**
+ * MCP 服务器安全管理门面。
+ * UI 层只通过本门面访问 MCP 配置、连通性测试与工具发现，
+ * 不直接读写 Ap1State 或 SecretStore，也不向界面暴露明文/密文令牌。
+ */
+object McpManager {
+
+    data class McpServerView(
+        val name: String,
+        val url: String,
+        val enabled: Boolean,
+        val hasToken: Boolean,
+        val tokenReadable: Boolean,
+        val lastToolCount: Int = 0,
+        val lastLatencyMs: Long? = null,
+        val lastError: String = "",
+        val lastCheckedAtMs: Long = 0L
+    )
+
+    data class McpToolInfo(
+        val name: String,
+        val description: String,
+        val requiredParams: List<String> = emptyList()
+    )
+
+    data class McpOpResult(
+        val ok: Boolean,
+        val message: String,
+        val server: McpServerView? = null
+    )
+
+    data class McpTestResult(
+        val ok: Boolean,
+        val serverName: String,
+        val latencyMs: Long,
+        val toolCount: Int,
+        val tools: List<McpToolInfo>,
+        val error: String = ""
+    )
+
+    data class McpDiscoverResult(
+        val ok: Boolean,
+        val serverName: String,
+        val tools: List<McpToolInfo>,
+        val error: String = ""
+    )
+
+    private const val META_KEY = "ap1_mcp_server_meta"
+    private const val MAX_NAME_LEN = 60
+
+    /** 校验 MCP 地址：公网强制 https，局域网/本机允许 http。 */
+    fun validateUrl(rawUrl: String, hasToken: Boolean): String? {
+        val url = rawUrl.trim()
+        if (url.isBlank()) return "请填写 MCP 服务器地址"
+        if (!url.startsWith("https://") && !url.startsWith("http://")) {
+            return "地址必须以 https:// 或 http:// 开头"
+        }
+        val host = HostGuard.hostOf(url)
+        if (host.isBlank()) return "无法识别服务器域名或 IP"
+        val isLocal = HostGuard.isPrivateOrLocalHost(host)
+        if (url.startsWith("http://") && !isLocal) {
+            return if (hasToken) "带令牌的连接不能使用公网 http 明文地址"
+            else "公网 MCP 服务器必须使用 https 地址"
+        }
+        return null
+    }
+
+    /** 列出所有已保存服务器的安全视图（不含令牌内容）。 */
+    fun listServers(ctx: Context): List<McpServerView> {
+        val metaMap = loadMeta(ctx)
+        return McpClient.servers(ctx).map { server ->
+            val hasToken = server.tokenEnc.isNotBlank()
+            val readable = !hasToken || runCatching {
+                !SecretStore.decrypt(server.tokenEnc).isNullOrBlank()
+            }.getOrDefault(false)
+            val meta = metaMap[server.name]
+            McpServerView(
+                name = server.name,
+                url = server.url,
+                enabled = server.enabled,
+                hasToken = hasToken,
+                tokenReadable = readable,
+                lastToolCount = meta?.optInt("toolCount", 0) ?: 0,
+                lastLatencyMs = meta?.optLong("latencyMs", -1L)?.takeIf { it >= 0L },
+                lastError = meta?.optString("lastError").orEmpty(),
+                lastCheckedAtMs = meta?.optLong("checkedAt", 0L) ?: 0L
+            )
+        }
+    }
+
+    /** 新增服务器。verifyConnection=true 时先执行真实 MCP 握手与 tools/list 校验。 */
+    fun addServer(
+        ctx: Context,
+        name: String,
+        url: String,
+        plainToken: String = "",
+        enabled: Boolean = true,
+        verifyConnection: Boolean = true
+    ): McpOpResult {
+        val cleanName = name.trim().take(MAX_NAME_LEN)
+        val cleanUrl = url.trim()
+        val cleanToken = plainToken.trim()
+        if (cleanName.isBlank()) return McpOpResult(false, "请填写服务器名称")
+        validateUrl(cleanUrl, cleanToken.isNotBlank())?.let {
+            return McpOpResult(false, it)
+        }
+        val existing = McpClient.servers(ctx)
+        if (existing.any { it.name.equals(cleanName, ignoreCase = true) }) {
+            return McpOpResult(false, "已存在同名 MCP 服务器「$cleanName」")
+        }
+        val tokenEnc = if (cleanToken.isBlank()) "" else {
+            SecretStore.encrypt(cleanToken)?.takeIf { it.isNotBlank() }
+                ?: return McpOpResult(false, "令牌加密保存失败，未添加")
+        }
+        val server = McpClient.Server(cleanName, cleanUrl, tokenEnc, enabled)
+        var discoveredCount = 0
+        var latencyMs: Long? = null
+        if (verifyConnection) {
+            val started = System.currentTimeMillis()
+            val result = runCatching {
+                McpClient.call(server, "tools/list", JSONObject())
+            }.getOrElse { e ->
+                val msg = ErrorText.of(e, "握手失败")
+                return McpOpResult(false, "连接验证失败，未添加：$msg")
+            }
+            latencyMs = (System.currentTimeMillis() - started).coerceAtLeast(0L)
+            discoveredCount = parseTools(result).size
+        }
+        val saved = McpClient.save(ctx, existing + server)
+        if (!saved) return McpOpResult(false, "MCP 配置保存失败，未添加")
+        if (latencyMs != null) {
+            saveMetaEntry(ctx, cleanName, discoveredCount, latencyMs, "")
+        }
+        val view = listServers(ctx).firstOrNull { it.name == cleanName }
+        val suffix = if (verifyConnection) "（握手成功，发现 $discoveredCount 个工具）" else "（已保存，未验证连接）"
+        return McpOpResult(true, "已添加 MCP「$cleanName」$suffix", view)
+    }
+
+    /**
+     * 编辑服务器。newToken 为 null 或空白时保留原有加密令牌，避免误清空；
+     * 若要主动清除令牌，请传 clearToken = true。
+     */
+    fun updateServer(
+        ctx: Context,
+        oldName: String,
+        newName: String,
+        newUrl: String,
+        newToken: String? = null,
+        clearToken: Boolean = false,
+        enabled: Boolean = true,
+        verifyConnection: Boolean = false
+    ): McpOpResult {
+        val existing = McpClient.servers(ctx)
+        val old = existing.firstOrNull { it.name == oldName }
+            ?: return McpOpResult(false, "未找到 MCP 服务器「$oldName」")
+        val cleanName = newName.trim().take(MAX_NAME_LEN)
+        val cleanUrl = newUrl.trim()
+        if (cleanName.isBlank()) return McpOpResult(false, "服务器名称不能为空")
+        if (!cleanName.equals(oldName, ignoreCase = true) &&
+            existing.any { it.name.equals(cleanName, ignoreCase = true) }
+        ) {
+            return McpOpResult(false, "已存在同名 MCP 服务器「$cleanName」")
+        }
+        val nextTokenEnc = when {
+            clearToken -> ""
+            !newToken.isNullOrBlank() -> SecretStore.encrypt(newToken.trim())
+                ?.takeIf { it.isNotBlank() }
+                ?: return McpOpResult(false, "新令牌加密保存失败，未修改")
+            else -> old.tokenEnc
+        }
+        validateUrl(cleanUrl, nextTokenEnc.isNotBlank())?.let {
+            return McpOpResult(false, it)
+        }
+        val updated = McpClient.Server(cleanName, cleanUrl, nextTokenEnc, enabled)
+        var toolCount: Int? = null
+        var latencyMs: Long? = null
+        if (verifyConnection) {
+            val started = System.currentTimeMillis()
+            val result = runCatching {
+                McpClient.call(updated, "tools/list", JSONObject())
+            }.getOrElse { e ->
+                return McpOpResult(false, "连接验证失败，未保存修改：${ErrorText.of(e, "连接异常")}")
+            }
+            latencyMs = (System.currentTimeMillis() - started).coerceAtLeast(0L)
+            toolCount = parseTools(result).size
+        }
+        val nextList = existing.map { if (it.name == oldName) updated else it }
+        if (!McpClient.save(ctx, nextList)) return McpOpResult(false, "MCP 配置保存失败")
+        if (oldName != cleanName) removeMetaEntry(ctx, oldName)
+        if (latencyMs != null && toolCount != null) {
+            saveMetaEntry(ctx, cleanName, toolCount, latencyMs, "")
+        }
+        val view = listServers(ctx).firstOrNull { it.name == cleanName }
+        return McpOpResult(true, "已更新 MCP「$cleanName」", view)
+    }
+
+    /** 删除服务器及其状态元数据。 */
+    fun removeServer(ctx: Context, name: String): McpOpResult {
+        val existing = McpClient.servers(ctx)
+        val hit = existing.firstOrNull { it.name == name }
+            ?: return McpOpResult(false, "未找到 MCP 服务器「$name」")
+        if (!McpClient.save(ctx, existing.filterNot { it.name == hit.name })) {
+            return McpOpResult(false, "删除保存失败")
+        }
+        removeMetaEntry(ctx, hit.name)
+        return McpOpResult(true, "已删除 MCP「${hit.name}」")
+    }
+
+    /** 启用或停用指定服务器。 */
+    fun setEnabled(ctx: Context, name: String, enabled: Boolean): McpOpResult {
+        val existing = McpClient.servers(ctx)
+        val hit = existing.firstOrNull { it.name == name }
+            ?: return McpOpResult(false, "未找到 MCP 服务器「$name」")
+        val nextList = existing.map {
+            if (it.name == hit.name) it.copy(enabled = enabled) else it
+        }
+        if (!McpClient.save(ctx, nextList)) return McpOpResult(false, "状态保存失败")
+        val view = listServers(ctx).firstOrNull { it.name == hit.name }
+        return McpOpResult(
+            true,
+            if (enabled) "已启用 MCP「${hit.name}」" else "已停用 MCP「${hit.name}」",
+            view
+        )
+    }
+
+    /** 执行真实连接测试（initialize + tools/list），返回耗时和发现的工具清单。 */
+    fun testConnection(ctx: Context, name: String): McpTestResult {
+        val server = McpClient.servers(ctx).firstOrNull { it.name == name }
+            ?: return McpTestResult(false, name, 0L, 0, emptyList(), "未找到 MCP 服务器「$name」")
+        val started = System.currentTimeMillis()
+        return try {
+            val res = McpClient.call(server, "tools/list", JSONObject())
+            val latency = (System.currentTimeMillis() - started).coerceAtLeast(0L)
+            val tools = parseTools(res)
+            saveMetaEntry(ctx, server.name, tools.size, latency, "")
+            McpTestResult(true, server.name, latency, tools.size, tools)
+        } catch (e: Exception) {
+            val latency = (System.currentTimeMillis() - started).coerceAtLeast(0L)
+            val err = ErrorText.of(e, "连接失败")
+            saveMetaEntry(ctx, server.name, 0, latency, err)
+            McpTestResult(false, server.name, latency, 0, emptyList(), err)
+        }
+    }
+
+    /** 自动发现指定服务器的工具列表。 */
+    fun discoverTools(ctx: Context, name: String): McpDiscoverResult {
+        val tested = testConnection(ctx, name)
+        return McpDiscoverResult(
+            ok = tested.ok,
+            serverName = tested.serverName,
+            tools = tested.tools,
+            error = tested.error
+        )
+    }
+
+    /** 解析 MCP tools/list 返回的 JSON 工具结构（纯函数，便于单测）。 */
+    fun parseTools(result: JSONObject): List<McpToolInfo> {
+        val arr = result.optJSONArray("tools") ?: return emptyList()
+        return (0 until arr.length()).mapNotNull { i ->
+            val o = arr.optJSONObject(i) ?: return@mapNotNull null
+            val toolName = o.optString("name").trim()
+            if (toolName.isBlank()) return@mapNotNull null
+            val desc = o.optString("description").trim().take(240)
+            val schema = o.optJSONObject("inputSchema")
+            val reqArr = schema?.optJSONArray("required")
+            val required = if (reqArr == null) emptyList() else {
+                (0 until reqArr.length()).mapNotNull { j ->
+                    reqArr.optString(j).takeIf { it.isNotBlank() }
+                }
+            }
+            McpToolInfo(toolName, desc, required)
+        }
+    }
+
+    private fun loadMeta(ctx: Context): MutableMap<String, JSONObject> {
+        val map = LinkedHashMap<String, JSONObject>()
+        val arr = Ap1State.jsonArray(ctx, META_KEY)
+        for (i in 0 until arr.length()) {
+            val o = arr.optJSONObject(i) ?: continue
+            val name = o.optString("name").trim()
+            if (name.isNotBlank()) map[name] = o
+        }
+        return map
+    }
+
+    private fun saveMetaMap(ctx: Context, map: Map<String, JSONObject>) {
+        val arr = JSONArray()
+        map.values.forEach { arr.put(it) }
+        runCatching { Ap1State.saveJsonArray(ctx, META_KEY, arr) }
+            .onFailure { AppLog.swallowed("McpManager", it) }
+    }
+
+    private fun saveMetaEntry(
+        ctx: Context,
+        name: String,
+        toolCount: Int,
+        latencyMs: Long,
+        lastError: String
+    ) {
+        val map = loadMeta(ctx)
+        map[name] = JSONObject()
+            .put("name", name)
+            .put("toolCount", toolCount)
+            .put("latencyMs", latencyMs)
+            .put("lastError", lastError.take(200))
+            .put("checkedAt", System.currentTimeMillis())
+        saveMetaMap(ctx, map)
+    }
+
+    private fun removeMetaEntry(ctx: Context, name: String) {
+        val map = loadMeta(ctx)
+        if (map.remove(name) != null) saveMetaMap(ctx, map)
+    }
+}

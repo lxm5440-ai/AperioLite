@@ -21,6 +21,124 @@ internal object GithubConnector {
     data class IssueInput(val owner: String, val repo: String,
         val title: String, val body: String)
 
+    data class ConnectionStatus(
+        val ok: Boolean,
+        val login: String = "",
+        val displayName: String = "",
+        val tokenType: String = "",
+        val scopes: List<String> = emptyList(),
+        val rateLimitRemaining: Int? = null,
+        val rateLimitTotal: Int? = null,
+        val error: String = "",
+        val checkedAtMs: Long = System.currentTimeMillis()
+    )
+
+    /** 校验并更新 GitHub 账号与访问令牌（令牌仅经 Store 加密保存）。 */
+    fun updateCredential(ctx: Context, username: String, token: String): Pair<Boolean, String> {
+        val cleanUser = username.trim()
+        val cleanToken = token.trim()
+        if (cleanUser.isEmpty()) return false to "请先填写 GitHub 用户名"
+        if ("@" in cleanUser) return false to "请填 GitHub 用户名，不是邮箱"
+        if (!cleanUser.matches(Regex("[A-Za-z0-9](?:[A-Za-z0-9-]{0,37}[A-Za-z0-9])?"))) {
+            return false to "GitHub 用户名格式不正确"
+        }
+        val store = Store(ctx)
+        if (cleanToken.isEmpty() && !store.accountConfigured("github")) {
+            return false to "请先填写访问令牌"
+        }
+        val saved = store.saveAccount("github", cleanUser, "", cleanToken.takeIf { it.isNotEmpty() })
+        if (!saved) return false to "账号格式校验失败，未保存"
+        if (cleanToken.isNotEmpty() && store.accountSecret("github") != cleanToken) {
+            return false to "令牌加密保存失败，请稍后重试"
+        }
+        return true to "GitHub 凭据已加密保存"
+    }
+
+    /** 断开 GitHub 连接并清除本地加密凭据。 */
+    fun disconnect(ctx: Context): Boolean {
+        return runCatching { Store(ctx).clearAccount("github"); true }
+            .onFailure { AppLog.swallowed("GithubConnector", it) }
+            .getOrDefault(false)
+    }
+
+    /** 真实调用 GitHub /user 验证连接状态、令牌类型、权限范围及剩余额度。 */
+    fun verifyConnection(ctx: Context, tokenOverride: String? = null): ConnectionStatus {
+        val tk = tokenOverride?.trim().takeUnless { it.isNullOrBlank() } ?: token(ctx)
+        if (tk.isBlank()) {
+            return ConnectionStatus(ok = false, error = "未配置 GitHub 访问令牌")
+        }
+        val url = API + "user"
+        if (!HostGuard.requireHttpsForKey(url, tk) || !HostGuard.hostMatches(url, "api.github.com")) {
+            return ConnectionStatus(ok = false, error = "GitHub 请求地址安全校验失败")
+        }
+        return try {
+            val req = Request.Builder().url(url)
+                .header("User-Agent", "AperioLite")
+                .header("Accept", "application/vnd.github+json")
+                .header("X-GitHub-Api-Version", "2022-11-28")
+                .header("Authorization", "Bearer $tk")
+                .get().build()
+            SharedHttp.client(connectSec = 15, readSec = 25, writeSec = 15, callSec = 35)
+                .newCall(req).execute().use { resp ->
+                    val raw = SharedHttp.limitedTruncate(resp, 128 * 1024)
+                    val remain = resp.header("X-RateLimit-Remaining")?.toIntOrNull()
+                    val total = resp.header("X-RateLimit-Limit")?.toIntOrNull()
+                    val scopeHeader = resp.header("X-OAuth-Scopes").orEmpty()
+                    val scopes = scopeHeader.split(',').map { it.trim() }.filter { it.isNotBlank() }
+                    val tokenType = when {
+                        tk.startsWith("github_pat_") -> "Fine-grained PAT"
+                        tk.startsWith("ghp_") -> "Classic PAT"
+                        scopes.isNotEmpty() -> "OAuth / Classic"
+                        else -> "Token"
+                    }
+                    if (!resp.isSuccessful) {
+                        val msg = runCatching { JSONObject(raw).optString("message") }
+                            .getOrDefault("").take(160)
+                        val reason = when (resp.code) {
+                            401 -> "令牌无效或已过期"
+                            403 -> "拒绝访问或触发额度限制"
+                            else -> "HTTP ${resp.code}"
+                        }
+                        return ConnectionStatus(
+                            ok = false,
+                            tokenType = tokenType,
+                            scopes = scopes,
+                            rateLimitRemaining = remain,
+                            rateLimitTotal = total,
+                            error = if (msg.isBlank()) reason else "$reason：$msg"
+                        )
+                    }
+                    val o = JSONObject(raw)
+                    ConnectionStatus(
+                        ok = true,
+                        login = o.optString("login"),
+                        displayName = o.optString("name"),
+                        tokenType = tokenType,
+                        scopes = scopes,
+                        rateLimitRemaining = remain,
+                        rateLimitTotal = total
+                    )
+                }
+        } catch (e: Exception) {
+            ConnectionStatus(
+                ok = false,
+                error = "连接失败：${com.xlm.aperiolite.core.ErrorText.of(e, "网络异常")}"
+            )
+        }
+    }
+
+    /** 检查当前令牌的可用权限与仓库访问能力。 */
+    fun checkPermissions(ctx: Context): ConnectionStatus {
+        val status = verifyConnection(ctx)
+        if (!status.ok) return status
+        if (status.scopes.isNotEmpty()) return status
+        val repoCheck = request(ctx, "GET", "user/repos?per_page=1")
+        val derived = buildList {
+            if (repoCheck.ok) add("repositories:read")
+        }
+        return status.copy(scopes = derived)
+    }
+
     fun parseRepository(text: String): Pair<String, String>? {
         val raw = text.trim()
         if (raw.startsWith("{")) {
