@@ -372,6 +372,8 @@ class FloatingDotService : Service() {
     }
     private var wakeSavedGen = -1
     private var imeBottomInset = 0
+    // 普通悬浮小窗键盘弹出前的原始 Y；IME 收起后恢复，不累计位移。
+    private var panelImeOriginY: Int? = null
     // IME 动画期间系统会连续派发 Insets；延迟合并到动画稳定后再移动悬浮窗，
     // 避免每一帧都 updateViewLayout 导致键盘与底部窗互相抢位置、闪烁。
     private var wakeImeLayoutRunnable: Runnable? = null
@@ -687,18 +689,36 @@ class FloatingDotService : Service() {
         if (Build.VERSION.SDK_INT >= 30) {
             frame.setOnApplyWindowInsetsListener { _, insets ->
                 imeBottomInset = insets.getInsets(WindowInsets.Type.ime()).bottom
-                if (mode == Mode.WAKE) {
+                if (mode == Mode.PANEL || mode == Mode.WAKE) {
                     wakeImeLayoutRunnable?.let { handler.removeCallbacks(it) }
                     val settle = Runnable {
                         wakeImeLayoutRunnable = null
-                        if (!destroyed && mode == Mode.WAKE) {
-                            if (wakeKeepPanelGeometry) {
-                                val lp = params
+                        if (!destroyed && (mode == Mode.PANEL || mode == Mode.WAKE)) {
+                            val lp = params
+                            if (mode == Mode.PANEL) {
+                                val w = lp?.width ?: panelW
+                                val h = lp?.height ?: panelH
+                                if (imeBottomInset > 0) {
+                                    val originY = panelImeOriginY ?: (lp?.y
+                                        ?: clampY(anchorY - dp(40), h))
+                                    panelImeOriginY = originY
+                                    val y = FloatingImeLayoutLogic.fitAboveIme(
+                                        originY, screenH, imeBottomInset, h, dp(12))
+                                    moveTo(lp?.x ?: panelX(), y, w, h, false)
+                                } else {
+                                    panelImeOriginY?.let { origin ->
+                                        moveTo(lp?.x ?: panelX(),
+                                            clampY(origin, h), w, h, false)
+                                    }
+                                    panelImeOriginY = null
+                                }
+                            } else if (wakeKeepPanelGeometry) {
                                 val w = lp?.width ?: panelW
                                 val h = lp?.height ?: panelH
                                 val originY = clampY(wakePanelOriginY, h)
                                 val y = if (imeBottomInset > 0)
-                                    clampY(min(originY, screenH - imeBottomInset - h - dp(12)), h)
+                                    FloatingImeLayoutLogic.fitAboveIme(
+                                        originY, screenH, imeBottomInset, h, dp(12))
                                 else originY
                                 moveTo(lp?.x ?: panelX(), y, w, h, false)
                             } else {
@@ -3615,7 +3635,9 @@ class FloatingDotService : Service() {
         clearPanelPreview()
         val currentParams = params
         wakeKeepPanelGeometry = true
-        wakePanelOriginY = currentParams?.y ?: clampY(anchorY - dp(40), panelH)
+        wakePanelOriginY = panelImeOriginY ?: currentParams?.y
+            ?: clampY(anchorY - dp(40), panelH)
+        panelImeOriginY = null
         wakeVoiceSession = false
         wakeContinuous = false
         wakeFollowUpListening = false

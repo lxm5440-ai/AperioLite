@@ -3,6 +3,7 @@ package com.xlm.aperiolite.tools
 import android.content.Context
 import com.xlm.aperiolite.data.HostGuard
 import com.xlm.aperiolite.data.Store
+import com.xlm.aperiolite.core.SharedHttp
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
@@ -104,7 +105,8 @@ internal object GithubConnector {
                     .toRequestBody("application/json; charset=utf-8".toMediaType()))
                 else -> return ToolResult(false, "不支持的 GitHub 操作，未发送请求。")
             }
-            sharedHttp.newCall(builder.build()).execute().use { response ->
+            SharedHttp.client(connectSec = 15, readSec = 30, writeSec = 30, callSec = 45)
+                .newCall(builder.build()).execute().use { response ->
                 val raw = SharedHttp.limitedTruncate(response, 256 * 1024)
                 if (!response.isSuccessful) {
                     val message = runCatching {
@@ -171,6 +173,35 @@ internal object GithubConnector {
             else "$owner/$repo 未关闭问题：\n" + lines.joinToString("\n"))
         } catch (_: Exception) {
             ToolResult(false, "GitHub 问题列表响应格式无法识别。")
+        }
+    }
+
+    fun listPullRequests(ctx: Context, text: String): ToolResult {
+        val pair = parseRepository(text) ?: return ToolResult(false,
+            "没识别出仓库。请提供 owner/repo，例如：列出 GitHub PR openai/whisper")
+        val (owner, repo) = pair
+        val result = request(ctx, "GET",
+            "repos/$owner/$repo/pulls?state=open&per_page=30")
+        if (!result.ok) return result
+        return try {
+            val array = JSONArray(result.text)
+            val lines = (0 until array.length()).mapNotNull { i ->
+                val o = array.optJSONObject(i) ?: return@mapNotNull null
+                val number = o.optInt("number")
+                val title = o.optString("title").take(140)
+                if (number <= 0 || title.isBlank()) return@mapNotNull null
+                val head = o.optJSONObject("head")?.optString("ref").orEmpty()
+                val base = o.optJSONObject("base")?.optString("ref").orEmpty()
+                val draft = if (o.optBoolean("draft")) "（草稿）" else ""
+                "#$number $title$draft" +
+                    if (head.isBlank() || base.isBlank()) "" else " [$head → $base]"
+            }
+            ToolResult(true, if (lines.isEmpty())
+                "$owner/$repo 没有未关闭的 Pull Request。"
+            else "$owner/$repo 未关闭 Pull Request（最多30个）：\n" +
+                lines.joinToString("\n"))
+        } catch (_: Exception) {
+            ToolResult(false, "GitHub Pull Request 列表响应格式无法识别。")
         }
     }
 

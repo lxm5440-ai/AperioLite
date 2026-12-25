@@ -664,7 +664,7 @@ fun dormantDirectTool(text: String): Tool? {
  */
 private val READ_ONLY_MODEL_TOOLS = setOf(
     "capability_list", "datetime", "system_status", "web_search",
-    "github_query", "github_repositories", "github_list_issues",
+    "github_query", "github_repositories", "github_list_issues", "github_list_pull_requests",
     "read_url", "find_file", "list_files",
     "read_file", "file_info", "workspace_files",
     "recent_notifications",

@@ -338,3 +338,18 @@ object WakeLaunchLogic {
         "底部窗没弹出来，没拉主界面。点通知重试，" +
             "或再喊一次「小欧小欧」。"
 }
+
+
+/** 悬浮窗键盘避让几何（纯逻辑，可单测）。屏幕坐标只向上避让，
+ *  键盘收起时由调用方恢复保存的 originY，避免反复 Insets 累积漂移。 */
+object FloatingImeLayoutLogic {
+    fun fitAboveIme(originY: Int, screenHeight: Int, imeBottomInset: Int,
+                    windowHeight: Int, gap: Int): Int {
+        if (imeBottomInset <= 0 || screenHeight <= 0 || windowHeight <= 0)
+            return originY
+        val minY = gap.coerceAtLeast(0)
+        val maxY = (screenHeight - imeBottomInset - windowHeight -
+            gap.coerceAtLeast(0)).coerceAtLeast(minY)
+        return originY.coerceIn(minY, maxY)
+    }
+}
