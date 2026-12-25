@@ -11106,6 +11106,7 @@ class MainActivity : ComponentActivity() {
                                     }
                                 }
                             }
+                        }
                         OutlinedTextField(
                             input, { input = it },
                             modifier = Modifier.weight(1f),
