@@ -129,11 +129,13 @@ class CapabilityHubTest {
         PluginRegistry.setEnabled(manifest.id, false)
         assertTrue(registeredProvider()?.availability?.state ==
             CapabilityAvailabilityState.UNAVAILABLE)
+        assertFalse(registeredProvider()?.descriptor?.enabled ?: true)
 
         PluginRegistry.setEnabled(manifest.id, true)
         assertTrue(PluginRegistry.unregister(manifest.id).ok)
         assertTrue(registeredProvider()?.availability?.state ==
             CapabilityAvailabilityState.UNAVAILABLE)
+        assertFalse(registeredProvider()?.descriptor?.enabled ?: true)
         assertFalse(CapabilityHub.resolve(
             context,
             CapabilityQuery(CapabilityDomain.PERSONAL_PRODUCTIVITY)
