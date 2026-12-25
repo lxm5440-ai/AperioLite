@@ -141,6 +141,7 @@ class FloatingDotService : Service() {
     internal var userBubble: TextView? = null
     internal var chatScroll: ScrollView? = null
     internal var panelChatColumn: LinearLayout? = null
+    internal var panelHistoryColumn: LinearLayout? = null
     internal var wakeHistoryColumn: LinearLayout? = null
     internal var inputView: EditText? = null
     internal var panelPreviewRow: LinearLayout? = null
@@ -892,6 +893,7 @@ class FloatingDotService : Service() {
         // 旋转/分屏后按当前屏宽刷新，旧maxWidth会把暂停键挤出窗
         wakeUserBubble?.maxWidth = max(dp(160), wakeW - dp(120))
         wakeContent?.visibility = if (expanded) View.VISIBLE else View.GONE
+        if (expanded) refreshWakeConversationHistory()
         handler.removeCallbacks(idleRunnable)
         val h = wakeH()
         root?.visibility = View.VISIBLE
