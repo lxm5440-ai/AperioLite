@@ -697,8 +697,8 @@ internal fun MainActivity.settingsPermissionsPart(scope: ColumnScope, s: MainAct
                                 fontSize = 14.sp,
                                 fontWeight = FontWeight.SemiBold)
                             Text(
-                                "启用后，在支持系统助手手势的界面可直接呼出「问当前屏幕」面板；" +
-                                    "不会后台常驻监听唤醒词，也不会绕过锁屏或应用隐私限制。",
+                                "启用后，通过系统助手手势呼出 AP 助手面板，会自动开始连续语音；" +
+                                    "说完自动接着听，可在面板中结束。不会后台常驻监听唤醒词，也不会绕过锁屏或应用隐私限制。",
                                 color = SubInk, fontSize = 12.sp,
                                 lineHeight = 18.sp)
                             OutlinedButton(
