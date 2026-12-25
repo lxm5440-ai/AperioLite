@@ -797,8 +797,7 @@ internal fun MainActivity.settingsMid(scope: ColumnScope, s: MainActivity.AppSta
                                     .heightIn(min = 48.dp),
                                 contentPadding = PaddingValues(
                                     horizontal = 8.dp, vertical = 6.dp)) {
-                                Text(if (cloudBusy) "处理中…"
-                                    "备份")
+                                Text(if (cloudBusy) "处理中…" else "备份")
                             }
                             OutlinedButton(
                                 onClick = { startRestoreCheck() },
@@ -812,7 +811,6 @@ internal fun MainActivity.settingsMid(scope: ColumnScope, s: MainActivity.AppSta
                             }
                         }
                         }
-                        backupRoute()
                         backupExecute()
                         }
                         }
