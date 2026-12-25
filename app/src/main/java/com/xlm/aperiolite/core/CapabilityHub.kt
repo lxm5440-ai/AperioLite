@@ -238,7 +238,10 @@ object CapabilityHub {
                 .onFailure { AppLog.swallowed("CapabilityHub", it) }
                 .getOrNull() ?: return@flatMap emptyList()
             if (descriptor.domain !in domains ||
-                descriptor.cost != CapabilityCost.FREE) return@flatMap emptyList()
+                descriptor.cost != CapabilityCost.FREE ||
+                (!descriptor.localOnly &&
+                    descriptor.domain != CapabilityDomain.WEB_SEARCH))
+                return@flatMap emptyList()
             runCatching { provider.tools() }
                 .onFailure { AppLog.swallowed("CapabilityHub", it) }
                 .getOrDefault(emptyList())
@@ -312,7 +315,8 @@ private class RegisteredPluginCapabilityProvider(
         PluginRegistry.capabilitySnapshot(pluginId)
 
     private val freeLocalIds = setOf(
-        "daily", "system", "document", "notifications", "terminal",
+        "daily", "system", "document", "office", "file_ops",
+        "archiveinspect", "notifications", "terminal", "codepreview",
         "clipboard", "devicectl", "calc", "notes", "screenshot", "media",
         "files", "settings", "calendar", "qr", "ledger", "countdown",
         "texttools", "quickopen", "deviceinfo", "todo", "habit",
