@@ -26,7 +26,7 @@ class MemoryEngineAuditTest {
 
     @Test fun searchRanksRecentMatchingEntriesHigher() {
         val old = MemoryEngine.Entry("old", "习惯", "每天早上喝咖啡", updatedAtMs = 0L)
-        val recent = MemoryEngine.Entry("new", "习惯", "每天早上喝美式咖啡", updatedAtMs = 90L * 24 * 60 * 60 * 1000L)
+        val recent = MemoryEngine.Entry("new", "习惯", "每天早上喝咖啡", updatedAtMs = 90L * 24 * 60 * 60 * 1000L)
         val hits = MemoryEngine.search(
             listOf(old, recent),
             "早上喝咖啡",

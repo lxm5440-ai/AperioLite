@@ -26,7 +26,8 @@ object SyncEnvelope {
 
     private val sensitiveKeyTokens = listOf(
         "token", "secret", "password", "apikey", "api_key",
-        "credential", "accesstoken", "refreshtoken", "keystore", "privatekey"
+        "credential", "accesstoken", "refreshtoken", "keystore", "privatekey",
+        "oauth_state", "pkce_verifier", "code_verifier"
     )
     private val sensitivePayloadPatterns = listOf(
         Regex("""sk-[A-Za-z0-9_-]{12,}"""),

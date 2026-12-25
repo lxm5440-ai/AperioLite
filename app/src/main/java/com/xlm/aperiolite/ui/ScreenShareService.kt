@@ -1,7 +1,5 @@
 package com.xlm.aperiolite.ui
 
-import com.xlm.aperiolite.core.AppLog
-
 import android.app.Notification
 import android.app.NotificationChannel
 import android.app.NotificationManager
