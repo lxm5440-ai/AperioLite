@@ -1,41 +1,18 @@
 <vector xmlns:android="http://schemas.android.com/apk/res/android"
     android:width="108dp" android:height="108dp"
     android:viewportWidth="108" android:viewportHeight="108">
-    <!-- Luminous orbital ring, kept behind the assistant so the silhouette stays clear. -->
-    <path android:fillColor="#00000000" android:strokeColor="#9BEFFF"
-        android:strokeWidth="3.2" android:strokeLineCap="round"
-        android:pathData="M13,70 C18,43 42,22 68,25 C90,28 102,47 94,66 C86,84 59,94 35,86 C18,81 9,76 13,70 Z"/>
-    <!-- Soft ear pieces. -->
-    <path android:fillColor="#DDF5FF"
-        android:pathData="M20,43 C15,43 12,47 12,53 L12,61 C12,67 16,71 21,71 L29,71 L29,43 Z"/>
-    <path android:fillColor="#75C8FF"
-        android:pathData="M18,48 C16,48 15,50 15,53 L15,61 C15,64 17,66 20,66 L25,66 L25,48 Z"/>
-    <path android:fillColor="#DDF5FF"
-        android:pathData="M88,43 C93,43 96,47 96,53 L96,61 C96,67 92,71 87,71 L79,71 L79,43 Z"/>
-    <path android:fillColor="#75C8FF"
-        android:pathData="M90,48 C92,48 93,50 93,53 L93,61 C93,64 91,66 88,66 L83,66 L83,48 Z"/>
-    <!-- Main glass-white assistant shell. -->
-    <path android:fillColor="#F7FCFF" android:strokeColor="#D7EEFF"
-        android:strokeWidth="1.2"
-        android:pathData="M39,19 C32,19 27,24 27,31 L27,72 C27,81 33,87 42,87 L66,87 C75,87 81,81 81,72 L81,31 C81,24 76,19 69,19 Z"/>
-    <path android:fillColor="#DCEEFF"
-        android:pathData="M33,29 C33,25 36,23 40,23 L66,23 C70,23 74,26 74,30 L74,33 C64,29 45,29 33,35 Z"/>
-    <!-- Deep glass visor. -->
-    <path android:fillColor="#10285D"
-        android:pathData="M34,43 C34,37 39,33 45,33 L63,33 C69,33 74,37 74,43 L74,62 C74,68 69,73 63,73 L45,73 C39,73 34,68 34,62 Z"/>
-    <path android:fillColor="#244B91"
-        android:pathData="M38,42 C40,38 43,37 48,37 L62,37 C67,37 70,39 71,43 C63,40 48,40 38,45 Z"/>
-    <!-- Cyan eyes. -->
-    <path android:fillColor="#9AF7FF"
-        android:pathData="M44,46 C44,43 46,41 48,41 C51,41 53,43 53,46 L53,58 C53,61 51,63 48,63 C46,63 44,61 44,58 Z"/>
-    <path android:fillColor="#9AF7FF"
-        android:pathData="M57,46 C57,43 59,41 62,41 C64,41 66,43 66,46 L66,58 C66,61 64,63 62,63 C59,63 57,61 57,58 Z"/>
-    <!-- A small guiding spark. -->
+    <!-- Aperio: an abstract aperture / flowing intelligence mark, not a mascot. -->
+    <path android:fillColor="#00000000" android:strokeColor="#B8F5FF"
+        android:strokeWidth="8" android:strokeLineCap="round" android:strokeLineJoin="round"
+        android:pathData="M28,72 C36,55 42,34 54,27 C65,21 72,35 79,51 C86,67 91,78 80,83 C69,89 57,76 47,66 C37,56 27,56 22,66 C17,77 27,86 38,82 C51,78 60,59 68,46"/>
+    <path android:fillColor="#00000000" android:strokeColor="#FFFFFF"
+        android:strokeWidth="6" android:strokeLineCap="round" android:strokeLineJoin="round"
+        android:pathData="M28,72 C36,55 42,34 54,27 C65,21 72,35 79,51 C86,67 91,78 80,83 C69,89 57,76 47,66 C37,56 27,56 22,66 C17,77 27,86 38,82 C51,78 60,59 68,46"/>
+    <path android:fillColor="#00000000" android:strokeColor="#B4A5FF"
+        android:strokeWidth="4.5" android:strokeLineCap="round"
+        android:pathData="M38,82 C51,78 60,59 68,46"/>
     <path android:fillColor="#FFFFFF"
-        android:pathData="M83,16 L86,23 L93,26 L86,29 L83,36 L80,29 L73,26 L80,23 Z"/>
-    <path android:fillColor="#FFFFFF"
-        android:pathData="M24,28 L26,32 L30,34 L26,36 L24,40 L22,36 L18,34 L22,32 Z"/>
-    <!-- Front glint on the orbital ring. -->
-    <path android:fillColor="#C7FBFF"
-        android:pathData="M79,79 L81,84 L86,86 L81,88 L79,93 L77,88 L72,86 L77,84 Z"/>
+        android:pathData="M81,17 L84,25 L92,28 L84,31 L81,39 L78,31 L70,28 L78,25 Z"/>
+    <path android:fillColor="#A7F3FF"
+        android:pathData="M22,29 L24,34 L29,36 L24,38 L22,43 L20,38 L15,36 L20,34 Z"/>
 </vector>
