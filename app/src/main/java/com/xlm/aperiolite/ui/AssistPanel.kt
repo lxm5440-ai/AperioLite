@@ -137,6 +137,8 @@ open class AssistPanelSession(ctx: Context) : VoiceInteractionSession(ctx) {
     // 系统助手语音会话状态。会话生命周期跟随系统面板：
     // 呼出自动听，识别后自动问，回答/播报完成再听；隐藏立即结束。
     @Volatile private var continuousVoiceSession = false
+    @Volatile private var panelShown = false
+    private var voiceStartGeneration = 0
     private var autoVoiceIdleSince = 0L
     private val autoVoicePump = object : Runnable {
         override fun run() {
@@ -170,7 +172,31 @@ open class AssistPanelSession(ctx: Context) : VoiceInteractionSession(ctx) {
         }
     }
 
+    /**
+     * VoiceInteractionSession 的 onShow 可能先于内容视图绑定。
+     * 以会话代次+控件就绪作为启动条件，避免第一次呼出时
+     * 自动开麦发生在 input/voiceBtn 尚未创建的窗口阶段。
+     */
+    private fun scheduleContinuousVoiceStart(
+        generation: Int, attempt: Int = 0
+    ) {
+        if (!panelShown || generation != voiceStartGeneration ||
+            continuousVoiceSession) return
+        if (window == null || voiceBtn == null || statusView == null) {
+            if (attempt < 24) {
+                main.postDelayed({
+                    scheduleContinuousVoiceStart(generation, attempt + 1)
+                }, 150L)
+            } else {
+                statusView?.text = "助手面板尚未准备好，点语音按钮重试。"
+            }
+            return
+        }
+        beginContinuousVoice()
+    }
+
     private fun beginContinuousVoice() {
+        if (!panelShown || continuousVoiceSession) return
         continuousVoiceSession = true
         autoVoiceIdleSince = 0L
         voiceBtn?.text = "结束语音"
@@ -318,10 +344,18 @@ open class AssistPanelSession(ctx: Context) : VoiceInteractionSession(ctx) {
             if (leftDp > 0) leftMargin = dp(leftDp)
         }
 
-    override fun onCreateContentView(): View =
-        ServiceGuard.guard("AssistPanel", fallbackContentView()) {
-            createContentViewInner()
+    override fun onCreateContentView(): View {
+        val content = ServiceGuard.guard(
+            "AssistPanel", fallbackContentView()
+        ) { createContentViewInner() }
+        if (panelShown) {
+            val generation = voiceStartGeneration
+            main.post {
+                scheduleContinuousVoiceStart(generation)
+            }
         }
+        return content
+    }
 
     /** 建窗失败的极简兜底窗：明说打不开、能关闭，不崩进程。 */
     private fun fallbackContentView(): View =
@@ -542,6 +576,8 @@ open class AssistPanelSession(ctx: Context) : VoiceInteractionSession(ctx) {
 
     private fun onShowInner(args: Bundle?, showFlags: Int) {
         super.onShow(args, showFlags)
+        panelShown = true
+        val voiceGeneration = ++voiceStartGeneration
         runCatching { DisplayRefresh.applyTo(window.window, appCtx) }
             .onFailure { AppLog.swallowed("AssistPanel", it) }
         // 每次唤起都是新一轮：旧问答/旧屏幕不串到这次
@@ -580,13 +616,13 @@ open class AssistPanelSession(ctx: Context) : VoiceInteractionSession(ctx) {
         } else {
             refreshScreenUi()
         }
-        // onShow 可能早于系统窗口完成布局；延迟启动，确保控件
-        // 已绑定且窗口可见。权限缺失时由启动函数明确提示。
+        // 不假定 onShow 时内容视图已就绪；由带代次的启动器
+        // 等待窗口和语音控件就绪。onHide 会使旧任务立即失效。
         main.postDelayed({
             ServiceGuard.guardUnit("AssistPanel") {
-                if (window != null) beginContinuousVoice()
+                scheduleContinuousVoiceStart(voiceGeneration)
             }
-        }, 500L)
+        }, 250L)
     }
 
     override fun onHandleAssist(
@@ -639,12 +675,16 @@ open class AssistPanelSession(ctx: Context) : VoiceInteractionSession(ctx) {
 
     override fun onHide() {
         ServiceGuard.guardUnit("AssistPanel") {
+            panelShown = false
+            voiceStartGeneration++
             super.onHide()
             endContinuousVoice("助手面板已关闭，语音已停止。")
         }
     }
 
     override fun onDestroy() {
+        panelShown = false
+        voiceStartGeneration++
         // 销毁竞态兜底：朗读/识别已关再关、迟到回调都只记日志；
         // 先摘引用再关，关的过程中回调进来也拿不到半截对象
         ServiceGuard.guardUnit("AssistPanel") { cancelSignal?.cancel() }
