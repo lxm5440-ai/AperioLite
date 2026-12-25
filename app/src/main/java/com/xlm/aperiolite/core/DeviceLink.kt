@@ -923,10 +923,13 @@ object DeviceLink {
                                 latch.countDown()
                         }
                     }
-                    cm.registerTorchCallback(callback,
-                        android.os.Handler(
-                            android.os.Looper.getMainLooper()))
+                    // 回调单独跑在线程上，避免在主线程等待 latch 时
+                    // 回调也排到主线程形成 1.5 秒死等。
+                    val callbackThread = android.os.HandlerThread(
+                        "aperio-link-torch").apply { start() }
                     try {
+                        cm.registerTorchCallback(callback,
+                            android.os.Handler(callbackThread.looper))
                         cm.setTorchMode(id, wantOn)
                         if (latch.await(1500,
                                 java.util.concurrent.TimeUnit.MILLISECONDS))
@@ -936,7 +939,9 @@ object DeviceLink {
                             "但没收到状态确认，未确认" +
                             if (wantOn) "已打开" else "已关闭"
                     } finally {
-                        runCatching { cm.unregisterTorchCallback(callback) }.onFailure { AppLog.swallowed("DeviceLink", it) }
+                        runCatching { cm.unregisterTorchCallback(callback) }
+                            .onFailure { AppLog.swallowed("DeviceLink", it) }
+                        callbackThread.quitSafely()
                     }
                 }
                 "volume-up", "volume-down", "volume-mute",
