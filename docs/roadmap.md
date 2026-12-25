@@ -593,3 +593,10 @@ EXTRA_ASSIST_CONTINUE 交接接线与两处文案。
 未验：真机手势唤起与结构送达顺序、三星 One UI 面板
 窗口/键盘、语音识别与朗读、禁止截图应用实测、面板
 视觉渲染预览、圈搜入口切换时面板退场时序。
+
+
+## 2026-12-25 第一批：AI Core 与工具执行可靠性
+
+本批以仓库已有实现为基线，不重复造协议层：`AICore` 负责 OpenAI 兼容、Gemini 原生、Anthropic 原生协议判定与请求构造；`AiCore` 负责按任务角色解析模型配置；`ToolMessageProtocol` 负责三类供应商的工具历史格式；`ModelCapabilityProbe` 负责真实能力探测；`CapabilityHub`、`ModelShortlist`、`ToolOrchestrator` 与 `AgentHarness` 负责能力候选、工具选择和执行链。
+
+本次新增的可靠性门槛：多步骤依赖必须验证成功才允许继续；硬禁止风险 `Risk.BLOCK` 不可被普通确认回调覆盖；多步骤分割覆盖“同时”；超时显式请求中断并诚实报告可能的未知执行状态。相应 JVM 单测纳入回归。未实测的真机响应延迟、网络取消的底层可中断性和各供应商真实账号能力，不记作已验收。

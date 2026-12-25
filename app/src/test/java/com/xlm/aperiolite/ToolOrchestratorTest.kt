@@ -76,6 +76,79 @@ class ToolOrchestratorTest {
         assertEquals(2, SelfEvolutionEngine.snapshot().size)
     }
 
+    @Test fun buildPlanSplitsSimultaneousActionsIntoDependentSteps() {
+        val intent = ToolOrchestrator.classifyIntent("查询 GitHub 仓库同时读取邮件")
+        val ranked = ToolOrchestrator.rankCandidates(intent, listOf(
+            ToolOrchestrator.ToolCandidate("github_read", "github", setOf("仓库")),
+            ToolOrchestrator.ToolCandidate("mail_read", "mail", setOf("邮件"))
+        ))
+        val plan = ToolOrchestrator.buildPlan(intent, ranked)
+        assertEquals(2, plan.steps.size)
+        assertEquals(listOf("step_1"), plan.steps[1].dependsOn)
+    }
+
+    @Test fun failedDependencySkipsDependentStep() {
+        val intent = ToolOrchestrator.classifyIntent("查询 GitHub 然后读取邮件")
+        val plan = ToolOrchestrator.ExecutionPlan(intent, listOf(
+            ToolOrchestrator.PlanStep("s1", "first", "q", "github", Risk.SAFE,
+                maxRetries = 0),
+            ToolOrchestrator.PlanStep("s2", "second", "read", "mail", Risk.SAFE,
+                dependsOn = listOf("s1"))
+        ))
+        val called = mutableListOf<String>()
+        val report = ToolOrchestrator.executePlan(plan, isCancelled = { false }) { tool, _ ->
+            called += tool
+            ToolResult(false, "上游服务失败")
+        }
+        assertEquals(listOf("first"), called)
+        assertEquals("dependency_failed", report.outcomes.last().blockedReason)
+        assertFalse(report.allVerified)
+    }
+
+    @Test fun blockedRiskCannotBeOverriddenByApprovalCallback() {
+        val intent = ToolOrchestrator.classifyIntent("执行危险操作")
+        val plan = ToolOrchestrator.ExecutionPlan(intent, listOf(
+            ToolOrchestrator.PlanStep("blocked", "danger", "run", "general", Risk.BLOCK,
+                requiresConfirmation = false)
+        ))
+        var called = false
+        val report = ToolOrchestrator.executePlan(
+            plan, permissionApprover = { true }, isCancelled = { false }
+        ) { _, _ -> called = true; ToolResult(true, "不应执行") }
+        assertFalse(called)
+        assertEquals("risk_blocked", report.outcomes.single().blockedReason)
+    }
+
+    @Test fun blockedRiskIsNeverRankedAsCandidate() {
+        val intent = ToolOrchestrator.classifyIntent("运行命令")
+        val ranked = ToolOrchestrator.rankCandidates(intent, listOf(
+            ToolOrchestrator.ToolCandidate("blocked", "general", emptySet(), risk = Risk.BLOCK),
+            ToolOrchestrator.ToolCandidate("safe", "general", emptySet(), risk = Risk.SAFE)
+        ))
+        assertEquals(listOf("safe"), ranked.map { it.candidate.toolName })
+    }
+
+    @Test fun timeoutRequestsWorkerInterruptionAndReportsUnknownStateHonestly() {
+        val interrupted = java.util.concurrent.CountDownLatch(1)
+        val intent = ToolOrchestrator.classifyIntent("读取文件")
+        val plan = ToolOrchestrator.ExecutionPlan(intent, listOf(
+            ToolOrchestrator.PlanStep("slow", "slow_tool", "read", "document",
+                Risk.SAFE, timeoutMs = 500L, maxRetries = 0)
+        ))
+        val report = ToolOrchestrator.executePlan(plan, isCancelled = { false }) { _, _ ->
+            try {
+                Thread.sleep(5_000L)
+                ToolResult(true, "不应在超时后返回")
+            } catch (e: InterruptedException) {
+                interrupted.countDown()
+                throw e
+            }
+        }
+        assertTrue(interrupted.await(1, java.util.concurrent.TimeUnit.SECONDS))
+        assertTrue(report.outcomes.single().output.contains("状态可能未知"))
+        assertFalse(report.allVerified)
+    }
+
     @Test fun executePlanBlocksUnconfirmedSensitiveStep() {
         val intent = ToolOrchestrator.classifyIntent("发送邮件给 test@example.com")
         val plan = ToolOrchestrator.ExecutionPlan(

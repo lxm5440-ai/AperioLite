@@ -124,6 +124,7 @@ object ToolOrchestrator {
     ): List<RankedCandidate> {
         val profiles = SelfEvolutionEngine.profiles().associateBy { it.toolName }
         return candidates
+            .filter { it.risk != Risk.BLOCK }
             .filter { allowPaid || it.costScore < 2 }
             .map { c ->
                 val domainScore = when {
@@ -164,7 +165,7 @@ object ToolOrchestrator {
             return ExecutionPlan(intent, emptyList())
         }
         val segments = if (intent.isMultiStep) {
-            intent.rawText.split(Regex("(?:然后|接着|并且|；|\\n)+"))
+            intent.rawText.split(Regex("(?:然后|接着|并且|同时|；|\\n)+"))
                 .map { it.trim() }
                 .filter { it.length >= 2 }
                 .take(maxSteps.coerceIn(1, 8))
@@ -241,6 +242,7 @@ object ToolOrchestrator {
         val outcomes = ArrayList<StepOutcome>()
         var aborted = false
 
+        val completed = LinkedHashMap<String, StepOutcome>()
         for (step in plan.steps) {
             if (isCancelled()) {
                 aborted = true
@@ -256,8 +258,38 @@ object ToolOrchestrator {
                 )
                 break
             }
+            if (step.risk == Risk.BLOCK) {
+                val blocked = StepOutcome(
+                    stepId = step.id, executedTool = step.toolName,
+                    ok = false, verifyStatus = VerifyStatus.FAILURE,
+                    output = "该工具被安全策略禁止，未执行。",
+                    attempts = 0, latencyMs = 0L,
+                    blockedReason = "risk_blocked"
+                )
+                outcomes += blocked
+                completed[step.id] = blocked
+                continue
+            }
+
+            val unmetDependencies = step.dependsOn.filter { dependencyId ->
+                completed[dependencyId]?.verifyStatus != VerifyStatus.VERIFIED_SUCCESS
+            }
+            if (unmetDependencies.isNotEmpty()) {
+                val skipped = StepOutcome(
+                    stepId = step.id, executedTool = step.toolName,
+                    ok = false, verifyStatus = VerifyStatus.UNVERIFIED,
+                    output = "前置步骤未验证成功，已跳过本步骤：" +
+                        unmetDependencies.joinToString("、"),
+                    attempts = 0, latencyMs = 0L,
+                    blockedReason = "dependency_failed"
+                )
+                outcomes += skipped
+                completed[step.id] = skipped
+                continue
+            }
+
             if (step.requiresConfirmation && !permissionApprover(step)) {
-                outcomes += StepOutcome(
+                val blocked = StepOutcome(
                     stepId = step.id,
                     executedTool = step.toolName,
                     ok = false,
@@ -267,6 +299,8 @@ object ToolOrchestrator {
                     latencyMs = 0L,
                     blockedReason = "confirmation_required"
                 )
+                outcomes += blocked
+                completed[step.id] = blocked
                 continue
             }
 
@@ -345,7 +379,10 @@ object ToolOrchestrator {
                 if (res.ok && status != VerifyStatus.FAILURE) break
             }
 
-            if (finalOutcome != null) outcomes += finalOutcome
+            if (finalOutcome != null) {
+                outcomes += finalOutcome
+                completed[step.id] = finalOutcome
+            }
             if (aborted) break
         }
 
@@ -363,11 +400,18 @@ object ToolOrchestrator {
     private fun runWithTimeout(timeoutMs: Long, block: () -> ToolResult): ToolResult {
         val safeTimeout = timeoutMs.coerceIn(500L, 120_000L)
         val pool = AppExecutors.newSerial("tool-orch")
+        var future: java.util.concurrent.Future<ToolResult>? = null
         return try {
-            val future = pool.submit(Callable { block() })
-            future.get(safeTimeout, TimeUnit.MILLISECONDS)
+            val submitted = pool.submit(Callable { block() })
+            future = submitted
+            submitted.get(safeTimeout, TimeUnit.MILLISECONDS)
         } catch (_: TimeoutException) {
-            ToolResult(false, "工具执行超时（超过 ${safeTimeout}ms），已中止")
+            future?.cancel(true)
+            ToolResult(false, "工具执行超时（超过 ${safeTimeout}ms），已请求中断；若工具不响应中断，执行状态可能未知")
+        } catch (e: InterruptedException) {
+            future?.cancel(true)
+            Thread.currentThread().interrupt()
+            ToolResult(false, "工具执行等待被中断，执行状态需核实")
         } catch (e: Exception) {
             ToolResult(false, "工具执行异常：${ErrorText.of(e, "未知错误")}")
         } finally {
