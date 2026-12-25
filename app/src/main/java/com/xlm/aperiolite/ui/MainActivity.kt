@@ -11636,8 +11636,6 @@ class MainActivity : ComponentActivity() {
         // 极简聊天排版：用户消息轻灰气泡靠右；助手正文直接铺开，
         // 不再套大块白色气泡/头像，阅读体验接近主流 AI 对话产品。
         val bubbleShape = RoundedCornerShape(20.dp)
-        val tailColor = if (selected) Color(0xFFD6EBFF)
-            else Color(0xFFF1F3F5)
         // 不用 BoxWithConstraints：每条消息一次子布局测量，滚动进屏就卡；
         // 气泡上限按屏宽算，一次读配置即可
         val maxBubble = (androidx.compose.ui.platform.LocalConfiguration
@@ -11687,9 +11685,7 @@ class MainActivity : ComponentActivity() {
                             Column {
                                 for (chunk in chunkCache.chunksFor(
                                     shownText.ifEmpty { "…" })) {
-                                    Text(chunk,
-                                        color = if (!selected)
-                                            Color.White else Ink,
+                                    Text(chunk, color = Ink,
                                         fontSize = (15 * fontScale).sp,
                                         lineHeight = (21 * fontScale).sp)
                                 }
