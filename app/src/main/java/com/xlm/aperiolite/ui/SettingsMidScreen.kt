@@ -442,7 +442,7 @@ internal fun MainActivity.settingsMid(scope: ColumnScope, s: MainActivity.AppSta
         val settingsAccount: @Composable ColumnScope.() -> Unit = {
                         if (settingsSection == "account") {
                         // 账号只留 GitHub；自定义接口在模型配置里，不重复
-                        SectionCard("账号", "") {
+                        SectionCard("账号与连接器", "") {
                         if (acctType == "github") {
                             Button(
                                 onClick = {

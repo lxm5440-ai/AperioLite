@@ -2321,7 +2321,7 @@ internal fun MainActivity.dialogContent(s: MainActivity.AppState) {
         dialogMemoryDelete()
         dialogClearMemories()
         dialogBrowser()
-        dialogModelMenu()
+        // 模型选择器由 MainActivity.mainRoot 单点渲染，避免重复 Dialog 覆盖点击事件。
         dialogProviderPicker()
         dialogProviderCreate()
         dialogProfileDelete()

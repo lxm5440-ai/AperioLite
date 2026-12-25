@@ -187,8 +187,8 @@ internal fun MainActivity.settingsContent(s: MainActivity.AppState) {
                                     Triple("widget", "桌面小组件",
                                         shortcuts.size.toString() + " 个快捷")
                                 ),
-                                "账号与备份" to listOf(
-                                    Triple("account", "账号", ""),
+                                "账号与连接器" to listOf(
+                                    Triple("account", "账号与连接器", "GitHub / MCP"),
                                     Triple("backup", "备份", "")
                                 ),
                                 "其他" to listOf(

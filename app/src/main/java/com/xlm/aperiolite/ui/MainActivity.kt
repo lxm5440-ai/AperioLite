@@ -10371,14 +10371,14 @@ class MainActivity : ComponentActivity() {
                         // 顶栏，是滑动卡顿的常驻税；静态同色不掉观感
                         Row(
                             Modifier.weight(1f)
-                                .widthIn(max = 228.dp)
+                                .widthIn(max = 196.dp)
                                 .clip(RoundedCornerShape(999.dp))
-                                .background(TopGlassBrush)
-                                .border(1.dp, Color.White.copy(alpha = 0.48f),
+                                .background(Color.White.copy(alpha = 0.30f))
+                                .border(1.dp, Color.White.copy(alpha = 0.30f),
                                     RoundedCornerShape(999.dp))
                                 .semantics { contentDescription = "模型与思考程度" }
                                 .clickable { showTopMenu = true }
-                                .padding(horizontal = 7.dp, vertical = 2.dp),
+                                .padding(horizontal = 5.dp, vertical = 1.dp),
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.Center
                         ) {
@@ -10386,10 +10386,10 @@ class MainActivity : ComponentActivity() {
                             if (avatarBmp != null) {
                                 Image(avatarBmp, contentDescription = "头像",
                                     contentScale = ContentScale.Crop,
-                                    modifier = Modifier.size(19.dp).clip(CircleShape)
+                                    modifier = Modifier.size(16.dp).clip(CircleShape)
                                         .border(1.dp, Color.White, CircleShape))
                             } else {
-                                Box(Modifier.size(19.dp).clip(CircleShape)
+                                Box(Modifier.size(16.dp).clip(CircleShape)
                                     .background(Brush.linearGradient(listOf(
                                         Color(0xFF9BC9F2), Color(0xFF527FAF)))),
                                     contentAlignment = Alignment.Center) {
@@ -10413,7 +10413,7 @@ class MainActivity : ComponentActivity() {
                             }
                             Spacer(Modifier.width(9.dp))
                             // 上下文占用环保留为轻量状态指示，不抢模型名称。
-                            ContextRing(contextRatio, contextUsageText, size = 18.dp)
+                            ContextRing(contextRatio, contextUsageText, size = 16.dp)
                             Spacer(Modifier.width(6.dp))
                             Column(
                                 modifier = Modifier.weight(1f),
@@ -10424,7 +10424,7 @@ class MainActivity : ComponentActivity() {
                                         localName.ifBlank { "本地模型" }
                                     else model.ifBlank { profileName.ifBlank {
                                         "尚未选择模型" } },
-                                    color = Ink, fontSize = 11.sp,
+                                    color = Ink, fontSize = 10.sp,
                                     fontWeight = FontWeight.SemiBold,
                                     maxLines = 1,
                                     overflow = TextOverflow.Ellipsis
@@ -10445,7 +10445,7 @@ class MainActivity : ComponentActivity() {
                                             else -> profileName.ifBlank { "云端模型" } +
                                                 " · 思考" + ThinkingLevel.label(thinking)
                                         },
-                                        color = SubInk, fontSize = 9.sp,
+                                        color = SubInk, fontSize = 8.sp,
                                         maxLines = 1,
                                         overflow = TextOverflow.Ellipsis,
                                         modifier = Modifier.weight(1f)
@@ -10462,7 +10462,22 @@ class MainActivity : ComponentActivity() {
                             Text("⌄", color = SubInk, fontSize = 15.sp,
                                 fontWeight = FontWeight.Medium)
                         }
-                        Spacer(Modifier.width(10.dp))
+                        Spacer(Modifier.width(6.dp))
+                        if (!showSettings) {
+                            Text(
+                                if (zone == MainZone.CHAT) "工作" else "聊天",
+                                color = SubInk, fontSize = 11.sp,
+                                maxLines = 1, softWrap = false,
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(999.dp))
+                                    .clickable {
+                                        if (zone == MainZone.CHAT) showWorkList = true
+                                        else { zone = MainZone.CHAT; openWorkId = null }
+                                    }
+                                    .padding(horizontal = 7.dp, vertical = 6.dp)
+                            )
+                            Spacer(Modifier.width(4.dp))
+                        }
                         if (showSettings) {
                             Box(
                                 Modifier.clip(RoundedCornerShape(14.dp))
@@ -10486,38 +10501,6 @@ class MainActivity : ComponentActivity() {
                                     .padding(horizontal = 10.dp, vertical = 6.dp)
                             ) { Text(if (callActive) "📞 挂断"
                                 else "📞 通话", color = Ink, fontSize = 13.sp, maxLines = 1, softWrap = false) }
-                        }
-                    }
-                    // 通话中收起第二行腾地方给对话，挂断自动回来
-                    if (!showSettings && !callActive) {
-                        Spacer(Modifier.height(4.dp))
-                        // 第二行只剩聊天/工作小胶囊（旧网页模型入口已去掉，
-                        // 外部网页模型入口已移除）
-                        Row(Modifier.fillMaxWidth(),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.End) {
-                            Box(
-                                Modifier.shadow(4.dp, RoundedCornerShape(999.dp))
-                                    .clip(RoundedCornerShape(999.dp))
-                                    .background(Brush.horizontalGradient(
-                                        listOf(AccentLight, Accent)))
-                                    .border(1.dp, Color.White.copy(alpha = 0.9f),
-                                        RoundedCornerShape(999.dp))
-                                    .semantics {
-                                        contentDescription =
-                                            if (zone == MainZone.CHAT) "打开工作列表" else "回聊天"
-                                    }
-                                    .clickable {
-                                        if (zone == MainZone.CHAT) showWorkList = true
-                                        else { zone = MainZone.CHAT; openWorkId = null }
-                                    }.padding(horizontal = 18.dp, vertical = 6.dp),
-                                contentAlignment = Alignment.Center
-                            ) {
-                                Text(if (zone == MainZone.CHAT) "工作" else "聊天",
-                                    color = Color.White, fontSize = 13.sp,
-                                    fontWeight = FontWeight.Bold,
-                                    maxLines = 1, softWrap = false)
-                            }
                         }
                     }
                     GoalModeBar(store.appContext()) // 目标模式状态条（无目标不显示）
@@ -11272,7 +11255,7 @@ class MainActivity : ComponentActivity() {
                     ) {
                         Box(
                             Modifier.fillMaxSize()
-                                .background(Color.Black.copy(alpha = 0.12f))
+                                .background(Color.Black.copy(alpha = 0.07f))
                                 .clickable(
                                     indication = null,
                                     interactionSource = remember {
@@ -11284,8 +11267,8 @@ class MainActivity : ComponentActivity() {
                             Surface(
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .widthIn(max = 520.dp)
-                                    .padding(horizontal = 8.dp, vertical = 6.dp)
+                                    .widthIn(max = 460.dp)
+                                    .padding(horizontal = 10.dp, vertical = 5.dp)
                                     .clickable(
                                         indication = null,
                                         interactionSource = remember {
@@ -11296,15 +11279,15 @@ class MainActivity : ComponentActivity() {
                                     topStart = 24.dp, topEnd = 24.dp,
                                     bottomStart = 18.dp, bottomEnd = 18.dp
                                 ),
-                                color = Color(0xF2F8FBFF),
+                                color = Color(0xB8F8FBFF),
                                 tonalElevation = 0.dp
                             ) {
                                 Column(
                                     Modifier.padding(
-                                        start = 16.dp, end = 16.dp,
-                                        top = 12.dp, bottom = 18.dp
+                                        start = 14.dp, end = 14.dp,
+                                        top = 10.dp, bottom = 12.dp
                                     ),
-                                    verticalArrangement = Arrangement.spacedBy(7.dp)
+                                    verticalArrangement = Arrangement.spacedBy(5.dp)
                                 ) {
                                     Row(
                                         Modifier.fillMaxWidth(),
@@ -11351,10 +11334,10 @@ class MainActivity : ComponentActivity() {
                                                             notice = "切换模型失败，请重试"
                                                         }
                                                     }
-                                                    .padding(horizontal = 12.dp, vertical = 10.dp),
+                                                    .padding(horizontal = 10.dp, vertical = 7.dp),
                                                 verticalAlignment = Alignment.CenterVertically
                                             ) {
-                                                Box(Modifier.size(7.dp).clip(CircleShape)
+                                                Box(Modifier.size(6.dp).clip(CircleShape)
                                                     .background(if (selected) Accent
                                                         else SubInk.copy(alpha = 0.35f)))
                                                 Spacer(Modifier.width(10.dp))
