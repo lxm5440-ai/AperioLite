@@ -147,14 +147,20 @@ object MailConnectorFacade {
                 expectedState.toByteArray(Charsets.UTF_8),
                 returnedState.toByteArray(Charsets.UTF_8)
             )
-        if (!fresh || !stateMatches || verifier.isBlank()) {
-            // Expired or mismatched attempts cannot leave a reusable verifier behind.
-            record.remove("pendingState").remove("pendingVerifier").remove("pendingCreatedAtMs")
+        if (!fresh || verifier.isBlank()) {
+            // Expired or corrupt transactions are cleared; a wrong state must not
+            // invalidate a legitimate in-flight browser authorization.
+            record.remove("pendingState")
+            record.remove("pendingVerifier")
+            record.remove("pendingCreatedAtMs")
             saveRecord(ctx, provider, record)
             return null
         }
+        if (!stateMatches) return null
         val config = getConfig(ctx, provider) ?: return null
-        record.remove("pendingState").remove("pendingVerifier").remove("pendingCreatedAtMs")
+        record.remove("pendingState")
+        record.remove("pendingVerifier")
+        record.remove("pendingCreatedAtMs")
         if (!saveRecord(ctx, provider, record)) return null
         return PendingAuthorization(config, verifier)
     }

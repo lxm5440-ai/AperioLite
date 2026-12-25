@@ -19,9 +19,9 @@ class OAuthRedirectActivity : Activity() {
     }
 
     private fun handleRedirect(rawUri: String) {
-        val uri = runCatching { android.net.Uri.parse(rawUri) }.getOrNull()
+        val uri = runCatching { android.net.Uri.parse(rawUri) }.getOrElse { android.net.Uri.EMPTY }
         val provider = when {
-            uri?.scheme != "com.xlm.aperiolite" || uri.host != "oauth2redirect" -> null
+            uri.scheme != "com.xlm.aperiolite" || uri.host != "oauth2redirect" -> null
             uri.path == "/gmail" -> MailConnectorFacade.Provider.GMAIL
             uri.path == "/outlook" -> MailConnectorFacade.Provider.OUTLOOK
             else -> null
