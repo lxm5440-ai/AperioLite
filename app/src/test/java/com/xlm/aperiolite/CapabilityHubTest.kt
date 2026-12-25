@@ -1,0 +1,166 @@
+package com.xlm.aperiolite
+
+import android.content.Context
+import androidx.test.core.app.ApplicationProvider
+import com.xlm.aperiolite.core.CapabilityAvailability
+import com.xlm.aperiolite.core.CapabilityAvailabilityState
+import com.xlm.aperiolite.core.CapabilityCost
+import com.xlm.aperiolite.core.CapabilityDescriptor
+import com.xlm.aperiolite.core.CapabilityDomain
+import com.xlm.aperiolite.core.CapabilityHub
+import com.xlm.aperiolite.core.CapabilityProvider
+import com.xlm.aperiolite.core.CapabilityQuery
+import com.xlm.aperiolite.core.CapabilitySource
+import com.xlm.aperiolite.core.Plugin
+import com.xlm.aperiolite.core.PluginManifest
+import com.xlm.aperiolite.core.PluginRegistry
+import com.xlm.aperiolite.core.syncFromPluginRegistry
+import com.xlm.aperiolite.tools.Risk
+import com.xlm.aperiolite.tools.Tool
+import com.xlm.aperiolite.tools.ToolResult
+import org.junit.After
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
+import org.junit.Before
+import org.junit.Test
+
+class CapabilityHubTest {
+    private val context: Context
+        get() = ApplicationProvider.getApplicationContext()
+
+    @Before
+    fun setUp() {
+        CapabilityHub.clearForTests()
+        PluginRegistry.clearAll()
+    }
+
+    @After
+    fun tearDown() {
+        CapabilityHub.clearForTests()
+        PluginRegistry.clearAll()
+    }
+
+    @Test
+    fun networkProvidersRequireExplicitNetworkPermission() {
+        val provider = provider(
+            id = "test.web",
+            domain = CapabilityDomain.WEB_SEARCH,
+            source = CapabilitySource.FREE_NETWORK,
+            cost = CapabilityCost.FREE,
+            localOnly = false
+        )
+        assertTrue(CapabilityHub.register(provider))
+
+        val blocked = CapabilityHub.resolve(
+            context,
+            CapabilityQuery(CapabilityDomain.WEB_SEARCH)
+        )
+        val allowed = CapabilityHub.resolve(
+            context,
+            CapabilityQuery(
+                domain = CapabilityDomain.WEB_SEARCH,
+                allowNetwork = true
+            )
+        )
+
+        assertTrue(blocked.isEmpty())
+        assertEquals(listOf("test.web"), allowed.map { it.descriptor.id })
+    }
+
+    @Test
+    fun unknownCostIsNeverAutomaticallySelected() {
+        assertTrue(CapabilityHub.register(provider(
+            id = "test.unknown",
+            domain = CapabilityDomain.CONNECTORS,
+            source = CapabilitySource.USER_CONFIGURED,
+            cost = CapabilityCost.UNKNOWN,
+            localOnly = false
+        )))
+
+        val candidates = CapabilityHub.resolve(
+            context,
+            CapabilityQuery(
+                domain = CapabilityDomain.CONNECTORS,
+                allowNetwork = true,
+                allowMetered = true,
+                allowPaid = true
+            )
+        )
+        assertTrue(candidates.isEmpty())
+    }
+
+    @Test
+    fun registryBridgeTracksDisableAndRemoval() {
+        val tool = FakeTool()
+        val plugin = object : Plugin {
+            override val name = "能力中心测试插件"
+            override fun tools(): List<Tool> = listOf(tool)
+        }
+        val manifest = PluginManifest(
+            id = "capability_test",
+            name = "能力中心测试插件",
+            version = "1.0.0",
+            apiVersion = 1,
+            minHostVersionCode = 1
+        )
+        assertTrue(PluginRegistry.register(manifest, plugin, 1).ok)
+        PluginRegistry.setEnabled(manifest.id, true)
+        CapabilityHub.syncFromPluginRegistry()
+
+        val providerId = "plugin.${manifest.id}"
+        assertTrue(CapabilityHub.inspect(context).any {
+            it.descriptor.id == providerId &&
+                it.availability.state == CapabilityAvailabilityState.READY
+        })
+
+        PluginRegistry.setEnabled(manifest.id, false)
+        assertTrue(CapabilityHub.inspect(context).any {
+            it.descriptor.id == providerId &&
+                it.availability.state == CapabilityAvailabilityState.UNAVAILABLE
+        })
+
+        PluginRegistry.setEnabled(manifest.id, true)
+        assertTrue(PluginRegistry.unregister(manifest.id).ok)
+        assertTrue(CapabilityHub.inspect(context).any {
+            it.descriptor.id == providerId &&
+                it.availability.state == CapabilityAvailabilityState.UNAVAILABLE
+        })
+        assertFalse(CapabilityHub.resolve(
+            context,
+            CapabilityQuery(CapabilityDomain.COMPUTE)
+        ).any { it.descriptor.id == providerId })
+    }
+
+    private fun provider(
+        id: String,
+        domain: CapabilityDomain,
+        source: CapabilitySource,
+        cost: CapabilityCost,
+        localOnly: Boolean
+    ) = object : CapabilityProvider {
+        override val descriptor = CapabilityDescriptor(
+            id = id,
+            title = id,
+            domain = domain,
+            source = source,
+            cost = cost,
+            localOnly = localOnly
+        )
+        override fun availability(context: Context) =
+            CapabilityAvailability(CapabilityAvailabilityState.READY)
+        override fun tools(): List<Tool> = listOf(FakeTool())
+    }
+
+    private class FakeTool : Tool {
+        override val name = "能力中心测试工具"
+        override val nameEn = "capability_test_tool"
+        override val description = "能力中心单元测试"
+        override val paramsSchema = "{\"type\":\"object\",\"properties\":{}}"
+        override val risk = Risk.SAFE
+        override fun match(text: String) = false
+        override fun describe(text: String) = name
+        override fun run(ctx: Context, text: String) =
+            ToolResult(true, "ok")
+    }
+}
