@@ -370,9 +370,9 @@ internal fun buildWakeChatRequest(baseUrl: String, model: String,
         imageDataUri: String,
         toolsJson: org.json.JSONArray? = null):
     WakeChatRequestParts {
-    val nativeGemini = GeminiNative.isNative(baseUrl, apiKey, model)
-    val nativeAnthropic = !nativeGemini &&
-        AnthropicNative.isNative(baseUrl, apiKey, model)
+    val route = AICore.route(baseUrl, apiKey, model)
+    val nativeGemini = route.provider == AICore.Provider.GEMINI_NATIVE
+    val nativeAnthropic = route.provider == AICore.Provider.ANTHROPIC_NATIVE
     val arr = JSONArray()
     arr.put(JSONObject().put("role", "system").put("content", system))
     // 带屏图挂最后一句用户话（账本 tool 历史在本句之后，
@@ -410,19 +410,7 @@ internal fun buildWakeChatRequest(baseUrl: String, model: String,
         body.put("tools", toolsJson)
         body.put("tool_choice", "auto")
     }
-    val req = if (nativeGemini) {
-        GeminiNative.request(baseUrl, apiKey, body)
-    } else if (nativeAnthropic) {
-        // Anthropic 原生 /v1/messages + x-api-key，不带 Bearer
-        AnthropicNative.request(baseUrl, apiKey, body)
-    } else {
-        Request.Builder()
-            .url(chatCompletionsUrl(baseUrl))
-            .header("Authorization", "Bearer " + apiKey.trim())
-            .post(body.toString()
-                .toRequestBody("application/json".toMediaType()))
-            .build()
-    }
+    val req = AICore.request(baseUrl, apiKey, body)
     return WakeChatRequestParts(req, nativeGemini, nativeAnthropic)
 }
 
