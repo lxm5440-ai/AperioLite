@@ -1,5 +1,7 @@
 package com.xlm.aperiolite.ui
 
+import com.xlm.aperiolite.core.AppLog
+
 import android.app.Notification
 import android.app.NotificationChannel
 import android.app.NotificationManager
@@ -202,12 +204,17 @@ class ScreenShareService : Service() {
         ScreenShareSession.clear()
         screenOffReceiver?.let { receiver ->
             runCatching { unregisterReceiver(receiver) }
+            .onFailure { AppLog.swallowed("ScreenShareService", it) }
         }
         screenOffReceiver = null
         runCatching { reader?.setOnImageAvailableListener(null, null) }
+            .onFailure { AppLog.swallowed("ScreenShareService", it) }
         runCatching { display?.release() }
+            .onFailure { AppLog.swallowed("ScreenShareService", it) }
         runCatching { reader?.close() }
+            .onFailure { AppLog.swallowed("ScreenShareService", it) }
         runCatching { projection?.stop() }
+            .onFailure { AppLog.swallowed("ScreenShareService", it) }
         display = null
         reader = null
         projection = null

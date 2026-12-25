@@ -1,6 +1,7 @@
 package com.xlm.aperiolite.tools
 
 import com.xlm.aperiolite.core.AppLog
+import com.xlm.aperiolite.core.AppExecutors
 
 import com.xlm.aperiolite.core.SharedHttp
 import android.app.ActivityManager
@@ -384,7 +385,7 @@ internal fun builtinPackDevicectl(): Pair<PluginManifest, Plugin> =
                 }
                 // 注册状态回调确认真开/真关，没收到确认不报成功
                 val latch = java.util.concurrent.CountDownLatch(1)
-                val thread = android.os.HandlerThread(
+                val thread = AppExecutors.newHandlerThread(
                     "aperio-torch").apply { start() }
                 val callback = object :
                     android.hardware.camera2.CameraManager

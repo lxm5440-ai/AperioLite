@@ -8,11 +8,11 @@ import android.graphics.Path
 import android.graphics.Rect
 import android.accessibilityservice.GestureDescription
 import android.os.Handler
-import android.os.HandlerThread
 import android.os.Looper
 import android.view.accessibility.AccessibilityEvent
 import android.view.accessibility.AccessibilityNodeInfo
 import android.view.accessibility.AccessibilityWindowInfo
+import com.xlm.aperiolite.core.AppExecutors
 import com.xlm.aperiolite.core.ServiceGuard
 import com.xlm.aperiolite.data.Store
 import java.util.concurrent.CountDownLatch
@@ -582,7 +582,7 @@ class ApAccessibilityService : AccessibilityService() {
     companion object {
         // 全局共用一条回调线程，服务重建不漏线程
         private val companionGestureHandler: Handler by lazy {
-            Handler(HandlerThread("ap-gesture").apply { start() }.looper)
+            Handler(AppExecutors.newHandlerThread("ap-gesture").apply { start() }.looper)
         }
         @Volatile var running = false
         @Volatile var lastPackage = ""

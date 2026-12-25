@@ -50,6 +50,12 @@ object CrashLog {
             // 退出，内存日志（AppLog）记了也随进程消失；
             // 写崩溃文件本身失败无处再报，不许挡原处理。
             runCatching { writeCrash(thread, error) }
+                .onFailure {
+                    // 崩溃路径不能再依赖应用日志/存储；只向 logcat
+                    // 写异常类型，不输出可能含凭据的异常正文。
+                    android.util.Log.e("CrashLog",
+                        "崩溃日志写入失败：" + it.javaClass.simpleName)
+                }
             val p = previous
             if (p != null && p !== Thread.getDefaultUncaughtExceptionHandler()) {
                 p.uncaughtException(thread, error)

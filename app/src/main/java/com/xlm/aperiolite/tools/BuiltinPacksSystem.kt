@@ -1,5 +1,6 @@
 package com.xlm.aperiolite.tools
 
+import com.xlm.aperiolite.core.AppExecutors
 import com.xlm.aperiolite.core.SharedHttp
 import android.content.Context
 import android.os.Build
@@ -319,7 +320,7 @@ internal fun builtinPackSensor(): Pair<PluginManifest, Plugin> =
             "这台手机没读到可用传感器")
         val values = java.util.concurrent.ConcurrentHashMap<Int, FloatArray>()
         val latch = java.util.concurrent.CountDownLatch(wanted.size)
-        val thread = android.os.HandlerThread("aperio-sensor")
+        val thread = AppExecutors.newHandlerThread("aperio-sensor")
             .apply { start() }
         val listener = object : android.hardware.SensorEventListener {
             override fun onSensorChanged(

@@ -1,6 +1,7 @@
 package com.xlm.aperiolite.core
 
 import android.os.Looper
+import android.os.HandlerThread
 import java.util.concurrent.ExecutorService
 import java.util.concurrent.LinkedBlockingQueue
 import java.util.concurrent.RejectedExecutionException
@@ -142,6 +143,24 @@ object AppExecutors {
             mine != null && mine === Looper.getMainLooper()
         }.getOrDefault(false)
         return byLooper || Thread.currentThread().name == "main"
+    }
+
+    /**
+     * 专用 Looper 线程（传感器/相机/无障碍回调）。
+     * 这些线程有明确的 Handler/Looper 生命周期，不适合塞进共享池；
+     * 统一从这里创建，保留 quitSafely 与回调顺序语义。
+     */
+    fun newHandlerThread(
+        name: String,
+        priority: Int = Thread.NORM_PRIORITY
+    ): HandlerThread = HandlerThread(name, priority).apply {
+        isDaemon = true
+        setUncaughtExceptionHandler { thread, error ->
+            if (error is OutOfMemoryError) throw error
+            AppLog.log("线程", thread.name + " 异常：" +
+                error.javaClass.simpleName + " " +
+                (error.message ?: "").take(120))
+        }
     }
 
     /** 一次性固定池（用完调用方 shutdown）：线程命名守护、队列有界。 */

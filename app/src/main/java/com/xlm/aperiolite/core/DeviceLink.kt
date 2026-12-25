@@ -925,7 +925,7 @@ object DeviceLink {
                     }
                     // 回调单独跑在线程上，避免在主线程等待 latch 时
                     // 回调也排到主线程形成 1.5 秒死等。
-                    val callbackThread = android.os.HandlerThread(
+                    val callbackThread = AppExecutors.newHandlerThread(
                         "aperio-link-torch").apply { start() }
                     try {
                         cm.registerTorchCallback(callback,
