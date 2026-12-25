@@ -78,7 +78,11 @@ class ScreenShareService : Service() {
                     }
                 }
             }
-            registerReceiver(screenOffReceiver, IntentFilter(Intent.ACTION_SCREEN_OFF))
+            val screenOffFilter = IntentFilter(Intent.ACTION_SCREEN_OFF)
+            if (Build.VERSION.SDK_INT >= 33) {
+                registerReceiver(screenOffReceiver, screenOffFilter,
+                    android.content.Context.RECEIVER_NOT_EXPORTED)
+            } else registerReceiver(screenOffReceiver, screenOffFilter)
             projection?.registerCallback(object : MediaProjection.Callback() {
                 override fun onStop() {
                     stopCapture()
