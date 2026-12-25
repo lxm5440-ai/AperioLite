@@ -183,12 +183,9 @@ internal fun MainActivity.sidebarContent(s: MainActivity.AppState) {
                 // 侧边栏只留一个「新建窗口」：点开再选聊天/工作
                 Box(
                     Modifier.fillMaxWidth()
-                        .shadow(3.dp, RoundedCornerShape(18.dp))
-                        .clip(RoundedCornerShape(18.dp))
+                        .clip(RoundedCornerShape(14.dp))
                         .background(Brush.horizontalGradient(
-                            listOf(AccentLight, Accent)))
-                        .border(1.dp, Color.White.copy(alpha = 0.9f),
-                            RoundedCornerShape(18.dp))
+                            listOf(Color(0xFF3B82F6), Accent)))
                         .clickable {
                             if (busy || pending != null) {
                                 notice = "正忙着，办完再开新窗口"
@@ -234,18 +231,26 @@ internal fun MainActivity.sidebarContent(s: MainActivity.AppState) {
                 ) {
                   item(key = "chat_search", contentType = "search") {
                     // 对话搜索：标题和正文一起搜，点结果打开那页
-                    OutlinedTextField(chatSearchQuery,
+                    TextField(chatSearchQuery,
                         { chatSearchQuery = it },
-                        label = { Text("搜对话（标题/内容）") },
+                        placeholder = { Text("搜索对话记录", color = SubInk, fontSize = 14.sp) },
                         singleLine = true,
-                        shape = SettingsVisuals.controlShape,
+                        shape = RoundedCornerShape(12.dp),
+                        colors = TextFieldDefaults.colors(
+                            focusedContainerColor = SettingsVisuals.softFillColor,
+                            unfocusedContainerColor = SettingsVisuals.softFillColor,
+                            focusedIndicatorColor = Color.Transparent,
+                            unfocusedIndicatorColor = Color.Transparent,
+                            disabledIndicatorColor = Color.Transparent,
+                            cursorColor = Accent
+                        ),
                         modifier = Modifier.fillMaxWidth())
                   }
                   item(key = "favorites_entry", contentType = "entry") {
                     Text("收藏消息（" + favorites.size + "）", color = Ink,
-                        fontSize = 16.sp, fontWeight = FontWeight.Bold,
+                        fontSize = 14.sp, fontWeight = FontWeight.SemiBold,
                         modifier = Modifier.fillMaxWidth()
-                            .settingsSurface(surfaceColor = Color.White.copy(alpha = 0.55f))
+                            .settingsSurface(surfaceColor = SettingsVisuals.softFillColor.copy(alpha = 0.6f))
                             .clickable {
                                 showSidebar = false; showFavorites = true
                             }.padding(horizontal = 12.dp, vertical = 10.dp))
@@ -265,9 +270,13 @@ internal fun MainActivity.sidebarContent(s: MainActivity.AppState) {
                             val isCurrent = page.id == currentChatId
                             Column(
                                 Modifier.fillMaxWidth()
-                                    .settingsSurface(surfaceColor =
-                                        if (isCurrent) AccentLight.copy(alpha = 0.55f)
-                                        else Color.White.copy(alpha = 0.55f))
+                                    .clip(RoundedCornerShape(14.dp))
+                                    .background(if (isCurrent) SettingsVisuals.accentSoftColor else Color.Transparent)
+                                    .border(
+                                        if (isCurrent) 1.dp else 0.dp,
+                                        if (isCurrent) Color(0xFFBFDBFE) else Color.Transparent,
+                                        RoundedCornerShape(14.dp)
+                                    )
                                     .combinedClickable(
                                         onClick = { openChatPage(page) },
                                         onLongClick = { chatPageMenu = page }
@@ -468,17 +477,13 @@ internal fun MainActivity.sidebarContent(s: MainActivity.AppState) {
                 // 设置固定最底部（AP1 式），不随列表滚动
                 Row(
                     Modifier.fillMaxWidth()
-                        .shadow(3.dp, RoundedCornerShape(18.dp))
-                        .clip(RoundedCornerShape(18.dp))
-                        .background(Brush.horizontalGradient(
-                            listOf(Color.White.copy(alpha = 0.95f),
-                                Color(0xFFEAF3FF))))
-                        .border(1.dp, Color.White.copy(alpha = 0.95f),
-                            RoundedCornerShape(18.dp))
+                        .clip(RoundedCornerShape(16.dp))
+                        .background(SettingsVisuals.softFillColor)
+                        .border(1.dp, SettingsVisuals.borderColor, RoundedCornerShape(16.dp))
                         .clickable {
                             settingsSection = "settings"; showSettings = true
                             showSidebar = false; peerChat = null
-                        }.padding(horizontal = 10.dp, vertical = 8.dp),
+                        }.padding(horizontal = 12.dp, vertical = 10.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     NavBadge("settings")
@@ -514,10 +519,10 @@ internal fun MainActivity.sidebarContent(s: MainActivity.AppState) {
                         Modifier.fillMaxHeight().fillMaxWidth(0.84f)
                             .widthIn(max = 340.dp)
                             .background(Brush.verticalGradient(when (theme) {
-                            "cream" -> listOf(Color(0xFFFFF6EA), Color(0xFFFFE9B8))
-                            "mint" -> listOf(Color(0xFFF2FFF7), Color(0xFFCDEEDD))
-                            "pink" -> listOf(Color(0xFFFFF5F8), Color(0xFFFFD9E2))
-                            else -> listOf(Cream, SkyBg)
+                            "cream" -> listOf(Color(0xFFFFFBF4), Color(0xFFFDF3E3))
+                            "mint" -> listOf(Color(0xFFF7FCF9), Color(0xFFECF7F1))
+                            "pink" -> listOf(Color(0xFFFFF9FB), Color(0xFFFCEEF3))
+                            else -> listOf(Color.White, Color(0xFFF8FAFC))
                         }))
                     ) {
                         WallpaperLayer(wallpaperFor("sidebar"), wallpaperBlur,

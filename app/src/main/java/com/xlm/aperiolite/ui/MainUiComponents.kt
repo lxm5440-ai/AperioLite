@@ -66,37 +66,23 @@ private val DeviceSpaceBrush = Brush.linearGradient(
 private val AppearanceThumbBrush = Brush.linearGradient(
     listOf(Color(0xFFD6EBFF), Color(0xFFFFE3EC)))
 private val WallpaperWhiteOverlay = Color.White.copy(alpha = 0.16f)
-private val NavBadgeDefault = "⚙" to Brush.linearGradient(
-    listOf(Color(0xFFFFF0C9), Color(0xFFFFD98A)))
-private val NavBadgeStyles: Map<String, Pair<String, Brush>> = mapOf(
-    "model" to ("◎" to Brush.linearGradient(
-        listOf(Color(0xFFD6EBFF), AccentLight))),
-    "device" to ("▤" to Brush.linearGradient(
-        listOf(Color(0xFFCDEEDD), Color(0xFF9ADBB8)))),
-    "permissions" to ("⬡" to Brush.linearGradient(
-        listOf(Color(0xFFFFE3EC), Color(0xFFF49AC1)))),
-    "terminal" to ("⌘" to Brush.linearGradient(
-        listOf(Color(0xFFD6EBFF), AccentLight))),
-    "scripts" to ("▦" to Brush.linearGradient(
-        listOf(Color(0xFFCDEEDD), Color(0xFF9ADBB8)))),
-    "widget" to ("☁" to Brush.linearGradient(
-        listOf(Color(0xFFD6EBFF), Color(0xFFFFD3E6)))),
-    "appaccess" to ("▣" to Brush.linearGradient(
-        listOf(Color(0xFFD6EBFF), AccentLight))),
-    "appearance" to ("◐" to Brush.linearGradient(
-        listOf(Color(0xFFFFF0C9), Color(0xFFFFD98A)))),
-    "general" to ("☰" to Brush.linearGradient(
-        listOf(Color(0xFFD6EBFF), AccentLight))),
-    "memory" to ("✦" to Brush.linearGradient(
-        listOf(Color(0xFFCDEEDD), Color(0xFF9ADBB8)))),
-    "account" to ("◉" to Brush.linearGradient(
-        listOf(Color(0xFFFFE3EC), Color(0xFFF49AC1)))),
-    "backup" to ("⇪" to Brush.linearGradient(
-        listOf(Color(0xFFD6EBFF), AccentLight))),
-    "log" to ("≡" to Brush.linearGradient(
-        listOf(Color(0xFFFFF0C9), Color(0xFFFFD98A)))),
-    "about" to ("i" to Brush.linearGradient(
-        listOf(Color(0xFFCDEEDD), Color(0xFF9ADBB8))))
+private val NavBadgeDefault = Triple("⚙", Color(0xFFF1F5F9), Color(0xFF475569))
+private val NavBadgeStyles: Map<String, Triple<String, Color, Color>> = mapOf(
+    "model" to Triple("✦", Color(0xFFE8F1FF), Color(0xFF2563EB)),
+    "device" to Triple("▤", Color(0xFFE6F7F7), Color(0xFF0D9488)),
+    "permissions" to Triple("⬡", Color(0xFFF1ECFF), Color(0xFF7C3AED)),
+    "terminal" to Triple("⌘", Color(0xFFEEF2F7), Color(0xFF334155)),
+    "scripts" to Triple("▦", Color(0xFFE7F8EE), Color(0xFF16A34A)),
+    "widget" to Triple("☁", Color(0xFFE6F4FF), Color(0xFF0284C7)),
+    "appaccess" to Triple("▣", Color(0xFFEEF0FF), Color(0xFF4F46E5)),
+    "appearance" to Triple("◐", Color(0xFFFEF6E0), Color(0xFFD97706)),
+    "general" to Triple("☰", Color(0xFFEBF3FF), Color(0xFF2563EB)),
+    "memory" to Triple("✧", Color(0xFFF3EDFF), Color(0xFF7C3AED)),
+    "account" to Triple("◉", Color(0xFFFCEBF2), Color(0xFFDB2777)),
+    "backup" to Triple("⇪", Color(0xFFE7F8EE), Color(0xFF16A34A)),
+    "log" to Triple("≡", Color(0xFFFFF4E5), Color(0xFFEA580C)),
+    "about" to Triple("i", Color(0xFFF1F5F9), Color(0xFF475569)),
+    "settings" to Triple("⚙", Color(0xFFEEF4FF), Color(0xFF2563EB))
 )
 
 /**
@@ -163,14 +149,14 @@ internal fun DeviceSpaceIcon(size: Dp = 52.dp) {
 /** 侧边栏入口小徽标：同风格几何符号 + 浅蓝玻璃底，不用廉价 emoji。 */
 @Composable
 internal fun NavBadge(id: String) {
-    val (symbol, brush) = NavBadgeStyles[id] ?: NavBadgeDefault
+    val (symbol, bg, fg) = NavBadgeStyles[id] ?: NavBadgeDefault
+    val badgeShape = RoundedCornerShape(10.dp)
     Box(
-        Modifier.size(34.dp).clip(CircleShape)
-            .background(brush)
-            .border(1.dp, Color.White.copy(alpha = 0.95f), CircleShape),
+        Modifier.size(34.dp).clip(badgeShape)
+            .background(bg),
         contentAlignment = Alignment.Center
     ) {
-        Text(symbol, color = Ink, fontSize = 15.sp, fontWeight = FontWeight.Bold)
+        Text(symbol, color = fg, fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
     }
 }
 
@@ -178,19 +164,22 @@ internal fun NavBadge(id: String) {
 @Composable
 internal fun DeviceStatusLine(text: String, ok: Boolean) {
     Row(
-        Modifier.fillMaxWidth().clip(PillShape)
-            .background(Color.White.copy(alpha = 0.66f))
-            .border(1.dp, Color.White.copy(alpha = 0.9f), PillShape)
-            .padding(horizontal = 10.dp, vertical = 5.dp),
+        Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp))
+            .background(if (ok) SettingsVisuals.successBgColor else Color(0xFFFFF7E6))
+            .padding(horizontal = 12.dp, vertical = 7.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
         Box(
-            Modifier.size(9.dp).clip(CircleShape)
-                .background(if (ok) Color(0xFF58C98B) else BusyAmber)
-                .border(1.5.dp, Color.White, CircleShape)
+            Modifier.size(7.dp).clip(CircleShape)
+                .background(if (ok) SettingsVisuals.successInkColor else BusyAmber)
         )
         Spacer(Modifier.width(8.dp))
-        Text(text, color = Ink, fontSize = 12.sp)
+        Text(
+            text,
+            color = if (ok) Color(0xFF15803D) else Color(0xFFB45309),
+            fontSize = 12.sp,
+            fontWeight = FontWeight.Medium
+        )
     }
 }
 

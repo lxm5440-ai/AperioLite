@@ -22,15 +22,15 @@ private val cachedRegexMainHelpers6 by lazy { Regex("(?i)authorization\\s*[:=]")
 
 // Aperio 独有布局「光轨台面」：顶部玻璃胶囊+聊天/工作切换+台面卡+光轨时间轴+底部浮岛。
 // 只借简洁，不照搬 Gemini；侧边栏/设置/头像保留，只有聊天、工作两区。
-internal val Cream = Color(0xFFFFF6EA)
-internal val SkyBg = Color(0xFFE3F0FF)
-internal val Ink = Color(0xFF243447)
-internal val SubInk = Color(0xFF7A8AA0)
-internal val Accent = Color(0xFF5BA8E6)
-internal val AccentLight = Color(0xFF8FC7F2)
-internal val BusyAmber = Color(0xFFFFC46B)
-internal val Coral = Color(0xFFFF7A6B)
-internal val PinkCard = Color(0xFFFFE3EC)
+internal val Cream = Color(0xFFF6F8FC)
+internal val SkyBg = Color(0xFFF0F4FA)
+internal val Ink = Color(0xFF111827)
+internal val SubInk = Color(0xFF6B7280)
+internal val Accent = Color(0xFF2563EB)
+internal val AccentLight = Color(0xFF60A5FA)
+internal val BusyAmber = Color(0xFFF59E0B)
+internal val Coral = Color(0xFFEF4444)
+internal val PinkCard = Color(0xFFFCEBF2)
 
 /** 电脑快捷键：cap 是 capabilities 里要有的能力，kind/text 是协议命令。
  *  免确认直接发（用户已定），危险类由电脑端协议层拦截。 */
