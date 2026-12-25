@@ -93,7 +93,7 @@ object PcRelay {
     fun isPaired(store: Store): Boolean =
         store.accountConfigured("github") &&
             store.pcRelaySecret.isNotEmpty() &&
-            store.museRelayRepo.isNotBlank()
+            store.relayRepo.isNotBlank()
 
     /** 存电脑端能力清单+版本（心跳/capabilities/打洞回包共用）。 */
     fun saveCapabilities(store: Store, caps: JSONArray?, version: String) {
@@ -116,7 +116,7 @@ object PcRelay {
 
     /**
      * 同步电脑队列一次，返回是否成功和说明。后台线程调用。
-     * 与 Muse 队列共用同一把防并发锁（同一仓库分支同时写不同文件
+     * 与共享中转队列共用同一把防并发锁（同一仓库分支同时写不同文件
      * 也会 409）；上传前拉最新合并，冲突退避重拉重试最多 5 次，
      * 内容没变不重复上传。
      */
