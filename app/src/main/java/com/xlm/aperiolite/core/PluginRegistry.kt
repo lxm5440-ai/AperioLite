@@ -171,6 +171,23 @@ object PluginRegistry {
 
     @Synchronized fun manifests(): List<PluginManifest> = plugins.map { it.manifest }
 
+    /** Read-only snapshot consumed by CapabilityHub; tools remain owned by this registry. */
+    data class CapabilitySnapshot(
+        val manifest: PluginManifest,
+        val enabled: Boolean,
+        val tools: List<Tool>
+    )
+
+    @Synchronized
+    fun capabilitySnapshots(): List<CapabilitySnapshot> =
+        plugins.map { entry ->
+            CapabilitySnapshot(
+                manifest = entry.manifest,
+                enabled = entry.manifest.id in enabled,
+                tools = entry.tools.toList()
+            )
+        }
+
     /** 备份恢复后整表重建用：先清空再按存储重新注册，开关状态由存储决定。 */
     @Synchronized fun clearAll() {
         plugins.clear(); enabled.clear(); onDemandEligible.clear()
