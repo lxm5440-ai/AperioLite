@@ -1441,6 +1441,8 @@ class CapabilityListTool : Tool {
             com.xlm.aperiolite.core.PluginRegistry.isEnabled(it.id)
         }
         val unavailablePlugins = activePlugins.size - plugins.size
+        val capabilitySummary = com.xlm.aperiolite.core.CapabilityHub
+            .statusSummary(ctx)
         val dormantCount = com.xlm.aperiolite.core
             .PluginRegistry.dormantTools().size
         val dormantNote = if (dormantCount > 0)
@@ -1475,15 +1477,14 @@ class CapabilityListTool : Tool {
             val summary = com.xlm.aperiolite.core.ModelShortlist
                 .briefCatalog(core + plugins)
             return ToolResult(registerError == null,
-                if (pluginNote.isEmpty() && dormantNote.isEmpty())
-                    summary
-                else summary.lines().take(9)
-                    .joinToString("\n") + pluginNote + dormantNote)
+                summary + "\n" + capabilitySummary +
+                    pluginNote + dormantNote)
         }
         return ToolResult(registerError == null,
             head + "\n核心工具：\n" + nameLines(core) +
             (if (plugins.isEmpty()) "" else
                 "\n插件工具：\n" + nameLines(plugins)) +
+            "\n" + capabilitySummary +
             pluginNote + dormantNote +
             "\n自然说就能用，如「搜索新闻」「打开微信」" +
             "「查看附近的酒店」。")
