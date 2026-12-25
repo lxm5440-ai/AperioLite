@@ -207,7 +207,7 @@ object ToolMessageProtocol {
                         when (part.optString("type")) {
                             "tool_use" -> {
                                 val id = part.optString("id")
-                                if (!open(id)) return false
+                                if (!addPending(id)) return false
                             }
                             "tool_result" -> {
                                 val id = part.optString("tool_use_id")
