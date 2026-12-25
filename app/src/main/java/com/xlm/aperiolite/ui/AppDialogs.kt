@@ -1918,7 +1918,7 @@ internal fun MainActivity.dialogContent(s: MainActivity.AppState) {
                                 .aspectRatio(if ((target == "avatar" || target == "userAvatar")) 1f else 0.52f)
                                 .clip(if ((target == "avatar" || target == "userAvatar")) CircleShape
                                     else RoundedCornerShape(22.dp))
-                                .background(Color(0xFFE3F0FF))
+                                .background(Color(0xFFEEF4FF))
                                 .pointerInput(cropZoom, bmp.width, bmp.height, target) {
                                     detectDragGestures { change, dragAmount ->
                                         change.consume()

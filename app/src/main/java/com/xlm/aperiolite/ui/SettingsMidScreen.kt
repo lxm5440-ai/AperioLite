@@ -1103,7 +1103,7 @@ internal fun MainActivity.settingsMid(scope: ColumnScope, s: MainActivity.AppSta
                                     Arrangement.spacedBy(6.dp),
                                     modifier = Modifier.fillMaxWidth()
                                         .clip(RoundedCornerShape(999.dp))
-                                        .background(Color(0xFFE3F0FF))
+                                        .background(Color(0xFFEEF4FF))
                                         .padding(4.dp)) {
                                     listOf("lan" to "局域网直连",
                                         "remote" to "云端远程")
@@ -1246,7 +1246,7 @@ internal fun MainActivity.settingsMid(scope: ColumnScope, s: MainActivity.AppSta
                                         Arrangement.spacedBy(6.dp),
                                         modifier = Modifier.fillMaxWidth()
                                             .clip(RoundedCornerShape(999.dp))
-                                            .background(Color(0xFFE3F0FF))
+                                            .background(Color(0xFFEEF4FF))
                                             .padding(4.dp)) {
                                         Button(onClick = {
                                             showPcQr = !showPcQr
