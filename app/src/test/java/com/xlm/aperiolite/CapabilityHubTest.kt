@@ -176,7 +176,7 @@ class CapabilityHubTest {
         override fun tools(): List<Tool> = listOf(FakeTool())
     }
 
-    private class FakeTool : Tool {
+    private open class FakeTool : Tool {
         override val name = "能力中心测试工具"
         override val nameEn = "capability_test_tool"
         override val description = "能力中心单元测试"
