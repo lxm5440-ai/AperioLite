@@ -158,7 +158,7 @@ internal fun buildCallSheet(ctx: Context, dp: (Int) -> Int,
     box.addView(GlassOrbView(ctx).apply {
         edgeMode = false
         contentDescription = "通话中"
-    }, LinearLayout.LayoutParams(dp(42), dp(30)))
+    }, LinearLayout.LayoutParams(dp(48), dp(48)))
     val status = TextView(ctx).apply {
         text = "通话中 · 听你说…"
         setTextColor(Color.rgb(36, 52, 71))
@@ -630,7 +630,7 @@ internal fun FloatingDotService.buildPanel(): LinearLayout {
     header.addView(GlassOrbView(this).apply {
         edgeMode = false
         contentDescription = "Aperio AI"
-    }, LinearLayout.LayoutParams(dp(48), dp(34)))
+    }, LinearLayout.LayoutParams(dp(54), dp(54)))
     val titleBox = LinearLayout(this).apply {
         orientation = LinearLayout.VERTICAL
         setPadding(dp(8), 0, dp(4), 0)
@@ -1084,7 +1084,7 @@ internal fun FloatingDotService.buildWakeSheet(): LinearLayout {
     capsule.addView(GlassOrbView(this).apply {
         edgeMode = false
         contentDescription = "Aperio AI"
-    }, LinearLayout.LayoutParams(dp(54), dp(38)))
+    }, LinearLayout.LayoutParams(dp(56), dp(56)))
     val input = EditText(this).apply {
         hint = "正在倾听..."
         setTextColor(Color.rgb(36, 52, 71))
