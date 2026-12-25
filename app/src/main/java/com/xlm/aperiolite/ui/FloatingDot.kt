@@ -376,72 +376,13 @@ class FloatingDotService : Service() {
     private var callStatusView: TextView? = null
     private var callScreenBtn: TextView? = null
 
-    private val density get() = resources.displayMetrics.density
-    internal fun dp(v: Int): Int = (v * density).toInt()
+    // 光点外观状态由 FloatingDotAppearance.kt 统一计算。
+    internal var dotBaseSize = 68
+    internal var dotTintColor = Color.rgb(64, 160, 255)
+    internal var dotOpacity = 0.94f
     internal val screenW: Int get() = resources.displayMetrics.widthPixels
     internal val screenH: Int get() = resources.displayMetrics.heightPixels
-
-    // 光点尺寸、主题色和透明度由设置统一加载；边缘态按比例缩放。
-    private var dotBaseSize = 68
-    private var dotTintColor = Color.rgb(64, 160, 255)
-    private var dotOpacity = 0.94f
-    internal val dotW get() = dp(dotBaseSize)
-    internal val dotH get() = dp(dotBaseSize)
-    internal val edgeW get() = dp((dotBaseSize * 0.62f).toInt().coerceIn(32, 54))
-    internal val edgeH get() = dp((dotBaseSize * 0.94f).toInt().coerceIn(52, 80))
-
-    private fun loadDotAppearance() {
-        val prefs = Store(this)
-        dotBaseSize = prefs.dotSize
-        dotOpacity = prefs.dotOpacity
-        val key = if (prefs.dotUseAppTheme) prefs.theme else prefs.dotTint
-        dotTintColor = when (key) {
-            "cream", "amber" -> Color.rgb(230, 160, 65)
-            "mint" -> Color.rgb(54, 184, 145)
-            "pink", "rose" -> Color.rgb(235, 105, 157)
-            "violet" -> Color.rgb(150, 116, 235)
-            else -> Color.rgb(64, 160, 255)
-        }
-        orb?.apply { tintColor = dotTintColor; opacity = dotOpacity }
-    }
-
-    private fun refreshDotAppearance() {
-        loadDotAppearance()
-        val view = orb ?: return
-        val childLp = view.layoutParams as? FrameLayout.LayoutParams
-        if (childLp != null) {
-            childLp.width = dotW
-            childLp.height = dotH
-            view.layoutParams = childLp
-        }
-        val lp = params ?: return
-        when (mode) {
-            Mode.EDGE -> {
-                lp.width = edgeW; lp.height = edgeH
-                lp.y = clampY(anchorY, edgeH)
-            }
-            Mode.DOT -> { lp.width = dotW; lp.height = dotH }
-            else -> return
-        }
-        val overlay = root ?: return
-        runCatching { wm?.updateViewLayout(overlay, lp) }
-            .onFailure { AppLog.swallowed("FloatingDot", it) }
-    }
-    // 含文字的固定高按系统字体缩放放大（封顶1.4倍），
-    // 大字体下按钮/胶囊不再把字裁掉；纯图形尺寸仍用 dp
-    private val fontScale get() =
-        resources.configuration.fontScale.coerceIn(1f, 1.4f)
-    internal fun textDp(v: Int): Int = (v * density * fontScale).toInt()
-    private val panelW get() = max(dp(240), min(dp(308), screenW - dp(24)))
-    private val panelH get() =
-        min(textDp(372), max(dp(280), screenH - dp(110)))
-    internal val wakeW get() = screenW - dp(16)
-    // 旧94dp装不下胶囊2行输入（实需约101dp），底部被裁；
-    // 106dp起步再随字体放大
-    private val wakeCapsuleH get() = textDp(106)
-    private val wakeExpandedH get() =
-        min(textDp(440), max(dp(300), screenH * 46 / 100))
-            .coerceAtMost(max(dp(220), screenH - dp(48)))
+    internal fun dp(v: Int): Int = (v * density).toInt()
     private fun wakeH() = if (wakeExpanded) wakeExpandedH else wakeCapsuleH
     private fun wakeY(h: Int): Int =
         max(dp(36), screenH - h - dp(12) - imeBottomInset)
@@ -1173,7 +1114,7 @@ class FloatingDotService : Service() {
     private fun edgeX(): Int = if (sideRight) screenW - edgeW else 0
     private fun dotX(): Int = if (sideRight) screenW - dotW - dp(4) else dp(4)
     private fun panelX(): Int = if (sideRight) screenW - panelW - dp(8) else dp(8)
-    private fun clampY(y: Int, h: Int): Int =
+    internal fun clampY(y: Int, h: Int): Int =
         y.coerceIn(dp(36), max(dp(36), screenH - h - dp(36)))
 
     internal fun showEdge(animated: Boolean) {
