@@ -4,6 +4,7 @@ import android.content.Context
 import com.xlm.aperiolite.data.HostGuard
 import com.xlm.aperiolite.data.Store
 import com.xlm.aperiolite.core.SharedHttp
+import com.xlm.aperiolite.core.AppLog
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
@@ -148,7 +149,8 @@ internal object GithubConnector {
             }
             ToolResult(true, "GitHub 仓库（最近更新，最多30个）：\n" +
                 lines.joinToString("\n"))
-        } catch (_: Exception) {
+        } catch (e: Exception) {
+            AppLog.swallowed("GithubConnector", e)
             ToolResult(false, "GitHub 仓库响应格式无法识别，未能列出仓库。")
         }
     }
@@ -171,7 +173,8 @@ internal object GithubConnector {
             ToolResult(true, if (lines.isEmpty())
                 "$owner/$repo 没有未关闭的问题。"
             else "$owner/$repo 未关闭问题：\n" + lines.joinToString("\n"))
-        } catch (_: Exception) {
+        } catch (e: Exception) {
+            AppLog.swallowed("GithubConnector", e)
             ToolResult(false, "GitHub 问题列表响应格式无法识别。")
         }
     }
@@ -200,7 +203,8 @@ internal object GithubConnector {
                 "$owner/$repo 没有未关闭的 Pull Request。"
             else "$owner/$repo 未关闭 Pull Request（最多30个）：\n" +
                 lines.joinToString("\n"))
-        } catch (_: Exception) {
+        } catch (e: Exception) {
+            AppLog.swallowed("GithubConnector", e)
             ToolResult(false, "GitHub Pull Request 列表响应格式无法识别。")
         }
     }
@@ -221,7 +225,8 @@ internal object GithubConnector {
                 ToolResult(false, "GitHub 返回了创建响应，但无法核实问题编号；请到仓库确认，避免重复创建。")
             else ToolResult(true,
                 "已在 ${input.owner}/${input.repo} 创建问题 #$number：${input.title}\n$url")
-        } catch (_: Exception) {
+        } catch (e: Exception) {
+            AppLog.swallowed("GithubConnector", e)
             ToolResult(false, "GitHub 已响应，但创建结果无法核实；请检查仓库，避免重复提交。")
         }
     }
