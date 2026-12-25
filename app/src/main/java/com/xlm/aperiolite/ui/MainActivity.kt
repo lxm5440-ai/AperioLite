@@ -10308,9 +10308,9 @@ class MainActivity : ComponentActivity() {
               BoxWithConstraints(
                   Modifier.fillMaxSize()
                       .background(Brush.verticalGradient(when (theme) {
-                            "cream" -> listOf(Color(0xFFFFF6EA), Color(0xFFFFE9B8))
-                            "mint" -> listOf(Color(0xFFF2FFF7), Color(0xFFCDEEDD))
-                            "pink" -> listOf(Color(0xFFFFF5F8), Color(0xFFFFD9E2))
+                            "cream" -> listOf(Color(0xFFFFFBF4), Color(0xFFFDF3E3))
+                            "mint" -> listOf(Color(0xFFF7FCF9), Color(0xFFECF7F1))
+                            "pink" -> listOf(Color(0xFFFFF9FB), Color(0xFFFCEEF3))
                             else -> listOf(Cream, SkyBg)
                         }))
                       // 左右滑动：右滑开侧边栏；左滑关侧边栏/从设置返回/工作区回聊天
@@ -10357,11 +10357,12 @@ class MainActivity : ComponentActivity() {
                     // 右通话/回台面。不再有右上角 Aperio 头像，避免和侧边栏设置重复。
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         Box(
-                            Modifier.clip(RoundedCornerShape(14.dp))
-                                .background(Color.White.copy(alpha = 0.8f))
+                            Modifier.clip(RoundedCornerShape(12.dp))
+                                .background(Color.White)
+                                .border(1.dp, SettingsVisuals.borderColor, RoundedCornerShape(12.dp))
                                 .semantics { contentDescription = "打开侧边栏" }
                                 .clickable { showSidebar = true }
-                                .padding(horizontal = 14.dp, vertical = 6.dp)
+                                .padding(horizontal = 12.dp, vertical = 7.dp)
                         ) { Text("☰", color = Ink, fontSize = 16.sp,
                             fontWeight = FontWeight.Bold,
                             maxLines = 1, softWrap = false) }
@@ -10371,10 +10372,10 @@ class MainActivity : ComponentActivity() {
                         // 顶栏，是滑动卡顿的常驻税；静态同色不掉观感
                         Row(
                             Modifier.weight(1f)
-                                .widthIn(max = 196.dp)
+                                .widthIn(max = 204.dp)
                                 .clip(RoundedCornerShape(999.dp))
-                                .background(Color.White.copy(alpha = 0.30f))
-                                .border(1.dp, Color.White.copy(alpha = 0.30f),
+                                .background(Color.White)
+                                .border(1.dp, SettingsVisuals.borderColor,
                                     RoundedCornerShape(999.dp))
                                 .semantics { contentDescription = "模型与思考程度" }
                                 .clickable { showTopMenu = true }
@@ -11027,33 +11028,45 @@ class MainActivity : ComponentActivity() {
                                         contentAlignment = Alignment.BottomStart
                                     ) {
                                         Surface(
-                                            modifier = Modifier.padding(start = 8.dp, bottom = 76.dp)
-                                                .width(164.dp)
-                                                .shadow(8.dp, RoundedCornerShape(16.dp))
-                                                .border(1.dp, Color(0xFFE0E8F1), RoundedCornerShape(16.dp))
+                                            modifier = Modifier.padding(start = 8.dp, bottom = 78.dp)
+                                                .width(228.dp)
+                                                .shadow(12.dp, RoundedCornerShape(20.dp))
+                                                .border(1.dp, SettingsVisuals.borderColor, RoundedCornerShape(20.dp))
                                                 .clickable(
                                                     indication = null,
                                                     interactionSource = remember {
                                                         androidx.compose.foundation.interaction.MutableInteractionSource()
                                                     }
                                                 ) { },
-                                            shape = RoundedCornerShape(16.dp),
-                                            color = Color(0xF7FFFFFF),
+                                            shape = RoundedCornerShape(20.dp),
+                                            color = Color.White,
                                             tonalElevation = 0.dp
                                         ) {
                                             Column(
-                                                Modifier.padding(horizontal = 8.dp, vertical = 7.dp),
-                                                verticalArrangement = Arrangement.spacedBy(2.dp)
+                                                Modifier.padding(horizontal = 10.dp, vertical = 10.dp),
+                                                verticalArrangement = Arrangement.spacedBy(4.dp)
                                             ) {
                                                 listOf(
-                                                    "camera" to "相机",
-                                                    "photo" to "照片",
-                                                    "video" to "视频",
-                                                    "file" to "文件"
-                                                ).forEach { (kind, label) ->
+                                                    Triple("photo", "上传图片", "JPG / PNG / HEIC"),
+                                                    Triple("camera", "拍摄照片", "调用相机"),
+                                                    Triple("video", "选取视频", "本地相册视频"),
+                                                    Triple("file", "选取文件", "PDF / Word / TXT")
+                                                ).forEach { (kind, label, sub) ->
+                                                    val badgeBg = when (kind) {
+                                                        "photo" -> Color(0xFFE8F1FF)
+                                                        "camera" -> Color(0xFFE7F8EE)
+                                                        "video" -> Color(0xFFFFF1E6)
+                                                        else -> Color(0xFFF1ECFF)
+                                                    }
+                                                    val badgeTint = when (kind) {
+                                                        "photo" -> Color(0xFF2563EB)
+                                                        "camera" -> Color(0xFF16A34A)
+                                                        "video" -> Color(0xFFEA580C)
+                                                        else -> Color(0xFF7C3AED)
+                                                    }
                                                     Row(
                                                         Modifier.fillMaxWidth()
-                                                            .clip(RoundedCornerShape(10.dp))
+                                                            .clip(RoundedCornerShape(12.dp))
                                                             .clickable {
                                                                 showAttachMenu = false
                                                                 when (kind) {
@@ -11077,14 +11090,25 @@ class MainActivity : ComponentActivity() {
                                                                     }.onFailure { notice = "打不开系统文件管理器" }
                                                                 }
                                                             }
-                                                            .heightIn(min = 48.dp)
-                                                            .padding(horizontal = 8.dp),
+                                                            .heightIn(min = 50.dp)
+                                                            .padding(horizontal = 8.dp, vertical = 6.dp),
                                                         verticalAlignment = Alignment.CenterVertically,
-                                                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                                                        horizontalArrangement = Arrangement.spacedBy(12.dp)
                                                     ) {
-                                                        MinimalLineIcon(kind, 20.dp, Color(0xFF52677D))
-                                                        Text(label, color = Ink, fontSize = 13.sp,
-                                                            fontWeight = FontWeight.Medium)
+                                                        Box(
+                                                            Modifier.size(34.dp)
+                                                                .clip(RoundedCornerShape(10.dp))
+                                                                .background(badgeBg),
+                                                            contentAlignment = Alignment.Center
+                                                        ) {
+                                                            MinimalLineIcon(kind, 18.dp, badgeTint)
+                                                        }
+                                                        Column(Modifier.weight(1f)) {
+                                                            Text(label, color = Ink, fontSize = 14.sp,
+                                                                fontWeight = FontWeight.Medium)
+                                                            Text(sub, color = SubInk, fontSize = 11.sp)
+                                                        }
+                                                        Text("›", color = SubInk.copy(alpha = 0.6f), fontSize = 16.sp)
                                                     }
                                                 }
                                             }
