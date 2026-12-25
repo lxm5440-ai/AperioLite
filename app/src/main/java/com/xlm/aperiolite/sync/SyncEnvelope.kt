@@ -29,11 +29,11 @@ object SyncEnvelope {
         "credential", "accesstoken", "refreshtoken", "keystore", "privatekey"
     )
     private val sensitivePayloadPatterns = listOf(
-        Regex("""sk-[A-Za-z0-9_\\-]{12,}"""),
+        Regex("""sk-[A-Za-z0-9_-]{12,}"""),
         Regex("""gh[pousr]_[A-Za-z0-9]{12,}"""),
         Regex("""github_pat_[A-Za-z0-9_]{12,}"""),
-        Regex("""(?i)(api[_-]?key|access[_-]?token|refresh[_-]?token|password|passwd|secret)\\s*[:=]\\s*['"]?[A-Za-z0-9_\\-\\.]{4,}"""),
-        Regex("""(密码|口令|密钥)\\s*[:：]?\\s*\\S+""")
+        Regex("""(?i)(api[_-]?key|access[_-]?token|refresh[_-]?token|password|passwd|secret)\s*[:=]\s*['"]?[A-Za-z0-9_.-]{4,}"""),
+        Regex("""(密码|口令|密钥)\s*[:：]?\s*\S+""")
     )
 
     fun isSensitiveKey(key: String): Boolean {
