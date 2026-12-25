@@ -195,7 +195,7 @@ class MainActivity : ComponentActivity() {
     override fun onNewIntent(intent: android.content.Intent) {
         super.onNewIntent(intent)
         setIntent(intent)
-        handleBixbyVoiceLaunch(intent)
+        handleBixbyVoiceLaunch(intent, allowActivityReferrer = false)
         handleInternalIntent(intent)
     }
 
@@ -208,7 +208,10 @@ class MainActivity : ComponentActivity() {
      * 生效；不读取/执行 Bixby 识别出的文本，也不改变桌面图标行为。
      * 命中后复用现有 wakeListenTick → 主界面连续语音链路。
      */
-    private fun handleBixbyVoiceLaunch(source: android.content.Intent?) {
+    private fun handleBixbyVoiceLaunch(
+        source: android.content.Intent?,
+        allowActivityReferrer: Boolean = true
+    ) {
         if (source == null ||
             source.action != android.content.Intent.ACTION_MAIN ||
             source.categories?.contains(
@@ -223,7 +226,7 @@ class MainActivity : ComponentActivity() {
 
         // onCreate 时 Activity.getReferrer() 是系统解析后的来源；
         // onNewIntent 则优先只看这次 Intent 自带的来源，避免沿用旧来源。
-        val resolvedReferrer = suppliedReferrer ?: if (source === intent) {
+        val resolvedReferrer = suppliedReferrer ?: if (allowActivityReferrer) {
             runCatching { referrer }.getOrNull()
         } else null
         val caller = resolvedReferrer?.authority
