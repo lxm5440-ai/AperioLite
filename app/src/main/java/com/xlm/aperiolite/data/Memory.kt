@@ -31,6 +31,7 @@ private val cachedRegexMemory25 by lazy { Regex("\\s+") }
 private val cachedRegexMemory26 by lazy { Regex("[。！？!?；;\\n，,]+") }
 private val cachedRegexMemory27 by lazy { Regex("^我在.+?(工作|上班)") }
 private val cachedRegexMemory28 by lazy { Regex("^我(不再|已经不|戒了|戒掉)(.+)") }
+private val cachedRegexMemory29 by lazy { Regex("^(以后|今后|下次)(回复|回答|说话|称呼|叫我).+") }
 /**
  * 自动记忆：对话里自动提取、只存本机、相关时喂回模型、用户可看可删。
  * 本地规则提取，不额外调模型：免费、纯聊天模型也能用、断网照常记。
@@ -248,7 +249,8 @@ object AutoMemory {
             cachedRegexMemory13.containsMatchIn(s) ||
             cachedRegexMemory14.containsMatchIn(s) ||
             cachedRegexMemory15.containsMatchIn(s) ||
-            cachedRegexMemory23.containsMatchIn(s)
+            cachedRegexMemory23.containsMatchIn(s) ||
+            cachedRegexMemory29.containsMatchIn(s)
     }
 
     /**

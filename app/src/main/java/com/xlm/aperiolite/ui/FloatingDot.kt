@@ -122,11 +122,8 @@ import kotlin.math.min
 // 顶层缓存正则与六个纯逻辑对象已拆到同包 FloatingDotLogic.kt。
 
 /**
- * 流光玻璃悬浮光点，三段状态：
- * 贴边半隐藏（只露一小条）→ 点一下弹出完整小光点 → 再点打开小窗。
- * 小窗可收回边缘；不操作自动贴边。拖动时底部出现取消区，拖进去松手隐藏，
- * 之后可从通知或设置重新开启。长按说话，任务状态在小窗里看。
- * 把光点拖到屏幕中间松手，直接进圈选翻译/搜索（拖动中顶部有提示）。
+ * 流光玻璃悬浮光点：贴边半隐藏→完整光点→小窗；可收回边缘、
+ * 拖入底部取消区隐藏，也可拖到屏幕中间进入圈选翻译/搜索。
  */
 class FloatingDotService : Service() {
     internal enum class Mode { EDGE, DOT, PANEL, WAKE, CALL }
@@ -321,8 +318,7 @@ class FloatingDotService : Service() {
     internal var wakeChipsRow: LinearLayout? = null
     internal var wakePauseBtn: TextView? = null
     private var wakeExpanded = false
-    // 从普通光点小窗发送时，保持原小窗的几何位置/尺寸；只在键盘弹出时上移，
-    // 不再把普通小窗切换成屏幕底部的另一种胶囊布局。
+    // 普通小窗发送后保持原几何，只随键盘上移，不切底部胶囊。
     private var wakeKeepPanelGeometry = false
     private var wakePanelOriginY = 0
     internal var wakeGen = 0
@@ -680,7 +676,7 @@ class FloatingDotService : Service() {
             // 窗口底保持全透明，避免光点后面出现矩形底色
             setBackgroundColor(Color.TRANSPARENT)
         }
-        // 点小窗/光点外面自动收回贴边：窗外点击以 ACTION_OUTSIDE 送到根视图
+        // 窗外触摸由 ACTION_OUTSIDE 送到根视图；不自动收起小窗。
         frame.setOnTouchListener { _, e ->
             if (e.actionMasked == MotionEvent.ACTION_OUTSIDE) {
                 onOutsideTouch(e)
@@ -1446,11 +1442,8 @@ class FloatingDotService : Service() {
     // ---------- 任务停止常驻钮 + 后台任务通知同步 ----------
 
     /**
-     * 任务运行期间在光点同侧下方常驻「■ 停止」，空闲藏起。
-     * 独立小窗不挤占光点/小窗几何，拖动逻辑零改动；位置随
-     * 当前窗下沿走，贴边/完整光点/小窗三种形态都看得见。
-     * 顺带把自有任务状态同步给后台任务通知（与主任务分开
-     * 记账，任一在跑通知就在，带停止动作）。
+     * 任务运行时在光点同侧下方显示独立「■ 停止」入口，不挤占
+     * 主窗几何；同时同步后台任务通知，任一任务运行都可停止。
      */
     /**
      * 点停止钮/通知停止动作：复用现有停止令牌。悬浮窗自有
@@ -3814,10 +3807,7 @@ class FloatingDotService : Service() {
             inst.handler.post { inst.hideCallSheetInternal() }
         }
 
-        /**
-         * 截屏前把悬浮窗藏起来，截完调用 restore 恢复。
-         * 通话看屏和虚拟屏都靠这个免得截到自己的胶囊/小窗。
-         */
+        /** 截屏时暂藏悬浮窗，完成后 restore；避免截入自身界面。 */
         fun withOverlayHidden(block: (restore: () -> Unit) -> Unit) {
             val inst = instance
             if (inst == null || inst.root == null ||

@@ -152,22 +152,25 @@ fun repairBitmapRegion(ctx: Context, bmp: Bitmap,
     return outBmp to note
 }
 
+/** 保存操作的机器可判定结果，UI 不依赖提示文案判断成功。 */
+data class LamaSaveResult(val success: Boolean, val message: String)
+
 /** 框选界面用：保存修复结果到相册 Aperio 并回读核对。 */
-fun saveLamaResult(ctx: Context, bmp: Bitmap): String {
+fun saveLamaResult(ctx: Context, bmp: Bitmap): LamaSaveResult {
     val out = ByteArrayOutputStream()
     if (!bmp.compress(Bitmap.CompressFormat.JPEG, 92, out) ||
         out.size() == 0)
-        return "保存失败：图片生成不出来，未保存到相册（原图没动）"
+        return LamaSaveResult(false, "保存失败：图片生成不出来，未保存到相册（原图没动）")
     val name = "框选消除-" + SimpleDateFormat("MMdd-HHmmss",
         Locale.CHINA).format(Date()) + ".jpg"
     val saved = saveBytesPublic(ctx,
         MediaStore.Images.Media.EXTERNAL_CONTENT_URI,
         Environment.DIRECTORY_PICTURES, "Aperio", name,
         "image/jpeg", out.toByteArray())
-        ?: return "保存失败，未保存到相册（原图没动）"
-    return "已保存：" + saved.name + "（" +
+        ?: return LamaSaveResult(false, "保存失败，未保存到相册（原图没动）")
+    return LamaSaveResult(true, "已保存：" + saved.name + "（" +
         (saved.size / 1024) + "KB），在相册 Aperio 文件夹，" +
-        "已回读核对；原图保留没动"
+        "已回读核对；原图保留没动")
 }
 
 /* ---------------- 模型管理工具 ---------------- */

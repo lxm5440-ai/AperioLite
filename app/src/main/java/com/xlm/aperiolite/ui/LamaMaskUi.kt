@@ -53,6 +53,7 @@ import com.xlm.aperiolite.tools.LamaMaskHolder
 import com.xlm.aperiolite.tools.WatermarkLogic
 import com.xlm.aperiolite.tools.repairBitmapRegion
 import com.xlm.aperiolite.tools.saveLamaResult
+import com.xlm.aperiolite.tools.LamaSaveResult
 import kotlin.math.max
 
 /**
@@ -293,12 +294,13 @@ fun LamaMaskRepairDialog(
                                 val saved = try { saveLamaResult(ctx, ready) }
                                 catch (apErr: Exception) {
                                     AppLog.swallowed("LamaMaskUi", apErr)
-                                    "保存失败，原图未改动；修复结果仍保留，可重试"
+                                    LamaSaveResult(false,
+                                        "保存失败，原图未改动；修复结果仍保留，可重试")
                                 }
                                 post {
                                     busy = false
-                                    result = saved
-                                    if (saved.contains("已保存") || saved.contains("保存成功")) {
+                                    result = saved.message
+                                    if (saved.success) {
                                         if (!ready.isRecycled) ready.recycle()
                                         previewBitmap = null
                                         onSaved(saved)
