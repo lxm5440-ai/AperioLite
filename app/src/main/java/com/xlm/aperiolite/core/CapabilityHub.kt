@@ -116,6 +116,7 @@ object CapabilityHub {
     @Synchronized
     fun clearForTests() {
         providers.clear()
+        syncedPluginProviderIds.clear()
     }
 
     /** 返回完整目录状态，包含需要授权/配置的能力，供设置页和诊断使用。 */
@@ -214,7 +215,8 @@ private class RegisteredPluginCapabilityProvider(
 ) : CapabilityProvider {
     private val manifest get() = snapshot.manifest
     private val pluginId get() = manifest.id
-    private fun current() = PluginRegistry.capabilitySnapshot(pluginId) ?: snapshot
+    private fun current(): PluginRegistry.CapabilitySnapshot? =
+        PluginRegistry.capabilitySnapshot(pluginId)
     private val networkIds = setOf(
         "web", "webread", "browserauto", "currency", "publicip", "dns",
         "netspeed", "translate"
@@ -263,7 +265,9 @@ private class RegisteredPluginCapabilityProvider(
     )
 
     override fun availability(context: Context): CapabilityAvailability {
-        val live = current()
+        val live = current() ?: return CapabilityAvailability(
+            CapabilityAvailabilityState.UNAVAILABLE, "插件已从注册表移除"
+        )
         if (!live.enabled) return CapabilityAvailability(
             CapabilityAvailabilityState.UNAVAILABLE, "插件当前已关闭"
         )
@@ -276,7 +280,7 @@ private class RegisteredPluginCapabilityProvider(
         return CapabilityAvailability(CapabilityAvailabilityState.READY)
     }
 
-    override fun tools(): List<Tool> = current().tools
+    override fun tools(): List<Tool> = current()?.tools.orEmpty()
 }
 
 /** Rebuild only the plugin-backed portion; independent native providers are preserved. */
