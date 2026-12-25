@@ -2270,7 +2270,7 @@ class MainActivity : ComponentActivity() {
                         is FollowUpSilenceLogic.Decision.End ->
                             endWakeSession(
                                 "5秒没说话，会话结束。" +
-                                    "再喊「小欧小欧」接着聊。")
+                                    "需要继续时点麦克风。")
                         is FollowUpSilenceLogic.Decision.Recheck ->
                             check(d.delayMs)
                     }
@@ -3744,7 +3744,7 @@ class MainActivity : ComponentActivity() {
                                     !voiceListening) startVoice()
                             }, 250L)
                     } else endWakeSession(
-                        "先到这。再喊「小欧小欧」接着聊。")
+                        "先到这。需要继续时点麦克风。")
                 } else {
                     if (wakeSession && pending == null)
                         endWakeSession()
@@ -4322,7 +4322,7 @@ class MainActivity : ComponentActivity() {
                     }
                     busy = false; input = ""; notice = "已停止"
                     if (wakeSession) endWakeSession(
-                        "已停止。再喊「小欧小欧」接着聊。")
+                        "已停止。需要继续时点麦克风。")
                     return
                 }
                 if (callActive) {
@@ -7003,7 +7003,7 @@ class MainActivity : ComponentActivity() {
             // 唤醒会话中点停止：真结束会话恢复待命，不让
             // 答完自动续听又把麦克风开回来
             if (wakeSession) endWakeSession(
-                "已停止。再喊「小欧小欧」接着聊。")
+                "已停止。需要继续时点麦克风。")
         }
 
         // 原 App 里每轮重组现算；改 getter 后由读取处订阅状态，值不变
