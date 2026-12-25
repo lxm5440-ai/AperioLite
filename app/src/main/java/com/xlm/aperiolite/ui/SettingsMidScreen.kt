@@ -444,13 +444,6 @@ internal fun MainActivity.settingsMid(scope: ColumnScope, s: MainActivity.AppSta
                         if (settingsSection == "account") {
                         // 账号只留 GitHub；自定义接口在模型配置里，不重复
                         SectionCard("账号", "") {
-                        GitHubDeviceOAuthCard(this@settingsMid, store) { login ->
-                            acctId = login
-                            acctSecret = ""
-                            acctBusy = false
-                            CapabilityScanner.invalidate(); capabilityTick++
-                            notice = "GitHub 已连接（" + login + "），令牌已加密保存"
-                        }
                         if (acctType == "github") {
                             Button(
                                 onClick = {
