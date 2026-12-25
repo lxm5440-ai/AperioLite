@@ -188,6 +188,16 @@ object PluginRegistry {
             )
         }
 
+    @Synchronized
+    fun capabilitySnapshot(id: String): CapabilitySnapshot? =
+        plugins.firstOrNull { it.manifest.id == id }?.let { entry ->
+            CapabilitySnapshot(
+                manifest = entry.manifest,
+                enabled = id in enabled,
+                tools = entry.tools.toList()
+            )
+        }
+
     /** 备份恢复后整表重建用：先清空再按存储重新注册，开关状态由存储决定。 */
     @Synchronized fun clearAll() {
         plugins.clear(); enabled.clear(); onDemandEligible.clear()
