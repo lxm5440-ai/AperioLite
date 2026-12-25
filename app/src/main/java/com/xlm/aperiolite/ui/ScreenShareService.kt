@@ -176,6 +176,7 @@ class ScreenShareService : Service() {
             startForeground(NOTIFICATION_ID, built,
                 ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PROJECTION)
         } else startForeground(NOTIFICATION_ID, built)
+        updateNotification()
     }
 
     private fun updateNotification() {
