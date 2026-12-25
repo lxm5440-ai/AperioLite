@@ -11011,113 +11011,80 @@ class MainActivity : ComponentActivity() {
                             if (showAttachMenu) {
                                 Dialog(
                                     onDismissRequest = { showAttachMenu = false },
-                                    properties = DialogProperties(
-                                        usePlatformDefaultWidth = false
-                                    )
+                                    properties = DialogProperties(usePlatformDefaultWidth = false)
                                 ) {
                                     Box(
                                         Modifier.fillMaxSize()
                                             .navigationBarsPadding()
                                             .padding(horizontal = 8.dp, vertical = 6.dp)
-                                            .background(Color.Black.copy(alpha = 0.06f))
+                                            .background(Color.Black.copy(alpha = 0.04f))
                                             .clickable(
                                                 indication = null,
                                                 interactionSource = remember {
                                                     androidx.compose.foundation.interaction.MutableInteractionSource()
                                                 }
                                             ) { showAttachMenu = false },
-                                        contentAlignment = Alignment.BottomCenter
+                                        contentAlignment = Alignment.BottomStart
                                     ) {
                                         Surface(
-                                            modifier = Modifier.fillMaxWidth()
-                                                .widthIn(max = 460.dp)
+                                            modifier = Modifier.padding(start = 8.dp, bottom = 76.dp)
+                                                .width(164.dp)
+                                                .shadow(8.dp, RoundedCornerShape(16.dp))
+                                                .border(1.dp, Color(0xFFE0E8F1), RoundedCornerShape(16.dp))
                                                 .clickable(
                                                     indication = null,
                                                     interactionSource = remember {
                                                         androidx.compose.foundation.interaction.MutableInteractionSource()
                                                     }
                                                 ) { },
-                                            shape = RoundedCornerShape(
-                                                topStart = 20.dp, topEnd = 20.dp
-                                            ),
-                                            color = Color(0xDDF8FBFF),
+                                            shape = RoundedCornerShape(16.dp),
+                                            color = Color(0xF7FFFFFF),
                                             tonalElevation = 0.dp
                                         ) {
                                             Column(
-                                                Modifier.padding(
-                                                    start = 14.dp, end = 14.dp,
-                                                    top = 10.dp, bottom = 12.dp
-                                                ),
-                                                verticalArrangement = Arrangement.spacedBy(6.dp)
+                                                Modifier.padding(horizontal = 8.dp, vertical = 7.dp),
+                                                verticalArrangement = Arrangement.spacedBy(2.dp)
                                             ) {
-                                                Row(
-                                                    Modifier.fillMaxWidth(),
-                                                    verticalAlignment = Alignment.CenterVertically
-                                                ) {
-                                                    Text(
-                                                        "添加内容", color = Ink,
-                                                        fontSize = 14.sp,
-                                                        fontWeight = FontWeight.SemiBold,
-                                                        modifier = Modifier.weight(1f)
-                                                    )
-                                                    Box(
-                                                        Modifier.size(32.dp)
-                                                            .clip(CircleShape)
-                                                            .clickable { showAttachMenu = false },
-                                                        contentAlignment = Alignment.Center
-                                                    ) {
-                                                        Text("×", color = SubInk, fontSize = 22.sp)
-                                                    }
-                                                }
-                                                Column(
-                                                    Modifier.fillMaxWidth(),
-                                                    verticalArrangement = Arrangement.spacedBy(3.dp)
-                                                ) {
-                                                    listOf(
-                                                        "camera" to "相机",
-                                                        "photo" to "照片",
-                                                        "video" to "视频",
-                                                        "file" to "文件"
-                                                    ).forEach { (kind, label) ->
-                                                        Row(
-                                                            Modifier.fillMaxWidth()
-                                                                .clip(RoundedCornerShape(13.dp))
-                                                                .clickable {
-                                                                    showAttachMenu = false
-                                                                    when (kind) {
-                                                                        "camera" -> launchCamera()
-                                                                        "photo" -> runCatching {
-                                                                            photoLauncher.launch(
-                                                                                androidx.activity.result.PickVisualMediaRequest(
-                                                                                    ActivityResultContracts.PickVisualMedia.ImageOnly
-                                                                                )
+                                                listOf(
+                                                    "camera" to "相机",
+                                                    "photo" to "照片",
+                                                    "video" to "视频",
+                                                    "file" to "文件"
+                                                ).forEach { (kind, label) ->
+                                                    Row(
+                                                        Modifier.fillMaxWidth()
+                                                            .clip(RoundedCornerShape(10.dp))
+                                                            .clickable {
+                                                                showAttachMenu = false
+                                                                when (kind) {
+                                                                    "camera" -> launchCamera()
+                                                                    "photo" -> runCatching {
+                                                                        photoLauncher.launch(
+                                                                            androidx.activity.result.PickVisualMediaRequest(
+                                                                                ActivityResultContracts.PickVisualMedia.ImageOnly
                                                                             )
-                                                                        }.onFailure { notice = "打不开系统相册" }
-                                                                        "video" -> runCatching {
-                                                                            videoLauncher.launch(
-                                                                                androidx.activity.result.PickVisualMediaRequest(
-                                                                                    ActivityResultContracts.PickVisualMedia.VideoOnly
-                                                                                )
+                                                                        )
+                                                                    }.onFailure { notice = "打不开系统相册" }
+                                                                    "video" -> runCatching {
+                                                                        videoLauncher.launch(
+                                                                            androidx.activity.result.PickVisualMediaRequest(
+                                                                                ActivityResultContracts.PickVisualMedia.VideoOnly
                                                                             )
-                                                                        }.onFailure { notice = "打不开视频相册" }
-                                                                        else -> runCatching {
-                                                                            fileLauncher.launch(arrayOf("*/*"))
-                                                                        }.onFailure { notice = "打不开系统文件管理器" }
-                                                                    }
+                                                                        )
+                                                                    }.onFailure { notice = "打不开视频相册" }
+                                                                    else -> runCatching {
+                                                                        fileLauncher.launch(arrayOf("*/*"))
+                                                                    }.onFailure { notice = "打不开系统文件管理器" }
                                                                 }
-                                                                .padding(horizontal = 10.dp, vertical = 7.dp),
-                                                            verticalAlignment = Alignment.CenterVertically,
-                                                            horizontalArrangement = Arrangement.spacedBy(12.dp)
-                                                        ) {
-                                                            MinimalLineIcon(
-                                                                kind, 21.dp, Color(0xFF52677D)
-                                                            )
-                                                            Text(
-                                                                label, color = Ink,
-                                                                fontSize = 13.sp,
-                                                                fontWeight = FontWeight.Medium
-                                                            )
-                                                        }
+                                                            }
+                                                            .heightIn(min = 48.dp)
+                                                            .padding(horizontal = 8.dp),
+                                                        verticalAlignment = Alignment.CenterVertically,
+                                                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                                                    ) {
+                                                        MinimalLineIcon(kind, 20.dp, Color(0xFF52677D))
+                                                        Text(label, color = Ink, fontSize = 13.sp,
+                                                            fontWeight = FontWeight.Medium)
                                                     }
                                                 }
                                             }
