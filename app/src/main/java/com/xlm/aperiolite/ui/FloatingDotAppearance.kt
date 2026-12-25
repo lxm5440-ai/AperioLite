@@ -1,0 +1,72 @@
+package com.xlm.aperiolite.ui
+
+import android.graphics.Color
+import android.widget.FrameLayout
+import com.xlm.aperiolite.core.AppLog
+import com.xlm.aperiolite.data.Store
+
+/**
+ * 悬浮光点尺寸、颜色、透明度和主题继承逻辑。
+ * 从 FloatingDotService 拆出，避免服务控制器继续膨胀。
+ */
+private val FloatingDotService.density: Float
+    get() = resources.displayMetrics.density
+
+private val FloatingDotService.fontScale: Float
+    get() = resources.configuration.fontScale.coerceIn(1f, 1.4f)
+
+internal val FloatingDotService.dotW: Int get() = dp(dotBaseSize)
+internal val FloatingDotService.dotH: Int get() = dp(dotBaseSize)
+internal val FloatingDotService.edgeW: Int
+    get() = dp((dotBaseSize * 0.62f).toInt().coerceIn(32, 54))
+internal val FloatingDotService.edgeH: Int
+    get() = dp((dotBaseSize * 0.94f).toInt().coerceIn(52, 80))
+internal fun FloatingDotService.textDp(v: Int): Int =
+    (v * density * fontScale).toInt()
+internal val FloatingDotService.panelW: Int
+    get() = maxOf(dp(240), minOf(dp(308), screenW - dp(24)))
+internal val FloatingDotService.panelH: Int
+    get() = minOf(textDp(372), maxOf(dp(280), screenH - dp(110)))
+internal val FloatingDotService.wakeW: Int get() = screenW - dp(16)
+internal val FloatingDotService.wakeCapsuleH: Int get() = textDp(106)
+internal val FloatingDotService.wakeExpandedH: Int
+    get() = minOf(textDp(440), maxOf(dp(300), screenH * 46 / 100))
+        .coerceAtMost(maxOf(dp(220), screenH - dp(48)))
+
+internal fun FloatingDotService.loadDotAppearance() {
+    val prefs = Store(this)
+    dotBaseSize = prefs.dotSize
+    dotOpacity = prefs.dotOpacity
+    val key = if (prefs.dotUseAppTheme) prefs.theme else prefs.dotTint
+    dotTintColor = when (key) {
+        "cream", "amber" -> Color.rgb(230, 160, 65)
+        "mint" -> Color.rgb(54, 184, 145)
+        "pink", "rose" -> Color.rgb(235, 105, 157)
+        "violet" -> Color.rgb(150, 116, 235)
+        else -> Color.rgb(64, 160, 255)
+    }
+    orb?.apply { tintColor = dotTintColor; opacity = dotOpacity }
+}
+
+internal fun FloatingDotService.refreshDotAppearance() {
+    loadDotAppearance()
+    val view = orb ?: return
+    val childLp = view.layoutParams as? FrameLayout.LayoutParams
+    if (childLp != null) {
+        childLp.width = dotW
+        childLp.height = dotH
+        view.layoutParams = childLp
+    }
+    val lp = params ?: return
+    when (mode) {
+        FloatingDotService.Mode.EDGE -> {
+            lp.width = edgeW; lp.height = edgeH
+            lp.y = clampY(anchorY, edgeH)
+        }
+        FloatingDotService.Mode.DOT -> { lp.width = dotW; lp.height = dotH }
+        else -> return
+    }
+    val overlay = root ?: return
+    runCatching { wm?.updateViewLayout(overlay, lp) }
+        .onFailure { AppLog.swallowed("FloatingDot", it) }
+}
