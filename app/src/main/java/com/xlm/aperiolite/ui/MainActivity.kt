@@ -10678,7 +10678,7 @@ class MainActivity : ComponentActivity() {
                 // 定义在 BoxWithConstraints 内，才能捕获 isTablet/compactHeight。
                 // 主界面：顶部栏与聊天/工作胶囊
                 val mainTopBar: @Composable ColumnScope.() -> Unit = {
-                    Spacer(Modifier.height(if (compactHeight) 4.dp else 8.dp))
+                    Spacer(Modifier.height(if (compactHeight) 2.dp else 4.dp))
                     // 顶部一行：左 ☰ 侧边栏（设置唯一入口在侧边栏），中间玻璃胶囊管模型，
                     // 右通话/回台面。不再有右上角 Aperio 头像，避免和侧边栏设置重复。
                     Row(verticalAlignment = Alignment.CenterVertically) {
@@ -10810,8 +10810,8 @@ class MainActivity : ComponentActivity() {
                     // 台面卡：聊天/工作/设置都在大圆角半透明白卡里，光轨时间轴贴卡内
                     Box(
                         Modifier.weight(1f).fillMaxWidth()
-                            .shadow(8.dp, RoundedCornerShape(28.dp))
-                            .clip(RoundedCornerShape(28.dp))
+                            .shadow(3.dp, RoundedCornerShape(18.dp))
+                            .clip(RoundedCornerShape(18.dp))
                             .background(Brush.verticalGradient(listOf(
                                 Color.White.copy(alpha = when {
                                     currentWallpaper != null && showSettings -> 0.84f
@@ -10825,9 +10825,9 @@ class MainActivity : ComponentActivity() {
                                     showSettings -> 0.84f
                                     else -> 0.66f
                                 }))))
-                            .border(1.dp, Color.White.copy(alpha = 0.9f),
-                                RoundedCornerShape(28.dp))
-                            .padding(8.dp)
+                            .border(1.dp, Color.White.copy(alpha = 0.72f),
+                                RoundedCornerShape(18.dp))
+                            .padding(2.dp)
                     ) {
                         if (peerChat != null) { peerChatPage(s) }
                         else if (showSettings) { settingsContent(s) }
@@ -11366,7 +11366,7 @@ class MainActivity : ComponentActivity() {
                 }
                 Column(
                     Modifier.fillMaxSize()
-                        .padding(horizontal = if (isTablet) 32.dp else 16.dp)
+                        .padding(horizontal = if (isTablet) 24.dp else 7.dp)
                 ) {
                     mainTopBar()
                     mainStage()
