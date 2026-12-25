@@ -141,13 +141,11 @@ internal fun DeviceCard(
 ) {
     Column(
         Modifier.fillMaxWidth()
-            .shadow(2.dp, RoundedCornerShape(26.dp)) // 滚动卡阴影减弱，少一层GPU模糊
-            .clip(RoundedCornerShape(26.dp))
-            .background(remember(tint) { Brush.linearGradient(tint) })
-            .border(1.5.dp, Color.White.copy(alpha = 0.95f),
-                RoundedCornerShape(26.dp))
-            .padding(horizontal = 14.dp, vertical = 12.dp),
-        verticalArrangement = Arrangement.spacedBy(8.dp)
+            .clip(RoundedCornerShape(20.dp))
+            .background(Color.White)
+            .border(1.dp, SettingsVisuals.borderColor, RoundedCornerShape(20.dp))
+            .padding(horizontal = 16.dp, vertical = 14.dp),
+        verticalArrangement = Arrangement.spacedBy(10.dp)
     ) {
         val cardCtx = LocalContext.current
         val devicePrefs = remember {
@@ -166,29 +164,14 @@ internal fun DeviceCard(
                 .heightIn(min = 48.dp).padding(vertical = 3.dp),
             verticalAlignment = Alignment.CenterVertically) {
             Box(
-                Modifier.size(12.dp).clip(CircleShape)
-                    .background(Brush.linearGradient(
-                        listOf(AccentLight, Accent)))
-                    .border(1.5.dp, Color.White, CircleShape)
+                Modifier.size(8.dp).clip(CircleShape)
+                    .background(Accent)
             )
-            Spacer(Modifier.width(9.dp))
+            Spacer(Modifier.width(10.dp))
             Text(title, color = Ink, fontSize = 16.sp,
-                fontWeight = FontWeight.Bold, maxLines = 1,
+                fontWeight = FontWeight.SemiBold, maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
                 modifier = Modifier.weight(1f))
-            Spacer(Modifier.width(8.dp))
-            // 光轨小弧：和台面/图标同语言，只做点缀
-            Canvas(Modifier.size(width = 44.dp, height = 14.dp)) {
-                drawArc(
-                    color = Accent.copy(alpha = 0.55f),
-                    startAngle = 180f, sweepAngle = 180f,
-                    useCenter = false,
-                    topLeft = Offset(2f, size.height * 0.15f),
-                    size = Size(size.width - 4f, size.height * 1.5f),
-                    style = Stroke(width = 3f))
-                drawCircle(Color(0xFFF49AC1), radius = 4f,
-                    center = Offset(size.width - 5f, size.height * 0.9f))
-            }
             Spacer(Modifier.width(8.dp))
             Text(if (deviceExpanded) "收起 ⌄" else "展开 ›",
                 color = Accent, fontSize = 13.sp,
@@ -227,8 +210,8 @@ internal fun SectionCard(
     Column(
         Modifier.fillMaxWidth()
             .settingsSurface()
-            .padding(horizontal = 10.dp, vertical = 7.dp),
-        verticalArrangement = Arrangement.spacedBy(4.dp)
+            .padding(horizontal = 14.dp, vertical = 10.dp),
+        verticalArrangement = Arrangement.spacedBy(6.dp)
     ) {
         Row(
             Modifier.fillMaxWidth().clip(RoundedCornerShape(999.dp))
@@ -252,11 +235,10 @@ internal fun SectionCard(
             }
             Box(
                 Modifier.clip(RoundedCornerShape(999.dp))
-                    .background(Color.White.copy(alpha = 0.75f))
-                    .border(1.dp, Color.White.copy(alpha = 0.95f),
-                        RoundedCornerShape(999.dp))
-                    .sizeIn(minWidth = 48.dp, minHeight = 48.dp)
-                    .padding(horizontal = 9.dp, vertical = 4.dp)
+                    .background(SettingsVisuals.softFillColor)
+                    .sizeIn(minWidth = 48.dp, minHeight = 36.dp)
+                    .padding(horizontal = 10.dp, vertical = 5.dp),
+                contentAlignment = Alignment.Center
             ) {
                 Text(if (expanded) "收起 ⌄" else "展开 ›",
                     color = Accent, fontSize = 13.sp,
