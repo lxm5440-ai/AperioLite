@@ -1129,8 +1129,7 @@ internal fun MainActivity.settingsMid(scope: ColumnScope, s: MainActivity.AppSta
                                                 System.currentTimeMillis() -
                                                     store.pcRemoteOnlineAt <
                                                     90_000)
-                                    },
-                                            MuseRelay.isPaired(store))
+                                    }
                                     }
                                     Box(
                                         Modifier.clip(RoundedCornerShape(999.dp))

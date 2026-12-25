@@ -925,7 +925,7 @@ class MainActivity : ComponentActivity() {
         var museRelayBusy by mutableStateOf(false)
         var showPairQr by mutableStateOf(false)
         var musePairText by mutableStateOf("")
-        // Muse/电脑专用对话页：平常不显示在列表，只从设备空间对应卡片点开
+        // 电脑专用对话页：平常不显示在列表，只从设备空间对应卡片点开
         var peerChat by mutableStateOf<String?>(null) // "muse" / "pc"
         var peerInput by mutableStateOf("")
         var peerBusy by mutableStateOf(false)
@@ -1979,7 +1979,7 @@ class MainActivity : ComponentActivity() {
          * 聊天添加文件：选好先挂待发，不立刻分析、不因扩展名拒绝。
          * 图片走看图；文本/Word/Excel/PPT/EPUB/zip 本机提取文字，
          * 发送时带用户的要求一起分析；提取不到的二进制原样待发，
-         * 发送时明说普通模型读不了、去 Muse 页发，附件不丢。
+         * 发送时明说当前模型不支持读取该文件，附件不丢。
          */
         fun attachChatFile(uri: Uri) {
             AppExecutors.launch {
@@ -2094,7 +2094,7 @@ class MainActivity : ComponentActivity() {
                                 setOf("video", "audio", "file"))
                             notice = if (mime.startsWith("video/"))
                                 "已附视频「" + name + "」；说「视频去水印」" +
-                                    "可本地处理，去设备空间 Muse " +
+                                    "可本地处理，在设备空间电脑卡片" +
                                     "对话页可发送该附件，普通模型读不了视频"
                             else "已添加文件「" + name +
                                 "」；普通模型读不了这类文件，" +
@@ -2815,7 +2815,7 @@ class MainActivity : ComponentActivity() {
             var effExtraHint = extraHint
             if (!skipRoutePick && screen == null &&
                     !store.useLocalModel) {
-                val route = AutoToolRouter.resolve(store)
+                val route = com.xlm.aperiolite.core.AiCore.resolveToolRoute(store)
                 val decision = EntryToolRouting.decide(
                     screenBound = false,
                     hasAutoRoute = route != null,
@@ -5667,7 +5667,7 @@ class MainActivity : ComponentActivity() {
                 // 带工具（visionProfile 不被路由聊天覆盖）；
                 // 本地模型不路由。
                 val route = if (imageData.isEmpty() && !useLocal)
-                    AutoToolRouter.resolve(store) else null
+                    com.xlm.aperiolite.core.AiCore.resolveToolRoute(store) else null
                 if (route == null) {
                     startChat(extraHint = followUpHint)
                 } else {
@@ -7033,13 +7033,7 @@ class MainActivity : ComponentActivity() {
             fileLauncher = rememberLauncherForActivityResult(
                 OpenDocumentOrGetContent()
             ) { uri ->
-                if (uri != null) {
-                    // 专用页走中转附件；普通模型保持原样分析
-                    when {
-                        peerChat == "muse" -> attachFile(uri, "文件")
-                        else -> attachChatFile(uri)
-                    }
-                }
+                if (uri != null) attachChatFile(uri)
             }
             localModelImportLauncher = rememberLauncherForActivityResult(
                 OpenDocumentOrGetContent()
@@ -7549,15 +7543,11 @@ class MainActivity : ComponentActivity() {
             LaunchedEffect(Unit) {
                 runCatching { com.xlm.aperiolite.backup.AutoBackupWorker.schedule(this@MainActivity) }.onFailure { AppLog.swallowed("MainActivity", it) }
             }
-            // 自动备份周期：打开应用时检查到期就按所选路线覆盖备份，
-            // 本地文件不能自动写（要用户选位置），选本地时不自动备份
+            // 自动备份周期：只对已配置 GitHub 的路线生效；本地文件需用户选择位置。
             LaunchedEffect(Unit) {
                 val autoRoute = store.backupTarget.ifEmpty { defaultBackupRoute }
-                val autoReady = when (autoRoute) {
-                    "muse" -> MuseRelay.isPaired(store)
-                    "github" -> store.accountConfigured("github")
-                    else -> false
-                }
+                val autoReady = autoRoute == "github" &&
+                    store.accountConfigured("github")
                 if (GithubBackup.isDue(store.cloudLastAt, store.cloudAutoDays) &&
                     autoReady && store.backupPassword.length >= 10
                 ) {
@@ -7580,58 +7570,6 @@ class MainActivity : ComponentActivity() {
                 }
             }
 
-            // 远程中转自动同步：有待回任务时秒级轮询，空闲降频省电
-            LaunchedEffect(Unit) {
-                AppExecutors.newDaemonThread("ap-relay-poll") {
-                    while (relayPollAlive) {
-                        val inbox = store.loadNodeInbox()
-                        val before = inbox.toString()
-                        var pendingAt = 0L
-                        for (i in 0 until inbox.length()) {
-                            val t = inbox.optJSONObject(i) ?: continue
-                            if (t.optString("result").isEmpty() &&
-                                t.optString("status") !in
-                                listOf("已回传", "已执行", "执行失败",
-                                    "需确认", "已拒绝", "已过期")) {
-                                pendingAt = maxOf(pendingAt, t.optLong("at"))
-                            }
-                        }
-                        val age = System.currentTimeMillis() - pendingAt
-                        if (MuseRelay.hasPairing(store)) {
-                            // 有待回任务：只拉不推，1 秒一轮；空闲才全同步
-                            val ok = if (pendingAt != 0L) {
-                                MuseRelay.pullOnly(store)
-                            } else {
-                                MuseRelay.sync(store).first
-                            }
-                            // 远程直控指令：拉到就直接执行工具
-                            // （不经本机模型），回执写回队列再同步
-                            // 回去；没指令时这一步零开销
-                            if (ok) {
-                                val handled = runCatching {
-                                    com.xlm.aperiolite.core.ApCommand
-                                        .processPending(
-                                            this@MainActivity, store)
-                                }.getOrDefault(0)
-                                if (handled > 0) {
-                                    MuseRelay.sync(store)
-                                }
-                            }
-                            // 内容没变不刷 UI：以前每轮都 tick，主线程
-                            // 反复重解析收件箱、整表重组
-                            if (ok && store.loadNodeInbox().toString() != before) {
-                                runOnUiThread { nodeInboxTick++ }
-                            }
-                        }
-                        Thread.sleep(when {
-                            pendingAt == 0L -> 30_000
-                            age < 5 * 60_000 -> 1_000
-                            age < 30 * 60_000 -> 2_000
-                            else -> 30_000
-                        })
-                    }
-                }.start()
-            }
             // 任务运行状态上报悬浮球：运行期间悬浮球常驻停止
             // 钮+后台任务通知带停止动作，空闲全藏；停止回调
             // 与主界面停止钮同一函数（stopCurrentTask）
@@ -9782,7 +9720,7 @@ class MainActivity : ComponentActivity() {
 
 
 
-    // Muse/电脑专用对话页：只从设备空间对应卡片点开，平常不在列表里。
+    // 电脑专用对话页：只从设备空间对应卡片点开，平常不在列表里。
     // 气泡实时显示（队列同步/回传就刷新），发送走各自通道，顶部报在线/离线。
     @OptIn(ExperimentalLayoutApi::class, ExperimentalFoundationApi::class)
     @Composable
@@ -9793,7 +9731,7 @@ class MainActivity : ComponentActivity() {
             val isMuse = false
             val tick = nodeInboxTick
             val (online, statusText) = peerStatus(kind)
-            // 页面打开期间定时刷新：电脑同步心跳/结果，Muse 局域网回传也靠它刷
+            // 页面打开期间定时刷新：电脑同步心跳/结果，电脑连接状态也靠它刷
             LaunchedEffect(kind) {
                 AppExecutors.newDaemonThread("ap-peer-chat-poll") {
                     while (peerChat == kind) {
