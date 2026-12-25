@@ -296,6 +296,24 @@ class AgentHarnessFusionTest {
         assertTrue(summary.contains("范围码："))
     }
     @Test
+    fun loopControllerTracksWarningsBySignatureAndObservationPair() {
+        val controller = AgentLoopController()
+        assertEquals(
+            AgentLoopController.Action.WARN_REPEAT,
+            controller.evaluate("same_tool", "observation_a", false, adjacentRepeat = true).action
+        )
+        // Same tool call but a changed observation is a distinct state, not a repeated dead loop.
+        assertEquals(
+            AgentLoopController.Action.WARN_REPEAT,
+            controller.evaluate("same_tool", "observation_b", false, adjacentRepeat = true).action
+        )
+        assertEquals(
+            AgentLoopController.Action.STOP,
+            controller.evaluate("same_tool", "observation_b", false, adjacentRepeat = true).action
+        )
+    }
+
+    @Test
     fun loopControllerStopsAlternatingSignaturesAfterEachWasWarned() {
         val controller = AgentLoopController()
         assertEquals(AgentLoopController.Action.WARN_REPEAT, controller.evaluate("tool_a", "unchanged", false, adjacentRepeat = true).action)

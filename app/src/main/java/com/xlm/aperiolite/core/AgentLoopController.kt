@@ -80,7 +80,8 @@ class AgentLoopController {
             (sameAsLast || windowVerdict != LoopProgressTracker.LoopVerdict.OK)
 
         if (stuck) {
-            if (!warnedSignatures.add(signature)) return Decision(Action.STOP, round = round)
+            val warningKey = "$signature\u0000$normalizedObservation"
+            if (!warnedSignatures.add(warningKey)) return Decision(Action.STOP, round = round)
             lastSignature = signature
             lastObservation = normalizedObservation
             return if (windowVerdict == LoopProgressTracker.LoopVerdict.OSCILLATION_ABA) {
