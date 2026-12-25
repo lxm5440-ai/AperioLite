@@ -984,10 +984,13 @@ internal fun MainActivity.dialogContent(s: MainActivity.AppState) {
                     ?: providerNames.firstOrNull() ?: ""
             }
             Dialog(onDismissRequest = { showTopMenu = false }) {
-                Surface(shape = RoundedCornerShape(28.dp), color = Color.White,
-                    modifier = Modifier.widthIn(max = 560.dp)) {
+                Surface(shape = RoundedCornerShape(26.dp),
+                    color = Color(0xFFF5F8FD),
+                    modifier = Modifier.widthIn(max = 560.dp)
+                        .border(1.dp, Color.White.copy(alpha = 0.96f),
+                            RoundedCornerShape(26.dp))) {
                     Column(
-                        Modifier.verticalScroll(rememberScrollState()).padding(22.dp),
+                        Modifier.verticalScroll(rememberScrollState()).padding(18.dp),
                         verticalArrangement = Arrangement.spacedBy(9.dp)
                     ) {
                         noticeInDialog(s)
