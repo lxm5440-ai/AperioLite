@@ -135,7 +135,7 @@ internal fun DeviceSpaceIcon(size: Dp = 52.dp) {
                 cornerRadius = CornerRadius(w * 0.07f, w * 0.07f)
             )
             drawRoundRect(
-                color = Color(0xFF9ADBB8),
+                color = Color(0xFF22C55E),
                 topLeft = Offset(w * 0.67f, h * 0.55f),
                 size = Size(w * 0.16f, h * 0.24f),
                 cornerRadius = CornerRadius(w * 0.04f, w * 0.04f)

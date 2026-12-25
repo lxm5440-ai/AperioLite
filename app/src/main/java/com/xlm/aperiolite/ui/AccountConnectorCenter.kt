@@ -167,7 +167,7 @@ fun AccountConnectorCenter(
         ) {
         Row(
             modifier = Modifier.fillMaxWidth()
-                .clip(RoundedCornerShape(9.dp))
+                .clip(RoundedCornerShape(10.dp))
                 .clickable { githubExpanded = !githubExpanded }
                 .heightIn(min = 48.dp)
                 .padding(vertical = 3.dp),
@@ -495,7 +495,7 @@ fun AccountConnectorCenter(
                 ) {
                     Box(
                         Modifier.size(34.dp)
-                            .background(accentColor.copy(alpha = 0.10f), RoundedCornerShape(10.dp)),
+                            .background(SettingsVisuals.accentSoftColor, RoundedCornerShape(10.dp)),
                         contentAlignment = Alignment.Center
                     ) {
                         Text(if (provider == MailConnectorFacade.Provider.GMAIL) "✉" else "▦",

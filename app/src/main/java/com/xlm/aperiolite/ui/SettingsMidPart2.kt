@@ -731,6 +731,30 @@ internal fun MainActivity.settingsPermissionsPart(scope: ColumnScope, s: MainAct
                         }
                         Spacer(Modifier.height(4.dp))
                         }
+                        // 顶部权限说明横幅（对齐权限管理设计稿）
+                        Row(
+                            Modifier.fillMaxWidth()
+                                .clip(RoundedCornerShape(16.dp))
+                                .background(SettingsVisuals.accentSoftColor)
+                                .border(1.dp, Color(0xFFDBEAFE), RoundedCornerShape(16.dp))
+                                .padding(horizontal = 14.dp, vertical = 12.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Box(
+                                Modifier.size(34.dp)
+                                    .clip(RoundedCornerShape(10.dp))
+                                    .background(Color.White),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Text("⬡", color = Accent, fontSize = 16.sp, fontWeight = FontWeight.Bold)
+                            }
+                            Spacer(Modifier.width(12.dp))
+                            Column(Modifier.weight(1f)) {
+                                Text("控制系统可访问的设备权限", color = Ink, fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
+                                Text("点击各项即可跳转系统设置授权或撤销，状态实时刷新。", color = SubInk, fontSize = 12.sp)
+                            }
+                        }
+                        Spacer(Modifier.height(6.dp))
                         SectionCard("基础权限", "") {
                             permissionGuardRow(s)
                             permissionsBasic()

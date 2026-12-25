@@ -725,7 +725,7 @@ internal fun MainActivity.settingsMid(scope: ColumnScope, s: MainActivity.AppSta
                                     }
                                 }
                             }, enabled = !cloudBusy,
-                                shape = RoundedCornerShape(16.dp),
+                                shape = RoundedCornerShape(12.dp),
                                 modifier = Modifier.fillMaxWidth()
                                     .heightIn(min = 44.dp),
                                 contentPadding = PaddingValues(
@@ -965,7 +965,7 @@ internal fun MainActivity.settingsMid(scope: ColumnScope, s: MainActivity.AppSta
                                     },
                                     colors = ButtonDefaults.buttonColors(
                                         containerColor = Accent),
-                                    shape = RoundedCornerShape(16.dp),
+                                    shape = RoundedCornerShape(12.dp),
                                     modifier = Modifier.fillMaxWidth().heightIn(min = 44.dp)
                                 , contentPadding = PaddingValues(horizontal = 8.dp, vertical = 6.dp)) { Text("导入脚本 / 插件包文件") }
                                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -975,7 +975,7 @@ internal fun MainActivity.settingsMid(scope: ColumnScope, s: MainActivity.AppSta
                                                 scriptBatchImportLauncher.launch(arrayOf("*/*"))
                                             }.onFailure { notice = "打不开文件选择器" }
                                         },
-                                        shape = RoundedCornerShape(16.dp),
+                                        shape = RoundedCornerShape(12.dp),
                                         modifier = Modifier.weight(1f).heightIn(min = 44.dp)
                                     , contentPadding = PaddingValues(horizontal = 8.dp, vertical = 6.dp)) { Text("批量导入插件", color = Ink) }
                                     OutlinedButton(
@@ -988,7 +988,7 @@ internal fun MainActivity.settingsMid(scope: ColumnScope, s: MainActivity.AppSta
                                                 runOnUiThread { notice = r.text }
                                             }
                                         },
-                                        shape = RoundedCornerShape(16.dp),
+                                        shape = RoundedCornerShape(12.dp),
                                         modifier = Modifier.weight(1f).heightIn(min = 44.dp)
                                     , contentPadding = PaddingValues(horizontal = 8.dp, vertical = 6.dp)) { Text("导出全部插件", color = Ink) }
                                 }
@@ -999,7 +999,7 @@ internal fun MainActivity.settingsMid(scope: ColumnScope, s: MainActivity.AppSta
                                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                                     OutlinedButton(
                                         onClick = { openScriptEditor(null) },
-                                        shape = RoundedCornerShape(16.dp),
+                                        shape = RoundedCornerShape(12.dp),
                                         modifier = Modifier.weight(1f).heightIn(min = 44.dp)
                                     , contentPadding = PaddingValues(horizontal = 8.dp, vertical = 6.dp)) { Text("粘贴代码", color = Ink) }
                                     OutlinedButton(
@@ -1010,7 +1010,7 @@ internal fun MainActivity.settingsMid(scope: ColumnScope, s: MainActivity.AppSta
                                             scriptDesc = "返回当前时间，并处理你说的话"
                                             scriptCode = CodePluginStore.TEMPLATE
                                         },
-                                        shape = RoundedCornerShape(16.dp),
+                                        shape = RoundedCornerShape(12.dp),
                                         modifier = Modifier.weight(1f).heightIn(min = 44.dp)
                                     , contentPadding = PaddingValues(horizontal = 8.dp, vertical = 6.dp)) { Text("新建脚本模板", color = Ink) }
                                 }

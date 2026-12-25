@@ -53,3 +53,10 @@
 ## 五、v3 补充升级
 - `SettingsMidScreen.kt`（备份页）：新增顶部云端/本地备份概览卡（浅蓝圆角云图标、`● 已备份`/`待备份` 状态胶囊、上次备份时间），主按钮改为深灰 `#181A20`「立即备份」，次按钮改为简洁细边框「恢复备份」，底部增加端到端加密提示；原有 `LocalBackup`、`GithubBackup` 与密码校验逻辑完全保留。
 - `AccountConnectorCenter.kt`：GitHub 连接器图标升级为 `36dp` 圆角方形浅灰底 `#F1F5F9` 深色符号徽标。
+
+## 六、最终统一收尾（增量包 `AperioLite-UI-Final-Patch.zip`）
+- `SettingsMidPart2.kt`（权限管理）：新增顶部浅蓝说明横幅（对齐设计图第 2 屏「权限管理」），明确说明点击跳转系统设置授权/撤销并实时刷新状态，不展示假开关。
+- `MainUiComponents.kt`：清理最后一处残留旧绿 `#9ADBB8` → `#22C55E`。
+- `AccountConnectorCenter.kt`：统一剩余徽标圆角 `10dp` 与柔和底色 `SettingsVisuals.accentSoftColor`。
+- `SettingsMidScreen.kt`：统一 6 处按钮圆角为 `12dp`。
+- `GoalModeUi.kt`、`PluginEditorUi.kt`、`MessageVariantBar.kt`、`StepProgress.kt`、`AssistPanel.kt`：已核对全部复用全局共享 Token，无残留旧硬编码色值。
