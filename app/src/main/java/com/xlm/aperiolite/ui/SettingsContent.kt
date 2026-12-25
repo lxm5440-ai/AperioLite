@@ -1033,9 +1033,17 @@ internal fun MainActivity.settingsContent(s: MainActivity.AppState) {
                                                 this@settingsContent)
                                         }.padding(vertical = 11.dp),
                                         contentAlignment = Alignment.Center) {
-                                        Text(label, color = if (dotStyle == id)
-                                            Color.White else Ink, fontSize = 12.sp,
-                                            maxLines = 1, softWrap = false)
+                                        Column(
+                                            horizontalAlignment = Alignment.CenterHorizontally,
+                                            verticalArrangement = Arrangement.spacedBy(5.dp)
+                                        ) {
+                                            FloatingDotStyleGlyph(
+                                                id, selected = dotStyle == id
+                                            )
+                                            Text(label, color = if (dotStyle == id)
+                                                Color.White else Ink, fontSize = 11.sp,
+                                                maxLines = 1, softWrap = false)
+                                        }
                                     }
                                 }
                             }
