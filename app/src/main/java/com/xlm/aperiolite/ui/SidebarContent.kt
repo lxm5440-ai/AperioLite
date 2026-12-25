@@ -223,6 +223,7 @@ internal fun MainActivity.sidebarContent(s: MainActivity.AppState) {
                 // 工作页只显前 8 个：remember 缓存，避免每次重组重新 take 生成新列表
                 val shownWorkPages = remember(workPages) {
                     workPages.take(8) }
+                var workSectionExpanded by rememberSaveable { mutableStateOf(false) }
                 // 快捷分行 remember 缓存：以前在 LazyColumn
                 // 内容里每次重组重新 chunked 生成新列表
                 val shortcutRows = remember(shortcuts) {
@@ -327,15 +328,28 @@ internal fun MainActivity.sidebarContent(s: MainActivity.AppState) {
                   }
                   item(key = "work_head", contentType = "head") {
                     Spacer(Modifier.height(6.dp))
-                    Text("工作页", color = Ink, fontSize = 16.sp,
-                        fontWeight = FontWeight.Bold)
+                    Row(
+                        Modifier.fillMaxWidth()
+                            .clip(RoundedCornerShape(10.dp))
+                            .clickable { workSectionExpanded = !workSectionExpanded }
+                            .padding(horizontal = 4.dp, vertical = 7.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text("工作页", color = Ink, fontSize = 14.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            modifier = Modifier.weight(1f))
+                        Text("${workPages.size}", color = SubInk, fontSize = 11.sp)
+                        Spacer(Modifier.width(8.dp))
+                        Text(if (workSectionExpanded) "⌄" else "›",
+                            color = SubInk, fontSize = 17.sp)
+                    }
                   }
-                  if (workPages.isEmpty()) {
+                  if (workSectionExpanded && workPages.isEmpty()) {
                     item(key = "work_empty", contentType = "empty") {
                         Text("还没有工作页，点上面「＋ 新建窗口」选工作",
                             color = SubInk, fontSize = 13.sp)
                     }
-                  } else {
+                  } else if (workSectionExpanded) {
                     items(shownWorkPages, key = { it.id },
                         contentType = { "work_page_item" }) { page ->
                             Text(page.title, color = Ink, fontSize = 14.sp,
@@ -349,7 +363,7 @@ internal fun MainActivity.sidebarContent(s: MainActivity.AppState) {
                                     }.padding(horizontal = 12.dp, vertical = 8.dp))
                     }
                   }
-                  if (workPages.size > 8) {
+                  if (workSectionExpanded && workPages.size > 8) {
                     item(key = "work_all", contentType = "entry") {
                         Text("查看全部工作页（" + workPages.size + "）›",
                             color = Accent, fontSize = 14.sp,
