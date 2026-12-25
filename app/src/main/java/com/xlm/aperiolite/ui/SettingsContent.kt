@@ -130,10 +130,24 @@ internal fun MainActivity.settingsContent(s: MainActivity.AppState) {
     with(s) {
         // 设置标题与返回
         val settingsHeader: @Composable ColumnScope.() -> Unit = {
+                        // 设置列表式：主标题大气简洁，子页顶部清爽返回
+                        if (settingsSection != "settings") {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(10.dp))
+                                    .clickable { settingsSection = "settings" }
+                                    .padding(end = 8.dp, top = 4.dp, bottom = 4.dp)
+                            ) {
+                                Text("‹ 设置", color = Accent, fontSize = 15.sp,
+                                    fontWeight = FontWeight.SemiBold)
+                            }
+                            Spacer(Modifier.height(2.dp))
+                        }
                         Text(
                             when (settingsSection) {
                                 "model" -> "模型配置"
-                                "permissions" -> "权限"
+                                "permissions" -> "权限管理"
                                 "terminal" -> "手机终端"
                                 "device" -> "设备空间"
                                 "scripts" -> "脚本与包"
@@ -142,21 +156,15 @@ internal fun MainActivity.settingsContent(s: MainActivity.AppState) {
                                 "appearance" -> "外观"
                                 "general" -> "通用"
                                 "memory" -> "记忆"
-                                "account" -> "账号"
+                                "account" -> "连接器"
                                 "backup" -> "备份"
                                 "log" -> "日志"
                                 "about" -> "关于"
                                 else -> "设置"
                             },
-                            color = Ink, fontSize = 22.sp, fontWeight = FontWeight.Bold)
-                        // 设置列表式：一行一项、分组清楚、点进子页
-                        if (settingsSection != "settings") {
-                            Text("‹ 设置", color = Accent, fontSize = 15.sp,
-                                fontWeight = FontWeight.Bold,
-                                modifier = Modifier.clickable {
-                                    settingsSection = "settings"
-                                }.padding(vertical = 4.dp))
-                        }
+                            color = Ink,
+                            fontSize = if (settingsSection == "settings") 26.sp else 22.sp,
+                            fontWeight = FontWeight.Bold)
         }
         // 设置列表
         val settingsList: @Composable ColumnScope.() -> Unit = {
@@ -235,20 +243,21 @@ internal fun MainActivity.settingsContent(s: MainActivity.AppState) {
                                     rows.forEachIndexed { idx, (id, label, value) ->
                                         if (idx > 0) Box(
                                             Modifier.fillMaxWidth()
-                                                .padding(start = 52.dp)
-                                                .height(1.dp)
+                                                .padding(start = 60.dp, end = 14.dp)
+                                                .height(0.8.dp)
                                                 .background(SettingsVisuals.dividerColor))
                                         Row(
                                             Modifier.fillMaxWidth()
                                                 .clickable { settingsSection = id }
-                                                .padding(horizontal = 12.dp,
-                                                    vertical = 10.dp),
+                                                .padding(horizontal = 14.dp,
+                                                    vertical = 13.dp),
                                             verticalAlignment =
                                                 Alignment.CenterVertically
                                         ) {
                                             NavBadge(id)
-                                            Spacer(Modifier.width(10.dp))
+                                            Spacer(Modifier.width(12.dp))
                                             Text(label, color = Ink, fontSize = 15.sp,
+                                                fontWeight = FontWeight.Medium,
                                                 maxLines = 1,
                                                 overflow = TextOverflow.Ellipsis,
                                                 modifier = Modifier.weight(1f))

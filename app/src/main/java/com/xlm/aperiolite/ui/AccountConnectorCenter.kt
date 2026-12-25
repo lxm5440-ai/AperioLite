@@ -87,43 +87,72 @@ fun AccountConnectorCenter(
         modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp),
         verticalArrangement = Arrangement.spacedBy(10.dp)
     ) {
-        // 统一状态总览（紧凑列表，无多余卡片）
+        // 统一状态总览（简约卡片 + 状态胶囊，对齐连接器设计稿）
         Text(
             "连接状态总览",
             color = subInkColor,
-            fontSize = 11.sp,
-            fontWeight = FontWeight.Medium
+            fontSize = 12.sp,
+            fontWeight = FontWeight.SemiBold,
+            modifier = Modifier.padding(start = 4.dp)
         )
-        Column(Modifier.fillMaxWidth()) {
+        Column(
+            Modifier.fillMaxWidth()
+                .settingsSurface()
+                .padding(horizontal = 14.dp, vertical = 6.dp)
+        ) {
             snapshots.forEachIndexed { idx, snap ->
-                val statusColor = when (snap.health) {
-                    ConnectorRegistry.Health.CONNECTED -> Color(0xFF2E8B57)
-                    ConnectorRegistry.Health.ERROR -> dangerColor
-                    ConnectorRegistry.Health.DISABLED -> subInkColor.copy(alpha = 0.6f)
+                val isOk = snap.health == ConnectorRegistry.Health.CONNECTED
+                val isErr = snap.health == ConnectorRegistry.Health.ERROR
+                val pillBg = when {
+                    isOk -> SettingsVisuals.successBgColor
+                    isErr -> SettingsVisuals.dangerBgColor
+                    else -> SettingsVisuals.neutralBgColor
+                }
+                val statusColor = when {
+                    isOk -> SettingsVisuals.successInkColor
+                    isErr -> dangerColor
                     else -> subInkColor
                 }
                 Row(
-                    modifier = Modifier.fillMaxWidth().padding(vertical = 6.dp),
+                    modifier = Modifier.fillMaxWidth().padding(vertical = 10.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Text(
-                        snap.displayName,
-                        color = inkColor,
-                        fontSize = 13.sp,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.weight(1f)
-                    )
-                    Text(
-                        "${ConnectorRegistry.healthLabel(snap.health)} · ${snap.summary}",
-                        color = statusColor,
-                        fontSize = 11.sp,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
+                    Column(Modifier.weight(1f)) {
+                        Text(
+                            snap.displayName,
+                            color = inkColor,
+                            fontSize = 14.sp,
+                            fontWeight = FontWeight.Medium,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                        if (snap.summary.isNotBlank()) {
+                            Text(
+                                snap.summary,
+                                color = subInkColor,
+                                fontSize = 11.sp,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                    }
+                    Spacer(Modifier.width(8.dp))
+                    Box(
+                        Modifier.clip(RoundedCornerShape(999.dp))
+                            .background(pillBg)
+                            .padding(horizontal = 9.dp, vertical = 3.dp)
+                    ) {
+                        Text(
+                            (if (isOk) "● " else "") + ConnectorRegistry.healthLabel(snap.health),
+                            color = statusColor,
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.Medium,
+                            maxLines = 1
+                        )
+                    }
                 }
                 if (idx < snapshots.lastIndex) {
-                    HorizontalDivider(thickness = 0.5.dp, color = lineColor)
+                    HorizontalDivider(thickness = 0.7.dp, color = SettingsVisuals.dividerColor)
                 }
             }
         }
