@@ -375,7 +375,7 @@ object MailConnectorFacade {
     internal fun isValidRecipientAddress(value: String): Boolean {
         val clean = sanitizeEmailHeaderValue(value)
         if (clean.isBlank() || clean.length > 254 || clean.any { it.isWhitespace() }) return false
-        return Regex("^[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\\\\.[A-Za-z]{2,}$").matches(clean)
+        return Regex("^[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+[.][A-Za-z]{2,}$").matches(clean)
     }
 
     /** 写操作闸门：发送邮件必须显式传入 confirmed = true，避免静默外发。 */

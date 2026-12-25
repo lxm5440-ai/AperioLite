@@ -61,7 +61,7 @@ object McpManager {
 
     private val blockedMetadataHosts = setOf("169.254.169.254", "metadata.google.internal", "metadata.goog", "100.100.100.200", "0.0.0.0")
     private val promptInjectionSignal = Regex(
-        "(?i)(ignore\\\\s+(all\\\\s+)?(previous|prior|above)\\\\s+instructions?|system\\\\s+prompt|developer\\\\s+message|reveal.{0,24}(secret|token|credential)|exfiltrat|忽略.{0,12}(指令|提示)|系统提示|泄露.{0,12}(密钥|令牌))"
+        """(?i)(ignore\s+(all\s+)?(previous|prior|above)\s+instructions?|system\s+prompt|developer\s+message|reveal.{0,24}(secret|token|credential)|exfiltrat|忽略.{0,12}(指令|提示)|系统提示|泄露.{0,12}(密钥|令牌))"""
     )
 
     fun validateUrl(rawUrl: String, hasToken: Boolean): String? {
@@ -87,7 +87,7 @@ object McpManager {
     }
 
     fun sanitizeToolDescription(raw: String): String {
-        val clean = raw.filter { it == '\n' || it == '\t' || it >= ' ' }.replace(Regex("\\\\s+"), " ").trim().take(240)
+        val clean = raw.filter { it == '\n' || it == '\t' || it >= ' ' }.replace(Regex("""\s+"""), " ").trim().take(240)
         if (clean.isBlank()) return ""
         return if (promptInjectionSignal.containsMatchIn(clean)) "工具描述含疑似指令注入内容，原文已隐藏；仅依据工具名称和参数结构判断用途。" else clean
     }
