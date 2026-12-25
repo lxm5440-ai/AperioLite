@@ -76,10 +76,13 @@ internal fun FloatingDotStyleGlyph(style: String, selected: Boolean) {
         when (style) {
             "halo" -> {
                 drawCircle(tint, size.width * .17f, Offset(cx, cy))
-                drawOval(tint, androidx.compose.ui.geometry.Rect(
-                    size.width * .10f, size.height * .25f,
-                    size.width * .90f, size.height * .75f
-                ), style = Stroke(sw))
+                drawOval(tint,
+                    topLeft = Offset(size.width * .10f, size.height * .25f),
+                    size = androidx.compose.ui.geometry.Size(
+                        size.width * .80f, size.height * .50f
+                    ),
+                    style = Stroke(sw)
+                )
                 drawCircle(tint, size.width * .045f,
                     Offset(size.width * .18f, size.height * .30f))
                 drawCircle(tint, size.width * .045f,
