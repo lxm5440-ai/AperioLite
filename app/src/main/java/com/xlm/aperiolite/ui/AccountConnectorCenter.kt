@@ -5,6 +5,8 @@ import android.content.ClipboardManager
 import android.content.Context
 import android.os.Handler
 import android.os.Looper
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -284,7 +286,13 @@ fun AccountConnectorCenter(
                 mcpServers.forEachIndexed { idx, srv ->
                     val testing = mcpBusyName == srv.name
                     val discovered = discoveredToolsMap[srv.name]
-                    Column(Modifier.fillMaxWidth().padding(vertical = 6.dp)) {
+                    Column(
+                        Modifier.fillMaxWidth()
+                            .clip(RoundedCornerShape(14.dp))
+                            .background(Color.White.copy(alpha = 0.62f))
+                            .border(1.dp, lineColor, RoundedCornerShape(14.dp))
+                            .padding(horizontal = 10.dp, vertical = 8.dp)
+                    ) {
                         Row(
                             modifier = Modifier.fillMaxWidth(),
                             verticalAlignment = Alignment.CenterVertically
@@ -419,7 +427,13 @@ fun AccountConnectorCenter(
         ).forEachIndexed { idx, provider ->
             val st = remember(refreshTick, provider) { MailConnectorFacade.status(ctx, provider) }
             val isBusy = mailBusyId == provider.id
-            Column(Modifier.fillMaxWidth().padding(vertical = 4.dp)) {
+            Column(
+                Modifier.fillMaxWidth()
+                    .clip(RoundedCornerShape(14.dp))
+                    .background(Color.White.copy(alpha = 0.62f))
+                    .border(1.dp, lineColor, RoundedCornerShape(14.dp))
+                    .padding(horizontal = 10.dp, vertical = 8.dp)
+            ) {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     verticalAlignment = Alignment.CenterVertically
