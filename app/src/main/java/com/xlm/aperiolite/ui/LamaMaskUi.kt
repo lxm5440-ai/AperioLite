@@ -23,6 +23,8 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Button
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -43,7 +45,6 @@ import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.window.Dialog
 import com.xlm.aperiolite.core.AppExecutors
 import com.xlm.aperiolite.local.LamaBoxLogic
 import com.xlm.aperiolite.local.LamaModelCatalog
@@ -63,6 +64,7 @@ import kotlin.math.max
  * .tflite/删除/状态）就在本界面，不用另找设置。
  * 入口按钮由主界面接线（本文件只提供完整对话框流程）。
  */
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun LamaMaskRepairDialog(
     bitmap: Bitmap,
@@ -80,6 +82,15 @@ fun LamaMaskRepairDialog(
         mutableStateOf(LamaModelStore.status(ctx).plainText)
     }
     var result by remember { mutableStateOf("") }
+    var previewBitmap by remember { mutableStateOf<Bitmap?>(null) }
+    var showOriginal by remember { mutableStateOf(false) }
+
+    fun dismissEditor() {
+        if (busy) return
+        previewBitmap?.let { if (it !== bitmap && !it.isRecycled) it.recycle() }
+        previewBitmap = null
+        onDismiss()
+    }
     val mainHandler = remember { Handler(Looper.getMainLooper()) }
 
     fun post(block: () -> Unit) {
@@ -111,8 +122,11 @@ fun LamaMaskRepairDialog(
         }
     }
 
-    Dialog(onDismissRequest = { if (!busy) onDismiss() }) {
-        Surface(shape = MaterialTheme.shapes.large) {
+    ModalBottomSheet(onDismissRequest = { dismissEditor() }) {
+        Surface(
+            modifier = Modifier.fillMaxWidth(),
+            shape = MaterialTheme.shapes.large
+        ) {
             Column(
                 Modifier.padding(16.dp)
                     .verticalScroll(rememberScrollState()),
@@ -131,8 +145,8 @@ fun LamaMaskRepairDialog(
                                 max(1, bitmap.height))
                         .background(Color.Black)
                         .onSizeChanged { viewSize = it }
-                        .pointerInput(Unit) {
-                            detectDragGestures(
+                        .pointerInput(previewBitmap) {
+                            if (previewBitmap == null) detectDragGestures(
                                 onDragStart = { offset ->
                                     dragStart = offset
                                     dragNow = offset
@@ -166,7 +180,7 @@ fun LamaMaskRepairDialog(
                         }
                 ) {
                     Image(
-                        bitmap = bitmap.asImageBitmap(),
+                        bitmap = (previewBitmap?.takeIf { !showOriginal } ?: bitmap).asImageBitmap(),
                         contentDescription = sourceName,
                         modifier = Modifier.fillMaxSize(),
                         contentScale = ContentScale.FillBounds
@@ -235,19 +249,19 @@ fun LamaMaskRepairDialog(
                                     null to "修复没跑成，未保存、" +
                                         "原图没动"
                                 }
-                                val text = if (outBmp == null)
-                                    note
-                                else {
-                                    val saved = saveLamaResult(
-                                        ctx, outBmp)
-                                    outBmp.recycle()
-                                    note + "。" + saved
-                                }
                                 post {
                                     busy = false
-                                    result = text
-                                    if (outBmp != null)
-                                        onSaved(text)
+                                    if (outBmp == null) {
+                                        result = note
+                                    } else {
+                                        previewBitmap?.let {
+                                            if (it !== bitmap && !it.isRecycled)
+                                                it.recycle()
+                                        }
+                                        previewBitmap = outBmp
+                                        showOriginal = false
+                                        result = note + "。先检查效果，确认后再保存；原图不会被覆盖。"
+                                    }
                                 }
                             }
                         }
@@ -261,8 +275,44 @@ fun LamaMaskRepairDialog(
                     ) { Text("重框") }
                     OutlinedButton(
                         enabled = !busy,
-                        onClick = onDismiss
+                        onClick = { dismissEditor() }
                     ) { Text("关闭") }
+                }
+                if (previewBitmap != null) {
+                    Row(
+                        Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        OutlinedButton(onClick = { showOriginal = true }) { Text("查看原图") }
+                        OutlinedButton(onClick = { showOriginal = false }) { Text("查看修复结果") }
+                        Button(enabled = !busy, onClick = {
+                            val ready = previewBitmap ?: return@Button
+                            busy = true
+                            result = "正在保存修复结果…"
+                            AppExecutors.launch("lama-save") {
+                                val saved = try { saveLamaResult(ctx, ready) }
+                                catch (apErr: Exception) {
+                                    AppLog.swallowed("LamaMaskUi", apErr)
+                                    "保存失败，原图未改动；修复结果仍保留，可重试"
+                                }
+                                post {
+                                    busy = false
+                                    result = saved
+                                    if (saved.contains("已保存") || saved.contains("保存成功")) {
+                                        if (!ready.isRecycled) ready.recycle()
+                                        previewBitmap = null
+                                        onSaved(saved)
+                                    }
+                                }
+                            }
+                        }) { Text("确认保存") }
+                    }
+                    OutlinedButton(enabled = !busy, onClick = {
+                        previewBitmap?.let { if (!it.isRecycled) it.recycle() }
+                        previewBitmap = null
+                        showOriginal = false
+                        result = "已放弃这次修复，原图保持不变。"
+                    }) { Text("放弃修复结果") }
                 }
                 if (result.isNotEmpty())
                     Text(result, style =
