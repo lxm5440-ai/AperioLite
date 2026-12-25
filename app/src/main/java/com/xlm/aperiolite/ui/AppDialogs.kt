@@ -23,6 +23,7 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.unit.Density
@@ -1893,43 +1894,97 @@ internal fun MainActivity.dialogContent(s: MainActivity.AppState) {
                                 .clip(if ((target == "avatar" || target == "userAvatar")) CircleShape
                                     else RoundedCornerShape(22.dp))
                                 .background(Color(0xFFE3F0FF))
+                                .pointerInput(cropZoom) {
+                                    detectDragGestures { change, dragAmount ->
+                                        change.consume()
+                                        val range = (cropZoom - 1f).coerceAtLeast(0.05f)
+                                        cropOffsetX = (cropOffsetX -
+                                            dragAmount.x * 2f / (size.width * range))
+                                            .coerceIn(-1f, 1f)
+                                        cropOffsetY = (cropOffsetY -
+                                            dragAmount.y * 2f / (size.height * range))
+                                            .coerceIn(-1f, 1f)
+                                    }
+                                }
                         ) {
-                            Image(bmp.asImageBitmap(), contentDescription = "裁剪预览",
+                            Image(bmp.asImageBitmap(), contentDescription = "裁剪预览，可拖动调整取景",
                                 contentScale = ContentScale.Crop,
                                 modifier = Modifier.fillMaxSize().graphicsLayer {
                                     scaleX = cropZoom; scaleY = cropZoom
-                                    translationX = cropOffsetX * 140f
-                                    translationY = cropOffsetY * 140f
+                                    // 预览位移与实际输出裁剪的偏移比例一致，避免预览/保存错位。
+                                    translationX = cropOffsetX * (cropZoom - 1f) * size.width / 2f
+                                    translationY = cropOffsetY * (cropZoom - 1f) * size.height / 2f
                                 })
                             if (target != "avatar" && target != "userAvatar" && wallpaperDim > 0f) {
                                 Box(Modifier.fillMaxSize().background(
                                     Color.Black.copy(alpha = wallpaperDim)))
                             }
+                            Box(Modifier.align(Alignment.BottomCenter)
+                                .padding(bottom = 9.dp)
+                                .clip(RoundedCornerShape(30.dp))
+                                .background(Color.Black.copy(alpha = 0.48f))
+                                .padding(horizontal = 12.dp, vertical = 5.dp)) {
+                                Text("按住图片拖动，调整显示区域",
+                                    color = Color.White, fontSize = 11.sp)
+                            }
                         }
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            Text("缩放", color = Ink, fontSize = 14.sp,
-                                maxLines = 1, softWrap = false, modifier = Modifier.widthIn(min = 48.dp))
-                            Slider(value = cropZoom,
-                                onValueChange = { cropZoom = it },
-                                valueRange = 1f..3f,
-                                modifier = Modifier.weight(1f))
+                        Row(verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.Center,
+                            modifier = Modifier.fillMaxWidth()) {
+                            OutlinedButton(onClick = {
+                                cropZoom = (cropZoom - 0.15f).coerceAtLeast(1f)
+                                if (cropZoom == 1f) {
+                                    cropOffsetX = 0f; cropOffsetY = 0f
+                                }
+                            }, contentPadding = PaddingValues(horizontal = 17.dp, vertical = 5.dp),
+                                modifier = Modifier.heightIn(min = 40.dp)) {
+                                Text("−", color = Ink, fontSize = 19.sp)
+                            }
+                            Text("  " + (cropZoom * 100).roundToInt() + "%  ",
+                                color = Ink, fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
+                            OutlinedButton(onClick = {
+                                cropZoom = (cropZoom + 0.15f).coerceAtMost(3f)
+                            }, contentPadding = PaddingValues(horizontal = 17.dp, vertical = 5.dp),
+                                modifier = Modifier.heightIn(min = 40.dp)) {
+                                Text("+", color = Ink, fontSize = 19.sp)
+                            }
                         }
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            Text("左右", color = Ink, fontSize = 14.sp,
-                                maxLines = 1, softWrap = false, modifier = Modifier.widthIn(min = 48.dp))
-                            Slider(value = cropOffsetX,
-                                onValueChange = { cropOffsetX = it },
-                                valueRange = -1f..1f,
-                                modifier = Modifier.weight(1f))
+                        Row(horizontalArrangement = Arrangement.spacedBy(18.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            modifier = Modifier.align(Alignment.CenterHorizontally)) {
+                            @Composable fun moveCropButton(label: String, dx: Float, dy: Float) {
+                                Box(Modifier.size(42.dp).clip(CircleShape)
+                                    .background(Color(0xFFEAF2FB))
+                                    .border(1.dp, Color(0xFFD5E3F2), CircleShape)
+                                    .clickable {
+                                        cropOffsetX = (cropOffsetX + dx).coerceIn(-1f, 1f)
+                                        cropOffsetY = (cropOffsetY + dy).coerceIn(-1f, 1f)
+                                    }, contentAlignment = Alignment.Center) {
+                                    Text(label, color = Color(0xFF315B82),
+                                        fontSize = 21.sp, fontWeight = FontWeight.Medium)
+                                }
+                            }
+                            Column(horizontalAlignment = Alignment.CenterHorizontally,
+                                verticalArrangement = Arrangement.spacedBy(5.dp)) {
+                                moveCropButton("↑", 0f, -0.16f)
+                                Row(horizontalArrangement = Arrangement.spacedBy(30.dp)) {
+                                    moveCropButton("←", -0.16f, 0f)
+                                    Box(Modifier.size(42.dp).clip(CircleShape)
+                                        .background(Color(0xFFF0F3F7))
+                                        .clickable {
+                                            cropZoom = 1f
+                                            cropOffsetX = 0f; cropOffsetY = 0f
+                                        }, contentAlignment = Alignment.Center) {
+                                        Text("↺", color = SubInk, fontSize = 19.sp)
+                                    }
+                                    moveCropButton("→", 0.16f, 0f)
+                                }
+                                moveCropButton("↓", 0f, 0.16f)
+                            }
                         }
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            Text("上下", color = Ink, fontSize = 14.sp,
-                                maxLines = 1, softWrap = false, modifier = Modifier.widthIn(min = 48.dp))
-                            Slider(value = cropOffsetY,
-                                onValueChange = { cropOffsetY = it },
-                                valueRange = -1f..1f,
-                                modifier = Modifier.weight(1f))
-                        }
+                        Text("也可以直接在图片上拖动；方向键可微调位置。",
+                            color = SubInk, fontSize = 12.sp,
+                            modifier = Modifier.align(Alignment.CenterHorizontally))
                         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                             OutlinedButton(onClick = {
                                 cropTarget = null; cropBitmap = null
