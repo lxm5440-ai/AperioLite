@@ -169,7 +169,7 @@ object ToolMessageProtocol {
         // call id，只能按 function name 计数，不能用 Set 吞掉重复调用。
         val pending = HashMap<String, Int>()
         val seenUniqueIds = HashSet<String>()
-        fun open(id: String): Boolean {
+        fun addPending(id: String): Boolean {
             if (id.isBlank()) return false
             if (format != ProviderFormat.GEMINI &&
                 !seenUniqueIds.add(id)) return false
@@ -192,7 +192,7 @@ object ToolMessageProtocol {
                         val calls = msg.optJSONArray("tool_calls") ?: continue
                         for (j in 0 until calls.length()) {
                             val id = calls.optJSONObject(j)?.optString("id").orEmpty()
-                            if (!open(id)) return false
+                            if (!addPending(id)) return false
                         }
                     } else if (role == "tool") {
                         val id = msg.optString("tool_call_id")
@@ -224,7 +224,7 @@ object ToolMessageProtocol {
                         if (part.has("functionCall")) {
                             val name = part.optJSONObject("functionCall")
                                 ?.optString("name").orEmpty()
-                            if (!open(name)) return false
+                            if (!addPending(name)) return false
                         } else if (part.has("functionResponse")) {
                             val name = part.optJSONObject("functionResponse")
                                 ?.optString("name").orEmpty()
