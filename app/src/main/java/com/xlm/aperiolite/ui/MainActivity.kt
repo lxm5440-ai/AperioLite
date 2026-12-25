@@ -173,9 +173,6 @@ class MainActivity : ComponentActivity() {
         if (android.os.Build.VERSION.SDK_INT >= 27) {
             setShowWhenLocked(true); setTurnScreenOn(true)
         }
-        // Bixby 通过自己的应用启动入口打开 Aperio 时，进入 AP 自己的连续语音；
-        // 桌面/应用列表启动的 referrer 不匹配，不会自动打开麦克风。
-        handleBixbyVoiceLaunch(intent)
         handleInternalIntent(intent)
         // 直控轮询主界面也要起：只靠悬浮球/唤醒服务时，
         // 用户装完打开 AP 没开那两个就收不到指令（真机已踩）
@@ -195,53 +192,7 @@ class MainActivity : ComponentActivity() {
     override fun onNewIntent(intent: android.content.Intent) {
         super.onNewIntent(intent)
         setIntent(intent)
-        handleBixbyVoiceLaunch(intent, allowActivityReferrer = false)
         handleInternalIntent(intent)
-    }
-
-    /**
-     * Bixby 的「打开 Aperio」通常仍是标准 MAIN/LAUNCHER 启动，
-     * 与桌面图标使用同一个 Activity。Android 在可识别来源时会
-     * 通过 EXTRA_REFERRER / getReferrer() 提供发起包名。
-     *
-     * 只接受三星 Bixby 相关包作为来源，并且只对普通启动 Intent
-     * 生效；不读取/执行 Bixby 识别出的文本，也不改变桌面图标行为。
-     * 命中后复用现有 wakeListenTick → 主界面连续语音链路。
-     */
-    private fun handleBixbyVoiceLaunch(
-        source: android.content.Intent?,
-        allowActivityReferrer: Boolean = true
-    ) {
-        if (source == null ||
-            source.action != android.content.Intent.ACTION_MAIN ||
-            source.categories?.contains(
-                android.content.Intent.CATEGORY_LAUNCHER) != true) return
-
-        val suppliedReferrer = runCatching {
-            source.getParcelableExtra<Uri>(
-                android.content.Intent.EXTRA_REFERRER)
-        }.getOrNull() ?: source.getStringExtra(
-            android.content.Intent.EXTRA_REFERRER_NAME
-        )?.let { runCatching { Uri.parse(it) }.getOrNull() }
-
-        // onCreate 时 Activity.getReferrer() 是系统解析后的来源；
-        // onNewIntent 则优先只看这次 Intent 自带的来源，避免沿用旧来源。
-        val resolvedReferrer = suppliedReferrer ?: if (allowActivityReferrer) {
-            runCatching { referrer }.getOrNull()
-        } else null
-        val caller = resolvedReferrer?.authority
-            ?: resolvedReferrer?.host
-        val bixbyPackages = setOf(
-            "com.samsung.android.bixby.agent",
-            "com.samsung.android.bixby.service",
-            "com.samsung.android.bixby.wakeup"
-        )
-        if (caller !in bixbyPackages) return
-
-        AppLog.log("MainActivity",
-            "Bixby launcher detected; starting AP voice session")
-        wakeListenTick++
-        dismissSwipeLock()
     }
 
     /**
