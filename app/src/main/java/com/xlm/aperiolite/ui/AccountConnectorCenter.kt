@@ -78,7 +78,7 @@ fun AccountConnectorCenter(
     var disconnectMailTarget by remember { mutableStateOf<MailConnectorFacade.Provider?>(null) }
     var mailBusyId by remember { mutableStateOf<String?>(null) }
 
-    val lineColor = subInkColor.copy(alpha = 0.22f)
+    val lineColor = SettingsVisuals.borderColor
 
     Column(
         modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp),
@@ -128,6 +128,11 @@ fun AccountConnectorCenter(
         HorizontalDivider(thickness = 0.8.dp, color = lineColor)
 
         // ================= GitHub =================
+        Column(
+            Modifier.fillMaxWidth().settingsSurface()
+                .padding(horizontal = 10.dp, vertical = 8.dp),
+            verticalArrangement = Arrangement.spacedBy(6.dp)
+        ) {
         Row(
             modifier = Modifier.fillMaxWidth(),
             verticalAlignment = Alignment.CenterVertically
@@ -247,6 +252,8 @@ fun AccountConnectorCenter(
             ) { Text("断开", fontSize = 12.sp, color = dangerColor, maxLines = 1) }
         }
 
+        }
+
         HorizontalDivider(thickness = 0.8.dp, color = lineColor)
 
         // ================= MCP =================
@@ -288,9 +295,7 @@ fun AccountConnectorCenter(
                     val discovered = discoveredToolsMap[srv.name]
                     Column(
                         Modifier.fillMaxWidth()
-                            .clip(RoundedCornerShape(14.dp))
-                            .background(Color.White.copy(alpha = 0.62f))
-                            .border(1.dp, lineColor, RoundedCornerShape(14.dp))
+                            .settingsSurface()
                             .padding(horizontal = 10.dp, vertical = 8.dp)
                     ) {
                         Row(
@@ -429,9 +434,7 @@ fun AccountConnectorCenter(
             val isBusy = mailBusyId == provider.id
             Column(
                 Modifier.fillMaxWidth()
-                    .clip(RoundedCornerShape(14.dp))
-                    .background(Color.White.copy(alpha = 0.62f))
-                    .border(1.dp, lineColor, RoundedCornerShape(14.dp))
+                    .settingsSurface()
                     .padding(horizontal = 10.dp, vertical = 8.dp)
             ) {
                 Row(

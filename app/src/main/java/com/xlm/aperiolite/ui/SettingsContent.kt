@@ -230,18 +230,14 @@ internal fun MainActivity.settingsContent(s: MainActivity.AppState) {
                                 ) {
                                 Column(
                                     Modifier.fillMaxWidth()
-                                        .clip(RoundedCornerShape(18.dp))
-                                        .background(Color.White.copy(alpha = 0.88f))
-                                        .border(1.dp,
-                                            Color.White.copy(alpha = 0.95f),
-                                            RoundedCornerShape(18.dp))
+                                        .settingsSurface()
                                 ) {
                                     rows.forEachIndexed { idx, (id, label, value) ->
                                         if (idx > 0) Box(
                                             Modifier.fillMaxWidth()
                                                 .padding(start = 52.dp)
                                                 .height(1.dp)
-                                                .background(Color(0xFFE3EAF2)))
+                                                .background(SettingsVisuals.dividerColor))
                                         Row(
                                             Modifier.fillMaxWidth()
                                                 .clickable { settingsSection = id }

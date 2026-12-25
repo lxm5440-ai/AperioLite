@@ -226,10 +226,7 @@ internal fun SectionCard(
             "section_expanded_" + title, defaultExpanded)) }
     Column(
         Modifier.fillMaxWidth()
-            .shadow(0.5.dp, RoundedCornerShape(16.dp))
-            .clip(RoundedCornerShape(16.dp))
-            .background(Color(0xFFFAFBFC))
-            .border(1.dp, Color(0xFFE7EBF0), RoundedCornerShape(16.dp))
+            .settingsSurface()
             .padding(horizontal = 14.dp, vertical = 10.dp),
         verticalArrangement = Arrangement.spacedBy(6.dp)
     ) {

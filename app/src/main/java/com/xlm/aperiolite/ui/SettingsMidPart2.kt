@@ -141,9 +141,7 @@ internal fun MainActivity.settingsPermissionsPart(scope: ColumnScope, s: MainAct
                             android.content.pm.PackageManager.PERMISSION_GRANTED
                         Row(
                             Modifier.fillMaxWidth()
-                                .clip(RoundedCornerShape(14.dp))
-                                .background(Color.White.copy(alpha = 0.72f))
-                                .border(1.dp, Color(0xFFE3EAF0), RoundedCornerShape(14.dp))
+                                .settingsSurface()
                                 .padding(horizontal = 12.dp, vertical = 9.dp),
                             verticalAlignment = Alignment.CenterVertically
                         ) {
@@ -180,9 +178,7 @@ internal fun MainActivity.settingsPermissionsPart(scope: ColumnScope, s: MainAct
                             alarmMgr.canScheduleExactAlarms()
                         Row(
                             Modifier.fillMaxWidth()
-                                .clip(RoundedCornerShape(14.dp))
-                                .background(Color.White.copy(alpha = 0.72f))
-                                .border(1.dp, Color(0xFFE3EAF0), RoundedCornerShape(14.dp))
+                                .settingsSurface()
                                 .padding(horizontal = 12.dp, vertical = 9.dp),
                             verticalAlignment = Alignment.CenterVertically
                         ) {
@@ -225,9 +221,7 @@ internal fun MainActivity.settingsPermissionsPart(scope: ColumnScope, s: MainAct
                         // 已设的提醒到点现读开关，不用重设
                         Row(
                             Modifier.fillMaxWidth()
-                                .clip(RoundedCornerShape(14.dp))
-                                .background(Color.White.copy(alpha = 0.72f))
-                                .border(1.dp, Color(0xFFE3EAF0), RoundedCornerShape(14.dp))
+                                .settingsSurface()
                                 .padding(horizontal = 12.dp, vertical = 8.dp),
                             verticalAlignment = Alignment.CenterVertically
                         ) {
@@ -264,9 +258,7 @@ internal fun MainActivity.settingsPermissionsPart(scope: ColumnScope, s: MainAct
                         }
                         Row(
                             Modifier.fillMaxWidth()
-                                .clip(RoundedCornerShape(14.dp))
-                                .background(Color.White.copy(alpha = 0.72f))
-                                .border(1.dp, Color(0xFFE3EAF0), RoundedCornerShape(14.dp))
+                                .settingsSurface()
                                 .padding(horizontal = 12.dp, vertical = 8.dp),
                             verticalAlignment = Alignment.CenterVertically
                         ) {
@@ -340,9 +332,7 @@ internal fun MainActivity.settingsPermissionsPart(scope: ColumnScope, s: MainAct
                         val permissionsOverlay: @Composable ColumnScope.() -> Unit = {
                         Row(
                             Modifier.fillMaxWidth()
-                                .clip(RoundedCornerShape(14.dp))
-                                .background(Color.White.copy(alpha = 0.72f))
-                                .border(1.dp, Color(0xFFE3EAF0), RoundedCornerShape(14.dp))
+                                .settingsSurface()
                                 .padding(horizontal = 12.dp, vertical = 8.dp),
                             verticalAlignment = Alignment.CenterVertically
                         ) {
