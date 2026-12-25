@@ -684,7 +684,7 @@ internal fun MainActivity.settingsPermissionsPart(scope: ColumnScope, s: MainAct
                             val activeVoiceService =
                                 android.provider.Settings.Secure.getString(
                                     contentResolver,
-                                    android.provider.Settings.Secure.VOICE_INTERACTION_SERVICE)
+                                    "voice_interaction_service")
                                     .orEmpty()
                             val aperioIsDefault = activeVoiceService.contains(
                                 "com.xlm.aperiolite")
