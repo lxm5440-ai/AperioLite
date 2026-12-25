@@ -680,6 +680,58 @@ internal fun MainActivity.settingsPermissionsPart(scope: ColumnScope, s: MainAct
                         SectionCard("悬浮与系统助手", "") {
                             permissionsOverlay()
                         }
+                        SectionCard("系统助手与 Bixby", "") {
+                            val activeVoiceService =
+                                android.provider.Settings.Secure.getString(
+                                    contentResolver,
+                                    android.provider.Settings.Secure.VOICE_INTERACTION_SERVICE)
+                                    .orEmpty()
+                            val aperioIsDefault = activeVoiceService.contains(
+                                "com.xlm.aperiolite")
+                            Text(
+                                if (aperioIsDefault)
+                                    "系统默认助手：Aperio 已启用"
+                                else
+                                    "系统默认助手：尚未选择 Aperio",
+                                color = if (aperioIsDefault) Accent else Ink,
+                                fontSize = 14.sp,
+                                fontWeight = FontWeight.SemiBold)
+                            Text(
+                                "启用后，在支持系统助手手势的界面可直接呼出「问当前屏幕」面板；" +
+                                    "不会后台常驻监听唤醒词，也不会绕过锁屏或应用隐私限制。",
+                                color = SubInk, fontSize = 12.sp,
+                                lineHeight = 18.sp)
+                            OutlinedButton(
+                                onClick = {
+                                    runCatching {
+                                        startActivity(android.content.Intent(
+                                            android.provider.Settings.ACTION_MANAGE_DEFAULT_APPS_SETTINGS))
+                                    }.onFailure {
+                                        AppLog.swallowed("MainActivity", it)
+                                        notice = "无法打开默认应用设置，请到系统设置手动选择"
+                                    }
+                                },
+                                shape = RoundedCornerShape(14.dp),
+                                modifier = Modifier.fillMaxWidth()
+                                    .heightIn(min = 44.dp),
+                                contentPadding = PaddingValues(
+                                    horizontal = 12.dp, vertical = 7.dp)
+                            ) {
+                                Text("打开默认应用设置", color = Accent)
+                            }
+                            Text(
+                                "在「数字助理应用 / Digital assistant app」中选择 Aperio。" +
+                                    "之后可用底部边角助手手势呼出。若使用三键导航，系统可能不提供该手势。",
+                                color = SubInk, fontSize = 12.sp,
+                                lineHeight = 18.sp)
+                            Text(
+                                "Galaxy S20 Ultra：侧键长按通常仍是 Bixby 或电源菜单；" +
+                                    "可到「设置 → 高级功能 → 侧键 → 双击 → 打开应用」选择 Aperio。" +
+                                    "也可以对 Bixby 说「Hi Bixby，打开 Aperio」启动应用，" +
+                                    "但这只是打开应用，不等于把 Bixby 的唤醒词改成 Aperio。",
+                                color = SubInk, fontSize = 12.sp,
+                                lineHeight = 18.sp)
+                        }
                         SectionCard("执行通道", "") {
                             permissionsChannels()
                         }
