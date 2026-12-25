@@ -1,6 +1,7 @@
 package com.xlm.aperiolite.backup
 
 import android.util.Base64
+import com.xlm.aperiolite.core.AppLog
 import org.json.JSONObject
 import java.security.MessageDigest
 import java.security.SecureRandom
@@ -24,7 +25,7 @@ internal object BackupCrypto {
     fun encrypt(plain: String, password: String): String? = runCatching {
         val salt = ByteArray(16).also { SecureRandom().nextBytes(it) }
         val iv = ByteArray(12).also { SecureRandom().nextBytes(it) }
-        val key = derive(password, salt)
+        val key = derive(password, salt, ITERATIONS)
         val cipher = Cipher.getInstance("AES/GCM/NoPadding")
         cipher.init(Cipher.ENCRYPT_MODE, key, GCMParameterSpec(TAG_BITS, iv))
         val encrypted = cipher.doFinal(plain.toByteArray(Charsets.UTF_8))
@@ -37,9 +38,9 @@ internal object BackupCrypto {
             .put("salt", Base64.encodeToString(salt, Base64.NO_WRAP))
             .put("iv", Base64.encodeToString(iv, Base64.NO_WRAP))
             .put("ciphertext", Base64.encodeToString(encrypted, Base64.NO_WRAP))
-            .put("sha256", digest.joinToString("") { "%02x".format(it) })
+            .put("sha256", digest.joinToString("") { "%02x".format(it.toInt() and 0xff) })
             .toString()
-    }.getOrNull()
+    }.onFailure { AppLog.swallowed("BackupCrypto", it) }.getOrNull()
 
     fun decryptChecked(envelope: String, password: String): Triple<String?, String, Boolean> {
         return try {
@@ -56,7 +57,7 @@ internal object BackupCrypto {
                 return Triple(null, "format", false)
             }
             val cipher = Cipher.getInstance("AES/GCM/NoPadding")
-            cipher.init(Cipher.DECRYPT_MODE, derive(password, salt),
+            cipher.init(Cipher.DECRYPT_MODE, derive(password, salt, iterations),
                 GCMParameterSpec(TAG_BITS, iv))
             val plain = String(cipher.doFinal(cipherText), Charsets.UTF_8)
             val expected = obj.optString("sha256")
@@ -73,17 +74,20 @@ internal object BackupCrypto {
             } else {
                 Triple(plain, "", false)
             }
-        } catch (_: org.json.JSONException) {
+        } catch (error: org.json.JSONException) {
+            AppLog.swallowed("BackupCrypto", error)
             Triple(null, "format", false)
-        } catch (_: javax.crypto.AEADBadTagException) {
+        } catch (error: javax.crypto.AEADBadTagException) {
+            // 错误密码是正常用户输入错误，不记入运行日志。
             Triple(null, "password", false)
-        } catch (_: Exception) {
+        } catch (error: Exception) {
+            AppLog.swallowed("BackupCrypto", error)
             Triple(null, "password", false)
         }
     }
 
-    private fun derive(password: String, salt: ByteArray): SecretKeySpec {
-        val spec = PBEKeySpec(password.toCharArray(), salt, ITERATIONS, KEY_BITS)
+    private fun derive(password: String, salt: ByteArray, iterations: Int): SecretKeySpec {
+        val spec = PBEKeySpec(password.toCharArray(), salt, iterations, KEY_BITS)
         return try {
             val raw = SecretKeyFactory.getInstance("PBKDF2WithHmacSHA256")
                 .generateSecret(spec).encoded
