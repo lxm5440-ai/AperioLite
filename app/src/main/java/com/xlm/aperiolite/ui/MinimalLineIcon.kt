@@ -64,3 +64,49 @@ internal fun MinimalLineIcon(kind: String, size: Dp = 24.dp, tint: Color = Color
         }
     }
 }
+
+/** Vector preview for the three floating-orb appearances. */
+@Composable
+internal fun FloatingDotStyleGlyph(style: String, selected: Boolean) {
+    Canvas(Modifier.size(28.dp)) {
+        val tint = if (selected) Color.White else Color(0xFF63758A)
+        val sw = 1.5.dp.toPx()
+        val cx = size.width / 2f
+        val cy = size.height / 2f
+        when (style) {
+            "halo" -> {
+                drawCircle(tint, size.width * .17f, Offset(cx, cy))
+                drawOval(tint, androidx.compose.ui.geometry.Rect(
+                    size.width * .10f, size.height * .25f,
+                    size.width * .90f, size.height * .75f
+                ), style = Stroke(sw))
+                drawCircle(tint, size.width * .045f,
+                    Offset(size.width * .18f, size.height * .30f))
+                drawCircle(tint, size.width * .045f,
+                    Offset(size.width * .82f, size.height * .70f))
+            }
+            "spark" -> {
+                drawCircle(tint, size.width * .12f, Offset(cx, cy))
+                drawLine(tint, Offset(cx, size.height * .05f),
+                    Offset(cx, size.height * .28f), sw)
+                drawLine(tint, Offset(cx, size.height * .72f),
+                    Offset(cx, size.height * .95f), sw)
+                drawLine(tint, Offset(size.width * .05f, cy),
+                    Offset(size.width * .28f, cy), sw)
+                drawLine(tint, Offset(size.width * .72f, cy),
+                    Offset(size.width * .95f, cy), sw)
+                drawCircle(tint, size.width * .045f,
+                    Offset(size.width * .22f, size.height * .22f))
+                drawCircle(tint, size.width * .045f,
+                    Offset(size.width * .78f, size.height * .78f))
+            }
+            else -> {
+                drawCircle(tint, size.width * .37f,
+                    Offset(cx, cy), style = Stroke(sw))
+                drawCircle(tint, size.width * .19f, Offset(cx, cy))
+                drawCircle(tint, size.width * .055f,
+                    Offset(size.width * .79f, size.height * .22f))
+            }
+        }
+    }
+}
