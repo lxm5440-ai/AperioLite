@@ -11650,11 +11650,12 @@ class MainActivity : ComponentActivity() {
                 Column(
                     (if (isUser) Modifier.widthIn(max = maxBubble)
                         .clip(bubbleShape)
-                        .background(if (selected) SelectedBubbleBrush
-                            else Color(0xFFF1F3F5))
-                        .border(if (selected) 1.dp else 0.dp,
-                            if (selected) Accent else Color.Transparent,
-                            bubbleShape)
+                        .then(if (selected)
+                            Modifier.background(SelectedBubbleBrush)
+                        else Modifier.background(Color(0xFFF1F3F5)))
+                        .then(if (selected)
+                            Modifier.border(1.dp, Accent, bubbleShape)
+                        else Modifier)
                     else Modifier.fillMaxWidth().widthIn(max = maxBubble))
                         .then(clickMod)
                         .padding(horizontal = if (isUser) 14.dp else 8.dp,
