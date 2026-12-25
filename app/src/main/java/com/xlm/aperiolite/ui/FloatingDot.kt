@@ -384,8 +384,8 @@ class FloatingDotService : Service() {
     // 高辨识度圆形 AI 光点；贴边保留足够可见面积，仍不遮挡主要内容。
     internal val dotW get() = dp(68)
     internal val dotH get() = dp(68)
-    internal val edgeW get() = dp(34)
-    internal val edgeH get() = dp(60)
+    internal val edgeW get() = dp(42)
+    internal val edgeH get() = dp(64)
     // 含文字的固定高按系统字体缩放放大（封顶1.4倍），
     // 大字体下按钮/胶囊不再把字裁掉；纯图形尺寸仍用 dp
     private val fontScale get() =
