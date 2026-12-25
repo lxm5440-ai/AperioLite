@@ -6,6 +6,8 @@ import android.content.Context
 import com.xlm.aperiolite.core.Plugin
 import com.xlm.aperiolite.core.PluginManifest
 import com.xlm.aperiolite.core.PluginRegistry
+import com.xlm.aperiolite.core.CapabilityHub
+import com.xlm.aperiolite.core.syncFromPluginRegistry
 import com.xlm.aperiolite.data.Store
 import org.json.JSONArray
 
@@ -345,5 +347,7 @@ object BuiltinPlugins {
             "未加载" in store.scriptMigrationNotice ->
                 store.scriptMigrationNotice = ""
         }
+        // Keep capability discovery synchronized with the authoritative plugin registry.
+        CapabilityHub.syncFromPluginRegistry()
     }
 }
