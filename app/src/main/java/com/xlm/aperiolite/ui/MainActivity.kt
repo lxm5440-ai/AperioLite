@@ -235,7 +235,7 @@ class MainActivity : ComponentActivity() {
         )
         if (caller !in bixbyPackages) return
 
-        AppLog.i("MainActivity",
+        AppLog.log("MainActivity",
             "Bixby launcher detected; starting AP voice session")
         wakeListenTick++
         dismissSwipeLock()
