@@ -41,6 +41,7 @@ object TaskLearning {
                     else ExperienceMemoryLogic.confidenceOf(r.ok, detail))
         }
         lastInjectedKeys = emptySet(); lastInjectedAt = 0L
+        SelfEvolutionEngine.restore(records)
     }
 
     fun record(toolName: String, intent: String, ok: Boolean, detail: String) {
@@ -95,6 +96,7 @@ object TaskLearning {
                     .confidenceOf(ok, cleanDetail),
                 lastVerifiedAt = if (verified) now else 0L)
             while (records.size > MAX) records.removeAt(0)
+            SelfEvolutionEngine.observe(toolName, domain, ok, verified, now)
             snap = records.toList()
         }
         try { onChange?.invoke(snap) } catch (e: Exception) { AppLog.swallowed("TaskLearning", e) }
@@ -169,7 +171,8 @@ object TaskLearning {
         val byTool = records.groupBy { it.toolName }.entries
             .joinToString("\n") { (name, list) ->
                 "$name：${list.count { it.ok }}/${list.size} 成功" }
-        return lines + "\n" + byTool
+        return lines + "\n" + byTool + "\n" +
+            SelfEvolutionEngine.summaryText()
     }
 
     private fun keywords(s: String): Set<String> =
