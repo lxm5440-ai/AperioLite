@@ -75,6 +75,7 @@ fun AccountConnectorCenter(
 
     // Gmail / Outlook 配置弹窗
     var editingMailProvider by remember { mutableStateOf<MailConnectorFacade.Provider?>(null) }
+    var expandedMailProvider by remember { mutableStateOf<MailConnectorFacade.Provider?>(null) }
     var disconnectMailTarget by remember { mutableStateOf<MailConnectorFacade.Provider?>(null) }
     var mailBusyId by remember { mutableStateOf<String?>(null) }
 
@@ -421,7 +422,7 @@ fun AccountConnectorCenter(
 
         // ================= Gmail & Outlook (OAuth) =================
         Text(
-            "邮箱连接器（OAuth 2.0 + PKCE，默认只读）",
+            "账号连接器",
             color = inkColor,
             fontSize = 14.sp,
             fontWeight = FontWeight.SemiBold
@@ -432,97 +433,132 @@ fun AccountConnectorCenter(
         ).forEachIndexed { idx, provider ->
             val st = remember(refreshTick, provider) { MailConnectorFacade.status(ctx, provider) }
             val isBusy = mailBusyId == provider.id
-            Column(
-                Modifier.fillMaxWidth()
-                    .settingsSurface()
-                    .padding(horizontal = 10.dp, vertical = 8.dp)
-            ) {
+            val expanded = expandedMailProvider == provider
+            val statusColor = when (st.state) {
+                MailConnectorFacade.HealthState.CONNECTED -> Color(0xFF238653)
+                MailConnectorFacade.HealthState.TOKEN_UNREADABLE,
+                MailConnectorFacade.HealthState.ERROR -> dangerColor
+                else -> subInkColor
+            }
+            Column(Modifier.fillMaxWidth()) {
                 Row(
-                    modifier = Modifier.fillMaxWidth(),
+                    modifier = Modifier.fillMaxWidth()
+                        .clip(RoundedCornerShape(10.dp))
+                        .clickable {
+                            expandedMailProvider = if (expanded) null else provider
+                        }
+                        .padding(horizontal = 8.dp, vertical = 9.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Column(Modifier.weight(1f)) {
-                        Text(
-                            provider.displayName,
-                            color = inkColor,
-                            fontSize = 13.sp,
-                            fontWeight = FontWeight.Medium
-                        )
-                        Text(
-                            st.summary,
-                            color = when (st.state) {
-                                MailConnectorFacade.HealthState.CONNECTED -> Color(0xFF2E8B57)
-                                MailConnectorFacade.HealthState.TOKEN_UNREADABLE,
-                                MailConnectorFacade.HealthState.ERROR -> dangerColor
-                                else -> subInkColor
-                            },
-                            fontSize = 11.sp
-                        )
+                    Box(
+                        Modifier.size(34.dp)
+                            .background(accentColor.copy(alpha = 0.10f), RoundedCornerShape(10.dp)),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Text(if (provider == MailConnectorFacade.Provider.GMAIL) "✉" else "▦",
+                            color = accentColor, fontSize = 17.sp)
                     }
-                    Text(
-                        if (st.clientConfigured) "配置" else "接入配置",
-                        color = accentColor,
-                        fontSize = 12.sp,
-                        modifier = Modifier
-                            .clickable { editingMailProvider = provider }
-                            .padding(horizontal = 6.dp, vertical = 4.dp)
-                    )
+                    Spacer(Modifier.width(10.dp))
+                    Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                        Text(provider.displayName, color = inkColor, fontSize = 13.sp,
+                            fontWeight = FontWeight.SemiBold)
+                        Text(st.summary, color = statusColor, fontSize = 10.sp,
+                            maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    }
+                    Text(if (expanded) "收起 －" else "配置  ＋",
+                        color = accentColor, fontSize = 11.sp)
                 }
-                Row(
-                    modifier = Modifier.padding(top = 4.dp),
-                    horizontalArrangement = Arrangement.spacedBy(12.dp)
-                ) {
-                    if (st.clientConfigured) {
-                        Text(
-                            "生成授权链接",
-                            color = accentColor,
-                            fontSize = 11.sp,
-                            modifier = Modifier.clickable {
-                                val url = MailConnectorFacade.beginAuthorization(ctx, provider)
-                                if (url != null) {
-                                    copyToClipboard(ctx, url)
-                                    onNotice("已创建一次性 PKCE 授权请求，正在打开浏览器")
-                                    onOpenUrl(url)
-                                } else {
-                                    onNotice("无法创建授权请求，请检查 Client ID 与 Redirect URI 配置")
+                if (expanded) {
+                    Column(
+                        Modifier.fillMaxWidth()
+                            .padding(start = 52.dp, end = 8.dp, bottom = 9.dp, top = 2.dp),
+                        verticalArrangement = Arrangement.spacedBy(7.dp)
+                    ) {
+                        if (!st.clientConfigured) {
+                            Text(
+                                "连接步骤：先创建 OAuth 应用并填写 Client ID，再生成授权链接；在浏览器登录并同意授权后会自动返回应用。",
+                                color = subInkColor, fontSize = 11.sp, lineHeight = 15.sp
+                            )
+                            Text(
+                                if (provider == MailConnectorFacade.Provider.GMAIL)
+                                    "打开 Google Cloud Console · 启用 Gmail API"
+                                else
+                                    "打开 Microsoft Entra · 注册应用",
+                                color = accentColor, fontSize = 11.sp,
+                                modifier = Modifier.clickable {
+                                    onOpenUrl(
+                                        if (provider == MailConnectorFacade.Provider.GMAIL)
+                                            "https://console.cloud.google.com/apis/credentials"
+                                        else
+                                            "https://entra.microsoft.com/"
+                                    )
                                 }
+                            )
+                        } else {
+                            Text(
+                                if (st.state == MailConnectorFacade.HealthState.CONNECTED)
+                                    "账号已授权。你可以测试只读邮件，或重新配置 OAuth 应用。"
+                                else
+                                    "应用配置已保存，下一步生成授权链接，在浏览器完成账号登录与授权。",
+                                color = subInkColor, fontSize = 11.sp, lineHeight = 15.sp
+                            )
+                        }
+                        Row(horizontalArrangement = Arrangement.spacedBy(7.dp),
+                            verticalAlignment = Alignment.CenterVertically) {
+                            OutlinedButton(
+                                onClick = { editingMailProvider = provider },
+                                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                                modifier = Modifier.heightIn(min = 32.dp),
+                                shape = RoundedCornerShape(8.dp)
+                            ) { Text(if (st.clientConfigured) "OAuth 配置" else "填写 Client ID", fontSize = 11.sp) }
+                            if (st.clientConfigured && st.state != MailConnectorFacade.HealthState.CONNECTED) {
+                                OutlinedButton(
+                                    onClick = {
+                                        val url = MailConnectorFacade.beginAuthorization(ctx, provider)
+                                        if (url != null) {
+                                            copyToClipboard(ctx, url)
+                                            onNotice("已创建 PKCE 授权请求，正在打开浏览器")
+                                            onOpenUrl(url)
+                                        } else onNotice("无法创建授权请求，请检查 Client ID 与 Redirect URI")
+                                    },
+                                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                                    modifier = Modifier.heightIn(min = 32.dp),
+                                    shape = RoundedCornerShape(8.dp)
+                                ) { Text("开始连接", fontSize = 11.sp) }
                             }
-                        )
-                    }
-                    if (st.state == MailConnectorFacade.HealthState.CONNECTED) {
-                        Text(
-                            if (isBusy) "读取中…" else "测试只读邮件",
-                            color = accentColor,
-                            fontSize = 11.sp,
-                            modifier = Modifier.clickable(enabled = !isBusy) {
-                                mailBusyId = provider.id
-                                AppExecutors.launch {
-                                    val r = MailConnectorFacade.listMessages(ctx, provider, 5)
-                                    runUi {
-                                        mailBusyId = null
-                                        onNotice(if (r.ok) r.text.take(120) else r.text)
-                                    }
-                                }
+                            if (st.state == MailConnectorFacade.HealthState.CONNECTED) {
+                                OutlinedButton(
+                                    onClick = {
+                                        if (isBusy) return@OutlinedButton
+                                        mailBusyId = provider.id
+                                        AppExecutors.launch {
+                                            val result = MailConnectorFacade.listMessages(ctx, provider, 5)
+                                            runUi {
+                                                mailBusyId = null
+                                                onNotice(if (result.ok) result.text.take(120) else result.text)
+                                            }
+                                        }
+                                    },
+                                    enabled = !isBusy,
+                                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                                    modifier = Modifier.heightIn(min = 32.dp),
+                                    shape = RoundedCornerShape(8.dp)
+                                ) { Text(if (isBusy) "读取中…" else "测试连接", fontSize = 11.sp) }
                             }
-                        )
-                    }
-                    if (st.clientConfigured || st.state != MailConnectorFacade.HealthState.NEEDS_CLIENT_CONFIG) {
-                        Text(
-                            "断开",
-                            color = dangerColor,
-                            fontSize = 11.sp,
-                            modifier = Modifier.clickable { disconnectMailTarget = provider }
-                        )
+                            if (st.clientConfigured || st.state != MailConnectorFacade.HealthState.NEEDS_CLIENT_CONFIG) {
+                                Text("断开", color = dangerColor, fontSize = 11.sp,
+                                    modifier = Modifier.clickable { disconnectMailTarget = provider }
+                                        .padding(horizontal = 5.dp, vertical = 7.dp))
+                            }
+                        }
                     }
                 }
+                HorizontalDivider(thickness = 0.7.dp, color = lineColor)
             }
-            if (idx == 0) HorizontalDivider(thickness = 0.5.dp, color = lineColor)
         }
         Text(
-            "说明：Gmail 与 Outlook 需要你自行注册外部 OAuth 应用并填入 Client ID；未完成授权前不会伪造连接状态。发送邮件等写操作始终要求确认。",
-            color = subInkColor,
-            fontSize = 10.sp,
-            lineHeight = 14.sp
+            "连接器按需展开配置；未授权时不会显示为已连接。邮件写入操作仍需单独确认。",
+            color = subInkColor, fontSize = 10.sp, lineHeight = 14.sp
         )
     }
 

@@ -12,15 +12,15 @@ import androidx.compose.ui.unit.dp
 
 /** Shared visual contract for compact settings surfaces and option groups. */
 internal object SettingsVisuals {
-    val cardShape = RoundedCornerShape(14.dp)
+    val cardShape = RoundedCornerShape(12.dp)
     val dialogShape = RoundedCornerShape(22.dp)
-    val controlShape = RoundedCornerShape(12.dp)
-    val surfaceColor = Color.White.copy(alpha = 0.72f)
-    val borderColor = Color(0xFFE3EAF0)
-    val dividerColor = Color(0xFFE3EAF2)
-    val contentPadding = PaddingValues(horizontal = 12.dp, vertical = 9.dp)
+    val controlShape = RoundedCornerShape(10.dp)
+    val surfaceColor = Color.White.copy(alpha = 0.90f)
+    val borderColor = Color(0xFFD4DEE8)
+    val dividerColor = Color(0xFFD9E1E9)
+    val contentPadding = PaddingValues(horizontal = 10.dp, vertical = 7.dp)
     val dialogPadding = PaddingValues(20.dp)
-    const val actionHeightDp = 44
+    const val actionHeightDp = 36
 }
 
 internal fun Modifier.settingsSurface(
