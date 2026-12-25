@@ -272,6 +272,9 @@ object AutoToolRouter {
         // 只会整轮失败，那是能力事实不是规则限制。
         val caps = route.router.profile.caps
         val candidateLimit = candidateBudget(caps)
+        if (candidateLimit <= 0) {
+            return Pick.Failed("选工具模型未启用工具调用能力，已直接聊天")
+        }
         val mergedHistory = mergeLedgerHistory(
             history, toolLoopLedgerHistory(entry))
         fun attempt(attemptHistory: List<Msg>): Pick {
