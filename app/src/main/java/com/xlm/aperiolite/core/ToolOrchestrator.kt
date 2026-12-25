@@ -108,7 +108,10 @@ object ToolOrchestrator {
             else -> ActionType.READ
         }
         val requiresNetwork = domain in setOf("github", "mail", "mcp", "web_search")
-        val isMultiStep = listOf("然后", "并且", "再", "接着", "同时", "；", "\n").any { it in t }
+        // 识别器与拆分器使用同一组分隔符，避免「再」/英文分号
+        // 被判成多步却没有真正拆开。
+        val isMultiStep = listOf("然后", "并且", "再", "接着", "同时",
+            "；", ";", "\n").any { it in t }
         val keywords = lower.split(Regex("[\\s,，。；;、：:!?！？/()（）]+"))
             .map { it.trim() }
             .filter { it.length >= 2 }
@@ -165,7 +168,7 @@ object ToolOrchestrator {
             return ExecutionPlan(intent, emptyList())
         }
         val segments = if (intent.isMultiStep) {
-            intent.rawText.split(Regex("(?:然后|接着|并且|同时|；|\\n)+"))
+            intent.rawText.split(Regex("(?:然后|接着|并且|同时|再|[；;\\n])+"))
                 .map { it.trim() }
                 .filter { it.length >= 2 }
                 .take(maxSteps.coerceIn(1, 8))
@@ -223,8 +226,11 @@ object ToolOrchestrator {
         val text = result.text.trim()
         if (!result.ok) return VerifyStatus.FAILURE
         if (text.isEmpty()) return VerifyStatus.UNVERIFIED
-        val failMarkers = listOf("未完成", "失败", "报错", "异常", "无法核实", "待确认操作", "尚未连接")
-        if (failMarkers.any { it in text } && text.length < 120) {
+        // 部分成功/长报告也可能含失败项；不能因为文本较长
+        // 就把它误判成整步已验证成功。
+        val failMarkers = listOf("未完成", "失败", "报错", "异常",
+            "无法核实", "待确认操作", "尚未连接")
+        if (failMarkers.any { it in text }) {
             return VerifyStatus.UNVERIFIED
         }
         return VerifyStatus.VERIFIED_SUCCESS
@@ -233,7 +239,9 @@ object ToolOrchestrator {
     /** 6. 执行完整计划：权限确认、防循环、超时、有限重试、失败回退与学习反馈。 */
     fun executePlan(
         plan: ExecutionPlan,
-        permissionApprover: (PlanStep) -> Boolean = { !it.requiresConfirmation },
+        permissionApprover: (PlanStep) -> Boolean = {
+            !it.requiresConfirmation && it.risk != Risk.CONFIRM
+        },
         isCancelled: () -> Boolean = { Stop.shouldAbort() },
         executor: (toolName: String, input: String) -> ToolResult
     ): PlanReport {
@@ -288,7 +296,11 @@ object ToolOrchestrator {
                 continue
             }
 
-            if (step.requiresConfirmation && !permissionApprover(step)) {
+            // Risk.CONFIRM 是硬门槛，不能通过手动把
+            // requiresConfirmation=false 降成普通安全步骤。
+            val requiresApproval = step.requiresConfirmation ||
+                step.risk == Risk.CONFIRM
+            if (requiresApproval && !permissionApprover(step)) {
                 val blocked = StepOutcome(
                     stepId = step.id,
                     executedTool = step.toolName,
@@ -324,7 +336,7 @@ object ToolOrchestrator {
                 }
 
                 // 敏感/写操作绝不自动重试，避免重复创建 Issue 或重复发送邮件
-                val allowedRetries = if (step.requiresConfirmation) 0 else step.maxRetries.coerceIn(0, 2)
+                val allowedRetries = if (requiresApproval) 0 else step.maxRetries.coerceIn(0, 2)
                 var attempts = 0
                 var lastRes: ToolResult? = null
                 var stepLatency = 0L

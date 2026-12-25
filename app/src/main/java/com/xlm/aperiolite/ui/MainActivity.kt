@@ -12408,7 +12408,20 @@ class MainActivity : ComponentActivity() {
             bodyObj.put("stream_options",
                 JSONObject().put("include_usage", true))
         val req = modelRequest(effBase, effKey, bodyObj)
-        val call = httpClient.newCall(req)
+        // 模型配置中的 timeoutMs 真正作用于本轮请求；未设置时
+        // effectiveTimeoutMs 仍回落到原来的 120 秒聊天读超时。
+        val requestCaps = chatProfile?.profile?.caps
+            ?: store.currentProfile().caps
+        val requestReadTimeoutSec =
+            (requestCaps.effectiveTimeoutMs() / 1000L)
+                .coerceIn(5L, 300L)
+        val requestClient = SharedHttp.client(
+            connectSec = 15L,
+            readSec = requestReadTimeoutSec,
+            writeSec = 30L,
+            callSec = 0L
+        )
+        val call = requestClient.newCall(req)
         currentCall = call
         call.enqueue(object : Callback {
             override fun onFailure(c: Call, e: IOException) {

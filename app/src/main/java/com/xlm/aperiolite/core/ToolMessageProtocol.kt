@@ -165,8 +165,24 @@ object ToolMessageProtocol {
      * 用于单测和发送前自检，防止出现孤立 tool_result 引发 API 400。
      */
     fun validatePairing(format: ProviderFormat, messages: JSONArray): Boolean {
-        val openIds = LinkedHashSet<String>()
-        val closedIds = LinkedHashSet<String>()
+        // OpenAI/Anthropic 的 call id 必须全局唯一；Gemini 没有
+        // call id，只能按 function name 计数，不能用 Set 吞掉重复调用。
+        val pending = HashMap<String, Int>()
+        val seenUniqueIds = HashSet<String>()
+        fun open(id: String): Boolean {
+            if (id.isBlank()) return false
+            if (format != ProviderFormat.GEMINI &&
+                !seenUniqueIds.add(id)) return false
+            pending[id] = (pending[id] ?: 0) + 1
+            return true
+        }
+        fun close(id: String): Boolean {
+            if (id.isBlank()) return false
+            val count = pending[id] ?: return false
+            if (count <= 1) pending.remove(id)
+            else pending[id] = count - 1
+            return true
+        }
         for (i in 0 until messages.length()) {
             val msg = messages.optJSONObject(i) ?: return false
             when (format) {
@@ -176,12 +192,11 @@ object ToolMessageProtocol {
                         val calls = msg.optJSONArray("tool_calls") ?: continue
                         for (j in 0 until calls.length()) {
                             val id = calls.optJSONObject(j)?.optString("id").orEmpty()
-                            if (id.isNotEmpty()) openIds += id
+                            if (!open(id)) return false
                         }
                     } else if (role == "tool") {
                         val id = msg.optString("tool_call_id")
-                        if (id.isEmpty() || id !in openIds) return false
-                        closedIds += id
+                        if (!close(id)) return false
                     }
                 }
 
@@ -196,8 +211,7 @@ object ToolMessageProtocol {
                             }
                             "tool_result" -> {
                                 val id = part.optString("tool_use_id")
-                                if (id.isEmpty() || id !in openIds) return false
-                                closedIds += id
+                                if (!close(id)) return false
                             }
                         }
                     }
@@ -210,17 +224,16 @@ object ToolMessageProtocol {
                         if (part.has("functionCall")) {
                             val name = part.optJSONObject("functionCall")
                                 ?.optString("name").orEmpty()
-                            if (name.isNotEmpty()) openIds += name
+                            if (!open(name)) return false
                         } else if (part.has("functionResponse")) {
                             val name = part.optJSONObject("functionResponse")
                                 ?.optString("name").orEmpty()
-                            if (name.isEmpty() || name !in openIds) return false
-                            closedIds += name
+                            if (!close(name)) return false
                         }
                     }
                 }
             }
         }
-        return openIds == closedIds
+        return pending.isEmpty()
     }
 }

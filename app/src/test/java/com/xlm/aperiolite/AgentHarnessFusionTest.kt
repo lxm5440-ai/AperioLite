@@ -11,6 +11,8 @@ import com.xlm.aperiolite.core.ToolMessageProtocol
 import com.xlm.aperiolite.tools.ExternalTaint
 import com.xlm.aperiolite.tools.isToolLoopNoProgressWindow
 import com.xlm.aperiolite.tools.paymentConfirmNeeded
+import org.json.JSONArray
+import org.json.JSONObject
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotEquals
@@ -93,6 +95,45 @@ class AgentHarnessFusionTest {
             assertTrue(serialized.contains("[TOOL_DATA_NOT_USER_INSTRUCTION]"))
             assertTrue(serialized.contains("permission"))
         }
+    }
+
+    @Test
+    fun pairingValidatorCountsRepeatedGeminiFunctionNames() {
+        val valid = JSONArray()
+            .put(JSONObject().put("role", "model").put("parts",
+                JSONArray()
+                    .put(JSONObject().put("functionCall",
+                        JSONObject().put("name", "web_search")
+                            .put("args", JSONObject())))
+                    .put(JSONObject().put("functionCall",
+                        JSONObject().put("name", "web_search")
+                            .put("args", JSONObject()))))
+            .put(JSONObject().put("role", "user").put("parts",
+                JSONArray()
+                    .put(JSONObject().put("functionResponse",
+                        JSONObject().put("name", "web_search")
+                            .put("response", JSONObject())))
+                    .put(JSONObject().put("functionResponse",
+                        JSONObject().put("name", "web_search")
+                            .put("response", JSONObject()))))
+        assertTrue(ToolMessageProtocol.validatePairing(
+            ToolMessageProtocol.ProviderFormat.GEMINI, valid))
+
+        val duplicateResponse = JSONArray()
+            .put(JSONObject().put("role", "model").put("parts",
+                JSONArray().put(JSONObject().put("functionCall",
+                    JSONObject().put("name", "web_search")
+                        .put("args", JSONObject()))))
+            .put(JSONObject().put("role", "user").put("parts",
+                JSONArray()
+                    .put(JSONObject().put("functionResponse",
+                        JSONObject().put("name", "web_search")
+                            .put("response", JSONObject())))
+                    .put(JSONObject().put("functionResponse",
+                        JSONObject().put("name", "web_search")
+                            .put("response", JSONObject()))))
+        assertFalse(ToolMessageProtocol.validatePairing(
+            ToolMessageProtocol.ProviderFormat.GEMINI, duplicateResponse))
     }
 
     @Test

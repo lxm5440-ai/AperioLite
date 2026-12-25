@@ -43,6 +43,53 @@ class ToolOrchestratorTest {
         assertEquals("gh_good", ranked.first().candidate.toolName)
     }
 
+    @Test fun splits再AndAsciiSemicolonConsistently() {
+        val intent = ToolOrchestrator.classifyIntent(
+            "查询 GitHub 仓库，再读取邮件")
+        assertTrue(intent.isMultiStep)
+        val ranked = ToolOrchestrator.rankCandidates(intent, listOf(
+            ToolOrchestrator.ToolCandidate("github_read", "github", setOf("仓库")),
+            ToolOrchestrator.ToolCandidate("mail_read", "mail", setOf("邮件"))
+        ))
+        val plan = ToolOrchestrator.buildPlan(intent, ranked)
+        assertEquals(2, plan.steps.size)
+        assertEquals("github_read", plan.steps[0].toolName)
+        assertEquals("mail_read", plan.steps[1].toolName)
+        val ascii = ToolOrchestrator.classifyIntent(
+            "查询 GitHub 仓库;读取邮件")
+        assertTrue(ascii.isMultiStep)
+        assertEquals(2, ToolOrchestrator.buildPlan(ascii, ranked).steps.size)
+    }
+
+    @Test fun confirmRiskCannotBeDisabledByPlanFlag() {
+        val intent = ToolOrchestrator.classifyIntent("执行需确认的操作")
+        val plan = ToolOrchestrator.ExecutionPlan(intent, listOf(
+            ToolOrchestrator.PlanStep(
+                "confirm", "external_write", "write", "general",
+                Risk.CONFIRM, requiresConfirmation = false
+            )
+        ))
+        var executed = false
+        val report = ToolOrchestrator.executePlan(
+            plan, isCancelled = { false }
+        ) { _, _ ->
+            executed = true
+            ToolResult(true, "已执行")
+        }
+        assertFalse(executed)
+        assertEquals("confirmation_required",
+            report.outcomes.single().blockedReason)
+    }
+
+    @Test fun longPartialSuccessCannotBeMarkedVerified() {
+        val result = ToolResult(
+            true,
+            "成功处理 120 项，其中 2 项失败。" + "详细结果。".repeat(40)
+        )
+        assertEquals(ToolOrchestrator.VerifyStatus.UNVERIFIED,
+            ToolOrchestrator.verifyResult(result))
+    }
+
     @Test fun loopGuardBlocksRepeatedCalls() {
         val guard = ToolOrchestrator.LoopGuard(maxSameCall = 2, maxTotalCalls = 10)
         assertTrue(guard.allow("list_repos", "owner/repo").first)
