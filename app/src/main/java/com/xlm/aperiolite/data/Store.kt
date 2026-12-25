@@ -1123,6 +1123,12 @@ class Store(ctx: Context) {
         set(v) { sp.edit().putString("dot_tint",
             if (v in setOf("sky", "violet", "mint", "rose", "amber"))
                 v else "sky").apply() }
+    var dotStyle: String
+        get() = str("dot_style", "halo").takeIf {
+            it in setOf("core", "halo", "spark")
+        } ?: "halo"
+        set(v) { sp.edit().putString("dot_style",
+            if (v in setOf("core", "halo", "spark")) v else "halo").apply() }
     var dotSize: Int
         get() = int("dot_size", 68).coerceIn(52, 84)
         set(v) { sp.edit().putInt("dot_size", v.coerceIn(52, 84)).apply() }

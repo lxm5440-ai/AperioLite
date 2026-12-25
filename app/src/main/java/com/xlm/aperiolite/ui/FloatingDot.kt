@@ -379,6 +379,7 @@ class FloatingDotService : Service() {
     internal var dotBaseSize = 68
     internal var dotTintColor = Color.rgb(64, 160, 255)
     internal var dotOpacity = 0.94f
+    internal var dotStyle = "halo"
     internal val screenW: Int get() = resources.displayMetrics.widthPixels
     internal val screenH: Int get() = resources.displayMetrics.heightPixels
     internal fun dp(v: Int): Int = (v * density).toInt()
@@ -692,6 +693,7 @@ class FloatingDotService : Service() {
             isClickable = true
             tintColor = dotTintColor
             opacity = dotOpacity
+            style = dotStyle
             setBackgroundColor(Color.TRANSPARENT)
         }
         val mini = buildPanel()

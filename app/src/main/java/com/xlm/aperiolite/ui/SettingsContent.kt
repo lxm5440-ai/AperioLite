@@ -1010,7 +1010,35 @@ internal fun MainActivity.settingsContent(s: MainActivity.AppState) {
                         var dotOpacity by remember {
                             mutableFloatStateOf(store.dotOpacity)
                         }
-                        SectionCard("悬浮光点", "与应用主题共用，或单独调整") {
+                        var dotStyle by remember {
+                            mutableStateOf(store.dotStyle)
+                        }
+                        SectionCard("悬浮光点", "可选形态，并自定义颜色、尺寸与透明度") {
+                            Text("光点形态", color = SubInk, fontSize = 13.sp)
+                            Row(horizontalArrangement = Arrangement.spacedBy(7.dp),
+                                modifier = Modifier.fillMaxWidth()) {
+                                listOf("halo" to "星环能量",
+                                    "spark" to "星芒粒子",
+                                    "core" to "流光核心").forEach { (id, label) ->
+                                    Box(Modifier.weight(1f)
+                                        .clip(RoundedCornerShape(14.dp))
+                                        .background(if (dotStyle == id) Accent
+                                            else Color.White.copy(alpha = 0.88f))
+                                        .border(1.dp, if (dotStyle == id) Accent
+                                            else Color(0xFFE4EAF2), RoundedCornerShape(14.dp))
+                                        .clickable {
+                                            dotStyle = id
+                                            store.dotStyle = id
+                                            FloatingDotService.refreshAppearance(
+                                                this@settingsContent)
+                                        }.padding(vertical = 11.dp),
+                                        contentAlignment = Alignment.Center) {
+                                        Text(label, color = if (dotStyle == id)
+                                            Color.White else Ink, fontSize = 12.sp,
+                                            maxLines = 1, softWrap = false)
+                                    }
+                                }
+                            }
                             Row(verticalAlignment = Alignment.CenterVertically) {
                                 Column(Modifier.weight(1f)) {
                                     Text("跟随应用主题", color = Ink, fontSize = 14.sp)
@@ -1083,10 +1111,12 @@ internal fun MainActivity.settingsContent(s: MainActivity.AppState) {
                                 dotTint = "sky"
                                 dotSize = 68f
                                 dotOpacity = 0.94f
+                                dotStyle = "halo"
                                 store.dotUseAppTheme = true
                                 store.dotTint = "sky"
                                 store.dotSize = 68
                                 store.dotOpacity = 0.94f
+                                store.dotStyle = "halo"
                                 FloatingDotService.refreshAppearance(
                                     this@settingsContent)
                             }, modifier = Modifier.fillMaxWidth()) {
@@ -1796,6 +1826,7 @@ internal fun MainActivity.settingsContent(s: MainActivity.AppState) {
                         settingsMemory()
                         settingsAppAccess()
                         settingsMid(this, s)
+                        settingsDeviceLink(s)
                         settingsLog()
                     }
         // 模型窗口层：供应商窗口 / 参数编辑窗口 / 本地模型窗口，

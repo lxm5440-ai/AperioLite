@@ -31,6 +31,8 @@ internal class GlassOrbView(ctx: Context) : View(ctx) {
         }
 
     var sideRight = true
+    var style: String = "halo"
+        set(value) { val next = value.takeIf { it in setOf("core", "halo", "spark") } ?: "halo"; if (field != next) { field = next; invalidate() } }
     var tintColor: Int = Color.rgb(92, 190, 255)
         set(value) { if (field != value) { field = value; invalidate() } }
     var opacity: Float = 0.96f
@@ -116,6 +118,79 @@ internal class GlassOrbView(ctx: Context) : View(ctx) {
             (sin(motion.toDouble()) * 0.025).toFloat()
         val coreRadius = radius * (0.49f + breathe)
         val orbitAngle = motion * if (busy) 2.1f else 0.42f
+
+        // 两种可选形态：星环能量与星芒粒子；默认使用星环，不再只是单颗球。
+        if (style == "halo") {
+            val ring = min(radius * 0.96f, min(w, h) * 0.48f)
+            val glow = min(ring * 1.25f, min(w, h) * 0.5f)
+            halo.shader = RadialGradient(cx, cy, glow,
+                intArrayOf(tint(1.2f, 105), tint(0.75f, 35), Color.TRANSPARENT),
+                floatArrayOf(0f, 0.58f, 1f), Shader.TileMode.CLAMP)
+            canvas.drawCircle(cx, cy, glow, halo)
+            rim.shader = null
+            rim.strokeWidth = max(1.7f, radius * 0.07f)
+            rim.color = tint(1.3f, 210)
+            canvas.drawCircle(cx, cy, ring * 0.78f, rim)
+            rim.strokeWidth = max(1f, radius * 0.025f)
+            rim.color = white(175)
+            canvas.drawCircle(cx, cy, ring * 0.98f, rim)
+            arcBounds.set(cx - ring, cy - ring, cx + ring, cy + ring)
+            orbit.shader = null
+            orbit.strokeWidth = max(1.4f, radius * 0.045f)
+            orbit.color = tint(1.45f, if (busy) 245 else 165)
+            canvas.drawArc(arcBounds, -125f + Math.toDegrees(orbitAngle.toDouble()).toFloat(),
+                105f, false, orbit)
+            core.shader = RadialGradient(cx - radius * 0.12f, cy - radius * 0.16f,
+                radius * 0.52f, intArrayOf(white(250), tint(1.55f, 255),
+                    tint(0.58f, 245)), floatArrayOf(0f, 0.35f, 1f),
+                Shader.TileMode.CLAMP)
+            canvas.drawCircle(cx, cy, radius * 0.34f, core)
+            if (busy) {
+                busySpark.color = white(245)
+                canvas.drawCircle(cx + cos(orbitAngle.toDouble()).toFloat() * ring,
+                    cy + sin(orbitAngle.toDouble()).toFloat() * ring,
+                    max(2f, radius * 0.07f), busySpark)
+            }
+            if (isShown && !edgeMode) postInvalidateDelayed(if (busy) 42L else 90L)
+            return
+        }
+        if (style == "spark") {
+            halo.shader = RadialGradient(cx, cy, radius * 1.12f,
+                intArrayOf(tint(1.25f, 105), tint(0.72f, 30), Color.TRANSPARENT),
+                floatArrayOf(0f, 0.55f, 1f), Shader.TileMode.CLAMP)
+            canvas.drawCircle(cx, cy, radius * 1.12f, halo)
+            rim.shader = null
+            rim.strokeWidth = max(1.6f, radius * 0.065f)
+            rim.color = tint(1.35f, 220)
+            for (i in 0 until 8) {
+                val a = (Math.PI * 2.0 * i / 8.0).toFloat()
+                val inner = radius * if (i % 2 == 0) 0.34f else 0.49f
+                val outer = radius * if (i % 2 == 0) 0.98f else 0.76f
+                canvas.drawLine(
+                    cx + cos(a.toDouble()).toFloat() * inner,
+                    cy + sin(a.toDouble()).toFloat() * inner,
+                    cx + cos(a.toDouble()).toFloat() * outer,
+                    cy + sin(a.toDouble()).toFloat() * outer, rim)
+            }
+            core.shader = RadialGradient(cx - radius * 0.12f, cy - radius * 0.16f,
+                radius * 0.5f, intArrayOf(white(255), tint(1.5f, 255),
+                    tint(0.52f, 245)), floatArrayOf(0f, 0.42f, 1f),
+                Shader.TileMode.CLAMP)
+            canvas.drawCircle(cx, cy, radius * 0.34f, core)
+            specular.shader = RadialGradient(cx - radius * 0.22f,
+                cy - radius * 0.25f, radius * 0.3f,
+                intArrayOf(white(180), Color.TRANSPARENT),
+                floatArrayOf(0f, 1f), Shader.TileMode.CLAMP)
+            canvas.drawCircle(cx, cy, radius * 0.28f, specular)
+            if (busy) {
+                busySpark.color = white(245)
+                canvas.drawCircle(cx + cos(orbitAngle.toDouble()).toFloat() * radius,
+                    cy + sin(orbitAngle.toDouble()).toFloat() * radius,
+                    max(2f, radius * 0.075f), busySpark)
+            }
+            if (isShown && !edgeMode) postInvalidateDelayed(if (busy) 42L else 90L)
+            return
+        }
 
         // 柔和外发光，边缘状态自动裁在可见区域内。
         val available = min(

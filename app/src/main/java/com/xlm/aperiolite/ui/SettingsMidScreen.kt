@@ -1600,6 +1600,19 @@ internal fun MainActivity.settingsMid(scope: ColumnScope, s: MainActivity.AppSta
                         }
         }
 
+        // 统一挂载中段设置分区；之前这些 Composable 只有定义，
+        // 没有加入主 Column，导致对应页面空白。
+        with(scope) {
+            settingsPermissionsPart(scope, s)
+            settingsTerminal()
+            settingsDeviceStatus()
+            settingsDevicePc()
+            settingsScripts()
+            settingsAccount()
+            settingsBackup()
+            settingsAbout()
+        }
+
     }
     }
     }
