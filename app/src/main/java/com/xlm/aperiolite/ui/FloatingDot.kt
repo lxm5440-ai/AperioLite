@@ -696,8 +696,17 @@ class FloatingDotService : Service() {
                     val settle = Runnable {
                         wakeImeLayoutRunnable = null
                         if (!destroyed && mode == Mode.WAKE) {
-                            val h = wakeH()
-                            moveTo(dp(8), wakeY(h), wakeW, h, false)
+                            if (wakeKeepPanelGeometry) {
+                                val lp = params
+                                val w = lp?.width ?: panelW
+                                val h = lp?.height ?: panelH
+                                val y = max(dp(36),
+                                    wakePanelOriginY - imeBottomInset)
+                                moveTo(lp?.x ?: panelX(), y, w, h, false)
+                            } else {
+                                val h = wakeH()
+                                moveTo(dp(8), wakeY(h), wakeW, h, false)
+                            }
                         }
                     }
                     wakeImeLayoutRunnable = settle
@@ -2850,6 +2859,7 @@ class FloatingDotService : Service() {
                         System.currentTimeMillis()) +
                         Msg("assistant", answer,
                             System.currentTimeMillis()))
+                refreshWakeConversationHistory()
             }.onFailure { AppLog.swallowed("FloatingDot", it) }
         }
         if (continueListening && wakeVoiceSession &&
