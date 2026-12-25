@@ -166,9 +166,10 @@ open class AssistPanelSession(ctx: Context) : VoiceInteractionSession(ctx) {
                 endContinuousVoice("检测到输入框有文字，已暂停自动聆听。")
                 return
             }
+            // 下一轮由识别结果/错误回调或麦克风释放检查触发。
+            // 不在这里无条件轮询，否则麦克风被占用时会每 300ms
+            // 重复尝试，和 1.8s 的退避重试叠加。
             startListeningInner()
-            if (continuousVoiceSession)
-                main.postDelayed(this, 300L)
         }
     }
 
