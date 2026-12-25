@@ -177,29 +177,46 @@ internal fun MainActivity.settingsPermissionsPart(scope: ColumnScope, s: MainAct
                             as android.app.AlarmManager
                         val exactOk = android.os.Build.VERSION.SDK_INT < 31 ||
                             alarmMgr.canScheduleExactAlarms()
-                        // 提醒基础功能合并一处
-                        Row(verticalAlignment = Alignment.CenterVertically) {
+                        Row(
+                            Modifier.fillMaxWidth()
+                                .clip(RoundedCornerShape(14.dp))
+                                .background(Color.White.copy(alpha = 0.72f))
+                                .padding(horizontal = 12.dp, vertical = 9.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
                             Column(Modifier.weight(1f)) {
-                                Text("提醒", color = Ink, fontSize = 15.sp)
+                                Text("提醒权限", color = Ink, fontSize = 14.sp)
                                 Text(when {
-                                    !notifOk -> "通知未开"
-                                    !exactOk -> "准时提醒未开"
+                                    !notifOk -> "通知未开启"
+                                    !exactOk -> "准时提醒未开启"
                                     else -> "已就绪"
-                                }, color = SubInk, fontSize = 13.sp)
+                                }, color = SubInk, fontSize = 11.sp)
                             }
-                            if (notifOk && exactOk)
-                                Text("已开启", color = Accent, fontSize = 14.sp)
-                            else Text("去开启", color = Accent, fontSize = 14.sp,
-                                modifier = Modifier.clickable {
-                                    if (!notifOk) notifPermission.launch(
-                                        android.Manifest.permission.POST_NOTIFICATIONS)
-                                    else runCatching {
-                                        startActivity(android.content.Intent(
-                                            android.provider.Settings
-                                                .ACTION_REQUEST_SCHEDULE_EXACT_ALARM,
-                                            Uri.parse("package:" + packageName)))
-                                    }.onFailure { notice = "打不开提醒设置页" }
-                                }.padding(horizontal = 12.dp, vertical = 8.dp))
+                            CompactSwitch(
+                                checked = notifOk && exactOk,
+                                onCheckedChange = { on ->
+                                    if (on && !notifOk) {
+                                        notifPermission.launch(
+                                            android.Manifest.permission.POST_NOTIFICATIONS
+                                        )
+                                    } else if (on && !exactOk) {
+                                        runCatching {
+                                            startActivity(android.content.Intent(
+                                                android.provider.Settings.ACTION_REQUEST_SCHEDULE_EXACT_ALARM,
+                                                Uri.parse("package:" + packageName)
+                                            ))
+                                        }.onFailure { notice = "打不开提醒设置页" }
+                                    } else if (!on) {
+                                        notice = "请在系统应用权限中关闭通知或准时提醒"
+                                        runCatching {
+                                            startActivity(android.content.Intent(
+                                                android.provider.Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+                                                Uri.parse("package:" + packageName)
+                                            ))
+                                        }.onFailure { notice = "打不开应用权限设置" }
+                                    }
+                                }
+                            )
                         }
                         // 提醒弹窗开关：关了到点只发普通通知，
                         // 不全屏/不横幅弹窗，仍响铃震动；
