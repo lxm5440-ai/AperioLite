@@ -1053,8 +1053,6 @@ internal fun MainActivity.dialogContent(s: MainActivity.AppState) {
                         val modelMenuCards: @Composable ColumnScope.() -> Unit = {
                         run {
                             Column(
-                                horizontalArrangement =
-                                    Arrangement.spacedBy(10.dp),
                                 verticalArrangement =
                                     Arrangement.spacedBy(10.dp)
                             ) {
