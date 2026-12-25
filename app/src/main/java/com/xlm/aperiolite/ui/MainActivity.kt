@@ -11049,7 +11049,7 @@ class MainActivity : ComponentActivity() {
                                                         Text("×", color = SubInk, fontSize = 22.sp)
                                                     }
                                                 }
-                                                Row(
+                                                Column(
                                                     Modifier.fillMaxWidth(),
                                                     verticalArrangement = Arrangement.spacedBy(3.dp)
                                                 ) {
