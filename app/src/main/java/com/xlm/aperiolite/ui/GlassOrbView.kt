@@ -4,7 +4,9 @@ import android.content.Context
 import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.Paint
+import android.graphics.Path
 import android.graphics.RadialGradient
+import android.graphics.RectF
 import android.graphics.Shader
 import android.view.View
 import kotlin.math.cos
@@ -13,7 +15,7 @@ import kotlin.math.min
 import kotlin.math.sin
 
 /**
- * 蓝色 AI 能量光点：中心光核、玻璃环与环绕粒子。
+ * Aperio 光点：轻量的玻璃能量核心。
  * 保留 FloatingDot 使用的 edgeMode / sideRight / busy 接口。
  */
 internal class GlassOrbView(ctx: Context) : View(ctx) {
@@ -29,9 +31,9 @@ internal class GlassOrbView(ctx: Context) : View(ctx) {
         }
 
     var sideRight = true
-    var tintColor: Int = Color.rgb(64, 160, 255)
+    var tintColor: Int = Color.rgb(92, 190, 255)
         set(value) { if (field != value) { field = value; invalidate() } }
-    var opacity: Float = 0.94f
+    var opacity: Float = 0.96f
         set(value) { val next = value.coerceIn(0.55f, 1f); if (field != next) { field = next; invalidate() } }
     var busy = false
         set(value) {
@@ -64,30 +66,35 @@ internal class GlassOrbView(ctx: Context) : View(ctx) {
         super.onDetachedFromWindow()
     }
 
-    private val glow = Paint(Paint.ANTI_ALIAS_FLAG)
-    private val ring = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+    private val halo = Paint(Paint.ANTI_ALIAS_FLAG)
+    private val glass = Paint(Paint.ANTI_ALIAS_FLAG)
+    private val rim = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         style = Paint.Style.STROKE
         strokeCap = Paint.Cap.ROUND
     }
     private val core = Paint(Paint.ANTI_ALIAS_FLAG)
-    private val highlight = Paint(Paint.ANTI_ALIAS_FLAG)
-    private val particle = Paint(Paint.ANTI_ALIAS_FLAG)
-    private val busyDot = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        color = Color.rgb(125, 220, 255)
+    private val specular = Paint(Paint.ANTI_ALIAS_FLAG)
+    private val orbit = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        style = Paint.Style.STROKE
+        strokeCap = Paint.Cap.ROUND
     }
+    private val spark = Paint(Paint.ANTI_ALIAS_FLAG)
+    private val busySpark = Paint(Paint.ANTI_ALIAS_FLAG)
+
+    private val bounds = RectF()
+    private val arcBounds = RectF()
+    private val path = Path()
 
     private fun tint(factor: Float, alpha: Int = 255): Int {
         val hsv = FloatArray(3)
         Color.colorToHSV(tintColor, hsv)
-        hsv[1] = (hsv[1] * if (factor < 0.8f) 1.12f else 0.9f)
-            .coerceIn(0f, 1f)
+        hsv[1] = (hsv[1] * 0.92f).coerceIn(0f, 1f)
         hsv[2] = (hsv[2] * factor).coerceIn(0.12f, 1f)
         return Color.HSVToColor((alpha * opacity).toInt().coerceIn(0, 255), hsv)
     }
 
     private fun white(alpha: Int): Int =
-        Color.argb((alpha * opacity).toInt().coerceIn(0, 255),
-            255, 255, 255)
+        Color.argb((alpha * opacity).toInt().coerceIn(0, 255), 255, 255, 255)
 
     override fun onDraw(canvas: Canvas) {
         super.onDraw(canvas)
@@ -97,105 +104,117 @@ internal class GlassOrbView(ctx: Context) : View(ctx) {
         if (!edgeMode) phase = currentPhase()
 
         val size = min(w, h)
-        val radius = if (edgeMode) size * 0.46f else size * 0.405f
+        val radius = if (edgeMode) size * 0.465f else size * 0.405f
         val cx = when {
             !edgeMode -> w * 0.5f
             sideRight -> w - radius * 0.72f
             else -> radius * 0.72f
         }
         val cy = h * 0.5f
-        val pulse = if (edgeMode) 0f else
-            (sin(phase * Math.PI * 2.0) * 0.035).toFloat()
-        val coreRadius = radius * (0.43f + pulse)
-        val rotation = phase * (Math.PI * 2.0).toFloat()
+        val motion = phase * (Math.PI * 2.0).toFloat()
+        val breathe = if (edgeMode) 0f else
+            (sin(motion.toDouble()) * 0.025).toFloat()
+        val coreRadius = radius * (0.49f + breathe)
+        val orbitAngle = motion * if (busy) 2.1f else 0.42f
 
-        // 外围柔光只在窗口内部绘制，避免贴边时出现矩形光晕。
+        // 柔和外发光，边缘状态自动裁在可见区域内。
         val available = min(
             min(cx, w - cx).coerceAtLeast(0f),
             min(cy, h - cy).coerceAtLeast(0f)
         )
         val haloRadius = min(radius * 1.12f, available)
         if (haloRadius > 2f) {
-            glow.shader = RadialGradient(
+            halo.shader = RadialGradient(
                 cx, cy, haloRadius,
-                intArrayOf(
-                    tint(1.12f, 108),
-                    tint(0.78f, 52),
-                    Color.TRANSPARENT
-                ),
-                floatArrayOf(0f, 0.58f, 1f),
-                Shader.TileMode.CLAMP
+                intArrayOf(tint(1.18f, 100), tint(0.82f, 42), Color.TRANSPARENT),
+                floatArrayOf(0f, 0.58f, 1f), Shader.TileMode.CLAMP
             )
-            canvas.drawCircle(cx, cy, haloRadius, glow)
+            canvas.drawCircle(cx, cy, haloRadius, halo)
         }
 
-        // 玻璃外环。
-        ring.shader = null
-        ring.strokeWidth = max(2.4f, radius * 0.13f)
-        ring.color = tint(1.02f, 205)
-        canvas.drawCircle(cx, cy, radius * 0.82f, ring)
-        ring.strokeWidth = max(1.4f, radius * 0.035f)
-        ring.color = white(250)
-        canvas.drawCircle(cx, cy, radius * 0.82f, ring)
+        // 核心玻璃球：深色外缘到明亮中心的多层折射。
+        glass.shader = RadialGradient(
+            cx - coreRadius * 0.28f, cy - coreRadius * 0.34f,
+            coreRadius * 1.62f,
+            intArrayOf(
+                white(245), tint(1.22f, 250),
+                tint(0.76f, 248), tint(0.36f, 235)
+            ),
+            floatArrayOf(0f, 0.25f, 0.68f, 1f),
+            Shader.TileMode.CLAMP
+        )
+        canvas.drawCircle(cx, cy, coreRadius * 1.12f, glass)
 
-        // 环上三枚低调的能量粒子；工作时旋转更明显。
-        val particleCount = 4
+        // 玻璃球外沿的细亮边，不再使用厚重的实心圆环。
+        rim.shader = null
+        rim.strokeWidth = max(1.1f, radius * 0.035f)
+        rim.color = white(175)
+        canvas.drawCircle(cx, cy, radius * 0.83f, rim)
+        rim.strokeWidth = max(1f, radius * 0.018f)
+        rim.color = tint(1.45f, 190)
+        canvas.drawCircle(cx, cy, radius * 0.91f, rim)
+
+        // 不完整的双层轨道，制造精致的仪表感。
+        arcBounds.set(
+            cx - radius * 0.99f, cy - radius * 0.99f,
+            cx + radius * 0.99f, cy + radius * 0.99f
+        )
+        orbit.shader = null
+        orbit.strokeWidth = max(1.5f, radius * 0.045f)
+        orbit.color = tint(1.25f, if (busy) 220 else 135)
+        canvas.drawArc(arcBounds, -208f + Math.toDegrees(orbitAngle.toDouble()).toFloat(),
+            104f, false, orbit)
+        orbit.strokeWidth = max(1f, radius * 0.022f)
+        orbit.color = white(105)
+        canvas.drawArc(arcBounds, 28f - Math.toDegrees(orbitAngle.toDouble()).toFloat() * 0.42f,
+            58f, false, orbit)
+
+        // 三颗微光粒子沿轨道运动，工作时速度和亮度提升。
+        val particleCount = 3
         for (i in 0 until particleCount) {
-            val a = rotation * (if (busy) 2.4f else 0.42f) +
-                i * (Math.PI * 2.0 / particleCount).toFloat()
-            val px = cx + cos(a.toDouble()).toFloat() * radius * 0.82f
-            val py = cy + sin(a.toDouble()).toFloat() * radius * 0.82f
-            particle.color = if (busy) tint(1.24f, 235)
-                else tint(1.08f, 250)
-            canvas.drawCircle(px, py, max(1.4f, radius * 0.055f), particle)
+            val a = orbitAngle + i * (Math.PI * 2.0 / particleCount).toFloat()
+            val px = cx + cos(a.toDouble()).toFloat() * radius * 0.99f
+            val py = cy + sin(a.toDouble()).toFloat() * radius * 0.99f
+            spark.color = tint(1.55f, if (busy) 250 else 190)
+            canvas.drawCircle(px, py, max(1.3f, radius * 0.045f), spark)
         }
 
-        // 蓝白中心光核。
+        // 内部光核和偏移高光，让球体更像有厚度的玻璃材质。
         core.shader = RadialGradient(
-            cx - coreRadius * 0.18f,
-            cy - coreRadius * 0.2f,
-            coreRadius * 1.55f,
+            cx - coreRadius * 0.22f, cy - coreRadius * 0.28f,
+            coreRadius * 1.18f,
             intArrayOf(
-                white(255),
-                tint(1.42f, 255),
-                tint(0.78f, 255),
-                tint(0.48f, 245)
+                white(255), tint(1.55f, 255),
+                tint(0.98f, 250), tint(0.48f, 240)
             ),
-            floatArrayOf(0f, 0.28f, 0.72f, 1f),
+            floatArrayOf(0f, 0.22f, 0.62f, 1f),
             Shader.TileMode.CLAMP
         )
-        canvas.drawCircle(cx, cy, coreRadius, core)
+        canvas.drawCircle(cx, cy, coreRadius * 0.78f, core)
 
-        // 顶部玻璃反光。
-        highlight.shader = RadialGradient(
-            cx - coreRadius * 0.28f,
-            cy - coreRadius * 0.36f,
-            coreRadius * 0.9f,
-            intArrayOf(
-                white(145),
-                white(32),
-                Color.TRANSPARENT
-            ),
-            floatArrayOf(0f, 0.48f, 1f),
-            Shader.TileMode.CLAMP
+        specular.shader = RadialGradient(
+            cx - coreRadius * 0.34f, cy - coreRadius * 0.43f,
+            coreRadius * 0.76f,
+            intArrayOf(white(175), white(35), Color.TRANSPARENT),
+            floatArrayOf(0f, 0.46f, 1f), Shader.TileMode.CLAMP
         )
-        canvas.drawCircle(cx, cy, coreRadius, highlight)
+        canvas.drawCircle(cx, cy, coreRadius * 0.78f, specular)
 
-        busyDot.color = tint(1.3f, 255)
+        // 工作状态显示一枚流动的亮点，待机不闪烁。
         if (busy) {
-            val a = rotation * 2.4f
-            val bx = cx + cos(a.toDouble()).toFloat() * radius * 1.02f
-            val by = cy + sin(a.toDouble()).toFloat() * radius * 1.02f
-            canvas.drawCircle(bx, by, max(2f, radius * 0.095f), busyDot)
+            val a = orbitAngle * 1.4f
+            val bx = cx + cos(a.toDouble()).toFloat() * radius * 1.08f
+            val by = cy + sin(a.toDouble()).toFloat() * radius * 1.08f
+            busySpark.color = white(245)
+            canvas.drawCircle(bx, by, max(2f, radius * 0.075f), busySpark)
         }
 
-        // 贴边状态静止；展开时待机慢呼吸，工作状态提高刷新率。
         if (isShown && !edgeMode) {
-            postInvalidateDelayed(if (busy) 48L else 120L)
+            postInvalidateDelayed(if (busy) 42L else 90L)
         }
     }
 
     private companion object {
-        const val PHASE_PERIOD_MS = 11_667L
+        const val PHASE_PERIOD_MS = 9_600L
     }
 }
