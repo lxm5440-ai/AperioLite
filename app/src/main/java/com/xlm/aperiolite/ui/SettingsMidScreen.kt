@@ -813,7 +813,6 @@ internal fun MainActivity.settingsMid(scope: ColumnScope, s: MainActivity.AppSta
                         }
                         backupExecute()
                         }
-                        }
         }
         // 脚本与包分区
         val settingsScripts: @Composable ColumnScope.() -> Unit = {
