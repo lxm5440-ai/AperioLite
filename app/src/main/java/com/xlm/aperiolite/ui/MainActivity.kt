@@ -3994,7 +3994,7 @@ class MainActivity : ComponentActivity() {
             }
         }
         lateinit var photoLauncher: ManagedActivityResultLauncher<androidx.activity.result.PickVisualMediaRequest, Uri?>
-        lateinit var videoLauncher: ManagedActivityResultLauncher<Array<String>, Uri?>
+        lateinit var videoLauncher: ManagedActivityResultLauncher<androidx.activity.result.PickVisualMediaRequest, Uri?>
         var cameraUri by mutableStateOf<Uri?>(null)
         lateinit var cameraLauncher: ManagedActivityResultLauncher<Uri, Boolean>
         // 外观选图走系统相册，不用额外权限；选完先裁剪预览，保存才复制进应用目录
@@ -7390,7 +7390,7 @@ class MainActivity : ComponentActivity() {
                 ActivityResultContracts.PickVisualMedia()
             ) { uri -> if (uri != null) attachImage(uri, "相册照片") }
             videoLauncher = rememberLauncherForActivityResult(
-                OpenDocumentOrGetContent()
+                ActivityResultContracts.PickVisualMedia()
             ) { uri -> if (uri != null) attachFile(uri, "视频") }
             cameraLauncher = rememberLauncherForActivityResult(
                 ActivityResultContracts.TakePicture()
@@ -11003,139 +11003,109 @@ class MainActivity : ComponentActivity() {
                                 }
                             }
                             if (showAttachMenu) {
-                                Dialog(onDismissRequest = { showAttachMenu = false }) {
-                                    Surface(
-                                        modifier = Modifier.fillMaxWidth()
-                                            .widthIn(max = 390.dp)
-                                            .border(1.dp, Color.White.copy(alpha = 0.95f),
-                                                RoundedCornerShape(28.dp)),
-                                        shape = RoundedCornerShape(28.dp),
-                                        color = Color(0xFFF6F9FE),
-                                        tonalElevation = 0.dp
+                                Dialog(
+                                    onDismissRequest = { showAttachMenu = false },
+                                    properties = DialogProperties(
+                                        usePlatformDefaultWidth = false
+                                    )
+                                ) {
+                                    Box(
+                                        Modifier.fillMaxSize()
+                                            .navigationBarsPadding()
+                                            .padding(horizontal = 8.dp, vertical = 6.dp),
+                                        contentAlignment = Alignment.BottomCenter
                                     ) {
-                                        Column(
-                                            Modifier.padding(18.dp),
-                                            verticalArrangement = Arrangement.spacedBy(14.dp)
+                                        Surface(
+                                            modifier = Modifier.fillMaxWidth()
+                                                .widthIn(max = 520.dp),
+                                            shape = RoundedCornerShape(
+                                                topStart = 26.dp, topEnd = 26.dp
+                                            ),
+                                            color = Color(0xF7F8FBFF),
+                                            tonalElevation = 0.dp
                                         ) {
-                                            Row(verticalAlignment = Alignment.CenterVertically) {
-                                                Column(Modifier.weight(1f)) {
-                                                    Text("添加内容", color = Ink, fontSize = 19.sp,
-                                                        fontWeight = FontWeight.Bold)
-                                                    Text("选择来源，图片与文件分别打开对应应用",
-                                                        color = SubInk, fontSize = 12.sp)
-                                                }
-                                                Text("✕", color = SubInk, fontSize = 18.sp,
-                                                    modifier = Modifier.clip(CircleShape)
-                                                        .clickable { showAttachMenu = false }
-                                                        .padding(8.dp))
-                                            }
-                                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                                modifier = Modifier.fillMaxWidth()) {
-                                                Column(
-                                                    Modifier.weight(1f)
-                                                        .clip(RoundedCornerShape(18.dp))
-                                                        .background(Color.White)
-                                                        .border(1.dp, Color(0xFFE6ECF4),
-                                                            RoundedCornerShape(18.dp))
-                                                        .clickable {
-                                                            showAttachMenu = false
-                                                            launchCamera()
-                                                        }.padding(vertical = 14.dp),
-                                                    horizontalAlignment = Alignment.CenterHorizontally,
-                                                    verticalArrangement = Arrangement.spacedBy(7.dp)
-                                                ) {
-                                                    Box(Modifier.size(48.dp).clip(CircleShape)
-                                                        .background(Color(0xFFEAF3FF)),
-                                                        contentAlignment = Alignment.Center) {
-                                                        Text("📷", fontSize = 23.sp)
-                                                    }
-                                                    Text("相机", color = Ink, fontSize = 14.sp,
-                                                        fontWeight = FontWeight.SemiBold)
-                                                    Text("直接拍摄", color = SubInk, fontSize = 11.sp)
-                                                }
-                                                Column(
-                                                    Modifier.weight(1f)
-                                                        .clip(RoundedCornerShape(18.dp))
-                                                        .background(Color.White)
-                                                        .border(1.dp, Color(0xFFE6ECF4),
-                                                            RoundedCornerShape(18.dp))
-                                                        .clickable {
-                                                            showAttachMenu = false
-                                                            runCatching {
-                                                                photoLauncher.launch(
-                                                                    androidx.activity.result.PickVisualMediaRequest(
-                                                                        ActivityResultContracts.PickVisualMedia.ImageOnly))
-                                                            }.onFailure { notice = "打不开系统相册" }
-                                                        }.padding(vertical = 14.dp),
-                                                    horizontalAlignment = Alignment.CenterHorizontally,
-                                                    verticalArrangement = Arrangement.spacedBy(7.dp)
-                                                ) {
-                                                    Box(Modifier.size(48.dp).clip(CircleShape)
-                                                        .background(Color(0xFFEAF8F2)),
-                                                        contentAlignment = Alignment.Center) {
-                                                        Text("▧", color = Color(0xFF269A70),
-                                                            fontSize = 27.sp)
-                                                    }
-                                                    Text("相册", color = Ink, fontSize = 14.sp,
-                                                        fontWeight = FontWeight.SemiBold)
-                                                    Text("只选图片", color = SubInk, fontSize = 11.sp)
-                                                }
-                                                Column(
-                                                    Modifier.weight(1f)
-                                                        .clip(RoundedCornerShape(18.dp))
-                                                        .background(Color.White)
-                                                        .border(1.dp, Color(0xFFE6ECF4),
-                                                            RoundedCornerShape(18.dp))
-                                                        .clickable {
-                                                            showAttachMenu = false
-                                                            runCatching {
-                                                                fileLauncher.launch(arrayOf("*/*"))
-                                                            }.onFailure { notice = "打不开系统文件管理器" }
-                                                        }.padding(vertical = 14.dp),
-                                                    horizontalAlignment = Alignment.CenterHorizontally,
-                                                    verticalArrangement = Arrangement.spacedBy(7.dp)
-                                                ) {
-                                                    Box(Modifier.size(48.dp).clip(CircleShape)
-                                                        .background(Color(0xFFFFF3E8)),
-                                                        contentAlignment = Alignment.Center) {
-                                                        Text("▤", color = Color(0xFFD68A39),
-                                                            fontSize = 25.sp)
-                                                    }
-                                                    Text("文件", color = Ink, fontSize = 14.sp,
-                                                        fontWeight = FontWeight.SemiBold)
-                                                    Text("打开文件管理器", color = SubInk,
-                                                        fontSize = 10.sp, maxLines = 1,
-                                                        softWrap = false)
-                                                }
-                                            }
-                                            Row(
-                                                Modifier.fillMaxWidth()
-                                                    .clip(RoundedCornerShape(16.dp))
-                                                    .background(Color(0xFFEAF0F8))
-                                                    .clickable {
-                                                        showAttachMenu = false
-                                                        startActivity(android.content.Intent(
-                                                            this@MainActivity,
-                                                            ScreenShareActivity::class.java))
-                                                    }.padding(horizontal = 14.dp, vertical = 12.dp),
-                                                verticalAlignment = Alignment.CenterVertically
+                                            Column(
+                                                Modifier.padding(
+                                                    start = 16.dp, end = 16.dp,
+                                                    top = 12.dp, bottom = 18.dp
+                                                ),
+                                                verticalArrangement = Arrangement.spacedBy(12.dp)
                                             ) {
-                                                Text("▣", color = Accent, fontSize = 20.sp)
-                                                Spacer(Modifier.width(10.dp))
-                                                Column(Modifier.weight(1f)) {
-                                                    Text(if (sharing) "结束屏幕共享" else "共享屏幕",
-                                                        color = Ink, fontSize = 13.sp,
-                                                        fontWeight = FontWeight.SemiBold)
-                                                    Text("把当前屏幕提供给对话使用",
-                                                        color = SubInk, fontSize = 11.sp)
+                                                Row(
+                                                    Modifier.fillMaxWidth(),
+                                                    verticalAlignment = Alignment.CenterVertically
+                                                ) {
+                                                    Text(
+                                                        "添加内容", color = Ink,
+                                                        fontSize = 16.sp,
+                                                        fontWeight = FontWeight.SemiBold,
+                                                        modifier = Modifier.weight(1f)
+                                                    )
+                                                    Box(
+                                                        Modifier.size(32.dp)
+                                                            .clip(CircleShape)
+                                                            .clickable { showAttachMenu = false },
+                                                        contentAlignment = Alignment.Center
+                                                    ) {
+                                                        Text("×", color = SubInk, fontSize = 22.sp)
+                                                    }
                                                 }
-                                                Text("›", color = SubInk, fontSize = 22.sp)
+                                                Row(
+                                                    Modifier.fillMaxWidth(),
+                                                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                                ) {
+                                                    listOf(
+                                                        "camera" to "相机",
+                                                        "photo" to "照片",
+                                                        "video" to "视频",
+                                                        "file" to "文件"
+                                                    ).forEach { (kind, label) ->
+                                                        Column(
+                                                            Modifier.weight(1f)
+                                                                .clip(RoundedCornerShape(16.dp))
+                                                                .clickable {
+                                                                    showAttachMenu = false
+                                                                    when (kind) {
+                                                                        "camera" -> launchCamera()
+                                                                        "photo" -> runCatching {
+                                                                            photoLauncher.launch(
+                                                                                androidx.activity.result.PickVisualMediaRequest(
+                                                                                    ActivityResultContracts.PickVisualMedia.ImageOnly
+                                                                                )
+                                                                            )
+                                                                        }.onFailure { notice = "打不开系统相册" }
+                                                                        "video" -> runCatching {
+                                                                            videoLauncher.launch(
+                                                                                androidx.activity.result.PickVisualMediaRequest(
+                                                                                    ActivityResultContracts.PickVisualMedia.VideoOnly
+                                                                                )
+                                                                            )
+                                                                        }.onFailure { notice = "打不开视频相册" }
+                                                                        else -> runCatching {
+                                                                            fileLauncher.launch(arrayOf("*/*"))
+                                                                        }.onFailure { notice = "打不开系统文件管理器" }
+                                                                    }
+                                                                }
+                                                                .padding(vertical = 12.dp),
+                                                            horizontalAlignment = Alignment.CenterHorizontally,
+                                                            verticalArrangement = Arrangement.spacedBy(7.dp)
+                                                        ) {
+                                                            MinimalLineIcon(
+                                                                kind, 25.dp, Color(0xFF52677D)
+                                                            )
+                                                            Text(
+                                                                label, color = Ink,
+                                                                fontSize = 12.sp,
+                                                                fontWeight = FontWeight.Medium
+                                                            )
+                                                        }
+                                                    }
+                                                }
                                             }
                                         }
                                     }
                                 }
                             }
-                        }
                         OutlinedTextField(
                             input, { input = it },
                             modifier = Modifier.weight(1f),
