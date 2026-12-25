@@ -134,6 +134,63 @@ open class AssistPanelSession(ctx: Context) : VoiceInteractionSession(ctx) {
     private val bargeToken = Any()
     @Volatile private var panelMicActive = false
 
+    // 系统助手语音会话状态。会话生命周期跟随系统面板：
+    // 呼出自动听，识别后自动问，回答/播报完成再听；隐藏立即结束。
+    @Volatile private var continuousVoiceSession = false
+    private var autoVoiceIdleSince = 0L
+    private val autoVoicePump = object : Runnable {
+        override fun run() {
+            if (!continuousVoiceSession) return
+            if (busy || speaker?.isSpeaking() == true ||
+                recognizer?.listening == true) {
+                autoVoiceIdleSince = 0L
+                main.postDelayed(this, 300L)
+                return
+            }
+            // 给识别器 onFinal、请求入队和 TTS 队列状态留出
+            // 稳定窗口，避免在同一轮交接时误开第二个麦克风。
+            val now = android.os.SystemClock.elapsedRealtime()
+            if (autoVoiceIdleSince == 0L) {
+                autoVoiceIdleSince = now
+                main.postDelayed(this, 300L)
+                return
+            }
+            if (now - autoVoiceIdleSince < 750L) {
+                main.postDelayed(this, 300L)
+                return
+            }
+            autoVoiceIdleSince = 0L
+            if (input?.text?.isNotBlank() == true) {
+                endContinuousVoice("检测到输入框有文字，已暂停自动聆听。")
+                return
+            }
+            startListeningInner()
+            if (continuousVoiceSession)
+                main.postDelayed(this, 300L)
+        }
+    }
+
+    private fun beginContinuousVoice() {
+        continuousVoiceSession = true
+        autoVoiceIdleSince = 0L
+        voiceBtn?.text = "结束语音"
+        statusView?.text = "正在启动语音…"
+        main.removeCallbacks(autoVoicePump)
+        main.postDelayed(autoVoicePump, 650L)
+    }
+
+    private fun endContinuousVoice(message: String = "语音会话已结束。") {
+        continuousVoiceSession = false
+        autoVoiceIdleSince = 0L
+        main.removeCallbacks(autoVoicePump)
+        recognizer?.cancel()
+        speaker?.stop()
+        voiceBtn?.text = "语音"
+        releaseMicHold()
+        statusView?.text = message
+    }
+
+
     // 会话持有周期续期（与底部窗/主界面同口径）：
     // 长听超过 15 分钟残留清理会误放待命双开占麦；
     // 还在听就每分钟续期，释放持有时一并停续期。
@@ -153,7 +210,12 @@ open class AssistPanelSession(ctx: Context) : VoiceInteractionSession(ctx) {
             if (!panelMicActive) return
             if (!busy && speaker?.isSpeaking() != true &&
                 recognizer?.listening != true) {
-                releaseMicHold()
+                if (continuousVoiceSession) {
+                    main.removeCallbacks(autoVoicePump)
+                    main.postDelayed(autoVoicePump, 750L)
+                } else {
+                    releaseMicHold()
+                }
                 return
             }
             main.postDelayed(this, 400L)
@@ -196,7 +258,7 @@ open class AssistPanelSession(ctx: Context) : VoiceInteractionSession(ctx) {
         if (turns.lastOrNull()?.role == "user")
             turns.removeAt(turns.lastIndex)
         statusView?.text = "已打断，接着说…"
-        toggleVoiceInner()
+        startListeningInner()
     }
 
     private fun releaseMicHold() {
@@ -518,6 +580,13 @@ open class AssistPanelSession(ctx: Context) : VoiceInteractionSession(ctx) {
         } else {
             refreshScreenUi()
         }
+        // onShow 可能早于系统窗口完成布局；延迟启动，确保控件
+        // 已绑定且窗口可见。权限缺失时由启动函数明确提示。
+        main.postDelayed({
+            ServiceGuard.guardUnit("AssistPanel") {
+                if (window != null) beginContinuousVoice()
+            }
+        }, 500L)
     }
 
     override fun onHandleAssist(
@@ -571,9 +640,7 @@ open class AssistPanelSession(ctx: Context) : VoiceInteractionSession(ctx) {
     override fun onHide() {
         ServiceGuard.guardUnit("AssistPanel") {
             super.onHide()
-            speaker?.stop()
-            recognizer?.cancel()
-        releaseMicHold()
+            endContinuousVoice("助手面板已关闭，语音已停止。")
         }
     }
 
@@ -1375,7 +1442,13 @@ open class AssistPanelSession(ctx: Context) : VoiceInteractionSession(ctx) {
         stopBtn?.visibility = View.GONE
         speaker?.stop()
         recognizer?.cancel()
-        releaseMicHold()
+        if (continuousVoiceSession) {
+            voiceBtn?.text = "结束语音"
+            main.removeCallbacks(autoVoicePump)
+            main.postDelayed(autoVoicePump, 900L)
+        } else {
+            releaseMicHold()
+        }
         if (turns.lastOrNull()?.role == "user")
             turns.removeAt(turns.lastIndex)
         answerView?.text = "已停止，这次回答不要了。"
@@ -1387,24 +1460,39 @@ open class AssistPanelSession(ctx: Context) : VoiceInteractionSession(ctx) {
     }
 
     private fun toggleVoiceInner() {
-        val rec = recognizer
-        if (rec?.listening == true) {
-            rec.finish()
-            voiceBtn?.text = "语音"
+        if (continuousVoiceSession) {
+            endContinuousVoice()
+            return
+        }
+        startListeningInner()
+    }
+
+    /** 开始一轮识别。连续模式与手动模式共用同一套麦克风仲裁。 */
+    private fun startListeningInner() {
+        if (recognizer?.listening == true) return
+        if (busy || speaker?.isSpeaking() == true) {
+            if (continuousVoiceSession) {
+                main.removeCallbacks(autoVoicePump)
+                main.postDelayed(autoVoicePump, 500L)
+            }
             return
         }
         if (appCtx.checkSelfPermission(
                 Manifest.permission.RECORD_AUDIO) !=
             PackageManager.PERMISSION_GRANTED) {
-            // 面板是服务窗口，没法在这里弹权限申请；
-            // 明说去哪开，打字照常，不做点了没反应的按钮
-            statusView?.text = "麦克风权限没开，语音用不了。" +
-                "去 AP 设置→权限开启麦克风后再来；打字照常。"
+            if (continuousVoiceSession) continuousVoiceSession = false
+            main.removeCallbacks(autoVoicePump)
+            voiceBtn?.text = "语音"
+            statusView?.text = "麦克风权限没开，语音无法自动启动。去 AP 设置→权限开启麦克风后再呼出助手；也可打字。"
+            releaseMicHold()
             return
         }
         if (!VoiceInput.available(appCtx)) {
-            statusView?.text = VoiceInput.unavailableText() +
-                "打字照常。"
+            if (continuousVoiceSession) continuousVoiceSession = false
+            main.removeCallbacks(autoVoicePump)
+            voiceBtn?.text = "语音"
+            statusView?.text = VoiceInput.unavailableText() + "打字照常。"
+            releaseMicHold()
             return
         }
         speaker?.stop()
@@ -1415,34 +1503,50 @@ open class AssistPanelSession(ctx: Context) : VoiceInteractionSession(ctx) {
                 statusView?.text = "正在听：" + text
             },
             onFinal = { text ->
-                voiceBtn?.text = "语音"
                 val q = text.trim()
                 if (q.isEmpty()) {
-                    releaseMicHold()
-                    statusView?.text = "没听清，再说一次或打字。"
+                    statusView?.text = "没听清，继续说…"
+                    if (continuousVoiceSession) {
+                        main.removeCallbacks(autoVoicePump)
+                        main.postDelayed(autoVoicePump, 900L)
+                    } else {
+                        voiceBtn?.text = "语音"
+                        releaseMicHold()
+                    }
                 } else {
-                    // 面板没有连续会话可结束：整句「没了/
-                    // 说完了」是回答上文，照常发，不吞句
-                    // （与打字同口径，2026-12-24 误吞核查）
                     input?.setText("")
+                    statusView?.text = "听到了，正在处理…"
                     ask(null, q)
+                    if (continuousVoiceSession) {
+                        main.removeCallbacks(autoVoicePump)
+                        main.postDelayed(autoVoicePump, 400L)
+                    } else {
+                        voiceBtn?.text = "语音"
+                    }
                 }
             },
             onError = { msg ->
-                releaseMicHold()
-                voiceBtn?.text = "语音"
-                statusView?.text = msg + "打字照常。"
+                statusView?.text = msg + if (continuousVoiceSession)
+                    "稍后自动重试；点「结束语音」可停止。" else "打字照常。"
+                if (continuousVoiceSession) {
+                    main.removeCallbacks(autoVoicePump)
+                    main.postDelayed(autoVoicePump, 1800L)
+                } else {
+                    voiceBtn?.text = "语音"
+                    releaseMicHold()
+                }
             }).also { recognizer = it }
-        // 单麦仲裁：通话/确认识别/别人会话占麦不开第二
-        // 路，明说稍等；自己生成/朗读中插话转听已持有放行
+        // 单麦仲裁：通话/确认识别/其他会话占麦时不启动第二路。
         if (!WakeService.tryHoldStandbyForSession(
-                micHoldToken, MicEntry.SESSION_LISTEN,
-                bargeToken)) {
-            statusView?.text = "正忙着听/答话，麦克风被占用，" +
-                "等这轮结束再点语音（没开麦）；打字照常。"
+                micHoldToken, MicEntry.SESSION_LISTEN, bargeToken)) {
+            statusView?.text = "麦克风正被其他功能占用，稍后自动重试；可点「结束语音」退出。"
+            if (continuousVoiceSession) {
+                main.removeCallbacks(autoVoicePump)
+                main.postDelayed(autoVoicePump, 1800L)
+            }
             return
         }
-        voiceBtn?.text = "说完点我"
+        voiceBtn?.text = if (continuousVoiceSession) "结束语音" else "说完点我"
         statusView?.text = "正在听，说完自动发送…"
         holdMicForPanel()
         r.start()
