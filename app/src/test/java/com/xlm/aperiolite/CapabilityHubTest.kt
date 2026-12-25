@@ -108,28 +108,52 @@ class CapabilityHubTest {
         PluginRegistry.setEnabled(manifest.id, true)
         CapabilityHub.syncFromPluginRegistry()
 
-        val providerId = "plugin.${manifest.id}"
-        assertTrue(CapabilityHub.inspect(context).any {
-            it.descriptor.id == providerId &&
-                it.availability.state == CapabilityAvailabilityState.READY
-        })
+        fun registeredProvider() = CapabilityHub.inspect(context).firstOrNull {
+            manifest.id in it.descriptor.tags
+        }
+        assertTrue(registeredProvider()?.availability?.state ==
+            CapabilityAvailabilityState.READY)
 
         PluginRegistry.setEnabled(manifest.id, false)
-        assertTrue(CapabilityHub.inspect(context).any {
-            it.descriptor.id == providerId &&
-                it.availability.state == CapabilityAvailabilityState.UNAVAILABLE
-        })
+        assertTrue(registeredProvider()?.availability?.state ==
+            CapabilityAvailabilityState.UNAVAILABLE)
 
         PluginRegistry.setEnabled(manifest.id, true)
         assertTrue(PluginRegistry.unregister(manifest.id).ok)
-        assertTrue(CapabilityHub.inspect(context).any {
-            it.descriptor.id == providerId &&
-                it.availability.state == CapabilityAvailabilityState.UNAVAILABLE
-        })
+        assertTrue(registeredProvider()?.availability?.state ==
+            CapabilityAvailabilityState.UNAVAILABLE)
         assertFalse(CapabilityHub.resolve(
             context,
-            CapabilityQuery(CapabilityDomain.COMPUTE)
-        ).any { it.descriptor.id == providerId })
+            CapabilityQuery(CapabilityDomain.PERSONAL_PRODUCTIVITY)
+        ).any { manifest.id in it.descriptor.tags })
+    }
+
+    @Test
+    fun requestIntentPromotesMatchingFreeCapabilityTools() {
+        val capabilityTool = FakeTool()
+        val otherTool = object : FakeTool() {
+            override val name = "普通工具"
+            override val nameEn = "ordinary_tool"
+        }
+        assertTrue(CapabilityHub.register(object : CapabilityProvider {
+            override val descriptor = CapabilityDescriptor(
+                id = "test.compute",
+                title = "本地计算",
+                domain = CapabilityDomain.COMPUTE,
+                source = CapabilitySource.ON_DEVICE,
+                cost = CapabilityCost.FREE,
+                localOnly = true
+            )
+            override fun availability(context: Context) =
+                CapabilityAvailability(CapabilityAvailabilityState.READY)
+            override fun tools(): List<Tool> = listOf(capabilityTool)
+        }))
+
+        val ordered = CapabilityHub.prioritizeTools(
+            listOf(otherTool), "帮我计算 12 乘 8"
+        )
+        assertEquals("capability_test_tool", ordered.first().nameEn)
+        assertTrue(ordered.any { it.nameEn == "ordinary_tool" })
     }
 
     private fun provider(
