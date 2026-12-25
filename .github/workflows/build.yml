@@ -1,10 +1,5 @@
 name: Build
 on:
-  push:
-    # 只改电脑端时不触发手机构建（手机批攒批、用户说构建才构建）
-    paths-ignore:
-      - 'pc/**'
-      - '.github/workflows/pc-build.yml'
   workflow_dispatch:
 permissions:
   contents: read
