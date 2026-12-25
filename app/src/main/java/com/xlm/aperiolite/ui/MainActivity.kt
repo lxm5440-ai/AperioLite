@@ -4575,8 +4575,9 @@ class MainActivity : ComponentActivity() {
             zone = if (isWork) MainZone.WORK else MainZone.CHAT
             if (retryWorkPage != null) openWorkId = retryWorkPage.id
             // 重试只发文字：不消费后来新挂的照片/附件，也不清它们
-            val imageData = if (isRetry) "" else pendingImageData
-            val imageName = if (isRetry) "" else pendingImageName
+            val screenFrame = if (isRetry) "" else com.xlm.aperiolite.ui.ScreenShareSession.latestImageDataUri
+            val imageData = if (isRetry) "" else pendingImageData.ifEmpty { screenFrame }
+            val imageName = if (isRetry) "" else if (pendingImageData.isNotEmpty()) pendingImageName else if (screenFrame.isNotEmpty()) "屏幕画面" else ""
             // 附视频 uri 先捕获，待发清理后登记工具层用这份
             val attachVideoUri = if (isRetry) "" else pendingAttachUri
             val attachVideoName =
@@ -11311,6 +11312,23 @@ class MainActivity : ComponentActivity() {
                         // 点按走 send() 明说未发送，输入不丢
                         val restoring = restoreBusy ||
                             store.isRestoring()
+                        Box(
+                            Modifier.size(40.dp).clip(CircleShape)
+                                .background(if (com.xlm.aperiolite.ui.ScreenShareSession.active)
+                                    Color(0xFFFFE3E0) else Color(0xFFE8F2FF))
+                                .clickable {
+                                    startActivity(android.content.Intent(
+                                        this@MainActivity,
+                                        ScreenShareActivity::class.java))
+                                },
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Text(if (com.xlm.aperiolite.ui.ScreenShareSession.active)
+                                "●" else "▣",
+                                color = if (com.xlm.aperiolite.ui.ScreenShareSession.active)
+                                    Color(0xFFE45B52) else Accent,
+                                fontSize = 17.sp, fontWeight = FontWeight.Bold)
+                        }
                         OutlinedTextField(
                             input, { input = it },
                             modifier = Modifier.weight(1f),
