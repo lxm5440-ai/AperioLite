@@ -80,7 +80,7 @@ internal class GlassOrbView(ctx: Context) : View(ctx) {
         if (!edgeMode) phase = currentPhase()
 
         val size = min(w, h)
-        val radius = if (edgeMode) size * 0.39f else size * 0.405f
+        val radius = if (edgeMode) size * 0.46f else size * 0.405f
         val cx = when {
             !edgeMode -> w * 0.5f
             sideRight -> w - radius * 0.72f
@@ -114,11 +114,11 @@ internal class GlassOrbView(ctx: Context) : View(ctx) {
 
         // 玻璃外环。
         ring.shader = null
-        ring.strokeWidth = max(2f, radius * 0.105f)
-        ring.color = Color.argb(150, 110, 195, 255)
+        ring.strokeWidth = max(2.4f, radius * 0.13f)
+        ring.color = Color.argb(205, 70, 165, 255)
         canvas.drawCircle(cx, cy, radius * 0.82f, ring)
         ring.strokeWidth = max(1.4f, radius * 0.035f)
-        ring.color = Color.argb(235, 220, 246, 255)
+        ring.color = Color.argb(250, 235, 249, 255)
         canvas.drawCircle(cx, cy, radius * 0.82f, ring)
 
         // 环上三枚低调的能量粒子；工作时旋转更明显。
@@ -129,7 +129,7 @@ internal class GlassOrbView(ctx: Context) : View(ctx) {
             val px = cx + cos(a.toDouble()).toFloat() * radius * 0.82f
             val py = cy + sin(a.toDouble()).toFloat() * radius * 0.82f
             particle.color = if (busy) Color.argb(235, 170, 235, 255)
-                else Color.argb(220, 125, 205, 255)
+                else Color.argb(250, 100, 190, 255)
             canvas.drawCircle(px, py, max(1.4f, radius * 0.055f), particle)
         }
 
