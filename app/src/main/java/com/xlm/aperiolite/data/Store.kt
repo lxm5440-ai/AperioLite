@@ -1116,6 +1116,24 @@ class Store(ctx: Context) {
         get() = str("theme", "sky").ifEmpty { "sky" }
         set(v) { sp.edit().putString("theme", v.trim().take(20)).apply() }
 
+    /** 悬浮光点外观：默认跟随应用主题，也允许独立配色、尺寸与透明度。 */
+    var dotUseAppTheme: Boolean
+        get() = bool("dot_use_app_theme", true)
+        set(v) { sp.edit().putBoolean("dot_use_app_theme", v).apply() }
+    var dotTint: String
+        get() = str("dot_tint", "sky").takeIf {
+            it in setOf("sky", "violet", "mint", "rose", "amber")
+        } ?: "sky"
+        set(v) { sp.edit().putString("dot_tint",
+            if (v in setOf("sky", "violet", "mint", "rose", "amber"))
+                v else "sky").apply() }
+    var dotSize: Int
+        get() = int("dot_size", 68).coerceIn(52, 84)
+        set(v) { sp.edit().putInt("dot_size", v.coerceIn(52, 84)).apply() }
+    var dotOpacity: Float
+        get() = StoreLitePrefs.safeFloat(sp, "dot_opacity", 0.94f, 0.55f, 1f)
+        set(v) { StoreLitePrefs.putSafeFloat(sp, "dot_opacity", v, 0.94f, 0.55f, 1f) }
+
     // ---- 外观自定义：壁纸式背景 + 头像，图片复制到应用目录，不依赖相册权限 ----
     /** unified 一张图统一用；separate 对话/侧边栏/设置分别用。 */
     var wallpaperMode: String
