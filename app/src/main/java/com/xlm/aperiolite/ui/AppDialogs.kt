@@ -996,8 +996,8 @@ internal fun MainActivity.dialogContent(s: MainActivity.AppState) {
                         ) { showTopMenu = false },
                     contentAlignment = Alignment.BottomCenter
                 ) {
-                Surface(shape = RoundedCornerShape(topStart = 26.dp, topEnd = 26.dp),
-                    color = Color(0xFFF5F8FD),
+                Surface(shape = RoundedCornerShape(topStart = 22.dp, topEnd = 22.dp),
+                    color = Color(0xFFF7FAFD),
                     modifier = Modifier.fillMaxWidth().widthIn(max = 560.dp)
                         .clickable(
                             indication = null,
@@ -1006,19 +1006,19 @@ internal fun MainActivity.dialogContent(s: MainActivity.AppState) {
                             }
                         ) { }
                         .border(1.dp, Color.White.copy(alpha = 0.96f),
-                            RoundedCornerShape(topStart = 26.dp, topEnd = 26.dp))) {
+                            RoundedCornerShape(topStart = 22.dp, topEnd = 22.dp))) {
                     Column(
-                        Modifier.verticalScroll(rememberScrollState()).padding(18.dp),
+                        Modifier.verticalScroll(rememberScrollState()).padding(16.dp),
                         verticalArrangement = Arrangement.spacedBy(9.dp)
                     ) {
                         noticeInDialog(s)
                         // 选模型弹窗：标题与供应商胶囊
                         val modelMenuHeader: @Composable ColumnScope.() -> Unit = {
                         Row(verticalAlignment = Alignment.CenterVertically) {
-                            Text("选择模型", color = Ink, fontSize = 22.sp, maxLines = 1, overflow = TextOverflow.Ellipsis,
+                            Text("选择模型", color = Ink, fontSize = 19.sp, maxLines = 1, overflow = TextOverflow.Ellipsis,
                                 fontWeight = FontWeight.Bold,
                                 modifier = Modifier.weight(1f))
-                            Text("配置管理", color = Accent, fontSize = 15.sp, maxLines = 1, softWrap = false,
+                            Text("配置管理", color = Accent, fontSize = 13.sp, maxLines = 1, softWrap = false,
                                 modifier = Modifier.clickable {
                                     showTopMenu = false
                                     settingsSection = "model"
@@ -1027,14 +1027,14 @@ internal fun MainActivity.dialogContent(s: MainActivity.AppState) {
                         }
                         Text("当前：" + model.ifBlank { "未填模型" } + " · " +
                                 ModelPresets.providerOf(profileName, base),
-                            color = SubInk, fontSize = 14.sp)
+                            color = SubInk, fontSize = 12.sp)
                         Row(verticalAlignment =
                             Alignment.CenterVertically) {
                             ContextRing(contextRatio,
-                                contextUsageText, size = 26.dp)
+                                contextUsageText, size = 22.dp)
                             Spacer(Modifier.width(8.dp))
                             Text(contextUsageText, color = SubInk,
-                                fontSize = 13.sp)
+                                fontSize = 11.sp)
                         }
                         // 供应商横向胶囊
                         Row(
@@ -1044,19 +1044,19 @@ internal fun MainActivity.dialogContent(s: MainActivity.AppState) {
                             providerNames.forEach { prov ->
                                 val sel = prov == selProvider
                                 Box(
-                                    Modifier.clip(RoundedCornerShape(14.dp))
+                                    Modifier.clip(SettingsVisuals.controlShape)
                                         .background(if (sel) Color(0xFFEAF3FF)
                                             else Color.White)
                                         .border(1.dp, if (sel) Accent
                                             else AccentLight,
-                                            RoundedCornerShape(14.dp))
+                                            SettingsVisuals.controlShape)
                                         .clickable { topProvider = prov }
-                                        .padding(horizontal = 14.dp,
-                                            vertical = 10.dp)
+                                        .padding(horizontal = 12.dp,
+                                            vertical = 7.dp)
                                 ) {
                                     Text(ModelPresets.iconOf(prov) + " " + prov +
                                         " · " + (providers[prov]?.size ?: 0),
-                                        color = Ink, fontSize = 15.sp,
+                                        color = Ink, fontSize = 13.sp,
                                         maxLines = 1)
                                 }
                             }
@@ -1068,7 +1068,7 @@ internal fun MainActivity.dialogContent(s: MainActivity.AppState) {
                         run {
                             Column(
                                 verticalArrangement =
-                                    Arrangement.spacedBy(10.dp)
+                                    Arrangement.spacedBy(7.dp)
                             ) {
                                 (providers[selProvider] ?: emptyList())
                                     .forEach { prof ->
@@ -1098,7 +1098,7 @@ internal fun MainActivity.dialogContent(s: MainActivity.AppState) {
                                                         prof.model.ifBlank {
                                                             prof.name }
                                                 }
-                                            }.padding(10.dp),
+                                            }.padding(9.dp),
                                         verticalArrangement =
                                             Arrangement.spacedBy(8.dp)
                                     ) {
@@ -1106,8 +1106,8 @@ internal fun MainActivity.dialogContent(s: MainActivity.AppState) {
                                             Alignment.CenterVertically) {
                                             Text(prof.model.ifBlank {
                                                     prof.name },
-                                                color = Ink, fontSize = 16.sp,
-                                                fontWeight = FontWeight.Bold,
+                                                color = Ink, fontSize = 14.sp,
+                                                fontWeight = FontWeight.SemiBold,
                                                 maxLines = 1,
                                                 overflow = TextOverflow.Ellipsis,
                                                 modifier = Modifier.weight(1f))
@@ -1181,8 +1181,8 @@ internal fun MainActivity.dialogContent(s: MainActivity.AppState) {
                                     }
                                 }
                             }
-                            Text("点卡片立即切换到这个模型。",
-                                color = SubInk, fontSize = 13.sp)
+                            Text("点选即可切换模型。",
+                                color = SubInk, fontSize = 11.sp)
                         }
                         }
                         // 选模型弹窗：思考深度

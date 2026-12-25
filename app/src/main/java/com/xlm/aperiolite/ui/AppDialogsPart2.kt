@@ -906,7 +906,7 @@ internal fun MainActivity.dialogMessageActionsPart(s: MainActivity.AppState) {
                 // 流光玻璃小列表：半透明渐变+细白边，窄一点
                 Surface(shape = RoundedCornerShape(18.dp),
                     color = Color.Transparent,
-                    modifier = Modifier.widthIn(max = 248.dp)
+                    modifier = Modifier.widthIn(max = 264.dp)
                         .background(
                             Brush.linearGradient(listOf(
                                 Color(0xE6EAF4FF), Color(0xD9FDEFF4),
@@ -918,7 +918,7 @@ internal fun MainActivity.dialogMessageActionsPart(s: MainActivity.AppState) {
                         verticalArrangement = Arrangement.spacedBy(2.dp)) {
                         // 自由选取：拖选文字，系统菜单复制任意文段
                         Box(Modifier.fillMaxWidth().heightIn(max = 260.dp)
-                            .clip(RoundedCornerShape(10.dp))
+                            .clip(SettingsVisuals.controlShape)
                             .background(Color.White.copy(alpha = 0.55f))
                             .verticalScroll(rememberScrollState())
                             .padding(horizontal = 8.dp, vertical = 6.dp)) {
@@ -963,15 +963,15 @@ internal fun MainActivity.dialogMessageActionsPart(s: MainActivity.AppState) {
                                 Row(verticalAlignment =
                                     Alignment.CenterVertically,
                                     modifier = Modifier.fillMaxWidth()
-                                        .clip(RoundedCornerShape(9.dp))
+                                        .clip(SettingsVisuals.controlShape)
                                         .clickable {
                                             transferIndex = null
                                             messageActionWork(label)
                                             messageActionReply(label)
                                             messageActionBranch(label)
                                         }
-                                        .padding(horizontal = 8.dp,
-                                            vertical = 6.dp)) {
+                                        .padding(horizontal = 10.dp,
+                                            vertical = 7.dp)) {
                                     Text(icon, fontSize = 14.sp,
                                         color = if (label == "删除")
                                             Coral else Accent,

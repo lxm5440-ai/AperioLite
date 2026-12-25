@@ -483,10 +483,10 @@ internal fun CompactModelField(
     Column(modifier, verticalArrangement = Arrangement.spacedBy(2.dp)) {
         Text(label, color = SubInk, fontSize = 11.sp)
         Box(
-            Modifier.fillMaxWidth().clip(CardShape12)
-                .background(Color.White.copy(alpha = 0.85f))
-                .border(1.dp, AccentLight, CardShape12)
-                .padding(horizontal = 10.dp, vertical = 9.dp)
+            Modifier.fillMaxWidth().settingsSurface(
+                shape = SettingsVisuals.controlShape,
+                surfaceColor = Color.White.copy(alpha = 0.82f)
+            ).padding(horizontal = 10.dp, vertical = 8.dp)
         ) {
             if (value.isEmpty() && placeholder.isNotEmpty()) {
                 Text(placeholder, color = SubInk, fontSize = 13.sp,

@@ -10851,9 +10851,10 @@ class MainActivity : ComponentActivity() {
                     // 附件入口统一收进输入栏的「＋」菜单，避免单独占一整行。
                     if (pendingImageData.isNotEmpty()) {
                         Row(
-                            Modifier.fillMaxWidth().clip(RoundedCornerShape(16.dp))
-                                .background(Color.White.copy(alpha = 0.9f))
-                                .padding(horizontal = 14.dp, vertical = 8.dp),
+                            Modifier.fillMaxWidth().settingsSurface(
+                                shape = SettingsVisuals.controlShape,
+                                surfaceColor = Color.White.copy(alpha = 0.78f)
+                            ).padding(horizontal = 12.dp, vertical = 7.dp),
                             verticalAlignment = Alignment.CenterVertically
                         ) {
                             Text("已附照片：" + pendingImageName, color = Ink,
@@ -10895,9 +10896,10 @@ class MainActivity : ComponentActivity() {
                         pendingAttachUri.isNotEmpty() ||
                         pendingFileText.isNotEmpty()) {
                         Row(
-                            Modifier.fillMaxWidth().clip(RoundedCornerShape(16.dp))
-                                .background(Color.White.copy(alpha = 0.9f))
-                                .padding(horizontal = 14.dp, vertical = 8.dp),
+                            Modifier.fillMaxWidth().settingsSurface(
+                                shape = SettingsVisuals.controlShape,
+                                surfaceColor = Color.White.copy(alpha = 0.78f)
+                            ).padding(horizontal = 12.dp, vertical = 7.dp),
                             verticalAlignment = Alignment.CenterVertically
                         ) {
                             Text("已附" +
@@ -10927,13 +10929,12 @@ class MainActivity : ComponentActivity() {
                     // 底部悬浮浮岛：停止圆钮+输入+语音/发送圆钮
                     Row(
                         Modifier.fillMaxWidth()
-                            .shadow(6.dp, RoundedCornerShape(30.dp), clip = false)
-                            .clip(RoundedCornerShape(30.dp))
-                            .background(Brush.linearGradient(listOf(
-                                Color(0xFFFCFDFF), Color(0xFFF1F6FC))))
-                            .border(1.dp, Color.White.copy(alpha = 0.96f),
-                                RoundedCornerShape(30.dp))
-                            .padding(horizontal = 9.dp, vertical = 8.dp),
+                            .shadow(4.dp, RoundedCornerShape(26.dp), clip = false)
+                            .settingsSurface(
+                                shape = RoundedCornerShape(26.dp),
+                                surfaceColor = Color(0xFFF7FAFE).copy(alpha = 0.96f)
+                            )
+                            .padding(horizontal = 9.dp, vertical = 7.dp),
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
@@ -11037,7 +11038,7 @@ class MainActivity : ComponentActivity() {
                                                     }
                                                 ) { },
                                             shape = RoundedCornerShape(
-                                                topStart = 22.dp, topEnd = 22.dp
+                                                topStart = 20.dp, topEnd = 20.dp
                                             ),
                                             color = Color(0xDDF8FBFF),
                                             tonalElevation = 0.dp
@@ -11047,7 +11048,7 @@ class MainActivity : ComponentActivity() {
                                                     start = 14.dp, end = 14.dp,
                                                     top = 10.dp, bottom = 12.dp
                                                 ),
-                                                verticalArrangement = Arrangement.spacedBy(8.dp)
+                                                verticalArrangement = Arrangement.spacedBy(6.dp)
                                             ) {
                                                 Row(
                                                     Modifier.fillMaxWidth(),
