@@ -6,6 +6,8 @@ import android.app.NotificationManager
 import android.app.PendingIntent
 import android.app.Service
 import android.content.Intent
+import android.content.BroadcastReceiver
+import android.content.IntentFilter
 import android.content.pm.ServiceInfo
 import android.graphics.Bitmap
 import android.graphics.PixelFormat
@@ -27,6 +29,7 @@ class ScreenShareService : Service() {
     private var reader: ImageReader? = null
     private var display: VirtualDisplay? = null
     private var lastFrameAt = 0L
+    private var screenOffReceiver: BroadcastReceiver? = null
 
     override fun onBind(intent: Intent?): IBinder? = null
 
@@ -50,7 +53,7 @@ class ScreenShareService : Service() {
             projection = manager.getMediaProjection(resultCode, data)
                 ?: throw IllegalStateException("系统没有返回屏幕共享授权")
             val metrics = if (Build.VERSION.SDK_INT >= 30)
-                windowManager.currentWindowMetrics.bounds
+                getSystemService(android.view.WindowManager::class.java).currentWindowMetrics.bounds
             else @Suppress("DEPRECATION") (resources.displayMetrics.let {
                 android.graphics.Rect(0, 0, it.widthPixels, it.heightPixels)
             })
@@ -58,6 +61,15 @@ class ScreenShareService : Service() {
             val height = metrics.height().coerceAtLeast(1)
             val density = resources.displayMetrics.densityDpi
             reader = ImageReader.newInstance(width, height, PixelFormat.RGBA_8888, 3)
+            screenOffReceiver = object : BroadcastReceiver() {
+                override fun onReceive(context: android.content.Context?, intent: Intent?) {
+                    if (intent?.action == Intent.ACTION_SCREEN_OFF) {
+                        stopCapture()
+                        stopSelf()
+                    }
+                }
+            }
+            registerReceiver(screenOffReceiver, IntentFilter(Intent.ACTION_SCREEN_OFF))
             projection?.registerCallback(object : MediaProjection.Callback() {
                 override fun onStop() {
                     stopCapture()
@@ -158,6 +170,10 @@ class ScreenShareService : Service() {
 
     private fun stopCapture() {
         ScreenShareSession.clear()
+        screenOffReceiver?.let { receiver ->
+            runCatching { unregisterReceiver(receiver) }
+        }
+        screenOffReceiver = null
         runCatching { reader?.setOnImageAvailableListener(null, null) }
         runCatching { display?.release() }
         runCatching { reader?.close() }
