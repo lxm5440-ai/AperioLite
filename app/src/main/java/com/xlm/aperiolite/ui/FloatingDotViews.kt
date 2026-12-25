@@ -20,6 +20,7 @@ import android.widget.FrameLayout
 import android.widget.LinearLayout
 import android.widget.TextView
 import com.xlm.aperiolite.core.AppLog
+import com.xlm.aperiolite.core.AICore
 import com.xlm.aperiolite.core.ServiceGuard
 import com.xlm.aperiolite.core.AnthropicNative
 import com.xlm.aperiolite.core.DirectRouter
