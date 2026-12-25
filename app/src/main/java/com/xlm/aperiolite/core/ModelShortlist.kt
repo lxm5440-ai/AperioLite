@@ -304,7 +304,10 @@ object ModelShortlist {
     fun pick(userText: String, tools: List<Tool>,
              keepNames: Set<String> = emptySet(),
              pickLimit: Int = DEFAULT_PICK_LIMIT): Shortlist {
-        val usable = tools.map { it.safe() }.filter {
+        // 能力中心按当前请求域提升真实可用的免费工具；
+        // 未知成本提供方不被能力中心自动提升，原工具路由与权限闸门不变。
+        val routedTools = CapabilityHub.prioritizeTools(tools, userText)
+        val usable = routedTools.map { it.safe() }.filter {
             it.risk != Risk.BLOCK && it.available() &&
                 it.nameEn !in LOCAL_ONLY_TOOLS &&
                 it.nameEn.isNotBlank()
