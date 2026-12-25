@@ -318,6 +318,10 @@ class FloatingDotService : Service() {
     internal var wakeChipsRow: LinearLayout? = null
     internal var wakePauseBtn: TextView? = null
     private var wakeExpanded = false
+    // 从普通光点小窗发送时，保持原小窗的几何位置/尺寸；只在键盘弹出时上移，
+    // 不再把普通小窗切换成屏幕底部的另一种胶囊布局。
+    private var wakeKeepPanelGeometry = false
+    private var wakePanelOriginY = 0
     internal var wakeGen = 0
     private var wakeCall: Call? = null
     // 工具 / 工具参数文本 / 用户原话（自动路由时参数和原话可能不同）
@@ -889,7 +893,17 @@ class FloatingDotService : Service() {
         handler.removeCallbacks(idleRunnable)
         val h = wakeH()
         root?.visibility = View.VISIBLE
-        moveTo(dp(8), wakeY(h), wakeW, h, true)
+        if (wakeKeepPanelGeometry) {
+            // 复用当前 WindowManager 窗口：保持发送前的小窗宽高和横向位置，
+            // 键盘出现只上移，不重建窗口、不切到底部胶囊的尺寸/位置。
+            val lp = params
+            val w = lp?.width ?: panelW
+            val currentH = lp?.height ?: panelH
+            val y = max(dp(36), wakePanelOriginY - imeBottomInset)
+            moveTo(lp?.x ?: panelX(), y, w, currentH, false)
+        } else {
+            moveTo(dp(8), wakeY(h), wakeW, h, true)
+        }
         applyModeVisuals()
         refreshWakeCapsuleBtn()
         if (expanded && !listening && !sending && pendingWakeTool == null)
@@ -947,6 +961,7 @@ class FloatingDotService : Service() {
         // 这里放持有才真恢复待命）
         releaseMicSession()
         wakeExpanded = false
+        wakeKeepPanelGeometry = false
         if (appForeground) {
             mode = Mode.EDGE
             applyModeVisuals()
@@ -3603,6 +3618,9 @@ class FloatingDotService : Service() {
         // 本机/已配置云端模型、工具短名单和权限闸门。外部协作
         // 的外部协作节点，配对状态绝不能成为本机发送的前置条件。
         clearPanelPreview()
+        val currentParams = params
+        wakeKeepPanelGeometry = true
+        wakePanelOriginY = currentParams?.y ?: clampY(anchorY - dp(40), panelH)
         wakeVoiceSession = false
         wakeContinuous = false
         wakeFollowUpListening = false
