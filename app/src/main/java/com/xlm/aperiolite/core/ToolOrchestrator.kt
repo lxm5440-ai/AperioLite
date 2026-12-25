@@ -57,7 +57,9 @@ object ToolOrchestrator {
         val fallbackTools: List<String> = emptyList(),
         val timeoutMs: Long = 20_000L,
         val maxRetries: Int = 1,
-        val requiresConfirmation: Boolean = risk != Risk.SAFE
+        val requiresConfirmation: Boolean = risk != Risk.SAFE,
+        /** 候选回退工具各自的风险，避免回退时继承主工具的低风险。 */
+        val fallbackRiskByTool: Map<String, Risk> = emptyMap()
     )
 
     data class ExecutionPlan(
@@ -181,7 +183,8 @@ object ToolOrchestrator {
                 it.candidate.domain == segIntent.domain || segIntent.domain == "general"
             }.ifEmpty { rankedCandidates }
             val primary = segCandidates.first().candidate
-            val fallbacks = segCandidates.drop(1).take(2).map { it.candidate.toolName }
+            val fallbackCandidates = segCandidates.drop(1).take(2)
+            val fallbacks = fallbackCandidates.map { it.candidate.toolName }
             PlanStep(
                 id = "step_${idx + 1}",
                 toolName = primary.toolName,
@@ -190,6 +193,9 @@ object ToolOrchestrator {
                 risk = primary.risk,
                 dependsOn = if (idx > 0) listOf("step_$idx") else emptyList(),
                 fallbackTools = fallbacks,
+                fallbackRiskByTool = fallbackCandidates.associate {
+                    it.candidate.toolName to it.candidate.risk
+                },
                 requiresConfirmation = primary.risk != Risk.SAFE ||
                     segIntent.actionType == ActionType.EXTERNAL_MUTATION
             )
@@ -331,6 +337,34 @@ object ToolOrchestrator {
             var finalOutcome: StepOutcome? = null
 
             for ((idx, toolName) in candidates.withIndex()) {
+                if (idx > 0) {
+                    val fallbackRisk = step.fallbackRiskByTool[toolName]
+                        ?: step.risk
+                    if (fallbackRisk == Risk.BLOCK) {
+                        finalOutcome = StepOutcome(
+                            stepId = step.id, executedTool = toolName,
+                            ok = false, verifyStatus = VerifyStatus.FAILURE,
+                            output = "该回退工具被安全策略禁止，未执行。",
+                            attempts = 0, latencyMs = 0L, usedFallback = true,
+                            blockedReason = "risk_blocked"
+                        )
+                        continue
+                    }
+                    val fallbackNeedsApproval = step.requiresConfirmation ||
+                        fallbackRisk == Risk.CONFIRM
+                    if (fallbackNeedsApproval && !permissionApprover(
+                            step.copy(toolName = toolName, risk = fallbackRisk,
+                                requiresConfirmation = true))) {
+                        finalOutcome = StepOutcome(
+                            stepId = step.id, executedTool = toolName,
+                            ok = false, verifyStatus = VerifyStatus.UNVERIFIED,
+                            output = "回退工具需要单独确认，未执行。",
+                            attempts = 0, latencyMs = 0L, usedFallback = true,
+                            blockedReason = "confirmation_required"
+                        )
+                        continue
+                    }
+                }
                 val (allowed, guardMsg) = guard.allow(toolName, step.input)
                 if (!allowed) {
                     finalOutcome = StepOutcome(

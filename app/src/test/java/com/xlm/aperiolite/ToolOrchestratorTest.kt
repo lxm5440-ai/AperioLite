@@ -81,6 +81,34 @@ class ToolOrchestratorTest {
             report.outcomes.single().blockedReason)
     }
 
+    @Test fun fallbackToolCannotLowerRiskOrSkipItsOwnApproval() {
+        val intent = ToolOrchestrator.classifyIntent("查询仓库")
+        val plan = ToolOrchestrator.ExecutionPlan(intent, listOf(
+            ToolOrchestrator.PlanStep(
+                id = "step_1", toolName = "primary_read", input = "查询仓库",
+                domain = "github", risk = Risk.SAFE,
+                fallbackTools = listOf("sensitive_fallback"),
+                fallbackRiskByTool = mapOf("sensitive_fallback" to Risk.CONFIRM),
+                requiresConfirmation = false
+            )
+        ))
+        var sensitiveExecuted = false
+        val report = ToolOrchestrator.executePlan(
+            plan,
+            permissionApprover = { it.toolName != "sensitive_fallback" },
+            isCancelled = { false }
+        ) { tool, _ ->
+            if (tool == "primary_read") ToolResult(false, "HTTP 503")
+            else {
+                sensitiveExecuted = true
+                ToolResult(true, "完成")
+            }
+        }
+        assertFalse(sensitiveExecuted)
+        assertEquals("confirmation_required",
+            report.outcomes.single().blockedReason)
+    }
+
     @Test fun longPartialSuccessCannotBeMarkedVerified() {
         val result = ToolResult(
             true,
