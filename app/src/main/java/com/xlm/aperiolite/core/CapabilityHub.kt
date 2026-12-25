@@ -228,15 +228,16 @@ object CapabilityHub {
         val domains = requestedDomains(userText)
         if (domains.isEmpty()) return tools
         val snapshot = synchronized(this) { providers.values.toList() }
-        val preferred = snapshot.filter {
-            it.descriptor.domain in domains &&
-                it.descriptor.cost == CapabilityCost.FREE
-        }
-            .flatMap { provider ->
-                runCatching { provider.tools() }
-                    .onFailure { AppLog.swallowed("CapabilityHub", it) }
-                    .getOrDefault(emptyList())
-            }.map { it.safe() }
+        val preferred = snapshot.flatMap { provider ->
+            val descriptor = runCatching { provider.descriptor }
+                .onFailure { AppLog.swallowed("CapabilityHub", it) }
+                .getOrNull() ?: return@flatMap emptyList()
+            if (descriptor.domain !in domains ||
+                descriptor.cost != CapabilityCost.FREE) return@flatMap emptyList()
+            runCatching { provider.tools() }
+                .onFailure { AppLog.swallowed("CapabilityHub", it) }
+                .getOrDefault(emptyList())
+        }.map { it.safe() }
             .filter { it.available() && it.risk != com.xlm.aperiolite.tools.Risk.BLOCK }
         return if (preferred.isEmpty()) tools
         else (preferred + tools.map { it.safe() }).distinctBy { it.nameEn }
