@@ -12224,8 +12224,15 @@ class MainActivity : ComponentActivity() {
         // Stop/代次取消后不重试（睡醒先核对代次）
         fun scheduleTransientRetry(delayMs: Long) {
             AppExecutors.launch {
-                try { Thread.sleep(delayMs) } catch (apErr: Exception) { AppLog.swallowed("MainActivity", apErr); }
-                if (gen == streamGen && !Stop.stopped) {
+                try {
+                    Thread.sleep(delayMs.coerceIn(0L, 10_000L))
+                } catch (interrupted: InterruptedException) {
+                    // 线程中断就是取消信号；不吞掉后继续重放模型请求。
+                    Thread.currentThread().interrupt()
+                    return@launch
+                }
+                if (gen == streamGen && !Stop.stopped &&
+                    !Thread.currentThread().isInterrupted) {
                     attempt(withTools, withThinking, stream,
                         toolsRetryDone = toolsRetryDone,
                         streamRetryDone = streamRetryDone,
