@@ -265,10 +265,8 @@ internal fun MainActivity.sidebarContent(s: MainActivity.AppState) {
                             val isCurrent = page.id == currentChatId
                             Column(
                                 Modifier.fillMaxWidth()
-                                    .clip(RoundedCornerShape(14.dp))
-                                    .background(
-                                        if (isCurrent)
-                                            AccentLight.copy(alpha = 0.55f)
+                                    .settingsSurface(surfaceColor =
+                                        if (isCurrent) AccentLight.copy(alpha = 0.55f)
                                         else Color.White.copy(alpha = 0.55f))
                                     .combinedClickable(
                                         onClick = { openChatPage(page) },
@@ -344,8 +342,7 @@ internal fun MainActivity.sidebarContent(s: MainActivity.AppState) {
                             Text(page.title, color = Ink, fontSize = 14.sp,
                                 maxLines = 1,
                                 modifier = Modifier.fillMaxWidth()
-                                    .clip(RoundedCornerShape(14.dp))
-                                    .background(Color.White.copy(alpha = 0.55f))
+                                    .settingsSurface(surfaceColor = Color.White.copy(alpha = 0.55f))
                                     .clickable {
                                         zone = MainZone.WORK; openWorkId = page.id
                                         showSettings = false; showSidebar = false
@@ -359,8 +356,7 @@ internal fun MainActivity.sidebarContent(s: MainActivity.AppState) {
                             color = Accent, fontSize = 14.sp,
                             fontWeight = FontWeight.Bold,
                             modifier = Modifier.fillMaxWidth()
-                                .clip(RoundedCornerShape(14.dp))
-                                .background(Color.White.copy(alpha = 0.55f))
+                                .settingsSurface(surfaceColor = Color.White.copy(alpha = 0.55f))
                                 .clickable {
                                     showSidebar = false
                                     showWorkList = true
@@ -410,10 +406,7 @@ internal fun MainActivity.sidebarContent(s: MainActivity.AppState) {
                             rowItems.forEach { sc ->
                                 Column(
                                     Modifier.weight(1f)
-                                        .clip(RoundedCornerShape(16.dp))
-                                        .background(Color.White.copy(alpha = 0.78f))
-                                        .border(1.dp, Color.White.copy(alpha = 0.95f),
-                                            RoundedCornerShape(16.dp))
+                                        .settingsSurface(surfaceColor = Color.White.copy(alpha = 0.78f))
                                         .combinedClickable(
                                             onClick = { runShortcut(sc) },
                                             onLongClick = {

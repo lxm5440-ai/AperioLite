@@ -132,9 +132,9 @@ internal fun MainActivity.dialogContent(s: MainActivity.AppState) {
         val dialogZoneChooser: @Composable () -> Unit = {
         if (showZoneChooser) {
             Dialog(onDismissRequest = { showZoneChooser = false }) {
-                Surface(shape = RoundedCornerShape(28.dp), color = Color.White,
+                Surface(shape = SettingsVisuals.dialogShape, color = Color.White,
                     modifier = Modifier.widthIn(max = 420.dp)) {
-                    Column(Modifier.padding(22.dp),
+                    Column(Modifier.padding(SettingsVisuals.dialogPadding),
                         verticalArrangement = Arrangement.spacedBy(8.dp)) {
                         Text("新建窗口", color = Ink, fontSize = 18.sp,
                             fontWeight = FontWeight.Bold)
@@ -173,10 +173,10 @@ internal fun MainActivity.dialogContent(s: MainActivity.AppState) {
         // 对话页长按菜单：重命名/删除
         chatPageMenu?.let { page ->
             Dialog(onDismissRequest = { chatPageMenu = null }) {
-                Surface(shape = RoundedCornerShape(28.dp),
+                Surface(shape = SettingsVisuals.dialogShape,
                     color = Color.White,
                     modifier = Modifier.widthIn(max = 420.dp)) {
-                    Column(Modifier.padding(22.dp),
+                    Column(Modifier.padding(SettingsVisuals.dialogPadding),
                         verticalArrangement = Arrangement.spacedBy(8.dp)) {
                         Text(page.displayTitle(), color = Ink,
                             fontSize = 17.sp, fontWeight = FontWeight.Bold,
@@ -190,9 +190,9 @@ internal fun MainActivity.dialogContent(s: MainActivity.AppState) {
                                 chatRenameTarget = page
                                 chatPageMenu = null
                             },
-                            shape = RoundedCornerShape(16.dp),
+                            shape = SettingsVisuals.controlShape,
                             modifier = Modifier.fillMaxWidth()
-                                .heightIn(min = 48.dp)
+                                .heightIn(min = SettingsVisuals.actionHeightDp.dp)
                         , contentPadding = PaddingValues(
                             horizontal = 8.dp, vertical = 6.dp)) {
                             Text("重命名", color = Ink)
@@ -204,9 +204,9 @@ internal fun MainActivity.dialogContent(s: MainActivity.AppState) {
                                     chatPageMenu = null
                                     exportChatPage(page, true)
                                 },
-                                shape = RoundedCornerShape(16.dp),
+                                shape = SettingsVisuals.controlShape,
                                 modifier = Modifier.weight(1f)
-                                    .heightIn(min = 48.dp)
+                                    .heightIn(min = SettingsVisuals.actionHeightDp.dp)
                             , contentPadding = PaddingValues(
                                 horizontal = 8.dp, vertical = 6.dp)) {
                                 Text("导出 Markdown", color = Ink,
@@ -217,9 +217,9 @@ internal fun MainActivity.dialogContent(s: MainActivity.AppState) {
                                     chatPageMenu = null
                                     exportChatPage(page, false)
                                 },
-                                shape = RoundedCornerShape(16.dp),
+                                shape = SettingsVisuals.controlShape,
                                 modifier = Modifier.weight(1f)
-                                    .heightIn(min = 48.dp)
+                                    .heightIn(min = SettingsVisuals.actionHeightDp.dp)
                             , contentPadding = PaddingValues(
                                 horizontal = 8.dp, vertical = 6.dp)) {
                                 Text("导出 TXT", color = Ink,
@@ -233,9 +233,9 @@ internal fun MainActivity.dialogContent(s: MainActivity.AppState) {
                                 chatDeleteTarget = page
                                 chatPageMenu = null
                             },
-                            shape = RoundedCornerShape(16.dp),
+                            shape = SettingsVisuals.controlShape,
                             modifier = Modifier.fillMaxWidth()
-                                .heightIn(min = 48.dp)
+                                .heightIn(min = SettingsVisuals.actionHeightDp.dp)
                         , contentPadding = PaddingValues(
                             horizontal = 8.dp, vertical = 6.dp)) {
                             Text("删除这页对话", color = Coral)
@@ -254,10 +254,10 @@ internal fun MainActivity.dialogContent(s: MainActivity.AppState) {
         val dialogChatRename: @Composable () -> Unit = {
         chatRenameTarget?.let { page ->
             Dialog(onDismissRequest = { chatRenameTarget = null }) {
-                Surface(shape = RoundedCornerShape(28.dp),
+                Surface(shape = SettingsVisuals.dialogShape,
                     color = Color.White,
                     modifier = Modifier.widthIn(max = 420.dp)) {
-                    Column(Modifier.padding(22.dp),
+                    Column(Modifier.padding(SettingsVisuals.dialogPadding),
                         verticalArrangement = Arrangement.spacedBy(8.dp)) {
                         Text("重命名对话", color = Ink, fontSize = 17.sp,
                             fontWeight = FontWeight.Bold)
@@ -270,9 +270,9 @@ internal fun MainActivity.dialogContent(s: MainActivity.AppState) {
                             Arrangement.spacedBy(8.dp)) {
                             OutlinedButton(
                                 onClick = { chatRenameTarget = null },
-                                shape = RoundedCornerShape(16.dp),
+                                shape = SettingsVisuals.controlShape,
                                 modifier = Modifier.weight(1f)
-                                    .heightIn(min = 48.dp)
+                                    .heightIn(min = SettingsVisuals.actionHeightDp.dp)
                             , contentPadding = PaddingValues(
                                 horizontal = 8.dp, vertical = 6.dp)) {
                                 Text("取消", color = Ink)
@@ -290,9 +290,9 @@ internal fun MainActivity.dialogContent(s: MainActivity.AppState) {
                                 },
                                 colors = ButtonDefaults.buttonColors(
                                     containerColor = Accent),
-                                shape = RoundedCornerShape(16.dp),
+                                shape = SettingsVisuals.controlShape,
                                 modifier = Modifier.weight(1f)
-                                    .heightIn(min = 48.dp)
+                                    .heightIn(min = SettingsVisuals.actionHeightDp.dp)
                             , contentPadding = PaddingValues(
                                 horizontal = 8.dp, vertical = 6.dp)) {
                                 Text("保存")
@@ -307,10 +307,10 @@ internal fun MainActivity.dialogContent(s: MainActivity.AppState) {
         val dialogChatDelete: @Composable () -> Unit = {
         chatDeleteTarget?.let { page ->
             Dialog(onDismissRequest = { chatDeleteTarget = null }) {
-                Surface(shape = RoundedCornerShape(28.dp),
+                Surface(shape = SettingsVisuals.dialogShape,
                     color = Color.White,
                     modifier = Modifier.widthIn(max = 420.dp)) {
-                    Column(Modifier.padding(22.dp),
+                    Column(Modifier.padding(SettingsVisuals.dialogPadding),
                         verticalArrangement = Arrangement.spacedBy(8.dp)) {
                         Text("删除「" + page.displayTitle() + "」？",
                             color = Ink, fontSize = 17.sp,
@@ -324,9 +324,9 @@ internal fun MainActivity.dialogContent(s: MainActivity.AppState) {
                             Arrangement.spacedBy(8.dp)) {
                             OutlinedButton(
                                 onClick = { chatDeleteTarget = null },
-                                shape = RoundedCornerShape(16.dp),
+                                shape = SettingsVisuals.controlShape,
                                 modifier = Modifier.weight(1f)
-                                    .heightIn(min = 48.dp)
+                                    .heightIn(min = SettingsVisuals.actionHeightDp.dp)
                             , contentPadding = PaddingValues(
                                 horizontal = 8.dp, vertical = 6.dp)) {
                                 Text("取消", color = Ink)
@@ -335,9 +335,9 @@ internal fun MainActivity.dialogContent(s: MainActivity.AppState) {
                                 onClick = { deleteChatPage(page) },
                                 colors = ButtonDefaults.buttonColors(
                                     containerColor = Coral),
-                                shape = RoundedCornerShape(16.dp),
+                                shape = SettingsVisuals.controlShape,
                                 modifier = Modifier.weight(1f)
-                                    .heightIn(min = 48.dp)
+                                    .heightIn(min = SettingsVisuals.actionHeightDp.dp)
                             , contentPadding = PaddingValues(
                                 horizontal = 8.dp, vertical = 6.dp)) {
                                 Text("删除")
@@ -353,7 +353,7 @@ internal fun MainActivity.dialogContent(s: MainActivity.AppState) {
         // 工作列表：聊天页小胶囊点开，选已有工作页或新建
         if (showWorkList) {
             Dialog(onDismissRequest = { showWorkList = false }) {
-                Surface(shape = RoundedCornerShape(28.dp), color = Color.White,
+                Surface(shape = SettingsVisuals.dialogShape, color = Color.White,
                     modifier = Modifier.widthIn(max = 520.dp)) {
                     Column(
                         Modifier.verticalScroll(rememberScrollState()).padding(22.dp),
@@ -366,7 +366,7 @@ internal fun MainActivity.dialogContent(s: MainActivity.AppState) {
                             workPages.forEach { page ->
                                 Row(
                                     Modifier.fillMaxWidth()
-                                        .clip(RoundedCornerShape(16.dp))
+                                        .clip(SettingsVisuals.controlShape)
                                         .background(Color(0xFFEAF3FF))
                                         .clickable {
                                             zone = MainZone.WORK; openWorkId = page.id
@@ -393,7 +393,7 @@ internal fun MainActivity.dialogContent(s: MainActivity.AppState) {
                             onClick = { showWorkList = false; newWorkPage() },
                             colors = ButtonDefaults.buttonColors(
                                 containerColor = Accent),
-                            shape = RoundedCornerShape(16.dp),
+                            shape = SettingsVisuals.controlShape,
                             modifier = Modifier.fillMaxWidth().heightIn(min = 44.dp)
                         , contentPadding = PaddingValues(horizontal = 8.dp, vertical = 6.dp)) { Text("＋ 新建工作", fontSize = 16.sp) }
                         Text("取消", color = SubInk, fontSize = 14.sp,
@@ -411,7 +411,7 @@ internal fun MainActivity.dialogContent(s: MainActivity.AppState) {
         // 快捷模块添加/编辑：应用只选已接入的，脚本选已启用工具，命令填一句话
         if (showShortcutAdd) {
             Dialog(onDismissRequest = { showShortcutAdd = false }) {
-                Surface(shape = RoundedCornerShape(28.dp), color = Color.White,
+                Surface(shape = SettingsVisuals.dialogShape, color = Color.White,
                     modifier = Modifier.fillMaxWidth()
                         .widthIn(max = 560.dp)
                         .heightIn(max = 820.dp)) {
@@ -443,7 +443,7 @@ internal fun MainActivity.dialogContent(s: MainActivity.AppState) {
                         OutlinedTextField(shortcutTitle, { shortcutTitle = it },
                             label = { Text("名字") },
                             modifier = Modifier.fillMaxWidth(),
-                            shape = RoundedCornerShape(16.dp), singleLine = true)
+                            shape = SettingsVisuals.controlShape, singleLine = true)
                         if (shortcutKind == "app") {
                             if (connectedApps.isEmpty()) {
                                 Text("还没接入应用，先去设置→应用接入自选接入",
@@ -451,7 +451,7 @@ internal fun MainActivity.dialogContent(s: MainActivity.AppState) {
                                 OutlinedButton(onClick = {
                                     showShortcutAdd = false; showSidebar = false
                                     settingsSection = "appaccess"; showSettings = true
-                                }, shape = RoundedCornerShape(16.dp),
+                                }, shape = SettingsVisuals.controlShape,
                                     modifier = Modifier.fillMaxWidth(), contentPadding = PaddingValues(horizontal = 8.dp, vertical = 6.dp)) {
                                     Text("去应用接入", color = Ink)
                                 }
@@ -460,7 +460,7 @@ internal fun MainActivity.dialogContent(s: MainActivity.AppState) {
                                     { shortcutQuery = it },
                                     label = { Text("搜已接入应用") },
                                     modifier = Modifier.fillMaxWidth(),
-                                    shape = RoundedCornerShape(16.dp),
+                                    shape = SettingsVisuals.controlShape,
                                     singleLine = true)
                                 connectedApps.filter {
                                     shortcutQuery.isBlank() ||
@@ -504,7 +504,7 @@ internal fun MainActivity.dialogContent(s: MainActivity.AppState) {
                                 label = { Text("搜工具（共 " +
                                     scriptTools.size + " 个）") },
                                 modifier = Modifier.fillMaxWidth(),
-                                shape = RoundedCornerShape(16.dp))
+                                shape = SettingsVisuals.controlShape)
                             scriptTools.filter { tool ->
                                 shortcutQuery.isBlank() ||
                                     shortcutQuery.trim() in tool.name ||
@@ -531,12 +531,12 @@ internal fun MainActivity.dialogContent(s: MainActivity.AppState) {
                             OutlinedTextField(shortcutArg, { shortcutArg = it },
                                 label = { Text("参数（可空）") },
                                 modifier = Modifier.fillMaxWidth(),
-                                shape = RoundedCornerShape(16.dp))
+                                shape = SettingsVisuals.controlShape)
                         } else {
                             OutlinedTextField(shortcutArg, { shortcutArg = it },
                                 label = { Text("命令，如：在抖音里上滑") },
                                 modifier = Modifier.fillMaxWidth(),
-                                shape = RoundedCornerShape(16.dp))
+                                shape = SettingsVisuals.controlShape)
                         }
                         }
                         // 快捷弹窗：保存与编辑操作
@@ -544,7 +544,7 @@ internal fun MainActivity.dialogContent(s: MainActivity.AppState) {
                         Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                             OutlinedButton(
                                 onClick = { showShortcutAdd = false },
-                                shape = RoundedCornerShape(16.dp),
+                                shape = SettingsVisuals.controlShape,
                                 modifier = Modifier.weight(1f).heightIn(min = 44.dp)
                             , contentPadding = PaddingValues(horizontal = 8.dp, vertical = 6.dp)) { Text("取消", color = Ink) }
                             Button(
@@ -578,7 +578,7 @@ internal fun MainActivity.dialogContent(s: MainActivity.AppState) {
                                 },
                                 colors = ButtonDefaults.buttonColors(
                                     containerColor = Accent),
-                                shape = RoundedCornerShape(16.dp),
+                                shape = SettingsVisuals.controlShape,
                                 modifier = Modifier.weight(1f).heightIn(min = 44.dp)
                             , contentPadding = PaddingValues(horizontal = 8.dp, vertical = 6.dp)) { Text("保存") }
                         }
@@ -646,7 +646,7 @@ internal fun MainActivity.dialogContent(s: MainActivity.AppState) {
         if (scriptDraftId != null) {
             Dialog(onDismissRequest = {
                 if (!scriptBusy) scriptDraftId = null }) {
-                Surface(shape = RoundedCornerShape(28.dp),
+                Surface(shape = SettingsVisuals.dialogShape,
                     color = Color.White,
                     modifier = Modifier.fillMaxWidth()
                         .widthIn(max = 640.dp)
@@ -684,7 +684,7 @@ internal fun MainActivity.dialogContent(s: MainActivity.AppState) {
         // 删除脚本/包确认：必要项根本没有删除按钮，这里只处理可选/自加
         pluginToDelete?.let { m ->
             Dialog(onDismissRequest = { pluginToDelete = null }) {
-                Surface(shape = RoundedCornerShape(28.dp), color = Color.White,
+                Surface(shape = SettingsVisuals.dialogShape, color = Color.White,
                     modifier = Modifier.widthIn(max = 560.dp)) {
                     Column(
                         Modifier.verticalScroll(rememberScrollState()).padding(22.dp),
@@ -698,7 +698,7 @@ internal fun MainActivity.dialogContent(s: MainActivity.AppState) {
                         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                             OutlinedButton(
                                 onClick = { pluginToDelete = null },
-                                shape = RoundedCornerShape(16.dp),
+                                shape = SettingsVisuals.controlShape,
                                 modifier = Modifier.weight(1f).heightIn(min = 44.dp)
                             , contentPadding = PaddingValues(horizontal = 8.dp, vertical = 6.dp)) { Text("取消", color = Ink) }
                             Button(
@@ -719,7 +719,7 @@ internal fun MainActivity.dialogContent(s: MainActivity.AppState) {
                                 },
                                 colors = ButtonDefaults.buttonColors(
                                     containerColor = Coral),
-                                shape = RoundedCornerShape(16.dp),
+                                shape = SettingsVisuals.controlShape,
                                 modifier = Modifier.weight(1f).heightIn(min = 44.dp)
                             , contentPadding = PaddingValues(horizontal = 8.dp, vertical = 6.dp)) { Text("删除") }
                         }
@@ -734,7 +734,7 @@ internal fun MainActivity.dialogContent(s: MainActivity.AppState) {
         // 清除账号确认：密钥清了要重填，先问清
         if (showClearAcctConfirm) {
             Dialog(onDismissRequest = { showClearAcctConfirm = false }) {
-                Surface(shape = RoundedCornerShape(28.dp), color = Color.White,
+                Surface(shape = SettingsVisuals.dialogShape, color = Color.White,
                     modifier = Modifier.widthIn(max = 560.dp)) {
                     Column(
                         Modifier.verticalScroll(rememberScrollState()).padding(22.dp),
@@ -747,7 +747,7 @@ internal fun MainActivity.dialogContent(s: MainActivity.AppState) {
                         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                             OutlinedButton(
                                 onClick = { showClearAcctConfirm = false },
-                                shape = RoundedCornerShape(16.dp),
+                                shape = SettingsVisuals.controlShape,
                                 modifier = Modifier.weight(1f).heightIn(min = 44.dp)
                             , contentPadding = PaddingValues(horizontal = 8.dp, vertical = 6.dp)) { Text("取消", color = Ink) }
                             Button(
@@ -759,7 +759,7 @@ internal fun MainActivity.dialogContent(s: MainActivity.AppState) {
                                     notice = "已清除账号"
                                 },
                                 colors = ButtonDefaults.buttonColors(containerColor = Coral),
-                                shape = RoundedCornerShape(16.dp),
+                                shape = SettingsVisuals.controlShape,
                                 modifier = Modifier.weight(1f).heightIn(min = 44.dp)
                             , contentPadding = PaddingValues(horizontal = 8.dp, vertical = 6.dp)) { Text("清除") }
                         }
@@ -774,7 +774,7 @@ internal fun MainActivity.dialogContent(s: MainActivity.AppState) {
         // 删除一条记忆确认：只删记忆，聊天历史不动，删过的不自动复活
         memoryToDelete?.let { m ->
             Dialog(onDismissRequest = { memoryToDelete = null }) {
-                Surface(shape = RoundedCornerShape(28.dp), color = Color.White,
+                Surface(shape = SettingsVisuals.dialogShape, color = Color.White,
                     modifier = Modifier.widthIn(max = 560.dp)) {
                     Column(
                         Modifier.verticalScroll(rememberScrollState()).padding(22.dp),
@@ -788,7 +788,7 @@ internal fun MainActivity.dialogContent(s: MainActivity.AppState) {
                         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                             OutlinedButton(
                                 onClick = { memoryToDelete = null },
-                                shape = RoundedCornerShape(16.dp),
+                                shape = SettingsVisuals.controlShape,
                                 modifier = Modifier.weight(1f).heightIn(min = 44.dp)
                             , contentPadding = PaddingValues(horizontal = 8.dp, vertical = 6.dp)) { Text("取消", color = Ink) }
                             Button(
@@ -799,7 +799,7 @@ internal fun MainActivity.dialogContent(s: MainActivity.AppState) {
                                 },
                                 colors = ButtonDefaults.buttonColors(
                                     containerColor = Coral),
-                                shape = RoundedCornerShape(16.dp),
+                                shape = SettingsVisuals.controlShape,
                                 modifier = Modifier.weight(1f).heightIn(min = 44.dp)
                             , contentPadding = PaddingValues(horizontal = 8.dp, vertical = 6.dp)) { Text("删除") }
                         }
@@ -814,7 +814,7 @@ internal fun MainActivity.dialogContent(s: MainActivity.AppState) {
         // 清空全部记忆确认
         if (showClearMemories) {
             Dialog(onDismissRequest = { showClearMemories = false }) {
-                Surface(shape = RoundedCornerShape(28.dp), color = Color.White,
+                Surface(shape = SettingsVisuals.dialogShape, color = Color.White,
                     modifier = Modifier.widthIn(max = 560.dp)) {
                     Column(
                         Modifier.verticalScroll(rememberScrollState()).padding(22.dp),
@@ -828,7 +828,7 @@ internal fun MainActivity.dialogContent(s: MainActivity.AppState) {
                         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                             OutlinedButton(
                                 onClick = { showClearMemories = false },
-                                shape = RoundedCornerShape(16.dp),
+                                shape = SettingsVisuals.controlShape,
                                 modifier = Modifier.weight(1f).heightIn(min = 44.dp)
                             , contentPadding = PaddingValues(horizontal = 8.dp, vertical = 6.dp)) { Text("取消", color = Ink) }
                             Button(
@@ -839,7 +839,7 @@ internal fun MainActivity.dialogContent(s: MainActivity.AppState) {
                                 },
                                 colors = ButtonDefaults.buttonColors(
                                     containerColor = Coral),
-                                shape = RoundedCornerShape(16.dp),
+                                shape = SettingsVisuals.controlShape,
                                 modifier = Modifier.weight(1f).heightIn(min = 44.dp)
                             , contentPadding = PaddingValues(horizontal = 8.dp, vertical = 6.dp)) { Text("清空") }
                         }
@@ -1359,7 +1359,7 @@ internal fun MainActivity.dialogContent(s: MainActivity.AppState) {
         // 创建供应商表单：一页填完，保存/测试明显，高级设置可收缩
         draftPreset?.let { preset ->
             Dialog(onDismissRequest = { draftPreset = null }) {
-                Surface(shape = RoundedCornerShape(28.dp),
+                Surface(shape = SettingsVisuals.dialogShape,
                     color = Color(0xFFEAF4FF),
                     modifier = Modifier.fillMaxWidth()
                         .widthIn(max = 560.dp)
@@ -1379,13 +1379,13 @@ internal fun MainActivity.dialogContent(s: MainActivity.AppState) {
                         OutlinedTextField(draftName, { draftName = it },
                             label = { Text("档案名称") },
                             modifier = Modifier.fillMaxWidth(),
-                            shape = RoundedCornerShape(16.dp),
+                            shape = SettingsVisuals.controlShape,
                             singleLine = true)
                         Row(
                             Modifier.fillMaxWidth()
-                                .clip(RoundedCornerShape(16.dp))
+                                .clip(SettingsVisuals.controlShape)
                                 .border(1.dp, AccentLight,
-                                    RoundedCornerShape(16.dp))
+                                    SettingsVisuals.controlShape)
                                 .padding(horizontal = 12.dp, vertical = 8.dp),
                             verticalAlignment = Alignment.CenterVertically
                         ) {
@@ -1408,7 +1408,7 @@ internal fun MainActivity.dialogContent(s: MainActivity.AppState) {
                             { draftBase = it; draftTestResult = "" },
                             label = { Text("API 地址") },
                             modifier = Modifier.fillMaxWidth(),
-                            shape = RoundedCornerShape(16.dp))
+                            shape = SettingsVisuals.controlShape)
                         Row(verticalAlignment = Alignment.CenterVertically) {
                             Text("账号", color = Ink, fontSize = 16.sp,
                                 fontWeight = FontWeight.Bold,
@@ -1446,7 +1446,7 @@ internal fun MainActivity.dialogContent(s: MainActivity.AppState) {
                                 { draftModel = it; draftTestResult = "" },
                                 label = { Text("模型（真实 ID）") },
                                 modifier = Modifier.fillMaxWidth(),
-                                shape = RoundedCornerShape(16.dp))
+                                shape = SettingsVisuals.controlShape)
                             if (preset.needsModelList &&
                                 draftModel.isBlank()) {
                                 Text("这家模型名不预填（写死容易" +
@@ -1459,7 +1459,7 @@ internal fun MainActivity.dialogContent(s: MainActivity.AppState) {
                                 { draftVoice = it },
                                 label = { Text("通话模型（可空）") },
                                 modifier = Modifier.fillMaxWidth(),
-                                shape = RoundedCornerShape(16.dp))
+                                shape = SettingsVisuals.controlShape)
                         }
                         if (draftTestResult.isNotEmpty()) {
                             Text(draftTestResult, fontSize = 15.sp,
@@ -1479,7 +1479,7 @@ internal fun MainActivity.dialogContent(s: MainActivity.AppState) {
                             Arrangement.spacedBy(8.dp)) {
                             OutlinedButton(
                                 onClick = { draftPreset = null },
-                                shape = RoundedCornerShape(16.dp),
+                                shape = SettingsVisuals.controlShape,
                                 modifier = Modifier.weight(1f).heightIn(min = 46.dp)
                             , contentPadding = PaddingValues(horizontal = 4.dp, vertical = 6.dp)) {
                                 Text("取消", color = Ink,
@@ -1592,7 +1592,7 @@ internal fun MainActivity.dialogContent(s: MainActivity.AppState) {
                                 enabled = !draftTestBusy,
                                 colors = ButtonDefaults.buttonColors(
                                     containerColor = Color(0xFF1E9E57)),
-                                shape = RoundedCornerShape(16.dp),
+                                shape = SettingsVisuals.controlShape,
                                 modifier = Modifier.weight(1f).heightIn(min = 46.dp)
                             , contentPadding = PaddingValues(horizontal = 8.dp, vertical = 6.dp)) {
                                 Text(if (draftTestBusy) "测试中…" else "测试",
@@ -1648,7 +1648,7 @@ internal fun MainActivity.dialogContent(s: MainActivity.AppState) {
                                 },
                                 colors = ButtonDefaults.buttonColors(
                                     containerColor = Accent),
-                                shape = RoundedCornerShape(16.dp),
+                                shape = SettingsVisuals.controlShape,
                                 modifier = Modifier.weight(1f).heightIn(min = 46.dp)
                             , contentPadding = PaddingValues(horizontal = 8.dp, vertical = 6.dp)) {
                                 Text("保存", fontSize = 16.sp,
@@ -1670,10 +1670,10 @@ internal fun MainActivity.dialogContent(s: MainActivity.AppState) {
         // 删除模型配置确认：删当前会自动切换，界面明说切到哪份
         profileToDelete?.let { prof ->
             Dialog(onDismissRequest = { profileToDelete = null }) {
-                Surface(shape = RoundedCornerShape(28.dp), color = Color.White,
+                Surface(shape = SettingsVisuals.dialogShape, color = Color.White,
                     modifier = Modifier.widthIn(max = 560.dp)) {
                     Column(
-                        Modifier.padding(22.dp),
+                        Modifier.padding(SettingsVisuals.dialogPadding),
                         verticalArrangement = Arrangement.spacedBy(9.dp)
                     ) {
                         Text("删除模型配置", color = Ink, fontSize = 18.sp,
@@ -1695,7 +1695,7 @@ internal fun MainActivity.dialogContent(s: MainActivity.AppState) {
                         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                             OutlinedButton(
                                 onClick = { profileToDelete = null },
-                                shape = RoundedCornerShape(16.dp),
+                                shape = SettingsVisuals.controlShape,
                                 modifier = Modifier.weight(1f).heightIn(min = 44.dp)
                             , contentPadding = PaddingValues(horizontal = 8.dp, vertical = 6.dp)) { Text("取消", color = Ink) }
                             Button(
@@ -1720,7 +1720,7 @@ internal fun MainActivity.dialogContent(s: MainActivity.AppState) {
                                 },
                                 colors = ButtonDefaults.buttonColors(
                                     containerColor = Coral),
-                                shape = RoundedCornerShape(16.dp),
+                                shape = SettingsVisuals.controlShape,
                                 modifier = Modifier.weight(1f).heightIn(min = 44.dp)
                             , contentPadding = PaddingValues(horizontal = 8.dp, vertical = 6.dp)) { Text("删除") }
                         }
@@ -1735,7 +1735,7 @@ internal fun MainActivity.dialogContent(s: MainActivity.AppState) {
         // 一键恢复确认：覆盖本地数据，先问清；来源按恢复自选择走
         if (showRestoreConfirm) {
             Dialog(onDismissRequest = { showRestoreConfirm = false }) {
-                Surface(shape = RoundedCornerShape(28.dp), color = Color.White,
+                Surface(shape = SettingsVisuals.dialogShape, color = Color.White,
                     modifier = Modifier.widthIn(max = 560.dp)) {
                     Column(
                         Modifier.verticalScroll(rememberScrollState()).padding(22.dp),
@@ -1749,7 +1749,7 @@ internal fun MainActivity.dialogContent(s: MainActivity.AppState) {
                         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                             OutlinedButton(
                                 onClick = { showRestoreConfirm = false },
-                                shape = RoundedCornerShape(16.dp),
+                                shape = SettingsVisuals.controlShape,
                                 modifier = Modifier.weight(1f).heightIn(min = 44.dp)
                             , contentPadding = PaddingValues(horizontal = 8.dp, vertical = 6.dp)) { Text("取消", color = Ink) }
                             Button(
@@ -1823,7 +1823,7 @@ internal fun MainActivity.dialogContent(s: MainActivity.AppState) {
                                     }
                                 },
                                 colors = ButtonDefaults.buttonColors(containerColor = Accent),
-                                shape = RoundedCornerShape(16.dp),
+                                shape = SettingsVisuals.controlShape,
                                 modifier = Modifier.weight(1f).heightIn(min = 44.dp)
                             , contentPadding = PaddingValues(horizontal = 8.dp, vertical = 6.dp)) { Text("恢复") }
                         }
@@ -1841,7 +1841,7 @@ internal fun MainActivity.dialogContent(s: MainActivity.AppState) {
             val shownFavorites = remember(favorites) {
                 favorites.asReversed() }
             Dialog(onDismissRequest = { showFavorites = false }) {
-                Surface(shape = RoundedCornerShape(28.dp), color = Color.White,
+                Surface(shape = SettingsVisuals.dialogShape, color = Color.White,
                     modifier = Modifier.widthIn(max = 560.dp)) {
                     LazyColumn(
                         Modifier.heightIn(max = 560.dp)
@@ -1882,8 +1882,8 @@ internal fun MainActivity.dialogContent(s: MainActivity.AppState) {
                       item(key = "fav_foot", contentType = "foot") {
                         OutlinedButton(
                             onClick = { showFavorites = false },
-                            shape = RoundedCornerShape(16.dp),
-                            modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)
+                            shape = SettingsVisuals.controlShape,
+                            modifier = Modifier.fillMaxWidth().heightIn(min = SettingsVisuals.actionHeightDp.dp)
                         , contentPadding = PaddingValues(horizontal = 8.dp, vertical = 6.dp)) { Text("关闭", color = Ink) }
                       }
                     }
@@ -1904,7 +1904,7 @@ internal fun MainActivity.dialogContent(s: MainActivity.AppState) {
             val target = cropTarget!!
             val bmp = cropBitmap!!
             Dialog(onDismissRequest = { cropTarget = null; cropBitmap = null }) {
-                Surface(shape = RoundedCornerShape(28.dp), color = Color.White,
+                Surface(shape = SettingsVisuals.dialogShape, color = Color.White,
                     modifier = Modifier.widthIn(max = 560.dp)) {
                     Column(
                         Modifier.verticalScroll(rememberScrollState()).padding(22.dp),
@@ -2032,14 +2032,14 @@ internal fun MainActivity.dialogContent(s: MainActivity.AppState) {
                         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                             OutlinedButton(onClick = {
                                 cropTarget = null; cropBitmap = null
-                            }, shape = RoundedCornerShape(16.dp),
+                            }, shape = SettingsVisuals.controlShape,
                                 modifier = Modifier.weight(1f).heightIn(min = 44.dp), contentPadding = PaddingValues(horizontal = 8.dp, vertical = 6.dp)) {
                                 Text("取消", color = Ink)
                             }
                             Button(onClick = { saveAppearanceCrop() },
                                 colors = ButtonDefaults.buttonColors(
                                     containerColor = Accent),
-                                shape = RoundedCornerShape(16.dp),
+                                shape = SettingsVisuals.controlShape,
                                 modifier = Modifier.weight(1f).heightIn(min = 44.dp), contentPadding = PaddingValues(horizontal = 8.dp, vertical = 6.dp)) {
                                 Text("保存")
                             }
@@ -2055,7 +2055,7 @@ internal fun MainActivity.dialogContent(s: MainActivity.AppState) {
         // 超长上下文到上限的选择：核心导入工作区作前导 / 重新新对话 / 继续截断
         if (showContextLimit) {
             Dialog(onDismissRequest = { showContextLimit = false }) {
-                Surface(shape = RoundedCornerShape(28.dp), color = Color.White,
+                Surface(shape = SettingsVisuals.dialogShape, color = Color.White,
                     modifier = Modifier.widthIn(max = 560.dp)) {
                     Column(
                         Modifier.verticalScroll(rememberScrollState()).padding(22.dp),
@@ -2097,7 +2097,7 @@ internal fun MainActivity.dialogContent(s: MainActivity.AppState) {
                                 notice = "已导入工作区，前导已引用"
                             },
                             colors = ButtonDefaults.buttonColors(containerColor = Accent),
-                            shape = RoundedCornerShape(16.dp),
+                            shape = SettingsVisuals.controlShape,
                             modifier = Modifier.fillMaxWidth().heightIn(min = 54.dp)
                         , contentPadding = PaddingValues(horizontal = 8.dp, vertical = 6.dp)) { Text("核心导入工作区，引用为前导") }
                         OutlinedButton(
@@ -2110,7 +2110,7 @@ internal fun MainActivity.dialogContent(s: MainActivity.AppState) {
                                 zone = MainZone.CHAT; showZoneChooser = true
                                 notice = "已开新对话（自动记忆保留）"
                             },
-                            shape = RoundedCornerShape(16.dp),
+                            shape = SettingsVisuals.controlShape,
                             modifier = Modifier.fillMaxWidth().heightIn(min = 54.dp)
                         , contentPadding = PaddingValues(horizontal = 8.dp, vertical = 6.dp)) { Text("重新一个新对话", color = Ink) }
                         OutlinedButton(
@@ -2122,7 +2122,7 @@ internal fun MainActivity.dialogContent(s: MainActivity.AppState) {
                                 notice = "继续本对话，超限的旧内容自动截断"
                                 send()
                             },
-                            shape = RoundedCornerShape(16.dp),
+                            shape = SettingsVisuals.controlShape,
                             modifier = Modifier.fillMaxWidth().heightIn(min = 54.dp)
                         , contentPadding = PaddingValues(horizontal = 8.dp, vertical = 6.dp)) { Text("继续本对话（自动截断旧内容）", color = Ink) }
                         Text("取消", color = SubInk, fontSize = 14.sp,
@@ -2156,10 +2156,10 @@ internal fun MainActivity.dialogContent(s: MainActivity.AppState) {
             Dialog(onDismissRequest = {
                 store.onboardingSeen = true; showOnboarding = false
             }) {
-                Surface(shape = RoundedCornerShape(28.dp),
+                Surface(shape = SettingsVisuals.dialogShape,
                     color = Color.White,
                     modifier = Modifier.widthIn(max = 460.dp)) {
-                    Column(Modifier.padding(22.dp),
+                    Column(Modifier.padding(SettingsVisuals.dialogPadding),
                         verticalArrangement = Arrangement.spacedBy(10.dp)) {
                         Text("欢迎用 Aperio（" + (step + 1) + "/3）",
                             color = SubInk, fontSize = 13.sp)
@@ -2199,9 +2199,9 @@ internal fun MainActivity.dialogContent(s: MainActivity.AppState) {
                             },
                             colors = ButtonDefaults.buttonColors(
                                 containerColor = Accent),
-                            shape = RoundedCornerShape(16.dp),
+                            shape = SettingsVisuals.controlShape,
                             modifier = Modifier.fillMaxWidth()
-                                .heightIn(min = 48.dp)
+                                .heightIn(min = SettingsVisuals.actionHeightDp.dp)
                         , contentPadding = PaddingValues(
                             horizontal = 8.dp, vertical = 6.dp)) {
                             Text(steps[step].third)
@@ -2236,7 +2236,7 @@ internal fun MainActivity.dialogContent(s: MainActivity.AppState) {
         val dialogPendingConfirm: @Composable () -> Unit = {
         pending?.let { (tool, text) ->
             Dialog(onDismissRequest = { cancelPending() }) {
-                Surface(shape = RoundedCornerShape(28.dp), color = Color.White,
+                Surface(shape = SettingsVisuals.dialogShape, color = Color.White,
                     modifier = Modifier.widthIn(max = 560.dp)) {
                     Column(
                         Modifier.verticalScroll(rememberScrollState()).padding(22.dp),
@@ -2279,27 +2279,27 @@ internal fun MainActivity.dialogContent(s: MainActivity.AppState) {
                         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                             OutlinedButton(
                                 onClick = { cancelPending() },
-                                shape = RoundedCornerShape(16.dp),
+                                shape = SettingsVisuals.controlShape,
                                 modifier = Modifier.weight(1f).heightIn(min = 44.dp)
                             , contentPadding = PaddingValues(horizontal = 4.dp, vertical = 6.dp)) {
                                 Text("取消", color = Ink, maxLines = 1, softWrap = false) }
                             if (voiceListening && !callActive) {
                                 OutlinedButton(
                                     onClick = { cancelListening() },
-                                    shape = RoundedCornerShape(16.dp),
+                                    shape = SettingsVisuals.controlShape,
                                     modifier = Modifier.weight(1f).heightIn(min = 44.dp)
                                 , contentPadding = PaddingValues(horizontal = 8.dp, vertical = 6.dp)) { Text("取消聆听", color = Ink, maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis) }
                             } else {
                                 OutlinedButton(
                                     onClick = { startVoice() },
-                                    shape = RoundedCornerShape(16.dp),
+                                    shape = SettingsVisuals.controlShape,
                                     modifier = Modifier.weight(1f).heightIn(min = 44.dp)
                                 , contentPadding = PaddingValues(horizontal = 8.dp, vertical = 6.dp)) { Text("🎙 说确认", color = Ink, maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis) }
                             }
                             Button(
                                 onClick = { executePending() },
                                 colors = ButtonDefaults.buttonColors(containerColor = Accent),
-                                shape = RoundedCornerShape(16.dp),
+                                shape = SettingsVisuals.controlShape,
                                 modifier = Modifier.weight(1f).heightIn(min = 44.dp)
                             , contentPadding = PaddingValues(horizontal = 4.dp, vertical = 6.dp)) {
                                 Text("执行", maxLines = 1, softWrap = false) }
@@ -2336,7 +2336,7 @@ internal fun MainActivity.dialogContent(s: MainActivity.AppState) {
         // 可导出到下载/复制，关闭并清除后不再提示
         crashSummary?.let { summary ->
             Dialog(onDismissRequest = { crashSummary = null }) {
-                Surface(shape = RoundedCornerShape(28.dp),
+                Surface(shape = SettingsVisuals.dialogShape,
                     color = Color.White,
                     modifier = Modifier.widthIn(max = 560.dp)) {
                     Column(
@@ -2365,7 +2365,7 @@ internal fun MainActivity.dialogContent(s: MainActivity.AppState) {
                                         }
                                     }
                                 },
-                                shape = RoundedCornerShape(16.dp),
+                                shape = SettingsVisuals.controlShape,
                                 modifier = Modifier.weight(1f)
                                     .heightIn(min = 44.dp),
                                 contentPadding = PaddingValues(
@@ -2383,7 +2383,7 @@ internal fun MainActivity.dialogContent(s: MainActivity.AppState) {
                                             "（含敏感内容，已标记敏感）"
                                         else ""
                                 },
-                                shape = RoundedCornerShape(16.dp),
+                                shape = SettingsVisuals.controlShape,
                                 modifier = Modifier.weight(1f)
                                     .heightIn(min = 44.dp),
                                 contentPadding = PaddingValues(
@@ -2394,7 +2394,7 @@ internal fun MainActivity.dialogContent(s: MainActivity.AppState) {
                             Arrangement.spacedBy(8.dp)) {
                             OutlinedButton(
                                 onClick = { crashSummary = null },
-                                shape = RoundedCornerShape(16.dp),
+                                shape = SettingsVisuals.controlShape,
                                 modifier = Modifier.weight(1f)
                                     .heightIn(min = 44.dp),
                                 contentPadding = PaddingValues(
@@ -2410,7 +2410,7 @@ internal fun MainActivity.dialogContent(s: MainActivity.AppState) {
                                 },
                                 colors = ButtonDefaults.buttonColors(
                                     containerColor = Accent),
-                                shape = RoundedCornerShape(16.dp),
+                                shape = SettingsVisuals.controlShape,
                                 modifier = Modifier.weight(1f)
                                     .heightIn(min = 44.dp),
                                 contentPadding = PaddingValues(
