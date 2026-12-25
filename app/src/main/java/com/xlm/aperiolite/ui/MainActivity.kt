@@ -123,6 +123,7 @@ import org.json.JSONArray
 import org.json.JSONObject
 import java.io.IOException
 import java.util.concurrent.TimeUnit
+import kotlinx.coroutines.flow.first
 
 // 顶层缓存正则已拆到同包 MainActivityRegex.kt。
 
@@ -7787,9 +7788,8 @@ class MainActivity : ComponentActivity() {
                 // 后续没有新的 msgs.size 变化，用户只能手动滑动触发重测。
                 val extra = if (streamingActive) 1 else 0
                 val targetCount = historyListLastIndex(extra) + 1
-                kotlinx.coroutines.flow.first(
-                    snapshotFlow { listState.layoutInfo.totalItemsCount }
-                ) { count -> count >= targetCount }
+                snapshotFlow { listState.layoutInfo.totalItemsCount }
+                    .first { count -> count >= targetCount }
                 val total = historyListLastIndex(
                     if (streamingActive) 1 else 0) + 1
                 val visibleLast =
