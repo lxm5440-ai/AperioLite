@@ -607,7 +607,7 @@ internal fun MainActivity.settingsMid(scope: ColumnScope, s: MainActivity.AppSta
                                     val r = GithubBackup(
                                         { store.accountId("github") },
                                         { store.accountSecret("github") },
-                                        { store.museRelayRepo }
+                                        { store.relayRepo }
                                     ).backupNow(store.exportBackup(), backupPw)
                                     runOnUiThread {
                                         cloudBusy = false
@@ -770,7 +770,7 @@ internal fun MainActivity.settingsMid(scope: ColumnScope, s: MainActivity.AppSta
                                     val r = GithubBackup(
                                         { store.accountId("github") },
                                         { store.accountSecret("github") },
-                                        { store.museRelayRepo }
+                                        { store.relayRepo }
                                     ).testLogin()
                                     runOnUiThread {
                                         cloudBusy = false
@@ -1348,7 +1348,7 @@ internal fun MainActivity.settingsMid(scope: ColumnScope, s: MainActivity.AppSta
                                             .put("app", "AP2")
                                             .put("kind", "pc-relay")
                                             .put("provider", "github")
-                                            .put("repo", museRelayRepo)
+                                            .put("repo", relayRepo)
                                             .put("secret", PcRelay
                                                 .ensureSecret(store))
                                             .toString()
