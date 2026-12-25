@@ -135,28 +135,24 @@ internal fun MainActivity.sidebarContent(s: MainActivity.AppState) {
                 // 不再另放设备空间卡，避免同一入口重复两处。
                 Row(
                     Modifier.fillMaxWidth()
-                        .clip(RoundedCornerShape(24.dp))
+                        .clip(RoundedCornerShape(16.dp))
                         .semantics { contentDescription = "设备空间" }
                         .clickable {
                             settingsSection = "device"; showSettings = true
                             showSidebar = false; peerChat = null
-                        }.padding(horizontal = 2.dp, vertical = 6.dp),
+                        }.padding(horizontal = 2.dp, vertical = 4.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     Box(
-                        Modifier.size(68.dp)
+                        Modifier.size(48.dp)
                             .semantics { contentDescription = "换头像" }
                             .clickable { pickAppearance("avatar") },
                         contentAlignment = Alignment.Center
                     ) {
                         Box(
-                            Modifier.size(64.dp).clip(CircleShape)
-                                .background(Brush.linearGradient(listOf(
-                                    Color(0xFFD6EBFF),
-                                    Color(0xFFFFD9E2))))
-                                .border(2.dp,
-                                    Color.White.copy(alpha = 0.95f),
-                                    CircleShape),
+                            Modifier.size(44.dp).clip(CircleShape)
+                                .background(Color.White)
+                                .border(1.dp, Color(0xFFE1E7EE), CircleShape),
                             contentAlignment = Alignment.Center
                         ) {
                             val avatarBmp = appearanceImage("avatar")
@@ -166,58 +162,25 @@ internal fun MainActivity.sidebarContent(s: MainActivity.AppState) {
                                     contentScale = ContentScale.Crop,
                                     modifier = Modifier.fillMaxSize())
                             } else {
-                                Text("☁", color = Accent,
-                                    fontSize = 30.sp,
-                                    fontWeight = FontWeight.Bold)
+                                Text("A", color = Accent,
+                                    fontSize = 22.sp, fontWeight = FontWeight.Bold)
                             }
                         }
-                        // 右下小徽标：看得出头像能点换图
-                        Box(
-                            Modifier.align(Alignment.BottomEnd)
-                                .size(20.dp).clip(CircleShape)
-                                .background(Color.White)
-                                .border(1.dp, AccentLight, CircleShape),
-                            contentAlignment = Alignment.Center
-                        ) {
-                            Text("✎", color = Accent, fontSize = 11.sp,
-                                fontWeight = FontWeight.Bold)
-                        }
                     }
-                    Spacer(Modifier.width(14.dp))
+                    Spacer(Modifier.width(12.dp))
                     Column(Modifier.weight(1f)) {
-                        // 全名个性化：手写感斜体 + 蓝粉流光渐变，
-                        // 不打包字体文件、不增大包体积；系统无手写体时
-                        // 自动回退默认字体，渐变和斜体仍在。
+                        Text("Aperio", color = Ink, fontSize = 20.sp,
+                            fontWeight = FontWeight.Bold, maxLines = 1)
                         Text(
-                            "Aperio",
-                            maxLines = 1,
-                            modifier = Modifier.graphicsLayer {
-                                rotationZ = -2f
-                            },
-                            style = TextStyle(
-                                brush = Brush.linearGradient(listOf(
-                                    Color(0xFF3E8FD9),
-                                    Color(0xFF7A7FE0),
-                                    Color(0xFFE87FA8))),
-                                fontFamily = FontFamily.Cursive,
-                                fontStyle = FontStyle.Italic,
-                                fontWeight = FontWeight.ExtraBold,
-                                fontSize = 30.sp,
-                                lineHeight = 34.sp,
-                                letterSpacing = 1.sp
-                            )
-                        )
-                        Text(
-                            if (pcAddress.isBlank())
-                                "点击进入设备空间"
-                            else "点击进入设备空间 · " + pcAddress,
-                            color = SubInk, fontSize = 13.sp, maxLines = 1,
+                            if (pcAddress.isBlank()) "设备空间"
+                            else pcAddress,
+                            color = SubInk, fontSize = 12.sp, maxLines = 1,
                             overflow = TextOverflow.Ellipsis)
                     }
-                    Text("›", color = SubInk, fontSize = 22.sp,
+                    Text("›", color = SubInk, fontSize = 20.sp,
                         modifier = Modifier.padding(horizontal = 6.dp))
                 }
-                Spacer(Modifier.height(14.dp))
+                Spacer(Modifier.height(10.dp))
                 // 侧边栏只留一个「新建窗口」：点开再选聊天/工作
                 Box(
                     Modifier.fillMaxWidth()
