@@ -10879,10 +10879,13 @@ class MainActivity : ComponentActivity() {
                     // 底部悬浮浮岛：停止圆钮+输入+语音/发送圆钮
                     Row(
                         Modifier.fillMaxWidth()
-                            .shadow(10.dp, RoundedCornerShape(32.dp))
-                            .clip(RoundedCornerShape(32.dp))
-                            .background(Color.White.copy(alpha = 0.95f))
-                            .padding(8.dp),
+                            .shadow(6.dp, RoundedCornerShape(30.dp), clip = false)
+                            .clip(RoundedCornerShape(30.dp))
+                            .background(Brush.linearGradient(listOf(
+                                Color(0xFFFCFDFF), Color(0xFFF1F6FC))))
+                            .border(1.dp, Color.White.copy(alpha = 0.96f),
+                                RoundedCornerShape(30.dp))
+                            .padding(horizontal = 9.dp, vertical = 8.dp),
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
@@ -10995,7 +10998,16 @@ class MainActivity : ComponentActivity() {
                                 else if (busy) "回复中也能直接发补充…"
                                 else if (zone == MainZone.WORK) "说个任务…"
                                 else "问问 Aperio", color = SubInk) },
-                            shape = RoundedCornerShape(24.dp),
+                            shape = RoundedCornerShape(18.dp),
+                            colors = OutlinedTextFieldDefaults.colors(
+                                focusedContainerColor = Color.Transparent,
+                                unfocusedContainerColor = Color.Transparent,
+                                disabledContainerColor = Color.Transparent,
+                                focusedBorderColor = Color.Transparent,
+                                unfocusedBorderColor = Color.Transparent,
+                                disabledBorderColor = Color.Transparent,
+                                cursorColor = Accent
+                            ),
                             singleLine = false, maxLines = 3
                         )
                         // 输入框右键：没字没照片是语音麦克风，填了字（打字或语音转的）自动变发送键
@@ -11053,7 +11065,8 @@ class MainActivity : ComponentActivity() {
                                         size.height * .75f), sw,
                                         cap = androidx.compose.ui.graphics.StrokeCap.Round)
                                 } else if (showMic) {
-                                    // 麦克风胶囊、U 形底座与短支架。
+                                    // 精简麦克风线稿，右上增加微光星点，
+                                    // 借鉴主流 AI 助手按钮的轻量识别符号。
                                     drawRoundRect(ink,
                                         topLeft = Offset(size.width * .37f,
                                             size.height * .10f),
@@ -11074,6 +11087,15 @@ class MainActivity : ComponentActivity() {
                                     drawLine(ink, Offset(size.width * .34f,
                                         size.height * .9f), Offset(size.width * .66f,
                                         size.height * .9f), sw,
+                                        cap = androidx.compose.ui.graphics.StrokeCap.Round)
+                                    val sparkle = Color(0xFF6E9BC4)
+                                    drawLine(sparkle, Offset(size.width * .79f,
+                                        size.height * .12f), Offset(size.width * .79f,
+                                        size.height * .28f), 1.35.dp.toPx(),
+                                        cap = androidx.compose.ui.graphics.StrokeCap.Round)
+                                    drawLine(sparkle, Offset(size.width * .71f,
+                                        size.height * .20f), Offset(size.width * .87f,
+                                        size.height * .20f), 1.35.dp.toPx(),
                                         cap = androidx.compose.ui.graphics.StrokeCap.Round)
                                 } else {
                                     // 发送箭头：简洁上行箭头，不使用字体字符。
