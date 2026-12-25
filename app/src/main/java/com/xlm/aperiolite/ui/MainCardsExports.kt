@@ -163,7 +163,7 @@ internal fun DeviceCard(
                         "section_expanded_device_" + title,
                         deviceExpanded).apply()
                 }
-                .padding(vertical = 4.dp),
+                .heightIn(min = 48.dp).padding(vertical = 3.dp),
             verticalAlignment = Alignment.CenterVertically) {
             Box(
                 Modifier.size(12.dp).clip(CircleShape)
@@ -192,7 +192,7 @@ internal fun DeviceCard(
             Spacer(Modifier.width(8.dp))
             Text(if (deviceExpanded) "收起 ⌄" else "展开 ›",
                 color = Accent, fontSize = 13.sp,
-                fontWeight = FontWeight.Bold, maxLines = 1, softWrap = false)
+                fontWeight = FontWeight.Medium, maxLines = 1, softWrap = false)
         }
         AnimatedVisibility(
             visible = deviceExpanded,
@@ -227,8 +227,8 @@ internal fun SectionCard(
     Column(
         Modifier.fillMaxWidth()
             .settingsSurface()
-            .padding(horizontal = 14.dp, vertical = 10.dp),
-        verticalArrangement = Arrangement.spacedBy(6.dp)
+            .padding(horizontal = 10.dp, vertical = 7.dp),
+        verticalArrangement = Arrangement.spacedBy(4.dp)
     ) {
         Row(
             Modifier.fillMaxWidth().clip(RoundedCornerShape(999.dp))
@@ -241,12 +241,12 @@ internal fun SectionCard(
             verticalAlignment = Alignment.CenterVertically
         ) {
             Column(Modifier.weight(1f).padding(start = 2.dp)) {
-                Text(title, color = Ink, fontSize = 15.sp,
-                    fontWeight = FontWeight.Bold, maxLines = 1,
+                Text(title, color = Ink, fontSize = 14.sp,
+                    fontWeight = FontWeight.SemiBold, maxLines = 1,
                     overflow = TextOverflow.Ellipsis)
                 if (expanded && subtitle.isNotEmpty()) {
                     Text(subtitle, color = SubInk, fontSize = 12.sp,
-                        maxLines = 2,
+                        maxLines = 1,
                         overflow = TextOverflow.Ellipsis)
                 }
             }
@@ -255,7 +255,8 @@ internal fun SectionCard(
                     .background(Color.White.copy(alpha = 0.75f))
                     .border(1.dp, Color.White.copy(alpha = 0.95f),
                         RoundedCornerShape(999.dp))
-                    .padding(horizontal = 10.dp, vertical = 4.dp)
+                    .sizeIn(minWidth = 48.dp, minHeight = 48.dp)
+                    .padding(horizontal = 9.dp, vertical = 4.dp)
             ) {
                 Text(if (expanded) "收起 ⌄" else "展开 ›",
                     color = Accent, fontSize = 13.sp,

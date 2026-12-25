@@ -20,7 +20,7 @@ internal object SettingsVisuals {
     val dividerColor = Color(0xFFD5DEE7)
     val contentPadding = PaddingValues(horizontal = 9.dp, vertical = 6.dp)
     val dialogPadding = PaddingValues(20.dp)
-    const val actionHeightDp = 34
+    const val actionHeightDp = 48
 }
 
 internal fun Modifier.settingsSurface(
