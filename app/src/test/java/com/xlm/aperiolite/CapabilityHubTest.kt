@@ -88,14 +88,21 @@ class CapabilityHubTest {
             )
         )
         assertTrue(candidates.isEmpty())
+        val routing = CapabilityHub.routeTools(emptyList(), "查询 GitHub 仓库")
+        assertTrue(routing.preferredNames.isEmpty())
     }
 
     @Test
     fun registryBridgeTracksDisableAndRemoval() {
         val tool = FakeTool()
+        val searchTool = object : FakeTool() {
+            override val name = "网页搜索工具"
+            override val nameEn = "web_search"
+            override val description = "通过网页搜索公开信息"
+        }
         val plugin = object : Plugin {
             override val name = "能力中心测试插件"
-            override fun tools(): List<Tool> = listOf(tool)
+            override fun tools(): List<Tool> = listOf(tool, searchTool)
         }
         val manifest = PluginManifest(
             id = "capability_test",
@@ -113,6 +120,11 @@ class CapabilityHubTest {
         }
         assertTrue(registeredProvider()?.availability?.state ==
             CapabilityAvailabilityState.READY)
+        val registeredDomains = CapabilityHub.inspect(context)
+            .filter { manifest.id in it.descriptor.tags }
+            .map { it.descriptor.domain }.toSet()
+        assertTrue(CapabilityDomain.PERSONAL_PRODUCTIVITY in registeredDomains)
+        assertTrue(CapabilityDomain.WEB_SEARCH in registeredDomains)
 
         PluginRegistry.setEnabled(manifest.id, false)
         assertTrue(registeredProvider()?.availability?.state ==
