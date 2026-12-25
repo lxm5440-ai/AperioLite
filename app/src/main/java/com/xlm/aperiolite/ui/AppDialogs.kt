@@ -1755,7 +1755,7 @@ internal fun MainActivity.dialogContent(s: MainActivity.AppState) {
                                                         val (r, plain) = GithubBackup(
                                                             { store.accountId("github") },
                                                             { store.accountSecret("github") },
-                                                            { store.museRelayRepo }
+                                                            { store.relayRepo }
                                                         ).restore(backupPw)
                                                         runOnUiThread {
                                                             try {
