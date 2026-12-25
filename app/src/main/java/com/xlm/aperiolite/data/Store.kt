@@ -1225,7 +1225,7 @@ class Store(ctx: Context) {
             .takeIf { it in setOf("lan", "remote") } ?: "lan"
         set(v) { sp.edit().putString("pc_link_mode", v).apply() }
 
-    /** 电脑云端中转配对密钥：与 Muse 分开，Keystore 加密存本机。 */
+    /** 电脑云端中转配对密钥：独立保存，Keystore 加密存本机。 */
     var pcRelaySecret: String
         get() = str("pc_relay_secret", "")
             .takeIf { it.isNotEmpty() }?.let { SecretStore.decrypt(it) } ?: ""
@@ -1366,8 +1366,7 @@ class Store(ctx: Context) {
         sp.edit().putString("host_devices", a.toString()).apply()
     }
 
-    /** Muse 连接方式：cloud 云端中转（默认免 VPN）/ lan 局域网直连。
-     *  旧版本存的其它值读到按 lan 处理，不报错。 */
+    /** 旧版 Muse 连接模式字段：仅供旧数据兼容读取，不再提供用户入口。 */
     var museLinkMode: String
         get() = when (str("muse_link_mode", "cloud")) {
             "lan", "tailscale" -> "lan"
@@ -1504,7 +1503,7 @@ class Store(ctx: Context) {
         get() = relayRepo
         set(v) { relayRepo = v }
 
-    /** 云端中转配对密钥：Keystore 加密存本机，复制给 Muse 一次；云端只有密文。 */
+    /** 旧版 Muse 配对密钥：Keystore 加密保留，当前版本不再提供配对入口。 */
     var museRelaySecret: String
         get() = str("muse_relay_secret", "")
             .takeIf { it.isNotEmpty() }?.let { SecretStore.decrypt(it) } ?: ""
