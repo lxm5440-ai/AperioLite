@@ -306,8 +306,10 @@ object ModelShortlist {
              pickLimit: Int = DEFAULT_PICK_LIMIT): Shortlist {
         // 能力中心按当前请求域提升真实可用的免费工具；
         // 未知成本提供方不被能力中心自动提升，原工具路由与权限闸门不变。
-        val routedTools = CapabilityHub.prioritizeTools(tools, userText)
-        val usable = routedTools.map { it.safe() }.filter {
+        val capabilityRouting = CapabilityHub.routeTools(tools, userText)
+        val routedTools = capabilityRouting.tools
+        val capabilityPreferred = capabilityRouting.preferredNames
+        val usable = routedTools.map {
             it.risk != Risk.BLOCK && it.available() &&
                 it.nameEn !in LOCAL_ONLY_TOOLS &&
                 it.nameEn.isNotBlank()
@@ -327,8 +329,9 @@ object ModelShortlist {
         val skeleton = ALWAYS_SHOWN.mapNotNull { byName[it] }
         val skeletonSet = skeleton.map { it.nameEn }.toSet()
         val userPieces = ToolCandidateSelector.grams(userText)
-        val scored = usable.map {
-            it to matchScore(userText, userPieces, it)
+        val scored = usable.map { tool ->
+            tool to (matchScore(userText, userPieces, tool) +
+                if (tool.nameEn in capabilityPreferred) 8 else 0)
         }.sortedByDescending { it.second }
         val best = scored.firstOrNull()?.second ?: 0
         // 多意图保名额：「查高铁，顺便记账，再清缓存」按整句
@@ -436,7 +439,9 @@ object ModelShortlist {
     fun widenOnce(userText: String, tools: List<Tool>,
                   alreadyShown: Set<String>,
                   extraCount: Int = 16): List<Tool> {
-        val routedTools = CapabilityHub.prioritizeTools(tools, userText)
+        val capabilityRouting = CapabilityHub.routeTools(tools, userText)
+        val routedTools = capabilityRouting.tools
+        val capabilityPreferred = capabilityRouting.preferredNames
         val usable = routedTools.map { it.safe() }.filter {
             it.risk != Risk.BLOCK && it.available() &&
                 it.nameEn !in LOCAL_ONLY_TOOLS &&
@@ -444,8 +449,9 @@ object ModelShortlist {
                 it.nameEn !in alreadyShown
         }.distinctBy { it.nameEn }
         val userPieces = ToolCandidateSelector.grams(userText)
-        val scored = usable.map {
-            it to matchScore(userText, userPieces, it)
+        val scored = usable.map { tool ->
+            tool to (matchScore(userText, userPieces, tool) +
+                if (tool.nameEn in capabilityPreferred) 8 else 0)
         }.sortedByDescending { it.second }
         val ordered = LinkedHashSet<Tool>()
         // 放宽时实时保底排最前：上一轮没给搜索/状态，
