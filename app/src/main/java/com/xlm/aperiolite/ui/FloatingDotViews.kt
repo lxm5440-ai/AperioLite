@@ -626,17 +626,17 @@ internal fun FloatingDotService.buildPanel(): LinearLayout {
         orientation = LinearLayout.HORIZONTAL
         gravity = Gravity.CENTER_VERTICAL
     }
-    // 预览图式页眉：小云朵头像 + 名字 + 在线状态
+    // Aperio AI 光点 + 名字 + 在线状态
     header.addView(GlassOrbView(this).apply {
         edgeMode = false
-        contentDescription = "小云朵"
+        contentDescription = "Aperio AI"
     }, LinearLayout.LayoutParams(dp(48), dp(34)))
     val titleBox = LinearLayout(this).apply {
         orientation = LinearLayout.VERTICAL
         setPadding(dp(8), 0, dp(4), 0)
     }
     titleBox.addView(TextView(this).apply {
-        text = "小云朵"
+        text = "Aperio"
         setTextColor(Color.rgb(36, 52, 71))
         textSize = 16f
         maxLines = 1
@@ -644,7 +644,7 @@ internal fun FloatingDotService.buildPanel(): LinearLayout {
         typeface = Typeface.DEFAULT_BOLD
     })
     val status = TextView(this).apply {
-        text = "在线 · 陪你一起 ☁"
+        text = "在线 · AI 助手"
         setTextColor(Color.rgb(90, 140, 110))
         textSize = 11f
         maxLines = 1
@@ -663,13 +663,13 @@ internal fun FloatingDotService.buildPanel(): LinearLayout {
     attachDrag(header, fromPanel = true)
     box.addView(header)
 
-    // 气泡对话：左白气泡（小云朵）+ 右蓝粉气泡（你），像预览图
+    // 气泡对话：左侧助手回复 + 右侧用户消息
     val chatCol = LinearLayout(this).apply {
         orientation = LinearLayout.VERTICAL
         setPadding(0, dp(8), 0, dp(4))
     }
     val body = TextView(this).apply {
-        text = "嗨~ 我是小云朵 ☁\n点说话，或打字发给我。"
+        text = "你好，我是 Aperio。\n点按说话，或输入消息。"
         setTextColor(Color.rgb(52, 70, 92))
         textSize = 14f
         setLineSpacing(0f, 1.18f)
@@ -724,7 +724,7 @@ internal fun FloatingDotService.buildPanel(): LinearLayout {
     box.addView(chips)
 
     val input = EditText(this).apply {
-        hint = "跟小云朵说点什么…"
+        hint = "发送消息给 Aperio…"
         setTextColor(Color.rgb(36, 52, 71))
         setHintTextColor(Color.argb(150, 90, 120, 150))
         textSize = 14f
@@ -1064,7 +1064,7 @@ internal fun FloatingDotService.buildWakeSheet(): LinearLayout {
     box.addView(scroll, LinearLayout.LayoutParams(
         LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f))
 
-    // 底部胶囊：云朵 + 倾听/响应/打字 + 键盘（或发送/暂停）键
+    // 底部胶囊：AI 光点 + 倾听/响应/打字 + 键盘（或发送/暂停）键
     val capsule = LinearLayout(this).apply {
         orientation = LinearLayout.HORIZONTAL
         gravity = Gravity.CENTER_VERTICAL
