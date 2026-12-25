@@ -130,7 +130,11 @@ class CapabilityHubTest {
 
     @Test
     fun requestIntentPromotesMatchingFreeCapabilityTools() {
-        val capabilityTool = FakeTool()
+        val capabilityTool = object : FakeTool() {
+            override val name = "计算器"
+            override val nameEn = "calculator"
+            override val description = "本地计算工具，计算数学表达式"
+        }
         val otherTool = object : FakeTool() {
             override val name = "普通工具"
             override val nameEn = "ordinary_tool"
@@ -152,8 +156,12 @@ class CapabilityHubTest {
         val ordered = CapabilityHub.prioritizeTools(
             listOf(otherTool), "帮我计算 12 乘 8"
         )
-        assertEquals("capability_test_tool", ordered.first().nameEn)
+        assertEquals("calculator", ordered.first().nameEn)
         assertTrue(ordered.any { it.nameEn == "ordinary_tool" })
+        val shortlist = com.xlm.aperiolite.core.ModelShortlist.pick(
+            "帮我计算 12 乘 8", listOf(otherTool), pickLimit = 6
+        )
+        assertTrue(shortlist.tools.any { it.nameEn == "calculator" })
     }
 
     private fun provider(
