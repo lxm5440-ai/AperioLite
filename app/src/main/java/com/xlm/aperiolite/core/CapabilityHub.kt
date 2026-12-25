@@ -302,7 +302,7 @@ private class RegisteredPluginCapabilityProvider(
 
     private val freeLocalIds = setOf(
         "daily", "system", "document", "notifications", "terminal",
-        "clipboard", "devicectl", "calc", "notes", "screenshot",
+        "clipboard", "devicectl", "calc", "notes", "screenshot", "media",
         "files", "settings", "calendar", "qr", "ledger", "countdown",
         "texttools", "quickopen", "deviceinfo", "todo", "habit",
         "calendarinfo", "imageinfo", "imageconvert", "imagezip",
@@ -317,7 +317,7 @@ private class RegisteredPluginCapabilityProvider(
     )
 
     private fun belongs(tool: Tool): Boolean =
-        classifyCapabilityTool(tool) == domain
+        classifyCapabilityTool(tool, pluginId) == domain
 
     private fun liveTools(): List<Tool> =
         current()?.takeIf { it.enabled }?.tools.orEmpty().filter(::belongs)
@@ -336,9 +336,15 @@ private class RegisteredPluginCapabilityProvider(
         CapabilityDomain.PERSONAL_PRODUCTIVITY -> "个人效率"
         CapabilityDomain.IMAGE_PROCESSING -> "图片处理"
     }
-    private val localOnly = pluginId in freeLocalIds
+    private val phoneNetworkProvider = pluginId == "phone" &&
+        domain == CapabilityDomain.WEB_SEARCH
+    private val localOnly = pluginId in freeLocalIds ||
+        (pluginId == "phone" && domain == CapabilityDomain.DEVICE_CONTROL)
     private val cost = when {
-        pluginId in freeLocalIds || pluginId in freeNetworkIds -> CapabilityCost.FREE
+        phoneNetworkProvider -> CapabilityCost.UNKNOWN
+        pluginId in freeLocalIds || pluginId in freeNetworkIds ||
+            (pluginId == "phone" && domain == CapabilityDomain.DEVICE_CONTROL) ->
+            CapabilityCost.FREE
         else -> CapabilityCost.UNKNOWN
     }
 
@@ -392,7 +398,7 @@ private class RegisteredPluginCapabilityProvider(
 }
 
 /** 按单个工具用途分类，避免把一个混合插件包整体误标成某种能力。 */
-private fun classifyCapabilityTool(tool: Tool): CapabilityDomain {
+private fun classifyCapabilityTool(tool: Tool, pluginId: String): CapabilityDomain {
     val id = runCatching { tool.nameEn.lowercase() }.getOrDefault("")
     val text = id + " " +
         runCatching { tool.name.lowercase() }.getOrDefault("") + " " +
@@ -426,7 +432,26 @@ private fun classifyCapabilityTool(tool: Tool): CapabilityDomain {
         has("reminder", "todo", "calendar", "note", "ledger",
             "habit", "countdown", "pomodoro", "bookmark",
             "quick_reply") -> CapabilityDomain.PERSONAL_PRODUCTIVITY
-        else -> CapabilityDomain.PERSONAL_PRODUCTIVITY
+        else -> when (pluginId) {
+            "web", "webread", "ap1_search", "ap1_train" ->
+                CapabilityDomain.WEB_SEARCH
+            "account", "pccontrol", "pluginfile", "ap1_mcp",
+            "ap1_mcp_stdio" -> CapabilityDomain.CONNECTORS
+            "document", "office", "files", "file_ops", "filezip",
+            "archiveinspect" -> CapabilityDomain.DOCUMENT_PARSING
+            "terminal", "codepreview", "root", "shizuku",
+            "ap1_terminal_session", "linuxenv" -> CapabilityDomain.CODE_EXECUTION
+            "system", "settings", "media", "phone", "notifications",
+            "clipboard", "devicectl", "screenshot", "displayctl",
+            "sensor", "deviceinfo", "netinfo", "usagestats" ->
+                CapabilityDomain.DEVICE_CONTROL
+            "calc", "dateinterval", "lifecalc", "timestamp",
+            "encode", "textclean", "colorconv", "randomdecide",
+            "texttools", "textdigest" -> CapabilityDomain.COMPUTE
+            "imageinfo", "imageconvert", "imagezip", "qr", "qrdecode",
+            "imageedit" -> CapabilityDomain.IMAGE_PROCESSING
+            else -> CapabilityDomain.PERSONAL_PRODUCTIVITY
+        }
     }
 }
 
@@ -437,7 +462,9 @@ fun CapabilityHub.syncFromPluginRegistry() {
         syncedPluginProviderIds.forEach { unregister(it) }
         syncedPluginProviderIds.clear()
         PluginRegistry.capabilitySnapshots().forEach { snapshot ->
-            snapshot.tools.map(::classifyCapabilityTool).distinct().forEach { domain ->
+            snapshot.tools.map {
+                classifyCapabilityTool(it, snapshot.manifest.id)
+            }.distinct().forEach { domain ->
                 val provider = RegisteredPluginCapabilityProvider(snapshot, domain)
                 if (register(provider)) syncedPluginProviderIds += provider.descriptor.id
             }
