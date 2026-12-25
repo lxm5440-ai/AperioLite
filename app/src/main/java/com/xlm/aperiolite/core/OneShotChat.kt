@@ -258,9 +258,9 @@ object OneShotChat {
         if (temperature != null) body.put("temperature", temperature)
         for (k in thinkingKeys) body.put(k, thinkingBody.opt(k))
 
-        val nativeGemini = GeminiNative.isNative(base, key, model)
-        val nativeAnthropic = !nativeGemini &&
-            AnthropicNative.isNative(base, key, model)
+        val providerRoute = AICore.route(base, key, model)
+        val nativeGemini = providerRoute.provider == AICore.Provider.GEMINI_NATIVE
+        val nativeAnthropic = providerRoute.provider == AICore.Provider.ANTHROPIC_NATIVE
         val http = SharedHttp.client(connectSec = 15, readSec = 120,
             writeSec = 30,
             callSec = callTimeoutSec.coerceIn(10, 600))
@@ -328,16 +328,7 @@ object OneShotChat {
         liveCall: AtomicReference<okhttp3.Call?>,
         token: Long?, cancelSignal: OneShotCancel?
     ): String {
-        val req = if (nativeGemini)
-            GeminiNative.request(base, key, body)
-        else if (nativeAnthropic)
-            AnthropicNative.request(base, key, body)
-        else Request.Builder()
-            .url(chatCompletionsUrl(base))
-            .header("Authorization", "Bearer " + key.trim())
-            .post(body.toString()
-                .toRequestBody("application/json".toMediaType()))
-            .build()
+        val req = AICore.request(base, key, body)
         val call = http.newCall(req)
         liveCall.set(call)
         if (cancelSignal?.cancelled == true ||
