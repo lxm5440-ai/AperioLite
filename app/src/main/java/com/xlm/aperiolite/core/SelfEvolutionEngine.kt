@@ -64,7 +64,7 @@ object SelfEvolutionEngine {
             val signal = when {
                 measured.size < MIN_SAMPLES -> Signal.INSUFFICIENT_DATA
                 rate!! < 40 -> Signal.NEEDS_REVIEW
-                rate >= 85 -> Signal.PROMISING
+                rate!! >= 85 -> Signal.PROMISING
                 else -> Signal.HEALTHY
             }
             ToolProfile(name, recent.lastOrNull()?.domain.orEmpty(),
