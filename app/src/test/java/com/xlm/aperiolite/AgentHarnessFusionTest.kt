@@ -98,6 +98,37 @@ class AgentHarnessFusionTest {
     }
 
     @Test
+    fun nativeProtocolKeepsParallelCallsInOneProviderTurn() {
+        AgentToolLedger.record(1, "搜索网页", "web_search", "done", "网页结果", sourceTag = "external_read")
+        AgentToolLedger.record(1, "读取邮件", "mail_read", "done", "邮件结果", sourceTag = "external_read")
+        for (format in ToolMessageProtocol.ProviderFormat.entries) {
+            val messages = ToolMessageProtocol.buildMessages(format)
+            assertEquals("same round must be represented by one call/response pair for $format", 2, messages.length())
+            val first = messages.getJSONObject(0)
+            val second = messages.getJSONObject(1)
+            val callCount = when (format) {
+                ToolMessageProtocol.ProviderFormat.OPENAI -> first.getJSONArray("tool_calls").length()
+                ToolMessageProtocol.ProviderFormat.ANTHROPIC -> first.getJSONArray("content").length()
+                ToolMessageProtocol.ProviderFormat.GEMINI -> first.getJSONArray("parts").length()
+            }
+            val resultCount = when (format) {
+                ToolMessageProtocol.ProviderFormat.OPENAI -> 2 // two role=tool messages follow as individual result records in OpenAI
+                ToolMessageProtocol.ProviderFormat.ANTHROPIC -> second.getJSONArray("content").length()
+                ToolMessageProtocol.ProviderFormat.GEMINI -> second.getJSONArray("parts").length()
+            }
+            if (format == ToolMessageProtocol.ProviderFormat.OPENAI) {
+                assertEquals(2, messages.getJSONObject(1).getString("role").let { if (it == "tool") 2 else 0 })
+                assertEquals(2, messages.getJSONObject(2).getString("role").let { if (it == "tool") 2 else 0 })
+                assertEquals(2, callCount)
+            } else {
+                assertEquals(2, callCount)
+                assertEquals(2, resultCount)
+            }
+            assertTrue(ToolMessageProtocol.validatePairing(format, messages))
+        }
+    }
+
+    @Test
     fun pairingValidatorCountsRepeatedGeminiFunctionNames() {
         fun call() = JSONObject().put("functionCall",
             JSONObject().put("name", "web_search")

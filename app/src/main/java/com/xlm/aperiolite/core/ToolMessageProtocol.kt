@@ -40,81 +40,105 @@ object ToolMessageProtocol {
         maxChars: Int = DEFAULT_MAX_CHARS
     ): JSONArray {
         if (entries.isEmpty()) return JSONArray()
+        // 同一模型轮次可能一次发出多个 tool_calls。必须把同轮调用
+        // 放在一个 assistant/model 消息里，再把同轮结果放在一个
+        // tool/user 消息里；逐条交替会破坏 Anthropic/Gemini 的轮次结构。
         val selected = selectByBudget(entries, maxChars.coerceAtLeast(256))
+        val rounds = selected.groupBy { it.round }
         val out = JSONArray()
-        selected.forEachIndexed { idx, entry ->
-            val callId = "ap_call_r${entry.round}_$idx"
-            val toolName = entry.nameEn.ifBlank { "tool_$idx" }
-            val content = formatEntryContent(entry)
+        var globalIndex = 0
+        rounds.forEach { (round, roundEntries) ->
+            val calls = roundEntries.mapIndexed { index, entry ->
+                val callId = "ap_call_r${round}_${globalIndex + index}"
+                val toolName = entry.nameEn.ifBlank { "tool_${globalIndex + index}" }
+                Triple(entry, callId, toolName)
+            }
+            globalIndex += roundEntries.size
             when (format) {
                 ProviderFormat.OPENAI -> {
                     out.put(JSONObject().apply {
                         put("role", "assistant")
                         put("content", JSONObject.NULL)
-                        put("tool_calls", JSONArray().put(JSONObject().apply {
-                            put("id", callId)
-                            put("type", "function")
-                            put("function", JSONObject().apply {
-                                put("name", toolName)
-                                put("arguments", "{}")
-                            })
-                        }))
+                        put("tool_calls", JSONArray().apply {
+                            calls.forEach { (_, callId, toolName) ->
+                                put(JSONObject().apply {
+                                    put("id", callId)
+                                    put("type", "function")
+                                    put("function", JSONObject().apply {
+                                        put("name", toolName)
+                                        put("arguments", "{}")
+                                    })
+                                })
+                            }
+                        })
                     })
-                    out.put(JSONObject().apply {
-                        put("role", "tool")
-                        put("tool_call_id", callId)
-                        put("name", toolName)
-                        put("content", content)
-                    })
+                    calls.forEach { (entry, callId, toolName) ->
+                        out.put(JSONObject().apply {
+                            put("role", "tool")
+                            put("tool_call_id", callId)
+                            put("name", toolName)
+                            put("content", formatEntryContent(entry))
+                        })
+                    }
                 }
-
                 ProviderFormat.ANTHROPIC -> {
                     out.put(JSONObject().apply {
                         put("role", "assistant")
-                        put("content", JSONArray().put(JSONObject().apply {
-                            put("type", "tool_use")
-                            put("id", callId)
-                            put("name", toolName)
-                            put("input", JSONObject())
-                        }))
+                        put("content", JSONArray().apply {
+                            calls.forEach { (_, callId, toolName) ->
+                                put(JSONObject().apply {
+                                    put("type", "tool_use")
+                                    put("id", callId)
+                                    put("name", toolName)
+                                    put("input", JSONObject())
+                                })
+                            }
+                        })
                     })
                     out.put(JSONObject().apply {
                         put("role", "user")
-                        put("content", JSONArray().put(JSONObject().apply {
-                            put("type", "tool_result")
-                            put("tool_use_id", callId)
-                            put("is_error", entry.status == "failed" ||
-                                entry.status == "refused")
-                            put("content", content)
-                        }))
+                        put("content", JSONArray().apply {
+                            calls.forEach { (entry, callId, _) ->
+                                put(JSONObject().apply {
+                                    put("type", "tool_result")
+                                    put("tool_use_id", callId)
+                                    put("is_error", entry.status == "failed" ||
+                                        entry.status == "refused")
+                                    put("content", formatEntryContent(entry))
+                                })
+                            }
+                        })
                     })
                 }
-
                 ProviderFormat.GEMINI -> {
                     out.put(JSONObject().apply {
                         put("role", "model")
-                        put("parts", JSONArray().put(JSONObject().apply {
-                            put("functionCall", JSONObject().apply {
-                                put("name", toolName)
-                                put("args", JSONObject())
-                            })
-                        }))
+                        put("parts", JSONArray().apply {
+                            calls.forEach { (_, _, toolName) ->
+                                put(JSONObject().put("functionCall",
+                                    JSONObject().put("name", toolName)
+                                        .put("args", JSONObject())))
+                            }
+                        })
                     })
                     out.put(JSONObject().apply {
                         put("role", "user")
-                        put("parts", JSONArray().put(JSONObject().apply {
-                            put("functionResponse", JSONObject().apply {
-                                put("name", toolName)
-                                put("response", JSONObject().apply {
-                                    put("status", entry.status)
-                                    put("result", content)
-                                    if (entry.errorCode.isNotBlank()) {
-                                        put("errorCode", entry.errorCode)
-                                        put("retryable", entry.retryable)
-                                    }
-                                })
-                            })
-                        }))
+                        put("parts", JSONArray().apply {
+                            calls.forEach { (entry, _, toolName) ->
+                                put(JSONObject().put("functionResponse",
+                                    JSONObject().apply {
+                                        put("name", toolName)
+                                        put("response", JSONObject().apply {
+                                            put("status", entry.status)
+                                            put("result", formatEntryContent(entry))
+                                            if (entry.errorCode.isNotBlank()) {
+                                                put("errorCode", entry.errorCode)
+                                                put("retryable", entry.retryable)
+                                            }
+                                        })
+                                    }))
+                            }
+                        })
                     })
                 }
             }
@@ -147,17 +171,18 @@ object ToolMessageProtocol {
         entries: List<AgentToolLedger.Entry>,
         maxChars: Int
     ): List<AgentToolLedger.Entry> {
-        val picked = ArrayList<AgentToolLedger.Entry>()
+        // 以轮次为最小裁剪单元，绝不只保留同一批并行调用中的一半。
+        val rounds = entries.groupBy { it.round }.toList()
+        val picked = ArrayList<Pair<Int, List<AgentToolLedger.Entry>>>()
         var used = 0
-        for (i in entries.size - 1 downTo 0) {
-            val e = entries[i]
-            val cost = formatEntryContent(e).length + e.nameEn.length + 64
+        for (i in rounds.indices.reversed()) {
+            val (round, group) = rounds[i]
+            val cost = group.sumOf { formatEntryContent(it).length + it.nameEn.length + 64 }
             if (picked.isNotEmpty() && used + cost > maxChars) break
-            picked.add(e)
+            picked.add(round to group)
             used += cost
         }
-        picked.reverse()
-        return picked
+        return picked.asReversed().flatMap { it.second }
     }
 
     /**
