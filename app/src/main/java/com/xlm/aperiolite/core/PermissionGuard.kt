@@ -91,8 +91,9 @@ object PermissionGuard {
         prefs(ctx).edit().putBoolean(KEY_FLOATING_DESIRED, on).apply()
     }
 
+    /** 唤醒词常驻检测已下线：旧版本偏好即使为 true 也不再恢复服务。 */
     fun setWakeDesired(ctx: Context, on: Boolean) {
-        prefs(ctx).edit().putBoolean(KEY_WAKE_DESIRED, on).apply()
+        prefs(ctx).edit().putBoolean(KEY_WAKE_DESIRED, false).apply()
     }
 
     /**
@@ -108,9 +109,8 @@ object PermissionGuard {
             Settings.canDrawOverlays(ctx.applicationContext)
     }.getOrDefault(false)
 
-    fun wakeDesired(ctx: Context): Boolean =
-        runCatching { prefs(ctx).getBoolean(KEY_WAKE_DESIRED, false) }
-            .getOrDefault(false)
+    @Suppress("UNUSED_PARAMETER")
+    fun wakeDesired(ctx: Context): Boolean = false
 
     /** 手动请求 root 成功后记下：以后进程死了先静默恢复，不再显示「待开启」。 */
     fun markRootDesired(ctx: Context) {
