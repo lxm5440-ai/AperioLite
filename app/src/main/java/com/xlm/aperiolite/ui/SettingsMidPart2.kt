@@ -308,7 +308,8 @@ internal fun MainActivity.settingsPermissionsPart(scope: ColumnScope, s: MainAct
                             CapabilityProbe.probe(this@settingsPermissionsPart)
                         }
                         Text(CapabilityProbe.summary(caps),
-                            color = SubInk, fontSize = 12.sp)
+                            color = SubInk, fontSize = 12.sp,
+                            maxLines = 2, overflow = TextOverflow.Ellipsis)
                         listOf(
                             GuideTarget.AUTO_START,
                             GuideTarget.VENDOR_BATTERY,
@@ -420,10 +421,8 @@ internal fun MainActivity.settingsPermissionsPart(scope: ColumnScope, s: MainAct
                                     }
                                 }.padding(horizontal = 8.dp, vertical = 8.dp))
                         }
-                        Text("默认助手入口：设为默认后，可在三星设置→高级功能→侧键→长按→数字助理中选择 Aperio；系统支持时也可用底部助手手势。", color = SubInk, fontSize = 12.sp)
-                        Text("隐私：圈选截图只在本机做文字识别（OCR），" +
-                            "图片不上传；点翻译时只把识别出的文字" +
-                            "发给已配的智谱免费模型。",
+                        Text("三星设备可在侧键设置中选择 Aperio；也可使用系统助手手势。", color = SubInk, fontSize = 12.sp)
+                        Text("圈选 OCR 在本机完成；翻译时只发送识别出的文字。",
                             color = SubInk, fontSize = 12.sp)
                         Text("应用权限总页", color = Accent, fontSize = 14.sp,
                             modifier = Modifier.clickable {
@@ -505,10 +504,7 @@ internal fun MainActivity.settingsPermissionsPart(scope: ColumnScope, s: MainAct
                             openSettings(android.provider.Settings
                                 .ACTION_ACCESSIBILITY_SETTINGS, false)
                         }
-                        Text("隐私：无障碍只在你让它办事时读当前页面" +
-                            "文字/按钮并点击滑动，不在后台偷看；" +
-                            "读到的页面文字可能随任务发给已配置模型" +
-                            "判断下一步，不用可随时在系统设置关掉。",
+                        Text("仅在你主动调用办事时读取页面内容；不用可在系统设置关闭。",
                             color = SubInk, fontSize = 12.sp)
                         permRow("通知读取",
                             specialPerms[1]) {
@@ -562,7 +558,8 @@ internal fun MainActivity.settingsPermissionsPart(scope: ColumnScope, s: MainAct
                                         maxLines = 1,
                                         overflow = TextOverflow.Ellipsis)
                                     Text(shizukuStatus.note,
-                                        color = SubInk, fontSize = 13.sp)
+                                        color = SubInk, fontSize = 12.sp,
+                                        maxLines = 2, overflow = TextOverflow.Ellipsis)
                                 }
                                 // 已授权不可点（灰字），不误跳下载页；
                                 // 请求发出后就停，不再 fallthrough 打开
@@ -760,11 +757,7 @@ internal fun MainActivity.settingsPermissionsPart(scope: ColumnScope, s: MainAct
                                 color = if (aperioIsDefault) Accent else Ink,
                                 fontSize = 14.sp,
                                 fontWeight = FontWeight.SemiBold)
-                            Text(
-                                "启用后，通过系统助手手势呼出 AP 助手面板，会自动开始连续语音；" +
-                                    "说完自动接着听，可在面板中结束。不会后台常驻监听唤醒词，也不会绕过锁屏或应用隐私限制。",
-                                color = SubInk, fontSize = 12.sp,
-                                lineHeight = 18.sp)
+                            Text("启用后可用系统助手手势呼出 Aperio 并开始语音；不会后台常驻监听唤醒词。", color = SubInk, fontSize = 12.sp)
                             OutlinedButton(
                                 onClick = {
                                     runCatching {
@@ -783,23 +776,9 @@ internal fun MainActivity.settingsPermissionsPart(scope: ColumnScope, s: MainAct
                             ) {
                                 Text("打开默认应用设置", color = Accent)
                             }
-                            Text(
-                                "在「数字助理应用 / Digital assistant app」中选择 Aperio。" +
-                                    "之后可用底部边角助手手势呼出。若使用三键导航，系统可能不提供该手势。",
-                                color = SubInk, fontSize = 12.sp,
-                                lineHeight = 18.sp)
-                            Text(
-                                "Galaxy S20 Ultra：若侧键设置提供「数字助理」选项，可尝试将长按入口设为 Aperio；" +
-                                    "否则用底部系统助手手势呼出 AP。侧键双击也可设置为打开 Aperio。",
-                                color = SubInk, fontSize = 12.sp,
-                                lineHeight = 18.sp)
-                            Text(
-                                "Bixby 不能把「Hi Bixby」唤醒事件或已识别语音直接移交给第三方 AP。" +
-                                    "可在 Bixby → 发现/菜单 → 快捷命令中创建口令，动作选「打开应用 → Aperio」；" +
-                                    "之后说「Hi Bixby」再说这个口令，Bixby 会启动 AP。进入 AP 后再由 AP 自己开始语音，" +
-                                    "这仍是两段式启动，不是 Bixby 自动交接麦克风。",
-                                color = SubInk, fontSize = 12.sp,
-                                lineHeight = 18.sp)
+                            Text("在「数字助理应用」中选择 Aperio；三键导航可能不提供助手手势。", color = SubInk, fontSize = 12.sp)
+                            Text("侧键是否支持数字助理入口取决于系统版本；没有该选项时使用系统助手手势。", color = SubInk, fontSize = 12.sp)
+                            Text("Bixby 不支持直接移交唤醒语音；可用快捷命令打开 Aperio，再由 Aperio 启动语音。", color = SubInk, fontSize = 12.sp)
                         }
                         SectionCard("执行通道", "") {
                             permissionsChannels()

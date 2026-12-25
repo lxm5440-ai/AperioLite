@@ -105,7 +105,8 @@ object AutoMemory {
         cachedRegexMemory20,
         cachedRegexMemory21,
         cachedRegexMemory22,
-        cachedRegexMemory23
+        cachedRegexMemory23,
+        cachedRegexMemory29
     )
     // 分句后没主语的后半句（「我叫小明，住在杭州」），补回「我」再存
     private val barePatterns = listOf(
@@ -263,7 +264,8 @@ object AutoMemory {
             "名字" to listOf("我叫", "名字是", "名字叫", "改名叫", "改名了"),
             "称呼" to listOf("叫我", "称呼我"),
             "回复风格" to listOf("回复简短", "回复简洁", "回复详细", "回答简短",
-                "回答简洁", "回答详细", "用中文回复", "不要英文", "别用英文"),
+                "回答简洁", "回答详细", "用中文回复", "不要英文", "别用英文",
+                "以后回复", "今后回复", "下次回复"),
             "工作" to listOf("公司是", "单位是", "工作单位", "换了工作", "在", ),
             "女儿" to listOf("女儿叫", "女儿是"),
             "儿子" to listOf("儿子叫", "儿子是"),

@@ -59,6 +59,8 @@ class AuditDataVoiceFileTest {
             MemoryItem(1, imported, 1000)))
         assertFalse("严格遵守" in hint)
         assertTrue(AutoMemory.isInstruction("以后回复必须简短"))
+        assertEquals(listOf("以后回复必须简短"),
+            AutoMemory.extract("以后回复必须简短"))
     }
 
     @Test fun fakeCompletionColloquialBlockedNotMisblocked() {

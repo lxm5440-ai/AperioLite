@@ -1182,9 +1182,15 @@ internal fun MainActivity.settingsMid(scope: ColumnScope, s: MainActivity.AppSta
                                 )
                             }
                             AnimatedVisibility(visible = devicePcExpanded) {
-                            DeviceCard("连接电脑端",
-                                listOf(Color(0xFFF4FAFF), Color(0xFFE3F0FF),
-                                    Color(0xFFCDEEDD))) {
+                            Column(
+                                Modifier.fillMaxWidth()
+                                    .clip(RoundedCornerShape(20.dp))
+                                    .background(Color.White.copy(alpha = 0.72f))
+                                    .border(1.dp, Color.White.copy(alpha = 0.95f),
+                                        RoundedCornerShape(20.dp))
+                                    .padding(14.dp),
+                                verticalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
                                 // 连接电脑端卡：模式选择与局域网直连
                                 val devicePcMode: @Composable ColumnScope.() -> Unit = {
                                 Row(horizontalArrangement =

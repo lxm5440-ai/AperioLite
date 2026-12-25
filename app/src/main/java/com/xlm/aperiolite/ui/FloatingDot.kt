@@ -696,8 +696,10 @@ class FloatingDotService : Service() {
                                 val lp = params
                                 val w = lp?.width ?: panelW
                                 val h = lp?.height ?: panelH
-                                val y = max(dp(36),
-                                    wakePanelOriginY - imeBottomInset)
+                                val originY = clampY(wakePanelOriginY, h)
+                                val y = if (imeBottomInset > 0)
+                                    clampY(min(originY, screenH - imeBottomInset - h - dp(12)), h)
+                                else originY
                                 moveTo(lp?.x ?: panelX(), y, w, h, false)
                             } else {
                                 val h = wakeH()
@@ -908,7 +910,10 @@ class FloatingDotService : Service() {
             val lp = params
             val w = lp?.width ?: panelW
             val currentH = lp?.height ?: panelH
-            val y = max(dp(36), wakePanelOriginY - imeBottomInset)
+            val originY = clampY(wakePanelOriginY, currentH)
+            val y = if (imeBottomInset > 0)
+                clampY(min(originY, screenH - imeBottomInset - currentH - dp(12)), currentH)
+            else originY
             moveTo(lp?.x ?: panelX(), y, w, currentH, false)
         } else {
             moveTo(dp(8), wakeY(h), wakeW, h, true)
@@ -1088,6 +1093,7 @@ class FloatingDotService : Service() {
         }
         if (listening) stopListening()
         dispatchWakeFinalInternal(text, fromTyped = true)
+        inputView?.setText("")
     }
 
     /** 等扣费确认时的一句回复：说/打「确认」真生成，「取消」作废，
@@ -1202,40 +1208,16 @@ class FloatingDotService : Service() {
         }
     }
 
-    /** 窗外点击不关闭小窗；用户只通过明确的收起/关闭操作退出。 */
+    /** 光点外部点击可收回；PANEL/WAKE 不监听窗外点击，保持小窗。 */
     private fun onOutsideTouch(e: MotionEvent) {
-        // 保留系统触摸穿透，但不把一次误触当作收窗命令。
-        return
-        if (mode == Mode.EDGE || mode == Mode.CALL) return
-        if (mode == Mode.WAKE) {
-            val imeTop = when {
-                imeBottomInset > 0 -> screenH - imeBottomInset
-                wakeInput?.hasFocus() == true -> screenH - dp(320)
-                else -> screenH
-            }
-            if (e.rawY >= imeTop) return
-            closeWakeSheet()
-            return
-        }
-        if (appForeground) return
-        // 正在听时点外面：停听并恢复唤醒待命，不让麦克风悬着
-        if (listening) stopListening()
-        if (mode == Mode.PANEL) {
-            // 键盘弹着时，落在键盘区域的点击是打字，不是点外面
-            val imeTop = when {
-                imeBottomInset > 0 -> screenH - imeBottomInset
-                inputView?.hasFocus() == true -> screenH - dp(320)
-                else -> screenH
-            }
-            if (e.rawY >= imeTop) return
-        }
-        handler.removeCallbacks(idleRunnable)
-        showEdge(animated = true)
+        if (e.actionMasked == MotionEvent.ACTION_OUTSIDE &&
+            mode == Mode.DOT && !appForeground)
+            showEdge(animated = true)
     }
 
     internal fun scheduleIdle() {
         handler.removeCallbacks(idleRunnable)
-        // 完整光点 4 秒没点就贴边；小窗 25 秒没操作收回
+        // 完整光点 4 秒没点就贴边；小窗 5 分钟无操作收回
         val delay = if (mode == Mode.PANEL || mode == Mode.WAKE)
             5 * 60_000L else 4_000L
         handler.postDelayed(idleRunnable, delay)
