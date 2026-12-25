@@ -141,7 +141,12 @@ object CapabilityHub {
                     "状态检查失败，暂不可用"
                 )
             }
-            CapabilityCandidate(descriptor, availability)
+            CapabilityCandidate(
+                descriptor.copy(
+                    enabled = availability.state != CapabilityAvailabilityState.UNAVAILABLE
+                ),
+                availability
+            )
         }.sortedWith(
             compareBy<CapabilityCandidate> { it.descriptor.domain.ordinal }
                 .thenBy { it.descriptor.title }
@@ -364,7 +369,7 @@ private class RegisteredPluginCapabilityProvider(
     }
 
     override val descriptor = CapabilityDescriptor(
-        id = "plugin.${pluginId.hashCode().toString(16)}.${domain.name.lowercase()}",
+        id = "plugin.${pluginId.lowercase().replace(Regex("[^a-z0-9_.-]"), "_").take(20)}.${pluginId.hashCode().toString(16)}.${domain.name.lowercase()}",
         title = manifest.name + " · " + domainLabel,
         domain = domain,
         source = when {
