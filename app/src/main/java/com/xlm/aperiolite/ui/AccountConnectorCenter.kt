@@ -62,6 +62,7 @@ fun AccountConnectorCenter(
     var ghBusy by remember { mutableStateOf(false) }
     var ghDetail by remember { mutableStateOf("") }
     var ghConfirmDisconnect by remember { mutableStateOf(false) }
+    var githubExpanded by remember { mutableStateOf(false) }
 
     // MCP 状态
     var showMcpEditor by remember { mutableStateOf(false) }
@@ -135,27 +136,37 @@ fun AccountConnectorCenter(
             verticalArrangement = Arrangement.spacedBy(6.dp)
         ) {
         Row(
-            modifier = Modifier.fillMaxWidth(),
+            modifier = Modifier.fillMaxWidth()
+                .clip(RoundedCornerShape(9.dp))
+                .clickable { githubExpanded = !githubExpanded }
+                .padding(vertical = 3.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
-            Text(
-                "GitHub",
-                color = inkColor,
-                fontSize = 14.sp,
-                fontWeight = FontWeight.SemiBold,
-                modifier = Modifier.weight(1f)
-            )
-            Text(
-                "创建令牌",
-                color = accentColor,
-                fontSize = 12.sp,
-                modifier = Modifier
-                    .clickable {
-                        onOpenUrl("https://github.com/settings/personal-access-tokens/new")
-                    }
-                    .padding(horizontal = 6.dp, vertical = 2.dp)
-            )
+            Box(
+                Modifier.size(30.dp).background(accentColor.copy(alpha = 0.10f), RoundedCornerShape(9.dp)),
+                contentAlignment = Alignment.Center
+            ) { Text("⌘", color = accentColor, fontSize = 16.sp) }
+            Spacer(Modifier.width(9.dp))
+            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(1.dp)) {
+                Text("GitHub", color = inkColor, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+                Text(
+                    if (store.accountConfigured("github")) "凭据已保存 · 点击验证连接"
+                    else "未连接 · 使用访问令牌连接",
+                    color = if (store.accountConfigured("github")) Color(0xFF238653) else subInkColor,
+                    fontSize = 10.sp
+                )
+            }
+            Text(if (githubExpanded) "收起 −" else "配置 ＋", color = accentColor, fontSize = 11.sp)
         }
+        if (githubExpanded) {
+        Text(
+            "创建令牌",
+            color = accentColor,
+            fontSize = 11.sp,
+            modifier = Modifier.clickable {
+                onOpenUrl("https://github.com/settings/personal-access-tokens/new")
+            }.padding(vertical = 2.dp)
+        )
         OutlinedTextField(
             value = ghUser,
             onValueChange = { ghUser = it },
@@ -251,6 +262,7 @@ fun AccountConnectorCenter(
                 contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
                 modifier = Modifier.weight(1f).heightIn(min = 36.dp)
             ) { Text("断开", fontSize = 12.sp, color = dangerColor, maxLines = 1) }
+        }
         }
 
         }
