@@ -436,7 +436,8 @@ object ModelShortlist {
     fun widenOnce(userText: String, tools: List<Tool>,
                   alreadyShown: Set<String>,
                   extraCount: Int = 16): List<Tool> {
-        val usable = tools.map { it.safe() }.filter {
+        val routedTools = CapabilityHub.prioritizeTools(tools, userText)
+        val usable = routedTools.map { it.safe() }.filter {
             it.risk != Risk.BLOCK && it.available() &&
                 it.nameEn !in LOCAL_ONLY_TOOLS &&
                 it.nameEn.isNotBlank() &&
