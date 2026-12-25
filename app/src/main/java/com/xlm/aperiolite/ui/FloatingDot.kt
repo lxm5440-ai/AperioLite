@@ -423,7 +423,8 @@ class FloatingDotService : Service() {
             Mode.DOT -> { lp.width = dotW; lp.height = dotH }
             else -> return
         }
-        runCatching { wm?.updateViewLayout(root, lp) }
+        val overlay = root ?: return
+        runCatching { wm?.updateViewLayout(overlay, lp) }
             .onFailure { AppLog.swallowed("FloatingDot", it) }
     }
     // 含文字的固定高按系统字体缩放放大（封顶1.4倍），
@@ -751,6 +752,8 @@ class FloatingDotService : Service() {
         val glass = GlassOrbView(this).apply {
             contentDescription = "Aperio AI 悬浮光点"
             isClickable = true
+            tintColor = dotTintColor
+            opacity = dotOpacity
             setBackgroundColor(Color.TRANSPARENT)
         }
         val mini = buildPanel()
