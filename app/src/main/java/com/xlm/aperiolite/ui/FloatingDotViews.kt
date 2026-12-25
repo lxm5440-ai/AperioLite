@@ -890,7 +890,7 @@ internal fun FloatingDotService.captureWakeScreen(clean: String, gen: Int) {
 // 表达式与文案原文未动。
 /**
  * 小 Bixby 底部胶囊窗（用户截图同款）：倾听时只有底部一条胶囊
- * （云朵 + 正在倾听…/实时文字 + 键盘键），听完向上展开成气泡窗
+ * （AI 光点 + 正在倾听…/实时文字 + 键盘键），听完向上展开成气泡窗
  * （右蓝气泡是你说的、左白气泡是回答、底部胶囊变正在响应/打字）。
  * 不再用侧边小窗接唤醒，也不听完就把 AP 拉到前台。
  */
@@ -1083,7 +1083,7 @@ internal fun FloatingDotService.buildWakeSheet(): LinearLayout {
     }
     capsule.addView(GlassOrbView(this).apply {
         edgeMode = false
-        contentDescription = "小云朵"
+        contentDescription = "Aperio AI"
     }, LinearLayout.LayoutParams(dp(54), dp(38)))
     val input = EditText(this).apply {
         hint = "正在倾听..."
