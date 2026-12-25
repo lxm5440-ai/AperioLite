@@ -151,7 +151,8 @@ class Part3CrossDeviceAndAutomationTest {
             val overdue = scheduler.upsertTask(
                 AutomationTask(
                     name = "一次性漏跑",
-                    rule = ScheduleRule(ScheduleType.ONCE, runAtMs = now - 1_000L)
+                    rule = ScheduleRule(ScheduleType.ONCE, runAtMs = now - 1_000L),
+                    actions = emptyList()
                 )
             )
             val reloaded = AutomationScheduler(storageFile = storeFile, clockMs = { now })

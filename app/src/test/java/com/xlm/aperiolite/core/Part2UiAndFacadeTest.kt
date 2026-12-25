@@ -24,20 +24,20 @@ class Part2UiAndFacadeTest {
         val outputs = mapOf("s1" to "只有开头")
 
         val failVerifier = ModelOutcomeVerifier(object : Part2ModelCaller {
-            override fun complete(systemPrompt: String, userPrompt: String, requireJson: Boolean) =
+            override fun complete(systemPrompt: String, userPrompt: String, requireJson: Boolean): Result<String> =
                 Result.success("FAIL")
         })
         assertFalse(failVerifier.verify(plan, outputs))
 
         val passVerifier = ModelOutcomeVerifier(object : Part2ModelCaller {
-            override fun complete(systemPrompt: String, userPrompt: String, requireJson: Boolean) =
+            override fun complete(systemPrompt: String, userPrompt: String, requireJson: Boolean): Result<String> =
                 Result.success("PASS")
         })
         assertTrue(passVerifier.verify(plan, outputs))
 
         // 模型离线时安全回退为基础非空校验
         val offlineVerifier = ModelOutcomeVerifier(object : Part2ModelCaller {
-            override fun complete(systemPrompt: String, userPrompt: String, requireJson: Boolean) =
+            override fun complete(systemPrompt: String, userPrompt: String, requireJson: Boolean): Result<String> =
                 Result.failure(IllegalStateException("offline"))
         })
         assertTrue(offlineVerifier.verify(plan, outputs))
