@@ -242,9 +242,18 @@ object AutoMemory {
     }
 
     /** 长期指令类记忆：以后/不要/回复风格/称呼等，每次都喂，不等关键词撞上。 */
-    fun isInstruction(text: String): Boolean =
-        !isImported(text) &&
-        instructionWords.any { it in text }
+    fun isInstruction(text: String): Boolean {
+        if (isImported(text)) return false
+        val s = text.trim()
+        // 只把明确面向助手的长期要求常驻注入；普通个人偏好/忌口
+        // （例如「我不要吃辣」）仍作为相关事实，不误升格成全局指令。
+        return cachedRegexMemory11.containsMatchIn(s) ||
+            cachedRegexMemory12.containsMatchIn(s) ||
+            cachedRegexMemory13.containsMatchIn(s) ||
+            cachedRegexMemory14.containsMatchIn(s) ||
+            cachedRegexMemory15.containsMatchIn(s) ||
+            cachedRegexMemory23.containsMatchIn(s)
+    }
 
     /**
      * 同槽位键：新说法替换旧说法，不并存喂模型（住址/名字/家人/生日等）。
