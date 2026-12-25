@@ -141,7 +141,7 @@ internal fun parseShortcutImport(
     }
 }
 
-/** Muse/电脑专用对话页的一条记录：我说的话 + 对方回复。 */
+/** 电脑专用对话页的一条记录：我说的话 + 对方回复。 */
 @Immutable
 internal data class PeerMsg(val mine: String, val reply: String,
     val status: String, val at: Long)
