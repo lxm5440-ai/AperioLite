@@ -29,6 +29,7 @@ class ScreenShareService : Service() {
     private var reader: ImageReader? = null
     private var display: VirtualDisplay? = null
     private var lastFrameAt = 0L
+    private var paused = false
     private var screenOffReceiver: BroadcastReceiver? = null
 
     override fun onBind(intent: Intent?): IBinder? = null
@@ -37,6 +38,14 @@ class ScreenShareService : Service() {
         if (intent?.action == ACTION_STOP) {
             stopCapture()
             stopSelf()
+            return START_NOT_STICKY
+        }
+        if (intent?.action == ACTION_TOGGLE_PAUSE) {
+            paused = !paused
+            ScreenShareSession.latestImageDataUri = ""
+            ScreenShareSession.active = !paused
+            if (!paused) lastFrameAt = 0L
+            updateNotification()
             return START_NOT_STICKY
         }
         val resultCode = intent?.getIntExtra(EXTRA_RESULT_CODE, 0) ?: 0
@@ -82,6 +91,7 @@ class ScreenShareService : Service() {
                 reader?.surface, null, null
             )
             reader?.setOnImageAvailableListener({ source ->
+                if (paused) { source.acquireLatestImage()?.close(); return@setOnImageAvailableListener }
                 val now = System.currentTimeMillis()
                 if (now - lastFrameAt < FRAME_INTERVAL_MS) {
                     source.acquireLatestImage()?.close()
@@ -168,6 +178,21 @@ class ScreenShareService : Service() {
         } else startForeground(NOTIFICATION_ID, built)
     }
 
+    private fun updateNotification() {
+        val channelId = "aperio_screen_share"
+        val flags = PendingIntent.FLAG_UPDATE_CURRENT or (if (Build.VERSION.SDK_INT >= 23) PendingIntent.FLAG_IMMUTABLE else 0)
+        val stop = PendingIntent.getService(this, 7731, Intent(this, ScreenShareService::class.java).setAction(ACTION_STOP), flags)
+        val toggle = PendingIntent.getService(this, 7732, Intent(this, ScreenShareService::class.java).setAction(ACTION_TOGGLE_PAUSE), flags)
+        val builder = if (Build.VERSION.SDK_INT >= 26) Notification.Builder(this, channelId) else Notification.Builder(this)
+        val n = builder.setSmallIcon(android.R.drawable.ic_menu_view)
+            .setContentTitle(if (paused) "Aperio 屏幕共享已暂停" else "Aperio 正在共享屏幕")
+            .setContentText(if (paused) "暂停期间不会采集屏幕画面" else "发送消息时附加最新屏幕画面")
+            .setOngoing(true)
+            .addAction(Notification.Action.Builder(null, if (paused) "继续共享" else "暂停共享", toggle).build())
+            .addAction(Notification.Action.Builder(null, "结束共享", stop).build()).build()
+        getSystemService(NotificationManager::class.java).notify(NOTIFICATION_ID, n)
+    }
+
     private fun stopCapture() {
         ScreenShareSession.clear()
         screenOffReceiver?.let { receiver ->
@@ -191,6 +216,7 @@ class ScreenShareService : Service() {
 
     companion object {
         const val ACTION_STOP = "com.xlm.aperiolite.action.STOP_SCREEN_SHARE"
+        const val ACTION_TOGGLE_PAUSE = "com.xlm.aperiolite.action.TOGGLE_SCREEN_SHARE_PAUSE"
         const val EXTRA_RESULT_CODE = "screen_result_code"
         const val EXTRA_RESULT_DATA = "screen_result_data"
         private const val NOTIFICATION_ID = 7730
