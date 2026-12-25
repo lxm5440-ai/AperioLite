@@ -44,6 +44,7 @@ class Part3ConnectorsSecurityNotificationTest {
         assertTrue(ExternalConnectorHub.validateOutboundUrl("https://127.0.0.1/admin").isFailure)
         assertTrue(ExternalConnectorHub.validateOutboundUrl("https://192.168.1.1/status").isFailure)
         assertTrue(ExternalConnectorHub.validateOutboundUrl("http://127.0.0.1:8080/health", allowLocal = true).isSuccess)
+        assertTrue(ExternalConnectorHub.validateOutboundUrlAsync("https://localhost/admin").get().isFailure)
 
         // CRLF 请求头注入拦截
         assertTrue(ExternalConnectorHub.sanitizeHeaders(mapOf("X-Test" to "ok\r\nBcc:evil")).isFailure)

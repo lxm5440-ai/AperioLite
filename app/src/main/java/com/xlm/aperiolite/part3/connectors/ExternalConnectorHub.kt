@@ -8,6 +8,7 @@ import java.security.SecureRandom
 import java.util.Base64
 import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.CompletableFuture
 import javax.crypto.Mac
 import javax.crypto.spec.SecretKeySpec
 
@@ -73,19 +74,63 @@ class ExternalConnectorHub(
             if (scheme != "https" && !(allowLocal && scheme == "http")) {
                 return Result.failure(SecurityException("外部连接器仅允许 HTTPS 协议: $scheme"))
             }
-            if (!allowLocal && isPrivateOrLoopbackHost(host)) {
+            if (!allowLocal && isObviouslyPrivateHost(host)) {
                 return Result.failure(SecurityException("出于 SSRF 防护，禁止访问内网或环回主机: $host"))
             }
             return Result.success(uri)
         }
 
-        private fun isPrivateOrLoopbackHost(host: String): Boolean {
-            if (host == "localhost" || host.endsWith(".local") || host == "0.0.0.0" || host == "::1") return true
-            val addr = runCatching { InetAddress.getByName(host) }.getOrNull() ?: return false
-            return addr.isLoopbackAddress ||
-                addr.isLinkLocalAddress ||
-                addr.isSiteLocalAddress ||
-                addr.isAnyLocalAddress
+        /**
+         * DNS-backed SSRF validation. Name resolution is deliberately performed only
+         * on the CompletableFuture worker, never on the caller/UI thread. Call this
+         * immediately before opening an outbound connection and use the returned URI.
+         */
+        fun validateOutboundUrlAsync(
+            rawUrl: String,
+            allowLocal: Boolean = false
+        ): CompletableFuture<Result<URI>> {
+            val parsed = validateOutboundUrl(rawUrl, allowLocal)
+            if (parsed.isFailure || allowLocal) return CompletableFuture.completedFuture(parsed)
+            return CompletableFuture.supplyAsync {
+                val uri = parsed.getOrThrow()
+                val host = uri.host
+                val privateAddress = runCatching {
+                    InetAddress.getAllByName(host).any { addr ->
+                        addr.isLoopbackAddress || addr.isLinkLocalAddress ||
+                            addr.isSiteLocalAddress || addr.isAnyLocalAddress
+                    }
+                }.getOrElse { true } // DNS failure is fail-closed.
+                if (privateAddress) {
+                    Result.failure(SecurityException("出于 SSRF 防护，DNS 解析指向内网、环回或不可达主机: $host"))
+                } else {
+                    Result.success(uri)
+                }
+            }
+        }
+
+        private fun isObviouslyPrivateHost(host: String): Boolean {
+            val normalized = host.removePrefix("[").removeSuffix("]").lowercase()
+            if (normalized == "localhost" || normalized.endsWith(".localhost") ||
+                normalized.endsWith(".local") || normalized == "0.0.0.0" ||
+                normalized == "::1" || normalized == "::" ||
+                normalized.startsWith("fc") || normalized.startsWith("fd") ||
+                normalized.startsWith("fe80:")
+            ) return true
+            val octets = normalized.split('.')
+            if (octets.size != 4 || octets.any { it.isEmpty() || it.any { ch -> !ch.isDigit() } }) {
+                // IPv6 literals are resolved asynchronously; block them synchronously
+                // unless an async validation is explicitly used.
+                return normalized.contains(':')
+            }
+            val ip = octets.map { it.toIntOrNull() ?: return true }
+            if (ip.any { it !in 0..255 }) return true
+            return ip[0] == 10 ||
+                ip[0] == 127 ||
+                (ip[0] == 169 && ip[1] == 254) ||
+                (ip[0] == 172 && ip[1] in 16..31) ||
+                (ip[0] == 192 && ip[1] == 168) ||
+                (ip[0] == 100 && ip[1] in 64..127) ||
+                ip[0] >= 224
         }
 
         /** 清洗 HTTP 请求头，阻断 CRLF 注入风险。 */
@@ -148,6 +193,19 @@ class ExternalConnectorHub(
         }
         accounts[account.accountId] = account
         return Result.success(account)
+    }
+
+    /** DNS-resolved validation variant for UI and network workflows; never blocks the caller. */
+    fun bindAccountAsync(account: ConnectedAccount): CompletableFuture<Result<ConnectedAccount>> {
+        if (account.baseUrl.isBlank()) {
+            return CompletableFuture.completedFuture(bindAccount(account))
+        }
+        return validateOutboundUrlAsync(account.baseUrl).thenApply { validation ->
+            validation.fold(
+                onSuccess = { bindAccount(account) },
+                onFailure = { Result.failure(it) }
+            )
+        }
     }
 
     fun unbindAccount(accountId: String): Boolean =
