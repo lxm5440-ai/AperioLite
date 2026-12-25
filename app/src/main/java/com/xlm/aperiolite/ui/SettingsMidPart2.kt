@@ -133,8 +133,8 @@ internal fun MainActivity.settingsPermissionsPart(scope: ColumnScope, s: MainAct
     with(s) {
                         if (settingsSection == "permissions") {
                         // 权限就是权限：独立页，只管权限与办事通道，不混模型/通用
-                        SectionCard("权限与通道", "",
-                            listOf(Color(0xFFF8FBFF), Color(0xFFEAF3FF))) {
+                        Column(verticalArrangement =
+                            Arrangement.spacedBy(10.dp)) {
                         // 权限卡：麦克风/通知/唤醒
                         val permissionsBasic: @Composable ColumnScope.() -> Unit = {
                         val micOk = checkSelfPermission(
@@ -207,288 +207,7 @@ internal fun MainActivity.settingsPermissionsPart(scope: ColumnScope, s: MainAct
                                         "不弹窗"
                                 })
                         }
-                        var wakeOn by remember(resumeTick) { mutableStateOf(
-                            com.xlm.aperiolite.voice.WakeService.running ||
-                                PermissionGuard.wakeDesired(this@settingsPermissionsPart)) }
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            Text("唤醒「小欧小欧」", color = Ink, fontSize = 15.sp,
-                                modifier = Modifier.weight(1f))
-                            CompactSwitch(checked = wakeOn, onCheckedChange = { on ->
-                                if (on && checkSelfPermission(
-                                        android.Manifest.permission.RECORD_AUDIO) !=
-                                    android.content.pm.PackageManager.PERMISSION_GRANTED) {
-                                    notice = "先开启麦克风，再开唤醒"
-                                    micGuidePermission.launch(
-                                        android.Manifest.permission.RECORD_AUDIO)
-                                    return@CompactSwitch
-                                }
-                                wakeOn = on
-                                PermissionGuard.setWakeDesired(
-                                    this@settingsPermissionsPart, on)
-                                val intent = android.content.Intent(
-                                    this@settingsPermissionsPart,
-                                    com.xlm.aperiolite.voice.WakeService::class.java)
-                                if (on) {
-                                    runCatching { startForegroundService(intent) }.onFailure { AppLog.swallowed("MainActivity", it) }
-                                        .onFailure { wakeOn = false; notice = "唤醒服务启动失败" }
-                                } else stopService(intent)
-                            })
-                        }
-                        wakeSensitivityRow(s)
-                        // 新旧唤醒切换：离线异常/想对比时一键
-                        // 切回旧在线待命，约 2 秒内生效不用重启
-                        var wakeOfflineOn by remember(resumeTick) {
-                            mutableStateOf(store.wakeOfflineEnabled)
-                        }
-                        Row(verticalAlignment =
-                            Alignment.CenterVertically) {
-                            Column(Modifier.weight(1f)) {
-                                Text("离线唤醒（新）", color = Ink,
-                                    fontSize = 15.sp)
-                                Text(
-                                    if (wakeOfflineOn)
-                                        "本机模型待命，不联网不起识别器"
-                                    else
-                                        "已切旧在线待命，喊词走联网确认",
-                                    color = SubInk, fontSize = 12.sp)
-                            }
-                            CompactSwitch(checked = wakeOfflineOn,
-                                onCheckedChange = { on ->
-                                    wakeOfflineOn = on
-                                    store.wakeOfflineEnabled = on
-                                })
-                        }
-                        var wakeAckOn by remember(resumeTick) {
-                            mutableStateOf(store.wakeAckEnabled)
-                        }
-                        Row(verticalAlignment =
-                            Alignment.CenterVertically) {
-                            Column(Modifier.weight(1f)) {
-                                Text("唤醒应答", color = Ink,
-                                    fontSize = 15.sp)
-                                Text(
-                                    if (wakeAckOn)
-                                        "只喊唤醒词时先答「在的，请说」再听指令"
-                                    else
-                                        "喊醒后不说话，直接听指令",
-                                    color = SubInk, fontSize = 12.sp)
-                            }
-                            CompactSwitch(checked = wakeAckOn,
-                                onCheckedChange = { on ->
-                                    wakeAckOn = on
-                                    store.wakeAckEnabled = on
-                                })
-                        }
-                        var wakeToneOn by remember(resumeTick) {
-                            mutableStateOf(store.wakeHitToneEnabled)
-                        }
-                        Row(verticalAlignment =
-                            Alignment.CenterVertically) {
-                            Text("唤醒提示音", color = Ink,
-                                fontSize = 15.sp,
-                                modifier = Modifier.weight(1f))
-                            CompactSwitch(checked = wakeToneOn,
-                                onCheckedChange = { on ->
-                                    wakeToneOn = on
-                                    store.wakeHitToneEnabled = on
-                                })
-                        }
-                        // 触发数据记录：调灵敏度看真数不靠体感
-                        val wakeStats = remember(resumeTick) {
-                            val last = store.wakeLastHitAt
-                            val lastText = if (last > 0L) {
-                                " · 上次 " +
-                                    java.text.SimpleDateFormat(
-                                        "MM-dd HH:mm",
-                                        java.util.Locale.CHINA)
-                                        .format(java.util.Date(last)) +
-                                    "「" + store.wakeLastKeyword + "」"
-                            } else ""
-                            "离线已唤醒 " + store.wakeOfflineHits +
-                                " 次 · 防重复压掉 " +
-                                store.wakeOfflineSuppressed +
-                                " 次 · 退回在线 " +
-                                store.wakeOfflineFallbacks +
-                                " 次" + lastText
-                        }
-                        Text(wakeStats, color = SubInk,
-                            fontSize = 12.sp)
-                        // 声纹软验证 + 两级听能力明示：软件
-                        // 唤醒不是系统 DSP，状态说清不假装
-                        var vpTick by remember {
-                            mutableStateOf(0)
-                        }
-                        var vpBusy by remember {
-                            mutableStateOf(false)
-                        }
-                        val vpProfile = remember(
-                            resumeTick, vpTick) {
-                            com.xlm.aperiolite.voice
-                                .WakeVoiceprint.Profile.decode(
-                                    store.wakeVoiceprintProfile)
-                        }
-                        val vpSamples = vpProfile?.samples ?: 0
-                        Text(
-                            "两级听：本机先筛人声、离线模型再判词" +
-                                "（软件唤醒，非系统低功耗芯片）· " +
-                                if (com.xlm.aperiolite.voice
-                                        .OfflineWake.ready)
-                                    "离线引擎已就绪"
-                                else "离线引擎未就绪",
-                            color = SubInk, fontSize = 12.sp)
-                        Row(verticalAlignment =
-                            Alignment.CenterVertically) {
-                            Column(Modifier.weight(1f)) {
-                                Text("声纹唤醒", color = Ink,
-                                    fontSize = 15.sp)
-                                Text(
-                                    when {
-                                        vpSamples == 0 ->
-                                            "未录入；录 3 遍" +
-                                                "「小欧小欧」" +
-                                                "只认你的声音"
-                                        vpSamples < 3 ->
-                                            "已录 " + vpSamples +
-                                                " 遍，再录 " +
-                                                (3 - vpSamples) +
-                                                " 遍就能用"
-                                        else ->
-                                            "已录 " + vpSamples +
-                                                " 遍 · 本人 " +
-                                                store
-                                                    .wakeVoiceprintOwnerHits +
-                                                " 次 · 不确定 " +
-                                                store
-                                                    .wakeVoiceprintUncertainHits +
-                                                " 次 · 拦下 " +
-                                                store
-                                                    .wakeVoiceprintStrangerBlocked +
-                                                " 次" +
-                                                if (store
-                                                        .wakeVoiceprintLastScore >= 0)
-                                                    " · 上次相似度 " +
-                                                        store
-                                                            .wakeVoiceprintLastScore +
-                                                        "%"
-                                                else ""
-                                    },
-                                    color = SubInk,
-                                    fontSize = 12.sp)
-                            }
-                            Text(
-                                if (vpBusy) "录音中喊「小欧小欧」"
-                                else "录一遍",
-                                color = Accent, fontSize = 14.sp,
-                                modifier = Modifier.clickable {
-                                    if (!vpBusy) {
-                                        if (checkSelfPermission(
-                                                android.Manifest
-                                                    .permission
-                                                    .RECORD_AUDIO) !=
-                                            android.content.pm
-                                                .PackageManager
-                                                .PERMISSION_GRANTED) {
-                                            notice =
-                                                "先开启麦克风，再录声纹"
-                                            micGuidePermission.launch(
-                                                android.Manifest
-                                                    .permission
-                                                    .RECORD_AUDIO)
-                                        } else {
-                                            vpBusy = true
-                                            notice =
-                                                "录音中，喊「小欧小欧」"
-                                            com.xlm.aperiolite.voice
-                                                .VoiceprintEnroll
-                                                .recordOnce(
-                                                    this@settingsPermissionsPart
-                                                ) { _, msg ->
-                                                    vpBusy = false
-                                                    vpTick++
-                                                    notice = msg
-                                                }
-                                        }
-                                    }
-                                })
-                            if (vpSamples > 0) {
-                                Spacer(Modifier.width(12.dp))
-                                Text("清除", color = SubInk,
-                                    fontSize = 14.sp,
-                                    modifier = Modifier.clickable {
-                                        store.clearWakeVoiceprint()
-                                        vpTick++
-                                        notice = "声纹已清除"
-                                    })
-                            }
-                        }
-                        if (vpSamples >= 3) {
-                            var vpStrict by remember(
-                                resumeTick, vpTick) {
-                                mutableStateOf(
-                                    store.wakeVoiceprintStrict)
-                            }
-                            Row(verticalAlignment =
-                                Alignment.CenterVertically) {
-                                Column(Modifier.weight(1f)) {
-                                    Text("严格声纹", color = Ink,
-                                        fontSize = 15.sp)
-                                    Text(
-                                        if (vpStrict)
-                                            "明显不像本人的唤醒拦下，" +
-                                                "不确定照样放行"
-                                        else
-                                            "只记录相似度，不拦唤醒" +
-                                                "（推荐先这样观察）",
-                                        color = SubInk,
-                                        fontSize = 12.sp)
-                                }
-                                CompactSwitch(
-                                    checked = vpStrict,
-                                    onCheckedChange = { on ->
-                                        vpStrict = on
-                                        store.wakeVoiceprintStrict =
-                                            on
-                                    })
-                            }
-                        }
-                        // 待命听声时系统会一直显示麦克风指示点，先说清
-                        // 不是偷听；通知栏「暂停唤醒」不用进应用就能关
-                        Text("唤醒待命本机听声，会显示麦克风指示点；喊醒后听指令要联网，通知栏可暂停",
-                            color = SubInk, fontSize = 12.sp)
-                        // Android 14 起全屏通知要手动授予：没开锁屏唤醒
-                        // 可能弹不出来，给直达系统设置页的入口，回前台自动重检
-                        val fullScreenOk = remember(resumeTick, wakeOn) {
-                            android.os.Build.VERSION.SDK_INT < 34 ||
-                                runCatching {
-                                    getSystemService(
-                                        android.app.NotificationManager::class.java)
-                                        .canUseFullScreenIntent()
-                                }.getOrDefault(false)
-                        }
-                        if (wakeOn && !fullScreenOk) {
-                            Row(verticalAlignment =
-                                Alignment.CenterVertically) {
-                                Text("全屏通知未开，锁屏唤醒可能弹不出来",
-                                    color = SubInk, fontSize = 13.sp,
-                                    modifier = Modifier.weight(1f))
-                                Text("去开启", color = Accent,
-                                    fontSize = 14.sp,
-                                    modifier = Modifier.clickable {
-                                        runCatching {
-                                            startActivity(
-                                                android.content.Intent(
-                                                    android.provider.Settings
-                                                        .ACTION_MANAGE_APP_USE_FULL_SCREEN_INTENT,
-                                                    Uri.parse(
-                                                        "package:" +
-                                                            packageName)))
-                                        }.onFailure {
-                                            notice = "打不开全屏通知设置页"
-                                        }
-                                    }.padding(horizontal = 12.dp,
-                                        vertical = 8.dp))
-                            }
-                        }
+                        // 唤醒词常驻检测已按产品取舍移除；普通点按语音、系统助手和通话不受影响。
                         // 后台保活：电池优化会杀唤醒/悬浮/提醒，
                         // 给豁免引导，状态实测、回前台重检
                         val batteryOk = remember(resumeTick) {
@@ -505,9 +224,9 @@ internal fun MainActivity.settingsPermissionsPart(scope: ColumnScope, s: MainAct
                                 Text("后台保活（电池豁免）", color = Ink,
                                     fontSize = 15.sp)
                                 Text(if (batteryOk)
-                                    "已豁免，唤醒/悬浮/提醒不易被系统杀掉"
-                                    else "未豁免：系统省电可能杀掉唤醒、" +
-                                        "悬浮窗和提醒，建议开启",
+                                    "已豁免，悬浮窗、后台任务和提醒更稳定"
+                                    else "未豁免：系统省电可能限制悬浮窗、" +
+                                        "后台任务和提醒，建议开启",
                                     color = SubInk, fontSize = 12.sp)
                             }
                             if (batteryOk) Text("已开启", color = Accent,
@@ -954,10 +673,16 @@ internal fun MainActivity.settingsPermissionsPart(scope: ColumnScope, s: MainAct
                         }
                         Spacer(Modifier.height(4.dp))
                         }
-                        permissionGuardRow(s)
-                        permissionsBasic()
-                        permissionsOverlay()
-                        permissionsChannels()
+                        SectionCard("基础权限", "") {
+                            permissionGuardRow(s)
+                            permissionsBasic()
+                        }
+                        SectionCard("悬浮与系统助手", "") {
+                            permissionsOverlay()
+                        }
+                        SectionCard("执行通道", "") {
+                            permissionsChannels()
+                        }
                         }
                         }
     }
