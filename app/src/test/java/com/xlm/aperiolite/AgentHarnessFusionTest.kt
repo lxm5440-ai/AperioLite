@@ -99,39 +99,26 @@ class AgentHarnessFusionTest {
 
     @Test
     fun pairingValidatorCountsRepeatedGeminiFunctionNames() {
+        fun call() = JSONObject().put("functionCall",
+            JSONObject().put("name", "web_search")
+                .put("args", JSONObject()))
+        fun response() = JSONObject().put("functionResponse",
+            JSONObject().put("name", "web_search")
+                .put("response", JSONObject()))
+
         val valid = JSONArray()
-            .put(JSONObject().put("role", "model").put("parts",
-                JSONArray()
-                    .put(JSONObject().put("functionCall",
-                        JSONObject().put("name", "web_search")
-                            .put("args", JSONObject())))
-                    .put(JSONObject().put("functionCall",
-                        JSONObject().put("name", "web_search")
-                            .put("args", JSONObject()))))
-            .put(JSONObject().put("role", "user").put("parts",
-                JSONArray()
-                    .put(JSONObject().put("functionResponse",
-                        JSONObject().put("name", "web_search")
-                            .put("response", JSONObject())))
-                    .put(JSONObject().put("functionResponse",
-                        JSONObject().put("name", "web_search")
-                            .put("response", JSONObject()))))
+        valid.put(JSONObject().put("role", "model")
+            .put("parts", JSONArray().put(call()).put(call())))
+        valid.put(JSONObject().put("role", "user")
+            .put("parts", JSONArray().put(response()).put(response())))
         assertTrue(ToolMessageProtocol.validatePairing(
             ToolMessageProtocol.ProviderFormat.GEMINI, valid))
 
         val duplicateResponse = JSONArray()
-            .put(JSONObject().put("role", "model").put("parts",
-                JSONArray().put(JSONObject().put("functionCall",
-                    JSONObject().put("name", "web_search")
-                        .put("args", JSONObject()))))
-            .put(JSONObject().put("role", "user").put("parts",
-                JSONArray()
-                    .put(JSONObject().put("functionResponse",
-                        JSONObject().put("name", "web_search")
-                            .put("response", JSONObject())))
-                    .put(JSONObject().put("functionResponse",
-                        JSONObject().put("name", "web_search")
-                            .put("response", JSONObject()))))
+        duplicateResponse.put(JSONObject().put("role", "model")
+            .put("parts", JSONArray().put(call())))
+        duplicateResponse.put(JSONObject().put("role", "user")
+            .put("parts", JSONArray().put(response()).put(response())))
         assertFalse(ToolMessageProtocol.validatePairing(
             ToolMessageProtocol.ProviderFormat.GEMINI, duplicateResponse))
     }
