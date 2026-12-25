@@ -3,5 +3,5 @@
     android:sessionService="com.xlm.aperiolite.ui.CircleAssistantSessionService"
     android:recognitionService="com.xlm.aperiolite.ui.CircleRecognitionService"
     android:supportsAssist="true"
-    android:supportsLaunchVoiceAssistFromKeyguard="false"
+    android:supportsLaunchVoiceAssistFromKeyguard="true"
     android:supportsLocalInteraction="false" />
