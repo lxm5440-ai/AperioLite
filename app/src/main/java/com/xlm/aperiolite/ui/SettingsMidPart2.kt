@@ -725,10 +725,15 @@ internal fun MainActivity.settingsPermissionsPart(scope: ColumnScope, s: MainAct
                                 color = SubInk, fontSize = 12.sp,
                                 lineHeight = 18.sp)
                             Text(
-                                "Galaxy S20 Ultra：侧键长按通常仍是 Bixby 或电源菜单；" +
-                                    "可到「设置 → 高级功能 → 侧键 → 双击 → 打开应用」选择 Aperio。" +
-                                    "也可以对 Bixby 说「Hi Bixby，打开 Aperio」启动应用，" +
-                                    "但这只是打开应用，不等于把 Bixby 的唤醒词改成 Aperio。",
+                                "Galaxy S20 Ultra：若侧键设置提供「数字助理」选项，可尝试将长按入口设为 Aperio；" +
+                                    "否则用底部系统助手手势呼出 AP。侧键双击也可设置为打开 Aperio。",
+                                color = SubInk, fontSize = 12.sp,
+                                lineHeight = 18.sp)
+                            Text(
+                                "Bixby 不能把「Hi Bixby」唤醒事件或已识别语音直接移交给第三方 AP。" +
+                                    "可在 Bixby → 发现/菜单 → 快捷命令中创建口令，动作选「打开应用 → Aperio」；" +
+                                    "之后说「Hi Bixby」再说这个口令，Bixby 会启动 AP。进入 AP 后再由 AP 自己开始语音，" +
+                                    "这仍是两段式启动，不是 Bixby 自动交接麦克风。",
                                 color = SubInk, fontSize = 12.sp,
                                 lineHeight = 18.sp)
                         }
