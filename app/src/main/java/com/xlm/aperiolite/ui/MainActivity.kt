@@ -10364,11 +10364,11 @@ class MainActivity : ComponentActivity() {
                                 .shadow(6.dp, RoundedCornerShape(999.dp))
                                 .clip(RoundedCornerShape(999.dp))
                                 .background(TopGlassBrush)
-                                .border(1.5.dp, Color.White.copy(alpha = 0.95f),
+                                .border(1.dp, Color.White.copy(alpha = 0.68f),
                                     RoundedCornerShape(999.dp))
                                 .semantics { contentDescription = "模型与思考程度" }
                                 .clickable { showTopMenu = true }
-                                .padding(horizontal = 10.dp, vertical = 5.dp),
+                                .padding(horizontal = 8.dp, vertical = 3.dp),
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.Center
                         ) {
