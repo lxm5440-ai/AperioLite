@@ -688,6 +688,12 @@ internal fun FloatingDotService.buildPanel(): LinearLayout {
         setPadding(0, dp(8), 0, dp(4))
     }
     panelChatColumn = chatCol
+    val panelHistory = LinearLayout(this).apply {
+        orientation = LinearLayout.VERTICAL
+        setPadding(0, 0, 0, dp(6))
+    }
+    panelHistoryColumn = panelHistory
+    chatCol.addView(panelHistory)
     val body = TextView(this).apply {
         text = "你好，我是 Aperio。\n点按说话，或输入消息。"
         setTextColor(Color.rgb(52, 70, 92))
@@ -1214,6 +1220,66 @@ internal fun FloatingDotService.buildWakeSheet(): LinearLayout {
         LinearLayout.LayoutParams.WRAP_CONTENT).apply { topMargin = dp(8) })
     return box
 }
+
+
+/** 将最近保存的会话绘制到悬浮小窗；只读历史，不改变主聊天记录。 */
+private fun FloatingDotService.renderFloatingHistory(target: LinearLayout?) {
+    target ?: return
+    target.removeAllViews()
+    val history = runCatching { Store(this).loadHistory() }
+        .getOrDefault(emptyList())
+        .filter { it.text.isNotBlank() }
+        .takeLast(30)
+    if (history.isEmpty()) {
+        val hint = TextView(this).apply {
+            text = "这里会显示最近的聊天记录"
+            setTextColor(Color.rgb(105, 125, 148))
+            textSize = 12f
+            setPadding(dp(8), dp(8), dp(8), dp(12))
+        }
+        target.addView(hint)
+        return
+    }
+    history.forEach { msg ->
+        val mine = msg.role == "user"
+        val bubble = TextView(this).apply {
+            text = msg.text.take(1600)
+            setTextColor(if (mine) Color.rgb(40, 58, 84)
+                else Color.rgb(52, 70, 92))
+            textSize = 13.5f
+            setLineSpacing(0f, 1.16f)
+            setPadding(dp(11), dp(8), dp(11), dp(8))
+            maxWidth = (screenW * 0.78f).toInt()
+            background = if (mine) GradientDrawable(
+                GradientDrawable.Orientation.LEFT_RIGHT,
+                intArrayOf(Color.rgb(220, 237, 255),
+                    Color.rgb(205, 229, 255))
+            ).apply { cornerRadius = dp(17).toFloat() }
+            else GradientDrawable().apply {
+                cornerRadius = dp(17).toFloat()
+                setColor(Color.argb(205, 255, 255, 255))
+                setStroke(max(1, dp(1)),
+                    Color.argb(95, 175, 195, 218))
+            }
+        }
+        target.addView(bubble, LinearLayout.LayoutParams(
+            LinearLayout.LayoutParams.WRAP_CONTENT,
+            LinearLayout.LayoutParams.WRAP_CONTENT).apply {
+            gravity = if (mine) Gravity.END else Gravity.START
+            leftMargin = if (mine) dp(34) else 0
+            rightMargin = if (mine) 0 else dp(34)
+            topMargin = dp(5)
+            bottomMargin = dp(2)
+        })
+    }
+}
+
+/** 最近对话分别显示在普通光点小窗和语音小窗。 */
+internal fun FloatingDotService.refreshPanelConversationHistory() =
+    renderFloatingHistory(panelHistoryColumn)
+
+internal fun FloatingDotService.refreshWakeConversationHistory() =
+    renderFloatingHistory(wakeHistoryColumn)
 
 /** 回复结束 5 秒没下一条自动结束会话（用户定死，
  *  判定见 FollowUpSilenceLogic）：按最后真说话活动算，
