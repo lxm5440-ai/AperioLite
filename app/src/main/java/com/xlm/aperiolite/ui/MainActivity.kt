@@ -101,7 +101,6 @@ import com.xlm.aperiolite.data.saveTaskLog
 import com.xlm.aperiolite.tools.*
 import com.xlm.aperiolite.backup.GithubBackup
 import com.xlm.aperiolite.backup.LocalBackup
-import com.xlm.aperiolite.backup.MuseRelayBackup
 import com.xlm.aperiolite.local.*
 import com.xlm.aperiolite.voice.CallBargeIn
 import com.xlm.aperiolite.voice.FollowUpSilenceLogic
@@ -152,9 +151,6 @@ class MainActivity : ComponentActivity() {
     private var assistContinueText by mutableStateOf<String?>(null)
     // 外部塞指令被拦的次数：界面据此明说只打开、没执行
     private var externalBlockedTick by mutableStateOf(0)
-    // 直控待确认送达：通知点开/冷启动带 confirm id 进来，
-    // 界面据此弹确认框（ApCommand 落盘清单为准）
-    private var apConfirmTick by mutableStateOf(0)
     // 回到前台就让能力扫描失效重扫：用户刚在系统设置里开完悬浮窗/权限，状态要立刻对
     internal var resumeTick by mutableStateOf(0)
 
@@ -174,11 +170,6 @@ class MainActivity : ComponentActivity() {
             setShowWhenLocked(true); setTurnScreenOn(true)
         }
         handleInternalIntent(intent)
-        // 直控轮询主界面也要起：只靠悬浮球/唤醒服务时，
-        // 用户装完打开 AP 没开那两个就收不到指令（真机已踩）
-        runCatching {
-            com.xlm.aperiolite.core.ApCommand.ensurePolling(this)
-        }.onFailure { AppLog.swallowed("MainActivity", it) }
         // 刷新桌面小组件：旧版建的 PendingIntent 没带内部令牌，
         // 不刷的话升级后点小组件快捷会被当外部注入拦掉
         DesktopWidget.refresh(this)
@@ -224,8 +215,6 @@ class MainActivity : ComponentActivity() {
         }
         val asked = intent.getBooleanExtra(EXTRA_WAKE_LISTEN, false) ||
             intent.getBooleanExtra(EXTRA_WAKE_NO_OVERLAY, false) ||
-            intent.hasExtra(
-                com.xlm.aperiolite.core.ApCommand.EXTRA_CONFIRM_ID) ||
             intent.hasExtra(EXTRA_WAKE_TEXT) ||
             intent.hasExtra(EXTRA_SHORTCUT_ID) ||
             intent.getBooleanExtra(EXTRA_EDIT_SHORTCUTS, false) ||
@@ -239,7 +228,6 @@ class MainActivity : ComponentActivity() {
         if (!InternalIntent.isValid(this, intent)) {
             listOf(EXTRA_WAKE_LISTEN, EXTRA_WAKE_TEXT,
                 EXTRA_WAKE_NO_OVERLAY,
-                com.xlm.aperiolite.core.ApCommand.EXTRA_CONFIRM_ID,
                 EXTRA_SHORTCUT_ID, EXTRA_EDIT_SHORTCUTS,
                 EXTRA_ASSIST_CONTINUE,
                 FloatingDotService.EXTRA_REOPEN_DOT,
@@ -249,13 +237,6 @@ class MainActivity : ComponentActivity() {
             return
         }
         intent.removeExtra(InternalIntent.EXTRA_TOKEN)
-        if (intent.hasExtra(
-                com.xlm.aperiolite.core.ApCommand.EXTRA_CONFIRM_ID)) {
-            intent.removeExtra(
-                com.xlm.aperiolite.core.ApCommand.EXTRA_CONFIRM_ID)
-            apConfirmTick++
-            dismissSwipeLock()
-        }
         if (intent.getBooleanExtra(EXTRA_WAKE_NO_OVERLAY, false)) {
             intent.removeExtra(EXTRA_WAKE_NO_OVERLAY)
             wakeNoOverlayTick++
@@ -315,12 +296,10 @@ class MainActivity : ComponentActivity() {
         PermissionGuard.checkAsync(this) { resumeTick++ }
         // AP1 规则：光点只在后台出现，前台不挡内容
         FloatingDotService.setAppForeground(this, true)
-        com.xlm.aperiolite.core.ApCommand.setForeground(true)
     }
 
     override fun onPause() {
         FloatingDotService.setAppForeground(this, false)
-        com.xlm.aperiolite.core.ApCommand.setForeground(false)
         super.onPause()
     }
 
@@ -576,21 +555,6 @@ class MainActivity : ComponentActivity() {
         // 扣费确认/注入确认两类，确认卡文案分开（状态契约枚举）
         var pendingConfirmReason by mutableStateOf(
             PendingConfirmReason.PAYMENT)
-        // 直控待确认（Muse 直控扣费类）：ApCommand 落盘清单，
-        // 前台新到立刻弹、通知点开/回前台补弹，点执行真办
-        var apPendingConfirm by mutableStateOf<
-            com.xlm.aperiolite.core.ApCommand.PendingConfirm?>(null)
-        // AppState 不是 @Composable，不能在这里调 LaunchedEffect
-        // （v166 CI 在 452 行报语法/组合错误）；effect 统一放
-        // initLaunchersAndEffects，这里只留普通刷新函数供它调用。
-        fun refreshApPendingConfirm() {
-            if (apPendingConfirm == null) {
-                apPendingConfirm =
-                    com.xlm.aperiolite.core.ApCommand
-                        .pendingConfirms(this@MainActivity)
-                        .firstOrNull()
-            }
-        }
         var pendingWorkId by mutableStateOf<Long?>(null)
         var pendingFromVoice = false
         // 多工具队列等支付类确认时暂停：剩余队列/已出结果/汇总回调
@@ -786,7 +750,7 @@ class MainActivity : ComponentActivity() {
                 }
             }
         }
-        // 电脑连接测试：扫码和手填共用；只动电脑连接，不影响 Muse 云端中转
+        // 电脑连接测试：扫码和手填共用；只动电脑连接，不影响 远程中转
         fun testPcConnection(addrRaw: String, codeRaw: String) {
             val addr = addrRaw.trim()
             // 地址只认 主机:端口：塞 @/路径会把请求发到别的地址
@@ -968,6 +932,7 @@ class MainActivity : ComponentActivity() {
         var peerGen = 0
         var peerError by mutableStateOf("")
         fun openPeerChat(kind: String) {
+            if (kind != "pc") return
             if (callActive) { notice = "通话中，先挂断再打开对话页"; return }
             peerChat = kind; peerInput = ""; peerError = ""
             settingsSection = "device"; showSettings = true
@@ -1002,26 +967,27 @@ class MainActivity : ComponentActivity() {
         }
         fun sendPeerChat() {
             val kind = peerChat ?: return
+            if (kind != "pc") return
             val typed = peerInput.trim()
-            // Muse 专用页同样可带图片/视频/文件附件，只发附件也行
+            // 专用页同样可带图片/视频/文件附件，只发附件也行
             val hasAttach = kind == "muse" &&
                 (pendingAttachData.isNotEmpty() ||
                     pendingImageData.isNotEmpty() ||
                     pendingFileText.isNotEmpty())
             if ((typed.isEmpty() && !hasAttach) || peerBusy) return
-            // 大视频只有 uri 没有本体：发不了 Muse，明说不静默
+            // 大视频只有 uri 没有本体：当前聊天模型不支持直接上传，明说不静默
             // 只发文字，附件保留回主聊天本地去水印
             if (kind == "muse" && pendingAttachUri.isNotEmpty() &&
                 pendingAttachData.isEmpty() &&
                 pendingAttachMime.startsWith("video/")) {
-                peerError = "这个视频超过 20MB，发不了 Muse；" +
+                peerError = "这个视频超过 20MB，当前聊天模型不支持直接上传；" +
                     "附件没丢，回主聊天说「视频去水印」可本地处理"
                 return
             }
-            // Muse 中转协议一次只带一个附件：多附件不静默丢，
+            // 远程中转协议一次只带一个附件：多附件不静默丢，
             // 明说并保留待发，去主聊天可多附件一起发
             if (kind == "muse" && pendingAttRecords.size > 1) {
-                peerError = "Muse 中转一次只能带一个附件（现在 " +
+                peerError = "远程中转一次只能带一个附件（现在 " +
                     pendingAttRecords.size + " 个），附件没丢：" +
                     "点移除清掉重选一个，或回主聊天多附件一起发"
                 return
@@ -1390,7 +1356,7 @@ class MainActivity : ComponentActivity() {
         var pendingImageName by mutableStateOf("")
         var pendingImageData by mutableStateOf("")
         var showLamaMask by mutableStateOf(false)
-        // 待发附件（视频/文件，发给 Muse）：原始字节 base64，只存内存；
+        // 待发附件（视频/文件，发送该附件）：原始字节 base64，只存内存；
         // 普通模型发不了，发送时明说先切 Muse，附件保留不丢
         var pendingAttachName by mutableStateOf("")
         var pendingAttachMime by mutableStateOf("")
@@ -1398,7 +1364,7 @@ class MainActivity : ComponentActivity() {
         var pendingAttachSize by mutableStateOf(0L)
         // 附视频的 uri（不落盘）：本地视频去水印直达工具靠它
         // 拿原文件，大视频不读 base64 本体也附得上；
-        // 超 20MB 时只有 uri、没有 base64（发不了 Muse，
+        // 超 20MB 时只有 uri、没有 base64（当前聊天模型不支持直接上传，
         // 本地处理照常）
         var pendingAttachUri by mutableStateOf("")
         // 待发文件文字（文本/Word/Excel/PPT/压缩包在本机提取）：
@@ -1441,7 +1407,7 @@ class MainActivity : ComponentActivity() {
                     source = "picker", ref = "inline:" + mime),
                     setOf("video", "audio", "file"))
                 notice = "已附视频「" + name + "」；超过 20MB " +
-                    "发不了 Muse，回主聊天说「视频去水印」" +
+                    "当前聊天模型不支持直接上传，回主聊天说「视频去水印」" +
                     "可本地直接处理"
             }
         }
@@ -1450,11 +1416,9 @@ class MainActivity : ComponentActivity() {
         var acctId by mutableStateOf(store.accountId("github"))
         var acctServer by mutableStateOf(store.accountServer("github"))
         var acctSecret by mutableStateOf("")
-        // 备份到/恢复自三选一分别记；没选过按现状默认：已配对 Muse 优先，
-        // 已填令牌走 GitHub 兜底，都没有默认 Muse 中转引导扫码（新用户不填令牌）
+        // 备份默认使用已配置的 GitHub，否则使用本地文件。
         val defaultBackupRoute =
-            if (MuseRelay.hasPairing(store) ||
-                !store.accountConfigured("github")) "muse" else "github"
+            if (store.accountConfigured("github")) "github" else "local"
         var backupTarget by mutableStateOf(store.backupTarget.ifEmpty { defaultBackupRoute })
         var restoreSource by mutableStateOf(store.restoreSource.ifEmpty { defaultBackupRoute })
         // 本地文件备份：先打包加密，再让用户选保存位置，取消就明说未备份
@@ -1498,8 +1462,7 @@ class MainActivity : ComponentActivity() {
             base = store.baseUrl; key = store.apiKey
             model = store.model; voiceModel = store.voiceModel
             thinking = store.thinkingLevel
-            useLocal = store.useLocalModel; store.useMuseModel = false
-            localName = store.localModelName
+            useLocal = store.useLocalModel; localName = store.localModelName
             modelTestResult = ""; modelList = emptyList(); modelContexts = emptyMap(); showModelListWindow = false
             modelListQuery = ""
             modelAvailGen++; modelAvail = emptyMap(); modelAvailBusy = false
@@ -2132,10 +2095,10 @@ class MainActivity : ComponentActivity() {
                             notice = if (mime.startsWith("video/"))
                                 "已附视频「" + name + "」；说「视频去水印」" +
                                     "可本地处理，去设备空间 Muse " +
-                                    "对话页可发给 Muse，普通模型读不了视频"
+                                    "对话页可发送该附件，普通模型读不了视频"
                             else "已添加文件「" + name +
                                 "」；普通模型读不了这类文件，" +
-                                "去设备空间 Muse 对话页发送，或换文本/Word/Excel"
+                                "在设备空间连接电脑后使用电脑对话页发送，或换文本/Word/Excel"
                         }
                     }
                 } catch (apErr: Exception) { AppLog.swallowed("MainActivity", apErr);
@@ -4051,7 +4014,7 @@ class MainActivity : ComponentActivity() {
                             source = "picker", ref = "inline:image/jpeg",
                             kind = "image"), setOf("image"))
                         notice = when {
-                            peerChat == "muse" -> "已附照片，写一句发给 Muse"
+                            peerChat == "muse" -> "已附照片，写一句发送该附件"
                             store.currentCapabilities().vision ==
                                 ModelCapabilities.NO ->
                                 "已附照片，但当前模型实测看不了图，" +
@@ -4068,7 +4031,7 @@ class MainActivity : ComponentActivity() {
                 }
             }
         }
-        // 视频/文件附件（发给 Muse）：读原文件 base64 待发，上限 20MB 明说；
+        // 视频/文件附件（发送该附件）：读原文件 base64 待发，上限 20MB 明说；
         // 图片文件仍走 attachImage 压缩，不原样传大图
         fun attachFile(uri: Uri, fallbackName: String) {
             AppExecutors.launch {
@@ -4089,14 +4052,14 @@ class MainActivity : ComponentActivity() {
                     if (mime.startsWith("image/")) {
                         attachImage(uri, name); return@attach
                     }
-                    if (size > MuseRelay.MAX_ATTACHMENT_BYTES) {
-                        // 大视频只挂 uri：发不了 Muse，
+                    if (size > (20L * 1024 * 1024)) {
+                        // 大视频只挂 uri：当前聊天模型不支持直接上传，
                         // 回主聊天说「视频去水印」本地处理
                         if (mime.startsWith("video/"))
                             attachVideoUriOnly(uri, name, mime, size)
                         else runOnUiThread {
                             notice = "「" + name + "」超过 20MB，" +
-                                "拆小一点再发给 Muse"
+                                "拆小一点再发送该附件"
                         }
                         return@attach
                     }
@@ -4109,13 +4072,13 @@ class MainActivity : ComponentActivity() {
                             val n = input.read(buf)
                             if (n < 0) break
                             total += n
-                            if (total > MuseRelay.MAX_ATTACHMENT_BYTES) {
+                            if (total > (20L * 1024 * 1024)) {
                                 if (mime.startsWith("video/"))
                                     attachVideoUriOnly(
                                         uri, name, mime, total)
                                 else runOnUiThread {
                                     notice = "「" + name + "」超过 20MB，" +
-                                        "拆小一点再发给 Muse"
+                                        "拆小一点再发送该附件"
                                 }
                                 return@attach
                             }
@@ -4138,7 +4101,7 @@ class MainActivity : ComponentActivity() {
                             setOf("video", "audio", "file"))
                         notice = "已附" +
                             (if (mime.startsWith("video/")) "视频" else "文件") +
-                            "「" + name + "」，写一句发给 Muse" +
+                            "「" + name + "」，写一句发送该附件" +
                             if (mime.startsWith("video/"))
                                 "，或回主聊天说「视频去水印」本地处理"
                             else ""
@@ -4533,9 +4496,9 @@ class MainActivity : ComponentActivity() {
                 attachedEditHit == null) {
                 notice = if (pendingAttachMime.startsWith("video/"))
                     "普通模型读不了视频：说「视频去水印」可本地" +
-                        "处理，或去设备空间 Muse 对话页点发送" +
+                        "处理，或在设备空间连接电脑后使用电脑对话页点发送" +
                         "（附件和输入不会丢）"
-                else "这类文件普通模型读不了：去设备空间 Muse 对话页" +
+                else "这类文件普通模型读不了：在设备空间连接电脑后使用电脑对话页" +
                     "点发送（附件和输入不会丢），或换文本/Word/Excel 文件"
                 return
             }
@@ -7051,16 +7014,6 @@ class MainActivity : ComponentActivity() {
                 savedDraft = listOf(draftName, draftBase, draftModel,
                     draftVoice).joinToString("\u0001")
             }
-            // 直控待确认：前台新到立刻弹（回调），通知点开/
-            // 回前台（tick 变）补弹落盘清单里还没处理的第一件
-            LaunchedEffect(Unit) {
-                com.xlm.aperiolite.core.ApCommand.onPendingConfirm =
-                    { c -> runOnUiThread { apPendingConfirm = c } }
-                refreshApPendingConfirm()
-            }
-            LaunchedEffect(apConfirmTick, resumeTick) {
-                refreshApPendingConfirm()
-            }
             micPermission = rememberLauncherForActivityResult(
                 ActivityResultContracts.RequestPermission()
             ) { granted ->
@@ -7134,33 +7087,6 @@ class MainActivity : ComponentActivity() {
                 try {
                     val o = JSONObject(content)
                     when (o.optString("kind")) {
-                        "muse-connect", "muse-relay" -> {
-                            // 扫码配对一次完成：连接码带齐中转信息，不填令牌；
-                            // 已填令牌不覆盖，保留作 GitHub 兜底
-                            val (paired, pairMsg) = MuseRelay.applyPairing(store, o)
-                            if (!paired) {
-                                            notice = pairMsg
-                                cloudStatus = pairMsg
-                            } else {
-                                museRelayRepo = store.museRelayRepo
-                                museLinkMode = "cloud"
-                                // 扫码连接后备份/恢复默认走 Muse 中转
-                                backupTarget = "muse"; store.backupTarget = "muse"
-                                restoreSource = "muse"; store.restoreSource = "muse"
-                                notice = pairMsg
-                                cloudStatus = pairMsg
-                                AppExecutors.launch {
-                                    val (ok, msg) = MuseRelay.sync(store)
-                                    runOnUiThread {
-                                        nodeInboxTick++
-                                        cloudStatus = if (ok) {
-                                            "Muse 已连接，可一键备份/恢复"
-                                        } else msg
-                                        notice = msg
-                                    }
-                                }
-                            }
-                        }
                         "pc-relay" -> {
                             store.museRelayProvider = "github"
                             museRelayRepo = o.optString("repo")
@@ -7654,7 +7580,7 @@ class MainActivity : ComponentActivity() {
                 }
             }
 
-            // Muse 云端中转自动同步：有待回任务时秒级轮询，空闲降频省电
+            // 远程中转自动同步：有待回任务时秒级轮询，空闲降频省电
             LaunchedEffect(Unit) {
                 AppExecutors.newDaemonThread("ap-relay-poll") {
                     while (relayPollAlive) {
@@ -7678,7 +7604,7 @@ class MainActivity : ComponentActivity() {
                             } else {
                                 MuseRelay.sync(store).first
                             }
-                            // Muse 直控指令：拉到就直接执行工具
+                            // 远程直控指令：拉到就直接执行工具
                             // （不经本机模型），回执写回队列再同步
                             // 回去；没指令时这一步零开销
                             if (ok) {
@@ -8808,7 +8734,7 @@ class MainActivity : ComponentActivity() {
                     horizontalArrangement = Arrangement.spacedBy(6.dp),
                     verticalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
-                    for (chip in listOf("唤醒说话", "圈选翻译/搜索", "Muse 直控",
+                    for (chip in listOf("唤醒说话", "圈选翻译/搜索", "远程直控",
                         "设备空间", "桌面小组件", "代码插件", "密钥本机加密")) {
                         Box(
                             Modifier.clip(RoundedCornerShape(999.dp))
@@ -9532,7 +9458,6 @@ class MainActivity : ComponentActivity() {
                                     notice = "模型配置已满 20 份，先删一份再添加"
                                 } else {
                                     store.useLocalModel = false
-                                    store.useMuseModel = false
                                     refreshModelState()
                                     showModelEditWindow = true
                                     notice = "已复制「" + prov +
@@ -9632,7 +9557,6 @@ class MainActivity : ComponentActivity() {
                                             notice = "正忙着，先点停止再切换模型"
                                         store.switchProfile(prof.id) -> {
                                             store.useLocalModel = false
-                                            store.useMuseModel = false
                                             refreshModelState()
                                             notice = "已切换到「" +
                                                 prof.model.ifBlank { prof.name } +
@@ -9744,7 +9668,6 @@ class MainActivity : ComponentActivity() {
                                         } else if (store.switchProfile(
                                                 prof.id)) {
                                             store.useLocalModel = false
-                                            store.useMuseModel = false
                                             refreshModelState()
                                             notice = "已切换到「" +
                                                 prof.model.ifBlank { prof.name } +
@@ -9777,7 +9700,6 @@ class MainActivity : ComponentActivity() {
                                         if (prof.id != currentProfileId &&
                                             store.switchProfile(prof.id)) {
                                             store.useLocalModel = false
-                                            store.useMuseModel = false
                                             refreshModelState()
                                             notice = "已切到「" +
                                                 prof.model.ifBlank { prof.name } +
@@ -9799,7 +9721,6 @@ class MainActivity : ComponentActivity() {
                                             notice = "模型配置已满 20 份，先删一份再复制"
                                         } else {
                                             store.useLocalModel = false
-                                            store.useMuseModel = false
                                             refreshModelState()
                                             notice = "已复制为「" + dup.name +
                                                 "」并切换过去，改完记得保存"
@@ -9868,7 +9789,8 @@ class MainActivity : ComponentActivity() {
     private fun peerChatPage(s: AppState) {
         with(s) {
             val kind = peerChat ?: return
-            val isMuse = kind == "muse"
+            if (kind != "pc") return
+            val isMuse = false
             val tick = nodeInboxTick
             val (online, statusText) = peerStatus(kind)
             // 页面打开期间定时刷新：电脑同步心跳/结果，Muse 局域网回传也靠它刷
@@ -9937,7 +9859,7 @@ class MainActivity : ComponentActivity() {
                             .padding(vertical = 6.dp, horizontal = 4.dp))
                     Spacer(Modifier.width(8.dp))
                     Column(Modifier.weight(1f)) {
-                        Text(if (isMuse) "Muse 对话" else "电脑对话",
+                        Text(if (isMuse) "电脑对话" else "电脑对话",
                             color = Ink, fontSize = 18.sp,
                             fontWeight = FontWeight.Bold,
                             maxLines = 1,
@@ -10069,7 +9991,7 @@ class MainActivity : ComponentActivity() {
                     Text(peerError, color = Coral, fontSize = 13.sp,
                         modifier = Modifier.padding(vertical = 4.dp))
                 }
-                // Muse 专用页待发附件条：图片/视频/文件都能带
+                // 专用页待发附件条：图片/视频/文件都能带
                 if (isMuse && (pendingAttachData.isNotEmpty() ||
                         pendingAttachUri.isNotEmpty() ||
                         pendingImageData.isNotEmpty() ||
@@ -10124,7 +10046,7 @@ class MainActivity : ComponentActivity() {
                     OutlinedTextField(peerInput, { peerInput = it },
                         modifier = Modifier.weight(1f),
                         placeholder = { Text(
-                            if (isMuse) "发给 Muse…"
+                            if (isMuse) "发送该附件…"
                             else "给电脑的命令，如 dir", color = SubInk) },
                         shape = RoundedCornerShape(24.dp),
                         singleLine = false, maxLines = 3,

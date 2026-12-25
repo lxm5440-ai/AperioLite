@@ -99,7 +99,6 @@ import com.xlm.aperiolite.data.*
 import com.xlm.aperiolite.tools.*
 import com.xlm.aperiolite.backup.GithubBackup
 import com.xlm.aperiolite.backup.LocalBackup
-import com.xlm.aperiolite.backup.MuseRelayBackup
 import com.xlm.aperiolite.local.*
 import com.xlm.aperiolite.voice.CallBargeIn
 import com.xlm.aperiolite.voice.CallKeepAliveService
@@ -252,7 +251,7 @@ internal fun MainActivity.dialogMessageActionsPart(s: MainActivity.AppState) {
                                                             // 主聊天同口径先选工具、观察回选工具
                                                             // 模型再选下一步。本地模型不路由。
                                                             val regenRoute = if (store.useLocalModel)
-                                                                null else AutoToolRouter.resolve(store)
+                                                                null else com.xlm.aperiolite.core.AiCore.resolveToolRoute(store)
                                                             val regenDecision = EntryToolRouting.decide(
                                                                 screenBound = false,
                                                                 hasAutoRoute = regenRoute != null,

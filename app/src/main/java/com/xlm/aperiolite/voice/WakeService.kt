@@ -599,8 +599,6 @@ class WakeService : Service() {
     private fun onStartCommandInner(intent: Intent?,
                                     startId: Int): Int {
         instance = this
-        // Muse 直控指令后台轮询（幂等）：服务活着就能收指令
-        com.xlm.aperiolite.core.ApCommand.ensurePolling(this)
         // 待命通知「暂停唤醒」：真关掉并记为用户关的，
         // 权限守护不会再把它拉回来（想用去设置→权限重开）
         // 底部窗没弹出来的通知重试：只重试底部窗，

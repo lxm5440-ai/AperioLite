@@ -26,7 +26,6 @@ object ModelPresets {
         ModelPreset("豆包 · 火山方舟", "https://ark.cn-beijing.volces.com/api/v3",
             "doubao-seed-2-1-turbo-260628",
             "https://console.volcengine.com/ark/region:ark+cn-beijing/apiKey", icon = "火"),
-        ModelPreset("OpenAI", "https://api.openai.com/v1", "", icon = "◎"),
         // Google Gemini 原生通道：AQ. Auth Key 走 x-goog-api-key +
         // generateContent，不走 OpenAI 兼容 Bearer（见 GeminiNative）
         ModelPreset("Google Gemini",

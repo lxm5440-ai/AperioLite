@@ -99,7 +99,6 @@ import com.xlm.aperiolite.data.*
 import com.xlm.aperiolite.tools.*
 import com.xlm.aperiolite.backup.GithubBackup
 import com.xlm.aperiolite.backup.LocalBackup
-import com.xlm.aperiolite.backup.MuseRelayBackup
 import com.xlm.aperiolite.local.*
 import com.xlm.aperiolite.voice.CallBargeIn
 import com.xlm.aperiolite.voice.CallKeepAliveService
@@ -741,7 +740,7 @@ internal fun MainActivity.settingsContent(s: MainActivity.AppState) {
                         Text(
                             // 已配 toolcall 时自动配对：一眼看清谁聊天、
                             // 谁选工具，不用手动切换
-                            AutoToolRouter.resolve(store)?.statusText()
+                            com.xlm.aperiolite.core.AiCore.resolveToolRoute(store)?.statusText()
                                 ?: when (store.modelToolVerdict()) {
                                     ModelToolSupport.Verdict.SUPPORTED ->
                                         "工具调用：自动开（实测/判断支持）"
@@ -880,7 +879,7 @@ internal fun MainActivity.settingsContent(s: MainActivity.AppState) {
                                                 if (busy) {
                                                     notice = "正忙着，先点停止再换模型"
                                                 } else {
-                                                    store.useLocalModel = true; store.useMuseModel = false
+                                                    store.useLocalModel = true
                                                     store.localModelPath =
                                                         f.absolutePath
                                                     store.localModelName = info.name
@@ -897,7 +896,7 @@ internal fun MainActivity.settingsContent(s: MainActivity.AppState) {
                                                 notice = "正忙着，先点停止再删模型"
                                             } else {
                                                 if (selected) {
-                                                    store.useLocalModel = false; store.useMuseModel = false
+                                                    store.useLocalModel = false
                                                     useLocal = false
                                                     LocalEngine.unload()
                                                 }
@@ -931,7 +930,7 @@ internal fun MainActivity.settingsContent(s: MainActivity.AppState) {
                                             if (busy) {
                                                 notice = "正忙着，先点停止再换模型"
                                             } else {
-                                                store.useLocalModel = true; store.useMuseModel = false
+                                                store.useLocalModel = true
                                                 store.localModelPath =
                                                     f.absolutePath
                                                 store.localModelName = f.name
@@ -947,7 +946,7 @@ internal fun MainActivity.settingsContent(s: MainActivity.AppState) {
                                             notice = "正忙着，先点停止再删模型"
                                         } else {
                                             if (selected) {
-                                                store.useLocalModel = false; store.useMuseModel = false
+                                                store.useLocalModel = false
                                                 useLocal = false
                                                 LocalEngine.unload()
                                             }
@@ -1763,7 +1762,7 @@ internal fun MainActivity.settingsContent(s: MainActivity.AppState) {
                                 store.updateCurrentProfile(
                                     profileName, base, model, voiceModel)
                                 store.apiKey = key
-                                store.useLocalModel = false; store.useMuseModel = false
+                                store.useLocalModel = false
                                 refreshModelState()
                                 if (key.isNotBlank() && store.apiKey != key.trim()) {
                                     notice = "密钥加密保存失败，其余已保存，稍后再填密钥"

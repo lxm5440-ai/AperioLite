@@ -488,8 +488,6 @@ class FloatingDotService : Service() {
             refreshDotAppearance()
             return START_STICKY
         }
-        // Muse 直控指令后台轮询（幂等）：服务活着就能收指令
-        com.xlm.aperiolite.core.ApCommand.ensurePolling(this)
         if (intent?.action == ACTION_STOP_TASK) {
             // 后台任务通知的「停止」动作：光点窗活着走窗内
             // 同一套停止；窗没起（光点被隐藏）直接停令牌+
@@ -1673,7 +1671,7 @@ class FloatingDotService : Service() {
         showWakeSheet(expanded = true)
         refreshWakeCapsuleBtn()
         // Muse 网页模式已去掉：唤醒一律窗内直达/当前模型处理，
-        // 不再读旧版 useMuseModel 标记分流到中转
+        // 不再保留旧的外部模型分流标记
         processWakeInSheet(clean, gen)
     }
 
@@ -2291,7 +2289,7 @@ class FloatingDotService : Service() {
         }
         // 带屏截图只给确认能看图的模型：看不了图的只按
         // 屏幕文字答，不把图硬塞给纯聊天模型等报错
-        val route0 = AutoToolRouter.resolve(store)
+        val route0 = com.xlm.aperiolite.core.AiCore.resolveToolRoute(store)
         val visionOk = if (route0 != null)
             route0.chat.profile.caps.vision ==
                 com.xlm.aperiolite.data.ModelCapabilities.YES

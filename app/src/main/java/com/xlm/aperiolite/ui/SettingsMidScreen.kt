@@ -99,7 +99,6 @@ import com.xlm.aperiolite.data.*
 import com.xlm.aperiolite.tools.*
 import com.xlm.aperiolite.backup.GithubBackup
 import com.xlm.aperiolite.backup.LocalBackup
-import com.xlm.aperiolite.backup.MuseRelayBackup
 import com.xlm.aperiolite.local.*
 import com.xlm.aperiolite.voice.CallBargeIn
 import com.xlm.aperiolite.voice.CallKeepAliveService
@@ -554,8 +553,7 @@ internal fun MainActivity.settingsMid(scope: ColumnScope, s: MainActivity.AppSta
         // 备份分区（含 startBackup/startRestoreCheck 局部函数）
         val settingsBackup: @Composable ColumnScope.() -> Unit = {
                         if (settingsSection == "backup") {
-                        // 备份/恢复分别三选一：Muse 中转（默认，扫码配对一次）、
-                        // GitHub（已填令牌兜底）、本地文件
+                        // 备份/恢复可分别选择 GitHub 云端或本地加密文件
                         fun startBackup() {
                             if (cloudBusy) return
                             backupPw = backupPw.trim()
@@ -563,18 +561,9 @@ internal fun MainActivity.settingsMid(scope: ColumnScope, s: MainActivity.AppSta
                                 cloudStatus = "备份密码至少 10 位，未备份"
                                 return
                             }
-                            if (backupTarget == "muse" &&
-                                !MuseRelay.hasPairing(store)) {
-                                cloudStatus =
-                                    "还没连接 Muse：去设备空间粘贴配对码连接一次（同手机不用扫码）"
-                                settingsSection = "device"
-                                return
-                            }
                             if (backupTarget == "github" &&
                                 !store.accountConfigured("github")) {
-                                cloudStatus = "GitHub 还没填令牌：" +
-                                    "可选 Muse 中转或本地文件；" +
-                                    "要用 GitHub 再去设置→账号填一次"
+                                cloudStatus = "GitHub 还没填令牌：去设置→账号配置 GitHub，或改用本地文件"
                                 return
                             }
                             store.backupPassword = backupPw
@@ -584,11 +573,7 @@ internal fun MainActivity.settingsMid(scope: ColumnScope, s: MainActivity.AppSta
                                 return
                             }
                             cloudBusy = true
-                            cloudStatus = when (backupTarget) {
-                                "muse" -> "正在经 Muse 中转备份…"
-                                "github" -> "正在备份到 GitHub…"
-                                else -> "正在打包加密备份…"
-                            }
+                            cloudStatus = if (backupTarget == "github") "正在备份到 GitHub…" else "正在打包加密备份…"
                             val route = backupTarget
                             AppExecutors.launch {
                                 if (route == "local") {
@@ -619,17 +604,11 @@ internal fun MainActivity.settingsMid(scope: ColumnScope, s: MainActivity.AppSta
                                         }
                                     }
                                 } else {
-                                    val r = if (route == "muse") {
-                                        MuseRelayBackup(store).backupNow(
-                                            store.exportBackup(), backupPw)
-                                    } else {
-                                        GithubBackup(
-                                            { store.accountId("github") },
-                                            { store.accountSecret("github") },
-                                            { store.museRelayRepo }
-                                        ).backupNow(
-                                            store.exportBackup(), backupPw)
-                                    }
+                                    val r = GithubBackup(
+                                        { store.accountId("github") },
+                                        { store.accountSecret("github") },
+                                        { store.museRelayRepo }
+                                    ).backupNow(store.exportBackup(), backupPw)
                                     runOnUiThread {
                                         cloudBusy = false
                                         if (r.ok) store.cloudLastAt =
@@ -651,81 +630,20 @@ internal fun MainActivity.settingsMid(scope: ColumnScope, s: MainActivity.AppSta
                                     "正忙着，等当前任务办完再恢复"
                                 backupPw.length < 10 -> cloudStatus =
                                     "备份密码至少 10 位，未恢复"
-                                restoreSource == "muse" &&
-                                    !MuseRelay.hasPairing(store) -> {
-                                    cloudStatus =
-                                        "还没连接 Muse：去设备空间粘贴配对码连接一次（同手机不用扫码）"
-                                    settingsSection = "device"
-                                }
                                 restoreSource == "github" &&
                                     !store.accountConfigured("github") ->
-                                    cloudStatus = "GitHub 还没填令牌：" +
-                                        "可选 Muse 中转或本地文件；" +
-                                        "要用 GitHub 再去设置→账号填一次"
+                                    cloudStatus = "GitHub 还没填令牌：去设置→账号配置 GitHub，或改用本地文件"
                                 else -> showRestoreConfirm = true
                             }
                         }
                         SectionCard("备份与恢复", "") {
-                        val museTick = nodeInboxTick
-                        // 备份卡：连接状态与备份/恢复路线选择
-                        val backupRoute: @Composable ColumnScope.() -> Unit = {
-                        if (MuseRelay.isPaired(store)) {
-                            Text("Muse 已连接：备份/恢复一键完成，" +
-                                "加密包经中转队列交给 Muse 保存/回传",
-                                color = SubInk, fontSize = 13.sp)
-                        } else if (MuseRelay.hasPairing(store)) {
-                            Text("已配对 Muse，还没同步成功：" +
-                                "点立即同步，通了就能一键备份/恢复",
-                                color = SubInk, fontSize = 13.sp)
-                            OutlinedButton(onClick = {
-                                if (!cloudBusy) {
-                                    cloudBusy = true
-                                    cloudStatus = "正在同步 Muse 中转…"
-                                    AppExecutors.launch {
-                                        val (ok, msg) =
-                                            MuseRelay.sync(store)
-                                        runOnUiThread {
-                                            cloudBusy = false
-                                            nodeInboxTick++
-                                            cloudStatus = if (ok) {
-                                                "Muse 已连接，可一键备份/恢复"
-                                            } else msg
-                                        }
-                                    }
-                                }
-                            }, enabled = !cloudBusy,
-                                shape = RoundedCornerShape(16.dp),
-                                modifier = Modifier.fillMaxWidth()
-                                    .heightIn(min = 44.dp),
-                                contentPadding = PaddingValues(
-                                    horizontal = 8.dp, vertical = 6.dp)) {
-                                Text("立即同步", color = Accent)
-                            }
-                        } else {
-                            Text("还没连接 Muse：去设备空间粘贴配对码连接一次" +
-                                "（同手机不用扫码），之后备份/恢复一键完成。" +
-                                "也可以选 GitHub（已填令牌）或本地文件",
-                                color = SubInk, fontSize = 13.sp)
-                            Button(onClick = {
-                                settingsSection = "device"
-                            }, colors = ButtonDefaults.buttonColors(
-                                containerColor = Accent),
-                                shape = RoundedCornerShape(16.dp),
-                                modifier = Modifier.fillMaxWidth()
-                                    .heightIn(min = 48.dp),
-                                contentPadding = PaddingValues(
-                                    horizontal = 8.dp, vertical = 6.dp)) {
-                                Text("去粘贴配对码连接 Muse", fontSize = 16.sp)
-                            }
-                        }
                         Row(
                             horizontalArrangement = Arrangement.spacedBy(6.dp),
                             verticalAlignment = Alignment.CenterVertically
                         ) {
                             Text("备份到", color = Ink, fontSize = 14.sp, maxLines = 1, softWrap = false,
                                 modifier = Modifier.widthIn(min = 52.dp))
-                            listOf("muse" to "Muse 中转",
-                                "github" to "GitHub",
+                            listOf("github" to "GitHub",
                                 "local" to "本地文件")
                                 .forEach { (route, label) ->
                                     Box(
@@ -755,8 +673,7 @@ internal fun MainActivity.settingsMid(scope: ColumnScope, s: MainActivity.AppSta
                         ) {
                             Text("恢复自", color = Ink, fontSize = 14.sp, maxLines = 1, softWrap = false,
                                 modifier = Modifier.widthIn(min = 52.dp))
-                            listOf("muse" to "Muse 中转",
-                                "github" to "GitHub",
+                            listOf("github" to "GitHub",
                                 "local" to "本地文件")
                                 .forEach { (route, label) ->
                                     Box(
@@ -784,12 +701,10 @@ internal fun MainActivity.settingsMid(scope: ColumnScope, s: MainActivity.AppSta
                         // 备份卡：密码与执行按钮
                         val backupExecute: @Composable ColumnScope.() -> Unit = {
                         Text(when (backupTarget) {
-                            "muse" -> "备份：加密包经 Muse 中转队列保存，覆盖旧备份"
                             "github" -> "备份：加密包存 GitHub 私有仓库" +
                                 "（中转仓库私有就复用，没有自动创建 ap2-backup）"
                             else -> "备份：加密包存到你选的本地文件，自己保管"
                         } + "；" + when (restoreSource) {
-                            "muse" -> "恢复：请 Muse 把备份包回传回来"
                             "github" -> "恢复：从 GitHub 私有仓库下载"
                             else -> "恢复：选之前保存的备份文件"
                         }, color = SubInk, fontSize = 12.sp)
@@ -834,7 +749,7 @@ internal fun MainActivity.settingsMid(scope: ColumnScope, s: MainActivity.AppSta
                         }
                         if (backupTarget == "local") {
                             Text("本地文件要手动选位置，不能自动备份；" +
-                                "自动备份只对 Muse 中转/GitHub 生效",
+                                "自动备份只对 GitHub 生效",
                                 color = SubInk, fontSize = 12.sp)
                         }
                         if (cloudStatus.isNotEmpty())
@@ -845,7 +760,7 @@ internal fun MainActivity.settingsMid(scope: ColumnScope, s: MainActivity.AppSta
                                 if (cloudBusy) return@OutlinedButton
                                 if (!store.accountConfigured("github")) {
                                     cloudStatus = "GitHub 还没填令牌：" +
-                                        "可选 Muse 中转或本地文件；" +
+                                        "" +
                                         "要用 GitHub 再去设置→账号填一次"
                                     return@OutlinedButton
                                 }
@@ -883,8 +798,7 @@ internal fun MainActivity.settingsMid(scope: ColumnScope, s: MainActivity.AppSta
                                 contentPadding = PaddingValues(
                                     horizontal = 8.dp, vertical = 6.dp)) {
                                 Text(if (cloudBusy) "处理中…"
-                                    else if (backupTarget == "muse")
-                                        "一键备份" else "备份")
+                                    "备份")
                             }
                             OutlinedButton(
                                 onClick = { startRestoreCheck() },
@@ -894,8 +808,7 @@ internal fun MainActivity.settingsMid(scope: ColumnScope, s: MainActivity.AppSta
                                     .heightIn(min = 48.dp),
                                 contentPadding = PaddingValues(
                                     horizontal = 8.dp, vertical = 6.dp)) {
-                                Text(if (restoreSource == "muse")
-                                    "一键恢复" else "恢复", color = Accent)
+                                Text("恢复", color = Accent)
                             }
                         }
                         }
@@ -1216,16 +1129,7 @@ internal fun MainActivity.settingsMid(scope: ColumnScope, s: MainActivity.AppSta
                                                 System.currentTimeMillis() -
                                                     store.pcRemoteOnlineAt <
                                                     90_000)
-                                        // Muse 状态单独显示，与电脑连接互不影响
-                                        val museTick = nodeInboxTick
-                                        DeviceStatusLine(
-                                            "Muse：" + when {
-                                                MuseRelay.isPaired(store) ->
-                                                    "已连接 · 自动同步中"
-                                                MuseRelay.hasPairing(store) ->
-                                                    "已配对，待同步"
-                                                else -> "未连接 · 粘贴配对码"
-                                            },
+                                    },
                                             MuseRelay.isPaired(store))
                                     }
                                     Box(
@@ -1700,466 +1604,7 @@ internal fun MainActivity.settingsMid(scope: ColumnScope, s: MainActivity.AppSta
                             }
                         }
         }
-        // 设备空间：Muse 接入卡
-        val settingsDeviceMuse: @Composable ColumnScope.() -> Unit = {
-                        if (settingsSection == "device") {
-                            DeviceCard("Muse 接入",
-                                listOf(Color(0xFFFFF7FB), Color(0xFFFFE3EC),
-                                    Color(0xFFD6EBFF))) {
-                                // Muse 接入卡：模式选择
-                                val museModeRow: @Composable ColumnScope.() -> Unit = {
-                                Row(horizontalArrangement =
-                                    Arrangement.spacedBy(6.dp),
-                                    modifier = Modifier.fillMaxWidth()
-                                        .clip(RoundedCornerShape(999.dp))
-                                        .background(Color(0xFFE3F0FF))
-                                        .padding(4.dp)) {
-                                    listOf("cloud" to "云端中转",
-                                        "lan" to "局域网直连")
-                                        .forEach { (mode, label) ->
-                                            if (museLinkMode == mode) {
-                                                Button(onClick = {},
-                                                    colors = ButtonDefaults
-                                                        .buttonColors(
-                                                            containerColor =
-                                                                Accent),
-                                                    shape =
-                                                        RoundedCornerShape(
-                                                            999.dp),
-                                                    modifier = Modifier
-                                                        .weight(1f)
-                                                        .heightIn(min = 44.dp), contentPadding = PaddingValues(horizontal = 8.dp, vertical = 6.dp)) {
-                                                    Text(label)
-                                                }
-                                            } else {
-                                                OutlinedButton(onClick = {
-                                                    museLinkMode = mode
-                                                    store.museLinkMode = mode
-                                                }, shape =
-                                                    RoundedCornerShape(
-                                                        999.dp),
-                                                modifier = Modifier
-                                                    .weight(1f)
-                                                    .heightIn(min = 44.dp), contentPadding = PaddingValues(horizontal = 8.dp, vertical = 6.dp)) {
-                                                    Text(label,
-                                                        color = Accent)
-                                                }
-                                            }
-                                        }
-                                }
-                                }
-                                // Muse 接入卡：云端中转
-                                val museCloud: @Composable ColumnScope.() -> Unit = {
-                                if (museLinkMode == "cloud") {
-                                    // 扫码配对一次完成：连接码带齐中转信息，
-                                    // 不填令牌；已填令牌保留作 GitHub 兜底
-                                    val museCardTick = nodeInboxTick
-                                    Text(when {
-                                        MuseRelay.isPaired(store) ->
-                                            "Muse 已连接 · 自动同步中，备份/恢复一键完成"
-                                        MuseRelay.hasPairing(store) ->
-                                            "已配对，点立即同步确认"
-                                        else ->
-                                            "同手机不用扫码：复制 Muse 给的配对码文字，粘贴到下面连接"
-                                    }, color = SubInk, fontSize = 13.sp)
-                                    OutlinedTextField(musePairText,
-                                        { musePairText = it },
-                                        label = { Text(
-                                            "粘贴 Muse 配对码文字（整串）") },
-                                        minLines = 2, maxLines = 4,
-                                        modifier = Modifier.fillMaxWidth(),
-                                        shape = RoundedCornerShape(16.dp))
-                                    Row(horizontalArrangement =
-                                        Arrangement.spacedBy(6.dp),
-                                        modifier = Modifier.fillMaxWidth()) {
-                                        OutlinedButton(onClick = {
-                                            val cm = getSystemService(
-                                                android.content.Context
-                                                    .CLIPBOARD_SERVICE)
-                                                as android.content
-                                                    .ClipboardManager
-                                            val clip = cm.primaryClip
-                                                ?.takeIf { it.itemCount > 0 }
-                                                ?.getItemAt(0)
-                                                ?.coerceToText(
-                                                    this@settingsMid)
-                                                ?.toString().orEmpty()
-                                            if (clip.isBlank()) {
-                                                notice = "剪贴板是空的：" +
-                                                    "先复制 Muse 给的配对码文字"
-                                            } else {
-                                                musePairText = clip
-                                                notice = "已从剪贴板粘贴，" +
-                                                    "点连接"
-                                            }
-                                        }, shape = RoundedCornerShape(999.dp),
-                                            modifier = Modifier.weight(1f)
-                                                .heightIn(min = 48.dp),
-                                            contentPadding = PaddingValues(
-                                                horizontal = 8.dp,
-                                                vertical = 6.dp)) {
-                                            Text("从剪贴板粘贴",
-                                                color = Accent)
-                                        }
-                                        Button(onClick = {
-                                            val (paired, pairMsg) =
-                                                MuseRelay.applyPairingText(
-                                                    store, musePairText)
-                                            if (!paired) {
-                                                notice = pairMsg
-                                            } else {
-                                                musePairText = ""
-                                                museRelayRepo =
-                                                    store.museRelayRepo
-                                                museLinkMode = "cloud"
-                                                backupTarget = "muse"
-                                                store.backupTarget = "muse"
-                                                restoreSource = "muse"
-                                                store.restoreSource = "muse"
-                                                notice = pairMsg
-                                                AppExecutors.launch {
-                                                    val (ok, msg) =
-                                                        MuseRelay.sync(store)
-                                                    runOnUiThread {
-                                                        nodeInboxTick++
-                                                        notice = msg
-                                                    }
-                                                }
-                                            }
-                                        }, colors = ButtonDefaults
-                                            .buttonColors(
-                                                containerColor = Accent),
-                                            shape = RoundedCornerShape(
-                                                999.dp),
-                                            modifier = Modifier.weight(1f)
-                                                .heightIn(min = 48.dp),
-                                            contentPadding = PaddingValues(
-                                                horizontal = 8.dp,
-                                                vertical = 6.dp)) {
-                                            Text("粘贴连接", fontSize = 16.sp)
-                                        }
-                                    }
-                                    OutlinedButton(onClick = {
-                                        launchPairScan("扫 Muse 连接码")
-                                    }, shape = RoundedCornerShape(999.dp),
-                                        modifier = Modifier.fillMaxWidth()
-                                            .heightIn(min = 44.dp),
-                                        contentPadding = PaddingValues(
-                                            horizontal = 8.dp, vertical = 6.dp)) {
-                                        Text(if (MuseRelay.hasPairing(store))
-                                            "用另一台设备扫码重新连接"
-                                            else "用另一台设备扫码连接",
-                                            color = Accent)
-                                    }
-                                    Row(horizontalArrangement =
-                                        Arrangement.spacedBy(6.dp),
-                                        modifier = Modifier.fillMaxWidth()
-                                            .clip(RoundedCornerShape(999.dp))
-                                            .background(Color(0xFFE3F0FF))
-                                            .padding(4.dp)) {
-                                        OutlinedButton(onClick = {
-                                            showPairQr = !showPairQr
-                                        }, shape = RoundedCornerShape(999.dp),
-                                            modifier = Modifier.weight(1f)
-                                                .heightIn(min = 48.dp),
-                                            contentPadding = PaddingValues(
-                                                horizontal = 8.dp,
-                                                vertical = 6.dp)) {
-                                            Text("我的配对码", color = Accent)
-                                        }
-                                        Button(onClick = {
-                                            if (!MuseRelay.hasPairing(store)) {
-                                                notice =
-                                                    "先粘贴配对码连接 Muse，再同步"
-                                            } else if (!museRelayBusy) {
-                                                museRelayBusy = true
-                                                AppExecutors.launch {
-                                                    val (ok, msg) =
-                                                        MuseRelay.sync(store)
-                                                    runOnUiThread {
-                                                        museRelayBusy = false
-                                                        nodeInboxTick++
-                                                        notice = msg
-                                                    }
-                                                }
-                                            }
-                                        }, colors = ButtonDefaults
-                                            .buttonColors(
-                                                containerColor = Accent),
-                                            shape = RoundedCornerShape(999.dp),
-                                            modifier = Modifier.weight(1f)
-                                                .heightIn(min = 48.dp),
-                                            contentPadding = PaddingValues(
-                                                horizontal = 8.dp,
-                                                vertical = 6.dp)) {
-                                            Text(if (museRelayBusy)
-                                                "同步中…" else "立即同步")
-                                        }
-                                    }
-                                    if (showPairQr) {
-                                        // 本机生成配对码文字：复制发给 Muse，
-                                        // 同手机不用截图扫码。手机访问仓库
-                                        // 还需已填 GitHub 令牌，明说不假装。
-                                        val payload = MuseRelay
-                                            .pairingText(store,
-                                                museRelayRepo)
-                                        OutlinedButton(onClick = {
-                                            copyClip(payload,
-                                                forceSensitive = true)
-                                            notice = "已复制我的配对码文字" +
-                                                "（已标记敏感），粘贴发给 Muse，" +
-                                                "用完清剪贴板"
-                                        }, shape = RoundedCornerShape(999.dp),
-                                            modifier = Modifier.fillMaxWidth()
-                                                .heightIn(min = 48.dp),
-                                            contentPadding = PaddingValues(
-                                                horizontal = 8.dp,
-                                                vertical = 6.dp)) {
-                                            Text("复制我的配对码文字发给 Muse",
-                                                color = Accent)
-                                        }
-                                        Text(if (store
-                                                .accountConfigured("github"))
-                                            "已填 GitHub 令牌：把上面复制的文字发给 Muse，" +
-                                                "Muse 配好后点立即同步"
-                                            else
-                                            "还差一步：手机访问中转仓库需要 GitHub 令牌。" +
-                                                "先去设置→账号，网页登录生成令牌粘贴保存；" +
-                                                "再把配对码文字发给 Muse，或粘贴 Muse 给的完整配对码",
-                                            color = SubInk, fontSize = 13.sp)
-                                        val qr = remember(payload) {
-                                            pairQrBitmap(payload) }
-                                        if (qr != null) {
-                                            Image(qr.asImageBitmap(),
-                                                contentDescription =
-                                                    "Muse 配对二维码",
-                                                modifier = Modifier
-                                                    .fillMaxWidth()
-                                                    .height(260.dp))
-                                        }
-                                    }
-                                    if (store.accountConfigured("github") ||
-                                        museRelayRepo.isNotBlank()) {
-                                        OutlinedTextField(museRelayRepo,
-                                            { museRelayRepo = it
-                                              store.museRelayRepo = it },
-                                            label = { Text(
-                                                "GitHub 中转仓库（已填令牌兜底，可空）") },
-                                            modifier = Modifier.fillMaxWidth(),
-                                            shape = RoundedCornerShape(999.dp))
-                                    }
-                                }
-                                }
-                                // Muse 接入卡：局域网与发任务
-                                val museLanTask: @Composable ColumnScope.() -> Unit = {
-                                if (museLinkMode != "cloud") {
-                                Row(verticalAlignment =
-                                    Alignment.CenterVertically) {
-                                    Column(Modifier.weight(1f)) {
-                                        Text(if (nodeServerOn)
-                                            "节点服务已开启" else "节点服务已关闭",
-                                            color = Ink, fontSize = 15.sp,
-                                            fontWeight = FontWeight.Bold)
-                                        Text(
-                                            if (nodeServerOn)
-                                                NodeServer.lanAddresses()
-                                                    .joinToString("、")
-                                                    .ifEmpty { "没找到局域网地址" } +
-                                                    " · 配对码 " +
-                                                    store.pcPairCode
-                                            else "开启后显示局域网地址和配对码",
-                                            color = SubInk, fontSize = 13.sp)
-                                    }
-                                    CompactSwitch(checked = nodeServerOn,
-                                        onCheckedChange = { on ->
-                                            if (on) {
-                                                notice = NodeService.start(
-                                                    this@settingsMid)
-                                                nodeServerOn =
-                                                    NodeServer.running
-                                                pcPairCode = store.pcPairCode
-                                            } else {
-                                                NodeService.stop(
-                                                    this@settingsMid)
-                                                nodeServerOn = false
-                                                notice = "节点服务已关闭"
-                                            }
-                                        })
-                                }
-                                if (nodeServerOn) {
-                                    OutlinedButton(onClick = {
-                                        val text = "Aperio 节点地址：" +
-                                            NodeServer.lanAddresses()
-                                                .joinToString("、") +
-                                            " 配对码：" + store.pcPairCode +
-                                            " 接口：GET /status，POST /task {text}，POST /result {id,ok,text}，POST /upload?filename=，鉴权走 LanAuth HMAC 签名头（配对码派生密钥、时间窗防重放，配对码原文不要发明文头）"
-                                        copyClip(text,
-                                            forceSensitive = true)
-                                        notice = "已复制地址和配对码" +
-                                            "（已标记敏感），发给 Muse 即可连接，" +
-                                            "用完清剪贴板"
-                                    }, shape = RoundedCornerShape(999.dp),
-                                        modifier = Modifier.fillMaxWidth()
-                                            .heightIn(min = 48.dp), contentPadding = PaddingValues(horizontal = 8.dp, vertical = 6.dp)) {
-                                        Text("复制给 Muse 的连接信息",
-                                            color = Accent)
-                                    }
-                                }
-                                    val nodeAddr =
-                                        NodeServer.lanAddresses().firstOrNull()
-                                    if (nodeAddr != null) {
-                                        val payload = JSONObject().put("app", "AP2")
-                                            .put("kind", "node").put("address", nodeAddr)
-                                            .put("code", store.pcPairCode).toString()
-                                        val qr = remember(payload) { pairQrBitmap(payload) }
-                                        if (qr != null) {
-                                            Image(qr.asImageBitmap(), contentDescription = "节点配对二维码",
-                                                modifier = Modifier.fillMaxWidth().height(220.dp))
-                                        }
-                                    }
-                                }
-                                }
-                                // Muse 接入卡：任务队列结果
-                                val museInbox: @Composable ColumnScope.() -> Unit = {
-                                val inbox = remember(nodeInboxTick) {
-                                    store.loadNodeInbox()
-                                }
-                                if (inbox.length() == 0) {
-                                    Text("任务队列是空的",
-                                        color = SubInk, fontSize = 13.sp)
-                                }
-                                for (i in inbox.length() - 1 downTo 0) {
-                                    val t = inbox.optJSONObject(i)
-                                        ?: continue
-                                    Column(
-                                        Modifier.fillMaxWidth()
-                                            .clip(RoundedCornerShape(16.dp))
-                                            .background(Color.White
-                                                .copy(alpha = 0.75f))
-                                            .padding(12.dp)
-                                    ) {
-                                        Text(t.optString("status") + " · " +
-                                            t.optString("type"),
-                                            color = SubInk, fontSize = 12.sp)
-                                        Text(t.optString("text"),
-                                            color = Ink, fontSize = 14.sp)
-                                        if (t.optString("result")
-                                                .isNotEmpty()) {
-                                            Text("回传：" +
-                                                t.optString("result"),
-                                                color = Ink, fontSize = 14.sp)
-                                        }
-                                        Row(horizontalArrangement =
-                                            Arrangement.spacedBy(8.dp)) {
-                                            if (t.optString("type") == "cmd" &&
-                                                t.optString("status") ==
-                                                "待处理") {
-                                                Text("确认执行",
-                                                    color = Accent,
-                                                    fontSize = 13.sp,
-                                                    maxLines = 1,
-                                                    softWrap = false,
-                                                    modifier = Modifier
-                                                        .clickable {
-                                                            val cmd =
-                                                                t.optString(
-                                                                    "text")
-                                                            AppExecutors.launch {
-                                                                val (ok, out) =
-                                                                    ChannelPolicy
-                                                                        .runShellAuto(
-                                                                            this@settingsMid,
-                                                                            cmd)
-                                                                MuseRelay
-                                                                    .locked {
-                                                                val arr = store
-                                                                    .loadNodeInbox()
-                                                                for (j in 0 until
-                                                                    arr.length()) {
-                                                                    val item = arr
-                                                                        .optJSONObject(j)
-                                                                        ?: continue
-                                                                    if (item.optString(
-                                                                            "id") ==
-                                                                        t.optString(
-                                                                            "id")) {
-                                                                        item.put(
-                                                                            "result",
-                                                                            out)
-                                                                        item.put(
-                                                                            "status",
-                                                                            if (ok)
-                                                                                "已执行"
-                                                                            else
-                                                                                "执行失败")
-                                                                    }
-                                                                }
-                                                                store
-                                                                    .saveNodeInbox(
-                                                                        arr)
-                                                                }
-                                                                runOnUiThread {
-                                                                    nodeInboxTick++
-                                                                }
-                                                            }
-                                                        }.padding(6.dp))
-                                            }
-                                            Text("删除", color = Coral,
-                                                fontSize = 13.sp,
-                                                maxLines = 1,
-                                                softWrap = false,
-                                                modifier = Modifier.clickable {
-                                                    // 等锁可能要等同步传完，
-                                                    // 放后台线程免得卡界面
-                                                    AppExecutors.launch {
-                                                    MuseRelay.locked {
-                                                    val arr = store
-                                                        .loadNodeInbox()
-                                                    val kept = JSONArray()
-                                                    for (j in 0 until
-                                                        arr.length()) {
-                                                        val item = arr
-                                                            .optJSONObject(j)
-                                                            ?: continue
-                                                        if (item.optString(
-                                                                "id") !=
-                                                            t.optString("id")) {
-                                                            kept.put(item)
-                                                        }
-                                                    }
-                                                    store.saveNodeInbox(kept)
-                                                    }
-                                                    runOnUiThread {
-                                                        nodeInboxTick++
-                                                    }
-                                                    }
-                                                }.padding(6.dp))
-                                        }
-                                    }
-                                }
-                                }
-                                // Muse 网页入口已去掉：直控替代，
-                                // 配对后 Muse 发指令 AP 直接执行回执
-                                Text("直控已启用：直接跟 Muse 说要办的事，" +
-                                    "它发指令 AP 执行并回执，不用打开网页、不用填 API",
-                                    color = SubInk, fontSize = 13.sp)
-                                museModeRow()
-                                museCloud()
-                                museLanTask()
-                                museInbox()
-                            }
-                        }
-        }
-        settingsTerminal()
-        settingsPermissionsPart(scope, s)
-        settingsAbout()
-        settingsAccount()
-        settingsBackup()
-        settingsScripts()
-        settingsDeviceStatus()
-        settingsDeviceLink(s)
-        settingsDevicePc()
-        settingsDeviceMuse()
+
     }
     }
 }

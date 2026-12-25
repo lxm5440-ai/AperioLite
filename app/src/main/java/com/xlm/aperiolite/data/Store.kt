@@ -898,10 +898,6 @@ class Store(ctx: Context) {
         get() = bool("use_local_model", false)
         set(v) { sp.edit().putBoolean("use_local_model", v).apply() }
 
-    /** Muse 模型：选中后对话走云端中转给 Muse，不用填 API。 */
-    var useMuseModel: Boolean
-        get() = bool("use_muse_model", false)
-        set(v) { sp.edit().putBoolean("use_muse_model", v).apply() }
     var localModelPath: String
         get() = str("local_model_path", "")
         set(v) { sp.edit().putString("local_model_path", v.trim()).apply() }
@@ -2700,17 +2696,16 @@ class Store(ctx: Context) {
         get() = str("cloud_last_status", "")
         set(v) { sp.edit().putString("cloud_last_status", v.take(200)).apply() }
     /**
-     * 备份到 / 恢复自：muse 中转 / github / local 本地文件，分别记。
-     * 空 = 还没选过，界面按现状给默认（已配对 Muse 优先，已填令牌走 GitHub，
-     * 都没有默认 Muse 引导扫码）。
+     * 备份到 / 恢复自：github 云端 / local 本地文件，分别记。
+     * 旧版本 Muse 路线读成空值，由界面安全回落到 GitHub 或本地文件。
      */
     var backupTarget: String
         get() = str("backup_target", "")
-            .takeIf { it in setOf("muse", "github", "local") } ?: ""
+            .takeIf { it in setOf("github", "local") } ?: ""
         set(v) { sp.edit().putString("backup_target", v).apply() }
     var restoreSource: String
         get() = str("restore_source", "")
-            .takeIf { it in setOf("muse", "github", "local") } ?: ""
+            .takeIf { it in setOf("github", "local") } ?: ""
         set(v) { sp.edit().putString("restore_source", v).apply() }
     var backupPassword: String
         get() = str("backup_pw_enc", "").takeIf { it.isNotEmpty() }
@@ -3524,10 +3519,10 @@ class Store(ctx: Context) {
                 editor.remove("key")
                 if (o.has("backupTarget")) editor.putString("backup_target",
                     o.optString("backupTarget", "")
-                        .takeIf { it in setOf("muse", "github", "local") } ?: "")
+                        .takeIf { it in setOf("github", "local") } ?: "")
                 if (o.has("restoreSource")) editor.putString("restore_source",
                     o.optString("restoreSource", "")
-                        .takeIf { it in setOf("muse", "github", "local") } ?: "")
+                        .takeIf { it in setOf("github", "local") } ?: "")
                 if (o.has("theme")) editor.putString("theme",
                     o.optString("theme", "sky").take(20).ifEmpty { "sky" })
                 if (o.has("pcAddress")) editor.putString("pc_address",

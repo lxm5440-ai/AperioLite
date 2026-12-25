@@ -8,7 +8,6 @@ import androidx.work.PeriodicWorkRequestBuilder
 import androidx.work.WorkManager
 import androidx.work.Worker
 import androidx.work.WorkerParameters
-import com.xlm.aperiolite.core.MuseRelay
 import com.xlm.aperiolite.data.RestoreGate
 import com.xlm.aperiolite.data.Store
 import java.util.concurrent.TimeUnit
@@ -39,20 +38,11 @@ class AutoBackupWorker(ctx: Context, params: WorkerParameters) :
             return Result.failure()
         }
         val route = store.backupTarget.ifEmpty {
-            if (MuseRelay.hasPairing(store) ||
-                !store.accountConfigured("github")) "muse" else "github"
+            if (store.accountConfigured("github")) "github" else "local"
         }
-        val ready = when (route) {
-            "muse" -> MuseRelay.isPaired(store)
-            "github" -> store.accountConfigured("github")
-            else -> false
-        }
+        val ready = route == "github" && store.accountConfigured("github")
         if (!ready) {
-            store.cloudLastStatus = "自动备份未执行：" + when (route) {
-                "muse" -> "Muse 中转还没配对好，未备份"
-                "github" -> "GitHub 还没填好令牌，未备份"
-                else -> "备份方式是本地文件，后台自动备份不了，未备份"
-            }
+            store.cloudLastStatus = if (route == "local") "自动备份未执行：本地文件需要手动选择位置，未备份" else "自动备份未执行：GitHub 还没填好令牌，未备份"
             return Result.failure()
         }
         if (!RestoreGate.check(epoch)) return Result.retry()
@@ -72,41 +62,19 @@ class AutoBackupWorker(ctx: Context, params: WorkerParameters) :
     companion object {
         private const val NAME = "ap2-auto-backup"
 
-        /**
-         * 自动备份三路径降级（后台周期与打开应用检查共用）：
-         * 主路线（Muse 中转/GitHub）失败且另一条云路线已配好，
-         * 自动改走另一条；本地文件要用户选位置，降级不了不假装。
-         * [canContinue] 降级前复查（恢复门闩代次），false 不降级。
-         * 结果文案写清主路线失败原因+降级结果。后台线程调用。
-         */
+        /** 仅 GitHub 支持后台自动备份；本地文件必须由用户选择位置。 */
         fun backupWithFallback(
             store: Store, route: String, payload: String,
             password: String,
             canContinue: () -> Boolean = { true }
         ): com.xlm.aperiolite.tools.ToolResult {
-            fun tryRoute(r: String) = if (r == "muse") {
-                MuseRelayBackup(store).backupNow(payload, password)
-            } else {
-                GithubBackup(
-                    { store.accountId("github") },
-                    { store.accountSecret("github") },
-                    { store.museRelayRepo }
-                ).backupNow(payload, password)
-            }
-            val r = tryRoute(route)
-            if (r.ok || !canContinue()) return r
-            val alt = if (route == "muse") "github" else "muse"
-            val altReady = when (alt) {
-                "muse" -> MuseRelay.isPaired(store)
-                else -> store.accountConfigured("github")
-            }
-            if (!altReady) return r
-            val r2 = tryRoute(alt)
-            return com.xlm.aperiolite.tools.ToolResult(r2.ok,
-                (if (route == "muse") "Muse 中转" else "GitHub") +
-                    "备份失败（" + r.text + "），已自动改走" +
-                    (if (alt == "muse") "Muse 中转" else "GitHub") +
-                    "：" + r2.text)
+            if (!canContinue()) return com.xlm.aperiolite.tools.ToolResult(false, "备份已取消，未覆盖旧备份")
+            if (route != "github") return com.xlm.aperiolite.tools.ToolResult(false, "本地文件需要手动选择位置，未自动备份")
+            return GithubBackup(
+                { store.accountId("github") },
+                { store.accountSecret("github") },
+                { store.museRelayRepo }
+            ).backupNow(payload, password)
         }
 
         /** 排期（幂等）：打开应用时调一次，之后系统自己周期唤醒。 */

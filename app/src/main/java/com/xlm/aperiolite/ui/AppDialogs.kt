@@ -99,7 +99,6 @@ import com.xlm.aperiolite.data.*
 import com.xlm.aperiolite.tools.*
 import com.xlm.aperiolite.backup.GithubBackup
 import com.xlm.aperiolite.backup.LocalBackup
-import com.xlm.aperiolite.backup.MuseRelayBackup
 import com.xlm.aperiolite.local.*
 import com.xlm.aperiolite.voice.CallBargeIn
 import com.xlm.aperiolite.voice.CallKeepAliveService
@@ -1073,7 +1072,6 @@ internal fun MainActivity.dialogContent(s: MainActivity.AppState) {
                                                 } else if (store.switchProfile(
                                                         prof.id)) {
                                                     store.useLocalModel = false
-                                                    store.useMuseModel = false
                                                     refreshModelState()
                                                     showTopMenu = false
                                                     notice = "已切换到 " +
@@ -1605,7 +1603,6 @@ internal fun MainActivity.dialogContent(s: MainActivity.AppState) {
                                         draftBase, draftModel, draftVoice)
                                     store.apiKey = draftKey
                                     store.useLocalModel = false
-                                    store.useMuseModel = false
                                     draftPreset = null
                                     refreshModelState()
                                     notice = when {
@@ -1720,14 +1717,8 @@ internal fun MainActivity.dialogContent(s: MainActivity.AppState) {
                     ) {
                         Text("一键恢复", color = Ink, fontSize = 18.sp,
                             fontWeight = FontWeight.Bold)
-                        Text(when (restoreSource) {
-                            "muse" -> "请 Muse 经中转队列回传备份包，" +
-                                "解密后覆盖本地聊天、设置和工作页。"
-                            "github" -> "从 GitHub 私有仓库下载备份，" +
-                                "解密后覆盖本地聊天、设置和工作页。"
-                            else -> "选本地备份文件，解密后覆盖本地" +
-                                "聊天、设置和工作页。"
-                        } + "密钥换机后需重填。确定恢复？",
+                        Text((if (restoreSource == "github") "从 GitHub 私有仓库下载备份，" else "选本地备份文件，") +
+                            "解密后覆盖本地聊天、设置和工作页。密钥换机后需重填。确定恢复？",
                             color = SubInk, fontSize = 15.sp)
                         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                             OutlinedButton(
@@ -1756,26 +1747,16 @@ internal fun MainActivity.dialogContent(s: MainActivity.AppState) {
                                         if (restoreToken != null) {
                                             cloudBusy = true
                                             cloudStatus =
-                                                if (restoreSource == "muse") {
-                                                    "正在请 Muse 回传备份…"
-                                                } else {
-                                                    "正在从 GitHub 恢复…"
-                                                }
+                                                if (restoreSource == "github") "正在从 GitHub 恢复…" else "正在从本地文件恢复…"
                                             val route = restoreSource
                                             try {
                                                 AppExecutors.launch {
                                                     try {
-                                                        val (r, plain) =
-                                                            if (route == "muse") {
-                                                                MuseRelayBackup(store)
-                                                                    .restore(backupPw)
-                                                            } else {
-                                                                GithubBackup(
-                                                                    { store.accountId("github") },
-                                                                    { store.accountSecret("github") },
-                                                                    { store.museRelayRepo }
-                                                                ).restore(backupPw)
-                                                            }
+                                                        val (r, plain) = GithubBackup(
+                                                            { store.accountId("github") },
+                                                            { store.accountSecret("github") },
+                                                            { store.museRelayRepo }
+                                                        ).restore(backupPw)
                                                         runOnUiThread {
                                                             try {
                                                                 cloudBusy = false
@@ -2250,93 +2231,6 @@ internal fun MainActivity.dialogContent(s: MainActivity.AppState) {
         dialogMessageActionsPart(s)
         dialogAppearanceCrop()
         dialogContextLimit()
-        // 直控确认框：与本机确认卡同形状，执行/取消都
-        // 回 ApCommand 真办/明说未执行并回推回执
-        apPendingConfirm?.let { c ->
-            Dialog(onDismissRequest = {
-                // 点外面不算取消：待确认保留，下次回前台再弹；
-                // 明确取消点取消按钮（防误触作废生成）
-                apPendingConfirm = null
-            }) {
-                Surface(shape = RoundedCornerShape(28.dp),
-                    color = Color.White,
-                    modifier = Modifier.widthIn(max = 560.dp)) {
-                    Column(
-                        Modifier.verticalScroll(
-                            rememberScrollState()).padding(22.dp),
-                        verticalArrangement =
-                            Arrangement.spacedBy(9.dp)
-                    ) {
-                        Text("确认执行（可能扣费）· " + c.toolName,
-                            color = Ink, fontSize = 18.sp,
-                            fontWeight = FontWeight.Bold)
-                        Text("这是 Muse 直控发来的指令，" +
-                            "还没执行。点执行才真办，" +
-                            "结果会回推给 Muse。",
-                            color = SubInk, fontSize = 13.sp)
-                        Text(c.describe, color = SubInk,
-                            fontSize = 15.sp)
-                        Text("10分钟内无人确认将过期、未执行",
-                            color = SubInk, fontSize = 13.sp)
-                        Row(horizontalArrangement =
-                            Arrangement.spacedBy(8.dp)) {
-                            OutlinedButton(
-                                onClick = {
-                                    com.xlm.aperiolite.core
-                                        .ApCommand
-                                        .resolvePendingConfirm(
-                                            this@dialogContent,
-                                            c.id, false)
-                                    apPendingConfirm =
-                                        com.xlm.aperiolite.core
-                                            .ApCommand
-                                            .pendingConfirms(
-                                                this@dialogContent)
-                                            .firstOrNull()
-                                    notice = "已取消「" +
-                                        c.toolName + "」，未执行"
-                                },
-                                shape = RoundedCornerShape(16.dp),
-                                modifier = Modifier.weight(1f)
-                                    .heightIn(min = 44.dp)
-                            ) {
-                                Text("取消", color = Ink,
-                                    maxLines = 1, softWrap = false)
-                            }
-                            Button(
-                                onClick = {
-                                    val ok = com.xlm.aperiolite
-                                        .core.ApCommand
-                                        .resolvePendingConfirm(
-                                            this@dialogContent,
-                                            c.id, true)
-                                    apPendingConfirm =
-                                        com.xlm.aperiolite.core
-                                            .ApCommand
-                                            .pendingConfirms(
-                                                this@dialogContent)
-                                            .firstOrNull()
-                                    notice = if (ok)
-                                        "已确认，正在执行「" +
-                                            c.toolName + "」…"
-                                    else "确认已过期，未执行；" +
-                                        "让 Muse 重发"
-                                },
-                                colors = ButtonDefaults
-                                    .buttonColors(
-                                        containerColor = Accent),
-                                shape = RoundedCornerShape(16.dp),
-                                modifier = Modifier.weight(1f)
-                                    .heightIn(min = 44.dp)
-                            ) {
-                                Text("执行", maxLines = 1,
-                                    softWrap = false)
-                            }
-                        }
-                    }
-                }
-            }
-        }
         dialogPendingConfirm()
         dialogOnboarding()
         // 上次异常退出：启动读一次、只弹一次（重组不重复弹）；

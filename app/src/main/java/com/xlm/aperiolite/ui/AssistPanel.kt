@@ -1025,7 +1025,7 @@ open class AssistPanelSession(ctx: Context) : VoiceInteractionSession(ctx) {
         val explicit = useSettings.profileId
             .takeIf { it.isNotBlank() }?.let { id ->
                 store.profiles().firstOrNull { it.id == id } }
-        val route = AutoToolRouter.resolve(store)
+        val route = com.xlm.aperiolite.core.AiCore.resolveToolRoute(store)
         val speaking = explicit ?: route?.chat?.profile
             ?: store.currentProfile()
         val decision = EntryToolRouting.decide(
