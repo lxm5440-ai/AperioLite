@@ -567,11 +567,10 @@ internal fun MainActivity.settingsContent(s: MainActivity.AppState) {
                                         .substringAfter(":", "")
                                     Column(
                                         Modifier.fillMaxWidth()
-                                            .clip(RoundedCornerShape(12.dp))
-                                            .background(if (model == id)
-                                                Color(0xFFD6EBFF)
-                                                else Color.White.copy(
-                                                    alpha = 0.8f))
+                                            .settingsSurface(surfaceColor =
+                                                if (model == id)
+                                                    Color(0xFFD6EBFF)
+                                                else Color.White.copy(alpha = 0.8f))
                                             .clickable {
                                                 model = id
                                                 showModelListWindow =
@@ -805,7 +804,14 @@ internal fun MainActivity.settingsContent(s: MainActivity.AppState) {
                                 this@settingsContent, info)
                             val selected = useLocal &&
                                 store.localModelPath == f.absolutePath
-                            Row(verticalAlignment = Alignment.CenterVertically) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth()
+                                    .settingsSurface(surfaceColor =
+                                        if (selected) Color(0xFFD6EBFF)
+                                        else Color.White.copy(alpha = 0.72f))
+                                    .padding(horizontal = 10.dp, vertical = 8.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
                                 Column(Modifier.weight(1f)) {
                                     Text(info.name +
                                         if (selected) " · 已选用" else "",
@@ -906,7 +912,14 @@ internal fun MainActivity.settingsContent(s: MainActivity.AppState) {
                         LocalModels.imported(this@settingsContent).forEach { f ->
                             val selected = useLocal &&
                                 store.localModelPath == f.absolutePath
-                            Row(verticalAlignment = Alignment.CenterVertically) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth()
+                                    .settingsSurface(surfaceColor =
+                                        if (selected) Color(0xFFD6EBFF)
+                                        else Color.White.copy(alpha = 0.72f))
+                                    .padding(horizontal = 10.dp, vertical = 8.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
                                 Column(Modifier.weight(1f)) {
                                     Text(f.name +
                                         if (selected) " · 已选用" else "",
