@@ -606,6 +606,11 @@ class WakeService : Service() {
         // 底部窗没弹出来的通知重试：只重试底部窗，
         // 有悬浮窗权限绝不转拉主界面
         if (intent?.action == ACTION_WAKE_RETRY) {
+            if (!PermissionGuard.wakeDesired(this)) {
+                running = false
+                stopSelf(startId)
+                return START_NOT_STICKY
+            }
             val cmd = intent.getStringExtra(EXTRA_RETRY_CMD)
                 .orEmpty()
             // 前台服务拉起必须及时进前台，防系统杀服
@@ -634,6 +639,23 @@ class WakeService : Service() {
             runCatching { stopForeground(STOP_FOREGROUND_REMOVE) }.onFailure { AppLog.swallowed("WakeService", it) }
             foregroundStarted = false
             stopSelf()
+            return START_NOT_STICKY
+        }
+        // 唤醒词常驻监听已下线：旧版 sticky 服务、通知重试或重置
+        // 都不能绕过用户当前关闭状态重新占用麦克风。
+        if (!PermissionGuard.wakeDesired(this)) {
+            running = false
+            checking.set(false)
+            main.removeCallbacks(standbyWatchdog)
+            runCatching { record?.stop() }.onFailure {
+                AppLog.swallowed("WakeService", it)
+            }
+            destroyRecognizer()
+            unmuteEarcon()
+            runCatching { stopForeground(STOP_FOREGROUND_REMOVE) }
+                .onFailure { AppLog.swallowed("WakeService", it) }
+            foregroundStarted = false
+            stopSelf(startId)
             return START_NOT_STICKY
         }
         // 待命通知「重置」：状态标志全清、待命重建，不用进设置
