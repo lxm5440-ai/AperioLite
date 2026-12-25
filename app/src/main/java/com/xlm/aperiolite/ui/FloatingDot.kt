@@ -48,7 +48,6 @@ import com.xlm.aperiolite.core.AnthropicNative
 import com.xlm.aperiolite.core.GeminiNative
 import com.xlm.aperiolite.core.InternalIntent
 import com.xlm.aperiolite.core.DirectRouter
-import com.xlm.aperiolite.core.MuseRelay
 import com.xlm.aperiolite.core.PermissionGuard
 import com.xlm.aperiolite.core.PluginRegistry
 import com.xlm.aperiolite.core.SharedHttp
