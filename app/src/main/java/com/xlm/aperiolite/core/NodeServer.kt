@@ -64,7 +64,7 @@ internal class NodeClientAdmission<T>(
 
 /**
  * Aperio 本机节点服务：用户手动开才监听。
- * - Muse/电脑：长期连接码（X-AP2-Pair-Code）下任务、回结果、传文件。
+ * - 电脑节点：长期连接码（X-AP2-Pair-Code）下任务、回结果、传文件。
  * - 设备互连：陌生人凭临时邀请码 POST /device/pair 换长期令牌
  *   （X-AP2-Device-Token），按设备权限（文件/控制/同步）放行，可撤销；
  *   邀请码 10 分钟、用一次作废，猜码限流。见 DeviceLink。
@@ -1114,7 +1114,7 @@ object NodeServer {
             // legacyOk 不清失败计数（见 legacyFails 注释）：
             // 窗口过期自然清，防借真客户端成功续猜
             // 旧接口（/task /tasks /result /files /upload /status）是
-            // 自己电脑/Muse 的全权通道：设备令牌哪怕三项权限全关，
+            // 电脑节点的旧版全权通道：设备令牌哪怕三项权限全关，
             // 以前也能走旧接口投任务/传文件/伪造结果，绕过权限开关。
             // 现在旧接口只认长期连接码，设备只走 /device/*
             if (!legacyOk && !isPair && !path.startsWith("/device/")) {
