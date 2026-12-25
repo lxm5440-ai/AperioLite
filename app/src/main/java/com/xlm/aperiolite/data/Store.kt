@@ -1491,10 +1491,18 @@ class Store(ctx: Context) {
         get() = "github"
         set(v) { sp.edit().putString("muse_relay_provider", "github").apply() }
 
-    /** GitHub 中转仓库：仓库名或 用户/仓库。 */
-    var museRelayRepo: String
+    /**
+     * Generic private relay repository shared by PC relay and GitHub backup.
+     * The persisted key stays unchanged for upgrade compatibility with existing installs.
+     */
+    var relayRepo: String
         get() = str("muse_relay_repo", "")
         set(v) { sp.edit().putString("muse_relay_repo", v.trim().take(120)).apply() }
+
+    /** Legacy Muse property retained only for reading old relay configuration. */
+    var museRelayRepo: String
+        get() = relayRepo
+        set(v) { relayRepo = v }
 
     /** 云端中转配对密钥：Keystore 加密存本机，复制给 Muse 一次；云端只有密文。 */
     var museRelaySecret: String
