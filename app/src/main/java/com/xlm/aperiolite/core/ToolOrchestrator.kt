@@ -227,10 +227,21 @@ object ToolOrchestrator {
         if (!result.ok) return VerifyStatus.FAILURE
         if (text.isEmpty()) return VerifyStatus.UNVERIFIED
         // 部分成功/长报告也可能含失败项；不能因为文本较长
-        // 就把它误判成整步已验证成功。
-        val failMarkers = listOf("未完成", "失败", "报错", "异常",
+        // 就把它误判成整步已验证成功。兼容常见的「失败 0 件」
+        // 汇总，只有明确非零/未说明数量的失败才降为未验证。
+        val hardUnverified = listOf("未完成", "报错", "异常",
             "无法核实", "待确认操作", "尚未连接")
-        if (failMarkers.any { it in text }) {
+        if (hardUnverified.any { it in text }) {
+            return VerifyStatus.UNVERIFIED
+        }
+        val hasFailure = "失败" in text
+        val positiveFailureCount =
+            Regex("失败\\s*[:：=]?\\s*[1-9]\\d*").containsMatchIn(text) ||
+            Regex("[1-9]\\d*\\s*(?:项|件|个)?失败").containsMatchIn(text)
+        val zeroFailureCount =
+            Regex("失败\\s*[:：=]?\\s*0(?:\\D|$)").containsMatchIn(text) ||
+            Regex("0\\s*(?:项|件|个)?失败").containsMatchIn(text)
+        if (positiveFailureCount || (hasFailure && !zeroFailureCount)) {
             return VerifyStatus.UNVERIFIED
         }
         return VerifyStatus.VERIFIED_SUCCESS

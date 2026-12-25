@@ -90,6 +90,13 @@ class ToolOrchestratorTest {
             ToolOrchestrator.verifyResult(result))
     }
 
+    @Test fun zeroFailureSummaryCanStillBeVerified() {
+        assertEquals(ToolOrchestrator.VerifyStatus.VERIFIED_SUCCESS,
+            ToolOrchestrator.verifyResult(
+                ToolResult(true, "成功 12 件，失败 0 件：已完成")
+            ))
+    }
+
     @Test fun loopGuardBlocksRepeatedCalls() {
         val guard = ToolOrchestrator.LoopGuard(maxSameCall = 2, maxTotalCalls = 10)
         assertTrue(guard.allow("list_repos", "owner/repo").first)
