@@ -697,6 +697,7 @@ object MailConnectorFacade {
                     true to "${provider.displayName} 令牌已自动刷新"
                 }
         } catch (e: Exception) {
+            AppLog.swallowed("MailConnectorTokenRefresh", e)
             false to "${provider.displayName} 令牌刷新异常：${ErrorText.of(e, "网络异常")}"
         }
     }

@@ -44,4 +44,14 @@ class MailConnectorsTest {
         assertEquals(true, url!!.startsWith("https://login.microsoftonline.com/organizations/oauth2/v2.0/authorize?"))
         assertTrue("Mail.Read" in url)
     }
+    @Test fun sanitizeEmailHeaderValueRemovesCrLfInjection() {
+        assertEquals("safe subject injected", MailConnectorFacade.sanitizeEmailHeaderValue("safe subject\r\ninjected"))
+    }
+
+    @Test fun recipientValidationRejectsWhitespaceAndMalformedAddresses() {
+        assertTrue(MailConnectorFacade.isValidRecipientAddress("user@example.com"))
+        assertTrue(!MailConnectorFacade.isValidRecipientAddress("user@example.com\r\nBcc:attacker@example.com"))
+        assertTrue(!MailConnectorFacade.isValidRecipientAddress("not-an-email"))
+    }
 }
+
