@@ -1,0 +1,193 @@
+package com.xlm.aperiolite.tools
+
+import android.content.Context
+import com.xlm.aperiolite.data.HostGuard
+import com.xlm.aperiolite.data.Store
+import okhttp3.MediaType.Companion.toMediaType
+import okhttp3.Request
+import okhttp3.RequestBody.Companion.toRequestBody
+import org.json.JSONArray
+import org.json.JSONObject
+
+/** GitHub connector actions. Credentials are read from the encrypted account vault only. */
+internal object GithubConnector {
+    private const val API = "https://api.github.com/"
+    private val repoPattern = Regex(
+        "(?<![A-Za-z0-9_.-])([A-Za-z0-9_.-]{1,100})/([A-Za-z0-9_.-]{1,100})(?![A-Za-z0-9_.-])"
+    )
+
+    data class IssueInput(val owner: String, val repo: String,
+        val title: String, val body: String)
+
+    fun parseRepository(text: String): Pair<String, String>? {
+        val raw = text.trim()
+        if (raw.startsWith("{")) {
+            val obj = runCatching { JSONObject(raw) }.getOrNull()
+            val combined = obj?.optString("repository").orEmpty()
+                .ifBlank { obj?.optString("repo").orEmpty() }
+            val owner = obj?.optString("owner").orEmpty()
+            if (combined.contains("/")) {
+                val parts = combined.trim('/').split('/')
+                if (parts.size == 2) return cleanRepo(parts[0], parts[1])
+            }
+            if (owner.isNotBlank() && combined.isNotBlank())
+                return cleanRepo(owner, combined)
+        }
+        val match = repoPattern.find(raw) ?: return null
+        return cleanRepo(match.groupValues[1], match.groupValues[2])
+    }
+
+    private fun cleanRepo(owner: String, repo: String): Pair<String, String>? {
+        val o = owner.trim()
+        val r = repo.trim().removeSuffix(".git")
+        if (o.isEmpty() || r.isEmpty()) return null
+        if (o.any { !(it.isLetterOrDigit() || it in "-_.") } ||
+            r.any { !(it.isLetterOrDigit() || it in "-_.") }) return null
+        return o to r
+    }
+
+    fun parseIssueInput(text: String): IssueInput? {
+        val raw = text.trim()
+        if (raw.startsWith("{")) {
+            val obj = runCatching { JSONObject(raw) }.getOrNull() ?: return null
+            val repoValue = obj.optString("repository").ifBlank {
+                obj.optString("repo")
+            }
+            val pair = parseRepository(JSONObject().put("repository", repoValue)
+                .put("owner", obj.optString("owner")).toString()) ?: return null
+            val title = obj.optString("title").trim().take(200)
+            if (title.isBlank()) return null
+            return IssueInput(pair.first, pair.second, title,
+                obj.optString("body").take(20_000))
+        }
+        fun field(vararg names: String): String {
+            for (name in names) {
+                val m = Regex("(?im)^\\s*" + Regex.escape(name) +
+                    "\\s*[:：]\\s*(.*)$").find(raw)
+                if (m != null) return m.groupValues[1].trim()
+            }
+            return ""
+        }
+        val pair = parseRepository(field("仓库", "repository", "repo")
+            .ifBlank { raw }) ?: return null
+        val title = field("标题", "title").take(200)
+        if (title.isBlank()) return null
+        val body = field("内容", "正文", "body").take(20_000)
+        return IssueInput(pair.first, pair.second, title, body)
+    }
+
+    private fun token(ctx: Context): String =
+        Store(ctx).accountSecret("github").trim()
+
+    private fun request(ctx: Context, method: String, path: String,
+        body: JSONObject? = null): ToolResult {
+        val token = token(ctx)
+        if (token.isBlank()) return ToolResult(false,
+            "GitHub 账号尚未连接：先到设置→账号填写并验证访问令牌。")
+        val url = API + path.trimStart('/')
+        if (!HostGuard.requireHttpsForKey(url, token) ||
+            !HostGuard.hostMatches(url, "api.github.com"))
+            return ToolResult(false, "GitHub 请求地址安全校验失败，未发送令牌。")
+        return try {
+            val builder = Request.Builder().url(url)
+                .header("User-Agent", "AperioLite")
+                .header("Accept", "application/vnd.github+json")
+                .header("X-GitHub-Api-Version", "2022-11-28")
+                .header("Authorization", "Bearer $token")
+            when (method) {
+                "GET" -> builder.get()
+                "POST" -> builder.post((body ?: JSONObject()).toString()
+                    .toRequestBody("application/json; charset=utf-8".toMediaType()))
+                else -> return ToolResult(false, "不支持的 GitHub 操作，未发送请求。")
+            }
+            sharedHttp.newCall(builder.build()).execute().use { response ->
+                val raw = SharedHttp.limitedTruncate(response, 256 * 1024)
+                if (!response.isSuccessful) {
+                    val message = runCatching {
+                        JSONObject(raw).optString("message")
+                    }.getOrDefault("").take(180)
+                    val reason = when (response.code) {
+                        401 -> "令牌无效或已过期"
+                        403 -> "GitHub 拒绝访问或触发额度限制"
+                        404 -> "仓库或资源不存在，或令牌没有相应权限"
+                        422 -> "GitHub 不接受这些参数，可能是标题重复或内容格式不正确"
+                        in 500..599 -> "GitHub 服务暂时异常"
+                        else -> "GitHub 返回 HTTP ${response.code}"
+                    }
+                    ToolResult(false, reason +
+                        if (message.isBlank()) "；操作未完成。" else "：$message；操作未完成。")
+                } else ToolResult(true, raw)
+            }
+        } catch (e: Exception) {
+            ToolResult(false, "GitHub 连接失败：${com.xlm.aperiolite.core.ErrorText.of(e, "网络或服务异常")}；未确认操作完成。")
+        }
+    }
+
+    fun listRepositories(ctx: Context): ToolResult {
+        val result = request(ctx, "GET",
+            "user/repos?sort=updated&per_page=30&visibility=all")
+        if (!result.ok) return result
+        return try {
+            val array = JSONArray(result.text)
+            if (array.length() == 0) return ToolResult(true,
+                "GitHub 账号可访问的仓库列表为空。")
+            val lines = (0 until array.length()).mapNotNull { i ->
+                val o = array.optJSONObject(i) ?: return@mapNotNull null
+                val name = o.optString("full_name")
+                if (name.isBlank()) return@mapNotNull null
+                val visibility = if (o.optBoolean("private")) "私有" else "公开"
+                val branch = o.optString("default_branch")
+                "• $name（$visibility）" +
+                    if (branch.isBlank()) "" else "，默认分支 $branch"
+            }
+            ToolResult(true, "GitHub 仓库（最近更新，最多30个）：\n" +
+                lines.joinToString("\n"))
+        } catch (_: Exception) {
+            ToolResult(false, "GitHub 仓库响应格式无法识别，未能列出仓库。")
+        }
+    }
+
+    fun listIssues(ctx: Context, text: String): ToolResult {
+        val pair = parseRepository(text) ?: return ToolResult(false,
+            "没识别出仓库。请提供 owner/repo，例如：列出 GitHub 问题 openai/whisper")
+        val (owner, repo) = pair
+        val result = request(ctx, "GET",
+            "repos/$owner/$repo/issues?state=open&per_page=30")
+        if (!result.ok) return result
+        return try {
+            val array = JSONArray(result.text)
+            val lines = (0 until array.length()).mapNotNull { i ->
+                val o = array.optJSONObject(i) ?: return@mapNotNull null
+                // GitHub 的 issue 列表也会包含 PR，明确标记并过滤掉。
+                if (o.has("pull_request")) return@mapNotNull null
+                "#${o.optInt("number")} ${o.optString("title").take(160)}"
+            }
+            ToolResult(true, if (lines.isEmpty())
+                "$owner/$repo 没有未关闭的问题。"
+            else "$owner/$repo 未关闭问题：\n" + lines.joinToString("\n"))
+        } catch (_: Exception) {
+            ToolResult(false, "GitHub 问题列表响应格式无法识别。")
+        }
+    }
+
+    fun createIssue(ctx: Context, text: String): ToolResult {
+        val input = parseIssueInput(text) ?: return ToolResult(false,
+            "创建问题需要仓库、标题和可选内容。请按 JSON 提供 repository、title、body，或写「仓库：owner/repo；标题：…；内容：…」。")
+        val body = JSONObject().put("title", input.title)
+            .put("body", input.body)
+        val result = request(ctx, "POST",
+            "repos/${input.owner}/${input.repo}/issues", body)
+        if (!result.ok) return result
+        return try {
+            val o = JSONObject(result.text)
+            val number = o.optInt("number")
+            val url = o.optString("html_url")
+            if (number <= 0 || !url.startsWith("https://github.com/"))
+                ToolResult(false, "GitHub 返回了创建响应，但无法核实问题编号；请到仓库确认，避免重复创建。")
+            else ToolResult(true,
+                "已在 ${input.owner}/${input.repo} 创建问题 #$number：${input.title}\n$url")
+        } catch (_: Exception) {
+            ToolResult(false, "GitHub 已响应，但创建结果无法核实；请检查仓库，避免重复提交。")
+        }
+    }
+}

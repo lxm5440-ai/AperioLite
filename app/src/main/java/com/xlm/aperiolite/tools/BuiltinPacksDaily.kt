@@ -250,11 +250,24 @@ internal fun builtinPackTerminal(): Pair<PluginManifest, Plugin> =
     }))
 
 internal fun builtinPackAccount(): Pair<PluginManifest, Plugin> =
-    builtinPack("account", "账号查询", listOf(SimpleTool("GitHub查询", "github_query",
-        "查询 GitHub 用户/仓库/问题/发布/文件：发 github.com 链接（带路径锚点也行）、" +
-            "api.github.com 或 raw 链接、owner/repo、用户名都行；填了令牌就带令牌查",
-        listOf("GitHub查", "github查", "GitHub查询", "github查询"),
-        Risk.SAFE) { ctx, t -> githubQuery(ctx, t) }))
+    builtinPack("account", "GitHub连接器", listOf(
+        SimpleTool("GitHub查询", "github_query",
+            "查询 GitHub 用户/仓库/问题/发布/文件：发 github.com 链接、api.github.com、raw 链接、owner/repo 或用户名；可查询公开与令牌有权限的私有资源",
+            listOf("GitHub查", "github查", "GitHub查询", "github查询"),
+            Risk.SAFE) { ctx, t -> githubQuery(ctx, t) },
+        SimpleTool("GitHub仓库列表", "github_repositories",
+            "列出当前已连接 GitHub 账号可访问的仓库，最多30个",
+            listOf("列出我的GitHub仓库", "查看GitHub仓库列表", "我的GitHub仓库"),
+            Risk.SAFE) { ctx, _ -> GithubConnector.listRepositories(ctx) },
+        SimpleTool("GitHub问题列表", "github_list_issues",
+            "列出指定 owner/repo 仓库未关闭的问题；参数提供 owner/repo",
+            listOf("列出GitHub问题", "查看仓库问题", "GitHub未关闭问题"),
+            Risk.SAFE) { ctx, t -> GithubConnector.listIssues(ctx, t) },
+        SimpleTool("GitHub创建问题", "github_create_issue",
+            "在指定仓库创建 Issue。需要 repository、title、body 参数；这是外部写入操作，必须经用户确认",
+            listOf("在GitHub创建问题", "创建GitHub Issue", "给仓库提Issue"),
+            Risk.CONFIRM) { ctx, t -> GithubConnector.createIssue(ctx, t) }
+    ))
 
 // 插件宁缺毋滥：只加日常真好用、稳定、无需额外权限的
 internal fun builtinPackClipboard(): Pair<PluginManifest, Plugin> =
