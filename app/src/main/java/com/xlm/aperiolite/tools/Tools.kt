@@ -1890,6 +1890,15 @@ private fun toolPrecheck(t: Tool, token: Long,
         return ToolResult(false, "已停止，「${t.name}」没办成")
     if (!t.available())
         return ToolResult(false, "「${t.name}」当前不可用，没办成")
+    // 健康探针只拦截确实依赖系统操作通道的工具；纯本地工具
+    // 不因 Shizuku/无障碍未启动而被误伤。探针本身不联网、不弹框。
+    if (ctx != null && com.xlm.aperiolite.core.HealthProbe.needsChannel(t.nameEn)) {
+        val snapshot = com.xlm.aperiolite.core.HealthProbe.probe(ctx)
+        val reason = com.xlm.aperiolite.core.HealthProbe
+            .unavailableReason(t.nameEn, snapshot)
+        if (!reason.isNullOrBlank())
+            return ToolResult(false, "「${t.name}」暂不可执行。$reason")
+    }
     return null
 }
 

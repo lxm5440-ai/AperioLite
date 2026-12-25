@@ -105,6 +105,22 @@ class Batch1GuardTest {
         assertFalse(HealthProbe.needsChannel("battery"))
     }
 
+    @Test fun operationChannelHealthGateOnlyBlocksDependentTools() {
+        val unavailable = HealthProbe.snapshotOf(
+            shizukuPing = false, shizukuAuthorized = false,
+            accessibilityAlive = false, micGranted = false,
+            networkOnline = false)
+        assertTrue(HealthProbe.unavailableReason("screen", unavailable)
+            ?.isNotBlank() == true)
+        assertEquals(null, HealthProbe.unavailableReason("battery", unavailable))
+
+        val ready = HealthProbe.snapshotOf(
+            shizukuPing = true, shizukuAuthorized = true,
+            accessibilityAlive = false, micGranted = false,
+            networkOnline = true)
+        assertEquals(null, HealthProbe.unavailableReason("screen", ready))
+    }
+
     @Test fun progressThrottleKeepsTerminal() {
         val token = 424242L
         assertTrue(ToolProgress.shouldPass(token, "正在执行", 1000))
@@ -152,6 +168,10 @@ class Batch1GuardTest {
             ModelDegradeChain.next(
                 ModelDegradeChain.Stage.FULL_TOOLS,
                 ModelDegradeChain.Failure.RATE_LIMIT))
+        assertEquals(ModelDegradeChain.Stage.PLAIN_CHAT,
+            ModelDegradeChain.next(
+                ModelDegradeChain.Stage.COMPACT_TOOLS,
+                ModelDegradeChain.Failure.BAD_JSON))
         assertEquals(ModelDegradeChain.Stage.GIVE_UP,
             ModelDegradeChain.next(
                 ModelDegradeChain.Stage.PLAIN_CHAT,

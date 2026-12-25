@@ -94,4 +94,10 @@ object HealthProbe {
 
     fun needsChannel(nameEn: String): Boolean =
         nameEn in CHANNEL_TOOLS
+
+    /** 仅在工具确实依赖系统操作通道且通道全不可用时返回恢复提示。 */
+    fun unavailableReason(nameEn: String, snapshot: Snapshot): String? {
+        if (!needsChannel(nameEn) || snapshot.channelReady) return null
+        return snapshot.recoveryHint()
+    }
 }

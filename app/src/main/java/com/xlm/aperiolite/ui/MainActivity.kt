@@ -12164,9 +12164,20 @@ class MainActivity : ComponentActivity() {
         var expandToolsOnce = false
         var toolsJsonCache: org.json.JSONArray? = null
         var toolsJsonExpandedCache: org.json.JSONArray? = null
+        var degradeStage = com.xlm.aperiolite.data.ModelDegradeChain.Stage.FULL_TOOLS
+        var compactToolsCache: org.json.JSONArray? = null
         fun toolsJsonPrepared(): org.json.JSONArray {
             val caps = chatProfile?.profile?.caps
                 ?: store.currentProfile().caps
+            if (degradeStage == com.xlm.aperiolite.data.ModelDegradeChain.Stage.COMPACT_TOOLS) {
+                return compactToolsCache ?: run {
+                    val compact = com.xlm.aperiolite.core.ModelShortlist.pick(
+                        pickText, tools,
+                        com.xlm.aperiolite.core.JustUsedTools.keepNames(),
+                        minOf(3, caps.effectiveMaxTools()).coerceAtLeast(1))
+                    toolsJson(compact.tools).also { compactToolsCache = it }
+                }
+            }
             // 默认32/heavy48/widen64 与短名单同口径，
             // 实测真上限 effectiveMaxTools 内已尊重
             val limit = caps.effectiveMaxTools(heavy = heavy)
@@ -12205,6 +12216,8 @@ class MainActivity : ComponentActivity() {
             zeroRetryDone: Boolean = false,
             refusalRetryDone: Boolean = false,
             correctiveHint: String = "") {
+        val requestWithTools = withTools &&
+            degradeStage != com.xlm.aperiolite.data.ModelDegradeChain.Stage.PLAIN_CHAT
         // 429/超时/连接失败且尚未输出任何 chunk/toolcall 时，
         // 退避约 2 秒自动重试一次（Retry-After 封顶 10 秒）；
         // 与 tools/stream/thinking 降级重试共用预算标记、互不无限循环；
@@ -12305,7 +12318,7 @@ class MainActivity : ComponentActivity() {
         // 决定用不用/怎么用；纯聊天模型明说没工具不冒充。
         val toolPolicy = when {
             toolPolicyOverride.isNotEmpty() -> toolPolicyOverride
-            withTools ->
+            requestWithTools ->
                 "工具只是辅助、你为主：需要办事/查实时就真调" +
                     "tool_calls（不要把调用写成正文冒充），用不用、" +
                     "用哪个、几件同轮还是分步都由你结合上下文定；" +
@@ -12385,7 +12398,7 @@ class MainActivity : ComponentActivity() {
         while (thinkingKeys.hasNext()) {
             val k = thinkingKeys.next(); bodyObj.put(k, thinkingBody.opt(k))
         }
-        if (withTools) bodyObj.put("tools", toolsJsonPrepared())
+        if (requestWithTools) bodyObj.put("tools", toolsJsonPrepared())
         // 流式用量：只给明确支持 stream_options 的官方地址
         // 请求最后一片带 usage；其他家不乱加未知参数防 400，
         // 它们回了 usage 照样解析记账，没回就不记不编
@@ -12436,6 +12449,7 @@ class MainActivity : ComponentActivity() {
                         ModelToolSupport.looksLikeToolsUnsupported(r.code, detail)
                     ) {
                         if (chatProfile == null) store.learnToolSupport(false)
+                        degradeStage = com.xlm.aperiolite.data.ModelDegradeChain.Stage.PLAIN_CHAT
                         attempt(false, withThinking, stream,
                             toolsRetryDone = true,
                             streamRetryDone = streamRetryDone,
@@ -12480,6 +12494,31 @@ class MainActivity : ComponentActivity() {
                         if (chatProfile == null) store.learnThinkingOff()
                         attempt(withTools, false, stream,
                             toolsRetryDone = toolsRetryDone,
+                            streamRetryDone = streamRetryDone,
+                            transientRetryDone = transientRetryDone,
+                            zeroRetryDone = zeroRetryDone,
+                            refusalRetryDone = refusalRetryDone,
+                            correctiveHint = correctiveHint)
+                        return
+                    }
+                    val degradeFailure = com.xlm.aperiolite.data.ModelDegradeChain
+                        .classify(r.code, detail)
+                    val nextDegradeStage = com.xlm.aperiolite.data.ModelDegradeChain
+                        .next(degradeStage, degradeFailure)
+                    val shouldDegrade = withTools &&
+                        degradeFailure != com.xlm.aperiolite.data.ModelDegradeChain.Failure.RATE_LIMIT &&
+                        nextDegradeStage != com.xlm.aperiolite.data.ModelDegradeChain.Stage.GIVE_UP &&
+                        nextDegradeStage != degradeStage &&
+                        !Stop.stopped && !c.isCanceled()
+                    if (shouldDegrade) {
+                        degradeStage = nextDegradeStage
+                        AppLog.log("ModelDegradeChain",
+                            "模型请求降级到 " + nextDegradeStage.name +
+                            "，原因=" + degradeFailure.name)
+                        attempt(
+                            nextDegradeStage != com.xlm.aperiolite.data.ModelDegradeChain.Stage.PLAIN_CHAT,
+                            withThinking, stream,
+                            toolsRetryDone = true,
                             streamRetryDone = streamRetryDone,
                             transientRetryDone = transientRetryDone,
                             zeroRetryDone = zeroRetryDone,

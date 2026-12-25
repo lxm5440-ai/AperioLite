@@ -46,3 +46,8 @@ the same AP-owned capability/permission model as they are brought under the Core
 - `ToolOrchestrator` 是候选计划执行的防御层，不替代真实 `ToolPipeline` 的权限和停止检查。硬禁止风险必须在候选筛选与执行入口均拒绝。
 - 依赖关系不是展示字段：后续步骤只有在其所有前置步骤均达到 `VERIFIED_SUCCESS` 时才执行。失败、未验证、确认未通过或未知依赖均阻断下游步骤。
 - 超时通过 `Future.cancel(true)` 请求中断，并关闭专用执行池；Java 无法安全强杀不响应中断的阻塞代码，因此结果必须保留“执行状态可能未知”的诚实语义。
+
+
+## Model degradation
+
+The chat request path now has a bounded degradation path: full tool list → compact (up to three) tools → plain chat. It runs after protocol-specific retries; HTTP 429 is excluded from an extra degradation request to avoid silently spending more quota. Stop/cancel checks remain in force.
