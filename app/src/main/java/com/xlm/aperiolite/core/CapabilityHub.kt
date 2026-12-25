@@ -87,6 +87,11 @@ data class CapabilityCandidate(
         get() = availability.state == CapabilityAvailabilityState.READY
 }
 
+data class CapabilityToolRouting(
+    val tools: List<Tool>,
+    val preferredNames: Set<String>
+)
+
 /**
  * 一个能力提供方可以暴露一个或多个既有 Tool。
  * 不允许在这里直接执行动作；返回的 Tool 必须交给既有执行管线。
@@ -223,10 +228,10 @@ object CapabilityHub {
             if (pending > 0) "；另有 ${pending} 个提供方需要启用、配置或恢复。" else "。"
     }
 
-    /** 将用户当前意图映射到能力域，并把对应的已启用工具提升到候选前列。 */
-    fun prioritizeTools(tools: List<Tool>, userText: String): List<Tool> {
+    /** 将用户当前意图映射到能力域，并返回候选工具及其优先级提示。 */
+    fun routeTools(tools: List<Tool>, userText: String): CapabilityToolRouting {
         val domains = requestedDomains(userText)
-        if (domains.isEmpty()) return tools
+        if (domains.isEmpty()) return CapabilityToolRouting(tools, emptySet())
         val snapshot = synchronized(this) { providers.values.toList() }
         val preferred = snapshot.flatMap { provider ->
             val descriptor = runCatching { provider.descriptor }
@@ -239,9 +244,15 @@ object CapabilityHub {
                 .getOrDefault(emptyList())
         }.map { it.safe() }
             .filter { it.available() && it.risk != com.xlm.aperiolite.tools.Risk.BLOCK }
-        return if (preferred.isEmpty()) tools
-        else (preferred + tools.map { it.safe() }).distinctBy { it.nameEn }
+            .distinctBy { it.nameEn }
+        val names = preferred.map { it.nameEn }.filter { it.isNotBlank() }.toSet()
+        val merged = if (preferred.isEmpty()) tools
+            else (preferred + tools.map { it.safe() }).distinctBy { it.nameEn }
+        return CapabilityToolRouting(merged, names)
     }
+
+    fun prioritizeTools(tools: List<Tool>, userText: String): List<Tool> =
+        routeTools(tools, userText).tools
 
     private fun requestedDomains(text: String): Set<CapabilityDomain> {
         val s = text.lowercase()
@@ -353,7 +364,9 @@ private class RegisteredPluginCapabilityProvider(
         title = manifest.name + " · " + domainLabel,
         domain = domain,
         source = when {
-            pluginId in freeLocalIds -> CapabilitySource.ON_DEVICE
+            pluginId in freeLocalIds ||
+                (pluginId == "phone" && domain == CapabilityDomain.DEVICE_CONTROL) ->
+                CapabilitySource.ON_DEVICE
             pluginId in freeNetworkIds -> CapabilitySource.FREE_NETWORK
             else -> CapabilitySource.USER_CONFIGURED
         },
