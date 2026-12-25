@@ -196,6 +196,33 @@ object CapabilityHub {
         }.filter { it.available() }
     }
 
+    /** 给能力清单/诊断页使用的实时状态摘要。 */
+    fun statusSummary(context: Context): String {
+        val all = inspect(context)
+        if (all.isEmpty()) return "能力中心：插件能力尚未登记。"
+        val ready = all.filter { it.ready }
+        val labels = ready.map { it.descriptor.domain }.distinct()
+            .sortedBy { it.ordinal }.joinToString("、") { domain ->
+                when (domain) {
+                    CapabilityDomain.IMAGE_UNDERSTANDING -> "图片理解"
+                    CapabilityDomain.OCR -> "OCR"
+                    CapabilityDomain.DOCUMENT_PARSING -> "文档解析"
+                    CapabilityDomain.COMPUTE -> "计算处理"
+                    CapabilityDomain.CODE_EXECUTION -> "代码执行"
+                    CapabilityDomain.WEB_SEARCH -> "网页搜索"
+                    CapabilityDomain.SPEECH_RECOGNITION -> "语音识别"
+                    CapabilityDomain.SPEECH_SYNTHESIS -> "语音合成"
+                    CapabilityDomain.DEVICE_CONTROL -> "设备控制"
+                    CapabilityDomain.CONNECTORS -> "连接器"
+                    CapabilityDomain.PERSONAL_PRODUCTIVITY -> "个人效率"
+                    CapabilityDomain.IMAGE_PROCESSING -> "图片处理"
+                }
+            }
+        val pending = all.size - ready.size
+        return "能力中心：已接入 ${ready.size} 个能力提供方（${labels.ifBlank { "暂无可用类别" }}）" +
+            if (pending > 0) "；另有 ${pending} 个提供方需要启用、配置或恢复。" else "。"
+    }
+
     /** 将用户当前意图映射到能力域，并把对应的已启用工具提升到候选前列。 */
     fun prioritizeTools(tools: List<Tool>, userText: String): List<Tool> {
         val domains = requestedDomains(userText)
