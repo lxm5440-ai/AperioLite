@@ -64,7 +64,7 @@ internal object BackupCrypto {
             if (expected.isNotBlank()) {
                 val actual = MessageDigest.getInstance("SHA-256")
                     .digest(plain.toByteArray(Charsets.UTF_8))
-                    .joinToString("") { "%02x".format(it) }
+                    .joinToString("") { "%02x".format(it.toInt() and 0xff) }
                 if (!MessageDigest.isEqual(
                         expected.toByteArray(Charsets.US_ASCII),
                         actual.toByteArray(Charsets.US_ASCII))) {
