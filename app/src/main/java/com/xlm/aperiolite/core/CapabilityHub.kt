@@ -217,16 +217,29 @@ private class RegisteredPluginCapabilityProvider(
     private val pluginId get() = manifest.id
     private fun current(): PluginRegistry.CapabilitySnapshot? =
         PluginRegistry.capabilitySnapshot(pluginId)
+    private val webSearchIds = setOf("web", "webread", "browserauto")
     private val networkIds = setOf(
         "web", "webread", "browserauto", "currency", "publicip", "dns",
-        "netspeed", "translate"
+        "netspeed"
     )
     private val connectorIds = setOf(
         "account", "pccontrol", "pluginfile", "ap1_mcp", "ap1_mcp_stdio"
     )
+    // Only positively identified local/system packs are marked FREE.
+    // New or third-party packs default to UNKNOWN and cannot auto-route.
+    private val localFreeIds = setOf(
+        "daily", "system", "document", "office", "file_ops", "files",
+        "filezip", "calc", "lifecalc", "dateinterval", "timestamp",
+        "colorconv", "encode", "textclean", "texttools", "randomdecide",
+        "terminal", "codepreview", "root", "shizuku", "devicectl",
+        "settings", "media", "phone", "calendar", "notifications",
+        "clipboard", "screenshot", "displayctl", "sensor", "netinfo",
+        "deviceinfo", "quickopen", "imageinfo", "imageconvert",
+        "imagezip", "qr", "qrdecode", "textdigest"
+    )
 
     private val domain: CapabilityDomain = when (pluginId) {
-        in networkIds -> CapabilityDomain.WEB_SEARCH
+        in webSearchIds -> CapabilityDomain.WEB_SEARCH
         in connectorIds -> CapabilityDomain.CONNECTORS
         "document", "office", "file_ops", "files", "filezip" ->
             CapabilityDomain.DOCUMENT_PARSING
@@ -242,10 +255,10 @@ private class RegisteredPluginCapabilityProvider(
         else -> CapabilityDomain.COMPUTE
     }
 
-    private val localOnly = pluginId !in networkIds && pluginId !in connectorIds
+    private val localOnly = pluginId in localFreeIds
     private val cost = when {
-        pluginId in connectorIds -> CapabilityCost.UNKNOWN
-        else -> CapabilityCost.FREE
+        pluginId in localFreeIds || pluginId in networkIds -> CapabilityCost.FREE
+        else -> CapabilityCost.UNKNOWN
     }
 
     override val descriptor = CapabilityDescriptor(
@@ -253,9 +266,9 @@ private class RegisteredPluginCapabilityProvider(
         title = manifest.name,
         domain = domain,
         source = when {
+            pluginId in localFreeIds -> CapabilitySource.ON_DEVICE
             pluginId in networkIds -> CapabilitySource.FREE_NETWORK
-            pluginId in connectorIds -> CapabilitySource.USER_CONFIGURED
-            else -> CapabilitySource.ON_DEVICE
+            else -> CapabilitySource.USER_CONFIGURED
         },
         cost = cost,
         localOnly = localOnly,
