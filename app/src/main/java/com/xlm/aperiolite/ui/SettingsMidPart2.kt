@@ -221,8 +221,13 @@ internal fun MainActivity.settingsPermissionsPart(scope: ColumnScope, s: MainAct
                         // 提醒弹窗开关：关了到点只发普通通知，
                         // 不全屏/不横幅弹窗，仍响铃震动；
                         // 已设的提醒到点现读开关，不用重设
-                        Row(verticalAlignment =
-                            Alignment.CenterVertically) {
+                        Row(
+                            Modifier.fillMaxWidth()
+                                .clip(RoundedCornerShape(14.dp))
+                                .background(Color.White.copy(alpha = 0.72f))
+                                .padding(horizontal = 12.dp, vertical = 8.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
                             Column(Modifier.weight(1f)) {
                                 Text("提醒弹窗", color = Ink,
                                     fontSize = 15.sp)
@@ -254,7 +259,13 @@ internal fun MainActivity.settingsPermissionsPart(scope: ColumnScope, s: MainAct
                                         packageName)
                             }.getOrDefault(false)
                         }
-                        Row(verticalAlignment = Alignment.CenterVertically) {
+                        Row(
+                            Modifier.fillMaxWidth()
+                                .clip(RoundedCornerShape(14.dp))
+                                .background(Color.White.copy(alpha = 0.72f))
+                                .padding(horizontal = 12.dp, vertical = 8.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
                             Column(Modifier.weight(1f)) {
                                 Text("后台保活（电池豁免）", color = Ink,
                                     fontSize = 15.sp)
@@ -322,7 +333,13 @@ internal fun MainActivity.settingsPermissionsPart(scope: ColumnScope, s: MainAct
                         }
                         // 权限卡：悬浮窗/应用权限/Shizuku
                         val permissionsOverlay: @Composable ColumnScope.() -> Unit = {
-                        Row(verticalAlignment = Alignment.CenterVertically) {
+                        Row(
+                            Modifier.fillMaxWidth()
+                                .clip(RoundedCornerShape(14.dp))
+                                .background(Color.White.copy(alpha = 0.72f))
+                                .padding(horizontal = 12.dp, vertical = 8.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
                             Text("悬浮窗", color = Ink, fontSize = 15.sp,
                                 modifier = Modifier.weight(1f))
                             if (OverlayReserve.canDraw(this@settingsPermissionsPart)) {
@@ -456,17 +473,23 @@ internal fun MainActivity.settingsPermissionsPart(scope: ColumnScope, s: MainAct
                         val permRow: @Composable (
                             String, Boolean, () -> Unit) -> Unit =
                             { title, ok, open ->
-                                Row(verticalAlignment =
-                                    Alignment.CenterVertically) {
-                                    Text(title, color = Ink, fontSize = 15.sp,
-                                        modifier = Modifier.weight(1f))
-                                    if (ok) Text("已开启", color = Accent,
-                                        fontSize = 14.sp)
-                                    else Text("去开启", color = Accent,
-                                        fontSize = 14.sp,
-                                        modifier = Modifier.clickable { open() }
-                                            .padding(horizontal = 12.dp,
-                                                vertical = 8.dp))
+                                Row(
+                                    Modifier.fillMaxWidth()
+                                        .clip(RoundedCornerShape(14.dp))
+                                        .background(Color.White.copy(alpha = 0.72f))
+                                        .padding(horizontal = 12.dp, vertical = 8.dp),
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Column(Modifier.weight(1f),
+                                        verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                        Text(title, color = Ink, fontSize = 14.sp)
+                                        Text(if (ok) "已开启" else "未开启 · 点开系统设置",
+                                            color = SubInk, fontSize = 11.sp)
+                                    }
+                                    CompactSwitch(
+                                        checked = ok,
+                                        onCheckedChange = { open() }
+                                    )
                                 }
                             }
                         fun openSettings(action: String, withPackage: Boolean) {
@@ -527,9 +550,15 @@ internal fun MainActivity.settingsPermissionsPart(scope: ColumnScope, s: MainAct
                             Triple("Shizuku", shizukuInstalled,
                                 "https://shizuku.rikka.app/zh-hans/download/")
                         ).forEach { (label, installed, url) ->
-                            Row(verticalAlignment = Alignment.CenterVertically) {
+                            Row(
+                                Modifier.fillMaxWidth()
+                                    .clip(RoundedCornerShape(14.dp))
+                                    .background(Color.White.copy(alpha = 0.72f))
+                                    .padding(horizontal = 12.dp, vertical = 8.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
                                 Column(Modifier.weight(1f)) {
-                                    Text(label, color = Ink, fontSize = 15.sp,
+                                    Text(label, color = Ink, fontSize = 14.sp,
                                         maxLines = 1,
                                         overflow = TextOverflow.Ellipsis)
                                     Text(shizukuStatus.note,

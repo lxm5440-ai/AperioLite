@@ -146,7 +146,7 @@ internal fun DeviceCard(
             .background(remember(tint) { Brush.linearGradient(tint) })
             .border(1.5.dp, Color.White.copy(alpha = 0.95f),
                 RoundedCornerShape(26.dp))
-            .padding(horizontal = 18.dp, vertical = 16.dp),
+            .padding(horizontal = 14.dp, vertical = 12.dp),
         verticalArrangement = Arrangement.spacedBy(8.dp)
     ) {
         val cardCtx = LocalContext.current

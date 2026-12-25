@@ -275,7 +275,7 @@ internal fun MainActivity.settingsMid(scope: ColumnScope, s: MainActivity.AppSta
                                     }
                                 }
                                 Row(verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                    horizontalArrangement = Arrangement.spacedBy(3.dp)) {
                                     Text("$", color = Color(0xFF7EE2A8),
                                         fontFamily = FontFamily.Monospace,
                                         fontSize = 15.sp, fontWeight = FontWeight.Bold)
@@ -1081,15 +1081,15 @@ internal fun MainActivity.settingsMid(scope: ColumnScope, s: MainActivity.AppSta
                                 listOf(Color(0xFFF4FAFF), Color(0xFFD6EBFF),
                                     Color(0xFFFFE3EC))) {
                                 Row(verticalAlignment = Alignment.CenterVertically) {
-                                    DeviceSpaceIcon(48.dp)
-                                    Spacer(Modifier.width(14.dp))
+                                    DeviceSpaceIcon(36.dp)
+                                    Spacer(Modifier.width(10.dp))
                                     Column(Modifier.weight(1f),
                                         verticalArrangement =
                                             Arrangement.spacedBy(6.dp)) {
                                         Text(
                                             if (pcStatus.contains("已连通电脑端")) "电脑端已连通"
                                             else "未连接 · 待电脑端开启",
-                                            color = Ink, fontSize = 16.sp,
+                                            color = Ink, fontSize = 14.sp,
                                             fontWeight = FontWeight.Bold,
                                             maxLines = 1,
                                             overflow = TextOverflow.Ellipsis)

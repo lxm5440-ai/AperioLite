@@ -181,7 +181,7 @@ internal fun DeviceStatusLine(text: String, ok: Boolean) {
         Modifier.fillMaxWidth().clip(PillShape)
             .background(Color.White.copy(alpha = 0.66f))
             .border(1.dp, Color.White.copy(alpha = 0.9f), PillShape)
-            .padding(horizontal = 12.dp, vertical = 7.dp),
+            .padding(horizontal = 10.dp, vertical = 5.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
         Box(
@@ -190,7 +190,7 @@ internal fun DeviceStatusLine(text: String, ok: Boolean) {
                 .border(1.5.dp, Color.White, CircleShape)
         )
         Spacer(Modifier.width(8.dp))
-        Text(text, color = Ink, fontSize = 13.sp)
+        Text(text, color = Ink, fontSize = 12.sp)
     }
 }
 
