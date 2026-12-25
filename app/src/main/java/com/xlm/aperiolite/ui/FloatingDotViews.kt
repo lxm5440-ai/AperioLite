@@ -1039,7 +1039,7 @@ internal fun FloatingDotService.buildWakeSheet(): LinearLayout {
     })
     content.addView(confirmRow)
 
-    // 答完的顺手入口：再说一句不用重新喊唤醒词
+    // 答完的顺手入口：点「再说一句」继续语音输入
     val chips = LinearLayout(this).apply {
         orientation = LinearLayout.HORIZONTAL
         setPadding(0, dp(12), 0, dp(2))
