@@ -1649,26 +1649,27 @@ internal fun MainActivity.settingsContent(s: MainActivity.AppState) {
                             val conn = connectedApps.firstOrNull { it.pkg == pkg }
                             Column(
                                 Modifier.fillMaxWidth()
-                                    .clip(RoundedCornerShape(16.dp))
+                                    .clip(RoundedCornerShape(12.dp))
                                     .background(Color.White.copy(alpha = 0.75f))
-                                    .padding(horizontal = 12.dp, vertical = 9.dp),
+                                    .padding(horizontal = 10.dp, vertical = 7.dp),
                                 verticalArrangement = Arrangement.spacedBy(7.dp)
                             ) {
                                 Row(verticalAlignment = Alignment.CenterVertically) {
-                                    Text(label.take(1), color = Ink, fontSize = 15.sp,
-                                        fontWeight = FontWeight.Bold,
+                                    AndroidView(
+                                        factory = { viewContext ->
+                                            android.widget.ImageView(viewContext).apply {
+                                                setImageDrawable(runCatching {
+                                                    viewContext.packageManager.getApplicationIcon(pkg)
+                                                }.getOrNull())
+                                                scaleType = android.widget.ImageView.ScaleType.FIT_CENTER
+                                            }
+                                        },
                                         modifier = Modifier.size(34.dp)
-                                            .clip(CircleShape)
-                                            .background(AccentLight)
-                                            .padding(top = 6.dp),
-                                        textAlign = TextAlign.Center)
+                                    )
                                     Spacer(Modifier.width(10.dp))
                                     Column(Modifier.weight(1f)) {
-                                        Text(label, color = Ink, fontSize = 15.sp,
-                                            fontWeight = FontWeight.Bold, maxLines = 1,
-                                            overflow = TextOverflow.Ellipsis)
-                                        Text(pkg, color = SubInk, fontSize = 11.sp,
-                                            maxLines = 1,
+                                        Text(label, color = Ink, fontSize = 14.sp,
+                                            fontWeight = FontWeight.SemiBold, maxLines = 1,
                                             overflow = TextOverflow.Ellipsis)
                                     }
                                     CompactSwitch(checked = conn != null, onCheckedChange = { on ->
