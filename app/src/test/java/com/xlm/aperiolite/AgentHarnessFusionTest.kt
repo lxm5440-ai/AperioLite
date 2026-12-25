@@ -234,4 +234,22 @@ class AgentHarnessFusionTest {
         assertTrue(summary.contains("删除类操作"))
         assertTrue(summary.contains("范围码："))
     }
+    @Test
+    fun loopControllerStopsAlternatingSignaturesAfterEachWasWarned() {
+        val controller = AgentLoopController()
+        assertEquals(AgentLoopController.Action.WARN_REPEAT, controller.evaluate("tool_a", "unchanged", false, adjacentRepeat = true).action)
+        assertEquals(AgentLoopController.Action.WARN_REPEAT, controller.evaluate("tool_b", "unchanged", false, adjacentRepeat = true).action)
+        assertEquals(AgentLoopController.Action.STOP, controller.evaluate("tool_a", "unchanged", false, adjacentRepeat = true).action)
+    }
+
+    @Test
+    fun loopControllerStopsAtConsecutiveNoProgressBudget() {
+        val controller = AgentLoopController()
+        for (i in 1 until AgentLoopController.MAX_CONSECUTIVE_NO_PROGRESS) {
+            assertEquals(AgentLoopController.Action.WARN_REPEAT, controller.evaluate("tool_$i", "unchanged", false, adjacentRepeat = true).action)
+        }
+        assertEquals(AgentLoopController.Action.STOP, controller.evaluate("last_tool", "unchanged", false, adjacentRepeat = true).action)
+        controller.evaluate("progress", "changed", madeProgress = true)
+        assertEquals(AgentLoopController.Action.WARN_REPEAT, controller.evaluate("tool_after_progress", "unchanged", false, adjacentRepeat = true).action)
+    }
 }

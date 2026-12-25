@@ -1692,169 +1692,75 @@ internal object McpClient {
 
 private fun mcpTool() = Ap1Tool(
     "MCP客户端", "mcp_client",
-    "连接 MCP（模型上下文协议）服务器：添加/列出/看工具/调用工具/删除。" +
-        "例：添加MCP 名字 https://example.com/mcp；MCP工具 名字；" +
-        "调用MCP 名字 工具名 {\"参数\":\"值\"}",
-    listOf("MCP", "mcp"),
-    Risk.CONFIRM, contentBody = true
+    "连接 MCP 服务器：添加/列出/看工具/调用工具/删除。" +
+        "例：添加MCP 名字 https://example.com/mcp；MCP工具 名字；调用MCP 名字 工具名",
+    listOf("MCP", "mcp"), Risk.CONFIRM, contentBody = true
 ) { ctx, text ->
-    // MCP 是外部服务：参数碰付款类关键词先确认（与队列闸门
-    // 同一判定），已确认标记剥掉不进参数解析（统一标记）
     if (paymentConfirmNeeded("mcp_client", text))
-        return@Ap1Tool ToolResult(false,
-            "这一步碰到付款/下单，先确认付款再执行，未调用")
+        return@Ap1Tool ToolResult(false, "这一步碰到付款/下单，先确认付款再执行，未调用")
     val t = stripPaymentMarker(text).trim()
-    val servers = McpClient.servers(ctx)
+    val servers = McpManager.listServers(ctx)
     try {
         when {
-            listOf("列出", "有哪些", "查看").any { it in t } &&
-                "添加" !in t && "工具" !in t -> {
-                if (servers.isEmpty()) ToolResult(true,
-                    "还没有 MCP 服务器。说「添加MCP 名字 https://…/mcp」添加")
-                else ToolResult(true, "MCP 服务器共 " + servers.size +
-                    " 个：\n" + servers.joinToString("\n") {
-                        "- " + it.name + " · " + it.url +
-                            if (it.enabled) "" else "（停用）"
-                    })
-            }
+            listOf("列出", "有哪些", "查看").any { it in t } && "添加" !in t && "工具" !in t ->
+                if (servers.isEmpty()) ToolResult(true, "还没有 MCP 服务器。说「添加MCP 名字 https://…/mcp」添加")
+                else ToolResult(true, "MCP 服务器共 " + servers.size + " 个：\n" + servers.joinToString("\n") {
+                    "- " + it.name + " · " + it.url + if (it.enabled) "" else "（停用）"
+                })
             "添加" in t || "新建" in t -> {
                 val url = cachedRegexAp1PackTools7.find(t)?.value
-                if (url == null) ToolResult(false,
-                    "没添加：还缺 MCP 服务器地址，把地址发我就行")
+                if (url == null) ToolResult(false, "没添加：还缺 MCP 服务器地址，把地址发我就行")
                 else {
-                    val host = HostGuard.hostOf(url)
-                    val isLocal = HostGuard.isPrivateOrLocalHost(host)
-                    val token = cachedRegexAp1PackTools8
-                        .find(t)?.groupValues?.get(1).orEmpty()
-                    when {
-                        url.startsWith("http://") && !isLocal ->
-                            ToolResult(false,
-                                "公网 MCP 必须用 https 地址，未添加")
-                        token.isNotBlank() &&
-                            url.startsWith("http://") && !isLocal ->
-                            ToolResult(false,
-                                "带令牌不能走 http 明文，未添加")
-                        else -> {
-                            var name = t.substringBefore(url)
-                            listOf("添加MCP", "添加mcp", "新建MCP", "添加",
-                                "MCP", "mcp").forEach {
-                                name = name.replace(it, " ")
-                            }
-                            name = name.trim().trim('「', '」', '：', ':', ' ')
-                                .ifBlank { host }
-                            val tokenEnc = if (token.isBlank()) ""
-                                else SecretStore.encrypt(token) ?: ""
-                            if (token.isNotBlank() && tokenEnc.isBlank())
-                                ToolResult(false,
-                                    "令牌加密保存失败，未添加")
-                            else {
-                                val server = McpClient.Server(
-                                    name.take(60), url, tokenEnc, true)
-                                // 先真握手验活，死了不存假配置
-                                val result = McpClient.call(server,
-                                    "tools/list", JSONObject())
-                                val tools = result.optJSONArray("tools")
-                                val kept = servers.filter {
-                                    it.name != server.name
-                                } + server
-                                if (McpClient.save(ctx, kept))
-                                    ToolResult(true,
-                                        "已添加 MCP「" + server.name +
-                                            "」，握手成功，它有 " +
-                                            (tools?.length() ?: 0) +
-                                            " 个工具。说「MCP工具 " +
-                                            server.name + "」查看" +
-                                            truncSaveNote(name, 60,
-                                                "MCP名字"))
-                                else ToolResult(false,
-                                    "MCP 保存失败，未添加")
-                            }
-                        }
-                    }
+                    val token = cachedRegexAp1PackTools8.find(t)?.groupValues?.get(1).orEmpty()
+                    var name = t.substringBefore(url)
+                    listOf("添加MCP", "添加mcp", "新建MCP", "添加", "MCP", "mcp").forEach { name = name.replace(it, " ") }
+                    name = name.trim().trim('「', '」', '：', ':', ' ').ifBlank { HostGuard.hostOf(url) }
+                    val result = McpManager.addServer(ctx, name, url, token, enabled = true, verifyConnection = true)
+                    ToolResult(result.ok, result.message)
                 }
             }
             listOf("删除", "移除").any { it in t } -> {
                 val hit = servers.firstOrNull { it.name in t }
-                if (hit == null) ToolResult(false,
-                    "没找到这个 MCP 服务器，未删除")
-                else if (McpClient.save(ctx,
-                        servers.filter { it.name != hit.name }))
-                    ToolResult(true, "已删除 MCP「" + hit.name + "」")
-                else ToolResult(false, "删除保存失败")
+                if (hit == null) ToolResult(false, "没找到这个 MCP 服务器，未删除")
+                else McpManager.removeServer(ctx, hit.name).let { ToolResult(it.ok, it.message) }
             }
             "调用" in t -> {
-                val server = servers.firstOrNull {
-                    it.enabled && it.name in t
-                } ?: return@Ap1Tool ToolResult(false,
-                    "没找到这个 MCP 服务器（或已停用），未调用。" +
-                        "告诉我服务名就行，不记得我先列给你看")
+                val server = servers.firstOrNull { it.enabled && it.name in t }
+                    ?: return@Ap1Tool ToolResult(false, "没找到这个 MCP 服务器（或已停用），未调用。")
                 val after = t.substringAfter(server.name).trim()
-                val toolName = after.substringBefore(' ')
-                    .substringBefore('{').trim()
-                if (toolName.isBlank()) ToolResult(false,
-                    "没调用：还没说调用「" + server.name +
-                        "」的哪个工具，告诉我工具名就行；" +
-                        "不记得有哪些，我先列清单给你看")
+                val toolName = after.substringBefore(' ').substringBefore('{').trim()
+                if (toolName.isBlank()) ToolResult(false, "没调用：还没说调用「" + server.name + "」的哪个工具")
                 else {
                     val argsJson = cachedRegexAp1PackTools9.find(after)?.value
-                    val args = if (argsJson == null) JSONObject()
-                        else runCatching { JSONObject(argsJson) }
-                            .getOrElse {
-                                return@Ap1Tool ToolResult(false,
-                                    "参数 JSON 写错了，未调用：" +
-                                        argsJson.take(120))
-                            }
-                    val result = McpClient.call(server, "tools/call",
-                        JSONObject().put("name", toolName)
-                            .put("arguments", args))
-                    // 非文本内容（图片/音频/资源/链接/结构化）
-                    // 明说类型+摘要，不静默丢弃（见 mcpContentSummary）
+                    val args = if (argsJson == null) JSONObject() else runCatching { JSONObject(argsJson) }.getOrElse {
+                        return@Ap1Tool ToolResult(false, "参数 JSON 写错了，未调用：" + argsJson.take(120))
+                    }
+                    val result = McpManager.call(ctx, server.name, "tools/call",
+                        JSONObject().put("name", toolName).put("arguments", args))
                     val out = mcpContentSummary(result)
-                    val isError = result.optBoolean("isError")
-                    ToolResult(!isError,
-                        (if (isError) "MCP工具「" + toolName +
-                            "」报错：" else "MCP工具「" + toolName +
-                            "」结果：") +
-                            out.ifBlank {
-                                "（工具没返回可显示的内容）"
-                            }.take(6000))
+                    val failed = result.optBoolean("isError")
+                    ToolResult(!failed, (if (failed) "MCP工具「" + toolName + "」报错：" else "MCP工具「" + toolName + "」结果：") +
+                        out.ifBlank { "（工具没返回可显示的内容）" }.take(6000))
                 }
             }
             listOf("工具", "有哪些工具", "看工具").none { it in t } ->
-                ToolResult(false,
-                    "没看懂要对 MCP 做什么，没办成。" +
-                        "告诉我是添加、列出、看工具、调用还是删除就行")
+                ToolResult(false, "没看懂要对 MCP 做什么，告诉我是添加、列出、看工具、调用还是删除")
             else -> {
-                val server = servers.firstOrNull {
-                    it.enabled && it.name in t
-                } ?: servers.firstOrNull { it.enabled }
-                if (server == null) ToolResult(false,
-                    "还没有可用的 MCP 服务器，没办成。把名字和服务器地址发我就能添加")
+                val server = servers.firstOrNull { it.enabled && it.name in t } ?: servers.firstOrNull { it.enabled }
+                if (server == null) ToolResult(false, "还没有可用的 MCP 服务器，先添加一个服务器")
                 else {
-                    val result = McpClient.call(server, "tools/list",
-                        JSONObject())
-                    val tools = result.optJSONArray("tools")
-                    if (tools == null || tools.length() == 0)
-                        ToolResult(true, "MCP「" + server.name +
-                            "」连上了，但它没报工具")
-                    else ToolResult(true, "MCP「" + server.name +
-                        "」的工具共 " + tools.length() + " 个：\n" +
-                        (0 until tools.length()).joinToString("\n") { i ->
-                            val o = tools.optJSONObject(i)
-                                ?: JSONObject()
-                            "- " + o.optString("name") + "：" +
-                                o.optString("description").take(120)
-                        }.take(6000))
+                    val tools = McpManager.parseTools(McpManager.call(ctx, server.name, "tools/list", JSONObject()))
+                    if (tools.isEmpty()) ToolResult(true, "MCP「" + server.name + "」连上了，但它没有可用工具")
+                    else ToolResult(true, "MCP「" + server.name + "」的工具共 " + tools.size + " 个：\n" +
+                        tools.joinToString("\n") { "- " + it.name + "：" + it.description }.take(6000))
                 }
             }
         }
     } catch (e: Exception) {
         if (Stop.shouldAbort()) ToolResult(false, "已停止，MCP未完成")
-        else ToolResult(false, "MCP操作失败，未完成：" +
-            (e.message ?: "连不上服务器").take(300))
+        else ToolResult(false, "MCP操作失败，未完成：" + (e.message ?: "连不上服务器").take(300))
     }
 }
-
 /* ================= 子代理 / 问另一个模型 ================= */
 
 private fun subagentTool() = Ap1Tool(

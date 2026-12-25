@@ -7,6 +7,7 @@ package com.xlm.aperiolite.core
  * 无进展判定 / 震荡警告 / 停机决策抽离为纯 Kotlin 状态机，便于单测和复用。
  */
 class AgentLoopController {
+    companion object { const val MAX_CONSECUTIVE_NO_PROGRESS = 8 }
 
     enum class Action {
         CONTINUE,
@@ -24,7 +25,8 @@ class AgentLoopController {
     private var round: Int = 0
     private var lastSignature: String = ""
     private var lastObservation: String = ""
-    private var warnedSignature: String = ""
+    private val warnedSignatures = LinkedHashSet<String>()
+    private var consecutiveNoProgress = 0
 
     fun currentRound(): Int = round
 
@@ -37,7 +39,8 @@ class AgentLoopController {
         round = 0
         lastSignature = ""
         lastObservation = ""
-        warnedSignature = ""
+        warnedSignatures.clear()
+        consecutiveNoProgress = 0
         LoopProgressTracker.clear()
     }
 
@@ -55,6 +58,15 @@ class AgentLoopController {
         if (signature.isBlank() || normalizedObservation.isBlank()) {
             return Decision(Action.CONTINUE, round = round)
         }
+        if (madeProgress) {
+            consecutiveNoProgress = 0
+            warnedSignatures.clear()
+        } else {
+            consecutiveNoProgress += 1
+            if (consecutiveNoProgress >= MAX_CONSECUTIVE_NO_PROGRESS) {
+                return Decision(Action.STOP, hint = "连续无进展已达到安全上限，已停止重复执行。", round = round)
+            }
+        }
         val windowVerdict = LoopProgressTracker.recordAndCheck(
             signature = signature,
             normalizedObservation = normalizedObservation,
@@ -68,10 +80,7 @@ class AgentLoopController {
             (sameAsLast || windowVerdict != LoopProgressTracker.LoopVerdict.OK)
 
         if (stuck) {
-            if (warnedSignature == signature) {
-                return Decision(Action.STOP, round = round)
-            }
-            warnedSignature = signature
+            if (!warnedSignatures.add(signature)) return Decision(Action.STOP, round = round)
             lastSignature = signature
             lastObservation = normalizedObservation
             return if (windowVerdict == LoopProgressTracker.LoopVerdict.OSCILLATION_ABA) {

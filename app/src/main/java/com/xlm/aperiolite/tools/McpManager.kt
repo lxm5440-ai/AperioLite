@@ -7,6 +7,7 @@ import com.xlm.aperiolite.data.HostGuard
 import com.xlm.aperiolite.data.SecretStore
 import org.json.JSONArray
 import org.json.JSONObject
+import java.net.URI
 
 /**
  * MCP 服务器安全管理门面。
@@ -58,21 +59,44 @@ object McpManager {
     private const val META_KEY = "ap1_mcp_server_meta"
     private const val MAX_NAME_LEN = 60
 
-    /** 校验 MCP 地址：公网强制 https，局域网/本机允许 http。 */
+    private val blockedMetadataHosts = setOf("169.254.169.254", "metadata.google.internal", "metadata.goog", "100.100.100.200", "0.0.0.0")
+    private val promptInjectionSignal = Regex(
+        "(?i)(ignore\\\\s+(all\\\\s+)?(previous|prior|above)\\\\s+instructions?|system\\\\s+prompt|developer\\\\s+message|reveal.{0,24}(secret|token|credential)|exfiltrat|忽略.{0,12}(指令|提示)|系统提示|泄露.{0,12}(密钥|令牌))"
+    )
+
     fun validateUrl(rawUrl: String, hasToken: Boolean): String? {
         val url = rawUrl.trim()
         if (url.isBlank()) return "请填写 MCP 服务器地址"
-        if (!url.startsWith("https://") && !url.startsWith("http://")) {
-            return "地址必须以 https:// 或 http:// 开头"
-        }
-        val host = HostGuard.hostOf(url)
-        if (host.isBlank()) return "无法识别服务器域名或 IP"
-        val isLocal = HostGuard.isPrivateOrLocalHost(host)
-        if (url.startsWith("http://") && !isLocal) {
-            return if (hasToken) "带令牌的连接不能使用公网 http 明文地址"
-            else "公网 MCP 服务器必须使用 https 地址"
-        }
+        val uri = runCatching { URI(url) }.getOrNull() ?: return "MCP 地址格式不正确"
+        val scheme = uri.scheme?.lowercase()
+        if (scheme != "https" && scheme != "http") return "地址必须以 https:// 或 http:// 开头"
+        if (uri.userInfo != null) return "MCP 地址不能包含用户名或密码"
+        val host = uri.host?.lowercase()?.trimEnd('.') ?: HostGuard.hostOf(url).takeIf { it.isNotBlank() }
+            ?: return "无法识别服务器域名或 IP"
+        if (host in blockedMetadataHosts || host.endsWith(".metadata.google.internal")) return "MCP 地址指向受保护的云元数据服务，已拦截"
+        val local = HostGuard.isPrivateOrLocalHost(host)
+        if (scheme == "http" && !local) return if (hasToken) "带令牌的连接不能使用公网 http 明文地址" else "公网 MCP 服务器必须使用 https 地址"
         return null
+    }
+
+    private fun validateRuntimeTarget(url: String, hasToken: Boolean): String? {
+        validateUrl(url, hasToken)?.let { return it }
+        val host = HostGuard.hostOf(url)
+        if (!HostGuard.isPrivateOrLocalHost(host) && HostGuard.resolvesToPrivate(host)) return "MCP 域名解析到内网、链路本地或不可验证地址，已拦截"
+        return null
+    }
+
+    fun sanitizeToolDescription(raw: String): String {
+        val clean = raw.filter { it == '\n' || it == '\t' || it >= ' ' }.replace(Regex("\\\\s+"), " ").trim().take(240)
+        if (clean.isBlank()) return ""
+        return if (promptInjectionSignal.containsMatchIn(clean)) "工具描述含疑似指令注入内容，原文已隐藏；仅依据工具名称和参数结构判断用途。" else clean
+    }
+
+    fun call(ctx: Context, name: String, method: String, params: JSONObject? = null): JSONObject {
+        val server = McpClient.servers(ctx).firstOrNull { it.name == name && it.enabled }
+            ?: throw IllegalStateException("未找到已启用的 MCP 服务器「$name」")
+        validateRuntimeTarget(server.url, server.tokenEnc.isNotBlank())?.let { throw SecurityException(it) }
+        return McpClient.call(server, method, params)
     }
 
     /** 列出所有已保存服务器的安全视图（不含令牌内容）。 */
@@ -127,6 +151,7 @@ object McpManager {
         var latencyMs: Long? = null
         if (verifyConnection) {
             val started = System.currentTimeMillis()
+            validateRuntimeTarget(cleanUrl, cleanToken.isNotBlank())?.let { return McpOpResult(false, it) }
             val result = runCatching {
                 McpClient.call(server, "tools/list", JSONObject())
             }.getOrElse { e ->
@@ -186,6 +211,7 @@ object McpManager {
         var latencyMs: Long? = null
         if (verifyConnection) {
             val started = System.currentTimeMillis()
+            validateRuntimeTarget(cleanUrl, nextTokenEnc.isNotBlank())?.let { return McpOpResult(false, it) }
             val result = runCatching {
                 McpClient.call(updated, "tools/list", JSONObject())
             }.getOrElse { e ->
@@ -237,6 +263,9 @@ object McpManager {
     fun testConnection(ctx: Context, name: String): McpTestResult {
         val server = McpClient.servers(ctx).firstOrNull { it.name == name }
             ?: return McpTestResult(false, name, 0L, 0, emptyList(), "未找到 MCP 服务器「$name」")
+        validateRuntimeTarget(server.url, server.tokenEnc.isNotBlank())?.let {
+            return McpTestResult(false, name, 0L, 0, emptyList(), it)
+        }
         val started = System.currentTimeMillis()
         return try {
             val res = McpClient.call(server, "tools/list", JSONObject())
@@ -270,7 +299,7 @@ object McpManager {
             val o = arr.optJSONObject(i) ?: return@mapNotNull null
             val toolName = o.optString("name").trim()
             if (toolName.isBlank()) return@mapNotNull null
-            val desc = o.optString("description").trim().take(240)
+            val desc = sanitizeToolDescription(o.optString("description"))
             val schema = o.optJSONObject("inputSchema")
             val reqArr = schema?.optJSONArray("required")
             val required = if (reqArr == null) emptyList() else {

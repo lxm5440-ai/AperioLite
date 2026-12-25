@@ -368,6 +368,16 @@ object MailConnectorFacade {
         }
     }
 
+    internal fun sanitizeEmailHeaderValue(value: String): String =
+        value.replace('\r', ' ').replace('\n', ' ')
+            .replace(Regex("[\\t ]+"), " ").trim()
+
+    internal fun isValidRecipientAddress(value: String): Boolean {
+        val clean = sanitizeEmailHeaderValue(value)
+        if (clean.isBlank() || clean.length > 254 || clean.any { it.isWhitespace() }) return false
+        return Regex("^[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\\\\.[A-Za-z]{2,}$").matches(clean)
+    }
+
     /** 写操作闸门：发送邮件必须显式传入 confirmed = true，避免静默外发。 */
     fun sendMessage(
         ctx: Context,
@@ -377,9 +387,9 @@ object MailConnectorFacade {
         body: String,
         confirmed: Boolean
     ): ToolResult {
-        val recipient = to.trim()
-        val cleanSubject = subject.trim()
-        if (recipient.isBlank() || "@" !in recipient) {
+        val recipient = sanitizeEmailHeaderValue(to)
+        val cleanSubject = sanitizeEmailHeaderValue(subject)
+        if (!isValidRecipientAddress(recipient)) {
             return ToolResult(false, "收件人邮箱格式不正确，未发送")
         }
         if (cleanSubject.isBlank()) return ToolResult(false, "邮件主题不能为空，未发送")
@@ -518,12 +528,17 @@ object MailConnectorFacade {
     }
 
     private fun sendGmailMessage(token: String, to: String, subject: String, body: String): ToolResult {
-        val mime = "To: $to\r\nSubject: $subject\r\nContent-Type: text/plain; charset=utf-8\r\n\r\n$body"
+        val recipient = sanitizeEmailHeaderValue(to)
+        val cleanSubject = sanitizeEmailHeaderValue(subject)
+        if (!isValidRecipientAddress(recipient)) return ToolResult(false, "收件人邮箱格式不正确，未发送")
+        if (cleanSubject.isBlank()) return ToolResult(false, "邮件主题不能为空，未发送")
+        val url = "https://gmail.googleapis.com/gmail/v1/users/me/messages/send"
+        if (!HostGuard.requireHttpsForKey(url, token)) return ToolResult(false, "Gmail 请求地址安全校验失败，令牌未发送")
+        val mime = "To: $recipient\r\nSubject: $cleanSubject\r\nContent-Type: text/plain; charset=utf-8\r\n\r\n$body"
         val encoded = Base64.encodeToString(
             mime.toByteArray(Charsets.UTF_8),
             Base64.URL_SAFE or Base64.NO_WRAP or Base64.NO_PADDING
         )
-        val url = "https://gmail.googleapis.com/gmail/v1/users/me/messages/send"
         val payload = JSONObject().put("raw", encoded).toString()
         return try {
             val req = Request.Builder().url(url)
@@ -541,16 +556,21 @@ object MailConnectorFacade {
     }
 
     private fun sendOutlookMessage(token: String, to: String, subject: String, body: String): ToolResult {
+        val recipient = sanitizeEmailHeaderValue(to)
+        val cleanSubject = sanitizeEmailHeaderValue(subject)
+        if (!isValidRecipientAddress(recipient)) return ToolResult(false, "收件人邮箱格式不正确，未发送")
+        if (cleanSubject.isBlank()) return ToolResult(false, "邮件主题不能为空，未发送")
         val url = "https://graph.microsoft.com/v1.0/me/sendMail"
+        if (!HostGuard.requireHttpsForKey(url, token)) return ToolResult(false, "Outlook 请求地址安全校验失败，令牌未发送")
         val payload = JSONObject().put(
             "message",
             JSONObject()
-                .put("subject", subject)
+                .put("subject", cleanSubject)
                 .put("body", JSONObject().put("contentType", "Text").put("content", body))
                 .put(
                     "toRecipients",
                     JSONArray().put(
-                        JSONObject().put("emailAddress", JSONObject().put("address", to))
+                        JSONObject().put("emailAddress", JSONObject().put("address", recipient))
                     )
                 )
         ).toString()
@@ -562,7 +582,7 @@ object MailConnectorFacade {
             SharedHttp.client(connectSec = 15, readSec = 30, writeSec = 20, callSec = 45)
                 .newCall(req).execute().use { resp ->
                     if (!resp.isSuccessful) return ToolResult(false, "Outlook 发送失败：HTTP ${resp.code}")
-                    ToolResult(true, "已通过 Outlook 发送邮件至 $to")
+                    ToolResult(true, "已通过 Outlook 发送邮件至 $recipient")
                 }
         } catch (e: Exception) {
             ToolResult(false, "Outlook 发送失败：${ErrorText.of(e, "网络异常")}")
