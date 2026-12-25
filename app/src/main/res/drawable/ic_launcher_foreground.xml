@@ -1,17 +1,34 @@
 <vector xmlns:android="http://schemas.android.com/apk/res/android"
     android:width="108dp" android:height="108dp"
     android:viewportWidth="108" android:viewportHeight="108">
-    <!-- Aperio: a calm glass cloud with a focused aperture and a guiding spark. -->
-    <path android:fillColor="#EAF7FF"
-        android:pathData="M25,72 C16,72 10,65 10,56 C10,47 17,40 26,40 C29,27 41,18 55,18 C69,18 80,28 83,41 C92,42 99,49 99,58 C99,66 92,73 83,73 Z"/>
-    <path android:fillColor="#5B9FE8"
-        android:pathData="M25,70 C18,70 13,64 13,57 C13,50 19,44 27,44 C30,31 41,22 54,22 C67,22 77,31 80,44 C89,44 96,50 96,58 C96,65 90,70 82,70 Z"/>
+    <path android:fillColor="#00000000" android:strokeColor="#9BEFFF"
+        android:strokeWidth="3.2" android:strokeLineCap="round"
+        android:pathData="M13,70 C18,43 42,22 68,25 C90,28 102,47 94,66 C86,84 59,94 35,86 C18,81 9,76 13,70 Z"/>
+    <path android:fillColor="#DDF5FF"
+        android:pathData="M20,43 C15,43 12,47 12,53 L12,61 C12,67 16,71 21,71 L29,71 L29,43 Z"/>
+    <path android:fillColor="#75C8FF"
+        android:pathData="M18,48 C16,48 15,50 15,53 L15,61 C15,64 17,66 20,66 L25,66 L25,48 Z"/>
+    <path android:fillColor="#DDF5FF"
+        android:pathData="M88,43 C93,43 96,47 96,53 L96,61 C96,67 92,71 87,71 L79,71 L79,43 Z"/>
+    <path android:fillColor="#75C8FF"
+        android:pathData="M90,48 C92,48 93,50 93,53 L93,61 C93,64 91,66 88,66 L83,66 L83,48 Z"/>
+    <path android:fillColor="#F7FCFF" android:strokeColor="#D7EEFF"
+        android:strokeWidth="1.2"
+        android:pathData="M39,19 C32,19 27,24 27,31 L27,72 C27,81 33,87 42,87 L66,87 C75,87 81,81 81,72 L81,31 C81,24 76,19 69,19 Z"/>
+    <path android:fillColor="#DCEEFF"
+        android:pathData="M33,29 C33,25 36,23 40,23 L66,23 C70,23 74,26 74,30 L74,33 C64,29 45,29 33,35 Z"/>
+    <path android:fillColor="#10285D"
+        android:pathData="M34,43 C34,37 39,33 45,33 L63,33 C69,33 74,37 74,43 L74,62 C74,68 69,73 63,73 L45,73 C39,73 34,68 34,62 Z"/>
+    <path android:fillColor="#244B91"
+        android:pathData="M38,42 C40,38 43,37 48,37 L62,37 C67,37 70,39 71,43 C63,40 48,40 38,45 Z"/>
+    <path android:fillColor="#9AF7FF"
+        android:pathData="M44,46 C44,43 46,41 48,41 C51,41 53,43 53,46 L53,58 C53,61 51,63 48,63 C46,63 44,61 44,58 Z"/>
+    <path android:fillColor="#9AF7FF"
+        android:pathData="M57,46 C57,43 59,41 62,41 C64,41 66,43 66,46 L66,58 C66,61 64,63 62,63 C59,63 57,61 57,58 Z"/>
     <path android:fillColor="#FFFFFF"
-        android:pathData="M34,53 C34,44 42,37 52,37 C62,37 70,44 70,53 C70,62 62,69 52,69 C42,69 34,62 34,53 Z"/>
-    <path android:fillColor="#A9D9F7"
-        android:pathData="M43,53 C43,48 47,44 52,44 C57,44 61,48 61,53 C61,58 57,62 52,62 C47,62 43,58 43,53 Z"/>
-    <path android:fillColor="#FFB5D2"
-        android:pathData="M77,24 L80,32 L88,35 L80,38 L77,46 L74,38 L66,35 L74,32 Z"/>
+        android:pathData="M83,16 L86,23 L93,26 L86,29 L83,36 L80,29 L73,26 L80,23 Z"/>
     <path android:fillColor="#FFFFFF"
-        android:pathData="M26,49 C30,39 38,32 47,29 C38,31 32,36 29,43 Z"/>
+        android:pathData="M24,28 L26,32 L30,34 L26,36 L24,40 L22,36 L18,34 L22,32 Z"/>
+    <path android:fillColor="#C7FBFF"
+        android:pathData="M79,79 L81,84 L86,86 L81,88 L79,93 L77,88 L72,86 L77,84 Z"/>
 </vector>
