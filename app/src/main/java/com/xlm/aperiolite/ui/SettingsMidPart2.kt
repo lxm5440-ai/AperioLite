@@ -139,15 +139,34 @@ internal fun MainActivity.settingsPermissionsPart(scope: ColumnScope, s: MainAct
                         val micOk = checkSelfPermission(
                             android.Manifest.permission.RECORD_AUDIO) ==
                             android.content.pm.PackageManager.PERMISSION_GRANTED
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            Text("麦克风", color = Ink, fontSize = 15.sp,
-                                modifier = Modifier.weight(1f))
-                            if (micOk) Text("已开启", color = Accent, fontSize = 14.sp)
-                            else Text("去开启", color = Accent, fontSize = 14.sp,
-                                modifier = Modifier.clickable {
-                                    micGuidePermission.launch(
-                                        android.Manifest.permission.RECORD_AUDIO)
-                                }.padding(horizontal = 12.dp, vertical = 8.dp))
+                        Row(
+                            Modifier.fillMaxWidth()
+                                .clip(RoundedCornerShape(14.dp))
+                                .background(Color.White.copy(alpha = 0.72f))
+                                .padding(horizontal = 12.dp, vertical = 9.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Column(Modifier.weight(1f)) {
+                                Text("麦克风", color = Ink, fontSize = 14.sp)
+                                Text(if (micOk) "语音输入可用" else "语音输入需要开启",
+                                    color = SubInk, fontSize = 11.sp)
+                            }
+                            CompactSwitch(
+                                checked = micOk,
+                                onCheckedChange = { on ->
+                                    if (on) micGuidePermission.launch(
+                                        android.Manifest.permission.RECORD_AUDIO
+                                    ) else {
+                                        notice = "需要关闭麦克风权限，请到系统应用权限中关闭"
+                                        runCatching {
+                                            startActivity(android.content.Intent(
+                                                android.provider.Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+                                                Uri.parse("package:" + packageName)
+                                            ))
+                                        }.onFailure { notice = "打不开应用权限设置" }
+                                    }
+                                }
+                            )
                         }
                         val notifOk = android.os.Build.VERSION.SDK_INT < 33 ||
                             checkSelfPermission(
