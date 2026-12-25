@@ -201,7 +201,10 @@ object CapabilityHub {
         val domains = requestedDomains(userText)
         if (domains.isEmpty()) return tools
         val snapshot = synchronized(this) { providers.values.toList() }
-        val preferred = snapshot.filter { it.descriptor.domain in domains }
+        val preferred = snapshot.filter {
+            it.descriptor.domain in domains &&
+                it.descriptor.cost == CapabilityCost.FREE
+        }
             .flatMap { provider ->
                 runCatching { provider.tools() }
                     .onFailure { AppLog.swallowed("CapabilityHub", it) }
