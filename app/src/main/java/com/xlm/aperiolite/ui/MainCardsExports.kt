@@ -156,7 +156,7 @@ internal fun DeviceCard(
             mutableStateOf(devicePrefs.getBoolean(
                 "section_expanded_device_" + title, true)) }
         Row(
-            Modifier.fillMaxWidth().clip(RoundedCornerShape(999.dp))
+            Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp))
                 .clickable {
                     deviceExpanded = !deviceExpanded
                     devicePrefs.edit().putBoolean(
@@ -226,11 +226,11 @@ internal fun SectionCard(
             "section_expanded_" + title, defaultExpanded)) }
     Column(
         Modifier.fillMaxWidth()
-            .shadow(1.dp, RoundedCornerShape(20.dp))
-            .clip(RoundedCornerShape(20.dp))
-            .background(remember(colors) { Brush.linearGradient(colors) })
-            .border(1.dp, Color(0xFFD6EBFF), RoundedCornerShape(20.dp))
-            .padding(horizontal = 14.dp, vertical = 8.dp),
+            .shadow(0.5.dp, RoundedCornerShape(16.dp))
+            .clip(RoundedCornerShape(16.dp))
+            .background(Color(0xFFFAFBFC))
+            .border(1.dp, Color(0xFFE7EBF0), RoundedCornerShape(16.dp))
+            .padding(horizontal = 14.dp, vertical = 10.dp),
         verticalArrangement = Arrangement.spacedBy(6.dp)
     ) {
         Row(
