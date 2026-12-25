@@ -460,7 +460,7 @@ internal fun MainActivity.settingsMid(scope: ColumnScope, s: MainActivity.AppSta
                             }
                         }
                         Text(
-                            "推荐使用 Fine-grained personal access token（细粒度令牌）：只选择 Aperio 实际需要访问的仓库；备份仓库需授予 Contents 读写权限，并保留 Metadata 读取权限。创建后复制令牌回到下方，Aperio 会加密保存在本机。",
+                            "推荐使用 Fine-grained personal access token（细粒度令牌）：只选择 Aperio 实际需要访问的仓库；查询仓库需 Metadata 读取，创建 Issue 需 Issues 读写，代码提交需 Contents 读写，Actions 操作需 Actions 对应权限。只勾选你准备使用的权限。令牌会加密保存在本机。",
                             color = Color.Gray, fontSize = 12.sp,
                             lineHeight = 18.sp
                         )

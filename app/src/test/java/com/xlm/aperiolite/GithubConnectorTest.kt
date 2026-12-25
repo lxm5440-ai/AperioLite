@@ -14,6 +14,8 @@ class GithubConnectorTest {
             GithubConnector.parseRepository("""{"repository":"lxm5440-ai/AperioLite"}"""))
         assertEquals("octocat" to "hello-world",
             GithubConnector.parseRepository("""{"owner":"octocat","repo":"hello-world"}"""))
+        assertEquals("octocat" to "hello-world",
+            GithubConnector.parseRepository("https://github.com/octocat/hello-world/issues"))
     }
 
     @Test fun rejectsMalformedRepository() {

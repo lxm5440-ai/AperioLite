@@ -33,7 +33,11 @@ internal object GithubConnector {
             if (owner.isNotBlank() && combined.isNotBlank())
                 return cleanRepo(owner, combined)
         }
-        val match = repoPattern.find(raw) ?: return null
+        val normalized = raw
+            .replace(Regex("(?i)https?://(?:www\\.)?github\\.com/"), "")
+            .replace(Regex("(?i)^www\\.github\\.com/"), "")
+            .replace(Regex("(?i)^github\\.com/"), "")
+        val match = repoPattern.find(normalized) ?: return null
         return cleanRepo(match.groupValues[1], match.groupValues[2])
     }
 

@@ -33,7 +33,7 @@ internal val ESSENTIAL_BUILTIN_IDS = setOf("daily", "system")
 internal val DEFAULT_OFF_BUILTIN_IDS = setOf(
     "ap1_bluetooth", "ap1_branch", "ap1_browser_deep", "ap1_change_review",
     "ap1_coding", "ap1_context", "ap1_docs", "ap1_goal_plan",
-    "ap1_http", "ap1_location", "ap1_mcp", "ap1_proactive",
+    "ap1_http", "ap1_location", "ap1_proactive",
     "ap1_prompt", "ap1_search", "ap1_self", "ap1_skill",
     "ap1_subagent", "ap1_system_setting", "ap1_terminal_session", "ap1_train",
     "ap1_userscript", "ap1_workflow_io", "ap1_workspace", "ap1_worldbook",
