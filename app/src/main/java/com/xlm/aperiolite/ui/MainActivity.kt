@@ -7781,15 +7781,25 @@ class MainActivity : ComponentActivity() {
             }
             LaunchedEffect(msgs.size) {
                 if (msgs.isEmpty()) return@LaunchedEffect
-                // 用户上翻看历史时不被新消息拽回底部；刚发送或本来就在底部才跟随
+                // 先等 LazyColumn 真正组合出新增项再滚动。
+                // 旧逻辑在 msgs 更新的同一帧读取 layoutInfo，
+                // 目标项尚未进入列表测量时 scrollToItem 会被夹到旧末尾；
+                // 后续没有新的 msgs.size 变化，用户只能手动滑动触发重测。
+                val extra = if (streamingActive) 1 else 0
+                val targetCount = historyListLastIndex(extra) + 1
+                kotlinx.coroutines.flow.first(
+                    snapshotFlow { listState.layoutInfo.totalItemsCount }
+                ) { count -> count >= targetCount }
                 val total = historyListLastIndex(
                     if (streamingActive) 1 else 0) + 1
                 val visibleLast =
                     listState.layoutInfo.visibleItemsInfo.lastOrNull()?.index ?: -1
-                if (msgs.last().role == "user" && !streamingActive) {
-                    listState.animateScrollToItem(historyListLastIndex())
+                // 新发出的用户消息始终贴底（即使回复流式气泡已启动）；
+                // 历史阅读状态则保持原位，不抢用户滚动。
+                if (msgs.last().role == "user") {
+                    listState.animateScrollToItem((total - 1).coerceAtLeast(0))
                 } else if (visibleLast >= total - 2) {
-                    listState.scrollToItem(total - 1, 100_000)
+                    listState.scrollToItem((total - 1).coerceAtLeast(0), 100_000)
                 }
             }
             // 流式跟随单独节流：以前每片都重启 effect+scrollToItem 强行
