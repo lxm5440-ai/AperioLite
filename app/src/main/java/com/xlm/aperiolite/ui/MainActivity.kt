@@ -920,13 +920,9 @@ class MainActivity : ComponentActivity() {
             else "代码已复制"
         }
         var nodeServerOn by mutableStateOf(NodeServer.running)
-        var museLinkMode by mutableStateOf(store.museLinkMode)
-        var museRelayRepo by mutableStateOf(store.museRelayRepo)
-        var museRelayBusy by mutableStateOf(false)
-        var showPairQr by mutableStateOf(false)
-        var musePairText by mutableStateOf("")
+        var relayRepo by mutableStateOf(store.relayRepo)
         // 电脑专用对话页：平常不显示在列表，只从设备空间对应卡片点开
-        var peerChat by mutableStateOf<String?>(null) // "muse" / "pc"
+        var peerChat by mutableStateOf<String?>(null) // 仅 "pc"
         var peerInput by mutableStateOf("")
         var peerBusy by mutableStateOf(false)
         var peerGen = 0
@@ -940,13 +936,7 @@ class MainActivity : ComponentActivity() {
         }
         // 在线/离线：以实测状态为准，不假装在线
         fun peerStatus(kind: String): Pair<Boolean, String> =
-            if (kind == "muse") when {
-                MuseRelay.isPaired(store) -> true to "在线 · 云端中转"
-                MuseRelay.hasPairing(store) -> false to "离线 · 已配对待同步"
-                museLinkMode != "cloud" && nodeServerOn ->
-                    true to "在线 · 局域网节点"
-                else -> false to "离线 · 未连接，先粘贴配对码"
-            } else when {
+            when {
                 System.currentTimeMillis() - store.pcRemoteOnlineAt < 90_000 ->
                     true to "在线 · 远程" + when (store.pcRoute) {
                         "lan" -> " · 局域网直连"
@@ -966,134 +956,27 @@ class MainActivity : ComponentActivity() {
             peerError = "已停止等待（对方可能仍在处理，结果回来会显示在记录里）"
         }
         fun sendPeerChat() {
-            val kind = peerChat ?: return
-            if (kind != "pc") return
-            val typed = peerInput.trim()
-            // 专用页同样可带图片/视频/文件附件，只发附件也行
-            val hasAttach = kind == "muse" &&
-                (pendingAttachData.isNotEmpty() ||
-                    pendingImageData.isNotEmpty() ||
-                    pendingFileText.isNotEmpty())
-            if ((typed.isEmpty() && !hasAttach) || peerBusy) return
-            // 大视频只有 uri 没有本体：当前聊天模型不支持直接上传，明说不静默
-            // 只发文字，附件保留回主聊天本地去水印
-            if (kind == "muse" && pendingAttachUri.isNotEmpty() &&
-                pendingAttachData.isEmpty() &&
-                pendingAttachMime.startsWith("video/")) {
-                peerError = "这个视频超过 20MB，当前聊天模型不支持直接上传；" +
-                    "附件没丢，回主聊天说「视频去水印」可本地处理"
-                return
-            }
-            // 远程中转协议一次只带一个附件：多附件不静默丢，
-            // 明说并保留待发，去主聊天可多附件一起发
-            if (kind == "muse" && pendingAttRecords.size > 1) {
-                peerError = "远程中转一次只能带一个附件（现在 " +
-                    pendingAttRecords.size + " 个），附件没丢：" +
-                    "点移除清掉重选一个，或回主聊天多附件一起发"
-                return
-            }
-            val text = typed.ifEmpty {
-                when {
-                    pendingImageData.isNotEmpty() -> "看看这张照片"
-                    pendingAttachMime.startsWith("video/") -> "看看这个视频"
-                    else -> "看看这个文件"
-                }
-            }
-            // 危险命令也直接发（带 confirmed），不弹确认
-            doSendPeer(kind, text, true)
+            if (peerChat != "pc") return
+            val text = peerInput.trim()
+            if (text.isEmpty() || peerBusy) return
+            doSendPeer("pc", text, true)
         }
         fun doSendPeer(kind: String, text: String, confirmed: Boolean) {
+            if (kind != "pc") return
             val gen = ++peerGen
             peerInput = ""; peerError = ""; peerBusy = true
-            // 附件在主线程先取走清掉，后台只拿这一份
-            val attachment = if (kind == "muse") when {
-                pendingAttachData.isNotEmpty() -> MuseRelay.Attachment(
-                    pendingAttachName, pendingAttachMime,
-                    pendingAttachSize, pendingAttachData)
-                pendingImageData.isNotEmpty() -> MuseRelay.Attachment(
-                    pendingImageName.ifBlank { "照片.jpg" }, "image/jpeg",
-                    pendingImageData.length * 3L / 4,
-                    pendingImageData.substringAfter(
-                        "base64,", pendingImageData))
-                // 主聊天添加的文本类文件切到 Muse 页也能真发：
-                // 提取文字按文本附件走，不卡在待发条里
-                pendingFileText.isNotEmpty() -> MuseRelay.Attachment(
-                    pendingFileName.ifBlank { "文件.txt" }, "text/plain",
-                    pendingFileText.toByteArray(Charsets.UTF_8).size.toLong(),
-                    android.util.Base64.encodeToString(
-                        pendingFileText.toByteArray(Charsets.UTF_8),
-                        android.util.Base64.NO_WRAP))
-                else -> null
-            } else null
-            if (attachment != null) clearPendingAttachments()
             AppExecutors.launch {
-                val (ok, msg) = if (kind == "muse") {
-                    if (museLinkMode == "cloud") {
-                        if (!MuseRelay.hasPairing(store)) {
-                            false to "Muse 还没连接：回设备空间粘贴配对码连接一次"
-                        } else {
-                            if (!MuseRelay.isPaired(store)) {
-                                MuseRelay.sync(store)
-                            }
-                            MuseRelay.ask(store, text, { gen != peerGen },
-                                onProgress = {
-                                    runOnUiThread { nodeInboxTick++ }
-                                }, attachment = attachment)
-                        }
-                    } else if (attachment != null) {
-                        // 局域网节点队列带不了附件文件，明说不假装发了
-                        false to "局域网模式发不了附件，切云端中转再发" +
-                            "（附件已清掉，重新添加）"
-                    } else {
-                        // 局域网：进节点队列，Muse 连上取走回传
-                        val id = System.currentTimeMillis().toString() +
-                            "-" + (1000 +
-                                java.security.SecureRandom().nextInt(9000))
-                        MuseRelay.locked {
-                            val arr = store.loadNodeInbox()
-                            arr.put(JSONObject().put("id", id)
-                                .put("type", "muse")
-                                .put("text", text.take(8000))
-                                .put("status", "待 Muse 处理")
-                                .put("at", System.currentTimeMillis()))
-                            store.saveNodeInbox(arr)
-                        }
-                        runOnUiThread { nodeInboxTick++ }
-                        var got: String? = null
-                        val deadline = System.currentTimeMillis() + 10 * 60_000L
-                        while (got == null && gen == peerGen &&
-                            System.currentTimeMillis() < deadline) {
-                            Thread.sleep(1_000)
-                            val inbox = store.loadNodeInbox()
-                            for (i in 0 until inbox.length()) {
-                                val t = inbox.optJSONObject(i) ?: continue
-                                if (t.optString("id") == id &&
-                                    t.optString("result").isNotEmpty()) {
-                                    got = t.optString("result")
-                                }
-                            }
-                            runOnUiThread { nodeInboxTick++ }
-                        }
-                        if (got != null) true to got
-                        else false to "已进队列，等 Muse 连接后处理" +
-                            if (nodeServerOn) "" else "（节点服务还没开）"
-                    }
-                } else {
-                    PcRelay.sendCommand(store, "shell", text, confirmed) {
-                        runOnUiThread { nodeInboxTick++ }
-                    }
-                }
+                val (ok, msg) = PcRelay.sendCommand(
+                    store, "shell", text, confirmed
+                ) { runOnUiThread { nodeInboxTick++ } }
                 runOnUiThread {
                     if (gen != peerGen) return@runOnUiThread
                     peerBusy = false; nodeInboxTick++
                     if (!ok) {
                         peerError = msg
-                        // 已进队列的不要回填，免得重复发同一条
                         val queued = msg.contains("队列") ||
                             msg.contains("还没回")
-                        if (!queued && peerInput.isEmpty()) {
-                            peerInput = text
-                        }
+                        if (!queued && peerInput.isEmpty()) peerInput = text
                     }
                 }
             }
@@ -1569,8 +1452,7 @@ class MainActivity : ComponentActivity() {
             terminalMode = store.terminalMode
             terminalTimeout = store.terminalTimeoutSec
             chatFontScale = store.chatFontScale
-            museLinkMode = store.museLinkMode
-            museRelayRepo = store.museRelayRepo
+            relayRepo = store.relayRepo
             pcPairCode = store.pcPairCode
             pcLinkMode = store.pcLinkMode
             deviceNameInput = store.deviceName
@@ -3918,7 +3800,7 @@ class MainActivity : ComponentActivity() {
         lateinit var fileLauncher: ManagedActivityResultLauncher<Array<String>, Uri?>
         // 导入本地模型文件（GGUF）：复制进应用目录
         lateinit var localModelImportLauncher: ManagedActivityResultLauncher<Array<String>, Uri?>
-        // 扫码配对：扫 Muse 或电脑端二维码，自动填好并连接，不手填
+        // 扫码配对：识别电脑端或 Aperio 设备二维码，自动填好并连接
         lateinit var pairScanLauncher: ManagedActivityResultLauncher<android.content.Intent, androidx.activity.result.ActivityResult>
         // 扫码统一入口：备份页/设备空间共用，打不开扫码明说
         fun launchPairScan(prompt: String) {
@@ -7081,9 +6963,8 @@ class MainActivity : ComponentActivity() {
                     val o = JSONObject(content)
                     when (o.optString("kind")) {
                         "pc-relay" -> {
-                            store.museRelayProvider = "github"
-                            museRelayRepo = o.optString("repo")
-                            store.museRelayRepo = museRelayRepo
+                            relayRepo = o.optString("repo")
+                            store.relayRepo = relayRepo
                             store.pcRelaySecret = o.optString("secret")
                             pcLinkMode = "remote"; store.pcLinkMode = "remote"
                             notice = "电脑远程配对完成，同步中…"
@@ -9727,7 +9608,6 @@ class MainActivity : ComponentActivity() {
         with(s) {
             val kind = peerChat ?: return
             if (kind != "pc") return
-            val isMuse = false
             val tick = nodeInboxTick
             val (online, statusText) = peerStatus(kind)
             // 页面打开期间定时刷新：电脑同步心跳/结果，电脑连接状态也靠它刷
@@ -9736,9 +9616,8 @@ class MainActivity : ComponentActivity() {
                     while (peerChat == kind) {
                         Thread.sleep(1_000)
                         if (peerChat != kind) break
-                        // Muse 拉取全局轮询已在做，这里不再重复拉一遍；
-                        // 电脑同步只在队列真变了才刷 UI
-                        if (!isMuse && PcRelay.isPaired(store)) {
+                        // 电脑同步只在队列真变了才刷新 UI。
+                        if (PcRelay.isPaired(store)) {
                             val before = store.loadPcQueue().toString()
                             PcRelay.sync(store)
                             if (store.loadPcQueue().toString() != before) {
@@ -9750,22 +9629,7 @@ class MainActivity : ComponentActivity() {
             }
             val peerMsgs = remember(tick, kind) {
                 val out = mutableListOf<PeerMsg>()
-                if (isMuse) {
-                    val arr = store.loadNodeInbox()
-                    for (i in 0 until arr.length()) {
-                        val t = arr.optJSONObject(i) ?: continue
-                        if (t.optString("type") !in
-                            listOf("muse", "ap-command")) continue
-                        out.add(PeerMsg(
-                            t.optString("text").ifBlank {
-                                "直控指令：" + t.optString("tool")
-                                    .ifBlank { "批量工具" }
-                            },
-                            t.optString("result"), t.optString("status"),
-                            t.optLong("at")))
-                    }
-                } else {
-                    val arr = store.loadPcQueue()
+                val arr = store.loadPcQueue()
                     for (i in 0 until arr.length()) {
                         val t = arr.optJSONObject(i) ?: continue
                         if (t.optString("type") != "pc") continue
@@ -9796,7 +9660,7 @@ class MainActivity : ComponentActivity() {
                             .padding(vertical = 6.dp, horizontal = 4.dp))
                     Spacer(Modifier.width(8.dp))
                     Column(Modifier.weight(1f)) {
-                        Text(if (isMuse) "电脑对话" else "电脑对话",
+                        Text("电脑对话",
                             color = Ink, fontSize = 18.sp,
                             fontWeight = FontWeight.Bold,
                             maxLines = 1,
@@ -9816,13 +9680,7 @@ class MainActivity : ComponentActivity() {
                         maxLines = 1, softWrap = false,
                         modifier = Modifier.clickable {
                             AppExecutors.launch {
-                                if (isMuse) {
-                                    if (MuseRelay.hasPairing(store)) {
-                                        MuseRelay.sync(store)
-                                    }
-                                } else if (PcRelay.isPaired(store)) {
-                                    PcRelay.sync(store)
-                                }
+                                if (PcRelay.isPaired(store)) PcRelay.sync(store)
                                 runOnUiThread { nodeInboxTick++ }
                             }
                         }.padding(8.dp))
@@ -9867,14 +9725,11 @@ class MainActivity : ComponentActivity() {
                                     verticalAlignment = Alignment.Top) {
                                     Box(Modifier.size(34.dp).clip(CircleShape)
                                         .background(Brush.linearGradient(
-                                            if (isMuse) listOf(
-                                                Color(0xFFFFD9E2),
-                                                Color(0xFFD6EBFF))
-                                            else listOf(Color(0xFFCDEEDD),
+                                            listOf(Color(0xFFCDEEDD),
                                                 Color(0xFFD6EBFF))))
                                         .border(1.dp, Color.White, CircleShape),
                                         contentAlignment = Alignment.Center) {
-                                        Text(if (isMuse) "M" else "电",
+                                        Text("电",
                                             color = Ink, fontSize = 14.sp,
                                             fontWeight = FontWeight.Bold)
                                     }
@@ -9895,8 +9750,7 @@ class MainActivity : ComponentActivity() {
                                                 bottomEnd = 18.dp))
                                         .padding(horizontal = 14.dp,
                                             vertical = 10.dp)) {
-                                        if (isMuse &&
-                                            m.reply.isNotEmpty()) {
+                                        if (m.reply.isNotEmpty()) {
                                             SelectionContainer {
                                                 MarkdownText(m.reply,
                                                     onOpenLink =
@@ -9914,9 +9768,7 @@ class MainActivity : ComponentActivity() {
                                                 color = if (m.reply.isEmpty())
                                                     SubInk else Ink,
                                                 fontSize = 15.sp,
-                                                fontFamily = if (isMuse)
-                                                    FontFamily.Default
-                                                    else FontFamily.Monospace)
+                                                fontFamily = FontFamily.Monospace)
                                         }
                                     }
                                 }
@@ -9928,63 +9780,12 @@ class MainActivity : ComponentActivity() {
                     Text(peerError, color = Coral, fontSize = 13.sp,
                         modifier = Modifier.padding(vertical = 4.dp))
                 }
-                // 专用页待发附件条：图片/视频/文件都能带
-                if (isMuse && (pendingAttachData.isNotEmpty() ||
-                        pendingAttachUri.isNotEmpty() ||
-                        pendingImageData.isNotEmpty() ||
-                        pendingFileText.isNotEmpty())) {
-                    Row(
-                        Modifier.fillMaxWidth()
-                            .clip(RoundedCornerShape(16.dp))
-                            .background(Color.White.copy(alpha = 0.9f))
-                            .padding(horizontal = 14.dp, vertical = 8.dp),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Text("已附：" + pendingAttachName
-                            .ifBlank { pendingFileName }
-                            .ifBlank { pendingImageName },
-                            color = Ink, fontSize = 13.sp, maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                            modifier = Modifier.weight(1f))
-                        Text("移除", color = Coral, fontSize = 13.sp,
-                            modifier = Modifier.clickable {
-                                clearPendingAttachments()
-                            }.padding(6.dp))
-                    }
-                }
                 Row(verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                     modifier = Modifier.fillMaxWidth().padding(vertical = 6.dp)) {
-                    if (isMuse) {
-                        // 附件入口：任意文件（含图片/视频）选好待发
-                        Box(
-                            Modifier.size(48.dp).clip(CircleShape)
-                                .background(Brush.linearGradient(
-                                    listOf(Color(0xFFD6EBFF),
-                                        Color(0xFFBFE0FA))))
-                                .semantics {
-                                    contentDescription = "添加附件"
-                                }
-                                .clickable {
-                                    if (peerBusy) {
-                                        peerError = "正忙着，等回复再添加"
-                                    } else runCatching {
-                                        fileLauncher.launch(arrayOf("*/*"))
-                                    }.onFailure {
-                                        peerError = "打不开文件选择器"
-                                    }
-                                },
-                            contentAlignment = Alignment.Center
-                        ) {
-                            Text("＋", color = Ink, fontSize = 22.sp,
-                                fontWeight = FontWeight.Bold)
-                        }
-                    }
                     OutlinedTextField(peerInput, { peerInput = it },
                         modifier = Modifier.weight(1f),
-                        placeholder = { Text(
-                            if (isMuse) "发送该附件…"
-                            else "给电脑的命令，如 dir", color = SubInk) },
+                        placeholder = { Text("给电脑的命令，如 dir", color = SubInk) },
                         shape = RoundedCornerShape(24.dp),
                         singleLine = false, maxLines = 3,
                         keyboardOptions = KeyboardOptions(
@@ -10003,10 +9804,7 @@ class MainActivity : ComponentActivity() {
                         }
                     }
                     Button(onClick = { sendPeerChat() },
-                        enabled = !peerBusy && (peerInput.isNotBlank() ||
-                            (isMuse && (pendingAttachData.isNotEmpty() ||
-                                pendingImageData.isNotEmpty() ||
-                                pendingFileText.isNotEmpty()))),
+                        enabled = !peerBusy && peerInput.isNotBlank(),
                         colors = ButtonDefaults.buttonColors(
                             containerColor = Accent),
                         shape = RoundedCornerShape(999.dp),
