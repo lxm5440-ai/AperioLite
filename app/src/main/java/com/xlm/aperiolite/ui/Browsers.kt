@@ -1056,7 +1056,7 @@ fun BrowserTabStrip(
     onNewTab: () -> Unit,
     modifier: Modifier = Modifier
 ) {
-    val ink = ComposeColor(0xFF243447)
+    val ink = ComposeColor(0xFF111827)
     val sub = ComposeColor(0xFF6E8298)
     val accent = ComposeColor(0xFF2F7FD6)
     Row(
@@ -1126,7 +1126,7 @@ fun BrowserHistoryList(
     onClear: () -> Unit,
     modifier: Modifier = Modifier
 ) {
-    val ink = ComposeColor(0xFF243447)
+    val ink = ComposeColor(0xFF111827)
     val sub = ComposeColor(0xFF6E8298)
     val accent = ComposeColor(0xFF2F7FD6)
     var query by remember { mutableStateOf("") }

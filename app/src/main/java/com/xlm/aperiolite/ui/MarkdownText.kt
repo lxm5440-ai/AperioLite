@@ -1226,7 +1226,7 @@ private fun MdCodeBlock(
             if (onCopyCode != null) {
                 Text(if (copied) "已复制" else "复制",
                     color = if (copied) Color(0xFF7EE2A8)
-                        else Color(0xFF8FC7F2),
+                        else Color(0xFF60A5FA),
                     fontSize = (12f * fontScale).sp,
                     fontWeight = FontWeight.Bold,
                     modifier = Modifier
