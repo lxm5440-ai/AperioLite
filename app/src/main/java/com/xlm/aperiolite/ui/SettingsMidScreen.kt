@@ -1130,7 +1130,6 @@ internal fun MainActivity.settingsMid(scope: ColumnScope, s: MainActivity.AppSta
                                                     store.pcRemoteOnlineAt <
                                                     90_000)
                                     }
-                                    }
                                     Box(
                                         Modifier.clip(RoundedCornerShape(999.dp))
                                             .background(if (pcStatus.contains("已连通电脑端"))
