@@ -8,7 +8,9 @@ import java.security.MessageDigest
 import java.security.SecureRandom
 import java.util.Base64
 import java.util.UUID
+import java.util.LinkedHashMap
 import java.util.concurrent.ConcurrentHashMap
+import com.xlm.aperiolite.core.AtomicFileWriter
 import javax.crypto.Cipher
 import javax.crypto.Mac
 import javax.crypto.spec.GCMParameterSpec
@@ -153,13 +155,17 @@ class CrossDeviceHub(
 ) {
     private val rng = SecureRandom()
     private val devices = ConcurrentHashMap<String, PairedDeviceRecord>()
-    private val usedNonces = ConcurrentHashMap.newKeySet<String>()
-    private val seenMessageIds = ConcurrentHashMap.newKeySet<String>()
+    // Replay protection is bounded and synchronized; invalid packets never consume entries.
+    private val replayLock = Any()
+    private val usedNonces = LinkedHashMap<String, Long>()
+    private val seenMessageIds = LinkedHashMap<String, Long>()
 
     companion object {
         private const val GCM_TAG_BITS = 128
         private const val GCM_IV_BYTES = 12
         private const val DEFAULT_PAIR_TTL_MS = 5 * 60 * 1000L
+        private const val MAX_REPLAY_ENTRIES = 4096
+        private const val MESSAGE_REPLAY_TTL_MS = 24L * 60 * 60 * 1000L
 
         fun generateSharedKeyBase64(): String {
             val key = ByteArray(32)
@@ -181,6 +187,25 @@ class CrossDeviceHub(
             val delay = baseMs * (1L shl safeAttempt)
             return delay.coerceAtMost(maxMs)
         }
+    }
+
+    private fun rememberNonce(nonce: String, expiresAtMs: Long, nowMs: Long): Boolean = synchronized(replayLock) {
+        val iterator = usedNonces.entries.iterator()
+        while (iterator.hasNext()) if (iterator.next().value <= nowMs) iterator.remove()
+        if (usedNonces.containsKey(nonce)) return@synchronized false
+        usedNonces[nonce] = expiresAtMs
+        while (usedNonces.size > MAX_REPLAY_ENTRIES) usedNonces.remove(usedNonces.entries.first().key)
+        true
+    }
+
+    private fun rememberMessageId(messageId: String, nowMs: Long): Boolean = synchronized(replayLock) {
+        val cutoff = nowMs - MESSAGE_REPLAY_TTL_MS
+        val iterator = seenMessageIds.entries.iterator()
+        while (iterator.hasNext()) if (iterator.next().value <= cutoff) iterator.remove()
+        if (seenMessageIds.containsKey(messageId)) return@synchronized false
+        seenMessageIds[messageId] = nowMs
+        while (seenMessageIds.size > MAX_REPLAY_ENTRIES) seenMessageIds.remove(seenMessageIds.entries.first().key)
+        true
     }
 
     /** 生成带 HMAC-SHA256 签名与过期时间的二维码配对载荷。 */
@@ -210,8 +235,8 @@ class CrossDeviceHub(
         if (payload.expiresAtMs < now) {
             return Result.failure(SecurityException("配对二维码已过期"))
         }
-        if (!usedNonces.add(payload.nonce)) {
-            return Result.failure(SecurityException("检测到重放攻击：配对 nonce 已被使用"))
+        if (payload.nonce.isBlank()) {
+            return Result.failure(IllegalArgumentException("配对 nonce 不能为空"))
         }
         val keyBytes = runCatching { Base64.getDecoder().decode(pairingSecretBase64) }
             .getOrElse { return Result.failure(IllegalArgumentException("配对密钥格式非法")) }
@@ -220,6 +245,10 @@ class CrossDeviceHub(
         val expectedSig = hmacSha256Base64(keyBytes, signingInput)
         if (!constantTimeEquals(expectedSig, payload.signatureBase64)) {
             return Result.failure(SecurityException("配对签名验证失败"))
+        }
+        // Consume nonce only after signature verification; check+insert is atomic.
+        if (!rememberNonce(payload.nonce, payload.expiresAtMs, now)) {
+            return Result.failure(SecurityException("检测到重放攻击：配对 nonce 已被使用"))
         }
         val rec = PairedDeviceRecord(
             deviceId = payload.deviceId,
@@ -318,24 +347,34 @@ class CrossDeviceHub(
 
     /** 解密并验签收到的跨设备信封（防重放 + 完整性 SHA-256 校验）。 */
     fun decryptEnvelope(envelope: EncryptedDeviceEnvelope): Result<String> {
+        if (envelope.toDeviceId != localDeviceId) {
+            return Result.failure(SecurityException("消息目标设备不匹配"))
+        }
+        if (envelope.messageId.isBlank()) {
+            return Result.failure(IllegalArgumentException("消息 ID 不能为空"))
+        }
         val sender = devices[envelope.fromDeviceId]
             ?: return Result.failure(SecurityException("未知来源设备: ${envelope.fromDeviceId}"))
         if (sender.state == DeviceLinkState.REVOKED) {
             return Result.failure(SecurityException("来源设备授权已撤销"))
         }
-        if (!seenMessageIds.add(envelope.messageId)) {
-            return Result.failure(SecurityException("检测到重复消息 ID: ${envelope.messageId}"))
-        }
         return runCatching {
             val keyBytes = Base64.getDecoder().decode(sender.sharedKeyBase64)
+            require(keyBytes.size == 32) { "AES-256 密钥长度非法" }
             val iv = Base64.getDecoder().decode(envelope.ivBase64)
+            require(iv.size == GCM_IV_BYTES) { "AES-GCM IV 长度非法" }
             val ct = Base64.getDecoder().decode(envelope.cipherTextBase64)
+            require(ct.size >= 16) { "AES-GCM 密文长度非法" }
             val cipher = Cipher.getInstance("AES/GCM/NoPadding")
             cipher.init(Cipher.DECRYPT_MODE, SecretKeySpec(keyBytes, "AES"), GCMParameterSpec(GCM_TAG_BITS, iv))
             val plainBytes = cipher.doFinal(ct)
             val actualHash = FileTransferManifest.sha256Hex(plainBytes)
             if (envelope.sha256Hex.isNotBlank() && !constantTimeEquals(actualHash, envelope.sha256Hex)) {
                 throw SecurityException("消息完整性 SHA-256 校验失败")
+            }
+            // Only authenticated, integrity-checked messages enter the replay cache.
+            if (!rememberMessageId(envelope.messageId, clockMs())) {
+                throw SecurityException("检测到重复消息 ID: ${envelope.messageId}")
             }
             String(plainBytes, StandardCharsets.UTF_8)
         }
@@ -375,18 +414,8 @@ class CrossDeviceHub(
                     .put("reconnectAttempts", d.reconnectAttempts)
             )
         }
-        val tmp = File(file.parentFile, "${file.name}.tmp")
         val payload = JSONObject().put("schemaVersion", 1).put("devices", arr).toString()
-        tmp.writeText(payload, StandardCharsets.UTF_8)
-        if (file.exists() && !file.delete()) {
-            file.writeText(payload, StandardCharsets.UTF_8)
-            tmp.delete()
-            return@runCatching
-        }
-        if (!tmp.renameTo(file)) {
-            file.writeText(payload, StandardCharsets.UTF_8)
-            tmp.delete()
-        }
+        AtomicFileWriter.writeText(file, payload).getOrThrow()
     }
 
     fun load(): Int {

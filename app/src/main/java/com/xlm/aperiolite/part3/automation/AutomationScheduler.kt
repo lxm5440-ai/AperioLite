@@ -10,6 +10,7 @@ import java.time.ZoneId
 import java.time.ZonedDateTime
 import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
+import com.xlm.aperiolite.core.AtomicFileWriter
 
 /**
  * 自动化与定时任务调度系统（第三部分 · 模块二）：
@@ -298,18 +299,8 @@ class AutomationScheduler(
                     .put("progressPercent", t.progressPercent)
             )
         }
-        val tmp = File(file.parentFile, "${file.name}.tmp")
         val payload = JSONObject().put("schemaVersion", 1).put("tasks", tArr).toString()
-        tmp.writeText(payload, StandardCharsets.UTF_8)
-        if (file.exists() && !file.delete()) {
-            file.writeText(payload, StandardCharsets.UTF_8)
-            tmp.delete()
-            return@runCatching
-        }
-        if (!tmp.renameTo(file)) {
-            file.writeText(payload, StandardCharsets.UTF_8)
-            tmp.delete()
-        }
+        AtomicFileWriter.writeText(file, payload).getOrThrow()
     }
 
     fun load(): Int {

@@ -1,6 +1,7 @@
 package com.xlm.aperiolite.data
 
 import com.xlm.aperiolite.core.AgentCheckpoint
+import com.xlm.aperiolite.core.AtomicFileWriter
 import java.io.File
 import java.nio.charset.StandardCharsets
 
@@ -22,19 +23,8 @@ class Part2MemoryFileStore(
     fun save(memory: LongTermMemorySystem): Result<File> = runCatching {
         if (!storageDir.exists()) storageDir.mkdirs()
         val dest = targetFile
-        val tmp = File(storageDir, "$fileName.tmp")
         val payload = memory.exportJson()
-        tmp.writeText(payload, StandardCharsets.UTF_8)
-        if (dest.exists() && !dest.delete()) {
-            // 部分文件系统不允许直接 delete 后 rename，降级为直接覆盖
-            dest.writeText(payload, StandardCharsets.UTF_8)
-            tmp.delete()
-            return@runCatching dest
-        }
-        if (!tmp.renameTo(dest)) {
-            dest.writeText(payload, StandardCharsets.UTF_8)
-            tmp.delete()
-        }
+        AtomicFileWriter.writeText(dest, payload).getOrThrow()
         dest
     }
 
@@ -76,18 +66,8 @@ class Part2CheckpointFileStore(
     override fun save(checkpoint: AgentCheckpoint): Result<Unit> = runCatching {
         if (!storageDir.exists()) storageDir.mkdirs()
         val dest = fileFor(checkpoint.taskId)
-        val tmp = File(storageDir, "${dest.name}.tmp")
         val json = checkpoint.toJson()
-        tmp.writeText(json, StandardCharsets.UTF_8)
-        if (dest.exists() && !dest.delete()) {
-            dest.writeText(json, StandardCharsets.UTF_8)
-            tmp.delete()
-            return@runCatching
-        }
-        if (!tmp.renameTo(dest)) {
-            dest.writeText(json, StandardCharsets.UTF_8)
-            tmp.delete()
-        }
+        AtomicFileWriter.writeText(dest, json).getOrThrow()
     }
 
     override fun load(taskId: String): AgentCheckpoint? {

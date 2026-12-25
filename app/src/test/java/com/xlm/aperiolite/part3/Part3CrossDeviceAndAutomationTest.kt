@@ -40,6 +40,10 @@ class Part3CrossDeviceAndAutomationTest {
             val qr = pc.createPairingPayload("我的笔记本", DevicePlatform.WINDOWS, "192.168.1.20:8765", secret, ttlMs = 60_000L)
             val parsedQr = QrPairingPayload.fromJson(qr.toJson())!!
 
+            // 无效签名不能消耗合法二维码 nonce。
+            val forgedQr = parsedQr.copy(signatureBase64 = "forged-signature")
+            assertTrue(phone.verifyAndPair(forgedQr, secret).isFailure)
+
             // 首次配对成功
             val paired = phone.verifyAndPair(parsedQr, secret)
             assertTrue(paired.isSuccess)
@@ -55,6 +59,8 @@ class Part3CrossDeviceAndAutomationTest {
             assertTrue(pc.verifyAndPair(phoneQr, secret).isSuccess)
 
             val env = pc.encryptEnvelope("phone-1", SyncPayloadType.LINK, "https://example.com/report").getOrThrow()
+            // 完整性校验失败的伪造包不能占用合法 messageId。
+            assertTrue(phone.decryptEnvelope(env.copy(sha256Hex = "00")).isFailure)
             val decrypted = phone.decryptEnvelope(env)
             assertEquals("https://example.com/report", decrypted.getOrThrow())
             // 同一消息 ID 重放必须被拒
