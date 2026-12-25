@@ -96,7 +96,7 @@ object AutoToolRouter {
     /** 实测工具上限必须原样遵守；只有未测时才用保守默认预算。 */
     internal fun candidateBudget(caps: ModelCapabilities): Int =
         if (caps.maxTools > 0) caps.effectiveMaxTools()
-            .coerceIn(1, ModelShortlist.MAX_PICKED)
+            .coerceAtMost(ModelShortlist.MAX_PICKED)
         else maxOf(32, caps.effectiveMaxTools())
             .coerceAtMost(ModelShortlist.MAX_PICKED)
 
